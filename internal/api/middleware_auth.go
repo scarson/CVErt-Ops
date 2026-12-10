@@ -146,6 +146,7 @@ func (srv *Server) tryAPIKeyAuth(r *http.Request, rawKey string, w http.Response
 	ctx = context.WithValue(ctx, ctxAPIKeyRole, key.Role)
 	ctx = context.WithValue(ctx, ctxAPIKeyOrgID, key.OrgID)
 	ctx = context.WithValue(ctx, ctxAPIKeyID, key.ID)
+	ctx = context.WithValue(ctx, ctxAPIKeyScope, key.Scope)
 	next.ServeHTTP(w, r.WithContext(ctx))
 	return true
 }

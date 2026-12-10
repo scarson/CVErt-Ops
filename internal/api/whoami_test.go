@@ -53,11 +53,18 @@ func newWhoamiFixture(t *testing.T) *whoamiFixture {
 // createKey creates a key owned by the org's owner and returns the raw key and its ID.
 func (f *whoamiFixture) createKey(t *testing.T, name, role string, expiresAt sql.NullTime) (string, uuid.UUID) {
 	t.Helper()
+	return f.createScopedKey(t, name, role, "full", expiresAt)
+}
+
+// createScopedKey creates a key with the given scope, owned by the org's owner, and returns
+// the raw key and its ID.
+func (f *whoamiFixture) createScopedKey(t *testing.T, name, role, scope string, expiresAt sql.NullTime) (string, uuid.UUID) {
+	t.Helper()
 	raw, hash, err := auth.GenerateAPIKey()
 	if err != nil {
 		t.Fatalf("generate key: %v", err)
 	}
-	key, err := f.db.CreateAPIKey(context.Background(), f.orgID, f.ownerID, hash, name, role, "full", expiresAt)
+	key, err := f.db.CreateAPIKey(context.Background(), f.orgID, f.ownerID, hash, name, role, scope, expiresAt)
 	if err != nil {
 		t.Fatalf("create key: %v", err)
 	}
@@ -72,6 +79,7 @@ type whoamiBody struct {
 		ID        string  `json:"id"`
 		Name      string  `json:"name"`
 		Role      string  `json:"role"`
+		Scope     string  `json:"scope"`
 		ExpiresAt *string `json:"expires_at"`
 	} `json:"api_key"`
 	Org  *whoamiOrgBody  `json:"org"`
@@ -205,6 +213,26 @@ func TestWhoami_APIKeyNoExpiryAndTierOverride(t *testing.T) {
 	}
 	if got.Org.RateLimit.RequestsPerMinute != 120 || got.Org.RateLimit.Burst != 20 {
 		t.Errorf("org.rate_limit = %+v, want 120/min, burst 20", got.Org.RateLimit)
+	}
+}
+
+// TestWhoami_APIKeyScope reports the scope stored for the calling key, which the
+// API-key authentication path puts in the request context.
+func TestWhoami_APIKeyScope(t *testing.T) {
+	t.Parallel()
+	f := newWhoamiFixture(t)
+	for _, scope := range []string{"full", "watch"} {
+		t.Run(scope, func(t *testing.T) {
+			raw, _ := f.createScopedKey(t, scope+"-key", "member", scope, sql.NullTime{})
+			status, body := f.get(t, raw, "")
+			if status != http.StatusOK {
+				t.Fatalf("status = %d, want 200 (body %s)", status, body)
+			}
+			got := decodeWhoami(t, body)
+			if got.APIKey == nil || got.APIKey.Scope != scope {
+				t.Errorf("api_key = %+v, want scope %s (body %s)", got.APIKey, scope, body)
+			}
+		})
 	}
 }
 

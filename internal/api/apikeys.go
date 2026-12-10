@@ -22,6 +22,7 @@ import (
 type createAPIKeyBody struct {
 	Name      string `json:"name"`
 	Role      string `json:"role"`
+	Scope     string `json:"scope,omitempty" enum:"full,watch" default:"full" doc:"What the key may call. full: every route its role allows. watch: only watchlist upkeep and read routes; a watch key must have role member, and other routes answer 403 with problem type urn:cvert:error:key_scope."`
 	ExpiresAt string `json:"expires_at,omitempty"` // RFC3339; omit for never-expiring key
 }
 
@@ -31,6 +32,7 @@ type createAPIKeyResponse struct {
 	ID        string `json:"id"`
 	Name      string `json:"name"`
 	Role      string `json:"role"`
+	Scope     string `json:"scope" enum:"full,watch" doc:"What the key may call: full, or watch for watchlist upkeep and read routes only."`
 	RawKey    string `json:"raw_key"`              // shown exactly once; store securely
 	ExpiresAt string `json:"expires_at,omitempty"` // RFC3339; omitted when key never expires
 	CreatedAt string `json:"created_at"`
@@ -42,6 +44,7 @@ type apiKeyEntry struct {
 	ID         string `json:"id"`
 	Name       string `json:"name"`
 	Role       string `json:"role"`
+	Scope      string `json:"scope" enum:"full,watch" doc:"What the key may call: full, or watch for watchlist upkeep and read routes only."`
 	ExpiresAt  string `json:"expires_at,omitempty"`
 	LastUsedAt string `json:"last_used_at,omitempty"`
 	RevokedAt  string `json:"revoked_at,omitempty"`
@@ -55,6 +58,13 @@ var validAPIKeyRoles = map[string]bool{
 	"member": true,
 	"admin":  true,
 }
+
+// API key scopes. A full key may call every route its role allows; a watch key may call
+// only watchlist upkeep and read routes, and always has role member.
+const (
+	apiKeyScopeFull  = "full"
+	apiKeyScopeWatch = "watch"
+)
 
 // createAPIKeyHandler handles POST /api/v1/orgs/{org_id}/api-keys.
 // Requires member+. The role in the request body must be ≤ caller's effective role.
@@ -90,6 +100,21 @@ func (srv *Server) createAPIKeyHandler(w http.ResponseWriter, r *http.Request) {
 			&huma.ErrorDetail{Message: "role must be viewer, member, or admin", Location: "body.role"})
 		return
 	}
+	if req.Scope == "" {
+		req.Scope = apiKeyScopeFull
+	}
+	if req.Scope != apiKeyScopeFull && req.Scope != apiKeyScopeWatch {
+		writeProblemWithErrors(w, http.StatusUnprocessableEntity, "validation failed",
+			&huma.ErrorDetail{Message: "scope must be full or watch", Location: "body.scope"})
+		return
+	}
+	// Checked before the role cap below, so a watch request with the wrong role
+	// always gets this 422 and never the role-cap 403.
+	if req.Scope == apiKeyScopeWatch && req.Role != RoleMember.String() {
+		writeProblemWithErrors(w, http.StatusUnprocessableEntity, "validation failed",
+			&huma.ErrorDetail{Message: "watch keys are member keys: role must be member when scope is watch", Location: "body.role"})
+		return
+	}
 	// Enforce role ≤ caller's effective role (no privilege escalation).
 	if parseRole(req.Role) > callerRole {
 		writeProblem(w, http.StatusForbidden, "forbidden: requested role exceeds your role")
@@ -114,7 +139,7 @@ func (srv *Server) createAPIKeyHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	key, err := srv.store.CreateAPIKey(r.Context(), orgID, callerID, keyHash, req.Name, req.Role, "full", expiresAt)
+	key, err := srv.store.CreateAPIKey(r.Context(), orgID, callerID, keyHash, req.Name, req.Role, req.Scope, expiresAt)
 	if err != nil {
 		slog.ErrorContext(r.Context(), "create api key", "error", err)
 		writeProblem(w, http.StatusInternalServerError, "internal error")
@@ -125,6 +150,7 @@ func (srv *Server) createAPIKeyHandler(w http.ResponseWriter, r *http.Request) {
 		ID:        key.ID.String(),
 		Name:      key.Name,
 		Role:      key.Role,
+		Scope:     key.Scope,
 		RawKey:    rawKey,
 		CreatedAt: key.CreatedAt.Format(time.RFC3339),
 	}
@@ -139,7 +165,7 @@ func (srv *Server) createAPIKeyHandler(w http.ResponseWriter, r *http.Request) {
 			ActorIP:  clientIP(r.Context()),
 			UserID:   &callerID,
 			OrgID:    &orgID,
-			Details:  map[string]any{"key_name": req.Name, "role": req.Role},
+			Details:  map[string]any{"key_name": req.Name, "role": req.Role, "scope": req.Scope},
 		})
 	}
 
@@ -152,7 +178,7 @@ func (srv *Server) createAPIKeyHandler(w http.ResponseWriter, r *http.Request) {
 		EntityID:   key.ID.String(),
 		EntityName: key.Name,
 		Success:    true,
-		NewState:   map[string]any{"name": req.Name, "role": req.Role, "expires_at": req.ExpiresAt},
+		NewState:   map[string]any{"name": req.Name, "role": req.Role, "scope": req.Scope, "expires_at": req.ExpiresAt},
 	})
 }
 
@@ -178,6 +204,7 @@ func (srv *Server) listAPIKeysHandler(w http.ResponseWriter, r *http.Request) {
 			ID:        k.ID.String(),
 			Name:      k.Name,
 			Role:      k.Role,
+			Scope:     k.Scope,
 			CreatedAt: k.CreatedAt.Format(time.RFC3339),
 		}
 		if k.ExpiresAt.Valid {

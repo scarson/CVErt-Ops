@@ -7,12 +7,17 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/google/uuid"
 
+	"github.com/scarson/cvert-ops/internal/audit"
+	"github.com/scarson/cvert-ops/internal/secure"
 	"github.com/scarson/cvert-ops/internal/testutil"
 )
 
@@ -610,5 +615,255 @@ func TestCreateAPIKey_ValidationError_ProblemJSON(t *testing.T) {
 	err0, _ := errs[0].(map[string]any)
 	if err0["location"] != "body.name" {
 		t.Errorf("errors[0].location = %v, want body.name", err0["location"])
+	}
+}
+
+// ── Key scope ─────────────────────────────────────────────────────────────────
+
+// decodeCreatedKeyScope decodes a 201 create response and returns its scope.
+func decodeCreatedKeyScope(t *testing.T, resp *http.Response) string {
+	t.Helper()
+	if resp.StatusCode != http.StatusCreated {
+		b, _ := io.ReadAll(resp.Body)
+		t.Fatalf("create api key: got %d, want 201 (body %s)", resp.StatusCode, b)
+	}
+	var out struct {
+		Scope *string `json:"scope"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
+		t.Fatalf("decode response: %v", err)
+	}
+	if out.Scope == nil {
+		t.Fatal("scope missing from create response")
+	}
+	return *out.Scope
+}
+
+// assertValidationLocation checks that resp is a 422 problem whose first error is at location,
+// and that the error's message contains each of wantInMessage.
+func assertValidationLocation(t *testing.T, resp *http.Response, location string, wantInMessage ...string) {
+	t.Helper()
+	b, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode != http.StatusUnprocessableEntity {
+		t.Fatalf("got %d, want 422 at %s (body %s)", resp.StatusCode, location, b)
+	}
+	var problem struct {
+		Errors []struct {
+			Location string `json:"location"`
+			Message  string `json:"message"`
+		} `json:"errors"`
+	}
+	if err := json.Unmarshal(b, &problem); err != nil {
+		t.Fatalf("decode problem: %v (body %s)", err, b)
+	}
+	if len(problem.Errors) == 0 || problem.Errors[0].Location != location {
+		t.Fatalf("errors = %+v, want first error at %s", problem.Errors, location)
+	}
+	for _, want := range wantInMessage {
+		if !strings.Contains(problem.Errors[0].Message, want) {
+			t.Errorf("errors[0].message = %q, want it to contain %q", problem.Errors[0].Message, want)
+		}
+	}
+}
+
+// addOrgMemberAndLogin registers a user, adds them to orgID with role, and returns their access token.
+func addOrgMemberAndLogin(t *testing.T, ctx context.Context, ts *httptest.Server, db *testutil.TestDB, orgID uuid.UUID, email, role string) string {
+	t.Helper()
+	reg := doRegister(t, ctx, ts, email, "test-password-5678")
+	userID, _ := uuid.Parse(reg.UserID)
+	if err := db.CreateOrgMember(ctx, orgID, userID, role); err != nil {
+		t.Fatalf("add %s as %s: %v", email, role, err)
+	}
+	loginResp := doLogin(t, ctx, ts, email, "test-password-5678")
+	defer loginResp.Body.Close() //nolint:errcheck,gosec // G104
+	return cookieValue(loginResp, "access_token")
+}
+
+// TestCreateAPIKey_WatchScope verifies that a member can create a member-role watch key.
+func TestCreateAPIKey_WatchScope(t *testing.T) {
+	t.Parallel()
+	db := testutil.NewTestDB(t)
+	ctx := context.Background()
+	_, ts := newRegisterServer(t, db, "open")
+
+	aliceReg := doRegister(t, ctx, ts, "alice@example.com", "test-password-1234")
+	aliceOrgID, _ := uuid.Parse(aliceReg.OrgID)
+	bobToken := addOrgMemberAndLogin(t, ctx, ts, db, aliceOrgID, "bob@example.com", "member")
+
+	resp := doCreateAPIKeyRaw(t, ctx, ts, bobToken, aliceReg.OrgID, `{"name":"agent","role":"member","scope":"watch"}`)
+	defer resp.Body.Close() //nolint:errcheck,gosec // G104
+	if got := decodeCreatedKeyScope(t, resp); got != "watch" {
+		t.Errorf("scope = %q, want watch", got)
+	}
+}
+
+// TestCreateAPIKey_DefaultScopeFull verifies that a key created without a scope, or with
+// an empty one, is a full key.
+func TestCreateAPIKey_DefaultScopeFull(t *testing.T) {
+	t.Parallel()
+	db := testutil.NewTestDB(t)
+	ctx := context.Background()
+	_, ts := newRegisterServer(t, db, "open")
+
+	aliceReg := doRegister(t, ctx, ts, "alice@example.com", "test-password-1234")
+	loginResp := doLogin(t, ctx, ts, "alice@example.com", "test-password-1234")
+	defer loginResp.Body.Close() //nolint:errcheck,gosec // G104
+	accessToken := cookieValue(loginResp, "access_token")
+
+	for name, body := range map[string]string{
+		"omitted": `{"name":"no scope","role":"member"}`,
+		"empty":   `{"name":"empty scope","role":"member","scope":""}`,
+	} {
+		resp := doCreateAPIKeyRaw(t, ctx, ts, accessToken, aliceReg.OrgID, body)
+		got := decodeCreatedKeyScope(t, resp)
+		resp.Body.Close() //nolint:errcheck,gosec // G104
+		if got != "full" {
+			t.Errorf("%s: scope = %q, want full", name, got)
+		}
+	}
+}
+
+// TestCreateAPIKey_WatchScopeRequiresMemberRole verifies that a watch key with any role but
+// member is refused with 422 at body.role, and that this check runs before the check that
+// the requested role does not exceed the caller's role.
+func TestCreateAPIKey_WatchScopeRequiresMemberRole(t *testing.T) {
+	t.Parallel()
+	db := testutil.NewTestDB(t)
+	ctx := context.Background()
+	_, ts := newRegisterServer(t, db, "open")
+
+	aliceReg := doRegister(t, ctx, ts, "alice@example.com", "test-password-1234")
+	aliceOrgID, _ := uuid.Parse(aliceReg.OrgID)
+	aliceLoginResp := doLogin(t, ctx, ts, "alice@example.com", "test-password-1234")
+	defer aliceLoginResp.Body.Close() //nolint:errcheck,gosec // G104
+	ownerToken := cookieValue(aliceLoginResp, "access_token")
+	adminToken := addOrgMemberAndLogin(t, ctx, ts, db, aliceOrgID, "carol@example.com", "admin")
+	memberToken := addOrgMemberAndLogin(t, ctx, ts, db, aliceOrgID, "bob@example.com", "member")
+
+	cases := []struct {
+		name  string
+		token string
+		role  string
+	}{
+		{"owner requests viewer", ownerToken, "viewer"},
+		{"owner requests admin", ownerToken, "admin"},
+		{"admin requests admin", adminToken, "admin"},
+		{"member requests viewer", memberToken, "viewer"},
+		// Without the watch-scope check first, this would be the role-cap 403.
+		{"member requests admin", memberToken, "admin"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			body := fmt.Sprintf(`{"name":"watcher","role":%q,"scope":"watch"}`, tc.role)
+			resp := doCreateAPIKeyRaw(t, ctx, ts, tc.token, aliceReg.OrgID, body)
+			defer resp.Body.Close() //nolint:errcheck,gosec // G104
+			assertValidationLocation(t, resp, "body.role", "watch keys are member keys")
+		})
+	}
+}
+
+// TestCreateAPIKey_InvalidScope verifies that an unknown scope is refused with 422 at body.scope.
+func TestCreateAPIKey_InvalidScope(t *testing.T) {
+	t.Parallel()
+	db := testutil.NewTestDB(t)
+	ctx := context.Background()
+	_, ts := newRegisterServer(t, db, "open")
+
+	aliceReg := doRegister(t, ctx, ts, "alice@example.com", "test-password-1234")
+	loginResp := doLogin(t, ctx, ts, "alice@example.com", "test-password-1234")
+	defer loginResp.Body.Close() //nolint:errcheck,gosec // G104
+	accessToken := cookieValue(loginResp, "access_token")
+
+	for _, scope := range []string{"admin", "WATCH", "Full"} {
+		t.Run(scope, func(t *testing.T) {
+			body := fmt.Sprintf(`{"name":"bad scope","role":"member","scope":%q}`, scope)
+			resp := doCreateAPIKeyRaw(t, ctx, ts, accessToken, aliceReg.OrgID, body)
+			defer resp.Body.Close() //nolint:errcheck,gosec // G104
+			assertValidationLocation(t, resp, "body.scope", "full", "watch")
+		})
+	}
+}
+
+// TestListAPIKeys_Scope verifies that list entries report each key's scope.
+func TestListAPIKeys_Scope(t *testing.T) {
+	t.Parallel()
+	db := testutil.NewTestDB(t)
+	ctx := context.Background()
+	_, ts := newRegisterServer(t, db, "open")
+
+	aliceReg := doRegister(t, ctx, ts, "alice@example.com", "test-password-1234")
+	loginResp := doLogin(t, ctx, ts, "alice@example.com", "test-password-1234")
+	defer loginResp.Body.Close() //nolint:errcheck,gosec // G104
+	accessToken := cookieValue(loginResp, "access_token")
+
+	for _, body := range []string{
+		`{"name":"full key","role":"admin"}`,
+		`{"name":"watch key","role":"member","scope":"watch"}`,
+	} {
+		resp := doCreateAPIKeyRaw(t, ctx, ts, accessToken, aliceReg.OrgID, body)
+		decodeCreatedKeyScope(t, resp)
+		resp.Body.Close() //nolint:errcheck,gosec // G104
+	}
+
+	listResp := doListAPIKeys(t, ctx, ts, accessToken, aliceReg.OrgID)
+	defer listResp.Body.Close() //nolint:errcheck,gosec // G104
+	if listResp.StatusCode != http.StatusOK {
+		t.Fatalf("list api keys: got %d, want 200", listResp.StatusCode)
+	}
+	var envelope struct {
+		Items []map[string]any `json:"items"`
+	}
+	if err := json.NewDecoder(listResp.Body).Decode(&envelope); err != nil {
+		t.Fatalf("decode list: %v", err)
+	}
+	got := map[any]any{}
+	for _, entry := range envelope.Items {
+		got[entry["name"]] = entry["scope"]
+	}
+	if got["full key"] != "full" || got["watch key"] != "watch" {
+		t.Errorf("scopes by name = %v, want full key: full, watch key: watch", got)
+	}
+}
+
+// TestCreateAPIKey_ScopeInAuditAndSecurityEvent verifies that the create audit entry and
+// the api key created security event both record the key's scope.
+func TestCreateAPIKey_ScopeInAuditAndSecurityEvent(t *testing.T) {
+	t.Parallel()
+	db := testutil.NewTestDB(t)
+	ctx := context.Background()
+	srv, ts, ew := newMFAServerWithEvents(t, db)
+	aw := audit.NewWriter(db.Store, slog.Default())
+	srv.auditWriter = aw
+
+	reg := doRegister(t, ctx, ts, "scope-events@example.com", "test-password-1234")
+	orgID, _ := uuid.Parse(reg.OrgID)
+	loginResp := doLogin(t, ctx, ts, "scope-events@example.com", "test-password-1234")
+	defer loginResp.Body.Close() //nolint:errcheck,gosec // G104
+	token := cookieValue(loginResp, "access_token")
+
+	resp := doCreateAPIKeyRaw(t, ctx, ts, token, reg.OrgID, `{"name":"agent","role":"member","scope":"watch"}`)
+	defer resp.Body.Close() //nolint:errcheck,gosec // G104
+	decodeCreatedKeyScope(t, resp)
+
+	aw.Flush()
+	entry := findAuditEntry(t, db, orgID, "api_key", "create")
+	if entry == nil {
+		t.Fatal("no audit entry for api_key create")
+	}
+	var state map[string]any
+	if err := json.Unmarshal(entry.NewState, &state); err != nil {
+		t.Fatalf("unmarshal new_state: %v", err)
+	}
+	if state["scope"] != "watch" {
+		t.Errorf("audit new_state scope = %v, want watch", state["scope"])
+	}
+
+	events := flushAndQueryEvents(t, ew, db, secure.EventAuthAPIKeyCreated)
+	if len(events) != 1 {
+		t.Fatalf("got %d %s events, want 1", len(events), secure.EventAuthAPIKeyCreated)
+	}
+	details, _ := events[0]["details"].(map[string]any)
+	if details["scope"] != "watch" {
+		t.Errorf("event details = %v, want scope watch", details)
 	}
 }

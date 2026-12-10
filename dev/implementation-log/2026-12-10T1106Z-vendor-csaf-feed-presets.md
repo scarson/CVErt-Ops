@@ -27,6 +27,16 @@ Design and vendor survey: `dev/plans/2026-12-10-vendor-csaf-feed-presets-design.
 - Oracle's RSS file moves from `/docs/tech/` to `/a/tech/docs/` by 301, and lists documents under both paths.
 - Vendors serve `changes.csv` as `application/octet-stream` and CISA's ROLIE feed as `text/plain`; the index fetch does not check Content-Type.
 
+## Review
+
+Three `codex exec --yolo` rounds on the pull request, each finding reproduced by a test before its fix:
+
+- Round 1: a draft published unchanged was never merged; document redirects could leave `document_prefix`; whole-index re-stamps before every run could starve the documents behind the leading ones (fixed with passes, ledger `p` and cursor `pass_id`); U+0000 in unmodeled fields failed the `jsonb` insert; ROLIE decoded every entry before the entry cap.
+- Round 2: the prefix check compared escaped URLs, so `%2e%2e` passed; a split document was stranded when its index time rolled back; only empty pages were time-bounded.
+- Round 3: invalid UTF-8 and unpaired surrogates in a raw payload still failed the insert. Raw payloads are now always decoded and encoded again. The JSON format's `raw_payload` mapping had the same defect before this change and is fixed with it.
+
+Not fixed here: the MITRE, OSV and Red Hat adapters store upstream bytes as raw payloads (`io.ReadAll`), so the same text would fail their merges.
+
 ## Quality checks
 
 - `go test ./internal/feed/generic/ ./internal/feed/csaf/ ./internal/feed/msrc/ ./cmd/cvert-ops/ ./internal/config/`: pass, including golden tests for all seven presets and a merge integration test.

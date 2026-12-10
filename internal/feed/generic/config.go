@@ -15,6 +15,11 @@ import (
 
 // Config defines the YAML configuration for a single generic feed.
 type Config struct {
+	// Preset names an embedded vendor preset this config starts from; the
+	// file's own fields override the preset's.
+	Preset string `yaml:"preset"`
+	// Title is a display name for the feed, such as a vendor's advisory list.
+	Title      string           `yaml:"title"`
 	Name       string           `yaml:"name"`
 	URL        string           `yaml:"url"`
 	Schedule   string           `yaml:"schedule"`
@@ -87,8 +92,37 @@ type MappingConfig struct {
 	Fields map[string]string `yaml:"fields"` // canonical field name → gjson path
 }
 
-// ParseConfig parses a YAML byte slice into a Config, applying defaults.
+// ParseConfig parses a YAML byte slice into a Config, applying defaults. A
+// config with a preset key starts from that embedded preset instead of the
+// defaults, so it sets only the fields it changes.
 func ParseConfig(data []byte) (*Config, error) {
+	return parseConfig(data, Preset)
+}
+
+// parseConfig parses a config, resolving a preset key with lookup. lookup is
+// nil for the embedded presets themselves, which cannot name a preset.
+func parseConfig(data []byte, lookup func(string) (Config, bool)) (*Config, error) {
+	var probe struct {
+		Preset string `yaml:"preset"`
+	}
+	if err := yaml.Unmarshal(data, &probe); err != nil {
+		return nil, fmt.Errorf("parse yaml: %w", err)
+	}
+	if probe.Preset != "" {
+		if lookup == nil {
+			return nil, fmt.Errorf("a preset cannot name another preset")
+		}
+		p, ok := lookup(probe.Preset)
+		if !ok {
+			return nil, fmt.Errorf("unknown preset %q", probe.Preset)
+		}
+		cfg := &p
+		if err := yaml.Unmarshal(data, cfg); err != nil {
+			return nil, fmt.Errorf("parse yaml: %w", err)
+		}
+		return cfg, nil
+	}
+
 	cfg := &Config{
 		RateLimit:  1,
 		Timeout:    "30s",
@@ -277,12 +311,28 @@ func validateCron(expr string) error {
 // each one. Returns valid configs and accumulated errors separately. Invalid
 // configs produce errors but do not prevent valid ones from loading.
 func LoadDir(dir string) ([]Config, []error) {
+	files, errs := loadDirFiles(dir)
+	configs := make([]Config, 0, len(files))
+	for _, f := range files {
+		configs = append(configs, f.cfg)
+	}
+	return configs, errs
+}
+
+// feedFile is a valid config read from a feeds directory, with its file name.
+type feedFile struct {
+	name string
+	cfg  Config
+}
+
+// loadDirFiles is LoadDir keeping each config's file name.
+func loadDirFiles(dir string) ([]feedFile, []error) {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		return nil, []error{fmt.Errorf("read feeds directory %q: %w", dir, err)}
 	}
 
-	var configs []Config
+	var configs []feedFile
 	var errs []error
 
 	for _, entry := range entries {
@@ -313,7 +363,7 @@ func LoadDir(dir string) ([]Config, []error) {
 			continue
 		}
 
-		configs = append(configs, *cfg)
+		configs = append(configs, feedFile{name: name, cfg: *cfg})
 	}
 
 	return configs, errs

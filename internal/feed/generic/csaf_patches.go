@@ -183,13 +183,20 @@ func (s *csafScore) fields() (*float64, *string) {
 	return &score, &vec
 }
 
-// csafDescription returns the text of the vulnerability's first description
-// or summary note, or nil if it has neither.
+// descriptionNoteKinds are the note categories read as a vulnerability's
+// description, most preferred first. HPE Aruba writes its text only in a
+// details note.
+var descriptionNoteKinds = []string{"description", "summary", "details"}
+
+// csafDescription returns the text of the vulnerability's first note of the
+// most preferred description kind it has, or nil if it has none.
 func csafDescription(vuln csaf.Vulnerability) *string {
-	for _, note := range vuln.Notes {
-		if kind := note.Kind(); kind == "description" || kind == "summary" {
-			desc := feed.StripNullBytes(note.Text)
-			return &desc
+	for _, kind := range descriptionNoteKinds {
+		for _, note := range vuln.Notes {
+			if note.Kind() == kind {
+				desc := feed.StripNullBytes(note.Text)
+				return &desc
+			}
 		}
 	}
 	return nil

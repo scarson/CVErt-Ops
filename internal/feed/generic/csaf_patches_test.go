@@ -53,6 +53,26 @@ func TestDocumentPatches_DescriptionFromCategoryNote(t *testing.T) {
 	assert.Equal(t, "Oracle text", *d.patches[0].DescriptionPrimary)
 }
 
+func TestDocumentPatches_DescriptionPrefersDescriptionThenSummaryThenDetails(t *testing.T) {
+	t.Parallel()
+	doc := func(notes string) string {
+		return `{"document": {"tracking": {"id": "A"}}, "vulnerabilities": [{"cve": "CVE-2026-0001", "notes": [` + notes + `]}]}`
+	}
+	for name, tc := range map[string]struct{ notes, want string }{
+		"description over summary": {`{"category": "summary", "text": "S"}, {"category": "description", "text": "D"}`, "D"},
+		"summary over details":     {`{"category": "details", "text": "X"}, {"category": "summary", "text": "S"}`, "S"},
+		"details alone (HPE)":      {`{"category": "other", "text": "O"}, {"category": "details", "text": "X"}`, "X"},
+	} {
+		d, err := documentPatches([]byte(doc(tc.notes)), testDocURL)
+		require.NoError(t, err, name)
+		require.NotNil(t, d.patches[0].DescriptionPrimary, name)
+		assert.Equal(t, tc.want, *d.patches[0].DescriptionPrimary, name)
+	}
+	d, err := documentPatches([]byte(doc(`{"category": "faq", "text": "F"}`)), testDocURL)
+	require.NoError(t, err)
+	assert.Nil(t, d.patches[0].DescriptionPrimary, "an FAQ is not a description")
+}
+
 func TestDocumentPatches_RepeatedCVEBecomesOnePatch(t *testing.T) {
 	t.Parallel()
 	// Fortinet repeats one CVE once per affected product.

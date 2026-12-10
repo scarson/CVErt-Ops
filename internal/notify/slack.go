@@ -196,15 +196,17 @@ func marshalSlackMessage(msg slackMessage) ([]byte, error) {
 
 // slackHeading returns the header text and the fallback text for title followed by
 // suffix. The title is put on one line and cut so the header fits Slack's header
-// limit; a blank title reads "CVErt Ops". The header block is plain_text, in which
-// Slack renders no mentions or links, so it holds the title as written. The fallback
-// is rendered like mrkdwn, so it holds the title escaped.
+// limit, measured on its escaped form: the header is within the limit whether Slack
+// counts the characters as written or escaped. A blank title reads "CVErt Ops". The
+// header block is plain_text, in which Slack renders no mentions or links, so it
+// holds the title as written. The fallback is rendered like mrkdwn, so it holds the
+// title escaped. suffix holds no character slackEscape changes.
 func slackHeading(title, suffix string) (header, fallback string) {
 	title = strings.TrimSpace(replaceHiddenRunes(title))
 	if title == "" {
 		title = "CVErt Ops"
 	}
-	title = cutToSlackLen(title, slackHeaderMaxLen-slackLen(suffix))
+	title = cutToEscapedSlackLen(title, slackHeaderMaxLen-slackLen(suffix))
 	return title + suffix, slackEscape(title) + suffix
 }
 
@@ -245,8 +247,10 @@ func slackCVESection(s cveSnapshot, reason, baseURL string) string {
 }
 
 // slackCVEID returns the bold CVE ID, linked to baseURL/cves/<id> when baseURL is set
-// and the ID matches slackLinkableCVEID. Any other ID is put on one line, escaped and
-// not linked; an empty one reads "(no ID)".
+// and the ID matches slackLinkableCVEID. Any other ID is put on one line and not
+// linked; an empty one reads "(no ID)". An ID that is not a CVE ID is shown in a code
+// span, as an unrecognised severity is, so it cannot draw emoji such as the KEV marker
+// or end the bold; a backtick, which would end the span, becomes a quote.
 func slackCVEID(id, baseURL string) string {
 	if baseURL != "" && slackLinkableCVEID.MatchString(id) {
 		return "*<" + cveDetailURL(slackLinkTarget(baseURL), id) + "|" + id + ">*"
@@ -255,7 +259,11 @@ func slackCVEID(id, baseURL string) string {
 	if label == "" {
 		return "*(no ID)*"
 	}
-	return "*" + slackEscape(truncateRunes(label, slackIDMaxRunes, slackEllipsis)) + "*"
+	if slackLinkableCVEID.MatchString(label) {
+		return "*" + label + "*"
+	}
+	label = strings.ReplaceAll(label, "`", "'")
+	return "`" + slackEscape(truncateRunes(label, slackIDMaxRunes, slackEllipsis)) + "`"
 }
 
 // slackSeverity returns a coloured emoji and a label for a severity, compared
@@ -353,20 +361,35 @@ func slackRuneLen(r rune) int {
 	return max(utf16.RuneLen(r), 1)
 }
 
-// cutToSlackLen returns s when slackLen(s) is at most maxLen; otherwise the longest
-// prefix of whole runes that leaves room for slackEllipsis, followed by it.
-func cutToSlackLen(s string, maxLen int) string {
-	if slackLen(s) <= maxLen {
+// slackEscapedRuneLen returns slackLen(slackEscape(string(r))): the length r takes
+// once escaped.
+func slackEscapedRuneLen(r rune) int {
+	switch r {
+	case '&':
+		return len("&amp;")
+	case '<', '>':
+		return len("&lt;")
+	default:
+		return slackRuneLen(r)
+	}
+}
+
+// cutToEscapedSlackLen returns s when slackLen(slackEscape(s)) is at most maxLen;
+// otherwise the longest prefix of whole runes whose escaped form leaves room for
+// slackEllipsis, followed by it. The result is not escaped. Text cut this way is
+// within maxLen whether Slack counts it as written or escaped.
+func cutToEscapedSlackLen(s string, maxLen int) string {
+	if slackLen(slackEscape(s)) <= maxLen {
 		return s
 	}
 	var b strings.Builder
 	n := 0
 	for _, r := range s {
-		if n+slackRuneLen(r) > maxLen-slackLen(slackEllipsis) {
+		if n+slackEscapedRuneLen(r) > maxLen-slackLen(slackEllipsis) {
 			break
 		}
 		b.WriteRune(r)
-		n += slackRuneLen(r)
+		n += slackEscapedRuneLen(r)
 	}
 	b.WriteString(slackEllipsis)
 	return b.String()

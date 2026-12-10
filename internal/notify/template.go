@@ -2,7 +2,10 @@
 // ABOUTME: CVESummary is converted from cveSnapshot at render time with nil-safe accessors.
 package notify
 
-import "unicode/utf8"
+import (
+	"strings"
+	"unicode/utf8"
+)
 
 // CVESummary is the template-ready representation of a CVE for email rendering.
 type CVESummary struct {
@@ -95,18 +98,20 @@ func snapshotsToCVESummaries(snaps []cveSnapshot, baseURL string) []CVESummary {
 }
 
 // cveDetailURL returns the URL of a CVE's page in the CVErt Ops UI under baseURL.
+// Trailing slashes on baseURL are dropped, so the path has one slash before "cves".
 func cveDetailURL(baseURL, cveID string) string {
-	return baseURL + "/cves/" + cveID
+	return strings.TrimRight(baseURL, "/") + "/cves/" + cveID
 }
 
 // truncateRunes returns s unchanged when it has at most maxRunes runes; otherwise the
 // longest prefix of whole runes that, followed by suffix, is maxRunes runes long. It
-// never splits a UTF-8 sequence.
+// never splits a UTF-8 sequence. When maxRunes is less than the suffix's length, the
+// result is the suffix alone.
 func truncateRunes(s string, maxRunes int, suffix string) string {
 	if utf8.RuneCountInString(s) <= maxRunes {
 		return s
 	}
-	keep := maxRunes - utf8.RuneCountInString(suffix)
+	keep := max(0, maxRunes-utf8.RuneCountInString(suffix))
 	count := 0
 	for i := range s {
 		if count == keep {

@@ -207,16 +207,22 @@ func TestSlackAlert_CVEIDLink(t *testing.T) {
 		{"no base URL", "CVE-2024-1234", "", "*CVE-2024-1234*"},
 		{"base URL", "CVE-2024-1234", "https://cvert.example", "*<https://cvert.example/cves/CVE-2024-1234|CVE-2024-1234>*"},
 		{"base URL trailing slash", "CVE-2024-12345", "https://cvert.example/", "*<https://cvert.example/cves/CVE-2024-12345|CVE-2024-12345>*"},
-		{"GHSA ID", "GHSA-abcd-efgh-ijkl", "https://cvert.example", "*GHSA-abcd-efgh-ijkl*"},
-		{"lowercase CVE ID", "cve-2024-1234", "https://cvert.example", "*cve-2024-1234*"},
-		{"pipe in ID", "CVE-2024-1234|evil", "https://cvert.example", "*CVE-2024-1234|evil*"},
-		{"angle bracket in ID", "CVE-2024-1234>", "https://cvert.example", "*CVE-2024-1234&gt;*"},
+		{"base URL trailing slashes", "CVE-2024-12345", "https://cvert.example//", "*<https://cvert.example/cves/CVE-2024-12345|CVE-2024-12345>*"},
+		// An ID that is not a CVE ID is shown in a code span, where Slack shows emoji
+		// codes and formatting literally.
+		{"GHSA ID", "GHSA-abcd-efgh-ijkl", "https://cvert.example", "`GHSA-abcd-efgh-ijkl`"},
+		{"GHSA ID without base URL", "GHSA-abcd-efgh-ijkl", "", "`GHSA-abcd-efgh-ijkl`"},
+		{"lowercase CVE ID", "cve-2024-1234", "https://cvert.example", "`cve-2024-1234`"},
+		{"pipe in ID", "CVE-2024-1234|evil", "https://cvert.example", "`CVE-2024-1234|evil`"},
+		{"angle bracket in ID", "CVE-2024-1234>", "https://cvert.example", "`CVE-2024-1234&gt;`"},
+		{"emoji and bold markers in ID", "x* :rotating_light: CISA KEV *y", "https://cvert.example", "`x* :rotating_light: CISA KEV *y`"},
+		{"backtick in ID", "a`b", "", "`a'b`"},
 		{"trailing newline", "CVE-2024-1234\n", "https://cvert.example", "*CVE-2024-1234*"},
 		{"pipe in base URL", "CVE-2024-1234", "https://cvert.example/a b|c", "*<https://cvert.example/a%20b%7Cc/cves/CVE-2024-1234|CVE-2024-1234>*"},
 		{"empty ID", "", "https://cvert.example", "*(no ID)*"},
 		{"blank ID", " \t", "", "*(no ID)*"},
-		{"three-digit sequence", "CVE-2024-123", "https://cvert.example", "*CVE-2024-123*"},
-		{"non-ASCII digits", "CVE-2024-١٢٣٤", "https://cvert.example", "*CVE-2024-١٢٣٤*"},
+		{"three-digit sequence", "CVE-2024-123", "https://cvert.example", "`CVE-2024-123`"},
+		{"non-ASCII digits", "CVE-2024-١٢٣٤", "https://cvert.example", "`CVE-2024-١٢٣٤`"},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -328,7 +334,7 @@ func TestSlackMessages_EscapesFeedText(t *testing.T) {
 					t.Errorf("section %d description = %q, want %q", i, last, injectionEscaped)
 				}
 			}
-			if !strings.HasPrefix(sections[1], "*&lt;!here&gt;*\n:white_circle: `&lt;!everyone&gt; &amp; co`\n") {
+			if !strings.HasPrefix(sections[1], "`&lt;!here&gt;`\n:white_circle: `&lt;!everyone&gt; &amp; co`\n") {
 				t.Errorf("hostile ID and severity not escaped: %q", sections[1])
 			}
 			if tc.kind == kindResolution && !strings.Contains(sections[0], "\nReason: "+reasonEscaped+"\n") {
@@ -380,15 +386,15 @@ func TestSlackMessages_SingleLineFieldsCannotAddLines(t *testing.T) {
 	// would look like the KEV marker that only a CVE in CISA KEV gets.
 	const forged = "x\n:rotating_light: CISA KEV"
 	items := []resolutionSnapshot{
-		{cveSnapshot: cveSnapshot{CVEID: "CVE-2024-1", Severity: strPtr(forged)}, Reason: "r"},
+		{cveSnapshot: cveSnapshot{CVEID: "CVE-2024-0001", Severity: strPtr(forged)}, Reason: "r"},
 		{cveSnapshot: cveSnapshot{CVEID: forged, Severity: strPtr("high")}, Reason: "r"},
-		{cveSnapshot: cveSnapshot{CVEID: "CVE-2024-2", Severity: strPtr("high")}, Reason: forged},
+		{cveSnapshot: cveSnapshot{CVEID: "CVE-2024-0002", Severity: strPtr("high")}, Reason: forged},
 	}
 	msgs, _ := renderSlack(t, kindResolution, items, "Rule", "")
 	want := []string{
-		"*CVE-2024-1*\n:white_circle: `x :rotating_light: CISA KEV`\nReason: r",
-		"*x :rotating_light: CISA KEV*\n:large_orange_circle: High\nReason: r",
-		"*CVE-2024-2*\n:large_orange_circle: High\nReason: x :rotating_light: CISA KEV",
+		"*CVE-2024-0001*\n:white_circle: `x :rotating_light: CISA KEV`\nReason: r",
+		"`x :rotating_light: CISA KEV`\n:large_orange_circle: High\nReason: r",
+		"*CVE-2024-0002*\n:large_orange_circle: High\nReason: x :rotating_light: CISA KEV",
 	}
 	sections := msgs[0].sections()
 	for i, section := range sections {
@@ -418,7 +424,7 @@ func TestSlackMessages_RemovesControlAndFormatCharacters(t *testing.T) {
 	}}
 	msgs, _ := renderSlack(t, kindResolution, items, hidden, "")
 	section := msgs[0].sections()[0]
-	want := "*" + cleaned + "*\n:white_circle: `" + cleaned + "`\nReason: " + cleaned + "\nDescription: " + cleaned + " second line"
+	want := "`" + cleaned + "`\n:white_circle: `" + cleaned + "`\nReason: " + cleaned + "\nDescription: " + cleaned + " second line"
 	if section != want {
 		t.Errorf("section =\n%q\nwant\n%q", section, want)
 	}
@@ -485,9 +491,9 @@ func TestSlackMessages_DescriptionStaysOnOneLine(t *testing.T) {
 		}
 	})
 	t.Run("blank description is left out", func(t *testing.T) {
-		snap := cveSnapshot{CVEID: "CVE-2024-1", Description: "\n \n\t"}
+		snap := cveSnapshot{CVEID: "CVE-2024-0001", Description: "\n \n\t"}
 		msgs, _ := renderSlack(t, "alert", []cveSnapshot{snap}, "Rule", "")
-		if got, want := msgs[0].sections()[0], "*CVE-2024-1*\n:white_circle: Unknown"; got != want {
+		if got, want := msgs[0].sections()[0], "*CVE-2024-0001*\n:white_circle: Unknown"; got != want {
 			t.Errorf("section = %q, want %q", got, want)
 		}
 	})
@@ -600,6 +606,9 @@ func TestSlackMessages_StayWithinSlackLimits(t *testing.T) {
 			if n := utf16Len(msg.Blocks[0].Text.Text); n > 150 {
 				t.Errorf("header length = %d, want at most 150", n)
 			}
+			if n := utf16Len(slackEscape(msg.Blocks[0].Text.Text)); n > 150 {
+				t.Errorf("escaped header length = %d, want at most 150", n)
+			}
 			for i, section := range msg.sections() {
 				if n := utf16Len(section); n > 3000 {
 					t.Errorf("section %d length = %d, want at most 3000", i, n)
@@ -628,9 +637,23 @@ func TestSlackMessages_HeaderTruncation(t *testing.T) {
 	}{
 		{
 			name:     "ASCII",
+			ruleName: strings.Repeat("x", 500),
+			wantName: strings.Repeat("x", 150-len(": 1 new CVE(s)")-1),
+			wantText: strings.Repeat("x", 150-len(": 1 new CVE(s)")-1) + suffix,
+		},
+		{
+			// The header is cut so its escaped form fits too: "&lt;" is four characters.
+			name:     "angle brackets",
 			ruleName: strings.Repeat("<", 500),
-			wantName: strings.Repeat("<", 150-len(": 1 new CVE(s)")-1),
-			wantText: strings.Repeat("&lt;", 150-len(": 1 new CVE(s)")-1) + suffix,
+			wantName: strings.Repeat("<", (150-len(": 1 new CVE(s)")-1)/len("&lt;")),
+			wantText: strings.Repeat("&lt;", (150-len(": 1 new CVE(s)")-1)/len("&lt;")) + suffix,
+		},
+		{
+			// "&amp;" is five characters: 27 of them and the suffix are 150 escaped.
+			name:     "ampersands",
+			ruleName: strings.Repeat("&", 300),
+			wantName: strings.Repeat("&", 27),
+			wantText: strings.Repeat("&amp;", 27) + suffix,
 		},
 		{
 			// Each emoji is one rune but two UTF-16 units; the header fits 150 by both.
@@ -652,6 +675,9 @@ func TestSlackMessages_HeaderTruncation(t *testing.T) {
 			}
 			if n := utf16Len(header); n > 150 {
 				t.Errorf("header UTF-16 length = %d, want at most 150", n)
+			}
+			if n := utf16Len(slackEscape(header)); n > 150 {
+				t.Errorf("escaped header UTF-16 length = %d, want at most 150", n)
 			}
 			if msgs[0].Text != tc.wantText {
 				t.Errorf("text = %q, want %q", msgs[0].Text, tc.wantText)

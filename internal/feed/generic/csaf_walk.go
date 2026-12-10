@@ -12,6 +12,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/url"
+	"path"
 	"slices"
 	"strings"
 	"time"
@@ -22,10 +23,10 @@ import (
 // maxIndexEntries caps the documents one index may list.
 const maxIndexEntries = 100_000
 
-// defaultEmptyPageBudget is how long one page keeps visiting unchanged
-// documents while it holds no patch. The ingest handler starts a page only
-// with three minutes of job time left (ingest.pageReserve).
-const defaultEmptyPageBudget = 90 * time.Second
+// defaultPageBudget is how long one page keeps visiting documents. The
+// ingest handler starts a page only with three minutes of job time left
+// (ingest.pageReserve), and the page's patches must still be merged in it.
+const defaultPageBudget = 90 * time.Second
 
 // csafCursor is the sync state of a CSAF index feed.
 type csafCursor struct {
@@ -114,6 +115,12 @@ func (a *Adapter) fetchCSAFIndex(ctx context.Context, cursorJSON json.RawMessage
 
 	var candidates []listedDoc
 	for _, d := range listed {
+		if d.url == cur.Doc {
+			// A document split across pages is finished whatever its index
+			// time now says.
+			candidates = append(candidates, d)
+			continue
+		}
 		rec := cur.Docs[d.url]
 		if rec.P == cur.PassID {
 			continue // visited in this pass
@@ -133,11 +140,14 @@ func (a *Adapter) fetchCSAFIndex(ctx context.Context, cursorJSON json.RawMessage
 		return cmp.Or(x.updated.Compare(y.updated), cmp.Compare(x.url, y.url))
 	})
 
-	// The ingest handler ends a run on an empty page, so a page that is not the
-	// last holds at least one patch: while the page is empty, visits continue
-	// past docLimit until emptyPageBudget is spent. A page still empty then is
-	// returned as the last page of this run; the ledger keeps its visits, and
-	// the next run goes on from there.
+	// A page ends after docLimit visits once it holds a patch, at patchLimit
+	// patches, or when pageBudget is spent, whichever comes first, so a slow
+	// rate limit cannot make one page outlast the job. The ingest handler ends
+	// a run on an empty page, so a page that is not the last holds at least
+	// one patch: while the page is empty, visits continue past docLimit until
+	// the budget is spent. A page still empty then is returned as the last
+	// page of this run; the ledger keeps its visits, and the next run goes on
+	// from there.
 	docLimit := cmp.Or(a.cfg.CSAF.DocumentsPerPage, defaultCSAFDocumentsPerPage)
 	patchLimit := cmp.Or(a.cfg.CSAF.PatchesPerPage, defaultCSAFPatchesPerPage)
 	fetchedAt := time.Now().UTC()
@@ -148,7 +158,7 @@ func (a *Adapter) fetchCSAFIndex(ctx context.Context, cursorJSON json.RawMessage
 		if len(patches) >= patchLimit || (visited >= docLimit && len(patches) > 0) {
 			break
 		}
-		if visited > 0 && len(patches) == 0 && time.Since(started) >= a.emptyPageBudget {
+		if visited > 0 && time.Since(started) >= a.pageBudget {
 			break
 		}
 		visited++
@@ -258,24 +268,50 @@ func (a *Adapter) listDocuments(ctx context.Context, index string) ([]listedDoc,
 }
 
 // documentURL resolves an index reference against the index URL and reports
-// whether the document may be fetched: https, no user information, the index
-// URL's host and port, and under csaf.document_prefix when one is set. The
-// index is the vendor's file, not the operator's configuration, so it must
-// not be able to send requests elsewhere.
+// whether the document may be fetched (documentAllowed). The index is the
+// vendor's file, not the operator's configuration, so it must not be able to
+// send requests elsewhere.
 func (a *Adapter) documentURL(base *url.URL, ref string) (string, bool) {
 	u, err := base.Parse(ref)
 	if err != nil {
 		return "", false
 	}
 	u.Fragment = ""
-	if u.Scheme != "https" || u.User != nil || u.Host != base.Host {
+	if !a.documentAllowed(u, base.Host) {
 		return "", false
 	}
-	s := u.String()
-	if a.cfg.CSAF.DocumentPrefix != "" && !strings.HasPrefix(s, a.cfg.CSAF.DocumentPrefix) {
-		return "", false
+	return u.String(), true
+}
+
+// documentAllowed reports whether a document URL, listed by the index or
+// reached by a redirect, may be fetched: https, no user information, the host
+// and port host, a path with no dot segments and no encoded ".", "/" or "\"
+// (which a server may decode into a path above the one checked here), and
+// under csaf.document_prefix when one is set, compared on the decoded path.
+func (a *Adapter) documentAllowed(u *url.URL, host string) bool {
+	if u.Scheme != "https" || u.User != nil || u.Host != host {
+		return false
 	}
-	return s, true
+	escaped := strings.ToLower(u.EscapedPath())
+	for _, encoded := range []string{"%2e", "%2f", "%5c"} {
+		if strings.Contains(escaped, encoded) {
+			return false
+		}
+	}
+	if strings.Contains(u.Path, `\`) {
+		return false
+	}
+	if cleaned := path.Clean(u.Path); cleaned != u.Path && cleaned+"/" != u.Path {
+		return false
+	}
+	if a.cfg.CSAF.DocumentPrefix == "" {
+		return true
+	}
+	prefix, err := url.Parse(a.cfg.CSAF.DocumentPrefix)
+	if err != nil || prefix.Host != host {
+		return false
+	}
+	return strings.HasPrefix(u.Path, prefix.Path)
 }
 
 // documentVisit is the outcome of one document request: its validators, and
@@ -379,9 +415,8 @@ func (a *Adapter) checkCSAFRedirect(req *http.Request, via []*http.Request) erro
 	if req.URL.Scheme != "https" || req.URL.Host != first.Host || req.URL.User != nil {
 		return fmt.Errorf("redirect from %s to %s leaves the https origin", first.Redacted(), req.URL.Redacted())
 	}
-	if req.Context().Value(documentRequestKey{}) != nil && a.cfg.CSAF.DocumentPrefix != "" &&
-		!strings.HasPrefix(req.URL.String(), a.cfg.CSAF.DocumentPrefix) {
-		return fmt.Errorf("redirect from %s to %s leaves csaf.document_prefix", first.Redacted(), req.URL.Redacted())
+	if req.Context().Value(documentRequestKey{}) != nil && !a.documentAllowed(req.URL, first.Host) {
+		return fmt.Errorf("redirect from %s to %s is not an allowed document URL", first.Redacted(), req.URL.Redacted())
 	}
 	return nil
 }

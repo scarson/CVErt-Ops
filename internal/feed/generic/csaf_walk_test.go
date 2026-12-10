@@ -222,7 +222,7 @@ func TestCSAFWalk_EmptyStretchPastBudgetEndsTheRunAndResumes(t *testing.T) {
 	// Both re-stamped without change, and no time left for an empty page: the
 	// run ends after one visit, and the next run goes on from there.
 	site.set("a.json,2026-12-08T00:00:00Z\nb.json,2026-12-08T00:00:01Z\n", nil)
-	a.emptyPageBudget = 0
+	a.pageBudget = 0
 	site.resetRequests()
 	res, err := a.Fetch(context.Background(), cursor)
 	require.NoError(t, err)
@@ -271,7 +271,7 @@ func TestCSAFWalk_RestampsEveryRunStillReachTheTail(t *testing.T) {
 	// d changes; then every run re-stamps everything and has time for one
 	// visit to an unchanged document.
 	site.set(index(2), map[string]string{"/csaf/d.json": csafDoc("D", "CVE-2026-0004", "CVE-2026-0005")})
-	a.emptyPageBudget = 0
+	a.pageBudget = 0
 	var merged []string
 	for run := 0; run < 4 && len(merged) == 0; run++ {
 		site.set(index(3+run), nil)
@@ -424,6 +424,9 @@ http://%s/csaf/plain.json,2026-12-01T00:00:00Z
 https://elsewhere.test/csaf/x.json,2026-12-01T00:00:00Z
 https://user@%s/csaf/cred.json,2026-12-01T00:00:00Z
 ../outside.json,2026-12-01T00:00:00Z
+%%2e%%2e/encoded-dots.json,2026-12-01T00:00:00Z
+sub%%2F..%%2F..%%2Fencoded-slash.json,2026-12-01T00:00:00Z
+sub%%5C..%%5C..%%5Cencoded-backslash.json,2026-12-01T00:00:00Z
 `, host, host), map[string]string{
 		"/csaf/ok.json":    csafDoc("OK", "CVE-2026-0001"),
 		"/csaf/plain.json": csafDoc("P", "CVE-2026-0002"),
@@ -434,6 +437,70 @@ https://user@%s/csaf/cred.json,2026-12-01T00:00:00Z
 	pages, _ := fetchAll(t, a, nil)
 	assert.Equal(t, [][]string{{"CVE-2026-0001"}}, pages)
 	assert.Equal(t, []string{"/csaf/ok.json"}, site.docRequests())
+}
+
+func TestCSAFWalk_DocumentRedirectWithEncodedTraversalRefused(t *testing.T) {
+	t.Parallel()
+	// The escaped form starts with the prefix; a server that decodes %2e%2e
+	// would serve the path above it.
+	site := newVendorSite(t)
+	site.srv.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/vendor/csaf/index":
+			fmt.Fprint(w, "a.json,2026-12-01T00:00:00Z\n")
+		case "/vendor/csaf/a.json":
+			http.Redirect(w, r, "/vendor/csaf/%2e%2e/%2e%2e/other-tenant/a.json", http.StatusFound)
+		default:
+			fmt.Fprint(w, csafDoc("X", "CVE-2026-0001"))
+		}
+	})
+	cfg := &Config{
+		Name: "vendor", URL: site.srv.URL + "/vendor/csaf/index", Format: "csaf", RateLimit: 1000, Timeout: "5s",
+		CSAF: CSAFConfig{Index: csafIndexChangesCSV, DocumentPrefix: site.srv.URL + "/vendor/"},
+	}
+	require.NoError(t, cfg.Validate())
+	_, err := NewAdapter(cfg, site.srv.Client()).Fetch(context.Background(), nil)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "redirect")
+}
+
+func TestCSAFWalk_SplitDocumentFinishesWhenIndexTimeRollsBack(t *testing.T) {
+	t.Parallel()
+	site := newVendorSite(t)
+	site.set("big.json,2026-12-01T00:00:00Z\n", map[string]string{
+		"/csaf/big.json": csafDoc("CPU", "CVE-2026-0001", "CVE-2026-0002", "CVE-2026-0003"),
+	})
+	a := site.adapter(csafIndexChangesCSV, func(c *CSAFConfig) { c.PatchesPerPage = 2 })
+	_, cursor := fetchAll(t, a, nil)
+
+	// Revision B starts splitting across pages...
+	site.set("big.json,2026-12-02T00:00:00Z\n", map[string]string{
+		"/csaf/big.json": csafDoc("CPU", "CVE-2026-0004", "CVE-2026-0005", "CVE-2026-0006"),
+	})
+	res, err := a.Fetch(context.Background(), cursor)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"CVE-2026-0004", "CVE-2026-0005"}, cveIDs(res.Patches))
+
+	// ...and the index goes back to the time the ledger holds for revision A.
+	site.set("big.json,2026-12-01T00:00:00Z\n", nil)
+	pages, _ := fetchAll(t, a, res.NextCursor)
+	assert.Equal(t, [][]string{{"CVE-2026-0006"}}, pages, "the split document is finished")
+}
+
+func TestCSAFWalk_PageWithPatchesStopsAtTheTimeBudget(t *testing.T) {
+	t.Parallel()
+	// A slow rate limit must not let one page outlast the job: past the time
+	// budget, a page returns what it has and the next page continues.
+	site := newVendorSite(t)
+	site.set("a.json,2026-12-01T00:00:00Z\nb.json,2026-12-02T00:00:00Z\nc.json,2026-12-03T00:00:00Z\n", map[string]string{
+		"/csaf/a.json": csafDoc("A", "CVE-2026-0001"),
+		"/csaf/b.json": csafDoc("B", "CVE-2026-0002"),
+		"/csaf/c.json": csafDoc("C", "CVE-2026-0003"),
+	})
+	a := site.adapter(csafIndexChangesCSV, nil)
+	a.pageBudget = 0
+	pages, _ := fetchAll(t, a, nil)
+	assert.Equal(t, [][]string{{"CVE-2026-0001"}, {"CVE-2026-0002"}, {"CVE-2026-0003"}}, pages)
 }
 
 func TestCSAFWalk_MissingDocumentFailsThePage(t *testing.T) {

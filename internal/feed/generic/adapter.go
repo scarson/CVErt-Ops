@@ -45,9 +45,9 @@ type Adapter struct {
 	rateLimiter *rate.Limiter
 	// maxBody caps a CSAF index or document body; a longer body is an error.
 	maxBody int64
-	// emptyPageBudget bounds how long a CSAF index page visits documents
+	// pageBudget bounds how long a CSAF index page visits documents
 	// while it holds no patch.
-	emptyPageBudget time.Duration
+	pageBudget time.Duration
 }
 
 // NewAdapter creates a generic feed adapter from a parsed config.
@@ -82,7 +82,7 @@ func NewAdapter(cfg *Config, client *http.Client) *Adapter {
 		client:          client,
 		rateLimiter:     rate.NewLimiter(rate.Limit(rl), 1),
 		maxBody:         maxResponseSize,
-		emptyPageBudget: defaultEmptyPageBudget,
+		pageBudget: defaultPageBudget,
 	}
 	if cfg.Format == "csaf" && cfg.csafIndex() != csafIndexDocument {
 		client.CheckRedirect = a.checkCSAFRedirect

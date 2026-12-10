@@ -305,6 +305,21 @@ describe('CveSearchView', () => {
       expect(mockReplace).toHaveBeenLastCalledWith({ query: { in_cisa_kev: 'true' } })
     })
 
+    it('ignores KEV URL values other than true and removes them from the URL', async () => {
+      mockRouteQuery = { q: 'tomcat', in_cisa_kev: 'false', kev_ransomware_use: 'yes' }
+      const wrapper = await mountView()
+      await flushPromises()
+
+      expect((wrapper.find('#kev-only-filter').element as HTMLInputElement).checked).toBe(false)
+      expect((wrapper.find('#ransomware-only-filter').element as HTMLInputElement).checked).toBe(
+        false,
+      )
+      expect(lastQuery()).not.toHaveProperty('in_cisa_kev')
+      expect(lastQuery()).not.toHaveProperty('kev_ransomware_use')
+      expect(mockReplace).toHaveBeenLastCalledWith({ query: { q: 'tomcat' } })
+      expect(mockPush).not.toHaveBeenCalled()
+    })
+
     it('initializes the KEV filters from URL query params', async () => {
       mockRouteQuery = { in_cisa_kev: 'true', kev_ransomware_use: 'true' }
       const wrapper = await mountView()

@@ -1,5 +1,5 @@
 // ABOUTME: Tests for the CVE detail view page.
-// ABOUTME: Covers API integration, score cards, references, affected products, 404 handling, and loading states.
+// ABOUTME: Covers API integration, score cards, KEV details, references, affected products, 404 handling, and loading states.
 
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { mount, flushPromises } from '@vue/test-utils'
@@ -261,7 +261,7 @@ describe('CveDetailView', () => {
       expect(details.exists()).toBe(true)
       expect(details.text()).toContain('Used in ransomware campaigns')
       expect(details.text()).toContain('Added to KEV: Dec 10, 2021')
-      expect(details.text()).toContain('Remediation due: Dec 24, 2021')
+      expect(details.text()).toContain('CISA due date: Dec 24, 2021')
     })
 
     it('shows the KEV dates without the ransomware line when no ransomware use is known', async () => {
@@ -278,7 +278,7 @@ describe('CveDetailView', () => {
       const details = wrapper.find('[data-testid="kev-details"]')
       expect(details.text()).not.toContain('ransomware')
       expect(details.text()).toContain('Added to KEV: Dec 10, 2021')
-      expect(details.text()).toContain('Remediation due: Dec 24, 2021')
+      expect(details.text()).toContain('CISA due date: Dec 24, 2021')
     })
 
     it('hides KEV details when the CVE is not in KEV', async () => {
@@ -290,7 +290,7 @@ describe('CveDetailView', () => {
       const text = wrapper.text()
       expect(text).not.toContain('Used in ransomware campaigns')
       expect(text).not.toContain('Added to KEV')
-      expect(text).not.toContain('Remediation due')
+      expect(text).not.toContain('CISA due date')
     })
 
     it('shows the stored KEV calendar dates in a time zone west of UTC', async () => {
@@ -312,7 +312,7 @@ describe('CveDetailView', () => {
 
       const details = wrapper.find('[data-testid="kev-details"]')
       expect(details.text()).toContain('Added to KEV: Dec 10, 2021')
-      expect(details.text()).toContain('Remediation due: Dec 24, 2021')
+      expect(details.text()).toContain('CISA due date: Dec 24, 2021')
     })
   })
 

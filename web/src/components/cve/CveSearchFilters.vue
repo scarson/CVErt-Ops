@@ -39,8 +39,8 @@ function onSubmit() {
 </script>
 
 <template>
-  <form class="flex items-end gap-3" @submit.prevent="onSubmit">
-    <div class="flex-1">
+  <form class="flex flex-wrap items-end gap-3" @submit.prevent="onSubmit">
+    <div class="min-w-60 flex-1">
       <label for="cve-search" class="sr-only">Search CVEs</label>
       <div class="relative">
         <Search class="absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" aria-hidden="true" />

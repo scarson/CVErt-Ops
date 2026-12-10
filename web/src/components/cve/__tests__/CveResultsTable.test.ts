@@ -1,5 +1,5 @@
 // ABOUTME: Tests for the CVE results table component.
-// ABOUTME: Covers column rendering, score badges, description truncation, and empty/loading states.
+// ABOUTME: Covers column rendering, score badges, the ransomware marker, description truncation, and empty/loading states.
 
 import { describe, it, expect, vi } from 'vitest'
 import { mount } from '@vue/test-utils'
@@ -140,7 +140,7 @@ describe('CveResultsTable', () => {
       expect(rows[2]!.find('[data-testid="ransomware-marker"]').exists()).toBe(false)
     })
 
-    it('labels the marker for assistive technology and on hover', async () => {
+    it('shows a Ransomware label with a descriptive title', async () => {
       const items = [makeCVE({ in_cisa_kev: true, kev_ransomware_use: true })]
       const wrapper = await mountTable({ items })
 

@@ -100,7 +100,9 @@ function updateUrl() {
   router.replace({ query: urlQuery })
 }
 
+// Rewrites the URL from the filters in use, which drops URL values the view ignores.
 onMounted(() => {
+  updateUrl()
   fetchCves()
 })
 </script>

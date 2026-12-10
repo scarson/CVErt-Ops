@@ -231,7 +231,7 @@ defineExpose({ fetchCve })
           Used in ransomware campaigns
         </span>
         <span v-if="cve.kev_date_added">Added to KEV: {{ formatCalendarDate(cve.kev_date_added) }}</span>
-        <span v-if="cve.kev_due_date">Remediation due: {{ formatCalendarDate(cve.kev_due_date) }}</span>
+        <span v-if="cve.kev_due_date">CISA due date: {{ formatCalendarDate(cve.kev_due_date) }}</span>
       </div>
 
       <!-- CVSS vector -->

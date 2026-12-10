@@ -1,5 +1,5 @@
 // ABOUTME: Tests for the CVE search filters component.
-// ABOUTME: Covers search input rendering, severity filter, and event emission.
+// ABOUTME: Covers search input rendering, severity filter, KEV filters, and event emission.
 
 import { describe, it, expect, vi } from 'vitest'
 import { mount } from '@vue/test-utils'
@@ -130,8 +130,10 @@ describe('CveSearchFilters', () => {
       const ransomware = wrapper.find('#ransomware-only-filter')
       expect(kev.attributes('type')).toBe('checkbox')
       expect(ransomware.attributes('type')).toBe('checkbox')
-      expect(wrapper.text()).toContain('KEV only')
-      expect(wrapper.text()).toContain('Ransomware-linked only')
+      expect((kev.element as HTMLInputElement).labels?.[0]?.textContent).toContain('KEV only')
+      expect((ransomware.element as HTMLInputElement).labels?.[0]?.textContent).toContain(
+        'Ransomware-linked only',
+      )
     })
 
     it('reflects the kevOnly and ransomwareOnly props', async () => {

@@ -3,6 +3,7 @@
 package config
 
 import (
+	"strings"
 	"testing"
 	"time"
 )
@@ -106,6 +107,31 @@ func TestLoadMigration_NeedsOnlyDatabaseURL(t *testing.T) {
 	}
 	if got := cfg.URL(); got != "postgres://admin@localhost/db" {
 		t.Errorf("URL() = %q, want DATABASE_URL_MIGRATE", got)
+	}
+}
+
+// TestLoad_RefusesNotifyMaxConcurrentPerOrgBelowOne covers a per-org delivery limit
+// that would let no delivery run: with 0 every claimed delivery is returned to pending
+// for ever, and a negative value cannot size the per-org slots.
+func TestLoad_RefusesNotifyMaxConcurrentPerOrgBelowOne(t *testing.T) {
+	t.Setenv("DATABASE_URL", "postgres://test:test@localhost/test")
+	t.Setenv("JWT_SECRET", "test-secret-for-defaults")
+
+	for _, value := range []string{"0", "-1"} {
+		t.Setenv("NOTIFY_MAX_CONCURRENT_PER_ORG", value)
+		_, err := Load()
+		if err == nil || !strings.Contains(err.Error(), "NOTIFY_MAX_CONCURRENT_PER_ORG") {
+			t.Errorf("Load with NOTIFY_MAX_CONCURRENT_PER_ORG=%s: err = %v, want an error naming the setting", value, err)
+		}
+	}
+
+	t.Setenv("NOTIFY_MAX_CONCURRENT_PER_ORG", "1")
+	cfg, err := Load()
+	if err != nil {
+		t.Fatalf("Load with NOTIFY_MAX_CONCURRENT_PER_ORG=1: %v", err)
+	}
+	if cfg.NotifyMaxConcurrentPerOrg != 1 {
+		t.Errorf("NotifyMaxConcurrentPerOrg = %d, want 1", cfg.NotifyMaxConcurrentPerOrg)
 	}
 }
 

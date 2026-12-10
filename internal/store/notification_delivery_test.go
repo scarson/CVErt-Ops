@@ -2133,6 +2133,11 @@ func TestReleaseDelivery_KeepsProgressAttemptsAndError(t *testing.T) {
 		t.Errorf("after release: %+v, want %+v", got, want)
 	}
 
+	// The 5s delay is checked above; the next claim need not wait it out.
+	if _, err := s.DB().ExecContext(ctx,
+		"UPDATE notification_deliveries SET send_after = now() - interval '1 minute' WHERE id = $1", first.ID); err != nil {
+		t.Fatalf("make delivery due: %v", err)
+	}
 	third := s.ClaimDeliveryWhenDue(t, ctx, first.ID)
 	alreadySent, owned, err := s.BeginChunkedDelivery(ctx, third, "dest-a")
 	if err != nil || !owned || alreadySent != 2 {

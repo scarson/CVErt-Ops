@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"sync"
 	"testing"
 	"time"
@@ -41,6 +42,66 @@ func deliveryForRule(t *testing.T, s *testutil.TestDB, ctx context.Context, rule
 		t.Fatalf("read delivery for rule %v: %v", ruleID, err)
 	}
 	return id
+}
+
+// TestWorker_FinishedDeliveryFreesSlotBeforeRunOnceReturns checks that when RunOnce
+// returns, the slots of the deliveries it waited for are free: with one slot per org and
+// one delivery per claim, each of three consecutive RunOnce calls delivers the org's
+// next delivery, and none is returned to pending for want of a slot.
+func TestWorker_FinishedDeliveryFreesSlotBeforeRunOnceReturns(t *testing.T) {
+	t.Parallel()
+	s := testutil.NewTestDB(t)
+	ctx := context.Background()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	t.Cleanup(srv.Close)
+
+	org := s.MustCreateOrg(t, ctx, "SlotsReuseOrg")
+	cfg, _ := json.Marshal(map[string]string{"url": srv.URL})
+	ch, _, err := s.CreateNotificationChannel(ctx, org.ID, "SlotsReuseChan", "webhook", json.RawMessage(cfg))
+	if err != nil {
+		t.Fatalf("CreateNotificationChannel: %v", err)
+	}
+	ids := make([]uuid.UUID, 3)
+	for i := range ids {
+		rule := mustCreateAlertRule(t, s, ctx, org.ID, "SlotsReuseRule"+strconv.Itoa(i))
+		if err := s.BindChannelToRule(ctx, rule.ID, ch.ID, org.ID); err != nil {
+			t.Fatalf("BindChannelToRule: %v", err)
+		}
+		if err := s.UpsertDelivery(ctx, org.ID, rule.ID, ch.ID, json.RawMessage(`{"cve_id":"CVE-2025-9060"}`), 0); err != nil {
+			t.Fatalf("UpsertDelivery: %v", err)
+		}
+		ids[i] = deliveryForRule(t, s, ctx, rule.ID)
+		// Due well before any claim's now(), whatever the clock does, in this order.
+		if _, err := s.DB().ExecContext(ctx,
+			"UPDATE notification_deliveries SET send_after = now() - make_interval(mins => $2) WHERE id = $1",
+			ids[i], 10-i); err != nil {
+			t.Fatalf("make delivery due: %v", err)
+		}
+	}
+
+	w := newTestWorker(s, plainHTTPClient(), notify.WorkerConfig{
+		ClaimBatchSize:      1,
+		MaxAttempts:         3,
+		BackoffBaseSeconds:  1,
+		MaxConcurrentPerOrg: 1,
+	})
+	logs := notify.CaptureLog(w)
+	for i, id := range ids {
+		w.RunOnce(ctx)
+		var status string
+		if err := s.DB().QueryRowContext(ctx,
+			"SELECT status FROM notification_deliveries WHERE id = $1", id).Scan(&status); err != nil {
+			t.Fatalf("read delivery: %v", err)
+		}
+		if status != "succeeded" {
+			t.Errorf("after RunOnce %d: delivery %v status = %q, want succeeded", i+1, id, status)
+		}
+	}
+	if logs.Logged(slog.LevelDebug, "org has no free delivery slot; delivery returned to pending") {
+		t.Errorf("a delivery was returned to pending for want of a slot; log:\n%s", logs)
+	}
 }
 
 // TestWorker_OrgWithoutFreeSlotDoesNotHoldClaimTick checks that a claimed delivery whose

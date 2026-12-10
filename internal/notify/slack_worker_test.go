@@ -81,6 +81,23 @@ func (c *steppingPacerClock) SleepUntil(_ context.Context, t time.Time) error {
 	return nil
 }
 
+// leapingPacerClock is a pacer clock that moves on by leap at every reading, so time
+// has always passed since the reading before. Its waits return at once.
+type leapingPacerClock struct {
+	mu   sync.Mutex
+	now  time.Time
+	leap time.Duration
+}
+
+func (c *leapingPacerClock) Now() time.Time {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.now = c.now.Add(c.leap)
+	return c.now
+}
+
+func (*leapingPacerClock) SleepUntil(context.Context, time.Time) error { return nil }
+
 // slackReceiver stands in for a Slack incoming webhook. It records each request and
 // answers with respond, given the request's number counted from 1; a nil respond, or
 // one that writes nothing, answers 200.
@@ -166,10 +183,11 @@ func assertChunks(t *testing.T, bodies [][]byte, want ...int) {
 		t.Fatalf("messages sent = %v, want %v", got, want)
 	}
 	for i, body := range bodies {
+		number := got[i] // equal to want[i], checked above
 		for cve := range slackTestCVEs {
 			listed := bytes.Contains(body, []byte(testCVEID(cve)))
-			if inChunk := cve/20 == want[i]-1; listed != inChunk {
-				t.Errorf("message %d lists %s = %v, want %v", want[i], testCVEID(cve), listed, inChunk)
+			if inChunk := cve/20 == number-1; listed != inChunk {
+				t.Errorf("message %d lists %s = %v, want %v", number, testCVEID(cve), listed, inChunk)
 			}
 		}
 	}
@@ -626,6 +644,39 @@ func TestWorker_SlackAttemptBudgetReleasesDelivery(t *testing.T) {
 	assertChunks(t, recv.received(), 1, 2, 3)
 	if st := readSlackDelivery(t, s, ctx, id); st.status != "succeeded" || st.attemptCount != 0 || st.chunksSent != 3 {
 		t.Errorf("after the next claim: status %q, attempt_count %d, chunks_sent %d; want succeeded, 0, 3",
+			st.status, st.attemptCount, st.chunksSent)
+	}
+}
+
+// TestWorker_SlackAttemptAlwaysSendsOneChunk checks that an attempt whose time budget is
+// already spent at its first check still sends one chunk, so every attempt makes
+// progress: the clock moves 31s at each reading, past the 30s budget.
+func TestWorker_SlackAttemptAlwaysSendsOneChunk(t *testing.T) {
+	t.Parallel()
+	s := testutil.NewTestDB(t)
+	ctx := context.Background()
+	recv := newSlackReceiver(t, nil)
+	_, _, id := queueSlackAlert(t, s, ctx, "SlackOneChunk", recv.URL)
+
+	w, _ := newSlackTestWorker(s, 3)
+	notify.UseSlackPacer(w, time.Second, &leapingPacerClock{now: pacerStart, leap: 31 * time.Second})
+	logs := notify.CaptureLog(w)
+	runClaimUntilAttempted(t, s, ctx, w)
+
+	assertChunks(t, recv.received(), 1)
+	if st := readSlackDelivery(t, s, ctx, id); st.status != "pending" || st.attemptCount != 0 || st.chunksSent != 1 {
+		t.Errorf("after the first attempt: status %q, attempt_count %d, chunks_sent %d; want pending, 0, 1",
+			st.status, st.attemptCount, st.chunksSent)
+	}
+	assertLogged(t, logs, slog.LevelInfo, "delivery attempt time budget used; delivery returned to pending to send the rest",
+		"id="+id.String(), "chunks_left=2")
+
+	retryNow(t, s, ctx, w, id)
+	assertChunks(t, recv.received(), 1, 2)
+	retryNow(t, s, ctx, w, id)
+	assertChunks(t, recv.received(), 1, 2, 3)
+	if st := readSlackDelivery(t, s, ctx, id); st.status != "succeeded" || st.attemptCount != 0 || st.chunksSent != 3 {
+		t.Errorf("after three attempts: status %q, attempt_count %d, chunks_sent %d; want succeeded, 0, 3",
 			st.status, st.attemptCount, st.chunksSent)
 	}
 }

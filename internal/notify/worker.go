@@ -58,7 +58,14 @@ type Worker struct {
 }
 
 // NewWorker creates a Worker. client should be the production safeurl-wrapped client.
+// It panics when cfg.MaxConcurrentPerOrg is below 1: with no delivery slot per org the
+// claim loop would return every claimed delivery to pending for ever while the worker
+// reports itself healthy, and a negative limit cannot size the slots. config.Load
+// refuses such a NOTIFY_MAX_CONCURRENT_PER_ORG, so reaching the panic is a caller's bug.
 func NewWorker(st *store.Store, client *http.Client, cfg WorkerConfig, smtpCfg SmtpConfig, externalURL string) *Worker {
+	if cfg.MaxConcurrentPerOrg < 1 {
+		panic(fmt.Sprintf("notify.NewWorker: MaxConcurrentPerOrg must be at least 1, got %d", cfg.MaxConcurrentPerOrg))
+	}
 	if cfg.StuckThreshold == 0 {
 		cfg.StuckThreshold = 2 * time.Minute
 	}
@@ -190,8 +197,10 @@ func (w *Worker) runClaim(ctx context.Context) {
 		}
 		w.wg.Add(1)
 		go func() {
-			defer func() { <-sem }()
+			// Deferred calls run last first: the slot is freed before wg.Done, so
+			// when wg.Wait returns every finished delivery's slot is free again.
 			defer w.wg.Done()
+			defer func() { <-sem }()
 			w.deliver(detached, row)
 		}()
 	}

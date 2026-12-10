@@ -4,7 +4,7 @@ Date: 2026-12-10. Author: Claude, for Sam. Status: approved for execution by Sam
 
 ## 1. Goal
 
-Make three values from the CISA Known Exploited Vulnerabilities catalogue filterable in the CVE list, usable in alert rules (absolute date comparisons) and visible in the API and UI:
+Make three values from the CISA Known Exploited Vulnerabilities catalogue usable in alert rules (absolute date comparisons) and visible in the API and UI, and make ransomware use and date added filterable in the CVE list (the due date has no list filter, §2.4):
 
 - `kev_ransomware_use` (bool): CISA's `knownRansomwareCampaignUse` is `"Known"`.
 - `kev_date_added` (date): when CISA added the CVE to the catalogue.

@@ -179,7 +179,7 @@ func (a *Adapter) fetchJSONBuffered(_ context.Context, resp *http.Response, cur 
 	rootResult.ForEach(func(_, record gjson.Result) bool {
 		rawCount++
 		p := a.mapRecord(record)
-		if p.CVEID != "" {
+		if feed.IsCVEID(p.CVEID) {
 			patches = append(patches, p)
 		}
 		return true
@@ -256,7 +256,7 @@ func (a *Adapter) fetchJSONStream(_ context.Context, resp *http.Response, cur *c
 				rawCount++
 				record := gjson.ParseBytes(raw)
 				p := a.mapRecord(record)
-				if p.CVEID != "" {
+				if feed.IsCVEID(p.CVEID) {
 					patches = append(patches, p)
 				}
 			}
@@ -450,7 +450,7 @@ func (a *Adapter) mapScore(raw, field, cveID string) *float64 {
 func (a *Adapter) mapRecord(record gjson.Result) feed.CanonicalPatch {
 	raw := record.Raw
 	p := feed.CanonicalPatch{
-		CVEID: feed.StripNullBytes(gjson.Get(raw, a.cfg.Mapping.Fields["cve_id"]).String()),
+		CVEID: strings.TrimSpace(feed.StripNullBytes(gjson.Get(raw, a.cfg.Mapping.Fields["cve_id"]).String())),
 	}
 
 	if path, ok := a.cfg.Mapping.Fields["description"]; ok {
@@ -515,8 +515,7 @@ func (a *Adapter) mapRecord(record gjson.Result) feed.CanonicalPatch {
 
 	if path, ok := a.cfg.Mapping.Fields["raw_payload"]; ok {
 		if v := gjson.Get(raw, path); v.Exists() {
-			// The upstream text as sent can hold text jsonb rejects.
-			p.RawPayload = storableJSON(json.RawMessage(v.Raw))
+			p.RawPayload = json.RawMessage(v.Raw)
 		}
 	}
 

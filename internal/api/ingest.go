@@ -87,6 +87,12 @@ func (srv *Server) ingestHandler(w http.ResponseWriter, r *http.Request) {
 			&huma.ErrorDetail{Message: "source_name is required", Location: "body.source_name"})
 		return
 	}
+	// Postgres text rejects U+0000; every merge of the request would fail on it.
+	if strings.ContainsRune(req.SourceName, 0) {
+		writeProblemWithErrors(w, http.StatusUnprocessableEntity, "validation failed",
+			&huma.ErrorDetail{Message: "source_name must not contain a null character", Location: "body.source_name"})
+		return
+	}
 	if ingest.IsReservedSourceName(req.SourceName) {
 		writeProblemWithErrors(w, http.StatusUnprocessableEntity, "validation failed",
 			&huma.ErrorDetail{Message: fmt.Sprintf("source_name %q is reserved", req.SourceName), Location: "body.source_name", Value: req.SourceName})

@@ -81,6 +81,18 @@ func TestMerge_PaloAltoGolden(t *testing.T) {
 	assert.NotNil(t, score)
 }
 
+// assertRawPayloadStored checks that the merge stored the raw payload for
+// cveID, with the unstorable text's surroundings, rather than dropping it.
+func assertRawPayloadStored(t *testing.T, ctx context.Context, db *testutil.TestDB, cveID string) {
+	t.Helper()
+	var payload string
+	require.NoError(t, db.DB().QueryRowContext(ctx,
+		"SELECT payload::text FROM cve_raw_payloads WHERE cve_id = $1", cveID).Scan(&payload),
+		"raw payload row for %s", cveID)
+	assert.Contains(t, payload, "bad")
+	assert.Contains(t, payload, "value")
+}
+
 // unstorableText are JSON string contents Go decodes without error and
 // Postgres jsonb rejects; a raw payload holding one would fail the merge and
 // stop the feed at that page.
@@ -105,6 +117,7 @@ func TestMerge_UnstorableTextInCSAFDoesNotStopTheFeed(t *testing.T) {
 					"notes": [{"category": "description", "text": "about ` + text + `"}]}]}`})
 			merged, _ := mergeWalk(t, ctx, db, site.adapter(csafIndexChangesCSV, nil), nil)
 			assert.Equal(t, 1, merged)
+			assertRawPayloadStored(t, ctx, db, "CVE-2026-0001")
 		})
 	}
 }
@@ -128,6 +141,7 @@ func TestMerge_UnstorableTextInJSONRawPayloadDoesNotStopTheFeed(t *testing.T) {
 			require.NoError(t, cfg.Validate())
 			merged, _ := mergeWalk(t, ctx, db, NewAdapter(cfg, srv.Client()), nil)
 			assert.Equal(t, 1, merged)
+			assertRawPayloadStored(t, ctx, db, "CVE-2026-0001")
 		})
 	}
 }

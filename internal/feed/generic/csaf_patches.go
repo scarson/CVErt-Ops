@@ -126,7 +126,7 @@ func csafToPatches(doc *csaf.Document, rawVulns []json.RawMessage, trackingID, d
 		var raws []json.RawMessage
 		for _, i := range byCVE[cveID] {
 			vuln := doc.Vulnerabilities[i]
-			raws = append(raws, storableJSON(rawVulns[i]))
+			raws = append(raws, rawVulns[i])
 			if p.DescriptionPrimary == nil {
 				p.DescriptionPrimary = csafDescription(vuln)
 			}
@@ -167,52 +167,6 @@ func csafToPatches(doc *csaf.Document, rawVulns []json.RawMessage, trackingID, d
 // isDraft reports whether a CSAF document's tracking status is draft.
 func isDraft(tracking csaf.Tracking) bool {
 	return strings.EqualFold(strings.TrimSpace(tracking.Status), "draft")
-}
-
-// storableJSON returns raw re-encoded so Postgres jsonb accepts it, or nil
-// when raw is not JSON. Go's decoder accepts text jsonb rejects: U+0000
-// (pitfall DB-10), invalid UTF-8, and unpaired UTF-16 surrogate escapes. A raw
-// payload keeps the upstream text as sent, so without this one such string in
-// any field, modeled or not, fails the merge and stops the feed at that page.
-// Decoding turns invalid UTF-8 and unpaired surrogates into U+FFFD, U+0000 is
-// removed from strings and keys, and numbers keep their text (UseNumber). An
-// escaped backslash followed by "u0000" is text and stays.
-func storableJSON(raw json.RawMessage) json.RawMessage {
-	dec := json.NewDecoder(bytes.NewReader(raw))
-	dec.UseNumber()
-	var v any
-	if err := dec.Decode(&v); err != nil {
-		return nil
-	}
-	var out bytes.Buffer
-	enc := json.NewEncoder(&out)
-	enc.SetEscapeHTML(false)
-	if err := enc.Encode(stripNullCharacters(v)); err != nil {
-		return nil
-	}
-	return json.RawMessage(bytes.TrimSuffix(out.Bytes(), []byte("\n")))
-}
-
-// stripNullCharacters removes U+0000 from the strings and keys of a decoded
-// JSON value.
-func stripNullCharacters(v any) any {
-	switch t := v.(type) {
-	case string:
-		return strings.ReplaceAll(t, "\x00", "")
-	case []any:
-		for i := range t {
-			t[i] = stripNullCharacters(t[i])
-		}
-		return t
-	case map[string]any:
-		out := make(map[string]any, len(t))
-		for k, val := range t {
-			out[strings.ReplaceAll(k, "\x00", "")] = stripNullCharacters(val)
-		}
-		return out
-	default:
-		return v
-	}
 }
 
 // csafRawPayload is the raw payload stored for one CVE of a CSAF document: the

@@ -14,6 +14,7 @@ import (
 	"sync"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/scarson/cvert-ops/internal/feed"
 	logpkg "github.com/scarson/cvert-ops/internal/log"
@@ -823,6 +824,231 @@ func TestIngest_RawPayloadStored(t *testing.T) {
 	_ = json.Unmarshal(storedPayload, &stored)
 	if stored["upstream"] != original["upstream"] {
 		t.Errorf("stored payload mismatch: got %v", stored)
+	}
+}
+
+// unstorableTextCase is JSON string content Go decodes without error and
+// Postgres jsonb rejects, with the text it is stored as.
+type unstorableTextCase struct {
+	name, text, stored string
+}
+
+// unstorableJSONText returns the kinds of JSON string content Go decodes and
+// jsonb rejects: escaped NUL (22P05), invalid UTF-8 (22021) and unpaired
+// surrogate escapes (22P02).
+func unstorableJSONText() []unstorableTextCase {
+	// jsonEscape returns the JSON escape for the UTF-16 code unit hex, built
+	// without a backslash literal in this file.
+	jsonEscape := func(hex string) string { return string(rune(0x5c)) + "u" + hex }
+	// replaced is the character Go decodes invalid UTF-8 and unpaired surrogates to.
+	replaced := string(utf8.RuneError)
+	invalidUTF8 := string([]byte{0xff, 0xfe})
+	return []unstorableTextCase{
+		{"escaped NUL", "bad" + jsonEscape("0000") + "value", "badvalue"},
+		{"invalid UTF-8", "bad" + invalidUTF8 + "value", "bad" + replaced + replaced + "value"},
+		{"unpaired surrogate", "bad" + jsonEscape("d800") + "value", "bad" + replaced + "value"},
+		{"reversed surrogates", "bad" + jsonEscape("dc00") + jsonEscape("d800") + "value", "bad" + replaced + replaced + "value"},
+	}
+}
+
+// TestIngest_UnstorableTextInNormalizedPatch verifies that text jsonb rejects
+// in a patch's embedded raw JSON (OSV affected-range events) does not fail the
+// cve_sources write: the patch is stored in a form jsonb accepts.
+func TestIngest_UnstorableTextInNormalizedPatch(t *testing.T) {
+	t.Parallel()
+	for i, tc := range unstorableJSONText() {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			s := testutil.NewTestDB(t)
+			ctx := context.Background()
+			cveID := fmt.Sprintf("CVE-2024-9994%d", i)
+
+			patch := feed.CanonicalPatch{
+				CVEID:  cveID,
+				Status: "published",
+				AffectedPackages: []feed.AffectedPackage{{
+					Ecosystem: "npm", PackageName: "pkg", RangeType: "SEMVER", Introduced: "0",
+					Events: json.RawMessage(`[{"introduced":"0","note":"` + tc.text + `"}]`),
+				}},
+			}
+			if err := merge.Ingest(ctx, s.Store, patch, "osv"); err != nil {
+				t.Fatalf("Ingest: %v", err)
+			}
+
+			var note string
+			if err := s.DB().QueryRowContext(ctx,
+				"SELECT normalized_json->'affected_packages'->0->'events'->0->>'note' FROM cve_sources WHERE cve_id = $1",
+				cveID).Scan(&note); err != nil {
+				t.Fatalf("query normalized_json: %v", err)
+			}
+			if note != tc.stored {
+				t.Errorf("stored note = %q, want %q", note, tc.stored)
+			}
+		})
+	}
+}
+
+// TestIngest_NullCharactersInUncleanedFields verifies that U+0000 in patch
+// fields an adapter left uncleaned (reference tags, the vendor fix state) does
+// not fail the merge.
+func TestIngest_NullCharactersInUncleanedFields(t *testing.T) {
+	t.Parallel()
+	s := testutil.NewTestDB(t)
+	ctx := context.Background()
+
+	cveID := "CVE-2024-99950"
+	fixState := "Affected\x00"
+	patch := feed.CanonicalPatch{
+		CVEID:      cveID,
+		Status:     "published",
+		References: []feed.ReferenceEntry{{URL: "https://example.com/a", Tags: []string{"patch\x00"}}},
+		VendorEnrichment: &feed.VendorEnrichment{
+			VendorFixState: &fixState,
+			Data:           json.RawMessage(`{}`),
+		},
+	}
+	if err := merge.Ingest(ctx, s.Store, patch, "redhat"); err != nil {
+		t.Fatalf("Ingest: %v", err)
+	}
+
+	var stored string
+	if err := s.DB().QueryRowContext(ctx,
+		"SELECT vendor_fix_state FROM cve_vendor_enrichment WHERE cve_id = $1", cveID).Scan(&stored); err != nil {
+		t.Fatalf("query vendor_fix_state: %v", err)
+	}
+	if stored != "Affected" {
+		t.Errorf("vendor_fix_state = %q, want %q", stored, "Affected")
+	}
+}
+
+// TestIngest_RawPayloadNumberLimits verifies the numbers jsonb can hold
+// (Postgres numeric: at most 131072 digits before the decimal point and 16383
+// after it) are stored, and a raw payload holding one it cannot is skipped
+// without failing the merge.
+func TestIngest_RawPayloadNumberLimits(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		number string
+		stored bool
+	}{
+		{"1e131071", true},
+		{"1e131072", false},
+		{"9" + strings.Repeat("9", 131071), true},
+		{"1" + strings.Repeat("0", 131072), false},
+		{"1e-16383", true},
+		{"1e-16384", false},
+		{"1.0e-16383", false},
+		{"0." + strings.Repeat("0", 16382) + "1", true},
+		{"-1.5E+3", true},
+		{"0.01e131073", true},
+		{"0.01e131074", false},
+		{"0e131073", true},
+		{"0e-16384", false},
+		{"0e1073741823", true},
+		{"0e1073741824", false},
+	}
+	for i, tc := range cases {
+		t.Run(fmt.Sprintf("%.12s_len%d", tc.number, len(tc.number)), func(t *testing.T) {
+			t.Parallel()
+			s := testutil.NewTestDB(t)
+			ctx := context.Background()
+			cveID := fmt.Sprintf("CVE-2024-9996%d", i)
+
+			patch := feed.CanonicalPatch{
+				CVEID:      cveID,
+				Status:     "published",
+				RawPayload: json.RawMessage(`{"n":` + tc.number + `}`),
+			}
+			if err := merge.Ingest(ctx, s.Store, patch, "osv"); err != nil {
+				t.Fatalf("Ingest: %v", err)
+			}
+			var count int
+			if err := s.DB().QueryRowContext(ctx,
+				"SELECT COUNT(*) FROM cve_raw_payloads WHERE cve_id = $1", cveID).Scan(&count); err != nil {
+				t.Fatalf("count raw payloads: %v", err)
+			}
+			if got := count == 1; got != tc.stored {
+				t.Errorf("raw payload stored = %v, want %v", got, tc.stored)
+			}
+
+			// Postgres itself must agree, so the expectations test the
+			// database's limits and not only the Go predicate.
+			var ignored []byte
+			castErr := s.DB().QueryRowContext(ctx, "SELECT $1::text::jsonb", `{"n":`+tc.number+`}`).Scan(&ignored)
+			if accepted := castErr == nil; accepted != tc.stored {
+				t.Errorf("Postgres accepts %.20s... as jsonb = %v (%v), want %v", tc.number, accepted, castErr, tc.stored)
+			}
+		})
+	}
+}
+
+// TestIngest_UnstorableRawPayloadText verifies that a raw payload holding text
+// Go decodes but Postgres jsonb rejects (escaped NUL, invalid UTF-8, unpaired
+// surrogate escapes) is stored in a form jsonb accepts instead of failing the
+// merge. Adapters pass upstream bytes through unchanged, so one bad record
+// would otherwise stop its feed at that page.
+func TestIngest_UnstorableRawPayloadText(t *testing.T) {
+	t.Parallel()
+	for i, tc := range unstorableJSONText() {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			s := testutil.NewTestDB(t)
+			ctx := context.Background()
+			cveID := fmt.Sprintf("CVE-2024-9992%d", i)
+
+			patch := feed.CanonicalPatch{
+				CVEID:      cveID,
+				Status:     "published",
+				RawPayload: json.RawMessage(`{"note":"` + tc.text + `"}`),
+			}
+			if err := merge.Ingest(ctx, s.Store, patch, "osv"); err != nil {
+				t.Fatalf("Ingest: %v", err)
+			}
+
+			var storedPayload []byte
+			if err := s.DB().QueryRowContext(ctx,
+				"SELECT payload FROM cve_raw_payloads WHERE cve_id = $1 AND source_name = $2",
+				cveID, "osv").Scan(&storedPayload); err != nil {
+				t.Fatalf("query raw payload: %v", err)
+			}
+			var stored struct {
+				Note string `json:"note"`
+			}
+			if err := json.Unmarshal(storedPayload, &stored); err != nil {
+				t.Fatalf("decode stored payload: %v", err)
+			}
+			if stored.Note != tc.stored {
+				t.Errorf("stored note = %q, want %q", stored.Note, tc.stored)
+			}
+		})
+	}
+}
+
+// TestIngest_UndecodableRawPayloadSkipsInsert verifies that a raw payload that
+// is not JSON is not stored and does not fail the merge: the raw payload is
+// kept for audit and debugging only.
+func TestIngest_UndecodableRawPayloadSkipsInsert(t *testing.T) {
+	t.Parallel()
+	s := testutil.NewTestDB(t)
+	ctx := context.Background()
+
+	cveID := "CVE-2024-99930"
+	patch := feed.CanonicalPatch{
+		CVEID:      cveID,
+		Status:     "published",
+		RawPayload: json.RawMessage(`{"note":`),
+	}
+	if err := merge.Ingest(ctx, s.Store, patch, "redhat"); err != nil {
+		t.Fatalf("Ingest: %v", err)
+	}
+
+	var count int
+	if err := s.DB().QueryRowContext(ctx,
+		"SELECT COUNT(*) FROM cve_raw_payloads WHERE cve_id = $1", cveID).Scan(&count); err != nil {
+		t.Fatalf("count raw payloads: %v", err)
+	}
+	if count != 0 {
+		t.Errorf("expected 0 raw payload rows for an undecodable payload, got %d", count)
 	}
 }
 

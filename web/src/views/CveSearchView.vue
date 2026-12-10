@@ -38,6 +38,8 @@ const query = ref(initialFilters.query)
 const severity = ref(initialFilters.severity)
 const kevOnly = ref(initialFilters.kevOnly)
 const ransomwareOnly = ref(initialFilters.ransomwareOnly)
+// Changing the filter form's key remounts it, which discards edits the user did not submit.
+const filterFormKey = ref(0)
 const items = ref<CVEItem[]>([])
 const loading = ref(false)
 const error = ref('')
@@ -126,14 +128,15 @@ function updateUrl() {
 }
 
 // Vue Router reuses this view when only the query changes (a sidebar link, back and forward),
-// so the filters follow the URL. A URL written by updateUrl() matches the filters in use and
-// starts no second fetch.
+// so the filters and the filter form follow the URL. A URL written by updateUrl() matches the
+// filters in use and starts no second fetch.
 watch(
   () => route.query,
   (urlQuery) => {
     const filters = filtersFromQuery(urlQuery)
     if (isApplied(filters)) return
     applyFilters(filters)
+    filterFormKey.value++
     reset()
     fetchCves()
   },
@@ -156,6 +159,7 @@ onMounted(() => {
     </div>
 
     <CveSearchFilters
+      :key="filterFormKey"
       :query="query"
       :severity="severity"
       :kev-only="kevOnly"

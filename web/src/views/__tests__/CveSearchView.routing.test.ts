@@ -96,6 +96,22 @@ describe('CveSearchView with a router', () => {
     expect(wrapper.find('[data-testid="prev-page"]').attributes('disabled')).toBeDefined()
   })
 
+  it('discards unsubmitted filter edits when the query is removed from the URL', async () => {
+    const { router, wrapper } = await mountAt('/cves?q=openssl')
+    await wrapper.find('#kev-only-filter').setValue(true)
+    await wrapper.find('#severity-filter').setValue('high')
+
+    mockGET.mockClear()
+    await router.push('/cves')
+    await flushPromises()
+
+    expect((wrapper.find('#kev-only-filter').element as HTMLInputElement).checked).toBe(false)
+    expect((wrapper.find('#severity-filter').element as HTMLSelectElement).value).toBe('')
+    expect((wrapper.find('input[type="search"]').element as HTMLInputElement).value).toBe('')
+    expect(mockGET).toHaveBeenCalledTimes(1)
+    expect(lastQuery()).toEqual({ limit: 25 })
+  })
+
   it('applies filters from a URL the view navigates to while mounted', async () => {
     const { router, wrapper } = await mountAt('/cves')
 
@@ -115,12 +131,15 @@ describe('CveSearchView with a router', () => {
     const { router, wrapper } = await mountAt('/cves')
 
     mockGET.mockClear()
+    const searchInput = wrapper.find('input[type="search"]').element
     await wrapper.find('input[type="search"]').setValue('openssl')
     await wrapper.find('#kev-only-filter').setValue(true)
     await wrapper.find('form').trigger('submit')
     await flushPromises()
 
     expect(router.currentRoute.value.query).toEqual({ q: 'openssl', in_cisa_kev: 'true' })
+    // The form is not rebuilt, so the search box keeps its element and focus.
+    expect(wrapper.find('input[type="search"]').element).toBe(searchInput)
     expect(mockGET).toHaveBeenCalledTimes(1)
     expect(lastQuery()).toEqual({ limit: 25, q: 'openssl', in_cisa_kev: 'true' })
   })

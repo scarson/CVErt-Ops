@@ -135,7 +135,7 @@ func TestStatusError_RetryAfterLimit(t *testing.T) {
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			if got := isPermanentDeliveryError(tc.err); got != tc.wantPermanent {
+			if got := isPermanentDeliveryError(tc.err, "webhook"); got != tc.wantPermanent {
 				t.Errorf("isPermanentDeliveryError = %v, want %v", got, tc.wantPermanent)
 			}
 			if tc.err.Error() != tc.wantText {

@@ -284,7 +284,7 @@ func (w *Worker) deliver(ctx context.Context, row store.ClaimedDelivery) {
 	failure := store.DeliveryFailure{Detail: sendErr.Error(), ForOrg: ErrorForOrg(sendErr).Error()}
 
 	// Permanent errors should exhaust immediately — retrying will never help.
-	if isPermanentDeliveryError(sendErr) {
+	if isPermanentDeliveryError(sendErr, ch.Type) {
 		w.log.Warn("permanent delivery failure", "id", row.ID, "type", ch.Type, "err", sendErr)
 		w.exhaust(ctx, row, failure)
 		metrics.NotificationDeliveriesTotal.WithLabelValues(ch.Type, "exhausted").Inc()
@@ -440,9 +440,12 @@ func (e *permanentDeliveryError) Unwrap() error { return e.err }
 // isPermanentDeliveryError returns true if the error is known to be permanent
 // and retrying will never succeed, or that the delivery must not wait for a
 // retry. Covers Go-level config errors (wrapped with permanentDeliveryError), a
-// webhook 429 asking for a wait longer than maxRetryAfter, go-mail typed SendError with SMTP 5xx status, and fallback
-// string matching for non-go-mail SMTP errors.
-func isPermanentDeliveryError(err error) bool {
+// webhook 429 asking for a wait longer than maxRetryAfter, and, for a delivery
+// to a channel of channelType "email" only, go-mail typed SendError with SMTP 5xx
+// status and fallback string matching for non-go-mail SMTP errors. The string
+// match is not applied to other channels: a webhook error's text can hold the
+// same digits ("chunk 550 of 600: ... unexpected status 429").
+func isPermanentDeliveryError(err error, channelType string) bool {
 	if err == nil {
 		return false
 	}
@@ -453,6 +456,9 @@ func isPermanentDeliveryError(err error) bool {
 	var statusErr *StatusError
 	if errors.As(err, &statusErr) && statusErr.retryAfterBeyondLimit() {
 		return true
+	}
+	if channelType != "email" {
+		return false
 	}
 	// go-mail exposes a typed SendError with IsTemp() and ErrorCode().
 	var se *mail.SendError

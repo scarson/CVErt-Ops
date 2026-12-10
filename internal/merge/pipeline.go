@@ -206,6 +206,9 @@ func canonicalize(ctx context.Context, q *generated.Queries, cveID string) error
 		InCisaKev:             resolved.InCISAKEV,
 		MaterialHash:          dbutil.NullString(materialHash),
 		MatchInputsHash:       dbutil.NullString(matchInputsHash),
+		KevRansomwareUse:      resolved.KEVRansomwareUse,
+		KevDateAdded:          toNullTimePtr(resolved.KEVDateAdded),
+		KevDueDate:            toNullTimePtr(resolved.KEVDueDate),
 	}); err != nil {
 		return fmt.Errorf("merge: upsert cves: %w", err)
 	}

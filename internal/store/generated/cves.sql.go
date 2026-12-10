@@ -907,7 +907,8 @@ INSERT INTO cves (
     severity, cvss_v3_score, cvss_v3_vector, cvss_v3_source,
     cvss_v4_score, cvss_v4_vector, cvss_v4_source, cvss_score_diverges,
     cwe_ids, exploit_available, in_cisa_kev, material_hash,
-    match_inputs_hash, date_match_inputs_changed
+    match_inputs_hash, date_match_inputs_changed,
+    kev_ransomware_use, kev_date_added, kev_due_date
 )
 VALUES (
     $1, $2, $3, $4,
@@ -915,7 +916,8 @@ VALUES (
     $7, $8, $9, $10,
     $11, $12, $13, $14,
     $15, $16, $17, $18,
-    $19, $5
+    $19, $5,
+    $20, $21, $22
 )
 ON CONFLICT (cve_id) DO UPDATE
     SET status                   = EXCLUDED.status,
@@ -939,6 +941,9 @@ ON CONFLICT (cve_id) DO UPDATE
         cwe_ids                  = EXCLUDED.cwe_ids,
         exploit_available        = EXCLUDED.exploit_available,
         in_cisa_kev              = EXCLUDED.in_cisa_kev,
+        kev_ransomware_use       = EXCLUDED.kev_ransomware_use,
+        kev_date_added           = EXCLUDED.kev_date_added,
+        kev_due_date             = EXCLUDED.kev_due_date,
         material_hash            = EXCLUDED.material_hash,
         -- Stamp a change to the rule match inputs outside material_hash (re-checks
         -- the CVE without firing unrelated rules). A stored NULL counts as changed.
@@ -970,6 +975,9 @@ type UpsertCVEParams struct {
 	InCisaKev             bool
 	MaterialHash          sql.NullString
 	MatchInputsHash       sql.NullString
+	KevRansomwareUse      bool
+	KevDateAdded          sql.NullTime
+	KevDueDate            sql.NullTime
 }
 
 func (q *Queries) UpsertCVE(ctx context.Context, arg UpsertCVEParams) error {
@@ -993,6 +1001,9 @@ func (q *Queries) UpsertCVE(ctx context.Context, arg UpsertCVEParams) error {
 		arg.InCisaKev,
 		arg.MaterialHash,
 		arg.MatchInputsHash,
+		arg.KevRansomwareUse,
+		arg.KevDateAdded,
+		arg.KevDueDate,
 	)
 	return err
 }

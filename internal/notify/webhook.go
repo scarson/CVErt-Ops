@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"math"
 	"net/http"
 	"slices"
 	"strconv"
@@ -124,15 +125,53 @@ func Send(ctx context.Context, client *http.Client, cfg WebhookConfig, payload [
 	io.Copy(io.Discard, io.LimitReader(resp.Body, 4096)) //nolint:errcheck,gosec // G104: discard errors are irrelevant for io.Discard writes
 
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return &StatusError{StatusCode: resp.StatusCode}
+		statusErr := &StatusError{StatusCode: resp.StatusCode}
+		if resp.StatusCode == http.StatusTooManyRequests {
+			statusErr.RetryAfter = parseRetryAfter(resp.Header.Get("Retry-After"), time.Now())
+		}
+		return statusErr
 	}
 	return nil
+}
+
+// maxRetryAfterSeconds is the longest Retry-After honoured, the longest backoff a
+// delivery retry can store.
+const maxRetryAfterSeconds = math.MaxInt32
+
+// parseRetryAfter returns the wait a Retry-After header value asks for (RFC 9110
+// §10.2.3): delta-seconds, or an HTTP-date taken relative to now. A value that is
+// empty, does not parse, or names a time already passed gives 0. A wait longer than
+// maxRetryAfterSeconds is cut to it.
+func parseRetryAfter(value string, now time.Time) time.Duration {
+	value = strings.TrimSpace(value)
+	if value == "" {
+		return 0
+	}
+	if strings.Trim(value, "0123456789") == "" {
+		// All digits, so the only parse error is a value out of range.
+		secs, err := strconv.ParseInt(value, 10, 64)
+		if err != nil || secs > maxRetryAfterSeconds {
+			secs = maxRetryAfterSeconds
+		}
+		return time.Duration(secs) * time.Second
+	}
+	at, err := http.ParseTime(value)
+	if err != nil {
+		return 0
+	}
+	wait := at.Sub(now)
+	if wait < 0 {
+		return 0
+	}
+	return min(wait, maxRetryAfterSeconds*time.Second)
 }
 
 // StatusError reports that the webhook receiver answered with a non-2xx status.
 // Any other error from Send means the request failed before a response arrived.
 type StatusError struct {
 	StatusCode int
+	// RetryAfter is the wait a 429 answer asked for in its Retry-After header, or 0.
+	RetryAfter time.Duration
 }
 
 func (e *StatusError) Error() string {

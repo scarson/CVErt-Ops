@@ -831,6 +831,46 @@ func TestWorker_BackoffSeconds_ReflectedInSendAfter(t *testing.T) {
 	}
 }
 
+// TestWorker_RetryAfterSetsBackoff checks that a 429 answer's Retry-After puts the
+// retry no earlier than the receiver asked, when that is later than the backoff.
+func TestWorker_RetryAfterSetsBackoff(t *testing.T) {
+	t.Parallel()
+	s := testutil.NewTestDB(t)
+	ctx := context.Background()
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Retry-After", "600")
+		w.WriteHeader(http.StatusTooManyRequests)
+	}))
+	defer srv.Close()
+
+	chanID := queueDeliveryForStoredConfig(t, s, ctx, "WorkerRetryAfter", "webhook", `{"url":"`+srv.URL+`"}`)
+
+	// Backoff for the first retry is 1s * [0.5, 1.5), far below the 600s asked for.
+	w := newTestWorker(s, plainHTTPClient(), notify.WorkerConfig{
+		ClaimBatchSize:      10,
+		MaxAttempts:         5,
+		BackoffBaseSeconds:  1,
+		MaxConcurrentPerOrg: 4,
+	})
+	runClaimUntilAttempted(t, s, ctx, w)
+
+	// The retry sets send_after and updated_at from one now(), so their difference is the backoff.
+	var status string
+	var backoffSeconds float64
+	if err := s.DB().QueryRowContext(ctx,
+		"SELECT status, EXTRACT(EPOCH FROM send_after - updated_at) FROM notification_deliveries WHERE channel_id=$1",
+		chanID).Scan(&status, &backoffSeconds); err != nil {
+		t.Fatalf("scan backoff: %v", err)
+	}
+	if status != "pending" {
+		t.Errorf("delivery status = %q, want pending", status)
+	}
+	if backoffSeconds != 600 {
+		t.Errorf("backoff = %.3fs, want 600s from Retry-After", backoffSeconds)
+	}
+}
+
 func TestWorker_StuckReset(t *testing.T) {
 	t.Parallel()
 	s := testutil.NewTestDB(t)

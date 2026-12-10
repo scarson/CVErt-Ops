@@ -13,6 +13,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
@@ -79,6 +80,64 @@ func TestSend_Non2xxReturnsError(t *testing.T) {
 	}, []byte(`[]`))
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "500")
+}
+
+// TestSend_RetryAfter checks the wait a receiver's 429 asks for: Retry-After as
+// delta-seconds or an HTTP-date, and nothing when the header is absent, unparseable,
+// negative or on another status.
+func TestSend_RetryAfter(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name       string
+		status     int
+		retryAfter func() string // header value; empty means no header
+		wantMin    time.Duration
+		wantMax    time.Duration
+	}{
+		{name: "seconds", status: http.StatusTooManyRequests, retryAfter: func() string { return "120" }, wantMin: 120 * time.Second, wantMax: 120 * time.Second},
+		{name: "zero seconds", status: http.StatusTooManyRequests, retryAfter: func() string { return "0" }},
+		{
+			name:   "HTTP-date",
+			status: http.StatusTooManyRequests,
+			retryAfter: func() string {
+				return time.Now().Add(90 * time.Second).UTC().Format(http.TimeFormat)
+			},
+			// The date has whole seconds and is read a moment after it is written.
+			wantMin: 85 * time.Second,
+			wantMax: 90 * time.Second,
+		},
+		{name: "HTTP-date passed", status: http.StatusTooManyRequests, retryAfter: func() string {
+			return time.Now().Add(-time.Hour).UTC().Format(http.TimeFormat)
+		}},
+		{name: "absent", status: http.StatusTooManyRequests, retryAfter: func() string { return "" }},
+		{name: "garbage", status: http.StatusTooManyRequests, retryAfter: func() string { return "soon" }},
+		{name: "negative", status: http.StatusTooManyRequests, retryAfter: func() string { return "-5" }},
+		{name: "fraction", status: http.StatusTooManyRequests, retryAfter: func() string { return "1.5" }},
+		// A wait too long to hold in seconds as an int32 is cut to that, the longest
+		// backoff a retry can store.
+		{name: "huge", status: http.StatusTooManyRequests, retryAfter: func() string { return "99999999999999999999999" }, wantMin: math.MaxInt32 * time.Second, wantMax: math.MaxInt32 * time.Second},
+		{name: "other status", status: http.StatusServiceUnavailable, retryAfter: func() string { return "120" }},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			header := tc.retryAfter()
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				if header != "" {
+					w.Header().Set("Retry-After", header)
+				}
+				w.WriteHeader(tc.status)
+			}))
+			defer srv.Close()
+
+			err := notify.Send(context.Background(), buildTestClient(), notify.WebhookConfig{URL: srv.URL}, []byte(`{}`))
+			statusErr, ok := errors.AsType[*notify.StatusError](err)
+			require.True(t, ok, "error %v must be a *notify.StatusError", err)
+			assert.Equal(t, tc.status, statusErr.StatusCode)
+			assert.GreaterOrEqual(t, statusErr.RetryAfter, tc.wantMin)
+			assert.LessOrEqual(t, statusErr.RetryAfter, tc.wantMax)
+		})
+	}
 }
 
 func TestSend_DeniedHeaderStripped(t *testing.T) {

@@ -242,7 +242,7 @@ func (w *Worker) deliver(ctx context.Context, row store.ClaimedDelivery) {
 		return
 	}
 
-	backoff := w.backoffSeconds(nextAttempt)
+	backoff := max(w.backoffSeconds(nextAttempt), retryAfterSeconds(sendErr))
 	owned, err := w.store.RetryDelivery(ctx, row, backoff, failure)
 	if err != nil {
 		w.log.Error("retry delivery", "id", row.ID, "err", err)
@@ -423,6 +423,16 @@ func (w *Worker) backoffSeconds(attempt int) int {
 	delay := base * math.Pow(2, float64(attempt-1))
 	jitter := 0.5 + rand.Float64() //nolint:gosec // G404: jitter for backoff is not a security-sensitive operation
 	return int(delay * jitter)
+}
+
+// retryAfterSeconds returns the whole seconds, rounded up, that a receiver's 429 in err
+// asked the sender to wait, or 0.
+func retryAfterSeconds(err error) int {
+	var statusErr *StatusError
+	if !errors.As(err, &statusErr) {
+		return 0
+	}
+	return int(math.Ceil(statusErr.RetryAfter.Seconds()))
 }
 
 func (w *Worker) semaphore(orgID uuid.UUID) chan struct{} {

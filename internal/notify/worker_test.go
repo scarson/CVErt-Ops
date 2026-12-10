@@ -7,6 +7,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -272,6 +273,44 @@ func TestWorker_RefusedDestinationWithheldFromOrg(t *testing.T) {
 	}
 	if lastErrorForOrg != notify.ErrCauseWithheld.Error() {
 		t.Errorf("last_error_for_org = %q, want %q", lastErrorForOrg, notify.ErrCauseWithheld.Error())
+	}
+}
+
+// TestWorker_FailedDeliveryErrorHidesURLPath checks that a delivery failing before any
+// answer records and logs the webhook URL only by scheme and host: the path of a Slack
+// incoming-webhook URL is its credential.
+func TestWorker_FailedDeliveryErrorHidesURLPath(t *testing.T) {
+	t.Parallel()
+	s := testutil.NewTestDB(t)
+	ctx := context.Background()
+
+	port := closedPort(t)
+	const secret = "xoxSecretToken"
+	chanID := queueDeliveryForStoredConfig(t, s, ctx, "WorkerHiddenPath", "webhook",
+		`{"url":"http://127.0.0.1:`+port+`/services/T0000/B0000/`+secret+`"}`)
+
+	w := newTestWorker(s, plainHTTPClient(), notify.WorkerConfig{
+		ClaimBatchSize:      10,
+		MaxAttempts:         3,
+		BackoffBaseSeconds:  1,
+		MaxConcurrentPerOrg: 4,
+	})
+	logs := notify.CaptureLog(w)
+	runClaimUntilAttempted(t, s, ctx, w)
+
+	masked := "http://127.0.0.1:" + port + "/***"
+	lastError, lastErrorForOrg := scanDeliveryErrors(t, s, ctx, chanID)
+	if !strings.Contains(lastError, masked) || strings.Contains(lastError, secret) {
+		t.Errorf("last_error = %q, want the URL as %s and no path", lastError, masked)
+	}
+	if lastErrorForOrg != notify.ErrCauseWithheld.Error() {
+		t.Errorf("last_error_for_org = %q, want %q", lastErrorForOrg, notify.ErrCauseWithheld.Error())
+	}
+	if !logs.Logged(slog.LevelWarn, "delivery failed", "attempt=1") || !strings.Contains(logs.String(), masked) {
+		t.Errorf("no warning of the failed delivery naming %s; log:\n%s", masked, logs)
+	}
+	if strings.Contains(logs.String(), secret) {
+		t.Errorf("log holds the URL path:\n%s", logs)
 	}
 }
 

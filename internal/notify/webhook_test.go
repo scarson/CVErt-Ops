@@ -14,6 +14,7 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
@@ -256,6 +257,57 @@ func TestSend_NetworkError(t *testing.T) {
 	}, []byte(`[]`))
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "webhook POST")
+}
+
+// closedPort returns a loopback port that nothing listens on.
+func closedPort(t *testing.T) string {
+	t.Helper()
+	l, err := (&net.ListenConfig{}).Listen(context.Background(), "tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	port := strconv.Itoa(l.Addr().(*net.TCPAddr).Port)
+	require.NoError(t, l.Close())
+	return port
+}
+
+// TestSend_ErrorHidesURLPath checks that an error from Send names the webhook URL only
+// by scheme and host: a Slack incoming-webhook URL's path is its credential, and the
+// error reaches last_error and the logs.
+func TestSend_ErrorHidesURLPath(t *testing.T) {
+	t.Parallel()
+	const secretPath = "/services/T0000/B0000/xoxSecretToken"
+	port := closedPort(t)
+	tests := []struct {
+		name     string
+		url      string
+		wantText string
+	}{
+		{name: "dial refused", url: "http://127.0.0.1:" + port + secretPath + "?token=xoxSecretToken", wantText: "http://127.0.0.1:" + port + "/***"},
+		{name: "unresolvable host", url: "http://hooks.invalid" + secretPath, wantText: "http://hooks.invalid/***"},
+		// A URL that does not parse is withheld whole.
+		{name: "malformed", url: "http://hooks.example.com" + secretPath + "\x7f", wantText: notify.RedactedValue},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			err := notify.Send(context.Background(), buildTestClient(), notify.WebhookConfig{URL: tc.url}, []byte(`[]`))
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), tc.wantText)
+			assert.NotContains(t, err.Error(), "xoxSecretToken")
+			assert.NotContains(t, err.Error(), "/services/")
+		})
+	}
+}
+
+func TestRedactURL(t *testing.T) {
+	t.Parallel()
+	tests := []struct{ raw, want string }{
+		{"https://hooks.slack.com/services/T0/B0/secret", "https://hooks.slack.com/***"},
+		{"https://user:pass@example.com:8443/hook?token=x#frag", "https://example.com:8443/***"},
+		{"://not-a-url", notify.RedactedValue},
+	}
+	for _, tc := range tests {
+		assert.Equal(t, tc.want, notify.RedactURL(tc.raw), "RedactURL(%q)", tc.raw)
+	}
 }
 
 func TestErrorForOrg(t *testing.T) {

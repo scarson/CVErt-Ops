@@ -14,6 +14,7 @@ import (
 	"maps"
 	"math"
 	"net/http"
+	"net/url"
 	"slices"
 	"strconv"
 	"strings"
@@ -87,7 +88,7 @@ var deniedHeaders = map[string]bool{
 func Send(ctx context.Context, client *http.Client, cfg WebhookConfig, payload []byte) error {
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, cfg.URL, bytes.NewReader(payload))
 	if err != nil {
-		return fmt.Errorf("build webhook request: %w", err)
+		return fmt.Errorf("build webhook request: %w", redactErrorURL(err))
 	}
 	req.Header.Set("Content-Type", "application/json")
 
@@ -118,7 +119,7 @@ func Send(ctx context.Context, client *http.Client, cfg WebhookConfig, payload [
 
 	resp, err := client.Do(req) //nolint:gosec // G107: SSRF is enforced architecturally by the safeurl-wrapped client injected at startup
 	if err != nil {
-		return fmt.Errorf("webhook POST: %w", err)
+		return fmt.Errorf("webhook POST: %w", redactErrorURL(err))
 	}
 	defer resp.Body.Close() //nolint:errcheck
 	// Discard response body to allow connection reuse; cap at 4 KiB.
@@ -132,6 +133,31 @@ func Send(ctx context.Context, client *http.Client, cfg WebhookConfig, payload [
 		return statusErr
 	}
 	return nil
+}
+
+// RedactedValue stands in for a secret value that is not shown at all.
+const RedactedValue = "[REDACTED]"
+
+// RedactURL returns a URL reduced to its scheme and host, with "***" for the path. The
+// path, query and user info of a webhook URL can hold its credential: the path of a
+// Slack incoming-webhook URL is its secret. A URL that does not parse gives RedactedValue.
+func RedactURL(raw string) string {
+	u, err := url.Parse(raw)
+	if err != nil {
+		return RedactedValue
+	}
+	return u.Scheme + "://" + u.Host + "/***"
+}
+
+// redactErrorURL reduces the URL that a *url.Error in err names with RedactURL, and
+// returns err. The error text reaches last_error and the logs, and the webhook URL can
+// be a credential.
+func redactErrorURL(err error) error {
+	var urlErr *url.Error
+	if errors.As(err, &urlErr) {
+		urlErr.URL = RedactURL(urlErr.URL)
+	}
+	return err
 }
 
 // maxRetryAfter is the longest Retry-After a delivery waits for. A 429 asking for

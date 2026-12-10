@@ -3,7 +3,6 @@
 package audit
 
 import (
-	"net/url"
 	"strings"
 
 	"github.com/scarson/cvert-ops/internal/notify"
@@ -20,7 +19,7 @@ var sensitiveKeywords = []string{
 }
 
 // RedactedValue replaces a secret value in audit state and API responses.
-const RedactedValue = "[REDACTED]"
+const RedactedValue = notify.RedactedValue
 
 // RedactChannelConfig returns a copy of a notification channel's config with
 // secrets masked. Audit records and API responses both show this view. Config
@@ -151,11 +150,9 @@ func redactHeaderValues(headers any) any {
 	return out
 }
 
-// RedactURL extracts scheme+host from a URL, replacing the path with "***".
+// RedactURL extracts scheme+host from a URL, replacing the path with "***". It is
+// notify.RedactURL, which delivery errors also use, so audit records, API responses
+// and errors show a URL alike.
 func RedactURL(raw string) string {
-	u, err := url.Parse(raw)
-	if err != nil {
-		return RedactedValue
-	}
-	return u.Scheme + "://" + u.Host + "/***"
+	return notify.RedactURL(raw)
 }

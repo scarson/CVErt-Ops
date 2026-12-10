@@ -17,6 +17,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/danielgtaylor/huma/v2"
+
 	"github.com/scarson/cvert-ops/internal/feed"
 	"github.com/scarson/cvert-ops/internal/merge"
 	generated "github.com/scarson/cvert-ops/internal/store/generated"
@@ -331,6 +333,69 @@ func TestResolveOptionalFilters(t *testing.T) {
 			checkFloatPtr(t, "EPSSMax", input.EPSSMax, tc.wantEPSSMax)
 			checkBoolPtr(t, "inCISAKEVBool", input.inCISAKEVBool, tc.wantKEV)
 			checkBoolPtr(t, "exploitAvailBool", input.exploitAvailBool, tc.wantExploit)
+		})
+	}
+}
+
+// TestResolveOptionalFilters_KEVFields checks kev_ransomware_use parses as
+// in_cisa_kev does, and kev_added_since accepts only a YYYY-MM-DD date, read as
+// 00:00 UTC on that date. An invalid value yields one error located at its param.
+func TestResolveOptionalFilters_KEVFields(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name           string
+		ransomware     string
+		addedSince     string
+		wantErrAt      string // location of the one expected error; empty for none
+		wantRansomware *bool
+		wantAddedSince *time.Time
+	}{
+		{name: "both empty — no filters"},
+		{name: "ransomware true", ransomware: "true", wantRansomware: boolPtr(true)},
+		{name: "ransomware FALSE", ransomware: "FALSE", wantRansomware: boolPtr(false)},
+		{name: "ransomware True", ransomware: "True", wantRansomware: boolPtr(true)},
+		{name: "ransomware yes", ransomware: "yes", wantErrAt: "query.kev_ransomware_use"},
+		{name: "ransomware 1", ransomware: "1", wantErrAt: "query.kev_ransomware_use"},
+		{
+			name:           "added since a date",
+			addedSince:     "2025-12-12",
+			wantAddedSince: new(time.Date(2025, 12, 12, 0, 0, 0, 0, time.UTC)),
+		},
+		{name: "added since a timestamp", addedSince: "2025-12-12T00:00:00Z", wantErrAt: "query.kev_added_since"},
+		{name: "added since a month 13", addedSince: "2025-13-01", wantErrAt: "query.kev_added_since"},
+		{name: "added since February 30", addedSince: "2025-02-30", wantErrAt: "query.kev_added_since"},
+		{name: "added since unpadded", addedSince: "2025-1-5", wantErrAt: "query.kev_added_since"},
+		{name: "added since text", addedSince: "yesterday", wantErrAt: "query.kev_added_since"},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			input := &ListCVEsInput{KEVRansomwareUse: tc.ransomware, KEVAddedSince: tc.addedSince}
+			errs := input.resolveOptionalFilters(func(string) string { return "" })
+
+			if tc.wantErrAt != "" {
+				if len(errs) != 1 {
+					t.Fatalf("errors = %v, want one at %s", errs, tc.wantErrAt)
+				}
+				detail, ok := errs[0].(*huma.ErrorDetail)
+				if !ok || detail.Location != tc.wantErrAt {
+					t.Errorf("error = %#v, want a *huma.ErrorDetail at %s", errs[0], tc.wantErrAt)
+				}
+				return
+			}
+			if len(errs) != 0 {
+				t.Fatalf("errors = %v, want none", errs)
+			}
+			checkBoolPtr(t, "kevRansomwareUseBool", input.kevRansomwareUseBool, tc.wantRansomware)
+			switch {
+			case tc.wantAddedSince == nil && input.kevAddedSinceTime != nil:
+				t.Errorf("kevAddedSinceTime = %v, want nil", *input.kevAddedSinceTime)
+			case tc.wantAddedSince != nil && (input.kevAddedSinceTime == nil || !input.kevAddedSinceTime.Equal(*tc.wantAddedSince)):
+				t.Errorf("kevAddedSinceTime = %v, want %v", input.kevAddedSinceTime, *tc.wantAddedSince)
+			}
 		})
 	}
 }
@@ -1471,6 +1536,77 @@ func TestCVEs_KEVFieldsOnSeededCorpus(t *testing.T) {
 		}
 		if detail.KEVDueDate == nil || *detail.KEVDueDate != "2021-12-24" {
 			t.Errorf("kev_due_date = %v, want 2021-12-24", detail.KEVDueDate)
+		}
+	})
+
+	ransomwareCVEs := []string{"CVE-2017-5638", "CVE-2018-7600", "CVE-2021-44228", "CVE-2024-23897", "CVE-2024-27198"}
+	sortedIDs := func(items map[string]map[string]any) []string {
+		ids := make([]string, 0, len(items))
+		for id := range items {
+			ids = append(ids, id)
+		}
+		slices.Sort(ids)
+		return ids
+	}
+
+	t.Run("kev_ransomware_use=true returns the ransomware CVEs", func(t *testing.T) {
+		if got := sortedIDs(listCVEItems(t, ts, token, "kev_ransomware_use=true")); !slices.Equal(got, ransomwareCVEs) {
+			t.Errorf("got %v, want %v", got, ransomwareCVEs)
+		}
+	})
+
+	t.Run("kev_ransomware_use=false returns every other CVE", func(t *testing.T) {
+		all := listCVEItems(t, ts, token, "")
+		got := listCVEItems(t, ts, token, "kev_ransomware_use=false")
+		for _, id := range ransomwareCVEs {
+			if _, ok := got[id]; ok {
+				t.Errorf("%s returned with kev_ransomware_use=false", id)
+			}
+		}
+		if len(got) != len(all)-len(ransomwareCVEs) {
+			t.Errorf("got %d CVEs, want %d (all %d minus the ransomware ones)", len(got), len(all)-len(ransomwareCVEs), len(all))
+		}
+	})
+
+	t.Run("kev_added_since includes the bound's date", func(t *testing.T) {
+		// CVE-2025-14174 was added on 2025-12-12; the two CVEs added later are from 2026.
+		tests := []struct {
+			since string
+			want  []string
+		}{
+			{"2025-12-12", []string{"CVE-2025-14174", "CVE-2026-21510", "CVE-2026-3909"}},
+			{"2025-12-13", []string{"CVE-2026-21510", "CVE-2026-3909"}},
+		}
+		for _, tt := range tests {
+			if got := sortedIDs(listCVEItems(t, ts, token, "kev_added_since="+tt.since)); !slices.Equal(got, tt.want) {
+				t.Errorf("kev_added_since=%s: got %v, want %v", tt.since, got, tt.want)
+			}
+		}
+	})
+
+	t.Run("invalid values are refused with 422", func(t *testing.T) {
+		tests := []struct{ query, location string }{
+			{"kev_ransomware_use=yes", "query.kev_ransomware_use"},
+			{"kev_added_since=2025-13-01", "query.kev_added_since"},
+			{"kev_added_since=" + url.QueryEscape("2025-12-12T00:00:00Z"), "query.kev_added_since"},
+		}
+		for _, tt := range tests {
+			status, raw := getCVEJSON(t, ts, token, "/api/v1/cves?"+tt.query)
+			if status != http.StatusUnprocessableEntity {
+				t.Errorf("GET /cves?%s: status %d, want 422", tt.query, status)
+				continue
+			}
+			var problem struct {
+				Errors []struct {
+					Location string `json:"location"`
+				} `json:"errors"`
+			}
+			if err := json.Unmarshal(raw, &problem); err != nil {
+				t.Fatalf("decode problem: %v", err)
+			}
+			if len(problem.Errors) != 1 || problem.Errors[0].Location != tt.location {
+				t.Errorf("GET /cves?%s: errors %s, want one at %s", tt.query, raw, tt.location)
+			}
 		}
 	})
 }

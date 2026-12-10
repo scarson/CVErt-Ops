@@ -8429,6 +8429,26 @@
             }
           },
           {
+            "description": "Filter by known ransomware campaign use recorded in CISA KEV: 'true', 'false' (includes CVEs not in KEV), or empty for no filter",
+            "explode": false,
+            "in": "query",
+            "name": "kev_ransomware_use",
+            "schema": {
+              "description": "Filter by known ransomware campaign use recorded in CISA KEV: 'true', 'false' (includes CVEs not in KEV), or empty for no filter",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Filter CVEs added to CISA KEV on or after this date (YYYY-MM-DD, read as 00:00 UTC); excludes CVEs not in KEV; empty = no filter",
+            "explode": false,
+            "in": "query",
+            "name": "kev_added_since",
+            "schema": {
+              "description": "Filter CVEs added to CISA KEV on or after this date (YYYY-MM-DD, read as 00:00 UTC); excludes CVEs not in KEV; empty = no filter",
+              "type": "string"
+            }
+          },
+          {
             "description": "Opaque pagination cursor returned in the previous response",
             "explode": false,
             "in": "query",

@@ -5643,6 +5643,10 @@ export interface operations {
                 in_cisa_kev?: string;
                 /** @description Filter by exploit availability: 'true', 'false', or empty for no filter */
                 exploit_available?: string;
+                /** @description Filter by known ransomware campaign use recorded in CISA KEV: 'true', 'false' (includes CVEs not in KEV), or empty for no filter */
+                kev_ransomware_use?: string;
+                /** @description Filter CVEs added to CISA KEV on or after this date (YYYY-MM-DD, read as 00:00 UTC); excludes CVEs not in KEV; empty = no filter */
+                kev_added_since?: string;
                 /** @description Opaque pagination cursor returned in the previous response */
                 cursor?: string;
                 /** @description Page size (max 100) */

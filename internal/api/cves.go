@@ -266,8 +266,11 @@ type ListCVEsInput struct {
 	// Boolean filters: "true", "false", or "" (no filter).
 	InCISAKEV    string `query:"in_cisa_kev" doc:"Filter by CISA KEV status: 'true', 'false', or empty for no filter"`
 	ExploitAvail string `query:"exploit_available" doc:"Filter by exploit availability: 'true', 'false', or empty for no filter"`
-	Cursor       string `query:"cursor" doc:"Opaque pagination cursor returned in the previous response"`
-	Limit        int    `query:"limit" minimum:"1" maximum:"100" default:"25" doc:"Page size (max 100)"`
+	// KEV filters, parsed by Resolve.
+	KEVRansomwareUse string `query:"kev_ransomware_use" doc:"Filter by known ransomware campaign use recorded in CISA KEV: 'true', 'false' (includes CVEs not in KEV), or empty for no filter"`
+	KEVAddedSince    string `query:"kev_added_since" doc:"Filter CVEs added to CISA KEV on or after this date (YYYY-MM-DD, read as 00:00 UTC); excludes CVEs not in KEV; empty = no filter"`
+	Cursor           string `query:"cursor" doc:"Opaque pagination cursor returned in the previous response"`
+	Limit            int    `query:"limit" minimum:"1" maximum:"100" default:"25" doc:"Page size (max 100)"`
 
 	// Optional numeric filters resolved from raw query string by Resolve.
 	// Not tagged with query: because huma panics on pointer types in query params.
@@ -276,9 +279,11 @@ type ListCVEsInput struct {
 	EPSSMin *float64
 	EPSSMax *float64
 
-	// Parsed from InCISAKEV / ExploitAvail by Resolve.
-	inCISAKEVBool    *bool
-	exploitAvailBool *bool
+	// Parsed from InCISAKEV / ExploitAvail / KEVRansomwareUse / KEVAddedSince by Resolve.
+	inCISAKEVBool        *bool
+	exploitAvailBool     *bool
+	kevRansomwareUseBool *bool
+	kevAddedSinceTime    *time.Time
 }
 
 // Resolve implements huma.Resolver. It delegates to resolveOptionalFilters so
@@ -315,36 +320,40 @@ func (i *ListCVEsInput) resolveOptionalFilters(queryFn func(string) string) []er
 	parseFloat("epss_min", 0, 1, &i.EPSSMin)
 	parseFloat("epss_max", 0, 1, &i.EPSSMax)
 
-	if i.InCISAKEV != "" {
-		switch strings.ToLower(i.InCISAKEV) {
+	parseBool := func(name, s string, dst **bool) {
+		if s == "" {
+			return
+		}
+		switch strings.ToLower(s) {
 		case "true":
 			b := true
-			i.inCISAKEVBool = &b
+			*dst = &b
 		case "false":
 			b := false
-			i.inCISAKEVBool = &b
+			*dst = &b
 		default:
 			errs = append(errs, &huma.ErrorDetail{
-				Message:  "in_cisa_kev must be 'true' or 'false'",
-				Location: "query.in_cisa_kev",
-				Value:    i.InCISAKEV,
+				Message:  name + " must be 'true' or 'false'",
+				Location: "query." + name,
+				Value:    s,
 			})
 		}
 	}
-	if i.ExploitAvail != "" {
-		switch strings.ToLower(i.ExploitAvail) {
-		case "true":
-			b := true
-			i.exploitAvailBool = &b
-		case "false":
-			b := false
-			i.exploitAvailBool = &b
-		default:
+
+	parseBool("in_cisa_kev", i.InCISAKEV, &i.inCISAKEVBool)
+	parseBool("exploit_available", i.ExploitAvail, &i.exploitAvailBool)
+	parseBool("kev_ransomware_use", i.KEVRansomwareUse, &i.kevRansomwareUseBool)
+
+	if i.KEVAddedSince != "" {
+		t, err := time.Parse(time.DateOnly, i.KEVAddedSince)
+		if err != nil {
 			errs = append(errs, &huma.ErrorDetail{
-				Message:  "exploit_available must be 'true' or 'false'",
-				Location: "query.exploit_available",
-				Value:    i.ExploitAvail,
+				Message:  "kev_added_since must be a date in the form YYYY-MM-DD",
+				Location: "query.kev_added_since",
+				Value:    i.KEVAddedSince,
 			})
+		} else {
+			i.kevAddedSinceTime = &t
 		}
 	}
 
@@ -393,6 +402,9 @@ func listCVEsHandler(s *store.Store) func(context.Context, *ListCVEsInput) (*Lis
 			EPSSMin:      input.EPSSMin,
 			EPSSMax:      input.EPSSMax,
 			Limit:        input.Limit + 1, // fetch one extra to detect next page
+
+			KEVRansomwareUse: input.kevRansomwareUseBool,
+			KEVAddedSince:    input.kevAddedSinceTime,
 		}
 
 		// Parse date range params.

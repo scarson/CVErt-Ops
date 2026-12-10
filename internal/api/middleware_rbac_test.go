@@ -154,7 +154,7 @@ func TestRequireOrgRole_APIKeyRoleCapped_403(t *testing.T) {
 
 	// API key role = viewer → capped below the org role (admin).
 	rawKey, keyHash, _ := auth.GenerateAPIKey()
-	_, err := db.CreateAPIKey(ctx, org.ID, user.ID, keyHash, "low-key", "viewer", sql.NullTime{})
+	_, err := db.CreateAPIKey(ctx, org.ID, user.ID, keyHash, "low-key", "viewer", "full", sql.NullTime{})
 	if err != nil {
 		t.Fatalf("create api key: %v", err)
 	}
@@ -332,7 +332,7 @@ func TestRequireOrgRole_APIKeyRoleNotCapped(t *testing.T) {
 
 	// API key role = admin → higher than the org role (member), so no capping.
 	rawKey, keyHash, _ := auth.GenerateAPIKey()
-	_, err := db.CreateAPIKey(ctx, org.ID, user.ID, keyHash, "high-key", "admin", sql.NullTime{})
+	_, err := db.CreateAPIKey(ctx, org.ID, user.ID, keyHash, "high-key", "admin", "full", sql.NullTime{})
 	if err != nil {
 		t.Fatalf("create api key: %v", err)
 	}
@@ -373,7 +373,7 @@ func TestRequireOrgRole_APIKeyCrossOrg_403(t *testing.T) {
 
 	// Create an API key scoped to org A.
 	rawKey, keyHash, _ := auth.GenerateAPIKey()
-	_, err := db.CreateAPIKey(ctx, orgA.ID, user.ID, keyHash, "orgA-key", "admin", sql.NullTime{})
+	_, err := db.CreateAPIKey(ctx, orgA.ID, user.ID, keyHash, "orgA-key", "admin", "full", sql.NullTime{})
 	if err != nil {
 		t.Fatalf("create api key: %v", err)
 	}
@@ -407,7 +407,7 @@ func TestRequireOrgRole_APIKeySameOrg_200(t *testing.T) {
 	_ = db.CreateOrgMember(ctx, org.ID, user.ID, "admin")
 
 	rawKey, keyHash, _ := auth.GenerateAPIKey()
-	_, err := db.CreateAPIKey(ctx, org.ID, user.ID, keyHash, "same-org-key", "admin", sql.NullTime{})
+	_, err := db.CreateAPIKey(ctx, org.ID, user.ID, keyHash, "same-org-key", "admin", "full", sql.NullTime{})
 	if err != nil {
 		t.Fatalf("create api key: %v", err)
 	}

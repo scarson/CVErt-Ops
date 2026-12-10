@@ -203,13 +203,19 @@ func upgradeFromBeforeKEVFields(t *testing.T, ctx context.Context, tdb *testutil
 		t.Fatalf("setup: KEV cursor = %+v, want catalog version 2026.03.18 and no patch version", cur)
 	}
 
-	requireSchemaVersion(t, ctx, tdb, 66)
+	latest, err := migrations.LatestVersion()
+	if err != nil {
+		t.Fatalf("latest migration version: %v", err)
+	}
+	requireSchemaVersion(t, ctx, tdb, int64(latest))
 
 	// At 000065 the columns are gone, and the KEV source row, the cves row and
-	// the cursor are as the previous binary left them.
+	// the cursor are as the previous binary left them. The database starts at
+	// the latest migration, so it migrates to explicit versions: later
+	// migrations come down first.
 	m := newMigrator(t, tdb)
-	if err := m.Steps(-1); err != nil {
-		t.Fatalf("migrate down one step: %v", err)
+	if err := m.Migrate(65); err != nil {
+		t.Fatalf("migrate down to 000065: %v", err)
 	}
 	requireSchemaVersion(t, ctx, tdb, 65)
 	if cols := readKEVColumns(t, ctx, tdb.DB()); len(cols) != 0 {
@@ -229,8 +235,8 @@ func upgradeFromBeforeKEVFields(t *testing.T, ctx context.Context, tdb *testutil
 
 	// Applying 000066 adds the columns at their defaults on the existing row
 	// and removes the cursor's catalog version.
-	if err := m.Steps(1); err != nil {
-		t.Fatalf("migrate up one step: %v", err)
+	if err := m.Migrate(66); err != nil {
+		t.Fatalf("migrate up to 000066: %v", err)
 	}
 	requireSchemaVersion(t, ctx, tdb, 66)
 	if cols := readKEVColumns(t, ctx, tdb.DB()); len(cols) != 3 {

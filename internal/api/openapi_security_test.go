@@ -73,7 +73,7 @@ func newSecurityFixture(t *testing.T) *securityFixture {
 		if err != nil {
 			t.Fatalf("generate key: %v", err)
 		}
-		if _, err := db.CreateAPIKey(ctx, org.ID, owner.ID, hash, role, role, sql.NullTime{}); err != nil {
+		if _, err := db.CreateAPIKey(ctx, org.ID, owner.ID, hash, role, role, "full", sql.NullTime{}); err != nil {
 			t.Fatalf("create %s key: %v", role, err)
 		}
 		keys[role] = raw
@@ -303,6 +303,10 @@ func TestOpenAPISecurity_SchemesDeclared(t *testing.T) {
 			bearer := schemes["bearerAuth"].(map[string]any)
 			if bearer["type"] != "http" || bearer["scheme"] != "bearer" {
 				t.Errorf("bearerAuth = %v, want http bearer", bearer)
+			}
+			// A client reading the scheme learns how a watch-scoped key is refused.
+			if desc, _ := bearer["description"].(string); !strings.Contains(desc, "403") || !strings.Contains(desc, "urn:cvert:error:key_scope") {
+				t.Errorf("bearerAuth description = %q, want it to name the 403 with problem type urn:cvert:error:key_scope", desc)
 			}
 			cookie := schemes["cookieAuth"].(map[string]any)
 			if cookie["type"] != "apiKey" || cookie["in"] != "cookie" || cookie["name"] != "access_token" {

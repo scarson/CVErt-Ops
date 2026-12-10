@@ -53,7 +53,7 @@ func newExpandAPIFixture(t *testing.T) *expandAPIFixture {
 	if err != nil {
 		t.Fatalf("generate key: %v", err)
 	}
-	if _, err := db.CreateAPIKey(ctx, org.ID, owner.ID, hash, "poller", "viewer", sql.NullTime{}); err != nil {
+	if _, err := db.CreateAPIKey(ctx, org.ID, owner.ID, hash, "poller", "viewer", "full", sql.NullTime{}); err != nil {
 		t.Fatalf("create key: %v", err)
 	}
 

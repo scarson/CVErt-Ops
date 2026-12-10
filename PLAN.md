@@ -796,6 +796,7 @@ Required pattern:
 - Store: only `sha256(raw_key)` in the `api_keys` table — never the raw key
 - Display: show the raw key to the user exactly once (in the create response), then discard
 - Role: a key holds `viewer`, `member` or `admin`, no higher than its creator's role. A request acts with the lower of the key's role and the creator's current org role. Keys cannot call site-admin routes. `GET /api/v1/whoami` tells a key what it is.
+- Route scope: a key has `scope` `full` (the default: every route its role allows) or `watch`. A `watch` key is for an automated agent that keeps a watchlist in step with installed software and reads what matches; it must have role `member` (creating one with another role answers 422 at `body.role`), keeps its role cap, and may call only these routes: `GET /whoami`; `GET /cves`, `GET /cves/{cve_id}`, `GET /cves/{cve_id}/sources`; `GET .../watchlists`, `GET .../watchlists/{id}`; `GET`, `POST`, `PUT .../watchlists/{id}/items`, `DELETE .../watchlists/{id}/items/{item_id}`; `GET .../alert-events`; `POST .../check`. Every other route answers 403 with problem type `urn:cvert:error:key_scope`, so a watch key cannot create, list or revoke keys. Enforcement is deny by default on the route pattern the root router matches (`r.URL.RawPath` if set, else `r.URL.Path`, as chi routes), in the API-key authentication path that chi and huma routes share (`tryAPIKeyAuth`); a request that matches no route gets the usual 404 or 405. The allow-list is one map in `internal/api/key_scope.go`, and a route inventory test lists every registered route with its watch-key disposition, so a route added without a decision fails the build. The scope is stored in `api_keys.scope`, set at creation, reported by the key list and `GET /whoami`, and recorded in the create audit entry and security event. A binary older than migration 000067 ignores the column and accepts a watch key as a full key with its role, so during a rolling upgrade watch keys are created only after every server answering API requests runs a version that enforces scope; rolling the migration back revokes every live watch key for the same reason.
 - Authenticate: compute `sha256(presented_key)`, look the row up by the unique index on the hash, then compare hashes using **`crypto/subtle.ConstantTimeCompare`** — never `==` or `bytes.Equal`. Standard equality operators short-circuit on the first mismatching byte, creating a timing oracle: an attacker who can measure API response latency to nanosecond precision can determine how many bytes of the stored hash matched, eventually forging a valid key. `subtle.ConstantTimeCompare` always processes all bytes in constant time regardless of where the mismatch occurs, eliminating the timing signal entirely. This is a one-line change that costs nothing and is mandatory for any system that stores and compares secrets.
   ```go
   incomingHash := sha256.Sum256([]byte(presentedKey))
@@ -917,6 +918,8 @@ Groups do **not** define roles. Every user's permissions come from their org-lev
 | View all org data (CVEs, alerts, deliveries, reports, API key list) | Y | Y | Y | Y |
 | Version check, rule validate and dry-run, AI features (within quota) | Y | Y | Y | Y |
 | View org audit log (Enterprise) | Y | Y | — | — |
+
+A `watch`-scoped API key (§7.1, "Route scope") acts as a member on the watch allow-list only: watchlist and watchlist item reads, item add, replace and remove, alert event reads, version checks, CVE reads and `whoami`. Every other row above answers it 403 `urn:cvert:error:key_scope`, whatever its role.
 
 The design split watchlists and alert rules into "own" (member+) and "any" (admin+). That split is not enforced: any member can edit or delete any watchlist, alert rule or report. Only saved searches check the owner. **Open:** decide whether to enforce ownership.
 
@@ -2441,7 +2444,7 @@ The order the migrations were written in, which is also the dependency order:
 - `POST /api/v1/auth/refresh` — rotate refresh token, issue new access token
 - `POST /api/v1/auth/logout` — log out, clear auth cookies
 - `GET /api/v1/auth/me` — current user profile + org memberships
-- `GET /api/v1/whoami` — the calling credential: for an API key, the key (ID, name, role, expiry) and its org with the role it acts with, tier and rate limit; for a session, each active org with the same fields (any credential; a key's call counts against its org's rate limit)
+- `GET /api/v1/whoami` — the calling credential: for an API key, the key (ID, name, role, scope, expiry) and its org with the role it acts with, tier and rate limit; for a session, each active org with the same fields (any credential; a key's call counts against its org's rate limit)
 - `POST /api/v1/auth/change-password` — change password (authenticated)
 - `GET /api/v1/auth/invitations/{token}` — public invitation detail
 - `POST /api/v1/auth/invitations/{token}/accept` — accept invitation (authenticated)
@@ -2501,8 +2504,8 @@ The order the migrations were written in, which is also the dependency order:
 - `POST`, `DELETE /api/v1/orgs/{org_id}/members/{user_id}/require-mfa` — require MFA for one member, or stop (admin+)
 
 **API keys (chi-registered):**
-- `POST /api/v1/orgs/{org_id}/api-keys` — create API key (member+)
-- `GET /api/v1/orgs/{org_id}/api-keys` — list API keys (viewer+)
+- `POST /api/v1/orgs/{org_id}/api-keys` — create API key (member+); optional `scope`, `full` (default) or `watch` (role must be `member`; §7.1 "Route scope")
+- `GET /api/v1/orgs/{org_id}/api-keys` — list API keys (viewer+); each entry shows its `scope`
 - `DELETE /api/v1/orgs/{org_id}/api-keys/{id}` — revoke API key (viewer+ for keys they created; admin+ for any key)
 
 **Watchlists (chi-registered):**

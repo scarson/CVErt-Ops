@@ -2145,6 +2145,11 @@ export interface components {
             name: string;
             revoked_at?: string;
             role: string;
+            /**
+             * @description What the key may call: full, or watch for watchlist upkeep and read routes only.
+             * @enum {string}
+             */
+            scope: "full" | "watch";
         };
         AuditLogListEntry: {
             action: string;
@@ -2325,6 +2330,11 @@ export interface components {
              * @enum {string}
              */
             role: "viewer" | "member" | "admin";
+            /**
+             * @description What the key may call. full: every route its role allows. watch: only watchlist upkeep and read routes; other routes answer 403 with problem type urn:cvert:error:key_scope.
+             * @enum {string}
+             */
+            scope: "full" | "watch";
         };
         CallerIdentity: {
             /**
@@ -2650,6 +2660,11 @@ export interface components {
             expires_at?: string;
             name: string;
             role: string;
+            /**
+             * @description What the key may call. full: every route its role allows. watch: only watchlist upkeep and read routes; a watch key must have role member, and other routes answer 403 with problem type urn:cvert:error:key_scope. Omitted means full.
+             * @enum {string}
+             */
+            scope?: "full" | "watch";
         };
         CreateAPIKeyResponse: {
             /**
@@ -2664,6 +2679,11 @@ export interface components {
             name: string;
             raw_key: string;
             role: string;
+            /**
+             * @description What the key may call: full, or watch for watchlist upkeep and read routes only.
+             * @enum {string}
+             */
+            scope: "full" | "watch";
         };
         CreateAlertRuleBody: {
             /**

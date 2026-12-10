@@ -759,12 +759,21 @@
           },
           "role": {
             "type": "string"
+          },
+          "scope": {
+            "description": "What the key may call: full, or watch for watchlist upkeep and read routes only.",
+            "enum": [
+              "full",
+              "watch"
+            ],
+            "type": "string"
           }
         },
         "required": [
           "id",
           "name",
           "role",
+          "scope",
           "created_at"
         ],
         "type": "object"
@@ -1263,12 +1272,21 @@
               "admin"
             ],
             "type": "string"
+          },
+          "scope": {
+            "description": "What the key may call. full: every route its role allows. watch: only watchlist upkeep and read routes; other routes answer 403 with problem type urn:cvert:error:key_scope.",
+            "enum": [
+              "full",
+              "watch"
+            ],
+            "type": "string"
           }
         },
         "required": [
           "id",
           "name",
           "role",
+          "scope",
           "expires_at"
         ],
         "type": "object"
@@ -2077,6 +2095,14 @@
           },
           "role": {
             "type": "string"
+          },
+          "scope": {
+            "description": "What the key may call. full: every route its role allows. watch: only watchlist upkeep and read routes; a watch key must have role member, and other routes answer 403 with problem type urn:cvert:error:key_scope. Omitted means full.",
+            "enum": [
+              "full",
+              "watch"
+            ],
+            "type": "string"
           }
         },
         "required": [
@@ -2114,12 +2140,21 @@
           },
           "role": {
             "type": "string"
+          },
+          "scope": {
+            "description": "What the key may call: full, or watch for watchlist upkeep and read routes only.",
+            "enum": [
+              "full",
+              "watch"
+            ],
+            "type": "string"
           }
         },
         "required": [
           "id",
           "name",
           "role",
+          "scope",
           "raw_key",
           "created_at"
         ],
@@ -5937,7 +5972,7 @@
     },
     "securitySchemes": {
       "bearerAuth": {
-        "description": "An API key (cvo_...) in the Authorization header. Keys are never accepted in a query parameter.",
+        "description": "An API key (cvo_...) in the Authorization header. Keys are never accepted in a query parameter. A watch-scoped key gets 403 with problem type urn:cvert:error:key_scope on any route outside its allow-list.",
         "scheme": "bearer",
         "type": "http"
       },

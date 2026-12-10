@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 
@@ -20,6 +21,13 @@ import (
 
 // newOpenAPITestHandler returns the production handler of a server with no database.
 func newOpenAPITestHandler(t *testing.T) http.Handler {
+	t.Helper()
+	return newDBFreeTestServer(t).Handler()
+}
+
+// newDBFreeTestServer returns a Server with no store, for tests that read the
+// router or the spec and never reach a handler that needs the database.
+func newDBFreeTestServer(t *testing.T) *Server {
 	t.Helper()
 	cfg := &config.Config{
 		JWTSecret:   "test-secret-for-openapi-generation",
@@ -31,7 +39,7 @@ func newOpenAPITestHandler(t *testing.T) http.Handler {
 		t.Fatalf("NewServer: %v", err)
 	}
 	t.Cleanup(srv.Close)
-	return srv.Handler()
+	return srv
 }
 
 // fetchSpec requests a spec document from handler and returns it decoded.
@@ -531,6 +539,43 @@ func TestOpenAPISpec_SSOCreateScopesOptional(t *testing.T) {
 		if r == "scopes" {
 			t.Errorf("required = %v, want scopes optional", required)
 		}
+	}
+}
+
+// TestOpenAPISpec_APIKeyScopeOptional verifies that the API key create body documents scope
+// as optional, with full or watch as its only values: the handler treats an omitted scope as full.
+func TestOpenAPISpec_APIKeyScopeOptional(t *testing.T) {
+	spec := buildOpenAPISpec(t)
+	schemas := spec["components"].(map[string]any)["schemas"].(map[string]any)
+
+	s, ok := schemas["CreateAPIKeyBody"].(map[string]any)
+	if !ok {
+		t.Fatal("schema CreateAPIKeyBody missing from spec")
+	}
+	required, _ := s["required"].([]any)
+	if slices.Contains(required, any("scope")) {
+		t.Errorf("required = %v, want scope optional", required)
+	}
+	prop, ok := s["properties"].(map[string]any)["scope"].(map[string]any)
+	if !ok {
+		t.Fatal("property scope missing from CreateAPIKeyBody")
+	}
+	// The schema promises only full or watch: a null type would sit beside an enum
+	// without null, which strict JSON Schema validators reject.
+	if got := fmt.Sprint(prop["type"]); got != "string" {
+		t.Errorf("type = %s, want string", got)
+	}
+	if got := fmt.Sprint(prop["enum"]); got != "[full watch]" {
+		t.Errorf("enum = %s, want [full watch]", got)
+	}
+
+	spec30 := fetchSpec(t, newOpenAPITestHandler(t), "/api/v1/openapi-3.0.json")
+	prop30, ok := spec30["components"].(map[string]any)["schemas"].(map[string]any)["CreateAPIKeyBody"].(map[string]any)["properties"].(map[string]any)["scope"].(map[string]any)
+	if !ok {
+		t.Fatal("property scope missing from CreateAPIKeyBody in the OpenAPI 3.0 document")
+	}
+	if prop30["type"] != "string" || prop30["nullable"] == true {
+		t.Errorf("OpenAPI 3.0 scope: type = %v, nullable = %v, want string, not nullable", prop30["type"], prop30["nullable"])
 	}
 }
 

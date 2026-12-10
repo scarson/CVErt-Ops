@@ -652,7 +652,7 @@ func TestMFADoesNotApplyToAPIKeys(t *testing.T) {
 	if err != nil {
 		t.Fatalf("generate API key: %v", err)
 	}
-	if _, err := srv.store.CreateAPIKey(ctx, orgID, userID, keyHash, "test-key", "admin", sql.NullTime{}); err != nil {
+	if _, err := srv.store.CreateAPIKey(ctx, orgID, userID, keyHash, "test-key", "admin", "full", sql.NullTime{}); err != nil {
 		t.Fatalf("create API key: %v", err)
 	}
 

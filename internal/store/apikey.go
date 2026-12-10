@@ -14,8 +14,9 @@ import (
 )
 
 // CreateAPIKey inserts a new API key record. keyHash is sha256(raw_key).
-// expiresAt may be sql.NullTime{} for a never-expiring key.
-func (s *Store) CreateAPIKey(ctx context.Context, orgID, createdBy uuid.UUID, keyHash, name, role string, expiresAt sql.NullTime) (*generated.ApiKey, error) {
+// scope is "full" or "watch"; the api_keys_scope_check constraint refuses
+// any other value. expiresAt may be sql.NullTime{} for a never-expiring key.
+func (s *Store) CreateAPIKey(ctx context.Context, orgID, createdBy uuid.UUID, keyHash, name, role, scope string, expiresAt sql.NullTime) (*generated.ApiKey, error) {
 	var row generated.ApiKey
 	err := s.withOrgTx(ctx, orgID, func(q *generated.Queries) error {
 		var err error
@@ -25,6 +26,7 @@ func (s *Store) CreateAPIKey(ctx context.Context, orgID, createdBy uuid.UUID, ke
 			KeyHash:         keyHash,
 			Name:            name,
 			Role:            role,
+			Scope:           scope,
 			ExpiresAt:       expiresAt,
 		})
 		if err != nil {

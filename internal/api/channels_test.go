@@ -1904,13 +1904,17 @@ func TestCreateChannel_WebhookFormat(t *testing.T) {
 	}{
 		{"slack host, no format", `{"url":"` + slackURL + `"}`, "slack", "https://hooks.slack.com/***", slackURL},
 		{"slack host in another case, no format", `{"url":"https://HOOKS.Slack.com/services/T/B/x"}`, "slack", "https://HOOKS.Slack.com/***", "https://HOOKS.Slack.com/services/T/B/x"},
+		{"slack host with a port, no format", `{"url":"https://hooks.slack.com:443/services/T/B/x"}`, "slack", "https://hooks.slack.com:443/***", "https://hooks.slack.com:443/services/T/B/x"},
 		{"other host, no format", `{"url":"https://example.com/hook"}`, "json", "https://example.com/***", "https://example.com/hook"},
 		{"slack subdomain, no format", `{"url":"https://x.hooks.slack.com/services/T/B/x"}`, "json", "https://x.hooks.slack.com/***", "https://x.hooks.slack.com/services/T/B/x"},
 		{"slack name as a prefix, no format", `{"url":"https://hooks.slack.com.example.net/x"}`, "json", "https://hooks.slack.com.example.net/***", "https://hooks.slack.com.example.net/x"},
 		{"slack host, explicit json", `{"url":"` + slackURL + `","format":"json"}`, "json", "https://hooks.slack.com/***", slackURL},
 		{"other host, explicit slack", `{"url":"https://example.com/hook","format":"slack"}`, "slack", "https://example.com/***", "https://example.com/hook"},
 		{"slack with custom headers", `{"url":"` + slackURL + `","format":"slack","custom_headers":{"X-Team":"secops"}}`, "slack", "https://hooks.slack.com/***", slackURL},
+		{"custom headers, no format", `{"url":"https://example.com/hook","custom_headers":{"X-Team":"secops","X-Mixed":"a<b>&c \"q\" café é"}}`, "json", "https://example.com/***", "https://example.com/hook"},
 	}
+	// Header values the cases send, which the stored config must hold unchanged.
+	wantHeaders := map[string]string{"X-Team": "secops", "X-Mixed": "a<b>&c \"q\" café é"}
 	for i, tc := range cases {
 		t.Run(tc.desc, func(t *testing.T) {
 			body := fmt.Sprintf(`{"name":"Format %d","type":"webhook","config":%s}`, i, tc.config)
@@ -1939,8 +1943,10 @@ func TestCreateChannel_WebhookFormat(t *testing.T) {
 			if stored.URL != tc.wantStored {
 				t.Errorf("stored url = %q, want %q", stored.URL, tc.wantStored)
 			}
-			if strings.Contains(tc.config, "X-Team") && stored.CustomHeaders["X-Team"] != "secops" {
-				t.Errorf("stored X-Team = %q, want secops", stored.CustomHeaders["X-Team"])
+			for name, want := range wantHeaders {
+				if strings.Contains(tc.config, `"`+name+`"`) && stored.CustomHeaders[name] != want {
+					t.Errorf("stored %s = %q, want %q", name, stored.CustomHeaders[name], want)
+				}
 			}
 		})
 	}
@@ -2006,28 +2012,79 @@ func TestChannelWebhookFormat_ReadAndPatch(t *testing.T) {
 		{"change only format", `{"url":"` + maskedURL + `","format":"json"}`, "json"},
 		{"omit format", `{"url":"` + maskedURL + `"}`, "slack"},
 	}
+	// The subtests run in order: each PATCH starts from the config the one before stored.
 	for _, p := range patches {
-		patchResp := doPatchChannel(t, ctx, ts, token, reg.OrgID, created.ID, `{"config":`+p.config+`}`)
-		defer patchResp.Body.Close() //nolint:errcheck,gosec // G104
-		if patchResp.StatusCode != http.StatusOK {
-			t.Fatalf("%s: patch got %d, want 200", p.desc, patchResp.StatusCode)
-		}
-		patched := decodeChannelConfig(t, p.desc, patchResp)
-		if patched["format"] != p.wantFormat || patched["url"] != maskedURL {
-			t.Errorf("%s: patch config = %v, want format %s and url %s", p.desc, patched, p.wantFormat, maskedURL)
-		}
-		stored := storedWebhookSettings(t, db, created.ID)
-		if stored.Format != p.wantFormat || stored.URL != slackURL {
-			t.Errorf("%s: stored {format %q, url %q}, want {format %q, url %q}", p.desc, stored.Format, stored.URL, p.wantFormat, slackURL)
-		}
+		t.Run(p.desc, func(t *testing.T) {
+			patchResp := doPatchChannel(t, ctx, ts, token, reg.OrgID, created.ID, `{"config":`+p.config+`}`)
+			defer patchResp.Body.Close() //nolint:errcheck,gosec // G104
+			if patchResp.StatusCode != http.StatusOK {
+				t.Fatalf("patch got %d, want 200", patchResp.StatusCode)
+			}
+			patched := decodeChannelConfig(t, "patch", patchResp)
+			if patched["format"] != p.wantFormat || patched["url"] != maskedURL {
+				t.Errorf("patch config = %v, want format %s and url %s", patched, p.wantFormat, maskedURL)
+			}
+			stored := storedWebhookSettings(t, db, created.ID)
+			if stored.Format != p.wantFormat || stored.URL != slackURL {
+				t.Errorf("stored {format %q, url %q}, want {format %q, url %q}", stored.Format, stored.URL, p.wantFormat, slackURL)
+			}
 
-		reread := doGetChannel(t, ctx, ts, token, reg.OrgID, created.ID)
-		defer reread.Body.Close() //nolint:errcheck,gosec // G104
-		rereadConfig := decodeChannelConfig(t, p.desc+" get", reread)
-		if rereadConfig["format"] != p.wantFormat || rereadConfig["url"] != maskedURL {
-			t.Errorf("%s: get after patch = %v, want format %s and url %s", p.desc, rereadConfig, p.wantFormat, maskedURL)
+			reread := doGetChannel(t, ctx, ts, token, reg.OrgID, created.ID)
+			defer reread.Body.Close() //nolint:errcheck,gosec // G104
+			rereadConfig := decodeChannelConfig(t, "get after patch", reread)
+			if rereadConfig["format"] != p.wantFormat || rereadConfig["url"] != maskedURL {
+				t.Errorf("get after patch = %v, want format %s and url %s", rereadConfig, p.wantFormat, maskedURL)
+			}
+		})
+	}
+}
+
+// TestChannelEmailConfig_StoresNoFormat checks that create and PATCH of an
+// email channel store its config without a format key: format is webhook only.
+func TestChannelEmailConfig_StoresNoFormat(t *testing.T) {
+	t.Parallel()
+	db := testutil.NewTestDB(t)
+	ctx := context.Background()
+	_, ts := newRegisterServer(t, db, "open")
+
+	reg := doRegister(t, ctx, ts, "alice@example.com", "test-password-1234")
+	loginResp := doLogin(t, ctx, ts, "alice@example.com", "test-password-1234")
+	defer loginResp.Body.Close() //nolint:errcheck,gosec // G104
+	token := cookieValue(loginResp, "access_token")
+	// Enterprise tier enables email channels.
+	if err := db.UpdateOrgTier(ctx, mustParseUUID(t, reg.OrgID), "enterprise"); err != nil {
+		t.Fatalf("set enterprise tier: %v", err)
+	}
+
+	assertNoFormat := func(t *testing.T, label, channelID string) {
+		t.Helper()
+		row, err := db.GetNotificationChannelForDelivery(ctx, mustParseUUID(t, channelID))
+		if err != nil || row == nil {
+			t.Fatalf("%s: load channel: row=%v err=%v", label, row, err)
+		}
+		var stored map[string]any
+		if err := json.Unmarshal(row.Config, &stored); err != nil {
+			t.Fatalf("%s: decode stored config %s: %v", label, row.Config, err)
+		}
+		if _, ok := stored["format"]; ok {
+			t.Errorf("%s: stored email config has a format key: %s", label, row.Config)
 		}
 	}
+
+	createResp := doCreateChannel(t, ctx, ts, token, reg.OrgID, `{"name":"Mail","type":"email","config":{"recipients":["ops@example.com"]}}`)
+	defer createResp.Body.Close() //nolint:errcheck,gosec // G104
+	var created struct {
+		ID string `json:"id"`
+	}
+	decodeCreated(t, createResp, &created)
+	assertNoFormat(t, "create", created.ID)
+
+	patchResp := doPatchChannel(t, ctx, ts, token, reg.OrgID, created.ID, `{"config":{"recipients":["sec@example.com"]}}`)
+	defer patchResp.Body.Close() //nolint:errcheck,gosec // G104
+	if patchResp.StatusCode != http.StatusOK {
+		t.Fatalf("patch: got %d, want 200", patchResp.StatusCode)
+	}
+	assertNoFormat(t, "patch", created.ID)
 }
 
 // TestChannelConfigDoc_ListsReservedHeaders checks that the create and PATCH

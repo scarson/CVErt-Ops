@@ -122,15 +122,13 @@ func (srv *Server) createChannelHandler(w http.ResponseWriter, r *http.Request) 
 		writeProblemWithErrors(w, http.StatusUnprocessableEntity, "validation failed", detail)
 		return
 	}
-	if req.Type == "webhook" {
-		withFormat, err := withWebhookFormat(req.Config)
-		if err != nil {
-			slog.ErrorContext(r.Context(), "set webhook format", "error", err)
-			writeProblem(w, http.StatusInternalServerError, "internal error")
-			return
-		}
-		req.Config = withFormat
+	withFormat, err := withChannelFormat(req.Type, req.Config)
+	if err != nil {
+		slog.ErrorContext(r.Context(), "set channel format", "error", err)
+		writeProblem(w, http.StatusInternalServerError, "internal error")
+		return
 	}
+	req.Config = withFormat
 
 	row, secret, err := srv.store.CreateNotificationChannel(r.Context(), orgID, req.Name, req.Type, req.Config)
 	if err != nil {
@@ -294,16 +292,13 @@ func (srv *Server) patchChannelHandler(w http.ResponseWriter, r *http.Request) {
 			writeProblemWithErrors(w, http.StatusUnprocessableEntity, "validation failed", detail)
 			return
 		}
-		params.Config = *req.Config
-		if current.Type == "webhook" {
-			withFormat, err := withWebhookFormat(params.Config)
-			if err != nil {
-				slog.ErrorContext(r.Context(), "set webhook format", "error", err)
-				writeProblem(w, http.StatusInternalServerError, "internal error")
-				return
-			}
-			params.Config = withFormat
+		withFormat, err := withChannelFormat(current.Type, *req.Config)
+		if err != nil {
+			slog.ErrorContext(r.Context(), "set channel format", "error", err)
+			writeProblem(w, http.StatusInternalServerError, "internal error")
+			return
 		}
+		params.Config = withFormat
 	}
 
 	updated, err := srv.store.UpdateNotificationChannel(r.Context(), orgID, id, params)
@@ -741,26 +736,29 @@ const emailConfigNotObject = "email config must include a recipients array"
 // sent without a format is given the slack format when its url has this host.
 const slackWebhookHost = "hooks.slack.com"
 
-// withWebhookFormat returns webhook config that holds a format, so the stored
-// config shows what the channel sends. A config that has a format key is
-// returned unchanged. One without is given notify.WebhookFormatSlack when its
-// url's host is exactly slackWebhookHost, ignoring letter case, and
-// notify.WebhookFormatJSON otherwise; its other keys and values are kept.
-// Call it on config that passed validateWebhookConfig.
-func withWebhookFormat(config json.RawMessage) (json.RawMessage, error) {
-	object := decodeConfigObject(config)
-	if object == nil {
-		return nil, errors.New("webhook config is not a JSON object")
-	}
-	if _, ok := object["format"]; ok {
+// withChannelFormat returns the config to store for a channel of type chType.
+// Config of a type other than webhook, and webhook config with a format, is
+// returned unchanged. Webhook config without a format is given
+// notify.WebhookFormatSlack when its url's host is exactly slackWebhookHost,
+// ignoring letter case, and notify.WebhookFormatJSON otherwise, so the stored
+// config shows what the channel sends; its url and header values are kept.
+// Call it on config that passed validateChannelConfig.
+func withChannelFormat(chType string, config json.RawMessage) (json.RawMessage, error) {
+	if chType != "webhook" {
 		return config, nil
 	}
-	object["format"] = notify.WebhookFormatJSON
-	rawURL, _ := object["url"].(string)
-	if u, err := url.Parse(rawURL); err == nil && strings.EqualFold(u.Hostname(), slackWebhookHost) {
-		object["format"] = notify.WebhookFormatSlack
+	settings, err := notify.ParseWebhookSettings(config)
+	if err != nil {
+		return nil, err
 	}
-	return json.Marshal(object)
+	if settings.Format != "" {
+		return config, nil
+	}
+	settings.Format = notify.WebhookFormatJSON
+	if u, err := url.Parse(settings.URL); err == nil && strings.EqualFold(u.Hostname(), slackWebhookHost) {
+		settings.Format = notify.WebhookFormatSlack
+	}
+	return jsonv2.Marshal(settings)
 }
 
 // validateWebhookConfig validates webhook channel config: it must decode with

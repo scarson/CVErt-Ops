@@ -392,7 +392,7 @@ func TestChannelWebhookConfig_RefusesWhatDeliveryCannotSend(t *testing.T) {
 }
 
 // TestChannelWebhookConfig_Format checks the format delivery uses: a stored
-// config with no format, written before channels had one, is sent as json.
+// config with no format is sent as json.
 func TestChannelWebhookConfig_Format(t *testing.T) {
 	t.Parallel()
 	tests := []struct {

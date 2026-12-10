@@ -31,7 +31,7 @@ type WebhookConfig struct {
 }
 
 // ChannelWebhookConfig builds the WebhookConfig for a webhook channel from its stored
-// config JSON ({"url": ..., "custom_headers": {...}}), decoded by ParseWebhookSettings,
+// config JSON ({"url": ..., "custom_headers": {...}, "format": ...}), decoded by ParseWebhookSettings,
 // and its signing secrets. Delivery and the channel test endpoint both use it so a test
 // sends exactly what a delivery would. Config the parser or CheckWebhookSettings
 // refuses is returned as an error. A config with no format is given WebhookFormatJSON.

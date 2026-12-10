@@ -30,10 +30,14 @@ WHERE id IN (
     ORDER BY created_at DESC
     LIMIT $1
 )
+  AND status = 'failed'
 `
 
 // Bulk retry: reset up to $1 failed deliveries back to pending.
-// Each retry sends every chunk again.
+// Each retry sends every chunk again. The outer status check matters under READ
+// COMMITTED: a row the subquery read as failed may since have been retried by another
+// request and claimed by a worker, and the update re-reads it; resetting it then would
+// erase the claim and its chunk progress.
 func (q *Queries) AdminBulkRetryFailed(ctx context.Context, limit int32) (sql.Result, error) {
 	return q.db.ExecContext(ctx, adminBulkRetryFailed, limit)
 }

@@ -50,7 +50,11 @@ type Worker struct {
 	semsMu       sync.Mutex
 	wg           sync.WaitGroup
 	dispatcher   *Dispatcher
-	lastClaimAt  atomic.Value // stores time.Time; zero value means never started
+	lastClaimAt  atomic.Value      // stores time.Time; zero value means never started
+	pacer        *destinationPacer // paces Slack messages per URL; slackPacer, shared by every Worker
+	// recordChunkSent records a chunk of a delivery as sent; it is the store's
+	// RecordChunkSent, replaced only by tests.
+	recordChunkSent func(ctx context.Context, claim store.ClaimedDelivery, destination string, sent int) (owned bool, err error)
 }
 
 // NewWorker creates a Worker. client should be the production safeurl-wrapped client.
@@ -59,14 +63,16 @@ func NewWorker(st *store.Store, client *http.Client, cfg WorkerConfig, smtpCfg S
 		cfg.StuckThreshold = 2 * time.Minute
 	}
 	return &Worker{
-		store:        st,
-		client:       client,
-		cfg:          cfg,
-		smtpCfg:      smtpCfg,
-		externalURL:  externalURL,
-		log:          slog.Default(),
-		sems:         make(map[uuid.UUID]chan struct{}),
-		semsLastUsed: make(map[uuid.UUID]time.Time),
+		store:           st,
+		client:          client,
+		cfg:             cfg,
+		smtpCfg:         smtpCfg,
+		externalURL:     externalURL,
+		log:             slog.Default(),
+		sems:            make(map[uuid.UUID]chan struct{}),
+		semsLastUsed:    make(map[uuid.UUID]time.Time),
+		pacer:           slackPacer,
+		recordChunkSent: st.RecordChunkSent,
 	}
 }
 
@@ -210,6 +216,12 @@ func (w *Worker) deliver(ctx context.Context, row store.ClaimedDelivery) {
 		return
 	}
 
+	// Another claim owns the delivery: its worker sends and records the result.
+	if errors.Is(sendErr, errClaimLost) {
+		w.logClaimLost(row, "sending stopped")
+		return
+	}
+
 	if sendErr == nil {
 		owned, err := w.store.CompleteDelivery(ctx, row)
 		if err != nil {
@@ -256,14 +268,17 @@ func (w *Worker) deliver(ctx context.Context, row store.ClaimedDelivery) {
 }
 
 func (w *Worker) deliverWebhook(ctx context.Context, row store.ClaimedDelivery, ch *store.NotificationChannelForDeliveryRow) error {
-	body, err := webhookBody(row)
-	if err != nil {
-		return &permanentDeliveryError{err: fmt.Errorf("build webhook body: %w", err)}
-	}
 	// Config errors are permanent: the channel data won't change between retries.
 	cfg, err := ChannelWebhookConfig(ch)
 	if err != nil {
 		return &permanentDeliveryError{err: fmt.Errorf("parse webhook config: %w", err)}
+	}
+	if cfg.Format == WebhookFormatSlack {
+		return w.deliverSlack(ctx, row, cfg)
+	}
+	body, err := webhookBody(row)
+	if err != nil {
+		return &permanentDeliveryError{err: fmt.Errorf("build webhook body: %w", err)}
 	}
 	return Send(ctx, w.client, cfg, body)
 }
@@ -281,7 +296,7 @@ func webhookBody(row store.ClaimedDelivery) ([]byte, error) {
 	}{EventType: kindResolution, CVEs: row.Payload})
 }
 
-// ruleIdentity returns the name and ID that an email about a rule's delivery shows.
+// ruleIdentity returns the name and ID that an email or Slack message about a rule's delivery shows.
 func (w *Worker) ruleIdentity(ctx context.Context, row store.ClaimedDelivery) (name, id string) {
 	name = "Alert Rule"
 	if !row.RuleID.Valid {
@@ -291,6 +306,17 @@ func (w *Worker) ruleIdentity(ctx context.Context, row store.ClaimedDelivery) (n
 		name = ruleName
 	}
 	return name, row.RuleID.UUID.String()
+}
+
+// reportName returns the report name that a digest delivery's email or Slack messages show.
+func (w *Worker) reportName(ctx context.Context, row store.ClaimedDelivery) string {
+	name := "Digest Report"
+	if row.ReportID.Valid {
+		if reportName, err := w.store.GetScheduledReportName(ctx, row.ReportID.UUID); err == nil && reportName != "" {
+			name = reportName
+		}
+	}
+	return name
 }
 
 func (w *Worker) deliverEmail(ctx context.Context, row store.ClaimedDelivery, ch *store.NotificationChannelForDeliveryRow) error {
@@ -339,12 +365,7 @@ func (w *Worker) deliverEmail(ctx context.Context, row store.ClaimedDelivery, ch
 		if err := json.Unmarshal(row.Payload, &digest); err != nil {
 			return fmt.Errorf("unmarshal delivery payload: %w", err)
 		}
-		reportName := "Digest Report"
-		if row.ReportID.Valid {
-			if name, err := w.store.GetScheduledReportName(ctx, row.ReportID.UUID); err == nil && name != "" {
-				reportName = name
-			}
-		}
+		reportName := w.reportName(ctx, row)
 		orgName := "Organization"
 		if org, err := w.store.GetOrgByID(ctx, row.OrgID); err == nil && org != nil {
 			orgName = org.Name

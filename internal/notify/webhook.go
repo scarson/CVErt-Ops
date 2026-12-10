@@ -185,7 +185,9 @@ var ErrCauseWithheld = errors.New("delivery failed; the cause is recorded for th
 // Only errors known to describe the org's own channel pass through: a
 // receiver's answer (*StatusError) and a problem with the channel's stored
 // configuration (permanentDeliveryError). Every other error, including dial
-// and DNS failures that name resolved addresses, becomes ErrCauseWithheld.
+// and DNS failures that name resolved addresses, becomes ErrCauseWithheld; when
+// it is the failure of one chunk of a chunked delivery, the result still names
+// the chunk.
 func ErrorForOrg(err error) error {
 	if err == nil {
 		return nil
@@ -194,6 +196,10 @@ func ErrorForOrg(err error) error {
 	var configErr *permanentDeliveryError
 	if errors.As(err, &statusErr) || errors.As(err, &configErr) {
 		return err
+	}
+	var chunkErr *chunkError
+	if errors.As(err, &chunkErr) {
+		return &chunkError{index: chunkErr.index, total: chunkErr.total, err: ErrCauseWithheld}
 	}
 	return ErrCauseWithheld
 }

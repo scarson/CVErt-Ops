@@ -117,7 +117,7 @@ The default schedule is in `internal/ingest/scheduler.go`; each feed runs on its
 |---|---|---|---|---|
 | NVD (NIST) | `internal/feed/nvd` | JSON, CVE API 2.0 | 2 hours | CVSS, CPE match ranges, references; relays the CNA's `affected[]` entries |
 | MITRE CVE | `internal/feed/mitre` | CVE 5 JSON, the cvelistV5 GitHub `main.zip` | 24 hours | Authoritative CVE IDs/status; CNA `affected[]` entries |
-| CISA KEV | `internal/feed/kev` | JSON | 24 hours | High-signal "known exploited" |
+| CISA KEV | `internal/feed/kev` | JSON | 24 hours | High-signal "known exploited"; also supplies `kev_ransomware_use` (true when `knownRansomwareCampaignUse` is `Known`) and `kev_date_added`, `kev_due_date` (`dateAdded`, `dueDate`; a malformed date is left absent) |
 | GitHub Security Advisories (GHSA) | `internal/feed/ghsa` | JSON, REST `GET /advisories` with Link-header paging | 6 hours | Packages, ecosystems and ranges |
 | OSV.dev | `internal/feed/osv` | JSON from the public GCS bucket over HTTPS: the first run pages `all.zip`, later runs read `modified_id.csv` and fetch the changed advisories | 24 hours | Package version range data, including distribution advisories (Debian, Ubuntu, Alpine and others) |
 | Microsoft MSRC | `internal/feed/msrc` | CSAF 2.0 documents listed in `changes.csv` | 24 hours | Vendor advisories |
@@ -423,6 +423,8 @@ Fields (illustrative):
 - `cwe_ids[]`
 - `exploit_available` (bool)
 - `in_cisa_kev` (bool)
+- `kev_ransomware_use` (bool) — CISA KEV records known ransomware campaign use; false for a CVE not in KEV
+- `kev_date_added`, `kev_due_date` (timestamptz, nullable) — CISA KEV's date added and remediation due date, calendar dates stored at 00:00 UTC; NULL for a CVE not in KEV
 - `epss_score` (float, nullable) — current score from FIRST.org; updated by the EPSS adapter only when the score actually changes (see section 5.3 for required `IS DISTINCT FROM` guard)
 - `date_epss_updated` (timestamptz, nullable) — timestamp of the most recent `epss_score` write; used as cursor by the dedicated EPSS rule evaluator (see section 5.3 and 10.3); set to `now()` only when the score actually changes (not on no-op writes suppressed by `IS DISTINCT FROM`)
 - `material_hash` (hash of "material fields" used for alert dedupe; does NOT include `epss_score` — see section 5.3)
@@ -455,6 +457,8 @@ Define precedence **per field**, not globally. The orders are in `internal/merge
 | Status (and withdrawn), description | MITRE → NVD → OSV → GHSA → MSRC → Red Hat |
 | CVSS v3/v4 scores/vectors, severity | NVD → OSV → GHSA → MITRE (CNA scores) → MSRC → Red Hat; severity with no CVSS source falls back to the status order |
 | `in_cisa_kev`, `exploit_available` | True if any source asserts it (CISA KEV is the source that normally does) |
+| `kev_ransomware_use` | True if any source asserts it (only CISA KEV supplies it); false whenever `in_cisa_kev` resolves false, and cleared with `in_cisa_kev` by a tombstone |
+| `kev_date_added`, `kev_due_date` | Earliest supplied date added; latest supplied due date (only CISA KEV supplies them); NULL whenever `in_cisa_kev` resolves false, and cleared with `in_cisa_kev` by a tombstone |
 | Package ecosystems + version ranges | Union of distinct ranges from every source (§5.2); the order OSV → GHSA → NVD → MITRE → Red Hat → MSRC only picks which copy of an identical range is kept |
 | CWE IDs | Sorted union |
 | `date_published` | Earliest across sources |
@@ -486,10 +490,12 @@ A "material change" is any change to one of these, after normalization:
 - `cvss_v4_score`, `cvss_v4_vector`
 - `exploit_available`
 - `in_cisa_kev`
+- `kev_ransomware_use` (left out of the hash input when false, so it changes only the hashes of CVEs with known ransomware use)
 - affected packages (ecosystem/package/version range set, including `last_affected` and whether a range is a commit-hash or SemVer range)
 - affected CPE set
 - `status` transition to `rejected` or from `rejected` to active
 - description changes are **non-material by default** (stored but do not re-fire alerts)
+- `kev_date_added` and `kev_due_date` are non-material; they are match inputs (below)
 
 **`epss_score` is NOT in `material_hash`** (see below).
 
@@ -499,8 +505,8 @@ Implementation: `material_hash = sha256(json_canonical(material_fields))`. If ha
 
 **Array fields must be sorted before hashing (required):** JSON canonicalization libraries sort object keys deterministically but leave JSON arrays in their original order by specification. Feed sources routinely reorder reference URLs, CWE tags, and CPE strings between updates with no semantic change to the vulnerability. If these arrays are included in `material_hash` without sorting, a cosmetic reordering (e.g., NVD swaps `[Link B, Link A]` to `[Link A, Link B]`) changes the hash, bypasses the dedup engine, and fires a "Vulnerability Updated" alert for a CVE where nothing of substance changed. Before marshaling material fields for hashing, all string-typed arrays MUST be sorted lexicographically: reference URLs sorted by canonical URL, CWE IDs sorted alphabetically, CPE strings sorted by normalized CPE string. This applies to both array fields in `material_hash` and any array used in the `cve_search_index` FTS document to ensure stability.
 
-**Match inputs outside `material_hash` (required, MATCH-2):** alert rules also match on two inputs that are deliberately not material: the vendor and product names of CNA `affected[]` entries (`cve_cna_affected`), and NVD's `vulnerable` flag on CPE match rows (`cve_cpe_matches`), which `affected.cpe_product` reads (§10.1). Putting them in `material_hash` would re-fire every rule that matches the CVE, including rules that do not look at products, on each such change, and MITRE and NVD each carry a copy of a CNA record. So a change to them re-checks the CVE without moving `material_hash`:
-- The merge computes `match_inputs_hash = sha256(json_canonical(match_inputs))`, in the same transaction and under the same per-CVE lock as `material_hash`. The inputs are two sorted, distinct lists: the CNA vendor and product pairs, lower-cased in ASCII only (PostgreSQL's `lower()` folds ASCII case alike under every database character type, and non-ASCII letters differently between them), with a missing value as `""`; and the `part:vendor:product` keys of the CVE's `vulnerable = true` CPE match rows. Versions are not inputs.
+**Match inputs outside `material_hash` (required, MATCH-2):** alert rules also match on inputs that are deliberately not material: the vendor and product names of CNA `affected[]` entries (`cve_cna_affected`), and NVD's `vulnerable` flag on CPE match rows (`cve_cpe_matches`), which `affected.cpe_product` reads (§10.1); and CISA KEV's date added and due date (`kev_date_added`, `kev_due_date`, §10.1). Putting them in `material_hash` would re-fire every rule that matches the CVE, including rules that do not read them, on each such change, and MITRE and NVD each carry a copy of a CNA record. So a change to them re-checks the CVE without moving `material_hash`:
+- The merge computes `match_inputs_hash = sha256(json_canonical(match_inputs))`, in the same transaction and under the same per-CVE lock as `material_hash`. The inputs are two sorted, distinct lists: the CNA vendor and product pairs, lower-cased in ASCII only (PostgreSQL's `lower()` folds ASCII case alike under every database character type, and non-ASCII letters differently between them), with a missing value as `""`; and the `part:vendor:product` keys of the CVE's `vulnerable = true` CPE match rows. The KEV dates follow as UTC `YYYY-MM-DD` strings, each left out when absent, so they leave the hash of a CVE not in KEV unchanged. Versions are not inputs.
 - When the hash differs from the stored value, the merge stores it and sets `date_match_inputs_changed` to the clock value it uses for `date_modified_canonical`. `material_hash` and `date_modified_canonical` do not move, so API polling and digests still see only material changes. A stored NULL counts as a change, so each CVE is re-checked once on its first merge after the columns were added.
 - §10.3 uses the signal as a realtime trigger and a second batch cursor condition. `alert_events` dedup is unchanged: a rule whose match did not change sees no new event and does not fire again.
 - Neither column is exposed by the API. Design: `dev/plans/2026-11-13-product-match-rules-design.md` section 7 (changes that do not move the material hash).
@@ -949,7 +955,8 @@ Built in Phase 7. Design: `dev/plans/2026-03-19-phase7-scim-provisioning-design-
 
 ### 8.1 Search
 - Full text search over `cve_search_index.fts_document`, which weights the description (A), CWE IDs (B), affected package names (C) and the CVE ID (D). Search code is in `internal/store/cve.go` (`SearchCVEs`); the planned `internal/search` package is empty.
-- Filters on `GET /api/v1/cves`: severity, modified-date range, CWE ID, ecosystem and package, exploit status, CISA KEV. CVSS and EPSS range filters and facet counts are not built. The endpoint requires authentication.
+- Filters on `GET /api/v1/cves`: severity, modified-date range, CWE ID, ecosystem and package, exploit status, CISA KEV, CISA KEV ransomware use (`kev_ransomware_use=true|false`; `false` includes CVEs not in KEV), and CISA KEV date added (`kev_added_since=YYYY-MM-DD`: CVEs with `kev_date_added` on or after that date, read as 00:00 UTC; CVEs not in KEV never match). CVSS and EPSS range filters and facet counts are not built. The endpoint requires authentication.
+- List items and the detail response carry `kev_ransomware_use` (bool) and `kev_date_added`, `kev_due_date` as `YYYY-MM-DD`, each date member omitted when absent.
 - Saved searches (§19.5) and AI natural-language search (§13.2) run the same query path, under the alert evaluator's query settings.
 
 ### 8.2 CWE Titles (decided, not built)
@@ -1029,6 +1036,9 @@ Only these fields can be referenced in rules:
 | `date_modified_source_max` | datetime | |
 | `cwe_ids` | string[] | membership checks |
 | `in_cisa_kev` | bool | |
+| `kev_ransomware_use` | bool | `eq` only; CISA KEV records known ransomware campaign use; false for a CVE not in KEV |
+| `kev_date_added` | datetime | CISA KEV date added, a calendar date stored at 00:00 UTC; values are RFC 3339 timestamps; a CVE with no date (not in KEV) matches no comparison |
+| `kev_due_date` | datetime | CISA KEV remediation due date; stored, compared and NULL-handled as `kev_date_added` |
 | `exploit_available` | bool | |
 | `affected.ecosystem` | string | via join to affected packages; under `and`, matched on the same row as each `affected.package` condition |
 | `affected.package` | string | via join; under `and`, matched on one row with the rule's `eq`/`in` ecosystem conditions |
@@ -2300,8 +2310,9 @@ The migrations in `migrations/` (65 up/down pairs, latest `000065_change_date_ke
 ## A.2 Global Tables (Core)
 
 ### `cves`
-PK `cve_id text`. Key columns: `status`, `date_published`, `date_modified_source_max`, `date_modified_canonical`, `date_first_seen`, `description_primary`, `severity`, CVSS v3/v4 scores/vectors/sources, `cvss_score_diverges bool`, `cwe_ids text[]`, `exploit_available`, `in_cisa_kev`, `epss_score`, `date_epss_updated`, `material_hash`, `match_inputs_hash text` (nullable), `date_match_inputs_changed timestamptz` (nullable).
+PK `cve_id text`. Key columns: `status`, `date_published`, `date_modified_source_max`, `date_modified_canonical`, `date_first_seen`, `description_primary`, `severity`, CVSS v3/v4 scores/vectors/sources, `cvss_score_diverges bool`, `cwe_ids text[]`, `exploit_available`, `in_cisa_kev`, `kev_ransomware_use bool NOT NULL DEFAULT false`, `kev_date_added timestamptz` (nullable), `kev_due_date timestamptz` (nullable), `epss_score`, `date_epss_updated`, `material_hash`, `match_inputs_hash text` (nullable), `date_match_inputs_changed timestamptz` (nullable).
 Note: no `epss_score_baseline` column — EPSS is not part of `material_hash`; see section 5.3.
+Note: the KEV columns (000066) hold CISA KEV's ransomware use, date added and due date; the dates are calendar dates stored at 00:00 UTC, and all three are false/NULL for a CVE not in KEV (merge rules in section 5.1, hash treatment in section 5.3). They have no index; KEV holds about 1,500 CVEs. Migration 000066 fills them through the feed, not with SQL on `cves`: it removes `catalog_version` from the KEV row's `feed_sync_state.cursor_json`, so the next KEV run emits the whole catalogue and the merge writes the columns.
 Note: `match_inputs_hash` and `date_match_inputs_changed` are the re-check signal for alert rule match inputs outside `material_hash` (section 5.3, and section 10.3 for how evaluation reads them). NULL means not yet computed and counts as a change on the next merge. Not exposed by the API.
 Indexes: BTREE on severity/kev/exploit, BTREE on `date_published`, `GIN(cwe_ids)`, and one BTREE per change date paired with `cve_id`: `(date_modified_canonical, cve_id)`, `(date_epss_updated, cve_id)` and `(date_match_inputs_changed, cve_id) WHERE date_match_inputs_changed IS NOT NULL`. The batch and EPSS evaluators page their candidate scans on these `(date, cve_id)` keysets (section 10.3). No `fts_document` column here.
 
@@ -2402,7 +2413,7 @@ The order the migrations were written in, which is also the dependency order:
 5. AI quota, cache and request log (000020–000022), saved searches (000023–000024)
 6. Tiers, retention indexes, audit log, SSO, vendor enrichment, site admin, password reset, email verification, system settings, admin columns, feed pause (000025–000037)
 7. Security events, MFA, SCIM (000039–000045)
-8. Later changes: RLS policy rewrite (000051), watchlist CVE items (000052), version ranges and CNA data (000053), per-advisory source rows (000057), resolution deliveries (000058), check lookup indexes (000059), bounded index keys (000060–000061), alert-event feed positions (000062), match-inputs re-check (000063), keyset indexes (000065)
+8. Later changes: RLS policy rewrite (000051), watchlist CVE items (000052), version ranges and CNA data (000053), per-advisory source rows (000057), resolution deliveries (000058), check lookup indexes (000059), bounded index keys (000060–000061), alert-event feed positions (000062), match-inputs re-check (000063), keyset indexes (000065), CISA KEV ransomware use and dates on `cves` (000066)
 
 ---
 

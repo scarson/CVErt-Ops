@@ -87,6 +87,10 @@ func runKEVIngest(t *testing.T, ctx context.Context, tdb *testutil.TestDB, facto
 	}
 }
 
+// TestCveKevFieldsMigration_BackfillThroughKEVIngest exercises the data path of
+// migration 000066. The test database is already at 000066, so re-applying the
+// up file leaves the columns as they are (ADD COLUMN IF NOT EXISTS) and tests
+// only the KEV cursor reset; cve_kev_fields_test.go covers the column changes.
 func TestCveKevFieldsMigration_BackfillThroughKEVIngest(t *testing.T) {
 	t.Parallel()
 	tdb := testutil.NewTestDB(t)

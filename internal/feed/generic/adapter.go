@@ -78,11 +78,11 @@ func NewAdapter(cfg *Config, client *http.Client) *Adapter {
 	}
 
 	a := &Adapter{
-		cfg:             cfg,
-		client:          client,
-		rateLimiter:     rate.NewLimiter(rate.Limit(rl), 1),
-		maxBody:         maxResponseSize,
-		pageBudget: defaultPageBudget,
+		cfg:         cfg,
+		client:      client,
+		rateLimiter: rate.NewLimiter(rate.Limit(rl), 1),
+		maxBody:     maxResponseSize,
+		pageBudget:  defaultPageBudget,
 	}
 	if cfg.Format == "csaf" && cfg.csafIndex() != csafIndexDocument {
 		client.CheckRedirect = a.checkCSAFRedirect
@@ -515,8 +515,8 @@ func (a *Adapter) mapRecord(record gjson.Result) feed.CanonicalPatch {
 
 	if path, ok := a.cfg.Mapping.Fields["raw_payload"]; ok {
 		if v := gjson.Get(raw, path); v.Exists() {
-			rp := json.RawMessage(v.Raw)
-			p.RawPayload = rp
+			// The upstream text as sent can hold text jsonb rejects.
+			p.RawPayload = storableJSON(json.RawMessage(v.Raw))
 		}
 	}
 

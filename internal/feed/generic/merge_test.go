@@ -5,6 +5,9 @@ package generic
 import (
 	"context"
 	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"testing"
 	"time"
@@ -78,17 +81,55 @@ func TestMerge_PaloAltoGolden(t *testing.T) {
 	assert.NotNil(t, score)
 }
 
-func TestMerge_NullCharacterInVendorFieldDoesNotStopTheFeed(t *testing.T) {
+// unstorableText are JSON string contents Go decodes without error and
+// Postgres jsonb rejects; a raw payload holding one would fail the merge and
+// stop the feed at that page.
+var unstorableText = map[string]string{
+	"escaped NUL":         `bad\u0000value`,
+	"invalid UTF-8":       "bad\xff\xfevalue",
+	"unpaired surrogate":  `bad\ud800value`,
+	"reversed surrogates": `bad\udc00\ud800value`,
+}
+
+func TestMerge_UnstorableTextInCSAFDoesNotStopTheFeed(t *testing.T) {
 	t.Parallel()
-	ctx := context.Background()
-	db := testutil.NewTestDB(t)
-	site := newVendorSite(t)
-	site.set("a.json,2026-12-01T00:00:00Z\n", map[string]string{"/csaf/a.json": `{
-		"document": {"tracking": {"id": "A", "status": "final"}},
-		"vulnerabilities": [{"cve": "CVE-2026-0001", "x_vendor": "bad\u0000value",
-			"notes": [{"category": "description", "text": "about\u0000 it"}]}]}`})
-	merged, _ := mergeWalk(t, ctx, db, site.adapter(csafIndexChangesCSV, nil), nil)
-	assert.Equal(t, 1, merged)
+	for name, text := range unstorableText {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			ctx := context.Background()
+			db := testutil.NewTestDB(t)
+			site := newVendorSite(t)
+			site.set("a.json,2026-12-01T00:00:00Z\n", map[string]string{"/csaf/a.json": `{
+				"document": {"tracking": {"id": "A", "status": "final"}},
+				"vulnerabilities": [{"cve": "CVE-2026-0001", "x_vendor": "` + text + `",
+					"notes": [{"category": "description", "text": "about ` + text + `"}]}]}`})
+			merged, _ := mergeWalk(t, ctx, db, site.adapter(csafIndexChangesCSV, nil), nil)
+			assert.Equal(t, 1, merged)
+		})
+	}
+}
+
+func TestMerge_UnstorableTextInJSONRawPayloadDoesNotStopTheFeed(t *testing.T) {
+	t.Parallel()
+	for name, text := range unstorableText {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			ctx := context.Background()
+			db := testutil.NewTestDB(t)
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = io.WriteString(w, `{"items": [{"cve": "CVE-2026-0001", "note": "`+text+`"}]}`)
+			}))
+			t.Cleanup(srv.Close)
+			cfg := &Config{
+				Name: "scanner", URL: srv.URL, Format: "json", RateLimit: 1000, Timeout: "5s",
+				Mapping: MappingConfig{Root: "items", Fields: map[string]string{"cve_id": "cve", "description": "note", "raw_payload": "@this"}},
+			}
+			require.NoError(t, cfg.Validate())
+			merged, _ := mergeWalk(t, ctx, db, NewAdapter(cfg, srv.Client()), nil)
+			assert.Equal(t, 1, merged)
+		})
+	}
 }
 
 // TestLive_PresetsAgainstVendors fetches the first page of every preset from

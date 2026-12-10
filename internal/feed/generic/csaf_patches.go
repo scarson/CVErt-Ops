@@ -126,7 +126,7 @@ func csafToPatches(doc *csaf.Document, rawVulns []json.RawMessage, trackingID, d
 		var raws []json.RawMessage
 		for _, i := range byCVE[cveID] {
 			vuln := doc.Vulnerabilities[i]
-			raws = append(raws, withoutNullCharacters(rawVulns[i]))
+			raws = append(raws, storableJSON(rawVulns[i]))
 			if p.DescriptionPrimary == nil {
 				p.DescriptionPrimary = csafDescription(vuln)
 			}
@@ -169,27 +169,26 @@ func isDraft(tracking csaf.Tracking) bool {
 	return strings.EqualFold(strings.TrimSpace(tracking.Status), "draft")
 }
 
-// withoutNullCharacters returns raw with U+0000 removed from every string and
-// object key. Postgres jsonb rejects U+0000 (pitfall DB-10), and the raw
-// payload keeps fields the parser does not model, which StripNullBytes on the
-// patch's own fields does not reach. raw is decoded and encoded again, so an
-// escaped backslash followed by "u0000" stays text. If raw cannot be decoded
-// it is returned unchanged; it came from a document that already parsed.
-func withoutNullCharacters(raw json.RawMessage) json.RawMessage {
-	if !bytes.Contains(raw, []byte(`u0000`)) {
-		return raw
-	}
+// storableJSON returns raw re-encoded so Postgres jsonb accepts it, or nil
+// when raw is not JSON. Go's decoder accepts text jsonb rejects: U+0000
+// (pitfall DB-10), invalid UTF-8, and unpaired UTF-16 surrogate escapes. A raw
+// payload keeps the upstream text as sent, so without this one such string in
+// any field, modeled or not, fails the merge and stops the feed at that page.
+// Decoding turns invalid UTF-8 and unpaired surrogates into U+FFFD, U+0000 is
+// removed from strings and keys, and numbers keep their text (UseNumber). An
+// escaped backslash followed by "u0000" is text and stays.
+func storableJSON(raw json.RawMessage) json.RawMessage {
 	dec := json.NewDecoder(bytes.NewReader(raw))
 	dec.UseNumber()
 	var v any
 	if err := dec.Decode(&v); err != nil {
-		return raw
+		return nil
 	}
 	var out bytes.Buffer
 	enc := json.NewEncoder(&out)
 	enc.SetEscapeHTML(false)
 	if err := enc.Encode(stripNullCharacters(v)); err != nil {
-		return raw
+		return nil
 	}
 	return json.RawMessage(bytes.TrimSuffix(out.Bytes(), []byte("\n")))
 }

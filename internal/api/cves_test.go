@@ -1517,11 +1517,40 @@ func TestCVEs_KEVFieldsOnSeededCorpus(t *testing.T) {
 			if got, present := item["kev_ransomware_use"]; !present || got != tt.ransomware {
 				t.Errorf("%s kev_ransomware_use = %v (present %v), want %v", tt.cveID, got, present, tt.ransomware)
 			}
-			if got := item["kev_date_added"]; got != tt.added {
-				t.Errorf("%s kev_date_added = %v, want %v", tt.cveID, got, tt.added)
+			for _, m := range []struct {
+				name string
+				want any
+			}{{"kev_date_added", tt.added}, {"kev_due_date", tt.dueDate}} {
+				// A JSON null decodes to a present nil, so absence is checked
+				// with the two-value lookup.
+				got, present := item[m.name]
+				if m.want == nil {
+					if present {
+						t.Errorf("%s %s = %v, want the member absent", tt.cveID, m.name, got)
+					}
+				} else if got != m.want {
+					t.Errorf("%s %s = %v (present %v), want %v", tt.cveID, m.name, got, present, m.want)
+				}
 			}
-			if got := item["kev_due_date"]; got != tt.dueDate {
-				t.Errorf("%s kev_due_date = %v, want %v", tt.cveID, got, tt.dueDate)
+		}
+	})
+
+	t.Run("detail omits KEV dates for a CVE not in KEV", func(t *testing.T) {
+		const cveID = "CVE-2026-111497"
+		status, raw := getCVEJSON(t, ts, token, "/api/v1/cves/"+cveID)
+		if status != http.StatusOK {
+			t.Fatalf("GET /cves/%s: status %d, body %s", cveID, status, raw)
+		}
+		var detail map[string]any
+		if err := json.Unmarshal(raw, &detail); err != nil {
+			t.Fatalf("decode detail body: %v", err)
+		}
+		if got, present := detail["kev_ransomware_use"]; !present || got != false {
+			t.Errorf("kev_ransomware_use = %v (present %v), want false", got, present)
+		}
+		for _, name := range []string{"kev_date_added", "kev_due_date"} {
+			if got, present := detail[name]; present {
+				t.Errorf("%s = %v, want the member absent", name, got)
 			}
 		}
 	})

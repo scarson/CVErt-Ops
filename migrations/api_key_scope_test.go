@@ -83,11 +83,13 @@ func TestAPIKeyScopeMigration(t *testing.T) {
 	}
 
 	// Down revokes live watch keys, which a binary without scope enforcement
-	// would accept as full keys. Live full keys stay usable.
+	// would accept as full keys. Live full keys stay usable. api_keys has FORCE
+	// ROW LEVEL SECURITY, so this runs as a table owner that is not a superuser,
+	// which sees no rows unless the file turns the bypass setting on.
 	watchKeyID := insertScopedKey(t, ctx, db, org.ID, user.ID, "Watch Key", "watch")
 	fullKeyID := insertScopedKey(t, ctx, db, org.ID, user.ID, "Full Key", "full")
 
-	runMigrationFile(t, ctx, db, "000067_api_key_scope.down.sql")
+	runMigrationFileAsTableOwner(t, ctx, db, "000067_api_key_scope.down.sql", "api_keys")
 	if exists, checks := apiKeyScopeColumn(t, ctx, db); exists || checks != 0 {
 		t.Fatalf("after second down: scope column exists = %v, scope checks = %d, want false, 0", exists, checks)
 	}

@@ -41,7 +41,7 @@ func TestRLS_BypassWorksAfterOrgTransactionOnSameSession(t *testing.T) {
 	org := db.MustCreateOrg(t, ctx, "Session Org")
 	user := db.MustCreateUser(t, ctx, "session@example.test", "Session", "hash", 2)
 	const keyHash = "session-key-hash"
-	if _, err := db.CreateAPIKey(ctx, org.ID, user.ID, keyHash, "session", "member", sql.NullTime{}); err != nil {
+	if _, err := db.CreateAPIKey(ctx, org.ID, user.ID, keyHash, "session", "member", "full", sql.NullTime{}); err != nil {
 		t.Fatalf("create key: %v", err)
 	}
 
@@ -72,7 +72,7 @@ func TestRLS_EveryPolicyFailsClosedOnSessionWithEmptyOrgSetting(t *testing.T) {
 	db := testutil.NewTestDB(t)
 	org := db.MustCreateOrg(t, ctx, "Sweep Org")
 	user := db.MustCreateUser(t, ctx, "sweep@example.test", "Sweep", "hash", 2)
-	if _, err := db.CreateAPIKey(ctx, org.ID, user.ID, "sweep-key-hash", "sweep", "member", sql.NullTime{}); err != nil {
+	if _, err := db.CreateAPIKey(ctx, org.ID, user.ID, "sweep-key-hash", "sweep", "member", "full", sql.NullTime{}); err != nil {
 		t.Fatalf("create key: %v", err)
 	}
 

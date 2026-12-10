@@ -171,7 +171,7 @@ func TestRequireAuthenticated_APIKey_Valid(t *testing.T) {
 	if err != nil {
 		t.Fatalf("generate api key: %v", err)
 	}
-	if _, err := db.CreateAPIKey(ctx, org.ID, user.ID, keyHash, "test-key", "member", sql.NullTime{}); err != nil {
+	if _, err := db.CreateAPIKey(ctx, org.ID, user.ID, keyHash, "test-key", "member", "full", sql.NullTime{}); err != nil {
 		t.Fatalf("create api key: %v", err)
 	}
 
@@ -326,7 +326,7 @@ func TestRequireAuthenticated_APIKey_ContextValues(t *testing.T) {
 	if err != nil {
 		t.Fatalf("generate api key: %v", err)
 	}
-	if _, err := db.CreateAPIKey(ctx, org.ID, user.ID, keyHash, "ctx-key", "admin", sql.NullTime{}); err != nil {
+	if _, err := db.CreateAPIKey(ctx, org.ID, user.ID, keyHash, "ctx-key", "admin", "full", sql.NullTime{}); err != nil {
 		t.Fatalf("create api key: %v", err)
 	}
 
@@ -564,7 +564,7 @@ func TestTryAPIKeyAuth_RevokedKey_401(t *testing.T) {
 	if err != nil {
 		t.Fatalf("generate api key: %v", err)
 	}
-	apiKey, err := db.CreateAPIKey(ctx, org.ID, user.ID, keyHash, "revoke-me", "member", sql.NullTime{})
+	apiKey, err := db.CreateAPIKey(ctx, org.ID, user.ID, keyHash, "revoke-me", "member", "full", sql.NullTime{})
 	if err != nil {
 		t.Fatalf("create api key: %v", err)
 	}
@@ -616,7 +616,7 @@ func TestTryAPIKeyAuth_DisabledUser_401(t *testing.T) {
 	if err != nil {
 		t.Fatalf("generate api key: %v", err)
 	}
-	if _, err := db.CreateAPIKey(ctx, org.ID, user.ID, keyHash, "disabled-user-key", "member", sql.NullTime{}); err != nil {
+	if _, err := db.CreateAPIKey(ctx, org.ID, user.ID, keyHash, "disabled-user-key", "member", "full", sql.NullTime{}); err != nil {
 		t.Fatalf("create api key: %v", err)
 	}
 

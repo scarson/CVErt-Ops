@@ -73,7 +73,7 @@ func newSecurityFixture(t *testing.T) *securityFixture {
 		if err != nil {
 			t.Fatalf("generate key: %v", err)
 		}
-		if _, err := db.CreateAPIKey(ctx, org.ID, owner.ID, hash, role, role, sql.NullTime{}); err != nil {
+		if _, err := db.CreateAPIKey(ctx, org.ID, owner.ID, hash, role, role, "full", sql.NullTime{}); err != nil {
 			t.Fatalf("create %s key: %v", role, err)
 		}
 		keys[role] = raw

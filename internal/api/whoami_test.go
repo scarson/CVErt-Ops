@@ -57,7 +57,7 @@ func (f *whoamiFixture) createKey(t *testing.T, name, role string, expiresAt sql
 	if err != nil {
 		t.Fatalf("generate key: %v", err)
 	}
-	key, err := f.db.CreateAPIKey(context.Background(), f.orgID, f.ownerID, hash, name, role, expiresAt)
+	key, err := f.db.CreateAPIKey(context.Background(), f.orgID, f.ownerID, hash, name, role, "full", expiresAt)
 	if err != nil {
 		t.Fatalf("create key: %v", err)
 	}

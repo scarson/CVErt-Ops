@@ -163,6 +163,7 @@ type ApiKey struct {
 	LastUsedAt      sql.NullTime
 	CreatedAt       time.Time
 	RevokedAt       sql.NullTime
+	Scope           string
 }
 
 type AuditLog struct {

@@ -114,7 +114,7 @@ func (srv *Server) createAPIKeyHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	key, err := srv.store.CreateAPIKey(r.Context(), orgID, callerID, keyHash, req.Name, req.Role, expiresAt)
+	key, err := srv.store.CreateAPIKey(r.Context(), orgID, callerID, keyHash, req.Name, req.Role, "full", expiresAt)
 	if err != nil {
 		slog.ErrorContext(r.Context(), "create api key", "error", err)
 		writeProblem(w, http.StatusInternalServerError, "internal error")

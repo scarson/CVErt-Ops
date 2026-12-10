@@ -118,7 +118,7 @@ func createSiteAdminAPIKey(t *testing.T, db *testutil.TestDB, role string) (uuid
 	if err != nil {
 		t.Fatalf("generate api key: %v", err)
 	}
-	if _, err := db.CreateAPIKey(ctx, org.ID, user.ID, keyHash, "site-admin-key", role, sql.NullTime{}); err != nil {
+	if _, err := db.CreateAPIKey(ctx, org.ID, user.ID, keyHash, "site-admin-key", role, "full", sql.NullTime{}); err != nil {
 		t.Fatalf("create api key: %v", err)
 	}
 	return user.ID, rawKey, org.ID

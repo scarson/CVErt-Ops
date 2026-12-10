@@ -31,6 +31,7 @@ CVErt Ops pulls from 10 vulnerability data sources and merges them into a unifie
 - **Red Hat** — Red Hat Security Advisories
 - **CSAF** — Common Security Advisory Framework documents
 - **Generic** — Configurable adapter for custom or internal feeds
+- **Vendor presets** — Built-in CSAF feeds you turn on by name (`CVERTOPS_FEED_PRESETS`): Oracle, Palo Alto Networks, Fortinet, Siemens, Schneider Electric, HPE Aruba Networking and CISA ICS advisories
 
 Each source is ingested independently through a shared HTTP client with per-feed circuit breakers (sony/gobreaker v2), SSRF-hardened transport, and response-body size limits. A merge pipeline recomputes the canonical CVE record from all available sources on every update. A material hash (SHA-256 over normalized fields) tracks meaningful changes and drives alert evaluation — cosmetic updates don't trigger false alerts.
 

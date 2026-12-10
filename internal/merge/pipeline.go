@@ -3,7 +3,6 @@
 package merge
 
 import (
-	"bytes"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -59,8 +58,15 @@ func Ingest(
 	if err != nil {
 		return fmt.Errorf("merge: marshal patch: %w", err)
 	}
-	// Strip null bytes — Postgres TEXT/JSONB rejects \x00 (pitfall §2.10).
-	normalizedJSON = bytes.ReplaceAll(normalizedJSON, []byte{0}, []byte{})
+	// Text jsonb rejects (pitfall DB-10) can reach the patch through embedded
+	// raw JSON, such as OSV affected-range events, and through strings an
+	// adapter did not clean. The JSON encoder writes U+0000 as an escape, so a
+	// byte-level strip would not see it.
+	storable := feed.StorableJSON(normalizedJSON)
+	if storable == nil {
+		return fmt.Errorf("merge: patch for %s holds a number Postgres cannot store", patch.CVEID)
+	}
+	normalizedJSON = storable
 
 	// A feed with no native advisory ID identifies its row by the CVE.
 	sourceID := patch.SourceID
@@ -127,15 +133,18 @@ func Ingest(
 
 	// Step 8.5: upsert vendor enrichment (optional — only vendor-specific adapters populate this).
 	if patch.VendorEnrichment != nil {
-		enrichmentJSON := patch.VendorEnrichment.Data
-		if enrichmentJSON == nil {
-			enrichmentJSON = json.RawMessage(`{}`)
+		enrichmentJSON := json.RawMessage(`{}`)
+		if patch.VendorEnrichment.Data != nil {
+			enrichmentJSON = feed.StorableJSON(patch.VendorEnrichment.Data)
+			if enrichmentJSON == nil {
+				return fmt.Errorf("merge: vendor enrichment for %s is not storable JSON", patch.CVEID)
+			}
 		}
 		if err := q.UpsertVendorEnrichment(ctx, generated.UpsertVendorEnrichmentParams{
 			CveID:          patch.CVEID,
 			SourceName:     sourceName,
-			VendorSeverity: dbutil.NullString(derefString(patch.VendorEnrichment.VendorSeverity)),
-			VendorFixState: dbutil.NullString(derefString(patch.VendorEnrichment.VendorFixState)),
+			VendorSeverity: dbutil.NullString(feed.StripNullBytes(derefString(patch.VendorEnrichment.VendorSeverity))),
+			VendorFixState: dbutil.NullString(feed.StripNullBytes(derefString(patch.VendorEnrichment.VendorFixState))),
 			Enrichment:     enrichmentJSON,
 		}); err != nil {
 			return fmt.Errorf("merge: upsert vendor enrichment: %w", err)

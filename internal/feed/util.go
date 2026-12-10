@@ -8,10 +8,13 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"os"
 	"regexp"
+	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -65,13 +68,14 @@ func StripNullBytesJSON(b []byte) []byte {
 }
 
 // StorableJSON returns raw re-encoded so Postgres jsonb accepts it, or nil
-// when raw is not JSON. Go's decoder accepts text jsonb rejects: U+0000
-// (pitfall DB-10), invalid UTF-8, and unpaired UTF-16 surrogate escapes. A raw
-// payload keeps the upstream text as sent, so without this one such string in
-// any field, modeled or not, fails the merge and stops the feed at that page.
-// Decoding turns invalid UTF-8 and unpaired surrogates into U+FFFD, U+0000 is
-// removed from strings and keys, and numbers keep their text (UseNumber). An
-// escaped backslash followed by "u0000" is text and stays.
+// when raw is not a single JSON value or holds a number jsonb cannot store.
+// Go's decoder accepts text jsonb rejects: U+0000 (pitfall DB-10), invalid
+// UTF-8, and unpaired UTF-16 surrogate escapes. A raw payload keeps the
+// upstream text as sent, so without this one such string in any field, modeled
+// or not, fails the merge and stops the feed at that page. Decoding turns
+// invalid UTF-8 and unpaired surrogates into U+FFFD, U+0000 is removed from
+// strings and keys, and numbers keep their text (UseNumber). An escaped
+// backslash followed by "u0000" is text and stays.
 func StorableJSON(raw json.RawMessage) json.RawMessage {
 	dec := json.NewDecoder(bytes.NewReader(raw))
 	dec.UseNumber()
@@ -79,35 +83,89 @@ func StorableJSON(raw json.RawMessage) json.RawMessage {
 	if err := dec.Decode(&v); err != nil {
 		return nil
 	}
+	if _, err := dec.Token(); err != io.EOF {
+		return nil // data after the value
+	}
+	v, ok := storableValue(v)
+	if !ok {
+		return nil
+	}
 	var out bytes.Buffer
 	enc := json.NewEncoder(&out)
 	enc.SetEscapeHTML(false)
-	if err := enc.Encode(stripNullCharacters(v)); err != nil {
+	if err := enc.Encode(v); err != nil {
 		return nil
 	}
 	return json.RawMessage(bytes.TrimSuffix(out.Bytes(), []byte("\n")))
 }
 
-// stripNullCharacters removes U+0000 from the strings and keys of a decoded
-// JSON value.
-func stripNullCharacters(v any) any {
+// storableValue removes U+0000 from the strings and keys of a decoded JSON
+// value, and reports false when the value holds a number jsonb cannot store.
+// Keys that are equal once U+0000 is removed keep the value of the key that
+// sorts first, so the result does not depend on map iteration order.
+func storableValue(v any) (any, bool) {
 	switch t := v.(type) {
 	case string:
-		return strings.ReplaceAll(t, "\x00", "")
+		return strings.ReplaceAll(t, "\x00", ""), true
+	case json.Number:
+		return t, numericStorable(t)
 	case []any:
 		for i := range t {
-			t[i] = stripNullCharacters(t[i])
+			c, ok := storableValue(t[i])
+			if !ok {
+				return nil, false
+			}
+			t[i] = c
 		}
-		return t
+		return t, true
 	case map[string]any:
 		out := make(map[string]any, len(t))
-		for k, val := range t {
-			out[strings.ReplaceAll(k, "\x00", "")] = stripNullCharacters(val)
+		for _, k := range slices.Sorted(maps.Keys(t)) {
+			c, ok := storableValue(t[k])
+			if !ok {
+				return nil, false
+			}
+			key := strings.ReplaceAll(k, "\x00", "")
+			if _, taken := out[key]; !taken {
+				out[key] = c
+			}
 		}
-		return out
+		return out, true
 	default:
-		return v
+		return v, true
 	}
+}
+
+// Limits of Postgres numeric, which jsonb stores numbers as: digits before the
+// decimal point, and digits after it as written (a "1.0e-16383" has 16384).
+const (
+	maxNumericIntegerDigits = 131072
+	maxNumericScale         = 16383
+)
+
+// numericStorable reports whether Postgres numeric can hold the JSON number n.
+func numericStorable(n json.Number) bool {
+	mantissa, exponentText, hasExponent := strings.Cut(strings.TrimPrefix(string(n), "-"), "e")
+	if !hasExponent {
+		mantissa, exponentText, hasExponent = strings.Cut(mantissa, "E")
+	}
+	exponent := 0
+	if hasExponent {
+		e, err := strconv.Atoi(exponentText)
+		if err != nil || e > maxNumericIntegerDigits || e < -maxNumericIntegerDigits-maxNumericScale {
+			return false
+		}
+		exponent = e
+	}
+	integer, fraction, _ := strings.Cut(mantissa, ".")
+	if len(fraction)-exponent > maxNumericScale {
+		return false
+	}
+	significant := strings.TrimLeft(integer+fraction, "0")
+	if significant == "" {
+		return true // zero
+	}
+	return len(significant)-len(fraction)+exponent <= maxNumericIntegerDigits
 }
 
 // cveIDPattern matches CVE IDs in the canonical format CVE-YYYY-NNNNN+.

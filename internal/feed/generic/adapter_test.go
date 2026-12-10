@@ -247,6 +247,31 @@ func TestAdapter_NullByteSanitized(t *testing.T) {
 	assert.Equal(t, "hasnull", *result.Patches[0].DescriptionPrimary)
 }
 
+// TestAdapter_SkipsRecordsWithoutACVEID verifies that a record whose mapped
+// cve_id, with surrounding whitespace trimmed, is not a CVE ID is skipped. A CVE ID holding invalid UTF-8 would fail
+// the merge's lookups (SQLSTATE 22021) and stop the feed at that page.
+func TestAdapter_SkipsRecordsWithoutACVEID(t *testing.T) {
+	t.Parallel()
+
+	invalidUTF8 := string([]byte{0xff})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprint(w, `{"items": [{"cve": "CVE-2026-0001"}, {"cve": "CVE-2026-0002`+invalidUTF8+`"}, {"cve": "not-a-cve"}, {"cve": " CVE-2026-0003"}]}`)
+	}))
+	defer srv.Close()
+
+	cfg := &Config{
+		Name: "cve-id-feed", URL: srv.URL, Format: "json",
+		RateLimit: 100, Timeout: "5s",
+		Mapping: MappingConfig{Root: "items", Fields: map[string]string{"cve_id": "cve"}},
+	}
+	result, err := NewAdapter(cfg, srv.Client()).Fetch(context.Background(), nil)
+	require.NoError(t, err)
+	require.Len(t, result.Patches, 2)
+	assert.Equal(t, "CVE-2026-0001", result.Patches[0].CVEID)
+	assert.Equal(t, "CVE-2026-0003", result.Patches[1].CVEID, "surrounding whitespace is trimmed")
+}
+
 func TestAdapter_DateFields(t *testing.T) {
 	t.Parallel()
 

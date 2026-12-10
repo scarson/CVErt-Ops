@@ -28,6 +28,18 @@ One such string in any field, modeled or not, failed the merge and stopped the f
 - `internal/feed/generic`: the raw-payload assertions in `TestDocumentPatches_RawPayloadHasNoNullCharacters` moved to `TestStorableJSON`. The rest became `TestDocumentPatches_DescriptionHasNoNullCharacters`. The generic merge tests for unstorable CSAF and JSON text still pass; they now go through merge's cleaning.
 - `golangci-lint` on `internal/merge`, `internal/feed` and `internal/feed/generic`: 0 issues.
 
+## Review round 1 (codex)
+
+Five findings, all fixed with failing-first tests:
+
+1. `cve_sources.normalized_json` could still hold text `jsonb` rejects. The JSON encoder writes U+0000 as an escape, so merge's byte-level strip missed it. Embedded raw JSON, such as OSV `affected[].ranges[].events`, also kept invalid UTF-8 and surrogate escapes, and Red Hat's vendor fix state could hold U+0000. Merge now passes the serialized patch and the vendor enrichment data through `StorableJSON`, and strips U+0000 from the vendor severity and fix state. Canonicalization re-reads `normalized_json`, so the derived columns get the cleaned values. Test: `TestIngest_UnstorableTextInNormalizedPatch` and `TestIngest_NullCharactersInUncleanedFields`.
+2. Numbers beyond Postgres `numeric` limits failed the insert with 22003. `numericStorable` checks at most 131072 digits before the point and at most 16383 written after it. `TestIngest_RawPayloadNumberLimits` checks both sides of each limit against real Postgres, so the predicate matches the database rather than its documentation. `1.0e-16383` is rejected, which shows Postgres counts the written decimal places.
+3. Keys that collided once U+0000 was removed kept a value that depended on map iteration order. Keys are now processed in sorted order, and the first one wins.
+4. Data after the first JSON value was dropped silently. It now makes `StorableJSON` return nil.
+5. Identifiers bypassed the cleaning. The generic adapter passed any non-empty mapped `cve_id` to merge, and one with invalid UTF-8 failed the merge's lookups (22021). It now trims the value and requires CVE format, as the ingest API already does. The ingest API now rejects a `source_name` holding U+0000 with 422, where before every patch failed in merge.
+
+The generic merge tests now also check that the raw payload row is stored, so a dropped payload would fail them.
+
 ## Docs
 
 `dev/implementation-pitfalls.md` DB-10 used to give a byte-level NUL strip as the fix for raw JSON payloads. It now explains the escape, the other two kinds of rejected text, and where they are fixed.

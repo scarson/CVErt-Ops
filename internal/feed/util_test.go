@@ -205,9 +205,51 @@ func TestStorableJSON(t *testing.T) {
 	}
 }
 
+func TestStorableJSONKeyCollisionKeepsFirstKeyInSortedOrder(t *testing.T) {
+	t.Parallel()
+	esc := string(rune(0x5c)) + "u0000"
+	// "a" sorts before "a" + U+0000, so its value wins whatever the input order.
+	for _, in := range []string{
+		`{"a":1,"a` + esc + `":2}`,
+		`{"a` + esc + `":2,"a":1}`,
+	} {
+		for range 20 {
+			if got := string(StorableJSON(json.RawMessage(in))); got != `{"a":1}` {
+				t.Fatalf("StorableJSON(%q) = %q, want %q", in, got, `{"a":1}`)
+			}
+		}
+	}
+}
+
+func TestStorableJSONReturnsNilForUnstorableNumbers(t *testing.T) {
+	t.Parallel()
+	for _, n := range []string{
+		"1e131072",
+		"1" + strings.Repeat("0", 131072),
+		"1e-16384",
+		"1.0e-16383",
+		"1e99999999999999999999",
+		"1e-99999999999999999999",
+	} {
+		in := `{"a":[1,{"n":` + n + `}]}`
+		if got := StorableJSON(json.RawMessage(in)); got != nil {
+			t.Errorf("StorableJSON(%.40q...) = %.40q..., want nil", in, got)
+		}
+	}
+	for _, n := range []string{"1e131071", "9" + strings.Repeat("9", 131071), "1e-16383", "0", "-0.0e5", "-1.5E+3", "0.000e-16380"} {
+		in := `{"n":` + n + `}`
+		if got := StorableJSON(json.RawMessage(in)); string(got) != in {
+			t.Errorf("StorableJSON(%.40q...) = %.40q..., want it unchanged", in, got)
+		}
+	}
+}
+
 func TestStorableJSONReturnsNilForNonJSON(t *testing.T) {
 	t.Parallel()
-	for _, in := range []json.RawMessage{nil, json.RawMessage(``), json.RawMessage(`{"x":`)} {
+	for _, in := range []json.RawMessage{
+		nil, json.RawMessage(``), json.RawMessage(`{"x":`),
+		json.RawMessage(`{"x":1} trailing`), json.RawMessage(`{"x":1} {"y":2}`),
+	} {
 		if got := StorableJSON(in); got != nil {
 			t.Errorf("StorableJSON(%q) = %q, want nil", in, got)
 		}

@@ -108,8 +108,9 @@ func Ingest(
 	}
 
 	// Step 3: insert raw payload for audit / debugging (best-effort; skip if nil).
-	if patch.RawPayload != nil {
-		rawPayload := bytes.ReplaceAll(patch.RawPayload, []byte{0}, []byte{})
+	// Adapters pass upstream bytes through, which can hold text jsonb rejects;
+	// a payload that is not JSON at all is skipped rather than failing the merge.
+	if rawPayload := feed.StorableJSON(patch.RawPayload); rawPayload != nil {
 		if err := q.InsertCVERawPayload(ctx, generated.InsertCVERawPayloadParams{
 			CveID:      patch.CVEID,
 			SourceName: sourceName,

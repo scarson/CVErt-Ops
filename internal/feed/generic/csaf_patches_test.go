@@ -4,7 +4,6 @@ package generic
 
 import (
 	"encoding/json"
-	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -125,20 +124,15 @@ func TestDocumentPatches_RepeatedCVEBecomesOnePatch(t *testing.T) {
 	assert.Equal(t, "CVE-2026-0291", d.patches[1].CVEID)
 }
 
-func TestDocumentPatches_RawPayloadHasNoNullCharacters(t *testing.T) {
+func TestDocumentPatches_DescriptionHasNoNullCharacters(t *testing.T) {
 	t.Parallel()
-	// Postgres jsonb rejects U+0000, so an escaped NUL in any field, modeled
-	// or not, would fail the merge and stop the feed at this document.
+	// Postgres text columns reject U+0000. The raw payload keeps the upstream
+	// text: merge makes it storable (feed.StorableJSON).
 	d, err := documentPatches([]byte(`{"document": {"tracking": {"id": "A"}}, "vulnerabilities": [{
 		"cve": "CVE-2026-0001", "x_note": "bad\u0000value", "notes": [{"category": "description", "text": "t\u0000ext"}],
 		"x_nested": {"k\u0000ey": ["a\u0000"]}, "x_literal": "keep \\u0000 as text"}]}`), testDocURL)
 	require.NoError(t, err)
-	raw := string(d.patches[0].RawPayload)
-	assert.NotContains(t, strings.ReplaceAll(raw, `\\u0000`, ""), `\u0000`)
-	assert.NotContains(t, raw, "\x00")
-	assert.Contains(t, raw, `"x_note":"badvalue"`)
-	assert.Contains(t, raw, `"key":["a"]`)
-	assert.Contains(t, raw, `"x_literal":"keep \\u0000 as text"`, "an escaped backslash before u0000 is text, not a NUL")
+	assert.NotNil(t, d.patches[0].RawPayload)
 	require.NotNil(t, d.patches[0].DescriptionPrimary)
 	assert.Equal(t, "text", *d.patches[0].DescriptionPrimary)
 }

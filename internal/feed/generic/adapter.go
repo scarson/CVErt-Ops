@@ -515,8 +515,7 @@ func (a *Adapter) mapRecord(record gjson.Result) feed.CanonicalPatch {
 
 	if path, ok := a.cfg.Mapping.Fields["raw_payload"]; ok {
 		if v := gjson.Get(raw, path); v.Exists() {
-			// The upstream text as sent can hold text jsonb rejects.
-			p.RawPayload = storableJSON(json.RawMessage(v.Raw))
+			p.RawPayload = json.RawMessage(v.Raw)
 		}
 	}
 

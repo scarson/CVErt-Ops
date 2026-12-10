@@ -5,6 +5,7 @@ package feed
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
@@ -61,6 +62,52 @@ func StripNullBytes(s string) string {
 // StripNullBytesJSON removes null bytes from a JSON byte slice.
 func StripNullBytesJSON(b []byte) []byte {
 	return bytes.ReplaceAll(b, []byte{0}, []byte{})
+}
+
+// StorableJSON returns raw re-encoded so Postgres jsonb accepts it, or nil
+// when raw is not JSON. Go's decoder accepts text jsonb rejects: U+0000
+// (pitfall DB-10), invalid UTF-8, and unpaired UTF-16 surrogate escapes. A raw
+// payload keeps the upstream text as sent, so without this one such string in
+// any field, modeled or not, fails the merge and stops the feed at that page.
+// Decoding turns invalid UTF-8 and unpaired surrogates into U+FFFD, U+0000 is
+// removed from strings and keys, and numbers keep their text (UseNumber). An
+// escaped backslash followed by "u0000" is text and stays.
+func StorableJSON(raw json.RawMessage) json.RawMessage {
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.UseNumber()
+	var v any
+	if err := dec.Decode(&v); err != nil {
+		return nil
+	}
+	var out bytes.Buffer
+	enc := json.NewEncoder(&out)
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(stripNullCharacters(v)); err != nil {
+		return nil
+	}
+	return json.RawMessage(bytes.TrimSuffix(out.Bytes(), []byte("\n")))
+}
+
+// stripNullCharacters removes U+0000 from the strings and keys of a decoded
+// JSON value.
+func stripNullCharacters(v any) any {
+	switch t := v.(type) {
+	case string:
+		return strings.ReplaceAll(t, "\x00", "")
+	case []any:
+		for i := range t {
+			t[i] = stripNullCharacters(t[i])
+		}
+		return t
+	case map[string]any:
+		out := make(map[string]any, len(t))
+		for k, val := range t {
+			out[strings.ReplaceAll(k, "\x00", "")] = stripNullCharacters(val)
+		}
+		return out
+	default:
+		return v
+	}
 }
 
 // cveIDPattern matches CVE IDs in the canonical format CVE-YYYY-NNNNN+.

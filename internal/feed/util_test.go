@@ -12,6 +12,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 )
 
 // ── ParseTime ─────────────────────────────────────────────────────────────────
@@ -148,6 +149,67 @@ func TestStripNullBytesJSONRemovesNulls(t *testing.T) {
 	for _, b := range got {
 		if b == 0 {
 			t.Errorf("StripNullBytesJSON left a null byte in output")
+		}
+	}
+}
+
+func TestStorableJSON(t *testing.T) {
+	t.Parallel()
+	// Escapes are built from runes so this file holds no backslash literals.
+	bs := string(rune(0x5c))
+	esc := func(hex string) string { return bs + "u" + hex }
+	replaced := string(utf8.RuneError)
+
+	cases := []struct {
+		name, in, want string
+	}{
+		{
+			name: "escaped NUL removed from values, keys and nested arrays",
+			in:   `{"x_note":"bad` + esc("0000") + `value","x_nested":{"k` + esc("0000") + `ey":["a` + esc("0000") + `"]}}`,
+			want: `{"x_nested":{"key":["a"]},"x_note":"badvalue"}`,
+		},
+		{
+			name: "escaped backslash before u0000 is text and stays",
+			in:   `{"x":"keep ` + bs + bs + `u0000 as text"}`,
+			want: `{"x":"keep ` + bs + bs + `u0000 as text"}`,
+		},
+		{
+			name: "invalid UTF-8 becomes U+FFFD",
+			in:   `{"x":"a` + string([]byte{0xff, 0xfe}) + `b"}`,
+			want: `{"x":"a` + replaced + replaced + `b"}`,
+		},
+		{
+			name: "unpaired surrogate becomes U+FFFD",
+			in:   `{"x":"a` + esc("d800") + `b"}`,
+			want: `{"x":"a` + replaced + `b"}`,
+		},
+		{
+			name: "numbers keep their text",
+			in:   `{"n":1.50,"big":12345678901234567890}`,
+			want: `{"big":12345678901234567890,"n":1.50}`,
+		},
+		{
+			name: "HTML characters are not escaped",
+			in:   `{"u":"a<b>&c"}`,
+			want: `{"u":"a<b>&c"}`,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			got := StorableJSON(json.RawMessage(tc.in))
+			if string(got) != tc.want {
+				t.Errorf("StorableJSON(%q) = %q, want %q", tc.in, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestStorableJSONReturnsNilForNonJSON(t *testing.T) {
+	t.Parallel()
+	for _, in := range []json.RawMessage{nil, json.RawMessage(``), json.RawMessage(`{"x":`)} {
+		if got := StorableJSON(in); got != nil {
+			t.Errorf("StorableJSON(%q) = %q, want nil", in, got)
 		}
 	}
 }

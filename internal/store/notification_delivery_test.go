@@ -7,6 +7,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"math"
 	"slices"
 	"testing"
 	"time"
@@ -1832,25 +1833,29 @@ func TestFencedDeliveryWrites_StaleClaim(t *testing.T) {
 	s := testutil.NewTestDB(t)
 	ctx := context.Background()
 
+	// The subtests run one after another: each resets every processing delivery in
+	// the shared database.
 	for _, w := range fencedDeliveryWrites {
-		stale := claimOneDelivery(t, s, ctx, "Stale"+w.name)
-		current := reclaimStuckDelivery(t, s, ctx, stale.ID)
-		before := readDeliveryState(t, s, ctx, stale.ID)
+		t.Run(w.name, func(t *testing.T) {
+			stale := claimOneDelivery(t, s, ctx, "Stale"+w.name)
+			current := reclaimStuckDelivery(t, s, ctx, stale.ID)
+			before := readDeliveryState(t, s, ctx, stale.ID)
 
-		owned, err := w.write(ctx, s, stale)
-		if err != nil {
-			t.Fatalf("%s with a stale claim: %v", w.name, err)
-		}
-		if owned {
-			t.Errorf("%s with a stale claim: owned = true, want false", w.name)
-		}
-		after := readDeliveryState(t, s, ctx, stale.ID)
-		if after != before {
-			t.Errorf("%s with a stale claim changed the row: %+v, want %+v", w.name, after, before)
-		}
-		if after.status != "processing" || !after.lastAttemptedAt.Equal(current.ClaimedAt) {
-			t.Errorf("%s with a stale claim: row = %+v, want processing under the current claim %v", w.name, after, current.ClaimedAt)
-		}
+			owned, err := w.write(ctx, s, stale)
+			if err != nil {
+				t.Fatalf("write with a stale claim: %v", err)
+			}
+			if owned {
+				t.Error("write with a stale claim: owned = true, want false")
+			}
+			after := readDeliveryState(t, s, ctx, stale.ID)
+			if after != before {
+				t.Errorf("write with a stale claim changed the row: %+v, want %+v", after, before)
+			}
+			if after.status != "processing" || !after.lastAttemptedAt.Equal(current.ClaimedAt) {
+				t.Errorf("write with a stale claim: row = %+v, want processing under the current claim %v", after, current.ClaimedAt)
+			}
+		})
 	}
 }
 
@@ -1861,21 +1866,25 @@ func TestFencedDeliveryWrites_NotProcessing(t *testing.T) {
 	s := testutil.NewTestDB(t)
 	ctx := context.Background()
 
+	// The subtests run one after another: each claims every due delivery in the
+	// shared database.
 	for _, w := range fencedDeliveryWrites {
-		claim := claimOneDelivery(t, s, ctx, "Done"+w.name)
-		mustCompleteDelivery(t, s, ctx, claim)
-		before := readDeliveryState(t, s, ctx, claim.ID)
+		t.Run(w.name, func(t *testing.T) {
+			claim := claimOneDelivery(t, s, ctx, "Done"+w.name)
+			mustCompleteDelivery(t, s, ctx, claim)
+			before := readDeliveryState(t, s, ctx, claim.ID)
 
-		owned, err := w.write(ctx, s, claim)
-		if err != nil {
-			t.Fatalf("%s on a succeeded delivery: %v", w.name, err)
-		}
-		if owned {
-			t.Errorf("%s on a succeeded delivery: owned = true, want false", w.name)
-		}
-		if after := readDeliveryState(t, s, ctx, claim.ID); after != before {
-			t.Errorf("%s on a succeeded delivery changed the row: %+v, want %+v", w.name, after, before)
-		}
+			owned, err := w.write(ctx, s, claim)
+			if err != nil {
+				t.Fatalf("write on a succeeded delivery: %v", err)
+			}
+			if owned {
+				t.Error("write on a succeeded delivery: owned = true, want false")
+			}
+			if after := readDeliveryState(t, s, ctx, claim.ID); after != before {
+				t.Errorf("write on a succeeded delivery changed the row: %+v, want %+v", after, before)
+			}
+		})
 	}
 }
 
@@ -2076,5 +2085,47 @@ func TestReplayDelivery_ResetsChunkProgress(t *testing.T) {
 	st := readDeliveryState(t, s, ctx, claim.ID)
 	if st.status != "pending" || st.chunksSent != 0 || st.destination.Valid {
 		t.Errorf("after replay: %+v, want pending with 0 chunks and no destination", st)
+	}
+}
+
+// TestRetryDelivery_BackoffAboveInt32Range covers a backoff too large for the int32
+// parameter: it must schedule the retry far in the future, not wrap into the past.
+func TestRetryDelivery_BackoffAboveInt32Range(t *testing.T) {
+	t.Parallel()
+	s := testutil.NewTestDB(t)
+	ctx := context.Background()
+
+	claim := claimOneDelivery(t, s, ctx, "BackoffWrap")
+	mustRetryDelivery(t, s, ctx, claim, math.MaxInt32+10, store.DeliveryFailure{Detail: "connection refused", ForOrg: "connection refused"})
+
+	var backoffLeft float64
+	if err := s.DB().QueryRowContext(ctx,
+		`SELECT EXTRACT(EPOCH FROM send_after - now()) FROM notification_deliveries WHERE id = $1`,
+		claim.ID).Scan(&backoffLeft); err != nil {
+		t.Fatalf("read send_after: %v", err)
+	}
+	const tenYears = 10 * 365 * 24 * 60 * 60
+	if backoffLeft < tenYears {
+		t.Errorf("send_after is %.0fs from now, want more than ten years", backoffLeft)
+	}
+}
+
+// TestChunkedDelivery_RejectsEmptyDestination covers a caller that passes no
+// destination: progress must always name where the chunks went.
+func TestChunkedDelivery_RejectsEmptyDestination(t *testing.T) {
+	t.Parallel()
+	s := testutil.NewTestDB(t)
+	ctx := context.Background()
+
+	claim := claimOneDelivery(t, s, ctx, "ChunkNoDest")
+	if _, _, err := s.BeginChunkedDelivery(ctx, claim, ""); err == nil {
+		t.Error("BeginChunkedDelivery with an empty destination: got nil error, want an error")
+	}
+	mustSendChunks(t, s, ctx, claim, "dest-a", 0)
+	if _, err := s.RecordChunkSent(ctx, claim, "", 1); err == nil {
+		t.Error("RecordChunkSent with an empty destination: got nil error, want an error")
+	}
+	if st := readDeliveryState(t, s, ctx, claim.ID); st.chunksSent != 0 || st.destination.String != "dest-a" {
+		t.Errorf("progress = %d chunks to %v, want 0 chunks to dest-a", st.chunksSent, st.destination)
 	}
 }

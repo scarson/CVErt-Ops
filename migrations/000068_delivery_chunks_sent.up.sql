@@ -1,3 +1,4 @@
+-- migrate:no-transaction
 -- ABOUTME: Adds chunk progress to notification_deliveries, so a retried chunked webhook delivery resumes at its first unsent chunk.
 -- ABOUTME: chunks_sent counts accepted chunks, and chunks_destination identifies the format and URL they went to.
 

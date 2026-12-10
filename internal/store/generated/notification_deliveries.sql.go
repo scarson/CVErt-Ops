@@ -67,9 +67,9 @@ type ClaimPendingDeliveriesRow struct {
 
 // ABOUTME: sqlc queries for the notification_deliveries delivery job queue.
 // ABOUTME: Claim uses FOR UPDATE SKIP LOCKED and closes the alert batch; debounce uses ON CONFLICT partial index.
-// claimed_at is the transaction's now(), which MarkDeliveriesProcessing writes to
-// last_attempted_at in the same transaction. The worker's writes under the claim
-// match on it, so a claim taken again after a stuck reset is told apart.
+// claimed_at is the claim's token: MarkDeliveriesProcessing writes it to
+// last_attempted_at, and the worker's writes under the claim match on it, so a
+// claim taken again after a stuck reset is told apart.
 func (q *Queries) ClaimPendingDeliveries(ctx context.Context, limit int32) ([]ClaimPendingDeliveriesRow, error) {
 	rows, err := q.db.QueryContext(ctx, claimPendingDeliveries, limit)
 	if err != nil {
@@ -327,12 +327,19 @@ func (q *Queries) ListDeliveries(ctx context.Context, arg ListDeliveriesParams) 
 
 const markDeliveriesProcessing = `-- name: MarkDeliveriesProcessing :exec
 UPDATE notification_deliveries
-SET status = 'processing', batch_open = false, last_attempted_at = now(), updated_at = now()
-WHERE id = ANY($1::uuid[])
+SET status = 'processing', batch_open = false,
+    last_attempted_at = $1::timestamptz, updated_at = now()
+WHERE id = ANY($2::uuid[])
 `
 
-func (q *Queries) MarkDeliveriesProcessing(ctx context.Context, dollar_1 []uuid.UUID) error {
-	_, err := q.db.ExecContext(ctx, markDeliveriesProcessing, pq.Array(dollar_1))
+type MarkDeliveriesProcessingParams struct {
+	ClaimedAt time.Time
+	Ids       []uuid.UUID
+}
+
+// claimed_at is the value ClaimPendingDeliveries returned for these rows.
+func (q *Queries) MarkDeliveriesProcessing(ctx context.Context, arg MarkDeliveriesProcessingParams) error {
+	_, err := q.db.ExecContext(ctx, markDeliveriesProcessing, arg.ClaimedAt, pq.Array(arg.Ids))
 	return err
 }
 
@@ -400,7 +407,7 @@ type RecordChunkSentParams struct {
 	Destination string
 }
 
-// Records chunk number sent as accepted. The chunk must follow the last one recorded
+// Records chunk number sent (counted from 1) as accepted. The chunk must follow the last one recorded
 // for the same destination. updated_at is refreshed so a long chunked delivery is
 // not reset as stuck. Fenced on the worker's claim (see CompleteDelivery).
 func (q *Queries) RecordChunkSent(ctx context.Context, arg RecordChunkSentParams) (int64, error) {

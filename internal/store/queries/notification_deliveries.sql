@@ -2,9 +2,9 @@
 -- ABOUTME: Claim uses FOR UPDATE SKIP LOCKED and closes the alert batch; debounce uses ON CONFLICT partial index.
 
 -- name: ClaimPendingDeliveries :many
--- claimed_at is the transaction's now(), which MarkDeliveriesProcessing writes to
--- last_attempted_at in the same transaction. The worker's writes under the claim
--- match on it, so a claim taken again after a stuck reset is told apart.
+-- claimed_at is the claim's token: MarkDeliveriesProcessing writes it to
+-- last_attempted_at, and the worker's writes under the claim match on it, so a
+-- claim taken again after a stuck reset is told apart.
 SELECT id, org_id, rule_id, channel_id, kind, report_id, attempt_count, payload,
        now()::timestamptz AS claimed_at
 FROM notification_deliveries
@@ -14,9 +14,11 @@ LIMIT $1
 FOR UPDATE SKIP LOCKED;
 
 -- name: MarkDeliveriesProcessing :exec
+-- claimed_at is the value ClaimPendingDeliveries returned for these rows.
 UPDATE notification_deliveries
-SET status = 'processing', batch_open = false, last_attempted_at = now(), updated_at = now()
-WHERE id = ANY($1::uuid[]);
+SET status = 'processing', batch_open = false,
+    last_attempted_at = sqlc.arg(claimed_at)::timestamptz, updated_at = now()
+WHERE id = ANY(sqlc.arg(ids)::uuid[]);
 
 -- name: CompleteDelivery :execrows
 -- Fenced on the worker's claim, as are RetryDelivery, ExhaustDelivery,
@@ -70,7 +72,7 @@ WHERE id = sqlc.arg(id)
 RETURNING chunks_sent;
 
 -- name: RecordChunkSent :execrows
--- Records chunk number sent as accepted. The chunk must follow the last one recorded
+-- Records chunk number sent (counted from 1) as accepted. The chunk must follow the last one recorded
 -- for the same destination. updated_at is refreshed so a long chunked delivery is
 -- not reset as stuck. Fenced on the worker's claim (see CompleteDelivery).
 UPDATE notification_deliveries

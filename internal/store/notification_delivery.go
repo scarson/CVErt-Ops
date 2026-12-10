@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"time"
 
 	"github.com/google/uuid"
@@ -90,7 +91,11 @@ func (s *Store) ClaimPendingDeliveries(ctx context.Context, limit int) ([]Claime
 		for i, r := range result {
 			ids[i] = r.ID
 		}
-		return q.MarkDeliveriesProcessing(ctx, ids)
+		// Every row of one claim carries the same claimed_at: the claim query's now().
+		return q.MarkDeliveriesProcessing(ctx, generated.MarkDeliveriesProcessingParams{
+			ClaimedAt: result[0].ClaimedAt,
+			Ids:       ids,
+		})
 	})
 	if err != nil {
 		return nil, fmt.Errorf("claim pending deliveries: %w", err)
@@ -137,7 +142,7 @@ func (s *Store) RetryDelivery(ctx context.Context, claim ClaimedDelivery, backof
 		n, err = q.RetryDelivery(ctx, generated.RetryDeliveryParams{
 			ID:              claim.ID,
 			ClaimedAt:       claim.ClaimedAt,
-			BackoffSeconds:  int32(backoffSeconds), //nolint:gosec // G115: backoff is bounded by the worker's retry schedule
+			BackoffSeconds:  int32(min(max(backoffSeconds, 0), math.MaxInt32)), //nolint:gosec // G115: clamped to [0, MaxInt32]; the worker's backoff has no upper bound, and 68 years is as good as longer
 			LastError:       dbutil.NullString(failure.Detail),
 			LastErrorForOrg: dbutil.NullString(failure.ForOrg),
 		})
@@ -175,8 +180,11 @@ func (s *Store) ExhaustDelivery(ctx context.Context, claim ClaimedDelivery, fail
 // the number of chunks already sent there: the worker resumes with the chunk after
 // alreadySent. Progress recorded for another destination does not apply and restarts
 // at 0. owned is false, and the row unchanged, when the delivery is no longer
-// processing under claim.
+// processing under claim. An empty destination is an error.
 func (s *Store) BeginChunkedDelivery(ctx context.Context, claim ClaimedDelivery, destination string) (alreadySent int, owned bool, err error) {
+	if destination == "" {
+		return 0, false, errors.New("begin chunked delivery: empty destination")
+	}
 	var sent int32
 	err = s.withBypassTx(ctx, func(q *generated.Queries) error {
 		var err error
@@ -196,12 +204,16 @@ func (s *Store) BeginChunkedDelivery(ctx context.Context, claim ClaimedDelivery,
 	return int(sent), true, nil
 }
 
-// RecordChunkSent records that chunk number sent (counted from 1) of the delivery
-// under claim was accepted at destination. It also refreshes updated_at, so a long
-// chunked delivery is not reset as stuck. owned is false, and the row unchanged, when
-// the delivery is no longer processing under claim, its progress is for another
-// destination, or the chunk does not follow the last one recorded.
+// RecordChunkSent records chunk number sent (counted from 1) of the delivery under
+// claim as accepted at destination. It also refreshes updated_at, so a long chunked
+// delivery is not reset as stuck. owned is false, and the row unchanged, when the
+// delivery is no longer processing under claim, its progress is for another
+// destination, or the chunk does not follow the last one recorded. An empty
+// destination or a chunk number below 1 is an error.
 func (s *Store) RecordChunkSent(ctx context.Context, claim ClaimedDelivery, destination string, sent int) (owned bool, err error) {
+	if destination == "" {
+		return false, errors.New("record chunk sent: empty destination")
+	}
 	if sent < 1 {
 		return false, fmt.Errorf("record chunk sent: chunk number %d, want 1 or more", sent)
 	}

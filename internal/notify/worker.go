@@ -411,9 +411,10 @@ func (w *Worker) exhaust(ctx context.Context, row store.ClaimedDelivery, failure
 
 // logClaimLost records that a delivery's result was not written because the row is no
 // longer processing under this worker's claim: stuck-delivery recovery returned it to
-// pending, and another worker may have claimed it.
+// pending and another worker may have claimed it, a result was already recorded under
+// this claim, or the row was deleted.
 func (w *Worker) logClaimLost(row store.ClaimedDelivery, result string) {
-	w.log.Warn("delivery claimed by another worker; result not recorded",
+	w.log.Warn("delivery no longer processing under this claim; result not recorded",
 		"id", row.ID, "result", result, "claimed_at", row.ClaimedAt)
 }
 

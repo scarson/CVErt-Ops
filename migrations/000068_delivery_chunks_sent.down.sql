@@ -1,3 +1,4 @@
+-- migrate:no-transaction
 -- ABOUTME: Removes chunk progress from notification_deliveries.
 -- ABOUTME: A delivery retried after this sends every chunk again.
 

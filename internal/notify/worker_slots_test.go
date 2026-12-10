@@ -142,9 +142,7 @@ func TestWorker_OrgWithoutFreeSlotDoesNotHoldClaimTick(t *testing.T) {
 		t.Errorf("busy org's second delivery = status %q, attempt_count %d, last_error %v, due %.3fs after release; want pending, 0, NULL, 5s",
 			status, attemptCount, lastError, delaySeconds)
 	}
-	if !logs.Logged(slog.LevelDebug, "org has no free delivery slot; delivery returned to pending", "id="+busy[1].String()) {
-		t.Errorf("no debug record of the release of %v; log:\n%s", busy[1], logs)
-	}
+	assertLogged(t, logs, slog.LevelDebug, "org has no free delivery slot; delivery returned to pending", "id="+busy[1].String())
 
 	releaseBusy()
 	notify.WaitForDeliveries(w)

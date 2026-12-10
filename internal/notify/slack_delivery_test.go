@@ -6,12 +6,14 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/scarson/cvert-ops/internal/store"
 	"github.com/scarson/cvert-ops/internal/testutil"
 )
@@ -24,30 +26,6 @@ func TestNewWorker_SharesSlackPacer(t *testing.T) {
 	second := NewWorker(nil, nil, WorkerConfig{}, SmtpConfig{}, "")
 	if first.pacer != slackPacer || second.pacer != slackPacer {
 		t.Errorf("Worker pacers = %p, %p; want both slackPacer (%p)", first.pacer, second.pacer, slackPacer)
-	}
-}
-
-// claimOnlyDelivery claims the database's one pending delivery, repeating the claim
-// because send_after and the claim's now() are read in separate transactions from a
-// clock that can step backward.
-func claimOnlyDelivery(t *testing.T, s *testutil.TestDB, ctx context.Context) store.ClaimedDelivery {
-	t.Helper()
-	deadline := time.Now().Add(10 * time.Second)
-	for {
-		batch, err := s.ClaimPendingDeliveries(ctx, 10)
-		if err != nil {
-			t.Fatalf("ClaimPendingDeliveries: %v", err)
-		}
-		if len(batch) == 1 {
-			return batch[0]
-		}
-		if len(batch) > 1 {
-			t.Fatalf("claimed %d deliveries, want 1", len(batch))
-		}
-		if time.Now().After(deadline) {
-			t.Fatal("delivery not claimed within 10s")
-		}
-		time.Sleep(50 * time.Millisecond)
 	}
 }
 
@@ -88,17 +66,29 @@ func TestDeliver_SlackClaimLostBeforeBegin(t *testing.T) {
 		t.Fatalf("UpsertDelivery: %v", err)
 	}
 
+	var id uuid.UUID
+	if err := s.DB().QueryRowContext(ctx,
+		"SELECT id FROM notification_deliveries WHERE rule_id = $1", rule.ID).Scan(&id); err != nil {
+		t.Fatalf("read delivery id: %v", err)
+	}
+
 	// The first claim goes stale: stuck-delivery recovery returns the row to pending
 	// and another worker claims it.
-	stale := claimOnlyDelivery(t, s, ctx)
+	stale := s.ClaimDeliveryWhenDue(t, ctx, id)
 	if err := s.ResetStuckDeliveries(ctx, -time.Minute); err != nil {
 		t.Fatalf("ResetStuckDeliveries: %v", err)
 	}
-	current := claimOnlyDelivery(t, s, ctx)
+	current := s.ClaimDeliveryWhenDue(t, ctx, id)
 
 	w := NewWorker(s.Store, &http.Client{Timeout: 5 * time.Second}, WorkerConfig{MaxAttempts: 3, BackoffBaseSeconds: 1}, SmtpConfig{}, "")
 	w.pacer = newDestinationPacer(time.Second, &recordingClock{})
+	logs := CaptureLog(w)
 	w.deliver(ctx, stale)
+
+	if !logs.Logged(slog.LevelWarn, "delivery no longer processing under this claim; result not recorded",
+		"id="+stale.ID.String(), `result="sending stopped"`) {
+		t.Errorf("no warning that sending stopped under the lost claim; log:\n%s", logs)
+	}
 
 	if n := requests.Load(); n != 0 {
 		t.Errorf("requests = %d, want 0", n)

@@ -275,7 +275,7 @@ func (w *Worker) deliver(ctx context.Context, row store.ClaimedDelivery) {
 		return
 	}
 
-	backoff := max(w.backoffSeconds(nextAttempt), retryAfterSeconds(sendErr))
+	backoff := retryDelaySeconds(w.backoffSeconds(nextAttempt), retryAfterSeconds(sendErr))
 	owned, err := w.store.RetryDelivery(ctx, row, backoff, failure)
 	if err != nil {
 		w.log.Error("retry delivery", "id", row.ID, "err", err)
@@ -486,6 +486,19 @@ func (w *Worker) backoffSeconds(attempt int) int {
 	delay := base * math.Pow(2, float64(attempt-1))
 	jitter := 0.5 + rand.Float64() //nolint:gosec // G404: jitter for backoff is not a security-sensitive operation
 	return int(delay * jitter)
+}
+
+// retryDelaySeconds returns the delay before retrying a failed attempt, given the
+// jittered backoff and the wait a receiver's 429 asked for (0 when none). When the wait
+// is longer, the delay is the wait plus jitter of less than a quarter of it, so the
+// deliveries one receiver rate-limited at once do not all retry in the same second; it
+// is never shorter than the wait. Whether a wait is too long to retry at all is decided
+// on the wait itself (StatusError.retryAfterBeyondLimit), before this.
+func retryDelaySeconds(backoff, retryAfter int) int {
+	if retryAfter <= backoff {
+		return backoff
+	}
+	return retryAfter + rand.IntN(max(1, retryAfter/4)) //nolint:gosec // G404: jitter for retry timing is not a security-sensitive operation
 }
 
 // retryAfterSeconds returns the whole seconds, rounded up, that a receiver's 429 in err

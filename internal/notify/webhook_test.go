@@ -103,9 +103,11 @@ func TestSend_RetryAfter(t *testing.T) {
 			retryAfter: func() string {
 				return time.Now().Add(90 * time.Second).UTC().Format(http.TimeFormat)
 			},
-			// The date has whole seconds and is read a moment after it is written.
-			wantMin: 85 * time.Second,
-			wantMax: 90 * time.Second,
+			// The date has whole seconds and is read a moment after it is written, on a
+			// wall clock that can step by about a second either way in between
+			// (TestParseRetryAfter checks the value exactly against a fixed now).
+			wantMin: 83 * time.Second,
+			wantMax: 92 * time.Second,
 		},
 		{name: "HTTP-date passed", status: http.StatusTooManyRequests, retryAfter: func() string {
 			return time.Now().Add(-time.Hour).UTC().Format(http.TimeFormat)

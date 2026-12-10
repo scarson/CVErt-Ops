@@ -1705,29 +1705,6 @@ func TestDigestCVEs_TotalCountBeyondLimit(t *testing.T) {
 	}
 }
 
-// claimDeliveryAgain claims the delivery with id after it has returned to pending
-// with send_after at now(). It repeats the claim because send_after and the claim's
-// now() are read in separate transactions from a clock that can step backward.
-func claimDeliveryAgain(t *testing.T, s *testutil.TestDB, ctx context.Context, id uuid.UUID) store.ClaimedDelivery {
-	t.Helper()
-	deadline := time.Now().Add(10 * time.Second)
-	for {
-		batch, err := s.ClaimPendingDeliveries(ctx, 10)
-		if err != nil {
-			t.Fatalf("ClaimPendingDeliveries: %v", err)
-		}
-		for _, c := range batch {
-			if c.ID == id {
-				return c
-			}
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("delivery %v not claimed again within 10s", id)
-		}
-		time.Sleep(50 * time.Millisecond)
-	}
-}
-
 // reclaimStuckDelivery returns every processing delivery to pending, as stuck-delivery
 // recovery does, and claims the delivery with id again, so the earlier claim is stale.
 func reclaimStuckDelivery(t *testing.T, s *testutil.TestDB, ctx context.Context, id uuid.UUID) store.ClaimedDelivery {
@@ -1735,7 +1712,33 @@ func reclaimStuckDelivery(t *testing.T, s *testutil.TestDB, ctx context.Context,
 	if err := s.ResetStuckDeliveries(ctx, resetAnyProcessingDelivery); err != nil {
 		t.Fatalf("ResetStuckDeliveries: %v", err)
 	}
-	return claimDeliveryAgain(t, s, ctx, id)
+	return s.ClaimDeliveryWhenDue(t, ctx, id)
+}
+
+// TestClaimDeliveryWhenDue_DeliveryAheadOfDatabaseClock covers a delivery whose
+// send_after is later than the next transaction's now(), the state left by the
+// database clock stepping backward between the two transactions.
+func TestClaimDeliveryWhenDue_DeliveryAheadOfDatabaseClock(t *testing.T) {
+	t.Parallel()
+	s := testutil.NewTestDB(t)
+	ctx := context.Background()
+
+	orgID, ruleID, chanID := setupDeliveryFixture(t, s, ctx, "WhenDue")
+	mustUpsertDelivery(t, s, ctx, orgID, ruleID, chanID, []byte(`{"cve_id":"CVE-2025-9001"}`), 0)
+	var id uuid.UUID
+	if err := s.DB().QueryRowContext(ctx,
+		`UPDATE notification_deliveries SET send_after = now() + interval '300 milliseconds'
+		 WHERE channel_id = $1 RETURNING id`, chanID).Scan(&id); err != nil {
+		t.Fatalf("move send_after ahead of the database clock: %v", err)
+	}
+
+	claim := s.ClaimDeliveryWhenDue(t, ctx, id)
+	if claim.ID != id {
+		t.Errorf("claimed delivery %v, want %v", claim.ID, id)
+	}
+	if st := readDeliveryState(t, s, ctx, id); st.status != "processing" || !st.lastAttemptedAt.Equal(claim.ClaimedAt) {
+		t.Errorf("delivery = %+v, want processing under the claim %v", st, claim.ClaimedAt)
+	}
 }
 
 // deliveryState is the part of a delivery row that the fenced writes change.
@@ -1921,7 +1924,7 @@ func TestBeginChunkedDelivery_RetryResumesAtSameDestination(t *testing.T) {
 		t.Fatalf("progress after retry = %d chunks to %v, want 2 chunks to dest-a", st.chunksSent, st.destination)
 	}
 
-	second := claimDeliveryAgain(t, s, ctx, first.ID)
+	second := s.ClaimDeliveryWhenDue(t, ctx, first.ID)
 	alreadySent, owned, err := s.BeginChunkedDelivery(ctx, second, "dest-a")
 	if err != nil || !owned || alreadySent != 2 {
 		t.Errorf("BeginChunkedDelivery on the retry = (%d, %v, %v), want (2, true, nil)", alreadySent, owned, err)
@@ -2110,7 +2113,7 @@ func TestReleaseDelivery_KeepsProgressAttemptsAndError(t *testing.T) {
 	mustSendChunks(t, s, ctx, first, "dest-a", 1)
 	failure := store.DeliveryFailure{Detail: "chunk 2 of 3: timeout", ForOrg: "chunk 2 of 3: timeout"}
 	mustRetryDelivery(t, s, ctx, first, 0, failure)
-	second := claimDeliveryAgain(t, s, ctx, first.ID)
+	second := s.ClaimDeliveryWhenDue(t, ctx, first.ID)
 	mustSendChunks(t, s, ctx, second, "dest-a", 2)
 
 	owned, err := s.ReleaseDelivery(ctx, second, 5)
@@ -2130,7 +2133,7 @@ func TestReleaseDelivery_KeepsProgressAttemptsAndError(t *testing.T) {
 		t.Errorf("after release: %+v, want %+v", got, want)
 	}
 
-	third := claimDeliveryAgain(t, s, ctx, first.ID)
+	third := s.ClaimDeliveryWhenDue(t, ctx, first.ID)
 	alreadySent, owned, err := s.BeginChunkedDelivery(ctx, third, "dest-a")
 	if err != nil || !owned || alreadySent != 2 {
 		t.Errorf("BeginChunkedDelivery after release = (%d, %v, %v), want (2, true, nil)", alreadySent, owned, err)

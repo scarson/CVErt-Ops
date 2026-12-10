@@ -873,8 +873,8 @@ func TestWorker_BackoffSeconds_ReflectedInSendAfter(t *testing.T) {
 
 // deliverRateLimited queues a json webhook delivery to a receiver that answers 429 with
 // the given Retry-After, runs one attempt with a 1s backoff base, and returns the
-// channel ID.
-func deliverRateLimited(t *testing.T, s *testutil.TestDB, ctx context.Context, name, retryAfter string) uuid.UUID {
+// channel ID and what the worker logged.
+func deliverRateLimited(t *testing.T, s *testutil.TestDB, ctx context.Context, name, retryAfter string) (uuid.UUID, *notify.LogCapture) {
 	t.Helper()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Retry-After", retryAfter)
@@ -891,13 +891,14 @@ func deliverRateLimited(t *testing.T, s *testutil.TestDB, ctx context.Context, n
 		BackoffBaseSeconds:  1,
 		MaxConcurrentPerOrg: 4,
 	})
+	logs := notify.CaptureLog(w)
 	runClaimUntilAttempted(t, s, ctx, w)
-	return chanID
+	return chanID, logs
 }
 
 // TestWorker_RetryAfterSetsBackoff checks that a 429 answer's Retry-After, up to the
 // one-hour limit, puts the retry no earlier than the receiver asked, when that is
-// later than the backoff.
+// later than the backoff, and less than a quarter of the wait later.
 func TestWorker_RetryAfterSetsBackoff(t *testing.T) {
 	t.Parallel()
 	for _, seconds := range []int{600, 3600} {
@@ -905,7 +906,9 @@ func TestWorker_RetryAfterSetsBackoff(t *testing.T) {
 			t.Parallel()
 			s := testutil.NewTestDB(t)
 			ctx := context.Background()
-			chanID := deliverRateLimited(t, s, ctx, "WorkerRetryAfter"+strconv.Itoa(seconds), strconv.Itoa(seconds))
+			chanID, logs := deliverRateLimited(t, s, ctx, "WorkerRetryAfter"+strconv.Itoa(seconds), strconv.Itoa(seconds))
+			assertLogged(t, logs, slog.LevelWarn, "delivery failed",
+				"err="+strconv.Quote("webhook POST: unexpected status 429"), "attempt=1")
 
 			// The retry sets send_after and updated_at from one now(), so their difference is the backoff.
 			var status string
@@ -918,8 +921,8 @@ func TestWorker_RetryAfterSetsBackoff(t *testing.T) {
 			if status != "pending" {
 				t.Errorf("delivery status = %q, want pending", status)
 			}
-			if backoffSeconds != float64(seconds) {
-				t.Errorf("backoff = %.3fs, want %ds from Retry-After", backoffSeconds, seconds)
+			if backoffSeconds < float64(seconds) || backoffSeconds >= float64(seconds+seconds/4) {
+				t.Errorf("backoff = %.3fs, want within [%ds, %ds) from Retry-After and its jitter", backoffSeconds, seconds, seconds+seconds/4)
 			}
 		})
 	}
@@ -932,7 +935,7 @@ func TestWorker_RetryAfterBeyondLimitFailsDelivery(t *testing.T) {
 	t.Parallel()
 	s := testutil.NewTestDB(t)
 	ctx := context.Background()
-	chanID := deliverRateLimited(t, s, ctx, "WorkerRetryAfterBeyondLimit", "7200")
+	chanID, logs := deliverRateLimited(t, s, ctx, "WorkerRetryAfterBeyondLimit", "7200")
 
 	var status string
 	var attemptCount int
@@ -949,6 +952,7 @@ func TestWorker_RetryAfterBeyondLimitFailsDelivery(t *testing.T) {
 	if lastError != want || lastErrorForOrg != want {
 		t.Errorf("last_error = %q, last_error_for_org = %q, want both %q", lastError, lastErrorForOrg, want)
 	}
+	assertLogged(t, logs, slog.LevelWarn, "permanent delivery failure", "err="+strconv.Quote(want))
 }
 
 func TestWorker_StuckReset(t *testing.T) {

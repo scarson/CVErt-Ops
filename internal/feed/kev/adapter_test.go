@@ -13,6 +13,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -56,15 +57,15 @@ func TestParseKEV_FullCatalog(t *testing.T) {
 		]
 	}`
 
-	patches, catalogVersion, dateReleased, err := parseKEV(strings.NewReader(body), Cursor{})
+	patches, next, err := parseKEV(strings.NewReader(body), Cursor{})
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if catalogVersion != "2024.09.03" {
-		t.Errorf("catalogVersion = %q, want %q", catalogVersion, "2024.09.03")
+	if next.CatalogVersion != "2024.09.03" {
+		t.Errorf("catalogVersion = %q, want %q", next.CatalogVersion, "2024.09.03")
 	}
-	if dateReleased != "2024-09-03" {
-		t.Errorf("dateReleased = %q, want %q", dateReleased, "2024-09-03")
+	if next.DateReleased != "2024-09-03" {
+		t.Errorf("dateReleased = %q, want %q", next.DateReleased, "2024-09-03")
 	}
 	if len(patches) != 2 {
 		t.Fatalf("len(patches) = %d, want 2", len(patches))
@@ -92,15 +93,15 @@ func TestParseKEV_ShortCircuit(t *testing.T) {
 		]
 	}`
 
-	patches, catalogVersion, dateReleased, err := parseKEV(strings.NewReader(body), Cursor{CatalogVersion: "2024.09.03", PatchVersion: patchVersion})
+	patches, next, err := parseKEV(strings.NewReader(body), Cursor{CatalogVersion: "2024.09.03", PatchVersion: patchVersion})
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if catalogVersion != "2024.09.03" {
-		t.Errorf("catalogVersion = %q, want %q", catalogVersion, "2024.09.03")
+	if next.CatalogVersion != "2024.09.03" {
+		t.Errorf("catalogVersion = %q, want %q", next.CatalogVersion, "2024.09.03")
 	}
-	if dateReleased != "2024-09-03" {
-		t.Errorf("dateReleased = %q, want %q", dateReleased, "2024-09-03")
+	if next.DateReleased != "2024-09-03" {
+		t.Errorf("dateReleased = %q, want %q", next.DateReleased, "2024-09-03")
 	}
 	if len(patches) != 0 {
 		t.Errorf("expected empty patches on short-circuit, got %d", len(patches))
@@ -132,12 +133,12 @@ func TestParseKEV_PatchVersionMismatchEmitsCatalog(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			patches, catalogVersion, _, err := parseKEV(strings.NewReader(body), stored)
+			patches, next, err := parseKEV(strings.NewReader(body), stored)
 			if err != nil {
 				t.Fatalf("unexpected error: %v", err)
 			}
-			if catalogVersion != "2024.09.03" {
-				t.Errorf("catalogVersion = %q, want %q", catalogVersion, "2024.09.03")
+			if next.CatalogVersion != "2024.09.03" {
+				t.Errorf("catalogVersion = %q, want %q", next.CatalogVersion, "2024.09.03")
 			}
 			if len(patches) != 1 {
 				t.Fatalf("len(patches) = %d, want 1 (catalogue emitted again)", len(patches))
@@ -167,7 +168,7 @@ func TestParseKEV_BodyEndingInsideRecordReturnsError(t *testing.T) {
 	}
 	done := make(chan result, 1)
 	go func() {
-		patches, _, _, err := parseKEV(strings.NewReader(body), Cursor{})
+		patches, _, err := parseKEV(strings.NewReader(body), Cursor{})
 		done <- result{patches, err}
 	}()
 	select {
@@ -192,12 +193,12 @@ func TestParseKEV_EmptyVulnerabilities(t *testing.T) {
 		"vulnerabilities": []
 	}`
 
-	patches, catalogVersion, _, err := parseKEV(strings.NewReader(body), Cursor{})
+	patches, next, err := parseKEV(strings.NewReader(body), Cursor{})
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if catalogVersion != "2024.09.03" {
-		t.Errorf("catalogVersion = %q, want %q", catalogVersion, "2024.09.03")
+	if next.CatalogVersion != "2024.09.03" {
+		t.Errorf("catalogVersion = %q, want %q", next.CatalogVersion, "2024.09.03")
 	}
 	if len(patches) != 0 {
 		t.Errorf("expected empty patches, got %d", len(patches))
@@ -223,12 +224,12 @@ func TestParseKEV_UnknownTopLevelKeys(t *testing.T) {
 		]
 	}`
 
-	patches, catalogVersion, _, err := parseKEV(strings.NewReader(body), Cursor{})
+	patches, next, err := parseKEV(strings.NewReader(body), Cursor{})
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if catalogVersion != "2024.09.03" {
-		t.Errorf("catalogVersion = %q, want %q", catalogVersion, "2024.09.03")
+	if next.CatalogVersion != "2024.09.03" {
+		t.Errorf("catalogVersion = %q, want %q", next.CatalogVersion, "2024.09.03")
 	}
 	if len(patches) != 1 {
 		t.Fatalf("len(patches) = %d, want 1", len(patches))
@@ -258,7 +259,7 @@ func TestParseKEV_EmptyCVEIDSkipped(t *testing.T) {
 		]
 	}`
 
-	patches, _, _, err := parseKEV(strings.NewReader(body), Cursor{})
+	patches, _, err := parseKEV(strings.NewReader(body), Cursor{})
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -287,12 +288,12 @@ func TestParseKEV_VulnerabilitiesBeforeVersion(t *testing.T) {
 		"dateReleased": "2024-09-03"
 	}`
 
-	patches, catalogVersion, _, err := parseKEV(strings.NewReader(body), Cursor{CatalogVersion: "2024.09.03", PatchVersion: patchVersion})
+	patches, next, err := parseKEV(strings.NewReader(body), Cursor{CatalogVersion: "2024.09.03", PatchVersion: patchVersion})
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if catalogVersion != "2024.09.03" {
-		t.Errorf("catalogVersion = %q, want %q", catalogVersion, "2024.09.03")
+	if next.CatalogVersion != "2024.09.03" {
+		t.Errorf("catalogVersion = %q, want %q", next.CatalogVersion, "2024.09.03")
 	}
 	// Even though storedVersion matches, vulnerabilities came first so
 	// gotVersion was false when the array was encountered → records are parsed.
@@ -744,12 +745,12 @@ func TestParseKEV_TypeErrorSkipsRecord(t *testing.T) {
 	slog.SetDefault(slog.New(slog.NewTextHandler(&buf, nil)))
 	t.Cleanup(func() { slog.SetDefault(slog.New(origHandler)) })
 
-	patches, ver, _, err := parseKEV(strings.NewReader(body), Cursor{})
+	patches, next, err := parseKEV(strings.NewReader(body), Cursor{})
 	if err != nil {
 		t.Fatalf("expected no error (type errors are skippable), got: %v", err)
 	}
-	if ver != "2024.09.03" {
-		t.Errorf("catalogVersion = %q, want 2024.09.03", ver)
+	if next.CatalogVersion != "2024.09.03" {
+		t.Errorf("catalogVersion = %q, want 2024.09.03", next.CatalogVersion)
 	}
 	if len(patches) != 2 {
 		t.Fatalf("got %d patches, want 2 (record 2 should be skipped)", len(patches))
@@ -782,7 +783,7 @@ func TestParseKEV_SyntaxErrorStopsStream(t *testing.T) {
 	slog.SetDefault(slog.New(slog.NewTextHandler(&buf, nil)))
 	t.Cleanup(func() { slog.SetDefault(slog.New(origHandler)) })
 
-	patches, _, _, err := parseKEV(strings.NewReader(body), Cursor{})
+	patches, _, err := parseKEV(strings.NewReader(body), Cursor{})
 	if err != nil {
 		t.Fatalf("expected no error (syntax error breaks loop, returns partial), got: %v", err)
 	}
@@ -794,6 +795,58 @@ func TestParseKEV_SyntaxErrorStopsStream(t *testing.T) {
 	}
 	if !strings.Contains(buf.String(), "syntax error") {
 		t.Errorf("expected warning log about syntax error, got: %s", buf.String())
+	}
+}
+
+// A parse that did not read the vulnerabilities array to its end returns the
+// records it read and the stored cursor unchanged, so the next run does not
+// take the served catalogue as done and emits it in full.
+func TestParseKEV_IncompleteParseKeepsStoredCursor(t *testing.T) {
+	// Not parallel: captures global slog.Default.
+	syntaxBroken := `{
+		"catalogVersion": "2024.09.03",
+		"dateReleased": "2024-09-03",
+		"vulnerabilities": [
+			{"cveID": "CVE-2024-0001", "dateAdded": "2024-01-01"},
+			{INVALID_JSON},
+			{"cveID": "CVE-2024-0003", "dateAdded": "2024-03-01"}
+		]
+	}`
+	noArray := `{"catalogVersion": "2024.09.03", "dateReleased": "2024-09-03"}`
+	previous := Cursor{CatalogVersion: "2024.09.02", DateReleased: "2024-09-02", PatchVersion: patchVersion}
+
+	tests := []struct {
+		name        string
+		body        string
+		stored      Cursor
+		wantPatches int
+		wantLog     string
+	}{
+		{"syntax error after an earlier catalogue", syntaxBroken, previous, 1, "syntax error"},
+		{"syntax error with no stored cursor", syntaxBroken, Cursor{}, 1, "syntax error"},
+		{"no vulnerabilities array", noArray, previous, 0, "no complete vulnerabilities array"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var buf bytes.Buffer
+			origHandler := slog.Default().Handler()
+			slog.SetDefault(slog.New(slog.NewTextHandler(&buf, nil)))
+			t.Cleanup(func() { slog.SetDefault(slog.New(origHandler)) })
+
+			patches, next, err := parseKEV(strings.NewReader(tt.body), tt.stored)
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if len(patches) != tt.wantPatches {
+				t.Errorf("len(patches) = %d, want %d", len(patches), tt.wantPatches)
+			}
+			if next != tt.stored {
+				t.Errorf("next cursor = %+v, want the stored cursor %+v", next, tt.stored)
+			}
+			if !strings.Contains(buf.String(), tt.wantLog) {
+				t.Errorf("log = %q, want it to contain %q", buf.String(), tt.wantLog)
+			}
+		})
 	}
 }
 
@@ -1219,6 +1272,77 @@ func TestFetch_CursorWithoutPatchVersionEmitsCatalog(t *testing.T) {
 	want := Cursor{CatalogVersion: "2025.01.15", DateReleased: "2025-01-15", PatchVersion: patchVersion}
 	if cursor != want {
 		t.Errorf("NextCursor = %+v, want %+v", cursor, want)
+	}
+}
+
+// A fetch whose catalogue breaks off in a syntax error merges the records read
+// so far and keeps the stored cursor, so a retry that gets the same catalogue
+// version intact emits every record.
+func TestFetch_RetryAfterSyntaxErrorEmitsCatalog(t *testing.T) {
+	// Not parallel: captures global slog.Default.
+	var buf bytes.Buffer
+	origHandler := slog.Default().Handler()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&buf, nil)))
+	t.Cleanup(func() { slog.SetDefault(slog.New(origHandler)) })
+
+	broken := strings.Replace(validKEVCatalog, `"cveID": "CVE-2025-0002"`, `INVALID_JSON`, 1)
+	var requests atomic.Int32
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusOK)
+		if requests.Add(1) == 1 {
+			_, _ = w.Write([]byte(broken))
+			return
+		}
+		_, _ = w.Write([]byte(validKEVCatalog))
+	}))
+	defer ts.Close()
+	client := &http.Client{Transport: &redirectTransport{targetURL: ts.URL, inner: http.DefaultTransport}}
+
+	// The previous run stored an earlier catalogue version.
+	stored := Cursor{CatalogVersion: "2025.01.14", DateReleased: "2025-01-14", PatchVersion: patchVersion}
+	storedJSON, err := json.Marshal(stored)
+	if err != nil {
+		t.Fatalf("marshal cursor: %v", err)
+	}
+
+	// Each run gets its own adapter, as each ingest job does, so the rate
+	// limiter does not delay the retry.
+	first, err := New(client).Fetch(context.Background(), storedJSON)
+	if err != nil {
+		t.Fatalf("first Fetch: %v", err)
+	}
+	if len(first.Patches) != 1 || first.Patches[0].CVEID != "CVE-2025-0001" {
+		t.Fatalf("first Fetch patches = %d, want the one record before the syntax error", len(first.Patches))
+	}
+	var afterBroken Cursor
+	if err := json.Unmarshal(first.NextCursor, &afterBroken); err != nil {
+		t.Fatalf("unmarshal first NextCursor: %v", err)
+	}
+	if afterBroken != stored {
+		t.Fatalf("first NextCursor = %+v, want the stored cursor %+v", afterBroken, stored)
+	}
+	if !first.LastPage {
+		t.Error("first Fetch: LastPage = false, want true")
+	}
+	if !strings.Contains(buf.String(), "syntax error") {
+		t.Errorf("expected warning log about the syntax error, got: %s", buf.String())
+	}
+
+	retry, err := New(client).Fetch(context.Background(), first.NextCursor)
+	if err != nil {
+		t.Fatalf("retry Fetch: %v", err)
+	}
+	if len(retry.Patches) != 2 {
+		t.Fatalf("retry Fetch patches = %d, want 2 (the whole catalogue)", len(retry.Patches))
+	}
+	var afterRetry Cursor
+	if err := json.Unmarshal(retry.NextCursor, &afterRetry); err != nil {
+		t.Fatalf("unmarshal retry NextCursor: %v", err)
+	}
+	want := Cursor{CatalogVersion: "2025.01.15", DateReleased: "2025-01-15", PatchVersion: patchVersion}
+	if afterRetry != want {
+		t.Errorf("retry NextCursor = %+v, want %+v", afterRetry, want)
 	}
 }
 

@@ -118,9 +118,9 @@ func csafToPatches(doc *csaf.Document) []feed.CanonicalPatch {
 			SourceID: cveID,
 		}
 
-		// Description from notes[type=description]
+		// Description from the note whose category (or type) is description.
 		for _, note := range vuln.Notes {
-			if note.Type == "description" {
+			if note.Kind() == "description" {
 				desc := strings.Clone(feed.StripNullBytes(note.Text))
 				p.DescriptionPrimary = &desc
 				break

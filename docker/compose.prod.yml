@@ -158,6 +158,7 @@ services:
       NVD_API_KEY:
       GITHUB_GHSA_TOKEN:
       CVERTOPS_FEEDS_DIR:
+      CVERTOPS_FEED_PRESETS:
       FEED_SCHEDULER_ENABLED:
 
       # Notifications

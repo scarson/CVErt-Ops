@@ -116,6 +116,9 @@ type Config struct {
 	// ── Feed adapters ────────────────────────────────────────────────────────────
 	NVDAPIKey string `env:"NVD_API_KEY"`
 	FeedsDir  string `env:"CVERTOPS_FEEDS_DIR"`
+	// FeedPresets names embedded vendor feed presets to run, comma-separated
+	// (cvert-ops validate-feeds --list-presets lists them).
+	FeedPresets []string `env:"CVERTOPS_FEED_PRESETS" envSeparator:","`
 
 	// ── Notifications ────────────────────────────────────────────────────────────
 	NotifyMaxConcurrentPerOrg int `env:"NOTIFY_MAX_CONCURRENT_PER_ORG" envDefault:"5"`

@@ -116,6 +116,25 @@ const minimalCSAFDoc = `{
   }]
 }`
 
+func TestCSAFToPatches_DescriptionNoteByCategory(t *testing.T) {
+	t.Parallel()
+
+	// CSAF 2.0 labels a note with "category", not "type".
+	doc := strings.Replace(minimalCSAFDoc,
+		`{"type": "description", "text": "A remote code execution vulnerability in Hyper-V."}`,
+		`{"category": "description", "text": "A remote code execution vulnerability in Hyper-V."}`, 1)
+	patches, err := csafToPatchesFromJSON([]byte(doc))
+	if err != nil {
+		t.Fatalf("csafToPatches: %v", err)
+	}
+	if len(patches) != 1 || patches[0].DescriptionPrimary == nil {
+		t.Fatalf("want one patch with a description, got %+v", patches)
+	}
+	if got := *patches[0].DescriptionPrimary; got != "A remote code execution vulnerability in Hyper-V." {
+		t.Errorf("DescriptionPrimary = %q", got)
+	}
+}
+
 func TestCSAFToPatches(t *testing.T) {
 	t.Parallel()
 

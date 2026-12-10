@@ -522,6 +522,44 @@ func TestAdapter_OffsetPagination(t *testing.T) {
 	assert.Equal(t, 3, callCount)
 }
 
+func TestAdapter_OffsetPaginationWithoutPageSize_EmptyPageIsLast(t *testing.T) {
+	t.Parallel()
+
+	// With no page_size the adapter cannot tell a short page; an empty page
+	// past the end must end the walk, or the ingest handler keeps paging.
+	for _, root := range []string{"items", "data.items"} { // streaming and buffered paths
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			items := `[]`
+			if r.URL.Query().Get("page") == "1" {
+				items = `[{"cve": "CVE-2026-0001"}]`
+			}
+			w.Header().Set("Content-Type", "application/json")
+			if root == "items" {
+				fmt.Fprintf(w, `{"items": %s}`, items)
+			} else {
+				fmt.Fprintf(w, `{"data": {"items": %s}}`, items)
+			}
+		}))
+
+		cfg := &Config{
+			Name: "offset-feed", URL: srv.URL, Format: "json", RateLimit: 100, Timeout: "5s",
+			Pagination: PaginationConfig{Type: "offset", PageParam: "page"},
+			Mapping:    MappingConfig{Root: root, Fields: map[string]string{"cve_id": "cve"}},
+		}
+		adapter := NewAdapter(cfg, srv.Client())
+		r1, err := adapter.Fetch(context.Background(), nil)
+		require.NoError(t, err, root)
+		assert.Len(t, r1.Patches, 1, root)
+		assert.False(t, r1.LastPage, root)
+
+		r2, err := adapter.Fetch(context.Background(), r1.NextCursor)
+		require.NoError(t, err, root)
+		assert.Empty(t, r2.Patches, root)
+		assert.True(t, r2.LastPage, root)
+		srv.Close()
+	}
+}
+
 func TestAdapter_OffsetPagination_FilteredRecordsDontAffectLastPage(t *testing.T) {
 	t.Parallel()
 

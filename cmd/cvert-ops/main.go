@@ -155,19 +155,7 @@ func runServe(cmd *cobra.Command, _ []string) error {
 	// in-flight jobs complete and the goroutines exit. The goroutine is
 	// intentionally fire-and-forget here; the pool drains on ctx cancellation
 	// which happens before or alongside HTTP server shutdown.
-	// Load generic feed configs from CVERTOPS_FEEDS_DIR (if set).
-	var genericConfigs []generic.Config
-	if cfg.FeedsDir != "" {
-		configs, errs := generic.LoadDir(cfg.FeedsDir)
-		for _, e := range errs {
-			slog.Warn("invalid feed config", "error", e)
-		}
-		genericConfigs = configs
-		for _, gc := range genericConfigs {
-			ingest.RegisterFeed(gc.Name)
-		}
-		slog.Info("loaded generic feed configs", "count", len(genericConfigs), "dir", cfg.FeedsDir)
-	}
+	genericConfigs := loadGenericFeeds(cfg)
 
 	// Wire alert evaluation dependencies. The cache and evaluator are used by
 	// the dry-run endpoint, realtime feed evaluation, and batch/EPSS/activation workers.
@@ -409,19 +397,7 @@ func runWorker(cmd *cobra.Command, _ []string) error {
 
 	st := store.New(db)
 
-	// Load generic feed configs from CVERTOPS_FEEDS_DIR (if set).
-	var genericConfigs []generic.Config
-	if cfg.FeedsDir != "" {
-		configs, errs := generic.LoadDir(cfg.FeedsDir)
-		for _, e := range errs {
-			slog.Warn("invalid feed config", "error", e)
-		}
-		genericConfigs = configs
-		for _, gc := range genericConfigs {
-			ingest.RegisterFeed(gc.Name)
-		}
-		slog.Info("loaded generic feed configs", "count", len(genericConfigs), "dir", cfg.FeedsDir)
-	}
+	genericConfigs := loadGenericFeeds(cfg)
 
 	alertCache := alert.NewRuleCache()
 	alertDB := stdlib.OpenDBFromPool(db)

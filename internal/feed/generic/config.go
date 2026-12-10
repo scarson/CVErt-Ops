@@ -4,6 +4,7 @@ package generic
 
 import (
 	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -14,6 +15,11 @@ import (
 
 // Config defines the YAML configuration for a single generic feed.
 type Config struct {
+	// Preset names an embedded vendor preset this config starts from; the
+	// file's own fields override the preset's.
+	Preset string `yaml:"preset"`
+	// Title is a display name for the feed, such as a vendor's advisory list.
+	Title      string           `yaml:"title"`
 	Name       string           `yaml:"name"`
 	URL        string           `yaml:"url"`
 	Schedule   string           `yaml:"schedule"`
@@ -23,6 +29,41 @@ type Config struct {
 	Timeout    string           `yaml:"timeout"`    // duration string, default "30s"
 	Pagination PaginationConfig `yaml:"pagination"`
 	Mapping    MappingConfig    `yaml:"mapping"`
+	CSAF       CSAFConfig       `yaml:"csaf"`
+}
+
+// CSAF index kinds: how a csaf-format feed finds its documents.
+const (
+	// csafIndexDocument: the feed URL is one CSAF document.
+	csafIndexDocument = "document"
+	// csafIndexChangesCSV: the feed URL is a CSAF directory's changes.csv.
+	csafIndexChangesCSV = "changes_csv"
+	// csafIndexROLIE: the feed URL is a ROLIE JSON feed.
+	csafIndexROLIE = "rolie"
+	// csafIndexRSS: the feed URL is an RSS 2.0 file whose items link to documents.
+	csafIndexRSS = "rss"
+)
+
+// Page limits for CSAF index feeds: defaults and the largest values allowed.
+const (
+	defaultCSAFDocumentsPerPage = 100
+	defaultCSAFPatchesPerPage   = 500
+	maxCSAFDocumentsPerPage     = 1000
+	maxCSAFPatchesPerPage       = 5000
+)
+
+// CSAFConfig describes how a csaf-format feed lists its documents and how much
+// of them one page takes.
+type CSAFConfig struct {
+	Index          string `yaml:"index"`           // document | changes_csv | rolie | rss
+	LinkElement    string `yaml:"link_element"`    // rss: element holding a document URL
+	LinkNamespace  string `yaml:"link_namespace"`  // rss: XML namespace of link_element, empty for none
+	DocumentPrefix string `yaml:"document_prefix"` // URL prefix every document must start with
+	// DocumentsPerPage caps the documents one page visits.
+	DocumentsPerPage int `yaml:"documents_per_page"`
+	// PatchesPerPage caps the patches one page returns; a larger document is
+	// split across pages.
+	PatchesPerPage int `yaml:"patches_per_page"`
 }
 
 // AuthConfig describes how to authenticate requests to the feed URL.
@@ -51,13 +92,47 @@ type MappingConfig struct {
 	Fields map[string]string `yaml:"fields"` // canonical field name → gjson path
 }
 
-// ParseConfig parses a YAML byte slice into a Config, applying defaults.
+// ParseConfig parses a YAML byte slice into a Config, applying defaults. A
+// config with a preset key starts from that embedded preset instead of the
+// defaults, so it sets only the fields it changes.
 func ParseConfig(data []byte) (*Config, error) {
+	return parseConfig(data, Preset)
+}
+
+// parseConfig parses a config, resolving a preset key with lookup. lookup is
+// nil for the embedded presets themselves, which cannot name a preset.
+func parseConfig(data []byte, lookup func(string) (Config, bool)) (*Config, error) {
+	var probe struct {
+		Preset string `yaml:"preset"`
+	}
+	if err := yaml.Unmarshal(data, &probe); err != nil {
+		return nil, fmt.Errorf("parse yaml: %w", err)
+	}
+	if probe.Preset != "" {
+		if lookup == nil {
+			return nil, fmt.Errorf("a preset cannot name another preset")
+		}
+		p, ok := lookup(probe.Preset)
+		if !ok {
+			return nil, fmt.Errorf("unknown preset %q", probe.Preset)
+		}
+		cfg := &p
+		if err := yaml.Unmarshal(data, cfg); err != nil {
+			return nil, fmt.Errorf("parse yaml: %w", err)
+		}
+		return cfg, nil
+	}
+
 	cfg := &Config{
 		RateLimit:  1,
 		Timeout:    "30s",
 		Auth:       AuthConfig{Type: "none"},
 		Pagination: PaginationConfig{Type: "none"},
+		CSAF: CSAFConfig{
+			Index:            csafIndexDocument,
+			DocumentsPerPage: defaultCSAFDocumentsPerPage,
+			PatchesPerPage:   defaultCSAFPatchesPerPage,
+		},
 	}
 	if err := yaml.Unmarshal(data, cfg); err != nil {
 		return nil, fmt.Errorf("parse yaml: %w", err)
@@ -140,10 +215,78 @@ func (c *Config) Validate() error {
 		}
 	}
 
+	errs = append(errs, c.validateCSAF()...)
+
 	if len(errs) > 0 {
 		return fmt.Errorf("config validation: %s", strings.Join(errs, "; "))
 	}
 	return nil
+}
+
+// csafIndex returns the feed's CSAF index kind; an unset kind is a single document.
+func (c *Config) csafIndex() string {
+	if c.CSAF.Index == "" {
+		return csafIndexDocument
+	}
+	return c.CSAF.Index
+}
+
+// validateCSAF checks the csaf options and returns one message per problem.
+func (c *Config) validateCSAF() []string {
+	var errs []string
+	if c.Format != "csaf" {
+		if c.CSAF != (CSAFConfig{}) && c.CSAF != (CSAFConfig{
+			Index: csafIndexDocument, DocumentsPerPage: defaultCSAFDocumentsPerPage, PatchesPerPage: defaultCSAFPatchesPerPage,
+		}) {
+			errs = append(errs, "csaf options apply to csaf format only")
+		}
+		return errs
+	}
+
+	if c.Pagination.Type != "" && c.Pagination.Type != "none" {
+		errs = append(errs, "pagination applies to json format only")
+	}
+
+	index := c.csafIndex()
+	switch index {
+	case csafIndexDocument, csafIndexChangesCSV, csafIndexROLIE, csafIndexRSS:
+	default:
+		errs = append(errs, fmt.Sprintf("csaf.index must be document, changes_csv, rolie, or rss, got %q", c.CSAF.Index))
+		return errs
+	}
+
+	if index == csafIndexRSS {
+		if c.CSAF.LinkElement == "" {
+			errs = append(errs, "csaf.link_element is required when csaf.index is rss")
+		}
+	} else if c.CSAF.LinkElement != "" || c.CSAF.LinkNamespace != "" {
+		errs = append(errs, "csaf.link_element and csaf.link_namespace apply to csaf.index rss only")
+	}
+
+	if c.CSAF.DocumentsPerPage < 0 || c.CSAF.DocumentsPerPage > maxCSAFDocumentsPerPage {
+		errs = append(errs, fmt.Sprintf("csaf.documents_per_page must be between 1 and %d", maxCSAFDocumentsPerPage))
+	}
+	if c.CSAF.PatchesPerPage < 0 || c.CSAF.PatchesPerPage > maxCSAFPatchesPerPage {
+		errs = append(errs, fmt.Sprintf("csaf.patches_per_page must be between 1 and %d", maxCSAFPatchesPerPage))
+	}
+
+	if index == csafIndexDocument || c.URL == "" {
+		return errs
+	}
+	// Documents listed by an index must be https on the index's origin, so the
+	// index itself must be https.
+	base, err := url.Parse(c.URL)
+	if err != nil || base.Scheme != "https" || base.Host == "" {
+		errs = append(errs, "url must be an https URL when csaf.index lists documents")
+		return errs
+	}
+	if c.CSAF.DocumentPrefix != "" {
+		prefix, err := url.Parse(c.CSAF.DocumentPrefix)
+		if err != nil || prefix.Scheme != "https" || prefix.Host != base.Host || prefix.User != nil {
+			errs = append(errs, "csaf.document_prefix must be an https URL on the feed URL's host")
+		}
+	}
+	return errs
 }
 
 // validateCron performs basic validation of a 5-field cron expression.
@@ -168,12 +311,28 @@ func validateCron(expr string) error {
 // each one. Returns valid configs and accumulated errors separately. Invalid
 // configs produce errors but do not prevent valid ones from loading.
 func LoadDir(dir string) ([]Config, []error) {
+	files, errs := loadDirFiles(dir)
+	configs := make([]Config, 0, len(files))
+	for _, f := range files {
+		configs = append(configs, f.cfg)
+	}
+	return configs, errs
+}
+
+// feedFile is a valid config read from a feeds directory, with its file name.
+type feedFile struct {
+	name string
+	cfg  Config
+}
+
+// loadDirFiles is LoadDir keeping each config's file name.
+func loadDirFiles(dir string) ([]feedFile, []error) {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		return nil, []error{fmt.Errorf("read feeds directory %q: %w", dir, err)}
 	}
 
-	var configs []Config
+	var configs []feedFile
 	var errs []error
 
 	for _, entry := range entries {
@@ -204,7 +363,7 @@ func LoadDir(dir string) ([]Config, []error) {
 			continue
 		}
 
-		configs = append(configs, *cfg)
+		configs = append(configs, feedFile{name: name, cfg: *cfg})
 	}
 
 	return configs, errs

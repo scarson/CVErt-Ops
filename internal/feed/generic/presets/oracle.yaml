@@ -1,0 +1,11 @@
+# Oracle Critical Patch Updates, Critical Security Patch Updates and Security Alerts.
+# Oracle publishes no CSAF provider metadata; this RSS file lists every CSAF document
+# (about 40 on 2026-12-10). A quarterly CPU document names about 1,700 CVEs.
+name: oracle
+title: Oracle Critical Patch Updates and Security Alerts
+url: https://www.oracle.com/docs/tech/security-alerts/oracle-cpu-csaf-rss.xml
+schedule: "0 */6 * * *"
+format: csaf
+csaf:
+  index: rss
+  link_element: link

@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="utf-8" standalone="no"?>
+<rss xmlns:atom="http://www.w3.org/2005/Atom" version="2.0">
+    <channel>
+        <title>Oracle Security Alerts</title>
+        <link>http://www.oracle.com/technetwork/topics/security/alerts-086861.html</link>
+        <description>Security Alerts Issued by Oracle</description>
+        <generator>Feeder 2.3.2(1632); Mac OS X Version 10.7.4 (Build 11E53) http://reinventedsoftware.com/feeder/</generator>
+        <docs>http://blogs.law.harvard.edu/tech/rss</docs>
+        <language>en</language>
+        <copyright>Copyright 2026 Oracle. All Rights Reserved.</copyright>
+        <managingEditor>secalert_us@oracle.com (SecAlerts_us)</managingEditor>
+        <pubDate>Tue, 17 Nov 2026 13:00:00 -0700</pubDate>
+ 	<lastBuildDate>Tue, 17 Nov 2026 13:00:00 -0700</lastBuildDate>
+	<item>
+	  <title>Oracle Security Alert for CVE-2026-91403 - 21 October 2026 </title>
+	  <link>https://www.oracle.com/a/tech/docs/security-alerts/cve-2026-91403csaf.json </link>
+	  <pubDate>Wed, 21 Oct 2026 13:00:00 -0700</pubDate>
+	<guid isPermaLink="false">alertcve202691403</guid>
+	</item>
+<item> 
+	  <title>Oracle Security Alert for CVE-2026-35273 - 10 June 2026
+          </title>
+      <link>https://www.oracle.com/a/tech/docs/security-alerts/cve-2026-35273csaf.json
+          </link>
+	  <pubDate>Wed, 10 Jun 2026 18:00:00 -0700</pubDate>
+          <guid isPermaLink="false">alertcve202635273</guid>
+	</item>
+
+    </channel>
+</rss>

@@ -149,13 +149,23 @@ func RedactURL(raw string) string {
 	return u.Scheme + "://" + u.Host + "/***"
 }
 
+// errMalformedRedirectLocation stands in for Go's error for a 3xx answer whose Location
+// does not parse.
+var errMalformedRedirectLocation = errors.New("receiver answered a redirect with a malformed Location header")
+
+// malformedLocationText is in the text of Go's client error for a 3xx answer whose
+// Location does not parse (net/http client.go, Go 1.27); the error quotes the Location.
+const malformedLocationText = "failed to parse Location header"
+
 // redactErrorURL reduces the URL that a *url.Error in err names with RedactURL, and
 // removes the credential-bearing parts of webhookURL from the text of the error it
 // wraps; it returns err. The error text reaches last_error and the logs, and the
 // webhook URL can be a credential. The wrapped error can repeat it: Go's client quotes
 // a 3xx answer's Location that does not parse, and a receiver can echo the request's
-// path there. The wrapped error is replaced only when its text changes, so a timeout
-// or other typed cause is kept otherwise.
+// path there, in forms no scrub of the URL's parts can catch (a relative reference has
+// no leading slash). That error is therefore replaced whole by
+// errMalformedRedirectLocation. Any other wrapped error is replaced only when its text
+// changes, so a timeout or other typed cause is kept otherwise.
 func redactErrorURL(err error, webhookURL string) error {
 	var urlErr *url.Error
 	if !errors.As(err, &urlErr) {
@@ -164,7 +174,9 @@ func redactErrorURL(err error, webhookURL string) error {
 	urlErr.URL = RedactURL(urlErr.URL)
 	if urlErr.Err != nil {
 		text := urlErr.Err.Error()
-		if redacted := redactURLParts(text, webhookURL); redacted != text {
+		if strings.Contains(text, malformedLocationText) {
+			urlErr.Err = errMalformedRedirectLocation
+		} else if redacted := redactURLParts(text, webhookURL); redacted != text {
 			urlErr.Err = errors.New(redacted)
 		}
 	}

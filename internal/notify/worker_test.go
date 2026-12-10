@@ -322,9 +322,13 @@ func TestWorker_MalformedRedirectLocationHidesURLPath(t *testing.T) {
 	s := testutil.NewTestDB(t)
 	ctx := context.Background()
 
-	srv := redirectEchoingPath(t)
-	chanID := queueDeliveryForStoredConfig(t, s, ctx, "WorkerRedirectEcho", "webhook",
-		`{"url":"`+srv.URL+`/services/T0/B0/secret"}`)
+	// One delivery per Location shape, all attempted by one claim.
+	chanIDs := map[string]uuid.UUID{}
+	for name, location := range malformedLocations {
+		srv := redirectEchoingPath(t, location)
+		chanIDs[name] = queueDeliveryForStoredConfig(t, s, ctx, "WorkerRedirectEcho"+name, "webhook",
+			`{"url":"`+srv.URL+`/services/T0/B0/secret"}`)
+	}
 
 	w := newTestWorker(s, plainHTTPClient(), notify.WorkerConfig{
 		ClaimBatchSize:      10,
@@ -335,14 +339,18 @@ func TestWorker_MalformedRedirectLocationHidesURLPath(t *testing.T) {
 	logs := notify.CaptureLog(w)
 	runClaimUntilAttempted(t, s, ctx, w)
 
-	lastError, _ := scanDeliveryErrors(t, s, ctx, chanID)
-	if !strings.Contains(lastError, "failed to parse Location header") {
-		t.Errorf("last_error = %q, want the Location parse failure", lastError)
-	}
-	for _, leaked := range []string{"secret", "/services/"} {
-		if strings.Contains(lastError, leaked) {
-			t.Errorf("last_error = %q holds %q", lastError, leaked)
+	for name, chanID := range chanIDs {
+		lastError, _ := scanDeliveryErrors(t, s, ctx, chanID)
+		if !strings.HasSuffix(lastError, malformedLocationDiagnostic) {
+			t.Errorf("%s Location: last_error = %q, want it to end with %q", name, lastError, malformedLocationDiagnostic)
 		}
+		for _, leaked := range []string{"secret", "services/", "%zz"} {
+			if strings.Contains(lastError, leaked) {
+				t.Errorf("%s Location: last_error = %q holds %q", name, lastError, leaked)
+			}
+		}
+	}
+	for _, leaked := range []string{"secret", "services/", "%zz"} {
 		if strings.Contains(logs.String(), leaked) {
 			t.Errorf("log holds %q:\n%s", leaked, logs)
 		}

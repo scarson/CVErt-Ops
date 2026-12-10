@@ -301,13 +301,30 @@ func TestSend_ErrorHidesURLPath(t *testing.T) {
 	}
 }
 
-// redirectEchoingPath returns a receiver that answers every request 302 with a Location
-// that does not parse and repeats the request's path and query, as a receiver echoing
-// the request might.
-func redirectEchoingPath(t *testing.T) *httptest.Server {
+// malformedLocations are Location values that do not parse and repeat the request's
+// path and query, as a receiver echoing the request might, by name: an absolute URL,
+// and a reference relative to the request's path, which has no leading slash.
+var malformedLocations = map[string]func(r *http.Request) string{
+	"absolute": func(r *http.Request) string { return "http://x/%zz" + r.URL.RequestURI() },
+	"relative": func(r *http.Request) string {
+		location := strings.TrimPrefix(r.URL.EscapedPath(), "/") + "%zz"
+		if r.URL.RawQuery != "" {
+			location += "?" + r.URL.RawQuery
+		}
+		return location
+	},
+}
+
+// malformedLocationDiagnostic is the text Send's error gives for a redirect whose
+// Location does not parse, in place of Go's, which quotes the Location.
+const malformedLocationDiagnostic = "receiver answered a redirect with a malformed Location header"
+
+// redirectEchoingPath returns a receiver that answers every request 302 with the
+// Location that location gives for it.
+func redirectEchoingPath(t *testing.T, location func(r *http.Request) string) *httptest.Server {
 	t.Helper()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Location", "http://x/%zz"+r.URL.RequestURI())
+		w.Header().Set("Location", location(r))
 		w.WriteHeader(http.StatusFound)
 	}))
 	t.Cleanup(srv.Close)
@@ -315,19 +332,26 @@ func redirectEchoingPath(t *testing.T) *httptest.Server {
 }
 
 // TestSend_MalformedRedirectLocationHidesURLPath checks that a 3xx answer whose Location
-// does not parse, and repeats the webhook URL's path, does not put the path in Send's
-// error: Go's client quotes the Location in its error before any redirect policy runs.
+// does not parse, and repeats the webhook URL's path, gives a fixed diagnostic with no
+// part of the Location: Go's client quotes the Location in its error before any
+// redirect policy runs.
 func TestSend_MalformedRedirectLocationHidesURLPath(t *testing.T) {
 	t.Parallel()
-	srv := redirectEchoingPath(t)
-	for _, suffix := range []string{"/services/T0/B0/secret", "/services/T0/B0/secret?token=querysecret"} {
-		err := notify.Send(context.Background(), buildTestClient(), notify.WebhookConfig{URL: srv.URL + suffix}, []byte(`[]`))
-		require.Error(t, err)
-		assert.Contains(t, err.Error(), "failed to parse Location header")
-		assert.NotContains(t, err.Error(), "secret")
-		assert.NotContains(t, err.Error(), "/services/")
-		var urlErr *url.Error
-		assert.True(t, errors.As(err, &urlErr), "error %v is not a *url.Error", err)
+	for name, location := range malformedLocations {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			srv := redirectEchoingPath(t, location)
+			for _, suffix := range []string{"/services/T0/B0/secret", "/services/T0/B0/secret?token=querysecret"} {
+				err := notify.Send(context.Background(), buildTestClient(), notify.WebhookConfig{URL: srv.URL + suffix}, []byte(`[]`))
+				require.Error(t, err)
+				assert.Equal(t, `webhook POST: Post "`+srv.URL+`/***": `+malformedLocationDiagnostic, err.Error())
+				for _, leaked := range []string{"secret", "services/", "%zz"} {
+					assert.NotContains(t, err.Error(), leaked)
+				}
+				var urlErr *url.Error
+				assert.True(t, errors.As(err, &urlErr), "error %v is not a *url.Error", err)
+			}
+		})
 	}
 }
 

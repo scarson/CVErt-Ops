@@ -2429,7 +2429,7 @@ The order the migrations were written in, which is also the dependency order:
 - `GET /*` — the embedded SPA (§20)
 
 **CVE endpoints (any authenticated user or API key, huma-registered):**
-- `GET /api/v1/cves` — paginated search with filters (§8.1)
+- `GET /api/v1/cves` — paginated search with filters, among them severity, CWE, ecosystem and package, exploit status, CISA KEV, `kev_ransomware_use` and `kev_added_since` (full list and semantics in §8.1 Search)
 - `GET /api/v1/cves/{cve_id}` — canonical CVE detail, including version ranges
 - `GET /api/v1/cves/{cve_id}/sources` — per-source comparison
 

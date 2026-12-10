@@ -351,3 +351,25 @@ Each item says what must be true before it is worth picking up, and where that w
 - **`neq` / `not_in` on `affected.cpe_product`.** "No source names this product", for filtering noise. With name aliasing across NVD and CNA data, its meaning needs its own design (design section 3.2). *Pickable when:* a rule needs to exclude a product.
 - **CNA package keys for package rules.** `cve_cna_affected.package_key` holds a CNA's `packageURL` mapped to `<ecosystem>/<name>`. On the kept full ingest 3,905 CVEs have one with no package row under that CVE, 573 of them with no GHSA or OSV source. Reading them would let `affected.package eq` match on the CNA record's day, but it changes what "package" means for a rule (design section 14). *Pickable when:* day-one package alerts for advisories that GHSA and OSV lack are wanted.
 - **CNA-supplied CPEs.** 5,162 CVEs have a CPE 2.3 row in `cve_affected_cpes` that is not one of NVD's and no NVD match. Most come from a CNA's own `affected[].cpes`, a day-one source the product field does not read, because the table records no source and would add NVD's platform CPEs. *Pickable when:* a source column on `cve_affected_cpes` exists, or a product the name table cannot reach is missed.
+
+---
+
+## 13. STIX 2.1 / TAXII 2.1 Export
+
+> **Added:** 2026-12-10 (review of hosted threat-intelligence products for features to borrow)
+
+**What the standards are.** STIX (Structured Threat Information eXpression) is an OASIS JSON format for threat-intelligence objects: `indicator`, `vulnerability`, `malware`, `threat-actor`, `attack-pattern` and others, plus `relationship` objects between them. TAXII (Trusted Automated eXchange of Intelligence Information) is the OASIS HTTPS API that carries STIX. A TAXII 2.1 server publishes a discovery document (`/taxii2/`), one or more API roots, and *collections* under each root. Clients poll `GET .../collections/{id}/objects/?added_after=<timestamp>` (paged with `limit` and `next`) to fetch only new objects, and can read a lightweight `manifest` of object IDs and versions. Writes into a collection are optional; most public feeds are read-only. Media types are `application/taxii+json;version=2.1` and `application/stix+json;version=2.1`.
+
+**Why it matters.** SIEMs and threat-intelligence platforms consume TAXII 2.1 with no custom code: Microsoft Sentinel (built-in TAXII data connector), Splunk Enterprise Security (TAXII modular input), IBM QRadar, Google SecOps (Chronicle), MISP and OpenCTI. A TAXII server is the cheapest way to put an intelligence source inside every one of them.
+
+**What it would mean for CVErt Ops.** A read-only TAXII 2.1 server in `cvert-ops serve`, authenticated by API key, exposing at least a vulnerabilities collection: each CVE as a STIX `vulnerability` object (`external_references` for the CVE ID and advisory URLs, CVSS and EPSS as custom properties with an `x_cvert_` prefix), `added_after` mapped to `date_modified_canonical`, and the keyset cursor reused for `next`. Org-scoped collections (an org's alert events, or the CVEs matching its watchlists) are the version that would be specific to CVErt Ops rather than a copy of NVD.
+
+**Why it is deferred.**
+- CVErt Ops is a vulnerability alerting tool, not an indicator source: it holds no IPs, domains or hashes, which are what SIEM TAXII integrations mostly consume.
+- Self-hosted users who want CVE data in a SIEM can already poll the REST API or receive webhook alerts.
+
+**Licensing, by deployment.** The corpus merges NVD, MITRE, GHSA, OSV, Red Hat, MSRC, KEV and EPSS data, each under its own terms (from memory, to be re-checked when this is picked up: NVD and KEV are US government works; MITRE's CVE terms grant a broad redistribution licence; GHSA and Red Hat are CC BY 4.0; OSV carries each upstream database's licence; EPSS asks for citation; MSRC has Microsoft's own terms).
+- *Single-org self-hosted:* a TAXII server feeding the org's own SIEM is internal use of data the org fetched itself, not redistribution, and raises no licence concern beyond the NVD notice the product owes anyway (PLAN.md §3.2; not shown in the UI yet).
+- *SaaS, an org passing the feed to others (an MSSP to its customers, sharing within an ISAC), or a public feed:* this is republishing to third parties. The likely obligation is attribution, which per-object `external_references` naming the originating advisory largely meets; MSRC's terms and any OSV upstream with an unusual licence need a proper check first. Hosted intelligence vendors leave collections of third-party indicators empty for this reason.
+
+*Pickable when:* a user needs CVErt Ops data in a SIEM or TIP that speaks only TAXII, or SaaS work wants an integration story for security operations teams. For self-hosted, start with the org-scoped alert-events collection; for SaaS or onward sharing, do the per-source licence check first.

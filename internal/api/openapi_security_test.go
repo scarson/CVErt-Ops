@@ -304,6 +304,10 @@ func TestOpenAPISecurity_SchemesDeclared(t *testing.T) {
 			if bearer["type"] != "http" || bearer["scheme"] != "bearer" {
 				t.Errorf("bearerAuth = %v, want http bearer", bearer)
 			}
+			// A client reading the scheme learns how a watch-scoped key is refused.
+			if desc, _ := bearer["description"].(string); !strings.Contains(desc, "403") || !strings.Contains(desc, "urn:cvert:error:key_scope") {
+				t.Errorf("bearerAuth description = %q, want it to name the 403 with problem type urn:cvert:error:key_scope", desc)
+			}
 			cookie := schemes["cookieAuth"].(map[string]any)
 			if cookie["type"] != "apiKey" || cookie["in"] != "cookie" || cookie["name"] != "access_token" {
 				t.Errorf("cookieAuth = %v, want the access_token cookie", cookie)

@@ -542,9 +542,9 @@ func TestOpenAPISpec_SSOCreateScopesOptional(t *testing.T) {
 	}
 }
 
-// TestOpenAPISpec_APIKeyScopeOptionalAndNullable verifies that the API key create body
-// documents scope as optional and nullable: the handler treats an omitted or null scope as full.
-func TestOpenAPISpec_APIKeyScopeOptionalAndNullable(t *testing.T) {
+// TestOpenAPISpec_APIKeyScopeOptional verifies that the API key create body documents scope
+// as optional, with full or watch as its only values: the handler treats an omitted scope as full.
+func TestOpenAPISpec_APIKeyScopeOptional(t *testing.T) {
 	spec := buildOpenAPISpec(t)
 	schemas := spec["components"].(map[string]any)["schemas"].(map[string]any)
 
@@ -560,8 +560,10 @@ func TestOpenAPISpec_APIKeyScopeOptionalAndNullable(t *testing.T) {
 	if !ok {
 		t.Fatal("property scope missing from CreateAPIKeyBody")
 	}
-	if got := fmt.Sprint(prop["type"]); got != "[string null]" {
-		t.Errorf("type = %s, want [string null]", got)
+	// The schema promises only full or watch: a null type would sit beside an enum
+	// without null, which strict JSON Schema validators reject.
+	if got := fmt.Sprint(prop["type"]); got != "string" {
+		t.Errorf("type = %s, want string", got)
 	}
 	if got := fmt.Sprint(prop["enum"]); got != "[full watch]" {
 		t.Errorf("enum = %s, want [full watch]", got)
@@ -572,8 +574,8 @@ func TestOpenAPISpec_APIKeyScopeOptionalAndNullable(t *testing.T) {
 	if !ok {
 		t.Fatal("property scope missing from CreateAPIKeyBody in the OpenAPI 3.0 document")
 	}
-	if prop30["type"] != "string" || prop30["nullable"] != true {
-		t.Errorf("OpenAPI 3.0 scope: type = %v, nullable = %v, want string, true", prop30["type"], prop30["nullable"])
+	if prop30["type"] != "string" || prop30["nullable"] == true {
+		t.Errorf("OpenAPI 3.0 scope: type = %v, nullable = %v, want string, not nullable", prop30["type"], prop30["nullable"])
 	}
 }
 

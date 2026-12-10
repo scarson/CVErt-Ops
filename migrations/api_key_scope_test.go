@@ -1,5 +1,5 @@
 // ABOUTME: Applies migration 000067 on real Postgres, down then up then up again then down.
-// ABOUTME: Checks existing API keys become full-scope keys and the scope check constraint refuses other values.
+// ABOUTME: Checks existing keys become full-scope keys, the check refuses other values, and down revokes watch keys.
 package migrations_test
 
 import (
@@ -82,8 +82,56 @@ func TestAPIKeyScopeMigration(t *testing.T) {
 		t.Fatalf("after second up: scope column exists = %v, scope checks = %d, want true, 1", exists, checks)
 	}
 
+	// Down revokes live watch keys, which a binary without scope enforcement
+	// would accept as full keys. Live full keys stay usable.
+	watchKeyID := insertScopedKey(t, ctx, db, org.ID, user.ID, "Watch Key", "watch")
+	fullKeyID := insertScopedKey(t, ctx, db, org.ID, user.ID, "Full Key", "full")
+
 	runMigrationFile(t, ctx, db, "000067_api_key_scope.down.sql")
 	if exists, checks := apiKeyScopeColumn(t, ctx, db); exists || checks != 0 {
 		t.Fatalf("after second down: scope column exists = %v, scope checks = %d, want false, 0", exists, checks)
 	}
+	if !apiKeyRevoked(t, ctx, db, watchKeyID) {
+		t.Errorf("watch key after down: revoked = false, want true")
+	}
+	if apiKeyRevoked(t, ctx, db, fullKeyID) {
+		t.Errorf("full key after down: revoked = true, want false")
+	}
+
+	// The down file is safe to run again once the column is gone.
+	runMigrationFile(t, ctx, db, "000067_api_key_scope.down.sql")
+	if exists, checks := apiKeyScopeColumn(t, ctx, db); exists || checks != 0 {
+		t.Fatalf("after third down: scope column exists = %v, scope checks = %d, want false, 0", exists, checks)
+	}
+
+	runMigrationFile(t, ctx, db, "000067_api_key_scope.up.sql")
+	if !apiKeyRevoked(t, ctx, db, watchKeyID) {
+		t.Errorf("watch key after down then up: revoked = false, want true")
+	}
+	if apiKeyRevoked(t, ctx, db, fullKeyID) {
+		t.Errorf("full key after down then up: revoked = true, want false")
+	}
+}
+
+// insertScopedKey inserts a live member API key with the given scope and returns its ID.
+func insertScopedKey(t *testing.T, ctx context.Context, db *sql.DB, orgID, userID uuid.UUID, name, scope string) uuid.UUID {
+	t.Helper()
+	var id uuid.UUID
+	if err := db.QueryRowContext(ctx, `
+		INSERT INTO api_keys (org_id, created_by_user_id, key_hash, name, role, scope)
+		VALUES ($1, $2, $3, $4, 'member', $5)
+		RETURNING id`, orgID, userID, "scopemigration_"+uuid.New().String(), name, scope).Scan(&id); err != nil {
+		t.Fatalf("insert %s key: %v", scope, err)
+	}
+	return id
+}
+
+// apiKeyRevoked reports whether the API key's revoked_at is set.
+func apiKeyRevoked(t *testing.T, ctx context.Context, db *sql.DB, id uuid.UUID) bool {
+	t.Helper()
+	var revoked bool
+	if err := db.QueryRowContext(ctx, `SELECT revoked_at IS NOT NULL FROM api_keys WHERE id = $1`, id).Scan(&revoked); err != nil {
+		t.Fatalf("read revoked_at of key %s: %v", id, err)
+	}
+	return revoked
 }

@@ -427,6 +427,90 @@ func TestResolveInCISAKEVAnySource(t *testing.T) {
 	}
 }
 
+// utcDay returns 00:00 UTC on the given date, the form KEV dates are stored in.
+func utcDay(y int, m time.Month, d int) *time.Time {
+	v := time.Date(y, m, d, 0, 0, 0, 0, time.UTC)
+	return &v
+}
+
+func TestResolveKEVRansomwareUseAnySource(t *testing.T) {
+	t.Parallel()
+
+	sources := []generated.CveSource{
+		makeSource(SourceKEV, feed.CanonicalPatch{CVEID: "CVE-1", InCISAKEV: boolPtr(true), KEVRansomwareUse: boolPtr(false)}),
+		makeSource("vendor-kev", feed.CanonicalPatch{CVEID: "CVE-1", InCISAKEV: boolPtr(true), KEVRansomwareUse: boolPtr(true)}),
+		makeSource(SourceNVD, feed.CanonicalPatch{CVEID: "CVE-1"}),
+	}
+	r, err := resolve(sources)
+	if err != nil {
+		t.Fatalf("resolve: %v", err)
+	}
+	if !r.KEVRansomwareUse {
+		t.Error("KEVRansomwareUse should be true when any source asserts it")
+	}
+}
+
+func TestResolveKEVDatesEarliestAddedLatestDue(t *testing.T) {
+	t.Parallel()
+
+	sources := []generated.CveSource{
+		makeSource(SourceKEV, feed.CanonicalPatch{CVEID: "CVE-1", InCISAKEV: boolPtr(true),
+			KEVDateAdded: utcDay(2024, time.March, 4), KEVDueDate: utcDay(2024, time.March, 25)}),
+		makeSource("vendor-kev", feed.CanonicalPatch{CVEID: "CVE-1", InCISAKEV: boolPtr(true),
+			KEVDateAdded: utcDay(2024, time.March, 1), KEVDueDate: utcDay(2024, time.March, 22)}),
+		makeSource(SourceNVD, feed.CanonicalPatch{CVEID: "CVE-1"}),
+	}
+	r, err := resolve(sources)
+	if err != nil {
+		t.Fatalf("resolve: %v", err)
+	}
+	if r.KEVDateAdded == nil || !r.KEVDateAdded.Equal(*utcDay(2024, time.March, 1)) {
+		t.Errorf("KEVDateAdded = %v, want the earliest, 2024-03-01", r.KEVDateAdded)
+	}
+	if r.KEVDueDate == nil || !r.KEVDueDate.Equal(*utcDay(2024, time.March, 25)) {
+		t.Errorf("KEVDueDate = %v, want the latest, 2024-03-25", r.KEVDueDate)
+	}
+}
+
+func TestResolveKEVDatesFromAnySourceThatSuppliesThem(t *testing.T) {
+	t.Parallel()
+
+	sources := []generated.CveSource{
+		makeSource(SourceKEV, feed.CanonicalPatch{CVEID: "CVE-1", InCISAKEV: boolPtr(true), KEVDueDate: utcDay(2024, time.March, 25)}),
+		makeSource("vendor-kev", feed.CanonicalPatch{CVEID: "CVE-1", KEVDateAdded: utcDay(2024, time.March, 4)}),
+	}
+	r, err := resolve(sources)
+	if err != nil {
+		t.Fatalf("resolve: %v", err)
+	}
+	if r.KEVDateAdded == nil || !r.KEVDateAdded.Equal(*utcDay(2024, time.March, 4)) {
+		t.Errorf("KEVDateAdded = %v, want 2024-03-04", r.KEVDateAdded)
+	}
+	if r.KEVDueDate == nil || !r.KEVDueDate.Equal(*utcDay(2024, time.March, 25)) {
+		t.Errorf("KEVDueDate = %v, want 2024-03-25", r.KEVDueDate)
+	}
+}
+
+func TestResolveKEVFieldsClearedWhenNotInKEV(t *testing.T) {
+	t.Parallel()
+
+	for _, inKEV := range []*bool{nil, boolPtr(false)} {
+		sources := []generated.CveSource{
+			makeSource(SourceKEV, feed.CanonicalPatch{CVEID: "CVE-1", InCISAKEV: inKEV, KEVRansomwareUse: boolPtr(true),
+				KEVDateAdded: utcDay(2024, time.March, 4), KEVDueDate: utcDay(2024, time.March, 25)}),
+			makeSource(SourceNVD, feed.CanonicalPatch{CVEID: "CVE-1", InCISAKEV: boolPtr(false)}),
+		}
+		r, err := resolve(sources)
+		if err != nil {
+			t.Fatalf("resolve: %v", err)
+		}
+		if r.InCISAKEV || r.KEVRansomwareUse || r.KEVDateAdded != nil || r.KEVDueDate != nil {
+			t.Errorf("in_cisa_kev %v: resolved KEV fields = %v, %v, %v, %v, want false and NULL",
+				inKEV, r.InCISAKEV, r.KEVRansomwareUse, r.KEVDateAdded, r.KEVDueDate)
+		}
+	}
+}
+
 func TestResolveExploitAvailableAnySource(t *testing.T) {
 	t.Parallel()
 

@@ -242,7 +242,7 @@ func applyOperationSecurity(api huma.API) {
 	spec.Components.SecuritySchemes[bearerAuthScheme] = &huma.SecurityScheme{
 		Type:        "http",
 		Scheme:      "bearer",
-		Description: "An API key (cvo_...) in the Authorization header. Keys are never accepted in a query parameter.",
+		Description: "An API key (cvo_...) in the Authorization header. Keys are never accepted in a query parameter. A watch-scoped key gets 403 with problem type urn:cvert:error:key_scope on any route outside its allow-list.",
 	}
 	spec.Components.SecuritySchemes[cookieAuthScheme] = &huma.SecurityScheme{
 		Type:        "apiKey",

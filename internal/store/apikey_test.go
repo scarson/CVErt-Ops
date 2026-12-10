@@ -5,10 +5,12 @@ package store_test
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/scarson/cvert-ops/internal/testutil"
 )
@@ -23,7 +25,7 @@ func TestLookupAPIKey_ValidKey(t *testing.T) {
 	_ = s.CreateOrgMember(ctx, org.ID, user.ID, "admin")
 
 	hash := "validhash_" + uuid.New().String()
-	key, err := s.CreateAPIKey(ctx, org.ID, user.ID, hash, "CI Key", "member", sql.NullTime{})
+	key, err := s.CreateAPIKey(ctx, org.ID, user.ID, hash, "CI Key", "member", "full", sql.NullTime{})
 	if err != nil {
 		t.Fatalf("CreateAPIKey: %v", err)
 	}
@@ -52,7 +54,7 @@ func TestLookupAPIKey_RevokedKey(t *testing.T) {
 	user := s.MustCreateUser(t, ctx, "keyuser2@example.com", "KeyUser2", "", 0)
 
 	hash := "revokedhash_" + uuid.New().String()
-	key, err := s.CreateAPIKey(ctx, org.ID, user.ID, hash, "Revoked Key", "member", sql.NullTime{})
+	key, err := s.CreateAPIKey(ctx, org.ID, user.ID, hash, "Revoked Key", "member", "full", sql.NullTime{})
 	if err != nil {
 		t.Fatalf("setup: CreateAPIKey: %v", err)
 	}
@@ -80,7 +82,7 @@ func TestLookupAPIKey_ExpiredKey(t *testing.T) {
 
 	hash := "expiredhash_" + uuid.New().String()
 	pastExpiry := sql.NullTime{Time: time.Now().Add(-1 * time.Hour), Valid: true}
-	_, err := s.CreateAPIKey(ctx, org.ID, user.ID, hash, "Expired Key", "member", pastExpiry)
+	_, err := s.CreateAPIKey(ctx, org.ID, user.ID, hash, "Expired Key", "member", "full", pastExpiry)
 	if err != nil {
 		t.Fatalf("CreateAPIKey(expired): %v", err)
 	}
@@ -104,7 +106,7 @@ func TestLookupAPIKey_NeverExpiresKey(t *testing.T) {
 
 	hash := "neverexpires_" + uuid.New().String()
 	// expires_at = NULL means never expires.
-	key, err := s.CreateAPIKey(ctx, org.ID, user.ID, hash, "Never Expires", "admin", sql.NullTime{})
+	key, err := s.CreateAPIKey(ctx, org.ID, user.ID, hash, "Never Expires", "admin", "full", sql.NullTime{})
 	if err != nil {
 		t.Fatalf("CreateAPIKey(never expires): %v", err)
 	}
@@ -134,10 +136,10 @@ func TestCreateAndListAPIKeys(t *testing.T) {
 
 	hash1 := "listhash1_" + uuid.New().String()
 	hash2 := "listhash2_" + uuid.New().String()
-	if _, err := s.CreateAPIKey(ctx, org.ID, user.ID, hash1, "Key One", "member", sql.NullTime{}); err != nil {
+	if _, err := s.CreateAPIKey(ctx, org.ID, user.ID, hash1, "Key One", "member", "full", sql.NullTime{}); err != nil {
 		t.Fatalf("setup: CreateAPIKey(Key One): %v", err)
 	}
-	if _, err := s.CreateAPIKey(ctx, org.ID, user.ID, hash2, "Key Two", "admin", sql.NullTime{}); err != nil {
+	if _, err := s.CreateAPIKey(ctx, org.ID, user.ID, hash2, "Key Two", "admin", "full", sql.NullTime{}); err != nil {
 		t.Fatalf("setup: CreateAPIKey(Key Two): %v", err)
 	}
 
@@ -167,7 +169,7 @@ func TestRevokeAPIKey_WrongOrg(t *testing.T) {
 	user := s.MustCreateUser(t, ctx, "keyuser6@example.com", "KeyUser6", "", 0)
 
 	hash := "wrongorg_" + uuid.New().String()
-	key, err := s.CreateAPIKey(ctx, org1.ID, user.ID, hash, "Cross Org Key", "member", sql.NullTime{})
+	key, err := s.CreateAPIKey(ctx, org1.ID, user.ID, hash, "Cross Org Key", "member", "full", sql.NullTime{})
 	if err != nil {
 		t.Fatalf("setup: CreateAPIKey: %v", err)
 	}
@@ -196,7 +198,7 @@ func TestRevokeAPIKey_AlreadyRevoked(t *testing.T) {
 	user := s.MustCreateUser(t, ctx, "keyuser7@example.com", "KeyUser7", "", 0)
 
 	hash := "doublerevoke_" + uuid.New().String()
-	key, err := s.CreateAPIKey(ctx, org.ID, user.ID, hash, "Double Revoke", "member", sql.NullTime{})
+	key, err := s.CreateAPIKey(ctx, org.ID, user.ID, hash, "Double Revoke", "member", "full", sql.NullTime{})
 	if err != nil {
 		t.Fatalf("setup: CreateAPIKey: %v", err)
 	}
@@ -247,7 +249,7 @@ func TestGetOrgAPIKey(t *testing.T) {
 	_ = s.CreateOrgMember(ctx, org.ID, user.ID, "admin")
 
 	hash := "getorgkey_" + uuid.New().String()
-	key, err := s.CreateAPIKey(ctx, org.ID, user.ID, hash, "GetMe", "member", sql.NullTime{})
+	key, err := s.CreateAPIKey(ctx, org.ID, user.ID, hash, "GetMe", "member", "full", sql.NullTime{})
 	if err != nil {
 		t.Fatalf("setup: CreateAPIKey: %v", err)
 	}
@@ -290,7 +292,7 @@ func TestGetOrgAPIKey_WrongOrg(t *testing.T) {
 	user := s.MustCreateUser(t, ctx, "keyuser11@example.com", "KeyUser11", "", 0)
 
 	hash := "crossorgget_" + uuid.New().String()
-	key, err := s.CreateAPIKey(ctx, org1.ID, user.ID, hash, "CrossOrgGet", "member", sql.NullTime{})
+	key, err := s.CreateAPIKey(ctx, org1.ID, user.ID, hash, "CrossOrgGet", "member", "full", sql.NullTime{})
 	if err != nil {
 		t.Fatalf("setup: CreateAPIKey: %v", err)
 	}
@@ -314,7 +316,7 @@ func TestUpdateAPIKeyLastUsed(t *testing.T) {
 	user := s.MustCreateUser(t, ctx, "keyuser12@example.com", "KeyUser12", "", 0)
 
 	hash := "lastused_" + uuid.New().String()
-	key, err := s.CreateAPIKey(ctx, org.ID, user.ID, hash, "LastUsed Key", "member", sql.NullTime{})
+	key, err := s.CreateAPIKey(ctx, org.ID, user.ID, hash, "LastUsed Key", "member", "full", sql.NullTime{})
 	if err != nil {
 		t.Fatalf("setup: CreateAPIKey: %v", err)
 	}
@@ -364,7 +366,7 @@ func TestLookupAPIKeyByHash_ReturnsRevokedKey(t *testing.T) {
 	user := s.MustCreateUser(t, ctx, "keybyhash@example.com", "KeyByHash", "", 0)
 
 	hash := "byhash_" + uuid.New().String()
-	key, err := s.CreateAPIKey(ctx, org.ID, user.ID, hash, "ByHash Key", "member", sql.NullTime{})
+	key, err := s.CreateAPIKey(ctx, org.ID, user.ID, hash, "ByHash Key", "member", "full", sql.NullTime{})
 	if err != nil {
 		t.Fatalf("setup: CreateAPIKey: %v", err)
 	}
@@ -395,5 +397,147 @@ func TestLookupAPIKeyByHash_ReturnsRevokedKey(t *testing.T) {
 	}
 	if !gotByHash.RevokedAt.Valid {
 		t.Error("RevokedAt should be set")
+	}
+}
+
+// TestAPIKeyScope_ColumnDefaultIsFull covers rows inserted without a scope, as
+// every key created before the scope column existed was: they read back as
+// "full" from every query that returns a key.
+func TestAPIKeyScope_ColumnDefaultIsFull(t *testing.T) {
+	t.Parallel()
+	s := testutil.NewTestDB(t)
+	ctx := context.Background()
+
+	org := s.MustCreateOrg(t, ctx, "KeyScopeDefaultOrg")
+	user := s.MustCreateUser(t, ctx, "keyscopedefault@example.com", "KeyScopeDefault", "", 0)
+
+	hash := "scopedefault_" + uuid.New().String()
+	var keyID uuid.UUID
+	if err := s.DB().QueryRowContext(ctx, `
+		INSERT INTO api_keys (org_id, created_by_user_id, key_hash, name, role)
+		VALUES ($1, $2, $3, 'Unscoped Key', 'member')
+		RETURNING id`, org.ID, user.ID, hash).Scan(&keyID); err != nil {
+		t.Fatalf("insert key without scope: %v", err)
+	}
+
+	looked, err := s.LookupAPIKey(ctx, hash)
+	if err != nil || looked == nil {
+		t.Fatalf("LookupAPIKey = %v, %v; want the key", looked, err)
+	}
+	if looked.Scope != "full" {
+		t.Errorf("LookupAPIKey Scope = %q, want full", looked.Scope)
+	}
+
+	byHash, err := s.LookupAPIKeyByHash(ctx, hash)
+	if err != nil || byHash == nil {
+		t.Fatalf("LookupAPIKeyByHash = %v, %v; want the key", byHash, err)
+	}
+	if byHash.Scope != "full" {
+		t.Errorf("LookupAPIKeyByHash Scope = %q, want full", byHash.Scope)
+	}
+
+	got, err := s.GetOrgAPIKey(ctx, org.ID, keyID)
+	if err != nil || got == nil {
+		t.Fatalf("GetOrgAPIKey = %v, %v; want the key", got, err)
+	}
+	if got.Scope != "full" {
+		t.Errorf("GetOrgAPIKey Scope = %q, want full", got.Scope)
+	}
+
+	keys, err := s.ListOrgAPIKeys(ctx, org.ID)
+	if err != nil {
+		t.Fatalf("ListOrgAPIKeys: %v", err)
+	}
+	if len(keys) != 1 {
+		t.Fatalf("ListOrgAPIKeys returned %d keys, want 1", len(keys))
+	}
+	if keys[0].Scope != "full" {
+		t.Errorf("ListOrgAPIKeys Scope = %q, want full", keys[0].Scope)
+	}
+}
+
+// TestCreateAPIKey_StoresScope creates one key of each scope and checks that
+// every query that returns a key reports the scope it was created with.
+func TestCreateAPIKey_StoresScope(t *testing.T) {
+	t.Parallel()
+	s := testutil.NewTestDB(t)
+	ctx := context.Background()
+
+	org := s.MustCreateOrg(t, ctx, "KeyScopeOrg")
+	user := s.MustCreateUser(t, ctx, "keyscope@example.com", "KeyScope", "", 0)
+
+	for _, scope := range []string{"full", "watch"} {
+		hash := "scope_" + scope + "_" + uuid.New().String()
+		created, err := s.CreateAPIKey(ctx, org.ID, user.ID, hash, scope+" key", "member", scope, sql.NullTime{})
+		if err != nil {
+			t.Fatalf("CreateAPIKey(%s): %v", scope, err)
+		}
+		if created.Scope != scope {
+			t.Errorf("CreateAPIKey(%s) returned Scope %q", scope, created.Scope)
+		}
+
+		looked, err := s.LookupAPIKey(ctx, hash)
+		if err != nil || looked == nil {
+			t.Fatalf("LookupAPIKey(%s) = %v, %v; want the key", scope, looked, err)
+		}
+		if looked.Scope != scope {
+			t.Errorf("LookupAPIKey(%s) Scope = %q", scope, looked.Scope)
+		}
+
+		byHash, err := s.LookupAPIKeyByHash(ctx, hash)
+		if err != nil || byHash == nil {
+			t.Fatalf("LookupAPIKeyByHash(%s) = %v, %v; want the key", scope, byHash, err)
+		}
+		if byHash.Scope != scope {
+			t.Errorf("LookupAPIKeyByHash(%s) Scope = %q", scope, byHash.Scope)
+		}
+
+		got, err := s.GetOrgAPIKey(ctx, org.ID, created.ID)
+		if err != nil || got == nil {
+			t.Fatalf("GetOrgAPIKey(%s) = %v, %v; want the key", scope, got, err)
+		}
+		if got.Scope != scope {
+			t.Errorf("GetOrgAPIKey(%s) Scope = %q", scope, got.Scope)
+		}
+	}
+
+	keys, err := s.ListOrgAPIKeys(ctx, org.ID)
+	if err != nil {
+		t.Fatalf("ListOrgAPIKeys: %v", err)
+	}
+	scopes := map[string]string{}
+	for _, k := range keys {
+		scopes[k.Name] = k.Scope
+	}
+	if scopes["full key"] != "full" || scopes["watch key"] != "watch" {
+		t.Errorf("ListOrgAPIKeys scopes by name = %v, want full key=full, watch key=watch", scopes)
+	}
+}
+
+// TestAPIKeyScope_CheckConstraintRefusesUnknownScope confirms the database
+// itself refuses a scope outside full and watch, whatever the caller sends.
+func TestAPIKeyScope_CheckConstraintRefusesUnknownScope(t *testing.T) {
+	t.Parallel()
+	s := testutil.NewTestDB(t)
+	ctx := context.Background()
+
+	org := s.MustCreateOrg(t, ctx, "KeyScopeCheckOrg")
+	user := s.MustCreateUser(t, ctx, "keyscopecheck@example.com", "KeyScopeCheck", "", 0)
+
+	hash := "scopecheck_" + uuid.New().String()
+	key, err := s.CreateAPIKey(ctx, org.ID, user.ID, hash, "Check Key", "member", "full", sql.NullTime{})
+	if err != nil {
+		t.Fatalf("setup: CreateAPIKey: %v", err)
+	}
+
+	_, err = s.DB().ExecContext(ctx, `UPDATE api_keys SET scope = 'admin' WHERE id = $1`, key.ID)
+	var pgErr *pgconn.PgError
+	if !errors.As(err, &pgErr) || pgErr.Code != "23514" || pgErr.ConstraintName != "api_keys_scope_check" {
+		t.Fatalf("UPDATE scope = 'admin': err = %v, want check violation (23514) on api_keys_scope_check", err)
+	}
+
+	_, err = s.CreateAPIKey(ctx, org.ID, user.ID, "scopecheck2_"+uuid.New().String(), "Admin Scope", "member", "admin", sql.NullTime{})
+	if !errors.As(err, &pgErr) || pgErr.Code != "23514" {
+		t.Fatalf("CreateAPIKey(scope admin): err = %v, want check violation (23514)", err)
 	}
 }

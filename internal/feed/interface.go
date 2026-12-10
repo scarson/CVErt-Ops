@@ -61,6 +61,12 @@ type SourceMeta struct {
 //
 // Pointer fields allow missing data (nil) to be distinguished from an
 // intentional zero value during per-field source precedence resolution.
+//
+// KEVRansomwareUse, KEVDateAdded and KEVDueDate are set only by the CISA KEV
+// adapter. KEVRansomwareUse is true when KEV lists the CVE's
+// knownRansomwareCampaignUse as "Known" and false otherwise. KEVDateAdded and
+// KEVDueDate are calendar dates, stored as 00:00 UTC on that date; nil when
+// KEV's value is absent or malformed.
 type CanonicalPatch struct {
 	CVEID              string            `json:"cve_id"`
 	SourceID           string            `json:"source_id,omitempty"`
@@ -76,6 +82,9 @@ type CanonicalPatch struct {
 	CWEIDs             []string          `json:"cwe_ids,omitempty"`
 	ExploitAvailable   *bool             `json:"exploit_available,omitempty"`
 	InCISAKEV          *bool             `json:"in_cisa_kev,omitempty"`
+	KEVRansomwareUse   *bool             `json:"kev_ransomware_use,omitempty"`
+	KEVDateAdded       *time.Time        `json:"kev_date_added,omitempty"`
+	KEVDueDate         *time.Time        `json:"kev_due_date,omitempty"`
 	References         []ReferenceEntry  `json:"references,omitempty"`
 	AffectedPackages   []AffectedPackage `json:"affected_packages,omitempty"`
 	AffectedCPEs       []AffectedCPE     `json:"affected_cpes,omitempty"`

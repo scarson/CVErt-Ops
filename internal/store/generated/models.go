@@ -163,6 +163,7 @@ type ApiKey struct {
 	LastUsedAt      sql.NullTime
 	CreatedAt       time.Time
 	RevokedAt       sql.NullTime
+	Scope           string
 }
 
 type AuditLog struct {
@@ -206,6 +207,9 @@ type CVE struct {
 	MaterialHash           sql.NullString
 	MatchInputsHash        sql.NullString
 	DateMatchInputsChanged sql.NullTime
+	KevRansomwareUse       bool
+	KevDateAdded           sql.NullTime
+	KevDueDate             sql.NullTime
 }
 
 type CveAffectedCpe struct {

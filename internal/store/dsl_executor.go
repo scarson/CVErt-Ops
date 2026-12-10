@@ -19,8 +19,9 @@ import (
 	generated "github.com/scarson/cvert-ops/internal/store/generated"
 )
 
-// cveColumns is the canonical column list for the cves table, matching the
-// physical column order in migration 000002. All dynamic CVE queries
+// cveColumns is the canonical column list for the cves table, in the table's
+// physical column order (migration 000002, then the KEV columns of 000066;
+// match_inputs_hash and date_match_inputs_changed are not read). All dynamic CVE queries
 // (SearchCVEs, ExecuteDSLQuery) MUST use this slice to stay synchronized
 // with scanCVERow.
 var cveColumns = []string{
@@ -45,6 +46,9 @@ var cveColumns = []string{
 	"cves.epss_score",
 	"cves.date_epss_updated",
 	"cves.material_hash",
+	"cves.kev_ransomware_use",
+	"cves.kev_date_added",
+	"cves.kev_due_date",
 }
 
 // scanCVERow scans a single row into a generated.CVE. The column order must
@@ -73,6 +77,9 @@ func scanCVERow(rows *sql.Rows) (generated.CVE, error) {
 		&c.EpssScore,
 		&c.DateEpssUpdated,
 		&c.MaterialHash,
+		&c.KevRansomwareUse,
+		&c.KevDateAdded,
+		&c.KevDueDate,
 	); err != nil {
 		return c, err
 	}

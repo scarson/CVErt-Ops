@@ -3,7 +3,6 @@
 package merge
 
 import (
-	"bytes"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -59,8 +58,15 @@ func Ingest(
 	if err != nil {
 		return fmt.Errorf("merge: marshal patch: %w", err)
 	}
-	// Strip null bytes — Postgres TEXT/JSONB rejects \x00 (pitfall §2.10).
-	normalizedJSON = bytes.ReplaceAll(normalizedJSON, []byte{0}, []byte{})
+	// Text jsonb rejects (pitfall DB-10) can reach the patch through embedded
+	// raw JSON, such as OSV affected-range events, and through strings an
+	// adapter did not clean. The JSON encoder writes U+0000 as an escape, so a
+	// byte-level strip would not see it.
+	storable := feed.StorableJSON(normalizedJSON)
+	if storable == nil {
+		return fmt.Errorf("merge: patch for %s holds a number Postgres cannot store", patch.CVEID)
+	}
+	normalizedJSON = storable
 
 	// A feed with no native advisory ID identifies its row by the CVE.
 	sourceID := patch.SourceID
@@ -108,8 +114,9 @@ func Ingest(
 	}
 
 	// Step 3: insert raw payload for audit / debugging (best-effort; skip if nil).
-	if patch.RawPayload != nil {
-		rawPayload := bytes.ReplaceAll(patch.RawPayload, []byte{0}, []byte{})
+	// Adapters pass upstream bytes through, which can hold text jsonb rejects;
+	// a payload that is not JSON at all is skipped rather than failing the merge.
+	if rawPayload := feed.StorableJSON(patch.RawPayload); rawPayload != nil {
 		if err := q.InsertCVERawPayload(ctx, generated.InsertCVERawPayloadParams{
 			CveID:      patch.CVEID,
 			SourceName: sourceName,
@@ -126,15 +133,18 @@ func Ingest(
 
 	// Step 8.5: upsert vendor enrichment (optional — only vendor-specific adapters populate this).
 	if patch.VendorEnrichment != nil {
-		enrichmentJSON := patch.VendorEnrichment.Data
-		if enrichmentJSON == nil {
-			enrichmentJSON = json.RawMessage(`{}`)
+		enrichmentJSON := json.RawMessage(`{}`)
+		if patch.VendorEnrichment.Data != nil {
+			enrichmentJSON = feed.StorableJSON(patch.VendorEnrichment.Data)
+			if enrichmentJSON == nil {
+				return fmt.Errorf("merge: vendor enrichment for %s is not storable JSON", patch.CVEID)
+			}
 		}
 		if err := q.UpsertVendorEnrichment(ctx, generated.UpsertVendorEnrichmentParams{
 			CveID:          patch.CVEID,
 			SourceName:     sourceName,
-			VendorSeverity: dbutil.NullString(derefString(patch.VendorEnrichment.VendorSeverity)),
-			VendorFixState: dbutil.NullString(derefString(patch.VendorEnrichment.VendorFixState)),
+			VendorSeverity: dbutil.NullString(feed.StripNullBytes(derefString(patch.VendorEnrichment.VendorSeverity))),
+			VendorFixState: dbutil.NullString(feed.StripNullBytes(derefString(patch.VendorEnrichment.VendorFixState))),
 			Enrichment:     enrichmentJSON,
 		}); err != nil {
 			return fmt.Errorf("merge: upsert vendor enrichment: %w", err)
@@ -159,23 +169,24 @@ func canonicalize(ctx context.Context, q *generated.Queries, cveID string) error
 
 	// Step 5: compute material_hash.
 	materialHash := ComputeMaterialHash(MaterialFields{
-		Status:       resolved.Status,
-		Severity:     resolved.Severity,
-		CVSSv3Score:  resolved.CVSSv3Score,
-		CVSSv3Vector: resolved.CVSSv3Vector,
-		CVSSv4Score:  resolved.CVSSv4Score,
-		CVSSv4Vector: resolved.CVSSv4Vector,
-		CWEIDs:       resolved.CWEIDs,
-		ExploitAvail: resolved.ExploitAvailable,
-		InCISAKEV:    resolved.InCISAKEV,
-		AffectedPkgs: buildAffectedPkgKeys(resolved.AffectedPackages),
-		AffectedCPEs: buildCPEStrings(resolved.AffectedCPEs),
+		Status:           resolved.Status,
+		Severity:         resolved.Severity,
+		CVSSv3Score:      resolved.CVSSv3Score,
+		CVSSv3Vector:     resolved.CVSSv3Vector,
+		CVSSv4Score:      resolved.CVSSv4Score,
+		CVSSv4Vector:     resolved.CVSSv4Vector,
+		CWEIDs:           resolved.CWEIDs,
+		ExploitAvail:     resolved.ExploitAvailable,
+		InCISAKEV:        resolved.InCISAKEV,
+		KEVRansomwareUse: resolved.KEVRansomwareUse,
+		AffectedPkgs:     buildAffectedPkgKeys(resolved.AffectedPackages),
+		AffectedCPEs:     buildCPEStrings(resolved.AffectedCPEs),
 	})
 
 	// Step 5.5: compute match_inputs_hash over the alert rule match inputs that
 	// material_hash leaves out, so a change to them re-checks the CVE without
 	// firing rules whose match did not change.
-	matchInputsHash := ComputeMatchInputsHash(resolved.CNAAffected, resolved.CPEMatches)
+	matchInputsHash := ComputeMatchInputsHash(resolved.CNAAffected, resolved.CPEMatches, resolved.KEVDateAdded, resolved.KEVDueDate)
 
 	// Ensure slices are non-nil so pq.Array sends "[]" not "null".
 	cweIDs := resolved.CWEIDs
@@ -206,6 +217,9 @@ func canonicalize(ctx context.Context, q *generated.Queries, cveID string) error
 		InCisaKev:             resolved.InCISAKEV,
 		MaterialHash:          dbutil.NullString(materialHash),
 		MatchInputsHash:       dbutil.NullString(matchInputsHash),
+		KevRansomwareUse:      resolved.KEVRansomwareUse,
+		KevDateAdded:          toNullTimePtr(resolved.KEVDateAdded),
+		KevDueDate:            toNullTimePtr(resolved.KEVDueDate),
 	}); err != nil {
 		return fmt.Errorf("merge: upsert cves: %w", err)
 	}

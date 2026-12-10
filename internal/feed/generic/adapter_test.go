@@ -247,6 +247,31 @@ func TestAdapter_NullByteSanitized(t *testing.T) {
 	assert.Equal(t, "hasnull", *result.Patches[0].DescriptionPrimary)
 }
 
+// TestAdapter_SkipsRecordsWithoutACVEID verifies that a record whose mapped
+// cve_id, with surrounding whitespace trimmed, is not a CVE ID is skipped. A CVE ID holding invalid UTF-8 would fail
+// the merge's lookups (SQLSTATE 22021) and stop the feed at that page.
+func TestAdapter_SkipsRecordsWithoutACVEID(t *testing.T) {
+	t.Parallel()
+
+	invalidUTF8 := string([]byte{0xff})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprint(w, `{"items": [{"cve": "CVE-2026-0001"}, {"cve": "CVE-2026-0002`+invalidUTF8+`"}, {"cve": "not-a-cve"}, {"cve": " CVE-2026-0003"}]}`)
+	}))
+	defer srv.Close()
+
+	cfg := &Config{
+		Name: "cve-id-feed", URL: srv.URL, Format: "json",
+		RateLimit: 100, Timeout: "5s",
+		Mapping: MappingConfig{Root: "items", Fields: map[string]string{"cve_id": "cve"}},
+	}
+	result, err := NewAdapter(cfg, srv.Client()).Fetch(context.Background(), nil)
+	require.NoError(t, err)
+	require.Len(t, result.Patches, 2)
+	assert.Equal(t, "CVE-2026-0001", result.Patches[0].CVEID)
+	assert.Equal(t, "CVE-2026-0003", result.Patches[1].CVEID, "surrounding whitespace is trimmed")
+}
+
 func TestAdapter_DateFields(t *testing.T) {
 	t.Parallel()
 
@@ -520,6 +545,44 @@ func TestAdapter_OffsetPagination(t *testing.T) {
 	assert.True(t, r3.LastPage)
 
 	assert.Equal(t, 3, callCount)
+}
+
+func TestAdapter_OffsetPaginationWithoutPageSize_EmptyPageIsLast(t *testing.T) {
+	t.Parallel()
+
+	// With no page_size the adapter cannot tell a short page; an empty page
+	// past the end must end the walk, or the ingest handler keeps paging.
+	for _, root := range []string{"items", "data.items"} { // streaming and buffered paths
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			items := `[]`
+			if r.URL.Query().Get("page") == "1" {
+				items = `[{"cve": "CVE-2026-0001"}]`
+			}
+			w.Header().Set("Content-Type", "application/json")
+			if root == "items" {
+				fmt.Fprintf(w, `{"items": %s}`, items)
+			} else {
+				fmt.Fprintf(w, `{"data": {"items": %s}}`, items)
+			}
+		}))
+
+		cfg := &Config{
+			Name: "offset-feed", URL: srv.URL, Format: "json", RateLimit: 100, Timeout: "5s",
+			Pagination: PaginationConfig{Type: "offset", PageParam: "page"},
+			Mapping:    MappingConfig{Root: root, Fields: map[string]string{"cve_id": "cve"}},
+		}
+		adapter := NewAdapter(cfg, srv.Client())
+		r1, err := adapter.Fetch(context.Background(), nil)
+		require.NoError(t, err, root)
+		assert.Len(t, r1.Patches, 1, root)
+		assert.False(t, r1.LastPage, root)
+
+		r2, err := adapter.Fetch(context.Background(), r1.NextCursor)
+		require.NoError(t, err, root)
+		assert.Empty(t, r2.Patches, root)
+		assert.True(t, r2.LastPage, root)
+		srv.Close()
+	}
 }
 
 func TestAdapter_OffsetPagination_FilteredRecordsDontAffectLastPage(t *testing.T) {

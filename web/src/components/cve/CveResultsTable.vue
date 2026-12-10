@@ -92,13 +92,30 @@ function cvssDisplay(item: CVEItem): string {
         </TableRow>
 
         <TableRow v-for="item in items" v-else :key="item.cve_id">
-          <TableCell class="font-mono text-sm">
-            <RouterLink
-              :to="`/cves/${item.cve_id}`"
-              class="font-medium text-foreground underline-offset-4 hover:underline"
-            >
-              {{ item.cve_id }}
-            </RouterLink>
+          <TableCell class="font-mono text-sm whitespace-normal">
+            <!-- The markers wrap below the CVE ID when the column is too narrow for them. -->
+            <div class="flex flex-wrap items-center gap-x-2 gap-y-1">
+              <RouterLink
+                :to="`/cves/${item.cve_id}`"
+                class="font-medium whitespace-nowrap text-foreground underline-offset-4 hover:underline"
+              >
+                {{ item.cve_id }}
+              </RouterLink>
+              <Badge
+                v-if="item.in_cisa_kev"
+                data-testid="kev-marker"
+                title="In CISA Known Exploited Vulnerabilities catalog"
+                variant="outline"
+                class="border-amber-600 font-sans text-xs text-amber-700 dark:border-amber-400 dark:text-amber-400"
+              >KEV</Badge>
+              <Badge
+                v-if="item.kev_ransomware_use"
+                data-testid="ransomware-marker"
+                title="Known ransomware campaign use"
+                variant="outline"
+                class="border-red-600 font-sans text-xs text-red-600 dark:border-red-400 dark:text-red-400"
+              >Ransomware</Badge>
+            </div>
           </TableCell>
 
           <TableCell class="max-w-md text-sm text-muted-foreground">

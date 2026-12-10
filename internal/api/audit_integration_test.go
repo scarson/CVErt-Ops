@@ -917,6 +917,9 @@ func TestAuditIntegration_APIKeys(t *testing.T) {
 		if state["role"] != "viewer" {
 			t.Errorf("role: got %v, want viewer", state["role"])
 		}
+		if state["scope"] != "full" {
+			t.Errorf("scope: got %v, want full", state["scope"])
+		}
 	})
 
 	t.Run("Revoke", func(t *testing.T) {

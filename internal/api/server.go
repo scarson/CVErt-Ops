@@ -78,6 +78,7 @@ type Server struct {
 	versionInfo           VersionInfo                // build metadata for /admin/version
 	healthChecks          []func() bool              // extra readiness checks (e.g., delivery worker)
 	humaAPI               huma.API                   // production huma API instance for spec merging
+	rootRouter            *chi.Mux                   // router Handler returns; the API key scope check matches routes against it
 }
 
 // NewServer creates a Server. Returns an error if Google OIDC initialization fails.
@@ -194,12 +195,16 @@ func (srv *Server) Close() {
 }
 
 // Handler builds and returns the http.Handler.
+// Call it once per Server: each call builds a new router and replaces srv.rootRouter,
+// and the API key scope check matches routes against the router the latest call built.
 func (srv *Server) Handler() http.Handler {
 	var db *pgxpool.Pool
 	if srv.store != nil {
 		db = srv.store.Pool()
 	}
 	r := chi.NewRouter()
+	// Find reads the routing tree at request time, so routes registered below are visible.
+	srv.rootRouter = r
 
 	// ── Security headers (PLAN.md §18.3) ─────────────────────────────────────
 	// Must be first so they appear on every response including errors.

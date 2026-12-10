@@ -18,19 +18,24 @@ import (
 // and fires real-time alert evaluation.
 //
 // epss_score is explicitly excluded per PLAN.md §5.3 — EPSS changes do not
-// represent a material change to the CVE record itself.
+// represent a material change to the CVE record itself. The KEV date added
+// and due date are not material either; they are match_inputs_hash inputs.
+//
+// KEVRansomwareUse is omitted when false, so it adds nothing to the hash of a
+// CVE without known ransomware use.
 type MaterialFields struct {
-	Status       string           `json:"status"`
-	Severity     string           `json:"severity"`
-	CVSSv3Score  *float64         `json:"cvss_v3_score,omitempty"`
-	CVSSv3Vector string           `json:"cvss_v3_vector"`
-	CVSSv4Score  *float64         `json:"cvss_v4_score,omitempty"`
-	CVSSv4Vector string           `json:"cvss_v4_vector"`
-	CWEIDs       []string         `json:"cwe_ids"`
-	ExploitAvail bool             `json:"exploit_available"`
-	InCISAKEV    bool             `json:"in_cisa_kev"`
-	AffectedPkgs []affectedPkgKey `json:"affected_packages"`
-	AffectedCPEs []string         `json:"affected_cpes"`
+	Status           string           `json:"status"`
+	Severity         string           `json:"severity"`
+	CVSSv3Score      *float64         `json:"cvss_v3_score,omitempty"`
+	CVSSv3Vector     string           `json:"cvss_v3_vector"`
+	CVSSv4Score      *float64         `json:"cvss_v4_score,omitempty"`
+	CVSSv4Vector     string           `json:"cvss_v4_vector"`
+	CWEIDs           []string         `json:"cwe_ids"`
+	ExploitAvail     bool             `json:"exploit_available"`
+	InCISAKEV        bool             `json:"in_cisa_kev"`
+	KEVRansomwareUse bool             `json:"kev_ransomware_use,omitempty"`
+	AffectedPkgs     []affectedPkgKey `json:"affected_packages"`
+	AffectedCPEs     []string         `json:"affected_cpes"`
 }
 
 // affectedPkgKey is the minimal key used to represent a package version range

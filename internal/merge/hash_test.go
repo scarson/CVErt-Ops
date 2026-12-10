@@ -45,6 +45,25 @@ func TestComputeMaterialHashInCISAKEVSensitivity(t *testing.T) {
 	}
 }
 
+func TestComputeMaterialHashKEVRansomwareUse(t *testing.T) {
+	t.Parallel()
+
+	// A CVE in KEV without known ransomware use keeps this hash: false adds
+	// nothing to the hash input. Pinned from the hash input
+	// {"affected_cpes":[],"affected_packages":[],"cvss_v3_vector":"","cvss_v4_vector":"",
+	// "cwe_ids":[],"exploit_available":false,"in_cisa_kev":true,"severity":"","status":"published"}.
+	const noRansomware = "863db25c37a34a08b9e0633eba0796c165a96497860006d40fbcd450d4e3526c"
+	f := MaterialFields{Status: "published", InCISAKEV: true}
+	if got := ComputeMaterialHash(f); got != noRansomware {
+		t.Errorf("hash without ransomware use = %s, want %s", got, noRansomware)
+	}
+
+	f.KEVRansomwareUse = true
+	if ComputeMaterialHash(f) == noRansomware {
+		t.Error("kev_ransomware_use true should produce a different hash")
+	}
+}
+
 func TestComputeMaterialHashCWEOrder(t *testing.T) {
 	t.Parallel()
 

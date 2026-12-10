@@ -1,0 +1,388 @@
+{
+  "document": {
+    "aggregate_severity": {
+      "namespace": "https://www.first.org/cvss/v3.1/specification-document#Qualitative-Severity-Rating-Scale",
+      "text": "High"
+    },
+    "category": "csaf_security_advisory",
+    "csaf_version": "2.0",
+    "distribution": {
+      "tlp": {
+        "label": "WHITE",
+        "url": "https://www.first.org/tlp/"
+      }
+    },
+    "lang": "en-US",
+    "notes": [
+      {
+        "category": "summary",
+        "text": "A vulnerability in the Compiler component of Oracle Java SE, Oracle GraalVM for JDK, and Oracle GraalVM Enterprise Edition could allow an unauthenticated attacker with network access to compromise affected systems through multiple protocols. Successful exploitation may result in a complete system takeover. Exploitation requires supplying data to APIs associated with the affected component, such as through a web service, and does not involve untrusted Java Web Start applications or Java applets. Please note that exploitation depends on many factors in a particular customer environment and not all environments will be impacted. See below.",
+        "title": "Summary"
+      },
+      {
+        "category": "general",
+        "text": "Please note that although the following products are known to be affected, there are mitigating details with this advisory that may make your deployment not impacted. Please see below. \n \nYou can determine if your particular Linux instance is impacted by working with HPE TAC to achieve a shell on your instance and running the following command: \n \ngrep -o -w avx512vbmi /proc/cpuinfo | sort -u    # no output = not vulnerable \ncpuid -1 -l 7 -s 0 | grep -i vbmi  # alternative command. \n \nIf the first command returns no output or the second command reports False, your instance is not vulnerable to this CVE. \n \nDepending upon hypervisor usage and installation, there may be other ways to check this status externally to the instance. Details will vary based upon customer environment. \n \nIf you do match one of the below affected products and you do see any output with the first command above, or you see output that reads True with the second command, please see the Workaround and Resolution section further down in this document. \n \n - HPE Networking Central On-Premises (COP) \n   - COP 2.5.8.12 and below \n - HPE Networking New Central On-Premises (CNXOP) \n   - CNXOP 3.0.4.4 and below \n - HPE Networking NetEdit \n   - NetEdit 2.19.0 and below \n - HPE Networking Analytics and Location Engine (ALE) \n   - ALE 5.2.0 and below \n - HPE Networking AirWave \n   - AirWave 8.3.0.7 and below \n - HPE Networking ClearPass Policy Manager (CPPM) \n   - ClearPass 6.14.x only \n - HPE Networking SD-WAN Orchestrator \n   - Orchestrator 9.7.x - see resolution for fixes \n \nNOTE: Any other supported software versions not listed above are not known to be impacted by the referenced CVE(s). \n \nNOTE: Product software versions that have reached End of Maintenance (EoM) are presumed to be affected by the vulnerability unless explicitly stated otherwise and are not covered by this security advisory. For deployments running software versions that are past End of Support (EoS), HPE Networking has not assessed exposure to the vulnerability referenced in this advisory. As a result, such installations should be considered potentially impacted by the listed CVEs. Customers are strongly encouraged to upgrade to a supported software release to ensure proper evaluation and remediation.",
+        "title": "Affected Products"
+      },
+      {
+        "category": "general",
+        "text": " - HPE Networking Classic Central (Central) \n - HPE Networking New Central (CNX) \n - HPE Networking ClearPass \n   - 6.12.x and 6.11.x are not impacted \n - HPE Networking ArubaOS-CX (AOS-CX) \n - HPE Networking ArubaOS-Switch (AOS-S) \n - HPE Networking Wireless Operating Systems \n   - AOS-8 (Mobility Conductors, Controllers, Gateways) \n   - AOS-8 Instant Access Points (AOS-IAP) \n   - AOS-10 (Mobility Conductors, Controllers, Gateways) \n   - AOS-10 Access Points (AOS-AP) \n - HPE Networking CloudAuth \n - HPE Networking CloudGuest \n - HPE Networking Private 5G (P5G) \n - HPE Networking Fabric Composer (AFC) \n - HPE Networking Instant On (ION) \n - HPE Networking Meridian \n - HPE Networking IOT \n - HPE Networking User Experience Insight (UXI) \n - HPE Networking Edge-Connect (ECOS) \n \nThe following HPE Mist Networking products are not impacted: \n - Mist Cloud \n - Wireless Assurance \n - Wired Assurance \n - Location Services \n - Access Assurance \n - Premium Analytics \n - Mist Access Points \n - Mist Edge \n \nAny other products or software versions not listed above were not evaluated by HPE Aruba Networking and fall outside of the scope of this advisory.",
+        "title": "Unaffected Products"
+      },
+      {
+        "category": "other",
+        "text": "HPE Networking is not aware of any public discussion or exploit code that targets the listed vulnerability on our products as of the release date of this advisory. \n \nSpecific details of this vulnerability were published at: https://calif.io/java4shell with further information available at https://www.upwind.io/blog/java4shell-what-we-know-now-and-what-comes-next",
+        "title": "Exploitation and Public Discussion"
+      },
+      {
+        "category": "general",
+        "text": "Complete information on reporting security vulnerabilities in HPE Networking products and obtaining assistance with security incidents is available at:\nhttps://support.hpe.com/hpesc/public/docDisplay?docLocale=en_US&docId=a00100637en_us\n \nFor reporting NEW HPE Networking security issues, email can be sent to networking-psirt(at)hpe.com. For sensitive information we encourage the use of PGP encryption. Our public keys can be found at:\nhttps://www.hpe.com/info/psrt-pgp-key",
+        "title": "HPE Networking SIRT Security Procedures"
+      },
+      {
+        "category": "legal_disclaimer",
+        "text": "(c) Copyright 2026 by Hewlett Packard Enterprise Development LP. This advisory may be redistributed freely after the release date given at the top of the text, provided that the redistributed copies are complete and unmodified, including all data and version information.",
+        "title": "Legal Disclaimer"
+      }
+    ],
+    "publisher": {
+      "category": "vendor",
+      "contact_details": "Email: networking-psirt(at)hpe.com - For further details please see http://www.hpe.com/support/security-response-policy",
+      "issuing_authority": "HPE Networking's Security Incident Response Team (SIRT) is responsible for receiving, tracking, managing, and disclosing vulnerabilities in HPE Networking products. The HPE Networking SIRT actively works with industry, non-profit, government organizations, and the security community when vulnerabilities are reported. A security vulnerability is defined as any weakness in a product that allows an attacker to compromise the confidentiality, integrity, or availability of a product, customer infrastructure, or IT system through an HPE Networking product in that environment.",
+      "name": "HPE Networking",
+      "namespace": "http://www.hpe.com/support/security-response-policy"
+    },
+    "references": [
+      {
+        "summary": "Original Advisory",
+        "url": "https://support.hpe.com/hpesc/public/docDisplay?docId=hpesbnw05198en_us&docLocale=en_US"
+      },
+      {
+        "summary": "HPE Networking Security Advisory Archive",
+        "url": "https://csaf.arubanetworking.hpe.com/"
+      },
+      {
+        "summary": "HPE Networking Product Security Incident Response Policy",
+        "url": "https://support.hpe.com/hpesc/public/docDisplay?docLocale=en_US&docId=a00100637en_us"
+      },
+      {
+        "summary": "Java4Shell vulnerability details",
+        "url": "https://calif.io/java4shell"
+      },
+      {
+        "summary": "Java4Shell: What We Know Now and What Comes Next",
+        "url": "https://www.upwind.io/blog/java4shell-what-we-know-now-and-what-comes-next"
+      },
+      {
+        "summary": "Oracle Security Alert Advisory",
+        "url": "https://www.oracle.com/security-alerts/cspunov2026.html"
+      }
+    ],
+    "title": "Java4Shell Vulnerability (CVE-2026-114938) Impact on HPE Networking Products.",
+    "tracking": {
+      "current_release_date": "2026-11-25T16:00:00.000Z",
+      "generator": {
+        "date": "2026-11-25T16:00:00.000Z",
+        "engine": {
+          "name": "Secvisogram",
+          "version": "2.5.37"
+        }
+      },
+      "id": "HPESBNW05198",
+      "initial_release_date": "2026-11-25T16:00:00.000Z",
+      "revision_history": [
+        {
+          "date": "2026-11-25T16:00:00.000Z",
+          "number": "1",
+          "summary": "Initial release"
+        }
+      ],
+      "status": "interim",
+      "version": "1"
+    }
+  },
+  "product_tree": {
+    "branches": [
+      {
+        "branches": [
+          {
+            "branches": [
+              {
+                "category": "product_version",
+                "name": "2.5.8.13",
+                "product": {
+                  "name": "HPE Networking Central On-Premises (COP)",
+                  "product_id": "COP-2.5.8.13"
+                }
+              },
+              {
+                "category": "product_version_range",
+                "name": "vers:semver/>=0.0.0.0|<=2.5.8.12",
+                "product": {
+                  "name": "HPE Networking Central On-Premises (COP)",
+                  "product_id": ">=0.0.0.0|<=2.5.8.12"
+                }
+              }
+            ],
+            "category": "product_name",
+            "name": "Central On-Premises (COP)"
+          },
+          {
+            "branches": [
+              {
+                "category": "product_version_range",
+                "name": "vers:semver/>=0.0.0.0|<=3.0.4.4",
+                "product": {
+                  "name": "HPE Networking New Central On-Premises (CNXOP)",
+                  "product_id": ">=0.0.0.0|<=3.0.4.4"
+                }
+              }
+            ],
+            "category": "product_name",
+            "name": "New Central On-Premises (CNXOP)"
+          },
+          {
+            "branches": [
+              {
+                "category": "product_version",
+                "name": "2.19.1",
+                "product": {
+                  "name": "HPE Networking NetEdit",
+                  "product_id": "NetEdit-2.19.1"
+                }
+              },
+              {
+                "category": "product_version_range",
+                "name": "vers:semver/>=0.0.0|<=2.19.0",
+                "product": {
+                  "name": "HPE Networking NetEdit",
+                  "product_id": ">=0.0.0|<=2.19.0"
+                }
+              }
+            ],
+            "category": "product_name",
+            "name": "NetEdit"
+          },
+          {
+            "branches": [
+              {
+                "category": "product_version",
+                "name": "5.2.1",
+                "product": {
+                  "name": "HPE Networking Analytics and Location Engine (ALE)",
+                  "product_id": "ALE-5.2.1"
+                }
+              },
+              {
+                "category": "product_version_range",
+                "name": "vers:semver/>=0.0.0|<=5.2.0",
+                "product": {
+                  "name": "HPE Networking Analytics and Location Engine (ALE)",
+                  "product_id": ">=0.0.0|<=5.2.0"
+                }
+              }
+            ],
+            "category": "product_name",
+            "name": "ALE"
+          },
+          {
+            "branches": [
+              {
+                "category": "product_version",
+                "name": "8.3.0.8",
+                "product": {
+                  "name": "HPE Networking AirWave",
+                  "product_id": "AirWave-8.3.0.8"
+                }
+              },
+              {
+                "category": "product_version_range",
+                "name": "vers:semver/>=0.0.0.0|<=8.3.0.7",
+                "product": {
+                  "name": "HPE Networking AirWave",
+                  "product_id": ">=0.0.0.0|<=8.3.0.7"
+                }
+              }
+            ],
+            "category": "product_name",
+            "name": "AirWave"
+          },
+          {
+            "branches": [
+              {
+                "category": "product_version",
+                "name": "6.14.1-HF3",
+                "product": {
+                  "name": "HPE Networking ClearPass Policy Manager (CPPM)",
+                  "product_id": "CPPM-6.14.1-HF3"
+                }
+              },
+              {
+                "category": "product_version_range",
+                "name": "vers:semver/>=6.14.0|<=6.14.1",
+                "product": {
+                  "name": "HPE Networking ClearPass Policy Manager (CPPM)",
+                  "product_id": ">=6.14.0|<=6.14.1"
+                }
+              }
+            ],
+            "category": "product_name",
+            "name": "ClearPass Policy Manager (CPPM)"
+          },
+          {
+            "branches": [
+              {
+                "category": "product_version",
+                "name": "9.7.2.41110",
+                "product": {
+                  "name": "HPE Networking SD-WAN Orchestrator",
+                  "product_id": "Orchestrator 9.7.2.41110"
+                }
+              },
+              {
+                "category": "product_version",
+                "name": "9.7.1.42066",
+                "product": {
+                  "name": "HPE Networking SD-WAN Orchestrator",
+                  "product_id": "Orchestrator 9.7.1.42066"
+                }
+              },
+              {
+                "category": "product_version_range",
+                "name": "vers:semver/>=9.7.2.0|<9.7.2.41110",
+                "product": {
+                  "name": "HPE Networking SD-WAN Orchestrator",
+                  "product_id": ">=9.7.2.0|<9.7.2.41110"
+                }
+              },
+              {
+                "category": "product_version_range",
+                "name": "vers:semver/>=9.7.0.0|<9.7.1.42066",
+                "product": {
+                  "name": "HPE Networking SD-WAN Orchestrator",
+                  "product_id": ">=9.7.0.0|<9.7.1.42066"
+                }
+              }
+            ],
+            "category": "product_name",
+            "name": "EdgeConnect SD-WAN Orchestrator"
+          }
+        ],
+        "category": "vendor",
+        "name": "HPE Networking"
+      }
+    ]
+  },
+  "vulnerabilities": [
+    {
+      "acknowledgments": [
+        {
+          "organization": "Oracle",
+          "summary": "Please refer to the vendor advisory at https://www.oracle.com/security-alerts/cspunov2026.html.",
+          "urls": [
+            "https://www.oracle.com/security-alerts/cspunov2026.html"
+          ]
+        }
+      ],
+      "cve": "CVE-2026-114938",
+      "notes": [
+        {
+          "category": "details",
+          "text": "Vulnerability in the Oracle Java SE, Oracle GraalVM for JDK, Oracle GraalVM Enterprise Edition product of Oracle Java SE (component: Compiler). Supported versions that are affected are Oracle Java SE: 8u511b33-perf, 17.0.21.0.3, 21.0.13.0.3, 25.0.5.0.3, 27.0.1.0.3; Oracle GraalVM for JDK: 17.0.21.0.3 and 21.0.13.0.3; Oracle GraalVM Enterprise Edition: 21.3.20.0.3. Difficult to exploit vulnerability allows unauthenticated attacker with network access via multiple protocols to compromise Oracle Java SE, Oracle GraalVM for JDK, Oracle GraalVM Enterprise Edition. Successful attacks of this vulnerability can result in takeover of Oracle Java SE, Oracle GraalVM for JDK, Oracle GraalVM Enterprise Edition. Note: This vulnerability can only be exploited by supplying data to APIs in the specified Component without using Untrusted Java Web Start applications or Untrusted Java applets, such as through a web service.",
+          "title": "Details"
+        },
+        {
+          "category": "other",
+          "text": "VULN-1627",
+          "title": "Internal References"
+        }
+      ],
+      "product_status": {
+        "fixed": [
+          "COP-2.5.8.13",
+          "NetEdit-2.19.1",
+          "ALE-5.2.1",
+          "AirWave-8.3.0.8",
+          "CPPM-6.14.1-HF3",
+          "Orchestrator 9.7.2.41110",
+          "Orchestrator 9.7.1.42066"
+        ],
+        "known_affected": [
+          ">=0.0.0.0|<=2.5.8.12",
+          ">=0.0.0.0|<=3.0.4.4",
+          ">=0.0.0|<=2.19.0",
+          ">=0.0.0|<=5.2.0",
+          ">=0.0.0.0|<=8.3.0.7",
+          ">=6.14.0|<=6.14.1",
+          ">=9.7.2.0|<9.7.2.41110",
+          ">=9.7.0.0|<9.7.1.42066"
+        ]
+      },
+      "remediations": [
+        {
+          "category": "vendor_fix",
+          "date": "2026-11-25T16:00:00.000Z",
+          "details": "To address the vulnerability described in the Details section, HPE Networking recommends upgrading the impacted HPE Networking products to the following software versions (as applicable): \n \n - HPE Networking Central On-Premises (COP) \n   - COP 2.5.8.13 (ETA: TBD) \n - HPE Networking New Central On-Premises (CNXOP) \n   - CNXOP final version TBD (ETA: TBD) \n - HPE Networking NetEdit \n   - NetEdit 2.19.1 and above (ETA: TBD) \n - HPE Networking Analytics and Location Engine (ALE) \n   - ALE 5.2.1 and above (ETA: TBD) \n - HPE Networking AirWave \n   - AirWave 8.3.0.8 and above \n - HPE Networking ClearPass Policy Manager (CPPM) \n   - ClearPass 6.14.1-HF3 (ETA: December 01, 2026) \n - HPE Networking SD-WAN Orchestrator \n   - Orchestrator 9.7.2.41110 \n   - Orchestrator 9.7.1.42066 \n \nSoftware versions with resolution/fixes for the vulnerability covered above can be downloaded from the HPE Networking Support Portal at: https://networkingsupport.hpe.com.",
+          "product_ids": [
+            "COP-2.5.8.13",
+            "NetEdit-2.19.1",
+            "ALE-5.2.1",
+            "AirWave-8.3.0.8",
+            "CPPM-6.14.1-HF3",
+            "Orchestrator 9.7.2.41110",
+            "Orchestrator 9.7.1.42066"
+          ],
+          "url": "https://networkingsupport.hpe.com"
+        },
+        {
+          "category": "workaround",
+          "date": "2026-11-25T16:00:00.000Z",
+          "details": "To minimize the likelihood of an attacker exploiting these vulnerabilities, HPE Networking recommends that the CLI and web-based management interfaces be restricted to a dedicated layer 2 segment/VLAN and/or controlled by firewall policies at layer 3 and above along with accounting controls for tracking and logging user activities and resource usage. \n \nThis vulnerability can be mitigated in virtual machines by using the hypervisor to prevent exposing the \"avx512vbmi\" feature to a guest. The details for doing this are going to vary across customer installations, and customers are urged to refer to the below for workarounds depending upon their environment. \n \nFor products such as COP and CNXOP these are installed on bare metal, and there is no way to disable the CPU mask listed below. Customers are urged to harden and control access to the COP/CNXOP instance. This also applies to CPPM installations on bare metal. \n \nVMware ESXi, Workstation, Fusion \n \nOption 1: per-VM CPUID mask. Power the VM off and add to its .vmx file (on ESXi: Edit Settings > VM Options > Advanced > Configuration Parameters): \ncpuid.7.ecx = \"----:----:----:----:----:----:----:--0-\" \n \nThe string is 32 bits, bit 31 on the left and bit 0 on the right; - means leave unchanged and 0 forces the bit off. The 0 above is bit 1. To also mask VBMI2 (bit 6): \ncpuid.7.ecx = \"----:----:----:----:----:----:-0--:--0-\" \n \nRecent virtual hardware versions also accept the named form featMask.vm.cpuid.AVX512VBMI = \"Val:0\". \n \nOption 2: EVC (vSphere). Set cluster or per-VM EVC to \"Intel Skylake Generation\" or \"Intel Cascade Lake Generation\". Both predate VBMI, so the guest will not see it. This also hides every other feature newer than that baseline. \n \nQEMU/KVM (direct command line) \n \nqemu-system-x86_64 -enable-kvm -cpu host,avx512vbmi=off ... \n \n- -cpu host,-avx512vbmi is the older equivalent syntax. It works the same with a named model, e.g. -cpu Icelake-Server,avx512vbmi=off. The VBMI2 flag is avx512vbmi2. \n \nlibvirt (virsh, virt-manager, oVirt, etc.) \n \nRun virsh edit <domain> and add a <feature> element inside <cpu>: \n<cpu mode='host-passthrough'> \n  <feature policy='disable' name='avx512vbmi'/> \n</cpu> \n \nThis works with host-passthrough, host-model and custom modes. Then: \nvirsh shutdown <domain> && virsh start <domain> \n \nAt creation time with virt-install: \nvirt-install --cpu host-passthrough,disable=avx512vbmi ... \n \nProxmox VE \n \nThe cpu: flags option in the GUI only accepts a short allowlist, which does not include avx512vbmi. Two alternatives: \n \nOption 1: raw QEMU args (quickest). \nqm set <vmid> --args '-cpu host,-avx512vbmi' \n \nThis adds args: \n- -cpu host,-avx512vbmi to /etc/pve/qemu-server/<vmid>.conf. The extra -cpu overrides the one Proxmox generates, so any other flags you need must be repeated here. \n \nOption 2: custom CPU model. \nAdd to /etc/pve/virtual-guest/cpu-models.conf: \ncpu-model: host-novbmi \n    flags -avx512vbmi \n    reported-model host \n \nThen set cpu: custom-host-novbmi in the VM config (or pick it in the GUI). \nMultiple flags are separated with ;. \nStop and start the VM afterwards \n(qm stop <vmid> && qm start <vmid>). \n \nOpenStack Nova (libvirt driver) \n \nIn nova.conf on the compute nodes (Wallaby or later for the -flag syntax): \n[libvirt] \ncpu_mode = host-model \ncpu_model_extra_flags = -avx512vbmi \n \nRestart nova-compute, then hard-reboot or recreate the instances. This applies to every instance on that compute node. \n \nXen (xl toolstack) \n \nIn the domain config file: \ncpuid = \"host,avx512vbmi=0\" \n \nThe accepted flag name has varied across Xen releases (avx512vbmi vs avx512-vbmi). If xl rejects the name, use the raw register form, which does not depend on names: \ncpuid = [ \"0x7,0:ecx=xxxxxxxxxxxxxxxxxxxxxxxxxxxxxx0x\" ] \n \nThe 32-character string runs from bit 31 to bit 0; x means leave unchanged and 0 forces off. Then xl destroy / xl create the domain. \n \nXCP-ng / XenServer \n \nThere is no simple per-VM switch for a single feature. The practical option is host-wide: add cpuid=no-avx512-vbmi to the Xen command line in the bootloader config and reboot the host. Which feature names the cpuid= option accepts depends on the Xen version, so confirm with xen-cpuid in dom0 after the reboot. \n \nVirtualBox \n \nVirtualBox has no named toggle for VBMI. You override the whole of CPUID leaf 7, so you need the current register values first. \n \nIn the guest, read the current leaf: \ncpuid -1 -r -l 7 -s 0 (Linux cpuid package). \n \nClear bit 1 in ECX: \nnew_ecx = ecx & ~0x2. \n \nWith the VM powered off, set the leaf with the original EAX/EBX/EDX and the new ECX: \nVBoxManage modifyvm \"<vm>\" --cpuid-set 00000007:0 <eax> <ebx> <new_ecx> <edx> \n \nUndo with VBoxManage modifyvm \"<vm>\" --cpuid-remove 00000007:0. The override is static, so redo it if the VM moves to a host with a different CPU. \n \nFirecracker \n \nUse a custom CPU template, applied with PUT /cpu-config before the microVM boots: \n{ \n  \"cpuid_modifiers\": [ \n    { \n      \"leaf\": \"0x7\", \n      \"subleaf\": \"0x0\", \n      \"flags\": 0, \n      \"modifiers\": [ \n        { \"register\": \"ecx\", \"bitmap\": \"0bxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx0x\" } \n      ] \n    } \n  ] \n} \n \nHyper-V \n \nHyper-V cannot mask an individual CPUID feature. The only lever is processor compatibility mode, which hides a broad set of newer features (all of AVX-512 among them): \n \nStop-VM -Name \"<vm>\" \nSet-VMProcessor -VMName \"<vm>\" -CompatibilityForMigrationEnabled $true \nStart-VM -Name \"<vm>\" \n \nIf you need AVX-512F etc. to remain visible with only VBMI removed, Hyper-V cannot do it; use the in-guest options below or a host without VBMI. \n \nPublic clouds (AWS, Azure, GCP) \n \nYou cannot change the CPUID mask. Choose an instance family backed by a CPU without VBMI: \nIntel Skylake-SP or Cascade Lake (e.g. AWS c5/m5, GCP n1/n2 pinned to Cascade Lake via min CPU platform). \nAMD Zen 3 or earlier (e.g. AWS c6a/m6a, Azure Dasv5). \nIce Lake, Sapphire Rapids and Zen 4 families all expose VBMI.",
+          "product_ids": [
+            ">=0.0.0.0|<=2.5.8.12",
+            ">=0.0.0.0|<=3.0.4.4",
+            ">=0.0.0|<=2.19.0",
+            ">=0.0.0|<=5.2.0",
+            ">=0.0.0.0|<=8.3.0.7",
+            ">=6.14.0|<=6.14.1",
+            ">=9.7.2.0|<9.7.2.41110",
+            ">=9.7.0.0|<9.7.1.42066"
+          ]
+        }
+      ],
+      "scores": [
+        {
+          "cvss_v3": {
+            "attackComplexity": "HIGH",
+            "attackVector": "NETWORK",
+            "availabilityImpact": "HIGH",
+            "baseScore": 8.1,
+            "baseSeverity": "HIGH",
+            "confidentialityImpact": "HIGH",
+            "environmentalScore": 8.1,
+            "environmentalSeverity": "HIGH",
+            "integrityImpact": "HIGH",
+            "privilegesRequired": "NONE",
+            "scope": "UNCHANGED",
+            "temporalScore": 8.1,
+            "temporalSeverity": "HIGH",
+            "userInteraction": "NONE",
+            "vectorString": "CVSS:3.1/AV:N/AC:H/PR:N/UI:N/S:U/C:H/I:H/A:H",
+            "version": "3.1"
+          },
+          "products": [
+            ">=0.0.0.0|<=2.5.8.12",
+            ">=0.0.0.0|<=3.0.4.4",
+            ">=0.0.0|<=2.19.0",
+            ">=0.0.0|<=5.2.0",
+            ">=0.0.0.0|<=8.3.0.7",
+            ">=6.14.0|<=6.14.1",
+            ">=9.7.2.0|<9.7.2.41110",
+            ">=9.7.0.0|<9.7.1.42066"
+          ]
+        }
+      ],
+      "title": "Java4Shell Vulnerability"
+    }
+  ]
+}

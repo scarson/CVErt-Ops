@@ -12,6 +12,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 )
 
 // ── ParseTime ─────────────────────────────────────────────────────────────────
@@ -148,6 +149,113 @@ func TestStripNullBytesJSONRemovesNulls(t *testing.T) {
 	for _, b := range got {
 		if b == 0 {
 			t.Errorf("StripNullBytesJSON left a null byte in output")
+		}
+	}
+}
+
+func TestStorableJSON(t *testing.T) {
+	t.Parallel()
+	// Escapes are built from runes so this file holds no backslash literals.
+	bs := string(rune(0x5c))
+	esc := func(hex string) string { return bs + "u" + hex }
+	replaced := string(utf8.RuneError)
+
+	cases := []struct {
+		name, in, want string
+	}{
+		{
+			name: "escaped NUL removed from values, keys and nested arrays",
+			in:   `{"x_note":"bad` + esc("0000") + `value","x_nested":{"k` + esc("0000") + `ey":["a` + esc("0000") + `"]}}`,
+			want: `{"x_nested":{"key":["a"]},"x_note":"badvalue"}`,
+		},
+		{
+			name: "escaped backslash before u0000 is text and stays",
+			in:   `{"x":"keep ` + bs + bs + `u0000 as text"}`,
+			want: `{"x":"keep ` + bs + bs + `u0000 as text"}`,
+		},
+		{
+			name: "invalid UTF-8 becomes U+FFFD",
+			in:   `{"x":"a` + string([]byte{0xff, 0xfe}) + `b"}`,
+			want: `{"x":"a` + replaced + replaced + `b"}`,
+		},
+		{
+			name: "unpaired surrogate becomes U+FFFD",
+			in:   `{"x":"a` + esc("d800") + `b"}`,
+			want: `{"x":"a` + replaced + `b"}`,
+		},
+		{
+			name: "numbers keep their text",
+			in:   `{"n":1.50,"big":12345678901234567890}`,
+			want: `{"big":12345678901234567890,"n":1.50}`,
+		},
+		{
+			name: "HTML characters are not escaped",
+			in:   `{"u":"a<b>&c"}`,
+			want: `{"u":"a<b>&c"}`,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			got := StorableJSON(json.RawMessage(tc.in))
+			if string(got) != tc.want {
+				t.Errorf("StorableJSON(%q) = %q, want %q", tc.in, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestStorableJSONKeyCollisionKeepsFirstKeyInSortedOrder(t *testing.T) {
+	t.Parallel()
+	esc := string(rune(0x5c)) + "u0000"
+	// "a" sorts before "a" + U+0000, so its value wins whatever the input order.
+	for _, in := range []string{
+		`{"a":1,"a` + esc + `":2}`,
+		`{"a` + esc + `":2,"a":1}`,
+	} {
+		for range 20 {
+			if got := string(StorableJSON(json.RawMessage(in))); got != `{"a":1}` {
+				t.Fatalf("StorableJSON(%q) = %q, want %q", in, got, `{"a":1}`)
+			}
+		}
+	}
+}
+
+func TestStorableJSONReturnsNilForUnstorableNumbers(t *testing.T) {
+	t.Parallel()
+	for _, n := range []string{
+		"1e131072",
+		"1" + strings.Repeat("0", 131072),
+		"1e-16384",
+		"1.0e-16383",
+		"1e99999999999999999999",
+		"1e-99999999999999999999",
+		"0.01e131074",
+		"0e-16384",
+		"0e1073741824",
+		"0e-1073741823",
+	} {
+		in := `{"a":[1,{"n":` + n + `}]}`
+		if got := StorableJSON(json.RawMessage(in)); got != nil {
+			t.Errorf("StorableJSON(%.40q...) = %.40q..., want nil", in, got)
+		}
+	}
+	for _, n := range []string{"1e131071", "9" + strings.Repeat("9", 131071), "1e-16383", "0", "-0.0e5", "-1.5E+3", "0.000e-16380", "0.01e131073", "0e131073", "0e1073741823"} {
+		in := `{"n":` + n + `}`
+		if got := StorableJSON(json.RawMessage(in)); string(got) != in {
+			t.Errorf("StorableJSON(%.40q...) = %.40q..., want it unchanged", in, got)
+		}
+	}
+}
+
+func TestStorableJSONReturnsNilForNonJSON(t *testing.T) {
+	t.Parallel()
+	for _, in := range []json.RawMessage{
+		nil, json.RawMessage(``), json.RawMessage(`{"x":`),
+		json.RawMessage(`{"x":1} trailing`), json.RawMessage(`{"x":1} {"y":2}`),
+	} {
+		if got := StorableJSON(in); got != nil {
+			t.Errorf("StorableJSON(%q) = %q, want nil", in, got)
 		}
 	}
 }

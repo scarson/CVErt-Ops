@@ -228,6 +228,25 @@ func TestIngestHandler_EmptySourceName(t *testing.T) {
 	}
 }
 
+// TestIngestHandler_SourceNameWithNullCharacter verifies that a source_name
+// holding U+0000, which Postgres text rejects, fails validation instead of
+// failing every patch's merge.
+func TestIngestHandler_SourceNameWithNullCharacter(t *testing.T) {
+	t.Parallel()
+	db := testutil.NewTestDB(t)
+	ctx := context.Background()
+	_, ts, token, orgID := newIngestTestServer(t, db)
+
+	escapedNUL := string(rune(0x5c)) + "u0000" // built without a backslash literal
+	body := `{"source_name":"scanner` + escapedNUL + `","patches":[{"cve_id":"CVE-2026-1234"}]}`
+	resp := doIngest(t, ctx, ts, token, orgID, body)
+	defer resp.Body.Close() //nolint:errcheck,gosec
+
+	if resp.StatusCode != http.StatusUnprocessableEntity {
+		t.Fatalf("want 422, got %d", resp.StatusCode)
+	}
+}
+
 func TestIngestHandler_EmptyPatchesArray(t *testing.T) {
 	t.Parallel()
 	db := testutil.NewTestDB(t)

@@ -50,6 +50,7 @@ function makeCVE(overrides: Partial<CVEItem> = {}): CVEItem {
     cwe_ids: ['CWE-502'],
     exploit_available: false,
     in_cisa_kev: false,
+    kev_ransomware_use: false,
     cvss_score_diverges: false,
     ...overrides,
   }
@@ -223,6 +224,112 @@ describe('CveSearchView', () => {
             q: 'openssl',
           }),
         }),
+      )
+    })
+  })
+
+  describe('KEV filters', () => {
+    function lastQuery(): Record<string, unknown> {
+      const calls = mockGET.mock.calls
+      const args = calls[calls.length - 1]![1] as { params: { query: Record<string, unknown> } }
+      return args.params.query
+    }
+
+    it('sends no KEV params by default', async () => {
+      await mountView()
+      await flushPromises()
+
+      expect(lastQuery()).not.toHaveProperty('in_cisa_kev')
+      expect(lastQuery()).not.toHaveProperty('kev_ransomware_use')
+    })
+
+    it('sends in_cisa_kev=true when KEV only is checked', async () => {
+      const wrapper = await mountView()
+      await flushPromises()
+
+      await wrapper.find('#kev-only-filter').setValue(true)
+      await wrapper.find('form').trigger('submit')
+      await flushPromises()
+
+      expect(lastQuery()).toHaveProperty('in_cisa_kev', 'true')
+      expect(lastQuery()).not.toHaveProperty('kev_ransomware_use')
+    })
+
+    it('sends kev_ransomware_use=true when ransomware-linked only is checked', async () => {
+      const wrapper = await mountView()
+      await flushPromises()
+
+      await wrapper.find('#ransomware-only-filter').setValue(true)
+      await wrapper.find('form').trigger('submit')
+      await flushPromises()
+
+      expect(lastQuery()).toHaveProperty('kev_ransomware_use', 'true')
+      expect(lastQuery()).not.toHaveProperty('in_cisa_kev')
+    })
+
+    it('drops the KEV params after the checkboxes are unchecked', async () => {
+      const wrapper = await mountView()
+      await flushPromises()
+
+      await wrapper.find('#kev-only-filter').setValue(true)
+      await wrapper.find('#ransomware-only-filter').setValue(true)
+      await wrapper.find('form').trigger('submit')
+      await flushPromises()
+      expect(lastQuery()).toHaveProperty('in_cisa_kev', 'true')
+      expect(lastQuery()).toHaveProperty('kev_ransomware_use', 'true')
+
+      await wrapper.find('#kev-only-filter').setValue(false)
+      await wrapper.find('#ransomware-only-filter').setValue(false)
+      await wrapper.find('form').trigger('submit')
+      await flushPromises()
+
+      expect(lastQuery()).not.toHaveProperty('in_cisa_kev')
+      expect(lastQuery()).not.toHaveProperty('kev_ransomware_use')
+    })
+
+    it('writes checked KEV filters to the URL and omits unchecked ones', async () => {
+      const wrapper = await mountView()
+      await flushPromises()
+
+      await wrapper.find('#ransomware-only-filter').setValue(true)
+      await wrapper.find('form').trigger('submit')
+      await flushPromises()
+
+      expect(mockReplace).toHaveBeenLastCalledWith({ query: { kev_ransomware_use: 'true' } })
+
+      await wrapper.find('#ransomware-only-filter').setValue(false)
+      await wrapper.find('#kev-only-filter').setValue(true)
+      await wrapper.find('form').trigger('submit')
+      await flushPromises()
+
+      expect(mockReplace).toHaveBeenLastCalledWith({ query: { in_cisa_kev: 'true' } })
+    })
+
+    it('ignores KEV URL values other than true and removes them from the URL', async () => {
+      mockRouteQuery = { q: 'tomcat', in_cisa_kev: 'false', kev_ransomware_use: 'yes' }
+      const wrapper = await mountView()
+      await flushPromises()
+
+      expect((wrapper.find('#kev-only-filter').element as HTMLInputElement).checked).toBe(false)
+      expect((wrapper.find('#ransomware-only-filter').element as HTMLInputElement).checked).toBe(
+        false,
+      )
+      expect(lastQuery()).not.toHaveProperty('in_cisa_kev')
+      expect(lastQuery()).not.toHaveProperty('kev_ransomware_use')
+      expect(mockReplace).toHaveBeenLastCalledWith({ query: { q: 'tomcat' } })
+      expect(mockPush).not.toHaveBeenCalled()
+    })
+
+    it('initializes the KEV filters from URL query params', async () => {
+      mockRouteQuery = { in_cisa_kev: 'true', kev_ransomware_use: 'true' }
+      const wrapper = await mountView()
+      await flushPromises()
+
+      expect(lastQuery()).toHaveProperty('in_cisa_kev', 'true')
+      expect(lastQuery()).toHaveProperty('kev_ransomware_use', 'true')
+      expect((wrapper.find('#kev-only-filter').element as HTMLInputElement).checked).toBe(true)
+      expect((wrapper.find('#ransomware-only-filter').element as HTMLInputElement).checked).toBe(
+        true,
       )
     })
   })

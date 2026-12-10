@@ -18,9 +18,14 @@ import (
 	"github.com/scarson/cvert-ops/migrations"
 )
 
+// migrationExecer runs one SQL statement: a *sql.DB, or a *sql.Conn whose role was set.
+type migrationExecer interface {
+	ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error)
+}
+
 // runMigrationFile runs a migration file one statement at a time, split by
 // golang-migrate's parser, as the migrate command does.
-func runMigrationFile(t *testing.T, ctx context.Context, db *sql.DB, name string) {
+func runMigrationFile(t *testing.T, ctx context.Context, db migrationExecer, name string) {
 	t.Helper()
 	script, err := migrations.FS.ReadFile(name)
 	if err != nil {

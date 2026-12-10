@@ -52,6 +52,9 @@ var fields = map[string]fieldSpec{
 	"date_modified_source_max": {kindTime, "cves.date_modified_source_max", numericOps, false, nil},
 	"cwe_ids":                  {kindStrArray, "cves.cwe_ids", arrayOps, false, nil},
 	"in_cisa_kev":              {kindBool, "cves.in_cisa_kev", []string{"eq"}, false, nil},
+	"kev_ransomware_use":       {kindBool, "cves.kev_ransomware_use", []string{"eq"}, false, nil},
+	"kev_date_added":           {kindTime, "cves.kev_date_added", numericOps, true, nil}, // a calendar date, stored at 00:00 UTC
+	"kev_due_date":             {kindTime, "cves.kev_due_date", numericOps, true, nil},   // a calendar date, stored at 00:00 UTC
 	"exploit_available":        {kindBool, "cves.exploit_available", []string{"eq"}, false, nil},
 	"affected.ecosystem":       {kindAffected, "", setOps, false, ecosystemEnum},
 	"affected.package":         {kindAffected, "", packageOps, false, nil},

@@ -25,6 +25,7 @@ type callerAPIKey struct {
 	ID        string  `json:"id" format:"uuid" doc:"API key ID."`
 	Name      string  `json:"name" doc:"The name given when the key was created."`
 	Role      string  `json:"role" enum:"viewer,member,admin" doc:"The highest role the key may act with. org.role is this, lowered to the creator's current org role."`
+	Scope     string  `json:"scope" enum:"full,watch" doc:"What the key may call. full: every route its role allows. watch: only watchlist upkeep and read routes; other routes answer 403 with problem type urn:cvert:error:key_scope."`
 	ExpiresAt *string `json:"expires_at" format:"date-time" doc:"When the key stops working; null when it does not expire."`
 }
 
@@ -67,6 +68,7 @@ func (srv *Server) whoamiForAPIKey(w http.ResponseWriter, r *http.Request, userI
 		return
 	}
 	keyRole, _ := ctx.Value(ctxAPIKeyRole).(string)
+	keyScope, _ := ctx.Value(ctxAPIKeyScope).(string)
 
 	org, err := srv.describeOrg(ctx, orgID, userID, keyRole)
 	if err != nil {
@@ -89,7 +91,7 @@ func (srv *Server) whoamiForAPIKey(w http.ResponseWriter, r *http.Request, userI
 		writeProblem(w, http.StatusInternalServerError, "internal error")
 		return
 	}
-	apiKey := &callerAPIKey{ID: key.ID.String(), Name: key.Name, Role: key.Role}
+	apiKey := &callerAPIKey{ID: key.ID.String(), Name: key.Name, Role: key.Role, Scope: keyScope}
 	if key.ExpiresAt.Valid {
 		s := key.ExpiresAt.Time.UTC().Format(time.RFC3339)
 		apiKey.ExpiresAt = &s

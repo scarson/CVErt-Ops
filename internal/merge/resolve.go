@@ -72,6 +72,9 @@ type ResolvedCVE struct {
 	CWEIDs                []string // sorted, deduped union across all sources
 	ExploitAvailable      bool
 	InCISAKEV             bool
+	KEVRansomwareUse      bool       // false whenever InCISAKEV is false
+	KEVDateAdded          *time.Time // nil whenever InCISAKEV is false
+	KEVDueDate            *time.Time // nil whenever InCISAKEV is false
 	IsWithdrawn           bool
 
 	// Child table data.
@@ -193,6 +196,19 @@ func resolve(sources []generated.CveSource) (ResolvedCVE, error) {
 		if p.InCISAKEV != nil && *p.InCISAKEV {
 			r.InCISAKEV = true
 			break
+		}
+	}
+
+	// --- KEV ransomware use and dates: ransomware use if any source asserts
+	//     it; the earliest date added and the latest due date. All three follow
+	//     in_cisa_kev, so a CVE not in KEV carries none of them. ---
+	if r.InCISAKEV {
+		for _, p := range patches {
+			if p.KEVRansomwareUse != nil && *p.KEVRansomwareUse {
+				r.KEVRansomwareUse = true
+			}
+			r.KEVDateAdded = earliest(r.KEVDateAdded, p.KEVDateAdded)
+			r.KEVDueDate = latest(r.KEVDueDate, p.KEVDueDate)
 		}
 	}
 

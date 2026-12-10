@@ -759,12 +759,21 @@
           },
           "role": {
             "type": "string"
+          },
+          "scope": {
+            "description": "What the key may call: full, or watch for watchlist upkeep and read routes only.",
+            "enum": [
+              "full",
+              "watch"
+            ],
+            "type": "string"
           }
         },
         "required": [
           "id",
           "name",
           "role",
+          "scope",
           "created_at"
         ],
         "type": "object"
@@ -1086,6 +1095,20 @@
           "in_cisa_kev": {
             "type": "boolean"
           },
+          "kev_date_added": {
+            "description": "Date CISA added the CVE to the KEV catalog (YYYY-MM-DD). Absent when the CVE is not in KEV.",
+            "format": "date",
+            "type": "string"
+          },
+          "kev_due_date": {
+            "description": "Date by which CISA requires US federal agencies to remediate the CVE (YYYY-MM-DD). Absent when the CVE is not in KEV.",
+            "format": "date",
+            "type": "string"
+          },
+          "kev_ransomware_use": {
+            "description": "CISA KEV records known use of this vulnerability in ransomware campaigns. False when the CVE is not in KEV.",
+            "type": "boolean"
+          },
           "references": {
             "items": {
               "$ref": "#/components/schemas/ReferenceResponse"
@@ -1111,7 +1134,8 @@
           "cvss_score_diverges",
           "cwe_ids",
           "exploit_available",
-          "in_cisa_kev"
+          "in_cisa_kev",
+          "kev_ransomware_use"
         ],
         "type": "object"
       },
@@ -1160,6 +1184,20 @@
           "in_cisa_kev": {
             "type": "boolean"
           },
+          "kev_date_added": {
+            "description": "Date CISA added the CVE to the KEV catalog (YYYY-MM-DD). Absent when the CVE is not in KEV.",
+            "format": "date",
+            "type": "string"
+          },
+          "kev_due_date": {
+            "description": "Date by which CISA requires US federal agencies to remediate the CVE (YYYY-MM-DD). Absent when the CVE is not in KEV.",
+            "format": "date",
+            "type": "string"
+          },
+          "kev_ransomware_use": {
+            "description": "CISA KEV records known use of this vulnerability in ransomware campaigns. False when the CVE is not in KEV.",
+            "type": "boolean"
+          },
           "severity": {
             "type": "string"
           },
@@ -1174,7 +1212,8 @@
           "cvss_score_diverges",
           "cwe_ids",
           "exploit_available",
-          "in_cisa_kev"
+          "in_cisa_kev",
+          "kev_ransomware_use"
         ],
         "type": "object"
       },
@@ -1233,12 +1272,21 @@
               "admin"
             ],
             "type": "string"
+          },
+          "scope": {
+            "description": "What the key may call. full: every route its role allows. watch: only watchlist upkeep and read routes; other routes answer 403 with problem type urn:cvert:error:key_scope.",
+            "enum": [
+              "full",
+              "watch"
+            ],
+            "type": "string"
           }
         },
         "required": [
           "id",
           "name",
           "role",
+          "scope",
           "expires_at"
         ],
         "type": "object"
@@ -2047,6 +2095,14 @@
           },
           "role": {
             "type": "string"
+          },
+          "scope": {
+            "description": "What the key may call. full: every route its role allows. watch: only watchlist upkeep and read routes; a watch key must have role member, and other routes answer 403 with problem type urn:cvert:error:key_scope. Omitted means full.",
+            "enum": [
+              "full",
+              "watch"
+            ],
+            "type": "string"
           }
         },
         "required": [
@@ -2084,12 +2140,21 @@
           },
           "role": {
             "type": "string"
+          },
+          "scope": {
+            "description": "What the key may call: full, or watch for watchlist upkeep and read routes only.",
+            "enum": [
+              "full",
+              "watch"
+            ],
+            "type": "string"
           }
         },
         "required": [
           "id",
           "name",
           "role",
+          "scope",
           "raw_key",
           "created_at"
         ],
@@ -5907,7 +5972,7 @@
     },
     "securitySchemes": {
       "bearerAuth": {
-        "description": "An API key (cvo_...) in the Authorization header. Keys are never accepted in a query parameter.",
+        "description": "An API key (cvo_...) in the Authorization header. Keys are never accepted in a query parameter. A watch-scoped key gets 403 with problem type urn:cvert:error:key_scope on any route outside its allow-list.",
         "scheme": "bearer",
         "type": "http"
       },
@@ -8395,6 +8460,26 @@
             "name": "exploit_available",
             "schema": {
               "description": "Filter by exploit availability: 'true', 'false', or empty for no filter",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Filter by known ransomware campaign use recorded in CISA KEV: 'true', 'false' (includes CVEs not in KEV), or empty for no filter",
+            "explode": false,
+            "in": "query",
+            "name": "kev_ransomware_use",
+            "schema": {
+              "description": "Filter by known ransomware campaign use recorded in CISA KEV: 'true', 'false' (includes CVEs not in KEV), or empty for no filter",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Filter CVEs added to CISA KEV on or after this date (YYYY-MM-DD, read as 00:00 UTC); excludes CVEs not in KEV; empty = no filter",
+            "explode": false,
+            "in": "query",
+            "name": "kev_added_since",
+            "schema": {
+              "description": "Filter CVEs added to CISA KEV on or after this date (YYYY-MM-DD, read as 00:00 UTC); excludes CVEs not in KEV; empty = no filter",
               "type": "string"
             }
           },

@@ -6,8 +6,9 @@
 // exploit-known flag. Description and CVSS data from KEV is stored in cve_sources
 // but defers to NVD/MITRE at resolution time.
 //
-// Cursor format: {"catalog_version": "2024.09.03", "date_released": "..."}
-// Short-circuits processing when catalogVersion is unchanged.
+// Cursor format: {"catalog_version": "2024.09.03", "date_released": "...", "patch_version": 1}
+// Short-circuits processing when catalogVersion is unchanged and the cursor's
+// patch version is patchVersion.
 package kev
 
 import (
@@ -32,12 +33,22 @@ const (
 
 	// feedURL is the CISA KEV JSON catalog endpoint.
 	feedURL = "https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json"
+
+	// patchVersion identifies the set of fields in the patches this adapter
+	// emits. The cursor records the patch version the stored KEV source rows
+	// were written with. A stored cursor whose patch version differs from
+	// patchVersion makes the adapter emit the whole catalogue, so every stored
+	// KEV source row is rewritten with the fields this adapter emits.
+	patchVersion = 1
 )
 
 // Cursor is the JSON-serializable sync state for the KEV adapter.
+// PatchVersion is the patch version the stored KEV source rows were written
+// with, and 0 when the cursor records none.
 type Cursor struct {
 	CatalogVersion string `json:"catalog_version"`
 	DateReleased   string `json:"date_released"`
+	PatchVersion   int    `json:"patch_version,omitempty"`
 }
 
 // Adapter implements feed.FeedAdapter for the CISA KEV catalog.
@@ -60,10 +71,13 @@ func New(client *http.Client) *Adapter {
 
 // Fetch downloads the KEV catalog and returns CanonicalPatches with
 // InCISAKEV = true. Returns an empty Patches slice when catalogVersion
-// is unchanged from the stored cursor (nothing new to process).
+// is unchanged from the stored cursor and the stored cursor's patch version
+// is patchVersion (nothing new to process).
 //
-// NextCursor is always nil — KEV is a single-file, non-paginated feed.
-// The caller persists Cursor{CatalogVersion, DateReleased} after each run.
+// KEV is a single-file, non-paginated feed. NextCursor holds
+// Cursor{CatalogVersion, DateReleased, PatchVersion}, which the caller
+// persists after each run. When the catalogue could not be read in full,
+// NextCursor is the stored cursor (see parseKEV).
 func (a *Adapter) Fetch(ctx context.Context, cursorJSON json.RawMessage) (*feed.FetchResult, error) {
 	var cur Cursor
 	if len(cursorJSON) > 0 {
@@ -94,7 +108,7 @@ func (a *Adapter) Fetch(ctx context.Context, cursorJSON json.RawMessage) (*feed.
 	fetchedAt := time.Now().UTC()
 
 	const maxKEVSize = 20 << 20 // 20 MB
-	patches, newCatalogVersion, newDateReleased, err := parseKEV(io.LimitReader(resp.Body, maxKEVSize), cur.CatalogVersion)
+	patches, nextCursor, err := parseKEV(io.LimitReader(resp.Body, maxKEVSize), cur)
 	if err != nil {
 		return nil, fmt.Errorf("kev: parse feed: %w", err)
 	}
@@ -102,10 +116,6 @@ func (a *Adapter) Fetch(ctx context.Context, cursorJSON json.RawMessage) (*feed.
 	// Marshal the new cursor so the handler can persist it to feed_sync_state.
 	// We always return a non-nil NextCursor for KEV so the handler knows what to save;
 	// the caller must not call Fetch again immediately — it re-enqueues via scheduling.
-	nextCursor := Cursor{
-		CatalogVersion: newCatalogVersion,
-		DateReleased:   newDateReleased,
-	}
 	nextCursorJSON, err := json.Marshal(nextCursor)
 	if err != nil {
 		return nil, fmt.Errorf("kev: marshal cursor: %w", err)
@@ -140,17 +150,23 @@ type kevRecord struct {
 	CWEs                       json.RawMessage `json:"cwes"` // absent, null, or []string
 }
 
-// parseKEV streams the KEV JSON feed, returns patches and the catalog metadata.
-// If storedVersion matches the incoming catalogVersion, returns nil patches
+// parseKEV streams the KEV JSON feed and returns patches and the cursor for
+// the next run. If the stored cursor's catalog version matches the incoming
+// catalogVersion and its patch version is patchVersion, returns nil patches
 // (short-circuit: nothing changed).
 //
+// The next cursor records the served catalogue only when the vulnerabilities
+// array was read to its end. When a JSON syntax error stops the stream, or the
+// feed has no complete array, parseKEV returns the records read so far and the
+// stored cursor unchanged, so the next run emits the catalogue in full.
+//
 //nolint:cyclop // streaming JSON navigation is inherently branchy
-func parseKEV(body interface{ Read([]byte) (int, error) }, storedVersion string) (
+func parseKEV(body interface{ Read([]byte) (int, error) }, stored Cursor) (
 	patches []feed.CanonicalPatch,
-	catalogVersion string,
-	dateReleased string,
+	next Cursor,
 	err error,
 ) {
+	var catalogVersion, dateReleased string
 	dec := json.NewDecoder(body)
 
 	// The top-level structure is a JSON object. Navigate it by consuming tokens
@@ -163,11 +179,12 @@ func parseKEV(body interface{ Read([]byte) (int, error) }, storedVersion string)
 
 	// Consume opening '{'
 	if _, err = dec.Token(); err != nil {
-		return nil, "", "", fmt.Errorf("consume opening brace: %w", err)
+		return nil, Cursor{}, fmt.Errorf("consume opening brace: %w", err)
 	}
 
 	var (
 		inVulnArray  bool
+		arrayRead    bool // the vulnerabilities array was read to its closing ']'
 		gotVersion   bool
 		gotReleased  bool
 		syntaxBroken bool
@@ -176,7 +193,7 @@ func parseKEV(body interface{ Read([]byte) (int, error) }, storedVersion string)
 	for dec.More() {
 		key, err := dec.Token()
 		if err != nil {
-			return nil, "", "", fmt.Errorf("read key token: %w", err)
+			return nil, Cursor{}, fmt.Errorf("read key token: %w", err)
 		}
 
 		keyStr, ok := key.(string)
@@ -184,7 +201,7 @@ func parseKEV(body interface{ Read([]byte) (int, error) }, storedVersion string)
 			// Non-string key — consume the value and continue.
 			var discard json.RawMessage
 			if err := dec.Decode(&discard); err != nil {
-				return nil, "", "", fmt.Errorf("discard value: %w", err)
+				return nil, Cursor{}, fmt.Errorf("discard value: %w", err)
 			}
 			continue
 		}
@@ -192,31 +209,41 @@ func parseKEV(body interface{ Read([]byte) (int, error) }, storedVersion string)
 		switch keyStr {
 		case "catalogVersion":
 			if err := dec.Decode(&catalogVersion); err != nil {
-				return nil, "", "", fmt.Errorf("decode catalogVersion: %w", err)
+				return nil, Cursor{}, fmt.Errorf("decode catalogVersion: %w", err)
 			}
 			gotVersion = true
 
 		case "dateReleased":
 			if err := dec.Decode(&dateReleased); err != nil {
-				return nil, "", "", fmt.Errorf("decode dateReleased: %w", err)
+				return nil, Cursor{}, fmt.Errorf("decode dateReleased: %w", err)
 			}
 			gotReleased = true
 
 		case "vulnerabilities":
 			inVulnArray = true
-			// Consume opening '['.
-			if _, err := dec.Token(); err != nil {
-				return nil, "", "", fmt.Errorf("consume vulnerabilities '[': %w", err)
+			// Consume opening '['. Any other value (null, an object, a scalar)
+			// is skipped and leaves arrayRead false, so the stored cursor is kept.
+			open, err := dec.Token()
+			if err != nil {
+				return nil, Cursor{}, fmt.Errorf("consume vulnerabilities '[': %w", err)
+			}
+			if open != json.Delim('[') {
+				if err := skipValue(dec, open); err != nil {
+					return nil, Cursor{}, fmt.Errorf("skip vulnerabilities value: %w", err)
+				}
+				slog.Warn("vulnerabilities is not an array, keeping the stored cursor",
+					"feed", SourceName, "first_token", fmt.Sprint(open))
+				continue
 			}
 
-			// Short-circuit: if catalogVersion matched and we already have it,
-			// skip the array. Otherwise stream records.
-			if gotVersion && catalogVersion == storedVersion {
+			// Short-circuit: if catalogVersion matched and the stored rows were
+			// written with patchVersion, skip the array. Otherwise stream records.
+			if gotVersion && catalogVersion == stored.CatalogVersion && stored.PatchVersion == patchVersion {
 				// Drain the array tokens so the decoder doesn't break.
 				var discard json.RawMessage
 				for dec.More() {
 					if err := dec.Decode(&discard); err != nil {
-						return nil, "", "", fmt.Errorf("drain skipped array: %w", err)
+						return nil, Cursor{}, fmt.Errorf("drain skipped array: %w", err)
 					}
 				}
 			} else {
@@ -235,7 +262,7 @@ func parseKEV(body interface{ Read([]byte) (int, error) }, storedVersion string)
 						// returns it again, so the fetch fails and is tried again.
 						var typeErr *json.UnmarshalTypeError
 						if !errors.As(err, &typeErr) {
-							return nil, "", "", fmt.Errorf("decode vulnerability: %w", err)
+							return nil, Cursor{}, fmt.Errorf("decode vulnerability: %w", err)
 						}
 						slog.Warn("skipping malformed record in feed stream",
 							"feed", SourceName, "error", err)
@@ -250,20 +277,27 @@ func parseKEV(body interface{ Read([]byte) (int, error) }, storedVersion string)
 				}
 			}
 			if syntaxBroken {
-				return patches, catalogVersion, dateReleased, nil
+				// The records read so far are merged, but the catalogue is not
+				// done: keep the stored cursor so the next run emits it in full.
+				return patches, stored, nil
 			}
 
 			// Consume closing ']'.
-			if _, err := dec.Token(); err != nil {
-				return nil, "", "", fmt.Errorf("consume vulnerabilities ']': %w", err)
+			closing, err := dec.Token()
+			if err != nil {
+				return nil, Cursor{}, fmt.Errorf("consume vulnerabilities ']': %w", err)
+			}
+			if closing != json.Delim(']') {
+				return nil, Cursor{}, fmt.Errorf("vulnerabilities array closed by %v, want ']'", closing)
 			}
 			_ = inVulnArray // mark navigated
+			arrayRead = true
 
 		default:
 			// Unknown key: discard value.
 			var discard json.RawMessage
 			if err := dec.Decode(&discard); err != nil {
-				return nil, "", "", fmt.Errorf("discard unknown key %q: %w", keyStr, err)
+				return nil, Cursor{}, fmt.Errorf("discard unknown key %q: %w", keyStr, err)
 			}
 		}
 	}
@@ -271,7 +305,36 @@ func parseKEV(body interface{ Read([]byte) (int, error) }, storedVersion string)
 	_ = gotVersion
 	_ = gotReleased
 
-	return patches, catalogVersion, dateReleased, nil
+	if !arrayRead {
+		slog.Warn("no complete vulnerabilities array in feed, keeping the stored cursor",
+			"feed", SourceName, "catalog_version", catalogVersion)
+		return patches, stored, nil
+	}
+	return patches, Cursor{CatalogVersion: catalogVersion, DateReleased: dateReleased, PatchVersion: patchVersion}, nil
+}
+
+// skipValue consumes the rest of the JSON value whose first token, first, the
+// decoder has already read. A scalar is complete in its one token. An object or
+// array is read to its matching closing delimiter.
+func skipValue(dec *json.Decoder, first json.Token) error {
+	depth := 0
+	for tok := first; ; {
+		if d, ok := tok.(json.Delim); ok {
+			switch d {
+			case '[', '{':
+				depth++
+			case ']', '}':
+				depth--
+			}
+		}
+		if depth == 0 {
+			return nil
+		}
+		var err error
+		if tok, err = dec.Token(); err != nil {
+			return err
+		}
+	}
 }
 
 // recordToPatch converts a KEV record to a CanonicalPatch.
@@ -282,12 +345,16 @@ func recordToPatch(rec kevRecord) *feed.CanonicalPatch {
 
 	cveID := strings.Clone(feed.StripNullBytes(rec.CVEID))
 	kevTrue := true
+	ransomwareUse := feed.StripNullBytes(rec.KnownRansomwareCampaignUse) == "Known"
 
 	patch := &feed.CanonicalPatch{
 		CVEID:            cveID,
 		SourceID:         cveID,
 		InCISAKEV:        &kevTrue,
 		ExploitAvailable: &kevTrue, // KEV entries have known exploits
+		KEVRansomwareUse: &ransomwareUse,
+		KEVDateAdded:     calendarDate(rec.DateAdded),
+		KEVDueDate:       calendarDate(rec.DueDate),
 	}
 
 	// DatePublished from KEV's dateAdded (best available published date for KEV-only CVEs).
@@ -308,7 +375,7 @@ func recordToPatch(rec kevRecord) *feed.CanonicalPatch {
 	enrichmentData, err := json.Marshal(map[string]any{
 		"required_action": feed.StripNullBytes(rec.RequiredAction),
 		"due_date":        feed.StripNullBytes(rec.DueDate),
-		"ransomware_use":  feed.StripNullBytes(rec.KnownRansomwareCampaignUse) == "Known",
+		"ransomware_use":  ransomwareUse,
 		"vendor_project":  feed.StripNullBytes(rec.VendorProject),
 		"product":         feed.StripNullBytes(rec.Product),
 		"notes":           feed.StripNullBytes(rec.Notes),
@@ -320,6 +387,18 @@ func recordToPatch(rec kevRecord) *feed.CanonicalPatch {
 	}
 
 	return patch
+}
+
+// calendarDate parses a KEV date (published as YYYY-MM-DD) and returns 00:00
+// UTC on that calendar date. A timestamp is reduced to its calendar date in
+// UTC. Returns nil for an empty or malformed value.
+func calendarDate(s string) *time.Time {
+	t := feed.ParseTimePtr(s)
+	if t == nil {
+		return nil
+	}
+	d := time.Date(t.Year(), t.Month(), t.Day(), 0, 0, 0, 0, time.UTC)
+	return &d
 }
 
 // extractCWEs parses the polymorphic cwes field.

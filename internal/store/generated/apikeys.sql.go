@@ -15,9 +15,9 @@ import (
 
 const createAPIKey = `-- name: CreateAPIKey :one
 
-INSERT INTO api_keys (org_id, created_by_user_id, key_hash, name, role, expires_at)
-VALUES ($1, $2, $3, $4, $5, $6)
-RETURNING id, org_id, created_by_user_id, key_hash, name, role, expires_at, last_used_at, created_at, revoked_at
+INSERT INTO api_keys (org_id, created_by_user_id, key_hash, name, role, scope, expires_at)
+VALUES ($1, $2, $3, $4, $5, $6, $7)
+RETURNING id, org_id, created_by_user_id, key_hash, name, role, expires_at, last_used_at, created_at, revoked_at, scope
 `
 
 type CreateAPIKeyParams struct {
@@ -26,6 +26,7 @@ type CreateAPIKeyParams struct {
 	KeyHash         string
 	Name            string
 	Role            string
+	Scope           string
 	ExpiresAt       sql.NullTime
 }
 
@@ -38,6 +39,7 @@ func (q *Queries) CreateAPIKey(ctx context.Context, arg CreateAPIKeyParams) (Api
 		arg.KeyHash,
 		arg.Name,
 		arg.Role,
+		arg.Scope,
 		arg.ExpiresAt,
 	)
 	var i ApiKey
@@ -52,12 +54,13 @@ func (q *Queries) CreateAPIKey(ctx context.Context, arg CreateAPIKeyParams) (Api
 		&i.LastUsedAt,
 		&i.CreatedAt,
 		&i.RevokedAt,
+		&i.Scope,
 	)
 	return i, err
 }
 
 const getOrgAPIKey = `-- name: GetOrgAPIKey :one
-SELECT id, org_id, created_by_user_id, key_hash, name, role, expires_at, last_used_at, created_at, revoked_at
+SELECT id, org_id, created_by_user_id, key_hash, name, role, expires_at, last_used_at, created_at, revoked_at, scope
 FROM api_keys WHERE id = $1 AND org_id = $2 LIMIT 1
 `
 
@@ -80,12 +83,13 @@ func (q *Queries) GetOrgAPIKey(ctx context.Context, arg GetOrgAPIKeyParams) (Api
 		&i.LastUsedAt,
 		&i.CreatedAt,
 		&i.RevokedAt,
+		&i.Scope,
 	)
 	return i, err
 }
 
 const listOrgAPIKeys = `-- name: ListOrgAPIKeys :many
-SELECT id, name, role, expires_at, last_used_at, created_at, revoked_at
+SELECT id, name, role, scope, expires_at, last_used_at, created_at, revoked_at
 FROM api_keys
 WHERE org_id = $1
 ORDER BY created_at DESC
@@ -95,6 +99,7 @@ type ListOrgAPIKeysRow struct {
 	ID         uuid.UUID
 	Name       string
 	Role       string
+	Scope      string
 	ExpiresAt  sql.NullTime
 	LastUsedAt sql.NullTime
 	CreatedAt  time.Time
@@ -114,6 +119,7 @@ func (q *Queries) ListOrgAPIKeys(ctx context.Context, orgID uuid.UUID) ([]ListOr
 			&i.ID,
 			&i.Name,
 			&i.Role,
+			&i.Scope,
 			&i.ExpiresAt,
 			&i.LastUsedAt,
 			&i.CreatedAt,
@@ -133,7 +139,7 @@ func (q *Queries) ListOrgAPIKeys(ctx context.Context, orgID uuid.UUID) ([]ListOr
 }
 
 const lookupAPIKey = `-- name: LookupAPIKey :one
-SELECT id, org_id, created_by_user_id, key_hash, name, role, expires_at, last_used_at, created_at, revoked_at FROM api_keys
+SELECT id, org_id, created_by_user_id, key_hash, name, role, expires_at, last_used_at, created_at, revoked_at, scope FROM api_keys
 WHERE key_hash = $1
   AND revoked_at IS NULL
   AND (expires_at IS NULL OR expires_at > now())
@@ -155,12 +161,13 @@ func (q *Queries) LookupAPIKey(ctx context.Context, keyHash string) (ApiKey, err
 		&i.LastUsedAt,
 		&i.CreatedAt,
 		&i.RevokedAt,
+		&i.Scope,
 	)
 	return i, err
 }
 
 const lookupAPIKeyByHash = `-- name: LookupAPIKeyByHash :one
-SELECT id, org_id, created_by_user_id, key_hash, name, role, expires_at, last_used_at, created_at, revoked_at FROM api_keys
+SELECT id, org_id, created_by_user_id, key_hash, name, role, expires_at, last_used_at, created_at, revoked_at, scope FROM api_keys
 WHERE key_hash = $1
 LIMIT 1
 `
@@ -181,6 +188,7 @@ func (q *Queries) LookupAPIKeyByHash(ctx context.Context, keyHash string) (ApiKe
 		&i.LastUsedAt,
 		&i.CreatedAt,
 		&i.RevokedAt,
+		&i.Scope,
 	)
 	return i, err
 }

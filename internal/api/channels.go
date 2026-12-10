@@ -33,13 +33,13 @@ import (
 type createChannelBody struct {
 	Name   string          `json:"name"`
 	Type   string          `json:"type"`
-	Config json.RawMessage `json:"config" doc:"A JSON object. Webhook channels take url (required, not blank) and custom_headers (an object of header names to string values); email channels take recipients (an array of 1 to 50 RFC 5322 addresses, no address twice). Key names are case-sensitive, and any other key is refused. A custom header name must be an HTTP token and differ from the other names by more than letter case; a value must not contain a control character other than tab. These names are reserved and refused: Host, Content-Type, Content-Length, Transfer-Encoding, Connection, Upgrade, Keep-Alive, Proxy-Connection, TE, Trailer, X-CVErt-Timestamp, X-CVErtOps-Signature, X-CVErtOps-Signature-Secondary."`
+	Config json.RawMessage `json:"config" doc:"A JSON object. Webhook channels take url (required, not blank), custom_headers (an object of header names to string values) and format (json for the CVErt Ops JSON body, slack for Slack Block Kit messages; when omitted, the stored config is given slack if the url's host is hooks.slack.com and json otherwise); email channels take recipients (an array of 1 to 50 RFC 5322 addresses, no address twice). Key names are case-sensitive, and any other key is refused. A custom header name must be an HTTP token and differ from the other names by more than letter case; a value must not contain a control character other than tab. These names are reserved and refused: Host, Content-Type, Content-Length, Transfer-Encoding, Connection, Upgrade, Keep-Alive, Proxy-Connection, TE, Trailer, X-CVErt-Timestamp, X-CVErtOps-Signature, X-CVErtOps-Signature-Secondary."`
 }
 
 // patchChannelBody uses pointer fields so only supplied keys are updated.
 type patchChannelBody struct {
 	Name   *string          `json:"name,omitempty"`
-	Config *json.RawMessage `json:"config,omitempty" doc:"Replaces the whole config, with the keys the channel's type takes: url (not blank) and custom_headers for webhook, recipients (1 to 50 RFC 5322 addresses, no address twice) for email. Key names are case-sensitive, and any other key is refused. A custom header name must be an HTTP token and differ from the other names by more than letter case; a value must not contain a control character other than tab. These names are reserved and refused: Host, Content-Type, Content-Length, Transfer-Encoding, Connection, Upgrade, Keep-Alive, Proxy-Connection, TE, Trailer, X-CVErt-Timestamp, X-CVErtOps-Signature, X-CVErtOps-Signature-Secondary. Masked values read from this API may be sent back to keep the stored secret while the webhook scheme and host are unchanged. A changed scheme or host needs each secret sent again."`
+	Config *json.RawMessage `json:"config,omitempty" doc:"Replaces the whole config, with the keys the channel's type takes: url (not blank), custom_headers and format (json or slack) for webhook, recipients (1 to 50 RFC 5322 addresses, no address twice) for email. Key names are case-sensitive, and any other key is refused. A custom header name must be an HTTP token and differ from the other names by more than letter case; a value must not contain a control character other than tab. These names are reserved and refused: Host, Content-Type, Content-Length, Transfer-Encoding, Connection, Upgrade, Keep-Alive, Proxy-Connection, TE, Trailer, X-CVErt-Timestamp, X-CVErtOps-Signature, X-CVErtOps-Signature-Secondary. Masked values read from this API may be sent back to keep the stored secret while the webhook scheme and host are unchanged. A changed scheme or host needs each secret sent again. A webhook config sent without format is given one as on create: slack if the url's host is hooks.slack.com, json otherwise."`
 }
 
 // ChannelEntry is the API shape of a notification channel. It is exported so
@@ -49,7 +49,7 @@ type ChannelEntry struct {
 	OrgID     string          `json:"org_id"`
 	Name      string          `json:"name"`
 	Type      string          `json:"type"`
-	Config    json.RawMessage `json:"config" doc:"Secrets are masked for every role. custom_headers keeps header names with each value replaced by [REDACTED]; url is reduced to scheme://host/***. The value of any field delivery does not read is replaced by [REDACTED]."`
+	Config    json.RawMessage `json:"config" doc:"Secrets are masked for every role. custom_headers keeps header names with each value replaced by [REDACTED]; url is reduced to scheme://host/***. A webhook format of json or slack is shown unmasked; a webhook config stored without a format is delivered as json. The value of any field delivery does not read is replaced by [REDACTED]."`
 	CreatedAt string          `json:"created_at"`
 	UpdatedAt string          `json:"updated_at"`
 }
@@ -121,6 +121,15 @@ func (srv *Server) createChannelHandler(w http.ResponseWriter, r *http.Request) 
 	if detail := srv.validateChannelConfig(req.Type, req.Config); detail != nil {
 		writeProblemWithErrors(w, http.StatusUnprocessableEntity, "validation failed", detail)
 		return
+	}
+	if req.Type == "webhook" {
+		withFormat, err := withWebhookFormat(req.Config)
+		if err != nil {
+			slog.ErrorContext(r.Context(), "set webhook format", "error", err)
+			writeProblem(w, http.StatusInternalServerError, "internal error")
+			return
+		}
+		req.Config = withFormat
 	}
 
 	row, secret, err := srv.store.CreateNotificationChannel(r.Context(), orgID, req.Name, req.Type, req.Config)
@@ -286,6 +295,15 @@ func (srv *Server) patchChannelHandler(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		params.Config = *req.Config
+		if current.Type == "webhook" {
+			withFormat, err := withWebhookFormat(params.Config)
+			if err != nil {
+				slog.ErrorContext(r.Context(), "set webhook format", "error", err)
+				writeProblem(w, http.StatusInternalServerError, "internal error")
+				return
+			}
+			params.Config = withFormat
+		}
 	}
 
 	updated, err := srv.store.UpdateNotificationChannel(r.Context(), orgID, id, params)
@@ -719,9 +737,35 @@ func (srv *Server) validateChannelConfig(chType string, config json.RawMessage) 
 // emailConfigNotObject is the message for email config that is not a JSON object.
 const emailConfigNotObject = "email config must include a recipients array"
 
+// slackWebhookHost is the host of Slack incoming webhook URLs. A webhook config
+// sent without a format is given the slack format when its url has this host.
+const slackWebhookHost = "hooks.slack.com"
+
+// withWebhookFormat returns webhook config that holds a format, so the stored
+// config shows what the channel sends. A config that has a format key is
+// returned unchanged. One without is given notify.WebhookFormatSlack when its
+// url's host is exactly slackWebhookHost, ignoring letter case, and
+// notify.WebhookFormatJSON otherwise; its other keys and values are kept.
+// Call it on config that passed validateWebhookConfig.
+func withWebhookFormat(config json.RawMessage) (json.RawMessage, error) {
+	object := decodeConfigObject(config)
+	if object == nil {
+		return nil, errors.New("webhook config is not a JSON object")
+	}
+	if _, ok := object["format"]; ok {
+		return config, nil
+	}
+	object["format"] = notify.WebhookFormatJSON
+	rawURL, _ := object["url"].(string)
+	if u, err := url.Parse(rawURL); err == nil && strings.EqualFold(u.Hostname(), slackWebhookHost) {
+		object["format"] = notify.WebhookFormatSlack
+	}
+	return json.Marshal(object)
+}
+
 // validateWebhookConfig validates webhook channel config: it must decode with
 // notify.ParseWebhookSettings, pass notify.CheckWebhookSettings (non-empty url,
-// sendable custom headers), and hold an SSRF-safe url.
+// json or slack format, sendable custom headers), and hold an SSRF-safe url.
 func validateWebhookConfig(config json.RawMessage, private notify.PrivateDestinations) *huma.ErrorDetail {
 	settings, err := notify.ParseWebhookSettings(config)
 	if err != nil {
@@ -737,6 +781,9 @@ func validateWebhookConfig(config json.RawMessage, private notify.PrivateDestina
 		}
 		if errors.Is(err, notify.ErrWebhookNoURL) {
 			return &huma.ErrorDetail{Message: notify.ErrWebhookNoURL.Error(), Location: "body.config.url"}
+		}
+		if errors.Is(err, notify.ErrWebhookFormat) {
+			return &huma.ErrorDetail{Message: notify.ErrWebhookFormat.Error(), Location: "body.config.format"}
 		}
 		return &huma.ErrorDetail{Message: "webhook config is invalid", Location: "body.config"}
 	}
@@ -788,6 +835,8 @@ func channelConfigParseError(err error, fallback string) *huma.ErrorDetail {
 		return &huma.ErrorDetail{Message: validation.MsgUnexpectedProperty, Location: jsonLocation("body.config", ptr)}
 	case ptr == "/url":
 		return &huma.ErrorDetail{Message: notify.ErrWebhookNoURL.Error(), Location: "body.config.url"}
+	case ptr == "/format":
+		return &huma.ErrorDetail{Message: notify.ErrWebhookFormat.Error(), Location: "body.config.format"}
 	case ptr == "/custom_headers":
 		return &huma.ErrorDetail{Message: "custom_headers must be an object of header names to strings", Location: "body.config.custom_headers"}
 	case strings.HasPrefix(string(ptr), "/custom_headers/"):

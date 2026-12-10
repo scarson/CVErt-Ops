@@ -5,6 +5,8 @@ package audit
 import (
 	"net/url"
 	"strings"
+
+	"github.com/scarson/cvert-ops/internal/notify"
 )
 
 // sensitiveKeywords are case-insensitive substrings that trigger redaction.
@@ -22,8 +24,9 @@ const RedactedValue = "[REDACTED]"
 
 // RedactChannelConfig returns a copy of a notification channel's config with
 // secrets masked. Audit records and API responses both show this view. Config
-// accepts any keys and delivery reads only url, custom_headers and recipients,
-// so the value of any other key is masked whole: its shape cannot be trusted.
+// accepts any keys and delivery reads only url, custom_headers, format and
+// recipients, so the value of any other key is masked whole: its shape cannot be
+// trusted. format is shown only when it is one of the webhook format names.
 func RedactChannelConfig(config map[string]any) map[string]any {
 	out := make(map[string]any, len(config))
 	for k, v := range config {
@@ -37,6 +40,8 @@ func RedactChannelConfig(config map[string]any) map[string]any {
 			}
 			out[k] = RedactedValue
 		case k == "recipients" && isAddressList(v):
+			out[k] = v
+		case k == "format" && (v == notify.WebhookFormatJSON || v == notify.WebhookFormatSlack):
 			out[k] = v
 		default:
 			out[k] = RedactedValue

@@ -27,13 +27,14 @@ type WebhookConfig struct {
 	SigningSecret          string
 	SigningSecretSecondary string            // non-empty during rotation grace period
 	CustomHeaders          map[string]string // applied after denylist filtering
+	Format                 string            // WebhookFormatJSON or WebhookFormatSlack; ChannelWebhookConfig never leaves it empty
 }
 
 // ChannelWebhookConfig builds the WebhookConfig for a webhook channel from its stored
 // config JSON ({"url": ..., "custom_headers": {...}}), decoded by ParseWebhookSettings,
 // and its signing secrets. Delivery and the channel test endpoint both use it so a test
 // sends exactly what a delivery would. Config the parser or CheckWebhookSettings
-// refuses is returned as an error.
+// refuses is returned as an error. A config with no format is given WebhookFormatJSON.
 func ChannelWebhookConfig(ch *store.NotificationChannelForDeliveryRow) (WebhookConfig, error) {
 	settings, err := ParseWebhookSettings(ch.Config)
 	if err != nil {
@@ -42,11 +43,16 @@ func ChannelWebhookConfig(ch *store.NotificationChannelForDeliveryRow) (WebhookC
 	if err := CheckWebhookSettings(settings); err != nil {
 		return WebhookConfig{}, err
 	}
+	format := settings.Format
+	if format == "" {
+		format = WebhookFormatJSON
+	}
 	return WebhookConfig{
 		URL:                    settings.URL,
 		SigningSecret:          ch.SigningSecret.String,
 		SigningSecretSecondary: ch.SigningSecretSecondary.String,
 		CustomHeaders:          settings.CustomHeaders,
+		Format:                 format,
 	}, nil
 }
 

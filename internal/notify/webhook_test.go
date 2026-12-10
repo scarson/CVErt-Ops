@@ -386,4 +386,30 @@ func TestChannelWebhookConfig_RefusesWhatDeliveryCannotSend(t *testing.T) {
 	headerErr, ok := errors.AsType[*notify.HeaderError](err)
 	require.True(t, ok, "error %v must be a *notify.HeaderError", err)
 	assert.Equal(t, "Host", headerErr.Name)
+
+	_, err = notify.ChannelWebhookConfig(channel(`{"url":"https://h.example/x","format":"teams"}`))
+	assert.ErrorIs(t, err, notify.ErrWebhookFormat)
+}
+
+// TestChannelWebhookConfig_Format checks the format delivery uses: a stored
+// config with no format, written before channels had one, is sent as json.
+func TestChannelWebhookConfig_Format(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name   string
+		config string
+		want   string
+	}{
+		{name: "no format", config: `{"url":"https://hooks.slack.com/services/T/B/x"}`, want: notify.WebhookFormatJSON},
+		{name: "json", config: `{"url":"https://h.example/x","format":"json"}`, want: notify.WebhookFormatJSON},
+		{name: "slack", config: `{"url":"https://h.example/x","format":"slack"}`, want: notify.WebhookFormatSlack},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			cfg, err := notify.ChannelWebhookConfig(&store.NotificationChannelForDeliveryRow{Type: "webhook", Config: json.RawMessage(tc.config)})
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, cfg.Format)
+		})
+	}
 }

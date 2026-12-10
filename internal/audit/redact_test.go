@@ -116,6 +116,33 @@ func TestRedactChannelConfig_RecipientsMustBeAddressList(t *testing.T) {
 	}
 }
 
+func TestRedactChannelConfig_Format(t *testing.T) {
+	t.Parallel()
+	for _, value := range []string{"json", "slack"} {
+		got := RedactChannelConfig(map[string]any{"format": value})
+		if got["format"] != value {
+			t.Errorf("format %q: got %v, want it shown unmasked", value, got["format"])
+		}
+	}
+	for _, value := range []any{"teams", "Slack", "Bearer abc123", float64(1), nil, map[string]any{"token": "abc"}} {
+		got := RedactChannelConfig(map[string]any{"format": value})
+		if got["format"] != RedactedValue {
+			t.Errorf("format %v: got %v, want %s", value, got["format"], RedactedValue)
+		}
+	}
+}
+
+func TestRedactSecrets_ChannelFormatShown(t *testing.T) {
+	t.Parallel()
+	got := redactSecrets("channel", map[string]any{"format": "slack", "url": "https://hooks.slack.com/services/T/B/x"})
+	if got["format"] != "slack" {
+		t.Errorf("format: got %v, want slack", got["format"])
+	}
+	if got["url"] != "https://hooks.slack.com/***" {
+		t.Errorf("url: got %v", got["url"])
+	}
+}
+
 func TestRedactChannelConfig_NonStringURLMasked(t *testing.T) {
 	t.Parallel()
 	got := RedactChannelConfig(map[string]any{"url": map[string]any{"token": "abc"}})

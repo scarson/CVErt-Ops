@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"strconv"
 
 	"github.com/scarson/cvert-ops/internal/store"
 )
@@ -29,12 +30,14 @@ func (e *chunkError) Error() string {
 
 func (e *chunkError) Unwrap() error { return e.err }
 
-// chunkDestination identifies where a chunked delivery's counted chunks went: the
-// lowercase hex SHA-256 of the channel's format and URL. It is stored as
-// chunks_destination, so progress is resumed only at the same format and URL, without
-// storing the URL a second time.
+// chunkDestination identifies where a chunked delivery's counted chunks went and how
+// they were split: the lowercase hex SHA-256 of the channel's format, its URL and the
+// number of CVEs per message. It is stored as chunks_destination, so progress is
+// resumed only at the same format and URL, without storing the URL a second time, and
+// progress counted under another chunk size starts over instead of resuming at a
+// boundary that no longer matches.
 func chunkDestination(cfg WebhookConfig) string {
-	sum := sha256.Sum256([]byte(cfg.Format + "\n" + cfg.URL))
+	sum := sha256.Sum256([]byte(cfg.Format + "\n" + cfg.URL + "\n" + strconv.Itoa(slackCVEsPerMessage)))
 	return hex.EncodeToString(sum[:])
 }
 

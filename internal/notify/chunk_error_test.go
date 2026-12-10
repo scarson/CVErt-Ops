@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -55,7 +56,7 @@ func TestChunkError_UnwrapsCause(t *testing.T) {
 func TestChunkDestination(t *testing.T) {
 	t.Parallel()
 	slack := WebhookConfig{URL: "https://hooks.slack.com/services/T/B/x", Format: WebhookFormatSlack}
-	sum := sha256.Sum256([]byte("slack\nhttps://hooks.slack.com/services/T/B/x"))
+	sum := sha256.Sum256([]byte("slack\nhttps://hooks.slack.com/services/T/B/x\n" + strconv.Itoa(slackCVEsPerMessage)))
 	if got, want := chunkDestination(slack), hex.EncodeToString(sum[:]); got != want {
 		t.Errorf("chunkDestination = %q, want %q", got, want)
 	}

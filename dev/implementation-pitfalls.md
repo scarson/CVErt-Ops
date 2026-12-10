@@ -670,9 +670,9 @@ Both steps are inside the merge transaction. If the transaction rolls back, the 
 
 **Why It Matters:** PostgreSQL `TEXT` and `JSONB` columns reject the `\x00` null byte with a fatal `ERROR: invalid byte sequence for encoding "UTF8": 0x00`. Go strings permit null bytes natively. GHSA advisories and older NVD records may contain null bytes from raw hex dumps or malformed markdown. A single null byte in a description aborts the transaction and causes the worker to retry the same "poison pill" CVE indefinitely — blocking the feed forever.
 
-**The Fix:** Before any insert, sanitize all string fields: `strings.ReplaceAll(s, "\x00", "")`, and raw JSON payloads: `bytes.ReplaceAll(payload, []byte{0}, []byte{})`.
+**The Fix:** Before any insert, sanitize all string fields: `strings.ReplaceAll(s, "\x00", "")`. Raw JSON payloads go through `feed.StorableJSON`, which `merge.Ingest` applies to every raw payload before inserting it into `cve_raw_payloads`. A byte-level `bytes.ReplaceAll(payload, []byte{0}, []byte{})` is not enough for JSON. In JSON text, U+0000 arrives as the six-character escape (a backslash followed by `u0000`), not as a 0 byte, and `jsonb` rejects it with SQLSTATE 22P05. `jsonb` also rejects invalid UTF-8 (22021) and unpaired UTF-16 surrogate escapes (22P02), and Go's decoder accepts all three. `StorableJSON` decodes and re-encodes the payload: invalid UTF-8 and unpaired surrogates become U+FFFD, and U+0000 is removed from strings and keys. A payload that is not JSON is skipped, not stored.
 
-**The Lesson:** PostgreSQL and Go have different null byte semantics. This is a known issue with vulnerability feed data. Sanitize at the adapter layer before anything touches the DB — not at query time, where it's too late to catch raw payloads.
+**The Lesson:** PostgreSQL and Go have different null byte semantics. This is a known issue with vulnerability feed data. Sanitize modeled string fields at the adapter layer before anything touches the DB. Adapters keep raw payloads as the upstream bytes, so their text is made storable once, at the merge step that inserts them: every feed and the ingest API pass through that step.
 
 ---
 

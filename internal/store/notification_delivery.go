@@ -20,7 +20,7 @@ import (
 // ClaimedDelivery is the row returned by ClaimPendingDeliveries. ClaimedAt is the
 // last_attempted_at this claim stored. The worker's writes under the claim
 // (CompleteDelivery, RetryDelivery, ExhaustDelivery, ReleaseDelivery,
-// BeginChunkedDelivery and RecordChunkSent) take the ClaimedDelivery and update the row only while it is
+// BeginChunkedDelivery, RecordChunkSent and RenewDeliveryClaim) take the ClaimedDelivery and update the row only while it is
 // still processing under that claim. When they report owned = false, stuck-delivery
 // recovery has returned the row to pending and another claim may own it: the worker
 // must stop sending and must not record a result.
@@ -254,6 +254,28 @@ func (s *Store) RecordChunkSent(ctx context.Context, claim ClaimedDelivery, dest
 	})
 	if err != nil {
 		return false, fmt.Errorf("record chunk sent: %w", err)
+	}
+	return n == 1, nil
+}
+
+// RenewDeliveryClaim confirms that the delivery is still processing under claim and
+// refreshes its updated_at. The worker calls it right before it sends each chunk of a
+// chunked delivery, so a worker that stalled after its pacing wait learns that it lost
+// the claim before it sends, and stuck-delivery recovery measures from the send. owned
+// is false, and the row unchanged, when the delivery is no longer processing under
+// claim.
+func (s *Store) RenewDeliveryClaim(ctx context.Context, claim ClaimedDelivery) (owned bool, err error) {
+	var n int64
+	err = s.withBypassTx(ctx, func(q *generated.Queries) error {
+		var err error
+		n, err = q.RenewDeliveryClaim(ctx, generated.RenewDeliveryClaimParams{
+			ID:        claim.ID,
+			ClaimedAt: claim.ClaimedAt,
+		})
+		return err
+	})
+	if err != nil {
+		return false, fmt.Errorf("renew delivery claim: %w", err)
 	}
 	return n == 1, nil
 }

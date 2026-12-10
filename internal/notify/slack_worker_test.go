@@ -451,6 +451,147 @@ func TestWorker_SlackStaleClaimStopsWithoutResult(t *testing.T) {
 	}
 }
 
+// TestWorker_SlackClaimLostAfterSlotGrantSendsNothing covers a worker that stalls after
+// its pacing wait for chunk 2 (a long GC pause, CPU starvation) past the stuck
+// threshold: stuck-delivery recovery returns the row to pending and another worker
+// claims it. The claim renewal before the send is refused, so the first worker sends
+// nothing more and writes no result over the new claim.
+func TestWorker_SlackClaimLostAfterSlotGrantSendsNothing(t *testing.T) {
+	t.Parallel()
+	s := testutil.NewTestDB(t)
+	ctx := context.Background()
+	recv := newSlackReceiver(t, nil)
+	_, _, id := queueSlackAlert(t, s, ctx, "SlackClaimLostAfterGrant", recv.URL)
+	makeDue(t, s, ctx, id)
+
+	w := newSlackTestWorker(s, 3)
+	logs := notify.CaptureLog(w)
+	// The worker holds after its pacer grants chunk 2's slot until the test has taken
+	// the claim away.
+	stalled := make(chan struct{}, 1)
+	reclaimed := make(chan struct{})
+	var reclaimedOnce sync.Once
+	resume := func() { reclaimedOnce.Do(func() { close(reclaimed) }) }
+	t.Cleanup(resume)
+	notify.AfterSlackGrant(w, 2, func() {
+		stalled <- struct{}{}
+		<-reclaimed
+	})
+	notify.StartClaim(ctx, w)
+	waitOrFail(t, stalled, "the pacer granting chunk 2's slot")
+
+	if err := s.ResetStuckDeliveries(ctx, -time.Minute); err != nil {
+		t.Fatalf("ResetStuckDeliveries: %v", err)
+	}
+	secondClaim := s.ClaimDeliveryWhenDue(t, ctx, id)
+	resume()
+	notify.WaitForDeliveries(w)
+
+	assertChunks(t, recv.received(), 1)
+	assertLogged(t, logs, slog.LevelWarn, "delivery no longer processing under this claim; result not recorded",
+		"id="+id.String(), `result="sending stopped"`)
+	st := readSlackDelivery(t, s, ctx, id)
+	if st.status != "processing" || st.attemptCount != 0 || st.chunksSent != 1 || st.lastError.Valid {
+		t.Errorf("delivery = status %q, attempt_count %d, chunks_sent %d, last_error %v; want processing, 0, 1, NULL",
+			st.status, st.attemptCount, st.chunksSent, st.lastError)
+	}
+	if !st.lastAttemptedAt.Time.Equal(secondClaim.ClaimedAt) {
+		t.Errorf("last_attempted_at = %v, want the second claim's %v", st.lastAttemptedAt.Time, secondClaim.ClaimedAt)
+	}
+}
+
+// TestWorker_SlackClaimRenewalFailureRetriesUnsentChunk checks that a database error
+// renewing the claim before chunk 2 sends nothing for that chunk and fails the attempt
+// with the chunk named; the retry sends chunk 2 and the rest, so no chunk is sent twice.
+func TestWorker_SlackClaimRenewalFailureRetriesUnsentChunk(t *testing.T) {
+	t.Parallel()
+	s := testutil.NewTestDB(t)
+	ctx := context.Background()
+	recv := newSlackReceiver(t, nil)
+	_, _, id := queueSlackAlert(t, s, ctx, "SlackRenewalFailure", recv.URL)
+
+	w := newSlackTestWorker(s, 3)
+	notify.FailClaimRenewalOnce(w, 2, errors.New("connection reset by peer"))
+	logs := notify.CaptureLog(w)
+	runClaimUntilAttempted(t, s, ctx, w)
+
+	assertChunks(t, recv.received(), 1)
+	st := readSlackDelivery(t, s, ctx, id)
+	if st.status != "pending" || st.attemptCount != 1 || st.chunksSent != 1 {
+		t.Errorf("after failed renewal: status = %q, attempt_count = %d, chunks_sent = %d, want pending, 1, 1",
+			st.status, st.attemptCount, st.chunksSent)
+	}
+	const wantErr = "chunk 2 of 3: renew claim: connection reset by peer"
+	if st.lastError.String != wantErr {
+		t.Errorf("last_error = %q, want %q", st.lastError.String, wantErr)
+	}
+	assertDeliveryFailedLogged(t, logs, id, wantErr)
+	if want := "chunk 2 of 3: " + notify.ErrCauseWithheld.Error(); st.lastErrorForOrg.String != want {
+		t.Errorf("last_error_for_org = %q, want %q", st.lastErrorForOrg.String, want)
+	}
+
+	retryNow(t, s, ctx, w, id)
+
+	assertChunks(t, recv.received(), 1, 2, 3)
+	if st := readSlackDelivery(t, s, ctx, id); st.status != "succeeded" || st.chunksSent != 3 {
+		t.Errorf("after retry: status = %q, chunks_sent = %d, want succeeded with 3", st.status, st.chunksSent)
+	}
+}
+
+// deadlineRecorder is an http.RoundTripper that records, for each request, how long
+// before its context's deadline it was sent, and whether it had one.
+type deadlineRecorder struct {
+	mu        sync.Mutex
+	remaining []time.Duration // -1 for a request with no deadline
+}
+
+func (d *deadlineRecorder) RoundTrip(req *http.Request) (*http.Response, error) {
+	remaining := time.Duration(-1)
+	if deadline, ok := req.Context().Deadline(); ok {
+		remaining = time.Until(deadline)
+	}
+	d.mu.Lock()
+	d.remaining = append(d.remaining, remaining)
+	d.mu.Unlock()
+	return http.DefaultTransport.RoundTrip(req)
+}
+
+// TestWorker_SlackChunkRequestHasDeadline checks that each chunk's request carries a
+// deadline of at most the webhook client timeout, even from a client with no timeout of
+// its own, so no request outlives the claim.
+func TestWorker_SlackChunkRequestHasDeadline(t *testing.T) {
+	t.Parallel()
+	s := testutil.NewTestDB(t)
+	ctx := context.Background()
+	recv := newSlackReceiver(t, nil)
+	_, _, id := queueSlackAlert(t, s, ctx, "SlackChunkDeadline", recv.URL)
+
+	recorder := &deadlineRecorder{}
+	w := newTestWorker(s, &http.Client{Transport: recorder}, notify.WorkerConfig{
+		ClaimBatchSize:      10,
+		MaxAttempts:         3,
+		BackoffBaseSeconds:  1,
+		MaxConcurrentPerOrg: 4,
+	})
+	notify.UseSlackPacer(w, time.Second, notify.NewSteppingClock(pacerStart, 0))
+	runClaimUntilAttempted(t, s, ctx, w)
+
+	assertChunks(t, recv.received(), 1, 2, 3)
+	recorder.mu.Lock()
+	defer recorder.mu.Unlock()
+	if len(recorder.remaining) != 3 {
+		t.Fatalf("requests = %d, want 3", len(recorder.remaining))
+	}
+	for i, remaining := range recorder.remaining {
+		if remaining < 0 || remaining > notify.WebhookClientTimeout {
+			t.Errorf("chunk %d sent %v before its deadline (-1: none), want a deadline within %v", i+1, remaining, notify.WebhookClientTimeout)
+		}
+	}
+	if st := readSlackDelivery(t, s, ctx, id); st.status != "succeeded" {
+		t.Errorf("status = %q, want succeeded", st.status)
+	}
+}
+
 // TestWorker_SlackProgressWriteFailureResendsChunk checks at-least-once delivery: a
 // chunk the receiver accepted whose progress write failed is sent once more on retry.
 func TestWorker_SlackProgressWriteFailureResendsChunk(t *testing.T) {

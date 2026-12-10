@@ -116,7 +116,7 @@ type CompleteDeliveryParams struct {
 }
 
 // Fenced on the worker's claim, as are RetryDelivery, ExhaustDelivery, ReleaseDelivery,
-// BeginChunkedDelivery and RecordChunkSent: the row is updated only while it is
+// BeginChunkedDelivery, RecordChunkSent and RenewDeliveryClaim: the row is updated only while it is
 // processing under the claim that set last_attempted_at = claimed_at. No row updated
 // means another worker has claimed the delivery since.
 func (q *Queries) CompleteDelivery(ctx context.Context, arg CompleteDeliveryParams) (int64, error) {
@@ -446,6 +446,29 @@ type ReleaseDeliveryParams struct {
 // stays a closed batch. Fenced on the worker's claim (see CompleteDelivery).
 func (q *Queries) ReleaseDelivery(ctx context.Context, arg ReleaseDeliveryParams) (int64, error) {
 	result, err := q.db.ExecContext(ctx, releaseDelivery, arg.DelaySeconds, arg.ID, arg.ClaimedAt)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
+const renewDeliveryClaim = `-- name: RenewDeliveryClaim :execrows
+UPDATE notification_deliveries
+SET updated_at = now()
+WHERE id = $1
+  AND status = 'processing' AND last_attempted_at = $2::timestamptz
+`
+
+type RenewDeliveryClaimParams struct {
+	ID        uuid.UUID
+	ClaimedAt time.Time
+}
+
+// Confirms the claim still owns the delivery right before a chunk is sent, and
+// refreshes updated_at so stuck-delivery recovery measures from the send. Fenced on
+// the worker's claim (see CompleteDelivery).
+func (q *Queries) RenewDeliveryClaim(ctx context.Context, arg RenewDeliveryClaimParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, renewDeliveryClaim, arg.ID, arg.ClaimedAt)
 	if err != nil {
 		return 0, err
 	}

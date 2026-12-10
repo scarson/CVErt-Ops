@@ -1812,7 +1812,8 @@ func TestClaimPendingDeliveries_ClaimedAtIsStoredAttemptTime(t *testing.T) {
 	}
 }
 
-// fencedDeliveryWrites are the terminal writes the worker makes under its claim.
+// fencedDeliveryWrites are the terminal writes the worker makes under its claim, the
+// return to pending, and the claim renewal before a chunk is sent.
 var fencedDeliveryWrites = []struct {
 	name  string
 	write func(ctx context.Context, s *testutil.TestDB, claim store.ClaimedDelivery) (bool, error)
@@ -1828,6 +1829,9 @@ var fencedDeliveryWrites = []struct {
 	}},
 	{"release", func(ctx context.Context, s *testutil.TestDB, claim store.ClaimedDelivery) (bool, error) {
 		return s.ReleaseDelivery(ctx, claim, 5)
+	}},
+	{"renew", func(ctx context.Context, s *testutil.TestDB, claim store.ClaimedDelivery) (bool, error) {
+		return s.RenewDeliveryClaim(ctx, claim)
 	}},
 }
 
@@ -2072,6 +2076,65 @@ func TestChunkProgress_KeepsDeliveryFromStuckReset(t *testing.T) {
 		t.Fatalf("RecordChunkSent = (%v, %v), want owned", owned, err)
 	}
 	assertNotReset("RecordChunkSent")
+}
+
+// TestRenewDeliveryClaim_RefreshesUpdatedAtUnderCurrentClaim covers the renewal before
+// each chunk is sent: under the current claim it refreshes updated_at and changes
+// nothing else, so stuck-delivery recovery leaves the delivery alone; under a stale
+// claim it is refused and leaves updated_at as it was.
+func TestRenewDeliveryClaim_RefreshesUpdatedAtUnderCurrentClaim(t *testing.T) {
+	t.Parallel()
+	s := testutil.NewTestDB(t)
+	ctx := context.Background()
+
+	ageDelivery := func(id uuid.UUID) {
+		t.Helper()
+		if _, err := s.DB().ExecContext(ctx,
+			`UPDATE notification_deliveries SET updated_at = now() - interval '1 hour' WHERE id = $1`, id); err != nil {
+			t.Fatalf("age delivery: %v", err)
+		}
+	}
+	updatedAgo := func(id uuid.UUID) time.Duration {
+		t.Helper()
+		var seconds float64
+		if err := s.DB().QueryRowContext(ctx,
+			`SELECT EXTRACT(EPOCH FROM now() - updated_at)::float8 FROM notification_deliveries WHERE id = $1`, id).
+			Scan(&seconds); err != nil {
+			t.Fatalf("read updated_at: %v", err)
+		}
+		return time.Duration(seconds * float64(time.Second))
+	}
+
+	stale := claimOneDelivery(t, s, ctx, "RenewClaim")
+	mustSendChunks(t, s, ctx, stale, "dest-a", 1)
+	current := reclaimStuckDelivery(t, s, ctx, stale.ID)
+
+	ageDelivery(current.ID)
+	owned, err := s.RenewDeliveryClaim(ctx, stale)
+	if err != nil || owned {
+		t.Errorf("RenewDeliveryClaim with a stale claim = (%v, %v), want (false, nil)", owned, err)
+	}
+	if ago := updatedAgo(current.ID); ago < 59*time.Minute {
+		t.Errorf("after a refused renewal updated_at is %v old, want the hour it was aged by", ago)
+	}
+
+	before := readDeliveryState(t, s, ctx, current.ID)
+	owned, err = s.RenewDeliveryClaim(ctx, current)
+	if err != nil || !owned {
+		t.Fatalf("RenewDeliveryClaim with the current claim = (%v, %v), want (true, nil)", owned, err)
+	}
+	if ago := updatedAgo(current.ID); ago > time.Minute {
+		t.Errorf("after renewal updated_at is %v old, want refreshed", ago)
+	}
+	if after := readDeliveryState(t, s, ctx, current.ID); after != before {
+		t.Errorf("renewal changed the row: %+v, want %+v", after, before)
+	}
+	if err := s.ResetStuckDeliveries(ctx, 30*time.Minute); err != nil {
+		t.Fatalf("ResetStuckDeliveries: %v", err)
+	}
+	if st := readDeliveryState(t, s, ctx, current.ID); st.status != "processing" {
+		t.Errorf("after renewal and a stuck reset: status = %q, want processing", st.status)
+	}
 }
 
 // releasedDelivery is the part of a delivery row that ReleaseDelivery must change or keep.

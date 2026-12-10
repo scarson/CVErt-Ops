@@ -63,6 +63,10 @@ type Worker struct {
 	// recordChunkSent records a chunk of a delivery as sent; it is the store's
 	// RecordChunkSent, replaced only by tests.
 	recordChunkSent func(ctx context.Context, claim store.ClaimedDelivery, destination string, sent int) (owned bool, err error)
+	// renewClaim confirms the claim and refreshes the delivery's updated_at right
+	// before a chunk is sent; it is the store's RenewDeliveryClaim, replaced only by
+	// tests.
+	renewClaim func(ctx context.Context, claim store.ClaimedDelivery) (owned bool, err error)
 }
 
 // NewWorker creates a Worker. client should be the production safeurl-wrapped client.
@@ -92,6 +96,7 @@ func NewWorker(st *store.Store, client *http.Client, cfg WorkerConfig, smtpCfg S
 		semsLastUsed:    make(map[uuid.UUID]time.Time),
 		pacer:           slackPacer,
 		recordChunkSent: st.RecordChunkSent,
+		renewClaim:      st.RenewDeliveryClaim,
 	}
 }
 

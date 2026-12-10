@@ -1,5 +1,5 @@
 // ABOUTME: Test-only hooks into Worker internals for the notify_test package.
-// ABOUTME: They replace the Slack pacer, take or record its slots, swap the logger, run one claim tick, and fail a progress write.
+// ABOUTME: They replace the Slack pacer, take, record or hook its slots, swap the logger, run one claim tick, and fail a progress write or claim renewal.
 package notify
 
 import (
@@ -49,6 +49,35 @@ func FailChunkProgressOnce(w *Worker, chunk int, err error) {
 		return record(ctx, claim, destination, sent)
 	}
 }
+
+// AfterSlackGrant makes w's Slack pacer call fn when it grants its grant-th slot,
+// counted from 1, before the message granted the slot goes on. fn runs under the
+// pacer's mutex, so it must not ask w's pacer for a slot.
+func AfterSlackGrant(w *Worker, grant int, fn func()) {
+	granted := 0 // guarded by the pacer's mutex
+	w.pacer.granted = func(string, time.Time) {
+		granted++
+		if granted == grant {
+			fn()
+		}
+	}
+}
+
+// FailClaimRenewalOnce makes w's renewal-th renewal of a claim, counted from 1, fail
+// with err. Other renewals go to the store.
+func FailClaimRenewalOnce(w *Worker, renewal int, err error) {
+	renew := w.renewClaim
+	var calls atomic.Int64
+	w.renewClaim = func(ctx context.Context, claim store.ClaimedDelivery) (bool, error) {
+		if calls.Add(1) == int64(renewal) {
+			return false, err
+		}
+		return renew(ctx, claim)
+	}
+}
+
+// WebhookClientTimeout bounds one webhook request.
+const WebhookClientTimeout = webhookClientTimeout
 
 // ChunkDestination is the chunks_destination value a delivery to cfg records.
 func ChunkDestination(cfg WebhookConfig) string {

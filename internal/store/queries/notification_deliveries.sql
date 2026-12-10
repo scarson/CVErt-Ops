@@ -22,7 +22,7 @@ WHERE id = ANY(sqlc.arg(ids)::uuid[]);
 
 -- name: CompleteDelivery :execrows
 -- Fenced on the worker's claim, as are RetryDelivery, ExhaustDelivery, ReleaseDelivery,
--- BeginChunkedDelivery and RecordChunkSent: the row is updated only while it is
+-- BeginChunkedDelivery, RecordChunkSent and RenewDeliveryClaim: the row is updated only while it is
 -- processing under the claim that set last_attempted_at = claimed_at. No row updated
 -- means another worker has claimed the delivery since.
 UPDATE notification_deliveries
@@ -95,6 +95,15 @@ WHERE id = sqlc.arg(id)
   AND status = 'processing' AND last_attempted_at = sqlc.arg(claimed_at)::timestamptz
   AND chunks_destination = sqlc.arg(destination)::text
   AND chunks_sent = sqlc.arg(sent)::integer - 1;
+
+-- name: RenewDeliveryClaim :execrows
+-- Confirms the claim still owns the delivery right before a chunk is sent, and
+-- refreshes updated_at so stuck-delivery recovery measures from the send. Fenced on
+-- the worker's claim (see CompleteDelivery).
+UPDATE notification_deliveries
+SET updated_at = now()
+WHERE id = sqlc.arg(id)
+  AND status = 'processing' AND last_attempted_at = sqlc.arg(claimed_at)::timestamptz;
 
 -- name: ResetStuckDeliveries :exec
 -- Recovery: reset processing rows that haven't been updated in $1 seconds.

@@ -5,7 +5,9 @@ package api
 import (
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 
@@ -324,6 +326,91 @@ func TestWalkRouteKeys_Duplicates(t *testing.T) {
 	}
 }
 
+// mountNodeHandlers walks routes recursively and describes every method handler registered
+// on a mount node, that is a route with SubRoutes.
+//
+// In chi v5.5.0 a handler registered on a mount's wildcard pattern after the mount (such as
+// Get("/orgs/*", h) after Route("/orgs", ...)) replaces the mount handler for its method, so
+// chi dispatches to it. chi.Walk recurses into the sub-router and never reports it, and
+// (*Mux).Find descends into the sub-router and returns a child's pattern, so the scope check
+// would apply the child's decision while the direct handler runs. For a mount, Routes()
+// reports only the "*" entry chi installs itself and hides the per-method stubs, so any other
+// key is a direct handler.
+func mountNodeHandlers(routes chi.Routes, parent string) []string {
+	var found []string
+	for _, route := range routes.Routes() {
+		if route.SubRoutes == nil {
+			continue
+		}
+		pattern := parent + route.Pattern
+		for method := range route.Handlers {
+			if method != "*" {
+				found = append(found, fmt.Sprintf("%s %s: handler registered on a mount node, which chi.Walk and Find do not see", method, pattern))
+			}
+		}
+		found = append(found, mountNodeHandlers(route.SubRoutes, pattern)...)
+	}
+	slices.Sort(found)
+	return found
+}
+
+// TestMountNodeHandlers_DirectHandlerOnMount shows, on a synthetic router, how chi v5.5.0
+// treats a handler registered on a mount's wildcard pattern (dispatch runs it, Find returns the
+// mounted child's pattern, chi.Walk does not report it), and that mountNodeHandlers reports it,
+// whether the mount comes from Route or from Mount.
+func TestMountNodeHandlers_DirectHandlerOnMount(t *testing.T) {
+	t.Parallel()
+	child := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.Header().Set("X-Handler", "child") })
+	direct := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.Header().Set("X-Handler", "direct") })
+	newOrgsRouter := func() chi.Router {
+		r := chi.NewRouter()
+		r.Get("/{org_id}/watchlists", child)
+		return r
+	}
+	cases := []struct {
+		name  string
+		mount func(apiRouter chi.Router)
+	}{
+		{"Route", func(apiRouter chi.Router) {
+			apiRouter.Route("/orgs", func(r chi.Router) { r.Get("/{org_id}/watchlists", child) })
+		}},
+		{"Mount", func(apiRouter chi.Router) { apiRouter.Mount("/orgs", newOrgsRouter()) }},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			apiRouter := chi.NewRouter()
+			tc.mount(apiRouter)
+			apiRouter.Get("/orgs/*", direct)
+			root := chi.NewRouter()
+			root.Mount("/api/v1", apiRouter)
+
+			rec := httptest.NewRecorder()
+			root.ServeHTTP(rec, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/v1/orgs/o/watchlists", nil))
+			if got := rec.Header().Get("X-Handler"); got != "direct" {
+				t.Errorf("GET /api/v1/orgs/o/watchlists ran %q, want the direct handler", got)
+			}
+			if got := root.Find(chi.NewRouteContext(), http.MethodGet, "/api/v1/orgs/o/watchlists"); got != "/api/v1/orgs/{org_id}/watchlists" {
+				t.Errorf("Find = %q, want the child's pattern", got)
+			}
+			walked, _, err := walkRouteKeys(root)
+			if err != nil {
+				t.Fatalf("walk: %v", err)
+			}
+			for key := range walked {
+				if strings.HasPrefix(key, "GET /api/v1/orgs") && key != "GET /api/v1/orgs/{org_id}/watchlists" {
+					t.Errorf("chi.Walk reported %s, want only the child route", key)
+				}
+			}
+
+			want := []string{"GET /api/v1/*/orgs/*: handler registered on a mount node, which chi.Walk and Find do not see"}
+			if got := mountNodeHandlers(root, ""); !slices.Equal(got, want) {
+				t.Errorf("mountNodeHandlers = %q, want %q", got, want)
+			}
+		})
+	}
+}
+
 // TestKeyScopeRouteInventory checks the inventory against the routes the production router
 // registers, and the scope check's decision against each entry's disposition.
 func TestKeyScopeRouteInventory(t *testing.T) {
@@ -349,6 +436,9 @@ func TestKeyScopeRouteInventory(t *testing.T) {
 		t.Fatalf("walk: %v", err)
 	}
 	for _, d := range duplicates {
+		t.Error(d)
+	}
+	for _, d := range mountNodeHandlers(root, "") {
 		t.Error(d)
 	}
 

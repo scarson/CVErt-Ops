@@ -17,6 +17,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strconv"
 	"strings"
 	"testing"
@@ -298,6 +299,54 @@ func TestSend_ErrorHidesURLPath(t *testing.T) {
 			assert.NotContains(t, err.Error(), "/services/")
 		})
 	}
+}
+
+// redirectEchoingPath returns a receiver that answers every request 302 with a Location
+// that does not parse and repeats the request's path and query, as a receiver echoing
+// the request might.
+func redirectEchoingPath(t *testing.T) *httptest.Server {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Location", "http://x/%zz"+r.URL.RequestURI())
+		w.WriteHeader(http.StatusFound)
+	}))
+	t.Cleanup(srv.Close)
+	return srv
+}
+
+// TestSend_MalformedRedirectLocationHidesURLPath checks that a 3xx answer whose Location
+// does not parse, and repeats the webhook URL's path, does not put the path in Send's
+// error: Go's client quotes the Location in its error before any redirect policy runs.
+func TestSend_MalformedRedirectLocationHidesURLPath(t *testing.T) {
+	t.Parallel()
+	srv := redirectEchoingPath(t)
+	for _, suffix := range []string{"/services/T0/B0/secret", "/services/T0/B0/secret?token=querysecret"} {
+		err := notify.Send(context.Background(), buildTestClient(), notify.WebhookConfig{URL: srv.URL + suffix}, []byte(`[]`))
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "failed to parse Location header")
+		assert.NotContains(t, err.Error(), "secret")
+		assert.NotContains(t, err.Error(), "/services/")
+		var urlErr *url.Error
+		assert.True(t, errors.As(err, &urlErr), "error %v is not a *url.Error", err)
+	}
+}
+
+// TestSend_TimeoutKeepsItsType checks that hiding the URL in a timeout's error leaves it
+// reporting a timeout.
+func TestSend_TimeoutKeepsItsType(t *testing.T) {
+	t.Parallel()
+	release := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { <-release }))
+	t.Cleanup(srv.Close)
+	t.Cleanup(func() { close(release) })
+
+	client := buildTestClient()
+	client.Timeout = 50 * time.Millisecond
+	err := notify.Send(context.Background(), client, notify.WebhookConfig{URL: srv.URL + "/services/T0/B0/secret"}, []byte(`[]`))
+	var urlErr *url.Error
+	require.True(t, errors.As(err, &urlErr), "error %v is not a *url.Error", err)
+	assert.True(t, urlErr.Timeout(), "error %v does not report a timeout", err)
+	assert.NotContains(t, err.Error(), "secret")
 }
 
 func TestRedactURL(t *testing.T) {

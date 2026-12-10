@@ -88,7 +88,7 @@ var deniedHeaders = map[string]bool{
 func Send(ctx context.Context, client *http.Client, cfg WebhookConfig, payload []byte) error {
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, cfg.URL, bytes.NewReader(payload))
 	if err != nil {
-		return fmt.Errorf("build webhook request: %w", redactErrorURL(err))
+		return fmt.Errorf("build webhook request: %w", redactErrorURL(err, cfg.URL))
 	}
 	req.Header.Set("Content-Type", "application/json")
 
@@ -119,7 +119,7 @@ func Send(ctx context.Context, client *http.Client, cfg WebhookConfig, payload [
 
 	resp, err := client.Do(req) //nolint:gosec // G107: SSRF is enforced architecturally by the safeurl-wrapped client injected at startup
 	if err != nil {
-		return fmt.Errorf("webhook POST: %w", redactErrorURL(err))
+		return fmt.Errorf("webhook POST: %w", redactErrorURL(err, cfg.URL))
 	}
 	defer resp.Body.Close() //nolint:errcheck
 	// Discard response body to allow connection reuse; cap at 4 KiB.
@@ -150,14 +150,56 @@ func RedactURL(raw string) string {
 }
 
 // redactErrorURL reduces the URL that a *url.Error in err names with RedactURL, and
-// returns err. The error text reaches last_error and the logs, and the webhook URL can
-// be a credential.
-func redactErrorURL(err error) error {
+// removes the credential-bearing parts of webhookURL from the text of the error it
+// wraps; it returns err. The error text reaches last_error and the logs, and the
+// webhook URL can be a credential. The wrapped error can repeat it: Go's client quotes
+// a 3xx answer's Location that does not parse, and a receiver can echo the request's
+// path there. The wrapped error is replaced only when its text changes, so a timeout
+// or other typed cause is kept otherwise.
+func redactErrorURL(err error, webhookURL string) error {
 	var urlErr *url.Error
-	if errors.As(err, &urlErr) {
-		urlErr.URL = RedactURL(urlErr.URL)
+	if !errors.As(err, &urlErr) {
+		return err
+	}
+	urlErr.URL = RedactURL(urlErr.URL)
+	if urlErr.Err != nil {
+		text := urlErr.Err.Error()
+		if redacted := redactURLParts(text, webhookURL); redacted != text {
+			urlErr.Err = errors.New(redacted)
+		}
 	}
 	return err
+}
+
+// redactURLParts replaces, in text, rawURL whole and without its scheme by the form
+// RedactURL gives, and its path (as written and escaped), query and user info by
+// "***". A path of "/" is left alone. A URL that does not parse is replaced only whole.
+func redactURLParts(text, rawURL string) string {
+	if rawURL == "" {
+		return text
+	}
+	masked := RedactURL(rawURL)
+	u, err := url.Parse(rawURL)
+	if err != nil {
+		return strings.ReplaceAll(text, rawURL, masked)
+	}
+	// strings.Replacer tries the old strings in argument order at each position, so
+	// the longer forms are listed first.
+	pairs := []string{rawURL, masked}
+	if rest, ok := strings.CutPrefix(rawURL, u.Scheme+"://"); ok && u.Scheme != "" {
+		pairs = append(pairs, "//"+rest, "//"+u.Host+"/***", rest, u.Host+"/***")
+	}
+	for _, part := range []string{u.User.String(), u.RawQuery} {
+		if part != "" {
+			pairs = append(pairs, part, "***")
+		}
+	}
+	for _, path := range []string{u.EscapedPath(), u.Path} {
+		if len(path) > 1 {
+			pairs = append(pairs, path, "/***")
+		}
+	}
+	return strings.NewReplacer(pairs...).Replace(text)
 }
 
 // maxRetryAfter is the longest Retry-After a delivery waits for. A 429 asking for

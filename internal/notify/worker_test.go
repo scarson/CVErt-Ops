@@ -314,6 +314,44 @@ func TestWorker_FailedDeliveryErrorHidesURLPath(t *testing.T) {
 	}
 }
 
+// TestWorker_MalformedRedirectLocationHidesURLPath verifies that a receiver answering 3xx
+// with a Location that does not parse and echoes the request path cannot put the path
+// in last_error or the log.
+func TestWorker_MalformedRedirectLocationHidesURLPath(t *testing.T) {
+	t.Parallel()
+	s := testutil.NewTestDB(t)
+	ctx := context.Background()
+
+	srv := redirectEchoingPath(t)
+	chanID := queueDeliveryForStoredConfig(t, s, ctx, "WorkerRedirectEcho", "webhook",
+		`{"url":"`+srv.URL+`/services/T0/B0/secret"}`)
+
+	w := newTestWorker(s, plainHTTPClient(), notify.WorkerConfig{
+		ClaimBatchSize:      10,
+		MaxAttempts:         3,
+		BackoffBaseSeconds:  1,
+		MaxConcurrentPerOrg: 4,
+	})
+	logs := notify.CaptureLog(w)
+	runClaimUntilAttempted(t, s, ctx, w)
+
+	lastError, _ := scanDeliveryErrors(t, s, ctx, chanID)
+	if !strings.Contains(lastError, "failed to parse Location header") {
+		t.Errorf("last_error = %q, want the Location parse failure", lastError)
+	}
+	for _, leaked := range []string{"secret", "/services/"} {
+		if strings.Contains(lastError, leaked) {
+			t.Errorf("last_error = %q holds %q", lastError, leaked)
+		}
+		if strings.Contains(logs.String(), leaked) {
+			t.Errorf("log holds %q:\n%s", leaked, logs)
+		}
+	}
+	if !logs.Logged(slog.LevelWarn, "delivery failed", "attempt=1") {
+		t.Errorf("no warning of the failed delivery; log:\n%s", logs)
+	}
+}
+
 func TestWorker_ExhaustsAfterMaxAttempts(t *testing.T) {
 	t.Parallel()
 	s := testutil.NewTestDB(t)

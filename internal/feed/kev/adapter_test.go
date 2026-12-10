@@ -780,6 +780,211 @@ func TestRecordToPatch_DateAddedParsedCorrectly(t *testing.T) {
 	}
 }
 
+func TestRecordToPatch_KEVRansomwareUse(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name string
+		use  string
+		want bool
+	}{
+		{name: "Known", use: "Known", want: true},
+		{name: "Unknown", use: "Unknown", want: false},
+		{name: "empty", use: "", want: false},
+		{name: "null byte stripped before comparison", use: "Known\x00", want: true},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			p := recordToPatch(kevRecord{
+				CVEID:                      "CVE-2024-4444",
+				DateAdded:                  "2024-06-15",
+				KnownRansomwareCampaignUse: tc.use,
+			})
+			if p == nil {
+				t.Fatal("expected non-nil patch")
+			}
+			if p.KEVRansomwareUse == nil {
+				t.Fatal("KEVRansomwareUse should be set on every KEV patch")
+			}
+			if *p.KEVRansomwareUse != tc.want {
+				t.Errorf("KEVRansomwareUse = %v, want %v", *p.KEVRansomwareUse, tc.want)
+			}
+		})
+	}
+}
+
+func TestRecordToPatch_KEVDates(t *testing.T) {
+	t.Parallel()
+
+	utcMidnight := func(y int, m time.Month, d int) *time.Time {
+		v := time.Date(y, m, d, 0, 0, 0, 0, time.UTC)
+		return &v
+	}
+
+	tests := []struct {
+		name      string
+		dateAdded string
+		dueDate   string
+		wantAdded *time.Time
+		wantDue   *time.Time
+	}{
+		{
+			name:      "calendar dates stored as 00:00 UTC",
+			dateAdded: "2024-06-15",
+			dueDate:   "2024-07-15",
+			wantAdded: utcMidnight(2024, time.June, 15),
+			wantDue:   utcMidnight(2024, time.July, 15),
+		},
+		{
+			name:      "UTC timestamps truncated to their calendar date",
+			dateAdded: "2024-06-15T13:45:10Z",
+			dueDate:   "2024-07-15T23:59:59.999Z",
+			wantAdded: utcMidnight(2024, time.June, 15),
+			wantDue:   utcMidnight(2024, time.July, 15),
+		},
+		{
+			name:      "offset timestamps take their UTC calendar date",
+			dateAdded: "2024-06-15T22:00:00-05:00",
+			dueDate:   "2024-07-15T01:00:00+02:00",
+			wantAdded: utcMidnight(2024, time.June, 16),
+			wantDue:   utcMidnight(2024, time.July, 14),
+		},
+		{
+			name:      "malformed dateAdded leaves KEVDateAdded nil",
+			dateAdded: "not-a-date",
+			dueDate:   "2024-07-15",
+			wantAdded: nil,
+			wantDue:   utcMidnight(2024, time.July, 15),
+		},
+		{
+			name:      "malformed dueDate leaves KEVDueDate nil",
+			dateAdded: "2024-06-15",
+			dueDate:   "2024-13-45",
+			wantAdded: utcMidnight(2024, time.June, 15),
+			wantDue:   nil,
+		},
+		{
+			name:      "empty dates leave both nil",
+			dateAdded: "",
+			dueDate:   "",
+			wantAdded: nil,
+			wantDue:   nil,
+		},
+	}
+
+	checkDate := func(t *testing.T, field string, got, want *time.Time) {
+		t.Helper()
+		if want == nil {
+			if got != nil {
+				t.Errorf("%s = %v, want nil", field, *got)
+			}
+			return
+		}
+		if got == nil {
+			t.Fatalf("%s = nil, want %v", field, *want)
+		}
+		if !got.Equal(*want) || got.Location() != time.UTC {
+			t.Errorf("%s = %v (location %v), want %v in UTC", field, *got, got.Location(), *want)
+		}
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			p := recordToPatch(kevRecord{
+				CVEID:                      "CVE-2024-6666",
+				DateAdded:                  tc.dateAdded,
+				DueDate:                    tc.dueDate,
+				KnownRansomwareCampaignUse: "Known",
+			})
+			if p == nil {
+				t.Fatal("expected non-nil patch: a bad date must not drop the record")
+			}
+			if p.InCISAKEV == nil || !*p.InCISAKEV {
+				t.Error("InCISAKEV should be true")
+			}
+			checkDate(t, "KEVDateAdded", p.KEVDateAdded, tc.wantAdded)
+			checkDate(t, "KEVDueDate", p.KEVDueDate, tc.wantDue)
+		})
+	}
+}
+
+func TestRecordToPatch_KEVFieldsLeaveEnrichmentUnchanged(t *testing.T) {
+	t.Parallel()
+
+	p := recordToPatch(kevRecord{
+		CVEID:                      "CVE-2024-5556",
+		VendorProject:              "Acme",
+		Product:                    "Widget",
+		DateAdded:                  "2024-06-15",
+		RequiredAction:             "Apply update",
+		DueDate:                    "2024-07-15",
+		KnownRansomwareCampaignUse: "Known",
+		Notes:                      "n",
+	})
+	if p == nil || p.VendorEnrichment == nil {
+		t.Fatal("expected non-nil patch with VendorEnrichment")
+	}
+
+	var data map[string]any
+	if err := json.Unmarshal(p.VendorEnrichment.Data, &data); err != nil {
+		t.Fatalf("unmarshal enrichment data: %v", err)
+	}
+	want := map[string]any{
+		"required_action": "Apply update",
+		"due_date":        "2024-07-15",
+		"ransomware_use":  true,
+		"vendor_project":  "Acme",
+		"product":         "Widget",
+		"notes":           "n",
+	}
+	if len(data) != len(want) {
+		t.Errorf("enrichment has %d keys, want %d: %v", len(data), len(want), data)
+	}
+	for k, v := range want {
+		if data[k] != v {
+			t.Errorf("enrichment[%q] = %v, want %v", k, data[k], v)
+		}
+	}
+}
+
+func TestCanonicalPatch_KEVFieldsJSONNames(t *testing.T) {
+	t.Parallel()
+
+	p := recordToPatch(kevRecord{
+		CVEID:                      "CVE-2024-5557",
+		DateAdded:                  "2024-06-15",
+		DueDate:                    "2024-07-15",
+		KnownRansomwareCampaignUse: "Unknown",
+	})
+	if p == nil {
+		t.Fatal("expected non-nil patch")
+	}
+	data, err := json.Marshal(p)
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	for _, frag := range []string{
+		`"kev_ransomware_use":false`,
+		`"kev_date_added":"2024-06-15T00:00:00Z"`,
+		`"kev_due_date":"2024-07-15T00:00:00Z"`,
+	} {
+		if !strings.Contains(string(data), frag) {
+			t.Errorf("serialized patch missing %s: %s", frag, data)
+		}
+	}
+
+	empty, err := json.Marshal(feed.CanonicalPatch{CVEID: "CVE-2024-5558"})
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	if strings.Contains(string(empty), "kev_") {
+		t.Errorf("unset KEV fields should be omitted, got %s", empty)
+	}
+}
+
 // --- Fetch-level integration tests (httptest + redirectTransport) ---
 
 // redirectTransport intercepts outbound requests and rewrites their scheme/host

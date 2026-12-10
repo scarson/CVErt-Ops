@@ -282,12 +282,16 @@ func recordToPatch(rec kevRecord) *feed.CanonicalPatch {
 
 	cveID := strings.Clone(feed.StripNullBytes(rec.CVEID))
 	kevTrue := true
+	ransomwareUse := feed.StripNullBytes(rec.KnownRansomwareCampaignUse) == "Known"
 
 	patch := &feed.CanonicalPatch{
 		CVEID:            cveID,
 		SourceID:         cveID,
 		InCISAKEV:        &kevTrue,
 		ExploitAvailable: &kevTrue, // KEV entries have known exploits
+		KEVRansomwareUse: &ransomwareUse,
+		KEVDateAdded:     calendarDate(rec.DateAdded),
+		KEVDueDate:       calendarDate(rec.DueDate),
 	}
 
 	// DatePublished from KEV's dateAdded (best available published date for KEV-only CVEs).
@@ -308,7 +312,7 @@ func recordToPatch(rec kevRecord) *feed.CanonicalPatch {
 	enrichmentData, err := json.Marshal(map[string]any{
 		"required_action": feed.StripNullBytes(rec.RequiredAction),
 		"due_date":        feed.StripNullBytes(rec.DueDate),
-		"ransomware_use":  feed.StripNullBytes(rec.KnownRansomwareCampaignUse) == "Known",
+		"ransomware_use":  ransomwareUse,
 		"vendor_project":  feed.StripNullBytes(rec.VendorProject),
 		"product":         feed.StripNullBytes(rec.Product),
 		"notes":           feed.StripNullBytes(rec.Notes),
@@ -320,6 +324,18 @@ func recordToPatch(rec kevRecord) *feed.CanonicalPatch {
 	}
 
 	return patch
+}
+
+// calendarDate parses a KEV date (published as YYYY-MM-DD) and returns 00:00
+// UTC on that calendar date. A timestamp is reduced to its calendar date in
+// UTC. Returns nil for an empty or malformed value.
+func calendarDate(s string) *time.Time {
+	t := feed.ParseTimePtr(s)
+	if t == nil {
+		return nil
+	}
+	d := time.Date(t.Year(), t.Month(), t.Day(), 0, 0, 0, 0, time.UTC)
+	return &d
 }
 
 // extractCWEs parses the polymorphic cwes field.

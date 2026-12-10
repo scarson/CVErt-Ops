@@ -2,8 +2,8 @@
 <!-- ABOUTME: Primary landing page for authenticated users. -->
 
 <script setup lang="ts">
-import { ref, onMounted } from 'vue'
-import { useRoute, useRouter } from 'vue-router'
+import { ref, onMounted, watch } from 'vue'
+import { useRoute, useRouter, type LocationQuery } from 'vue-router'
 import client from '@/lib/api/client'
 import type { components } from '@/lib/api/schema'
 import CveSearchFilters from '@/components/cve/CveSearchFilters.vue'
@@ -14,13 +14,30 @@ import { ChevronLeft, ChevronRight } from 'lucide-vue-next'
 
 type CVEItem = components['schemas']['CVEItem']
 
+interface SearchFilters {
+  query: string
+  severity: string
+  kevOnly: boolean
+  ransomwareOnly: boolean
+}
+
 const route = useRoute()
 const router = useRouter()
 
-const query = ref((route.query.q as string) ?? '')
-const severity = ref((route.query.severity as string) ?? '')
-const kevOnly = ref(route.query.in_cisa_kev === 'true')
-const ransomwareOnly = ref(route.query.kev_ransomware_use === 'true')
+function filtersFromQuery(urlQuery: LocationQuery): SearchFilters {
+  return {
+    query: (urlQuery.q as string) ?? '',
+    severity: (urlQuery.severity as string) ?? '',
+    kevOnly: urlQuery.in_cisa_kev === 'true',
+    ransomwareOnly: urlQuery.kev_ransomware_use === 'true',
+  }
+}
+
+const initialFilters = filtersFromQuery(route.query)
+const query = ref(initialFilters.query)
+const severity = ref(initialFilters.severity)
+const kevOnly = ref(initialFilters.kevOnly)
+const ransomwareOnly = ref(initialFilters.ransomwareOnly)
 const items = ref<CVEItem[]>([])
 const loading = ref(false)
 const error = ref('')
@@ -66,16 +83,24 @@ async function fetchCves() {
   setNextCursor(data.next_cursor)
 }
 
-function onSearch(filters: {
-  query: string
-  severity: string
-  kevOnly: boolean
-  ransomwareOnly: boolean
-}) {
+function applyFilters(filters: SearchFilters) {
   query.value = filters.query
   severity.value = filters.severity
   kevOnly.value = filters.kevOnly
   ransomwareOnly.value = filters.ransomwareOnly
+}
+
+function isApplied(filters: SearchFilters): boolean {
+  return (
+    filters.query === query.value &&
+    filters.severity === severity.value &&
+    filters.kevOnly === kevOnly.value &&
+    filters.ransomwareOnly === ransomwareOnly.value
+  )
+}
+
+function onSearch(filters: SearchFilters) {
+  applyFilters(filters)
   reset()
   updateUrl()
   fetchCves()
@@ -99,6 +124,20 @@ function updateUrl() {
   if (ransomwareOnly.value) urlQuery.kev_ransomware_use = 'true'
   router.replace({ query: urlQuery })
 }
+
+// Vue Router reuses this view when only the query changes (a sidebar link, back and forward),
+// so the filters follow the URL. A URL written by updateUrl() matches the filters in use and
+// starts no second fetch.
+watch(
+  () => route.query,
+  (urlQuery) => {
+    const filters = filtersFromQuery(urlQuery)
+    if (isApplied(filters)) return
+    applyFilters(filters)
+    reset()
+    fetchCves()
+  },
+)
 
 // Rewrites the URL from the filters in use, which drops URL values the view ignores.
 onMounted(() => {

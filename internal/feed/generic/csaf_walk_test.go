@@ -186,6 +186,57 @@ func TestCSAFWalk_RestampWithoutChangeEmitsNothing(t *testing.T) {
 	assert.Equal(t, [][]string{{"CVE-2026-0001", "CVE-2026-0009"}}, pages)
 }
 
+func TestCSAFWalk_UnchangedDocumentsDoNotEndAPageEarly(t *testing.T) {
+	t.Parallel()
+	// The ingest handler ends a run on an empty page, so a page that is not
+	// the last must hold a patch: unchanged documents do not count against
+	// documents_per_page while the page is empty.
+	site := newVendorSite(t)
+	site.set("a.json,2026-12-01T00:00:00Z\nb.json,2026-12-02T00:00:00Z\nc.json,2026-12-03T00:00:00Z\n", map[string]string{
+		"/csaf/a.json": csafDoc("A", "CVE-2026-0001"),
+		"/csaf/b.json": csafDoc("B", "CVE-2026-0002"),
+		"/csaf/c.json": csafDoc("C", "CVE-2026-0003"),
+	})
+	a := site.adapter(csafIndexChangesCSV, func(c *CSAFConfig) { c.DocumentsPerPage = 1 })
+	_, cursor := fetchAll(t, a, nil)
+
+	// Re-stamp all three; only c changes.
+	site.set("a.json,2026-12-08T00:00:00Z\nb.json,2026-12-08T00:00:01Z\nc.json,2026-12-08T00:00:02Z\n",
+		map[string]string{"/csaf/c.json": csafDoc("C", "CVE-2026-0003", "CVE-2026-0004")})
+	res, err := a.Fetch(context.Background(), cursor)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"CVE-2026-0003", "CVE-2026-0004"}, cveIDs(res.Patches))
+	assert.True(t, res.LastPage)
+}
+
+func TestCSAFWalk_EmptyStretchPastBudgetEndsTheRunAndResumes(t *testing.T) {
+	t.Parallel()
+	site := newVendorSite(t)
+	site.set("a.json,2026-12-01T00:00:00Z\nb.json,2026-12-02T00:00:00Z\n", map[string]string{
+		"/csaf/a.json": csafDoc("A", "CVE-2026-0001"),
+		"/csaf/b.json": csafDoc("B", "CVE-2026-0002"),
+	})
+	a := site.adapter(csafIndexChangesCSV, nil)
+	_, cursor := fetchAll(t, a, nil)
+
+	// Both re-stamped without change, and no time left for an empty page: the
+	// run ends after one visit, and the next run goes on from there.
+	site.set("a.json,2026-12-08T00:00:00Z\nb.json,2026-12-08T00:00:01Z\n", nil)
+	a.emptyPageBudget = 0
+	site.resetRequests()
+	res, err := a.Fetch(context.Background(), cursor)
+	require.NoError(t, err)
+	assert.Empty(t, res.Patches)
+	assert.True(t, res.LastPage, "an empty page must be the last page of a run")
+	assert.Equal(t, []string{"/csaf/a.json"}, site.docRequests())
+
+	site.resetRequests()
+	res, err = a.Fetch(context.Background(), res.NextCursor)
+	require.NoError(t, err)
+	assert.True(t, res.LastPage)
+	assert.Equal(t, []string{"/csaf/b.json"}, site.docRequests(), "the visit to a was kept")
+}
+
 func TestCSAFWalk_LateEntryWithOlderTimeIsRead(t *testing.T) {
 	t.Parallel()
 	site := newVendorSite(t)

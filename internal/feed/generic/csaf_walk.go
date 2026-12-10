@@ -22,6 +22,11 @@ import (
 // maxIndexEntries caps the documents one index may list.
 const maxIndexEntries = 100_000
 
+// defaultEmptyPageBudget is how long one page keeps visiting unchanged
+// documents while it holds no patch. The ingest handler starts a page only
+// with three minutes of job time left (ingest.pageReserve).
+const defaultEmptyPageBudget = 90 * time.Second
+
 // csafCursor is the sync state of a CSAF index feed.
 type csafCursor struct {
 	// Index names the index the ledger describes: "<kind> <URL>". A cursor for
@@ -127,13 +132,22 @@ func (a *Adapter) fetchCSAFIndex(ctx context.Context, cursorJSON json.RawMessage
 		return cmp.Or(x.updated.Compare(y.updated), cmp.Compare(x.url, y.url))
 	})
 
+	// The ingest handler ends a run on an empty page, so a page that is not the
+	// last holds at least one patch: while the page is empty, visits continue
+	// past docLimit until emptyPageBudget is spent. A page still empty then is
+	// returned as the last page of this run; the ledger keeps its visits, and
+	// the next run goes on from there.
 	docLimit := cmp.Or(a.cfg.CSAF.DocumentsPerPage, defaultCSAFDocumentsPerPage)
 	patchLimit := cmp.Or(a.cfg.CSAF.PatchesPerPage, defaultCSAFPatchesPerPage)
 	fetchedAt := time.Now().UTC()
+	started := time.Now()
 	var patches []feed.CanonicalPatch
 	visited := 0
 	for _, d := range candidates {
-		if visited == docLimit || len(patches) >= patchLimit {
+		if len(patches) >= patchLimit || (visited >= docLimit && len(patches) > 0) {
+			break
+		}
+		if visited > 0 && len(patches) == 0 && time.Since(started) >= a.emptyPageBudget {
 			break
 		}
 		visited++
@@ -172,10 +186,11 @@ func (a *Adapter) fetchCSAFIndex(ctx context.Context, cursorJSON json.RawMessage
 		}
 	}
 
-	lastPage := cur.Doc == "" && visited == len(candidates)
-	if lastPage {
-		cur.Pass = nil
+	allVisited := cur.Doc == "" && visited == len(candidates)
+	if allVisited {
+		cur.Pass = nil // the RSS pass is complete
 	}
+	lastPage := allVisited || len(patches) == 0
 	nextCursor, err := json.Marshal(cur)
 	if err != nil {
 		return nil, fmt.Errorf("generic %s: marshal cursor: %w", a.cfg.Name, err)

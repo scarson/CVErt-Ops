@@ -45,6 +45,9 @@ type Adapter struct {
 	rateLimiter *rate.Limiter
 	// maxBody caps a CSAF index or document body; a longer body is an error.
 	maxBody int64
+	// emptyPageBudget bounds how long a CSAF index page visits documents
+	// while it holds no patch.
+	emptyPageBudget time.Duration
 }
 
 // NewAdapter creates a generic feed adapter from a parsed config.
@@ -78,10 +81,11 @@ func NewAdapter(cfg *Config, client *http.Client) *Adapter {
 	}
 
 	return &Adapter{
-		cfg:         cfg,
-		client:      client,
-		rateLimiter: rate.NewLimiter(rate.Limit(rl), 1),
-		maxBody:     maxResponseSize,
+		cfg:             cfg,
+		client:          client,
+		rateLimiter:     rate.NewLimiter(rate.Limit(rl), 1),
+		maxBody:         maxResponseSize,
+		emptyPageBudget: defaultEmptyPageBudget,
 	}
 }
 
@@ -348,15 +352,7 @@ func (a *Adapter) buildURL(cur *cursor) string {
 func (a *Adapter) nextPage(body []byte, headers http.Header, cur *cursor, patchCount int) (lastPage bool, next cursor) {
 	switch a.cfg.Pagination.Type {
 	case "offset":
-		next.Page = cur.Page + 1
-		if next.Page <= 1 {
-			next.Page = 2
-		}
-		// Last page when result count < page_size.
-		if a.cfg.Pagination.PageSize > 0 && patchCount < a.cfg.Pagination.PageSize {
-			return true, next
-		}
-		return false, next
+		return a.nextOffsetPage(cur, patchCount)
 
 	case "cursor":
 		nextVal := gjson.GetBytes(body, a.cfg.Pagination.CursorPath).String()
@@ -386,14 +382,7 @@ func (a *Adapter) nextPage(body []byte, headers http.Header, cur *cursor, patchC
 func (a *Adapter) nextPageFromStream(nextCursorValue string, headers http.Header, cur *cursor, patchCount int) (lastPage bool, next cursor) {
 	switch a.cfg.Pagination.Type {
 	case "offset":
-		next.Page = cur.Page + 1
-		if next.Page <= 1 {
-			next.Page = 2
-		}
-		if a.cfg.Pagination.PageSize > 0 && patchCount < a.cfg.Pagination.PageSize {
-			return true, next
-		}
-		return false, next
+		return a.nextOffsetPage(cur, patchCount)
 
 	case "cursor":
 		if strings.Contains(a.cfg.Pagination.CursorPath, ".") {
@@ -415,6 +404,21 @@ func (a *Adapter) nextPageFromStream(nextCursorValue string, headers http.Header
 	default:
 		return true, cursor{}
 	}
+}
+
+// nextOffsetPage returns the cursor for the page after cur under offset
+// pagination, and whether cur's page was the last: it held no records, or
+// fewer than page_size when page_size is set. recordCount counts the page's
+// records before records without a CVE ID are dropped.
+func (a *Adapter) nextOffsetPage(cur *cursor, recordCount int) (lastPage bool, next cursor) {
+	next.Page = cur.Page + 1
+	if next.Page <= 1 {
+		next.Page = 2
+	}
+	if recordCount == 0 || (a.cfg.Pagination.PageSize > 0 && recordCount < a.cfg.Pagination.PageSize) {
+		return true, next
+	}
+	return false, next
 }
 
 // mapScore reads the CVSS score mapped to field. It returns nil when the field

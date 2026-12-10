@@ -195,6 +195,8 @@ func (srv *Server) Close() {
 }
 
 // Handler builds and returns the http.Handler.
+// Call it once per Server: each call builds a new router and replaces srv.rootRouter,
+// and the API key scope check matches routes against the router the latest call built.
 func (srv *Server) Handler() http.Handler {
 	var db *pgxpool.Pool
 	if srv.store != nil {

@@ -1,5 +1,5 @@
-// ABOUTME: RequireAuthenticated middleware for JWT cookie or API key Bearer auth.
-// ABOUTME: Injects userID and (for API keys) apiKeyRole into the request context.
+// ABOUTME: RequireAuthenticated middleware for JWT cookie or API key Bearer auth; refuses API keys whose scope excludes the route.
+// ABOUTME: Injects userID, and for API keys the key's role, org, ID and scope, into the request context.
 package api
 
 import (
@@ -43,8 +43,10 @@ func (srv *Server) jwtPreviousSecretBytes() []byte {
 }
 
 // RequireAuthenticated returns a middleware that requires a valid JWT access-token
-// cookie or an API key Bearer token. On success it injects ctxUserID (and for API
-// keys also ctxAPIKeyRole) into the request context.
+// cookie or an API key Bearer token. On success it injects ctxUserID, and for API
+// keys also ctxAPIKeyRole, ctxAPIKeyOrgID, ctxAPIKeyID and ctxAPIKeyScope, into the
+// request context. An API key whose scope does not allow the matched route gets a
+// 403 key-scope problem (see tryAPIKeyAuth).
 func (srv *Server) RequireAuthenticated() func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/danielgtaylor/huma/v2"
 	"github.com/google/uuid"
 
 	"github.com/scarson/cvert-ops/internal/auth"
@@ -119,7 +120,7 @@ func TestKeyScope_ThroughServer(t *testing.T) {
 	if err != nil {
 		t.Fatalf("issue member token: %v", err)
 	}
-	rawKey := func(body []byte) string {
+	rawKey := func(body []byte, wantScope string) string {
 		var out struct {
 			RawKey string `json:"raw_key"`
 			Scope  string `json:"scope"`
@@ -127,12 +128,15 @@ func TestKeyScope_ThroughServer(t *testing.T) {
 		if err := json.Unmarshal(body, &out); err != nil || out.RawKey == "" {
 			t.Fatalf("decode raw_key from %s: %v", body, err)
 		}
+		if out.Scope != wantScope {
+			t.Fatalf("created key scope = %q, want %q", out.Scope, wantScope)
+		}
 		return out.RawKey
 	}
 	watchKey := rawKey(mustScopeCall(t, f, http.MethodPost, org+"/api-keys", "", memberSession,
-		`{"name":"patch agent","role":"member","scope":"watch"}`, http.StatusCreated))
+		`{"name":"patch agent","role":"member","scope":"watch"}`, http.StatusCreated), apiKeyScopeWatch)
 	memberFullKey := rawKey(mustScopeCall(t, f, http.MethodPost, org+"/api-keys", "", memberSession,
-		`{"name":"member full","role":"member"}`, http.StatusCreated))
+		`{"name":"member full","role":"member"}`, http.StatusCreated), apiKeyScopeFull)
 	adminFullKey := f.keys["admin"]
 
 	f.db.SeedTestCVE(t, "CVE-2026-7001", "HIGH", nil)
@@ -221,6 +225,23 @@ func TestKeyScope_ThroughServer(t *testing.T) {
 			strings.Replace(validRuleDSL, "High CVSS Rule", "Session Rule", 1), http.StatusAccepted)
 	})
 
+	t.Run("huma operation outside the allow-list", func(t *testing.T) {
+		// Every production huma operation behind requireAuthHuma is allowed for watch keys, so
+		// this registers a test-only one on this fixture's huma API (the production route
+		// inventory builds its own server and never sees it) to prove the check runs there.
+		huma.Register(f.api.humaAPI, huma.Operation{
+			OperationID: "test-scope-probe",
+			Method:      http.MethodGet,
+			Path:        "/scope-probe",
+			Middlewares: huma.Middlewares{f.api.requireAuthHuma()},
+		}, func(_ context.Context, _ *struct{}) (*struct{}, error) {
+			return nil, nil
+		})
+		status, body := scopeCall(t, f, http.MethodGet, "/api/v1/scope-probe", watchKey, "", "")
+		assertKeyScopeRefusal(t, "watch key on huma probe", status, body)
+		mustScopeCall(t, f, http.MethodGet, "/api/v1/scope-probe", memberFullKey, "", "", http.StatusNoContent)
+	})
+
 	t.Run("escaped path routes as chi routes it", func(t *testing.T) {
 		// The decoded path would be a watchlist item DELETE (allowed); chi routes the raw path,
 		// where "%2F" keeps one segment, to the watchlist DELETE. A full key reaches that
@@ -233,10 +254,14 @@ func TestKeyScope_ThroughServer(t *testing.T) {
 		status, body = scopeCall(t, f, http.MethodDelete, escaped, watchKey, "", "")
 		assertKeyScopeRefusal(t, "escaped watchlist DELETE", status, body)
 
-		// An escaped CVE id stays one segment of an allowed route: the handler answers.
+		// An escaped CVE id stays one segment of an allowed route: the CVE handler answers
+		// with its own problem, not chi's plain-text 404 for an unrouted path.
 		status, body = scopeCall(t, f, http.MethodGet, "/api/v1/cves/CVE-2026-7001%2Fsources", watchKey, "", "")
-		if status != http.StatusNotFound {
-			t.Errorf("watch key GET escaped CVE id: got %d, want 404 from the CVE handler (body %s)", status, body)
+		var problem struct {
+			Detail string `json:"detail"`
+		}
+		if status != http.StatusNotFound || json.Unmarshal(body, &problem) != nil || problem.Detail != "CVE not found" {
+			t.Errorf("watch key GET escaped CVE id: got %d %s, want the CVE handler's 404 \"CVE not found\"", status, body)
 		}
 	})
 

@@ -104,7 +104,7 @@ func TestBuildSchemaDescription_KEVFieldNotes(t *testing.T) {
 		"- kev_ransomware_use (type: boolean)\n",
 		"- kev_date_added (type: datetime (RFC 3339))\n",
 		"- kev_due_date (type: datetime (RFC 3339))\n",
-		"- \"kev_ransomware_use\" is true when CISA KEV lists known ransomware campaign use of the CVE.\n",
+		"- \"kev_ransomware_use\" is true when CISA KEV lists known ransomware campaign use of the CVE, and false for every CVE not in KEV; for KEV entries without known ransomware use, combine \"kev_ransomware_use\" eq false with \"in_cisa_kev\" eq true.\n",
 		"- \"kev_date_added\" and \"kev_due_date\" are the dates CISA added the CVE to KEV and set for remediation, at 00:00 UTC (e.g., \"2024-08-19T00:00:00Z\").\n",
 	} {
 		if !strings.Contains(desc, want) {

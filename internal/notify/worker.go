@@ -103,9 +103,10 @@ func (w *Worker) Start(ctx context.Context) {
 			w.wg.Wait()
 			return
 		case <-claimTicker.C:
-			// Update health timestamp BEFORE runClaim — runClaim can block on
-			// per-org semaphore acquisition, which would make Healthy() return
-			// false even though the event loop is alive.
+			// Update health timestamp BEFORE runClaim — runClaim waits on the
+			// database for the claim and for each delivery it returns to pending
+			// when its org has no free slot, and a slow database would make
+			// Healthy() return false even though the event loop is alive.
 			w.lastClaimAt.Store(time.Now())
 			w.runClaim(ctx)
 		case <-stuckTicker.C:
@@ -177,7 +178,16 @@ func (w *Worker) runClaim(ctx context.Context) {
 	for _, row := range rows {
 		row := row
 		sem := w.semaphore(row.OrgID)
-		sem <- struct{}{} // blocking: intentional — bounded by delivery timeout and stuck-reset recovery
+		// The claim tick never waits for an org's slot: one org's slow deliveries
+		// would otherwise hold every other org's claimed deliveries and the stuck
+		// reset, which share this goroutine (PLAN.md §11.2).
+		select {
+		case sem <- struct{}{}:
+		default:
+			w.release(detached, row, orgSlotWaitSeconds, slog.LevelDebug,
+				"org has no free delivery slot; delivery returned to pending")
+			continue
+		}
 		w.wg.Add(1)
 		go func() {
 			defer func() { <-sem }()
@@ -219,6 +229,17 @@ func (w *Worker) deliver(ctx context.Context, row store.ClaimedDelivery) {
 	// Another claim owns the delivery: its worker sends and records the result.
 	if errors.Is(sendErr, errClaimLost) {
 		w.logClaimLost(row, "sending stopped")
+		return
+	}
+
+	// A chunked delivery stopped at its attempt's time budget has not failed: it goes
+	// back to pending, due at once, and a later claim sends the rest. It is counted in
+	// no delivery metric.
+	var budgetErr *attemptBudgetUsedError
+	if errors.As(sendErr, &budgetErr) {
+		w.release(ctx, row, 0, slog.LevelInfo,
+			"delivery attempt time budget used; delivery returned to pending to send the rest",
+			"chunks_left", budgetErr.chunksLeft)
 		return
 	}
 
@@ -435,6 +456,22 @@ func (w *Worker) exhaust(ctx context.Context, row store.ClaimedDelivery, failure
 	}
 }
 
+// release returns a claimed delivery to pending, due after delaySeconds, with no attempt
+// counted and its chunk progress and recorded error kept, and logs msg at level with
+// the delivery's ID and attrs.
+func (w *Worker) release(ctx context.Context, row store.ClaimedDelivery, delaySeconds int, level slog.Level, msg string, attrs ...any) {
+	owned, err := w.store.ReleaseDelivery(ctx, row, delaySeconds)
+	if err != nil {
+		w.log.Error("release delivery", "id", row.ID, "err", err)
+		return
+	}
+	if !owned {
+		w.logClaimLost(row, "released")
+		return
+	}
+	w.log.Log(ctx, level, msg, append([]any{"id", row.ID}, attrs...)...)
+}
+
 // logClaimLost records that a delivery's result was not written because the row is no
 // longer processing under this worker's claim: stuck-delivery recovery returned it to
 // pending and another worker may have claimed it, a result was already recorded under
@@ -472,6 +509,10 @@ func (w *Worker) semaphore(orgID uuid.UUID) chan struct{} {
 }
 
 const semaphoreEvictionAge = 10 * time.Minute
+
+// orgSlotWaitSeconds is how long a claimed delivery whose org had no free delivery slot
+// waits, back in pending, before a claim can take it again.
+const orgSlotWaitSeconds = 5
 
 func (w *Worker) evictStaleSemaphores() {
 	w.semsMu.Lock()

@@ -19,8 +19,8 @@ import (
 
 // ClaimedDelivery is the row returned by ClaimPendingDeliveries. ClaimedAt is the
 // last_attempted_at this claim stored. The worker's writes under the claim
-// (CompleteDelivery, RetryDelivery, ExhaustDelivery, BeginChunkedDelivery and
-// RecordChunkSent) take the ClaimedDelivery and update the row only while it is
+// (CompleteDelivery, RetryDelivery, ExhaustDelivery, ReleaseDelivery,
+// BeginChunkedDelivery and RecordChunkSent) take the ClaimedDelivery and update the row only while it is
 // still processing under that claim. When they report owned = false, stuck-delivery
 // recovery has returned the row to pending and another claim may own it: the worker
 // must stop sending and must not record a result.
@@ -171,6 +171,30 @@ func (s *Store) ExhaustDelivery(ctx context.Context, claim ClaimedDelivery, fail
 	})
 	if err != nil {
 		return false, fmt.Errorf("exhaust delivery: %w", err)
+	}
+	return n == 1, nil
+}
+
+// ReleaseDelivery returns the delivery under claim to pending, due after delaySeconds
+// (a delay below zero is taken as zero), without counting an attempt or changing the
+// recorded error. The worker releases a delivery it did not attempt because the org had
+// no free delivery slot, and a chunked delivery it stopped at the attempt's time budget
+// with chunks left to send. Chunk progress is kept, so the next claim resumes at the
+// first unsent chunk. owned is false, and the row unchanged, when the delivery is no
+// longer processing under claim.
+func (s *Store) ReleaseDelivery(ctx context.Context, claim ClaimedDelivery, delaySeconds int) (owned bool, err error) {
+	var n int64
+	err = s.withBypassTx(ctx, func(q *generated.Queries) error {
+		var err error
+		n, err = q.ReleaseDelivery(ctx, generated.ReleaseDeliveryParams{
+			ID:           claim.ID,
+			ClaimedAt:    claim.ClaimedAt,
+			DelaySeconds: int32(min(max(delaySeconds, 0), math.MaxInt32)), //nolint:gosec // G115: clamped to [0, MaxInt32]
+		})
+		return err
+	})
+	if err != nil {
+		return false, fmt.Errorf("release delivery: %w", err)
 	}
 	return n == 1, nil
 }

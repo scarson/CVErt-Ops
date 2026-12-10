@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"regexp"
@@ -53,6 +54,31 @@ func (c *fixedPacerClock) recorded() []time.Time {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return slices.Clone(c.wakes)
+}
+
+// steppingPacerClock is a pacer clock whose time moves only in its waits: each wait
+// returns step after the later of now and the wake time asked for, as if each message
+// took step to send.
+type steppingPacerClock struct {
+	mu   sync.Mutex
+	now  time.Time
+	step time.Duration
+}
+
+func (c *steppingPacerClock) Now() time.Time {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.now
+}
+
+func (c *steppingPacerClock) SleepUntil(_ context.Context, t time.Time) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if t.After(c.now) {
+		c.now = t
+	}
+	c.now = c.now.Add(c.step)
+	return nil
 }
 
 // slackReceiver stands in for a Slack incoming webhook. It records each request and
@@ -545,6 +571,45 @@ func TestWorker_SlackRetryAfterBeyondLimitFailsDelivery(t *testing.T) {
 	const want = "chunk 2 of 3: webhook POST: unexpected status 429; receiver asked to retry after 7200s, longer than the 1h limit"
 	if st.lastError.String != want || st.lastErrorForOrg.String != want {
 		t.Errorf("last_error = %q, last_error_for_org = %q, want both %q", st.lastError.String, st.lastErrorForOrg.String, want)
+	}
+}
+
+// TestWorker_SlackAttemptBudgetReleasesDelivery checks that an attempt starts no chunk
+// once it has run for its time budget: the delivery goes back to pending, due at once,
+// with its progress kept and no attempt or error counted, and the next claim sends the
+// rest. Each message takes 20s on the test clock, so the budget is used after two.
+func TestWorker_SlackAttemptBudgetReleasesDelivery(t *testing.T) {
+	t.Parallel()
+	s := testutil.NewTestDB(t)
+	ctx := context.Background()
+	recv := newSlackReceiver(t, nil)
+	_, _, id := queueSlackAlert(t, s, ctx, "SlackBudget", recv.URL)
+
+	w, _ := newSlackTestWorker(s, 3)
+	notify.UseSlackPacer(w, time.Second, &steppingPacerClock{now: pacerStart, step: 20 * time.Second})
+	logs := notify.CaptureLog(w)
+	runClaimUntilAttempted(t, s, ctx, w)
+
+	assertChunks(t, recv.received(), 1, 2)
+	st := readSlackDelivery(t, s, ctx, id)
+	if st.status != "pending" || st.attemptCount != 0 || st.chunksSent != 2 || st.lastError.Valid || st.lastErrorForOrg.Valid {
+		t.Errorf("after the budget: status %q, attempt_count %d, chunks_sent %d, last_error %v, last_error_for_org %v; want pending, 0, 2, NULL, NULL",
+			st.status, st.attemptCount, st.chunksSent, st.lastError, st.lastErrorForOrg)
+	}
+	if st.backoffSeconds != 0 {
+		t.Errorf("released delivery is due %.3fs after release, want at once", st.backoffSeconds)
+	}
+	if !logs.Logged(slog.LevelInfo, "delivery attempt time budget used; delivery returned to pending to send the rest",
+		"id="+id.String(), "chunks_left=1") {
+		t.Errorf("no info record of the release; log:\n%s", logs)
+	}
+
+	retryNow(t, s, ctx, w, id)
+
+	assertChunks(t, recv.received(), 1, 2, 3)
+	if st := readSlackDelivery(t, s, ctx, id); st.status != "succeeded" || st.attemptCount != 0 || st.chunksSent != 3 {
+		t.Errorf("after the next claim: status %q, attempt_count %d, chunks_sent %d; want succeeded, 0, 3",
+			st.status, st.attemptCount, st.chunksSent)
 	}
 }
 

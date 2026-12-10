@@ -115,7 +115,7 @@ type CompleteDeliveryParams struct {
 	ClaimedAt time.Time
 }
 
-// Fenced on the worker's claim, as are RetryDelivery, ExhaustDelivery,
+// Fenced on the worker's claim, as are RetryDelivery, ExhaustDelivery, ReleaseDelivery,
 // BeginChunkedDelivery and RecordChunkSent: the row is updated only while it is
 // processing under the claim that set last_attempted_at = claimed_at. No row updated
 // means another worker has claimed the delivery since.
@@ -417,6 +417,35 @@ func (q *Queries) RecordChunkSent(ctx context.Context, arg RecordChunkSentParams
 		arg.ClaimedAt,
 		arg.Destination,
 	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
+const releaseDelivery = `-- name: ReleaseDelivery :execrows
+UPDATE notification_deliveries
+SET status     = 'pending',
+    batch_open = false,
+    send_after = now() + ($1::integer * interval '1 second'),
+    updated_at = now()
+WHERE id = $2
+  AND status = 'processing' AND last_attempted_at = $3::timestamptz
+`
+
+type ReleaseDeliveryParams struct {
+	DelaySeconds int32
+	ID           uuid.UUID
+	ClaimedAt    time.Time
+}
+
+// Returns a delivery to pending, due after delay_seconds, without counting an attempt
+// or changing the recorded error: the worker did not attempt it (the org had no free
+// delivery slot) or stopped a chunked delivery at its time budget with chunks left.
+// Chunk progress is kept, so the next claim resumes at the first unsent chunk. The row
+// stays a closed batch. Fenced on the worker's claim (see CompleteDelivery).
+func (q *Queries) ReleaseDelivery(ctx context.Context, arg ReleaseDeliveryParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, releaseDelivery, arg.DelaySeconds, arg.ID, arg.ClaimedAt)
 	if err != nil {
 		return 0, err
 	}

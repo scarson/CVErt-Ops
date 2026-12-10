@@ -1823,6 +1823,9 @@ var fencedDeliveryWrites = []struct {
 	{"exhaust", func(ctx context.Context, s *testutil.TestDB, claim store.ClaimedDelivery) (bool, error) {
 		return s.ExhaustDelivery(ctx, claim, store.DeliveryFailure{Detail: "permanent failure", ForOrg: "permanent failure"})
 	}},
+	{"release", func(ctx context.Context, s *testutil.TestDB, claim store.ClaimedDelivery) (bool, error) {
+		return s.ReleaseDelivery(ctx, claim, 5)
+	}},
 }
 
 // TestFencedDeliveryWrites_StaleClaim covers a worker that finishes a delivery after
@@ -2066,6 +2069,88 @@ func TestChunkProgress_KeepsDeliveryFromStuckReset(t *testing.T) {
 		t.Fatalf("RecordChunkSent = (%v, %v), want owned", owned, err)
 	}
 	assertNotReset("RecordChunkSent")
+}
+
+// releasedDelivery is the part of a delivery row that ReleaseDelivery must change or keep.
+type releasedDelivery struct {
+	status          string
+	batchOpen       bool
+	attemptCount    int
+	chunksSent      int
+	destination     sql.NullString
+	lastError       sql.NullString
+	lastErrorForOrg sql.NullString
+	delaySeconds    float64 // send_after - updated_at, both set by one statement
+}
+
+func readReleasedDelivery(t *testing.T, s *testutil.TestDB, ctx context.Context, id uuid.UUID) releasedDelivery {
+	t.Helper()
+	var st releasedDelivery
+	if err := s.DB().QueryRowContext(ctx,
+		`SELECT status, batch_open, attempt_count, chunks_sent, chunks_destination, last_error,
+		        last_error_for_org, EXTRACT(EPOCH FROM send_after - updated_at)::float8
+		 FROM notification_deliveries WHERE id = $1`, id).
+		Scan(&st.status, &st.batchOpen, &st.attemptCount, &st.chunksSent, &st.destination,
+			&st.lastError, &st.lastErrorForOrg, &st.delaySeconds); err != nil {
+		t.Fatalf("read delivery %v: %v", id, err)
+	}
+	return st
+}
+
+// TestReleaseDelivery_KeepsProgressAttemptsAndError covers a delivery returned to
+// pending without an attempt counted: a chunked delivery that used its time budget,
+// or one whose org had no free delivery slot. Progress, the attempt count and the
+// previous attempt's error are kept, and the delivery is due after the delay.
+func TestReleaseDelivery_KeepsProgressAttemptsAndError(t *testing.T) {
+	t.Parallel()
+	s := testutil.NewTestDB(t)
+	ctx := context.Background()
+
+	first := claimOneDelivery(t, s, ctx, "Release")
+	mustSendChunks(t, s, ctx, first, "dest-a", 1)
+	failure := store.DeliveryFailure{Detail: "chunk 2 of 3: timeout", ForOrg: "chunk 2 of 3: timeout"}
+	mustRetryDelivery(t, s, ctx, first, 0, failure)
+	second := claimDeliveryAgain(t, s, ctx, first.ID)
+	mustSendChunks(t, s, ctx, second, "dest-a", 2)
+
+	owned, err := s.ReleaseDelivery(ctx, second, 5)
+	if err != nil || !owned {
+		t.Fatalf("ReleaseDelivery = (%v, %v), want (true, nil)", owned, err)
+	}
+	want := releasedDelivery{
+		status:          "pending",
+		attemptCount:    1,
+		chunksSent:      2,
+		destination:     sql.NullString{String: "dest-a", Valid: true},
+		lastError:       sql.NullString{String: failure.Detail, Valid: true},
+		lastErrorForOrg: sql.NullString{String: failure.ForOrg, Valid: true},
+		delaySeconds:    5,
+	}
+	if got := readReleasedDelivery(t, s, ctx, first.ID); got != want {
+		t.Errorf("after release: %+v, want %+v", got, want)
+	}
+
+	third := claimDeliveryAgain(t, s, ctx, first.ID)
+	alreadySent, owned, err := s.BeginChunkedDelivery(ctx, third, "dest-a")
+	if err != nil || !owned || alreadySent != 2 {
+		t.Errorf("BeginChunkedDelivery after release = (%d, %v, %v), want (2, true, nil)", alreadySent, owned, err)
+	}
+}
+
+// TestReleaseDelivery_NegativeDelayIsNow covers a delay below zero: the delivery is
+// due at once, not in the past.
+func TestReleaseDelivery_NegativeDelayIsNow(t *testing.T) {
+	t.Parallel()
+	s := testutil.NewTestDB(t)
+	ctx := context.Background()
+
+	claim := claimOneDelivery(t, s, ctx, "ReleaseNegative")
+	if owned, err := s.ReleaseDelivery(ctx, claim, -30); err != nil || !owned {
+		t.Fatalf("ReleaseDelivery = (%v, %v), want (true, nil)", owned, err)
+	}
+	if st := readReleasedDelivery(t, s, ctx, claim.ID); st.status != "pending" || st.delaySeconds != 0 {
+		t.Errorf("after release: status %q, send_after %.3fs after updated_at; want pending, 0s", st.status, st.delaySeconds)
+	}
 }
 
 // TestReplayDelivery_ResetsChunkProgress covers a manual replay, which sends every

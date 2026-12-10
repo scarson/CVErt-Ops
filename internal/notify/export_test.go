@@ -1,9 +1,14 @@
 // ABOUTME: Test-only hooks into Worker internals for the notify_test package.
-// ABOUTME: They replace the Slack pacer's clock and make one chunk progress write fail.
+// ABOUTME: They replace the Slack pacer's clock and the logger, run one claim tick, and fail a progress write.
 package notify
 
 import (
+	"bytes"
 	"context"
+	"log/slog"
+	"strconv"
+	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -35,4 +40,67 @@ func FailChunkProgressOnce(w *Worker, chunk int, err error) {
 // ChunkDestination is the chunks_destination value a delivery to cfg records.
 func ChunkDestination(cfg WebhookConfig) string {
 	return chunkDestination(cfg)
+}
+
+// StartClaim runs one claim tick of w and returns once every claimed delivery has been
+// started or released, without waiting for the deliveries to finish.
+func StartClaim(ctx context.Context, w *Worker) {
+	w.runClaim(ctx)
+}
+
+// WaitForDeliveries returns when every delivery w has started has finished.
+func WaitForDeliveries(w *Worker) {
+	w.wg.Wait()
+}
+
+// LogCapture holds what a Worker logged, one text record per line.
+type LogCapture struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (c *LogCapture) Write(p []byte) (int, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.buf.Write(p)
+}
+
+// String returns everything logged so far.
+func (c *LogCapture) String() string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.buf.String()
+}
+
+// Logged reports whether one record has level, message msg and every attr. An attr is
+// written key=value, as the text handler writes it: a value with spaces is quoted.
+func (c *LogCapture) Logged(level slog.Level, msg string, attrs ...string) bool {
+	wantMsg := "msg=" + msg
+	if strings.ContainsAny(msg, " =\"") {
+		wantMsg = "msg=" + strconv.Quote(msg)
+	}
+	for line := range strings.SplitSeq(c.String(), "\n") {
+		if !strings.Contains(line, " level="+level.String()+" ") || !strings.Contains(line, " "+wantMsg) {
+			continue
+		}
+		found := true
+		for _, attr := range attrs {
+			if !strings.Contains(line, " "+attr) {
+				found = false
+				break
+			}
+		}
+		if found {
+			return true
+		}
+	}
+	return false
+}
+
+// CaptureLog makes w log every level, as text, to the returned LogCapture instead of
+// the default logger, so a test can check the warnings it expects.
+func CaptureLog(w *Worker) *LogCapture {
+	c := &LogCapture{}
+	w.log = slog.New(slog.NewTextHandler(c, &slog.HandlerOptions{Level: slog.LevelDebug}))
+	return c
 }

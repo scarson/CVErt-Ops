@@ -1,5 +1,6 @@
 // ABOUTME: Integration tests for API key scopes through the full server with real keys: a watch
-// ABOUTME: key on allowed and refused chi, huma and mounted watchlist routes, with full-key and session controls.
+// ABOUTME: key on allowed and refused chi, huma and mounted watchlist routes, with full-key and session controls,
+// ABOUTME: and the org and role checks still refusing a watch key in another org or after its creator's demotion.
 package api
 
 import (
@@ -7,6 +8,7 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -99,44 +101,94 @@ func assertKeyScopeRefusal(t *testing.T, label string, status int, body []byte) 
 	}
 }
 
-// TestKeyScope_ThroughServer sends real requests through the full server: a member's watch key
-// on every allowed route family and on refused chi routes, full keys and a session on the
-// refused calls, escaped paths, and an unmatched path.
-func TestKeyScope_ThroughServer(t *testing.T) {
-	t.Parallel()
-	f := newSecurityFixture(t)
+// newFixtureMember creates a user, adds them to the fixture's org with role member, and returns
+// the user's ID and an access token for them.
+func newFixtureMember(t *testing.T, f *securityFixture, email string) (uuid.UUID, string) {
+	t.Helper()
 	ctx := context.Background()
-	org := "/api/v1/orgs/" + f.orgID.String()
-
-	// A member of the org, signed in, creates a watch key and a full key through the API.
-	member, err := f.db.CreateUser(ctx, "scope-member@example.test", "Member", "fakehash", 1)
+	member, err := f.db.CreateUser(ctx, email, "Member", "fakehash", 1)
 	if err != nil {
 		t.Fatalf("create member: %v", err)
 	}
 	if err := f.db.CreateOrgMember(ctx, f.orgID, member.ID, "member"); err != nil {
 		t.Fatalf("add member: %v", err)
 	}
-	memberSession, err := auth.IssueAccessToken([]byte(f.api.cfg.JWTSecret), member.ID, 1, 15*time.Minute)
+	session, err := auth.IssueAccessToken([]byte(f.api.cfg.JWTSecret), member.ID, 1, 15*time.Minute)
 	if err != nil {
 		t.Fatalf("issue member token: %v", err)
 	}
-	rawKey := func(body []byte, wantScope string) string {
-		var out struct {
-			RawKey string `json:"raw_key"`
-			Scope  string `json:"scope"`
-		}
-		if err := json.Unmarshal(body, &out); err != nil || out.RawKey == "" {
-			t.Fatalf("decode raw_key from %s: %v", body, err)
-		}
-		if out.Scope != wantScope {
-			t.Fatalf("created key scope = %q, want %q", out.Scope, wantScope)
-		}
-		return out.RawKey
+	return member.ID, session
+}
+
+// createKeyThroughAPI creates an API key in the fixture's org with a session, checks the
+// created key's scope, and returns the raw key.
+func createKeyThroughAPI(t *testing.T, f *securityFixture, session, body, wantScope string) string {
+	t.Helper()
+	created := mustScopeCall(t, f, http.MethodPost, "/api/v1/orgs/"+f.orgID.String()+"/api-keys", "", session, body, http.StatusCreated)
+	var out struct {
+		RawKey string `json:"raw_key"`
+		Scope  string `json:"scope"`
 	}
-	watchKey := rawKey(mustScopeCall(t, f, http.MethodPost, org+"/api-keys", "", memberSession,
-		`{"name":"patch agent","role":"member","scope":"watch"}`, http.StatusCreated), apiKeyScopeWatch)
-	memberFullKey := rawKey(mustScopeCall(t, f, http.MethodPost, org+"/api-keys", "", memberSession,
-		`{"name":"member full","role":"member"}`, http.StatusCreated), apiKeyScopeFull)
+	if err := json.Unmarshal(created, &out); err != nil || out.RawKey == "" {
+		t.Fatalf("decode raw_key from %s: %v", created, err)
+	}
+	if out.Scope != wantScope {
+		t.Fatalf("created key scope = %q, want %q", out.Scope, wantScope)
+	}
+	return out.RawKey
+}
+
+// watchlistPackages reads a watchlist's items with a session and returns their package names,
+// sorted.
+func watchlistPackages(t *testing.T, f *securityFixture, watchlist, session string) []string {
+	t.Helper()
+	body := mustScopeCall(t, f, http.MethodGet, watchlist+"/items", "", session, "", http.StatusOK)
+	var listed struct {
+		Items []struct {
+			PackageName string `json:"package_name"`
+		} `json:"items"`
+	}
+	if err := json.Unmarshal(body, &listed); err != nil {
+		t.Fatalf("decode items of %s: %v (body %s)", watchlist, err, body)
+	}
+	names := make([]string, 0, len(listed.Items))
+	for _, item := range listed.Items {
+		names = append(names, item.PackageName)
+	}
+	slices.Sort(names)
+	return names
+}
+
+// assertForbiddenDetail checks that a response is a 403 problem with the given detail.
+func assertForbiddenDetail(t *testing.T, label string, status int, body []byte, detail string) {
+	t.Helper()
+	var problem struct {
+		Type   string `json:"type"`
+		Detail string `json:"detail"`
+	}
+	if status != http.StatusForbidden || json.Unmarshal(body, &problem) != nil || problem.Detail != detail {
+		t.Errorf("%s: got %d %s, want 403 %q", label, status, body, detail)
+		return
+	}
+	if problem.Type == "urn:cvert:error:key_scope" {
+		t.Errorf("%s: refused by key scope, want the org check to refuse it (body %s)", label, body)
+	}
+}
+
+// TestKeyScope_ThroughServer sends real requests through the full server: a member's watch key
+// on every allowed route family and on refused chi routes, full keys and a session on the
+// refused calls, escaped paths, and an unmatched path.
+func TestKeyScope_ThroughServer(t *testing.T) {
+	t.Parallel()
+	f := newSecurityFixture(t)
+	org := "/api/v1/orgs/" + f.orgID.String()
+
+	// A member of the org, signed in, creates a watch key and a full key through the API.
+	_, memberSession := newFixtureMember(t, f, "scope-member@example.test")
+	watchKey := createKeyThroughAPI(t, f, memberSession,
+		`{"name":"patch agent","role":"member","scope":"watch"}`, apiKeyScopeWatch)
+	memberFullKey := createKeyThroughAPI(t, f, memberSession,
+		`{"name":"member full","role":"member"}`, apiKeyScopeFull)
 	adminFullKey := f.keys["admin"]
 
 	f.db.SeedTestCVE(t, "CVE-2026-7001", "HIGH", nil)
@@ -273,6 +325,75 @@ func TestKeyScope_ThroughServer(t *testing.T) {
 		status, body = scopeCall(t, f, http.MethodGet, watchlist+"/items/"+uuid.NewString(), watchKey, "", "")
 		if status != http.StatusMethodNotAllowed {
 			t.Errorf("watch key GET on a DELETE-only item route: got %d, want 405 (body %s)", status, body)
+		}
+	})
+}
+
+// TestKeyScope_WatchKeyLimitedToItsOrgAndCreatorRole sends real requests through the full
+// server to show that the scope allow-list grants nothing past the org and role checks: a watch
+// key cannot reach a second org its creator belongs to, and after its creator is demoted to
+// viewer it can still read items but no longer add them.
+func TestKeyScope_WatchKeyLimitedToItsOrgAndCreatorRole(t *testing.T) {
+	t.Parallel()
+	f := newSecurityFixture(t)
+	ctx := context.Background()
+	org := "/api/v1/orgs/" + f.orgID.String()
+	const newItem = `{"item_type":"package","ecosystem":"npm","package_name":"lodash"}`
+
+	memberID, memberSession := newFixtureMember(t, f, "scope-two-orgs@example.test")
+	watchKey := createKeyThroughAPI(t, f, memberSession,
+		`{"name":"patch agent","role":"member","scope":"watch"}`, apiKeyScopeWatch)
+
+	watchlist := org + "/watchlists/" + decodeID(t, mustScopeCall(t, f, http.MethodPost, org+"/watchlists", "", f.session,
+		`{"name":"Home Watchlist"}`, http.StatusCreated))
+	mustScopeCall(t, f, http.MethodPost, watchlist+"/items", "", f.session,
+		`{"item_type":"package","ecosystem":"npm","package_name":"express"}`, http.StatusCreated)
+
+	t.Run("second org of the key's creator", func(t *testing.T) {
+		other, err := f.db.CreateOrg(ctx, "Second Org")
+		if err != nil {
+			t.Fatalf("create second org: %v", err)
+		}
+		if err := f.db.CreateOrgMember(ctx, other.ID, memberID, "member"); err != nil {
+			t.Fatalf("add member to second org: %v", err)
+		}
+		otherOrg := "/api/v1/orgs/" + other.ID.String()
+		otherWatchlist := otherOrg + "/watchlists/" + decodeID(t, mustScopeCall(t, f, http.MethodPost, otherOrg+"/watchlists", "", memberSession,
+			`{"name":"Second Org Watchlist"}`, http.StatusCreated))
+		mustScopeCall(t, f, http.MethodPost, otherWatchlist+"/items", "", memberSession,
+			`{"item_type":"package","ecosystem":"npm","package_name":"second-org-secret"}`, http.StatusCreated)
+
+		const wrongOrg = "api key not valid for this organization"
+		status, body := scopeCall(t, f, http.MethodGet, otherWatchlist+"/items", watchKey, "", "")
+		assertForbiddenDetail(t, "watch key reads second org's items", status, body, wrongOrg)
+		if strings.Contains(string(body), "second-org-secret") {
+			t.Errorf("refusal body contains the second org's item: %s", body)
+		}
+		status, body = scopeCall(t, f, http.MethodPost, otherWatchlist+"/items", watchKey, "", newItem)
+		assertForbiddenDetail(t, "watch key adds to second org's watchlist", status, body, wrongOrg)
+		status, body = scopeCall(t, f, http.MethodGet, otherOrg+"/watchlists", watchKey, "", "")
+		assertForbiddenDetail(t, "watch key lists second org's watchlists", status, body, wrongOrg)
+
+		if got := watchlistPackages(t, f, otherWatchlist, memberSession); !slices.Equal(got, []string{"second-org-secret"}) {
+			t.Errorf("second org's watchlist packages after the refused add = %q, want [second-org-secret]", got)
+		}
+	})
+
+	t.Run("creator demoted to viewer", func(t *testing.T) {
+		mustScopeCall(t, f, http.MethodPatch, org+"/members/"+memberID.String(), "", f.session,
+			`{"role":"viewer"}`, http.StatusOK)
+
+		mustScopeCall(t, f, http.MethodGet, watchlist+"/items", watchKey, "", "", http.StatusOK)
+		mustScopeCall(t, f, http.MethodGet, watchlist, watchKey, "", "", http.StatusOK)
+
+		status, body := scopeCall(t, f, http.MethodPost, watchlist+"/items", watchKey, "", newItem)
+		assertForbiddenDetail(t, "demoted creator's watch key adds an item", status, body, "forbidden")
+		status, body = scopeCall(t, f, http.MethodPut, watchlist+"/items", watchKey, "",
+			`{"items":[`+newItem+`]}`)
+		assertForbiddenDetail(t, "demoted creator's watch key replaces items", status, body, "forbidden")
+
+		if got := watchlistPackages(t, f, watchlist, f.session); !slices.Equal(got, []string{"express"}) {
+			t.Errorf("watchlist packages after the refused writes = %q, want [express]", got)
 		}
 	})
 }

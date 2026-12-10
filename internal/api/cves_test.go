@@ -7,6 +7,7 @@ import (
 	"database/sql"
 	"encoding/base64"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -371,6 +372,44 @@ func TestCVEToItemMinimal(t *testing.T) {
 	}
 	if item.EPSSScore != nil {
 		t.Errorf("EPSSScore = %v, want nil (null NullFloat64)", item.EPSSScore)
+	}
+	if item.KEVRansomwareUse {
+		t.Error("KEVRansomwareUse = true, want false")
+	}
+	if item.KEVDateAdded != nil {
+		t.Errorf("KEVDateAdded = %v, want nil (null NullTime)", *item.KEVDateAdded)
+	}
+	if item.KEVDueDate != nil {
+		t.Errorf("KEVDueDate = %v, want nil (null NullTime)", *item.KEVDueDate)
+	}
+}
+
+// TestCVEToItemKEVFields checks the KEV dates render as the UTC calendar date of
+// the stored value, also when the driver returns the instant in another zone.
+func TestCVEToItemKEVFields(t *testing.T) {
+	t.Parallel()
+
+	now := time.Date(2026, 2, 25, 12, 0, 0, 0, time.UTC)
+	eastOfUTC := time.FixedZone("UTC-5", -5*60*60)
+	row := generated.CVE{
+		CveID:                 "CVE-2021-44228",
+		DateModifiedCanonical: now,
+		DateFirstSeen:         now,
+		InCisaKev:             true,
+		KevRansomwareUse:      true,
+		KevDateAdded:          sql.NullTime{Time: time.Date(2021, 12, 10, 0, 0, 0, 0, time.UTC).In(eastOfUTC), Valid: true},
+		KevDueDate:            sql.NullTime{Time: time.Date(2021, 12, 24, 0, 0, 0, 0, time.UTC), Valid: true},
+	}
+	item := cveToItem(row)
+
+	if !item.KEVRansomwareUse {
+		t.Error("KEVRansomwareUse = false, want true")
+	}
+	if item.KEVDateAdded == nil || *item.KEVDateAdded != "2021-12-10" {
+		t.Errorf("KEVDateAdded = %v, want 2021-12-10", item.KEVDateAdded)
+	}
+	if item.KEVDueDate == nil || *item.KEVDueDate != "2021-12-24" {
+		t.Errorf("KEVDueDate = %v, want 2021-12-24", item.KEVDueDate)
 	}
 }
 
@@ -1334,4 +1373,104 @@ func TestGetCVE_Unauthenticated(t *testing.T) {
 	if resp.StatusCode != http.StatusUnauthorized {
 		t.Errorf("unauthenticated: got status %d, want %d", resp.StatusCode, http.StatusUnauthorized)
 	}
+}
+
+// getCVEJSON sends an authenticated GET to path and returns the status and the
+// raw response body.
+func getCVEJSON(t *testing.T, ts *httptest.Server, token, path string) (int, []byte) {
+	t.Helper()
+	req, err := http.NewRequestWithContext(context.Background(), http.MethodGet, ts.URL+path, nil)
+	if err != nil {
+		t.Fatalf("new request: %v", err)
+	}
+	req.Header.Set("Cookie", "access_token="+token)
+	resp, err := ts.Client().Do(req) //nolint:gosec // G704 false positive: ts.URL is httptest.Server, not user input
+	if err != nil {
+		t.Fatalf("GET %s: %v", path, err)
+	}
+	defer resp.Body.Close() //nolint:errcheck
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		t.Fatalf("read body of GET %s: %v", path, err)
+	}
+	return resp.StatusCode, body
+}
+
+// listCVEItems fetches one page of GET /cves with query and decodes each item
+// into a map, keyed by CVE ID, so a test can check which members are present.
+func listCVEItems(t *testing.T, ts *httptest.Server, token, query string) map[string]map[string]any {
+	t.Helper()
+	status, raw := getCVEJSON(t, ts, token, "/api/v1/cves?limit=100&"+query)
+	if status != http.StatusOK {
+		t.Fatalf("GET /cves?%s: status %d, body %s", query, status, raw)
+	}
+	var body struct {
+		Items      []map[string]any `json:"items"`
+		NextCursor string           `json:"next_cursor"`
+	}
+	if err := json.Unmarshal(raw, &body); err != nil {
+		t.Fatalf("decode list body: %v", err)
+	}
+	if body.NextCursor != "" {
+		t.Fatalf("GET /cves?%s returned more than one page", query)
+	}
+	items := make(map[string]map[string]any, len(body.Items))
+	for _, item := range body.Items {
+		id, _ := item["cve_id"].(string)
+		items[id] = item
+	}
+	return items
+}
+
+// TestCVEs_KEVFieldsOnSeededCorpus checks the KEV fields of the CVE endpoints
+// against the KEV records of the seeded corpus: CVE-2021-44228 is in KEV with
+// known ransomware use, added 2021-12-10 and due 2021-12-24; CVE-2022-46169 is in
+// KEV without it; CVE-2026-111497 is not in KEV.
+func TestCVEs_KEVFieldsOnSeededCorpus(t *testing.T) {
+	// Not parallel: SeedCorpus sets an environment variable.
+	db := testutil.NewTestDB(t)
+	testutil.SeedCorpus(t, db)
+	ts, token := newCVETestServer(t, db)
+
+	t.Run("list items carry the KEV fields", func(t *testing.T) {
+		items := listCVEItems(t, ts, token, "")
+		tests := []struct {
+			cveID          string
+			ransomware     bool
+			added, dueDate any // nil means the member is absent
+		}{
+			{"CVE-2021-44228", true, "2021-12-10", "2021-12-24"},
+			{"CVE-2022-46169", false, "2023-02-16", "2023-03-09"},
+			{"CVE-2026-111497", false, nil, nil},
+		}
+		for _, tt := range tests {
+			item, ok := items[tt.cveID]
+			if !ok {
+				t.Errorf("%s missing from the list", tt.cveID)
+				continue
+			}
+			if got, present := item["kev_ransomware_use"]; !present || got != tt.ransomware {
+				t.Errorf("%s kev_ransomware_use = %v (present %v), want %v", tt.cveID, got, present, tt.ransomware)
+			}
+			if got := item["kev_date_added"]; got != tt.added {
+				t.Errorf("%s kev_date_added = %v, want %v", tt.cveID, got, tt.added)
+			}
+			if got := item["kev_due_date"]; got != tt.dueDate {
+				t.Errorf("%s kev_due_date = %v, want %v", tt.cveID, got, tt.dueDate)
+			}
+		}
+	})
+
+	t.Run("detail carries the KEV fields", func(t *testing.T) {
+		detail := getCVEVersionData(t, ts, token, "CVE-2021-44228")
+		if !detail.KEVRansomwareUse {
+			t.Error("kev_ransomware_use = false, want true")
+		}
+		if detail.KEVDateAdded == nil || *detail.KEVDateAdded != "2021-12-10" {
+			t.Errorf("kev_date_added = %v, want 2021-12-10", detail.KEVDateAdded)
+		}
+		if detail.KEVDueDate == nil || *detail.KEVDueDate != "2021-12-24" {
+			t.Errorf("kev_due_date = %v, want 2021-12-24", detail.KEVDueDate)
+		}
+	})
 }

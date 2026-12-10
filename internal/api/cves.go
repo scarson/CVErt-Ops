@@ -78,6 +78,9 @@ type CVEItem struct {
 	CWEIDs             []string `json:"cwe_ids"`
 	ExploitAvailable   bool     `json:"exploit_available"`
 	InCISAKEV          bool     `json:"in_cisa_kev"`
+	KEVRansomwareUse   bool     `json:"kev_ransomware_use" doc:"CISA KEV records known use of this vulnerability in ransomware campaigns. False when the CVE is not in KEV."`
+	KEVDateAdded       *string  `json:"kev_date_added,omitzero" nullable:"false" format:"date" doc:"Date CISA added the CVE to the KEV catalog (YYYY-MM-DD). Absent when the CVE is not in KEV."`
+	KEVDueDate         *string  `json:"kev_due_date,omitzero" nullable:"false" format:"date" doc:"Date by which CISA requires US federal agencies to remediate the CVE (YYYY-MM-DD). Absent when the CVE is not in KEV."`
 	EPSSScore          *float64 `json:"epss_score,omitempty"`
 }
 
@@ -211,6 +214,9 @@ func cveToItem(c generated.CVE) CVEItem {
 		CWEIDs:            c.CweIds,
 		ExploitAvailable:  c.ExploitAvailable,
 		InCISAKEV:         c.InCisaKev,
+		KEVRansomwareUse:  c.KevRansomwareUse,
+		KEVDateAdded:      calendarDate(c.KevDateAdded),
+		KEVDueDate:        calendarDate(c.KevDueDate),
 	}
 	if c.Status.Valid {
 		item.Status = &c.Status.String
@@ -581,6 +587,17 @@ func nullableString(s sql.NullString) *string {
 		return nil
 	}
 	return &s.String
+}
+
+// calendarDate renders a calendar date stored as 00:00 UTC on that date as
+// YYYY-MM-DD, and SQL NULL as an omitted JSON field. The UTC conversion keeps the
+// date when the driver returns the instant in another zone.
+func calendarDate(t sql.NullTime) *string {
+	if !t.Valid {
+		return nil
+	}
+	s := t.Time.UTC().Format(time.DateOnly)
+	return &s
 }
 
 // ── GET /cves/{cve_id}/sources ────────────────────────────────────────────────

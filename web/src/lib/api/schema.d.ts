@@ -2252,6 +2252,18 @@ export interface components {
             epss_score?: number;
             exploit_available: boolean;
             in_cisa_kev: boolean;
+            /**
+             * Format: date
+             * @description Date CISA added the CVE to the KEV catalog (YYYY-MM-DD). Absent when the CVE is not in KEV.
+             */
+            kev_date_added?: string;
+            /**
+             * Format: date
+             * @description Date by which CISA requires US federal agencies to remediate the CVE (YYYY-MM-DD). Absent when the CVE is not in KEV.
+             */
+            kev_due_date?: string;
+            /** @description CISA KEV records known use of this vulnerability in ransomware campaigns. False when the CVE is not in KEV. */
+            kev_ransomware_use: boolean;
             references: components["schemas"]["ReferenceResponse"][];
             severity?: string;
             status?: string;
@@ -2272,6 +2284,18 @@ export interface components {
             epss_score?: number;
             exploit_available: boolean;
             in_cisa_kev: boolean;
+            /**
+             * Format: date
+             * @description Date CISA added the CVE to the KEV catalog (YYYY-MM-DD). Absent when the CVE is not in KEV.
+             */
+            kev_date_added?: string;
+            /**
+             * Format: date
+             * @description Date by which CISA requires US federal agencies to remediate the CVE (YYYY-MM-DD). Absent when the CVE is not in KEV.
+             */
+            kev_due_date?: string;
+            /** @description CISA KEV records known use of this vulnerability in ransomware campaigns. False when the CVE is not in KEV. */
+            kev_ransomware_use: boolean;
             severity?: string;
             status?: string;
         };

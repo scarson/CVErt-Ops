@@ -1,5 +1,5 @@
 // ABOUTME: Tests for the CVE results table component.
-// ABOUTME: Covers column rendering, score badges, the ransomware marker, description truncation, and empty/loading states.
+// ABOUTME: Covers column rendering, score badges, the KEV and ransomware markers, description truncation, and empty/loading states.
 
 import { describe, it, expect, vi } from 'vitest'
 import { mount } from '@vue/test-utils'
@@ -119,6 +119,38 @@ describe('CveResultsTable', () => {
 
       const badge = wrapper.find('[data-testid="cvss-badge"]')
       expect(badge.text()).toContain('N/A')
+    })
+  })
+
+  describe('KEV marker', () => {
+    it('marks only the rows in the CISA KEV catalog', async () => {
+      const items = [
+        makeCVE({ cve_id: 'CVE-2024-0001', in_cisa_kev: true, kev_ransomware_use: true }),
+        makeCVE({ cve_id: 'CVE-2024-0002', in_cisa_kev: true, kev_ransomware_use: false }),
+        makeCVE({ cve_id: 'CVE-2024-0003' }),
+      ]
+      const wrapper = await mountTable({ items })
+
+      expect(wrapper.findAll('[data-testid="kev-marker"]')).toHaveLength(2)
+
+      const rows = wrapper.findAll('tbody tr')
+      expect(rows[0]!.find('[data-testid="kev-marker"]').exists()).toBe(true)
+      expect(rows[0]!.find('[data-testid="ransomware-marker"]').exists()).toBe(true)
+      expect(rows[1]!.find('[data-testid="kev-marker"]').exists()).toBe(true)
+      expect(rows[1]!.find('[data-testid="ransomware-marker"]').exists()).toBe(false)
+      expect(rows[2]!.find('[data-testid="kev-marker"]').exists()).toBe(false)
+      expect(rows[2]!.find('[data-testid="ransomware-marker"]').exists()).toBe(false)
+    })
+
+    it('shows a KEV label with a descriptive title', async () => {
+      const items = [makeCVE({ in_cisa_kev: true })]
+      const wrapper = await mountTable({ items })
+
+      const marker = wrapper.find('[data-testid="kev-marker"]')
+      expect(marker.attributes('title')).toBe(
+        'In CISA Known Exploited Vulnerabilities catalog',
+      )
+      expect(marker.text()).toBe('KEV')
     })
   })
 

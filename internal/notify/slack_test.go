@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"unicode"
 	"unicode/utf16"
 	"unicode/utf8"
 )
@@ -69,11 +70,14 @@ func (m slackTestMessage) textObjects() []slackTestText {
 	return out
 }
 
-// allTexts returns the top-level fallback text and every block text Slack renders.
-func (m slackTestMessage) allTexts() []string {
+// markupTexts returns the top-level fallback text and every mrkdwn text, the texts
+// in which Slack renders mentions and links. plain_text (the header) renders neither.
+func (m slackTestMessage) markupTexts() []string {
 	out := []string{m.Text}
 	for _, t := range m.textObjects() {
-		out = append(out, t.Text)
+		if t.Type == "mrkdwn" {
+			out = append(out, t.Text)
+		}
 	}
 	return out
 }
@@ -207,7 +211,10 @@ func TestSlackAlert_CVEIDLink(t *testing.T) {
 		{"lowercase CVE ID", "cve-2024-1234", "https://cvert.example", "*cve-2024-1234*"},
 		{"pipe in ID", "CVE-2024-1234|evil", "https://cvert.example", "*CVE-2024-1234|evil*"},
 		{"angle bracket in ID", "CVE-2024-1234>", "https://cvert.example", "*CVE-2024-1234&gt;*"},
-		{"trailing newline", "CVE-2024-1234\n", "https://cvert.example", "*CVE-2024-1234\n*"},
+		{"trailing newline", "CVE-2024-1234\n", "https://cvert.example", "*CVE-2024-1234*"},
+		{"pipe in base URL", "CVE-2024-1234", "https://cvert.example/a b|c", "*<https://cvert.example/a%20b%7Cc/cves/CVE-2024-1234|CVE-2024-1234>*"},
+		{"empty ID", "", "https://cvert.example", "*(no ID)*"},
+		{"blank ID", " \t", "", "*(no ID)*"},
 		{"three-digit sequence", "CVE-2024-123", "https://cvert.example", "*CVE-2024-123*"},
 		{"non-ASCII digits", "CVE-2024-١٢٣٤", "https://cvert.example", "*CVE-2024-١٢٣٤*"},
 	}
@@ -248,12 +255,13 @@ const injectionText = "<!channel> <!here> <!everyone> <@U012AB3CD> <#C012AB3CD> 
 const injectionEscaped = "&lt;!channel&gt; &lt;!here&gt; &lt;!everyone&gt; &lt;@U012AB3CD&gt; &lt;#C012AB3CD&gt; " +
 	"&lt;!subteam^S012AB3CD&gt; &lt;https://evil.example|click&gt; @here @channel &amp;lt;!here&amp;gt;"
 
-// assertNoSlackControlSequences fails when any text Slack renders, or the raw body,
-// holds an unescaped '<' (the start of every mention and link) other than the
-// links CVErt Ops builds to its own base URL.
-func assertNoSlackControlSequences(t *testing.T, msg slackTestMessage, body []byte, baseURL string) {
+// assertNoSlackControlSequences fails when the fallback text or any mrkdwn text holds
+// an unescaped '<' (the start of every mention and link) other than the links CVErt
+// Ops builds to its own base URL. The plain_text header is not checked: Slack renders
+// no mentions or links in plain_text.
+func assertNoSlackControlSequences(t *testing.T, msg slackTestMessage, baseURL string) {
 	t.Helper()
-	for _, text := range msg.allTexts() {
+	for _, text := range msg.markupTexts() {
 		rest := text
 		if baseURL != "" {
 			rest = strings.ReplaceAll(rest, "<"+baseURL+"/", "")
@@ -261,11 +269,6 @@ func assertNoSlackControlSequences(t *testing.T, msg slackTestMessage, body []by
 		}
 		if strings.Contains(rest, "<") {
 			t.Errorf("text holds an unescaped '<': %q", text)
-		}
-	}
-	for _, seq := range []string{"<!", "<@", "<#", "<http://", "<https://evil"} {
-		if bytes.Contains(body, []byte(seq)) {
-			t.Errorf("body holds %q: %s", seq, body)
 		}
 	}
 }
@@ -302,18 +305,18 @@ func TestSlackMessages_EscapesFeedText(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.kind, func(t *testing.T) {
-			msgs, bodies := renderSlack(t, tc.kind, tc.payload, ruleName, baseURL)
+			msgs, _ := renderSlack(t, tc.kind, tc.payload, ruleName, baseURL)
 			if len(msgs) != 1 {
 				t.Fatalf("messages = %d, want 1", len(msgs))
 			}
 			msg := msgs[0]
-			assertNoSlackControlSequences(t, msg, bodies[0], baseURL)
+			assertNoSlackControlSequences(t, msg, baseURL)
 
 			if want := ruleEscaped + tc.suffix; msg.Text != want {
 				t.Errorf("text = %q, want %q", msg.Text, want)
 			}
-			if want := ruleEscaped + tc.suffix; msg.Blocks[0].Text.Text != want {
-				t.Errorf("header = %q, want %q", msg.Blocks[0].Text.Text, want)
+			if want := ruleName + tc.suffix; msg.Blocks[0].Text.Text != want {
+				t.Errorf("plain_text header = %q, want the unescaped %q", msg.Blocks[0].Text.Text, want)
 			}
 
 			sections := msg.sections()
@@ -326,7 +329,7 @@ func TestSlackMessages_EscapesFeedText(t *testing.T) {
 					t.Errorf("section %d description = %q, want %q", i, last, injectionEscaped)
 				}
 			}
-			if !strings.HasPrefix(sections[1], "*&lt;!here&gt;*\n:white_circle: &lt;!everyone&gt; &amp; co\n") {
+			if !strings.HasPrefix(sections[1], "*&lt;!here&gt;*\n:white_circle: `&lt;!everyone&gt; &amp; co`\n") {
 				t.Errorf("hostile ID and severity not escaped: %q", sections[1])
 			}
 			if tc.kind == kindResolution && !strings.Contains(sections[0], "\nReason: "+reasonEscaped+"\n") {
@@ -351,9 +354,16 @@ func TestSlackSeverity(t *testing.T) {
 		{nil, ":white_circle: Unknown"},
 		{strPtr(""), ":white_circle: Unknown"},
 		{strPtr("  "), ":white_circle: Unknown"},
-		{strPtr("NONE"), ":white_circle: NONE"},
-		{strPtr("<!here>"), ":white_circle: &lt;!here&gt;"},
-		{strPtr(strings.Repeat("x", 100)), ":white_circle: " + strings.Repeat("x", slackSeverityMaxRunes-1) + "…"},
+		{strPtr(" High\t"), ":large_orange_circle: High"},
+		{strPtr("NONE"), ":white_circle: `NONE`"},
+		{strPtr("<!here>"), ":white_circle: `&lt;!here&gt;`"},
+		{strPtr(strings.Repeat("x", 100)), ":white_circle: `" + strings.Repeat("x", slackSeverityMaxRunes-1) + "…`"},
+		// A code span shows emoji codes literally, so the value cannot draw a marker.
+		{strPtr(":rotating_light: CISA KEV"), ":white_circle: `:rotating_light: CISA KEV`"},
+		// A backtick in the value would close the code span.
+		{strPtr("a`b"), ":white_circle: `a'b`"},
+		{strPtr("x\n:rotating_light: CISA KEV"), ":white_circle: `x :rotating_light: CISA KEV`"},
+		{strPtr("\U00002028\U0000202E"), ":white_circle: Unknown"},
 	}
 	for _, tc := range tests {
 		if got := slackSeverity(tc.in); got != tc.want {
@@ -363,6 +373,75 @@ func TestSlackSeverity(t *testing.T) {
 			}
 			t.Errorf("slackSeverity(%q) = %q, want %q", name, got, tc.want)
 		}
+	}
+}
+
+func TestSlackMessages_SingleLineFieldsCannotAddLines(t *testing.T) {
+	// A newline in a single-line field would start a line of its own, and this one
+	// would look like the KEV marker that only a CVE in CISA KEV gets.
+	const forged = "x\n:rotating_light: CISA KEV"
+	items := []resolutionSnapshot{
+		{cveSnapshot: cveSnapshot{CVEID: "CVE-2024-1", Severity: strPtr(forged)}, Reason: "r"},
+		{cveSnapshot: cveSnapshot{CVEID: forged, Severity: strPtr("high")}, Reason: "r"},
+		{cveSnapshot: cveSnapshot{CVEID: "CVE-2024-2", Severity: strPtr("high")}, Reason: forged},
+	}
+	msgs, _ := renderSlack(t, kindResolution, items, "Rule", "")
+	want := []string{
+		"*CVE-2024-1*\n:white_circle: `x :rotating_light: CISA KEV`\nReason: r",
+		"*x :rotating_light: CISA KEV*\n:large_orange_circle: High\nReason: r",
+		"*CVE-2024-2*\n:large_orange_circle: High\nReason: x :rotating_light: CISA KEV",
+	}
+	sections := msgs[0].sections()
+	for i, section := range sections {
+		for _, line := range strings.Split(section, "\n") {
+			if strings.HasPrefix(line, ":rotating_light:") {
+				t.Errorf("section %d has a forged KEV line: %q", i, section)
+			}
+		}
+		if section != want[i] {
+			t.Errorf("section %d =\n%q\nwant\n%q", i, section, want[i])
+		}
+	}
+}
+
+func TestSlackMessages_RemovesControlAndFormatCharacters(t *testing.T) {
+	// Right-to-left override, left-to-right isolate, zero-width space, line and
+	// paragraph separators, tab, carriage return, next line, and NUL.
+	const hidden = "a\U0000202Eb\U00002066c\U0000200Bd\U00002028e\U00002029f\tg\rh\U00000085i\U00000000j"
+	const cleaned = "a b c d e f g h i j"
+	items := []resolutionSnapshot{{
+		cveSnapshot: cveSnapshot{
+			CVEID:       hidden,
+			Severity:    strPtr(hidden),
+			Description: hidden + "\nsecond line",
+		},
+		Reason: hidden,
+	}}
+	msgs, _ := renderSlack(t, kindResolution, items, hidden, "")
+	section := msgs[0].sections()[0]
+	want := "*" + cleaned + "*\n:white_circle: `" + cleaned + "`\nReason: " + cleaned + "\n" + cleaned + "\nsecond line"
+	if section != want {
+		t.Errorf("section =\n%q\nwant\n%q", section, want)
+	}
+	for _, text := range append(msgs[0].markupTexts(), msgs[0].Blocks[0].Text.Text) {
+		for _, r := range text {
+			if r != '\n' && (unicode.IsControl(r) || unicode.In(r, unicode.Cf, unicode.Zl, unicode.Zp)) {
+				t.Errorf("text keeps %U: %q", r, text)
+			}
+		}
+	}
+	if got := msgs[0].Blocks[0].Text.Text; got != cleaned+": 1 CVE(s) resolved" {
+		t.Errorf("header = %q", got)
+	}
+}
+
+func TestSlackMessages_HeaderIsPlainTitle(t *testing.T) {
+	msgs, _ := renderSlack(t, "alert", numberedCVEs(1), "R&D <x>", "")
+	if got := msgs[0].Blocks[0].Text.Text; got != "R&D <x>: 1 new CVE(s)" {
+		t.Errorf("plain_text header = %q, want the title as written", got)
+	}
+	if got := msgs[0].Text; got != "R&amp;D &lt;x&gt;: 1 new CVE(s)" {
+		t.Errorf("text = %q, want the title escaped", got)
 	}
 }
 
@@ -488,22 +567,45 @@ func TestSlackMessages_StayWithinSlackLimits(t *testing.T) {
 }
 
 func TestSlackMessages_HeaderTruncation(t *testing.T) {
-	ruleName := strings.Repeat("<", 500)
-	msgs, _ := renderSlack(t, "alert", numberedCVEs(1), ruleName, "")
-	header := msgs[0].Blocks[0].Text.Text
 	const suffix = "…: 1 new CVE(s)"
-	if !strings.HasSuffix(header, suffix) {
-		t.Fatalf("header = %q, want suffix %q", header, suffix)
+	tests := []struct {
+		name     string
+		ruleName string
+		// wantName is the part of the title the header keeps.
+		wantName string
+		wantText string
+	}{
+		{
+			name:     "ASCII",
+			ruleName: strings.Repeat("<", 500),
+			wantName: strings.Repeat("<", 150-len(": 1 new CVE(s)")-1),
+			wantText: strings.Repeat("&lt;", 150-len(": 1 new CVE(s)")-1) + suffix,
+		},
+		{
+			// Each emoji is one rune but two UTF-16 units; the header fits 150 by both.
+			name:     "astral",
+			ruleName: strings.Repeat("😀", 500),
+			wantName: strings.Repeat("😀", (150-len(": 1 new CVE(s)")-1)/2),
+			wantText: strings.Repeat("😀", (150-len(": 1 new CVE(s)")-1)/2) + suffix,
+		},
 	}
-	name := strings.TrimSuffix(header, suffix)
-	if strings.Trim(name, "&lt;") != "" || strings.Count(name, "&lt;")*4 != len(name) {
-		t.Errorf("header name splits an entity: %q", name)
-	}
-	if n := utf8.RuneCountInString(header); n > 150 || n < 146 {
-		t.Errorf("header runes = %d, want the 150-rune limit filled to within one entity", n)
-	}
-	if msgs[0].Text != header {
-		t.Errorf("text = %q, want the header %q", msgs[0].Text, header)
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			msgs, _ := renderSlack(t, "alert", numberedCVEs(1), tc.ruleName, "")
+			header := msgs[0].Blocks[0].Text.Text
+			if want := tc.wantName + suffix; header != want {
+				t.Errorf("header = %q, want %q", header, want)
+			}
+			if n := utf8.RuneCountInString(header); n > 150 {
+				t.Errorf("header runes = %d, want at most 150", n)
+			}
+			if n := utf16Len(header); n > 150 {
+				t.Errorf("header UTF-16 length = %d, want at most 150", n)
+			}
+			if msgs[0].Text != tc.wantText {
+				t.Errorf("text = %q, want %q", msgs[0].Text, tc.wantText)
+			}
+		})
 	}
 }
 
@@ -711,6 +813,21 @@ func TestSlackDigest_TotalCount(t *testing.T) {
 			t.Errorf("context = %q", ctx)
 		}
 	})
+	t.Run("more matched, very long base URL", func(t *testing.T) {
+		p := digestPayload{TotalCount: 30, CVEs: numberedCVEs(10)}
+		msgs, _ := renderSlack(t, "digest", p, "Daily", "https://cvert.example/"+strings.Repeat("a", 3000))
+		if ctx := msgs[0].contextTexts(); !slices.Equal(ctx, []string{"and 20 more CVEs not shown"}) {
+			t.Errorf("context = %q, want the line without the link", ctx)
+		}
+	})
+	t.Run("more matched, pipe and space in base URL", func(t *testing.T) {
+		p := digestPayload{TotalCount: 30, CVEs: numberedCVEs(10)}
+		msgs, _ := renderSlack(t, "digest", p, "Daily", "https://cvert.example/a b|c/")
+		want := []string{"and 20 more CVEs not shown. <https://cvert.example/a%20b%7Cc|View in CVErt Ops>"}
+		if ctx := msgs[0].contextTexts(); !slices.Equal(ctx, want) {
+			t.Errorf("context = %q, want %q", ctx, want)
+		}
+	})
 	t.Run("all listed", func(t *testing.T) {
 		p := digestPayload{TotalCount: 45, CVEs: numberedCVEs(45)}
 		msgs, _ := renderSlack(t, "digest", p, "Daily", baseURL)
@@ -765,6 +882,7 @@ func TestSlackMessages_Errors(t *testing.T) {
 		{"alert empty body", "alert", ``},
 		{"resolution truncated JSON", kindResolution, `[`},
 		{"digest array", "digest", `[]`},
+		{"digest null", "digest", `null`},
 		{"digest truncated JSON", "digest", `{"total_count":`},
 		{"digest wrong field type", "digest", `{"total_count":"many"}`},
 	}

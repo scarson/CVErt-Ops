@@ -21,7 +21,7 @@ Message layout: a `plain_text` header ("<rule>: N new CVE(s)", "<rule>: N CVE(s)
 - **Feed text limits, in runes before escaping:** description 300, ID 64, unrecognised severity 32, reason 100; a cut string ends with "…". Escaping makes one rune at most five characters, so a section stays under Slack's 3,000-character limit. The header name is cut on the escaped text so the whole header fits 150 runes without splitting an entity.
 - **CVE ID links:** only for IDs matching `^CVE-\d{4}-\d{4,19}$` when a base URL is set (trailing `/` trimmed). The sequence is bounded at 19 digits so a linked ID cannot grow the section without limit. If a section with the link would exceed 3,000 runes (only possible with a base URL of hundreds of characters), the ID is sent unlinked.
 - **Unrecognised severities** (for example `NONE`) are shown escaped after `:white_circle:`; a missing one reads "Unknown". Only CVSS v3 is shown, as the plan specifies; the email also shows CVSS v4.
-- **JSON encoding** uses `json.Encoder` with `SetEscapeHTML(false)`, so the body holds `<`, `>` and `&` as Slack reads them rather than as `<` escapes. Both are valid JSON; this keeps the body readable and makes a raw-bytes check for `<!` meaningful in tests.
+- **JSON encoding** uses `json.Encoder` with `SetEscapeHTML(false)`, so the body holds `<`, `>` and `&` as Slack reads them rather than as `\u003c` escapes. Both are valid JSON; this keeps the body readable and makes a raw-bytes check for `<!` meaningful in tests.
 - **Digest edge cases:** `total_count` 0 with no CVEs gives one message with a "No CVEs matched." section. `total_count` above 0 with no CVEs (the digest query should not produce this) gives the header and "N CVEs not shown".
 
 ## Gotchas

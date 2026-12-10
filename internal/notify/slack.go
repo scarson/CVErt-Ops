@@ -1,29 +1,34 @@
 // ABOUTME: Renders alert, resolution and digest deliveries as Slack Block Kit messages of at most 20 CVEs each.
-// ABOUTME: Feed text is cut by runes and escaped for Slack mrkdwn, so it cannot add mentions or links.
+// ABOUTME: Feed text is kept to its lines, cut by runes and escaped for Slack mrkdwn, so it cannot add mentions, links or markers.
 package notify
 
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"regexp"
 	"strings"
+	"unicode"
+	"unicode/utf16"
 	"unicode/utf8"
 )
 
-// slackCVEsPerMessage is the most CVEs one Slack message lists (PLAN.md §11.4). With a
-// section and a divider per CVE, a message stays under Slack's 50-block limit.
+// slackCVEsPerMessage is the most CVEs one Slack message lists (PLAN.md §11.3, Slack
+// Block Kit message chunking: 20 CVEs per message). With a section and a divider per
+// CVE, a message stays under Slack's 50-block limit.
 const slackCVEsPerMessage = 20
 
-// Slack's limits on text, in characters (Block Kit reference: header and section blocks).
+// Slack's limits on text (Block Kit reference: header and section blocks), measured
+// with slackLen.
 const (
-	slackHeaderMaxRunes  = 150
-	slackSectionMaxRunes = 3000
+	slackHeaderMaxLen = 150
+	slackTextMaxLen   = 3000
 )
 
 // Rune limits on feed text in a CVE's section, applied before escaping. Escaping turns
 // one rune into at most five characters, so a section built within these limits stays
-// under slackSectionMaxRunes.
+// under slackTextMaxLen.
 const (
 	slackDescriptionMaxRunes = 300
 	slackIDMaxRunes          = 64
@@ -35,8 +40,14 @@ const (
 const slackTestNotification = "Test notification from CVErt Ops"
 
 // slackLinkableCVEID matches the CVE IDs that are linked to their page in the CVErt Ops
-// UI. Any other ID is shown as plain text, so feed text never reaches a link target.
+// UI. Any other ID is shown as plain text, so feed text never reaches a link target. A
+// linked ID is not cut like plain text, so the sequence number is bounded at 19 digits:
+// that bounds the length of the ID and therefore of the link.
 var slackLinkableCVEID = regexp.MustCompile(`^CVE-\d{4}-\d{4,19}$`)
+
+// slackLinkTargetEncoder percent-encodes the characters of a base URL that would end a
+// Slack link target early: '|' starts the link text and a space ends the URL.
+var slackLinkTargetEncoder = strings.NewReplacer("|", "%7C", " ", "%20")
 
 // slackMessage is the JSON body of one Slack incoming-webhook message. Text is the
 // fallback Slack shows in notifications.
@@ -78,9 +89,9 @@ func slackMrkdwn(text string) *slackText {
 func slackMessages(kind string, payload []byte, title, baseURL string) ([][]byte, error) {
 	baseURL = strings.TrimRight(baseURL, "/")
 	var (
-		header    string
-		sections  []string
-		remainder string
+		header, fallback string
+		sections         []string
+		remainder        string
 	)
 	switch kind {
 	case "alert":
@@ -88,7 +99,7 @@ func slackMessages(kind string, payload []byte, title, baseURL string) ([][]byte
 		if err := json.Unmarshal(payload, &snaps); err != nil {
 			return nil, fmt.Errorf("slack: parse alert payload: %w", err)
 		}
-		header = slackHeader(title, fmt.Sprintf(": %d new CVE(s)", len(snaps)))
+		header, fallback = slackHeading(title, fmt.Sprintf(": %d new CVE(s)", len(snaps)))
 		for _, s := range snaps {
 			sections = append(sections, slackCVESection(s, "", baseURL))
 		}
@@ -97,18 +108,21 @@ func slackMessages(kind string, payload []byte, title, baseURL string) ([][]byte
 		if err := json.Unmarshal(payload, &items); err != nil {
 			return nil, fmt.Errorf("slack: parse resolution payload: %w", err)
 		}
-		header = slackHeader(title, fmt.Sprintf(": %d CVE(s) resolved", len(items)))
+		header, fallback = slackHeading(title, fmt.Sprintf(": %d CVE(s) resolved", len(items)))
 		for _, item := range items {
 			sections = append(sections, slackCVESection(item.cveSnapshot, item.Reason, baseURL))
 		}
 	case "digest":
-		var digest digestPayload
+		var digest *digestPayload
 		if err := json.Unmarshal(payload, &digest); err != nil {
 			return nil, fmt.Errorf("slack: parse digest payload: %w", err)
 		}
+		if digest == nil {
+			return nil, errors.New("slack: digest payload is null")
+		}
 		// The count comes from total_count, never from the array, which the digest
 		// query limits (implementation-pitfalls.md NOTIFY-23).
-		header = slackHeader(title, fmt.Sprintf(": %d CVE(s)", digest.TotalCount))
+		header, fallback = slackHeading(title, fmt.Sprintf(": %d CVE(s)", digest.TotalCount))
 		for _, s := range digest.CVEs {
 			sections = append(sections, slackCVESection(s, "", baseURL))
 		}
@@ -119,14 +133,15 @@ func slackMessages(kind string, payload []byte, title, baseURL string) ([][]byte
 	default:
 		return nil, fmt.Errorf("slack: unsupported delivery kind %q", kind)
 	}
-	return slackChunks(header, sections, remainder)
+	return slackChunks(header, fallback, sections, remainder)
 }
 
 // slackChunks splits sections into messages of at most slackCVEsPerMessage sections,
-// each starting with header and, when there is more than one message, ending with a
-// "Message k of n" context line. remainder, when not empty, is added to the context of
-// the last message.
-func slackChunks(header string, sections []string, remainder string) ([][]byte, error) {
+// each starting with a header block of header and, when there is more than one
+// message, ending with a "Message k of n" context line. fallback is each message's
+// top-level text. remainder, when not empty, is added to the context of the last
+// message.
+func slackChunks(header, fallback string, sections []string, remainder string) ([][]byte, error) {
 	n := max(1, (len(sections)+slackCVEsPerMessage-1)/slackCVEsPerMessage)
 	bodies := make([][]byte, 0, n)
 	for k := range n {
@@ -134,7 +149,7 @@ func slackChunks(header string, sections []string, remainder string) ([][]byte, 
 		end := min(start+slackCVEsPerMessage, len(sections))
 
 		msg := slackMessage{
-			Text:   header,
+			Text:   fallback,
 			Blocks: []slackBlock{{Type: "header", Text: &slackText{Type: "plain_text", Text: header}}},
 		}
 		for i, section := range sections[start:end] {
@@ -177,19 +192,23 @@ func marshalSlackMessage(msg slackMessage) ([]byte, error) {
 	return bytes.TrimSuffix(buf.Bytes(), []byte("\n")), nil
 }
 
-// slackHeader returns the escaped header text, title followed by suffix, cutting title
-// so the whole stays within Slack's header limit. A blank title reads "CVErt Ops".
-func slackHeader(title, suffix string) string {
-	if strings.TrimSpace(title) == "" {
+// slackHeading returns the header text and the fallback text for title followed by
+// suffix. The title is put on one line and cut so the header fits Slack's header
+// limit; a blank title reads "CVErt Ops". The header block is plain_text, in which
+// Slack renders no mentions or links, so it holds the title as written. The fallback
+// is rendered like mrkdwn, so it holds the title escaped.
+func slackHeading(title, suffix string) (header, fallback string) {
+	title = strings.TrimSpace(replaceHiddenRunes(title, false))
+	if title == "" {
 		title = "CVErt Ops"
 	}
-	suffix = slackEscape(suffix)
-	return slackEscapeWithin(title, slackHeaderMaxRunes-utf8.RuneCountInString(suffix)) + suffix
+	title = cutToSlackLen(title, slackHeaderMaxLen-slackLen(suffix))
+	return title + suffix, slackEscape(title) + suffix
 }
 
 // slackCVESection returns the mrkdwn text of one CVE's section: the ID (linked when
 // baseURL is set and the ID is a CVE ID), a line of severity, scores and markers, the
-// reason when not empty, and the description.
+// reason when not empty, and the description. Only the description may span lines.
 func slackCVESection(s cveSnapshot, reason, baseURL string) string {
 	details := []string{slackSeverity(s.Severity)}
 	if s.CVSSV3Score != nil {
@@ -206,14 +225,14 @@ func slackCVESection(s cveSnapshot, reason, baseURL string) string {
 	}
 	body := strings.Join(details, " | ")
 	if reason != "" {
-		body += "\nReason: " + slackEscape(truncateRunes(reason, slackReasonMaxRunes))
+		body += "\nReason: " + slackEscape(truncateRunes(replaceHiddenRunes(reason, false), slackReasonMaxRunes))
 	}
 	if s.Description != "" {
-		body += "\n" + slackEscape(truncateRunes(s.Description, slackDescriptionMaxRunes))
+		body += "\n" + slackEscape(truncateRunes(replaceHiddenRunes(s.Description, true), slackDescriptionMaxRunes))
 	}
 
 	text := slackCVEID(s.CVEID, baseURL) + "\n" + body
-	if utf8.RuneCountInString(text) > slackSectionMaxRunes {
+	if slackLen(text) > slackTextMaxLen {
 		// Only an unusually long base URL gets here; the feed text is already limited.
 		text = slackCVEID(s.CVEID, "") + "\n" + body
 	}
@@ -221,22 +240,32 @@ func slackCVESection(s cveSnapshot, reason, baseURL string) string {
 }
 
 // slackCVEID returns the bold CVE ID, linked to baseURL/cves/<id> when baseURL is set
-// and the ID matches slackLinkableCVEID. Any other ID is escaped and not linked.
+// and the ID matches slackLinkableCVEID. Any other ID is put on one line, escaped and
+// not linked; an empty one reads "(no ID)".
 func slackCVEID(id, baseURL string) string {
 	if baseURL != "" && slackLinkableCVEID.MatchString(id) {
-		return "*<" + slackEscape(baseURL) + "/cves/" + id + "|" + id + ">*"
+		return "*<" + slackLinkTarget(baseURL) + "/cves/" + id + "|" + id + ">*"
 	}
-	return "*" + slackEscape(truncateRunes(id, slackIDMaxRunes)) + "*"
+	label := strings.TrimSpace(replaceHiddenRunes(id, false))
+	if label == "" {
+		return "*(no ID)*"
+	}
+	return "*" + slackEscape(truncateRunes(label, slackIDMaxRunes)) + "*"
 }
 
 // slackSeverity returns a coloured emoji and a label for a severity, compared
-// case-insensitively because feeds send mixed case. An unrecognised severity is shown
-// escaped after a white circle; a missing one reads "Unknown".
+// case-insensitively because feeds send mixed case. A missing or blank severity reads
+// "Unknown". An unrecognised one is shown after a white circle in a code span, where
+// Slack shows emoji codes and formatting literally, so the value cannot draw a marker
+// such as the KEV emoji; a backtick, which would end the span, becomes a quote.
 func slackSeverity(sev *string) string {
-	if sev == nil || strings.TrimSpace(*sev) == "" {
+	if sev == nil {
 		return ":white_circle: Unknown"
 	}
-	switch strings.ToLower(*sev) {
+	label := strings.TrimSpace(replaceHiddenRunes(*sev, false))
+	switch strings.ToLower(label) {
+	case "":
+		return ":white_circle: Unknown"
 	case "critical":
 		return ":red_circle: Critical"
 	case "high":
@@ -246,12 +275,14 @@ func slackSeverity(sev *string) string {
 	case "low":
 		return ":large_green_circle: Low"
 	default:
-		return ":white_circle: " + slackEscape(truncateRunes(*sev, slackSeverityMaxRunes))
+		label = strings.ReplaceAll(label, "`", "'")
+		return ":white_circle: `" + slackEscape(truncateRunes(label, slackSeverityMaxRunes)) + "`"
 	}
 }
 
 // slackDigestRemainder returns the line that says how many matching CVEs a digest
-// does not list, linked to baseURL when set, or "" when it lists them all.
+// does not list, or "" when it lists them all. The line links to baseURL when set,
+// unless the link would take it over Slack's text limit.
 func slackDigestRemainder(total, listed int, baseURL string) string {
 	if total <= listed {
 		return ""
@@ -261,9 +292,18 @@ func slackDigestRemainder(total, listed int, baseURL string) string {
 		text = fmt.Sprintf("%d CVEs not shown", total)
 	}
 	if baseURL != "" {
-		text += ". <" + slackEscape(baseURL) + "|View in CVErt Ops>"
+		linked := text + ". <" + slackLinkTarget(baseURL) + "|View in CVErt Ops>"
+		if slackLen(linked) <= slackTextMaxLen {
+			text = linked
+		}
 	}
 	return text
+}
+
+// slackLinkTarget returns baseURL ready for a Slack link target: '|' and spaces
+// percent-encoded, then escaped.
+func slackLinkTarget(baseURL string) string {
+	return slackEscape(slackLinkTargetEncoder.Replace(baseURL))
 }
 
 // slackEscape escapes the three characters Slack reads as control characters in text:
@@ -276,24 +316,55 @@ func slackEscape(s string) string {
 	return strings.ReplaceAll(s, ">", "&gt;")
 }
 
-// slackEscapeWithin returns s escaped, cut at a rune of s when the escaped text is
-// longer than maxRunes so that the result, with "…" appended, is at most maxRunes
-// runes. An entity is never split.
-func slackEscapeWithin(s string, maxRunes int) string {
-	escaped := slackEscape(s)
-	if utf8.RuneCountInString(escaped) <= maxRunes {
-		return escaped
+// replaceHiddenRunes returns s with a space in place of every control character,
+// format character (Unicode Cf: bidirectional overrides and isolates, zero-width
+// characters) and line or paragraph separator, keeping '\n' when keepNewlines is set.
+// In a field shown on one line, a line break would start a line that can pass for one
+// CVErt Ops writes, such as the KEV marker, and a bidirectional override would reorder
+// the text that follows it.
+func replaceHiddenRunes(s string, keepNewlines bool) string {
+	return strings.Map(func(r rune) rune {
+		if r == '\n' && keepNewlines {
+			return r
+		}
+		if unicode.IsControl(r) || unicode.In(r, unicode.Cf, unicode.Zl, unicode.Zp) {
+			return ' '
+		}
+		return r
+	}, s)
+}
+
+// slackLen returns the length of s in UTF-16 code units. That is never less than its
+// rune count, so a text within a limit by this measure is within it by either count
+// Slack may apply.
+func slackLen(s string) int {
+	n := 0
+	for _, r := range s {
+		n += slackRuneLen(r)
+	}
+	return n
+}
+
+// slackRuneLen returns the number of UTF-16 code units of r: 2 for a rune outside the
+// Basic Multilingual Plane, otherwise 1.
+func slackRuneLen(r rune) int {
+	return max(utf16.RuneLen(r), 1)
+}
+
+// cutToSlackLen returns s when slackLen(s) is at most maxLen; otherwise the longest
+// prefix of whole runes that leaves room for "…", followed by "…".
+func cutToSlackLen(s string, maxLen int) string {
+	if slackLen(s) <= maxLen {
+		return s
 	}
 	var b strings.Builder
 	n := 0
 	for _, r := range s {
-		piece := slackEscape(string(r))
-		pieceRunes := utf8.RuneCountInString(piece)
-		if n+pieceRunes > maxRunes-1 {
+		if n+slackRuneLen(r) > maxLen-1 {
 			break
 		}
-		b.WriteString(piece)
-		n += pieceRunes
+		b.WriteRune(r)
+		n += slackRuneLen(r)
 	}
 	b.WriteString("…")
 	return b.String()

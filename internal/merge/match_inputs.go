@@ -1,5 +1,5 @@
 // ABOUTME: Computes match_inputs_hash: the rule match inputs that are not material_hash inputs.
-// ABOUTME: CNA vendor and product names and the part:vendor:product of NVD vulnerable CPE matches (design section 7).
+// ABOUTME: CNA vendor and product names, the part:vendor:product of NVD vulnerable CPE matches (design section 7), and KEV dates.
 package merge
 
 import (
@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/scarson/cvert-ops/internal/check"
 	"github.com/scarson/cvert-ops/internal/feed"
@@ -17,16 +18,21 @@ import (
 
 // matchInputs is the JSON document match_inputs_hash covers. CNA holds
 // [vendor, product] pairs and CPE holds part:vendor:product keys, each list
-// sorted and distinct.
+// sorted and distinct. The KEV dates are YYYY-MM-DD and left out when absent,
+// so they add nothing to the hash of a CVE without them.
 type matchInputs struct {
-	CNA [][2]string `json:"cna"`
-	CPE []string    `json:"cpe"`
+	CNA          [][2]string `json:"cna"`
+	CPE          []string    `json:"cpe"`
+	KEVDateAdded string      `json:"kev_date_added,omitempty"`
+	KEVDueDate   string      `json:"kev_due_date,omitempty"`
 }
 
 // ComputeMatchInputsHash returns the hex-encoded SHA-256 of the JCS (RFC 8785)
 // serialization of the alert rule match inputs that material_hash leaves out:
 //   - each CNA row's vendor and product, ASCII lower-cased, a missing value as "";
-//   - the CPEProductKey of each CPE match with Vulnerable set.
+//   - the CPEProductKey of each CPE match with Vulnerable set;
+//   - the CISA KEV date added and due date, as UTC calendar dates. KEV dates
+//     are calendar dates stored as 00:00 UTC, so the date is the whole value.
 //
 // A change to it re-checks the CVE against alert rules without moving
 // material_hash, so rules whose match did not change do not fire again
@@ -38,7 +44,7 @@ type matchInputs struct {
 // a SQL match while leaving a fully lower-cased hash unchanged. Two values equal
 // after ASCII lower-casing differ only in ASCII case, which every lower() folds
 // alike, so this hash moves whenever the match can change.
-func ComputeMatchInputsHash(cna []feed.CNAAffected, cpe []feed.CPEMatch) string {
+func ComputeMatchInputsHash(cna []feed.CNAAffected, cpe []feed.CPEMatch, kevDateAdded, kevDueDate *time.Time) string {
 	in := matchInputs{CNA: make([][2]string, 0, len(cna)), CPE: make([]string, 0, len(cpe))}
 	for _, a := range cna {
 		in.CNA = append(in.CNA, [2]string{lowerASCII(a.Vendor), lowerASCII(a.Product)})
@@ -58,6 +64,8 @@ func ComputeMatchInputsHash(cna []feed.CNAAffected, cpe []feed.CPEMatch) string 
 	in.CNA = slices.Compact(in.CNA)
 	slices.Sort(in.CPE)
 	in.CPE = slices.Compact(in.CPE)
+	in.KEVDateAdded = utcDate(kevDateAdded)
+	in.KEVDueDate = utcDate(kevDueDate)
 
 	raw, err := json.Marshal(in)
 	if err != nil {
@@ -81,4 +89,12 @@ func lowerASCII(s string) string {
 		}
 		return r
 	}, s)
+}
+
+// utcDate returns t's UTC calendar date as YYYY-MM-DD, or "" for nil.
+func utcDate(t *time.Time) string {
+	if t == nil {
+		return ""
+	}
+	return t.UTC().Format(time.DateOnly)
 }

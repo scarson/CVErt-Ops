@@ -1,5 +1,5 @@
-<!-- ABOUTME: Search input and severity filter for the CVE search page. -->
-<!-- ABOUTME: Emits a 'search' event with { query, severity } when the user submits. -->
+<!-- ABOUTME: Search input, severity filter and CISA KEV filters for the CVE search page. -->
+<!-- ABOUTME: Emits a 'search' event with { query, severity, kevOnly, ransomwareOnly } when the user submits. -->
 
 <script setup lang="ts">
 import { ref, watch } from 'vue'
@@ -10,29 +10,37 @@ import { Search } from 'lucide-vue-next'
 const props = defineProps<{
   query: string
   severity: string
+  kevOnly: boolean
+  ransomwareOnly: boolean
 }>()
 
 const emit = defineEmits<{
-  search: [filters: { query: string; severity: string }]
+  search: [filters: { query: string; severity: string; kevOnly: boolean; ransomwareOnly: boolean }]
 }>()
 
 const localQuery = ref(props.query)
 const localSeverity = ref(props.severity)
+const localKevOnly = ref(props.kevOnly)
+const localRansomwareOnly = ref(props.ransomwareOnly)
 
 watch(() => props.query, (val) => { localQuery.value = val })
 watch(() => props.severity, (val) => { localSeverity.value = val })
+watch(() => props.kevOnly, (val) => { localKevOnly.value = val })
+watch(() => props.ransomwareOnly, (val) => { localRansomwareOnly.value = val })
 
 function onSubmit() {
   emit('search', {
     query: localQuery.value,
     severity: localSeverity.value,
+    kevOnly: localKevOnly.value,
+    ransomwareOnly: localRansomwareOnly.value,
   })
 }
 </script>
 
 <template>
-  <form class="flex items-end gap-3" @submit.prevent="onSubmit">
-    <div class="flex-1">
+  <form class="flex flex-wrap items-end gap-3" @submit.prevent="onSubmit">
+    <div class="min-w-60 flex-1">
       <label for="cve-search" class="sr-only">Search CVEs</label>
       <div class="relative">
         <Search class="absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" aria-hidden="true" />
@@ -60,6 +68,22 @@ function onSubmit() {
         <option value="low">Low</option>
         <option value="unknown">Unknown</option>
       </select>
+    </div>
+
+    <div class="flex h-9 items-center gap-4">
+      <label class="flex items-center gap-2 text-sm">
+        <input id="kev-only-filter" v-model="localKevOnly" type="checkbox" class="size-4 accent-primary" />
+        <span>KEV only</span>
+      </label>
+      <label class="flex items-center gap-2 text-sm">
+        <input
+          id="ransomware-only-filter"
+          v-model="localRansomwareOnly"
+          type="checkbox"
+          class="size-4 accent-primary"
+        />
+        <span>Ransomware-linked only</span>
+      </label>
     </div>
 
     <Button type="submit" size="default">

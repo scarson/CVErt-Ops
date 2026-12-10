@@ -4,7 +4,7 @@ Date: 2026-12-10. Author: Claude, for Sam. Status: approved for execution by Sam
 
 ## 1. Goal
 
-Make three values from the CISA Known Exploited Vulnerabilities catalogue filterable in the CVE list, usable in alert rules (absolute date comparisons) and visible in the API and UI:
+Make three values from the CISA Known Exploited Vulnerabilities catalogue usable in alert rules (absolute date comparisons) and visible in the API and UI, and make ransomware use and date added filterable in the CVE list (the due date has no list filter, §2.4):
 
 - `kev_ransomware_use` (bool): CISA's `knownRansomwareCampaignUse` is `"Known"`.
 - `kev_date_added` (date): when CISA added the CVE to the catalogue.
@@ -47,7 +47,7 @@ Migration `000066_cve_kev_fields` (number assigned for this plan; see section 6)
 - DSL (`internal/alert/dsl/field.go`): `kev_ransomware_use` `{kindBool, "cves.kev_ransomware_use", eq}`, `kev_date_added` and `kev_due_date` `{kindTime, "cves.kev_date_added" / "cves.kev_due_date", numericOps, nullable}`. Values are RFC 3339, as for `date_published`; the compiler test shows `kev_date_added gte "2026-12-01T00:00:00Z"` matches a CVE added on 2026-12-01 and `gt` the same value does not. The field descriptions exported for the AI schema say the values are dates at 00:00 UTC. None of the three is added to the narrowing list in `internal/alert/dsl/validator.go` (that list matters only for rules with regex conditions); scalar rules using them are allowed like any other scalar field.
 - Add nil-safe accessors to `internal/alert/dsl/accessor.go` only if the post-filter path needs them (it exposes only `cve_id` and description today; it does not).
 - `ExportFieldDescriptions()` picks the fields up for the AI natural-language search schema; the AI prompt version changes as a result, which is expected.
-- API (`internal/api/cves.go`): `CVEItem` gains `kev_ransomware_use` (bool), `kev_date_added` and `kev_due_date` (date strings `YYYY-MM-DD`, null when absent). The list endpoint gains filter `kev_ransomware_use=true|false` (parsed like `in_cisa_kev`) and `kev_added_since=YYYY-MM-DD`. The served OpenAPI spec documents them.
+- API (`internal/api/cves.go`): `CVEItem` gains `kev_ransomware_use` (bool), `kev_date_added` and `kev_due_date` (date strings `YYYY-MM-DD`, member omitted when absent, following the response-encoding convention for nullable scalars in `dev/implementation-pitfalls.md` API-17). The list endpoint gains filter `kev_ransomware_use=true|false` (parsed like `in_cisa_kev`) and `kev_added_since=YYYY-MM-DD`. The served OpenAPI spec documents them.
 - PLAN.md §10.1 field table and §16/Appendix B list parameters updated.
 
 ### 2.5 Backfill

@@ -204,6 +204,55 @@ func TestExecuteDSLQuery_Pagination(t *testing.T) {
 	}
 }
 
+// TestExecuteDSLQuery_ReadsKEVFields checks that cveColumns and scanCVERow read
+// the KEV ransomware use and dates, which are last in the list.
+func TestExecuteDSLQuery_ReadsKEVFields(t *testing.T) {
+	t.Parallel()
+	s := testutil.NewTestDB(t)
+	ctx := context.Background()
+
+	added := time.Date(2021, time.December, 10, 0, 0, 0, 0, time.UTC)
+	due := time.Date(2021, time.December, 24, 0, 0, 0, 0, time.UTC)
+	s.SeedTestCVE(t, "CVE-2021-44228", "critical", &testutil.SeedCVEOpts{
+		InCisaKev:        true,
+		KevRansomwareUse: true,
+		KevDateAdded:     &added,
+		KevDueDate:       &due,
+		MaterialHash:     "hash-kev",
+	})
+
+	rule := dsl.Rule{
+		Logic: dsl.LogicAnd,
+		Conditions: []dsl.Condition{
+			{Field: "in_cisa_kev", Op: "eq", Value: json.RawMessage(`true`)},
+		},
+	}
+	compiled, err := dsl.Compile(rule, uuid.Nil, 0, uuid.Nil, nil)
+	if err != nil {
+		t.Fatalf("Compile: %v", err)
+	}
+	results, _, err := s.ExecuteDSLQuery(ctx, compiled, "", 25)
+	if err != nil {
+		t.Fatalf("ExecuteDSLQuery: %v", err)
+	}
+	if len(results) != 1 {
+		t.Fatalf("got %d results, want 1", len(results))
+	}
+	c := results[0]
+	if !c.InCisaKev || !c.KevRansomwareUse {
+		t.Errorf("in_cisa_kev = %v, kev_ransomware_use = %v, want both true", c.InCisaKev, c.KevRansomwareUse)
+	}
+	if !c.KevDateAdded.Valid || !c.KevDateAdded.Time.Equal(added) {
+		t.Errorf("kev_date_added = %v, want %v", c.KevDateAdded, added)
+	}
+	if !c.KevDueDate.Valid || !c.KevDueDate.Time.Equal(due) {
+		t.Errorf("kev_due_date = %v, want %v", c.KevDueDate, due)
+	}
+	if c.MaterialHash.String != "hash-kev" {
+		t.Errorf("material_hash = %v, want hash-kev", c.MaterialHash)
+	}
+}
+
 func TestExecuteDSLQuery_EmptyConditions(t *testing.T) {
 	t.Parallel()
 

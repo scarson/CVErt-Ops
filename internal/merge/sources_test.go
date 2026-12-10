@@ -7,6 +7,7 @@ import (
 	"reflect"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/scarson/cvert-ops/internal/feed"
 )
@@ -53,6 +54,41 @@ func TestCollapse_FlagsAreTrueIfAnyRowIs(t *testing.T) {
 	p := patches[SourceOSV]
 	if !*p.ExploitAvailable || !*p.InCISAKEV {
 		t.Errorf("flags = %v, %v, want true", *p.ExploitAvailable, *p.InCISAKEV)
+	}
+}
+
+func TestCollapse_KEVRansomwareUseIsTrueIfAnyRowIs(t *testing.T) {
+	t.Parallel()
+	yes, no := true, false
+	patches, _ := collapseSources([]sourceRow{
+		row(SourceKEV, "A", feed.CanonicalPatch{KEVRansomwareUse: &no}),
+		row(SourceKEV, "B", feed.CanonicalPatch{KEVRansomwareUse: &yes}),
+		row(SourceKEV, "C", feed.CanonicalPatch{KEVRansomwareUse: &no}),
+	})
+	if p := patches[SourceKEV]; p.KEVRansomwareUse == nil || !*p.KEVRansomwareUse {
+		t.Error("kev_ransomware_use is not true, want true when any row is")
+	}
+}
+
+func TestCollapse_KEVDatesTakeEarliestAddedAndLatestDue(t *testing.T) {
+	t.Parallel()
+	rows := []sourceRow{
+		row(SourceKEV, "A", feed.CanonicalPatch{}),
+		row(SourceKEV, "B", feed.CanonicalPatch{KEVDateAdded: utcDay(2024, time.February, 1), KEVDueDate: utcDay(2024, time.February, 22)}),
+		row(SourceKEV, "C", feed.CanonicalPatch{KEVDateAdded: utcDay(2024, time.January, 15), KEVDueDate: utcDay(2024, time.February, 5)}),
+		row(SourceKEV, "D", feed.CanonicalPatch{KEVDueDate: utcDay(2024, time.March, 1)}),
+	}
+	for range 20 {
+		shuffled := slices.Clone(rows)
+		rand.Shuffle(len(shuffled), func(i, j int) { shuffled[i], shuffled[j] = shuffled[j], shuffled[i] }) //nolint:gosec // G404: test input order only
+		patches, _ := collapseSources(shuffled)
+		p := patches[SourceKEV]
+		if p.KEVDateAdded == nil || !p.KEVDateAdded.Equal(*utcDay(2024, time.January, 15)) {
+			t.Fatalf("kev_date_added = %v, want 2024-01-15", p.KEVDateAdded)
+		}
+		if p.KEVDueDate == nil || !p.KEVDueDate.Equal(*utcDay(2024, time.March, 1)) {
+			t.Fatalf("kev_due_date = %v, want 2024-03-01", p.KEVDueDate)
+		}
 	}
 }
 

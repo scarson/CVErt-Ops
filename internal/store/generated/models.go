@@ -206,6 +206,9 @@ type CVE struct {
 	MaterialHash           sql.NullString
 	MatchInputsHash        sql.NullString
 	DateMatchInputsChanged sql.NullTime
+	KevRansomwareUse       bool
+	KevDateAdded           sql.NullTime
+	KevDueDate             sql.NullTime
 }
 
 type CveAffectedCpe struct {

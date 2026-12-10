@@ -100,7 +100,7 @@ func SeedCorpus(t *testing.T, db *TestDB) SeedStats {
 
 // GoldenPatch returns the patch one adapter builds for one CVE from its golden
 // fixtures, for tests that need a real record but not the whole corpus.
-// Supported feeds are "nvd" and "mitre".
+// Supported feeds are "nvd", "mitre" and "kev".
 func GoldenPatch(t *testing.T, feedName, cveID string) feed.CanonicalPatch {
 	t.Helper()
 	_, thisFile, _, _ := runtime.Caller(0)
@@ -112,6 +112,8 @@ func GoldenPatch(t *testing.T, feedName, cveID string) feed.CanonicalPatch {
 		patches = fetchNVDGolden(t, projectRoot)
 	case "mitre":
 		patches = fetchMITREGolden(t, projectRoot)
+	case "kev":
+		patches = fetchKEVGolden(t, projectRoot)
 	default:
 		t.Fatalf("GoldenPatch: unsupported feed %q", feedName)
 	}

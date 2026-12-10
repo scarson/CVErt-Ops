@@ -18,6 +18,9 @@ type SeedCVEOpts struct {
 	EpssScore             *float64
 	ExploitAvailable      bool
 	InCisaKev             bool
+	KevRansomwareUse      bool
+	KevDateAdded          *time.Time
+	KevDueDate            *time.Time
 	DateModifiedCanonical *time.Time
 	MaterialHash          string
 }
@@ -49,6 +52,9 @@ func (tdb *TestDB) SeedTestCVE(t *testing.T, cveID, severity string, opts *SeedC
 		}
 		o.ExploitAvailable = opts.ExploitAvailable
 		o.InCisaKev = opts.InCisaKev
+		o.KevRansomwareUse = opts.KevRansomwareUse
+		o.KevDateAdded = opts.KevDateAdded
+		o.KevDueDate = opts.KevDueDate
 		if opts.DateModifiedCanonical != nil {
 			o.DateModifiedCanonical = opts.DateModifiedCanonical
 		}
@@ -72,13 +78,21 @@ func (tdb *TestDB) SeedTestCVE(t *testing.T, cveID, severity string, opts *SeedC
 	if o.EpssScore != nil {
 		epssScore = sql.NullFloat64{Float64: *o.EpssScore, Valid: true}
 	}
+	var kevDateAdded, kevDueDate sql.NullTime
+	if o.KevDateAdded != nil {
+		kevDateAdded = sql.NullTime{Time: *o.KevDateAdded, Valid: true}
+	}
+	if o.KevDueDate != nil {
+		kevDueDate = sql.NullTime{Time: *o.KevDueDate, Valid: true}
+	}
 
 	_, err := tdb.DB().ExecContext(ctx, `
 		INSERT INTO cves (
 			cve_id, status, severity, description_primary,
 			cvss_v3_score, epss_score, exploit_available, in_cisa_kev,
+			kev_ransomware_use, kev_date_added, kev_due_date,
 			material_hash, date_modified_canonical
-		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
 		ON CONFLICT (cve_id) DO UPDATE SET
 			status = EXCLUDED.status,
 			severity = EXCLUDED.severity,
@@ -87,10 +101,14 @@ func (tdb *TestDB) SeedTestCVE(t *testing.T, cveID, severity string, opts *SeedC
 			epss_score = EXCLUDED.epss_score,
 			exploit_available = EXCLUDED.exploit_available,
 			in_cisa_kev = EXCLUDED.in_cisa_kev,
+			kev_ransomware_use = EXCLUDED.kev_ransomware_use,
+			kev_date_added = EXCLUDED.kev_date_added,
+			kev_due_date = EXCLUDED.kev_due_date,
 			material_hash = EXCLUDED.material_hash,
 			date_modified_canonical = EXCLUDED.date_modified_canonical`,
 		cveID, o.Status, severity, o.DescriptionPrimary,
 		cvssScore, epssScore, o.ExploitAvailable, o.InCisaKev,
+		o.KevRansomwareUse, kevDateAdded, kevDueDate,
 		o.MaterialHash, dateModCanonical,
 	)
 	if err != nil {

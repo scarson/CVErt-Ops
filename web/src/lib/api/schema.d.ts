@@ -2252,6 +2252,18 @@ export interface components {
             epss_score?: number;
             exploit_available: boolean;
             in_cisa_kev: boolean;
+            /**
+             * Format: date
+             * @description Date CISA added the CVE to the KEV catalog (YYYY-MM-DD). Absent when the CVE is not in KEV.
+             */
+            kev_date_added?: string;
+            /**
+             * Format: date
+             * @description Date by which CISA requires US federal agencies to remediate the CVE (YYYY-MM-DD). Absent when the CVE is not in KEV.
+             */
+            kev_due_date?: string;
+            /** @description CISA KEV records known use of this vulnerability in ransomware campaigns. False when the CVE is not in KEV. */
+            kev_ransomware_use: boolean;
             references: components["schemas"]["ReferenceResponse"][];
             severity?: string;
             status?: string;
@@ -2272,6 +2284,18 @@ export interface components {
             epss_score?: number;
             exploit_available: boolean;
             in_cisa_kev: boolean;
+            /**
+             * Format: date
+             * @description Date CISA added the CVE to the KEV catalog (YYYY-MM-DD). Absent when the CVE is not in KEV.
+             */
+            kev_date_added?: string;
+            /**
+             * Format: date
+             * @description Date by which CISA requires US federal agencies to remediate the CVE (YYYY-MM-DD). Absent when the CVE is not in KEV.
+             */
+            kev_due_date?: string;
+            /** @description CISA KEV records known use of this vulnerability in ransomware campaigns. False when the CVE is not in KEV. */
+            kev_ransomware_use: boolean;
             severity?: string;
             status?: string;
         };
@@ -5619,6 +5643,10 @@ export interface operations {
                 in_cisa_kev?: string;
                 /** @description Filter by exploit availability: 'true', 'false', or empty for no filter */
                 exploit_available?: string;
+                /** @description Filter by known ransomware campaign use recorded in CISA KEV: 'true', 'false' (includes CVEs not in KEV), or empty for no filter */
+                kev_ransomware_use?: string;
+                /** @description Filter CVEs added to CISA KEV on or after this date (YYYY-MM-DD, read as 00:00 UTC); excludes CVEs not in KEV; empty = no filter */
+                kev_added_since?: string;
                 /** @description Opaque pagination cursor returned in the previous response */
                 cursor?: string;
                 /** @description Page size (max 100) */

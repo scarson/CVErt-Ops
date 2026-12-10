@@ -5,6 +5,7 @@ package api
 import (
 	"context"
 	"crypto/subtle"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"strings"
@@ -97,6 +98,8 @@ func (srv *Server) RequireAuthenticated() func(http.Handler) http.Handler {
 
 // tryAPIKeyAuth validates rawKey against the database and, on success, calls next
 // with the user/role injected into context. Returns false if the key is invalid.
+// A valid key whose scope does not allow the matched route gets a 403 key-scope
+// problem instead of next (see keyScopeAllows).
 func (srv *Server) tryAPIKeyAuth(r *http.Request, rawKey string, w http.ResponseWriter, next http.Handler) bool {
 	hash := auth.HashAPIKey(rawKey)
 	key, err := srv.store.LookupAPIKey(r.Context(), hash)
@@ -142,6 +145,13 @@ func (srv *Server) tryAPIKeyAuth(r *http.Request, rawKey string, w http.Response
 		bgCtx := context.WithoutCancel(r.Context())
 		_ = srv.store.UpdateAPIKeyLastUsed(bgCtx, key.ID)
 	}()
+	// The key's scope limits which routes it may call, before RBAC and the handler run.
+	// Every API-key request, chi or huma, passes through here.
+	if !keyScopeAllows(srv.rootRouter, key.Scope, r) {
+		writeProblemTyped(w, http.StatusForbidden, problemTypeKeyScope,
+			fmt.Sprintf("this API key has scope %s, which does not allow this operation", key.Scope))
+		return true // response sent
+	}
 	ctx := context.WithValue(r.Context(), ctxUserID, key.CreatedByUserID)
 	ctx = context.WithValue(ctx, ctxAPIKeyRole, key.Role)
 	ctx = context.WithValue(ctx, ctxAPIKeyOrgID, key.OrgID)

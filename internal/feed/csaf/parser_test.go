@@ -159,6 +159,27 @@ func TestParse_EmptyDocument(t *testing.T) {
 	}
 }
 
+func TestNote_KindReadsCategoryThenType(t *testing.T) {
+	t.Parallel()
+
+	// CSAF 2.0 names a note's kind "category"; some producers write "type".
+	doc, err := Parse(strings.NewReader(`{"document": {"tracking": {"id": "N"}}, "vulnerabilities": [{"cve": "CVE-2025-0001", "notes": [
+		{"category": "description", "text": "from category"},
+		{"type": "summary", "text": "from type"},
+		{"category": "details", "type": "description", "text": "category wins"}
+	]}]}`))
+	if err != nil {
+		t.Fatalf("Parse: %v", err)
+	}
+	notes := doc.Vulnerabilities[0].Notes
+	want := []string{"description", "summary", "details"}
+	for i, n := range notes {
+		if got := n.Kind(); got != want[i] {
+			t.Errorf("notes[%d].Kind() = %q, want %q", i, got, want[i])
+		}
+	}
+}
+
 func TestParse_InvalidJSON(t *testing.T) {
 	t.Parallel()
 

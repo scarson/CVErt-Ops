@@ -1,0 +1,366 @@
+// ABOUTME: Walks a vendor's CSAF index (changes.csv, ROLIE or RSS) one page at a time for the generic adapter.
+// ABOUTME: A ledger in the cursor records each document's index time, cache validator and content hash.
+package generic
+
+import (
+	"cmp"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"net/http"
+	"net/url"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/scarson/cvert-ops/internal/feed"
+)
+
+// maxIndexEntries caps the documents one index may list.
+const maxIndexEntries = 100_000
+
+// csafCursor is the sync state of a CSAF index feed.
+type csafCursor struct {
+	// Index names the index the ledger describes: "<kind> <URL>". A cursor for
+	// another index is discarded.
+	Index string `json:"index"`
+	// Docs is the ledger: one record per listed document, keyed by its URL.
+	Docs map[string]ledgerEntry `json:"docs,omitempty"`
+	// Pass lists the documents an RSS pass has visited. RSS dates do not
+	// change when a document is revised, so each pass visits every document.
+	Pass []string `json:"pass,omitempty"`
+	// Doc, DocHash and Offset describe a document split across pages: its URL,
+	// its content hash and how many of its patches earlier pages returned.
+	Doc     string `json:"doc,omitempty"`
+	DocHash string `json:"doc_hash,omitempty"`
+	Offset  int    `json:"offset,omitempty"`
+}
+
+// ledgerEntry records the last complete visit to one document.
+type ledgerEntry struct {
+	T string `json:"t,omitempty"` // index time, RFC 3339
+	E string `json:"e,omitempty"` // ETag
+	M string `json:"m,omitempty"` // Last-Modified
+	H string `json:"h,omitempty"` // content hash (csafDocument.hash)
+}
+
+// listedDoc is an index entry resolved to an allowed document URL.
+type listedDoc struct {
+	url     string
+	updated time.Time
+}
+
+// fetchCSAFIndex returns the next page of a CSAF index feed. A page visits
+// candidates oldest first, by (index time, URL): every listed document whose
+// index time differs from the ledger's (changes.csv, ROLIE), or every document
+// not yet visited in the current pass (RSS). A visit is a conditional request;
+// a document whose content hash is unchanged returns no patches. A page ends
+// after DocumentsPerPage visits or once it holds PatchesPerPage patches, and a
+// document with more patches than fit is continued on the next page.
+func (a *Adapter) fetchCSAFIndex(ctx context.Context, cursorJSON json.RawMessage) (*feed.FetchResult, error) {
+	index := a.cfg.csafIndex()
+	fingerprint := index + " " + a.cfg.URL
+
+	cur := csafCursor{}
+	if len(cursorJSON) > 0 && string(cursorJSON) != "null" {
+		if err := json.Unmarshal(cursorJSON, &cur); err != nil {
+			return nil, fmt.Errorf("generic %s: parse cursor: %w", a.cfg.Name, err)
+		}
+	}
+	if cur.Index != fingerprint {
+		if cur.Index != "" {
+			slog.Warn("generic feed: cursor is for another index, walking the index from the start", //nolint:gosec // G706: values from admin config
+				"feed", a.cfg.Name, "cursor_index", cur.Index, "index", fingerprint)
+		}
+		cur = csafCursor{Index: fingerprint}
+	}
+	if cur.Docs == nil {
+		cur.Docs = make(map[string]ledgerEntry)
+	}
+
+	listed, err := a.listDocuments(ctx, index)
+	if err != nil {
+		return nil, err
+	}
+
+	// The ledger and pass hold listed documents only, so they stay the size of
+	// the index.
+	listedURLs := make(map[string]struct{}, len(listed))
+	for _, d := range listed {
+		listedURLs[d.url] = struct{}{}
+	}
+	for u := range cur.Docs {
+		if _, ok := listedURLs[u]; !ok {
+			delete(cur.Docs, u)
+		}
+	}
+	cur.Pass = slices.DeleteFunc(cur.Pass, func(u string) bool { _, ok := listedURLs[u]; return !ok })
+	if _, ok := listedURLs[cur.Doc]; !ok {
+		cur.Doc, cur.DocHash, cur.Offset = "", "", 0
+	}
+
+	inPass := make(map[string]struct{}, len(cur.Pass))
+	for _, u := range cur.Pass {
+		inPass[u] = struct{}{}
+	}
+	var candidates []listedDoc
+	for _, d := range listed {
+		if index == csafIndexRSS {
+			if _, visited := inPass[d.url]; !visited {
+				candidates = append(candidates, d)
+			}
+		} else if cur.Docs[d.url].T != d.updated.Format(time.RFC3339Nano) {
+			candidates = append(candidates, d)
+		}
+	}
+	slices.SortFunc(candidates, func(x, y listedDoc) int {
+		// A document split across pages continues first.
+		if (x.url == cur.Doc) != (y.url == cur.Doc) {
+			if x.url == cur.Doc {
+				return -1
+			}
+			return 1
+		}
+		return cmp.Or(x.updated.Compare(y.updated), cmp.Compare(x.url, y.url))
+	})
+
+	docLimit := cmp.Or(a.cfg.CSAF.DocumentsPerPage, defaultCSAFDocumentsPerPage)
+	patchLimit := cmp.Or(a.cfg.CSAF.PatchesPerPage, defaultCSAFPatchesPerPage)
+	fetchedAt := time.Now().UTC()
+	var patches []feed.CanonicalPatch
+	visited := 0
+	for _, d := range candidates {
+		if visited == docLimit || len(patches) >= patchLimit {
+			break
+		}
+		visited++
+		prev := cur.Docs[d.url]
+		resuming := d.url == cur.Doc
+		visit, err := a.visitDocument(ctx, d.url, prev, !resuming && prev.H != "")
+		if err != nil {
+			return nil, err
+		}
+		done := ledgerEntry{T: d.updated.Format(time.RFC3339Nano), E: visit.etag, M: visit.lastModified, H: prev.H}
+
+		if visit.doc != nil && (resuming || visit.doc.hash != prev.H) {
+			start := 0
+			if resuming && cur.DocHash == visit.doc.hash {
+				start = min(cur.Offset, len(visit.doc.patches))
+			}
+			rest := visit.doc.patches[start:]
+			if room := patchLimit - len(patches); len(rest) > room {
+				patches = append(patches, rest[:room]...)
+				cur.Doc, cur.DocHash, cur.Offset = d.url, visit.doc.hash, start+room
+				break
+			}
+			patches = append(patches, rest...)
+			done.H = visit.doc.hash
+		} else if visit.doc != nil {
+			done.H = visit.doc.hash
+		}
+
+		// The document is complete: record it in the ledger.
+		if resuming {
+			cur.Doc, cur.DocHash, cur.Offset = "", "", 0
+		}
+		cur.Docs[d.url] = done
+		if index == csafIndexRSS {
+			cur.Pass = append(cur.Pass, d.url)
+		}
+	}
+
+	lastPage := cur.Doc == "" && visited == len(candidates)
+	if lastPage {
+		cur.Pass = nil
+	}
+	nextCursor, err := json.Marshal(cur)
+	if err != nil {
+		return nil, fmt.Errorf("generic %s: marshal cursor: %w", a.cfg.Name, err)
+	}
+	return &feed.FetchResult{
+		Patches:    patches,
+		SourceMeta: feed.SourceMeta{SourceName: a.cfg.Name, FetchedAt: fetchedAt},
+		NextCursor: nextCursor,
+		LastPage:   lastPage,
+	}, nil
+}
+
+// listDocuments fetches and parses the index and returns its entries whose
+// document URL is allowed, one per URL (the latest time when a URL repeats).
+func (a *Adapter) listDocuments(ctx context.Context, index string) ([]listedDoc, error) {
+	resp, err := a.get(ctx, a.cfg.URL, nil)
+	if err != nil {
+		return nil, fmt.Errorf("generic %s: fetch index: %w", a.cfg.Name, err)
+	}
+	defer resp.Body.Close() //nolint:errcheck
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return nil, fmt.Errorf("generic %s: index HTTP %d from %s", a.cfg.Name, resp.StatusCode, a.cfg.URL)
+	}
+	body := &cappedReader{r: resp.Body, remaining: a.maxBody}
+
+	var entries []indexEntry
+	var skipped int
+	switch index {
+	case csafIndexChangesCSV:
+		entries, skipped, err = parseChangesCSV(body)
+	case csafIndexROLIE:
+		entries, skipped, err = parseROLIE(body)
+	case csafIndexRSS:
+		entries, skipped, err = parseRSS(body, a.cfg.CSAF.LinkElement, a.cfg.CSAF.LinkNamespace)
+	default:
+		return nil, fmt.Errorf("generic %s: unknown csaf index %q", a.cfg.Name, index)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("generic %s: %w", a.cfg.Name, err)
+	}
+	if len(entries) > maxIndexEntries {
+		return nil, fmt.Errorf("generic %s: index lists %d documents, more than %d", a.cfg.Name, len(entries), maxIndexEntries)
+	}
+
+	base, err := url.Parse(a.cfg.URL)
+	if err != nil {
+		return nil, fmt.Errorf("generic %s: parse url: %w", a.cfg.Name, err)
+	}
+	byURL := make(map[string]time.Time, len(entries))
+	refused := 0
+	for _, e := range entries {
+		docURL, ok := a.documentURL(base, e.Ref)
+		if !ok {
+			refused++
+			continue
+		}
+		if t, seen := byURL[docURL]; !seen || e.Updated.After(t) {
+			byURL[docURL] = e.Updated
+		}
+	}
+	if skipped > 0 || refused > 0 {
+		slog.Warn("generic feed: index entries not read", //nolint:gosec // G706: values from admin config
+			"feed", a.cfg.Name, "unreadable", skipped, "url_not_allowed", refused)
+	}
+	listed := make([]listedDoc, 0, len(byURL))
+	for u, t := range byURL {
+		listed = append(listed, listedDoc{url: u, updated: t})
+	}
+	return listed, nil
+}
+
+// documentURL resolves an index reference against the index URL and reports
+// whether the document may be fetched: https, no user information, the index
+// URL's host and port, and under csaf.document_prefix when one is set. The
+// index is the vendor's file, not the operator's configuration, so it must
+// not be able to send requests elsewhere.
+func (a *Adapter) documentURL(base *url.URL, ref string) (string, bool) {
+	u, err := base.Parse(ref)
+	if err != nil {
+		return "", false
+	}
+	u.Fragment = ""
+	if u.Scheme != "https" || u.User != nil || u.Host != base.Host {
+		return "", false
+	}
+	s := u.String()
+	if a.cfg.CSAF.DocumentPrefix != "" && !strings.HasPrefix(s, a.cfg.CSAF.DocumentPrefix) {
+		return "", false
+	}
+	return s, true
+}
+
+// documentVisit is the outcome of one document request: its validators, and
+// the converted document unless the server answered 304 Not Modified.
+type documentVisit struct {
+	etag, lastModified string
+	doc                *csafDocument
+}
+
+// visitDocument fetches a document, conditionally on prev's validators when
+// conditional is true. Any status other than 200 or 304 is an error, so the
+// page fails and is fetched again by the next run.
+func (a *Adapter) visitDocument(ctx context.Context, docURL string, prev ledgerEntry, conditional bool) (*documentVisit, error) {
+	header := http.Header{}
+	if conditional {
+		if prev.E != "" {
+			header.Set("If-None-Match", prev.E)
+		}
+		if prev.M != "" {
+			header.Set("If-Modified-Since", prev.M)
+		}
+	}
+	resp, err := a.get(ctx, docURL, header)
+	if err != nil {
+		return nil, fmt.Errorf("generic %s: fetch %s: %w", a.cfg.Name, docURL, err)
+	}
+	defer resp.Body.Close() //nolint:errcheck
+	if conditional && resp.StatusCode == http.StatusNotModified {
+		return &documentVisit{etag: prev.E, lastModified: prev.M}, nil
+	}
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("generic %s: document HTTP %d from %s", a.cfg.Name, resp.StatusCode, docURL)
+	}
+	body, err := io.ReadAll(&cappedReader{r: resp.Body, remaining: a.maxBody})
+	if err != nil {
+		return nil, fmt.Errorf("generic %s: read %s: %w", a.cfg.Name, docURL, err)
+	}
+	doc, err := documentPatches(body, docURL)
+	if err != nil {
+		return nil, fmt.Errorf("generic %s: %s: %w", a.cfg.Name, docURL, err)
+	}
+	return &documentVisit{etag: resp.Header.Get("ETag"), lastModified: resp.Header.Get("Last-Modified"), doc: doc}, nil
+}
+
+// get sends a rate-limited GET with the feed's authentication.
+func (a *Adapter) get(ctx context.Context, rawURL string, header http.Header) (*http.Response, error) {
+	if err := a.rateLimiter.Wait(ctx); err != nil {
+		return nil, fmt.Errorf("rate limit: %w", err)
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
+	if err != nil {
+		return nil, fmt.Errorf("build request: %w", err)
+	}
+	for k, v := range header {
+		req.Header[k] = v
+	}
+	a.applyAuth(req)
+	return a.client.Do(req) //nolint:gosec // G704: index URL from admin config; document URLs checked by documentURL
+}
+
+// errBodyTooLarge reports a response body longer than the feed's cap.
+var errBodyTooLarge = errors.New("response body exceeds the size cap")
+
+// cappedReader reads at most remaining bytes and fails, rather than ending
+// early, when the body is longer: a truncated changes.csv would otherwise
+// parse as a shorter index.
+type cappedReader struct {
+	r         io.Reader
+	remaining int64
+}
+
+func (c *cappedReader) Read(p []byte) (int, error) {
+	if c.remaining < 0 {
+		return 0, errBodyTooLarge
+	}
+	if int64(len(p)) > c.remaining+1 {
+		p = p[:c.remaining+1]
+	}
+	n, err := c.r.Read(p)
+	c.remaining -= int64(n)
+	if c.remaining < 0 {
+		return n + int(c.remaining), errBodyTooLarge
+	}
+	return n, err
+}
+
+// sameOriginHTTPSRedirects is a CheckRedirect policy: a redirect must stay
+// https on the origin of the first request.
+func sameOriginHTTPSRedirects(req *http.Request, via []*http.Request) error {
+	if len(via) >= 5 {
+		return errors.New("stopped after 5 redirects")
+	}
+	first := via[0].URL
+	if req.URL.Scheme != "https" || req.URL.Host != first.Host || req.URL.User != nil {
+		return fmt.Errorf("redirect from %s to %s leaves the https origin", first.Redacted(), req.URL.Redacted())
+	}
+	return nil
+}

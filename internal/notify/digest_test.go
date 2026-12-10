@@ -161,7 +161,7 @@ func TestIsPermanentDeliveryError(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			got := isPermanentDeliveryError(tc.err)
+			got := isPermanentDeliveryError(tc.err, "email")
 			if got != tc.want {
 				t.Errorf("isPermanentDeliveryError(%v) = %v, want %v", tc.err, got, tc.want)
 			}

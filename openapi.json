@@ -1470,7 +1470,7 @@
             "type": "string"
           },
           "config": {
-            "description": "Secrets are masked for every role. custom_headers keeps header names with each value replaced by [REDACTED]; url is reduced to scheme://host/***. The value of any field delivery does not read is replaced by [REDACTED]."
+            "description": "Secrets are masked for every role. custom_headers keeps header names with each value replaced by [REDACTED]; url is reduced to scheme://host/***. A webhook format of json or slack is shown unmasked; a webhook config stored without a format is delivered as json. The value of any field delivery does not read is replaced by [REDACTED]."
           },
           "created_at": {
             "type": "string"
@@ -1519,7 +1519,7 @@
             "type": "string"
           },
           "config": {
-            "description": "Secrets are masked for every role. custom_headers keeps header names with each value replaced by [REDACTED]; url is reduced to scheme://host/***. The value of any field delivery does not read is replaced by [REDACTED]."
+            "description": "Secrets are masked for every role. custom_headers keeps header names with each value replaced by [REDACTED]; url is reduced to scheme://host/***. A webhook format of json or slack is shown unmasked; a webhook config stored without a format is delivered as json. The value of any field delivery does not read is replaced by [REDACTED]."
           },
           "created_at": {
             "type": "string"
@@ -2211,7 +2211,7 @@
             "type": "string"
           },
           "config": {
-            "description": "A JSON object. Webhook channels take url (required, not blank) and custom_headers (an object of header names to string values); email channels take recipients (an array of 1 to 50 RFC 5322 addresses, no address twice). Key names are case-sensitive, and any other key is refused. A custom header name must be an HTTP token and differ from the other names by more than letter case; a value must not contain a control character other than tab. These names are reserved and refused: Host, Content-Type, Content-Length, Transfer-Encoding, Connection, Upgrade, Keep-Alive, Proxy-Connection, TE, Trailer, X-CVErt-Timestamp, X-CVErtOps-Signature, X-CVErtOps-Signature-Secondary."
+            "description": "A JSON object. Webhook channels take url (required, not blank), custom_headers (an object of header names to string values) and format (json for the CVErt Ops JSON body, slack for Slack Block Kit messages; when omitted, the stored config is given slack if the url's host is hooks.slack.com and json otherwise); email channels take recipients (an array of 1 to 50 RFC 5322 addresses, no address twice). Key names are case-sensitive, and any other key is refused. A custom header name must be an HTTP token and differ from the other names by more than letter case; a value must not contain a control character other than tab. These names are reserved and refused: Host, Content-Type, Content-Length, Transfer-Encoding, Connection, Upgrade, Keep-Alive, Proxy-Connection, TE, Trailer, X-CVErt-Timestamp, X-CVErtOps-Signature, X-CVErtOps-Signature-Secondary."
           },
           "name": {
             "type": "string"
@@ -4226,7 +4226,7 @@
             "type": "string"
           },
           "config": {
-            "description": "Replaces the whole config, with the keys the channel's type takes: url (not blank) and custom_headers for webhook, recipients (1 to 50 RFC 5322 addresses, no address twice) for email. Key names are case-sensitive, and any other key is refused. A custom header name must be an HTTP token and differ from the other names by more than letter case; a value must not contain a control character other than tab. These names are reserved and refused: Host, Content-Type, Content-Length, Transfer-Encoding, Connection, Upgrade, Keep-Alive, Proxy-Connection, TE, Trailer, X-CVErt-Timestamp, X-CVErtOps-Signature, X-CVErtOps-Signature-Secondary. Masked values read from this API may be sent back to keep the stored secret while the webhook scheme and host are unchanged. A changed scheme or host needs each secret sent again."
+            "description": "Replaces the whole config, with the keys the channel's type takes: url (not blank), custom_headers and format (json or slack) for webhook, recipients (1 to 50 RFC 5322 addresses, no address twice) for email. Key names are case-sensitive, and any other key is refused. A custom header name must be an HTTP token and differ from the other names by more than letter case; a value must not contain a control character other than tab. These names are reserved and refused: Host, Content-Type, Content-Length, Transfer-Encoding, Connection, Upgrade, Keep-Alive, Proxy-Connection, TE, Trailer, X-CVErt-Timestamp, X-CVErtOps-Signature, X-CVErtOps-Signature-Secondary. Masked values read from this API may be sent back to keep the stored secret while the webhook scheme and host are unchanged. A changed scheme or host needs each secret sent again. A webhook config sent without format is given one as on create: slack if the url's host is hooks.slack.com, json otherwise."
           },
           "name": {
             "type": "string"

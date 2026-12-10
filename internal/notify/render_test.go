@@ -5,6 +5,7 @@ package notify
 import (
 	"strings"
 	"testing"
+	"unicode/utf8"
 )
 
 func ptr(v float64) *float64 { return &v }
@@ -352,6 +353,27 @@ func TestSnapshotsToCVESummaries_EdgeCases(t *testing.T) {
 		}
 	})
 
+	t.Run("multibyte description cut by runes", func(t *testing.T) {
+		desc := strings.Repeat("漢", 300)
+		snaps := []cveSnapshot{{CVEID: "CVE-2024-MB", Description: desc}}
+		out := snapshotsToCVESummaries(snaps, "")
+		got := out[0].Description
+		if !utf8.ValidString(got) {
+			t.Fatalf("description is not valid UTF-8: %q", got)
+		}
+		if want := strings.Repeat("漢", 277) + "..."; got != want {
+			t.Errorf("description = %q (%d runes), want 277 whole characters and ...", got, utf8.RuneCountInString(got))
+		}
+	})
+
+	t.Run("base URL with trailing slash", func(t *testing.T) {
+		snaps := []cveSnapshot{{CVEID: "CVE-2024-1111"}}
+		out := snapshotsToCVESummaries(snaps, "https://app.example.com//")
+		if want := "https://app.example.com/cves/CVE-2024-1111"; out[0].DetailURL != want {
+			t.Errorf("DetailURL = %q, want %q", out[0].DetailURL, want)
+		}
+	})
+
 	t.Run("empty input", func(t *testing.T) {
 		out := snapshotsToCVESummaries(nil, "https://app.example.com")
 		if len(out) != 0 {
@@ -382,6 +404,45 @@ func TestSnapshotsToCVESummaries_EdgeCases(t *testing.T) {
 			t.Error("InCISAKEV not passed through")
 		}
 	})
+}
+
+func TestTruncateRunes(t *testing.T) {
+	tests := []struct {
+		name     string
+		s        string
+		maxRunes int
+		suffix   string
+		want     string
+	}{
+		{"within limit", "abc", 3, "...", "abc"},
+		{"cut with suffix", "abcdef", 5, "...", "ab..."},
+		{"multibyte", "漢字漢字漢字", 4, "…", "漢字漢…"},
+		{"suffix fills the limit", "abcdef", 3, "...", "..."},
+		// A limit smaller than the suffix still cuts the text, to the suffix alone.
+		{"limit smaller than suffix", "abcdef", 2, "...", "..."},
+		{"zero limit", "abcdef", 0, "…", "…"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := truncateRunes(tc.s, tc.maxRunes, tc.suffix); got != tc.want {
+				t.Errorf("truncateRunes(%q, %d, %q) = %q, want %q", tc.s, tc.maxRunes, tc.suffix, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestCVEDetailURL(t *testing.T) {
+	tests := map[string]string{
+		"https://app.example.com":    "https://app.example.com/cves/CVE-2024-1",
+		"https://app.example.com/":   "https://app.example.com/cves/CVE-2024-1",
+		"https://app.example.com//":  "https://app.example.com/cves/CVE-2024-1",
+		"https://app.example.com/x/": "https://app.example.com/x/cves/CVE-2024-1",
+	}
+	for baseURL, want := range tests {
+		if got := cveDetailURL(baseURL, "CVE-2024-1"); got != want {
+			t.Errorf("cveDetailURL(%q) = %q, want %q", baseURL, got, want)
+		}
+	}
 }
 
 func TestRenderInvitation_BasicOutput(t *testing.T) {

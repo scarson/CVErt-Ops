@@ -3,6 +3,7 @@
 package config
 
 import (
+	"fmt"
 	"log/slog"
 	"time"
 
@@ -176,11 +177,16 @@ type Config struct {
 }
 
 // Load parses and returns Config from environment variables.
-// Returns an error if any required field is missing.
+// Returns an error if any required field is missing or a setting is out of range.
 func Load() (*Config, error) {
 	cfg := &Config{}
 	if err := env.Parse(cfg); err != nil {
 		return nil, err
+	}
+	// With no delivery slot per org, every claimed delivery would be returned to
+	// pending for ever while the worker reports itself healthy.
+	if cfg.NotifyMaxConcurrentPerOrg < 1 {
+		return nil, fmt.Errorf("NOTIFY_MAX_CONCURRENT_PER_ORG must be at least 1, got %d", cfg.NotifyMaxConcurrentPerOrg)
 	}
 	return cfg, nil
 }

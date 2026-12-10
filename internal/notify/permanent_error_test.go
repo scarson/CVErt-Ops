@@ -1,16 +1,18 @@
 // ABOUTME: Unit tests for isPermanentDeliveryError covering permanentDeliveryError wrapper,
-// ABOUTME: mail.SendError type assertion, and string-based 5xx fallback detection.
+// ABOUTME: mail.SendError type assertion, and string-based 5xx fallback detection for email only.
 package notify
 
 import (
 	"errors"
 	"fmt"
+	"net/http"
 	"testing"
+	"time"
 )
 
 func TestIsPermanentDeliveryError_Nil(t *testing.T) {
 	t.Parallel()
-	if isPermanentDeliveryError(nil) {
+	if isPermanentDeliveryError(nil, "email") {
 		t.Error("nil error should not be permanent")
 	}
 }
@@ -18,7 +20,7 @@ func TestIsPermanentDeliveryError_Nil(t *testing.T) {
 func TestIsPermanentDeliveryError_PermanentWrapper(t *testing.T) {
 	t.Parallel()
 	err := &permanentDeliveryError{err: errors.New("bad config")}
-	if !isPermanentDeliveryError(err) {
+	if !isPermanentDeliveryError(err, "webhook") {
 		t.Error("permanentDeliveryError should be permanent")
 	}
 }
@@ -27,7 +29,7 @@ func TestIsPermanentDeliveryError_WrappedPermanent(t *testing.T) {
 	t.Parallel()
 	inner := &permanentDeliveryError{err: errors.New("no recipients")}
 	wrapped := fmt.Errorf("delivery failed: %w", inner)
-	if !isPermanentDeliveryError(wrapped) {
+	if !isPermanentDeliveryError(wrapped, "webhook") {
 		t.Error("wrapped permanentDeliveryError should be permanent")
 	}
 }
@@ -35,8 +37,28 @@ func TestIsPermanentDeliveryError_WrappedPermanent(t *testing.T) {
 func TestIsPermanentDeliveryError_TransientError(t *testing.T) {
 	t.Parallel()
 	err := errors.New("connection refused")
-	if isPermanentDeliveryError(err) {
+	if isPermanentDeliveryError(err, "email") {
 		t.Error("generic connection error should not be permanent")
+	}
+}
+
+// TestIsPermanentDeliveryError_WebhookTextLikeSMTPCode covers webhook errors whose text
+// holds what looks like an SMTP 5xx code: chunk 550 of a long Slack delivery answered
+// 429 must be retried after its Retry-After, not failed for good.
+func TestIsPermanentDeliveryError_WebhookTextLikeSMTPCode(t *testing.T) {
+	t.Parallel()
+	for _, err := range []error{
+		&chunkError{index: 550, total: 600, err: &StatusError{StatusCode: http.StatusTooManyRequests, RetryAfter: 300 * time.Second}},
+		&chunkError{index: 2, total: 554, err: &StatusError{StatusCode: http.StatusInternalServerError}},
+		errors.New("webhook POST: dial tcp 10.0.0.1:443: 553 bytes read"),
+	} {
+		if isPermanentDeliveryError(err, "webhook") {
+			t.Errorf("webhook error %q classified as permanent, want retryable", err)
+		}
+	}
+	// The same match still applies to email, where the text is an SMTP reply.
+	if smtp := errors.New("email send: 550 mailbox unavailable"); !isPermanentDeliveryError(smtp, "email") {
+		t.Errorf("email error %q classified as retryable, want permanent", smtp)
 	}
 }
 
@@ -55,7 +77,7 @@ func TestIsPermanentDeliveryError_StringFallback5xx(t *testing.T) {
 		t.Run(msg[:3], func(t *testing.T) {
 			t.Parallel()
 			err := errors.New(msg)
-			if !isPermanentDeliveryError(err) {
+			if !isPermanentDeliveryError(err, "email") {
 				t.Errorf("%q should be detected as permanent via string fallback", msg)
 			}
 		})
@@ -76,7 +98,7 @@ func TestIsPermanentDeliveryError_StringFallback4xx(t *testing.T) {
 		t.Run(msg[:3], func(t *testing.T) {
 			t.Parallel()
 			err := errors.New(msg)
-			if isPermanentDeliveryError(err) {
+			if isPermanentDeliveryError(err, "email") {
 				t.Errorf("%q should NOT be permanent (4xx is transient)", msg)
 			}
 		})
@@ -99,13 +121,13 @@ func TestIsPermanentDeliveryError_TypedSendError(t *testing.T) {
 	// permanent SMTP error propagates when go-mail wraps it with error text
 	// containing the status code.
 	err550 := fmt.Errorf("550 5.1.1 User unknown")
-	if !isPermanentDeliveryError(err550) {
+	if !isPermanentDeliveryError(err550, "email") {
 		t.Error("error containing '550 ' should be permanent via string fallback")
 	}
 
 	// A wrapped 4xx error should not be permanent.
 	err421 := fmt.Errorf("421 service temporarily unavailable")
-	if isPermanentDeliveryError(err421) {
+	if isPermanentDeliveryError(err421, "email") {
 		t.Error("error containing '421 ' should not be permanent")
 	}
 }

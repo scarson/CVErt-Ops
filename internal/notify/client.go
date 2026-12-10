@@ -95,6 +95,10 @@ func splitList(s string) []string {
 	return out
 }
 
+// webhookClientTimeout bounds one webhook request, from dial to the end of the response
+// body (PLAN.md §11.2, webhook outbound HTTP client timeout).
+const webhookClientTimeout = 10 * time.Second
+
 // BuildSafeClient returns an SSRF-safe *http.Client for production webhook delivery.
 // Redirect following is disabled per PLAN.md §11.3; timeout is 10 seconds.
 // MaxConnsPerHost is capped at 50 to prevent ephemeral port exhaustion under alert load.
@@ -107,7 +111,7 @@ func splitList(s string) []string {
 // is routed by cannot change mid-request.
 func BuildSafeClient(private PrivateDestinations) (*http.Client, error) {
 	public := buildSafeurlClient(safeurl.GetConfigBuilder().
-		SetTimeout(10 * time.Second).
+		SetTimeout(webhookClientTimeout).
 		SetCheckRedirect(rejectRedirect).
 		Build())
 	if len(private.hosts) == 0 {
@@ -116,7 +120,7 @@ func BuildSafeClient(private PrivateDestinations) (*http.Client, error) {
 
 	// SetAllowedPorts replaces safeurl's default of 80 and 443, so restate them.
 	privateClient := buildSafeurlClient(safeurl.GetConfigBuilder().
-		SetTimeout(10 * time.Second).
+		SetTimeout(webhookClientTimeout).
 		SetCheckRedirect(rejectRedirect).
 		SetAllowedIPsCIDR(private.cidrs...).
 		SetAllowedPorts(append([]int{80, 443}, private.ports...)...).

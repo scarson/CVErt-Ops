@@ -33,9 +33,17 @@ type WorkerConfig struct {
 	MaxAttempts         int
 	BackoffBaseSeconds  int
 	MaxConcurrentPerOrg int
-	StuckThreshold      time.Duration // default 2 minutes if zero
+	StuckThreshold      time.Duration // default 2 minutes if zero; at least minStuckThreshold
 	RetentionEnabled    bool          // gate for retention job scheduling
 }
+
+// minStuckThreshold is the shortest WorkerConfig.StuckThreshold. A Slack delivery can
+// go this long without refreshing updated_at: its pacing waits end by the attempt's
+// time budget, and the chunk sent last can then take the client timeout. With a
+// shorter threshold, stuck-delivery recovery could hand a delivery still sending to
+// another claim, and both would send a chunk. StuckThreshold has no environment
+// setting, so only a caller's bug can set it lower.
+const minStuckThreshold = slackAttemptBudget + webhookClientTimeout
 
 // Worker polls notification_deliveries and executes outbound deliveries (webhook or email).
 type Worker struct {
@@ -50,23 +58,49 @@ type Worker struct {
 	semsMu       sync.Mutex
 	wg           sync.WaitGroup
 	dispatcher   *Dispatcher
-	lastClaimAt  atomic.Value // stores time.Time; zero value means never started
+	lastClaimAt  atomic.Value      // stores time.Time; zero value means never started
+	pacer        *destinationPacer // paces Slack messages per URL; slackPacer, shared by every Worker
+	// recordChunkSent records a chunk of a delivery as sent; it is the store's
+	// RecordChunkSent, replaced only by tests.
+	recordChunkSent func(ctx context.Context, claim store.ClaimedDelivery, destination string, sent int) (owned bool, err error)
+	// renewClaim confirms the claim and refreshes the delivery's updated_at right
+	// before a chunk is sent; it is the store's RenewDeliveryClaim, replaced only by
+	// tests.
+	renewClaim func(ctx context.Context, claim store.ClaimedDelivery) (owned bool, err error)
+	// chunkTimeout bounds one chunk's request, counted from before its claim renewal;
+	// it is webhookClientTimeout, replaced only by tests.
+	chunkTimeout time.Duration
 }
 
 // NewWorker creates a Worker. client should be the production safeurl-wrapped client.
+// It panics when cfg.MaxConcurrentPerOrg is below 1: with no delivery slot per org the
+// claim loop would return every claimed delivery to pending for ever while the worker
+// reports itself healthy, and a negative limit cannot size the slots. config.Load
+// refuses such a NOTIFY_MAX_CONCURRENT_PER_ORG, so reaching the panic is a caller's bug.
+// It also panics when cfg.StuckThreshold is set below minStuckThreshold.
 func NewWorker(st *store.Store, client *http.Client, cfg WorkerConfig, smtpCfg SmtpConfig, externalURL string) *Worker {
+	if cfg.MaxConcurrentPerOrg < 1 {
+		panic(fmt.Sprintf("notify.NewWorker: MaxConcurrentPerOrg must be at least 1, got %d", cfg.MaxConcurrentPerOrg))
+	}
 	if cfg.StuckThreshold == 0 {
 		cfg.StuckThreshold = 2 * time.Minute
 	}
+	if cfg.StuckThreshold < minStuckThreshold {
+		panic(fmt.Sprintf("notify.NewWorker: StuckThreshold must be at least %v, got %v", minStuckThreshold, cfg.StuckThreshold))
+	}
 	return &Worker{
-		store:        st,
-		client:       client,
-		cfg:          cfg,
-		smtpCfg:      smtpCfg,
-		externalURL:  externalURL,
-		log:          slog.Default(),
-		sems:         make(map[uuid.UUID]chan struct{}),
-		semsLastUsed: make(map[uuid.UUID]time.Time),
+		store:           st,
+		client:          client,
+		cfg:             cfg,
+		smtpCfg:         smtpCfg,
+		externalURL:     externalURL,
+		log:             slog.Default(),
+		sems:            make(map[uuid.UUID]chan struct{}),
+		semsLastUsed:    make(map[uuid.UUID]time.Time),
+		pacer:           slackPacer,
+		recordChunkSent: st.RecordChunkSent,
+		renewClaim:      st.RenewDeliveryClaim,
+		chunkTimeout:    webhookClientTimeout,
 	}
 }
 
@@ -97,9 +131,10 @@ func (w *Worker) Start(ctx context.Context) {
 			w.wg.Wait()
 			return
 		case <-claimTicker.C:
-			// Update health timestamp BEFORE runClaim — runClaim can block on
-			// per-org semaphore acquisition, which would make Healthy() return
-			// false even though the event loop is alive.
+			// Update health timestamp BEFORE runClaim — runClaim waits on the
+			// database for the claim and for each delivery it returns to pending
+			// when its org has no free slot, and a slow database would make
+			// Healthy() return false even though the event loop is alive.
 			w.lastClaimAt.Store(time.Now())
 			w.runClaim(ctx)
 		case <-stuckTicker.C:
@@ -171,11 +206,22 @@ func (w *Worker) runClaim(ctx context.Context) {
 	for _, row := range rows {
 		row := row
 		sem := w.semaphore(row.OrgID)
-		sem <- struct{}{} // blocking: intentional — bounded by delivery timeout and stuck-reset recovery
+		// The claim tick never waits for an org's slot: one org's slow deliveries
+		// would otherwise hold every other org's claimed deliveries and the stuck
+		// reset, which share this goroutine (PLAN.md §11.2).
+		select {
+		case sem <- struct{}{}:
+		default:
+			w.release(detached, row, orgSlotWaitSeconds, slog.LevelDebug,
+				"org has no free delivery slot; delivery returned to pending")
+			continue
+		}
 		w.wg.Add(1)
 		go func() {
-			defer func() { <-sem }()
+			// Deferred calls run last first: the slot is freed before wg.Done, so
+			// when wg.Wait returns every finished delivery's slot is free again.
 			defer w.wg.Done()
+			defer func() { <-sem }()
 			w.deliver(detached, row)
 		}()
 	}
@@ -190,7 +236,7 @@ func (w *Worker) deliver(ctx context.Context, row store.ClaimedDelivery) {
 			failure.Detail = fmt.Sprintf("channel lookup failed: %v", err)
 		}
 		w.log.Error("get channel for delivery", "channel_id", row.ChannelID, "err", err)
-		w.exhaust(ctx, row.ID, failure)
+		w.exhaust(ctx, row, failure)
 		metrics.NotificationDeliveriesTotal.WithLabelValues("unknown", "failure").Inc()
 		metrics.NotificationDeliveryDuration.WithLabelValues("unknown").Observe(time.Since(start).Seconds())
 		return
@@ -204,15 +250,35 @@ func (w *Worker) deliver(ctx context.Context, row store.ClaimedDelivery) {
 		sendErr = w.deliverEmail(ctx, row, ch)
 	default:
 		msg := fmt.Sprintf("unsupported channel type: %s", ch.Type)
-		w.exhaust(ctx, row.ID, store.DeliveryFailure{Detail: msg, ForOrg: msg})
+		w.exhaust(ctx, row, store.DeliveryFailure{Detail: msg, ForOrg: msg})
 		metrics.NotificationDeliveriesTotal.WithLabelValues(ch.Type, "failure").Inc()
 		metrics.NotificationDeliveryDuration.WithLabelValues(ch.Type).Observe(time.Since(start).Seconds())
 		return
 	}
 
+	// Another claim owns the delivery: its worker sends and records the result.
+	if errors.Is(sendErr, errClaimLost) {
+		w.logClaimLost(row, "sending stopped")
+		return
+	}
+
+	// A chunked delivery stopped at its attempt's time budget has not failed: it goes
+	// back to pending, due when the pacing slot it could not have is free, and a later
+	// claim sends the rest. It is counted in no delivery metric.
+	var budgetErr *attemptBudgetUsedError
+	if errors.As(sendErr, &budgetErr) {
+		w.release(ctx, row, budgetErr.delaySeconds, slog.LevelInfo,
+			"delivery attempt time budget used; delivery returned to pending to send the rest",
+			"chunks_left", budgetErr.chunksLeft)
+		return
+	}
+
 	if sendErr == nil {
-		if err := w.store.CompleteDelivery(ctx, row.ID); err != nil {
+		owned, err := w.store.CompleteDelivery(ctx, row)
+		if err != nil {
 			w.log.Error("complete delivery", "id", row.ID, "err", err)
+		} else if !owned {
+			w.logClaimLost(row, "succeeded")
 		}
 		metrics.NotificationDeliveriesTotal.WithLabelValues(ch.Type, "success").Inc()
 		metrics.NotificationDeliveryDuration.WithLabelValues(ch.Type).Observe(time.Since(start).Seconds())
@@ -222,9 +288,9 @@ func (w *Worker) deliver(ctx context.Context, row store.ClaimedDelivery) {
 	failure := store.DeliveryFailure{Detail: sendErr.Error(), ForOrg: ErrorForOrg(sendErr).Error()}
 
 	// Permanent errors should exhaust immediately — retrying will never help.
-	if isPermanentDeliveryError(sendErr) {
+	if isPermanentDeliveryError(sendErr, ch.Type) {
 		w.log.Warn("permanent delivery failure", "id", row.ID, "type", ch.Type, "err", sendErr)
-		w.exhaust(ctx, row.ID, failure)
+		w.exhaust(ctx, row, failure)
 		metrics.NotificationDeliveriesTotal.WithLabelValues(ch.Type, "exhausted").Inc()
 		metrics.NotificationDeliveryDuration.WithLabelValues(ch.Type).Observe(time.Since(start).Seconds())
 		return
@@ -233,15 +299,18 @@ func (w *Worker) deliver(ctx context.Context, row store.ClaimedDelivery) {
 	nextAttempt := int(row.AttemptCount) + 1
 	w.log.Warn("delivery failed", "id", row.ID, "type", ch.Type, "err", sendErr, "attempt", nextAttempt)
 	if nextAttempt >= w.cfg.MaxAttempts {
-		w.exhaust(ctx, row.ID, failure)
+		w.exhaust(ctx, row, failure)
 		metrics.NotificationDeliveriesTotal.WithLabelValues(ch.Type, "exhausted").Inc()
 		metrics.NotificationDeliveryDuration.WithLabelValues(ch.Type).Observe(time.Since(start).Seconds())
 		return
 	}
 
-	backoff := w.backoffSeconds(nextAttempt)
-	if err := w.store.RetryDelivery(ctx, row.ID, backoff, failure); err != nil {
+	backoff := retryDelaySeconds(w.backoffSeconds(nextAttempt), retryAfterSeconds(sendErr))
+	owned, err := w.store.RetryDelivery(ctx, row, backoff, failure)
+	if err != nil {
 		w.log.Error("retry delivery", "id", row.ID, "err", err)
+	} else if !owned {
+		w.logClaimLost(row, "retry")
 	}
 
 	// Record metrics AFTER DB writes (tp§9.6).
@@ -250,14 +319,17 @@ func (w *Worker) deliver(ctx context.Context, row store.ClaimedDelivery) {
 }
 
 func (w *Worker) deliverWebhook(ctx context.Context, row store.ClaimedDelivery, ch *store.NotificationChannelForDeliveryRow) error {
-	body, err := webhookBody(row)
-	if err != nil {
-		return &permanentDeliveryError{err: fmt.Errorf("build webhook body: %w", err)}
-	}
 	// Config errors are permanent: the channel data won't change between retries.
 	cfg, err := ChannelWebhookConfig(ch)
 	if err != nil {
 		return &permanentDeliveryError{err: fmt.Errorf("parse webhook config: %w", err)}
+	}
+	if cfg.Format == WebhookFormatSlack {
+		return w.deliverSlack(ctx, row, cfg)
+	}
+	body, err := webhookBody(row)
+	if err != nil {
+		return &permanentDeliveryError{err: fmt.Errorf("build webhook body: %w", err)}
 	}
 	return Send(ctx, w.client, cfg, body)
 }
@@ -275,7 +347,7 @@ func webhookBody(row store.ClaimedDelivery) ([]byte, error) {
 	}{EventType: kindResolution, CVEs: row.Payload})
 }
 
-// ruleIdentity returns the name and ID that an email about a rule's delivery shows.
+// ruleIdentity returns the name and ID that an email or Slack message about a rule's delivery shows.
 func (w *Worker) ruleIdentity(ctx context.Context, row store.ClaimedDelivery) (name, id string) {
 	name = "Alert Rule"
 	if !row.RuleID.Valid {
@@ -285,6 +357,17 @@ func (w *Worker) ruleIdentity(ctx context.Context, row store.ClaimedDelivery) (n
 		name = ruleName
 	}
 	return name, row.RuleID.UUID.String()
+}
+
+// reportName returns the report name that a digest delivery's email or Slack messages show.
+func (w *Worker) reportName(ctx context.Context, row store.ClaimedDelivery) string {
+	name := "Digest Report"
+	if row.ReportID.Valid {
+		if reportName, err := w.store.GetScheduledReportName(ctx, row.ReportID.UUID); err == nil && reportName != "" {
+			name = reportName
+		}
+	}
+	return name
 }
 
 func (w *Worker) deliverEmail(ctx context.Context, row store.ClaimedDelivery, ch *store.NotificationChannelForDeliveryRow) error {
@@ -333,12 +416,7 @@ func (w *Worker) deliverEmail(ctx context.Context, row store.ClaimedDelivery, ch
 		if err := json.Unmarshal(row.Payload, &digest); err != nil {
 			return fmt.Errorf("unmarshal delivery payload: %w", err)
 		}
-		reportName := "Digest Report"
-		if row.ReportID.Valid {
-			if name, err := w.store.GetScheduledReportName(ctx, row.ReportID.UUID); err == nil && name != "" {
-				reportName = name
-			}
-		}
+		reportName := w.reportName(ctx, row)
 		orgName := "Organization"
 		if org, err := w.store.GetOrgByID(ctx, row.OrgID); err == nil && org != nil {
 			orgName = org.Name
@@ -364,16 +442,27 @@ func (e *permanentDeliveryError) Error() string { return e.err.Error() }
 func (e *permanentDeliveryError) Unwrap() error { return e.err }
 
 // isPermanentDeliveryError returns true if the error is known to be permanent
-// and retrying will never succeed. Covers Go-level config errors (wrapped with
-// permanentDeliveryError), go-mail typed SendError with SMTP 5xx status, and
-// fallback string matching for non-go-mail SMTP errors.
-func isPermanentDeliveryError(err error) bool {
+// and retrying will never succeed, or that the delivery must not wait for a
+// retry. Covers Go-level config errors (wrapped with permanentDeliveryError), a
+// webhook 429 asking for a wait longer than maxRetryAfter, and, for a delivery
+// to a channel of channelType "email" only, go-mail typed SendError with SMTP 5xx
+// status and fallback string matching for non-go-mail SMTP errors. The string
+// match is not applied to other channels: a webhook error's text can hold the
+// same digits ("chunk 550 of 600: ... unexpected status 429").
+func isPermanentDeliveryError(err error, channelType string) bool {
 	if err == nil {
 		return false
 	}
 	var pe *permanentDeliveryError
 	if errors.As(err, &pe) {
 		return true
+	}
+	var statusErr *StatusError
+	if errors.As(err, &statusErr) && statusErr.retryAfterBeyondLimit() {
+		return true
+	}
+	if channelType != "email" {
+		return false
 	}
 	// go-mail exposes a typed SendError with IsTemp() and ErrorCode().
 	var se *mail.SendError
@@ -394,10 +483,38 @@ func isPermanentDeliveryError(err error) bool {
 	return false
 }
 
-func (w *Worker) exhaust(ctx context.Context, id uuid.UUID, failure store.DeliveryFailure) {
-	if err := w.store.ExhaustDelivery(ctx, id, failure); err != nil {
-		w.log.Error("exhaust delivery", "id", id, "err", err)
+func (w *Worker) exhaust(ctx context.Context, row store.ClaimedDelivery, failure store.DeliveryFailure) {
+	owned, err := w.store.ExhaustDelivery(ctx, row, failure)
+	if err != nil {
+		w.log.Error("exhaust delivery", "id", row.ID, "err", err)
+	} else if !owned {
+		w.logClaimLost(row, "failed")
 	}
+}
+
+// release returns a claimed delivery to pending, due after delaySeconds, with no attempt
+// counted and its chunk progress and recorded error kept, and logs msg at level with
+// the delivery's ID and attrs.
+func (w *Worker) release(ctx context.Context, row store.ClaimedDelivery, delaySeconds int, level slog.Level, msg string, attrs ...any) {
+	owned, err := w.store.ReleaseDelivery(ctx, row, delaySeconds)
+	if err != nil {
+		w.log.Error("release delivery", "id", row.ID, "err", err)
+		return
+	}
+	if !owned {
+		w.logClaimLost(row, "released")
+		return
+	}
+	w.log.Log(ctx, level, msg, append([]any{"id", row.ID}, attrs...)...)
+}
+
+// logClaimLost records that a delivery's result was not written because the row is no
+// longer processing under this worker's claim: stuck-delivery recovery returned it to
+// pending and another worker may have claimed it, a result was already recorded under
+// this claim, or the row was deleted.
+func (w *Worker) logClaimLost(row store.ClaimedDelivery, result string) {
+	w.log.Warn("delivery no longer processing under this claim; result not recorded",
+		"id", row.ID, "result", result, "claimed_at", row.ClaimedAt)
 }
 
 func (w *Worker) backoffSeconds(attempt int) int {
@@ -405,6 +522,29 @@ func (w *Worker) backoffSeconds(attempt int) int {
 	delay := base * math.Pow(2, float64(attempt-1))
 	jitter := 0.5 + rand.Float64() //nolint:gosec // G404: jitter for backoff is not a security-sensitive operation
 	return int(delay * jitter)
+}
+
+// retryDelaySeconds returns the delay before retrying a failed attempt, given the
+// jittered backoff and the wait a receiver's 429 asked for (0 when none). When the wait
+// is longer, the delay is the wait plus jitter of less than a quarter of it, so the
+// deliveries one receiver rate-limited at once do not all retry in the same second; it
+// is never shorter than the wait. Whether a wait is too long to retry at all is decided
+// on the wait itself (StatusError.retryAfterBeyondLimit), before this.
+func retryDelaySeconds(backoff, retryAfter int) int {
+	if retryAfter <= backoff {
+		return backoff
+	}
+	return retryAfter + rand.IntN(max(1, retryAfter/4)) //nolint:gosec // G404: jitter for retry timing is not a security-sensitive operation
+}
+
+// retryAfterSeconds returns the whole seconds, rounded up, that a receiver's 429 in err
+// asked the sender to wait, or 0.
+func retryAfterSeconds(err error) int {
+	var statusErr *StatusError
+	if !errors.As(err, &statusErr) {
+		return 0
+	}
+	return int(math.Ceil(statusErr.RetryAfter.Seconds()))
 }
 
 func (w *Worker) semaphore(orgID uuid.UUID) chan struct{} {
@@ -418,6 +558,10 @@ func (w *Worker) semaphore(orgID uuid.UUID) chan struct{} {
 }
 
 const semaphoreEvictionAge = 10 * time.Minute
+
+// orgSlotWaitSeconds is how long a claimed delivery whose org had no free delivery slot
+// waits, back in pending, before a claim can take it again.
+const orgSlotWaitSeconds = 5
 
 func (w *Worker) evictStaleSemaphores() {
 	w.semsMu.Lock()

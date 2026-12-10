@@ -7,9 +7,11 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -271,6 +273,90 @@ func TestWorker_RefusedDestinationWithheldFromOrg(t *testing.T) {
 	}
 	if lastErrorForOrg != notify.ErrCauseWithheld.Error() {
 		t.Errorf("last_error_for_org = %q, want %q", lastErrorForOrg, notify.ErrCauseWithheld.Error())
+	}
+}
+
+// TestWorker_FailedDeliveryErrorHidesURLPath checks that a delivery failing before any
+// answer records and logs the webhook URL only by scheme and host: the path of a Slack
+// incoming-webhook URL is its credential.
+func TestWorker_FailedDeliveryErrorHidesURLPath(t *testing.T) {
+	t.Parallel()
+	s := testutil.NewTestDB(t)
+	ctx := context.Background()
+
+	port := closedPort(t)
+	const secret = "xoxSecretToken"
+	chanID := queueDeliveryForStoredConfig(t, s, ctx, "WorkerHiddenPath", "webhook",
+		`{"url":"http://127.0.0.1:`+port+`/services/T0000/B0000/`+secret+`"}`)
+
+	w := newTestWorker(s, plainHTTPClient(), notify.WorkerConfig{
+		ClaimBatchSize:      10,
+		MaxAttempts:         3,
+		BackoffBaseSeconds:  1,
+		MaxConcurrentPerOrg: 4,
+	})
+	logs := notify.CaptureLog(w)
+	runClaimUntilAttempted(t, s, ctx, w)
+
+	masked := "http://127.0.0.1:" + port + "/***"
+	lastError, lastErrorForOrg := scanDeliveryErrors(t, s, ctx, chanID)
+	if !strings.Contains(lastError, masked) || strings.Contains(lastError, secret) {
+		t.Errorf("last_error = %q, want the URL as %s and no path", lastError, masked)
+	}
+	if lastErrorForOrg != notify.ErrCauseWithheld.Error() {
+		t.Errorf("last_error_for_org = %q, want %q", lastErrorForOrg, notify.ErrCauseWithheld.Error())
+	}
+	if !logs.Logged(slog.LevelWarn, "delivery failed", "attempt=1") || !strings.Contains(logs.String(), masked) {
+		t.Errorf("no warning of the failed delivery naming %s; log:\n%s", masked, logs)
+	}
+	if strings.Contains(logs.String(), secret) {
+		t.Errorf("log holds the URL path:\n%s", logs)
+	}
+}
+
+// TestWorker_MalformedRedirectLocationHidesURLPath verifies that a receiver answering 3xx
+// with a Location that does not parse and echoes the request path cannot put the path
+// in last_error or the log.
+func TestWorker_MalformedRedirectLocationHidesURLPath(t *testing.T) {
+	t.Parallel()
+	s := testutil.NewTestDB(t)
+	ctx := context.Background()
+
+	// One delivery per Location shape, all attempted by one claim.
+	chanIDs := map[string]uuid.UUID{}
+	for name, location := range malformedLocations {
+		srv := redirectEchoingPath(t, location)
+		chanIDs[name] = queueDeliveryForStoredConfig(t, s, ctx, "WorkerRedirectEcho"+name, "webhook",
+			`{"url":"`+srv.URL+`/services/T0/B0/secret"}`)
+	}
+
+	w := newTestWorker(s, plainHTTPClient(), notify.WorkerConfig{
+		ClaimBatchSize:      10,
+		MaxAttempts:         3,
+		BackoffBaseSeconds:  1,
+		MaxConcurrentPerOrg: 4,
+	})
+	logs := notify.CaptureLog(w)
+	runClaimUntilAttempted(t, s, ctx, w)
+
+	for name, chanID := range chanIDs {
+		lastError, _ := scanDeliveryErrors(t, s, ctx, chanID)
+		if !strings.HasSuffix(lastError, malformedLocationDiagnostic) {
+			t.Errorf("%s Location: last_error = %q, want it to end with %q", name, lastError, malformedLocationDiagnostic)
+		}
+		for _, leaked := range []string{"secret", "services/", "%zz"} {
+			if strings.Contains(lastError, leaked) {
+				t.Errorf("%s Location: last_error = %q holds %q", name, lastError, leaked)
+			}
+		}
+	}
+	for _, leaked := range []string{"secret", "services/", "%zz"} {
+		if strings.Contains(logs.String(), leaked) {
+			t.Errorf("log holds %q:\n%s", leaked, logs)
+		}
+	}
+	if !logs.Logged(slog.LevelWarn, "delivery failed", "attempt=1") {
+		t.Errorf("no warning of the failed delivery; log:\n%s", logs)
 	}
 }
 
@@ -829,6 +915,90 @@ func TestWorker_BackoffSeconds_ReflectedInSendAfter(t *testing.T) {
 	if backoffSeconds < 5 || backoffSeconds >= 15 {
 		t.Errorf("backoff = %.3fs, want within [5s, 15s)", backoffSeconds)
 	}
+}
+
+// deliverRateLimited queues a json webhook delivery to a receiver that answers 429 with
+// the given Retry-After, runs one attempt with a 1s backoff base, and returns the
+// channel ID and what the worker logged.
+func deliverRateLimited(t *testing.T, s *testutil.TestDB, ctx context.Context, name, retryAfter string) (uuid.UUID, *notify.LogCapture) {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Retry-After", retryAfter)
+		w.WriteHeader(http.StatusTooManyRequests)
+	}))
+	t.Cleanup(srv.Close)
+
+	chanID := queueDeliveryForStoredConfig(t, s, ctx, name, "webhook", `{"url":"`+srv.URL+`"}`)
+
+	// Backoff for the first retry is 1s * [0.5, 1.5), far below any wait asked for.
+	w := newTestWorker(s, plainHTTPClient(), notify.WorkerConfig{
+		ClaimBatchSize:      10,
+		MaxAttempts:         5,
+		BackoffBaseSeconds:  1,
+		MaxConcurrentPerOrg: 4,
+	})
+	logs := notify.CaptureLog(w)
+	runClaimUntilAttempted(t, s, ctx, w)
+	return chanID, logs
+}
+
+// TestWorker_RetryAfterSetsBackoff checks that a 429 answer's Retry-After, up to the
+// one-hour limit, puts the retry no earlier than the receiver asked, when that is
+// later than the backoff, and less than a quarter of the wait later.
+func TestWorker_RetryAfterSetsBackoff(t *testing.T) {
+	t.Parallel()
+	for _, seconds := range []int{600, 3600} {
+		t.Run(strconv.Itoa(seconds), func(t *testing.T) {
+			t.Parallel()
+			s := testutil.NewTestDB(t)
+			ctx := context.Background()
+			chanID, logs := deliverRateLimited(t, s, ctx, "WorkerRetryAfter"+strconv.Itoa(seconds), strconv.Itoa(seconds))
+			assertLogged(t, logs, slog.LevelWarn, "delivery failed",
+				"err="+strconv.Quote("webhook POST: unexpected status 429"), "attempt=1")
+
+			// The retry sets send_after and updated_at from one now(), so their difference is the backoff.
+			var status string
+			var backoffSeconds float64
+			if err := s.DB().QueryRowContext(ctx,
+				"SELECT status, EXTRACT(EPOCH FROM send_after - updated_at) FROM notification_deliveries WHERE channel_id=$1",
+				chanID).Scan(&status, &backoffSeconds); err != nil {
+				t.Fatalf("scan backoff: %v", err)
+			}
+			if status != "pending" {
+				t.Errorf("delivery status = %q, want pending", status)
+			}
+			if backoffSeconds < float64(seconds) || backoffSeconds >= float64(seconds+seconds/4) {
+				t.Errorf("backoff = %.3fs, want within [%ds, %ds) from Retry-After and its jitter", backoffSeconds, seconds, seconds+seconds/4)
+			}
+		})
+	}
+}
+
+// TestWorker_RetryAfterBeyondLimitFailsDelivery checks that a 429 asking for a wait
+// longer than one hour fails the delivery at once, where replay and admin retry can
+// reach it, with an error org members can read that names the wait.
+func TestWorker_RetryAfterBeyondLimitFailsDelivery(t *testing.T) {
+	t.Parallel()
+	s := testutil.NewTestDB(t)
+	ctx := context.Background()
+	chanID, logs := deliverRateLimited(t, s, ctx, "WorkerRetryAfterBeyondLimit", "7200")
+
+	var status string
+	var attemptCount int
+	if err := s.DB().QueryRowContext(ctx,
+		"SELECT status, attempt_count FROM notification_deliveries WHERE channel_id=$1",
+		chanID).Scan(&status, &attemptCount); err != nil {
+		t.Fatalf("scan delivery row: %v", err)
+	}
+	if status != "failed" || attemptCount != 1 {
+		t.Errorf("delivery status = %q, attempt_count = %d, want failed after 1", status, attemptCount)
+	}
+	const want = "webhook POST: unexpected status 429; receiver asked to retry after 7200s, longer than the 1h limit"
+	lastError, lastErrorForOrg := scanDeliveryErrors(t, s, ctx, chanID)
+	if lastError != want || lastErrorForOrg != want {
+		t.Errorf("last_error = %q, last_error_for_org = %q, want both %q", lastError, lastErrorForOrg, want)
+	}
+	assertLogged(t, logs, slog.LevelWarn, "permanent delivery failure", "err="+strconv.Quote(want))
 }
 
 func TestWorker_StuckReset(t *testing.T) {

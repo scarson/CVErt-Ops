@@ -13,8 +13,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strconv"
 	"strings"
 	"testing"
@@ -79,6 +82,66 @@ func TestSend_Non2xxReturnsError(t *testing.T) {
 	}, []byte(`[]`))
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "500")
+}
+
+// TestSend_RetryAfter checks the wait a receiver's 429 asks for: Retry-After as
+// delta-seconds or an HTTP-date, and nothing when the header is absent, unparseable,
+// negative or on another status.
+func TestSend_RetryAfter(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name       string
+		status     int
+		retryAfter func() string // header value; empty means no header
+		wantMin    time.Duration
+		wantMax    time.Duration
+	}{
+		{name: "seconds", status: http.StatusTooManyRequests, retryAfter: func() string { return "120" }, wantMin: 120 * time.Second, wantMax: 120 * time.Second},
+		{name: "zero seconds", status: http.StatusTooManyRequests, retryAfter: func() string { return "0" }},
+		{
+			name:   "HTTP-date",
+			status: http.StatusTooManyRequests,
+			retryAfter: func() string {
+				return time.Now().Add(90 * time.Second).UTC().Format(http.TimeFormat)
+			},
+			// The date has whole seconds and is read a moment after it is written, on a
+			// wall clock that can step by about a second either way in between
+			// (TestParseRetryAfter checks the value exactly against a fixed now).
+			wantMin: 83 * time.Second,
+			wantMax: 92 * time.Second,
+		},
+		{name: "HTTP-date passed", status: http.StatusTooManyRequests, retryAfter: func() string {
+			return time.Now().Add(-time.Hour).UTC().Format(http.TimeFormat)
+		}},
+		{name: "absent", status: http.StatusTooManyRequests, retryAfter: func() string { return "" }},
+		{name: "garbage", status: http.StatusTooManyRequests, retryAfter: func() string { return "soon" }},
+		{name: "negative", status: http.StatusTooManyRequests, retryAfter: func() string { return "-5" }},
+		{name: "fraction", status: http.StatusTooManyRequests, retryAfter: func() string { return "1.5" }},
+		// A wait too long to hold in seconds as an int32 is cut to that; it is far
+		// beyond the one-hour limit either way.
+		{name: "huge", status: http.StatusTooManyRequests, retryAfter: func() string { return "99999999999999999999999" }, wantMin: math.MaxInt32 * time.Second, wantMax: math.MaxInt32 * time.Second},
+		{name: "other status", status: http.StatusServiceUnavailable, retryAfter: func() string { return "120" }},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			header := tc.retryAfter()
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				if header != "" {
+					w.Header().Set("Retry-After", header)
+				}
+				w.WriteHeader(tc.status)
+			}))
+			defer srv.Close()
+
+			err := notify.Send(context.Background(), buildTestClient(), notify.WebhookConfig{URL: srv.URL}, []byte(`{}`))
+			statusErr, ok := errors.AsType[*notify.StatusError](err)
+			require.True(t, ok, "error %v must be a *notify.StatusError", err)
+			assert.Equal(t, tc.status, statusErr.StatusCode)
+			assert.GreaterOrEqual(t, statusErr.RetryAfter, tc.wantMin)
+			assert.LessOrEqual(t, statusErr.RetryAfter, tc.wantMax)
+		})
+	}
 }
 
 func TestSend_DeniedHeaderStripped(t *testing.T) {
@@ -197,6 +260,129 @@ func TestSend_NetworkError(t *testing.T) {
 	}, []byte(`[]`))
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "webhook POST")
+}
+
+// closedPort returns a loopback port that nothing listens on.
+func closedPort(t *testing.T) string {
+	t.Helper()
+	l, err := (&net.ListenConfig{}).Listen(context.Background(), "tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	port := strconv.Itoa(l.Addr().(*net.TCPAddr).Port)
+	require.NoError(t, l.Close())
+	return port
+}
+
+// TestSend_ErrorHidesURLPath checks that an error from Send names the webhook URL only
+// by scheme and host: a Slack incoming-webhook URL's path is its credential, and the
+// error reaches last_error and the logs.
+func TestSend_ErrorHidesURLPath(t *testing.T) {
+	t.Parallel()
+	const secretPath = "/services/T0000/B0000/xoxSecretToken"
+	port := closedPort(t)
+	tests := []struct {
+		name     string
+		url      string
+		wantText string
+	}{
+		{name: "dial refused", url: "http://127.0.0.1:" + port + secretPath + "?token=xoxSecretToken", wantText: "http://127.0.0.1:" + port + "/***"},
+		{name: "unresolvable host", url: "http://hooks.invalid" + secretPath, wantText: "http://hooks.invalid/***"},
+		// A URL that does not parse is withheld whole.
+		{name: "malformed", url: "http://hooks.example.com" + secretPath + "\x7f", wantText: notify.RedactedValue},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			err := notify.Send(context.Background(), buildTestClient(), notify.WebhookConfig{URL: tc.url}, []byte(`[]`))
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), tc.wantText)
+			assert.NotContains(t, err.Error(), "xoxSecretToken")
+			assert.NotContains(t, err.Error(), "/services/")
+		})
+	}
+}
+
+// malformedLocations are Location values that do not parse and repeat the request's
+// path and query, as a receiver echoing the request might, by name: an absolute URL,
+// and a reference relative to the request's path, which has no leading slash.
+var malformedLocations = map[string]func(r *http.Request) string{
+	"absolute": func(r *http.Request) string { return "http://x/%zz" + r.URL.RequestURI() },
+	"relative": func(r *http.Request) string {
+		location := strings.TrimPrefix(r.URL.EscapedPath(), "/") + "%zz"
+		if r.URL.RawQuery != "" {
+			location += "?" + r.URL.RawQuery
+		}
+		return location
+	},
+}
+
+// malformedLocationDiagnostic is the text Send's error gives for a redirect whose
+// Location does not parse, in place of Go's, which quotes the Location.
+const malformedLocationDiagnostic = "receiver answered a redirect with a malformed Location header"
+
+// redirectEchoingPath returns a receiver that answers every request 302 with the
+// Location that location gives for it.
+func redirectEchoingPath(t *testing.T, location func(r *http.Request) string) *httptest.Server {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Location", location(r))
+		w.WriteHeader(http.StatusFound)
+	}))
+	t.Cleanup(srv.Close)
+	return srv
+}
+
+// TestSend_MalformedRedirectLocationHidesURLPath checks that a 3xx answer whose Location
+// does not parse, and repeats the webhook URL's path, gives a fixed diagnostic with no
+// part of the Location: Go's client quotes the Location in its error before any
+// redirect policy runs.
+func TestSend_MalformedRedirectLocationHidesURLPath(t *testing.T) {
+	t.Parallel()
+	for name, location := range malformedLocations {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			srv := redirectEchoingPath(t, location)
+			for _, suffix := range []string{"/services/T0/B0/secret", "/services/T0/B0/secret?token=querysecret"} {
+				err := notify.Send(context.Background(), buildTestClient(), notify.WebhookConfig{URL: srv.URL + suffix}, []byte(`[]`))
+				require.Error(t, err)
+				assert.Equal(t, `webhook POST: Post "`+srv.URL+`/***": `+malformedLocationDiagnostic, err.Error())
+				for _, leaked := range []string{"secret", "services/", "%zz"} {
+					assert.NotContains(t, err.Error(), leaked)
+				}
+				var urlErr *url.Error
+				assert.True(t, errors.As(err, &urlErr), "error %v is not a *url.Error", err)
+			}
+		})
+	}
+}
+
+// TestSend_TimeoutKeepsItsType checks that hiding the URL in a timeout's error leaves it
+// reporting a timeout.
+func TestSend_TimeoutKeepsItsType(t *testing.T) {
+	t.Parallel()
+	release := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { <-release }))
+	t.Cleanup(srv.Close)
+	t.Cleanup(func() { close(release) })
+
+	client := buildTestClient()
+	client.Timeout = 50 * time.Millisecond
+	err := notify.Send(context.Background(), client, notify.WebhookConfig{URL: srv.URL + "/services/T0/B0/secret"}, []byte(`[]`))
+	var urlErr *url.Error
+	require.True(t, errors.As(err, &urlErr), "error %v is not a *url.Error", err)
+	assert.True(t, urlErr.Timeout(), "error %v does not report a timeout", err)
+	assert.NotContains(t, err.Error(), "secret")
+}
+
+func TestRedactURL(t *testing.T) {
+	t.Parallel()
+	tests := []struct{ raw, want string }{
+		{"https://hooks.slack.com/services/T0/B0/secret", "https://hooks.slack.com/***"},
+		{"https://user:pass@example.com:8443/hook?token=x#frag", "https://example.com:8443/***"},
+		{"://not-a-url", notify.RedactedValue},
+	}
+	for _, tc := range tests {
+		assert.Equal(t, tc.want, notify.RedactURL(tc.raw), "RedactURL(%q)", tc.raw)
+	}
 }
 
 func TestErrorForOrg(t *testing.T) {
@@ -386,4 +572,30 @@ func TestChannelWebhookConfig_RefusesWhatDeliveryCannotSend(t *testing.T) {
 	headerErr, ok := errors.AsType[*notify.HeaderError](err)
 	require.True(t, ok, "error %v must be a *notify.HeaderError", err)
 	assert.Equal(t, "Host", headerErr.Name)
+
+	_, err = notify.ChannelWebhookConfig(channel(`{"url":"https://h.example/x","format":"teams"}`))
+	assert.ErrorIs(t, err, notify.ErrWebhookFormat)
+}
+
+// TestChannelWebhookConfig_Format checks the format delivery uses: a stored
+// config with no format is sent as json.
+func TestChannelWebhookConfig_Format(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name   string
+		config string
+		want   string
+	}{
+		{name: "no format", config: `{"url":"https://hooks.slack.com/services/T/B/x"}`, want: notify.WebhookFormatJSON},
+		{name: "json", config: `{"url":"https://h.example/x","format":"json"}`, want: notify.WebhookFormatJSON},
+		{name: "slack", config: `{"url":"https://h.example/x","format":"slack"}`, want: notify.WebhookFormatSlack},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			cfg, err := notify.ChannelWebhookConfig(&store.NotificationChannelForDeliveryRow{Type: "webhook", Config: json.RawMessage(tc.config)})
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, cfg.Format)
+		})
+	}
 }

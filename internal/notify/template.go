@@ -2,6 +2,11 @@
 // ABOUTME: CVESummary is converted from cveSnapshot at render time with nil-safe accessors.
 package notify
 
+import (
+	"strings"
+	"unicode/utf8"
+)
+
 // CVESummary is the template-ready representation of a CVE for email rendering.
 type CVESummary struct {
 	CVEID        string
@@ -64,7 +69,7 @@ func resolutionsToSummaries(items []resolutionSnapshot, baseURL string) []Resolu
 }
 
 // snapshotsToCVESummaries converts delivery payload snapshots to template-ready summaries.
-// Truncates descriptions to 280 chars and constructs detail URLs.
+// Truncates descriptions to 280 runes and constructs detail URLs.
 func snapshotsToCVESummaries(snaps []cveSnapshot, baseURL string) []CVESummary {
 	out := make([]CVESummary, len(snaps))
 	for i, s := range snaps {
@@ -72,13 +77,10 @@ func snapshotsToCVESummaries(snaps []cveSnapshot, baseURL string) []CVESummary {
 		if s.Severity != nil {
 			sev = *s.Severity
 		}
-		desc := s.Description
-		if len(desc) > 280 {
-			desc = desc[:277] + "..."
-		}
+		desc := truncateRunes(s.Description, 280, "...")
 		var detailURL string
 		if baseURL != "" {
-			detailURL = baseURL + "/cves/" + s.CVEID
+			detailURL = cveDetailURL(baseURL, s.CVEID)
 		}
 		out[i] = CVESummary{
 			CVEID:        s.CVEID,
@@ -93,4 +95,29 @@ func snapshotsToCVESummaries(snaps []cveSnapshot, baseURL string) []CVESummary {
 		}
 	}
 	return out
+}
+
+// cveDetailURL returns the URL of a CVE's page in the CVErt Ops UI under baseURL.
+// Trailing slashes on baseURL are dropped, so the path has one slash before "cves".
+func cveDetailURL(baseURL, cveID string) string {
+	return strings.TrimRight(baseURL, "/") + "/cves/" + cveID
+}
+
+// truncateRunes returns s unchanged when it has at most maxRunes runes; otherwise the
+// longest prefix of whole runes that, followed by suffix, is maxRunes runes long. It
+// never splits a UTF-8 sequence. When maxRunes is less than the suffix's length, the
+// result is the suffix alone.
+func truncateRunes(s string, maxRunes int, suffix string) string {
+	if utf8.RuneCountInString(s) <= maxRunes {
+		return s
+	}
+	keep := max(0, maxRunes-utf8.RuneCountInString(suffix))
+	count := 0
+	for i := range s {
+		if count == keep {
+			return s[:i] + suffix
+		}
+		count++
+	}
+	return s
 }

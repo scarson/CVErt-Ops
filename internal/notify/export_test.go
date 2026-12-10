@@ -1,0 +1,168 @@
+// ABOUTME: Test-only hooks into Worker internals for the notify_test package.
+// ABOUTME: They replace the Slack pacer, take, record or hook its slots, swap the logger, run one claim tick, fail a progress write or claim renewal, hook a renewal and shorten chunk requests.
+package notify
+
+import (
+	"bytes"
+	"context"
+	"log/slog"
+	"strconv"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/scarson/cvert-ops/internal/store"
+)
+
+// PacerClock is the clock a Slack pacer reads and waits on.
+type PacerClock = pacerClock
+
+// UseSlackPacer makes w pace Slack messages with a pacer of its own, spaced interval
+// apart on clock, in place of the process-wide one.
+func UseSlackPacer(w *Worker, interval time.Duration, clock PacerClock) {
+	w.pacer = newDestinationPacer(interval, clock)
+}
+
+// RecordSlackGrants makes w's Slack pacer record each slot it grants and returns a
+// function listing them in the order granted.
+func RecordSlackGrants(w *Worker) func() []PacerGrant {
+	return recordGrants(w.pacer)
+}
+
+// TakeSlackSlot takes the slot for url on w's Slack pacer that is free at its clock's
+// reading, as another message to url would, so the next message to url must wait an
+// interval for its slot.
+func TakeSlackSlot(w *Worker, url string) error {
+	return w.pacer.Wait(context.Background(), url, w.pacer.clock.Now())
+}
+
+// FailChunkProgressOnce makes the first write of chunk number chunk's progress by w
+// fail with err, after the chunk has been sent. Other writes go to the store.
+func FailChunkProgressOnce(w *Worker, chunk int, err error) {
+	record := w.recordChunkSent
+	var failed atomic.Bool
+	w.recordChunkSent = func(ctx context.Context, claim store.ClaimedDelivery, destination string, sent int) (bool, error) {
+		if sent == chunk && failed.CompareAndSwap(false, true) {
+			return false, err
+		}
+		return record(ctx, claim, destination, sent)
+	}
+}
+
+// AfterSlackGrant makes w's Slack pacer call fn when it grants its grant-th slot,
+// counted from 1, before the message granted the slot goes on. fn runs under the
+// pacer's mutex, so it must not ask w's pacer for a slot.
+func AfterSlackGrant(w *Worker, grant int, fn func()) {
+	granted := 0 // guarded by the pacer's mutex
+	w.pacer.granted = func(string, time.Time) {
+		granted++
+		if granted == grant {
+			fn()
+		}
+	}
+}
+
+// FailClaimRenewalOnce makes w's renewal-th renewal of a claim, counted from 1, fail
+// with err. Other renewals go to the store.
+func FailClaimRenewalOnce(w *Worker, renewal int, err error) {
+	renew := w.renewClaim
+	var calls atomic.Int64
+	w.renewClaim = func(ctx context.Context, claim store.ClaimedDelivery) (bool, error) {
+		if calls.Add(1) == int64(renewal) {
+			return false, err
+		}
+		return renew(ctx, claim)
+	}
+}
+
+// AfterClaimRenewal makes w call fn after its renewal-th renewal of a claim, counted
+// from 1, when the store confirmed the claim, before the chunk is sent.
+func AfterClaimRenewal(w *Worker, renewal int, fn func()) {
+	renew := w.renewClaim
+	var calls atomic.Int64
+	w.renewClaim = func(ctx context.Context, claim store.ClaimedDelivery) (bool, error) {
+		owned, err := renew(ctx, claim)
+		if calls.Add(1) == int64(renewal) && owned && err == nil {
+			fn()
+		}
+		return owned, err
+	}
+}
+
+// SetChunkRequestTimeout makes each chunk request of w's Slack deliveries end timeout
+// after its claim renewal began, in place of the webhook client timeout.
+func SetChunkRequestTimeout(w *Worker, timeout time.Duration) {
+	w.chunkTimeout = timeout
+}
+
+// WebhookClientTimeout bounds one webhook request.
+const WebhookClientTimeout = webhookClientTimeout
+
+// ChunkDestination is the chunks_destination value a delivery to cfg records.
+func ChunkDestination(cfg WebhookConfig) string {
+	return chunkDestination(cfg)
+}
+
+// StartClaim runs one claim tick of w and returns once every claimed delivery has been
+// started or released, without waiting for the deliveries to finish.
+func StartClaim(ctx context.Context, w *Worker) {
+	w.runClaim(ctx)
+}
+
+// WaitForDeliveries returns when every delivery w has started has finished.
+func WaitForDeliveries(w *Worker) {
+	w.wg.Wait()
+}
+
+// LogCapture holds what a Worker logged, one text record per line.
+type LogCapture struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (c *LogCapture) Write(p []byte) (int, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.buf.Write(p)
+}
+
+// String returns everything logged so far.
+func (c *LogCapture) String() string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.buf.String()
+}
+
+// Logged reports whether one record has level, message msg and every attr. An attr is
+// written key=value, as the text handler writes it: a value with spaces is quoted.
+func (c *LogCapture) Logged(level slog.Level, msg string, attrs ...string) bool {
+	wantMsg := "msg=" + msg
+	if strings.ContainsAny(msg, " =\"") {
+		wantMsg = "msg=" + strconv.Quote(msg)
+	}
+	for line := range strings.SplitSeq(c.String(), "\n") {
+		if !strings.Contains(line, " level="+level.String()+" ") || !strings.Contains(line, " "+wantMsg) {
+			continue
+		}
+		found := true
+		for _, attr := range attrs {
+			if !strings.Contains(line, " "+attr) {
+				found = false
+				break
+			}
+		}
+		if found {
+			return true
+		}
+	}
+	return false
+}
+
+// CaptureLog makes w log every level, as text, to the returned LogCapture instead of
+// the default logger, so a test can check the warnings it expects.
+func CaptureLog(w *Worker) *LogCapture {
+	c := &LogCapture{}
+	w.log = slog.New(slog.NewTextHandler(c, &slog.HandlerOptions{Level: slog.LevelDebug}))
+	return c
+}

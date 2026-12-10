@@ -7,10 +7,12 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -73,6 +75,79 @@ func TestChannelTest_Webhook_Unreachable(t *testing.T) {
 	}
 	if result.Error == "" {
 		t.Error("expected non-empty error message")
+	}
+}
+
+// lockedLog is a log destination that server goroutines and the test can share.
+type lockedLog struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (l *lockedLog) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.buf.Write(p)
+}
+
+func (l *lockedLog) String() string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.buf.String()
+}
+
+// TestChannelTest_Webhook_FailureLogsMaskedURL verifies that a channel test whose send
+// fails before an answer logs the webhook URL only by scheme and host: the path of a
+// Slack incoming-webhook URL is its credential. It replaces the process's default
+// logger, so it does not run in parallel.
+func TestChannelTest_Webhook_FailureLogsMaskedURL(t *testing.T) {
+	logs := &lockedLog{}
+	origHandler := slog.Default().Handler()
+	slog.SetDefault(slog.New(slog.NewTextHandler(logs, nil)))
+	t.Cleanup(func() { slog.SetDefault(slog.New(origHandler)) })
+
+	db := testutil.NewTestDB(t)
+	ctx := context.Background()
+	_, ts := newRegisterServer(t, db, "open")
+	reg := doRegister(t, ctx, ts, "admin@example.com", "test-password-1234")
+	loginResp := doLogin(t, ctx, ts, "admin@example.com", "test-password-1234")
+	defer loginResp.Body.Close() //nolint:errcheck,gosec
+	token := cookieValue(loginResp, "access_token")
+
+	const secret = "xoxSecretToken"
+	channelBody := `{"name":"secret-hook","type":"webhook","config":{"url":"https://hooks.invalid/services/T0000/B0000/` + secret + `"}}`
+	createResp := doCreateChannel(t, ctx, ts, token, reg.OrgID, channelBody)
+	defer createResp.Body.Close() //nolint:errcheck,gosec
+	if createResp.StatusCode != http.StatusCreated {
+		body, _ := io.ReadAll(createResp.Body)
+		t.Fatalf("create channel: got %d, body: %s", createResp.StatusCode, body)
+	}
+	var ch struct {
+		ID string `json:"id"`
+	}
+	if err := json.NewDecoder(createResp.Body).Decode(&ch); err != nil {
+		t.Fatalf("decode channel: %v", err)
+	}
+
+	resp := doTestChannel(t, ctx, ts, token, reg.OrgID, ch.ID)
+	defer resp.Body.Close() //nolint:errcheck,gosec
+	if resp.StatusCode != http.StatusBadGateway {
+		body, _ := io.ReadAll(resp.Body)
+		t.Fatalf("test channel: got %d, body: %s, want 502", resp.StatusCode, body)
+	}
+
+	logged := logs.String()
+	var warning string
+	for line := range strings.SplitSeq(logged, "\n") {
+		if strings.Contains(line, "level=WARN") && strings.Contains(line, `msg="channel test webhook failed"`) {
+			warning = line
+		}
+	}
+	if !strings.Contains(warning, "channel_id="+ch.ID) || !strings.Contains(warning, "https://hooks.invalid/***") {
+		t.Errorf("no warning of the failed test naming the channel and https://hooks.invalid/***; log:\n%s", logged)
+	}
+	if strings.Contains(logged, secret) || strings.Contains(logged, "/services/") {
+		t.Errorf("log holds the webhook URL's path:\n%s", logged)
 	}
 }
 
@@ -228,6 +303,84 @@ func TestChannelTest_Webhook_StoredConfigRefused(t *testing.T) {
 	}
 	if n := called.Load(); n != 0 {
 		t.Errorf("receiver calls = %d, want 0", n)
+	}
+}
+
+// TestChannelTest_Webhook_BodyFollowsFormat verifies that the test endpoint sends a
+// Slack message to a channel whose format is slack, so a user can see it render, and
+// the JSON test body to a channel whose format is json or not stored.
+func TestChannelTest_Webhook_BodyFollowsFormat(t *testing.T) {
+	t.Parallel()
+	bodies := make(chan []byte, 1)
+	receiver := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		bodies <- body
+		w.WriteHeader(http.StatusOK)
+	}))
+	t.Cleanup(receiver.Close)
+	u, err := url.Parse(receiver.URL)
+	if err != nil {
+		t.Fatalf("parse receiver URL: %v", err)
+	}
+
+	db := testutil.NewTestDB(t)
+	ctx := context.Background()
+	ts := newPrivateDestServer(t, db, "127.0.0.1", "127.0.0.0/8", u.Port())
+	reg := doRegister(t, ctx, ts, "admin@example.com", "test-password-1234")
+	loginResp := doLogin(t, ctx, ts, "admin@example.com", "test-password-1234")
+	defer loginResp.Body.Close() //nolint:errcheck,gosec
+	token := cookieValue(loginResp, "access_token")
+
+	// sendTest stores a channel with the given format key directly, as delivery reads
+	// it, tests it, and returns the body the receiver got.
+	sendTest := func(t *testing.T, formatKey string) map[string]any {
+		t.Helper()
+		config := `{"url":"` + receiver.URL + `/hook"` + formatKey + `}`
+		ch, _, err := db.CreateNotificationChannel(ctx, mustParseUUID(t, reg.OrgID), "hook-"+t.Name(), "webhook", json.RawMessage(config))
+		if err != nil {
+			t.Fatalf("CreateNotificationChannel: %v", err)
+		}
+		resp := doTestChannel(t, ctx, ts, token, reg.OrgID, ch.ID.String())
+		defer resp.Body.Close() //nolint:errcheck,gosec
+		if resp.StatusCode != http.StatusOK {
+			body, _ := io.ReadAll(resp.Body)
+			t.Fatalf("test channel: got %d, body: %s, want 200", resp.StatusCode, body)
+		}
+		var got map[string]any
+		if err := json.Unmarshal(<-bodies, &got); err != nil {
+			t.Fatalf("decode receiver body: %v", err)
+		}
+		return got
+	}
+
+	t.Run("slack", func(t *testing.T) {
+		got := sendTest(t, `,"format":"slack"`)
+		if _, ok := got["test"]; ok {
+			t.Errorf("slack body has a test key: %v", got)
+		}
+		if text, _ := got["text"].(string); text == "" {
+			t.Errorf("slack body has no text: %v", got)
+		}
+		if blocks, _ := got["blocks"].([]any); len(blocks) == 0 {
+			t.Errorf("slack body has no blocks: %v", got)
+		}
+	})
+	for _, tc := range []struct{ name, formatKey string }{
+		{"json", `,"format":"json"`},
+		{"no format", ``},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := sendTest(t, tc.formatKey)
+			if got["test"] != true {
+				t.Errorf("body = %v, want the JSON test body with \"test\":true", got)
+			}
+			if got["message"] != "Test notification from CVErt Ops" {
+				t.Errorf("message = %v", got["message"])
+			}
+			if _, ok := got["blocks"]; ok {
+				t.Errorf("JSON test body has blocks: %v", got)
+			}
+		})
 	}
 }
 

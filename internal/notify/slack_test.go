@@ -181,7 +181,7 @@ func TestSlackAlert_SingleCVE(t *testing.T) {
 	}
 	want := "*<https://cvert.example/cves/CVE-2024-1234|CVE-2024-1234>*\n" +
 		":red_circle: Critical | CVSS v3: 9.8 | EPSS: 97.30% | EXPLOIT AVAILABLE | :rotating_light: CISA KEV\n" +
-		"Remote code execution in widget."
+		"Description: Remote code execution in widget."
 	if got := msg.Blocks[1].Text.Text; got != want {
 		t.Errorf("section =\n%q\nwant\n%q", got, want)
 	}
@@ -324,8 +324,7 @@ func TestSlackMessages_EscapesFeedText(t *testing.T) {
 				t.Fatalf("sections = %d, want 2", len(sections))
 			}
 			for i, section := range sections {
-				lines := strings.Split(section, "\n")
-				if last := lines[len(lines)-1]; last != injectionEscaped {
+				if last := descriptionLine(t, section); last != injectionEscaped {
 					t.Errorf("section %d description = %q, want %q", i, last, injectionEscaped)
 				}
 			}
@@ -413,13 +412,13 @@ func TestSlackMessages_RemovesControlAndFormatCharacters(t *testing.T) {
 		cveSnapshot: cveSnapshot{
 			CVEID:       hidden,
 			Severity:    strPtr(hidden),
-			Description: hidden + "\nsecond line",
+			Description: hidden + "\n\n  second line\n",
 		},
 		Reason: hidden,
 	}}
 	msgs, _ := renderSlack(t, kindResolution, items, hidden, "")
 	section := msgs[0].sections()[0]
-	want := "*" + cleaned + "*\n:white_circle: `" + cleaned + "`\nReason: " + cleaned + "\n" + cleaned + "\nsecond line"
+	want := "*" + cleaned + "*\n:white_circle: `" + cleaned + "`\nReason: " + cleaned + "\nDescription: " + cleaned + " second line"
 	if section != want {
 		t.Errorf("section =\n%q\nwant\n%q", section, want)
 	}
@@ -445,17 +444,69 @@ func TestSlackMessages_HeaderIsPlainTitle(t *testing.T) {
 	}
 }
 
-// descriptionLine returns the last line of a CVE section, the description.
-func descriptionLine(section string) string {
+// descriptionLine returns the description of a CVE section: its last line, without
+// the "Description: " label, which it fails without.
+func descriptionLine(t *testing.T, section string) string {
+	t.Helper()
 	lines := strings.Split(section, "\n")
-	return lines[len(lines)-1]
+	last, ok := strings.CutPrefix(lines[len(lines)-1], "Description: ")
+	if !ok {
+		t.Fatalf("last line of the section is not a description: %q", section)
+	}
+	return last
+}
+
+func TestSlackMessages_DescriptionStaysOnOneLine(t *testing.T) {
+	t.Run("newlines cannot start a marker line", func(t *testing.T) {
+		snap := cveSnapshot{CVEID: "CVE-2024-1", Severity: strPtr("high"), Description: "\n:rotating_light: CISA KEV\nfoo"}
+		msgs, _ := renderSlack(t, "alert", []cveSnapshot{snap}, "Rule", "")
+		section := msgs[0].sections()[0]
+		var described int
+		for _, line := range strings.Split(section, "\n") {
+			if strings.HasPrefix(line, ":rotating_light:") {
+				t.Errorf("section has a forged KEV line: %q", section)
+			}
+			if strings.HasPrefix(line, "Description: ") {
+				described++
+			}
+		}
+		if described != 1 {
+			t.Errorf("lines starting with the description label = %d, want 1: %q", described, section)
+		}
+		if got := descriptionLine(t, section); got != ":rotating_light: CISA KEV foo" {
+			t.Errorf("description = %q, want the text on one line", got)
+		}
+	})
+	t.Run("whitespace runs collapse", func(t *testing.T) {
+		snap := cveSnapshot{CVEID: "CVE-2024-1", Description: "  first\r\n\n\t second  \n third\n"}
+		msgs, _ := renderSlack(t, "alert", []cveSnapshot{snap}, "Rule", "")
+		if got := descriptionLine(t, msgs[0].sections()[0]); got != "first second third" {
+			t.Errorf("description = %q", got)
+		}
+	})
+	t.Run("blank description is left out", func(t *testing.T) {
+		snap := cveSnapshot{CVEID: "CVE-2024-1", Description: "\n \n\t"}
+		msgs, _ := renderSlack(t, "alert", []cveSnapshot{snap}, "Rule", "")
+		if got, want := msgs[0].sections()[0], "*CVE-2024-1*\n:white_circle: Unknown"; got != want {
+			t.Errorf("section = %q, want %q", got, want)
+		}
+	})
+	t.Run("limit applies to the flattened text", func(t *testing.T) {
+		// 600 runes with newlines, 399 once flattened.
+		snap := cveSnapshot{CVEID: "CVE-2024-1", Description: strings.Repeat("x\n\n", 200)}
+		msgs, _ := renderSlack(t, "alert", []cveSnapshot{snap}, "Rule", "")
+		want := strings.Repeat("x ", 150)[:slackDescriptionMaxRunes-1] + "…"
+		if got := descriptionLine(t, msgs[0].sections()[0]); got != want {
+			t.Errorf("description = %q, want %q", got, want)
+		}
+	})
 }
 
 func TestSlackMessages_TruncatesDescriptionByRunes(t *testing.T) {
 	t.Run("multibyte", func(t *testing.T) {
 		desc := strings.Repeat("漢é😀", 334) // 1,002 runes
 		msgs, _ := renderSlack(t, "alert", []cveSnapshot{{CVEID: "CVE-2024-1", Description: desc}}, "Rule", "")
-		got := descriptionLine(msgs[0].sections()[0])
+		got := descriptionLine(t, msgs[0].sections()[0])
 		if !utf8.ValidString(got) || strings.ContainsRune(got, utf8.RuneError) {
 			t.Fatalf("description is not clean UTF-8: %q", got)
 		}
@@ -473,7 +524,7 @@ func TestSlackMessages_TruncatesDescriptionByRunes(t *testing.T) {
 	t.Run("at the limit", func(t *testing.T) {
 		desc := strings.Repeat("é", slackDescriptionMaxRunes)
 		msgs, _ := renderSlack(t, "alert", []cveSnapshot{{CVEID: "CVE-2024-1", Description: desc}}, "Rule", "")
-		if got := descriptionLine(msgs[0].sections()[0]); got != desc {
+		if got := descriptionLine(t, msgs[0].sections()[0]); got != desc {
 			t.Errorf("description at the limit was changed: %q", got)
 		}
 	})
@@ -481,7 +532,7 @@ func TestSlackMessages_TruncatesDescriptionByRunes(t *testing.T) {
 		desc := strings.Repeat("<", 1000)
 		msgs, _ := renderSlack(t, "alert", []cveSnapshot{{CVEID: "CVE-2024-1", Description: desc}}, "Rule", "")
 		want := strings.Repeat("&lt;", slackDescriptionMaxRunes-1) + "…"
-		if got := descriptionLine(msgs[0].sections()[0]); got != want {
+		if got := descriptionLine(t, msgs[0].sections()[0]); got != want {
 			t.Errorf("description = %q, want %d whole entities and an ellipsis", got, slackDescriptionMaxRunes-1)
 		}
 	})
@@ -753,7 +804,7 @@ func TestSlackResolution_ShowsReason(t *testing.T) {
 	want0 := "*<https://cvert.example/cves/CVE-2024-1234|CVE-2024-1234>*\n" +
 		":large_yellow_circle: Medium | CVSS v3: 5.3\n" +
 		"Reason: CVE was rejected by its source\n" +
-		"Information disclosure."
+		"Description: Information disclosure."
 	if sections[0] != want0 {
 		t.Errorf("section 0 =\n%q\nwant\n%q", sections[0], want0)
 	}

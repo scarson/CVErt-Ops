@@ -200,7 +200,7 @@ func marshalSlackMessage(msg slackMessage) ([]byte, error) {
 // Slack renders no mentions or links, so it holds the title as written. The fallback
 // is rendered like mrkdwn, so it holds the title escaped.
 func slackHeading(title, suffix string) (header, fallback string) {
-	title = strings.TrimSpace(replaceHiddenRunes(title, false))
+	title = strings.TrimSpace(replaceHiddenRunes(title))
 	if title == "" {
 		title = "CVErt Ops"
 	}
@@ -210,7 +210,9 @@ func slackHeading(title, suffix string) (header, fallback string) {
 
 // slackCVESection returns the mrkdwn text of one CVE's section: the ID (linked when
 // baseURL is set and the ID is a CVE ID), a line of severity, scores and markers, the
-// reason when not empty, and the description. Only the description may span lines.
+// reason when not empty, and the description, each on one line. The description is
+// flattened to one labelled line so that, like every feed field, it cannot start a
+// line of its own that imitates a marker line.
 func slackCVESection(s cveSnapshot, reason, baseURL string) string {
 	details := []string{slackSeverity(s.Severity)}
 	if s.CVSSV3Score != nil {
@@ -227,10 +229,11 @@ func slackCVESection(s cveSnapshot, reason, baseURL string) string {
 	}
 	body := strings.Join(details, " | ")
 	if reason != "" {
-		body += "\nReason: " + slackEscape(truncateRunes(replaceHiddenRunes(reason, false), slackReasonMaxRunes, slackEllipsis))
+		body += "\nReason: " + slackEscape(truncateRunes(replaceHiddenRunes(reason), slackReasonMaxRunes, slackEllipsis))
 	}
-	if s.Description != "" {
-		body += "\n" + slackEscape(truncateRunes(replaceHiddenRunes(s.Description, true), slackDescriptionMaxRunes, slackEllipsis))
+	// Collapsing every run of whitespace also removes the spaces the line breaks left.
+	if desc := strings.Join(strings.Fields(replaceHiddenRunes(s.Description)), " "); desc != "" {
+		body += "\nDescription: " + slackEscape(truncateRunes(desc, slackDescriptionMaxRunes, slackEllipsis))
 	}
 
 	text := slackCVEID(s.CVEID, baseURL) + "\n" + body
@@ -248,7 +251,7 @@ func slackCVEID(id, baseURL string) string {
 	if baseURL != "" && slackLinkableCVEID.MatchString(id) {
 		return "*<" + cveDetailURL(slackLinkTarget(baseURL), id) + "|" + id + ">*"
 	}
-	label := strings.TrimSpace(replaceHiddenRunes(id, false))
+	label := strings.TrimSpace(replaceHiddenRunes(id))
 	if label == "" {
 		return "*(no ID)*"
 	}
@@ -264,7 +267,7 @@ func slackSeverity(sev *string) string {
 	if sev == nil {
 		return ":white_circle: Unknown"
 	}
-	label := strings.TrimSpace(replaceHiddenRunes(*sev, false))
+	label := strings.TrimSpace(replaceHiddenRunes(*sev))
 	switch strings.ToLower(label) {
 	case "":
 		return ":white_circle: Unknown"
@@ -318,17 +321,14 @@ func slackEscape(s string) string {
 	return strings.ReplaceAll(s, ">", "&gt;")
 }
 
-// replaceHiddenRunes returns s with a space in place of every control character,
-// format character (Unicode Cf: bidirectional overrides and isolates, zero-width
-// characters) and line or paragraph separator, keeping '\n' when keepNewlines is set.
-// In a field shown on one line, a line break would start a line that can pass for one
-// CVErt Ops writes, such as the KEV marker, and a bidirectional override would reorder
-// the text that follows it.
-func replaceHiddenRunes(s string, keepNewlines bool) string {
+// replaceHiddenRunes returns s with a space in place of every control character
+// (line breaks included), format character (Unicode Cf: bidirectional overrides and
+// isolates, zero-width characters) and line or paragraph separator. Feed text is shown
+// on lines CVErt Ops starts: a line break in it would start a line that can pass for
+// one CVErt Ops writes, such as the KEV marker, and a bidirectional override would
+// reorder the text that follows it.
+func replaceHiddenRunes(s string) string {
 	return strings.Map(func(r rune) rune {
-		if r == '\n' && keepNewlines {
-			return r
-		}
 		if unicode.IsControl(r) || unicode.In(r, unicode.Cf, unicode.Zl, unicode.Zp) {
 			return ' '
 		}

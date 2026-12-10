@@ -3,8 +3,10 @@
 package api
 
 import (
+	"fmt"
 	"net/http"
 	"regexp"
+	"strings"
 	"testing"
 
 	"github.com/go-chi/chi/v5"
@@ -261,6 +263,67 @@ func concreteRoutePath(pattern string) string {
 	return routeParamPattern.ReplaceAllString(pattern, "x-$1")
 }
 
+// walkRouteKeys walks router with chi.Walk and returns, for each method and normalised pattern
+// ("GET /api/v1/whoami"), the pattern chi.Walk reported for it.
+//
+// chi.Walk reports each method of each registered route, with mount joins already joined
+// ("/*/" replaced by "/"), sub-router roots with a trailing slash, and Mount's stub handlers
+// hidden. A handler registered with Handle (the SPA fallback) is reported once for every method
+// chi knows. Two walked routes with the same key would share one scope decision, so every
+// walked route whose key was already seen is described in duplicates.
+func walkRouteKeys(router chi.Routes) (walked map[string]string, duplicates []string, err error) {
+	walked = map[string]string{}
+	err = chi.Walk(router, func(method, route string, _ http.Handler, _ ...func(http.Handler) http.Handler) error {
+		key := method + " " + normaliseRoutePattern(route)
+		if prev, dup := walked[key]; dup {
+			duplicates = append(duplicates, fmt.Sprintf("walked patterns %q and %q both normalise to %s", prev, route, key))
+		}
+		walked[key] = route
+		return nil
+	})
+	return walked, duplicates, err
+}
+
+// TestWalkRouteKeys_Duplicates shows walkRouteKeys reports a direct route registered on the API
+// router that shadows a route of a mounted sub-router, whether chi.Walk reports the two with
+// the same pattern or with patterns that only normalise to the same key. Without the report the
+// direct route would take the mounted route's scope decision.
+func TestWalkRouteKeys_Duplicates(t *testing.T) {
+	t.Parallel()
+	h := http.HandlerFunc(func(http.ResponseWriter, *http.Request) {})
+	cases := []struct {
+		name, direct, wantKey string
+	}{
+		{"same walked pattern", "/orgs/{org_id}/watchlists/", "GET /api/v1/orgs/{org_id}/watchlists"},
+		{"pattern differing by trailing slash", "/orgs/{org_id}/watchlists", "GET /api/v1/orgs/{org_id}/watchlists"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			apiRouter := chi.NewRouter()
+			apiRouter.Route("/orgs/{org_id}", func(r chi.Router) {
+				r.Route("/watchlists", func(r chi.Router) {
+					r.Get("/", h)
+				})
+			})
+			apiRouter.Get(tc.direct, h)
+			root := chi.NewRouter()
+			root.Mount("/api/v1", apiRouter)
+
+			walked, duplicates, err := walkRouteKeys(root)
+			if err != nil {
+				t.Fatalf("walk: %v", err)
+			}
+			if _, ok := walked[tc.wantKey]; !ok {
+				t.Fatalf("walked keys %v do not include %s", walked, tc.wantKey)
+			}
+			if len(duplicates) != 1 || !strings.Contains(duplicates[0], tc.wantKey) {
+				t.Errorf("duplicates = %q, want one report naming %s", duplicates, tc.wantKey)
+			}
+		})
+	}
+}
+
 // TestKeyScopeRouteInventory checks the inventory against the routes the production router
 // registers, and the scope check's decision against each entry's disposition.
 func TestKeyScopeRouteInventory(t *testing.T) {
@@ -281,22 +344,12 @@ func TestKeyScopeRouteInventory(t *testing.T) {
 		inventory[key] = e.disposition
 	}
 
-	// chi.Walk reports each method of each registered route, with mount joins already
-	// joined ("/*/" replaced by "/"), sub-router roots with a trailing slash, and Mount's
-	// stub handlers hidden. A handler registered with Handle (the SPA fallback) is reported
-	// once for every method chi knows. Two walked patterns that normalise to the same key
-	// would share one decision, so that fails the test rather than being merged silently.
-	walked := map[string]string{} // normalised key -> pattern chi.Walk reported
-	err := chi.Walk(root, func(method, route string, _ http.Handler, _ ...func(http.Handler) http.Handler) error {
-		key := method + " " + normaliseRoutePattern(route)
-		if prev, dup := walked[key]; dup && prev != route {
-			t.Errorf("walked patterns %q and %q both normalise to %s", prev, route, key)
-		}
-		walked[key] = route
-		return nil
-	})
+	walked, duplicates, err := walkRouteKeys(root)
 	if err != nil {
 		t.Fatalf("walk: %v", err)
+	}
+	for _, d := range duplicates {
+		t.Error(d)
 	}
 
 	for key, route := range walked {

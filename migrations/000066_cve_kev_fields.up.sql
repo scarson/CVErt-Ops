@@ -1,3 +1,6 @@
+-- ABOUTME: Adds the CISA KEV columns kev_ransomware_use, kev_date_added and kev_due_date to cves.
+-- ABOUTME: Removes catalog_version from the KEV feed cursor so the next KEV run fills them.
+
 -- CISA KEV values that alert rules and the API read as CVE fields.
 -- kev_ransomware_use is true when KEV's knownRansomwareCampaignUse is "Known",
 -- and false for "Unknown" and for CVEs not in KEV.

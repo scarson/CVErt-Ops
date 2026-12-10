@@ -1,0 +1,501 @@
+{
+  "document": {
+    "aggregate_severity": {
+      "namespace": "https://www.first.org/cvss/v3.1/specification-document#Qualitative-Severity-Rating-Scale",
+      "text": "High"
+    },
+    "category": "csaf_security_advisory",
+    "csaf_version": "2.0",
+    "distribution": {
+      "tlp": {
+        "label": "WHITE",
+        "url": "https://www.first.org/tlp/"
+      }
+    },
+    "lang": "en-US",
+    "notes": [
+      {
+        "category": "summary",
+        "title": "Summary",
+        "text": "Vulnerabilities in the NGINX component when configured to use HTTP/2 can result in a complete system takeover."
+      },
+      {
+        "category": "general",
+        "title": "Affected Products",
+        "text": "HPE Networking Central On-Premises (COP) version 2.5.8.13 and below\nHPE Networking Central On-Premises (COP) version 3.0.4.4 and below\nHPE Networking Private 5G Management Dashboard version 1.25.2.2 and below\nHPE Networking AOS-CX versions 10.17 and 10.18 (only when gNMI is enabled and port 9339 is reachable; gNMI is not enabled by default and must be explicitly set per VRF. AOS-CX 10.16 and below are unaffected.)\nHPE Networking SD-WAN Orchestrator version 9.7.0 and above\nHPE Networking SD-WAN Orchestrator version 9.6.0 and above (affected on IPv6 only; IPv4 is not affected)\n\nNOTE: Any other supported software versions not listed above \nare not known to be impacted by the referenced CVE(s).\n\nNOTE: Product software versions that have reached End of\nMaintenance (EoM) are presumed to be affected by the\nvulnerability unless explicitly stated otherwise and are\nnot covered by this security advisory. For deployments\nrunning software versions that are past End of Support\n(EoS), HPE Networking has not assessed exposure to the\nvulnerability referenced in this advisory. As a result,\nsuch installations should be considered potentially impacted\nby the listed CVEs. Customers are strongly encouraged to\nupgrade to a supported software release to ensure proper\nevaluation and remediation."
+      },
+      {
+        "category": "general",
+        "title": "Products Under Investigation",
+        "text": "HPE Networking is currently assessing the potential impact on the following products:\n  - HPE Networking Central\n  - HPE Networking CloudAuth\n  - HPE Networking CloudGuest"
+      },
+      {
+        "category": "general",
+        "title": "Unaffected Products",
+        "text": "  - HPE Networking ClearPass\n  - HPE Networking Wireless Operating Systems\n    - AOS-8 (Mobility Conductors, Controllers, Gateways)\n    - AOS-8 Instant Access Points (AOS-IAP)\n    - AOS-10 (Mobility Conductors, Controllers, Gateways)\n    - AOS-10 Access Points (AOS-AP)\n  - HPE Networking Fabric Composer (AFC)\n  - HPE Networking ArubaOS-Switch (AOS-S)\n  - HPE Networking NetEdit\n  - HPE Networking Analytics and Location Engine (ALE)\n  - HPE Networking AirWave\n  - HPE Networking Instant On (ION)\n  - HPE Networking Meridian\n  - HPE Networking IOT\n  - HPE Networking User Experience Insight (UXI)\n  - HPE Networking Edge-Connect (ECOS)\n\nThe following HPE Mist Networking products are not impacted:\n  - Mist Cloud\n  - Wireless Assurance\n  - Wired Assurance\n  - Location Services\n  - Access Assurance\n  - Premium Analytics\n  - Mist Access Points\n  - Mist Edge\n\nAny other products or software versions not listed above were \nnot evaluated by HPE Networking and fall outside of the \nscope of this advisory."
+      },
+      {
+        "category": "other",
+        "title": "Exploitation and Public Discussion",
+        "text": "HPE Networking is not aware of any public discussion or \nexploit code that targets the listed vulnerability on \nour products as of the release date of this advisory. \n\nSpecific details of this vulnerability were published at: \nhttps://nginx2root.com/"
+      },
+      {
+        "category": "general",
+        "title": "Workaround",
+        "text": "To minimize the likelihood of an attacker exploiting these\nvulnerabilities, HPE Networking recommends that the\nCLI and web-based management interfaces be restricted to a\ndedicated layer 2 segment/VLAN and/or controlled by firewall\npolicies at layer 3 and above along with accounting controls\nfor tracking and logging user activities and resource usage."
+      },
+      {
+        "category": "general",
+        "title": "HPE Networking SIRT Security Procedures",
+        "text": "Complete information on reporting security vulnerabilities in HPE\nNetworking products and obtaining assistance with security incidents is\navailable at: \nhttps://support.hpe.com/hpesc/public/docDisplay?docLocale=en_US&docId=a00100637en_us\n\nFor reporting NEW HPE Networking security issues, email can be sent to \nnetworking-sirt(at)hpe.com. For sensitive information we encourage the\nuse of PGP encryption. Our public keys can be found at:\nhttps://www.hpe.com/info/psrt-pgp-key"
+      },
+      {
+        "category": "legal_disclaimer",
+        "title": "Legal Disclaimer",
+        "text": "(c) Copyright 2026 by Hewlett Packard Enterprise Development LP. This advisory may be redistributed freely after the release date given at the top of the text, provided that the redistributed copies are complete and unmodified, including all data and version information."
+      }
+    ],
+    "publisher": {
+      "category": "vendor",
+      "namespace": "http://www.hpe.com/support/security-response-policy",
+      "name": "HPE Networking",
+      "issuing_authority": "HPE Networking's Security Incident Response Team (SIRT) is responsible for receiving, tracking, managing, and disclosing vulnerabilities in HPE Networking products. The HPE Networking SIRT actively works with industry, non-profit, government organizations, and the security community when vulnerabilities are reported. A security vulnerability is defined as any weakness in a product that allows an attacker to compromise the confidentiality, integrity, or availability of a product, customer infrastructure, or IT system through an HPE Networking product in that environment.",
+      "contact_details": "Email: networking-sirt(at)hpe.com - For further details please see http://www.hpe.com/support/security-response-policy"
+    },
+    "references": [
+      {
+        "category": "self",
+        "summary": "Original Advisory",
+        "url": "https://support.hpe.com/hpesc/public/docDisplay?docId=hpesbnw05199en_us&docLocale=en_US"
+      },
+      {
+        "category": "external",
+        "summary": "HPE Networking Security Advisory Archive",
+        "url": "https://csaf.arubanetworking.hpe.com/"
+      },
+      {
+        "category": "external",
+        "summary": "HPE Networking Product Security Incident Response Policy",
+        "url": "https://support.hpe.com/hpesc/public/docDisplay?docLocale=en_US&docId=a00100637en_us"
+      }
+    ],
+    "title": "NGINX2Root Vulnerability (CVE-2026-123007 and CVE-2026-123633) impact on HPE Networking Products.",
+    "tracking": {
+      "current_release_date": "2026-12-01T16:00:00.000Z",
+      "generator": {
+        "date": "2026-12-01T16:00:00.000Z",
+        "engine": {
+          "name": "Secvisogram",
+          "version": "2.5.37"
+        }
+      },
+      "id": "HPESBNW05199",
+      "initial_release_date": "2026-12-01T16:00:00.000Z",
+      "revision_history": [
+        {
+          "date": "2026-12-01T16:00:00.000Z",
+          "number": "1",
+          "summary": "Initial release"
+        }
+      ],
+      "status": "interim",
+      "version": "1"
+    }
+  },
+  "product_tree": {
+    "branches": [
+      {
+        "category": "vendor",
+        "name": "HPE Networking",
+        "branches": [
+          {
+            "category": "product_name",
+            "name": "Central On-Premises (COP)",
+            "branches": [
+              {
+                "category": "product_version_range",
+                "name": "vers:semver/>=3.0.0.0|<=3.0.4.4",
+                "product": {
+                  "name": "HPE Networking Central On-Premises (COP)",
+                  "product_id": ">=3.0.0.0|<=3.0.4.4"
+                }
+              },
+              {
+                "category": "product_version_range",
+                "name": "vers:semver/>=2.5.0.0|<=2.5.8.13",
+                "product": {
+                  "name": "HPE Networking Central On-Premises (COP)",
+                  "product_id": ">=2.5.0.0|<=2.5.8.13"
+                }
+              }
+            ]
+          },
+          {
+            "category": "product_name",
+            "name": "Private 5G Management Dashboard",
+            "branches": [
+              {
+                "category": "product_version",
+                "name": "P5G Dashboard 1.25.2.3",
+                "product": {
+                  "name": "HPE Networking Private 5G Management Dashboard",
+                  "product_id": "P5G Dashboard 1.25.2.3"
+                }
+              },
+              {
+                "category": "product_version_range",
+                "name": "vers:semver/>=1.25.0.0|<=1.25.2.2",
+                "product": {
+                  "name": "HPE Networking Private 5G Management Dashboard",
+                  "product_id": ">=1.25.0.0|<=1.25.2.2"
+                }
+              }
+            ]
+          },
+          {
+            "category": "product_name",
+            "name": "AOS-CX",
+            "branches": [
+              {
+                "category": "product_version_range",
+                "name": "vers:semver/>=10.18.0000|<10.19.0000",
+                "product": {
+                  "name": "HPE Networking AOS-CX",
+                  "product_id": ">=10.18.0000|<10.19.0000"
+                }
+              },
+              {
+                "category": "product_version_range",
+                "name": "vers:semver/>=10.17.0000|<10.18.0000",
+                "product": {
+                  "name": "HPE Networking AOS-CX",
+                  "product_id": ">=10.17.0000|<10.18.0000"
+                }
+              }
+            ]
+          },
+          {
+            "category": "product_name",
+            "name": "EdgeConnect SD-WAN Orchestrator",
+            "branches": [
+              {
+                "category": "product_version_range",
+                "name": "vers:semver/>=9.7.0",
+                "product": {
+                  "name": "HPE Networking EdgeConnect SD-WAN Orchestrator",
+                  "product_id": ">=9.7.0"
+                }
+              },
+              {
+                "category": "product_version_range",
+                "name": "vers:semver/>=9.6.0|<9.7.0",
+                "product": {
+                  "name": "HPE Networking EdgeConnect SD-WAN Orchestrator",
+                  "product_id": ">=9.6.0|<9.7.0"
+                }
+              }
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  "vulnerabilities": [
+    {
+      "title": "NGINX2Root Vulnerability",
+      "cve": "CVE-2026-123007",
+      "acknowledgments": [
+        {
+          "summary": "The vulnerability was discovered by a third party. Please refer to https://nginx2root.com/ for credit and acknowledgment details.",
+          "urls": [
+            "https://nginx2root.com/"
+          ]
+        }
+      ],
+      "notes": [
+        {
+          "category": "details",
+          "title": "Details",
+          "text": "This issue affects NGINX Plus or NGINX Open Source configurations that use HTTP/2. When NGINX processes undisclosed traffic, the flow control window can exceed the allowed threshold, potentially resulting in a heap buffer overflow typically followed by an NGINX worker segmentation fault. Additionally, attackers can execute code on systems with Address Space Layout Randomization (ASLR) disabled or when the attacker can bypass ASLR. An attacker could leverage this vulnerability to crash the NGINX worker process, corrupt its memory, or potentially execute code remotely."
+        },
+        {
+          "category": "other",
+          "title": "Internal Reference",
+          "text": "PUBCVE-3"
+        },
+        {
+          "category": "other",
+          "title": "Note",
+          "text": "HPE Networking AOS-CX is only impacted if gNMI is enabled and port 9339 is reachable. gNMI is not enabled by default and must be explicitly set per VRF. Only the AOS-CX 10.17 and 10.18 branches are affected; AOS-CX 10.16 and below are unaffected. HPE Networking SD-WAN Orchestrator 9.6.x is only affected on IPv6; IPv4 is not affected."
+        }
+      ],
+      "references": [
+        {
+          "category": "external",
+          "summary": "CVE-2026-123007",
+          "url": "https://nvd.nist.gov/vuln/detail/cve-2026-123007"
+        },
+        {
+          "category": "external",
+          "summary": "NGINX2Root disclosure",
+          "url": "https://nginx2root.com/"
+        }
+      ],
+      "product_status": {
+        "fixed": [
+          "P5G Dashboard 1.25.2.3"
+        ],
+        "known_affected": [
+          ">=3.0.0.0|<=3.0.4.4",
+          ">=2.5.0.0|<=2.5.8.13",
+          ">=1.25.0.0|<=1.25.2.2",
+          ">=10.18.0000|<10.19.0000",
+          ">=10.17.0000|<10.18.0000",
+          ">=9.7.0",
+          ">=9.6.0|<9.7.0"
+        ]
+      },
+      "remediations": [
+        {
+          "category": "vendor_fix",
+          "date": "2026-12-01T16:00:00.000Z",
+          "details": "HPE Networking Private 5G Management Dashboard: upgrade to P5G Dashboard 1.25.2.3 and above.",
+          "product_ids": [
+            ">=1.25.0.0|<=1.25.2.2"
+          ],
+          "url": "https://networkingsupport.hpe.com"
+        },
+        {
+          "category": "vendor_fix",
+          "date": "2026-12-01T16:00:00.000Z",
+          "details": "On-premises Orchestrators (either hosted in private or public datacenters - self managed by customers) can use following steps to fix the vulnerability:\n\n- For customers who allow Orchestrator to have Internet access:\n  - Login to Orchestrator as \"admin\" user.\n  - Run the \"dnf\" command to update nginx.\n    - sudo dnf --enablerepo=security update \"nginx\"\n    - sudo systemctl restart nginx\n  - In order to verify if nginx has been patched, run the following command:\n    - rpm -q nginx\n    - dnf changelog nginx | grep -i CVE-2026-123007\n- For customers who do not allow Orchestrator to have Internet access, please go to the Networking Support Portal and download the combined security updates for Linux as an RPM tarball.\n  - tar -xf /tmp/yum_rpms_Rocky_Linux_xxxxxx.tar.gz\n    (Please choose the latest package from the support portal. \"xxxxx\" denotes the date when the package was generated).\n  - cd yum\n  - sudo yum install *.rpm",
+          "product_ids": [
+            ">=9.7.0",
+            ">=9.6.0|<9.7.0"
+          ],
+          "url": "https://networkingsupport.hpe.com"
+        },
+        {
+          "category": "none_available",
+          "date": "2026-12-01T16:00:00.000Z",
+          "details": "HPE Networking Central On-Premises (COP): fixed software version TBD.",
+          "product_ids": [
+            ">=3.0.0.0|<=3.0.4.4",
+            ">=2.5.0.0|<=2.5.8.13"
+          ]
+        },
+        {
+          "category": "none_available",
+          "date": "2026-12-01T16:00:00.000Z",
+          "details": "HPE Networking AOS-CX: fixed software version TBD. Impact should be limited and does not occur by default.",
+          "product_ids": [
+            ">=10.18.0000|<10.19.0000",
+            ">=10.17.0000|<10.18.0000"
+          ]
+        },
+        {
+          "category": "mitigation",
+          "date": "2026-12-01T16:00:00.000Z",
+          "details": "AOS-CX is only impacted if gNMI is enabled and port 9339 is reachable. Customers are urged to strictly control access to inbound port 9339 on their switches if gNMI is enabled.",
+          "product_ids": [
+            ">=10.18.0000|<10.19.0000",
+            ">=10.17.0000|<10.18.0000"
+          ]
+        },
+        {
+          "category": "workaround",
+          "date": "2026-12-01T16:00:00.000Z",
+          "details": "To minimize the likelihood of an attacker exploiting these\nvulnerabilities, HPE Networking recommends that the\nCLI and web-based management interfaces be restricted to a\ndedicated layer 2 segment/VLAN and/or controlled by firewall\npolicies at layer 3 and above along with accounting controls\nfor tracking and logging user activities and resource usage.",
+          "product_ids": [
+            ">=3.0.0.0|<=3.0.4.4",
+            ">=2.5.0.0|<=2.5.8.13",
+            ">=1.25.0.0|<=1.25.2.2",
+            ">=10.18.0000|<10.19.0000",
+            ">=10.17.0000|<10.18.0000",
+            ">=9.7.0",
+            ">=9.6.0|<9.7.0"
+          ]
+        }
+      ],
+      "scores": [
+        {
+          "cvss_v3": {
+            "version": "3.1",
+            "vectorString": "CVSS:3.1/AV:N/AC:H/PR:N/UI:N/S:U/C:H/I:H/A:H",
+            "attackVector": "NETWORK",
+            "attackComplexity": "HIGH",
+            "privilegesRequired": "NONE",
+            "userInteraction": "NONE",
+            "scope": "UNCHANGED",
+            "confidentialityImpact": "HIGH",
+            "integrityImpact": "HIGH",
+            "availabilityImpact": "HIGH",
+            "baseScore": 8.1,
+            "baseSeverity": "HIGH",
+            "temporalScore": 8.1,
+            "temporalSeverity": "HIGH",
+            "environmentalScore": 8.1,
+            "environmentalSeverity": "HIGH"
+          },
+          "products": [
+            ">=3.0.0.0|<=3.0.4.4",
+            ">=2.5.0.0|<=2.5.8.13",
+            ">=1.25.0.0|<=1.25.2.2",
+            ">=10.18.0000|<10.19.0000",
+            ">=10.17.0000|<10.18.0000",
+            ">=9.7.0",
+            ">=9.6.0|<9.7.0"
+          ]
+        }
+      ]
+    },
+    {
+      "title": "NGINX2Root Vulnerability",
+      "cve": "CVE-2026-123633",
+      "acknowledgments": [
+        {
+          "summary": "The vulnerability was discovered by a third party. Please refer to https://nginx2root.com/ for credit and acknowledgment details.",
+          "urls": [
+            "https://nginx2root.com/"
+          ]
+        }
+      ],
+      "notes": [
+        {
+          "category": "details",
+          "title": "Details",
+          "text": "This issue affects NGINX Plus or NGINX Open Source configurations that use HTTP/2. When NGINX processes undisclosed traffic, the flow control window can exceed the allowed threshold, potentially resulting in a heap buffer overflow typically followed by an NGINX worker segmentation fault. Additionally, attackers can execute code on systems with Address Space Layout Randomization (ASLR) disabled or when the attacker can bypass ASLR. An attacker could leverage this vulnerability to crash the NGINX worker process, corrupt its memory, or potentially execute code remotely."
+        },
+        {
+          "category": "other",
+          "title": "Internal Reference",
+          "text": "PUBCVE-3"
+        },
+        {
+          "category": "other",
+          "title": "Note",
+          "text": "HPE Networking AOS-CX is only impacted if gNMI is enabled and port 9339 is reachable. gNMI is not enabled by default and must be explicitly set per VRF. Only the AOS-CX 10.17 and 10.18 branches are affected; AOS-CX 10.16 and below are unaffected. HPE Networking SD-WAN Orchestrator 9.6.x is only affected on IPv6; IPv4 is not affected."
+        }
+      ],
+      "references": [
+        {
+          "category": "external",
+          "summary": "CVE-2026-123633",
+          "url": "https://nvd.nist.gov/vuln/detail/cve-2026-123633"
+        },
+        {
+          "category": "external",
+          "summary": "NGINX2Root disclosure",
+          "url": "https://nginx2root.com/"
+        }
+      ],
+      "product_status": {
+        "fixed": [
+          "P5G Dashboard 1.25.2.3"
+        ],
+        "known_affected": [
+          ">=3.0.0.0|<=3.0.4.4",
+          ">=2.5.0.0|<=2.5.8.13",
+          ">=1.25.0.0|<=1.25.2.2",
+          ">=10.18.0000|<10.19.0000",
+          ">=10.17.0000|<10.18.0000",
+          ">=9.7.0",
+          ">=9.6.0|<9.7.0"
+        ]
+      },
+      "remediations": [
+        {
+          "category": "vendor_fix",
+          "date": "2026-12-01T16:00:00.000Z",
+          "details": "HPE Networking Private 5G Management Dashboard: upgrade to P5G Dashboard 1.25.2.3 and above.",
+          "product_ids": [
+            ">=1.25.0.0|<=1.25.2.2"
+          ],
+          "url": "https://networkingsupport.hpe.com"
+        },
+        {
+          "category": "vendor_fix",
+          "date": "2026-12-01T16:00:00.000Z",
+          "details": "On-premises Orchestrators (either hosted in private or public datacenters - self managed by customers) can use following steps to fix the vulnerability:\n\n- For customers who allow Orchestrator to have Internet access:\n  - Login to Orchestrator as \"admin\" user.\n  - Run the \"dnf\" command to update nginx.\n    - sudo dnf --enablerepo=security update \"nginx\"\n    - sudo systemctl restart nginx\n  - In order to verify if nginx has been patched, run the following command:\n    - rpm -q nginx\n    - dnf changelog nginx | grep -i CVE-2026-123007\n- For customers who do not allow Orchestrator to have Internet access, please go to the Networking Support Portal and download the combined security updates for Linux as an RPM tarball.\n  - tar -xf /tmp/yum_rpms_Rocky_Linux_xxxxxx.tar.gz\n    (Please choose the latest package from the support portal. \"xxxxx\" denotes the date when the package was generated).\n  - cd yum\n  - sudo yum install *.rpm",
+          "product_ids": [
+            ">=9.7.0",
+            ">=9.6.0|<9.7.0"
+          ],
+          "url": "https://networkingsupport.hpe.com"
+        },
+        {
+          "category": "none_available",
+          "date": "2026-12-01T16:00:00.000Z",
+          "details": "HPE Networking Central On-Premises (COP): fixed software version TBD.",
+          "product_ids": [
+            ">=3.0.0.0|<=3.0.4.4",
+            ">=2.5.0.0|<=2.5.8.13"
+          ]
+        },
+        {
+          "category": "none_available",
+          "date": "2026-12-01T16:00:00.000Z",
+          "details": "HPE Networking AOS-CX: fixed software version TBD. Impact should be limited and does not occur by default.",
+          "product_ids": [
+            ">=10.18.0000|<10.19.0000",
+            ">=10.17.0000|<10.18.0000"
+          ]
+        },
+        {
+          "category": "mitigation",
+          "date": "2026-12-01T16:00:00.000Z",
+          "details": "AOS-CX is only impacted if gNMI is enabled and port 9339 is reachable. Customers are urged to strictly control access to inbound port 9339 on their switches if gNMI is enabled.",
+          "product_ids": [
+            ">=10.18.0000|<10.19.0000",
+            ">=10.17.0000|<10.18.0000"
+          ]
+        },
+        {
+          "category": "workaround",
+          "date": "2026-12-01T16:00:00.000Z",
+          "details": "To minimize the likelihood of an attacker exploiting these\nvulnerabilities, HPE Networking recommends that the\nCLI and web-based management interfaces be restricted to a\ndedicated layer 2 segment/VLAN and/or controlled by firewall\npolicies at layer 3 and above along with accounting controls\nfor tracking and logging user activities and resource usage.",
+          "product_ids": [
+            ">=3.0.0.0|<=3.0.4.4",
+            ">=2.5.0.0|<=2.5.8.13",
+            ">=1.25.0.0|<=1.25.2.2",
+            ">=10.18.0000|<10.19.0000",
+            ">=10.17.0000|<10.18.0000",
+            ">=9.7.0",
+            ">=9.6.0|<9.7.0"
+          ]
+        }
+      ],
+      "scores": [
+        {
+          "cvss_v3": {
+            "version": "3.1",
+            "vectorString": "CVSS:3.1/AV:N/AC:H/PR:N/UI:N/S:U/C:H/I:H/A:H",
+            "attackVector": "NETWORK",
+            "attackComplexity": "HIGH",
+            "privilegesRequired": "NONE",
+            "userInteraction": "NONE",
+            "scope": "UNCHANGED",
+            "confidentialityImpact": "HIGH",
+            "integrityImpact": "HIGH",
+            "availabilityImpact": "HIGH",
+            "baseScore": 8.1,
+            "baseSeverity": "HIGH",
+            "temporalScore": 8.1,
+            "temporalSeverity": "HIGH",
+            "environmentalScore": 8.1,
+            "environmentalSeverity": "HIGH"
+          },
+          "products": [
+            ">=3.0.0.0|<=3.0.4.4",
+            ">=2.5.0.0|<=2.5.8.13",
+            ">=1.25.0.0|<=1.25.2.2",
+            ">=10.18.0000|<10.19.0000",
+            ">=10.17.0000|<10.18.0000",
+            ">=9.7.0",
+            ">=9.6.0|<9.7.0"
+          ]
+        }
+      ]
+    }
+  ]
+}

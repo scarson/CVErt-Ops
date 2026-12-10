@@ -1,0 +1,10 @@
+# Siemens ProductCERT security advisories (SSA), listed in Siemens's ROLIE feed
+# (892 on 2026-12-10). Its changes.csv is not served.
+name: siemens
+title: Siemens ProductCERT Security Advisories
+url: https://cert-portal.siemens.com/productcert/csaf/ssa-feed-tlp-white.json
+schedule: "0 */2 * * *"
+format: csaf
+csaf:
+  index: rolie
+  document_prefix: https://cert-portal.siemens.com/productcert/csaf/

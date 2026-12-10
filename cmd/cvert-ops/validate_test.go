@@ -24,7 +24,7 @@ mapping:
 		t.Fatal(err)
 	}
 
-	err := runValidateFeeds(dir, false)
+	err := runValidateFeeds(dir, nil, false)
 	if err != nil {
 		t.Fatalf("expected no error for valid config, got: %v", err)
 	}
@@ -40,7 +40,7 @@ name: bad-feed
 		t.Fatal(err)
 	}
 
-	err := runValidateFeeds(dir, false)
+	err := runValidateFeeds(dir, nil, false)
 	if err == nil {
 		t.Fatal("expected error for invalid config, got nil")
 	}
@@ -50,7 +50,7 @@ func TestValidateFeeds_EmptyDir(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
 
-	err := runValidateFeeds(dir, false)
+	err := runValidateFeeds(dir, nil, false)
 	if err == nil {
 		t.Fatal("expected error for empty directory, got nil")
 	}
@@ -76,7 +76,7 @@ name: bad-feed
 		t.Fatal(err)
 	}
 
-	err := runValidateFeeds(dir, false)
+	err := runValidateFeeds(dir, nil, false)
 	if err == nil {
 		t.Fatal("expected error when any config is invalid, got nil")
 	}
@@ -97,7 +97,7 @@ mapping:
 		t.Fatal(err)
 	}
 
-	err := runValidateFeeds(dir, false)
+	err := runValidateFeeds(dir, nil, false)
 	if err == nil {
 		t.Fatal("expected error for reserved feed name, got nil")
 	}
@@ -105,7 +105,7 @@ mapping:
 
 func TestValidateFeeds_NonexistentDir(t *testing.T) {
 	t.Parallel()
-	err := runValidateFeeds("/nonexistent/path", false)
+	err := runValidateFeeds("/nonexistent/path", nil, false)
 	if err == nil {
 		t.Fatal("expected error for nonexistent directory, got nil")
 	}
@@ -126,11 +126,50 @@ mapping:
 		t.Fatal(err)
 	}
 
-	err := runValidateFeeds(dir, true)
+	err := runValidateFeeds(dir, nil, true)
 	if err == nil {
 		t.Fatal("expected error for --dry-run, got nil")
 	}
 	if !strings.Contains(err.Error(), "not yet implemented") {
 		t.Fatalf("expected error to mention 'not yet implemented', got: %v", err)
+	}
+}
+
+func TestValidateFeeds_PresetsWithoutDirectory(t *testing.T) {
+	t.Parallel()
+	if err := runValidateFeeds("", []string{"oracle", "paloalto"}, false); err != nil {
+		t.Fatalf("expected selected presets to validate, got: %v", err)
+	}
+}
+
+func TestValidateFeeds_UnknownPreset(t *testing.T) {
+	t.Parallel()
+	err := runValidateFeeds("", []string{"oracle", "nope"}, false)
+	if err == nil {
+		t.Fatal("expected error for an unknown preset, got nil")
+	}
+}
+
+func TestValidateFeeds_NothingConfigured(t *testing.T) {
+	t.Parallel()
+	if err := runValidateFeeds("", nil, false); err == nil {
+		t.Fatal("expected error with neither a feeds directory nor presets, got nil")
+	}
+}
+
+func TestListPresets(t *testing.T) {
+	t.Parallel()
+	var out strings.Builder
+	if err := listPresets(&out); err != nil {
+		t.Fatalf("listPresets: %v", err)
+	}
+	for _, want := range []string{
+		"oracle", "paloalto", "fortinet", "siemens", "schneider", "hpe-aruba", "cisa-ics",
+		"https://security.paloaltonetworks.com/.well-known/csaf/changes.csv", "changes_csv",
+		"Palo Alto Networks Security Advisories",
+	} {
+		if !strings.Contains(out.String(), want) {
+			t.Errorf("preset list missing %q:\n%s", want, out.String())
+		}
 	}
 }

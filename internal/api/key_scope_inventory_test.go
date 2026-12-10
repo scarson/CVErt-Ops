@@ -1,0 +1,333 @@
+// ABOUTME: Route inventory for the watch API key scope: every registered route with an allow or
+// ABOUTME: deny decision, checked against chi.Walk of the production router and the scope check.
+package api
+
+import (
+	"net/http"
+	"regexp"
+	"testing"
+
+	"github.com/go-chi/chi/v5"
+)
+
+type scopeDisposition bool
+
+const (
+	scopeAllow scopeDisposition = true
+	scopeDeny  scopeDisposition = false
+)
+
+// keyScopeRouteInventory lists every route the production router registers, by method and
+// normalised pattern, with what a watch-scoped API key may do there. It is written out by hand
+// and not derived from watchScopeRoutes, so a change to either one is a visible decision.
+//
+// A route added to the server without an entry here fails TestKeyScopeRouteInventory. Whoever
+// adds a route adds its entry here, with an allow or deny decision for watch keys.
+var keyScopeRouteInventory = []struct {
+	method      string
+	pattern     string
+	disposition scopeDisposition
+}{
+	// Infrastructure.
+	{"GET", "/healthz", scopeDeny},
+	{"GET", "/readyz", scopeDeny},
+
+	// SPA fallback: r.Handle("/*", ...) registers it for every method chi knows, and its
+	// pattern normalises to "/". It needs no credentials, so the scope check never runs there.
+	{"CONNECT", "/", scopeDeny},
+	{"DELETE", "/", scopeDeny},
+	{"GET", "/", scopeDeny},
+	{"HEAD", "/", scopeDeny},
+	{"OPTIONS", "/", scopeDeny},
+	{"PATCH", "/", scopeDeny},
+	{"POST", "/", scopeDeny},
+	{"PUT", "/", scopeDeny},
+	{"QUERY", "/", scopeDeny},
+	{"TRACE", "/", scopeDeny},
+
+	// Credential self-description.
+	{"GET", "/api/v1/whoami", scopeAllow},
+
+	// CVE corpus (huma operations).
+	{"GET", "/api/v1/cves", scopeAllow},
+	{"GET", "/api/v1/cves/{cve_id}", scopeAllow},
+	{"GET", "/api/v1/cves/{cve_id}/sources", scopeAllow},
+
+	// OpenAPI documents and the docs page (huma).
+	{"GET", "/api/v1/docs", scopeDeny},
+	{"GET", "/api/v1/openapi-3.0.json", scopeDeny},
+	{"GET", "/api/v1/openapi-3.0.yaml", scopeDeny},
+	{"GET", "/api/v1/openapi.json", scopeDeny},
+	{"GET", "/api/v1/openapi.yaml", scopeDeny},
+	{"GET", "/api/v1/schemas/{schema}", scopeDeny},
+
+	// Sign-in, sessions, MFA, OAuth and OIDC (huma and chi).
+	{"POST", "/api/v1/auth/change-password", scopeDeny},
+	{"POST", "/api/v1/auth/discover", scopeDeny},
+	{"POST", "/api/v1/auth/forgot-password", scopeDeny},
+	{"GET", "/api/v1/auth/invitations/{token}", scopeDeny},
+	{"POST", "/api/v1/auth/invitations/{token}/accept", scopeDeny},
+	{"POST", "/api/v1/auth/login", scopeDeny},
+	{"POST", "/api/v1/auth/logout", scopeDeny},
+	{"GET", "/api/v1/auth/me", scopeDeny},
+	{"POST", "/api/v1/auth/mfa/challenge", scopeDeny},
+	{"POST", "/api/v1/auth/mfa/email-otp/confirm", scopeDeny},
+	{"POST", "/api/v1/auth/mfa/email-otp/setup", scopeDeny},
+	{"GET", "/api/v1/auth/mfa/methods", scopeDeny},
+	{"DELETE", "/api/v1/auth/mfa/methods/{method}", scopeDeny},
+	{"POST", "/api/v1/auth/mfa/recovery-codes/regenerate", scopeDeny},
+	{"POST", "/api/v1/auth/mfa/totp/confirm", scopeDeny},
+	{"POST", "/api/v1/auth/mfa/totp/setup", scopeDeny},
+	{"POST", "/api/v1/auth/mfa/verify", scopeDeny},
+	{"GET", "/api/v1/auth/oauth/github", scopeDeny},
+	{"GET", "/api/v1/auth/oauth/github/callback", scopeDeny},
+	{"GET", "/api/v1/auth/oauth/google", scopeDeny},
+	{"GET", "/api/v1/auth/oauth/google/callback", scopeDeny},
+	{"GET", "/api/v1/auth/oidc/callback", scopeDeny},
+	{"GET", "/api/v1/auth/oidc/link-callback", scopeDeny},
+	{"GET", "/api/v1/auth/oidc/{connection_id}/login", scopeDeny},
+	{"GET", "/api/v1/auth/providers", scopeDeny},
+	{"POST", "/api/v1/auth/refresh", scopeDeny},
+	{"POST", "/api/v1/auth/register", scopeDeny},
+	{"POST", "/api/v1/auth/resend-verification", scopeDeny},
+	{"POST", "/api/v1/auth/reset-password", scopeDeny},
+	{"POST", "/api/v1/auth/verify-email", scopeDeny},
+
+	// Site administration.
+	{"GET", "/api/v1/admin/audit-log", scopeDeny},
+	{"GET", "/api/v1/admin/config", scopeDeny},
+	{"GET", "/api/v1/admin/deliveries", scopeDeny},
+	{"POST", "/api/v1/admin/deliveries/retry-failed", scopeDeny},
+	{"POST", "/api/v1/admin/deliveries/{id}/retry", scopeDeny},
+	{"GET", "/api/v1/admin/doctor", scopeDeny},
+	{"GET", "/api/v1/admin/feeds", scopeDeny},
+	{"GET", "/api/v1/admin/feeds/{feed}/logs", scopeDeny},
+	{"POST", "/api/v1/admin/feeds/{feed}/pause", scopeDeny},
+	{"POST", "/api/v1/admin/feeds/{feed}/resume", scopeDeny},
+	{"POST", "/api/v1/admin/feeds/{feed}/run", scopeDeny},
+	{"GET", "/api/v1/admin/orgs", scopeDeny},
+	{"PATCH", "/api/v1/admin/orgs/{org_id}", scopeDeny},
+	{"GET", "/api/v1/admin/orgs/{org_id}/usage", scopeDeny},
+	{"POST", "/api/v1/admin/reindex", scopeDeny},
+	{"POST", "/api/v1/admin/reload-config", scopeDeny},
+	{"GET", "/api/v1/admin/security-events", scopeDeny},
+	{"GET", "/api/v1/admin/users", scopeDeny},
+	{"POST", "/api/v1/admin/users/{user_id}/disable", scopeDeny},
+	{"POST", "/api/v1/admin/users/{user_id}/enable", scopeDeny},
+	{"POST", "/api/v1/admin/users/{user_id}/reset-password", scopeDeny},
+	{"POST", "/api/v1/admin/users/{user_id}/unlock", scopeDeny},
+	{"GET", "/api/v1/admin/version", scopeDeny},
+
+	// Orgs, settings and members.
+	{"POST", "/api/v1/orgs", scopeDeny},
+	{"GET", "/api/v1/orgs/{org_id}", scopeDeny},
+	{"PATCH", "/api/v1/orgs/{org_id}", scopeDeny},
+	{"GET", "/api/v1/orgs/{org_id}/tier", scopeDeny},
+	{"PATCH", "/api/v1/orgs/{org_id}/mfa-settings", scopeDeny},
+	{"GET", "/api/v1/orgs/{org_id}/members", scopeDeny},
+	{"DELETE", "/api/v1/orgs/{org_id}/members/{user_id}", scopeDeny},
+	{"PATCH", "/api/v1/orgs/{org_id}/members/{user_id}", scopeDeny},
+	{"POST", "/api/v1/orgs/{org_id}/members/{user_id}/force-password-reset", scopeDeny},
+	{"DELETE", "/api/v1/orgs/{org_id}/members/{user_id}/require-mfa", scopeDeny},
+	{"POST", "/api/v1/orgs/{org_id}/members/{user_id}/require-mfa", scopeDeny},
+	{"POST", "/api/v1/orgs/{org_id}/members/{user_id}/reset-mfa", scopeDeny},
+	{"GET", "/api/v1/orgs/{org_id}/invitations", scopeDeny},
+	{"POST", "/api/v1/orgs/{org_id}/invitations", scopeDeny},
+	{"DELETE", "/api/v1/orgs/{org_id}/invitations/{id}", scopeDeny},
+	{"POST", "/api/v1/orgs/{org_id}/invitations/{id}/resend", scopeDeny},
+
+	// API keys: a watch key can never mint, list or revoke keys.
+	{"GET", "/api/v1/orgs/{org_id}/api-keys", scopeDeny},
+	{"POST", "/api/v1/orgs/{org_id}/api-keys", scopeDeny},
+	{"DELETE", "/api/v1/orgs/{org_id}/api-keys/{id}", scopeDeny},
+
+	// Watchlists: read, and upkeep of items; not create, rename or delete a watchlist.
+	{"GET", "/api/v1/orgs/{org_id}/watchlists", scopeAllow},
+	{"POST", "/api/v1/orgs/{org_id}/watchlists", scopeDeny},
+	{"DELETE", "/api/v1/orgs/{org_id}/watchlists/{id}", scopeDeny},
+	{"GET", "/api/v1/orgs/{org_id}/watchlists/{id}", scopeAllow},
+	{"PATCH", "/api/v1/orgs/{org_id}/watchlists/{id}", scopeDeny},
+	{"GET", "/api/v1/orgs/{org_id}/watchlists/{id}/items", scopeAllow},
+	{"POST", "/api/v1/orgs/{org_id}/watchlists/{id}/items", scopeAllow},
+	{"PUT", "/api/v1/orgs/{org_id}/watchlists/{id}/items", scopeAllow},
+	{"DELETE", "/api/v1/orgs/{org_id}/watchlists/{id}/items/{item_id}", scopeAllow},
+
+	// Notification channels.
+	{"GET", "/api/v1/orgs/{org_id}/channels", scopeDeny},
+	{"POST", "/api/v1/orgs/{org_id}/channels", scopeDeny},
+	{"DELETE", "/api/v1/orgs/{org_id}/channels/{id}", scopeDeny},
+	{"GET", "/api/v1/orgs/{org_id}/channels/{id}", scopeDeny},
+	{"PATCH", "/api/v1/orgs/{org_id}/channels/{id}", scopeDeny},
+	{"POST", "/api/v1/orgs/{org_id}/channels/{id}/clear-secondary", scopeDeny},
+	{"POST", "/api/v1/orgs/{org_id}/channels/{id}/rotate-secret", scopeDeny},
+	{"POST", "/api/v1/orgs/{org_id}/channels/{id}/test", scopeDeny},
+
+	// Alert events.
+	{"GET", "/api/v1/orgs/{org_id}/alert-events", scopeAllow},
+
+	// SSO and SCIM configuration.
+	{"DELETE", "/api/v1/orgs/{org_id}/sso", scopeDeny},
+	{"GET", "/api/v1/orgs/{org_id}/sso", scopeDeny},
+	{"PATCH", "/api/v1/orgs/{org_id}/sso", scopeDeny},
+	{"POST", "/api/v1/orgs/{org_id}/sso", scopeDeny},
+	{"PUT", "/api/v1/orgs/{org_id}/sso/domains", scopeDeny},
+	{"GET", "/api/v1/orgs/{org_id}/sso/link", scopeDeny},
+	{"DELETE", "/api/v1/orgs/{org_id}/sso/scim", scopeDeny},
+	{"GET", "/api/v1/orgs/{org_id}/sso/scim", scopeDeny},
+	{"PATCH", "/api/v1/orgs/{org_id}/sso/scim", scopeDeny},
+	{"POST", "/api/v1/orgs/{org_id}/sso/scim", scopeDeny},
+	{"GET", "/api/v1/orgs/{org_id}/sso/scim/groups", scopeDeny},
+	{"PATCH", "/api/v1/orgs/{org_id}/sso/scim/groups/{id}/mapping", scopeDeny},
+	{"POST", "/api/v1/orgs/{org_id}/sso/scim/rotate-token", scopeDeny},
+
+	// Org audit log.
+	{"GET", "/api/v1/orgs/{org_id}/audit-log", scopeDeny},
+
+	// Delivery history.
+	{"GET", "/api/v1/orgs/{org_id}/deliveries", scopeDeny},
+	{"GET", "/api/v1/orgs/{org_id}/deliveries/{id}", scopeDeny},
+	{"POST", "/api/v1/orgs/{org_id}/deliveries/{id}/replay", scopeDeny},
+
+	// Alert rules.
+	{"GET", "/api/v1/orgs/{org_id}/alert-rules", scopeDeny},
+	{"POST", "/api/v1/orgs/{org_id}/alert-rules", scopeDeny},
+	{"POST", "/api/v1/orgs/{org_id}/alert-rules/validate", scopeDeny},
+	{"DELETE", "/api/v1/orgs/{org_id}/alert-rules/{id}", scopeDeny},
+	{"GET", "/api/v1/orgs/{org_id}/alert-rules/{id}", scopeDeny},
+	{"PATCH", "/api/v1/orgs/{org_id}/alert-rules/{id}", scopeDeny},
+	{"GET", "/api/v1/orgs/{org_id}/alert-rules/{id}/channels", scopeDeny},
+	{"DELETE", "/api/v1/orgs/{org_id}/alert-rules/{id}/channels/{channel_id}", scopeDeny},
+	{"PUT", "/api/v1/orgs/{org_id}/alert-rules/{id}/channels/{channel_id}", scopeDeny},
+	{"POST", "/api/v1/orgs/{org_id}/alert-rules/{id}/dry-run", scopeDeny},
+
+	// Reports.
+	{"GET", "/api/v1/orgs/{org_id}/reports", scopeDeny},
+	{"POST", "/api/v1/orgs/{org_id}/reports", scopeDeny},
+	{"DELETE", "/api/v1/orgs/{org_id}/reports/{id}", scopeDeny},
+	{"GET", "/api/v1/orgs/{org_id}/reports/{id}", scopeDeny},
+	{"PATCH", "/api/v1/orgs/{org_id}/reports/{id}", scopeDeny},
+	{"GET", "/api/v1/orgs/{org_id}/reports/{id}/channels", scopeDeny},
+	{"DELETE", "/api/v1/orgs/{org_id}/reports/{id}/channels/{channel_id}", scopeDeny},
+	{"PUT", "/api/v1/orgs/{org_id}/reports/{id}/channels/{channel_id}", scopeDeny},
+
+	// Ingest, version check and AI.
+	{"POST", "/api/v1/orgs/{org_id}/ingest", scopeDeny},
+	{"POST", "/api/v1/orgs/{org_id}/check", scopeAllow},
+	{"POST", "/api/v1/orgs/{org_id}/ai/nl-search", scopeDeny},
+	{"POST", "/api/v1/orgs/{org_id}/ai/summarize/{cve_id}", scopeDeny},
+
+	// Saved searches.
+	{"GET", "/api/v1/orgs/{org_id}/saved-searches", scopeDeny},
+	{"POST", "/api/v1/orgs/{org_id}/saved-searches", scopeDeny},
+	{"DELETE", "/api/v1/orgs/{org_id}/saved-searches/{id}", scopeDeny},
+	{"GET", "/api/v1/orgs/{org_id}/saved-searches/{id}", scopeDeny},
+	{"PATCH", "/api/v1/orgs/{org_id}/saved-searches/{id}", scopeDeny},
+	{"POST", "/api/v1/orgs/{org_id}/saved-searches/{id}/execute", scopeDeny},
+
+	// Groups.
+	{"GET", "/api/v1/orgs/{org_id}/groups", scopeDeny},
+	{"POST", "/api/v1/orgs/{org_id}/groups", scopeDeny},
+	{"DELETE", "/api/v1/orgs/{org_id}/groups/{group_id}", scopeDeny},
+	{"GET", "/api/v1/orgs/{org_id}/groups/{group_id}", scopeDeny},
+	{"PATCH", "/api/v1/orgs/{org_id}/groups/{group_id}", scopeDeny},
+	{"GET", "/api/v1/orgs/{org_id}/groups/{group_id}/members", scopeDeny},
+	{"POST", "/api/v1/orgs/{org_id}/groups/{group_id}/members", scopeDeny},
+	{"DELETE", "/api/v1/orgs/{org_id}/groups/{group_id}/members/{user_id}", scopeDeny},
+
+	// SCIM v2 provisioning: SCIM tokens authenticate these, never API keys.
+	{"GET", "/api/v1/orgs/{org_id}/scim/v2/Groups", scopeDeny},
+	{"POST", "/api/v1/orgs/{org_id}/scim/v2/Groups", scopeDeny},
+	{"DELETE", "/api/v1/orgs/{org_id}/scim/v2/Groups/{id}", scopeDeny},
+	{"GET", "/api/v1/orgs/{org_id}/scim/v2/Groups/{id}", scopeDeny},
+	{"PATCH", "/api/v1/orgs/{org_id}/scim/v2/Groups/{id}", scopeDeny},
+	{"PUT", "/api/v1/orgs/{org_id}/scim/v2/Groups/{id}", scopeDeny},
+	{"GET", "/api/v1/orgs/{org_id}/scim/v2/ResourceTypes", scopeDeny},
+	{"GET", "/api/v1/orgs/{org_id}/scim/v2/Schemas", scopeDeny},
+	{"GET", "/api/v1/orgs/{org_id}/scim/v2/ServiceProviderConfig", scopeDeny},
+	{"GET", "/api/v1/orgs/{org_id}/scim/v2/Users", scopeDeny},
+	{"POST", "/api/v1/orgs/{org_id}/scim/v2/Users", scopeDeny},
+	{"DELETE", "/api/v1/orgs/{org_id}/scim/v2/Users/{id}", scopeDeny},
+	{"GET", "/api/v1/orgs/{org_id}/scim/v2/Users/{id}", scopeDeny},
+	{"PATCH", "/api/v1/orgs/{org_id}/scim/v2/Users/{id}", scopeDeny},
+	{"PUT", "/api/v1/orgs/{org_id}/scim/v2/Users/{id}", scopeDeny},
+}
+
+// routeParamPattern matches a chi path parameter such as {org_id}.
+var routeParamPattern = regexp.MustCompile(`\{([^}]+)\}`)
+
+// concreteRoutePath fills each path parameter of a pattern with a value no literal segment
+// uses ("x-" and the parameter name), so the request routes to that pattern and no sibling.
+func concreteRoutePath(pattern string) string {
+	return routeParamPattern.ReplaceAllString(pattern, "x-$1")
+}
+
+// TestKeyScopeRouteInventory checks the inventory against the routes the production router
+// registers, and the scope check's decision against each entry's disposition.
+func TestKeyScopeRouteInventory(t *testing.T) {
+	t.Parallel()
+	srv := newDBFreeTestServer(t)
+	srv.Handler()
+	root := srv.rootRouter
+	if root == nil {
+		t.Fatal("Handler did not set rootRouter")
+	}
+
+	inventory := map[string]scopeDisposition{}
+	for _, e := range keyScopeRouteInventory {
+		key := e.method + " " + e.pattern
+		if _, dup := inventory[key]; dup {
+			t.Errorf("inventory lists %s twice", key)
+		}
+		inventory[key] = e.disposition
+	}
+
+	// chi.Walk reports each method of each registered route, with mount joins already
+	// joined ("/*/" replaced by "/"), sub-router roots with a trailing slash, and Mount's
+	// stub handlers hidden. A handler registered with Handle (the SPA fallback) is reported
+	// once for every method chi knows. Two walked patterns that normalise to the same key
+	// would share one decision, so that fails the test rather than being merged silently.
+	walked := map[string]string{} // normalised key -> pattern chi.Walk reported
+	err := chi.Walk(root, func(method, route string, _ http.Handler, _ ...func(http.Handler) http.Handler) error {
+		key := method + " " + normaliseRoutePattern(route)
+		if prev, dup := walked[key]; dup && prev != route {
+			t.Errorf("walked patterns %q and %q both normalise to %s", prev, route, key)
+		}
+		walked[key] = route
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("walk: %v", err)
+	}
+
+	for key, route := range walked {
+		if _, ok := inventory[key]; !ok {
+			t.Errorf("registered route %s (walked as %q) has no entry in keyScopeRouteInventory: add it with an allow or deny decision for watch keys", key, route)
+		}
+	}
+	for key := range inventory {
+		if _, ok := walked[key]; !ok {
+			t.Errorf("inventory entry %s is not a registered route", key)
+		}
+	}
+	for key := range watchScopeRoutes {
+		if _, ok := walked[key]; !ok {
+			t.Errorf("watchScopeRoutes entry %s is not a registered route", key)
+		}
+	}
+
+	for _, e := range keyScopeRouteInventory {
+		req := newScopeTestRequest(t, e.method, concreteRoutePath(e.pattern))
+		matched, ok := matchedRoutePattern(root, req)
+		if !ok || matched != e.pattern {
+			t.Errorf("%s %s: request %s matched %q (found %v), want the entry's own pattern",
+				e.method, e.pattern, req.URL.Path, matched, ok)
+			continue
+		}
+		if got := keyScopeAllows(root, apiKeyScopeWatch, req); got != bool(e.disposition) {
+			t.Errorf("%s %s: watch key allowed = %v, inventory says %v", e.method, e.pattern, got, bool(e.disposition))
+		}
+		if !keyScopeAllows(root, apiKeyScopeFull, req) {
+			t.Errorf("%s %s: full key refused", e.method, e.pattern)
+		}
+	}
+}

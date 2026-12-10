@@ -21,6 +21,13 @@ import (
 // newOpenAPITestHandler returns the production handler of a server with no database.
 func newOpenAPITestHandler(t *testing.T) http.Handler {
 	t.Helper()
+	return newDBFreeTestServer(t).Handler()
+}
+
+// newDBFreeTestServer returns a Server with no store, for tests that read the
+// router or the spec and never reach a handler that needs the database.
+func newDBFreeTestServer(t *testing.T) *Server {
+	t.Helper()
 	cfg := &config.Config{
 		JWTSecret:   "test-secret-for-openapi-generation",
 		ExternalURL: "http://localhost:8080",
@@ -31,7 +38,7 @@ func newOpenAPITestHandler(t *testing.T) http.Handler {
 		t.Fatalf("NewServer: %v", err)
 	}
 	t.Cleanup(srv.Close)
-	return srv.Handler()
+	return srv
 }
 
 // fetchSpec requests a spec document from handler and returns it decoded.

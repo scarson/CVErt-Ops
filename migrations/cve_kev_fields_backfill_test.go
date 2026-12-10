@@ -19,7 +19,8 @@ import (
 )
 
 // adapterWithoutKEVFields is the KEV adapter as it was before it emitted
-// ransomware use and the two dates: the same patches and cursor, without them.
+// ransomware use and the two dates: the same patches without them, and a
+// cursor without a patch version.
 type adapterWithoutKEVFields struct {
 	inner feed.Adapter
 }
@@ -33,6 +34,14 @@ func (a adapterWithoutKEVFields) Fetch(ctx context.Context, cursor json.RawMessa
 		res.Patches[i].KEVRansomwareUse = nil
 		res.Patches[i].KEVDateAdded = nil
 		res.Patches[i].KEVDueDate = nil
+	}
+	var next kev.Cursor
+	if err := json.Unmarshal(res.NextCursor, &next); err != nil {
+		return nil, err
+	}
+	next.PatchVersion = 0
+	if res.NextCursor, err = json.Marshal(next); err != nil {
+		return nil, err
 	}
 	return res, nil
 }
@@ -89,8 +98,9 @@ func runKEVIngest(t *testing.T, ctx context.Context, tdb *testutil.TestDB, facto
 
 // TestCveKevFieldsMigration_BackfillThroughKEVIngest exercises the data path of
 // migration 000066. The test database is already at 000066, so re-applying the
-// up file leaves the columns as they are (ADD COLUMN IF NOT EXISTS) and tests
-// only the KEV cursor reset; cve_kev_fields_test.go covers the column changes.
+// up file leaves the columns as they are (ADD COLUMN IF NOT EXISTS); the test
+// covers the backfill when the previous binary's KEV cursor is stored after the
+// migration, and cve_kev_fields_test.go covers the column changes.
 func TestCveKevFieldsMigration_BackfillThroughKEVIngest(t *testing.T) {
 	t.Parallel()
 	tdb := testutil.NewTestDB(t)
@@ -116,7 +126,7 @@ func TestCveKevFieldsMigration_BackfillThroughKEVIngest(t *testing.T) {
 	if got := readCVEKEVState(t, ctx, tdb, cveID); got != notBackfilled {
 		t.Fatalf("setup: KEV state = %+v, want %+v", got, notBackfilled)
 	}
-	readCursor := func() kev.Cursor {
+	readCursor := func() (json.RawMessage, kev.Cursor) {
 		t.Helper()
 		var raw []byte
 		if err := tdb.DB().QueryRowContext(ctx, `SELECT cursor_json FROM feed_sync_state WHERE feed_name = 'kev'`).Scan(&raw); err != nil {
@@ -126,27 +136,29 @@ func TestCveKevFieldsMigration_BackfillThroughKEVIngest(t *testing.T) {
 		if err := json.Unmarshal(raw, &cur); err != nil {
 			t.Fatalf("decode KEV cursor %s: %v", raw, err)
 		}
-		return cur
+		return raw, cur
 	}
-	if cur := readCursor(); cur.CatalogVersion != "2026.03.18" {
-		t.Fatalf("setup: KEV cursor = %+v, want catalog version 2026.03.18", cur)
-	}
-
-	// Without the reset, the current adapter skips an unchanged catalogue, so
-	// the columns would stay at their defaults.
-	runKEVIngest(t, ctx, tdb, ingest.NewAdapter)
-	if got := readCVEKEVState(t, ctx, tdb, cveID); got != notBackfilled {
-		t.Fatalf("before the reset: KEV state = %+v, want %+v", got, notBackfilled)
+	previousCursor, cur := readCursor()
+	if cur.CatalogVersion != "2026.03.18" || cur.PatchVersion != 0 {
+		t.Fatalf("setup: KEV cursor = %+v, want catalog version 2026.03.18 and no patch version", cur)
 	}
 
 	runMigrationFile(t, ctx, tdb.DB(), "000066_cve_kev_fields.up.sql")
+
+	// During a rolling upgrade, a KEV job of the previous binary can finish
+	// after the migration and store its cursor, catalog version included, over
+	// the reset one. The upgraded adapter still emits the unchanged catalogue,
+	// because that cursor has no patch version.
+	if _, err := tdb.DB().ExecContext(ctx, `UPDATE feed_sync_state SET cursor_json = $1::jsonb WHERE feed_name = 'kev'`, string(previousCursor)); err != nil {
+		t.Fatalf("store the previous binary's KEV cursor: %v", err)
+	}
 	runKEVIngest(t, ctx, tdb, ingest.NewAdapter)
 
 	if got := readCVEKEVState(t, ctx, tdb, cveID); got != backfilled {
-		t.Errorf("after the reset and a KEV run: KEV state = %+v, want %+v", got, backfilled)
+		t.Errorf("after a KEV run: KEV state = %+v, want %+v", got, backfilled)
 	}
-	if cur := readCursor(); cur.CatalogVersion != "2026.03.18" {
-		t.Errorf("after the KEV run: cursor = %+v, want catalog version 2026.03.18", cur)
+	if _, cur := readCursor(); cur.CatalogVersion != "2026.03.18" || cur.PatchVersion == 0 {
+		t.Errorf("after the KEV run: cursor = %+v, want catalog version 2026.03.18 and a patch version", cur)
 	}
 
 	// A merge from another feed recomputes the row from every source row and

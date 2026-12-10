@@ -18,7 +18,9 @@ ALTER TABLE cves
 -- emits every record. The merge then writes each record's KEV values to its
 -- cve_sources row and recomputes the cves row, which fills these columns.
 -- date_released is informational and is kept. A database that has never run
--- KEV has no row, and this changes nothing.
+-- KEV has no row, and this changes nothing. The adapter also emits every record
+-- when the stored cursor lacks its current patch_version, so a cursor that a KEV
+-- job of the previous binary stores after this migration still gets the backfill.
 UPDATE feed_sync_state
 SET cursor_json = cursor_json - 'catalog_version'
 WHERE feed_name = 'kev';

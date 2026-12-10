@@ -6,8 +6,9 @@
 // exploit-known flag. Description and CVSS data from KEV is stored in cve_sources
 // but defers to NVD/MITRE at resolution time.
 //
-// Cursor format: {"catalog_version": "2024.09.03", "date_released": "..."}
-// Short-circuits processing when catalogVersion is unchanged.
+// Cursor format: {"catalog_version": "2024.09.03", "date_released": "...", "patch_version": 1}
+// Short-circuits processing when catalogVersion is unchanged and the cursor
+// was written by a run that emitted the same patch shape (patchVersion).
 package kev
 
 import (
@@ -32,12 +33,22 @@ const (
 
 	// feedURL is the CISA KEV JSON catalog endpoint.
 	feedURL = "https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json"
+
+	// patchVersion identifies the shape of the patches this adapter emits.
+	// Version 1 is the first to carry KEV ransomware use and the KEV dates.
+	// Raise it whenever the emitted patch gains or changes a field: a stored
+	// cursor with a different patch version makes the next run emit the whole
+	// catalogue, so every stored KEV source row is rewritten in the new shape.
+	patchVersion = 1
 )
 
 // Cursor is the JSON-serializable sync state for the KEV adapter.
+// PatchVersion is the patchVersion of the run that wrote the cursor. A cursor
+// written by a binary whose patches carried no KEV fields has none.
 type Cursor struct {
 	CatalogVersion string `json:"catalog_version"`
 	DateReleased   string `json:"date_released"`
+	PatchVersion   int    `json:"patch_version,omitempty"`
 }
 
 // Adapter implements feed.FeedAdapter for the CISA KEV catalog.
@@ -60,10 +71,12 @@ func New(client *http.Client) *Adapter {
 
 // Fetch downloads the KEV catalog and returns CanonicalPatches with
 // InCISAKEV = true. Returns an empty Patches slice when catalogVersion
-// is unchanged from the stored cursor (nothing new to process).
+// is unchanged from the stored cursor and the stored cursor's patch version
+// is patchVersion (nothing new to process).
 //
-// NextCursor is always nil — KEV is a single-file, non-paginated feed.
-// The caller persists Cursor{CatalogVersion, DateReleased} after each run.
+// KEV is a single-file, non-paginated feed. NextCursor holds
+// Cursor{CatalogVersion, DateReleased, PatchVersion}, which the caller
+// persists after each run.
 func (a *Adapter) Fetch(ctx context.Context, cursorJSON json.RawMessage) (*feed.FetchResult, error) {
 	var cur Cursor
 	if len(cursorJSON) > 0 {
@@ -94,7 +107,7 @@ func (a *Adapter) Fetch(ctx context.Context, cursorJSON json.RawMessage) (*feed.
 	fetchedAt := time.Now().UTC()
 
 	const maxKEVSize = 20 << 20 // 20 MB
-	patches, newCatalogVersion, newDateReleased, err := parseKEV(io.LimitReader(resp.Body, maxKEVSize), cur.CatalogVersion)
+	patches, newCatalogVersion, newDateReleased, err := parseKEV(io.LimitReader(resp.Body, maxKEVSize), cur)
 	if err != nil {
 		return nil, fmt.Errorf("kev: parse feed: %w", err)
 	}
@@ -105,6 +118,7 @@ func (a *Adapter) Fetch(ctx context.Context, cursorJSON json.RawMessage) (*feed.
 	nextCursor := Cursor{
 		CatalogVersion: newCatalogVersion,
 		DateReleased:   newDateReleased,
+		PatchVersion:   patchVersion,
 	}
 	nextCursorJSON, err := json.Marshal(nextCursor)
 	if err != nil {
@@ -141,11 +155,12 @@ type kevRecord struct {
 }
 
 // parseKEV streams the KEV JSON feed, returns patches and the catalog metadata.
-// If storedVersion matches the incoming catalogVersion, returns nil patches
-// (short-circuit: nothing changed).
+// If the stored cursor's catalog version matches the incoming catalogVersion
+// and its patch version is patchVersion, returns nil patches (short-circuit:
+// nothing changed).
 //
 //nolint:cyclop // streaming JSON navigation is inherently branchy
-func parseKEV(body interface{ Read([]byte) (int, error) }, storedVersion string) (
+func parseKEV(body interface{ Read([]byte) (int, error) }, stored Cursor) (
 	patches []feed.CanonicalPatch,
 	catalogVersion string,
 	dateReleased string,
@@ -209,9 +224,9 @@ func parseKEV(body interface{ Read([]byte) (int, error) }, storedVersion string)
 				return nil, "", "", fmt.Errorf("consume vulnerabilities '[': %w", err)
 			}
 
-			// Short-circuit: if catalogVersion matched and we already have it,
-			// skip the array. Otherwise stream records.
-			if gotVersion && catalogVersion == storedVersion {
+			// Short-circuit: if catalogVersion matched and the stored rows were
+			// written in this patch shape, skip the array. Otherwise stream records.
+			if gotVersion && catalogVersion == stored.CatalogVersion && stored.PatchVersion == patchVersion {
 				// Drain the array tokens so the decoder doesn't break.
 				var discard json.RawMessage
 				for dec.More() {

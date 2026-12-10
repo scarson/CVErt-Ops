@@ -137,6 +137,9 @@ func TestValidate_RegexNeedsANarrowingCondition(t *testing.T) {
 		{`{"field":"affected.cpe_product","operator":"eq","value":"nodejs:node.js"}`, true},
 		{`{"field":"fts_query","operator":"matches","value":"apache"}`, true},
 		{`{"field":"cvss_v3_score","operator":"gte","value":9}`, false},
+		{`{"field":"kev_ransomware_use","operator":"eq","value":true}`, false},
+		{`{"field":"kev_date_added","operator":"gte","value":"2026-01-01T00:00:00Z"}`, false},
+		{`{"field":"kev_due_date","operator":"gte","value":"2026-01-01T00:00:00Z"}`, false},
 	}
 	for _, tt := range tests {
 		r := mustParse(t, ruleJSON("and", tt.cond, regex))

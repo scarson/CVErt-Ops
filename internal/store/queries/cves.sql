@@ -67,7 +67,10 @@ SET
     cvss_v4_source  = NULL,
     epss_score      = NULL,
     exploit_available = false,
-    in_cisa_kev     = false
+    in_cisa_kev     = false,
+    kev_ransomware_use = false,
+    kev_date_added  = NULL,
+    kev_due_date    = NULL
 WHERE cve_id = $1;
 
 -- name: UpsertCVESource :exec

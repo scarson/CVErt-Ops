@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/scarson/cvert-ops/internal/feed"
 	"github.com/scarson/cvert-ops/internal/merge"
 	"github.com/scarson/cvert-ops/internal/testutil"
 )
@@ -76,5 +77,23 @@ func TestIngest_KEVFieldsFromGoldenCatalog(t *testing.T) {
 	} {
 		ingestOrFatal(t, s, testutil.GoldenPatch(t, "kev", c.cveID), merge.SourceKEV)
 		wantKEVState(t, c.cveID, readKEVState(t, s, c.cveID), c.ransomware, c.added, c.due)
+	}
+}
+
+// TestIngest_RejectionClearsKEVFields rejects a CVE whose KEV source row is
+// still live. The resolver keeps that row's KEV values, so the tombstone must
+// clear all four.
+func TestIngest_RejectionClearsKEVFields(t *testing.T) {
+	t.Parallel()
+	s := testutil.NewTestDB(t)
+	const cveID = "CVE-2021-44228"
+
+	ingestOrFatal(t, s, testutil.GoldenPatch(t, "kev", cveID), merge.SourceKEV)
+	wantKEVState(t, cveID, readKEVState(t, s, cveID), true, "2021-12-10", "2021-12-24")
+
+	ingestOrFatal(t, s, feed.CanonicalPatch{CVEID: cveID, Status: "REJECTED", IsWithdrawn: true}, merge.SourceMITRE)
+
+	if st := readKEVState(t, s, cveID); st != (kevState{}) {
+		t.Errorf("KEV values after rejection = %+v, want false and NULL", st)
 	}
 }

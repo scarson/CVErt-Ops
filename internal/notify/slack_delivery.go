@@ -74,7 +74,9 @@ func chunkDestination(cfg WebhookConfig) string {
 // more may be sent or written. Between a chunk's pacing slot and its send, the claim is
 // renewed (store.RenewDeliveryClaim): a renewal refused means errClaimLost and the
 // chunk is not sent, and a renewal that fails is a *chunkError for a chunk not sent.
-// Each chunk's request has a deadline of webhookClientTimeout. Every chunk's pacing wait has the attempt's deadline,
+// Each chunk's request has a deadline webhookClientTimeout after its renewal began, so a
+// worker that stalls between the renewal and the send until the deadline has passed
+// sends nothing for that chunk. Every chunk's pacing wait has the attempt's deadline,
 // slackAttemptBudget after it began, read on the pacer's clock: a chunk whose slot is
 // after the deadline is not sent, and an *attemptBudgetUsedError is returned. So an
 // attempt does not wait for a slot past its budget, and a stuck-delivery reset cannot
@@ -121,17 +123,13 @@ func (w *Worker) deliverSlack(ctx context.Context, row store.ClaimedDelivery, cf
 		// A worker can stall after its slot is granted for longer than the stuck
 		// threshold; the renewal tells it whether it still owns the delivery before it
 		// sends, and restarts the stuck clock at the send.
-		owned, err := w.renewClaim(ctx, row)
-		if err != nil {
-			return &chunkError{index: number, total: total, err: fmt.Errorf("renew claim: %w", err)}
-		}
-		if !owned {
-			return errClaimLost
-		}
-		if err := w.sendChunk(ctx, cfg, messages[k]); err != nil {
+		if err := w.renewAndSendChunk(ctx, row, cfg, messages[k]); err != nil {
+			if errors.Is(err, errClaimLost) {
+				return errClaimLost
+			}
 			return &chunkError{index: number, total: total, err: err}
 		}
-		owned, err = w.recordChunkSent(ctx, row, destination, number)
+		owned, err := w.recordChunkSent(ctx, row, destination, number)
 		if err != nil {
 			return &chunkError{index: number, total: total, err: fmt.Errorf("record progress: %w", err)}
 		}
@@ -142,11 +140,26 @@ func (w *Worker) deliverSlack(ctx context.Context, row store.ClaimedDelivery, cf
 	return nil
 }
 
-// sendChunk sends one message of a chunked delivery with a deadline of
-// webhookClientTimeout, so the request cannot outlive the claim the renewal before it
-// confirmed even when the worker's client has no timeout of its own.
-func (w *Worker) sendChunk(ctx context.Context, cfg WebhookConfig, message []byte) error {
-	ctx, cancel := context.WithTimeout(ctx, webhookClientTimeout)
+// renewAndSendChunk renews the worker's claim on row and then sends one message of a
+// chunked delivery. The request's deadline, webhookClientTimeout, is set before the
+// renewal, so the request cannot outlive the claim the renewal confirmed, even when the
+// worker's client has no timeout of its own. A worker that stalls after the renewal
+// until the deadline has passed sends nothing: the stuck threshold is longer than the
+// timeout, so its claim may already belong to another worker. It returns errClaimLost
+// when the renewal is refused; any other error means the message was not sent or the
+// receiver did not accept it.
+func (w *Worker) renewAndSendChunk(ctx context.Context, row store.ClaimedDelivery, cfg WebhookConfig, message []byte) error {
+	sendCtx, cancel := context.WithTimeout(ctx, w.chunkTimeout)
 	defer cancel()
-	return Send(ctx, w.client, cfg, message)
+	owned, err := w.renewClaim(ctx, row)
+	if err != nil {
+		return fmt.Errorf("renew claim: %w", err)
+	}
+	if !owned {
+		return errClaimLost
+	}
+	if err := sendCtx.Err(); err != nil {
+		return fmt.Errorf("request not sent: %w", err)
+	}
+	return Send(sendCtx, w.client, cfg, message)
 }

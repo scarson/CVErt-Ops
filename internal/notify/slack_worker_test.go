@@ -500,6 +500,62 @@ func TestWorker_SlackClaimLostAfterSlotGrantSendsNothing(t *testing.T) {
 	}
 }
 
+// TestWorker_SlackClaimLostAfterRenewalSendsNothing covers a worker that stalls after
+// its claim renewal for chunk 2 succeeds and before the send, past the chunk's request
+// deadline, while stuck-delivery recovery returns the row to pending and another worker
+// claims it. The deadline was set before the renewal, so the chunk is not sent, and the
+// worker writes no result over the new claim.
+func TestWorker_SlackClaimLostAfterRenewalSendsNothing(t *testing.T) {
+	t.Parallel()
+	s := testutil.NewTestDB(t)
+	ctx := context.Background()
+	recv := newSlackReceiver(t, nil)
+	_, _, id := queueSlackAlert(t, s, ctx, "SlackClaimLostAfterRenewal", recv.URL)
+	makeDue(t, s, ctx, id)
+
+	w := newSlackTestWorker(s, 3)
+	logs := notify.CaptureLog(w)
+	// Short enough to wait out, long enough that chunk 1's renewal and send fit in it
+	// on a loaded host.
+	const chunkTimeout = time.Second
+	notify.SetChunkRequestTimeout(w, chunkTimeout)
+	// The worker holds after chunk 2's renewal until the test has waited past the
+	// chunk's deadline and taken the claim away.
+	stalled := make(chan struct{}, 1)
+	reclaimed := make(chan struct{})
+	var reclaimedOnce sync.Once
+	resume := func() { reclaimedOnce.Do(func() { close(reclaimed) }) }
+	t.Cleanup(resume)
+	notify.AfterClaimRenewal(w, 2, func() {
+		stalled <- struct{}{}
+		<-reclaimed
+	})
+	notify.StartClaim(ctx, w)
+	waitOrFail(t, stalled, "the claim renewal for chunk 2")
+
+	// Request deadlines run on the real clock, so a real wait is needed to pass one.
+	time.Sleep(chunkTimeout + 100*time.Millisecond)
+	if err := s.ResetStuckDeliveries(ctx, -time.Minute); err != nil {
+		t.Fatalf("ResetStuckDeliveries: %v", err)
+	}
+	secondClaim := s.ClaimDeliveryWhenDue(t, ctx, id)
+	resume()
+	notify.WaitForDeliveries(w)
+
+	assertChunks(t, recv.received(), 1)
+	assertDeliveryFailedLogged(t, logs, id, "chunk 2 of 3: request not sent: context deadline exceeded")
+	assertLogged(t, logs, slog.LevelWarn, "delivery no longer processing under this claim; result not recorded",
+		"id="+id.String(), "result=retry")
+	st := readSlackDelivery(t, s, ctx, id)
+	if st.status != "processing" || st.attemptCount != 0 || st.chunksSent != 1 || st.lastError.Valid {
+		t.Errorf("delivery = status %q, attempt_count %d, chunks_sent %d, last_error %v; want processing, 0, 1, NULL",
+			st.status, st.attemptCount, st.chunksSent, st.lastError)
+	}
+	if !st.lastAttemptedAt.Time.Equal(secondClaim.ClaimedAt) {
+		t.Errorf("last_attempted_at = %v, want the second claim's %v", st.lastAttemptedAt.Time, secondClaim.ClaimedAt)
+	}
+}
+
 // TestWorker_SlackClaimRenewalFailureRetriesUnsentChunk checks that a database error
 // renewing the claim before chunk 2 sends nothing for that chunk and fails the attempt
 // with the chunk named; the retry sends chunk 2 and the rest, so no chunk is sent twice.

@@ -67,6 +67,9 @@ type Worker struct {
 	// before a chunk is sent; it is the store's RenewDeliveryClaim, replaced only by
 	// tests.
 	renewClaim func(ctx context.Context, claim store.ClaimedDelivery) (owned bool, err error)
+	// chunkTimeout bounds one chunk's request, counted from before its claim renewal;
+	// it is webhookClientTimeout, replaced only by tests.
+	chunkTimeout time.Duration
 }
 
 // NewWorker creates a Worker. client should be the production safeurl-wrapped client.
@@ -97,6 +100,7 @@ func NewWorker(st *store.Store, client *http.Client, cfg WorkerConfig, smtpCfg S
 		pacer:           slackPacer,
 		recordChunkSent: st.RecordChunkSent,
 		renewClaim:      st.RenewDeliveryClaim,
+		chunkTimeout:    webhookClientTimeout,
 	}
 }
 

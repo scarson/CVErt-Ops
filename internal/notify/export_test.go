@@ -1,5 +1,5 @@
 // ABOUTME: Test-only hooks into Worker internals for the notify_test package.
-// ABOUTME: They replace the Slack pacer, take, record or hook its slots, swap the logger, run one claim tick, and fail a progress write or claim renewal.
+// ABOUTME: They replace the Slack pacer, take, record or hook its slots, swap the logger, run one claim tick, fail a progress write or claim renewal, hook a renewal and shorten chunk requests.
 package notify
 
 import (
@@ -74,6 +74,26 @@ func FailClaimRenewalOnce(w *Worker, renewal int, err error) {
 		}
 		return renew(ctx, claim)
 	}
+}
+
+// AfterClaimRenewal makes w call fn after its renewal-th renewal of a claim, counted
+// from 1, when the store confirmed the claim, before the chunk is sent.
+func AfterClaimRenewal(w *Worker, renewal int, fn func()) {
+	renew := w.renewClaim
+	var calls atomic.Int64
+	w.renewClaim = func(ctx context.Context, claim store.ClaimedDelivery) (bool, error) {
+		owned, err := renew(ctx, claim)
+		if calls.Add(1) == int64(renewal) && owned && err == nil {
+			fn()
+		}
+		return owned, err
+	}
+}
+
+// SetChunkRequestTimeout makes each chunk request of w's Slack deliveries end timeout
+// after its claim renewal began, in place of the webhook client timeout.
+func SetChunkRequestTimeout(w *Worker, timeout time.Duration) {
+	w.chunkTimeout = timeout
 }
 
 // WebhookClientTimeout bounds one webhook request.

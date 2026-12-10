@@ -31,72 +31,8 @@ import (
 // 20, 20 and 5.
 const slackTestCVEs = 45
 
-// pacerStart is the fixed time a test pacer clock reads.
+// pacerStart is the time a test pacer clock starts at.
 var pacerStart = time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
-
-// fixedPacerClock is a pacer clock that always reads pacerStart. Its waits return at
-// once and record the wake time each asked for.
-type fixedPacerClock struct {
-	mu    sync.Mutex
-	wakes []time.Time
-}
-
-func (*fixedPacerClock) Now() time.Time { return pacerStart }
-
-func (c *fixedPacerClock) SleepUntil(_ context.Context, t time.Time) error {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	c.wakes = append(c.wakes, t)
-	return nil
-}
-
-func (c *fixedPacerClock) recorded() []time.Time {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return slices.Clone(c.wakes)
-}
-
-// steppingPacerClock is a pacer clock whose time moves only in its waits: each wait
-// returns step after the later of now and the wake time asked for, as if each message
-// took step to send.
-type steppingPacerClock struct {
-	mu   sync.Mutex
-	now  time.Time
-	step time.Duration
-}
-
-func (c *steppingPacerClock) Now() time.Time {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return c.now
-}
-
-func (c *steppingPacerClock) SleepUntil(_ context.Context, t time.Time) error {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if t.After(c.now) {
-		c.now = t
-	}
-	c.now = c.now.Add(c.step)
-	return nil
-}
-
-// leapingPacerClock is a pacer clock that moves on by leap at every reading, so time
-// has always passed since the reading before. Its waits return at once.
-type leapingPacerClock struct {
-	mu   sync.Mutex
-	now  time.Time
-	leap time.Duration
-}
-
-func (c *leapingPacerClock) Now() time.Time {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	c.now = c.now.Add(c.leap)
-	return c.now
-}
-
-func (*leapingPacerClock) SleepUntil(context.Context, time.Time) error { return nil }
 
 // slackReceiver stands in for a Slack incoming webhook. It records each request and
 // answers with respond, given the request's number counted from 1; a nil respond, or
@@ -245,17 +181,26 @@ func queueSlackAlert(t *testing.T, s *testutil.TestDB, ctx context.Context, name
 }
 
 // newSlackTestWorker returns a worker that paces Slack messages one second apart on a
-// fixed clock, so no test waits.
-func newSlackTestWorker(s *testutil.TestDB, maxAttempts int) (*notify.Worker, *fixedPacerClock) {
+// clock that moves only when a message waits for its slot, so no test waits.
+func newSlackTestWorker(s *testutil.TestDB, maxAttempts int) *notify.Worker {
 	w := newTestWorker(s, plainHTTPClient(), notify.WorkerConfig{
 		ClaimBatchSize:      10,
 		MaxAttempts:         maxAttempts,
 		BackoffBaseSeconds:  1,
 		MaxConcurrentPerOrg: 4,
 	})
-	clock := &fixedPacerClock{}
-	notify.UseSlackPacer(w, time.Second, clock)
-	return w, clock
+	notify.UseSlackPacer(w, time.Second, notify.NewSteppingClock(pacerStart, 0))
+	return w
+}
+
+// makeDue makes the pending delivery id due well before the next claim's now(),
+// whatever the clock does, so one claim takes it.
+func makeDue(t *testing.T, s *testutil.TestDB, ctx context.Context, id uuid.UUID) {
+	t.Helper()
+	if _, err := s.DB().ExecContext(ctx,
+		"UPDATE notification_deliveries SET send_after = now() - interval '1 minute' WHERE id = $1", id); err != nil {
+		t.Fatalf("make delivery due: %v", err)
+	}
 }
 
 // retryNow makes a pending delivery due and runs one claim tick, which attempts it.
@@ -324,7 +269,7 @@ func TestWorker_SlackSendsChunksInOrder(t *testing.T) {
 	recv := newSlackReceiver(t, nil)
 	_, _, id := queueSlackAlert(t, s, ctx, "SlackOrder", recv.URL)
 
-	w, _ := newSlackTestWorker(s, 3)
+	w := newSlackTestWorker(s, 3)
 	runClaimUntilAttempted(t, s, ctx, w)
 
 	bodies := recv.received()
@@ -356,7 +301,7 @@ func TestWorker_SlackChunkFailureResumesAtFailedChunk(t *testing.T) {
 	recv := newSlackReceiver(t, failRequest(2, http.StatusInternalServerError))
 	_, _, id := queueSlackAlert(t, s, ctx, "SlackResume", recv.URL)
 
-	w, _ := newSlackTestWorker(s, 3)
+	w := newSlackTestWorker(s, 3)
 	logs := notify.CaptureLog(w)
 	runClaimUntilAttempted(t, s, ctx, w)
 
@@ -397,7 +342,7 @@ func TestWorker_SlackDestinationChangedSendsAllChunks(t *testing.T) {
 	newRecv := newSlackReceiver(t, nil)
 	orgID, chanID, id := queueSlackAlert(t, s, ctx, "SlackMoved", oldRecv.URL)
 
-	w, _ := newSlackTestWorker(s, 3)
+	w := newSlackTestWorker(s, 3)
 	logs := notify.CaptureLog(w)
 	runClaimUntilAttempted(t, s, ctx, w)
 	if st := readSlackDelivery(t, s, ctx, id); st.chunksSent != 1 {
@@ -434,7 +379,7 @@ func TestWorker_SlackReplaySendsAllChunks(t *testing.T) {
 	orgID, _, id := queueSlackAlert(t, s, ctx, "SlackReplay", recv.URL)
 
 	// One attempt allowed, so the failed chunk fails the delivery for good.
-	w, _ := newSlackTestWorker(s, 1)
+	w := newSlackTestWorker(s, 1)
 	logs := notify.CaptureLog(w)
 	runClaimUntilAttempted(t, s, ctx, w)
 	if st := readSlackDelivery(t, s, ctx, id); st.status != "failed" || st.chunksSent != 1 {
@@ -475,13 +420,9 @@ func TestWorker_SlackStaleClaimStopsWithoutResult(t *testing.T) {
 	// Cleanups run last first, so a held request is released before the receiver closes.
 	t.Cleanup(releaseFirst)
 	_, _, id := queueSlackAlert(t, s, ctx, "SlackStaleClaim", recv.URL)
-	// Due well before the claim's now(), whatever the clock does, so one claim takes it.
-	if _, err := s.DB().ExecContext(ctx,
-		"UPDATE notification_deliveries SET send_after = now() - interval '1 minute' WHERE id = $1", id); err != nil {
-		t.Fatalf("make delivery due: %v", err)
-	}
+	makeDue(t, s, ctx, id)
 
-	w, _ := newSlackTestWorker(s, 3)
+	w := newSlackTestWorker(s, 3)
 	logs := notify.CaptureLog(w)
 	notify.StartClaim(ctx, w)
 	waitOrFail(t, firstInFlight, "the first chunk reaching the receiver")
@@ -519,7 +460,7 @@ func TestWorker_SlackProgressWriteFailureResendsChunk(t *testing.T) {
 	recv := newSlackReceiver(t, nil)
 	_, _, id := queueSlackAlert(t, s, ctx, "SlackProgressWrite", recv.URL)
 
-	w, _ := newSlackTestWorker(s, 3)
+	w := newSlackTestWorker(s, 3)
 	notify.FailChunkProgressOnce(w, 2, errors.New("connection reset by peer"))
 	logs := notify.CaptureLog(w)
 	runClaimUntilAttempted(t, s, ctx, w)
@@ -561,7 +502,7 @@ func TestWorker_SlackRateLimitedChunkRetriesAfter(t *testing.T) {
 	})
 	_, _, id := queueSlackAlert(t, s, ctx, "SlackRateLimited", recv.URL)
 
-	w, _ := newSlackTestWorker(s, 3)
+	w := newSlackTestWorker(s, 3)
 	logs := notify.CaptureLog(w)
 	runClaimUntilAttempted(t, s, ctx, w)
 
@@ -595,7 +536,7 @@ func TestWorker_SlackRetryAfterBeyondLimitFailsDelivery(t *testing.T) {
 	})
 	_, _, id := queueSlackAlert(t, s, ctx, "SlackRetryAfterBeyondLimit", recv.URL)
 
-	w, _ := newSlackTestWorker(s, 3)
+	w := newSlackTestWorker(s, 3)
 	logs := notify.CaptureLog(w)
 	runClaimUntilAttempted(t, s, ctx, w)
 
@@ -611,10 +552,11 @@ func TestWorker_SlackRetryAfterBeyondLimitFailsDelivery(t *testing.T) {
 	assertLogged(t, logs, slog.LevelWarn, "permanent delivery failure", "id="+id.String(), "err="+strconv.Quote(want))
 }
 
-// TestWorker_SlackAttemptBudgetReleasesDelivery checks that an attempt starts no chunk
-// once it has run for its time budget: the delivery goes back to pending, due at once,
-// with its progress kept and no attempt or error counted, and the next claim sends the
-// rest. Each message takes 20s on the test clock, so the budget is used after two.
+// TestWorker_SlackAttemptBudgetReleasesDelivery checks that an attempt sends no chunk
+// whose slot comes after its time budget: the delivery goes back to pending, due a
+// second later, with its progress kept and no attempt or error counted, and the next
+// claim sends the rest. Each message takes 20s on the test clock, so the slots for the
+// first two chunks are within the 30s budget and the third's is not.
 func TestWorker_SlackAttemptBudgetReleasesDelivery(t *testing.T) {
 	t.Parallel()
 	s := testutil.NewTestDB(t)
@@ -622,8 +564,8 @@ func TestWorker_SlackAttemptBudgetReleasesDelivery(t *testing.T) {
 	recv := newSlackReceiver(t, nil)
 	_, _, id := queueSlackAlert(t, s, ctx, "SlackBudget", recv.URL)
 
-	w, _ := newSlackTestWorker(s, 3)
-	notify.UseSlackPacer(w, time.Second, &steppingPacerClock{now: pacerStart, step: 20 * time.Second})
+	w := newSlackTestWorker(s, 3)
+	notify.UseSlackPacer(w, time.Second, notify.NewSteppingClock(pacerStart, 20*time.Second))
 	logs := notify.CaptureLog(w)
 	runClaimUntilAttempted(t, s, ctx, w)
 
@@ -633,8 +575,9 @@ func TestWorker_SlackAttemptBudgetReleasesDelivery(t *testing.T) {
 		t.Errorf("after the budget: status %q, attempt_count %d, chunks_sent %d, last_error %v, last_error_for_org %v; want pending, 0, 2, NULL, NULL",
 			st.status, st.attemptCount, st.chunksSent, st.lastError, st.lastErrorForOrg)
 	}
-	if st.backoffSeconds != 0 {
-		t.Errorf("released delivery is due %.3fs after release, want at once", st.backoffSeconds)
+	// The third chunk's slot was free, but only after the deadline: the shortest delay.
+	if st.backoffSeconds != 1 {
+		t.Errorf("released delivery is due %.3fs after release, want 1s", st.backoffSeconds)
 	}
 	assertLogged(t, logs, slog.LevelInfo, "delivery attempt time budget used; delivery returned to pending to send the rest",
 		"id="+id.String(), "chunks_left=1")
@@ -648,47 +591,114 @@ func TestWorker_SlackAttemptBudgetReleasesDelivery(t *testing.T) {
 	}
 }
 
-// TestWorker_SlackAttemptAlwaysSendsOneChunk checks that an attempt whose time budget is
-// already spent at its first check still sends one chunk, so every attempt makes
-// progress: the clock moves 31s at each reading, past the 30s budget.
-func TestWorker_SlackAttemptAlwaysSendsOneChunk(t *testing.T) {
+// TestWorker_SlackSlotAfterBudgetSendsNothing checks that an attempt whose URL's next
+// slot is after its time budget sends nothing and does not wait: the delivery goes back
+// to pending, due when that slot is free, with no attempt, progress or error counted.
+// The pacer's interval is a minute, and another message to the URL has just taken its
+// slot.
+func TestWorker_SlackSlotAfterBudgetSendsNothing(t *testing.T) {
 	t.Parallel()
 	s := testutil.NewTestDB(t)
 	ctx := context.Background()
 	recv := newSlackReceiver(t, nil)
-	_, _, id := queueSlackAlert(t, s, ctx, "SlackOneChunk", recv.URL)
+	_, _, id := queueSlackAlert(t, s, ctx, "SlackSlotAfterBudget", recv.URL)
 
-	w, _ := newSlackTestWorker(s, 3)
-	notify.UseSlackPacer(w, time.Second, &leapingPacerClock{now: pacerStart, leap: 31 * time.Second})
+	w := newSlackTestWorker(s, 3)
+	clock := notify.NewSteppingClock(pacerStart, 0)
+	notify.UseSlackPacer(w, time.Minute, clock)
+	if err := notify.TakeSlackSlot(w, recv.URL); err != nil {
+		t.Fatalf("TakeSlackSlot: %v", err)
+	}
 	logs := notify.CaptureLog(w)
 	runClaimUntilAttempted(t, s, ctx, w)
 
-	assertChunks(t, recv.received(), 1)
-	if st := readSlackDelivery(t, s, ctx, id); st.status != "pending" || st.attemptCount != 0 || st.chunksSent != 1 {
-		t.Errorf("after the first attempt: status %q, attempt_count %d, chunks_sent %d; want pending, 0, 1",
-			st.status, st.attemptCount, st.chunksSent)
+	if n := len(recv.received()); n != 0 {
+		t.Errorf("requests = %d, want 0", n)
+	}
+	if wakes := clock.Wakes(); len(wakes) != 0 {
+		t.Errorf("the attempt waited for slots %v, want no wait", wakes)
+	}
+	st := readSlackDelivery(t, s, ctx, id)
+	if st.status != "pending" || st.attemptCount != 0 || st.chunksSent != 0 || st.lastError.Valid || st.lastErrorForOrg.Valid {
+		t.Errorf("after the attempt: status %q, attempt_count %d, chunks_sent %d, last_error %v, last_error_for_org %v; want pending, 0, 0, NULL, NULL",
+			st.status, st.attemptCount, st.chunksSent, st.lastError, st.lastErrorForOrg)
+	}
+	if st.backoffSeconds != 60 {
+		t.Errorf("released delivery is due %.3fs after release, want 60s, when the slot is free", st.backoffSeconds)
 	}
 	assertLogged(t, logs, slog.LevelInfo, "delivery attempt time budget used; delivery returned to pending to send the rest",
-		"id="+id.String(), "chunks_left=2")
+		"id="+id.String(), "chunks_left=3")
 
+	// Once the slot is free, the next claim sends the first chunk; the second's slot is
+	// a minute later, after that attempt's budget.
+	clock.Set(pacerStart.Add(time.Minute))
 	retryNow(t, s, ctx, w, id)
-	assertChunks(t, recv.received(), 1, 2)
-	retryNow(t, s, ctx, w, id)
-	assertChunks(t, recv.received(), 1, 2, 3)
-	if st := readSlackDelivery(t, s, ctx, id); st.status != "succeeded" || st.attemptCount != 0 || st.chunksSent != 3 {
-		t.Errorf("after three attempts: status %q, attempt_count %d, chunks_sent %d; want succeeded, 0, 3",
+
+	assertChunks(t, recv.received(), 1)
+	if st := readSlackDelivery(t, s, ctx, id); st.status != "pending" || st.attemptCount != 0 || st.chunksSent != 1 {
+		t.Errorf("after the next claim: status %q, attempt_count %d, chunks_sent %d; want pending, 0, 1",
 			st.status, st.attemptCount, st.chunksSent)
 	}
 }
 
+// TestWorker_SlackClaimLostWhileWaitingForSlotSendsNothing covers a delivery whose claim
+// is lost while it waits for a pacing slot: stuck-delivery recovery returns it to
+// pending and another worker claims it. The wait wakes with the clock past the stuck
+// threshold, and so past the attempt's deadline: the first worker sends nothing and
+// writes no result over the new claim.
+func TestWorker_SlackClaimLostWhileWaitingForSlotSendsNothing(t *testing.T) {
+	t.Parallel()
+	s := testutil.NewTestDB(t)
+	ctx := context.Background()
+	recv := newSlackReceiver(t, nil)
+	_, _, id := queueSlackAlert(t, s, ctx, "SlackClaimLostWaiting", recv.URL)
+	makeDue(t, s, ctx, id)
+
+	w := newSlackTestWorker(s, 3)
+	clock := notify.NewManualClock(pacerStart)
+	notify.UseSlackPacer(w, time.Second, clock)
+	// Another message to the URL has just taken its slot, so the first chunk waits.
+	if err := notify.TakeSlackSlot(w, recv.URL); err != nil {
+		t.Fatalf("TakeSlackSlot: %v", err)
+	}
+	logs := notify.CaptureLog(w)
+	notify.StartClaim(ctx, w)
+	if !clock.AwaitSleepers(1, slotTestTimeout) {
+		t.Fatalf("the first chunk did not wait for its slot within %v", slotTestTimeout)
+	}
+
+	if err := s.ResetStuckDeliveries(ctx, -time.Minute); err != nil {
+		t.Fatalf("ResetStuckDeliveries: %v", err)
+	}
+	secondClaim := s.ClaimDeliveryWhenDue(t, ctx, id)
+	clock.Advance(pacerStart.Add(3 * time.Minute))
+	notify.WaitForDeliveries(w)
+
+	if n := len(recv.received()); n != 0 {
+		t.Errorf("requests = %d, want 0 (no chunk is sent after the attempt's deadline)", n)
+	}
+	assertLogged(t, logs, slog.LevelWarn, "delivery no longer processing under this claim; result not recorded",
+		"id="+id.String(), "result=released")
+	st := readSlackDelivery(t, s, ctx, id)
+	if st.status != "processing" || st.attemptCount != 0 || st.chunksSent != 0 || st.lastError.Valid {
+		t.Errorf("delivery = status %q, attempt_count %d, chunks_sent %d, last_error %v; want processing, 0, 0, NULL",
+			st.status, st.attemptCount, st.chunksSent, st.lastError)
+	}
+	if !st.lastAttemptedAt.Time.Equal(secondClaim.ClaimedAt) {
+		t.Errorf("last_attempted_at = %v, want the second claim's %v", st.lastAttemptedAt.Time, secondClaim.ClaimedAt)
+	}
+}
+
 // TestWorker_SlackPacesMessagesPerDestination checks that two deliveries to one URL
-// sent at once share that URL's pace, and that another URL is not held up by them.
+// sent at once share that URL's pace, and that another URL is not held up by them. The
+// clock moves only when the test moves it.
 func TestWorker_SlackPacesMessagesPerDestination(t *testing.T) {
 	t.Parallel()
 	s := testutil.NewTestDB(t)
 	ctx := context.Background()
 	shared := newSlackReceiver(t, nil)
-	other := newSlackReceiver(t, nil)
+	otherSent := make(chan struct{}, 1)
+	other := newSlackReceiver(t, func(int, http.ResponseWriter) { otherSent <- struct{}{} })
 
 	org := s.MustCreateOrg(t, ctx, "SlackPacingOrg")
 	sharedChan := createSlackChannel(t, s, ctx, org.ID, "SlackPacingShared", shared.URL)
@@ -696,10 +706,39 @@ func TestWorker_SlackPacesMessagesPerDestination(t *testing.T) {
 	second := queueAlertCVEs(t, s, ctx, org.ID, sharedChan, "SlackPacingSecond", slackTestCVEs)
 	otherChan := createSlackChannel(t, s, ctx, org.ID, "SlackPacingOther", other.URL)
 	third := queueAlertCVEs(t, s, ctx, org.ID, otherChan, "SlackPacingThird", 1)
+	for _, id := range []uuid.UUID{first, second, third} {
+		makeDue(t, s, ctx, id)
+	}
 
-	// MaxConcurrentPerOrg is 4, so all three deliveries are sent at once.
-	w, clock := newSlackTestWorker(s, 3)
-	runClaimUntilAttempted(t, s, ctx, w)
+	// MaxConcurrentPerOrg is 4, so one claim starts all three deliveries at once.
+	w := newSlackTestWorker(s, 3)
+	clock := notify.NewManualClock(pacerStart)
+	notify.UseSlackPacer(w, time.Second, clock)
+	grants := notify.RecordSlackGrants(w)
+	notify.StartClaim(ctx, w)
+
+	// The other URL's message is sent while the clock has not moved: it does not wait
+	// for the shared URL's slots.
+	waitOrFail(t, otherSent, "the other URL's message")
+
+	// Whenever a message waits for its slot, move the clock to the earliest slot asked
+	// for, until every delivery has finished.
+	finished := make(chan struct{})
+	go func() {
+		notify.WaitForDeliveries(w)
+		close(finished)
+	}()
+	timeout := time.After(slotTestTimeout)
+	for running := true; running; {
+		select {
+		case <-finished:
+			running = false
+		case <-clock.Sleeping():
+			clock.AdvanceToEarliestSleeper()
+		case <-timeout:
+			t.Fatalf("deliveries did not finish within %v", slotTestTimeout)
+		}
+	}
 
 	for _, id := range []uuid.UUID{first, second, third} {
 		if st := readSlackDelivery(t, s, ctx, id); st.status != "succeeded" {
@@ -713,20 +752,29 @@ func TestWorker_SlackPacesMessagesPerDestination(t *testing.T) {
 		t.Fatalf("messages to the other URL = %d, want 1", n)
 	}
 
-	// Each message waited for one slot. The clock reads pacerStart throughout, so the
-	// other URL's only slot is pacerStart, and so is the shared URL's first.
-	wakes := clock.recorded()
-	if len(wakes) != 7 {
-		t.Fatalf("pacer waits = %d, want 7 (one per message): %v", len(wakes), wakes)
+	// One grant per message, read on the clock when granted. The shared URL's grants are
+	// a second apart, though two deliveries asked for them.
+	var sharedAt []time.Time
+	var otherAt []time.Time
+	for _, g := range grants() {
+		switch g.Destination {
+		case shared.URL:
+			sharedAt = append(sharedAt, g.At)
+		case other.URL:
+			otherAt = append(otherAt, g.At)
+		default:
+			t.Errorf("grant for unexpected destination %q", g.Destination)
+		}
 	}
-	slices.SortFunc(wakes, time.Time.Compare)
-	if !wakes[0].Equal(pacerStart) || !wakes[1].Equal(pacerStart) {
-		t.Fatalf("slots = %v, want two at %v: the other URL's must not wait for the shared URL", wakes, pacerStart)
+	if len(otherAt) != 1 || !otherAt[0].Equal(pacerStart) {
+		t.Errorf("other URL's grants = %v, want one at %v", otherAt, pacerStart)
 	}
-	sharedSlots := wakes[1:]
-	for i := 1; i < len(sharedSlots); i++ {
-		if gap := sharedSlots[i].Sub(sharedSlots[i-1]); gap < time.Second {
-			t.Errorf("shared URL slots %v and %v are %v apart, want at least 1s", sharedSlots[i-1], sharedSlots[i], gap)
+	if len(sharedAt) != 6 || !sharedAt[0].Equal(pacerStart) {
+		t.Fatalf("shared URL's grants = %v, want 6, the first at %v", sharedAt, pacerStart)
+	}
+	for i := 1; i < len(sharedAt); i++ {
+		if gap := sharedAt[i].Sub(sharedAt[i-1]); gap < time.Second {
+			t.Errorf("shared URL grants %v and %v are %v apart, want at least 1s", sharedAt[i-1], sharedAt[i], gap)
 		}
 	}
 }
@@ -756,7 +804,7 @@ func TestWorker_SlackAllChunksAlreadySentCompletes(t *testing.T) {
 		t.Fatalf("ReleaseDelivery = (%v, %v), want owned", owned, err)
 	}
 
-	w, _ := newSlackTestWorker(s, 3)
+	w := newSlackTestWorker(s, 3)
 	retryNow(t, s, ctx, w, id)
 
 	if n := len(recv.received()); n != 0 {
@@ -777,7 +825,7 @@ func TestWorker_SlackFormatChangedToJSONSendsOneRequest(t *testing.T) {
 	recv := newSlackReceiver(t, failRequest(2, http.StatusInternalServerError))
 	orgID, chanID, id := queueSlackAlert(t, s, ctx, "SlackToJSON", recv.URL)
 
-	w, _ := newSlackTestWorker(s, 3)
+	w := newSlackTestWorker(s, 3)
 	logs := notify.CaptureLog(w)
 	runClaimUntilAttempted(t, s, ctx, w)
 	if st := readSlackDelivery(t, s, ctx, id); st.chunksSent != 1 {
@@ -839,7 +887,7 @@ func TestWorker_SlackRenderErrorFailsPermanently(t *testing.T) {
 		t.Fatalf("read delivery id: %v", err)
 	}
 
-	w, _ := newSlackTestWorker(s, 3)
+	w := newSlackTestWorker(s, 3)
 	logs := notify.CaptureLog(w)
 	runClaimUntilAttempted(t, s, ctx, w)
 
@@ -897,7 +945,7 @@ func TestWorker_SlackTitles(t *testing.T) {
 		t.Fatalf("InsertDigestDelivery: %v", err)
 	}
 
-	w, _ := newSlackTestWorker(s, 3)
+	w := newSlackTestWorker(s, 3)
 	runClaimUntilAttempted(t, s, ctx, w)
 
 	bodies := recv.received()

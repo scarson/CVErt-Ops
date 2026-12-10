@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"math"
 	"strconv"
 	"time"
 
@@ -23,13 +24,18 @@ var errClaimLost = errors.New("delivery no longer processing under this claim")
 // chunks. Each chunk can take the 10s client timeout and a pacing slot, so a delivery
 // of many chunks to a slow receiver would otherwise hold one of its org's delivery
 // slots for minutes; at the budget it is returned to pending and a later claim sends
-// the rest (PLAN.md §11.2, per-org concurrency limit).
+// the rest (PLAN.md §11.2, per-org concurrency limit). No pacing wait goes past the
+// budget, so an attempt lasts at most the budget and one client timeout, which
+// NewWorker keeps below the stuck-delivery threshold.
 const slackAttemptBudget = 30 * time.Second
 
 // attemptBudgetUsedError reports that a chunked delivery stopped at slackAttemptBudget
-// with chunksLeft chunks not sent. It is not a failure.
+// with chunksLeft chunks not sent. It is not a failure. delaySeconds is how long the
+// delivery waits in pending before a claim can take it again: until the pacing slot
+// this attempt could not have, and at least one second.
 type attemptBudgetUsedError struct {
-	chunksLeft int
+	chunksLeft   int
+	delaySeconds int
 }
 
 func (e *attemptBudgetUsedError) Error() string {
@@ -65,10 +71,13 @@ func chunkDestination(cfg WebhookConfig) string {
 // resumes with the first chunk not recorded. A chunk accepted but not recorded is sent
 // again on the retry: delivery is at least once per chunk. A failed chunk returns a
 // *chunkError naming it. errClaimLost means another claim owns the delivery: nothing
-// more may be sent or written. No chunk after the attempt's first is started once the
-// attempt has run for slackAttemptBudget, read on the pacer's clock; then an
-// *attemptBudgetUsedError is returned. Every attempt sends at least one chunk, so
-// each makes progress.
+// more may be sent or written. Every chunk's pacing wait has the attempt's deadline,
+// slackAttemptBudget after it began, read on the pacer's clock: a chunk whose slot is
+// after the deadline is not sent, and an *attemptBudgetUsedError is returned. So an
+// attempt does not wait for a slot past its budget, and a stuck-delivery reset cannot
+// hand the delivery to another claim while this attempt still waits to send. An
+// attempt sends no chunk only when other messages to its URL take every slot until
+// the deadline.
 func (w *Worker) deliverSlack(ctx context.Context, row store.ClaimedDelivery, cfg WebhookConfig) error {
 	var title string
 	if row.Kind == "digest" {
@@ -93,14 +102,17 @@ func (w *Worker) deliverSlack(ctx context.Context, row store.ClaimedDelivery, cf
 	// When alreadySent covers every message, all were sent but the result was not
 	// recorded; nothing is sent and the delivery completes.
 	total := len(messages)
-	clock := w.pacer.clock
-	start := clock.Now()
+	deadline := w.pacer.clock.Now().Add(slackAttemptBudget)
 	for k := alreadySent; k < total; k++ {
-		if k > alreadySent && clock.Now().Sub(start) >= slackAttemptBudget {
-			return &attemptBudgetUsedError{chunksLeft: total - k}
-		}
 		number := k + 1
-		if err := w.pacer.Wait(ctx, cfg.URL); err != nil {
+		if err := w.pacer.Wait(ctx, cfg.URL, deadline); err != nil {
+			var late *slotAfterDeadlineError
+			if errors.As(err, &late) {
+				return &attemptBudgetUsedError{
+					chunksLeft:   total - k,
+					delaySeconds: max(1, int(math.Ceil(late.wait.Seconds()))),
+				}
+			}
 			return &chunkError{index: number, total: total, err: err}
 		}
 		if err := Send(ctx, w.client, cfg, messages[k]); err != nil {

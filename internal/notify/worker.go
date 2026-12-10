@@ -33,9 +33,17 @@ type WorkerConfig struct {
 	MaxAttempts         int
 	BackoffBaseSeconds  int
 	MaxConcurrentPerOrg int
-	StuckThreshold      time.Duration // default 2 minutes if zero
+	StuckThreshold      time.Duration // default 2 minutes if zero; at least minStuckThreshold
 	RetentionEnabled    bool          // gate for retention job scheduling
 }
+
+// minStuckThreshold is the shortest WorkerConfig.StuckThreshold. A Slack delivery can
+// go this long without refreshing updated_at: its pacing waits end by the attempt's
+// time budget, and the chunk sent last can then take the client timeout. With a
+// shorter threshold, stuck-delivery recovery could hand a delivery still sending to
+// another claim, and both would send a chunk. StuckThreshold has no environment
+// setting, so only a caller's bug can set it lower.
+const minStuckThreshold = slackAttemptBudget + webhookClientTimeout
 
 // Worker polls notification_deliveries and executes outbound deliveries (webhook or email).
 type Worker struct {
@@ -62,12 +70,16 @@ type Worker struct {
 // claim loop would return every claimed delivery to pending for ever while the worker
 // reports itself healthy, and a negative limit cannot size the slots. config.Load
 // refuses such a NOTIFY_MAX_CONCURRENT_PER_ORG, so reaching the panic is a caller's bug.
+// It also panics when cfg.StuckThreshold is set below minStuckThreshold.
 func NewWorker(st *store.Store, client *http.Client, cfg WorkerConfig, smtpCfg SmtpConfig, externalURL string) *Worker {
 	if cfg.MaxConcurrentPerOrg < 1 {
 		panic(fmt.Sprintf("notify.NewWorker: MaxConcurrentPerOrg must be at least 1, got %d", cfg.MaxConcurrentPerOrg))
 	}
 	if cfg.StuckThreshold == 0 {
 		cfg.StuckThreshold = 2 * time.Minute
+	}
+	if cfg.StuckThreshold < minStuckThreshold {
+		panic(fmt.Sprintf("notify.NewWorker: StuckThreshold must be at least %v, got %v", minStuckThreshold, cfg.StuckThreshold))
 	}
 	return &Worker{
 		store:           st,
@@ -242,11 +254,11 @@ func (w *Worker) deliver(ctx context.Context, row store.ClaimedDelivery) {
 	}
 
 	// A chunked delivery stopped at its attempt's time budget has not failed: it goes
-	// back to pending, due at once, and a later claim sends the rest. It is counted in
-	// no delivery metric.
+	// back to pending, due when the pacing slot it could not have is free, and a later
+	// claim sends the rest. It is counted in no delivery metric.
 	var budgetErr *attemptBudgetUsedError
 	if errors.As(sendErr, &budgetErr) {
-		w.release(ctx, row, 0, slog.LevelInfo,
+		w.release(ctx, row, budgetErr.delaySeconds, slog.LevelInfo,
 			"delivery attempt time budget used; delivery returned to pending to send the rest",
 			"chunks_left", budgetErr.chunksLeft)
 		return

@@ -81,7 +81,7 @@ func TestDeliver_SlackClaimLostBeforeBegin(t *testing.T) {
 	current := s.ClaimDeliveryWhenDue(t, ctx, id)
 
 	w := NewWorker(s.Store, &http.Client{Timeout: 5 * time.Second}, WorkerConfig{MaxAttempts: 3, BackoffBaseSeconds: 1, MaxConcurrentPerOrg: 1}, SmtpConfig{}, "")
-	w.pacer = newDestinationPacer(time.Second, &recordingClock{})
+	w.pacer = newDestinationPacer(time.Second, NewSteppingClock(pacerTestStart, 0))
 	logs := CaptureLog(w)
 	w.deliver(ctx, stale)
 

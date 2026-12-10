@@ -1,5 +1,5 @@
 // ABOUTME: Test-only hooks into Worker internals for the notify_test package.
-// ABOUTME: They replace the Slack pacer's clock and the logger, run one claim tick, and fail a progress write.
+// ABOUTME: They replace the Slack pacer, take or record its slots, swap the logger, run one claim tick, and fail a progress write.
 package notify
 
 import (
@@ -22,6 +22,19 @@ type PacerClock = pacerClock
 // apart on clock, in place of the process-wide one.
 func UseSlackPacer(w *Worker, interval time.Duration, clock PacerClock) {
 	w.pacer = newDestinationPacer(interval, clock)
+}
+
+// RecordSlackGrants makes w's Slack pacer record each slot it grants and returns a
+// function listing them in the order granted.
+func RecordSlackGrants(w *Worker) func() []PacerGrant {
+	return recordGrants(w.pacer)
+}
+
+// TakeSlackSlot takes the slot for url on w's Slack pacer that is free at its clock's
+// reading, as another message to url would, so the next message to url must wait an
+// interval for its slot.
+func TakeSlackSlot(w *Worker, url string) error {
+	return w.pacer.Wait(context.Background(), url, w.pacer.clock.Now())
 }
 
 // FailChunkProgressOnce makes the first write of chunk number chunk's progress by w

@@ -770,7 +770,10 @@ func withChannelFormat(chType string, config json.RawMessage) (json.RawMessage, 
 
 // validateWebhookConfig validates webhook channel config: it must decode with
 // notify.ParseWebhookSettings, pass notify.CheckWebhookSettings (non-empty url,
-// json or slack format, sendable custom headers), and hold an SSRF-safe url.
+// json or slack format, sendable custom headers), and hold an SSRF-safe url. A
+// format key sent with an empty string is refused: CheckWebhookSettings reads an
+// empty format as an omitted one, which withChannelFormat would replace with the
+// format the url implies, while only json and slack may be sent.
 func validateWebhookConfig(config json.RawMessage, private notify.PrivateDestinations) *huma.ErrorDetail {
 	settings, err := notify.ParseWebhookSettings(config)
 	if err != nil {
@@ -791,6 +794,11 @@ func validateWebhookConfig(config json.RawMessage, private notify.PrivateDestina
 			return &huma.ErrorDetail{Message: notify.ErrWebhookFormat.Error(), Location: "body.config.format"}
 		}
 		return &huma.ErrorDetail{Message: "webhook config is invalid", Location: "body.config"}
+	}
+	if settings.Format == "" {
+		if _, sent := decodeConfigObject(config)["format"]; sent {
+			return &huma.ErrorDetail{Message: notify.ErrWebhookFormat.Error(), Location: "body.config.format"}
+		}
 	}
 	if err := validateWebhookURL(settings.URL, private); err != nil {
 		return &huma.ErrorDetail{Message: err.Error(), Location: "body.config.url"}

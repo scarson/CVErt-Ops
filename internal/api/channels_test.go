@@ -1706,6 +1706,8 @@ func TestChannelConfig_ParseErrors(t *testing.T) {
 		{"webhook format in another case", "webhook", `{"url":"https://h.example/x","format":"Slack"}`, false, "body.config.format", badFormat, 0, false},
 		{"webhook format key in another case", "webhook", `{"url":"https://h.example/x","Format":"slack"}`, false, "body.config.Format", unexpected, 0, false},
 		{"webhook format null", "webhook", `{"url":"https://h.example/x","format":null}`, false, "body.config.format", badFormat, 0, false},
+		{"webhook format empty", "webhook", `{"url":"https://h.example/x","format":""}`, false, "body.config.format", badFormat, 0, false},
+		{"webhook format empty on a slack url", "webhook", `{"url":"https://hooks.slack.com/services/T/B/x","format":""}`, false, "body.config.format", badFormat, 0, false},
 		{"webhook format not a string", "webhook", `{"url":"https://h.example/x","format":1}`, false, "body.config.format", badFormat, 0, false},
 		{"email format key", "email", `{"recipients":["a@example.com"],"format":"json"}`, false, "body.config.format", unexpected, 0, false},
 		{"webhook config null", "webhook", `null`, true, "body.config", notWebhookObject, 0, false},
@@ -1873,6 +1875,32 @@ func decodeChannelConfig(t *testing.T, label string, resp *http.Response) map[st
 		t.Fatalf("%s: decode config %s: %v", label, entry.Config, err)
 	}
 	return config
+}
+
+// TestValidateWebhookConfig_FormatKey checks that a format key sent with an empty
+// string is refused, while an omitted format is accepted (the API then sets one from
+// the url) and so are json and slack.
+func TestValidateWebhookConfig_FormatKey(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		config  string
+		refused bool
+	}{
+		{`{"url":"https://h.example/x","format":""}`, true},
+		{`{"url":"https://hooks.slack.com/services/T/B/x","format":""}`, true},
+		{`{"url":"https://h.example/x"}`, false},
+		{`{"url":"https://h.example/x","format":"json"}`, false},
+		{`{"url":"https://h.example/x","format":"slack"}`, false},
+	}
+	for _, tc := range cases {
+		detail := validateWebhookConfig(json.RawMessage(tc.config), notify.PrivateDestinations{})
+		switch {
+		case tc.refused && (detail == nil || detail.Location != "body.config.format" || detail.Message != notify.ErrWebhookFormat.Error()):
+			t.Errorf("validateWebhookConfig(%s) = %+v, want %q at body.config.format", tc.config, detail, notify.ErrWebhookFormat)
+		case !tc.refused && detail != nil:
+			t.Errorf("validateWebhookConfig(%s) = %+v, want nil", tc.config, detail)
+		}
+	}
 }
 
 // TestCreateChannel_WebhookFormat checks that create stores a webhook format:

@@ -698,7 +698,7 @@ func TestCreateAPIKey_WatchScope(t *testing.T) {
 }
 
 // TestCreateAPIKey_DefaultScopeFull verifies that a key created without a scope, or with
-// an empty one, is a full key.
+// a null one, is a full key.
 func TestCreateAPIKey_DefaultScopeFull(t *testing.T) {
 	t.Parallel()
 	db := testutil.NewTestDB(t)
@@ -712,7 +712,7 @@ func TestCreateAPIKey_DefaultScopeFull(t *testing.T) {
 
 	for name, body := range map[string]string{
 		"omitted": `{"name":"no scope","role":"member"}`,
-		"empty":   `{"name":"empty scope","role":"member","scope":""}`,
+		"null":    `{"name":"null scope","role":"member","scope":null}`,
 	} {
 		resp := doCreateAPIKeyRaw(t, ctx, ts, accessToken, aliceReg.OrgID, body)
 		got := decodeCreatedKeyScope(t, resp)
@@ -762,7 +762,8 @@ func TestCreateAPIKey_WatchScopeRequiresMemberRole(t *testing.T) {
 	}
 }
 
-// TestCreateAPIKey_InvalidScope verifies that an unknown scope is refused with 422 at body.scope.
+// TestCreateAPIKey_InvalidScope verifies that an unknown scope, the empty string included, is
+// refused with 422 at body.scope.
 func TestCreateAPIKey_InvalidScope(t *testing.T) {
 	t.Parallel()
 	db := testutil.NewTestDB(t)
@@ -774,8 +775,8 @@ func TestCreateAPIKey_InvalidScope(t *testing.T) {
 	defer loginResp.Body.Close() //nolint:errcheck,gosec // G104
 	accessToken := cookieValue(loginResp, "access_token")
 
-	for _, scope := range []string{"admin", "WATCH", "Full"} {
-		t.Run(scope, func(t *testing.T) {
+	for _, scope := range []string{"admin", "WATCH", "Full", ""} {
+		t.Run(fmt.Sprintf("%q", scope), func(t *testing.T) {
 			body := fmt.Sprintf(`{"name":"bad scope","role":"member","scope":%q}`, scope)
 			resp := doCreateAPIKeyRaw(t, ctx, ts, accessToken, aliceReg.OrgID, body)
 			defer resp.Body.Close() //nolint:errcheck,gosec // G104

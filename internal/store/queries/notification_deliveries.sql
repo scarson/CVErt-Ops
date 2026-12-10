@@ -113,7 +113,10 @@ WHERE status = 'processing'
   AND updated_at < now() - ($1 * interval '1 second');
 
 -- name: OrphanedAlertEvents :many
--- Recovery scan: alert_events with no corresponding delivery rows.
+-- Recovery scan: alert_events with no corresponding delivery rows, left when the
+-- fan-out after the event's transaction was lost. A delivery in any status shows the
+-- fan-out ran: a failed or cancelled one is re-sent only by replay or admin retry, so
+-- recovery must not fan the event out again.
 SELECT ae.org_id, ae.rule_id, ae.cve_id
 FROM alert_events ae
 WHERE ae.suppress_delivery = false
@@ -125,7 +128,7 @@ WHERE ae.suppress_delivery = false
       WHERE nd.rule_id  = ae.rule_id
         AND nd.org_id   = ae.org_id
         AND nd.kind     = 'alert'
-        AND nd.status   IN ('pending', 'processing', 'succeeded')
+        AND nd.status   IN ('pending', 'processing', 'succeeded', 'failed', 'cancelled')
         AND nd.created_at >= ae.last_fired_at - interval '1 minute'
   )
 LIMIT $1;

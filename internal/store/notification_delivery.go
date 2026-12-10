@@ -294,7 +294,9 @@ func (s *Store) ResetStuckDeliveries(ctx context.Context, stuckThreshold time.Du
 }
 
 // OrphanedAlertEvents returns alert events that fired but have no corresponding delivery row,
-// up to limit results. Used by the recovery scanner to re-enqueue missing deliveries.
+// up to limit results. Used by the recovery scanner to re-enqueue missing deliveries. A
+// delivery that failed or was cancelled counts as a corresponding row: its event's
+// fan-out ran, and the delivery is re-sent only by replay or admin retry.
 func (s *Store) OrphanedAlertEvents(ctx context.Context, limit int) ([]generated.OrphanedAlertEventsRow, error) {
 	var result []generated.OrphanedAlertEventsRow
 	err := s.withBypassTx(ctx, func(q *generated.Queries) error {

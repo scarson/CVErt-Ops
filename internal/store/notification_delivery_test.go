@@ -569,6 +569,56 @@ func TestOrphanedAlertEvents_ResolutionDeliveryIsNotProofOfAlert(t *testing.T) {
 	}
 }
 
+// TestOrphanedAlertEvents_FailedOrCancelledDeliveryIsNotOrphan covers events whose
+// fan-out did create a delivery that later failed or was cancelled: recovery is for a
+// fan-out that was lost, and a failed delivery is re-sent only by replay or admin
+// retry. An event with no delivery at all is still recovered.
+func TestOrphanedAlertEvents_FailedOrCancelledDeliveryIsNotOrphan(t *testing.T) {
+	t.Parallel()
+	s := testutil.NewTestDB(t)
+	ctx := context.Background()
+
+	failedOrg, failedRule, failedChan := setupDeliveryFixture(t, s, ctx, "OrphanFailed")
+	insertAlertEventBackdated(t, s, ctx, failedOrg, failedRule, "CVE-2024-0073", 10*time.Minute)
+	mustUpsertDelivery(t, s, ctx, failedOrg, failedRule, failedChan, []byte(`{"cve_id":"CVE-2024-0073"}`), 0)
+	claimed := claimAndMarkProcessing(t, s, ctx)
+	if len(claimed) != 1 {
+		t.Fatalf("claimed %d deliveries, want 1", len(claimed))
+	}
+	mustExhaustDelivery(t, s, ctx, claimed[0], store.DeliveryFailure{
+		Detail: "webhook POST: unexpected status 429", ForOrg: "webhook POST: unexpected status 429",
+	})
+
+	cancelledOrg, cancelledRule, cancelledChan := setupDeliveryFixture(t, s, ctx, "OrphanCancelled")
+	insertAlertEventBackdated(t, s, ctx, cancelledOrg, cancelledRule, "CVE-2024-0074", 10*time.Minute)
+	mustUpsertDelivery(t, s, ctx, cancelledOrg, cancelledRule, cancelledChan, []byte(`{"cve_id":"CVE-2024-0074"}`), 0)
+	if _, err := s.DB().ExecContext(ctx,
+		`UPDATE notification_deliveries SET status = 'cancelled', batch_open = false WHERE rule_id = $1`, cancelledRule); err != nil {
+		t.Fatalf("cancel delivery: %v", err)
+	}
+
+	lostOrg, lostRule, _ := setupDeliveryFixture(t, s, ctx, "OrphanLost")
+	insertAlertEventBackdated(t, s, ctx, lostOrg, lostRule, "CVE-2024-0075", 10*time.Minute)
+
+	orphaned, err := s.OrphanedAlertEvents(ctx, 10)
+	if err != nil {
+		t.Fatalf("OrphanedAlertEvents: %v", err)
+	}
+	got := map[uuid.UUID]bool{}
+	for _, row := range orphaned {
+		got[row.RuleID] = true
+	}
+	if got[failedRule] {
+		t.Error("event whose delivery failed is in orphaned results; recovery would send it again")
+	}
+	if got[cancelledRule] {
+		t.Error("event whose delivery was cancelled is in orphaned results; recovery would send it again")
+	}
+	if !got[lostRule] {
+		t.Errorf("event with no delivery missing from orphaned results %v", orphaned)
+	}
+}
+
 // pendingPayloadLengths returns each pending delivery's payload length for the rule, by kind.
 func pendingPayloadLengths(t *testing.T, s *testutil.TestDB, ctx context.Context, ruleID uuid.UUID) map[string][]int {
 	t.Helper()

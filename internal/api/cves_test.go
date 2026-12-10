@@ -1555,6 +1555,43 @@ func TestCVEs_KEVFieldsOnSeededCorpus(t *testing.T) {
 		}
 	})
 
+	t.Run("kev_ransomware_use=true applies on every cursor page", func(t *testing.T) {
+		var got []string
+		cursor := ""
+		for page := 0; ; page++ {
+			if page > len(ransomwareCVEs) {
+				t.Fatalf("more pages than ransomware CVEs; collected %v", got)
+			}
+			path := "/api/v1/cves?limit=2&kev_ransomware_use=true"
+			if cursor != "" {
+				path += "&cursor=" + url.QueryEscape(cursor)
+			}
+			status, raw := getCVEJSON(t, ts, token, path)
+			if status != http.StatusOK {
+				t.Fatalf("GET %s: status %d, body %s", path, status, raw)
+			}
+			var body struct {
+				Items      []map[string]any `json:"items"`
+				NextCursor string           `json:"next_cursor"`
+			}
+			if err := json.Unmarshal(raw, &body); err != nil {
+				t.Fatalf("decode list body: %v", err)
+			}
+			for _, item := range body.Items {
+				id, _ := item["cve_id"].(string)
+				got = append(got, id)
+			}
+			if body.NextCursor == "" {
+				break
+			}
+			cursor = body.NextCursor
+		}
+		slices.Sort(got)
+		if !slices.Equal(got, ransomwareCVEs) {
+			t.Errorf("paged ids = %v, want each of %v exactly once", got, ransomwareCVEs)
+		}
+	})
+
 	t.Run("kev_ransomware_use=false returns every other CVE", func(t *testing.T) {
 		all := listCVEItems(t, ts, token, "")
 		got := listCVEItems(t, ts, token, "kev_ransomware_use=false")

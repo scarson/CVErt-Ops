@@ -7,8 +7,8 @@
 // but defers to NVD/MITRE at resolution time.
 //
 // Cursor format: {"catalog_version": "2024.09.03", "date_released": "...", "patch_version": 1}
-// Short-circuits processing when catalogVersion is unchanged and the cursor
-// was written by a run that emitted the same patch shape (patchVersion).
+// Short-circuits processing when catalogVersion is unchanged and the cursor's
+// patch version is patchVersion.
 package kev
 
 import (
@@ -34,17 +34,17 @@ const (
 	// feedURL is the CISA KEV JSON catalog endpoint.
 	feedURL = "https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json"
 
-	// patchVersion identifies the shape of the patches this adapter emits.
-	// Version 1 is the first to carry KEV ransomware use and the KEV dates.
-	// Raise it whenever the emitted patch gains or changes a field: a stored
-	// cursor with a different patch version makes the next run emit the whole
-	// catalogue, so every stored KEV source row is rewritten in the new shape.
+	// patchVersion identifies the set of fields in the patches this adapter
+	// emits. The cursor records the patch version the stored KEV source rows
+	// were written with. A stored cursor whose patch version differs from
+	// patchVersion makes the adapter emit the whole catalogue, so every stored
+	// KEV source row is rewritten with the fields this adapter emits.
 	patchVersion = 1
 )
 
 // Cursor is the JSON-serializable sync state for the KEV adapter.
-// PatchVersion is the patchVersion of the run that wrote the cursor. A cursor
-// written by a binary whose patches carried no KEV fields has none.
+// PatchVersion is the patch version the stored KEV source rows were written
+// with, and 0 when the cursor records none.
 type Cursor struct {
 	CatalogVersion string `json:"catalog_version"`
 	DateReleased   string `json:"date_released"`
@@ -237,7 +237,7 @@ func parseKEV(body interface{ Read([]byte) (int, error) }, stored Cursor) (
 			}
 
 			// Short-circuit: if catalogVersion matched and the stored rows were
-			// written in this patch shape, skip the array. Otherwise stream records.
+			// written with patchVersion, skip the array. Otherwise stream records.
 			if gotVersion && catalogVersion == stored.CatalogVersion && stored.PatchVersion == patchVersion {
 				// Drain the array tokens so the decoder doesn't break.
 				var discard json.RawMessage

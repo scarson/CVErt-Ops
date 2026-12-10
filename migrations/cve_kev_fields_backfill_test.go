@@ -11,11 +11,18 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/golang-migrate/migrate/v4"
+	migratepg "github.com/golang-migrate/migrate/v4/database/postgres"
+	"github.com/golang-migrate/migrate/v4/source/iofs"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/stdlib"
+
 	"github.com/scarson/cvert-ops/internal/feed"
 	"github.com/scarson/cvert-ops/internal/feed/kev"
 	"github.com/scarson/cvert-ops/internal/ingest"
 	"github.com/scarson/cvert-ops/internal/merge"
 	"github.com/scarson/cvert-ops/internal/testutil"
+	"github.com/scarson/cvert-ops/migrations"
 )
 
 // adapterWithoutKEVFields is the KEV adapter as it was before it emitted
@@ -122,12 +129,60 @@ func kevSourceHasKEVFields(t *testing.T, ctx context.Context, tdb *testutil.Test
 	return hasKeys
 }
 
+// newMigrator returns golang-migrate over the embedded migrations for the
+// test's database, configured as `cvert-ops migrate` configures it (simple
+// query protocol, multi-statement files).
+func newMigrator(t *testing.T, tdb *testutil.TestDB) *migrate.Migrate {
+	t.Helper()
+	connCfg, err := pgx.ParseConfig(tdb.URL)
+	if err != nil {
+		t.Fatalf("parse test database URL: %v", err)
+	}
+	connCfg.DefaultQueryExecMode = pgx.QueryExecModeSimpleProtocol
+	db := stdlib.OpenDB(*connCfg)
+	src, err := iofs.New(migrations.FS, ".")
+	if err != nil {
+		_ = db.Close()
+		t.Fatalf("migration source: %v", err)
+	}
+	driver, err := migratepg.WithInstance(db, &migratepg.Config{MultiStatementEnabled: true})
+	if err != nil {
+		_ = db.Close()
+		t.Fatalf("migration driver: %v", err)
+	}
+	m, err := migrate.NewWithInstance("iofs", src, "postgres", driver)
+	if err != nil {
+		_ = db.Close()
+		t.Fatalf("migrate init: %v", err)
+	}
+	t.Cleanup(func() {
+		if srcErr, dbErr := m.Close(); srcErr != nil || dbErr != nil {
+			t.Errorf("close migrator: source %v, database %v", srcErr, dbErr)
+		}
+	})
+	return m
+}
+
+// requireSchemaVersion fails the test unless golang-migrate's schema_migrations
+// table records want as the database's version, not dirty.
+func requireSchemaVersion(t *testing.T, ctx context.Context, tdb *testutil.TestDB, want int64) {
+	t.Helper()
+	var version int64
+	var dirty bool
+	if err := tdb.DB().QueryRowContext(ctx, `SELECT version, dirty FROM schema_migrations`).Scan(&version, &dirty); err != nil {
+		t.Fatalf("read schema_migrations: %v", err)
+	}
+	if version != want || dirty {
+		t.Fatalf("schema_migrations = version %d, dirty %v; want version %d, not dirty", version, dirty, want)
+	}
+}
+
 // upgradeFromBeforeKEVFields builds a database that the KEV adapter ingested
 // before it emitted the KEV fields, takes it down to 000065 and applies 000066,
-// checking the state after each step. It returns the KEV cursor the previous
-// binary stored. The merge cannot write to a schema without the KEV columns, so
-// the ingest runs at 000066 with an adapter that omits the fields, and the down
-// file then removes the columns.
+// with golang-migrate, checking the recorded version and the data after each
+// step. It returns the KEV cursor the previous binary stored. The merge cannot
+// write to a schema without the KEV columns, so the ingest runs at 000066 with
+// an adapter that omits the fields, and the step down then removes the columns.
 func upgradeFromBeforeKEVFields(t *testing.T, ctx context.Context, tdb *testutil.TestDB, cveID string) json.RawMessage {
 	t.Helper()
 	notBackfilled := cveKEVState{InKEV: true}
@@ -148,9 +203,15 @@ func upgradeFromBeforeKEVFields(t *testing.T, ctx context.Context, tdb *testutil
 		t.Fatalf("setup: KEV cursor = %+v, want catalog version 2026.03.18 and no patch version", cur)
 	}
 
+	requireSchemaVersion(t, ctx, tdb, 66)
+
 	// At 000065 the columns are gone, and the KEV source row, the cves row and
 	// the cursor are as the previous binary left them.
-	runMigrationFile(t, ctx, tdb.DB(), "000066_cve_kev_fields.down.sql")
+	m := newMigrator(t, tdb)
+	if err := m.Steps(-1); err != nil {
+		t.Fatalf("migrate down one step: %v", err)
+	}
+	requireSchemaVersion(t, ctx, tdb, 65)
 	if cols := readKEVColumns(t, ctx, tdb.DB()); len(cols) != 0 {
 		t.Fatalf("at 000065: columns %v remain, want none", cols)
 	}
@@ -168,7 +229,10 @@ func upgradeFromBeforeKEVFields(t *testing.T, ctx context.Context, tdb *testutil
 
 	// Applying 000066 adds the columns at their defaults on the existing row
 	// and removes the cursor's catalog version.
-	runMigrationFile(t, ctx, tdb.DB(), "000066_cve_kev_fields.up.sql")
+	if err := m.Steps(1); err != nil {
+		t.Fatalf("migrate up one step: %v", err)
+	}
+	requireSchemaVersion(t, ctx, tdb, 66)
 	if cols := readKEVColumns(t, ctx, tdb.DB()); len(cols) != 3 {
 		t.Fatalf("after up: columns %v, want the three KEV columns", cols)
 	}

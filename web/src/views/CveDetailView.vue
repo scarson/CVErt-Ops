@@ -38,6 +38,21 @@ function formatDate(dateStr: string | undefined): string {
   })
 }
 
+// Formats a YYYY-MM-DD calendar date. The string parses as 00:00 UTC, so formatting
+// in UTC keeps the stored day in time zones west of UTC.
+function formatCalendarDate(dateStr: string): string {
+  return new Date(dateStr).toLocaleDateString('en-US', {
+    year: 'numeric',
+    month: 'short',
+    day: 'numeric',
+    timeZone: 'UTC',
+  })
+}
+
+function hasKevDetails(detail: CVEDetail): boolean {
+  return detail.kev_ransomware_use || !!detail.kev_date_added || !!detail.kev_due_date
+}
+
 function cvssDisplay(detail: CVEDetail): string | undefined {
   const score = detail.cvss_v3_score ?? detail.cvss_v4_score
   if (score == null) return undefined
@@ -204,6 +219,19 @@ defineExpose({ fetchCve })
           :value="cve.exploit_available ? 'Yes' : 'No'"
           :severity="cve.exploit_available ? 'high' : undefined"
         />
+      </div>
+
+      <!-- CISA KEV details -->
+      <div
+        v-if="hasKevDetails(cve)"
+        data-testid="kev-details"
+        class="flex flex-wrap gap-x-4 gap-y-1 text-sm text-muted-foreground"
+      >
+        <span v-if="cve.kev_ransomware_use" class="font-medium text-red-600 dark:text-red-400">
+          Used in ransomware campaigns
+        </span>
+        <span v-if="cve.kev_date_added">Added to KEV: {{ formatCalendarDate(cve.kev_date_added) }}</span>
+        <span v-if="cve.kev_due_date">Remediation due: {{ formatCalendarDate(cve.kev_due_date) }}</span>
       </div>
 
       <!-- CVSS vector -->

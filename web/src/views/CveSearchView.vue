@@ -19,6 +19,8 @@ const router = useRouter()
 
 const query = ref((route.query.q as string) ?? '')
 const severity = ref((route.query.severity as string) ?? '')
+const kevOnly = ref(route.query.in_cisa_kev === 'true')
+const ransomwareOnly = ref(route.query.kev_ransomware_use === 'true')
 const items = ref<CVEItem[]>([])
 const loading = ref(false)
 const error = ref('')
@@ -38,6 +40,8 @@ async function fetchCves() {
   }
   if (query.value) params.q = query.value
   if (severity.value) params.severity = [severity.value]
+  if (kevOnly.value) params.in_cisa_kev = 'true'
+  if (ransomwareOnly.value) params.kev_ransomware_use = 'true'
   if (cursor.value) params.cursor = cursor.value
 
   const { data, error: apiError } = await client.GET('/cves', {
@@ -62,9 +66,16 @@ async function fetchCves() {
   setNextCursor(data.next_cursor)
 }
 
-function onSearch(filters: { query: string; severity: string }) {
+function onSearch(filters: {
+  query: string
+  severity: string
+  kevOnly: boolean
+  ransomwareOnly: boolean
+}) {
   query.value = filters.query
   severity.value = filters.severity
+  kevOnly.value = filters.kevOnly
+  ransomwareOnly.value = filters.ransomwareOnly
   reset()
   updateUrl()
   fetchCves()
@@ -84,6 +95,8 @@ function updateUrl() {
   const urlQuery: Record<string, string> = {}
   if (query.value) urlQuery.q = query.value
   if (severity.value) urlQuery.severity = severity.value
+  if (kevOnly.value) urlQuery.in_cisa_kev = 'true'
+  if (ransomwareOnly.value) urlQuery.kev_ransomware_use = 'true'
   router.replace({ query: urlQuery })
 }
 
@@ -104,6 +117,8 @@ onMounted(() => {
     <CveSearchFilters
       :query="query"
       :severity="severity"
+      :kev-only="kevOnly"
+      :ransomware-only="ransomwareOnly"
       @search="onSearch"
     />
 

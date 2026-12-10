@@ -32,6 +32,7 @@ function makeCVE(overrides: Partial<CVEItem> = {}): CVEItem {
     cwe_ids: ['CWE-502'],
     exploit_available: false,
     in_cisa_kev: false,
+    kev_ransomware_use: false,
     cvss_score_diverges: false,
     ...overrides,
   }
@@ -118,6 +119,34 @@ describe('CveResultsTable', () => {
 
       const badge = wrapper.find('[data-testid="cvss-badge"]')
       expect(badge.text()).toContain('N/A')
+    })
+  })
+
+  describe('ransomware marker', () => {
+    it('marks only the rows with known ransomware campaign use', async () => {
+      const items = [
+        makeCVE({ cve_id: 'CVE-2024-0001', in_cisa_kev: true, kev_ransomware_use: true }),
+        makeCVE({ cve_id: 'CVE-2024-0002', in_cisa_kev: true, kev_ransomware_use: false }),
+        makeCVE({ cve_id: 'CVE-2024-0003' }),
+      ]
+      const wrapper = await mountTable({ items })
+
+      const markers = wrapper.findAll('[data-testid="ransomware-marker"]')
+      expect(markers).toHaveLength(1)
+
+      const rows = wrapper.findAll('tbody tr')
+      expect(rows[0]!.find('[data-testid="ransomware-marker"]').exists()).toBe(true)
+      expect(rows[1]!.find('[data-testid="ransomware-marker"]').exists()).toBe(false)
+      expect(rows[2]!.find('[data-testid="ransomware-marker"]').exists()).toBe(false)
+    })
+
+    it('labels the marker for assistive technology and on hover', async () => {
+      const items = [makeCVE({ in_cisa_kev: true, kev_ransomware_use: true })]
+      const wrapper = await mountTable({ items })
+
+      const marker = wrapper.find('[data-testid="ransomware-marker"]')
+      expect(marker.attributes('title')).toBe('Known ransomware campaign use')
+      expect(marker.text()).toBe('Ransomware')
     })
   })
 

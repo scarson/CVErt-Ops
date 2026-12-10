@@ -99,6 +99,13 @@ function cvssDisplay(item: CVEItem): string {
             >
               {{ item.cve_id }}
             </RouterLink>
+            <Badge
+              v-if="item.kev_ransomware_use"
+              data-testid="ransomware-marker"
+              title="Known ransomware campaign use"
+              variant="outline"
+              class="ml-2 border-red-600 font-sans text-xs text-red-600 dark:border-red-400 dark:text-red-400"
+            >Ransomware</Badge>
           </TableCell>
 
           <TableCell class="max-w-md text-sm text-muted-foreground">

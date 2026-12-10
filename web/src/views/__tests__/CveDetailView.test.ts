@@ -1,7 +1,7 @@
 // ABOUTME: Tests for the CVE detail view page.
 // ABOUTME: Covers API integration, score cards, references, affected products, 404 handling, and loading states.
 
-import { describe, it, expect, beforeEach, vi } from 'vitest'
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { mount, flushPromises } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 import type { components } from '@/lib/api/schema'
@@ -58,6 +58,7 @@ function makeCVEDetail(overrides: Partial<CVEDetail> = {}): CVEDetail {
     cwe_ids: ['CWE-502', 'CWE-917'],
     exploit_available: true,
     in_cisa_kev: true,
+    kev_ransomware_use: false,
     cvss_score_diverges: false,
     affected_cpes: [
       { cpe: 'cpe:2.3:a:apache:log4j:2.14.1:*:*:*:*:*:*:*', cpe_normalized: 'apache log4j 2.14.1' },
@@ -234,6 +235,84 @@ describe('CveDetailView', () => {
       await flushPromises()
 
       expect(wrapper.text()).toContain('Exploit')
+    })
+  })
+
+  describe('KEV details', () => {
+    const originalTZ = process.env.TZ
+
+    afterEach(() => {
+      if (originalTZ === undefined) delete process.env.TZ
+      else process.env.TZ = originalTZ
+    })
+
+    it('shows ransomware use and both KEV dates when set', async () => {
+      mockCveResponse(
+        makeCVEDetail({
+          kev_ransomware_use: true,
+          kev_date_added: '2021-12-10',
+          kev_due_date: '2021-12-24',
+        }),
+      )
+      const wrapper = await mountView()
+      await flushPromises()
+
+      const details = wrapper.find('[data-testid="kev-details"]')
+      expect(details.exists()).toBe(true)
+      expect(details.text()).toContain('Used in ransomware campaigns')
+      expect(details.text()).toContain('Added to KEV: Dec 10, 2021')
+      expect(details.text()).toContain('Remediation due: Dec 24, 2021')
+    })
+
+    it('shows the KEV dates without the ransomware line when no ransomware use is known', async () => {
+      mockCveResponse(
+        makeCVEDetail({
+          kev_ransomware_use: false,
+          kev_date_added: '2021-12-10',
+          kev_due_date: '2021-12-24',
+        }),
+      )
+      const wrapper = await mountView()
+      await flushPromises()
+
+      const details = wrapper.find('[data-testid="kev-details"]')
+      expect(details.text()).not.toContain('ransomware')
+      expect(details.text()).toContain('Added to KEV: Dec 10, 2021')
+      expect(details.text()).toContain('Remediation due: Dec 24, 2021')
+    })
+
+    it('hides KEV details when the CVE is not in KEV', async () => {
+      mockCveResponse(makeCVEDetail({ in_cisa_kev: false, kev_ransomware_use: false }))
+      const wrapper = await mountView()
+      await flushPromises()
+
+      expect(wrapper.find('[data-testid="kev-details"]').exists()).toBe(false)
+      const text = wrapper.text()
+      expect(text).not.toContain('Used in ransomware campaigns')
+      expect(text).not.toContain('Added to KEV')
+      expect(text).not.toContain('Remediation due')
+    })
+
+    it('shows the stored KEV calendar dates in a time zone west of UTC', async () => {
+      process.env.TZ = 'America/Los_Angeles'
+      // Precondition: local-time formatting of a UTC-midnight date shows the previous day here.
+      expect(
+        new Date('2021-12-10').toLocaleDateString('en-US', {
+          year: 'numeric',
+          month: 'short',
+          day: 'numeric',
+        }),
+      ).toBe('Dec 9, 2021')
+
+      mockCveResponse(
+        makeCVEDetail({ kev_date_added: '2021-12-10', kev_due_date: '2021-12-24' }),
+      )
+      const wrapper = await mountView()
+      await flushPromises()
+
+      const details = wrapper.find('[data-testid="kev-details"]')
+      expect(details.text()).toContain('Added to KEV: Dec 10, 2021')
+      expect(details.text()).toContain('Remediation due: Dec 24, 2021')
     })
   })
 

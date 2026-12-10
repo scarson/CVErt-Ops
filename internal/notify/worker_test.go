@@ -10,6 +10,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -831,22 +832,20 @@ func TestWorker_BackoffSeconds_ReflectedInSendAfter(t *testing.T) {
 	}
 }
 
-// TestWorker_RetryAfterSetsBackoff checks that a 429 answer's Retry-After puts the
-// retry no earlier than the receiver asked, when that is later than the backoff.
-func TestWorker_RetryAfterSetsBackoff(t *testing.T) {
-	t.Parallel()
-	s := testutil.NewTestDB(t)
-	ctx := context.Background()
-
+// deliverRateLimited queues a json webhook delivery to a receiver that answers 429 with
+// the given Retry-After, runs one attempt with a 1s backoff base, and returns the
+// channel ID.
+func deliverRateLimited(t *testing.T, s *testutil.TestDB, ctx context.Context, name, retryAfter string) uuid.UUID {
+	t.Helper()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("Retry-After", "600")
+		w.Header().Set("Retry-After", retryAfter)
 		w.WriteHeader(http.StatusTooManyRequests)
 	}))
-	defer srv.Close()
+	t.Cleanup(srv.Close)
 
-	chanID := queueDeliveryForStoredConfig(t, s, ctx, "WorkerRetryAfter", "webhook", `{"url":"`+srv.URL+`"}`)
+	chanID := queueDeliveryForStoredConfig(t, s, ctx, name, "webhook", `{"url":"`+srv.URL+`"}`)
 
-	// Backoff for the first retry is 1s * [0.5, 1.5), far below the 600s asked for.
+	// Backoff for the first retry is 1s * [0.5, 1.5), far below any wait asked for.
 	w := newTestWorker(s, plainHTTPClient(), notify.WorkerConfig{
 		ClaimBatchSize:      10,
 		MaxAttempts:         5,
@@ -854,20 +853,62 @@ func TestWorker_RetryAfterSetsBackoff(t *testing.T) {
 		MaxConcurrentPerOrg: 4,
 	})
 	runClaimUntilAttempted(t, s, ctx, w)
+	return chanID
+}
 
-	// The retry sets send_after and updated_at from one now(), so their difference is the backoff.
+// TestWorker_RetryAfterSetsBackoff checks that a 429 answer's Retry-After, up to the
+// one-hour limit, puts the retry no earlier than the receiver asked, when that is
+// later than the backoff.
+func TestWorker_RetryAfterSetsBackoff(t *testing.T) {
+	t.Parallel()
+	for _, seconds := range []int{600, 3600} {
+		t.Run(strconv.Itoa(seconds), func(t *testing.T) {
+			t.Parallel()
+			s := testutil.NewTestDB(t)
+			ctx := context.Background()
+			chanID := deliverRateLimited(t, s, ctx, "WorkerRetryAfter"+strconv.Itoa(seconds), strconv.Itoa(seconds))
+
+			// The retry sets send_after and updated_at from one now(), so their difference is the backoff.
+			var status string
+			var backoffSeconds float64
+			if err := s.DB().QueryRowContext(ctx,
+				"SELECT status, EXTRACT(EPOCH FROM send_after - updated_at) FROM notification_deliveries WHERE channel_id=$1",
+				chanID).Scan(&status, &backoffSeconds); err != nil {
+				t.Fatalf("scan backoff: %v", err)
+			}
+			if status != "pending" {
+				t.Errorf("delivery status = %q, want pending", status)
+			}
+			if backoffSeconds != float64(seconds) {
+				t.Errorf("backoff = %.3fs, want %ds from Retry-After", backoffSeconds, seconds)
+			}
+		})
+	}
+}
+
+// TestWorker_RetryAfterBeyondLimitFailsDelivery checks that a 429 asking for a wait
+// longer than one hour fails the delivery at once, where replay and admin retry can
+// reach it, with an error org members can read that names the wait.
+func TestWorker_RetryAfterBeyondLimitFailsDelivery(t *testing.T) {
+	t.Parallel()
+	s := testutil.NewTestDB(t)
+	ctx := context.Background()
+	chanID := deliverRateLimited(t, s, ctx, "WorkerRetryAfterBeyondLimit", "7200")
+
 	var status string
-	var backoffSeconds float64
+	var attemptCount int
 	if err := s.DB().QueryRowContext(ctx,
-		"SELECT status, EXTRACT(EPOCH FROM send_after - updated_at) FROM notification_deliveries WHERE channel_id=$1",
-		chanID).Scan(&status, &backoffSeconds); err != nil {
-		t.Fatalf("scan backoff: %v", err)
+		"SELECT status, attempt_count FROM notification_deliveries WHERE channel_id=$1",
+		chanID).Scan(&status, &attemptCount); err != nil {
+		t.Fatalf("scan delivery row: %v", err)
 	}
-	if status != "pending" {
-		t.Errorf("delivery status = %q, want pending", status)
+	if status != "failed" || attemptCount != 1 {
+		t.Errorf("delivery status = %q, attempt_count = %d, want failed after 1", status, attemptCount)
 	}
-	if backoffSeconds != 600 {
-		t.Errorf("backoff = %.3fs, want 600s from Retry-After", backoffSeconds)
+	const want = "webhook POST: unexpected status 429; receiver asked to retry after 7200s, longer than the 1h limit"
+	lastError, lastErrorForOrg := scanDeliveryErrors(t, s, ctx, chanID)
+	if lastError != want || lastErrorForOrg != want {
+		t.Errorf("last_error = %q, last_error_for_org = %q, want both %q", lastError, lastErrorForOrg, want)
 	}
 }
 

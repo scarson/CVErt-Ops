@@ -391,15 +391,20 @@ func (e *permanentDeliveryError) Error() string { return e.err.Error() }
 func (e *permanentDeliveryError) Unwrap() error { return e.err }
 
 // isPermanentDeliveryError returns true if the error is known to be permanent
-// and retrying will never succeed. Covers Go-level config errors (wrapped with
-// permanentDeliveryError), go-mail typed SendError with SMTP 5xx status, and
-// fallback string matching for non-go-mail SMTP errors.
+// and retrying will never succeed, or that the delivery must not wait for a
+// retry. Covers Go-level config errors (wrapped with permanentDeliveryError), a
+// webhook 429 asking for a wait longer than maxRetryAfter, go-mail typed SendError with SMTP 5xx status, and fallback
+// string matching for non-go-mail SMTP errors.
 func isPermanentDeliveryError(err error) bool {
 	if err == nil {
 		return false
 	}
 	var pe *permanentDeliveryError
 	if errors.As(err, &pe) {
+		return true
+	}
+	var statusErr *StatusError
+	if errors.As(err, &statusErr) && statusErr.retryAfterBeyondLimit() {
 		return true
 	}
 	// go-mail exposes a typed SendError with IsTemp() and ErrorCode().

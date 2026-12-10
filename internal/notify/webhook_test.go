@@ -113,8 +113,8 @@ func TestSend_RetryAfter(t *testing.T) {
 		{name: "garbage", status: http.StatusTooManyRequests, retryAfter: func() string { return "soon" }},
 		{name: "negative", status: http.StatusTooManyRequests, retryAfter: func() string { return "-5" }},
 		{name: "fraction", status: http.StatusTooManyRequests, retryAfter: func() string { return "1.5" }},
-		// A wait too long to hold in seconds as an int32 is cut to that, the longest
-		// backoff a retry can store.
+		// A wait too long to hold in seconds as an int32 is cut to that; it is far
+		// beyond the one-hour limit either way.
 		{name: "huge", status: http.StatusTooManyRequests, retryAfter: func() string { return "99999999999999999999999" }, wantMin: math.MaxInt32 * time.Second, wantMax: math.MaxInt32 * time.Second},
 		{name: "other status", status: http.StatusServiceUnavailable, retryAfter: func() string { return "120" }},
 	}

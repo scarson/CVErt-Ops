@@ -134,14 +134,20 @@ func Send(ctx context.Context, client *http.Client, cfg WebhookConfig, payload [
 	return nil
 }
 
-// maxRetryAfterSeconds is the longest Retry-After honoured, the longest backoff a
-// delivery retry can store.
-const maxRetryAfterSeconds = math.MaxInt32
+// maxRetryAfter is the longest Retry-After a delivery waits for. A 429 asking for
+// longer fails the delivery instead of leaving it pending, where replay and admin
+// retry, which act on failed deliveries, cannot reach it.
+const maxRetryAfter = time.Hour
+
+// retryAfterCapSeconds is the longest wait parseRetryAfter records; a longer one is
+// recorded as this. Any such wait is far beyond maxRetryAfter, so the cap changes no
+// outcome; it keeps the value within int32 seconds and the time.Duration from overflowing.
+const retryAfterCapSeconds = math.MaxInt32
 
 // parseRetryAfter returns the wait a Retry-After header value asks for (RFC 9110
 // §10.2.3): delta-seconds, or an HTTP-date taken relative to now. A value that is
 // empty, does not parse, or names a time already passed gives 0. A wait longer than
-// maxRetryAfterSeconds is cut to it.
+// retryAfterCapSeconds is cut to it.
 func parseRetryAfter(value string, now time.Time) time.Duration {
 	value = strings.TrimSpace(value)
 	if value == "" {
@@ -150,8 +156,8 @@ func parseRetryAfter(value string, now time.Time) time.Duration {
 	if strings.Trim(value, "0123456789") == "" {
 		// All digits, so the only parse error is a value out of range.
 		secs, err := strconv.ParseInt(value, 10, 64)
-		if err != nil || secs > maxRetryAfterSeconds {
-			secs = maxRetryAfterSeconds
+		if err != nil || secs > retryAfterCapSeconds {
+			secs = retryAfterCapSeconds
 		}
 		return time.Duration(secs) * time.Second
 	}
@@ -163,7 +169,7 @@ func parseRetryAfter(value string, now time.Time) time.Duration {
 	if wait < 0 {
 		return 0
 	}
-	return min(wait, maxRetryAfterSeconds*time.Second)
+	return min(wait, retryAfterCapSeconds*time.Second)
 }
 
 // StatusError reports that the webhook receiver answered with a non-2xx status.
@@ -175,7 +181,17 @@ type StatusError struct {
 }
 
 func (e *StatusError) Error() string {
+	if e.retryAfterBeyondLimit() {
+		return fmt.Sprintf("webhook POST: unexpected status %d; receiver asked to retry after %ds, longer than the %gh limit",
+			e.StatusCode, int64(math.Ceil(e.RetryAfter.Seconds())), maxRetryAfter.Hours())
+	}
 	return fmt.Sprintf("webhook POST: unexpected status %d", e.StatusCode)
+}
+
+// retryAfterBeyondLimit reports whether the receiver asked for a wait longer than
+// maxRetryAfter, which fails the delivery instead of retrying it.
+func (e *StatusError) retryAfterBeyondLimit() bool {
+	return e.RetryAfter > maxRetryAfter
 }
 
 // ErrCauseWithheld stands in for a delivery error that org members may not read.

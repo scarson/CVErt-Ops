@@ -519,6 +519,35 @@ func TestWorker_SlackRateLimitedChunkRetriesAfter(t *testing.T) {
 	}
 }
 
+// TestWorker_SlackRetryAfterBeyondLimitFailsDelivery checks that a chunk answered 429
+// with a wait longer than one hour fails the delivery at once, with the chunk and the
+// wait named in the error org members read.
+func TestWorker_SlackRetryAfterBeyondLimitFailsDelivery(t *testing.T) {
+	t.Parallel()
+	s := testutil.NewTestDB(t)
+	ctx := context.Background()
+	recv := newSlackReceiver(t, func(n int, w http.ResponseWriter) {
+		if n == 2 {
+			w.Header().Set("Retry-After", "7200")
+			w.WriteHeader(http.StatusTooManyRequests)
+		}
+	})
+	_, _, id := queueSlackAlert(t, s, ctx, "SlackRetryAfterBeyondLimit", recv.URL)
+
+	w, _ := newSlackTestWorker(s, 3)
+	runClaimUntilAttempted(t, s, ctx, w)
+
+	assertChunks(t, recv.received(), 1, 2)
+	st := readSlackDelivery(t, s, ctx, id)
+	if st.status != "failed" || st.attemptCount != 1 || st.chunksSent != 1 {
+		t.Errorf("status = %q, attempt_count = %d, chunks_sent = %d, want failed, 1, 1", st.status, st.attemptCount, st.chunksSent)
+	}
+	const want = "chunk 2 of 3: webhook POST: unexpected status 429; receiver asked to retry after 7200s, longer than the 1h limit"
+	if st.lastError.String != want || st.lastErrorForOrg.String != want {
+		t.Errorf("last_error = %q, last_error_for_org = %q, want both %q", st.lastError.String, st.lastErrorForOrg.String, want)
+	}
+}
+
 // TestWorker_SlackPacesMessagesPerDestination checks that two deliveries to one URL
 // sent at once share that URL's pace, and that another URL is not held up by them.
 func TestWorker_SlackPacesMessagesPerDestination(t *testing.T) {

@@ -97,3 +97,35 @@ func TestIngest_RejectionClearsKEVFields(t *testing.T) {
 		t.Errorf("KEV values after rejection = %+v, want false and NULL", st)
 	}
 }
+
+// TestIngest_KEVDateCorrectionRechecksWithoutMaterialChange corrects only the
+// KEV due date of a real KEV record. Dates are rule match inputs but not
+// material, so the CVE is re-checked without a material change.
+func TestIngest_KEVDateCorrectionRechecksWithoutMaterialChange(t *testing.T) {
+	t.Parallel()
+	s := testutil.NewTestDB(t)
+	const cveID = "CVE-2021-44228"
+	patch := testutil.GoldenPatch(t, "kev", cveID)
+	ingestOrFatal(t, s, patch, merge.SourceKEV)
+
+	setRecheckStamp(t, s, cveID)
+	before := readRecheckState(t, s, cveID)
+	corrected := patch.KEVDueDate.AddDate(0, 0, 14)
+	patch.KEVDueDate = &corrected
+	ingestOrFatal(t, s, patch, merge.SourceKEV)
+	after := readRecheckState(t, s, cveID)
+
+	if after.materialHash != before.materialHash {
+		t.Errorf("material_hash moved: %s -> %s", before.materialHash, after.materialHash)
+	}
+	if !after.dateModified.Equal(before.dateModified) {
+		t.Errorf("date_modified_canonical moved: %v -> %v", before.dateModified, after.dateModified)
+	}
+	if after.matchInputsHash == before.matchInputsHash {
+		t.Errorf("match_inputs_hash unchanged (%s), want a new hash", after.matchInputsHash.String)
+	}
+	if !after.dateInputsChanged.Valid || stampKept(after) {
+		t.Errorf("date_match_inputs_changed = %v, want a new merge stamp", after.dateInputsChanged)
+	}
+	wantKEVState(t, cveID, readKEVState(t, s, cveID), true, "2021-12-10", "2022-01-07")
+}

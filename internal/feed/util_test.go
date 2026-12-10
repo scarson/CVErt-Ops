@@ -230,13 +230,17 @@ func TestStorableJSONReturnsNilForUnstorableNumbers(t *testing.T) {
 		"1.0e-16383",
 		"1e99999999999999999999",
 		"1e-99999999999999999999",
+		"0.01e131074",
+		"0e-16384",
+		"0e1073741824",
+		"0e-1073741823",
 	} {
 		in := `{"a":[1,{"n":` + n + `}]}`
 		if got := StorableJSON(json.RawMessage(in)); got != nil {
 			t.Errorf("StorableJSON(%.40q...) = %.40q..., want nil", in, got)
 		}
 	}
-	for _, n := range []string{"1e131071", "9" + strings.Repeat("9", 131071), "1e-16383", "0", "-0.0e5", "-1.5E+3", "0.000e-16380"} {
+	for _, n := range []string{"1e131071", "9" + strings.Repeat("9", 131071), "1e-16383", "0", "-0.0e5", "-1.5E+3", "0.000e-16380", "0.01e131073", "0e131073", "0e1073741823"} {
 		in := `{"n":` + n + `}`
 		if got := StorableJSON(json.RawMessage(in)); string(got) != in {
 			t.Errorf("StorableJSON(%.40q...) = %.40q..., want it unchanged", in, got)

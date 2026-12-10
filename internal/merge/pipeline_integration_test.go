@@ -940,6 +940,12 @@ func TestIngest_RawPayloadNumberLimits(t *testing.T) {
 		{"1.0e-16383", false},
 		{"0." + strings.Repeat("0", 16382) + "1", true},
 		{"-1.5E+3", true},
+		{"0.01e131073", true},
+		{"0.01e131074", false},
+		{"0e131073", true},
+		{"0e-16384", false},
+		{"0e1073741823", true},
+		{"0e1073741824", false},
 	}
 	for i, tc := range cases {
 		t.Run(fmt.Sprintf("%.12s_len%d", tc.number, len(tc.number)), func(t *testing.T) {
@@ -963,6 +969,14 @@ func TestIngest_RawPayloadNumberLimits(t *testing.T) {
 			}
 			if got := count == 1; got != tc.stored {
 				t.Errorf("raw payload stored = %v, want %v", got, tc.stored)
+			}
+
+			// Postgres itself must agree, so the expectations test the
+			// database's limits and not only the Go predicate.
+			var ignored []byte
+			castErr := s.DB().QueryRowContext(ctx, "SELECT $1::text::jsonb", `{"n":`+tc.number+`}`).Scan(&ignored)
+			if accepted := castErr == nil; accepted != tc.stored {
+				t.Errorf("Postgres accepts %.20s... as jsonb = %v (%v), want %v", tc.number, accepted, castErr, tc.stored)
 			}
 		})
 	}

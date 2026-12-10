@@ -40,6 +40,10 @@ Five findings, all fixed with failing-first tests:
 
 The generic merge tests now also check that the raw payload row is stored, so a dropped payload would fail them.
 
+## Review round 2 (codex)
+
+One finding, fixed. The exponent cap (131072) rejected numbers Postgres stores, such as `0e131073` and `0.01e131073`. Postgres's parser rejects only exponents above INT_MAX/2 and then checks the resulting digits. My first guess at that bound (exponents of INT_MAX/2 or more) was also wrong. A throwaway `postgres:18-alpine` container showed `0e1073741823` is accepted and `0e1073741824` is not. `TestIngest_RawPayloadNumberLimits` now also casts each case with `$1::text::jsonb`, so every expectation, stored or not, is checked against Postgres and not only against `numericStorable`.
+
 ## Docs
 
 `dev/implementation-pitfalls.md` DB-10 used to give a byte-level NUL strip as the fix for raw JSON payloads. It now explains the escape, the other two kinds of rejected text, and where they are fixed.

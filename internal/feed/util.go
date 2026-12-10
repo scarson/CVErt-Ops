@@ -137,10 +137,13 @@ func storableValue(v any) (any, bool) {
 }
 
 // Limits of Postgres numeric, which jsonb stores numbers as: digits before the
-// decimal point, and digits after it as written (a "1.0e-16383" has 16384).
+// decimal point, digits after it as written (a "1.0e-16383" has 16384), and the
+// exponent its parser accepts (INT_MAX/2, measured on Postgres 18: "0e1073741823"
+// is stored and "0e1073741824" is not).
 const (
 	maxNumericIntegerDigits = 131072
 	maxNumericScale         = 16383
+	maxNumericExponent      = 1073741823
 )
 
 // numericStorable reports whether Postgres numeric can hold the JSON number n.
@@ -152,7 +155,8 @@ func numericStorable(n json.Number) bool {
 	exponent := 0
 	if hasExponent {
 		e, err := strconv.Atoi(exponentText)
-		if err != nil || e > maxNumericIntegerDigits || e < -maxNumericIntegerDigits-maxNumericScale {
+		// The lower bound also keeps len(fraction)-exponent from overflowing.
+		if err != nil || e > maxNumericExponent || e < -maxNumericExponent {
 			return false
 		}
 		exponent = e

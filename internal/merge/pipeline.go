@@ -159,17 +159,18 @@ func canonicalize(ctx context.Context, q *generated.Queries, cveID string) error
 
 	// Step 5: compute material_hash.
 	materialHash := ComputeMaterialHash(MaterialFields{
-		Status:       resolved.Status,
-		Severity:     resolved.Severity,
-		CVSSv3Score:  resolved.CVSSv3Score,
-		CVSSv3Vector: resolved.CVSSv3Vector,
-		CVSSv4Score:  resolved.CVSSv4Score,
-		CVSSv4Vector: resolved.CVSSv4Vector,
-		CWEIDs:       resolved.CWEIDs,
-		ExploitAvail: resolved.ExploitAvailable,
-		InCISAKEV:    resolved.InCISAKEV,
-		AffectedPkgs: buildAffectedPkgKeys(resolved.AffectedPackages),
-		AffectedCPEs: buildCPEStrings(resolved.AffectedCPEs),
+		Status:           resolved.Status,
+		Severity:         resolved.Severity,
+		CVSSv3Score:      resolved.CVSSv3Score,
+		CVSSv3Vector:     resolved.CVSSv3Vector,
+		CVSSv4Score:      resolved.CVSSv4Score,
+		CVSSv4Vector:     resolved.CVSSv4Vector,
+		CWEIDs:           resolved.CWEIDs,
+		ExploitAvail:     resolved.ExploitAvailable,
+		InCISAKEV:        resolved.InCISAKEV,
+		KEVRansomwareUse: resolved.KEVRansomwareUse,
+		AffectedPkgs:     buildAffectedPkgKeys(resolved.AffectedPackages),
+		AffectedCPEs:     buildCPEStrings(resolved.AffectedCPEs),
 	})
 
 	// Step 5.5: compute match_inputs_hash over the alert rule match inputs that

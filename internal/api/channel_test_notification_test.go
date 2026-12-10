@@ -231,6 +231,84 @@ func TestChannelTest_Webhook_StoredConfigRefused(t *testing.T) {
 	}
 }
 
+// TestChannelTest_Webhook_BodyFollowsFormat verifies that the test endpoint sends a
+// Slack message to a channel whose format is slack, so a user can see it render, and
+// the JSON test body to a channel whose format is json or not stored.
+func TestChannelTest_Webhook_BodyFollowsFormat(t *testing.T) {
+	t.Parallel()
+	bodies := make(chan []byte, 1)
+	receiver := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		bodies <- body
+		w.WriteHeader(http.StatusOK)
+	}))
+	t.Cleanup(receiver.Close)
+	u, err := url.Parse(receiver.URL)
+	if err != nil {
+		t.Fatalf("parse receiver URL: %v", err)
+	}
+
+	db := testutil.NewTestDB(t)
+	ctx := context.Background()
+	ts := newPrivateDestServer(t, db, "127.0.0.1", "127.0.0.0/8", u.Port())
+	reg := doRegister(t, ctx, ts, "admin@example.com", "test-password-1234")
+	loginResp := doLogin(t, ctx, ts, "admin@example.com", "test-password-1234")
+	defer loginResp.Body.Close() //nolint:errcheck,gosec
+	token := cookieValue(loginResp, "access_token")
+
+	// sendTest stores a channel with the given format key directly, as delivery reads
+	// it, tests it, and returns the body the receiver got.
+	sendTest := func(t *testing.T, formatKey string) map[string]any {
+		t.Helper()
+		config := `{"url":"` + receiver.URL + `/hook"` + formatKey + `}`
+		ch, _, err := db.CreateNotificationChannel(ctx, mustParseUUID(t, reg.OrgID), "hook-"+t.Name(), "webhook", json.RawMessage(config))
+		if err != nil {
+			t.Fatalf("CreateNotificationChannel: %v", err)
+		}
+		resp := doTestChannel(t, ctx, ts, token, reg.OrgID, ch.ID.String())
+		defer resp.Body.Close() //nolint:errcheck,gosec
+		if resp.StatusCode != http.StatusOK {
+			body, _ := io.ReadAll(resp.Body)
+			t.Fatalf("test channel: got %d, body: %s, want 200", resp.StatusCode, body)
+		}
+		var got map[string]any
+		if err := json.Unmarshal(<-bodies, &got); err != nil {
+			t.Fatalf("decode receiver body: %v", err)
+		}
+		return got
+	}
+
+	t.Run("slack", func(t *testing.T) {
+		got := sendTest(t, `,"format":"slack"`)
+		if _, ok := got["test"]; ok {
+			t.Errorf("slack body has a test key: %v", got)
+		}
+		if text, _ := got["text"].(string); text == "" {
+			t.Errorf("slack body has no text: %v", got)
+		}
+		if blocks, _ := got["blocks"].([]any); len(blocks) == 0 {
+			t.Errorf("slack body has no blocks: %v", got)
+		}
+	})
+	for _, tc := range []struct{ name, formatKey string }{
+		{"json", `,"format":"json"`},
+		{"no format", ``},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := sendTest(t, tc.formatKey)
+			if got["test"] != true {
+				t.Errorf("body = %v, want the JSON test body with \"test\":true", got)
+			}
+			if got["message"] != "Test notification from CVErt Ops" {
+				t.Errorf("message = %v", got["message"])
+			}
+			if _, ok := got["blocks"]; ok {
+				t.Errorf("JSON test body has blocks: %v", got)
+			}
+		})
+	}
+}
+
 func TestChannelTest_Email(t *testing.T) {
 	t.Parallel()
 	db := testutil.NewTestDB(t)

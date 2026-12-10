@@ -532,12 +532,6 @@ func (srv *Server) testWebhookChannel(ctx context.Context, channelID uuid.UUID) 
 		return fmt.Errorf("build webhook client: %w", err)
 	}
 
-	payload, _ := json.Marshal(map[string]any{
-		"test":      true,
-		"message":   "Test notification from CVErt Ops",
-		"timestamp": time.Now().UTC().Format(time.RFC3339),
-	})
-
 	// The error names the offending key, JSON pointer or header name but no
 	// stored value: v2 puts the value in a parse error only for numeric and
 	// boolean fields, which the webhook settings type has none of, and
@@ -545,6 +539,19 @@ func (srv *Server) testWebhookChannel(ctx context.Context, channelID uuid.UUID) 
 	cfg, err := notify.ChannelWebhookConfig(delivery)
 	if err != nil {
 		return fmt.Errorf("parse webhook config: %w", err)
+	}
+
+	// A Slack channel gets a Slack message, so the user sees how it renders. The
+	// test is one message, so it is not paced like deliveries to the same URL.
+	var payload []byte
+	if cfg.Format == notify.WebhookFormatSlack {
+		payload = notify.SlackTestMessage()
+	} else {
+		payload, _ = json.Marshal(map[string]any{
+			"test":      true,
+			"message":   "Test notification from CVErt Ops",
+			"timestamp": time.Now().UTC().Format(time.RFC3339),
+		})
 	}
 
 	// The full error can carry the resolved address (from the SSRF dial check

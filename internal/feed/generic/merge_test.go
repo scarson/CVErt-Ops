@@ -78,6 +78,19 @@ func TestMerge_PaloAltoGolden(t *testing.T) {
 	assert.NotNil(t, score)
 }
 
+func TestMerge_NullCharacterInVendorFieldDoesNotStopTheFeed(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	db := testutil.NewTestDB(t)
+	site := newVendorSite(t)
+	site.set("a.json,2026-12-01T00:00:00Z\n", map[string]string{"/csaf/a.json": `{
+		"document": {"tracking": {"id": "A", "status": "final"}},
+		"vulnerabilities": [{"cve": "CVE-2026-0001", "x_vendor": "bad\u0000value",
+			"notes": [{"category": "description", "text": "about\u0000 it"}]}]}`})
+	merged, _ := mergeWalk(t, ctx, db, site.adapter(csafIndexChangesCSV, nil), nil)
+	assert.Equal(t, 1, merged)
+}
+
 // TestLive_PresetsAgainstVendors fetches the first page of every preset from
 // its vendor and merges it. It needs network access and is skipped unless
 // CVERTOPS_LIVE_PRESETS=1.

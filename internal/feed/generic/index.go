@@ -21,22 +21,32 @@ type indexEntry struct {
 	Updated time.Time
 }
 
+// errTooManyEntries reports an index listing more entries, readable or not,
+// than the limit.
+func errTooManyEntries(limit int) error {
+	return fmt.Errorf("index lists more than %d entries", limit)
+}
+
 // parseChangesCSV reads a CSAF directory's changes.csv: one "path,timestamp"
 // row per document, fields quoted or not. A row whose timestamp cannot be read
 // is skipped and counted. A row with other than two fields fails the parse, so
-// an HTML error page is not mistaken for an empty index.
-func parseChangesCSV(r io.Reader) (entries []indexEntry, skipped int, err error) {
+// an HTML error page is not mistaken for an empty index. More than limit rows
+// fail the parse.
+func parseChangesCSV(r io.Reader, limit int) (entries []indexEntry, skipped int, err error) {
 	cr := csv.NewReader(r)
 	cr.FieldsPerRecord = 2
 	cr.LazyQuotes = true
 	cr.ReuseRecord = true
-	for {
+	for rows := 0; ; rows++ {
 		record, err := cr.Read()
 		if errors.Is(err, io.EOF) {
 			return entries, skipped, nil
 		}
 		if err != nil {
 			return nil, 0, fmt.Errorf("parse changes.csv: %w", err)
+		}
+		if rows == limit {
+			return nil, 0, errTooManyEntries(limit)
 		}
 		ref := strings.TrimSpace(record[0])
 		updated, terr := time.Parse(time.RFC3339Nano, strings.TrimSpace(record[1]))
@@ -48,52 +58,144 @@ func parseChangesCSV(r io.Reader) (entries []indexEntry, skipped int, err error)
 	}
 }
 
-// rolieFeed is the part of a ROLIE JSON feed (RFC 8322, CSAF 2.0 §7.1.20)
-// that lists documents.
-type rolieFeed struct {
-	Feed *struct {
-		Entry []struct {
-			Link []struct {
-				Rel  string `json:"rel"`
-				Href string `json:"href"`
-			} `json:"link"`
-			Updated string `json:"updated"`
-			Content struct {
-				Src string `json:"src"`
-			} `json:"content"`
-		} `json:"entry"`
-	} `json:"feed"`
+// rolieEntry is the part of a ROLIE JSON feed entry (RFC 8322, CSAF 2.0
+// §7.1.20) that names a document and its time.
+type rolieEntry struct {
+	Link []struct {
+		Rel  string `json:"rel"`
+		Href string `json:"href"`
+	} `json:"link"`
+	Updated string `json:"updated"`
+	Content struct {
+		Src string `json:"src"`
+	} `json:"content"`
 }
 
-// parseROLIE reads a ROLIE JSON feed. An entry's document is its content.src,
-// or else its link with rel "self"; its time is updated. Entries with neither a
-// document nor a readable time are skipped and counted.
-func parseROLIE(r io.Reader) (entries []indexEntry, skipped int, err error) {
-	var f rolieFeed
-	if err := json.NewDecoder(r).Decode(&f); err != nil {
-		return nil, 0, fmt.Errorf("parse ROLIE feed: %w", err)
-	}
-	if f.Feed == nil {
-		return nil, 0, errors.New("parse ROLIE feed: no feed object")
-	}
-	for _, e := range f.Feed.Entry {
-		ref := strings.TrimSpace(e.Content.Src)
-		if ref == "" {
-			for _, l := range e.Link {
-				if l.Rel == "self" {
-					ref = strings.TrimSpace(l.Href)
-					break
+// parseROLIE reads a ROLIE JSON feed, {"feed": {..., "entry": [...]}}, one
+// entry at a time (FEED-1), so the entry limit bounds memory as well as work.
+// An entry's document is its content.src, or else its link with rel "self";
+// its time is updated. Entries with neither a document nor a readable time
+// are skipped and counted. More than limit entries fail the parse.
+func parseROLIE(r io.Reader, limit int) (entries []indexEntry, skipped int, err error) {
+	dec := json.NewDecoder(r)
+	sawFeed := false
+	err = walkJSONObject(dec, func(key string) (bool, error) {
+		if key != "feed" {
+			return false, nil
+		}
+		sawFeed = true
+		return true, walkJSONObject(dec, func(key string) (bool, error) {
+			if key != "entry" {
+				return false, nil
+			}
+			if err := expectDelim(dec, '['); err != nil {
+				return true, err
+			}
+			for count := 0; dec.More(); count++ {
+				if count == limit {
+					return true, errTooManyEntries(limit)
+				}
+				var e rolieEntry
+				if err := dec.Decode(&e); err != nil {
+					return true, err
+				}
+				if ref, updated, ok := e.document(); ok {
+					entries = append(entries, indexEntry{Ref: ref, Updated: updated})
+				} else {
+					skipped++
 				}
 			}
-		}
-		updated, terr := time.Parse(time.RFC3339Nano, strings.TrimSpace(e.Updated))
-		if ref == "" || terr != nil {
-			skipped++
-			continue
-		}
-		entries = append(entries, indexEntry{Ref: ref, Updated: updated.UTC()})
+			return true, expectDelim(dec, ']')
+		})
+	})
+	if err != nil {
+		return nil, 0, fmt.Errorf("parse ROLIE feed: %w", err)
+	}
+	if !sawFeed {
+		return nil, 0, errors.New("parse ROLIE feed: no feed object")
 	}
 	return entries, skipped, nil
+}
+
+// document returns the entry's document reference and time, and whether it
+// has both.
+func (e rolieEntry) document() (string, time.Time, bool) {
+	ref := strings.TrimSpace(e.Content.Src)
+	if ref == "" {
+		for _, l := range e.Link {
+			if l.Rel == "self" {
+				ref = strings.TrimSpace(l.Href)
+				break
+			}
+		}
+	}
+	updated, err := time.Parse(time.RFC3339Nano, strings.TrimSpace(e.Updated))
+	if ref == "" || err != nil {
+		return "", time.Time{}, false
+	}
+	return ref, updated.UTC(), true
+}
+
+// walkJSONObject reads one JSON object from dec, calling member for each key
+// with the decoder positioned at its value. member returns true when it read
+// the value itself; otherwise the value is skipped.
+func walkJSONObject(dec *json.Decoder, member func(key string) (bool, error)) error {
+	if err := expectDelim(dec, '{'); err != nil {
+		return err
+	}
+	for dec.More() {
+		tok, err := dec.Token()
+		if err != nil {
+			return err
+		}
+		key, ok := tok.(string)
+		if !ok {
+			return fmt.Errorf("expected an object key, got %v", tok)
+		}
+		read, err := member(key)
+		if err != nil {
+			return err
+		}
+		if !read {
+			if err := skipJSONValue(dec); err != nil {
+				return err
+			}
+		}
+	}
+	return expectDelim(dec, '}')
+}
+
+// skipJSONValue reads past one JSON value token by token, without holding it.
+func skipJSONValue(dec *json.Decoder) error {
+	depth := 0
+	for {
+		tok, err := dec.Token()
+		if err != nil {
+			return err
+		}
+		if d, ok := tok.(json.Delim); ok {
+			if d == '{' || d == '[' {
+				depth++
+			} else {
+				depth--
+			}
+		}
+		if depth == 0 {
+			return nil
+		}
+	}
+}
+
+// expectDelim reads the next token and fails unless it is want.
+func expectDelim(dec *json.Decoder, want json.Delim) error {
+	tok, err := dec.Token()
+	if err != nil {
+		return err
+	}
+	if d, ok := tok.(json.Delim); !ok || d != want {
+		return fmt.Errorf("expected %q, got %v", want, tok)
+	}
+	return nil
 }
 
 // rssDateLayouts are the pubDate forms RSS 2.0 feeds use (RFC 822 dates with
@@ -119,10 +221,11 @@ func parseRSSDate(s string) (time.Time, error) {
 // item's document is the text of its linkElement child in namespace linkNS
 // (the empty string for an element with no namespace); its time is pubDate.
 // Items missing either are skipped and counted. A file whose root element is
-// not rss fails the parse.
-func parseRSS(r io.Reader, linkElement, linkNS string) (entries []indexEntry, skipped int, err error) {
+// not rss, or with more than limit items, fails the parse.
+func parseRSS(r io.Reader, linkElement, linkNS string, limit int) (entries []indexEntry, skipped int, err error) {
 	dec := xml.NewDecoder(r)
 	sawRoot := false
+	items := 0
 	for {
 		tok, err := dec.Token()
 		if errors.Is(err, io.EOF) {
@@ -148,6 +251,10 @@ func parseRSS(r io.Reader, linkElement, linkNS string) (entries []indexEntry, sk
 		if start.Name.Local != "item" || start.Name.Space != "" {
 			continue
 		}
+		if items == limit {
+			return nil, 0, errTooManyEntries(limit)
+		}
+		items++
 		ref, pubDate, err := readRSSItem(dec, linkElement, linkNS)
 		if err != nil {
 			return nil, 0, err

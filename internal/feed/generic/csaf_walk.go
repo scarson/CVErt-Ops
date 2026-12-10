@@ -34,9 +34,10 @@ type csafCursor struct {
 	Index string `json:"index"`
 	// Docs is the ledger: one record per listed document, keyed by its URL.
 	Docs map[string]ledgerEntry `json:"docs,omitempty"`
-	// Pass lists the documents an RSS pass has visited. RSS dates do not
-	// change when a document is revised, so each pass visits every document.
-	Pass []string `json:"pass,omitempty"`
+	// PassID numbers the current pass over the index. A document visited in
+	// this pass is not a candidate again until the pass ends, so documents
+	// re-stamped before every run cannot keep the ones after them waiting.
+	PassID int `json:"pass_id,omitempty"`
 	// Doc, DocHash and Offset describe a document split across pages: its URL,
 	// its content hash and how many of its patches earlier pages returned.
 	Doc     string `json:"doc,omitempty"`
@@ -50,6 +51,7 @@ type ledgerEntry struct {
 	E string `json:"e,omitempty"` // ETag
 	M string `json:"m,omitempty"` // Last-Modified
 	H string `json:"h,omitempty"` // content hash (csafDocument.hash)
+	P int    `json:"p,omitempty"` // the pass that visited it
 }
 
 // listedDoc is an index entry resolved to an allowed document URL.
@@ -59,9 +61,11 @@ type listedDoc struct {
 }
 
 // fetchCSAFIndex returns the next page of a CSAF index feed. A page visits
-// candidates oldest first, by (index time, URL): every listed document whose
-// index time differs from the ledger's (changes.csv, ROLIE), or every document
-// not yet visited in the current pass (RSS). A visit is a conditional request;
+// candidates oldest first, by (index time, URL): the listed documents not yet
+// visited in the current pass whose index time differs from the ledger's
+// (changes.csv, ROLIE), or all of them (RSS, whose dates do not change when a
+// document is revised). The pass ends when no candidate is left. A visit is a
+// conditional request;
 // a document whose content hash is unchanged returns no patches. A page ends
 // after DocumentsPerPage visits or once it holds PatchesPerPage patches, and a
 // document with more patches than fit is continued on the next page.
@@ -85,14 +89,16 @@ func (a *Adapter) fetchCSAFIndex(ctx context.Context, cursorJSON json.RawMessage
 	if cur.Docs == nil {
 		cur.Docs = make(map[string]ledgerEntry)
 	}
+	if cur.PassID == 0 {
+		cur.PassID = 1 // a document with no ledger record has P 0
+	}
 
 	listed, err := a.listDocuments(ctx, index)
 	if err != nil {
 		return nil, err
 	}
 
-	// The ledger and pass hold listed documents only, so they stay the size of
-	// the index.
+	// The ledger holds listed documents only, so it stays the size of the index.
 	listedURLs := make(map[string]struct{}, len(listed))
 	for _, d := range listed {
 		listedURLs[d.url] = struct{}{}
@@ -102,22 +108,17 @@ func (a *Adapter) fetchCSAFIndex(ctx context.Context, cursorJSON json.RawMessage
 			delete(cur.Docs, u)
 		}
 	}
-	cur.Pass = slices.DeleteFunc(cur.Pass, func(u string) bool { _, ok := listedURLs[u]; return !ok })
 	if _, ok := listedURLs[cur.Doc]; !ok {
 		cur.Doc, cur.DocHash, cur.Offset = "", "", 0
 	}
 
-	inPass := make(map[string]struct{}, len(cur.Pass))
-	for _, u := range cur.Pass {
-		inPass[u] = struct{}{}
-	}
 	var candidates []listedDoc
 	for _, d := range listed {
-		if index == csafIndexRSS {
-			if _, visited := inPass[d.url]; !visited {
-				candidates = append(candidates, d)
-			}
-		} else if cur.Docs[d.url].T != d.updated.Format(time.RFC3339Nano) {
+		rec := cur.Docs[d.url]
+		if rec.P == cur.PassID {
+			continue // visited in this pass
+		}
+		if index == csafIndexRSS || rec.T != d.updated.Format(time.RFC3339Nano) {
 			candidates = append(candidates, d)
 		}
 	}
@@ -157,7 +158,7 @@ func (a *Adapter) fetchCSAFIndex(ctx context.Context, cursorJSON json.RawMessage
 		if err != nil {
 			return nil, err
 		}
-		done := ledgerEntry{T: d.updated.Format(time.RFC3339Nano), E: visit.etag, M: visit.lastModified, H: prev.H}
+		done := ledgerEntry{T: d.updated.Format(time.RFC3339Nano), E: visit.etag, M: visit.lastModified, H: prev.H, P: cur.PassID}
 
 		if visit.doc != nil && (resuming || visit.doc.hash != prev.H) {
 			start := 0
@@ -181,14 +182,11 @@ func (a *Adapter) fetchCSAFIndex(ctx context.Context, cursorJSON json.RawMessage
 			cur.Doc, cur.DocHash, cur.Offset = "", "", 0
 		}
 		cur.Docs[d.url] = done
-		if index == csafIndexRSS {
-			cur.Pass = append(cur.Pass, d.url)
-		}
 	}
 
 	allVisited := cur.Doc == "" && visited == len(candidates)
 	if allVisited {
-		cur.Pass = nil // the RSS pass is complete
+		cur.PassID++ // the pass is complete
 	}
 	lastPage := allVisited || len(patches) == 0
 	nextCursor, err := json.Marshal(cur)
@@ -220,19 +218,16 @@ func (a *Adapter) listDocuments(ctx context.Context, index string) ([]listedDoc,
 	var skipped int
 	switch index {
 	case csafIndexChangesCSV:
-		entries, skipped, err = parseChangesCSV(body)
+		entries, skipped, err = parseChangesCSV(body, maxIndexEntries)
 	case csafIndexROLIE:
-		entries, skipped, err = parseROLIE(body)
+		entries, skipped, err = parseROLIE(body, maxIndexEntries)
 	case csafIndexRSS:
-		entries, skipped, err = parseRSS(body, a.cfg.CSAF.LinkElement, a.cfg.CSAF.LinkNamespace)
+		entries, skipped, err = parseRSS(body, a.cfg.CSAF.LinkElement, a.cfg.CSAF.LinkNamespace, maxIndexEntries)
 	default:
 		return nil, fmt.Errorf("generic %s: unknown csaf index %q", a.cfg.Name, index)
 	}
 	if err != nil {
 		return nil, fmt.Errorf("generic %s: %w", a.cfg.Name, err)
-	}
-	if len(entries) > maxIndexEntries {
-		return nil, fmt.Errorf("generic %s: index lists %d documents, more than %d", a.cfg.Name, len(entries), maxIndexEntries)
 	}
 
 	base, err := url.Parse(a.cfg.URL)
@@ -303,7 +298,7 @@ func (a *Adapter) visitDocument(ctx context.Context, docURL string, prev ledgerE
 			header.Set("If-Modified-Since", prev.M)
 		}
 	}
-	resp, err := a.get(ctx, docURL, header)
+	resp, err := a.get(context.WithValue(ctx, documentRequestKey{}, true), docURL, header)
 	if err != nil {
 		return nil, fmt.Errorf("generic %s: fetch %s: %w", a.cfg.Name, docURL, err)
 	}
@@ -367,15 +362,26 @@ func (c *cappedReader) Read(p []byte) (int, error) {
 	return n, err
 }
 
-// sameOriginHTTPSRedirects is a CheckRedirect policy: a redirect must stay
-// https on the origin of the first request.
-func sameOriginHTTPSRedirects(req *http.Request, via []*http.Request) error {
+// documentRequestKey marks the context of a request for a document listed by
+// the index, so the redirect policy applies the document URL rules to it.
+type documentRequestKey struct{}
+
+// checkCSAFRedirect is the CheckRedirect policy of a CSAF index feed: a
+// redirect must stay https on the origin of the first request, and a
+// document's redirect must also stay under csaf.document_prefix, which keeps a
+// document on a shared host from sending the feed's credentials to another
+// publisher's path.
+func (a *Adapter) checkCSAFRedirect(req *http.Request, via []*http.Request) error {
 	if len(via) >= 5 {
 		return errors.New("stopped after 5 redirects")
 	}
 	first := via[0].URL
 	if req.URL.Scheme != "https" || req.URL.Host != first.Host || req.URL.User != nil {
 		return fmt.Errorf("redirect from %s to %s leaves the https origin", first.Redacted(), req.URL.Redacted())
+	}
+	if req.Context().Value(documentRequestKey{}) != nil && a.cfg.CSAF.DocumentPrefix != "" &&
+		!strings.HasPrefix(req.URL.String(), a.cfg.CSAF.DocumentPrefix) {
+		return fmt.Errorf("redirect from %s to %s leaves csaf.document_prefix", first.Redacted(), req.URL.Redacted())
 	}
 	return nil
 }

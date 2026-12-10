@@ -53,7 +53,7 @@ type Adapter struct {
 // NewAdapter creates a generic feed adapter from a parsed config.
 // Pass nil client to use a default client with the configured timeout.
 // Requests carry the project User-Agent. A CSAF feed with an index follows
-// only redirects that stay https on the same origin.
+// only redirects that stay https on the same origin (checkCSAFRedirect).
 func NewAdapter(cfg *Config, client *http.Client) *Adapter {
 	timeout := 30 * time.Second
 	if d, err := time.ParseDuration(cfg.Timeout); err == nil && d > 0 {
@@ -71,22 +71,23 @@ func NewAdapter(cfg *Config, client *http.Client) *Adapter {
 		client = &c
 	}
 	client = feed.WrapClientWithUA(client)
-	if cfg.Format == "csaf" && cfg.csafIndex() != csafIndexDocument {
-		client.CheckRedirect = sameOriginHTTPSRedirects
-	}
 
 	rl := float64(1)
 	if cfg.RateLimit > 0 {
 		rl = cfg.RateLimit
 	}
 
-	return &Adapter{
+	a := &Adapter{
 		cfg:             cfg,
 		client:          client,
 		rateLimiter:     rate.NewLimiter(rate.Limit(rl), 1),
 		maxBody:         maxResponseSize,
 		emptyPageBudget: defaultEmptyPageBudget,
 	}
+	if cfg.Format == "csaf" && cfg.csafIndex() != csafIndexDocument {
+		client.CheckRedirect = a.checkCSAFRedirect
+	}
+	return a
 }
 
 // Fetch retrieves one page of CVE data from the configured URL. It implements

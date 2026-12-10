@@ -237,6 +237,76 @@ func TestCSAFWalk_EmptyStretchPastBudgetEndsTheRunAndResumes(t *testing.T) {
 	assert.Equal(t, []string{"/csaf/b.json"}, site.docRequests(), "the visit to a was kept")
 }
 
+func TestCSAFWalk_DraftPublishedLaterIsMerged(t *testing.T) {
+	t.Parallel()
+	draft := strings.Replace(csafDoc("A", "CVE-2026-0001"), `"status": "final"`, `"status": "draft"`, 1)
+	site := newVendorSite(t)
+	site.set("a.json,2026-12-01T00:00:00Z\n", map[string]string{"/csaf/a.json": draft})
+	a := site.adapter(csafIndexChangesCSV, nil)
+	pages, cursor := fetchAll(t, a, nil)
+	assert.Equal(t, [][]string{{}}, pages, "a draft is not merged")
+
+	// Published with the same vulnerabilities: only the status changed.
+	site.set("a.json,2026-12-02T00:00:00Z\n", map[string]string{"/csaf/a.json": csafDoc("A", "CVE-2026-0001")})
+	pages, _ = fetchAll(t, a, cursor)
+	assert.Equal(t, [][]string{{"CVE-2026-0001"}}, pages)
+}
+
+func TestCSAFWalk_RestampsEveryRunStillReachTheTail(t *testing.T) {
+	t.Parallel()
+	// A vendor that re-stamps its whole index before every run must not keep
+	// the same leading documents in front of a changed one at the end.
+	site := newVendorSite(t)
+	docs := map[string]string{}
+	for _, n := range []string{"a", "b", "c", "d"} {
+		docs["/csaf/"+n+".json"] = csafDoc(strings.ToUpper(n), "CVE-2026-000"+map[string]string{"a": "1", "b": "2", "c": "3", "d": "4"}[n])
+	}
+	index := func(day int) string {
+		return fmt.Sprintf("a.json,2026-12-%02dT00:00:00Z\nb.json,2026-12-%02dT00:00:01Z\nc.json,2026-12-%02dT00:00:02Z\nd.json,2026-12-%02dT00:00:03Z\n", day, day, day, day)
+	}
+	site.set(index(1), docs)
+	a := site.adapter(csafIndexChangesCSV, nil)
+	_, cursor := fetchAll(t, a, nil)
+
+	// d changes; then every run re-stamps everything and has time for one
+	// visit to an unchanged document.
+	site.set(index(2), map[string]string{"/csaf/d.json": csafDoc("D", "CVE-2026-0004", "CVE-2026-0005")})
+	a.emptyPageBudget = 0
+	var merged []string
+	for run := 0; run < 4 && len(merged) == 0; run++ {
+		site.set(index(3+run), nil)
+		res, err := a.Fetch(context.Background(), cursor)
+		require.NoError(t, err)
+		merged = cveIDs(res.Patches)
+		cursor = res.NextCursor
+	}
+	assert.Equal(t, []string{"CVE-2026-0004", "CVE-2026-0005"}, merged, "the changed document is reached within one pass")
+}
+
+func TestCSAFWalk_DocumentRedirectMustStayUnderPrefix(t *testing.T) {
+	t.Parallel()
+	site := newVendorSite(t)
+	site.srv.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/vendor/csaf/index":
+			fmt.Fprint(w, "a.json,2026-12-01T00:00:00Z\n")
+		case "/vendor/csaf/a.json":
+			// Same origin, another publisher's path on a shared host.
+			http.Redirect(w, r, "/other-tenant/a.json", http.StatusFound)
+		default:
+			fmt.Fprint(w, csafDoc("X", "CVE-2026-0001"))
+		}
+	})
+	cfg := &Config{
+		Name: "vendor", URL: site.srv.URL + "/vendor/csaf/index", Format: "csaf", RateLimit: 1000, Timeout: "5s",
+		CSAF: CSAFConfig{Index: csafIndexChangesCSV, DocumentPrefix: site.srv.URL + "/vendor/"},
+	}
+	require.NoError(t, cfg.Validate())
+	_, err := NewAdapter(cfg, site.srv.Client()).Fetch(context.Background(), nil)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "redirect")
+}
+
 func TestCSAFWalk_LateEntryWithOlderTimeIsRead(t *testing.T) {
 	t.Parallel()
 	site := newVendorSite(t)

@@ -24,7 +24,7 @@ func TestParseChangesCSV_QuotedAndUnquotedRows(t *testing.T) {
 2026/cisco-sa-vmanage-xss-zqkhp9w9.json,2026-12-10T06:05:59Z
 "2022/sevd-2022-130-01.json","2022-05-10T00:00:00.00Z"
 `
-	entries, skipped, err := parseChangesCSV(strings.NewReader(body))
+	entries, skipped, err := parseChangesCSV(strings.NewReader(body), maxIndexEntries)
 	if err != nil {
 		t.Fatalf("parseChangesCSV: %v", err)
 	}
@@ -41,7 +41,7 @@ func TestParseChangesCSV_QuotedAndUnquotedRows(t *testing.T) {
 
 func TestParseChangesCSV_SkipsRowsWithUnreadableTime(t *testing.T) {
 	body := "2026/a.json,not-a-time\n2026/b.json,2026-12-10T06:05:59Z\n2026/c.json,\n"
-	entries, skipped, err := parseChangesCSV(strings.NewReader(body))
+	entries, skipped, err := parseChangesCSV(strings.NewReader(body), maxIndexEntries)
 	if err != nil {
 		t.Fatalf("parseChangesCSV: %v", err)
 	}
@@ -54,7 +54,7 @@ func TestParseChangesCSV_SkipsRowsWithUnreadableTime(t *testing.T) {
 func TestParseChangesCSV_RejectsWrongColumnCount(t *testing.T) {
 	// An HTML error page served with status 200 must fail the run, not read as
 	// an empty index.
-	_, _, err := parseChangesCSV(strings.NewReader("<HTML><HEAD>\n<TITLE>Access Denied</TITLE>\n"))
+	_, _, err := parseChangesCSV(strings.NewReader("<HTML><HEAD>\n<TITLE>Access Denied</TITLE>\n"), maxIndexEntries)
 	if err == nil {
 		t.Fatal("parseChangesCSV accepted an HTML page")
 	}
@@ -73,7 +73,7 @@ func TestParseROLIE_ContentSrcAndSelfLink(t *testing.T) {
 	            {"rel": "hash", "href": "https://example.test/ssa-008010.json.sha512"}],
 	   "updated": "2026-12-08T00:00:00Z"}
 	]}}`
-	entries, skipped, err := parseROLIE(strings.NewReader(body))
+	entries, skipped, err := parseROLIE(strings.NewReader(body), maxIndexEntries)
 	if err != nil {
 		t.Fatalf("parseROLIE: %v", err)
 	}
@@ -92,7 +92,7 @@ func TestParseROLIE_SkipsEntriesWithoutDocumentOrTime(t *testing.T) {
 	  {"id": "b", "link": [{"rel": "self", "href": "https://example.test/b.json"}]},
 	  {"id": "c", "link": [{"rel": "self", "href": "https://example.test/c.json"}], "updated": "2026-12-08T00:00:00Z"}
 	]}}`
-	entries, skipped, err := parseROLIE(strings.NewReader(body))
+	entries, skipped, err := parseROLIE(strings.NewReader(body), maxIndexEntries)
 	if err != nil {
 		t.Fatalf("parseROLIE: %v", err)
 	}
@@ -103,7 +103,7 @@ func TestParseROLIE_SkipsEntriesWithoutDocumentOrTime(t *testing.T) {
 }
 
 func TestParseROLIE_RejectsDocumentWithoutFeed(t *testing.T) {
-	if _, _, err := parseROLIE(strings.NewReader(`{"document": {}}`)); err == nil {
+	if _, _, err := parseROLIE(strings.NewReader(`{"document": {}}`), maxIndexEntries); err == nil {
 		t.Fatal("parseROLIE accepted JSON with no feed object")
 	}
 }
@@ -123,7 +123,7 @@ func TestParseRSS_PlainLink(t *testing.T) {
     <guid isPermaLink="false">CSPUNov2026</guid>
   </item>
 </channel></rss>`
-	entries, skipped, err := parseRSS(strings.NewReader(body), "link", "")
+	entries, skipped, err := parseRSS(strings.NewReader(body), "link", "", maxIndexEntries)
 	if err != nil {
 		t.Fatalf("parseRSS: %v", err)
 	}
@@ -146,7 +146,7 @@ func TestParseRSS_NamespacedLink(t *testing.T) {
 <csaf:link>https://filestore.fortinet.com/fortiguard/psirt/csaf_x_fg-ir-26-290.json</csaf:link>
 <cvrf:link>https://fortiguard.fortinet.com/psirt/cvrf/FG-IR-26-290</cvrf:link></item>
 </channel></rss>`
-	entries, _, err := parseRSS(strings.NewReader(body), "link", "https://fortiguard.fortinet.com/rss/ns/csaf")
+	entries, _, err := parseRSS(strings.NewReader(body), "link", "https://fortiguard.fortinet.com/rss/ns/csaf", maxIndexEntries)
 	if err != nil {
 		t.Fatalf("parseRSS: %v", err)
 	}
@@ -162,7 +162,7 @@ func TestParseRSS_SkipsItemsWithoutLinkOrDate(t *testing.T) {
 <item><pubDate>Tue, 17 Nov 2026 13:00:00 -0700</pubDate></item>
 <item><link>https://example.test/c.json</link><pubDate>Tue, 17 Nov 2026 13:00:00 GMT</pubDate></item>
 </channel></rss>`
-	entries, skipped, err := parseRSS(strings.NewReader(body), "link", "")
+	entries, skipped, err := parseRSS(strings.NewReader(body), "link", "", maxIndexEntries)
 	if err != nil {
 		t.Fatalf("parseRSS: %v", err)
 	}
@@ -173,9 +173,50 @@ func TestParseRSS_SkipsItemsWithoutLinkOrDate(t *testing.T) {
 }
 
 func TestParseRSS_RejectsNonRSS(t *testing.T) {
-	if _, _, err := parseRSS(strings.NewReader(`<html><body>Access Denied</body></html>`), "link", ""); err == nil {
+	if _, _, err := parseRSS(strings.NewReader(`<html><body>Access Denied</body></html>`), "link", "", maxIndexEntries); err == nil {
 		t.Fatal("parseRSS accepted an HTML page")
 	}
+}
+
+func TestParsers_EntryLimitCountsUnreadableEntries(t *testing.T) {
+	// The limit bounds the work a large index causes, so entries that are
+	// skipped count against it too.
+	csvBody := "a.json,2026-12-01T00:00:00Z\nb.json,bad\nc.json,bad\n"
+	rolieBody := `{"feed": {"entry": [
+		{"link": [{"rel": "self", "href": "https://example.test/a.json"}], "updated": "2026-12-01T00:00:00Z"},
+		{"updated": "2026-12-01T00:00:00Z"}, {}]}}`
+	rssBody := `<rss version="2.0"><channel>
+<item><link>https://example.test/a.json</link><pubDate>Tue, 17 Nov 2026 13:00:00 -0700</pubDate></item>
+<item></item><item></item></channel></rss>`
+
+	cases := map[string]func(limit int) error{
+		"changes.csv": func(limit int) error { _, _, err := parseChangesCSV(strings.NewReader(csvBody), limit); return err },
+		"rolie":       func(limit int) error { _, _, err := parseROLIE(strings.NewReader(rolieBody), limit); return err },
+		"rss": func(limit int) error {
+			_, _, err := parseRSS(strings.NewReader(rssBody), "link", "", limit)
+			return err
+		},
+	}
+	for name, parse := range cases {
+		if err := parse(3); err != nil {
+			t.Errorf("%s: 3 entries within a limit of 3: %v", name, err)
+		}
+		if err := parse(2); err == nil || !strings.Contains(err.Error(), "more than 2") {
+			t.Errorf("%s: 3 entries over a limit of 2: err = %v", name, err)
+		}
+	}
+}
+
+func TestParseROLIE_FeedKeyAfterOtherKeys(t *testing.T) {
+	// The entries are read as a stream, wherever the feed object sits.
+	body := `{"x": [1, {"y": 2}], "feed": {"id": "f", "link": [{"rel": "self", "href": "z"}], "entry": [
+		{"link": [{"rel": "self", "href": "https://example.test/a.json"}], "updated": "2026-12-01T00:00:00Z"}
+	], "updated": "2026-12-02T00:00:00Z"}}`
+	entries, _, err := parseROLIE(strings.NewReader(body), maxIndexEntries)
+	if err != nil {
+		t.Fatalf("parseROLIE: %v", err)
+	}
+	assertEntries(t, entries, []indexEntry{{Ref: "https://example.test/a.json", Updated: mustTime(t, "2026-12-01T00:00:00Z")}})
 }
 
 func assertEntries(t *testing.T, got, want []indexEntry) {

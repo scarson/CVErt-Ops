@@ -58,11 +58,16 @@ func documentPatches(body []byte, docURL string) (*csafDocument, error) {
 		return nil, fmt.Errorf("csaf: %d vulnerabilities parsed, %d published", len(doc.Vulnerabilities), len(rawVulns))
 	}
 
+	// The hash covers the vulnerabilities and whether the document is a draft,
+	// so a draft published unchanged reads as new content.
 	var compact bytes.Buffer
 	if len(published.Vulnerabilities) > 0 {
 		if err := json.Compact(&compact, published.Vulnerabilities); err != nil {
 			return nil, fmt.Errorf("csaf: compact vulnerabilities: %w", err)
 		}
+	}
+	if isDraft(doc.DocumentMeta.Tracking) {
+		compact.WriteString("\x00draft")
 	}
 	sum := sha256.Sum256(compact.Bytes())
 
@@ -88,7 +93,7 @@ func documentPatches(body []byte, docURL string) (*csafDocument, error) {
 // status "draft" yields nothing.
 func csafToPatches(doc *csaf.Document, rawVulns []json.RawMessage, trackingID, docURL string) []feed.CanonicalPatch {
 	tracking := doc.DocumentMeta.Tracking
-	if strings.EqualFold(strings.TrimSpace(tracking.Status), "draft") {
+	if isDraft(tracking) {
 		return nil
 	}
 	published := feed.ParseTimePtr(tracking.InitialReleaseDate)
@@ -121,7 +126,7 @@ func csafToPatches(doc *csaf.Document, rawVulns []json.RawMessage, trackingID, d
 		var raws []json.RawMessage
 		for _, i := range byCVE[cveID] {
 			vuln := doc.Vulnerabilities[i]
-			raws = append(raws, rawVulns[i])
+			raws = append(raws, withoutNullCharacters(rawVulns[i]))
 			if p.DescriptionPrimary == nil {
 				p.DescriptionPrimary = csafDescription(vuln)
 			}
@@ -157,6 +162,58 @@ func csafToPatches(doc *csaf.Document, rawVulns []json.RawMessage, trackingID, d
 		patches = append(patches, p)
 	}
 	return patches
+}
+
+// isDraft reports whether a CSAF document's tracking status is draft.
+func isDraft(tracking csaf.Tracking) bool {
+	return strings.EqualFold(strings.TrimSpace(tracking.Status), "draft")
+}
+
+// withoutNullCharacters returns raw with U+0000 removed from every string and
+// object key. Postgres jsonb rejects U+0000 (pitfall DB-10), and the raw
+// payload keeps fields the parser does not model, which StripNullBytes on the
+// patch's own fields does not reach. raw is decoded and encoded again, so an
+// escaped backslash followed by "u0000" stays text. If raw cannot be decoded
+// it is returned unchanged; it came from a document that already parsed.
+func withoutNullCharacters(raw json.RawMessage) json.RawMessage {
+	if !bytes.Contains(raw, []byte(`u0000`)) {
+		return raw
+	}
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.UseNumber()
+	var v any
+	if err := dec.Decode(&v); err != nil {
+		return raw
+	}
+	var out bytes.Buffer
+	enc := json.NewEncoder(&out)
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(stripNullCharacters(v)); err != nil {
+		return raw
+	}
+	return json.RawMessage(bytes.TrimSuffix(out.Bytes(), []byte("\n")))
+}
+
+// stripNullCharacters removes U+0000 from the strings and keys of a decoded
+// JSON value.
+func stripNullCharacters(v any) any {
+	switch t := v.(type) {
+	case string:
+		return strings.ReplaceAll(t, "\x00", "")
+	case []any:
+		for i := range t {
+			t[i] = stripNullCharacters(t[i])
+		}
+		return t
+	case map[string]any:
+		out := make(map[string]any, len(t))
+		for k, val := range t {
+			out[strings.ReplaceAll(k, "\x00", "")] = stripNullCharacters(val)
+		}
+		return out
+	default:
+		return v
+	}
 }
 
 // csafRawPayload is the raw payload stored for one CVE of a CSAF document: the

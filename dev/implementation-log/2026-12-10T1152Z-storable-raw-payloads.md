@@ -18,7 +18,7 @@ One such string in any field, modeled or not, failed the merge and stopped the f
 
 ## Decisions
 
-- **Fixed in merge, not in each adapter.** Every raw payload passes through merge step 3: all feeds, bulk import and the ingest API. Fixing it there covers the three named adapters, the ingest API, and any later adapter that keeps upstream bytes. GHSA, KEV, NVD and MSRC re-marshal decoded structs and were not affected.
+- **Fixed in merge, not in each adapter.** Every raw payload passes through merge step 3: all feeds, bulk import and the ingest API. Fixing it there covers the three named adapters, the ingest API, and any later adapter that keeps upstream bytes. GHSA, KEV, NVD and MSRC re-marshal decoded structs for their raw payloads. That repairs invalid UTF-8 and unpaired surrogates, but the encoder writes a decoded U+0000 back as an escape, so a NUL in an unmodeled field (for example a KEV `shortDescription`) failed their merges too. This fix covers them as well.
 - **Undecodable payload: skip, not fail.** Merge used to fail with 22P02 on a payload that is not JSON. The payload is optional audit data, and the patch's modeled fields are already valid, so failing the feed for it would trade CVE data for debugging data.
 
 ## Tests
@@ -43,6 +43,10 @@ The generic merge tests now also check that the raw payload row is stored, so a 
 ## Review round 2 (codex)
 
 One finding, fixed. The exponent cap (131072) rejected numbers Postgres stores, such as `0e131073` and `0.01e131073`. Postgres's parser rejects only exponents above INT_MAX/2 and then checks the resulting digits. My first guess at that bound (exponents of INT_MAX/2 or more) was also wrong. A throwaway `postgres:18-alpine` container showed `0e1073741823` is accepted and `0e1073741824` is not. `TestIngest_RawPayloadNumberLimits` now also casts each case with `$1::text::jsonb`, so every expectation, stored or not, is checked against Postgres and not only against `numericStorable`.
+
+## Review round 3 (codex)
+
+Approved. Its differential probe of 5,778 number spellings matched Postgres 18 on every one. The one finding was in this log: it said GHSA, KEV, NVD and MSRC were not affected, which is wrong for U+0000. Corrected above.
 
 ## Docs
 

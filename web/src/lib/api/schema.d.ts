@@ -2638,9 +2638,9 @@ export interface components {
             role: string;
             /**
              * @description What the key may call. full: every route its role allows. watch: only watchlist upkeep and read routes; a watch key must have role member, and other routes answer 403 with problem type urn:cvert:error:key_scope. Omitted or null means full.
-             * @enum {string}
+             * @enum {string|null}
              */
-            scope?: "full" | "watch";
+            scope?: "full" | "watch" | null;
         };
         CreateAPIKeyResponse: {
             /**

@@ -2072,7 +2072,10 @@
               "full",
               "watch"
             ],
-            "type": "string"
+            "type": [
+              "string",
+              "null"
+            ]
           }
         },
         "required": [

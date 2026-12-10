@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 
@@ -538,6 +539,41 @@ func TestOpenAPISpec_SSOCreateScopesOptional(t *testing.T) {
 		if r == "scopes" {
 			t.Errorf("required = %v, want scopes optional", required)
 		}
+	}
+}
+
+// TestOpenAPISpec_APIKeyScopeOptionalAndNullable verifies that the API key create body
+// documents scope as optional and nullable: the handler treats an omitted or null scope as full.
+func TestOpenAPISpec_APIKeyScopeOptionalAndNullable(t *testing.T) {
+	spec := buildOpenAPISpec(t)
+	schemas := spec["components"].(map[string]any)["schemas"].(map[string]any)
+
+	s, ok := schemas["CreateAPIKeyBody"].(map[string]any)
+	if !ok {
+		t.Fatal("schema CreateAPIKeyBody missing from spec")
+	}
+	required, _ := s["required"].([]any)
+	if slices.Contains(required, any("scope")) {
+		t.Errorf("required = %v, want scope optional", required)
+	}
+	prop, ok := s["properties"].(map[string]any)["scope"].(map[string]any)
+	if !ok {
+		t.Fatal("property scope missing from CreateAPIKeyBody")
+	}
+	if got := fmt.Sprint(prop["type"]); got != "[string null]" {
+		t.Errorf("type = %s, want [string null]", got)
+	}
+	if got := fmt.Sprint(prop["enum"]); got != "[full watch]" {
+		t.Errorf("enum = %s, want [full watch]", got)
+	}
+
+	spec30 := fetchSpec(t, newOpenAPITestHandler(t), "/api/v1/openapi-3.0.json")
+	prop30, ok := spec30["components"].(map[string]any)["schemas"].(map[string]any)["CreateAPIKeyBody"].(map[string]any)["properties"].(map[string]any)["scope"].(map[string]any)
+	if !ok {
+		t.Fatal("property scope missing from CreateAPIKeyBody in the OpenAPI 3.0 document")
+	}
+	if prop30["type"] != "string" || prop30["nullable"] != true {
+		t.Errorf("OpenAPI 3.0 scope: type = %v, nullable = %v, want string, true", prop30["type"], prop30["nullable"])
 	}
 }
 

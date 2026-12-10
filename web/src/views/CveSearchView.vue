@@ -118,25 +118,39 @@ function onPrevPage() {
   fetchCves()
 }
 
+// Compares route queries independently of key order.
+function queryKey(urlQuery: LocationQuery): string {
+  return JSON.stringify(Object.entries(urlQuery).sort(([a], [b]) => a.localeCompare(b)))
+}
+
+// The query of the URL updateUrl() is writing, until the route changes. A query the route
+// already has is not recorded: writing it does not change the route.
+let ownUrlWriteKey: string | null = null
+
 function updateUrl() {
   const urlQuery: Record<string, string> = {}
   if (query.value) urlQuery.q = query.value
   if (severity.value) urlQuery.severity = severity.value
   if (kevOnly.value) urlQuery.in_cisa_kev = 'true'
   if (ransomwareOnly.value) urlQuery.kev_ransomware_use = 'true'
+  const key = queryKey(urlQuery)
+  ownUrlWriteKey = key === queryKey(route.query) ? null : key
   router.replace({ query: urlQuery })
 }
 
 // Vue Router reuses this view when only the query changes (a sidebar link, back and forward),
-// so the filters and the filter form follow the URL. A URL written by updateUrl() matches the
-// filters in use and starts no second fetch.
+// so the filters and the filter form follow the URL. A query change the view did not write
+// discards unsubmitted edits in the form, and fetches only if it changes the filters in use.
 watch(
   () => route.query,
   (urlQuery) => {
+    const isOwnWrite = queryKey(urlQuery) === ownUrlWriteKey
+    ownUrlWriteKey = null
+    if (isOwnWrite) return
+    filterFormKey.value++
     const filters = filtersFromQuery(urlQuery)
     if (isApplied(filters)) return
     applyFilters(filters)
-    filterFormKey.value++
     reset()
     fetchCves()
   },

@@ -112,6 +112,21 @@ describe('CveSearchView with a router', () => {
     expect(lastQuery()).toEqual({ limit: 25 })
   })
 
+  it('discards unsubmitted filter edits on navigation that keeps the filters', async () => {
+    const { router, wrapper } = await mountAt('/cves?q=openssl')
+    await wrapper.find('#kev-only-filter').setValue(true)
+
+    mockGET.mockClear()
+    await router.push('/cves?q=openssl&extra=1')
+    await flushPromises()
+
+    expect((wrapper.find('#kev-only-filter').element as HTMLInputElement).checked).toBe(false)
+    expect((wrapper.find('input[type="search"]').element as HTMLInputElement).value).toBe(
+      'openssl',
+    )
+    expect(mockGET).not.toHaveBeenCalled()
+  })
+
   it('applies filters from a URL the view navigates to while mounted', async () => {
     const { router, wrapper } = await mountAt('/cves')
 

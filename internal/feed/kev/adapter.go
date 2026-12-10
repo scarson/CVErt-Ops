@@ -221,9 +221,19 @@ func parseKEV(body interface{ Read([]byte) (int, error) }, stored Cursor) (
 
 		case "vulnerabilities":
 			inVulnArray = true
-			// Consume opening '['.
-			if _, err := dec.Token(); err != nil {
+			// Consume opening '['. Any other value (null, an object, a scalar)
+			// is skipped and leaves arrayRead false, so the stored cursor is kept.
+			open, err := dec.Token()
+			if err != nil {
 				return nil, Cursor{}, fmt.Errorf("consume vulnerabilities '[': %w", err)
+			}
+			if open != json.Delim('[') {
+				if err := skipValue(dec, open); err != nil {
+					return nil, Cursor{}, fmt.Errorf("skip vulnerabilities value: %w", err)
+				}
+				slog.Warn("vulnerabilities is not an array, keeping the stored cursor",
+					"feed", SourceName, "first_token", fmt.Sprint(open))
+				continue
 			}
 
 			// Short-circuit: if catalogVersion matched and the stored rows were
@@ -273,8 +283,12 @@ func parseKEV(body interface{ Read([]byte) (int, error) }, stored Cursor) (
 			}
 
 			// Consume closing ']'.
-			if _, err := dec.Token(); err != nil {
+			closing, err := dec.Token()
+			if err != nil {
 				return nil, Cursor{}, fmt.Errorf("consume vulnerabilities ']': %w", err)
+			}
+			if closing != json.Delim(']') {
+				return nil, Cursor{}, fmt.Errorf("vulnerabilities array closed by %v, want ']'", closing)
 			}
 			_ = inVulnArray // mark navigated
 			arrayRead = true
@@ -297,6 +311,30 @@ func parseKEV(body interface{ Read([]byte) (int, error) }, stored Cursor) (
 		return patches, stored, nil
 	}
 	return patches, Cursor{CatalogVersion: catalogVersion, DateReleased: dateReleased, PatchVersion: patchVersion}, nil
+}
+
+// skipValue consumes the rest of the JSON value whose first token, first, the
+// decoder has already read. A scalar is complete in its one token. An object or
+// array is read to its matching closing delimiter.
+func skipValue(dec *json.Decoder, first json.Token) error {
+	depth := 0
+	for tok := first; ; {
+		if d, ok := tok.(json.Delim); ok {
+			switch d {
+			case '[', '{':
+				depth++
+			case ']', '}':
+				depth--
+			}
+		}
+		if depth == 0 {
+			return nil
+		}
+		var err error
+		if tok, err = dec.Token(); err != nil {
+			return err
+		}
+	}
 }
 
 // recordToPatch converts a KEV record to a CanonicalPatch.

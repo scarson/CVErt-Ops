@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -815,16 +816,29 @@ func TestParseKEV_IncompleteParseKeepsStoredCursor(t *testing.T) {
 	noArray := `{"catalogVersion": "2024.09.03", "dateReleased": "2024-09-03"}`
 	previous := Cursor{CatalogVersion: "2024.09.02", DateReleased: "2024-09-02", PatchVersion: patchVersion}
 
-	tests := []struct {
+	type incompleteCase struct {
 		name        string
 		body        string
 		stored      Cursor
 		wantPatches int
 		wantLog     string
-	}{
+	}
+	tests := []incompleteCase{
 		{"syntax error after an earlier catalogue", syntaxBroken, previous, 1, "syntax error"},
 		{"syntax error with no stored cursor", syntaxBroken, Cursor{}, 1, "syntax error"},
 		{"no vulnerabilities array", noArray, previous, 0, "no complete vulnerabilities array"},
+	}
+	// A vulnerabilities member that is not an array, at the end of the object
+	// and followed by more members, which must still be read.
+	for _, value := range []string{`null`, `{}`, `{"a": [1, {"b": [2]}]}`, `"none"`, `0`} {
+		tests = append(tests,
+			incompleteCase{"vulnerabilities " + value + " last",
+				`{"catalogVersion": "2024.09.03", "dateReleased": "2024-09-03", "vulnerabilities": ` + value + `}`,
+				previous, 0, "vulnerabilities is not an array"},
+			incompleteCase{"vulnerabilities " + value + " first",
+				`{"vulnerabilities": ` + value + `, "catalogVersion": "2024.09.03", "dateReleased": "2024-09-03", "count": 0}`,
+				previous, 0, "vulnerabilities is not an array"},
+		)
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -1275,74 +1289,97 @@ func TestFetch_CursorWithoutPatchVersionEmitsCatalog(t *testing.T) {
 	}
 }
 
-// A fetch whose catalogue breaks off in a syntax error merges the records read
+// A fetch whose catalogue cannot be read in full (it breaks off in a syntax
+// error, or its vulnerabilities member is not an array) merges the records read
 // so far and keeps the stored cursor, so a retry that gets the same catalogue
 // version intact emits every record.
-func TestFetch_RetryAfterSyntaxErrorEmitsCatalog(t *testing.T) {
+func TestFetch_RetryAfterIncompleteCatalogEmitsCatalog(t *testing.T) {
 	// Not parallel: captures global slog.Default.
-	var buf bytes.Buffer
-	origHandler := slog.Default().Handler()
-	slog.SetDefault(slog.New(slog.NewTextHandler(&buf, nil)))
-	t.Cleanup(func() { slog.SetDefault(slog.New(origHandler)) })
+	header := `"title": "CISA KEV Catalog", "catalogVersion": "2025.01.15", "dateReleased": "2025-01-15", "count": 2`
+	tests := []struct {
+		name      string
+		body      string
+		wantFirst []string // CVE IDs the first fetch emits
+		wantLog   string
+	}{
+		{
+			"syntax error in the second record",
+			strings.Replace(validKEVCatalog, `"cveID": "CVE-2025-0002"`, `INVALID_JSON`, 1),
+			[]string{"CVE-2025-0001"}, "syntax error",
+		},
+		{"null vulnerabilities", `{` + header + `, "vulnerabilities": null}`, nil, "vulnerabilities is not an array"},
+		{"object vulnerabilities", `{` + header + `, "vulnerabilities": {}}`, nil, "vulnerabilities is not an array"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var buf bytes.Buffer
+			origHandler := slog.Default().Handler()
+			slog.SetDefault(slog.New(slog.NewTextHandler(&buf, nil)))
+			t.Cleanup(func() { slog.SetDefault(slog.New(origHandler)) })
 
-	broken := strings.Replace(validKEVCatalog, `"cveID": "CVE-2025-0002"`, `INVALID_JSON`, 1)
-	var requests atomic.Int32
-	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(http.StatusOK)
-		if requests.Add(1) == 1 {
-			_, _ = w.Write([]byte(broken))
-			return
-		}
-		_, _ = w.Write([]byte(validKEVCatalog))
-	}))
-	defer ts.Close()
-	client := &http.Client{Transport: &redirectTransport{targetURL: ts.URL, inner: http.DefaultTransport}}
+			var requests atomic.Int32
+			ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusOK)
+				if requests.Add(1) == 1 {
+					_, _ = w.Write([]byte(tt.body))
+					return
+				}
+				_, _ = w.Write([]byte(validKEVCatalog))
+			}))
+			defer ts.Close()
+			client := &http.Client{Transport: &redirectTransport{targetURL: ts.URL, inner: http.DefaultTransport}}
 
-	// The previous run stored an earlier catalogue version.
-	stored := Cursor{CatalogVersion: "2025.01.14", DateReleased: "2025-01-14", PatchVersion: patchVersion}
-	storedJSON, err := json.Marshal(stored)
-	if err != nil {
-		t.Fatalf("marshal cursor: %v", err)
-	}
+			// The previous run stored an earlier catalogue version.
+			stored := Cursor{CatalogVersion: "2025.01.14", DateReleased: "2025-01-14", PatchVersion: patchVersion}
+			storedJSON, err := json.Marshal(stored)
+			if err != nil {
+				t.Fatalf("marshal cursor: %v", err)
+			}
 
-	// Each run gets its own adapter, as each ingest job does, so the rate
-	// limiter does not delay the retry.
-	first, err := New(client).Fetch(context.Background(), storedJSON)
-	if err != nil {
-		t.Fatalf("first Fetch: %v", err)
-	}
-	if len(first.Patches) != 1 || first.Patches[0].CVEID != "CVE-2025-0001" {
-		t.Fatalf("first Fetch patches = %d, want the one record before the syntax error", len(first.Patches))
-	}
-	var afterBroken Cursor
-	if err := json.Unmarshal(first.NextCursor, &afterBroken); err != nil {
-		t.Fatalf("unmarshal first NextCursor: %v", err)
-	}
-	if afterBroken != stored {
-		t.Fatalf("first NextCursor = %+v, want the stored cursor %+v", afterBroken, stored)
-	}
-	if !first.LastPage {
-		t.Error("first Fetch: LastPage = false, want true")
-	}
-	if !strings.Contains(buf.String(), "syntax error") {
-		t.Errorf("expected warning log about the syntax error, got: %s", buf.String())
-	}
+			// Each run gets its own adapter, as each ingest job does, so the rate
+			// limiter does not delay the retry.
+			first, err := New(client).Fetch(context.Background(), storedJSON)
+			if err != nil {
+				t.Fatalf("first Fetch: %v", err)
+			}
+			var firstIDs []string
+			for _, p := range first.Patches {
+				firstIDs = append(firstIDs, p.CVEID)
+			}
+			if !slices.Equal(firstIDs, tt.wantFirst) {
+				t.Fatalf("first Fetch patches = %v, want %v", firstIDs, tt.wantFirst)
+			}
+			var afterBroken Cursor
+			if err := json.Unmarshal(first.NextCursor, &afterBroken); err != nil {
+				t.Fatalf("unmarshal first NextCursor: %v", err)
+			}
+			if afterBroken != stored {
+				t.Fatalf("first NextCursor = %+v, want the stored cursor %+v", afterBroken, stored)
+			}
+			if !first.LastPage {
+				t.Error("first Fetch: LastPage = false, want true")
+			}
+			if !strings.Contains(buf.String(), tt.wantLog) {
+				t.Errorf("log = %q, want it to contain %q", buf.String(), tt.wantLog)
+			}
 
-	retry, err := New(client).Fetch(context.Background(), first.NextCursor)
-	if err != nil {
-		t.Fatalf("retry Fetch: %v", err)
-	}
-	if len(retry.Patches) != 2 {
-		t.Fatalf("retry Fetch patches = %d, want 2 (the whole catalogue)", len(retry.Patches))
-	}
-	var afterRetry Cursor
-	if err := json.Unmarshal(retry.NextCursor, &afterRetry); err != nil {
-		t.Fatalf("unmarshal retry NextCursor: %v", err)
-	}
-	want := Cursor{CatalogVersion: "2025.01.15", DateReleased: "2025-01-15", PatchVersion: patchVersion}
-	if afterRetry != want {
-		t.Errorf("retry NextCursor = %+v, want %+v", afterRetry, want)
+			retry, err := New(client).Fetch(context.Background(), first.NextCursor)
+			if err != nil {
+				t.Fatalf("retry Fetch: %v", err)
+			}
+			if len(retry.Patches) != 2 {
+				t.Fatalf("retry Fetch patches = %d, want 2 (the whole catalogue)", len(retry.Patches))
+			}
+			var afterRetry Cursor
+			if err := json.Unmarshal(retry.NextCursor, &afterRetry); err != nil {
+				t.Fatalf("unmarshal retry NextCursor: %v", err)
+			}
+			want := Cursor{CatalogVersion: "2025.01.15", DateReleased: "2025-01-15", PatchVersion: patchVersion}
+			if afterRetry != want {
+				t.Errorf("retry NextCursor = %+v, want %+v", afterRetry, want)
+			}
+		})
 	}
 }
 

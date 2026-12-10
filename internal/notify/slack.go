@@ -11,7 +11,6 @@ import (
 	"strings"
 	"unicode"
 	"unicode/utf16"
-	"unicode/utf8"
 )
 
 // slackCVEsPerMessage is the most CVEs one Slack message lists (PLAN.md §11.3, Slack
@@ -35,6 +34,9 @@ const (
 	slackSeverityMaxRunes    = 32
 	slackReasonMaxRunes      = 100
 )
+
+// slackEllipsis ends text that was cut to fit a limit.
+const slackEllipsis = "…"
 
 // slackTestNotification is the text of the message the channel test endpoint sends.
 const slackTestNotification = "Test notification from CVErt Ops"
@@ -225,10 +227,10 @@ func slackCVESection(s cveSnapshot, reason, baseURL string) string {
 	}
 	body := strings.Join(details, " | ")
 	if reason != "" {
-		body += "\nReason: " + slackEscape(truncateRunes(replaceHiddenRunes(reason, false), slackReasonMaxRunes))
+		body += "\nReason: " + slackEscape(truncateRunes(replaceHiddenRunes(reason, false), slackReasonMaxRunes, slackEllipsis))
 	}
 	if s.Description != "" {
-		body += "\n" + slackEscape(truncateRunes(replaceHiddenRunes(s.Description, true), slackDescriptionMaxRunes))
+		body += "\n" + slackEscape(truncateRunes(replaceHiddenRunes(s.Description, true), slackDescriptionMaxRunes, slackEllipsis))
 	}
 
 	text := slackCVEID(s.CVEID, baseURL) + "\n" + body
@@ -244,13 +246,13 @@ func slackCVESection(s cveSnapshot, reason, baseURL string) string {
 // not linked; an empty one reads "(no ID)".
 func slackCVEID(id, baseURL string) string {
 	if baseURL != "" && slackLinkableCVEID.MatchString(id) {
-		return "*<" + slackLinkTarget(baseURL) + "/cves/" + id + "|" + id + ">*"
+		return "*<" + cveDetailURL(slackLinkTarget(baseURL), id) + "|" + id + ">*"
 	}
 	label := strings.TrimSpace(replaceHiddenRunes(id, false))
 	if label == "" {
 		return "*(no ID)*"
 	}
-	return "*" + slackEscape(truncateRunes(label, slackIDMaxRunes)) + "*"
+	return "*" + slackEscape(truncateRunes(label, slackIDMaxRunes, slackEllipsis)) + "*"
 }
 
 // slackSeverity returns a coloured emoji and a label for a severity, compared
@@ -276,7 +278,7 @@ func slackSeverity(sev *string) string {
 		return ":large_green_circle: Low"
 	default:
 		label = strings.ReplaceAll(label, "`", "'")
-		return ":white_circle: `" + slackEscape(truncateRunes(label, slackSeverityMaxRunes)) + "`"
+		return ":white_circle: `" + slackEscape(truncateRunes(label, slackSeverityMaxRunes, slackEllipsis)) + "`"
 	}
 }
 
@@ -352,7 +354,7 @@ func slackRuneLen(r rune) int {
 }
 
 // cutToSlackLen returns s when slackLen(s) is at most maxLen; otherwise the longest
-// prefix of whole runes that leaves room for "…", followed by "…".
+// prefix of whole runes that leaves room for slackEllipsis, followed by it.
 func cutToSlackLen(s string, maxLen int) string {
 	if slackLen(s) <= maxLen {
 		return s
@@ -360,30 +362,14 @@ func cutToSlackLen(s string, maxLen int) string {
 	var b strings.Builder
 	n := 0
 	for _, r := range s {
-		if n+slackRuneLen(r) > maxLen-1 {
+		if n+slackRuneLen(r) > maxLen-slackLen(slackEllipsis) {
 			break
 		}
 		b.WriteRune(r)
 		n += slackRuneLen(r)
 	}
-	b.WriteString("…")
+	b.WriteString(slackEllipsis)
 	return b.String()
-}
-
-// truncateRunes returns s unchanged when it has at most maxRunes runes; otherwise its
-// first maxRunes-1 runes followed by "…". It never splits a UTF-8 sequence.
-func truncateRunes(s string, maxRunes int) string {
-	if utf8.RuneCountInString(s) <= maxRunes {
-		return s
-	}
-	count := 0
-	for i := range s {
-		if count == maxRunes-1 {
-			return s[:i] + "…"
-		}
-		count++
-	}
-	return s
 }
 
 // SlackTestMessage returns the body of the Slack message the channel test endpoint

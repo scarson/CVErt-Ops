@@ -5,6 +5,7 @@ package notify
 import (
 	"strings"
 	"testing"
+	"unicode/utf8"
 )
 
 func ptr(v float64) *float64 { return &v }
@@ -349,6 +350,19 @@ func TestSnapshotsToCVESummaries_EdgeCases(t *testing.T) {
 		out := snapshotsToCVESummaries(snaps, "")
 		if out[0].Description != desc {
 			t.Errorf("short description should pass through unchanged, got %q", out[0].Description)
+		}
+	})
+
+	t.Run("multibyte description cut by runes", func(t *testing.T) {
+		desc := strings.Repeat("漢", 300)
+		snaps := []cveSnapshot{{CVEID: "CVE-2024-MB", Description: desc}}
+		out := snapshotsToCVESummaries(snaps, "")
+		got := out[0].Description
+		if !utf8.ValidString(got) {
+			t.Fatalf("description is not valid UTF-8: %q", got)
+		}
+		if want := strings.Repeat("漢", 277) + "..."; got != want {
+			t.Errorf("description = %q (%d runes), want 277 whole characters and ...", got, utf8.RuneCountInString(got))
 		}
 	})
 

@@ -1,5 +1,5 @@
 // ABOUTME: Integration tests for rules on the CISA KEV fields: the date boundary at 00:00 UTC,
-// ABOUTME: CVEs with no KEV dates, and ransomware use and date added on the seeded KEV corpus.
+// ABOUTME: CVEs with no KEV dates, the seeded KEV corpus, and a due-date correction re-checked by the batch run.
 package alert_test
 
 import (
@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/scarson/cvert-ops/internal/merge"
 	"github.com/scarson/cvert-ops/internal/testutil"
 )
 
@@ -59,6 +60,73 @@ func TestKEVFields_DateComparisons(t *testing.T) {
 		if !slices.Equal(got, tt.want) {
 			t.Errorf("%s %s %s: matched %v, want %v", tt.field, tt.op, tt.value, got, tt.want)
 		}
+	}
+}
+
+// TestKEVFields_DueDateCorrectionRechecksThroughBatch: CISA correcting only a
+// KEV record's due date changes a rule match input but not material_hash or
+// date_modified_canonical. The next batch run finds the CVE through
+// date_match_inputs_changed: a rule whose due-date boundary the correction
+// crosses fires once, and a rule that already matched does not fire again.
+func TestKEVFields_DueDateCorrectionRechecksThroughBatch(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	f := newRecheckFixture(t)
+	const cveID = "CVE-2021-44228" // in the KEV golden catalogue, due 2021-12-24
+	patch := testutil.GoldenPatch(t, "kev", cveID)
+	if err := merge.Ingest(ctx, f.tdb.Store, patch, merge.SourceKEV); err != nil {
+		t.Fatalf("merge.Ingest: %v", err)
+	}
+	dueRule := f.activeRule(t, ctx, `[{"field":"kev_due_date","operator":"gte","value":"2022-01-01T00:00:00Z"}]`)
+	kevRule := f.activeRule(t, ctx, `[{"field":"in_cisa_kev","operator":"eq","value":true}]`)
+
+	if err := f.evaluator.EvaluateBatch(ctx); err != nil {
+		t.Fatalf("first EvaluateBatch: %v", err)
+	}
+	if n := countAlertEvents(t, f.db, dueRule.ID, cveID); n != 0 {
+		t.Fatalf("due-date rule: %d events while the CVE is due 2021-12-24, want 0", n)
+	}
+	if n, sent := countAlertEvents(t, f.db, kevRule.ID, cveID), f.fanouts(kevRule.ID, cveID); n != 1 || sent != 1 {
+		t.Fatalf("KEV rule: %d events, %d notifications, want 1 and 1", n, sent)
+	}
+	cursor := getCursorSince(t, f.db, "alert:batch")
+	if cursor.IsZero() {
+		t.Fatal("batch cursor is zero after the first run")
+	}
+	ageCorpus(t, ctx, f.db)
+
+	// The correction moves the due date to 2022-01-07, merged without the
+	// realtime evaluation the ingest handler would run.
+	before, err := f.tdb.GetCVEChangeHashes(ctx, cveID)
+	if err != nil {
+		t.Fatalf("GetCVEChangeHashes: %v", err)
+	}
+	corrected := patch.KEVDueDate.AddDate(0, 0, 14)
+	patch.KEVDueDate = &corrected
+	if err := merge.Ingest(ctx, f.tdb.Store, patch, merge.SourceKEV); err != nil {
+		t.Fatalf("merge.Ingest of the corrected due date: %v", err)
+	}
+	after, err := f.tdb.GetCVEChangeHashes(ctx, cveID)
+	if err != nil {
+		t.Fatalf("GetCVEChangeHashes: %v", err)
+	}
+	requireMatchInputsOnlyChange(t, before, after)
+	// Only date_match_inputs_changed can bring the CVE into the next run.
+	if modified := dateModified(t, ctx, f.db, cveID); !modified.Before(cursor.Add(-2 * time.Minute)) {
+		t.Fatalf("date_modified_canonical %v is inside the batch rescan window of cursor %v", modified, cursor)
+	}
+
+	if err := f.evaluator.EvaluateBatch(ctx); err != nil {
+		t.Fatalf("second EvaluateBatch: %v", err)
+	}
+	if n := countAlertEventsAt(t, f.db, dueRule.ID, cveID, after.Material); n != 1 {
+		t.Errorf("due-date rule: %d events at the current material_hash after the batch run, want 1", n)
+	}
+	if n := f.fanouts(dueRule.ID, cveID); n != 1 {
+		t.Errorf("due-date rule: %d notifications, want 1", n)
+	}
+	if n, sent := countAlertEvents(t, f.db, kevRule.ID, cveID), f.fanouts(kevRule.ID, cveID); n != 1 || sent != 1 {
+		t.Errorf("KEV rule: %d events, %d notifications, want 1 and 1 (its match did not change)", n, sent)
 	}
 }
 

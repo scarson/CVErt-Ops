@@ -16,7 +16,13 @@ import (
 	generated "github.com/scarson/cvert-ops/internal/store/generated"
 )
 
-// ClaimedDelivery is the row returned by ClaimPendingDeliveries.
+// ClaimedDelivery is the row returned by ClaimPendingDeliveries. ClaimedAt is the
+// last_attempted_at this claim stored. The worker's writes under the claim
+// (CompleteDelivery, RetryDelivery, ExhaustDelivery, BeginChunkedDelivery and
+// RecordChunkSent) take the ClaimedDelivery and update the row only while it is
+// still processing under that claim. When they report owned = false, stuck-delivery
+// recovery has returned the row to pending and another claim may own it: the worker
+// must stop sending and must not record a result.
 type ClaimedDelivery = generated.ClaimPendingDeliveriesRow
 
 // upsertDeliverySQL is the debounce INSERT: creates an open batch or appends the CVE
@@ -92,15 +98,22 @@ func (s *Store) ClaimPendingDeliveries(ctx context.Context, limit int) ([]Claime
 	return result, nil
 }
 
-// CompleteDelivery marks a delivery as succeeded.
-func (s *Store) CompleteDelivery(ctx context.Context, id uuid.UUID) error {
-	err := s.withBypassTx(ctx, func(q *generated.Queries) error {
-		return q.CompleteDelivery(ctx, id)
+// CompleteDelivery marks a delivery as succeeded. owned is false, and the row
+// unchanged, when the delivery is no longer processing under claim.
+func (s *Store) CompleteDelivery(ctx context.Context, claim ClaimedDelivery) (owned bool, err error) {
+	var n int64
+	err = s.withBypassTx(ctx, func(q *generated.Queries) error {
+		var err error
+		n, err = q.CompleteDelivery(ctx, generated.CompleteDeliveryParams{
+			ID:        claim.ID,
+			ClaimedAt: claim.ClaimedAt,
+		})
+		return err
 	})
 	if err != nil {
-		return fmt.Errorf("complete delivery: %w", err)
+		return false, fmt.Errorf("complete delivery: %w", err)
 	}
-	return nil
+	return n == 1, nil
 }
 
 // DeliveryFailure is the most recent failure of a delivery attempt. Detail is
@@ -114,35 +127,99 @@ type DeliveryFailure struct {
 }
 
 // RetryDelivery moves a delivery back to pending with incremented attempt_count and a
-// backoff delay of backoffSeconds. failure records the most recent failure.
-func (s *Store) RetryDelivery(ctx context.Context, id uuid.UUID, backoffSeconds int, failure DeliveryFailure) error {
-	err := s.withBypassTx(ctx, func(q *generated.Queries) error {
-		return q.RetryDelivery(ctx, generated.RetryDeliveryParams{
-			ID:              id,
-			Column2:         backoffSeconds,
+// backoff delay of backoffSeconds. failure records the most recent failure. Chunk
+// progress is kept, so the retry resumes at the first unsent chunk. owned is false,
+// and the row unchanged, when the delivery is no longer processing under claim.
+func (s *Store) RetryDelivery(ctx context.Context, claim ClaimedDelivery, backoffSeconds int, failure DeliveryFailure) (owned bool, err error) {
+	var n int64
+	err = s.withBypassTx(ctx, func(q *generated.Queries) error {
+		var err error
+		n, err = q.RetryDelivery(ctx, generated.RetryDeliveryParams{
+			ID:              claim.ID,
+			ClaimedAt:       claim.ClaimedAt,
+			BackoffSeconds:  int32(backoffSeconds), //nolint:gosec // G115: backoff is bounded by the worker's retry schedule
 			LastError:       dbutil.NullString(failure.Detail),
 			LastErrorForOrg: dbutil.NullString(failure.ForOrg),
 		})
+		return err
 	})
 	if err != nil {
-		return fmt.Errorf("retry delivery: %w", err)
+		return false, fmt.Errorf("retry delivery: %w", err)
 	}
-	return nil
+	return n == 1, nil
 }
 
 // ExhaustDelivery marks a delivery as permanently failed (max attempts reached).
-func (s *Store) ExhaustDelivery(ctx context.Context, id uuid.UUID, failure DeliveryFailure) error {
-	err := s.withBypassTx(ctx, func(q *generated.Queries) error {
-		return q.ExhaustDelivery(ctx, generated.ExhaustDeliveryParams{
-			ID:              id,
+// owned is false, and the row unchanged, when the delivery is no longer processing
+// under claim.
+func (s *Store) ExhaustDelivery(ctx context.Context, claim ClaimedDelivery, failure DeliveryFailure) (owned bool, err error) {
+	var n int64
+	err = s.withBypassTx(ctx, func(q *generated.Queries) error {
+		var err error
+		n, err = q.ExhaustDelivery(ctx, generated.ExhaustDeliveryParams{
+			ID:              claim.ID,
+			ClaimedAt:       claim.ClaimedAt,
 			LastError:       dbutil.NullString(failure.Detail),
 			LastErrorForOrg: dbutil.NullString(failure.ForOrg),
 		})
+		return err
 	})
 	if err != nil {
-		return fmt.Errorf("exhaust delivery: %w", err)
+		return false, fmt.Errorf("exhaust delivery: %w", err)
 	}
-	return nil
+	return n == 1, nil
+}
+
+// BeginChunkedDelivery records that the delivery under claim is about to be sent in
+// chunks to destination, which identifies the channel's format and URL, and returns
+// the number of chunks already sent there: the worker resumes with the chunk after
+// alreadySent. Progress recorded for another destination does not apply and restarts
+// at 0. owned is false, and the row unchanged, when the delivery is no longer
+// processing under claim.
+func (s *Store) BeginChunkedDelivery(ctx context.Context, claim ClaimedDelivery, destination string) (alreadySent int, owned bool, err error) {
+	var sent int32
+	err = s.withBypassTx(ctx, func(q *generated.Queries) error {
+		var err error
+		sent, err = q.BeginChunkedDelivery(ctx, generated.BeginChunkedDeliveryParams{
+			ID:          claim.ID,
+			ClaimedAt:   claim.ClaimedAt,
+			Destination: destination,
+		})
+		return err
+	})
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, false, nil
+	}
+	if err != nil {
+		return 0, false, fmt.Errorf("begin chunked delivery: %w", err)
+	}
+	return int(sent), true, nil
+}
+
+// RecordChunkSent records that chunk number sent (counted from 1) of the delivery
+// under claim was accepted at destination. It also refreshes updated_at, so a long
+// chunked delivery is not reset as stuck. owned is false, and the row unchanged, when
+// the delivery is no longer processing under claim, its progress is for another
+// destination, or the chunk does not follow the last one recorded.
+func (s *Store) RecordChunkSent(ctx context.Context, claim ClaimedDelivery, destination string, sent int) (owned bool, err error) {
+	if sent < 1 {
+		return false, fmt.Errorf("record chunk sent: chunk number %d, want 1 or more", sent)
+	}
+	var n int64
+	err = s.withBypassTx(ctx, func(q *generated.Queries) error {
+		var err error
+		n, err = q.RecordChunkSent(ctx, generated.RecordChunkSentParams{
+			ID:          claim.ID,
+			ClaimedAt:   claim.ClaimedAt,
+			Destination: destination,
+			Sent:        int32(sent), //nolint:gosec // G115: chunk numbers are bounded by a delivery's payload size
+		})
+		return err
+	})
+	if err != nil {
+		return false, fmt.Errorf("record chunk sent: %w", err)
+	}
+	return n == 1, nil
 }
 
 // ResetStuckDeliveries resets processing rows that have not been updated within
@@ -217,7 +294,8 @@ func (s *Store) GetDelivery(ctx context.Context, id, orgID uuid.UUID) (*generate
 	return result, err
 }
 
-// ReplayDelivery resets a failed or cancelled delivery back to pending with attempt_count=0.
+// ReplayDelivery resets a failed or cancelled delivery back to pending with attempt_count=0
+// and no chunk progress, so every chunk is sent again.
 // No-ops silently if the delivery is not in a replayable state.
 func (s *Store) ReplayDelivery(ctx context.Context, id, orgID uuid.UUID) error {
 	err := s.withOrgTx(ctx, orgID, func(q *generated.Queries) error {

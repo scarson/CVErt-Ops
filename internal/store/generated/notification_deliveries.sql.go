@@ -15,9 +15,37 @@ import (
 	"github.com/lib/pq"
 )
 
+const beginChunkedDelivery = `-- name: BeginChunkedDelivery :one
+UPDATE notification_deliveries
+SET chunks_sent = CASE WHEN chunks_destination IS NOT DISTINCT FROM $1::text
+                       THEN chunks_sent ELSE 0 END,
+    chunks_destination = $1::text,
+    updated_at = now()
+WHERE id = $2
+  AND status = 'processing' AND last_attempted_at = $3::timestamptz
+RETURNING chunks_sent
+`
+
+type BeginChunkedDeliveryParams struct {
+	Destination string
+	ID          uuid.UUID
+	ClaimedAt   time.Time
+}
+
+// Records the destination a chunked delivery is about to send to and returns the
+// number of chunks already sent there. Progress counted for another destination
+// does not apply, so it restarts at 0. Fenced on the worker's claim (see CompleteDelivery).
+func (q *Queries) BeginChunkedDelivery(ctx context.Context, arg BeginChunkedDeliveryParams) (int32, error) {
+	row := q.db.QueryRowContext(ctx, beginChunkedDelivery, arg.Destination, arg.ID, arg.ClaimedAt)
+	var chunks_sent int32
+	err := row.Scan(&chunks_sent)
+	return chunks_sent, err
+}
+
 const claimPendingDeliveries = `-- name: ClaimPendingDeliveries :many
 
-SELECT id, org_id, rule_id, channel_id, kind, report_id, attempt_count, payload
+SELECT id, org_id, rule_id, channel_id, kind, report_id, attempt_count, payload,
+       now()::timestamptz AS claimed_at
 FROM notification_deliveries
 WHERE status = 'pending' AND send_after <= now()
 ORDER BY send_after
@@ -34,10 +62,14 @@ type ClaimPendingDeliveriesRow struct {
 	ReportID     uuid.NullUUID
 	AttemptCount int32
 	Payload      json.RawMessage
+	ClaimedAt    time.Time
 }
 
 // ABOUTME: sqlc queries for the notification_deliveries delivery job queue.
 // ABOUTME: Claim uses FOR UPDATE SKIP LOCKED and closes the alert batch; debounce uses ON CONFLICT partial index.
+// claimed_at is the transaction's now(), which MarkDeliveriesProcessing writes to
+// last_attempted_at in the same transaction. The worker's writes under the claim
+// match on it, so a claim taken again after a stuck reset is told apart.
 func (q *Queries) ClaimPendingDeliveries(ctx context.Context, limit int32) ([]ClaimPendingDeliveriesRow, error) {
 	rows, err := q.db.QueryContext(ctx, claimPendingDeliveries, limit)
 	if err != nil {
@@ -56,6 +88,7 @@ func (q *Queries) ClaimPendingDeliveries(ctx context.Context, limit int32) ([]Cl
 			&i.ReportID,
 			&i.AttemptCount,
 			&i.Payload,
+			&i.ClaimedAt,
 		); err != nil {
 			return nil, err
 		}
@@ -70,37 +103,61 @@ func (q *Queries) ClaimPendingDeliveries(ctx context.Context, limit int32) ([]Cl
 	return items, nil
 }
 
-const completeDelivery = `-- name: CompleteDelivery :exec
+const completeDelivery = `-- name: CompleteDelivery :execrows
 UPDATE notification_deliveries
 SET status = 'succeeded', delivered_at = now(), updated_at = now()
 WHERE id = $1
+  AND status = 'processing' AND last_attempted_at = $2::timestamptz
 `
 
-func (q *Queries) CompleteDelivery(ctx context.Context, id uuid.UUID) error {
-	_, err := q.db.ExecContext(ctx, completeDelivery, id)
-	return err
+type CompleteDeliveryParams struct {
+	ID        uuid.UUID
+	ClaimedAt time.Time
 }
 
-const exhaustDelivery = `-- name: ExhaustDelivery :exec
+// Fenced on the worker's claim, as are RetryDelivery, ExhaustDelivery,
+// BeginChunkedDelivery and RecordChunkSent: the row is updated only while it is
+// processing under the claim that set last_attempted_at = claimed_at. No row updated
+// means another worker has claimed the delivery since.
+func (q *Queries) CompleteDelivery(ctx context.Context, arg CompleteDeliveryParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, completeDelivery, arg.ID, arg.ClaimedAt)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
+const exhaustDelivery = `-- name: ExhaustDelivery :execrows
 UPDATE notification_deliveries
 SET status        = 'failed',
     attempt_count = attempt_count + 1,
-    last_error    = $2,
-    last_error_for_org = $3,
+    last_error    = $1,
+    last_error_for_org = $2,
     updated_at    = now()
-WHERE id = $1
+WHERE id = $3
+  AND status = 'processing' AND last_attempted_at = $4::timestamptz
 `
 
 type ExhaustDeliveryParams struct {
-	ID              uuid.UUID
 	LastError       sql.NullString
 	LastErrorForOrg sql.NullString
+	ID              uuid.UUID
+	ClaimedAt       time.Time
 }
 
 // Max attempts reached — move to permanent failure.
-func (q *Queries) ExhaustDelivery(ctx context.Context, arg ExhaustDeliveryParams) error {
-	_, err := q.db.ExecContext(ctx, exhaustDelivery, arg.ID, arg.LastError, arg.LastErrorForOrg)
-	return err
+// Fenced on the worker's claim (see CompleteDelivery).
+func (q *Queries) ExhaustDelivery(ctx context.Context, arg ExhaustDeliveryParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, exhaustDelivery,
+		arg.LastError,
+		arg.LastErrorForOrg,
+		arg.ID,
+		arg.ClaimedAt,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
 }
 
 const getDelivery = `-- name: GetDelivery :one
@@ -327,6 +384,38 @@ func (q *Queries) OrphanedAlertEvents(ctx context.Context, limit int32) ([]Orpha
 	return items, nil
 }
 
+const recordChunkSent = `-- name: RecordChunkSent :execrows
+UPDATE notification_deliveries
+SET chunks_sent = $1::integer, updated_at = now()
+WHERE id = $2
+  AND status = 'processing' AND last_attempted_at = $3::timestamptz
+  AND chunks_destination = $4::text
+  AND chunks_sent = $1::integer - 1
+`
+
+type RecordChunkSentParams struct {
+	Sent        int32
+	ID          uuid.UUID
+	ClaimedAt   time.Time
+	Destination string
+}
+
+// Records chunk number sent as accepted. The chunk must follow the last one recorded
+// for the same destination. updated_at is refreshed so a long chunked delivery is
+// not reset as stuck. Fenced on the worker's claim (see CompleteDelivery).
+func (q *Queries) RecordChunkSent(ctx context.Context, arg RecordChunkSentParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, recordChunkSent,
+		arg.Sent,
+		arg.ID,
+		arg.ClaimedAt,
+		arg.Destination,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
 const replayDelivery = `-- name: ReplayDelivery :exec
 UPDATE notification_deliveries
 SET status        = 'pending',
@@ -335,6 +424,8 @@ SET status        = 'pending',
     send_after    = now(),
     last_error    = NULL,
     last_error_for_org = NULL,
+    chunks_sent   = 0,
+    chunks_destination = NULL,
     updated_at    = now()
 WHERE id = $1 AND org_id = $2
   AND status IN ('failed', 'cancelled')
@@ -345,6 +436,7 @@ type ReplayDeliveryParams struct {
 	OrgID uuid.UUID
 }
 
+// A replay sends every chunk again.
 func (q *Queries) ReplayDelivery(ctx context.Context, arg ReplayDeliveryParams) error {
 	_, err := q.db.ExecContext(ctx, replayDelivery, arg.ID, arg.OrgID)
 	return err
@@ -363,33 +455,41 @@ func (q *Queries) ResetStuckDeliveries(ctx context.Context, dollar_1 interface{}
 	return err
 }
 
-const retryDelivery = `-- name: RetryDelivery :exec
+const retryDelivery = `-- name: RetryDelivery :execrows
 UPDATE notification_deliveries
 SET status        = 'pending',
     batch_open    = false,
     attempt_count = attempt_count + 1,
-    send_after    = now() + ($2 * interval '1 second'),
-    last_error    = $3,
-    last_error_for_org = $4,
+    send_after    = now() + ($1::integer * interval '1 second'),
+    last_error    = $2,
+    last_error_for_org = $3,
     updated_at    = now()
-WHERE id = $1
+WHERE id = $4
+  AND status = 'processing' AND last_attempted_at = $5::timestamptz
 `
 
 type RetryDeliveryParams struct {
-	ID              uuid.UUID
-	Column2         interface{}
+	BackoffSeconds  int32
 	LastError       sql.NullString
 	LastErrorForOrg sql.NullString
+	ID              uuid.UUID
+	ClaimedAt       time.Time
 }
 
 // Sets status back to pending with incremented attempt_count and backoff send_after.
 // The row stays a closed batch: newly matched CVEs go to the open batch instead.
-func (q *Queries) RetryDelivery(ctx context.Context, arg RetryDeliveryParams) error {
-	_, err := q.db.ExecContext(ctx, retryDelivery,
-		arg.ID,
-		arg.Column2,
+// Chunk progress is kept, so the retry resumes at the first unsent chunk.
+// Fenced on the worker's claim (see CompleteDelivery).
+func (q *Queries) RetryDelivery(ctx context.Context, arg RetryDeliveryParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, retryDelivery,
+		arg.BackoffSeconds,
 		arg.LastError,
 		arg.LastErrorForOrg,
+		arg.ID,
+		arg.ClaimedAt,
 	)
-	return err
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
 }

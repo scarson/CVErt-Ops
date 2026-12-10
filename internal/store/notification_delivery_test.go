@@ -4,6 +4,7 @@ package store_test
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"slices"
@@ -106,18 +107,53 @@ func claimDeliveries(t *testing.T, s *testutil.TestDB, ctx context.Context) []st
 }
 
 // claimAndMarkProcessing claims pending deliveries (which atomically marks them
-// processing) and returns the IDs of the claimed deliveries.
-func claimAndMarkProcessing(t *testing.T, s *testutil.TestDB, ctx context.Context) []uuid.UUID {
+// processing) and returns the claims, which the fenced delivery writes take.
+func claimAndMarkProcessing(t *testing.T, s *testutil.TestDB, ctx context.Context) []store.ClaimedDelivery {
 	t.Helper()
 	claimed := claimDeliveries(t, s, ctx)
 	if len(claimed) == 0 {
 		t.Fatal("expected at least 1 claimed delivery, got 0")
 	}
-	ids := make([]uuid.UUID, len(claimed))
-	for i, c := range claimed {
-		ids[i] = c.ID
+	return claimed
+}
+
+// mustCompleteDelivery completes a delivery under claim and fails the test unless
+// the write updated the row.
+func mustCompleteDelivery(t *testing.T, s *testutil.TestDB, ctx context.Context, claim store.ClaimedDelivery) {
+	t.Helper()
+	owned, err := s.CompleteDelivery(ctx, claim)
+	if err != nil {
+		t.Fatalf("CompleteDelivery: %v", err)
 	}
-	return ids
+	if !owned {
+		t.Fatal("CompleteDelivery: owned = false, want true (the claim is current)")
+	}
+}
+
+// mustRetryDelivery retries a delivery under claim and fails the test unless the
+// write updated the row.
+func mustRetryDelivery(t *testing.T, s *testutil.TestDB, ctx context.Context, claim store.ClaimedDelivery, backoffSeconds int, failure store.DeliveryFailure) {
+	t.Helper()
+	owned, err := s.RetryDelivery(ctx, claim, backoffSeconds, failure)
+	if err != nil {
+		t.Fatalf("RetryDelivery: %v", err)
+	}
+	if !owned {
+		t.Fatal("RetryDelivery: owned = false, want true (the claim is current)")
+	}
+}
+
+// mustExhaustDelivery marks a delivery failed under claim and fails the test unless
+// the write updated the row.
+func mustExhaustDelivery(t *testing.T, s *testutil.TestDB, ctx context.Context, claim store.ClaimedDelivery, failure store.DeliveryFailure) {
+	t.Helper()
+	owned, err := s.ExhaustDelivery(ctx, claim, failure)
+	if err != nil {
+		t.Fatalf("ExhaustDelivery: %v", err)
+	}
+	if !owned {
+		t.Fatal("ExhaustDelivery: owned = false, want true (the claim is current)")
+	}
 }
 
 func TestUpsertDelivery_CreatesThenDebounces(t *testing.T) {
@@ -217,13 +253,11 @@ func TestCompleteDelivery(t *testing.T) {
 	orgID, ruleID, chanID := setupDeliveryFixture(t, s, ctx, "3")
 	mustUpsertDelivery(t, s, ctx, orgID, ruleID, chanID, []byte(`{"cve_id":"CVE-2024-0020"}`), 0)
 
-	ids := claimAndMarkProcessing(t, s, ctx)
+	claimed := claimAndMarkProcessing(t, s, ctx)
 
-	if err := s.CompleteDelivery(ctx, ids[0]); err != nil {
-		t.Fatalf("CompleteDelivery: %v", err)
-	}
+	mustCompleteDelivery(t, s, ctx, claimed[0])
 
-	status := getDeliveryStatus(t, s, ctx, ids[0])
+	status := getDeliveryStatus(t, s, ctx, claimed[0].ID)
 	if status != "succeeded" {
 		t.Errorf("status = %q, want succeeded", status)
 	}
@@ -237,18 +271,16 @@ func TestRetryDelivery_IncreasesAttemptCount(t *testing.T) {
 	orgID, ruleID, chanID := setupDeliveryFixture(t, s, ctx, "4")
 	mustUpsertDelivery(t, s, ctx, orgID, ruleID, chanID, []byte(`{"cve_id":"CVE-2024-0030"}`), 0)
 
-	ids := claimAndMarkProcessing(t, s, ctx)
+	claimed := claimAndMarkProcessing(t, s, ctx)
 
-	if err := s.RetryDelivery(ctx, ids[0], 5, store.DeliveryFailure{Detail: "connection refused", ForOrg: "connection refused"}); err != nil {
-		t.Fatalf("RetryDelivery: %v", err)
-	}
+	mustRetryDelivery(t, s, ctx, claimed[0], 5, store.DeliveryFailure{Detail: "connection refused", ForOrg: "connection refused"})
 
-	status := getDeliveryStatus(t, s, ctx, ids[0])
+	status := getDeliveryStatus(t, s, ctx, claimed[0].ID)
 	if status != "pending" {
 		t.Errorf("status = %q, want pending", status)
 	}
 
-	attempts := getAttemptCount(t, s, ctx, ids[0])
+	attempts := getAttemptCount(t, s, ctx, claimed[0].ID)
 	if attempts != 1 {
 		t.Errorf("attempt_count = %d, want 1", attempts)
 	}
@@ -262,20 +294,18 @@ func TestExhaustDelivery_SetsFailed(t *testing.T) {
 	orgID, ruleID, chanID := setupDeliveryFixture(t, s, ctx, "5")
 	mustUpsertDelivery(t, s, ctx, orgID, ruleID, chanID, []byte(`{"cve_id":"CVE-2024-0040"}`), 0)
 
-	ids := claimAndMarkProcessing(t, s, ctx)
+	claimed := claimAndMarkProcessing(t, s, ctx)
 
-	initialAttempts := getAttemptCount(t, s, ctx, ids[0])
+	initialAttempts := getAttemptCount(t, s, ctx, claimed[0].ID)
 
-	if err := s.ExhaustDelivery(ctx, ids[0], store.DeliveryFailure{Detail: "max retries exceeded", ForOrg: "max retries exceeded"}); err != nil {
-		t.Fatalf("ExhaustDelivery: %v", err)
-	}
+	mustExhaustDelivery(t, s, ctx, claimed[0], store.DeliveryFailure{Detail: "max retries exceeded", ForOrg: "max retries exceeded"})
 
-	status := getDeliveryStatus(t, s, ctx, ids[0])
+	status := getDeliveryStatus(t, s, ctx, claimed[0].ID)
 	if status != "failed" {
 		t.Errorf("status = %q, want failed", status)
 	}
 
-	attempts := getAttemptCount(t, s, ctx, ids[0])
+	attempts := getAttemptCount(t, s, ctx, claimed[0].ID)
 	if attempts != initialAttempts+1 {
 		t.Errorf("attempt_count = %d, want %d", attempts, initialAttempts+1)
 	}
@@ -288,26 +318,24 @@ func TestExhaustDelivery_OrgQueriesReturnOrgError(t *testing.T) {
 
 	orgID, ruleID, chanID := setupDeliveryFixture(t, s, ctx, "OrgErr")
 	mustUpsertDelivery(t, s, ctx, orgID, ruleID, chanID, []byte(`{"cve_id":"CVE-2024-0041"}`), 0)
-	ids := claimAndMarkProcessing(t, s, ctx)
+	claimed := claimAndMarkProcessing(t, s, ctx)
 
 	failure := store.DeliveryFailure{
 		Detail: "webhook POST: dial tcp 10.1.2.3:443: ip: 10.1.2.3 not found in allowlist",
 		ForOrg: "delivery failed, cause withheld",
 	}
-	if err := s.ExhaustDelivery(ctx, ids[0], failure); err != nil {
-		t.Fatalf("ExhaustDelivery: %v", err)
-	}
+	mustExhaustDelivery(t, s, ctx, claimed[0], failure)
 
 	var detail string
 	if err := s.DB().QueryRowContext(ctx,
-		"SELECT last_error FROM notification_deliveries WHERE id=$1", ids[0]).Scan(&detail); err != nil {
+		"SELECT last_error FROM notification_deliveries WHERE id=$1", claimed[0].ID).Scan(&detail); err != nil {
 		t.Fatalf("scan last_error: %v", err)
 	}
 	if detail != failure.Detail {
 		t.Errorf("last_error = %q, want %q", detail, failure.Detail)
 	}
 
-	d, err := s.GetDelivery(ctx, ids[0], orgID)
+	d, err := s.GetDelivery(ctx, claimed[0].ID, orgID)
 	if err != nil || d == nil {
 		t.Fatalf("GetDelivery: %v, %v", d, err)
 	}
@@ -331,10 +359,10 @@ func TestExhaustDelivery_RejectsDetailWithoutOrgError(t *testing.T) {
 
 	orgID, ruleID, chanID := setupDeliveryFixture(t, s, ctx, "OrgErrPair")
 	mustUpsertDelivery(t, s, ctx, orgID, ruleID, chanID, []byte(`{"cve_id":"CVE-2024-0042"}`), 0)
-	ids := claimAndMarkProcessing(t, s, ctx)
+	claimed := claimAndMarkProcessing(t, s, ctx)
 
 	// The CHECK constraint keeps last_error and last_error_for_org set together.
-	if err := s.ExhaustDelivery(ctx, ids[0], store.DeliveryFailure{Detail: "connection refused"}); err == nil {
+	if _, err := s.ExhaustDelivery(ctx, claimed[0], store.DeliveryFailure{Detail: "connection refused"}); err == nil {
 		t.Fatal("ExhaustDelivery with no org error succeeded, want a check violation")
 	}
 }
@@ -347,9 +375,9 @@ func TestResetStuckDeliveries(t *testing.T) {
 	orgID, ruleID, chanID := setupDeliveryFixture(t, s, ctx, "6")
 	mustUpsertDelivery(t, s, ctx, orgID, ruleID, chanID, []byte(`{"cve_id":"CVE-2024-0050"}`), 0)
 
-	ids := claimAndMarkProcessing(t, s, ctx)
+	claimed := claimAndMarkProcessing(t, s, ctx)
 
-	status := getDeliveryStatus(t, s, ctx, ids[0])
+	status := getDeliveryStatus(t, s, ctx, claimed[0].ID)
 	if status != "processing" {
 		t.Fatalf("expected processing after mark, got %q", status)
 	}
@@ -359,7 +387,7 @@ func TestResetStuckDeliveries(t *testing.T) {
 		t.Fatalf("ResetStuckDeliveries: %v", err)
 	}
 
-	status = getDeliveryStatus(t, s, ctx, ids[0])
+	status = getDeliveryStatus(t, s, ctx, claimed[0].ID)
 	if status != "pending" {
 		t.Errorf("status after reset = %q, want pending", status)
 	}
@@ -373,29 +401,27 @@ func TestReplayDelivery_ResetsFailedToZero(t *testing.T) {
 	orgID, ruleID, chanID := setupDeliveryFixture(t, s, ctx, "7")
 	mustUpsertDelivery(t, s, ctx, orgID, ruleID, chanID, []byte(`{"cve_id":"CVE-2024-0060"}`), 0)
 
-	ids := claimAndMarkProcessing(t, s, ctx)
+	claimed := claimAndMarkProcessing(t, s, ctx)
 
 	// Exhaust the delivery to get it into status=failed.
-	if err := s.ExhaustDelivery(ctx, ids[0], store.DeliveryFailure{Detail: "permanent failure", ForOrg: "permanent failure"}); err != nil {
-		t.Fatalf("ExhaustDelivery: %v", err)
-	}
+	mustExhaustDelivery(t, s, ctx, claimed[0], store.DeliveryFailure{Detail: "permanent failure", ForOrg: "permanent failure"})
 
-	status := getDeliveryStatus(t, s, ctx, ids[0])
+	status := getDeliveryStatus(t, s, ctx, claimed[0].ID)
 	if status != "failed" {
 		t.Fatalf("expected failed after exhaust, got %q", status)
 	}
 
 	// Replay: must reset to pending with attempt_count=0.
-	if err := s.ReplayDelivery(ctx, ids[0], orgID); err != nil {
+	if err := s.ReplayDelivery(ctx, claimed[0].ID, orgID); err != nil {
 		t.Fatalf("ReplayDelivery: %v", err)
 	}
 
-	status = getDeliveryStatus(t, s, ctx, ids[0])
+	status = getDeliveryStatus(t, s, ctx, claimed[0].ID)
 	if status != "pending" {
 		t.Errorf("status after replay = %q, want pending", status)
 	}
 
-	attempts := getAttemptCount(t, s, ctx, ids[0])
+	attempts := getAttemptCount(t, s, ctx, claimed[0].ID)
 	if attempts != 0 {
 		t.Errorf("attempt_count after replay = %d, want 0", attempts)
 	}
@@ -462,10 +488,8 @@ func TestOrphanedAlertEvents(t *testing.T) {
 
 	// Create a succeeded delivery row for the same rule+org to satisfy the orphan check.
 	mustUpsertDelivery(t, s, ctx, orgID, ruleID, chanID, []byte(`{"cve_id":"CVE-2024-0070"}`), 0)
-	ids := claimAndMarkProcessing(t, s, ctx)
-	if err := s.CompleteDelivery(ctx, ids[0]); err != nil {
-		t.Fatalf("CompleteDelivery: %v", err)
-	}
+	claimed := claimAndMarkProcessing(t, s, ctx)
+	mustCompleteDelivery(t, s, ctx, claimed[0])
 
 	// With a succeeded delivery row, the event must NOT appear in orphaned results.
 	orphaned2, err := s.OrphanedAlertEvents(ctx, 10)
@@ -647,19 +671,17 @@ func TestListDeliveries_FilterByStatus(t *testing.T) {
 	// Claim and complete only the second delivery.
 	claimed := claimDeliveries(t, s, ctx)
 	// Find the one for ruleID2.
-	var id2 uuid.UUID
-	for _, c := range claimed {
-		if c.RuleID.UUID == ruleID2 {
-			id2 = c.ID
+	var claim2 *store.ClaimedDelivery
+	for i := range claimed {
+		if claimed[i].RuleID.UUID == ruleID2 {
+			claim2 = &claimed[i]
 		}
 	}
-	if id2 == uuid.Nil {
+	if claim2 == nil {
 		t.Fatal("could not find claimed delivery for ruleID2")
 	}
 	// ClaimPendingDeliveries already marked the row as processing.
-	if err := s.CompleteDelivery(ctx, id2); err != nil {
-		t.Fatalf("CompleteDelivery: %v", err)
-	}
+	mustCompleteDelivery(t, s, ctx, *claim2)
 
 	// Keyset pagination sentinel: use a far-future cursor so all rows qualify.
 	cursor := time.Now().Add(24 * time.Hour)
@@ -810,27 +832,25 @@ func TestReplayDelivery_CrossOrgIsolation(t *testing.T) {
 
 	mustUpsertDelivery(t, s, ctx, orgID1, ruleID, chanID, []byte(`{"cve_id":"CVE-2024-XO3"}`), 0)
 
-	ids := claimAndMarkProcessing(t, s, ctx)
-	if err := s.ExhaustDelivery(ctx, ids[0], store.DeliveryFailure{Detail: "permanent failure", ForOrg: "permanent failure"}); err != nil {
-		t.Fatalf("ExhaustDelivery: %v", err)
-	}
+	claimed := claimAndMarkProcessing(t, s, ctx)
+	mustExhaustDelivery(t, s, ctx, claimed[0], store.DeliveryFailure{Detail: "permanent failure", ForOrg: "permanent failure"})
 
 	// org2 attempts to replay org1's delivery — should be a no-op.
-	if err := s.ReplayDelivery(ctx, ids[0], orgID2); err != nil {
+	if err := s.ReplayDelivery(ctx, claimed[0].ID, orgID2); err != nil {
 		t.Fatalf("ReplayDelivery(wrong org): %v", err)
 	}
 
 	// Delivery must still be failed (not replayed).
-	status := getDeliveryStatus(t, s, ctx, ids[0])
+	status := getDeliveryStatus(t, s, ctx, claimed[0].ID)
 	if status != "failed" {
 		t.Errorf("delivery should still be failed after cross-org replay, got %q", status)
 	}
 
 	// org1 can replay its own delivery.
-	if err := s.ReplayDelivery(ctx, ids[0], orgID1); err != nil {
+	if err := s.ReplayDelivery(ctx, claimed[0].ID, orgID1); err != nil {
 		t.Fatalf("ReplayDelivery(org1): %v", err)
 	}
-	status = getDeliveryStatus(t, s, ctx, ids[0])
+	status = getDeliveryStatus(t, s, ctx, claimed[0].ID)
 	if status != "pending" {
 		t.Errorf("status after org1 replay = %q, want pending", status)
 	}
@@ -873,17 +893,15 @@ func TestReplayDelivery_NoOpFromSucceeded(t *testing.T) {
 	orgID, ruleID, chanID := setupDeliveryFixture(t, s, ctx, "RPNoOp2")
 	mustUpsertDelivery(t, s, ctx, orgID, ruleID, chanID, []byte(`{"cve_id":"CVE-2024-RPNOOP2"}`), 0)
 
-	ids := claimAndMarkProcessing(t, s, ctx)
-	if err := s.CompleteDelivery(ctx, ids[0]); err != nil {
-		t.Fatalf("CompleteDelivery: %v", err)
-	}
+	claimed := claimAndMarkProcessing(t, s, ctx)
+	mustCompleteDelivery(t, s, ctx, claimed[0])
 
 	// Replay from succeeded status should be a no-op.
-	if err := s.ReplayDelivery(ctx, ids[0], orgID); err != nil {
+	if err := s.ReplayDelivery(ctx, claimed[0].ID, orgID); err != nil {
 		t.Fatalf("ReplayDelivery(succeeded): %v", err)
 	}
 
-	status := getDeliveryStatus(t, s, ctx, ids[0])
+	status := getDeliveryStatus(t, s, ctx, claimed[0].ID)
 	if status != "succeeded" {
 		t.Errorf("status after replay from succeeded = %q, want succeeded", status)
 	}
@@ -897,14 +915,12 @@ func TestRetryDelivery_EmptyLastError(t *testing.T) {
 	orgID, ruleID, chanID := setupDeliveryFixture(t, s, ctx, "RetryEmpty")
 	mustUpsertDelivery(t, s, ctx, orgID, ruleID, chanID, []byte(`{"cve_id":"CVE-2024-RETEMPTY"}`), 0)
 
-	ids := claimAndMarkProcessing(t, s, ctx)
+	claimed := claimAndMarkProcessing(t, s, ctx)
 
 	// Retry with empty lastError — should not error.
-	if err := s.RetryDelivery(ctx, ids[0], 5, store.DeliveryFailure{}); err != nil {
-		t.Fatalf("RetryDelivery(empty error): %v", err)
-	}
+	mustRetryDelivery(t, s, ctx, claimed[0], 5, store.DeliveryFailure{})
 
-	status := getDeliveryStatus(t, s, ctx, ids[0])
+	status := getDeliveryStatus(t, s, ctx, claimed[0].ID)
 	if status != "pending" {
 		t.Errorf("status after retry = %q, want pending", status)
 	}
@@ -918,7 +934,7 @@ func TestResetStuckDeliveries_RecentlyUpdatedSurvives(t *testing.T) {
 	orgID, ruleID, chanID := setupDeliveryFixture(t, s, ctx, "StuckRecent")
 	mustUpsertDelivery(t, s, ctx, orgID, ruleID, chanID, []byte(`{"cve_id":"CVE-2024-STUCKRECENT"}`), 0)
 
-	ids := claimAndMarkProcessing(t, s, ctx)
+	claimed := claimAndMarkProcessing(t, s, ctx)
 
 	// Reset with a 1-hour threshold: recently-updated rows should NOT be reset.
 	if err := s.ResetStuckDeliveries(ctx, 1*time.Hour); err != nil {
@@ -926,7 +942,7 @@ func TestResetStuckDeliveries_RecentlyUpdatedSurvives(t *testing.T) {
 	}
 
 	// Should still be processing (not reset).
-	status := getDeliveryStatus(t, s, ctx, ids[0])
+	status := getDeliveryStatus(t, s, ctx, claimed[0].ID)
 	if status != "processing" {
 		t.Errorf("recently-updated delivery should survive 1h reset, got %q", status)
 	}
@@ -1107,9 +1123,7 @@ func TestRetryDigestDelivery_NewerDigestPending(t *testing.T) {
 		t.Fatalf("InsertDigestDelivery (second digest): %v", err)
 	}
 	failure := store.DeliveryFailure{Detail: "smtp unavailable", ForOrg: "smtp unavailable"}
-	if err := s.RetryDelivery(ctx, first.ID, 60, failure); err != nil {
-		t.Fatalf("RetryDelivery: %v", err)
-	}
+	mustRetryDelivery(t, s, ctx, *first, 60, failure)
 
 	var status string
 	if err := s.DB().QueryRowContext(ctx,
@@ -1174,13 +1188,11 @@ func TestRetryAlertDelivery_NewerBatchPending(t *testing.T) {
 
 	orgID, ruleID, chanID := setupDeliveryFixture(t, s, ctx, "RetryBatch")
 	mustUpsertDelivery(t, s, ctx, orgID, ruleID, chanID, []byte(`{"cve_id":"CVE-2025-1001"}`), 0)
-	ids := claimAndMarkProcessing(t, s, ctx)
+	claimed := claimAndMarkProcessing(t, s, ctx)
 	mustUpsertDelivery(t, s, ctx, orgID, ruleID, chanID, []byte(`{"cve_id":"CVE-2025-1002"}`), 0)
 
 	failure := store.DeliveryFailure{Detail: "connection refused", ForOrg: "connection refused"}
-	if err := s.RetryDelivery(ctx, ids[0], 60, failure); err != nil {
-		t.Fatalf("RetryDelivery: %v", err)
-	}
+	mustRetryDelivery(t, s, ctx, claimed[0], 60, failure)
 
 	if n := countAlertDeliveries(t, s, ctx, ruleID, chanID, "processing"); n != 0 {
 		t.Errorf("processing deliveries = %d, want 0", n)
@@ -1198,11 +1210,9 @@ func TestUpsertDelivery_SkipsRetryingBatch(t *testing.T) {
 
 	orgID, ruleID, chanID := setupDeliveryFixture(t, s, ctx, "RetryingBatch")
 	mustUpsertDelivery(t, s, ctx, orgID, ruleID, chanID, []byte(`{"cve_id":"CVE-2025-7001"}`), 0)
-	ids := claimAndMarkProcessing(t, s, ctx)
+	claimed := claimAndMarkProcessing(t, s, ctx)
 	failure := store.DeliveryFailure{Detail: "connection refused", ForOrg: "connection refused"}
-	if err := s.RetryDelivery(ctx, ids[0], 3600, failure); err != nil {
-		t.Fatalf("RetryDelivery: %v", err)
-	}
+	mustRetryDelivery(t, s, ctx, claimed[0], 3600, failure)
 
 	mustUpsertDelivery(t, s, ctx, orgID, ruleID, chanID, []byte(`{"cve_id":"CVE-2025-7002"}`), 0)
 
@@ -1213,7 +1223,7 @@ func TestUpsertDelivery_SkipsRetryingBatch(t *testing.T) {
 	var backoffLeft float64
 	if err := s.DB().QueryRowContext(ctx,
 		`SELECT payload, EXTRACT(EPOCH FROM send_after - now()) FROM notification_deliveries WHERE id=$1`,
-		ids[0]).Scan(&payload, &backoffLeft); err != nil {
+		claimed[0].ID).Scan(&payload, &backoffLeft); err != nil {
 		t.Fatalf("read retrying batch: %v", err)
 	}
 	if string(payload) != `[{"cve_id": "CVE-2025-7001"}]` {
@@ -1286,14 +1296,12 @@ func TestReplayAlertDelivery_NewerBatchPending(t *testing.T) {
 
 	orgID, ruleID, chanID := setupDeliveryFixture(t, s, ctx, "ReplayBatch")
 	mustUpsertDelivery(t, s, ctx, orgID, ruleID, chanID, []byte(`{"cve_id":"CVE-2025-4001"}`), 0)
-	ids := claimAndMarkProcessing(t, s, ctx)
+	claimed := claimAndMarkProcessing(t, s, ctx)
 	failure := store.DeliveryFailure{Detail: "permanent failure", ForOrg: "permanent failure"}
-	if err := s.ExhaustDelivery(ctx, ids[0], failure); err != nil {
-		t.Fatalf("ExhaustDelivery: %v", err)
-	}
+	mustExhaustDelivery(t, s, ctx, claimed[0], failure)
 	mustUpsertDelivery(t, s, ctx, orgID, ruleID, chanID, []byte(`{"cve_id":"CVE-2025-4002"}`), 0)
 
-	if err := s.ReplayDelivery(ctx, ids[0], orgID); err != nil {
+	if err := s.ReplayDelivery(ctx, claimed[0].ID, orgID); err != nil {
 		t.Fatalf("ReplayDelivery: %v", err)
 	}
 
@@ -1693,5 +1701,380 @@ func TestDigestCVEs_TotalCountBeyondLimit(t *testing.T) {
 				break
 			}
 		}
+	}
+}
+
+// claimDeliveryAgain claims the delivery with id after it has returned to pending
+// with send_after at now(). It repeats the claim because send_after and the claim's
+// now() are read in separate transactions from a clock that can step backward.
+func claimDeliveryAgain(t *testing.T, s *testutil.TestDB, ctx context.Context, id uuid.UUID) store.ClaimedDelivery {
+	t.Helper()
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		batch, err := s.ClaimPendingDeliveries(ctx, 10)
+		if err != nil {
+			t.Fatalf("ClaimPendingDeliveries: %v", err)
+		}
+		for _, c := range batch {
+			if c.ID == id {
+				return c
+			}
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("delivery %v not claimed again within 10s", id)
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+}
+
+// reclaimStuckDelivery returns every processing delivery to pending, as stuck-delivery
+// recovery does, and claims the delivery with id again, so the earlier claim is stale.
+func reclaimStuckDelivery(t *testing.T, s *testutil.TestDB, ctx context.Context, id uuid.UUID) store.ClaimedDelivery {
+	t.Helper()
+	if err := s.ResetStuckDeliveries(ctx, resetAnyProcessingDelivery); err != nil {
+		t.Fatalf("ResetStuckDeliveries: %v", err)
+	}
+	return claimDeliveryAgain(t, s, ctx, id)
+}
+
+// deliveryState is the part of a delivery row that the fenced writes change.
+type deliveryState struct {
+	status          string
+	attemptCount    int
+	lastAttemptedAt time.Time
+	chunksSent      int
+	destination     sql.NullString
+}
+
+// readDeliveryState reads a delivery's status, attempt count, claim time and chunk progress.
+func readDeliveryState(t *testing.T, s *testutil.TestDB, ctx context.Context, id uuid.UUID) deliveryState {
+	t.Helper()
+	var st deliveryState
+	var lastAttempted sql.NullTime
+	if err := s.DB().QueryRowContext(ctx,
+		`SELECT status, attempt_count, last_attempted_at, chunks_sent, chunks_destination
+		 FROM notification_deliveries WHERE id = $1`, id).
+		Scan(&st.status, &st.attemptCount, &lastAttempted, &st.chunksSent, &st.destination); err != nil {
+		t.Fatalf("read delivery %v: %v", id, err)
+	}
+	st.lastAttemptedAt = lastAttempted.Time
+	return st
+}
+
+// claimOneDelivery writes one alert delivery for a new fixture and claims it.
+func claimOneDelivery(t *testing.T, s *testutil.TestDB, ctx context.Context, suffix string) store.ClaimedDelivery {
+	t.Helper()
+	orgID, ruleID, chanID := setupDeliveryFixture(t, s, ctx, suffix)
+	mustUpsertDelivery(t, s, ctx, orgID, ruleID, chanID, []byte(`{"cve_id":"CVE-2025-9001"}`), 0)
+	claimed := claimAndMarkProcessing(t, s, ctx)
+	if len(claimed) != 1 {
+		t.Fatalf("claimed %d deliveries, want 1", len(claimed))
+	}
+	return claimed[0]
+}
+
+// mustSendChunks begins a chunked delivery to destination under claim and records
+// chunks 1 through n as sent, failing the test unless every write owns the row.
+func mustSendChunks(t *testing.T, s *testutil.TestDB, ctx context.Context, claim store.ClaimedDelivery, destination string, n int) {
+	t.Helper()
+	alreadySent, owned, err := s.BeginChunkedDelivery(ctx, claim, destination)
+	if err != nil || !owned {
+		t.Fatalf("BeginChunkedDelivery = (%d, %v, %v), want owned", alreadySent, owned, err)
+	}
+	for sent := alreadySent + 1; sent <= n; sent++ {
+		owned, err := s.RecordChunkSent(ctx, claim, destination, sent)
+		if err != nil || !owned {
+			t.Fatalf("RecordChunkSent(%d) = (%v, %v), want owned", sent, owned, err)
+		}
+	}
+}
+
+func TestClaimPendingDeliveries_ClaimedAtIsStoredAttemptTime(t *testing.T) {
+	t.Parallel()
+	s := testutil.NewTestDB(t)
+	ctx := context.Background()
+
+	first := claimOneDelivery(t, s, ctx, "ClaimedAt")
+	if stored := readDeliveryState(t, s, ctx, first.ID).lastAttemptedAt; !first.ClaimedAt.Equal(stored) {
+		t.Errorf("ClaimedAt = %v, want the stored last_attempted_at %v", first.ClaimedAt, stored)
+	}
+
+	second := reclaimStuckDelivery(t, s, ctx, first.ID)
+	if second.ClaimedAt.Equal(first.ClaimedAt) {
+		t.Errorf("second claim ClaimedAt = %v, the same as the first claim's; want a different value", second.ClaimedAt)
+	}
+	if stored := readDeliveryState(t, s, ctx, first.ID).lastAttemptedAt; !second.ClaimedAt.Equal(stored) {
+		t.Errorf("second claim ClaimedAt = %v, want the stored last_attempted_at %v", second.ClaimedAt, stored)
+	}
+}
+
+// fencedDeliveryWrites are the terminal writes the worker makes under its claim.
+var fencedDeliveryWrites = []struct {
+	name  string
+	write func(ctx context.Context, s *testutil.TestDB, claim store.ClaimedDelivery) (bool, error)
+}{
+	{"complete", func(ctx context.Context, s *testutil.TestDB, claim store.ClaimedDelivery) (bool, error) {
+		return s.CompleteDelivery(ctx, claim)
+	}},
+	{"retry", func(ctx context.Context, s *testutil.TestDB, claim store.ClaimedDelivery) (bool, error) {
+		return s.RetryDelivery(ctx, claim, 60, store.DeliveryFailure{Detail: "connection refused", ForOrg: "connection refused"})
+	}},
+	{"exhaust", func(ctx context.Context, s *testutil.TestDB, claim store.ClaimedDelivery) (bool, error) {
+		return s.ExhaustDelivery(ctx, claim, store.DeliveryFailure{Detail: "permanent failure", ForOrg: "permanent failure"})
+	}},
+}
+
+// TestFencedDeliveryWrites_StaleClaim covers a worker that finishes a delivery after
+// stuck-delivery recovery returned it to pending and another worker claimed it. The
+// late write must leave the row to the current claim.
+func TestFencedDeliveryWrites_StaleClaim(t *testing.T) {
+	t.Parallel()
+	s := testutil.NewTestDB(t)
+	ctx := context.Background()
+
+	for _, w := range fencedDeliveryWrites {
+		stale := claimOneDelivery(t, s, ctx, "Stale"+w.name)
+		current := reclaimStuckDelivery(t, s, ctx, stale.ID)
+		before := readDeliveryState(t, s, ctx, stale.ID)
+
+		owned, err := w.write(ctx, s, stale)
+		if err != nil {
+			t.Fatalf("%s with a stale claim: %v", w.name, err)
+		}
+		if owned {
+			t.Errorf("%s with a stale claim: owned = true, want false", w.name)
+		}
+		after := readDeliveryState(t, s, ctx, stale.ID)
+		if after != before {
+			t.Errorf("%s with a stale claim changed the row: %+v, want %+v", w.name, after, before)
+		}
+		if after.status != "processing" || !after.lastAttemptedAt.Equal(current.ClaimedAt) {
+			t.Errorf("%s with a stale claim: row = %+v, want processing under the current claim %v", w.name, after, current.ClaimedAt)
+		}
+	}
+}
+
+// TestFencedDeliveryWrites_NotProcessing covers a second terminal write under a claim
+// whose delivery already succeeded.
+func TestFencedDeliveryWrites_NotProcessing(t *testing.T) {
+	t.Parallel()
+	s := testutil.NewTestDB(t)
+	ctx := context.Background()
+
+	for _, w := range fencedDeliveryWrites {
+		claim := claimOneDelivery(t, s, ctx, "Done"+w.name)
+		mustCompleteDelivery(t, s, ctx, claim)
+		before := readDeliveryState(t, s, ctx, claim.ID)
+
+		owned, err := w.write(ctx, s, claim)
+		if err != nil {
+			t.Fatalf("%s on a succeeded delivery: %v", w.name, err)
+		}
+		if owned {
+			t.Errorf("%s on a succeeded delivery: owned = true, want false", w.name)
+		}
+		if after := readDeliveryState(t, s, ctx, claim.ID); after != before {
+			t.Errorf("%s on a succeeded delivery changed the row: %+v, want %+v", w.name, after, before)
+		}
+	}
+}
+
+func TestBeginChunkedDelivery_FreshDelivery(t *testing.T) {
+	t.Parallel()
+	s := testutil.NewTestDB(t)
+	ctx := context.Background()
+
+	claim := claimOneDelivery(t, s, ctx, "ChunkFresh")
+	alreadySent, owned, err := s.BeginChunkedDelivery(ctx, claim, "dest-a")
+	if err != nil || !owned || alreadySent != 0 {
+		t.Fatalf("BeginChunkedDelivery = (%d, %v, %v), want (0, true, nil)", alreadySent, owned, err)
+	}
+	st := readDeliveryState(t, s, ctx, claim.ID)
+	if st.chunksSent != 0 || st.destination.String != "dest-a" {
+		t.Errorf("progress = %d chunks to %v, want 0 chunks to dest-a", st.chunksSent, st.destination)
+	}
+}
+
+// TestBeginChunkedDelivery_RetryResumesAtSameDestination covers a delivery that
+// failed after two chunks and is claimed again for the same destination.
+func TestBeginChunkedDelivery_RetryResumesAtSameDestination(t *testing.T) {
+	t.Parallel()
+	s := testutil.NewTestDB(t)
+	ctx := context.Background()
+
+	first := claimOneDelivery(t, s, ctx, "ChunkResume")
+	mustSendChunks(t, s, ctx, first, "dest-a", 2)
+	mustRetryDelivery(t, s, ctx, first, 0, store.DeliveryFailure{Detail: "chunk 3 of 5: timeout", ForOrg: "chunk 3 of 5: timeout"})
+	if st := readDeliveryState(t, s, ctx, first.ID); st.chunksSent != 2 || st.destination.String != "dest-a" {
+		t.Fatalf("progress after retry = %d chunks to %v, want 2 chunks to dest-a", st.chunksSent, st.destination)
+	}
+
+	second := claimDeliveryAgain(t, s, ctx, first.ID)
+	alreadySent, owned, err := s.BeginChunkedDelivery(ctx, second, "dest-a")
+	if err != nil || !owned || alreadySent != 2 {
+		t.Errorf("BeginChunkedDelivery on the retry = (%d, %v, %v), want (2, true, nil)", alreadySent, owned, err)
+	}
+}
+
+// TestBeginChunkedDelivery_StuckResetResumesAtSameDestination covers a delivery
+// returned to pending by stuck-delivery recovery after one chunk.
+func TestBeginChunkedDelivery_StuckResetResumesAtSameDestination(t *testing.T) {
+	t.Parallel()
+	s := testutil.NewTestDB(t)
+	ctx := context.Background()
+
+	first := claimOneDelivery(t, s, ctx, "ChunkStuck")
+	mustSendChunks(t, s, ctx, first, "dest-a", 1)
+	second := reclaimStuckDelivery(t, s, ctx, first.ID)
+
+	alreadySent, owned, err := s.BeginChunkedDelivery(ctx, second, "dest-a")
+	if err != nil || !owned || alreadySent != 1 {
+		t.Errorf("BeginChunkedDelivery after stuck reset = (%d, %v, %v), want (1, true, nil)", alreadySent, owned, err)
+	}
+}
+
+// TestBeginChunkedDelivery_DestinationChangedRestarts covers a retry after the
+// channel's format or URL changed: the chunks counted went somewhere else.
+func TestBeginChunkedDelivery_DestinationChangedRestarts(t *testing.T) {
+	t.Parallel()
+	s := testutil.NewTestDB(t)
+	ctx := context.Background()
+
+	first := claimOneDelivery(t, s, ctx, "ChunkMoved")
+	mustSendChunks(t, s, ctx, first, "dest-a", 2)
+	second := reclaimStuckDelivery(t, s, ctx, first.ID)
+
+	alreadySent, owned, err := s.BeginChunkedDelivery(ctx, second, "dest-b")
+	if err != nil || !owned || alreadySent != 0 {
+		t.Fatalf("BeginChunkedDelivery to a changed destination = (%d, %v, %v), want (0, true, nil)", alreadySent, owned, err)
+	}
+	if st := readDeliveryState(t, s, ctx, first.ID); st.chunksSent != 0 || st.destination.String != "dest-b" {
+		t.Errorf("progress = %d chunks to %v, want 0 chunks to dest-b", st.chunksSent, st.destination)
+	}
+}
+
+func TestBeginChunkedDelivery_StaleClaim(t *testing.T) {
+	t.Parallel()
+	s := testutil.NewTestDB(t)
+	ctx := context.Background()
+
+	stale := claimOneDelivery(t, s, ctx, "ChunkBeginStale")
+	reclaimStuckDelivery(t, s, ctx, stale.ID)
+	before := readDeliveryState(t, s, ctx, stale.ID)
+
+	_, owned, err := s.BeginChunkedDelivery(ctx, stale, "dest-a")
+	if err != nil || owned {
+		t.Errorf("BeginChunkedDelivery with a stale claim = (owned %v, %v), want (false, nil)", owned, err)
+	}
+	if after := readDeliveryState(t, s, ctx, stale.ID); after != before {
+		t.Errorf("BeginChunkedDelivery with a stale claim changed the row: %+v, want %+v", after, before)
+	}
+}
+
+func TestRecordChunkSent_RefusesMismatchedProgress(t *testing.T) {
+	t.Parallel()
+	s := testutil.NewTestDB(t)
+	ctx := context.Background()
+
+	claim := claimOneDelivery(t, s, ctx, "ChunkRecord")
+	mustSendChunks(t, s, ctx, claim, "dest-a", 1)
+
+	cases := []struct {
+		name        string
+		destination string
+		sent        int
+	}{
+		{"skips a chunk", "dest-a", 3},
+		{"repeats a chunk", "dest-a", 1},
+		{"other destination", "dest-b", 2},
+	}
+	for _, tc := range cases {
+		owned, err := s.RecordChunkSent(ctx, claim, tc.destination, tc.sent)
+		if err != nil || owned {
+			t.Errorf("%s: RecordChunkSent(%q, %d) = (%v, %v), want (false, nil)", tc.name, tc.destination, tc.sent, owned, err)
+		}
+	}
+	if st := readDeliveryState(t, s, ctx, claim.ID); st.chunksSent != 1 || st.destination.String != "dest-a" {
+		t.Errorf("progress = %d chunks to %v, want 1 chunk to dest-a", st.chunksSent, st.destination)
+	}
+
+	if _, err := s.RecordChunkSent(ctx, claim, "dest-a", 0); err == nil {
+		t.Error("RecordChunkSent(0): got nil error, want an error (chunks are numbered from 1)")
+	}
+}
+
+func TestRecordChunkSent_StaleClaim(t *testing.T) {
+	t.Parallel()
+	s := testutil.NewTestDB(t)
+	ctx := context.Background()
+
+	stale := claimOneDelivery(t, s, ctx, "ChunkRecordStale")
+	mustSendChunks(t, s, ctx, stale, "dest-a", 1)
+	reclaimStuckDelivery(t, s, ctx, stale.ID)
+
+	owned, err := s.RecordChunkSent(ctx, stale, "dest-a", 2)
+	if err != nil || owned {
+		t.Errorf("RecordChunkSent with a stale claim = (%v, %v), want (false, nil)", owned, err)
+	}
+	if st := readDeliveryState(t, s, ctx, stale.ID); st.chunksSent != 1 {
+		t.Errorf("chunks_sent = %d, want 1", st.chunksSent)
+	}
+}
+
+// TestChunkProgress_KeepsDeliveryFromStuckReset covers a long chunked delivery: each
+// progress write refreshes updated_at, so stuck-delivery recovery leaves it alone.
+func TestChunkProgress_KeepsDeliveryFromStuckReset(t *testing.T) {
+	t.Parallel()
+	s := testutil.NewTestDB(t)
+	ctx := context.Background()
+
+	claim := claimOneDelivery(t, s, ctx, "ChunkKeepAlive")
+	ageDelivery := func() {
+		t.Helper()
+		if _, err := s.DB().ExecContext(ctx,
+			`UPDATE notification_deliveries SET updated_at = now() - interval '1 hour' WHERE id = $1`, claim.ID); err != nil {
+			t.Fatalf("age delivery: %v", err)
+		}
+	}
+	assertNotReset := func(step string) {
+		t.Helper()
+		if err := s.ResetStuckDeliveries(ctx, 30*time.Minute); err != nil {
+			t.Fatalf("ResetStuckDeliveries: %v", err)
+		}
+		if st := readDeliveryState(t, s, ctx, claim.ID); st.status != "processing" {
+			t.Errorf("after %s: status = %q, want processing (updated_at refreshed)", step, st.status)
+		}
+	}
+
+	ageDelivery()
+	if _, owned, err := s.BeginChunkedDelivery(ctx, claim, "dest-a"); err != nil || !owned {
+		t.Fatalf("BeginChunkedDelivery = (%v, %v), want owned", owned, err)
+	}
+	assertNotReset("BeginChunkedDelivery")
+
+	ageDelivery()
+	if owned, err := s.RecordChunkSent(ctx, claim, "dest-a", 1); err != nil || !owned {
+		t.Fatalf("RecordChunkSent = (%v, %v), want owned", owned, err)
+	}
+	assertNotReset("RecordChunkSent")
+}
+
+// TestReplayDelivery_ResetsChunkProgress covers a manual replay, which sends every
+// chunk again.
+func TestReplayDelivery_ResetsChunkProgress(t *testing.T) {
+	t.Parallel()
+	s := testutil.NewTestDB(t)
+	ctx := context.Background()
+
+	claim := claimOneDelivery(t, s, ctx, "ChunkReplay")
+	mustSendChunks(t, s, ctx, claim, "dest-a", 2)
+	mustExhaustDelivery(t, s, ctx, claim, store.DeliveryFailure{Detail: "permanent failure", ForOrg: "permanent failure"})
+
+	if err := s.ReplayDelivery(ctx, claim.ID, claim.OrgID); err != nil {
+		t.Fatalf("ReplayDelivery: %v", err)
+	}
+	st := readDeliveryState(t, s, ctx, claim.ID)
+	if st.status != "pending" || st.chunksSent != 0 || st.destination.Valid {
+		t.Errorf("after replay: %+v, want pending with 0 chunks and no destination", st)
 	}
 }

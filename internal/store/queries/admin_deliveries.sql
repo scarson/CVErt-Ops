@@ -9,6 +9,7 @@ WHERE id = $1;
 
 -- name: AdminRetryDelivery :execresult
 -- Retry a single delivery: reset to pending only if currently failed.
+-- The retry sends every chunk again.
 UPDATE notification_deliveries
 SET status        = 'pending',
     batch_open    = false,
@@ -16,11 +17,14 @@ SET status        = 'pending',
     send_after    = now(),
     last_error    = NULL,
     last_error_for_org = NULL,
+    chunks_sent   = 0,
+    chunks_destination = NULL,
     updated_at    = now()
 WHERE id = $1 AND status IN ('failed');
 
 -- name: AdminBulkRetryFailed :execresult
 -- Bulk retry: reset up to $1 failed deliveries back to pending.
+-- Each retry sends every chunk again.
 UPDATE notification_deliveries
 SET status        = 'pending',
     batch_open    = false,
@@ -28,6 +32,8 @@ SET status        = 'pending',
     send_after    = now(),
     last_error    = NULL,
     last_error_for_org = NULL,
+    chunks_sent   = 0,
+    chunks_destination = NULL,
     updated_at    = now()
 WHERE id IN (
     SELECT id FROM notification_deliveries

@@ -424,23 +424,25 @@ type NotificationChannel struct {
 }
 
 type NotificationDelivery struct {
-	ID              uuid.UUID
-	OrgID           uuid.UUID
-	RuleID          uuid.NullUUID
-	ChannelID       uuid.UUID
-	Status          string
-	AttemptCount    int32
-	Payload         json.RawMessage
-	SendAfter       time.Time
-	LastAttemptedAt sql.NullTime
-	DeliveredAt     sql.NullTime
-	LastError       sql.NullString
-	CreatedAt       time.Time
-	UpdatedAt       time.Time
-	Kind            string
-	ReportID        uuid.NullUUID
-	LastErrorForOrg sql.NullString
-	BatchOpen       bool
+	ID                uuid.UUID
+	OrgID             uuid.UUID
+	RuleID            uuid.NullUUID
+	ChannelID         uuid.UUID
+	Status            string
+	AttemptCount      int32
+	Payload           json.RawMessage
+	SendAfter         time.Time
+	LastAttemptedAt   sql.NullTime
+	DeliveredAt       sql.NullTime
+	LastError         sql.NullString
+	CreatedAt         time.Time
+	UpdatedAt         time.Time
+	Kind              string
+	ReportID          uuid.NullUUID
+	LastErrorForOrg   sql.NullString
+	BatchOpen         bool
+	ChunksSent        int32
+	ChunksDestination sql.NullString
 }
 
 type OrgInvitation struct {

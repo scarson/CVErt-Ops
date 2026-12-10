@@ -21,6 +21,8 @@ SET status        = 'pending',
     send_after    = now(),
     last_error    = NULL,
     last_error_for_org = NULL,
+    chunks_sent   = 0,
+    chunks_destination = NULL,
     updated_at    = now()
 WHERE id IN (
     SELECT id FROM notification_deliveries
@@ -31,6 +33,7 @@ WHERE id IN (
 `
 
 // Bulk retry: reset up to $1 failed deliveries back to pending.
+// Each retry sends every chunk again.
 func (q *Queries) AdminBulkRetryFailed(ctx context.Context, limit int32) (sql.Result, error) {
 	return q.db.ExecContext(ctx, adminBulkRetryFailed, limit)
 }
@@ -92,11 +95,14 @@ SET status        = 'pending',
     send_after    = now(),
     last_error    = NULL,
     last_error_for_org = NULL,
+    chunks_sent   = 0,
+    chunks_destination = NULL,
     updated_at    = now()
 WHERE id = $1 AND status IN ('failed')
 `
 
 // Retry a single delivery: reset to pending only if currently failed.
+// The retry sends every chunk again.
 func (q *Queries) AdminRetryDelivery(ctx context.Context, id uuid.UUID) (sql.Result, error) {
 	return q.db.ExecContext(ctx, adminRetryDelivery, id)
 }

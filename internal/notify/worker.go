@@ -190,7 +190,7 @@ func (w *Worker) deliver(ctx context.Context, row store.ClaimedDelivery) {
 			failure.Detail = fmt.Sprintf("channel lookup failed: %v", err)
 		}
 		w.log.Error("get channel for delivery", "channel_id", row.ChannelID, "err", err)
-		w.exhaust(ctx, row.ID, failure)
+		w.exhaust(ctx, row, failure)
 		metrics.NotificationDeliveriesTotal.WithLabelValues("unknown", "failure").Inc()
 		metrics.NotificationDeliveryDuration.WithLabelValues("unknown").Observe(time.Since(start).Seconds())
 		return
@@ -204,15 +204,18 @@ func (w *Worker) deliver(ctx context.Context, row store.ClaimedDelivery) {
 		sendErr = w.deliverEmail(ctx, row, ch)
 	default:
 		msg := fmt.Sprintf("unsupported channel type: %s", ch.Type)
-		w.exhaust(ctx, row.ID, store.DeliveryFailure{Detail: msg, ForOrg: msg})
+		w.exhaust(ctx, row, store.DeliveryFailure{Detail: msg, ForOrg: msg})
 		metrics.NotificationDeliveriesTotal.WithLabelValues(ch.Type, "failure").Inc()
 		metrics.NotificationDeliveryDuration.WithLabelValues(ch.Type).Observe(time.Since(start).Seconds())
 		return
 	}
 
 	if sendErr == nil {
-		if err := w.store.CompleteDelivery(ctx, row.ID); err != nil {
+		owned, err := w.store.CompleteDelivery(ctx, row)
+		if err != nil {
 			w.log.Error("complete delivery", "id", row.ID, "err", err)
+		} else if !owned {
+			w.logClaimLost(row, "succeeded")
 		}
 		metrics.NotificationDeliveriesTotal.WithLabelValues(ch.Type, "success").Inc()
 		metrics.NotificationDeliveryDuration.WithLabelValues(ch.Type).Observe(time.Since(start).Seconds())
@@ -224,7 +227,7 @@ func (w *Worker) deliver(ctx context.Context, row store.ClaimedDelivery) {
 	// Permanent errors should exhaust immediately — retrying will never help.
 	if isPermanentDeliveryError(sendErr) {
 		w.log.Warn("permanent delivery failure", "id", row.ID, "type", ch.Type, "err", sendErr)
-		w.exhaust(ctx, row.ID, failure)
+		w.exhaust(ctx, row, failure)
 		metrics.NotificationDeliveriesTotal.WithLabelValues(ch.Type, "exhausted").Inc()
 		metrics.NotificationDeliveryDuration.WithLabelValues(ch.Type).Observe(time.Since(start).Seconds())
 		return
@@ -233,15 +236,18 @@ func (w *Worker) deliver(ctx context.Context, row store.ClaimedDelivery) {
 	nextAttempt := int(row.AttemptCount) + 1
 	w.log.Warn("delivery failed", "id", row.ID, "type", ch.Type, "err", sendErr, "attempt", nextAttempt)
 	if nextAttempt >= w.cfg.MaxAttempts {
-		w.exhaust(ctx, row.ID, failure)
+		w.exhaust(ctx, row, failure)
 		metrics.NotificationDeliveriesTotal.WithLabelValues(ch.Type, "exhausted").Inc()
 		metrics.NotificationDeliveryDuration.WithLabelValues(ch.Type).Observe(time.Since(start).Seconds())
 		return
 	}
 
 	backoff := w.backoffSeconds(nextAttempt)
-	if err := w.store.RetryDelivery(ctx, row.ID, backoff, failure); err != nil {
+	owned, err := w.store.RetryDelivery(ctx, row, backoff, failure)
+	if err != nil {
 		w.log.Error("retry delivery", "id", row.ID, "err", err)
+	} else if !owned {
+		w.logClaimLost(row, "retry")
 	}
 
 	// Record metrics AFTER DB writes (tp§9.6).
@@ -394,10 +400,21 @@ func isPermanentDeliveryError(err error) bool {
 	return false
 }
 
-func (w *Worker) exhaust(ctx context.Context, id uuid.UUID, failure store.DeliveryFailure) {
-	if err := w.store.ExhaustDelivery(ctx, id, failure); err != nil {
-		w.log.Error("exhaust delivery", "id", id, "err", err)
+func (w *Worker) exhaust(ctx context.Context, row store.ClaimedDelivery, failure store.DeliveryFailure) {
+	owned, err := w.store.ExhaustDelivery(ctx, row, failure)
+	if err != nil {
+		w.log.Error("exhaust delivery", "id", row.ID, "err", err)
+	} else if !owned {
+		w.logClaimLost(row, "failed")
 	}
+}
+
+// logClaimLost records that a delivery's result was not written because the row is no
+// longer processing under this worker's claim: stuck-delivery recovery returned it to
+// pending, and another worker may have claimed it.
+func (w *Worker) logClaimLost(row store.ClaimedDelivery, result string) {
+	w.log.Warn("delivery claimed by another worker; result not recorded",
+		"id", row.ID, "result", result, "claimed_at", row.ClaimedAt)
 }
 
 func (w *Worker) backoffSeconds(attempt int) int {

@@ -19,14 +19,12 @@ func TestAdminRetryAlertDelivery_NewerBatchPending(t *testing.T) {
 
 	orgID, ruleID, chanID := setupDeliveryFixture(t, s, ctx, "AdminRetryBatch")
 	mustUpsertDelivery(t, s, ctx, orgID, ruleID, chanID, []byte(`{"cve_id":"CVE-2025-5001"}`), 0)
-	ids := claimAndMarkProcessing(t, s, ctx)
+	claimed := claimAndMarkProcessing(t, s, ctx)
 	failure := store.DeliveryFailure{Detail: "permanent failure", ForOrg: "permanent failure"}
-	if err := s.ExhaustDelivery(ctx, ids[0], failure); err != nil {
-		t.Fatalf("ExhaustDelivery: %v", err)
-	}
+	mustExhaustDelivery(t, s, ctx, claimed[0], failure)
 	mustUpsertDelivery(t, s, ctx, orgID, ruleID, chanID, []byte(`{"cve_id":"CVE-2025-5002"}`), 0)
 
-	n, err := s.AdminRetryDelivery(ctx, ids[0])
+	n, err := s.AdminRetryDelivery(ctx, claimed[0].ID)
 	if err != nil {
 		t.Fatalf("AdminRetryDelivery: %v", err)
 	}
@@ -52,10 +50,8 @@ func TestAdminBulkRetryFailed_TwoAlertBatchesFailed(t *testing.T) {
 	failure := store.DeliveryFailure{Detail: "permanent failure", ForOrg: "permanent failure"}
 	for _, cveID := range []string{"CVE-2025-6001", "CVE-2025-6002"} {
 		mustUpsertDelivery(t, s, ctx, orgID, ruleID, chanID, []byte(`{"cve_id":"`+cveID+`"}`), 0)
-		ids := claimAndMarkProcessing(t, s, ctx)
-		if err := s.ExhaustDelivery(ctx, ids[0], failure); err != nil {
-			t.Fatalf("ExhaustDelivery: %v", err)
-		}
+		claimed := claimAndMarkProcessing(t, s, ctx)
+		mustExhaustDelivery(t, s, ctx, claimed[0], failure)
 	}
 
 	n, err := s.AdminBulkRetryFailed(ctx, 10)
@@ -70,4 +66,44 @@ func TestAdminBulkRetryFailed_TwoAlertBatchesFailed(t *testing.T) {
 		t.Errorf("failed deliveries = %d, want 0", n)
 	}
 	assertPendingAlertCVEs(t, s, ctx, ruleID, chanID, "CVE-2025-6001", "CVE-2025-6002")
+}
+
+// TestAdminRetryDelivery_ResetsChunkProgress covers an admin retry of a delivery that
+// failed partway through its chunks: the retry sends every chunk again.
+func TestAdminRetryDelivery_ResetsChunkProgress(t *testing.T) {
+	t.Parallel()
+	s := testutil.NewTestDB(t)
+	ctx := context.Background()
+
+	claim := claimOneDelivery(t, s, ctx, "AdminRetryChunks")
+	mustSendChunks(t, s, ctx, claim, "dest-a", 2)
+	mustExhaustDelivery(t, s, ctx, claim, store.DeliveryFailure{Detail: "permanent failure", ForOrg: "permanent failure"})
+
+	if n, err := s.AdminRetryDelivery(ctx, claim.ID); err != nil || n != 1 {
+		t.Fatalf("AdminRetryDelivery = (%d, %v), want (1, nil)", n, err)
+	}
+	st := readDeliveryState(t, s, ctx, claim.ID)
+	if st.status != "pending" || st.chunksSent != 0 || st.destination.Valid {
+		t.Errorf("after admin retry: %+v, want pending with 0 chunks and no destination", st)
+	}
+}
+
+// TestAdminBulkRetryFailed_ResetsChunkProgress covers a bulk retry of a delivery that
+// failed partway through its chunks.
+func TestAdminBulkRetryFailed_ResetsChunkProgress(t *testing.T) {
+	t.Parallel()
+	s := testutil.NewTestDB(t)
+	ctx := context.Background()
+
+	claim := claimOneDelivery(t, s, ctx, "AdminBulkChunks")
+	mustSendChunks(t, s, ctx, claim, "dest-a", 2)
+	mustExhaustDelivery(t, s, ctx, claim, store.DeliveryFailure{Detail: "permanent failure", ForOrg: "permanent failure"})
+
+	if n, err := s.AdminBulkRetryFailed(ctx, 10); err != nil || n != 1 {
+		t.Fatalf("AdminBulkRetryFailed = (%d, %v), want (1, nil)", n, err)
+	}
+	st := readDeliveryState(t, s, ctx, claim.ID)
+	if st.status != "pending" || st.chunksSent != 0 || st.destination.Valid {
+		t.Errorf("after bulk retry: %+v, want pending with 0 chunks and no destination", st)
+	}
 }

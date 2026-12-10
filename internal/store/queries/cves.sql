@@ -5,7 +5,8 @@ INSERT INTO cves (
     severity, cvss_v3_score, cvss_v3_vector, cvss_v3_source,
     cvss_v4_score, cvss_v4_vector, cvss_v4_source, cvss_score_diverges,
     cwe_ids, exploit_available, in_cisa_kev, material_hash,
-    match_inputs_hash, date_match_inputs_changed
+    match_inputs_hash, date_match_inputs_changed,
+    kev_ransomware_use, kev_date_added, kev_due_date
 )
 VALUES (
     $1, $2, $3, $4,
@@ -13,7 +14,8 @@ VALUES (
     $7, $8, $9, $10,
     $11, $12, $13, $14,
     $15, $16, $17, $18,
-    $19, $5
+    $19, $5,
+    $20, $21, $22
 )
 ON CONFLICT (cve_id) DO UPDATE
     SET status                   = EXCLUDED.status,
@@ -37,6 +39,9 @@ ON CONFLICT (cve_id) DO UPDATE
         cwe_ids                  = EXCLUDED.cwe_ids,
         exploit_available        = EXCLUDED.exploit_available,
         in_cisa_kev              = EXCLUDED.in_cisa_kev,
+        kev_ransomware_use       = EXCLUDED.kev_ransomware_use,
+        kev_date_added           = EXCLUDED.kev_date_added,
+        kev_due_date             = EXCLUDED.kev_due_date,
         material_hash            = EXCLUDED.material_hash,
         -- Stamp a change to the rule match inputs outside material_hash (re-checks
         -- the CVE without firing unrelated rules). A stored NULL counts as changed.
@@ -62,7 +67,10 @@ SET
     cvss_v4_source  = NULL,
     epss_score      = NULL,
     exploit_available = false,
-    in_cisa_kev     = false
+    in_cisa_kev     = false,
+    kev_ransomware_use = false,
+    kev_date_added  = NULL,
+    kev_due_date    = NULL
 WHERE cve_id = $1;
 
 -- name: UpsertCVESource :exec

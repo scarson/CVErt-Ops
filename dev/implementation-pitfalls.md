@@ -24,7 +24,7 @@ This document serves three audiences. Start here, then go directly to the sectio
 
 | § | Section | You're working on... | Entries | Checklist |
 |---|---------|---------------------|---------|-----------|
-| 1 | [Feed Adapters & Data Ingestion](#1-feed-adapters--data-ingestion) | Feed adapters, streaming, ZIP, cursors, aliases | FEED-1 – FEED-25 | §1.C |
+| 1 | [Feed Adapters & Data Ingestion](#1-feed-adapters--data-ingestion) | Feed adapters, streaming, ZIP, cursors, aliases | FEED-1 – FEED-27 | §1.C |
 | 2 | [Database & Query Patterns](#2-database--query-patterns) | Store methods, migrations, SQL, RLS, transaction helpers | DB-1 – DB-27 | §2.C |
 | 3 | [Authentication & Security](#3-authentication--security) | Auth, OAuth, JWT, API keys, MFA, lockout, secrets | AUTH-1 – AUTH-26 | §3.C |
 | 4 | [API Design & HTTP](#4-api-design--http) | HTTP handlers, middleware, pagination, validation | API-1 – API-17 | §4.C |
@@ -419,6 +419,24 @@ Feed adapters MUST keep decoding upstream JSON with v1 `encoding/json`, not `enc
 
 ---
 
+### FEED-26: A Source ID Must Name One CVE
+
+**The Flaw:** Setting `CanonicalPatch.SourceID` to an advisory ID that several CVEs share, such as a CSAF document's `tracking.id` (one Oracle Critical Patch Update document names about 1,700 CVEs; a Palo Alto PAN-SA bulletin names 12).
+
+**Why It Matters:** `merge.Ingest` treats a `(source_name, source_id)` pair it finds under another CVE as an advisory that moved to a new CVE ID (`bindAdvisoryToCVE`, built for late GHSA/OSV aliases, FEED-17). It deletes that row from the old CVE, or, when it was the old CVE's only source, migrates the whole CVE record, alert events included, to the new ID. With a shared source ID every CVE of the document is merged in turn onto the next, and the advisory locks only serialize the damage. The `cve_sources` key `(cve_id, source_name, source_id)` accepts the rows, so nothing fails.
+
+**The Fix:** Make the source ID unique per CVE: the generic adapter uses `<tracking ID>:<CVE ID>` (`internal/feed/generic/csaf_patches.go`). Keep the advisory part when one feed can publish several documents for one CVE, so each stays its own row. `TestMerge_PaloAltoGolden` merges the 12-CVE bulletin and checks every CVE keeps its own row.
+
+**The Lesson:** A source ID identifies one advisory-to-CVE binding, not an advisory. Before choosing one, read what the merge pipeline does when it sees that ID again under a different CVE.
+
+---
+
+### FEED-27: A CSAF Note's Kind Is `category`
+
+CSAF 2.0 names a note's kind in `notes[].category` (`description`, `summary`, `details`, `faq`, `general`, ...). Reading only a `type` key, as hand-written fixtures did, finds no description in any real vendor document. Read `category` and fall back to `type` (`csaf.Note.Kind`). Vendors also differ in which kind holds the text: HPE Aruba writes only `details`, so the generic adapter takes `description`, then `summary`, then `details`. Test CSAF code against captured vendor documents (`internal/feed/generic/testdata/golden/`), not only fixtures written from the schema.
+
+---
+
 ### Review Checklist
 
 When building or reviewing a feed adapter, verify each of the following:
@@ -444,6 +462,8 @@ When building or reviewing a feed adapter, verify each of the following:
 - [ ] **Response body drained** — `io.Copy(io.Discard, resp.Body)` after `json.Decoder` use (FEED-20)
 - [ ] **Upstream JSON decoded with v1** — feed adapters import `encoding/json`, not `encoding/json/v2` (FEED-24)
 - [ ] **Text-parsed scores are finite** — every score from `strconv.ParseFloat` or gjson `Float()` is dropped with a warning when NaN or ±Inf (FEED-25)
+- [ ] **Source ID unique per CVE** — no `SourceID` is shared by two CVEs; an advisory naming several CVEs combines its ID with the CVE ID (FEED-26)
+- [ ] **CSAF notes read by `category`** — note kinds come from `notes[].category`, falling back to `type`, and the parser is tested on captured vendor documents (FEED-27)
 
 ### See Also
 - Feed adapter data seeded in tests: see testing-pitfalls.md §9 (Feed Data Quality)
@@ -2993,6 +3013,7 @@ These findings were predictive. Many proved accurate when implementation began; 
 | 2026-03-18 | Health review + audit | Multiple sections | Empirical — 10 new pitfalls added; 7 existing pitfalls strengthened |
 | 2026-11-16 | encoding/json/v2 migration (`dev/plans/2026-11-14-json-v2-migration-plan.md`) | Feeds (FEED-24), API (API-14–17), Architecture (ARCH-48) | Empirical — API-14, API-16 and ARCH-48 from probes and defects found while planning; API-15 (a security defect the migration introduced and fixed) and API-17 found during execution |
 | 2026-11-15 | Review during the encoding/json/v2 migration (Red Hat CVSS parsing) | Feeds (FEED-25) | Empirical — Red Hat and generic adapters could emit NaN/±Inf scores, which fail `merge.Ingest` and stop the feed run |
+| 2026-12-10 | Vendor CSAF presets design review (`dev/plans/2026-12-10-vendor-csaf-feed-presets-design.md`) | Feeds (FEED-26, FEED-27) | Empirical — a shared CSAF tracking ID as source ID would have moved rows between CVEs; every captured vendor document names note kinds in `category`, which the parser did not read |
 
 ## A.3 Meta-Observations on the Review Process
 
@@ -3032,7 +3053,7 @@ All pitfalls by domain, with entry count and key themes. For detailed status per
 
 | Section | Entries | Key Themes |
 |---------|---------|------------|
-| §1 Feed Adapters | FEED-1 – FEED-25 | Streaming JSON (Token/More), ZIP temp-file bridging, timestamp parsing, null bytes, alias PK resolution, NVD rate limits/cursors, one-page-per-Fetch, response body drain, range dedupe and withdrawal semantics, upstream JSON kept on v1 `encoding/json`, non-finite scores dropped |
+| §1 Feed Adapters | FEED-1 – FEED-27 | Streaming JSON (Token/More), ZIP temp-file bridging, timestamp parsing, null bytes, alias PK resolution, NVD rate limits/cursors, one-page-per-Fetch, response body drain, range dedupe and withdrawal semantics, upstream JSON kept on v1 `encoding/json`, non-finite scores dropped, one source ID per CVE, CSAF note `category` |
 | §2 Database & Query | DB-1 – DB-27 | EPSS two-statement pattern + advisory locks, FTS isolation, RLS dual-layer (org_id + SET LOCAL), transaction helper selection, IS DISTINCT FROM guards, CREATE INDEX CONCURRENTLY, soft-delete partial indexes, ANY() arrays, nullable zero-value, bounded btree keys over feed text |
 | §3 Auth & Security | AUTH-1 – AUTH-26 | JWT WithValidMethods, argon2 semaphore (non-blocking), refresh JTI + theft detection, OAuth state/nonce, API keys (opaque + sha256), webhook HMAC + redirect SSRF, identity by provider_user_id, atomic token consumption, security code dedup, enumeration-safe error paths, in-memory state eviction/normalization |
 | §4 API & HTTP | API-1 – API-17 | WithoutCancel for background goroutines, PATCH pointer types, RequestSize + Slowloris timeouts, keyset pagination composite cursor, pgx SimpleProtocol, unique constraint → 409, PATCH/POST validation parity, API contract consistency, admin dynamic resource discovery, commit-order polling cursor, fresh context for in-process dispatch, one decoder for a value validated and used in different places, validator and decoder agreeing on member names (security: API-15), `UnmarshalJSONFrom` for v2 strictness, `omitzero` + `nullable:"false"` |

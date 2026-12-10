@@ -31,6 +31,9 @@ CVErt Ops pulls from 10 vulnerability data sources and merges them into a unifie
 - **Red Hat** — Red Hat Security Advisories
 - **CSAF** — Common Security Advisory Framework documents
 - **Generic** — Configurable adapter for custom or internal feeds
+- **Vendor presets** — Built-in CSAF feeds you turn on by name (`CVERTOPS_FEED_PRESETS`): Oracle, Palo Alto Networks, Fortinet, Siemens, Schneider Electric, HPE Aruba Networking and CISA ICS advisories
+
+**Vendor presets.** Each preset is a ready-made configuration for the generic adapter that points at a vendor's published CSAF feed (a `changes.csv` directory, a ROLIE feed or an RSS feed of CSAF documents). No vendor-specific code is involved. To turn presets on, list them by name, for example `CVERTOPS_FEED_PRESETS=oracle,paloalto,siemens`. To change one preset's settings, such as its schedule, add a feed file to `CVERTOPS_FEEDS_DIR` that contains `preset: <name>` and only the fields to change. `cvert-ops validate-feeds --list-presets` prints the catalog. Microsoft and Azure advisories come from the MSRC adapter, and Azure Linux comes from OSV. Vendors that do not publish CSAF are not presets: AWS, Google Cloud, F5, Juniper, Check Point and others. Cisco is on hold, because its CDN refuses requests that carry the CVErt Ops User-Agent.
 
 Each source is ingested independently through a shared HTTP client with per-feed circuit breakers (sony/gobreaker v2), SSRF-hardened transport, and response-body size limits. A merge pipeline recomputes the canonical CVE record from all available sources on every update. A material hash (SHA-256 over normalized fields) tracks meaningful changes and drives alert evaluation — cosmetic updates don't trigger false alerts.
 
@@ -150,7 +153,7 @@ CVErt Ops is a single Go binary (`cvert-ops`) with cobra subcommands covering ev
 | `cvert-ops migrate` | Database migrations |
 | `cvert-ops import-bulk` | Bulk-import CVE data from a file (dev seed / airgapped loader) |
 | `cvert-ops doctor` | System health checks (DB, feeds, config, migrations) |
-| `cvert-ops validate-feeds` | Validate feed configuration without running a sync |
+| `cvert-ops validate-feeds` | Validate feed configuration without running a sync; `--list-presets` prints the vendor presets |
 | `cvert-ops quota` | Manage per-org AI quota (`set`/`get`/`list`/`delete`) |
 | `cvert-ops rotate-encryption-key` | Rotate the at-rest encryption key with re-encrypt pass |
 | `healthcheck` | Minimal container liveness/readiness probe |

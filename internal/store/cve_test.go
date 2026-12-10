@@ -416,6 +416,64 @@ func TestSearchCVEs_InCISAKEVFilter(t *testing.T) {
 	}
 }
 
+func TestSearchCVEs_KEVRansomwareUseFilter(t *testing.T) {
+	t.Parallel()
+	db := testutil.NewTestDB(t)
+	ctx := context.Background()
+
+	db.SeedTestCVE(t, "CVE-2024-8091", "high", &testutil.SeedCVEOpts{InCisaKev: true, KevRansomwareUse: true})
+	db.SeedTestCVE(t, "CVE-2024-8092", "high", &testutil.SeedCVEOpts{InCisaKev: true})
+	db.SeedTestCVE(t, "CVE-2024-8093", "medium", nil) // not in KEV
+
+	for _, tt := range []struct {
+		value bool
+		want  []string
+	}{
+		{true, []string{"CVE-2024-8091"}},
+		{false, []string{"CVE-2024-8092", "CVE-2024-8093"}},
+	} {
+		results, err := db.SearchCVEs(ctx, store.SearchParams{KEVRansomwareUse: ptrBool(tt.value), Limit: 10}) //nolint:exhaustruct // test
+		if err != nil {
+			t.Fatalf("SearchCVEs KEVRansomwareUse=%v: %v", tt.value, err)
+		}
+		got := make([]string, 0, len(results))
+		for _, r := range results {
+			got = append(got, r.CveID)
+		}
+		slices.Sort(got)
+		if !slices.Equal(got, tt.want) {
+			t.Errorf("KEVRansomwareUse=%v: got %v, want %v", tt.value, got, tt.want)
+		}
+	}
+}
+
+// TestSearchCVEs_KEVAddedSinceFilter checks the bound is inclusive: a CVE added
+// on the bound's date matches, one added the day before does not, and a CVE with
+// no KEV date added never matches.
+func TestSearchCVEs_KEVAddedSinceFilter(t *testing.T) {
+	t.Parallel()
+	db := testutil.NewTestDB(t)
+	ctx := context.Background()
+
+	dayBefore := time.Date(2025, 12, 11, 0, 0, 0, 0, time.UTC)
+	onBound := time.Date(2025, 12, 12, 0, 0, 0, 0, time.UTC)
+	db.SeedTestCVE(t, "CVE-2024-8101", "high", &testutil.SeedCVEOpts{InCisaKev: true, KevDateAdded: &dayBefore})
+	db.SeedTestCVE(t, "CVE-2024-8102", "high", &testutil.SeedCVEOpts{InCisaKev: true, KevDateAdded: &onBound})
+	db.SeedTestCVE(t, "CVE-2024-8103", "medium", nil) // no KEV date added
+
+	results, err := db.SearchCVEs(ctx, store.SearchParams{KEVAddedSince: ptrTime(onBound), Limit: 10}) //nolint:exhaustruct // test
+	if err != nil {
+		t.Fatalf("SearchCVEs KEVAddedSince: %v", err)
+	}
+	if len(results) != 1 || results[0].CveID != "CVE-2024-8102" {
+		got := make([]string, 0, len(results))
+		for _, r := range results {
+			got = append(got, r.CveID)
+		}
+		t.Errorf("KEVAddedSince 2025-12-12: got %v, want [CVE-2024-8102]", got)
+	}
+}
+
 func TestSearchCVEs_ExploitAvailableFilter(t *testing.T) {
 	t.Parallel()
 	db := testutil.NewTestDB(t)

@@ -1,9 +1,10 @@
-// ABOUTME: Unit tests for ComputeMatchInputsHash over CNA names and vulnerable CPE match keys.
+// ABOUTME: Unit tests for ComputeMatchInputsHash over CNA names, vulnerable CPE match keys and KEV dates.
 // ABOUTME: Covers ordering, duplicates, ASCII-only case folding, the vulnerable flag, and inputs that must not count.
 package merge
 
 import (
 	"testing"
+	"time"
 
 	"github.com/scarson/cvert-ops/internal/feed"
 )
@@ -19,7 +20,7 @@ func TestComputeMatchInputsHash_CaseOnlyCNACopiesHashAlike(t *testing.T) {
 	// differ only in ASCII case. lower() folds both alike, so the match is the same.
 	mitre := []feed.CNAAffected{{Vendor: "Node.js", Product: "Node.js"}}
 	nvd := []feed.CNAAffected{{Vendor: "node.js", Product: "node.js"}}
-	if a, b := ComputeMatchInputsHash(mitre, nil), ComputeMatchInputsHash(nvd, nil); a != b {
+	if a, b := ComputeMatchInputsHash(mitre, nil, nil, nil), ComputeMatchInputsHash(nvd, nil, nil, nil); a != b {
 		t.Errorf("Node.js and node.js copies hash differently: %s vs %s", a, b)
 	}
 }
@@ -31,7 +32,7 @@ func TestComputeMatchInputsHash_KelvinSignDiffersFromK(t *testing.T) {
 	// change the hash.
 	kelvin := []feed.CNAAffected{{Vendor: "v", Product: string(rune(0x212A)) + "node"}}
 	ascii := []feed.CNAAffected{{Vendor: "v", Product: "knode"}}
-	if a, b := ComputeMatchInputsHash(kelvin, nil), ComputeMatchInputsHash(ascii, nil); a == b {
+	if a, b := ComputeMatchInputsHash(kelvin, nil, nil, nil), ComputeMatchInputsHash(ascii, nil, nil, nil); a == b {
 		t.Errorf("KELVIN SIGN + node and knode hash alike (%s), want different hashes", a)
 	}
 }
@@ -46,11 +47,12 @@ func TestComputeMatchInputsHash_OrderAndDuplicatesDoNotCount(t *testing.T) {
 		{CPENormalized: nodeCPE, Vulnerable: true},
 		{CPENormalized: opensslCPE, Vulnerable: true},
 	}
-	base := ComputeMatchInputsHash(cna, cpe)
+	base := ComputeMatchInputsHash(cna, cpe, nil, nil)
 
 	reordered := ComputeMatchInputsHash(
 		[]feed.CNAAffected{cna[1], cna[0]},
 		[]feed.CPEMatch{cpe[1], cpe[0]},
+		nil, nil,
 	)
 	if reordered != base {
 		t.Errorf("reordered inputs hash %s, want %s", reordered, base)
@@ -61,6 +63,7 @@ func TestComputeMatchInputsHash_OrderAndDuplicatesDoNotCount(t *testing.T) {
 	duplicated := ComputeMatchInputsHash(
 		append(cna, feed.CNAAffected{Vendor: "NodeJS", Product: "Node"}),
 		append(cpe, feed.CPEMatch{CPENormalized: "cpe:2.3:a:nodejs:node.js:20.1.0:*:*:*:*:*:*:*", Vulnerable: true}),
+		nil, nil,
 	)
 	if duplicated != base {
 		t.Errorf("duplicated inputs hash %s, want %s", duplicated, base)
@@ -69,9 +72,9 @@ func TestComputeMatchInputsHash_OrderAndDuplicatesDoNotCount(t *testing.T) {
 
 func TestComputeMatchInputsHash_VulnerableFlag(t *testing.T) {
 	t.Parallel()
-	vulnerable := ComputeMatchInputsHash(nil, []feed.CPEMatch{{CPENormalized: nodeCPE, Vulnerable: true}})
-	notVulnerable := ComputeMatchInputsHash(nil, []feed.CPEMatch{{CPENormalized: nodeCPE, Vulnerable: false}})
-	empty := ComputeMatchInputsHash(nil, nil)
+	vulnerable := ComputeMatchInputsHash(nil, []feed.CPEMatch{{CPENormalized: nodeCPE, Vulnerable: true}}, nil, nil)
+	notVulnerable := ComputeMatchInputsHash(nil, []feed.CPEMatch{{CPENormalized: nodeCPE, Vulnerable: false}}, nil, nil)
+	empty := ComputeMatchInputsHash(nil, nil, nil, nil)
 
 	if vulnerable == notVulnerable {
 		t.Error("flipping vulnerable did not change the hash")
@@ -83,7 +86,7 @@ func TestComputeMatchInputsHash_VulnerableFlag(t *testing.T) {
 	both := ComputeMatchInputsHash(nil, []feed.CPEMatch{
 		{CPENormalized: nodeCPE, Vulnerable: true},
 		{CPENormalized: opensslCPE, Vulnerable: false},
-	})
+	}, nil, nil)
 	if both != vulnerable {
 		t.Errorf("a non-vulnerable match beside a vulnerable one changed the hash: %s, want %s", both, vulnerable)
 	}
@@ -93,20 +96,20 @@ func TestComputeMatchInputsHash_CNARowsCount(t *testing.T) {
 	t.Parallel()
 	one := []feed.CNAAffected{{Vendor: "nodejs", Product: "node"}}
 	two := append([]feed.CNAAffected{{Vendor: "openssl", Product: "openssl"}}, one...)
-	if ComputeMatchInputsHash(one, nil) == ComputeMatchInputsHash(two, nil) {
+	if ComputeMatchInputsHash(one, nil, nil, nil) == ComputeMatchInputsHash(two, nil, nil, nil) {
 		t.Error("adding a CNA row did not change the hash")
 	}
 
 	// A CNA product correction from n/a to a name changes the hash.
 	na := []feed.CNAAffected{{Vendor: "nodejs", Product: "n/a"}}
-	if ComputeMatchInputsHash(na, nil) == ComputeMatchInputsHash(one, nil) {
+	if ComputeMatchInputsHash(na, nil, nil, nil) == ComputeMatchInputsHash(one, nil, nil, nil) {
 		t.Error("changing the CNA product did not change the hash")
 	}
 
 	// Vendor and product stay paired: swapping them across rows is a change.
 	paired := []feed.CNAAffected{{Vendor: "a", Product: "b"}, {Vendor: "c", Product: "d"}}
 	swapped := []feed.CNAAffected{{Vendor: "a", Product: "d"}, {Vendor: "c", Product: "b"}}
-	if ComputeMatchInputsHash(paired, nil) == ComputeMatchInputsHash(swapped, nil) {
+	if ComputeMatchInputsHash(paired, nil, nil, nil) == ComputeMatchInputsHash(swapped, nil, nil, nil) {
 		t.Error("re-pairing vendors and products did not change the hash")
 	}
 
@@ -114,7 +117,7 @@ func TestComputeMatchInputsHash_CNARowsCount(t *testing.T) {
 	// holding the vendor's name.
 	noVendor := []feed.CNAAffected{{Product: "node"}}
 	noProduct := []feed.CNAAffected{{Vendor: "node"}}
-	if ComputeMatchInputsHash(noVendor, nil) == ComputeMatchInputsHash(noProduct, nil) {
+	if ComputeMatchInputsHash(noVendor, nil, nil, nil) == ComputeMatchInputsHash(noProduct, nil, nil, nil) {
 		t.Error("a row with no vendor and a row with no product hash alike")
 	}
 }
@@ -123,7 +126,7 @@ func TestComputeMatchInputsHash_OtherFieldsDoNotCount(t *testing.T) {
 	t.Parallel()
 	cna := []feed.CNAAffected{{Vendor: "nodejs", Product: "node"}}
 	cpe := []feed.CPEMatch{{CPENormalized: nodeCPE, Vulnerable: true}}
-	base := ComputeMatchInputsHash(cna, cpe)
+	base := ComputeMatchInputsHash(cna, cpe, nil, nil)
 
 	cnaVersions := []feed.CNAAffected{{
 		Vendor: "nodejs", Product: "node", PackageName: "node", CollectionURL: "https://example.test",
@@ -134,7 +137,7 @@ func TestComputeMatchInputsHash_OtherFieldsDoNotCount(t *testing.T) {
 		CPE: "cpe:2.3:a:NodeJS:Node.js:*:*:*:*:*:*:*:*", CPENormalized: nodeCPE,
 		VersionStartIncluding: "20.0.0", VersionEndExcluding: "20.1.0", Vulnerable: true,
 	}}
-	if got := ComputeMatchInputsHash(cnaVersions, cpeVersions); got != base {
+	if got := ComputeMatchInputsHash(cnaVersions, cpeVersions, nil, nil); got != base {
 		t.Errorf("versions and other fields changed the hash: %s, want %s", got, base)
 	}
 }
@@ -158,19 +161,56 @@ func TestComputeMatchInputsHash_PinnedValue(t *testing.T) {
 		{CPENormalized: "cpe:2.3:o:linux:linux_kernel:*:*:*:*:*:*:*:*", Vulnerable: false},
 	}
 	const want = "ae153fc4b96062d18b5dba61a6ad74e09d6df4ed2b4fad1b4b1d35e01183e237"
-	if got := ComputeMatchInputsHash(cna, cpe); got != want {
+	if got := ComputeMatchInputsHash(cna, cpe, nil, nil); got != want {
 		t.Errorf("ComputeMatchInputsHash = %s, want %s", got, want)
 	}
 }
 
 func TestComputeMatchInputsHash_EmptyIsStable(t *testing.T) {
 	t.Parallel()
-	nilHash := ComputeMatchInputsHash(nil, nil)
-	emptyHash := ComputeMatchInputsHash([]feed.CNAAffected{}, []feed.CPEMatch{})
+	nilHash := ComputeMatchInputsHash(nil, nil, nil, nil)
+	emptyHash := ComputeMatchInputsHash([]feed.CNAAffected{}, []feed.CPEMatch{}, nil, nil)
 	if nilHash != emptyHash {
 		t.Errorf("nil and empty inputs hash %s and %s, want one hash", nilHash, emptyHash)
 	}
-	if len(nilHash) != 64 {
-		t.Errorf("hash %q is not 64 hex characters", nilHash)
+	// Every CVE with no CNA rows, no vulnerable CPE match and no KEV dates
+	// stores this hash; a change to it would re-check all of them.
+	const want = "4db6e08cc758864005767f1e9e0325fec8e18bbe49e641730ab25c840ff75906"
+	if nilHash != want {
+		t.Errorf("empty inputs hash %s, want %s", nilHash, want)
+	}
+}
+
+func TestComputeMatchInputsHash_KEVDates(t *testing.T) {
+	t.Parallel()
+	added := time.Date(2021, time.December, 10, 0, 0, 0, 0, time.UTC)
+	due := time.Date(2021, time.December, 24, 0, 0, 0, 0, time.UTC)
+	later := due.AddDate(0, 0, 7)
+	base := ComputeMatchInputsHash(nil, nil, &added, &due)
+
+	if base == ComputeMatchInputsHash(nil, nil, nil, nil) {
+		t.Error("KEV dates did not change the hash")
+	}
+	if base == ComputeMatchInputsHash(nil, nil, &added, &later) {
+		t.Error("a due date correction did not change the hash")
+	}
+	if base == ComputeMatchInputsHash(nil, nil, &later, &due) {
+		t.Error("a date added correction did not change the hash")
+	}
+	if ComputeMatchInputsHash(nil, nil, &added, nil) == ComputeMatchInputsHash(nil, nil, nil, &added) {
+		t.Error("the same date as date added and as due date hash alike")
+	}
+
+	// The hash holds the UTC calendar date, so the same instant read in another
+	// zone, as a database driver may return it, does not move it.
+	sameInstant := added.In(time.FixedZone("UTC-6", -6*60*60))
+	if got := ComputeMatchInputsHash(nil, nil, &sameInstant, &due); got != base {
+		t.Errorf("a date added in another zone hashed %s, want %s", got, base)
+	}
+
+	// Pins the serialisation: {"cna":[],"cpe":[],"kev_date_added":"2021-12-10","kev_due_date":"2021-12-24"}.
+	const want = "9f3b3464614430fb00e3975de9576f254728df219b9022c37231df59c29cfc2d"
+	if base != want {
+		t.Errorf("ComputeMatchInputsHash with KEV dates = %s, want %s", base, want)
 	}
 }

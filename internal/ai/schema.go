@@ -67,6 +67,8 @@ func buildSchema() {
 	b.WriteString("- \"affected.cpe_product\" takes \"vendor:product\" from a CPE name, such as \"nodejs:node.js\".\n")
 	b.WriteString("- In an \"and\" rule, \"affected.ecosystem\" and \"affected.package\" describe the same package, so name the package's ecosystem with it.\n")
 	b.WriteString("- \"affected.package\" with \"eq\" matches a whole package name.\n")
+	b.WriteString("- \"kev_ransomware_use\" is true when CISA KEV lists known ransomware campaign use of the CVE, and false for every CVE not in KEV; for KEV entries without known ransomware use, combine \"kev_ransomware_use\" eq false with \"in_cisa_kev\" eq true.\n")
+	b.WriteString("- \"kev_date_added\" and \"kev_due_date\" are the dates CISA added the CVE to KEV and set for remediation, at 00:00 UTC (e.g., \"2024-08-19T00:00:00Z\").\n")
 
 	schemaDesc = b.String()
 	h := sha256.Sum256([]byte(schemaDesc))

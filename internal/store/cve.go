@@ -125,6 +125,12 @@ type SearchParams struct {
 	EPSSMin      *float64
 	EPSSMax      *float64
 
+	// KEVRansomwareUse filters on cves.kev_ransomware_use; false includes CVEs not in KEV.
+	KEVRansomwareUse *bool
+	// KEVAddedSince keeps CVEs whose kev_date_added is at or after this instant.
+	// CVEs with no kev_date_added never match.
+	KEVAddedSince *time.Time
+
 	// Parsed from cursor: position of last item on previous page.
 	// When non-nil, results start after this item.
 	CursorDate  *time.Time
@@ -212,6 +218,15 @@ func (s *Store) SearchCVEs(ctx context.Context, p SearchParams) ([]generated.CVE
 	}
 	if p.ExploitAvail != nil {
 		sb = sb.Where(sq.Eq{"cves.exploit_available": *p.ExploitAvail})
+	}
+	if p.KEVRansomwareUse != nil {
+		sb = sb.Where(sq.Eq{"cves.kev_ransomware_use": *p.KEVRansomwareUse})
+	}
+
+	// KEV date added lower bound. A NULL kev_date_added fails the comparison, so
+	// CVEs not in KEV drop out.
+	if p.KEVAddedSince != nil {
+		sb = sb.Where("cves.kev_date_added >= ?", *p.KEVAddedSince)
 	}
 
 	// EPSS score range. COALESCE guards against NULL rows being dropped (pitfall §pagination).

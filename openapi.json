@@ -1095,6 +1095,20 @@
           "in_cisa_kev": {
             "type": "boolean"
           },
+          "kev_date_added": {
+            "description": "Date CISA added the CVE to the KEV catalog (YYYY-MM-DD). Absent when the CVE is not in KEV.",
+            "format": "date",
+            "type": "string"
+          },
+          "kev_due_date": {
+            "description": "Date by which CISA requires US federal agencies to remediate the CVE (YYYY-MM-DD). Absent when the CVE is not in KEV.",
+            "format": "date",
+            "type": "string"
+          },
+          "kev_ransomware_use": {
+            "description": "CISA KEV records known use of this vulnerability in ransomware campaigns. False when the CVE is not in KEV.",
+            "type": "boolean"
+          },
           "references": {
             "items": {
               "$ref": "#/components/schemas/ReferenceResponse"
@@ -1120,7 +1134,8 @@
           "cvss_score_diverges",
           "cwe_ids",
           "exploit_available",
-          "in_cisa_kev"
+          "in_cisa_kev",
+          "kev_ransomware_use"
         ],
         "type": "object"
       },
@@ -1169,6 +1184,20 @@
           "in_cisa_kev": {
             "type": "boolean"
           },
+          "kev_date_added": {
+            "description": "Date CISA added the CVE to the KEV catalog (YYYY-MM-DD). Absent when the CVE is not in KEV.",
+            "format": "date",
+            "type": "string"
+          },
+          "kev_due_date": {
+            "description": "Date by which CISA requires US federal agencies to remediate the CVE (YYYY-MM-DD). Absent when the CVE is not in KEV.",
+            "format": "date",
+            "type": "string"
+          },
+          "kev_ransomware_use": {
+            "description": "CISA KEV records known use of this vulnerability in ransomware campaigns. False when the CVE is not in KEV.",
+            "type": "boolean"
+          },
           "severity": {
             "type": "string"
           },
@@ -1183,7 +1212,8 @@
           "cvss_score_diverges",
           "cwe_ids",
           "exploit_available",
-          "in_cisa_kev"
+          "in_cisa_kev",
+          "kev_ransomware_use"
         ],
         "type": "object"
       },
@@ -8430,6 +8460,26 @@
             "name": "exploit_available",
             "schema": {
               "description": "Filter by exploit availability: 'true', 'false', or empty for no filter",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Filter by known ransomware campaign use recorded in CISA KEV: 'true', 'false' (includes CVEs not in KEV), or empty for no filter",
+            "explode": false,
+            "in": "query",
+            "name": "kev_ransomware_use",
+            "schema": {
+              "description": "Filter by known ransomware campaign use recorded in CISA KEV: 'true', 'false' (includes CVEs not in KEV), or empty for no filter",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Filter CVEs added to CISA KEV on or after this date (YYYY-MM-DD, read as 00:00 UTC); excludes CVEs not in KEV; empty = no filter",
+            "explode": false,
+            "in": "query",
+            "name": "kev_added_since",
+            "schema": {
+              "description": "Filter CVEs added to CISA KEV on or after this date (YYYY-MM-DD, read as 00:00 UTC); excludes CVEs not in KEV; empty = no filter",
               "type": "string"
             }
           },

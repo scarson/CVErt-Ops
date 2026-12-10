@@ -17,10 +17,10 @@ type Document struct {
 
 // DocumentMeta holds CSAF document-level metadata.
 type DocumentMeta struct {
-	Title     string   `json:"title"`
-	Type      string   `json:"type"`
+	Title     string    `json:"title"`
+	Type      string    `json:"type"`
 	Publisher Publisher `json:"publisher"`
-	Tracking  Tracking `json:"tracking"`
+	Tracking  Tracking  `json:"tracking"`
 }
 
 // Publisher identifies the advisory issuer.
@@ -67,21 +67,32 @@ type Product struct {
 
 // Vulnerability describes a single CVE within the CSAF document.
 type Vulnerability struct {
-	CVE             string          `json:"cve"`
-	Title           string          `json:"title"`
-	Notes           []Note          `json:"notes"`
-	Scores          []Score         `json:"scores"`
-	Remediations    []Remediation   `json:"remediations"`
-	Threats         []Threat        `json:"threats"`
-	ProductStatus   ProductStatus   `json:"product_status"`
-	References      []Reference     `json:"references"`
+	CVE             string           `json:"cve"`
+	Title           string           `json:"title"`
+	Notes           []Note           `json:"notes"`
+	Scores          []Score          `json:"scores"`
+	Remediations    []Remediation    `json:"remediations"`
+	Threats         []Threat         `json:"threats"`
+	ProductStatus   ProductStatus    `json:"product_status"`
+	References      []Reference      `json:"references"`
 	Acknowledgments []Acknowledgment `json:"acknowledgments"`
 }
 
-// Note is a typed text annotation on a vulnerability.
+// Note is a typed text annotation on a vulnerability. CSAF 2.0 names its kind
+// Category ("description", "summary", "details", ...); Type holds the same
+// value from producers that write a "type" key instead.
 type Note struct {
-	Type string `json:"type"`
-	Text string `json:"text"`
+	Category string `json:"category"`
+	Type     string `json:"type"`
+	Text     string `json:"text"`
+}
+
+// Kind returns the note's category, or its type when it has no category.
+func (n Note) Kind() string {
+	if n.Category != "" {
+		return n.Category
+	}
+	return n.Type
 }
 
 // Score holds CVSS scoring data for a set of products.

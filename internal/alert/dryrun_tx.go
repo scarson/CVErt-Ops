@@ -19,10 +19,6 @@ import (
 // connection default (DB_STATEMENT_TIMEOUT_MS).
 const dryRunStatementTimeoutMS = 10000
 
-// pgQueryCanceled is PostgreSQL's query_canceled code, which a statement timeout
-// reports.
-const pgQueryCanceled = "57014"
-
 // ErrDryRunTimeLimit is returned, wrapped, when a dry-run statement exceeds the
 // dry-run transaction's statement timeout while the caller's context is still live.
 var ErrDryRunTimeLimit = errors.New("dry-run exceeded its time limit")
@@ -58,7 +54,7 @@ func (e *Evaluator) dryRunTx(ctx context.Context, orgID uuid.UUID, statementTime
 	}
 	if err := fn(tx); err != nil {
 		var pgErr *pgconn.PgError
-		if ctx.Err() == nil && errors.As(err, &pgErr) && pgErr.Code == pgQueryCanceled {
+		if ctx.Err() == nil && errors.As(err, &pgErr) && pgErr.Code == store.SQLStateQueryCanceled {
 			return fmt.Errorf("%w: %w", ErrDryRunTimeLimit, err)
 		}
 		return err

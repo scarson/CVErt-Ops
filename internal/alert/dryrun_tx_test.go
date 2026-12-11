@@ -7,7 +7,6 @@ import (
 	"database/sql"
 	"errors"
 	"testing"
-	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -91,16 +90,19 @@ func TestDryRunTx_CancelledRequestIsNotTheTimeLimitError(t *testing.T) {
 	org := tdb.MustCreateOrg(t, context.Background(), "dry-run cancelled")
 	e := newCandidateScanEvaluator(tdb)
 
+	// The statement timeout fires first and yields a real query_canceled error; the
+	// request context ends before dryRunTx sees that error, as when a client leaves
+	// while a timed-out query is returning. The time limit is then not reported.
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	err := e.dryRunTx(ctx, org.ID, 60000, func(tx *sql.Tx) error {
-		stop := time.AfterFunc(100*time.Millisecond, cancel)
-		defer stop.Stop()
-		_, err := tx.ExecContext(ctx, "SELECT pg_sleep(5)")
+	err := e.dryRunTx(ctx, org.ID, 50, func(tx *sql.Tx) error {
+		_, err := tx.ExecContext(ctx, "SELECT pg_sleep(1)")
+		cancel()
 		return err
 	})
-	if err == nil {
-		t.Fatal("cancelled request: want an error")
+	var pgErr *pgconn.PgError
+	if !errors.As(err, &pgErr) || pgErr.Code != "57014" {
+		t.Fatalf("cancelled request: got %v, want the statement timeout's SQLSTATE 57014 error", err)
 	}
 	if errors.Is(err, ErrDryRunTimeLimit) {
 		t.Fatalf("cancelled request reported as the time limit: %v", err)

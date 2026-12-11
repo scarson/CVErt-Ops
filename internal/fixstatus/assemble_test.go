@@ -132,10 +132,12 @@ func rhFixed(name, fixed string, at *time.Time, src DateSource, ids ...string) P
 		FixedVersion: strp(fixed), FixedAt: at, FixedAtSource: srcp(src), AdvisoryIDs: append([]string{}, ids...)}
 }
 
-// rhFixedNoVersion is a Red Hat fix whose package names no version.
+// rhFixedNoVersion is a Red Hat fix whose package names no version. Such a
+// package is not a NEVRA, so its kind is unknown.
 func rhFixedNoVersion(name string, at *time.Time, src DateSource, ids ...string) Package {
 	p := rhFixed(name, "", at, src, ids...)
 	p.FixedVersion = nil
+	p.PackageKind = PackageKindUnknown
 	return p
 }
 
@@ -645,10 +647,10 @@ func TestAssemble(t *testing.T) {
 			},
 			releases: []Release{
 				release("Red Hat:Red Hat OpenShift AI (RHOAI)", StatusAffectedNoFix, false, intp(30),
-					rhStatePkg("rhoai/odh-dashboard-rhel9", StatusNotAffected),
-					rhStatePkg("rhoai/odh-mlflow-rhel9", StatusAffectedNoFix)),
+					unknownKind(rhStatePkg("rhoai/odh-dashboard-rhel9", StatusNotAffected)),
+					unknownKind(rhStatePkg("rhoai/odh-mlflow-rhel9", StatusAffectedNoFix))),
 				release("Red Hat:Red Hat Quay 3.12", StatusFixed, false, nil,
-					rhFixed("quay/quay-rhel8", "sha256:0123abcd", timep("2026-03-18T00:00:00Z"), DateSourceDistributionAdvisory, "RHSA-2026:4942")),
+					unknownKind(rhFixed("quay/quay-rhel8", "sha256:0123abcd", timep("2026-03-18T00:00:00Z"), DateSourceDistributionAdvisory, "RHSA-2026:4942"))),
 				release("Red Hat:enterprise_linux:9", StatusFixed, false, nil,
 					rhFixed("firefox", "0:128.5.0-1.el9_5", timep("2026-10-03T00:00:00Z"), DateSourceDistributionAdvisory, "RHSA-2026:3001")),
 			},
@@ -656,7 +658,7 @@ func TestAssemble(t *testing.T) {
 		{
 			// The Red Hat golden fixture of CVE-2026-27962 lists this Quay
 			// container image fix.
-			name: "Red Hat container image fix is fixed, named by its repository, with the digest as the version",
+			name: "Red Hat container image fix is fixed, named by its repository, with the digest as the version and an unknown kind",
 			input: func(t *testing.T) Input {
 				in := baseInput()
 				in.RedHatEnrichment = redHatJSON(t, []map[string]string{
@@ -667,8 +669,8 @@ func TestAssemble(t *testing.T) {
 				return in
 			},
 			releases: []Release{release("Red Hat:quay:3.12::el8", StatusFixed, false, nil,
-				rhFixed("quay/quay-rhel8", "sha256:56bcc55b01c76a1eb7ad8b265cf9dfdd488fc62bc353e3822864a0f6c4f98ffb",
-					timep("2026-03-18T00:00:00Z"), DateSourceDistributionAdvisory, "RHSA-2026:4942"))},
+				unknownKind(rhFixed("quay/quay-rhel8", "sha256:56bcc55b01c76a1eb7ad8b265cf9dfdd488fc62bc353e3822864a0f6c4f98ffb",
+					timep("2026-03-18T00:00:00Z"), DateSourceDistributionAdvisory, "RHSA-2026:4942")))},
 		},
 		{
 			name: "Red Hat fixes whose package is neither a NEVRA nor an image are fixed with no fixed version",
@@ -930,30 +932,31 @@ func TestSplitRedHatPackage(t *testing.T) {
 		pkg         string
 		wantName    string
 		wantVersion string
+		wantKind    PackageKind
 	}{
 		// NEVRA.
-		{"webkit2gtk3-0:2.50.4-1.el8_10", "webkit2gtk3", "0:2.50.4-1.el8_10"},
+		{"webkit2gtk3-0:2.50.4-1.el8_10", "webkit2gtk3", "0:2.50.4-1.el8_10", PackageKindSource},
 		// Container images: Red Hat's repository:sha256:digest form, a digest
 		// after "@", a tag, and a registry host with a port.
 		{"quay/quay-rhel8:sha256:56bcc55b01c76a1eb7ad8b265cf9dfdd488fc62bc353e3822864a0f6c4f98ffb",
-			"quay/quay-rhel8", "sha256:56bcc55b01c76a1eb7ad8b265cf9dfdd488fc62bc353e3822864a0f6c4f98ffb"},
-		{"openshift4/ose-cli-rhel9@sha256:0123abcd", "openshift4/ose-cli-rhel9", "sha256:0123abcd"},
-		{"openshift4/ose-cli-rhel9:v4.14.0-202410110807", "openshift4/ose-cli-rhel9", "v4.14.0-202410110807"},
-		{"registry.example.com:5000/ubi9/ubi:9.4", "registry.example.com:5000/ubi9/ubi", "9.4"},
-		{"nodejs:18-8090020231019152822.a75119d5", "nodejs", "18-8090020231019152822.a75119d5"},
+			"quay/quay-rhel8", "sha256:56bcc55b01c76a1eb7ad8b265cf9dfdd488fc62bc353e3822864a0f6c4f98ffb", PackageKindUnknown},
+		{"openshift4/ose-cli-rhel9@sha256:0123abcd", "openshift4/ose-cli-rhel9", "sha256:0123abcd", PackageKindUnknown},
+		{"openshift4/ose-cli-rhel9:v4.14.0-202410110807", "openshift4/ose-cli-rhel9", "v4.14.0-202410110807", PackageKindUnknown},
+		{"registry.example.com:5000/ubi9/ubi:9.4", "registry.example.com:5000/ubi9/ubi", "9.4", PackageKindUnknown},
+		{"nodejs:18-8090020231019152822.a75119d5", "nodejs", "18-8090020231019152822.a75119d5", PackageKindUnknown},
 		// No version: the whole string is the name.
-		{"openshift4/ose-cli-rhel9:", "openshift4/ose-cli-rhel9", ""},
-		{"openshift4/ose-cli-rhel9@", "openshift4/ose-cli-rhel9", ""},
-		{"registry.example.com:5000/ubi9/ubi", "registry.example.com:5000/ubi9/ubi", ""},
-		{"kernel-5.14.0-1.el9", "kernel-5.14.0-1.el9", ""},
-		{"", "", ""},
+		{"openshift4/ose-cli-rhel9:", "openshift4/ose-cli-rhel9", "", PackageKindUnknown},
+		{"openshift4/ose-cli-rhel9@", "openshift4/ose-cli-rhel9", "", PackageKindUnknown},
+		{"registry.example.com:5000/ubi9/ubi", "registry.example.com:5000/ubi9/ubi", "", PackageKindUnknown},
+		{"kernel-5.14.0-1.el9", "kernel-5.14.0-1.el9", "", PackageKindUnknown},
+		{"", "", "", PackageKindUnknown},
 	}
 	for _, tt := range tests {
 		t.Run(tt.pkg, func(t *testing.T) {
 			t.Parallel()
-			name, ver := splitRedHatPackage(tt.pkg)
-			if name != tt.wantName || ver != tt.wantVersion {
-				t.Errorf("splitRedHatPackage(%q) = (%q, %q), want (%q, %q)", tt.pkg, name, ver, tt.wantName, tt.wantVersion)
+			name, ver, kind := splitRedHatPackage(tt.pkg)
+			if name != tt.wantName || ver != tt.wantVersion || kind != tt.wantKind {
+				t.Errorf("splitRedHatPackage(%q) = (%q, %q, %q), want (%q, %q, %q)", tt.pkg, name, ver, kind, tt.wantName, tt.wantVersion, tt.wantKind)
 			}
 		})
 	}

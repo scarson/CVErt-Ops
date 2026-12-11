@@ -31,8 +31,10 @@ const (
 // this is not known.
 type PackageKind string
 
-// Package kinds. Red Hat's package_state and affected_release name source
-// packages. OSV records name source packages for the distros
+// Package kinds. Red Hat names RPMs by their source package: an affected_release
+// package that is a NEVRA (splitRedHatPackage), and a package_state name without
+// a "/" (redHatStateKind), are source; Red Hat's container images and other
+// strings are unknown. OSV records name source packages for the distros
 // ecosystem.NamesSourcePackages lists; for other distros the kind is not known.
 const (
 	PackageKindSource  PackageKind = "source"
@@ -181,8 +183,11 @@ var redHatCPEPrefixes = []string{"cpe:/o:redhat:", "cpe:/a:redhat:"}
 // entryKey identifies one package entry. Entries from different sources are
 // never merged, even for one package name.
 type entryKey struct {
-	ecosystem    string
-	source       Source
+	ecosystem string
+	source    Source
+	// kind follows from the source and the package string, so it never splits
+	// one package's statements.
+	kind         PackageKind
 	foldedName   string
 	status       Status
 	fixedVersion string
@@ -330,6 +335,7 @@ func addOSV(es entries, rows []SourceRow) []string {
 			key := entryKey{
 				ecosystem:  ap.Ecosystem,
 				source:     SourceOSV,
+				kind:       osvKind(ap.Ecosystem),
 				foldedName: ecosystem.FoldPackageName(ap.Ecosystem, ap.PackageName),
 				status:     status,
 			}
@@ -371,15 +377,16 @@ func addRedHat(es entries, raw []byte) bool {
 		if !ok {
 			continue
 		}
-		name, fixed := splitRedHatPackage(ar.Package)
-		es.add(redHatKey(eco, name, StatusFixed, fixed), name, ar.Advisory, feed.ParseTimePtr(ar.ReleaseDate))
+		name, fixed, kind := splitRedHatPackage(ar.Package)
+		es.add(redHatKey(eco, name, kind, StatusFixed, fixed), name, ar.Advisory, feed.ParseTimePtr(ar.ReleaseDate))
 	}
 	for _, ps := range rh.PackageState {
 		eco, ok := redHatEcosystem(ps.CPE, ps.ProductName)
 		if !ok {
 			continue
 		}
-		es.add(redHatKey(eco, ps.PackageName, FromRedHatFixState(ps.FixState), ""), ps.PackageName, "", nil)
+		key := redHatKey(eco, ps.PackageName, redHatStateKind(ps.PackageName), FromRedHatFixState(ps.FixState), "")
+		es.add(key, ps.PackageName, "", nil)
 	}
 	return true
 }
@@ -413,10 +420,11 @@ func liveRedHatEnrichment(rows []SourceRow, enrichment []byte) ([]byte, []string
 }
 
 // redHatKey returns the entry key of a Red Hat statement about package name.
-func redHatKey(eco, name string, status Status, fixedVersion string) entryKey {
+func redHatKey(eco, name string, kind PackageKind, status Status, fixedVersion string) entryKey {
 	return entryKey{
 		ecosystem:    eco,
 		source:       SourceRedHat,
+		kind:         kind,
 		foldedName:   ecosystem.FoldPackageName(eco, name),
 		status:       status,
 		fixedVersion: fixedVersion,
@@ -443,7 +451,8 @@ func redHatEcosystem(cpe, productName string) (string, bool) {
 }
 
 // splitRedHatPackage splits a Red Hat affected_release package into the package
-// name and the fixed version, "" when the string names none:
+// name, the fixed version ("" when the string names none) and the package kind,
+// which is source only for an RPM (a NEVRA) and unknown otherwise:
 //   - name-epoch:version-release (parseNEVRA): the name and epoch:version-release.
 //   - a container image with "@": the repository before it and the digest after
 //     it, as "openshift4/ose-cli-rhel9" and "sha256:0123abcd".
@@ -452,19 +461,39 @@ func redHatEcosystem(cpe, productName string) (string, bool) {
 //     Hat's "quay/quay-rhel8:sha256:<digest>" form, which writes the digest after
 //     a colon, and keeps a registry port ("host:5000/ubi9/ubi:9.4") in the name.
 //   - otherwise the whole string is the name.
-func splitRedHatPackage(pkg string) (name, fixedVersion string) {
+func splitRedHatPackage(pkg string) (name, fixedVersion string, kind PackageKind) {
 	if name, fixed, ok := parseNEVRA(pkg); ok {
-		return name, fixed
+		return name, fixed, PackageKindSource
 	}
 	if repo, digest, ok := strings.Cut(pkg, "@"); ok {
-		return repo, digest
+		return repo, digest, PackageKindUnknown
 	}
 	lastSlash := strings.LastIndex(pkg, "/")
 	if colon := strings.Index(pkg[lastSlash+1:], ":"); colon >= 0 {
 		at := lastSlash + 1 + colon
-		return pkg[:at], pkg[at+1:]
+		return pkg[:at], pkg[at+1:], PackageKindUnknown
 	}
-	return pkg, ""
+	return pkg, "", PackageKindUnknown
+}
+
+// redHatStateKind returns the package kind of a Red Hat package_state entry:
+// unknown for a name with a "/", which is a container image repository such as
+// "rhoai/odh-mlflow-rhel9", and source otherwise, since Red Hat names RPMs by
+// their source package.
+func redHatStateKind(packageName string) PackageKind {
+	if strings.Contains(packageName, "/") {
+		return PackageKindUnknown
+	}
+	return PackageKindSource
+}
+
+// osvKind returns the package kind of an OSV entry of a distribution ecosystem
+// (ecosystem.NamesSourcePackages).
+func osvKind(eco string) PackageKind {
+	if ecosystem.NamesSourcePackages(eco) {
+		return PackageKindSource
+	}
+	return PackageKindUnknown
 }
 
 // parseNEVRA splits a Red Hat affected_release package, "name-epoch:version-release"
@@ -537,16 +566,12 @@ func indexFirstSeen(rows []FirstSeenRow) map[firstSeenKey]firstSeenFix {
 
 // buildPackage returns the package entry for one collected entry.
 func buildPackage(key entryKey, e *entry, firstSeen map[firstSeenKey]firstSeenFix) Package {
-	kind := PackageKindUnknown
-	if key.source == SourceRedHat || ecosystem.NamesSourcePackages(key.ecosystem) {
-		kind = PackageKindSource
-	}
 	ids := make([]string, 0, len(e.advisoryIDs))
 	for id := range e.advisoryIDs {
 		ids = append(ids, id)
 	}
 	slices.Sort(ids)
-	p := Package{Name: e.name, PackageKind: kind, Source: key.source, Status: key.status, AdvisoryIDs: ids}
+	p := Package{Name: e.name, PackageKind: key.kind, Source: key.source, Status: key.status, AdvisoryIDs: ids}
 	if key.status != StatusFixed {
 		return p
 	}

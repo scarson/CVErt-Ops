@@ -2331,7 +2331,7 @@ export interface components {
             /** @description Package name as the source spells it. */
             name: string;
             /**
-             * @description source: the entry names a source package. Red Hat entries do, and so do OSV entries of Debian, Ubuntu, Alpine and Alpaquita, whose OSV records name source packages. unknown: an OSV entry of another distribution, whose records are not known to name source or binary packages.
+             * @description source: the entry names a source package. That is a Red Hat entry for an RPM, or an OSV entry of a distribution whose OSV records are known to name source packages. unknown: the kind is not known, as for a Red Hat container image or a Red Hat package string that is not an RPM, or an OSV entry of a distribution whose records are not known to name source or binary packages.
              * @enum {string}
              */
             package_kind: "source" | "unknown";

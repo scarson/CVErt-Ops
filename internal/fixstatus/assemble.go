@@ -312,6 +312,10 @@ func isRetired(status string) bool {
 // source_ids of the rows whose JSON cannot be parsed (empty JSON included),
 // sorted and without duplicates, never nil; the other rows are still added.
 //
+// A range with neither a fixed nor a last affected version gives no entry in an
+// ecosystem whose feed lists only fixes (ecosystem.ListsFixesOnly): such a feed
+// does not state that a package has no fix.
+//
 // A row's published date dates a fix only when the row is a distribution fix
 // advisory (check.IsFixAdvisory). A per-CVE tracker record or a CVE record
 // carries the CVE's date, not the fix's, so it never dates a fix.
@@ -332,6 +336,11 @@ func addOSV(es entries, rows []SourceRow) []string {
 				continue
 			}
 			status := FromRange(ap.Fixed, ap.LastAffected)
+			// A fixes-only feed's range with no fix and no last affected version
+			// does not say a fix is missing, so it states nothing here.
+			if status == StatusAffectedNoFix && ecosystem.ListsFixesOnly(ap.Ecosystem) {
+				continue
+			}
 			key := entryKey{
 				ecosystem:  ap.Ecosystem,
 				source:     SourceOSV,

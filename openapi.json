@@ -1256,7 +1256,7 @@
             "type": "string"
           },
           "status": {
-            "description": "fixed: a fix has shipped; fixed_version gives its version. fixed_version_unknown: an OSV range with a last affected version and no fixed version; the distribution states which versions are affected, not which version fixes it, so this does not say whether a fix has shipped. affected_no_fix: affected with no fix. not_affected, fix_deferred, will_not_fix, out_of_support and under_investigation: Red Hat's package states.",
+            "description": "fixed: a fix has shipped; fixed_version gives its version. fixed_version_unknown: an OSV range with a last affected version and no fixed version; the distribution states which versions are affected, not which version fixes it, so this does not say whether a fix has shipped. affected_no_fix: affected with no fix, from an OSV range with neither a fixed nor a last affected version in a distribution whose feed lists unfixed issues (in a distribution whose feed lists only fixes such a range gives no entry), or from Red Hat's Affected state or a state Red Hat is not known to send. not_affected, fix_deferred, will_not_fix, out_of_support and under_investigation: Red Hat's package states.",
             "enum": [
               "fixed",
               "fixed_version_unknown",

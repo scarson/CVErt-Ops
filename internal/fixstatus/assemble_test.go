@@ -819,6 +819,51 @@ func TestAssembleWithdrawnOrRejectedCVE(t *testing.T) {
 	}
 }
 
+// TestAssembleOpenRange: an OSV range with neither a fixed nor a last affected
+// version is affected_no_fix in an ecosystem whose feed lists unfixed issues.
+// In a fixes-only ecosystem (ecosystem.ListsFixesOnly) such a range cannot mean
+// "no fix", so it gives no entry.
+func TestAssembleOpenRange(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		ecosystem string
+		want      []Release
+	}{
+		// Feeds that list unfixed issues.
+		{"Debian:13", []Release{release("Debian:13", StatusAffectedNoFix, false, intp(30),
+			osvUnfixed("openssl", StatusAffectedNoFix, "OSV-2026-1"))}},
+		{"Ubuntu:24.04:LTS", []Release{release("Ubuntu:24.04:LTS", StatusAffectedNoFix, false, intp(30),
+			osvUnfixed("openssl", StatusAffectedNoFix, "OSV-2026-1"))}},
+		// Fixes-only feeds: no entry, so no release.
+		{"Alpine:v3.20", []Release{}},
+		{"Red Hat:enterprise_linux:9::baseos", []Release{}},
+		{"AlmaLinux:9", []Release{}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.ecosystem, func(t *testing.T) {
+			t.Parallel()
+			in := baseInput()
+			in.OSVSources = []SourceRow{osvRow(t, "OSV-2026-1", "2026-10-01T00:00:00Z", openRange(tt.ecosystem, "openssl"))}
+			want := Response{CVEID: testCVE, CVEStatus: in.CVEStatus, Published: in.Published, Releases: tt.want,
+				SourcesUnavailable: []string{}, UnparsedSourceIDs: []string{}}
+			assertResponse(t, Assemble(in, testNow), want)
+		})
+	}
+
+	// A fixes-only release keeps its fixed and last-affected ranges.
+	in := baseInput()
+	in.OSVSources = []SourceRow{osvRow(t, "ALPINE-CVE-2026-1234", "2026-10-01T00:00:00Z",
+		openRange("Alpine:v3.20", "openssl"),
+		fixedRange("Alpine:v3.20", "openssl", "3.3.2-r1"),
+		lastAffectedRange("Alpine:v3.20", "libcrypto3", "3.3.1-r0"))}
+	want := Response{CVEID: testCVE, CVEStatus: in.CVEStatus, Published: in.Published,
+		Releases: []Release{release("Alpine:v3.20", StatusFixedVersionUnknown, true, nil,
+			osvUnfixed("libcrypto3", StatusFixedVersionUnknown, "ALPINE-CVE-2026-1234"),
+			osvFixed("openssl", "3.3.2-r1", nil, DateSourceUnknown, "ALPINE-CVE-2026-1234"))},
+		SourcesUnavailable: []string{}, UnparsedSourceIDs: []string{}}
+	assertResponse(t, Assemble(in, testNow), want)
+}
+
 func TestAssembleDaysUnfixed(t *testing.T) {
 	t.Parallel()
 	tests := []struct {

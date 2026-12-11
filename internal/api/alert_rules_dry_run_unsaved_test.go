@@ -182,8 +182,10 @@ func TestDryRunUnsaved_Refused(t *testing.T) {
 		{"look-back of 366 days", body(`"and"`, valid, "", `"lookback_days":366`), 422, []string{"body.lookback_days"}},
 		{"look-back beyond the int range", body(`"and"`, valid, "", `"lookback_days":99999999999999999999`), 422, []string{"body.lookback_days"}},
 		{"look-back below the int range", body(`"and"`, valid, "", `"lookback_days":-99999999999999999999`), 422, []string{"body.lookback_days"}},
+		{"look-back with an exponent beyond the int range", body(`"and"`, valid, "", `"lookback_days":1e400`), 422, []string{"body.lookback_days"}},
+		{"look-back of 366 with a fraction and an exponent", body(`"and"`, valid, "", `"lookback_days":36.6e1`), 422, []string{"body.lookback_days"}},
 		{"fractional look-back", body(`"and"`, valid, "", `"lookback_days":1.5`), 400, []string{"body"}},
-		{"look-back with an exponent", body(`"and"`, valid, "", `"lookback_days":3e1`), 400, []string{"body"}},
+		{"fractional look-back with an exponent", body(`"and"`, valid, "", `"lookback_days":1e-400`), 400, []string{"body"}},
 		{"look-back as a string", body(`"and"`, valid, "", `"lookback_days":"30"`), 400, []string{"body"}},
 		{"look-back answers first", body(`"xor"`, `[{"field":"nope","operator":"eq","value":1}]`, `["bad"]`, `"lookback_days":-1`),
 			422, []string{"body.lookback_days"}},
@@ -236,6 +238,14 @@ func TestDryRunUnsaved_Refused(t *testing.T) {
 				t.Errorf("locations = %v, want %v (body %s)", got, tc.wantLocs, raw)
 			}
 		})
+	}
+
+	// An integer look-back written with a fraction or an exponent is accepted.
+	for days, want := range map[string]int{"30.0": 30, "3e1": 30} {
+		lb := decodeDryRun(t, f.mustPost(t, "/alert-rules/dry-run", body(`"and"`, valid, "", `"lookback_days":`+days), http.StatusOK)).Lookback
+		if lb == nil || lb.Days != want {
+			t.Errorf("lookback_days %s: lookback = %+v, want days %d", days, lb, want)
+		}
 	}
 
 	// Accepted: a warning does not block, and an owned watchlist narrows a regex rule.

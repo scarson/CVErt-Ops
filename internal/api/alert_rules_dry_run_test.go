@@ -337,11 +337,20 @@ func TestDryRun_SavedRuleLookbackRefused(t *testing.T) {
 		// Integers beyond Go's int range are out of range too, not undecodable.
 		{`{"lookback_days":99999999999999999999}`, http.StatusUnprocessableEntity, "body.lookback_days"},
 		{`{"lookback_days":-99999999999999999999}`, http.StatusUnprocessableEntity, "body.lookback_days"},
+		// An integer written with a fraction or an exponent is an integer, in range or not.
+		{`{"lookback_days":1e400}`, http.StatusUnprocessableEntity, "body.lookback_days"},
+		{`{"lookback_days":-1e400}`, http.StatusUnprocessableEntity, "body.lookback_days"},
+		{`{"lookback_days":1e99999999999999999999}`, http.StatusUnprocessableEntity, "body.lookback_days"},
+		{`{"lookback_days":36.6e1}`, http.StatusUnprocessableEntity, "body.lookback_days"},
+		{`{"lookback_days":0.0}`, http.StatusUnprocessableEntity, "body.lookback_days"},
+		{`{"lookback_days":-0.5e1}`, http.StatusUnprocessableEntity, "body.lookback_days"},
 		{`{"lookback_days":30,"window":7}`, http.StatusUnprocessableEntity, "body.window"},
 		{`{"lookback_days":`, http.StatusBadRequest, "body"},
 		{`{"lookback_days":"30"}`, http.StatusBadRequest, "body"},
 		{`{"lookback_days":1.5}`, http.StatusBadRequest, "body"},
-		{`{"lookback_days":3e1}`, http.StatusBadRequest, "body"},
+		{`{"lookback_days":30.000000000000000000001}`, http.StatusBadRequest, "body"},
+		{`{"lookback_days":1e-400}`, http.StatusBadRequest, "body"},
+		{`{"lookback_days":12345678901234567890.5}`, http.StatusBadRequest, "body"},
 		{`{"lookback_days":true}`, http.StatusBadRequest, "body"},
 	} {
 		status, _, raw := f.post(t, f.token, path, tc.body)
@@ -353,8 +362,11 @@ func TestDryRun_SavedRuleLookbackRefused(t *testing.T) {
 			t.Errorf("%s: locations = %v, want [%s]", tc.body, got, tc.wantLoc)
 		}
 	}
-	for _, days := range []string{"1", "365"} {
-		f.mustPost(t, path, `{"lookback_days":`+days+`}`, http.StatusOK)
+	for days, want := range map[string]int{"1": 1, "365": 365, "30.0": 30, "3e1": 30, "3.0E+1": 30, "300e-1": 30} {
+		lb := decodeDryRun(t, f.mustPost(t, path, `{"lookback_days":`+days+`}`, http.StatusOK)).Lookback
+		if lb == nil || lb.Days != want {
+			t.Errorf("lookback_days %s: lookback = %+v, want days %d", days, lb, want)
+		}
 	}
 }
 

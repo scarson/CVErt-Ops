@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"math"
 	"net/http"
 	"strconv"
 	"strings"
@@ -736,15 +737,16 @@ const dryRunWriteTimeout = 30 * time.Second
 // 422 response small whatever the number of IDs in the request.
 const maxMalformedWatchlistDetails = 10
 
-// lookbackDays is a dry-run request's lookback_days. Any JSON integer decodes, one
-// beyond Go's int range to the nearest int, so that dryRunOptions answers every
-// integer outside minLookbackDays–maxLookbackDays 422 at body.lookback_days rather
-// than leaving it to fail the decode. Any other value fails to decode as it would
-// into an int.
+// lookbackDays is a dry-run request's lookback_days. Any JSON number whose value is an
+// integer decodes, however it is written (30, 30.0, 3e1, 300e-1), and one beyond Go's
+// int range to the nearest int, so that dryRunOptions answers every integer outside
+// minLookbackDays–maxLookbackDays 422 at body.lookback_days rather than leaving it to
+// fail the decode. Any other value, a number with a fractional part included, fails
+// to decode as it would into an int.
 type lookbackDays int
 
-// UnmarshalJSONFrom decodes a JSON integer into d, clamping one beyond the int range
-// to the nearest int, and decodes any other value as an int.
+// UnmarshalJSONFrom decodes a JSON number whose value is an integer into d, clamping
+// one beyond the int range to the nearest int, and decodes any other value as an int.
 func (d *lookbackDays) UnmarshalJSONFrom(dec *jsontext.Decoder) error {
 	if dec.PeekKind() != '0' {
 		return jsonv2.UnmarshalDecode(dec, (*int)(d))
@@ -753,15 +755,77 @@ func (d *lookbackDays) UnmarshalJSONFrom(dec *jsontext.Decoder) error {
 	if err != nil {
 		return err
 	}
-	if !bytes.ContainsAny(val, ".eE") {
-		// On ErrRange, ParseInt returns the int of greatest magnitude with the literal's sign.
-		n, err := strconv.ParseInt(string(val), 10, 0)
-		if err == nil || errors.Is(err, strconv.ErrRange) {
-			*d = lookbackDays(n)
-			return nil
-		}
+	if n, ok := integralValue(string(val)); ok {
+		*d = lookbackDays(n)
+		return nil
 	}
 	return jsonv2.Unmarshal(val, (*int)(d))
+}
+
+// maxIntDigits is the number of decimal digits in the largest int.
+var maxIntDigits = len(strconv.Itoa(math.MaxInt))
+
+// integralValue reads a JSON number literal exactly, in decimal, and reports whether
+// its value is an integer. If it is, integralValue returns it, or, beyond the int
+// range, the int of greatest magnitude with the literal's sign. The literal is never
+// rounded to a float, so 30.000000000000000000001 is not an integer and 1e400 is one
+// beyond the range, and the work is linear in the literal's length whatever its
+// exponent. lit must be a valid JSON number.
+func integralValue(lit string) (int, bool) {
+	sign := ""
+	if strings.HasPrefix(lit, "-") {
+		sign, lit = "-", lit[1:]
+	}
+	mantissa, exp := lit, ""
+	if i := strings.IndexAny(lit, "eE"); i >= 0 {
+		mantissa, exp = lit[:i], lit[i+1:]
+	}
+	whole, frac, _ := strings.Cut(mantissa, ".")
+	digits := strings.TrimLeft(whole+frac, "0")
+	if digits == "" {
+		return 0, true
+	}
+	significant := strings.TrimRight(digits, "0")
+	// The value is significant × 10^scale, and significant ends in a nonzero digit, so
+	// it is an integer exactly when scale is not negative.
+	scale := exponentValue(exp) - int64(len(frac)) + int64(len(digits)-len(significant))
+	if scale < 0 {
+		return 0, false
+	}
+	if int64(len(significant))+scale > int64(maxIntDigits) {
+		if sign == "-" {
+			return math.MinInt, true
+		}
+		return math.MaxInt, true
+	}
+	// On ErrRange, ParseInt returns the int of greatest magnitude with the literal's
+	// sign; the string is digits only, so it fails in no other way.
+	n, _ := strconv.ParseInt(sign+significant+strings.Repeat("0", int(scale)), 10, 0)
+	return int(n), true
+}
+
+// maxExponent bounds the exponents integralValue works with. It is far beyond the
+// length of any literal, so a larger exponent leaves the value an integer beyond the
+// int range, or a number with a fractional part, exactly as maxExponent does.
+const maxExponent = 1 << 40
+
+// exponentValue reads the exponent of a JSON number, its digits with an optional
+// sign, saturating at ±maxExponent. An empty exponent is 0.
+func exponentValue(exp string) int64 {
+	neg := strings.HasPrefix(exp, "-")
+	exp = strings.TrimLeft(strings.TrimLeft(exp, "+-"), "0")
+	// An exponent with fewer digits than maxExponent is smaller than it.
+	var n int64 = maxExponent
+	if len(exp) < len(strconv.Itoa(maxExponent)) {
+		n = 0
+		for _, c := range exp {
+			n = n*10 + int64(c-'0')
+		}
+	}
+	if neg {
+		return -n
+	}
+	return n
 }
 
 // dryRunOptionsBody is the optional request body of a saved rule's dry-run.

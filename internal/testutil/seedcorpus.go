@@ -126,6 +126,30 @@ func GoldenPatch(t *testing.T, feedName, cveID string) feed.CanonicalPatch {
 	return feed.CanonicalPatch{}
 }
 
+// GoldenAdvisory returns the patch one adapter builds for one advisory, named by
+// its source ID, from its golden fixtures. It serves feeds that publish several
+// advisories about one CVE. Supported feeds are "osv".
+func GoldenAdvisory(t *testing.T, feedName, sourceID string) feed.CanonicalPatch {
+	t.Helper()
+	_, thisFile, _, _ := runtime.Caller(0)
+	projectRoot := filepath.Join(filepath.Dir(thisFile), "..", "..")
+
+	var patches []feed.CanonicalPatch
+	switch feedName {
+	case "osv":
+		patches = fetchOSVGolden(t, projectRoot)
+	default:
+		t.Fatalf("GoldenAdvisory: unsupported feed %q", feedName)
+	}
+	for _, p := range patches {
+		if p.SourceID == sourceID {
+			return p
+		}
+	}
+	t.Fatalf("GoldenAdvisory: %s missing from %s golden fixtures", sourceID, feedName)
+	return feed.CanonicalPatch{}
+}
+
 func fetchNVDGolden(t *testing.T, projectRoot string) []feed.CanonicalPatch {
 	t.Helper()
 	goldenDir := filepath.Join(projectRoot, "internal", "feed", "nvd", "testdata", "golden")

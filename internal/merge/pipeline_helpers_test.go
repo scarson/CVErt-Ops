@@ -4,11 +4,13 @@ package merge
 
 import (
 	"encoding/json"
+	"reflect"
 	"slices"
 	"testing"
 	"time"
 
 	"github.com/scarson/cvert-ops/internal/feed"
+	generated "github.com/scarson/cvert-ops/internal/store/generated"
 )
 
 // ── toNullFloat64 ────────────────────────────────────────────────────────────
@@ -336,6 +338,44 @@ func TestCollectPackageNames(t *testing.T) {
 			if got[i] != w {
 				t.Errorf("got[%d] = %q, want %q", i, got[i], w)
 			}
+		}
+	})
+}
+
+// ── fixFirstSeenParams ──────────────────────────────────────────────────────
+
+func TestFixFirstSeenParams(t *testing.T) {
+	t.Parallel()
+
+	t.Run("keeps only distribution ranges with a fixed version", func(t *testing.T) {
+		t.Parallel()
+		got := fixFirstSeenParams("CVE-2026-1", []feed.AffectedPackage{
+			{Ecosystem: "npm", PackageName: "lodash", Introduced: "0", Fixed: "4.17.21"},
+			{Ecosystem: "Debian:12", PackageName: "openssl", Introduced: "0", Fixed: "3.0.15-1"},
+			{Ecosystem: "Debian:11", PackageName: "openssl", Introduced: "0"},
+			{Ecosystem: "Ubuntu:22.04:LTS", PackageName: "curl", LastAffected: "7.81.0-1"},
+			{Ecosystem: "PyPI", PackageName: "babel", Introduced: "0", Fixed: "2.9.1"},
+			{Ecosystem: "Red Hat:enterprise_linux:9::baseos", PackageName: "kernel", Fixed: "0:5.14.0-1.el9"},
+			{Ecosystem: "Alpine", PackageName: "musl", Fixed: "1.2.5-r1"},
+		})
+		want := generated.InsertCVEFixFirstSeenParams{
+			CveID:         "CVE-2026-1",
+			Ecosystems:    []string{"Debian:12", "Red Hat:enterprise_linux:9::baseos", "Alpine"},
+			PackageNames:  []string{"openssl", "kernel", "musl"},
+			FixedVersions: []string{"3.0.15-1", "0:5.14.0-1.el9", "1.2.5-r1"},
+		}
+		if !reflect.DeepEqual(got, want) {
+			t.Errorf("got %+v, want %+v", got, want)
+		}
+	})
+
+	t.Run("no distribution fixes gives empty arrays", func(t *testing.T) {
+		t.Parallel()
+		got := fixFirstSeenParams("CVE-2026-2", []feed.AffectedPackage{
+			{Ecosystem: "npm", PackageName: "lodash", Fixed: "4.17.21"},
+		})
+		if len(got.Ecosystems) != 0 || len(got.PackageNames) != 0 || len(got.FixedVersions) != 0 {
+			t.Errorf("got %+v, want empty arrays", got)
 		}
 	})
 }

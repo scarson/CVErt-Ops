@@ -255,12 +255,14 @@ func canonicalize(ctx context.Context, q *generated.Queries, cveID string) error
 	if err := q.DeleteCVEAffectedPackages(ctx, cveID); err != nil {
 		return fmt.Errorf("merge: delete affected packages: %w", err)
 	}
+	stored := make([]feed.AffectedPackage, 0, len(resolved.AffectedPackages))
 	for _, pkg := range resolved.AffectedPackages {
 		if len(pkg.PackageName) > maxIndexedPackageNameBytes {
 			logpkg.FromContext(ctx).WarnContext(ctx, "merge: package name too long to index, entry left out",
 				"cve_id", cveID, "ecosystem", pkg.Ecosystem, "name_bytes", len(pkg.PackageName))
 			continue
 		}
+		stored = append(stored, pkg)
 		if err := q.InsertAffectedPackage(ctx, generated.InsertAffectedPackageParams{
 			CveID:        cveID,
 			Ecosystem:    pkg.Ecosystem,
@@ -273,6 +275,15 @@ func canonicalize(ctx context.Context, q *generated.Queries, cveID string) error
 			Events:       toNullRawMessage(pkg.Events),
 		}); err != nil {
 			return fmt.Errorf("merge: insert affected package: %w", err)
+		}
+	}
+
+	// Record the first sighting of each distribution fix. Existing rows are never
+	// changed, so a fix keeps the date of the first merge that showed it, even after
+	// its sources stop listing it.
+	if fixes := fixFirstSeenParams(cveID, stored); len(fixes.FixedVersions) > 0 {
+		if err := q.InsertCVEFixFirstSeen(ctx, fixes); err != nil {
+			return fmt.Errorf("merge: record fix first seen: %w", err)
 		}
 	}
 
@@ -441,6 +452,28 @@ func buildCPEStrings(cpes []feed.AffectedCPE) []string {
 	return out
 }
 
+// fixFirstSeenParams lists a CVE's distribution fixes for InsertCVEFixFirstSeen:
+// one entry per range whose ecosystem is a distribution release and that has a
+// fixed version. The query reads the three arrays in parallel, so they are built
+// here together and always have equal lengths.
+func fixFirstSeenParams(cveID string, pkgs []feed.AffectedPackage) generated.InsertCVEFixFirstSeenParams {
+	params := generated.InsertCVEFixFirstSeenParams{
+		CveID:         cveID,
+		Ecosystems:    []string{},
+		PackageNames:  []string{},
+		FixedVersions: []string{},
+	}
+	for _, p := range pkgs {
+		if p.Fixed == "" || !ecosystem.IsDistro(p.Ecosystem) {
+			continue
+		}
+		params.Ecosystems = append(params.Ecosystems, p.Ecosystem)
+		params.PackageNames = append(params.PackageNames, p.PackageName)
+		params.FixedVersions = append(params.FixedVersions, p.Fixed)
+	}
+	return params
+}
+
 // collectPackageNames extracts unique package names for FTS indexing, sorted
 // lexicographically so feed reordering does not change the tsvector (§5.3).
 func collectPackageNames(pkgs []feed.AffectedPackage) []string {
@@ -603,6 +636,12 @@ func migrateCVEPK(ctx context.Context, tx *sql.Tx, oldID, newID string) error {
 	if err != nil {
 		return err
 	}
+	// Both cases below take oldID out of cves: the rename changes the key, which the
+	// foreign key refuses while rows still name oldID, and the collision deletes the
+	// row, which would cascade to them. So the fix sightings move first.
+	if err := moveFixFirstSeen(ctx, tx, oldID, newID); err != nil {
+		return err
+	}
 
 	// Check whether the target CVE already exists.
 	var targetExists bool
@@ -640,6 +679,30 @@ func migrateCVEPK(ctx context.Context, tx *sql.Tx, oldID, newID string) error {
 	if _, err := tx.ExecContext(ctx,
 		"UPDATE cves SET date_modified_canonical = now() WHERE cve_id = $1", newID); err != nil {
 		return fmt.Errorf("mark moved alert target (%s→%s): %w", oldID, newID, err)
+	}
+	return nil
+}
+
+// moveFixFirstSeen moves a CVE's cve_fix_first_seen rows to its new ID. When the
+// new ID already holds the same fix, the earlier sighting is kept, with its package
+// name spelling, and a NULL date counts as earliest: it means the fix was stored
+// before tracking began. The insert names the target CVE before its cves row may
+// exist, which the deferred foreign key allows.
+func moveFixFirstSeen(ctx context.Context, tx *sql.Tx, oldID, newID string) error {
+	if _, err := tx.ExecContext(ctx, `
+		INSERT INTO cve_fix_first_seen (cve_id, ecosystem, package_name, fixed_version, first_seen_at)
+		SELECT $2, ecosystem, package_name, fixed_version, first_seen_at
+		FROM cve_fix_first_seen
+		WHERE cve_id = $1
+		ON CONFLICT (cve_id, fix_key) DO UPDATE
+		SET package_name = EXCLUDED.package_name, first_seen_at = EXCLUDED.first_seen_at
+		WHERE cve_fix_first_seen.first_seen_at IS NOT NULL
+		  AND (EXCLUDED.first_seen_at IS NULL OR EXCLUDED.first_seen_at < cve_fix_first_seen.first_seen_at)`,
+		oldID, newID); err != nil {
+		return fmt.Errorf("move fix first seen (%s→%s): %w", oldID, newID, err)
+	}
+	if _, err := tx.ExecContext(ctx, "DELETE FROM cve_fix_first_seen WHERE cve_id = $1", oldID); err != nil {
+		return fmt.Errorf("delete old fix first seen (%s→%s): %w", oldID, newID, err)
 	}
 	return nil
 }

@@ -105,6 +105,9 @@ type bugzillaInfo struct {
 
 type affectedRelease struct {
 	ProductName string `json:"product_name"`
+	// ReleaseDate is the date Red Hat released the advisory for this product,
+	// as Red Hat sends it (RFC 3339, for example "2025-12-24T00:00:00Z").
+	ReleaseDate string `json:"release_date"`
 	Advisory    string `json:"advisory"`
 	CPE         string `json:"cpe"`
 	Package     string `json:"package"`
@@ -159,12 +162,17 @@ type mitigationInfo struct {
 
 // fixStatePriority maps fix state strings to severity rankings.
 // Lower number = more severe. States not in the map get priority 0 (worst).
+// "Out of support scope" ranks below "Will not fix" and above "Fix deferred": no
+// fix is coming in either of the first two, but an out-of-support product was not
+// assessed, while "Will not fix" is an assessed decision. A deferred fix may
+// still ship.
 var fixStatePriority = map[string]int{
-	"Affected":            1,
-	"Will not fix":        2,
-	"Fix deferred":        3,
-	"Under investigation": 4,
-	"Not affected":        5,
+	"Affected":             1,
+	"Will not fix":         2,
+	"Out of support scope": 3,
+	"Fix deferred":         4,
+	"Under investigation":  5,
+	"Not affected":         6,
 }
 
 // parseListResponse decodes the Red Hat CVE list endpoint JSON array.
@@ -310,6 +318,11 @@ func buildVendorEnrichment(d detailRecord) *feed.VendorEnrichment {
 				"cpe":          feed.StripNullBytes(ar.CPE),
 				"package":      feed.StripNullBytes(ar.Package),
 			}
+			// The key is omitted when Red Hat sends no date, so readers of the
+			// stored enrichment see a missing date in one form only: no key.
+			if ar.ReleaseDate != "" {
+				sanitized[i]["release_date"] = feed.StripNullBytes(ar.ReleaseDate)
+			}
 		}
 		dataMap["affected_release"] = sanitized
 	}
@@ -344,7 +357,8 @@ func buildVendorEnrichment(d detailRecord) *feed.VendorEnrichment {
 }
 
 // worstFixState returns the most severe fix state across all package states.
-// Priority: Affected > Will not fix > Fix deferred > Under investigation > Not affected.
+// Priority: Affected > Will not fix > Out of support scope > Fix deferred >
+// Under investigation > Not affected.
 func worstFixState(states []packageState) string {
 	worst := ""
 	worstPri := 999

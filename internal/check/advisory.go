@@ -1,5 +1,5 @@
-// ABOUTME: Advisory fields that do not come from its verdict: cve_ids, KEV and EPSS from the CVE rows, and list order.
-// ABOUTME: Design section 6 (distro records, exploit data) and section 9 (listing order).
+// ABOUTME: Advisory fields that do not come from its verdict: cve_ids, KEV and EPSS from the CVE rows, and list order,
+// ABOUTME: and which IDs are distribution fix advisories. Design section 6 (distro records, exploit data), section 9 (order).
 package check
 
 import (
@@ -19,12 +19,15 @@ type CVEEnrichment struct {
 }
 
 // distroCVEPrefixes are the distro record prefixes whose ID names exactly one
-// CVE, as UBUNTU-CVE-2026-109618 names CVE-2026-109618.
-var distroCVEPrefixes = []string{"UBUNTU-", "DEBIAN-", "ALPINE-"}
+// CVE, as UBUNTU-CVE-2026-109618 names CVE-2026-109618. BELL- is BellSoft's
+// Alpaquita tracker record: every BELL-CVE record in the OSV golden archive has
+// the CVE of its ID as its only upstream entry and no aliases.
+var distroCVEPrefixes = []string{"UBUNTU-", "DEBIAN-", "ALPINE-", "BELL-"}
 
 // CVEIDsFor returns the CVEs an advisory record covers: a CVE record itself, the
-// CVE a per-CVE distro record names, and none for any other record (USN-*, DSA-*,
-// GHSA-*), whose CVEs the corpus does not link. The slice is never nil.
+// CVE a per-CVE distro record (UBUNTU-CVE-*, DEBIAN-CVE-*, ALPINE-CVE-*,
+// BELL-CVE-*) names, and none for any other record (USN-*, DSA-*, GHSA-*), whose
+// CVEs the corpus does not link. The slice is never nil.
 func CVEIDsFor(advisoryID string) []string {
 	if strings.HasPrefix(advisoryID, "CVE-") {
 		return []string{advisoryID}
@@ -35,6 +38,39 @@ func CVEIDsFor(advisoryID string) []string {
 		}
 	}
 	return []string{}
+}
+
+// TrackerIDsFor returns the IDs of the per-CVE distro tracker records that name a
+// CVE, as DEBIAN-CVE-2024-7347 names CVE-2024-7347. Those records are stored under
+// their own IDs, so a reader of a CVE's distro data reads them too. Any ID that is
+// not a CVE ID gives none. The slice is never nil.
+func TrackerIDsFor(cveID string) []string {
+	if !strings.HasPrefix(cveID, "CVE-") {
+		return []string{}
+	}
+	ids := make([]string, 0, len(distroCVEPrefixes))
+	for _, prefix := range distroCVEPrefixes {
+		ids = append(ids, prefix+cveID)
+	}
+	return ids
+}
+
+// fixAdvisoryPrefixes are the ID prefixes of distribution fix advisories: Debian
+// (DSA, DLA), Ubuntu (USN), Red Hat (RHSA), AlmaLinux (ALSA), Rocky Linux (RLSA),
+// SUSE and openSUSE security updates. Matching is case-sensitive, as OSV IDs are.
+var fixAdvisoryPrefixes = []string{"DSA-", "DLA-", "USN-", "RHSA-", "ALSA-", "RLSA-", "SUSE-SU-", "openSUSE-SU-"}
+
+// IsFixAdvisory reports whether an advisory ID is a distribution fix advisory,
+// whose published date is the date the fix shipped. A per-CVE tracker record
+// (DEBIAN-CVE-*, UBUNTU-CVE-*, ALPINE-CVE-*, BELL-CVE-*) or a CVE record is never one: its
+// published date is the CVE's, not the fix's.
+func IsFixAdvisory(advisoryID string) bool {
+	for _, prefix := range fixAdvisoryPrefixes {
+		if strings.HasPrefix(advisoryID, prefix) {
+			return true
+		}
+	}
+	return false
 }
 
 // exploitData returns in_cisa_kev and epss_score for an advisory from its CVEs'

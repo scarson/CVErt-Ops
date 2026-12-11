@@ -1,5 +1,5 @@
 <!-- ABOUTME: CVE detail page — full vulnerability information with sources. -->
-<!-- ABOUTME: Shows CVSS, EPSS, references, affected products, and source data. -->
+<!-- ABOUTME: Shows CVSS, EPSS, references, affected products, distribution fix status, and source data. -->
 
 <script setup lang="ts">
 import { ref, onMounted, computed, watch } from 'vue'
@@ -8,13 +8,16 @@ import { RouterLink } from 'vue-router'
 import client from '@/lib/api/client'
 import type { components } from '@/lib/api/schema'
 import { safeHref } from '@/lib/utils'
+import { formatCalendarDate } from '@/lib/dates'
 import CveScoreCard from '@/components/cve/CveScoreCard.vue'
 import CveSourceComparison from '@/components/cve/CveSourceComparison.vue'
+import CveFixStatus from '@/components/cve/CveFixStatus.vue'
 import { Badge } from '@/components/ui/badge'
 import { Loader2, ArrowLeft, ExternalLink } from 'lucide-vue-next'
 
 type CVEDetail = components['schemas']['CVEDetail']
 type CVESourceResponse = components['schemas']['CVESourceResponse']
+type CVEFixStatusResponse = components['schemas']['CVEFixStatus']
 type SeverityLevel = 'critical' | 'high' | 'medium' | 'low'
 
 const route = useRoute()
@@ -22,8 +25,11 @@ const cveId = computed(() => route.params.cveId as string)
 
 const cve = ref<CVEDetail | null>(null)
 const sources = ref<CVESourceResponse[]>([])
+const fixStatus = ref<CVEFixStatusResponse | null>(null)
 const loading = ref(true)
 const sourcesLoading = ref(true)
+const fixStatusLoading = ref(true)
+const fixStatusFailed = ref(false)
 const notFound = ref(false)
 const error = ref('')
 let fetchId = 0
@@ -35,17 +41,6 @@ function formatDate(dateStr: string | undefined): string {
     year: 'numeric',
     month: 'short',
     day: 'numeric',
-  })
-}
-
-// Formats a YYYY-MM-DD calendar date. The string parses as 00:00 UTC, so formatting
-// in UTC keeps the stored day in time zones west of UTC.
-function formatCalendarDate(dateStr: string): string {
-  return new Date(dateStr).toLocaleDateString('en-US', {
-    year: 'numeric',
-    month: 'short',
-    day: 'numeric',
-    timeZone: 'UTC',
   })
 }
 
@@ -96,48 +91,80 @@ async function fetchCve() {
   error.value = ''
   notFound.value = false
 
-  const { data, error: apiError } = await client.GET('/cves/{cve_id}', {
-    params: { path: { cve_id: cveId.value } },
-  })
-
-  if (currentFetchId !== fetchId) return
-
-  if (apiError || !data) {
-    loading.value = false
-    if (apiError && 'status' in apiError && apiError.status === 404) {
-      notFound.value = true
-    } else {
-      error.value = 'Failed to load CVE details. Please try again.'
+  // A thrown request shows the error state, not endless loading.
+  try {
+    const { data, error: apiError } = await client.GET('/cves/{cve_id}', {
+      params: { path: { cve_id: cveId.value } },
+    })
+    if (currentFetchId !== fetchId) return
+    if (apiError || !data) {
+      if (apiError && 'status' in apiError && apiError.status === 404) {
+        notFound.value = true
+      } else {
+        error.value = 'Failed to load CVE details. Please try again.'
+      }
+      return
     }
-    return
+    cve.value = data
+  } catch {
+    if (currentFetchId !== fetchId) return
+    error.value = 'Failed to load CVE details. Please try again.'
+  } finally {
+    if (currentFetchId === fetchId) loading.value = false
   }
-
-  cve.value = data
-  loading.value = false
 }
 
 async function fetchSources() {
   const currentFetchId = fetchId
   sourcesLoading.value = true
 
-  const { data } = await client.GET('/cves/{cve_id}/sources', {
-    params: { path: { cve_id: cveId.value } },
-  })
+  // A thrown request (such as a body that is not JSON) shows the empty state, not endless loading.
+  try {
+    const { data } = await client.GET('/cves/{cve_id}/sources', {
+      params: { path: { cve_id: cveId.value } },
+    })
+    if (currentFetchId !== fetchId) return
+    sources.value = data?.sources ?? []
+  } catch {
+    if (currentFetchId !== fetchId) return
+    sources.value = []
+  } finally {
+    if (currentFetchId === fetchId) sourcesLoading.value = false
+  }
+}
 
-  if (currentFetchId !== fetchId) return
+async function fetchFixStatus() {
+  const currentFetchId = fetchId
+  fixStatusLoading.value = true
+  fixStatusFailed.value = false
 
-  sources.value = data?.sources ?? []
-  sourcesLoading.value = false
+  // A thrown request shows the section's quiet error, not endless loading.
+  try {
+    const { data } = await client.GET('/cves/{cve_id}/fix-status', {
+      params: { path: { cve_id: cveId.value } },
+    })
+    if (currentFetchId !== fetchId) return
+    fixStatus.value = data ?? null
+    fixStatusFailed.value = !data
+  } catch {
+    if (currentFetchId !== fetchId) return
+    fixStatus.value = null
+    fixStatusFailed.value = true
+  } finally {
+    if (currentFetchId === fetchId) fixStatusLoading.value = false
+  }
 }
 
 onMounted(() => {
   fetchCve()
   fetchSources()
+  fetchFixStatus()
 })
 
 watch(cveId, () => {
   fetchCve()
   fetchSources()
+  fetchFixStatus()
 })
 
 defineExpose({ fetchCve })
@@ -301,6 +328,16 @@ defineExpose({ fetchCve })
             <div class="mt-1 font-mono text-xs text-muted-foreground">{{ cpeEntry.cpe }}</div>
           </div>
         </div>
+      </section>
+
+      <!-- Fix status per distribution release -->
+      <section class="space-y-2">
+        <h2 class="text-lg font-semibold">Fix status by distribution</h2>
+        <CveFixStatus
+          :fix-status="fixStatus"
+          :loading="fixStatusLoading"
+          :failed="fixStatusFailed"
+        />
       </section>
 
       <!-- References -->

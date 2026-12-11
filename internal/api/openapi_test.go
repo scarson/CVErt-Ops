@@ -268,7 +268,7 @@ func TestOpenAPISpec(t *testing.T) {
 		"/auth/verify-email", "/auth/resend-verification",
 
 		// CVEs (huma-registered)
-		"/cves", "/cves/{cve_id}", "/cves/{cve_id}/sources",
+		"/cves", "/cves/{cve_id}", "/cves/{cve_id}/sources", "/cves/{cve_id}/fix-status",
 
 		// Spec-only: Groups
 		"/orgs/{org_id}/groups",

@@ -1,5 +1,5 @@
 // ABOUTME: Tests for the CVE detail view page.
-// ABOUTME: Covers API integration, score cards, KEV details, references, affected products, 404 handling, and loading states.
+// ABOUTME: Covers API integration, score cards, KEV details, references, affected products, fix status, 404 handling, and loading states.
 
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { mount, flushPromises } from '@vue/test-utils'
@@ -9,6 +9,7 @@ import CveDetailView from '@/views/CveDetailView.vue'
 
 type CVEDetail = components['schemas']['CVEDetail']
 type CVESourceResponse = components['schemas']['CVESourceResponse']
+type CVEFixStatus = components['schemas']['CVEFixStatus']
 
 let mockRouteParams: Record<string, string> = {}
 
@@ -116,8 +117,42 @@ function mockCveResponse(detail: CVEDetail) {
         error: undefined,
       })
     }
+    if (path === '/cves/{cve_id}/fix-status') {
+      return Promise.resolve({ data: makeFixStatus(), error: undefined })
+    }
     return Promise.resolve({ data: undefined, error: { status: 404 } })
   })
+}
+
+function makeFixStatus(): CVEFixStatus {
+  return {
+    cve_id: 'CVE-2024-12345',
+    cve_status: 'Published',
+    published: '2024-12-01T00:00:00Z',
+    releases: [
+      {
+        distribution: 'Debian',
+        release: '12',
+        ecosystem: 'Debian:12',
+        status: 'fixed',
+        lists_fixes_only: false,
+        packages: [
+          {
+            name: 'apache-log4j2',
+            package_kind: 'source',
+            source: 'osv',
+            status: 'fixed',
+            fixed_version: '2.17.1-1~deb12u1',
+            fixed_at: '2024-12-20T00:00:00Z',
+            fixed_at_source: 'distribution_advisory',
+            advisory_ids: ['DSA-9999-1'],
+          },
+        ],
+        days_unfixed: null,
+      },
+    ],
+    sources_unavailable: [],
+  }
 }
 
 function mock404Response() {
@@ -418,6 +453,71 @@ describe('CveDetailView', () => {
     })
   })
 
+  describe('fix status by distribution', () => {
+    it('fetches the fix status from the API', async () => {
+      await mountView()
+      await flushPromises()
+
+      expect(mockGET).toHaveBeenCalledWith(
+        '/cves/{cve_id}/fix-status',
+        expect.objectContaining({
+          params: { path: { cve_id: 'CVE-2024-12345' } },
+        }),
+      )
+    })
+
+    it('renders the fix status section', async () => {
+      const wrapper = await mountView()
+      await flushPromises()
+
+      expect(wrapper.text()).toContain('Fix status by distribution')
+      const release = wrapper.find('[data-testid="fix-status-release"]')
+      expect(release.exists()).toBe(true)
+      expect(release.text()).toContain('apache-log4j2')
+      expect(release.text()).toContain('2.17.1-1~deb12u1')
+    })
+
+    it('shows a quiet error and keeps the rest of the page when the fix status fails', async () => {
+      mockGET.mockImplementation((path: string) => {
+        if (path === '/cves/{cve_id}') {
+          return Promise.resolve({ data: makeCVEDetail(), error: undefined })
+        }
+        if (path === '/cves/{cve_id}/sources') {
+          return Promise.resolve({ data: { sources: makeSources() }, error: undefined })
+        }
+        return Promise.resolve({
+          data: undefined,
+          error: { type: 'about:blank', title: 'Internal Server Error', status: 500 },
+        })
+      })
+      const wrapper = await mountView()
+      await flushPromises()
+
+      expect(wrapper.text()).toContain('Fix status could not be loaded.')
+      expect(wrapper.text()).not.toContain('Loading fix status')
+      expect(wrapper.text()).toContain('A critical vulnerability in Apache Log4j')
+      expect(wrapper.text()).toContain('NVD')
+    })
+
+    it('shows a quiet error when the fix-status request throws', async () => {
+      mockGET.mockImplementation((path: string) => {
+        if (path === '/cves/{cve_id}') {
+          return Promise.resolve({ data: makeCVEDetail(), error: undefined })
+        }
+        if (path === '/cves/{cve_id}/sources') {
+          return Promise.resolve({ data: { sources: makeSources() }, error: undefined })
+        }
+        return Promise.reject(new Error('response body is not JSON'))
+      })
+      const wrapper = await mountView()
+      await flushPromises()
+
+      expect(wrapper.text()).toContain('Fix status could not be loaded.')
+      expect(wrapper.text()).not.toContain('Loading fix status')
+      expect(wrapper.text()).toContain('A critical vulnerability in Apache Log4j')
+    })
+  })
+
   describe('loading state', () => {
     it('shows loading indicator while fetching', async () => {
       // Don't resolve the promises immediately
@@ -457,6 +557,20 @@ describe('CveDetailView', () => {
       expect(wrapper.text()).toContain('Failed to load CVE')
     })
 
+    it('shows the error message when the CVE request throws', async () => {
+      mockGET.mockImplementation((path: string) => {
+        if (path === '/cves/{cve_id}') {
+          return Promise.reject(new Error('response body is not JSON'))
+        }
+        return Promise.resolve({ data: undefined, error: { status: 404 } })
+      })
+      const wrapper = await mountView()
+      await flushPromises()
+
+      expect(wrapper.text()).not.toContain('Loading CVE details')
+      expect(wrapper.text()).toContain('Failed to load CVE details. Please try again.')
+    })
+
     it('stops loading sources on network failure', async () => {
       mockGET.mockImplementation((path: string) => {
         if (path === '/cves/{cve_id}') {
@@ -469,6 +583,24 @@ describe('CveDetailView', () => {
 
       expect(wrapper.text()).not.toContain('Loading sources')
       expect(wrapper.text()).toContain('No source data available')
+    })
+
+    it('stops loading sources when the sources request throws', async () => {
+      mockGET.mockImplementation((path: string) => {
+        if (path === '/cves/{cve_id}') {
+          return Promise.resolve({ data: makeCVEDetail(), error: undefined })
+        }
+        if (path === '/cves/{cve_id}/sources') {
+          return Promise.reject(new Error('response body is not JSON'))
+        }
+        return Promise.resolve({ data: makeFixStatus(), error: undefined })
+      })
+      const wrapper = await mountView()
+      await flushPromises()
+
+      expect(wrapper.text()).not.toContain('Loading sources')
+      expect(wrapper.text()).toContain('No source data available')
+      expect(wrapper.text()).toContain('A critical vulnerability in Apache Log4j')
     })
   })
 

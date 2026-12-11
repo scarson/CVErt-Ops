@@ -175,6 +175,34 @@ func TestListsFixesOnly(t *testing.T) {
 	}
 }
 
+func TestNamesSourcePackages(t *testing.T) {
+	t.Parallel()
+	// Distros whose OSV records in the golden archive give every package a purl
+	// with arch=source, and their releases and streams.
+	for _, eco := range []string{
+		"Alpaquita:stream", "Alpine:v3.22", "Debian:13", "Ubuntu:24.04:LTS", "Ubuntu:Pro:FIPS-updates:22.04:LTS",
+	} {
+		if !NamesSourcePackages(eco) {
+			t.Errorf("NamesSourcePackages(%q) = false, want true", eco)
+		}
+	}
+	// Distros with no OSV records in the archive, so no evidence either way, and
+	// ecosystems that are not distros.
+	for _, eco := range []string{
+		"AlmaLinux:9", "Red Hat:enterprise_linux:9::baseos", "Rocky Linux:9", "SUSE:Linux Enterprise Server 15 SP7",
+		"Wolfi", "Chainguard", "Root:Debian:12", "npm", "PyPI", "",
+	} {
+		if NamesSourcePackages(eco) {
+			t.Errorf("NamesSourcePackages(%q) = true, want false", eco)
+		}
+	}
+	for base := range namesSourcePackages {
+		if !IsDistro(base) {
+			t.Errorf("namesSourcePackages holds %q, which is not a distro base name", base)
+		}
+	}
+}
+
 func TestReleaseStreams(t *testing.T) {
 	t.Parallel()
 	tests := []struct {

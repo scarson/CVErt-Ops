@@ -139,6 +139,29 @@ func (s *Store) withOrgSnapshotTx(ctx context.Context, orgID uuid.UUID, fn func(
 	})
 }
 
+// withCorpusSnapshotTx runs fn in one read-only REPEATABLE READ transaction, for
+// several reads of the global CVE corpus that must not mix states from before
+// and after a concurrent merge. Corpus tables have no RLS, so neither app.org_id
+// nor app.bypass_rls is set. Never use it for org-scoped tables: with neither
+// setting, their RLS policies return no rows.
+func (s *Store) withCorpusSnapshotTx(ctx context.Context, fn func(*generated.Queries) error) error {
+	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true})
+	if err != nil {
+		return fmt.Errorf("begin corpus snapshot tx: %w", err)
+	}
+	defer func() {
+		if p := recover(); p != nil {
+			_ = tx.Rollback()
+			panic(p)
+		}
+	}()
+	if err := fn(s.q.WithTx(tx)); err != nil {
+		_ = tx.Rollback()
+		return err
+	}
+	return tx.Commit()
+}
+
 // withOrgRawTxOptions is withOrgRawTx with the transaction begun with opts; nil
 // gives the default isolation level, read-write.
 func (s *Store) withOrgRawTxOptions(ctx context.Context, orgID uuid.UUID, opts *sql.TxOptions, fn func(*sql.Tx) error) error {

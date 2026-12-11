@@ -63,6 +63,24 @@ func ListsFixesOnly(ecosystem string) bool {
 	return distros[base] && !listsUnfixed[base]
 }
 
+// namesSourcePackages holds the distros whose OSV records name source packages.
+// The evidence is the OSV golden archive (internal/feed/osv/testdata/golden/all.zip,
+// captured from OSV's all.zip): every affected entry of Alpaquita (3 entries),
+// Alpine (8), Debian (34) and Ubuntu (293, Pro and sub-streams included) has a
+// purl with arch=source. The archive holds no OSV record of any other distro, so
+// for those the kind is not known.
+var namesSourcePackages = map[string]bool{
+	"Alpaquita": true, "Alpine": true, "Debian": true, "Ubuntu": true,
+}
+
+// NamesSourcePackages reports whether ecosystem is a distribution whose OSV
+// records are known to name source packages. False means the kind is not known,
+// not that the records name binary packages.
+func NamesSourcePackages(ecosystem string) bool {
+	base, _, _ := strings.Cut(ecosystem, ":")
+	return namesSourcePackages[base]
+}
+
 // fromGHSA maps the REST API's package.ecosystem values to canonical names.
 var fromGHSA = map[string]string{
 	"actions": "GitHub Actions", "composer": "Packagist", "erlang": "Hex", "go": "Go",

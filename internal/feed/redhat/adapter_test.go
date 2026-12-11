@@ -338,6 +338,56 @@ func TestDetailToPatch_VendorEnrichment(t *testing.T) {
 	}
 }
 
+// TestDetailToPatch_RedHatReleaseDate checks that each affected_release entry in
+// the enrichment JSON carries Red Hat's release_date string unchanged, and that an
+// entry Red Hat sent without a date has no release_date key.
+func TestDetailToPatch_RedHatReleaseDate(t *testing.T) {
+	t.Parallel()
+
+	body := `{
+		"name": "CVE-2025-0001",
+		"affected_release": [
+			{
+				"product_name": "Red Hat Enterprise Linux 9",
+				"release_date": "2025-01-20T00:00:00Z",
+				"advisory": "RHSA-2025:0001",
+				"cpe": "cpe:/a:redhat:enterprise_linux:9",
+				"package": "widget-1.2.3-4.el9"
+			},
+			{
+				"product_name": "Red Hat Enterprise Linux 8",
+				"advisory": "RHSA-2025:0002",
+				"cpe": "cpe:/a:redhat:enterprise_linux:8",
+				"package": "widget-1.2.3-4.el8"
+			}
+		]
+	}`
+	detail, err := parseDetailResponse(strings.NewReader(body))
+	if err != nil {
+		t.Fatalf("parseDetailResponse: %v", err)
+	}
+
+	p := detailToPatch(*detail)
+	if p.VendorEnrichment == nil {
+		t.Fatal("VendorEnrichment should not be nil")
+	}
+	var data struct {
+		AffectedRelease []map[string]string `json:"affected_release"`
+	}
+	if err := json.Unmarshal(p.VendorEnrichment.Data, &data); err != nil {
+		t.Fatalf("unmarshal enrichment data: %v", err)
+	}
+	if len(data.AffectedRelease) != 2 {
+		t.Fatalf("len(affected_release) = %d, want 2", len(data.AffectedRelease))
+	}
+	if got := data.AffectedRelease[0]["release_date"]; got != "2025-01-20T00:00:00Z" {
+		t.Errorf("affected_release[0].release_date = %q, want %q", got, "2025-01-20T00:00:00Z")
+	}
+	if got, ok := data.AffectedRelease[1]["release_date"]; ok {
+		t.Errorf("affected_release[1].release_date = %q, want no key", got)
+	}
+}
+
 func TestDetailToPatch_WorstCaseFixState(t *testing.T) {
 	t.Parallel()
 
@@ -355,6 +405,21 @@ func TestDetailToPatch_WorstCaseFixState(t *testing.T) {
 			name:      "Will not fix wins over lower",
 			states:    []string{"Not affected", "Will not fix", "Fix deferred"},
 			wantWorst: "Will not fix",
+		},
+		{
+			name:      "Affected wins over Out of support scope",
+			states:    []string{"Out of support scope", "Affected"},
+			wantWorst: "Affected",
+		},
+		{
+			name:      "Will not fix wins over Out of support scope",
+			states:    []string{"Out of support scope", "Will not fix"},
+			wantWorst: "Will not fix",
+		},
+		{
+			name:      "Out of support scope wins over lower",
+			states:    []string{"Under investigation", "Fix deferred", "Out of support scope", "Not affected"},
+			wantWorst: "Out of support scope",
 		},
 		{
 			name:      "Fix deferred wins over lower",

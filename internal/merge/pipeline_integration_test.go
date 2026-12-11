@@ -511,7 +511,7 @@ func TestIngest_ChildTableRewrite(t *testing.T) {
 // which the canonical form percent-encodes to six bytes per character.
 func longReferenceURL(t *testing.T) string {
 	t.Helper()
-	return "https://example.com/" + randomText(t, 4096, 'а', 32)
+	return "https://example.com/" + testutil.RandomText(t, 4096, 'а', 32)
 }
 
 // A reference URL has no length bound, so one over the btree row limit must
@@ -584,7 +584,7 @@ func TestInsertCVEReference_LongDuplicateIsIgnored(t *testing.T) {
 // longCPE returns a CPE whose key cannot be compressed under the btree row limit.
 func longCPE(t *testing.T) string {
 	t.Helper()
-	return "cpe:2.3:a:vendor:product:" + randomText(t, 4096, 'а', 32)
+	return "cpe:2.3:a:vendor:product:" + testutil.RandomText(t, 4096, 'а', 32)
 }
 
 // A CPE has no length bound, and a watchlist matches CPEs by prefix, so a long
@@ -678,7 +678,8 @@ func TestIngest_LongPackageNameIsLeftOut(t *testing.T) {
 		CVEID:  cveID,
 		Status: "published",
 		AffectedPackages: []feed.AffectedPackage{
-			{Ecosystem: "npm", PackageName: randomText(t, 4096, 'а', 32), Fixed: "1.0.0"},
+			{Ecosystem: "npm", PackageName: testutil.RandomText(t, 4096, 'а', 32), Fixed: "1.0.0"},
+			{Ecosystem: "Debian:12", PackageName: testutil.RandomText(t, 4096, 'а', 32), Fixed: "1.0"},
 			{Ecosystem: "npm", PackageName: "lodash", Fixed: "4.17.21"},
 		},
 	}
@@ -692,6 +693,10 @@ func TestIngest_LongPackageNameIsLeftOut(t *testing.T) {
 	}
 	if len(pkgs) != 1 || pkgs[0].PackageName != "lodash" {
 		t.Errorf("stored %d packages, want only lodash", len(pkgs))
+	}
+	// The distribution fix of the left-out range is not recorded either.
+	if fixes := fixFirstSeenRows(t, s, cveID); len(fixes) != 0 {
+		t.Errorf("recorded %d fix first-seen rows, want none for a left-out range", len(fixes))
 	}
 	if got := logs.String(); !strings.Contains(got, "level=WARN") ||
 		!strings.Contains(got, "package name too long to index") ||

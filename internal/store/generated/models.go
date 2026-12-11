@@ -256,6 +256,15 @@ type CveCpeMatch struct {
 	Vulnerable            bool
 }
 
+type CveFixFirstSeen struct {
+	CveID        string
+	Ecosystem    string
+	PackageName  string
+	FixedVersion string
+	FirstSeenAt  sql.NullTime
+	FixKey       []byte
+}
+
 type CveRawPayload struct {
 	ID         uuid.UUID
 	CveID      string

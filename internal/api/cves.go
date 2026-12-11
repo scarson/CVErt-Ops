@@ -21,12 +21,13 @@ import (
 	generated "github.com/scarson/cvert-ops/internal/store/generated"
 )
 
-// registerCVERoutes wires up the three CVE endpoints on the huma API.
+// registerCVERoutes wires up the four CVE endpoints on the huma API.
 // All endpoints require authentication. CVE data is global (not org-scoped).
 //
 //	GET /cves           — paginated search with full filter set
 //	GET /cves/{cve_id}  — single CVE detail with child tables
 //	GET /cves/{cve_id}/sources — per-source normalized payloads
+//	GET /cves/{cve_id}/fix-status — fix status per distribution release
 func registerCVERoutes(api huma.API, srv *Server) {
 	authMW := huma.Middlewares{srv.requireAuthHuma()}
 
@@ -59,6 +60,16 @@ func registerCVERoutes(api huma.API, srv *Server) {
 		Tags:        []string{"CVEs"},
 		Middlewares: authMW,
 	}, getCVESourcesHandler(srv.store))
+
+	huma.Register(api, huma.Operation{
+		OperationID: "get-cve-fix-status",
+		Method:      http.MethodGet,
+		Path:        "/cves/{cve_id}/fix-status",
+		Summary:     "Get CVE fix status by distribution release",
+		Description: "Returns, for each Linux distribution release with data about the CVE, whether it is fixed, with the fixed version per package and when the fix appeared. Data comes from OSV distribution advisories and per-CVE tracker records, and from the Red Hat Security Data API. A rejected or withdrawn CVE has no releases.",
+		Tags:        []string{"CVEs"},
+		Middlewares: authMW,
+	}, getCVEFixStatusHandler(srv.store))
 }
 
 // ── Response types ────────────────────────────────────────────────────────────

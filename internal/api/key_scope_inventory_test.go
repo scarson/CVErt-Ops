@@ -56,6 +56,7 @@ var keyScopeRouteInventory = []struct {
 	{"GET", "/api/v1/cves", scopeAllow},
 	{"GET", "/api/v1/cves/{cve_id}", scopeAllow},
 	{"GET", "/api/v1/cves/{cve_id}/sources", scopeAllow},
+	{"GET", "/api/v1/cves/{cve_id}/fix-status", scopeAllow},
 
 	// OpenAPI documents and the docs page (huma).
 	{"GET", "/api/v1/docs", scopeDeny},

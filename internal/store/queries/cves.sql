@@ -135,6 +135,48 @@ INSERT INTO cve_affected_packages (
 )
 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9);
 
+-- name: InsertCVEFixFirstSeen :exec
+-- Records the first sighting of each distribution fix of one CVE, dated now().
+-- ecosystems[i], package_names[i] and fixed_versions[i] describe one fix, so the
+-- arrays must have equal lengths. A fix already recorded keeps its first_seen_at,
+-- NULL included, a fix listed twice is recorded once, and an empty fixed version
+-- is skipped.
+INSERT INTO cve_fix_first_seen (cve_id, ecosystem, package_name, fixed_version)
+SELECT @cve_id::text, f.ecosystem, f.package_name, f.fixed_version
+FROM (
+    SELECT unnest(@ecosystems::text[])     AS ecosystem,
+           unnest(@package_names::text[])  AS package_name,
+           unnest(@fixed_versions::text[]) AS fixed_version
+) AS f
+WHERE f.fixed_version <> ''
+ON CONFLICT (cve_id, fix_key) DO NOTHING;
+
+-- name: GetCVEFixFirstSeen :many
+-- first_seen_at is NULL for a fix that was stored before tracking began.
+SELECT ecosystem, package_name, fixed_version, first_seen_at
+FROM cve_fix_first_seen
+WHERE cve_id = $1
+ORDER BY ecosystem, package_name, fixed_version;
+
+-- name: ListFixStatusFirstSeen :many
+-- The first-seen rows of several CVE IDs: a CVE and its per-CVE tracker records,
+-- for the fix-status view. first_seen_at is NULL for a fix stored before
+-- tracking began.
+SELECT cve_id, ecosystem, package_name, fixed_version, first_seen_at
+FROM cve_fix_first_seen
+WHERE cve_id = ANY(@cve_ids::text[])
+ORDER BY cve_id, ecosystem, package_name, fixed_version;
+
+-- name: ListFixStatusSources :many
+-- The osv and redhat cve_sources rows of several CVE IDs: a CVE and its per-CVE
+-- tracker records, for the fix-status view. Withdrawn rows are included, and
+-- the reader leaves them out.
+SELECT cve_id, source_name, source_id, normalized_json
+FROM cve_sources
+WHERE cve_id = ANY(@cve_ids::text[])
+  AND source_name IN ('osv', 'redhat')
+ORDER BY cve_id, source_name, source_id;
+
 -- name: InsertAffectedCPE :exec
 INSERT INTO cve_affected_cpes (cve_id, cpe, cpe_normalized)
 VALUES ($1, $2, $3)

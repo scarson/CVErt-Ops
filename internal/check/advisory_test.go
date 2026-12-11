@@ -4,6 +4,7 @@ package check
 
 import (
 	"reflect"
+	"strings"
 	"testing"
 )
 
@@ -34,6 +35,68 @@ func TestCVEIDsFor(t *testing.T) {
 				t.Errorf("CVEIDsFor(%q) = %v, want %v", tt.id, got, tt.want)
 			}
 		})
+	}
+}
+
+// TestIsFixAdvisory checks which advisory IDs are distribution fix advisories,
+// whose published date is the date the fix shipped. A per-CVE tracker record
+// (DEBIAN-CVE-*, UBUNTU-CVE-*, ALPINE-CVE-*) and a plain CVE record never are:
+// their published date is the CVE's.
+func TestIsFixAdvisory(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		id   string
+		want bool
+	}{
+		{"DSA-5800-1", true},
+		{"DLA-3900-1", true},
+		{"USN-8948-1", true},
+		{"RHSA-2025:23975", true},
+		{"ALSA-2024:1234", true},
+		{"RLSA-2024:1234", true},
+		{"SUSE-SU-2024:1234-1", true},
+		{"openSUSE-SU-2024:1234-1", true},
+
+		// Per-CVE tracker records and CVE records.
+		{"DEBIAN-CVE-2024-7347", false},
+		{"UBUNTU-CVE-2026-109618", false},
+		{"ALPINE-CVE-2021-44228", false},
+		{"CVE-2026-111497", false},
+
+		// Other advisories.
+		{"GHSA-xxxx-yyyy-zzzz", false},
+		{"RHBA-2024:1234", false},
+		{"SUSE-RU-2024:1234-1", false},
+		{"OPENSUSE-SU-2024:1234-1", false},
+		{"dsa-5800-1", false},
+		{"DSA5800", false},
+		{"", false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.id, func(t *testing.T) {
+			t.Parallel()
+			if got := IsFixAdvisory(tt.id); got != tt.want {
+				t.Errorf("IsFixAdvisory(%q) = %v, want %v", tt.id, got, tt.want)
+			}
+		})
+	}
+}
+
+// TestFixAdvisoryPrefixesExcludeTrackerRecords checks that no fix-advisory prefix
+// can match a per-CVE tracker record or a CVE record, whatever CVE it names, so a
+// prefix added to the list later cannot make IsFixAdvisory accept one.
+func TestFixAdvisoryPrefixesExcludeTrackerRecords(t *testing.T) {
+	t.Parallel()
+	trackerStarts := []string{"CVE-"}
+	for _, p := range distroCVEPrefixes {
+		trackerStarts = append(trackerStarts, p+"CVE-")
+	}
+	for _, fix := range fixAdvisoryPrefixes {
+		for _, tracker := range trackerStarts {
+			if strings.HasPrefix(tracker, fix) || strings.HasPrefix(fix, tracker) {
+				t.Errorf("fix-advisory prefix %q overlaps tracker record prefix %q", fix, tracker)
+			}
+		}
 	}
 }
 

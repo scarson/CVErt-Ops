@@ -1,5 +1,5 @@
-// ABOUTME: Advisory fields that do not come from its verdict: cve_ids, KEV and EPSS from the CVE rows, and list order.
-// ABOUTME: Design section 6 (distro records, exploit data) and section 9 (listing order).
+// ABOUTME: Advisory fields that do not come from its verdict: cve_ids, KEV and EPSS from the CVE rows, and list order,
+// ABOUTME: and which IDs are distribution fix advisories. Design section 6 (distro records, exploit data), section 9 (order).
 package check
 
 import (
@@ -33,6 +33,24 @@ func CVEIDsFor(advisoryID string) []string {
 		}
 	}
 	return []string{}
+}
+
+// fixAdvisoryPrefixes are the ID prefixes of distribution fix advisories: Debian
+// (DSA, DLA), Ubuntu (USN), Red Hat (RHSA), AlmaLinux (ALSA), Rocky Linux (RLSA),
+// SUSE and openSUSE security updates. Matching is case-sensitive, as OSV IDs are.
+var fixAdvisoryPrefixes = []string{"DSA-", "DLA-", "USN-", "RHSA-", "ALSA-", "RLSA-", "SUSE-SU-", "openSUSE-SU-"}
+
+// IsFixAdvisory reports whether an advisory ID is a distribution fix advisory,
+// whose published date is the date the fix shipped. A per-CVE tracker record
+// (DEBIAN-CVE-*, UBUNTU-CVE-*, ALPINE-CVE-*) or a CVE record is never one: its
+// published date is the CVE's, not the fix's.
+func IsFixAdvisory(advisoryID string) bool {
+	for _, prefix := range fixAdvisoryPrefixes {
+		if strings.HasPrefix(advisoryID, prefix) {
+			return true
+		}
+	}
+	return false
 }
 
 // exploitData returns in_cisa_kev and epss_score for an advisory from its CVEs'

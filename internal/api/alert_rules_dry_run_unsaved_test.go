@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -42,6 +43,9 @@ func TestDryRunUnsaved_MatchesSavedRule(t *testing.T) {
 	before := time.Now()
 	unsaved := decodeDryRun(t, f.mustPost(t, "/alert-rules/dry-run", `{`+highScoreConditions+`,"lookback_days":30}`, http.StatusOK))
 	after := time.Now()
+	if saved.Lookback == nil || unsaved.Lookback == nil {
+		t.Fatalf("lookback missing: saved %+v, unsaved %+v", saved.Lookback, unsaved.Lookback)
+	}
 	checkLookback(t, unsaved.Lookback, before, after)
 
 	// since and per_week depend on the time of each request; checkLookback covered them.
@@ -54,9 +58,11 @@ func TestDryRunUnsaved_MatchesSavedRule(t *testing.T) {
 		t.Errorf("match_count = %d, want 5", unsaved.MatchCount)
 	}
 
-	plain := f.mustPost(t, "/alert-rules/dry-run", `{`+highScoreConditions+`}`, http.StatusOK)
-	if got, want := jsonMembers(t, plain), []string{"candidates_evaluated", "match_count", "partial", "sample_cves"}; !slices.Equal(got, want) {
-		t.Errorf("members without lookback_days = %v, want %v", got, want)
+	for _, extra := range []string{"", `,"lookback_days":null`} {
+		plain := f.mustPost(t, "/alert-rules/dry-run", `{`+highScoreConditions+extra+`}`, http.StatusOK)
+		if got, want := jsonMembers(t, plain), []string{"candidates_evaluated", "match_count", "partial", "sample_cves"}; !slices.Equal(got, want) {
+			t.Errorf("members with body extra %q = %v, want %v", extra, got, want)
+		}
 	}
 
 	// Bob, a viewer in Alice's org, may dry-run an unsaved rule.
@@ -133,6 +139,18 @@ func TestDryRunUnsaved_Refused(t *testing.T) {
 	}
 	valid := "[" + scoreCond + "]"
 
+	// An owned watchlist followed by 50 malformed IDs: only the first 10 malformed
+	// indexes, 1 through 10, are reported.
+	malformedIDs := []string{`"` + aliceWatchlist + `"`}
+	var firstMalformed []string
+	for i := 1; i <= 50; i++ {
+		malformedIDs = append(malformedIDs, `"bad-`+strconv.Itoa(i)+`"`)
+		if i <= 10 {
+			firstMalformed = append(firstMalformed, "body.watchlist_ids["+strconv.Itoa(i)+"]")
+		}
+	}
+	manyMalformed := "[" + strings.Join(malformedIDs, ",") + "]"
+
 	for _, tc := range []struct {
 		name     string
 		body     string
@@ -169,15 +187,17 @@ func TestDryRunUnsaved_Refused(t *testing.T) {
 		{"no such watchlist", body(`"and"`, valid, `["`+uuid.NewString()+`"]`, ""), 422, []string{"body.watchlist_ids"}},
 		{"unknown body member", body(`"and"`, valid, "", `"name":"x"`), 422, []string{"body.name"}},
 		{"malformed JSON", `{"logic":`, 400, []string{"body"}},
+		{"many malformed watchlist IDs", body(`"and"`, valid, manyMalformed, ""), 422, firstMalformed},
 	} {
-		status, _, raw := f.post(t, f.token, "/alert-rules/dry-run", tc.body)
-		if status != tc.status {
-			t.Errorf("%s: got %d, want %d (body %s)", tc.name, status, tc.status, raw)
-			continue
-		}
-		if got := problemLocations(t, raw); !slices.Equal(got, tc.wantLocs) {
-			t.Errorf("%s: locations = %v, want %v (body %s)", tc.name, got, tc.wantLocs, raw)
-		}
+		t.Run(tc.name, func(t *testing.T) {
+			status, _, raw := f.post(t, f.token, "/alert-rules/dry-run", tc.body)
+			if status != tc.status {
+				t.Fatalf("got %d, want %d (body %s)", status, tc.status, raw)
+			}
+			if got := problemLocations(t, raw); !slices.Equal(got, tc.wantLocs) {
+				t.Errorf("locations = %v, want %v (body %s)", got, tc.wantLocs, raw)
+			}
+		})
 	}
 
 	// Accepted: a warning does not block, and an owned watchlist narrows a regex rule.
@@ -258,6 +278,9 @@ func TestDryRun_ConcurrencyLimit(t *testing.T) {
 	<-f.srv.dryRunSem
 	f.mustPost(t, savedPath, "", http.StatusOK)
 	f.mustPost(t, "/alert-rules/dry-run", unsavedBody, http.StatusOK)
+	// The handlers release their slot in a deferred call. net/http buffers a response
+	// this small and sends it only after the handler returns, by which point the
+	// deferred release has run, so the client sees the response after the release.
 	if got := len(f.srv.dryRunSem); got != 1 {
 		t.Errorf("slots taken after the dry-runs = %d, want 1 (the test's own)", got)
 	}

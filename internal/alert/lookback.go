@@ -110,9 +110,13 @@ var lookbackColumns = slices.Concat(candidateColumns, []string{
 	"cves.in_cisa_kev",
 })
 
-// lookbackSince returns the start of a look-back window of days days ending at now, in UTC.
+// lookbackSince returns the start of a look-back window of days days ending at now, in
+// UTC, with fractional seconds dropped. The API reports since in RFC 3339 whole seconds,
+// so dropping them here makes the query's bound, the window aggregateLookback counts
+// and the reported since one value. The window can therefore start up to a second
+// more than days days before now.
 func lookbackSince(now time.Time, days int) time.Time {
-	return now.UTC().Add(-time.Duration(days) * 24 * time.Hour)
+	return now.UTC().Add(-time.Duration(days) * 24 * time.Hour).Truncate(time.Second)
 }
 
 // aggregateLookback counts the matched rows whose date_published lies in the window

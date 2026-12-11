@@ -53,7 +53,7 @@ type Server struct {
 	cfg                   *config.Config
 	argon2Sem             chan struct{}
 	checkSem              chan struct{} // slots for concurrent version checks
-	dryRunSem             chan struct{} // slots for concurrent alert-rule dry-runs
+	dryRunSem             chan struct{} // server-wide slots for concurrent alert-rule dry-runs, all orgs together
 	checkLimits           check.Limits  // per-item and per-advisory version check limits
 	rateLimiter           *ipRateLimiter
 	ghOAuth               *oauth2.Config             // nil when GitHub OAuth is not configured

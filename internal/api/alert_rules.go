@@ -698,13 +698,20 @@ const (
 )
 
 // maxConcurrentDryRuns is the most dry-runs, of saved and unsaved rules together, that
-// evaluate at once on this server. Any viewer can dry-run caller-written conditions
-// against the full corpus, so the queries are bounded server-wide as well as per org.
+// evaluate at once on this server, whatever their org. Any viewer can dry-run
+// caller-written conditions against the full corpus, so the number of such queries in
+// flight is bounded server-wide. Per org, only the request-rate limiter applies; there
+// is no per-org bound on concurrent dry-runs.
 const maxConcurrentDryRuns = 2
+
+// maxMalformedWatchlistDetails is the most body.watchlist_ids[i] errors an unsaved
+// dry-run reports for malformed watchlist IDs, the first ones by index. It keeps the
+// 422 response small whatever the number of IDs in the request.
+const maxMalformedWatchlistDetails = 10
 
 // dryRunOptionsBody is the optional request body of a saved rule's dry-run.
 type dryRunOptionsBody struct {
-	LookbackDays *int `json:"lookback_days,omitempty" minimum:"1" maximum:"365" doc:"Adds a look-back block counting the rule's current matches published in the last lookback_days days. Omit it for no look-back."`
+	LookbackDays *int `json:"lookback_days,omitempty" minimum:"1" maximum:"365" nullable:"true" doc:"Adds a look-back block counting the rule's current matches published in the last lookback_days days. Omit it, or send null, for no look-back."`
 }
 
 // dryRunResponse holds the result of a dry-run evaluation.
@@ -720,7 +727,7 @@ type dryRunResponse struct {
 // are absent when Partial is true.
 type dryRunLookback struct {
 	Days       int                   `json:"days" doc:"Length of the look-back window in days, as requested."`
-	Since      string                `json:"since" format:"date-time" doc:"Start of the window, in UTC: the time of the request less days times 24 hours. The window is [since, time of the request]."`
+	Since      string                `json:"since" format:"date-time" doc:"Start of the window, in UTC: the time of the request less days times 24 hours, in whole seconds (fractional seconds dropped). The window is [since, time of the request]."`
 	Basis      string                `json:"basis" enum:"current_data_published_in_window" doc:"What the counts are. current_data_published_in_window: CVEs that match the rule on current data and whose date_published is in the window. This is an estimate, not a replay: no history of past field values is kept, so a CVE counts by its current fields, and one that matched in the past but no longer does is not counted."`
 	Partial    bool                  `json:"partial" doc:"True when the look-back query read more than 5,000 candidate CVEs and stopped: nothing was counted, and total, per_week, by_severity, in_cisa_kev and samples are absent."`
 	Total      *int                  `json:"total,omitzero" nullable:"false" doc:"Number of matching CVEs published in the window. CVEs with no date_published are not counted, and their number is not reported."`
@@ -801,7 +808,7 @@ type dryRunRuleBody struct {
 	Logic        string          `json:"logic"`
 	Conditions   json.RawMessage `json:"conditions"`
 	WatchlistIDs []string        `json:"watchlist_ids"`
-	LookbackDays *int            `json:"lookback_days,omitempty" minimum:"1" maximum:"365" doc:"Adds a look-back block counting the rule's current matches published in the last lookback_days days. Omit it for no look-back."`
+	LookbackDays *int            `json:"lookback_days,omitempty" minimum:"1" maximum:"365" nullable:"true" doc:"Adds a look-back block counting the rule's current matches published in the last lookback_days days. Omit it, or send null, for no look-back."`
 }
 
 // dryRunUnsavedRuleHandler handles POST /api/v1/orgs/{org_id}/alert-rules/dry-run.
@@ -829,6 +836,7 @@ func (srv *Server) dryRunUnsavedRuleHandler(w http.ResponseWriter, r *http.Reque
 	}
 	wlUUIDs, malformed := parseWatchlistUUIDsAt(req.WatchlistIDs)
 	if len(malformed) > 0 {
+		malformed = malformed[:min(len(malformed), maxMalformedWatchlistDetails)]
 		details := make([]*huma.ErrorDetail, len(malformed))
 		for i, idx := range malformed {
 			details[i] = &huma.ErrorDetail{Message: "invalid watchlist_id", Location: "body.watchlist_ids[" + strconv.Itoa(idx) + "]"}
@@ -977,20 +985,25 @@ func dryRunLookbackFrom(lb *alert.LookbackResult) *dryRunLookback {
 
 // writeDryRunFailure answers a dry-run whose evaluation failed. A query that ran past
 // the dry-run's statement timeout is logged as a warning and answers 503 with problem
-// type problemTypeDryRunTimeLimit; any other failure is logged as an error and
-// answers 500.
+// type problemTypeDryRunTimeLimit. Any other failure answers 500: it is logged at Info
+// when the request's context has ended (the client went away, which is no fault of
+// the server), and as an error otherwise.
 func writeDryRunFailure(w http.ResponseWriter, r *http.Request, err error) {
 	attrs := []any{"error", err}
 	if orgID, ok := r.Context().Value(ctxOrgID).(uuid.UUID); ok {
 		attrs = append(attrs, "org_id", orgID)
 	}
-	if errors.Is(err, alert.ErrDryRunTimeLimit) {
+	switch {
+	case errors.Is(err, alert.ErrDryRunTimeLimit):
 		slog.WarnContext(r.Context(), "dry-run exceeded its time limit", attrs...)
 		writeProblemTyped(w, http.StatusServiceUnavailable, problemTypeDryRunTimeLimit,
 			"dry-run exceeded its time limit; narrow the rule or the look-back")
 		return
+	case r.Context().Err() != nil:
+		slog.InfoContext(r.Context(), "dry-run ended: the request was cancelled", attrs...)
+	default:
+		slog.ErrorContext(r.Context(), "dry-run evaluation", attrs...)
 	}
-	slog.ErrorContext(r.Context(), "dry-run evaluation", attrs...)
 	writeProblem(w, http.StatusInternalServerError, "internal error")
 }
 

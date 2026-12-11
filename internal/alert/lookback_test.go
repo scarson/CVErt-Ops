@@ -52,6 +52,15 @@ func TestLookbackSince(t *testing.T) {
 	if !gotPlus5.Equal(want) || gotPlus5.Location() != time.UTC {
 		t.Fatalf("lookbackSince(%s, 90) = %s, want %s in UTC", nowPlus5, gotPlus5, want)
 	}
+
+	// Fractional seconds are dropped, so the bound is the value the API reports in
+	// RFC 3339 whole seconds.
+	fractional := now.Add(1500 * time.Millisecond)
+	gotFractional := lookbackSince(fractional, 90)
+	if wantFractional := want.Add(time.Second); !gotFractional.Equal(wantFractional) {
+		t.Fatalf("lookbackSince(%s, 90) = %s, want %s", fractional.Format(time.RFC3339Nano),
+			gotFractional.Format(time.RFC3339Nano), wantFractional)
+	}
 }
 
 func TestAggregateLookback(t *testing.T) {

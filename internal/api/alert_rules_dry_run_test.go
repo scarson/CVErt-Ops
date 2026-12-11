@@ -236,6 +236,7 @@ func checkLookback(t *testing.T, lb *lookbackBody, before, after time.Time) {
 	if _, offset := since.Zone(); offset != 0 || lb.Since[len(lb.Since)-1] != 'Z' {
 		t.Errorf("since = %q, want UTC with a Z suffix", lb.Since)
 	}
+	// since is the request's time less the window, with fractional seconds dropped.
 	window := 30 * 24 * time.Hour
 	if since.Before(before.Add(-window).Truncate(time.Second)) || since.After(after.Add(-window)) {
 		t.Errorf("since = %s, want within [%s, %s]", since, before.Add(-window), after.Add(-window))

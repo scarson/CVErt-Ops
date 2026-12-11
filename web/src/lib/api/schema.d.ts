@@ -966,11 +966,11 @@ export interface paths {
          * Dry-run an alert rule that is not saved
          * @description Evaluates the rule against the current CVE corpus without writing alert events, and returns the number of matching CVEs and up to 10 of their IDs. The counts are matches, not notifications: delivery batches matches (debounce), so the number of notifications sent would differ.
          *
-         *     With lookback_days, the response adds a lookback block. It counts the CVEs that match the rule on current data and whose date_published is in [since, time of the request], where since is lookback_days times 24 hours before the request. CVEs with no date_published are not counted, and their number is not reported. Its basis, current_data_published_in_window, marks it as an estimate from current data, not a replay: no history of past field values is kept, so a CVE counts by its current fields, and one that matched in the past but no longer does is not counted. per_week has one entry per ISO week (Monday, UTC) from the week containing since through the current week, weeks with no matches included. When the look-back query reads more than 5,000 candidate CVEs, the block has partial true and no counts.
+         *     With lookback_days, the response adds a lookback block. It counts the CVEs that match the rule on current data and whose date_published is in [since, time of the request], where since is lookback_days times 24 hours before the request, in whole seconds. CVEs with no date_published are not counted, and their number is not reported. Its basis, current_data_published_in_window, marks it as an estimate from current data, not a replay: no history of past field values is kept, so a CVE counts by its current fields, and one that matched in the past but no longer does is not counted. per_week has one entry per ISO week (Monday, UTC) from the week containing since through the current week, weeks with no matches included. When the look-back query reads more than 5,000 candidate CVEs, the block has partial true and no counts.
          *
          *     Each dry-run query has a 10-second limit; a dry-run that runs past it answers 503 with problem type urn:cvert:error:dry_run_time_limit. At most 2 dry-runs, of saved and unsaved rules together, run at once on a server; a dry-run that finds none free answers 503 with Retry-After: 1.
          *
-         *     The rule is validated as create validates it, compiled for this org, and evaluated; nothing is stored. The first check that fails answers 422 with errors at: body.lookback_days (outside 1-365); body.watchlist_ids[i] for each watchlist ID that is not a UUID; body.logic (not "and" or "or"); body.conditions[i], with .<field> appended when the error names a field, or body.conditions, for DSL errors (warnings do not block); body.watchlist_ids when a watchlist is not in this org. An API key with the watch scope is refused (403, urn:cvert:error:key_scope).
+         *     The rule is validated as create validates it, compiled for this org, and evaluated; nothing is stored. The first check that fails answers 422 with errors at: body.lookback_days (outside 1-365); body.watchlist_ids[i] for each watchlist ID that is not a UUID, the first 10 by index at most; body.logic (not "and" or "or"); body.conditions[i], with .<field> appended when the error names a field, or body.conditions, for DSL errors (warnings do not block); body.watchlist_ids when a watchlist is not in this org. An API key with the watch scope is refused (403, urn:cvert:error:key_scope).
          */
         post: operations["dry-run-unsaved-alert-rule"];
         delete?: never;
@@ -1063,7 +1063,7 @@ export interface paths {
          * Dry-run an alert rule
          * @description Evaluates the rule against the current CVE corpus without writing alert events, and returns the number of matching CVEs and up to 10 of their IDs. The counts are matches, not notifications: delivery batches matches (debounce), so the number of notifications sent would differ.
          *
-         *     With lookback_days, the response adds a lookback block. It counts the CVEs that match the rule on current data and whose date_published is in [since, time of the request], where since is lookback_days times 24 hours before the request. CVEs with no date_published are not counted, and their number is not reported. Its basis, current_data_published_in_window, marks it as an estimate from current data, not a replay: no history of past field values is kept, so a CVE counts by its current fields, and one that matched in the past but no longer does is not counted. per_week has one entry per ISO week (Monday, UTC) from the week containing since through the current week, weeks with no matches included. When the look-back query reads more than 5,000 candidate CVEs, the block has partial true and no counts.
+         *     With lookback_days, the response adds a lookback block. It counts the CVEs that match the rule on current data and whose date_published is in [since, time of the request], where since is lookback_days times 24 hours before the request, in whole seconds. CVEs with no date_published are not counted, and their number is not reported. Its basis, current_data_published_in_window, marks it as an estimate from current data, not a replay: no history of past field values is kept, so a CVE counts by its current fields, and one that matched in the past but no longer does is not counted. per_week has one entry per ISO week (Monday, UTC) from the week containing since through the current week, weeks with no matches included. When the look-back query reads more than 5,000 candidate CVEs, the block has partial true and no counts.
          *
          *     Each dry-run query has a 10-second limit; a dry-run that runs past it answers 503 with problem type urn:cvert:error:dry_run_time_limit. At most 2 dry-runs, of saved and unsaved rules together, run at once on a server; a dry-run that finds none free answers 503 with Retry-After: 1.
          *
@@ -2939,7 +2939,7 @@ export interface components {
             samples?: string[];
             /**
              * Format: date-time
-             * @description Start of the window, in UTC: the time of the request less days times 24 hours. The window is [since, time of the request].
+             * @description Start of the window, in UTC: the time of the request less days times 24 hours, in whole seconds (fractional seconds dropped). The window is [since, time of the request].
              */
             since: string;
             /**
@@ -2957,9 +2957,9 @@ export interface components {
             readonly $schema?: string;
             /**
              * Format: int64
-             * @description Adds a look-back block counting the rule's current matches published in the last lookback_days days. Omit it for no look-back.
+             * @description Adds a look-back block counting the rule's current matches published in the last lookback_days days. Omit it, or send null, for no look-back.
              */
-            lookback_days?: number;
+            lookback_days?: number | null;
         };
         DryRunResponse: {
             /**
@@ -2996,9 +2996,9 @@ export interface components {
             logic: string;
             /**
              * Format: int64
-             * @description Adds a look-back block counting the rule's current matches published in the last lookback_days days. Omit it for no look-back.
+             * @description Adds a look-back block counting the rule's current matches published in the last lookback_days days. Omit it, or send null, for no look-back.
              */
-            lookback_days?: number;
+            lookback_days?: number | null;
             watchlist_ids: string[];
         };
         DryRunSeverityCounts: {

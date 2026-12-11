@@ -830,7 +830,7 @@ const dryRunDescription = "Evaluates the rule against the current CVE corpus wit
 	"delivery batches matches (debounce), so the number of notifications sent would differ.\n\n" +
 	"With lookback_days, the response adds a lookback block. It counts the CVEs that match the rule on current data " +
 	"and whose date_published is in [since, time of the request], where since is lookback_days times 24 hours " +
-	"before the request. CVEs with no date_published are not counted, and their number is not reported. " +
+	"before the request, in whole seconds. CVEs with no date_published are not counted, and their number is not reported. " +
 	"Its basis, current_data_published_in_window, marks it as an estimate from current data, not a replay: " +
 	"no history of past field values is kept, so a CVE counts by its current fields, and one that matched in the past " +
 	"but no longer does is not counted. per_week has one entry per ISO week (Monday, UTC) from the week containing since " +
@@ -947,7 +947,8 @@ func registerAlertRulesSpecOps(api huma.API) {
 		Description: dryRunDescription + "\n\n" +
 			"The rule is validated as create validates it, compiled for this org, and evaluated; nothing is stored. " +
 			"The first check that fails answers 422 with errors at: body.lookback_days (outside 1-365); " +
-			"body.watchlist_ids[i] for each watchlist ID that is not a UUID; body.logic (not \"and\" or \"or\"); " +
+			"body.watchlist_ids[i] for each watchlist ID that is not a UUID, the first 10 by index at most; " +
+			"body.logic (not \"and\" or \"or\"); " +
 			"body.conditions[i], with .<field> appended when the error names a field, or body.conditions, for DSL errors " +
 			"(warnings do not block); body.watchlist_ids when a watchlist is not in this org. " +
 			"An API key with the watch scope is refused (403, urn:cvert:error:key_scope).",

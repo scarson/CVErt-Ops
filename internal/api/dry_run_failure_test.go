@@ -1,5 +1,5 @@
 // ABOUTME: Unit tests for how a failed alert-rule dry-run evaluation is answered.
-// ABOUTME: The dry-run time limit answers a typed 503 problem and logs a warning; any other failure logs an error and answers 500.
+// ABOUTME: The time limit answers a typed 503 and logs a warning; a cancelled request logs at Info, any other failure an error, and both answer 500.
 package api
 
 import (
@@ -26,23 +26,31 @@ func TestWriteDryRunFailure(t *testing.T) {
 
 	orgID := uuid.New()
 	tests := []struct {
-		name      string
-		err       error
-		want      int
-		wantType  string
-		wantLevel string
-		wantMsg   string
+		name       string
+		err        error
+		clientGone bool // the request's context is cancelled, as when the client disconnects
+		want       int
+		wantType   string
+		wantLevel  string
+		wantMsg    string
 	}{
-		{"time limit", fmt.Errorf("query candidates: %w", alert.ErrDryRunTimeLimit),
+		{"time limit", fmt.Errorf("query candidates: %w", alert.ErrDryRunTimeLimit), false,
 			http.StatusServiceUnavailable, problemTypeDryRunTimeLimit, "WARN", "dry-run exceeded its time limit"},
-		{"other error", errors.New("connection refused"),
+		{"other error", errors.New("connection refused"), false,
 			http.StatusInternalServerError, "", "ERROR", "dry-run evaluation"},
+		{"client went away", fmt.Errorf("dry-run: %w", context.Canceled), true,
+			http.StatusInternalServerError, "", "INFO", "dry-run ended: the request was cancelled"},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			logs.Reset()
 			rec := httptest.NewRecorder()
 			ctx := context.WithValue(t.Context(), ctxOrgID, orgID)
+			if tc.clientGone {
+				var cancel context.CancelFunc
+				ctx, cancel = context.WithCancel(ctx)
+				cancel()
+			}
 			req := httptest.NewRequestWithContext(ctx, http.MethodPost, "/dry-run", nil)
 			writeDryRunFailure(rec, req, tc.err)
 

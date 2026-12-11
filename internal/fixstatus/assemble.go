@@ -64,9 +64,12 @@ type Input struct {
 	// OSVSources are the osv feed's cve_sources rows of the CVE and of its
 	// per-CVE tracker records (check.TrackerIDsFor), withdrawn rows included.
 	OSVSources []SourceRow
+	// RedHatSources are the redhat feed's cve_sources rows of the CVE, withdrawn
+	// rows included. They decide whether RedHatEnrichment is used
+	// (liveRedHatEnrichment).
+	RedHatSources []SourceRow
 	// RedHatEnrichment is the Red Hat cve_vendor_enrichment row's enrichment
-	// JSON; nil or empty when the CVE has no such row, or when its Red Hat
-	// cve_sources rows are all withdrawn (LiveRedHatEnrichment).
+	// JSON; nil or empty when the CVE has no such row.
 	RedHatEnrichment []byte
 	// FirstSeen are the cve_fix_first_seen rows of the CVE and of its tracker
 	// records.
@@ -97,11 +100,11 @@ type Response struct {
 	Published          *time.Time `json:"published"`
 	Releases           []Release  `json:"releases"`
 	SourcesUnavailable []string   `json:"sources_unavailable"`
-	// UnparsedSourceIDs are the source_ids of the OSV rows whose JSON could not
-	// be parsed, sorted and without duplicates, for the endpoint to log. It is
-	// not part of the response body. A Red Hat enrichment that cannot be parsed
-	// is not listed here: the CVE has one such row, and sources_unavailable
-	// names it.
+	// UnparsedSourceIDs are the source_ids of the OSV and Red Hat cve_sources
+	// rows whose JSON could not be parsed, sorted and without duplicates, for the
+	// endpoint to log. It is not part of the response body. A Red Hat enrichment
+	// that cannot be parsed is not listed here: the CVE has one such row, and
+	// sources_unavailable names it.
 	UnparsedSourceIDs []string `json:"-"`
 }
 
@@ -219,9 +222,11 @@ func (es entries) add(key entryKey, name, advisoryID string, fixDate *time.Time)
 //
 // A rejected or withdrawn CVE has no releases. Otherwise each distribution
 // ecosystem in the OSV rows or Red Hat enrichment gives one release; other
-// ecosystems are ignored, and withdrawn OSV rows contribute nothing, as in the
-// merge. A source whose stored JSON cannot be parsed is named in
-// sources_unavailable, and the rest of the answer is still returned. Releases
+// ecosystems are ignored. Withdrawn OSV rows contribute nothing, and the Red Hat
+// enrichment is dropped when every Red Hat row is withdrawn, as in the merge. A
+// source whose stored JSON (a cve_sources row, or the Red Hat enrichment) cannot
+// be parsed is named in sources_unavailable, and the rest of the answer is still
+// returned. Releases
 // are ordered by distribution, then release, bytewise; packages by folded name,
 // so one package's entries from both sources sit together, then by name,
 // source, status and fixed version.
@@ -239,14 +244,19 @@ func Assemble(in Input, now time.Time) Response {
 	}
 
 	es := entries{}
-	resp.UnparsedSourceIDs = addOSV(es, in.OSVSources)
-	if len(resp.UnparsedSourceIDs) > 0 {
+	unparsedOSV := addOSV(es, in.OSVSources)
+	if len(unparsedOSV) > 0 {
 		resp.SourcesUnavailable = append(resp.SourcesUnavailable, string(SourceOSV))
 	}
-	if !addRedHat(es, in.RedHatEnrichment) {
+	enrichment, unparsedRedHat := liveRedHatEnrichment(in.RedHatSources, in.RedHatEnrichment)
+	enrichmentRead := addRedHat(es, enrichment)
+	if len(unparsedRedHat) > 0 || !enrichmentRead {
 		resp.SourcesUnavailable = append(resp.SourcesUnavailable, string(SourceRedHat))
 	}
 	slices.Sort(resp.SourcesUnavailable)
+	resp.UnparsedSourceIDs = append(unparsedOSV, unparsedRedHat...)
+	slices.Sort(resp.UnparsedSourceIDs)
+	resp.UnparsedSourceIDs = slices.Compact(resp.UnparsedSourceIDs)
 
 	firstSeen := indexFirstSeen(in.FirstSeen)
 	byEcosystem := map[string][]foldedPackage{}
@@ -374,23 +384,32 @@ func addRedHat(es entries, raw []byte) bool {
 	return true
 }
 
-// LiveRedHatEnrichment returns a CVE's Red Hat enrichment JSON for Input, given
-// the CVE's Red Hat cve_sources rows. It returns nil when there are rows and every
-// one is withdrawn: the merge leaves withdrawn rows out, and the merge writes the
-// enrichment whether or not the row is withdrawn. A row whose JSON cannot be
-// parsed is not known to be withdrawn, so it keeps the enrichment. With no rows
-// the enrichment is returned unchanged.
-func LiveRedHatEnrichment(rows []SourceRow, enrichment []byte) []byte {
-	if len(rows) == 0 {
-		return enrichment
-	}
+// liveRedHatEnrichment returns the Red Hat enrichment JSON to use, given the
+// CVE's Red Hat cve_sources rows, and the source_ids of the rows whose JSON
+// cannot be parsed (empty JSON included), sorted and without duplicates, never
+// nil. The enrichment is nil when there are rows and every one is withdrawn: the
+// merge leaves withdrawn rows out, and the merge writes the enrichment whether or
+// not the row is withdrawn. A row whose JSON cannot be parsed is not known to be
+// withdrawn, so it keeps the enrichment. With no rows the enrichment is returned
+// unchanged.
+func liveRedHatEnrichment(rows []SourceRow, enrichment []byte) ([]byte, []string) {
+	unparsed := []string{}
+	allWithdrawn := len(rows) > 0
 	for _, row := range rows {
 		var patch feed.CanonicalPatch
-		if err := json.Unmarshal(row.NormalizedJSON, &patch); err != nil || !patch.IsWithdrawn {
-			return enrichment
+		if err := json.Unmarshal(row.NormalizedJSON, &patch); err != nil {
+			unparsed = append(unparsed, row.SourceID)
+			allWithdrawn = false
+			continue
 		}
+		allWithdrawn = allWithdrawn && patch.IsWithdrawn
 	}
-	return nil
+	slices.Sort(unparsed)
+	unparsed = slices.Compact(unparsed)
+	if allWithdrawn {
+		return nil, unparsed
+	}
+	return enrichment, unparsed
 }
 
 // redHatKey returns the entry key of a Red Hat statement about package name.

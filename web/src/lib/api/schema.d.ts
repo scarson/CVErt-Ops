@@ -2310,7 +2310,7 @@ export interface components {
             published: string | null;
             /** @description One entry per distribution release with data about the CVE, ordered by distribution, then release. Empty for a CVE with no distribution data, and for a rejected or withdrawn CVE. A release that is not listed has no data; that is not a statement that it is unaffected. */
             releases: components["schemas"]["CVEFixStatusRelease"][];
-            /** @description Sources whose stored data for this CVE could not be read. The rest of the answer is still given, without those sources' entries. */
+            /** @description Sources some of whose stored data for this CVE could not be read. The rest of the answer is still given, without the entries of the data that could not be read. A Red Hat source record that cannot be read is listed here while the Red Hat entries are still given, since the record is not known to be withdrawn. */
             sources_unavailable: ("osv" | "redhat")[];
         };
         CVEFixStatusPackage: {

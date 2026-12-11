@@ -561,8 +561,10 @@ describe('CveFixStatus', () => {
 
       const note = wrapper.find('[data-testid="sources-unavailable"]')
       expect(note.exists()).toBe(true)
-      expect(note.text()).toContain('OSV')
-      expect(note.text()).toContain('Red Hat')
+      expect(note.text()).toBe(
+        'Some data from OSV and Red Hat could not be read for this CVE; entries from that data ' +
+          'are not shown.',
+      )
     })
 
     it('shows the note when no releases remain', () => {

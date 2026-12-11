@@ -26,10 +26,10 @@ const (
 // is read in one snapshot, so a concurrent merge cannot show half its change.
 //
 // The OSV and first-seen rows are those of the CVE and of its per-CVE tracker
-// records (check.TrackerIDsFor), which are stored under their own IDs. Withdrawn
-// OSV rows are included; Assemble leaves them out. The Red Hat enrichment is
-// dropped when the CVE's Red Hat rows are all withdrawn
-// (fixstatus.LiveRedHatEnrichment).
+// records (check.TrackerIDsFor), which are stored under their own IDs. The Red
+// Hat rows are the CVE's own. Withdrawn rows are included; Assemble leaves
+// withdrawn OSV rows out, and drops the Red Hat enrichment when every Red Hat
+// row is withdrawn.
 func (s *Store) FixStatusInput(ctx context.Context, cveID string) (*fixstatus.Input, error) {
 	var in *fixstatus.Input
 	err := s.withCorpusSnapshotTx(ctx, func(q *generated.Queries) error {
@@ -91,7 +91,8 @@ func (s *Store) FixStatusInput(ctx context.Context, cveID string) (*fixstatus.In
 			CVEStatus:        status,
 			Published:        utcTime(cve.DatePublished),
 			OSVSources:       osvRows,
-			RedHatEnrichment: fixstatus.LiveRedHatEnrichment(redHatRows, enrichment),
+			RedHatSources:    redHatRows,
+			RedHatEnrichment: enrichment,
 			FirstSeen:        firstSeen,
 		}
 		return nil

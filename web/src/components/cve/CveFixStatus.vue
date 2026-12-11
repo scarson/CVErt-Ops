@@ -174,8 +174,8 @@ function releaseCount(count: number): string {
         data-testid="sources-unavailable"
         class="text-sm text-muted-foreground"
       >
-        Data from {{ sourcesUnavailable.map((s) => SOURCE_LABELS[s]).join(' and ') }} could not be
-        read for this CVE; entries from that data are not shown.
+        Some data from {{ sourcesUnavailable.map((s) => SOURCE_LABELS[s]).join(' and ') }} could
+        not be read for this CVE; entries from that data are not shown.
       </p>
 
       <div v-if="releases.length === 0" class="text-sm text-muted-foreground italic">

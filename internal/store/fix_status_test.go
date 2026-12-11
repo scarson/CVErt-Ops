@@ -1,5 +1,5 @@
 // ABOUTME: Integration tests for Store.FixStatusInput against real Postgres, as the application role:
-// ABOUTME: which rows of a CVE and its tracker records it reads, when it drops the Red Hat enrichment, and its feed names.
+// ABOUTME: which rows of a CVE and its tracker records it reads, that a withdrawn Red Hat row drops the Red Hat entries, and its feed names.
 package store_test
 
 import (
@@ -61,7 +61,7 @@ func TestFixStatusInput_UnknownCVE(t *testing.T) {
 // copies of merge.SourceOSV and merge.SourceRedHat because it cannot import
 // merge, and fixstatus names the same feeds in its response. The literal in the
 // ListFixStatusSources query is checked by TestFixStatusInput_ReadsCVEAndTrackerRows
-// (OSV rows) and TestFixStatusInput_WithdrawnRedHatRowDropsEnrichment (Red Hat
+// (OSV rows) and TestFixStatusInput_WithdrawnRedHatRowDropsRedHatEntries (Red Hat
 // rows), which store their rows under the merge's names.
 func TestFixStatusSourceNames_MatchTheMerge(t *testing.T) {
 	t.Parallel()
@@ -144,6 +144,9 @@ func TestFixStatusInput_ReadsCVEAndTrackerRows(t *testing.T) {
 	if err := json.Unmarshal(in.RedHatEnrichment, &enrichment); err != nil || enrichment["affected_release"] == nil {
 		t.Errorf("RedHatEnrichment = %s, want the Red Hat enrichment (err %v)", in.RedHatEnrichment, err)
 	}
+	if len(in.RedHatSources) != 1 || in.RedHatSources[0].SourceID != cveID {
+		t.Errorf("RedHatSources = %+v, want the CVE's one Red Hat row", in.RedHatSources)
+	}
 
 	var fixes []string
 	for _, fs := range in.FirstSeen {
@@ -173,17 +176,33 @@ func TestFixStatusInput_NoDistributionData(t *testing.T) {
 	if in == nil {
 		t.Fatal("FixStatusInput = nil, want the CVE's input")
 	}
-	if len(in.OSVSources) != 0 || len(in.FirstSeen) != 0 || in.RedHatEnrichment != nil {
-		t.Errorf("input = %+v, want no OSV rows, first-seen rows or enrichment", in)
+	if len(in.OSVSources) != 0 || len(in.RedHatSources) != 0 || len(in.FirstSeen) != 0 || in.RedHatEnrichment != nil {
+		t.Errorf("input = %+v, want no OSV, Red Hat or first-seen rows and no enrichment", in)
 	}
 	if in.Published != nil {
 		t.Errorf("Published = %v, want nil for a CVE with no date_published", in.Published)
 	}
 }
 
-// TestFixStatusInput_WithdrawnRedHatRowDropsEnrichment: once the CVE's Red Hat
-// row is withdrawn, the enrichment the merge still stores is not passed on.
-func TestFixStatusInput_WithdrawnRedHatRowDropsEnrichment(t *testing.T) {
+// redHatReleases returns the ecosystems of the releases with a Red Hat entry in
+// the view built from in.
+func redHatReleases(in *fixstatus.Input) []string {
+	var ecosystems []string
+	for _, r := range fixstatus.Assemble(*in, time.Now()).Releases {
+		for _, p := range r.Packages {
+			if p.Source == fixstatus.SourceRedHat {
+				ecosystems = append(ecosystems, r.Ecosystem)
+				break
+			}
+		}
+	}
+	return ecosystems
+}
+
+// TestFixStatusInput_WithdrawnRedHatRowDropsRedHatEntries: the input carries the
+// CVE's Red Hat row with the enrichment the merge stores, and once the row is
+// withdrawn the view built from it has no Red Hat entries.
+func TestFixStatusInput_WithdrawnRedHatRowDropsRedHatEntries(t *testing.T) {
 	t.Parallel()
 	tdb := testutil.NewTestDB(t)
 	ctx := context.Background()
@@ -198,6 +217,9 @@ func TestFixStatusInput_WithdrawnRedHatRowDropsEnrichment(t *testing.T) {
 	if in == nil || len(in.RedHatEnrichment) == 0 {
 		t.Fatalf("live Red Hat row: input = %+v, want the enrichment", in)
 	}
+	if got, want := redHatReleases(in), []string{"Red Hat:enterprise_linux:9"}; !slices.Equal(got, want) {
+		t.Errorf("live Red Hat row: Red Hat releases = %v, want %v", got, want)
+	}
 
 	ingestFixStatusPatch(t, tdb, redHatFixStatusPatch(cveID, true), merge.SourceRedHat)
 	in, err = tdb.AppStore.FixStatusInput(ctx, cveID)
@@ -207,7 +229,14 @@ func TestFixStatusInput_WithdrawnRedHatRowDropsEnrichment(t *testing.T) {
 	if in == nil {
 		t.Fatal("FixStatusInput = nil after the withdrawal, want the CVE's input")
 	}
-	if in.RedHatEnrichment != nil {
-		t.Errorf("withdrawn Red Hat row: RedHatEnrichment = %s, want nil", in.RedHatEnrichment)
+	if len(in.RedHatSources) != 1 {
+		t.Fatalf("withdrawn Red Hat row: RedHatSources = %d rows, want 1", len(in.RedHatSources))
+	}
+	var patch feed.CanonicalPatch
+	if err := json.Unmarshal(in.RedHatSources[0].NormalizedJSON, &patch); err != nil || !patch.IsWithdrawn {
+		t.Errorf("withdrawn Red Hat row: normalized_json %s, want a withdrawn patch (err %v)", in.RedHatSources[0].NormalizedJSON, err)
+	}
+	if got := redHatReleases(in); len(got) != 0 {
+		t.Errorf("withdrawn Red Hat row: Red Hat releases = %v, want none", got)
 	}
 }

@@ -445,6 +445,44 @@ func TestAssemble(t *testing.T) {
 			unparsed:    []string{"DSA-5799-1"},
 		},
 		{
+			// The row is not known to be withdrawn, so the enrichment is kept.
+			name: "unreadable Red Hat source row is reported and its enrichment still answers",
+			input: func(t *testing.T) Input {
+				in := baseInput()
+				in.RedHatSources = []SourceRow{{SourceID: testCVE, NormalizedJSON: []byte(`{`)}}
+				in.RedHatEnrichment = redHatJSON(t, nil, []map[string]string{rhState("cpe:/o:redhat:enterprise_linux:9", "openssl", "Not affected")})
+				return in
+			},
+			releases:    []Release{release("Red Hat:enterprise_linux:9", StatusNotAffected, false, nil, rhStatePkg("openssl", StatusNotAffected))},
+			unavailable: []string{"redhat"},
+			unparsed:    []string{testCVE},
+		},
+		{
+			name: "unreadable rows of both sources and an unreadable enrichment are each reported once",
+			input: func(_ *testing.T) Input {
+				in := baseInput()
+				in.OSVSources = []SourceRow{{SourceID: testCVE, NormalizedJSON: []byte(`{`)}, {SourceID: "DSA-5799-1", NormalizedJSON: nil}}
+				in.RedHatSources = []SourceRow{{SourceID: testCVE, NormalizedJSON: []byte(`[`)}}
+				in.RedHatEnrichment = []byte(`[`)
+				return in
+			},
+			releases:    []Release{},
+			unavailable: []string{"osv", "redhat"},
+			unparsed:    []string{testCVE, "DSA-5799-1"},
+		},
+		{
+			name: "Red Hat entries are dropped when every Red Hat source row is withdrawn",
+			input: func(t *testing.T) Input {
+				in := baseInput()
+				in.OSVSources = []SourceRow{osvRow(t, "DSA-5800-1", "2026-10-04T00:00:00Z", fixedRange("Debian:12", "openssl", "3.0.15-1~deb12u1"))}
+				in.RedHatSources = []SourceRow{osvPatch(t, feed.CanonicalPatch{CVEID: testCVE, SourceID: testCVE, IsWithdrawn: true})}
+				in.RedHatEnrichment = redHatJSON(t, nil, []map[string]string{rhState("cpe:/o:redhat:enterprise_linux:9", "openssl", "Affected")})
+				return in
+			},
+			releases: []Release{release("Debian:12", StatusFixed, false, nil,
+				osvFixed("openssl", "3.0.15-1~deb12u1", timep("2026-10-04T00:00:00Z"), DateSourceDistributionAdvisory, "DSA-5800-1"))},
+		},
+		{
 			name: "OSV and Red Hat entries for one package name stay separate",
 			input: func(t *testing.T) Input {
 				in := baseInput()

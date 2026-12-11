@@ -4,6 +4,7 @@ package fixstatus
 
 import (
 	"reflect"
+	"slices"
 	"testing"
 
 	"github.com/scarson/cvert-ops/internal/feed"
@@ -15,26 +16,34 @@ func TestLiveRedHatEnrichment(t *testing.T) {
 	live := osvPatch(t, feed.CanonicalPatch{CVEID: testCVE, SourceID: testCVE})
 	withdrawn := osvPatch(t, feed.CanonicalPatch{CVEID: testCVE, SourceID: testCVE, IsWithdrawn: true})
 	unreadable := SourceRow{SourceID: testCVE, NormalizedJSON: []byte(`{not json`)}
+	empty := SourceRow{SourceID: "CVE-2026-9999", NormalizedJSON: nil}
 
 	tests := []struct {
-		name       string
-		rows       []SourceRow
-		enrichment []byte
-		want       []byte
+		name           string
+		rows           []SourceRow
+		enrichment     []byte
+		want           []byte
+		wantUnreadable []string
 	}{
-		{"no Red Hat source row keeps the enrichment", nil, enrichment, enrichment},
-		{"a live row keeps the enrichment", []SourceRow{live}, enrichment, enrichment},
-		{"a withdrawn row drops the enrichment", []SourceRow{withdrawn}, enrichment, nil},
-		{"one live row among withdrawn rows keeps the enrichment", []SourceRow{withdrawn, live}, enrichment, enrichment},
-		// A row that cannot be read is not known to be withdrawn.
-		{"an unreadable row keeps the enrichment", []SourceRow{withdrawn, unreadable}, enrichment, enrichment},
-		{"no enrichment stays none", []SourceRow{live}, nil, nil},
+		{"no Red Hat source row keeps the enrichment", nil, enrichment, enrichment, []string{}},
+		{"a live row keeps the enrichment", []SourceRow{live}, enrichment, enrichment, []string{}},
+		{"a withdrawn row drops the enrichment", []SourceRow{withdrawn}, enrichment, nil, []string{}},
+		{"one live row among withdrawn rows keeps the enrichment", []SourceRow{withdrawn, live}, enrichment, enrichment, []string{}},
+		// A row that cannot be read is not known to be withdrawn, and is reported.
+		{"an unreadable row keeps the enrichment and is reported", []SourceRow{withdrawn, unreadable}, enrichment, enrichment, []string{testCVE}},
+		{"unreadable rows are reported sorted, once each", []SourceRow{unreadable, empty, unreadable, live}, enrichment, enrichment,
+			[]string{"CVE-2026-1234", "CVE-2026-9999"}},
+		{"no enrichment stays none", []SourceRow{live}, nil, nil, []string{}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
-			if got := LiveRedHatEnrichment(tt.rows, tt.enrichment); !reflect.DeepEqual(got, tt.want) {
-				t.Errorf("LiveRedHatEnrichment = %s, want %s", got, tt.want)
+			got, unreadableIDs := liveRedHatEnrichment(tt.rows, tt.enrichment)
+			if !reflect.DeepEqual(got, tt.want) {
+				t.Errorf("enrichment = %s, want %s", got, tt.want)
+			}
+			if !slices.Equal(unreadableIDs, tt.wantUnreadable) || unreadableIDs == nil {
+				t.Errorf("unreadable source IDs = %#v, want %#v", unreadableIDs, tt.wantUnreadable)
 			}
 		})
 	}

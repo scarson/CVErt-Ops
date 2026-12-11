@@ -224,7 +224,7 @@ func TestGetCVEFixStatus_UnknownRejectedAndUnauthenticated(t *testing.T) {
 }
 
 // TestLogUnreadableFixStatusSources: an answer with unreadable sources is logged
-// at warn level with the CVE ID, the sources and the unreadable OSV source IDs;
+// at warn level with the CVE ID, the sources and the unreadable source IDs;
 // an answer without is not logged. The entry goes to the request's logger.
 func TestLogUnreadableFixStatusSources(t *testing.T) {
 	t.Parallel()

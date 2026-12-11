@@ -32,7 +32,7 @@ type CVEFixStatus struct {
 	CVEStatus          *string               `json:"cve_status" doc:"The CVE's status as its sources state it, such as PUBLISHED or REJECTED, in the case the feed sent; null when no source states one. A rejected or withdrawn CVE has no releases."`
 	Published          *time.Time            `json:"published" doc:"When the CVE was published; null when no source gives a date. days_unfixed counts from it."`
 	Releases           []CVEFixStatusRelease `json:"releases" doc:"One entry per distribution release with data about the CVE, ordered by distribution, then release. Empty for a CVE with no distribution data, and for a rejected or withdrawn CVE. A release that is not listed has no data; that is not a statement that it is unaffected."`
-	SourcesUnavailable []string              `json:"sources_unavailable" enum:"osv,redhat" doc:"Sources whose stored data for this CVE could not be read. The rest of the answer is still given, without those sources' entries."`
+	SourcesUnavailable []string              `json:"sources_unavailable" enum:"osv,redhat" doc:"Sources some of whose stored data for this CVE could not be read. The rest of the answer is still given, without the entries of the data that could not be read. A Red Hat source record that cannot be read is listed here while the Red Hat entries are still given, since the record is not known to be withdrawn."`
 }
 
 // CVEFixStatusRelease is the fix status of one distribution release.
@@ -85,8 +85,8 @@ func getCVEFixStatusHandler(s *store.Store) func(context.Context, *GetCVEFixStat
 
 // logUnreadableFixStatusSources logs, at warn level, the sources of an answer
 // whose stored data could not be read, with the CVE ID and the source_ids of the
-// unreadable OSV rows, so an operator can find the bad rows. The response names
-// only the sources.
+// unreadable OSV and Red Hat cve_sources rows, so an operator can find the bad
+// rows. The response names only the sources.
 func logUnreadableFixStatusSources(ctx context.Context, resp fixstatus.Response) {
 	if len(resp.SourcesUnavailable) == 0 {
 		return

@@ -300,10 +300,11 @@ type capLogLine struct {
 
 // TestDryRunLookback_CandidateCap checks the look-back query fails closed on its own:
 // over the cap it reports partial with no counts, and it still counts when only the
-// whole-corpus query is over the cap. Each cap warning names the org and the query.
+// whole-corpus query is over the cap. CVEs published after now do not count toward the
+// look-back's cap. Each cap warning names the org and the query.
 func TestDryRunLookback_CandidateCap(t *testing.T) {
 	if testing.Short() {
-		t.Skip("skipping candidateCap test in short mode (ingests 5,101 CVEs)")
+		t.Skip("skipping candidateCap test in short mode (ingests 5,002 CVEs)")
 	}
 	tdb := testutil.NewTestDB(t)
 	var logBuf bytes.Buffer
@@ -313,10 +314,14 @@ func TestDryRunLookback_CandidateCap(t *testing.T) {
 	ctx := context.Background()
 	orgID := createTestOrg(t, tdb.DB())
 
-	// A 30-day look-back holds the 10 CVEs published a day before now; a 365-day one
-	// holds all 5,101.
+	// A 30-day look-back holds the 10 CVEs published a day before now. A 150-day one
+	// holds those and 4,990 more: 5,000, the cap. One CVE published after now raises
+	// the CVEs published since the 150-day window's start to 5,001. A 365-day look-back
+	// holds 5,001 published by now.
 	ingestScoredCVEs(t, ctx, tdb, 2026, 10, lookbackNow.Add(-24*time.Hour))
-	ingestScoredCVEs(t, ctx, tdb, 2025, 5091, lookbackNow.Add(-100*24*time.Hour))
+	ingestScoredCVEs(t, ctx, tdb, 2025, 4990, lookbackNow.Add(-100*24*time.Hour))
+	ingestScoredCVEs(t, ctx, tdb, 2027, 1, lookbackNow.Add(10*24*time.Hour))
+	ingestScoredCVEs(t, ctx, tdb, 2024, 1, lookbackNow.Add(-300*24*time.Hour))
 	rule := mustRule(t, ctx, tdb.Store, orgID, "and", `[{"field":"cvss_v3_score","operator":"gte","value":1.0}]`, nil)
 	dryRun := func(opts alert.DryRunOptions) *alert.DryRunResult {
 		t.Helper()
@@ -343,6 +348,15 @@ func TestDryRunLookback_CandidateCap(t *testing.T) {
 	if result.Lookback == nil || result.Lookback.Partial || result.Lookback.Counts == nil ||
 		result.Lookback.Counts.Total != 10 {
 		t.Fatalf("Lookback = %+v, want 10 matches counted", result.Lookback)
+	}
+
+	// The cap's 5,000 CVEs in the window, and one published after now: the look-back is
+	// at the cap, not over it, and counts only the CVEs in the window.
+	result = dryRun(alert.DryRunOptions{LookbackDays: 150})
+	checkWholeCorpus(result)
+	if result.Lookback == nil || result.Lookback.Partial || result.Lookback.Counts == nil ||
+		result.Lookback.Counts.Total != 5000 {
+		t.Fatalf("Lookback = %+v, want 5000 matches counted", result.Lookback)
 	}
 
 	// Every CVE in the window: the look-back is over the cap too, and reports no counts.
@@ -373,7 +387,7 @@ func TestDryRunLookback_CandidateCap(t *testing.T) {
 		}
 		paths = append(paths, entry.Path)
 	}
-	if want := []string{"dry_run", "dry_run", "dry_run_lookback", "dry_run"}; !slices.Equal(paths, want) {
+	if want := []string{"dry_run", "dry_run", "dry_run", "dry_run_lookback", "dry_run"}; !slices.Equal(paths, want) {
 		t.Errorf("cap warnings for paths %v, want %v", paths, want)
 	}
 }

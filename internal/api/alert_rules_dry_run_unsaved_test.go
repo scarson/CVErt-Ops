@@ -6,13 +6,17 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
+
+	"github.com/scarson/cvert-ops/internal/alert"
 )
 
 // highScoreConditions is highScoreRule's logic and conditions, as an unsaved dry-run body.
@@ -296,10 +300,86 @@ func TestDryRun_ConcurrencyLimit(t *testing.T) {
 	<-f.srv.dryRunSem
 	f.mustPost(t, savedPath, "", http.StatusOK)
 	f.mustPost(t, "/alert-rules/dry-run", unsavedBody, http.StatusOK)
-	// The handlers release their slot in a deferred call. net/http buffers a response
-	// this small and sends it only after the handler returns, by which point the
-	// deferred release has run, so the client sees the response after the release.
+	// The handlers give their slot back before they write the response
+	// (TestDryRun_SlotHeldOnlyWhileEvaluating), so it is free once the client has it.
 	if got := len(f.srv.dryRunSem); got != 1 {
 		t.Errorf("slots taken after the dry-runs = %d, want 1 (the test's own)", got)
+	}
+}
+
+// TestDryRun_SlotHeldOnlyWhileEvaluating calls both dry-run handlers directly with a
+// writer that blocks while the response is written. A client that reads the response
+// slowly must not hold one of the few server-wide dry-run slots, and because the
+// server sets no write timeout, the handler bounds the write itself.
+func TestDryRun_SlotHeldOnlyWhileEvaluating(t *testing.T) {
+	t.Parallel()
+	f := newDryRunFixture(t)
+	orgID := mustParseUUID(t, f.orgID)
+	ruleID := f.createRule(t, highScoreRule)
+
+	// The subtests share the server's slots, so they run one after the other.
+	for _, tc := range []struct {
+		name    string
+		path    string
+		body    string
+		handler http.HandlerFunc
+	}{
+		{"saved", "/alert-rules/" + ruleID + "/dry-run", `{"lookback_days":30}`, f.srv.dryRunHandler},
+		{"unsaved", "/alert-rules/dry-run", `{` + highScoreConditions + `,"lookback_days":30}`, f.srv.dryRunUnsavedRuleHandler},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rctx := chi.NewRouteContext()
+			rctx.URLParams.Add("id", ruleID)
+			ctx := context.WithValue(context.WithValue(t.Context(), ctxOrgID, orgID), chi.RouteCtxKey, rctx)
+			req := httptest.NewRequestWithContext(ctx, http.MethodPost, "/api/v1/orgs/"+f.orgID+tc.path, strings.NewReader(tc.body))
+			w := &blockingWriter{header: http.Header{}, writing: make(chan struct{}), release: make(chan struct{})}
+
+			start := time.Now()
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+				tc.handler(w, req)
+			}()
+			select {
+			case <-w.writing:
+			case <-time.After(30 * time.Second):
+				t.Fatal("the handler did not write a response")
+			}
+			if n := len(f.srv.dryRunSem); n != 0 {
+				t.Errorf("%d slots held while the response was written, want 0", n)
+			}
+			close(w.release)
+			<-done
+			end := time.Now()
+
+			if w.code != http.StatusOK {
+				t.Fatalf("got %d, want 200: %s", w.code, w.body.String())
+			}
+			if len(w.deadlines) != 1 || w.wroteNoDeadline {
+				t.Fatalf("write deadlines = %v, written before one was set = %v; want one deadline, set before the first Write",
+					w.deadlines, w.wroteNoDeadline)
+			}
+			if d := w.deadlines[0]; d.Before(start.Add(dryRunWriteTimeout)) || d.After(end.Add(dryRunWriteTimeout)) {
+				t.Errorf("write deadline %v is not %v after the handler ran (%v to %v)", d, dryRunWriteTimeout, start, end)
+			}
+		})
+	}
+}
+
+// TestDryRun_SlotReleasedOnPanic checks that a dry-run whose evaluation panics gives
+// its slot back.
+func TestDryRun_SlotReleasedOnPanic(t *testing.T) {
+	t.Parallel()
+	srv := &Server{dryRunSem: make(chan struct{}, maxConcurrentDryRuns)}
+	func() {
+		defer func() {
+			if recover() == nil {
+				t.Error("the evaluation's panic did not reach the caller")
+			}
+		}()
+		_, _ = srv.runDryRun(func() (*alert.DryRunResult, error) { panic("evaluation failed") })
+	}()
+	if n := len(srv.dryRunSem); n != 0 {
+		t.Errorf("%d slots held after the panic, want 0", n)
 	}
 }

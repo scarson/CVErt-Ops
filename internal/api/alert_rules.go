@@ -726,6 +726,9 @@ const (
 // is no per-org bound on concurrent dry-runs.
 const maxConcurrentDryRuns = 2
 
+// dryRunWriteTimeout bounds writing a dry-run response to the client.
+const dryRunWriteTimeout = 30 * time.Second
+
 // maxMalformedWatchlistDetails is the most body.watchlist_ids[i] errors an unsaved
 // dry-run reports for malformed watchlist IDs, the first ones by index. It keeps the
 // 422 response small whatever the number of IDs in the request.
@@ -779,6 +782,10 @@ type dryRunSeverityCounts struct {
 // Evaluates the saved rule against the current CVE corpus without creating
 // alert_events rows. Returns match count, sample CVEs, and evaluation metadata,
 // and a look-back block when the optional body asks for one. Requires viewer+.
+//
+// The body is read and checked before a dry-run slot is taken, and the slot is given
+// back before the response is written (runDryRun), so a slow reader of the response
+// cannot hold one. The response must be written within dryRunWriteTimeout.
 func (srv *Server) dryRunHandler(w http.ResponseWriter, r *http.Request) {
 	orgID, ok := r.Context().Value(ctxOrgID).(uuid.UUID)
 	if !ok {
@@ -808,12 +815,9 @@ func (srv *Server) dryRunHandler(w http.ResponseWriter, r *http.Request) {
 		writeProblem(w, http.StatusServiceUnavailable, "dry-run not available")
 		return
 	}
-	if !srv.acquireDryRun() {
-		writeDryRunSlotsBusy(w)
-		return
-	}
-	defer srv.releaseDryRun()
-	result, err := srv.alertEvaluator.DryRun(r.Context(), id, orgID, opts)
+	result, err := srv.runDryRun(func() (*alert.DryRunResult, error) {
+		return srv.alertEvaluator.DryRun(r.Context(), id, orgID, opts)
+	})
 	if err != nil {
 		writeDryRunFailure(w, r, err)
 		return
@@ -822,7 +826,7 @@ func (srv *Server) dryRunHandler(w http.ResponseWriter, r *http.Request) {
 		writeProblem(w, http.StatusNotFound, "not found")
 		return
 	}
-	writeJSON(w, http.StatusOK, dryRunResponseFrom(result))
+	writeDryRunResult(w, r, result)
 }
 
 // dryRunRuleBody is the request body of an unsaved rule's dry-run.
@@ -836,7 +840,8 @@ type dryRunRuleBody struct {
 // dryRunUnsavedRuleHandler handles POST /api/v1/orgs/{org_id}/alert-rules/dry-run.
 // Validates a rule that is not saved as create does, compiles it for the caller's org,
 // and evaluates it as dryRunHandler evaluates a saved rule. Nothing is stored and the
-// compiled rule is not cached. Requires viewer+.
+// compiled rule is not cached. Requires viewer+. It holds a dry-run slot only while
+// the rule is evaluated, as dryRunHandler does.
 //
 // The first group of checks that fails answers 422: lookback_days
 // (body.lookback_days), malformed watchlist IDs (body.watchlist_ids[i] each), logic
@@ -910,17 +915,14 @@ func (srv *Server) dryRunUnsavedRuleHandler(w http.ResponseWriter, r *http.Reque
 		writeProblem(w, http.StatusServiceUnavailable, "dry-run not available")
 		return
 	}
-	if !srv.acquireDryRun() {
-		writeDryRunSlotsBusy(w)
-		return
-	}
-	defer srv.releaseDryRun()
-	result, err := srv.alertEvaluator.DryRunRule(r.Context(), compiled, orgID, opts)
+	result, err := srv.runDryRun(func() (*alert.DryRunResult, error) {
+		return srv.alertEvaluator.DryRunRule(r.Context(), compiled, orgID, opts)
+	})
 	if err != nil {
 		writeDryRunFailure(w, r, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, dryRunResponseFrom(result))
+	writeDryRunResult(w, r, result)
 }
 
 // acquireDryRun takes a dry-run slot without waiting, and reports whether one was free.
@@ -934,6 +936,20 @@ func (srv *Server) acquireDryRun() bool {
 }
 
 func (srv *Server) releaseDryRun() { <-srv.dryRunSem }
+
+// errDryRunSlotsBusy reports that every dry-run slot was in use.
+var errDryRunSlotsBusy = errors.New("all dry-run slots are in use")
+
+// runDryRun runs evaluate holding a dry-run slot for just that work, and gives the
+// slot back however evaluate ends, a panic included. It returns errDryRunSlotsBusy
+// when no slot is free.
+func (srv *Server) runDryRun(evaluate func() (*alert.DryRunResult, error)) (*alert.DryRunResult, error) {
+	if !srv.acquireDryRun() {
+		return nil, errDryRunSlotsBusy
+	}
+	defer srv.releaseDryRun()
+	return evaluate()
+}
 
 // writeDryRunSlotsBusy answers a dry-run that found every dry-run slot in use.
 func writeDryRunSlotsBusy(w http.ResponseWriter) {
@@ -1011,12 +1027,28 @@ func dryRunLookbackFrom(lb *alert.LookbackResult) *dryRunLookback {
 	return out
 }
 
-// writeDryRunFailure answers a dry-run whose evaluation failed. A query that ran past
-// the dry-run's statement timeout is logged as a warning and answers 503 with problem
-// type problemTypeDryRunTimeLimit. Any other failure answers 500: it is logged at Info
-// when the request's context has ended (the client went away, which is no fault of
-// the server), and as an error otherwise.
+// writeDryRunResult answers a dry-run's result. The server sets no write timeout, so
+// without one set here a client that stops reading would keep the handler, and the
+// result it holds, indefinitely.
+func writeDryRunResult(w http.ResponseWriter, r *http.Request, result *alert.DryRunResult) {
+	if err := http.NewResponseController(w).SetWriteDeadline(time.Now().Add(dryRunWriteTimeout)); err != nil &&
+		!errors.Is(err, http.ErrNotSupported) {
+		slog.WarnContext(r.Context(), "dry-run: set write deadline", "error", err)
+	}
+	writeJSON(w, http.StatusOK, dryRunResponseFrom(result))
+}
+
+// writeDryRunFailure answers a dry-run that found no free slot, or whose evaluation
+// failed. No free slot answers 503 with Retry-After (writeDryRunSlotsBusy). A query
+// that ran past the dry-run's statement timeout is logged as a warning and answers
+// 503 with problem type problemTypeDryRunTimeLimit. Any other failure answers 500: it
+// is logged at Info when the request's context has ended (the client went away, which
+// is no fault of the server), and as an error otherwise.
 func writeDryRunFailure(w http.ResponseWriter, r *http.Request, err error) {
+	if errors.Is(err, errDryRunSlotsBusy) {
+		writeDryRunSlotsBusy(w)
+		return
+	}
 	attrs := []any{"error", err}
 	if orgID, ok := r.Context().Value(ctxOrgID).(uuid.UUID); ok {
 		attrs = append(attrs, "org_id", orgID)

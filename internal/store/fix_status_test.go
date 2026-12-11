@@ -1,5 +1,5 @@
 // ABOUTME: Integration tests for Store.FixStatusInput against real Postgres, as the application role:
-// ABOUTME: which rows of a CVE and its tracker records it reads, and when it drops the Red Hat enrichment.
+// ABOUTME: which rows of a CVE and its tracker records it reads, when it drops the Red Hat enrichment, and its feed names.
 package store_test
 
 import (
@@ -12,6 +12,7 @@ import (
 	"github.com/scarson/cvert-ops/internal/feed"
 	"github.com/scarson/cvert-ops/internal/fixstatus"
 	"github.com/scarson/cvert-ops/internal/merge"
+	"github.com/scarson/cvert-ops/internal/store"
 	"github.com/scarson/cvert-ops/internal/testutil"
 )
 
@@ -52,6 +53,31 @@ func TestFixStatusInput_UnknownCVE(t *testing.T) {
 	}
 	if in != nil {
 		t.Errorf("FixStatusInput = %+v, want nil for an unknown CVE", in)
+	}
+}
+
+// TestFixStatusSourceNames_MatchTheMerge: the feed names the fix-status view
+// reads and reports are the source_name values the merge writes. The store keeps
+// copies of merge.SourceOSV and merge.SourceRedHat because it cannot import
+// merge, and fixstatus names the same feeds in its response. The literal in the
+// ListFixStatusSources query is checked by TestFixStatusInput_ReadsCVEAndTrackerRows
+// (OSV rows) and TestFixStatusInput_WithdrawnRedHatRowDropsEnrichment (Red Hat
+// rows), which store their rows under the merge's names.
+func TestFixStatusSourceNames_MatchTheMerge(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name, merge, store, fixStatus string
+	}{
+		{"OSV", merge.SourceOSV, store.FixStatusSourceOSV, string(fixstatus.SourceOSV)},
+		{"Red Hat", merge.SourceRedHat, store.FixStatusSourceRedHat, string(fixstatus.SourceRedHat)},
+	}
+	for _, tt := range tests {
+		if tt.store != tt.merge {
+			t.Errorf("%s: store source name %q, merge writes %q", tt.name, tt.store, tt.merge)
+		}
+		if tt.fixStatus != tt.merge {
+			t.Errorf("%s: fixstatus source %q, merge writes %q", tt.name, tt.fixStatus, tt.merge)
+		}
 	}
 }
 

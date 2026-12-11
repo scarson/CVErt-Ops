@@ -32,6 +32,13 @@ func (s *Store) WithOrgSnapshotTx(ctx context.Context, orgID uuid.UUID, fn func(
 	return s.withOrgSnapshotTx(ctx, orgID, fn)
 }
 
+// FixStatusSourceOSV and FixStatusSourceRedHat are the source_name values
+// FixStatusInput reads, for the test that checks them against the merge's names.
+const (
+	FixStatusSourceOSV    = fixStatusSourceOSV
+	FixStatusSourceRedHat = fixStatusSourceRedHat
+)
+
 // ErrScanFailed is the error ReadKeyRowsFailingScan's scan returns.
 var ErrScanFailed = errors.New("scan failed")
 

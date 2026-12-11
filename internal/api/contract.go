@@ -127,24 +127,40 @@ func typedProblem(status int, problemType, detail string) error {
 // The caller is responsible for semantic validation after decode.
 func decodeJSON(w http.ResponseWriter, r *http.Request, dst any) bool {
 	body, err := io.ReadAll(r.Body)
-	if err == nil {
-		err = jsonv2.Unmarshal(withoutSchemaLink(body), dst, jsonv2.RejectUnknownMembers(true))
+	if err != nil {
+		writeBodyDecodeFailure(w, err)
+		return false
 	}
+	return decodeJSONBytes(w, body, dst)
+}
+
+// decodeJSONBytes decodes an already-read request body into dst as decodeJSON
+// does, and reports whether it succeeded. On failure it has already written the
+// problem response.
+func decodeJSONBytes(w http.ResponseWriter, body []byte, dst any) bool {
+	err := jsonv2.Unmarshal(withoutSchemaLink(body), dst, jsonv2.RejectUnknownMembers(true))
 	if err == nil {
 		return true
 	}
+	writeBodyDecodeFailure(w, err)
+	return false
+}
+
+// writeBodyDecodeFailure answers a request body that could not be read or
+// decoded: 422 at the member's location for an object member the target does
+// not define, 400 for anything else.
+func writeBodyDecodeFailure(w http.ResponseWriter, err error) {
 	if semErr, ok := errors.AsType[*jsonv2.SemanticError](err); ok && errors.Is(semErr.Err, jsonv2.ErrUnknownName) {
 		writeProblemWithErrors(w, http.StatusUnprocessableEntity, "validation failed", &huma.ErrorDetail{
 			Message:  validation.MsgUnexpectedProperty,
 			Location: bodyLocation(semErr.JSONPointer),
 		})
-		return false
+		return
 	}
 	writeProblemWithErrors(w, http.StatusBadRequest, "invalid request body", &huma.ErrorDetail{
 		Message:  fmt.Sprintf("invalid JSON: %s", err.Error()),
 		Location: "body",
 	})
-	return false
 }
 
 // withoutSchemaLink returns body without its top-level "$schema" member. huma

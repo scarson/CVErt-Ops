@@ -1033,7 +1033,16 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Dry-run an alert rule */
+        /**
+         * Dry-run an alert rule
+         * @description Evaluates the rule against the current CVE corpus without writing alert events, and returns the number of matching CVEs and up to 10 of their IDs. The counts are matches, not notifications: delivery batches matches (debounce), so the number of notifications sent would differ.
+         *
+         *     With lookback_days, the response adds a lookback block. It counts the CVEs that match the rule on current data and whose date_published is in [since, time of the request], where since is lookback_days times 24 hours before the request. CVEs with no date_published are not counted, and their number is not reported. Its basis, current_data_published_in_window, marks it as an estimate from current data, not a replay: no history of past field values is kept, so a CVE counts by its current fields, and one that matched in the past but no longer does is not counted. per_week has one entry per ISO week (Monday, UTC) from the week containing since through the current week, weeks with no matches included. When the look-back query reads more than 5,000 candidate CVEs, the block has partial true and no counts.
+         *
+         *     Each dry-run query has a 10-second limit; a dry-run that runs past it answers 503 with problem type urn:cvert:error:dry_run_time_limit.
+         *
+         *     The request body is optional; with none, the response has no lookback block.
+         */
         post: operations["dry-run-alert-rule"];
         delete?: never;
         options?: never;
@@ -2878,6 +2887,54 @@ export interface components {
             connection_id?: string;
             display_name?: string;
         };
+        DryRunLookback: {
+            /**
+             * @description What the counts are. current_data_published_in_window: CVEs that match the rule on current data and whose date_published is in the window. This is an estimate, not a replay: no history of past field values is kept, so a CVE counts by its current fields, and one that matched in the past but no longer does is not counted.
+             * @enum {string}
+             */
+            basis: "current_data_published_in_window";
+            /** @description Matches in the window by severity, compared without regard to case. */
+            by_severity?: components["schemas"]["DryRunSeverityCounts"];
+            /**
+             * Format: int64
+             * @description Length of the look-back window in days, as requested.
+             */
+            days: number;
+            /**
+             * Format: int64
+             * @description Number of matches in the window that are in the CISA KEV catalog.
+             */
+            in_cisa_kev?: number;
+            /** @description True when the look-back query read more than 5,000 candidate CVEs and stopped: nothing was counted, and total, per_week, by_severity, in_cisa_kev and samples are absent. */
+            partial: boolean;
+            /** @description Matches per ISO week (Monday, UTC), one entry for each week from the week containing since through the current week, weeks with no matches included. */
+            per_week?: components["schemas"]["DryRunWeekCount"][];
+            /** @description Up to 10 IDs of matches in the window, newest date_published first, then by CVE ID descending. */
+            samples?: string[];
+            /**
+             * Format: date-time
+             * @description Start of the window, in UTC: the time of the request less days times 24 hours. The window is [since, time of the request].
+             */
+            since: string;
+            /**
+             * Format: int64
+             * @description Number of matching CVEs published in the window. CVEs with no date_published are not counted, and their number is not reported.
+             */
+            total?: number;
+        };
+        DryRunOptionsBody: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example /api/v1/schemas/DryRunOptionsBody.json
+             */
+            readonly $schema?: string;
+            /**
+             * Format: int64
+             * @description Adds a look-back block counting the rule's current matches published in the last lookback_days days. Omit it for no look-back.
+             */
+            lookback_days?: number;
+        };
         DryRunResponse: {
             /**
              * Format: uri
@@ -2885,12 +2942,48 @@ export interface components {
              * @example /api/v1/schemas/DryRunResponse.json
              */
             readonly $schema?: string;
-            /** Format: int64 */
+            /**
+             * Format: int64
+             * @description Number of candidate CVEs the whole-corpus query read before the rule's regex conditions were applied.
+             */
             candidates_evaluated: number;
-            /** Format: int64 */
+            /** @description Present only when lookback_days was requested. */
+            lookback?: components["schemas"]["DryRunLookback"];
+            /**
+             * Format: int64
+             * @description Number of CVEs in the whole corpus that match the rule now.
+             */
             match_count: number;
+            /** @description True when the whole-corpus query read more than 5,000 candidate CVEs and stopped: match_count and sample_cves are then empty. */
             partial: boolean;
+            /** @description Up to 10 IDs of matching CVEs. */
             sample_cves: string[];
+        };
+        DryRunSeverityCounts: {
+            /** Format: int64 */
+            critical: number;
+            /** Format: int64 */
+            high: number;
+            /** Format: int64 */
+            low: number;
+            /** Format: int64 */
+            medium: number;
+            /** Format: int64 */
+            none: number;
+            /**
+             * Format: int64
+             * @description Matches with no severity, or one that is not critical, high, medium, low or none.
+             */
+            unknown: number;
+        };
+        DryRunWeekCount: {
+            /** Format: int64 */
+            count: number;
+            /**
+             * Format: date
+             * @description Monday of the ISO week, UTC.
+             */
+            week_start: string;
         };
         DslErrorEntry: {
             field: string;
@@ -6325,7 +6418,11 @@ export interface operations {
             };
             cookie?: never;
         };
-        requestBody?: never;
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["DryRunOptionsBody"];
+            };
+        };
         responses: {
             /** @description OK */
             200: {

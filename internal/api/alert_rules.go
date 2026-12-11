@@ -3,9 +3,12 @@
 package api
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"strconv"
@@ -654,18 +657,60 @@ func (srv *Server) validateAlertRuleHandler(w http.ResponseWriter, r *http.Reque
 	writeJSON(w, http.StatusOK, resp)
 }
 
+// Bounds of a dry-run's look-back window, in days.
+const (
+	minLookbackDays = 1
+	maxLookbackDays = 365
+)
+
+// dryRunOptionsBody is the optional request body of a saved rule's dry-run.
+type dryRunOptionsBody struct {
+	LookbackDays *int `json:"lookback_days,omitempty" minimum:"1" maximum:"365" doc:"Adds a look-back block counting the rule's current matches published in the last lookback_days days. Omit it for no look-back."`
+}
+
 // dryRunResponse holds the result of a dry-run evaluation.
 type dryRunResponse struct {
-	MatchCount          int      `json:"match_count"`
-	CandidatesEvaluated int      `json:"candidates_evaluated"`
-	Partial             bool     `json:"partial"`
-	SampleCVEs          []string `json:"sample_cves"`
+	MatchCount          int             `json:"match_count" doc:"Number of CVEs in the whole corpus that match the rule now."`
+	CandidatesEvaluated int             `json:"candidates_evaluated" doc:"Number of candidate CVEs the whole-corpus query read before the rule's regex conditions were applied."`
+	Partial             bool            `json:"partial" doc:"True when the whole-corpus query read more than 5,000 candidate CVEs and stopped: match_count and sample_cves are then empty."`
+	SampleCVEs          []string        `json:"sample_cves" doc:"Up to 10 IDs of matching CVEs."`
+	Lookback            *dryRunLookback `json:"lookback,omitzero" doc:"Present only when lookback_days was requested."`
+}
+
+// dryRunLookback is the look-back block of a dry-run response. The count members
+// are absent when Partial is true.
+type dryRunLookback struct {
+	Days       int                   `json:"days" doc:"Length of the look-back window in days, as requested."`
+	Since      string                `json:"since" format:"date-time" doc:"Start of the window, in UTC: the time of the request less days times 24 hours. The window is [since, time of the request]."`
+	Basis      string                `json:"basis" enum:"current_data_published_in_window" doc:"What the counts are. current_data_published_in_window: CVEs that match the rule on current data and whose date_published is in the window. This is an estimate, not a replay: no history of past field values is kept, so a CVE counts by its current fields, and one that matched in the past but no longer does is not counted."`
+	Partial    bool                  `json:"partial" doc:"True when the look-back query read more than 5,000 candidate CVEs and stopped: nothing was counted, and total, per_week, by_severity, in_cisa_kev and samples are absent."`
+	Total      *int                  `json:"total,omitzero" nullable:"false" doc:"Number of matching CVEs published in the window. CVEs with no date_published are not counted, and their number is not reported."`
+	PerWeek    []dryRunWeekCount     `json:"per_week,omitzero" doc:"Matches per ISO week (Monday, UTC), one entry for each week from the week containing since through the current week, weeks with no matches included."`
+	BySeverity *dryRunSeverityCounts `json:"by_severity,omitzero" doc:"Matches in the window by severity, compared without regard to case."`
+	InCISAKEV  *int                  `json:"in_cisa_kev,omitzero" nullable:"false" doc:"Number of matches in the window that are in the CISA KEV catalog."`
+	Samples    []string              `json:"samples,omitzero" doc:"Up to 10 IDs of matches in the window, newest date_published first, then by CVE ID descending."`
+}
+
+// dryRunWeekCount is the number of look-back matches published in one ISO week.
+type dryRunWeekCount struct {
+	WeekStart string `json:"week_start" format:"date" doc:"Monday of the ISO week, UTC."`
+	Count     int    `json:"count"`
+}
+
+// dryRunSeverityCounts buckets look-back matches by severity.
+type dryRunSeverityCounts struct {
+	Critical int `json:"critical"`
+	High     int `json:"high"`
+	Medium   int `json:"medium"`
+	Low      int `json:"low"`
+	None     int `json:"none"`
+	Unknown  int `json:"unknown" doc:"Matches with no severity, or one that is not critical, high, medium, low or none."`
 }
 
 // dryRunHandler handles POST /api/v1/orgs/{org_id}/alert-rules/{id}/dry-run.
 // Evaluates the saved rule against the current CVE corpus without creating
-// alert_events rows. Returns match count, sample CVEs, and evaluation metadata.
-// Requires viewer+.
+// alert_events rows. Returns match count, sample CVEs, and evaluation metadata,
+// and a look-back block when the optional body asks for one. Requires viewer+.
 func (srv *Server) dryRunHandler(w http.ResponseWriter, r *http.Request) {
 	orgID, ok := r.Context().Value(ctxOrgID).(uuid.UUID)
 	if !ok {
@@ -677,11 +722,25 @@ func (srv *Server) dryRunHandler(w http.ResponseWriter, r *http.Request) {
 		writeProblem(w, http.StatusBadRequest, "invalid id")
 		return
 	}
+	body, err := io.ReadAll(r.Body)
+	if err != nil {
+		writeBodyDecodeFailure(w, err)
+		return
+	}
+	// The body is optional: none, or only JSON whitespace, asks for no look-back.
+	var req dryRunOptionsBody
+	if len(bytes.Trim(body, " \t\r\n")) > 0 && !decodeJSONBytes(w, body, &req) {
+		return
+	}
+	opts, ok := dryRunOptions(w, req.LookbackDays)
+	if !ok {
+		return
+	}
 	if srv.alertEvaluator == nil {
 		writeProblem(w, http.StatusServiceUnavailable, "dry-run not available")
 		return
 	}
-	result, err := srv.alertEvaluator.DryRun(r.Context(), id, orgID, alert.DryRunOptions{})
+	result, err := srv.alertEvaluator.DryRun(r.Context(), id, orgID, opts)
 	if err != nil {
 		writeDryRunFailure(w, r, err)
 		return
@@ -690,28 +749,95 @@ func (srv *Server) dryRunHandler(w http.ResponseWriter, r *http.Request) {
 		writeProblem(w, http.StatusNotFound, "not found")
 		return
 	}
+	writeJSON(w, http.StatusOK, dryRunResponseFrom(result))
+}
+
+// dryRunOptions returns the dry-run options for a request's lookback_days. A nil
+// lookback_days asks for no look-back. One outside minLookbackDays–maxLookbackDays
+// is answered 422 at body.lookback_days, and dryRunOptions returns false.
+func dryRunOptions(w http.ResponseWriter, lookbackDays *int) (alert.DryRunOptions, bool) {
+	if lookbackDays == nil {
+		return alert.DryRunOptions{}, true
+	}
+	if *lookbackDays < minLookbackDays || *lookbackDays > maxLookbackDays {
+		writeProblemWithErrors(w, http.StatusUnprocessableEntity, "validation failed", &huma.ErrorDetail{
+			Message:  fmt.Sprintf("lookback_days must be between %d and %d", minLookbackDays, maxLookbackDays),
+			Location: "body.lookback_days",
+		})
+		return alert.DryRunOptions{}, false
+	}
+	return alert.DryRunOptions{LookbackDays: *lookbackDays}, true
+}
+
+// dryRunResponseFrom maps a dry-run result to its response body.
+func dryRunResponseFrom(result *alert.DryRunResult) dryRunResponse {
 	sample := result.SampleCVEs
 	if sample == nil {
 		sample = []string{}
 	}
-	writeJSON(w, http.StatusOK, dryRunResponse{
+	resp := dryRunResponse{
 		MatchCount:          result.MatchCount,
 		CandidatesEvaluated: result.CandidatesEvaluated,
 		Partial:             result.Partial,
 		SampleCVEs:          sample,
-	})
+	}
+	if result.Lookback != nil {
+		resp.Lookback = dryRunLookbackFrom(result.Lookback)
+	}
+	return resp
+}
+
+// dryRunLookbackFrom maps a look-back result to its response block. A look-back
+// with no counts (a partial one) leaves the count members nil, so they are omitted.
+func dryRunLookbackFrom(lb *alert.LookbackResult) *dryRunLookback {
+	out := &dryRunLookback{
+		Days:    lb.Days,
+		Since:   lb.Since.UTC().Format(time.RFC3339),
+		Basis:   lb.Basis,
+		Partial: lb.Partial,
+	}
+	c := lb.Counts
+	if c == nil {
+		return out
+	}
+	perWeek := make([]dryRunWeekCount, len(c.PerWeek))
+	for i, wk := range c.PerWeek {
+		perWeek[i] = dryRunWeekCount{WeekStart: wk.WeekStart.UTC().Format(time.DateOnly), Count: wk.Count}
+	}
+	samples := make([]string, len(c.Samples))
+	copy(samples, c.Samples)
+	total, inKEV := c.Total, c.InCISAKEV
+	out.Total = &total
+	out.PerWeek = perWeek
+	out.BySeverity = &dryRunSeverityCounts{
+		Critical: c.BySeverity.Critical,
+		High:     c.BySeverity.High,
+		Medium:   c.BySeverity.Medium,
+		Low:      c.BySeverity.Low,
+		None:     c.BySeverity.None,
+		Unknown:  c.BySeverity.Unknown,
+	}
+	out.InCISAKEV = &inKEV
+	out.Samples = samples
+	return out
 }
 
 // writeDryRunFailure answers a dry-run whose evaluation failed. A query that ran past
-// the dry-run's statement timeout answers 503 with problem type
-// problemTypeDryRunTimeLimit; any other failure is logged and answers 500.
+// the dry-run's statement timeout is logged as a warning and answers 503 with problem
+// type problemTypeDryRunTimeLimit; any other failure is logged as an error and
+// answers 500.
 func writeDryRunFailure(w http.ResponseWriter, r *http.Request, err error) {
+	attrs := []any{"error", err}
+	if orgID, ok := r.Context().Value(ctxOrgID).(uuid.UUID); ok {
+		attrs = append(attrs, "org_id", orgID)
+	}
 	if errors.Is(err, alert.ErrDryRunTimeLimit) {
+		slog.WarnContext(r.Context(), "dry-run exceeded its time limit", attrs...)
 		writeProblemTyped(w, http.StatusServiceUnavailable, problemTypeDryRunTimeLimit,
 			"dry-run exceeded its time limit; narrow the rule or the look-back")
 		return
 	}
-	slog.ErrorContext(r.Context(), "dry-run evaluation", "error", err)
+	slog.ErrorContext(r.Context(), "dry-run evaluation", attrs...)
 	writeProblem(w, http.StatusInternalServerError, "internal error")
 }
 

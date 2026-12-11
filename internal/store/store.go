@@ -142,7 +142,33 @@ func (s *Store) withOrgSnapshotTx(ctx context.Context, orgID uuid.UUID, fn func(
 // withOrgRawTxOptions is withOrgRawTx with the transaction begun with opts; nil
 // gives the default isolation level, read-write.
 func (s *Store) withOrgRawTxOptions(ctx context.Context, orgID uuid.UUID, opts *sql.TxOptions, fn func(*sql.Tx) error) error {
-	tx, err := s.db.BeginTx(ctx, opts)
+	return orgRawTx(ctx, s.db, orgID, opts, fn)
+}
+
+// OrgReadOnlyTx runs fn in a read-only REPEATABLE READ transaction on db with
+// app.org_id set to orgID and RLS bypass not set, so org-scoped tables yield only
+// orgID's rows and PostgreSQL refuses any write. Every statement in fn reads one
+// snapshot, so results of several queries do not mix states from before and after
+// a concurrent merge. statementTimeoutMS sets the transaction's statement timeout
+// when > 0; 0 keeps the connection default. It is for read-only org-scoped
+// queries run with a stdlib DB handle outside the Store (the alert rule dry-run,
+// whose whole-corpus and look-back queries must agree).
+func OrgReadOnlyTx(ctx context.Context, db *sql.DB, orgID uuid.UUID, statementTimeoutMS int, fn func(*sql.Tx) error) error {
+	opts := &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true}
+	return orgRawTx(ctx, db, orgID, opts, func(tx *sql.Tx) error {
+		if statementTimeoutMS > 0 {
+			if err := SetStatementTimeout(ctx, tx, statementTimeoutMS); err != nil {
+				return fmt.Errorf("set statement timeout: %w", err)
+			}
+		}
+		return fn(tx)
+	})
+}
+
+// orgRawTx runs fn in a transaction on db begun with opts, with app.org_id set
+// to orgID; it commits when fn returns nil and rolls back on an error or panic.
+func orgRawTx(ctx context.Context, db *sql.DB, orgID uuid.UUID, opts *sql.TxOptions, fn func(*sql.Tx) error) error {
+	tx, err := db.BeginTx(ctx, opts)
 	if err != nil {
 		return fmt.Errorf("begin org tx: %w", err)
 	}

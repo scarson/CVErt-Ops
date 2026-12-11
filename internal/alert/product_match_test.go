@@ -471,7 +471,7 @@ func TestProductMatch_SameAnswerOnEveryPath(t *testing.T) {
 			}
 
 			draft := mustRule(t, ctx, tdb.Store, orgID, r.logic, r.conditions, nil)
-			dry, err := ev.DryRun(ctx, draft.ID, orgID)
+			dry, err := ev.DryRun(ctx, draft.ID, orgID, alert.DryRunOptions{})
 			if err != nil || dry == nil {
 				t.Fatalf("DryRun: %v, %v", dry, err)
 			}

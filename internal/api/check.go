@@ -36,10 +36,6 @@ const (
 // than one request may. The caller splits the request.
 const problemTypeCandidateLimit = "urn:cvert:error:candidate_limit_exceeded"
 
-// pgQueryCanceled is PostgreSQL's query_canceled code, which a statement timeout
-// reports.
-const pgQueryCanceled = "57014"
-
 // CheckRequest is the version check request body.
 type CheckRequest struct {
 	Items         []CheckItem `json:"items" minItems:"1" maxItems:"500" doc:"The components to check, answered in this order. An item that cannot be read is answered with status invalid; the others are still answered."`
@@ -305,7 +301,7 @@ func writeCheckFailure(w http.ResponseWriter, r *http.Request, ctx context.Conte
 	case errors.Is(err, store.ErrCandidateLimit):
 		writeProblemTyped(w, http.StatusUnprocessableEntity, problemTypeCandidateLimit,
 			"the request reads more candidate rows than one request may; split the items over several requests")
-	case ctx.Err() != nil, pgErrCode(err) == pgQueryCanceled:
+	case ctx.Err() != nil, pgErrCode(err) == store.SQLStateQueryCanceled:
 		writeProblem(w, http.StatusServiceUnavailable,
 			"the version check took too long or the request was cancelled, so nothing was answered; retry, or split the items over several requests")
 	default:

@@ -56,7 +56,7 @@ func Compile(r Rule, ruleID uuid.UUID, dslVersion int, orgID uuid.UUID, watchlis
 		// Validate refuses this at save; a stored rule with an operator its field
 		// does not take fails closed here instead of compiling as another operator.
 		if !containsStr(spec.validOps, c.Op) {
-			return nil, fmt.Errorf("compile: condition %q: "+msgInvalidOperator, c.Field, c.Op, c.Field)
+			return nil, fmt.Errorf("compile: condition %q: "+msgInvalidOperator, c.Field, echoValue(c.Op), c.Field)
 		}
 
 		if c.Field == "epss_score" {
@@ -176,7 +176,7 @@ func orProductArrays(logic Logic, predicates []predicate) *productArrays {
 // empty list.
 func compileProducts(c Condition) ([]check.ProductRef, error) {
 	if c.Op != "eq" && c.Op != "in" {
-		return nil, fmt.Errorf(msgInvalidOperator, c.Op, c.Field)
+		return nil, fmt.Errorf(msgInvalidOperator, echoValue(c.Op), c.Field)
 	}
 	refs, refused, err := productValues(c)
 	if err != nil {

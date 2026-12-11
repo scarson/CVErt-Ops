@@ -6,11 +6,13 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -1802,6 +1804,52 @@ func TestAlertRule_ValidateStructuralParseError(t *testing.T) {
 	}
 	if len(result.Errors) == 0 {
 		t.Error("expected errors for structural parse error")
+	}
+}
+
+// TestAlertRule_WrongTypedConditionMemberIsRuleLevel verifies create and validate
+// report a condition member of the wrong JSON type about the conditions as a whole:
+// validate at index -1 with no field, create at body.conditions. The unsaved dry-run
+// locates the same error at its condition (TestDryRunUnsaved_Refused).
+func TestAlertRule_WrongTypedConditionMemberIsRuleLevel(t *testing.T) {
+	t.Parallel()
+	db := testutil.NewTestDB(t)
+	ctx := context.Background()
+	_, ts := newRegisterServer(t, db, "open")
+
+	aliceReg := doRegister(t, ctx, ts, "alice@example.com", "test-password-1234")
+	loginResp := doLogin(t, ctx, ts, "alice@example.com", "test-password-1234")
+	defer loginResp.Body.Close() //nolint:errcheck,gosec // G104
+	token := cookieValue(loginResp, "access_token")
+
+	const conditions = `[{"field":"cvss_v3_score","operator":"gte","value":7.0},{"field":"severity","operator":5,"value":"high"}]`
+
+	resp := doValidateAlertRule(t, ctx, ts, token, aliceReg.OrgID, `{"logic":"and","conditions":`+conditions+`}`)
+	defer resp.Body.Close() //nolint:errcheck,gosec // G104
+	var result struct {
+		Valid  bool `json:"valid"`
+		Errors []struct {
+			Index int    `json:"index"`
+			Field string `json:"field"`
+		} `json:"errors"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
+		t.Fatalf("decode validate: %v", err)
+	}
+	if resp.StatusCode != http.StatusOK || result.Valid || len(result.Errors) != 1 ||
+		result.Errors[0].Index != -1 || result.Errors[0].Field != "" {
+		t.Errorf("validate: got %d %+v, want 200, invalid, one error at index -1 with no field", resp.StatusCode, result)
+	}
+
+	createResp := doCreateAlertRule(t, ctx, ts, token, aliceReg.OrgID, `{"name":"Typed","logic":"and","conditions":`+conditions+`}`)
+	defer createResp.Body.Close() //nolint:errcheck,gosec // G104
+	raw, err := io.ReadAll(createResp.Body)
+	if err != nil {
+		t.Fatalf("read create response: %v", err)
+	}
+	if got := problemLocations(t, raw); createResp.StatusCode != http.StatusUnprocessableEntity ||
+		!slices.Equal(got, []string{"body.conditions"}) {
+		t.Errorf("create: got %d at %v, want 422 at [body.conditions] (body %s)", createResp.StatusCode, got, raw)
 	}
 }
 

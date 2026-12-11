@@ -105,6 +105,9 @@ type bugzillaInfo struct {
 
 type affectedRelease struct {
 	ProductName string `json:"product_name"`
+	// ReleaseDate is the date Red Hat released the advisory for this product,
+	// as Red Hat sends it (RFC 3339, for example "2025-12-24T00:00:00Z").
+	ReleaseDate string `json:"release_date"`
 	Advisory    string `json:"advisory"`
 	CPE         string `json:"cpe"`
 	Package     string `json:"package"`
@@ -309,6 +312,11 @@ func buildVendorEnrichment(d detailRecord) *feed.VendorEnrichment {
 				"advisory":     feed.StripNullBytes(ar.Advisory),
 				"cpe":          feed.StripNullBytes(ar.CPE),
 				"package":      feed.StripNullBytes(ar.Package),
+			}
+			// The key is omitted when Red Hat sends no date, so readers of the
+			// stored enrichment see a missing date in one form only: no key.
+			if ar.ReleaseDate != "" {
+				sanitized[i]["release_date"] = feed.StripNullBytes(ar.ReleaseDate)
 			}
 		}
 		dataMap["affected_release"] = sanitized

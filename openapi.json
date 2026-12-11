@@ -1784,6 +1784,46 @@
         ],
         "type": "object"
       },
+      "CheckExploitData": {
+        "additionalProperties": false,
+        "properties": {
+          "epss_last_success_at": {
+            "description": "When the EPSS feed last succeeded; null if never.",
+            "format": "date-time",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "epss_score_date": {
+            "description": "Date of the EPSS model run the stored scores come from; null if unknown.",
+            "format": "date",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "kev_last_success_at": {
+            "description": "When the CISA KEV feed last succeeded; null if never.",
+            "format": "date-time",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "stale": {
+            "description": "True when the KEV or EPSS feed has not succeeded within 3 days, or the stored EPSS scores are from a model run more than 3 days old; priority tiers then rest on old exploitation data. Does not affect data_complete or feeds.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "kev_last_success_at",
+          "epss_last_success_at",
+          "epss_score_date",
+          "stale"
+        ],
+        "type": "object"
+      },
       "CheckFeedStatus": {
         "additionalProperties": false,
         "properties": {
@@ -2050,6 +2090,13 @@
             "readOnly": true,
             "type": "string"
           },
+          "epss_threshold": {
+            "description": "EPSS score at or above which an affected advisory is epss_high. Greater than 0 and at most 1; default 0.1.",
+            "exclusiveMinimum": 0,
+            "format": "double",
+            "maximum": 1,
+            "type": "number"
+          },
           "items": {
             "description": "The components to check, answered in this order. An item that cannot be read is answered with status invalid; the others are still answered.",
             "items": {
@@ -2081,6 +2128,10 @@
             "description": "Every feed a valid item depends on has finished a full walk and succeeded within 7 days.",
             "type": "boolean"
           },
+          "exploit_data": {
+            "$ref": "#/components/schemas/CheckExploitData",
+            "description": "How fresh the CISA KEV and EPSS data behind the priority tiers is."
+          },
           "feeds": {
             "description": "The feeds the valid items depend on, sorted by name.",
             "items": {
@@ -2105,6 +2156,7 @@
           "data_complete",
           "feeds",
           "priority_epss_threshold",
+          "exploit_data",
           "results"
         ],
         "type": "object"

@@ -223,7 +223,8 @@ SELECT feed_name, cursor_json, last_success_at FROM feed_sync_state WHERE feed_n
 
 // ReadCheckCandidates reads, in one read-only REPEATABLE READ snapshot, the rows
 // for every key, the severity and exploit data of every advisory read and of
-// the CVEs each names (check.CVEIDsFor), and the feed rows of ghsa, nvd and osv.
+// the CVEs each names (check.CVEIDsFor), and the feed rows of ghsa, nvd, osv,
+// kev and epss (check.SyncStateNames).
 // Candidates holds one KeyRows per key, in the order of keys. It returns
 // ErrCandidateLimit when the request reads more than its limits allow.
 func (s *Store) ReadCheckCandidates(ctx context.Context, orgID uuid.UUID, keys check.Keys) (
@@ -511,10 +512,11 @@ func (r *checkRead) enrichment(ctx context.Context) (map[string]check.CVEEnrichm
 	return enrichment, nil
 }
 
-// feeds reads the feed_sync_state rows of the feeds a version check depends on.
-// A feed with no row is absent.
+// feeds reads the feed_sync_state rows a version check reads
+// (check.SyncStateNames): the feeds its answers depend on and the KEV and EPSS
+// feeds behind its priority tiers. A feed with no row is absent.
 func (r *checkRead) feeds(ctx context.Context) ([]check.FeedRow, error) {
-	rows, err := r.tx.QueryContext(ctx, checkFeedsSQL, pq.Array(check.FeedNames()))
+	rows, err := r.tx.QueryContext(ctx, checkFeedsSQL, pq.Array(check.SyncStateNames()))
 	if err != nil {
 		return nil, fmt.Errorf("feeds: %w", err)
 	}

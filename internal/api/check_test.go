@@ -131,6 +131,76 @@ func TestCheckAPI_RequestErrors(t *testing.T) {
 	}
 }
 
+// TestCheckAPI_EPSSThreshold checks the request's epss_threshold: a value
+// outside (0, 1] is refused at body.epss_threshold, and the threshold used is
+// echoed, 0.1 when none is given.
+func TestCheckAPI_EPSSThreshold(t *testing.T) {
+	t.Parallel()
+	f := newSecurityFixture(t)
+	item := `[{"ecosystem":"npm","name":"left-pad","version":"1.0.0"}]`
+
+	for _, threshold := range []string{"0", "-0.1", "1.0001", "2", "-0"} {
+		t.Run("refused "+threshold, func(t *testing.T) {
+			status, header, respBody := doCheck(t, f, f.keys["viewer"], f.orgID,
+				`{"items":`+item+`,"epss_threshold":`+threshold+`}`)
+			if status != http.StatusUnprocessableEntity {
+				t.Fatalf("got %d, want 422: %s", status, respBody)
+			}
+			if ct := header.Get("Content-Type"); ct != "application/problem+json" {
+				t.Errorf("Content-Type = %q, want application/problem+json", ct)
+			}
+			var problem struct {
+				Errors []struct {
+					Message  string `json:"message"`
+					Location string `json:"location"`
+				} `json:"errors"`
+			}
+			if err := json.Unmarshal(respBody, &problem); err != nil {
+				t.Fatalf("decode problem: %v: %s", err, respBody)
+			}
+			if len(problem.Errors) != 1 || problem.Errors[0].Location != "body.epss_threshold" ||
+				problem.Errors[0].Message != "epss_threshold must be greater than 0 and at most 1" {
+				t.Errorf("errors = %+v, want the range error at body.epss_threshold: %s", problem.Errors, respBody)
+			}
+		})
+	}
+
+	for _, tc := range []struct {
+		name, field string
+		want        float64
+	}{
+		{"omitted", "", check.DefaultEPSSThreshold},
+		{"null", `,"epss_threshold":null`, check.DefaultEPSSThreshold},
+		{"given", `,"epss_threshold":0.5`, 0.5},
+		{"at most 1", `,"epss_threshold":1`, 1},
+		{"just above 0", `,"epss_threshold":0.0001`, 0.0001},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			results := mustCheck(t, f, `{"items":`+item+tc.field+`}`)
+			if results.PriorityEPSSThreshold != tc.want {
+				t.Errorf("priority_epss_threshold = %v, want %v", results.PriorityEPSSThreshold, tc.want)
+			}
+		})
+	}
+
+	// A string is not a number: the body does not decode.
+	if status, _, respBody := doCheck(t, f, f.keys["viewer"], f.orgID,
+		`{"items":`+item+`,"epss_threshold":"0.5"}`); status != http.StatusBadRequest {
+		t.Errorf("string threshold: got %d, want 400: %s", status, respBody)
+	}
+}
+
+// TestCheckAPI_ExploitDataWithoutFeedRows checks that, with no KEV or EPSS
+// feed_sync_state row, exploit_data reports nothing known and stale.
+func TestCheckAPI_ExploitDataWithoutFeedRows(t *testing.T) {
+	t.Parallel()
+	f := newSecurityFixture(t)
+	results := mustCheck(t, f, packageItems(1))
+	if want := (CheckExploitData{Stale: true}); !reflect.DeepEqual(results.ExploitData, want) {
+		t.Errorf("exploit_data = %+v, want %+v", results.ExploitData, want)
+	}
+}
+
 func TestCheckAPI_InvalidItemAmongValid(t *testing.T) {
 	t.Parallel()
 	f := newSecurityFixture(t)

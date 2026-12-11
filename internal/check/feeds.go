@@ -1,5 +1,5 @@
 // ABOUTME: Decides whether each feed a version check depends on is complete: its walk finished and it ran within 7 days.
-// ABOUTME: Also names the feeds each item depends on (design section 5).
+// ABOUTME: Also names the feeds each item depends on (design section 5) and reports how fresh the KEV and EPSS data is.
 package check
 
 import (
@@ -18,9 +18,23 @@ const (
 	feedOSV  = "osv"
 )
 
+// The exploitation data feeds the priority tiers rest on, by
+// feed_sync_state.feed_name.
+const (
+	feedKEV  = "kev"
+	feedEPSS = "epss"
+)
+
 // feedStaleAfter is how long after its last success a feed counts as incomplete,
 // because "not affected" would then mean "not affected as of that run".
 const feedStaleAfter = 7 * 24 * time.Hour
+
+// exploitDataStaleAfter is how old the KEV and EPSS data may be before the
+// response marks it stale. It is shorter than feedStaleAfter: KEV and EPSS both
+// run daily and the priority tiers rest on their current values, so three
+// missed days already leave the tiers on old data, while a completeness feed's
+// answer stays true as of its last run.
+const exploitDataStaleAfter = 3 * 24 * time.Hour
 
 // FeedRow is one feed_sync_state row.
 type FeedRow struct {
@@ -61,10 +75,74 @@ var walkFinished = map[string]func(cursor []byte) bool{
 	},
 }
 
-// FeedNames returns the feeds FeedStatuses reports on, sorted: the feed_sync_state
-// rows a version check reads.
+// ExploitData is how fresh the CISA KEV and EPSS data behind the priority tiers
+// is. EPSSScoreDate is the UTC calendar date (YYYY-MM-DD) of the EPSS model run
+// the stored scores come from.
+type ExploitData struct {
+	KEVLastSuccessAt  *time.Time `json:"kev_last_success_at"`
+	EPSSLastSuccessAt *time.Time `json:"epss_last_success_at"`
+	EPSSScoreDate     *string    `json:"epss_score_date"`
+	Stale             bool       `json:"stale"`
+}
+
+// FeedNames returns the feeds FeedStatuses reports on, sorted.
 func FeedNames() []string {
 	return slices.Sorted(maps.Keys(walkFinished))
+}
+
+// SyncStateNames returns the feed_sync_state rows a version check reads, sorted:
+// the feeds FeedStatuses reports on and the KEV and EPSS feeds ExploitDataStatus
+// reads.
+func SyncStateNames() []string {
+	return slices.Sorted(slices.Values(append(FeedNames(), feedKEV, feedEPSS)))
+}
+
+// ExploitDataStatus returns the freshness of the KEV and EPSS data from their
+// feed_sync_state rows. The data is stale when the KEV or EPSS feed has no
+// success within exploitDataStaleAfter of now, or when the EPSS cursor's
+// score_date (the model run the stored scores come from) is absent, cannot be
+// read, or is older than that. An EPSS run that re-reads an old score file
+// succeeds but keeps the old score date, so the score date decides. Rows for
+// other feeds are ignored.
+func ExploitDataStatus(rows []FeedRow, now time.Time) ExploitData {
+	var (
+		data      ExploitData
+		scoreTime time.Time
+	)
+	for _, row := range rows {
+		switch row.Name {
+		case feedKEV:
+			data.KEVLastSuccessAt = row.LastSuccessAt
+		case feedEPSS:
+			data.EPSSLastSuccessAt = row.LastSuccessAt
+			scoreTime = epssScoreTime(row.CursorJSON)
+			if !scoreTime.IsZero() {
+				date := scoreTime.UTC().Format(time.DateOnly)
+				data.EPSSScoreDate = &date
+			}
+		}
+	}
+	fresh := func(at *time.Time) bool { return at != nil && now.Sub(*at) <= exploitDataStaleAfter }
+	data.Stale = !fresh(data.KEVLastSuccessAt) || !fresh(data.EPSSLastSuccessAt) ||
+		scoreTime.IsZero() || !fresh(&scoreTime)
+	return data
+}
+
+// epssScoreTime reads the score_date the EPSS adapter writes in its cursor, an
+// RFC 3339 timestamp. It returns the zero time when the cursor has none or it
+// cannot be read.
+func epssScoreTime(cursor []byte) time.Time {
+	var c struct {
+		ScoreDate string `json:"score_date"`
+	}
+	if json.Unmarshal(cursor, &c) != nil {
+		return time.Time{}
+	}
+	t, err := time.Parse(time.RFC3339, c.ScoreDate)
+	if err != nil {
+		return time.Time{}
+	}
+	return t
 }
 
 // FeedStatuses returns the status of ghsa, osv and nvd, each present. A feed is

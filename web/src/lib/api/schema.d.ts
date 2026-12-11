@@ -2547,6 +2547,25 @@ export interface components {
              */
             retracted: number;
         };
+        CheckExploitData: {
+            /**
+             * Format: date-time
+             * @description When the EPSS feed last succeeded; null if never.
+             */
+            epss_last_success_at: string | null;
+            /**
+             * Format: date
+             * @description Date of the EPSS model run the stored scores come from; null if unknown.
+             */
+            epss_score_date: string | null;
+            /**
+             * Format: date-time
+             * @description When the CISA KEV feed last succeeded; null if never.
+             */
+            kev_last_success_at: string | null;
+            /** @description True when the KEV or EPSS feed has not succeeded within 3 days, or the stored EPSS scores are from a model run more than 3 days old; priority tiers then rest on old exploitation data. Does not affect data_complete or feeds. */
+            stale: boolean;
+        };
         CheckFeedStatus: {
             /** @description The feed has finished a full walk and succeeded within 7 days. */
             complete: boolean;
@@ -2643,6 +2662,11 @@ export interface components {
              * @example /api/v1/schemas/CheckRequest.json
              */
             readonly $schema?: string;
+            /**
+             * Format: double
+             * @description EPSS score at or above which an affected advisory is epss_high. Greater than 0 and at most 1; default 0.1.
+             */
+            epss_threshold?: number;
             /** @description The components to check, answered in this order. An item that cannot be read is answered with status invalid; the others are still answered. */
             items: components["schemas"]["CheckItem"][];
         };
@@ -2655,6 +2679,8 @@ export interface components {
             readonly $schema?: string;
             /** @description Every feed a valid item depends on has finished a full walk and succeeded within 7 days. */
             data_complete: boolean;
+            /** @description How fresh the CISA KEV and EPSS data behind the priority tiers is. */
+            exploit_data: components["schemas"]["CheckExploitData"];
             /** @description The feeds the valid items depend on, sorted by name. */
             feeds: components["schemas"]["CheckFeedStatus"][];
             /**

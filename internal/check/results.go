@@ -31,10 +31,13 @@ const warningCNAProductNotMapped = "cna_product_not_mapped"
 
 // Results is the response to one version check request. PriorityEPSSThreshold
 // is the EPSS score at or above which an affected advisory is epss_high.
+// ExploitData is how fresh the KEV and EPSS data behind the priority tiers is;
+// evaluation leaves it zero, and the caller sets it from ExploitDataStatus.
 type Results struct {
 	DataComplete          bool         `json:"data_complete"`
 	Feeds                 []FeedStatus `json:"feeds"`
 	PriorityEPSSThreshold float64      `json:"priority_epss_threshold"`
+	ExploitData           ExploitData  `json:"exploit_data"`
 	Results               []ItemResult `json:"results"`
 }
 

@@ -1,5 +1,5 @@
-// ABOUTME: Tests feed completeness: a finished walk read from each adapter's cursor, and a success within 7 days.
-// ABOUTME: Cursors are marshalled from the adapters' own Cursor types, so a renamed JSON key fails here.
+// ABOUTME: Tests feed completeness (a finished walk and a success within 7 days) and KEV and EPSS freshness (3 days).
+// ABOUTME: Completeness cursors are marshalled from the adapters' own Cursor types, so a renamed JSON key fails here.
 package check
 
 import (
@@ -114,8 +114,8 @@ func TestFeedStatusesListsEveryCheckFeed(t *testing.T) {
 	}
 }
 
-// TestFeedNames checks that FeedNames, which the store reads feed rows for, are
-// the feeds FeedStatuses reports on, sorted.
+// TestFeedNames checks that FeedNames are the feeds FeedStatuses reports on,
+// sorted.
 func TestFeedNames(t *testing.T) {
 	t.Parallel()
 	if got, want := FeedNames(), []string{"ghsa", "nvd", "osv"}; !reflect.DeepEqual(got, want) {
@@ -129,6 +129,142 @@ func TestFeedNames(t *testing.T) {
 	names[0] = "changed"
 	if FeedNames()[0] != "ghsa" {
 		t.Error("FeedNames returned a slice the caller can change")
+	}
+}
+
+// TestSyncStateNames checks that the store reads the rows of every feed
+// FeedStatuses reports on and of the two exploit feeds, sorted.
+func TestSyncStateNames(t *testing.T) {
+	t.Parallel()
+	if got, want := SyncStateNames(), []string{"epss", "ghsa", "kev", "nvd", "osv"}; !reflect.DeepEqual(got, want) {
+		t.Errorf("SyncStateNames() = %v, want %v", got, want)
+	}
+	for _, name := range FeedNames() {
+		if !slices.Contains(SyncStateNames(), name) {
+			t.Errorf("SyncStateNames() lacks %s, which FeedStatuses reports on", name)
+		}
+	}
+	names := SyncStateNames()
+	names[0] = "changed"
+	if SyncStateNames()[0] != "epss" {
+		t.Error("SyncStateNames returned a slice the caller can change")
+	}
+}
+
+// epssCursor is an EPSS cursor holding scoreDate, with the JSON keys of
+// epss.Cursor, which this package cannot import: the EPSS adapter depends on it.
+func epssCursor(scoreDate string) []byte {
+	return []byte(`{"score_date":"` + scoreDate + `","model_version":"v2025.03.14"}`)
+}
+
+// kevCursor is a KEV cursor as the KEV adapter writes it. ExploitDataStatus
+// does not read it.
+var kevCursor = []byte(`{"catalog_version":"2026.11.09","date_released":"2026-11-09T18:00:00.000Z"}`)
+
+func dateOf(s string) *string { return &s }
+
+func TestExploitDataStatus(t *testing.T) {
+	t.Parallel()
+	const threeDays = 3 * 24 * time.Hour
+	kevRow := func(lastSuccess *time.Time) FeedRow {
+		return FeedRow{Name: "kev", CursorJSON: kevCursor, LastSuccessAt: lastSuccess}
+	}
+	epssRow := func(cursor []byte, lastSuccess *time.Time) FeedRow {
+		return FeedRow{Name: "epss", CursorJSON: cursor, LastSuccessAt: lastSuccess}
+	}
+	// feedNow is 2026-11-10T12:00:00Z.
+	freshEPSS := epssRow(epssCursor("2026-11-10T00:00:00Z"), ago(time.Hour))
+	fresh := ExploitData{KEVLastSuccessAt: ago(time.Hour), EPSSLastSuccessAt: ago(time.Hour), EPSSScoreDate: dateOf("2026-11-10")}
+
+	tests := []struct {
+		name string
+		rows []FeedRow
+		want ExploitData
+	}{
+		{"both fresh", []FeedRow{kevRow(ago(time.Hour)), freshEPSS}, fresh},
+		{"no rows", nil, ExploitData{Stale: true}},
+		{"KEV never succeeded", []FeedRow{kevRow(nil), freshEPSS},
+			ExploitData{EPSSLastSuccessAt: ago(time.Hour), EPSSScoreDate: dateOf("2026-11-10"), Stale: true}},
+		{"KEV has no row", []FeedRow{freshEPSS},
+			ExploitData{EPSSLastSuccessAt: ago(time.Hour), EPSSScoreDate: dateOf("2026-11-10"), Stale: true}},
+		{"KEV succeeded exactly 3 days ago", []FeedRow{kevRow(ago(threeDays)), freshEPSS},
+			ExploitData{KEVLastSuccessAt: ago(threeDays), EPSSLastSuccessAt: ago(time.Hour), EPSSScoreDate: dateOf("2026-11-10")}},
+		{"KEV succeeded just over 3 days ago", []FeedRow{kevRow(ago(threeDays + time.Second)), freshEPSS},
+			ExploitData{KEVLastSuccessAt: ago(threeDays + time.Second), EPSSLastSuccessAt: ago(time.Hour),
+				EPSSScoreDate: dateOf("2026-11-10"), Stale: true}},
+		{"EPSS never succeeded", []FeedRow{kevRow(ago(time.Hour)), epssRow(epssCursor("2026-11-10T00:00:00Z"), nil)},
+			ExploitData{KEVLastSuccessAt: ago(time.Hour), EPSSScoreDate: dateOf("2026-11-10"), Stale: true}},
+		{"EPSS has no row", []FeedRow{kevRow(ago(time.Hour))},
+			ExploitData{KEVLastSuccessAt: ago(time.Hour), Stale: true}},
+		{"EPSS succeeded exactly 3 days ago", []FeedRow{kevRow(ago(time.Hour)),
+			epssRow(epssCursor("2026-11-10T00:00:00Z"), ago(threeDays))},
+			ExploitData{KEVLastSuccessAt: ago(time.Hour), EPSSLastSuccessAt: ago(threeDays), EPSSScoreDate: dateOf("2026-11-10")}},
+		{"EPSS succeeded just over 3 days ago", []FeedRow{kevRow(ago(time.Hour)),
+			epssRow(epssCursor("2026-11-10T00:00:00Z"), ago(threeDays+time.Second))},
+			ExploitData{KEVLastSuccessAt: ago(time.Hour), EPSSLastSuccessAt: ago(threeDays + time.Second),
+				EPSSScoreDate: dateOf("2026-11-10"), Stale: true}},
+		// A successful EPSS run that re-reads an old score file keeps the old
+		// score date in its cursor.
+		{"scores from a model run just over 3 days old", []FeedRow{kevRow(ago(time.Hour)),
+			epssRow(epssCursor("2026-11-07T11:59:59Z"), ago(time.Hour))},
+			ExploitData{KEVLastSuccessAt: ago(time.Hour), EPSSLastSuccessAt: ago(time.Hour), EPSSScoreDate: dateOf("2026-11-07"), Stale: true}},
+		{"scores from a model run exactly 3 days old", []FeedRow{kevRow(ago(time.Hour)),
+			epssRow(epssCursor("2026-11-07T12:00:00Z"), ago(time.Hour))},
+			ExploitData{KEVLastSuccessAt: ago(time.Hour), EPSSLastSuccessAt: ago(time.Hour), EPSSScoreDate: dateOf("2026-11-07")}},
+		{"score date reported as its UTC date", []FeedRow{kevRow(ago(time.Hour)),
+			epssRow(epssCursor("2026-11-10T01:00:00+05:00"), ago(time.Hour))},
+			ExploitData{KEVLastSuccessAt: ago(time.Hour), EPSSLastSuccessAt: ago(time.Hour), EPSSScoreDate: dateOf("2026-11-09")}},
+		{"EPSS cursor without a score date", []FeedRow{kevRow(ago(time.Hour)), epssRow([]byte(`{}`), ago(time.Hour))},
+			ExploitData{KEVLastSuccessAt: ago(time.Hour), EPSSLastSuccessAt: ago(time.Hour), Stale: true}},
+		{"empty score date", []FeedRow{kevRow(ago(time.Hour)), epssRow(epssCursor(""), ago(time.Hour))},
+			ExploitData{KEVLastSuccessAt: ago(time.Hour), EPSSLastSuccessAt: ago(time.Hour), Stale: true}},
+		{"score date that is not a time", []FeedRow{kevRow(ago(time.Hour)), epssRow(epssCursor("soon"), ago(time.Hour))},
+			ExploitData{KEVLastSuccessAt: ago(time.Hour), EPSSLastSuccessAt: ago(time.Hour), Stale: true}},
+		{"unparseable EPSS cursor", []FeedRow{kevRow(ago(time.Hour)), epssRow([]byte(`{"score_date":`), ago(time.Hour))},
+			ExploitData{KEVLastSuccessAt: ago(time.Hour), EPSSLastSuccessAt: ago(time.Hour), Stale: true}},
+		{"JSON null EPSS cursor", []FeedRow{kevRow(ago(time.Hour)), epssRow([]byte(`null`), ago(time.Hour))},
+			ExploitData{KEVLastSuccessAt: ago(time.Hour), EPSSLastSuccessAt: ago(time.Hour), Stale: true}},
+		{"no EPSS cursor", []FeedRow{kevRow(ago(time.Hour)), epssRow(nil, ago(time.Hour))},
+			ExploitData{KEVLastSuccessAt: ago(time.Hour), EPSSLastSuccessAt: ago(time.Hour), Stale: true}},
+		{"other feeds' rows ignored", []FeedRow{
+			{Name: "nvd", CursorJSON: epssCursor("2026-01-01T00:00:00Z"), LastSuccessAt: ago(30 * 24 * time.Hour)},
+			kevRow(ago(time.Hour)), freshEPSS,
+			{Name: "ghsa", LastSuccessAt: nil},
+		}, fresh},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			if got := ExploitDataStatus(tt.rows, feedNow); !reflect.DeepEqual(got, tt.want) {
+				t.Errorf("ExploitDataStatus = %s, want %s", describeExploitData(got), describeExploitData(tt.want))
+			}
+		})
+	}
+}
+
+// describeExploitData shows e with its pointers followed.
+func describeExploitData(e ExploitData) string {
+	b, err := json.Marshal(e)
+	if err != nil {
+		return err.Error()
+	}
+	return string(b)
+}
+
+func TestExploitDataJSON(t *testing.T) {
+	t.Parallel()
+	b, err := json.Marshal([]ExploitData{
+		{KEVLastSuccessAt: ago(0), EPSSLastSuccessAt: ago(time.Hour), EPSSScoreDate: dateOf("2026-11-10")},
+		{Stale: true},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := `[{"kev_last_success_at":"2026-11-10T12:00:00Z","epss_last_success_at":"2026-11-10T11:00:00Z",` +
+		`"epss_score_date":"2026-11-10","stale":false},` +
+		`{"kev_last_success_at":null,"epss_last_success_at":null,"epss_score_date":null,"stale":true}]`
+	if string(b) != want {
+		t.Errorf("JSON = %s, want %s", b, want)
 	}
 }
 

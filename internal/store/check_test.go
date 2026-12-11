@@ -379,6 +379,8 @@ func TestReadCheckCandidates_StatusEnrichmentAndFeeds(t *testing.T) {
 		{FeedName: "ghsa", CursorJSON: json.RawMessage(`{"since":"2026-11-09T00:00:00Z"}`), LastSuccessAt: &succeeded},
 		{FeedName: "nvd", CursorJSON: json.RawMessage(`{"caught_up":true}`), LastSuccessAt: &succeeded},
 		{FeedName: "osv"},
+		{FeedName: "kev", CursorJSON: json.RawMessage(`{"catalog_version":"2026.11.09"}`), LastSuccessAt: &succeeded},
+		{FeedName: "epss", CursorJSON: json.RawMessage(`{"score_date":"2026-11-09T12:55:00Z"}`), LastSuccessAt: &succeeded},
 		{FeedName: "mitre", LastSuccessAt: &succeeded},
 	} {
 		if err := tdb.UpsertFeedSyncState(ctx, state); err != nil {
@@ -406,8 +408,8 @@ func TestReadCheckCandidates_StatusEnrichmentAndFeeds(t *testing.T) {
 			describeEnrichment(enrichment), describeEnrichment(wantEnrichment))
 	}
 
-	if names := feedNames(feeds); !reflect.DeepEqual(names, []string{"ghsa", "nvd", "osv"}) {
-		t.Fatalf("feeds = %v, want ghsa, nvd and osv", names)
+	if names := feedNames(feeds); !reflect.DeepEqual(names, []string{"epss", "ghsa", "kev", "nvd", "osv"}) {
+		t.Fatalf("feeds = %v, want epss, ghsa, kev, nvd and osv", names)
 	}
 	for _, f := range feeds {
 		switch f.Name {
@@ -415,6 +417,10 @@ func TestReadCheckCandidates_StatusEnrichmentAndFeeds(t *testing.T) {
 			assertCursor(t, f, map[string]any{"since": "2026-11-09T00:00:00Z"})
 		case "nvd":
 			assertCursor(t, f, map[string]any{"caught_up": true})
+		case "kev":
+			assertCursor(t, f, map[string]any{"catalog_version": "2026.11.09"})
+		case "epss":
+			assertCursor(t, f, map[string]any{"score_date": "2026-11-09T12:55:00Z"})
 		case "osv":
 			if f.CursorJSON != nil || f.LastSuccessAt != nil {
 				t.Errorf("osv = %+v, want no cursor and no success", f)

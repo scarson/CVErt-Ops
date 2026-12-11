@@ -41,7 +41,8 @@ const pgQueryCanceled = "57014"
 
 // CheckRequest is the version check request body.
 type CheckRequest struct {
-	Items []CheckItem `json:"items" minItems:"1" maxItems:"500" doc:"The components to check, answered in this order. An item that cannot be read is answered with status invalid; the others are still answered."`
+	Items         []CheckItem `json:"items" minItems:"1" maxItems:"500" doc:"The components to check, answered in this order. An item that cannot be read is answered with status invalid; the others are still answered."`
+	EPSSThreshold *float64    `json:"epss_threshold,omitempty" exclusiveMinimum:"0" maximum:"1" doc:"EPSS score at or above which an affected advisory is epss_high. Greater than 0 and at most 1; default 0.1."`
 }
 
 // CheckItem is one component: a purl alone, an ecosystem with a name and version,
@@ -60,7 +61,17 @@ type CheckResults struct {
 	DataComplete          bool              `json:"data_complete" doc:"Every feed a valid item depends on has finished a full walk and succeeded within 7 days."`
 	Feeds                 []CheckFeedStatus `json:"feeds" doc:"The feeds the valid items depend on, sorted by name."`
 	PriorityEPSSThreshold float64           `json:"priority_epss_threshold" doc:"The EPSS score at or above which an affected advisory is epss_high, as the request gave it or the default 0.1."`
+	ExploitData           CheckExploitData  `json:"exploit_data" doc:"How fresh the CISA KEV and EPSS data behind the priority tiers is."`
 	Results               []CheckItemResult `json:"results" doc:"One result per request item, in request order."`
+}
+
+// CheckExploitData is how fresh the CISA KEV and EPSS data behind the priority
+// tiers is.
+type CheckExploitData struct {
+	KEVLastSuccessAt  *time.Time `json:"kev_last_success_at" doc:"When the CISA KEV feed last succeeded; null if never."`
+	EPSSLastSuccessAt *time.Time `json:"epss_last_success_at" doc:"When the EPSS feed last succeeded; null if never."`
+	EPSSScoreDate     *string    `json:"epss_score_date" format:"date" doc:"Date of the EPSS model run the stored scores come from; null if unknown."`
+	Stale             bool       `json:"stale" doc:"True when the KEV or EPSS feed has not succeeded within 3 days, or the stored EPSS scores are from a model run more than 3 days old; priority tiers then rest on old exploitation data. Does not affect data_complete or feeds."`
 }
 
 // CheckFeedStatus is one feed's completeness.
@@ -188,6 +199,15 @@ func (srv *Server) checkComponentsHandler(w http.ResponseWriter, r *http.Request
 			&huma.ErrorDetail{Message: fmt.Sprintf("items must hold at most %d items", maxCheckItems), Location: "body.items"})
 		return
 	}
+	epssThreshold := check.DefaultEPSSThreshold
+	if req.EPSSThreshold != nil {
+		epssThreshold = *req.EPSSThreshold
+		if !(epssThreshold > 0 && epssThreshold <= 1) {
+			writeProblemWithErrors(w, http.StatusUnprocessableEntity, "validation failed",
+				&huma.ErrorDetail{Message: "epss_threshold must be greater than 0 and at most 1", Location: "body.epss_threshold"})
+			return
+		}
+	}
 
 	items := make([]check.Item, len(req.Items))
 	for i, raw := range req.Items {
@@ -197,7 +217,7 @@ func (srv *Server) checkComponentsHandler(w http.ResponseWriter, r *http.Request
 
 	ctx, cancel := context.WithTimeout(r.Context(), checkTimeout)
 	defer cancel()
-	results, err := srv.runCheck(ctx, orgID, items, keys)
+	results, err := srv.runCheck(ctx, orgID, items, keys, epssThreshold)
 	if errors.Is(err, errCheckSlotsBusy) {
 		w.Header().Set("Retry-After", "1")
 		writeProblem(w, http.StatusServiceUnavailable, "all version check slots are in use; retry shortly")
@@ -221,9 +241,12 @@ func (srv *Server) checkComponentsHandler(w http.ResponseWriter, r *http.Request
 var errCheckSlotsBusy = errors.New("all version check slots are in use")
 
 // runCheck reads the candidate rows for keys and evaluates items against them,
-// holding a version check slot for just that work. It returns errCheckSlotsBusy
-// when no slot is free.
-func (srv *Server) runCheck(ctx context.Context, orgID uuid.UUID, items []check.Item, keys check.Keys) (check.Results, error) {
+// with advisories whose EPSS score is at least epssThreshold epss_high, holding
+// a version check slot for just that work. Feed completeness and the freshness
+// of the KEV and EPSS data come from the same feed rows, judged at one time. It
+// returns errCheckSlotsBusy when no slot is free.
+func (srv *Server) runCheck(ctx context.Context, orgID uuid.UUID, items []check.Item, keys check.Keys,
+	epssThreshold float64) (check.Results, error) {
 	if !srv.acquireCheck() {
 		return check.Results{}, errCheckSlotsBusy
 	}
@@ -235,8 +258,14 @@ func (srv *Server) runCheck(ctx context.Context, orgID uuid.UUID, items []check.
 	if err != nil {
 		return check.Results{}, err
 	}
-	return check.EvaluateWithLimits(ctx, items, candidates, check.FeedStatuses(feedRows, time.Now()),
-		enrichment, srv.checkLimits, check.DefaultEPSSThreshold)
+	now := time.Now()
+	results, err := check.EvaluateWithLimits(ctx, items, candidates, check.FeedStatuses(feedRows, now),
+		enrichment, srv.checkLimits, epssThreshold)
+	if err != nil {
+		return check.Results{}, err
+	}
+	results.ExploitData = check.ExploitDataStatus(feedRows, now)
+	return results, nil
 }
 
 // writeCheckFailure answers a version check whose read or evaluation failed. ctx

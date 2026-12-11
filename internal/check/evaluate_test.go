@@ -2017,6 +2017,7 @@ func TestEvaluateJSON(t *testing.T) {
 		}
 		got := runWith(t, newWorkMeter(context.Background()), items, r, feeds, enrichment, DefaultLimits)
 		want := `{"data_complete":true,"feeds":[{"name":"nvd","complete":true,"last_success_at":"2026-11-08T10:15:00Z"}],"priority_epss_threshold":0.1,` +
+			`"exploit_data":{"kev_last_success_at":null,"epss_last_success_at":null,"epss_score_date":null,"stale":false},` +
 			`"results":[{"index":0,"id":"runner-node","status":"affected","reason":null,"priority":"other",` +
 			`"component":{"kind":"product","part":"a","vendor":"nodejs","product":"node.js","version":"24.22.0"},` +
 			`"data_complete":true,"counts":{"affected":1,"cannot_evaluate":0,"not_affected":0,"retracted":0,"cannot_evaluate_by_reason":{}},` +

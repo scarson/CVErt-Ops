@@ -14,6 +14,10 @@ ON CONFLICT (cve_id, source_name) DO UPDATE
        OR cve_vendor_enrichment.vendor_severity IS DISTINCT FROM EXCLUDED.vendor_severity
        OR cve_vendor_enrichment.vendor_fix_state IS DISTINCT FROM EXCLUDED.vendor_fix_state;
 
+-- name: DeleteVendorEnrichment :exec
+DELETE FROM cve_vendor_enrichment
+WHERE cve_id = $1 AND source_name = $2;
+
 -- name: GetVendorEnrichment :one
 SELECT * FROM cve_vendor_enrichment
 WHERE cve_id = $1 AND source_name = $2;

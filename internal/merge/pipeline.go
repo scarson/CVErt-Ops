@@ -132,6 +132,21 @@ func Ingest(
 	}
 
 	// Step 8.5: upsert vendor enrichment (optional — only vendor-specific adapters populate this).
+	// The row is keyed by (cve_id, source_name), and every feed that sends
+	// enrichment (KEV, MSRC, Red Hat) has one cve_sources row per CVE, so the
+	// latest patch states the source's enrichment. A live patch without
+	// enrichment removes the row, or a fix the vendor no longer lists would
+	// still be read. A withdrawn patch without enrichment leaves it: readers
+	// that act on it, such as the fix-status view, drop the enrichment of a
+	// source whose rows are all withdrawn.
+	if patch.VendorEnrichment == nil && !patch.IsWithdrawn {
+		if err := q.DeleteVendorEnrichment(ctx, generated.DeleteVendorEnrichmentParams{
+			CveID:      patch.CVEID,
+			SourceName: sourceName,
+		}); err != nil {
+			return fmt.Errorf("merge: delete vendor enrichment: %w", err)
+		}
+	}
 	if patch.VendorEnrichment != nil {
 		enrichmentJSON := json.RawMessage(`{}`)
 		if patch.VendorEnrichment.Data != nil {

@@ -248,7 +248,8 @@ func TestReadCheckCandidates_CPERowsBelowChangeNoAnswer(t *testing.T) {
 			limits := check.Limits{ItemRows: 1 << 30, AdvisoryRanges: ranges}
 			evaluate := func(keys check.Keys) check.Results {
 				cands, enrichment, feeds := readCheck(t, tdb, orgID, keys, store.DefaultCheckLimits, nil)
-				res, err := check.EvaluateWithLimits(context.Background(), items, cands, check.FeedStatuses(feeds, time.Now()), enrichment, limits)
+				res, err := check.EvaluateWithLimits(context.Background(), items, cands, check.FeedStatuses(feeds, time.Now()), enrichment, limits,
+					check.DefaultEPSSThreshold)
 				if err != nil {
 					t.Fatalf("EvaluateWithLimits: %v", err)
 				}

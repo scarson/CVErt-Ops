@@ -2520,6 +2520,11 @@ export interface components {
              */
             matched_ranges_total: number;
             /**
+             * @description Exploitation priority of an affected advisory, highest first: kev_ransomware (a CVE in cve_ids is in CISA KEV with known ransomware campaign use), kev (a CVE in cve_ids is in CISA KEV), epss_high (epss_score is at or above priority_epss_threshold), other (anything else, including no EPSS score). Null when the verdict is not affected.
+             * @enum {string|null}
+             */
+            priority: "kev_ransomware" | "kev" | "epss_high" | "other" | null;
+            /**
              * @description Why the advisory could not be evaluated; null when it is affected.
              * @enum {string|null}
              */
@@ -2577,6 +2582,25 @@ export interface components {
              */
             retracted: number;
         };
+        CheckExploitData: {
+            /**
+             * Format: date-time
+             * @description When the EPSS feed last succeeded; null if never.
+             */
+            epss_last_success_at: string | null;
+            /**
+             * Format: date
+             * @description UTC date of the EPSS model run timestamp recorded in the EPSS cursor by the last successful EPSS run; null if unknown. The EPSS feed writes scores in batches and records the cursor only when a run succeeds, so while a run is in progress, or after one stops partway, some stored scores can come from a later model run.
+             */
+            epss_score_date: string | null;
+            /**
+             * Format: date-time
+             * @description When the CISA KEV feed last succeeded; null if never.
+             */
+            kev_last_success_at: string | null;
+            /** @description True when the KEV or EPSS feed has not succeeded within 72 hours, or the EPSS cursor's model run timestamp (whose UTC date is epss_score_date) is unknown or more than 72 hours old; priority tiers then rest on old exploitation data. Does not affect data_complete or feeds. */
+            stale: boolean;
+        };
         CheckFeedStatus: {
             /** @description The feed has finished a full walk and succeeded within 7 days. */
             complete: boolean;
@@ -2612,7 +2636,7 @@ export interface components {
             message: string;
         } | null;
         CheckItemResult: {
-            /** @description Advisories that report the version affected or cannot be evaluated: affected first, then those in CISA KEV, then by score. At most 100. */
+            /** @description Advisories that report the version affected or cannot be evaluated: by priority (kev_ransomware, kev, epss_high, other, then advisories that cannot be evaluated), then in CISA KEV, then by score. At most 100. */
             advisories: components["schemas"]["CheckAdvisory"][];
             /** @description More advisories applied than are listed. Status and counts use all of them. */
             advisories_truncated: boolean;
@@ -2631,6 +2655,11 @@ export interface components {
              * @description Position of the item in the request.
              */
             index: number;
+            /**
+             * @description The highest priority (kev_ransomware, kev, epss_high, other, highest first) among all of the item's affected advisories, listed or not. Null when no advisory reports the version affected.
+             * @enum {string|null}
+             */
+            priority: "kev_ransomware" | "kev" | "epss_high" | "other" | null;
             /**
              * @description Set when an item-level rule gave the status; null when the status comes from the listed advisories, each of which carries its own reason. invalid_version: the item's own version order cannot read its version. sdk_version_not_comparable: a microsoft:.net or .net_core version numbered as an SDK (third component 100 or more, as 10.0.404); NVD and Microsoft state runtime versions, so send the runtime version (SDKs before 2.1.300 cannot be told apart). A .NET item checks the .NET runtime; ASP.NET Core is checked under its own CPE, microsoft:asp.net_core. too_many_ranges: an advisory has more ranges than the per-advisory limit. evaluation_failed: a comparison failed for an unclassified reason. data_incomplete: a feed the item depends on has not finished a full walk or has not succeeded for 7 days; it applies with no advisory too. distro_stream_incomplete: an Ubuntu stream other than a release's standard or plain Pro stream (FIPS or Realtime under Pro, NVIDIA BlueField) lists only some of its release's advisories, so its items are never cleared. distro_lists_fixes_only, with status unresolved: the distribution's feed records issued fixes only (Red Hat, AlmaLinux, Rocky Linux, Alpine, SUSE, openSUSE, Azure Linux, Mageia, TuxCare, openEuler and Red Hat Lightwell, and any distribution not known to record unfixed vulnerabilities), so no published fix is missing for this version, but a vulnerability the distribution has not fixed would not appear; a version below a published fix still answers affected.
              * @enum {string|null}
@@ -2668,6 +2697,11 @@ export interface components {
              * @example /api/v1/schemas/CheckRequest.json
              */
             readonly $schema?: string;
+            /**
+             * Format: double
+             * @description EPSS score at or above which an affected advisory not in CISA KEV is epss_high. Greater than 0 and at most 1; default 0.1.
+             */
+            epss_threshold?: number;
             /** @description The components to check, answered in this order. An item that cannot be read is answered with status invalid; the others are still answered. */
             items: components["schemas"]["CheckItem"][];
         };
@@ -2680,8 +2714,15 @@ export interface components {
             readonly $schema?: string;
             /** @description Every feed a valid item depends on has finished a full walk and succeeded within 7 days. */
             data_complete: boolean;
+            /** @description How fresh the CISA KEV and EPSS data behind the priority tiers is. */
+            exploit_data: components["schemas"]["CheckExploitData"];
             /** @description The feeds the valid items depend on, sorted by name. */
             feeds: components["schemas"]["CheckFeedStatus"][];
+            /**
+             * Format: double
+             * @description The EPSS score at or above which an affected advisory not in CISA KEV is epss_high, as the request gave it or the default 0.1.
+             */
+            priority_epss_threshold: number;
             /** @description One result per request item, in request order. */
             results: components["schemas"]["CheckItemResult"][];
         };

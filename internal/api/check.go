@@ -10,6 +10,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"slices"
 	"time"
 
 	"github.com/danielgtaylor/huma/v2"
@@ -37,7 +38,8 @@ const problemTypeCandidateLimit = "urn:cvert:error:candidate_limit_exceeded"
 
 // CheckRequest is the version check request body.
 type CheckRequest struct {
-	Items []CheckItem `json:"items" minItems:"1" maxItems:"500" doc:"The components to check, answered in this order. An item that cannot be read is answered with status invalid; the others are still answered."`
+	Items         []CheckItem `json:"items" minItems:"1" maxItems:"500" doc:"The components to check, answered in this order. An item that cannot be read is answered with status invalid; the others are still answered."`
+	EPSSThreshold *float64    `json:"epss_threshold,omitempty" exclusiveMinimum:"0" maximum:"1" doc:"EPSS score at or above which an affected advisory not in CISA KEV is epss_high. Greater than 0 and at most 1; default 0.1."`
 }
 
 // CheckItem is one component: a purl alone, an ecosystem with a name and version,
@@ -53,9 +55,20 @@ type CheckItem struct {
 
 // CheckResults is the version check response. The handler writes check.Results.
 type CheckResults struct {
-	DataComplete bool              `json:"data_complete" doc:"Every feed a valid item depends on has finished a full walk and succeeded within 7 days."`
-	Feeds        []CheckFeedStatus `json:"feeds" doc:"The feeds the valid items depend on, sorted by name."`
-	Results      []CheckItemResult `json:"results" doc:"One result per request item, in request order."`
+	DataComplete          bool              `json:"data_complete" doc:"Every feed a valid item depends on has finished a full walk and succeeded within 7 days."`
+	Feeds                 []CheckFeedStatus `json:"feeds" doc:"The feeds the valid items depend on, sorted by name."`
+	PriorityEPSSThreshold float64           `json:"priority_epss_threshold" doc:"The EPSS score at or above which an affected advisory not in CISA KEV is epss_high, as the request gave it or the default 0.1."`
+	ExploitData           CheckExploitData  `json:"exploit_data" doc:"How fresh the CISA KEV and EPSS data behind the priority tiers is."`
+	Results               []CheckItemResult `json:"results" doc:"One result per request item, in request order."`
+}
+
+// CheckExploitData is how fresh the CISA KEV and EPSS data behind the priority
+// tiers is.
+type CheckExploitData struct {
+	KEVLastSuccessAt  *time.Time `json:"kev_last_success_at" doc:"When the CISA KEV feed last succeeded; null if never."`
+	EPSSLastSuccessAt *time.Time `json:"epss_last_success_at" doc:"When the EPSS feed last succeeded; null if never."`
+	EPSSScoreDate     *string    `json:"epss_score_date" format:"date" doc:"UTC date of the EPSS model run timestamp recorded in the EPSS cursor by the last successful EPSS run; null if unknown. The EPSS feed writes scores in batches and records the cursor only when a run succeeds, so while a run is in progress, or after one stops partway, some stored scores can come from a later model run."`
+	Stale             bool       `json:"stale" doc:"True when the KEV or EPSS feed has not succeeded within 72 hours, or the EPSS cursor's model run timestamp (whose UTC date is epss_score_date) is unknown or more than 72 hours old; priority tiers then rest on old exploitation data. Does not affect data_complete or feeds."`
 }
 
 // CheckFeedStatus is one feed's completeness.
@@ -71,10 +84,11 @@ type CheckItemResult struct {
 	ID                  *string         `json:"id" doc:"The item's id, or null when it had none or it was too long."`
 	Status              string          `json:"status" enum:"affected,not_affected,unresolved,cannot_evaluate,no_advisory_found,invalid" doc:"Only not_affected clears a version. affected: at least one advisory reports this version affected. not_affected: every advisory found was decided and none reports the version affected; the version is not in any analysed or CNA-named advisory held. unresolved: no advisory was established as affected, and the data leaves one or more advisories unresolved for this version; not a clean result: see each listed advisory's reason and counts.cannot_evaluate_by_reason, or the item's reason when set. cannot_evaluate: the check could not be completed for this item; see reason, or, when reason is null, the listed advisories. no_advisory_found: no matching advisory was found in the searched data, which is not a statement that the component is safe. invalid: the item could not be read; see error."`
 	Reason              *string         `json:"reason" enum:"unknown_version_scheme,invalid_version,invalid_range,commit_ranges_only,no_version_bounds,cna_cannot_clear,cna_indeterminate,cna_name_uncertain,cna_product_not_mapped,data_incomplete,distro_package_not_found,too_many_candidates,too_many_ranges,evaluation_failed,sdk_version_not_comparable,distro_stream_incomplete,distro_lists_fixes_only" doc:"Set when an item-level rule gave the status; null when the status comes from the listed advisories, each of which carries its own reason. invalid_version: the item's own version order cannot read its version. sdk_version_not_comparable: a microsoft:.net or .net_core version numbered as an SDK (third component 100 or more, as 10.0.404); NVD and Microsoft state runtime versions, so send the runtime version (SDKs before 2.1.300 cannot be told apart). A .NET item checks the .NET runtime; ASP.NET Core is checked under its own CPE, microsoft:asp.net_core. too_many_ranges: an advisory has more ranges than the per-advisory limit. evaluation_failed: a comparison failed for an unclassified reason. data_incomplete: a feed the item depends on has not finished a full walk or has not succeeded for 7 days; it applies with no advisory too. distro_stream_incomplete: an Ubuntu stream other than a release's standard or plain Pro stream (FIPS or Realtime under Pro, NVIDIA BlueField) lists only some of its release's advisories, so its items are never cleared. distro_lists_fixes_only, with status unresolved: the distribution's feed records issued fixes only (Red Hat, AlmaLinux, Rocky Linux, Alpine, SUSE, openSUSE, Azure Linux, Mageia, TuxCare, openEuler and Red Hat Lightwell, and any distribution not known to record unfixed vulnerabilities), so no published fix is missing for this version, but a vulnerability the distribution has not fixed would not appear; a version below a published fix still answers affected."`
+	Priority            *string         `json:"priority" enum:"kev_ransomware,kev,epss_high,other" doc:"The highest priority (kev_ransomware, kev, epss_high, other, highest first) among all of the item's affected advisories, listed or not. Null when no advisory reports the version affected."`
 	Component           *CheckComponent `json:"component" doc:"What the item was checked as; null for an invalid item."`
 	DataComplete        bool            `json:"data_complete" doc:"Every feed this item depends on is complete."`
 	Counts              CheckCounts     `json:"counts" doc:"Counts of advisory records found for the item, by verdict."`
-	Advisories          []CheckAdvisory `json:"advisories" doc:"Advisories that report the version affected or cannot be evaluated: affected first, then those in CISA KEV, then by score. At most 100."`
+	Advisories          []CheckAdvisory `json:"advisories" doc:"Advisories that report the version affected or cannot be evaluated: by priority (kev_ransomware, kev, epss_high, other, then advisories that cannot be evaluated), then in CISA KEV, then by score. At most 100."`
 	AdvisoriesTruncated bool            `json:"advisories_truncated" doc:"More advisories applied than are listed. Status and counts use all of them."`
 	Warnings            []string        `json:"warnings" enum:"cna_product_not_mapped" doc:"Warnings about the answer."`
 	Error               *CheckItemError `json:"error" doc:"Why the item could not be read; null unless status is invalid."`
@@ -118,6 +132,32 @@ type CheckAdvisory struct {
 	CVSSv3Score        *float64            `json:"cvss_v3_score" doc:"The advisory's CVSS v3 base score."`
 	EPSSScore          *float64            `json:"epss_score" doc:"Highest EPSS score of the CVEs in cve_ids; null when none of them has a score, which means not known."`
 	InCISAKEV          *bool               `json:"in_cisa_kev" doc:"Whether any CVE in cve_ids is in CISA KEV; null when the record names no CVE that is held, which means not known, not false."`
+	Priority           *string             `json:"priority" enum:"kev_ransomware,kev,epss_high,other" doc:"Exploitation priority of an affected advisory, highest first: kev_ransomware (a CVE in cve_ids is in CISA KEV with known ransomware campaign use), kev (a CVE in cve_ids is in CISA KEV), epss_high (epss_score is at or above priority_epss_threshold), other (anything else, including no EPSS score). Null when the verdict is not affected."`
+}
+
+// TransformSchema lists null among the enum values of CheckAdvisory's nullable
+// fields (enumsAllowNull).
+func (CheckAdvisory) TransformSchema(_ huma.Registry, s *huma.Schema) *huma.Schema {
+	return enumsAllowNull(s)
+}
+
+// TransformSchema lists null among the enum values of CheckItemResult's nullable
+// fields (enumsAllowNull).
+func (CheckItemResult) TransformSchema(_ huma.Registry, s *huma.Schema) *huma.Schema {
+	return enumsAllowNull(s)
+}
+
+// enumsAllowNull adds null to the enum values of each nullable property of s.
+// huma marks a pointer field nullable but takes its enum from the tag alone, and
+// JSON Schema checks enum and type separately, so without null in the enum a
+// validating client refuses the null these fields carry.
+func enumsAllowNull(s *huma.Schema) *huma.Schema {
+	for _, prop := range s.Properties {
+		if prop.Nullable && len(prop.Enum) > 0 && !slices.Contains(prop.Enum, nil) {
+			prop.Enum = append(prop.Enum, nil)
+		}
+	}
+	return s
 }
 
 // CheckMatchedRange is one range that contains the version. An absent bound is omitted.
@@ -181,6 +221,15 @@ func (srv *Server) checkComponentsHandler(w http.ResponseWriter, r *http.Request
 			&huma.ErrorDetail{Message: fmt.Sprintf("items must hold at most %d items", maxCheckItems), Location: "body.items"})
 		return
 	}
+	epssThreshold := check.DefaultEPSSThreshold
+	if req.EPSSThreshold != nil {
+		epssThreshold = *req.EPSSThreshold
+		if !(epssThreshold > 0 && epssThreshold <= 1) {
+			writeProblemWithErrors(w, http.StatusUnprocessableEntity, "validation failed",
+				&huma.ErrorDetail{Message: "epss_threshold must be greater than 0 and at most 1", Location: "body.epss_threshold"})
+			return
+		}
+	}
 
 	items := make([]check.Item, len(req.Items))
 	for i, raw := range req.Items {
@@ -190,7 +239,7 @@ func (srv *Server) checkComponentsHandler(w http.ResponseWriter, r *http.Request
 
 	ctx, cancel := context.WithTimeout(r.Context(), checkTimeout)
 	defer cancel()
-	results, err := srv.runCheck(ctx, orgID, items, keys)
+	results, err := srv.runCheck(ctx, orgID, items, keys, epssThreshold)
 	if errors.Is(err, errCheckSlotsBusy) {
 		w.Header().Set("Retry-After", "1")
 		writeProblem(w, http.StatusServiceUnavailable, "all version check slots are in use; retry shortly")
@@ -214,9 +263,12 @@ func (srv *Server) checkComponentsHandler(w http.ResponseWriter, r *http.Request
 var errCheckSlotsBusy = errors.New("all version check slots are in use")
 
 // runCheck reads the candidate rows for keys and evaluates items against them,
-// holding a version check slot for just that work. It returns errCheckSlotsBusy
-// when no slot is free.
-func (srv *Server) runCheck(ctx context.Context, orgID uuid.UUID, items []check.Item, keys check.Keys) (check.Results, error) {
+// with advisories whose EPSS score is at least epssThreshold epss_high, holding
+// a version check slot for just that work. Feed completeness and the freshness
+// of the KEV and EPSS data come from the same feed rows, judged at one time. It
+// returns errCheckSlotsBusy when no slot is free.
+func (srv *Server) runCheck(ctx context.Context, orgID uuid.UUID, items []check.Item, keys check.Keys,
+	epssThreshold float64) (check.Results, error) {
 	if !srv.acquireCheck() {
 		return check.Results{}, errCheckSlotsBusy
 	}
@@ -228,8 +280,14 @@ func (srv *Server) runCheck(ctx context.Context, orgID uuid.UUID, items []check.
 	if err != nil {
 		return check.Results{}, err
 	}
-	return check.EvaluateWithLimits(ctx, items, candidates, check.FeedStatuses(feedRows, time.Now()),
-		enrichment, srv.checkLimits)
+	now := time.Now()
+	results, err := check.EvaluateWithLimits(ctx, items, candidates, check.FeedStatuses(feedRows, now),
+		enrichment, srv.checkLimits, epssThreshold)
+	if err != nil {
+		return check.Results{}, err
+	}
+	results.ExploitData = check.ExploitDataStatus(feedRows, now)
+	return results, nil
 }
 
 // writeCheckFailure answers a version check whose read or evaluation failed. ctx

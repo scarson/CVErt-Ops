@@ -176,6 +176,37 @@ func TestOpenAPISpec_ServedDocumentsDescribeBasePath(t *testing.T) {
 	}
 }
 
+// TestOpenAPISpec_NullableEnumsListNull verifies that a schema allowing null and
+// listing enum values lists null among them, in both served documents. JSON
+// Schema checks enum and type separately, so without it a validating client
+// refuses the null the API sends.
+func TestOpenAPISpec_NullableEnumsListNull(t *testing.T) {
+	handler := newOpenAPITestHandler(t)
+	for _, doc := range []string{"/api/v1/openapi.json", "/api/v1/openapi-3.0.json"} {
+		t.Run(doc, func(t *testing.T) {
+			var walk func(node any, at string)
+			walk = func(node any, at string) {
+				switch v := node.(type) {
+				case map[string]any:
+					types, _ := v["type"].([]any)
+					nullable := slices.Contains(types, any("null")) || v["nullable"] == true
+					if enum, ok := v["enum"].([]any); ok && nullable && !slices.Contains(enum, nil) {
+						t.Errorf("%s: nullable schema's enum %v does not list null", at, enum)
+					}
+					for key, child := range v {
+						walk(child, at+"/"+key)
+					}
+				case []any:
+					for i, child := range v {
+						walk(child, fmt.Sprintf("%s/%d", at, i))
+					}
+				}
+			}
+			walk(fetchSpec(t, handler, doc), "#")
+		})
+	}
+}
+
 // TestOpenAPISpec_SchemaNamesFitGeneratedClients verifies a client generated from
 // the 3.0 document compiles. oapi-codegen emits a Go type for each schema and, for
 // each operation, types named after its operation ID; a schema with one of those

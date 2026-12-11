@@ -183,10 +183,13 @@ func TestCheckAPI_EPSSThreshold(t *testing.T) {
 		})
 	}
 
-	// A string is not a number: the body does not decode.
-	if status, _, respBody := doCheck(t, f, f.keys["viewer"], f.orgID,
-		`{"items":`+item+`,"epss_threshold":"0.5"}`); status != http.StatusBadRequest {
-		t.Errorf("string threshold: got %d, want 400: %s", status, respBody)
+	// A string is not a number, and 1e400 is a number no float64 holds: in both
+	// the body does not decode, as for any field of the wrong type.
+	for _, threshold := range []string{`"0.5"`, "1e400"} {
+		if status, _, respBody := doCheck(t, f, f.keys["viewer"], f.orgID,
+			`{"items":`+item+`,"epss_threshold":`+threshold+`}`); status != http.StatusBadRequest {
+			t.Errorf("threshold %s: got %d, want 400: %s", threshold, status, respBody)
+		}
 	}
 }
 
@@ -573,6 +576,25 @@ func TestOpenAPISpec_CheckItemsCapMatchesHandler(t *testing.T) {
 	}
 	if got := items["minItems"]; got != float64(1) {
 		t.Errorf("spec minItems = %v, want 1", got)
+	}
+}
+
+// TestOpenAPISpec_CheckEPSSThresholdBoundsMatchHandler ties the published bounds
+// of epss_threshold to the range the handler validates by hand (greater than 0,
+// at most 1; TestCheckAPI_EPSSThreshold covers both ends).
+func TestOpenAPISpec_CheckEPSSThresholdBoundsMatchHandler(t *testing.T) {
+	t.Parallel()
+	spec := fetchSpec(t, newOpenAPITestHandler(t), "/api/v1/openapi.json")
+	schemas := spec["components"].(map[string]any)["schemas"].(map[string]any)
+	threshold, ok := schemas["CheckRequest"].(map[string]any)["properties"].(map[string]any)["epss_threshold"].(map[string]any)
+	if !ok {
+		t.Fatal("CheckRequest has no epss_threshold property")
+	}
+	if got := threshold["exclusiveMinimum"]; got != float64(0) {
+		t.Errorf("spec exclusiveMinimum = %v, want 0", got)
+	}
+	if got := threshold["maximum"]; got != float64(1) {
+		t.Errorf("spec maximum = %v, want 1", got)
 	}
 }
 

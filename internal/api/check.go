@@ -42,7 +42,7 @@ const pgQueryCanceled = "57014"
 // CheckRequest is the version check request body.
 type CheckRequest struct {
 	Items         []CheckItem `json:"items" minItems:"1" maxItems:"500" doc:"The components to check, answered in this order. An item that cannot be read is answered with status invalid; the others are still answered."`
-	EPSSThreshold *float64    `json:"epss_threshold,omitempty" exclusiveMinimum:"0" maximum:"1" doc:"EPSS score at or above which an affected advisory not in CISA KEV is epss_high. Greater than 0 and at most 1; default 0.1."`
+	EPSSThreshold *float64    `json:"epss_threshold,omitempty" exclusiveMinimum:"0" maximum:"1" doc:"EPSS score at or above which an affected advisory not in CISA KEV is epss_high. Greater than 0 and at most 1; omitted or null means the default, 0.1."`
 }
 
 // CheckItem is one component: a purl alone, an ecosystem with a name and version,

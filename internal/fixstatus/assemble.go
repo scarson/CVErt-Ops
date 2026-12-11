@@ -358,7 +358,8 @@ func addOSV(es entries, rows []SourceRow) []string {
 // CVE has no Red Hat row.
 //
 // An entry is put under the release its Red Hat product CPE names, else under
-// its product name (redHatEcosystem); an entry with neither is skipped, since it
+// the one CPE the record gives its product name, else under its product name
+// (redHatEcosystem); an entry with neither a CPE nor a name is skipped, since it
 // names no release. An affected_release entry is a shipped fix, whatever
 // its package string (splitRedHatPackage gives its name and fixed version); its
 // release_date dates it whatever the advisory type (RHSA, RHBA, RHEA). The date
@@ -372,8 +373,9 @@ func addRedHat(es entries, raw []byte) bool {
 	if err := json.Unmarshal(raw, &rh); err != nil {
 		return false
 	}
+	byProduct := redHatProductEcosystems(rh)
 	for _, ar := range rh.AffectedRelease {
-		eco, ok := redHatEcosystem(ar.CPE, ar.ProductName)
+		eco, ok := redHatEcosystem(ar.CPE, ar.ProductName, byProduct)
 		if !ok {
 			continue
 		}
@@ -381,7 +383,7 @@ func addRedHat(es entries, raw []byte) bool {
 		es.add(redHatKey(eco, name, kind, StatusFixed, fixed), name, ar.Advisory, feed.ParseTimePtr(ar.ReleaseDate))
 	}
 	for _, ps := range rh.PackageState {
-		eco, ok := redHatEcosystem(ps.CPE, ps.ProductName)
+		eco, ok := redHatEcosystem(ps.CPE, ps.ProductName, byProduct)
 		if !ok {
 			continue
 		}
@@ -431,23 +433,60 @@ func redHatKey(eco, name string, kind PackageKind, status Status, fixedVersion s
 	}
 }
 
-// redHatEcosystem returns the ecosystem of a Red Hat entry from its product CPE
-// and product name. A Red Hat product CPE gives the ecosystem OSV's Red Hat data
-// would name it by: "cpe:/o:redhat:enterprise_linux:9" gives
-// "Red Hat:enterprise_linux:9". An entry without one (no CPE, another vendor's,
-// or nothing after the Red Hat prefix) is named by its product name as Red Hat
-// sends it: "Red Hat Quay 3.12" gives "Red Hat:Red Hat Quay 3.12". An entry with
-// neither gives false.
-func redHatEcosystem(cpe, productName string) (string, bool) {
+// redHatCPEEcosystem maps a Red Hat product CPE to the ecosystem OSV's Red Hat
+// data would name it by: "cpe:/o:redhat:enterprise_linux:9" gives
+// "Red Hat:enterprise_linux:9". A CPE without a Red Hat prefix, or with nothing
+// after it, gives false.
+func redHatCPEEcosystem(cpe string) (string, bool) {
 	for _, prefix := range redHatCPEPrefixes {
 		if rest, ok := strings.CutPrefix(cpe, prefix); ok && rest != "" {
 			return "Red Hat:" + rest, true
 		}
 	}
-	if productName != "" {
-		return "Red Hat:" + productName, true
-	}
 	return "", false
+}
+
+// redHatProductEcosystems maps each product name in a Red Hat record to the
+// ecosystems its entries' Red Hat CPEs give, sorted and without duplicates.
+func redHatProductEcosystems(rh redHatEnrichment) map[string][]string {
+	byProduct := map[string][]string{}
+	note := func(cpe, product string) {
+		if eco, ok := redHatCPEEcosystem(cpe); ok && product != "" {
+			byProduct[product] = append(byProduct[product], eco)
+		}
+	}
+	for _, ar := range rh.AffectedRelease {
+		note(ar.CPE, ar.ProductName)
+	}
+	for _, ps := range rh.PackageState {
+		note(ps.CPE, ps.ProductName)
+	}
+	for product, ecos := range byProduct {
+		slices.Sort(ecos)
+		byProduct[product] = slices.Compact(ecos)
+	}
+	return byProduct
+}
+
+// redHatEcosystem returns the ecosystem of a Red Hat entry from its product CPE
+// and product name. A Red Hat product CPE gives redHatCPEEcosystem's ecosystem.
+// An entry without one (no CPE, another vendor's, or nothing after the Red Hat
+// prefix) takes the ecosystem of its product name's CPE when the record's other
+// entries (byProduct, from redHatProductEcosystems) give that name exactly one,
+// so one product stays one release. Otherwise it is named by its product name as
+// Red Hat sends it: "Red Hat Quay 3.12" gives "Red Hat:Red Hat Quay 3.12". An
+// entry with neither a Red Hat CPE nor a product name gives false.
+func redHatEcosystem(cpe, productName string, byProduct map[string][]string) (string, bool) {
+	if eco, ok := redHatCPEEcosystem(cpe); ok {
+		return eco, true
+	}
+	if productName == "" {
+		return "", false
+	}
+	if ecos := byProduct[productName]; len(ecos) == 1 {
+		return ecos[0], true
+	}
+	return "Red Hat:" + productName, true
 }
 
 // splitRedHatPackage splits a Red Hat affected_release package into the package

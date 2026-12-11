@@ -2354,7 +2354,7 @@ export interface components {
             days_unfixed: number | null;
             /** @description The distribution: the ecosystem before its first colon, such as Debian, Ubuntu or Red Hat. */
             distribution: string;
-            /** @description The OSV ecosystem name of the release, such as Debian:12. Releases from the Red Hat Security Data API are named from the product CPE, as Red Hat:enterprise_linux:9, or, for an entry without a Red Hat CPE, from the product name as Red Hat sends it, as Red Hat:Red Hat Quay 3.12. They are separate from OSV's Red Hat releases, which name a repository stream, as Red Hat:enterprise_linux:9::appstream. */
+            /** @description The OSV ecosystem name of the release, such as Debian:12. Releases from the Red Hat Security Data API are named from the product CPE, as Red Hat:enterprise_linux:9. An entry without a Red Hat CPE takes the release of the one Red Hat CPE that other entries of the same Red Hat record give its product name; when there is no such CPE, or more than one, it is named from the product name as Red Hat sends it, as Red Hat:Red Hat Quay 3.12. They are separate from OSV's Red Hat releases, which name a repository stream, as Red Hat:enterprise_linux:9::appstream. */
             ecosystem: string;
             /** @description This release's data lists only issued fixes, so a package it does not list is not shown to be unaffected. True for a release of a distribution whose OSV feed lists only fixes, such as Red Hat, AlmaLinux, Rocky Linux, Alpine or SUSE, when the release has no entry from the Red Hat Security Data API, which also lists unfixed and not affected packages. */
             lists_fixes_only: boolean;

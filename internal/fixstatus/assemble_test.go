@@ -656,6 +656,37 @@ func TestAssemble(t *testing.T) {
 			},
 		},
 		{
+			// One product stays one release: the CPE-less entry takes the CPE
+			// another entry gives its product name. A product name with two
+			// CPEs in the record is ambiguous, so it names its own release.
+			name: "Red Hat entry without a CPE takes the one CPE its product name has elsewhere in the record",
+			input: func(t *testing.T) Input {
+				in := baseInput()
+				in.RedHatEnrichment = redHatJSON(t,
+					[]map[string]string{
+						withProduct("Red Hat Enterprise Linux 8", rhRelease("cpe:/a:redhat:enterprise_linux:8", "webkit2gtk3-0:2.50.4-1.el8_10", "RHSA-2025:23663", "2025-12-18T00:00:00Z")),
+						withProduct("Red Hat OpenShift Container Platform 4", rhRelease("cpe:/a:redhat:openshift:4.14", "openshift4/ose-cli-rhel9:v4.14.1", "RHSA-2026:4010", "")),
+						withProduct("Red Hat OpenShift Container Platform 4", rhRelease("cpe:/a:redhat:openshift:4.15", "openshift4/ose-cli-rhel9:v4.15.1", "RHSA-2026:4011", "")),
+					},
+					[]map[string]string{
+						withProduct("Red Hat Enterprise Linux 8", rhState("", "firefox", "Affected")),
+						withProduct("Red Hat OpenShift Container Platform 4", rhState("", "openshift4/ose-console-rhel9", "Affected")),
+					})
+				return in
+			},
+			releases: []Release{
+				release("Red Hat:Red Hat OpenShift Container Platform 4", StatusAffectedNoFix, false, intp(30),
+					unknownKind(rhStatePkg("openshift4/ose-console-rhel9", StatusAffectedNoFix))),
+				release("Red Hat:enterprise_linux:8", StatusAffectedNoFix, false, intp(30),
+					rhStatePkg("firefox", StatusAffectedNoFix),
+					rhFixed("webkit2gtk3", "0:2.50.4-1.el8_10", timep("2025-12-18T00:00:00Z"), DateSourceDistributionAdvisory, "RHSA-2025:23663")),
+				release("Red Hat:openshift:4.14", StatusFixed, false, nil,
+					unknownKind(rhFixed("openshift4/ose-cli-rhel9", "v4.14.1", nil, DateSourceUnknown, "RHSA-2026:4010"))),
+				release("Red Hat:openshift:4.15", StatusFixed, false, nil,
+					unknownKind(rhFixed("openshift4/ose-cli-rhel9", "v4.15.1", nil, DateSourceUnknown, "RHSA-2026:4011"))),
+			},
+		},
+		{
 			// The Red Hat golden fixture of CVE-2026-27962 lists this Quay
 			// container image fix.
 			name: "Red Hat container image fix is fixed, named by its repository, with the digest as the version and an unknown kind",
@@ -892,6 +923,10 @@ func TestSplitEcosystem(t *testing.T) {
 
 func TestRedHatEcosystem(t *testing.T) {
 	t.Parallel()
+	byProduct := map[string][]string{
+		"Red Hat Enterprise Linux 8":             {"Red Hat:enterprise_linux:8"},
+		"Red Hat OpenShift Container Platform 4": {"Red Hat:openshift:4.14", "Red Hat:openshift:4.15"},
+	}
 	tests := []struct {
 		cpe, product string
 		want         string
@@ -914,11 +949,16 @@ func TestRedHatEcosystem(t *testing.T) {
 		{"", "Red Hat Quay 3.12", "Red Hat:Red Hat Quay 3.12", true},
 		{"cpe:/a:redhat:", "Red Hat OpenShift AI (RHOAI)", "Red Hat:Red Hat OpenShift AI (RHOAI)", true},
 		{"cpe:2.3:o:redhat:enterprise_linux:9:*:*:*:*:*:*:*", "Red Hat Enterprise Linux 9", "Red Hat:Red Hat Enterprise Linux 9", true},
+		// A product name that other entries of the record map to exactly one Red
+		// Hat CPE takes that CPE's release; with several, the name is used.
+		{"", "Red Hat Enterprise Linux 8", "Red Hat:enterprise_linux:8", true},
+		{"cpe:/a:fedoraproject:fedora:40", "Red Hat Enterprise Linux 8", "Red Hat:enterprise_linux:8", true},
+		{"", "Red Hat OpenShift Container Platform 4", "Red Hat:Red Hat OpenShift Container Platform 4", true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.cpe+"|"+tt.product, func(t *testing.T) {
 			t.Parallel()
-			got, ok := redHatEcosystem(tt.cpe, tt.product)
+			got, ok := redHatEcosystem(tt.cpe, tt.product, byProduct)
 			if got != tt.want || ok != tt.wantOK {
 				t.Errorf("redHatEcosystem(%q, %q) = (%q, %v), want (%q, %v)", tt.cpe, tt.product, got, ok, tt.want, tt.wantOK)
 			}

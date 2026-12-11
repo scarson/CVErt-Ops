@@ -162,6 +162,15 @@ func TestDryRunUnsaved_Refused(t *testing.T) {
 	}
 	tooManyInvalid := "[" + strings.Join(manyInvalid, ",") + "]"
 
+	// One condition listing 10,000 invalid severities: 5 of them are reported, and one
+	// more error counts the rest.
+	invalidSeverities := make([]string, 10_000)
+	for i := range invalidSeverities {
+		invalidSeverities[i] = `"bogus-` + strconv.Itoa(i) + `"`
+	}
+	manyInvalidValues := `[{"field":"severity","operator":"in","value":[` + strings.Join(invalidSeverities, ",") + `]}]`
+	invalidValueLocs := slices.Repeat([]string{"body.conditions[0].severity"}, 6)
+
 	for _, tc := range []struct {
 		name     string
 		body     string
@@ -215,6 +224,7 @@ func TestDryRunUnsaved_Refused(t *testing.T) {
 		{"malformed JSON", `{"logic":`, 400, []string{"body"}},
 		{"many malformed watchlist IDs", body(`"and"`, valid, manyMalformed, ""), 422, firstMalformed},
 		{"500 invalid conditions", body(`"and"`, tooManyInvalid, "", ""), 422, []string{"body.conditions"}},
+		{"10,000 invalid values in one condition", body(`"and"`, manyInvalidValues, "", ""), 422, invalidValueLocs},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			status, _, raw := f.post(t, f.token, "/alert-rules/dry-run", tc.body)

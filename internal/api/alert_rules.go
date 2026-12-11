@@ -870,13 +870,16 @@ type dryRunRuleBody struct {
 // dryRunUnsavedRuleHandler handles POST /api/v1/orgs/{org_id}/alert-rules/dry-run.
 // Validates a rule that is not saved as create does, compiles it for the caller's org,
 // and evaluates it as dryRunHandler evaluates a saved rule. Nothing is stored and the
-// compiled rule is not cached. Requires viewer+. It holds a dry-run slot only while
-// the rule is evaluated, as dryRunHandler does.
+// compiled rule is not cached. Requires viewer+.
 //
 // The first group of checks that fails answers 422: lookback_days
 // (body.lookback_days), malformed watchlist IDs (body.watchlist_ids[i] each), logic
 // (body.logic), the DSL (body.conditions[i][.field] or body.conditions), and
-// watchlists the org does not own (body.watchlist_ids).
+// watchlists the org does not own (body.watchlist_ids). The checks before ownership
+// read only the request, and run before a dry-run slot is taken. The ownership read,
+// compiling and evaluating run holding a slot, so with every slot taken the request
+// is answered 503 without touching the database. The slot is given back before the
+// response is written, as dryRunHandler does.
 func (srv *Server) dryRunUnsavedRuleHandler(w http.ResponseWriter, r *http.Request) {
 	orgID, ok := r.Context().Value(ctxOrgID).(uuid.UUID)
 	if !ok {
@@ -923,37 +926,46 @@ func (srv *Server) dryRunUnsavedRuleHandler(w http.ResponseWriter, r *http.Reque
 		writeProblemWithErrors(w, http.StatusUnprocessableEntity, "alert rule DSL validation failed", details...)
 		return
 	}
-	if len(wlUUIDs) > 0 {
-		owned, err := srv.store.ValidateWatchlistsOwnership(r.Context(), orgID, wlUUIDs)
-		if err != nil {
-			slog.ErrorContext(r.Context(), "validate watchlists ownership", "error", err)
-			writeProblem(w, http.StatusInternalServerError, "internal error")
-			return
-		}
-		if !owned {
-			writeProblemWithErrors(w, http.StatusUnprocessableEntity, "validation failed", &huma.ErrorDetail{Message: "one or more watchlist_ids not found in this org", Location: "body.watchlist_ids"})
-			return
-		}
-	}
-	compiled, err := dsl.Compile(rule, uuid.Nil, store.AlertRuleDSLVersion, orgID, wlUUIDs)
-	if err != nil {
-		writeProblemWithErrors(w, http.StatusUnprocessableEntity, "alert rule DSL validation failed",
-			&huma.ErrorDetail{Message: err.Error(), Location: "body.conditions"})
-		return
-	}
 	if srv.alertEvaluator == nil {
 		writeProblem(w, http.StatusServiceUnavailable, "dry-run not available")
 		return
 	}
+	// The ownership read is database work, so it runs holding the slot: with every slot
+	// taken the request is refused before it reads anything.
+	var compileErr error
 	result, err := srv.runDryRun(func() (*alert.DryRunResult, error) {
+		if len(wlUUIDs) > 0 {
+			owned, err := srv.store.ValidateWatchlistsOwnership(r.Context(), orgID, wlUUIDs)
+			if err != nil {
+				return nil, fmt.Errorf("validate watchlists ownership: %w", err)
+			}
+			if !owned {
+				return nil, errWatchlistsNotOwned
+			}
+		}
+		compiled, err := dsl.Compile(rule, uuid.Nil, store.AlertRuleDSLVersion, orgID, wlUUIDs)
+		if err != nil {
+			compileErr = err
+			return nil, err
+		}
 		return srv.alertEvaluator.DryRunRule(r.Context(), compiled, orgID, opts)
 	})
-	if err != nil {
+	switch {
+	case errors.Is(err, errWatchlistsNotOwned):
+		writeProblemWithErrors(w, http.StatusUnprocessableEntity, "validation failed", &huma.ErrorDetail{Message: errWatchlistsNotOwned.Error(), Location: "body.watchlist_ids"})
+	case compileErr != nil:
+		writeProblemWithErrors(w, http.StatusUnprocessableEntity, "alert rule DSL validation failed",
+			&huma.ErrorDetail{Message: compileErr.Error(), Location: "body.conditions"})
+	case err != nil:
 		writeDryRunFailure(w, r, err)
-		return
+	default:
+		writeDryRunResult(w, r, result)
 	}
-	writeDryRunResult(w, r, result)
 }
+
+// errWatchlistsNotOwned reports that an unsaved dry-run named a watchlist its org does
+// not own.
+var errWatchlistsNotOwned = errors.New("one or more watchlist_ids not found in this org")
 
 // acquireDryRun takes a dry-run slot without waiting, and reports whether one was free.
 func (srv *Server) acquireDryRun() bool {

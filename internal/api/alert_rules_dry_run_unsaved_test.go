@@ -4,6 +4,7 @@ package api
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -283,6 +284,20 @@ func TestDryRun_ConcurrencyLimit(t *testing.T) {
 	savedPath := "/alert-rules/" + f.createRule(t, highScoreRule) + "/dry-run"
 	unsavedBody := `{` + highScoreConditions + `}`
 
+	// A watchlist of another org. The unsaved dry-run reads watchlist ownership while
+	// it holds a slot, so with every slot taken it answers 503 without the read; the
+	// read would answer 422 at body.watchlist_ids.
+	ctx := context.Background()
+	otherOrg, err := f.db.CreateOrg(ctx, "Other Org")
+	if err != nil {
+		t.Fatalf("create other org: %v", err)
+	}
+	otherWatchlist, err := f.db.CreateWatchlist(ctx, otherOrg.ID, uuid.NullUUID{}, "Other Watchlist", sql.NullString{})
+	if err != nil {
+		t.Fatalf("create other org's watchlist: %v", err)
+	}
+	crossOrgBody := `{` + highScoreConditions + `,"watchlist_ids":["` + otherWatchlist.ID.String() + `"]}`
+
 	if got := cap(f.srv.dryRunSem); got != 2 {
 		t.Fatalf("dry-run slots = %d, want 2", got)
 	}
@@ -290,8 +305,9 @@ func TestDryRun_ConcurrencyLimit(t *testing.T) {
 		f.srv.dryRunSem <- struct{}{}
 	}
 	for name, call := range map[string][2]string{
-		"saved":   {savedPath, `{"lookback_days":30}`},
-		"unsaved": {"/alert-rules/dry-run", unsavedBody},
+		"saved":                          {savedPath, `{"lookback_days":30}`},
+		"unsaved":                        {"/alert-rules/dry-run", unsavedBody},
+		"unsaved, other org's watchlist": {"/alert-rules/dry-run", crossOrgBody},
 	} {
 		status, header, raw := f.post(t, f.token, call[0], call[1])
 		if status != http.StatusServiceUnavailable || header.Get("Retry-After") != "1" {
@@ -315,6 +331,10 @@ func TestDryRun_ConcurrencyLimit(t *testing.T) {
 	<-f.srv.dryRunSem
 	f.mustPost(t, savedPath, "", http.StatusOK)
 	f.mustPost(t, "/alert-rules/dry-run", unsavedBody, http.StatusOK)
+	raw = f.mustPost(t, "/alert-rules/dry-run", crossOrgBody, http.StatusUnprocessableEntity)
+	if got := problemLocations(t, raw); !slices.Equal(got, []string{"body.watchlist_ids"}) {
+		t.Errorf("other org's watchlist with a slot free: locations = %v, want [body.watchlist_ids]", got)
+	}
 	// The handlers give their slot back before they write the response
 	// (TestDryRun_SlotHeldOnlyWhileEvaluating), so it is free once the client has it.
 	if got := len(f.srv.dryRunSem); got != 1 {

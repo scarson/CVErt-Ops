@@ -232,7 +232,8 @@ const (
 
 // TestCheckIntegration_GoldenCorpus covers the rows whose data is the golden
 // corpus, with every feed's walk finished. The two CVEs of the distro example
-// also get the KEV and EPSS data the requirement records for them. SeedCorpus
+// also get the KEV and EPSS data the requirement records for them, and the Node
+// CVE an EPSS score for the priority tiers. SeedCorpus
 // sets an environment variable, so the test itself cannot run in parallel. Its
 // subtests share one server, which runs at most maxConcurrentChecks checks at
 // once, so they run one after another.
@@ -243,9 +244,8 @@ func TestCheckIntegration_GoldenCorpus(t *testing.T) {
 	for _, id := range []string{"CVE-2026-109618", "CVE-2026-109619"} {
 		ingestCheckPatch(t, f, "kev", feed.CanonicalPatch{CVEID: id, SourceID: id, InCISAKEV: &kev, ExploitAvailable: &kev})
 	}
-	applyEPSSScores(t, f, map[string]string{"CVE-2026-109618": "0.91", "CVE-2026-109619": "0.42"})
-
 	const nodeCVE = "CVE-2026-111497"
+	applyEPSSScores(t, f, map[string]string{"CVE-2026-109618": "0.91", "CVE-2026-109619": "0.42", nodeCVE: "0.3"})
 
 	t.Run("Node, affected", func(t *testing.T) {
 		res := checkItems(t, f, cpeItem("nodejs:node.js", "24.22.0")).Results[0]
@@ -387,6 +387,99 @@ func TestCheckIntegration_GoldenCorpus(t *testing.T) {
 			t.Errorf("%s in_cisa_kev %v, epss_score %v; want both null: it names no CVE", ubuntuPHPNotice, notice.InCISAKEV, notice.EPSSScore)
 		}
 	})
+
+	t.Run("Priority tiers", func(t *testing.T) {
+		// CVE-2018-7600 (drupal/core) is in the golden CISA KEV catalogue with
+		// known ransomware campaign use. The Node CVE is not in KEV, and its EPSS
+		// score is 0.3.
+		items := `[` + pkgItem("Packagist", "drupal/core", "8.4.2") + `,` + cpeItem("nodejs:node.js", "24.22.0") + `]`
+		for _, tc := range []struct {
+			threshold string
+			want      float64
+			node      string
+		}{
+			{"0.3", 0.3, check.PriorityEPSSHigh},
+			{"0.31", 0.31, check.PriorityOther},
+		} {
+			results := mustCheck(t, f, `{"items":`+items+`,"epss_threshold":`+tc.threshold+`}`)
+			if results.PriorityEPSSThreshold != tc.want {
+				t.Errorf("threshold %s: priority_epss_threshold = %v", tc.threshold, results.PriorityEPSSThreshold)
+			}
+			for _, want := range []struct {
+				res      CheckItemResult
+				advisory string
+				priority string
+			}{
+				{results.Results[0], "CVE-2018-7600", check.PriorityKEVRansomware},
+				{results.Results[1], nodeCVE, tc.node},
+			} {
+				a := findAdvisory(want.res, want.advisory)
+				if a == nil {
+					t.Fatalf("threshold %s: item %d: %s not listed: %s", tc.threshold, want.res.Index, want.advisory, describeAdvisories(want.res))
+				}
+				if strOrEmpty(a.Priority) != want.priority || strOrEmpty(want.res.Priority) != want.priority {
+					t.Errorf("threshold %s: item %d priority %q, %s priority %q; want both %q", tc.threshold, want.res.Index,
+						strOrEmpty(want.res.Priority), want.advisory, strOrEmpty(a.Priority), want.priority)
+				}
+			}
+		}
+	})
+
+	t.Run("Exploit data freshness", func(t *testing.T) {
+		now := time.Now().UTC().Truncate(time.Second)
+		kevSuccess, epssSuccess := now.Add(-time.Hour), now.Add(-2*time.Hour)
+		writeExploitFeeds := func(scoreTime time.Time) {
+			t.Helper()
+			cursor, err := json.Marshal(epss.Cursor{ScoreDate: scoreTime.Format(time.RFC3339), ModelVersion: "v2025.03.14"})
+			if err != nil {
+				t.Fatalf("marshal EPSS cursor: %v", err)
+			}
+			for _, state := range []store.FeedSyncState{
+				{FeedName: "kev", CursorJSON: json.RawMessage(`{"catalog_version":"2026.11.09"}`), LastSuccessAt: &kevSuccess},
+				{FeedName: epss.SourceName, CursorJSON: cursor, LastSuccessAt: &epssSuccess},
+			} {
+				if err := f.db.UpsertFeedSyncState(context.Background(), state); err != nil {
+					t.Fatalf("UpsertFeedSyncState %s: %v", state.FeedName, err)
+				}
+			}
+		}
+
+		for _, tc := range []struct {
+			name      string
+			scoreTime time.Time
+			stale     bool
+		}{
+			{"fresh", now.Add(-12 * time.Hour), false},
+			// A successful EPSS run that re-read an old score file.
+			{"scores from an old model run", now.Add(-4 * 24 * time.Hour), true},
+		} {
+			writeExploitFeeds(tc.scoreTime)
+			results := checkItems(t, f, pkgItem("Packagist", "drupal/core", "8.4.2"))
+			got := results.ExploitData
+			if !sameTime(got.KEVLastSuccessAt, kevSuccess) || !sameTime(got.EPSSLastSuccessAt, epssSuccess) ||
+				strOrEmpty(got.EPSSScoreDate) != tc.scoreTime.Format(time.DateOnly) || got.Stale != tc.stale {
+				t.Errorf("%s: exploit_data = kev %v, epss %v, score date %q, stale %v; want kev %v, epss %v, score date %s, stale %v",
+					tc.name, got.KEVLastSuccessAt, got.EPSSLastSuccessAt, strOrEmpty(got.EPSSScoreDate), got.Stale,
+					kevSuccess, epssSuccess, tc.scoreTime.Format(time.DateOnly), tc.stale)
+			}
+			// Exploit data freshness does not change feed completeness.
+			var names []string
+			for _, status := range results.Feeds {
+				names = append(names, status.Name)
+				if !status.Complete {
+					t.Errorf("%s: feed %s incomplete", tc.name, status.Name)
+				}
+			}
+			if !slices.Equal(names, []string{"ghsa", "nvd", "osv"}) || !results.DataComplete {
+				t.Errorf("%s: feeds %v, data_complete %v; want ghsa, nvd and osv, complete", tc.name, names, results.DataComplete)
+			}
+		}
+	})
+}
+
+// sameTime reports whether got is set and is the instant want.
+func sameTime(got *time.Time, want time.Time) bool {
+	return got != nil && got.Equal(want)
 }
 
 // TestCheckIntegration_GoldenCorpusNoCursors covers the row whose data is the

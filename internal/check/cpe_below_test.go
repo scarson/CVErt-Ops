@@ -471,7 +471,7 @@ func TestEvaluateLeavingOutRowsBelowChangesNoAnswer(t *testing.T) {
 
 			filtered, n := leaveOutBelow(r.keys, r.data)
 			leftOut += n
-			got, err := evaluateItems(newWorkMeter(context.Background()), items, filtered, feedsWith(true), nil, limits)
+			got, err := evaluateItems(newWorkMeter(context.Background()), items, filtered, feedsWith(true), nil, limits, DefaultEPSSThreshold)
 			if err != nil {
 				t.Fatalf("evaluateItems on the filtered rows: %v", err)
 			}

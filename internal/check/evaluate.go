@@ -38,16 +38,18 @@ var errCandidatesMismatch = errors.New("check: candidates do not hold one entry 
 // Evaluate answers every item from data, the rows read for KeysFor(items), with
 // the feeds' completeness and the enrichment rows of the advisories and their
 // CVEs. It makes one work meter for the request and returns the context's error,
-// with no results, as soon as the meter reports one.
+// with no results, as soon as the meter reports one. Affected advisories at or
+// above DefaultEPSSThreshold are epss_high.
 func Evaluate(ctx context.Context, items []Item, data Candidates, feeds map[string]FeedStatus,
 	enrichment map[string]CVEEnrichment) (Results, error) {
-	return EvaluateWithLimits(ctx, items, data, feeds, enrichment, DefaultLimits)
+	return EvaluateWithLimits(ctx, items, data, feeds, enrichment, DefaultLimits, DefaultEPSSThreshold)
 }
 
-// EvaluateWithLimits is Evaluate with the given limits.
+// EvaluateWithLimits is Evaluate with the given limits and the EPSS score at or
+// above which an affected advisory is epss_high.
 func EvaluateWithLimits(ctx context.Context, items []Item, data Candidates, feeds map[string]FeedStatus,
-	enrichment map[string]CVEEnrichment, limits Limits) (Results, error) {
-	return evaluateItems(newWorkMeter(ctx), items, data, feeds, enrichment, limits)
+	enrichment map[string]CVEEnrichment, limits Limits, epssThreshold float64) (Results, error) {
+	return evaluateItems(newWorkMeter(ctx), items, data, feeds, enrichment, limits, epssThreshold)
 }
 
 // itemIdentity is what makes two items the same question: the parsed package or
@@ -59,13 +61,14 @@ type itemIdentity struct {
 }
 
 func evaluateItems(m *workMeter, items []Item, data Candidates, feeds map[string]FeedStatus,
-	enrichment map[string]CVEEnrichment, limits Limits) (Results, error) {
+	enrichment map[string]CVEEnrichment, limits Limits, epssThreshold float64) (Results, error) {
 	keys, uses := keysWithUses(items)
 	if !candidatesMatch(keys, data) {
 		return Results{}, errCandidatesMismatch
 	}
 
-	out := Results{DataComplete: true, Feeds: []FeedStatus{}, Results: make([]ItemResult, len(items))}
+	out := Results{DataComplete: true, Feeds: []FeedStatus{}, PriorityEPSSThreshold: epssThreshold,
+		Results: make([]ItemResult, len(items))}
 	evaluated := map[itemIdentity]ItemResult{}
 	var dependencies []string
 	for i, item := range items {
@@ -77,7 +80,7 @@ func evaluateItems(m *workMeter, items []Item, data Candidates, feeds map[string
 		identity := identityOf(item)
 		res, seen := evaluated[identity]
 		if item.Error != nil || !seen {
-			res = evaluateItem(m, item, uses[i], data, feeds, enrichment, limits)
+			res = evaluateItem(m, item, uses[i], data, feeds, enrichment, limits, epssThreshold)
 			if err := m.Err(); err != nil {
 				return Results{}, err
 			}
@@ -266,10 +269,11 @@ func cnaRowIdentity(row CNARow) string {
 	return strings.Join([]string{row.CVEID, row.Vendor, row.Product, string(versions)}, "\x00")
 }
 
-// evaluateItem answers one item. The caller discards the result when m.Err is
-// non-nil afterwards.
+// evaluateItem answers one item. Its priority is taken from every advisory it
+// lists before the listing is cut to maxListedAdvisories. The caller discards
+// the result when m.Err is non-nil afterwards.
 func evaluateItem(m *workMeter, item Item, use itemKeys, data Candidates, feeds map[string]FeedStatus,
-	enrichment map[string]CVEEnrichment, limits Limits) ItemResult {
+	enrichment map[string]CVEEnrichment, limits Limits, epssThreshold float64) ItemResult {
 	res := ItemResult{Advisories: []Advisory{}, Warnings: []string{}}
 	res.Counts.CannotEvaluateByReason = map[Reason]int{}
 	if item.Error != nil {
@@ -300,7 +304,7 @@ func evaluateItem(m *workMeter, item Item, use itemKeys, data Candidates, feeds 
 			res.Counts.Retracted++
 			continue
 		}
-		adv, out := evaluateAdvisory(m, item, id, a, enrichment, limits)
+		adv, out := evaluateAdvisory(m, item, id, a, enrichment, limits, epssThreshold)
 		if m.Err() != nil {
 			return res
 		}
@@ -318,6 +322,11 @@ func evaluateItem(m *workMeter, item Item, use itemKeys, data Candidates, feeds 
 		res.Advisories = append(res.Advisories, adv)
 	}
 
+	tiers := make([]*string, len(res.Advisories))
+	for i, adv := range res.Advisories {
+		tiers[i] = adv.Priority
+	}
+	res.Priority = itemPriority(tiers...)
 	sortAdvisories(res.Advisories)
 	if len(res.Advisories) > maxListedAdvisories {
 		res.Advisories, res.AdvisoriesTruncated = res.Advisories[:maxListedAdvisories], true
@@ -461,7 +470,7 @@ func dotNetSDKVersion(item Item) bool {
 // so an oversized entry costs no comparisons, and its reason is kept over the
 // nearby-name rule's.
 func evaluateAdvisory(m *workMeter, item Item, id string, a *advisoryRows, enrichment map[string]CVEEnrichment,
-	limits Limits) (Advisory, Outcome) {
+	limits Limits, epssThreshold float64) (Advisory, Outcome) {
 	var out Outcome
 	switch {
 	case len(a.packages)+len(a.cpes)+a.cpesBelow+CNARangeCount(a.cna) > limits.AdvisoryRanges:
@@ -502,6 +511,7 @@ func evaluateAdvisory(m *workMeter, item Item, id string, a *advisoryRows, enric
 	own := enrichment[id]
 	adv.Severity, adv.CVSSv3Score = own.Severity, own.CVSSv3Score
 	adv.InCISAKEV, adv.EPSSScore = exploitData(adv.CVEIDs, enrichment)
+	adv.Priority = advisoryPriority(adv.Verdict, adv.CVEIDs, enrichment, epssThreshold)
 	return adv, out
 }
 

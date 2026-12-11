@@ -243,7 +243,7 @@ func run(t *testing.T, items []Item, r *testRows) Results {
 func runWith(t *testing.T, m *workMeter, items []Item, r *testRows, feeds map[string]FeedStatus,
 	enrichment map[string]CVEEnrichment, limits Limits) Results {
 	t.Helper()
-	got, err := evaluateItems(m, items, r.data, feeds, enrichment, limits)
+	got, err := evaluateItems(m, items, r.data, feeds, enrichment, limits, DefaultEPSSThreshold)
 	if err != nil {
 		t.Fatalf("evaluateItems: %v", err)
 	}
@@ -1257,6 +1257,130 @@ func TestEvaluateListing(t *testing.T) {
 	})
 }
 
+// TestEvaluatePriority checks each listed advisory's tier, the item's tier as
+// the highest of its advisories', and the threshold echoed in the results.
+func TestEvaluatePriority(t *testing.T) {
+	t.Parallel()
+	const cveF = "CVE-2026-0006"
+	enrichment := map[string]CVEEnrichment{
+		cveA: {InCISAKEV: true, KEVRansomwareUse: true},
+		cveB: {InCISAKEV: true},
+		cveC: {EPSSScore: ptr(0.5)},
+		cveD: {EPSSScore: ptr(0.05)},
+		cveE: {InCISAKEV: true, KEVRansomwareUse: true, EPSSScore: ptr(0.9)},
+		cveF: {InCISAKEV: true, KEVRansomwareUse: true},
+	}
+	allTiers := []PackageRow{
+		affectedPkg(cveD), affectedPkg(cveC), affectedPkg(cveB), affectedPkg(cveA), cannotPkg(cveE), clearPkg(cveF),
+	}
+	tiersOf := func(r ItemResult) map[string]any {
+		got := map[string]any{}
+		for _, a := range r.Advisories {
+			got[a.AdvisoryID] = deref(a.Priority)
+		}
+		return got
+	}
+
+	t.Run("each tier, highest first", func(t *testing.T) {
+		t.Parallel()
+		items := parseItems(npmItem)
+		r := rowsFor(t, items).packages("npm", "pkg", allTiers...)
+		got := runWith(t, newWorkMeter(context.Background()), items, r, feedsWith(true), enrichment, DefaultLimits)
+		res := got.Results[0]
+		want := map[string]any{
+			cveA: PriorityKEVRansomware, cveB: PriorityKEV, cveC: PriorityEPSSHigh, cveD: PriorityOther, cveE: nil,
+		}
+		if tiers := tiersOf(res); !reflect.DeepEqual(tiers, want) {
+			t.Errorf("advisory tiers = %v, want %v", tiers, want)
+		}
+		if listed := summarize(t, res).listed; !slices.Equal(listed, []string{cveA, cveB, cveC, cveD, cveE}) {
+			t.Errorf("listed = %v, want tier order with the advisory that cannot be evaluated last", listed)
+		}
+		if deref(res.Priority) != PriorityKEVRansomware {
+			t.Errorf("item priority = %v, want %s", deref(res.Priority), PriorityKEVRansomware)
+		}
+		if got.PriorityEPSSThreshold != DefaultEPSSThreshold {
+			t.Errorf("priority_epss_threshold = %v, want %v", got.PriorityEPSSThreshold, DefaultEPSSThreshold)
+		}
+	})
+
+	t.Run("item tier is the highest of its advisories", func(t *testing.T) {
+		t.Parallel()
+		items := parseItems(npmItem)
+		r := rowsFor(t, items).packages("npm", "pkg", affectedPkg(cveD), affectedPkg(cveC), cannotPkg(cveE))
+		res := runWith(t, newWorkMeter(context.Background()), items, r, feedsWith(true), enrichment, DefaultLimits).Results[0]
+		if deref(res.Priority) != PriorityEPSSHigh {
+			t.Errorf("item priority = %v, want %s", deref(res.Priority), PriorityEPSSHigh)
+		}
+	})
+
+	t.Run("items with no affected advisory have none", func(t *testing.T) {
+		t.Parallel()
+		items := parseItems(npmItem, widgetItem, RawItem{Ecosystem: "npm"})
+		r := rowsFor(t, items).packages("npm", "pkg", cannotPkg(cveE), clearPkg(cveF)).overflowCPEs("acme", "widget")
+		got := runWith(t, newWorkMeter(context.Background()), items, r, feedsWith(true), enrichment, DefaultLimits).Results
+		for i, wantStatus := range []string{StatusUnresolved, StatusCannotEvaluate, StatusInvalid} {
+			if got[i].Status != wantStatus || got[i].Priority != nil {
+				t.Errorf("item %d: status %s, priority %v; want %s with no priority", i, got[i].Status, deref(got[i].Priority), wantStatus)
+			}
+		}
+	})
+
+	t.Run("the given threshold decides epss_high", func(t *testing.T) {
+		t.Parallel()
+		for _, tt := range []struct {
+			threshold  float64
+			cveC, cveD string
+		}{
+			{threshold: 0.5, cveC: PriorityEPSSHigh, cveD: PriorityOther},
+			{threshold: 0.6, cveC: PriorityOther, cveD: PriorityOther},
+			{threshold: 0.05, cveC: PriorityEPSSHigh, cveD: PriorityEPSSHigh},
+		} {
+			items := parseItems(npmItem)
+			r := rowsFor(t, items).packages("npm", "pkg", affectedPkg(cveC), affectedPkg(cveD))
+			got, err := evaluateItems(newWorkMeter(context.Background()), items, r.data, feedsWith(true), enrichment, DefaultLimits, tt.threshold)
+			if err != nil {
+				t.Fatalf("evaluateItems: %v", err)
+			}
+			want := map[string]any{cveC: tt.cveC, cveD: tt.cveD}
+			if tiers := tiersOf(got.Results[0]); !reflect.DeepEqual(tiers, want) {
+				t.Errorf("threshold %v: advisory tiers = %v, want %v", tt.threshold, tiers, want)
+			}
+			if got.PriorityEPSSThreshold != tt.threshold {
+				t.Errorf("priority_epss_threshold = %v, want %v", got.PriorityEPSSThreshold, tt.threshold)
+			}
+		}
+	})
+}
+
+// TestEvaluatePriorityBeforeTruncation checks that the tier leads the listing
+// of an item with more advisories than are listed: a kev_ransomware advisory
+// that every later key would place after 101 others is listed first, and it
+// sets the item's tier.
+func TestEvaluatePriorityBeforeTruncation(t *testing.T) {
+	t.Parallel()
+	const ransomware = "CVE-2026-9999"
+	enrichment := map[string]CVEEnrichment{ransomware: {InCISAKEV: true, KEVRansomwareUse: true}}
+	rows := []PackageRow{affectedPkg(ransomware)}
+	for i := range 101 {
+		id := fmt.Sprintf("CVE-2026-1%03d", i)
+		enrichment[id] = CVEEnrichment{InCISAKEV: true, CVSSv3Score: ptr(9.8), EPSSScore: ptr(0.9)}
+		rows = append(rows, affectedPkg(id))
+	}
+	items := parseItems(npmItem)
+	r := rowsFor(t, items).packages("npm", "pkg", rows...)
+	got := runWith(t, newWorkMeter(context.Background()), items, r, feedsWith(true), enrichment, DefaultLimits).Results[0]
+	if len(got.Advisories) != 100 || !got.AdvisoriesTruncated || got.Counts.Affected != 102 {
+		t.Fatalf("listed %d, truncated %v, affected %d; want 100, true, 102", len(got.Advisories), got.AdvisoriesTruncated, got.Counts.Affected)
+	}
+	if deref(got.Priority) != PriorityKEVRansomware {
+		t.Errorf("item priority = %v, want %s", deref(got.Priority), PriorityKEVRansomware)
+	}
+	if first := got.Advisories[0]; first.AdvisoryID != ransomware || deref(first.Priority) != PriorityKEVRansomware {
+		t.Errorf("first listed = %s (%v), want %s (%s)", first.AdvisoryID, deref(first.Priority), ransomware, PriorityKEVRansomware)
+	}
+}
+
 func TestEvaluateMatchedRangesCap(t *testing.T) {
 	t.Parallel()
 	for _, n := range []int{20, 25} {
@@ -1277,7 +1401,7 @@ func TestEvaluateMatchedRangesCap(t *testing.T) {
 
 // TestEvaluateAdvisoryFields checks a listed advisory's fields: severity and
 // CVSS from its own row, KEV and EPSS from its cve_ids rows (null when it has
-// none), and the fix only for an Affected advisory.
+// none), and the fix and priority only for an Affected advisory.
 func TestEvaluateAdvisoryFields(t *testing.T) {
 	t.Parallel()
 	items := parseItems(ubuntuItem, npmItem)
@@ -1301,12 +1425,13 @@ func TestEvaluateAdvisoryFields(t *testing.T) {
 			FixedVersion: &fix, FixMajor: ptr("same"), FixEcosystem: ptr("Ubuntu:26.04:LTS"),
 			MatchedRanges:      []MatchedRange{{Evidence: "package_range", Ecosystem: "Ubuntu:26.04:LTS", Introduced: "0", Fixed: fix}},
 			MatchedRangesTotal: 1, Severity: ptr("medium"), CVSSv3Score: ptr(5.3), EPSSScore: ptr(0.4), InCISAKEV: ptr(true),
+			Priority: ptr(PriorityKEV),
 		},
 		{
 			AdvisoryID: "USN-8948-1", CVEIDs: []string{}, Verdict: VerdictAffected,
 			FixedVersion: &fix, FixMajor: ptr("same"), FixEcosystem: ptr("Ubuntu:26.04:LTS"),
 			MatchedRanges:      []MatchedRange{{Evidence: "package_range", Ecosystem: "Ubuntu:26.04:LTS", Introduced: "0", Fixed: fix}},
-			MatchedRangesTotal: 1, Severity: ptr("low"),
+			MatchedRangesTotal: 1, Severity: ptr("low"), Priority: ptr(PriorityOther),
 		},
 	}
 	if !reflect.DeepEqual(got.Results[0].Advisories, wantDistro) {
@@ -1790,7 +1915,7 @@ func TestEvaluateCancelledPartway(t *testing.T) {
 			cancel()
 		}
 	}
-	got, err := evaluateItems(m, items, r.data, feedsWith(true), nil, DefaultLimits)
+	got, err := evaluateItems(m, items, r.data, feedsWith(true), nil, DefaultLimits, DefaultEPSSThreshold)
 	if !errors.Is(err, context.Canceled) {
 		t.Errorf("err = %v, want context.Canceled", err)
 	}
@@ -1892,14 +2017,15 @@ func TestEvaluateJSON(t *testing.T) {
 			"CVE-2026-111497": {Severity: ptr("HIGH"), CVSSv3Score: ptr(7.5), EPSSScore: ptr(0.01)},
 		}
 		got := runWith(t, newWorkMeter(context.Background()), items, r, feeds, enrichment, DefaultLimits)
-		want := `{"data_complete":true,"feeds":[{"name":"nvd","complete":true,"last_success_at":"2026-11-08T10:15:00Z"}],` +
-			`"results":[{"index":0,"id":"runner-node","status":"affected","reason":null,` +
+		want := `{"data_complete":true,"feeds":[{"name":"nvd","complete":true,"last_success_at":"2026-11-08T10:15:00Z"}],"priority_epss_threshold":0.1,` +
+			`"exploit_data":{"kev_last_success_at":null,"epss_last_success_at":null,"epss_score_date":null,"stale":false},` +
+			`"results":[{"index":0,"id":"runner-node","status":"affected","reason":null,"priority":"other",` +
 			`"component":{"kind":"product","part":"a","vendor":"nodejs","product":"node.js","version":"24.22.0"},` +
 			`"data_complete":true,"counts":{"affected":1,"cannot_evaluate":0,"not_affected":0,"retracted":0,"cannot_evaluate_by_reason":{}},` +
 			`"advisories":[{"advisory_id":"CVE-2026-111497","cve_ids":["CVE-2026-111497"],"verdict":"affected","reason":null,` +
 			`"fixed_version":"24.22.1","fix_major":"same","fix_ecosystem":null,` +
 			`"matched_ranges":[{"evidence":"nvd_cpe","cpe":"cpe:2.3:a:nodejs:node.js:*:*:*:*:-:*:*:*","introduced":"23.0.0","fixed":"24.22.1"}],` +
-			`"matched_ranges_total":1,"severity":"HIGH","cvss_v3_score":7.5,"epss_score":0.01,"in_cisa_kev":false}],` +
+			`"matched_ranges_total":1,"severity":"HIGH","cvss_v3_score":7.5,"epss_score":0.01,"in_cisa_kev":false,"priority":"other"}],` +
 			`"advisories_truncated":false,"warnings":[],"error":null}]}`
 		if s := jsonOf(t, got); s != want {
 			t.Errorf("JSON =\n%s\nwant\n%s", s, want)
@@ -1910,11 +2036,11 @@ func TestEvaluateJSON(t *testing.T) {
 		t.Parallel()
 		items := parseItems(RawItem{Ecosystem: "Ubuntu:26.04:LTS", Name: "php8.5", Version: "8.5.4-0ubuntu1.4"}, RawItem{Ecosystem: "npm"})
 		got := runWith(t, newWorkMeter(context.Background()), items, rowsFor(t, items), feeds, nil, DefaultLimits)
-		want := `[{"index":0,"id":null,"status":"cannot_evaluate","reason":"data_incomplete",` +
+		want := `[{"index":0,"id":null,"status":"cannot_evaluate","reason":"data_incomplete","priority":null,` +
 			`"component":{"kind":"package","ecosystem":"Ubuntu:26.04:LTS","name":"php8.5","version":"8.5.4-0ubuntu1.4"},` +
 			`"data_complete":false,"counts":{"affected":0,"cannot_evaluate":0,"not_affected":0,"retracted":0,"cannot_evaluate_by_reason":{}},` +
 			`"advisories":[],"advisories_truncated":false,"warnings":[],"error":null},` +
-			`{"index":1,"id":null,"status":"invalid","reason":null,"component":null,"data_complete":false,` +
+			`{"index":1,"id":null,"status":"invalid","reason":null,"priority":null,"component":null,"data_complete":false,` +
 			`"counts":{"affected":0,"cannot_evaluate":0,"not_affected":0,"retracted":0,"cannot_evaluate_by_reason":{}},"advisories":[],` +
 			`"advisories_truncated":false,"warnings":[],` +
 			`"error":{"code":"invalid_form","message":"` + itemErrorMessages["invalid_form"] + `"}}]`
@@ -1951,12 +2077,12 @@ func TestEvaluateItemOverLimitGroupsNoRows(t *testing.T) { //nolint:paralleltest
 		"a key over its limit":     {overflowed.data, Limits{ItemRows: 1 << 30, AdvisoryRanges: 1000}},
 	} {
 		m := newWorkMeter(context.Background())
-		res := evaluateItem(m, items[0], uses[0], c.data, feeds, nil, c.limits)
+		res := evaluateItem(m, items[0], uses[0], c.data, feeds, nil, c.limits, DefaultEPSSThreshold)
 		if res.Reason == nil || *res.Reason != ReasonTooManyCandidates {
 			t.Fatalf("%s: status %s, reason %v; want too_many_candidates", name, res.Status, res.Reason)
 		}
 		allocs := testing.AllocsPerRun(5, func() {
-			evaluateItem(m, items[0], uses[0], c.data, feeds, nil, c.limits)
+			evaluateItem(m, items[0], uses[0], c.data, feeds, nil, c.limits, DefaultEPSSThreshold)
 		})
 		if allocs > 50 {
 			t.Errorf("%s: %.0f allocations per answer, want a few, however many rows its keys hold", name, allocs)

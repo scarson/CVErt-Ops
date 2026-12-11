@@ -47,7 +47,7 @@ func TestDryRunUnsaved_MatchesSavedRule(t *testing.T) {
 	// since and per_week depend on the time of each request; checkLookback covered them.
 	saved.Lookback.Since, unsaved.Lookback.Since = "", ""
 	saved.Lookback.PerWeek, unsaved.Lookback.PerWeek = nil, nil
-	if !reflectDeepEqualJSON(t, saved, unsaved) {
+	if !sameJSON(t, saved, unsaved) {
 		t.Errorf("unsaved dry-run = %+v, want the saved rule's %+v", unsaved, saved)
 	}
 	if unsaved.MatchCount != 5 {
@@ -76,8 +76,8 @@ func TestDryRunUnsaved_MatchesSavedRule(t *testing.T) {
 	}
 }
 
-// reflectDeepEqualJSON reports whether a and b encode to the same JSON.
-func reflectDeepEqualJSON(t *testing.T, a, b any) bool {
+// sameJSON reports whether a and b encode to the same JSON.
+func sameJSON(t *testing.T, a, b any) bool {
 	t.Helper()
 	ja, errA := json.Marshal(a)
 	jb, errB := json.Marshal(b)

@@ -390,6 +390,49 @@ func (q *Queries) GetCVECNAAffected(ctx context.Context, cveID string) ([]CveCna
 	return items, nil
 }
 
+const getCVEFixFirstSeen = `-- name: GetCVEFixFirstSeen :many
+SELECT ecosystem, package_name, fixed_version, first_seen_at
+FROM cve_fix_first_seen
+WHERE cve_id = $1
+ORDER BY ecosystem, package_name, fixed_version
+`
+
+type GetCVEFixFirstSeenRow struct {
+	Ecosystem    string
+	PackageName  string
+	FixedVersion string
+	FirstSeenAt  sql.NullTime
+}
+
+// first_seen_at is NULL for a fix that was stored before tracking began.
+func (q *Queries) GetCVEFixFirstSeen(ctx context.Context, cveID string) ([]GetCVEFixFirstSeenRow, error) {
+	rows, err := q.db.QueryContext(ctx, getCVEFixFirstSeen, cveID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []GetCVEFixFirstSeenRow
+	for rows.Next() {
+		var i GetCVEFixFirstSeenRow
+		if err := rows.Scan(
+			&i.Ecosystem,
+			&i.PackageName,
+			&i.FixedVersion,
+			&i.FirstSeenAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const getCVEReferences = `-- name: GetCVEReferences :many
 SELECT id, cve_id, url, url_canonical, tags FROM cve_references WHERE cve_id = $1 ORDER BY url_canonical
 `
@@ -631,6 +674,40 @@ func (q *Queries) InsertCPEMatch(ctx context.Context, arg InsertCPEMatchParams) 
 		arg.VersionEndIncluding,
 		arg.VersionEndExcluding,
 		arg.Vulnerable,
+	)
+	return err
+}
+
+const insertCVEFixFirstSeen = `-- name: InsertCVEFixFirstSeen :exec
+INSERT INTO cve_fix_first_seen (cve_id, ecosystem, package_name, fixed_version)
+SELECT $1::text, f.ecosystem, f.package_name, f.fixed_version
+FROM (
+    SELECT unnest($2::text[])     AS ecosystem,
+           unnest($3::text[])  AS package_name,
+           unnest($4::text[]) AS fixed_version
+) AS f
+WHERE f.fixed_version <> ''
+ON CONFLICT (cve_id, fix_key) DO NOTHING
+`
+
+type InsertCVEFixFirstSeenParams struct {
+	CveID         string
+	Ecosystems    []string
+	PackageNames  []string
+	FixedVersions []string
+}
+
+// Records the first sighting of each distribution fix of one CVE, dated now().
+// ecosystems[i], package_names[i] and fixed_versions[i] describe one fix, so the
+// arrays must have equal lengths. A fix already recorded keeps its first_seen_at,
+// NULL included, a fix listed twice is recorded once, and an empty fixed version
+// is skipped.
+func (q *Queries) InsertCVEFixFirstSeen(ctx context.Context, arg InsertCVEFixFirstSeenParams) error {
+	_, err := q.db.ExecContext(ctx, insertCVEFixFirstSeen,
+		arg.CveID,
+		pq.Array(arg.Ecosystems),
+		pq.Array(arg.PackageNames),
+		pq.Array(arg.FixedVersions),
 	)
 	return err
 }

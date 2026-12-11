@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/scarson/cvert-ops/internal/feed"
+	"github.com/scarson/cvert-ops/internal/merge"
 	generated "github.com/scarson/cvert-ops/internal/store/generated"
 	"github.com/scarson/cvert-ops/internal/testutil"
 )
@@ -270,6 +271,62 @@ func TestIngest_CollisionMovesFixFirstSeenKeepingEarliest(t *testing.T) {
 		}
 		if g.Valid != w.Valid || !g.Time.Equal(w.Time) {
 			t.Errorf("%s: first_seen_at %v, want %v", name, g, w)
+		}
+	}
+}
+
+// The CVE ID move of first-seen rows runs as cvert_ops_app, whose privileges come
+// only from migration GRANTs. The collision moves a row, deletes the old ID's rows,
+// and updates a target row that a moved row conflicts with, so it needs SELECT,
+// INSERT, UPDATE and DELETE on cve_fix_first_seen.
+func TestIngest_CollisionMovesFixFirstSeen_AsAppRole(t *testing.T) {
+	t.Parallel()
+	s := testutil.NewTestDB(t)
+	ctx := context.Background()
+	const native, cve = "DEBIAN-native-30103", "CVE-2026-30103"
+	fix := func(name string) feed.AffectedPackage {
+		return feed.AffectedPackage{Ecosystem: "Debian:12", PackageName: name, Introduced: "0", Fixed: "1.0-1"}
+	}
+	ingest := func(patch feed.CanonicalPatch) {
+		t.Helper()
+		if err := merge.Ingest(ctx, s.AppStore, patch, merge.SourceOSV); err != nil {
+			t.Fatalf("Ingest(%s) as the application role: %v", patch.CVEID, err)
+		}
+	}
+	oldAdvisory := feed.CanonicalPatch{CVEID: native, SourceID: native,
+		AffectedPackages: []feed.AffectedPackage{fix("only-old"), fix("both")}}
+	ingest(oldAdvisory)
+	ingest(feed.CanonicalPatch{CVEID: cve, SourceID: "DEBIAN-" + cve,
+		AffectedPackages: []feed.AffectedPackage{fix("both"), fix("only-target")}})
+
+	t2020 := sql.NullTime{Time: time.Date(2020, 1, 1, 0, 0, 0, 0, time.UTC), Valid: true}
+	t2021 := sql.NullTime{Time: time.Date(2021, 1, 1, 0, 0, 0, 0, time.UTC), Valid: true}
+	setFixFirstSeen(t, s, native, "only-old", t2021)
+	setFixFirstSeen(t, s, native, "both", t2020)
+	setFixFirstSeen(t, s, cve, "both", t2021)
+	setFixFirstSeen(t, s, cve, "only-target", t2021)
+
+	oldAdvisory.CVEID = cve
+	ingest(oldAdvisory)
+
+	if rows := fixFirstSeenRows(t, s, native); len(rows) != 0 {
+		t.Errorf("%d rows left under %s", len(rows), native)
+	}
+	got := map[string]sql.NullTime{}
+	for _, r := range fixFirstSeenRows(t, s, cve) {
+		got[r.PackageName] = r.FirstSeenAt
+	}
+	want := map[string]sql.NullTime{
+		"only-old":    t2021,
+		"both":        t2020, // the moved sighting is earlier and replaces the target's
+		"only-target": t2021,
+	}
+	if len(got) != len(want) {
+		t.Errorf("rows under %s: %v, want %v", cve, got, want)
+	}
+	for name, w := range want {
+		if g, ok := got[name]; !ok || !g.Valid || !g.Time.Equal(w.Time) {
+			t.Errorf("%s: first_seen_at %v (row present %v), want %v", name, g, ok, w)
 		}
 	}
 }

@@ -1,0 +1,519 @@
+// ABOUTME: Builds the fix-status view of one CVE, per distribution release, from its stored OSV rows,
+// ABOUTME: Red Hat enrichment and first-seen rows. A pure function: the caller reads the rows and passes the time.
+package fixstatus
+
+import (
+	"cmp"
+	"encoding/json"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/scarson/cvert-ops/internal/check"
+	"github.com/scarson/cvert-ops/internal/ecosystem"
+	"github.com/scarson/cvert-ops/internal/feed"
+)
+
+// Source is the feed a package entry comes from. It is also the name reported
+// in sources_unavailable when that feed's stored data cannot be parsed.
+type Source string
+
+// Sources of package entries.
+const (
+	// SourceOSV: OSV advisories, stored as cve_sources rows.
+	SourceOSV Source = "osv"
+	// SourceRedHat: the Red Hat Security Data API, stored as the Red Hat
+	// cve_vendor_enrichment row.
+	SourceRedHat Source = "redhat"
+)
+
+// PackageKind says whether a package entry names a binary or a source package.
+type PackageKind string
+
+// Package kinds. OSV distribution rows name binary packages, and Red Hat's
+// package_state and affected_release name source packages, so an entry's kind
+// follows from its source.
+const (
+	PackageKindBinary PackageKind = "binary"
+	PackageKindSource PackageKind = "source"
+)
+
+// DateSource says where a fix date comes from.
+type DateSource string
+
+// Fix date sources, in the order they are tried.
+const (
+	// DateSourceDistributionAdvisory: the published date of a distribution fix
+	// advisory (check.IsFixAdvisory), or Red Hat's release_date.
+	DateSourceDistributionAdvisory DateSource = "distribution_advisory"
+	// DateSourceFirstSeen: the time CVErt Ops first stored the fix.
+	DateSourceFirstSeen DateSource = "first_seen"
+	// DateSourceUnknown: no date, including a fix stored before first-seen
+	// tracking began.
+	DateSourceUnknown DateSource = "unknown"
+)
+
+// Input is the stored data of one CVE that its fix-status view is built from.
+type Input struct {
+	CVEID string
+	// CVEStatus is cves.status; nil when the column is NULL.
+	CVEStatus *string
+	// Published is cves.date_published; nil when the column is NULL.
+	Published *time.Time
+	// OSVSources are the osv feed's cve_sources rows of the CVE and of its
+	// per-CVE tracker records (check.TrackerIDsFor), withdrawn rows included.
+	OSVSources []SourceRow
+	// RedHatEnrichment is the Red Hat cve_vendor_enrichment row's enrichment
+	// JSON; nil or empty when the CVE has no such row.
+	RedHatEnrichment []byte
+	// FirstSeen are the cve_fix_first_seen rows of the CVE and of its tracker
+	// records.
+	FirstSeen []FirstSeenRow
+}
+
+// SourceRow is one cve_sources row.
+type SourceRow struct {
+	// SourceID is the row's source_id: the advisory ID.
+	SourceID string
+	// NormalizedJSON is the row's normalized_json, a marshalled feed.CanonicalPatch.
+	NormalizedJSON []byte
+}
+
+// FirstSeenRow is one cve_fix_first_seen row.
+type FirstSeenRow struct {
+	Ecosystem    string
+	PackageName  string
+	FixedVersion string
+	// FirstSeenAt is nil when the fix was stored before tracking began.
+	FirstSeenAt *time.Time
+}
+
+// Response is the fix-status view of one CVE.
+type Response struct {
+	CVEID              string     `json:"cve_id"`
+	CVEStatus          *string    `json:"cve_status"`
+	Published          *time.Time `json:"published"`
+	Releases           []Release  `json:"releases"`
+	SourcesUnavailable []string   `json:"sources_unavailable"`
+}
+
+// Release is the fix status of one distribution release, one ecosystem such as
+// "Debian:12" or "Ubuntu:Pro:FIPS-updates:22.04:LTS".
+type Release struct {
+	// Distribution is the ecosystem before its first colon.
+	Distribution string `json:"distribution"`
+	// Release is the ecosystem after its first colon; "" when it has none.
+	Release   string `json:"release"`
+	Ecosystem string `json:"ecosystem"`
+	// Status is the worst of the packages' statuses (Worst).
+	Status Status `json:"status"`
+	// ListsFixesOnly is true for a distribution whose feed lists only issued
+	// fixes, so a package it does not list is not shown to be unaffected.
+	ListsFixesOnly bool      `json:"lists_fixes_only"`
+	Packages       []Package `json:"packages"`
+	// DaysUnfixed is the number of whole days from the CVE's publication to
+	// now, for a release whose status is affected_no_fix, under_investigation
+	// or fix_deferred; null otherwise or when the CVE has no published date.
+	DaysUnfixed *int `json:"days_unfixed"`
+}
+
+// Package is one package entry of a release: one source's statement about one
+// package with one status and fixed version.
+type Package struct {
+	Name        string      `json:"name"`
+	PackageKind PackageKind `json:"package_kind"`
+	Source      Source      `json:"source"`
+	Status      Status      `json:"status"`
+	// FixedVersion, FixedAt and FixedAtSource are null unless Status is fixed.
+	// FixedAt is null with FixedAtSource "unknown" when a fix has no date.
+	FixedVersion  *string     `json:"fixed_version"`
+	FixedAt       *time.Time  `json:"fixed_at"`
+	FixedAtSource *DateSource `json:"fixed_at_source"`
+	// AdvisoryIDs are the advisories that state this entry, sorted.
+	AdvisoryIDs []string `json:"advisory_ids"`
+}
+
+// redHatEnrichment is the part of the Red Hat adapter's stored enrichment JSON
+// that gives fix status (internal/feed/redhat buildVendorEnrichment).
+type redHatEnrichment struct {
+	AffectedRelease []struct {
+		Advisory string `json:"advisory"`
+		CPE      string `json:"cpe"`
+		Package  string `json:"package"`
+		// ReleaseDate is RFC 3339; the key is absent when Red Hat sent no date.
+		ReleaseDate string `json:"release_date"`
+	} `json:"affected_release"`
+	PackageState []struct {
+		CPE         string `json:"cpe"`
+		PackageName string `json:"package_name"`
+		FixState    string `json:"fix_state"`
+	} `json:"package_state"`
+}
+
+// redHatCPEPrefixes are the CPE prefixes of Red Hat products. The rest of the
+// CPE is the product and release, as OSV's Red Hat ecosystems name them after
+// "Red Hat:" (enterprise_linux:9::baseos).
+var redHatCPEPrefixes = []string{"cpe:/o:redhat:", "cpe:/a:redhat:"}
+
+// entryKey identifies one package entry. Entries from different sources are
+// never merged, even for one package name.
+type entryKey struct {
+	ecosystem    string
+	source       Source
+	foldedName   string
+	status       Status
+	fixedVersion string
+}
+
+// entry collects the statements that make one package entry.
+type entry struct {
+	// name is the bytewise smallest spelling the sources used, so the
+	// answer does not depend on row order.
+	name        string
+	advisoryIDs map[string]bool
+	// fixDate is the earliest distribution advisory date of the fix.
+	fixDate *time.Time
+}
+
+type entries map[entryKey]*entry
+
+// add records one statement. advisoryID "" adds no advisory; fixDate nil adds
+// no date.
+func (es entries) add(key entryKey, name, advisoryID string, fixDate *time.Time) {
+	e, ok := es[key]
+	if !ok {
+		e = &entry{name: name, advisoryIDs: map[string]bool{}}
+		es[key] = e
+	}
+	e.name = min(e.name, name)
+	if advisoryID != "" {
+		e.advisoryIDs[advisoryID] = true
+	}
+	if fixDate != nil && (e.fixDate == nil || fixDate.Before(*e.fixDate)) {
+		e.fixDate = fixDate
+	}
+}
+
+// Assemble returns the fix-status view of a CVE from its stored data. now is
+// the time days_unfixed counts to.
+//
+// A rejected or withdrawn CVE has no releases. Otherwise each distribution
+// ecosystem in the OSV rows or Red Hat enrichment gives one release; other
+// ecosystems are ignored, and withdrawn OSV rows contribute nothing, as in the
+// merge. A source whose stored JSON cannot be parsed is named in
+// sources_unavailable, and the rest of the answer is still returned. Releases
+// are ordered by distribution, then release, bytewise; packages by name, then
+// source, status and fixed version.
+func Assemble(in Input, now time.Time) Response {
+	resp := Response{
+		CVEID:              in.CVEID,
+		CVEStatus:          in.CVEStatus,
+		Published:          in.Published,
+		Releases:           []Release{},
+		SourcesUnavailable: []string{},
+	}
+	if in.CVEStatus != nil && isRetired(*in.CVEStatus) {
+		return resp
+	}
+
+	es := entries{}
+	if !addOSV(es, in.OSVSources) {
+		resp.SourcesUnavailable = append(resp.SourcesUnavailable, string(SourceOSV))
+	}
+	if !addRedHat(es, in.RedHatEnrichment) {
+		resp.SourcesUnavailable = append(resp.SourcesUnavailable, string(SourceRedHat))
+	}
+	slices.Sort(resp.SourcesUnavailable)
+
+	firstSeen := indexFirstSeen(in.FirstSeen)
+	byEcosystem := map[string][]Package{}
+	for key, e := range es {
+		byEcosystem[key.ecosystem] = append(byEcosystem[key.ecosystem], buildPackage(key, e, firstSeen))
+	}
+
+	for eco, pkgs := range byEcosystem {
+		slices.SortFunc(pkgs, comparePackages)
+		statuses := make([]Status, len(pkgs))
+		for i, p := range pkgs {
+			statuses[i] = p.Status
+		}
+		status := Worst(statuses)
+		dist, rel := splitEcosystem(eco)
+		resp.Releases = append(resp.Releases, Release{
+			Distribution:   dist,
+			Release:        rel,
+			Ecosystem:      eco,
+			Status:         status,
+			ListsFixesOnly: ecosystem.ListsFixesOnly(eco),
+			Packages:       pkgs,
+			DaysUnfixed:    daysUnfixed(status, in.Published, now),
+		})
+	}
+	slices.SortFunc(resp.Releases, func(a, b Release) int {
+		return cmp.Or(
+			strings.Compare(a.Distribution, b.Distribution),
+			strings.Compare(a.Release, b.Release),
+			strings.Compare(a.Ecosystem, b.Ecosystem),
+		)
+	})
+	return resp
+}
+
+// isRetired reports whether a cves.status value is rejected or withdrawn. Feeds
+// send mixed case, so the comparison ignores case.
+func isRetired(status string) bool {
+	s := strings.ToLower(status)
+	return s == "rejected" || s == "withdrawn"
+}
+
+// addOSV adds the distribution ranges of the live OSV rows. It returns false if
+// any row's JSON cannot be parsed; the other rows are still added.
+//
+// A row's published date dates a fix only when the row is a distribution fix
+// advisory (check.IsFixAdvisory). A per-CVE tracker record or a CVE record
+// carries the CVE's date, not the fix's, so it never dates a fix.
+func addOSV(es entries, rows []SourceRow) bool {
+	ok := true
+	for _, row := range rows {
+		var patch feed.CanonicalPatch
+		if err := json.Unmarshal(row.NormalizedJSON, &patch); err != nil {
+			ok = false
+			continue
+		}
+		if patch.IsWithdrawn {
+			continue
+		}
+		isFixAdvisory := check.IsFixAdvisory(row.SourceID)
+		for _, ap := range patch.AffectedPackages {
+			if !ecosystem.IsDistro(ap.Ecosystem) {
+				continue
+			}
+			status := FromRange(ap.Fixed, ap.LastAffected)
+			key := entryKey{
+				ecosystem:  ap.Ecosystem,
+				source:     SourceOSV,
+				foldedName: ecosystem.FoldPackageName(ap.Ecosystem, ap.PackageName),
+				status:     status,
+			}
+			var fixDate *time.Time
+			if status == StatusFixed {
+				key.fixedVersion = ap.Fixed
+				if isFixAdvisory {
+					fixDate = patch.DatePublished
+				}
+			}
+			es.add(key, ap.PackageName, row.SourceID, fixDate)
+		}
+	}
+	return ok
+}
+
+// addRedHat adds the Red Hat enrichment's affected_release and package_state
+// entries. It returns false if the JSON cannot be parsed. raw empty means the
+// CVE has no Red Hat row.
+//
+// An entry whose CPE is not a Red Hat product CPE (redHatEcosystem) is skipped,
+// since it names no release. An affected_release entry is a fix; its
+// release_date dates it whatever the advisory type (RHSA, RHBA, RHEA), and a
+// date that does not parse counts as no date. An affected_release package that
+// is not name-epoch:version-release (parseNEVRA), such as a container image
+// digest, keeps its whole string as the name and is fixed_version_unknown: Red
+// Hat shipped a fix, but its version cannot be read, so the release is not shown
+// as fixed on it.
+func addRedHat(es entries, raw []byte) bool {
+	if len(raw) == 0 {
+		return true
+	}
+	var rh redHatEnrichment
+	if err := json.Unmarshal(raw, &rh); err != nil {
+		return false
+	}
+	for _, ar := range rh.AffectedRelease {
+		eco, ok := redHatEcosystem(ar.CPE)
+		if !ok {
+			continue
+		}
+		name, fixed, ok := parseNEVRA(ar.Package)
+		if !ok {
+			key := entryKey{ecosystem: eco, source: SourceRedHat, foldedName: ecosystem.FoldPackageName(eco, ar.Package), status: StatusFixedVersionUnknown}
+			es.add(key, ar.Package, ar.Advisory, nil)
+			continue
+		}
+		var fixDate *time.Time
+		if t, err := time.Parse(time.RFC3339, ar.ReleaseDate); err == nil {
+			fixDate = &t
+		}
+		key := entryKey{ecosystem: eco, source: SourceRedHat, foldedName: ecosystem.FoldPackageName(eco, name), status: StatusFixed, fixedVersion: fixed}
+		es.add(key, name, ar.Advisory, fixDate)
+	}
+	for _, ps := range rh.PackageState {
+		eco, ok := redHatEcosystem(ps.CPE)
+		if !ok {
+			continue
+		}
+		key := entryKey{ecosystem: eco, source: SourceRedHat, foldedName: ecosystem.FoldPackageName(eco, ps.PackageName), status: FromRedHatFixState(ps.FixState)}
+		es.add(key, ps.PackageName, "", nil)
+	}
+	return true
+}
+
+// redHatEcosystem maps a Red Hat product CPE to the ecosystem OSV's Red Hat data
+// would name it by: "cpe:/o:redhat:enterprise_linux:9" gives
+// "Red Hat:enterprise_linux:9". A CPE without a Red Hat prefix, or with nothing
+// after it, gives false.
+func redHatEcosystem(cpe string) (string, bool) {
+	for _, prefix := range redHatCPEPrefixes {
+		if rest, ok := strings.CutPrefix(cpe, prefix); ok && rest != "" {
+			return "Red Hat:" + rest, true
+		}
+	}
+	return "", false
+}
+
+// parseNEVRA splits a Red Hat affected_release package, "name-epoch:version-release"
+// such as "webkit2gtk3-0:2.50.4-1.el8_10", into the name and the fixed version
+// "epoch:version-release". The epoch stays in the version because OSV's Red Hat
+// ranges spell fixed versions with it ("1:3.0.7-27.el9"), so first-seen rows
+// recorded from OSV can match. A string without a numeric epoch, version and
+// release gives false.
+func parseNEVRA(pkg string) (name, fixedVersion string, ok bool) {
+	last := strings.LastIndex(pkg, "-")
+	if last < 0 {
+		return "", "", false
+	}
+	secondLast := strings.LastIndex(pkg[:last], "-")
+	if secondLast <= 0 {
+		return "", "", false
+	}
+	epoch, ver, hasEpoch := strings.Cut(pkg[secondLast+1:last], ":")
+	release := pkg[last+1:]
+	if !hasEpoch || !isDigits(epoch) || ver == "" || release == "" {
+		return "", "", false
+	}
+	return pkg[:secondLast], pkg[secondLast+1:], true
+}
+
+func isDigits(s string) bool {
+	if s == "" {
+		return false
+	}
+	for _, r := range s {
+		if r < '0' || r > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+// firstSeenKey identifies the fix a cve_fix_first_seen row records, compared as
+// the table's key compares it: package names folded.
+type firstSeenKey struct {
+	ecosystem, foldedName, fixedVersion string
+}
+
+// firstSeenFix is what the first-seen rows say about one fix.
+type firstSeenFix struct {
+	// earliest is the earliest first_seen_at among the rows with one.
+	earliest *time.Time
+	// predatesTracking is true when any row has no first_seen_at: the fix was
+	// stored before tracking began, so no recorded time is when it appeared.
+	predatesTracking bool
+}
+
+// indexFirstSeen groups first-seen rows by fix. The CVE and its tracker records
+// can each hold a row for one fix.
+func indexFirstSeen(rows []FirstSeenRow) map[firstSeenKey]firstSeenFix {
+	index := map[firstSeenKey]firstSeenFix{}
+	for _, r := range rows {
+		key := firstSeenKey{r.Ecosystem, ecosystem.FoldPackageName(r.Ecosystem, r.PackageName), r.FixedVersion}
+		fix := index[key]
+		switch {
+		case r.FirstSeenAt == nil:
+			fix.predatesTracking = true
+		case fix.earliest == nil || r.FirstSeenAt.Before(*fix.earliest):
+			fix.earliest = r.FirstSeenAt
+		}
+		index[key] = fix
+	}
+	return index
+}
+
+// buildPackage returns the package entry for one collected entry.
+func buildPackage(key entryKey, e *entry, firstSeen map[firstSeenKey]firstSeenFix) Package {
+	kind := PackageKindBinary
+	if key.source == SourceRedHat {
+		kind = PackageKindSource
+	}
+	ids := make([]string, 0, len(e.advisoryIDs))
+	for id := range e.advisoryIDs {
+		ids = append(ids, id)
+	}
+	slices.Sort(ids)
+	p := Package{Name: e.name, PackageKind: kind, Source: key.source, Status: key.status, AdvisoryIDs: ids}
+	if key.status != StatusFixed {
+		return p
+	}
+	fixed := key.fixedVersion
+	p.FixedVersion = &fixed
+	at, source := fixedAt(key, e, firstSeen)
+	p.FixedAt = at
+	p.FixedAtSource = &source
+	return p
+}
+
+// fixedAt returns the date of a fix and its source: the earliest distribution
+// advisory date, else the earliest first_seen_at, else none. A first-seen row
+// with no first_seen_at means the fix predates tracking, so a later recorded
+// time for the same fix is not when it appeared, and the date is unknown.
+func fixedAt(key entryKey, e *entry, firstSeen map[firstSeenKey]firstSeenFix) (*time.Time, DateSource) {
+	if e.fixDate != nil {
+		t := *e.fixDate
+		return &t, DateSourceDistributionAdvisory
+	}
+	fix := firstSeen[firstSeenKey{key.ecosystem, key.foldedName, key.fixedVersion}]
+	if fix.predatesTracking || fix.earliest == nil {
+		return nil, DateSourceUnknown
+	}
+	t := *fix.earliest
+	return &t, DateSourceFirstSeen
+}
+
+func comparePackages(a, b Package) int {
+	return cmp.Or(
+		strings.Compare(a.Name, b.Name),
+		strings.Compare(string(a.Source), string(b.Source)),
+		strings.Compare(string(a.Status), string(b.Status)),
+		strings.Compare(stringOrEmpty(a.FixedVersion), stringOrEmpty(b.FixedVersion)),
+	)
+}
+
+func stringOrEmpty(s *string) string {
+	if s == nil {
+		return ""
+	}
+	return *s
+}
+
+// splitEcosystem returns the distribution (before the first colon) and release
+// (after it, "" when there is none) of a distribution ecosystem.
+func splitEcosystem(eco string) (distribution, release string) {
+	distribution, release, _ = strings.Cut(eco, ":")
+	return distribution, release
+}
+
+// daysUnfixed returns the whole days from published to now for a release that
+// is unfixed (affected_no_fix, under_investigation or fix_deferred), and nil for
+// any other status or when published is nil. A published date after now gives
+// zero.
+func daysUnfixed(status Status, published *time.Time, now time.Time) *int {
+	switch status {
+	case StatusAffectedNoFix, StatusUnderInvestigation, StatusFixDeferred:
+	default:
+		return nil
+	}
+	if published == nil {
+		return nil
+	}
+	days := max(int(now.Sub(*published)/(24*time.Hour)), 0)
+	return &days
+}

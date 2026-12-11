@@ -38,6 +38,40 @@ func TestCVEIDsFor(t *testing.T) {
 	}
 }
 
+// TestTrackerIDsFor checks that a CVE maps to the per-CVE distro tracker record
+// IDs that name it, the inverse of CVEIDsFor, and that any other ID maps to none.
+func TestTrackerIDsFor(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		id   string
+		want []string
+	}{
+		{"CVE-2024-7347", []string{"UBUNTU-CVE-2024-7347", "DEBIAN-CVE-2024-7347", "ALPINE-CVE-2024-7347"}},
+		{"DEBIAN-CVE-2024-7347", []string{}},
+		{"DSA-5800-1", []string{}},
+		{"GHSA-xxxx-yyyy-zzzz", []string{}},
+		{"cve-2024-7347", []string{}},
+		{"", []string{}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.id, func(t *testing.T) {
+			t.Parallel()
+			got := TrackerIDsFor(tt.id)
+			if got == nil {
+				t.Fatal("TrackerIDsFor returned nil; want a non-nil slice")
+			}
+			if !reflect.DeepEqual(got, tt.want) {
+				t.Errorf("TrackerIDsFor(%q) = %v, want %v", tt.id, got, tt.want)
+			}
+			for _, tracker := range got {
+				if back := CVEIDsFor(tracker); !reflect.DeepEqual(back, []string{tt.id}) {
+					t.Errorf("CVEIDsFor(%q) = %v, want [%s]", tracker, back, tt.id)
+				}
+			}
+		})
+	}
+}
+
 // TestIsFixAdvisory checks which advisory IDs are distribution fix advisories,
 // whose published date is the date the fix shipped. A per-CVE tracker record
 // (DEBIAN-CVE-*, UBUNTU-CVE-*, ALPINE-CVE-*) and a plain CVE record never are:

@@ -1,0 +1,724 @@
+// ABOUTME: Tests the fix-status view of one CVE built from its OSV rows, Red Hat enrichment and first-seen rows:
+// ABOUTME: statuses, release order, fix dates and their sources, days unfixed, sub-streams and unreadable sources.
+package fixstatus
+
+import (
+	"encoding/json"
+	"reflect"
+	"testing"
+	"time"
+
+	"github.com/scarson/cvert-ops/internal/feed"
+)
+
+const testCVE = "CVE-2026-1234"
+
+// testPublished is the CVE's date_published; testNow is 30.5 days later.
+var (
+	testPublished = mustTime("2026-10-01T00:00:00Z")
+	testNow       = mustTime("2026-10-31T12:00:00Z")
+)
+
+func mustTime(s string) time.Time {
+	t, err := time.Parse(time.RFC3339, s)
+	if err != nil {
+		panic(err)
+	}
+	return t
+}
+
+func timep(s string) *time.Time {
+	t := mustTime(s)
+	return &t
+}
+
+func strp(s string) *string { return &s }
+
+func intp(n int) *int { return &n }
+
+func srcp(s DateSource) *DateSource { return &s }
+
+// osvPatch returns a cve_sources row holding patch as its normalized_json.
+func osvPatch(t *testing.T, patch feed.CanonicalPatch) SourceRow {
+	t.Helper()
+	b, err := json.Marshal(patch)
+	if err != nil {
+		t.Fatalf("marshal patch: %v", err)
+	}
+	return SourceRow{SourceID: patch.SourceID, NormalizedJSON: b}
+}
+
+// osvRow returns a live OSV row for an advisory published at published ("" for none).
+func osvRow(t *testing.T, sourceID, published string, pkgs ...feed.AffectedPackage) SourceRow {
+	t.Helper()
+	p := feed.CanonicalPatch{CVEID: testCVE, SourceID: sourceID, AffectedPackages: pkgs}
+	if published != "" {
+		p.DatePublished = timep(published)
+	}
+	return osvPatch(t, p)
+}
+
+func fixedRange(eco, name, fixed string) feed.AffectedPackage {
+	return feed.AffectedPackage{Ecosystem: eco, PackageName: name, RangeType: "ECOSYSTEM", Introduced: "0", Fixed: fixed}
+}
+
+func lastAffectedRange(eco, name, lastAffected string) feed.AffectedPackage {
+	return feed.AffectedPackage{Ecosystem: eco, PackageName: name, RangeType: "ECOSYSTEM", Introduced: "0", LastAffected: lastAffected}
+}
+
+func openRange(eco, name string) feed.AffectedPackage {
+	return feed.AffectedPackage{Ecosystem: eco, PackageName: name, RangeType: "ECOSYSTEM", Introduced: "0"}
+}
+
+// redHatJSON returns a Red Hat cve_vendor_enrichment.enrichment value in the
+// shape the Red Hat adapter stores.
+func redHatJSON(t *testing.T, releases, states []map[string]string) []byte {
+	t.Helper()
+	m := map[string]any{}
+	if releases != nil {
+		m["affected_release"] = releases
+	}
+	if states != nil {
+		m["package_state"] = states
+	}
+	b, err := json.Marshal(m)
+	if err != nil {
+		t.Fatalf("marshal enrichment: %v", err)
+	}
+	return b
+}
+
+func rhRelease(cpe, pkg, advisory, releaseDate string) map[string]string {
+	m := map[string]string{"product_name": "Red Hat Enterprise Linux", "advisory": advisory, "cpe": cpe, "package": pkg}
+	if releaseDate != "" {
+		m["release_date"] = releaseDate
+	}
+	return m
+}
+
+func rhState(cpe, pkg, fixState string) map[string]string {
+	return map[string]string{"product_name": "Red Hat Enterprise Linux", "fix_state": fixState, "cpe": cpe, "package_name": pkg}
+}
+
+func osvFixed(name, fixed string, at *time.Time, src DateSource, ids ...string) Package {
+	return Package{Name: name, PackageKind: PackageKindBinary, Source: SourceOSV, Status: StatusFixed,
+		FixedVersion: strp(fixed), FixedAt: at, FixedAtSource: srcp(src), AdvisoryIDs: ids}
+}
+
+func osvUnfixed(name string, status Status, ids ...string) Package {
+	return Package{Name: name, PackageKind: PackageKindBinary, Source: SourceOSV, Status: status, AdvisoryIDs: ids}
+}
+
+func rhFixed(name, fixed string, at *time.Time, src DateSource, ids ...string) Package {
+	return Package{Name: name, PackageKind: PackageKindSource, Source: SourceRedHat, Status: StatusFixed,
+		FixedVersion: strp(fixed), FixedAt: at, FixedAtSource: srcp(src), AdvisoryIDs: ids}
+}
+
+func rhStatePkg(name string, status Status) Package {
+	return Package{Name: name, PackageKind: PackageKindSource, Source: SourceRedHat, Status: status, AdvisoryIDs: []string{}}
+}
+
+func release(eco string, status Status, fixesOnly bool, days *int, pkgs ...Package) Release {
+	dist, rel := splitEcosystem(eco)
+	return Release{Distribution: dist, Release: rel, Ecosystem: eco, Status: status, ListsFixesOnly: fixesOnly, Packages: pkgs, DaysUnfixed: days}
+}
+
+func baseInput() Input {
+	return Input{CVEID: testCVE, CVEStatus: strp("published"), Published: &testPublished}
+}
+
+// assertResponse compares the whole response and prints both as JSON on a mismatch.
+func assertResponse(t *testing.T, got, want Response) {
+	t.Helper()
+	if !reflect.DeepEqual(got, want) {
+		g, _ := json.MarshalIndent(got, "", "  ")
+		w, _ := json.MarshalIndent(want, "", "  ")
+		t.Errorf("response mismatch\n got: %s\nwant: %s", g, w)
+	}
+}
+
+func TestAssemble(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name  string
+		input func(t *testing.T) Input
+		// releases and unavailable are the expected fields; the CVE fields of
+		// the response are checked against the input in every case.
+		releases    []Release
+		unavailable []string
+	}{
+		{
+			name: "fix advisory gives a fixed release dated by the advisory",
+			input: func(t *testing.T) Input {
+				in := baseInput()
+				in.OSVSources = []SourceRow{osvRow(t, "DSA-5800-1", "2026-10-04T00:00:00Z", fixedRange("Debian:12", "openssl", "3.0.15-1~deb12u1"))}
+				return in
+			},
+			releases: []Release{release("Debian:12", StatusFixed, false, nil,
+				osvFixed("openssl", "3.0.15-1~deb12u1", timep("2026-10-04T00:00:00Z"), DateSourceDistributionAdvisory, "DSA-5800-1"))},
+		},
+		{
+			name: "last affected without fixed gives fixed_version_unknown",
+			input: func(t *testing.T) Input {
+				in := baseInput()
+				in.OSVSources = []SourceRow{osvRow(t, "DEBIAN-CVE-2026-1234", "2026-10-01T00:00:00Z", lastAffectedRange("Debian:11", "openssl", "1.1.1w-0+deb11u1"))}
+				return in
+			},
+			releases: []Release{release("Debian:11", StatusFixedVersionUnknown, false, nil,
+				osvUnfixed("openssl", StatusFixedVersionUnknown, "DEBIAN-CVE-2026-1234"))},
+		},
+		{
+			name: "range with neither fixed nor last affected gives affected_no_fix and days unfixed",
+			input: func(t *testing.T) Input {
+				in := baseInput()
+				in.OSVSources = []SourceRow{osvRow(t, "UBUNTU-CVE-2026-1234", "2026-10-01T00:00:00Z", openRange("Ubuntu:24.04:LTS", "openssl"))}
+				return in
+			},
+			releases: []Release{release("Ubuntu:24.04:LTS", StatusAffectedNoFix, false, intp(30),
+				osvUnfixed("openssl", StatusAffectedNoFix, "UBUNTU-CVE-2026-1234"))},
+		},
+		{
+			name: "release status is the worst of its packages",
+			input: func(t *testing.T) Input {
+				in := baseInput()
+				in.OSVSources = []SourceRow{
+					osvRow(t, "DSA-5800-1", "2026-10-04T00:00:00Z", fixedRange("Debian:12", "openssl", "3.0.15-1~deb12u1")),
+					osvRow(t, "DEBIAN-CVE-2026-1234", "2026-10-01T00:00:00Z",
+						fixedRange("Debian:12", "openssl", "3.0.15-1~deb12u1"),
+						lastAffectedRange("Debian:12", "libssl-doc", "3.0.14-1"),
+						openRange("Debian:13", "openssl"),
+						fixedRange("Debian:13", "libcrypto", "3.5.1-1")),
+				}
+				return in
+			},
+			releases: []Release{
+				release("Debian:12", StatusFixedVersionUnknown, false, nil,
+					osvUnfixed("libssl-doc", StatusFixedVersionUnknown, "DEBIAN-CVE-2026-1234"),
+					osvFixed("openssl", "3.0.15-1~deb12u1", timep("2026-10-04T00:00:00Z"), DateSourceDistributionAdvisory, "DEBIAN-CVE-2026-1234", "DSA-5800-1")),
+				release("Debian:13", StatusAffectedNoFix, false, intp(30),
+					osvFixed("libcrypto", "3.5.1-1", nil, DateSourceUnknown, "DEBIAN-CVE-2026-1234"),
+					osvUnfixed("openssl", StatusAffectedNoFix, "DEBIAN-CVE-2026-1234")),
+			},
+		},
+		{
+			name: "earliest fix advisory dates the fix and a tracker record's earlier date is never used",
+			input: func(t *testing.T) Input {
+				in := baseInput()
+				r := fixedRange("Debian:12", "openssl", "3.0.15-1~deb12u1")
+				in.OSVSources = []SourceRow{
+					osvRow(t, "DSA-5801-1", "2026-10-06T00:00:00Z", r),
+					osvRow(t, "DEBIAN-CVE-2026-1234", "2026-09-20T00:00:00Z", r),
+					osvRow(t, "DSA-5800-1", "2026-10-04T00:00:00Z", r),
+					osvRow(t, testCVE, "2026-09-19T00:00:00Z", r),
+				}
+				in.FirstSeen = []FirstSeenRow{{Ecosystem: "Debian:12", PackageName: "openssl", FixedVersion: "3.0.15-1~deb12u1", FirstSeenAt: timep("2026-10-02T00:00:00Z")}}
+				return in
+			},
+			releases: []Release{release("Debian:12", StatusFixed, false, nil,
+				osvFixed("openssl", "3.0.15-1~deb12u1", timep("2026-10-04T00:00:00Z"), DateSourceDistributionAdvisory,
+					testCVE, "DEBIAN-CVE-2026-1234", "DSA-5800-1", "DSA-5801-1"))},
+		},
+		{
+			name: "fix from a tracker record only is dated by first seen, never by the tracker's published date",
+			input: func(t *testing.T) Input {
+				in := baseInput()
+				in.OSVSources = []SourceRow{osvRow(t, "DEBIAN-CVE-2026-1234", "2026-10-01T00:00:00Z", fixedRange("Debian:12", "OpenSSL", "3.0.15-1~deb12u1"))}
+				in.FirstSeen = []FirstSeenRow{
+					// Matches: package names fold to lower case.
+					{Ecosystem: "Debian:12", PackageName: "openssl", FixedVersion: "3.0.15-1~deb12u1", FirstSeenAt: timep("2026-10-09T00:00:00Z")},
+					// The same fix seen under the tracker ID later: the earliest wins.
+					{Ecosystem: "Debian:12", PackageName: "OpenSSL", FixedVersion: "3.0.15-1~deb12u1", FirstSeenAt: timep("2026-10-12T00:00:00Z")},
+					// Other ecosystem, package or fixed version: no match.
+					{Ecosystem: "Debian:11", PackageName: "openssl", FixedVersion: "3.0.15-1~deb12u1", FirstSeenAt: timep("2026-10-03T00:00:00Z")},
+					{Ecosystem: "Debian:12", PackageName: "libssl3", FixedVersion: "3.0.15-1~deb12u1", FirstSeenAt: timep("2026-10-03T00:00:00Z")},
+					{Ecosystem: "Debian:12", PackageName: "openssl", FixedVersion: "3.0.14-1~deb12u1", FirstSeenAt: nil},
+				}
+				return in
+			},
+			releases: []Release{release("Debian:12", StatusFixed, false, nil,
+				osvFixed("OpenSSL", "3.0.15-1~deb12u1", timep("2026-10-09T00:00:00Z"), DateSourceFirstSeen, "DEBIAN-CVE-2026-1234"))},
+		},
+		{
+			name: "a matching first-seen row with no date means the fix predates tracking",
+			input: func(t *testing.T) Input {
+				in := baseInput()
+				in.OSVSources = []SourceRow{osvRow(t, "UBUNTU-CVE-2026-1234", "2026-10-01T00:00:00Z", fixedRange("Ubuntu:22.04:LTS", "openssl", "3.0.2-0ubuntu1.18"))}
+				in.FirstSeen = []FirstSeenRow{
+					{Ecosystem: "Ubuntu:22.04:LTS", PackageName: "openssl", FixedVersion: "3.0.2-0ubuntu1.18", FirstSeenAt: timep("2026-10-09T00:00:00Z")},
+					{Ecosystem: "Ubuntu:22.04:LTS", PackageName: "openssl", FixedVersion: "3.0.2-0ubuntu1.18", FirstSeenAt: nil},
+				}
+				return in
+			},
+			releases: []Release{release("Ubuntu:22.04:LTS", StatusFixed, false, nil,
+				osvFixed("openssl", "3.0.2-0ubuntu1.18", nil, DateSourceUnknown, "UBUNTU-CVE-2026-1234"))},
+		},
+		{
+			name: "fix with no advisory and no first-seen row has an unknown date",
+			input: func(t *testing.T) Input {
+				in := baseInput()
+				in.OSVSources = []SourceRow{osvRow(t, "ALPINE-CVE-2026-1234", "2026-10-01T00:00:00Z", fixedRange("Alpine:v3.20", "openssl", "3.3.2-r1"))}
+				return in
+			},
+			releases: []Release{release("Alpine:v3.20", StatusFixed, true, nil,
+				osvFixed("openssl", "3.3.2-r1", nil, DateSourceUnknown, "ALPINE-CVE-2026-1234"))},
+		},
+		{
+			name: "fix advisory without a published date falls back to first seen",
+			input: func(t *testing.T) Input {
+				in := baseInput()
+				in.OSVSources = []SourceRow{osvRow(t, "USN-7000-1", "", fixedRange("Ubuntu:24.04:LTS", "openssl", "3.0.13-0ubuntu3.4"))}
+				in.FirstSeen = []FirstSeenRow{{Ecosystem: "Ubuntu:24.04:LTS", PackageName: "openssl", FixedVersion: "3.0.13-0ubuntu3.4", FirstSeenAt: timep("2026-10-09T00:00:00Z")}}
+				return in
+			},
+			releases: []Release{release("Ubuntu:24.04:LTS", StatusFixed, false, nil,
+				osvFixed("openssl", "3.0.13-0ubuntu3.4", timep("2026-10-09T00:00:00Z"), DateSourceFirstSeen, "USN-7000-1"))},
+		},
+		{
+			name: "Ubuntu Pro and its sub-streams are releases of their own",
+			input: func(t *testing.T) Input {
+				in := baseInput()
+				in.OSVSources = []SourceRow{osvRow(t, "USN-7000-1", "2026-10-05T00:00:00Z",
+					fixedRange("Ubuntu:22.04:LTS", "openssl", "3.0.2-0ubuntu1.18"),
+					fixedRange("Ubuntu:Pro:22.04:LTS", "openssl", "3.0.2-0ubuntu1.18+esm1"),
+					fixedRange("Ubuntu:Pro:FIPS-updates:22.04:LTS", "openssl", "3.0.2-0ubuntu1.18+Fips1"))}
+				return in
+			},
+			releases: []Release{
+				release("Ubuntu:22.04:LTS", StatusFixed, false, nil,
+					osvFixed("openssl", "3.0.2-0ubuntu1.18", timep("2026-10-05T00:00:00Z"), DateSourceDistributionAdvisory, "USN-7000-1")),
+				release("Ubuntu:Pro:22.04:LTS", StatusFixed, false, nil,
+					osvFixed("openssl", "3.0.2-0ubuntu1.18+esm1", timep("2026-10-05T00:00:00Z"), DateSourceDistributionAdvisory, "USN-7000-1")),
+				release("Ubuntu:Pro:FIPS-updates:22.04:LTS", StatusFixed, false, nil,
+					osvFixed("openssl", "3.0.2-0ubuntu1.18+Fips1", timep("2026-10-05T00:00:00Z"), DateSourceDistributionAdvisory, "USN-7000-1")),
+			},
+		},
+		{
+			name: "tracker records of every distribution contribute releases, in distribution then release order",
+			input: func(t *testing.T) Input {
+				in := baseInput()
+				in.OSVSources = []SourceRow{
+					osvRow(t, "UBUNTU-CVE-2026-1234", "2026-10-01T00:00:00Z", openRange("Ubuntu:24.04:LTS", "openssl")),
+					osvRow(t, "DEBIAN-CVE-2026-1234", "2026-10-01T00:00:00Z", openRange("Debian:13", "openssl"), lastAffectedRange("Debian:12", "openssl", "3.0.14-1~deb12u1")),
+					osvRow(t, "ALPINE-CVE-2026-1234", "2026-10-01T00:00:00Z", fixedRange("Alpine:v3.20", "openssl", "3.3.2-r1")),
+				}
+				return in
+			},
+			releases: []Release{
+				release("Alpine:v3.20", StatusFixed, true, nil, osvFixed("openssl", "3.3.2-r1", nil, DateSourceUnknown, "ALPINE-CVE-2026-1234")),
+				release("Debian:12", StatusFixedVersionUnknown, false, nil, osvUnfixed("openssl", StatusFixedVersionUnknown, "DEBIAN-CVE-2026-1234")),
+				release("Debian:13", StatusAffectedNoFix, false, intp(30), osvUnfixed("openssl", StatusAffectedNoFix, "DEBIAN-CVE-2026-1234")),
+				release("Ubuntu:24.04:LTS", StatusAffectedNoFix, false, intp(30), osvUnfixed("openssl", StatusAffectedNoFix, "UBUNTU-CVE-2026-1234")),
+			},
+		},
+		{
+			name: "ranges of one fix in several rows and spellings make one entry",
+			input: func(t *testing.T) Input {
+				in := baseInput()
+				in.OSVSources = []SourceRow{
+					osvRow(t, "DEBIAN-CVE-2026-1234", "2026-10-01T00:00:00Z",
+						fixedRange("Debian:12", "openssl", "3.0.15-1~deb12u1"),
+						feed.AffectedPackage{Ecosystem: "Debian:12", PackageName: "openssl", Introduced: "3.0.0", Fixed: "3.0.15-1~deb12u1"}),
+					osvRow(t, "DSA-5800-1", "2026-10-04T00:00:00Z", fixedRange("Debian:12", "OpenSSL", "3.0.15-1~deb12u1")),
+				}
+				return in
+			},
+			releases: []Release{release("Debian:12", StatusFixed, false, nil,
+				osvFixed("OpenSSL", "3.0.15-1~deb12u1", timep("2026-10-04T00:00:00Z"), DateSourceDistributionAdvisory, "DEBIAN-CVE-2026-1234", "DSA-5800-1"))},
+		},
+		{
+			name: "withdrawn OSV row contributes nothing",
+			input: func(t *testing.T) Input {
+				in := baseInput()
+				withdrawn := feed.CanonicalPatch{CVEID: testCVE, SourceID: "DSA-5799-1", DatePublished: timep("2026-10-02T00:00:00Z"), IsWithdrawn: true,
+					AffectedPackages: []feed.AffectedPackage{fixedRange("Debian:12", "openssl", "3.0.15-1~deb12u1"), fixedRange("Debian:11", "openssl", "1.1.1w-0+deb11u2")}}
+				in.OSVSources = []SourceRow{
+					osvPatch(t, withdrawn),
+					osvRow(t, "DEBIAN-CVE-2026-1234", "2026-10-01T00:00:00Z", fixedRange("Debian:12", "openssl", "3.0.15-1~deb12u1")),
+				}
+				return in
+			},
+			releases: []Release{release("Debian:12", StatusFixed, false, nil,
+				osvFixed("openssl", "3.0.15-1~deb12u1", nil, DateSourceUnknown, "DEBIAN-CVE-2026-1234"))},
+		},
+		{
+			name: "ecosystems that are not distributions are ignored",
+			input: func(t *testing.T) Input {
+				in := baseInput()
+				in.OSVSources = []SourceRow{osvRow(t, "GHSA-xxxx-yyyy-zzzz", "2026-10-02T00:00:00Z", fixedRange("npm", "lodash", "4.17.21"), fixedRange("PyPI", "requests", "2.32.0"))}
+				return in
+			},
+			releases: []Release{},
+		},
+		{
+			name: "no rows at all",
+			input: func(_ *testing.T) Input {
+				return baseInput()
+			},
+			releases: []Release{},
+		},
+		{
+			name: "unreadable OSV row is reported and the other rows still answer",
+			input: func(t *testing.T) Input {
+				in := baseInput()
+				in.OSVSources = []SourceRow{
+					{SourceID: "DSA-5799-1", NormalizedJSON: []byte(`{"cve_id": "CVE-2026-1234", "affected_packages": [`)},
+					{SourceID: "DSA-5798-1", NormalizedJSON: []byte(`not json`)},
+					osvRow(t, "DSA-5800-1", "2026-10-04T00:00:00Z", fixedRange("Debian:12", "openssl", "3.0.15-1~deb12u1")),
+				}
+				in.RedHatEnrichment = redHatJSON(t, nil, []map[string]string{rhState("cpe:/o:redhat:enterprise_linux:9", "openssl", "Not affected")})
+				return in
+			},
+			releases: []Release{
+				release("Debian:12", StatusFixed, false, nil,
+					osvFixed("openssl", "3.0.15-1~deb12u1", timep("2026-10-04T00:00:00Z"), DateSourceDistributionAdvisory, "DSA-5800-1")),
+				release("Red Hat:enterprise_linux:9", StatusNotAffected, true, nil, rhStatePkg("openssl", StatusNotAffected)),
+			},
+			unavailable: []string{"osv"},
+		},
+		{
+			name: "unreadable Red Hat enrichment is reported and OSV still answers",
+			input: func(t *testing.T) Input {
+				in := baseInput()
+				in.OSVSources = []SourceRow{osvRow(t, "DSA-5800-1", "2026-10-04T00:00:00Z", fixedRange("Debian:12", "openssl", "3.0.15-1~deb12u1"))}
+				in.RedHatEnrichment = []byte(`{"affected_release": "not a list"}`)
+				return in
+			},
+			releases: []Release{release("Debian:12", StatusFixed, false, nil,
+				osvFixed("openssl", "3.0.15-1~deb12u1", timep("2026-10-04T00:00:00Z"), DateSourceDistributionAdvisory, "DSA-5800-1"))},
+			unavailable: []string{"redhat"},
+		},
+		{
+			name: "both sources unreadable",
+			input: func(_ *testing.T) Input {
+				in := baseInput()
+				in.OSVSources = []SourceRow{{SourceID: "DSA-5799-1", NormalizedJSON: []byte(`{`)}}
+				in.RedHatEnrichment = []byte(`[`)
+				return in
+			},
+			releases:    []Release{},
+			unavailable: []string{"osv", "redhat"},
+		},
+		{
+			name: "OSV and Red Hat entries for one package name stay separate",
+			input: func(t *testing.T) Input {
+				in := baseInput()
+				in.OSVSources = []SourceRow{osvRow(t, "RHSA-2026:1001", "2026-10-07T00:00:00Z", fixedRange("Red Hat:enterprise_linux:9::baseos", "openssl", "1:3.0.7-27.el9"))}
+				in.RedHatEnrichment = redHatJSON(t, []map[string]string{
+					rhRelease("cpe:/a:redhat:enterprise_linux:9::baseos", "openssl-1:3.0.7-27.el9", "RHSA-2026:1001", "2026-10-06T00:00:00Z"),
+				}, nil)
+				return in
+			},
+			releases: []Release{release("Red Hat:enterprise_linux:9::baseos", StatusFixed, true, nil,
+				osvFixed("openssl", "1:3.0.7-27.el9", timep("2026-10-07T00:00:00Z"), DateSourceDistributionAdvisory, "RHSA-2026:1001"),
+				rhFixed("openssl", "1:3.0.7-27.el9", timep("2026-10-06T00:00:00Z"), DateSourceDistributionAdvisory, "RHSA-2026:1001"))},
+		},
+		{
+			name: "Red Hat release date dates the fix whatever the advisory type, earliest first",
+			input: func(t *testing.T) Input {
+				in := baseInput()
+				in.RedHatEnrichment = redHatJSON(t, []map[string]string{
+					rhRelease("cpe:/a:redhat:enterprise_linux:8", "webkit2gtk3-0:2.50.4-1.el8_10", "RHBA-2026:2002", "2026-10-08T00:00:00Z"),
+					rhRelease("cpe:/a:redhat:enterprise_linux:8", "webkit2gtk3-0:2.50.4-1.el8_10", "RHSA-2026:2001", "2026-10-09T00:00:00Z"),
+				}, nil)
+				return in
+			},
+			releases: []Release{release("Red Hat:enterprise_linux:8", StatusFixed, true, nil,
+				rhFixed("webkit2gtk3", "0:2.50.4-1.el8_10", timep("2026-10-08T00:00:00Z"), DateSourceDistributionAdvisory, "RHBA-2026:2002", "RHSA-2026:2001"))},
+		},
+		{
+			name: "Red Hat release without release_date is dated by first seen or unknown",
+			input: func(t *testing.T) Input {
+				in := baseInput()
+				in.RedHatEnrichment = redHatJSON(t, []map[string]string{
+					rhRelease("cpe:/a:redhat:enterprise_linux:8", "webkit2gtk3-0:2.50.4-1.el8_10", "RHSA-2026:2001", ""),
+					rhRelease("cpe:/a:redhat:enterprise_linux:9", "webkit2gtk3-0:2.50.4-1.el9_7", "RHSA-2026:2003", ""),
+					// A date that does not parse counts as no date.
+					rhRelease("cpe:/a:redhat:rhel_eus:9.4", "webkit2gtk3-0:2.50.4-1.el9_4", "RHSA-2026:2004", "18 December 2025"),
+				}, nil)
+				in.FirstSeen = []FirstSeenRow{{Ecosystem: "Red Hat:enterprise_linux:8", PackageName: "webkit2gtk3", FixedVersion: "0:2.50.4-1.el8_10", FirstSeenAt: timep("2026-10-10T00:00:00Z")}}
+				return in
+			},
+			releases: []Release{
+				release("Red Hat:enterprise_linux:8", StatusFixed, true, nil,
+					rhFixed("webkit2gtk3", "0:2.50.4-1.el8_10", timep("2026-10-10T00:00:00Z"), DateSourceFirstSeen, "RHSA-2026:2001")),
+				release("Red Hat:enterprise_linux:9", StatusFixed, true, nil,
+					rhFixed("webkit2gtk3", "0:2.50.4-1.el9_7", nil, DateSourceUnknown, "RHSA-2026:2003")),
+				release("Red Hat:rhel_eus:9.4", StatusFixed, true, nil,
+					rhFixed("webkit2gtk3", "0:2.50.4-1.el9_4", nil, DateSourceUnknown, "RHSA-2026:2004")),
+			},
+		},
+		{
+			name: "Red Hat package states, worst first, with a fix in the same release",
+			input: func(t *testing.T) Input {
+				in := baseInput()
+				in.RedHatEnrichment = redHatJSON(t,
+					[]map[string]string{rhRelease("cpe:/a:redhat:enterprise_linux:9", "firefox-0:128.5.0-1.el9_5", "RHSA-2026:3001", "2026-10-03T00:00:00Z")},
+					[]map[string]string{
+						rhState("cpe:/o:redhat:enterprise_linux:9", "thunderbird", "Fix deferred"),
+						rhState("cpe:/o:redhat:enterprise_linux:9", "thunderbird", "Fix deferred"),
+						rhState("cpe:/o:redhat:enterprise_linux:7", "firefox", "Out of support scope"),
+						rhState("cpe:/o:redhat:enterprise_linux:7", "thunderbird", "Will not fix"),
+						rhState("cpe:/o:redhat:enterprise_linux:8", "firefox", "Under investigation"),
+						rhState("cpe:/o:redhat:enterprise_linux:8", "kernel", "Not affected"),
+						rhState("cpe:/o:redhat:enterprise_linux:10", "firefox", "Affected"),
+						rhState("cpe:/o:redhat:enterprise_linux:10", "kernel", "A state Red Hat has not sent before"),
+					})
+				return in
+			},
+			releases: []Release{
+				release("Red Hat:enterprise_linux:10", StatusAffectedNoFix, true, intp(30),
+					rhStatePkg("firefox", StatusAffectedNoFix), rhStatePkg("kernel", StatusAffectedNoFix)),
+				release("Red Hat:enterprise_linux:7", StatusWillNotFix, true, nil,
+					rhStatePkg("firefox", StatusOutOfSupport), rhStatePkg("thunderbird", StatusWillNotFix)),
+				release("Red Hat:enterprise_linux:8", StatusUnderInvestigation, true, intp(30),
+					rhStatePkg("firefox", StatusUnderInvestigation), rhStatePkg("kernel", StatusNotAffected)),
+				release("Red Hat:enterprise_linux:9", StatusFixDeferred, true, intp(30),
+					rhFixed("firefox", "0:128.5.0-1.el9_5", timep("2026-10-03T00:00:00Z"), DateSourceDistributionAdvisory, "RHSA-2026:3001"),
+					rhStatePkg("thunderbird", StatusFixDeferred)),
+			},
+		},
+		{
+			name: "Red Hat release only out of support is not counted as unfixed days",
+			input: func(t *testing.T) Input {
+				in := baseInput()
+				in.RedHatEnrichment = redHatJSON(t, nil, []map[string]string{rhState("cpe:/o:redhat:rhel_els:7", "firefox", "Out of support scope")})
+				return in
+			},
+			releases: []Release{release("Red Hat:rhel_els:7", StatusOutOfSupport, true, nil, rhStatePkg("firefox", StatusOutOfSupport))},
+		},
+		{
+			name: "Red Hat entries with a CPE outside Red Hat's namespace are skipped",
+			input: func(t *testing.T) Input {
+				in := baseInput()
+				in.RedHatEnrichment = redHatJSON(t,
+					[]map[string]string{rhRelease("cpe:/a:fedoraproject:fedora:40", "firefox-0:128.5.0-1.fc40", "FEDORA-2026-1", "2026-10-03T00:00:00Z")},
+					[]map[string]string{rhState("", "firefox", "Affected"), rhState("cpe:/o:redhat:", "firefox", "Affected"), rhState("cpe:/o:redhat:enterprise_linux:9", "firefox", "Affected")})
+				return in
+			},
+			releases: []Release{release("Red Hat:enterprise_linux:9", StatusAffectedNoFix, true, intp(30), rhStatePkg("firefox", StatusAffectedNoFix))},
+		},
+		{
+			name: "Red Hat package that is not a NEVRA keeps its whole string as the name and has no fixed version",
+			input: func(t *testing.T) Input {
+				in := baseInput()
+				in.RedHatEnrichment = redHatJSON(t, []map[string]string{
+					rhRelease("cpe:/a:redhat:quay:3", "quay/quay-rhel8:sha256:56bcc55b", "RHSA-2026:4001", "2026-10-03T00:00:00Z"),
+				}, nil)
+				return in
+			},
+			releases: []Release{release("Red Hat:quay:3", StatusFixedVersionUnknown, true, nil,
+				Package{Name: "quay/quay-rhel8:sha256:56bcc55b", PackageKind: PackageKindSource, Source: SourceRedHat,
+					Status: StatusFixedVersionUnknown, AdvisoryIDs: []string{"RHSA-2026:4001"}})},
+		},
+		{
+			name: "empty Red Hat enrichment object",
+			input: func(_ *testing.T) Input {
+				in := baseInput()
+				in.RedHatEnrichment = []byte(`{}`)
+				return in
+			},
+			releases: []Release{},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			in := tt.input(t)
+			unavailable := tt.unavailable
+			if unavailable == nil {
+				unavailable = []string{}
+			}
+			want := Response{CVEID: in.CVEID, CVEStatus: in.CVEStatus, Published: in.Published, Releases: tt.releases, SourcesUnavailable: unavailable}
+			assertResponse(t, Assemble(in, testNow), want)
+		})
+	}
+}
+
+// TestAssembleWithdrawnOrRejectedCVE checks that a rejected or withdrawn CVE has
+// no releases, whatever its rows hold, and keeps its status in any case.
+func TestAssembleWithdrawnOrRejectedCVE(t *testing.T) {
+	t.Parallel()
+	for _, status := range []string{"rejected", "REJECTED", "Withdrawn"} {
+		t.Run(status, func(t *testing.T) {
+			t.Parallel()
+			in := baseInput()
+			in.CVEStatus = strp(status)
+			in.OSVSources = []SourceRow{
+				osvRow(t, "DSA-5800-1", "2026-10-04T00:00:00Z", fixedRange("Debian:12", "openssl", "3.0.15-1~deb12u1")),
+				{SourceID: "DSA-5799-1", NormalizedJSON: []byte(`{`)},
+			}
+			in.RedHatEnrichment = redHatJSON(t, nil, []map[string]string{rhState("cpe:/o:redhat:enterprise_linux:9", "openssl", "Affected")})
+			want := Response{CVEID: testCVE, CVEStatus: strp(status), Published: &testPublished, Releases: []Release{}, SourcesUnavailable: []string{}}
+			assertResponse(t, Assemble(in, testNow), want)
+		})
+	}
+}
+
+func TestAssembleDaysUnfixed(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name      string
+		published *time.Time
+		now       time.Time
+		want      *int
+	}{
+		{"whole days, rounded down", timep("2026-10-01T00:00:00Z"), mustTime("2026-10-31T23:59:59Z"), intp(30)},
+		{"published today", timep("2026-10-01T00:00:00Z"), mustTime("2026-10-01T08:00:00Z"), intp(0)},
+		{"published after now gives zero", timep("2026-10-02T00:00:00Z"), mustTime("2026-10-01T00:00:00Z"), intp(0)},
+		{"no published date gives null", nil, mustTime("2026-10-31T00:00:00Z"), nil},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			in := Input{CVEID: testCVE, CVEStatus: strp("published"), Published: tt.published,
+				OSVSources: []SourceRow{osvRow(t, "DEBIAN-CVE-2026-1234", "", openRange("Debian:13", "openssl"))}}
+			got := Assemble(in, tt.now)
+			if len(got.Releases) != 1 {
+				t.Fatalf("releases = %d, want 1", len(got.Releases))
+			}
+			if d := got.Releases[0].DaysUnfixed; !reflect.DeepEqual(d, tt.want) {
+				t.Errorf("days_unfixed = %v, want %v", deref(d), deref(tt.want))
+			}
+		})
+	}
+}
+
+func deref[T any](p *T) any {
+	if p == nil {
+		return nil
+	}
+	return *p
+}
+
+// TestAssembleJSONShape checks the response's JSON against the shape the
+// endpoint documents: nullable fields are null, not absent, and lists are [].
+func TestAssembleJSONShape(t *testing.T) {
+	t.Parallel()
+	in := baseInput()
+	in.OSVSources = []SourceRow{
+		osvRow(t, "DSA-5800-1", "2026-10-04T00:00:00Z", fixedRange("Debian:12", "openssl", "3.0.15-1~deb12u1")),
+		osvRow(t, "DEBIAN-CVE-2026-1234", "2026-10-01T00:00:00Z", openRange("Debian:13", "openssl")),
+	}
+	in.RedHatEnrichment = redHatJSON(t, nil, []map[string]string{rhState("cpe:/o:redhat:enterprise_linux:9", "openssl", "Not affected")})
+	got, err := json.Marshal(Assemble(in, testNow))
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	want := `{"cve_id":"CVE-2026-1234","cve_status":"published","published":"2026-10-01T00:00:00Z",` +
+		`"releases":[` +
+		`{"distribution":"Debian","release":"12","ecosystem":"Debian:12","status":"fixed","lists_fixes_only":false,` +
+		`"packages":[{"name":"openssl","package_kind":"binary","source":"osv","status":"fixed","fixed_version":"3.0.15-1~deb12u1",` +
+		`"fixed_at":"2026-10-04T00:00:00Z","fixed_at_source":"distribution_advisory","advisory_ids":["DSA-5800-1"]}],` +
+		`"days_unfixed":null},` +
+		`{"distribution":"Debian","release":"13","ecosystem":"Debian:13","status":"affected_no_fix","lists_fixes_only":false,` +
+		`"packages":[{"name":"openssl","package_kind":"binary","source":"osv","status":"affected_no_fix","fixed_version":null,` +
+		`"fixed_at":null,"fixed_at_source":null,"advisory_ids":["DEBIAN-CVE-2026-1234"]}],` +
+		`"days_unfixed":30},` +
+		`{"distribution":"Red Hat","release":"enterprise_linux:9","ecosystem":"Red Hat:enterprise_linux:9","status":"not_affected","lists_fixes_only":true,` +
+		`"packages":[{"name":"openssl","package_kind":"source","source":"redhat","status":"not_affected","fixed_version":null,` +
+		`"fixed_at":null,"fixed_at_source":null,"advisory_ids":[]}],` +
+		`"days_unfixed":null}],` +
+		`"sources_unavailable":[]}`
+	if string(got) != want {
+		t.Errorf("json\n got: %s\nwant: %s", got, want)
+	}
+
+	empty, err := json.Marshal(Assemble(Input{CVEID: testCVE}, testNow))
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	wantEmpty := `{"cve_id":"CVE-2026-1234","cve_status":null,"published":null,"releases":[],"sources_unavailable":[]}`
+	if string(empty) != wantEmpty {
+		t.Errorf("json\n got: %s\nwant: %s", empty, wantEmpty)
+	}
+}
+
+func TestSplitEcosystem(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		ecosystem, distribution, release string
+	}{
+		{"Debian:12", "Debian", "12"},
+		{"Ubuntu:24.04:LTS", "Ubuntu", "24.04:LTS"},
+		{"Ubuntu:Pro:FIPS-updates:22.04:LTS", "Ubuntu", "Pro:FIPS-updates:22.04:LTS"},
+		{"Red Hat:enterprise_linux:9::baseos", "Red Hat", "enterprise_linux:9::baseos"},
+		{"Alpine:v3.20", "Alpine", "v3.20"},
+		{"Wolfi", "Wolfi", ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.ecosystem, func(t *testing.T) {
+			t.Parallel()
+			d, r := splitEcosystem(tt.ecosystem)
+			if d != tt.distribution || r != tt.release {
+				t.Errorf("splitEcosystem(%q) = (%q, %q), want (%q, %q)", tt.ecosystem, d, r, tt.distribution, tt.release)
+			}
+		})
+	}
+}
+
+func TestRedHatEcosystem(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		cpe    string
+		want   string
+		wantOK bool
+	}{
+		{"cpe:/o:redhat:enterprise_linux:9", "Red Hat:enterprise_linux:9", true},
+		{"cpe:/a:redhat:rhel_eus:9.4", "Red Hat:rhel_eus:9.4", true},
+		{"cpe:/a:redhat:enterprise_linux:8::appstream", "Red Hat:enterprise_linux:8::appstream", true},
+		{"cpe:/a:redhat:quay:3", "Red Hat:quay:3", true},
+		{"cpe:/a:redhat:", "", false},
+		{"cpe:/a:fedoraproject:fedora:40", "", false},
+		{"cpe:/h:redhat:enterprise_linux:9", "", false},
+		{"CPE:/O:REDHAT:ENTERPRISE_LINUX:9", "", false},
+		{"cpe:2.3:o:redhat:enterprise_linux:9:*:*:*:*:*:*:*", "", false},
+		{"", "", false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.cpe, func(t *testing.T) {
+			t.Parallel()
+			got, ok := redHatEcosystem(tt.cpe)
+			if got != tt.want || ok != tt.wantOK {
+				t.Errorf("redHatEcosystem(%q) = (%q, %v), want (%q, %v)", tt.cpe, got, ok, tt.want, tt.wantOK)
+			}
+		})
+	}
+}
+
+func TestParseNEVRA(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		pkg         string
+		wantName    string
+		wantVersion string
+		wantOK      bool
+	}{
+		{"webkit2gtk3-0:2.50.4-1.el8_10", "webkit2gtk3", "0:2.50.4-1.el8_10", true},
+		{"kernel-rt-0:5.14.0-503.15.1.el9_5", "kernel-rt", "0:5.14.0-503.15.1.el9_5", true},
+		{"openssl-1:3.0.7-27.el9", "openssl", "1:3.0.7-27.el9", true},
+		{"python3.11-urllib3-0:1.26.12-2.el9", "python3.11-urllib3", "0:1.26.12-2.el9", true},
+
+		// Not name-epoch:version-release.
+		{"quay/quay-rhel8:sha256:56bcc55b01c76a1eb7ad8b265cf9dfdd488fc62bc353e3822864a0f6c4f98ffb", "", "", false},
+		{"openshift4/ose-cli-rhel9:v4.14.0-202410110807", "", "", false},
+		{"nodejs:18-8090020231019152822.a75119d5", "", "", false},
+		{"kernel-5.14.0-1.el9", "", "", false},
+		{"-0:1.0-1.el9", "", "", false},
+		{"foo-0:-1.el9", "", "", false},
+		{"foo-0:1.0-", "", "", false},
+		{"foo-x:1.0-1.el9", "", "", false},
+		{"kernel", "", "", false},
+		{"", "", "", false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.pkg, func(t *testing.T) {
+			t.Parallel()
+			name, ver, ok := parseNEVRA(tt.pkg)
+			if name != tt.wantName || ver != tt.wantVersion || ok != tt.wantOK {
+				t.Errorf("parseNEVRA(%q) = (%q, %q, %v), want (%q, %q, %v)", tt.pkg, name, ver, ok, tt.wantName, tt.wantVersion, tt.wantOK)
+			}
+		})
+	}
+}

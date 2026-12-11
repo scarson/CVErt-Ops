@@ -35,6 +35,21 @@ func CVEIDsFor(advisoryID string) []string {
 	return []string{}
 }
 
+// TrackerIDsFor returns the IDs of the per-CVE distro tracker records that name a
+// CVE, as DEBIAN-CVE-2024-7347 names CVE-2024-7347. Those records are stored under
+// their own IDs, so a reader of a CVE's distro data reads them too. Any ID that is
+// not a CVE ID gives none. The slice is never nil.
+func TrackerIDsFor(cveID string) []string {
+	if !strings.HasPrefix(cveID, "CVE-") {
+		return []string{}
+	}
+	ids := make([]string, 0, len(distroCVEPrefixes))
+	for _, prefix := range distroCVEPrefixes {
+		ids = append(ids, prefix+cveID)
+	}
+	return ids
+}
+
 // fixAdvisoryPrefixes are the ID prefixes of distribution fix advisories: Debian
 // (DSA, DLA), Ubuntu (USN), Red Hat (RHSA), AlmaLinux (ALSA), Rocky Linux (RLSA),
 // SUSE and openSUSE security updates. Matching is case-sensitive, as OSV IDs are.

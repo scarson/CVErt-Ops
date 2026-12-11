@@ -3,8 +3,10 @@
 package fixstatus
 
 import (
+	"bytes"
 	"cmp"
 	"encoding/json"
+	"errors"
 	"slices"
 	"strings"
 	"time"
@@ -309,7 +311,7 @@ func isRetired(status string) bool {
 }
 
 // addOSV adds the distribution ranges of the live OSV rows. It returns the
-// source_ids of the rows whose JSON cannot be parsed (empty JSON included),
+// source_ids of the rows whose JSON is not a readable object (decodeObject),
 // sorted and without duplicates, never nil; the other rows are still added.
 //
 // A GIT range gives no entry: its bounds are source commits, not shipped package
@@ -324,7 +326,7 @@ func addOSV(es entries, rows []SourceRow) []string {
 	unparsed := []string{}
 	for _, row := range rows {
 		var patch feed.CanonicalPatch
-		if err := json.Unmarshal(row.NormalizedJSON, &patch); err != nil {
+		if err := decodeObject(row.NormalizedJSON, &patch); err != nil {
 			unparsed = append(unparsed, row.SourceID)
 			continue
 		}
@@ -365,8 +367,8 @@ func addOSV(es entries, rows []SourceRow) []string {
 }
 
 // addRedHat adds the Red Hat enrichment's affected_release and package_state
-// entries. It returns false if the JSON cannot be parsed. raw empty means the
-// CVE has no Red Hat row.
+// entries. It returns false if the JSON is not a readable object (decodeObject),
+// JSON null included. raw empty means the CVE has no Red Hat row.
 //
 // An entry is put under the release its Red Hat product CPE names, else under
 // the one CPE the record gives its product name, else under its product name
@@ -381,7 +383,7 @@ func addRedHat(es entries, raw []byte) bool {
 		return true
 	}
 	var rh redHatEnrichment
-	if err := json.Unmarshal(raw, &rh); err != nil {
+	if err := decodeObject(raw, &rh); err != nil {
 		return false
 	}
 	byProduct := redHatProductEcosystems(rh)
@@ -406,7 +408,7 @@ func addRedHat(es entries, raw []byte) bool {
 
 // liveRedHatEnrichment returns the Red Hat enrichment JSON to use, given the
 // CVE's Red Hat cve_sources rows, and the source_ids of the rows whose JSON
-// cannot be parsed (empty JSON included), sorted and without duplicates, never
+// cannot be parsed as an object (decodeObject), sorted and without duplicates, never
 // nil. The enrichment is nil when there are rows and every one is withdrawn: the
 // merge leaves withdrawn rows out, and the merge writes the enrichment whether or
 // not the row is withdrawn. A row whose JSON cannot be parsed is not known to be
@@ -417,7 +419,7 @@ func liveRedHatEnrichment(rows []SourceRow, enrichment []byte) ([]byte, []string
 	allWithdrawn := len(rows) > 0
 	for _, row := range rows {
 		var patch feed.CanonicalPatch
-		if err := json.Unmarshal(row.NormalizedJSON, &patch); err != nil {
+		if err := decodeObject(row.NormalizedJSON, &patch); err != nil {
 			unparsed = append(unparsed, row.SourceID)
 			allWithdrawn = false
 			continue
@@ -430,6 +432,21 @@ func liveRedHatEnrichment(rows []SourceRow, enrichment []byte) ([]byte, []string
 		return nil, unparsed
 	}
 	return enrichment, unparsed
+}
+
+// errNotObject is decodeObject's error for JSON that is not an object.
+var errNotObject = errors.New("stored JSON is not an object")
+
+// decodeObject decodes stored JSON that must be an object into v. Empty input,
+// JSON null and any other non-object value are errors: json.Unmarshal accepts
+// null without error and leaves v zero, which would read as a live row or an
+// enrichment with no data.
+func decodeObject(raw []byte, v any) error {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || trimmed[0] != '{' {
+		return errNotObject
+	}
+	return json.Unmarshal(trimmed, v)
 }
 
 // redHatKey returns the entry key of a Red Hat statement about package name.

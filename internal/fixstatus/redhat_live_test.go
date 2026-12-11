@@ -17,6 +17,7 @@ func TestLiveRedHatEnrichment(t *testing.T) {
 	withdrawn := osvPatch(t, feed.CanonicalPatch{CVEID: testCVE, SourceID: testCVE, IsWithdrawn: true})
 	unreadable := SourceRow{SourceID: testCVE, NormalizedJSON: []byte(`{not json`)}
 	empty := SourceRow{SourceID: "CVE-2026-9999", NormalizedJSON: nil}
+	nullRow := SourceRow{SourceID: "CVE-2026-9998", NormalizedJSON: []byte(`null`)}
 
 	tests := []struct {
 		name           string
@@ -33,6 +34,8 @@ func TestLiveRedHatEnrichment(t *testing.T) {
 		{"an unreadable row keeps the enrichment and is reported", []SourceRow{withdrawn, unreadable}, enrichment, enrichment, []string{testCVE}},
 		{"unreadable rows are reported sorted, once each", []SourceRow{unreadable, empty, unreadable, live}, enrichment, enrichment,
 			[]string{"CVE-2026-1234", "CVE-2026-9999"}},
+		// JSON null is not a patch, so the row is unreadable and not known to be withdrawn.
+		{"a null row keeps the enrichment and is reported", []SourceRow{withdrawn, nullRow}, enrichment, enrichment, []string{"CVE-2026-9998"}},
 		{"no enrichment stays none", []SourceRow{live}, nil, nil, []string{}},
 	}
 	for _, tt := range tests {

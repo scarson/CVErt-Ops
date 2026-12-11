@@ -1,5 +1,5 @@
 <!-- ABOUTME: CVE detail page — full vulnerability information with sources. -->
-<!-- ABOUTME: Shows CVSS, EPSS, references, affected products, and source data. -->
+<!-- ABOUTME: Shows CVSS, EPSS, references, affected products, distribution fix status, and source data. -->
 
 <script setup lang="ts">
 import { ref, onMounted, computed, watch } from 'vue'
@@ -10,11 +10,13 @@ import type { components } from '@/lib/api/schema'
 import { safeHref } from '@/lib/utils'
 import CveScoreCard from '@/components/cve/CveScoreCard.vue'
 import CveSourceComparison from '@/components/cve/CveSourceComparison.vue'
+import CveFixStatus from '@/components/cve/CveFixStatus.vue'
 import { Badge } from '@/components/ui/badge'
 import { Loader2, ArrowLeft, ExternalLink } from 'lucide-vue-next'
 
 type CVEDetail = components['schemas']['CVEDetail']
 type CVESourceResponse = components['schemas']['CVESourceResponse']
+type CVEFixStatusResponse = components['schemas']['CVEFixStatus']
 type SeverityLevel = 'critical' | 'high' | 'medium' | 'low'
 
 const route = useRoute()
@@ -22,8 +24,11 @@ const cveId = computed(() => route.params.cveId as string)
 
 const cve = ref<CVEDetail | null>(null)
 const sources = ref<CVESourceResponse[]>([])
+const fixStatus = ref<CVEFixStatusResponse | null>(null)
 const loading = ref(true)
 const sourcesLoading = ref(true)
+const fixStatusLoading = ref(true)
+const fixStatusFailed = ref(false)
 const notFound = ref(false)
 const error = ref('')
 let fetchId = 0
@@ -130,14 +135,32 @@ async function fetchSources() {
   sourcesLoading.value = false
 }
 
+async function fetchFixStatus() {
+  const currentFetchId = fetchId
+  fixStatusLoading.value = true
+  fixStatusFailed.value = false
+
+  const { data } = await client.GET('/cves/{cve_id}/fix-status', {
+    params: { path: { cve_id: cveId.value } },
+  })
+
+  if (currentFetchId !== fetchId) return
+
+  fixStatus.value = data ?? null
+  fixStatusFailed.value = !data
+  fixStatusLoading.value = false
+}
+
 onMounted(() => {
   fetchCve()
   fetchSources()
+  fetchFixStatus()
 })
 
 watch(cveId, () => {
   fetchCve()
   fetchSources()
+  fetchFixStatus()
 })
 
 defineExpose({ fetchCve })
@@ -301,6 +324,16 @@ defineExpose({ fetchCve })
             <div class="mt-1 font-mono text-xs text-muted-foreground">{{ cpeEntry.cpe }}</div>
           </div>
         </div>
+      </section>
+
+      <!-- Fix status per distribution release -->
+      <section class="space-y-2">
+        <h2 class="text-lg font-semibold">Fix status by distribution</h2>
+        <CveFixStatus
+          :fix-status="fixStatus"
+          :loading="fixStatusLoading"
+          :failed="fixStatusFailed"
+        />
       </section>
 
       <!-- References -->

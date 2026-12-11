@@ -47,7 +47,7 @@ type CompiledRule struct {
 	Logic        Logic          // and/or — controls PostFilter combination semantics
 	IsEPSSOnly   bool           // all conditions reference epss_score
 	HasEPSS      bool           // any condition references epss_score
-	HasWatchlist bool           // compiled SQL includes watchlist subquery (needs RLS bypass)
+	HasWatchlist bool           // compiled SQL includes a watchlist subquery, which reads watchlist_items: it needs app.org_id set to the rule's org, or RLS bypass
 }
 
 // predicate is one compiled condition: a scalar condition on the cves row, or a

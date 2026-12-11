@@ -197,6 +197,7 @@ var keyScopeRouteInventory = []struct {
 	{"GET", "/api/v1/orgs/{org_id}/alert-rules", scopeDeny},
 	{"POST", "/api/v1/orgs/{org_id}/alert-rules", scopeDeny},
 	{"POST", "/api/v1/orgs/{org_id}/alert-rules/validate", scopeDeny},
+	{"POST", "/api/v1/orgs/{org_id}/alert-rules/dry-run", scopeDeny},
 	{"DELETE", "/api/v1/orgs/{org_id}/alert-rules/{id}", scopeDeny},
 	{"GET", "/api/v1/orgs/{org_id}/alert-rules/{id}", scopeDeny},
 	{"PATCH", "/api/v1/orgs/{org_id}/alert-rules/{id}", scopeDeny},

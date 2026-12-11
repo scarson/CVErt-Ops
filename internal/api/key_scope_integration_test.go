@@ -232,6 +232,9 @@ func TestKeyScope_ThroughServer(t *testing.T) {
 			label, method, path, body string
 		}{
 			{"create alert rule", http.MethodPost, org + "/alert-rules", validRuleDSL},
+			// Viewer+ by role: only the scope check refuses it.
+			{"dry-run unsaved alert rule", http.MethodPost, org + "/alert-rules/dry-run",
+				`{"logic":"and","conditions":[{"field":"cvss_v3_score","operator":"gte","value":7.0}]}`},
 			// Channel create is admin+: the scope check answers before RBAC would.
 			{"create channel", http.MethodPost, org + "/channels", validChannelBody},
 			{"create API key", http.MethodPost, org + "/api-keys", `{"name":"minted","role":"member","scope":"watch"}`},

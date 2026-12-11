@@ -509,7 +509,7 @@ func m8Estimate(ctx context.Context, t *testing.T, db *sql.DB, compiled *dsl.Com
 		var candidates []cveSummary
 		if err := e.bypassTx(ctx, e.longStatementTimeoutMS, func(tx *sql.Tx) error {
 			var qerr error
-			candidates, _, qerr = e.queryCandidates(ctx, tx, compiled, batch)
+			candidates, _, qerr = e.queryCandidates(ctx, tx, compiled, batch, uuid.Nil, candidatePathEvaluate)
 			return qerr
 		}); err != nil {
 			res.err = err

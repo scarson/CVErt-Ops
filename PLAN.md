@@ -1230,9 +1230,34 @@ Alert rules are versioned to handle schema evolution safely:
 ### 10.6 Rule Validation & Dry-Run Endpoints
 
 - `POST /api/v1/orgs/{org_id}/alert-rules/validate` — Syntax/schema validation without saving. Returns parsed rule structure and any validation errors. Allows users to check a rule before committing.
-- `POST /api/v1/orgs/{org_id}/alert-rules/{id}/dry-run` — Runs the saved rule against current CVE data and returns matching CVEs **without firing alerts or creating alert events**. Returns the match count, sample CVEs, and execution metadata (candidates evaluated, time elapsed). Subject to the same candidate cap as real execution.
+- `POST /api/v1/orgs/{org_id}/alert-rules/{id}/dry-run` — Runs the saved rule against current CVE data and returns matching CVEs **without firing alerts or creating alert events**. Returns the match count (`match_count`), up to 10 matching CVE IDs (`sample_cves`), and execution metadata (`candidates_evaluated`, and `partial` when the candidate cap stopped the evaluation). Subject to the same candidate cap as real execution. An optional body `{ "lookback_days": n }` adds the look-back block below; with no body, or no `lookback_days`, the response has no `lookback` field.
+- `POST /api/v1/orgs/{org_id}/alert-rules/dry-run` — Runs an unsaved rule the same way and returns the same response (viewer+). The body takes `logic`, `conditions` and `watchlist_ids` under the field rules of `validate`, and an optional `lookback_days`. The rule is compiled for the caller's org and watchlist IDs and is never stored or put in the rule cache. Invalid input answers 422 with RFC 9457 `errors[]`. The checks run in this order, and the first that fails answers: `lookback_days` outside 1–365 at `body.lookback_days`; each watchlist ID that is not a UUID at `body.watchlist_ids[i]`, at most 10 of them, the first by index; `logic` other than `and` or `or` at `body.logic`; DSL errors at `body.conditions[i]`, with `.<field>` appended when the error names a field, or at `body.conditions` for an error about the conditions as a whole (warnings do not block); a condition that is not an object answers at `body.conditions[i]`, and a condition member of the wrong JSON type, or one the DSL does not define, at `body.conditions[i].<key>`; a watchlist the org does not own at `body.watchlist_ids` (as create answers). A `watch`-scoped API key is denied this route, as it is the saved-rule dry-run: neither is on the watch allow-list (§7.1 "Route scope"), so both answer it 403 `urn:cvert:error:key_scope`.
 
-**Dry-run must not persist to `alert_events` (required):** The dry-run endpoint must execute the evaluation pipeline inside a database transaction that unconditionally calls `ROLLBACK` at the end — never `COMMIT`. Alternatively, use a read-only evaluation code path that returns matched CVE data directly to the HTTP response without executing any `INSERT INTO alert_events`. If a dry-run accidentally commits `alert_events` rows, the deduplication engine treats those CVEs as "already alerted" and permanently suppresses the real alerts when the batch evaluator runs. A user's dry-run invisibly poisons their own alert dedup baseline for those CVEs under that rule.
+**Look-back:** `lookback_days` (an integer from 1 to 365; any other value answers 422 at `body.lookback_days`, on both endpoints) asks for an estimate of what the rule would have matched over the last N days. The window is `[since, now]`: `now` is read once per request and `since = now − lookback_days × 24 h` with fractional seconds dropped (the value the response reports), both in UTC. The look-back counts CVEs that match the rule on current data and whose `date_published` is in the window. A CVE with no `date_published`, or one after `now` (feeds sometimes send future dates), is not counted, and the response does not report how many such CVEs exist.
+
+```json
+"lookback": {
+  "days": 90,
+  "since": "2026-09-11T00:00:00Z",
+  "basis": "current_data_published_in_window",
+  "partial": false,
+  "total": 37,
+  "per_week": [{"week_start": "2026-09-07", "count": 3}, ...],
+  "by_severity": {"critical": 5, "high": 25, "medium": 6, "low": 1, "none": 0, "unknown": 0},
+  "in_cisa_kev": 2,
+  "samples": ["CVE-2026-41234", ...]
+}
+```
+
+- `per_week` has one entry per ISO week (Monday, UTC), `week_start` formatted `YYYY-MM-DD`, from the week containing `since` through the week containing `now`. Weeks with no matches are included with `count: 0`, so a client can draw the series without filling gaps.
+- `by_severity` buckets by `lower(severity)` (feeds send mixed case, implementation-pitfalls.md ARCH-46); a NULL or unrecognised value counts as `unknown`. `in_cisa_kev` counts window matches listed in CISA KEV.
+- `samples` holds up to 10 window matches as CVE IDs, the shape of `sample_cves`, ordered `date_published DESC, cve_id DESC`. `match_count` and `sample_cves` keep their whole-corpus meaning and selection with or without a look-back.
+- The look-back query adds `cves.date_published >= since AND cves.date_published <= now` to the compiled rule's WHERE, both bounds from the request's one clock value, so CVEs with a future `date_published` do not count toward the candidate cap. Counts are computed in Go after the regex post-filters (§10.2), so no count includes a row a regex condition rejects. If the look-back query exceeds the candidate cap, the block has `partial: true` and omits `total`, `per_week`, `by_severity`, `in_cisa_kev` and `samples` (fail closed). `days`, `since` and `basis` are always present.
+- `basis` is the fixed string `current_data_published_in_window`: the look-back is an estimate from current data, not a replay. CVErt Ops keeps no history of each CVE's past field values, so a CVE scored critical now counts as critical even if it was published unscored, and a CVE that matched in the past but no longer matches is not counted. The counts are matches, not notifications: debounce batching (§11.2) delivers several matches in one notification.
+
+**Dry-run transaction and limits (required):** Both dry-run endpoints run the evaluation in a read-only, org-scoped transaction: `BeginTx` with `ReadOnly: true` at `REPEATABLE READ`, then `SET LOCAL app.org_id` for the caller's org. The whole-corpus and look-back queries therefore read one snapshot, so a merge committed between them cannot make the look-back's `total` exceed `match_count`. They never set `app.bypass_rls`: the unsaved endpoint runs caller-supplied conditions from an API handler, where the worker bypass is forbidden. The CVE tables are global and readable under org scope, and a watchlist condition reads only the caller's org's watchlist rows, so a rule compiled with another org's watchlist ID matches nothing through it. The transaction has a 10 s statement timeout; a statement that reaches it answers 503 with problem type `urn:cvert:error:dry_run_time_limit` (a request the client cancels is not this error). At most 2 dry-runs run at once per server process, counted across both endpoints; a request beyond that answers 503 with `Retry-After: 1`. The per-org rate limit (§16.1) also applies.
+
+**Dry-run must not persist to `alert_events` (required):** The dry-run endpoints execute the evaluation pipeline inside a read-only transaction (above), so Postgres refuses any `INSERT INTO alert_events`, or any other write, with an error. The evaluation code path returns matched CVE data directly to the HTTP response and executes no insert. If a dry-run accidentally commits `alert_events` rows, the deduplication engine treats those CVEs as "already alerted" and permanently suppresses the real alerts when the batch evaluator runs. A user's dry-run invisibly poisons their own alert dedup baseline for those CVEs under that rule.
 
 These endpoints prevent users from discovering rule errors only at the next batch evaluation (which could be hours later).
 
@@ -2576,10 +2601,11 @@ The order the migrations were written in, which is also the dependency order:
 - `GET /api/v1/orgs/{org_id}/alert-rules` — list (viewer+)
 - `POST /api/v1/orgs/{org_id}/alert-rules` — create (member+)
 - `POST /api/v1/orgs/{org_id}/alert-rules/validate` — syntax validation (viewer+)
+- `POST /api/v1/orgs/{org_id}/alert-rules/dry-run` — test an unsaved rule against current data, optional `lookback_days` estimate (viewer+; see §10.6)
 - `GET /api/v1/orgs/{org_id}/alert-rules/{id}` — detail (viewer+)
 - `PATCH /api/v1/orgs/{org_id}/alert-rules/{id}` — update (member+)
 - `DELETE /api/v1/orgs/{org_id}/alert-rules/{id}` — delete (member+)
-- `POST /api/v1/orgs/{org_id}/alert-rules/{id}/dry-run` — test against current data (viewer+)
+- `POST /api/v1/orgs/{org_id}/alert-rules/{id}/dry-run` — test the saved rule against current data, optional `lookback_days` estimate (viewer+; see §10.6)
 - `GET /api/v1/orgs/{org_id}/alert-rules/{id}/channels` — list bound channels (viewer+)
 - `PUT /api/v1/orgs/{org_id}/alert-rules/{id}/channels/{channel_id}` — bind channel (member+)
 - `DELETE /api/v1/orgs/{org_id}/alert-rules/{id}/channels/{channel_id}` — unbind channel (member+)

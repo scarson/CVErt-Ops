@@ -68,15 +68,25 @@ type Evaluator struct {
 	rules                  store.AlertRuleStore
 	cache                  *RuleCache
 	log                    *slog.Logger
-	dispatcher             Dispatcher // nil = delivery disabled
-	longStatementTimeoutMS int        // overrides connection-level statement_timeout for activation scans
+	dispatcher             Dispatcher       // nil = delivery disabled
+	longStatementTimeoutMS int              // overrides connection-level statement_timeout for activation scans
+	now                    func() time.Time // the clock a dry-run's look-back window ends at
+	dryRunTimeoutMS        int              // statement timeout of the dry-run transaction
 }
 
 // New creates an Evaluator. db must be the stdlib-wrapped pool from the same store used by rules.
 // longTimeoutMS overrides the per-connection statement_timeout for long-running
 // operations (activation scans). Pass 0 to use the connection default.
 func New(db *sql.DB, rules store.AlertRuleStore, cache *RuleCache, log *slog.Logger, longTimeoutMS int) *Evaluator {
-	return &Evaluator{db: db, rules: rules, cache: cache, log: log, longStatementTimeoutMS: longTimeoutMS}
+	return &Evaluator{
+		db:                     db,
+		rules:                  rules,
+		cache:                  cache,
+		log:                    log,
+		longStatementTimeoutMS: longTimeoutMS,
+		now:                    time.Now,
+		dryRunTimeoutMS:        dryRunStatementTimeoutMS,
+	}
 }
 
 // SetDispatcher injects the notification dispatcher.
@@ -84,12 +94,20 @@ func (e *Evaluator) SetDispatcher(d Dispatcher) {
 	e.dispatcher = d
 }
 
+// DryRunOptions selects the optional parts of a dry-run.
+type DryRunOptions struct {
+	// LookbackDays is the length in days of the look-back window that ends now; 0
+	// requests no look-back.
+	LookbackDays int
+}
+
 // DryRunResult holds the output of a dry-run evaluation. No alert_events are written.
 type DryRunResult struct {
 	MatchCount          int
 	CandidatesEvaluated int
 	Partial             bool
-	SampleCVEs          []string // up to 10 matching CVE IDs
+	SampleCVEs          []string        // up to dryRunSampleLimit matching CVE IDs
+	Lookback            *LookbackResult // nil when no look-back was requested
 }
 
 // ──────────────────────────────────────────────────────────────────────────────
@@ -413,9 +431,9 @@ func (e *Evaluator) SweepZombieActivations(ctx context.Context) error {
 	return nil
 }
 
-// DryRun evaluates a rule against the full CVE corpus without writing any
-// alert_events rows. Returns nil result (with no error) if the rule is not found.
-func (e *Evaluator) DryRun(ctx context.Context, ruleID, orgID uuid.UUID) (*DryRunResult, error) {
+// DryRun evaluates a saved rule as DryRunRule does. Returns nil result (with no
+// error) if the rule is not found.
+func (e *Evaluator) DryRun(ctx context.Context, ruleID, orgID uuid.UUID, opts DryRunOptions) (*DryRunResult, error) {
 	rule, err := e.rules.GetAlertRule(ctx, orgID, ruleID)
 	if err != nil {
 		return nil, fmt.Errorf("get rule: %w", err)
@@ -428,28 +446,59 @@ func (e *Evaluator) DryRun(ctx context.Context, ruleID, orgID uuid.UUID) (*DryRu
 	if err != nil {
 		return nil, fmt.Errorf("compile rule: %w", err)
 	}
+	return e.DryRunRule(ctx, compiled, orgID, opts)
+}
 
-	var candidates []cveSummary
-	var partial bool
-	if err := e.bypassTx(ctx, 0, func(tx *sql.Tx) error {
+// DryRunRule evaluates a compiled rule against the full CVE corpus, and over the
+// look-back window when opts asks for one, without writing any rows. compiled may be
+// an unsaved rule, with no rule ID; it is not added to the rule cache. Both queries run
+// in one dry-run transaction for orgID (dryRunTx): read-only, without RLS bypass, under
+// the dry-run statement timeout. A statement timeout returns an error wrapping
+// ErrDryRunTimeLimit.
+//
+// The look-back query runs even when the whole-corpus query exceeds the candidate cap:
+// its window narrows the candidates, so it may stay under the cap. The look-back window
+// ends at the evaluator's clock, read once before either query, so it ends at the time
+// of the request and not after the whole-corpus query.
+func (e *Evaluator) DryRunRule(ctx context.Context, compiled *dsl.CompiledRule, orgID uuid.UUID, opts DryRunOptions) (*DryRunResult, error) {
+	if opts.LookbackDays < 0 {
+		return nil, fmt.Errorf("dry-run look-back of %d days: must not be negative", opts.LookbackDays)
+	}
+	var now time.Time
+	if opts.LookbackDays > 0 {
+		now = e.now()
+	}
+	var result *DryRunResult
+	if err := e.dryRunTx(ctx, orgID, e.dryRunTimeoutMS, func(tx *sql.Tx) error {
 		var err error
-		candidates, partial, err = e.queryCandidates(ctx, tx, compiled, nil)
+		if result, err = e.dryRunCorpus(ctx, tx, compiled, orgID); err != nil {
+			return err
+		}
+		if opts.LookbackDays > 0 {
+			result.Lookback, err = e.dryRunLookback(ctx, tx, compiled, orgID, opts.LookbackDays, now)
+		}
 		return err
 	}); err != nil {
-		return nil, fmt.Errorf("query candidates: %w", err)
+		return nil, fmt.Errorf("dry-run: %w", err)
 	}
+	return result, nil
+}
 
+// dryRunCorpus evaluates compiled against the full CVE corpus in tx. Over the
+// candidate cap it reports partial with no matches (fail closed).
+func (e *Evaluator) dryRunCorpus(ctx context.Context, tx *sql.Tx, compiled *dsl.CompiledRule, orgID uuid.UUID) (*DryRunResult, error) {
+	candidates, partial, err := e.queryCandidates(ctx, tx, compiled, nil, orgID, candidatePathDryRun)
+	if err != nil {
+		return nil, err
+	}
 	if partial {
 		return &DryRunResult{Partial: true, CandidatesEvaluated: candidateCap + 1}, nil
 	}
 
 	matched := dsl.ApplyPostFilters(candidates, compiled.PostFilters, compiled.Logic)
 
-	sample := make([]string, 0, 10)
-	for i, m := range matched {
-		if i >= 10 {
-			break
-		}
+	sample := make([]string, 0, dryRunSampleLimit)
+	for _, m := range matched[:min(len(matched), dryRunSampleLimit)] {
 		sample = append(sample, m.CVEID)
 	}
 
@@ -484,7 +533,7 @@ func (e *Evaluator) evaluateRule(
 	var partial bool
 	if err := e.bypassTx(ctx, statementTimeoutMS, func(tx *sql.Tx) error {
 		var err error
-		candidates, partial, err = e.queryCandidates(ctx, tx, compiled, candidateIDs)
+		candidates, partial, err = e.queryCandidates(ctx, tx, compiled, candidateIDs, orgID, candidatePathEvaluate)
 		return err
 	}); err != nil {
 		return 0, false, len(candidateIDs), fmt.Errorf("query candidates: %w", err)
@@ -618,12 +667,57 @@ func (e *Evaluator) evaluateRuleInChunks(
 // non-nil, only those CVE IDs are considered; otherwise all CVEs are scanned.
 // Returns (candidates, partial, error). partial=true means > candidateCap
 // rows matched, which triggers fail-closed behavior. The query runs under
-// dsl.RuleQuerySettings, which last until tx ends.
-func (e *Evaluator) queryCandidates(ctx context.Context, tx *sql.Tx, compiled *dsl.CompiledRule, candidateIDs []string) ([]cveSummary, bool, error) {
+// dsl.RuleQuerySettings, which last until tx ends. orgID and path attribute a
+// candidate-cap warning (see candidateQuerySource).
+func (e *Evaluator) queryCandidates(
+	ctx context.Context,
+	tx *sql.Tx,
+	compiled *dsl.CompiledRule,
+	candidateIDs []string,
+	orgID uuid.UUID,
+	path string,
+) ([]cveSummary, bool, error) {
 	query, args, err := candidateQuery(compiled, candidateIDs)
 	if err != nil {
 		return nil, false, err
 	}
+	source := candidateQuerySource{ruleID: compiled.RuleID, orgID: orgID, path: path}
+	return runCandidateQuery(ctx, tx, e.log, source, query, args, func(rows *sql.Rows) (cveSummary, error) {
+		var s cveSummary
+		err := rows.Scan(&s.CVEID, &s.MaterialHash, &s.Description)
+		return s, err
+	})
+}
+
+// Paths of the candidate queries, as a candidate-cap warning names them.
+const (
+	candidatePathEvaluate       = "evaluate"         // realtime, batch, EPSS and activation evaluation
+	candidatePathDryRun         = "dry_run"          // a dry-run's whole-corpus query
+	candidatePathDryRunLookback = "dry_run_lookback" // a dry-run's look-back query
+)
+
+// candidateQuerySource names the rule, org and path of a candidate query. A dry-run
+// of an unsaved rule has the nil rule ID, so the org and path attribute its warning.
+type candidateQuerySource struct {
+	ruleID uuid.UUID
+	orgID  uuid.UUID
+	path   string
+}
+
+// runCandidateQuery runs a candidate statement built by candidateSelect in tx under
+// dsl.RuleQuerySettings, which last until tx ends, and scans each row with scan.
+// Returns (candidates, partial, error). partial=true means > candidateCap rows
+// matched, which triggers fail-closed behavior: no candidates are returned, and a
+// warning names source.
+func runCandidateQuery[T any](
+	ctx context.Context,
+	tx *sql.Tx,
+	log *slog.Logger,
+	source candidateQuerySource,
+	query string,
+	args []any,
+	scan func(*sql.Rows) (T, error),
+) ([]T, bool, error) {
 	if err := dsl.PrepareRuleQueryTx(ctx, tx); err != nil {
 		return nil, false, err
 	}
@@ -634,30 +728,45 @@ func (e *Evaluator) queryCandidates(ctx context.Context, tx *sql.Tx, compiled *d
 	}
 	defer rows.Close() //nolint:errcheck
 
-	var candidates []cveSummary
+	var candidates []T
 	for rows.Next() {
-		var s cveSummary
-		if err := rows.Scan(&s.CVEID, &s.MaterialHash, &s.Description); err != nil {
+		c, err := scan(rows)
+		if err != nil {
 			return nil, false, fmt.Errorf("scan candidate: %w", err)
 		}
-		candidates = append(candidates, s)
+		candidates = append(candidates, c)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, false, fmt.Errorf("iterate candidates: %w", err)
 	}
 	if len(candidates) > candidateCap {
 		metrics.AlertCandidateCapExceededTotal.Inc()
-		e.log.Warn("alert rule candidate query exceeded the candidate cap; the run matches nothing",
-			"rule_id", compiled.RuleID, "cap", candidateCap)
+		log.Warn("alert rule candidate query exceeded the candidate cap; the run matches nothing",
+			"rule_id", source.ruleID, "org_id", source.orgID, "path", source.path, "cap", candidateCap)
 		return nil, true, nil
 	}
 	return candidates, false, nil
 }
 
-// candidateQuery builds the statement queryCandidates runs: the rule's WHERE
-// predicate for candidateIDs, the rejected/withdrawn filter, the outer filter on
-// candidateIDs when there are any, and a LIMIT one past candidateCap.
+// candidateColumns are the columns of a candidate row, in the order queryCandidates
+// scans them into a cveSummary.
+var candidateColumns = []string{
+	"cves.cve_id",
+	"COALESCE(cves.material_hash, '')",
+	"COALESCE(cves.description_primary, '')",
+}
+
+// candidateQuery builds the statement queryCandidates runs: candidateSelect of
+// candidateColumns for candidateIDs.
 func candidateQuery(compiled *dsl.CompiledRule, candidateIDs []string) (string, []any, error) {
+	return candidateSelect(compiled, candidateIDs, candidateColumns)
+}
+
+// candidateSelect builds a candidate statement selecting columns: the rule's WHERE
+// predicate for candidateIDs, the rejected/withdrawn filter, the outer filter on
+// candidateIDs when there are any, the predicates in narrowing, and a LIMIT one past
+// candidateCap.
+func candidateSelect(compiled *dsl.CompiledRule, candidateIDs []string, columns []string, narrowing ...sq.Sqlizer) (string, []any, error) {
 	psql := sq.StatementBuilder.PlaceholderFormat(sq.Dollar)
 	combined := sq.And{
 		compiled.Where(candidateIDs),
@@ -667,12 +776,9 @@ func candidateQuery(compiled *dsl.CompiledRule, candidateIDs []string) (string, 
 	if len(candidateIDs) > 0 {
 		combined = append(combined, sq.Expr("cves.cve_id = ANY(?)", pq.Array(candidateIDs)))
 	}
+	combined = append(combined, narrowing...)
 	sb := psql.
-		Select(
-			"cves.cve_id",
-			"COALESCE(cves.material_hash, '')",
-			"COALESCE(cves.description_primary, '')",
-		).
+		Select(columns...).
 		From("cves")
 	for _, j := range compiled.Joins {
 		sb = sb.Join(j)

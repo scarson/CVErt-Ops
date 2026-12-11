@@ -163,6 +163,7 @@ var operationAccess = map[string]accessRule{
 	"GET /orgs/{org_id}/alert-rules":                               roleOp("viewer"),
 	"POST /orgs/{org_id}/alert-rules":                              roleOp("member"),
 	"POST /orgs/{org_id}/alert-rules/validate":                     roleOp("viewer"),
+	"POST /orgs/{org_id}/alert-rules/dry-run":                      roleOp("viewer"),
 	"GET /orgs/{org_id}/alert-rules/{id}":                          roleOp("viewer"),
 	"PATCH /orgs/{org_id}/alert-rules/{id}":                        roleOp("member"),
 	"DELETE /orgs/{org_id}/alert-rules/{id}":                       roleOp("member"),

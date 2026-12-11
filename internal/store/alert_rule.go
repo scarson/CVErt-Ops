@@ -23,6 +23,10 @@ import (
 // AlertRuleRow is the alert rule record returned by store methods.
 type AlertRuleRow = generated.AlertRule
 
+// AlertRuleDSLVersion is the DSL version CreateAlertRule stores on a rule. A rule that
+// is compiled without being saved, such as an unsaved rule's dry-run, uses it too.
+const AlertRuleDSLVersion = 1
+
 // CreateAlertRuleParams holds the fields for creating an alert rule.
 type CreateAlertRuleParams struct {
 	Name             string
@@ -146,7 +150,7 @@ func (s *Store) CreateAlertRule(ctx context.Context, orgID uuid.UUID, p CreateAl
 			Logic:            p.Logic,
 			Conditions:       p.Conditions,
 			WatchlistIds:     ids,
-			DslVersion:       1,
+			DslVersion:       AlertRuleDSLVersion,
 			HasEpssCondition: p.HasEpssCondition,
 			IsEpssOnly:       p.IsEpssOnly,
 			Status:           p.Status,

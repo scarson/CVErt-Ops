@@ -695,7 +695,7 @@ func TestEvaluator_CVEWithoutStatus(t *testing.T) {
 		rule := mustRule(t, ctx, tdb.Store, orgID, "and", cvssCondition, nil)
 		activateRule(t, ctx, tdb.Store, orgID, rule.ID)
 
-		result, err := ev.DryRun(ctx, rule.ID, orgID)
+		result, err := ev.DryRun(ctx, rule.ID, orgID, alert.DryRunOptions{})
 		if err != nil {
 			t.Fatalf("DryRun: %v", err)
 		}
@@ -1198,7 +1198,7 @@ func TestEvaluatorDryRun(t *testing.T) {
 		rule := mustRule(t, ctx, tdb.Store, orgID, "and", cvssCondition, nil)
 		activateRule(t, ctx, tdb.Store, orgID, rule.ID)
 
-		result, err := ev.DryRun(ctx, rule.ID, orgID)
+		result, err := ev.DryRun(ctx, rule.ID, orgID, alert.DryRunOptions{})
 		if err != nil {
 			t.Fatalf("DryRun: %v", err)
 		}
@@ -1222,7 +1222,7 @@ func TestEvaluatorDryRun(t *testing.T) {
 	})
 
 	t.Run("RuleNotFound", func(t *testing.T) {
-		result, err := ev.DryRun(ctx, uuid.New(), orgID)
+		result, err := ev.DryRun(ctx, uuid.New(), orgID, alert.DryRunOptions{})
 		if err != nil {
 			t.Fatalf("DryRun with missing rule: %v", err)
 		}
@@ -1242,7 +1242,7 @@ func TestEvaluatorDryRun(t *testing.T) {
 		rule := mustRule(t, ctx, tdb.Store, orgID, "and", cvssCondition, nil)
 		activateRule(t, ctx, tdb.Store, orgID, rule.ID)
 
-		result, err := ev.DryRun(ctx, rule.ID, orgID)
+		result, err := ev.DryRun(ctx, rule.ID, orgID, alert.DryRunOptions{})
 		if err != nil {
 			t.Fatalf("DryRun: %v", err)
 		}
@@ -1264,7 +1264,7 @@ func TestEvaluatorDryRun(t *testing.T) {
 		rule := mustRule(t, ctx, tdb.Store, orgID, "and", regexConds, nil)
 		activateRule(t, ctx, tdb.Store, orgID, rule.ID)
 
-		result, err := ev.DryRun(ctx, rule.ID, orgID)
+		result, err := ev.DryRun(ctx, rule.ID, orgID, alert.DryRunOptions{})
 		if err != nil {
 			t.Fatalf("DryRun: %v", err)
 		}
@@ -1289,7 +1289,7 @@ func TestEvaluatorDryRun(t *testing.T) {
 		rule := mustRule(t, ctx, tdb.Store, orgID, "and", cvssCondition, nil)
 		activateRule(t, ctx, tdb.Store, orgID, rule.ID)
 
-		result, err := ev.DryRun(ctx, rule.ID, orgID)
+		result, err := ev.DryRun(ctx, rule.ID, orgID, alert.DryRunOptions{})
 		if err != nil {
 			t.Fatalf("DryRun: %v", err)
 		}
@@ -1327,7 +1327,7 @@ func TestDryRun_CandidateCapFailClosed(t *testing.T) {
 	activateRule(t, ctx, tdb.Store, orgID, rule.ID)
 
 	capHitsBefore := promtestutil.ToFloat64(metrics.AlertCandidateCapExceededTotal)
-	result, err := ev.DryRun(ctx, rule.ID, orgID)
+	result, err := ev.DryRun(ctx, rule.ID, orgID, alert.DryRunOptions{})
 	if err != nil {
 		t.Fatalf("DryRun: %v", err)
 	}
@@ -1917,7 +1917,7 @@ func TestApplyPostFilters_UsesORLogicForORRules(t *testing.T) {
 	rule := mustRule(t, ctx, tdb.Store, orgID, "or", orRegexConds, []uuid.UUID{wl.ID})
 	activateRule(t, ctx, tdb.Store, orgID, rule.ID)
 
-	result, err := ev.DryRun(ctx, rule.ID, orgID)
+	result, err := ev.DryRun(ctx, rule.ID, orgID, alert.DryRunOptions{})
 	if err != nil {
 		t.Fatalf("DryRun: %v", err)
 	}
@@ -1960,7 +1960,7 @@ func TestEvaluator_StoredOrRuleMixingRegexFailsClosed(t *testing.T) {
 	rule := mustRule(t, ctx, tdb.Store, orgID, "or", orMixedConds, nil)
 	activateRule(t, ctx, tdb.Store, orgID, rule.ID)
 
-	if _, err := ev.DryRun(ctx, rule.ID, orgID); err == nil {
+	if _, err := ev.DryRun(ctx, rule.ID, orgID, alert.DryRunOptions{}); err == nil {
 		t.Fatal("DryRun: want a compile error for an or rule mixing regex with a SQL condition")
 	}
 	if err := ev.EvaluateRealtime(ctx, "CVE-ORMIX-002"); err != nil {

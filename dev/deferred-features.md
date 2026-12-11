@@ -51,9 +51,16 @@ Nothing in this document is required for MVP. When a section is promoted to acti
 
 **Design:** Real-time dry-run feedback as the user types a rule. Frontend polls a preview endpoint and displays: "This rule would have triggered N alerts in the last 48 hours. [See samples]."
 
-**API dependency:** `POST /api/v1/orgs/{org_id}/alert-rules/validate` already planned (PLAN.md Appendix B). The dry-run response would need to include sample matching CVEs with estimated count for the sidebar to work. The dry-run endpoint (`POST .../dry-run`) returns this — the sidebar just needs to call it with a debounce (300ms after last keystroke).
+**Status:** the API is built; the sidebar UI remains deferred.
 
-**Pitfall (already in PLAN.md §10.6):** Dry-run must execute in a rolled-back transaction. Never commit to `alert_events`.
+**API:** PLAN.md §10.6 (Rule Validation & Dry-Run Endpoints) is the specification. `POST /api/v1/orgs/{org_id}/alert-rules/dry-run` runs an unsaved rule (`logic`, `conditions`, `watchlist_ids`) and is the endpoint the sidebar calls while the user edits; `POST /api/v1/orgs/{org_id}/alert-rules/{id}/dry-run` runs a saved rule. Both take an optional `lookback_days` (1–365) and then return a `lookback` block with a total, weekly counts, severity buckets, a CISA KEV count and up to 10 sample CVE IDs for CVEs published in the window. The sidebar calls the unsaved endpoint with a debounce (300ms after last keystroke).
+
+**Constraints for the sidebar:**
+- The look-back counts matches on current data, not alerts or notifications, and is not a replay of past state (`basis: "current_data_published_in_window"`). Copy should read "N CVEs published in the last D days match this rule", not "would have triggered N alerts".
+- When `lookback.partial` is true the candidate cap was exceeded and the counts are absent; show that the rule is too broad to estimate instead of a zero.
+- The server runs at most 2 dry-runs at once and answers 503 with `Retry-After: 1` beyond that, and 503 `urn:cvert:error:dry_run_time_limit` for a query over 10 s. The sidebar shows both as "estimate unavailable", not as a rule error; after the first it may retry once `Retry-After` has passed.
+
+**Pitfall (already in PLAN.md §10.6):** Dry-run runs in a read-only transaction. Never commit to `alert_events`.
 
 ### 1.5 Notification Dead-Letter Office (Actionable Audit Center)
 

@@ -8,6 +8,10 @@ import (
 	"fmt"
 )
 
+// SQLStateQueryCanceled is PostgreSQL's query_canceled code. PostgreSQL reports it
+// both for a statement timeout and for a cancel request.
+const SQLStateQueryCanceled = "57014"
+
 // SetStatementTimeout overrides the connection-level statement_timeout for the
 // current transaction. The timeout resets automatically when the transaction
 // ends. Use for operations expected to exceed the default 14s timeout

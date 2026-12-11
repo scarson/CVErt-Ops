@@ -812,7 +812,8 @@ Also update the column list in the `INSERT INTO` clause if the new index referen
 | `withBypassTx` | `app.bypass_rls = 'on'` | Pre-context operations (auth middleware, org creation) | `GetOrgTier`, `LookupAPIKey`, `GetOrgMemberRole` |
 | `WorkerTx` | `app.bypass_rls = 'on'` | Background workers — cross-org operations | Feed sync, alert evaluation, retention cleanup |
 | `queryDSLRows` (`internal/store/dsl_executor.go`) | `dsl.RuleQuerySettings` (`jit = off`, no parallel query); `app.bypass_rls = 'on'` only for a rule with watchlist conditions, whose compiled SQL embeds the org ID; read-only | Running a compiled DSL query against the CVE corpus | `ExecuteDSLQuery` (saved search execute, AI natural-language search) |
-| `withCorpusSnapshotTx` | *(nothing; read-only REPEATABLE READ)* | Several reads of global CVE corpus tables that must all see one merge state. Never for an org-scoped table: with neither `app.org_id` nor `app.bypass_rls` set, its RLS policy returns zero rows, with no error | `FixStatusInput` |
+| `withCorpusSnapshotTx` | *(nothing; read-only REPEATABLE READ)* | Several reads of global CVE corpus tables that must all see one merge state. Never for an org-scoped table: with neither `app.org_id` nor `app.bypass_rls` set, its RLS policy returns zero rows, with no error. It differs from `store.OrgReadOnlyTx`, which is org-scoped | `FixStatusInput` |
+| `store.OrgReadOnlyTx` | `app.org_id = $orgID`, read-only, REPEATABLE READ, optional statement timeout | API handlers — read-only org-scoped queries run with a stdlib `*sql.DB` outside the Store | Alert rule dry-run, saved and unsaved (the evaluator's `dryRunTx`, 10 s timeout) |
 
 **Critical rules:**
 - **Never** use `s.db.QueryContext()` or `s.Pool().Query()` directly in store methods — always go through a helper
@@ -955,7 +956,7 @@ On the candidate paths the `OR`-ed range and name terms cost planning time inste
 
 Use this checklist when reviewing store methods, migrations, or SQL queries.
 
-- [ ] **Transaction helper selection:** Does each store method use the correct helper (`withOrgTx`, `withOrgRawTx`, `withOrgSnapshotTx`, `withBypassTx`, `WorkerTx`, `queryDSLRows`, `withCorpusSnapshotTx`)? No direct `s.db.` calls in org-scoped methods? Is `withCorpusSnapshotTx` used only for global corpus tables (on an org-scoped table it returns zero rows)?
+- [ ] **Transaction helper selection:** Does each store method use the correct helper (`withOrgTx`, `withOrgRawTx`, `withOrgSnapshotTx`, `withBypassTx`, `WorkerTx`, `queryDSLRows`, `withCorpusSnapshotTx`)? Does code outside the Store that runs read-only org-scoped queries from an API request (the alert rule dry-run) use `store.OrgReadOnlyTx` rather than its own copy of a transaction helper? No direct `s.db.` calls in org-scoped methods? Is `withCorpusSnapshotTx` used only for global corpus tables (on an org-scoped table it returns zero rows)?
 - [ ] **RLS on all org-scoped tables:** Does every tenant-owned table (including child/join tables) have `org_id UUID NOT NULL` + `BTREE(org_id)` index + RLS policy?
 - [ ] **IS DISTINCT FROM guards:** Do upserts and enrichment updates use `IS DISTINCT FROM` to suppress no-op writes, especially on cursor columns (`date_epss_updated`, `date_modified_canonical`) and JSONB/TOAST columns?
 - [ ] **CREATE INDEX CONCURRENTLY + no-transaction:** Do all migration files with `CREATE INDEX CONCURRENTLY` have `-- migrate:no-transaction` as the first line of both up and down files? Do they use `IF NOT EXISTS`/`IF EXISTS`?
@@ -1211,22 +1212,20 @@ The failure mode is subtle: `bypassTx` works correctly in worker paths (no org c
 
 **The Fix:** API handlers that need to evaluate rules must use a different transaction:
 - **Standard org-scoped queries:** `withOrgTx` — sets `app.org_id = $orgID`, RLS enforced
-- **Read-only evaluation (dry-run):** `readTx` — opens `sql.TxOptions{ReadOnly: true}`, always defers ROLLBACK, never sets `bypass_rls`
+- **Read-only evaluation (dry-run):** `store.OrgReadOnlyTx`, through the evaluator's `dryRunTx` — opens `sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true}` (one snapshot for the whole-corpus and look-back queries), sets `app.org_id` to the caller's org, never sets `bypass_rls`, and sets a 10 s statement timeout
 - **`bypassTx` / `workerTx`:** ONLY in background worker goroutines, NEVER in HTTP handler call stacks
 
 ```go
-// readTx — safe for API dry-run and read-only evaluation paths.
-func (e *Evaluator) readTx(ctx context.Context, fn func(*sql.Tx) error) error {
-    tx, err := e.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
-    if err != nil {
-        return fmt.Errorf("begin read tx: %w", err)
-    }
-    defer tx.Rollback() //nolint:errcheck
-    return fn(tx)
+// dryRunTx — both dry-run paths (saved rule and unsaved rule) query in this transaction.
+func (e *Evaluator) dryRunTx(ctx context.Context, orgID uuid.UUID, statementTimeoutMS int, fn func(*sql.Tx) error) error {
+    return store.OrgReadOnlyTx(ctx, e.db, orgID, statementTimeoutMS, func(tx *sql.Tx) error {
+        // fn's SQLSTATE 57014 while ctx is live is reported as ErrDryRunTimeLimit.
+        ...
+    })
 }
 ```
 
-The `readTx` helper intentionally omits `SET LOCAL app.org_id` — the RLS policy on org-scoped tables requires `app.org_id` to be set, so org-scoped queries return 0 rows (fail-closed) unless the caller has gone through `withOrgTx`. For evaluator reads that access global CVE tables (which have no RLS), `readTx` is sufficient.
+Both dry-run paths, the saved rule and the unsaved rule, run in this read-only transaction scoped to the caller's org. The org scope matters because the watchlist join reads the org-scoped `watchlist_items`: with `app.org_id` set and no bypass, a rule compiled with another org's watchlist ID matches nothing through that watchlist. The unsaved-rule endpoint runs caller-written conditions from an API handler, which is the case this entry forbids `bypassTx` for. The CVE tables are global and readable under org scope. Because the transaction is read-only, PostgreSQL refuses any write (SQLSTATE 25006), so a dry-run cannot persist `alert_events` (NOTIFY-4). Guarding tests: `TestDryRunRule_OtherOrgWatchlistMatchesNothing` (run as the restricted application role) and `TestDryRunTx_RefusesWrites`, both in `internal/alert`.
 
 **The Lesson:** Worker transaction helpers that bypass RLS are a high-blast-radius footgun when called from HTTP handlers. Name them to make the restriction obvious (`workerTx`, `bypassTx`), and add a grep-based linter rule or code comment that documents they must never appear in the `internal/api/` call stack. When an evaluation function requires database access, ask: "which transaction helper is safe here?" and default to the most restricted option.
 
@@ -1913,7 +1912,7 @@ The worker runs the scan asynchronously using `workerTx`, writes to `alert_event
 
 **Why It Matters:** If the dry-run evaluation path reuses the standard alert evaluation function without modification, it will INSERT matching CVEs into `alert_events` (the dedup table). When the real batch evaluator runs later, it sees those CVEs as "already alerted" and silently suppresses them permanently. The user's dry-run poisons their own alert baseline for every CVE the dry-run matched. Alerts are silently missing; the user has no idea why.
 
-**The Fix:** The dry-run handler must execute the full evaluation pipeline inside a transaction that unconditionally calls `ROLLBACK` at the end (never `COMMIT`), OR use a read-only evaluation code path that returns matched CVEs directly without touching `alert_events` at all.
+**The Fix:** The dry-run handler must execute the full evaluation pipeline inside a transaction that unconditionally calls `ROLLBACK` at the end (never `COMMIT`), OR use a read-only evaluation code path that returns matched CVEs directly without touching `alert_events` at all. The code takes the read-only path: both dry-run endpoints evaluate in a read-only transaction (`store.OrgReadOnlyTx`, called from `internal/alert/dryrun_tx.go`), in which Postgres refuses any write with SQLSTATE 25006 (`read_only_sql_transaction`). `TestDryRunTx_RefusesWrites` (`internal/alert/dryrun_tx_test.go`) guards this.
 
 **The Lesson:** "Without firing alerts" must be translated into an explicit implementation contract: no `alert_events` inserts, no notification fan-out, reads only. Any reuse of the standard evaluation path requires deliberate modification (explicit read-only flag, or transaction rollback) — the default behavior is to persist, not to skip persistence.
 

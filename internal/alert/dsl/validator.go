@@ -9,8 +9,10 @@ import (
 	"fmt"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/scarson/cvert-ops/internal/check"
 	"github.com/scarson/cvert-ops/internal/ecosystem"
@@ -61,6 +63,16 @@ const maxProducts = 50
 // evaluates every organisation's rules on each changed CVE.
 const maxAndSets = 10
 
+// maxInvalidValueErrors is the most errors Validate gives for the invalid values one
+// condition lists, one per value; any further invalid values are counted in one more
+// error. Without it a request could list tens of thousands of invalid values and get
+// an error for each, a response many times its own size.
+const maxInvalidValueErrors = 5
+
+// maxEchoedValueLen is the most characters of a request's value that a message
+// quotes. A longer value is cut there, and "..." after the closing quote marks the cut.
+const maxEchoedValueLen = 64
+
 // Messages that Validate and Compile share, verbatim from design sections 8 and 17.
 const (
 	msgTooManyConditions   = "a rule may hold at most 100 conditions"
@@ -69,7 +81,8 @@ const (
 	msgNeverMatches        = `every ecosystem condition must hold on the same package row, and no ecosystem satisfies all of them, so this rule can never match; use one "in" condition if any of them is enough`
 	msgNoEcosystemFirst    = `without an ecosystem condition in an "and" rule, this match cannot narrow by ecosystem first and may be slow on PostgreSQL versions before 18`
 	msgEmptyList           = "value must list at least one item"
-	msgInvalidOperator     = "operator %q is not valid for field %q"
+	msgInvalidValue        = "value %s is not valid for %q; valid: %v" // the value quoted by echoValue
+	msgInvalidOperator     = "operator %s is not valid for field %q"   // the operator quoted by echoValue
 	msgRegexNeedsNarrowing = `a regex rule needs a condition that narrows the CVEs it is checked on (severity eq or in; in_cisa_kev eq true; date_published or date_modified_source_max gt, gte or eq; affected.ecosystem or affected.cpe_product eq or in; any affected.package condition; fts_query), or watchlist IDs`
 	msgOrRegexMixed        = `an "or" rule cannot combine regex conditions with other conditions, because a regex is checked only on CVEs the other conditions match; put the regex conditions in a rule of their own`
 	// The value and names are printable ASCII (check.ParseProductValue), so they
@@ -86,6 +99,12 @@ const (
 //   - hasEPSS: true if any condition references epss_score
 //   - isEPSSOnly: true if ALL conditions reference epss_score
 func Validate(r Rule, hasWatchlists bool) (errs []ValidationError, hasEPSS, isEPSSOnly bool) {
+	// A rule over the condition limit gets that error alone: checking each of its
+	// conditions would give a response that grows with the request.
+	if len(r.Conditions) > maxConditions {
+		return []ValidationError{{Index: -1, Field: "", Message: msgTooManyConditions, Severity: "error"}}, false, false
+	}
+
 	hasEPSSCond := false
 	allEPSS := true
 	hasRegex := false
@@ -97,7 +116,7 @@ func Validate(r Rule, hasWatchlists bool) (errs []ValidationError, hasEPSS, isEP
 			errs = append(errs, ValidationError{
 				Index:    i,
 				Field:    c.Field,
-				Message:  fmt.Sprintf("unknown field %q", c.Field),
+				Message:  fmt.Sprintf("unknown field %s", echoValue(c.Field)),
 				Severity: "error",
 			})
 			allEPSS = false
@@ -118,7 +137,7 @@ func Validate(r Rule, hasWatchlists bool) (errs []ValidationError, hasEPSS, isEP
 			errs = append(errs, ValidationError{
 				Index:    i,
 				Field:    c.Field,
-				Message:  fmt.Sprintf(msgInvalidOperator, c.Op, c.Field),
+				Message:  fmt.Sprintf(msgInvalidOperator, echoValue(c.Op), c.Field),
 				Severity: "error",
 			})
 			continue
@@ -152,14 +171,10 @@ func Validate(r Rule, hasWatchlists bool) (errs []ValidationError, hasEPSS, isEP
 		})
 	}
 
-	if len(r.Conditions) > maxConditions {
-		errs = append(errs, ValidationError{Index: -1, Field: "", Message: msgTooManyConditions, Severity: "error"})
-	} else {
-		// The never-matching check costs values times conditions, and runs only
-		// on valid ecosystem values, which are short; within the condition limit
-		// that is linear in the request.
-		errs = append(errs, validatePackageCorrelation(r)...)
-	}
+	// The never-matching check costs values times conditions, and runs only on
+	// valid ecosystem values, which are short; within the condition limit that is
+	// linear in the request.
+	errs = append(errs, validatePackageCorrelation(r)...)
 	errs = append(errs, validateProducts(r)...)
 	if tooManyAndSets(r) {
 		errs = append(errs, ValidationError{Index: -1, Field: "", Message: msgTooManyAndSets, Severity: "error"})
@@ -201,7 +216,7 @@ func validateValue(idx int, c Condition, spec fieldSpec) []ValidationError {
 		if err := decodeScalar(c.Value, &s); err != nil {
 			add(fmt.Sprintf("value must be a JSON string: %v", err))
 		} else if _, err := time.Parse(time.RFC3339, s); err != nil {
-			add(fmt.Sprintf("value must be RFC 3339 time: %v", err))
+			add(timeValueMessage(s, err))
 		}
 
 	case kindBool:
@@ -218,10 +233,10 @@ func validateValue(idx int, c Condition, spec fieldSpec) []ValidationError {
 				return errs
 			}
 			if spec.kind == kindEnum {
-				for _, v := range vals {
-					if !containsStr(spec.enumValues, v) {
-						add(fmt.Sprintf("value %q is not valid for %q; valid: %v", v, c.Field, spec.enumValues))
-					}
+				for _, msg := range invalidValueMessages(c.Field, spec.enumValues, vals, func(v string) bool {
+					return containsStr(spec.enumValues, v)
+				}) {
+					add(msg)
 				}
 			}
 		} else {
@@ -231,7 +246,7 @@ func validateValue(idx int, c Condition, spec fieldSpec) []ValidationError {
 				return errs
 			}
 			if spec.kind == kindEnum && !containsStr(spec.enumValues, v) {
-				add(fmt.Sprintf("value %q is not valid for %q; valid: %v", v, c.Field, spec.enumValues))
+				add(fmt.Sprintf(msgInvalidValue, echoValue(v), c.Field, spec.enumValues))
 			}
 		}
 
@@ -265,10 +280,10 @@ func validateValue(idx int, c Condition, spec fieldSpec) []ValidationError {
 				return errs
 			}
 			if spec.enumValues != nil {
-				for _, v := range vals {
-					if !affectedValueValid(c.Field, spec, v) {
-						add(fmt.Sprintf("value %q is not valid for %q; valid: %v", v, c.Field, spec.enumValues))
-					}
+				for _, msg := range invalidValueMessages(c.Field, spec.enumValues, vals, func(v string) bool {
+					return affectedValueValid(c.Field, spec, v)
+				}) {
+					add(msg)
 				}
 			}
 			// Existing fields keep accepting an empty in; a package list must name a package.
@@ -286,7 +301,7 @@ func validateValue(idx int, c Condition, spec fieldSpec) []ValidationError {
 				return errs
 			}
 			if spec.enumValues != nil && !affectedValueValid(c.Field, spec, v) {
-				add(fmt.Sprintf("value %q is not valid for %q; valid: %v", v, c.Field, spec.enumValues))
+				add(fmt.Sprintf(msgInvalidValue, echoValue(v), c.Field, spec.enumValues))
 			}
 			if c.Field == "affected.package" && c.Op == "eq" && isBlank(v) {
 				add("value must not be empty")
@@ -317,6 +332,55 @@ func validateValue(idx int, c Condition, spec fieldSpec) []ValidationError {
 		}
 	}
 	return errs
+}
+
+// invalidValueMessages returns the messages for the values of a field's list that
+// valid refuses: one for each of the first maxInvalidValueErrors, and one that counts
+// any more.
+func invalidValueMessages(field string, enum, vals []string, valid func(string) bool) []string {
+	var msgs []string
+	more := 0
+	for _, v := range vals {
+		if valid(v) {
+			continue
+		}
+		if len(msgs) < maxInvalidValueErrors {
+			msgs = append(msgs, fmt.Sprintf(msgInvalidValue, echoValue(v), field, enum))
+		} else {
+			more++
+		}
+	}
+	switch {
+	case more == 1:
+		msgs = append(msgs, fmt.Sprintf("and 1 more value is not valid for %q", field))
+	case more > 1:
+		msgs = append(msgs, fmt.Sprintf("and %d more values are not valid for %q", more, field))
+	}
+	return msgs
+}
+
+// echoValue quotes a value from the request for a message, as %q does, cutting it
+// to its first maxEchoedValueLen characters and marking the cut with "..." after the
+// closing quote.
+func echoValue(v string) string {
+	n := 0
+	for i := range v {
+		if n == maxEchoedValueLen {
+			return strconv.Quote(v[:i]) + "..."
+		}
+		n++
+	}
+	return strconv.Quote(v)
+}
+
+// timeValueMessage is the message for a time value that time.Parse refuses with err.
+// The parser's error quotes the whole value, so a value longer than
+// maxEchoedValueLen is quoted by echoValue instead.
+func timeValueMessage(v string, err error) string {
+	if utf8.RuneCountInString(v) > maxEchoedValueLen {
+		return fmt.Sprintf("value %s must be RFC 3339 time", echoValue(v))
+	}
+	return fmt.Sprintf("value must be RFC 3339 time: %v", err)
 }
 
 // productValues reads an affected.cpe_product condition's value, eq's string or

@@ -156,7 +156,9 @@ func TestAggregateLookback(t *testing.T) {
 			},
 		},
 		{
-			name: "severity compares case-insensitively; NULL and unrecognised values are unknown",
+			// The rule DSL compares lower(severity) with no trimming, so a padded value
+			// counts as unknown here too.
+			name: "severity compares case-insensitively; NULL, unrecognised and padded values are unknown",
 			rows: []dryRunCandidate{
 				lookbackRow("CVE-2026-0001", "2026-12-01T00:00:00Z", "CRITICAL", true),
 				lookbackRow("CVE-2026-0002", "2026-12-01T00:00:00Z", "Critical", false),
@@ -171,17 +173,18 @@ func TestAggregateLookback(t *testing.T) {
 					DatePublished: sql.NullTime{Time: lookbackTime("2026-12-01T00:00:00Z"), Valid: true},
 					Severity:      sql.NullString{String: "", Valid: true}, // empty, not NULL
 				},
+				lookbackRow("CVE-2026-0010", "2026-12-01T00:00:00Z", "Low", false),
 			},
 			days: 14,
 			now:  "2026-12-11T15:00:00Z",
 			want: LookbackCounts{
-				Total:      9,
-				PerWeek:    []WeekCount{wantWeek("2026-11-23", 0), wantWeek("2026-11-30", 9), wantWeek("2026-12-07", 0)},
-				BySeverity: SeverityCounts{Critical: 2, High: 1, Medium: 1, Low: 1, None: 1, Unknown: 3},
+				Total:      10,
+				PerWeek:    []WeekCount{wantWeek("2026-11-23", 0), wantWeek("2026-11-30", 10), wantWeek("2026-12-07", 0)},
+				BySeverity: SeverityCounts{Critical: 2, High: 1, Medium: 1, Low: 1, None: 1, Unknown: 4},
 				InCISAKEV:  2,
 				Samples: []string{
-					"CVE-2026-0009", "CVE-2026-0008", "CVE-2026-0007", "CVE-2026-0006", "CVE-2026-0005",
-					"CVE-2026-0004", "CVE-2026-0003", "CVE-2026-0002", "CVE-2026-0001",
+					"CVE-2026-0010", "CVE-2026-0009", "CVE-2026-0008", "CVE-2026-0007", "CVE-2026-0006",
+					"CVE-2026-0005", "CVE-2026-0004", "CVE-2026-0003", "CVE-2026-0002", "CVE-2026-0001",
 				},
 			},
 		},

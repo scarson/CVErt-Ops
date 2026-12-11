@@ -186,13 +186,15 @@ func isoWeekStart(t time.Time) time.Time {
 }
 
 // add counts one match with the given severity. Feeds send severity in mixed case
-// (implementation-pitfalls.md ARCH-46), so the comparison ignores case and surrounding spaces.
+// (implementation-pitfalls.md ARCH-46), so the comparison ignores case. It does not
+// trim spaces: the rule DSL compares lower(severity), so a padded value counts as
+// Unknown, as a rule condition on severity would not match it.
 func (s *SeverityCounts) add(severity sql.NullString) {
 	if !severity.Valid {
 		s.Unknown++
 		return
 	}
-	switch strings.ToLower(strings.TrimSpace(severity.String)) {
+	switch strings.ToLower(severity.String) {
 	case "critical":
 		s.Critical++
 	case "high":

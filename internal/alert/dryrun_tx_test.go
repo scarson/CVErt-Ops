@@ -14,6 +14,13 @@ import (
 	"github.com/scarson/cvert-ops/internal/testutil"
 )
 
+func TestNew_SetsTheDryRunStatementTimeout(t *testing.T) {
+	e := New(nil, nil, nil, nil, 0)
+	if e.dryRunTimeoutMS != 10000 {
+		t.Fatalf("dry-run statement timeout = %d ms, want 10000", e.dryRunTimeoutMS)
+	}
+}
+
 func TestDryRunTx_RefusesWrites(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

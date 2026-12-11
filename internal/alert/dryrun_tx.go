@@ -14,9 +14,9 @@ import (
 	"github.com/scarson/cvert-ops/internal/store"
 )
 
-// dryRunStatementTimeoutMS is the statement timeout of a dry-run transaction. A
-// dry-run runs from an API request, so it gets its own limit rather than the
-// connection default (DB_STATEMENT_TIMEOUT_MS).
+// dryRunStatementTimeoutMS is the statement timeout New gives an Evaluator's dry-run
+// transactions. A dry-run runs from an API request, so it gets its own limit rather
+// than the connection default (DB_STATEMENT_TIMEOUT_MS).
 const dryRunStatementTimeoutMS = 10000
 
 // ErrDryRunTimeLimit is returned, wrapped, when a dry-run statement exceeds the

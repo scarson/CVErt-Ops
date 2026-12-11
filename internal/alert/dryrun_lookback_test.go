@@ -3,14 +3,18 @@
 package alert_test
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"os"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -19,6 +23,8 @@ import (
 
 	"github.com/scarson/cvert-ops/internal/alert"
 	"github.com/scarson/cvert-ops/internal/alert/dsl"
+	"github.com/scarson/cvert-ops/internal/feed"
+	"github.com/scarson/cvert-ops/internal/merge"
 	"github.com/scarson/cvert-ops/internal/store"
 	"github.com/scarson/cvert-ops/internal/testutil"
 )
@@ -181,6 +187,19 @@ func TestDryRunLookback_SeededCorpus(t *testing.T) {
 				lb.Days, lb.Since, lb.Basis, lb.Partial, lookbackDays, since, alert.LookbackBasis)
 		}
 		checkLookbackCounts(t, lb.Counts, inWindow)
+		// since is Tuesday 2025-04-01 and now Wednesday 2026-04-01, so the weeks run from
+		// Monday 2025-03-31 to Monday 2026-03-30: 364 days apart, 53 weeks.
+		wantFirst := time.Date(2025, 3, 31, 0, 0, 0, 0, time.UTC)
+		wantLast := time.Date(2026, 3, 30, 0, 0, 0, 0, time.UTC)
+		if weeks := lb.Counts.PerWeek; len(weeks) != 53 ||
+			!weeks[0].WeekStart.Equal(wantFirst) || !weeks[len(weeks)-1].WeekStart.Equal(wantLast) {
+			first, last := time.Time{}, time.Time{}
+			if len(weeks) > 0 {
+				first, last = weeks[0].WeekStart, weeks[len(weeks)-1].WeekStart
+			}
+			t.Errorf("PerWeek: %d weeks from %s to %s, want 53 from %s to %s",
+				len(weeks), first, last, wantFirst, wantLast)
+		}
 		if n := countAllAlertEventsForRule(t, tdb.DB(), rule.ID); n != 0 {
 			t.Errorf("DryRun wrote %d alert_events, want 0", n)
 		}
@@ -236,30 +255,69 @@ func TestDryRunLookback_SeededCorpus(t *testing.T) {
 	})
 }
 
+// ingestScoredCVEs ingests count CVEs, CVE-<year>-<100000 + i>, through the merge
+// pipeline as NVD records with a CVSS v3 score of 8.0 and the given date_published.
+// Eight workers ingest them concurrently; each CVE is a separate merge.
+func ingestScoredCVEs(t *testing.T, ctx context.Context, tdb *testutil.TestDB, year, count int, published time.Time) {
+	t.Helper()
+	next := make(chan int)
+	errs := make(chan error, count)
+	var wg sync.WaitGroup
+	for range 8 {
+		wg.Go(func() {
+			for i := range next {
+				id := fmt.Sprintf("CVE-%d-%d", year, 100000+i)
+				desc := "candidate cap fixture"
+				score := 8.0
+				pub := published
+				if err := merge.Ingest(ctx, tdb.Store, feed.CanonicalPatch{
+					CVEID: id, SourceID: id, Status: "Published", DescriptionPrimary: &desc,
+					CVSSv3Score: &score, DatePublished: &pub,
+				}, "nvd"); err != nil {
+					errs <- fmt.Errorf("merge.Ingest(%s): %w", id, err)
+				}
+			}
+		})
+	}
+	for i := range count {
+		next <- i
+	}
+	close(next)
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		t.Fatal(err)
+	}
+}
+
+// capLogLine is the part of a candidate-cap warning the cap test reads.
+type capLogLine struct {
+	Msg    string `json:"msg"`
+	RuleID string `json:"rule_id"`
+	OrgID  string `json:"org_id"`
+	Path   string `json:"path"`
+}
+
 // TestDryRunLookback_CandidateCap checks the look-back query fails closed on its own:
 // over the cap it reports partial with no counts, and it still counts when only the
-// whole-corpus query is over the cap.
+// whole-corpus query is over the cap. Each cap warning names the org and the query.
 func TestDryRunLookback_CandidateCap(t *testing.T) {
 	if testing.Short() {
-		t.Skip("skipping candidateCap test in short mode (inserts 5100 rows)")
+		t.Skip("skipping candidateCap test in short mode (ingests 5,101 CVEs)")
 	}
 	tdb := testutil.NewTestDB(t)
-	ev := newTestEvaluator(t, tdb)
+	var logBuf bytes.Buffer
+	ev := alert.New(tdb.DB(), tdb.Store, alert.NewRuleCache(),
+		slog.New(slog.NewJSONHandler(&logBuf, &slog.HandlerOptions{Level: slog.LevelWarn})), 0)
 	ev.SetClock(func() time.Time { return lookbackNow })
 	ctx := context.Background()
 	orgID := createTestOrg(t, tdb.DB())
 
-	// 5,100 CVEs with no date_published, which the look-back never counts.
-	bulkInsertCVEs(t, tdb.DB(), "CVE-LBCAP", 5100, 8.0)
+	// A 30-day look-back holds the 10 CVEs published a day before now; a 365-day one
+	// holds all 5,101.
+	ingestScoredCVEs(t, ctx, tdb, 2026, 10, lookbackNow.Add(-24*time.Hour))
+	ingestScoredCVEs(t, ctx, tdb, 2025, 5091, lookbackNow.Add(-100*24*time.Hour))
 	rule := mustRule(t, ctx, tdb.Store, orgID, "and", `[{"field":"cvss_v3_score","operator":"gte","value":1.0}]`, nil)
-	setPublished := func(pattern string) {
-		t.Helper()
-		if _, err := tdb.DB().ExecContext(ctx,
-			`UPDATE cves SET date_published = $2 WHERE cve_id LIKE $1`,
-			pattern, lookbackNow.Add(-24*time.Hour)); err != nil {
-			t.Fatalf("set date_published: %v", err)
-		}
-	}
 	dryRun := func(opts alert.DryRunOptions) *alert.DryRunResult {
 		t.Helper()
 		result, err := ev.DryRun(ctx, rule.ID, orgID, opts)
@@ -280,7 +338,6 @@ func TestDryRunLookback_CandidateCap(t *testing.T) {
 	}
 
 	// Ten CVEs in the window: the whole corpus is over the cap, the look-back is not.
-	setPublished("CVE-LBCAP-00000_")
 	result := dryRun(alert.DryRunOptions{LookbackDays: 30})
 	checkWholeCorpus(result)
 	if result.Lookback == nil || result.Lookback.Partial || result.Lookback.Counts == nil ||
@@ -289,18 +346,36 @@ func TestDryRunLookback_CandidateCap(t *testing.T) {
 	}
 
 	// Every CVE in the window: the look-back is over the cap too, and reports no counts.
-	setPublished("CVE-LBCAP-%")
-	result = dryRun(alert.DryRunOptions{LookbackDays: 30})
+	result = dryRun(alert.DryRunOptions{LookbackDays: 365})
 	checkWholeCorpus(result)
 	if result.Lookback == nil {
 		t.Fatal("Lookback = nil, want a partial look-back block")
 	}
-	wantSince := lookbackNow.Add(-30 * 24 * time.Hour)
-	if !result.Lookback.Partial || result.Lookback.Counts != nil || result.Lookback.Days != 30 ||
+	wantSince := lookbackNow.Add(-365 * 24 * time.Hour)
+	if !result.Lookback.Partial || result.Lookback.Counts != nil || result.Lookback.Days != 365 ||
 		!result.Lookback.Since.Equal(wantSince) || result.Lookback.Basis != alert.LookbackBasis {
-		t.Errorf("Lookback = %+v, want partial with no counts, days 30, since %s", *result.Lookback, wantSince)
+		t.Errorf("Lookback = %+v, want partial with no counts, days 365, since %s", *result.Lookback, wantSince)
 	}
 	checkWholeCorpus(dryRun(alert.DryRunOptions{}))
+
+	// One warning per query over the cap, attributed to the rule, the org and the query.
+	var paths []string
+	for line := range bytes.Lines(logBuf.Bytes()) {
+		var entry capLogLine
+		if err := json.Unmarshal(line, &entry); err != nil {
+			t.Fatalf("log line %q: %v", line, err)
+		}
+		if !strings.Contains(entry.Msg, "candidate cap") {
+			continue
+		}
+		if entry.RuleID != rule.ID.String() || entry.OrgID != orgID.String() {
+			t.Errorf("cap warning names rule %q, org %q; want %s, %s", entry.RuleID, entry.OrgID, rule.ID, orgID)
+		}
+		paths = append(paths, entry.Path)
+	}
+	if want := []string{"dry_run", "dry_run", "dry_run_lookback", "dry_run"}; !slices.Equal(paths, want) {
+		t.Errorf("cap warnings for paths %v, want %v", paths, want)
+	}
 }
 
 // newAppRoleEvaluator returns an Evaluator connected as the restricted application
@@ -372,11 +447,11 @@ func TestDryRunRule_OtherOrgWatchlistMatchesNothing(t *testing.T) {
 		t.Fatalf("owning org: Lookback = %+v, want %d matches counted", owned.Lookback, len(listed))
 	}
 
-	// Compiled for the owning org, the rule's SQL names that org; row-level security
-	// alone keeps the caller's dry-run from reading the watchlist.
-	// Compiled for the caller's org, as the unsaved dry-run endpoint compiles it.
 	for name, compiled := range map[string]*dsl.CompiledRule{
-		"compiled for the owning org":   ownerRule,
+		// The rule's SQL names the owning org; row-level security alone keeps the
+		// caller's dry-run from reading the watchlist.
+		"compiled for the owning org": ownerRule,
+		// As the unsaved dry-run endpoint compiles it.
 		"compiled for the caller's org": compileRule(t, "and", criticalOrHigh, callerOrg, []uuid.UUID{wl.ID}),
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -410,13 +485,15 @@ func TestDryRunRule_RefusesNegativeLookback(t *testing.T) {
 // TestDryRunRule_StatementTimeoutIsTheTimeLimit checks a dry-run query that runs past
 // the dry-run's statement timeout returns ErrDryRunTimeLimit. Another transaction
 // holds an exclusive lock on cves, so the dry-run's candidate query waits until the
-// 10-second statement timeout cancels it.
+// statement timeout, set to 50 ms here, cancels it. The call runs under a 30-second
+// context, so a dry-run that does not apply its timeout fails instead of hanging.
 func TestDryRunRule_StatementTimeoutIsTheTimeLimit(t *testing.T) {
 	t.Parallel()
 	tdb := testutil.NewTestDB(t)
 	ctx := context.Background()
 	orgID := createTestOrg(t, tdb.DB())
 	ev := newAppRoleEvaluator(tdb)
+	ev.SetDryRunTimeoutMS(50)
 
 	lock, err := tdb.DB().BeginTx(ctx, nil)
 	if err != nil {
@@ -428,9 +505,14 @@ func TestDryRunRule_StatementTimeoutIsTheTimeLimit(t *testing.T) {
 	}
 
 	compiled := compileRule(t, "and", criticalOrHigh, orgID, nil)
-	_, err = ev.DryRunRule(ctx, compiled, orgID, alert.DryRunOptions{})
+	runCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	_, err = ev.DryRunRule(runCtx, compiled, orgID, alert.DryRunOptions{})
 	if !errors.Is(err, alert.ErrDryRunTimeLimit) {
 		t.Fatalf("DryRunRule: got %v, want ErrDryRunTimeLimit", err)
+	}
+	if !strings.HasPrefix(err.Error(), "dry-run: ") {
+		t.Errorf("DryRunRule error %q, want it labelled \"dry-run: \"", err)
 	}
 	var pgErr *pgconn.PgError
 	if !errors.As(err, &pgErr) || pgErr.Code != "57014" {

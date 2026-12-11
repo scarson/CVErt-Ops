@@ -71,24 +71,27 @@ type Evaluator struct {
 	dispatcher             Dispatcher       // nil = delivery disabled
 	longStatementTimeoutMS int              // overrides connection-level statement_timeout for activation scans
 	now                    func() time.Time // the clock a dry-run's look-back window ends at
+	dryRunTimeoutMS        int              // statement timeout of the dry-run transaction
 }
 
 // New creates an Evaluator. db must be the stdlib-wrapped pool from the same store used by rules.
 // longTimeoutMS overrides the per-connection statement_timeout for long-running
 // operations (activation scans). Pass 0 to use the connection default.
 func New(db *sql.DB, rules store.AlertRuleStore, cache *RuleCache, log *slog.Logger, longTimeoutMS int) *Evaluator {
-	return &Evaluator{db: db, rules: rules, cache: cache, log: log, longStatementTimeoutMS: longTimeoutMS, now: time.Now}
+	return &Evaluator{
+		db:                     db,
+		rules:                  rules,
+		cache:                  cache,
+		log:                    log,
+		longStatementTimeoutMS: longTimeoutMS,
+		now:                    time.Now,
+		dryRunTimeoutMS:        dryRunStatementTimeoutMS,
+	}
 }
 
 // SetDispatcher injects the notification dispatcher.
 func (e *Evaluator) SetDispatcher(d Dispatcher) {
 	e.dispatcher = d
-}
-
-// SetClock replaces the clock a dry-run reads once per call to end its look-back
-// window. Tests use it to fix that time.
-func (e *Evaluator) SetClock(now func() time.Time) {
-	e.now = now
 }
 
 // DryRunOptions selects the optional parts of a dry-run.
@@ -460,25 +463,25 @@ func (e *Evaluator) DryRunRule(ctx context.Context, compiled *dsl.CompiledRule, 
 		return nil, fmt.Errorf("dry-run look-back of %d days: must not be negative", opts.LookbackDays)
 	}
 	var result *DryRunResult
-	if err := e.dryRunTx(ctx, orgID, dryRunStatementTimeoutMS, func(tx *sql.Tx) error {
+	if err := e.dryRunTx(ctx, orgID, e.dryRunTimeoutMS, func(tx *sql.Tx) error {
 		var err error
-		if result, err = e.dryRunCorpus(ctx, tx, compiled); err != nil {
+		if result, err = e.dryRunCorpus(ctx, tx, compiled, orgID); err != nil {
 			return err
 		}
 		if opts.LookbackDays > 0 {
-			result.Lookback, err = e.dryRunLookback(ctx, tx, compiled, opts.LookbackDays)
+			result.Lookback, err = e.dryRunLookback(ctx, tx, compiled, orgID, opts.LookbackDays)
 		}
 		return err
 	}); err != nil {
-		return nil, fmt.Errorf("query candidates: %w", err)
+		return nil, fmt.Errorf("dry-run: %w", err)
 	}
 	return result, nil
 }
 
 // dryRunCorpus evaluates compiled against the full CVE corpus in tx. Over the
 // candidate cap it reports partial with no matches (fail closed).
-func (e *Evaluator) dryRunCorpus(ctx context.Context, tx *sql.Tx, compiled *dsl.CompiledRule) (*DryRunResult, error) {
-	candidates, partial, err := e.queryCandidates(ctx, tx, compiled, nil)
+func (e *Evaluator) dryRunCorpus(ctx context.Context, tx *sql.Tx, compiled *dsl.CompiledRule, orgID uuid.UUID) (*DryRunResult, error) {
+	candidates, partial, err := e.queryCandidates(ctx, tx, compiled, nil, orgID, candidatePathDryRun)
 	if err != nil {
 		return nil, err
 	}
@@ -524,7 +527,7 @@ func (e *Evaluator) evaluateRule(
 	var partial bool
 	if err := e.bypassTx(ctx, statementTimeoutMS, func(tx *sql.Tx) error {
 		var err error
-		candidates, partial, err = e.queryCandidates(ctx, tx, compiled, candidateIDs)
+		candidates, partial, err = e.queryCandidates(ctx, tx, compiled, candidateIDs, orgID, candidatePathEvaluate)
 		return err
 	}); err != nil {
 		return 0, false, len(candidateIDs), fmt.Errorf("query candidates: %w", err)
@@ -658,28 +661,53 @@ func (e *Evaluator) evaluateRuleInChunks(
 // non-nil, only those CVE IDs are considered; otherwise all CVEs are scanned.
 // Returns (candidates, partial, error). partial=true means > candidateCap
 // rows matched, which triggers fail-closed behavior. The query runs under
-// dsl.RuleQuerySettings, which last until tx ends.
-func (e *Evaluator) queryCandidates(ctx context.Context, tx *sql.Tx, compiled *dsl.CompiledRule, candidateIDs []string) ([]cveSummary, bool, error) {
+// dsl.RuleQuerySettings, which last until tx ends. orgID and path attribute a
+// candidate-cap warning (see candidateQuerySource).
+func (e *Evaluator) queryCandidates(
+	ctx context.Context,
+	tx *sql.Tx,
+	compiled *dsl.CompiledRule,
+	candidateIDs []string,
+	orgID uuid.UUID,
+	path string,
+) ([]cveSummary, bool, error) {
 	query, args, err := candidateQuery(compiled, candidateIDs)
 	if err != nil {
 		return nil, false, err
 	}
-	return runCandidateQuery(ctx, tx, e.log, compiled.RuleID, query, args, func(rows *sql.Rows) (cveSummary, error) {
+	source := candidateQuerySource{ruleID: compiled.RuleID, orgID: orgID, path: path}
+	return runCandidateQuery(ctx, tx, e.log, source, query, args, func(rows *sql.Rows) (cveSummary, error) {
 		var s cveSummary
 		err := rows.Scan(&s.CVEID, &s.MaterialHash, &s.Description)
 		return s, err
 	})
 }
 
+// Paths of the candidate queries, as a candidate-cap warning names them.
+const (
+	candidatePathEvaluate       = "evaluate"         // realtime, batch, EPSS and activation evaluation
+	candidatePathDryRun         = "dry_run"          // a dry-run's whole-corpus query
+	candidatePathDryRunLookback = "dry_run_lookback" // a dry-run's look-back query
+)
+
+// candidateQuerySource names the rule, org and path of a candidate query. A dry-run
+// of an unsaved rule has the nil rule ID, so the org and path attribute its warning.
+type candidateQuerySource struct {
+	ruleID uuid.UUID
+	orgID  uuid.UUID
+	path   string
+}
+
 // runCandidateQuery runs a candidate statement built by candidateSelect in tx under
 // dsl.RuleQuerySettings, which last until tx ends, and scans each row with scan.
 // Returns (candidates, partial, error). partial=true means > candidateCap rows
-// matched, which triggers fail-closed behavior: no candidates are returned.
+// matched, which triggers fail-closed behavior: no candidates are returned, and a
+// warning names source.
 func runCandidateQuery[T any](
 	ctx context.Context,
 	tx *sql.Tx,
 	log *slog.Logger,
-	ruleID uuid.UUID,
+	source candidateQuerySource,
 	query string,
 	args []any,
 	scan func(*sql.Rows) (T, error),
@@ -708,7 +736,7 @@ func runCandidateQuery[T any](
 	if len(candidates) > candidateCap {
 		metrics.AlertCandidateCapExceededTotal.Inc()
 		log.Warn("alert rule candidate query exceeded the candidate cap; the run matches nothing",
-			"rule_id", ruleID, "cap", candidateCap)
+			"rule_id", source.ruleID, "org_id", source.orgID, "path", source.path, "cap", candidateCap)
 		return nil, true, nil
 	}
 	return candidates, false, nil

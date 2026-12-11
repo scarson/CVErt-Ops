@@ -11,6 +11,7 @@ import (
 	"time"
 
 	sq "github.com/Masterminds/squirrel"
+	"github.com/google/uuid"
 
 	"github.com/scarson/cvert-ops/internal/alert/dsl"
 )
@@ -76,15 +77,16 @@ type SeverityCounts struct {
 // at the evaluator's clock, read once, in tx. The candidate query adds
 // cves.date_published >= since to the rule's predicate; the regex post-filters and the
 // window's end at now apply in Go. Over the candidate cap it reports partial with no
-// counts (fail closed).
-func (e *Evaluator) dryRunLookback(ctx context.Context, tx *sql.Tx, compiled *dsl.CompiledRule, days int) (*LookbackResult, error) {
+// counts (fail closed). orgID attributes a candidate-cap warning.
+func (e *Evaluator) dryRunLookback(ctx context.Context, tx *sql.Tx, compiled *dsl.CompiledRule, orgID uuid.UUID, days int) (*LookbackResult, error) {
 	now := e.now()
 	since := lookbackSince(now, days)
 	query, args, err := candidateSelect(compiled, nil, lookbackColumns, sq.Expr("cves.date_published >= ?", since))
 	if err != nil {
 		return nil, err
 	}
-	candidates, partial, err := runCandidateQuery(ctx, tx, e.log, compiled.RuleID, query, args,
+	source := candidateQuerySource{ruleID: compiled.RuleID, orgID: orgID, path: candidatePathDryRunLookback}
+	candidates, partial, err := runCandidateQuery(ctx, tx, e.log, source, query, args,
 		func(rows *sql.Rows) (dryRunCandidate, error) {
 			var c dryRunCandidate
 			err := rows.Scan(&c.CVEID, &c.MaterialHash, &c.Description, &c.DatePublished, &c.Severity, &c.InCISAKEV)

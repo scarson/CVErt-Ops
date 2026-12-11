@@ -1,4 +1,4 @@
-// ABOUTME: Unit tests for how a failed alert-rule dry-run evaluation is answered.
+// ABOUTME: Tests for how a failed alert-rule dry-run evaluation is answered, unit and through both routes with a real statement timeout.
 // ABOUTME: The time limit answers a typed 503 and logs a warning; a cancelled request logs at Info, any other failure an error, and both answer 500.
 package api
 
@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -94,5 +95,88 @@ func TestWriteDryRunFailure(t *testing.T) {
 				t.Errorf("log org_id = %q, want %s", line.OrgID, orgID)
 			}
 		})
+	}
+}
+
+// TestDryRun_StatementTimeoutAnswersTimeLimit drives a real PostgreSQL statement
+// timeout through both dry-run routes. Another transaction holds an exclusive lock on
+// cves, so each route's candidate query waits until the dry-run's 10-second statement
+// timeout cancels it. The routes run as parallel subtests, so the test takes about 10
+// s, and each request has a 30-second client timeout, so a dry-run that does not apply
+// its statement timeout fails instead of hanging. Not parallel: it replaces the
+// default logger to check each time limit is logged as a warning, not as an error.
+func TestDryRun_StatementTimeoutAnswersTimeLimit(t *testing.T) {
+	var logs bytes.Buffer
+	orig := slog.Default()
+	slog.SetDefault(slog.New(slog.NewJSONHandler(&logs, nil)))
+	t.Cleanup(func() { slog.SetDefault(orig) })
+
+	f := newDryRunFixture(t)
+	ctx := context.Background()
+	savedPath := "/alert-rules/" + f.createRule(t, highScoreRule) + "/dry-run"
+
+	lock, err := f.db.DB().BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatalf("begin lock tx: %v", err)
+	}
+	defer lock.Rollback() //nolint:errcheck
+	if _, err := lock.ExecContext(ctx, "LOCK TABLE cves IN ACCESS EXCLUSIVE MODE"); err != nil {
+		t.Fatalf("lock cves: %v", err)
+	}
+
+	client := *f.ts.Client()
+	client.Timeout = 30 * time.Second
+	t.Run("routes", func(t *testing.T) {
+		for name, call := range map[string][2]string{
+			"saved":   {savedPath, `{"lookback_days":30}`},
+			"unsaved": {"/alert-rules/dry-run", `{` + highScoreConditions + `,"lookback_days":30}`},
+		} {
+			t.Run(name, func(t *testing.T) {
+				t.Parallel()
+				start := time.Now()
+				status, _, raw := f.postWith(t, &client, f.token, f.orgID, call[0], call[1])
+				elapsed := time.Since(start)
+				var problem struct {
+					Type string `json:"type"`
+				}
+				if err := json.Unmarshal(raw, &problem); err != nil {
+					t.Fatalf("decode problem %s: %v", raw, err)
+				}
+				if status != http.StatusServiceUnavailable || problem.Type != problemTypeDryRunTimeLimit {
+					t.Errorf("got %d %s, want 503 with type %s", status, raw, problemTypeDryRunTimeLimit)
+				}
+				if elapsed < 10*time.Second {
+					t.Errorf("answered after %s, want at least the 10 s statement timeout", elapsed)
+				}
+			})
+		}
+	})
+	if err := lock.Rollback(); err != nil {
+		t.Fatalf("release the lock on cves: %v", err)
+	}
+
+	// One warning per route, and nothing logged at error level.
+	warnings := 0
+	for line := range bytes.Lines(logs.Bytes()) {
+		var entry struct {
+			Level string `json:"level"`
+			Msg   string `json:"msg"`
+			OrgID string `json:"org_id"`
+		}
+		if err := json.Unmarshal(line, &entry); err != nil {
+			t.Fatalf("log line %q: %v", line, err)
+		}
+		switch {
+		case entry.Level == "ERROR":
+			t.Errorf("logged an error: %s", line)
+		case entry.Msg == "dry-run exceeded its time limit":
+			if entry.Level != "WARN" || entry.OrgID != f.orgID {
+				t.Errorf("time-limit log %s, want level WARN and org_id %s", line, f.orgID)
+			}
+			warnings++
+		}
+	}
+	if warnings != 2 {
+		t.Errorf("logged %d time-limit warnings, want 2", warnings)
 	}
 }

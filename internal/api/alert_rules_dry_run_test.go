@@ -62,6 +62,12 @@ func (f *dryRunFixture) post(t *testing.T, token, path, body string) (int, http.
 // postToOrg is post to path under the org orgID.
 func (f *dryRunFixture) postToOrg(t *testing.T, token, orgID, path, body string) (int, http.Header, []byte) {
 	t.Helper()
+	return f.postWith(t, f.ts.Client(), token, orgID, path, body)
+}
+
+// postWith is postToOrg sent with client.
+func (f *dryRunFixture) postWith(t *testing.T, client *http.Client, token, orgID, path, body string) (int, http.Header, []byte) {
+	t.Helper()
 	var reader io.Reader
 	if body != "" {
 		reader = bytes.NewBufferString(body)
@@ -75,7 +81,7 @@ func (f *dryRunFixture) postToOrg(t *testing.T, token, orgID, path, body string)
 	}
 	req.Header.Set("Cookie", "access_token="+token)
 	req.Header.Set("X-Requested-By", "CVErt-Ops")
-	resp, err := f.ts.Client().Do(req) //nolint:gosec // G704: httptest server URL
+	resp, err := client.Do(req) //nolint:gosec // G704: httptest server URL
 	if err != nil {
 		t.Fatalf("POST %s: %v", path, err)
 	}

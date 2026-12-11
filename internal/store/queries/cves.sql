@@ -158,6 +158,25 @@ FROM cve_fix_first_seen
 WHERE cve_id = $1
 ORDER BY ecosystem, package_name, fixed_version;
 
+-- name: ListFixStatusFirstSeen :many
+-- The first-seen rows of several CVE IDs: a CVE and its per-CVE tracker records,
+-- for the fix-status view. first_seen_at is NULL for a fix stored before
+-- tracking began.
+SELECT cve_id, ecosystem, package_name, fixed_version, first_seen_at
+FROM cve_fix_first_seen
+WHERE cve_id = ANY(@cve_ids::text[])
+ORDER BY cve_id, ecosystem, package_name, fixed_version;
+
+-- name: ListFixStatusSources :many
+-- The osv and redhat cve_sources rows of several CVE IDs: a CVE and its per-CVE
+-- tracker records, for the fix-status view. Withdrawn rows are included, and
+-- the reader leaves them out.
+SELECT cve_id, source_name, source_id, normalized_json
+FROM cve_sources
+WHERE cve_id = ANY(@cve_ids::text[])
+  AND source_name IN ('osv', 'redhat')
+ORDER BY cve_id, source_name, source_id;
+
 -- name: InsertAffectedCPE :exec
 INSERT INTO cve_affected_cpes (cve_id, cpe, cpe_normalized)
 VALUES ($1, $2, $3)

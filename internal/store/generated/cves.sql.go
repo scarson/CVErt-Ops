@@ -851,6 +851,99 @@ func (q *Queries) ListCVEs(ctx context.Context, arg ListCVEsParams) ([]CVE, erro
 	return items, nil
 }
 
+const listFixStatusFirstSeen = `-- name: ListFixStatusFirstSeen :many
+SELECT cve_id, ecosystem, package_name, fixed_version, first_seen_at
+FROM cve_fix_first_seen
+WHERE cve_id = ANY($1::text[])
+ORDER BY cve_id, ecosystem, package_name, fixed_version
+`
+
+type ListFixStatusFirstSeenRow struct {
+	CveID        string
+	Ecosystem    string
+	PackageName  string
+	FixedVersion string
+	FirstSeenAt  sql.NullTime
+}
+
+// The first-seen rows of several CVE IDs: a CVE and its per-CVE tracker records,
+// for the fix-status view. first_seen_at is NULL for a fix stored before
+// tracking began.
+func (q *Queries) ListFixStatusFirstSeen(ctx context.Context, cveIds []string) ([]ListFixStatusFirstSeenRow, error) {
+	rows, err := q.db.QueryContext(ctx, listFixStatusFirstSeen, pq.Array(cveIds))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListFixStatusFirstSeenRow
+	for rows.Next() {
+		var i ListFixStatusFirstSeenRow
+		if err := rows.Scan(
+			&i.CveID,
+			&i.Ecosystem,
+			&i.PackageName,
+			&i.FixedVersion,
+			&i.FirstSeenAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listFixStatusSources = `-- name: ListFixStatusSources :many
+SELECT cve_id, source_name, source_id, normalized_json
+FROM cve_sources
+WHERE cve_id = ANY($1::text[])
+  AND source_name IN ('osv', 'redhat')
+ORDER BY cve_id, source_name, source_id
+`
+
+type ListFixStatusSourcesRow struct {
+	CveID          string
+	SourceName     string
+	SourceID       string
+	NormalizedJson json.RawMessage
+}
+
+// The osv and redhat cve_sources rows of several CVE IDs: a CVE and its per-CVE
+// tracker records, for the fix-status view. Withdrawn rows are included, and
+// the reader leaves them out.
+func (q *Queries) ListFixStatusSources(ctx context.Context, cveIds []string) ([]ListFixStatusSourcesRow, error) {
+	rows, err := q.db.QueryContext(ctx, listFixStatusSources, pq.Array(cveIds))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListFixStatusSourcesRow
+	for rows.Next() {
+		var i ListFixStatusSourcesRow
+		if err := rows.Scan(
+			&i.CveID,
+			&i.SourceName,
+			&i.SourceID,
+			&i.NormalizedJson,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listSearchIndexInputs = `-- name: ListSearchIndexInputs :many
 SELECT c.cve_id,
        c.description_primary,

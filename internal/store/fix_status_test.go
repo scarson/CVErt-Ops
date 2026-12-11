@@ -1,0 +1,179 @@
+// ABOUTME: Integration tests for Store.FixStatusInput against real Postgres, as the application role:
+// ABOUTME: which rows of a CVE and its tracker records it reads, and when it drops the Red Hat enrichment.
+package store_test
+
+import (
+	"context"
+	"encoding/json"
+	"slices"
+	"testing"
+	"time"
+
+	"github.com/scarson/cvert-ops/internal/feed"
+	"github.com/scarson/cvert-ops/internal/fixstatus"
+	"github.com/scarson/cvert-ops/internal/merge"
+	"github.com/scarson/cvert-ops/internal/testutil"
+)
+
+// ingestFixStatusPatch stores patch through the merge pipeline as source.
+func ingestFixStatusPatch(t *testing.T, tdb *testutil.TestDB, patch feed.CanonicalPatch, source string) {
+	t.Helper()
+	if err := merge.Ingest(context.Background(), tdb.Store, patch, source); err != nil {
+		t.Fatalf("merge.Ingest(%s %s/%s): %v", source, patch.CVEID, patch.SourceID, err)
+	}
+}
+
+// redHatFixStatusPatch is a Red Hat patch for cveID whose enrichment lists one fix.
+func redHatFixStatusPatch(cveID string, withdrawn bool) feed.CanonicalPatch {
+	return feed.CanonicalPatch{
+		CVEID:       cveID,
+		SourceID:    cveID,
+		IsWithdrawn: withdrawn,
+		VendorEnrichment: &feed.VendorEnrichment{Data: json.RawMessage(
+			`{"affected_release":[{"advisory":"RHSA-2026:0001","cpe":"cpe:/o:redhat:enterprise_linux:9","package":"openssl-1:3.0.7-27.el9"}]}`)},
+	}
+}
+
+func osvSourceIDs(in *fixstatus.Input) []string {
+	ids := make([]string, len(in.OSVSources))
+	for i, row := range in.OSVSources {
+		ids[i] = row.SourceID
+	}
+	slices.Sort(ids)
+	return ids
+}
+
+func TestFixStatusInput_UnknownCVE(t *testing.T) {
+	t.Parallel()
+	tdb := testutil.NewTestDB(t)
+	in, err := tdb.AppStore.FixStatusInput(context.Background(), "CVE-2026-6999")
+	if err != nil {
+		t.Fatalf("FixStatusInput: %v", err)
+	}
+	if in != nil {
+		t.Errorf("FixStatusInput = %+v, want nil for an unknown CVE", in)
+	}
+}
+
+// TestFixStatusInput_ReadsCVEAndTrackerRows: the input holds the CVE row's status
+// and date, the OSV rows and first-seen rows of the CVE and of its tracker record,
+// and the Red Hat enrichment, and nothing of another CVE.
+func TestFixStatusInput_ReadsCVEAndTrackerRows(t *testing.T) {
+	t.Parallel()
+	tdb := testutil.NewTestDB(t)
+	ctx := context.Background()
+	const cveID, otherID = "CVE-2026-6950", "CVE-2026-6951"
+	tracker := "DEBIAN-" + cveID
+	published := time.Date(2026, 9, 1, 0, 0, 0, 0, time.UTC)
+
+	ingestFixStatusPatch(t, tdb, feed.CanonicalPatch{CVEID: cveID, Status: "Published", DatePublished: &published}, merge.SourceNVD)
+	ingestFixStatusPatch(t, tdb, feed.CanonicalPatch{
+		CVEID: cveID, SourceID: "USN-7001-1",
+		AffectedPackages: []feed.AffectedPackage{{Ecosystem: "Ubuntu:24.04:LTS", PackageName: "openssl", Fixed: "3.0.13-0ubuntu3.5"}},
+	}, merge.SourceOSV)
+	ingestFixStatusPatch(t, tdb, feed.CanonicalPatch{
+		CVEID: tracker, SourceID: tracker,
+		AffectedPackages: []feed.AffectedPackage{{Ecosystem: "Debian:12", PackageName: "openssl", Fixed: "3.0.15-1~deb12u1"}},
+	}, merge.SourceOSV)
+	ingestFixStatusPatch(t, tdb, redHatFixStatusPatch(cveID, false), merge.SourceRedHat)
+	ingestFixStatusPatch(t, tdb, feed.CanonicalPatch{
+		CVEID: otherID, SourceID: "USN-7002-1",
+		AffectedPackages: []feed.AffectedPackage{{Ecosystem: "Debian:12", PackageName: "curl", Fixed: "7.88.1-10+deb12u8"}},
+	}, merge.SourceOSV)
+
+	in, err := tdb.AppStore.FixStatusInput(ctx, cveID)
+	if err != nil {
+		t.Fatalf("FixStatusInput: %v", err)
+	}
+	if in == nil {
+		t.Fatal("FixStatusInput = nil, want the CVE's input")
+	}
+	if in.CVEID != cveID {
+		t.Errorf("CVEID = %q, want %q", in.CVEID, cveID)
+	}
+	if in.CVEStatus == nil || *in.CVEStatus != "Published" {
+		t.Errorf("CVEStatus = %v, want Published", in.CVEStatus)
+	}
+	if in.Published == nil || !in.Published.Equal(published) {
+		t.Errorf("Published = %v, want %v", in.Published, published)
+	}
+	if got, want := osvSourceIDs(in), []string{tracker, "USN-7001-1"}; !slices.Equal(got, want) {
+		t.Errorf("OSV source IDs = %v, want %v", got, want)
+	}
+	for _, row := range in.OSVSources {
+		var patch feed.CanonicalPatch
+		if err := json.Unmarshal(row.NormalizedJSON, &patch); err != nil || len(patch.AffectedPackages) != 1 {
+			t.Errorf("OSV row %s: normalized_json %s does not hold its patch (err %v)", row.SourceID, row.NormalizedJSON, err)
+		}
+	}
+	var enrichment map[string]any
+	if err := json.Unmarshal(in.RedHatEnrichment, &enrichment); err != nil || enrichment["affected_release"] == nil {
+		t.Errorf("RedHatEnrichment = %s, want the Red Hat enrichment (err %v)", in.RedHatEnrichment, err)
+	}
+
+	var fixes []string
+	for _, fs := range in.FirstSeen {
+		fixes = append(fixes, fs.Ecosystem+"/"+fs.PackageName+"/"+fs.FixedVersion)
+		if fs.FirstSeenAt == nil {
+			t.Errorf("first-seen row %s/%s has no first_seen_at, want the time of the merge", fs.Ecosystem, fs.FixedVersion)
+		}
+	}
+	slices.Sort(fixes)
+	if want := []string{"Debian:12/openssl/3.0.15-1~deb12u1", "Ubuntu:24.04:LTS/openssl/3.0.13-0ubuntu3.5"}; !slices.Equal(fixes, want) {
+		t.Errorf("first-seen fixes = %v, want %v", fixes, want)
+	}
+}
+
+// TestFixStatusInput_NoDistributionData: a CVE with no OSV, Red Hat or first-seen
+// rows gives empty slices and no enrichment.
+func TestFixStatusInput_NoDistributionData(t *testing.T) {
+	t.Parallel()
+	tdb := testutil.NewTestDB(t)
+	const cveID = "CVE-2026-6952"
+	ingestFixStatusPatch(t, tdb, feed.CanonicalPatch{CVEID: cveID, Status: "Published"}, merge.SourceNVD)
+
+	in, err := tdb.AppStore.FixStatusInput(context.Background(), cveID)
+	if err != nil {
+		t.Fatalf("FixStatusInput: %v", err)
+	}
+	if in == nil {
+		t.Fatal("FixStatusInput = nil, want the CVE's input")
+	}
+	if len(in.OSVSources) != 0 || len(in.FirstSeen) != 0 || in.RedHatEnrichment != nil {
+		t.Errorf("input = %+v, want no OSV rows, first-seen rows or enrichment", in)
+	}
+	if in.Published != nil {
+		t.Errorf("Published = %v, want nil for a CVE with no date_published", in.Published)
+	}
+}
+
+// TestFixStatusInput_WithdrawnRedHatRowDropsEnrichment: once the CVE's Red Hat
+// row is withdrawn, the enrichment the merge still stores is not passed on.
+func TestFixStatusInput_WithdrawnRedHatRowDropsEnrichment(t *testing.T) {
+	t.Parallel()
+	tdb := testutil.NewTestDB(t)
+	ctx := context.Background()
+	const cveID = "CVE-2026-6953"
+	ingestFixStatusPatch(t, tdb, feed.CanonicalPatch{CVEID: cveID, Status: "Published"}, merge.SourceNVD)
+	ingestFixStatusPatch(t, tdb, redHatFixStatusPatch(cveID, false), merge.SourceRedHat)
+
+	in, err := tdb.AppStore.FixStatusInput(ctx, cveID)
+	if err != nil {
+		t.Fatalf("FixStatusInput: %v", err)
+	}
+	if in == nil || len(in.RedHatEnrichment) == 0 {
+		t.Fatalf("live Red Hat row: input = %+v, want the enrichment", in)
+	}
+
+	ingestFixStatusPatch(t, tdb, redHatFixStatusPatch(cveID, true), merge.SourceRedHat)
+	in, err = tdb.AppStore.FixStatusInput(ctx, cveID)
+	if err != nil {
+		t.Fatalf("FixStatusInput: %v", err)
+	}
+	if in == nil {
+		t.Fatal("FixStatusInput = nil after the withdrawal, want the CVE's input")
+	}
+	if in.RedHatEnrichment != nil {
+		t.Errorf("withdrawn Red Hat row: RedHatEnrichment = %s, want nil", in.RedHatEnrichment)
+	}
+}

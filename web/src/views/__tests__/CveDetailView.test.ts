@@ -498,6 +498,24 @@ describe('CveDetailView', () => {
       expect(wrapper.text()).toContain('A critical vulnerability in Apache Log4j')
       expect(wrapper.text()).toContain('NVD')
     })
+
+    it('shows a quiet error when the fix-status request throws', async () => {
+      mockGET.mockImplementation((path: string) => {
+        if (path === '/cves/{cve_id}') {
+          return Promise.resolve({ data: makeCVEDetail(), error: undefined })
+        }
+        if (path === '/cves/{cve_id}/sources') {
+          return Promise.resolve({ data: { sources: makeSources() }, error: undefined })
+        }
+        return Promise.reject(new Error('response body is not JSON'))
+      })
+      const wrapper = await mountView()
+      await flushPromises()
+
+      expect(wrapper.text()).toContain('Fix status could not be loaded.')
+      expect(wrapper.text()).not.toContain('Loading fix status')
+      expect(wrapper.text()).toContain('A critical vulnerability in Apache Log4j')
+    })
   })
 
   describe('loading state', () => {

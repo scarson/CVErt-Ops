@@ -5,6 +5,7 @@ import { describe, it, expect, afterEach } from 'vitest'
 import { mount } from '@vue/test-utils'
 import type { components } from '@/lib/api/schema'
 import CveFixStatus from '@/components/cve/CveFixStatus.vue'
+import { Badge } from '@/components/ui/badge'
 
 type CVEFixStatus = components['schemas']['CVEFixStatus']
 type CVEFixStatusRelease = components['schemas']['CVEFixStatusRelease']
@@ -101,6 +102,26 @@ describe('CveFixStatus', () => {
       expect(release.find('[data-testid="release-status"]').text()).toBe(label)
       expect(release.find('[data-testid="package-status"]').text()).toBe(label)
     })
+
+    const variants: [CVEFixStatusPackage['status'], string][] = [
+      ['affected_no_fix', 'destructive'],
+      ['fix_deferred', 'destructive'],
+      ['will_not_fix', 'destructive'],
+      ['out_of_support', 'destructive'],
+      ['under_investigation', 'outline'],
+      ['fixed', 'secondary'],
+      ['fixed_version_unknown', 'secondary'],
+      ['not_affected', 'secondary'],
+    ]
+
+    it.each(variants)('shows release status %s with the %s badge', (status, variant) => {
+      const pkg = status === 'fixed' ? makePackage() : unfixedPackage(status)
+      const wrapper = mountComponent({
+        fixStatus: makeFixStatus({ releases: [makeRelease({ status, packages: [pkg] })] }),
+      })
+
+      expect(wrapper.findComponent(Badge).props('variant')).toBe(variant)
+    })
   })
 
   describe('fixed version and date', () => {
@@ -151,6 +172,20 @@ describe('CveFixStatus', () => {
           releases: [
             makeRelease({
               packages: [makePackage({ fixed_at: null, fixed_at_source: 'unknown' })],
+            }),
+          ],
+        }),
+      })
+
+      expect(wrapper.find('[data-testid="fixed-at"]').text()).toBe('date unknown')
+    })
+
+    it('labels a first-seen fix with no date as an unknown date', () => {
+      const wrapper = mountComponent({
+        fixStatus: makeFixStatus({
+          releases: [
+            makeRelease({
+              packages: [makePackage({ fixed_at: null, fixed_at_source: 'first_seen' })],
             }),
           ],
         }),
@@ -242,6 +277,25 @@ describe('CveFixStatus', () => {
       ])
       expect(groups[1]!.findAll('[data-testid="release-name"]').map((r) => r.text())).toEqual([
         '22.04:LTS',
+      ])
+    })
+
+    it('puts releases of one distribution in one group when they are not adjacent', () => {
+      const wrapper = mountComponent({
+        fixStatus: makeFixStatus({
+          releases: [
+            makeRelease({ release: '11', ecosystem: 'Debian:11' }),
+            makeRelease({ distribution: 'Ubuntu', release: '24.04', ecosystem: 'Ubuntu:24.04' }),
+            makeRelease({ release: '12', ecosystem: 'Debian:12' }),
+          ],
+        }),
+      })
+
+      const groups = wrapper.findAll('[data-testid="fix-status-distribution"]')
+      expect(groups.map((g) => g.find('h3').text())).toEqual(['Debian', 'Ubuntu'])
+      expect(groups[0]!.findAll('[data-testid="release-name"]').map((r) => r.text())).toEqual([
+        '11',
+        '12',
       ])
     })
 
@@ -374,7 +428,7 @@ describe('CveFixStatus', () => {
       const summary = wrapper
         .findAll('[data-testid="fix-status-summary"] li')
         .map((li) => li.text())
-      expect(summary).toEqual(['Debian: 4 releases', 'Ubuntu: 7 releases'])
+      expect(summary).toEqual(['Debian: 4 releases (4 fixed)', 'Ubuntu: 7 releases (7 fixed)'])
 
       const toggle = wrapper.find('[data-testid="fix-status-toggle"]')
       expect(toggle.text()).toBe('Show all 11 releases')
@@ -388,6 +442,51 @@ describe('CveFixStatus', () => {
       expect(wrapper.findAll('[data-testid="fix-status-release"]')).toHaveLength(0)
     })
 
+    it("tallies each distribution's release statuses, worst first", () => {
+      const statuses: CVEFixStatusRelease['status'][] = [
+        'fixed',
+        'not_affected',
+        'affected_no_fix',
+        'fixed',
+        'will_not_fix',
+        'fixed_version_unknown',
+        'under_investigation',
+        'fixed',
+        'affected_no_fix',
+        'out_of_support',
+        'fix_deferred',
+      ]
+      const releases = statuses.map((status, i) =>
+        makeRelease({ status, release: String(i + 1), ecosystem: `Debian:${i + 1}` }),
+      )
+      const wrapper = mountComponent({ fixStatus: makeFixStatus({ releases }) })
+
+      expect(wrapper.find('[data-testid="fix-status-summary"] li').text()).toBe(
+        'Debian: 11 releases (2 affected, no fix; 1 under investigation; 1 fix deferred; ' +
+          '1 will not fix; 1 out of support; 1 fixed (version unknown); 3 fixed; 1 not affected)',
+      )
+    })
+
+    it('points the toggle at the region it shows and hides', async () => {
+      const wrapper = mountComponent({ fixStatus: makeFixStatus({ releases: debianReleases(11) }) })
+
+      const toggle = wrapper.find('[data-testid="fix-status-toggle"]')
+      const regionId = toggle.attributes('aria-controls')
+      expect(regionId).toBeTruthy()
+      expect(toggle.attributes('aria-expanded')).toBe('false')
+      const region = wrapper.find(`[id="${regionId}"]`)
+      expect(region.find('[data-testid="fix-status-summary"]').exists()).toBe(true)
+
+      await toggle.trigger('click')
+
+      expect(wrapper.find('[data-testid="fix-status-toggle"]').attributes('aria-expanded')).toBe(
+        'true',
+      )
+      expect(
+        wrapper.find(`[id="${regionId}"]`).findAll('[data-testid="fix-status-release"]'),
+      ).toHaveLength(11)
+    })
+
     it('says "1 release" for a distribution with one release in the summary', () => {
       const releases = [
         ...debianReleases(10),
@@ -398,7 +497,7 @@ describe('CveFixStatus', () => {
       const summary = wrapper
         .findAll('[data-testid="fix-status-summary"] li')
         .map((li) => li.text())
-      expect(summary).toEqual(['Debian: 10 releases', 'Ubuntu: 1 release'])
+      expect(summary).toEqual(['Debian: 10 releases (10 fixed)', 'Ubuntu: 1 release (1 fixed)'])
     })
 
     it('collapses again when a different CVE is shown', async () => {

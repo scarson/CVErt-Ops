@@ -8,6 +8,7 @@ import { RouterLink } from 'vue-router'
 import client from '@/lib/api/client'
 import type { components } from '@/lib/api/schema'
 import { safeHref } from '@/lib/utils'
+import { formatCalendarDate } from '@/lib/dates'
 import CveScoreCard from '@/components/cve/CveScoreCard.vue'
 import CveSourceComparison from '@/components/cve/CveSourceComparison.vue'
 import CveFixStatus from '@/components/cve/CveFixStatus.vue'
@@ -40,17 +41,6 @@ function formatDate(dateStr: string | undefined): string {
     year: 'numeric',
     month: 'short',
     day: 'numeric',
-  })
-}
-
-// Formats a YYYY-MM-DD calendar date. The string parses as 00:00 UTC, so formatting
-// in UTC keeps the stored day in time zones west of UTC.
-function formatCalendarDate(dateStr: string): string {
-  return new Date(dateStr).toLocaleDateString('en-US', {
-    year: 'numeric',
-    month: 'short',
-    day: 'numeric',
-    timeZone: 'UTC',
   })
 }
 
@@ -145,15 +135,21 @@ async function fetchFixStatus() {
   fixStatusLoading.value = true
   fixStatusFailed.value = false
 
-  const { data } = await client.GET('/cves/{cve_id}/fix-status', {
-    params: { path: { cve_id: cveId.value } },
-  })
-
-  if (currentFetchId !== fetchId) return
-
-  fixStatus.value = data ?? null
-  fixStatusFailed.value = !data
-  fixStatusLoading.value = false
+  // A thrown request shows the section's quiet error, not endless loading.
+  try {
+    const { data } = await client.GET('/cves/{cve_id}/fix-status', {
+      params: { path: { cve_id: cveId.value } },
+    })
+    if (currentFetchId !== fetchId) return
+    fixStatus.value = data ?? null
+    fixStatusFailed.value = !data
+  } catch {
+    if (currentFetchId !== fetchId) return
+    fixStatus.value = null
+    fixStatusFailed.value = true
+  } finally {
+    if (currentFetchId === fetchId) fixStatusLoading.value = false
+  }
 }
 
 onMounted(() => {

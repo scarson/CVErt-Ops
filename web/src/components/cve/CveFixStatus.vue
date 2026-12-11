@@ -2,8 +2,9 @@
 <!-- ABOUTME: Shows each package's status, fixed version, and fix date with where the date comes from. -->
 
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, ref, useId, watch } from 'vue'
 import type { components } from '@/lib/api/schema'
+import { formatCalendarDate } from '@/lib/dates'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import {
@@ -48,12 +49,25 @@ const STATUS_LABELS: Record<FixStatus, string> = {
   under_investigation: 'Under investigation',
 }
 
+// Statuses from worst to best, the order the API uses to pick a release's status.
+const STATUS_ORDER: FixStatus[] = [
+  'affected_no_fix',
+  'under_investigation',
+  'fix_deferred',
+  'will_not_fix',
+  'out_of_support',
+  'fixed_version_unknown',
+  'fixed',
+  'not_affected',
+]
+
 const SOURCE_LABELS: Record<FixSource, string> = {
   osv: 'OSV',
   redhat: 'Red Hat',
 }
 
 const expanded = ref(false)
+const releaseRegionId = useId()
 
 // A different CVE starts collapsed again.
 watch(
@@ -68,37 +82,48 @@ const sourcesUnavailable = computed(() => props.fixStatus?.sources_unavailable ?
 const collapsible = computed(() => releases.value.length > COLLAPSE_THRESHOLD)
 const showReleases = computed(() => !collapsible.value || expanded.value)
 
-// The API orders releases by distribution, so consecutive releases share a group.
+// Groups releases by distribution, in the order each distribution first appears.
 const groups = computed<DistributionGroup[]>(() => {
-  const result: DistributionGroup[] = []
+  const byDistribution = new Map<string, DistributionGroup>()
   for (const release of releases.value) {
-    const last = result.at(-1)
-    if (last && last.distribution === release.distribution) {
-      last.releases.push(release)
-      last.listsFixesOnly ||= release.lists_fixes_only
+    const group = byDistribution.get(release.distribution)
+    if (group) {
+      group.releases.push(release)
+      group.listsFixesOnly ||= release.lists_fixes_only
     } else {
-      result.push({
+      byDistribution.set(release.distribution, {
         distribution: release.distribution,
         releases: [release],
         listsFixesOnly: release.lists_fixes_only,
       })
     }
   }
-  return result
+  return [...byDistribution.values()]
 })
 
+// Affected, deferred, will not fix and out of support are destructive because no fix is
+// available or coming; under investigation is undecided.
 function statusVariant(status: FixStatus): 'secondary' | 'destructive' | 'outline' {
   switch (status) {
     case 'affected_no_fix':
-    case 'under_investigation':
     case 'fix_deferred':
-      return 'destructive'
     case 'will_not_fix':
     case 'out_of_support':
+      return 'destructive'
+    case 'under_investigation':
       return 'outline'
     default:
       return 'secondary'
   }
+}
+
+// Counts a group's release statuses worst first, as "2 affected, no fix; 3 fixed". The
+// separator is a semicolon because some labels contain a comma.
+function statusTally(group: DistributionGroup): string {
+  return STATUS_ORDER.flatMap((status) => {
+    const count = group.releases.filter((r) => r.status === status).length
+    return count > 0 ? [`${count} ${STATUS_LABELS[status].toLowerCase()}`] : []
+  }).join('; ')
 }
 
 function releaseName(release: CVEFixStatusRelease): string {
@@ -109,24 +134,16 @@ function packageSourceLabel(pkg: CVEFixStatusPackage): string {
   return `${SOURCE_LABELS[pkg.source]}, ${pkg.package_kind} package`
 }
 
-// Formats the fix date in UTC: advisory dates are calendar days stored as 00:00 UTC,
-// and local formatting would show the previous day in time zones west of UTC.
-function formatDate(dateStr: string): string {
-  return new Date(dateStr).toLocaleDateString('en-US', {
-    year: 'numeric',
-    month: 'short',
-    day: 'numeric',
-    timeZone: 'UTC',
-  })
-}
-
+// Fix dates are shown by their UTC day. Advisory dates are calendar days stored as
+// 00:00 UTC; first-seen dates are instants and are shown by their UTC day as well, so
+// both kinds of date read the same in every time zone.
 function fixedAtLabel(pkg: CVEFixStatusPackage): string {
   if (!pkg.fixed_at) return 'date unknown'
   switch (pkg.fixed_at_source) {
     case 'distribution_advisory':
-      return `${formatDate(pkg.fixed_at)} (distribution advisory)`
+      return `${formatCalendarDate(pkg.fixed_at)} (distribution advisory)`
     case 'first_seen':
-      return `${formatDate(pkg.fixed_at)} (first seen by CVErt Ops)`
+      return `${formatCalendarDate(pkg.fixed_at)} (first seen by CVErt Ops)`
     default:
       return 'date unknown'
   }
@@ -163,107 +180,109 @@ function releaseCount(count: number): string {
       </div>
 
       <template v-else>
-        <ul v-if="!showReleases" data-testid="fix-status-summary" class="space-y-1 text-sm">
-          <li v-for="group in groups" :key="group.distribution">
-            <span class="font-medium">{{ group.distribution }}</span
-            >:
-            {{ releaseCount(group.releases.length) }}
-          </li>
-        </ul>
+        <div :id="releaseRegionId" class="space-y-4">
+          <ul v-if="!showReleases" data-testid="fix-status-summary" class="space-y-1 text-sm">
+            <li v-for="group in groups" :key="group.distribution">
+              <span class="font-medium">{{ group.distribution }}</span
+              >: {{ releaseCount(group.releases.length) }} ({{ statusTally(group) }})
+            </li>
+          </ul>
 
-        <template v-else>
-          <div
-            v-for="group in groups"
-            :key="group.distribution"
-            data-testid="fix-status-distribution"
-            class="space-y-3"
-          >
-            <h3 class="text-base font-semibold">{{ group.distribution }}</h3>
-            <p
-              v-if="group.listsFixesOnly"
-              data-testid="fixes-only-note"
-              class="text-xs text-muted-foreground"
-            >
-              This distribution's data lists fixed packages only; a release or package missing here
-              is not evidence that it is unaffected.
-            </p>
-
+          <template v-else>
             <div
-              v-for="release in group.releases"
-              :key="release.ecosystem"
-              data-testid="fix-status-release"
-              class="rounded-md border px-4 py-3 text-sm"
+              v-for="group in groups"
+              :key="group.distribution"
+              data-testid="fix-status-distribution"
+              class="space-y-3"
             >
-              <div class="flex flex-wrap items-center gap-x-3 gap-y-1">
-                <span data-testid="release-name" class="font-mono font-medium">
-                  {{ releaseName(release) }}
-                </span>
-                <Badge
-                  data-testid="release-status"
-                  :variant="statusVariant(release.status)"
-                  class="text-xs"
-                >
-                  {{ STATUS_LABELS[release.status] }}
-                </Badge>
-                <span
-                  v-if="release.days_unfixed != null"
-                  data-testid="days-unfixed"
-                  class="text-xs text-muted-foreground"
-                >
-                  not fixed, day {{ release.days_unfixed }}
-                </span>
-              </div>
+              <h3 class="text-base font-semibold">{{ group.distribution }}</h3>
+              <p
+                v-if="group.listsFixesOnly"
+                data-testid="fixes-only-note"
+                class="text-xs text-muted-foreground"
+              >
+                This distribution's data lists fixed packages only; a release or package missing
+                here is not evidence that it is unaffected.
+              </p>
 
-              <Table class="mt-2">
-                <TableHeader>
-                  <TableRow>
-                    <TableHead>Package</TableHead>
-                    <TableHead>Source</TableHead>
-                    <TableHead>Status</TableHead>
-                    <TableHead>Fixed version</TableHead>
-                    <TableHead>Fixed on</TableHead>
-                    <TableHead>Advisories</TableHead>
-                  </TableRow>
-                </TableHeader>
-                <TableBody>
-                  <TableRow
-                    v-for="(pkg, idx) in release.packages"
-                    :key="idx"
-                    data-testid="fix-status-package"
+              <div
+                v-for="release in group.releases"
+                :key="release.ecosystem"
+                data-testid="fix-status-release"
+                class="rounded-md border px-4 py-3 text-sm"
+              >
+                <div class="flex flex-wrap items-center gap-x-3 gap-y-1">
+                  <span data-testid="release-name" class="font-mono font-medium">
+                    {{ releaseName(release) }}
+                  </span>
+                  <Badge
+                    data-testid="release-status"
+                    :variant="statusVariant(release.status)"
+                    class="text-xs"
                   >
-                    <TableCell data-testid="package-name" class="font-mono">
-                      <span v-if="pkg.name">{{ pkg.name }}</span>
-                      <span v-else class="font-sans text-muted-foreground italic"
-                        >(package not named)</span
-                      >
-                    </TableCell>
-                    <TableCell data-testid="package-source" class="text-muted-foreground">
-                      {{ packageSourceLabel(pkg) }}
-                    </TableCell>
-                    <TableCell data-testid="package-status">{{
-                      STATUS_LABELS[pkg.status]
-                    }}</TableCell>
-                    <TableCell class="font-mono">{{ pkg.fixed_version ?? '' }}</TableCell>
-                    <TableCell>
-                      <span v-if="pkg.status === 'fixed'" data-testid="fixed-at">
-                        {{ fixedAtLabel(pkg) }}
-                      </span>
-                    </TableCell>
-                    <TableCell class="font-mono text-xs">{{
-                      pkg.advisory_ids.join(', ')
-                    }}</TableCell>
-                  </TableRow>
-                </TableBody>
-              </Table>
+                    {{ STATUS_LABELS[release.status] }}
+                  </Badge>
+                  <span
+                    v-if="release.days_unfixed != null"
+                    data-testid="days-unfixed"
+                    class="text-xs text-muted-foreground"
+                  >
+                    not fixed, day {{ release.days_unfixed }}
+                  </span>
+                </div>
+
+                <Table class="mt-2">
+                  <TableHeader>
+                    <TableRow>
+                      <TableHead>Package</TableHead>
+                      <TableHead>Source</TableHead>
+                      <TableHead>Status</TableHead>
+                      <TableHead>Fixed version</TableHead>
+                      <TableHead>Fixed on</TableHead>
+                      <TableHead>Advisories</TableHead>
+                    </TableRow>
+                  </TableHeader>
+                  <TableBody>
+                    <TableRow
+                      v-for="(pkg, idx) in release.packages"
+                      :key="idx"
+                      data-testid="fix-status-package"
+                    >
+                      <TableCell data-testid="package-name" class="font-mono">
+                        <span v-if="pkg.name">{{ pkg.name }}</span>
+                        <span v-else class="font-sans text-muted-foreground italic"
+                          >(package not named)</span
+                        >
+                      </TableCell>
+                      <TableCell data-testid="package-source" class="text-muted-foreground">
+                        {{ packageSourceLabel(pkg) }}
+                      </TableCell>
+                      <TableCell data-testid="package-status">{{
+                        STATUS_LABELS[pkg.status]
+                      }}</TableCell>
+                      <TableCell class="font-mono">{{ pkg.fixed_version ?? '' }}</TableCell>
+                      <TableCell>
+                        <span v-if="pkg.status === 'fixed'" data-testid="fixed-at">
+                          {{ fixedAtLabel(pkg) }}
+                        </span>
+                      </TableCell>
+                      <TableCell class="font-mono text-xs">{{
+                        pkg.advisory_ids.join(', ')
+                      }}</TableCell>
+                    </TableRow>
+                  </TableBody>
+                </Table>
+              </div>
             </div>
-          </div>
-        </template>
+          </template>
+        </div>
 
         <Button
           v-if="collapsible"
           data-testid="fix-status-toggle"
           variant="outline"
           size="sm"
+          :aria-controls="releaseRegionId"
           :aria-expanded="expanded"
           @click="expanded = !expanded"
         >

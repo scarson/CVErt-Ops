@@ -292,3 +292,51 @@ func TestFixStatusResponseTypesMatch(t *testing.T) {
 	fillValue(t, reflect.ValueOf(&filledAPI).Elem())
 	assertSameJSON(t, "filled CVEFixStatus", filledAPI, &fixstatus.Response{})
 }
+
+// enumTag returns the values of the enum tag of field name of T.
+func enumTag[T any](t *testing.T, name string) []string {
+	t.Helper()
+	f, ok := reflect.TypeFor[T]().FieldByName(name)
+	if !ok {
+		t.Fatalf("%T has no field %s", *new(T), name)
+	}
+	return strings.Split(f.Tag.Get("enum"), ",")
+}
+
+func stringsOf[S ~string](values ...S) []string {
+	out := make([]string, len(values))
+	for i, v := range values {
+		out[i] = string(v)
+	}
+	return out
+}
+
+// TestFixStatusEnumTagsMatchConstants: the spec's enums are struct tags, so this
+// pins them to the fixstatus values. The release status enum lists the statuses
+// in Worst's order, which its doc text states.
+func TestFixStatusEnumTagsMatchConstants(t *testing.T) {
+	t.Parallel()
+	statuses := stringsOf(fixstatus.StatusesWorstFirst()...)
+	if got := enumTag[CVEFixStatusRelease](t, "Status"); !slices.Equal(got, statuses) {
+		t.Errorf("release status enum = %v, want %v in this order", got, statuses)
+	}
+
+	sorted := func(s []string) []string { s = slices.Clone(s); slices.Sort(s); return s }
+	tests := []struct {
+		name string
+		got  []string
+		want []string
+	}{
+		{"package status", enumTag[CVEFixStatusPackage](t, "Status"), statuses},
+		{"package source", enumTag[CVEFixStatusPackage](t, "Source"), stringsOf(fixstatus.SourceOSV, fixstatus.SourceRedHat)},
+		{"sources_unavailable", enumTag[CVEFixStatus](t, "SourcesUnavailable"), stringsOf(fixstatus.SourceOSV, fixstatus.SourceRedHat)},
+		{"package kind", enumTag[CVEFixStatusPackage](t, "PackageKind"), stringsOf(fixstatus.PackageKindBinary, fixstatus.PackageKindSource)},
+		{"fixed_at_source", enumTag[CVEFixStatusPackage](t, "FixedAtSource"),
+			stringsOf(fixstatus.DateSourceDistributionAdvisory, fixstatus.DateSourceFirstSeen, fixstatus.DateSourceUnknown)},
+	}
+	for _, tt := range tests {
+		if !slices.Equal(sorted(tt.got), sorted(tt.want)) {
+			t.Errorf("%s enum = %v, want the values %v", tt.name, tt.got, tt.want)
+		}
+	}
+}

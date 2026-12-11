@@ -4,6 +4,7 @@ package fixstatus
 
 import (
 	"encoding/json"
+	"slices"
 	"testing"
 )
 
@@ -135,5 +136,23 @@ func TestWorst(t *testing.T) {
 				t.Errorf("Worst(%v) = %q, want %q", tt.statuses, got, tt.want)
 			}
 		})
+	}
+}
+
+// TestStatusesWorstFirst: the exported order is Worst's order, holds every status
+// once, and is a copy the caller cannot use to change Worst.
+func TestStatusesWorstFirst(t *testing.T) {
+	t.Parallel()
+	want := []Status{
+		StatusAffectedNoFix, StatusUnderInvestigation, StatusFixDeferred, StatusWillNotFix,
+		StatusOutOfSupport, StatusFixedVersionUnknown, StatusFixed, StatusNotAffected,
+	}
+	got := StatusesWorstFirst()
+	if !slices.Equal(got, want) {
+		t.Fatalf("StatusesWorstFirst() = %v, want %v", got, want)
+	}
+	got[0] = StatusNotAffected
+	if again := StatusesWorstFirst(); again[0] != StatusAffectedNoFix {
+		t.Errorf("changing the returned slice changed the order: %v", again)
 	}
 }

@@ -87,6 +87,12 @@ func FromRedHatFixState(state string) Status {
 	return StatusAffectedNoFix
 }
 
+// StatusesWorstFirst returns every status, from worst to best, in the order
+// Worst ranks them. The slice is a copy.
+func StatusesWorstFirst() []Status {
+	return slices.Clone(worstFirst)
+}
+
 // Worst returns the worst of the statuses in the order affected_no_fix,
 // under_investigation, fix_deferred, will_not_fix, out_of_support,
 // fixed_version_unknown, fixed, not_affected. A value outside that list ranks

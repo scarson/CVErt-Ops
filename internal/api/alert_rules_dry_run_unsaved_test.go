@@ -170,6 +170,11 @@ func TestDryRunUnsaved_Refused(t *testing.T) {
 	}{
 		{"look-back of 0 days", body(`"and"`, valid, "", `"lookback_days":0`), 422, []string{"body.lookback_days"}},
 		{"look-back of 366 days", body(`"and"`, valid, "", `"lookback_days":366`), 422, []string{"body.lookback_days"}},
+		{"look-back beyond the int range", body(`"and"`, valid, "", `"lookback_days":99999999999999999999`), 422, []string{"body.lookback_days"}},
+		{"look-back below the int range", body(`"and"`, valid, "", `"lookback_days":-99999999999999999999`), 422, []string{"body.lookback_days"}},
+		{"fractional look-back", body(`"and"`, valid, "", `"lookback_days":1.5`), 400, []string{"body"}},
+		{"look-back with an exponent", body(`"and"`, valid, "", `"lookback_days":3e1`), 400, []string{"body"}},
+		{"look-back as a string", body(`"and"`, valid, "", `"lookback_days":"30"`), 400, []string{"body"}},
 		{"look-back answers first", body(`"xor"`, `[{"field":"nope","operator":"eq","value":1}]`, `["bad"]`, `"lookback_days":-1`),
 			422, []string{"body.lookback_days"}},
 		{"malformed watchlist IDs", body(`"and"`, valid, `["not-a-uuid","`+aliceWatchlist+`","bad"]`, ""),

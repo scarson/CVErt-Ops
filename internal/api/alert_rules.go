@@ -6,6 +6,8 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"encoding/json/jsontext"
+	jsonv2 "encoding/json/v2"
 	"errors"
 	"fmt"
 	"io"
@@ -734,9 +736,37 @@ const dryRunWriteTimeout = 30 * time.Second
 // 422 response small whatever the number of IDs in the request.
 const maxMalformedWatchlistDetails = 10
 
+// lookbackDays is a dry-run request's lookback_days. Any JSON integer decodes, one
+// beyond Go's int range to the nearest int, so that dryRunOptions answers every
+// integer outside minLookbackDays–maxLookbackDays 422 at body.lookback_days rather
+// than leaving it to fail the decode. Any other value fails to decode as it would
+// into an int.
+type lookbackDays int
+
+// UnmarshalJSONFrom decodes a JSON integer into d, clamping one beyond the int range
+// to the nearest int, and decodes any other value as an int.
+func (d *lookbackDays) UnmarshalJSONFrom(dec *jsontext.Decoder) error {
+	if dec.PeekKind() != '0' {
+		return jsonv2.UnmarshalDecode(dec, (*int)(d))
+	}
+	val, err := dec.ReadValue()
+	if err != nil {
+		return err
+	}
+	if !bytes.ContainsAny(val, ".eE") {
+		// On ErrRange, ParseInt returns the int of greatest magnitude with the literal's sign.
+		n, err := strconv.ParseInt(string(val), 10, 0)
+		if err == nil || errors.Is(err, strconv.ErrRange) {
+			*d = lookbackDays(n)
+			return nil
+		}
+	}
+	return jsonv2.Unmarshal(val, (*int)(d))
+}
+
 // dryRunOptionsBody is the optional request body of a saved rule's dry-run.
 type dryRunOptionsBody struct {
-	LookbackDays *int `json:"lookback_days,omitempty" minimum:"1" maximum:"365" nullable:"true" doc:"Adds a look-back block counting the rule's current matches published in the last lookback_days days. Omit it, or send null, for no look-back."`
+	LookbackDays *lookbackDays `json:"lookback_days,omitempty" minimum:"1" maximum:"365" nullable:"true" doc:"Adds a look-back block counting the rule's current matches published in the last lookback_days days. Omit it, or send null, for no look-back."`
 }
 
 // dryRunResponse holds the result of a dry-run evaluation.
@@ -834,7 +864,7 @@ type dryRunRuleBody struct {
 	Logic        string          `json:"logic"`
 	Conditions   json.RawMessage `json:"conditions"`
 	WatchlistIDs []string        `json:"watchlist_ids"`
-	LookbackDays *int            `json:"lookback_days,omitempty" minimum:"1" maximum:"365" nullable:"true" doc:"Adds a look-back block counting the rule's current matches published in the last lookback_days days. Omit it, or send null, for no look-back."`
+	LookbackDays *lookbackDays   `json:"lookback_days,omitempty" minimum:"1" maximum:"365" nullable:"true" doc:"Adds a look-back block counting the rule's current matches published in the last lookback_days days. Omit it, or send null, for no look-back."`
 }
 
 // dryRunUnsavedRuleHandler handles POST /api/v1/orgs/{org_id}/alert-rules/dry-run.
@@ -960,18 +990,19 @@ func writeDryRunSlotsBusy(w http.ResponseWriter) {
 // dryRunOptions returns the dry-run options for a request's lookback_days. A nil
 // lookback_days asks for no look-back. One outside minLookbackDays–maxLookbackDays
 // is answered 422 at body.lookback_days, and dryRunOptions returns false.
-func dryRunOptions(w http.ResponseWriter, lookbackDays *int) (alert.DryRunOptions, bool) {
-	if lookbackDays == nil {
+func dryRunOptions(w http.ResponseWriter, lookback *lookbackDays) (alert.DryRunOptions, bool) {
+	if lookback == nil {
 		return alert.DryRunOptions{}, true
 	}
-	if *lookbackDays < minLookbackDays || *lookbackDays > maxLookbackDays {
+	days := int(*lookback)
+	if days < minLookbackDays || days > maxLookbackDays {
 		writeProblemWithErrors(w, http.StatusUnprocessableEntity, "validation failed", &huma.ErrorDetail{
 			Message:  fmt.Sprintf("lookback_days must be between %d and %d", minLookbackDays, maxLookbackDays),
 			Location: "body.lookback_days",
 		})
 		return alert.DryRunOptions{}, false
 	}
-	return alert.DryRunOptions{LookbackDays: *lookbackDays}, true
+	return alert.DryRunOptions{LookbackDays: days}, true
 }
 
 // dryRunResponseFrom maps a dry-run result to its response body.

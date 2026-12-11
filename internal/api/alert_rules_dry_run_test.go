@@ -334,9 +334,15 @@ func TestDryRun_SavedRuleLookbackRefused(t *testing.T) {
 		{`{"lookback_days":0}`, http.StatusUnprocessableEntity, "body.lookback_days"},
 		{`{"lookback_days":366}`, http.StatusUnprocessableEntity, "body.lookback_days"},
 		{`{"lookback_days":-1}`, http.StatusUnprocessableEntity, "body.lookback_days"},
+		// Integers beyond Go's int range are out of range too, not undecodable.
+		{`{"lookback_days":99999999999999999999}`, http.StatusUnprocessableEntity, "body.lookback_days"},
+		{`{"lookback_days":-99999999999999999999}`, http.StatusUnprocessableEntity, "body.lookback_days"},
 		{`{"lookback_days":30,"window":7}`, http.StatusUnprocessableEntity, "body.window"},
 		{`{"lookback_days":`, http.StatusBadRequest, "body"},
 		{`{"lookback_days":"30"}`, http.StatusBadRequest, "body"},
+		{`{"lookback_days":1.5}`, http.StatusBadRequest, "body"},
+		{`{"lookback_days":3e1}`, http.StatusBadRequest, "body"},
+		{`{"lookback_days":true}`, http.StatusBadRequest, "body"},
 	} {
 		status, _, raw := f.post(t, f.token, path, tc.body)
 		if status != tc.status {

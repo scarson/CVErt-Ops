@@ -6,7 +6,6 @@ import (
 	"context"
 	"database/sql"
 	"slices"
-	"strings"
 	"testing"
 	"time"
 
@@ -61,8 +60,9 @@ func TestInsertCVEFixFirstSeen_RecordsEachFixOnce(t *testing.T) {
 
 	// A fix listed twice in one call is recorded once, and an empty fixed
 	// version is skipped. Fixed versions have no length bound, and one over the
-	// btree row limit is stored whole.
-	longFix := strings.Repeat("1.", 2000)
+	// btree row limit is stored whole. The value is random so PostgreSQL cannot
+	// compress it below the limit.
+	longFix := testutil.RandomText(t, 4096, 'а', 32)
 	if err := q.InsertCVEFixFirstSeen(ctx, generated.InsertCVEFixFirstSeenParams{
 		CveID:         cveID,
 		Ecosystems:    []string{"Debian:12", "Ubuntu:24.04:LTS", "Debian:12", "Debian:12", "Alpine:v3.20"},

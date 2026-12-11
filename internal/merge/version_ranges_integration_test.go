@@ -4,11 +4,9 @@ package merge_test
 
 import (
 	"context"
-	"crypto/rand"
 	"database/sql"
 	"encoding/json"
 	"reflect"
-	"strings"
 	"testing"
 
 	"github.com/scarson/cvert-ops/internal/feed"
@@ -250,22 +248,6 @@ func cnaPackageKeys(t *testing.T, s *testutil.TestDB, cveID string) []sql.NullSt
 	return keys
 }
 
-// randomText returns n random characters, each first + (a random byte % span).
-// PostgreSQL compresses long index keys, so a repeated character would fit under
-// the btree row limit and prove nothing.
-func randomText(t *testing.T, n int, first rune, span byte) string {
-	t.Helper()
-	buf := make([]byte, n)
-	if _, err := rand.Read(buf); err != nil {
-		t.Fatalf("random bytes: %v", err)
-	}
-	var b strings.Builder
-	for _, c := range buf {
-		b.WriteRune(first + rune(c%span))
-	}
-	return b.String()
-}
-
 // CNA vendor and product can reach 2,048 characters, and a package URL has no length
 // bound. The check lookup indexes must accept the longest values the merge stores,
 // or a CVE with such an entry fails to merge.
@@ -274,11 +256,11 @@ func TestIngest_LongCNAValuesFitTheCheckIndexes(t *testing.T) {
 	ctx := context.Background()
 
 	// npm/ plus this name is exactly the longest key ecosystem.PackageKey keeps.
-	name := randomText(t, 2600-len("npm/"), 'a', 26)
+	name := testutil.RandomText(t, 2600-len("npm/"), 'a', 26)
 	// Cyrillic а to я: lower case, two bytes each.
 	raw, err := json.Marshal([]map[string]string{{
-		"vendor":     randomText(t, 2048, 'а', 32),
-		"product":    randomText(t, 2048, 'а', 32),
+		"vendor":     testutil.RandomText(t, 2048, 'а', 32),
+		"product":    testutil.RandomText(t, 2048, 'а', 32),
 		"packageURL": "pkg:npm/" + name,
 	}})
 	if err != nil {

@@ -155,7 +155,7 @@ func TestIngest_LongDistroFixedVersionIsRecorded(t *testing.T) {
 	t.Parallel()
 	s := testutil.NewTestDB(t)
 	const cve = "CVE-2026-30101"
-	fixed := randomText(t, 3200, 'a', 26)
+	fixed := testutil.RandomText(t, 3200, 'a', 26)
 	mustIngest(t, s, feed.CanonicalPatch{
 		CVEID: cve, SourceID: "DEBIAN-" + cve,
 		AffectedPackages: []feed.AffectedPackage{{Ecosystem: "Debian:12", PackageName: "pkg", Introduced: "0", Fixed: fixed}},

@@ -407,6 +407,21 @@ func TestDetailToPatch_WorstCaseFixState(t *testing.T) {
 			wantWorst: "Will not fix",
 		},
 		{
+			name:      "Affected wins over Out of support scope",
+			states:    []string{"Out of support scope", "Affected"},
+			wantWorst: "Affected",
+		},
+		{
+			name:      "Will not fix wins over Out of support scope",
+			states:    []string{"Out of support scope", "Will not fix"},
+			wantWorst: "Will not fix",
+		},
+		{
+			name:      "Out of support scope wins over lower",
+			states:    []string{"Under investigation", "Fix deferred", "Out of support scope", "Not affected"},
+			wantWorst: "Out of support scope",
+		},
+		{
 			name:      "Fix deferred wins over lower",
 			states:    []string{"Under investigation", "Fix deferred", "Not affected"},
 			wantWorst: "Fix deferred",

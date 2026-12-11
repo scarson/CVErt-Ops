@@ -48,8 +48,8 @@ var worstFirst = []Status{
 }
 
 // redHatFixStates maps the Red Hat Security Data API's package_state fix_state
-// values to statuses. Keys are matched exactly, as the Red Hat adapter's
-// worstFixState matches them.
+// values to statuses. Keys are matched exactly: Red Hat sends these title-case
+// values, and any other spelling is an unknown state.
 var redHatFixStates = map[string]Status{
 	"Not affected":         StatusNotAffected,
 	"Fix deferred":         StatusFixDeferred,

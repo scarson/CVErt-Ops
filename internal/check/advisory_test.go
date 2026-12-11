@@ -84,10 +84,13 @@ func TestIsFixAdvisory(t *testing.T) {
 
 // TestFixAdvisoryPrefixesExcludeTrackerRecords checks that no fix-advisory prefix
 // can match a per-CVE tracker record or a CVE record, whatever CVE it names, so a
-// prefix added to the list later cannot make IsFixAdvisory accept one.
+// prefix added to the list later cannot make IsFixAdvisory accept one. It also
+// checks per-vulnerability records that CVEIDsFor does not map but whose
+// published date is not a fix date either: BellSoft Alpaquita (BELL-CVE-) and
+// Chainguard (CGA-).
 func TestFixAdvisoryPrefixesExcludeTrackerRecords(t *testing.T) {
 	t.Parallel()
-	trackerStarts := []string{"CVE-"}
+	trackerStarts := []string{"CVE-", "BELL-CVE-", "CGA-"}
 	for _, p := range distroCVEPrefixes {
 		trackerStarts = append(trackerStarts, p+"CVE-")
 	}

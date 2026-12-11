@@ -162,12 +162,17 @@ type mitigationInfo struct {
 
 // fixStatePriority maps fix state strings to severity rankings.
 // Lower number = more severe. States not in the map get priority 0 (worst).
+// "Out of support scope" ranks below "Will not fix" and above "Fix deferred": no
+// fix is coming in either of the first two, but an out-of-support product was not
+// assessed, while "Will not fix" is an assessed decision. A deferred fix may
+// still ship.
 var fixStatePriority = map[string]int{
-	"Affected":            1,
-	"Will not fix":        2,
-	"Fix deferred":        3,
-	"Under investigation": 4,
-	"Not affected":        5,
+	"Affected":             1,
+	"Will not fix":         2,
+	"Out of support scope": 3,
+	"Fix deferred":         4,
+	"Under investigation":  5,
+	"Not affected":         6,
 }
 
 // parseListResponse decodes the Red Hat CVE list endpoint JSON array.
@@ -352,7 +357,8 @@ func buildVendorEnrichment(d detailRecord) *feed.VendorEnrichment {
 }
 
 // worstFixState returns the most severe fix state across all package states.
-// Priority: Affected > Will not fix > Fix deferred > Under investigation > Not affected.
+// Priority: Affected > Will not fix > Out of support scope > Fix deferred >
+// Under investigation > Not affected.
 func worstFixState(states []packageState) string {
 	worst := ""
 	worstPri := 999

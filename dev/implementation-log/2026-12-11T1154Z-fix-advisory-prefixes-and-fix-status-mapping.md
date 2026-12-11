@@ -15,7 +15,7 @@
 
 - **Tracker records are excluded by the prefix list itself.** No fix-advisory prefix overlaps `CVE-` or a `<distro>-CVE-` tracker prefix, and `TestFixAdvisoryPrefixesExcludeTrackerRecords` fails if a prefix added later does. `IsFixAdvisory` therefore needs no separate tracker check. Breaking the list with `DEBIAN-` fails both that test and the `DEBIAN-CVE-*` row of `TestIsFixAdvisory`.
 - **Matching is case-sensitive**, as for `distroCVEPrefixes`; OSV IDs have one spelling (`openSUSE-SU-`, not `OPENSUSE-SU-`).
-- **Red Hat fix states are matched exactly**, as `worstFixState` in `internal/feed/redhat/adapter.go` matches them. The Red Hat proposal's count of 471,019 stored entries (`dev/plans/2026-11-13-redhat-unfixed-package-states-proposal.md`) shows only the six title-case values.
+- **Red Hat fix states are matched exactly** on Red Hat's title-case values; any other spelling is an unknown state. The Red Hat proposal's count of 471,019 stored entries (`dev/plans/2026-11-13-redhat-unfixed-package-states-proposal.md`) shows only the six title-case values.
 - **An unknown `fix_state` maps to `affected_no_fix`.** `package_state` never holds a fixed package (Red Hat lists fixes in `affected_release`), so an unknown state is an unfixed one, and it must not read as `not_affected`. The adapter's `worstFixState` also ranks unknown states worst.
 - **`FromRange` gives `fixed` when a range has both a fixed and a last affected version.** OSV allows only one of them per range, so this case does not occur in valid data.
 - **`Worst` ranks a value outside the eight statuses as worst of all**, so a programming error shows up instead of being hidden by a better status, and it returns `""` for an empty list.

@@ -147,7 +147,8 @@ type redHatEnrichment struct {
 		Advisory string `json:"advisory"`
 		CPE      string `json:"cpe"`
 		Package  string `json:"package"`
-		// ReleaseDate is RFC 3339; the key is absent when Red Hat sent no date.
+		// ReleaseDate is Red Hat's string as sent, parsed with
+		// feed.ParseTimePtr; the key is absent when Red Hat sent no date.
 		ReleaseDate string `json:"release_date"`
 	} `json:"affected_release"`
 	PackageState []struct {
@@ -332,8 +333,9 @@ func addOSV(es entries, rows []SourceRow) []string {
 //
 // An entry whose CPE is not a Red Hat product CPE (redHatEcosystem) is skipped,
 // since it names no release. An affected_release entry is a fix; its
-// release_date dates it whatever the advisory type (RHSA, RHBA, RHEA), and a
-// date that does not parse counts as no date. An affected_release package that
+// release_date dates it whatever the advisory type (RHSA, RHBA, RHEA). The date
+// is parsed with the feed layouts (feed.ParseTimePtr: RFC 3339, date only and
+// others) and converted to UTC, and a date that does not parse counts as no date. An affected_release package that
 // is not name-epoch:version-release (parseNEVRA), such as a container image
 // digest, keeps its whole string as the name and is fixed_version_unknown: Red
 // Hat shipped a fix, but its version cannot be read, so the release is not shown
@@ -356,11 +358,7 @@ func addRedHat(es entries, raw []byte) bool {
 			es.add(redHatKey(eco, ar.Package, StatusFixedVersionUnknown, ""), ar.Package, ar.Advisory, nil)
 			continue
 		}
-		var fixDate *time.Time
-		if t, err := time.Parse(time.RFC3339, ar.ReleaseDate); err == nil {
-			fixDate = &t
-		}
-		es.add(redHatKey(eco, name, StatusFixed, fixed), name, ar.Advisory, fixDate)
+		es.add(redHatKey(eco, name, StatusFixed, fixed), name, ar.Advisory, feed.ParseTimePtr(ar.ReleaseDate))
 	}
 	for _, ps := range rh.PackageState {
 		eco, ok := redHatEcosystem(ps.CPE)

@@ -447,6 +447,23 @@ func TestAssemble(t *testing.T) {
 				rhFixed("webkit2gtk3", "0:2.50.4-1.el8_10", timep("2026-10-08T00:00:00Z"), DateSourceDistributionAdvisory, "RHBA-2026:2002", "RHSA-2026:2001"))},
 		},
 		{
+			name: "Red Hat release_date without a time or with an offset dates the fix in UTC",
+			input: func(t *testing.T) Input {
+				in := baseInput()
+				in.RedHatEnrichment = redHatJSON(t, []map[string]string{
+					rhRelease("cpe:/a:redhat:enterprise_linux:8", "webkit2gtk3-0:2.50.4-1.el8_10", "RHSA-2025:2001", "2025-12-24"),
+					rhRelease("cpe:/a:redhat:enterprise_linux:9", "webkit2gtk3-0:2.50.4-1.el9_7", "RHSA-2026:2003", "2026-10-08T02:00:00+02:00"),
+				}, nil)
+				return in
+			},
+			releases: []Release{
+				release("Red Hat:enterprise_linux:8", StatusFixed, true, nil,
+					rhFixed("webkit2gtk3", "0:2.50.4-1.el8_10", timep("2025-12-24T00:00:00Z"), DateSourceDistributionAdvisory, "RHSA-2025:2001")),
+				release("Red Hat:enterprise_linux:9", StatusFixed, true, nil,
+					rhFixed("webkit2gtk3", "0:2.50.4-1.el9_7", timep("2026-10-08T00:00:00Z"), DateSourceDistributionAdvisory, "RHSA-2026:2003")),
+			},
+		},
+		{
 			name: "Red Hat release without release_date is dated by first seen or unknown",
 			input: func(t *testing.T) Input {
 				in := baseInput()

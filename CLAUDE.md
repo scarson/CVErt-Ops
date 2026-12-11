@@ -340,6 +340,7 @@ Mailpit UI: http://localhost:8025
 - `org_id` denormalized on every child/join table — RLS on a parent does NOT protect its children
 - Transaction helper selection (`dev/implementation-pitfalls.md` DB-17, which helper each kind of store method uses and what each one sets):
   - `withOrgTx` / `withOrgRawTx` — API handler org-scoped queries (sqlc / squirrel)
+  - `withOrgSnapshotTx` — org-scoped reads that must see one merge state (`withOrgRawTx` in a read-only REPEATABLE READ transaction, sets `app.org_id` and `jit = off`); used by `ReadCheckCandidates`
   - `withBypassTx` — pre-context operations (auth middleware, org creation) — use even if target table has no RLS
   - `WorkerTx` — background workers only (`SET LOCAL app.bypass_rls = 'on'`); **never** from API handlers
   - `withCorpusSnapshotTx` — several reads of global CVE corpus tables that must see one merge state (read-only REPEATABLE READ, sets nothing); never for an org-scoped table, where it returns zero rows

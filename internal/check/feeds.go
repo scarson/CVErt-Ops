@@ -78,7 +78,9 @@ var walkFinished = map[string]func(cursor []byte) bool{
 
 // ExploitData is how fresh the CISA KEV and EPSS data behind the priority tiers
 // is. EPSSScoreDate is the UTC calendar date (YYYY-MM-DD) of the EPSS model run
-// the stored scores come from.
+// the last completed EPSS run stored scores from. The run commits scores in
+// batches, so during a run, or after one stops partway, some stored scores can
+// come from a later model run.
 type ExploitData struct {
 	KEVLastSuccessAt  *time.Time `json:"kev_last_success_at"`
 	EPSSLastSuccessAt *time.Time `json:"epss_last_success_at"`

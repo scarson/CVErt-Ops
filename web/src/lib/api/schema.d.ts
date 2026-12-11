@@ -2555,7 +2555,7 @@ export interface components {
             epss_last_success_at: string | null;
             /**
              * Format: date
-             * @description Date of the EPSS model run the stored scores come from; null if unknown.
+             * @description Date of the EPSS model run whose scores the last completed EPSS run stored; null if unknown. The EPSS feed writes scores in batches, so while a run is in progress, or after one stops partway, some stored scores can come from a later model run.
              */
             epss_score_date: string | null;
             /**

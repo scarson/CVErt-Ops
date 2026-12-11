@@ -41,7 +41,7 @@ const COLLAPSE_THRESHOLD = 10
 
 const STATUS_LABELS: Record<FixStatus, string> = {
   fixed: 'Fixed',
-  fixed_version_unknown: 'Fixed (version unknown)',
+  fixed_version_unknown: 'Fix version unknown',
   affected_no_fix: 'Affected, no fix',
   not_affected: 'Not affected',
   fix_deferred: 'Fix deferred',

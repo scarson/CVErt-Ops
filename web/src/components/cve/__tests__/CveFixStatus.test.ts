@@ -83,7 +83,7 @@ describe('CveFixStatus', () => {
   describe('status labels', () => {
     const cases: [CVEFixStatusPackage['status'], string][] = [
       ['fixed', 'Fixed'],
-      ['fixed_version_unknown', 'Fixed (version unknown)'],
+      ['fixed_version_unknown', 'Fix version unknown'],
       ['affected_no_fix', 'Affected, no fix'],
       ['not_affected', 'Not affected'],
       ['fix_deferred', 'Fix deferred'],
@@ -138,6 +138,32 @@ describe('CveFixStatus', () => {
       expect(wrapper.find('[data-testid="fix-status-package"]').text()).toContain(
         '3.0.15-1~deb12u1',
       )
+    })
+
+    it('shows a fix whose package names no version as fixed, with its date', () => {
+      const wrapper = mountComponent({
+        fixStatus: makeFixStatus({
+          releases: [
+            makeRelease({
+              packages: [
+                makePackage({
+                  name: 'kernel-5.14.0-1.el9',
+                  source: 'redhat',
+                  fixed_version: null,
+                  advisory_ids: ['RHSA-2026:4002'],
+                }),
+              ],
+            }),
+          ],
+        }),
+      })
+
+      const row = wrapper.find('[data-testid="fix-status-package"]')
+      expect(row.find('[data-testid="package-status"]').text()).toBe('Fixed')
+      expect(row.find('[data-testid="fixed-at"]').text()).toBe(
+        'Oct 4, 2026 (distribution advisory)',
+      )
+      expect(row.text()).not.toContain('null')
     })
 
     it('labels a date from a distribution advisory', () => {
@@ -465,7 +491,7 @@ describe('CveFixStatus', () => {
 
       expect(wrapper.find('[data-testid="fix-status-summary"] li').text()).toBe(
         'Debian: 11 releases (2 affected, no fix; 1 under investigation; 1 fix deferred; ' +
-          '1 will not fix; 1 out of support; 1 fixed (version unknown); 3 fixed; 1 not affected)',
+          '1 will not fix; 1 out of support; 1 fix version unknown; 3 fixed; 1 not affected)',
       )
     })
 

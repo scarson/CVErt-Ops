@@ -12,13 +12,12 @@ type Status string
 
 // Package and release statuses. The JSON value is the string.
 const (
-	// StatusFixed: a fixed version is known.
+	// StatusFixed: a fix has shipped. Its version is known, except for a Red Hat
+	// fix whose package string names no version.
 	StatusFixed Status = "fixed"
-	// StatusFixedVersionUnknown: the fixed version is not known. Either an OSV
-	// range has a last affected version but no fixed version (the distribution
-	// says which versions are affected, not which one fixes it), or Red Hat lists
-	// a fix whose package string cannot be read as name-epoch:version-release
-	// (a container image digest, for example).
+	// StatusFixedVersionUnknown: an OSV range has a last affected version but no
+	// fixed version. The distribution says which versions are affected, not which
+	// version fixes it, so this does not say whether a fix has shipped.
 	StatusFixedVersionUnknown Status = "fixed_version_unknown"
 	// StatusAffectedNoFix: affected, with no fixed and no last affected version
 	// (an OSV range from a distribution that lists unfixed issues, or Red Hat's

@@ -133,7 +133,9 @@ type Package struct {
 	Source      Source      `json:"source"`
 	Status      Status      `json:"status"`
 	// FixedVersion, FixedAt and FixedAtSource are null unless Status is fixed.
-	// FixedAt is null with FixedAtSource "unknown" when a fix has no date.
+	// FixedVersion is also null for a Red Hat fix whose package names no
+	// version. FixedAt is null with FixedAtSource "unknown" when a fix has no
+	// date.
 	FixedVersion  *string     `json:"fixed_version"`
 	FixedAt       *time.Time  `json:"fixed_at"`
 	FixedAtSource *DateSource `json:"fixed_at_source"`
@@ -333,14 +335,11 @@ func addOSV(es entries, rows []SourceRow) []string {
 // CVE has no Red Hat row.
 //
 // An entry whose CPE is not a Red Hat product CPE (redHatEcosystem) is skipped,
-// since it names no release. An affected_release entry is a fix; its
+// since it names no release. An affected_release entry is a shipped fix, whatever
+// its package string (splitRedHatPackage gives its name and fixed version); its
 // release_date dates it whatever the advisory type (RHSA, RHBA, RHEA). The date
 // is parsed with the feed layouts (feed.ParseTimePtr: RFC 3339, date only and
-// others) and converted to UTC, and a date that does not parse counts as no date. An affected_release package that
-// is not name-epoch:version-release (parseNEVRA), such as a container image
-// digest, keeps its whole string as the name and is fixed_version_unknown: Red
-// Hat shipped a fix, but its version cannot be read, so the release is not shown
-// as fixed on it.
+// others) and converted to UTC, and a date that does not parse counts as no date.
 func addRedHat(es entries, raw []byte) bool {
 	if len(raw) == 0 {
 		return true
@@ -354,11 +353,7 @@ func addRedHat(es entries, raw []byte) bool {
 		if !ok {
 			continue
 		}
-		name, fixed, ok := parseNEVRA(ar.Package)
-		if !ok {
-			es.add(redHatKey(eco, ar.Package, StatusFixedVersionUnknown, ""), ar.Package, ar.Advisory, nil)
-			continue
-		}
+		name, fixed := splitRedHatPackage(ar.Package)
 		es.add(redHatKey(eco, name, StatusFixed, fixed), name, ar.Advisory, feed.ParseTimePtr(ar.ReleaseDate))
 	}
 	for _, ps := range rh.PackageState {
@@ -412,6 +407,31 @@ func redHatEcosystem(cpe string) (string, bool) {
 		}
 	}
 	return "", false
+}
+
+// splitRedHatPackage splits a Red Hat affected_release package into the package
+// name and the fixed version, "" when the string names none:
+//   - name-epoch:version-release (parseNEVRA): the name and epoch:version-release.
+//   - a container image with "@": the repository before it and the digest after
+//     it, as "openshift4/ose-cli-rhel9" and "sha256:0123abcd".
+//   - otherwise, with a ":" after the last "/": the repository before the first
+//     such ":" and the rest after it. This reads a tag ("ubi9/ubi:9.4") and Red
+//     Hat's "quay/quay-rhel8:sha256:<digest>" form, which writes the digest after
+//     a colon, and keeps a registry port ("host:5000/ubi9/ubi:9.4") in the name.
+//   - otherwise the whole string is the name.
+func splitRedHatPackage(pkg string) (name, fixedVersion string) {
+	if name, fixed, ok := parseNEVRA(pkg); ok {
+		return name, fixed
+	}
+	if repo, digest, ok := strings.Cut(pkg, "@"); ok {
+		return repo, digest
+	}
+	lastSlash := strings.LastIndex(pkg, "/")
+	if colon := strings.Index(pkg[lastSlash+1:], ":"); colon >= 0 {
+		at := lastSlash + 1 + colon
+		return pkg[:at], pkg[at+1:]
+	}
+	return pkg, ""
 }
 
 // parseNEVRA splits a Red Hat affected_release package, "name-epoch:version-release"
@@ -497,8 +517,12 @@ func buildPackage(key entryKey, e *entry, firstSeen map[firstSeenKey]firstSeenFi
 	if key.status != StatusFixed {
 		return p
 	}
-	fixed := key.fixedVersion
-	p.FixedVersion = &fixed
+	// A Red Hat fix whose package names no version has no fixed version. An
+	// OSV range is fixed only with a fixed version (FromRange).
+	if key.fixedVersion != "" {
+		fixed := key.fixedVersion
+		p.FixedVersion = &fixed
+	}
 	at, source := fixedAt(key, e, firstSeen)
 	p.FixedAt = at
 	p.FixedAtSource = &source

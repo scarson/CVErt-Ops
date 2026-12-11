@@ -2326,7 +2326,7 @@ export interface components {
              * @enum {string|null}
              */
             fixed_at_source: "distribution_advisory" | "first_seen" | "unknown" | null;
-            /** @description The fixed version; null unless status is fixed. Red Hat versions include the epoch, as 1:3.0.7-27.el9. */
+            /** @description The fixed version; null unless status is fixed. Red Hat package versions include the epoch, as 1:3.0.7-27.el9. A Red Hat container image fix gives the image digest or tag, as sha256:56bcc55b..., with the image repository as name. Null for a Red Hat fix whose package names no version. */
             fixed_version: string | null;
             /** @description Package name as the source spells it. */
             name: string;
@@ -2341,7 +2341,7 @@ export interface components {
              */
             source: "osv" | "redhat";
             /**
-             * @description fixed: a fixed version is known. fixed_version_unknown: a fix exists but its version is not known (an OSV range with a last affected version but no fixed version, or a Red Hat fix whose package is not name-epoch:version-release, such as a container image). affected_no_fix: affected with no fix. not_affected, fix_deferred, will_not_fix, out_of_support and under_investigation: Red Hat's package states.
+             * @description fixed: a fix has shipped; fixed_version gives its version. fixed_version_unknown: an OSV range with a last affected version and no fixed version; the distribution states which versions are affected, not which version fixes it, so this does not say whether a fix has shipped. affected_no_fix: affected with no fix. not_affected, fix_deferred, will_not_fix, out_of_support and under_investigation: Red Hat's package states.
              * @enum {string}
              */
             status: "fixed" | "fixed_version_unknown" | "affected_no_fix" | "not_affected" | "fix_deferred" | "will_not_fix" | "out_of_support" | "under_investigation";

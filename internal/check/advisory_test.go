@@ -82,9 +82,9 @@ func deref[T any](p *T) any {
 	return *p
 }
 
-// TestSortAdvisories checks the listing order of design section 9: Affected
-// first, then KEV true, then CVSS v3 score and EPSS score descending with null
-// last, then advisory_id ascending.
+// TestSortAdvisories checks the listing order of design section 9 among
+// advisories with no priority tier: Affected first, then KEV true, then CVSS v3
+// score and EPSS score descending with null last, then advisory_id ascending.
 func TestSortAdvisories(t *testing.T) {
 	t.Parallel()
 	advisories := []Advisory{
@@ -108,6 +108,31 @@ func TestSortAdvisories(t *testing.T) {
 		"H-kev", "G-kev-false", "F-cvss-high", "C-epss-high", "D-epss-low", "E-epss-null",
 		"A-null-scores", "B-null-scores", "Z-cannot", "Y-cannot",
 	}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("order = %v\nwant    %v", got, want)
+	}
+}
+
+// TestSortAdvisoriesByPriority checks that the priority tier is the first key,
+// ahead of KEV and score, and that advisories of one tier fall back to the
+// other keys.
+func TestSortAdvisoriesByPriority(t *testing.T) {
+	t.Parallel()
+	advisories := []Advisory{
+		{AdvisoryID: "Z-cannot", Verdict: VerdictCannotEvaluate, InCISAKEV: ptr(true), CVSSv3Score: ptr(10.0)},
+		{AdvisoryID: "A-other", Verdict: VerdictAffected, CVSSv3Score: ptr(10.0), Priority: ptr(PriorityOther)},
+		{AdvisoryID: "B-epss", Verdict: VerdictAffected, CVSSv3Score: ptr(1.0), Priority: ptr(PriorityEPSSHigh)},
+		{AdvisoryID: "C-kev-low", Verdict: VerdictAffected, InCISAKEV: ptr(true), CVSSv3Score: ptr(2.0), Priority: ptr(PriorityKEV)},
+		{AdvisoryID: "D-kev-high", Verdict: VerdictAffected, InCISAKEV: ptr(true), CVSSv3Score: ptr(9.0), Priority: ptr(PriorityKEV)},
+		{AdvisoryID: "F-ransomware", Verdict: VerdictAffected, InCISAKEV: ptr(true), Priority: ptr(PriorityKEVRansomware)},
+		{AdvisoryID: "E-ransomware", Verdict: VerdictAffected, InCISAKEV: ptr(true), Priority: ptr(PriorityKEVRansomware)},
+	}
+	sortAdvisories(advisories)
+	var got []string
+	for _, a := range advisories {
+		got = append(got, a.AdvisoryID)
+	}
+	want := []string{"E-ransomware", "F-ransomware", "D-kev-high", "C-kev-low", "B-epss", "A-other", "Z-cannot"}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("order = %v\nwant    %v", got, want)
 	}

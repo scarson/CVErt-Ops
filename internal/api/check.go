@@ -57,9 +57,10 @@ type CheckItem struct {
 
 // CheckResults is the version check response. The handler writes check.Results.
 type CheckResults struct {
-	DataComplete bool              `json:"data_complete" doc:"Every feed a valid item depends on has finished a full walk and succeeded within 7 days."`
-	Feeds        []CheckFeedStatus `json:"feeds" doc:"The feeds the valid items depend on, sorted by name."`
-	Results      []CheckItemResult `json:"results" doc:"One result per request item, in request order."`
+	DataComplete          bool              `json:"data_complete" doc:"Every feed a valid item depends on has finished a full walk and succeeded within 7 days."`
+	Feeds                 []CheckFeedStatus `json:"feeds" doc:"The feeds the valid items depend on, sorted by name."`
+	PriorityEPSSThreshold float64           `json:"priority_epss_threshold" doc:"The EPSS score at or above which an affected advisory is epss_high, as the request gave it or the default 0.1."`
+	Results               []CheckItemResult `json:"results" doc:"One result per request item, in request order."`
 }
 
 // CheckFeedStatus is one feed's completeness.
@@ -75,10 +76,11 @@ type CheckItemResult struct {
 	ID                  *string         `json:"id" doc:"The item's id, or null when it had none or it was too long."`
 	Status              string          `json:"status" enum:"affected,not_affected,unresolved,cannot_evaluate,no_advisory_found,invalid" doc:"Only not_affected clears a version. affected: at least one advisory reports this version affected. not_affected: every advisory found was decided and none reports the version affected; the version is not in any analysed or CNA-named advisory held. unresolved: no advisory was established as affected, and the data leaves one or more advisories unresolved for this version; not a clean result: see each listed advisory's reason and counts.cannot_evaluate_by_reason, or the item's reason when set. cannot_evaluate: the check could not be completed for this item; see reason, or, when reason is null, the listed advisories. no_advisory_found: no matching advisory was found in the searched data, which is not a statement that the component is safe. invalid: the item could not be read; see error."`
 	Reason              *string         `json:"reason" enum:"unknown_version_scheme,invalid_version,invalid_range,commit_ranges_only,no_version_bounds,cna_cannot_clear,cna_indeterminate,cna_name_uncertain,cna_product_not_mapped,data_incomplete,distro_package_not_found,too_many_candidates,too_many_ranges,evaluation_failed,sdk_version_not_comparable,distro_stream_incomplete,distro_lists_fixes_only" doc:"Set when an item-level rule gave the status; null when the status comes from the listed advisories, each of which carries its own reason. invalid_version: the item's own version order cannot read its version. sdk_version_not_comparable: a microsoft:.net or .net_core version numbered as an SDK (third component 100 or more, as 10.0.404); NVD and Microsoft state runtime versions, so send the runtime version (SDKs before 2.1.300 cannot be told apart). A .NET item checks the .NET runtime; ASP.NET Core is checked under its own CPE, microsoft:asp.net_core. too_many_ranges: an advisory has more ranges than the per-advisory limit. evaluation_failed: a comparison failed for an unclassified reason. data_incomplete: a feed the item depends on has not finished a full walk or has not succeeded for 7 days; it applies with no advisory too. distro_stream_incomplete: an Ubuntu stream other than a release's standard or plain Pro stream (FIPS or Realtime under Pro, NVIDIA BlueField) lists only some of its release's advisories, so its items are never cleared. distro_lists_fixes_only, with status unresolved: the distribution's feed records issued fixes only (Red Hat, AlmaLinux, Rocky Linux, Alpine, SUSE, openSUSE, Azure Linux, Mageia, TuxCare, openEuler and Red Hat Lightwell, and any distribution not known to record unfixed vulnerabilities), so no published fix is missing for this version, but a vulnerability the distribution has not fixed would not appear; a version below a published fix still answers affected."`
+	Priority            *string         `json:"priority" enum:"kev_ransomware,kev,epss_high,other" doc:"The highest priority among all of the item's affected advisories, listed or not. Null when no advisory reports the version affected."`
 	Component           *CheckComponent `json:"component" doc:"What the item was checked as; null for an invalid item."`
 	DataComplete        bool            `json:"data_complete" doc:"Every feed this item depends on is complete."`
 	Counts              CheckCounts     `json:"counts" doc:"Counts of advisory records found for the item, by verdict."`
-	Advisories          []CheckAdvisory `json:"advisories" doc:"Advisories that report the version affected or cannot be evaluated: affected first, then those in CISA KEV, then by score. At most 100."`
+	Advisories          []CheckAdvisory `json:"advisories" doc:"Advisories that report the version affected or cannot be evaluated: by priority (kev_ransomware, kev, epss_high, other, then advisories that cannot be evaluated), then in CISA KEV, then by score. At most 100."`
 	AdvisoriesTruncated bool            `json:"advisories_truncated" doc:"More advisories applied than are listed. Status and counts use all of them."`
 	Warnings            []string        `json:"warnings" enum:"cna_product_not_mapped" doc:"Warnings about the answer."`
 	Error               *CheckItemError `json:"error" doc:"Why the item could not be read; null unless status is invalid."`
@@ -122,6 +124,7 @@ type CheckAdvisory struct {
 	CVSSv3Score        *float64            `json:"cvss_v3_score" doc:"The advisory's CVSS v3 base score."`
 	EPSSScore          *float64            `json:"epss_score" doc:"Highest EPSS score of the CVEs in cve_ids; null when none of them has a score, which means not known."`
 	InCISAKEV          *bool               `json:"in_cisa_kev" doc:"Whether any CVE in cve_ids is in CISA KEV; null when the record names no CVE that is held, which means not known, not false."`
+	Priority           *string             `json:"priority" enum:"kev_ransomware,kev,epss_high,other" doc:"Exploitation priority of an affected advisory, highest first: kev_ransomware (a CVE in cve_ids is in CISA KEV with known ransomware campaign use), kev (a CVE in cve_ids is in CISA KEV), epss_high (epss_score is at or above priority_epss_threshold), other (anything else, including no EPSS score). Null when the verdict is not affected."`
 }
 
 // CheckMatchedRange is one range that contains the version. An absent bound is omitted.
@@ -233,7 +236,7 @@ func (srv *Server) runCheck(ctx context.Context, orgID uuid.UUID, items []check.
 		return check.Results{}, err
 	}
 	return check.EvaluateWithLimits(ctx, items, candidates, check.FeedStatuses(feedRows, time.Now()),
-		enrichment, srv.checkLimits)
+		enrichment, srv.checkLimits, check.DefaultEPSSThreshold)
 }
 
 // writeCheckFailure answers a version check whose read or evaluation failed. ctx

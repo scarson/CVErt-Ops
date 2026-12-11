@@ -31,6 +31,13 @@ func TestAdvisoryPriority(t *testing.T) {
 			want:       ptr(PriorityKEV),
 		},
 		{
+			name:       "KEV ransomware outranks a high EPSS score",
+			verdict:    VerdictAffected,
+			cveIDs:     []string{"CVE-1"},
+			enrichment: map[string]CVEEnrichment{"CVE-1": {InCISAKEV: true, KEVRansomwareUse: true, EPSSScore: ptr(0.9)}},
+			want:       ptr(PriorityKEVRansomware),
+		},
+		{
 			name:       "KEV outranks a high EPSS score",
 			verdict:    VerdictAffected,
 			cveIDs:     []string{"CVE-1"},
@@ -178,6 +185,9 @@ func TestPriorityRank(t *testing.T) {
 		if got := priorityRank(p); got != i {
 			t.Errorf("priorityRank(%v) = %d, want %d", deref(p), got, i)
 		}
+	}
+	if got := priorityRank(ptr("unknown")); got != len(priorityOrder) {
+		t.Errorf("priorityRank(unknown) = %d, want %d, the rank of no tier", got, len(priorityOrder))
 	}
 }
 

@@ -57,12 +57,14 @@ func exploitData(cveIDs []string, enrichment map[string]CVEEnrichment) (kev *boo
 	return kev, epss
 }
 
-// sortAdvisories orders listed advisories: Affected first, then those in KEV,
-// then by CVSS v3 score and by EPSS score, each highest first with null last,
-// then by advisory_id.
+// sortAdvisories orders listed advisories by priority tier (kev_ransomware,
+// kev, epss_high, other, then those with no tier, which cannot be evaluated),
+// then Affected first, then those in KEV, then by CVSS v3 score and by EPSS
+// score, each highest first with null last, then by advisory_id.
 func sortAdvisories(advisories []Advisory) {
 	slices.SortFunc(advisories, func(a, b Advisory) int {
 		return cmp.Or(
+			cmp.Compare(priorityRank(a.Priority), priorityRank(b.Priority)),
 			descending(a.Verdict == VerdictAffected, b.Verdict == VerdictAffected),
 			descending(a.InCISAKEV != nil && *a.InCISAKEV, b.InCISAKEV != nil && *b.InCISAKEV),
 			descendingScore(a.CVSSv3Score, b.CVSSv3Score),

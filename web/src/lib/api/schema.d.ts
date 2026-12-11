@@ -2485,6 +2485,11 @@ export interface components {
              */
             matched_ranges_total: number;
             /**
+             * @description Exploitation priority of an affected advisory, highest first: kev_ransomware (a CVE in cve_ids is in CISA KEV with known ransomware campaign use), kev (a CVE in cve_ids is in CISA KEV), epss_high (epss_score is at or above priority_epss_threshold), other (anything else, including no EPSS score). Null when the verdict is not affected.
+             * @enum {string|null}
+             */
+            priority: "kev_ransomware" | "kev" | "epss_high" | "other" | null;
+            /**
              * @description Why the advisory could not be evaluated; null when it is affected.
              * @enum {string|null}
              */
@@ -2577,7 +2582,7 @@ export interface components {
             message: string;
         } | null;
         CheckItemResult: {
-            /** @description Advisories that report the version affected or cannot be evaluated: affected first, then those in CISA KEV, then by score. At most 100. */
+            /** @description Advisories that report the version affected or cannot be evaluated: by priority (kev_ransomware, kev, epss_high, other, then advisories that cannot be evaluated), then in CISA KEV, then by score. At most 100. */
             advisories: components["schemas"]["CheckAdvisory"][];
             /** @description More advisories applied than are listed. Status and counts use all of them. */
             advisories_truncated: boolean;
@@ -2596,6 +2601,11 @@ export interface components {
              * @description Position of the item in the request.
              */
             index: number;
+            /**
+             * @description The highest priority among all of the item's affected advisories, listed or not. Null when no advisory reports the version affected.
+             * @enum {string|null}
+             */
+            priority: "kev_ransomware" | "kev" | "epss_high" | "other" | null;
             /**
              * @description Set when an item-level rule gave the status; null when the status comes from the listed advisories, each of which carries its own reason. invalid_version: the item's own version order cannot read its version. sdk_version_not_comparable: a microsoft:.net or .net_core version numbered as an SDK (third component 100 or more, as 10.0.404); NVD and Microsoft state runtime versions, so send the runtime version (SDKs before 2.1.300 cannot be told apart). A .NET item checks the .NET runtime; ASP.NET Core is checked under its own CPE, microsoft:asp.net_core. too_many_ranges: an advisory has more ranges than the per-advisory limit. evaluation_failed: a comparison failed for an unclassified reason. data_incomplete: a feed the item depends on has not finished a full walk or has not succeeded for 7 days; it applies with no advisory too. distro_stream_incomplete: an Ubuntu stream other than a release's standard or plain Pro stream (FIPS or Realtime under Pro, NVIDIA BlueField) lists only some of its release's advisories, so its items are never cleared. distro_lists_fixes_only, with status unresolved: the distribution's feed records issued fixes only (Red Hat, AlmaLinux, Rocky Linux, Alpine, SUSE, openSUSE, Azure Linux, Mageia, TuxCare, openEuler and Red Hat Lightwell, and any distribution not known to record unfixed vulnerabilities), so no published fix is missing for this version, but a vulnerability the distribution has not fixed would not appear; a version below a published fix still answers affected.
              * @enum {string|null}
@@ -2647,6 +2657,11 @@ export interface components {
             data_complete: boolean;
             /** @description The feeds the valid items depend on, sorted by name. */
             feeds: components["schemas"]["CheckFeedStatus"][];
+            /**
+             * Format: double
+             * @description The EPSS score at or above which an affected advisory is epss_high, as the request gave it or the default 0.1.
+             */
+            priority_epss_threshold: number;
             /** @description One result per request item, in request order. */
             results: components["schemas"]["CheckItemResult"][];
         };

@@ -100,13 +100,22 @@ func rhState(cpe, pkg, fixState string) map[string]string {
 	return map[string]string{"product_name": "Red Hat Enterprise Linux", "fix_state": fixState, "cpe": cpe, "package_name": pkg}
 }
 
+// osvFixed and osvUnfixed return OSV entries of a distro whose OSV records name
+// source packages (Debian, Ubuntu, Alpine); unknownKind changes the kind for
+// other distros.
 func osvFixed(name, fixed string, at *time.Time, src DateSource, ids ...string) Package {
-	return Package{Name: name, PackageKind: PackageKindBinary, Source: SourceOSV, Status: StatusFixed,
+	return Package{Name: name, PackageKind: PackageKindSource, Source: SourceOSV, Status: StatusFixed,
 		FixedVersion: strp(fixed), FixedAt: at, FixedAtSource: srcp(src), AdvisoryIDs: append([]string{}, ids...)}
 }
 
 func osvUnfixed(name string, status Status, ids ...string) Package {
-	return Package{Name: name, PackageKind: PackageKindBinary, Source: SourceOSV, Status: status, AdvisoryIDs: append([]string{}, ids...)}
+	return Package{Name: name, PackageKind: PackageKindSource, Source: SourceOSV, Status: status, AdvisoryIDs: append([]string{}, ids...)}
+}
+
+// unknownKind returns p with package kind unknown.
+func unknownKind(p Package) Package {
+	p.PackageKind = PackageKindUnknown
+	return p
 }
 
 func rhFixed(name, fixed string, at *time.Time, src DateSource, ids ...string) Package {
@@ -430,7 +439,7 @@ func TestAssemble(t *testing.T) {
 				return in
 			},
 			releases: []Release{release("Red Hat:enterprise_linux:9::baseos", StatusFixed, true, nil,
-				osvFixed("openssl", "1:3.0.7-27.el9", timep("2026-10-07T00:00:00Z"), DateSourceDistributionAdvisory, "RHSA-2026:1001"),
+				unknownKind(osvFixed("openssl", "1:3.0.7-27.el9", timep("2026-10-07T00:00:00Z"), DateSourceDistributionAdvisory, "RHSA-2026:1001")),
 				rhFixed("openssl", "1:3.0.7-27.el9", timep("2026-10-06T00:00:00Z"), DateSourceDistributionAdvisory, "RHSA-2026:1001"))},
 		},
 		{
@@ -602,8 +611,8 @@ func TestAssemble(t *testing.T) {
 				return in
 			},
 			releases: []Release{release("Red Hat:enterprise_linux:9::baseos", StatusFixDeferred, true, intp(30),
-				osvFixed("libfoo", "0:1.0-1.el9", timep("2026-10-07T00:00:00Z"), DateSourceDistributionAdvisory, "RHSA-2026:1001"),
-				osvFixed("OpenSSL", "1:3.0.7-27.el9", timep("2026-10-07T00:00:00Z"), DateSourceDistributionAdvisory, "RHSA-2026:1001"),
+				unknownKind(osvFixed("libfoo", "0:1.0-1.el9", timep("2026-10-07T00:00:00Z"), DateSourceDistributionAdvisory, "RHSA-2026:1001")),
+				unknownKind(osvFixed("OpenSSL", "1:3.0.7-27.el9", timep("2026-10-07T00:00:00Z"), DateSourceDistributionAdvisory, "RHSA-2026:1001")),
 				rhStatePkg("openssl", StatusFixDeferred),
 				rhStatePkg("Zlib", StatusNotAffected))},
 		},
@@ -701,11 +710,11 @@ func TestAssembleJSONShape(t *testing.T) {
 	want := `{"cve_id":"CVE-2026-1234","cve_status":"published","published":"2026-10-01T00:00:00Z",` +
 		`"releases":[` +
 		`{"distribution":"Debian","release":"12","ecosystem":"Debian:12","status":"fixed","lists_fixes_only":false,` +
-		`"packages":[{"name":"openssl","package_kind":"binary","source":"osv","status":"fixed","fixed_version":"3.0.15-1~deb12u1",` +
+		`"packages":[{"name":"openssl","package_kind":"source","source":"osv","status":"fixed","fixed_version":"3.0.15-1~deb12u1",` +
 		`"fixed_at":"2026-10-04T00:00:00Z","fixed_at_source":"distribution_advisory","advisory_ids":["DSA-5800-1"]}],` +
 		`"days_unfixed":null},` +
 		`{"distribution":"Debian","release":"13","ecosystem":"Debian:13","status":"affected_no_fix","lists_fixes_only":false,` +
-		`"packages":[{"name":"openssl","package_kind":"binary","source":"osv","status":"affected_no_fix","fixed_version":null,` +
+		`"packages":[{"name":"openssl","package_kind":"source","source":"osv","status":"affected_no_fix","fixed_version":null,` +
 		`"fixed_at":null,"fixed_at_source":null,"advisory_ids":["DEBIAN-CVE-2026-1234"]}],` +
 		`"days_unfixed":30},` +
 		`{"distribution":"Red Hat","release":"enterprise_linux:9","ecosystem":"Red Hat:enterprise_linux:9","status":"not_affected","lists_fixes_only":true,` +

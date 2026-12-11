@@ -27,15 +27,16 @@ const (
 	SourceRedHat Source = "redhat"
 )
 
-// PackageKind says whether a package entry names a binary or a source package.
+// PackageKind says whether a package entry names a source package, or that
+// this is not known.
 type PackageKind string
 
-// Package kinds. OSV distribution rows name binary packages, and Red Hat's
-// package_state and affected_release name source packages, so an entry's kind
-// follows from its source.
+// Package kinds. Red Hat's package_state and affected_release name source
+// packages. OSV records name source packages for the distros
+// ecosystem.NamesSourcePackages lists; for other distros the kind is not known.
 const (
-	PackageKindBinary PackageKind = "binary"
-	PackageKindSource PackageKind = "source"
+	PackageKindSource  PackageKind = "source"
+	PackageKindUnknown PackageKind = "unknown"
 )
 
 // DateSource says where a fix date comes from.
@@ -483,8 +484,8 @@ func indexFirstSeen(rows []FirstSeenRow) map[firstSeenKey]firstSeenFix {
 
 // buildPackage returns the package entry for one collected entry.
 func buildPackage(key entryKey, e *entry, firstSeen map[firstSeenKey]firstSeenFix) Package {
-	kind := PackageKindBinary
-	if key.source == SourceRedHat {
+	kind := PackageKindUnknown
+	if key.source == SourceRedHat || ecosystem.NamesSourcePackages(key.ecosystem) {
 		kind = PackageKindSource
 	}
 	ids := make([]string, 0, len(e.advisoryIDs))

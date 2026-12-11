@@ -22,6 +22,7 @@ type CVEFixStatusRelease = components['schemas']['CVEFixStatusRelease']
 type CVEFixStatusPackage = components['schemas']['CVEFixStatusPackage']
 type FixStatus = CVEFixStatusPackage['status']
 type FixSource = CVEFixStatusPackage['source']
+type PackageKind = CVEFixStatusPackage['package_kind']
 
 interface DistributionGroup {
   distribution: string
@@ -64,6 +65,11 @@ const STATUS_ORDER: FixStatus[] = [
 const SOURCE_LABELS: Record<FixSource, string> = {
   osv: 'OSV',
   redhat: 'Red Hat',
+}
+
+const PACKAGE_KIND_LABELS: Record<PackageKind, string> = {
+  source: 'source package',
+  unknown: 'package kind unknown',
 }
 
 const expanded = ref(false)
@@ -131,7 +137,7 @@ function releaseName(release: CVEFixStatusRelease): string {
 }
 
 function packageSourceLabel(pkg: CVEFixStatusPackage): string {
-  return `${SOURCE_LABELS[pkg.source]}, ${pkg.package_kind} package`
+  return `${SOURCE_LABELS[pkg.source]}, ${PACKAGE_KIND_LABELS[pkg.package_kind]}`
 }
 
 // Fix dates are shown by their UTC day. Advisory dates are calendar days stored as

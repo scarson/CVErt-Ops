@@ -49,7 +49,7 @@ type CVEFixStatusRelease struct {
 // CVEFixStatusPackage is one source's statement about one package of a release.
 type CVEFixStatusPackage struct {
 	Name          string     `json:"name" doc:"Package name as the source spells it."`
-	PackageKind   string     `json:"package_kind" enum:"binary,source" doc:"binary for OSV entries, which name binary packages; source for Red Hat entries, which name source packages."`
+	PackageKind   string     `json:"package_kind" enum:"source,unknown" doc:"source: the entry names a source package. Red Hat entries do, and so do OSV entries of Debian, Ubuntu, Alpine and Alpaquita, whose OSV records name source packages. unknown: an OSV entry of another distribution, whose records are not known to name source or binary packages."`
 	Source        string     `json:"source" enum:"osv,redhat" doc:"osv: OSV distribution advisories and per-CVE tracker records. redhat: the Red Hat Security Data API."`
 	Status        string     `json:"status" enum:"fixed,fixed_version_unknown,affected_no_fix,not_affected,fix_deferred,will_not_fix,out_of_support,under_investigation" doc:"fixed: a fixed version is known. fixed_version_unknown: a fix exists but its version is not known (an OSV range with a last affected version but no fixed version, or a Red Hat fix whose package is not name-epoch:version-release, such as a container image). affected_no_fix: affected with no fix. not_affected, fix_deferred, will_not_fix, out_of_support and under_investigation: Red Hat's package states."`
 	FixedVersion  *string    `json:"fixed_version" doc:"The fixed version; null unless status is fixed. Red Hat versions include the epoch, as 1:3.0.7-27.el9."`

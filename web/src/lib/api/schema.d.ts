@@ -2331,10 +2331,10 @@ export interface components {
             /** @description Package name as the source spells it. */
             name: string;
             /**
-             * @description binary for OSV entries, which name binary packages; source for Red Hat entries, which name source packages.
+             * @description source: the entry names a source package. Red Hat entries do, and so do OSV entries of Debian, Ubuntu, Alpine and Alpaquita, whose OSV records name source packages. unknown: an OSV entry of another distribution, whose records are not known to name source or binary packages.
              * @enum {string}
              */
-            package_kind: "binary" | "source";
+            package_kind: "source" | "unknown";
             /**
              * @description osv: OSV distribution advisories and per-CVE tracker records. redhat: the Red Hat Security Data API.
              * @enum {string}

@@ -138,8 +138,8 @@ function makeFixStatus(): CVEFixStatus {
         lists_fixes_only: false,
         packages: [
           {
-            name: 'liblog4j2-java',
-            package_kind: 'binary',
+            name: 'apache-log4j2',
+            package_kind: 'source',
             source: 'osv',
             status: 'fixed',
             fixed_version: '2.17.1-1~deb12u1',
@@ -473,7 +473,7 @@ describe('CveDetailView', () => {
       expect(wrapper.text()).toContain('Fix status by distribution')
       const release = wrapper.find('[data-testid="fix-status-release"]')
       expect(release.exists()).toBe(true)
-      expect(release.text()).toContain('liblog4j2-java')
+      expect(release.text()).toContain('apache-log4j2')
       expect(release.text()).toContain('2.17.1-1~deb12u1')
     })
 

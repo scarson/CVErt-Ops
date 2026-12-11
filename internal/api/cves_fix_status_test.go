@@ -90,9 +90,10 @@ func TestGetCVEFixStatus_SeededCorpus(t *testing.T) {
 		if deb.Status != "affected_no_fix" || deb.DaysUnfixed == nil || *deb.DaysUnfixed <= 0 {
 			t.Errorf("Debian:12 status = %s, days_unfixed = %v, want affected_no_fix with a positive day count", deb.Status, deb.DaysUnfixed)
 		}
+		// Debian's OSV records name source packages.
 		webkit := fixStatusPackage(t, deb, "webkit2gtk", "osv", "fixed")
-		if webkit.PackageKind != "binary" || webkit.FixedVersion == nil || *webkit.FixedVersion != "2.50.4-1~deb12u1" {
-			t.Errorf("webkit2gtk = %+v, want a binary package fixed in 2.50.4-1~deb12u1", webkit)
+		if webkit.PackageKind != "source" || webkit.FixedVersion == nil || *webkit.FixedVersion != "2.50.4-1~deb12u1" {
+			t.Errorf("webkit2gtk = %+v, want a source package fixed in 2.50.4-1~deb12u1", webkit)
 		}
 		// The tracker record's published date is the CVE's, never the fix's: the
 		// date is when SeedCorpus stored the fix.
@@ -104,8 +105,8 @@ func TestGetCVEFixStatus_SeededCorpus(t *testing.T) {
 			t.Errorf("webkit2gtk advisory_ids = %v", webkit.AdvisoryIDs)
 		}
 		unfixed := fixStatusPackage(t, deb, "wpewebkit", "osv", "affected_no_fix")
-		if unfixed.FixedVersion != nil || unfixed.FixedAt != nil || unfixed.FixedAtSource != nil {
-			t.Errorf("wpewebkit = %+v, want no fixed version, date or date source", unfixed)
+		if unfixed.PackageKind != "source" || unfixed.FixedVersion != nil || unfixed.FixedAt != nil || unfixed.FixedAtSource != nil {
+			t.Errorf("wpewebkit = %+v, want a source package with no fixed version, date or date source", unfixed)
 		}
 	})
 
@@ -117,6 +118,10 @@ func TestGetCVEFixStatus_SeededCorpus(t *testing.T) {
 		p := fixStatusPackage(t, ubu, "webkit2gtk", "osv", "fixed")
 		if p.FixedVersion == nil || *p.FixedVersion != "2.50.4-0ubuntu0.22.04.1" {
 			t.Errorf("webkit2gtk fixed_version = %v", p.FixedVersion)
+		}
+		// Ubuntu's OSV records name source packages.
+		if p.PackageKind != "source" {
+			t.Errorf("webkit2gtk package_kind = %q, want source", p.PackageKind)
 		}
 	})
 
@@ -330,7 +335,7 @@ func TestFixStatusEnumTagsMatchConstants(t *testing.T) {
 		{"package status", enumTag[CVEFixStatusPackage](t, "Status"), statuses},
 		{"package source", enumTag[CVEFixStatusPackage](t, "Source"), stringsOf(fixstatus.SourceOSV, fixstatus.SourceRedHat)},
 		{"sources_unavailable", enumTag[CVEFixStatus](t, "SourcesUnavailable"), stringsOf(fixstatus.SourceOSV, fixstatus.SourceRedHat)},
-		{"package kind", enumTag[CVEFixStatusPackage](t, "PackageKind"), stringsOf(fixstatus.PackageKindBinary, fixstatus.PackageKindSource)},
+		{"package kind", enumTag[CVEFixStatusPackage](t, "PackageKind"), stringsOf(fixstatus.PackageKindSource, fixstatus.PackageKindUnknown)},
 		{"fixed_at_source", enumTag[CVEFixStatusPackage](t, "FixedAtSource"),
 			stringsOf(fixstatus.DateSourceDistributionAdvisory, fixstatus.DateSourceFirstSeen, fixstatus.DateSourceUnknown)},
 	}

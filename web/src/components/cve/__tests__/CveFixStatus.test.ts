@@ -14,7 +14,7 @@ type CVEFixStatusPackage = components['schemas']['CVEFixStatusPackage']
 function makePackage(overrides: Partial<CVEFixStatusPackage> = {}): CVEFixStatusPackage {
   return {
     name: 'openssl',
-    package_kind: 'binary',
+    package_kind: 'source',
     source: 'osv',
     status: 'fixed',
     fixed_version: '3.0.15-1~deb12u1',
@@ -323,7 +323,7 @@ describe('CveFixStatus', () => {
                 makePackage({
                   name: 'openssl',
                   source: 'osv',
-                  package_kind: 'binary',
+                  package_kind: 'unknown',
                   fixed_version: '1:3.0.7-27.el9',
                 }),
                 makePackage({
@@ -342,7 +342,9 @@ describe('CveFixStatus', () => {
       const rows = wrapper.findAll('[data-testid="fix-status-package"]')
       expect(rows).toHaveLength(2)
       expect(rows[0]!.find('[data-testid="package-name"]').text()).toBe('openssl')
-      expect(rows[0]!.find('[data-testid="package-source"]').text()).toBe('OSV, binary package')
+      expect(rows[0]!.find('[data-testid="package-source"]').text()).toBe(
+        'OSV, package kind unknown',
+      )
       expect(rows[0]!.text()).toContain('1:3.0.7-27.el9')
       expect(rows[1]!.find('[data-testid="package-name"]').text()).toBe('openssl')
       expect(rows[1]!.find('[data-testid="package-source"]').text()).toBe('Red Hat, source package')

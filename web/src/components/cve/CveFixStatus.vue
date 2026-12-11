@@ -27,7 +27,6 @@ type PackageKind = CVEFixStatusPackage['package_kind']
 interface DistributionGroup {
   distribution: string
   releases: CVEFixStatusRelease[]
-  listsFixesOnly: boolean
 }
 
 const props = defineProps<{
@@ -95,12 +94,10 @@ const groups = computed<DistributionGroup[]>(() => {
     const group = byDistribution.get(release.distribution)
     if (group) {
       group.releases.push(release)
-      group.listsFixesOnly ||= release.lists_fixes_only
     } else {
       byDistribution.set(release.distribution, {
         distribution: release.distribution,
         releases: [release],
-        listsFixesOnly: release.lists_fixes_only,
       })
     }
   }
@@ -202,14 +199,6 @@ function releaseCount(count: number): string {
               class="space-y-3"
             >
               <h3 class="text-base font-semibold">{{ group.distribution }}</h3>
-              <p
-                v-if="group.listsFixesOnly"
-                data-testid="fixes-only-note"
-                class="text-xs text-muted-foreground"
-              >
-                This distribution's data lists fixed packages only; a release or package missing
-                here is not evidence that it is unaffected.
-              </p>
 
               <div
                 v-for="release in group.releases"
@@ -236,6 +225,14 @@ function releaseCount(count: number): string {
                     not fixed, day {{ release.days_unfixed }}
                   </span>
                 </div>
+                <p
+                  v-if="release.lists_fixes_only"
+                  data-testid="fixes-only-note"
+                  class="mt-1 text-xs text-muted-foreground"
+                >
+                  This release's data lists fixed packages only; a package missing here is not
+                  evidence that it is unaffected.
+                </p>
 
                 <Table class="mt-2">
                   <TableHeader>

@@ -115,8 +115,11 @@ type Release struct {
 	Ecosystem string `json:"ecosystem"`
 	// Status is the worst of the packages' statuses (Worst).
 	Status Status `json:"status"`
-	// ListsFixesOnly is true for a distribution whose feed lists only issued
-	// fixes, so a package it does not list is not shown to be unaffected.
+	// ListsFixesOnly is true for a release whose data lists only issued fixes,
+	// so a package it does not list is not shown to be unaffected: a release of
+	// a distribution whose OSV feed lists only fixes (ecosystem.ListsFixesOnly)
+	// with no Red Hat Security Data API entry, since that API also lists
+	// unfixed and not affected packages.
 	ListsFixesOnly bool      `json:"lists_fixes_only"`
 	Packages       []Package `json:"packages"`
 	// DaysUnfixed is the number of whole days from the CVE's publication to
@@ -253,9 +256,11 @@ func Assemble(in Input, now time.Time) Response {
 		slices.SortFunc(folded, comparePackages)
 		pkgs := make([]Package, len(folded))
 		statuses := make([]Status, len(folded))
+		hasRedHat := false
 		for i, fp := range folded {
 			pkgs[i] = fp.pkg
 			statuses[i] = fp.pkg.Status
+			hasRedHat = hasRedHat || fp.pkg.Source == SourceRedHat
 		}
 		status := Worst(statuses)
 		dist, rel := splitEcosystem(eco)
@@ -264,7 +269,7 @@ func Assemble(in Input, now time.Time) Response {
 			Release:        rel,
 			Ecosystem:      eco,
 			Status:         status,
-			ListsFixesOnly: ecosystem.ListsFixesOnly(eco),
+			ListsFixesOnly: ecosystem.ListsFixesOnly(eco) && !hasRedHat,
 			Packages:       pkgs,
 			DaysUnfixed:    daysUnfixed(status, in.Published, now),
 		})

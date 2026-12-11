@@ -407,7 +407,7 @@ describe('CveFixStatus', () => {
   })
 
   describe('fixes-only note', () => {
-    it('shows the note only for distributions whose releases list fixes only', () => {
+    it('shows the note only on releases that list fixes only', () => {
       const wrapper = mountComponent({
         fixStatus: makeFixStatus({
           releases: [
@@ -416,18 +416,29 @@ describe('CveFixStatus', () => {
               distribution: 'Red Hat',
               release: 'enterprise_linux:9',
               ecosystem: 'Red Hat:enterprise_linux:9',
+              lists_fixes_only: false,
+            }),
+            makeRelease({
+              distribution: 'Red Hat',
+              release: 'enterprise_linux:9::appstream',
+              ecosystem: 'Red Hat:enterprise_linux:9::appstream',
               lists_fixes_only: true,
             }),
           ],
         }),
       })
 
-      const groups = wrapper.findAll('[data-testid="fix-status-distribution"]')
-      expect(groups[0]!.find('[data-testid="fixes-only-note"]').exists()).toBe(false)
-      const note = groups[1]!.find('[data-testid="fixes-only-note"]')
+      const releases = wrapper.findAll('[data-testid="fix-status-release"]')
+      expect(releases).toHaveLength(3)
+      expect(releases[0]!.find('[data-testid="fixes-only-note"]').exists()).toBe(false)
+      expect(releases[1]!.find('[data-testid="fixes-only-note"]').exists()).toBe(false)
+      const note = releases[2]!.find('[data-testid="fixes-only-note"]')
       expect(note.exists()).toBe(true)
-      expect(note.text()).toContain('lists fixed packages only')
-      expect(note.text()).toContain('not evidence that it is unaffected')
+      expect(note.text()).toBe(
+        "This release's data lists fixed packages only; a package missing here is not " +
+          'evidence that it is unaffected.',
+      )
+      expect(wrapper.findAll('[data-testid="fixes-only-note"]')).toHaveLength(1)
     })
   })
 

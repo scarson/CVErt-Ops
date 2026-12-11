@@ -127,8 +127,10 @@ func TestGetCVEFixStatus_SeededCorpus(t *testing.T) {
 
 	t.Run("Red Hat fix dated by its release date", func(t *testing.T) {
 		rh := fixStatusRelease(t, body, "Red Hat:enterprise_linux:8")
-		if !rh.ListsFixesOnly {
-			t.Error("Red Hat lists_fixes_only = false, want true")
+		// The Red Hat Security Data API lists unfixed and not affected
+		// packages too, so this release does not list fixes only.
+		if rh.ListsFixesOnly {
+			t.Error("Red Hat:enterprise_linux:8 lists_fixes_only = true, want false")
 		}
 		p := fixStatusPackage(t, rh, "webkit2gtk3", "redhat", "fixed")
 		want := time.Date(2025, 12, 18, 0, 0, 0, 0, time.UTC)

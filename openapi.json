@@ -1302,7 +1302,7 @@
             "type": "string"
           },
           "lists_fixes_only": {
-            "description": "The distribution's feed lists only issued fixes, so a package it does not list is not shown to be unaffected.",
+            "description": "This release's data lists only issued fixes, so a package it does not list is not shown to be unaffected. True for a release of a distribution whose OSV feed lists only fixes, such as Red Hat, AlmaLinux, Rocky Linux, Alpine or SUSE, when the release has no entry from the Red Hat Security Data API, which also lists unfixed and not affected packages.",
             "type": "boolean"
           },
           "packages": {

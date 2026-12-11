@@ -389,7 +389,7 @@ func TestAssemble(t *testing.T) {
 			releases: []Release{
 				release("Debian:12", StatusFixed, false, nil,
 					osvFixed("openssl", "3.0.15-1~deb12u1", timep("2026-10-04T00:00:00Z"), DateSourceDistributionAdvisory, "DSA-5800-1")),
-				release("Red Hat:enterprise_linux:9", StatusNotAffected, true, nil, rhStatePkg("openssl", StatusNotAffected)),
+				release("Red Hat:enterprise_linux:9", StatusNotAffected, false, nil, rhStatePkg("openssl", StatusNotAffected)),
 			},
 			unavailable: []string{"osv"},
 			unparsed:    []string{"DSA-5798-1", "DSA-5799-1"},
@@ -445,9 +445,33 @@ func TestAssemble(t *testing.T) {
 				}, nil)
 				return in
 			},
-			releases: []Release{release("Red Hat:enterprise_linux:9::baseos", StatusFixed, true, nil,
+			releases: []Release{release("Red Hat:enterprise_linux:9::baseos", StatusFixed, false, nil,
 				unknownKind(osvFixed("openssl", "1:3.0.7-27.el9", timep("2026-10-07T00:00:00Z"), DateSourceDistributionAdvisory, "RHSA-2026:1001")),
 				rhFixed("openssl", "1:3.0.7-27.el9", timep("2026-10-06T00:00:00Z"), DateSourceDistributionAdvisory, "RHSA-2026:1001"))},
+		},
+		{
+			// The Red Hat Security Data API lists unfixed and not affected states,
+			// so only a release without its entries lists fixes only.
+			name: "a release lists fixes only unless it has Red Hat Security Data API entries",
+			input: func(t *testing.T) Input {
+				in := baseInput()
+				in.OSVSources = []SourceRow{osvRow(t, "RHSA-2026:1001", "2026-10-07T00:00:00Z",
+					fixedRange("Red Hat:enterprise_linux:9::baseos", "openssl", "1:3.0.7-27.el9"),
+					fixedRange("Red Hat:enterprise_linux:9::appstream", "nodejs", "1:20.18.1-1.el9"))}
+				in.RedHatEnrichment = redHatJSON(t, nil, []map[string]string{
+					rhState("cpe:/o:redhat:enterprise_linux:9::baseos", "kernel", "Not affected"),
+					rhState("cpe:/o:redhat:enterprise_linux:9", "openssl", "Not affected"),
+				})
+				return in
+			},
+			releases: []Release{
+				release("Red Hat:enterprise_linux:9", StatusNotAffected, false, nil, rhStatePkg("openssl", StatusNotAffected)),
+				release("Red Hat:enterprise_linux:9::appstream", StatusFixed, true, nil,
+					unknownKind(osvFixed("nodejs", "1:20.18.1-1.el9", timep("2026-10-07T00:00:00Z"), DateSourceDistributionAdvisory, "RHSA-2026:1001"))),
+				release("Red Hat:enterprise_linux:9::baseos", StatusFixed, false, nil,
+					rhStatePkg("kernel", StatusNotAffected),
+					unknownKind(osvFixed("openssl", "1:3.0.7-27.el9", timep("2026-10-07T00:00:00Z"), DateSourceDistributionAdvisory, "RHSA-2026:1001"))),
+			},
 		},
 		{
 			name: "Red Hat release date dates the fix whatever the advisory type, earliest first",
@@ -459,7 +483,7 @@ func TestAssemble(t *testing.T) {
 				}, nil)
 				return in
 			},
-			releases: []Release{release("Red Hat:enterprise_linux:8", StatusFixed, true, nil,
+			releases: []Release{release("Red Hat:enterprise_linux:8", StatusFixed, false, nil,
 				rhFixed("webkit2gtk3", "0:2.50.4-1.el8_10", timep("2026-10-08T00:00:00Z"), DateSourceDistributionAdvisory, "RHBA-2026:2002", "RHSA-2026:2001"))},
 		},
 		{
@@ -473,9 +497,9 @@ func TestAssemble(t *testing.T) {
 				return in
 			},
 			releases: []Release{
-				release("Red Hat:enterprise_linux:8", StatusFixed, true, nil,
+				release("Red Hat:enterprise_linux:8", StatusFixed, false, nil,
 					rhFixed("webkit2gtk3", "0:2.50.4-1.el8_10", timep("2025-12-24T00:00:00Z"), DateSourceDistributionAdvisory, "RHSA-2025:2001")),
-				release("Red Hat:enterprise_linux:9", StatusFixed, true, nil,
+				release("Red Hat:enterprise_linux:9", StatusFixed, false, nil,
 					rhFixed("webkit2gtk3", "0:2.50.4-1.el9_7", timep("2026-10-08T00:00:00Z"), DateSourceDistributionAdvisory, "RHSA-2026:2003")),
 			},
 		},
@@ -493,11 +517,11 @@ func TestAssemble(t *testing.T) {
 				return in
 			},
 			releases: []Release{
-				release("Red Hat:enterprise_linux:8", StatusFixed, true, nil,
+				release("Red Hat:enterprise_linux:8", StatusFixed, false, nil,
 					rhFixed("webkit2gtk3", "0:2.50.4-1.el8_10", timep("2026-10-10T00:00:00Z"), DateSourceFirstSeen, "RHSA-2026:2001")),
-				release("Red Hat:enterprise_linux:9", StatusFixed, true, nil,
+				release("Red Hat:enterprise_linux:9", StatusFixed, false, nil,
 					rhFixed("webkit2gtk3", "0:2.50.4-1.el9_7", nil, DateSourceUnknown, "RHSA-2026:2003")),
-				release("Red Hat:rhel_eus:9.4", StatusFixed, true, nil,
+				release("Red Hat:rhel_eus:9.4", StatusFixed, false, nil,
 					rhFixed("webkit2gtk3", "0:2.50.4-1.el9_4", nil, DateSourceUnknown, "RHSA-2026:2004")),
 			},
 		},
@@ -520,13 +544,13 @@ func TestAssemble(t *testing.T) {
 				return in
 			},
 			releases: []Release{
-				release("Red Hat:enterprise_linux:10", StatusAffectedNoFix, true, intp(30),
+				release("Red Hat:enterprise_linux:10", StatusAffectedNoFix, false, intp(30),
 					rhStatePkg("firefox", StatusAffectedNoFix), rhStatePkg("kernel", StatusAffectedNoFix)),
-				release("Red Hat:enterprise_linux:7", StatusWillNotFix, true, nil,
+				release("Red Hat:enterprise_linux:7", StatusWillNotFix, false, nil,
 					rhStatePkg("firefox", StatusOutOfSupport), rhStatePkg("thunderbird", StatusWillNotFix)),
-				release("Red Hat:enterprise_linux:8", StatusUnderInvestigation, true, intp(30),
+				release("Red Hat:enterprise_linux:8", StatusUnderInvestigation, false, intp(30),
 					rhStatePkg("firefox", StatusUnderInvestigation), rhStatePkg("kernel", StatusNotAffected)),
-				release("Red Hat:enterprise_linux:9", StatusFixDeferred, true, intp(30),
+				release("Red Hat:enterprise_linux:9", StatusFixDeferred, false, intp(30),
 					rhFixed("firefox", "0:128.5.0-1.el9_5", timep("2026-10-03T00:00:00Z"), DateSourceDistributionAdvisory, "RHSA-2026:3001"),
 					rhStatePkg("thunderbird", StatusFixDeferred)),
 			},
@@ -538,7 +562,7 @@ func TestAssemble(t *testing.T) {
 				in.RedHatEnrichment = redHatJSON(t, nil, []map[string]string{rhState("cpe:/o:redhat:rhel_els:7", "firefox", "Out of support scope")})
 				return in
 			},
-			releases: []Release{release("Red Hat:rhel_els:7", StatusOutOfSupport, true, nil, rhStatePkg("firefox", StatusOutOfSupport))},
+			releases: []Release{release("Red Hat:rhel_els:7", StatusOutOfSupport, false, nil, rhStatePkg("firefox", StatusOutOfSupport))},
 		},
 		{
 			name: "Red Hat entries with a CPE outside Red Hat's namespace are skipped",
@@ -549,7 +573,7 @@ func TestAssemble(t *testing.T) {
 					[]map[string]string{rhState("", "firefox", "Affected"), rhState("cpe:/o:redhat:", "firefox", "Affected"), rhState("cpe:/o:redhat:enterprise_linux:9", "firefox", "Affected")})
 				return in
 			},
-			releases: []Release{release("Red Hat:enterprise_linux:9", StatusAffectedNoFix, true, intp(30), rhStatePkg("firefox", StatusAffectedNoFix))},
+			releases: []Release{release("Red Hat:enterprise_linux:9", StatusAffectedNoFix, false, intp(30), rhStatePkg("firefox", StatusAffectedNoFix))},
 		},
 		{
 			// The Red Hat golden fixture of CVE-2026-27962 lists this Quay
@@ -564,7 +588,7 @@ func TestAssemble(t *testing.T) {
 				}, nil)
 				return in
 			},
-			releases: []Release{release("Red Hat:quay:3.12::el8", StatusFixed, true, nil,
+			releases: []Release{release("Red Hat:quay:3.12::el8", StatusFixed, false, nil,
 				rhFixed("quay/quay-rhel8", "sha256:56bcc55b01c76a1eb7ad8b265cf9dfdd488fc62bc353e3822864a0f6c4f98ffb",
 					timep("2026-03-18T00:00:00Z"), DateSourceDistributionAdvisory, "RHSA-2026:4942"))},
 		},
@@ -579,9 +603,9 @@ func TestAssemble(t *testing.T) {
 				return in
 			},
 			releases: []Release{
-				release("Red Hat:enterprise_linux:9", StatusFixed, true, nil,
+				release("Red Hat:enterprise_linux:9", StatusFixed, false, nil,
 					rhFixedNoVersion("kernel-5.14.0-1.el9", timep("2026-10-03T00:00:00Z"), DateSourceDistributionAdvisory, "RHSA-2026:4002")),
-				release("Red Hat:openshift:4.14", StatusFixed, true, nil,
+				release("Red Hat:openshift:4.14", StatusFixed, false, nil,
 					rhFixedNoVersion("openshift4/ose-cli-rhel9", nil, DateSourceUnknown, "RHSA-2026:4003")),
 			},
 		},
@@ -606,7 +630,7 @@ func TestAssemble(t *testing.T) {
 					[]map[string]string{rhState("cpe:/o:redhat:enterprise_linux:9", "", "Affected")})
 				return in
 			},
-			releases: []Release{release("Red Hat:enterprise_linux:9", StatusAffectedNoFix, true, intp(30),
+			releases: []Release{release("Red Hat:enterprise_linux:9", StatusAffectedNoFix, false, intp(30),
 				rhStatePkg("", StatusAffectedNoFix),
 				rhFixedNoVersion("", timep("2026-10-03T00:00:00Z"), DateSourceDistributionAdvisory, "RHSA-2026:5001"))},
 		},
@@ -619,7 +643,7 @@ func TestAssemble(t *testing.T) {
 				}, nil)
 				return in
 			},
-			releases: []Release{release("Red Hat:enterprise_linux:8", StatusFixed, true, nil,
+			releases: []Release{release("Red Hat:enterprise_linux:8", StatusFixed, false, nil,
 				rhFixed("webkit2gtk3", "0:2.50.4-1.el8_10", timep("2026-10-08T00:00:00Z"), DateSourceDistributionAdvisory))},
 		},
 		{
@@ -637,7 +661,7 @@ func TestAssemble(t *testing.T) {
 				})
 				return in
 			},
-			releases: []Release{release("Red Hat:enterprise_linux:9::baseos", StatusFixDeferred, true, intp(30),
+			releases: []Release{release("Red Hat:enterprise_linux:9::baseos", StatusFixDeferred, false, intp(30),
 				unknownKind(osvFixed("libfoo", "0:1.0-1.el9", timep("2026-10-07T00:00:00Z"), DateSourceDistributionAdvisory, "RHSA-2026:1001")),
 				unknownKind(osvFixed("OpenSSL", "1:3.0.7-27.el9", timep("2026-10-07T00:00:00Z"), DateSourceDistributionAdvisory, "RHSA-2026:1001")),
 				rhStatePkg("openssl", StatusFixDeferred),
@@ -744,7 +768,7 @@ func TestAssembleJSONShape(t *testing.T) {
 		`"packages":[{"name":"openssl","package_kind":"source","source":"osv","status":"affected_no_fix","fixed_version":null,` +
 		`"fixed_at":null,"fixed_at_source":null,"advisory_ids":["DEBIAN-CVE-2026-1234"]}],` +
 		`"days_unfixed":30},` +
-		`{"distribution":"Red Hat","release":"enterprise_linux:9","ecosystem":"Red Hat:enterprise_linux:9","status":"not_affected","lists_fixes_only":true,` +
+		`{"distribution":"Red Hat","release":"enterprise_linux:9","ecosystem":"Red Hat:enterprise_linux:9","status":"not_affected","lists_fixes_only":false,` +
 		`"packages":[{"name":"openssl","package_kind":"source","source":"redhat","status":"not_affected","fixed_version":null,` +
 		`"fixed_at":null,"fixed_at_source":null,"advisory_ids":[]}],` +
 		`"days_unfixed":null}],` +

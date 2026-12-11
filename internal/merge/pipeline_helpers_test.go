@@ -369,6 +369,23 @@ func TestFixFirstSeenParams(t *testing.T) {
 		}
 	})
 
+	t.Run("skips GIT ranges, whose fixed value is a source commit", func(t *testing.T) {
+		t.Parallel()
+		got := fixFirstSeenParams("CVE-2026-3", []feed.AffectedPackage{
+			{Ecosystem: "Debian:12", PackageName: "linux", RangeType: "ECOSYSTEM", Introduced: "0", Fixed: "6.1.159-1"},
+			{Ecosystem: "Debian:12", PackageName: "linux", RangeType: "GIT", Introduced: "0", Fixed: "8f2a1c9e0b7d"},
+		})
+		want := generated.InsertCVEFixFirstSeenParams{
+			CveID:         "CVE-2026-3",
+			Ecosystems:    []string{"Debian:12"},
+			PackageNames:  []string{"linux"},
+			FixedVersions: []string{"6.1.159-1"},
+		}
+		if !reflect.DeepEqual(got, want) {
+			t.Errorf("got %+v, want %+v", got, want)
+		}
+	})
+
 	t.Run("no distribution fixes gives empty arrays", func(t *testing.T) {
 		t.Parallel()
 		got := fixFirstSeenParams("CVE-2026-2", []feed.AffectedPackage{

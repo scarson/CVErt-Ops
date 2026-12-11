@@ -46,11 +46,13 @@ GRANT SELECT, INSERT, UPDATE, DELETE ON cve_fix_first_seen TO cvert_ops_app;
 -- must hold the same names, and TestFixFirstSeenSeedListsDistros checks that.
 -- cve_affected_packages has no foreign key to cves, so the CVE's existence is
 -- checked here. Ranges that differ only in their introduced version, or in the
--- package name's spelling, share a key and give one row.
+-- package name's spelling, share a key and give one row. A GIT range's fixed value
+-- is a source commit, not a shipped package version, so it is not a fix here.
 INSERT INTO cve_fix_first_seen (cve_id, ecosystem, package_name, fixed_version, first_seen_at)
 SELECT p.cve_id, p.ecosystem, p.package_name, p.fixed, NULL
 FROM cve_affected_packages p
 WHERE p.fixed IS NOT NULL AND p.fixed <> ''
+  AND p.range_type IS DISTINCT FROM 'GIT'
   AND split_part(p.ecosystem, ':', 1) IN (
       'AlmaLinux', 'Alpaquita', 'Alpine', 'Azure Linux', 'BellSoft Hardened Containers',
       'Chainguard', 'Debian', 'Echo', 'Mageia', 'MinimOS', 'Red Hat', 'Red Hat Lightwell',

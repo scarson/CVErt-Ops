@@ -355,6 +355,22 @@ func TestAssemble(t *testing.T) {
 				osvFixed("OpenSSL", "3.0.15-1~deb12u1", timep("2026-10-04T00:00:00Z"), DateSourceDistributionAdvisory, "DEBIAN-CVE-2026-1234", "DSA-5800-1"))},
 		},
 		{
+			// A GIT range's fixed value is a source commit, not a shipped package
+			// version, and an open GIT range says nothing about packages.
+			name: "GIT ranges give no entry",
+			input: func(t *testing.T) Input {
+				in := baseInput()
+				in.OSVSources = []SourceRow{osvRow(t, "DEBIAN-CVE-2026-1234", "2026-10-01T00:00:00Z",
+					fixedRange("Debian:12", "linux", "6.1.159-1"),
+					feed.AffectedPackage{Ecosystem: "Debian:12", PackageName: "linux", RangeType: "GIT", Introduced: "0", Fixed: "8f2a1c9e0b7d"},
+					feed.AffectedPackage{Ecosystem: "Debian:13", PackageName: "linux", RangeType: "GIT", Introduced: "0"},
+					feed.AffectedPackage{Ecosystem: "Debian:13", PackageName: "linux", RangeType: "GIT", Introduced: "0", LastAffected: "8f2a1c9e0b7d"})}
+				return in
+			},
+			releases: []Release{release("Debian:12", StatusFixed, false, nil,
+				osvFixed("linux", "6.1.159-1", nil, DateSourceUnknown, "DEBIAN-CVE-2026-1234"))},
+		},
+		{
 			name: "withdrawn OSV row contributes nothing",
 			input: func(t *testing.T) Input {
 				in := baseInput()

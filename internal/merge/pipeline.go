@@ -468,8 +468,8 @@ func buildCPEStrings(cpes []feed.AffectedCPE) []string {
 }
 
 // fixFirstSeenParams lists a CVE's distribution fixes for InsertCVEFixFirstSeen:
-// one entry per range whose ecosystem is a distribution release and that has a
-// fixed version. The query reads the three arrays in parallel, so they are built
+// one entry per range whose ecosystem is a distribution release, that has a
+// fixed version and that is not a GIT range. The query reads the three arrays in parallel, so they are built
 // here together and always have equal lengths.
 func fixFirstSeenParams(cveID string, pkgs []feed.AffectedPackage) generated.InsertCVEFixFirstSeenParams {
 	params := generated.InsertCVEFixFirstSeenParams{
@@ -479,7 +479,8 @@ func fixFirstSeenParams(cveID string, pkgs []feed.AffectedPackage) generated.Ins
 		FixedVersions: []string{},
 	}
 	for _, p := range pkgs {
-		if p.Fixed == "" || !ecosystem.IsDistro(p.Ecosystem) {
+		// A GIT range's fixed value is a source commit, not a shipped version.
+		if p.Fixed == "" || !ecosystem.IsDistro(p.Ecosystem) || p.RangeType == "GIT" {
 			continue
 		}
 		params.Ecosystems = append(params.Ecosystems, p.Ecosystem)

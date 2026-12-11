@@ -63,8 +63,8 @@ func requireFixFirstSeenTable(t *testing.T, ctx context.Context, tdb *testutil.T
 // TestCveFixFirstSeenMigration_SeedsStoredDistributionFixes builds a database
 // with stored package rows, takes it down to 000068 and applies 000069. Every
 // stored distribution fix gets one row with no date, meaning it was present
-// before tracking began. Rows of other ecosystems, rows with no fixed version and
-// rows whose CVE does not exist get none. A fix recorded after the migration keeps the seeded row's NULL.
+// before tracking began. Rows of other ecosystems, rows with no fixed version, GIT
+// ranges and rows whose CVE does not exist get none. A fix recorded after the migration keeps the seeded row's NULL.
 func TestCveFixFirstSeenMigration_SeedsStoredDistributionFixes(t *testing.T) {
 	t.Parallel()
 	tdb := testutil.NewTestDB(t)
@@ -86,6 +86,10 @@ func TestCveFixFirstSeenMigration_SeedsStoredDistributionFixes(t *testing.T) {
 			{Ecosystem: "Red Hat:enterprise_linux:9::baseos", PackageName: "openssl", RangeType: "ECOSYSTEM", Introduced: "0", Fixed: "1:3.0.7-27.el9"},
 			// A distro with no release suffix.
 			{Ecosystem: "Alpine", PackageName: "busybox", RangeType: "ECOSYSTEM", Introduced: "0", Fixed: "1.36.1-r2"},
+			// One package with an ECOSYSTEM range and a GIT range: the GIT range's
+			// fixed value is a source commit, not a shipped version, so it gets no row.
+			{Ecosystem: "Debian:12", PackageName: "linux", RangeType: "ECOSYSTEM", Introduced: "0", Fixed: "6.1.159-1"},
+			{Ecosystem: "Debian:12", PackageName: "linux", RangeType: "GIT", Introduced: "0", Fixed: "8f2a1c9e0b7d"},
 			// Distribution rows with no fixed version.
 			{Ecosystem: "Debian:12", PackageName: "libfoo", RangeType: "ECOSYSTEM", Introduced: "0"},
 			{Ecosystem: "Ubuntu:24.04:LTS", PackageName: "libbar", RangeType: "ECOSYSTEM", Introduced: "0", LastAffected: "1.2"},
@@ -129,6 +133,7 @@ func TestCveFixFirstSeenMigration_SeedsStoredDistributionFixes(t *testing.T) {
 	requireSchemaVersion(t, ctx, tdb, 69)
 	want := []seededFix{
 		{CVEID: cveID, Ecosystem: "Alpine", PackageName: "busybox", FixedVersion: "1.36.1-r2"},
+		{CVEID: cveID, Ecosystem: "Debian:12", PackageName: "linux", FixedVersion: "6.1.159-1"},
 		{CVEID: cveID, Ecosystem: "Debian:12", PackageName: "openssl", FixedVersion: debianFix},
 		{CVEID: cveID, Ecosystem: "Red Hat:enterprise_linux:9::baseos", PackageName: "openssl", FixedVersion: "1:3.0.7-27.el9"},
 	}
@@ -161,7 +166,7 @@ func TestCveFixFirstSeenMigration_SeedsStoredDistributionFixes(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("InsertCVEFixFirstSeen: %v", err)
 	}
-	want = slices.Insert(want, 2, seededFix{CVEID: cveID, Ecosystem: "Debian:13", PackageName: "openssl", FixedVersion: "3.5.1-1", Dated: true})
+	want = slices.Insert(want, 3, seededFix{CVEID: cveID, Ecosystem: "Debian:13", PackageName: "openssl", FixedVersion: "3.5.1-1", Dated: true})
 	if got := readSeededFixes(t, ctx, tdb); !slices.Equal(got, want) {
 		t.Errorf("after recording fixes: rows %+v, want %+v", got, want)
 	}
@@ -173,7 +178,7 @@ func TestCveFixFirstSeenMigration_SeedsStoredDistributionFixes(t *testing.T) {
 	if err := m.Migrate(uint(latest)); err != nil { //nolint:gosec // G115: migration versions are small positive numbers
 		t.Fatalf("migrate back up to %d: %v", latest, err)
 	}
-	if got := readSeededFixes(t, ctx, tdb); len(got) != 3 || slices.ContainsFunc(got, func(f seededFix) bool { return f.Dated }) {
-		t.Errorf("after down and up: rows %+v, want the three undated seeded rows", got)
+	if got := readSeededFixes(t, ctx, tdb); len(got) != 4 || slices.ContainsFunc(got, func(f seededFix) bool { return f.Dated }) {
+		t.Errorf("after down and up: rows %+v, want the four undated seeded rows", got)
 	}
 }

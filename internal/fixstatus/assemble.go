@@ -312,7 +312,8 @@ func isRetired(status string) bool {
 // source_ids of the rows whose JSON cannot be parsed (empty JSON included),
 // sorted and without duplicates, never nil; the other rows are still added.
 //
-// A range with neither a fixed nor a last affected version gives no entry in an
+// A GIT range gives no entry: its bounds are source commits, not shipped package
+// versions. A range with neither a fixed nor a last affected version gives no entry in an
 // ecosystem whose feed lists only fixes (ecosystem.ListsFixesOnly): such a feed
 // does not state that a package has no fix.
 //
@@ -332,7 +333,8 @@ func addOSV(es entries, rows []SourceRow) []string {
 		}
 		isFixAdvisory := check.IsFixAdvisory(row.SourceID)
 		for _, ap := range patch.AffectedPackages {
-			if !ecosystem.IsDistro(ap.Ecosystem) {
+			// A GIT range holds source commits, not shipped package versions.
+			if !ecosystem.IsDistro(ap.Ecosystem) || ap.RangeType == "GIT" {
 				continue
 			}
 			status := FromRange(ap.Fixed, ap.LastAffected)

@@ -74,12 +74,12 @@ type SeverityCounts struct {
 }
 
 // dryRunLookback evaluates compiled over the look-back window of days days that ends
-// at the evaluator's clock, read once, in tx. The candidate query adds
-// cves.date_published >= since to the rule's predicate; the regex post-filters and the
-// window's end at now apply in Go. Over the candidate cap it reports partial with no
-// counts (fail closed). orgID attributes a candidate-cap warning.
-func (e *Evaluator) dryRunLookback(ctx context.Context, tx *sql.Tx, compiled *dsl.CompiledRule, orgID uuid.UUID, days int) (*LookbackResult, error) {
-	now := e.now()
+// at now, in tx. now is the dry-run's clock reading, taken by DryRunRule before its
+// first query. The candidate query adds cves.date_published >= since to the rule's
+// predicate; the regex post-filters and the window's end at now apply in Go. Over the
+// candidate cap it reports partial with no counts (fail closed). orgID attributes a
+// candidate-cap warning.
+func (e *Evaluator) dryRunLookback(ctx context.Context, tx *sql.Tx, compiled *dsl.CompiledRule, orgID uuid.UUID, days int, now time.Time) (*LookbackResult, error) {
 	since := lookbackSince(now, days)
 	query, args, err := candidateSelect(compiled, nil, lookbackColumns, sq.Expr("cves.date_published >= ?", since))
 	if err != nil {

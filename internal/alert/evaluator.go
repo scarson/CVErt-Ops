@@ -457,10 +457,16 @@ func (e *Evaluator) DryRun(ctx context.Context, ruleID, orgID uuid.UUID, opts Dr
 // ErrDryRunTimeLimit.
 //
 // The look-back query runs even when the whole-corpus query exceeds the candidate cap:
-// its window narrows the candidates, so it may stay under the cap.
+// its window narrows the candidates, so it may stay under the cap. The look-back window
+// ends at the evaluator's clock, read once before either query, so it ends at the time
+// of the request and not after the whole-corpus query.
 func (e *Evaluator) DryRunRule(ctx context.Context, compiled *dsl.CompiledRule, orgID uuid.UUID, opts DryRunOptions) (*DryRunResult, error) {
 	if opts.LookbackDays < 0 {
 		return nil, fmt.Errorf("dry-run look-back of %d days: must not be negative", opts.LookbackDays)
+	}
+	var now time.Time
+	if opts.LookbackDays > 0 {
+		now = e.now()
 	}
 	var result *DryRunResult
 	if err := e.dryRunTx(ctx, orgID, e.dryRunTimeoutMS, func(tx *sql.Tx) error {
@@ -469,7 +475,7 @@ func (e *Evaluator) DryRunRule(ctx context.Context, compiled *dsl.CompiledRule, 
 			return err
 		}
 		if opts.LookbackDays > 0 {
-			result.Lookback, err = e.dryRunLookback(ctx, tx, compiled, orgID, opts.LookbackDays)
+			result.Lookback, err = e.dryRunLookback(ctx, tx, compiled, orgID, opts.LookbackDays, now)
 		}
 		return err
 	}); err != nil {

@@ -1,4 +1,4 @@
-// ABOUTME: HTTP handlers for alert rule CRUD and DSL validation.
+// ABOUTME: HTTP handlers for alert rule CRUD, DSL validation, and dry-runs of saved and unsaved rules.
 // ABOUTME: Validates and compiles DSL on every create/update; returns 202 when activating scan is queued.
 package api
 

@@ -1,5 +1,5 @@
 // ABOUTME: Integration tests for the dry-run look-back over the seeded corpus: window counts, regex post-filters, the candidate cap.
-// ABOUTME: Also covers the dry-run's org scope for watchlists under the restricted app role, and its statement time limit.
+// ABOUTME: Also covers the dry-run's org scope for watchlists under the restricted app role, its statement time limit, and when it reads its clock.
 package alert_test
 
 import (
@@ -517,5 +517,71 @@ func TestDryRunRule_StatementTimeoutIsTheTimeLimit(t *testing.T) {
 	var pgErr *pgconn.PgError
 	if !errors.As(err, &pgErr) || pgErr.Code != "57014" {
 		t.Errorf("DryRunRule: got %v, want the PostgreSQL query_canceled error kept in the chain", err)
+	}
+}
+
+// TestDryRunRule_ReadsClockBeforeQueries checks a dry-run reads its clock once, before
+// its first query, so the look-back window ends at the time of the request and not
+// after the whole-corpus query. Another transaction holds an exclusive lock on cves,
+// so the dry-run's candidate query waits; the clock must be read while it waits.
+func TestDryRunRule_ReadsClockBeforeQueries(t *testing.T) {
+	t.Parallel()
+	tdb := testutil.NewTestDB(t)
+	ctx := context.Background()
+	orgID := createTestOrg(t, tdb.DB())
+	ev := newAppRoleEvaluator(tdb)
+
+	var calls int
+	var mu sync.Mutex
+	clockRead := make(chan struct{})
+	ev.SetClock(func() time.Time {
+		mu.Lock()
+		defer mu.Unlock()
+		calls++
+		if calls == 1 {
+			close(clockRead)
+		}
+		return lookbackNow
+	})
+
+	lock, err := tdb.DB().BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatalf("begin lock tx: %v", err)
+	}
+	defer lock.Rollback() //nolint:errcheck
+	if _, err := lock.ExecContext(ctx, "LOCK TABLE cves IN ACCESS EXCLUSIVE MODE"); err != nil {
+		t.Fatalf("lock cves: %v", err)
+	}
+
+	type outcome struct {
+		result *alert.DryRunResult
+		err    error
+	}
+	done := make(chan outcome, 1)
+	compiled := compileRule(t, "and", criticalOrHigh, orgID, nil)
+	go func() {
+		result, err := ev.DryRunRule(ctx, compiled, orgID, alert.DryRunOptions{LookbackDays: lookbackDays})
+		done <- outcome{result, err}
+	}()
+
+	select {
+	case <-clockRead:
+	case out := <-done:
+		t.Fatalf("DryRunRule returned (%+v, %v) without reading its clock while its query waited", out.result, out.err)
+	case <-time.After(30 * time.Second):
+		t.Fatal("DryRunRule did not read its clock while its query waited")
+	}
+	if err := lock.Rollback(); err != nil {
+		t.Fatalf("release lock: %v", err)
+	}
+
+	out := <-done
+	if out.err != nil || out.result == nil || out.result.Lookback == nil {
+		t.Fatalf("DryRunRule: %+v, %v; want a result with a look-back block", out.result, out.err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if calls != 1 {
+		t.Errorf("clock read %d times, want once", calls)
 	}
 }

@@ -1,0 +1,108 @@
+// ABOUTME: Integration tests for the dry-run transaction: read-only, scoped to the caller's org, with a statement timeout.
+// ABOUTME: Covers a refused write, the session settings inside it, and how a timeout and a cancelled request are reported.
+package alert
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgconn"
+
+	"github.com/scarson/cvert-ops/internal/testutil"
+)
+
+func TestDryRunTx_RefusesWrites(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	tdb := testutil.NewTestDB(t)
+	e := newCandidateScanEvaluator(tdb)
+	org := tdb.MustCreateOrg(t, ctx, "dry-run write refusal")
+
+	err := e.dryRunTx(ctx, org.ID, dryRunStatementTimeoutMS, func(tx *sql.Tx) error {
+		_, err := tx.ExecContext(ctx,
+			`INSERT INTO alert_events (org_id, rule_id, cve_id, material_hash, last_match_state, suppress_delivery)
+			 VALUES ($1, $2, 'CVE-2024-0001', 'hash', true, false)`, org.ID, uuid.New())
+		return err
+	})
+	var pgErr *pgconn.PgError
+	if !errors.As(err, &pgErr) || pgErr.Code != "25006" {
+		t.Fatalf("write in the dry-run transaction: got %v, want SQLSTATE 25006 read_only_sql_transaction", err)
+	}
+}
+
+func TestDryRunTx_ScopesToTheOrgWithoutBypassAndSetsTheTimeout(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	tdb := testutil.NewTestDB(t)
+	e := newCandidateScanEvaluator(tdb)
+	org := tdb.MustCreateOrg(t, ctx, "dry-run settings")
+
+	var orgSetting, bypass, timeout, readOnly string
+	err := e.dryRunTx(ctx, org.ID, dryRunStatementTimeoutMS, func(tx *sql.Tx) error {
+		return tx.QueryRowContext(ctx, `SELECT current_setting('app.org_id'),
+			COALESCE(current_setting('app.bypass_rls', true), ''),
+			current_setting('statement_timeout'),
+			current_setting('transaction_read_only')`).Scan(&orgSetting, &bypass, &timeout, &readOnly)
+	})
+	if err != nil {
+		t.Fatalf("dryRunTx: %v", err)
+	}
+	if orgSetting != org.ID.String() {
+		t.Errorf("app.org_id = %q, want %q", orgSetting, org.ID)
+	}
+	if bypass == "on" {
+		t.Error("app.bypass_rls is on in the dry-run transaction")
+	}
+	if timeout != "10s" {
+		t.Errorf("statement_timeout = %q, want 10s", timeout)
+	}
+	if readOnly != "on" {
+		t.Errorf("transaction_read_only = %q, want on", readOnly)
+	}
+}
+
+func TestDryRunTx_StatementTimeoutIsTheTimeLimitError(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	tdb := testutil.NewTestDB(t)
+	e := newCandidateScanEvaluator(tdb)
+	org := tdb.MustCreateOrg(t, ctx, "dry-run timeout")
+
+	err := e.dryRunTx(ctx, org.ID, 50, func(tx *sql.Tx) error {
+		_, err := tx.ExecContext(ctx, "SELECT pg_sleep(1)")
+		return err
+	})
+	if !errors.Is(err, ErrDryRunTimeLimit) {
+		t.Fatalf("statement timeout: got %v, want ErrDryRunTimeLimit", err)
+	}
+	var pgErr *pgconn.PgError
+	if !errors.As(err, &pgErr) || pgErr.Code != "57014" {
+		t.Errorf("statement timeout: got %v, want the PostgreSQL error kept in the chain", err)
+	}
+}
+
+func TestDryRunTx_CancelledRequestIsNotTheTimeLimitError(t *testing.T) {
+	t.Parallel()
+	tdb := testutil.NewTestDB(t)
+	org := tdb.MustCreateOrg(t, context.Background(), "dry-run cancelled")
+	e := newCandidateScanEvaluator(tdb)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	err := e.dryRunTx(ctx, org.ID, 60000, func(tx *sql.Tx) error {
+		stop := time.AfterFunc(100*time.Millisecond, cancel)
+		defer stop.Stop()
+		_, err := tx.ExecContext(ctx, "SELECT pg_sleep(5)")
+		return err
+	})
+	if err == nil {
+		t.Fatal("cancelled request: want an error")
+	}
+	if errors.Is(err, ErrDryRunTimeLimit) {
+		t.Fatalf("cancelled request reported as the time limit: %v", err)
+	}
+}

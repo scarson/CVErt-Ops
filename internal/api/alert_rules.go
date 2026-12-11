@@ -683,8 +683,7 @@ func (srv *Server) dryRunHandler(w http.ResponseWriter, r *http.Request) {
 	}
 	result, err := srv.alertEvaluator.DryRun(r.Context(), id, orgID)
 	if err != nil {
-		slog.ErrorContext(r.Context(), "dry-run evaluation", "error", err)
-		writeProblem(w, http.StatusInternalServerError, "internal error")
+		writeDryRunFailure(w, r, err)
 		return
 	}
 	if result == nil {
@@ -701,6 +700,19 @@ func (srv *Server) dryRunHandler(w http.ResponseWriter, r *http.Request) {
 		Partial:             result.Partial,
 		SampleCVEs:          sample,
 	})
+}
+
+// writeDryRunFailure answers a dry-run whose evaluation failed. A query that ran past
+// the dry-run's statement timeout answers 503 with problem type
+// problemTypeDryRunTimeLimit; any other failure is logged and answers 500.
+func writeDryRunFailure(w http.ResponseWriter, r *http.Request, err error) {
+	if errors.Is(err, alert.ErrDryRunTimeLimit) {
+		writeProblemTyped(w, http.StatusServiceUnavailable, problemTypeDryRunTimeLimit,
+			"dry-run exceeded its time limit; narrow the rule or the look-back")
+		return
+	}
+	slog.ErrorContext(r.Context(), "dry-run evaluation", "error", err)
+	writeProblem(w, http.StatusInternalServerError, "internal error")
 }
 
 // listRuleChannelsHandler handles GET /api/v1/orgs/{org_id}/alert-rules/{id}/channels.

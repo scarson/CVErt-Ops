@@ -94,6 +94,10 @@ func writeProblemTyped(w http.ResponseWriter, status int, problemType, detail st
 // Tier-limit problem type URI.
 const problemTypeTierLimit = "urn:cvert:error:tier-limit"
 
+// problemTypeDryRunTimeLimit marks an alert-rule dry-run whose query ran past the
+// dry-run's statement timeout. The caller narrows the rule or the look-back.
+const problemTypeDryRunTimeLimit = "urn:cvert:error:dry_run_time_limit"
+
 // Sign-in problem type URIs. They let a client tell a mistyped code or
 // password (stay on the step) from a missing or expired session (start over),
 // which share the 401 status.

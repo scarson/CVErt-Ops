@@ -30,7 +30,7 @@ const (
 const warningCNAProductNotMapped = "cna_product_not_mapped"
 
 // Results is the response to one version check request. PriorityEPSSThreshold
-// is the EPSS score at or above which an affected advisory is epss_high.
+// is the EPSS score at or above which an affected advisory not in CISA KEV is epss_high.
 // ExploitData is how fresh the KEV and EPSS data behind the priority tiers is;
 // evaluation leaves it zero, and the caller sets it from ExploitDataStatus.
 type Results struct {

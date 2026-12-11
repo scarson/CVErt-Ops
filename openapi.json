@@ -2091,7 +2091,7 @@
             "type": "string"
           },
           "epss_threshold": {
-            "description": "EPSS score at or above which an affected advisory is epss_high. Greater than 0 and at most 1; default 0.1.",
+            "description": "EPSS score at or above which an affected advisory not in CISA KEV is epss_high. Greater than 0 and at most 1; default 0.1.",
             "exclusiveMinimum": 0,
             "format": "double",
             "maximum": 1,
@@ -2140,7 +2140,7 @@
             "type": "array"
           },
           "priority_epss_threshold": {
-            "description": "The EPSS score at or above which an affected advisory is epss_high, as the request gave it or the default 0.1.",
+            "description": "The EPSS score at or above which an affected advisory not in CISA KEV is epss_high, as the request gave it or the default 0.1.",
             "format": "double",
             "type": "number"
           },

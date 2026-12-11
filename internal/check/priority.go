@@ -11,9 +11,9 @@ const (
 )
 
 // DefaultEPSSThreshold is the EPSS score at or above which an advisory is in the
-// epss_high tier when the request gives no threshold. 0.1 is a commonly used EPSS
-// operating point that keeps the high tier to a small share of scored CVEs; 0.5
-// flags very few.
+// epss_high tier when the request gives no threshold. PLAN.md §16 ("Version
+// check priority tiers") records why 0.1, with the measured share of scored CVEs
+// at or above it.
 const DefaultEPSSThreshold = 0.1
 
 // priorityOrder lists the tiers highest first. A tier's index is its rank.

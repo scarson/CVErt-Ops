@@ -42,7 +42,7 @@ const pgQueryCanceled = "57014"
 // CheckRequest is the version check request body.
 type CheckRequest struct {
 	Items         []CheckItem `json:"items" minItems:"1" maxItems:"500" doc:"The components to check, answered in this order. An item that cannot be read is answered with status invalid; the others are still answered."`
-	EPSSThreshold *float64    `json:"epss_threshold,omitempty" exclusiveMinimum:"0" maximum:"1" doc:"EPSS score at or above which an affected advisory is epss_high. Greater than 0 and at most 1; default 0.1."`
+	EPSSThreshold *float64    `json:"epss_threshold,omitempty" exclusiveMinimum:"0" maximum:"1" doc:"EPSS score at or above which an affected advisory not in CISA KEV is epss_high. Greater than 0 and at most 1; default 0.1."`
 }
 
 // CheckItem is one component: a purl alone, an ecosystem with a name and version,
@@ -60,7 +60,7 @@ type CheckItem struct {
 type CheckResults struct {
 	DataComplete          bool              `json:"data_complete" doc:"Every feed a valid item depends on has finished a full walk and succeeded within 7 days."`
 	Feeds                 []CheckFeedStatus `json:"feeds" doc:"The feeds the valid items depend on, sorted by name."`
-	PriorityEPSSThreshold float64           `json:"priority_epss_threshold" doc:"The EPSS score at or above which an affected advisory is epss_high, as the request gave it or the default 0.1."`
+	PriorityEPSSThreshold float64           `json:"priority_epss_threshold" doc:"The EPSS score at or above which an affected advisory not in CISA KEV is epss_high, as the request gave it or the default 0.1."`
 	ExploitData           CheckExploitData  `json:"exploit_data" doc:"How fresh the CISA KEV and EPSS data behind the priority tiers is."`
 	Results               []CheckItemResult `json:"results" doc:"One result per request item, in request order."`
 }

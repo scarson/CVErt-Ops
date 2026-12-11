@@ -1353,9 +1353,10 @@ func TestEvaluatePriority(t *testing.T) {
 	})
 }
 
-// TestEvaluatePriorityBeforeTruncation checks that the item's tier reads every
-// affected advisory, and that the tier leads the listing: a kev_ransomware
-// advisory that every later key would place after 101 others is listed first.
+// TestEvaluatePriorityBeforeTruncation checks that the tier leads the listing
+// of an item with more advisories than are listed: a kev_ransomware advisory
+// that every later key would place after 101 others is listed first, and it
+// sets the item's tier.
 func TestEvaluatePriorityBeforeTruncation(t *testing.T) {
 	t.Parallel()
 	const ransomware = "CVE-2026-9999"

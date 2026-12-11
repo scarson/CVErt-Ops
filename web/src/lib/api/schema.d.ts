@@ -2664,7 +2664,7 @@ export interface components {
             readonly $schema?: string;
             /**
              * Format: double
-             * @description EPSS score at or above which an affected advisory is epss_high. Greater than 0 and at most 1; default 0.1.
+             * @description EPSS score at or above which an affected advisory not in CISA KEV is epss_high. Greater than 0 and at most 1; default 0.1.
              */
             epss_threshold?: number;
             /** @description The components to check, answered in this order. An item that cannot be read is answered with status invalid; the others are still answered. */
@@ -2685,7 +2685,7 @@ export interface components {
             feeds: components["schemas"]["CheckFeedStatus"][];
             /**
              * Format: double
-             * @description The EPSS score at or above which an affected advisory is epss_high, as the request gave it or the default 0.1.
+             * @description The EPSS score at or above which an affected advisory not in CISA KEV is epss_high, as the request gave it or the default 0.1.
              */
             priority_epss_threshold: number;
             /** @description One result per request item, in request order. */

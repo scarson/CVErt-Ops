@@ -214,6 +214,12 @@ func TestExploitDataStatus(t *testing.T) {
 		{"score date reported as its UTC date", []FeedRow{kevRow(ago(time.Hour)),
 			epssRow(epssCursor("2026-11-10T01:00:00+05:00"), ago(time.Hour))},
 			ExploitData{KEVLastSuccessAt: ago(time.Hour), EPSSLastSuccessAt: ago(time.Hour), EPSSScoreDate: dateOf("2026-11-09")}},
+		// The EPSS adapter accepts any layout feed.ParseTime reads and stores the
+		// score date as the file gave it.
+		{"score date with no zone, read as UTC", []FeedRow{kevRow(ago(time.Hour)),
+			epssRow(epssCursor("2026-11-10T00:00:00"), ago(time.Hour))}, fresh},
+		{"score date with no time", []FeedRow{kevRow(ago(time.Hour)),
+			epssRow(epssCursor("2026-11-10"), ago(time.Hour))}, fresh},
 		{"EPSS cursor without a score date", []FeedRow{kevRow(ago(time.Hour)), epssRow([]byte(`{}`), ago(time.Hour))},
 			ExploitData{KEVLastSuccessAt: ago(time.Hour), EPSSLastSuccessAt: ago(time.Hour), Stale: true}},
 		{"empty score date", []FeedRow{kevRow(ago(time.Hour)), epssRow(epssCursor(""), ago(time.Hour))},

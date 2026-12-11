@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/scarson/cvert-ops/internal/ecosystem"
+	"github.com/scarson/cvert-ops/internal/feed"
 )
 
 // The feeds a version check answer can depend on, by feed_sync_state.feed_name.
@@ -128,9 +129,10 @@ func ExploitDataStatus(rows []FeedRow, now time.Time) ExploitData {
 	return data
 }
 
-// epssScoreTime reads the score_date the EPSS adapter writes in its cursor, an
-// RFC 3339 timestamp. It returns the zero time when the cursor has none or it
-// cannot be read.
+// epssScoreTime reads the score_date the EPSS adapter writes in its cursor, the
+// timestamp as the score file gave it, with the parser the adapter accepts it
+// with (a timestamp with no zone is UTC). It returns the zero time when the
+// cursor has none or it cannot be read.
 func epssScoreTime(cursor []byte) time.Time {
 	var c struct {
 		ScoreDate string `json:"score_date"`
@@ -138,11 +140,7 @@ func epssScoreTime(cursor []byte) time.Time {
 	if json.Unmarshal(cursor, &c) != nil {
 		return time.Time{}
 	}
-	t, err := time.Parse(time.RFC3339, c.ScoreDate)
-	if err != nil {
-		return time.Time{}
-	}
-	return t
+	return feed.ParseTime(c.ScoreDate)
 }
 
 // FeedStatuses returns the status of ghsa, osv and nvd, each present. A feed is

@@ -379,6 +379,8 @@ func TestReadCheckCandidates_StatusEnrichmentAndFeeds(t *testing.T) {
 		{FeedName: "ghsa", CursorJSON: json.RawMessage(`{"since":"2026-11-09T00:00:00Z"}`), LastSuccessAt: &succeeded},
 		{FeedName: "nvd", CursorJSON: json.RawMessage(`{"caught_up":true}`), LastSuccessAt: &succeeded},
 		{FeedName: "osv"},
+		{FeedName: "kev", CursorJSON: json.RawMessage(`{"catalog_version":"2026.11.09"}`), LastSuccessAt: &succeeded},
+		{FeedName: "epss", CursorJSON: json.RawMessage(`{"score_date":"2026-11-09T12:55:00Z"}`), LastSuccessAt: &succeeded},
 		{FeedName: "mitre", LastSuccessAt: &succeeded},
 	} {
 		if err := tdb.UpsertFeedSyncState(ctx, state); err != nil {
@@ -406,8 +408,8 @@ func TestReadCheckCandidates_StatusEnrichmentAndFeeds(t *testing.T) {
 			describeEnrichment(enrichment), describeEnrichment(wantEnrichment))
 	}
 
-	if names := feedNames(feeds); !reflect.DeepEqual(names, []string{"ghsa", "nvd", "osv"}) {
-		t.Fatalf("feeds = %v, want ghsa, nvd and osv", names)
+	if names := feedNames(feeds); !reflect.DeepEqual(names, []string{"epss", "ghsa", "kev", "nvd", "osv"}) {
+		t.Fatalf("feeds = %v, want epss, ghsa, kev, nvd and osv", names)
 	}
 	for _, f := range feeds {
 		switch f.Name {
@@ -415,6 +417,10 @@ func TestReadCheckCandidates_StatusEnrichmentAndFeeds(t *testing.T) {
 			assertCursor(t, f, map[string]any{"since": "2026-11-09T00:00:00Z"})
 		case "nvd":
 			assertCursor(t, f, map[string]any{"caught_up": true})
+		case "kev":
+			assertCursor(t, f, map[string]any{"catalog_version": "2026.11.09"})
+		case "epss":
+			assertCursor(t, f, map[string]any{"score_date": "2026-11-09T12:55:00Z"})
 		case "osv":
 			if f.CursorJSON != nil || f.LastSuccessAt != nil {
 				t.Errorf("osv = %+v, want no cursor and no success", f)
@@ -441,10 +447,12 @@ func TestReadCheckCandidates_EnrichmentFromCorpus(t *testing.T) {
 		cvss, epss       *float64
 	)
 	err := tdb.DB().QueryRowContext(context.Background(), `
-		SELECT c.cve_id, p.ecosystem, p.package_name, c.severity, c.cvss_v3_score, c.in_cisa_kev, c.epss_score
+		SELECT c.cve_id, p.ecosystem, p.package_name, c.severity, c.cvss_v3_score, c.in_cisa_kev, c.kev_ransomware_use,
+		       c.epss_score
 		FROM cves c JOIN cve_affected_packages p ON p.cve_id = c.cve_id
 		WHERE c.epss_score IS NOT NULL
-		ORDER BY c.cve_id LIMIT 1`).Scan(&cveID, &eco, &name, &severity, &cvss, &want.InCISAKEV, &epss)
+		ORDER BY c.cve_id LIMIT 1`).Scan(&cveID, &eco, &name, &severity, &cvss, &want.InCISAKEV, &want.KEVRansomwareUse,
+		&epss)
 	if err != nil {
 		t.Fatalf("find a seeded CVE with an EPSS score and a package row: %v", err)
 	}
@@ -457,6 +465,33 @@ func TestReadCheckCandidates_EnrichmentFromCorpus(t *testing.T) {
 	if !ok || !reflect.DeepEqual(got, want) {
 		t.Errorf("enrichment[%s] = %s, want %s", cveID, describeEnrichment(map[string]check.CVEEnrichment{cveID: got}),
 			describeEnrichment(map[string]check.CVEEnrichment{cveID: want}))
+	}
+}
+
+// TestReadCheckCandidates_KEVRansomwareUseFromCorpus reads the CISA KEV
+// ransomware flag of a real seeded CVE that KEV marks as used in ransomware
+// campaigns. Not parallel: SeedCorpus sets environment variables.
+func TestReadCheckCandidates_KEVRansomwareUseFromCorpus(t *testing.T) {
+	tdb := testutil.NewTestDB(t)
+	testutil.SeedCorpus(t, tdb)
+
+	var cveID, eco, name string
+	err := tdb.DB().QueryRowContext(context.Background(), `
+		SELECT c.cve_id, p.ecosystem, p.package_name
+		FROM cves c JOIN cve_affected_packages p ON p.cve_id = c.cve_id
+		WHERE c.in_cisa_kev AND c.kev_ransomware_use
+		ORDER BY c.cve_id, p.ecosystem, p.package_name LIMIT 1`).Scan(&cveID, &eco, &name)
+	if err != nil {
+		t.Fatalf("find a seeded CVE with KEV ransomware use and a package row: %v", err)
+	}
+
+	keys := check.Keys{Packages: []check.PackageKey{{Ecosystem: eco, Name: ecosystem.FoldPackageName(eco, name)}}}
+	_, enrichment, _ := readCheck(t, tdb, checkOrg(t, tdb), keys, store.DefaultCheckLimits, nil)
+
+	got, ok := enrichment[cveID]
+	if !ok || !got.InCISAKEV || !got.KEVRansomwareUse {
+		t.Errorf("enrichment[%s] = %s (read %v), want in CISA KEV with ransomware use", cveID,
+			describeEnrichment(map[string]check.CVEEnrichment{cveID: got}), ok)
 	}
 }
 

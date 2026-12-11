@@ -29,20 +29,28 @@ const (
 // has no CNA name.
 const warningCNAProductNotMapped = "cna_product_not_mapped"
 
-// Results is the response to one version check request.
+// Results is the response to one version check request. PriorityEPSSThreshold
+// is the EPSS score at or above which an affected advisory not in CISA KEV is epss_high.
+// ExploitData is how fresh the KEV and EPSS data behind the priority tiers is;
+// evaluation leaves it zero, and the caller sets it from ExploitDataStatus.
 type Results struct {
-	DataComplete bool         `json:"data_complete"`
-	Feeds        []FeedStatus `json:"feeds"`
-	Results      []ItemResult `json:"results"`
+	DataComplete          bool         `json:"data_complete"`
+	Feeds                 []FeedStatus `json:"feeds"`
+	PriorityEPSSThreshold float64      `json:"priority_epss_threshold"`
+	ExploitData           ExploitData  `json:"exploit_data"`
+	Results               []ItemResult `json:"results"`
 }
 
 // ItemResult is the answer for one request item. Reason is set only when an
-// item-level rule of design section 4.7 gave the status.
+// item-level rule of design section 4.7 gave the status. Priority is the
+// highest tier among all the item's affected advisories, listed or not, and
+// nil when it has none.
 type ItemResult struct {
 	Index               int        `json:"index"`
 	ID                  *string    `json:"id"`
 	Status              string     `json:"status"`
 	Reason              *Reason    `json:"reason"`
+	Priority            *string    `json:"priority"`
 	Component           *Component `json:"component"`
 	DataComplete        bool       `json:"data_complete"`
 	Counts              Counts     `json:"counts"`
@@ -76,7 +84,8 @@ type Counts struct {
 }
 
 // Advisory is one listed advisory: one that reports the component Affected or
-// cannot be evaluated.
+// cannot be evaluated. Priority is its exploitation tier, set only when it is
+// Affected.
 type Advisory struct {
 	AdvisoryID         string         `json:"advisory_id"`
 	CVEIDs             []string       `json:"cve_ids"`
@@ -91,6 +100,7 @@ type Advisory struct {
 	CVSSv3Score        *float64       `json:"cvss_v3_score"`
 	EPSSScore          *float64       `json:"epss_score"`
 	InCISAKEV          *bool          `json:"in_cisa_kev"`
+	Priority           *string        `json:"priority"`
 }
 
 // MatchedRange is one range that contains the version. CPE is set for NVD CPE

@@ -9,11 +9,13 @@ import (
 )
 
 // CVEEnrichment is one cves row's severity and exploit data, keyed by cve_id.
+// KEVRansomwareUse is CISA KEV's known use in ransomware campaigns.
 type CVEEnrichment struct {
-	Severity    *string
-	CVSSv3Score *float64
-	InCISAKEV   bool
-	EPSSScore   *float64
+	Severity         *string
+	CVSSv3Score      *float64
+	InCISAKEV        bool
+	KEVRansomwareUse bool
+	EPSSScore        *float64
 }
 
 // distroCVEPrefixes are the distro record prefixes whose ID names exactly one

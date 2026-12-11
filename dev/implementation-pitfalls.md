@@ -810,7 +810,7 @@ Also update the column list in the `INSERT INTO` clause if the new index referen
 | `withOrgRawTx` | `app.org_id = $orgID` | API handlers — org-scoped squirrel queries | `ListAlertRules` (dynamic DSL) |
 | `withBypassTx` | *(nothing)* | Pre-context operations (auth middleware, org creation) | `GetOrgTier`, `LookupAPIKey`, `GetOrgMemberRole` |
 | `WorkerTx` | `app.bypass_rls = 'on'` | Background workers — cross-org operations | Feed sync, alert evaluation, retention cleanup |
-| `store.OrgReadOnlyTx` | `app.org_id = $orgID`, read-only, optional statement timeout | API handlers — read-only org-scoped queries run with a stdlib `*sql.DB` outside the Store | Alert rule dry-run, saved and unsaved (the evaluator's `dryRunTx`, 10 s timeout) |
+| `store.OrgReadOnlyTx` | `app.org_id = $orgID`, read-only, REPEATABLE READ, optional statement timeout | API handlers — read-only org-scoped queries run with a stdlib `*sql.DB` outside the Store | Alert rule dry-run, saved and unsaved (the evaluator's `dryRunTx`, 10 s timeout) |
 
 **Critical rules:**
 - **Never** use `s.db.QueryContext()` or `s.Pool().Query()` directly in store methods — always go through a helper
@@ -1209,7 +1209,7 @@ The failure mode is subtle: `bypassTx` works correctly in worker paths (no org c
 
 **The Fix:** API handlers that need to evaluate rules must use a different transaction:
 - **Standard org-scoped queries:** `withOrgTx` — sets `app.org_id = $orgID`, RLS enforced
-- **Read-only evaluation (dry-run):** `store.OrgReadOnlyTx`, through the evaluator's `dryRunTx` — opens `sql.TxOptions{ReadOnly: true}`, sets `app.org_id` to the caller's org, never sets `bypass_rls`, and sets a 10 s statement timeout
+- **Read-only evaluation (dry-run):** `store.OrgReadOnlyTx`, through the evaluator's `dryRunTx` — opens `sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true}` (one snapshot for the whole-corpus and look-back queries), sets `app.org_id` to the caller's org, never sets `bypass_rls`, and sets a 10 s statement timeout
 - **`bypassTx` / `workerTx`:** ONLY in background worker goroutines, NEVER in HTTP handler call stacks
 
 ```go

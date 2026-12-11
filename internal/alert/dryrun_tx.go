@@ -23,10 +23,11 @@ const dryRunStatementTimeoutMS = 10000
 // dry-run transaction's statement timeout while the caller's context is still live.
 var ErrDryRunTimeLimit = errors.New("dry-run exceeded its time limit")
 
-// dryRunTx runs fn in store.OrgReadOnlyTx, a read-only transaction scoped to orgID:
-// app.org_id is set and RLS bypass is not, so an org-scoped table yields only orgID's
-// rows, and the database refuses any write (dry-run must not persist alert_events,
-// PLAN.md §10.6).
+// dryRunTx runs fn in store.OrgReadOnlyTx, a read-only REPEATABLE READ transaction
+// scoped to orgID: app.org_id is set and RLS bypass is not, so an org-scoped table
+// yields only orgID's rows, and the database refuses any write (dry-run must not
+// persist alert_events, PLAN.md §10.6). Its queries read one snapshot, so a merge
+// that commits between the whole-corpus and look-back queries is seen by neither.
 // statementTimeoutMS sets the transaction's statement timeout when > 0. An error from
 // fn that is PostgreSQL's query_canceled while ctx is live is the statement timeout,
 // and is returned wrapping ErrDryRunTimeLimit; once ctx has ended, the cancellation is

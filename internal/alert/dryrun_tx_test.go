@@ -47,12 +47,13 @@ func TestDryRunTx_ScopesToTheOrgWithoutBypassAndSetsTheTimeout(t *testing.T) {
 	e := newCandidateScanEvaluator(tdb)
 	org := tdb.MustCreateOrg(t, ctx, "dry-run settings")
 
-	var orgSetting, bypass, timeout, readOnly string
+	var orgSetting, bypass, timeout, readOnly, isolation string
 	err := e.dryRunTx(ctx, org.ID, dryRunStatementTimeoutMS, func(tx *sql.Tx) error {
 		return tx.QueryRowContext(ctx, `SELECT current_setting('app.org_id'),
 			COALESCE(current_setting('app.bypass_rls', true), ''),
 			current_setting('statement_timeout'),
-			current_setting('transaction_read_only')`).Scan(&orgSetting, &bypass, &timeout, &readOnly)
+			current_setting('transaction_read_only'),
+			current_setting('transaction_isolation')`).Scan(&orgSetting, &bypass, &timeout, &readOnly, &isolation)
 	})
 	if err != nil {
 		t.Fatalf("dryRunTx: %v", err)
@@ -68,6 +69,9 @@ func TestDryRunTx_ScopesToTheOrgWithoutBypassAndSetsTheTimeout(t *testing.T) {
 	}
 	if readOnly != "on" {
 		t.Errorf("transaction_read_only = %q, want on", readOnly)
+	}
+	if isolation != "repeatable read" {
+		t.Errorf("transaction_isolation = %q, want repeatable read", isolation)
 	}
 }
 

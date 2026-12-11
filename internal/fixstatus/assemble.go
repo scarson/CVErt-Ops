@@ -501,7 +501,8 @@ func redHatEcosystem(cpe, productName string, byProduct map[string][]string) (st
 // splitRedHatPackage splits a Red Hat affected_release package into the package
 // name, the fixed version ("" when the string names none) and the package kind,
 // which is source only for an RPM (a NEVRA) and unknown otherwise:
-//   - name-epoch:version-release (parseNEVRA): the name and epoch:version-release.
+//   - name-epoch:version-release (parseNEVRA) with no "/": the name and
+//     epoch:version-release. A string with a "/" is a container image.
 //   - a container image with "@": the repository before it and the digest after
 //     it, as "openshift4/ose-cli-rhel9" and "sha256:0123abcd".
 //   - otherwise, with a ":" after the last "/": the repository before the first
@@ -510,8 +511,12 @@ func redHatEcosystem(cpe, productName string, byProduct map[string][]string) (st
 //     a colon, and keeps a registry port ("host:5000/ubi9/ubi:9.4") in the name.
 //   - otherwise the whole string is the name.
 func splitRedHatPackage(pkg string) (name, fixedVersion string, kind PackageKind) {
-	if name, fixed, ok := parseNEVRA(pkg); ok {
-		return name, fixed, PackageKindSource
+	// An RPM name never holds a "/", so a string with one is an image even when
+	// its tag looks like epoch:version-release ("quay/image-0:9.4-minimal").
+	if !strings.Contains(pkg, "/") {
+		if name, fixed, ok := parseNEVRA(pkg); ok {
+			return name, fixed, PackageKindSource
+		}
 	}
 	if repo, digest, ok := strings.Cut(pkg, "@"); ok {
 		return repo, digest, PackageKindUnknown

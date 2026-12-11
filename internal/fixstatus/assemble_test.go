@@ -1029,6 +1029,10 @@ func TestSplitRedHatPackage(t *testing.T) {
 		{"openshift4/ose-cli-rhel9:v4.14.0-202410110807", "openshift4/ose-cli-rhel9", "v4.14.0-202410110807", PackageKindUnknown},
 		{"registry.example.com:5000/ubi9/ubi:9.4", "registry.example.com:5000/ubi9/ubi", "9.4", PackageKindUnknown},
 		{"nodejs:18-8090020231019152822.a75119d5", "nodejs", "18-8090020231019152822.a75119d5", PackageKindUnknown},
+		// Image tags that also match name-epoch:version-release. An RPM name
+		// never holds a "/", so these are images.
+		{"quay/image-0:9.4-minimal", "quay/image-0", "9.4-minimal", PackageKindUnknown},
+		{"ubi9/ubi-minimal-1:9.4-1227.1726694542", "ubi9/ubi-minimal-1", "9.4-1227.1726694542", PackageKindUnknown},
 		// No version: the whole string is the name.
 		{"openshift4/ose-cli-rhel9:", "openshift4/ose-cli-rhel9", "", PackageKindUnknown},
 		{"openshift4/ose-cli-rhel9@", "openshift4/ose-cli-rhel9", "", PackageKindUnknown},

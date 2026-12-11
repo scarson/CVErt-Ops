@@ -811,6 +811,7 @@ Also update the column list in the `INSERT INTO` clause if the new index referen
 | `withBypassTx` | *(nothing)* | Pre-context operations (auth middleware, org creation) | `GetOrgTier`, `LookupAPIKey`, `GetOrgMemberRole` |
 | `WorkerTx` | `app.bypass_rls = 'on'` | Background workers — cross-org operations | Feed sync, alert evaluation, retention cleanup |
 | `readTx` | *(nothing, read-only)* | Read-only evaluation against global tables | Alert rule dry-run |
+| `withCorpusSnapshotTx` | *(nothing; read-only REPEATABLE READ)* | Several reads of global CVE corpus tables that must all see one merge state. Never for an org-scoped table: with neither `app.org_id` nor `app.bypass_rls` set, its RLS policy returns zero rows, with no error | `FixStatusInput` |
 
 **Critical rules:**
 - **Never** use `s.db.QueryContext()` or `s.Pool().Query()` directly in store methods — always go through a helper
@@ -953,7 +954,7 @@ On the candidate paths the `OR`-ed range and name terms cost planning time inste
 
 Use this checklist when reviewing store methods, migrations, or SQL queries.
 
-- [ ] **Transaction helper selection:** Does each store method use the correct helper (`withOrgTx`, `withOrgRawTx`, `withBypassTx`, `WorkerTx`, `readTx`)? No direct `s.db.` calls in org-scoped methods?
+- [ ] **Transaction helper selection:** Does each store method use the correct helper (`withOrgTx`, `withOrgRawTx`, `withBypassTx`, `WorkerTx`, `readTx`, `withCorpusSnapshotTx`)? No direct `s.db.` calls in org-scoped methods? Is `withCorpusSnapshotTx` used only for global corpus tables (on an org-scoped table it returns zero rows)?
 - [ ] **RLS on all org-scoped tables:** Does every tenant-owned table (including child/join tables) have `org_id UUID NOT NULL` + `BTREE(org_id)` index + RLS policy?
 - [ ] **IS DISTINCT FROM guards:** Do upserts and enrichment updates use `IS DISTINCT FROM` to suppress no-op writes, especially on cursor columns (`date_epss_updated`, `date_modified_canonical`) and JSONB/TOAST columns?
 - [ ] **CREATE INDEX CONCURRENTLY + no-transaction:** Do all migration files with `CREATE INDEX CONCURRENTLY` have `-- migrate:no-transaction` as the first line of both up and down files? Do they use `IF NOT EXISTS`/`IF EXISTS`?

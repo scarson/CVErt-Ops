@@ -338,10 +338,11 @@ Mailpit UI: http://localhost:8025
 - Fail-closed: unset `app.org_id` → `NULL::uuid = org_id` evaluates to NULL (false in WHERE) → 0 rows returned. Policies wrap the setting in `NULLIF(..., '')`: after any `SET LOCAL app.org_id`, Postgres leaves the session's value as `''`, and `''::uuid` raises an error (implementation-pitfalls.md ARCH-45)
 - `FORCE ROW LEVEL SECURITY` + app DB role `NOBYPASSRLS` on all org-scoped tables
 - `org_id` denormalized on every child/join table — RLS on a parent does NOT protect its children
-- Transaction helper selection (see `implementation-pitfalls.md` §2.17 for full rationale):
+- Transaction helper selection (`dev/implementation-pitfalls.md` DB-17, which helper each kind of store method uses and what each one sets):
   - `withOrgTx` / `withOrgRawTx` — API handler org-scoped queries (sqlc / squirrel)
   - `withBypassTx` — pre-context operations (auth middleware, org creation) — use even if target table has no RLS
   - `WorkerTx` — background workers only (`SET LOCAL app.bypass_rls = 'on'`); **never** from API handlers
+  - `withCorpusSnapshotTx` — several reads of global CVE corpus tables that must see one merge state (read-only REPEATABLE READ, sets nothing); never for an org-scoped table, where it returns zero rows
   - Never query `s.db` directly in store methods — always use a transaction helper
 
 **Alert evaluation (three paths)**

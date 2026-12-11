@@ -214,7 +214,8 @@ CROSS JOIN LATERAL (
 LEFT JOIN cves c ON c.cve_id = a.cve_id`
 
 	checkEnrichmentSQL = `
-SELECT cve_id, severity, cvss_v3_score, in_cisa_kev, epss_score FROM cves WHERE cve_id = ANY($1::text[])`
+SELECT cve_id, severity, cvss_v3_score, in_cisa_kev, kev_ransomware_use, epss_score FROM cves
+WHERE cve_id = ANY($1::text[])`
 
 	checkFeedsSQL = `
 SELECT feed_name, cursor_json, last_success_at FROM feed_sync_state WHERE feed_name = ANY($1::text[])`
@@ -486,7 +487,7 @@ func (r *checkRead) enrichment(ctx context.Context) (map[string]check.CVEEnrichm
 			e        check.CVEEnrichment
 			epss     sql.NullFloat64
 		)
-		if err := rows.Scan(&id, &severity, &cvss, &e.InCISAKEV, &epss); err != nil {
+		if err := rows.Scan(&id, &severity, &cvss, &e.InCISAKEV, &e.KEVRansomwareUse, &epss); err != nil {
 			return nil, fmt.Errorf("enrichment: %w", err)
 		}
 		if severity.Valid {

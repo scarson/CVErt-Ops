@@ -441,10 +441,12 @@ func TestReadCheckCandidates_EnrichmentFromCorpus(t *testing.T) {
 		cvss, epss       *float64
 	)
 	err := tdb.DB().QueryRowContext(context.Background(), `
-		SELECT c.cve_id, p.ecosystem, p.package_name, c.severity, c.cvss_v3_score, c.in_cisa_kev, c.epss_score
+		SELECT c.cve_id, p.ecosystem, p.package_name, c.severity, c.cvss_v3_score, c.in_cisa_kev, c.kev_ransomware_use,
+		       c.epss_score
 		FROM cves c JOIN cve_affected_packages p ON p.cve_id = c.cve_id
 		WHERE c.epss_score IS NOT NULL
-		ORDER BY c.cve_id LIMIT 1`).Scan(&cveID, &eco, &name, &severity, &cvss, &want.InCISAKEV, &epss)
+		ORDER BY c.cve_id LIMIT 1`).Scan(&cveID, &eco, &name, &severity, &cvss, &want.InCISAKEV, &want.KEVRansomwareUse,
+		&epss)
 	if err != nil {
 		t.Fatalf("find a seeded CVE with an EPSS score and a package row: %v", err)
 	}
@@ -457,6 +459,33 @@ func TestReadCheckCandidates_EnrichmentFromCorpus(t *testing.T) {
 	if !ok || !reflect.DeepEqual(got, want) {
 		t.Errorf("enrichment[%s] = %s, want %s", cveID, describeEnrichment(map[string]check.CVEEnrichment{cveID: got}),
 			describeEnrichment(map[string]check.CVEEnrichment{cveID: want}))
+	}
+}
+
+// TestReadCheckCandidates_KEVRansomwareUseFromCorpus reads the CISA KEV
+// ransomware flag of a real seeded CVE that KEV marks as used in ransomware
+// campaigns. Not parallel: SeedCorpus sets environment variables.
+func TestReadCheckCandidates_KEVRansomwareUseFromCorpus(t *testing.T) {
+	tdb := testutil.NewTestDB(t)
+	testutil.SeedCorpus(t, tdb)
+
+	var cveID, eco, name string
+	err := tdb.DB().QueryRowContext(context.Background(), `
+		SELECT c.cve_id, p.ecosystem, p.package_name
+		FROM cves c JOIN cve_affected_packages p ON p.cve_id = c.cve_id
+		WHERE c.in_cisa_kev AND c.kev_ransomware_use
+		ORDER BY c.cve_id, p.ecosystem, p.package_name LIMIT 1`).Scan(&cveID, &eco, &name)
+	if err != nil {
+		t.Fatalf("find a seeded CVE with KEV ransomware use and a package row: %v", err)
+	}
+
+	keys := check.Keys{Packages: []check.PackageKey{{Ecosystem: eco, Name: ecosystem.FoldPackageName(eco, name)}}}
+	_, enrichment, _ := readCheck(t, tdb, checkOrg(t, tdb), keys, store.DefaultCheckLimits, nil)
+
+	got, ok := enrichment[cveID]
+	if !ok || !got.InCISAKEV || !got.KEVRansomwareUse {
+		t.Errorf("enrichment[%s] = %s (read %v), want in CISA KEV with ransomware use", cveID,
+			describeEnrichment(map[string]check.CVEEnrichment{cveID: got}), ok)
 	}
 }
 

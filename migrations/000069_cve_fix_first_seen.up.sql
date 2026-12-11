@@ -2,7 +2,8 @@
 -- ABOUTME: Seeds a row with no date for every distribution fix already stored in cve_affected_packages.
 
 -- The migration runner executes each statement of this file in its own autocommit,
--- so every statement is safe to run again after a failed deploy.
+-- so a failed deploy can leave some statements applied. Each statement is written
+-- to be safe to run again.
 
 -- One row per distribution fix of a CVE: a fixed version of a package in one
 -- distribution release, such as Debian:12 or Red Hat:enterprise_linux:9::baseos.

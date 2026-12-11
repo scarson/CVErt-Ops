@@ -63,8 +63,8 @@ func requireFixFirstSeenTable(t *testing.T, ctx context.Context, tdb *testutil.T
 // TestCveFixFirstSeenMigration_SeedsStoredDistributionFixes builds a database
 // with stored package rows, takes it down to 000068 and applies 000069. Every
 // stored distribution fix gets one row with no date, meaning it was present
-// before tracking began. Rows of other ecosystems and rows with no fixed version
-// get none. A fix recorded after the migration keeps the seeded row's NULL.
+// before tracking began. Rows of other ecosystems, rows with no fixed version and
+// rows whose CVE does not exist get none. A fix recorded after the migration keeps the seeded row's NULL.
 func TestCveFixFirstSeenMigration_SeedsStoredDistributionFixes(t *testing.T) {
 	t.Parallel()
 	tdb := testutil.NewTestDB(t)
@@ -113,6 +113,15 @@ func TestCveFixFirstSeenMigration_SeedsStoredDistributionFixes(t *testing.T) {
 	}
 	requireSchemaVersion(t, ctx, tdb, 68)
 	requireFixFirstSeenTable(t, ctx, tdb, false)
+
+	// cve_affected_packages has no foreign key to cves. No pipeline path leaves
+	// a package row without its CVE, so this one is inserted directly. The seed
+	// must skip it, or the new table's foreign key fails the whole seed.
+	const orphanCVEID = "CVE-2026-0070"
+	if _, err := tdb.DB().ExecContext(ctx, `INSERT INTO cve_affected_packages (cve_id, ecosystem, package_name, range_type, introduced, fixed)
+		VALUES ($1, 'Debian:12', 'openssl', 'ECOSYSTEM', '0', $2)`, orphanCVEID, debianFix); err != nil {
+		t.Fatalf("insert package row without a CVE: %v", err)
+	}
 
 	if err := m.Migrate(69); err != nil {
 		t.Fatalf("migrate up to 000069: %v", err)

@@ -86,6 +86,12 @@ const (
 //   - hasEPSS: true if any condition references epss_score
 //   - isEPSSOnly: true if ALL conditions reference epss_score
 func Validate(r Rule, hasWatchlists bool) (errs []ValidationError, hasEPSS, isEPSSOnly bool) {
+	// A rule over the condition limit gets that error alone: checking each of its
+	// conditions would give a response that grows with the request.
+	if len(r.Conditions) > maxConditions {
+		return []ValidationError{{Index: -1, Field: "", Message: msgTooManyConditions, Severity: "error"}}, false, false
+	}
+
 	hasEPSSCond := false
 	allEPSS := true
 	hasRegex := false
@@ -152,14 +158,10 @@ func Validate(r Rule, hasWatchlists bool) (errs []ValidationError, hasEPSS, isEP
 		})
 	}
 
-	if len(r.Conditions) > maxConditions {
-		errs = append(errs, ValidationError{Index: -1, Field: "", Message: msgTooManyConditions, Severity: "error"})
-	} else {
-		// The never-matching check costs values times conditions, and runs only
-		// on valid ecosystem values, which are short; within the condition limit
-		// that is linear in the request.
-		errs = append(errs, validatePackageCorrelation(r)...)
-	}
+	// The never-matching check costs values times conditions, and runs only on
+	// valid ecosystem values, which are short; within the condition limit that is
+	// linear in the request.
+	errs = append(errs, validatePackageCorrelation(r)...)
 	errs = append(errs, validateProducts(r)...)
 	if tooManyAndSets(r) {
 		errs = append(errs, ValidationError{Index: -1, Field: "", Message: msgTooManyAndSets, Severity: "error"})

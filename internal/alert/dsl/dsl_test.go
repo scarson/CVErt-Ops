@@ -2312,6 +2312,33 @@ func TestValidate_ConditionLimit(t *testing.T) {
 	}
 }
 
+// TestValidate_ConditionLimitReportsOnlyTheLimit checks that a rule over the
+// condition limit gets the limit error alone, however many of its conditions are
+// also invalid, so the error list does not grow with the request.
+func TestValidate_ConditionLimitReportsOnlyTheLimit(t *testing.T) {
+	t.Parallel()
+	invalid := []string{
+		`{"field":"nope","operator":"eq","value":1}`,
+		`{"field":"cvss_v3_score","operator":"contains","value":7}`,
+		`{"field":"severity","operator":"in","value":5}`,
+		`{"field":"description_primary","operator":"regex","value":"("}`,
+	}
+	for _, n := range []int{101, 1000} {
+		conds := make([]string, n)
+		for i := range conds {
+			conds[i] = invalid[i%len(invalid)]
+		}
+		for _, logic := range []string{"and", "or"} {
+			r := mustParse(t, ruleJSON(logic, conds...))
+			errs, _, _ := dsl.Validate(r, false)
+			if len(errs) != 1 || errs[0].Message != msgTooManyConditions || errs[0].Index != -1 || errs[0].Severity != "error" {
+				t.Errorf("%d invalid conditions under %q: %d errors (first %+v), want one rule-level %q",
+					n, logic, len(errs), errs[:min(len(errs), 1)], msgTooManyConditions)
+			}
+		}
+	}
+}
+
 const msgTooManyAndSets = `an "and" rule may hold at most 10 product, package and ecosystem conditions; list more values in one "in" condition, or use an "or" rule`
 
 // TestValidate_AndSetConditionLimit checks an "and" rule may hold at most 10 set

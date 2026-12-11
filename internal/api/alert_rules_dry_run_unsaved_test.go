@@ -151,6 +151,13 @@ func TestDryRunUnsaved_Refused(t *testing.T) {
 	}
 	manyMalformed := "[" + strings.Join(malformedIDs, ",") + "]"
 
+	// 500 conditions, each invalid: the condition limit is reported alone.
+	manyInvalid := make([]string, 500)
+	for i := range manyInvalid {
+		manyInvalid[i] = `{"field":"nope","operator":"eq","value":1}`
+	}
+	tooManyInvalid := "[" + strings.Join(manyInvalid, ",") + "]"
+
 	for _, tc := range []struct {
 		name     string
 		body     string
@@ -198,6 +205,7 @@ func TestDryRunUnsaved_Refused(t *testing.T) {
 		{"unknown body member", body(`"and"`, valid, "", `"name":"x"`), 422, []string{"body.name"}},
 		{"malformed JSON", `{"logic":`, 400, []string{"body"}},
 		{"many malformed watchlist IDs", body(`"and"`, valid, manyMalformed, ""), 422, firstMalformed},
+		{"500 invalid conditions", body(`"and"`, tooManyInvalid, "", ""), 422, []string{"body.conditions"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			status, _, raw := f.post(t, f.token, "/alert-rules/dry-run", tc.body)

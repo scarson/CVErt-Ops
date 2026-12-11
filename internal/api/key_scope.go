@@ -20,6 +20,7 @@ var watchScopeRoutes = map[string]struct{}{
 	"GET /api/v1/cves":                                             {},
 	"GET /api/v1/cves/{cve_id}":                                    {},
 	"GET /api/v1/cves/{cve_id}/sources":                            {},
+	"GET /api/v1/cves/{cve_id}/fix-status":                         {},
 	"GET /api/v1/orgs/{org_id}/watchlists":                         {},
 	"GET /api/v1/orgs/{org_id}/watchlists/{id}":                    {},
 	"GET /api/v1/orgs/{org_id}/watchlists/{id}/items":              {},

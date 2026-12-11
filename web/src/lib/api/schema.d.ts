@@ -826,6 +826,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/cves/{cve_id}/fix-status": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get CVE fix status by distribution release
+         * @description Returns, for each Linux distribution release with data about the CVE, whether it is fixed, with the fixed version per package and when the fix appeared. Data comes from OSV distribution advisories and per-CVE tracker records, and from the Red Hat Security Data API. A rejected or withdrawn CVE has no releases.
+         */
+        get: operations["get-cve-fix-status"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/cves/{cve_id}/sources": {
         parameters: {
             query?: never;
@@ -2272,6 +2292,81 @@ export interface components {
             references: components["schemas"]["ReferenceResponse"][];
             severity?: string;
             status?: string;
+        };
+        CVEFixStatus: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example /api/v1/schemas/CVEFixStatus.json
+             */
+            readonly $schema?: string;
+            cve_id: string;
+            /** @description The CVE's status as its sources state it, such as PUBLISHED or REJECTED, in the case the feed sent; null when no source states one. A rejected or withdrawn CVE has no releases. */
+            cve_status: string | null;
+            /**
+             * Format: date-time
+             * @description When the CVE was published; null when no source gives a date. days_unfixed counts from it.
+             */
+            published: string | null;
+            /** @description One entry per distribution release with data about the CVE, ordered by distribution, then release. Empty for a CVE with no distribution data, and for a rejected or withdrawn CVE. A release that is not listed has no data; that is not a statement that it is unaffected. */
+            releases: components["schemas"]["CVEFixStatusRelease"][];
+            /** @description Sources whose stored data for this CVE could not be read. The rest of the answer is still given, without those sources' entries. */
+            sources_unavailable: ("osv" | "redhat")[];
+        };
+        CVEFixStatusPackage: {
+            /** @description IDs of the advisories that state this entry, sorted. Empty for a Red Hat package state, which names no advisory. */
+            advisory_ids: string[];
+            /**
+             * Format: date-time
+             * @description When the fix appeared; null unless status is fixed, and null when its date is unknown. fixed_at_source says where it comes from.
+             */
+            fixed_at: string | null;
+            /**
+             * @description Where fixed_at comes from; null unless status is fixed. distribution_advisory: the published date of the earliest distribution fix advisory (DSA, DLA, USN, RHSA, ALSA, RLSA, SUSE-SU, openSUSE-SU) carrying the fix, or Red Hat's release date. first_seen: when CVErt Ops first stored the fix. unknown: no date, including a fix stored before CVErt Ops began recording when fixes first appear.
+             * @enum {string|null}
+             */
+            fixed_at_source: "distribution_advisory" | "first_seen" | "unknown" | null;
+            /** @description The fixed version; null unless status is fixed. Red Hat versions include the epoch, as 1:3.0.7-27.el9. */
+            fixed_version: string | null;
+            /** @description Package name as the source spells it. */
+            name: string;
+            /**
+             * @description binary for OSV entries, which name binary packages; source for Red Hat entries, which name source packages.
+             * @enum {string}
+             */
+            package_kind: "binary" | "source";
+            /**
+             * @description osv: OSV distribution advisories and per-CVE tracker records. redhat: the Red Hat Security Data API.
+             * @enum {string}
+             */
+            source: "osv" | "redhat";
+            /**
+             * @description fixed: a fixed version is known. fixed_version_unknown: a fix exists but its version is not known (an OSV range with a last affected version but no fixed version, or a Red Hat fix whose package is not name-epoch:version-release, such as a container image). affected_no_fix: affected with no fix. not_affected, fix_deferred, will_not_fix, out_of_support and under_investigation: Red Hat's package states.
+             * @enum {string}
+             */
+            status: "fixed" | "fixed_version_unknown" | "affected_no_fix" | "not_affected" | "fix_deferred" | "will_not_fix" | "out_of_support" | "under_investigation";
+        };
+        CVEFixStatusRelease: {
+            /**
+             * Format: int64
+             * @description Whole days from the CVE's publication to now, for a release whose status is affected_no_fix, under_investigation or fix_deferred; null otherwise, or when the CVE has no published date.
+             */
+            days_unfixed: number | null;
+            /** @description The distribution: the ecosystem before its first colon, such as Debian, Ubuntu or Red Hat. */
+            distribution: string;
+            /** @description The OSV ecosystem name of the release, such as Debian:12. Releases from the Red Hat Security Data API are named from the product CPE, as Red Hat:enterprise_linux:9, and are separate from OSV's Red Hat releases, which name a repository stream, as Red Hat:enterprise_linux:9::appstream. */
+            ecosystem: string;
+            /** @description The distribution's feed lists only issued fixes, so a package it does not list is not shown to be unaffected. */
+            lists_fixes_only: boolean;
+            /** @description Package entries, ordered by package name ignoring case, then name, source, status and fixed version. Entries from different sources are never merged, even for one package name. */
+            packages: components["schemas"]["CVEFixStatusPackage"][];
+            /** @description The release: the ecosystem after its first colon, such as 12, 22.04:LTS, Pro:FIPS-updates:22.04:LTS or enterprise_linux:9; empty when the ecosystem has none. */
+            release: string;
+            /**
+             * @description The worst of the packages' statuses, in this order from worst to best: affected_no_fix, under_investigation, fix_deferred, will_not_fix, out_of_support, fixed_version_unknown, fixed, not_affected.
+             * @enum {string}
+             */
+            status: "affected_no_fix" | "under_investigation" | "fix_deferred" | "will_not_fix" | "out_of_support" | "fixed_version_unknown" | "fixed" | "not_affected";
         };
         CVEItem: {
             cve_id: string;
@@ -5758,6 +5853,38 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["CVEDetail"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    "get-cve-fix-status": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description CVE identifier (e.g. CVE-2024-12345) */
+                cve_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CVEFixStatus"];
                 };
             };
             /** @description Error */

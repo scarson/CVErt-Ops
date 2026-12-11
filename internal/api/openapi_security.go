@@ -84,9 +84,10 @@ var operationAccess = map[string]accessRule{
 	"GET /whoami": anyCredentialOp(),
 
 	// CVE corpus: any authenticated caller.
-	"GET /cves":                  anyCredentialOp(),
-	"GET /cves/{cve_id}":         anyCredentialOp(),
-	"GET /cves/{cve_id}/sources": anyCredentialOp(),
+	"GET /cves":                     anyCredentialOp(),
+	"GET /cves/{cve_id}":            anyCredentialOp(),
+	"GET /cves/{cve_id}/sources":    anyCredentialOp(),
+	"GET /cves/{cve_id}/fix-status": anyCredentialOp(),
 
 	// Organizations.
 	"POST /orgs":                        anyCredentialOp(),

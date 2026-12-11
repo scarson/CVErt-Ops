@@ -150,14 +150,16 @@ type Package struct {
 // that gives fix status (internal/feed/redhat buildVendorEnrichment).
 type redHatEnrichment struct {
 	AffectedRelease []struct {
-		Advisory string `json:"advisory"`
-		CPE      string `json:"cpe"`
-		Package  string `json:"package"`
+		ProductName string `json:"product_name"`
+		Advisory    string `json:"advisory"`
+		CPE         string `json:"cpe"`
+		Package     string `json:"package"`
 		// ReleaseDate is Red Hat's string as sent, parsed with
 		// feed.ParseTimePtr; the key is absent when Red Hat sent no date.
 		ReleaseDate string `json:"release_date"`
 	} `json:"affected_release"`
 	PackageState []struct {
+		ProductName string `json:"product_name"`
 		CPE         string `json:"cpe"`
 		PackageName string `json:"package_name"`
 		FixState    string `json:"fix_state"`
@@ -339,8 +341,9 @@ func addOSV(es entries, rows []SourceRow) []string {
 // entries. It returns false if the JSON cannot be parsed. raw empty means the
 // CVE has no Red Hat row.
 //
-// An entry whose CPE is not a Red Hat product CPE (redHatEcosystem) is skipped,
-// since it names no release. An affected_release entry is a shipped fix, whatever
+// An entry is put under the release its Red Hat product CPE names, else under
+// its product name (redHatEcosystem); an entry with neither is skipped, since it
+// names no release. An affected_release entry is a shipped fix, whatever
 // its package string (splitRedHatPackage gives its name and fixed version); its
 // release_date dates it whatever the advisory type (RHSA, RHBA, RHEA). The date
 // is parsed with the feed layouts (feed.ParseTimePtr: RFC 3339, date only and
@@ -354,7 +357,7 @@ func addRedHat(es entries, raw []byte) bool {
 		return false
 	}
 	for _, ar := range rh.AffectedRelease {
-		eco, ok := redHatEcosystem(ar.CPE)
+		eco, ok := redHatEcosystem(ar.CPE, ar.ProductName)
 		if !ok {
 			continue
 		}
@@ -362,7 +365,7 @@ func addRedHat(es entries, raw []byte) bool {
 		es.add(redHatKey(eco, name, StatusFixed, fixed), name, ar.Advisory, feed.ParseTimePtr(ar.ReleaseDate))
 	}
 	for _, ps := range rh.PackageState {
-		eco, ok := redHatEcosystem(ps.CPE)
+		eco, ok := redHatEcosystem(ps.CPE, ps.ProductName)
 		if !ok {
 			continue
 		}
@@ -401,15 +404,21 @@ func redHatKey(eco, name string, status Status, fixedVersion string) entryKey {
 	}
 }
 
-// redHatEcosystem maps a Red Hat product CPE to the ecosystem OSV's Red Hat data
+// redHatEcosystem returns the ecosystem of a Red Hat entry from its product CPE
+// and product name. A Red Hat product CPE gives the ecosystem OSV's Red Hat data
 // would name it by: "cpe:/o:redhat:enterprise_linux:9" gives
-// "Red Hat:enterprise_linux:9". A CPE without a Red Hat prefix, or with nothing
-// after it, gives false.
-func redHatEcosystem(cpe string) (string, bool) {
+// "Red Hat:enterprise_linux:9". An entry without one (no CPE, another vendor's,
+// or nothing after the Red Hat prefix) is named by its product name as Red Hat
+// sends it: "Red Hat Quay 3.12" gives "Red Hat:Red Hat Quay 3.12". An entry with
+// neither gives false.
+func redHatEcosystem(cpe, productName string) (string, bool) {
 	for _, prefix := range redHatCPEPrefixes {
 		if rest, ok := strings.CutPrefix(cpe, prefix); ok && rest != "" {
 			return "Red Hat:" + rest, true
 		}
+	}
+	if productName != "" {
+		return "Red Hat:" + productName, true
 	}
 	return "", false
 }

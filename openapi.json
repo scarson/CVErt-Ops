@@ -1298,7 +1298,7 @@
             "type": "string"
           },
           "ecosystem": {
-            "description": "The OSV ecosystem name of the release, such as Debian:12. Releases from the Red Hat Security Data API are named from the product CPE, as Red Hat:enterprise_linux:9, and are separate from OSV's Red Hat releases, which name a repository stream, as Red Hat:enterprise_linux:9::appstream.",
+            "description": "The OSV ecosystem name of the release, such as Debian:12. Releases from the Red Hat Security Data API are named from the product CPE, as Red Hat:enterprise_linux:9, or, for an entry without a Red Hat CPE, from the product name as Red Hat sends it, as Red Hat:Red Hat Quay 3.12. They are separate from OSV's Red Hat releases, which name a repository stream, as Red Hat:enterprise_linux:9::appstream.",
             "type": "string"
           },
           "lists_fixes_only": {

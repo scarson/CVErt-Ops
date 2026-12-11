@@ -100,6 +100,15 @@ func rhState(cpe, pkg, fixState string) map[string]string {
 	return map[string]string{"product_name": "Red Hat Enterprise Linux", "fix_state": fixState, "cpe": cpe, "package_name": pkg}
 }
 
+// withProduct sets an rhRelease or rhState entry's product_name; "" removes it.
+func withProduct(product string, entry map[string]string) map[string]string {
+	delete(entry, "product_name")
+	if product != "" {
+		entry["product_name"] = product
+	}
+	return entry
+}
+
 // osvFixed and osvUnfixed return OSV entries of a distro whose OSV records name
 // source packages (Debian, Ubuntu, Alpine); unknownKind changes the kind for
 // other distros.
@@ -565,15 +574,46 @@ func TestAssemble(t *testing.T) {
 			releases: []Release{release("Red Hat:rhel_els:7", StatusOutOfSupport, false, nil, rhStatePkg("firefox", StatusOutOfSupport))},
 		},
 		{
-			name: "Red Hat entries with a CPE outside Red Hat's namespace are skipped",
+			name: "Red Hat entries with neither a Red Hat CPE nor a product name are skipped",
 			input: func(t *testing.T) Input {
 				in := baseInput()
 				in.RedHatEnrichment = redHatJSON(t,
-					[]map[string]string{rhRelease("cpe:/a:fedoraproject:fedora:40", "firefox-0:128.5.0-1.fc40", "FEDORA-2026-1", "2026-10-03T00:00:00Z")},
-					[]map[string]string{rhState("", "firefox", "Affected"), rhState("cpe:/o:redhat:", "firefox", "Affected"), rhState("cpe:/o:redhat:enterprise_linux:9", "firefox", "Affected")})
+					[]map[string]string{withProduct("", rhRelease("cpe:/a:fedoraproject:fedora:40", "firefox-0:128.5.0-1.fc40", "FEDORA-2026-1", "2026-10-03T00:00:00Z"))},
+					[]map[string]string{
+						withProduct("", rhState("", "firefox", "Affected")),
+						withProduct("", rhState("cpe:/o:redhat:", "firefox", "Affected")),
+						rhState("cpe:/o:redhat:enterprise_linux:9", "firefox", "Affected"),
+					})
 				return in
 			},
 			releases: []Release{release("Red Hat:enterprise_linux:9", StatusAffectedNoFix, false, intp(30), rhStatePkg("firefox", StatusAffectedNoFix))},
+		},
+		{
+			// The Red Hat CPE wins when there is one; without one, the product
+			// name names the release.
+			name: "Red Hat entries without a Red Hat CPE are put under their product name",
+			input: func(t *testing.T) Input {
+				in := baseInput()
+				in.RedHatEnrichment = redHatJSON(t,
+					[]map[string]string{
+						withProduct("Red Hat Quay 3.12", rhRelease("", "quay/quay-rhel8@sha256:0123abcd", "RHSA-2026:4942", "2026-03-18T00:00:00Z")),
+						withProduct("Red Hat Enterprise Linux 9", rhRelease("cpe:/a:redhat:enterprise_linux:9", "firefox-0:128.5.0-1.el9_5", "RHSA-2026:3001", "2026-10-03T00:00:00Z")),
+					},
+					[]map[string]string{
+						withProduct("Red Hat OpenShift AI (RHOAI)", rhState("", "rhoai/odh-mlflow-rhel9", "Affected")),
+						withProduct("Red Hat OpenShift AI (RHOAI)", rhState("cpe:/a:redhat:", "rhoai/odh-dashboard-rhel9", "Not affected")),
+					})
+				return in
+			},
+			releases: []Release{
+				release("Red Hat:Red Hat OpenShift AI (RHOAI)", StatusAffectedNoFix, false, intp(30),
+					rhStatePkg("rhoai/odh-dashboard-rhel9", StatusNotAffected),
+					rhStatePkg("rhoai/odh-mlflow-rhel9", StatusAffectedNoFix)),
+				release("Red Hat:Red Hat Quay 3.12", StatusFixed, false, nil,
+					rhFixed("quay/quay-rhel8", "sha256:0123abcd", timep("2026-03-18T00:00:00Z"), DateSourceDistributionAdvisory, "RHSA-2026:4942")),
+				release("Red Hat:enterprise_linux:9", StatusFixed, false, nil,
+					rhFixed("firefox", "0:128.5.0-1.el9_5", timep("2026-10-03T00:00:00Z"), DateSourceDistributionAdvisory, "RHSA-2026:3001")),
+			},
 		},
 		{
 			// The Red Hat golden fixture of CVE-2026-27962 lists this Quay
@@ -813,27 +853,34 @@ func TestSplitEcosystem(t *testing.T) {
 func TestRedHatEcosystem(t *testing.T) {
 	t.Parallel()
 	tests := []struct {
-		cpe    string
-		want   string
-		wantOK bool
+		cpe, product string
+		want         string
+		wantOK       bool
 	}{
-		{"cpe:/o:redhat:enterprise_linux:9", "Red Hat:enterprise_linux:9", true},
-		{"cpe:/a:redhat:rhel_eus:9.4", "Red Hat:rhel_eus:9.4", true},
-		{"cpe:/a:redhat:enterprise_linux:8::appstream", "Red Hat:enterprise_linux:8::appstream", true},
-		{"cpe:/a:redhat:quay:3", "Red Hat:quay:3", true},
-		{"cpe:/a:redhat:", "", false},
-		{"cpe:/a:fedoraproject:fedora:40", "", false},
-		{"cpe:/h:redhat:enterprise_linux:9", "", false},
-		{"CPE:/O:REDHAT:ENTERPRISE_LINUX:9", "", false},
-		{"cpe:2.3:o:redhat:enterprise_linux:9:*:*:*:*:*:*:*", "", false},
-		{"", "", false},
+		{"cpe:/o:redhat:enterprise_linux:9", "", "Red Hat:enterprise_linux:9", true},
+		{"cpe:/a:redhat:rhel_eus:9.4", "", "Red Hat:rhel_eus:9.4", true},
+		{"cpe:/a:redhat:enterprise_linux:8::appstream", "", "Red Hat:enterprise_linux:8::appstream", true},
+		{"cpe:/a:redhat:quay:3", "", "Red Hat:quay:3", true},
+		{"cpe:/a:redhat:", "", "", false},
+		{"cpe:/a:fedoraproject:fedora:40", "", "", false},
+		{"cpe:/h:redhat:enterprise_linux:9", "", "", false},
+		{"CPE:/O:REDHAT:ENTERPRISE_LINUX:9", "", "", false},
+		{"cpe:2.3:o:redhat:enterprise_linux:9:*:*:*:*:*:*:*", "", "", false},
+		{"", "", "", false},
+
+		// A Red Hat CPE wins over the product name.
+		{"cpe:/a:redhat:quay:3.12::el8", "Red Hat Quay 3.12", "Red Hat:quay:3.12::el8", true},
+		// Without one, the product name names the release, verbatim.
+		{"", "Red Hat Quay 3.12", "Red Hat:Red Hat Quay 3.12", true},
+		{"cpe:/a:redhat:", "Red Hat OpenShift AI (RHOAI)", "Red Hat:Red Hat OpenShift AI (RHOAI)", true},
+		{"cpe:2.3:o:redhat:enterprise_linux:9:*:*:*:*:*:*:*", "Red Hat Enterprise Linux 9", "Red Hat:Red Hat Enterprise Linux 9", true},
 	}
 	for _, tt := range tests {
-		t.Run(tt.cpe, func(t *testing.T) {
+		t.Run(tt.cpe+"|"+tt.product, func(t *testing.T) {
 			t.Parallel()
-			got, ok := redHatEcosystem(tt.cpe)
+			got, ok := redHatEcosystem(tt.cpe, tt.product)
 			if got != tt.want || ok != tt.wantOK {
-				t.Errorf("redHatEcosystem(%q) = (%q, %v), want (%q, %v)", tt.cpe, got, ok, tt.want, tt.wantOK)
+				t.Errorf("redHatEcosystem(%q, %q) = (%q, %v), want (%q, %v)", tt.cpe, tt.product, got, ok, tt.want, tt.wantOK)
 			}
 		})
 	}

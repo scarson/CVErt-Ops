@@ -72,7 +72,7 @@ type CheckExploitData struct {
 	KEVLastSuccessAt  *time.Time `json:"kev_last_success_at" doc:"When the CISA KEV feed last succeeded; null if never."`
 	EPSSLastSuccessAt *time.Time `json:"epss_last_success_at" doc:"When the EPSS feed last succeeded; null if never."`
 	EPSSScoreDate     *string    `json:"epss_score_date" format:"date" doc:"Date of the EPSS model run whose scores the last completed EPSS run stored; null if unknown. The EPSS feed writes scores in batches, so while a run is in progress, or after one stops partway, some stored scores can come from a later model run."`
-	Stale             bool       `json:"stale" doc:"True when the KEV or EPSS feed has not succeeded within 3 days, or the stored EPSS scores are from a model run more than 3 days old or of unknown date; priority tiers then rest on old exploitation data. Does not affect data_complete or feeds."`
+	Stale             bool       `json:"stale" doc:"True when the KEV or EPSS feed has not succeeded within 3 days, or epss_score_date (the model run of the last completed EPSS run) is unknown or more than 3 days old; priority tiers then rest on old exploitation data. Does not affect data_complete or feeds."`
 }
 
 // CheckFeedStatus is one feed's completeness.

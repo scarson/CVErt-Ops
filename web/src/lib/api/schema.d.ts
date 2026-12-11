@@ -2563,7 +2563,7 @@ export interface components {
              * @description When the CISA KEV feed last succeeded; null if never.
              */
             kev_last_success_at: string | null;
-            /** @description True when the KEV or EPSS feed has not succeeded within 3 days, or the stored EPSS scores are from a model run more than 3 days old or of unknown date; priority tiers then rest on old exploitation data. Does not affect data_complete or feeds. */
+            /** @description True when the KEV or EPSS feed has not succeeded within 3 days, or epss_score_date (the model run of the last completed EPSS run) is unknown or more than 3 days old; priority tiers then rest on old exploitation data. Does not affect data_complete or feeds. */
             stale: boolean;
         };
         CheckFeedStatus: {

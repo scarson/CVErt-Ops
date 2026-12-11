@@ -75,6 +75,11 @@ func TestFixStatusInput_ReadsCVEAndTrackerRows(t *testing.T) {
 		CVEID: tracker, SourceID: tracker,
 		AffectedPackages: []feed.AffectedPackage{{Ecosystem: "Debian:12", PackageName: "openssl", Fixed: "3.0.15-1~deb12u1"}},
 	}, merge.SourceOSV)
+	// A withdrawn row is read too: fixstatus.Assemble leaves it out.
+	ingestFixStatusPatch(t, tdb, feed.CanonicalPatch{
+		CVEID: cveID, SourceID: "USN-7003-1", IsWithdrawn: true,
+		AffectedPackages: []feed.AffectedPackage{{Ecosystem: "Ubuntu:22.04:LTS", PackageName: "openssl", Fixed: "3.0.2-0ubuntu1.18"}},
+	}, merge.SourceOSV)
 	ingestFixStatusPatch(t, tdb, redHatFixStatusPatch(cveID, false), merge.SourceRedHat)
 	ingestFixStatusPatch(t, tdb, feed.CanonicalPatch{
 		CVEID: otherID, SourceID: "USN-7002-1",
@@ -97,13 +102,16 @@ func TestFixStatusInput_ReadsCVEAndTrackerRows(t *testing.T) {
 	if in.Published == nil || !in.Published.Equal(published) {
 		t.Errorf("Published = %v, want %v", in.Published, published)
 	}
-	if got, want := osvSourceIDs(in), []string{tracker, "USN-7001-1"}; !slices.Equal(got, want) {
+	if got, want := osvSourceIDs(in), []string{tracker, "USN-7001-1", "USN-7003-1"}; !slices.Equal(got, want) {
 		t.Errorf("OSV source IDs = %v, want %v", got, want)
 	}
 	for _, row := range in.OSVSources {
 		var patch feed.CanonicalPatch
 		if err := json.Unmarshal(row.NormalizedJSON, &patch); err != nil || len(patch.AffectedPackages) != 1 {
 			t.Errorf("OSV row %s: normalized_json %s does not hold its patch (err %v)", row.SourceID, row.NormalizedJSON, err)
+		}
+		if want := row.SourceID == "USN-7003-1"; patch.IsWithdrawn != want {
+			t.Errorf("OSV row %s: is_withdrawn = %v, want %v", row.SourceID, patch.IsWithdrawn, want)
 		}
 	}
 	var enrichment map[string]any

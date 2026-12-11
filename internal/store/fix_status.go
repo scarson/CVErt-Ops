@@ -104,9 +104,9 @@ func (s *Store) FixStatusInput(ctx context.Context, cveID string) (*fixstatus.In
 
 // utcTime returns a nullable timestamp in UTC, or nil for NULL.
 func utcTime(t sql.NullTime) *time.Time {
-	if !t.Valid {
-		return nil
+	p := fromNullTime(t)
+	if p != nil {
+		*p = p.UTC()
 	}
-	utc := t.Time.UTC()
-	return &utc
+	return p
 }

@@ -15,6 +15,7 @@ import (
 
 	"github.com/scarson/cvert-ops/internal/feed"
 	"github.com/scarson/cvert-ops/internal/fixstatus"
+	logpkg "github.com/scarson/cvert-ops/internal/log"
 	"github.com/scarson/cvert-ops/internal/merge"
 	"github.com/scarson/cvert-ops/internal/testutil"
 )
@@ -217,19 +218,18 @@ func TestGetCVEFixStatus_UnknownRejectedAndUnauthenticated(t *testing.T) {
 
 // TestLogUnreadableFixStatusSources: an answer with unreadable sources is logged
 // at warn level with the CVE ID, the sources and the unreadable OSV source IDs;
-// an answer without is not logged.
+// an answer without is not logged. The entry goes to the request's logger.
 func TestLogUnreadableFixStatusSources(t *testing.T) {
+	t.Parallel()
 	var logs bytes.Buffer
-	orig := slog.Default()
-	slog.SetDefault(slog.New(slog.NewJSONHandler(&logs, nil)))
-	t.Cleanup(func() { slog.SetDefault(orig) })
+	ctx := logpkg.WithLogger(t.Context(), slog.New(slog.NewJSONHandler(&logs, nil)))
 
-	logUnreadableFixStatusSources(t.Context(), fixstatus.Response{CVEID: "CVE-2026-1", SourcesUnavailable: []string{}, UnparsedSourceIDs: []string{}})
+	logUnreadableFixStatusSources(ctx, fixstatus.Response{CVEID: "CVE-2026-1", SourcesUnavailable: []string{}, UnparsedSourceIDs: []string{}})
 	if logs.Len() != 0 {
 		t.Fatalf("logged %s for an answer with no unreadable source", logs.String())
 	}
 
-	logUnreadableFixStatusSources(t.Context(), fixstatus.Response{
+	logUnreadableFixStatusSources(ctx, fixstatus.Response{
 		CVEID:              "CVE-2026-2",
 		SourcesUnavailable: []string{"osv", "redhat"},
 		UnparsedSourceIDs:  []string{"DSA-1-1", "USN-2-1"},

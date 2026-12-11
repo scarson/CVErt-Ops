@@ -10,6 +10,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"slices"
 	"time"
 
 	"github.com/danielgtaylor/huma/v2"
@@ -136,6 +137,31 @@ type CheckAdvisory struct {
 	EPSSScore          *float64            `json:"epss_score" doc:"Highest EPSS score of the CVEs in cve_ids; null when none of them has a score, which means not known."`
 	InCISAKEV          *bool               `json:"in_cisa_kev" doc:"Whether any CVE in cve_ids is in CISA KEV; null when the record names no CVE that is held, which means not known, not false."`
 	Priority           *string             `json:"priority" enum:"kev_ransomware,kev,epss_high,other" doc:"Exploitation priority of an affected advisory, highest first: kev_ransomware (a CVE in cve_ids is in CISA KEV with known ransomware campaign use), kev (a CVE in cve_ids is in CISA KEV), epss_high (epss_score is at or above priority_epss_threshold), other (anything else, including no EPSS score). Null when the verdict is not affected."`
+}
+
+// TransformSchema lists null among the enum values of CheckAdvisory's nullable
+// fields (enumsAllowNull).
+func (CheckAdvisory) TransformSchema(_ huma.Registry, s *huma.Schema) *huma.Schema {
+	return enumsAllowNull(s)
+}
+
+// TransformSchema lists null among the enum values of CheckItemResult's nullable
+// fields (enumsAllowNull).
+func (CheckItemResult) TransformSchema(_ huma.Registry, s *huma.Schema) *huma.Schema {
+	return enumsAllowNull(s)
+}
+
+// enumsAllowNull adds null to the enum values of each nullable property of s.
+// huma marks a pointer field nullable but takes its enum from the tag alone, and
+// JSON Schema checks enum and type separately, so without null in the enum a
+// validating client refuses the null these fields carry.
+func enumsAllowNull(s *huma.Schema) *huma.Schema {
+	for _, prop := range s.Properties {
+		if prop.Nullable && len(prop.Enum) > 0 && !slices.Contains(prop.Enum, nil) {
+			prop.Enum = append(prop.Enum, nil)
+		}
+	}
+	return s
 }
 
 // CheckMatchedRange is one range that contains the version. An absent bound is omitted.

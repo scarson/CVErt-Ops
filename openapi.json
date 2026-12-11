@@ -1593,7 +1593,8 @@
             "enum": [
               "same",
               "different",
-              "unknown"
+              "unknown",
+              null
             ],
             "type": [
               "string",
@@ -1632,7 +1633,8 @@
               "kev_ransomware",
               "kev",
               "epss_high",
-              "other"
+              "other",
+              null
             ],
             "type": [
               "string",
@@ -1657,7 +1659,8 @@
               "too_many_ranges",
               "evaluation_failed",
               "sdk_version_not_comparable",
-              "distro_stream_incomplete"
+              "distro_stream_incomplete",
+              null
             ],
             "type": [
               "string",
@@ -1967,7 +1970,8 @@
               "kev_ransomware",
               "kev",
               "epss_high",
-              "other"
+              "other",
+              null
             ],
             "type": [
               "string",
@@ -1993,7 +1997,8 @@
               "evaluation_failed",
               "sdk_version_not_comparable",
               "distro_stream_incomplete",
-              "distro_lists_fixes_only"
+              "distro_lists_fixes_only",
+              null
             ],
             "type": [
               "string",

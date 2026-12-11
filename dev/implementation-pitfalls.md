@@ -810,7 +810,7 @@ Also update the column list in the `INSERT INTO` clause if the new index referen
 | `withOrgRawTx` | `app.org_id = $orgID` | API handlers — org-scoped squirrel queries | `ListAlertRules` (dynamic DSL) |
 | `withBypassTx` | *(nothing)* | Pre-context operations (auth middleware, org creation) | `GetOrgTier`, `LookupAPIKey`, `GetOrgMemberRole` |
 | `WorkerTx` | `app.bypass_rls = 'on'` | Background workers — cross-org operations | Feed sync, alert evaluation, retention cleanup |
-| `readTx` | *(nothing, read-only)* | Read-only evaluation against global tables | Alert rule dry-run |
+| `store.OrgReadOnlyTx` | `app.org_id = $orgID`, read-only, optional statement timeout | API handlers — read-only org-scoped queries run with a stdlib `*sql.DB` outside the Store | Alert rule dry-run, saved and unsaved (the evaluator's `dryRunTx`, 10 s timeout) |
 
 **Critical rules:**
 - **Never** use `s.db.QueryContext()` or `s.Pool().Query()` directly in store methods — always go through a helper
@@ -953,7 +953,7 @@ On the candidate paths the `OR`-ed range and name terms cost planning time inste
 
 Use this checklist when reviewing store methods, migrations, or SQL queries.
 
-- [ ] **Transaction helper selection:** Does each store method use the correct helper (`withOrgTx`, `withOrgRawTx`, `withBypassTx`, `WorkerTx`, `readTx`)? No direct `s.db.` calls in org-scoped methods?
+- [ ] **Transaction helper selection:** Does each store method use the correct helper (`withOrgTx`, `withOrgRawTx`, `withBypassTx`, `WorkerTx`)? Does code outside the Store that runs read-only org-scoped queries from an API request (the alert rule dry-run) use `store.OrgReadOnlyTx` rather than its own copy of a transaction helper? No direct `s.db.` calls in org-scoped methods?
 - [ ] **RLS on all org-scoped tables:** Does every tenant-owned table (including child/join tables) have `org_id UUID NOT NULL` + `BTREE(org_id)` index + RLS policy?
 - [ ] **IS DISTINCT FROM guards:** Do upserts and enrichment updates use `IS DISTINCT FROM` to suppress no-op writes, especially on cursor columns (`date_epss_updated`, `date_modified_canonical`) and JSONB/TOAST columns?
 - [ ] **CREATE INDEX CONCURRENTLY + no-transaction:** Do all migration files with `CREATE INDEX CONCURRENTLY` have `-- migrate:no-transaction` as the first line of both up and down files? Do they use `IF NOT EXISTS`/`IF EXISTS`?
@@ -1209,22 +1209,20 @@ The failure mode is subtle: `bypassTx` works correctly in worker paths (no org c
 
 **The Fix:** API handlers that need to evaluate rules must use a different transaction:
 - **Standard org-scoped queries:** `withOrgTx` — sets `app.org_id = $orgID`, RLS enforced
-- **Read-only evaluation (dry-run):** `readTx` — opens `sql.TxOptions{ReadOnly: true}`, always defers ROLLBACK, never sets `bypass_rls`
+- **Read-only evaluation (dry-run):** `store.OrgReadOnlyTx`, through the evaluator's `dryRunTx` — opens `sql.TxOptions{ReadOnly: true}`, sets `app.org_id` to the caller's org, never sets `bypass_rls`, and sets a 10 s statement timeout
 - **`bypassTx` / `workerTx`:** ONLY in background worker goroutines, NEVER in HTTP handler call stacks
 
 ```go
-// readTx — safe for API dry-run and read-only evaluation paths.
-func (e *Evaluator) readTx(ctx context.Context, fn func(*sql.Tx) error) error {
-    tx, err := e.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
-    if err != nil {
-        return fmt.Errorf("begin read tx: %w", err)
-    }
-    defer tx.Rollback() //nolint:errcheck
-    return fn(tx)
+// dryRunTx — both dry-run paths (saved rule and unsaved rule) query in this transaction.
+func (e *Evaluator) dryRunTx(ctx context.Context, orgID uuid.UUID, statementTimeoutMS int, fn func(*sql.Tx) error) error {
+    return store.OrgReadOnlyTx(ctx, e.db, orgID, statementTimeoutMS, func(tx *sql.Tx) error {
+        // fn's SQLSTATE 57014 while ctx is live is reported as ErrDryRunTimeLimit.
+        ...
+    })
 }
 ```
 
-The `readTx` helper intentionally omits `SET LOCAL app.org_id` — the RLS policy on org-scoped tables requires `app.org_id` to be set, so org-scoped queries return 0 rows (fail-closed) unless the caller has gone through `withOrgTx`. For evaluator reads that access global CVE tables (which have no RLS), `readTx` is sufficient.
+Both dry-run paths, the saved rule and the unsaved rule, run in this read-only transaction scoped to the caller's org. The org scope matters because the watchlist join reads the org-scoped `watchlist_items`: with `app.org_id` set and no bypass, a rule compiled with another org's watchlist ID matches nothing through that watchlist. The unsaved-rule endpoint runs caller-written conditions from an API handler, which is the case this entry forbids `bypassTx` for. The CVE tables are global and readable under org scope. Because the transaction is read-only, PostgreSQL refuses any write (SQLSTATE 25006), so a dry-run cannot persist `alert_events` (NOTIFY-4). Guarding tests: `TestDryRunRule_OtherOrgWatchlistMatchesNothing` (run as the restricted application role) and `TestDryRunTx_RefusesWrites`, both in `internal/alert`.
 
 **The Lesson:** Worker transaction helpers that bypass RLS are a high-blast-radius footgun when called from HTTP handlers. Name them to make the restriction obvious (`workerTx`, `bypassTx`), and add a grep-based linter rule or code comment that documents they must never appear in the `internal/api/` call stack. When an evaluation function requires database access, ask: "which transaction helper is safe here?" and default to the most restricted option.
 

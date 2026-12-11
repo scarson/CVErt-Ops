@@ -18,6 +18,8 @@ func TestCVEIDsFor(t *testing.T) {
 		{"UBUNTU-CVE-2026-109618", []string{"CVE-2026-109618"}},
 		{"DEBIAN-CVE-2024-7347", []string{"CVE-2024-7347"}},
 		{"ALPINE-CVE-2021-44228", []string{"CVE-2021-44228"}},
+		{"BELL-CVE-2025-40110", []string{"CVE-2025-40110"}},
+		{"BELL-2025-1", []string{}},
 		{"USN-8948-1", []string{}},
 		{"DSA-5800-1", []string{}},
 		{"GHSA-xxxx-yyyy-zzzz", []string{}},
@@ -46,7 +48,7 @@ func TestTrackerIDsFor(t *testing.T) {
 		id   string
 		want []string
 	}{
-		{"CVE-2024-7347", []string{"UBUNTU-CVE-2024-7347", "DEBIAN-CVE-2024-7347", "ALPINE-CVE-2024-7347"}},
+		{"CVE-2024-7347", []string{"UBUNTU-CVE-2024-7347", "DEBIAN-CVE-2024-7347", "ALPINE-CVE-2024-7347", "BELL-CVE-2024-7347"}},
 		{"DEBIAN-CVE-2024-7347", []string{}},
 		{"DSA-5800-1", []string{}},
 		{"GHSA-xxxx-yyyy-zzzz", []string{}},
@@ -74,7 +76,7 @@ func TestTrackerIDsFor(t *testing.T) {
 
 // TestIsFixAdvisory checks which advisory IDs are distribution fix advisories,
 // whose published date is the date the fix shipped. A per-CVE tracker record
-// (DEBIAN-CVE-*, UBUNTU-CVE-*, ALPINE-CVE-*) and a plain CVE record never are:
+// (DEBIAN-CVE-*, UBUNTU-CVE-*, ALPINE-CVE-*, BELL-CVE-*) and a plain CVE record never are:
 // their published date is the CVE's.
 func TestIsFixAdvisory(t *testing.T) {
 	t.Parallel()
@@ -95,6 +97,7 @@ func TestIsFixAdvisory(t *testing.T) {
 		{"DEBIAN-CVE-2024-7347", false},
 		{"UBUNTU-CVE-2026-109618", false},
 		{"ALPINE-CVE-2021-44228", false},
+		{"BELL-CVE-2025-40110", false},
 		{"CVE-2026-111497", false},
 
 		// Other advisories.
@@ -120,11 +123,12 @@ func TestIsFixAdvisory(t *testing.T) {
 // can match a per-CVE tracker record or a CVE record, whatever CVE it names, so a
 // prefix added to the list later cannot make IsFixAdvisory accept one. It also
 // checks per-vulnerability records that CVEIDsFor does not map but whose
-// published date is not a fix date either: BellSoft Alpaquita (BELL-CVE-) and
-// Chainguard (CGA-).
+// published date is not a fix date either: Chainguard (CGA-). BellSoft
+// Alpaquita's BELL-CVE- records are per-CVE tracker records, so
+// distroCVEPrefixes covers them.
 func TestFixAdvisoryPrefixesExcludeTrackerRecords(t *testing.T) {
 	t.Parallel()
-	trackerStarts := []string{"CVE-", "BELL-CVE-", "CGA-"}
+	trackerStarts := []string{"CVE-", "CGA-"}
 	for _, p := range distroCVEPrefixes {
 		trackerStarts = append(trackerStarts, p+"CVE-")
 	}

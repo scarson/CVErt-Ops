@@ -142,6 +142,39 @@ func TestGetCVEFixStatus_SeededCorpus(t *testing.T) {
 		fixStatusPackage(t, rh, "firefox", "redhat", "not_affected")
 	})
 
+	// BellSoft stores Alpaquita data in per-CVE records such as
+	// BELL-CVE-2025-40110, under their own IDs.
+	t.Run("Alpaquita releases from the BELL-CVE tracker record", func(t *testing.T) {
+		status, raw := getCVEJSON(t, ts, token, "/api/v1/cves/CVE-2025-40110/fix-status")
+		if status != http.StatusOK {
+			t.Fatalf("status %d, body %s", status, raw)
+		}
+		var body CVEFixStatus
+		if err := json.Unmarshal(raw, &body); err != nil {
+			t.Fatalf("decode: %v", err)
+		}
+		for eco, fixed := range map[string]string{
+			"Alpaquita:23":     "6.1.161-r0",
+			"Alpaquita:25":     "6.12.57-r0",
+			"Alpaquita:stream": "6.12.55-r0",
+		} {
+			rel := fixStatusRelease(t, body, eco)
+			if rel.Distribution != "Alpaquita" || rel.Status != "fixed" || rel.ListsFixesOnly {
+				t.Errorf("%s = distribution %q, status %s, lists_fixes_only %v; want Alpaquita, fixed, false",
+					eco, rel.Distribution, rel.Status, rel.ListsFixesOnly)
+			}
+			p := fixStatusPackage(t, rel, "linux-lts", "osv", "fixed")
+			if p.PackageKind != "source" || p.FixedVersion == nil || *p.FixedVersion != fixed ||
+				!slices.Equal(p.AdvisoryIDs, []string{"BELL-CVE-2025-40110"}) {
+				t.Errorf("%s linux-lts = %+v, want a source package fixed in %s by BELL-CVE-2025-40110", eco, p, fixed)
+			}
+			// A tracker record's published date is the CVE's, not the fix's.
+			if p.FixedAtSource == nil || *p.FixedAtSource != "first_seen" {
+				t.Errorf("%s linux-lts fixed_at_source = %v, want first_seen", eco, p.FixedAtSource)
+			}
+		}
+	})
+
 	t.Run("CVE with no distribution data", func(t *testing.T) {
 		status, raw := getCVEJSON(t, ts, token, "/api/v1/cves/CVE-2024-23897/fix-status")
 		if status != http.StatusOK {

@@ -1812,7 +1812,7 @@
             ]
           },
           "stale": {
-            "description": "True when the KEV or EPSS feed has not succeeded within 3 days, or the stored EPSS scores are from a model run more than 3 days old; priority tiers then rest on old exploitation data. Does not affect data_complete or feeds.",
+            "description": "True when the KEV or EPSS feed has not succeeded within 3 days, or the stored EPSS scores are from a model run more than 3 days old or of unknown date; priority tiers then rest on old exploitation data. Does not affect data_complete or feeds.",
             "type": "boolean"
           }
         },
@@ -1962,7 +1962,7 @@
             "type": "integer"
           },
           "priority": {
-            "description": "The highest priority among all of the item's affected advisories, listed or not. Null when no advisory reports the version affected.",
+            "description": "The highest priority (kev_ransomware, kev, epss_high, other, highest first) among all of the item's affected advisories, listed or not. Null when no advisory reports the version affected.",
             "enum": [
               "kev_ransomware",
               "kev",
@@ -2091,7 +2091,7 @@
             "type": "string"
           },
           "epss_threshold": {
-            "description": "EPSS score at or above which an affected advisory not in CISA KEV is epss_high. Greater than 0 and at most 1; omitted or null means the default, 0.1.",
+            "description": "EPSS score at or above which an affected advisory not in CISA KEV is epss_high. Greater than 0 and at most 1; default 0.1.",
             "exclusiveMinimum": 0,
             "format": "double",
             "maximum": 1,

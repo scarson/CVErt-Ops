@@ -2563,7 +2563,7 @@ export interface components {
              * @description When the CISA KEV feed last succeeded; null if never.
              */
             kev_last_success_at: string | null;
-            /** @description True when the KEV or EPSS feed has not succeeded within 3 days, or the stored EPSS scores are from a model run more than 3 days old; priority tiers then rest on old exploitation data. Does not affect data_complete or feeds. */
+            /** @description True when the KEV or EPSS feed has not succeeded within 3 days, or the stored EPSS scores are from a model run more than 3 days old or of unknown date; priority tiers then rest on old exploitation data. Does not affect data_complete or feeds. */
             stale: boolean;
         };
         CheckFeedStatus: {
@@ -2621,7 +2621,7 @@ export interface components {
              */
             index: number;
             /**
-             * @description The highest priority among all of the item's affected advisories, listed or not. Null when no advisory reports the version affected.
+             * @description The highest priority (kev_ransomware, kev, epss_high, other, highest first) among all of the item's affected advisories, listed or not. Null when no advisory reports the version affected.
              * @enum {string|null}
              */
             priority: "kev_ransomware" | "kev" | "epss_high" | "other" | null;
@@ -2664,7 +2664,7 @@ export interface components {
             readonly $schema?: string;
             /**
              * Format: double
-             * @description EPSS score at or above which an affected advisory not in CISA KEV is epss_high. Greater than 0 and at most 1; omitted or null means the default, 0.1.
+             * @description EPSS score at or above which an affected advisory not in CISA KEV is epss_high. Greater than 0 and at most 1; default 0.1.
              */
             epss_threshold?: number;
             /** @description The components to check, answered in this order. An item that cannot be read is answered with status invalid; the others are still answered. */

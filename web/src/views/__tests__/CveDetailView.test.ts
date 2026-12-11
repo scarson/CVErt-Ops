@@ -552,6 +552,24 @@ describe('CveDetailView', () => {
       expect(wrapper.text()).not.toContain('Loading sources')
       expect(wrapper.text()).toContain('No source data available')
     })
+
+    it('stops loading sources when the sources request throws', async () => {
+      mockGET.mockImplementation((path: string) => {
+        if (path === '/cves/{cve_id}') {
+          return Promise.resolve({ data: makeCVEDetail(), error: undefined })
+        }
+        if (path === '/cves/{cve_id}/sources') {
+          return Promise.reject(new Error('response body is not JSON'))
+        }
+        return Promise.resolve({ data: makeFixStatus(), error: undefined })
+      })
+      const wrapper = await mountView()
+      await flushPromises()
+
+      expect(wrapper.text()).not.toContain('Loading sources')
+      expect(wrapper.text()).toContain('No source data available')
+      expect(wrapper.text()).toContain('A critical vulnerability in Apache Log4j')
+    })
   })
 
   describe('stale response protection', () => {

@@ -125,14 +125,19 @@ async function fetchSources() {
   const currentFetchId = fetchId
   sourcesLoading.value = true
 
-  const { data } = await client.GET('/cves/{cve_id}/sources', {
-    params: { path: { cve_id: cveId.value } },
-  })
-
-  if (currentFetchId !== fetchId) return
-
-  sources.value = data?.sources ?? []
-  sourcesLoading.value = false
+  // A thrown request (such as a body that is not JSON) shows the empty state, not endless loading.
+  try {
+    const { data } = await client.GET('/cves/{cve_id}/sources', {
+      params: { path: { cve_id: cveId.value } },
+    })
+    if (currentFetchId !== fetchId) return
+    sources.value = data?.sources ?? []
+  } catch {
+    if (currentFetchId !== fetchId) return
+    sources.value = []
+  } finally {
+    if (currentFetchId === fetchId) sourcesLoading.value = false
+  }
 }
 
 async function fetchFixStatus() {

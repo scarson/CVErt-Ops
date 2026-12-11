@@ -55,7 +55,7 @@ The SQL above is a sketch for the schema-review skill; it decides the final form
 ```json
 {
   "cve_id": "CVE-2026-1234",
-  "cve_status": "published",
+  "cve_status": "PUBLISHED",
   "published": "2026-10-01T00:00:00Z",
   "releases": [
     {
@@ -82,6 +82,8 @@ The SQL above is a sketch for the schema-review skill; it decides the final form
   "sources_unavailable": []
 }
 ```
+
+`cve_status` is `cves.status` in the case the feed sent, such as `PUBLISHED` from MITRE; the endpoint does not change its case.
 
 - **Statuses** per package: `fixed`, `fixed_version_unknown` (an OSV range with `last_affected` but no `fixed`: the distribution says which versions are affected but not which one fixes it), `affected_no_fix` (a range with no fixed or last-affected version, from distributions that list unfixed issues), `not_affected`, `fix_deferred`, `will_not_fix`, `out_of_support`, `under_investigation` (the last five from Red Hat `package_state`). Release `status` is the worst of its packages in the order `affected_no_fix`, `under_investigation`, `fix_deferred`, `will_not_fix`, `out_of_support`, `fixed_version_unknown`, `fixed`, `not_affected`.
 - **Package entries are per source.** Red Hat `package_state` names source packages; OSV rows name binary packages. Do not merge them into one entry by name: each package entry carries `source` (`osv` or `redhat`) and `package_kind` (`binary` or `source`), and the same name from both sources gives two entries.

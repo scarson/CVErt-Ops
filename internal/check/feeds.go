@@ -77,9 +77,10 @@ var walkFinished = map[string]func(cursor []byte) bool{
 }
 
 // ExploitData is how fresh the CISA KEV and EPSS data behind the priority tiers
-// is. EPSSScoreDate is the UTC calendar date (YYYY-MM-DD) of the EPSS model run
-// the last completed EPSS run stored scores from. The run commits scores in
-// batches, so during a run, or after one stops partway, some stored scores can
+// is. EPSSScoreDate is the UTC calendar date (YYYY-MM-DD) of the model run
+// timestamp in the EPSS cursor, which the last successful EPSS run recorded.
+// The feed commits scores in batches and records the cursor only when a run
+// succeeds, so during a run, or after one stops partway, some stored scores can
 // come from a later model run.
 type ExploitData struct {
 	KEVLastSuccessAt  *time.Time `json:"kev_last_success_at"`
@@ -103,8 +104,9 @@ func SyncStateNames() []string {
 // ExploitDataStatus returns the freshness of the KEV and EPSS data from their
 // feed_sync_state rows. The data is stale when the KEV or EPSS feed has no
 // success within exploitDataStaleAfter of now, or when the EPSS cursor's
-// score_date (the model run the stored scores come from) is absent, cannot be
-// read, or is older than that. An EPSS run that re-reads an old score file
+// score_date (the model run timestamp the last successful run recorded) is
+// absent, cannot be read, or is older than that. The full timestamp is
+// compared, not the calendar date EPSSScoreDate reports. An EPSS run that re-reads an old score file
 // succeeds but keeps the old score date, so the score date decides. Rows for
 // other feeds are ignored.
 func ExploitDataStatus(rows []FeedRow, now time.Time) ExploitData {

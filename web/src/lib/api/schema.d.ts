@@ -2555,7 +2555,7 @@ export interface components {
             epss_last_success_at: string | null;
             /**
              * Format: date
-             * @description Date of the EPSS model run whose scores the last completed EPSS run stored; null if unknown. The EPSS feed writes scores in batches, so while a run is in progress, or after one stops partway, some stored scores can come from a later model run.
+             * @description UTC date of the EPSS model run timestamp recorded in the EPSS cursor by the last successful EPSS run; null if unknown. The EPSS feed writes scores in batches and records the cursor only when a run succeeds, so while a run is in progress, or after one stops partway, some stored scores can come from a later model run.
              */
             epss_score_date: string | null;
             /**
@@ -2563,7 +2563,7 @@ export interface components {
              * @description When the CISA KEV feed last succeeded; null if never.
              */
             kev_last_success_at: string | null;
-            /** @description True when the KEV or EPSS feed has not succeeded within 3 days, or epss_score_date (the model run of the last completed EPSS run) is unknown or more than 3 days old; priority tiers then rest on old exploitation data. Does not affect data_complete or feeds. */
+            /** @description True when the KEV or EPSS feed has not succeeded within 72 hours, or the EPSS cursor's model run timestamp (whose UTC date is epss_score_date) is unknown or more than 72 hours old; priority tiers then rest on old exploitation data. Does not affect data_complete or feeds. */
             stale: boolean;
         };
         CheckFeedStatus: {

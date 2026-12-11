@@ -681,7 +681,7 @@ func (srv *Server) dryRunHandler(w http.ResponseWriter, r *http.Request) {
 		writeProblem(w, http.StatusServiceUnavailable, "dry-run not available")
 		return
 	}
-	result, err := srv.alertEvaluator.DryRun(r.Context(), id, orgID)
+	result, err := srv.alertEvaluator.DryRun(r.Context(), id, orgID, alert.DryRunOptions{})
 	if err != nil {
 		writeDryRunFailure(w, r, err)
 		return

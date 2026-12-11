@@ -30,8 +30,8 @@ func lookbackRow(cveID, published, severity string, kev bool) dryRunCandidate {
 	return row
 }
 
-// week builds the expected count for the ISO week starting on monday (YYYY-MM-DD).
-func week(monday string, count int) WeekCount {
+// wantWeek builds the expected count for the ISO week starting on monday (YYYY-MM-DD).
+func wantWeek(monday string, count int) WeekCount {
 	return WeekCount{WeekStart: lookbackTime(monday + "T00:00:00Z"), Count: count}
 }
 
@@ -69,7 +69,7 @@ func TestAggregateLookback(t *testing.T) {
 			now:  "2026-12-11T15:00:00Z", // Friday; since is Friday 2026-11-27T15:00Z
 			want: LookbackCounts{
 				Total:      0,
-				PerWeek:    []WeekCount{week("2026-11-23", 0), week("2026-11-30", 0), week("2026-12-07", 0)},
+				PerWeek:    []WeekCount{wantWeek("2026-11-23", 0), wantWeek("2026-11-30", 0), wantWeek("2026-12-07", 0)},
 				BySeverity: SeverityCounts{},
 				InCISAKEV:  0,
 				Samples:    []string{},
@@ -95,7 +95,7 @@ func TestAggregateLookback(t *testing.T) {
 			now:  "2026-12-11T15:00:00Z",
 			want: LookbackCounts{
 				Total:      4,
-				PerWeek:    []WeekCount{week("2026-11-23", 2), week("2026-11-30", 0), week("2026-12-07", 2)},
+				PerWeek:    []WeekCount{wantWeek("2026-11-23", 2), wantWeek("2026-11-30", 0), wantWeek("2026-12-07", 2)},
 				BySeverity: SeverityCounts{High: 2, Medium: 2},
 				InCISAKEV:  1,
 				Samples:    []string{"CVE-2026-0003", "CVE-2026-0011", "CVE-2026-0012", "CVE-2026-0001"},
@@ -118,7 +118,7 @@ func TestAggregateLookback(t *testing.T) {
 			now: "2027-01-06T17:00:00+05:00",
 			want: LookbackCounts{
 				Total:      7,
-				PerWeek:    []WeekCount{week("2026-12-21", 1), week("2026-12-28", 5), week("2027-01-04", 1)},
+				PerWeek:    []WeekCount{wantWeek("2026-12-21", 1), wantWeek("2026-12-28", 5), wantWeek("2027-01-04", 1)},
 				BySeverity: SeverityCounts{Critical: 7},
 				InCISAKEV:  0,
 				Samples: []string{
@@ -138,8 +138,8 @@ func TestAggregateLookback(t *testing.T) {
 			want: LookbackCounts{
 				Total: 2,
 				PerWeek: []WeekCount{
-					week("2026-11-09", 1), week("2026-11-16", 0), week("2026-11-23", 0),
-					week("2026-11-30", 0), week("2026-12-07", 1),
+					wantWeek("2026-11-09", 1), wantWeek("2026-11-16", 0), wantWeek("2026-11-23", 0),
+					wantWeek("2026-11-30", 0), wantWeek("2026-12-07", 1),
 				},
 				BySeverity: SeverityCounts{Low: 2},
 				InCISAKEV:  1,
@@ -167,7 +167,7 @@ func TestAggregateLookback(t *testing.T) {
 			now:  "2026-12-11T15:00:00Z",
 			want: LookbackCounts{
 				Total:      9,
-				PerWeek:    []WeekCount{week("2026-11-23", 0), week("2026-11-30", 9), week("2026-12-07", 0)},
+				PerWeek:    []WeekCount{wantWeek("2026-11-23", 0), wantWeek("2026-11-30", 9), wantWeek("2026-12-07", 0)},
 				BySeverity: SeverityCounts{Critical: 2, High: 1, Medium: 1, Low: 1, None: 1, Unknown: 3},
 				InCISAKEV:  2,
 				Samples: []string{
@@ -198,7 +198,7 @@ func TestAggregateLookback(t *testing.T) {
 			now:  "2026-12-11T15:00:00Z",
 			want: LookbackCounts{
 				Total:      12,
-				PerWeek:    []WeekCount{week("2026-11-23", 0), week("2026-11-30", 5), week("2026-12-07", 7)},
+				PerWeek:    []WeekCount{wantWeek("2026-11-23", 0), wantWeek("2026-11-30", 5), wantWeek("2026-12-07", 7)},
 				BySeverity: SeverityCounts{Unknown: 12},
 				InCISAKEV:  0,
 				Samples: []string{
@@ -215,7 +215,7 @@ func TestAggregateLookback(t *testing.T) {
 			since := lookbackSince(now, tc.days)
 			input := slices.Clone(tc.rows)
 
-			got := aggregateLookback(tc.rows, tc.days, since, now)
+			got := aggregateLookback(tc.rows, tc.days, now)
 
 			if got == nil {
 				t.Fatal("aggregateLookback returned nil")
@@ -245,6 +245,23 @@ func TestAggregateLookback(t *testing.T) {
 				t.Error("aggregateLookback reordered or changed its input rows")
 			}
 		})
+	}
+}
+
+// TestAggregateLookback_ReversedWindow checks a negative days, whose window starts
+// after now, counts nothing instead of panicking.
+func TestAggregateLookback_ReversedWindow(t *testing.T) {
+	now := lookbackTime("2026-12-11T15:00:00Z")
+	rows := []dryRunCandidate{
+		lookbackRow("CVE-2026-0001", "2026-12-11T15:00:00Z", "high", true),
+		lookbackRow("CVE-2026-0002", "2026-12-20T00:00:00Z", "high", true),
+	}
+
+	got := aggregateLookback(rows, -14, now)
+
+	want := LookbackCounts{PerWeek: []WeekCount{}, Samples: []string{}}
+	if got == nil || got.Counts == nil || !reflect.DeepEqual(*got.Counts, want) {
+		t.Fatalf("aggregateLookback with days -14 = %+v, want counts %+v", got, want)
 	}
 }
 

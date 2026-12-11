@@ -1,13 +1,18 @@
-// ABOUTME: Dry-run look-back aggregation: counts a rule's current matches published in a window.
+// ABOUTME: Dry-run look-back: queries and counts a rule's current matches published in a window.
 // ABOUTME: Buckets matches by ISO week, severity and CISA KEV, and picks the newest as samples.
 package alert
 
 import (
 	"cmp"
+	"context"
 	"database/sql"
 	"slices"
 	"strings"
 	"time"
+
+	sq "github.com/Masterminds/squirrel"
+
+	"github.com/scarson/cvert-ops/internal/alert/dsl"
 )
 
 // LookbackBasis states what a look-back counts: CVEs that match the rule on current
@@ -15,8 +20,12 @@ import (
 // CVE's past field values, so the look-back is an estimate, not a replay.
 const LookbackBasis = "current_data_published_in_window"
 
-// lookbackSampleLimit is the most CVE IDs a look-back reports as samples.
-const lookbackSampleLimit = 10
+// dryRunSampleLimit is the most CVE IDs a dry-run reports as samples, in its
+// whole-corpus part and in its look-back.
+const dryRunSampleLimit = 10
+
+// isoWeek is the length of an ISO week.
+const isoWeek = 7 * 24 * time.Hour
 
 // dryRunCandidate is a candidate row of the dry-run query: the fields post-filters
 // read, plus the fields the look-back aggregates.
@@ -63,20 +72,61 @@ type SeverityCounts struct {
 	Unknown  int
 }
 
+// dryRunLookback evaluates compiled over the look-back window of days days that ends
+// at the evaluator's clock, read once, in tx. The candidate query adds
+// cves.date_published >= since to the rule's predicate; the regex post-filters and the
+// window's end at now apply in Go. Over the candidate cap it reports partial with no
+// counts (fail closed).
+func (e *Evaluator) dryRunLookback(ctx context.Context, tx *sql.Tx, compiled *dsl.CompiledRule, days int) (*LookbackResult, error) {
+	now := e.now()
+	since := lookbackSince(now, days)
+	query, args, err := candidateSelect(compiled, nil, lookbackColumns, sq.Expr("cves.date_published >= ?", since))
+	if err != nil {
+		return nil, err
+	}
+	candidates, partial, err := runCandidateQuery(ctx, tx, e.log, compiled.RuleID, query, args,
+		func(rows *sql.Rows) (dryRunCandidate, error) {
+			var c dryRunCandidate
+			err := rows.Scan(&c.CVEID, &c.MaterialHash, &c.Description, &c.DatePublished, &c.Severity, &c.InCISAKEV)
+			return c, err
+		})
+	if err != nil {
+		return nil, err
+	}
+	if partial {
+		return &LookbackResult{Days: days, Since: since, Basis: LookbackBasis, Partial: true}, nil
+	}
+	matched := dsl.ApplyPostFilters(candidates, compiled.PostFilters, compiled.Logic)
+	return aggregateLookback(matched, days, now), nil
+}
+
+// lookbackColumns are the columns of a look-back candidate row, in the order
+// dryRunLookback scans them into a dryRunCandidate.
+var lookbackColumns = slices.Concat(candidateColumns, []string{
+	"cves.date_published",
+	"cves.severity",
+	"cves.in_cisa_kev",
+})
+
 // lookbackSince returns the start of a look-back window of days days ending at now, in UTC.
 func lookbackSince(now time.Time, days int) time.Time {
 	return now.UTC().Add(-time.Duration(days) * 24 * time.Hour)
 }
 
-// aggregateLookback counts the matched rows whose date_published lies in [since, now].
-// matched must already have passed the rule's post-filters. Rows with a NULL
-// date_published, or one outside the window, are not counted. matched is not modified.
-func aggregateLookback(matched []dryRunCandidate, days int, since, now time.Time) *LookbackResult {
-	since = since.UTC()
+// aggregateLookback counts the matched rows whose date_published lies in the window
+// [lookbackSince(now, days), now]. matched must already have passed the rule's
+// post-filters. Rows with a NULL date_published, or one outside the window, are not
+// counted. matched is not modified. A negative days gives a window that starts after
+// now, which has no weeks and counts nothing.
+func aggregateLookback(matched []dryRunCandidate, days int, now time.Time) *LookbackResult {
+	since := lookbackSince(now, days)
 	now = now.UTC()
 
 	firstWeek := isoWeekStart(since)
-	weekCount := int(isoWeekStart(now).Sub(firstWeek)/(7*24*time.Hour)) + 1
+	weekCount := int(isoWeekStart(now).Sub(firstWeek)/isoWeek) + 1
+	if since.After(now) {
+		weekCount = 0
+	}
 	perWeek := make([]WeekCount, weekCount)
 	for i := range perWeek {
 		perWeek[i].WeekStart = firstWeek.AddDate(0, 0, 7*i)
@@ -94,7 +144,7 @@ func aggregateLookback(matched []dryRunCandidate, days int, since, now time.Time
 		}
 		inWindow = append(inWindow, row)
 		counts.Total++
-		perWeek[int(isoWeekStart(published).Sub(firstWeek)/(7*24*time.Hour))].Count++
+		perWeek[int(isoWeekStart(published).Sub(firstWeek)/isoWeek)].Count++
 		counts.BySeverity.add(row.Severity)
 		if row.InCISAKEV {
 			counts.InCISAKEV++
@@ -107,8 +157,8 @@ func aggregateLookback(matched []dryRunCandidate, days int, since, now time.Time
 		}
 		return cmp.Compare(b.CVEID, a.CVEID)
 	})
-	counts.Samples = make([]string, 0, min(len(inWindow), lookbackSampleLimit))
-	for _, row := range inWindow[:min(len(inWindow), lookbackSampleLimit)] {
+	counts.Samples = make([]string, 0, min(len(inWindow), dryRunSampleLimit))
+	for _, row := range inWindow[:min(len(inWindow), dryRunSampleLimit)] {
 		counts.Samples = append(counts.Samples, row.CVEID)
 	}
 

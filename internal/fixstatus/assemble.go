@@ -64,7 +64,8 @@ type Input struct {
 	// per-CVE tracker records (check.TrackerIDsFor), withdrawn rows included.
 	OSVSources []SourceRow
 	// RedHatEnrichment is the Red Hat cve_vendor_enrichment row's enrichment
-	// JSON; nil or empty when the CVE has no such row.
+	// JSON; nil or empty when the CVE has no such row, or when its Red Hat
+	// cve_sources rows are all withdrawn (LiveRedHatEnrichment).
 	RedHatEnrichment []byte
 	// FirstSeen are the cve_fix_first_seen rows of the CVE and of its tracker
 	// records.
@@ -369,6 +370,25 @@ func addRedHat(es entries, raw []byte) bool {
 		es.add(redHatKey(eco, ps.PackageName, FromRedHatFixState(ps.FixState), ""), ps.PackageName, "", nil)
 	}
 	return true
+}
+
+// LiveRedHatEnrichment returns a CVE's Red Hat enrichment JSON for Input, given
+// the CVE's Red Hat cve_sources rows. It returns nil when there are rows and every
+// one is withdrawn: the merge leaves withdrawn rows out, and the merge writes the
+// enrichment whether or not the row is withdrawn. A row whose JSON cannot be
+// parsed is not known to be withdrawn, so it keeps the enrichment. With no rows
+// the enrichment is returned unchanged.
+func LiveRedHatEnrichment(rows []SourceRow, enrichment []byte) []byte {
+	if len(rows) == 0 {
+		return enrichment
+	}
+	for _, row := range rows {
+		var patch feed.CanonicalPatch
+		if err := json.Unmarshal(row.NormalizedJSON, &patch); err != nil || !patch.IsWithdrawn {
+			return enrichment
+		}
+	}
+	return nil
 }
 
 // redHatKey returns the entry key of a Red Hat statement about package name.

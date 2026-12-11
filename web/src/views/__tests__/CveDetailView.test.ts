@@ -557,6 +557,20 @@ describe('CveDetailView', () => {
       expect(wrapper.text()).toContain('Failed to load CVE')
     })
 
+    it('shows the error message when the CVE request throws', async () => {
+      mockGET.mockImplementation((path: string) => {
+        if (path === '/cves/{cve_id}') {
+          return Promise.reject(new Error('response body is not JSON'))
+        }
+        return Promise.resolve({ data: undefined, error: { status: 404 } })
+      })
+      const wrapper = await mountView()
+      await flushPromises()
+
+      expect(wrapper.text()).not.toContain('Loading CVE details')
+      expect(wrapper.text()).toContain('Failed to load CVE details. Please try again.')
+    })
+
     it('stops loading sources on network failure', async () => {
       mockGET.mockImplementation((path: string) => {
         if (path === '/cves/{cve_id}') {

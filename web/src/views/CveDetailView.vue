@@ -91,24 +91,27 @@ async function fetchCve() {
   error.value = ''
   notFound.value = false
 
-  const { data, error: apiError } = await client.GET('/cves/{cve_id}', {
-    params: { path: { cve_id: cveId.value } },
-  })
-
-  if (currentFetchId !== fetchId) return
-
-  if (apiError || !data) {
-    loading.value = false
-    if (apiError && 'status' in apiError && apiError.status === 404) {
-      notFound.value = true
-    } else {
-      error.value = 'Failed to load CVE details. Please try again.'
+  // A thrown request shows the error state, not endless loading.
+  try {
+    const { data, error: apiError } = await client.GET('/cves/{cve_id}', {
+      params: { path: { cve_id: cveId.value } },
+    })
+    if (currentFetchId !== fetchId) return
+    if (apiError || !data) {
+      if (apiError && 'status' in apiError && apiError.status === 404) {
+        notFound.value = true
+      } else {
+        error.value = 'Failed to load CVE details. Please try again.'
+      }
+      return
     }
-    return
+    cve.value = data
+  } catch {
+    if (currentFetchId !== fetchId) return
+    error.value = 'Failed to load CVE details. Please try again.'
+  } finally {
+    if (currentFetchId === fetchId) loading.value = false
   }
-
-  cve.value = data
-  loading.value = false
 }
 
 async function fetchSources() {

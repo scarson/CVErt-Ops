@@ -200,7 +200,8 @@ func TestIngest_RenameMovesFixFirstSeen(t *testing.T) {
 
 // When an advisory stored under its native ID gains the alias of a CVE that is
 // already stored, its fixes join the CVE's. A fix both hold keeps the earlier
-// sighting, and a sighting from before tracking began counts as the earliest.
+// sighting, and a sighting from before tracking began counts as the earliest. When
+// both sightings are from before tracking began, the target's row is left as it is.
 func TestIngest_CollisionMovesFixFirstSeenKeepingEarliest(t *testing.T) {
 	t.Parallel()
 	s := testutil.NewTestDB(t)
@@ -209,11 +210,11 @@ func TestIngest_CollisionMovesFixFirstSeenKeepingEarliest(t *testing.T) {
 		return feed.AffectedPackage{Ecosystem: "Debian:12", PackageName: name, Introduced: "0", Fixed: "1.0-1"}
 	}
 	oldAdvisory := feed.CanonicalPatch{CVEID: native, SourceID: native, AffectedPackages: []feed.AffectedPackage{
-		fix("null-old"), fix("Earlier-Old"), fix("earlier-target"), fix("null-target"), fix("only-old"),
+		fix("null-old"), fix("Earlier-Old"), fix("earlier-target"), fix("null-target"), fix("only-old"), fix("Both-Null"),
 	}}
 	mustIngest(t, s, oldAdvisory, "osv")
 	mustIngest(t, s, feed.CanonicalPatch{CVEID: cve, SourceID: "DEBIAN-" + cve, AffectedPackages: []feed.AffectedPackage{
-		fix("null-old"), fix("earlier-old"), fix("earlier-target"), fix("null-target"), fix("only-target"),
+		fix("null-old"), fix("earlier-old"), fix("earlier-target"), fix("null-target"), fix("only-target"), fix("both-null"),
 	}}, "osv")
 
 	t2020 := sql.NullTime{Time: time.Date(2020, 1, 1, 0, 0, 0, 0, time.UTC), Valid: true}
@@ -233,6 +234,8 @@ func TestIngest_CollisionMovesFixFirstSeenKeepingEarliest(t *testing.T) {
 		{cve, "null-target", sql.NullTime{}},
 		{native, "only-old", t2022},
 		{cve, "only-target", t2021},
+		{native, "Both-Null", sql.NullTime{}},
+		{cve, "both-null", sql.NullTime{}},
 	} {
 		setFixFirstSeen(t, s, set.cveID, set.name, set.at)
 	}
@@ -254,6 +257,7 @@ func TestIngest_CollisionMovesFixFirstSeenKeepingEarliest(t *testing.T) {
 		"null-target":    {},
 		"only-old":       t2022,
 		"only-target":    t2021,
+		"both-null":      {}, // neither sighting is earlier, so the target's spelling stays
 	}
 	if len(got) != len(want) {
 		t.Errorf("rows %v, want %v", got, want)

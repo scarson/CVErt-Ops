@@ -679,6 +679,7 @@ func TestIngest_LongPackageNameIsLeftOut(t *testing.T) {
 		Status: "published",
 		AffectedPackages: []feed.AffectedPackage{
 			{Ecosystem: "npm", PackageName: randomText(t, 4096, 'а', 32), Fixed: "1.0.0"},
+			{Ecosystem: "Debian:12", PackageName: randomText(t, 4096, 'а', 32), Fixed: "1.0"},
 			{Ecosystem: "npm", PackageName: "lodash", Fixed: "4.17.21"},
 		},
 	}
@@ -692,6 +693,10 @@ func TestIngest_LongPackageNameIsLeftOut(t *testing.T) {
 	}
 	if len(pkgs) != 1 || pkgs[0].PackageName != "lodash" {
 		t.Errorf("stored %d packages, want only lodash", len(pkgs))
+	}
+	// The distribution fix of the left-out range is not recorded either.
+	if fixes := fixFirstSeenRows(t, s, cveID); len(fixes) != 0 {
+		t.Errorf("recorded %d fix first-seen rows, want none for a left-out range", len(fixes))
 	}
 	if got := logs.String(); !strings.Contains(got, "level=WARN") ||
 		!strings.Contains(got, "package name too long to index") ||

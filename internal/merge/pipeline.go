@@ -278,9 +278,9 @@ func canonicalize(ctx context.Context, q *generated.Queries, cveID string) error
 		}
 	}
 
-	// Record the first sighting of each distribution fix. Existing rows are never
-	// changed, so a fix keeps the date of the first merge that showed it, even after
-	// its sources stop listing it.
+	// Record the first sighting of each distribution fix. This insert never changes
+	// an existing row, so a fix keeps the date of the first merge that showed it,
+	// even after its sources stop listing it.
 	if fixes := fixFirstSeenParams(cveID, stored); len(fixes.FixedVersions) > 0 {
 		if err := q.InsertCVEFixFirstSeen(ctx, fixes); err != nil {
 			return fmt.Errorf("merge: record fix first seen: %w", err)
@@ -528,6 +528,10 @@ func bindAdvisoryToCVE(ctx context.Context, tx *sql.Tx, q *generated.Queries, pa
 		return nil
 	}
 
+	// Only the advisory's row moves. Its distribution fixes that the new ID does not
+	// hold yet are recorded there with this merge's time, because cve_fix_first_seen
+	// rows carry no source and cannot be attributed to the moved advisory. The old ID
+	// keeps its rows.
 	if err := q.DeleteCVESource(ctx, generated.DeleteCVESourceParams{
 		CveID: oldCVEID, SourceName: sourceName, SourceID: sourceID,
 	}); err != nil {

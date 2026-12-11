@@ -98,55 +98,48 @@ func SeedCorpus(t *testing.T, db *TestDB) SeedStats {
 	return stats
 }
 
+// goldenFetchers are the feeds whose golden patches GoldenPatch and GoldenAdvisory
+// can return.
+var goldenFetchers = map[string]func(t *testing.T, projectRoot string) []feed.CanonicalPatch{
+	"nvd":   fetchNVDGolden,
+	"mitre": fetchMITREGolden,
+	"kev":   fetchKEVGolden,
+	"osv":   fetchOSVGolden,
+}
+
 // GoldenPatch returns the patch one adapter builds for one CVE from its golden
 // fixtures, for tests that need a real record but not the whole corpus.
-// Supported feeds are "nvd", "mitre" and "kev".
+// Supported feeds are "nvd", "mitre", "kev" and "osv". OSV publishes several
+// advisories about one CVE; GoldenAdvisory picks one of them.
 func GoldenPatch(t *testing.T, feedName, cveID string) feed.CanonicalPatch {
 	t.Helper()
-	_, thisFile, _, _ := runtime.Caller(0)
-	projectRoot := filepath.Join(filepath.Dir(thisFile), "..", "..")
-
-	var patches []feed.CanonicalPatch
-	switch feedName {
-	case "nvd":
-		patches = fetchNVDGolden(t, projectRoot)
-	case "mitre":
-		patches = fetchMITREGolden(t, projectRoot)
-	case "kev":
-		patches = fetchKEVGolden(t, projectRoot)
-	default:
-		t.Fatalf("GoldenPatch: unsupported feed %q", feedName)
-	}
-	for _, p := range patches {
-		if p.CVEID == cveID {
-			return p
-		}
-	}
-	t.Fatalf("GoldenPatch: %s missing from %s golden fixtures", cveID, feedName)
-	return feed.CanonicalPatch{}
+	return goldenPatchWhere(t, "GoldenPatch", feedName, cveID, func(p feed.CanonicalPatch) string { return p.CVEID })
 }
 
 // GoldenAdvisory returns the patch one adapter builds for one advisory, named by
-// its source ID, from its golden fixtures. It serves feeds that publish several
-// advisories about one CVE. Supported feeds are "osv".
+// its source ID, from its golden fixtures. Supported feeds are as for GoldenPatch.
 func GoldenAdvisory(t *testing.T, feedName, sourceID string) feed.CanonicalPatch {
+	t.Helper()
+	return goldenPatchWhere(t, "GoldenAdvisory", feedName, sourceID, func(p feed.CanonicalPatch) string { return p.SourceID })
+}
+
+// goldenPatchWhere returns the first golden patch of a feed whose key is id, and
+// fails the test, naming caller, when the feed or the patch is missing.
+func goldenPatchWhere(t *testing.T, caller, feedName, id string, key func(feed.CanonicalPatch) string) feed.CanonicalPatch {
 	t.Helper()
 	_, thisFile, _, _ := runtime.Caller(0)
 	projectRoot := filepath.Join(filepath.Dir(thisFile), "..", "..")
 
-	var patches []feed.CanonicalPatch
-	switch feedName {
-	case "osv":
-		patches = fetchOSVGolden(t, projectRoot)
-	default:
-		t.Fatalf("GoldenAdvisory: unsupported feed %q", feedName)
+	fetch, ok := goldenFetchers[feedName]
+	if !ok {
+		t.Fatalf("%s: unsupported feed %q", caller, feedName)
 	}
-	for _, p := range patches {
-		if p.SourceID == sourceID {
+	for _, p := range fetch(t, projectRoot) {
+		if key(p) == id {
 			return p
 		}
 	}
-	t.Fatalf("GoldenAdvisory: %s missing from %s golden fixtures", sourceID, feedName)
+	t.Fatalf("%s: %s missing from %s golden fixtures", caller, id, feedName)
 	return feed.CanonicalPatch{}
 }
 

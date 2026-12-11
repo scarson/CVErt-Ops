@@ -108,40 +108,62 @@ func alertRuleToEntry(r store.AlertRuleRow) alertRuleEntry {
 	}
 }
 
-// parseDSL builds a DSL Rule from logic and raw conditions JSON, validates it,
-// and returns the rule and compiled metadata. Returns a 422 error if invalid.
-// onInvalid is called with the validation errors before returning.
+// dslMeta is the EPSS metadata Validate reports for a rule.
 type dslMeta struct {
 	hasEPSS    bool
 	isEPSSOnly bool
 }
 
+// parseDSL builds a DSL Rule from logic and raw conditions JSON, validates it,
+// and returns the rule, its metadata and the validation errors. A structural parse
+// error is returned as a validation error: located at its condition and key for an
+// unknown key, and about the conditions as a whole (Index -1) otherwise, as create,
+// update and validate report it. err is a failure to build the payload.
 func parseDSL(logic string, conditionsJSON json.RawMessage, watchlistCount int) (dsl.Rule, dslMeta, []dsl.ValidationError, error) {
-	// Build the full DSL payload for Parse.
+	rule, parseErr, err := parseRule(logic, conditionsJSON)
+	if err != nil {
+		return dsl.Rule{}, dslMeta{}, nil, err
+	}
+	if parseErr != nil {
+		valErr := parseErrorValidation(parseErr)
+		if _, ok := errors.AsType[*dsl.ConditionDecodeError](parseErr); ok {
+			valErr.Index, valErr.Field = -1, ""
+		}
+		return dsl.Rule{}, dslMeta{}, []dsl.ValidationError{valErr}, nil
+	}
+	errs, hasEPSS, isEPSSOnly := dsl.Validate(rule, watchlistCount > 0)
+	return rule, dslMeta{hasEPSS: hasEPSS, isEPSSOnly: isEPSSOnly}, errs, nil
+}
+
+// parseRule builds the DSL payload from logic and raw conditions JSON and parses it.
+// parseErr is dsl.Parse's structural error; err is a failure to build the payload.
+func parseRule(logic string, conditionsJSON json.RawMessage) (rule dsl.Rule, parseErr, err error) {
 	type rulePayload struct {
 		Logic      string          `json:"logic"`
 		Conditions json.RawMessage `json:"conditions"`
 	}
 	raw, err := json.Marshal(rulePayload{Logic: logic, Conditions: conditionsJSON})
 	if err != nil {
-		return dsl.Rule{}, dslMeta{}, nil, err
+		return dsl.Rule{}, nil, err
 	}
-	rule, err := dsl.Parse(raw)
+	rule, parseErr = dsl.Parse(raw)
+	return rule, parseErr, nil
+}
+
+// parseErrorValidation converts a dsl.Parse error to a blocking validation error at
+// the condition, and the condition member, that the decoder names. A key the
+// condition does not define is located like the request body's own unknown members,
+// at body.conditions[i].<key>; a member of the wrong JSON type at
+// body.conditions[i].<key>, and a condition that is not an object at
+// body.conditions[i]. Any other error is about the conditions as a whole (Index -1).
+func parseErrorValidation(err error) dsl.ValidationError {
 	if unknown, ok := errors.AsType[*dsl.UnknownKeyError](err); ok && unknown.Index >= 0 {
-		// A key the condition does not define: located like the request body's
-		// own unknown members, at body.conditions[i].<key>.
-		return dsl.Rule{}, dslMeta{}, []dsl.ValidationError{
-			{Index: unknown.Index, Field: unknown.Key, Message: validation.MsgUnexpectedProperty, Severity: "error"},
-		}, nil
+		return dsl.ValidationError{Index: unknown.Index, Field: unknown.Key, Message: validation.MsgUnexpectedProperty, Severity: "error"}
 	}
-	if err != nil {
-		// Structural parse error — return as a validation error.
-		return dsl.Rule{}, dslMeta{}, []dsl.ValidationError{
-			{Index: -1, Field: "", Message: err.Error(), Severity: "error"},
-		}, nil
+	if decodeErr, ok := errors.AsType[*dsl.ConditionDecodeError](err); ok {
+		return dsl.ValidationError{Index: decodeErr.Index, Field: decodeErr.Key, Message: err.Error(), Severity: "error"}
 	}
-	errs, hasEPSS, isEPSSOnly := dsl.Validate(rule, watchlistCount > 0)
-	return rule, dslMeta{hasEPSS: hasEPSS, isEPSSOnly: isEPSSOnly}, errs, nil
+	return dsl.ValidationError{Index: -1, Field: "", Message: err.Error(), Severity: "error"}
 }
 
 // hasBlockingErrors returns true if any validation error has severity "error".
@@ -850,11 +872,17 @@ func (srv *Server) dryRunUnsavedRuleHandler(w http.ResponseWriter, r *http.Reque
 			&huma.ErrorDetail{Message: `logic must be "and" or "or"`, Location: "body.logic"})
 		return
 	}
-	rule, _, valErrs, err := parseDSL(req.Logic, req.Conditions, len(wlUUIDs))
+	rule, parseErr, err := parseRule(req.Logic, req.Conditions)
 	if err != nil {
 		writeProblemWithErrors(w, http.StatusUnprocessableEntity, "invalid DSL",
 			&huma.ErrorDetail{Message: "invalid DSL", Location: "body.conditions"})
 		return
+	}
+	var valErrs []dsl.ValidationError
+	if parseErr != nil {
+		valErrs = []dsl.ValidationError{parseErrorValidation(parseErr)}
+	} else {
+		valErrs, _, _ = dsl.Validate(rule, len(wlUUIDs) > 0)
 	}
 	if details := dslErrorDetails(valErrs); len(details) > 0 {
 		writeProblemWithErrors(w, http.StatusUnprocessableEntity, "alert rule DSL validation failed", details...)

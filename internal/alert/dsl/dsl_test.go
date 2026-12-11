@@ -4,6 +4,7 @@ package dsl_test
 
 import (
 	"encoding/json"
+	jsonv2 "encoding/json/v2"
 	"errors"
 	"fmt"
 	"reflect"
@@ -143,6 +144,64 @@ func TestParse_ObjectValueKeysNotChecked(t *testing.T) {
 	if _, err := dsl.Parse([]byte(data)); err != nil {
 		t.Fatalf("Parse: %v", err)
 	}
+}
+
+// TestParse_ConditionDecodeError verifies that a condition whose JSON does not
+// decode into the DSL's types is refused with the condition's index, and the key
+// when the decoder names one, taken from the decoder's JSON Pointer. The message is
+// the invalid-JSON message, and the decoder's error stays in the chain.
+func TestParse_ConditionDecodeError(t *testing.T) {
+	t.Parallel()
+	const first = `{"field":"severity","operator":"eq","value":"critical"}`
+	tests := []struct {
+		name      string
+		parse     func([]byte) error
+		data      string
+		wantIndex int
+		wantKey   string
+	}{
+		{"Parse: wrong-typed operator", parseErr, `{"logic":"and","conditions":[` + first + `,{"field":"severity","operator":5,"value":"high"}]}`, 1, "operator"},
+		{"Parse: wrong-typed field", parseErr, `{"logic":"and","conditions":[{"field":true,"operator":"eq","value":"high"}]}`, 0, "field"},
+		{"Parse: condition not an object", parseErr, `{"logic":"and","conditions":[` + first + `,5]}`, 1, ""},
+		{"ParseConditions: wrong-typed operator", parseConditionsErr, `[` + first + `,{"field":"severity","operator":5,"value":"high"}]`, 1, "operator"},
+		{"ParseConditions: condition not an object", parseConditionsErr, `[` + first + `,"x"]`, 1, ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			err := tt.parse([]byte(tt.data))
+			var decodeErr *dsl.ConditionDecodeError
+			if !errors.As(err, &decodeErr) {
+				t.Fatalf("error = %v, want *dsl.ConditionDecodeError", err)
+			}
+			if decodeErr.Index != tt.wantIndex || decodeErr.Key != tt.wantKey {
+				t.Errorf("ConditionDecodeError = {Index %d, Key %q}, want {Index %d, Key %q}",
+					decodeErr.Index, decodeErr.Key, tt.wantIndex, tt.wantKey)
+			}
+			if !strings.HasPrefix(err.Error(), "dsl: invalid JSON: json: ") {
+				t.Errorf("error message %q, want the invalid-JSON message", err)
+			}
+			if _, ok := errors.AsType[*jsonv2.SemanticError](err); !ok {
+				t.Errorf("error %v does not hold the decoder's *json.SemanticError", err)
+			}
+		})
+	}
+
+	// A wrong-typed conditions member is not inside a condition.
+	_, err := dsl.Parse([]byte(`{"logic":"and","conditions":{"field":"severity"}}`))
+	if decodeErr, ok := errors.AsType[*dsl.ConditionDecodeError](err); ok || err == nil {
+		t.Errorf("conditions as an object: error = %v (%+v), want an error that is not a *dsl.ConditionDecodeError", err, decodeErr)
+	}
+}
+
+func parseErr(data []byte) error {
+	_, err := dsl.Parse(data)
+	return err
+}
+
+func parseConditionsErr(data []byte) error {
+	_, err := dsl.ParseConditions(data)
+	return err
 }
 
 func TestParse_InvalidJSON(t *testing.T) {

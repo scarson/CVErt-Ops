@@ -102,16 +102,16 @@ func rhState(cpe, pkg, fixState string) map[string]string {
 
 func osvFixed(name, fixed string, at *time.Time, src DateSource, ids ...string) Package {
 	return Package{Name: name, PackageKind: PackageKindBinary, Source: SourceOSV, Status: StatusFixed,
-		FixedVersion: strp(fixed), FixedAt: at, FixedAtSource: srcp(src), AdvisoryIDs: ids}
+		FixedVersion: strp(fixed), FixedAt: at, FixedAtSource: srcp(src), AdvisoryIDs: append([]string{}, ids...)}
 }
 
 func osvUnfixed(name string, status Status, ids ...string) Package {
-	return Package{Name: name, PackageKind: PackageKindBinary, Source: SourceOSV, Status: status, AdvisoryIDs: ids}
+	return Package{Name: name, PackageKind: PackageKindBinary, Source: SourceOSV, Status: status, AdvisoryIDs: append([]string{}, ids...)}
 }
 
 func rhFixed(name, fixed string, at *time.Time, src DateSource, ids ...string) Package {
 	return Package{Name: name, PackageKind: PackageKindSource, Source: SourceRedHat, Status: StatusFixed,
-		FixedVersion: strp(fixed), FixedAt: at, FixedAtSource: srcp(src), AdvisoryIDs: ids}
+		FixedVersion: strp(fixed), FixedAt: at, FixedAtSource: srcp(src), AdvisoryIDs: append([]string{}, ids...)}
 }
 
 func rhStatePkg(name string, status Status) Package {
@@ -143,10 +143,11 @@ func TestAssemble(t *testing.T) {
 	tests := []struct {
 		name  string
 		input func(t *testing.T) Input
-		// releases and unavailable are the expected fields; the CVE fields of
-		// the response are checked against the input in every case.
+		// releases, unavailable and unparsed are the expected fields; the CVE
+		// fields of the response are checked against the input in every case.
 		releases    []Release
 		unavailable []string
+		unparsed    []string
 	}{
 		{
 			name: "fix advisory gives a fixed release dated by the advisory",
@@ -375,6 +376,24 @@ func TestAssemble(t *testing.T) {
 				release("Red Hat:enterprise_linux:9", StatusNotAffected, true, nil, rhStatePkg("openssl", StatusNotAffected)),
 			},
 			unavailable: []string{"osv"},
+			unparsed:    []string{"DSA-5798-1", "DSA-5799-1"},
+		},
+		{
+			name: "OSV row with no JSON is unreadable",
+			input: func(t *testing.T) Input {
+				in := baseInput()
+				in.OSVSources = []SourceRow{
+					{SourceID: "DSA-5797-1", NormalizedJSON: nil},
+					{SourceID: "DSA-5798-1", NormalizedJSON: []byte{}},
+					{SourceID: "DSA-5798-1", NormalizedJSON: []byte(`{`)},
+					osvRow(t, "DSA-5800-1", "2026-10-04T00:00:00Z", fixedRange("Debian:12", "openssl", "3.0.15-1~deb12u1")),
+				}
+				return in
+			},
+			releases: []Release{release("Debian:12", StatusFixed, false, nil,
+				osvFixed("openssl", "3.0.15-1~deb12u1", timep("2026-10-04T00:00:00Z"), DateSourceDistributionAdvisory, "DSA-5800-1"))},
+			unavailable: []string{"osv"},
+			unparsed:    []string{"DSA-5797-1", "DSA-5798-1"},
 		},
 		{
 			name: "unreadable Red Hat enrichment is reported and OSV still answers",
@@ -398,6 +417,7 @@ func TestAssemble(t *testing.T) {
 			},
 			releases:    []Release{},
 			unavailable: []string{"osv", "redhat"},
+			unparsed:    []string{"DSA-5799-1"},
 		},
 		{
 			name: "OSV and Red Hat entries for one package name stay separate",
@@ -520,6 +540,56 @@ func TestAssemble(t *testing.T) {
 			},
 			releases: []Release{},
 		},
+		{
+			// An empty package name is kept, so an unfixed state is never
+			// hidden; an affected_release without a package has no readable
+			// fixed version.
+			name: "Red Hat entries with an empty package name are kept under the empty name",
+			input: func(t *testing.T) Input {
+				in := baseInput()
+				in.RedHatEnrichment = redHatJSON(t,
+					[]map[string]string{rhRelease("cpe:/a:redhat:enterprise_linux:9", "", "RHSA-2026:5001", "2026-10-03T00:00:00Z")},
+					[]map[string]string{rhState("cpe:/o:redhat:enterprise_linux:9", "", "Affected")})
+				return in
+			},
+			releases: []Release{release("Red Hat:enterprise_linux:9", StatusAffectedNoFix, true, intp(30),
+				rhStatePkg("", StatusAffectedNoFix),
+				Package{Name: "", PackageKind: PackageKindSource, Source: SourceRedHat,
+					Status: StatusFixedVersionUnknown, AdvisoryIDs: []string{"RHSA-2026:5001"}})},
+		},
+		{
+			name: "Red Hat release without an advisory has no advisory ID",
+			input: func(t *testing.T) Input {
+				in := baseInput()
+				in.RedHatEnrichment = redHatJSON(t, []map[string]string{
+					rhRelease("cpe:/a:redhat:enterprise_linux:8", "webkit2gtk3-0:2.50.4-1.el8_10", "", "2026-10-08T00:00:00Z"),
+				}, nil)
+				return in
+			},
+			releases: []Release{release("Red Hat:enterprise_linux:8", StatusFixed, true, nil,
+				rhFixed("webkit2gtk3", "0:2.50.4-1.el8_10", timep("2026-10-08T00:00:00Z"), DateSourceDistributionAdvisory))},
+		},
+		{
+			// Packages sort by folded name first, so one package's entries from
+			// both sources sit together whatever their case.
+			name: "packages of one folded name sit together across sources and case",
+			input: func(t *testing.T) Input {
+				in := baseInput()
+				in.OSVSources = []SourceRow{osvRow(t, "RHSA-2026:1001", "2026-10-07T00:00:00Z",
+					fixedRange("Red Hat:enterprise_linux:9::baseos", "OpenSSL", "1:3.0.7-27.el9"),
+					fixedRange("Red Hat:enterprise_linux:9::baseos", "libfoo", "0:1.0-1.el9"))}
+				in.RedHatEnrichment = redHatJSON(t, nil, []map[string]string{
+					rhState("cpe:/o:redhat:enterprise_linux:9::baseos", "openssl", "Fix deferred"),
+					rhState("cpe:/o:redhat:enterprise_linux:9::baseos", "Zlib", "Not affected"),
+				})
+				return in
+			},
+			releases: []Release{release("Red Hat:enterprise_linux:9::baseos", StatusFixDeferred, true, intp(30),
+				osvFixed("libfoo", "0:1.0-1.el9", timep("2026-10-07T00:00:00Z"), DateSourceDistributionAdvisory, "RHSA-2026:1001"),
+				osvFixed("OpenSSL", "1:3.0.7-27.el9", timep("2026-10-07T00:00:00Z"), DateSourceDistributionAdvisory, "RHSA-2026:1001"),
+				rhStatePkg("openssl", StatusFixDeferred),
+				rhStatePkg("Zlib", StatusNotAffected))},
+		},
 	}
 
 	for _, tt := range tests {
@@ -530,7 +600,12 @@ func TestAssemble(t *testing.T) {
 			if unavailable == nil {
 				unavailable = []string{}
 			}
-			want := Response{CVEID: in.CVEID, CVEStatus: in.CVEStatus, Published: in.Published, Releases: tt.releases, SourcesUnavailable: unavailable}
+			unparsed := tt.unparsed
+			if unparsed == nil {
+				unparsed = []string{}
+			}
+			want := Response{CVEID: in.CVEID, CVEStatus: in.CVEStatus, Published: in.Published, Releases: tt.releases,
+				SourcesUnavailable: unavailable, UnparsedSourceIDs: unparsed}
 			assertResponse(t, Assemble(in, testNow), want)
 		})
 	}
@@ -550,7 +625,7 @@ func TestAssembleWithdrawnOrRejectedCVE(t *testing.T) {
 				{SourceID: "DSA-5799-1", NormalizedJSON: []byte(`{`)},
 			}
 			in.RedHatEnrichment = redHatJSON(t, nil, []map[string]string{rhState("cpe:/o:redhat:enterprise_linux:9", "openssl", "Affected")})
-			want := Response{CVEID: testCVE, CVEStatus: strp(status), Published: &testPublished, Releases: []Release{}, SourcesUnavailable: []string{}}
+			want := Response{CVEID: testCVE, CVEStatus: strp(status), Published: &testPublished, Releases: []Release{}, SourcesUnavailable: []string{}, UnparsedSourceIDs: []string{}}
 			assertResponse(t, Assemble(in, testNow), want)
 		})
 	}

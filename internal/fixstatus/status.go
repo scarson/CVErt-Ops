@@ -14,9 +14,11 @@ type Status string
 const (
 	// StatusFixed: a fixed version is known.
 	StatusFixed Status = "fixed"
-	// StatusFixedVersionUnknown: an OSV range has a last affected version but no
-	// fixed version. The distribution says which versions are affected, not which
-	// one fixes it.
+	// StatusFixedVersionUnknown: the fixed version is not known. Either an OSV
+	// range has a last affected version but no fixed version (the distribution
+	// says which versions are affected, not which one fixes it), or Red Hat lists
+	// a fix whose package string cannot be read as name-epoch:version-release
+	// (a container image digest, for example).
 	StatusFixedVersionUnknown Status = "fixed_version_unknown"
 	// StatusAffectedNoFix: affected, with no fixed and no last affected version
 	// (an OSV range from a distribution that lists unfixed issues, or Red Hat's

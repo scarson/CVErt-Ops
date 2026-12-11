@@ -95,6 +95,12 @@ type Response struct {
 	Published          *time.Time `json:"published"`
 	Releases           []Release  `json:"releases"`
 	SourcesUnavailable []string   `json:"sources_unavailable"`
+	// UnparsedSourceIDs are the source_ids of the OSV rows whose JSON could not
+	// be parsed, sorted and without duplicates, for the endpoint to log. It is
+	// not part of the response body. A Red Hat enrichment that cannot be parsed
+	// is not listed here: the CVE has one such row, and sources_unavailable
+	// names it.
+	UnparsedSourceIDs []string `json:"-"`
 }
 
 // Release is the fix status of one distribution release, one ecosystem such as
@@ -151,8 +157,12 @@ type redHatEnrichment struct {
 }
 
 // redHatCPEPrefixes are the CPE prefixes of Red Hat products. The rest of the
-// CPE is the product and release, as OSV's Red Hat ecosystems name them after
-// "Red Hat:" (enterprise_linux:9::baseos).
+// CPE is the product and release, written in the form OSV's Red Hat ecosystems
+// use after "Red Hat:". Red Hat API CPEs usually lack OSV's repository stream
+// ("enterprise_linux:8", where OSV has "enterprise_linux:8::appstream"), so
+// their entries form releases separate from OSV's, and first-seen rows, which
+// the merge records from OSV ranges, rarely match them. The releases are kept
+// separate rather than grouped.
 var redHatCPEPrefixes = []string{"cpe:/o:redhat:", "cpe:/a:redhat:"}
 
 // entryKey identifies one package entry. Entries from different sources are
@@ -202,7 +212,8 @@ func (es entries) add(key entryKey, name, advisoryID string, fixDate *time.Time)
 // ecosystems are ignored, and withdrawn OSV rows contribute nothing, as in the
 // merge. A source whose stored JSON cannot be parsed is named in
 // sources_unavailable, and the rest of the answer is still returned. Releases
-// are ordered by distribution, then release, bytewise; packages by name, then
+// are ordered by distribution, then release, bytewise; packages by folded name,
+// so one package's entries from both sources sit together, then by name,
 // source, status and fixed version.
 func Assemble(in Input, now time.Time) Response {
 	resp := Response{
@@ -211,13 +222,15 @@ func Assemble(in Input, now time.Time) Response {
 		Published:          in.Published,
 		Releases:           []Release{},
 		SourcesUnavailable: []string{},
+		UnparsedSourceIDs:  []string{},
 	}
 	if in.CVEStatus != nil && isRetired(*in.CVEStatus) {
 		return resp
 	}
 
 	es := entries{}
-	if !addOSV(es, in.OSVSources) {
+	resp.UnparsedSourceIDs = addOSV(es, in.OSVSources)
+	if len(resp.UnparsedSourceIDs) > 0 {
 		resp.SourcesUnavailable = append(resp.SourcesUnavailable, string(SourceOSV))
 	}
 	if !addRedHat(es, in.RedHatEnrichment) {
@@ -226,16 +239,18 @@ func Assemble(in Input, now time.Time) Response {
 	slices.Sort(resp.SourcesUnavailable)
 
 	firstSeen := indexFirstSeen(in.FirstSeen)
-	byEcosystem := map[string][]Package{}
+	byEcosystem := map[string][]foldedPackage{}
 	for key, e := range es {
-		byEcosystem[key.ecosystem] = append(byEcosystem[key.ecosystem], buildPackage(key, e, firstSeen))
+		byEcosystem[key.ecosystem] = append(byEcosystem[key.ecosystem], foldedPackage{key.foldedName, buildPackage(key, e, firstSeen)})
 	}
 
-	for eco, pkgs := range byEcosystem {
-		slices.SortFunc(pkgs, comparePackages)
-		statuses := make([]Status, len(pkgs))
-		for i, p := range pkgs {
-			statuses[i] = p.Status
+	for eco, folded := range byEcosystem {
+		slices.SortFunc(folded, comparePackages)
+		pkgs := make([]Package, len(folded))
+		statuses := make([]Status, len(folded))
+		for i, fp := range folded {
+			pkgs[i] = fp.pkg
+			statuses[i] = fp.pkg.Status
 		}
 		status := Worst(statuses)
 		dist, rel := splitEcosystem(eco)
@@ -266,18 +281,19 @@ func isRetired(status string) bool {
 	return s == "rejected" || s == "withdrawn"
 }
 
-// addOSV adds the distribution ranges of the live OSV rows. It returns false if
-// any row's JSON cannot be parsed; the other rows are still added.
+// addOSV adds the distribution ranges of the live OSV rows. It returns the
+// source_ids of the rows whose JSON cannot be parsed (empty JSON included),
+// sorted and without duplicates, never nil; the other rows are still added.
 //
 // A row's published date dates a fix only when the row is a distribution fix
 // advisory (check.IsFixAdvisory). A per-CVE tracker record or a CVE record
 // carries the CVE's date, not the fix's, so it never dates a fix.
-func addOSV(es entries, rows []SourceRow) bool {
-	ok := true
+func addOSV(es entries, rows []SourceRow) []string {
+	unparsed := []string{}
 	for _, row := range rows {
 		var patch feed.CanonicalPatch
 		if err := json.Unmarshal(row.NormalizedJSON, &patch); err != nil {
-			ok = false
+			unparsed = append(unparsed, row.SourceID)
 			continue
 		}
 		if patch.IsWithdrawn {
@@ -305,7 +321,8 @@ func addOSV(es entries, rows []SourceRow) bool {
 			es.add(key, ap.PackageName, row.SourceID, fixDate)
 		}
 	}
-	return ok
+	slices.Sort(unparsed)
+	return slices.Compact(unparsed)
 }
 
 // addRedHat adds the Red Hat enrichment's affected_release and package_state
@@ -335,26 +352,34 @@ func addRedHat(es entries, raw []byte) bool {
 		}
 		name, fixed, ok := parseNEVRA(ar.Package)
 		if !ok {
-			key := entryKey{ecosystem: eco, source: SourceRedHat, foldedName: ecosystem.FoldPackageName(eco, ar.Package), status: StatusFixedVersionUnknown}
-			es.add(key, ar.Package, ar.Advisory, nil)
+			es.add(redHatKey(eco, ar.Package, StatusFixedVersionUnknown, ""), ar.Package, ar.Advisory, nil)
 			continue
 		}
 		var fixDate *time.Time
 		if t, err := time.Parse(time.RFC3339, ar.ReleaseDate); err == nil {
 			fixDate = &t
 		}
-		key := entryKey{ecosystem: eco, source: SourceRedHat, foldedName: ecosystem.FoldPackageName(eco, name), status: StatusFixed, fixedVersion: fixed}
-		es.add(key, name, ar.Advisory, fixDate)
+		es.add(redHatKey(eco, name, StatusFixed, fixed), name, ar.Advisory, fixDate)
 	}
 	for _, ps := range rh.PackageState {
 		eco, ok := redHatEcosystem(ps.CPE)
 		if !ok {
 			continue
 		}
-		key := entryKey{ecosystem: eco, source: SourceRedHat, foldedName: ecosystem.FoldPackageName(eco, ps.PackageName), status: FromRedHatFixState(ps.FixState)}
-		es.add(key, ps.PackageName, "", nil)
+		es.add(redHatKey(eco, ps.PackageName, FromRedHatFixState(ps.FixState), ""), ps.PackageName, "", nil)
 	}
 	return true
+}
+
+// redHatKey returns the entry key of a Red Hat statement about package name.
+func redHatKey(eco, name string, status Status, fixedVersion string) entryKey {
+	return entryKey{
+		ecosystem:    eco,
+		source:       SourceRedHat,
+		foldedName:   ecosystem.FoldPackageName(eco, name),
+		status:       status,
+		fixedVersion: fixedVersion,
+	}
 }
 
 // redHatEcosystem maps a Red Hat product CPE to the ecosystem OSV's Red Hat data
@@ -478,12 +503,22 @@ func fixedAt(key entryKey, e *entry, firstSeen map[firstSeenKey]firstSeenFix) (*
 	return &t, DateSourceFirstSeen
 }
 
-func comparePackages(a, b Package) int {
+// foldedPackage is a package entry with its folded name, the first sort key of
+// a release's packages.
+type foldedPackage struct {
+	foldedName string
+	pkg        Package
+}
+
+// comparePackages orders entries by folded name, so OSV "OpenSSL" and Red Hat
+// "openssl" sit together, then by name, source, status and fixed version.
+func comparePackages(a, b foldedPackage) int {
 	return cmp.Or(
-		strings.Compare(a.Name, b.Name),
-		strings.Compare(string(a.Source), string(b.Source)),
-		strings.Compare(string(a.Status), string(b.Status)),
-		strings.Compare(stringOrEmpty(a.FixedVersion), stringOrEmpty(b.FixedVersion)),
+		strings.Compare(a.foldedName, b.foldedName),
+		strings.Compare(a.pkg.Name, b.pkg.Name),
+		strings.Compare(string(a.pkg.Source), string(b.pkg.Source)),
+		strings.Compare(string(a.pkg.Status), string(b.pkg.Status)),
+		strings.Compare(stringOrEmpty(a.pkg.FixedVersion), stringOrEmpty(b.pkg.FixedVersion)),
 	)
 }
 

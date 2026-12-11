@@ -53,6 +53,7 @@ type Server struct {
 	cfg                   *config.Config
 	argon2Sem             chan struct{}
 	checkSem              chan struct{} // slots for concurrent version checks
+	dryRunSem             chan struct{} // slots for concurrent alert-rule dry-runs
 	checkLimits           check.Limits  // per-item and per-advisory version check limits
 	rateLimiter           *ipRateLimiter
 	ghOAuth               *oauth2.Config             // nil when GitHub OAuth is not configured
@@ -114,6 +115,7 @@ func NewServer(s *store.Store, cfg *config.Config, deps ServerDeps) (*Server, er
 		cfg:                   cfg,
 		argon2Sem:             sem,
 		checkSem:              make(chan struct{}, maxConcurrentChecks),
+		dryRunSem:             make(chan struct{}, maxConcurrentDryRuns),
 		checkLimits:           check.DefaultLimits,
 		rateLimiter:           rl,
 		orgRL:                 orgRL,
@@ -432,6 +434,9 @@ func (srv *Server) Handler() http.Handler {
 				r.With(srv.RequireOrgRole(RoleViewer)).Get("/", srv.listAlertRulesHandler)
 				r.With(srv.RequireOrgRole(RoleMember)).Post("/", srv.createAlertRuleHandler)
 				r.With(srv.RequireOrgRole(RoleViewer)).Post("/validate", srv.validateAlertRuleHandler)
+				// chi matches a static segment before the {id} pattern, so "dry-run" is
+				// never read as a rule ID (TestDryRun_RouteOrder).
+				r.With(srv.RequireOrgRole(RoleViewer)).Post("/dry-run", srv.dryRunUnsavedRuleHandler)
 				r.Route("/{id}", func(r chi.Router) {
 					r.With(srv.RequireOrgRole(RoleViewer)).Get("/", srv.getAlertRuleHandler)
 					r.With(srv.RequireOrgRole(RoleMember)).Patch("/", srv.updateAlertRuleHandler)

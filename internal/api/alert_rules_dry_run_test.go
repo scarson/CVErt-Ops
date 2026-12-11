@@ -43,6 +43,10 @@ func newDryRunFixture(t *testing.T) *dryRunFixture {
 	srv.alertEvaluator = alert.New(db.DB(), db.Store, cache, log, 0)
 
 	reg := doRegister(t, ctx, ts, "alice@example.com", "test-password-1234")
+	// The enterprise tier's API rate limit lets a test send a few dozen requests at once.
+	if err := db.UpdateOrgTier(ctx, mustParseUUID(t, reg.OrgID), "enterprise"); err != nil {
+		t.Fatalf("set tier: %v", err)
+	}
 	login := doLogin(t, ctx, ts, "alice@example.com", "test-password-1234")
 	defer login.Body.Close() //nolint:errcheck,gosec // G104
 	return &dryRunFixture{srv: srv, ts: ts, db: db, orgID: reg.OrgID, token: cookieValue(login, "access_token")}
@@ -52,11 +56,17 @@ func newDryRunFixture(t *testing.T) *dryRunFixture {
 // ("" sends no body), and returns the status, headers and response body.
 func (f *dryRunFixture) post(t *testing.T, token, path, body string) (int, http.Header, []byte) {
 	t.Helper()
+	return f.postToOrg(t, token, f.orgID, path, body)
+}
+
+// postToOrg is post to path under the org orgID.
+func (f *dryRunFixture) postToOrg(t *testing.T, token, orgID, path, body string) (int, http.Header, []byte) {
+	t.Helper()
 	var reader io.Reader
 	if body != "" {
 		reader = bytes.NewBufferString(body)
 	}
-	req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, f.ts.URL+"/api/v1/orgs/"+f.orgID+path, reader)
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, f.ts.URL+"/api/v1/orgs/"+orgID+path, reader)
 	if err != nil {
 		t.Fatalf("build request: %v", err)
 	}

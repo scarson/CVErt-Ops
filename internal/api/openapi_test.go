@@ -272,6 +272,7 @@ func TestOpenAPISpec(t *testing.T) {
 		"/orgs/{org_id}/alert-rules",
 		"/orgs/{org_id}/alert-rules/{id}",
 		"/orgs/{org_id}/alert-rules/validate",
+		"/orgs/{org_id}/alert-rules/dry-run",
 		"/orgs/{org_id}/alert-rules/{id}/dry-run",
 		"/orgs/{org_id}/alert-rules/{id}/channels",
 		"/orgs/{org_id}/alert-rules/{id}/channels/{channel_id}",

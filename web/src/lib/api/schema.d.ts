@@ -953,6 +953,32 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/orgs/{org_id}/alert-rules/dry-run": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Dry-run an alert rule that is not saved
+         * @description Evaluates the rule against the current CVE corpus without writing alert events, and returns the number of matching CVEs and up to 10 of their IDs. The counts are matches, not notifications: delivery batches matches (debounce), so the number of notifications sent would differ.
+         *
+         *     With lookback_days, the response adds a lookback block. It counts the CVEs that match the rule on current data and whose date_published is in [since, time of the request], where since is lookback_days times 24 hours before the request. CVEs with no date_published are not counted, and their number is not reported. Its basis, current_data_published_in_window, marks it as an estimate from current data, not a replay: no history of past field values is kept, so a CVE counts by its current fields, and one that matched in the past but no longer does is not counted. per_week has one entry per ISO week (Monday, UTC) from the week containing since through the current week, weeks with no matches included. When the look-back query reads more than 5,000 candidate CVEs, the block has partial true and no counts.
+         *
+         *     Each dry-run query has a 10-second limit; a dry-run that runs past it answers 503 with problem type urn:cvert:error:dry_run_time_limit. At most 2 dry-runs, of saved and unsaved rules together, run at once on a server; a dry-run that finds none free answers 503 with Retry-After: 1.
+         *
+         *     The rule is validated as create validates it, compiled for this org, and evaluated; nothing is stored. The first check that fails answers 422 with errors at: body.lookback_days (outside 1-365); body.watchlist_ids[i] for each watchlist ID that is not a UUID; body.logic (not "and" or "or"); body.conditions[i], with .<field> appended when the error names a field, or body.conditions, for DSL errors (warnings do not block); body.watchlist_ids when a watchlist is not in this org. An API key with the watch scope is refused (403, urn:cvert:error:key_scope).
+         */
+        post: operations["dry-run-unsaved-alert-rule"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/orgs/{org_id}/alert-rules/validate": {
         parameters: {
             query?: never;
@@ -1039,7 +1065,7 @@ export interface paths {
          *
          *     With lookback_days, the response adds a lookback block. It counts the CVEs that match the rule on current data and whose date_published is in [since, time of the request], where since is lookback_days times 24 hours before the request. CVEs with no date_published are not counted, and their number is not reported. Its basis, current_data_published_in_window, marks it as an estimate from current data, not a replay: no history of past field values is kept, so a CVE counts by its current fields, and one that matched in the past but no longer does is not counted. per_week has one entry per ISO week (Monday, UTC) from the week containing since through the current week, weeks with no matches included. When the look-back query reads more than 5,000 candidate CVEs, the block has partial true and no counts.
          *
-         *     Each dry-run query has a 10-second limit; a dry-run that runs past it answers 503 with problem type urn:cvert:error:dry_run_time_limit.
+         *     Each dry-run query has a 10-second limit; a dry-run that runs past it answers 503 with problem type urn:cvert:error:dry_run_time_limit. At most 2 dry-runs, of saved and unsaved rules together, run at once on a server; a dry-run that finds none free answers 503 with Retry-After: 1.
          *
          *     The request body is optional; with none, the response has no lookback block.
          */
@@ -2958,6 +2984,22 @@ export interface components {
             partial: boolean;
             /** @description Up to 10 IDs of matching CVEs. */
             sample_cves: string[];
+        };
+        DryRunRuleBody: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example /api/v1/schemas/DryRunRuleBody.json
+             */
+            readonly $schema?: string;
+            conditions: unknown;
+            logic: string;
+            /**
+             * Format: int64
+             * @description Adds a look-back block counting the rule's current matches published in the last lookback_days days. Omit it for no look-back.
+             */
+            lookback_days?: number;
+            watchlist_ids: string[];
         };
         DryRunSeverityCounts: {
             /** Format: int64 */
@@ -6151,6 +6193,42 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["AlertRuleEntry"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    "dry-run-unsaved-alert-rule": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Organization ID */
+                org_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DryRunRuleBody"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DryRunResponse"];
                 };
             };
             /** @description Error */

@@ -157,19 +157,53 @@ func hasBlockingErrors(errs []dsl.ValidationError) bool {
 // parseWatchlistUUIDs converts string UUIDs to a deduplicated uuid.UUID slice,
 // preserving first-occurrence order.
 func parseWatchlistUUIDs(ids []string) ([]uuid.UUID, error) {
+	result, malformed := parseWatchlistUUIDsAt(ids)
+	if len(malformed) > 0 {
+		return nil, fmt.Errorf("watchlist ID %q is not a UUID", ids[malformed[0]])
+	}
+	return result, nil
+}
+
+// parseWatchlistUUIDsAt converts string UUIDs to a deduplicated uuid.UUID slice,
+// preserving first-occurrence order, and returns the index of every string that is
+// not a UUID.
+func parseWatchlistUUIDsAt(ids []string) (result []uuid.UUID, malformed []int) {
 	seen := make(map[uuid.UUID]bool, len(ids))
-	result := make([]uuid.UUID, 0, len(ids))
-	for _, s := range ids {
+	result = make([]uuid.UUID, 0, len(ids))
+	for i, s := range ids {
 		id, err := uuid.Parse(s)
 		if err != nil {
-			return nil, err
+			malformed = append(malformed, i)
+			continue
 		}
 		if !seen[id] {
 			seen[id] = true
 			result = append(result, id)
 		}
 	}
-	return result, nil
+	return result, malformed
+}
+
+// dslErrorDetails returns the blocking errors among errs as problem details located in
+// a request body that holds the rule's conditions: body.conditions[i], with
+// .<field> appended when the error names a field, for an error in condition i, and
+// body.conditions for an error about the conditions as a whole. Warnings are left out.
+func dslErrorDetails(errs []dsl.ValidationError) []*huma.ErrorDetail {
+	var details []*huma.ErrorDetail
+	for _, e := range errs {
+		if e.Severity != "error" {
+			continue
+		}
+		loc := "body.conditions"
+		if e.Index >= 0 {
+			loc += "[" + strconv.Itoa(e.Index) + "]"
+			if e.Field != "" {
+				loc += "." + e.Field
+			}
+		}
+		details = append(details, &huma.ErrorDetail{Message: e.Message, Location: loc})
+	}
+	return details
 }
 
 // ── Handlers ──────────────────────────────────────────────────────────────────
@@ -663,6 +697,11 @@ const (
 	maxLookbackDays = 365
 )
 
+// maxConcurrentDryRuns is the most dry-runs, of saved and unsaved rules together, that
+// evaluate at once on this server. Any viewer can dry-run caller-written conditions
+// against the full corpus, so the queries are bounded server-wide as well as per org.
+const maxConcurrentDryRuns = 2
+
 // dryRunOptionsBody is the optional request body of a saved rule's dry-run.
 type dryRunOptionsBody struct {
 	LookbackDays *int `json:"lookback_days,omitempty" minimum:"1" maximum:"365" doc:"Adds a look-back block counting the rule's current matches published in the last lookback_days days. Omit it for no look-back."`
@@ -740,6 +779,11 @@ func (srv *Server) dryRunHandler(w http.ResponseWriter, r *http.Request) {
 		writeProblem(w, http.StatusServiceUnavailable, "dry-run not available")
 		return
 	}
+	if !srv.acquireDryRun() {
+		writeDryRunSlotsBusy(w)
+		return
+	}
+	defer srv.releaseDryRun()
 	result, err := srv.alertEvaluator.DryRun(r.Context(), id, orgID, opts)
 	if err != nil {
 		writeDryRunFailure(w, r, err)
@@ -750,6 +794,115 @@ func (srv *Server) dryRunHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, dryRunResponseFrom(result))
+}
+
+// dryRunRuleBody is the request body of an unsaved rule's dry-run.
+type dryRunRuleBody struct {
+	Logic        string          `json:"logic"`
+	Conditions   json.RawMessage `json:"conditions"`
+	WatchlistIDs []string        `json:"watchlist_ids"`
+	LookbackDays *int            `json:"lookback_days,omitempty" minimum:"1" maximum:"365" doc:"Adds a look-back block counting the rule's current matches published in the last lookback_days days. Omit it for no look-back."`
+}
+
+// dryRunUnsavedRuleHandler handles POST /api/v1/orgs/{org_id}/alert-rules/dry-run.
+// Validates a rule that is not saved as create does, compiles it for the caller's org,
+// and evaluates it as dryRunHandler evaluates a saved rule. Nothing is stored and the
+// compiled rule is not cached. Requires viewer+.
+//
+// The first group of checks that fails answers 422: lookback_days
+// (body.lookback_days), malformed watchlist IDs (body.watchlist_ids[i] each), logic
+// (body.logic), the DSL (body.conditions[i][.field] or body.conditions), and
+// watchlists the org does not own (body.watchlist_ids).
+func (srv *Server) dryRunUnsavedRuleHandler(w http.ResponseWriter, r *http.Request) {
+	orgID, ok := r.Context().Value(ctxOrgID).(uuid.UUID)
+	if !ok {
+		writeProblem(w, http.StatusBadRequest, "bad request")
+		return
+	}
+	var req dryRunRuleBody
+	if !decodeJSON(w, r, &req) {
+		return
+	}
+	opts, ok := dryRunOptions(w, req.LookbackDays)
+	if !ok {
+		return
+	}
+	wlUUIDs, malformed := parseWatchlistUUIDsAt(req.WatchlistIDs)
+	if len(malformed) > 0 {
+		details := make([]*huma.ErrorDetail, len(malformed))
+		for i, idx := range malformed {
+			details[i] = &huma.ErrorDetail{Message: "invalid watchlist_id", Location: "body.watchlist_ids[" + strconv.Itoa(idx) + "]"}
+		}
+		writeProblemWithErrors(w, http.StatusUnprocessableEntity, "validation failed", details...)
+		return
+	}
+	// The DSL parser reports an unknown logic without a location, so it is checked here.
+	if req.Logic != string(dsl.LogicAnd) && req.Logic != string(dsl.LogicOr) {
+		writeProblemWithErrors(w, http.StatusUnprocessableEntity, "validation failed",
+			&huma.ErrorDetail{Message: `logic must be "and" or "or"`, Location: "body.logic"})
+		return
+	}
+	rule, _, valErrs, err := parseDSL(req.Logic, req.Conditions, len(wlUUIDs))
+	if err != nil {
+		writeProblemWithErrors(w, http.StatusUnprocessableEntity, "invalid DSL",
+			&huma.ErrorDetail{Message: "invalid DSL", Location: "body.conditions"})
+		return
+	}
+	if details := dslErrorDetails(valErrs); len(details) > 0 {
+		writeProblemWithErrors(w, http.StatusUnprocessableEntity, "alert rule DSL validation failed", details...)
+		return
+	}
+	if len(wlUUIDs) > 0 {
+		owned, err := srv.store.ValidateWatchlistsOwnership(r.Context(), orgID, wlUUIDs)
+		if err != nil {
+			slog.ErrorContext(r.Context(), "validate watchlists ownership", "error", err)
+			writeProblem(w, http.StatusInternalServerError, "internal error")
+			return
+		}
+		if !owned {
+			writeProblemWithErrors(w, http.StatusUnprocessableEntity, "validation failed", &huma.ErrorDetail{Message: "one or more watchlist_ids not found in this org", Location: "body.watchlist_ids"})
+			return
+		}
+	}
+	compiled, err := dsl.Compile(rule, uuid.Nil, store.AlertRuleDSLVersion, orgID, wlUUIDs)
+	if err != nil {
+		writeProblemWithErrors(w, http.StatusUnprocessableEntity, "alert rule DSL validation failed",
+			&huma.ErrorDetail{Message: err.Error(), Location: "body.conditions"})
+		return
+	}
+	if srv.alertEvaluator == nil {
+		writeProblem(w, http.StatusServiceUnavailable, "dry-run not available")
+		return
+	}
+	if !srv.acquireDryRun() {
+		writeDryRunSlotsBusy(w)
+		return
+	}
+	defer srv.releaseDryRun()
+	result, err := srv.alertEvaluator.DryRunRule(r.Context(), compiled, orgID, opts)
+	if err != nil {
+		writeDryRunFailure(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, dryRunResponseFrom(result))
+}
+
+// acquireDryRun takes a dry-run slot without waiting, and reports whether one was free.
+func (srv *Server) acquireDryRun() bool {
+	select {
+	case srv.dryRunSem <- struct{}{}:
+		return true
+	default:
+		return false
+	}
+}
+
+func (srv *Server) releaseDryRun() { <-srv.dryRunSem }
+
+// writeDryRunSlotsBusy answers a dry-run that found every dry-run slot in use.
+func writeDryRunSlotsBusy(w http.ResponseWriter) {
+	w.Header().Set("Retry-After", "1")
+	writeProblem(w, http.StatusServiceUnavailable, "all dry-run slots are in use; retry shortly")
 }
 
 // dryRunOptions returns the dry-run options for a request's lookback_days. A nil

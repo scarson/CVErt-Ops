@@ -2838,6 +2838,43 @@
         ],
         "type": "object"
       },
+      "DryRunRuleBody": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "/api/v1/schemas/DryRunRuleBody.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "conditions": {},
+          "logic": {
+            "type": "string"
+          },
+          "lookback_days": {
+            "description": "Adds a look-back block counting the rule's current matches published in the last lookback_days days. Omit it for no look-back.",
+            "format": "int64",
+            "maximum": 365,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "watchlist_ids": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "logic",
+          "conditions",
+          "watchlist_ids"
+        ],
+        "type": "object"
+      },
       "DryRunSeverityCounts": {
         "additionalProperties": false,
         "properties": {
@@ -9419,6 +9456,70 @@
         "x-min-role": "member"
       }
     },
+    "/orgs/{org_id}/alert-rules/dry-run": {
+      "post": {
+        "description": "Evaluates the rule against the current CVE corpus without writing alert events, and returns the number of matching CVEs and up to 10 of their IDs. The counts are matches, not notifications: delivery batches matches (debounce), so the number of notifications sent would differ.\n\nWith lookback_days, the response adds a lookback block. It counts the CVEs that match the rule on current data and whose date_published is in [since, time of the request], where since is lookback_days times 24 hours before the request. CVEs with no date_published are not counted, and their number is not reported. Its basis, current_data_published_in_window, marks it as an estimate from current data, not a replay: no history of past field values is kept, so a CVE counts by its current fields, and one that matched in the past but no longer does is not counted. per_week has one entry per ISO week (Monday, UTC) from the week containing since through the current week, weeks with no matches included. When the look-back query reads more than 5,000 candidate CVEs, the block has partial true and no counts.\n\nEach dry-run query has a 10-second limit; a dry-run that runs past it answers 503 with problem type urn:cvert:error:dry_run_time_limit. At most 2 dry-runs, of saved and unsaved rules together, run at once on a server; a dry-run that finds none free answers 503 with Retry-After: 1.\n\nThe rule is validated as create validates it, compiled for this org, and evaluated; nothing is stored. The first check that fails answers 422 with errors at: body.lookback_days (outside 1-365); body.watchlist_ids[i] for each watchlist ID that is not a UUID; body.logic (not \"and\" or \"or\"); body.conditions[i], with .\u003cfield\u003e appended when the error names a field, or body.conditions, for DSL errors (warnings do not block); body.watchlist_ids when a watchlist is not in this org. An API key with the watch scope is refused (403, urn:cvert:error:key_scope).",
+        "operationId": "dry-run-unsaved-alert-rule",
+        "parameters": [
+          {
+            "description": "Organization ID",
+            "in": "path",
+            "name": "org_id",
+            "required": true,
+            "schema": {
+              "description": "Organization ID",
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DryRunRuleBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DryRunResponse"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "summary": "Dry-run an alert rule that is not saved",
+        "tags": [
+          "Alert Rules"
+        ],
+        "x-min-role": "viewer"
+      }
+    },
     "/orgs/{org_id}/alert-rules/validate": {
       "post": {
         "operationId": "validate-alert-rule",
@@ -9873,7 +9974,7 @@
     },
     "/orgs/{org_id}/alert-rules/{id}/dry-run": {
       "post": {
-        "description": "Evaluates the rule against the current CVE corpus without writing alert events, and returns the number of matching CVEs and up to 10 of their IDs. The counts are matches, not notifications: delivery batches matches (debounce), so the number of notifications sent would differ.\n\nWith lookback_days, the response adds a lookback block. It counts the CVEs that match the rule on current data and whose date_published is in [since, time of the request], where since is lookback_days times 24 hours before the request. CVEs with no date_published are not counted, and their number is not reported. Its basis, current_data_published_in_window, marks it as an estimate from current data, not a replay: no history of past field values is kept, so a CVE counts by its current fields, and one that matched in the past but no longer does is not counted. per_week has one entry per ISO week (Monday, UTC) from the week containing since through the current week, weeks with no matches included. When the look-back query reads more than 5,000 candidate CVEs, the block has partial true and no counts.\n\nEach dry-run query has a 10-second limit; a dry-run that runs past it answers 503 with problem type urn:cvert:error:dry_run_time_limit.\n\nThe request body is optional; with none, the response has no lookback block.",
+        "description": "Evaluates the rule against the current CVE corpus without writing alert events, and returns the number of matching CVEs and up to 10 of their IDs. The counts are matches, not notifications: delivery batches matches (debounce), so the number of notifications sent would differ.\n\nWith lookback_days, the response adds a lookback block. It counts the CVEs that match the rule on current data and whose date_published is in [since, time of the request], where since is lookback_days times 24 hours before the request. CVEs with no date_published are not counted, and their number is not reported. Its basis, current_data_published_in_window, marks it as an estimate from current data, not a replay: no history of past field values is kept, so a CVE counts by its current fields, and one that matched in the past but no longer does is not counted. per_week has one entry per ISO week (Monday, UTC) from the week containing since through the current week, weeks with no matches included. When the look-back query reads more than 5,000 candidate CVEs, the block has partial true and no counts.\n\nEach dry-run query has a 10-second limit; a dry-run that runs past it answers 503 with problem type urn:cvert:error:dry_run_time_limit. At most 2 dry-runs, of saved and unsaved rules together, run at once on a server; a dry-run that finds none free answers 503 with Retry-After: 1.\n\nThe request body is optional; with none, the response has no lookback block.",
         "operationId": "dry-run-alert-rule",
         "parameters": [
           {

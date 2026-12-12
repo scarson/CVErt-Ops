@@ -594,6 +594,21 @@ func TestWrapClientWithUA_SetsUA(t *testing.T) {
 	}
 }
 
+// The feed User-Agent names the project and a contact URL in the form
+// self-identifying crawlers use, because some vendor edges (www.cisco.com)
+// refuse agents without one. It carries no personal email address.
+func TestDefaultUserAgentIdentifiesProject(t *testing.T) {
+	t.Parallel()
+
+	const want = "CVErt-Ops/1.0 (+https://github.com/scarson/CVErt-Ops)"
+	if DefaultUserAgent != want {
+		t.Errorf("DefaultUserAgent = %q, want %q", DefaultUserAgent, want)
+	}
+	if strings.Contains(DefaultUserAgent, "@") {
+		t.Errorf("DefaultUserAgent %q contains an email address", DefaultUserAgent)
+	}
+}
+
 func TestWrapClientWithUA_Idempotent(t *testing.T) {
 	t.Parallel()
 

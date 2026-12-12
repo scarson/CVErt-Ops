@@ -184,7 +184,12 @@ func IsCVEID(s string) bool {
 var MaxDownloadSize int64 = 5 << 30 // 5 GiB
 
 // DefaultUserAgent is the standard User-Agent string for all feed HTTP requests.
-const DefaultUserAgent = "CVErt-Ops/1.0 vulnerability intelligence platform"
+// It follows the self-identifying crawler form, product/version followed by a
+// "+URL" contact in parentheses: some vendor edges (www.cisco.com) refuse
+// agents that carry no contact. The project URL is the contact, so the string
+// holds no personal email address. The version is a literal because the build
+// version is set in package main, which this package cannot import.
+const DefaultUserAgent = "CVErt-Ops/1.0 (+https://github.com/scarson/CVErt-Ops)"
 
 // UserAgentTransport wraps an http.RoundTripper to set the User-Agent header
 // on every request that doesn't already have one.

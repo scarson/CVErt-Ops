@@ -4,7 +4,9 @@ package generic
 
 import (
 	"encoding/json"
+	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -122,6 +124,50 @@ func TestDocumentPatches_DocumentSummaryHasNoNullCharacters(t *testing.T) {
 	assert.Equal(t, "ab", *d.patches[0].DescriptionPrimary)
 }
 
+func TestDocumentPatches_BlankNotesAreNotDescriptions(t *testing.T) {
+	t.Parallel()
+	doc := func(docNotes, vulnNotes string) []byte {
+		return []byte(`{"document": {"tracking": {"id": "A"}, "notes": [` + docNotes + `]},
+			"vulnerabilities": [{"cve": "CVE-2026-0001", "notes": [` + vulnNotes + `]}]}`)
+	}
+	for name, tc := range map[string]struct{ docNotes, vulnNotes, want string }{
+		"blank description, later summary": {``, `{"category": "description", "text": "  "}, {"category": "summary", "text": "S"}`, "S"},
+		"NUL-only description":             {`{"category": "summary", "text": "D"}`, `{"category": "description", "text": "\u0000 \n"}`, "D"},
+		"blank document summary skipped":   {`{"category": "summary", "text": " "}, {"category": "summary", "text": "D2"}`, ``, "D2"},
+	} {
+		d, err := documentPatches(doc(tc.docNotes, tc.vulnNotes), testDocURL)
+		require.NoError(t, err, name)
+		require.NotNil(t, d.patches[0].DescriptionPrimary, name)
+		assert.Equal(t, tc.want, *d.patches[0].DescriptionPrimary, name)
+	}
+	// A blank description would win the merge over another feed's text.
+	d, err := documentPatches(doc(`{"category": "summary", "text": "\t"}`, `{"category": "details", "text": ""}`), testDocURL)
+	require.NoError(t, err)
+	assert.Nil(t, d.patches[0].DescriptionPrimary)
+}
+
+func TestDocumentPatches_DocumentSummaryIsCapped(t *testing.T) {
+	t.Parallel()
+	// The summary is copied into every CVE that uses it, so a document of
+	// many CVEs would otherwise multiply one long summary. The cap must not
+	// split a multi-byte character.
+	long := strings.Repeat("a", maxSummaryDescriptionBytes-1) + "é" + strings.Repeat("b", 100)
+	body, err := json.Marshal(map[string]any{
+		"document":        map[string]any{"tracking": map[string]any{"id": "A"}, "notes": []any{map[string]any{"category": "summary", "text": long}}},
+		"vulnerabilities": []any{map[string]any{"cve": "CVE-2026-0001"}, map[string]any{"cve": "CVE-2026-0002"}},
+	})
+	require.NoError(t, err)
+	d, err := documentPatches(body, testDocURL)
+	require.NoError(t, err)
+	for _, p := range d.patches {
+		require.NotNil(t, p.DescriptionPrimary)
+		desc := *p.DescriptionPrimary
+		assert.LessOrEqual(t, len(desc), maxSummaryDescriptionBytes)
+		assert.True(t, utf8.ValidString(desc))
+		assert.Equal(t, strings.Repeat("a", maxSummaryDescriptionBytes-1), desc)
+	}
+}
+
 func TestDocumentPatches_RepeatedCVEBecomesOnePatch(t *testing.T) {
 	t.Parallel()
 	// Fortinet repeats one CVE once per affected product.
@@ -198,19 +244,24 @@ func TestDocumentPatches_DraftDocumentYieldsNothing(t *testing.T) {
 
 func TestDocumentPatches_HashFollowsDocumentSummary(t *testing.T) {
 	t.Parallel()
-	// The document summary can be a CVE's description, so a revision that
-	// changes only the summary is new content; other document notes are not.
-	doc := func(notes string) []byte {
-		return []byte(`{"document": {"tracking": {"id": "A"}, "notes": [` + notes + `]}, "vulnerabilities": [{"cve": "CVE-2026-0001"}]}`)
+	// A summary that is a CVE's description is new content when revised;
+	// other document notes are not, and neither is a summary no CVE uses.
+	doc := func(notes, vulnNotes string) []byte {
+		return []byte(`{"document": {"tracking": {"id": "A"}, "notes": [` + notes + `]},
+			"vulnerabilities": [{"cve": "CVE-2026-0001", "notes": [` + vulnNotes + `]}]}`)
 	}
-	a, err := documentPatches(doc(`{"category": "summary", "text": "first"}`), testDocURL)
-	require.NoError(t, err)
-	b, err := documentPatches(doc(`{"category": "summary", "text": "first"}, {"category": "general", "text": "added"}`), testDocURL)
-	require.NoError(t, err)
-	c, err := documentPatches(doc(`{"category": "summary", "text": "revised"}`), testDocURL)
-	require.NoError(t, err)
-	assert.Equal(t, a.hash, b.hash)
-	assert.NotEqual(t, a.hash, c.hash)
+	hash := func(notes, vulnNotes string) string {
+		d, err := documentPatches(doc(notes, vulnNotes), testDocURL)
+		require.NoError(t, err)
+		return d.hash
+	}
+	const first, revised = `{"category": "summary", "text": "first"}`, `{"category": "summary", "text": "revised"}`
+	assert.Equal(t, hash(first, ``), hash(first+`, {"category": "general", "text": "added"}`, ``))
+	assert.NotEqual(t, hash(first, ``), hash(revised, ``), "a used summary is content")
+
+	const described = `{"category": "description", "text": "own text"}`
+	assert.Equal(t, hash(first, described), hash(revised, described), "an unused summary is not content")
+	assert.Equal(t, hash(``, described), hash(first, described))
 }
 
 func TestDocumentPatches_HashIgnoresReleaseDates(t *testing.T) {

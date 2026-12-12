@@ -58,18 +58,21 @@ func documentPatches(body []byte, docURL string) (*csafDocument, error) {
 		return nil, fmt.Errorf("csaf: %d vulnerabilities parsed, %d published", len(doc.Vulnerabilities), len(rawVulns))
 	}
 
-	// The hash covers the vulnerabilities, the document summary (a CVE's
-	// description when the vulnerability has none) and whether the document is
-	// a draft, so a draft published unchanged reads as new content.
+	patches, usedSummary := csafToPatches(doc, rawVulns, trackingID, docURL)
+
+	// The hash covers the vulnerabilities, the document summary when a CVE
+	// takes it as its description, and whether the document is a draft, so a
+	// draft published unchanged reads as new content. A summary no CVE uses is
+	// left out: revising it changes no patch.
 	var compact bytes.Buffer
 	if len(published.Vulnerabilities) > 0 {
 		if err := json.Compact(&compact, published.Vulnerabilities); err != nil {
 			return nil, fmt.Errorf("csaf: compact vulnerabilities: %w", err)
 		}
 	}
-	if summary := documentSummary(doc.DocumentMeta); summary != nil {
+	if usedSummary != nil {
 		compact.WriteString("\x00summary\x00")
-		compact.WriteString(*summary)
+		compact.WriteString(*usedSummary)
 	}
 	if isDraft(doc.DocumentMeta.Tracking) {
 		compact.WriteString("\x00draft")
@@ -77,7 +80,7 @@ func documentPatches(body []byte, docURL string) (*csafDocument, error) {
 	sum := sha256.Sum256(compact.Bytes())
 
 	return &csafDocument{
-		patches: csafToPatches(doc, rawVulns, trackingID, docURL),
+		patches: patches,
 		hash:    hex.EncodeToString(sum[:8]),
 	}, nil
 }
@@ -95,12 +98,13 @@ func documentPatches(body []byte, docURL string) (*csafDocument, error) {
 // Vulnerability entries that repeat a CVE (one per product, as Fortinet
 // publishes) become one patch: the first description, the highest CVSS v3 and
 // v4 scores, and the references of all of them. A CVE none of whose entries
-// has a description takes the document's summary note. A document with
-// tracking status "draft" yields nothing.
-func csafToPatches(doc *csaf.Document, rawVulns []json.RawMessage, trackingID, docURL string) []feed.CanonicalPatch {
+// has a description takes the document's summary note, which is returned as
+// usedSummary when any CVE took it. A document with tracking status "draft"
+// yields nothing.
+func csafToPatches(doc *csaf.Document, rawVulns []json.RawMessage, trackingID, docURL string) (patches []feed.CanonicalPatch, usedSummary *string) {
 	tracking := doc.DocumentMeta.Tracking
 	if isDraft(tracking) {
-		return nil
+		return nil, nil
 	}
 	published := feed.ParseTimePtr(tracking.InitialReleaseDate)
 	modified := feed.ParseTimePtr(tracking.CurrentReleaseDate)
@@ -120,7 +124,7 @@ func csafToPatches(doc *csaf.Document, rawVulns []json.RawMessage, trackingID, d
 		byCVE[cveID] = append(byCVE[cveID], i)
 	}
 
-	patches := make([]feed.CanonicalPatch, 0, len(order))
+	patches = make([]feed.CanonicalPatch, 0, len(order))
 	for _, cveID := range order {
 		p := feed.CanonicalPatch{
 			CVEID:         cveID,
@@ -160,6 +164,7 @@ func csafToPatches(doc *csaf.Document, rawVulns []json.RawMessage, trackingID, d
 		if p.DescriptionPrimary == nil && summary != nil {
 			desc := *summary
 			p.DescriptionPrimary = &desc
+			usedSummary = summary
 		}
 		if v3 != nil {
 			p.CVSSv3Score, p.CVSSv3Vector = v3.fields()
@@ -172,7 +177,7 @@ func csafToPatches(doc *csaf.Document, rawVulns []json.RawMessage, trackingID, d
 		}
 		patches = append(patches, p)
 	}
-	return patches
+	return patches, usedSummary
 }
 
 // isDraft reports whether a CSAF document's tracking status is draft.
@@ -209,29 +214,56 @@ func (s *csafScore) fields() (*float64, *string) {
 // details note.
 var descriptionNoteKinds = []string{"description", "summary", "details"}
 
-// csafDescription returns the text of the vulnerability's first note of the
-// most preferred description kind it has, or nil if it has none.
+// csafDescription returns the text of the vulnerability's first non-blank
+// note of the most preferred description kind it has, or nil if it has none.
 func csafDescription(vuln csaf.Vulnerability) *string {
 	for _, kind := range descriptionNoteKinds {
 		for _, note := range vuln.Notes {
 			if note.Kind() == kind {
-				desc := feed.StripNullBytes(note.Text)
-				return &desc
+				if text := noteText(note); text != nil {
+					return text
+				}
 			}
 		}
 	}
 	return nil
 }
 
-// documentSummary returns the text of the document's first summary note, or
+// noteText returns a note's text without NUL bytes, or nil when nothing but
+// whitespace is left. The merge takes the first description it finds, so a
+// blank one would hide another feed's text.
+func noteText(note csaf.Note) *string {
+	text := feed.StripNullBytes(note.Text)
+	if strings.TrimSpace(text) == "" {
+		return nil
+	}
+	return &text
+}
+
+// maxSummaryDescriptionBytes caps a document summary used as a description.
+// The summary is copied into every CVE of the document that uses it, so one
+// long summary would otherwise be multiplied by the document's CVE count in
+// memory and in cve_sources. Real summaries are a few kilobytes.
+const maxSummaryDescriptionBytes = 16 << 10
+
+// documentSummary returns the text of the document's first non-blank summary
+// note, cut to maxSummaryDescriptionBytes without splitting a character, or
 // nil if it has none. Cisco writes no description note on its
 // vulnerabilities; the advisory's text is this note.
 func documentSummary(meta csaf.DocumentMeta) *string {
 	for _, note := range meta.Notes {
-		if note.Kind() == "summary" {
-			text := feed.StripNullBytes(note.Text)
-			return &text
+		if note.Kind() != "summary" {
+			continue
 		}
+		text := noteText(note)
+		if text == nil {
+			continue
+		}
+		if len(*text) > maxSummaryDescriptionBytes {
+			cut := strings.ToValidUTF8((*text)[:maxSummaryDescriptionBytes], "")
+			text = &cut
+		}
+		return text
 	}
 	return nil
 }

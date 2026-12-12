@@ -37,6 +37,15 @@ func TestPreset_Lookup(t *testing.T) {
 	p, ok := Preset("paloalto")
 	require.True(t, ok)
 	assert.Equal(t, "https://security.paloaltonetworks.com/.well-known/csaf/changes.csv", p.URL)
+
+	// The golden test serves whatever path a preset names, so the vendor
+	// endpoint itself is pinned here.
+	cisco, ok := Preset("cisco")
+	require.True(t, ok)
+	assert.Equal(t, "https://www.cisco.com/.well-known/csaf/changes.csv", cisco.URL)
+	assert.Equal(t, csafIndexChangesCSV, cisco.CSAF.Index)
+	assert.Equal(t, "https://www.cisco.com/.well-known/csaf/", cisco.CSAF.DocumentPrefix)
+
 	_, ok = Preset("nope")
 	assert.False(t, ok)
 }

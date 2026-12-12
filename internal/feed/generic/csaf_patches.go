@@ -98,11 +98,11 @@ func documentPatches(body []byte, docURL string) (*csafDocument, error) {
 // Vulnerability entries that repeat a CVE (one per product, as Fortinet
 // publishes) become one patch: the first description, the highest CVSS v3 and
 // v4 scores, and the references of all of them. A CVE none of whose entries
-// has a description takes the document's summary note when it is the
-// document's only CVE, and otherwise its first entry title. A bulletin's
-// summary describes all its CVEs, and as one CVE's description it would let a
-// text rule about another CVE match. usedSummary is the summary when the CVE
-// took it. A document with tracking status "draft" yields nothing.
+// has a description takes the document's summary note when every
+// vulnerability entry of the document is that CVE's, and otherwise its first
+// entry title. A bulletin's summary describes all its flaws, CVE or
+// vendor-tracked, and as one CVE's description it would let a text rule about
+// another flaw match. usedSummary is the summary when the CVE took it. A document with tracking status "draft" yields nothing.
 func csafToPatches(doc *csaf.Document, rawVulns []json.RawMessage, trackingID, docURL string) (patches []feed.CanonicalPatch, usedSummary *string) {
 	tracking := doc.DocumentMeta.Tracking
 	if isDraft(tracking) {
@@ -114,9 +114,11 @@ func csafToPatches(doc *csaf.Document, rawVulns []json.RawMessage, trackingID, d
 	// Group the vulnerability entries by CVE, in document order.
 	var order []string
 	byCVE := make(map[string][]int)
+	entryWithoutCVE := false
 	for i, vuln := range doc.Vulnerabilities {
 		cveID := strings.TrimSpace(feed.StripNullBytes(vuln.CVE))
 		if cveID == "" {
+			entryWithoutCVE = true
 			continue
 		}
 		if _, seen := byCVE[cveID]; !seen {
@@ -126,7 +128,7 @@ func csafToPatches(doc *csaf.Document, rawVulns []json.RawMessage, trackingID, d
 	}
 
 	var summary *string
-	if len(order) == 1 {
+	if len(order) == 1 && !entryWithoutCVE {
 		summary = documentSummary(doc.DocumentMeta)
 	}
 

@@ -29,6 +29,9 @@ const goldenDir = "testdata/golden"
 type goldenAdvisory struct {
 	cves   []string
 	scored bool // every CVE carries a CVSS score
+	// descriptionHas, when set, is text every CVE's description contains:
+	// it shows which of the document's texts became the description.
+	descriptionHas string
 }
 
 var goldenPresets = map[string]map[string]goldenAdvisory{
@@ -45,7 +48,8 @@ var goldenPresets = map[string]map[string]goldenAdvisory{
 	// takes the document summary, and a bulletin's CVEs their own titles.
 	// An informational notice names no CVEs and yields nothing.
 	"cisco": {
-		"cisco-sa-vmanage-xss-ZqkhP9W9": {cves: []string{"CVE-2026-20108"}, scored: true},
+		"cisco-sa-vmanage-xss-ZqkhP9W9": {cves: []string{"CVE-2026-20108"}, scored: true,
+			descriptionHas: "A vulnerability in the web-based management interface of Cisco Catalyst SD-WAN Manager"},
 		"cisco-sa-nginx-nov-2026-e8jska2s": {cves: []string{
 			"CVE-2026-123633", "CVE-2026-113425", "CVE-2026-121810", "CVE-2026-123007", "CVE-2026-123634",
 		}, scored: true},
@@ -163,6 +167,7 @@ func TestGolden_Presets(t *testing.T) {
 					assert.Equal(t, cve, p.CVEID)
 					if assert.NotNil(t, p.DescriptionPrimary, "%s: description", cve) {
 						assert.NotEmpty(t, strings.TrimSpace(*p.DescriptionPrimary), "%s: description", cve)
+						assert.Contains(t, *p.DescriptionPrimary, adv.descriptionHas, "%s: description", cve)
 					}
 					if adv.scored {
 						assert.True(t, p.CVSSv3Score != nil || p.CVSSv4Score != nil, "%s: CVSS score", cve)

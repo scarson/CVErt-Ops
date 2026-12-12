@@ -142,6 +142,22 @@ func TestDocumentPatches_SeveralCVEsTakeTheirOwnTitleNotTheSummary(t *testing.T)
 	assert.Nil(t, d.patches[2].DescriptionPrimary, "no title and a shared summary: no description")
 }
 
+func TestDocumentPatches_EntryWithoutCVEKeepsTheSummaryFromTheCVE(t *testing.T) {
+	t.Parallel()
+	// The summary covers both flaws, the CVE and a vendor-tracked one, so it
+	// is not the CVE's description alone.
+	d, err := documentPatches([]byte(`{
+		"document": {"tracking": {"id": "A"}, "notes": [{"category": "summary", "text": "two flaws"}]},
+		"vulnerabilities": [
+			{"cve": "CVE-2026-0001", "title": "The CVE's flaw"},
+			{"ids": [{"system_name": "Vendor Bug ID", "text": "B1"}], "title": "Vendor-only flaw"}]
+	}`), testDocURL)
+	require.NoError(t, err)
+	require.Len(t, d.patches, 1)
+	require.NotNil(t, d.patches[0].DescriptionPrimary)
+	assert.Equal(t, "The CVE's flaw", *d.patches[0].DescriptionPrimary)
+}
+
 func TestDocumentPatches_OneCVEPrefersSummaryThenTitle(t *testing.T) {
 	t.Parallel()
 	doc := func(docNotes string) []byte {

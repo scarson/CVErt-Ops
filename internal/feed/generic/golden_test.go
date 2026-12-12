@@ -20,15 +20,18 @@ import (
 	"github.com/scarson/cvert-ops/internal/feed"
 )
 
-// Captured 2026-12-10 from each preset's URL with the project User-Agent. Each
-// index is trimmed to a few entries; docs/ mirrors the vendor's paths for the
-// documents those entries list.
+// Captured 2026-12-10 (Cisco 2026-12-12) from each preset's URL with the
+// project User-Agent. Each index is trimmed to a few entries; docs/ mirrors the
+// vendor's paths for the documents those entries list.
 const goldenDir = "testdata/golden"
 
 // goldenAdvisory is what one captured document must produce.
 type goldenAdvisory struct {
 	cves   []string
 	scored bool // every CVE carries a CVSS score
+	// descriptionHas, when set, is text every CVE's description contains:
+	// it shows which of the document's texts became the description.
+	descriptionHas string
 }
 
 var goldenPresets = map[string]map[string]goldenAdvisory{
@@ -40,6 +43,17 @@ var goldenPresets = map[string]map[string]goldenAdvisory{
 			"CVE-2022-32149", "CVE-2023-36661", "CVE-2024-2961", "CVE-2024-33599", "CVE-2024-33600", "CVE-2024-33601",
 			"CVE-2024-33602", "CVE-2025-49844", "CVE-2026-31431", "CVE-2026-35385", "CVE-2026-43284", "CVE-2026-98432",
 		}},
+	},
+	// Cisco's vulnerabilities carry no description note: a one-CVE advisory
+	// takes the document summary, and a bulletin's CVEs their own titles.
+	// An informational notice names no CVEs and yields nothing.
+	"cisco": {
+		"cisco-sa-vmanage-xss-ZqkhP9W9": {cves: []string{"CVE-2026-20108"}, scored: true,
+			descriptionHas: "A vulnerability in the web-based management interface of Cisco Catalyst SD-WAN Manager"},
+		"cisco-sa-nginx-nov-2026-e8jska2s": {cves: []string{
+			"CVE-2026-123633", "CVE-2026-113425", "CVE-2026-121810", "CVE-2026-123007", "CVE-2026-123634",
+		}, scored: true},
+		"cisco-sa-notice-j8koP0jH": {},
 	},
 	"schneider": {
 		"SEVD-2026-341-01": {cves: []string{"CVE-2026-127148"}, scored: true},
@@ -153,6 +167,7 @@ func TestGolden_Presets(t *testing.T) {
 					assert.Equal(t, cve, p.CVEID)
 					if assert.NotNil(t, p.DescriptionPrimary, "%s: description", cve) {
 						assert.NotEmpty(t, strings.TrimSpace(*p.DescriptionPrimary), "%s: description", cve)
+						assert.Contains(t, *p.DescriptionPrimary, adv.descriptionHas, "%s: description", cve)
 					}
 					if adv.scored {
 						assert.True(t, p.CVSSv3Score != nil || p.CVSSv4Score != nil, "%s: CVSS score", cve)

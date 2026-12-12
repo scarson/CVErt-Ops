@@ -433,7 +433,7 @@ Feed adapters MUST keep decoding upstream JSON with v1 `encoding/json`, not `enc
 
 ### FEED-27: A CSAF Note's Kind Is `category`
 
-CSAF 2.0 names a note's kind in `notes[].category` (`description`, `summary`, `details`, `faq`, `general`, ...). Reading only a `type` key, as hand-written fixtures did, finds no description in any real vendor document. Read `category` and fall back to `type` (`csaf.Note.Kind`). Vendors also differ in which kind holds the text: HPE Aruba writes only `details`, so the generic adapter takes `description`, then `summary`, then `details`. Test CSAF code against captured vendor documents (`internal/feed/generic/testdata/golden/`), not only fixtures written from the schema.
+CSAF 2.0 names a note's kind in `notes[].category` (`description`, `summary`, `details`, `faq`, `general`, ...). Reading only a `type` key, as hand-written fixtures did, finds no description in any real vendor document. Read `category` and fall back to `type` (`csaf.Note.Kind`). Vendors also differ in which kind holds the text: HPE Aruba writes only `details`, so the generic adapter takes `description`, then `summary`, then `details`. Cisco writes no such note on its vulnerabilities (only an `other` note); its text is the document's `summary` note in `document.notes`, which the adapter uses when none of a CVE's entries has one and every vulnerability entry of the document is that CVE's. A bulletin's summary describes all its flaws, CVE or vendor-tracked, so as one CVE's description it would let a text alert rule about another CVE match; a CVE in a several-CVE document takes its own vulnerability `title` instead. Skip notes that are blank after NUL removal: the merge takes the first non-nil description, so an empty string would hide another feed's text. Whatever text the patches take must also go into the document's content hash (`csafDocument.hash`): the walk returns no patches for a document whose hash is unchanged, so a revision to text outside the hash would never reach the merge. Test CSAF code against captured vendor documents (`internal/feed/generic/testdata/golden/`), not only fixtures written from the schema.
 
 ---
 
@@ -463,7 +463,7 @@ When building or reviewing a feed adapter, verify each of the following:
 - [ ] **Upstream JSON decoded with v1** — feed adapters import `encoding/json`, not `encoding/json/v2` (FEED-24)
 - [ ] **Text-parsed scores are finite** — every score from `strconv.ParseFloat` or gjson `Float()` is dropped with a warning when NaN or ±Inf (FEED-25)
 - [ ] **Source ID unique per CVE** — no `SourceID` is shared by two CVEs; an advisory naming several CVEs combines its ID with the CVE ID (FEED-26)
-- [ ] **CSAF notes read by `category`** — note kinds come from `notes[].category`, falling back to `type`, and the parser is tested on captured vendor documents (FEED-27)
+- [ ] **CSAF notes read by `category`** — note kinds come from `notes[].category`, falling back to `type`; every input of a patch, including a document-level note used as a description, is in the content hash; and the parser is tested on captured vendor documents (FEED-27)
 
 ### See Also
 - Feed adapter data seeded in tests: see testing-pitfalls.md §9 (Feed Data Quality)
@@ -3015,6 +3015,7 @@ These findings were predictive. Many proved accurate when implementation began; 
 | 2026-11-16 | encoding/json/v2 migration (`dev/plans/2026-11-14-json-v2-migration-plan.md`) | Feeds (FEED-24), API (API-14–17), Architecture (ARCH-48) | Empirical — API-14, API-16 and ARCH-48 from probes and defects found while planning; API-15 (a security defect the migration introduced and fixed) and API-17 found during execution |
 | 2026-11-15 | Review during the encoding/json/v2 migration (Red Hat CVSS parsing) | Feeds (FEED-25) | Empirical — Red Hat and generic adapters could emit NaN/±Inf scores, which fail `merge.Ingest` and stop the feed run |
 | 2026-12-10 | Vendor CSAF presets design review (`dev/plans/2026-12-10-vendor-csaf-feed-presets-design.md`) | Feeds (FEED-26, FEED-27) | Empirical — a shared CSAF tracking ID as source ID would have moved rows between CVEs; every captured vendor document names note kinds in `category`, which the parser did not read |
+| 2026-12-12 | Cisco CSAF preset | Feeds (FEED-27 updated) | Empirical — captured Cisco documents put no description note on any vulnerability, and the description fallback to the document summary had to enter the content hash |
 
 ## A.3 Meta-Observations on the Review Process
 

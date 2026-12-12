@@ -120,6 +120,8 @@ One resolver serves `serve`, `worker` and `validate-feeds`, and works with prese
 
 The generic adapter does not set the project User-Agent (`feed.WrapClientWithUA`); every built-in adapter does, and `feed.DefaultUserAgent`'s comment says it is for all feed requests. This change makes the generic adapter send it. Cisco's CDN refuses that User-Agent (403; Go's and curl's default agents get 200), so there is no Cisco preset. Whether to send a different agent to Cisco is Sam's decision, not part of this change.
 
+**Update, 2026-12-12.** Cisco PSIRT replied that the 403 came from a site-wide edge rule on www.cisco.com and that a User-Agent with a contact URL or email is accepted. `feed.DefaultUserAgent` became `CVErt-Ops/1.0 (+https://github.com/scarson/CVErt-Ops)` for every feed, with no per-feed override, and the `cisco` preset was added (scarson/CVErt-Ops#292, self-identifying User-Agent and cisco preset). Cisco's vulnerabilities carry no description note, so a CVE none of whose vulnerability entries has a non-blank description now takes the document's summary note when every vulnerability entry of the document is that CVE's, and otherwise its own vulnerability title; the summary enters the document content hash only when a CVE uses it. The dated findings above are as they were on 2026-12-10.
+
 ## 8. Review
 
 An independent design review (codex, 2026-12-10) found the problems this revision fixes: a tracking ID shared by many CVEs as source ID, descriptions lost to the `notes[].type` field, RSS dates that miss revisions, pages bounded by documents but not patches, mass re-stamps and late entries, redirects outside the document host rule, truncation at the byte cap, lossy raw payloads, duplicate feed names, and empty pages ending a run.

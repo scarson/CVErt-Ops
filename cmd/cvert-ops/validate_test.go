@@ -164,7 +164,7 @@ func TestListPresets(t *testing.T) {
 		t.Fatalf("listPresets: %v", err)
 	}
 	for _, want := range []string{
-		"oracle", "paloalto", "fortinet", "siemens", "schneider", "hpe-aruba", "cisa-ics",
+		"oracle", "paloalto", "cisco", "fortinet", "siemens", "schneider", "hpe-aruba", "cisa-ics",
 		"https://security.paloaltonetworks.com/.well-known/csaf/changes.csv", "changes_csv",
 		"Palo Alto Networks Security Advisories",
 	} {

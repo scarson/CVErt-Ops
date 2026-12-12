@@ -28,7 +28,7 @@ func TestPresets_AllValid(t *testing.T) {
 		assert.True(t, strings.HasPrefix(p.URL, "https://"), p.Name)
 		assert.Empty(t, p.Preset, p.Name)
 	}
-	assert.Equal(t, []string{"cisa-ics", "fortinet", "hpe-aruba", "oracle", "paloalto", "schneider", "siemens"}, names,
+	assert.Equal(t, []string{"cisa-ics", "cisco", "fortinet", "hpe-aruba", "oracle", "paloalto", "schneider", "siemens"}, names,
 		"presets are listed by name")
 }
 
@@ -37,6 +37,15 @@ func TestPreset_Lookup(t *testing.T) {
 	p, ok := Preset("paloalto")
 	require.True(t, ok)
 	assert.Equal(t, "https://security.paloaltonetworks.com/.well-known/csaf/changes.csv", p.URL)
+
+	// The golden test serves whatever path a preset names, so the vendor
+	// endpoint itself is pinned here.
+	cisco, ok := Preset("cisco")
+	require.True(t, ok)
+	assert.Equal(t, "https://www.cisco.com/.well-known/csaf/changes.csv", cisco.URL)
+	assert.Equal(t, csafIndexChangesCSV, cisco.CSAF.Index)
+	assert.Equal(t, "https://www.cisco.com/.well-known/csaf/", cisco.CSAF.DocumentPrefix)
+
 	_, ok = Preset("nope")
 	assert.False(t, ok)
 }

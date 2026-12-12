@@ -105,6 +105,8 @@ func (t *UserAgentTransport) RoundTrip(req *http.Request) (*http.Response, error
 }
 
 // DefaultUserAgent is the standard User-Agent string for all feed HTTP requests.
+// (The value planned here was replaced on 2026-12-12 by the self-identifying
+// form with a contact URL; the current value is in internal/feed/util.go.)
 const DefaultUserAgent = "CVErt-Ops/1.0 vulnerability intelligence platform"
 
 // WrapClientWithUA returns a shallow copy of client with a UserAgentTransport

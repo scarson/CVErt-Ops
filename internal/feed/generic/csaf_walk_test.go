@@ -186,6 +186,38 @@ func TestCSAFWalk_RestampWithoutChangeEmitsNothing(t *testing.T) {
 	assert.Equal(t, [][]string{{"CVE-2026-0001", "CVE-2026-0009"}}, pages)
 }
 
+func TestCSAFWalk_SummaryRevisionEmitsOnlyWhereTheSummaryIsADescription(t *testing.T) {
+	t.Parallel()
+	// cisco.json's CVE has no description note, so the summary is its
+	// description; own.json's CVE has its own.
+	doc := func(trackingID, cve, summary, vulnNotes string) string {
+		return fmt.Sprintf(`{"document": {"tracking": {"id": %q, "status": "final"}, "notes": [{"category": "summary", "text": %q}]},
+			"vulnerabilities": [{"cve": %q, "notes": [%s]}]}`, trackingID, summary, cve, vulnNotes)
+	}
+	const own = `{"category": "description", "text": "own text"}`
+	site := newVendorSite(t)
+	site.set("2026/cisco.json,2026-12-01T00:00:00Z\n2026/own.json,2026-12-01T00:00:00Z\n", map[string]string{
+		"/csaf/2026/cisco.json": doc("C", "CVE-2026-0001", "first", ""),
+		"/csaf/2026/own.json":   doc("O", "CVE-2026-0002", "first", own),
+	})
+	a := site.adapter(csafIndexChangesCSV, nil)
+	pages, cursor := fetchAll(t, a, nil)
+	assert.Equal(t, [][]string{{"CVE-2026-0001", "CVE-2026-0002"}}, pages)
+
+	// Both summaries are revised and both documents re-stamped.
+	site.set("2026/cisco.json,2026-12-08T00:00:00Z\n2026/own.json,2026-12-08T00:00:00Z\n", map[string]string{
+		"/csaf/2026/cisco.json": doc("C", "CVE-2026-0001", "revised", ""),
+		"/csaf/2026/own.json":   doc("O", "CVE-2026-0002", "revised", own),
+	})
+	res, err := a.Fetch(context.Background(), cursor)
+	require.NoError(t, err)
+	require.True(t, res.LastPage)
+	require.Len(t, res.Patches, 1, "only the document whose summary is a description has new content")
+	assert.Equal(t, "CVE-2026-0001", res.Patches[0].CVEID)
+	require.NotNil(t, res.Patches[0].DescriptionPrimary)
+	assert.Equal(t, "revised", *res.Patches[0].DescriptionPrimary)
+}
+
 func TestCSAFWalk_UnchangedDocumentsDoNotEndAPageEarly(t *testing.T) {
 	t.Parallel()
 	// The ingest handler ends a run on an empty page, so a page that is not

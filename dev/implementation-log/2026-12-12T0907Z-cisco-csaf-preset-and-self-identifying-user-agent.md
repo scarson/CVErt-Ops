@@ -30,4 +30,4 @@
 - Targeted tests (`internal/feed`, `internal/feed/csaf`, preset, golden and `documentPatches` tests in `internal/feed/generic`, `TestListPresets` and `TestValidateFeeds*` in `cmd/cvert-ops`): pass; the new cases failed first.
 - `golangci-lint run --allow-parallel-runners`: 0 issues.
 - `CVERTOPS_LIVE_PRESETS=1 go test ./internal/feed/generic/ -run TestLive_PresetsAgainstVendors/cisco`: fetched and merged Cisco's first page (2 patches, both described and scored).
-- `go test ./... -count=1 -timeout=600s`: passed at `5cc997e9` (44 packages). An earlier run of `internal/feed/generic` hit the 600 s timeout while Docker's engine was down (HTTP 500, then no pipe); it passed after Docker Desktop was restarted.
+- `go test ./... -count=1 -timeout=600s`: passed at `5cc997e9` (44 packages), and again at `64d7f6de` after three codex review rounds (round 1: 3 of 4 should-fix and 3 nits fixed, 1 declined; round 2: 2 should-fix and 1 nit resolved; round 3: 1 should-fix and 1 nit fixed, 1 declined). An earlier run of `internal/feed/generic` hit the 600 s timeout while Docker's engine was down (HTTP 500, then no pipe); it passed after Docker Desktop was restarted.

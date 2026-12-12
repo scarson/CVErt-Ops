@@ -4,9 +4,9 @@ package generic
 
 import (
 	"encoding/json"
-	"strings"
+	"os"
+	"path/filepath"
 	"testing"
-	"unicode/utf8"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -102,15 +102,12 @@ func TestDocumentPatches_VulnerabilityDescriptionBeatsDocumentSummary(t *testing
 		"vulnerabilities": [
 			{"cve": "CVE-2026-0001", "product_status": {"known_affected": ["p1"]}},
 			{"cve": "CVE-2026-0001", "product_status": {"known_affected": ["p2"]},
-			 "notes": [{"category": "description", "text": "vulnerability text"}]},
-			{"cve": "CVE-2026-0002"}]
+			 "notes": [{"category": "description", "text": "vulnerability text"}]}]
 	}`), testDocURL)
 	require.NoError(t, err)
-	require.Len(t, d.patches, 2)
+	require.Len(t, d.patches, 1)
 	require.NotNil(t, d.patches[0].DescriptionPrimary)
 	assert.Equal(t, "vulnerability text", *d.patches[0].DescriptionPrimary)
-	require.NotNil(t, d.patches[1].DescriptionPrimary)
-	assert.Equal(t, "document text", *d.patches[1].DescriptionPrimary)
 }
 
 func TestDocumentPatches_DocumentSummaryHasNoNullCharacters(t *testing.T) {
@@ -122,6 +119,58 @@ func TestDocumentPatches_DocumentSummaryHasNoNullCharacters(t *testing.T) {
 	require.NoError(t, err)
 	require.NotNil(t, d.patches[0].DescriptionPrimary)
 	assert.Equal(t, "ab", *d.patches[0].DescriptionPrimary)
+}
+
+func TestDocumentPatches_SeveralCVEsTakeTheirOwnTitleNotTheSummary(t *testing.T) {
+	t.Parallel()
+	// A bulletin's summary describes all its CVEs; as one CVE's description
+	// it would let a text rule about another CVE match this one.
+	d, err := documentPatches([]byte(`{
+		"document": {"tracking": {"id": "B"}, "notes": [{"category": "summary", "text": "mail proxy flaw and resolver flaw"}]},
+		"vulnerabilities": [
+			{"cve": "CVE-2026-0001", "title": "Mail proxy flaw"},
+			{"cve": "CVE-2026-0002", "title": "  "},
+			{"cve": "CVE-2026-0002", "title": "Resolver flaw"},
+			{"cve": "CVE-2026-0003"}]
+	}`), testDocURL)
+	require.NoError(t, err)
+	require.Len(t, d.patches, 3)
+	require.NotNil(t, d.patches[0].DescriptionPrimary)
+	assert.Equal(t, "Mail proxy flaw", *d.patches[0].DescriptionPrimary)
+	require.NotNil(t, d.patches[1].DescriptionPrimary)
+	assert.Equal(t, "Resolver flaw", *d.patches[1].DescriptionPrimary)
+	assert.Nil(t, d.patches[2].DescriptionPrimary, "no title and a shared summary: no description")
+}
+
+func TestDocumentPatches_OneCVEPrefersSummaryThenTitle(t *testing.T) {
+	t.Parallel()
+	doc := func(docNotes string) []byte {
+		return []byte(`{"document": {"tracking": {"id": "A"}, "notes": [` + docNotes + `]},
+			"vulnerabilities": [{"cve": "CVE-2026-0001", "title": "Title text"}]}`)
+	}
+	d, err := documentPatches(doc(`{"category": "summary", "text": "Summary text"}`), testDocURL)
+	require.NoError(t, err)
+	require.NotNil(t, d.patches[0].DescriptionPrimary)
+	assert.Equal(t, "Summary text", *d.patches[0].DescriptionPrimary)
+
+	d, err = documentPatches(doc(``), testDocURL)
+	require.NoError(t, err)
+	require.NotNil(t, d.patches[0].DescriptionPrimary)
+	assert.Equal(t, "Title text", *d.patches[0].DescriptionPrimary)
+}
+
+func TestDocumentPatches_CiscoBulletinDescriptionsNameOnlyTheirCVE(t *testing.T) {
+	t.Parallel()
+	body, err := os.ReadFile(filepath.Join(goldenDir, "cisco", "docs", ".well-known", "csaf", "2026", "cisco-sa-nginx-nov-2026-e8jska2s.json"))
+	require.NoError(t, err)
+	d, err := documentPatches(body, testDocURL)
+	require.NoError(t, err)
+	require.Len(t, d.patches, 5)
+	for _, p := range d.patches {
+		require.NotNil(t, p.DescriptionPrimary, p.CVEID)
+		assert.NotContains(t, *p.DescriptionPrimary, "ngx_", "%s: the bulletin summary names other CVEs' modules", p.CVEID)
+		assert.NotContains(t, *p.DescriptionPrimary, "CVE-", "%s: the bulletin summary lists other CVEs", p.CVEID)
+	}
 }
 
 func TestDocumentPatches_BlankNotesAreNotDescriptions(t *testing.T) {
@@ -144,28 +193,6 @@ func TestDocumentPatches_BlankNotesAreNotDescriptions(t *testing.T) {
 	d, err := documentPatches(doc(`{"category": "summary", "text": "\t"}`, `{"category": "details", "text": ""}`), testDocURL)
 	require.NoError(t, err)
 	assert.Nil(t, d.patches[0].DescriptionPrimary)
-}
-
-func TestDocumentPatches_DocumentSummaryIsCapped(t *testing.T) {
-	t.Parallel()
-	// The summary is copied into every CVE that uses it, so a document of
-	// many CVEs would otherwise multiply one long summary. The cap must not
-	// split a multi-byte character.
-	long := strings.Repeat("a", maxSummaryDescriptionBytes-1) + "é" + strings.Repeat("b", 100)
-	body, err := json.Marshal(map[string]any{
-		"document":        map[string]any{"tracking": map[string]any{"id": "A"}, "notes": []any{map[string]any{"category": "summary", "text": long}}},
-		"vulnerabilities": []any{map[string]any{"cve": "CVE-2026-0001"}, map[string]any{"cve": "CVE-2026-0002"}},
-	})
-	require.NoError(t, err)
-	d, err := documentPatches(body, testDocURL)
-	require.NoError(t, err)
-	for _, p := range d.patches {
-		require.NotNil(t, p.DescriptionPrimary)
-		desc := *p.DescriptionPrimary
-		assert.LessOrEqual(t, len(desc), maxSummaryDescriptionBytes)
-		assert.True(t, utf8.ValidString(desc))
-		assert.Equal(t, strings.Repeat("a", maxSummaryDescriptionBytes-1), desc)
-	}
 }
 
 func TestDocumentPatches_RepeatedCVEBecomesOnePatch(t *testing.T) {

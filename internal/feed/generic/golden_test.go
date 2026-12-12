@@ -41,8 +41,8 @@ var goldenPresets = map[string]map[string]goldenAdvisory{
 			"CVE-2024-33602", "CVE-2025-49844", "CVE-2026-31431", "CVE-2026-35385", "CVE-2026-43284", "CVE-2026-98432",
 		}},
 	},
-	// Cisco's vulnerabilities carry no description note; their text is the
-	// document summary, which a third-party bulletin shares across its CVEs.
+	// Cisco's vulnerabilities carry no description note: a one-CVE advisory
+	// takes the document summary, and a bulletin's CVEs their own titles.
 	// An informational notice names no CVEs and yields nothing.
 	"cisco": {
 		"cisco-sa-vmanage-xss-ZqkhP9W9": {cves: []string{"CVE-2026-20108"}, scored: true},

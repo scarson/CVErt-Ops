@@ -28,7 +28,7 @@ func TestPresets_AllValid(t *testing.T) {
 		assert.True(t, strings.HasPrefix(p.URL, "https://"), p.Name)
 		assert.Empty(t, p.Preset, p.Name)
 	}
-	assert.Equal(t, []string{"cisa-ics", "fortinet", "hpe-aruba", "oracle", "paloalto", "schneider", "siemens"}, names,
+	assert.Equal(t, []string{"cisa-ics", "cisco", "fortinet", "hpe-aruba", "oracle", "paloalto", "schneider", "siemens"}, names,
 		"presets are listed by name")
 }
 

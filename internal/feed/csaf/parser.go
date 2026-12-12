@@ -21,6 +21,7 @@ type DocumentMeta struct {
 	Type      string    `json:"type"`
 	Publisher Publisher `json:"publisher"`
 	Tracking  Tracking  `json:"tracking"`
+	Notes     []Note    `json:"notes"`
 }
 
 // Publisher identifies the advisory issuer.

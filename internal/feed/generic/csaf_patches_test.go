@@ -73,6 +73,55 @@ func TestDocumentPatches_DescriptionPrefersDescriptionThenSummaryThenDetails(t *
 	assert.Nil(t, d.patches[0].DescriptionPrimary, "an FAQ is not a description")
 }
 
+func TestDocumentPatches_DescriptionFallsBackToDocumentSummary(t *testing.T) {
+	t.Parallel()
+	// Cisco writes no description note on its vulnerabilities; the advisory's
+	// text is the document's summary note.
+	d, err := documentPatches([]byte(`{
+		"document": {"tracking": {"id": "cisco-sa-vmanage-xss-ZqkhP9W9", "status": "final"}, "notes": [
+			{"category": "general", "title": "Workarounds", "text": "not this"},
+			{"category": "summary", "title": "Summary", "text": "Cisco text"}]},
+		"vulnerabilities": [{"cve": "CVE-2026-20108", "notes": [
+			{"category": "other", "title": "Affected Product Comprehensiveness", "text": "Complete."}]}]
+	}`), testDocURL)
+	require.NoError(t, err)
+	require.Len(t, d.patches, 1)
+	require.NotNil(t, d.patches[0].DescriptionPrimary)
+	assert.Equal(t, "Cisco text", *d.patches[0].DescriptionPrimary)
+}
+
+func TestDocumentPatches_VulnerabilityDescriptionBeatsDocumentSummary(t *testing.T) {
+	t.Parallel()
+	// The CVE's first entry has no description note and its second has one:
+	// the vulnerability's own text wins over the document summary.
+	d, err := documentPatches([]byte(`{
+		"document": {"tracking": {"id": "A", "status": "final"}, "notes": [
+			{"category": "summary", "text": "document text"}]},
+		"vulnerabilities": [
+			{"cve": "CVE-2026-0001", "product_status": {"known_affected": ["p1"]}},
+			{"cve": "CVE-2026-0001", "product_status": {"known_affected": ["p2"]},
+			 "notes": [{"category": "description", "text": "vulnerability text"}]},
+			{"cve": "CVE-2026-0002"}]
+	}`), testDocURL)
+	require.NoError(t, err)
+	require.Len(t, d.patches, 2)
+	require.NotNil(t, d.patches[0].DescriptionPrimary)
+	assert.Equal(t, "vulnerability text", *d.patches[0].DescriptionPrimary)
+	require.NotNil(t, d.patches[1].DescriptionPrimary)
+	assert.Equal(t, "document text", *d.patches[1].DescriptionPrimary)
+}
+
+func TestDocumentPatches_DocumentSummaryHasNoNullCharacters(t *testing.T) {
+	t.Parallel()
+	d, err := documentPatches([]byte(`{
+		"document": {"tracking": {"id": "A"}, "notes": [{"category": "summary", "text": "a\u0000b"}]},
+		"vulnerabilities": [{"cve": "CVE-2026-0001"}]
+	}`), testDocURL)
+	require.NoError(t, err)
+	require.NotNil(t, d.patches[0].DescriptionPrimary)
+	assert.Equal(t, "ab", *d.patches[0].DescriptionPrimary)
+}
+
 func TestDocumentPatches_RepeatedCVEBecomesOnePatch(t *testing.T) {
 	t.Parallel()
 	// Fortinet repeats one CVE once per affected product.
@@ -147,7 +196,24 @@ func TestDocumentPatches_DraftDocumentYieldsNothing(t *testing.T) {
 	assert.Empty(t, d.patches)
 }
 
-func TestDocumentPatches_HashFollowsVulnerabilitiesOnly(t *testing.T) {
+func TestDocumentPatches_HashFollowsDocumentSummary(t *testing.T) {
+	t.Parallel()
+	// The document summary can be a CVE's description, so a revision that
+	// changes only the summary is new content; other document notes are not.
+	doc := func(notes string) []byte {
+		return []byte(`{"document": {"tracking": {"id": "A"}, "notes": [` + notes + `]}, "vulnerabilities": [{"cve": "CVE-2026-0001"}]}`)
+	}
+	a, err := documentPatches(doc(`{"category": "summary", "text": "first"}`), testDocURL)
+	require.NoError(t, err)
+	b, err := documentPatches(doc(`{"category": "summary", "text": "first"}, {"category": "general", "text": "added"}`), testDocURL)
+	require.NoError(t, err)
+	c, err := documentPatches(doc(`{"category": "summary", "text": "revised"}`), testDocURL)
+	require.NoError(t, err)
+	assert.Equal(t, a.hash, b.hash)
+	assert.NotEqual(t, a.hash, c.hash)
+}
+
+func TestDocumentPatches_HashIgnoresReleaseDates(t *testing.T) {
 	t.Parallel()
 	// Palo Alto rewrites current_release_date when it regenerates files; only
 	// a change to the vulnerabilities is new content.

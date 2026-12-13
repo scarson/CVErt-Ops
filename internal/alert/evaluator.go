@@ -126,12 +126,13 @@ func (e *Evaluator) EvaluateRealtime(ctx context.Context, cveID string) error {
 	var totalMatches int
 	for i := range rules {
 		rule := &rules[i]
-		compiled, compErr := e.loadAndCompileRule(rule)
+		compiled, compErr := e.loadAndCompileRule(&rule.AlertRuleRow)
 		if compErr != nil {
-			e.failUncompilableRule(ctx, rule, "realtime", compErr)
+			e.failUncompilableRule(ctx, &rule.AlertRuleRow, "realtime", compErr)
 			continue
 		}
-		matchCount, partial, candidatesEval, evalErr := e.evaluateRule(ctx, compiled, candidateIDs, rule.OrgID, false, false, 0)
+		// A suspended org's fires are recorded with delivery suppressed.
+		matchCount, partial, candidatesEval, evalErr := e.evaluateRule(ctx, compiled, candidateIDs, rule.OrgID, rule.OrgSuspended, false, 0)
 		if evalErr != nil {
 			e.log.Error("evaluate rule realtime", "rule_id", rule.ID, "cve_id", cveID, "err", evalErr)
 		}
@@ -209,7 +210,7 @@ type batchConfig struct {
 	feedName      string
 	metricsLabel  string
 	getCandidates func(ctx context.Context, since, until time.Time, pageSize int) ([]string, error)
-	listRules     func(ctx context.Context) ([]store.AlertRuleRow, error)
+	listRules     func(ctx context.Context) ([]store.ActiveRuleRow, error)
 	maxHeldRuns   int
 }
 
@@ -273,12 +274,12 @@ func (e *Evaluator) evaluateBatchPath(ctx context.Context, cfg batchConfig) erro
 		if len(ruleCandidateIDs) == 0 {
 			continue
 		}
-		compiled, compErr := e.loadAndCompileRule(rule)
+		compiled, compErr := e.loadAndCompileRule(&rule.AlertRuleRow)
 		if compErr != nil {
-			e.failUncompilableRule(ctx, rule, cfg.metricsLabel, compErr)
+			e.failUncompilableRule(ctx, &rule.AlertRuleRow, cfg.metricsLabel, compErr)
 			continue
 		}
-		matchCount, partial, candidatesEval, evalErr := e.evaluateRuleInChunks(ctx, compiled, ruleCandidateIDs, rule.OrgID)
+		matchCount, partial, candidatesEval, evalErr := e.evaluateRuleInChunks(ctx, compiled, ruleCandidateIDs, rule.OrgID, rule.OrgSuspended)
 		if evalErr != nil {
 			e.log.Error("evaluate rule "+cfg.metricsLabel, "rule_id", rule.ID, "err", evalErr)
 		}
@@ -515,9 +516,11 @@ func (e *Evaluator) dryRunCorpus(ctx context.Context, tx *sql.Tx, compiled *dsl.
 // ──────────────────────────────────────────────────────────────────────────────
 
 // evaluateRule runs the DSL query against candidateIDs, applies PostFilters, inserts
-// alert_events, and detects resolutions. suppressDelivery=true marks events from the
-// activation scan baseline and writes all of them in one transaction, since none is
-// fanned out. suppressResolution=true skips resolution detection (activation).
+// alert_events, and detects resolutions. suppressDelivery=true marks events that send
+// nothing (the activation scan baseline, and every fire while the rule's org is
+// suspended), writes all of them in one transaction since none is fanned out, and fans
+// out no resolution notification. suppressResolution=true skips resolution detection
+// (activation).
 // statementTimeoutMS overrides the connection-level statement_timeout when > 0.
 // Returns (matchCount, partial, candidatesEval, err).
 func (e *Evaluator) evaluateRule(
@@ -613,7 +616,8 @@ func (e *Evaluator) evaluateRule(
 					e.log.Error("resolve alert event", "rule_id", compiled.RuleID, "cve_id", prevID, "err", err)
 					continue
 				}
-				if e.dispatcher != nil && shouldNotify {
+				// With delivery suppressed (a suspended org), a resolution is recorded but sends nothing.
+				if e.dispatcher != nil && shouldNotify && !suppressDelivery {
 					if fErr := e.dispatcher.FanoutResolution(ctx, orgID, compiled.RuleID, prevID); fErr != nil {
 						e.log.Error("fanout resolution notification", "rule_id", compiled.RuleID, "cve_id", prevID, "err", fErr)
 						// Do not return: the resolve is committed; log and continue.
@@ -643,17 +647,19 @@ func (e *Evaluator) cveExists(ctx context.Context, cveID string) (bool, error) {
 // candidate query returns at most one row per candidate ID (the only join is the 1:1
 // cve_search_index), so no chunk can exceed the cap. Resolution detection stays correct per
 // chunk because chunks are disjoint. Stops at the first error or partial chunk.
+// suppressDelivery records fires with delivery suppressed (the rule's org is suspended).
 // Returns (matchCount, partial, candidatesEval, err) summed over the evaluated chunks.
 func (e *Evaluator) evaluateRuleInChunks(
 	ctx context.Context,
 	compiled *dsl.CompiledRule,
 	candidateIDs []string,
 	orgID uuid.UUID,
+	suppressDelivery bool,
 ) (int, bool, int, error) {
 	var totalMatches, totalEvaluated int
 	for start := 0; start < len(candidateIDs); start += candidateCap {
 		end := min(start+candidateCap, len(candidateIDs))
-		matchCount, partial, candidatesEval, err := e.evaluateRule(ctx, compiled, candidateIDs[start:end], orgID, false, false, 0)
+		matchCount, partial, candidatesEval, err := e.evaluateRule(ctx, compiled, candidateIDs[start:end], orgID, suppressDelivery, false, 0)
 		totalMatches += matchCount
 		totalEvaluated += candidatesEval
 		if err != nil || partial {

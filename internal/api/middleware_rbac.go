@@ -1,4 +1,4 @@
-// ABOUTME: RequireOrgRole middleware — enforces org membership and minimum RBAC role.
+// ABOUTME: RequireOrgRole middleware — enforces org membership, org suspension and minimum RBAC role.
 // ABOUTME: Caps effective role to the minimum of the org role and any API key role.
 package api
 
@@ -11,7 +11,8 @@ import (
 )
 
 // RequireOrgRole returns a middleware that verifies the authenticated user is a
-// member of the org in the URL ({org_id}) with at least minRole. For API key
+// member of the org in the URL ({org_id}) with at least minRole, and that a site
+// admin has not suspended the org. For API key
 // requests the effective role is capped to min(orgRole, apiKeyRole). On success
 // it injects ctxOrgID and ctxRole into the request context.
 //
@@ -47,6 +48,12 @@ func (srv *Server) RequireOrgRole(minRole Role) func(http.Handler) http.Handler 
 
 			if member.DeactivatedAt.Valid {
 				writeProblem(w, http.StatusForbidden, "Your membership in this organization has been deactivated.")
+				return
+			}
+
+			// Checked after membership, so only the org's own members learn it is suspended.
+			if member.OrgSuspended {
+				writeOrgSuspended(w)
 				return
 			}
 

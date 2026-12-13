@@ -131,8 +131,15 @@ type AlertRuleStore interface {
 	GetUnresolvedAlertEventCVEs(ctx context.Context, ruleID, orgID uuid.UUID) ([]string, error)
 	ResolveAlertEvent(ctx context.Context, ruleID, orgID uuid.UUID, cveID string) (bool, error)
 	ListAlertEvents(ctx context.Context, orgID uuid.UUID, p ListAlertEventsParams) ([]AlertEventListRow, error)
-	ListActiveRulesForEvaluation(ctx context.Context) ([]AlertRuleRow, error)
-	ListActiveRulesForEPSS(ctx context.Context) ([]AlertRuleRow, error)
+	ListActiveRulesForEvaluation(ctx context.Context) ([]ActiveRuleRow, error)
+	ListActiveRulesForEPSS(ctx context.Context) ([]ActiveRuleRow, error)
+}
+
+// ActiveRuleRow is an active rule listed for evaluation, with whether a site admin has
+// suspended its org. A suspended org's rules are evaluated with delivery suppressed.
+type ActiveRuleRow struct {
+	AlertRuleRow
+	OrgSuspended bool
 }
 
 // CreateAlertRule inserts a new alert rule for the given org.
@@ -622,26 +629,40 @@ func (s *Store) ListAlertEvents(ctx context.Context, orgID uuid.UUID, p ListAler
 	return result, err
 }
 
-// ListActiveRulesForEvaluation returns all active non-EPSS-only rules across all orgs.
+// ListActiveRulesForEvaluation returns all active non-EPSS-only rules across all orgs,
+// each with whether its org is suspended.
 // Worker path only: uses bypass_rls; do not call from HTTP handlers.
-func (s *Store) ListActiveRulesForEvaluation(ctx context.Context) ([]AlertRuleRow, error) {
-	var rules []generated.AlertRule
+func (s *Store) ListActiveRulesForEvaluation(ctx context.Context) ([]ActiveRuleRow, error) {
+	var rules []ActiveRuleRow
 	err := s.withBypassTx(ctx, func(q *generated.Queries) error {
-		var err error
-		rules, err = q.ListActiveRulesForEvaluation(ctx)
-		return err
+		rows, err := q.ListActiveRulesForEvaluation(ctx)
+		if err != nil {
+			return err
+		}
+		rules = make([]ActiveRuleRow, len(rows))
+		for i, r := range rows {
+			rules[i] = ActiveRuleRow{AlertRuleRow: r.AlertRule, OrgSuspended: r.OrgSuspended}
+		}
+		return nil
 	})
 	return rules, err
 }
 
-// ListActiveRulesForEPSS returns all active rules with EPSS conditions across all orgs.
+// ListActiveRulesForEPSS returns all active rules with EPSS conditions across all orgs,
+// each with whether its org is suspended.
 // Worker path only: uses bypass_rls; do not call from HTTP handlers.
-func (s *Store) ListActiveRulesForEPSS(ctx context.Context) ([]AlertRuleRow, error) {
-	var rules []generated.AlertRule
+func (s *Store) ListActiveRulesForEPSS(ctx context.Context) ([]ActiveRuleRow, error) {
+	var rules []ActiveRuleRow
 	err := s.withBypassTx(ctx, func(q *generated.Queries) error {
-		var err error
-		rules, err = q.ListActiveRulesForEPSS(ctx)
-		return err
+		rows, err := q.ListActiveRulesForEPSS(ctx)
+		if err != nil {
+			return err
+		}
+		rules = make([]ActiveRuleRow, len(rows))
+		for i, r := range rows {
+			rules[i] = ActiveRuleRow{AlertRuleRow: r.AlertRule, OrgSuspended: r.OrgSuspended}
+		}
+		return nil
 	})
 	return rules, err
 }

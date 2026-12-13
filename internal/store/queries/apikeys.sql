@@ -8,10 +8,13 @@ RETURNING *;
 
 -- name: LookupAPIKey :one
 -- Used for authentication — checks revocation + expiry. Caller validates org membership.
-SELECT * FROM api_keys
-WHERE key_hash = $1
-  AND revoked_at IS NULL
-  AND (expires_at IS NULL OR expires_at > now())
+-- org_suspended lets the caller refuse a key of a suspended org on every route.
+SELECT k.*, (o.suspended_at IS NOT NULL)::boolean AS org_suspended
+FROM api_keys k
+JOIN organizations o ON o.id = k.org_id
+WHERE k.key_hash = $1
+  AND k.revoked_at IS NULL
+  AND (k.expires_at IS NULL OR k.expires_at > now())
 LIMIT 1;
 
 -- name: ListOrgAPIKeys :many

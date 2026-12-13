@@ -142,6 +142,12 @@ func (srv *Server) tryAPIKeyAuth(r *http.Request, rawKey string, w http.Response
 	if !enabled {
 		return false
 	}
+	// A key acts only for its org, so a suspended org's key is refused on every route,
+	// before it is recorded as used.
+	if key.OrgSuspended {
+		writeOrgSuspended(w)
+		return true // response sent
+	}
 	// Record last-used asynchronously — do not block the request path.
 	go func() {
 		bgCtx := context.WithoutCancel(r.Context())

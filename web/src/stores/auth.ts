@@ -56,6 +56,16 @@ export const useAuthStore = defineStore('auth', () => {
     localStorage.setItem(ACTIVE_ORG_KEY, orgId)
   }
 
+  // Records an org's suspension learned after the memberships were loaded (an org-scoped
+  // response, or a site admin suspending an org they belong to), so the switcher and
+  // banner follow it.
+  function setOrgSuspended(orgId: string, suspended: boolean) {
+    const org = user.value?.orgs?.find((o) => o.org_id === orgId)
+    if (org) {
+      org.suspended = suspended
+    }
+  }
+
   function loadPersistedOrg() {
     const stored = localStorage.getItem(ACTIVE_ORG_KEY)
     if (stored) {
@@ -301,6 +311,7 @@ export const useAuthStore = defineStore('auth', () => {
     signInEmail,
     signInNotice,
     setActiveOrg,
+    setOrgSuspended,
     loadPersistedOrg,
     fetchMe,
     login,

@@ -89,7 +89,7 @@ describe('route guards', () => {
         is_site_admin: false,
         force_password_reset: false,
         has_password: true,
-        orgs: [{ org_id: 'org-1', name: 'My Org', role: 'admin' }],
+        orgs: [{ org_id: 'org-1', name: 'My Org', role: 'admin', suspended: false }],
       }
       vi.spyOn(auth, 'fetchMe').mockResolvedValue(true)
 
@@ -109,7 +109,7 @@ describe('route guards', () => {
         is_site_admin: false,
         force_password_reset: false,
         has_password: true,
-        orgs: [{ org_id: 'org-1', name: 'My Org', role: 'admin' }],
+        orgs: [{ org_id: 'org-1', name: 'My Org', role: 'admin', suspended: false }],
       }
       vi.spyOn(auth, 'fetchMe').mockResolvedValue(true)
 
@@ -169,7 +169,7 @@ describe('route guards', () => {
         is_site_admin: false,
         force_password_reset: false,
         has_password: true,
-        orgs: [{ org_id: 'org-1', name: 'My Org', role: 'admin' }],
+        orgs: [{ org_id: 'org-1', name: 'My Org', role: 'admin', suspended: false }],
       }
       auth.setActiveOrg('org-1')
       vi.spyOn(auth, 'fetchMe').mockResolvedValue(true)
@@ -192,8 +192,8 @@ describe('route guards', () => {
         force_password_reset: false,
         has_password: true,
         orgs: [
-          { org_id: 'org-1', name: 'Org One', role: 'admin' },
-          { org_id: 'org-2', name: 'Org Two', role: 'member' },
+          { org_id: 'org-1', name: 'Org One', role: 'admin', suspended: false },
+          { org_id: 'org-2', name: 'Org Two', role: 'member', suspended: false },
         ],
       }
       vi.spyOn(auth, 'fetchMe').mockResolvedValue(true)
@@ -215,7 +215,7 @@ describe('route guards', () => {
         is_site_admin: false,
         force_password_reset: false,
         has_password: true,
-        orgs: [{ org_id: 'org-1', name: 'My Org', role: 'admin' }],
+        orgs: [{ org_id: 'org-1', name: 'My Org', role: 'admin', suspended: false }],
       }
       auth.setActiveOrg('org-1')
       const fetchSpy = vi.spyOn(auth, 'fetchMe').mockResolvedValue(true)
@@ -303,7 +303,7 @@ describe('route guards', () => {
         is_site_admin: false,
         force_password_reset: false,
         has_password: true,
-        orgs: [{ org_id: 'org-1', name: 'My Org', role: 'admin' }],
+        orgs: [{ org_id: 'org-1', name: 'My Org', role: 'admin', suspended: false }],
       }
       auth.setActiveOrg('org-1')
       vi.spyOn(auth, 'fetchMe').mockResolvedValue(true)
@@ -325,7 +325,7 @@ describe('route guards', () => {
         is_site_admin: false,
         force_password_reset: false,
         has_password: true,
-        orgs: [{ org_id: 'org-1', name: 'My Org', role: 'admin' }],
+        orgs: [{ org_id: 'org-1', name: 'My Org', role: 'admin', suspended: false }],
       }
       auth.setActiveOrg('org-1')
       vi.spyOn(auth, 'fetchMe').mockResolvedValue(true)
@@ -346,7 +346,7 @@ describe('route guards', () => {
         is_site_admin: true,
         force_password_reset: false,
         has_password: true,
-        orgs: [{ org_id: 'org-1', name: 'My Org', role: 'admin' }],
+        orgs: [{ org_id: 'org-1', name: 'My Org', role: 'admin', suspended: false }],
       }
       auth.setActiveOrg('org-1')
       vi.spyOn(auth, 'fetchMe').mockResolvedValue(true)
@@ -390,7 +390,7 @@ describe('route guards', () => {
         is_site_admin: true,
         force_password_reset: forcePasswordReset,
         has_password: true,
-        orgs: [{ org_id: 'org-1', name: 'My Org', role: 'admin' }],
+        orgs: [{ org_id: 'org-1', name: 'My Org', role: 'admin', suspended: false }],
       }
     }
 
@@ -501,7 +501,7 @@ describe('route guards', () => {
         is_site_admin: false,
         force_password_reset: false,
         has_password: true,
-        orgs: [{ org_id: 'org-1', name: 'My Org', role: 'admin' }],
+        orgs: [{ org_id: 'org-1', name: 'My Org', role: 'admin', suspended: false }],
       }
       auth.setActiveOrg('org-1')
       vi.spyOn(auth, 'fetchMe').mockResolvedValue(true)
@@ -522,7 +522,7 @@ describe('route guards', () => {
         is_site_admin: true,
         force_password_reset: false,
         has_password: true,
-        orgs: [{ org_id: 'org-1', name: 'My Org', role: 'admin' }],
+        orgs: [{ org_id: 'org-1', name: 'My Org', role: 'admin', suspended: false }],
       }
       auth.setActiveOrg('org-1')
       vi.spyOn(auth, 'fetchMe').mockResolvedValue(true)
@@ -558,7 +558,7 @@ describe('route guards', () => {
         is_site_admin: false,
         force_password_reset: false,
         has_password: true,
-        orgs: [{ org_id: 'org-1', name: 'My Org', role: 'admin' }],
+        orgs: [{ org_id: 'org-1', name: 'My Org', role: 'admin', suspended: false }],
       }
       auth.setActiveOrg('org-1')
       vi.spyOn(auth, 'fetchMe').mockResolvedValue(true)

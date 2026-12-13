@@ -29,12 +29,14 @@ type callerAPIKey struct {
 	ExpiresAt *string `json:"expires_at" format:"date-time" doc:"When the key stops working; null when it does not expire."`
 }
 
-// callerOrg is an org the caller can act in, with the role, tier and rate limit that apply.
+// callerOrg is an org the caller has an active membership in, with the role, tier and rate
+// limit that apply, and whether it is suspended (its routes then refuse every request).
 type callerOrg struct {
 	ID        string          `json:"id" format:"uuid" doc:"Organization ID, for /orgs/{org_id} paths."`
 	Name      string          `json:"name" doc:"Organization name."`
 	Role      string          `json:"role" enum:"viewer,member,admin,owner" doc:"The role requests act with in this org."`
 	Tier      string          `json:"tier" doc:"The org's subscription tier."`
+	Suspended bool            `json:"suspended" doc:"True when a site admin has suspended the org. Requests in a suspended org get 403 with problem type urn:cvert:error:org_suspended."`
 	RateLimit callerRateLimit `json:"rate_limit" doc:"The API rate limit that applies to requests in this org."`
 }
 
@@ -155,10 +157,11 @@ func (srv *Server) describeOrg(ctx context.Context, orgID, userID uuid.UUID, key
 	}
 	limit := orgRateLimitFor(resolver)
 	return &callerOrg{
-		ID:   org.ID.String(),
-		Name: org.Name,
-		Role: capToKeyRole(parseRole(member.Role), keyRole).String(),
-		Tier: resolver.Tier,
+		ID:        org.ID.String(),
+		Name:      org.Name,
+		Role:      capToKeyRole(parseRole(member.Role), keyRole).String(),
+		Tier:      resolver.Tier,
+		Suspended: org.SuspendedAt.Valid,
 		RateLimit: callerRateLimit{
 			Scope:             "org",
 			RequestsPerMinute: limit.perMinute,

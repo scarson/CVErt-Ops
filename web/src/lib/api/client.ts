@@ -3,7 +3,7 @@
 
 import createClient, { type Middleware } from 'openapi-fetch'
 import type { paths } from './schema'
-import { PROBLEM_PASSWORD_CHANGE_REQUIRED, problemType } from './problems'
+import { PROBLEM_ORG_SUSPENDED, PROBLEM_PASSWORD_CHANGE_REQUIRED, problemType } from './problems'
 
 const SAFE_METHODS = new Set(['GET', 'HEAD', 'OPTIONS'])
 
@@ -205,6 +205,67 @@ export const passwordChangeRequiredMiddleware: Middleware = {
   },
 }
 
+let orgAccessHandler: ((orgId: string, suspended: boolean) => void) | null = null
+
+// Registers the app's record of an org's suspension, updated from each org-scoped
+// response: the session's memberships were loaded at sign-in, and a site admin can
+// suspend or unsuspend the org after that.
+export function setOrgAccessHandler(handler: ((orgId: string, suspended: boolean) => void) | null) {
+  orgAccessHandler = handler
+}
+
+// The org ID in an /api/v1/orgs/{org_id}/... request path.
+const ORG_PATH = /\/api\/v1\/orgs\/([0-9a-f-]{36})(?:\/|$)/i
+
+// Requests are numbered as they start. Per org, only a response to a request that
+// started after the last one reported (or after the app's own change, see
+// noteOrgSuspensionChanged) is reported, so a slow older response cannot undo a newer one.
+let requestCount = 0
+const requestNumbers = new Map<string, number>()
+const lastReported = new Map<string, number>()
+
+// Records that the app changed the org's suspension itself (a site admin's toggle):
+// responses to requests already in flight no longer describe it.
+export function noteOrgSuspensionChanged(orgId: string) {
+  lastReported.set(orgId, requestCount)
+}
+
+function orgIdOf(request: Request): string | undefined {
+  return ORG_PATH.exec(new URL(request.url, 'http://localhost').pathname)?.[1]
+}
+
+// Reports each org-scoped response to the org-access handler: a 403 org_suspended
+// means the org is suspended, and any success means it is not.
+export const orgAccessMiddleware: Middleware = {
+  onRequest({ request, id }) {
+    if (orgIdOf(request)) {
+      requestNumbers.set(id, ++requestCount)
+    }
+    return undefined
+  },
+  async onResponse({ request, response, id }) {
+    const orgId = orgIdOf(request)
+    const number = requestNumbers.get(id)
+    requestNumbers.delete(id)
+    if (!orgAccessHandler || !orgId || number === undefined) return response
+    if (number <= (lastReported.get(orgId) ?? 0)) return response
+    let suspended: boolean
+    if (response.ok) {
+      suspended = false
+    } else if (response.status === 403 && (await responseProblemType(response)) === PROBLEM_ORG_SUSPENDED) {
+      suspended = true
+    } else {
+      return response
+    }
+    lastReported.set(orgId, number)
+    orgAccessHandler(orgId, suspended)
+    return response
+  },
+  onError({ id }) {
+    requestNumbers.delete(id)
+  },
+}
+
 // Converts fetch rejections (server unreachable, offline, DNS failure) into a
 // 503 problem response. Requests aborted by the caller still reject.
 export const networkErrorMiddleware: Middleware = {
@@ -222,6 +283,9 @@ const client = createClient<paths>({
 })
 
 client.use(csrfMiddleware)
+// Response middleware runs in reverse order of registration, so the org-access
+// middleware, registered before the refresh middleware, sees the retried response.
+client.use(orgAccessMiddleware)
 client.use(refreshMiddleware)
 client.use(passwordChangeRequiredMiddleware)
 client.use(networkErrorMiddleware)

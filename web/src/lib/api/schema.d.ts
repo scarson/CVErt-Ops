@@ -769,6 +769,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/auth/sign-in-state": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get the remaining steps and email of the pending sign-in */
+        get: operations["auth-sign-in-state"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/auth/verify-email": {
         parameters: {
             query?: never;
@@ -4031,6 +4048,20 @@ export interface components {
             severity: string;
             user_id?: string;
         };
+        SignInStateOutputBody: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example /api/v1/schemas/SignInStateOutputBody.json
+             */
+            readonly $schema?: string;
+            /** @description The signing-in user's current email address */
+            email: string;
+            /** @description Available MFA methods (only when pending contains mfa_challenge) */
+            methods?: string[];
+            /** @description Remaining sign-in steps, in the order they must be completed */
+            pending: string[];
+        };
         SpecListAPIKeysOutputBody: {
             /**
              * Format: uri
@@ -5867,6 +5898,38 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ResetPasswordOutputBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    "auth-sign-in-state": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: {
+                /** @description Pending sign-in token set by sign-in when steps remain */
+                mfa_pending_token?: string;
+            };
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SignInStateOutputBody"];
                 };
             };
             /** @description Error */

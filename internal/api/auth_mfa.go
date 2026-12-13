@@ -210,12 +210,9 @@ func (srv *Server) mfaVerifyHandler(ctx context.Context, input *mfaVerifyInput) 
 	}
 
 	// Verify token_version matches DB (prevents stale tokens after admin actions).
-	user, err := srv.store.GetUserByID(ctx, claims.UserID)
-	if err != nil || user == nil {
-		return nil, typedProblem(http.StatusUnauthorized, problemTypePendingSessionInvalid, "invalid session")
-	}
-	if int(user.TokenVersion) != claims.TokenVersion {
-		return nil, typedProblem(http.StatusUnauthorized, problemTypePendingSessionInvalid, "session invalidated — please log in again")
+	user, err := srv.pendingSessionUser(ctx, claims)
+	if err != nil {
+		return nil, err
 	}
 
 	// Account lockout check — failed codes count toward the same lockout as
@@ -367,9 +364,10 @@ func (srv *Server) mfaVerifyHandler(ctx context.Context, input *mfaVerifyInput) 
 
 // ── Helpers ──────────────────────────────────────────────────────────────────
 
-// validatePendingToken parses the pending token and checks that the expected
-// step is the first item in the pending array.
-func (srv *Server) validatePendingToken(tokenStr string, expectedStep string) (*auth.PendingClaims, error) {
+// parsePendingToken parses the pending token, checking its signature against the
+// current and previous JWT secrets and its expiry, and requires at least one
+// pending step.
+func (srv *Server) parsePendingToken(tokenStr string) (*auth.PendingClaims, error) {
 	if tokenStr == "" {
 		return nil, fmt.Errorf("missing pending token")
 	}
@@ -377,10 +375,42 @@ func (srv *Server) validatePendingToken(tokenStr string, expectedStep string) (*
 	if err != nil {
 		return nil, err
 	}
-	if len(claims.Pending) == 0 || claims.Pending[0] != expectedStep {
+	if len(claims.Pending) == 0 {
+		return nil, fmt.Errorf("pending token has no pending steps")
+	}
+	return claims, nil
+}
+
+// validatePendingToken parses the pending token and checks that the expected
+// step is the first item in the pending array.
+func (srv *Server) validatePendingToken(tokenStr string, expectedStep string) (*auth.PendingClaims, error) {
+	claims, err := srv.parsePendingToken(tokenStr)
+	if err != nil {
+		return nil, err
+	}
+	if claims.Pending[0] != expectedStep {
 		return nil, fmt.Errorf("unexpected pending step: want %s, got %v", expectedStep, claims.Pending)
 	}
 	return claims, nil
+}
+
+// pendingSessionUser loads the user a pending token was issued to and checks
+// that the token's token_version matches the user row, so a pending token
+// issued before an admin action (forced reset, MFA reset) stops working. An
+// unknown user, a store error and a version mismatch all answer the typed 401
+// that tells a client in the middle of sign-in to start over.
+func (srv *Server) pendingSessionUser(ctx context.Context, claims *auth.PendingClaims) (*generated.User, error) {
+	user, err := srv.store.GetUserByID(ctx, claims.UserID)
+	if err != nil {
+		slog.ErrorContext(ctx, "pending session: get user", "user_id", claims.UserID, "error", err)
+	}
+	if err != nil || user == nil {
+		return nil, typedProblem(http.StatusUnauthorized, problemTypePendingSessionInvalid, "invalid session")
+	}
+	if int(user.TokenVersion) != claims.TokenVersion {
+		return nil, typedProblem(http.StatusUnauthorized, problemTypePendingSessionInvalid, "session invalidated — please log in again")
+	}
+	return user, nil
 }
 
 // reissuePendingTokenCookies reissues the pending token with a fresh TTL.
@@ -1299,12 +1329,8 @@ func (srv *Server) validateEnrollmentPendingToken(ctx context.Context, pendingTo
 	if err != nil {
 		return nil, typedProblem(http.StatusUnauthorized, problemTypePendingSessionInvalid, "invalid or expired pending token")
 	}
-	user, err := srv.store.GetUserByID(ctx, claims.UserID)
-	if err != nil || user == nil {
-		return nil, typedProblem(http.StatusUnauthorized, problemTypePendingSessionInvalid, "authentication required")
-	}
-	if int(user.TokenVersion) != claims.TokenVersion {
-		return nil, typedProblem(http.StatusUnauthorized, problemTypePendingSessionInvalid, "session invalidated — please log in again")
+	if _, err := srv.pendingSessionUser(ctx, claims); err != nil {
+		return nil, err
 	}
 	return claims, nil
 }

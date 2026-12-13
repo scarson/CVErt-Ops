@@ -1147,6 +1147,15 @@ func registerAuthRoutes(api huma.API, srv *Server) {
 	}, srv.loginHandler)
 
 	huma.Register(api, huma.Operation{
+		OperationID:   "auth-sign-in-state",
+		Method:        http.MethodGet,
+		Path:          "/auth/sign-in-state",
+		Tags:          []string{"auth"},
+		Summary:       "Get the remaining steps and email of the pending sign-in",
+		DefaultStatus: http.StatusOK,
+	}, srv.signInStateHandler)
+
+	huma.Register(api, huma.Operation{
 		OperationID:   "refresh-token",
 		Method:        http.MethodPost,
 		Path:          "/auth/refresh",

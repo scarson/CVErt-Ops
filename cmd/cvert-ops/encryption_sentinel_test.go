@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/spf13/cobra"
 
 	"github.com/scarson/cvert-ops/internal/config"
@@ -134,13 +135,29 @@ func TestStartDuringRotation(t *testing.T) {
 	seedRotationFixture(t, ctx, db, oldKey)
 
 	var startErr error
+	ran := false
 	afterReads := func() {
+		ran = true
+		// The rotation holds the sentinel row's lock: a NOWAIT lock attempt from
+		// another connection fails with lock_not_available.
+		var key string
+		err := db.Pool().QueryRow(ctx,
+			"SELECT key FROM system_settings WHERE key = $1 FOR NO KEY UPDATE NOWAIT",
+			store.EncryptionSentinelSetting).Scan(&key)
+		var pgErr *pgconn.PgError
+		if !errors.As(err, &pgErr) || pgErr.Code != "55P03" {
+			t.Errorf("sentinel row lock probe: err = %v, want lock_not_available (55P03)", err)
+		}
+
 		startCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 		defer cancel()
 		startErr = ensureStartupEncryptionSentinel(startCtx, db.AppStore, keyConfig(newKey, oldKey))
 	}
 	if _, err := reEncryptAllEncryptedColumns(ctx, db.AppStore.Pool(), newKey, oldKey, afterReads); err != nil {
 		t.Fatalf("rotate-encryption-key: %v", err)
+	}
+	if !ran {
+		t.Fatal("the rotation did not call afterReads")
 	}
 	if startErr != nil {
 		t.Errorf("start while the rotation held its locks: %v", startErr)

@@ -1,5 +1,5 @@
 // ABOUTME: The encryption key sentinel: a fixed value encrypted under SSO_ENCRYPTION_KEY and stored in the database.
-// ABOUTME: If it decrypts with neither configured key, the keys are not the ones the stored secrets were encrypted with.
+// ABOUTME: If it decrypts with neither configured key, a key is not the one in use or the stored value is damaged.
 package crypto
 
 // sentinelPlaintext is what the sentinel encrypts. Only successful decryption

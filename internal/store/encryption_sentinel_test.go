@@ -7,6 +7,7 @@ import (
 	"context"
 	"crypto/rand"
 	"errors"
+	"strings"
 	"testing"
 
 	"github.com/scarson/cvert-ops/internal/crypto"
@@ -156,6 +157,84 @@ func TestEnsureEncryptionSentinel_ConcurrentStarts(t *testing.T) {
 	}
 	if err := crypto.DecryptSentinel(key, [32]byte{}, readSentinel(t, ctx, db)); err != nil {
 		t.Errorf("stored sentinel does not decrypt with the key: %v", err)
+	}
+}
+
+// TestEnsureEncryptionSentinel_WaitsForUncommittedSentinel holds another
+// process's uncommitted sentinel insert open. The start's insert waits on it, and
+// after the commit the start checks the sentinel that process wrote: it passes
+// when that process used the same key and refuses when it used another.
+func TestEnsureEncryptionSentinel_WaitsForUncommittedSentinel(t *testing.T) {
+	t.Parallel()
+	for name, sameKey := range map[string]bool{"same key": true, "other key": false} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			db := testutil.NewTestDB(t)
+			ctx := context.Background()
+			key := randomKey(t)
+			otherKey := key
+			if !sameKey {
+				otherKey = randomKey(t)
+			}
+			theirs, err := crypto.EncryptSentinel(otherKey)
+			if err != nil {
+				t.Fatalf("EncryptSentinel: %v", err)
+			}
+
+			tx, err := db.Pool().Begin(ctx)
+			if err != nil {
+				t.Fatalf("begin: %v", err)
+			}
+			defer tx.Rollback(ctx) //nolint:errcheck // a no-op after the commit
+			if _, err := tx.Exec(ctx, "INSERT INTO system_settings (key, value) VALUES ($1, $2)",
+				store.EncryptionSentinelSetting, theirs); err != nil {
+				t.Fatalf("insert the other process's sentinel: %v", err)
+			}
+
+			result := make(chan error, 1)
+			finished := make(chan struct{})
+			go func() {
+				defer close(finished)
+				result <- db.AppStore.EnsureEncryptionSentinel(ctx, key, [32]byte{})
+			}()
+			db.WaitForLockWait(t, ctx, "InsertSystemSettingIfAbsent", finished)
+			if err := tx.Commit(ctx); err != nil {
+				t.Fatalf("commit the other process's sentinel: %v", err)
+			}
+
+			err = <-result
+			if sameKey && err != nil {
+				t.Errorf("start after a sentinel under the same key: %v", err)
+			}
+			if !sameKey && !errors.Is(err, store.ErrEncryptionSentinelUndecryptable) {
+				t.Errorf("start after a sentinel under another key: err = %v, want ErrEncryptionSentinelUndecryptable", err)
+			}
+			if stored := readSentinel(t, ctx, db); !bytes.Equal(stored, theirs) {
+				t.Error("the stored sentinel is not the one the other process committed")
+			}
+		})
+	}
+}
+
+// TestEnsureEncryptionSentinel_DatabaseErrorIsNotAKeyMismatch drops
+// system_settings: the start fails with the database error, not as a key mismatch.
+func TestEnsureEncryptionSentinel_DatabaseErrorIsNotAKeyMismatch(t *testing.T) {
+	t.Parallel()
+	db := testutil.NewTestDB(t)
+	ctx := context.Background()
+	if _, err := db.Pool().Exec(ctx, "DROP TABLE system_settings"); err != nil {
+		t.Fatalf("drop system_settings: %v", err)
+	}
+
+	err := db.AppStore.EnsureEncryptionSentinel(ctx, randomKey(t), [32]byte{})
+	if err == nil {
+		t.Fatal("EnsureEncryptionSentinel succeeded without system_settings")
+	}
+	if errors.Is(err, store.ErrEncryptionSentinelUndecryptable) {
+		t.Errorf("a database error was reported as a key mismatch: %v", err)
+	}
+	if !strings.Contains(err.Error(), "system_settings") {
+		t.Errorf("error %q does not carry the database error", err)
 	}
 }
 

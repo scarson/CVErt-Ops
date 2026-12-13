@@ -19,7 +19,12 @@ ON CONFLICT (org_id, user_id) DO NOTHING;
 SELECT role FROM org_members WHERE org_id = $1 AND user_id = $2 LIMIT 1;
 
 -- name: GetOrgMemberRoleAndStatus :one
-SELECT role, deactivated_at FROM org_members WHERE org_id = $1 AND user_id = $2 LIMIT 1;
+-- org_suspended is read with the membership so the RBAC check needs no second query.
+SELECT om.role, om.deactivated_at, (o.suspended_at IS NOT NULL)::boolean AS org_suspended
+FROM org_members om
+JOIN organizations o ON o.id = om.org_id
+WHERE om.org_id = $1 AND om.user_id = $2
+LIMIT 1;
 
 -- name: ListOrgMembers :many
 SELECT om.*, u.email, u.display_name FROM org_members om
@@ -37,7 +42,7 @@ DELETE FROM org_members WHERE org_id = $1 AND user_id = $2;
 -- name: ListUserOrgs :many
 -- Orgs the user can act in: deleted orgs and deactivated memberships are left out,
 -- since every org route refuses them.
-SELECT om.org_id, om.role, o.name FROM org_members om
+SELECT om.org_id, om.role, o.name, (o.suspended_at IS NOT NULL)::boolean AS org_suspended FROM org_members om
 JOIN organizations o ON o.id = om.org_id
 WHERE om.user_id = $1 AND o.deleted_at IS NULL AND om.deactivated_at IS NULL
 ORDER BY o.name;
@@ -58,6 +63,13 @@ SELECT * FROM org_invitations WHERE token = $1 LIMIT 1;
 
 -- name: AcceptInvitation :exec
 UPDATE org_invitations SET accepted_at = COALESCE(accepted_at, now()) WHERE id = $1;
+
+-- name: GetOrgSuspendedForShare :one
+-- FOR SHARE conflicts with the suspend UPDATE, so a suspend cannot commit between this
+-- read and the end of the caller's transaction.
+SELECT (suspended_at IS NOT NULL)::boolean AS org_suspended
+FROM organizations WHERE id = $1
+FOR SHARE;
 
 -- name: ListOrgInvitations :many
 SELECT * FROM org_invitations

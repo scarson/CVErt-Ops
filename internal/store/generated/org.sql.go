@@ -345,7 +345,11 @@ func (q *Queries) GetOrgMemberRole(ctx context.Context, arg GetOrgMemberRolePara
 }
 
 const getOrgMemberRoleAndStatus = `-- name: GetOrgMemberRoleAndStatus :one
-SELECT role, deactivated_at FROM org_members WHERE org_id = $1 AND user_id = $2 LIMIT 1
+SELECT om.role, om.deactivated_at, (o.suspended_at IS NOT NULL)::boolean AS org_suspended
+FROM org_members om
+JOIN organizations o ON o.id = om.org_id
+WHERE om.org_id = $1 AND om.user_id = $2
+LIMIT 1
 `
 
 type GetOrgMemberRoleAndStatusParams struct {
@@ -356,12 +360,14 @@ type GetOrgMemberRoleAndStatusParams struct {
 type GetOrgMemberRoleAndStatusRow struct {
 	Role          string
 	DeactivatedAt sql.NullTime
+	OrgSuspended  bool
 }
 
+// org_suspended is read with the membership so the RBAC check needs no second query.
 func (q *Queries) GetOrgMemberRoleAndStatus(ctx context.Context, arg GetOrgMemberRoleAndStatusParams) (GetOrgMemberRoleAndStatusRow, error) {
 	row := q.db.QueryRowContext(ctx, getOrgMemberRoleAndStatus, arg.OrgID, arg.UserID)
 	var i GetOrgMemberRoleAndStatusRow
-	err := row.Scan(&i.Role, &i.DeactivatedAt)
+	err := row.Scan(&i.Role, &i.DeactivatedAt, &i.OrgSuspended)
 	return i, err
 }
 
@@ -374,6 +380,21 @@ func (q *Queries) GetOrgOwnerCount(ctx context.Context, orgID uuid.UUID) (int64,
 	var count int64
 	err := row.Scan(&count)
 	return count, err
+}
+
+const getOrgSuspendedForShare = `-- name: GetOrgSuspendedForShare :one
+SELECT (suspended_at IS NOT NULL)::boolean AS org_suspended
+FROM organizations WHERE id = $1
+FOR SHARE
+`
+
+// FOR SHARE conflicts with the suspend UPDATE, so a suspend cannot commit between this
+// read and the end of the caller's transaction.
+func (q *Queries) GetOrgSuspendedForShare(ctx context.Context, id uuid.UUID) (bool, error) {
+	row := q.db.QueryRowContext(ctx, getOrgSuspendedForShare, id)
+	var org_suspended bool
+	err := row.Scan(&org_suspended)
+	return org_suspended, err
 }
 
 const getOrgTier = `-- name: GetOrgTier :one
@@ -536,16 +557,17 @@ func (q *Queries) ListOrgMembers(ctx context.Context, orgID uuid.UUID) ([]ListOr
 }
 
 const listUserOrgs = `-- name: ListUserOrgs :many
-SELECT om.org_id, om.role, o.name FROM org_members om
+SELECT om.org_id, om.role, o.name, (o.suspended_at IS NOT NULL)::boolean AS org_suspended FROM org_members om
 JOIN organizations o ON o.id = om.org_id
 WHERE om.user_id = $1 AND o.deleted_at IS NULL AND om.deactivated_at IS NULL
 ORDER BY o.name
 `
 
 type ListUserOrgsRow struct {
-	OrgID uuid.UUID
-	Role  string
-	Name  string
+	OrgID        uuid.UUID
+	Role         string
+	Name         string
+	OrgSuspended bool
 }
 
 // Orgs the user can act in: deleted orgs and deactivated memberships are left out,
@@ -559,7 +581,12 @@ func (q *Queries) ListUserOrgs(ctx context.Context, userID uuid.UUID) ([]ListUse
 	var items []ListUserOrgsRow
 	for rows.Next() {
 		var i ListUserOrgsRow
-		if err := rows.Scan(&i.OrgID, &i.Role, &i.Name); err != nil {
+		if err := rows.Scan(
+			&i.OrgID,
+			&i.Role,
+			&i.Name,
+			&i.OrgSuspended,
+		); err != nil {
 			return nil, err
 		}
 		items = append(items, i)

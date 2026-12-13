@@ -139,17 +139,35 @@ func (q *Queries) ListOrgAPIKeys(ctx context.Context, orgID uuid.UUID) ([]ListOr
 }
 
 const lookupAPIKey = `-- name: LookupAPIKey :one
-SELECT id, org_id, created_by_user_id, key_hash, name, role, expires_at, last_used_at, created_at, revoked_at, scope FROM api_keys
-WHERE key_hash = $1
-  AND revoked_at IS NULL
-  AND (expires_at IS NULL OR expires_at > now())
+SELECT k.id, k.org_id, k.created_by_user_id, k.key_hash, k.name, k.role, k.expires_at, k.last_used_at, k.created_at, k.revoked_at, k.scope, (o.suspended_at IS NOT NULL)::boolean AS org_suspended
+FROM api_keys k
+JOIN organizations o ON o.id = k.org_id
+WHERE k.key_hash = $1
+  AND k.revoked_at IS NULL
+  AND (k.expires_at IS NULL OR k.expires_at > now())
 LIMIT 1
 `
 
+type LookupAPIKeyRow struct {
+	ID              uuid.UUID
+	OrgID           uuid.UUID
+	CreatedByUserID uuid.UUID
+	KeyHash         string
+	Name            string
+	Role            string
+	ExpiresAt       sql.NullTime
+	LastUsedAt      sql.NullTime
+	CreatedAt       time.Time
+	RevokedAt       sql.NullTime
+	Scope           string
+	OrgSuspended    bool
+}
+
 // Used for authentication — checks revocation + expiry. Caller validates org membership.
-func (q *Queries) LookupAPIKey(ctx context.Context, keyHash string) (ApiKey, error) {
+// org_suspended lets the caller refuse a key of a suspended org on every route.
+func (q *Queries) LookupAPIKey(ctx context.Context, keyHash string) (LookupAPIKeyRow, error) {
 	row := q.db.QueryRowContext(ctx, lookupAPIKey, keyHash)
-	var i ApiKey
+	var i LookupAPIKeyRow
 	err := row.Scan(
 		&i.ID,
 		&i.OrgID,
@@ -162,6 +180,7 @@ func (q *Queries) LookupAPIKey(ctx context.Context, keyHash string) (ApiKey, err
 		&i.CreatedAt,
 		&i.RevokedAt,
 		&i.Scope,
+		&i.OrgSuspended,
 	)
 	return i, err
 }

@@ -2522,6 +2522,8 @@ export interface components {
              * @enum {string}
              */
             role: "viewer" | "member" | "admin" | "owner";
+            /** @description True when a site admin has suspended the org. Requests in a suspended org get 403 with problem type urn:cvert:error:org_suspended. */
+            suspended: boolean;
             /** @description The org's subscription tier. */
             tier: string;
         };
@@ -3723,6 +3725,8 @@ export interface components {
             name: string;
             org_id: string;
             role: string;
+            /** @description True when a site admin has suspended the org; requests in it get 403 with problem type urn:cvert:error:org_suspended */
+            suspended: boolean;
         };
         OrgResponseBody: {
             /**

@@ -59,10 +59,11 @@ func (s *Store) GetOrgAPIKey(ctx context.Context, orgID, id uuid.UUID) (*generat
 }
 
 // LookupAPIKey returns the active (non-revoked, non-expired) key matching keyHash,
-// or (nil, nil) if not found. Caller is responsible for validating org membership.
+// or (nil, nil) if not found, with whether the key's org is suspended. Caller is
+// responsible for validating org membership.
 // Executes with RLS bypass because no org context exists during the auth hot-path.
-func (s *Store) LookupAPIKey(ctx context.Context, keyHash string) (*generated.ApiKey, error) {
-	var result *generated.ApiKey
+func (s *Store) LookupAPIKey(ctx context.Context, keyHash string) (*generated.LookupAPIKeyRow, error) {
+	var result *generated.LookupAPIKeyRow
 	err := s.withBypassTx(ctx, func(q *generated.Queries) error {
 		row, err := q.LookupAPIKey(ctx, keyHash)
 		if errors.Is(err, sql.ErrNoRows) {

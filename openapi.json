@@ -1567,6 +1567,10 @@
             ],
             "type": "string"
           },
+          "suspended": {
+            "description": "True when a site admin has suspended the org. Requests in a suspended org get 403 with problem type urn:cvert:error:org_suspended.",
+            "type": "boolean"
+          },
           "tier": {
             "description": "The org's subscription tier.",
             "type": "string"
@@ -1577,6 +1581,7 @@
           "name",
           "role",
           "tier",
+          "suspended",
           "rate_limit"
         ],
         "type": "object"
@@ -4630,12 +4635,17 @@
           },
           "role": {
             "type": "string"
+          },
+          "suspended": {
+            "description": "True when a site admin has suspended the org; requests in it get 403 with problem type urn:cvert:error:org_suspended",
+            "type": "boolean"
           }
         },
         "required": [
           "org_id",
           "name",
-          "role"
+          "role",
+          "suspended"
         ],
         "type": "object"
       },

@@ -353,10 +353,21 @@ func (s *Store) GetInvitationByToken(ctx context.Context, token string) (*genera
 	return &row, nil
 }
 
+// ErrOrgSuspended is returned by an operation that a site admin's suspension of the org refuses.
+var ErrOrgSuspended = errors.New("organization is suspended")
+
 // AcceptOrgInvitation atomically creates an org_members row and marks the invitation accepted.
+// It returns ErrOrgSuspended, and changes nothing, when the org is suspended.
 // Uses RLS bypass since the caller has no org context yet (they are joining the org).
 func (s *Store) AcceptOrgInvitation(ctx context.Context, orgID, userID uuid.UUID, role string, invitationID uuid.UUID) error {
 	return s.withBypassTx(ctx, func(q *generated.Queries) error {
+		suspended, err := q.GetOrgSuspendedForShare(ctx, orgID)
+		if err != nil {
+			return fmt.Errorf("check org suspended: %w", err)
+		}
+		if suspended {
+			return ErrOrgSuspended
+		}
 		if err := q.CreateOrgMember(ctx, generated.CreateOrgMemberParams{
 			OrgID:  orgID,
 			UserID: userID,

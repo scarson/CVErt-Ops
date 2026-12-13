@@ -1651,6 +1651,36 @@ func TestRememberDeviceInvalidatedOnPasswordChange(t *testing.T) {
 	}
 }
 
+// The remember-device cookie must reach every sign-in route under
+// /api/v1/auth: password sign-in and the GitHub, Google and OIDC callbacks.
+func TestRememberDeviceCookie_Path(t *testing.T) {
+	t.Parallel()
+	db := testutil.NewTestDB(t)
+	ctx := context.Background()
+	srv, ts := newMFAServer(t, db)
+
+	reg := doRegister(t, ctx, ts, "remember-path@example.com", "test-password-1234")
+	userID := uuid.MustParse(reg.UserID)
+
+	setCookie, err := srv.issueRememberDeviceToken(ctx, userID)
+	if err != nil {
+		t.Fatalf("issueRememberDeviceToken: %v", err)
+	}
+	if setCookie == "" {
+		t.Fatal("no mfa_device_token cookie issued; the registered user's org should allow remember-device")
+	}
+	cookie, err := http.ParseSetCookie(setCookie)
+	if err != nil {
+		t.Fatalf("parse Set-Cookie %q: %v", setCookie, err)
+	}
+	if cookie.Name != "mfa_device_token" {
+		t.Fatalf("cookie name = %q, want mfa_device_token", cookie.Name)
+	}
+	if cookie.Path != "/api/v1/auth" {
+		t.Errorf("mfa_device_token path = %q, want /api/v1/auth", cookie.Path)
+	}
+}
+
 // ── Enrollment pending order enforcement ─────────────────────────────────────
 
 func TestEnrollment_RejectsOutOfOrderPending(t *testing.T) {

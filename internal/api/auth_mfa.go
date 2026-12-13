@@ -565,10 +565,12 @@ func (srv *Server) issueRememberDeviceToken(ctx context.Context, userID uuid.UUI
 		return "", fmt.Errorf("store device token: %w", err)
 	}
 
+	// The path covers every sign-in route: password sign-in and the GitHub,
+	// Google and OIDC callbacks are all under /api/v1/auth.
 	cookie := &http.Cookie{ //nolint:gosec // G124: HttpOnly and SameSite=Lax are set; Secure follows COOKIE_SECURE, which validateConfig requires for HTTPS deployments
 		Name:     "mfa_device_token",
 		Value:    token,
-		Path:     "/api/v1/auth/login",
+		Path:     "/api/v1/auth",
 		HttpOnly: true,
 		Secure:   srv.cfg.CookieSecure,
 		SameSite: http.SameSiteLaxMode,

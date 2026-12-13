@@ -1651,8 +1651,8 @@ func TestRememberDeviceInvalidatedOnPasswordChange(t *testing.T) {
 	}
 }
 
-// The remember-device cookie must reach every sign-in route under
-// /api/v1/auth: password sign-in and the GitHub, Google and OIDC callbacks.
+// The remember-device cookie's path is /api/v1/auth, which covers the sign-in
+// routes under it: password sign-in and the GitHub, Google and OIDC callbacks.
 func TestRememberDeviceCookie_Path(t *testing.T) {
 	t.Parallel()
 	db := testutil.NewTestDB(t)

@@ -1,0 +1,501 @@
+// ABOUTME: Integration tests of the GitHub, Google and OIDC callbacks against simulated providers.
+// ABOUTME: Covers the sign-in steps after provider sign-in: MFA, mandates, remembered devices, forced reset, disabled accounts.
+package api
+
+import (
+	"context"
+	"net/http"
+	"net/http/cookiejar"
+	"net/http/httptest"
+	"net/url"
+	"slices"
+	"testing"
+
+	"github.com/google/uuid"
+
+	"github.com/scarson/cvert-ops/internal/auth"
+	"github.com/scarson/cvert-ops/internal/secure"
+	generated "github.com/scarson/cvert-ops/internal/store/generated"
+	"github.com/scarson/cvert-ops/internal/testutil"
+)
+
+// providerSignIn is a test server with one simulated sign-in provider: GitHub,
+// Google, or an OIDC connection.
+type providerSignIn struct {
+	srv *Server
+	ts  *httptest.Server
+	db  *testutil.TestDB
+
+	// initPath starts the provider flow; callbackPath is the provider's callback.
+	initPath, callbackPath string
+	// providerKey and providerUserID identify the account the simulated
+	// provider signs in as, in user_identities.
+	providerKey, providerUserID string
+	// setNonce tells the simulated provider which nonce to put in the ID
+	// token; nil for GitHub, which issues no ID token.
+	setNonce func(nonce string)
+
+	// The exact Location of each callback redirect, built from the fixture's FRONTEND_URL.
+	rootLocation, continueLocation, disabledLocation string
+}
+
+// providerSignInFixtures lists the providers every test in this file runs against.
+var providerSignInFixtures = []struct {
+	name  string
+	setup func(t *testing.T) *providerSignIn
+}{
+	{"github", newGitHubSignIn},
+	{"google", newGoogleSignIn},
+	{"oidc", newOIDCSignIn},
+}
+
+func newGitHubSignIn(t *testing.T) *providerSignIn {
+	t.Helper()
+	db := testutil.NewTestDB(t)
+	srv, ts := newGitHubTestServer(t, db, newGitHubMockServer(t))
+	return &providerSignIn{
+		srv: srv, ts: ts, db: db,
+		initPath:         "/api/v1/auth/oauth/github",
+		callbackPath:     "/api/v1/auth/oauth/github/callback",
+		providerKey:      "github",
+		providerUserID:   "12345",
+		rootLocation:     "http://localhost:5173/",
+		continueLocation: "http://localhost:5173/login?continue=1",
+		disabledLocation: "http://localhost:5173/login?error=account_disabled",
+	}
+}
+
+func newGoogleSignIn(t *testing.T) *providerSignIn {
+	t.Helper()
+	db := testutil.NewTestDB(t)
+	mock := newGoogleMockServer(t)
+	srv, ts := newGoogleTestServer(t, db, mock)
+	return &providerSignIn{
+		srv: srv, ts: ts, db: db,
+		initPath:         "/api/v1/auth/oauth/google",
+		callbackPath:     "/api/v1/auth/oauth/google/callback",
+		providerKey:      "google",
+		providerUserID:   "google-sub-12345",
+		setNonce:         mock.setNonce,
+		rootLocation:     "http://localhost:5173/",
+		continueLocation: "http://localhost:5173/login?continue=1",
+		disabledLocation: "http://localhost:5173/login?error=account_disabled",
+	}
+}
+
+// newOIDCSignIn sets up an enabled SSO connection owned by another user's
+// org. The OIDC fixture leaves FRONTEND_URL unset, so redirects stay on the
+// API's origin.
+func newOIDCSignIn(t *testing.T) *providerSignIn {
+	t.Helper()
+	db := testutil.NewTestDB(t)
+	mock := testutil.NewMockOIDC(t)
+	srv, ts := newOIDCTestServer(t, db)
+	_, connID := setupOIDCConnection(t, db, srv, ts, mock, "sso-owner@example.com", nil, true)
+	return &providerSignIn{
+		srv: srv, ts: ts, db: db,
+		initPath:         "/api/v1/auth/oidc/" + connID + "/login",
+		callbackPath:     "/api/v1/auth/oidc/callback",
+		providerKey:      "oidc:" + connID,
+		providerUserID:   mock.Sub,
+		setNonce:         mock.SetNonce,
+		rootLocation:     "/",
+		continueLocation: "/login?continue=1",
+		disabledLocation: "/login?error=account_disabled",
+	}
+}
+
+// newLinkedUser creates a user whose identity at the provider is the account
+// the simulated provider signs in as. passwordHash may be "".
+func (p *providerSignIn) newLinkedUser(t *testing.T, email, passwordHash string) *generated.User {
+	t.Helper()
+	ctx := context.Background()
+	hashVersion := 0
+	if passwordHash != "" {
+		hashVersion = 1
+	}
+	user, err := p.db.CreateUser(ctx, email, "Provider User", passwordHash, hashVersion)
+	if err != nil {
+		t.Fatalf("CreateUser: %v", err)
+	}
+	if err := p.db.UpsertUserIdentity(ctx, user.ID, p.providerKey, p.providerUserID, email); err != nil {
+		t.Fatalf("UpsertUserIdentity: %v", err)
+	}
+	return user
+}
+
+// newSignInClient returns a client that keeps cookies, as a browser does, and
+// does not follow redirects.
+func newSignInClient(t *testing.T) *http.Client {
+	t.Helper()
+	jar, err := cookiejar.New(nil)
+	if err != nil {
+		t.Fatalf("cookiejar.New: %v", err)
+	}
+	return &http.Client{Jar: jar, CheckRedirect: noRedirect}
+}
+
+// signIn starts the provider flow with client, then calls the callback as the
+// provider's redirect would, with extra added to the callback request. The
+// client's jar carries the state and nonce cookies from the init response. It
+// fails the test unless the callback redirects; the caller closes the body.
+func (p *providerSignIn) signIn(t *testing.T, client *http.Client, extra ...*http.Cookie) *http.Response {
+	t.Helper()
+	ctx := context.Background()
+	initReq, err := http.NewRequestWithContext(ctx, http.MethodGet, p.ts.URL+p.initPath, nil)
+	if err != nil {
+		t.Fatalf("new init request: %v", err)
+	}
+	initResp, err := client.Do(initReq) //nolint:gosec // G704 false positive: ts.URL is httptest.Server
+	if err != nil {
+		t.Fatalf("init: %v", err)
+	}
+	initResp.Body.Close() //nolint:errcheck,gosec // G104
+	if initResp.StatusCode != http.StatusFound {
+		t.Fatalf("init: status = %d, want 302", initResp.StatusCode)
+	}
+	authorizeURL, err := url.Parse(initResp.Header.Get("Location"))
+	if err != nil {
+		t.Fatalf("parse authorize URL: %v", err)
+	}
+	state := authorizeURL.Query().Get("state")
+	if state == "" {
+		t.Fatal("authorize URL has no state")
+	}
+	if p.setNonce != nil {
+		nonce := cookieValue(initResp, "oidc_nonce")
+		if nonce == "" {
+			t.Fatal("init set no oidc_nonce cookie")
+		}
+		p.setNonce(nonce)
+	}
+
+	callbackURL := p.ts.URL + p.callbackPath + "?" + url.Values{"code": {"fake-code"}, "state": {state}}.Encode()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, callbackURL, nil)
+	if err != nil {
+		t.Fatalf("new callback request: %v", err)
+	}
+	for _, c := range extra {
+		req.AddCookie(c)
+	}
+	resp, err := client.Do(req) //nolint:gosec // G704 false positive: ts.URL is httptest.Server
+	if err != nil {
+		t.Fatalf("callback: %v", err)
+	}
+	if resp.StatusCode != http.StatusFound {
+		resp.Body.Close() //nolint:errcheck,gosec // G104
+		t.Fatalf("callback: status = %d, want 302", resp.StatusCode)
+	}
+	return resp
+}
+
+// liveCookieValue returns the value of the named cookie if resp sets it with
+// a value and a future expiry, and "" otherwise.
+func liveCookieValue(resp *http.Response, name string) string {
+	for _, c := range resp.Cookies() {
+		if c.Name == name && c.Value != "" && c.MaxAge > 0 {
+			return c.Value
+		}
+	}
+	return ""
+}
+
+// cookieExpiredAt reports whether resp expires the named cookie at path. A
+// browser deletes a cookie only when the expiring cookie's path matches.
+func cookieExpiredAt(resp *http.Response, name, path string) bool {
+	for _, c := range resp.Cookies() {
+		if c.Name == name && c.MaxAge < 0 && c.Path == path {
+			return true
+		}
+	}
+	return false
+}
+
+// requirePendingSession checks a callback response that leaves steps pending:
+// a redirect to the SPA's continue address, a pending token whose steps are
+// want, and expiring cookies for any full session, at the paths
+// clearAuthCookies uses.
+func (p *providerSignIn) requirePendingSession(t *testing.T, resp *http.Response, userID uuid.UUID, want []string) {
+	t.Helper()
+	if got := resp.Header.Get("Location"); got != p.continueLocation {
+		t.Errorf("Location = %q, want %q", got, p.continueLocation)
+	}
+	token := liveCookieValue(resp, "mfa_pending_token")
+	if token == "" {
+		t.Fatal("no mfa_pending_token cookie")
+	}
+	claims, err := auth.ParsePendingToken(token, p.srv.jwtSecret(), nil)
+	if err != nil {
+		t.Fatalf("ParsePendingToken: %v", err)
+	}
+	if claims.UserID != userID {
+		t.Errorf("pending token user = %v, want %v", claims.UserID, userID)
+	}
+	if !slices.Equal(claims.Pending, want) {
+		t.Errorf("pending = %v, want %v", claims.Pending, want)
+	}
+	if !cookieExpiredAt(resp, "access_token", "/") {
+		t.Error("access_token is not expired at path /")
+	}
+	if !cookieExpiredAt(resp, "refresh_token", "/api/v1/auth") {
+		t.Error("refresh_token is not expired at path /api/v1/auth")
+	}
+	if v := liveCookieValue(resp, "access_token"); v != "" {
+		t.Error("a pending sign-in must not issue an access token")
+	}
+	if v := liveCookieValue(resp, "refresh_token"); v != "" {
+		t.Error("a pending sign-in must not issue a refresh token")
+	}
+}
+
+// requireFullSession checks a callback response that issues full tokens: a
+// redirect to the SPA root, live access and refresh tokens for the user, and
+// an expired pending token.
+func (p *providerSignIn) requireFullSession(t *testing.T, resp *http.Response, userID uuid.UUID) {
+	t.Helper()
+	if got := resp.Header.Get("Location"); got != p.rootLocation {
+		t.Errorf("Location = %q, want %q", got, p.rootLocation)
+	}
+	access := liveCookieValue(resp, "access_token")
+	if access == "" {
+		t.Fatal("no access_token cookie")
+	}
+	claims, err := auth.ParseAccessToken(access, p.srv.jwtSecret(), nil)
+	if err != nil {
+		t.Fatalf("ParseAccessToken: %v", err)
+	}
+	if claims.UserID != userID {
+		t.Errorf("access token user = %v, want %v", claims.UserID, userID)
+	}
+	if liveCookieValue(resp, "refresh_token") == "" {
+		t.Error("no refresh_token cookie")
+	}
+	if liveCookieValue(resp, "mfa_pending_token") != "" {
+		t.Error("full sign-in must not issue a pending token")
+	}
+	if !cookieExpiredAt(resp, "mfa_pending_token", "/api/v1/auth") {
+		t.Error("full sign-in must expire any mfa_pending_token cookie")
+	}
+}
+
+// userSecurityEvents waits for the server's pending event writes, then returns
+// the events of eventType recorded for userID.
+func (p *providerSignIn) userSecurityEvents(t *testing.T, eventType string, userID uuid.UUID) []map[string]any {
+	t.Helper()
+	var events []map[string]any
+	for _, e := range flushAndQueryEvents(t, p.srv.eventWriter, p.db, eventType) {
+		if id, ok := e["user_id"].(*uuid.UUID); ok && id != nil && *id == userID {
+			events = append(events, e)
+		}
+	}
+	return events
+}
+
+// requireOneLoginSuccess checks that the user has exactly one login-success
+// event, with pending as its "pending" details (nil when no steps remain).
+func (p *providerSignIn) requireOneLoginSuccess(t *testing.T, user *generated.User, pending []string) {
+	t.Helper()
+	events := p.userSecurityEvents(t, secure.EventAuthLoginSuccess, user.ID)
+	if len(events) != 1 {
+		t.Fatalf("got %d %s events for the user, want 1", len(events), secure.EventAuthLoginSuccess)
+	}
+	e := events[0]
+	if email, _ := e["actor_email"].(*string); email == nil || *email != user.Email {
+		t.Errorf("actor_email = %v, want %q", e["actor_email"], user.Email)
+	}
+	if ip, _ := e["actor_ip"].(*string); ip == nil || *ip != "127.0.0.1" {
+		t.Errorf("actor_ip = %v, want 127.0.0.1", e["actor_ip"])
+	}
+	details, _ := e["details"].(map[string]any)
+	got, hasPending := details["pending"]
+	if pending == nil {
+		if hasPending {
+			t.Errorf("details.pending = %v, want none", got)
+		}
+		return
+	}
+	gotList, _ := got.([]any)
+	var gotSteps []string
+	for _, s := range gotList {
+		step, _ := s.(string)
+		gotSteps = append(gotSteps, step)
+	}
+	if !slices.Equal(gotSteps, pending) {
+		t.Errorf("details.pending = %v, want %v", got, pending)
+	}
+}
+
+// refreshTokenRows counts the user's rows in refresh_tokens.
+func refreshTokenRows(t *testing.T, db *testutil.TestDB, userID uuid.UUID) int {
+	t.Helper()
+	var n int
+	if err := db.Pool().QueryRow(context.Background(),
+		"SELECT count(*) FROM refresh_tokens WHERE user_id = $1", userID).Scan(&n); err != nil {
+		t.Fatalf("count refresh_tokens: %v", err)
+	}
+	return n
+}
+
+func TestProviderSignIn_TOTPUserGetsPendingSession(t *testing.T) {
+	t.Parallel()
+	for _, fx := range providerSignInFixtures {
+		t.Run(fx.name, func(t *testing.T) {
+			t.Parallel()
+			p := fx.setup(t)
+			user := p.newLinkedUser(t, "totp-provider@example.com", "")
+			enrollTOTP(t, context.Background(), p.srv, user.ID)
+
+			resp := p.signIn(t, newSignInClient(t))
+			defer resp.Body.Close() //nolint:errcheck,gosec // G104
+
+			p.requirePendingSession(t, resp, user.ID, []string{"mfa_challenge"})
+			if n := refreshTokenRows(t, p.db, user.ID); n != 0 {
+				t.Errorf("refresh_tokens rows = %d, want 0", n)
+			}
+			p.requireOneLoginSuccess(t, user, []string{"mfa_challenge"})
+		})
+	}
+}
+
+func TestProviderSignIn_NoStepsIssuesFullSession(t *testing.T) {
+	t.Parallel()
+	for _, fx := range providerSignInFixtures {
+		t.Run(fx.name, func(t *testing.T) {
+			t.Parallel()
+			p := fx.setup(t)
+			user := p.newLinkedUser(t, "plain-provider@example.com", "")
+
+			resp := p.signIn(t, newSignInClient(t))
+			defer resp.Body.Close() //nolint:errcheck,gosec // G104
+
+			p.requireFullSession(t, resp, user.ID)
+			if n := refreshTokenRows(t, p.db, user.ID); n != 1 {
+				t.Errorf("refresh_tokens rows = %d, want 1", n)
+			}
+			p.requireOneLoginSuccess(t, user, nil)
+		})
+	}
+}
+
+func TestProviderSignIn_MFAMandateRequiresEnrollment(t *testing.T) {
+	t.Parallel()
+	for _, fx := range providerSignInFixtures {
+		t.Run(fx.name, func(t *testing.T) {
+			t.Parallel()
+			p := fx.setup(t)
+			ctx := context.Background()
+			user := p.newLinkedUser(t, "mandated-provider@example.com", "")
+			org, err := p.db.CreateOrg(ctx, "Mandated Org")
+			if err != nil {
+				t.Fatalf("CreateOrg: %v", err)
+			}
+			if err := p.db.CreateOrgMember(ctx, org.ID, user.ID, "member"); err != nil {
+				t.Fatalf("CreateOrgMember: %v", err)
+			}
+			requireMFAForOrg(t, ctx, p.db, org.ID.String())
+
+			resp := p.signIn(t, newSignInClient(t))
+			defer resp.Body.Close() //nolint:errcheck,gosec // G104
+
+			p.requirePendingSession(t, resp, user.ID, []string{"mfa_enrollment_required"})
+			p.requireOneLoginSuccess(t, user, []string{"mfa_enrollment_required"})
+		})
+	}
+}
+
+func TestProviderSignIn_RememberedDeviceSkipsChallenge(t *testing.T) {
+	t.Parallel()
+	for _, fx := range providerSignInFixtures {
+		t.Run(fx.name, func(t *testing.T) {
+			t.Parallel()
+			p := fx.setup(t)
+			ctx := context.Background()
+			user := p.newLinkedUser(t, "remembered-provider@example.com", "")
+			enrollTOTP(t, ctx, p.srv, user.ID)
+			setCookie, err := p.srv.issueRememberDeviceToken(ctx, user.ID)
+			if err != nil {
+				t.Fatalf("issueRememberDeviceToken: %v", err)
+			}
+			deviceCookie, err := http.ParseSetCookie(setCookie)
+			if err != nil {
+				t.Fatalf("parse Set-Cookie %q: %v", setCookie, err)
+			}
+
+			resp := p.signIn(t, newSignInClient(t), requestCookie(deviceCookie.Name, deviceCookie.Value))
+			defer resp.Body.Close() //nolint:errcheck,gosec // G104
+
+			p.requireFullSession(t, resp, user.ID)
+			p.requireOneLoginSuccess(t, user, nil)
+		})
+	}
+}
+
+func TestProviderSignIn_ForcedPasswordReset(t *testing.T) {
+	t.Parallel()
+	for _, fx := range providerSignInFixtures {
+		t.Run(fx.name, func(t *testing.T) {
+			t.Parallel()
+			p := fx.setup(t)
+			user := p.newLinkedUser(t, "reset-provider@example.com", dummyPasswordHash)
+			if _, err := p.db.AdminForcePasswordReset(context.Background(), user.ID); err != nil {
+				t.Fatalf("AdminForcePasswordReset: %v", err)
+			}
+
+			resp := p.signIn(t, newSignInClient(t))
+			defer resp.Body.Close() //nolint:errcheck,gosec // G104
+
+			p.requirePendingSession(t, resp, user.ID, []string{"password_reset"})
+		})
+	}
+}
+
+func TestProviderSignIn_DisabledAccountRefused(t *testing.T) {
+	t.Parallel()
+	for _, fx := range providerSignInFixtures {
+		t.Run(fx.name, func(t *testing.T) {
+			t.Parallel()
+			p := fx.setup(t)
+			user := p.newLinkedUser(t, "disabled-provider@example.com", "")
+			if _, err := p.db.AdminDisableUser(context.Background(), user.ID); err != nil {
+				t.Fatalf("AdminDisableUser: %v", err)
+			}
+
+			resp := p.signIn(t, newSignInClient(t))
+			defer resp.Body.Close() //nolint:errcheck,gosec // G104
+
+			if got := resp.Header.Get("Location"); got != p.disabledLocation {
+				t.Errorf("Location = %q, want %q", got, p.disabledLocation)
+			}
+			for _, name := range []string{"access_token", "refresh_token", "mfa_pending_token"} {
+				if v := cookieValue(resp, name); v != "" {
+					t.Errorf("disabled account got a %s cookie", name)
+				}
+			}
+			if n := refreshTokenRows(t, p.db, user.ID); n != 0 {
+				t.Errorf("refresh_tokens rows = %d, want 0", n)
+			}
+
+			failed := p.userSecurityEvents(t, secure.EventAuthLoginFailed, user.ID)
+			if len(failed) != 1 {
+				t.Fatalf("got %d %s events for the user, want 1", len(failed), secure.EventAuthLoginFailed)
+			}
+			e := failed[0]
+			if e["severity"] != secure.SeverityWarning {
+				t.Errorf("severity = %v, want %s", e["severity"], secure.SeverityWarning)
+			}
+			if email, _ := e["actor_email"].(*string); email == nil || *email != user.Email {
+				t.Errorf("actor_email = %v, want %q", e["actor_email"], user.Email)
+			}
+			if ip, _ := e["actor_ip"].(*string); ip == nil || *ip != "127.0.0.1" {
+				t.Errorf("actor_ip = %v, want 127.0.0.1", e["actor_ip"])
+			}
+			details, _ := e["details"].(map[string]any)
+			if details["reason"] != "account disabled" {
+				t.Errorf("details.reason = %v, want %q", details["reason"], "account disabled")
+			}
+			if n := len(p.userSecurityEvents(t, secure.EventAuthLoginSuccess, user.ID)); n != 0 {
+				t.Errorf("got %d %s events for the user, want 0", n, secure.EventAuthLoginSuccess)
+			}
+		})
+	}
+}

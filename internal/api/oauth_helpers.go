@@ -1,5 +1,5 @@
-// ABOUTME: OAuth helper functions: state/nonce generation, cookie management.
-// ABOUTME: Used by GitHub OAuth2 and Google OIDC flow handlers.
+// ABOUTME: OAuth helper functions: state/nonce generation, cookie management, and the
+// ABOUTME: end of a provider sign-in shared by the GitHub, Google and OIDC callbacks.
 package api
 
 import (
@@ -7,8 +7,69 @@ import (
 	"crypto/subtle"
 	"encoding/hex"
 	"errors"
+	"log/slog"
 	"net/http"
+	"net/url"
+
+	"github.com/scarson/cvert-ops/internal/secure"
+	generated "github.com/scarson/cvert-ops/internal/store/generated"
 )
+
+// finishProviderSignIn ends a sign-in through GitHub, Google or an OIDC
+// connection once the callback has resolved the provider identity to user.
+// It applies the steps password sign-in applies (MFA challenge, unless the
+// remember-device cookie is valid; forced password reset; MFA enrollment
+// under a mandate) and redirects to the SPA: to /login?continue=1 with a
+// pending token when steps remain, to the root with full tokens otherwise. The
+// redirect carries no step names and no token. A disabled account gets no
+// tokens and is redirected to /login?error=account_disabled. The lockout
+// counter is not touched: no password was tried.
+func (srv *Server) finishProviderSignIn(w http.ResponseWriter, r *http.Request, user *generated.User) {
+	ctx := r.Context()
+
+	// Password sign-in answers a disabled account like a wrong password, so
+	// as not to reveal account status to someone without the credential. The
+	// provider has authenticated this user, so that concern does not apply.
+	if user.DisabledAt.Valid {
+		if srv.eventWriter != nil {
+			srv.eventWriter.Write(ctx, secure.Event{
+				Type:       secure.EventAuthLoginFailed,
+				Severity:   secure.SeverityWarning,
+				ActorIP:    clientIP(ctx),
+				ActorEmail: user.Email,
+				UserID:     &user.ID,
+				Details:    map[string]any{"reason": "account disabled"},
+			})
+		}
+		http.Redirect(w, r, srv.frontendURL(ctx, "/login", url.Values{"error": {"account_disabled"}}), http.StatusFound)
+		return
+	}
+
+	var deviceToken string
+	if c, err := r.Cookie("mfa_device_token"); err == nil {
+		deviceToken = c.Value
+	}
+	pending, methods, err := srv.signInSteps(ctx, user, deviceToken)
+	if err != nil {
+		slog.ErrorContext(ctx, "provider sign-in: sign-in steps", "error", err)
+		http.Error(w, "internal error", http.StatusInternalServerError)
+		return
+	}
+	cookies, err := srv.issueSignInTokens(ctx, user, user.Email, pending, methods)
+	if err != nil {
+		// issueSignInTokens has logged the error.
+		http.Error(w, "internal error", http.StatusInternalServerError)
+		return
+	}
+	for _, c := range cookies {
+		w.Header().Add("Set-Cookie", c)
+	}
+	target := srv.frontendURL(ctx, "/", nil)
+	if len(pending) > 0 {
+		target = srv.frontendURL(ctx, "/login", url.Values{"continue": {"1"}})
+	}
+	http.Redirect(w, r, target, http.StatusFound)
+}
 
 // generateOAuthState generates 32 random bytes as a hex string for the OAuth state param.
 func generateOAuthState() (string, error) {

@@ -281,8 +281,8 @@ func TestGoogleCallback_NewUser(t *testing.T) {
 	if resp.StatusCode != http.StatusFound {
 		t.Errorf("status = %d, want 302", resp.StatusCode)
 	}
-	if got := resp.Header.Get("Location"); got != "http://localhost:5173" {
-		t.Errorf("Location = %q, want %q", got, "http://localhost:5173")
+	if got := resp.Header.Get("Location"); got != "http://localhost:5173/" {
+		t.Errorf("Location = %q, want %q", got, "http://localhost:5173/")
 	}
 
 	// Verify auth cookies are set.
@@ -372,8 +372,8 @@ func TestGoogleCallback_ExistingUser(t *testing.T) {
 	if resp.StatusCode != http.StatusFound {
 		t.Errorf("status = %d, want 302", resp.StatusCode)
 	}
-	if got := resp.Header.Get("Location"); got != "http://localhost:5173" {
-		t.Errorf("Location = %q, want %q", got, "http://localhost:5173")
+	if got := resp.Header.Get("Location"); got != "http://localhost:5173/" {
+		t.Errorf("Location = %q, want %q", got, "http://localhost:5173/")
 	}
 
 	// Verify the same user was returned (looked up by provider sub, not email).
@@ -861,8 +861,8 @@ func TestGoogleCallback_IdentityLinking(t *testing.T) {
 	if resp.StatusCode != http.StatusFound {
 		t.Errorf("status = %d, want 302", resp.StatusCode)
 	}
-	if got := resp.Header.Get("Location"); got != "http://localhost:5173" {
-		t.Errorf("Location = %q, want %q", got, "http://localhost:5173")
+	if got := resp.Header.Get("Location"); got != "http://localhost:5173/" {
+		t.Errorf("Location = %q, want %q", got, "http://localhost:5173/")
 	}
 
 	// Verify the same user was returned (looked up by provider sub, not email).

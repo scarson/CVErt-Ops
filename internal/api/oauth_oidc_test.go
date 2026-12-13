@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/scarson/cvert-ops/internal/audit"
+	"github.com/scarson/cvert-ops/internal/auth"
 	"github.com/scarson/cvert-ops/internal/config"
 	"github.com/scarson/cvert-ops/internal/secure"
 	"github.com/scarson/cvert-ops/internal/testutil"
@@ -186,30 +187,25 @@ func TestOIDCFlow_Success(t *testing.T) {
 		t.Fatalf("callback: %v", err)
 	}
 	defer cbResp.Body.Close() //nolint:errcheck,gosec // G104
-	if cbResp.StatusCode != http.StatusOK {
-		var body json.RawMessage
-		json.NewDecoder(cbResp.Body).Decode(&body) //nolint:errcheck,gosec // diagnostic
-		t.Fatalf("callback: got %d, want 200. Body: %s", cbResp.StatusCode, body)
+	if cbResp.StatusCode != http.StatusFound {
+		t.Fatalf("callback: got %d, want 302", cbResp.StatusCode)
+	}
+	// FRONTEND_URL is unset in this fixture, so the SPA root is "/".
+	if got := cbResp.Header.Get("Location"); got != "/" {
+		t.Errorf("Location = %q, want %q", got, "/")
 	}
 
-	// Verify JWT cookies are set.
-	var accessCookie *http.Cookie
-	for _, c := range cbResp.Cookies() {
-		if c.Name == "access_token" {
-			accessCookie = c
-		}
+	// Verify the access token cookie is set for the linked user.
+	accessToken := cookieValue(cbResp, "access_token")
+	if accessToken == "" {
+		t.Fatal("expected access_token cookie")
 	}
-	if accessCookie == nil {
-		t.Error("expected access_token cookie")
+	claims, err := auth.ParseAccessToken(accessToken, srv.jwtSecret(), nil)
+	if err != nil {
+		t.Fatalf("ParseAccessToken: %v", err)
 	}
-
-	// Verify correct user ID in response.
-	var body map[string]string
-	if err := json.NewDecoder(cbResp.Body).Decode(&body); err != nil {
-		t.Fatalf("decode: %v", err)
-	}
-	if body["user_id"] != user.ID.String() {
-		t.Errorf("user_id = %q, want %q", body["user_id"], user.ID.String())
+	if claims.UserID != user.ID {
+		t.Errorf("access token user = %v, want %v", claims.UserID, user.ID)
 	}
 }
 

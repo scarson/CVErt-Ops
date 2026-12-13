@@ -672,6 +672,73 @@ func TestGroupMapping_SetRole(t *testing.T) {
 	}
 }
 
+// TestGroupMapping_SetRole_RecomputesEveryMember verifies that a role mapping
+// change recomputes the role of every current member of the SCIM group, and
+// leaves an org member outside the group alone.
+func TestGroupMapping_SetRole_RecomputesEveryMember(t *testing.T) {
+	t.Parallel()
+	env := newSCIMAdminEnv(t)
+	ctx := context.Background()
+	env.createSSOForSCIM(t)
+
+	createResp := doSCIMConfigCreate(t, env.ts, env.token, env.orgID.String())
+	defer createResp.Body.Close() //nolint:errcheck,gosec // G104
+	if createResp.StatusCode != http.StatusCreated {
+		b, _ := io.ReadAll(createResp.Body)
+		t.Fatalf("create config: got %d. Body: %s", createResp.StatusCode, b)
+	}
+
+	scimGroup, err := env.db.CreateSCIMGroup(ctx, env.orgID, nil, "Platform")
+	if err != nil {
+		t.Fatalf("create scim group: %v", err)
+	}
+	register := func(email string) uuid.UUID {
+		t.Helper()
+		reg := doRegister(t, ctx, env.ts, email, "test-password-1234")
+		id := mustParseUUID(t, reg.UserID)
+		if err := env.db.CreateOrgMember(ctx, env.orgID, id, "viewer"); err != nil {
+			t.Fatalf("create org member %s: %v", email, err)
+		}
+		return id
+	}
+	members := []uuid.UUID{
+		register("scim-every-1@example.com"),
+		register("scim-every-2@example.com"),
+		register("scim-every-3@example.com"),
+	}
+	outside := register("scim-every-outside@example.com")
+	for _, id := range members {
+		if err := env.db.AddSCIMGroupMember(ctx, scimGroup.ID, id, env.orgID); err != nil {
+			t.Fatalf("add scim group member: %v", err)
+		}
+	}
+
+	resp := doSCIMGroupMappingPatch(t, env.ts, env.token, env.orgID.String(),
+		scimGroup.ID.String(), `{"mapped_role":"admin"}`)
+	defer resp.Body.Close() //nolint:errcheck,gosec // G104
+	if resp.StatusCode != http.StatusOK {
+		b, _ := io.ReadAll(resp.Body)
+		t.Fatalf("set role mapping: got %d, want 200. Body: %s", resp.StatusCode, b)
+	}
+
+	for _, id := range members {
+		member, err := env.db.GetOrgMemberFull(ctx, env.orgID, id)
+		if err != nil || member == nil {
+			t.Fatalf("get member %s: %v", id, err)
+		}
+		if member.Role != "admin" {
+			t.Errorf("member %s role = %q, want admin", id, member.Role)
+		}
+	}
+	member, err := env.db.GetOrgMemberFull(ctx, env.orgID, outside)
+	if err != nil || member == nil {
+		t.Fatalf("get outside member: %v", err)
+	}
+	if member.Role != "viewer" {
+		t.Errorf("member outside the SCIM group: role = %q, want viewer", member.Role)
+	}
+}
+
 func TestGroupMapping_SetNotificationGroup(t *testing.T) {
 	t.Parallel()
 	env := newSCIMAdminEnv(t)

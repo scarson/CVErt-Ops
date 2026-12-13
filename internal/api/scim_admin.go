@@ -508,7 +508,7 @@ func (srv *Server) patchSCIMGroupMappingHandler(w http.ResponseWriter, r *http.R
 	for _, userID := range members {
 		// Role recomputation (if mapped_role changed).
 		if roleChanged {
-			if err := srv.recomputeSCIMRole(r.Context(), orgID, userID, defaultRole); err != nil {
+			if err := srv.recomputeSCIMRole(r.Context(), orgID, userID, defaultRole, uuid.NullUUID{UUID: groupID, Valid: true}); err != nil {
 				slog.ErrorContext(r.Context(), "scim group mapping: role recomputation failed",
 					"user_id", userID, "error", err)
 			}

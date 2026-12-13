@@ -523,7 +523,7 @@ func TestSCIMDeleteGroup_RecomputesRoles(t *testing.T) {
 	require.NoError(t, env.db.AddSCIMGroupMember(ctx, group.ID, userID, env.orgID))
 
 	// Recompute role to set user to admin.
-	require.NoError(t, env.srv.recomputeSCIMRole(ctx, env.orgID, userID, "viewer"))
+	require.NoError(t, env.srv.recomputeSCIMRole(ctx, env.orgID, userID, "viewer", uuid.NullUUID{}))
 	member, err := env.db.GetOrgMemberFull(ctx, env.orgID, userID)
 	require.NoError(t, err)
 	require.Equal(t, "admin", member.Role)

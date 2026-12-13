@@ -55,6 +55,21 @@ DELETE FROM scim_group_members WHERE org_id = $1 AND user_id = $2;
 -- name: ListSCIMGroupMembers :many
 SELECT user_id FROM scim_group_members WHERE scim_group_id = $1 AND org_id = $2;
 
+-- name: GetOrgMemberForSCIMRole :one
+-- Reads the membership fields that decide whether SCIM may set the user's role,
+-- and locks the row until the role is written. FOR NO KEY UPDATE waits for a
+-- removal of the membership in progress, and makes a removal wait for this
+-- recomputation. It does not block group adds, which take FOR KEY SHARE.
+SELECT role, scim_exempt FROM org_members
+WHERE org_id = $1 AND user_id = $2
+FOR NO KEY UPDATE;
+
+-- name: IsSCIMGroupMember :one
+SELECT EXISTS (
+    SELECT 1 FROM scim_group_members
+    WHERE scim_group_id = $1 AND user_id = $2 AND org_id = $3
+);
+
 -- name: ListUserSCIMGroups :many
 SELECT sg.* FROM scim_groups sg
 JOIN scim_group_members sgm ON sgm.scim_group_id = sg.id

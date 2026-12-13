@@ -124,6 +124,33 @@ func (q *Queries) DeleteUserSCIMGroupMemberships(ctx context.Context, arg Delete
 	return err
 }
 
+const getOrgMemberForSCIMRole = `-- name: GetOrgMemberForSCIMRole :one
+SELECT role, scim_exempt FROM org_members
+WHERE org_id = $1 AND user_id = $2
+FOR NO KEY UPDATE
+`
+
+type GetOrgMemberForSCIMRoleParams struct {
+	OrgID  uuid.UUID
+	UserID uuid.UUID
+}
+
+type GetOrgMemberForSCIMRoleRow struct {
+	Role       string
+	ScimExempt bool
+}
+
+// Reads the membership fields that decide whether SCIM may set the user's role,
+// and locks the row until the role is written. FOR NO KEY UPDATE waits for a
+// removal of the membership in progress, and makes a removal wait for this
+// recomputation. It does not block group adds, which take FOR KEY SHARE.
+func (q *Queries) GetOrgMemberForSCIMRole(ctx context.Context, arg GetOrgMemberForSCIMRoleParams) (GetOrgMemberForSCIMRoleRow, error) {
+	row := q.db.QueryRowContext(ctx, getOrgMemberForSCIMRole, arg.OrgID, arg.UserID)
+	var i GetOrgMemberForSCIMRoleRow
+	err := row.Scan(&i.Role, &i.ScimExempt)
+	return i, err
+}
+
 const getSCIMGroupByDisplayName = `-- name: GetSCIMGroupByDisplayName :one
 SELECT id, org_id, external_id, display_name, mapped_role, mapped_group_id, created_at, updated_at FROM scim_groups WHERE org_id = $1 AND display_name = $2
 `
@@ -197,6 +224,26 @@ func (q *Queries) GetSCIMGroupByID(ctx context.Context, arg GetSCIMGroupByIDPara
 		&i.UpdatedAt,
 	)
 	return i, err
+}
+
+const isSCIMGroupMember = `-- name: IsSCIMGroupMember :one
+SELECT EXISTS (
+    SELECT 1 FROM scim_group_members
+    WHERE scim_group_id = $1 AND user_id = $2 AND org_id = $3
+)
+`
+
+type IsSCIMGroupMemberParams struct {
+	ScimGroupID uuid.UUID
+	UserID      uuid.UUID
+	OrgID       uuid.UUID
+}
+
+func (q *Queries) IsSCIMGroupMember(ctx context.Context, arg IsSCIMGroupMemberParams) (bool, error) {
+	row := q.db.QueryRowContext(ctx, isSCIMGroupMember, arg.ScimGroupID, arg.UserID, arg.OrgID)
+	var exists bool
+	err := row.Scan(&exists)
+	return exists, err
 }
 
 const listSCIMGroupMembers = `-- name: ListSCIMGroupMembers :many

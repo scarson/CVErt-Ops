@@ -509,7 +509,7 @@ func (srv *Server) scimDeleteGroup(w http.ResponseWriter, r *http.Request) {
 		if member.ScimExempt {
 			continue
 		}
-		if roleErr := srv.recomputeSCIMRole(ctx, orgID, uid, defaultRole); roleErr != nil {
+		if roleErr := srv.recomputeSCIMRole(ctx, orgID, uid, defaultRole, uuid.NullUUID{}); roleErr != nil {
 			slog.ErrorContext(ctx, "scim: recompute role after group delete", "user_id", uid, "error", roleErr)
 		}
 	}
@@ -540,7 +540,7 @@ func (srv *Server) processGroupMemberAdd(ctx context.Context, orgID, userID, sci
 	}
 
 	if hasMappedRole {
-		if err := srv.recomputeSCIMRole(ctx, orgID, userID, defaultRole); err != nil {
+		if err := srv.recomputeSCIMRole(ctx, orgID, userID, defaultRole, uuid.NullUUID{UUID: scimGroupID, Valid: true}); err != nil {
 			slog.ErrorContext(ctx, "scim: recompute role on add", "user_id", userID, "error", err)
 		}
 	}
@@ -564,7 +564,7 @@ func (srv *Server) processGroupMemberRemove(ctx context.Context, orgID, userID, 
 	}
 
 	if hasMappedRole {
-		if err := srv.recomputeSCIMRole(ctx, orgID, userID, defaultRole); err != nil {
+		if err := srv.recomputeSCIMRole(ctx, orgID, userID, defaultRole, uuid.NullUUID{}); err != nil {
 			slog.ErrorContext(ctx, "scim: recompute role on remove", "user_id", userID, "error", err)
 		}
 	}

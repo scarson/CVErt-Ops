@@ -866,8 +866,9 @@ func newAPIServer(st *store.Store, cfg *config.Config, deps api.ServerDeps) (*ap
 // validateConfig enforces startup invariants of serve and worker that environment
 // parsing cannot express: JWT_SECRET minimum length, a valid SSO_ENCRYPTION_KEY
 // (and SSO_ENCRYPTION_KEY_PREVIOUS when set), and HTTPS for EXTERNAL_URL outside
-// development. The key is not required by config.Load, so commands that never
-// decrypt (migrate, doctor, quota, validate-feeds) start without it.
+// development. config.Load does not require the key, so the commands that load
+// it and do not need the key to start (doctor, quota, validate-feeds) start
+// without it; migrate reads only config.LoadMigration.
 func validateConfig(cfg *config.Config) error {
 	if len(cfg.JWTSecret) < 32 {
 		return fmt.Errorf("JWT_SECRET must be at least 32 bytes (got %d)", len(cfg.JWTSecret))

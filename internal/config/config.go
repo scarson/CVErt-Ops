@@ -151,7 +151,7 @@ type Config struct {
 	// ── SSO ─────────────────────────────────────────────────────────────────────
 	// SSOEncryptionKey is a 32-byte hex key that encrypts SSO client secrets, TOTP
 	// secrets and webhook signing secrets. serve and worker refuse to start without
-	// a valid one; Load leaves it optional for commands that never decrypt.
+	// a valid one; Load leaves it optional for commands that do not need it to start.
 	SSOEncryptionKey         string `env:"SSO_ENCRYPTION_KEY"`
 	SSOEncryptionKeyPrevious string `env:"SSO_ENCRYPTION_KEY_PREVIOUS"` // previous key for rotation
 

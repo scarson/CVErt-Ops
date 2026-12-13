@@ -10,7 +10,7 @@
 #   APP_DB_PASSWORD      — strong random password (openssl rand -hex 32)
 #   JWT_SECRET           — ≥32 random bytes
 #   SSO_ENCRYPTION_KEY   — 32-byte hex key (openssl rand -hex 32)
-#   CADDY_HOST          — your public domain (e.g., cvert.example.com)
+#   CADDY_HOST           — your public domain (e.g., cvert.example.com)
 #   EXTERNAL_URL         — https://<CADDY_HOST>
 #
 # Changes from dev:

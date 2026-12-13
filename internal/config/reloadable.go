@@ -212,9 +212,11 @@ func LoadFromConfig(cfg *Config) *ReloadableConfig {
 // string is not valid hex or does not decode to exactly 32 bytes.
 func decodeHexKey(s, fieldName string) ([32]byte, error) {
 	var out [32]byte
+	// The decoder's error quotes the offending character of the key, so it is
+	// not wrapped.
 	b, err := hex.DecodeString(s)
 	if err != nil {
-		return out, fmt.Errorf("%s must be valid hex: %w", fieldName, err)
+		return out, fmt.Errorf("%s must be valid hex", fieldName)
 	}
 	if len(b) != 32 {
 		return out, fmt.Errorf("%s must be exactly 32 bytes (64 hex chars), got %d bytes", fieldName, len(b))

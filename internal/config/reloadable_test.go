@@ -113,6 +113,24 @@ func TestLoadFromSecretsFile_InvalidSSOKey(t *testing.T) {
 	}
 }
 
+// TestDecodeHexKey_InvalidHexErrorOmitsKey keeps the key out of the error, which
+// is logged: the hex decoder's own error quotes the first character that is not hex.
+func TestDecodeHexKey_InvalidHexErrorOmitsKey(t *testing.T) {
+	key := strings.Repeat("ab", 31) + "QW" // right length; Q and W are not hex
+	_, err := decodeHexKey(key, "SSO_ENCRYPTION_KEY")
+	if err == nil {
+		t.Fatal("expected error for invalid hex")
+	}
+	for _, leak := range []string{"Q", "W", "U+"} {
+		if strings.Contains(err.Error(), leak) {
+			t.Errorf("error %q contains %q, part of the key", err, leak)
+		}
+	}
+	if !strings.Contains(err.Error(), "SSO_ENCRYPTION_KEY") || !strings.Contains(err.Error(), "valid hex") {
+		t.Errorf("error %q does not name the variable and say the key is not valid hex", err)
+	}
+}
+
 func TestLoadFromSecretsFile_SSOKeyWrongLength(t *testing.T) {
 	// Valid hex but only 16 bytes (32 hex chars), not 32 bytes.
 	content := "SSO_ENCRYPTION_KEY=" + strings.Repeat("ab", 16)

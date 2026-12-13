@@ -6,6 +6,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"strings"
 	"testing"
 
 	"github.com/scarson/cvert-ops/internal/crypto"
@@ -132,6 +133,26 @@ func TestParseHexKey_InvalidHex(t *testing.T) {
 	_, err := parseHexKey("not-valid-hex!", "TEST_KEY")
 	if err == nil {
 		t.Error("expected error for invalid hex")
+	}
+}
+
+// TestParseHexKey_InvalidHexErrorOmitsKey keeps the key out of the error, which
+// serve and worker print at startup: the hex decoder's own error quotes the first
+// character that is not hex.
+func TestParseHexKey_InvalidHexErrorOmitsKey(t *testing.T) {
+	t.Parallel()
+	key := strings.Repeat("ab", 31) + "QW" // right length; Q and W are not hex
+	_, err := parseHexKey(key, "TEST_KEY")
+	if err == nil {
+		t.Fatal("expected error for invalid hex")
+	}
+	for _, leak := range []string{"Q", "W", "U+"} {
+		if strings.Contains(err.Error(), leak) {
+			t.Errorf("error %q contains %q, part of the key", err, leak)
+		}
+	}
+	if !strings.Contains(err.Error(), "TEST_KEY") || !strings.Contains(err.Error(), "invalid hex") {
+		t.Errorf("error %q does not name the variable and say invalid hex", err)
 	}
 }
 

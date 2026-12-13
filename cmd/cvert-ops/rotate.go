@@ -68,9 +68,11 @@ func parseHexKey(hexStr, envVar string) ([32]byte, error) {
 	if hexStr == "" {
 		return key, fmt.Errorf("%s is not set", envVar)
 	}
+	// The decoder's error quotes the offending character of the key, so it is
+	// not wrapped.
 	raw, err := hex.DecodeString(hexStr)
 	if err != nil {
-		return key, fmt.Errorf("%s: invalid hex: %w", envVar, err)
+		return key, fmt.Errorf("%s: invalid hex", envVar)
 	}
 	if len(raw) != 32 {
 		return key, fmt.Errorf("%s: need 32 bytes, got %d", envVar, len(raw))

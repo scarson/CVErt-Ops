@@ -122,9 +122,6 @@ func runServe(cmd *cobra.Command, _ []string) error {
 	}
 	defer db.Close()
 
-	// Register DB pool metrics collector so Prometheus can scrape pool utilization.
-	prometheus.MustRegister(metrics.NewDBPoolCollector(poolStatter{db}))
-
 	// Auto-migrate: run pending migrations before starting the server.
 	// Skippable for operators who run migrations via a separate init container.
 	skipMigrate, _ := cmd.Flags().GetBool("skip-auto-migrate")
@@ -137,6 +134,14 @@ func runServe(cmd *cobra.Command, _ []string) error {
 		slog.Info("auto-migrate: skipped (--skip-auto-migrate)")
 	}
 
+	st := store.New(db)
+	if err := ensureStartupEncryptionSentinel(cmd.Context(), st, cfg); err != nil {
+		return err
+	}
+
+	// Register DB pool metrics collector so Prometheus can scrape pool utilization.
+	prometheus.MustRegister(metrics.NewDBPoolCollector(poolStatter{db}))
+
 	ctx, stop := signal.NotifyContext(cmd.Context(), syscall.SIGTERM, syscall.SIGINT)
 	defer stop()
 
@@ -148,8 +153,6 @@ func runServe(cmd *cobra.Command, _ []string) error {
 	// This is a SEPARATE signal handler — do NOT add SIGHUP to the NotifyContext above.
 	stopSIGHUP := config.StartSIGHUPHandler(configHolder, cfg.SecretsFile, logLevelReloadCallback(configHolder))
 	defer stopSIGHUP()
-
-	st := store.New(db)
 
 	// Start embedded worker pool. Runs until ctx is cancelled, at which point
 	// in-flight jobs complete and the goroutines exit. The goroutine is
@@ -395,13 +398,16 @@ func runWorker(cmd *cobra.Command, _ []string) error {
 	}
 	defer db.Close()
 
+	st := store.New(db)
+	if err := ensureStartupEncryptionSentinel(cmd.Context(), st, cfg); err != nil {
+		return err
+	}
+
 	// Register DB pool metrics collector so Prometheus can scrape pool utilization.
 	prometheus.MustRegister(metrics.NewDBPoolCollector(poolStatter{db}))
 
 	ctx, stop := signal.NotifyContext(cmd.Context(), syscall.SIGTERM, syscall.SIGINT)
 	defer stop()
-
-	st := store.New(db)
 
 	genericConfigs := loadGenericFeeds(cfg)
 

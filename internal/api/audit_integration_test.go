@@ -724,6 +724,39 @@ func TestAuditIntegration_Groups(t *testing.T) {
 		}
 	})
 
+	t.Run("AddMemberWithoutInsertNotAudited", func(t *testing.T) {
+		if groupID == "" {
+			t.Skip("depends on Create")
+		}
+		repeat := doAddGroupMember(t, ctx, ts, token, reg.OrgID, groupID, bobReg.UserID)
+		defer repeat.Body.Close() //nolint:errcheck,gosec
+		if repeat.StatusCode != http.StatusNoContent {
+			t.Fatalf("repeat add: got %d, want 204", repeat.StatusCode)
+		}
+		unknown := doAddGroupMember(t, ctx, ts, token, reg.OrgID, groupID, uuid.New().String())
+		defer unknown.Body.Close() //nolint:errcheck,gosec
+		if unknown.StatusCode != http.StatusNotFound {
+			t.Fatalf("add unknown user: got %d, want 404", unknown.StatusCode)
+		}
+
+		aw.Flush()
+
+		rows, err := db.ListAuditEntries(ctx, store.AuditListParams{
+			OrgID:      orgID,
+			EntityType: "group_member",
+			Action:     "add",
+			After:      time.Now().Add(-1 * time.Hour),
+			Before:     time.Now().Add(1 * time.Hour),
+			PageSize:   100,
+		})
+		if err != nil {
+			t.Fatalf("list audit entries: %v", err)
+		}
+		if len(rows) != 1 {
+			t.Errorf("group_member add entries = %d, want 1 (only the first add inserted a row)", len(rows))
+		}
+	})
+
 	t.Run("RemoveMember", func(t *testing.T) {
 		if groupID == "" {
 			t.Skip("depends on Create")

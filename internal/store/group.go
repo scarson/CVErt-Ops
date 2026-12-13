@@ -97,18 +97,27 @@ func (s *Store) SoftDeleteGroup(ctx context.Context, orgID, id uuid.UUID) error 
 	})
 }
 
-// AddGroupMember adds userID to the group. Idempotent — duplicate adds are silently ignored.
-func (s *Store) AddGroupMember(ctx context.Context, orgID, groupID, userID uuid.UUID) error {
-	return s.withOrgTx(ctx, orgID, func(q *generated.Queries) error {
-		if err := q.AddGroupMember(ctx, generated.AddGroupMemberParams{
+// AddGroupMember adds userID to the group if the user is a member of orgID.
+// eligible reports whether the user is an org member, deactivated members
+// included; inserted reports whether a row was written. A repeat add of a
+// member is eligible and not inserted; a non-member is neither.
+func (s *Store) AddGroupMember(ctx context.Context, orgID, groupID, userID uuid.UUID) (eligible, inserted bool, err error) {
+	err = s.withOrgTx(ctx, orgID, func(q *generated.Queries) error {
+		row, qErr := q.AddGroupMember(ctx, generated.AddGroupMemberParams{
 			OrgID:   orgID,
 			GroupID: groupID,
 			UserID:  userID,
-		}); err != nil {
-			return fmt.Errorf("add group member: %w", err)
+		})
+		if qErr != nil {
+			return fmt.Errorf("add group member: %w", qErr)
 		}
+		eligible, inserted = row.Eligible, row.Inserted
 		return nil
 	})
+	if err != nil {
+		return false, false, err
+	}
+	return eligible, inserted, nil
 }
 
 // RemoveGroupMember removes userID from groupID within orgID.

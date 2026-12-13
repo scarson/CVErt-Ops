@@ -6,6 +6,8 @@ import (
 	"context"
 	"testing"
 
+	"github.com/google/uuid"
+	"github.com/scarson/cvert-ops/internal/store"
 	"github.com/scarson/cvert-ops/internal/testutil"
 )
 
@@ -98,13 +100,18 @@ func TestAddGroupMember_Idempotent(t *testing.T) {
 	org := s.MustCreateOrg(t, ctx, "GroupOrg4")
 	grp := s.MustCreateGroup(t, ctx, org.ID, "Idempotent Team", "")
 	user := s.MustCreateUser(t, ctx, "grpuser4@example.com", "GrpUser4", "", 0)
+	if err := s.CreateOrgMember(ctx, org.ID, user.ID, "member"); err != nil {
+		t.Fatalf("CreateOrgMember: %v", err)
+	}
 
 	// Add user twice — second should be a no-op (ON CONFLICT DO NOTHING).
-	if err := s.AddGroupMember(ctx, org.ID, grp.ID, user.ID); err != nil {
-		t.Fatalf("AddGroupMember (first): %v", err)
-	}
-	if err := s.AddGroupMember(ctx, org.ID, grp.ID, user.ID); err != nil {
+	mustAddGroupMember(t, s.Store, org.ID, grp.ID, user.ID)
+	eligible, inserted, err := s.AddGroupMember(ctx, org.ID, grp.ID, user.ID)
+	if err != nil {
 		t.Fatalf("AddGroupMember (duplicate): %v", err)
+	}
+	if !eligible || inserted {
+		t.Errorf("duplicate add: eligible=%v inserted=%v, want eligible=true inserted=false", eligible, inserted)
 	}
 
 	members, err := s.ListGroupMembers(ctx, org.ID, grp.ID)
@@ -113,6 +120,85 @@ func TestAddGroupMember_Idempotent(t *testing.T) {
 	}
 	if len(members) != 1 {
 		t.Errorf("expected 1 member after duplicate add, got %d", len(members))
+	}
+}
+
+// mustAddGroupMember adds userID to groupID and fails the test unless the user
+// was eligible (an org member) and a row was inserted.
+func mustAddGroupMember(t *testing.T, s *store.Store, orgID, groupID, userID uuid.UUID) {
+	t.Helper()
+	eligible, inserted, err := s.AddGroupMember(context.Background(), orgID, groupID, userID)
+	if err != nil {
+		t.Fatalf("AddGroupMember: %v", err)
+	}
+	if !eligible || !inserted {
+		t.Fatalf("AddGroupMember: eligible=%v inserted=%v, want both true", eligible, inserted)
+	}
+}
+
+// TestAddGroupMember_Eligibility verifies that only members of the group's org
+// can be added: a user of another org or an unknown user ID is refused and no
+// row is written. Deactivated org members stay eligible, as they keep their
+// existing group memberships. The adds run through AppStore so the eligibility
+// check is exercised under RLS, as in the API.
+func TestAddGroupMember_Eligibility(t *testing.T) {
+	t.Parallel()
+	s := testutil.NewTestDB(t)
+	ctx := context.Background()
+
+	org := s.MustCreateOrg(t, ctx, "GroupEligOrg")
+	otherOrg := s.MustCreateOrg(t, ctx, "GroupEligOtherOrg")
+	grp := s.MustCreateGroup(t, ctx, org.ID, "Elig Team", "")
+
+	member := s.MustCreateUser(t, ctx, "elig-member@example.com", "EligMember", "", 0)
+	if err := s.CreateOrgMember(ctx, org.ID, member.ID, "member"); err != nil {
+		t.Fatalf("CreateOrgMember(member): %v", err)
+	}
+	deactivated := s.MustCreateUser(t, ctx, "elig-deactivated@example.com", "EligDeactivated", "", 0)
+	if err := s.CreateOrgMember(ctx, org.ID, deactivated.ID, "member"); err != nil {
+		t.Fatalf("CreateOrgMember(deactivated): %v", err)
+	}
+	if err := s.DeactivateOrgMember(ctx, org.ID, deactivated.ID); err != nil {
+		t.Fatalf("DeactivateOrgMember: %v", err)
+	}
+	outsider := s.MustCreateUser(t, ctx, "elig-outsider@example.com", "EligOutsider", "", 0)
+	if err := s.CreateOrgMember(ctx, otherOrg.ID, outsider.ID, "owner"); err != nil {
+		t.Fatalf("CreateOrgMember(outsider): %v", err)
+	}
+
+	cases := []struct {
+		name         string
+		userID       uuid.UUID
+		wantEligible bool
+		wantInserted bool
+	}{
+		{"member", member.ID, true, true},
+		{"member repeat", member.ID, true, false},
+		{"deactivated member", deactivated.ID, true, true},
+		{"user of another org", outsider.ID, false, false},
+		{"unknown user", uuid.New(), false, false},
+	}
+	for _, tc := range cases {
+		eligible, inserted, err := s.AppStore.AddGroupMember(ctx, org.ID, grp.ID, tc.userID)
+		if err != nil {
+			t.Fatalf("%s: AddGroupMember: %v", tc.name, err)
+		}
+		if eligible != tc.wantEligible || inserted != tc.wantInserted {
+			t.Errorf("%s: eligible=%v inserted=%v, want eligible=%v inserted=%v",
+				tc.name, eligible, inserted, tc.wantEligible, tc.wantInserted)
+		}
+	}
+
+	members, err := s.ListGroupMembers(ctx, org.ID, grp.ID)
+	if err != nil {
+		t.Fatalf("ListGroupMembers: %v", err)
+	}
+	got := make(map[uuid.UUID]bool, len(members))
+	for _, m := range members {
+		got[m.UserID] = true
+	}
+	if len(members) != 2 || !got[member.ID] || !got[deactivated.ID] {
+		t.Errorf("group members = %v, want exactly the member and the deactivated member", got)
 	}
 }
 
@@ -129,9 +215,15 @@ func TestListGroupMembers_OrgScoped(t *testing.T) {
 
 	user1 := s.MustCreateUser(t, ctx, "gmember1@example.com", "GMember1", "", 0)
 	user2 := s.MustCreateUser(t, ctx, "gmember2@example.com", "GMember2", "", 0)
+	if err := s.CreateOrgMember(ctx, org1.ID, user1.ID, "member"); err != nil {
+		t.Fatalf("CreateOrgMember(user1): %v", err)
+	}
+	if err := s.CreateOrgMember(ctx, org2.ID, user2.ID, "member"); err != nil {
+		t.Fatalf("CreateOrgMember(user2): %v", err)
+	}
 
-	_ = s.AddGroupMember(ctx, org1.ID, grp1.ID, user1.ID)
-	_ = s.AddGroupMember(ctx, org2.ID, grp2.ID, user2.ID)
+	mustAddGroupMember(t, s.Store, org1.ID, grp1.ID, user1.ID)
+	mustAddGroupMember(t, s.Store, org2.ID, grp2.ID, user2.ID)
 
 	members, err := s.ListGroupMembers(ctx, org1.ID, grp1.ID)
 	if err != nil {
@@ -153,8 +245,11 @@ func TestRemoveGroupMember(t *testing.T) {
 	org := s.MustCreateOrg(t, ctx, "GroupOrg6")
 	grp := s.MustCreateGroup(t, ctx, org.ID, "RemoveTeam", "")
 	user := s.MustCreateUser(t, ctx, "grpremove@example.com", "GrpRemove", "", 0)
+	if err := s.CreateOrgMember(ctx, org.ID, user.ID, "member"); err != nil {
+		t.Fatalf("CreateOrgMember: %v", err)
+	}
 
-	_ = s.AddGroupMember(ctx, org.ID, grp.ID, user.ID)
+	mustAddGroupMember(t, s.Store, org.ID, grp.ID, user.ID)
 
 	if err := s.RemoveGroupMember(ctx, org.ID, grp.ID, user.ID); err != nil {
 		t.Fatalf("RemoveGroupMember: %v", err)

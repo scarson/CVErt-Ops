@@ -16,9 +16,22 @@ UPDATE groups SET name = $3, description = $4 WHERE id = $1 AND org_id = $2;
 -- name: SoftDeleteGroup :exec
 UPDATE groups SET deleted_at = now() WHERE id = $1 AND org_id = $2;
 
--- name: AddGroupMember :exec
-INSERT INTO group_members (org_id, group_id, user_id) VALUES ($1, $2, $3)
-ON CONFLICT (group_id, user_id) DO NOTHING;
+-- name: AddGroupMember :one
+-- Only a member of the org may join one of its groups. eligible and inserted are
+-- reported separately: a repeat add of a member inserts no row (ON CONFLICT DO
+-- NOTHING) but is still eligible.
+WITH eligible AS (
+    SELECT 1 FROM org_members m
+    WHERE m.org_id = sqlc.arg(org_id) AND m.user_id = sqlc.arg(user_id)
+), inserted AS (
+    INSERT INTO group_members (org_id, group_id, user_id)
+    SELECT sqlc.arg(org_id), sqlc.arg(group_id), sqlc.arg(user_id)
+    WHERE EXISTS (SELECT 1 FROM eligible)
+    ON CONFLICT (group_id, user_id) DO NOTHING
+    RETURNING 1
+)
+SELECT EXISTS (SELECT 1 FROM eligible) AS eligible,
+       EXISTS (SELECT 1 FROM inserted) AS inserted;
 
 -- name: RemoveGroupMember :exec
 DELETE FROM group_members WHERE group_id = $1 AND user_id = $2 AND org_id = $3;

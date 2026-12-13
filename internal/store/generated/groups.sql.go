@@ -12,20 +12,40 @@ import (
 	"github.com/google/uuid"
 )
 
-const addGroupMember = `-- name: AddGroupMember :exec
-INSERT INTO group_members (org_id, group_id, user_id) VALUES ($1, $2, $3)
-ON CONFLICT (group_id, user_id) DO NOTHING
+const addGroupMember = `-- name: AddGroupMember :one
+WITH eligible AS (
+    SELECT 1 FROM org_members m
+    WHERE m.org_id = $1 AND m.user_id = $2
+), inserted AS (
+    INSERT INTO group_members (org_id, group_id, user_id)
+    SELECT $1, $3, $2
+    WHERE EXISTS (SELECT 1 FROM eligible)
+    ON CONFLICT (group_id, user_id) DO NOTHING
+    RETURNING 1
+)
+SELECT EXISTS (SELECT 1 FROM eligible) AS eligible,
+       EXISTS (SELECT 1 FROM inserted) AS inserted
 `
 
 type AddGroupMemberParams struct {
 	OrgID   uuid.UUID
-	GroupID uuid.UUID
 	UserID  uuid.UUID
+	GroupID uuid.UUID
 }
 
-func (q *Queries) AddGroupMember(ctx context.Context, arg AddGroupMemberParams) error {
-	_, err := q.db.ExecContext(ctx, addGroupMember, arg.OrgID, arg.GroupID, arg.UserID)
-	return err
+type AddGroupMemberRow struct {
+	Eligible bool
+	Inserted bool
+}
+
+// Only a member of the org may join one of its groups. eligible and inserted are
+// reported separately: a repeat add of a member inserts no row (ON CONFLICT DO
+// NOTHING) but is still eligible.
+func (q *Queries) AddGroupMember(ctx context.Context, arg AddGroupMemberParams) (AddGroupMemberRow, error) {
+	row := q.db.QueryRowContext(ctx, addGroupMember, arg.OrgID, arg.UserID, arg.GroupID)
+	var i AddGroupMemberRow
+	err := row.Scan(&i.Eligible, &i.Inserted)
+	return i, err
 }
 
 const addGroupMemberSCIMManaged = `-- name: AddGroupMemberSCIMManaged :exec

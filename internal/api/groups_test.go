@@ -7,8 +7,10 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/google/uuid"
@@ -567,7 +569,7 @@ func TestGetGroup_NotFound(t *testing.T) {
 }
 
 // TestAddGroupMember_Duplicate verifies that adding a member who is already in the group
-// does not cause a 500 error. The store layer should handle the duplicate gracefully.
+// succeeds with 204: the repeat add is a no-op, not an error.
 func TestAddGroupMember_Duplicate(t *testing.T) {
 	t.Parallel()
 	db := testutil.NewTestDB(t)
@@ -604,11 +606,95 @@ func TestAddGroupMember_Duplicate(t *testing.T) {
 		t.Fatalf("first add: got %d, want 204", resp1.StatusCode)
 	}
 
-	// Add Bob again — should not return 500.
+	// Add Bob again — still 204.
 	resp2 := doAddGroupMember(t, ctx, ts, accessToken, aliceReg.OrgID, group.ID, bobReg.UserID)
 	defer resp2.Body.Close() //nolint:errcheck,gosec // G104
-	if resp2.StatusCode == http.StatusInternalServerError {
-		t.Error("duplicate add returned 500, expected a non-error status")
+	if resp2.StatusCode != http.StatusNoContent {
+		t.Errorf("duplicate add: got %d, want 204", resp2.StatusCode)
+	}
+}
+
+// TestAddGroupMember_OtherOrgUser verifies that an admin cannot add a user of
+// another org to a group: the add returns 404, and the member list shows no row
+// and no email for that user.
+func TestAddGroupMember_OtherOrgUser(t *testing.T) {
+	t.Parallel()
+	db := testutil.NewTestDB(t)
+	ctx := context.Background()
+	_, ts := newRegisterServer(t, db, "open")
+
+	aliceReg := doRegister(t, ctx, ts, "alice@example.com", "test-password-1234")
+	loginResp := doLogin(t, ctx, ts, "alice@example.com", "test-password-1234")
+	defer loginResp.Body.Close() //nolint:errcheck,gosec // G104
+	accessToken := cookieValue(loginResp, "access_token")
+
+	// Mallory registers her own org and is not a member of Alice's org.
+	malloryReg := doRegister(t, ctx, ts, "mallory@example.com", "test-password-5678")
+
+	createResp := doCreateGroup(t, ctx, ts, accessToken, aliceReg.OrgID, "Dev", "")
+	defer createResp.Body.Close() //nolint:errcheck,gosec // G104
+	var group struct {
+		ID string `json:"id"`
+	}
+	if err := json.NewDecoder(createResp.Body).Decode(&group); err != nil {
+		t.Fatalf("decode group: %v", err)
+	}
+
+	addResp := doAddGroupMember(t, ctx, ts, accessToken, aliceReg.OrgID, group.ID, malloryReg.UserID)
+	defer addResp.Body.Close() //nolint:errcheck,gosec // G104
+	if addResp.StatusCode != http.StatusNotFound {
+		t.Fatalf("add user of another org: got %d, want 404", addResp.StatusCode)
+	}
+
+	listResp := doListGroupMembers(t, ctx, ts, accessToken, aliceReg.OrgID, group.ID)
+	defer listResp.Body.Close() //nolint:errcheck,gosec // G104
+	if listResp.StatusCode != http.StatusOK {
+		t.Fatalf("list group members: got %d, want 200", listResp.StatusCode)
+	}
+	body, err := io.ReadAll(listResp.Body)
+	if err != nil {
+		t.Fatalf("read members: %v", err)
+	}
+	if strings.Contains(string(body), "mallory@example.com") || strings.Contains(string(body), malloryReg.UserID) {
+		t.Errorf("member list exposes the other org's user: %s", body)
+	}
+	var envelope struct {
+		Items []map[string]any `json:"items"`
+	}
+	if err := json.Unmarshal(body, &envelope); err != nil {
+		t.Fatalf("decode members: %v", err)
+	}
+	if len(envelope.Items) != 0 {
+		t.Errorf("got %d members, want 0", len(envelope.Items))
+	}
+}
+
+// TestAddGroupMember_UnknownUser verifies that adding a user ID that does not
+// exist returns 404.
+func TestAddGroupMember_UnknownUser(t *testing.T) {
+	t.Parallel()
+	db := testutil.NewTestDB(t)
+	ctx := context.Background()
+	_, ts := newRegisterServer(t, db, "open")
+
+	aliceReg := doRegister(t, ctx, ts, "alice@example.com", "test-password-1234")
+	loginResp := doLogin(t, ctx, ts, "alice@example.com", "test-password-1234")
+	defer loginResp.Body.Close() //nolint:errcheck,gosec // G104
+	accessToken := cookieValue(loginResp, "access_token")
+
+	createResp := doCreateGroup(t, ctx, ts, accessToken, aliceReg.OrgID, "Dev", "")
+	defer createResp.Body.Close() //nolint:errcheck,gosec // G104
+	var group struct {
+		ID string `json:"id"`
+	}
+	if err := json.NewDecoder(createResp.Body).Decode(&group); err != nil {
+		t.Fatalf("decode group: %v", err)
+	}
+
+	resp := doAddGroupMember(t, ctx, ts, accessToken, aliceReg.OrgID, group.ID, uuid.New().String())
+	defer resp.Body.Close() //nolint:errcheck,gosec // G104
+	if resp.StatusCode != http.StatusNotFound {
+		t.Errorf("add unknown user: got %d, want 404", resp.StatusCode)
 	}
 }
 

@@ -43,16 +43,18 @@ WHERE id = $1 AND org_id = $2;
 
 -- name: ListActiveRulesForEvaluation :many
 -- Loads all active non-EPSS-only rules across all orgs for realtime and batch evaluation.
--- Called from worker (bypass_rls); no org_id filter.
+-- Called from worker (bypass_rls); no org_id filter. A suspended org's rules are left out.
 SELECT * FROM alert_rules
 WHERE status = 'active' AND is_epss_only = false AND deleted_at IS NULL
+  AND EXISTS (SELECT 1 FROM organizations o WHERE o.id = alert_rules.org_id AND o.suspended_at IS NULL)
 ORDER BY id;
 
 -- name: ListActiveRulesForEPSS :many
 -- Loads all active rules with EPSS conditions across all orgs for EPSS evaluation.
--- Called from worker (bypass_rls); no org_id filter.
+-- Called from worker (bypass_rls); no org_id filter. A suspended org's rules are left out.
 SELECT * FROM alert_rules
 WHERE status = 'active' AND has_epss_condition = true AND deleted_at IS NULL
+  AND EXISTS (SELECT 1 FROM organizations o WHERE o.id = alert_rules.org_id AND o.suspended_at IS NULL)
 ORDER BY id;
 
 -- name: InsertAlertRuleRun :one

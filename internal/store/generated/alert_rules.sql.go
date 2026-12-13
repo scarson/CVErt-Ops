@@ -237,11 +237,12 @@ func (q *Queries) InsertAlertRuleRun(ctx context.Context, arg InsertAlertRuleRun
 const listActiveRulesForEPSS = `-- name: ListActiveRulesForEPSS :many
 SELECT id, org_id, name, logic, conditions, watchlist_ids, dsl_version, has_epss_condition, is_epss_only, status, created_at, updated_at, deleted_at FROM alert_rules
 WHERE status = 'active' AND has_epss_condition = true AND deleted_at IS NULL
+  AND EXISTS (SELECT 1 FROM organizations o WHERE o.id = alert_rules.org_id AND o.suspended_at IS NULL)
 ORDER BY id
 `
 
 // Loads all active rules with EPSS conditions across all orgs for EPSS evaluation.
-// Called from worker (bypass_rls); no org_id filter.
+// Called from worker (bypass_rls); no org_id filter. A suspended org's rules are left out.
 func (q *Queries) ListActiveRulesForEPSS(ctx context.Context) ([]AlertRule, error) {
 	rows, err := q.db.QueryContext(ctx, listActiveRulesForEPSS)
 	if err != nil {
@@ -282,11 +283,12 @@ func (q *Queries) ListActiveRulesForEPSS(ctx context.Context) ([]AlertRule, erro
 const listActiveRulesForEvaluation = `-- name: ListActiveRulesForEvaluation :many
 SELECT id, org_id, name, logic, conditions, watchlist_ids, dsl_version, has_epss_condition, is_epss_only, status, created_at, updated_at, deleted_at FROM alert_rules
 WHERE status = 'active' AND is_epss_only = false AND deleted_at IS NULL
+  AND EXISTS (SELECT 1 FROM organizations o WHERE o.id = alert_rules.org_id AND o.suspended_at IS NULL)
 ORDER BY id
 `
 
 // Loads all active non-EPSS-only rules across all orgs for realtime and batch evaluation.
-// Called from worker (bypass_rls); no org_id filter.
+// Called from worker (bypass_rls); no org_id filter. A suspended org's rules are left out.
 func (q *Queries) ListActiveRulesForEvaluation(ctx context.Context) ([]AlertRule, error) {
 	rows, err := q.db.QueryContext(ctx, listActiveRulesForEvaluation)
 	if err != nil {

@@ -97,8 +97,7 @@ func (srv *Server) mfaChallengeHandler(ctx context.Context, input *mfaChallengeI
 		return nil, typedProblem(http.StatusUnauthorized, problemTypePendingSessionInvalid, "invalid or expired pending token")
 	}
 
-	// Verify token_version matches DB and the account is not disabled
-	// (prevents stale tokens after admin actions).
+	// Refuse a stale pending token or a disabled account.
 	user, err := srv.pendingSessionUser(ctx, claims)
 	if err != nil {
 		return nil, err
@@ -210,7 +209,7 @@ func (srv *Server) mfaVerifyHandler(ctx context.Context, input *mfaVerifyInput) 
 		return nil, typedProblem(http.StatusUnauthorized, problemTypePendingSessionInvalid, "invalid or expired pending token")
 	}
 
-	// Verify token_version matches DB (prevents stale tokens after admin actions).
+	// Refuse a stale pending token or a disabled account.
 	user, err := srv.pendingSessionUser(ctx, claims)
 	if err != nil {
 		return nil, err
@@ -399,19 +398,22 @@ func (srv *Server) validatePendingToken(tokenStr string, expectedStep string) (*
 // that the token's token_version matches the user row, so a pending token
 // issued before an admin action (forced reset, MFA reset) stops working. It
 // also refuses a disabled user: disabling an account does not change its
-// token_version. An unknown user, a store error, a version mismatch and a
-// disabled account all answer the typed 401 that tells a client in the middle
-// of sign-in to start over; the detail does not say the account is disabled.
+// token_version. Every refusal (unknown user, store error, version mismatch,
+// disabled account) is the same typed 401 with the same detail, which tells a
+// client in the middle of sign-in to start over and does not say which check
+// failed.
 func (srv *Server) pendingSessionUser(ctx context.Context, claims *auth.PendingClaims) (*generated.User, error) {
+	refused := typedProblem(http.StatusUnauthorized, problemTypePendingSessionInvalid, "session invalidated — please log in again")
 	user, err := srv.store.GetUserByID(ctx, claims.UserID)
 	if err != nil {
 		slog.ErrorContext(ctx, "pending session: get user", "user_id", claims.UserID, "error", err)
+		return nil, refused
 	}
-	if err != nil || user == nil {
-		return nil, typedProblem(http.StatusUnauthorized, problemTypePendingSessionInvalid, "invalid session")
+	if user == nil {
+		return nil, refused
 	}
 	if int(user.TokenVersion) != claims.TokenVersion || user.DisabledAt.Valid {
-		return nil, typedProblem(http.StatusUnauthorized, problemTypePendingSessionInvalid, "session invalidated — please log in again")
+		return nil, refused
 	}
 	return user, nil
 }

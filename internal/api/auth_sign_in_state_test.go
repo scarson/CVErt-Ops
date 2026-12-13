@@ -14,6 +14,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/pquerna/otp/totp"
+	"golang.org/x/time/rate"
 
 	"github.com/scarson/cvert-ops/internal/auth"
 	"github.com/scarson/cvert-ops/internal/testutil"
@@ -85,8 +86,8 @@ func TestSignInState_ReturnsCurrentEmail(t *testing.T) {
 	userID := uuid.MustParse(reg.UserID)
 	enrollTOTP(t, ctx, srv, userID)
 	pending := pendingCookie(t, ctx, ts, "state-before@example.com", "test-password-1234")
-	if _, err := db.Pool().Exec(ctx, "UPDATE users SET email = $1 WHERE id = $2", "state-after@example.com", userID); err != nil {
-		t.Fatalf("update email: %v", err)
+	if err := db.UpdateUserEmail(ctx, userID, "state-after@example.com"); err != nil {
+		t.Fatalf("UpdateUserEmail: %v", err)
 	}
 
 	resp := getSignInState(t, ts.Client(), ts.URL, pending)
@@ -140,6 +141,30 @@ func TestSignInState_EnrollmentStepHasNoMethods(t *testing.T) {
 	}
 	if body.Email != "state-enroll@example.com" {
 		t.Errorf("email = %q, want %q", body.Email, "state-enroll@example.com")
+	}
+}
+
+// sign-in-state shares the per-IP sign-in rate limit with the other sign-in
+// endpoints.
+func TestSignInState_RateLimited(t *testing.T) {
+	t.Parallel()
+	db := testutil.NewTestDB(t)
+	srv, ts := newMFAServer(t, db)
+
+	// Burst of one, and no refill between the two requests.
+	srv.rateLimiter.Stop()
+	srv.rateLimiter = newIPRateLimiter(rate.Every(time.Hour), 1, time.Minute)
+
+	first := getSignInState(t, ts.Client(), ts.URL)
+	first.Body.Close() //nolint:errcheck,gosec // G104
+	if first.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("first request: status = %d, want 401 (no pending cookie)", first.StatusCode)
+	}
+
+	second := getSignInState(t, ts.Client(), ts.URL)
+	defer second.Body.Close() //nolint:errcheck,gosec // G104
+	if second.StatusCode != http.StatusTooManyRequests {
+		t.Fatalf("second request: status = %d, want 429", second.StatusCode)
 	}
 }
 
@@ -226,6 +251,13 @@ func TestSignInState_RefusesInvalidPendingSession(t *testing.T) {
 			return cookie
 		}},
 	}
+	// The cases whose token parses are refused after the user row is read, and
+	// all of them look the same, so the detail does not say which check failed.
+	refusedAfterUserLoad := map[string]bool{
+		"unknown user":              true,
+		"token version incremented": true,
+		"disabled user":             true,
+	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			srv, ts := newMFAServer(t, db)
@@ -239,8 +271,19 @@ func TestSignInState_RefusesInvalidPendingSession(t *testing.T) {
 			if resp.StatusCode != http.StatusUnauthorized {
 				t.Fatalf("status = %d, want 401", resp.StatusCode)
 			}
-			if got := problemTypeOf(t, resp); got != problemTypePendingSessionInvalid {
-				t.Errorf("problem type = %q, want %q", got, problemTypePendingSessionInvalid)
+			var problem struct {
+				Type   string `json:"type"`
+				Detail string `json:"detail"`
+			}
+			if err := json.NewDecoder(resp.Body).Decode(&problem); err != nil {
+				t.Fatalf("decode problem body: %v", err)
+			}
+			if problem.Type != problemTypePendingSessionInvalid {
+				t.Errorf("problem type = %q, want %q", problem.Type, problemTypePendingSessionInvalid)
+			}
+			const wantDetail = "session invalidated — please log in again"
+			if refusedAfterUserLoad[tc.name] && problem.Detail != wantDetail {
+				t.Errorf("detail = %q, want %q", problem.Detail, wantDetail)
 			}
 			if got := resp.Header.Values("Set-Cookie"); len(got) != 0 {
 				t.Errorf("Set-Cookie = %v, want none", got)

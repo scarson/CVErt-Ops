@@ -821,19 +821,18 @@ func (srv *Server) changePasswordHandler(ctx context.Context, input *changePassw
 	// "password_reset". Earlier steps (mfa_challenge) must be cleared first so
 	// a password-only holder cannot change the password before proving MFA.
 	if input.AccessToken != "" {
-		claims, err := auth.ParseAccessToken(input.AccessToken, srv.jwtSecret(), srv.jwtPreviousSecretBytes())
-		if err == nil {
+		claims, parseErr := auth.ParseAccessToken(input.AccessToken, srv.jwtSecret(), srv.jwtPreviousSecretBytes())
+		if parseErr == nil {
 			userID = claims.UserID
 		}
 	}
 	if userID == uuid.Nil && input.MFAPendingToken != "" {
-		claims, err := srv.validatePendingToken(input.MFAPendingToken, "password_reset")
-		if err != nil {
+		claims, parseErr := srv.validatePendingToken(input.MFAPendingToken, "password_reset")
+		if parseErr != nil {
 			return nil, typedProblem(http.StatusUnauthorized, problemTypePendingSessionInvalid,
 				"invalid or expired pending token")
 		}
-		// Verify token_version matches DB and the account is not disabled
-		// (prevents stale tokens after admin actions).
+		// Refuse a stale pending token or a disabled account.
 		user, err = srv.pendingSessionUser(ctx, claims)
 		if err != nil {
 			return nil, err
@@ -846,6 +845,7 @@ func (srv *Server) changePasswordHandler(ctx context.Context, input *changePassw
 		return nil, huma.Error401Unauthorized("authentication required")
 	}
 
+	// Access-token mode: the pending-token mode has already loaded the user.
 	if user == nil {
 		user, err = srv.store.GetUserByID(ctx, userID)
 		if err != nil || user == nil {

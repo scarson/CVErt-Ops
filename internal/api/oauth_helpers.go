@@ -22,7 +22,8 @@ import (
 // under a mandate) and redirects to the SPA: to /login?continue=1 with a
 // pending token when steps remain, to the root with full tokens otherwise. The
 // redirect carries no step names and no token. A disabled account gets no
-// tokens and is redirected to /login?error=account_disabled. The lockout
+// tokens, any pending or enrollment cookie in the browser is expired, and it
+// is redirected to /login?error=account_disabled. The lockout
 // counter is not touched: no password was tried.
 func (srv *Server) finishProviderSignIn(w http.ResponseWriter, r *http.Request, user *generated.User) {
 	ctx := r.Context()
@@ -40,6 +41,11 @@ func (srv *Server) finishProviderSignIn(w http.ResponseWriter, r *http.Request, 
 				UserID:     &user.ID,
 				Details:    map[string]any{"reason": "account disabled"},
 			})
+		}
+		// Expire any half-finished sign-in in this browser, so its pending or
+		// enrollment token cannot outlive the refusal.
+		for _, c := range clearSignInCookies(srv.cfg.CookieSecure) {
+			w.Header().Add("Set-Cookie", c)
 		}
 		http.Redirect(w, r, srv.frontendURL(ctx, "/login", url.Values{"error": {"account_disabled"}}), http.StatusFound)
 		return
@@ -64,9 +70,11 @@ func (srv *Server) finishProviderSignIn(w http.ResponseWriter, r *http.Request, 
 	for _, c := range cookies {
 		w.Header().Add("Set-Cookie", c)
 	}
-	target := srv.frontendURL(ctx, "/", nil)
+	var target string
 	if len(pending) > 0 {
 		target = srv.frontendURL(ctx, "/login", url.Values{"continue": {"1"}})
+	} else {
+		target = srv.frontendURL(ctx, "/", nil)
 	}
 	http.Redirect(w, r, target, http.StatusFound)
 }

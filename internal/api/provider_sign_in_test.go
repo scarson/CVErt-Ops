@@ -10,7 +10,6 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"slices"
-	"strings"
 	"testing"
 	"time"
 
@@ -204,22 +203,11 @@ func liveCookieValue(resp *http.Response, name string) string {
 	return ""
 }
 
-// cookieExpiredAt reports whether resp expires the named cookie at path. A
-// browser deletes a cookie only when the expiring cookie's path matches.
-func cookieExpiredAt(resp *http.Response, name, path string) bool {
-	for _, c := range resp.Cookies() {
-		if c.Name == name && c.MaxAge < 0 && c.Path == path {
-			return true
-		}
-	}
-	return false
-}
-
 // requirePendingSession checks a callback response that leaves steps pending:
 // a redirect to the SPA's continue address, a pending token whose steps are
-// want, and expiring cookies for any full session, at the paths
-// clearAuthCookies uses.
-func (p *providerSignIn) requirePendingSession(t *testing.T, resp *http.Response, userID uuid.UUID, want []string) {
+// want and whose MFA methods are wantMethods, expiring cookies for any full
+// session at the paths clearAuthCookies uses, and no refresh-token row.
+func (p *providerSignIn) requirePendingSession(t *testing.T, resp *http.Response, userID uuid.UUID, want, wantMethods []string) {
 	t.Helper()
 	if got := resp.Header.Get("Location"); got != p.continueLocation {
 		t.Errorf("Location = %q, want %q", got, p.continueLocation)
@@ -238,10 +226,13 @@ func (p *providerSignIn) requirePendingSession(t *testing.T, resp *http.Response
 	if !slices.Equal(claims.Pending, want) {
 		t.Errorf("pending = %v, want %v", claims.Pending, want)
 	}
-	if !cookieExpiredAt(resp, "access_token", "/") {
+	if !slices.Equal(claims.Methods, wantMethods) {
+		t.Errorf("methods = %v, want %v", claims.Methods, wantMethods)
+	}
+	if !cookieExpired(resp, "access_token", "/") {
 		t.Error("access_token is not expired at path /")
 	}
-	if !cookieExpiredAt(resp, "refresh_token", "/api/v1/auth") {
+	if !cookieExpired(resp, "refresh_token", "/api/v1/auth") {
 		t.Error("refresh_token is not expired at path /api/v1/auth")
 	}
 	if v := liveCookieValue(resp, "access_token"); v != "" {
@@ -249,6 +240,9 @@ func (p *providerSignIn) requirePendingSession(t *testing.T, resp *http.Response
 	}
 	if v := liveCookieValue(resp, "refresh_token"); v != "" {
 		t.Error("a pending sign-in must not issue a refresh token")
+	}
+	if n := refreshTokenRows(t, p.db, userID); n != 0 {
+		t.Errorf("refresh_tokens rows = %d, want 0", n)
 	}
 }
 
@@ -277,7 +271,7 @@ func (p *providerSignIn) requireFullSession(t *testing.T, resp *http.Response, u
 	if liveCookieValue(resp, "mfa_pending_token") != "" {
 		t.Error("full sign-in must not issue a pending token")
 	}
-	if !cookieExpiredAt(resp, "mfa_pending_token", "/api/v1/auth") {
+	if !cookieExpired(resp, "mfa_pending_token", "/api/v1/auth") {
 		t.Error("full sign-in must expire any mfa_pending_token cookie")
 	}
 }
@@ -295,6 +289,19 @@ func (p *providerSignIn) userSecurityEvents(t *testing.T, eventType string, user
 	return events
 }
 
+// requireEventActor checks that a security event, as flushAndQueryEvents
+// returns it, names user's email as its actor and the test client's address
+// as its actor IP.
+func requireEventActor(t *testing.T, e map[string]any, user *generated.User) {
+	t.Helper()
+	if email, _ := e["actor_email"].(*string); email == nil || *email != user.Email {
+		t.Errorf("actor_email = %v, want %q", e["actor_email"], user.Email)
+	}
+	if ip, _ := e["actor_ip"].(*string); ip == nil || *ip != "127.0.0.1" {
+		t.Errorf("actor_ip = %v, want 127.0.0.1", e["actor_ip"])
+	}
+}
+
 // requireOneLoginSuccess checks that the user has exactly one login-success
 // event, with pending as its "pending" details (nil when no steps remain).
 func (p *providerSignIn) requireOneLoginSuccess(t *testing.T, user *generated.User, pending []string) {
@@ -304,12 +311,7 @@ func (p *providerSignIn) requireOneLoginSuccess(t *testing.T, user *generated.Us
 		t.Fatalf("got %d %s events for the user, want 1", len(events), secure.EventAuthLoginSuccess)
 	}
 	e := events[0]
-	if email, _ := e["actor_email"].(*string); email == nil || *email != user.Email {
-		t.Errorf("actor_email = %v, want %q", e["actor_email"], user.Email)
-	}
-	if ip, _ := e["actor_ip"].(*string); ip == nil || *ip != "127.0.0.1" {
-		t.Errorf("actor_ip = %v, want 127.0.0.1", e["actor_ip"])
-	}
+	requireEventActor(t, e, user)
 	details, _ := e["details"].(map[string]any)
 	got, hasPending := details["pending"]
 	if pending == nil {
@@ -352,10 +354,7 @@ func TestProviderSignIn_TOTPUserGetsPendingSession(t *testing.T) {
 			resp := p.signIn(t, newSignInClient(t))
 			defer resp.Body.Close() //nolint:errcheck,gosec // G104
 
-			p.requirePendingSession(t, resp, user.ID, []string{"mfa_challenge"})
-			if n := refreshTokenRows(t, p.db, user.ID); n != 0 {
-				t.Errorf("refresh_tokens rows = %d, want 0", n)
-			}
+			p.requirePendingSession(t, resp, user.ID, []string{"mfa_challenge"}, []string{"totp"})
 			p.requireOneLoginSuccess(t, user, []string{"mfa_challenge"})
 		})
 	}
@@ -401,7 +400,7 @@ func TestProviderSignIn_MFAMandateRequiresEnrollment(t *testing.T) {
 			resp := p.signIn(t, newSignInClient(t))
 			defer resp.Body.Close() //nolint:errcheck,gosec // G104
 
-			p.requirePendingSession(t, resp, user.ID, []string{"mfa_enrollment_required"})
+			p.requirePendingSession(t, resp, user.ID, []string{"mfa_enrollment_required"}, nil)
 			p.requireOneLoginSuccess(t, user, []string{"mfa_enrollment_required"})
 		})
 	}
@@ -430,6 +429,9 @@ func TestProviderSignIn_RememberedDeviceSkipsChallenge(t *testing.T) {
 
 			p.requireFullSession(t, resp, user.ID)
 			p.requireOneLoginSuccess(t, user, nil)
+			if n := len(p.userSecurityEvents(t, secure.EventMFARememberDeviceUsed, user.ID)); n != 1 {
+				t.Errorf("got %d %s events for the user, want 1", n, secure.EventMFARememberDeviceUsed)
+			}
 		})
 	}
 }
@@ -454,12 +456,8 @@ func TestProviderSignIn_RememberDeviceCookieReachesCallback(t *testing.T) {
 	browser := newSignInClient(t)
 
 	// Password sign-in: the jar keeps the pending token.
-	loginReq, err := http.NewRequestWithContext(ctx, http.MethodPost, p.ts.URL+"/api/v1/auth/login",
-		strings.NewReader(fmt.Sprintf(`{"email":%q,"password":%q}`, email, password)))
-	if err != nil {
-		t.Fatalf("new login request: %v", err)
-	}
-	loginReq.Header.Set("Content-Type", "application/json")
+	loginReq := authedRequest(t, ctx, http.MethodPost, p.ts.URL+"/api/v1/auth/login",
+		fmt.Sprintf(`{"email":%q,"password":%q}`, email, password), nil)
 	loginResp, err := browser.Do(loginReq) //nolint:gosec // G704 false positive: ts.URL is httptest.Server
 	if err != nil {
 		t.Fatalf("login: %v", err)
@@ -474,13 +472,8 @@ func TestProviderSignIn_RememberDeviceCookieReachesCallback(t *testing.T) {
 	if err != nil {
 		t.Fatalf("generate TOTP: %v", err)
 	}
-	verifyReq, err := http.NewRequestWithContext(ctx, http.MethodPost, p.ts.URL+"/api/v1/auth/mfa/verify",
-		strings.NewReader(fmt.Sprintf(`{"method":"totp","code":%q,"remember_device":true}`, code)))
-	if err != nil {
-		t.Fatalf("new verify request: %v", err)
-	}
-	verifyReq.Header.Set("Content-Type", "application/json")
-	verifyReq.Header.Set("X-Requested-By", "CVErt-Ops")
+	verifyReq := authedRequest(t, ctx, http.MethodPost, p.ts.URL+"/api/v1/auth/mfa/verify",
+		fmt.Sprintf(`{"method":"totp","code":%q,"remember_device":true}`, code), nil)
 	verifyResp, err := browser.Do(verifyReq) //nolint:gosec // G704 false positive: ts.URL is httptest.Server
 	if err != nil {
 		t.Fatalf("verify: %v", err)
@@ -518,7 +511,8 @@ func TestProviderSignIn_ForcedPasswordReset(t *testing.T) {
 			resp := p.signIn(t, newSignInClient(t))
 			defer resp.Body.Close() //nolint:errcheck,gosec // G104
 
-			p.requirePendingSession(t, resp, user.ID, []string{"password_reset"})
+			p.requirePendingSession(t, resp, user.ID, []string{"password_reset"}, nil)
+			p.requireOneLoginSuccess(t, user, []string{"password_reset"})
 		})
 	}
 }
@@ -541,9 +535,17 @@ func TestProviderSignIn_DisabledAccountRefused(t *testing.T) {
 				t.Errorf("Location = %q, want %q", got, p.disabledLocation)
 			}
 			for _, name := range []string{"access_token", "refresh_token", "mfa_pending_token"} {
-				if v := cookieValue(resp, name); v != "" {
-					t.Errorf("disabled account got a %s cookie", name)
+				if liveCookieValue(resp, name) != "" {
+					t.Errorf("disabled account got a live %s cookie", name)
 				}
+			}
+			// A pending or enrollment cookie from an earlier sign-in in this
+			// browser must not survive the refusal.
+			if !cookieExpired(resp, "mfa_pending_token", "/api/v1/auth") {
+				t.Error("refusal must expire mfa_pending_token at path /api/v1/auth")
+			}
+			if !cookieExpired(resp, "mfa_enroll_token", "/api/v1/auth/mfa") {
+				t.Error("refusal must expire mfa_enroll_token at path /api/v1/auth/mfa")
 			}
 			if n := refreshTokenRows(t, p.db, user.ID); n != 0 {
 				t.Errorf("refresh_tokens rows = %d, want 0", n)
@@ -557,12 +559,7 @@ func TestProviderSignIn_DisabledAccountRefused(t *testing.T) {
 			if e["severity"] != secure.SeverityWarning {
 				t.Errorf("severity = %v, want %s", e["severity"], secure.SeverityWarning)
 			}
-			if email, _ := e["actor_email"].(*string); email == nil || *email != user.Email {
-				t.Errorf("actor_email = %v, want %q", e["actor_email"], user.Email)
-			}
-			if ip, _ := e["actor_ip"].(*string); ip == nil || *ip != "127.0.0.1" {
-				t.Errorf("actor_ip = %v, want 127.0.0.1", e["actor_ip"])
-			}
+			requireEventActor(t, e, user)
 			details, _ := e["details"].(map[string]any)
 			if details["reason"] != "account disabled" {
 				t.Errorf("details.reason = %v, want %q", details["reason"], "account disabled")

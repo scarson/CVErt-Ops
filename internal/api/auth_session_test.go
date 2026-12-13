@@ -20,11 +20,13 @@ import (
 	"github.com/scarson/cvert-ops/internal/testutil"
 )
 
-// cookieExpired reports whether the response sets the named cookie with a
-// past expiry (Max-Age=0), which tells the browser to delete it.
-func cookieExpired(resp *http.Response, name string) bool {
+// cookieExpired reports whether the response sets the named cookie at path with
+// a negative MaxAge, which net/http parses from a Max-Age of zero or less and
+// which tells the browser to delete the cookie. A browser deletes a cookie only
+// when the expiring cookie's path matches the stored one.
+func cookieExpired(resp *http.Response, name, path string) bool {
 	for _, c := range resp.Cookies() {
-		if c.Name == name && c.MaxAge < 0 {
+		if c.Name == name && c.MaxAge < 0 && c.Path == path {
 			return true
 		}
 	}
@@ -101,10 +103,10 @@ func TestPendingLogin_ExpiresAuthCookies(t *testing.T) {
 	resp := doLogin(t, ctx, ts, "pending-clears@example.com", "test-password-1234")
 	defer resp.Body.Close() //nolint:errcheck,gosec // G104
 
-	if !cookieExpired(resp, "access_token") {
+	if !cookieExpired(resp, "access_token", "/") {
 		t.Error("pending login must expire any existing access_token cookie")
 	}
-	if !cookieExpired(resp, "refresh_token") {
+	if !cookieExpired(resp, "refresh_token", "/api/v1/auth") {
 		t.Error("pending login must expire any existing refresh_token cookie")
 	}
 }
@@ -123,10 +125,10 @@ func TestFullLogin_ExpiresPendingAndEnrollmentCookies(t *testing.T) {
 	if cookieValue(resp, "access_token") == "" {
 		t.Fatal("full login did not set access_token")
 	}
-	if !cookieExpired(resp, "mfa_pending_token") {
+	if !cookieExpired(resp, "mfa_pending_token", "/api/v1/auth") {
 		t.Error("full login must expire any mfa_pending_token cookie")
 	}
-	if !cookieExpired(resp, "mfa_enroll_token") {
+	if !cookieExpired(resp, "mfa_enroll_token", "/api/v1/auth/mfa") {
 		t.Error("full login must expire any mfa_enroll_token cookie")
 	}
 }
@@ -152,10 +154,10 @@ func TestMFAVerify_CompletingSignInExpiresEnrollmentCookie(t *testing.T) {
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("verify: got %d, want 200", resp.StatusCode)
 	}
-	if !cookieExpired(resp, "mfa_pending_token") {
+	if !cookieExpired(resp, "mfa_pending_token", "/api/v1/auth") {
 		t.Error("verify must expire mfa_pending_token")
 	}
-	if !cookieExpired(resp, "mfa_enroll_token") {
+	if !cookieExpired(resp, "mfa_enroll_token", "/api/v1/auth/mfa") {
 		t.Error("verify must expire mfa_enroll_token")
 	}
 }
@@ -169,9 +171,14 @@ func TestLogout_ExpiresPendingAndEnrollmentCookies(t *testing.T) {
 	resp := doSessionRequest(t, ctx, ts, http.MethodPost, "/api/v1/auth/logout", "", nil)
 	defer resp.Body.Close() //nolint:errcheck,gosec // G104
 
-	for _, name := range []string{"access_token", "refresh_token", "mfa_pending_token", "mfa_enroll_token"} {
-		if !cookieExpired(resp, name) {
-			t.Errorf("logout must expire %s", name)
+	for _, c := range []struct{ name, path string }{
+		{"access_token", "/"},
+		{"refresh_token", "/api/v1/auth"},
+		{"mfa_pending_token", "/api/v1/auth"},
+		{"mfa_enroll_token", "/api/v1/auth/mfa"},
+	} {
+		if !cookieExpired(resp, c.name, c.path) {
+			t.Errorf("logout must expire %s at path %s", c.name, c.path)
 		}
 	}
 }

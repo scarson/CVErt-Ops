@@ -3051,7 +3051,7 @@ func TestMFAMethods_RequiredReasons_SiteAdmin(t *testing.T) {
 		MFAEmailOTPMaxPerHour:   5,
 		MFAChallengeMaxAttempts: 3,
 		MFAPendingTokenTTL:      5 * time.Minute,
-		SSOEncryptionKey:        "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+		SSOEncryptionKey:        testSSOEncryptionKey,
 		MFARequiredSiteAdmins:   true,
 	}
 	srv, err := NewServer(db.Store, cfg, ServerDeps{})
@@ -3366,7 +3366,7 @@ func TestEmailOTPSetup_RateLimit(t *testing.T) {
 		MFAEmailOTPMaxPerHour:   2,
 		MFAChallengeMaxAttempts: 3,
 		MFAPendingTokenTTL:      5 * time.Minute,
-		SSOEncryptionKey:        "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+		SSOEncryptionKey:        testSSOEncryptionKey,
 	}
 	srv, err := NewServer(db.Store, cfg, ServerDeps{})
 	if err != nil {

@@ -50,7 +50,7 @@ This runbook documents step-by-step procedures for rotating secrets used by CVEr
 
 `SSO_ENCRYPTION_KEY` encrypts SSO client secrets, TOTP secrets and webhook signing secrets. `serve` and `worker` refuse to start without it. A config reload (SIGHUP or the admin API) is not used for this rotation: a request that has already read the old key still writes with it after a reload, while a restart waits for in-flight requests to finish. The standalone `worker` does not reload at all.
 
-**Where the keys live:** each process reads `SSO_ENCRYPTION_KEY` and `SSO_ENCRYPTION_KEY_PREVIOUS` from its environment at startup (under Docker Compose, from `.env`). If `CVERTOPS_SECRETS_FILE` is set and the file holds either key, change the file in the same steps as the environment: a later reload reads every key the file gives a value and would put the old value back.
+**Where the keys live:** each process reads `SSO_ENCRYPTION_KEY` and `SSO_ENCRYPTION_KEY_PREVIOUS` from its environment at startup (under Docker Compose, from `.env`). Docker Compose gives a variable exported in your shell precedence over `--env-file .env`, so when `.env` is the source, run `unset SSO_ENCRYPTION_KEY SSO_ENCRYPTION_KEY_PREVIOUS` in the shell before the Compose commands below. If `CVERTOPS_SECRETS_FILE` is set and the file holds either key, change the file in the same steps as the environment: a later reload reads every key the file gives a value and would put the old value back.
 
 The Compose commands below are those of the production deployment (`docs/deployment/production.md`), run from the repository root. Define them once:
 
@@ -75,6 +75,8 @@ COMPOSE="docker compose -f docker/compose.yml -f docker/compose.prod.yml --profi
 
    `ps` shows the new containers' creation times. After this step every process encrypts with the new key and still decrypts values under the old one.
 
+   With more than one `serve` or `worker` process (outside this Compose stack, which runs one `app`), stop every process first and only then start them with the new keys. During a rolling restart, a process already on the new key can create or rotate a webhook secret under it while a process still on the old keys claims that channel's deliveries, and those deliveries fail permanently.
+
 3. Run re-encryption with the same two variables set. Under Compose, run it in the app container, which has them:
 
    ```bash
@@ -92,7 +94,7 @@ COMPOSE="docker compose -f docker/compose.yml -f docker/compose.prod.yml --profi
 
 5. Remove `SSO_ENCRYPTION_KEY_PREVIOUS` from every `serve` and `worker` process (and from the secrets file) and restart them (`$COMPOSE up -d`). A reload does not remove a loaded key.
 
-6. **Verify**, now that only the new key is configured: sign in with a TOTP code, and send a test notification on a webhook channel (`POST /api/v1/orgs/{org_id}/channels/{id}/test`). Both decrypt with the new key alone. A `409` with "signing secret cannot be decrypted with the configured keys", or a failed TOTP code, means a value is still under the old key: put the old key back as `SSO_ENCRYPTION_KEY_PREVIOUS`, recreate the processes, and run step 3 again.
+6. **Verify**, now that only the new key is configured: sign in with a TOTP code, and send a test notification on a webhook channel (`POST /api/v1/orgs/{org_id}/channels/{id}/test`). Both decrypt with the new key alone. A `409` with "signing secret cannot be decrypted with the configured keys" means the configured key cannot decrypt that channel's secret. A rejected TOTP code is not by itself evidence: the code may be wrong or expired. A TOTP secret that cannot be decrypted makes the sign-in answer `500`, and the server log has "mfa-verify: verification error" with "decrypt TOTP secret". If a value cannot be decrypted, put the old key back as `SSO_ENCRYPTION_KEY_PREVIOUS` and recreate the processes. If that restores access, the value is still under the old key: run step 3 again, then steps 4 to 6. If it does not, check which keys the processes actually loaded (for example a shell variable overriding `.env`) and the row the error names.
 
 **Rollback:** A failed re-encryption leaves every value as it was, so the processes from step 2 keep working. To go back to the old key before step 5, set `SSO_ENCRYPTION_KEY` to the old value and `SSO_ENCRYPTION_KEY_PREVIOUS` to the new one on every process, recreate them, and run `rotate-encryption-key` with those values; values written under the new key are then re-encrypted under the old one.
 

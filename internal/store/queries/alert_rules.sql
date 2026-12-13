@@ -43,19 +43,23 @@ WHERE id = $1 AND org_id = $2;
 
 -- name: ListActiveRulesForEvaluation :many
 -- Loads all active non-EPSS-only rules across all orgs for realtime and batch evaluation.
--- Called from worker (bypass_rls); no org_id filter. A suspended org's rules are left out.
-SELECT * FROM alert_rules
-WHERE status = 'active' AND is_epss_only = false AND deleted_at IS NULL
-  AND EXISTS (SELECT 1 FROM organizations o WHERE o.id = alert_rules.org_id AND o.suspended_at IS NULL)
-ORDER BY id;
+-- Called from worker (bypass_rls); no org_id filter. org_suspended tells the evaluator to
+-- record a suspended org's fires with delivery suppressed.
+SELECT sqlc.embed(alert_rules), (o.suspended_at IS NOT NULL)::boolean AS org_suspended
+FROM alert_rules
+JOIN organizations o ON o.id = alert_rules.org_id
+WHERE alert_rules.status = 'active' AND alert_rules.is_epss_only = false AND alert_rules.deleted_at IS NULL
+ORDER BY alert_rules.id;
 
 -- name: ListActiveRulesForEPSS :many
 -- Loads all active rules with EPSS conditions across all orgs for EPSS evaluation.
--- Called from worker (bypass_rls); no org_id filter. A suspended org's rules are left out.
-SELECT * FROM alert_rules
-WHERE status = 'active' AND has_epss_condition = true AND deleted_at IS NULL
-  AND EXISTS (SELECT 1 FROM organizations o WHERE o.id = alert_rules.org_id AND o.suspended_at IS NULL)
-ORDER BY id;
+-- Called from worker (bypass_rls); no org_id filter. org_suspended tells the evaluator to
+-- record a suspended org's fires with delivery suppressed.
+SELECT sqlc.embed(alert_rules), (o.suspended_at IS NOT NULL)::boolean AS org_suspended
+FROM alert_rules
+JOIN organizations o ON o.id = alert_rules.org_id
+WHERE alert_rules.status = 'active' AND alert_rules.has_epss_condition = true AND alert_rules.deleted_at IS NULL
+ORDER BY alert_rules.id;
 
 -- name: InsertAlertRuleRun :one
 INSERT INTO alert_rule_runs (rule_id, org_id, path, status, started_at)

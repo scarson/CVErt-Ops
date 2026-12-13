@@ -235,37 +235,45 @@ func (q *Queries) InsertAlertRuleRun(ctx context.Context, arg InsertAlertRuleRun
 }
 
 const listActiveRulesForEPSS = `-- name: ListActiveRulesForEPSS :many
-SELECT id, org_id, name, logic, conditions, watchlist_ids, dsl_version, has_epss_condition, is_epss_only, status, created_at, updated_at, deleted_at FROM alert_rules
-WHERE status = 'active' AND has_epss_condition = true AND deleted_at IS NULL
-  AND EXISTS (SELECT 1 FROM organizations o WHERE o.id = alert_rules.org_id AND o.suspended_at IS NULL)
-ORDER BY id
+SELECT alert_rules.id, alert_rules.org_id, alert_rules.name, alert_rules.logic, alert_rules.conditions, alert_rules.watchlist_ids, alert_rules.dsl_version, alert_rules.has_epss_condition, alert_rules.is_epss_only, alert_rules.status, alert_rules.created_at, alert_rules.updated_at, alert_rules.deleted_at, (o.suspended_at IS NOT NULL)::boolean AS org_suspended
+FROM alert_rules
+JOIN organizations o ON o.id = alert_rules.org_id
+WHERE alert_rules.status = 'active' AND alert_rules.has_epss_condition = true AND alert_rules.deleted_at IS NULL
+ORDER BY alert_rules.id
 `
 
+type ListActiveRulesForEPSSRow struct {
+	AlertRule    AlertRule
+	OrgSuspended bool
+}
+
 // Loads all active rules with EPSS conditions across all orgs for EPSS evaluation.
-// Called from worker (bypass_rls); no org_id filter. A suspended org's rules are left out.
-func (q *Queries) ListActiveRulesForEPSS(ctx context.Context) ([]AlertRule, error) {
+// Called from worker (bypass_rls); no org_id filter. org_suspended tells the evaluator to
+// record a suspended org's fires with delivery suppressed.
+func (q *Queries) ListActiveRulesForEPSS(ctx context.Context) ([]ListActiveRulesForEPSSRow, error) {
 	rows, err := q.db.QueryContext(ctx, listActiveRulesForEPSS)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var items []AlertRule
+	var items []ListActiveRulesForEPSSRow
 	for rows.Next() {
-		var i AlertRule
+		var i ListActiveRulesForEPSSRow
 		if err := rows.Scan(
-			&i.ID,
-			&i.OrgID,
-			&i.Name,
-			&i.Logic,
-			&i.Conditions,
-			pq.Array(&i.WatchlistIds),
-			&i.DslVersion,
-			&i.HasEpssCondition,
-			&i.IsEpssOnly,
-			&i.Status,
-			&i.CreatedAt,
-			&i.UpdatedAt,
-			&i.DeletedAt,
+			&i.AlertRule.ID,
+			&i.AlertRule.OrgID,
+			&i.AlertRule.Name,
+			&i.AlertRule.Logic,
+			&i.AlertRule.Conditions,
+			pq.Array(&i.AlertRule.WatchlistIds),
+			&i.AlertRule.DslVersion,
+			&i.AlertRule.HasEpssCondition,
+			&i.AlertRule.IsEpssOnly,
+			&i.AlertRule.Status,
+			&i.AlertRule.CreatedAt,
+			&i.AlertRule.UpdatedAt,
+			&i.AlertRule.DeletedAt,
+			&i.OrgSuspended,
 		); err != nil {
 			return nil, err
 		}
@@ -281,37 +289,45 @@ func (q *Queries) ListActiveRulesForEPSS(ctx context.Context) ([]AlertRule, erro
 }
 
 const listActiveRulesForEvaluation = `-- name: ListActiveRulesForEvaluation :many
-SELECT id, org_id, name, logic, conditions, watchlist_ids, dsl_version, has_epss_condition, is_epss_only, status, created_at, updated_at, deleted_at FROM alert_rules
-WHERE status = 'active' AND is_epss_only = false AND deleted_at IS NULL
-  AND EXISTS (SELECT 1 FROM organizations o WHERE o.id = alert_rules.org_id AND o.suspended_at IS NULL)
-ORDER BY id
+SELECT alert_rules.id, alert_rules.org_id, alert_rules.name, alert_rules.logic, alert_rules.conditions, alert_rules.watchlist_ids, alert_rules.dsl_version, alert_rules.has_epss_condition, alert_rules.is_epss_only, alert_rules.status, alert_rules.created_at, alert_rules.updated_at, alert_rules.deleted_at, (o.suspended_at IS NOT NULL)::boolean AS org_suspended
+FROM alert_rules
+JOIN organizations o ON o.id = alert_rules.org_id
+WHERE alert_rules.status = 'active' AND alert_rules.is_epss_only = false AND alert_rules.deleted_at IS NULL
+ORDER BY alert_rules.id
 `
 
+type ListActiveRulesForEvaluationRow struct {
+	AlertRule    AlertRule
+	OrgSuspended bool
+}
+
 // Loads all active non-EPSS-only rules across all orgs for realtime and batch evaluation.
-// Called from worker (bypass_rls); no org_id filter. A suspended org's rules are left out.
-func (q *Queries) ListActiveRulesForEvaluation(ctx context.Context) ([]AlertRule, error) {
+// Called from worker (bypass_rls); no org_id filter. org_suspended tells the evaluator to
+// record a suspended org's fires with delivery suppressed.
+func (q *Queries) ListActiveRulesForEvaluation(ctx context.Context) ([]ListActiveRulesForEvaluationRow, error) {
 	rows, err := q.db.QueryContext(ctx, listActiveRulesForEvaluation)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var items []AlertRule
+	var items []ListActiveRulesForEvaluationRow
 	for rows.Next() {
-		var i AlertRule
+		var i ListActiveRulesForEvaluationRow
 		if err := rows.Scan(
-			&i.ID,
-			&i.OrgID,
-			&i.Name,
-			&i.Logic,
-			&i.Conditions,
-			pq.Array(&i.WatchlistIds),
-			&i.DslVersion,
-			&i.HasEpssCondition,
-			&i.IsEpssOnly,
-			&i.Status,
-			&i.CreatedAt,
-			&i.UpdatedAt,
-			&i.DeletedAt,
+			&i.AlertRule.ID,
+			&i.AlertRule.OrgID,
+			&i.AlertRule.Name,
+			&i.AlertRule.Logic,
+			&i.AlertRule.Conditions,
+			pq.Array(&i.AlertRule.WatchlistIds),
+			&i.AlertRule.DslVersion,
+			&i.AlertRule.HasEpssCondition,
+			&i.AlertRule.IsEpssOnly,
+			&i.AlertRule.Status,
+			&i.AlertRule.CreatedAt,
+			&i.AlertRule.UpdatedAt,
+			&i.AlertRule.DeletedAt,
+			&i.OrgSuspended,
 		); err != nil {
 			return nil, err
 		}

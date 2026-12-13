@@ -485,6 +485,32 @@ func (q *Queries) LockSCIMGroupForDelete(ctx context.Context, arg LockSCIMGroupF
 	return err
 }
 
+const lockUserSCIMGroups = `-- name: LockUserSCIMGroups :exec
+SELECT 1 FROM scim_groups sg
+WHERE sg.org_id = $1
+  AND sg.id IN (
+      SELECT sgm.scim_group_id FROM scim_group_members sgm
+      WHERE sgm.org_id = $1 AND sgm.user_id = $2
+  )
+ORDER BY sg.id
+FOR KEY SHARE
+`
+
+type LockUserSCIMGroupsParams struct {
+	OrgID  uuid.UUID
+	UserID uuid.UUID
+}
+
+// Locks the rows of the SCIM groups the user is in, in group ID order, before the
+// user's SCIM group rows are deleted. A SCIM group delete holds its group row FOR
+// UPDATE while it deletes that group's rows, so the two queue at the group row
+// and never wait on each other's scim_group_members rows. Locking in one order
+// keeps several removals and group deletes from waiting on each other in a cycle.
+func (q *Queries) LockUserSCIMGroups(ctx context.Context, arg LockUserSCIMGroupsParams) error {
+	_, err := q.db.ExecContext(ctx, lockUserSCIMGroups, arg.OrgID, arg.UserID)
+	return err
+}
+
 const removeSCIMGroupMember = `-- name: RemoveSCIMGroupMember :one
 WITH removed AS (
     DELETE FROM scim_group_members sgm

@@ -233,6 +233,58 @@ func TestRemoveOrgMember_WaitsForGroupAddInProgress(t *testing.T) {
 	}
 }
 
+// TestRemoveOrgMember_WaitsForSCIMGroupDelete verifies that a removal from the
+// org waits for a delete of one of the user's SCIM groups before deleting any of
+// the user's SCIM group rows. Both delete several scim_group_members rows; if each
+// held one row the other wanted (with a second removal and a second group delete
+// holding the rest), the transactions would deadlock. Taking the group row locks
+// first, in group order, makes them queue at the group instead. The group delete
+// is held open in a superuser transaction that locks its group row, as
+// DeleteSCIMGroup does.
+func TestRemoveOrgMember_WaitsForSCIMGroupDelete(t *testing.T) {
+	t.Parallel()
+	s := testutil.NewTestDB(t)
+	ctx := context.Background()
+
+	org := s.MustCreateOrg(t, ctx, "SCIMDeleteOrderOrg")
+	user := s.MustCreateUser(t, ctx, "scim-delete-order@example.com", "SCIMDeleteOrder", "", 0)
+	if err := s.CreateOrgMember(ctx, org.ID, user.ID, "member"); err != nil {
+		t.Fatalf("CreateOrgMember: %v", err)
+	}
+	first := mustCreateSCIMGroup(t, s, org.ID, "Order IdP Team A")
+	second := mustCreateSCIMGroup(t, s, org.ID, "Order IdP Team B")
+	if second.String() < first.String() {
+		first, second = second, first
+	}
+	mustAddSCIMGroupMember(t, s, org.ID, second, user.ID)
+	mustAddSCIMGroupMember(t, s, org.ID, first, user.ID)
+
+	groupDelete := mustBegin(t, s.DB())
+	mustExec(t, groupDelete, `SELECT 1 FROM scim_groups WHERE id = $1 FOR UPDATE`, first)
+
+	finished := make(chan struct{})
+	removeErr := make(chan error, 1)
+	go func() {
+		defer close(finished)
+		removeErr <- s.AppStore.RemoveOrgMember(ctx, org.ID, user.ID)
+	}()
+	s.WaitForLockWait(t, ctx, "LockUserSCIMGroups", finished)
+
+	// While the removal waits, it holds none of the user's SCIM group rows.
+	probe := mustBegin(t, s.DB())
+	mustExec(t, probe, `SELECT 1 FROM scim_group_members WHERE scim_group_id = $1 AND user_id = $2 FOR UPDATE NOWAIT`, second, user.ID)
+	mustCommit(t, probe)
+
+	mustCommit(t, groupDelete)
+	<-finished
+	if err := <-removeErr; err != nil {
+		t.Fatalf("RemoveOrgMember: %v", err)
+	}
+	if got := countUserRows(t, s, countSCIMGroupRowsSQL, org.ID, user.ID); got != 0 {
+		t.Errorf("SCIM group rows after removal = %d, want 0", got)
+	}
+}
+
 // TestRemoveOrgMember_SkipsGroupsWhenNoMembershipDeleted verifies that a removal
 // which deletes no membership row leaves the user's group rows alone. Two
 // removals can overlap: the second waits for the first, then finds the row gone.

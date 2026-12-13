@@ -94,6 +94,21 @@ SELECT EXISTS (
     WHERE id = $1 AND org_id = $2 AND mapped_role IS NOT NULL
 );
 
+-- name: LockUserSCIMGroups :exec
+-- Locks the rows of the SCIM groups the user is in, in group ID order, before the
+-- user's SCIM group rows are deleted. A SCIM group delete holds its group row FOR
+-- UPDATE while it deletes that group's rows, so the two queue at the group row
+-- and never wait on each other's scim_group_members rows. Locking in one order
+-- keeps several removals and group deletes from waiting on each other in a cycle.
+SELECT 1 FROM scim_groups sg
+WHERE sg.org_id = sqlc.arg(org_id)
+  AND sg.id IN (
+      SELECT sgm.scim_group_id FROM scim_group_members sgm
+      WHERE sgm.org_id = sqlc.arg(org_id) AND sgm.user_id = sqlc.arg(user_id)
+  )
+ORDER BY sg.id
+FOR KEY SHARE;
+
 -- name: DeleteUserSCIMGroupMemberships :exec
 -- Removes the user from every SCIM group of the org. Called when the user leaves the org.
 DELETE FROM scim_group_members WHERE org_id = $1 AND user_id = $2;

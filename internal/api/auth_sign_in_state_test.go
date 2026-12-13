@@ -208,29 +208,32 @@ func TestSignInState_RefusesInvalidPendingSession(t *testing.T) {
 	challenge := []string{"mfa_challenge"}
 
 	tests := []struct {
-		name   string
-		cookie func(t *testing.T, srv *Server, ts *httptest.Server) *http.Cookie // nil result sends no cookie
+		name string
+		// The cases whose token parses are refused after the user row is read, and
+		// all of them look the same, so the detail does not say which check failed.
+		refusedAfterUserLoad bool
+		cookie               func(t *testing.T, srv *Server, ts *httptest.Server) *http.Cookie // nil result sends no cookie
 	}{
-		{"missing cookie", func(_ *testing.T, _ *Server, _ *httptest.Server) *http.Cookie { return nil }},
-		{"malformed token", func(_ *testing.T, _ *Server, _ *httptest.Server) *http.Cookie {
+		{"missing cookie", false, func(_ *testing.T, _ *Server, _ *httptest.Server) *http.Cookie { return nil }},
+		{"malformed token", false, func(_ *testing.T, _ *Server, _ *httptest.Server) *http.Cookie {
 			return requestCookie("mfa_pending_token", "not-a-jwt")
 		}},
-		{"expired token", func(t *testing.T, srv *Server, _ *httptest.Server) *http.Cookie {
+		{"expired token", false, func(t *testing.T, srv *Server, _ *httptest.Server) *http.Cookie {
 			userID, version := newUser(t, "state-expired@example.com")
 			return issue(t, srv.jwtSecret(), userID, version, challenge, -1*time.Second)
 		}},
-		{"token signed with another secret", func(t *testing.T, _ *Server, _ *httptest.Server) *http.Cookie {
+		{"token signed with another secret", false, func(t *testing.T, _ *Server, _ *httptest.Server) *http.Cookie {
 			userID, version := newUser(t, "state-other-secret@example.com")
 			return issue(t, []byte("another-secret-of-at-least-32-bytes"), userID, version, challenge, time.Minute)
 		}},
-		{"unknown user", func(t *testing.T, srv *Server, _ *httptest.Server) *http.Cookie {
+		{"unknown user", true, func(t *testing.T, srv *Server, _ *httptest.Server) *http.Cookie {
 			return issue(t, srv.jwtSecret(), uuid.New(), 1, challenge, time.Minute)
 		}},
-		{"no pending steps", func(t *testing.T, srv *Server, _ *httptest.Server) *http.Cookie {
+		{"no pending steps", false, func(t *testing.T, srv *Server, _ *httptest.Server) *http.Cookie {
 			userID, version := newUser(t, "state-empty@example.com")
 			return issue(t, srv.jwtSecret(), userID, version, []string{}, time.Minute)
 		}},
-		{"token version incremented", func(t *testing.T, srv *Server, ts *httptest.Server) *http.Cookie {
+		{"token version incremented", true, func(t *testing.T, srv *Server, ts *httptest.Server) *http.Cookie {
 			userID, version := newUser(t, "state-version@example.com")
 			cookie := issue(t, srv.jwtSecret(), userID, version, challenge, time.Minute)
 			requireAccepted(t, ts, cookie)
@@ -241,7 +244,7 @@ func TestSignInState_RefusesInvalidPendingSession(t *testing.T) {
 		}},
 		// Disabling an account does not change its token_version, so the
 		// version check alone would not refuse it.
-		{"disabled user", func(t *testing.T, srv *Server, ts *httptest.Server) *http.Cookie {
+		{"disabled user", true, func(t *testing.T, srv *Server, ts *httptest.Server) *http.Cookie {
 			userID, version := newUser(t, "state-disabled@example.com")
 			cookie := issue(t, srv.jwtSecret(), userID, version, challenge, time.Minute)
 			requireAccepted(t, ts, cookie)
@@ -250,13 +253,6 @@ func TestSignInState_RefusesInvalidPendingSession(t *testing.T) {
 			}
 			return cookie
 		}},
-	}
-	// The cases whose token parses are refused after the user row is read, and
-	// all of them look the same, so the detail does not say which check failed.
-	refusedAfterUserLoad := map[string]bool{
-		"unknown user":              true,
-		"token version incremented": true,
-		"disabled user":             true,
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -282,7 +278,7 @@ func TestSignInState_RefusesInvalidPendingSession(t *testing.T) {
 				t.Errorf("problem type = %q, want %q", problem.Type, problemTypePendingSessionInvalid)
 			}
 			const wantDetail = "session invalidated — please log in again"
-			if refusedAfterUserLoad[tc.name] && problem.Detail != wantDetail {
+			if tc.refusedAfterUserLoad && problem.Detail != wantDetail {
 				t.Errorf("detail = %q, want %q", problem.Detail, wantDetail)
 			}
 			if got := resp.Header.Values("Set-Cookie"); len(got) != 0 {

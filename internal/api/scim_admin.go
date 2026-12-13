@@ -15,6 +15,7 @@ import (
 	"github.com/scarson/cvert-ops/internal/audit"
 	"github.com/scarson/cvert-ops/internal/auth"
 	"github.com/scarson/cvert-ops/internal/secure"
+	"github.com/scarson/cvert-ops/internal/store"
 )
 
 // ── Request / response types ────────────────────────────────────────────────
@@ -494,8 +495,10 @@ func (srv *Server) patchSCIMGroupMappingHandler(w http.ResponseWriter, r *http.R
 		defaultRole = scimCfg.DefaultRole
 	}
 
-	// Apply immediate effects to all current members.
-	members, err := srv.store.ListSCIMGroupMembers(r.Context(), orgID, groupID)
+	// Apply immediate effects to all current members. Each membership is listed
+	// with its MemberSince, so the role recomputation acts only on the membership
+	// listed here, even if the user leaves the SCIM group in the meantime.
+	members, err := srv.store.ListSCIMGroupMemberships(r.Context(), orgID, groupID)
 	if err != nil {
 		slog.ErrorContext(r.Context(), "scim group mapping patch: list members", "error", err)
 		writeProblem(w, http.StatusInternalServerError, "internal error")
@@ -505,10 +508,11 @@ func (srv *Server) patchSCIMGroupMappingHandler(w http.ResponseWriter, r *http.R
 	roleChanged := roleSent && ptrStringDiffers(mappedRolePtr, oldMappedRole)
 	groupIDChanged := groupIDSent && ptrUUIDDiffers(mappedGroupIDPtr, oldMappedGroupID)
 
-	for _, userID := range members {
+	for _, m := range members {
+		userID := m.UserID
 		// Role recomputation (if mapped_role changed).
 		if roleChanged {
-			if err := srv.recomputeSCIMRole(r.Context(), orgID, userID, defaultRole); err != nil {
+			if err := srv.recomputeSCIMRole(r.Context(), orgID, userID, defaultRole, store.SCIMRoleScope{MemberSince: &m.MemberSince}); err != nil {
 				slog.ErrorContext(r.Context(), "scim group mapping: role recomputation failed",
 					"user_id", userID, "error", err)
 			}

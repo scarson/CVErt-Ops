@@ -4,6 +4,7 @@ package store_test
 
 import (
 	"context"
+	"fmt"
 	"testing"
 
 	"github.com/google/uuid"
@@ -227,6 +228,63 @@ func TestRemoveOrgMember_WaitsForGroupAddInProgress(t *testing.T) {
 
 	if got := countUserRows(t, s, countGroupRowsSQL, org.ID, user.ID); got != 0 {
 		t.Errorf("group rows after removal = %d, want 0", got)
+	}
+	if got := countUserRows(t, s, countSCIMGroupRowsSQL, org.ID, user.ID); got != 0 {
+		t.Errorf("SCIM group rows after removal = %d, want 0", got)
+	}
+}
+
+// TestRemoveOrgMember_WaitsForSCIMGroupDelete verifies that a removal from the
+// org waits for a delete of one of the user's SCIM groups before deleting any of
+// the user's SCIM group rows. Both delete several scim_group_members rows; if each
+// held one row the other wanted (with a second removal and a second group delete
+// holding the rest), the transactions would deadlock. Taking the group row locks
+// first, in group order, makes them queue at the group instead. The group delete
+// is held open in a superuser transaction that locks its group row, as
+// DeleteSCIMGroup does.
+func TestRemoveOrgMember_WaitsForSCIMGroupDelete(t *testing.T) {
+	t.Parallel()
+	s := testutil.NewTestDB(t)
+	ctx := context.Background()
+
+	org := s.MustCreateOrg(t, ctx, "SCIMDeleteOrderOrg")
+	user := s.MustCreateUser(t, ctx, "scim-delete-order@example.com", "SCIMDeleteOrder", "", 0)
+	if err := s.CreateOrgMember(ctx, org.ID, user.ID, "member"); err != nil {
+		t.Fatalf("CreateOrgMember: %v", err)
+	}
+	// The group with the smaller ID ("first") is created after the other one, so
+	// a scan in storage order meets the groups out of ID order.
+	second := mustCreateSCIMGroup(t, s, org.ID, "Order IdP Team 0")
+	first := second
+	for i := 1; first.String() >= second.String(); i++ {
+		first = mustCreateSCIMGroup(t, s, org.ID, fmt.Sprintf("Order IdP Team %d", i))
+	}
+	mustAddSCIMGroupMember(t, s, org.ID, second, user.ID)
+	mustAddSCIMGroupMember(t, s, org.ID, first, user.ID)
+
+	groupDelete := mustBegin(t, s.DB())
+	mustExec(t, groupDelete, `SELECT 1 FROM scim_groups WHERE id = $1 FOR UPDATE`, first)
+
+	finished := make(chan struct{})
+	removeErr := make(chan error, 1)
+	go func() {
+		defer close(finished)
+		removeErr <- s.AppStore.RemoveOrgMember(ctx, org.ID, user.ID)
+	}()
+	s.WaitForLockWait(t, ctx, "LockUserSCIMGroups", finished)
+
+	// While the removal waits on the first group, it holds no lock on the second
+	// group's row (it locks groups in ID order) and none on the user's SCIM group
+	// rows (it locks the groups before deleting them).
+	probe := mustBegin(t, s.DB())
+	mustExec(t, probe, `SELECT 1 FROM scim_groups WHERE id = $1 FOR UPDATE NOWAIT`, second)
+	mustExec(t, probe, `SELECT 1 FROM scim_group_members WHERE scim_group_id = $1 AND user_id = $2 FOR UPDATE NOWAIT`, second, user.ID)
+	mustCommit(t, probe)
+
+	mustCommit(t, groupDelete)
+	<-finished
+	if err := <-removeErr; err != nil {
+		t.Fatalf("RemoveOrgMember: %v", err)
 	}
 	if got := countUserRows(t, s, countSCIMGroupRowsSQL, org.ID, user.ID); got != 0 {
 		t.Errorf("SCIM group rows after removal = %d, want 0", got)

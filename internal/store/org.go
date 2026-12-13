@@ -276,6 +276,12 @@ func (s *Store) RemoveOrgMember(ctx context.Context, orgID, userID uuid.UUID) er
 		}); err != nil {
 			return fmt.Errorf("remove org member: delete group memberships: %w", err)
 		}
+		if err := q.LockUserSCIMGroups(ctx, generated.LockUserSCIMGroupsParams{
+			OrgID:  orgID,
+			UserID: userID,
+		}); err != nil {
+			return fmt.Errorf("remove org member: lock SCIM groups: %w", err)
+		}
 		if err := q.DeleteUserSCIMGroupMemberships(ctx, generated.DeleteUserSCIMGroupMembershipsParams{
 			OrgID:  orgID,
 			UserID: userID,

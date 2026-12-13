@@ -603,6 +603,9 @@ func (srv *Server) refreshHandler(ctx context.Context, input *refreshInput) (*re
 		slog.ErrorContext(ctx, "refresh: get user", "error", err)
 		return nil, huma.Error500InternalServerError("internal error")
 	}
+	if user.DisabledAt.Valid {
+		return nil, srv.refuseDisabledRefresh(ctx, user)
+	}
 	// Version check detects logout-all and password changes.
 	if int(user.TokenVersion) != int(stored.TokenVersion) {
 		return nil, huma.Error401Unauthorized("session invalidated")
@@ -633,7 +636,8 @@ func (srv *Server) refreshHandler(ctx context.Context, input *refreshInput) (*re
 // refreshUsedToken handles a presented token that was already used. Inside the
 // 60-second grace window it re-signs the token's replacement without consuming it,
 // and answers 401 when the replacement is not usable: there is none, it is already
-// used, or its token_version does not match the user's. After the window, the reuse
+// used, its token_version does not match the user's, or the account is disabled.
+// After the window, the reuse
 // is treated as theft and every session of the user is revoked.
 func (srv *Server) refreshUsedToken(ctx context.Context, stored *generated.RefreshToken, secret []byte) (*refreshOutput, error) {
 	if time.Since(stored.UsedAt.Time) <= gracePeriod {
@@ -656,7 +660,8 @@ func (srv *Server) refreshUsedToken(ctx context.Context, stored *generated.Refre
 }
 
 // refreshGrace handles a used token presented within the 60-second grace window. If
-// orig's replacement exists, is unused and matches the user's token_version, it
+// orig's replacement exists, is unused and matches the token_version of an
+// enabled user, it
 // returns a fresh access token and a refresh token re-signed for the replacement,
 // with the replacement's stored expiry. It consumes nothing and stores nothing.
 func (srv *Server) refreshGrace(ctx context.Context, orig *generated.RefreshToken, secret []byte) (*refreshOutput, error) {
@@ -676,6 +681,9 @@ func (srv *Server) refreshGrace(ctx context.Context, orig *generated.RefreshToke
 		slog.ErrorContext(ctx, "refresh grace: get user", "error", err)
 		return nil, huma.Error500InternalServerError("internal error")
 	}
+	if user.DisabledAt.Valid {
+		return nil, srv.refuseDisabledRefresh(ctx, user)
+	}
 	if int(user.TokenVersion) != int(tokenB.TokenVersion) {
 		return nil, huma.Error401Unauthorized("session invalidated")
 	}
@@ -687,6 +695,23 @@ func (srv *Server) refreshGrace(ctx context.Context, orig *generated.RefreshToke
 		return nil, err
 	}
 	return &refreshOutput{SetCookie: cookies}, nil
+}
+
+// refuseDisabledRefresh records a refresh attempted for a disabled account as a
+// failed sign-in, as loginHandler does for a disabled account's password, and
+// returns the 401 to answer with. The caller issues and consumes nothing.
+func (srv *Server) refuseDisabledRefresh(ctx context.Context, user *generated.User) error {
+	if srv.eventWriter != nil {
+		srv.eventWriter.Write(ctx, secure.Event{
+			Type:       secure.EventAuthLoginFailed,
+			Severity:   secure.SeverityWarning,
+			ActorIP:    clientIP(ctx),
+			ActorEmail: user.Email,
+			UserID:     &user.ID,
+			Details:    map[string]any{"reason": "account disabled", "method": "refresh"},
+		})
+	}
+	return huma.Error401Unauthorized("session invalidated")
 }
 
 // issueRefreshPair signs a new access + refresh JWT pair, then consumes oldJTI: it
@@ -792,8 +817,10 @@ func (srv *Server) meHandler(ctx context.Context, input *meInput) (*meOutput, er
 	if input.AccessToken == "" {
 		return nil, huma.Error401Unauthorized("authentication required")
 	}
+	// A token whose account is disabled or at another token_version is
+	// refused like an invalid token.
 	claims, err := auth.ParseAccessToken(input.AccessToken, srv.jwtSecret(), srv.jwtPreviousSecretBytes())
-	if err != nil {
+	if err != nil || !srv.accessTokenAccountActive(ctx, claims) {
 		return nil, huma.Error401Unauthorized("invalid or expired access token")
 	}
 
@@ -1089,8 +1116,10 @@ func (srv *Server) acceptInvitationHandler(ctx context.Context, input *acceptInv
 	if input.AccessToken == "" {
 		return nil, huma.Error401Unauthorized("authentication required")
 	}
+	// A token whose account is disabled or at another token_version is
+	// refused like an invalid token.
 	claims, err := auth.ParseAccessToken(input.AccessToken, srv.jwtSecret(), srv.jwtPreviousSecretBytes())
-	if err != nil {
+	if err != nil || !srv.accessTokenAccountActive(ctx, claims) {
 		return nil, huma.Error401Unauthorized("invalid or expired access token")
 	}
 

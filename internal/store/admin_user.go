@@ -104,7 +104,8 @@ func (s *Store) AdminGetUserByID(ctx context.Context, userID uuid.UUID) (*genera
 	return &user, nil
 }
 
-// AdminDisableUser sets disabled_at on a user.
+// AdminDisableUser sets disabled_at on a user and increments its
+// token_version, which ends every session and pending sign-in it holds.
 func (s *Store) AdminDisableUser(ctx context.Context, userID uuid.UUID) (*generated.User, error) {
 	var user generated.User
 	err := s.withBypassTx(ctx, func(q *generated.Queries) error {

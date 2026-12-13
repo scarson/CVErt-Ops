@@ -699,8 +699,17 @@ The `users` table includes `token_version INT NOT NULL DEFAULT 1`. This value is
 - User changes or resets their password
 - An org admin or a site admin forces a password reset, or an org admin resets the member's MFA
 - Refresh-token theft detection (below)
+- A site admin disables the user. Enabling the account again does not restore the old version, so the user signs in again.
 
-Removing a member and a site admin disabling a user do not increment it. Removal takes effect at once because every org-scoped request reads `org_members`; a disabled user is refused by the auth middleware, which checks `disabled_at` and `force_password_reset` on every cookie request.
+Removing a member does not increment it; removal takes effect at once because every org-scoped request reads `org_members`.
+
+**Disabled accounts:** a disabled account cannot obtain or use any credential. The `token_version` increment above ends its sessions, and every path that issues or accepts a credential also checks `disabled_at`, so a token at the current version is refused too:
+- The auth middleware refuses a disabled account's access token on every cookie request, and an API key whose creator is disabled.
+- Password sign-in and the GitHub, Google and OIDC callbacks issue nothing to a disabled account. Password sign-in answers as for an unknown email; the callbacks redirect to `/login?error=account_disabled`.
+- The refresh endpoint answers 401, issues nothing, consumes nothing, and writes an `auth.login_failed` security event with reason "account disabled"; the grace-window path refuses the same way.
+- Every endpoint that reads the access token cookie itself, outside the middleware (`/auth/me`, change-password, MFA enrollment and management, invitation accept, resend-verification, the OIDC link callback), refuses the token of a disabled account or one at another `token_version` as it refuses an invalid token.
+- Every endpoint that accepts the pending sign-in token refuses it for a disabled account (§7.4).
+- Forgot-password answers a disabled account as it answers an unknown email and creates no reset token; reset-password refuses a disabled account's reset token as an invalid token and sets no password.
 
 Incrementing `token_version` immediately invalidates all active refresh tokens for that user. Because access tokens are short-lived (≤15 min), the maximum window of unauthorized access after revocation is the remaining lifetime of any already-issued access token.
 

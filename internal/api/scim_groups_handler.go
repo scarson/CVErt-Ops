@@ -521,24 +521,11 @@ func (srv *Server) scimDeleteGroup(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
-// roleMappingScope returns the role mapping condition for a recomputation that
-// follows a change to scimGroupID's members. If the group mapped a role when the
-// request read it, the recomputation runs regardless of the mapping now: a
-// mapping cleared since then may have taken away a role the group gave. Otherwise
-// it runs only if the group maps a role when it runs, so a mapping set since the
-// request read the group is not missed.
-func roleMappingScope(scimGroupID uuid.UUID, hadMappedRole bool) uuid.NullUUID {
-	if hadMappedRole {
-		return uuid.NullUUID{}
-	}
-	return uuid.NullUUID{UUID: scimGroupID, Valid: true}
-}
-
 // processGroupMemberAdd handles role recomputation and notification group sync
 // when a user is added to a SCIM group. hadMappedRole is whether the group mapped
-// a role when the request read it. The role is recomputed only while the user is
-// still in the group (whatever later removes them recomputes), and only if the
-// group maps a role then or now (roleMappingScope).
+// a role when the request read it; the role is recomputed only then, so a change
+// to an unmapped group leaves a role set by hand alone. The recomputation acts only
+// while the user is still in the group: whatever removed them recomputes.
 func (srv *Server) processGroupMemberAdd(ctx context.Context, orgID, userID, scimGroupID uuid.UUID, hadMappedRole bool, mappedGroupID uuid.NullUUID, defaultRole string) {
 	member, err := srv.store.GetOrgMemberFull(ctx, orgID, userID)
 	if err != nil || member == nil {
@@ -548,12 +535,11 @@ func (srv *Server) processGroupMemberAdd(ctx context.Context, orgID, userID, sci
 		return
 	}
 
-	scope := store.SCIMRoleScope{
-		InSCIMGroup:      uuid.NullUUID{UUID: scimGroupID, Valid: true},
-		OnlyIfRoleMapped: roleMappingScope(scimGroupID, hadMappedRole),
-	}
-	if err := srv.recomputeSCIMRole(ctx, orgID, userID, defaultRole, scope); err != nil {
-		slog.ErrorContext(ctx, "scim: recompute role on add", "user_id", userID, "error", err)
+	if hadMappedRole {
+		scope := store.SCIMRoleScope{InSCIMGroup: uuid.NullUUID{UUID: scimGroupID, Valid: true}}
+		if err := srv.recomputeSCIMRole(ctx, orgID, userID, defaultRole, scope); err != nil {
+			slog.ErrorContext(ctx, "scim: recompute role on add", "user_id", userID, "error", err)
+		}
 	}
 
 	if mappedGroupID.Valid {
@@ -567,8 +553,11 @@ func (srv *Server) processGroupMemberAdd(ctx context.Context, orgID, userID, sci
 // when a user is removed from a SCIM group. removed is the MemberSince of the org
 // membership the removal took out of the group, or nil if it removed nothing;
 // hadMappedRole is whether the group mapped a role when the request read it. The
-// role is recomputed only for the removed membership, and only if the group maps
-// a role then or now (roleMappingScope).
+// role is recomputed only if the group mapped a role, so a change to an unmapped
+// group leaves a role set by hand alone. If the removal removed a row, the
+// recomputation acts only on that row's membership. If it removed nothing (a
+// retry after a request that removed the row and stopped), it recomputes for the
+// current membership.
 func (srv *Server) processGroupMemberRemove(ctx context.Context, orgID, userID, scimGroupID uuid.UUID, removed *time.Time, hadMappedRole bool, mappedGroupID uuid.NullUUID, defaultRole string) {
 	member, err := srv.store.GetOrgMemberFull(ctx, orgID, userID)
 	if err != nil || member == nil {
@@ -578,11 +567,8 @@ func (srv *Server) processGroupMemberRemove(ctx context.Context, orgID, userID, 
 		return
 	}
 
-	if removed != nil {
-		scope := store.SCIMRoleScope{
-			MemberSince:      removed,
-			OnlyIfRoleMapped: roleMappingScope(scimGroupID, hadMappedRole),
-		}
+	if hadMappedRole {
+		scope := store.SCIMRoleScope{MemberSince: removed}
 		if err := srv.recomputeSCIMRole(ctx, orgID, userID, defaultRole, scope); err != nil {
 			slog.ErrorContext(ctx, "scim: recompute role on remove", "user_id", userID, "error", err)
 		}

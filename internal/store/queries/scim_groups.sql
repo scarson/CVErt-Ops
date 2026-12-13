@@ -88,12 +88,6 @@ JOIN org_members om ON om.org_id = sgm.org_id AND om.user_id = sgm.user_id
 WHERE sgm.scim_group_id = $1 AND sgm.org_id = $2
 ORDER BY sgm.user_id;
 
--- name: SCIMGroupMapsRole :one
-SELECT EXISTS (
-    SELECT 1 FROM scim_groups
-    WHERE id = $1 AND org_id = $2 AND mapped_role IS NOT NULL
-);
-
 -- name: LockUserSCIMGroups :exec
 -- Locks the rows of the SCIM groups the user is in, in group ID order, before the
 -- user's SCIM group rows are deleted. A SCIM group delete holds its group row FOR

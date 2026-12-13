@@ -36,16 +36,15 @@ type SCIMRoleChange struct {
 type SCIMRoleScope struct {
 	// MemberSince, if set, is the MemberSince of the org membership the caller
 	// observed. A different value means the user left the org and rejoined since,
-	// and the new membership is not the one the caller acted for.
+	// and the new membership is not the one the caller acted for. created_at is
+	// the inserting transaction's now(), so it tells apart memberships created by
+	// different transactions; one transaction that removes and re-adds a user
+	// gives both the same value, and no request does that.
 	MemberSince *time.Time
 	// InSCIMGroup, if set, requires the user to be in this SCIM group: a caller
 	// that just added them acts only while they are still in it. If they have left
 	// it, whatever removed them recomputes.
 	InSCIMGroup uuid.NullUUID
-	// OnlyIfRoleMapped, if set, recomputes only if this SCIM group maps a role,
-	// read in the recomputation's transaction rather than when the caller read the
-	// group.
-	OnlyIfRoleMapped uuid.NullUUID
 }
 
 // RecomputeSCIMRole sets userID's role in orgID from their SCIM group memberships:
@@ -86,18 +85,6 @@ func (s *Store) RecomputeSCIMRole(ctx context.Context, orgID, userID uuid.UUID, 
 				return fmt.Errorf("check SCIM group membership: %w", err)
 			}
 			if !inGroup {
-				return nil
-			}
-		}
-		if scope.OnlyIfRoleMapped.Valid {
-			mapped, err := q.SCIMGroupMapsRole(ctx, generated.SCIMGroupMapsRoleParams{
-				ID:    scope.OnlyIfRoleMapped.UUID,
-				OrgID: orgID,
-			})
-			if err != nil {
-				return fmt.Errorf("check SCIM group role mapping: %w", err)
-			}
-			if !mapped {
 				return nil
 			}
 		}

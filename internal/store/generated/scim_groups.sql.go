@@ -539,25 +539,6 @@ func (q *Queries) RemoveSCIMGroupMember(ctx context.Context, arg RemoveSCIMGroup
 	return member_since, err
 }
 
-const sCIMGroupMapsRole = `-- name: SCIMGroupMapsRole :one
-SELECT EXISTS (
-    SELECT 1 FROM scim_groups
-    WHERE id = $1 AND org_id = $2 AND mapped_role IS NOT NULL
-)
-`
-
-type SCIMGroupMapsRoleParams struct {
-	ID    uuid.UUID
-	OrgID uuid.UUID
-}
-
-func (q *Queries) SCIMGroupMapsRole(ctx context.Context, arg SCIMGroupMapsRoleParams) (bool, error) {
-	row := q.db.QueryRowContext(ctx, sCIMGroupMapsRole, arg.ID, arg.OrgID)
-	var exists bool
-	err := row.Scan(&exists)
-	return exists, err
-}
-
 const setSCIMGroupMembers_Delete = `-- name: SetSCIMGroupMembers_Delete :exec
 DELETE FROM scim_group_members WHERE scim_group_id = $1
 `

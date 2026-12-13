@@ -177,40 +177,6 @@ func TestRecomputeSCIMRole_InSCIMGroup(t *testing.T) {
 	}
 }
 
-// TestRecomputeSCIMRole_OnlyIfRoleMapped verifies that a recomputation scoped to
-// a SCIM group's role mapping reads the mapping in its own transaction: it does
-// nothing while the group maps no role, and recomputes once it does.
-func TestRecomputeSCIMRole_OnlyIfRoleMapped(t *testing.T) {
-	t.Parallel()
-	s := testutil.NewTestDB(t)
-	ctx := context.Background()
-	f := newSCIMRoleFixture(t, s, "viewer")
-	scope := store.SCIMRoleScope{OnlyIfRoleMapped: uuid.NullUUID{UUID: f.scimGroup, Valid: true}}
-
-	if err := s.UpdateSCIMGroupMapping(ctx, f.org, f.scimGroup, nil, nil); err != nil {
-		t.Fatalf("UpdateSCIMGroupMapping (clear): %v", err)
-	}
-	change, err := s.AppStore.RecomputeSCIMRole(ctx, f.org, f.user, "member", scope)
-	if err != nil {
-		t.Fatalf("RecomputeSCIMRole (unmapped): %v", err)
-	}
-	if change != nil {
-		t.Errorf("unmapped group: change = %+v, want none", change)
-	}
-
-	adminRole := "admin"
-	if err := s.UpdateSCIMGroupMapping(ctx, f.org, f.scimGroup, &adminRole, nil); err != nil {
-		t.Fatalf("UpdateSCIMGroupMapping (admin): %v", err)
-	}
-	change, err = s.AppStore.RecomputeSCIMRole(ctx, f.org, f.user, "member", scope)
-	if err != nil {
-		t.Fatalf("RecomputeSCIMRole (mapped): %v", err)
-	}
-	if change == nil || change.NewRole != "admin" {
-		t.Errorf("mapped group: change = %+v, want viewer to admin", change)
-	}
-}
-
 // TestRecomputeSCIMRole_WaitsForMembershipRemoval verifies that a recomputation
 // which starts while the user is being removed from the org and re-added waits
 // for that transaction before reading anything, and then leaves the new

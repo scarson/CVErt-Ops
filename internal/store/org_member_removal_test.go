@@ -4,6 +4,7 @@ package store_test
 
 import (
 	"context"
+	"fmt"
 	"testing"
 
 	"github.com/google/uuid"
@@ -251,10 +252,12 @@ func TestRemoveOrgMember_WaitsForSCIMGroupDelete(t *testing.T) {
 	if err := s.CreateOrgMember(ctx, org.ID, user.ID, "member"); err != nil {
 		t.Fatalf("CreateOrgMember: %v", err)
 	}
-	first := mustCreateSCIMGroup(t, s, org.ID, "Order IdP Team A")
-	second := mustCreateSCIMGroup(t, s, org.ID, "Order IdP Team B")
-	if second.String() < first.String() {
-		first, second = second, first
+	// The group with the smaller ID ("first") is created after the other one, so
+	// a scan in storage order meets the groups out of ID order.
+	second := mustCreateSCIMGroup(t, s, org.ID, "Order IdP Team 0")
+	first := second
+	for i := 1; first.String() >= second.String(); i++ {
+		first = mustCreateSCIMGroup(t, s, org.ID, fmt.Sprintf("Order IdP Team %d", i))
 	}
 	mustAddSCIMGroupMember(t, s, org.ID, second, user.ID)
 	mustAddSCIMGroupMember(t, s, org.ID, first, user.ID)
@@ -270,8 +273,11 @@ func TestRemoveOrgMember_WaitsForSCIMGroupDelete(t *testing.T) {
 	}()
 	s.WaitForLockWait(t, ctx, "LockUserSCIMGroups", finished)
 
-	// While the removal waits, it holds none of the user's SCIM group rows.
+	// While the removal waits on the first group, it holds no lock on the second
+	// group's row (it locks groups in ID order) and none on the user's SCIM group
+	// rows (it locks the groups before deleting them).
 	probe := mustBegin(t, s.DB())
+	mustExec(t, probe, `SELECT 1 FROM scim_groups WHERE id = $1 FOR UPDATE NOWAIT`, second)
 	mustExec(t, probe, `SELECT 1 FROM scim_group_members WHERE scim_group_id = $1 AND user_id = $2 FOR UPDATE NOWAIT`, second, user.ID)
 	mustCommit(t, probe)
 

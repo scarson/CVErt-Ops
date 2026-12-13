@@ -280,3 +280,70 @@ func TestProcessGroupMemberRemove_GroupMappedAtRequestStart(t *testing.T) {
 		t.Errorf("role = %q, want viewer (the SCIM default)", member.Role)
 	}
 }
+
+// TestProcessGroupMemberRemove_UnmappedAtRequestStartKeepsRole verifies that
+// removing a user from a SCIM group that mapped no role when the request read it
+// leaves their role alone, even if the group is mapped before the recomputation
+// would run. The user was never in the group while it mapped a role, and their
+// role may have been set by hand.
+func TestProcessGroupMemberRemove_UnmappedAtRequestStartKeepsRole(t *testing.T) {
+	t.Parallel()
+	db := testutil.NewTestDB(t)
+	ctx := context.Background()
+	srv := newSCIMTestServer(t, db)
+
+	orgID, userID := scimRoleSetup(t, db, ctx, "member")
+	groupID := setupSCIMGroupWithMapping(t, db, ctx, orgID, userID, "Unmapped", nil)
+
+	removed, err := db.RemoveSCIMGroupMember(ctx, orgID, groupID, userID)
+	if err != nil {
+		t.Fatalf("RemoveSCIMGroupMember: %v", err)
+	}
+	adminRole := "admin"
+	if err := db.UpdateSCIMGroupMapping(ctx, orgID, groupID, &adminRole, nil); err != nil {
+		t.Fatalf("UpdateSCIMGroupMapping: %v", err)
+	}
+	srv.processGroupMemberRemove(ctx, orgID, userID, groupID, removed, false, uuid.NullUUID{}, "viewer")
+
+	member, err := db.GetOrgMemberFull(ctx, orgID, userID)
+	if err != nil {
+		t.Fatalf("GetOrgMemberFull: %v", err)
+	}
+	if member.Role != "member" {
+		t.Errorf("role = %q, want member (unchanged)", member.Role)
+	}
+}
+
+// TestProcessGroupMemberRemove_RetryRecomputes verifies that a SCIM removal which
+// removes nothing still recomputes the role when the group maps one. A first
+// request can delete the row and stop before its recomputation; the client's
+// retry removes no row and must still take away the role the group gave.
+func TestProcessGroupMemberRemove_RetryRecomputes(t *testing.T) {
+	t.Parallel()
+	db := testutil.NewTestDB(t)
+	ctx := context.Background()
+	srv := newSCIMTestServer(t, db)
+
+	orgID, userID := scimRoleSetup(t, db, ctx, "admin")
+	adminRole := "admin"
+	groupID := setupSCIMGroupWithMapping(t, db, ctx, orgID, userID, "Admins", &adminRole)
+
+	// The first request removed the row and stopped before recomputing.
+	if _, err := db.RemoveSCIMGroupMember(ctx, orgID, groupID, userID); err != nil {
+		t.Fatalf("RemoveSCIMGroupMember: %v", err)
+	}
+	// The retry removes nothing.
+	removed, err := db.RemoveSCIMGroupMember(ctx, orgID, groupID, userID)
+	if err != nil {
+		t.Fatalf("RemoveSCIMGroupMember (retry): %v", err)
+	}
+	srv.processGroupMemberRemove(ctx, orgID, userID, groupID, removed, true, uuid.NullUUID{}, "viewer")
+
+	member, err := db.GetOrgMemberFull(ctx, orgID, userID)
+	if err != nil {
+		t.Fatalf("GetOrgMemberFull: %v", err)
+	}
+	if member.Role != "viewer" {
+		t.Errorf("role = %q, want viewer (the SCIM default)", member.Role)
+	}
+}

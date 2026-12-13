@@ -78,7 +78,7 @@ func (r *Runner) Run(ctx context.Context) error {
 
 	r.cleanupTable(ctx, "refresh_tokens", deadline, func(ctx context.Context, cutoff time.Time, batch int) (int64, error) {
 		return r.store.CleanupRefreshTokens(ctx, cutoff, batch)
-	}, start.Add(-60*time.Second)) // 60s grace window
+	}, start.Add(-60*time.Second)) // 60s retention margin past expiry, longer than the refresh grace window
 
 	r.cleanupTable(ctx, "ai_request_log", deadline, func(ctx context.Context, cutoff time.Time, batch int) (int64, error) {
 		return r.store.CleanupAIRequestLogBatch(ctx, cutoff, batch)

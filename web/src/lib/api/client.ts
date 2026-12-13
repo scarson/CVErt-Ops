@@ -33,16 +33,78 @@ function networkErrorResponse(): Response {
   )
 }
 
-async function refreshTokens(): Promise<boolean> {
+// Bounds each request made while holding the cross-tab refresh lock, so a stalled
+// request in one tab does not keep the other tabs from refreshing.
+const LOCKED_REQUEST_TIMEOUT_MS = 15_000
+
+// Bounds the total wait for the cross-tab refresh lock, across every holder queued
+// ahead of this tab. It exceeds the longest time one working holder keeps the lock
+// (two requests of LOCKED_REQUEST_TIMEOUT_MS), so it ends a wait behind a holder
+// whose timers are not running, such as a suspended tab, and can also end a wait
+// behind several slow holders.
+const LOCK_WAIT_TIMEOUT_MS = 45_000
+
+// Sends a request and reports whether it succeeded. It calls fetch directly so a
+// 401 here does not re-enter the refresh middleware. With timeoutMs, it gives up
+// after that many milliseconds.
+async function requestSucceeds(url: string, init: RequestInit, timeoutMs?: number): Promise<boolean> {
+  const controller = new AbortController()
+  const timer = timeoutMs === undefined ? undefined : setTimeout(() => controller.abort(), timeoutMs)
   try {
-    const res = await fetch('/api/v1/auth/refresh', {
-      method: 'POST',
-      credentials: 'include',
-      headers: { 'X-Requested-By': 'CVErt-Ops' },
-    })
+    const res = await fetch(url, { ...init, credentials: 'include', signal: controller.signal })
     return res.ok
   } catch {
     return false
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
+function refreshTokens(timeoutMs?: number): Promise<boolean> {
+  return requestSucceeds(
+    '/api/v1/auth/refresh',
+    { method: 'POST', headers: { 'X-Requested-By': 'CVErt-Ops' } },
+    timeoutMs,
+  )
+}
+
+// Reports whether the server accepts the current access cookie.
+function sessionIsValid(timeoutMs: number): Promise<boolean> {
+  return requestSucceeds('/api/v1/auth/me', {}, timeoutMs)
+}
+
+const REFRESH_LOCK = 'cvert-ops-refresh'
+
+// Serializes refresh across the tabs of one browser, which share one cookie jar.
+// A tab that waited for the lock may find that another tab has already refreshed,
+// so it checks the session first and refreshes only if that still fails. Without
+// the Web Locks API, tabs refresh concurrently and rely on the server's grace
+// window (PLAN.md §7.1, refresh token rotation and reuse detection).
+//
+// The lock callback never rejects. A wait that outlasts LOCK_WAIT_TIMEOUT_MS
+// rejects with AbortError; the tab then only checks the session, which another
+// tab may have refreshed meanwhile, and does not refresh alongside a holder that
+// may still be refreshing. Any other rejection means the
+// lock manager refused the request (for example a SecurityError in an opaque
+// origin), and the tab refreshes without it.
+async function refreshAcrossTabs(): Promise<boolean> {
+  if (!('locks' in navigator)) {
+    return refreshTokens()
+  }
+  const wait = new AbortController()
+  const timer = setTimeout(() => wait.abort(), LOCK_WAIT_TIMEOUT_MS)
+  try {
+    return await navigator.locks.request(REFRESH_LOCK, { signal: wait.signal }, async () => {
+      clearTimeout(timer)
+      return (
+        (await sessionIsValid(LOCKED_REQUEST_TIMEOUT_MS)) ||
+        refreshTokens(LOCKED_REQUEST_TIMEOUT_MS)
+      )
+    })
+  } catch {
+    return wait.signal.aborted ? sessionIsValid(LOCKED_REQUEST_TIMEOUT_MS) : refreshTokens()
+  } finally {
+    clearTimeout(timer)
   }
 }
 
@@ -52,7 +114,7 @@ let refreshPromise: Promise<boolean> | null = null
 
 function coalescedRefresh(): Promise<boolean> {
   if (!refreshPromise) {
-    refreshPromise = refreshTokens().finally(() => {
+    refreshPromise = refreshAcrossTabs().finally(() => {
       refreshPromise = null
     })
   }

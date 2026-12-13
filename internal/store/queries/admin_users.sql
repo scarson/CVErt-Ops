@@ -5,7 +5,8 @@
 SELECT * FROM users WHERE id = $1;
 
 -- name: AdminDisableUser :one
-UPDATE users SET disabled_at = now() WHERE id = $1 AND disabled_at IS NULL
+UPDATE users SET disabled_at = now(), token_version = token_version + 1
+WHERE id = $1 AND disabled_at IS NULL
 RETURNING *;
 
 -- name: AdminEnableUser :one

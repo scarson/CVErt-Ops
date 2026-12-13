@@ -4,7 +4,6 @@ package config
 
 import (
 	"bufio"
-	"encoding/hex"
 	"fmt"
 	"log/slog"
 	"os"
@@ -108,14 +107,14 @@ func LoadFromSecretsFile(path string, baseline *ReloadableConfig) (*ReloadableCo
 
 	// SSO encryption keys (hex-encoded, must decode to exactly 32 bytes).
 	if v, ok := kv["SSO_ENCRYPTION_KEY"]; ok && v != "" {
-		key, err := decodeHexKey(v, "SSO_ENCRYPTION_KEY")
+		key, err := DecodeEncryptionKey(v, "SSO_ENCRYPTION_KEY")
 		if err != nil {
 			return nil, err
 		}
 		rc.SSOEncryptionKey = key
 	}
 	if v, ok := kv["SSO_ENCRYPTION_KEY_PREVIOUS"]; ok && v != "" {
-		key, err := decodeHexKey(v, "SSO_ENCRYPTION_KEY_PREVIOUS")
+		key, err := DecodeEncryptionKey(v, "SSO_ENCRYPTION_KEY_PREVIOUS")
 		if err != nil {
 			return nil, err
 		}
@@ -191,14 +190,14 @@ func LoadFromConfig(cfg *Config) *ReloadableConfig {
 	// Decode hex SSO keys from Config. Warn on invalid non-empty values so
 	// operators notice misconfiguration at startup.
 	if cfg.SSOEncryptionKey != "" {
-		if key, err := decodeHexKey(cfg.SSOEncryptionKey, "SSO_ENCRYPTION_KEY"); err == nil {
+		if key, err := DecodeEncryptionKey(cfg.SSOEncryptionKey, "SSO_ENCRYPTION_KEY"); err == nil {
 			rc.SSOEncryptionKey = key
 		} else {
 			slog.Warn("invalid SSO_ENCRYPTION_KEY — SSO encryption will not work", "error", err)
 		}
 	}
 	if cfg.SSOEncryptionKeyPrevious != "" {
-		if key, err := decodeHexKey(cfg.SSOEncryptionKeyPrevious, "SSO_ENCRYPTION_KEY_PREVIOUS"); err == nil {
+		if key, err := DecodeEncryptionKey(cfg.SSOEncryptionKeyPrevious, "SSO_ENCRYPTION_KEY_PREVIOUS"); err == nil {
 			rc.SSOEncryptionKeyPrev = key
 		} else {
 			slog.Warn("invalid SSO_ENCRYPTION_KEY_PREVIOUS — dual-key rotation will not work", "error", err)
@@ -206,21 +205,4 @@ func LoadFromConfig(cfg *Config) *ReloadableConfig {
 	}
 
 	return rc
-}
-
-// decodeHexKey decodes a hex string into a [32]byte. Returns an error if the
-// string is not valid hex or does not decode to exactly 32 bytes.
-func decodeHexKey(s, fieldName string) ([32]byte, error) {
-	var out [32]byte
-	// The decoder's error quotes the offending character of the key, so it is
-	// not wrapped.
-	b, err := hex.DecodeString(s)
-	if err != nil {
-		return out, fmt.Errorf("%s must be valid hex", fieldName)
-	}
-	if len(b) != 32 {
-		return out, fmt.Errorf("%s must be exactly 32 bytes (64 hex chars), got %d bytes", fieldName, len(b))
-	}
-	copy(out[:], b)
-	return out, nil
 }

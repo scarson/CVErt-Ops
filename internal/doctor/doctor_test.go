@@ -4,8 +4,10 @@ package doctor
 
 import (
 	"context"
+	"encoding/hex"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/scarson/cvert-ops/internal/testutil"
@@ -336,6 +338,43 @@ func TestStandardChecks_ReturnsAllTwelveChecks(t *testing.T) {
 	})
 	if got := len(checks); got != 12 {
 		t.Errorf("StandardChecks returned %d checks, want 12", got)
+	}
+}
+
+// TestStandardChecks_DecodesEncryptionKeys covers the keys the encryption sentinel
+// check decrypts with: valid hex keys are decoded, and an unset, invalid or
+// all-zero key gives the zero key, which means none.
+func TestStandardChecks_DecodesEncryptionKeys(t *testing.T) {
+	t.Parallel()
+	current, previous := [32]byte{0x01, 0x02}, [32]byte{0x03, 0x04}
+	for _, tc := range []struct {
+		name, currentHex, previousHex string
+		wantCurrent, wantPrevious     [32]byte
+	}{
+		{"valid keys", hex.EncodeToString(current[:]), hex.EncodeToString(previous[:]), current, previous},
+		{"unset", "", "", [32]byte{}, [32]byte{}},
+		{"invalid", "~" + strings.Repeat("a", 63), "abcd", [32]byte{}, [32]byte{}},
+		{"all zeros", strings.Repeat("0", 64), strings.Repeat("0", 64), [32]byte{}, [32]byte{}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			checks := StandardChecks(StandardChecksConfig{ //nolint:exhaustruct // test: only the keys
+				SSOEncryptionKey:         tc.currentHex,
+				SSOEncryptionKeyPrevious: tc.previousHex,
+			})
+			var sentinel *EncryptionSentinelCheck
+			for _, c := range checks {
+				if s, ok := c.(*EncryptionSentinelCheck); ok {
+					sentinel = s
+				}
+			}
+			if sentinel == nil {
+				t.Fatal("StandardChecks has no encryption sentinel check")
+			}
+			if sentinel.Key != tc.wantCurrent || sentinel.PreviousKey != tc.wantPrevious {
+				t.Errorf("keys = (%x, %x), want (%x, %x)", sentinel.Key, sentinel.PreviousKey, tc.wantCurrent, tc.wantPrevious)
+			}
+		})
 	}
 }
 

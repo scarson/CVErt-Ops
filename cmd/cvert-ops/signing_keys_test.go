@@ -4,6 +4,7 @@ package main
 
 import (
 	"encoding/hex"
+	"strings"
 	"testing"
 
 	"github.com/scarson/cvert-ops/internal/config"
@@ -61,6 +62,7 @@ func TestStartupSigningKeys(t *testing.T) {
 		"key not hex":          {SSOEncryptionKey: "not-hex"},
 		"key too short":        {SSOEncryptionKey: "abcd"},
 		"previous key invalid": {SSOEncryptionKey: hex.EncodeToString(current[:]), SSOEncryptionKeyPrevious: "abcd"},
+		"key all zeros":        {SSOEncryptionKey: strings.Repeat("0", 64)},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()

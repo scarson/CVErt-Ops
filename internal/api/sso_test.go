@@ -1122,29 +1122,29 @@ func TestSSOEncryptionKey_FallsBackToStartupConfig(t *testing.T) {
 	}
 }
 
-// TestSSOEncryptionKey_InvalidHexErrorOmitsKey keeps the startup key out of the
-// error, which the handlers log: the hex decoder's own error quotes the first
-// character that is not hex.
-func TestSSOEncryptionKey_InvalidHexErrorOmitsKey(t *testing.T) {
+// TestSSOEncryptionKey_StartupKeyRefusals covers the startup fallback, which
+// decodes with config.DecodeEncryptionKey: an invalid key and the all-zero key,
+// which the code reads as "no key", are errors, and the error is the decoder's,
+// which holds no character of the key (tested in internal/config).
+func TestSSOEncryptionKey_StartupKeyRefusals(t *testing.T) {
 	t.Parallel()
-
-	cfg := &config.Config{ //nolint:exhaustruct // test: only SSO key needed
-		SSOEncryptionKey: strings.Repeat("ab", 31) + "QW", // right length; Q and W are not hex
-	}
-	srv, _ := NewServer(nil, cfg, ServerDeps{})
-	t.Cleanup(srv.Close)
-
-	_, err := srv.ssoEncryptionKey()
-	if err == nil {
-		t.Fatal("expected error for invalid hex")
-	}
-	for _, leak := range []string{"Q", "W", "U+"} {
-		if strings.Contains(err.Error(), leak) {
-			t.Errorf("error %q contains %q, part of the key", err, leak)
+	for key, want := range map[string]string{
+		"~" + strings.Repeat("a", 63): "SSO_ENCRYPTION_KEY: the character at index 0 (counting from 0) is not a hex digit",
+		strings.Repeat("0", 64):       "SSO_ENCRYPTION_KEY is all zeros, which means no key; generate a random key",
+	} {
+		cfg := &config.Config{ //nolint:exhaustruct // test: only SSO key needed
+			SSOEncryptionKey: key,
 		}
-	}
-	if !strings.Contains(err.Error(), "SSO_ENCRYPTION_KEY") || !strings.Contains(err.Error(), "invalid hex") {
-		t.Errorf("error %q does not name the variable and say invalid hex", err)
+		srv, _ := NewServer(nil, cfg, ServerDeps{})
+		t.Cleanup(srv.Close)
+
+		got, err := srv.ssoEncryptionKey()
+		if err == nil || err.Error() != want {
+			t.Errorf("ssoEncryptionKey error = %v, want %q", err, want)
+		}
+		if got != ([32]byte{}) {
+			t.Errorf("ssoEncryptionKey = %x with an error, want zero", got)
+		}
 	}
 }
 

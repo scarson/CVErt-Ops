@@ -25,16 +25,9 @@ func reloadableSigningKeys(holder *config.Holder) notify.EncryptionKeys {
 // required; an unset SSO_ENCRYPTION_KEY_PREVIOUS gives the zero key, which means
 // none.
 func startupSigningKeys(cfg *config.Config) (notify.EncryptionKeys, error) {
-	current, err := parseHexKey(cfg.SSOEncryptionKey, "SSO_ENCRYPTION_KEY")
+	current, previous, err := cfg.EncryptionKeys()
 	if err != nil {
 		return nil, err
-	}
-	var previous [32]byte
-	if cfg.SSOEncryptionKeyPrevious != "" {
-		previous, err = parseHexKey(cfg.SSOEncryptionKeyPrevious, "SSO_ENCRYPTION_KEY_PREVIOUS")
-		if err != nil {
-			return nil, err
-		}
 	}
 	return func() (c, p [32]byte) { return current, previous }, nil
 }

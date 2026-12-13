@@ -1,5 +1,5 @@
 // ABOUTME: Tests for the rotate-encryption-key command's re-encryption of every encrypted column.
-// ABOUTME: Covers SSO, TOTP and webhook secrets, rollback, concurrent writers, and key parsing.
+// ABOUTME: Covers SSO, TOTP and webhook secrets, rollback, concurrent writers, and key refusal.
 package main
 
 import (
@@ -422,56 +422,36 @@ func TestRotateEncryptionKey_EmptyDatabaseIsNoOp(t *testing.T) {
 	}
 }
 
-func TestParseHexKey_Valid(t *testing.T) {
-	t.Parallel()
-	keyBytes := make([]byte, 32)
-	if _, err := rand.Read(keyBytes); err != nil {
-		t.Fatal(err)
-	}
-	hexStr := hex.EncodeToString(keyBytes)
+// TestRunRotateEncryptionKey_RefusesInvalidKeys covers the command's key checks,
+// which run before it connects: both keys are required, and the all-zero key,
+// which the code reads as "no key", is refused for either. The decoder's own
+// cases are tested in internal/config.
+func TestRunRotateEncryptionKey_RefusesInvalidKeys(t *testing.T) {
+	t.Setenv("DATABASE_URL", "postgres://unused@localhost:1/unused?connect_timeout=1")
+	t.Setenv("JWT_SECRET", strings.Repeat("a", 32))
+	valid := hex.EncodeToString(func() []byte { k := generateTestKey(t); return k[:] }())
+	zero := strings.Repeat("0", 64)
 
-	got, err := parseHexKey(hexStr, "TEST_KEY")
-	if err != nil {
-		t.Fatalf("parseHexKey: %v", err)
-	}
-	if got != [32]byte(keyBytes) {
-		t.Error("parsed key does not match input")
-	}
-}
+	for _, tc := range []struct{ name, current, previous, want string }{
+		{"previous key unset", valid, "", "SSO_ENCRYPTION_KEY_PREVIOUS is not set"},
+		{"previous key all zeros", valid, zero, "SSO_ENCRYPTION_KEY_PREVIOUS is all zeros"},
+		{"current key all zeros", zero, valid, "SSO_ENCRYPTION_KEY is all zeros"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("SSO_ENCRYPTION_KEY", tc.current)
+			t.Setenv("SSO_ENCRYPTION_KEY_PREVIOUS", tc.previous)
+			// A cancelled context stops the connection retry loop at once if the
+			// command gets that far.
+			ctx, cancel := context.WithCancel(context.Background())
+			cancel()
+			cmd := rotateEncryptionKeyCmd()
+			cmd.SetContext(ctx)
 
-func TestParseHexKey_InvalidHex(t *testing.T) {
-	t.Parallel()
-	_, err := parseHexKey("not-valid-hex!", "TEST_KEY")
-	if err == nil {
-		t.Error("expected error for invalid hex")
-	}
-}
-
-// TestParseHexKey_InvalidHexErrorOmitsKey keeps the key out of the error, which
-// serve and worker print at startup: the hex decoder's own error quotes the first
-// character that is not hex.
-func TestParseHexKey_InvalidHexErrorOmitsKey(t *testing.T) {
-	t.Parallel()
-	key := strings.Repeat("ab", 31) + "QW" // right length; Q and W are not hex
-	_, err := parseHexKey(key, "TEST_KEY")
-	if err == nil {
-		t.Fatal("expected error for invalid hex")
-	}
-	for _, leak := range []string{"Q", "W", "U+"} {
-		if strings.Contains(err.Error(), leak) {
-			t.Errorf("error %q contains %q, part of the key", err, leak)
-		}
-	}
-	if !strings.Contains(err.Error(), "TEST_KEY") || !strings.Contains(err.Error(), "invalid hex") {
-		t.Errorf("error %q does not name the variable and say invalid hex", err)
-	}
-}
-
-func TestParseHexKey_WrongLength(t *testing.T) {
-	t.Parallel()
-	_, err := parseHexKey("abcd", "TEST_KEY")
-	if err == nil {
-		t.Error("expected error for wrong length")
+			err := runRotateEncryptionKey(cmd, nil)
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Errorf("err = %v, want one containing %q", err, tc.want)
+			}
+		})
 	}
 }
 

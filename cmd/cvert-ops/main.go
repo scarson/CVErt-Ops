@@ -866,21 +866,16 @@ func newAPIServer(st *store.Store, cfg *config.Config, deps api.ServerDeps) (*ap
 // validateConfig enforces startup invariants of serve and worker that environment
 // parsing cannot express: JWT_SECRET minimum length, a valid SSO_ENCRYPTION_KEY
 // (and SSO_ENCRYPTION_KEY_PREVIOUS when set), and HTTPS for EXTERNAL_URL outside
-// development. config.Load does not require the key, so the commands that load
-// it and do not need the key to start (doctor, quota, validate-feeds) start
-// without it; migrate reads only config.LoadMigration.
+// development. Commands that call config.Load but do not need the key to start
+// (doctor, quota, validate-feeds) start without it; migrate reads only
+// config.LoadMigration.
 func validateConfig(cfg *config.Config) error {
 	if len(cfg.JWTSecret) < 32 {
 		return fmt.Errorf("JWT_SECRET must be at least 32 bytes (got %d)", len(cfg.JWTSecret))
 	}
 	// The key encrypts SSO client secrets, TOTP secrets and webhook signing secrets.
-	if _, err := parseHexKey(cfg.SSOEncryptionKey, "SSO_ENCRYPTION_KEY"); err != nil {
-		return fmt.Errorf("%w: it must be 64 hex characters (32 bytes); generate one with: openssl rand -hex 32", err)
-	}
-	if cfg.SSOEncryptionKeyPrevious != "" {
-		if _, err := parseHexKey(cfg.SSOEncryptionKeyPrevious, "SSO_ENCRYPTION_KEY_PREVIOUS"); err != nil {
-			return fmt.Errorf("%w: it must be 64 hex characters (32 bytes) like keys made with: openssl rand -hex 32", err)
-		}
+	if _, _, err := cfg.EncryptionKeys(); err != nil {
+		return fmt.Errorf("%w (generate a key with: openssl rand -hex 32)", err)
 	}
 	if !cfg.IsDevelopment() && !strings.HasPrefix(cfg.ExternalURL, "https://") {
 		return fmt.Errorf("EXTERNAL_URL must use https:// in non-development environments (got %q)", cfg.ExternalURL)

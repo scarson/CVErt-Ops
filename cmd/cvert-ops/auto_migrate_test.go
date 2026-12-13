@@ -58,8 +58,7 @@ func TestAutoMigrate_ReturnsAndReleasesItsLock(t *testing.T) {
 }
 
 // TestRunMigrate_RunsWithoutEncryptionKey keeps the migrate command independent
-// of SSO_ENCRYPTION_KEY, which only serve and worker require: the one-shot
-// migrate container is not given the key.
+// of SSO_ENCRYPTION_KEY, which only serve and worker require.
 func TestRunMigrate_RunsWithoutEncryptionKey(t *testing.T) {
 	db := testutil.NewTestDB(t)
 	t.Setenv("DATABASE_URL", db.URL)

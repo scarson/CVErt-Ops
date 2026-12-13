@@ -468,8 +468,9 @@ func (srv *Server) newSigningSecret(w http.ResponseWriter, r *http.Request, chan
 // signingSecretKeys returns the key source the channel test endpoint decrypts
 // signing secrets with: the server's current and previous encryption keys, read
 // from the reloadable configuration on each call. A missing or invalid current key
-// is logged and given as the zero key, which decrypts nothing, so the test reports
-// the secret as undecryptable.
+// is logged and given as the zero key. config.DecodeEncryptionKey refuses the
+// all-zero key, so no secret is encrypted under it, and the test reports the
+// secret as undecryptable.
 func (srv *Server) signingSecretKeys() (current, previous [32]byte) {
 	current, err := srv.ssoEncryptionKey()
 	if err != nil {

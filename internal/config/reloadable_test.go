@@ -3,7 +3,9 @@
 package config
 
 import (
+	"bytes"
 	"encoding/hex"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
@@ -113,21 +115,36 @@ func TestLoadFromSecretsFile_InvalidSSOKey(t *testing.T) {
 	}
 }
 
-// TestDecodeHexKey_InvalidHexErrorOmitsKey keeps the key out of the error, which
-// is logged: the hex decoder's own error quotes the first character that is not hex.
-func TestDecodeHexKey_InvalidHexErrorOmitsKey(t *testing.T) {
-	key := strings.Repeat("ab", 31) + "QW" // right length; Q and W are not hex
-	_, err := decodeHexKey(key, "SSO_ENCRYPTION_KEY")
-	if err == nil {
-		t.Fatal("expected error for invalid hex")
-	}
-	for _, leak := range []string{"Q", "W", "U+"} {
-		if strings.Contains(err.Error(), leak) {
-			t.Errorf("error %q contains %q, part of the key", err, leak)
+// TestLoadFromSecretsFile_RefusesZeroSSOKeys covers the all-zero key, which the
+// code reads as "no key": a reload must not install it as either key.
+func TestLoadFromSecretsFile_RefusesZeroSSOKeys(t *testing.T) {
+	zero := strings.Repeat("0", 64)
+	for _, name := range []string{"SSO_ENCRYPTION_KEY", "SSO_ENCRYPTION_KEY_PREVIOUS"} {
+		path := writeTemp(t, name+"="+zero)
+		_, err := LoadFromSecretsFile(path, nil)
+		if err == nil || !strings.Contains(err.Error(), name+" is all zeros") {
+			t.Errorf("%s all zeros: err = %v, want the all-zeros refusal", name, err)
 		}
 	}
-	if !strings.Contains(err.Error(), "SSO_ENCRYPTION_KEY") || !strings.Contains(err.Error(), "valid hex") {
-		t.Errorf("error %q does not name the variable and say the key is not valid hex", err)
+}
+
+// TestLoadFromConfig_IgnoresZeroSSOKeys covers the startup values: an
+// all-zero key is logged and not installed, as an invalid key is.
+func TestLoadFromConfig_IgnoresZeroSSOKeys(t *testing.T) {
+	zero := strings.Repeat("0", 64)
+	var logs bytes.Buffer
+	prev := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
+	t.Cleanup(func() { slog.SetDefault(prev) })
+
+	rc := LoadFromConfig(&Config{SSOEncryptionKey: zero, SSOEncryptionKeyPrevious: zero}) //nolint:exhaustruct // test: only the keys
+	if rc.SSOEncryptionKey != ([32]byte{}) || rc.SSOEncryptionKeyPrev != ([32]byte{}) {
+		t.Errorf("keys = (%x, %x), want zero", rc.SSOEncryptionKey, rc.SSOEncryptionKeyPrev)
+	}
+	for _, name := range []string{"SSO_ENCRYPTION_KEY is all zeros", "SSO_ENCRYPTION_KEY_PREVIOUS is all zeros"} {
+		if !strings.Contains(logs.String(), name) {
+			t.Errorf("logs do not report %q:\n%s", name, logs.String())
+		}
 	}
 }
 

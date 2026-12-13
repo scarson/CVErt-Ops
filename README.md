@@ -227,6 +227,12 @@ bash docker/postgres-tls/generate-cert.sh
 # Start Postgres + Mailpit
 docker compose -f docker/compose.yml --env-file .env up -d
 
+# Load .env into this shell: the binary reads only its process environment.
+# Repeat in each new terminal that runs the binary.
+set -a; . ./.env; set +a
+# PowerShell:
+#   Get-Content .env | ForEach-Object { if ($_ -match '^([^#]\S+?)=(.*)') { [System.Environment]::SetEnvironmentVariable($matches[1], $matches[2], 'Process') } }
+
 # Run migrations
 go run ./cmd/cvert-ops migrate
 

@@ -4,7 +4,6 @@ package doctor
 
 import (
 	"context"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"net"
@@ -16,6 +15,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/scarson/cvert-ops/internal/config"
 	"github.com/scarson/cvert-ops/internal/crypto"
 )
 
@@ -452,20 +452,15 @@ type StandardChecksConfig struct {
 // StandardChecks returns the full suite of health checks configured from the
 // given parameters. Used by both CLI and API doctor endpoints.
 func StandardChecks(c StandardChecksConfig) []Check {
-	var encKey [32]byte
-	if c.SSOEncryptionKey != "" {
-		decoded, err := hex.DecodeString(c.SSOEncryptionKey)
-		if err == nil && len(decoded) == 32 {
-			copy(encKey[:], decoded)
-		}
+	// An unset or invalid key gives the zero key, which means none; the sentinel
+	// check then reports that decryption failed.
+	encKey, err := config.DecodeEncryptionKey(c.SSOEncryptionKey, "SSO_ENCRYPTION_KEY")
+	if err != nil {
+		encKey = [32]byte{}
 	}
-
-	var encKeyPrev [32]byte
-	if c.SSOEncryptionKeyPrevious != "" {
-		decoded, err := hex.DecodeString(c.SSOEncryptionKeyPrevious)
-		if err == nil && len(decoded) == 32 {
-			copy(encKeyPrev[:], decoded)
-		}
+	encKeyPrev, err := config.DecodeEncryptionKey(c.SSOEncryptionKeyPrevious, "SSO_ENCRYPTION_KEY_PREVIOUS")
+	if err != nil {
+		encKeyPrev = [32]byte{}
 	}
 
 	smtpHost := c.SMTPHost

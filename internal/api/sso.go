@@ -3,7 +3,6 @@
 package api
 
 import (
-	"encoding/hex"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -14,6 +13,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/scarson/cvert-ops/internal/audit"
+	"github.com/scarson/cvert-ops/internal/config"
 	"github.com/scarson/cvert-ops/internal/crypto"
 	"github.com/scarson/cvert-ops/internal/tier"
 )
@@ -75,23 +75,13 @@ func (srv *Server) ssoEncryptionKey() ([32]byte, error) {
 			return rc.SSOEncryptionKey, nil
 		}
 	}
-	// Fallback to startup config (hex decode).
-	var key [32]byte
-	// The decoder's error quotes the offending character of the key, so it is
-	// not wrapped.
-	raw, err := hex.DecodeString(srv.cfg.SSOEncryptionKey)
-	if err != nil {
-		return key, fmt.Errorf("SSO_ENCRYPTION_KEY: invalid hex")
-	}
-	if len(raw) != 32 {
-		return key, fmt.Errorf("SSO_ENCRYPTION_KEY: need 32 bytes, got %d", len(raw))
-	}
-	copy(key[:], raw)
-	return key, nil
+	// Fallback to startup config.
+	return config.DecodeEncryptionKey(srv.cfg.SSOEncryptionKey, "SSO_ENCRYPTION_KEY")
 }
 
 // ssoEncryptionKeyPrevious returns the previous SSO encryption key for rotation,
-// preferring the hot-reloadable config holder. Returns zero-value key if unset.
+// preferring the hot-reloadable config holder. Returns the zero key, which means
+// none, if it is unset or invalid.
 func (srv *Server) ssoEncryptionKeyPrevious() [32]byte {
 	if srv.configHolder != nil {
 		if rc := srv.configHolder.Load(); rc != nil {
@@ -99,15 +89,10 @@ func (srv *Server) ssoEncryptionKeyPrevious() [32]byte {
 		}
 	}
 	// Fallback to startup config.
-	var key [32]byte
-	if srv.cfg.SSOEncryptionKeyPrevious == "" {
-		return key
+	key, err := config.DecodeEncryptionKey(srv.cfg.SSOEncryptionKeyPrevious, "SSO_ENCRYPTION_KEY_PREVIOUS")
+	if err != nil {
+		return [32]byte{}
 	}
-	raw, err := hex.DecodeString(srv.cfg.SSOEncryptionKeyPrevious)
-	if err != nil || len(raw) != 32 {
-		return key
-	}
-	copy(key[:], raw)
 	return key
 }
 

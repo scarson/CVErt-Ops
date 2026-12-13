@@ -4,7 +4,6 @@ package main
 
 import (
 	"context"
-	"encoding/hex"
 	"fmt"
 	"log/slog"
 
@@ -65,12 +64,14 @@ func runRotateEncryptionKey(cmd *cobra.Command, _ []string) error {
 		return fmt.Errorf("config: %w", err)
 	}
 
-	currentKey, err := parseHexKey(cfg.SSOEncryptionKey, "SSO_ENCRYPTION_KEY")
+	// Both keys are required here: the command re-encrypts from the previous key
+	// to the current one.
+	currentKey, err := config.DecodeEncryptionKey(cfg.SSOEncryptionKey, "SSO_ENCRYPTION_KEY")
 	if err != nil {
 		return err
 	}
 
-	previousKey, err := parseHexKey(cfg.SSOEncryptionKeyPrevious, "SSO_ENCRYPTION_KEY_PREVIOUS")
+	previousKey, err := config.DecodeEncryptionKey(cfg.SSOEncryptionKeyPrevious, "SSO_ENCRYPTION_KEY_PREVIOUS")
 	if err != nil {
 		return err
 	}
@@ -96,26 +97,6 @@ func runRotateEncryptionKey(cmd *cobra.Command, _ []string) error {
 	fmt.Printf("  mfa_credentials:       %d\n", counts.MFACredentials)
 	fmt.Printf("  notification_channels: %d\n", counts.NotificationChannels)
 	return nil
-}
-
-// parseHexKey decodes a hex-encoded 32-byte key, returning a descriptive error
-// that names the environment variable on failure.
-func parseHexKey(hexStr, envVar string) ([32]byte, error) {
-	var key [32]byte
-	if hexStr == "" {
-		return key, fmt.Errorf("%s is not set", envVar)
-	}
-	// The decoder's error quotes the offending character of the key, so it is
-	// not wrapped.
-	raw, err := hex.DecodeString(hexStr)
-	if err != nil {
-		return key, fmt.Errorf("%s: invalid hex", envVar)
-	}
-	if len(raw) != 32 {
-		return key, fmt.Errorf("%s: need 32 bytes, got %d", envVar, len(raw))
-	}
-	copy(key[:], raw)
-	return key, nil
 }
 
 // reEncryptedCounts is the number of rows re-encrypted in each table.

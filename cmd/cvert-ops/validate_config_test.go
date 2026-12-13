@@ -134,6 +134,8 @@ func TestValidateConfig_EncryptionKeys(t *testing.T) {
 		{"key too long", strings.Repeat("ab", 33), "", "SSO_ENCRYPTION_KEY"},
 		{"previous key not hex", testEncryptionKey, strings.Repeat("zz", 32), "SSO_ENCRYPTION_KEY_PREVIOUS"},
 		{"previous key wrong length", testEncryptionKey, strings.Repeat("cd", 16), "SSO_ENCRYPTION_KEY_PREVIOUS"},
+		{"key all zeros", strings.Repeat("0", 64), "", "SSO_ENCRYPTION_KEY is all zeros"},
+		{"previous key all zeros", testEncryptionKey, strings.Repeat("0", 64), "SSO_ENCRYPTION_KEY_PREVIOUS is all zeros"},
 	}
 	for _, tc := range refused {
 		t.Run(tc.name, func(t *testing.T) {
@@ -154,6 +156,9 @@ func TestValidateConfig_EncryptionKeys(t *testing.T) {
 			}
 			if !strings.Contains(err.Error(), "openssl rand -hex 32") {
 				t.Errorf("error = %q, want it to say how to generate a key", err)
+			}
+			if n := strings.Count(err.Error(), "64 hex characters"); n > 1 {
+				t.Errorf("error = %q states the length requirement %d times", err, n)
 			}
 		})
 	}

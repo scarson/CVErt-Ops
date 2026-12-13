@@ -56,8 +56,12 @@ Requires both SSO_ENCRYPTION_KEY and SSO_ENCRYPTION_KEY_PREVIOUS to be set.
 
 Procedure for a key change:
   1. Give every serve and worker process the new key as SSO_ENCRYPTION_KEY and
-     the old key as SSO_ENCRYPTION_KEY_PREVIOUS, and restart them. Under Docker
-     Compose, set both in .env and recreate the services:
+     the old key as SSO_ENCRYPTION_KEY_PREVIOUS, and restart them. With more
+     than one serve or worker process, stop them all before starting any with
+     the new keys: a process still on the old key cannot decrypt a secret that
+     a restarted one wrote under the new key, and fails those deliveries
+     permanently. Under Docker Compose (one app service, running serve), set
+     both in .env and recreate the service:
        docker compose -f docker/compose.yml -f docker/compose.prod.yml \
          --profile app --env-file .env up -d
      ("docker compose restart" does not apply changed environment variables.)
@@ -70,9 +74,21 @@ Procedure for a key change:
   4. Remove SSO_ENCRYPTION_KEY_PREVIOUS and restart (under Compose, recreate as
      in step 1) every serve and worker process.
 
+Under Compose, a variable exported in the shell overrides --env-file .env.
+Unset SSO_ENCRYPTION_KEY and SSO_ENCRYPTION_KEY_PREVIOUS in the shell before
+the Compose commands, or keep them in step with the file.
+
 If CVERTOPS_SECRETS_FILE holds the keys, change the file in the same steps as
 the environment: a later reload sets each key the file gives a non-empty value,
 so a file still holding the old key as SSO_ENCRYPTION_KEY would bring it back.
+
+After step 4, a value left under the old key shows as a decryption failure, not
+as a rejected credential: a webhook channel's test answers 409 and its
+deliveries fail with "signing secret cannot be decrypted with the configured
+keys"; a TOTP verification answers 500 and the log has "mfa-verify:
+verification error" with "decrypt TOTP secret" (a wrong or expired code is a
+plain rejection). If putting the previous key back restores access, run this
+command again with both keys before removing it.
 
 A config reload (SIGHUP or the admin reload endpoint) is not used for a key
 change: a request that read the old key before the reload still writes with it

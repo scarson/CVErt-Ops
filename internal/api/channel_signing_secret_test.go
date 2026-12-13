@@ -319,6 +319,13 @@ func receiverPort(t *testing.T, receiver *httptest.Server) string {
 // that is the HMAC-SHA256, with secret, of its X-CVErt-Timestamp, ".", and its body.
 func assertSignatureVerifies(t *testing.T, got signedRequest, secret string) {
 	t.Helper()
+	assertSignatureHeaderVerifies(t, got, "X-CVErtOps-Signature", secret)
+}
+
+// assertSignatureHeaderVerifies fails the test unless got's header is the
+// HMAC-SHA256, with secret, of its X-CVErt-Timestamp, ".", and its body.
+func assertSignatureHeaderVerifies(t *testing.T, got signedRequest, header, secret string) {
+	t.Helper()
 	ts := got.header.Get("X-CVErt-Timestamp")
 	if ts == "" {
 		t.Fatal("request has no X-CVErt-Timestamp header")
@@ -326,8 +333,8 @@ func assertSignatureVerifies(t *testing.T, got signedRequest, secret string) {
 	mac := hmac.New(sha256.New, []byte(secret))
 	mac.Write([]byte(ts + "." + string(got.body)))
 	want := "sha256=" + hex.EncodeToString(mac.Sum(nil))
-	if sig := got.header.Get("X-CVErtOps-Signature"); sig != want {
-		t.Errorf("signature = %q, want %q (HMAC with the channel's secret)", sig, want)
+	if sig := got.header.Get(header); sig != want {
+		t.Errorf("%s = %q, want %q (HMAC with the channel's secret)", header, sig, want)
 	}
 }
 
@@ -377,6 +384,55 @@ func TestChannelTest_Webhook_SignedWithSecretFromCreation(t *testing.T) {
 
 			testChannelOK(t, ctx, ts, token, orgID, created.ID)
 			assertSignatureVerifies(t, <-requests, created.SigningSecret)
+		})
+	}
+}
+
+// TestChannelTest_Webhook_SignedWithBothSecretsAfterRotation checks that after a
+// secret rotation the channel test endpoint, in either format, signs with the new
+// primary secret and, in the secondary header, with the former one.
+func TestChannelTest_Webhook_SignedWithBothSecretsAfterRotation(t *testing.T) {
+	t.Parallel()
+	receiver, requests := newSignedReceiver(t)
+	db := testutil.NewTestDB(t)
+	ctx := context.Background()
+	ts := newPrivateDestServer(t, db, "127.0.0.1", "127.0.0.0/8", receiverPort(t, receiver))
+	orgID, token := signInAdmin(t, ctx, ts)
+
+	for _, format := range []string{notify.WebhookFormatJSON, notify.WebhookFormatSlack} {
+		t.Run(format, func(t *testing.T) {
+			body := `{"name":"rotated-` + format + `","type":"webhook","config":{"url":"` + receiver.URL + `/hook","format":"` + format + `"}}`
+			createResp := doCreateChannel(t, ctx, ts, token, orgID, body)
+			defer createResp.Body.Close() //nolint:errcheck,gosec // G104
+			if createResp.StatusCode != http.StatusCreated {
+				raw, _ := io.ReadAll(createResp.Body)
+				t.Fatalf("create channel: got %d, want 201: %s", createResp.StatusCode, raw)
+			}
+			var created struct {
+				ID            string `json:"id"`
+				SigningSecret string `json:"signing_secret"`
+			}
+			if err := json.NewDecoder(createResp.Body).Decode(&created); err != nil {
+				t.Fatalf("decode create: %v", err)
+			}
+
+			rotateResp := doRotateSecret(t, ctx, ts, token, orgID, created.ID)
+			defer rotateResp.Body.Close() //nolint:errcheck,gosec // G104
+			if rotateResp.StatusCode != http.StatusOK {
+				raw, _ := io.ReadAll(rotateResp.Body)
+				t.Fatalf("rotate secret: got %d, want 200: %s", rotateResp.StatusCode, raw)
+			}
+			var rotated struct {
+				SigningSecret string `json:"signing_secret"`
+			}
+			if err := json.NewDecoder(rotateResp.Body).Decode(&rotated); err != nil {
+				t.Fatalf("decode rotate: %v", err)
+			}
+
+			testChannelOK(t, ctx, ts, token, orgID, created.ID)
+			got := <-requests
+			assertSignatureHeaderVerifies(t, got, "X-CVErtOps-Signature", rotated.SigningSecret)
+			assertSignatureHeaderVerifies(t, got, "X-CVErtOps-Signature-Secondary", created.SigningSecret)
 		})
 	}
 }

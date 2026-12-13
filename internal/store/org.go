@@ -257,11 +257,22 @@ func (s *Store) UpdateOrgMemberRole(ctx context.Context, orgID, userID uuid.UUID
 // finishes first), then the membership row, then the group rows. A group or SCIM
 // group add running concurrently locks the membership row, so it either commits
 // before the group rows are deleted here, or waits for this transaction and then
-// finds no membership. When no membership row is deleted, the group rows are
-// left alone: an overlapping removal may have deleted the membership, and the
-// user may have rejoined and joined groups since.
+// finds no membership. The removal deletes only the membership it found first:
+// while it waits for a SCIM group lock, another removal can commit and the user
+// can rejoin, and the new membership is not the one being removed. When no
+// membership row is deleted, the group rows are left alone for the same reason.
 func (s *Store) RemoveOrgMember(ctx context.Context, orgID, userID uuid.UUID) error {
 	return s.withOrgTx(ctx, orgID, func(q *generated.Queries) error {
+		memberSince, err := q.GetOrgMemberCreatedAt(ctx, generated.GetOrgMemberCreatedAtParams{
+			OrgID:  orgID,
+			UserID: userID,
+		})
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return fmt.Errorf("remove org member: read membership: %w", err)
+		}
 		if err := q.LockUserSCIMGroups(ctx, generated.LockUserSCIMGroupsParams{
 			OrgID:  orgID,
 			UserID: userID,
@@ -269,8 +280,9 @@ func (s *Store) RemoveOrgMember(ctx context.Context, orgID, userID uuid.UUID) er
 			return fmt.Errorf("remove org member: lock SCIM groups: %w", err)
 		}
 		deleted, err := q.DeleteOrgMember(ctx, generated.DeleteOrgMemberParams{
-			OrgID:  orgID,
-			UserID: userID,
+			OrgID:     orgID,
+			UserID:    userID,
+			CreatedAt: memberSince,
 		})
 		if err != nil {
 			return fmt.Errorf("remove org member: %w", err)

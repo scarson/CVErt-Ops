@@ -294,6 +294,59 @@ func TestRemoveOrgMember_WaitsForSCIMGroupDelete(t *testing.T) {
 	}
 }
 
+// TestRemoveOrgMember_KeepsMembershipReplacedWhileWaiting verifies that a removal
+// deletes only the membership it found. It locks the user's SCIM groups before
+// the membership row, so it can wait there (behind a mapping change or delete of
+// a group) while another removal commits and the user rejoins; it must then not
+// delete the new membership. The wait is a superuser transaction that locks the
+// group row, as a mapping change does.
+func TestRemoveOrgMember_KeepsMembershipReplacedWhileWaiting(t *testing.T) {
+	t.Parallel()
+	s := testutil.NewTestDB(t)
+	ctx := context.Background()
+
+	org := s.MustCreateOrg(t, ctx, "ReplacedWhileWaitingOrg")
+	user := s.MustCreateUser(t, ctx, "replaced-while-waiting@example.com", "Replaced", "", 0)
+	if err := s.CreateOrgMember(ctx, org.ID, user.ID, "member"); err != nil {
+		t.Fatalf("CreateOrgMember: %v", err)
+	}
+	scimGroup := mustCreateSCIMGroup(t, s, org.ID, "Waiting Group")
+	mustAddSCIMGroupMember(t, s, org.ID, scimGroup, user.ID)
+
+	mapping := mustBegin(t, s.DB())
+	mustExec(t, mapping, `SELECT 1 FROM scim_groups WHERE id = $1 FOR UPDATE`, scimGroup)
+
+	finished := make(chan struct{})
+	removeErr := make(chan error, 1)
+	go func() {
+		defer close(finished)
+		removeErr <- s.AppStore.RemoveOrgMember(ctx, org.ID, user.ID)
+	}()
+	s.WaitForLockWait(t, ctx, "LockUserSCIMGroups", finished)
+
+	// Another removal commits, and the user rejoins.
+	replace := mustBegin(t, s.DB())
+	mustExec(t, replace, `DELETE FROM scim_group_members WHERE org_id = $1 AND user_id = $2`, org.ID, user.ID)
+	mustExec(t, replace, `DELETE FROM org_members WHERE org_id = $1 AND user_id = $2`, org.ID, user.ID)
+	mustCommit(t, replace)
+	if err := s.CreateOrgMember(ctx, org.ID, user.ID, "viewer"); err != nil {
+		t.Fatalf("CreateOrgMember (rejoin): %v", err)
+	}
+
+	mustCommit(t, mapping)
+	<-finished
+	if err := <-removeErr; err != nil {
+		t.Fatalf("RemoveOrgMember: %v", err)
+	}
+	role, err := s.GetOrgMemberRole(ctx, org.ID, user.ID)
+	if err != nil {
+		t.Fatalf("GetOrgMemberRole: %v", err)
+	}
+	if role == nil || *role != "viewer" {
+		t.Errorf("rejoined membership after the delayed removal: role = %v, want viewer", role)
+	}
+}
+
 // TestRemoveOrgMember_SkipsGroupsWhenNoMembershipDeleted verifies that a removal
 // which deletes no membership row leaves the user's group rows alone. Two
 // removals can overlap: the second waits for the first, then finds the row gone.

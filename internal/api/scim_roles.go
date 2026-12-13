@@ -11,6 +11,7 @@ import (
 
 	"github.com/scarson/cvert-ops/internal/audit"
 	"github.com/scarson/cvert-ops/internal/store"
+	generated "github.com/scarson/cvert-ops/internal/store/generated"
 )
 
 // logSCIMRoleChanges logs role changes made by a SCIM group change.
@@ -67,4 +68,22 @@ func (srv *Server) failSCIMGroupRequest(w http.ResponseWriter, r *http.Request, 
 	entry.Success = false
 	srv.auditLog(r, entry)
 	writeSCIMError(w, status, "", detail)
+}
+
+// reloadSCIMGroup reads the SCIM group for a response at the end of a request
+// that changed it. If the group is gone (deleted while the request ran) it
+// answers 404, and if the read fails 500, recording entry as failed; ok is false
+// then, and the caller must stop.
+func (srv *Server) reloadSCIMGroup(w http.ResponseWriter, r *http.Request, entry audit.Entry, orgID, groupID uuid.UUID) (*generated.ScimGroup, bool) {
+	group, err := srv.store.GetSCIMGroup(r.Context(), orgID, groupID)
+	if err != nil {
+		slog.ErrorContext(r.Context(), "scim: reload group", "error", err)
+		srv.failSCIMGroupRequest(w, r, entry, http.StatusInternalServerError, "internal error")
+		return nil, false
+	}
+	if group == nil {
+		srv.failSCIMGroupRequest(w, r, entry, http.StatusNotFound, "group not found")
+		return nil, false
+	}
+	return group, true
 }

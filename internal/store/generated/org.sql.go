@@ -203,16 +203,18 @@ func (q *Queries) DeleteOrgInvitation(ctx context.Context, arg DeleteOrgInvitati
 }
 
 const deleteOrgMember = `-- name: DeleteOrgMember :execrows
-DELETE FROM org_members WHERE org_id = $1 AND user_id = $2
+DELETE FROM org_members WHERE org_id = $1 AND user_id = $2 AND created_at = $3
 `
 
 type DeleteOrgMemberParams struct {
-	OrgID  uuid.UUID
-	UserID uuid.UUID
+	OrgID     uuid.UUID
+	UserID    uuid.UUID
+	CreatedAt time.Time
 }
 
+// Deletes the membership identified by created_at, and no later one.
 func (q *Queries) DeleteOrgMember(ctx context.Context, arg DeleteOrgMemberParams) (int64, error) {
-	result, err := q.db.ExecContext(ctx, deleteOrgMember, arg.OrgID, arg.UserID)
+	result, err := q.db.ExecContext(ctx, deleteOrgMember, arg.OrgID, arg.UserID, arg.CreatedAt)
 	if err != nil {
 		return 0, err
 	}
@@ -286,6 +288,23 @@ func (q *Queries) GetOrgInvitationByID(ctx context.Context, arg GetOrgInvitation
 		&i.CreatedAt,
 	)
 	return i, err
+}
+
+const getOrgMemberCreatedAt = `-- name: GetOrgMemberCreatedAt :one
+SELECT created_at FROM org_members WHERE org_id = $1 AND user_id = $2
+`
+
+type GetOrgMemberCreatedAtParams struct {
+	OrgID  uuid.UUID
+	UserID uuid.UUID
+}
+
+// created_at identifies the membership: a rejoin inserts a new row.
+func (q *Queries) GetOrgMemberCreatedAt(ctx context.Context, arg GetOrgMemberCreatedAtParams) (time.Time, error) {
+	row := q.db.QueryRowContext(ctx, getOrgMemberCreatedAt, arg.OrgID, arg.UserID)
+	var created_at time.Time
+	err := row.Scan(&created_at)
+	return created_at, err
 }
 
 const getOrgMemberFull = `-- name: GetOrgMemberFull :one

@@ -36,8 +36,13 @@ ORDER BY om.created_at;
 UPDATE org_members SET role = $3, updated_at = now()
 WHERE org_id = $1 AND user_id = $2;
 
+-- name: GetOrgMemberCreatedAt :one
+-- created_at identifies the membership: a rejoin inserts a new row.
+SELECT created_at FROM org_members WHERE org_id = $1 AND user_id = $2;
+
 -- name: DeleteOrgMember :execrows
-DELETE FROM org_members WHERE org_id = $1 AND user_id = $2;
+-- Deletes the membership identified by created_at, and no later one.
+DELETE FROM org_members WHERE org_id = $1 AND user_id = $2 AND created_at = $3;
 
 -- name: ListUserOrgs :many
 -- The user's active memberships: deleted orgs and deactivated memberships are left out,

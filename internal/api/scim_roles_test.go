@@ -244,3 +244,39 @@ func TestRoleRecompute_RemovedFromAllGroups(t *testing.T) {
 		t.Errorf("role = %q, want %q (should fall back to defaultRole)", member.Role, "viewer")
 	}
 }
+
+// TestProcessGroupMemberRemove_GroupMappedAtRequestStart verifies that removing a
+// user from a SCIM group recomputes their role when the group mapped a role at
+// the start of the request, even if the mapping was cleared before the
+// recomputation runs. A mapping PATCH that clears the mapping lists the group's
+// members after the removal, so it does not see the user; without this
+// recomputation the user would keep the role the group gave them.
+func TestProcessGroupMemberRemove_GroupMappedAtRequestStart(t *testing.T) {
+	t.Parallel()
+	db := testutil.NewTestDB(t)
+	ctx := context.Background()
+	srv := newSCIMTestServer(t, db)
+
+	orgID, userID := scimRoleSetup(t, db, ctx, "admin")
+	adminRole := "admin"
+	groupID := setupSCIMGroupWithMapping(t, db, ctx, orgID, userID, "Admins", &adminRole)
+
+	// The request read the group mapped to admin. The mapping is then cleared,
+	// and the request removes the user.
+	if err := db.UpdateSCIMGroupMapping(ctx, orgID, groupID, nil, nil); err != nil {
+		t.Fatalf("UpdateSCIMGroupMapping (clear): %v", err)
+	}
+	removed, err := db.RemoveSCIMGroupMember(ctx, orgID, groupID, userID)
+	if err != nil {
+		t.Fatalf("RemoveSCIMGroupMember: %v", err)
+	}
+	srv.processGroupMemberRemove(ctx, orgID, userID, groupID, removed, true, uuid.NullUUID{}, "viewer")
+
+	member, err := db.GetOrgMemberFull(ctx, orgID, userID)
+	if err != nil {
+		t.Fatalf("GetOrgMemberFull: %v", err)
+	}
+	if member.Role != "viewer" {
+		t.Errorf("role = %q, want viewer (the SCIM default)", member.Role)
+	}
+}

@@ -468,6 +468,23 @@ func (q *Queries) ListUserSCIMGroups(ctx context.Context, arg ListUserSCIMGroups
 	return items, nil
 }
 
+const lockSCIMGroupForDelete = `-- name: LockSCIMGroupForDelete :exec
+SELECT 1 FROM scim_groups WHERE id = $1 AND org_id = $2 FOR UPDATE
+`
+
+type LockSCIMGroupForDeleteParams struct {
+	ID    uuid.UUID
+	OrgID uuid.UUID
+}
+
+// Locks the SCIM group row before its members are read and deleted. Adds of a
+// member hold FOR KEY SHARE on this row (their foreign key check), so the lock
+// waits for adds in progress, and the member delete that follows sees their rows.
+func (q *Queries) LockSCIMGroupForDelete(ctx context.Context, arg LockSCIMGroupForDeleteParams) error {
+	_, err := q.db.ExecContext(ctx, lockSCIMGroupForDelete, arg.ID, arg.OrgID)
+	return err
+}
+
 const removeSCIMGroupMember = `-- name: RemoveSCIMGroupMember :one
 WITH removed AS (
     DELETE FROM scim_group_members sgm

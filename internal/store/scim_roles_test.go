@@ -307,3 +307,51 @@ func TestDeleteSCIMGroup_ReturnsMemberships(t *testing.T) {
 		t.Error("SCIM group still exists after delete")
 	}
 }
+
+// TestDeleteSCIMGroup_WaitsForAddInProgress verifies that a SCIM group delete
+// which starts while a member is being added to the group waits for the add and
+// returns that member too. Without the wait, the delete reads the members before
+// the add commits, and the group's cascade then removes the added row without the
+// delete reporting it, so the role the add granted is never recomputed. The add
+// is held open in a superuser transaction; its insert locks the group row, as an
+// add's foreign key check does.
+func TestDeleteSCIMGroup_WaitsForAddInProgress(t *testing.T) {
+	t.Parallel()
+	s := testutil.NewTestDB(t)
+	ctx := context.Background()
+	f := newSCIMRoleFixture(t, s, "viewer")
+	added := s.MustCreateUser(t, ctx, "scim-late-add@example.com", "SCIMLateAdd", "", 0)
+	if err := s.CreateOrgMember(ctx, f.org, added.ID, "viewer"); err != nil {
+		t.Fatalf("CreateOrgMember: %v", err)
+	}
+
+	add := mustBegin(t, s.DB())
+	mustExec(t, add, `INSERT INTO scim_group_members (scim_group_id, user_id, org_id) VALUES ($1, $2, $3)`,
+		f.scimGroup, added.ID, f.org)
+
+	finished := make(chan struct{})
+	type result struct {
+		removed []store.SCIMMembership
+		err     error
+	}
+	done := make(chan result, 1)
+	go func() {
+		defer close(finished)
+		removed, err := s.AppStore.DeleteSCIMGroup(ctx, f.org, f.scimGroup)
+		done <- result{removed, err}
+	}()
+	s.WaitForLockWait(t, ctx, "FROM scim_groups", finished)
+	mustCommit(t, add)
+	<-finished
+	r := <-done
+	if r.err != nil {
+		t.Fatalf("DeleteSCIMGroup: %v", r.err)
+	}
+	got := map[uuid.UUID]bool{}
+	for _, m := range r.removed {
+		got[m.UserID] = true
+	}
+	if len(r.removed) != 2 || !got[f.user] || !got[added.ID] {
+		t.Errorf("removed memberships = %+v, want the fixture user and the added user", r.removed)
+	}
+}

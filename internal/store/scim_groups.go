@@ -172,10 +172,18 @@ type SCIMMembership struct {
 
 // DeleteSCIMGroup deletes a SCIM group by ID and returns the memberships it
 // removed, read in the same transaction as the delete. Members who are not in
-// the org are removed but not returned.
+// the org are removed but not returned. The group row is locked first, so an add
+// of a member in progress commits before the members are read, and later adds
+// wait for the delete and then fail on the missing group.
 func (s *Store) DeleteSCIMGroup(ctx context.Context, orgID uuid.UUID, id uuid.UUID) ([]SCIMMembership, error) {
 	var removed []SCIMMembership
 	err := s.withOrgTx(ctx, orgID, func(q *generated.Queries) error {
+		if err := q.LockSCIMGroupForDelete(ctx, generated.LockSCIMGroupForDeleteParams{
+			ID:    id,
+			OrgID: orgID,
+		}); err != nil {
+			return fmt.Errorf("lock group: %w", err)
+		}
 		rows, err := q.DeleteSCIMGroupMemberships(ctx, generated.DeleteSCIMGroupMembershipsParams{
 			ScimGroupID: id,
 			OrgID:       orgID,

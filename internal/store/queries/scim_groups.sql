@@ -59,6 +59,12 @@ SELECT om.created_at AS member_since
 FROM removed
 JOIN org_members om ON om.org_id = removed.org_id AND om.user_id = removed.user_id;
 
+-- name: LockSCIMGroupForDelete :exec
+-- Locks the SCIM group row before its members are read and deleted. Adds of a
+-- member hold FOR KEY SHARE on this row (their foreign key check), so the lock
+-- waits for adds in progress, and the member delete that follows sees their rows.
+SELECT 1 FROM scim_groups WHERE id = $1 AND org_id = $2 FOR UPDATE;
+
 -- name: DeleteSCIMGroupMemberships :many
 -- Removes every member of the SCIM group and returns each one's user ID and the
 -- created_at of their org membership. Members not in the org are removed but not

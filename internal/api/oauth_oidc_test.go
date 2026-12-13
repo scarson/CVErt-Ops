@@ -4,20 +4,24 @@ package api
 
 import (
 	"context"
-	"encoding/hex"
 	"encoding/json"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"testing"
+	"time"
 
 	"github.com/scarson/cvert-ops/internal/audit"
 	"github.com/scarson/cvert-ops/internal/config"
+	"github.com/scarson/cvert-ops/internal/secure"
 	"github.com/scarson/cvert-ops/internal/testutil"
 )
 
-// newOIDCTestServer creates a server wired for OIDC SSO testing.
+// newOIDCTestServer creates a server wired for OIDC SSO testing. FRONTEND_URL
+// is unset, so sign-in redirects go to the API's own origin. Like newMFAServer
+// it can issue pending tokens and verify TOTP codes, and it records security
+// events through a real writer (srv.eventWriter).
 func newOIDCTestServer(t *testing.T, db *testutil.TestDB) (*Server, *httptest.Server) {
 	t.Helper()
 	cfg := &config.Config{ //nolint:exhaustruct,gosec // test: only relevant fields set
@@ -25,9 +29,10 @@ func newOIDCTestServer(t *testing.T, db *testutil.TestDB) (*Server, *httptest.Se
 		Argon2MaxConcurrent: 5,
 		ExternalURL:         "http://localhost",
 		RegistrationMode:    "open",
-		SSOEncryptionKey:    hex.EncodeToString([]byte("12345678901234567890123456789012")),
+		MFAPendingTokenTTL:  5 * time.Minute,
+		SSOEncryptionKey:    testSSOEncryptionKey,
 	}
-	srv, err := NewServer(db.Store, cfg, ServerDeps{})
+	srv, err := NewServer(db.Store, cfg, ServerDeps{EventWriter: secure.NewEventWriter(db.Store)})
 	if err != nil {
 		t.Fatalf("NewServer: %v", err)
 	}

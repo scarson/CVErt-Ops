@@ -9,10 +9,12 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"golang.org/x/oauth2"
 
 	"github.com/scarson/cvert-ops/internal/config"
+	"github.com/scarson/cvert-ops/internal/secure"
 	"github.com/scarson/cvert-ops/internal/testutil"
 )
 
@@ -48,6 +50,8 @@ func newGitHubMockServer(t *testing.T) *httptest.Server {
 }
 
 // newGitHubTestServer sets up an API server with a custom GitHub OAuth config pointing to mock.
+// Like newMFAServer it can issue pending tokens and verify TOTP codes, and it
+// records security events through a real writer (srv.eventWriter).
 func newGitHubTestServer(t *testing.T, db *testutil.TestDB, ghMock *httptest.Server) (*Server, *httptest.Server) {
 	t.Helper()
 	cfg := &config.Config{ //nolint:exhaustruct,gosec // test: only relevant fields set; G101 false positive
@@ -58,8 +62,10 @@ func newGitHubTestServer(t *testing.T, db *testutil.TestDB, ghMock *httptest.Ser
 		ExternalURL:         "http://localhost",
 		RegistrationMode:    "open",
 		FrontendURL:         "http://localhost:5173",
+		MFAPendingTokenTTL:  5 * time.Minute,
+		SSOEncryptionKey:    testSSOEncryptionKey,
 	}
-	srv, err := NewServer(db.Store, cfg, ServerDeps{})
+	srv, err := NewServer(db.Store, cfg, ServerDeps{EventWriter: secure.NewEventWriter(db.Store)})
 	if err != nil {
 		t.Fatalf("NewServer: %v", err)
 	}
@@ -314,8 +320,10 @@ func TestGitHubCallback_InviteOnlyRejectsNewUser(t *testing.T) {
 		GitHubClientSecret:  "test-gh-secret",
 		ExternalURL:         "http://localhost",
 		RegistrationMode:    "invite-only",
+		MFAPendingTokenTTL:  5 * time.Minute,
+		SSOEncryptionKey:    testSSOEncryptionKey,
 	}
-	srv, err := NewServer(db.Store, cfg, ServerDeps{})
+	srv, err := NewServer(db.Store, cfg, ServerDeps{EventWriter: secure.NewEventWriter(db.Store)})
 	if err != nil {
 		t.Fatalf("NewServer: %v", err)
 	}

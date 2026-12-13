@@ -25,6 +25,10 @@ import (
 	"github.com/scarson/cvert-ops/internal/testutil"
 )
 
+// testSSOEncryptionKey is the SSO_ENCRYPTION_KEY of the test servers: 64 hex
+// characters, 32 bytes. It encrypts TOTP secrets and SSO client secrets.
+const testSSOEncryptionKey = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+
 // newMFAServer creates a server with MFA config and an SSO encryption key.
 func newMFAServer(t *testing.T, db *testutil.TestDB) (*Server, *httptest.Server) {
 	t.Helper()
@@ -36,7 +40,7 @@ func newMFAServer(t *testing.T, db *testutil.TestDB) (*Server, *httptest.Server)
 		MFAEmailOTPMaxPerHour:   5,
 		MFAChallengeMaxAttempts: 3,
 		MFAPendingTokenTTL:      5 * time.Minute,
-		SSOEncryptionKey:        "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef", // 64 hex chars = 32 bytes
+		SSOEncryptionKey:        testSSOEncryptionKey,
 	}
 	srv, err := NewServer(db.Store, cfg, ServerDeps{})
 	if err != nil {
@@ -2501,7 +2505,7 @@ func newMFAServerWithEvents(t *testing.T, db *testutil.TestDB) (*Server, *httpte
 		MFAEmailOTPMaxPerHour:   5,
 		MFAChallengeMaxAttempts: 3,
 		MFAPendingTokenTTL:      5 * time.Minute,
-		SSOEncryptionKey:        "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+		SSOEncryptionKey:        testSSOEncryptionKey,
 	}
 	ew := secure.NewEventWriter(db.Store)
 	srv, err := NewServer(db.Store, cfg, ServerDeps{EventWriter: ew})

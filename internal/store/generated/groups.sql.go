@@ -16,6 +16,7 @@ const addGroupMember = `-- name: AddGroupMember :one
 WITH eligible AS (
     SELECT 1 FROM org_members m
     WHERE m.org_id = $1 AND m.user_id = $2
+    FOR KEY SHARE
 ), inserted AS (
     INSERT INTO group_members (org_id, group_id, user_id)
     SELECT $1, $3, $2
@@ -40,7 +41,9 @@ type AddGroupMemberRow struct {
 
 // Only a member of the org may join one of its groups. eligible and inserted are
 // reported separately: a repeat add of a member inserts no row (ON CONFLICT DO
-// NOTHING) but is still eligible.
+// NOTHING) but is still eligible. FOR KEY SHARE makes an add that runs while
+// RemoveOrgMember deletes the membership wait for that removal and then add
+// nothing, so its group row cannot outlive the membership.
 func (q *Queries) AddGroupMember(ctx context.Context, arg AddGroupMemberParams) (AddGroupMemberRow, error) {
 	row := q.db.QueryRowContext(ctx, addGroupMember, arg.OrgID, arg.UserID, arg.GroupID)
 	var i AddGroupMemberRow
@@ -54,19 +57,36 @@ SELECT $1, $2, $3, true
 WHERE EXISTS (
     SELECT 1 FROM org_members m
     WHERE m.org_id = $3 AND m.user_id = $2
+    FOR KEY SHARE
+)
+AND EXISTS (
+    SELECT 1 FROM scim_group_members sgm
+    WHERE sgm.scim_group_id = $4
+      AND sgm.user_id = $2 AND sgm.org_id = $3
 )
 ON CONFLICT (group_id, user_id) DO NOTHING
 `
 
 type AddGroupMemberSCIMManagedParams struct {
-	GroupID uuid.UUID
-	UserID  uuid.UUID
-	OrgID   uuid.UUID
+	GroupID     uuid.UUID
+	UserID      uuid.UUID
+	OrgID       uuid.UUID
+	ScimGroupID uuid.UUID
 }
 
-// Adds the user only if they are a member of the org. Any other user is skipped.
+// Adds the user on behalf of the SCIM group scim_group_id, only if they are a
+// member of the org and of that SCIM group when the insert runs. Any other user
+// is skipped. Removal from the org deletes the SCIM group row, so a SCIM request
+// still running from before a removal adds a rejoined user only if they are in
+// the SCIM group again. FOR KEY SHARE waits out a concurrent RemoveOrgMember, as
+// in AddGroupMember.
 func (q *Queries) AddGroupMemberSCIMManaged(ctx context.Context, arg AddGroupMemberSCIMManagedParams) error {
-	_, err := q.db.ExecContext(ctx, addGroupMemberSCIMManaged, arg.GroupID, arg.UserID, arg.OrgID)
+	_, err := q.db.ExecContext(ctx, addGroupMemberSCIMManaged,
+		arg.GroupID,
+		arg.UserID,
+		arg.OrgID,
+		arg.ScimGroupID,
+	)
 	return err
 }
 
@@ -95,6 +115,21 @@ func (q *Queries) CreateGroup(ctx context.Context, arg CreateGroupParams) (Group
 		&i.DeletedAt,
 	)
 	return i, err
+}
+
+const deleteUserGroupMemberships = `-- name: DeleteUserGroupMemberships :exec
+DELETE FROM group_members WHERE org_id = $1 AND user_id = $2
+`
+
+type DeleteUserGroupMembershipsParams struct {
+	OrgID  uuid.UUID
+	UserID uuid.UUID
+}
+
+// Removes the user from every group of the org. Called when the user leaves the org.
+func (q *Queries) DeleteUserGroupMemberships(ctx context.Context, arg DeleteUserGroupMembershipsParams) error {
+	_, err := q.db.ExecContext(ctx, deleteUserGroupMemberships, arg.OrgID, arg.UserID)
+	return err
 }
 
 const getGroup = `-- name: GetGroup :one

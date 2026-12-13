@@ -250,14 +250,37 @@ func (s *Store) UpdateOrgMemberRole(ctx context.Context, orgID, userID uuid.UUID
 	})
 }
 
-// RemoveOrgMember removes userID from orgID.
+// RemoveOrgMember removes userID from orgID, together with their notification
+// group and SCIM group memberships in orgID, so that a user who rejoins the org
+// starts with no groups. The membership row is deleted first: a group or SCIM
+// group add running concurrently locks that row (FOR KEY SHARE), so it either
+// commits before the group rows are deleted here, or waits for this transaction
+// and then finds no membership. When no membership row is deleted, the group rows
+// are left alone: an overlapping removal may have deleted the membership, and the
+// user may have rejoined and joined groups since.
 func (s *Store) RemoveOrgMember(ctx context.Context, orgID, userID uuid.UUID) error {
 	return s.withOrgTx(ctx, orgID, func(q *generated.Queries) error {
-		if err := q.DeleteOrgMember(ctx, generated.DeleteOrgMemberParams{
+		deleted, err := q.DeleteOrgMember(ctx, generated.DeleteOrgMemberParams{
+			OrgID:  orgID,
+			UserID: userID,
+		})
+		if err != nil {
+			return fmt.Errorf("remove org member: %w", err)
+		}
+		if deleted == 0 {
+			return nil
+		}
+		if err := q.DeleteUserGroupMemberships(ctx, generated.DeleteUserGroupMembershipsParams{
 			OrgID:  orgID,
 			UserID: userID,
 		}); err != nil {
-			return fmt.Errorf("remove org member: %w", err)
+			return fmt.Errorf("remove org member: delete group memberships: %w", err)
+		}
+		if err := q.DeleteUserSCIMGroupMemberships(ctx, generated.DeleteUserSCIMGroupMembershipsParams{
+			OrgID:  orgID,
+			UserID: userID,
+		}); err != nil {
+			return fmt.Errorf("remove org member: delete SCIM group memberships: %w", err)
 		}
 		return nil
 	})

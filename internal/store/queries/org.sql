@@ -36,7 +36,7 @@ ORDER BY om.created_at;
 UPDATE org_members SET role = $3, updated_at = now()
 WHERE org_id = $1 AND user_id = $2;
 
--- name: DeleteOrgMember :exec
+-- name: DeleteOrgMember :execrows
 DELETE FROM org_members WHERE org_id = $1 AND user_id = $2;
 
 -- name: ListUserOrgs :many

@@ -15,7 +15,12 @@ import (
 
 const addSCIMGroupMember = `-- name: AddSCIMGroupMember :exec
 INSERT INTO scim_group_members (scim_group_id, user_id, org_id)
-VALUES ($1, $2, $3)
+SELECT $1, $2, $3
+WHERE EXISTS (
+    SELECT 1 FROM org_members m
+    WHERE m.org_id = $3 AND m.user_id = $2
+    FOR KEY SHARE
+)
 ON CONFLICT (scim_group_id, user_id) DO NOTHING
 `
 
@@ -25,6 +30,8 @@ type AddSCIMGroupMemberParams struct {
 	OrgID       uuid.UUID
 }
 
+// Adds the user only if they are a member of the org. Any other user is skipped.
+// FOR KEY SHARE waits out a concurrent RemoveOrgMember, as in AddGroupMember.
 func (q *Queries) AddSCIMGroupMember(ctx context.Context, arg AddSCIMGroupMemberParams) error {
 	_, err := q.db.ExecContext(ctx, addSCIMGroupMember, arg.ScimGroupID, arg.UserID, arg.OrgID)
 	return err
@@ -99,6 +106,21 @@ type DeleteSCIMGroupParams struct {
 
 func (q *Queries) DeleteSCIMGroup(ctx context.Context, arg DeleteSCIMGroupParams) error {
 	_, err := q.db.ExecContext(ctx, deleteSCIMGroup, arg.ID, arg.OrgID)
+	return err
+}
+
+const deleteUserSCIMGroupMemberships = `-- name: DeleteUserSCIMGroupMemberships :exec
+DELETE FROM scim_group_members WHERE org_id = $1 AND user_id = $2
+`
+
+type DeleteUserSCIMGroupMembershipsParams struct {
+	OrgID  uuid.UUID
+	UserID uuid.UUID
+}
+
+// Removes the user from every SCIM group of the org. Called when the user leaves the org.
+func (q *Queries) DeleteUserSCIMGroupMemberships(ctx context.Context, arg DeleteUserSCIMGroupMembershipsParams) error {
+	_, err := q.db.ExecContext(ctx, deleteUserSCIMGroupMemberships, arg.OrgID, arg.UserID)
 	return err
 }
 

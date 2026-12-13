@@ -175,14 +175,18 @@ func (s *Store) GetGroupIfActive(ctx context.Context, orgID uuid.UUID, id uuid.U
 	return result, nil
 }
 
-// AddGroupMemberSCIMManaged adds a user to the group with scim_managed=true.
-// Idempotent — ON CONFLICT DO NOTHING preserves existing memberships (including manual ones).
-func (s *Store) AddGroupMemberSCIMManaged(ctx context.Context, groupID, userID, orgID uuid.UUID) error {
+// AddGroupMemberSCIMManaged adds a user to the group with scim_managed=true, on
+// behalf of the SCIM group scimGroupID that is mapped to it. The user is added only
+// while they are a member of the org and of that SCIM group; otherwise the call
+// does nothing. Idempotent — ON CONFLICT DO NOTHING preserves existing memberships
+// (including manual ones).
+func (s *Store) AddGroupMemberSCIMManaged(ctx context.Context, groupID, scimGroupID, userID, orgID uuid.UUID) error {
 	return s.withOrgTx(ctx, orgID, func(q *generated.Queries) error {
 		if err := q.AddGroupMemberSCIMManaged(ctx, generated.AddGroupMemberSCIMManagedParams{
-			GroupID: groupID,
-			UserID:  userID,
-			OrgID:   orgID,
+			GroupID:     groupID,
+			UserID:      userID,
+			OrgID:       orgID,
+			ScimGroupID: scimGroupID,
 		}); err != nil {
 			return fmt.Errorf("add group member scim managed: %w", err)
 		}

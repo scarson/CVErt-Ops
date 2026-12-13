@@ -202,7 +202,7 @@ func (q *Queries) DeleteOrgInvitation(ctx context.Context, arg DeleteOrgInvitati
 	return q.db.ExecContext(ctx, deleteOrgInvitation, arg.ID, arg.OrgID)
 }
 
-const deleteOrgMember = `-- name: DeleteOrgMember :exec
+const deleteOrgMember = `-- name: DeleteOrgMember :execrows
 DELETE FROM org_members WHERE org_id = $1 AND user_id = $2
 `
 
@@ -211,9 +211,12 @@ type DeleteOrgMemberParams struct {
 	UserID uuid.UUID
 }
 
-func (q *Queries) DeleteOrgMember(ctx context.Context, arg DeleteOrgMemberParams) error {
-	_, err := q.db.ExecContext(ctx, deleteOrgMember, arg.OrgID, arg.UserID)
-	return err
+func (q *Queries) DeleteOrgMember(ctx context.Context, arg DeleteOrgMemberParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, deleteOrgMember, arg.OrgID, arg.UserID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
 }
 
 const getInvitationByToken = `-- name: GetInvitationByToken :one

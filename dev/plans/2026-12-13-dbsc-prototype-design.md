@@ -8,7 +8,7 @@ This is the one-day prototype that the device-binding design spike asks for befo
 
 Settle, against real Chrome on this Windows host, the points the specification drafts and documentation leave open, so the implementation plan rests on observed behaviour. The prototype is a throwaway test site, not CVErt Ops code: it exercises the protocol and the lifecycle rules of the design spike, and its result is a findings document.
 
-## Environment (observed 2026-12-13, about 22:30 UTC)
+## Environment (observed 2026-12-13, about 22:10 UTC)
 
 - **TPM:** present, version 2.0, AMD firmware TPM (manufacturer version 6.33.0.6), initialized and ready (`tpmtool getdeviceinformation`). Whether it supports ECDSA P-256 for Chrome's key provider is a prototype question (Q4).
 - **Chrome:** 158.0.8127.109 at `C:\Program Files\Google\Chrome\Application\chrome.exe`. Edge 159.0.4402.55.

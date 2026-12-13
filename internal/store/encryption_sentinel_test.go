@@ -7,9 +7,9 @@ import (
 	"context"
 	"crypto/rand"
 	"errors"
-	"strings"
 	"testing"
 
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/scarson/cvert-ops/internal/crypto"
 	"github.com/scarson/cvert-ops/internal/store"
 	"github.com/scarson/cvert-ops/internal/testutil"
@@ -233,8 +233,9 @@ func TestEnsureEncryptionSentinel_DatabaseErrorIsNotAKeyMismatch(t *testing.T) {
 	if errors.Is(err, store.ErrEncryptionSentinelUndecryptable) {
 		t.Errorf("a database error was reported as a key mismatch: %v", err)
 	}
-	if !strings.Contains(err.Error(), "system_settings") {
-		t.Errorf("error %q does not carry the database error", err)
+	var pgErr *pgconn.PgError
+	if !errors.As(err, &pgErr) || pgErr.Code != "42P01" {
+		t.Errorf("error %q does not carry the database error undefined_table (42P01)", err)
 	}
 }
 

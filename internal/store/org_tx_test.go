@@ -430,7 +430,10 @@ func TestGroupMember_RLSFailClosed(t *testing.T) {
 	org := s.MustCreateOrg(t, ctx, "GMemberRLS1")
 	grp := s.MustCreateGroup(t, ctx, org.ID, "rls-gm-group", "")
 	user := s.MustCreateUser(t, ctx, "gmrlsuser@example.com", "GMRLSUser", "", 0)
-	_ = s.AddGroupMember(ctx, org.ID, grp.ID, user.ID)
+	if err := s.CreateOrgMember(ctx, org.ID, user.ID, "member"); err != nil {
+		t.Fatalf("CreateOrgMember: %v", err)
+	}
+	mustAddGroupMember(t, s.Store, org.ID, grp.ID, user.ID)
 
 	conn, err := s.AppStore.Pool().Acquire(ctx)
 	if err != nil {
@@ -460,8 +463,14 @@ func TestListGroupMembers_AppStoreRLS(t *testing.T) {
 	grp2 := s.MustCreateGroup(t, ctx, org2.ID, "team-b", "")
 	user1 := s.MustCreateUser(t, ctx, "gmrlsuser2a@example.com", "GMRLSUser2a", "", 0)
 	user2 := s.MustCreateUser(t, ctx, "gmrlsuser2b@example.com", "GMRLSUser2b", "", 0)
-	_ = s.AddGroupMember(ctx, org1.ID, grp1.ID, user1.ID)
-	_ = s.AddGroupMember(ctx, org2.ID, grp2.ID, user2.ID)
+	if err := s.CreateOrgMember(ctx, org1.ID, user1.ID, "member"); err != nil {
+		t.Fatalf("CreateOrgMember(user1): %v", err)
+	}
+	if err := s.CreateOrgMember(ctx, org2.ID, user2.ID, "member"); err != nil {
+		t.Fatalf("CreateOrgMember(user2): %v", err)
+	}
+	mustAddGroupMember(t, s.Store, org1.ID, grp1.ID, user1.ID)
+	mustAddGroupMember(t, s.Store, org2.ID, grp2.ID, user2.ID)
 
 	members, err := s.AppStore.ListGroupMembers(ctx, org1.ID, grp1.ID)
 	if err != nil {

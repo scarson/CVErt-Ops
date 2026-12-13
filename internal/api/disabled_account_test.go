@@ -309,8 +309,8 @@ func TestForgotPassword_DisabledAccountGetsNoToken(t *testing.T) {
 	}
 }
 
-// A reset token issued before the account was disabled must not set a
-// password or issue a pending sign-in token.
+// A disabled account's reset token, such as one issued before the disable,
+// must not set a password or issue a pending sign-in token.
 func TestResetPassword_RefusesDisabledAccount(t *testing.T) {
 	t.Parallel()
 	db, ts := newPasswordResetServer(t)

@@ -9,6 +9,7 @@ cd "$(dirname "$0")/.."
 work="$(mktemp -d)"
 https_port=18443
 http_port=18080
+hsts_max_age=600
 
 cat > "$work/smoke.env" <<EOF
 POSTGRES_PASSWORD=$(openssl rand -hex 32)
@@ -17,6 +18,7 @@ JWT_SECRET=$(openssl rand -hex 32)
 CADDY_HOST=localhost
 CADDY_HTTP_PORT=$http_port
 CADDY_HTTPS_PORT=$https_port
+HSTS_MAX_AGE=$hsts_max_age
 EXTERNAL_URL=https://localhost:$https_port
 FEED_SCHEDULER_ENABLED=false
 REGISTRATION_MODE=open
@@ -80,6 +82,17 @@ root="$(curl -sk "$base/")"
 case "$root" in
     *'id="app"'*) echo "ok: the image serves the built web UI" ;;
     *) fail "/ does not serve the built web UI: ${root:0:200}" ;;
+esac
+
+# Header names are case-insensitive; curl prints them as received, Caddy's HTTP/2 in lower case.
+headers="$(curl -sk -o /dev/null -D - "$base/" | tr -d '\r')"
+case "$(printf '%s\n' "$headers" | grep -i '^strict-transport-security:' || true)" in
+    *"max-age=$hsts_max_age") echo "ok: Caddy sends Strict-Transport-Security with HSTS_MAX_AGE" ;;
+    *) fail "Strict-Transport-Security through Caddy is not max-age=$hsts_max_age: $headers" ;;
+esac
+case "$(printf '%s\n' "$headers" | grep -i '^content-security-policy:' || true)" in
+    *"script-src 'self';"*) echo "ok: the web UI is served with a Content-Security-Policy" ;;
+    *) fail "/ has no Content-Security-Policy: $headers" ;;
 esac
 
 # Metrics listen on their own port; on the main port this path gets the web UI's fallback page.

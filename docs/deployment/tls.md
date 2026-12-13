@@ -2,6 +2,8 @@
 
 CVErt Ops relies on a reverse proxy for TLS termination. This document covers common configurations.
 
+The Go server never terminates TLS, so it does not send `Strict-Transport-Security` (HSTS). The proxy that terminates TLS must send it. The bundled Caddy configuration does (see `HSTS_MAX_AGE` below). With any other proxy, set the header there, for example `add_header Strict-Transport-Security "max-age=31536000" always;` in nginx, or the equivalent setting of your load balancer. The Go server sends the other security headers itself, including the `Content-Security-Policy` the web UI runs under.
+
 ## Option 1: Caddy (Recommended)
 
 Caddy is included in the Docker Compose setup and provides automatic TLS via Let's Encrypt.
@@ -13,7 +15,10 @@ Caddy is included in the Docker Compose setup and provides automatic TLS via Let
 ```bash
 CADDY_HOST=cvert.example.com
 EXTERNAL_URL=https://cvert.example.com
+HSTS_MAX_AGE=31536000
 ```
+
+`HSTS_MAX_AGE` sets the `max-age` of the `Strict-Transport-Security` header Caddy sends. Caddy does not add HSTS on its own. The default is `0`, for `localhost`: HSTS on `localhost` would force HTTPS on every other local development server in the browser. Set `31536000` (one year) for a real domain. `includeSubDomains` and `preload` are not sent, because they affect hosts the operator may not control.
 
 2. Start with the production overlay:
 

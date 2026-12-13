@@ -789,6 +789,43 @@ func TestRefreshGraceWindow_ResignsReplacement(t *testing.T) {
 	}
 }
 
+// TestRefreshGraceWindow_VersionMismatch covers a used token presented inside the
+// grace window after the user's token_version changed (logout-all or a password
+// change): the replacement no longer matches the user's version, so the refresh
+// answers 401 and does not sign an access token at the new version.
+func TestRefreshGraceWindow_VersionMismatch(t *testing.T) {
+	t.Parallel()
+	db := testutil.NewTestDB(t)
+	ctx := context.Background()
+	_, ts := newRegisterServer(t, db, "open")
+
+	userID, tokenA, _, version := loginForRefresh(t, ctx, db, ts, "grace-version@example.com")
+	toB, err := postRefresh(ctx, ts.Client(), ts.URL, tokenA)
+	if err != nil || toB.status != http.StatusOK {
+		t.Fatalf("refresh A: status=%d err=%v", toB.status, err)
+	}
+	jtiB := refreshTokenJTI(t, toB.refreshToken)
+	if _, err := db.IncrementTokenVersion(ctx, userID); err != nil {
+		t.Fatalf("increment token version: %v", err)
+	}
+	before := userRefreshJTIs(t, ctx, db, userID)
+
+	res, err := postRefresh(ctx, ts.Client(), ts.URL, tokenA)
+	if err != nil {
+		t.Fatalf("grace refresh: %v", err)
+	}
+	if res.status != http.StatusUnauthorized || len(res.setCookies) != 0 {
+		t.Errorf("grace refresh after a version change: status=%d cookies=%q, want 401 with no cookies", res.status, res.setCookies)
+	}
+	assertRefreshTokenUnused(t, ctx, db, jtiB)
+	if after := userRefreshJTIs(t, ctx, db, userID); !maps.Equal(after, before) {
+		t.Errorf("refresh token rows = %v, want %v (nothing stored)", after, before)
+	}
+	if v := userTokenVersion(t, ctx, db, userID); v != version+1 {
+		t.Errorf("token_version = %d, want %d (incremented once, by the test)", v, version+1)
+	}
+}
+
 // TestRefreshGraceWindow_ReplacementAlreadyConsumed covers the end state of a grace
 // refresh racing a normal refresh of the replacement B: B was consumed into C. The
 // original token A, presented inside the window, has no usable replacement and gets

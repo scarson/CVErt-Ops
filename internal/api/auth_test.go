@@ -810,6 +810,61 @@ func TestRefreshGraceWindow_ResignsReplacement(t *testing.T) {
 	}
 }
 
+// TestRefreshGraceWindow_Boundary covers the length of the grace window: a used
+// token presented 25 seconds after its use re-signs its replacement, and one
+// presented 35 seconds after its use takes the theft branch and revokes every
+// session of the user.
+func TestRefreshGraceWindow_Boundary(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name        string
+		usedAgo     string
+		wantStatus  int
+		wantRevoked bool
+	}{
+		{name: "inside", usedAgo: "25 seconds", wantStatus: http.StatusOK},
+		{name: "outside", usedAgo: "35 seconds", wantStatus: http.StatusUnauthorized, wantRevoked: true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			db := testutil.NewTestDB(t)
+			ctx := context.Background()
+			_, ts := newRegisterServer(t, db, "open")
+
+			userID, tokenA, jtiA, version := loginForRefresh(t, ctx, db, ts, "grace-boundary-"+tc.name+"@example.com")
+			first, err := postRefresh(ctx, ts.Client(), ts.URL, tokenA)
+			if err != nil || first.status != http.StatusOK {
+				t.Fatalf("first refresh: status=%d err=%v", first.status, err)
+			}
+			jtiB := refreshTokenJTI(t, first.refreshToken)
+			if _, err := db.DB().ExecContext(ctx,
+				"UPDATE refresh_tokens SET used_at = now() - $1::interval WHERE jti = $2",
+				tc.usedAgo, jtiA); err != nil {
+				t.Fatalf("backdate used_at: %v", err)
+			}
+
+			res, err := postRefresh(ctx, ts.Client(), ts.URL, tokenA)
+			if err != nil {
+				t.Fatalf("refresh with token A used %s ago: %v", tc.usedAgo, err)
+			}
+			if res.status != tc.wantStatus {
+				t.Fatalf("refresh with token A used %s ago: status=%d, want %d", tc.usedAgo, res.status, tc.wantStatus)
+			}
+			if tc.wantStatus == http.StatusOK {
+				assertRefreshCookieFor(t, ctx, db, res, jtiB)
+			}
+			wantVersion := version
+			if tc.wantRevoked {
+				wantVersion = version + 1
+			}
+			if v := userTokenVersion(t, ctx, db, userID); v != wantVersion {
+				t.Errorf("token_version = %d, want %d", v, wantVersion)
+			}
+		})
+	}
+}
+
 // TestRefreshGraceWindow_VersionMismatch covers a used token presented inside the
 // grace window after the user's token_version changed (logout-all or a password
 // change): the replacement no longer matches the user's version, so the refresh

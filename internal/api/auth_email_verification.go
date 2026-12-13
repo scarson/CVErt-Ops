@@ -97,8 +97,10 @@ func (srv *Server) resendVerificationHandler(ctx context.Context, input *resendV
 	if input.AccessToken == "" {
 		return nil, huma.Error401Unauthorized("authentication required")
 	}
+	// A token whose account is disabled or at another token_version is
+	// refused like an invalid token.
 	claims, err := auth.ParseAccessToken(input.AccessToken, srv.jwtSecret(), srv.jwtPreviousSecretBytes())
-	if err != nil {
+	if err != nil || !srv.accessTokenAccountActive(ctx, claims) {
 		return nil, huma.Error401Unauthorized("invalid or expired access token")
 	}
 

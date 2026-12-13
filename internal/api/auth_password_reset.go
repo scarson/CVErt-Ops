@@ -92,11 +92,13 @@ func (srv *Server) forgotPasswordHandler(ctx context.Context, input *forgotPassw
 		return out, nil
 	}
 
-	// Unknown user or OAuth-only account — return identical 200.
+	// Unknown user, OAuth-only account or disabled account — return identical
+	// 200. A disabled account gets no reset token: resetPasswordHandler would
+	// refuse it.
 	// Burn a small amount of CPU (token gen + hash) to normalize timing against
 	// the token-creation path. The significant gap (SMTP) is eliminated by
 	// making email delivery async on all paths.
-	if user == nil || !user.PasswordHash.Valid {
+	if user == nil || !user.PasswordHash.Valid || user.DisabledAt.Valid {
 		dummyBytes := make([]byte, 32)
 		_, _ = rand.Read(dummyBytes)
 		_ = sha256.Sum256(dummyBytes)
@@ -207,6 +209,18 @@ func (srv *Server) resetPasswordHandler(ctx context.Context, input *resetPasswor
 		return nil, huma.Error500InternalServerError("internal error")
 	}
 	if tok == nil {
+		return nil, huma.Error400BadRequest("invalid or expired reset token")
+	}
+
+	// A token issued before the account was disabled is refused like an
+	// invalid one: no password is set and no pending sign-in is issued. The
+	// token stays consumed.
+	owner, err := srv.store.GetUserByID(ctx, tok.UserID)
+	if err != nil {
+		slog.ErrorContext(ctx, "reset-password: get user", "error", err)
+		return nil, huma.Error500InternalServerError("internal error")
+	}
+	if owner == nil || owner.DisabledAt.Valid {
 		return nil, huma.Error400BadRequest("invalid or expired reset token")
 	}
 

@@ -544,6 +544,40 @@ func TestEncryptionSentinelCheck_NoSentinel_Warn(t *testing.T) {
 	}
 }
 
+// TestEncryptionSentinelCheck_StoredSentinel checks the doctor against a sentinel
+// written the way serve and worker write it at startup.
+func TestEncryptionSentinelCheck_StoredSentinel(t *testing.T) {
+	t.Parallel()
+	db := testutil.NewTestDB(t)
+	ctx := context.Background()
+	writtenWith := [32]byte{1}
+	other := [32]byte{2}
+	if err := db.AppStore.EnsureEncryptionSentinel(ctx, writtenWith, [32]byte{}); err != nil {
+		t.Fatalf("EnsureEncryptionSentinel: %v", err)
+	}
+
+	cases := map[string]struct {
+		key, previous [32]byte
+		want          string
+	}{
+		"key it was written with":            {key: writtenWith, want: StatusPass},
+		"written with the previous key":      {key: other, previous: writtenWith, want: StatusPass},
+		"other key, no previous key":         {key: other, want: StatusFail},
+		"other key and other previous key":   {key: other, previous: [32]byte{3}, want: StatusFail},
+		"previous key only matches as first": {key: writtenWith, previous: other, want: StatusPass},
+	}
+	for name, tc := range cases {
+		c := &EncryptionSentinelCheck{DB: db.Pool(), Key: tc.key, PreviousKey: tc.previous}
+		status, msg, err := c.Run(ctx)
+		if err != nil {
+			t.Fatalf("%s: unexpected error: %v", name, err)
+		}
+		if status != tc.want {
+			t.Errorf("%s: status = %q, want %q; message: %s", name, status, tc.want, msg)
+		}
+	}
+}
+
 // ── stub helpers ─────────────────────────────────────────────────────────────
 
 type stubCheck struct {

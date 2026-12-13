@@ -522,7 +522,29 @@ describe('refresh across tabs', () => {
 
     await vi.advanceTimersByTimeAsync(1)
     expect((await result).status).toBe(401)
-    expect(backend.calls).toEqual([])
+    // One read-only probe after giving up the wait; no refresh alongside the holder.
+    expect(backend.calls).toEqual(['/api/v1/auth/me'])
+  })
+
+  it('uses a refresh that another tab finished while this tab waited too long', async () => {
+    vi.useFakeTimers()
+    const locks = installLocks()
+    const backend = sharedBackend()
+    backend.releaseRefresh()
+    globalThis.fetch = backend.fetchMock
+
+    // Another tab refreshed under the lock, then stopped before releasing it.
+    void locks.request('cvert-ops-refresh', {}, async () => {
+      await fetch('/api/v1/auth/refresh', { method: 'POST' })
+      return new Promise<never>(() => {})
+    })
+
+    const tab = await openTab()
+    const result = tab('/cves')
+    await vi.advanceTimersByTimeAsync(45_000)
+
+    expect((await result).status).toBe(200)
+    expect(backend.calls).toEqual(['/api/v1/auth/refresh', '/api/v1/auth/me', '/api/v1/cves'])
   })
 
   it('does not time out a refresh when the browser has no Web Locks API', async () => {

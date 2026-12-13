@@ -37,9 +37,11 @@ function networkErrorResponse(): Response {
 // request in one tab does not keep the other tabs from refreshing.
 const LOCKED_REQUEST_TIMEOUT_MS = 15_000
 
-// Bounds the wait for the cross-tab refresh lock. It exceeds the longest time a
-// working holder keeps the lock (two requests of LOCKED_REQUEST_TIMEOUT_MS), so it
-// only ends a wait on a holder whose timers are not running, such as a suspended tab.
+// Bounds the total wait for the cross-tab refresh lock, across every holder queued
+// ahead of this tab. It exceeds the longest time one working holder keeps the lock
+// (two requests of LOCKED_REQUEST_TIMEOUT_MS), so it ends a wait behind a holder
+// whose timers are not running, such as a suspended tab, and can also end a wait
+// behind several slow holders.
 const LOCK_WAIT_TIMEOUT_MS = 45_000
 
 // Sends a request and reports whether it succeeded. It calls fetch directly so a
@@ -80,8 +82,9 @@ const REFRESH_LOCK = 'cvert-ops-refresh'
 // window (PLAN.md §7.1, refresh token rotation and reuse detection).
 //
 // The lock callback never rejects. A wait that outlasts LOCK_WAIT_TIMEOUT_MS
-// rejects with AbortError and reports failure, so this tab does not refresh
-// alongside a holder that may still be refreshing. Any other rejection means the
+// rejects with AbortError; the tab then only checks the session, which another
+// tab may have refreshed meanwhile, and does not refresh alongside a holder that
+// may still be refreshing. Any other rejection means the
 // lock manager refused the request (for example a SecurityError in an opaque
 // origin), and the tab refreshes without it.
 async function refreshAcrossTabs(): Promise<boolean> {
@@ -99,7 +102,7 @@ async function refreshAcrossTabs(): Promise<boolean> {
       )
     })
   } catch {
-    return wait.signal.aborted ? false : refreshTokens()
+    return wait.signal.aborted ? sessionIsValid(LOCKED_REQUEST_TIMEOUT_MS) : refreshTokens()
   } finally {
     clearTimeout(timer)
   }

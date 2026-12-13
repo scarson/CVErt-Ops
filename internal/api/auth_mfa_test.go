@@ -3283,28 +3283,25 @@ func TestTOTPConfirm_SecondEnrollment_NoRecoveryCodes(t *testing.T) {
 		t.Fatalf("GenerateRecoveryCodes: %v", err)
 	}
 
-	// Login (no MFA pending because methods exist but user hasn't done MFA challenge).
-	// Actually, user has email_otp enrolled so login gives pending token.
-	loginResp := doLogin(t, ctx, ts, "secondenroll@example.com", "test-password-1234")
-	cookies := loginResp.Cookies()
-	loginResp.Body.Close() //nolint:errcheck,gosec
-
-	// We need an access_token to set up TOTP. If login gave a pending token,
-	// we need to verify MFA first. Check if access_token was issued.
-	var accessCookies []*http.Cookie
-	hasAccess := false
-	for _, c := range cookies {
-		if c.Name == "access_token" && c.Value != "" {
-			hasAccess = true
-			accessCookies = []*http.Cookie{c}
-		}
+	// The user has email_otp enrolled, so sign-in leaves an MFA challenge
+	// pending. Complete it with an email code to get an access token.
+	pending := pendingCookie(t, ctx, ts, "secondenroll@example.com", "test-password-1234")
+	challengeResp := doSessionRequest(t, ctx, ts, http.MethodPost, "/api/v1/auth/mfa/challenge",
+		`{"method":"email_otp"}`, []*http.Cookie{pending})
+	challengeResp.Body.Close() //nolint:errcheck,gosec
+	if challengeResp.StatusCode != http.StatusOK {
+		t.Fatalf("challenge: got %d, want 200", challengeResp.StatusCode)
 	}
-
-	if !hasAccess {
-		// User has MFA enrolled, must verify to get access token.
-		// Skip this test path as it requires completing the full email OTP flow.
-		t.Skip("email OTP verification flow needed — skipping second enrollment test")
+	// The emailed code is stored only as a hash, so the test stores a newer
+	// code it knows; verification checks the newest active code.
+	emailCode := knownEmailCode(t, ctx, srv, userID)
+	verifyResp := doSessionRequest(t, ctx, ts, http.MethodPost, "/api/v1/auth/mfa/verify",
+		fmt.Sprintf(`{"method":"email_otp","code":%q}`, emailCode), []*http.Cookie{pending})
+	verifyResp.Body.Close() //nolint:errcheck,gosec
+	if verifyResp.StatusCode != http.StatusOK {
+		t.Fatalf("verify: got %d, want 200", verifyResp.StatusCode)
 	}
+	accessCookies := authedCookies(t, verifyResp)
 
 	// Start TOTP setup.
 	setupReq := authedRequest(t, ctx, http.MethodPost, ts.URL+"/api/v1/auth/mfa/totp/setup", "", accessCookies)

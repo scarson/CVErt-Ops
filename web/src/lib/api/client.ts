@@ -155,19 +155,52 @@ export function setOrgAccessHandler(handler: ((orgId: string, suspended: boolean
 // The org ID in an /api/v1/orgs/{org_id}/... request path.
 const ORG_PATH = /\/api\/v1\/orgs\/([0-9a-f-]{36})(?:\/|$)/i
 
+// Requests are numbered as they start. Per org, only a response to a request that
+// started after the last one reported (or after the app's own change, see
+// noteOrgSuspensionChanged) is reported, so a slow older response cannot undo a newer one.
+let requestCount = 0
+const requestNumbers = new Map<string, number>()
+const lastReported = new Map<string, number>()
+
+// Records that the app changed the org's suspension itself (a site admin's toggle):
+// responses to requests already in flight no longer describe it.
+export function noteOrgSuspensionChanged(orgId: string) {
+  lastReported.set(orgId, requestCount)
+}
+
+function orgIdOf(request: Request): string | undefined {
+  return ORG_PATH.exec(new URL(request.url, 'http://localhost').pathname)?.[1]
+}
+
 // Reports each org-scoped response to the org-access handler: a 403 org_suspended
 // means the org is suspended, and any success means it is not.
 export const orgAccessMiddleware: Middleware = {
-  async onResponse({ request, response }) {
-    if (!orgAccessHandler) return response
-    const orgId = ORG_PATH.exec(new URL(request.url, 'http://localhost').pathname)?.[1]
-    if (!orgId) return response
-    if (response.ok) {
-      orgAccessHandler(orgId, false)
-    } else if (response.status === 403 && (await responseProblemType(response)) === PROBLEM_ORG_SUSPENDED) {
-      orgAccessHandler(orgId, true)
+  onRequest({ request, id }) {
+    if (orgIdOf(request)) {
+      requestNumbers.set(id, ++requestCount)
     }
+    return undefined
+  },
+  async onResponse({ request, response, id }) {
+    const orgId = orgIdOf(request)
+    const number = requestNumbers.get(id)
+    requestNumbers.delete(id)
+    if (!orgAccessHandler || !orgId || number === undefined) return response
+    if (number <= (lastReported.get(orgId) ?? 0)) return response
+    let suspended: boolean
+    if (response.ok) {
+      suspended = false
+    } else if (response.status === 403 && (await responseProblemType(response)) === PROBLEM_ORG_SUSPENDED) {
+      suspended = true
+    } else {
+      return response
+    }
+    lastReported.set(orgId, number)
+    orgAccessHandler(orgId, suspended)
     return response
+  },
+  onError({ id }) {
+    requestNumbers.delete(id)
   },
 }
 

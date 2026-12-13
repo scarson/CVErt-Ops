@@ -3,7 +3,7 @@
 
 <script setup lang="ts">
 import { ref, onMounted } from 'vue'
-import client from '@/lib/api/client'
+import client, { noteOrgSuspensionChanged } from '@/lib/api/client'
 import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
 import {
@@ -136,6 +136,7 @@ async function setSuspended(org: OrgEntry, suspend: boolean) {
       orgs.value = orgs.value.map((o) =>
         o.id === org.id ? { ...o, suspended_at: data.suspended_at } : o,
       )
+      noteOrgSuspensionChanged(org.id)
       auth.setOrgSuspended(org.id, !!data.suspended_at)
       toast.success(suspend ? 'Organization suspended' : 'Organization unsuspended')
     } else {

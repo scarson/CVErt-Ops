@@ -247,15 +247,15 @@ func TestCleanupNotificationDeliveries_OrgFilter(t *testing.T) {
 
 	// Insert old deliveries for both orgs.
 	if _, err := db.Pool().Exec(ctx,
-		`INSERT INTO notification_deliveries (org_id, rule_id, channel_id, payload, created_at, kind)
-		 VALUES ($1, $2, $3, '[]', $4, 'alert')`,
+		`INSERT INTO notification_deliveries (org_id, rule_id, channel_id, payload, created_at, kind, status)
+		 VALUES ($1, $2, $3, '[]', $4, 'alert', 'succeeded')`,
 		org1.ID, ruleID1, chanID1, oldTime,
 	); err != nil {
 		t.Fatalf("seed delivery org1: %v", err)
 	}
 	if _, err := db.Pool().Exec(ctx,
-		`INSERT INTO notification_deliveries (org_id, rule_id, channel_id, payload, created_at, kind)
-		 VALUES ($1, $2, $3, '[]', $4, 'alert')`,
+		`INSERT INTO notification_deliveries (org_id, rule_id, channel_id, payload, created_at, kind, status)
+		 VALUES ($1, $2, $3, '[]', $4, 'alert', 'succeeded')`,
 		org2.ID, ruleID2, chanID2, oldTime,
 	); err != nil {
 		t.Fatalf("seed delivery org2: %v", err)

@@ -5,9 +5,10 @@ import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { mount, flushPromises } from '@vue/test-utils'
 
 // vi.mock factories are hoisted above the file's other statements, so what they use is too.
-const { mockGet, mockPatch, passthrough } = vi.hoisted(() => ({
+const { mockGet, mockPatch, mockNoteChanged, passthrough } = vi.hoisted(() => ({
   mockGet: vi.fn<(...args: unknown[]) => unknown>(),
   mockPatch: vi.fn<(...args: unknown[]) => unknown>(),
+  mockNoteChanged: vi.fn<(orgId: string) => void>(),
   passthrough: { template: '<div><slot /></div>' },
 }))
 
@@ -16,6 +17,7 @@ vi.mock('@/lib/api/client', () => ({
     GET: (...args: unknown[]) => mockGet(...args),
     PATCH: (...args: unknown[]) => mockPatch(...args),
   },
+  noteOrgSuspensionChanged: (orgId: string) => mockNoteChanged(orgId),
 }))
 
 vi.mock('vue-sonner', () => ({
@@ -165,6 +167,8 @@ describe('AdminOrgsView suspend toggle', () => {
     await wrapper.get('[data-testid="confirm-suspend-btn"]').trigger('click')
     await flushPromises()
     expect(auth.activeOrg?.suspended).toBe(true)
+    // Responses to requests already in flight no longer describe the org.
+    expect(mockNoteChanged).toHaveBeenCalledWith('org-1')
 
     mockPatch.mockResolvedValueOnce({ data: { suspended_at: null }, error: undefined })
     await buttonWithText(wrapper, 'Unsuspend').trigger('click')

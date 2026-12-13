@@ -2336,6 +2336,48 @@ func TestChunkedDelivery_RejectsEmptyDestination(t *testing.T) {
 	}
 }
 
+// TestOrphanedAlertEvents_SkipsSupersededEvent checks that recovery leaves out an event
+// whose CVE has fired again for the rule at a newer material hash. Recovery builds its
+// payload from the CVE's current row, so fanning the older event out would send the
+// newer version, which may have been recorded with delivery suppressed (while the org
+// was suspended) or has fanned out through its own event.
+func TestOrphanedAlertEvents_SkipsSupersededEvent(t *testing.T) {
+	t.Parallel()
+	s := testutil.NewTestDB(t)
+	ctx := context.Background()
+
+	orgID, ruleID, _ := setupDeliveryFixture(t, s, ctx, "superseded")
+	insertAlertEventBackdated(t, s, ctx, orgID, ruleID, "CVE-2024-0092", 10*time.Minute)
+
+	isOrphaned := func() bool {
+		t.Helper()
+		orphaned, err := s.OrphanedAlertEvents(ctx, 100)
+		if err != nil {
+			t.Fatalf("OrphanedAlertEvents: %v", err)
+		}
+		for _, row := range orphaned {
+			if row.OrgID == orgID && row.RuleID == ruleID && row.CveID == "CVE-2024-0092" {
+				return true
+			}
+		}
+		return false
+	}
+	if !isOrphaned() {
+		t.Fatalf("event without a delivery not returned for recovery")
+	}
+
+	// The CVE fires again at a newer hash, recorded with delivery suppressed.
+	if _, err := s.DB().ExecContext(ctx, `
+		INSERT INTO alert_events (org_id, rule_id, cve_id, material_hash, last_match_state, suppress_delivery, first_fired_at, last_fired_at, feed_seq)
+		VALUES ($1, $2, 'CVE-2024-0092', 'newer-hash', true, true, now() - interval '1 minute', now() - interval '1 minute', nextval('alert_event_feed_seq'))`,
+		orgID, ruleID); err != nil {
+		t.Fatalf("insert newer event: %v", err)
+	}
+	if isOrphaned() {
+		t.Errorf("superseded event returned for recovery")
+	}
+}
+
 // TestOrphanedAlertEvents_SkipsSuspendedOrg checks that recovery leaves a suspended
 // org's events alone: its deliveries are held pending, and re-fanning an event into a
 // held open batch on every recovery pass would append it again each time.

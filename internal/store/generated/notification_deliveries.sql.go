@@ -357,6 +357,12 @@ WHERE ae.suppress_delivery = false
   -- would append them to a held open batch on every pass. Recovery resumes on unsuspend.
   AND NOT EXISTS (SELECT 1 FROM organizations o
                   WHERE o.id = ae.org_id AND o.suspended_at IS NOT NULL)
+  -- Recovery builds its payload from the CVE's current row, so an event the CVE has
+  -- since fired past (a newer material hash, fanned out by its own event or recorded
+  -- with delivery suppressed) is not recovered.
+  AND NOT EXISTS (SELECT 1 FROM alert_events newer
+                  WHERE newer.org_id = ae.org_id AND newer.rule_id = ae.rule_id
+                    AND newer.cve_id = ae.cve_id AND newer.last_fired_at > ae.last_fired_at)
   AND NOT EXISTS (
       SELECT 1
       FROM notification_deliveries nd

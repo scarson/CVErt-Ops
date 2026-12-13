@@ -632,6 +632,129 @@ describe('password-change-required middleware', () => {
   })
 })
 
+describe('org-access middleware', () => {
+  const orgID = '11111111-2222-3333-4444-555555555555'
+  let originalFetch: typeof globalThis.fetch
+
+  beforeEach(() => {
+    originalFetch = globalThis.fetch
+  })
+
+  afterEach(async () => {
+    globalThis.fetch = originalFetch
+    const { setOrgAccessHandler } = await import('../client')
+    setOrgAccessHandler(null)
+    vi.restoreAllMocks()
+  })
+
+  function problemResponse(status: number, type: string) {
+    return new Response(JSON.stringify({ type, status, detail: 'x' }), {
+      status,
+      headers: { 'Content-Type': 'application/problem+json' },
+    })
+  }
+
+  it('reports the org suspended on a 403 org_suspended problem', async () => {
+    const { setOrgAccessHandler } = await import('../client')
+    const handler = vi.fn<(orgId: string, suspended: boolean) => void>()
+    setOrgAccessHandler(handler)
+
+    const finish = await startRequest('suspended-403', `http://localhost/api/v1/orgs/${orgID}/watchlists`)
+    const result = (await finish(problemResponse(403, 'urn:cvert:error:org_suspended'))) as Response
+
+    expect(handler).toHaveBeenCalledWith(orgID, true)
+    expect(await result.json()).toMatchObject({ type: 'urn:cvert:error:org_suspended' })
+  })
+
+  it('reports the org not suspended on a successful org-scoped response', async () => {
+    const { setOrgAccessHandler } = await import('../client')
+    const handler = vi.fn<(orgId: string, suspended: boolean) => void>()
+    setOrgAccessHandler(handler)
+
+    const finish = await startRequest('success-200', `http://localhost/api/v1/orgs/${orgID}`)
+    await finish(new Response('{}', { status: 200 }))
+
+    expect(handler).toHaveBeenCalledWith(orgID, false)
+  })
+
+  it('reports nothing for other 403 problems or routes outside an org', async () => {
+    const { orgAccessMiddleware, setOrgAccessHandler } = await import('../client')
+    const handler = vi.fn<(orgId: string, suspended: boolean) => void>()
+    setOrgAccessHandler(handler)
+
+    await orgAccessMiddleware.onResponse!({
+      ...middlewareParams(new Request(`http://localhost/api/v1/orgs/${orgID}/watchlists`)),
+      response: problemResponse(403, 'urn:cvert:error:tier-limit'),
+    })
+    await orgAccessMiddleware.onResponse!({
+      ...middlewareParams(new Request('http://localhost/api/v1/cves')),
+      response: new Response('{}', { status: 200 }),
+    })
+
+    expect(handler).not.toHaveBeenCalled()
+  })
+
+  // Runs a request through the middleware: onRequest when it starts, onResponse when it ends.
+  async function startRequest(id: string, url: string) {
+    const { orgAccessMiddleware } = await import('../client')
+    const request = new Request(url)
+    const params = { ...middlewareParams(request), id }
+    await orgAccessMiddleware.onRequest!(params)
+    return (response: Response) => orgAccessMiddleware.onResponse!({ ...params, response })
+  }
+
+  it('ignores a response to a request that started before one already reported', async () => {
+    const { setOrgAccessHandler } = await import('../client')
+    const handler = vi.fn<(orgId: string, suspended: boolean) => void>()
+    setOrgAccessHandler(handler)
+    const url = `http://localhost/api/v1/orgs/${orgID}/watchlists`
+
+    const finishOlder = await startRequest('older', url)
+    const finishNewer = await startRequest('newer', url)
+    await finishNewer(problemResponse(403, 'urn:cvert:error:org_suspended'))
+    await finishOlder(new Response('{}', { status: 200 }))
+
+    expect(handler.mock.calls).toEqual([[orgID, true]])
+  })
+
+  it('ignores responses to requests that started before the app changed the suspension itself', async () => {
+    const { setOrgAccessHandler, noteOrgSuspensionChanged } = await import('../client')
+    const handler = vi.fn<(orgId: string, suspended: boolean) => void>()
+    setOrgAccessHandler(handler)
+    const url = `http://localhost/api/v1/orgs/${orgID}/watchlists`
+
+    const finishInFlight = await startRequest('in-flight', url)
+    noteOrgSuspensionChanged(orgID)
+    await finishInFlight(new Response('{}', { status: 200 }))
+    expect(handler).not.toHaveBeenCalled()
+
+    const finishLater = await startRequest('later', url)
+    await finishLater(new Response('{}', { status: 200 }))
+    expect(handler.mock.calls).toEqual([[orgID, false]])
+  })
+
+  it('sees the suspension when it answers the retry after a token refresh', async () => {
+    const { default: client, setOrgAccessHandler } = await import('../client')
+    const handler = vi.fn<(orgId: string, suspended: boolean) => void>()
+    setOrgAccessHandler(handler)
+    // The refresh and the retried request go through the global fetch.
+    const globalFetch = vi.fn<typeof fetch>()
+    globalFetch.mockResolvedValueOnce(new Response('', { status: 200 }))
+    globalFetch.mockResolvedValueOnce(problemResponse(403, 'urn:cvert:error:org_suspended'))
+    globalThis.fetch = globalFetch
+    const firstFetch = vi.fn<typeof fetch>(() => Promise.resolve(new Response('unauthorized', { status: 401 })))
+
+    const { response } = await client.GET('/orgs/{org_id}/watchlists', {
+      baseUrl: 'http://localhost/api/v1',
+      fetch: firstFetch,
+      params: { path: { org_id: orgID } },
+    })
+
+    expect(response.status).toBe(403)
+    expect(handler).toHaveBeenCalledWith(orgID, true)
+  })
+})
+
 describe('network error handling', () => {
   // Node's Request rejects the client's relative base URL, so tests pass an absolute one.
   const baseUrl = 'http://localhost/api/v1'

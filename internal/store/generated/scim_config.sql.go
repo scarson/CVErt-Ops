@@ -7,6 +7,7 @@ package store
 
 import (
 	"context"
+	"time"
 
 	"github.com/google/uuid"
 )
@@ -104,12 +105,29 @@ func (q *Queries) GetSCIMConfigBySSOConnectionID(ctx context.Context, ssoConnect
 }
 
 const getSCIMConfigByTokenHash = `-- name: GetSCIMConfigByTokenHash :one
-SELECT id, org_id, sso_connection_id, enabled, token_hash, token_prefix, default_role, created_at, updated_at FROM scim_configs WHERE token_hash = $1
+SELECT c.id, c.org_id, c.sso_connection_id, c.enabled, c.token_hash, c.token_prefix, c.default_role, c.created_at, c.updated_at, (o.suspended_at IS NOT NULL)::boolean AS org_suspended
+FROM scim_configs c
+JOIN organizations o ON o.id = c.org_id
+WHERE c.token_hash = $1
 `
 
-func (q *Queries) GetSCIMConfigByTokenHash(ctx context.Context, tokenHash string) (ScimConfig, error) {
+type GetSCIMConfigByTokenHashRow struct {
+	ID              uuid.UUID
+	OrgID           uuid.UUID
+	SsoConnectionID uuid.UUID
+	Enabled         bool
+	TokenHash       string
+	TokenPrefix     string
+	DefaultRole     string
+	CreatedAt       time.Time
+	UpdatedAt       time.Time
+	OrgSuspended    bool
+}
+
+// org_suspended lets the SCIM auth middleware refuse a suspended org's token.
+func (q *Queries) GetSCIMConfigByTokenHash(ctx context.Context, tokenHash string) (GetSCIMConfigByTokenHashRow, error) {
 	row := q.db.QueryRowContext(ctx, getSCIMConfigByTokenHash, tokenHash)
-	var i ScimConfig
+	var i GetSCIMConfigByTokenHashRow
 	err := row.Scan(
 		&i.ID,
 		&i.OrgID,
@@ -120,6 +138,7 @@ func (q *Queries) GetSCIMConfigByTokenHash(ctx context.Context, tokenHash string
 		&i.DefaultRole,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.OrgSuspended,
 	)
 	return i, err
 }

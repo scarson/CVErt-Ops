@@ -141,6 +141,13 @@ func (w *Worker) runDigest(ctx context.Context) {
 func (w *Worker) executeDigestReport(ctx context.Context, run *store.DigestRun) error {
 	report := run.Report
 
+	// A suspended org's report is advanced past this run without sending, so the
+	// first digest after unsuspend covers only the time since this run.
+	if run.OrgSuspended {
+		w.log.Info("digest skipped: organization suspended", "report_id", report.ID, "org_id", report.OrgID)
+		return w.advanceReport(ctx, run, time.Now().UTC(), nil)
+	}
+
 	// Determine the "since" cutoff — new CVEs since last run or since creation.
 	since := report.CreatedAt
 	if report.LastRunAt.Valid {

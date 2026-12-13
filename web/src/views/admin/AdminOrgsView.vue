@@ -3,7 +3,7 @@
 
 <script setup lang="ts">
 import { ref, onMounted } from 'vue'
-import client from '@/lib/api/client'
+import client, { noteOrgSuspensionChanged } from '@/lib/api/client'
 import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
 import {
@@ -21,8 +21,20 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@/components/ui/select'
+import {
+  AlertDialog,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from '@/components/ui/alert-dialog'
 import { Loader2 } from 'lucide-vue-next'
 import { toast } from 'vue-sonner'
+import { useAuthStore } from '@/stores/auth'
+
+const auth = useAuthStore()
 
 interface OrgEntry {
   id: string
@@ -90,8 +102,31 @@ async function changeTier(orgId: string, tier: string) {
   }
 }
 
-async function toggleSuspend(org: OrgEntry) {
-  const suspend = !org.suspended_at
+// The org a suspend confirmation is open for, or null when none is.
+const suspendTarget = ref<OrgEntry | null>(null)
+const suspending = ref(false)
+
+// Suspending asks for confirmation first; unsuspending is sent at once.
+function onSuspendToggle(org: OrgEntry) {
+  if (org.suspended_at) {
+    void setSuspended(org, false)
+  } else {
+    suspendTarget.value = org
+  }
+}
+
+async function confirmSuspend() {
+  if (!suspendTarget.value) return
+  suspending.value = true
+  try {
+    await setSuspended(suspendTarget.value, true)
+  } finally {
+    suspending.value = false
+    suspendTarget.value = null
+  }
+}
+
+async function setSuspended(org: OrgEntry, suspend: boolean) {
   try {
     const { data, error: fetchError } = await client.PATCH('/admin/orgs/{org_id}', {
       params: { path: { org_id: org.id } },
@@ -101,6 +136,8 @@ async function toggleSuspend(org: OrgEntry) {
       orgs.value = orgs.value.map((o) =>
         o.id === org.id ? { ...o, suspended_at: data.suspended_at } : o,
       )
+      noteOrgSuspensionChanged(org.id)
+      auth.setOrgSuspended(org.id, !!data.suspended_at)
       toast.success(suspend ? 'Organization suspended' : 'Organization unsuspended')
     } else {
       toast.error('Failed to update organization')
@@ -175,7 +212,7 @@ onMounted(fetchOrgs)
             </TableCell>
             <TableCell class="text-muted-foreground">{{ formatDate(org.created_at) }}</TableCell>
             <TableCell>
-              <Button variant="outline" size="sm" @click="toggleSuspend(org)">
+              <Button variant="outline" size="sm" @click="onSuspendToggle(org)">
                 {{ org.suspended_at ? 'Unsuspend' : 'Suspend' }}
               </Button>
             </TableCell>
@@ -190,5 +227,30 @@ onMounted(fetchOrgs)
         </Button>
       </div>
     </div>
+
+    <AlertDialog :open="suspendTarget !== null" @update:open="(open) => { if (!open) suspendTarget = null }">
+      <AlertDialogContent>
+        <AlertDialogHeader>
+          <AlertDialogTitle>Suspend {{ suspendTarget?.name }}</AlertDialogTitle>
+          <AlertDialogDescription>
+            While it is suspended, its members, API keys and SCIM provisioning are refused. Alerts raised
+            during the suspension are kept in the org's alert list, but no notification is sent for them,
+            then or after unsuspend. Notifications already pending are held and sent after unsuspend.
+            Scheduled reports due during the suspension are skipped.
+          </AlertDialogDescription>
+        </AlertDialogHeader>
+        <AlertDialogFooter>
+          <AlertDialogCancel :disabled="suspending" @click="suspendTarget = null">Cancel</AlertDialogCancel>
+          <Button
+            data-testid="confirm-suspend-btn"
+            variant="destructive"
+            :disabled="suspending"
+            @click="confirmSuspend"
+          >
+            {{ suspending ? 'Suspending...' : 'Suspend' }}
+          </Button>
+        </AlertDialogFooter>
+      </AlertDialogContent>
+    </AlertDialog>
   </div>
 </template>

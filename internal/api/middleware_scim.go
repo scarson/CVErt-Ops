@@ -16,9 +16,9 @@ import (
 	"github.com/scarson/cvert-ops/internal/secure"
 )
 
-// requireSCIMAuth authenticates SCIM bearer tokens per design doc §2.
+// requireSCIMAuth authenticates SCIM bearer tokens per design doc §2 and refuses a suspended org.
 // Steps: extract org_id → extract Bearer token → hash → lookup → constant-time
-// compare → verify org match → verify enabled → inject context.
+// compare → verify org match → verify enabled → verify org not suspended → inject context.
 func (srv *Server) requireSCIMAuth(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		// 1. Extract org_id from URL path.
@@ -73,7 +73,15 @@ func (srv *Server) requireSCIMAuth(next http.Handler) http.Handler {
 			return
 		}
 
-		// 8. Inject context.
+		// 8. Check the org is not suspended. Only a valid token for the org gets this far,
+		// so the refusal tells nothing to anyone else.
+		if cfg.OrgSuspended {
+			slog.WarnContext(r.Context(), "scim request refused", "org_id", orgID, "reason", "org_suspended")
+			writeSCIMError(w, http.StatusForbidden, "", "organization is suspended")
+			return
+		}
+
+		// 9. Inject context.
 		ctx := context.WithValue(r.Context(), ctxOrgID, orgID)
 		ctx = context.WithValue(ctx, ctxSCIMConfigID, cfg.ID)
 		next.ServeHTTP(w, r.WithContext(ctx))

@@ -136,7 +136,7 @@ func TestRunner_AllTables(t *testing.T) {
 		t.Fatalf("seed alert event: %v", err)
 	}
 
-	// Seed notification_deliveries (old).
+	// Seed notification_deliveries (old, finished).
 	var chanID uuid.UUID
 	if err := db.Pool().QueryRow(ctx,
 		`INSERT INTO notification_channels (org_id, name, type, config)
@@ -145,8 +145,8 @@ func TestRunner_AllTables(t *testing.T) {
 		t.Fatalf("create channel: %v", err)
 	}
 	if _, err := db.Pool().Exec(ctx,
-		`INSERT INTO notification_deliveries (org_id, rule_id, channel_id, payload, created_at, kind)
-		 VALUES ($1, $2, $3, '[]', $4, 'alert')`, org.ID, ruleID, chanID, old,
+		`INSERT INTO notification_deliveries (org_id, rule_id, channel_id, payload, created_at, kind, status)
+		 VALUES ($1, $2, $3, '[]', $4, 'alert', 'succeeded')`, org.ID, ruleID, chanID, old,
 	); err != nil {
 		t.Fatalf("seed delivery: %v", err)
 	}
@@ -800,5 +800,64 @@ func TestRunner_WatchlistItemsMinimumWindow(t *testing.T) {
 	}
 	if !watchlistItemExists(t, db, threeDaysID) {
 		t.Error("item removed 3 days ago was purged inside the 7-day minimum window")
+	}
+}
+
+// TestRunner_KeepsUnsentDeliveries checks that retention deletes old finished
+// deliveries but keeps old pending and processing ones, which are still to be sent
+// (a suspended org's deliveries are held pending until it is unsuspended).
+func TestRunner_KeepsUnsentDeliveries(t *testing.T) {
+	t.Parallel()
+	db := testutil.NewTestDB(t)
+	ctx := context.Background()
+	old := time.Now().UTC().Add(-100 * 24 * time.Hour)
+	org := db.MustCreateOrg(t, ctx, "RetUnsentOrg")
+
+	var ruleID, chanID uuid.UUID
+	if err := db.Pool().QueryRow(ctx,
+		`INSERT INTO alert_rules (org_id, name, logic, conditions, status)
+		 VALUES ($1, 'retUnsentRule', 'and', '[]'::jsonb, 'active') RETURNING id`, org.ID,
+	).Scan(&ruleID); err != nil {
+		t.Fatalf("create rule: %v", err)
+	}
+	if err := db.Pool().QueryRow(ctx,
+		`INSERT INTO notification_channels (org_id, name, type, config)
+		 VALUES ($1, 'retUnsentChan', 'webhook', '{"url":"http://example.com"}') RETURNING id`, org.ID,
+	).Scan(&chanID); err != nil {
+		t.Fatalf("create channel: %v", err)
+	}
+	for _, status := range []string{"pending", "processing", "succeeded", "failed", "cancelled"} {
+		if _, err := db.Pool().Exec(ctx,
+			`INSERT INTO notification_deliveries (org_id, rule_id, channel_id, payload, created_at, kind, status, batch_open)
+			 VALUES ($1, $2, $3, '[]', $4, 'alert', $5, false)`, org.ID, ruleID, chanID, old, status,
+		); err != nil {
+			t.Fatalf("seed %s delivery: %v", status, err)
+		}
+	}
+
+	runner := retention.NewRunner(db.Store, defaultConfig(), slog.Default())
+	if err := runner.Run(ctx); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+
+	rows, err := db.DB().QueryContext(ctx,
+		`SELECT status FROM notification_deliveries WHERE org_id = $1 ORDER BY status`, org.ID)
+	if err != nil {
+		t.Fatalf("query deliveries: %v", err)
+	}
+	defer rows.Close() //nolint:errcheck
+	var kept []string
+	for rows.Next() {
+		var s string
+		if err := rows.Scan(&s); err != nil {
+			t.Fatalf("scan: %v", err)
+		}
+		kept = append(kept, s)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("iterate: %v", err)
+	}
+	if strings.Join(kept, ",") != "pending,processing" {
+		t.Errorf("deliveries kept = %v, want [pending processing]", kept)
 	}
 }

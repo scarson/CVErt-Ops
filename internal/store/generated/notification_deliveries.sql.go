@@ -48,6 +48,8 @@ SELECT id, org_id, rule_id, channel_id, kind, report_id, attempt_count, payload,
        now()::timestamptz AS claimed_at
 FROM notification_deliveries
 WHERE status = 'pending' AND send_after <= now()
+  AND NOT EXISTS (SELECT 1 FROM organizations o
+                  WHERE o.id = notification_deliveries.org_id AND o.suspended_at IS NOT NULL)
 ORDER BY send_after
 LIMIT $1
 FOR UPDATE SKIP LOCKED
@@ -69,7 +71,9 @@ type ClaimPendingDeliveriesRow struct {
 // ABOUTME: Claim uses FOR UPDATE SKIP LOCKED and closes the alert batch; debounce uses ON CONFLICT partial index.
 // claimed_at is the claim's token: MarkDeliveriesProcessing writes it to
 // last_attempted_at, and the worker's writes under the claim match on it, so a
-// claim taken again after a stuck reset is told apart.
+// claim taken again after a stuck reset is told apart. A suspended org's deliveries are
+// left pending, and sent once the org is unsuspended. The org check is a subquery, not a
+// join, so FOR UPDATE locks only the delivery rows.
 func (q *Queries) ClaimPendingDeliveries(ctx context.Context, limit int32) ([]ClaimPendingDeliveriesRow, error) {
 	rows, err := q.db.QueryContext(ctx, claimPendingDeliveries, limit)
 	if err != nil {
@@ -349,6 +353,16 @@ FROM alert_events ae
 WHERE ae.suppress_delivery = false
   AND ae.last_match_state  = true
   AND ae.last_fired_at < now() - interval '5 minutes'
+  -- A suspended org's deliveries are held pending, so fanning its events out again
+  -- would append them to a held open batch on every pass. Recovery resumes on unsuspend.
+  AND NOT EXISTS (SELECT 1 FROM organizations o
+                  WHERE o.id = ae.org_id AND o.suspended_at IS NOT NULL)
+  -- Recovery builds its payload from the CVE's current row, so an event the CVE has
+  -- since fired past (a newer material hash, fanned out by its own event or recorded
+  -- with delivery suppressed) is not recovered.
+  AND NOT EXISTS (SELECT 1 FROM alert_events newer
+                  WHERE newer.org_id = ae.org_id AND newer.rule_id = ae.rule_id
+                    AND newer.cve_id = ae.cve_id AND newer.last_fired_at > ae.last_fired_at)
   AND NOT EXISTS (
       SELECT 1
       FROM notification_deliveries nd

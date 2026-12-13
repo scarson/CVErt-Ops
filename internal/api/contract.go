@@ -94,6 +94,18 @@ func writeProblemTyped(w http.ResponseWriter, status int, problemType, detail st
 // Tier-limit problem type URI.
 const problemTypeTierLimit = "urn:cvert:error:tier-limit"
 
+// problemTypeOrgSuspended marks a 403 for a request in an org a site admin has suspended.
+// Only a member of the org, or a credential issued by it, is told; anyone else gets a plain 403.
+const problemTypeOrgSuspended = "urn:cvert:error:org_suspended"
+
+// orgSuspendedDetail is the detail of every org_suspended problem.
+const orgSuspendedDetail = "This organization is suspended. Contact your site administrator."
+
+// writeOrgSuspended writes the 403 org_suspended problem.
+func writeOrgSuspended(w http.ResponseWriter) {
+	writeProblemTyped(w, http.StatusForbidden, problemTypeOrgSuspended, orgSuspendedDetail)
+}
+
 // problemTypeDryRunTimeLimit marks an alert-rule dry-run whose query ran past the
 // dry-run's statement timeout. The caller narrows the rule or the look-back.
 const problemTypeDryRunTimeLimit = "urn:cvert:error:dry_run_time_limit"

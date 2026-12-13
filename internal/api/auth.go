@@ -795,9 +795,10 @@ type meInput struct {
 
 // orgEntry is an org membership summary in the /auth/me response.
 type orgEntry struct {
-	OrgID string `json:"org_id"`
-	Name  string `json:"name"`
-	Role  string `json:"role"`
+	OrgID     string `json:"org_id"`
+	Name      string `json:"name"`
+	Role      string `json:"role"`
+	Suspended bool   `json:"suspended" doc:"True when a site admin has suspended the org; requests in it get 403 with problem type urn:cvert:error:org_suspended"`
 }
 
 // meOutput is the response body for GET /auth/me.
@@ -853,9 +854,10 @@ func (srv *Server) meHandler(ctx context.Context, input *meInput) (*meOutput, er
 	out.Body.Orgs = make([]orgEntry, 0, len(orgRows))
 	for _, row := range orgRows {
 		out.Body.Orgs = append(out.Body.Orgs, orgEntry{
-			OrgID: row.OrgID.String(),
-			Name:  row.Name,
-			Role:  row.Role,
+			OrgID:     row.OrgID.String(),
+			Name:      row.Name,
+			Role:      row.Role,
+			Suspended: row.OrgSuspended,
 		})
 	}
 	return out, nil
@@ -1146,13 +1148,17 @@ func (srv *Server) acceptInvitationHandler(ctx context.Context, input *acceptInv
 		return nil, huma.Error403Forbidden("invitation was sent to a different email address")
 	}
 
-	// Idempotency: if the caller is already a member, return success immediately.
-	currentRole, err := srv.store.GetOrgMemberRole(ctx, inv.OrgID, claims.UserID)
+	// Idempotency: if the caller is already a member, return success immediately,
+	// unless the org is suspended, which refuses acceptance for members too.
+	member, err := srv.store.GetOrgMemberRoleAndStatus(ctx, inv.OrgID, claims.UserID)
 	if err != nil {
 		slog.ErrorContext(ctx, "accept invitation: check membership", "error", err)
 		return nil, huma.Error500InternalServerError("internal error")
 	}
-	if currentRole != nil {
+	if member != nil {
+		if member.OrgSuspended {
+			return nil, typedProblem(http.StatusForbidden, problemTypeOrgSuspended, orgSuspendedDetail)
+		}
 		return &acceptInvitationOutput{}, nil
 	}
 
@@ -1162,6 +1168,9 @@ func (srv *Server) acceptInvitationHandler(ctx context.Context, input *acceptInv
 	}
 
 	if err := srv.store.AcceptOrgInvitation(ctx, inv.OrgID, claims.UserID, inv.Role, inv.ID); err != nil {
+		if errors.Is(err, store.ErrOrgSuspended) {
+			return nil, typedProblem(http.StatusForbidden, problemTypeOrgSuspended, orgSuspendedDetail)
+		}
 		slog.ErrorContext(ctx, "accept invitation: accept", "error", err)
 		return nil, huma.Error500InternalServerError("internal error")
 	}

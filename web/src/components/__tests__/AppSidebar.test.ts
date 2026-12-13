@@ -58,8 +58,8 @@ function seedAuthStore() {
     force_password_reset: false,
     has_password: true,
     orgs: [
-      { org_id: 'org-1', name: 'Acme Corp', role: 'owner' },
-      { org_id: 'org-2', name: 'Globex Inc', role: 'member' },
+      { org_id: 'org-1', name: 'Acme Corp', role: 'owner', suspended: false },
+      { org_id: 'org-2', name: 'Globex Inc', role: 'member', suspended: false },
     ],
   }
   auth.setActiveOrg('org-1')
@@ -149,8 +149,8 @@ describe('OrgSwitcher', () => {
       force_password_reset: false,
       has_password: true,
       orgs: [
-        { org_id: 'org-1', name: 'Acme Corp', role: 'owner' },
-        { org_id: 'org-2', name: 'Globex Inc', role: 'member' },
+        { org_id: 'org-1', name: 'Acme Corp', role: 'owner', suspended: false },
+        { org_id: 'org-2', name: 'Globex Inc', role: 'member', suspended: false },
       ],
     }
     // No active org set
@@ -158,6 +158,21 @@ describe('OrgSwitcher', () => {
     const wrapper = mount(OrgSwitcher)
 
     expect(wrapper.text()).toContain('Select org')
+  })
+
+  it('marks a suspended org in the trigger and the list', async () => {
+    const auth = seedAuthStore()
+    auth.user!.orgs = [
+      { org_id: 'org-1', name: 'Acme Corp', role: 'owner', suspended: true },
+      { org_id: 'org-2', name: 'Globex Inc', role: 'member', suspended: false },
+    ]
+
+    const wrapper = mount(OrgSwitcher, { global: { stubs: dropdownStubs } })
+
+    expect(wrapper.get('[data-testid="org-switcher-trigger"]').text()).toContain('Suspended')
+    const items = wrapper.findAll('[data-testid="menu-item"]')
+    expect(items[0]!.text()).toContain('Suspended')
+    expect(items[1]!.text()).not.toContain('Suspended')
   })
 })
 

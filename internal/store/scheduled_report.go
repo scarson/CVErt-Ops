@@ -130,7 +130,10 @@ func (s *Store) SoftDeleteScheduledReport(ctx context.Context, orgID, id uuid.UU
 // the report until then.
 type DigestRun struct {
 	Report ScheduledReportRow
-	q      *generated.Queries
+	// OrgSuspended is true when a site admin has suspended the report's org. The org
+	// row is share-locked for the run, so a suspend cannot commit while it runs.
+	OrgSuspended bool
+	q            *generated.Queries
 }
 
 // RunDueDigest claims the earliest due scheduled report that is not in skip and
@@ -153,7 +156,11 @@ func (s *Store) RunDueDigest(ctx context.Context, skip []uuid.UUID, fn func(*Dig
 			return fmt.Errorf("claim due report: %w", err)
 		}
 		claimed = &report
-		return fn(&DigestRun{Report: report, q: q})
+		suspended, err := q.GetOrgSuspendedForShare(ctx, report.OrgID)
+		if err != nil {
+			return fmt.Errorf("check org suspended: %w", err)
+		}
+		return fn(&DigestRun{Report: report, OrgSuspended: suspended, q: q})
 	})
 	return claimed, err
 }

@@ -1928,7 +1928,7 @@ export interface paths {
         };
         /**
          * Describe the calling credential
-         * @description For an API key: the key's ID, name, role and expiry, and its org with the role the key acts with, the org's tier and its rate limit. A key's request counts against its org's rate limit. For a browser session: the user and each org where the membership is active. Answers 403 for a key whose creator is no longer an active member of the key's org.
+         * @description For an API key: the key's ID, name, role and expiry, and its org with the role the key acts with, the org's tier and its rate limit. A key's request counts against its org's rate limit. For a browser session: the user and each org where the membership is active, with whether a site admin has suspended it. Answers 403 for a key whose creator is no longer an active member of the key's org, and 403 with problem type urn:cvert:error:org_suspended for a key of a suspended org.
          */
         get: operations["whoami"];
         put?: never;

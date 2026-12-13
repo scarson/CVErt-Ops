@@ -253,4 +253,25 @@ func TestOrgSuspension_InvitationAcceptRefused(t *testing.T) {
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("accept after unsuspend: got %d, want 200", resp.StatusCode)
 	}
+
+	// Accepting again as a member is refused while the org is suspended, and is the
+	// usual no-op success once it is unsuspended.
+	if _, err := db.AdminPatchOrg(ctx, orgID, store.AdminPatchOrgParams{Suspend: &suspend}); err != nil {
+		t.Fatalf("suspend again: %v", err)
+	}
+	resp = doAcceptInvitation(t, ctx, ts, bobToken, invitations[0].Token)
+	body, _ = io.ReadAll(resp.Body)
+	resp.Body.Close() //nolint:errcheck,gosec // G104
+	if resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("member re-accepting into suspended org: got %d, want 403 (body %s)", resp.StatusCode, body)
+	}
+	assertOrgSuspendedProblem(t, "member re-accepting invitation", body)
+	if _, err := db.AdminPatchOrg(ctx, orgID, store.AdminPatchOrgParams{Suspend: &unsuspend}); err != nil {
+		t.Fatalf("unsuspend again: %v", err)
+	}
+	resp = doAcceptInvitation(t, ctx, ts, bobToken, invitations[0].Token)
+	resp.Body.Close() //nolint:errcheck,gosec // G104
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("member re-accepting after unsuspend: got %d, want 200", resp.StatusCode)
+	}
 }

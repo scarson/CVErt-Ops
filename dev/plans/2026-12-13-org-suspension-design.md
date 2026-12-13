@@ -39,10 +39,10 @@ that passed the check before the suspension committed runs to completion; no tok
 
 | Credential and route | Suspended org |
 |---|---|
-| Session (cookie or bearer access token) on `/api/v1/orgs/{org_id}/...` | 403, problem type `urn:cvert:error:org_suspended`, for members of the org. A non-member still gets the plain 403 `forbidden`, so suspension is not disclosed to outsiders. |
-| API key of the org, on any route (org routes, `/cves/*`, `/whoami`) | 403 `org_suspended`. An API key exists only to act for its org, so it is refused everywhere, not only on org routes. |
+| Session (access-token cookie; a bearer credential is always an API key) on `/api/v1/orgs/{org_id}/...` | 403, problem type `urn:cvert:error:org_suspended`, for members of the org. A non-member still gets the plain 403 `forbidden`, so suspension is not disclosed to outsiders. |
+| API key of the org, on any route (org routes, `/cves/*`, `/whoami`) | 403 `org_suspended`. An API key exists only to act for its org, so it is refused everywhere, not only on org routes. The check comes before the key-scope check, so a watch-scoped key of a suspended org gets `org_suspended`, not `key_scope`. |
 | SCIM bearer token on `/api/v1/orgs/{org_id}/scim/v2/*` | 403 SCIM error, detail "organization is suspended" (SCIM error schema, as for a disabled SCIM config). |
-| `POST /api/v1/auth/invitations/{token}/accept` for an invitation to the org | 403 `org_suspended`; no membership is created. The invitation stays valid and can be accepted after unsuspend if it has not expired. |
+| `POST /api/v1/auth/invitations/{token}/accept` for an invitation to the org | 403 `org_suspended`; no membership is created. An existing member re-accepting gets the same 403 in place of the usual no-op success. The invitation stays valid and can be accepted after unsuspend if it has not expired. |
 | Sign-in (password, OAuth, OIDC through the org's SSO connection), MFA, refresh, logout, password reset | Unaffected. Sign-in is a user action, not an org action, and a user may belong to other orgs. |
 | `GET /auth/me`, `GET /whoami` (session) | Unaffected; each org entry gains `suspended: true/false` so the SPA can show the state. |
 | Session on `/cves/*` | Unaffected (global corpus, user identity). |
@@ -107,9 +107,10 @@ One check per credential path, plus one filter per worker query:
   out rows of suspended orgs; the digest runner reads the org's suspension under a share lock with the claimed
   report and advances without sending.
 - SPA: the org switcher marks suspended orgs, a banner explains a suspended active org, and the admin suspend
-  toggle asks for confirmation and states the consequences above. A 403 `org_suspended` on any request reloads
-  the session's memberships, so an org suspended after sign-in shows as suspended; the admin toggle updates the
-  admin's own membership directly. The invitation page shows the suspension instead of its email-mismatch message. An `org_suspended` problem's detail reads "This
+  toggle asks for confirmation and states the consequences above. Each org-scoped response updates the session's
+  copy of that membership (a 403 `org_suspended` marks the org suspended, a success marks it not), seen after any
+  token refresh, so a suspension or unsuspension after sign-in shows; the admin toggle updates the admin's own
+  membership directly. The invitation page shows the suspension instead of its email-mismatch message. An `org_suspended` problem's detail reads "This
   organization is suspended. Contact your site administrator."
 
 The realtime and batch paths read the rule list from the database on every run (the compiled-rule cache is keyed

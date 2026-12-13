@@ -143,22 +143,29 @@ export const passwordChangeRequiredMiddleware: Middleware = {
   },
 }
 
-let orgSuspendedHandler: (() => void) | null = null
+let orgAccessHandler: ((orgId: string, suspended: boolean) => void) | null = null
 
-// Registers the app's response to a 403 org_suspended: the org was suspended after the
-// session loaded its memberships, so the app reloads them.
-export function setOrgSuspendedHandler(handler: (() => void) | null) {
-  orgSuspendedHandler = handler
+// Registers the app's record of an org's suspension, updated from each org-scoped
+// response: the session's memberships were loaded at sign-in, and a site admin can
+// suspend or unsuspend the org after that.
+export function setOrgAccessHandler(handler: ((orgId: string, suspended: boolean) => void) | null) {
+  orgAccessHandler = handler
 }
 
-export const orgSuspendedMiddleware: Middleware = {
-  async onResponse({ response }) {
-    if (
-      response.status === 403 &&
-      orgSuspendedHandler &&
-      (await responseProblemType(response)) === PROBLEM_ORG_SUSPENDED
-    ) {
-      orgSuspendedHandler()
+// The org ID in an /api/v1/orgs/{org_id}/... request path.
+const ORG_PATH = /\/api\/v1\/orgs\/([0-9a-f-]{36})(?:\/|$)/i
+
+// Reports each org-scoped response to the org-access handler: a 403 org_suspended
+// means the org is suspended, and any success means it is not.
+export const orgAccessMiddleware: Middleware = {
+  async onResponse({ request, response }) {
+    if (!orgAccessHandler) return response
+    const orgId = ORG_PATH.exec(new URL(request.url, 'http://localhost').pathname)?.[1]
+    if (!orgId) return response
+    if (response.ok) {
+      orgAccessHandler(orgId, false)
+    } else if (response.status === 403 && (await responseProblemType(response)) === PROBLEM_ORG_SUSPENDED) {
+      orgAccessHandler(orgId, true)
     }
     return response
   },
@@ -181,9 +188,11 @@ const client = createClient<paths>({
 })
 
 client.use(csrfMiddleware)
+// Response middleware runs in reverse order of registration, so the org-access
+// middleware, registered before the refresh middleware, sees the retried response.
+client.use(orgAccessMiddleware)
 client.use(refreshMiddleware)
 client.use(passwordChangeRequiredMiddleware)
-client.use(orgSuspendedMiddleware)
 client.use(networkErrorMiddleware)
 
 export default client

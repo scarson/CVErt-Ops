@@ -1148,13 +1148,17 @@ func (srv *Server) acceptInvitationHandler(ctx context.Context, input *acceptInv
 		return nil, huma.Error403Forbidden("invitation was sent to a different email address")
 	}
 
-	// Idempotency: if the caller is already a member, return success immediately.
-	currentRole, err := srv.store.GetOrgMemberRole(ctx, inv.OrgID, claims.UserID)
+	// Idempotency: if the caller is already a member, return success immediately,
+	// unless the org is suspended, which refuses acceptance for members too.
+	member, err := srv.store.GetOrgMemberRoleAndStatus(ctx, inv.OrgID, claims.UserID)
 	if err != nil {
 		slog.ErrorContext(ctx, "accept invitation: check membership", "error", err)
 		return nil, huma.Error500InternalServerError("internal error")
 	}
-	if currentRole != nil {
+	if member != nil {
+		if member.OrgSuspended {
+			return nil, typedProblem(http.StatusForbidden, problemTypeOrgSuspended, orgSuspendedDetail)
+		}
 		return &acceptInvitationOutput{}, nil
 	}
 

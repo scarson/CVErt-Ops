@@ -207,7 +207,8 @@ WITH doomed AS (
       AND status NOT IN ('pending', 'processing')
     ORDER BY created_at LIMIT $3::int
 )
-DELETE FROM notification_deliveries nd USING doomed WHERE nd.id = doomed.id
+DELETE FROM notification_deliveries nd USING doomed
+WHERE nd.id = doomed.id AND nd.status NOT IN ('pending', 'processing')
 `
 
 type CleanupNotificationDeliveriesParams struct {
@@ -217,7 +218,9 @@ type CleanupNotificationDeliveriesParams struct {
 }
 
 // Pending and processing deliveries are still to be sent (a suspended org's are held
-// pending until it is unsuspended), so only finished ones are deleted.
+// pending until it is unsuspended), so only finished ones are deleted. The DELETE checks
+// the status again: a row retried to pending after the CTE read it is re-read once its
+// lock is released, and kept.
 func (q *Queries) CleanupNotificationDeliveries(ctx context.Context, arg CleanupNotificationDeliveriesParams) (int64, error) {
 	result, err := q.db.ExecContext(ctx, cleanupNotificationDeliveries, pq.Array(arg.OrgIds), arg.Cutoff, arg.BatchSize)
 	if err != nil {

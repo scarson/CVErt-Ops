@@ -40,6 +40,17 @@ func eventStates(t *testing.T, db *sql.DB, ruleID uuid.UUID, cveID string) (open
 	return open, suppressed
 }
 
+// eventFireState returns the ID, times_fired and feed_seq of the rule's one event for cveID.
+func eventFireState(t *testing.T, db *sql.DB, ruleID uuid.UUID, cveID string) (id uuid.UUID, timesFired int, feedSeq int64) {
+	t.Helper()
+	if err := db.QueryRowContext(context.Background(),
+		`SELECT id, times_fired, feed_seq FROM alert_events WHERE rule_id = $1 AND cve_id = $2`, ruleID, cveID).
+		Scan(&id, &timesFired, &feedSeq); err != nil {
+		t.Fatalf("read event fire state: %v", err)
+	}
+	return id, timesFired, feedSeq
+}
+
 // queuedCVEs returns the CVE IDs in the rule's deliveries of kind ("alert" or "resolution"),
 // one entry per queued snapshot.
 func queuedCVEs(t *testing.T, db *sql.DB, ruleID uuid.UUID, kind string) []string {
@@ -108,11 +119,18 @@ func TestSuspendedOrg_RealtimeRecordsWithoutDelivery(t *testing.T) {
 		}
 	}
 
-	// A CVE that matches again while suspended is recorded suppressed.
-	f.ingestScore(t, ctx, during, 9.5)
+	// A CVE that matches again at the same material hash while suspended reopens its
+	// event, still suppressed, and moves it to a new feed position.
+	idBefore, timesBefore, seqBefore := eventFireState(t, db, rule.ID, during)
+	f.ingestScore(t, ctx, during, 9.0)
 	f.runRealtime(t, ctx, during)
-	if open, suppressed := eventStates(t, db, rule.ID, during); open != 1 || suppressed != 2 {
-		t.Fatalf("refire while suspended: open=%d suppressed=%d, want 1 and 2", open, suppressed)
+	if open, suppressed := eventStates(t, db, rule.ID, during); open != 1 || suppressed != 1 {
+		t.Fatalf("reopen while suspended: open=%d suppressed=%d, want 1 and 1 (one event)", open, suppressed)
+	}
+	idAfter, timesAfter, seqAfter := eventFireState(t, db, rule.ID, during)
+	if idAfter != idBefore || timesAfter != timesBefore+1 || seqAfter <= seqBefore {
+		t.Errorf("reopen while suspended: id %v->%v times_fired %d->%d feed_seq %d->%d, want same id, +1, advanced",
+			idBefore, idAfter, timesBefore, timesAfter, seqBefore, seqAfter)
 	}
 
 	if got := queuedCVEs(t, db, rule.ID, "alert"); !slices.Equal(got, []string{pre}) {
@@ -123,6 +141,17 @@ func TestSuspendedOrg_RealtimeRecordsWithoutDelivery(t *testing.T) {
 	}
 
 	setSuspended(t, db, f.orgID, false)
+
+	// An event recorded while suspended keeps delivery suppressed: its resolution after
+	// unsuspend sends nothing.
+	f.ingestScore(t, ctx, during, 4.0)
+	f.runRealtime(t, ctx, during)
+	if open, _ := eventStates(t, db, rule.ID, during); open != 0 {
+		t.Errorf("suspended-era event after it stopped matching: %d open, want 0", open)
+	}
+	if got := queuedCVEs(t, db, rule.ID, "resolution"); len(got) != 0 {
+		t.Errorf("resolution of a suspended-era event queued %v, want none", got)
+	}
 
 	// The same rule delivers again: a new fire, and a fire of the pre-suspension CVE.
 	const after = "CVE-2026-91003"
@@ -199,5 +228,16 @@ func TestSuspendedOrg_EPSSRecordsWithoutDelivery(t *testing.T) {
 	}
 	if got := queuedCVEs(t, db, rule.ID, "alert"); len(got) != 0 {
 		t.Fatalf("EPSS while suspended queued alert deliveries %v, want none", got)
+	}
+
+	// After unsuspend, the same rule delivers a new EPSS match.
+	setSuspended(t, db, f.orgID, false)
+	const after = "CVE-2026-93002"
+	setEPSS(after, 0.97)
+	if err := f.ev.EvaluateEPSS(ctx); err != nil {
+		t.Fatalf("EvaluateEPSS after unsuspend: %v", err)
+	}
+	if got := queuedCVEs(t, db, rule.ID, "alert"); !slices.Equal(got, []string{after}) {
+		t.Errorf("EPSS after unsuspend: alert deliveries %v, want [%s]", got, after)
 	}
 }

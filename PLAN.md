@@ -1715,7 +1715,7 @@ Built in Phase 8 (operational maturity). Designs: `dev/plans/2026-03-10-phase8-o
 - **Doctor:** `cvert-ops doctor` and `GET /api/v1/admin/doctor` run the checks in `internal/doctor`: database connectivity, migration currency, database role permissions, RLS enforcement, the encryption key sentinel, JWT configuration, SMTP connectivity, temp disk space, feed schedule and security headers.
 - **Site admin API** (`/api/v1/admin`, site admin only; Appendix B) and SPA pages (§20):
   - feeds: status, run now (a normal run; there is no window parameter), pause, resume, fetch logs
-  - orgs: list, set tier and overrides, usage
+  - orgs: list, set tier and overrides, suspend and unsuspend, usage. A suspended org's members, API keys and SCIM token get 403 `urn:cvert:error:org_suspended` (non-members a plain 403; a suspended org's API key on every route), invitations to it cannot be accepted, its rules are not evaluated, its due deliveries are cancelled and its digests skipped; sign-in and site-admin routes are unaffected, and unsuspending runs no catch-up. Full semantics: `dev/plans/2026-12-13-org-suspension-design.md`
   - users: list, disable, enable, unlock, force a password reset
   - deliveries: list across orgs, retry one, retry all failed
   - `POST /admin/reindex` rebuilds the search index (`system_reindex` job)

@@ -369,7 +369,7 @@ Mailpit UI: http://localhost:8025
 - Always initialize `http.Server` with `ReadHeaderTimeout: 5s` (Slowloris), `ReadTimeout: 15s`, `IdleTimeout: 120s`; never `http.ListenAndServe`
 - `WriteTimeout` omitted globally; apply per non-streaming handler via `http.TimeoutHandler`
 - `middleware.RequestSize(1 << 20)` registered globally before routes
-- Security headers early in middleware chain: `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: strict-origin-when-cross-origin`
+- Security headers early in middleware chain, values in `internal/securityheaders`: `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: strict-origin-when-cross-origin`, and the SPA's `Content-Security-Policy` (huma's docs page replaces it with its own). HSTS is set by the TLS proxy, not the Go server (`docker/Caddyfile`, `HSTS_MAX_AGE`)
 - Background goroutines from handlers: `context.WithoutCancel(r.Context())` — never `r.Context()` directly (cancelled when response is sent)
 
 **Binary init (`cmd/cvert-ops/main.go`)**

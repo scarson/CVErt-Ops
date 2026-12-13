@@ -1771,7 +1771,7 @@ All numbered phases are complete. The record of each is in `dev/implementation-l
 **Open work.** Each item names where it is described.
 - **Designed, waiting for a decision:** API client CLI and MCP server (`dev/plans/2026-11-13-api-client-cli-and-mcp-server-design.md`, draft for Sam's review; no code). Reading Red Hat's unfixed package states in the version check, so RHEL 8–10 main streams can answer `affected` or `not_affected` for CVEs Red Hat has not fixed (proposed, not built: `dev/plans/2026-11-13-redhat-unfixed-package-states-proposal.md` section 3). Deferred product-rule items (`dev/deferred-features.md` §12).
 - **Required before a multi-tenant hosted deployment:** encrypt the alert-event feed cursor or move to per-org positions (Appendix B, alert events); shared rate-limit state before more than one API instance (Decision D6, §16.1).
-- **Gaps between the design and the code, found in the 2026-11-14 review of this document** (marked **Open** where they are described): federated sign-in skips MFA (§7.2, §7.4); webhook signing secrets stored in plaintext (§11.3); refresh-token reuse inside the grace window does not revoke (§7.1); TOTP secrets not covered by `rotate-encryption-key` (§7.4); no Content-Security-Policy or HSTS (§18.3); `http.TimeoutHandler` not applied (§18.3); CVE search outside the org rate limit (§16.1); digest watchlist scope ignored (§12); NVD attribution notice missing from the SPA (§3.2).
+- **Gaps between the design and the code, found in the 2026-11-14 review of this document** (marked **Open** where they are described): federated sign-in skips MFA (§7.2, §7.4); webhook signing secrets stored in plaintext (§11.3); refresh-token reuse inside the grace window does not revoke (§7.1); TOTP secrets not covered by `rotate-encryption-key` (§7.4); `http.TimeoutHandler` not applied (§18.3); CVE search outside the org rate limit (§16.1); digest watchlist scope ignored (§12); NVD attribution notice missing from the SPA (§3.2).
 - **Planned and not built:** Microsoft Teams channels (Slack is a webhook format, §11.1); weekly digests and AI digest summaries; CWE dictionary ingestion (§8.2); `import-bulk` (§17.1); CVE annotations and assignment, watchlist templates (§19.5); org deletion and ownership transfer; a session list and per-device sign-out; ecosystem-aware CVSS precedence (§5.1); CVSS and EPSS search filters (§8.1); SAML and WebAuthn; custom notification templates; tracing; exports and billing; SPA pages for alert rules, channels, reports, saved searches and SSO/SCIM settings (§20).
 
 ### 18.1 Worker Architecture (Decision)
@@ -2056,21 +2056,18 @@ This is the one legitimate use of omitting a server timeout: when a subset of en
 
 **HTTP security response headers (required):**
 
-Standard security headers must be set on all API responses. Register a chi middleware early in the chain that sets:
-```go
-r.Use(func(next http.Handler) http.Handler {
-    return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-        w.Header().Set("X-Content-Type-Options", "nosniff")
-        w.Header().Set("X-Frame-Options", "DENY")
-        w.Header().Set("Referrer-Policy", "strict-origin-when-cross-origin")
-        // HSTS — only set when the server itself terminates TLS (not behind a TLS-terminating proxy)
-        // w.Header().Set("Strict-Transport-Security", "max-age=63072000; includeSubDomains")
-        // CSP — set per-response type based on content (API JSON vs SPA HTML)
-        next.ServeHTTP(w, r)
-    })
-})
+Standard security headers must be set on every response from the main HTTP listener (the separate metrics listener serves only `/metrics`). The first middleware in the chain (`internal/api/server.go`) sets each header in `internal/securityheaders` before the next handler runs:
+
 ```
-`X-Content-Type-Options: nosniff` and `X-Frame-Options: DENY` are safe to set universally on an API server. `Strict-Transport-Security` (HSTS) should only be sent by the process that terminates TLS — the deployment model uses a reverse proxy (Caddy in `docker/`) for TLS termination, so HSTS belongs in the proxy config, not in the Go server. **Open:** the server sends only the three headers above; it sends no Content-Security-Policy, although the same origin serves the SPA, and `docker/Caddyfile` sets no HSTS. A convenience alternative: `github.com/unrolled/secure` provides a configurable middleware covering these headers.
+X-Content-Type-Options: nosniff
+X-Frame-Options: DENY
+Referrer-Policy: strict-origin-when-cross-origin
+Content-Security-Policy: default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'
+```
+
+The Content-Security-Policy is for the SPA, which the same origin serves: the built SPA loads its scripts and stylesheet from `/assets/`, uses the system's fonts, and has no inline script. `style-src` allows `'unsafe-inline'` because reka-ui's select popup adds a `<style>` element (it hides the list's scrollbar); inline styles cannot run script. Without `'unsafe-inline'` that element is blocked, as a browser check of the built SPA showed. `frame-ancestors 'none'` matches `X-Frame-Options: DENY`. A handler can replace a header the middleware set: huma's documentation page (`/api/v1/docs`) sets its own Content-Security-Policy, which allows the Stoplight Elements script and stylesheet from unpkg. The Vite dev server serves the SPA itself in development, so the policy does not apply to `npm run dev`. The doctor check `security_headers` compares each of these headers on `/healthz` with the same list; it runs from the admin doctor endpoint, which has the server's address, and is skipped by the `doctor` CLI.
+
+`Strict-Transport-Security` (HSTS) is sent only by the process that terminates TLS. The Go server never does; the deployment model uses a reverse proxy (Caddy in `docker/`), so HSTS is set in `docker/Caddyfile`: `Strict-Transport-Security: max-age={$HSTS_MAX_AGE:0}`. Compose passes `HSTS_MAX_AGE` (default `0`) into the Caddy container. The default `0` suits the `localhost` default host: HSTS on `localhost` would force HTTPS on every other local development server in the browser, and `max-age=0` makes a browser forget an earlier entry. Production sets `HSTS_MAX_AGE=31536000`. `includeSubDomains` and `preload` are not sent, because they affect hosts the operator may not control. An operator with their own TLS proxy sets HSTS there (`docs/deployment/tls.md`).
 
 **Reference — complete HTTP hardening checklist:** The items in this section (server timeouts, request body limit, `WriteTimeout` per-handler, security headers) cover the Go-specific and non-obvious hardening requirements for this codebase. They are not an exhaustive list. Before production deployment, validate against **OWASP Application Security Verification Standard (ASVS) Level 2** — particularly sections V14 (Configuration) and V12 (Files and Resources). The `golangci-lint` pipeline (Phase 0) catches several OWASP-relevant code patterns at the static analysis level.
 

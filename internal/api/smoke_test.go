@@ -1,3 +1,5 @@
+// ABOUTME: Smoke tests for the HTTP handler: liveness, security headers, request input limits and middleware.
+// ABOUTME: Most use a server with no database; TestSmokeHealthz starts a real Postgres container.
 package api_test
 
 import (
@@ -172,8 +174,8 @@ func newNilDBServer(t *testing.T) *httptest.Server {
 
 // ── Security header tests ────────────────────────────────────────────────────
 
-// TestSecurityHeaders_Healthz verifies that the three security headers defined
-// in server.go are present on a successful /healthz response.
+// TestSecurityHeaders_Healthz verifies that the security headers the server's
+// middleware sets are present on a successful /healthz response.
 func TestSecurityHeaders_Healthz(t *testing.T) {
 	t.Parallel()
 
@@ -221,8 +223,92 @@ func TestSecurityHeaders_SPAFallback(t *testing.T) {
 	assertSecurityHeaders(t, resp)
 }
 
-// assertSecurityHeaders checks that all three security headers are set
-// with their expected values.
+// wantContentSecurityPolicy is the policy the server sends on every response
+// except huma's documentation page, which sets its own.
+const wantContentSecurityPolicy = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
+
+// TestSecurityHeaders_SPARoot verifies that the SPA's index page carries the
+// security headers, including the Content-Security-Policy the SPA runs under.
+func TestSecurityHeaders_SPARoot(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	srv := newNilDBServer(t)
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, srv.URL+"/", nil)
+	if err != nil {
+		t.Fatalf("new request: %v", err)
+	}
+	resp, err := srv.Client().Do(req) //nolint:gosec // G704 false positive: srv.URL is httptest.Server, not user input
+	if err != nil {
+		t.Fatalf("GET /: %v", err)
+	}
+	defer resp.Body.Close() //nolint:errcheck
+
+	if resp.StatusCode != http.StatusOK {
+		t.Errorf("expected 200, got %d", resp.StatusCode)
+	}
+	if ct := resp.Header.Get("Content-Type"); !strings.HasPrefix(ct, "text/html") {
+		t.Errorf("Content-Type = %q, want text/html", ct)
+	}
+	assertSecurityHeaders(t, resp)
+}
+
+// TestSecurityHeaders_DocsPageKeepsHumaPolicy verifies that huma's
+// documentation page replaces the server's Content-Security-Policy with its
+// own, which allows the Stoplight Elements script and styles from unpkg.
+func TestSecurityHeaders_DocsPageKeepsHumaPolicy(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	srv := newNilDBServer(t)
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, srv.URL+"/api/v1/docs", nil)
+	if err != nil {
+		t.Fatalf("new request: %v", err)
+	}
+	resp, err := srv.Client().Do(req) //nolint:gosec // G704 false positive: srv.URL is httptest.Server, not user input
+	if err != nil {
+		t.Fatalf("GET /api/v1/docs: %v", err)
+	}
+	defer resp.Body.Close() //nolint:errcheck
+
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200, got %d", resp.StatusCode)
+	}
+	policies := resp.Header.Values("Content-Security-Policy")
+	if len(policies) != 1 {
+		t.Fatalf("Content-Security-Policy values = %q, want exactly one", policies)
+	}
+	if policies[0] == wantContentSecurityPolicy {
+		t.Errorf("docs page has the server's policy; want huma's")
+	}
+	// The renderer loads its script and its stylesheet from unpkg.
+	for _, directive := range []string{"script-src", "style-src"} {
+		if !strings.Contains(cspDirective(policies[0], directive), "https://unpkg.com/") {
+			t.Errorf("docs page policy %s = %q, want it to allow unpkg (policy %q)",
+				directive, cspDirective(policies[0], directive), policies[0])
+		}
+	}
+	if got := resp.Header.Get("X-Frame-Options"); got != "DENY" {
+		t.Errorf("X-Frame-Options = %q, want DENY", got)
+	}
+}
+
+// cspDirective returns the sources of one directive of a Content-Security-Policy,
+// or "" when the policy does not have that directive.
+func cspDirective(policy, name string) string {
+	for directive := range strings.SplitSeq(policy, ";") {
+		fields := strings.Fields(directive)
+		if len(fields) > 0 && fields[0] == name {
+			return strings.Join(fields[1:], " ")
+		}
+	}
+	return ""
+}
+
+// assertSecurityHeaders checks that every security header the server sets is
+// present with its expected value.
 func assertSecurityHeaders(t *testing.T, resp *http.Response) {
 	t.Helper()
 
@@ -233,11 +319,14 @@ func assertSecurityHeaders(t *testing.T, resp *http.Response) {
 		{"X-Content-Type-Options", "nosniff"},
 		{"X-Frame-Options", "DENY"},
 		{"Referrer-Policy", "strict-origin-when-cross-origin"},
+		{"Content-Security-Policy", wantContentSecurityPolicy},
 	}
+	// A browser enforces every Content-Security-Policy value it receives, so
+	// each header must appear exactly once, with the expected value.
 	for _, c := range checks {
-		got := resp.Header.Get(c.header)
-		if got != c.want {
-			t.Errorf("header %s = %q, want %q", c.header, got, c.want)
+		got := resp.Header.Values(c.header)
+		if len(got) != 1 || got[0] != c.want {
+			t.Errorf("header %s = %q, want exactly [%q]", c.header, got, c.want)
 		}
 	}
 }
@@ -431,8 +520,8 @@ func TestMiddleware_SecurityHeaders_APIRoute(t *testing.T) {
 	ctx := context.Background()
 	srv := newNilDBServer(t)
 
-	// This hits an API route that will 500 due to nil store, but security
-	// headers should still be present.
+	// The request has no credentials, so authentication rejects it before it
+	// reaches the (nil) store; the error response must still carry the headers.
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, srv.URL+"/api/v1/cves", nil)
 	if err != nil {
 		t.Fatalf("new request: %v", err)
@@ -443,5 +532,8 @@ func TestMiddleware_SecurityHeaders_APIRoute(t *testing.T) {
 	}
 	defer resp.Body.Close() //nolint:errcheck
 
+	if resp.StatusCode != http.StatusUnauthorized {
+		t.Errorf("expected 401, got %d", resp.StatusCode)
+	}
 	assertSecurityHeaders(t, resp)
 }

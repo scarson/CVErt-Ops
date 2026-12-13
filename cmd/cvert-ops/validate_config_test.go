@@ -160,6 +160,14 @@ func TestValidateConfig_EncryptionKeys(t *testing.T) {
 			if n := strings.Count(err.Error(), "64 hex characters"); n > 1 {
 				t.Errorf("error = %q states the length requirement %d times", err, n)
 			}
+			// The previous key must be the key in use before the change: a newly
+			// generated one would decrypt nothing.
+			if strings.HasPrefix(tc.wantVariable, "SSO_ENCRYPTION_KEY_PREVIOUS") && strings.Contains(err.Error(), "generate") {
+				t.Errorf("error = %q tells the operator to generate a previous key", err)
+			}
+			if n := strings.Count(err.Error(), "generate"); n > 1 {
+				t.Errorf("error = %q says generate %d times", err, n)
+			}
 		})
 	}
 

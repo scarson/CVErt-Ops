@@ -1235,7 +1235,7 @@ func TestSSOEncryptionKey_StartupKeyRefusals(t *testing.T) {
 	t.Parallel()
 	for key, want := range map[string]string{
 		"~" + strings.Repeat("a", 63): "SSO_ENCRYPTION_KEY: the character at index 0 (counting from 0) is not a hex digit",
-		strings.Repeat("0", 64):       "SSO_ENCRYPTION_KEY is all zeros, which means no key; generate a random key",
+		strings.Repeat("0", 64):       "SSO_ENCRYPTION_KEY is all zeros, which means no key",
 	} {
 		cfg := &config.Config{ //nolint:exhaustruct // test: only SSO key needed
 			SSOEncryptionKey: key,

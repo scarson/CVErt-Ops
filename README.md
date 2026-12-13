@@ -228,8 +228,9 @@ bash docker/postgres-tls/generate-cert.sh
 docker compose -f docker/compose.yml --env-file .env up -d
 
 # Load .env into this shell: the binary reads only its process environment.
-# Repeat in each new terminal that runs the binary.
-set -a; . ./.env; set +a
+# Repeat in each new terminal that runs the binary. tr drops the carriage
+# returns a Windows checkout gives .env, which would end up in every value.
+set -a; . <(tr -d '\r' < .env); set +a
 # PowerShell:
 #   Get-Content .env | ForEach-Object { if ($_ -match '^([^#]\S+?)=(.*)') { [System.Environment]::SetEnvironmentVariable($matches[1], $matches[2], 'Process') } }
 

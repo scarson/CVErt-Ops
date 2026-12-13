@@ -874,8 +874,10 @@ func validateConfig(cfg *config.Config) error {
 		return fmt.Errorf("JWT_SECRET must be at least 32 bytes (got %d)", len(cfg.JWTSecret))
 	}
 	// The key encrypts SSO client secrets, TOTP secrets and webhook signing secrets.
+	// The hint does not say to generate a key: a bad previous key must be
+	// corrected to the key in use before the change, not replaced.
 	if _, _, err := cfg.EncryptionKeys(); err != nil {
-		return fmt.Errorf("%w (generate a key with: openssl rand -hex 32)", err)
+		return fmt.Errorf("%w (keys are made with: openssl rand -hex 32)", err)
 	}
 	if !cfg.IsDevelopment() && !strings.HasPrefix(cfg.ExternalURL, "https://") {
 		return fmt.Errorf("EXTERNAL_URL must use https:// in non-development environments (got %q)", cfg.ExternalURL)

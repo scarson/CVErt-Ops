@@ -40,7 +40,7 @@ func DecodeEncryptionKey(value, name string) ([32]byte, error) {
 		return [32]byte{}, fmt.Errorf("%s is not valid hex", name)
 	}
 	if key == ([32]byte{}) {
-		return key, fmt.Errorf("%s is all zeros, which means no key; generate a random key", name)
+		return key, fmt.Errorf("%s is all zeros, which means no key", name)
 	}
 	return key, nil
 }

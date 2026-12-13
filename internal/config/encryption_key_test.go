@@ -36,7 +36,7 @@ func TestDecodeEncryptionKey_Refused(t *testing.T) {
 		{"too long", strings.Repeat("ab", 33), "TEST_KEY has 66 characters; it must be 64 hex characters (32 bytes)"},
 		{"not hex", "abcde~" + strings.Repeat("a", 58), "TEST_KEY: the character at index 5 (counting from 0) is not a hex digit"},
 		{"not hex and wrong length", "~~", "TEST_KEY: the character at index 0 (counting from 0) is not a hex digit"},
-		{"all zeros", strings.Repeat("0", 64), "TEST_KEY is all zeros, which means no key; generate a random key"},
+		{"all zeros", strings.Repeat("0", 64), "TEST_KEY is all zeros, which means no key"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()

@@ -247,6 +247,38 @@ func TestProductionRenderCarriesOperatorSettings(t *testing.T) {
 	}
 }
 
+// TestProductionCaddyReceivesHSTSMaxAge checks that HSTS_MAX_AGE reaches the
+// Caddy container, and that Caddy gets 0 when it is not set, so the Caddyfile
+// never builds Strict-Transport-Security with an empty max-age.
+func TestProductionCaddyReceivesHSTSMaxAge(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name    string
+		setting string
+		want    string
+	}{
+		{"set", "HSTS_MAX_AGE=31536000\n", "31536000"},
+		{"omitted", "", "0"},
+		{"empty", "HSTS_MAX_AGE=\n", "0"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			envFile := writeEnvFile(t, requiredWithoutAppPassword+"APP_DB_PASSWORD=test-app-password\n"+tc.setting)
+			rendered, err := renderCompose(t, envFile, baseFile, productionFile)
+			if err != nil {
+				t.Fatalf("render: %v", err)
+			}
+			got := parseRender(t, rendered).Services["caddy"].Environment["HSTS_MAX_AGE"]
+			switch {
+			case got == nil:
+				t.Errorf("caddy has no HSTS_MAX_AGE, want %q", tc.want)
+			case *got != tc.want:
+				t.Errorf("caddy HSTS_MAX_AGE = %q, want %q", *got, tc.want)
+			}
+		})
+	}
+}
+
 func TestProductionPublishesOnlyCaddy(t *testing.T) {
 	t.Parallel()
 	envFile := writeEnvFile(t, requiredWithoutAppPassword+"APP_DB_PASSWORD=test-app-password\n")

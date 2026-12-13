@@ -46,13 +46,43 @@ async function refreshTokens(): Promise<boolean> {
   }
 }
 
+// Reports whether the current access cookie is accepted. Calls fetch directly so
+// a 401 here does not re-enter the refresh middleware.
+async function sessionIsValid(): Promise<boolean> {
+  try {
+    const res = await fetch('/api/v1/auth/me', { credentials: 'include' })
+    return res.ok
+  } catch {
+    return false
+  }
+}
+
+const REFRESH_LOCK = 'cvert-ops-refresh'
+
+// Serializes refresh across the tabs of one browser, which share one cookie jar.
+// A tab that waited for the lock may find that another tab has already refreshed,
+// so it checks the session first and refreshes only if that still fails. Without
+// the Web Locks API, tabs refresh concurrently and rely on the server's grace
+// window (PLAN.md §7.1, refresh token rotation and reuse detection). The lock
+// callback never rejects, so a rejection means the lock manager refused the
+// request (for example a SecurityError in an opaque origin) and the tab
+// refreshes without it.
+function refreshAcrossTabs(): Promise<boolean> {
+  if (!('locks' in navigator)) {
+    return refreshTokens()
+  }
+  return navigator.locks
+    .request(REFRESH_LOCK, async () => (await sessionIsValid()) || refreshTokens())
+    .catch(() => refreshTokens())
+}
+
 // Prevents multiple concurrent refresh calls when several API requests
 // receive 401 simultaneously.
 let refreshPromise: Promise<boolean> | null = null
 
 function coalescedRefresh(): Promise<boolean> {
   if (!refreshPromise) {
-    refreshPromise = refreshTokens().finally(() => {
+    refreshPromise = refreshAcrossTabs().finally(() => {
       refreshPromise = null
     })
   }

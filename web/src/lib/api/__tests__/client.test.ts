@@ -285,6 +285,178 @@ describe('refresh middleware', () => {
   })
 })
 
+// A LockManager that queues requests per name and grants each one only after
+// the previous holder's callback settles, as browsers do across tabs.
+class QueueingLockManager {
+  private tails = new Map<string, Promise<unknown>>()
+  held = new Set<string>()
+
+  request<T>(name: string, callback: (lock: { name: string }) => Promise<T>): Promise<T> {
+    const previous = this.tails.get(name) ?? Promise.resolve()
+    const granted = previous.then(async () => {
+      this.held.add(name)
+      try {
+        return await callback({ name })
+      } finally {
+        this.held.delete(name)
+      }
+    })
+    this.tails.set(
+      name,
+      granted.catch(() => undefined),
+    )
+    return granted
+  }
+}
+
+// A backend shared by every simulated tab: one cookie jar, so a refresh by any
+// tab makes the session valid for all of them.
+function sharedBackend() {
+  let sessionValid = false
+  let releaseRefresh: () => void = () => {}
+  const refreshGate = new Promise<void>((resolve) => {
+    releaseRefresh = resolve
+  })
+  const calls: string[] = []
+  const fetchMock = vi.fn<typeof fetch>(async (input) => {
+    const url = input instanceof Request ? new URL(input.url).pathname : String(input)
+    calls.push(url)
+    if (url === '/api/v1/auth/refresh') {
+      await refreshGate
+      sessionValid = true
+      return new Response('', { status: 200 })
+    }
+    return new Response(sessionValid ? '{}' : 'unauthorized', { status: sessionValid ? 200 : 401 })
+  })
+  return { fetchMock, calls, releaseRefresh: () => releaseRefresh() }
+}
+
+// Imports a fresh copy of the client module, standing in for one browser tab
+// with its own in-tab single-flight state.
+async function openTab() {
+  vi.resetModules()
+  const { refreshMiddleware } = await import('../client')
+  return (path: string) =>
+    refreshMiddleware.onResponse!({
+      ...middlewareParams(new Request(`http://localhost/api/v1${path}`)),
+      response: new Response('unauthorized', { status: 401 }),
+    }) as Promise<Response>
+}
+
+function flushAsync() {
+  return new Promise((resolve) => setTimeout(resolve, 0))
+}
+
+describe('refresh across tabs', () => {
+  let originalFetch: typeof globalThis.fetch
+
+  beforeEach(() => {
+    originalFetch = globalThis.fetch
+  })
+
+  afterEach(() => {
+    globalThis.fetch = originalFetch
+    Reflect.deleteProperty(navigator, 'locks')
+    vi.restoreAllMocks()
+  })
+
+  function installLocks() {
+    const locks = new QueueingLockManager()
+    Object.defineProperty(navigator, 'locks', { value: locks, configurable: true })
+    return locks
+  }
+
+  it('lets one tab refresh while another waits, then reuses its tokens', async () => {
+    const locks = installLocks()
+    const backend = sharedBackend()
+    globalThis.fetch = backend.fetchMock
+
+    const tabA = await openTab()
+    const tabB = await openTab()
+
+    const resultA = tabA('/cves')
+    const resultB = tabB('/watchlists')
+    await flushAsync()
+
+    // Tab A holds the lock and is refreshing; tab B has not sent anything yet.
+    expect(locks.held.has('cvert-ops-refresh')).toBe(true)
+    expect(backend.calls.filter((c) => c === '/api/v1/auth/refresh')).toHaveLength(1)
+    expect(backend.calls).not.toContain('/api/v1/watchlists')
+
+    backend.releaseRefresh()
+    expect((await resultA).status).toBe(200)
+    expect((await resultB).status).toBe(200)
+
+    // Tab B found the session valid after waiting and did not refresh again.
+    expect(backend.calls.filter((c) => c === '/api/v1/auth/refresh')).toHaveLength(1)
+    expect(locks.held.size).toBe(0)
+  })
+
+  it('refreshes inside the lock when no other tab has refreshed', async () => {
+    installLocks()
+    const backend = sharedBackend()
+    backend.releaseRefresh()
+    globalThis.fetch = backend.fetchMock
+
+    const tab = await openTab()
+    const result = await tab('/cves')
+
+    expect(result.status).toBe(200)
+    expect(backend.calls).toEqual(['/api/v1/auth/me', '/api/v1/auth/refresh', '/api/v1/cves'])
+  })
+
+  it('coalesces several 401s in one tab into one lock request', async () => {
+    const locks = installLocks()
+    const requestSpy = vi.spyOn(locks, 'request')
+    const backend = sharedBackend()
+    backend.releaseRefresh()
+    globalThis.fetch = backend.fetchMock
+
+    const tab = await openTab()
+    const results = await Promise.all([tab('/cves'), tab('/watchlists'), tab('/alerts')])
+
+    expect(results.map((r) => r.status)).toEqual([200, 200, 200])
+    expect(requestSpy).toHaveBeenCalledTimes(1)
+    expect(backend.calls.filter((c) => c === '/api/v1/auth/refresh')).toHaveLength(1)
+  })
+
+  it('releases the lock when the refresh fails, so the next tab can try', async () => {
+    const locks = installLocks()
+    const fetchMock = vi.fn<typeof fetch>(async () => new Response('', { status: 401 }))
+    globalThis.fetch = fetchMock
+
+    const tab = await openTab()
+    expect((await tab('/cves')).status).toBe(401)
+    expect(locks.held.size).toBe(0)
+  })
+
+  it('refreshes without the lock when the lock manager refuses the request', async () => {
+    const locks = installLocks()
+    vi.spyOn(locks, 'request').mockRejectedValue(new DOMException('denied', 'SecurityError'))
+    const backend = sharedBackend()
+    backend.releaseRefresh()
+    globalThis.fetch = backend.fetchMock
+
+    const tab = await openTab()
+    const result = await tab('/cves')
+
+    expect(result.status).toBe(200)
+    expect(backend.calls).toEqual(['/api/v1/auth/refresh', '/api/v1/cves'])
+  })
+
+  it('refreshes without the lock when the browser has no Web Locks API', async () => {
+    const backend = sharedBackend()
+    backend.releaseRefresh()
+    globalThis.fetch = backend.fetchMock
+
+    const tab = await openTab()
+    const result = await tab('/cves')
+
+    expect(result.status).toBe(200)
+    expect(backend.calls).toEqual(['/api/v1/auth/refresh', '/api/v1/cves'])
+  })
+})
+
 describe('password-change-required middleware', () => {
   afterEach(async () => {
     const { setPasswordChangeRequiredHandler } = await import('../client')

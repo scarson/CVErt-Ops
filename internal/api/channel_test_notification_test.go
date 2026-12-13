@@ -155,15 +155,23 @@ func TestChannelTest_Webhook_FailureLogsMaskedURL(t *testing.T) {
 // private destinations, so a test can reach or be refused by a loopback receiver.
 func newPrivateDestServer(t *testing.T, db *testutil.TestDB, hosts, cidrs, ports string) *httptest.Server {
 	t.Helper()
+	return newPrivateDestServerWithPreviousKey(t, db, hosts, cidrs, ports, "")
+}
+
+// newPrivateDestServerWithPreviousKey is newPrivateDestServer with
+// SSO_ENCRYPTION_KEY_PREVIOUS set to previousKeyHex ("" for none).
+func newPrivateDestServerWithPreviousKey(t *testing.T, db *testutil.TestDB, hosts, cidrs, ports, previousKeyHex string) *httptest.Server {
+	t.Helper()
 	cfg := &config.Config{ //nolint:exhaustruct // test: only relevant fields set
-		JWTSecret:           "regtestsecret",
-		RegistrationMode:    "open",
-		Argon2MaxConcurrent: 5,
-		MFAPendingTokenTTL:  5 * time.Minute,
-		WebhookPrivateHosts: hosts,
-		WebhookPrivateCIDRs: cidrs,
-		WebhookPrivatePorts: ports,
-		SSOEncryptionKey:    channelEncryptionKeyHex,
+		JWTSecret:                "regtestsecret",
+		RegistrationMode:         "open",
+		Argon2MaxConcurrent:      5,
+		MFAPendingTokenTTL:       5 * time.Minute,
+		WebhookPrivateHosts:      hosts,
+		WebhookPrivateCIDRs:      cidrs,
+		WebhookPrivatePorts:      ports,
+		SSOEncryptionKey:         channelEncryptionKeyHex,
+		SSOEncryptionKeyPrevious: previousKeyHex,
 	}
 	srv, err := NewServer(db.Store, cfg, ServerDeps{})
 	if err != nil {

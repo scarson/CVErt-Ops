@@ -5,6 +5,8 @@ package api
 import (
 	"bytes"
 	"context"
+	"crypto/hmac"
+	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"io"
@@ -260,4 +262,126 @@ func TestChannelTest_Webhook_UnusableSecret(t *testing.T) {
 	if n := called.Load(); n != 0 {
 		t.Errorf("receiver calls = %d, want 0", n)
 	}
+}
+
+// signedRequest is a request a test receiver got: its headers and body.
+type signedRequest struct {
+	header http.Header
+	body   []byte
+}
+
+// newSignedReceiver starts a loopback receiver that answers 200 and passes each
+// request to the returned channel.
+func newSignedReceiver(t *testing.T) (*httptest.Server, <-chan signedRequest) {
+	t.Helper()
+	requests := make(chan signedRequest, 10)
+	receiver := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		requests <- signedRequest{header: r.Header.Clone(), body: body}
+		w.WriteHeader(http.StatusOK)
+	}))
+	t.Cleanup(receiver.Close)
+	return receiver, requests
+}
+
+// receiverPort returns the port of a loopback receiver's URL.
+func receiverPort(t *testing.T, receiver *httptest.Server) string {
+	t.Helper()
+	u, err := url.Parse(receiver.URL)
+	if err != nil {
+		t.Fatalf("parse receiver URL: %v", err)
+	}
+	return u.Port()
+}
+
+// assertSignatureVerifies fails the test unless got carries an X-CVErtOps-Signature
+// that is the HMAC-SHA256, with secret, of its X-CVErt-Timestamp, ".", and its body.
+func assertSignatureVerifies(t *testing.T, got signedRequest, secret string) {
+	t.Helper()
+	ts := got.header.Get("X-CVErt-Timestamp")
+	if ts == "" {
+		t.Fatal("request has no X-CVErt-Timestamp header")
+	}
+	mac := hmac.New(sha256.New, []byte(secret))
+	mac.Write([]byte(ts + "." + string(got.body)))
+	want := "sha256=" + hex.EncodeToString(mac.Sum(nil))
+	if sig := got.header.Get("X-CVErtOps-Signature"); sig != want {
+		t.Errorf("signature = %q, want %q (HMAC with the channel's secret)", sig, want)
+	}
+}
+
+// testChannelOK calls the channel test endpoint for channel id and fails the test
+// unless it answers 200 with success.
+func testChannelOK(t *testing.T, ctx context.Context, ts *httptest.Server, token, orgID, id string) {
+	t.Helper()
+	resp := doTestChannel(t, ctx, ts, token, orgID, id)
+	defer resp.Body.Close() //nolint:errcheck,gosec // G104
+	body, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("test channel: got %d, want 200: %s", resp.StatusCode, body)
+	}
+	var result testChannelResult
+	if err := json.Unmarshal(body, &result); err != nil || !result.Success {
+		t.Fatalf("test channel result = %s (decode error %v), want success", body, err)
+	}
+}
+
+// TestChannelTest_Webhook_SignedWithSecretFromCreation checks that the request the
+// channel test endpoint sends, in either format, is signed with the secret the
+// create response returned.
+func TestChannelTest_Webhook_SignedWithSecretFromCreation(t *testing.T) {
+	t.Parallel()
+	receiver, requests := newSignedReceiver(t)
+	db := testutil.NewTestDB(t)
+	ctx := context.Background()
+	ts := newPrivateDestServer(t, db, "127.0.0.1", "127.0.0.0/8", receiverPort(t, receiver))
+	orgID, token := signInAdmin(t, ctx, ts)
+
+	for _, format := range []string{notify.WebhookFormatJSON, notify.WebhookFormatSlack} {
+		t.Run(format, func(t *testing.T) {
+			body := `{"name":"signed-` + format + `","type":"webhook","config":{"url":"` + receiver.URL + `/hook","format":"` + format + `"}}`
+			createResp := doCreateChannel(t, ctx, ts, token, orgID, body)
+			defer createResp.Body.Close() //nolint:errcheck,gosec // G104
+			if createResp.StatusCode != http.StatusCreated {
+				raw, _ := io.ReadAll(createResp.Body)
+				t.Fatalf("create channel: got %d, want 201: %s", createResp.StatusCode, raw)
+			}
+			var created struct {
+				ID            string `json:"id"`
+				SigningSecret string `json:"signing_secret"`
+			}
+			if err := json.NewDecoder(createResp.Body).Decode(&created); err != nil {
+				t.Fatalf("decode create: %v", err)
+			}
+
+			testChannelOK(t, ctx, ts, token, orgID, created.ID)
+			assertSignatureVerifies(t, <-requests, created.SigningSecret)
+		})
+	}
+}
+
+// TestChannelTest_Webhook_SecretUnderPreviousKey checks that the channel test
+// endpoint decrypts a secret encrypted under SSO_ENCRYPTION_KEY_PREVIOUS when the
+// server has that key set, and signs with it.
+func TestChannelTest_Webhook_SecretUnderPreviousKey(t *testing.T) {
+	t.Parallel()
+	receiver, requests := newSignedReceiver(t)
+	db := testutil.NewTestDB(t)
+	ctx := context.Background()
+	previous := [32]byte{0x70, 0x72, 0x65, 0x76}
+	ts := newPrivateDestServerWithPreviousKey(t, db, "127.0.0.1", "127.0.0.0/8", receiverPort(t, receiver), hex.EncodeToString(previous[:]))
+	orgID, token := signInAdmin(t, ctx, ts)
+
+	id := uuid.New()
+	secret, secretEnc, err := notify.NewSigningSecret(previous, id)
+	if err != nil {
+		t.Fatalf("NewSigningSecret: %v", err)
+	}
+	config := `{"url":"` + receiver.URL + `/hook","format":"json"}`
+	if _, err := db.CreateNotificationChannel(ctx, uuid.MustParse(orgID), id, "previous-key-hook", "webhook", json.RawMessage(config), secretEnc); err != nil {
+		t.Fatalf("CreateNotificationChannel: %v", err)
+	}
+
+	testChannelOK(t, ctx, ts, token, orgID, id.String())
+	assertSignatureVerifies(t, <-requests, secret)
 }

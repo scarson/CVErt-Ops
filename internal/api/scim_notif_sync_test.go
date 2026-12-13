@@ -266,7 +266,7 @@ func TestNotifSync_Remove_MultiMapping(t *testing.T) {
 	}
 
 	// Now remove from SCIM group B — no more mappings, should remove.
-	if err := db.RemoveSCIMGroupMember(ctx, org.ID, scimGroupA.ID, user.ID); err != nil {
+	if _, err := db.RemoveSCIMGroupMember(ctx, org.ID, scimGroupA.ID, user.ID); err != nil {
 		t.Fatalf("RemoveSCIMGroupMember A: %v", err)
 	}
 	if err := srv.syncNotifGroupRemove(ctx, org.ID, user.ID, notifGroup.ID, scimGroupB.ID); err != nil {
@@ -303,7 +303,7 @@ func TestNotifSync_GroupDelete_NoRemoval(t *testing.T) {
 	if err := db.AddGroupMemberSCIMManaged(ctx, notifGroup.ID, scimGroup.ID, user.ID, org.ID); err != nil {
 		t.Fatalf("setup: AddGroupMemberSCIMManaged: %v", err)
 	}
-	if err := db.DeleteSCIMGroup(ctx, org.ID, scimGroup.ID); err != nil {
+	if _, err := db.DeleteSCIMGroup(ctx, org.ID, scimGroup.ID); err != nil {
 		t.Fatalf("DeleteSCIMGroup: %v", err)
 	}
 

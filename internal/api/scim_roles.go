@@ -7,15 +7,17 @@ import (
 	"log/slog"
 
 	"github.com/google/uuid"
+
+	"github.com/scarson/cvert-ops/internal/store"
 )
 
 // recomputeSCIMRole recalculates a user's org role based on their SCIM group
 // memberships and the groups' mapped roles, through store.RecomputeSCIMRole. If
 // the user is an owner or SCIM-exempt, their role is left unchanged. If no mapped
-// roles exist, the defaultRole is used. actingSCIMGroup names the SCIM group the
-// caller acts for, when the user is expected to be in it.
-func (srv *Server) recomputeSCIMRole(ctx context.Context, orgID, userID uuid.UUID, defaultRole string, actingSCIMGroup uuid.NullUUID) error {
-	change, err := srv.store.RecomputeSCIMRole(ctx, orgID, userID, defaultRole, actingSCIMGroup)
+// roles exist, the defaultRole is used. scope holds what the caller observed, so
+// the recomputation acts only while that still holds.
+func (srv *Server) recomputeSCIMRole(ctx context.Context, orgID, userID uuid.UUID, defaultRole string, scope store.SCIMRoleScope) error {
+	change, err := srv.store.RecomputeSCIMRole(ctx, orgID, userID, defaultRole, scope)
 	if err != nil {
 		return err
 	}

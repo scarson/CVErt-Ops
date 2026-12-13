@@ -12,11 +12,13 @@ import (
 	"net/http"
 	"regexp"
 	"strings"
+	"time"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
 
 	"github.com/scarson/cvert-ops/internal/audit"
+	"github.com/scarson/cvert-ops/internal/store"
 )
 
 // scimGroupRequest is the JSON body for POST and PUT /Groups.
@@ -85,7 +87,7 @@ func (srv *Server) scimCreateGroup(w http.ResponseWriter, r *http.Request) {
 			slog.ErrorContext(ctx, "scim: add group member", "group_id", group.ID, "user_id", userID, "error", addErr)
 			continue
 		}
-		srv.processGroupMemberAdd(ctx, orgID, userID, group.ID, group.MappedRole.String, group.MappedRole.Valid, group.MappedGroupID, defaultRole)
+		srv.processGroupMemberAdd(ctx, orgID, userID, group.ID, group.MappedGroupID, defaultRole)
 	}
 
 	// Load members for response.
@@ -286,18 +288,19 @@ func (srv *Server) scimReplaceGroup(w http.ResponseWriter, r *http.Request) {
 				slog.ErrorContext(ctx, "scim: add member in replace", "user_id", uid, "error", addErr)
 				continue
 			}
-			srv.processGroupMemberAdd(ctx, orgID, uid, groupID, group.MappedRole.String, group.MappedRole.Valid, group.MappedGroupID, defaultRole)
+			srv.processGroupMemberAdd(ctx, orgID, uid, groupID, group.MappedGroupID, defaultRole)
 		}
 	}
 
 	// Remove absent members.
 	for _, uid := range currentMembers {
 		if !newMemberSet[uid] {
-			if rmErr := srv.store.RemoveSCIMGroupMember(ctx, orgID, groupID, uid); rmErr != nil {
+			removed, rmErr := srv.store.RemoveSCIMGroupMember(ctx, orgID, groupID, uid)
+			if rmErr != nil {
 				slog.ErrorContext(ctx, "scim: remove member in replace", "user_id", uid, "error", rmErr)
 				continue
 			}
-			srv.processGroupMemberRemove(ctx, orgID, uid, groupID, group.MappedRole.String, group.MappedRole.Valid, group.MappedGroupID, defaultRole)
+			srv.processGroupMemberRemove(ctx, orgID, uid, groupID, removed, group.MappedGroupID, defaultRole)
 		}
 	}
 
@@ -379,7 +382,7 @@ func (srv *Server) scimPatchGroup(w http.ResponseWriter, r *http.Request) {
 						slog.ErrorContext(ctx, "scim: patch add member", "user_id", userID, "error", addErr)
 						continue
 					}
-					srv.processGroupMemberAdd(ctx, orgID, userID, group.ID, group.MappedRole.String, group.MappedRole.Valid, group.MappedGroupID, defaultRole)
+					srv.processGroupMemberAdd(ctx, orgID, userID, group.ID, group.MappedGroupID, defaultRole)
 				}
 			}
 
@@ -392,11 +395,12 @@ func (srv *Server) scimPatchGroup(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			for _, userID := range userIDs {
-				if rmErr := srv.store.RemoveSCIMGroupMember(ctx, orgID, group.ID, userID); rmErr != nil {
+				removed, rmErr := srv.store.RemoveSCIMGroupMember(ctx, orgID, group.ID, userID)
+				if rmErr != nil {
 					slog.ErrorContext(ctx, "scim: patch remove member", "user_id", userID, "error", rmErr)
 					continue
 				}
-				srv.processGroupMemberRemove(ctx, orgID, userID, group.ID, group.MappedRole.String, group.MappedRole.Valid, group.MappedGroupID, defaultRole)
+				srv.processGroupMemberRemove(ctx, orgID, userID, group.ID, removed, group.MappedGroupID, defaultRole)
 			}
 
 		case "replace":
@@ -473,14 +477,6 @@ func (srv *Server) scimDeleteGroup(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Collect affected non-exempt users before deletion.
-	memberIDs, err := srv.store.ListSCIMGroupMembers(ctx, orgID, groupID)
-	if err != nil {
-		slog.ErrorContext(ctx, "scim: list members for delete", "error", err)
-		writeSCIMError(w, http.StatusInternalServerError, "", "internal error")
-		return
-	}
-
 	// Get config for role recomputation.
 	cfg, err := srv.store.GetSCIMConfig(ctx, orgID)
 	if err != nil {
@@ -493,24 +489,21 @@ func (srv *Server) scimDeleteGroup(w http.ResponseWriter, r *http.Request) {
 		defaultRole = cfg.DefaultRole
 	}
 
-	// Delete the group (CASCADE deletes scim_group_members).
-	if err := srv.store.DeleteSCIMGroup(ctx, orgID, groupID); err != nil {
+	// Delete the group. The memberships it removed are read in the same
+	// transaction, so a member added just before the delete is not missed.
+	removed, err := srv.store.DeleteSCIMGroup(ctx, orgID, groupID)
+	if err != nil {
 		slog.ErrorContext(ctx, "scim: delete group", "error", err)
 		writeSCIMError(w, http.StatusInternalServerError, "", "internal error")
 		return
 	}
 
-	// Recompute roles for affected non-exempt users.
-	for _, uid := range memberIDs {
-		member, mErr := srv.store.GetOrgMemberFull(ctx, orgID, uid)
-		if mErr != nil || member == nil {
-			continue
-		}
-		if member.ScimExempt {
-			continue
-		}
-		if roleErr := srv.recomputeSCIMRole(ctx, orgID, uid, defaultRole, uuid.NullUUID{}); roleErr != nil {
-			slog.ErrorContext(ctx, "scim: recompute role after group delete", "user_id", uid, "error", roleErr)
+	// Recompute roles for the removed members, each for the membership the
+	// delete removed. RecomputeSCIMRole skips owners and SCIM-exempt members.
+	for _, m := range removed {
+		scope := store.SCIMRoleScope{MemberSince: &m.MemberSince}
+		if roleErr := srv.recomputeSCIMRole(ctx, orgID, m.UserID, defaultRole, scope); roleErr != nil {
+			slog.ErrorContext(ctx, "scim: recompute role after group delete", "user_id", m.UserID, "error", roleErr)
 		}
 	}
 	// Design decision (§3.4): do NOT remove users from mapped notification group on group delete.
@@ -529,8 +522,11 @@ func (srv *Server) scimDeleteGroup(w http.ResponseWriter, r *http.Request) {
 }
 
 // processGroupMemberAdd handles role recomputation and notification group sync
-// when a user is added to a SCIM group.
-func (srv *Server) processGroupMemberAdd(ctx context.Context, orgID, userID, scimGroupID uuid.UUID, _ string, hasMappedRole bool, mappedGroupID uuid.NullUUID, defaultRole string) {
+// when a user is added to a SCIM group. The role is recomputed only while the user
+// is still in the group and the group maps a role, both read in the
+// recomputation's own transaction: whatever later removes the user recomputes,
+// and a mapping set since the caller read the group is not missed.
+func (srv *Server) processGroupMemberAdd(ctx context.Context, orgID, userID, scimGroupID uuid.UUID, mappedGroupID uuid.NullUUID, defaultRole string) {
 	member, err := srv.store.GetOrgMemberFull(ctx, orgID, userID)
 	if err != nil || member == nil {
 		return
@@ -539,10 +535,10 @@ func (srv *Server) processGroupMemberAdd(ctx context.Context, orgID, userID, sci
 		return
 	}
 
-	if hasMappedRole {
-		if err := srv.recomputeSCIMRole(ctx, orgID, userID, defaultRole, uuid.NullUUID{UUID: scimGroupID, Valid: true}); err != nil {
-			slog.ErrorContext(ctx, "scim: recompute role on add", "user_id", userID, "error", err)
-		}
+	group := uuid.NullUUID{UUID: scimGroupID, Valid: true}
+	scope := store.SCIMRoleScope{InSCIMGroup: group, OnlyIfRoleMapped: group}
+	if err := srv.recomputeSCIMRole(ctx, orgID, userID, defaultRole, scope); err != nil {
+		slog.ErrorContext(ctx, "scim: recompute role on add", "user_id", userID, "error", err)
 	}
 
 	if mappedGroupID.Valid {
@@ -553,8 +549,11 @@ func (srv *Server) processGroupMemberAdd(ctx context.Context, orgID, userID, sci
 }
 
 // processGroupMemberRemove handles role recomputation and notification group sync
-// when a user is removed from a SCIM group.
-func (srv *Server) processGroupMemberRemove(ctx context.Context, orgID, userID, scimGroupID uuid.UUID, _ string, hasMappedRole bool, mappedGroupID uuid.NullUUID, defaultRole string) {
+// when a user is removed from a SCIM group. removed is the MemberSince of the org
+// membership the removal took out of the group, or nil if it removed nothing; the
+// role is recomputed only for that membership, and only if the group maps a role
+// when the recomputation runs.
+func (srv *Server) processGroupMemberRemove(ctx context.Context, orgID, userID, scimGroupID uuid.UUID, removed *time.Time, mappedGroupID uuid.NullUUID, defaultRole string) {
 	member, err := srv.store.GetOrgMemberFull(ctx, orgID, userID)
 	if err != nil || member == nil {
 		return
@@ -563,8 +562,12 @@ func (srv *Server) processGroupMemberRemove(ctx context.Context, orgID, userID, 
 		return
 	}
 
-	if hasMappedRole {
-		if err := srv.recomputeSCIMRole(ctx, orgID, userID, defaultRole, uuid.NullUUID{}); err != nil {
+	if removed != nil {
+		scope := store.SCIMRoleScope{
+			MemberSince:      removed,
+			OnlyIfRoleMapped: uuid.NullUUID{UUID: scimGroupID, Valid: true},
+		}
+		if err := srv.recomputeSCIMRole(ctx, orgID, userID, defaultRole, scope); err != nil {
 			slog.ErrorContext(ctx, "scim: recompute role on remove", "user_id", userID, "error", err)
 		}
 	}

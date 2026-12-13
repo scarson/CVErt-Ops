@@ -1,10 +1,11 @@
-// ABOUTME: Integration tests for RecomputeSCIMRole: role rules and the acting SCIM group check.
-// ABOUTME: Covers a member removed and re-added while a SCIM request still acts on them.
+// ABOUTME: Integration tests for RecomputeSCIMRole and the SCIM membership reads and deletes that feed it.
+// ABOUTME: Covers the scope checks: listed membership, acting SCIM group, role-mapped group, and removal waits.
 package store_test
 
 import (
 	"context"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/scarson/cvert-ops/internal/store"
@@ -35,6 +36,20 @@ func newSCIMRoleFixture(t *testing.T, s *testutil.TestDB, role string) scimRoleF
 	return scimRoleFixture{org: org.ID, user: user.ID, scimGroup: scimGroup}
 }
 
+// listedMembership returns the membership ListSCIMGroupMemberships reports for
+// the fixture's user, as a caller that lists a SCIM group's members sees it.
+func (f scimRoleFixture) listedMembership(t *testing.T, s *testutil.TestDB) time.Time {
+	t.Helper()
+	memberships, err := s.AppStore.ListSCIMGroupMemberships(context.Background(), f.org, f.scimGroup)
+	if err != nil {
+		t.Fatalf("ListSCIMGroupMemberships: %v", err)
+	}
+	if len(memberships) != 1 || memberships[0].UserID != f.user {
+		t.Fatalf("memberships = %+v, want the fixture user", memberships)
+	}
+	return memberships[0].MemberSince
+}
+
 func mustOrgRole(t *testing.T, s *testutil.TestDB, orgID, userID uuid.UUID) string {
 	t.Helper()
 	role, err := s.GetOrgMemberRole(context.Background(), orgID, userID)
@@ -47,15 +62,29 @@ func mustOrgRole(t *testing.T, s *testutil.TestDB, orgID, userID uuid.UUID) stri
 	return *role
 }
 
-// TestRecomputeSCIMRole_ActingGroupMember verifies that a recomputation acting for
-// a SCIM group the user is in sets the mapped role and reports the change.
-func TestRecomputeSCIMRole_ActingGroupMember(t *testing.T) {
+// rejoin removes the user from the org and adds them again with role.
+func rejoin(t *testing.T, s *testutil.TestDB, orgID, userID uuid.UUID, role string) {
+	t.Helper()
+	ctx := context.Background()
+	if err := s.RemoveOrgMember(ctx, orgID, userID); err != nil {
+		t.Fatalf("RemoveOrgMember: %v", err)
+	}
+	if err := s.CreateOrgMember(ctx, orgID, userID, role); err != nil {
+		t.Fatalf("CreateOrgMember (rejoin): %v", err)
+	}
+}
+
+// TestRecomputeSCIMRole_SetsMappedRole verifies that a recomputation for the
+// listed membership of a user in a mapped SCIM group sets the mapped role and
+// reports the change.
+func TestRecomputeSCIMRole_SetsMappedRole(t *testing.T) {
 	t.Parallel()
 	s := testutil.NewTestDB(t)
 	ctx := context.Background()
 	f := newSCIMRoleFixture(t, s, "viewer")
+	since := f.listedMembership(t, s)
 
-	change, err := s.AppStore.RecomputeSCIMRole(ctx, f.org, f.user, "member", uuid.NullUUID{UUID: f.scimGroup, Valid: true})
+	change, err := s.AppStore.RecomputeSCIMRole(ctx, f.org, f.user, "member", store.SCIMRoleScope{MemberSince: &since})
 	if err != nil {
 		t.Fatalf("RecomputeSCIMRole: %v", err)
 	}
@@ -67,26 +96,21 @@ func TestRecomputeSCIMRole_ActingGroupMember(t *testing.T) {
 	}
 }
 
-// TestRecomputeSCIMRole_SkipsRejoinedMember verifies that a recomputation acting
-// for a SCIM group leaves alone a user who is no longer in that group. A SCIM
+// TestRecomputeSCIMRole_SkipsReplacedMembership verifies that a recomputation
+// for a listed membership leaves alone a membership created after it. A SCIM
 // group mapping PATCH lists the group's members, then recomputes each one. If a
-// listed user is removed from the org and rejoins in between, the removal took
-// them out of the SCIM group, and their new role must not be replaced by the
-// SCIM default role.
-func TestRecomputeSCIMRole_SkipsRejoinedMember(t *testing.T) {
+// listed user is removed from the org and rejoins in between, their new role
+// must not be replaced by one computed for the old membership.
+func TestRecomputeSCIMRole_SkipsReplacedMembership(t *testing.T) {
 	t.Parallel()
 	s := testutil.NewTestDB(t)
 	ctx := context.Background()
 	f := newSCIMRoleFixture(t, s, "viewer")
+	since := f.listedMembership(t, s)
 
-	if err := s.RemoveOrgMember(ctx, f.org, f.user); err != nil {
-		t.Fatalf("RemoveOrgMember: %v", err)
-	}
-	if err := s.CreateOrgMember(ctx, f.org, f.user, "viewer"); err != nil {
-		t.Fatalf("CreateOrgMember (rejoin): %v", err)
-	}
+	rejoin(t, s, f.org, f.user, "viewer")
 
-	change, err := s.AppStore.RecomputeSCIMRole(ctx, f.org, f.user, "member", uuid.NullUUID{UUID: f.scimGroup, Valid: true})
+	change, err := s.AppStore.RecomputeSCIMRole(ctx, f.org, f.user, "member", store.SCIMRoleScope{MemberSince: &since})
 	if err != nil {
 		t.Fatalf("RecomputeSCIMRole: %v", err)
 	}
@@ -95,6 +119,95 @@ func TestRecomputeSCIMRole_SkipsRejoinedMember(t *testing.T) {
 	}
 	if got := mustOrgRole(t, s, f.org, f.user); got != "viewer" {
 		t.Errorf("rejoined role = %q, want viewer", got)
+	}
+}
+
+// TestRecomputeSCIMRole_RecomputesListedMemberWhoLeftGroup verifies that a
+// recomputation for a listed membership still runs when the user has left the
+// SCIM group since the listing. A request that removes them from the group can
+// skip its own recomputation (it saw the group unmapped), so the mapping PATCH
+// that listed them is what takes away the role the group gave.
+func TestRecomputeSCIMRole_RecomputesListedMemberWhoLeftGroup(t *testing.T) {
+	t.Parallel()
+	s := testutil.NewTestDB(t)
+	ctx := context.Background()
+	f := newSCIMRoleFixture(t, s, "admin")
+	since := f.listedMembership(t, s)
+
+	if err := s.UpdateSCIMGroupMapping(ctx, f.org, f.scimGroup, nil, nil); err != nil {
+		t.Fatalf("UpdateSCIMGroupMapping (clear): %v", err)
+	}
+	if _, err := s.RemoveSCIMGroupMember(ctx, f.org, f.scimGroup, f.user); err != nil {
+		t.Fatalf("RemoveSCIMGroupMember: %v", err)
+	}
+
+	change, err := s.AppStore.RecomputeSCIMRole(ctx, f.org, f.user, "viewer", store.SCIMRoleScope{MemberSince: &since})
+	if err != nil {
+		t.Fatalf("RecomputeSCIMRole: %v", err)
+	}
+	if change == nil || change.NewRole != "viewer" {
+		t.Errorf("change = %+v, want admin to viewer", change)
+	}
+	if got := mustOrgRole(t, s, f.org, f.user); got != "viewer" {
+		t.Errorf("role = %q, want viewer", got)
+	}
+}
+
+// TestRecomputeSCIMRole_InSCIMGroup verifies that a recomputation acting for a
+// SCIM group the user was just added to leaves the role alone once the user is
+// no longer in that group, as after a removal from the org and a rejoin.
+func TestRecomputeSCIMRole_InSCIMGroup(t *testing.T) {
+	t.Parallel()
+	s := testutil.NewTestDB(t)
+	ctx := context.Background()
+	f := newSCIMRoleFixture(t, s, "viewer")
+
+	rejoin(t, s, f.org, f.user, "viewer")
+
+	scope := store.SCIMRoleScope{InSCIMGroup: uuid.NullUUID{UUID: f.scimGroup, Valid: true}}
+	change, err := s.AppStore.RecomputeSCIMRole(ctx, f.org, f.user, "member", scope)
+	if err != nil {
+		t.Fatalf("RecomputeSCIMRole: %v", err)
+	}
+	if change != nil {
+		t.Errorf("change = %+v, want none", change)
+	}
+	if got := mustOrgRole(t, s, f.org, f.user); got != "viewer" {
+		t.Errorf("rejoined role = %q, want viewer", got)
+	}
+}
+
+// TestRecomputeSCIMRole_OnlyIfRoleMapped verifies that a recomputation scoped to
+// a SCIM group's role mapping reads the mapping in its own transaction: it does
+// nothing while the group maps no role, and recomputes once it does.
+func TestRecomputeSCIMRole_OnlyIfRoleMapped(t *testing.T) {
+	t.Parallel()
+	s := testutil.NewTestDB(t)
+	ctx := context.Background()
+	f := newSCIMRoleFixture(t, s, "viewer")
+	scope := store.SCIMRoleScope{OnlyIfRoleMapped: uuid.NullUUID{UUID: f.scimGroup, Valid: true}}
+
+	if err := s.UpdateSCIMGroupMapping(ctx, f.org, f.scimGroup, nil, nil); err != nil {
+		t.Fatalf("UpdateSCIMGroupMapping (clear): %v", err)
+	}
+	change, err := s.AppStore.RecomputeSCIMRole(ctx, f.org, f.user, "member", scope)
+	if err != nil {
+		t.Fatalf("RecomputeSCIMRole (unmapped): %v", err)
+	}
+	if change != nil {
+		t.Errorf("unmapped group: change = %+v, want none", change)
+	}
+
+	adminRole := "admin"
+	if err := s.UpdateSCIMGroupMapping(ctx, f.org, f.scimGroup, &adminRole, nil); err != nil {
+		t.Fatalf("UpdateSCIMGroupMapping (admin): %v", err)
+	}
+	change, err = s.AppStore.RecomputeSCIMRole(ctx, f.org, f.user, "member", scope)
+	if err != nil {
+		t.Fatalf("RecomputeSCIMRole (mapped): %v", err)
+	}
+	if change == nil || change.NewRole != "admin" {
+		t.Errorf("mapped group: change = %+v, want viewer to admin", change)
 	}
 }
 
@@ -109,11 +222,12 @@ func TestRecomputeSCIMRole_WaitsForMembershipRemoval(t *testing.T) {
 	s := testutil.NewTestDB(t)
 	ctx := context.Background()
 	f := newSCIMRoleFixture(t, s, "viewer")
+	since := f.listedMembership(t, s)
 
-	rejoin := mustBegin(t, s.DB())
-	mustExec(t, rejoin, `DELETE FROM org_members WHERE org_id = $1 AND user_id = $2`, f.org, f.user)
-	mustExec(t, rejoin, `DELETE FROM scim_group_members WHERE org_id = $1 AND user_id = $2`, f.org, f.user)
-	mustExec(t, rejoin, `INSERT INTO org_members (org_id, user_id, role) VALUES ($1, $2, 'viewer')`, f.org, f.user)
+	removal := mustBegin(t, s.DB())
+	mustExec(t, removal, `DELETE FROM org_members WHERE org_id = $1 AND user_id = $2`, f.org, f.user)
+	mustExec(t, removal, `DELETE FROM scim_group_members WHERE org_id = $1 AND user_id = $2`, f.org, f.user)
+	mustExec(t, removal, `INSERT INTO org_members (org_id, user_id, role) VALUES ($1, $2, 'viewer')`, f.org, f.user)
 
 	finished := make(chan struct{})
 	type result struct {
@@ -123,11 +237,11 @@ func TestRecomputeSCIMRole_WaitsForMembershipRemoval(t *testing.T) {
 	done := make(chan result, 1)
 	go func() {
 		defer close(finished)
-		change, err := s.AppStore.RecomputeSCIMRole(ctx, f.org, f.user, "member", uuid.NullUUID{UUID: f.scimGroup, Valid: true})
+		change, err := s.AppStore.RecomputeSCIMRole(ctx, f.org, f.user, "member", store.SCIMRoleScope{MemberSince: &since})
 		done <- result{change, err}
 	}()
 	s.WaitForLockWait(t, ctx, "GetOrgMemberForSCIMRole", finished)
-	mustCommit(t, rejoin)
+	mustCommit(t, removal)
 	<-finished
 	r := <-done
 	if r.err != nil {
@@ -138,5 +252,58 @@ func TestRecomputeSCIMRole_WaitsForMembershipRemoval(t *testing.T) {
 	}
 	if got := mustOrgRole(t, s, f.org, f.user); got != "viewer" {
 		t.Errorf("rejoined role = %q, want viewer", got)
+	}
+}
+
+// TestRemoveSCIMGroupMember_ReturnsMembership verifies that removing a user from
+// a SCIM group reports the org membership the removed row belonged to, and
+// reports none when the user was not in the group.
+func TestRemoveSCIMGroupMember_ReturnsMembership(t *testing.T) {
+	t.Parallel()
+	s := testutil.NewTestDB(t)
+	ctx := context.Background()
+	f := newSCIMRoleFixture(t, s, "viewer")
+	since := f.listedMembership(t, s)
+
+	removed, err := s.AppStore.RemoveSCIMGroupMember(ctx, f.org, f.scimGroup, f.user)
+	if err != nil {
+		t.Fatalf("RemoveSCIMGroupMember: %v", err)
+	}
+	if removed == nil || !removed.Equal(since) {
+		t.Errorf("removed membership = %v, want %v", removed, since)
+	}
+
+	removed, err = s.AppStore.RemoveSCIMGroupMember(ctx, f.org, f.scimGroup, f.user)
+	if err != nil {
+		t.Fatalf("RemoveSCIMGroupMember (again): %v", err)
+	}
+	if removed != nil {
+		t.Errorf("second removal reported membership %v, want none", removed)
+	}
+}
+
+// TestDeleteSCIMGroup_ReturnsMemberships verifies that deleting a SCIM group
+// reports the memberships it removed, read in the same transaction as the
+// delete, so a member added just before the delete is not missed.
+func TestDeleteSCIMGroup_ReturnsMemberships(t *testing.T) {
+	t.Parallel()
+	s := testutil.NewTestDB(t)
+	ctx := context.Background()
+	f := newSCIMRoleFixture(t, s, "viewer")
+	since := f.listedMembership(t, s)
+
+	deleted, err := s.AppStore.DeleteSCIMGroup(ctx, f.org, f.scimGroup)
+	if err != nil {
+		t.Fatalf("DeleteSCIMGroup: %v", err)
+	}
+	if len(deleted) != 1 || deleted[0].UserID != f.user || !deleted[0].MemberSince.Equal(since) {
+		t.Errorf("deleted memberships = %+v, want the fixture user's", deleted)
+	}
+	group, err := s.GetSCIMGroup(ctx, f.org, f.scimGroup)
+	if err != nil {
+		t.Fatalf("GetSCIMGroup: %v", err)
+	}
+	if group != nil {
+		t.Error("SCIM group still exists after delete")
 	}
 }

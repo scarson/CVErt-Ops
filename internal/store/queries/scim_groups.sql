@@ -45,8 +45,48 @@ WHERE EXISTS (
 )
 ON CONFLICT (scim_group_id, user_id) DO NOTHING;
 
--- name: RemoveSCIMGroupMember :exec
-DELETE FROM scim_group_members WHERE scim_group_id = $1 AND user_id = $2 AND org_id = $3;
+-- name: RemoveSCIMGroupMember :one
+-- Removes the user from the SCIM group and returns the created_at of the org
+-- membership the removed row belonged to, which identifies that membership. No
+-- row is returned if the user was not in the group or is not in the org.
+WITH removed AS (
+    DELETE FROM scim_group_members sgm
+    WHERE sgm.scim_group_id = sqlc.arg(scim_group_id)
+      AND sgm.user_id = sqlc.arg(user_id) AND sgm.org_id = sqlc.arg(org_id)
+    RETURNING sgm.user_id, sgm.org_id
+)
+SELECT om.created_at AS member_since
+FROM removed
+JOIN org_members om ON om.org_id = removed.org_id AND om.user_id = removed.user_id;
+
+-- name: DeleteSCIMGroupMemberships :many
+-- Removes every member of the SCIM group and returns each one's user ID and the
+-- created_at of their org membership. Members not in the org are removed but not
+-- returned.
+WITH removed AS (
+    DELETE FROM scim_group_members sgm
+    WHERE sgm.scim_group_id = sqlc.arg(scim_group_id) AND sgm.org_id = sqlc.arg(org_id)
+    RETURNING sgm.user_id, sgm.org_id
+)
+SELECT removed.user_id, om.created_at AS member_since
+FROM removed
+JOIN org_members om ON om.org_id = removed.org_id AND om.user_id = removed.user_id
+ORDER BY removed.user_id;
+
+-- name: ListSCIMGroupMemberships :many
+-- Lists the SCIM group's members who are in the org, by user ID, each with the
+-- created_at of their org membership.
+SELECT sgm.user_id, om.created_at AS member_since
+FROM scim_group_members sgm
+JOIN org_members om ON om.org_id = sgm.org_id AND om.user_id = sgm.user_id
+WHERE sgm.scim_group_id = $1 AND sgm.org_id = $2
+ORDER BY sgm.user_id;
+
+-- name: SCIMGroupMapsRole :one
+SELECT EXISTS (
+    SELECT 1 FROM scim_groups
+    WHERE id = $1 AND org_id = $2 AND mapped_role IS NOT NULL
+);
 
 -- name: DeleteUserSCIMGroupMemberships :exec
 -- Removes the user from every SCIM group of the org. Called when the user leaves the org.
@@ -60,7 +100,8 @@ SELECT user_id FROM scim_group_members WHERE scim_group_id = $1 AND org_id = $2;
 -- and locks the row until the role is written. FOR NO KEY UPDATE waits for a
 -- removal of the membership in progress, and makes a removal wait for this
 -- recomputation. It does not block group adds, which take FOR KEY SHARE.
-SELECT role, scim_exempt FROM org_members
+-- created_at identifies the membership: a rejoin inserts a new row.
+SELECT role, scim_exempt, created_at FROM org_members
 WHERE org_id = $1 AND user_id = $2
 FOR NO KEY UPDATE;
 

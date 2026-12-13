@@ -739,6 +739,168 @@ func TestGroupMapping_SetRole_RecomputesEveryMember(t *testing.T) {
 	}
 }
 
+// runMappingPatchPausedBeforeSecondMember sends a SCIM group mapping PATCH for a
+// SCIM group with two members and pauses it before it recomputes the role of the
+// second member it lists (members are listed by user ID). The first member's
+// membership row is locked by a superuser transaction, so the PATCH waits there;
+// change runs while it waits, with the second member's ID; then the lock is
+// released and the PATCH finishes.
+func runMappingPatchPausedBeforeSecondMember(t *testing.T, env *scimAdminEnv, scimGroupID, memberA, memberB uuid.UUID, body string, change func(second uuid.UUID)) {
+	t.Helper()
+	ctx := context.Background()
+	first, second := memberA, memberB
+	if second.String() < first.String() {
+		first, second = second, first
+	}
+
+	lock, err := env.db.DB().BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatalf("begin lock tx: %v", err)
+	}
+	t.Cleanup(func() { _ = lock.Rollback() })
+	if _, err := lock.ExecContext(ctx,
+		`SELECT 1 FROM org_members WHERE org_id = $1 AND user_id = $2 FOR SHARE`, env.orgID, first); err != nil {
+		t.Fatalf("lock first member: %v", err)
+	}
+
+	finished := make(chan struct{})
+	status := make(chan int, 1)
+	go func() {
+		defer close(finished)
+		req, _ := http.NewRequestWithContext(ctx, http.MethodPatch,
+			env.ts.URL+"/api/v1/orgs/"+env.orgID.String()+"/sso/scim/groups/"+scimGroupID.String()+"/mapping",
+			bytes.NewBufferString(body))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Cookie", "access_token="+env.token)
+		req.Header.Set("X-Requested-By", "CVErt-Ops")
+		resp, err := env.ts.Client().Do(req) //nolint:gosec // G704 false positive: ts.URL is httptest.Server
+		if err != nil {
+			status <- 0
+			return
+		}
+		_ = resp.Body.Close()
+		status <- resp.StatusCode
+	}()
+	env.db.WaitForLockWait(t, ctx, "GetOrgMemberForSCIMRole", finished)
+	change(second)
+	if err := lock.Commit(); err != nil {
+		t.Fatalf("release lock: %v", err)
+	}
+	<-finished
+	if got := <-status; got != http.StatusOK {
+		t.Fatalf("mapping patch: got %d, want 200", got)
+	}
+}
+
+// newMappingRaceEnv returns a SCIM admin env whose SCIM default role is member,
+// with a SCIM group holding two org members of the given role.
+func newMappingRaceEnv(t *testing.T, role string, mappedRole *string) (env *scimAdminEnv, scimGroupID, memberA, memberB uuid.UUID) {
+	t.Helper()
+	env = newSCIMAdminEnv(t)
+	ctx := context.Background()
+	env.createSSOForSCIM(t)
+	createResp := doSCIMConfigCreate(t, env.ts, env.token, env.orgID.String())
+	defer createResp.Body.Close() //nolint:errcheck,gosec // G104
+	if createResp.StatusCode != http.StatusCreated {
+		b, _ := io.ReadAll(createResp.Body)
+		t.Fatalf("create config: got %d. Body: %s", createResp.StatusCode, b)
+	}
+	cfgResp := doSCIMConfigPatch(t, env.ts, env.token, env.orgID.String(), `{"default_role":"member"}`)
+	defer cfgResp.Body.Close() //nolint:errcheck,gosec // G104
+	if cfgResp.StatusCode != http.StatusOK {
+		b, _ := io.ReadAll(cfgResp.Body)
+		t.Fatalf("set default role: got %d. Body: %s", cfgResp.StatusCode, b)
+	}
+
+	scimGroup, err := env.db.CreateSCIMGroup(ctx, env.orgID, nil, "Race Group")
+	if err != nil {
+		t.Fatalf("create scim group: %v", err)
+	}
+	if mappedRole != nil {
+		if err := env.db.UpdateSCIMGroupMapping(ctx, env.orgID, scimGroup.ID, mappedRole, nil); err != nil {
+			t.Fatalf("map scim group: %v", err)
+		}
+	}
+	ids := make([]uuid.UUID, 0, 2)
+	for _, email := range []string{"scim-race-a@example.com", "scim-race-b@example.com"} {
+		reg := doRegister(t, ctx, env.ts, email, "test-password-1234")
+		id := mustParseUUID(t, reg.UserID)
+		if err := env.db.CreateOrgMember(ctx, env.orgID, id, role); err != nil {
+			t.Fatalf("create org member: %v", err)
+		}
+		if err := env.db.AddSCIMGroupMember(ctx, scimGroup.ID, id, env.orgID); err != nil {
+			t.Fatalf("add scim group member: %v", err)
+		}
+		ids = append(ids, id)
+	}
+	return env, scimGroup.ID, ids[0], ids[1]
+}
+
+// TestGroupMapping_SkipsMemberReplacedDuringPatch verifies that a mapping PATCH
+// leaves alone a listed member who is removed from the org and rejoins before
+// their role is recomputed: the rejoined viewer does not get the SCIM default
+// role (member), because the PATCH acts only on the membership it listed.
+func TestGroupMapping_SkipsMemberReplacedDuringPatch(t *testing.T) {
+	t.Parallel()
+	env, scimGroupID, memberA, memberB := newMappingRaceEnv(t, "viewer", nil)
+	ctx := context.Background()
+
+	var replaced uuid.UUID
+	runMappingPatchPausedBeforeSecondMember(t, env, scimGroupID, memberA, memberB, `{"mapped_role":"admin"}`,
+		func(second uuid.UUID) {
+			replaced = second
+			if err := env.db.RemoveOrgMember(ctx, env.orgID, second); err != nil {
+				t.Fatalf("RemoveOrgMember: %v", err)
+			}
+			if err := env.db.CreateOrgMember(ctx, env.orgID, second, "viewer"); err != nil {
+				t.Fatalf("CreateOrgMember (rejoin): %v", err)
+			}
+		})
+
+	for _, id := range []uuid.UUID{memberA, memberB} {
+		member, err := env.db.GetOrgMemberFull(ctx, env.orgID, id)
+		if err != nil || member == nil {
+			t.Fatalf("get member %s: %v", id, err)
+		}
+		want := "admin"
+		if id == replaced {
+			want = "viewer"
+		}
+		if member.Role != want {
+			t.Errorf("member %s role = %q, want %q", id, member.Role, want)
+		}
+	}
+}
+
+// TestGroupMapping_RecomputesMemberWhoLeftGroupDuringPatch verifies that a
+// mapping PATCH clearing an admin mapping still recomputes a listed member who
+// leaves the SCIM group before their turn. The request that removed them from the
+// group saw it unmapped and recomputed nothing, so without the PATCH they would
+// keep admin with no group granting it.
+func TestGroupMapping_RecomputesMemberWhoLeftGroupDuringPatch(t *testing.T) {
+	t.Parallel()
+	adminRole := "admin"
+	env, scimGroupID, memberA, memberB := newMappingRaceEnv(t, "admin", &adminRole)
+	ctx := context.Background()
+
+	runMappingPatchPausedBeforeSecondMember(t, env, scimGroupID, memberA, memberB, `{"mapped_role":""}`,
+		func(second uuid.UUID) {
+			if _, err := env.db.RemoveSCIMGroupMember(ctx, env.orgID, scimGroupID, second); err != nil {
+				t.Fatalf("RemoveSCIMGroupMember: %v", err)
+			}
+		})
+
+	for _, id := range []uuid.UUID{memberA, memberB} {
+		member, err := env.db.GetOrgMemberFull(ctx, env.orgID, id)
+		if err != nil || member == nil {
+			t.Fatalf("get member %s: %v", id, err)
+		}
+		if member.Role != "member" {
+			t.Errorf("member %s role = %q, want member (the SCIM default)", id, member.Role)
+		}
+	}
+}
+
 func TestGroupMapping_SetNotificationGroup(t *testing.T) {
 	t.Parallel()
 	env := newSCIMAdminEnv(t)

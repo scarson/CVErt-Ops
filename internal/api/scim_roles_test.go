@@ -9,6 +9,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/scarson/cvert-ops/internal/config"
+	"github.com/scarson/cvert-ops/internal/store"
 	"github.com/scarson/cvert-ops/internal/testutil"
 )
 
@@ -74,7 +75,7 @@ func TestRoleRecompute_SingleGroup(t *testing.T) {
 	adminRole := "admin"
 	setupSCIMGroupWithMapping(t, db, ctx, orgID, userID, "Admins", &adminRole)
 
-	if err := srv.recomputeSCIMRole(ctx, orgID, userID, "viewer", uuid.NullUUID{}); err != nil {
+	if err := srv.recomputeSCIMRole(ctx, orgID, userID, "viewer", store.SCIMRoleScope{}); err != nil {
 		t.Fatalf("recomputeSCIMRole: %v", err)
 	}
 
@@ -100,7 +101,7 @@ func TestRoleRecompute_MultipleGroups_HighestWins(t *testing.T) {
 	setupSCIMGroupWithMapping(t, db, ctx, orgID, userID, "Members", &memberRole)
 	setupSCIMGroupWithMapping(t, db, ctx, orgID, userID, "Admins", &adminRole)
 
-	if err := srv.recomputeSCIMRole(ctx, orgID, userID, "viewer", uuid.NullUUID{}); err != nil {
+	if err := srv.recomputeSCIMRole(ctx, orgID, userID, "viewer", store.SCIMRoleScope{}); err != nil {
 		t.Fatalf("recomputeSCIMRole: %v", err)
 	}
 
@@ -124,7 +125,7 @@ func TestRoleRecompute_NoMappedGroups(t *testing.T) {
 	// Group with no mapped_role (NULL).
 	setupSCIMGroupWithMapping(t, db, ctx, orgID, userID, "NoMapping", nil)
 
-	if err := srv.recomputeSCIMRole(ctx, orgID, userID, "viewer", uuid.NullUUID{}); err != nil {
+	if err := srv.recomputeSCIMRole(ctx, orgID, userID, "viewer", store.SCIMRoleScope{}); err != nil {
 		t.Fatalf("recomputeSCIMRole: %v", err)
 	}
 
@@ -150,7 +151,7 @@ func TestRoleRecompute_NeverSetsOwner(t *testing.T) {
 	adminRole := "admin"
 	setupSCIMGroupWithMapping(t, db, ctx, orgID, userID, "Admins", &adminRole)
 
-	if err := srv.recomputeSCIMRole(ctx, orgID, userID, "viewer", uuid.NullUUID{}); err != nil {
+	if err := srv.recomputeSCIMRole(ctx, orgID, userID, "viewer", store.SCIMRoleScope{}); err != nil {
 		t.Fatalf("recomputeSCIMRole: %v", err)
 	}
 
@@ -179,7 +180,7 @@ func TestRoleRecompute_SCIMExempt_Skipped(t *testing.T) {
 	adminRole := "admin"
 	setupSCIMGroupWithMapping(t, db, ctx, orgID, userID, "Admins", &adminRole)
 
-	if err := srv.recomputeSCIMRole(ctx, orgID, userID, "viewer", uuid.NullUUID{}); err != nil {
+	if err := srv.recomputeSCIMRole(ctx, orgID, userID, "viewer", store.SCIMRoleScope{}); err != nil {
 		t.Fatalf("recomputeSCIMRole: %v", err)
 	}
 
@@ -203,7 +204,7 @@ func TestRoleRecompute_OwnerNotDowngraded(t *testing.T) {
 	viewerRole := "viewer"
 	setupSCIMGroupWithMapping(t, db, ctx, orgID, userID, "Viewers", &viewerRole)
 
-	if err := srv.recomputeSCIMRole(ctx, orgID, userID, "viewer", uuid.NullUUID{}); err != nil {
+	if err := srv.recomputeSCIMRole(ctx, orgID, userID, "viewer", store.SCIMRoleScope{}); err != nil {
 		t.Fatalf("recomputeSCIMRole: %v", err)
 	}
 
@@ -227,11 +228,11 @@ func TestRoleRecompute_RemovedFromAllGroups(t *testing.T) {
 	// Add to a group with mapped role, then remove.
 	adminRole := "admin"
 	groupID := setupSCIMGroupWithMapping(t, db, ctx, orgID, userID, "Admins", &adminRole)
-	if err := db.RemoveSCIMGroupMember(ctx, orgID, groupID, userID); err != nil {
+	if _, err := db.RemoveSCIMGroupMember(ctx, orgID, groupID, userID); err != nil {
 		t.Fatalf("RemoveSCIMGroupMember: %v", err)
 	}
 
-	if err := srv.recomputeSCIMRole(ctx, orgID, userID, "viewer", uuid.NullUUID{}); err != nil {
+	if err := srv.recomputeSCIMRole(ctx, orgID, userID, "viewer", store.SCIMRoleScope{}); err != nil {
 		t.Fatalf("recomputeSCIMRole: %v", err)
 	}
 

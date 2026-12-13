@@ -200,6 +200,17 @@ func TestAddGroupMember_Eligibility(t *testing.T) {
 	if len(members) != 2 || !got[member.ID] || !got[deactivated.ID] {
 		t.Errorf("group members = %v, want exactly the member and the deactivated member", got)
 	}
+
+	// The list hides users without an org membership, so count the stored rows
+	// directly: none may exist for the refused users.
+	var rows int
+	if err := s.DB().QueryRowContext(ctx,
+		`SELECT COUNT(*) FROM group_members WHERE group_id = $1`, grp.ID).Scan(&rows); err != nil {
+		t.Fatalf("count group_members rows: %v", err)
+	}
+	if rows != 2 {
+		t.Errorf("group_members rows = %d, want 2", rows)
+	}
 }
 
 // TestAddGroupMemberSCIMManaged_RequiresOrgMembership verifies that the SCIM

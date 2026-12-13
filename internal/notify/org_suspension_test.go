@@ -10,10 +10,12 @@ import (
 	"net/http/httptest"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 
 	"github.com/scarson/cvert-ops/internal/notify"
+	"github.com/scarson/cvert-ops/internal/store"
 	"github.com/scarson/cvert-ops/internal/testutil"
 )
 
@@ -131,5 +133,71 @@ func TestWorker_CancelsSuspendedOrgDeliveries(t *testing.T) {
 	}
 	if status != "succeeded" || hits.Load() != 1 {
 		t.Errorf("after unsuspend: status = %q, hits = %d, want succeeded and 1", status, hits.Load())
+	}
+}
+
+func TestDigest_SuspendedOrgReportAdvancesWithoutDelivery(t *testing.T) {
+	t.Parallel()
+	s := testutil.NewTestDB(t)
+	ctx := context.Background()
+
+	org := s.MustCreateOrg(t, ctx, "SuspendedDigestOrg")
+	chanID, _ := mustCreateNotificationChannel(t, s, ctx, org.ID, "SuspendedDigestChan")
+	report, err := s.CreateScheduledReport(ctx, org.ID, store.CreateScheduledReportParams{
+		Name:          "SuspendedDigestReport",
+		ScheduledTime: "10:00:00",
+		Timezone:      "UTC",
+		NextRunAt:     time.Now().Add(-1 * time.Hour),
+		SendOnEmpty:   true,
+		Status:        "active",
+	})
+	if err != nil {
+		t.Fatalf("CreateScheduledReport: %v", err)
+	}
+	if err := s.BindChannelToReport(ctx, org.ID, report.ID, chanID); err != nil {
+		t.Fatalf("BindChannelToReport: %v", err)
+	}
+
+	setOrgSuspended(t, s, org.ID, true)
+	w := newTestWorker(s, plainHTTPClient(), notify.WorkerConfig{
+		ClaimBatchSize:      10,
+		MaxAttempts:         3,
+		BackoffBaseSeconds:  1,
+		MaxConcurrentPerOrg: 4,
+	})
+	w.RunDigestOnce(ctx)
+
+	countDeliveries := func() int {
+		t.Helper()
+		var n int
+		if err := s.DB().QueryRowContext(ctx,
+			"SELECT COUNT(*) FROM notification_deliveries WHERE report_id = $1", report.ID).Scan(&n); err != nil {
+			t.Fatalf("count deliveries: %v", err)
+		}
+		return n
+	}
+	if n := countDeliveries(); n != 0 {
+		t.Fatalf("suspended org's digest inserted %d deliveries, want 0", n)
+	}
+	var nextRunAt time.Time
+	var lastRunAt sql.NullTime
+	if err := s.DB().QueryRowContext(ctx,
+		"SELECT next_run_at, last_run_at FROM scheduled_reports WHERE id = $1", report.ID).
+		Scan(&nextRunAt, &lastRunAt); err != nil {
+		t.Fatalf("read report: %v", err)
+	}
+	if !nextRunAt.After(time.Now()) || !lastRunAt.Valid {
+		t.Fatalf("skipped report not advanced: next_run_at=%v last_run_at=%v", nextRunAt, lastRunAt)
+	}
+
+	// After unsuspend, the next due run sends.
+	setOrgSuspended(t, s, org.ID, false)
+	if _, err := s.DB().ExecContext(ctx,
+		"UPDATE scheduled_reports SET next_run_at = now() - interval '1 hour' WHERE id = $1", report.ID); err != nil {
+		t.Fatalf("make report due: %v", err)
+	}
+	w.RunDigestOnce(ctx)
+	if n := countDeliveries(); n != 1 {
+		t.Fatalf("after unsuspend: %d deliveries, want 1", n)
 	}
 }

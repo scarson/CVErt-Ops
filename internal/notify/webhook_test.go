@@ -536,14 +536,14 @@ func TestChannelWebhookConfig_CustomHeadersReachReceiver(t *testing.T) {
 	}
 
 	withCustomHeaders := channel(`{"url":"` + srv.URL + `","custom_headers":{"Authorization":"Bearer tk_test"}}`)
-	cfg, err := notify.ChannelWebhookConfig(withCustomHeaders, notify.SecretKeys)
+	cfg, err := notify.ChannelWebhookConfig(withCustomHeaders, notify.SecretKeys, discardLog)
 	require.NoError(t, err)
 	err = notify.Send(context.Background(), buildTestClient(), cfg, []byte(`[]`))
 	require.NoError(t, err, "header set in custom_headers must reach the receiver")
 
 	// Only custom_headers is applied to deliveries; a config with any other key is refused.
 	withOtherKey := channel(`{"url":"` + srv.URL + `","headers":{"Authorization":"Bearer tk_test"}}`)
-	_, err = notify.ChannelWebhookConfig(withOtherKey, notify.SecretKeys)
+	_, err = notify.ChannelWebhookConfig(withOtherKey, notify.SecretKeys, discardLog)
 	require.Error(t, err)
 	semErr, ok := errors.AsType[*jsonv2.SemanticError](err)
 	require.True(t, ok, "error %v must wrap *jsonv2.SemanticError", err)
@@ -559,15 +559,16 @@ func TestChannelWebhookConfig_RefusesWhatDeliveryCannotSend(t *testing.T) {
 		return deliveryRow(t, config)
 	}
 
-	_, err := notify.ChannelWebhookConfig(channel(`{"url":"  "}`), notify.SecretKeys)
+	_, err := notify.ChannelWebhookConfig(channel(`{"url":"  "}`), notify.SecretKeys, discardLog)
 	assert.ErrorIs(t, err, notify.ErrWebhookNoURL)
+	assert.ErrorContains(t, err, "parse webhook config: ", "a config error names what failed")
 
-	_, err = notify.ChannelWebhookConfig(channel(`{"url":"https://h.example/x","custom_headers":{"Host":"evil.example"}}`), notify.SecretKeys)
+	_, err = notify.ChannelWebhookConfig(channel(`{"url":"https://h.example/x","custom_headers":{"Host":"evil.example"}}`), notify.SecretKeys, discardLog)
 	headerErr, ok := errors.AsType[*notify.HeaderError](err)
 	require.True(t, ok, "error %v must be a *notify.HeaderError", err)
 	assert.Equal(t, "Host", headerErr.Name)
 
-	_, err = notify.ChannelWebhookConfig(channel(`{"url":"https://h.example/x","format":"teams"}`), notify.SecretKeys)
+	_, err = notify.ChannelWebhookConfig(channel(`{"url":"https://h.example/x","format":"teams"}`), notify.SecretKeys, discardLog)
 	assert.ErrorIs(t, err, notify.ErrWebhookFormat)
 }
 
@@ -587,7 +588,7 @@ func TestChannelWebhookConfig_Format(t *testing.T) {
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			cfg, err := notify.ChannelWebhookConfig(deliveryRow(t, tc.config), notify.SecretKeys)
+			cfg, err := notify.ChannelWebhookConfig(deliveryRow(t, tc.config), notify.SecretKeys, discardLog)
 			require.NoError(t, err)
 			assert.Equal(t, tc.want, cfg.Format)
 		})

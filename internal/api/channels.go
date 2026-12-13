@@ -136,7 +136,6 @@ func (srv *Server) createChannelHandler(w http.ResponseWriter, r *http.Request) 
 	var secret string
 	var secretEnc []byte
 	if req.Type == "webhook" {
-		var ok bool
 		secret, secretEnc, ok = srv.newSigningSecret(w, r, channelID)
 		if !ok {
 			return
@@ -469,11 +468,12 @@ func (srv *Server) newSigningSecret(w http.ResponseWriter, r *http.Request, chan
 // signingSecretKeys returns the key source the channel test endpoint decrypts
 // signing secrets with: the server's current and previous encryption keys, read
 // from the reloadable configuration on each call. A missing or invalid current key
-// is given as the zero key, which decrypts nothing, so the test reports the secret
-// as undecryptable.
+// is logged and given as the zero key, which decrypts nothing, so the test reports
+// the secret as undecryptable.
 func (srv *Server) signingSecretKeys() (current, previous [32]byte) {
 	current, err := srv.ssoEncryptionKey()
 	if err != nil {
+		slog.Error("webhook signing secret: encryption key", "error", err)
 		current = [32]byte{}
 	}
 	return current, srv.ssoEncryptionKeyPrevious()
@@ -597,12 +597,11 @@ func (srv *Server) testWebhookChannel(ctx context.Context, channelID uuid.UUID) 
 	// stored value: v2 puts the value in a parse error only for numeric and
 	// boolean fields, which the webhook settings type has none of, and
 	// notify.HeaderError and notify.ErrWebhookNoURL are fixed text.
-	cfg, err := notify.ChannelWebhookConfig(delivery, srv.signingSecretKeys)
-	if notify.IsSigningSecretError(err) {
-		return err
-	}
+	// A missing or undecryptable signing secret comes back as the bare sentinel,
+	// which testChannelHandler answers with a 409.
+	cfg, err := notify.ChannelWebhookConfig(delivery, srv.signingSecretKeys, slog.Default())
 	if err != nil {
-		return fmt.Errorf("parse webhook config: %w", err)
+		return err
 	}
 
 	// A Slack channel gets a Slack message, so the user sees how it renders. The

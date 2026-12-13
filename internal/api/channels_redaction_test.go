@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -130,7 +131,7 @@ func (f *channelRedactionFixture) deliveredConfig(t *testing.T) notify.WebhookCo
 	if err != nil || row == nil {
 		t.Fatalf("load channel for delivery: row=%v err=%v", row, err)
 	}
-	cfg, err := notify.ChannelWebhookConfig(row, channelEncryptionKeys(t))
+	cfg, err := notify.ChannelWebhookConfig(row, channelEncryptionKeys(t), slog.Default())
 	if err != nil {
 		t.Fatalf("parse stored webhook config: %v", err)
 	}

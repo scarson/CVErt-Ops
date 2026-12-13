@@ -11,6 +11,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/scarson/cvert-ops/internal/store"
+	generated "github.com/scarson/cvert-ops/internal/store/generated"
 	"github.com/scarson/cvert-ops/internal/testutil"
 )
 
@@ -347,11 +348,12 @@ func TestChannelHasActiveBindings_ShortCircuitOnRules(t *testing.T) {
 	}
 }
 
-// TestListActiveChannelsForDigest_ReturnsChannel checks the digest row. The row type
-// has no signing secret fields: the digest runner does not read them, so the query
-// does not select them (a compile-time check).
+// TestListActiveChannelsForDigest_ReturnsChannel checks the digest row, and that its
+// type has no signing secret fields: the digest runner does not read them, so the
+// query must not select them.
 func TestListActiveChannelsForDigest_ReturnsChannel(t *testing.T) {
 	t.Parallel()
+	assertNoSecretFields(t, generated.ListActiveChannelsForDigestRow{})
 	s := testutil.NewTestDB(t)
 	ctx := context.Background()
 

@@ -13,7 +13,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -168,19 +167,7 @@ func TestCreateChannel_NoEncryptionKey(t *testing.T) {
 	t.Parallel()
 	db := testutil.NewTestDB(t)
 	ctx := context.Background()
-	cfg := &config.Config{ //nolint:exhaustruct // test: only relevant fields set
-		JWTSecret:           "regtestsecret",
-		RegistrationMode:    "open",
-		Argon2MaxConcurrent: 5,
-		MFAPendingTokenTTL:  5 * time.Minute,
-	}
-	srv, err := NewServer(db.Store, cfg, ServerDeps{})
-	if err != nil {
-		t.Fatalf("NewServer: %v", err)
-	}
-	ts := httptest.NewServer(srv.Handler())
-	t.Cleanup(ts.Close)
-	t.Cleanup(srv.Close)
+	ts := newServerWithoutEncryptionKey(t, db)
 	orgID, token := signInAdmin(t, ctx, ts)
 
 	resp := doCreateChannel(t, ctx, ts, token, orgID, validChannelBody)
@@ -197,25 +184,59 @@ func TestCreateChannel_NoEncryptionKey(t *testing.T) {
 	}
 }
 
+// TestRotateSecret_NoEncryptionKey checks that rotation is refused with a 500 when
+// the server has no key to encrypt the new secret with, and that the stored secrets
+// are left as they were.
+func TestRotateSecret_NoEncryptionKey(t *testing.T) {
+	t.Parallel()
+	db := testutil.NewTestDB(t)
+	ctx := context.Background()
+	ts := newServerWithoutEncryptionKey(t, db)
+	orgID, token := signInAdmin(t, ctx, ts)
+	row, _ := mustStoreChannel(t, db, ctx, uuid.MustParse(orgID), "keyless-rotate", "webhook",
+		json.RawMessage(`{"url":"https://example.com/hook"}`))
+	primaryBefore, secondaryBefore := storedSecrets(t, db, ctx, row.ID)
+
+	resp := doRotateSecret(t, ctx, ts, token, orgID, row.ID.String())
+	defer resp.Body.Close() //nolint:errcheck,gosec // G104
+	if resp.StatusCode != http.StatusInternalServerError {
+		t.Fatalf("rotate secret: got %d, want 500", resp.StatusCode)
+	}
+	primaryAfter, secondaryAfter := storedSecrets(t, db, ctx, row.ID)
+	if !bytes.Equal(primaryAfter, primaryBefore) || !bytes.Equal(secondaryAfter, secondaryBefore) {
+		t.Errorf("stored secrets changed: primary %x -> %x, secondary %x -> %x",
+			primaryBefore, primaryAfter, secondaryBefore, secondaryAfter)
+	}
+}
+
+// newServerWithoutEncryptionKey starts a test server with no SSO_ENCRYPTION_KEY.
+func newServerWithoutEncryptionKey(t *testing.T, db *testutil.TestDB) *httptest.Server {
+	t.Helper()
+	cfg := &config.Config{ //nolint:exhaustruct // test: only relevant fields set
+		JWTSecret:           "regtestsecret",
+		RegistrationMode:    "open",
+		Argon2MaxConcurrent: 5,
+		MFAPendingTokenTTL:  5 * time.Minute,
+	}
+	srv, err := NewServer(db.Store, cfg, ServerDeps{})
+	if err != nil {
+		t.Fatalf("NewServer: %v", err)
+	}
+	ts := httptest.NewServer(srv.Handler())
+	t.Cleanup(ts.Close)
+	t.Cleanup(srv.Close)
+	return ts
+}
+
 // TestChannelTest_Webhook_UnusableSecret checks that the test endpoint refuses a
 // webhook channel, in either format, with no secret or one the keys cannot decrypt:
 // it answers 409 with the reason and sends nothing.
 func TestChannelTest_Webhook_UnusableSecret(t *testing.T) {
 	t.Parallel()
-	var called atomic.Int32
-	receiver := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		called.Add(1)
-		w.WriteHeader(http.StatusOK)
-	}))
-	t.Cleanup(receiver.Close)
-	u, err := url.Parse(receiver.URL)
-	if err != nil {
-		t.Fatalf("parse receiver URL: %v", err)
-	}
-
+	receiver, requests := newSignedReceiver(t)
 	db := testutil.NewTestDB(t)
 	ctx := context.Background()
-	ts := newPrivateDestServer(t, db, "127.0.0.1", "127.0.0.0/8", u.Port())
+	ts := newPrivateDestServer(t, db, "127.0.0.1", "127.0.0.0/8", receiverPort(t, receiver))
 	orgID, token := signInAdmin(t, ctx, ts)
 
 	undecryptable := func(id uuid.UUID) []byte {
@@ -259,8 +280,8 @@ func TestChannelTest_Webhook_UnusableSecret(t *testing.T) {
 			})
 		}
 	}
-	if n := called.Load(); n != 0 {
-		t.Errorf("receiver calls = %d, want 0", n)
+	if n := len(requests); n != 0 {
+		t.Errorf("receiver got %d requests, want 0", n)
 	}
 }
 

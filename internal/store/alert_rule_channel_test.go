@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	generated "github.com/scarson/cvert-ops/internal/store/generated"
 	"github.com/scarson/cvert-ops/internal/testutil"
 )
 
@@ -103,11 +104,12 @@ func TestListChannelsForRule_ExcludesSoftDeletedChannels(t *testing.T) {
 	}
 }
 
-// TestListActiveChannelsForFanout_ReturnsChannel checks the fanout row. The row type
-// has no signing secret fields: fanout does not read them, so the query does not
-// select them (a compile-time check).
+// TestListActiveChannelsForFanout_ReturnsChannel checks the fanout row, and that its
+// type has no signing secret fields: fanout does not read them, so the query must
+// not select them.
 func TestListActiveChannelsForFanout_ReturnsChannel(t *testing.T) {
 	t.Parallel()
+	assertNoSecretFields(t, generated.ListActiveChannelsForFanoutRow{})
 	s := testutil.NewTestDB(t)
 	ctx := context.Background()
 

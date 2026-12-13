@@ -325,14 +325,11 @@ func (w *Worker) deliver(ctx context.Context, row store.ClaimedDelivery) {
 func (w *Worker) deliverWebhook(ctx context.Context, row store.ClaimedDelivery, ch *store.NotificationChannelForDeliveryRow) error {
 	// Config errors are permanent: the channel data won't change between retries. A
 	// missing or undecryptable signing secret is permanent too, and nothing is sent
-	// unsigned: the recorded error is the reason alone, which tells the org to rotate
-	// the secret or names the key problem.
-	cfg, err := ChannelWebhookConfig(ch, w.keys)
-	if IsSigningSecretError(err) {
-		return &permanentDeliveryError{err: err}
-	}
+	// unsigned: the recorded error is the sentinel's text alone, which tells the org
+	// to rotate the secret or names the key problem.
+	cfg, err := ChannelWebhookConfig(ch, w.keys, w.log)
 	if err != nil {
-		return &permanentDeliveryError{err: fmt.Errorf("parse webhook config: %w", err)}
+		return &permanentDeliveryError{err: err}
 	}
 	if cfg.Format == WebhookFormatSlack {
 		return w.deliverSlack(ctx, row, cfg)

@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"maps"
 	"math"
 	"net/http"
@@ -36,18 +37,21 @@ type WebhookConfig struct {
 // config JSON ({"url": ..., "custom_headers": {...}, "format": ...}), decoded by ParseWebhookSettings,
 // and its signing secrets, decrypted with the keys from keys on every call. Delivery
 // and the channel test endpoint both use it so a test sends exactly what a delivery
-// would. Config the parser or CheckWebhookSettings refuses is returned as an error.
-// A config with no format is given WebhookFormatJSON. Every webhook channel, in
-// either format, is signed: a channel with no primary secret gives
-// ErrSigningSecretMissing, and a primary or secondary secret neither key decrypts
-// gives ErrSigningSecretUndecryptable.
-func ChannelWebhookConfig(ch *store.NotificationChannelForDeliveryRow, keys EncryptionKeys) (WebhookConfig, error) {
+// would. Config the parser or CheckWebhookSettings refuses is returned as an error
+// that starts "parse webhook config: ". A config with no format is given
+// WebhookFormatJSON. Every webhook channel, in either format, is signed: a channel
+// with no primary secret gives ErrSigningSecretMissing, and a primary neither key
+// decrypts gives ErrSigningSecretUndecryptable, both unwrapped so callers can show
+// the text as it is. A secondary neither key decrypts is dropped and the channel
+// signs with the primary alone. A decryption failure is logged to log with the
+// channel ID, the slot and the cause, never a key or a secret.
+func ChannelWebhookConfig(ch *store.NotificationChannelForDeliveryRow, keys EncryptionKeys, log *slog.Logger) (WebhookConfig, error) {
 	settings, err := ParseWebhookSettings(ch.Config)
 	if err != nil {
-		return WebhookConfig{}, err
+		return WebhookConfig{}, fmt.Errorf("parse webhook config: %w", err)
 	}
 	if err := CheckWebhookSettings(settings); err != nil {
-		return WebhookConfig{}, err
+		return WebhookConfig{}, fmt.Errorf("parse webhook config: %w", err)
 	}
 	format := settings.Format
 	if format == "" {
@@ -59,13 +63,19 @@ func ChannelWebhookConfig(ch *store.NotificationChannelForDeliveryRow, keys Encr
 	current, previous := keys()
 	secret, err := decryptSigningSecret(current, previous, ch.ID, ch.SigningSecretEnc)
 	if err != nil {
-		return WebhookConfig{}, err
+		log.Warn("webhook signing secret cannot be decrypted; channel refused",
+			"channel_id", ch.ID, "slot", "primary", "error", err)
+		return WebhookConfig{}, ErrSigningSecretUndecryptable
 	}
+	// The primary decides whether the channel can sign. A secondary no key decrypts
+	// is left out: after a key is lost, rotating the secret moves the unreadable
+	// primary into the secondary slot, and the channel must sign again.
 	var secondary string
 	if ch.SigningSecretSecondaryEnc != nil {
 		secondary, err = decryptSigningSecret(current, previous, ch.ID, ch.SigningSecretSecondaryEnc)
 		if err != nil {
-			return WebhookConfig{}, err
+			log.Warn("webhook signing secret cannot be decrypted; signing with the primary alone",
+				"channel_id", ch.ID, "slot", "secondary", "error", err)
 		}
 	}
 	return WebhookConfig{

@@ -7,6 +7,8 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/json"
+	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/google/uuid"
@@ -29,6 +31,18 @@ func secretCiphertext(t *testing.T) []byte {
 		t.Fatalf("rand.Read: %v", err)
 	}
 	return b
+}
+
+// assertNoSecretFields fails the test if the struct type of row has a field whose
+// name contains "Secret": a query whose callers never sign must not read secrets.
+func assertNoSecretFields(t *testing.T, row any) {
+	t.Helper()
+	typ := reflect.TypeOf(row)
+	for i := range typ.NumField() {
+		if name := typ.Field(i).Name; strings.Contains(name, "Secret") {
+			t.Errorf("%s has field %s, want no signing secret fields", typ.Name(), name)
+		}
+	}
 }
 
 // mustCreateNotificationChannel creates a webhook notification channel holding a
@@ -103,7 +117,7 @@ func TestGetNotificationChannelForDelivery_IncludesSecrets(t *testing.T) {
 	ctx := context.Background()
 
 	org := s.MustCreateOrg(t, ctx, "NCOrg2")
-	chanID, createdSecret := mustCreateNotificationChannel(t, s, ctx, org.ID, "DeliveryChannel")
+	chanID, createdSecretEnc := mustCreateNotificationChannel(t, s, ctx, org.ID, "DeliveryChannel")
 
 	got, err := s.GetNotificationChannelForDelivery(ctx, chanID)
 	if err != nil {
@@ -112,8 +126,8 @@ func TestGetNotificationChannelForDelivery_IncludesSecrets(t *testing.T) {
 	if got == nil {
 		t.Fatal("GetNotificationChannelForDelivery returned nil for existing channel")
 	}
-	if !bytes.Equal(got.SigningSecretEnc, createdSecret) {
-		t.Errorf("SigningSecretEnc = %x, want %x", got.SigningSecretEnc, createdSecret)
+	if !bytes.Equal(got.SigningSecretEnc, createdSecretEnc) {
+		t.Errorf("SigningSecretEnc = %x, want %x", got.SigningSecretEnc, createdSecretEnc)
 	}
 	if got.SigningSecretSecondaryEnc != nil {
 		t.Error("SigningSecretSecondaryEnc should be NULL on a new channel")
@@ -166,7 +180,7 @@ func TestRotateSigningSecret_MovesSecrets(t *testing.T) {
 	ctx := context.Background()
 
 	org := s.MustCreateOrg(t, ctx, "NCOrg4")
-	chanID, originalSecret := mustCreateNotificationChannel(t, s, ctx, org.ID, "RotateChannel")
+	chanID, originalSecretEnc := mustCreateNotificationChannel(t, s, ctx, org.ID, "RotateChannel")
 
 	// Rotate: old primary → secondary, the given bytes become the primary.
 	newPrimary := secretCiphertext(t)
@@ -189,8 +203,8 @@ func TestRotateSigningSecret_MovesSecrets(t *testing.T) {
 	if !bytes.Equal(got.SigningSecretEnc, newPrimary) {
 		t.Errorf("primary after rotate = %x, want %x", got.SigningSecretEnc, newPrimary)
 	}
-	if !bytes.Equal(got.SigningSecretSecondaryEnc, originalSecret) {
-		t.Errorf("secondary after rotate = %x, want original %x", got.SigningSecretSecondaryEnc, originalSecret)
+	if !bytes.Equal(got.SigningSecretSecondaryEnc, originalSecretEnc) {
+		t.Errorf("secondary after rotate = %x, want original %x", got.SigningSecretSecondaryEnc, originalSecretEnc)
 	}
 }
 
@@ -419,7 +433,7 @@ func TestRotateSigningSecret_CrossOrgIsolation(t *testing.T) {
 
 	org1 := s.MustCreateOrg(t, ctx, "NCIsoRotateA")
 	org2 := s.MustCreateOrg(t, ctx, "NCIsoRotateB")
-	chanID, originalSecret := mustCreateNotificationChannel(t, s, ctx, org1.ID, "Org1RotateChan")
+	chanID, originalSecretEnc := mustCreateNotificationChannel(t, s, ctx, org1.ID, "Org1RotateChan")
 
 	// org2 must not be able to rotate org1's secret.
 	found, err := s.RotateSigningSecret(ctx, org2.ID, chanID, secretCiphertext(t))
@@ -438,7 +452,7 @@ func TestRotateSigningSecret_CrossOrgIsolation(t *testing.T) {
 	if got == nil {
 		t.Fatal("channel should still exist")
 	}
-	if !bytes.Equal(got.SigningSecretEnc, originalSecret) {
+	if !bytes.Equal(got.SigningSecretEnc, originalSecretEnc) {
 		t.Error("signing secret should be unchanged after cross-org rotate attempt")
 	}
 }
@@ -553,7 +567,7 @@ func TestGetNotificationChannelForDelivery_BypassRLSWorks(t *testing.T) {
 	ctx := context.Background()
 
 	org := s.MustCreateOrg(t, ctx, "NCIsoBypassOrg")
-	chanID, createdSecret := mustCreateNotificationChannel(t, s, ctx, org.ID, "BypassChan")
+	chanID, createdSecretEnc := mustCreateNotificationChannel(t, s, ctx, org.ID, "BypassChan")
 
 	// GetNotificationChannelForDelivery uses bypassTx — no orgID required.
 	got, err := s.GetNotificationChannelForDelivery(ctx, chanID)
@@ -563,8 +577,8 @@ func TestGetNotificationChannelForDelivery_BypassRLSWorks(t *testing.T) {
 	if got == nil {
 		t.Fatal("expected non-nil channel from bypass path")
 	}
-	if !bytes.Equal(got.SigningSecretEnc, createdSecret) {
-		t.Errorf("signing secret mismatch: got %x, want %x", got.SigningSecretEnc, createdSecret)
+	if !bytes.Equal(got.SigningSecretEnc, createdSecretEnc) {
+		t.Errorf("signing secret mismatch: got %x, want %x", got.SigningSecretEnc, createdSecretEnc)
 	}
 }
 

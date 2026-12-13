@@ -61,11 +61,12 @@ func NewSigningSecret(key [32]byte, channelID uuid.UUID) (secret string, secretE
 }
 
 // decryptSigningSecret returns the plaintext of the channel's encrypted signing
-// secret, or ErrSigningSecretUndecryptable when neither key decrypts it.
+// secret, or the decryption error when neither key decrypts it. The error names the
+// cryptographic failure and holds no key or secret bytes.
 func decryptSigningSecret(current, previous [32]byte, channelID uuid.UUID, secretEnc []byte) (string, error) {
 	plain, err := crypto.DecryptWithFallback(current, previous, secretEnc, SigningSecretAAD(channelID))
 	if err != nil {
-		return "", ErrSigningSecretUndecryptable
+		return "", err
 	}
 	return string(plain), nil
 }

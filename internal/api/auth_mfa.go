@@ -11,6 +11,7 @@ import (
 	"log/slog"
 	"math/big"
 	"net/http"
+	"slices"
 	"time"
 
 	"github.com/danielgtaylor/huma/v2"
@@ -101,6 +102,14 @@ func (srv *Server) mfaChallengeHandler(ctx context.Context, input *mfaChallengeI
 	user, err := srv.pendingSessionUser(ctx, claims)
 	if err != nil {
 		return nil, err
+	}
+	available, err := srv.mfaMethodAvailable(ctx, claims, input.Body.Method)
+	if err != nil {
+		slog.ErrorContext(ctx, "mfa-challenge: check method", "method", input.Body.Method, "error", err)
+		return nil, huma.Error500InternalServerError("internal error")
+	}
+	if !available {
+		return nil, errMFAMethodNotAvailable()
 	}
 
 	if input.Body.Method == "totp" {
@@ -213,6 +222,27 @@ func (srv *Server) mfaVerifyHandler(ctx context.Context, input *mfaVerifyInput) 
 	user, err := srv.pendingSessionUser(ctx, claims)
 	if err != nil {
 		return nil, err
+	}
+	// A recovery code is accepted for any pending MFA challenge: it is checked
+	// against the user's own unused recovery codes.
+	if input.Body.Method != "recovery" {
+		available, err := srv.mfaMethodAvailable(ctx, claims, input.Body.Method)
+		if err != nil {
+			slog.ErrorContext(ctx, "mfa-verify: check method", "method", input.Body.Method, "error", err)
+			return nil, huma.Error500InternalServerError("internal error")
+		}
+		if !available {
+			if srv.eventWriter != nil {
+				srv.eventWriter.Write(ctx, secure.Event{
+					Type:     secure.EventMFAVerifyFailed,
+					Severity: secure.SeverityWarning,
+					ActorIP:  clientIP(ctx),
+					UserID:   &claims.UserID,
+					Details:  map[string]any{"method": input.Body.Method, "reason": "method not available"},
+				})
+			}
+			return nil, errMFAMethodNotAvailable()
+		}
 	}
 
 	// Account lockout check — failed codes count toward the same lockout as
@@ -416,6 +446,28 @@ func (srv *Server) pendingSessionUser(ctx context.Context, claims *auth.PendingC
 		return nil, refused
 	}
 	return user, nil
+}
+
+// mfaMethodAvailable reports whether method ("totp" or "email_otp") can
+// answer this pending MFA challenge: the pending token must offer it, and the
+// user must still have it enrolled. Without this check an email code could
+// stand in for the TOTP factor of an account that never enrolled email codes.
+func (srv *Server) mfaMethodAvailable(ctx context.Context, claims *auth.PendingClaims, method string) (bool, error) {
+	if !slices.Contains(claims.Methods, method) {
+		return false, nil
+	}
+	cred, err := srv.store.GetMFACredentialByUserAndMethod(ctx, claims.UserID, method)
+	if err != nil {
+		return false, err
+	}
+	return cred != nil, nil
+}
+
+// errMFAMethodNotAvailable is the refusal of an MFA method that the pending
+// sign-in does not offer. The sign-in response already lists the offered
+// methods, so naming the refusal reveals nothing more.
+func errMFAMethodNotAvailable() error {
+	return huma.Error400BadRequest("MFA method not available for this sign-in")
 }
 
 // reissuePendingTokenCookies reissues the pending token with a fresh TTL.

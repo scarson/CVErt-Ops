@@ -51,10 +51,11 @@ ORDER BY u.display_name;
 
 -- name: AddGroupMemberSCIMManaged :exec
 -- Adds the user on behalf of the SCIM group scim_group_id, only if they are a
--- member of the org and of that SCIM group. Any other user is skipped. Removal
--- from the org deletes the SCIM group row, so a SCIM request still running from
--- before a removal cannot add the user once they rejoin. FOR KEY SHARE waits out
--- a concurrent RemoveOrgMember, as in AddGroupMember.
+-- member of the org and of that SCIM group when the insert runs. Any other user
+-- is skipped. Removal from the org deletes the SCIM group row, so a SCIM request
+-- still running from before a removal adds a rejoined user only if they are in
+-- the SCIM group again. FOR KEY SHARE waits out a concurrent RemoveOrgMember, as
+-- in AddGroupMember.
 INSERT INTO group_members (group_id, user_id, org_id, scim_managed)
 SELECT sqlc.arg(group_id), sqlc.arg(user_id), sqlc.arg(org_id), true
 WHERE EXISTS (

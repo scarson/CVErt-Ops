@@ -117,6 +117,9 @@ func TestNotifSync_Add_AlreadyManualMember(t *testing.T) {
 	if err != nil {
 		t.Fatalf("setup: CreateSCIMGroup: %v", err)
 	}
+	if err := db.AddSCIMGroupMember(ctx, scimGroup.ID, user.ID, org.ID); err != nil {
+		t.Fatalf("setup: AddSCIMGroupMember: %v", err)
+	}
 
 	// Add as manual member first (scim_managed=false).
 	if eligible, inserted, err := db.AddGroupMember(ctx, org.ID, notifGroup.ID, user.ID); err != nil || !eligible || !inserted {
@@ -327,6 +330,9 @@ func TestNotifSync_SoftDeletedTargetGroup(t *testing.T) {
 	scimGroup, err := db.CreateSCIMGroup(ctx, org.ID, nil, "Engineering")
 	if err != nil {
 		t.Fatalf("setup: CreateSCIMGroup: %v", err)
+	}
+	if err := db.AddSCIMGroupMember(ctx, scimGroup.ID, user.ID, org.ID); err != nil {
+		t.Fatalf("setup: AddSCIMGroupMember: %v", err)
 	}
 
 	// Soft-delete the notification group.

@@ -50,7 +50,7 @@ WHERE jti = $1;
 
 -- name: MarkRefreshTokenUsedIfUnused :one
 -- Marks the token used only if no earlier use committed, and returns its jti.
--- No row means the token was already used. Used by ConsumeRefreshToken.
+-- No row means the token was already used or does not exist. Used by ConsumeRefreshToken.
 UPDATE refresh_tokens
 SET used_at = now(), replaced_by_jti = $2
 WHERE jti = $1 AND used_at IS NULL

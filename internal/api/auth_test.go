@@ -9,9 +9,11 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"log/slog"
 	"maps"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -762,6 +764,28 @@ func loginForRefresh(t *testing.T, ctx context.Context, db *testutil.TestDB, ts 
 	return userID, refreshToken, refreshTokenJTI(t, refreshToken), userTokenVersion(t, ctx, db, userID)
 }
 
+// openPoolConnections makes the pool of db open n connections, by holding n at once,
+// and returns them all to the pool idle. Every acquired connection is released on
+// every path, so a failed acquire cannot leave the pool's Close waiting for one.
+func openPoolConnections(t *testing.T, ctx context.Context, db *testutil.TestDB, n int) {
+	t.Helper()
+	acquireCtx, cancel := context.WithTimeout(ctx, refreshRaceTimeout)
+	defer cancel()
+	conns := make([]*pgxpool.Conn, 0, n)
+	defer func() {
+		for _, conn := range conns {
+			conn.Release()
+		}
+	}()
+	for range n {
+		conn, err := db.Pool().Acquire(acquireCtx)
+		if err != nil {
+			t.Fatalf("open database connection: %v", err)
+		}
+		conns = append(conns, conn)
+	}
+}
+
 // withJTIs returns a copy of jtis with extra added.
 func withJTIs(jtis map[uuid.UUID]bool, extra ...uuid.UUID) map[uuid.UUID]bool {
 	out := maps.Clone(jtis)
@@ -787,7 +811,8 @@ func receiveRefreshResult(t *testing.T, results <-chan refreshResult) refreshRes
 // refreshResult is the outcome of one POST /api/v1/auth/refresh.
 type refreshResult struct {
 	status       int
-	refreshToken string // refresh_token cookie value, "" if none was set
+	refreshToken string   // refresh_token cookie value, "" if none was set
+	setCookies   []string // every Set-Cookie header of the response
 }
 
 // postRefresh presents refreshToken to POST /api/v1/auth/refresh of the server at baseURL.
@@ -802,7 +827,11 @@ func postRefresh(ctx context.Context, client *http.Client, baseURL, refreshToken
 		return refreshResult{}, err
 	}
 	defer resp.Body.Close() //nolint:errcheck,gosec // G104
-	return refreshResult{status: resp.StatusCode, refreshToken: cookieValue(resp, "refresh_token")}, nil
+	return refreshResult{
+		status:       resp.StatusCode,
+		refreshToken: cookieValue(resp, "refresh_token"),
+		setCookies:   resp.Header.Values("Set-Cookie"),
+	}, nil
 }
 
 // refreshTokenJTI returns the JTI of a refresh token signed with the test JWT secret.
@@ -864,6 +893,18 @@ func mustGetRefreshToken(t *testing.T, ctx context.Context, db *testutil.TestDB,
 // ends first, cleanup rolls tx back and waits for the request to finish.
 func refreshBehindRowLock(t *testing.T, ctx context.Context, db *testutil.TestDB, ts *httptest.Server, refreshToken string, lockedJTI uuid.UUID) (*sql.Tx, <-chan refreshResult) {
 	t.Helper()
+	// The prefix matches the consume's MarkRefreshTokenUsedIfUnused and also an
+	// unconditional MarkRefreshTokenUsed, which updates the same row.
+	return refreshBehindLock(t, ctx, db, ts, refreshToken,
+		"SELECT jti FROM refresh_tokens WHERE jti = $1 FOR UPDATE", lockedJTI, "MarkRefreshTokenUsed")
+}
+
+// refreshBehindLock presents refreshToken to the refresh endpoint while the test holds
+// the lock that lockQuery takes with lockArg, and returns once a request statement
+// whose text holds waitingQuery is waiting for a lock. Otherwise it works as
+// refreshBehindRowLock.
+func refreshBehindLock(t *testing.T, ctx context.Context, db *testutil.TestDB, ts *httptest.Server, refreshToken, lockQuery string, lockArg uuid.UUID, waitingQuery string) (*sql.Tx, <-chan refreshResult) {
+	t.Helper()
 	tx, err := db.DB().BeginTx(ctx, nil)
 	if err != nil {
 		t.Fatalf("begin lock transaction: %v", err)
@@ -882,8 +923,8 @@ func refreshBehindRowLock(t *testing.T, ctx context.Context, db *testutil.TestDB
 			t.Errorf("refresh request still running %v after the test ended", refreshRaceTimeout)
 		}
 	})
-	if _, err := tx.ExecContext(ctx, "SELECT jti FROM refresh_tokens WHERE jti = $1 FOR UPDATE", lockedJTI); err != nil {
-		t.Fatalf("lock refresh token row: %v", err)
+	if _, err := tx.ExecContext(ctx, lockQuery, lockArg); err != nil {
+		t.Fatalf("take test lock: %v", err)
 	}
 
 	results := make(chan refreshResult, 1)
@@ -898,7 +939,7 @@ func refreshBehindRowLock(t *testing.T, ctx context.Context, db *testutil.TestDB
 		}
 		results <- res
 	}()
-	db.WaitForLockWait(t, ctx, "MarkRefreshTokenUsedIfUnused", finished)
+	db.WaitForLockWait(t, ctx, waitingQuery, finished)
 	return tx, results
 }
 
@@ -954,17 +995,7 @@ func TestRefreshConcurrentSameToken(t *testing.T) {
 	}
 	// The pool opens database connections on demand, which takes longer than a whole
 	// refresh: holding several at once leaves them open and idle for both requests.
-	dbConns := make([]*pgxpool.Conn, 4)
-	for i := range dbConns {
-		conn, err := db.Pool().Acquire(ctx)
-		if err != nil {
-			t.Fatalf("open database connection: %v", err)
-		}
-		dbConns[i] = conn
-	}
-	for _, conn := range dbConns {
-		conn.Release()
-	}
+	openPoolConnections(t, ctx, db, 4)
 
 	// The deadline bounds requests.Wait below: each request returns by then.
 	reqCtx, cancel := context.WithTimeout(ctx, refreshRaceTimeout)
@@ -1092,8 +1123,8 @@ func TestRefreshLosesConsumeRace_ReplacementUsed(t *testing.T) {
 	if res.status != http.StatusUnauthorized {
 		t.Fatalf("refresh after losing the race: got %d, want 401", res.status)
 	}
-	if res.refreshToken != "" {
-		t.Error("a 401 refresh should set no refresh_token cookie")
+	if len(res.setCookies) != 0 {
+		t.Errorf("a 401 refresh set cookies %q, want none", res.setCookies)
 	}
 	if rowA := mustGetRefreshToken(t, ctx, db, jtiA); rowA.ReplacedByJti.UUID != jtiX {
 		t.Errorf("token A replaced_by_jti = %v, want %s (the race winner's replacement)", rowA.ReplacedByJti, jtiX)
@@ -1135,8 +1166,8 @@ func TestRefreshGraceLosesConsumeRace(t *testing.T) {
 	if res.status != http.StatusUnauthorized {
 		t.Fatalf("grace refresh after losing the race: got %d, want 401", res.status)
 	}
-	if res.refreshToken != "" {
-		t.Error("a 401 refresh should set no refresh_token cookie")
+	if len(res.setCookies) != 0 {
+		t.Errorf("a 401 refresh set cookies %q, want none", res.setCookies)
 	}
 	if rowB := mustGetRefreshToken(t, ctx, db, jtiB); rowB.ReplacedByJti.UUID != jtiZ {
 		t.Errorf("token B replaced_by_jti = %v, want %s (the race winner's replacement)", rowB.ReplacedByJti, jtiZ)
@@ -1149,6 +1180,61 @@ func TestRefreshGraceLosesConsumeRace(t *testing.T) {
 	}
 	if v := userTokenVersion(t, ctx, db, userID); v != version {
 		t.Errorf("token_version = %d, want %d (unchanged)", v, version)
+	}
+}
+
+// TestRefreshConsumeFails_NoCookies covers a consume that fails with a database
+// error: the refresh answers 500 and sets no cookies, so a token whose consume was
+// not confirmed is never handed out. Not parallel: it replaces the default logger to
+// check the error the handler logs.
+func TestRefreshConsumeFails_NoCookies(t *testing.T) {
+	var logs bytes.Buffer
+	orig := slog.Default()
+	slog.SetDefault(slog.New(slog.NewJSONHandler(&logs, nil)))
+	t.Cleanup(func() { slog.SetDefault(orig) })
+
+	db := testutil.NewTestDB(t)
+	ctx := context.Background()
+	_, ts := newRegisterServer(t, db, "open")
+
+	userID, tokenA, _, _ := loginForRefresh(t, ctx, db, ts, "consume-fails@example.com")
+
+	// The replacement insert's foreign-key check takes a key-share lock on the user
+	// row, so it waits behind the test's FOR UPDATE lock. Deleting the user then makes
+	// that check fail once the test commits.
+	tx, results := refreshBehindLock(t, ctx, db, ts, tokenA,
+		"SELECT 1 FROM users WHERE id = $1 FOR UPDATE", userID, "-- name: CreateRefreshToken")
+	if _, err := tx.ExecContext(ctx, "DELETE FROM users WHERE id = $1", userID); err != nil {
+		t.Fatalf("delete user: %v", err)
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatalf("commit: %v", err)
+	}
+
+	res := receiveRefreshResult(t, results)
+	if res.status != http.StatusInternalServerError {
+		t.Fatalf("refresh whose consume failed: got %d, want 500", res.status)
+	}
+	if len(res.setCookies) != 0 {
+		t.Errorf("a 500 refresh set cookies %q, want none", res.setCookies)
+	}
+	if after := userRefreshJTIs(t, ctx, db, userID); len(after) != 0 {
+		t.Errorf("refresh token rows of the deleted user = %v, want none", after)
+	}
+
+	var errorRecords []map[string]any
+	for line := range bytes.Lines(logs.Bytes()) {
+		var record map[string]any
+		if err := json.Unmarshal(line, &record); err != nil {
+			t.Fatalf("parse log line %q: %v", line, err)
+		}
+		if record["level"] == "ERROR" {
+			errorRecords = append(errorRecords, record)
+		}
+	}
+	if len(errorRecords) != 1 || errorRecords[0]["msg"] != "refresh: consume old token" ||
+		!strings.Contains(fmt.Sprint(errorRecords[0]["error"]), "refresh_tokens_user_id_fkey") {
+		t.Errorf("error log records = %v, want one \"refresh: consume old token\" naming refresh_tokens_user_id_fkey", errorRecords)
 	}
 }
 

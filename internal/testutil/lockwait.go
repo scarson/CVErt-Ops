@@ -4,6 +4,7 @@ package testutil
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
 )
@@ -29,22 +30,26 @@ WHERE datname = current_database() AND pid <> pg_backend_pid()
 // finished never fires.
 func (tdb *TestDB) WaitForLockWait(t *testing.T, ctx context.Context, queryName string, finished <-chan struct{}) {
 	t.Helper()
-	deadline := time.Now().Add(lockWaitDeadline)
+	// The deadline also bounds each poll query, so a poll that blocks cannot hold the
+	// test past it.
+	pollCtx, cancel := context.WithTimeout(ctx, lockWaitDeadline)
+	defer cancel()
 	for {
 		var waiting int
-		if err := tdb.DB().QueryRowContext(ctx, lockWaitersSQL, queryName).Scan(&waiting); err != nil {
-			t.Fatalf("read lock waits: %v", err)
-		}
-		if waiting > 0 {
+		err := tdb.DB().QueryRowContext(pollCtx, lockWaitersSQL, queryName).Scan(&waiting)
+		if err == nil && waiting > 0 {
 			return
+		}
+		if errors.Is(err, context.DeadlineExceeded) || errors.Is(pollCtx.Err(), context.DeadlineExceeded) {
+			t.Fatalf("no %s statement waited for a lock within %v", queryName, lockWaitDeadline)
+		}
+		if err != nil {
+			t.Fatalf("read lock waits: %v", err)
 		}
 		select {
 		case <-finished:
 			t.Fatalf("the operation running %s returned before it waited on a lock", queryName)
 		default:
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("no %s statement waited for a lock within %v", queryName, lockWaitDeadline)
 		}
 		time.Sleep(lockWaitPollInterval)
 	}

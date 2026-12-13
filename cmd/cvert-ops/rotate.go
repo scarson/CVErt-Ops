@@ -34,9 +34,11 @@ SSO_ENCRYPTION_KEY_PREVIOUS, and encrypted again with SSO_ENCRYPTION_KEY. All ro
 are updated in one transaction, which locks each row from its read to the commit,
 so a concurrent change to a row waits and then applies to the re-encrypted row.
 A value that decrypts with neither key fails the run and changes nothing; the
-error names the table, the row and the column. For a webhook channel's secondary
-secret, clear it (POST /api/v1/orgs/{org_id}/channels/{id}/clear-secondary) and
-run the command again. Running it again is always safe.
+error names the table, the row and the column. For a live webhook channel's
+secondary secret, clear it (POST /api/v1/orgs/{org_id}/channels/{id}/clear-secondary)
+and run the command again. That endpoint does not reach a soft-deleted channel:
+set the named column of that row to NULL in the database, then run the command
+again. Running it again is always safe.
 
 Requires both SSO_ENCRYPTION_KEY and SSO_ENCRYPTION_KEY_PREVIOUS to be set.
 

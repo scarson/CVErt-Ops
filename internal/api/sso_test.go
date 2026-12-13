@@ -14,6 +14,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/scarson/cvert-ops/internal/audit"
 	"github.com/scarson/cvert-ops/internal/config"
@@ -363,6 +364,110 @@ func TestSSOConnection_SecretEncrypted(t *testing.T) {
 // TestPatchSSO_ClientSecret covers both secret branches of PATCH: a body without
 // client_secret leaves the stored ciphertext unchanged, and a body with one stores
 // it encrypted under the current key, bound to the org.
+// TestPatchSSO_MetadataEditKeepsSecretWrittenAfterItsRead covers a metadata-only
+// PATCH whose read of the connection comes before another writer's change to the
+// secret (key rotation, for example) and whose update comes after it. A test
+// transaction locks the row, the PATCH reads it and blocks on the lock in its
+// update, the transaction replaces client_secret_enc and commits. The stored
+// secret is the replacement, not the ciphertext the PATCH read.
+func TestPatchSSO_MetadataEditKeepsSecretWrittenAfterItsRead(t *testing.T) {
+	t.Parallel()
+	db := testutil.NewTestDB(t)
+	ctx := context.Background()
+	srv, ts := newSSOServer(t, db)
+
+	reg := doRegister(t, ctx, ts, "sso-patch-lock@example.com", "test-password-1234")
+	loginResp := doLogin(t, ctx, ts, "sso-patch-lock@example.com", "test-password-1234")
+	defer loginResp.Body.Close() //nolint:errcheck,gosec // G104
+	token := cookieValue(loginResp, "access_token")
+
+	orgID := mustParseUUID(t, reg.OrgID)
+	if err := db.UpdateOrgTier(ctx, orgID, "enterprise"); err != nil {
+		t.Fatalf("update tier: %v", err)
+	}
+	srv.tierCache.Invalidate(orgID)
+
+	resp := doCreateSSO(t, ctx, ts, token, reg.OrgID,
+		`{"display_name":"LockTest","issuer_url":"https://idp.lock.com","client_id":"lock-client","client_secret":"first-secret"}`)
+	defer resp.Body.Close() //nolint:errcheck,gosec // G104
+	if resp.StatusCode != http.StatusCreated {
+		body, _ := io.ReadAll(resp.Body)
+		t.Fatalf("create: got %d. Body: %s", resp.StatusCode, body)
+	}
+
+	key, err := srv.ssoEncryptionKey()
+	if err != nil {
+		t.Fatalf("ssoEncryptionKey: %v", err)
+	}
+	replacement, err := crypto.Encrypt(key, []byte("rotated-secret"), orgID[:])
+	if err != nil {
+		t.Fatalf("encrypt replacement: %v", err)
+	}
+
+	tx, err := db.DB().BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatalf("begin: %v", err)
+	}
+	defer tx.Rollback() //nolint:errcheck // no-op after commit
+	if _, err := tx.ExecContext(ctx, "SELECT 1 FROM sso_connections WHERE org_id = $1 FOR UPDATE", orgID); err != nil {
+		t.Fatalf("lock connection: %v", err)
+	}
+
+	type patchResult struct {
+		status int
+		body   string
+		err    error
+	}
+	patched := make(chan patchResult, 1)
+	go func() {
+		req, err := http.NewRequestWithContext(ctx, http.MethodPatch, ts.URL+"/api/v1/orgs/"+reg.OrgID+"/sso",
+			bytes.NewBufferString(`{"display_name":"Renamed"}`))
+		if err != nil {
+			patched <- patchResult{err: err}
+			return
+		}
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Cookie", "access_token="+token)
+		req.Header.Set("X-Requested-By", "CVErt-Ops")
+		resp, err := ts.Client().Do(req) //nolint:gosec // G704 false positive: ts.URL is httptest.Server
+		if err != nil {
+			patched <- patchResult{err: err}
+			return
+		}
+		defer resp.Body.Close() //nolint:errcheck,gosec // G104
+		body, _ := io.ReadAll(resp.Body)
+		patched <- patchResult{status: resp.StatusCode, body: string(body)}
+	}()
+
+	db.WaitForLockWait(t, ctx, "UpdateSSOConnection")
+	if _, err := tx.ExecContext(ctx, "UPDATE sso_connections SET client_secret_enc = $1 WHERE org_id = $2", replacement, orgID); err != nil {
+		t.Fatalf("replace secret: %v", err)
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatalf("commit: %v", err)
+	}
+
+	select {
+	case r := <-patched:
+		if r.err != nil || r.status != http.StatusOK {
+			t.Fatalf("metadata patch = (%d, %v). Body: %s", r.status, r.err, r.body)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("PATCH did not return after the locking transaction committed")
+	}
+
+	got, err := db.GetSSOConnection(ctx, orgID)
+	if err != nil || got == nil {
+		t.Fatalf("GetSSOConnection = (%v, %v)", got, err)
+	}
+	if !bytes.Equal(got.ClientSecretEnc, replacement) {
+		t.Error("client_secret_enc is not the replacement written after the PATCH read the connection")
+	}
+	if got.DisplayName != "Renamed" {
+		t.Errorf("display_name = %q, want Renamed", got.DisplayName)
+	}
+}
+
 func TestPatchSSO_ClientSecret(t *testing.T) {
 	t.Parallel()
 	db := testutil.NewTestDB(t)

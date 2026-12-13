@@ -52,10 +52,10 @@ that passed the check before the suspension committed runs to completion; no tok
 
 | Worker | Suspended org |
 |---|---|
-| Alert evaluation: realtime, batch and EPSS | The org's rules are not loaded, so they produce no events and no resolutions. The batch and EPSS cursors are global (`feed_sync_state`), so they keep advancing and nothing is re-evaluated on unsuspend: **no backfill**. |
-| Activation scan for a rule created before suspension | Runs normally. It writes baseline events with `suppress_delivery = true` and sends nothing, and it lets the rule reach `active` so it is ready on unsuspend. (Rule creation itself is refused while suspended.) |
-| Notification delivery worker | Claims as usual, and marks a claimed delivery of a suspended org `cancelled` (failure detail "organization suspended") instead of sending it. This covers every source of pending rows in one place: deliveries queued before the suspension, orphan-recovery fan-out of events from before it, and an admin retry. After unsuspend, an org admin can resend any of them with the existing replay endpoint (`POST /orgs/{org_id}/deliveries/{id}/replay` accepts `failed` and `cancelled`). Orphan recovery counts a `cancelled` row as fanned out, so it does not fan the event out again. A delivery already being sent when the suspension commits finishes. |
-| Scheduled reports (digests) | A due report of a suspended org is advanced to its next slot without being sent (`last_run_at` moves to the skipped run's cursor). The first digest after unsuspend covers only the time since the last skipped slot: **no backfill digest**. |
+| Alert evaluation: realtime, batch and EPSS | The org's rules are not loaded, so they produce no events and no resolutions. The batch and EPSS cursors are global (`feed_sync_state`) and keep advancing, and no catch-up scan runs on unsuspend: **no backfill**. "No backfill" means no catch-up scan, not a strict time boundary: the first batch run after unsuspend re-scans the 2 minutes before its cursor (`cursorRescanWindow`), a cursor held by failing rules (up to 30 batch runs or 3 EPSS runs) re-scans further, and the daily EPSS run evaluates every EPSS change since the previous EPSS run, which can include changes made during a suspension shorter than a day. Those CVEs are evaluated for the org's rules as usual. |
+| Activation scans already queued (a rule created, edited or re-enabled before the suspension) | Run normally. They write events with `suppress_delivery = true` and send nothing; they can also reopen a resolved event and update its `times_fired`, `last_fired_at` and `feed_seq`, as they do for any org. They let the rule reach `active`, so it is ready on unsuspend. No new scan can be queued while suspended, since rule creation and editing are refused. |
+| Notification delivery worker | Claims as usual. In `runClaim`, before taking the org's delivery slot, a claimed delivery of a suspended org is marked `cancelled` under its claim token instead of being sent: the batch stays closed, `attempt_count` and Slack chunk progress (`chunks_sent`, `chunks_destination`) are kept, both error columns are set to "organization suspended", and a lost claim (zero rows updated) is logged as for other claim writes. This covers every source of due pending rows: deliveries queued before the suspension, orphan-recovery fan-out, and a site-admin retry. Only deliveries that come due and are claimed during the suspension are cancelled: a pending delivery that is not yet due when the org is unsuspended (an open debounce batch, a retry waiting out its backoff) is sent normally. A claim already taken when the suspension commits finishes that attempt; a Slack delivery that was released mid-send is cancelled at its next claim with the chunks already posted left posted. After unsuspend, an org admin can resend a cancelled delivery with the existing replay endpoint (`POST /orgs/{org_id}/deliveries/{id}/replay`, which accepts `failed` and `cancelled`), limited to 10 replays an hour per org and only while the delivery row survives retention (90 days by default). Replay resends the whole delivery, including Slack chunks that were posted before the cancellation. Site-admin retry acts only on `failed` deliveries, not `cancelled` ones. |
+| Scheduled reports (digests) | A due report of a suspended org is advanced to its next slot without being sent, in the same transaction as the claim: `last_run_at` moves to the skipped run's cursor and the sent-version list is emptied. The first digest after unsuspend covers changes since the last skipped run, with the usual 2-minute re-scan overlap before that cursor (`digestRescanWindow`): **no backfill digest**. |
 | Retention cleanup | Unaffected; it applies the org's retention policy as usual. |
 | Feed ingestion, EPSS, search reindex | Unaffected (global corpus). |
 
@@ -69,16 +69,22 @@ Consequences of no backfill, which the admin UI's suspend confirmation should st
 - A CVE that started matching one of the org's rules during the suspension raises no alert unless it changes
   again after unsuspend.
 - An open alert event whose CVE stopped matching during the suspension stays open until the CVE next changes.
-- Deliveries cancelled during the suspension are resent only by replay.
+  When the change that would have resolved it was an EPSS score drop (EPSS is not in `material_hash`), a later
+  rise above the threshold after unsuspend finds the event still open with the same hash, so it raises no new
+  notification.
+- Deliveries cancelled during the suspension are resent only by replay, at most 10 an hour per org and only
+  while retention keeps the delivery row.
 
 ## Decisions
 
-Sam approved the default semantics on 2026-12-13, subject to this review. The review changed one point:
+Sam approved the default semantics on 2026-12-13, subject to a self-review and a codex design review. The
+consequences listed above, including the EPSS one, are accepted as the cost of not reconciling state on
+unsuspend. The review changed one point:
 
 1. **Pending deliveries:** cancelled at claim time, not held. Holding them would send alerts weeks old on
    unsuspend, keep every held row in the claim query's scan on every cycle, and need a second filter in orphan
-   recovery. Cancelling handles every source in the worker, and replay already restores any delivery the org
-   still wants.
+   recovery. Cancelling handles every source in the worker, and replay restores a delivery the org still wants.
+   It does not discard deliveries that are not yet due when the org is unsuspended.
 2. **API keys on global routes:** refused on every route, including `/cves`.
 3. **Backfill:** none, for alerts and digests.
 
@@ -97,8 +103,8 @@ One check per credential path, plus one filter per worker query:
 - Invitation accept: the accept handler checks the invited org's `suspended_at` (the store method locks the org
   row in the accept transaction, so a suspend that commits first is seen).
 - Workers: `ListActiveRulesForEvaluation` and `ListActiveRulesForEPSS` join `organizations` with
-  `suspended_at IS NULL`; `ClaimPendingDeliveries` returns whether the row's org is suspended, and the worker
-  cancels such a row under its claim token instead of sending it; the digest runner reads the org's
+  `suspended_at IS NULL`; `ClaimPendingDeliveries` returns whether the row's org is suspended, and `runClaim`
+  cancels such a row under its claim token before taking the org's delivery slot; the digest runner reads the org's
   `suspended_at` with the claimed report and advances without sending.
 - SPA: the org switcher and the `/auth/me` org list show a "Suspended" badge; an `org_suspended` problem shows
   "This organization is suspended. Contact your site administrator." instead of a generic error.
@@ -124,6 +130,12 @@ it needs its own check when it lands; this design does not cover it.
 
 - `RequireOrgRole` does not check `organizations.deleted_at`. No org-delete path exists, so this is latent.
 - The admin suspend and unsuspend are not written to the audit log (no admin org action is).
+- Orphan recovery (`OrphanedAlertEvents`) recognizes a fanned-out event only by a delivery whose `created_at` is
+  at least the event's `last_fired_at` minus one minute. Two pre-existing cases fan an open event out again
+  whatever the delivery's status, suspension or not: an event appended to a debounce batch more than a minute
+  after the batch was created (appending keeps `created_at`), and any open event whose deliveries retention has
+  deleted (deliveries are kept 90 days, events 365). The fix is to record fan-out on the event itself. Found
+  during the codex review of this design; not fixed here.
 
 ## Tests
 
@@ -133,5 +145,6 @@ it needs its own check when it lands; this design does not cover it.
 - Invitation accept into a suspended org is refused and creates no membership.
 - Site-admin routes (list, usage, patch) still work for a suspended org.
 - Realtime, batch and EPSS evaluation produce no events for a suspended org's rule; the delivery worker cancels
-  its pending delivery without sending; the digest runner advances its due report without a delivery row.
+  its pending delivery without sending, also when the org's delivery slots are full, and the cancellation keeps
+  the attempt count and Slack chunk progress; the digest runner advances its due report without a delivery row.
 - Unsuspend restores each credential path, evaluation and delivery.

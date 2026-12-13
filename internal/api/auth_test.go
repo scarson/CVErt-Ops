@@ -89,8 +89,17 @@ const testJWTSecret = "regtestsecret"
 // newRegisterServer creates a full Server + httptest.Server for auth handler tests.
 func newRegisterServer(t *testing.T, db *testutil.TestDB, regMode string) (*Server, *httptest.Server) {
 	t.Helper()
+	return newRegisterServerWithSecrets(t, db, regMode, testJWTSecret, "")
+}
+
+// newRegisterServerWithSecrets creates a full Server + httptest.Server for auth
+// handler tests that signs with jwtSecret and also accepts tokens signed with
+// jwtSecretPrevious ("" for none), as during a signing-key rotation.
+func newRegisterServerWithSecrets(t *testing.T, db *testutil.TestDB, regMode, jwtSecret, jwtSecretPrevious string) (*Server, *httptest.Server) {
+	t.Helper()
 	cfg := &config.Config{ //nolint:exhaustruct // test: only relevant fields set
-		JWTSecret:           testJWTSecret,
+		JWTSecret:           jwtSecret,
+		JWTSecretPrevious:   jwtSecretPrevious,
 		RegistrationMode:    regMode,
 		Argon2MaxConcurrent: 5,
 		MFAPendingTokenTTL:  5 * time.Minute,
@@ -757,31 +766,42 @@ func TestRefreshGraceWindow_ResignsReplacement(t *testing.T) {
 	ctx := context.Background()
 	_, ts := newRegisterServer(t, db, "open")
 
-	userID, tokenA, _, version := loginForRefresh(t, ctx, db, ts, "grace-resign@example.com")
+	userID, tokenA, jtiA, version := loginForRefresh(t, ctx, db, ts, "grace-resign@example.com")
 	first, err := postRefresh(ctx, ts.Client(), ts.URL, tokenA)
 	if err != nil || first.status != http.StatusOK {
 		t.Fatalf("first refresh: status=%d err=%v", first.status, err)
 	}
 	jtiB := refreshTokenJTI(t, first.refreshToken)
+	rowA := mustGetRefreshToken(t, ctx, db, jtiA)
+	if !rowA.UsedAt.Valid || rowA.ReplacedByJti.UUID != jtiB {
+		t.Fatalf("token A used=%v replaced_by_jti=%v, want used by B %s", rowA.UsedAt.Valid, rowA.ReplacedByJti, jtiB)
+	}
+	rowB := mustGetRefreshToken(t, ctx, db, jtiB)
 	before := userRefreshJTIs(t, ctx, db, userID)
 
-	grace, err := postRefresh(ctx, ts.Client(), ts.URL, tokenA)
-	if err != nil || grace.status != http.StatusOK {
-		t.Fatalf("grace refresh: status=%d err=%v", grace.status, err)
+	// Each grace refresh re-signs B and leaves A, B and the set of rows as they were.
+	var grace refreshResult
+	for i := range 3 {
+		grace, err = postRefresh(ctx, ts.Client(), ts.URL, tokenA)
+		if err != nil || grace.status != http.StatusOK {
+			t.Fatalf("grace refresh %d: status=%d err=%v", i+1, grace.status, err)
+		}
+		assertRefreshCookieFor(t, ctx, db, grace, jtiB)
+		assertRefreshTokenRow(t, ctx, db, rowA)
+		assertRefreshTokenRow(t, ctx, db, rowB)
+		if after := userRefreshJTIs(t, ctx, db, userID); !maps.Equal(after, before) {
+			t.Errorf("after grace refresh %d: refresh token rows = %v, want %v (the grace refresh stores nothing)", i+1, after, before)
+		}
 	}
-	assertRefreshCookieFor(t, ctx, db, grace, jtiB)
 	assertRefreshTokenUnused(t, ctx, db, jtiB)
-	if after := userRefreshJTIs(t, ctx, db, userID); !maps.Equal(after, before) {
-		t.Errorf("refresh token rows = %v, want %v (the grace refresh stores nothing)", after, before)
-	}
 
 	next, err := postRefresh(ctx, ts.Client(), ts.URL, grace.refreshToken)
 	if err != nil || next.status != http.StatusOK {
 		t.Fatalf("refresh with the re-signed replacement: status=%d err=%v", next.status, err)
 	}
 	jtiC := refreshTokenJTI(t, next.refreshToken)
-	if rowB := mustGetRefreshToken(t, ctx, db, jtiB); !rowB.UsedAt.Valid || rowB.ReplacedByJti.UUID != jtiC {
-		t.Errorf("token B used=%v replaced_by_jti=%v, want used by C %s", rowB.UsedAt.Valid, rowB.ReplacedByJti, jtiC)
+	if consumedB := mustGetRefreshToken(t, ctx, db, jtiB); !consumedB.UsedAt.Valid || consumedB.ReplacedByJti.UUID != jtiC {
+		t.Errorf("token B used=%v replaced_by_jti=%v, want used by C %s", consumedB.UsedAt.Valid, consumedB.ReplacedByJti, jtiC)
 	}
 	assertRefreshTokenUnused(t, ctx, db, jtiC)
 	if v := userTokenVersion(t, ctx, db, userID); v != version {
@@ -823,6 +843,37 @@ func TestRefreshGraceWindow_VersionMismatch(t *testing.T) {
 	}
 	if v := userTokenVersion(t, ctx, db, userID); v != version+1 {
 		t.Errorf("token_version = %d, want %d (incremented once, by the test)", v, version+1)
+	}
+}
+
+// TestRefreshGraceWindow_AcrossKeyRotation covers a grace refresh during a
+// signing-key rotation: A and B were signed with the previous secret, and the
+// server, now signing with a new secret, accepts A and re-signs B with the new
+// secret.
+func TestRefreshGraceWindow_AcrossKeyRotation(t *testing.T) {
+	t.Parallel()
+	db := testutil.NewTestDB(t)
+	ctx := context.Background()
+	_, oldTS := newRegisterServer(t, db, "open")
+
+	userID, tokenA, _, _ := loginForRefresh(t, ctx, db, oldTS, "grace-rotation@example.com")
+	toB, err := postRefresh(ctx, oldTS.Client(), oldTS.URL, tokenA)
+	if err != nil || toB.status != http.StatusOK {
+		t.Fatalf("refresh A before the rotation: status=%d err=%v", toB.status, err)
+	}
+	jtiB := refreshTokenJTI(t, toB.refreshToken)
+	before := userRefreshJTIs(t, ctx, db, userID)
+
+	const rotatedSecret = "regtestsecret-rotated"
+	_, rotatedTS := newRegisterServerWithSecrets(t, db, "open", rotatedSecret, testJWTSecret)
+	grace, err := postRefresh(ctx, rotatedTS.Client(), rotatedTS.URL, tokenA)
+	if err != nil || grace.status != http.StatusOK {
+		t.Fatalf("grace refresh after the rotation: status=%d err=%v", grace.status, err)
+	}
+	assertRefreshCookieSignedFor(t, ctx, db, grace, jtiB, rotatedSecret)
+	assertRefreshTokenUnused(t, ctx, db, jtiB)
+	if after := userRefreshJTIs(t, ctx, db, userID); !maps.Equal(after, before) {
+		t.Errorf("refresh token rows = %v, want %v (the grace refresh stores nothing)", after, before)
 	}
 }
 
@@ -943,12 +994,20 @@ type refreshResult struct {
 }
 
 // assertRefreshCookieFor checks that res carries a refresh token for the stored row
-// jti, with the row's expiry to the second and token_version, and an access token
-// for the row's user.
+// jti, with the row's expiry to the second and token_version, and a fresh access
+// token for the row's user at the user's current token_version, both verifiable
+// with the test JWT secret alone.
 func assertRefreshCookieFor(t *testing.T, ctx context.Context, db *testutil.TestDB, res refreshResult, jti uuid.UUID) {
 	t.Helper()
+	assertRefreshCookieSignedFor(t, ctx, db, res, jti, testJWTSecret)
+}
+
+// assertRefreshCookieSignedFor works as assertRefreshCookieFor, with both tokens
+// verified with secret alone.
+func assertRefreshCookieSignedFor(t *testing.T, ctx context.Context, db *testutil.TestDB, res refreshResult, jti uuid.UUID, secret string) {
+	t.Helper()
 	row := mustGetRefreshToken(t, ctx, db, jti)
-	claims, err := auth.ParseRefreshToken(res.refreshToken, []byte(testJWTSecret), nil)
+	claims, err := auth.ParseRefreshToken(res.refreshToken, []byte(secret), nil)
 	if err != nil {
 		t.Fatalf("parse refresh cookie: %v", err)
 	}
@@ -961,12 +1020,31 @@ func assertRefreshCookieFor(t *testing.T, ctx context.Context, db *testutil.Test
 	if claims.UserID != row.UserID || claims.TokenVersion != int(row.TokenVersion) {
 		t.Errorf("refresh cookie user=%s tv=%d, want user=%s tv=%d", claims.UserID, claims.TokenVersion, row.UserID, row.TokenVersion)
 	}
-	access, err := auth.ParseAccessToken(res.accessToken, []byte(testJWTSecret), nil)
+	access, err := auth.ParseAccessToken(res.accessToken, []byte(secret), nil)
 	if err != nil {
 		t.Fatalf("parse access cookie: %v", err)
 	}
 	if access.UserID != row.UserID {
 		t.Errorf("access cookie user = %s, want %s", access.UserID, row.UserID)
+	}
+	if userVersion := userTokenVersion(t, ctx, db, row.UserID); access.TokenVersion != int(row.TokenVersion) || access.TokenVersion != int(userVersion) {
+		t.Errorf("access cookie tv = %d, want the row's %d and the user's %d", access.TokenVersion, row.TokenVersion, userVersion)
+	}
+	if access.IssuedAt == nil || access.ExpiresAt == nil || access.ExpiresAt.Sub(access.IssuedAt.Time) != accessTokenTTL {
+		t.Errorf("access cookie iat=%v exp=%v, want exp - iat = %v", access.IssuedAt, access.ExpiresAt, accessTokenTTL)
+	}
+}
+
+// assertRefreshTokenRow checks that the stored row with want's JTI still has every
+// column of want.
+func assertRefreshTokenRow(t *testing.T, ctx context.Context, db *testutil.TestDB, want *generated.RefreshToken) {
+	t.Helper()
+	got := mustGetRefreshToken(t, ctx, db, want.Jti)
+	if got.UserID != want.UserID || got.TokenVersion != want.TokenVersion ||
+		!got.ExpiresAt.Equal(want.ExpiresAt) || !got.CreatedAt.Equal(want.CreatedAt) ||
+		got.UsedAt.Valid != want.UsedAt.Valid || !got.UsedAt.Time.Equal(want.UsedAt.Time) ||
+		got.ReplacedByJti != want.ReplacedByJti {
+		t.Errorf("refresh token %s = %+v, want unchanged %+v", want.Jti, got, want)
 	}
 }
 

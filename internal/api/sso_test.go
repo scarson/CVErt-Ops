@@ -416,7 +416,9 @@ func TestPatchSSO_MetadataEditKeepsSecretWrittenAfterItsRead(t *testing.T) {
 		err    error
 	}
 	patched := make(chan patchResult, 1)
+	patchFinished := make(chan struct{})
 	go func() {
+		defer close(patchFinished)
 		req, err := http.NewRequestWithContext(ctx, http.MethodPatch, ts.URL+"/api/v1/orgs/"+reg.OrgID+"/sso",
 			bytes.NewBufferString(`{"display_name":"Renamed"}`))
 		if err != nil {
@@ -436,7 +438,7 @@ func TestPatchSSO_MetadataEditKeepsSecretWrittenAfterItsRead(t *testing.T) {
 		patched <- patchResult{status: resp.StatusCode, body: string(body)}
 	}()
 
-	db.WaitForLockWait(t, ctx, "UpdateSSOConnection")
+	db.WaitForLockWait(t, ctx, "UpdateSSOConnection", patchFinished)
 	if _, err := tx.ExecContext(ctx, "UPDATE sso_connections SET client_secret_enc = $1 WHERE org_id = $2", replacement, orgID); err != nil {
 		t.Fatalf("replace secret: %v", err)
 	}

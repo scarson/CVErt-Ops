@@ -136,11 +136,13 @@ func TestAdminBulkRetryFailed_SkipsDeliveryClaimedMeanwhile(t *testing.T) {
 		err error
 	}
 	done := make(chan bulkResult, 1)
+	finished := make(chan struct{})
 	go func() {
+		defer close(finished)
 		n, err := s.AdminBulkRetryFailed(ctx, 10)
 		done <- bulkResult{n, err}
 	}()
-	s.WaitForLockWait(t, ctx, "AdminBulkRetryFailed")
+	s.WaitForLockWait(t, ctx, "AdminBulkRetryFailed", finished)
 	if err := tx.Commit(); err != nil {
 		t.Fatalf("commit: %v", err)
 	}

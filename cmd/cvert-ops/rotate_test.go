@@ -343,11 +343,13 @@ func TestRotateEncryptionKey_ConcurrentSigningSecretRotationWaits(t *testing.T) 
 		err error
 	}
 	concurrent := make(chan rotateResult, 1)
+	concurrentFinished := make(chan struct{})
 	go func() {
+		defer close(concurrentFinished)
 		ok, err := db.RotateSigningSecret(ctx, f.orgID, f.liveChannelID, concurrentEnc)
 		concurrent <- rotateResult{ok, err}
 	}()
-	db.WaitForLockWait(t, ctx, "RotateSigningSecret")
+	db.WaitForLockWait(t, ctx, "RotateSigningSecret", concurrentFinished)
 	releaseHook()
 
 	select {

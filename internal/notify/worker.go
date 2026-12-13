@@ -326,7 +326,7 @@ func (w *Worker) deliverWebhook(ctx context.Context, row store.ClaimedDelivery, 
 	// Config errors are permanent: the channel data won't change between retries. A
 	// missing or undecryptable signing secret is permanent too, and nothing is sent
 	// unsigned: the recorded error is the sentinel's text alone, which tells the org
-	// to rotate the secret or names the key problem.
+	// to rotate the secret or says that the configured keys cannot decrypt it.
 	cfg, err := ChannelWebhookConfig(ch, w.keys, w.log)
 	if err != nil {
 		return &permanentDeliveryError{err: err}

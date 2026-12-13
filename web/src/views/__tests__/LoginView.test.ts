@@ -462,7 +462,7 @@ describe('LoginView', () => {
 
       const wrapper = mount(LoginView, { global: { stubs: stepStubs } })
 
-      // First render, before the mount hook has run.
+      // DOM of the first render; any re-render the mount hook schedules has not run yet.
       expect(wrapper.find('input[type="email"]').exists()).toBe(false)
       expect(wrapper.find('input[type="password"]').exists()).toBe(false)
       expect(wrapper.find('[data-testid="resuming-sign-in"]').exists()).toBe(true)

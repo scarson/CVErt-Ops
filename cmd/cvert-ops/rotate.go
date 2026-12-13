@@ -1,5 +1,5 @@
 // ABOUTME: CLI subcommand that re-encrypts every encrypted DB column with the current key.
-// ABOUTME: Covers SSO client secrets, TOTP secrets and webhook signing secrets in one transaction.
+// ABOUTME: Covers SSO client secrets, TOTP secrets, webhook signing secrets and the encryption key sentinel in one transaction.
 package main
 
 import (
@@ -30,6 +30,9 @@ that SSO_ENCRYPTION_KEY_PREVIOUS can be removed. The columns covered:
   mfa_credentials.secret_enc                          TOTP secrets
   notification_channels.signing_secret_enc            webhook signing secrets,
   notification_channels.signing_secret_secondary_enc  soft-deleted channels included
+  system_settings.value, key encryption_sentinel      the encryption key sentinel
+                                                      (written by serve and worker
+                                                      at startup, read by doctor)
 
 Each value is decrypted with SSO_ENCRYPTION_KEY or, failing that,
 SSO_ENCRYPTION_KEY_PREVIOUS, and encrypted again with SSO_ENCRYPTION_KEY. All rows
@@ -53,6 +56,10 @@ command again (running it again is always safe):
   - TOTP secret: the user removes TOTP (DELETE /api/v1/auth/mfa/methods/totp)
     and enrolls again, or an org admin resets the user's MFA
     (POST /api/v1/orgs/{org_id}/members/{user_id}/reset-mfa).
+  - Encryption sentinel: it holds no secret. Connected as the migration role
+    (DATABASE_URL_MIGRATE; the application role cannot delete rows there), run
+      DELETE FROM system_settings WHERE key = 'encryption_sentinel'
+    The next serve or worker start writes a new one under SSO_ENCRYPTION_KEY.
 
 Requires both SSO_ENCRYPTION_KEY and SSO_ENCRYPTION_KEY_PREVIOUS to be set.
 

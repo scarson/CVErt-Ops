@@ -426,7 +426,7 @@ describe('LoginView', () => {
     }
 
     function signInState(pending: string[], methods: string[] | undefined, email: string) {
-      return { data: { pending, methods, email }, error: undefined, response: { status: 200 } as Response }
+      return { data: { pending, methods, email }, error: undefined, response: { status: 200, ok: true } as Response }
     }
 
     function expiredSignIn() {
@@ -437,7 +437,7 @@ describe('LoginView', () => {
           status: 401,
           detail: 'missing, invalid or expired pending token',
         },
-        response: { status: 401 } as Response,
+        response: { status: 401, ok: false } as Response,
       }
     }
 
@@ -536,7 +536,7 @@ describe('LoginView', () => {
       mockSignInState({
         data: undefined,
         error: { type: 'about:blank', status: 429, detail: 'too many requests — try again later' },
-        response: { status: 429 } as Response,
+        response: { status: 429, ok: false } as Response,
       })
 
       const wrapper = mount(LoginView, { global: { stubs: stepStubs } })
@@ -545,6 +545,25 @@ describe('LoginView', () => {
       expect(wrapper.find('input[type="password"]').exists()).toBe(true)
       expect(wrapper.find('[data-testid="redirect-error"]').text()).toBe('too many requests — try again later')
       expect(wrapper.find('[data-testid="redirect-error"]').attributes('role')).toBe('alert')
+    })
+
+    it('explains a restore request that throws and still removes continue from the URL', async () => {
+      mockRouteQuery.continue = '1'
+      mockRouteQuery.redirect = '/watchlists'
+      // A 200 whose body is not JSON makes the client's request reject.
+      mockClient.GET.mockImplementation((async (path: string) => {
+        if (path === '/auth/sign-in-state') throw new SyntaxError('Unexpected end of JSON input')
+        return { data: { github: true, google: false } }
+      }) as any)
+
+      const wrapper = mount(LoginView, { global: { stubs: stepStubs } })
+      await flushPromises()
+
+      expect(wrapper.find('input[type="password"]').exists()).toBe(true)
+      expect(wrapper.find('[data-testid="redirect-error"]').text()).toBe('Could not continue sign-in')
+      expect(wrapper.find('[data-testid="sign-in-notice"]').exists()).toBe(false)
+      expect(mockReplace).toHaveBeenCalledTimes(1)
+      expect(mockReplace).toHaveBeenCalledWith({ query: { redirect: '/watchlists' } })
     })
 
     it('shows that the account is disabled and removes the error from the URL', async () => {

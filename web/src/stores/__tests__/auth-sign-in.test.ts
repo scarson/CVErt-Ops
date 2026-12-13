@@ -31,14 +31,14 @@ const meData = {
 }
 
 function ok(data: unknown) {
-  return { data, error: undefined, response: { status: 200 } as Response } as any
+  return { data, error: undefined, response: { status: 200, ok: true } as Response } as any
 }
 
 function problem(status: number, type: string | undefined, detail: string) {
   return {
     data: undefined,
     error: { type: type ?? 'about:blank', status, detail },
-    response: { status } as Response,
+    response: { status, ok: false } as Response,
   } as any
 }
 

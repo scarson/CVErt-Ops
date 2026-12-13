@@ -177,7 +177,9 @@ export const useAuthStore = defineStore('auth', () => {
   // HttpOnly cookie, so the steps and email come from the server.
   async function resumeSignIn(): Promise<StepResult> {
     const { data, error, response } = await client.GET('/auth/sign-in-state')
-    if (error) {
+    // Decided on the status, not on `error`: the client leaves `error` empty
+    // for a failed response with an empty body.
+    if (!response.ok) {
       // A 401 means the pending sign-in is gone; it cannot be continued.
       if (response.status === 401) return expiredSignIn()
       return stepFailure(error, 'Could not continue sign-in')

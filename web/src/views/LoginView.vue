@@ -62,6 +62,9 @@ async function restorePendingSignIn() {
     if (!result.ok && result.problemType !== PROBLEM_PENDING_SESSION_INVALID) {
       redirectError.value = result.error ?? 'Could not continue sign-in'
     }
+  } catch {
+    // The request rejected, for example on a body that is not JSON.
+    redirectError.value = 'Could not continue sign-in'
   } finally {
     resuming.value = false
   }
@@ -73,17 +76,19 @@ async function restorePendingSignIn() {
 async function handleRedirectQuery() {
   if (route.query.continue === undefined && route.query.error === undefined) return
 
-  if (route.query.error === 'account_disabled') {
-    redirectError.value = 'This account is disabled.'
+  try {
+    if (route.query.error === 'account_disabled') {
+      redirectError.value = 'This account is disabled.'
+    }
+    if (route.query.continue === '1') {
+      await restorePendingSignIn()
+    }
+  } finally {
+    const query = { ...route.query }
+    delete query.continue
+    delete query.error
+    await router.replace({ query })
   }
-  if (route.query.continue === '1') {
-    await restorePendingSignIn()
-  }
-
-  const query = { ...route.query }
-  delete query.continue
-  delete query.error
-  await router.replace({ query })
 }
 
 onMounted(async () => {

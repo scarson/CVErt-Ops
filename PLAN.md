@@ -901,7 +901,7 @@ Roles are stored on `org_members(org_id, user_id, role)`. A user's effective rol
 
 **Groups**
 
-Groups (`groups`, `group_members`) are org-scoped collections of users. A watchlist may name a group (`watchlists.group_id`), and a SCIM group may be mapped to a group, whose members SCIM then keeps in sync. Nothing else reads groups today: they do not route notifications and grant no edit rights. Per-resource access control built on groups is not planned in detail. Only members of the org can be added to its groups. Removing a member from the org deletes their `group_members` and `scim_group_members` rows in that org, so a user who rejoins starts with no groups; deactivation keeps them.
+Groups (`groups`, `group_members`) are org-scoped collections of users. A watchlist may name a group (`watchlists.group_id`), and a SCIM group may be mapped to a group, whose members SCIM then keeps in sync. Nothing else reads groups today: they do not route notifications and grant no edit rights. Per-resource access control built on groups is not planned in detail. Only members of the org can be added to its groups and SCIM groups. Removing a member from the org deletes their `group_members` and `scim_group_members` rows in that org, so a user who rejoins starts with no groups; deactivation keeps them.
 
 Groups do **not** define roles. Every user's permissions come from their org-level role.
 

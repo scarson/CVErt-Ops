@@ -722,9 +722,10 @@ func TestGroupMapping_SetNotificationGroup(t *testing.T) {
 
 // TestGroupMapping_SetNotificationGroup_SkipsNonMembers verifies that mapping a
 // SCIM group to a notification group adds only the SCIM group's members who
-// belong to the org. A SCIM client can store any user ID in a SCIM group; a user
-// of another org must not reach the notification group, whose member list
-// shows emails.
+// belong to the org. A user of another org must not reach the notification
+// group, whose member list shows emails. AddSCIMGroupMember refuses such a user,
+// so the outsider's SCIM group row is written as the superuser, standing in for
+// a row written before that check existed.
 func TestGroupMapping_SetNotificationGroup_SkipsNonMembers(t *testing.T) {
 	t.Parallel()
 	env := newSCIMAdminEnv(t)
@@ -752,10 +753,13 @@ func TestGroupMapping_SetNotificationGroup_SkipsNonMembers(t *testing.T) {
 	// The outsider registers their own org and never joins this one.
 	outsiderReg := doRegister(t, ctx, env.ts, "scim-skip-outsider@example.com", "test-password-1234")
 	outsiderID := mustParseUUID(t, outsiderReg.UserID)
-	for _, id := range []uuid.UUID{memberID, outsiderID} {
-		if err := env.db.AddSCIMGroupMember(ctx, scimGroup.ID, id, env.orgID); err != nil {
-			t.Fatalf("add scim group member %s: %v", id, err)
-		}
+	if err := env.db.AddSCIMGroupMember(ctx, scimGroup.ID, memberID, env.orgID); err != nil {
+		t.Fatalf("add scim group member: %v", err)
+	}
+	if _, err := env.db.DB().ExecContext(ctx,
+		`INSERT INTO scim_group_members (scim_group_id, user_id, org_id) VALUES ($1, $2, $3)`,
+		scimGroup.ID, outsiderID, env.orgID); err != nil {
+		t.Fatalf("insert outsider scim group row: %v", err)
 	}
 
 	body := `{"mapped_group_id":"` + notifGroup.ID.String() + `"}`

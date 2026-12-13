@@ -250,8 +250,9 @@ func TestAddGroupMemberSCIMManaged_RequiresOrgMembership(t *testing.T) {
 }
 
 // TestListGroupMembers_OmitsUsersWithoutOrgMembership verifies that the member
-// list shows only users who are still members of the org: a group row left
-// behind when a user is removed from the org is not listed.
+// list shows only users who are still members of the org: a group row whose user
+// has no membership is not listed. RemoveOrgMember deletes such rows, so the test
+// deletes only the membership row, as the superuser, to leave one behind.
 func TestListGroupMembers_OmitsUsersWithoutOrgMembership(t *testing.T) {
 	t.Parallel()
 	s := testutil.NewTestDB(t)
@@ -268,8 +269,9 @@ func TestListGroupMembers_OmitsUsersWithoutOrgMembership(t *testing.T) {
 		}
 		mustAddGroupMember(t, s.Store, org.ID, grp.ID, u)
 	}
-	if err := s.RemoveOrgMember(ctx, org.ID, leaves.ID); err != nil {
-		t.Fatalf("RemoveOrgMember: %v", err)
+	if _, err := s.DB().ExecContext(ctx,
+		`DELETE FROM org_members WHERE org_id = $1 AND user_id = $2`, org.ID, leaves.ID); err != nil {
+		t.Fatalf("delete membership: %v", err)
 	}
 
 	members, err := s.AppStore.ListGroupMembers(ctx, org.ID, grp.ID)

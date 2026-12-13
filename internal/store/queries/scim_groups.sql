@@ -34,8 +34,15 @@ WHERE id = $1 AND org_id = $4;
 DELETE FROM scim_groups WHERE id = $1 AND org_id = $2;
 
 -- name: AddSCIMGroupMember :exec
+-- Adds the user only if they are a member of the org. Any other user is skipped.
+-- FOR KEY SHARE waits out a concurrent RemoveOrgMember, as in AddGroupMember.
 INSERT INTO scim_group_members (scim_group_id, user_id, org_id)
-VALUES ($1, $2, $3)
+SELECT sqlc.arg(scim_group_id), sqlc.arg(user_id), sqlc.arg(org_id)
+WHERE EXISTS (
+    SELECT 1 FROM org_members m
+    WHERE m.org_id = sqlc.arg(org_id) AND m.user_id = sqlc.arg(user_id)
+    FOR KEY SHARE
+)
 ON CONFLICT (scim_group_id, user_id) DO NOTHING;
 
 -- name: RemoveSCIMGroupMember :exec

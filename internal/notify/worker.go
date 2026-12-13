@@ -52,6 +52,7 @@ type Worker struct {
 	cfg          WorkerConfig
 	smtpCfg      SmtpConfig
 	externalURL  string
+	keys         EncryptionKeys // decrypts webhook signing secrets, read at each delivery
 	log          *slog.Logger
 	sems         map[uuid.UUID]chan struct{} // per-org semaphores, lazy-init
 	semsLastUsed map[uuid.UUID]time.Time     // last use time per org semaphore
@@ -73,12 +74,14 @@ type Worker struct {
 }
 
 // NewWorker creates a Worker. client should be the production safeurl-wrapped client.
+// keys gives the keys webhook signing secrets are decrypted with; the worker calls it
+// at each webhook delivery.
 // It panics when cfg.MaxConcurrentPerOrg is below 1: with no delivery slot per org the
 // claim loop would return every claimed delivery to pending for ever while the worker
 // reports itself healthy, and a negative limit cannot size the slots. config.Load
 // refuses such a NOTIFY_MAX_CONCURRENT_PER_ORG, so reaching the panic is a caller's bug.
 // It also panics when cfg.StuckThreshold is set below minStuckThreshold.
-func NewWorker(st *store.Store, client *http.Client, cfg WorkerConfig, smtpCfg SmtpConfig, externalURL string) *Worker {
+func NewWorker(st *store.Store, client *http.Client, cfg WorkerConfig, smtpCfg SmtpConfig, externalURL string, keys EncryptionKeys) *Worker {
 	if cfg.MaxConcurrentPerOrg < 1 {
 		panic(fmt.Sprintf("notify.NewWorker: MaxConcurrentPerOrg must be at least 1, got %d", cfg.MaxConcurrentPerOrg))
 	}
@@ -94,6 +97,7 @@ func NewWorker(st *store.Store, client *http.Client, cfg WorkerConfig, smtpCfg S
 		cfg:             cfg,
 		smtpCfg:         smtpCfg,
 		externalURL:     externalURL,
+		keys:            keys,
 		log:             slog.Default(),
 		sems:            make(map[uuid.UUID]chan struct{}),
 		semsLastUsed:    make(map[uuid.UUID]time.Time),
@@ -319,10 +323,13 @@ func (w *Worker) deliver(ctx context.Context, row store.ClaimedDelivery) {
 }
 
 func (w *Worker) deliverWebhook(ctx context.Context, row store.ClaimedDelivery, ch *store.NotificationChannelForDeliveryRow) error {
-	// Config errors are permanent: the channel data won't change between retries.
-	cfg, err := ChannelWebhookConfig(ch)
+	// Config errors are permanent: the channel data won't change between retries. A
+	// missing or undecryptable signing secret is permanent too, and nothing is sent
+	// unsigned: the recorded error is the sentinel's text alone, which tells the org
+	// to rotate the secret or says that the configured keys cannot decrypt it.
+	cfg, err := ChannelWebhookConfig(ch, w.keys, w.log)
 	if err != nil {
-		return &permanentDeliveryError{err: fmt.Errorf("parse webhook config: %w", err)}
+		return &permanentDeliveryError{err: err}
 	}
 	if cfg.Format == WebhookFormatSlack {
 		return w.deliverSlack(ctx, row, cfg)

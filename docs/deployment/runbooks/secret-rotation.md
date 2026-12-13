@@ -46,9 +46,19 @@ This runbook documents step-by-step procedures for rotating secrets used by CVEr
 
 **Rollback:** Swap `JWT_SECRET` back to the previous value, clear `JWT_SECRET_PREVIOUS`, and reload config.
 
-## SSO Encryption Key Rotation (dual-key + re-encryption)
+## Encryption Key Rotation (dual-key + re-encryption)
 
-**Prerequisites:** Access to server config (secrets file), database connection for the re-encryption command.
+`SSO_ENCRYPTION_KEY` encrypts SSO client secrets, TOTP secrets and webhook signing secrets. `serve` and `worker` refuse to start without it. A config reload (SIGHUP or the admin API) is not used for this rotation: a request that has already read the old key still writes with it after a reload, while a restart waits for in-flight requests to finish. The standalone `worker` does not reload at all.
+
+**Where the keys live:** each process reads `SSO_ENCRYPTION_KEY` and `SSO_ENCRYPTION_KEY_PREVIOUS` from its environment at startup (under Docker Compose, from `.env`). Docker Compose gives a variable exported in your shell precedence over `--env-file .env`, so when `.env` is the source, run `unset SSO_ENCRYPTION_KEY SSO_ENCRYPTION_KEY_PREVIOUS` in the shell before the Compose commands below. If `CVERTOPS_SECRETS_FILE` is set and the file holds either key, change the file in the same steps as the environment: a later reload reads every key the file gives a value and would put the old value back.
+
+The Compose commands below are those of the production deployment (`docs/deployment/production.md`), run from the repository root. Define them once:
+
+```bash
+COMPOSE="docker compose -f docker/compose.yml -f docker/compose.prod.yml --profile app --env-file .env"
+```
+
+**Prerequisites:** Access to the environment of every `serve` and `worker` process (and to the secrets file, if it holds the keys), and a recent database backup.
 
 1. Generate a new 32-byte key:
 
@@ -56,33 +66,37 @@ This runbook documents step-by-step procedures for rotating secrets used by CVEr
    openssl rand -hex 32
    ```
 
-2. Set `SSO_ENCRYPTION_KEY_PREVIOUS` to the current `SSO_ENCRYPTION_KEY` value in the secrets file.
-
-3. Set `SSO_ENCRYPTION_KEY` to the newly generated hex value in the secrets file.
-
-4. Reload config (SIGHUP or admin API).
-
-5. Run re-encryption:
+2. For every `serve` and `worker` process, set `SSO_ENCRYPTION_KEY_PREVIOUS` to the current `SSO_ENCRYPTION_KEY` value and `SSO_ENCRYPTION_KEY` to the new value, then restart the process. Under Docker Compose, `docker compose restart` does not apply changed environment variables; recreate the services instead:
 
    ```bash
-   cvert-ops rotate-encryption-key
+   $COMPOSE up -d
+   $COMPOSE ps
    ```
 
-   > **Warning:** This command re-encrypts all SSO provider tokens in the database. Ensure you have a recent database backup before proceeding.
+   `ps` shows the new containers' creation times. After this step every process encrypts with the new key and still decrypts values under the old one.
 
-6. **Verify:**
+   With more than one `serve` or `worker` process (outside this Compose stack, which runs one `app`), stop every process first and only then start them with the new keys. During a rolling restart, a process already on the new key can create or rotate a webhook secret under it while a process still on the old keys claims that channel's deliveries, and those deliveries fail permanently.
+
+3. Run re-encryption with the same two variables set. Under Compose, run it in the app container, which has them:
 
    ```bash
-   cvert-ops doctor
+   $COMPOSE exec app /cvert-ops rotate-encryption-key
    ```
 
-   The `encryption_sentinel` check should pass.
+   It re-encrypts `sso_connections.client_secret_enc`, `mfa_credentials.secret_enc` and `notification_channels.signing_secret_enc` / `signing_secret_secondary_enc` in one transaction and prints a count per table. Check that it ends with "Done" and that the counts match the number of SSO connections, TOTP credentials and webhook channels you expect. A value that decrypts with neither key fails the run and changes nothing; the error names the table, the row and the column. Then, before running the command again:
+   - a webhook secondary secret: `POST /api/v1/orgs/{org_id}/channels/{id}/clear-secondary`;
+   - a webhook primary secret: `POST .../channels/{id}/rotate-secret` moves it to the secondary slot (give the new secret to the receiving system), then clear the secondary as above;
+   - an SSO client secret: patch the SSO connection with a new `client_secret`;
+   - a TOTP secret: the user removes and re-enrolls TOTP, or an admin resets the user's MFA;
+   - a soft-deleted channel, which those endpoints do not reach: set the named column to NULL in the database.
 
-7. Remove `SSO_ENCRYPTION_KEY_PREVIOUS` from the secrets file.
+4. Wait at least five minutes. TOTP enrollment tokens issued before step 2 carry the secret encrypted under the old key and live five minutes.
 
-8. Reload config again.
+5. Remove `SSO_ENCRYPTION_KEY_PREVIOUS` from every `serve` and `worker` process (and from the secrets file) and restart them (`$COMPOSE up -d`). A reload does not remove a loaded key.
 
-**Rollback:** If re-encryption fails, swap keys back (restore the old value to `SSO_ENCRYPTION_KEY`, remove `SSO_ENCRYPTION_KEY_PREVIOUS`) and reload. The old key remains valid because re-encryption is transactional -- a failed run leaves all data encrypted with the original key.
+6. **Verify**, now that only the new key is configured: sign in with a TOTP code, and send a test notification on a webhook channel (`POST /api/v1/orgs/{org_id}/channels/{id}/test`). Both decrypt with the new key alone. A `409` with "signing secret cannot be decrypted with the configured keys" means the configured key cannot decrypt that channel's primary secret. A secondary secret that cannot be decrypted does not fail the test: the request carries no `X-CVErtOps-Signature-Secondary` header and the log has a warning naming the channel and slot "secondary", so check both on a channel rotated recently. A rejected TOTP code is not by itself evidence: the code may be wrong or expired. A TOTP secret that cannot be decrypted makes the sign-in answer `500`, and the server log has "mfa-verify: verification error" with "decrypt TOTP secret". If a value cannot be decrypted, put the old key back as `SSO_ENCRYPTION_KEY_PREVIOUS` and recreate the processes. If that restores access, the value is still under the old key: run step 3 again, then steps 4 to 6. If it does not, check which keys the processes actually loaded (for example a shell variable overriding `.env`), then the stored value for the account or channel used in the failed check. The verification errors do not name a database row; `rotate-encryption-key` names the table, row and column when it meets a value neither key decrypts.
+
+**Rollback:** A failed re-encryption leaves every value as it was, so the processes from step 2 keep working. To go back to the old key before step 5, set `SSO_ENCRYPTION_KEY` to the old value and `SSO_ENCRYPTION_KEY_PREVIOUS` to the new one on every process, recreate them, and run `rotate-encryption-key` with those values; values written under the new key are then re-encrypted under the old one.
 
 ## Database Credential Rotation
 

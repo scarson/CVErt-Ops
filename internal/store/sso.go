@@ -65,7 +65,10 @@ func (s *Store) GetSSOConnection(ctx context.Context, orgID uuid.UUID) (*SSOConn
 	return result, nil
 }
 
-// UpdateSSOConnection updates all mutable fields of the org's SSO connection.
+// UpdateSSOConnection updates all mutable fields of the org's SSO connection. A nil
+// clientSecretEnc keeps the stored ciphertext as the database holds it when the
+// update runs, not as the caller read it, so an edit that read the row before a
+// key rotation cannot restore the ciphertext under the old key.
 func (s *Store) UpdateSSOConnection(ctx context.Context, orgID uuid.UUID, displayName, issuerURL, clientID string, clientSecretEnc []byte, scopes []string, enabled bool) error {
 	return s.withOrgTx(ctx, orgID, func(q *generated.Queries) error {
 		return q.UpdateSSOConnection(ctx, generated.UpdateSSOConnectionParams{

@@ -5,11 +5,13 @@ package store_test
 import (
 	"context"
 	"encoding/json"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/scarson/cvert-ops/internal/store"
+	generated "github.com/scarson/cvert-ops/internal/store/generated"
 	"github.com/scarson/cvert-ops/internal/testutil"
 )
 
@@ -346,20 +348,18 @@ func TestChannelHasActiveBindings_ShortCircuitOnRules(t *testing.T) {
 	}
 }
 
-func TestListActiveChannelsForDigest_IncludesSecrets(t *testing.T) {
+// TestListActiveChannelsForDigest_ReturnsChannel checks the digest row, and that its
+// type has no signing secret fields: the digest runner does not read them, so the
+// query must not select them.
+func TestListActiveChannelsForDigest_ReturnsChannel(t *testing.T) {
 	t.Parallel()
+	assertNoSecretFields(t, generated.ListActiveChannelsForDigestRow{})
 	s := testutil.NewTestDB(t)
 	ctx := context.Background()
 
 	org := s.MustCreateOrg(t, ctx, "RCSecretOrg")
 	report := mustCreateScheduledReport(t, s, ctx, org.ID, "SecretReport")
-	chanID, secret := mustCreateNotificationChannel(t, s, ctx, org.ID, "SecretChan")
-
-	// Rotate to populate secondary secret.
-	newSecret, err := s.RotateSigningSecret(ctx, org.ID, chanID)
-	if err != nil {
-		t.Fatalf("RotateSigningSecret: %v", err)
-	}
+	chanID, _ := mustCreateNotificationChannel(t, s, ctx, org.ID, "SecretChan")
 
 	if err := s.BindChannelToReport(ctx, org.ID, report.ID, chanID); err != nil {
 		t.Fatalf("BindChannelToReport: %v", err)
@@ -373,13 +373,14 @@ func TestListActiveChannelsForDigest_IncludesSecrets(t *testing.T) {
 		t.Fatalf("expected 1 channel, got %d", len(list))
 	}
 
-	// Primary secret must match the rotated value.
-	if !list[0].SigningSecret.Valid || list[0].SigningSecret.String != newSecret {
-		t.Errorf("primary signing_secret = %v, want %q", list[0].SigningSecret, newSecret)
+	if list[0].ID != chanID {
+		t.Errorf("ID = %v, want %v", list[0].ID, chanID)
 	}
-	// Secondary secret must be the original.
-	if !list[0].SigningSecretSecondary.Valid || list[0].SigningSecretSecondary.String != secret {
-		t.Errorf("secondary signing_secret = %v, want %q", list[0].SigningSecretSecondary, secret)
+	if list[0].Type != "webhook" {
+		t.Errorf("Type = %q, want webhook", list[0].Type)
+	}
+	if !strings.Contains(string(list[0].Config), "https://example.com/hook") {
+		t.Errorf("Config = %s, want the channel's stored config", list[0].Config)
 	}
 }
 

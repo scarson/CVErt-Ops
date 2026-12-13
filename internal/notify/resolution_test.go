@@ -184,7 +184,7 @@ func webhookBodyAfterDelivery(t *testing.T, s *testutil.TestDB, ctx context.Cont
 	org := s.MustCreateOrg(t, ctx, name)
 	rule := mustCreateAlertRule(t, s, ctx, org.ID, name)
 	cfg, _ := json.Marshal(map[string]string{"url": srv.URL})
-	chanRow, _, err := s.CreateNotificationChannel(ctx, org.ID, name, "webhook", json.RawMessage(cfg))
+	chanRow, _, err := notify.CreateChannel(s, ctx, org.ID, name, "webhook", json.RawMessage(cfg))
 	if err != nil {
 		t.Fatalf("CreateNotificationChannel: %v", err)
 	}
@@ -264,7 +264,7 @@ func TestWorker_ResolutionEmailReachesSMTP(t *testing.T) {
 	org := s.MustCreateOrg(t, ctx, "ResolutionEmailOrg")
 	rule := mustCreateAlertRule(t, s, ctx, org.ID, "ResolutionEmailRule")
 	cfg, _ := json.Marshal(map[string]any{"recipients": []string{"test@example.com"}})
-	chanRow, _, err := s.CreateNotificationChannel(ctx, org.ID, "ResolutionEmailChan", "email", json.RawMessage(cfg))
+	chanRow, _, err := notify.CreateChannel(s, ctx, org.ID, "ResolutionEmailChan", "email", json.RawMessage(cfg))
 	if err != nil {
 		t.Fatalf("CreateNotificationChannel: %v", err)
 	}
@@ -281,7 +281,7 @@ func TestWorker_ResolutionEmailReachesSMTP(t *testing.T) {
 		Host: "192.0.2.1", // TEST-NET, unreachable
 		Port: 25,
 		From: "test@example.com",
-	}, "https://cvert.example.com")
+	}, "https://cvert.example.com", notify.SecretKeys)
 	runClaimUntilAttempted(t, s, ctx, w)
 
 	var status string

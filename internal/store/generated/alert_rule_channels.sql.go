@@ -7,7 +7,6 @@ package store
 
 import (
 	"context"
-	"database/sql"
 	"encoding/json"
 	"time"
 
@@ -55,7 +54,7 @@ func (q *Queries) ChannelRuleBindingExists(ctx context.Context, arg ChannelRuleB
 }
 
 const listActiveChannelsForFanout = `-- name: ListActiveChannelsForFanout :many
-SELECT nc.id, nc.type, nc.config, nc.signing_secret, nc.signing_secret_secondary
+SELECT nc.id, nc.type, nc.config
 FROM alert_rule_channels arc
 JOIN notification_channels nc ON nc.id = arc.channel_id
 WHERE arc.rule_id = $1 AND arc.org_id = $2
@@ -68,14 +67,13 @@ type ListActiveChannelsForFanoutParams struct {
 }
 
 type ListActiveChannelsForFanoutRow struct {
-	ID                     uuid.UUID
-	Type                   string
-	Config                 json.RawMessage
-	SigningSecret          sql.NullString
-	SigningSecretSecondary sql.NullString
+	ID     uuid.UUID
+	Type   string
+	Config json.RawMessage
 }
 
-// Used by Dispatcher.Fanout: fetches channel config + secrets for delivery row creation.
+// Used by Dispatcher.Fanout: fetches the channels to create delivery rows for.
+// Signing secrets are not selected. The delivery worker reads them when it sends.
 func (q *Queries) ListActiveChannelsForFanout(ctx context.Context, arg ListActiveChannelsForFanoutParams) ([]ListActiveChannelsForFanoutRow, error) {
 	rows, err := q.db.QueryContext(ctx, listActiveChannelsForFanout, arg.RuleID, arg.OrgID)
 	if err != nil {
@@ -85,13 +83,7 @@ func (q *Queries) ListActiveChannelsForFanout(ctx context.Context, arg ListActiv
 	var items []ListActiveChannelsForFanoutRow
 	for rows.Next() {
 		var i ListActiveChannelsForFanoutRow
-		if err := rows.Scan(
-			&i.ID,
-			&i.Type,
-			&i.Config,
-			&i.SigningSecret,
-			&i.SigningSecretSecondary,
-		); err != nil {
+		if err := rows.Scan(&i.ID, &i.Type, &i.Config); err != nil {
 			return nil, err
 		}
 		items = append(items, i)

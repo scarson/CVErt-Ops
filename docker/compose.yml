@@ -11,9 +11,13 @@
 #   APP_DB_PASSWORD     — password of the restricted cvert_ops_app role; applied only
 #                         when an empty data volume is first initialized
 #   JWT_SECRET          — ≥32 random bytes (required by serve/worker)
+#   SSO_ENCRYPTION_KEY  — 32-byte hex key (openssl rand -hex 32) that encrypts SSO
+#                         client secrets, TOTP secrets and webhook signing secrets
+#                         (required by serve/worker)
 #
 # Optional env vars (have sensible dev defaults):
 #   POSTGRES_USER, POSTGRES_DB, POSTGRES_PORT
+#   SSO_ENCRYPTION_KEY_PREVIOUS
 #   APP_PORT, MAILPIT_SMTP_PORT, MAILPIT_UI_PORT
 #   APP_ENV, LOG_LEVEL, LOG_FORMAT, REGISTRATION_MODE
 #   EXTERNAL_URL, COOKIE_SECURE, SHUTDOWN_TIMEOUT_SECONDS
@@ -153,6 +157,13 @@ services:
 
       # Auth — JWT_SECRET is required; server exits at startup if missing or < 32 bytes
       JWT_SECRET: ${JWT_SECRET:?JWT_SECRET must be set in .env (min 32 random bytes)}
+
+      # Encryption key for SSO client secrets, TOTP secrets and webhook signing
+      # secrets; serve and worker exit at startup if it is missing or not 32 hex bytes.
+      SSO_ENCRYPTION_KEY: ${SSO_ENCRYPTION_KEY:?SSO_ENCRYPTION_KEY must be set in .env (generate with openssl rand -hex 32)}
+      # The old key during a key change (cvert-ops rotate-encryption-key --help).
+      # Empty means no previous key.
+      SSO_ENCRYPTION_KEY_PREVIOUS: ${SSO_ENCRYPTION_KEY_PREVIOUS:-}
 
       # Server
       APP_ENV:                   ${APP_ENV:-development}

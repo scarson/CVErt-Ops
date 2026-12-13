@@ -19,8 +19,9 @@ WHERE arc.rule_id = $1 AND arc.org_id = $2
 ORDER BY arc.created_at;
 
 -- name: ListActiveChannelsForFanout :many
--- Used by Dispatcher.Fanout: fetches channel config + secrets for delivery row creation.
-SELECT nc.id, nc.type, nc.config, nc.signing_secret, nc.signing_secret_secondary
+-- Used by Dispatcher.Fanout: fetches the channels to create delivery rows for.
+-- Signing secrets are not selected. The delivery worker reads them when it sends.
+SELECT nc.id, nc.type, nc.config
 FROM alert_rule_channels arc
 JOIN notification_channels nc ON nc.id = arc.channel_id
 WHERE arc.rule_id = $1 AND arc.org_id = $2

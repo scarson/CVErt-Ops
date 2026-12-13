@@ -91,8 +91,10 @@ func TestAuthRateLimit_Returns429AfterBurst(t *testing.T) {
 
 func TestAuthRateLimit_RetryAfterHeader(t *testing.T) {
 	t.Parallel()
+	// One token an hour: the second request must find the bucket empty however long
+	// a loaded machine takes between the two requests.
 	srv := &Server{ //nolint:exhaustruct // test: only rateLimiter needed
-		rateLimiter: newIPRateLimiter(rate.Limit(100), 1, time.Minute),
+		rateLimiter: newIPRateLimiter(rate.Every(time.Hour), 1, time.Minute),
 	}
 	t.Cleanup(srv.Close)
 	handler := clientIPMiddleware(nil)(srv.authRateLimit()(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {

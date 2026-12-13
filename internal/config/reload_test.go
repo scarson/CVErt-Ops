@@ -3,6 +3,7 @@
 package config
 
 import (
+	"bytes"
 	"strings"
 	"testing"
 )
@@ -29,6 +30,35 @@ func TestReloadConfig_UpdatesHolder(t *testing.T) {
 	}
 	if string(got.JWTSecret) != "this-is-a-secret-that-is-at-least-32-bytes-long" {
 		t.Errorf("JWTSecret = %q", got.JWTSecret)
+	}
+}
+
+// TestReloadConfig_KeepsLoadedPreviousEncryptionKey pins the behaviour that the
+// key rotation procedure relies on: a reload sets a key only from a non-empty value,
+// so removing SSO_ENCRYPTION_KEY_PREVIOUS from the secrets file, or emptying it,
+// does not remove the loaded previous key. Only a restart does.
+func TestReloadConfig_KeepsLoadedPreviousEncryptionKey(t *testing.T) {
+	current := [32]byte{1}
+	previous := [32]byte{2}
+	reloaded := strings.Repeat("03", 32)
+
+	for name, content := range map[string]string{
+		"omitted": "SSO_ENCRYPTION_KEY=" + reloaded,
+		"empty":   "SSO_ENCRYPTION_KEY=" + reloaded + "\nSSO_ENCRYPTION_KEY_PREVIOUS=",
+	} {
+		t.Run(name, func(t *testing.T) {
+			holder := NewHolder(&ReloadableConfig{SSOEncryptionKey: current, SSOEncryptionKeyPrev: previous})
+
+			ReloadConfig(holder, writeTemp(t, content), nil)
+
+			got := holder.Load()
+			if got.SSOEncryptionKey != [32]byte(bytes.Repeat([]byte{3}, 32)) {
+				t.Errorf("SSOEncryptionKey = %x, want the reloaded key", got.SSOEncryptionKey)
+			}
+			if got.SSOEncryptionKeyPrev != previous {
+				t.Errorf("SSOEncryptionKeyPrev = %x, want the loaded previous key %x", got.SSOEncryptionKeyPrev, previous)
+			}
+		})
 	}
 }
 

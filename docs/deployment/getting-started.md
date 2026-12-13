@@ -23,6 +23,7 @@ Edit `.env` and set the required variables. Docker Compose builds the app's `DAT
 POSTGRES_PASSWORD=generate-a-random-hex-string
 APP_DB_PASSWORD=generate-a-different-random-hex-string
 JWT_SECRET=generate-a-random-32-byte-hex-string
+SSO_ENCRYPTION_KEY=generate-a-random-32-byte-hex-string
 
 # Required for production
 CADDY_HOST=cvert.example.com
@@ -36,13 +37,15 @@ SMTP_TLS=true
 SMTP_FROM=noreply@example.com
 ```
 
-Generate each secret separately. The two database passwords go into connection URLs, so hex avoids characters that would need URL encoding:
+Generate each secret separately. The two database passwords go into connection URLs, so hex avoids characters that would need URL encoding. `SSO_ENCRYPTION_KEY` must be exactly 64 hex characters (32 bytes), which this command gives:
 
 ```bash
 openssl rand -hex 32
 ```
 
-For local development the values already in `.env.example` work for everything except `JWT_SECRET`.
+`SSO_ENCRYPTION_KEY` encrypts SSO client secrets, TOTP secrets and webhook signing secrets in the database. `serve` and `worker` refuse to start without a valid one, and Compose refuses to start the stack without it. Keep it with your other secrets: data encrypted under a lost key cannot be decrypted.
+
+For local development the values already in `.env.example` work for everything except `JWT_SECRET` and `SSO_ENCRYPTION_KEY`, which you generate.
 
 Postgres applies `APP_DB_PASSWORD` when it first initializes an empty data volume. To change it later, follow the [app database password runbook](runbooks/app-db-password.md).
 
@@ -145,6 +148,7 @@ In production only Caddy publishes host ports, so everything else goes through y
 | `APP_DB_PASSWORD` | Password of the restricted `cvert_ops_app` role (Docker Compose) |
 | `DATABASE_URL` | PostgreSQL connection string (running the binary outside Compose; Compose builds it) |
 | `JWT_SECRET` | HMAC secret for JWT signing (≥32 bytes) |
+| `SSO_ENCRYPTION_KEY` | 32-byte hex key (`openssl rand -hex 32`) that encrypts SSO client secrets, TOTP secrets and webhook signing secrets; required by `serve` and `worker` |
 
 ### Server
 
@@ -198,7 +202,7 @@ In production only Caddy publishes host ports, so everything else goes through y
 | `GITHUB_CLIENT_SECRET` | GitHub OAuth app secret |
 | `GOOGLE_CLIENT_ID` | Google OAuth client ID |
 | `GOOGLE_CLIENT_SECRET` | Google OAuth client secret |
-| `SSO_ENCRYPTION_KEY` | 32-byte hex key for SSO state encryption |
+| `SSO_ENCRYPTION_KEY_PREVIOUS` | Previous encryption key, set during key rotation so values encrypted under it can still be decrypted (see [Required](#required) for `SSO_ENCRYPTION_KEY`) |
 
 ### Feed Configuration
 

@@ -383,6 +383,6 @@ Each item says what must be true before it is worth picking up, and where that w
 
 ## 14. Binding Browser Sessions to the Device (DBSC)
 
-The design spike `dev/plans/2026-12-13-session-device-binding-design.md` compares refresh-token rotation alone, DPoP and Device Bound Session Credentials (DBSC), recommends DBSC and no DPoP, sets out the session design DBSC needs, and lists the decisions for Sam. The prototype against Chrome on the development host is designed in `dev/plans/2026-12-13-dbsc-prototype-design.md`; its results go to `dev/plans/<date>-dbsc-prototype-results.md`.
+The design spike `dev/plans/2026-12-13-session-device-binding-design.md` compares refresh-token rotation alone, DPoP and Device Bound Session Credentials (DBSC), recommends DBSC and no DPoP, sets out the session design DBSC needs, and lists the decisions for Sam. The prototype against Chrome 158 and Edge 159 on the development host (designed in `dev/plans/2026-12-13-dbsc-prototype-design.md`) ran on 2026-12-13; its results are `dev/plans/2026-12-13-dbsc-prototype-results.md`, and the spike's DBSC section includes its corrections (HTTPS even in development, one live DBSC session per browser, termination as the only way to end a session, a lower bound on the bound cookie's lifetime).
 
-*Pickable when:* the prototype results are in and Sam has answered the design spike's "Decisions for Sam" table. The next artifact is then an implementation plan.
+*Pickable when:* Sam has answered the design spike's "Decisions for Sam" table. The next artifact is then an implementation plan.

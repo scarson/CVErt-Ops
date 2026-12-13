@@ -176,6 +176,52 @@ func (s *Store) MarkRefreshTokenUsed(ctx context.Context, jti, replacedByJTI uui
 	return nil
 }
 
+// errRefreshTokenUsed makes withBypassTx roll back ConsumeRefreshToken's transaction
+// when the old token was already used.
+var errRefreshTokenUsed = errors.New("refresh token already used")
+
+// ConsumeRefreshToken inserts the replacement token and marks oldJTI used by it,
+// in one transaction. It reports false, and stores nothing, if oldJTI was already used.
+//
+// (true, nil) means this call consumed the token and the replacement row exists.
+// (false, nil) means the token was already used and the transaction was rolled back,
+// so nothing was stored. (false, err) means the operation failed or its outcome is
+// unknown: an error before the commit leaves nothing stored, but an error from the
+// commit itself does not prove that, because the commit may have succeeded without
+// the confirmation arriving.
+//
+// The replacement row is inserted first because replaced_by_jti references it. A
+// concurrent consume of the same token waits on the row lock of the first one's
+// update, then re-checks used_at against the committed row and matches nothing.
+// Uses withBypassTx since it runs from the refresh flow before org context.
+func (s *Store) ConsumeRefreshToken(ctx context.Context, oldJTI, newJTI, userID uuid.UUID, tokenVersion int, expiresAt time.Time) (bool, error) {
+	err := s.withBypassTx(ctx, func(q *generated.Queries) error {
+		if err := q.CreateRefreshToken(ctx, generated.CreateRefreshTokenParams{
+			Jti:          newJTI,
+			UserID:       userID,
+			TokenVersion: int32(tokenVersion), //nolint:gosec // tokenVersion is a small counter
+			ExpiresAt:    expiresAt,
+		}); err != nil {
+			return err
+		}
+		_, err := q.MarkRefreshTokenUsedIfUnused(ctx, generated.MarkRefreshTokenUsedIfUnusedParams{
+			Jti:           oldJTI,
+			ReplacedByJti: uuid.NullUUID{UUID: newJTI, Valid: true},
+		})
+		if errors.Is(err, sql.ErrNoRows) {
+			return errRefreshTokenUsed
+		}
+		return err
+	})
+	if errors.Is(err, errRefreshTokenUsed) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("consume refresh token: %w", err)
+	}
+	return true, nil
+}
+
 // DeleteExpiredRefreshTokens removes tokens expired more than 60 seconds ago.
 // Returns the number of rows deleted.
 func (s *Store) DeleteExpiredRefreshTokens(ctx context.Context) (int64, error) {

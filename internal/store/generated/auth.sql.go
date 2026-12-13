@@ -373,6 +373,27 @@ func (q *Queries) MarkRefreshTokenUsed(ctx context.Context, arg MarkRefreshToken
 	return err
 }
 
+const markRefreshTokenUsedIfUnused = `-- name: MarkRefreshTokenUsedIfUnused :one
+UPDATE refresh_tokens
+SET used_at = now(), replaced_by_jti = $2
+WHERE jti = $1 AND used_at IS NULL
+RETURNING jti
+`
+
+type MarkRefreshTokenUsedIfUnusedParams struct {
+	Jti           uuid.UUID
+	ReplacedByJti uuid.NullUUID
+}
+
+// Marks the token used only if no earlier use committed, and returns its jti.
+// No row means the token was already used. Used by ConsumeRefreshToken.
+func (q *Queries) MarkRefreshTokenUsedIfUnused(ctx context.Context, arg MarkRefreshTokenUsedIfUnusedParams) (uuid.UUID, error) {
+	row := q.db.QueryRowContext(ctx, markRefreshTokenUsedIfUnused, arg.Jti, arg.ReplacedByJti)
+	var jti uuid.UUID
+	err := row.Scan(&jti)
+	return jti, err
+}
+
 const recordLoginFailure = `-- name: RecordLoginFailure :one
 UPDATE users
 SET failed_login_count = failed_login_count + 1,

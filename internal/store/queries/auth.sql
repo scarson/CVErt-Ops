@@ -48,6 +48,14 @@ UPDATE refresh_tokens
 SET used_at = now(), replaced_by_jti = $2
 WHERE jti = $1;
 
+-- name: MarkRefreshTokenUsedIfUnused :one
+-- Marks the token used only if no earlier use committed, and returns its jti.
+-- No row means the token was already used. Used by ConsumeRefreshToken.
+UPDATE refresh_tokens
+SET used_at = now(), replaced_by_jti = $2
+WHERE jti = $1 AND used_at IS NULL
+RETURNING jti;
+
 -- name: DeleteExpiredRefreshTokens :execrows
 DELETE FROM refresh_tokens
 WHERE expires_at < now() - interval '60 seconds';

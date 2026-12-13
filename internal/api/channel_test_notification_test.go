@@ -7,12 +7,10 @@ import (
 	"context"
 	"encoding/json"
 	"io"
-	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -78,33 +76,12 @@ func TestChannelTest_Webhook_Unreachable(t *testing.T) {
 	}
 }
 
-// lockedLog is a log destination that server goroutines and the test can share.
-type lockedLog struct {
-	mu  sync.Mutex
-	buf bytes.Buffer
-}
-
-func (l *lockedLog) Write(p []byte) (int, error) {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	return l.buf.Write(p)
-}
-
-func (l *lockedLog) String() string {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	return l.buf.String()
-}
-
 // TestChannelTest_Webhook_FailureLogsMaskedURL verifies that a channel test whose send
 // fails before an answer logs the webhook URL only by scheme and host: the path of a
 // Slack incoming-webhook URL is its credential. It replaces the process's default
 // logger, so it does not run in parallel.
 func TestChannelTest_Webhook_FailureLogsMaskedURL(t *testing.T) {
-	logs := &lockedLog{}
-	origHandler := slog.Default().Handler()
-	slog.SetDefault(slog.New(slog.NewTextHandler(logs, nil)))
-	t.Cleanup(func() { slog.SetDefault(slog.New(origHandler)) })
+	logs := captureDefaultLog(t, textLog, nil)
 
 	db := testutil.NewTestDB(t)
 	ctx := context.Background()

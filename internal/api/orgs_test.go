@@ -8,7 +8,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -1387,16 +1386,13 @@ func TestCreateInvitation_InvalidRole(t *testing.T) {
 
 // TestCreateInvitation_EmailFailureDoesNotBlock verifies that the invitation is
 // created successfully even when the SMTP email send fails (best-effort delivery).
+// It replaces the default logger, so it does not run in parallel.
 func TestCreateInvitation_EmailFailureDoesNotBlock(t *testing.T) {
-	t.Parallel()
+	// Capture expected WARN log to keep test output pristine and verify it.
+	logBuf := captureDefaultLog(t, textLog, nil)
+
 	db := testutil.NewTestDB(t)
 	ctx := context.Background()
-
-	// Capture expected WARN log to keep test output pristine and verify it.
-	var logBuf bytes.Buffer
-	origHandler := slog.Default().Handler()
-	slog.SetDefault(slog.New(slog.NewTextHandler(&logBuf, nil)))
-	t.Cleanup(func() { slog.SetDefault(slog.New(origHandler)) })
 
 	// Create server with SMTP pointing to an unreachable host.
 	cfg := &config.Config{ //nolint:exhaustruct // test: only relevant fields set

@@ -403,16 +403,16 @@ func (srv *Server) issueFullAuthTokens(ctx context.Context, user *generated.User
 	jti := uuid.New()
 	accessToken, err := auth.IssueAccessToken(secret, user.ID, int(user.TokenVersion), accessTokenTTL)
 	if err != nil {
-		slog.ErrorContext(ctx, "mfa: issue access token", "error", err)
+		slog.ErrorContext(ctx, "sign-in: issue access token", "error", err)
 		return nil, huma.Error500InternalServerError("internal error")
 	}
 	refreshToken, err := auth.IssueRefreshToken(secret, user.ID, int(user.TokenVersion), jti, refreshTokenTTL)
 	if err != nil {
-		slog.ErrorContext(ctx, "mfa: issue refresh token", "error", err)
+		slog.ErrorContext(ctx, "sign-in: issue refresh token", "error", err)
 		return nil, huma.Error500InternalServerError("internal error")
 	}
 	if err := srv.store.CreateRefreshToken(ctx, jti, user.ID, int(user.TokenVersion), time.Now().Add(refreshTokenTTL)); err != nil {
-		slog.ErrorContext(ctx, "mfa: create refresh token", "error", err)
+		slog.ErrorContext(ctx, "sign-in: create refresh token", "error", err)
 		return nil, huma.Error500InternalServerError("internal error")
 	}
 	return append(

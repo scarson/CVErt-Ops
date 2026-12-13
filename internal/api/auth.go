@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"slices"
@@ -274,7 +275,6 @@ func (srv *Server) loginHandler(ctx context.Context, input *loginInput) (*loginO
 	if err := srv.checkAuthRateLimit(ctx); err != nil {
 		return nil, err
 	}
-	secret := srv.jwtSecret()
 
 	user, err := srv.store.GetUserByEmail(ctx, input.Body.Email)
 	if err != nil {
@@ -389,24 +389,54 @@ func (srv *Server) loginHandler(ctx context.Context, input *loginInput) (*loginO
 		return nil, huma.Error401Unauthorized("invalid credentials")
 	}
 
-	// ── MFA / restricted session checks ──────────────────────────────
-	var pending []string
-	var methods []string
+	pending, methods, err := srv.signInSteps(ctx, user, input.MFADeviceToken)
+	if err != nil {
+		slog.ErrorContext(ctx, "login: sign-in steps", "error", err)
+		return nil, huma.Error500InternalServerError("internal error")
+	}
 
+	// Reset the lockout counter only when no MFA challenge remains. Password
+	// and MFA failures share the counter, so a reset on the password alone
+	// would let someone holding the password log in again to clear failed
+	// MFA guesses. mfaVerifyHandler resets it once the challenge passes.
+	if !slices.Contains(pending, "mfa_challenge") {
+		srv.lockout.RecordSuccess(ctx, input.Body.Email)
+	}
+
+	cookies, err := srv.issueSignInTokens(ctx, user, input.Body.Email, pending, methods)
+	if err != nil {
+		return nil, err
+	}
+
+	out := &loginOutput{}
+	out.Body.UserID = user.ID
+	out.Body.Pending = pending
+	out.Body.Methods = methods
+	if len(pending) == 0 {
+		out.Body.Pending = []string{}
+	}
+	out.SetCookie = cookies
+	return out, nil
+}
+
+// signInSteps returns the steps a user must complete before full tokens are
+// issued, in the order the client presents them, and the MFA methods the user
+// can answer a challenge with. deviceToken is the remember-device cookie, or
+// "" when the request has none; a valid one skips the MFA challenge.
+func (srv *Server) signInSteps(ctx context.Context, user *generated.User, deviceToken string) (pending, methods []string, err error) {
 	hasMFA, err := srv.store.UserHasMFACredentials(ctx, user.ID)
 	if err != nil {
-		slog.ErrorContext(ctx, "login: check MFA credentials", "error", err)
-		return nil, huma.Error500InternalServerError("internal error")
+		return nil, nil, fmt.Errorf("check MFA credentials: %w", err)
 	}
 
 	if hasMFA {
 		// Check remember-device cookie before requiring MFA challenge.
 		skipMFA := false
-		if input.MFADeviceToken != "" {
-			tokenHash := sha256Hex(input.MFADeviceToken)
+		if deviceToken != "" {
+			tokenHash := sha256Hex(deviceToken)
 			valid, valErr := srv.store.ValidateRememberDeviceToken(ctx, user.ID, tokenHash)
 			if valErr != nil {
-				slog.WarnContext(ctx, "login: check device token", "error", valErr)
+				slog.WarnContext(ctx, "sign-in: check device token", "error", valErr)
 			}
 			if valid {
 				skipMFA = true
@@ -424,8 +454,7 @@ func (srv *Server) loginHandler(ctx context.Context, input *loginInput) (*loginO
 			pending = append(pending, "mfa_challenge")
 			creds, credErr := srv.store.GetMFACredentialsByUserID(ctx, user.ID)
 			if credErr != nil {
-				slog.ErrorContext(ctx, "login: get MFA methods", "error", credErr)
-				return nil, huma.Error500InternalServerError("internal error")
+				return nil, nil, fmt.Errorf("get MFA methods: %w", credErr)
 			}
 			for _, c := range creds {
 				methods = append(methods, c.Method)
@@ -433,6 +462,9 @@ func (srv *Server) loginHandler(ctx context.Context, input *loginInput) (*loginO
 		}
 	}
 
+	// An admin can force a reset only on an account with a password
+	// (adminForcePasswordResetHandler, adminResetPasswordHandler), so the step
+	// needs no special case for accounts that sign in only through a provider.
 	if user.ForcePasswordReset {
 		pending = append(pending, "password_reset")
 	}
@@ -440,8 +472,7 @@ func (srv *Server) loginHandler(ctx context.Context, input *loginInput) (*loginO
 	if !hasMFA {
 		isSiteAdmin, saErr := srv.store.IsSiteAdmin(ctx, user.ID)
 		if saErr != nil {
-			slog.ErrorContext(ctx, "login: check site admin", "error", saErr)
-			return nil, huma.Error500InternalServerError("internal error")
+			return nil, nil, fmt.Errorf("check site admin: %w", saErr)
 		}
 		mfaCfg := store.MFAConfig{
 			RequiredSiteAdmins: srv.cfg.MFARequiredSiteAdmins,
@@ -449,104 +480,80 @@ func (srv *Server) loginHandler(ctx context.Context, input *loginInput) (*loginO
 		}
 		required, mfaErr := srv.store.UserMFARequired(ctx, user.ID, isSiteAdmin, mfaCfg)
 		if mfaErr != nil {
-			slog.ErrorContext(ctx, "login: check MFA mandate", "error", mfaErr)
-			return nil, huma.Error500InternalServerError("internal error")
+			return nil, nil, fmt.Errorf("check MFA mandate: %w", mfaErr)
 		}
 		if required {
 			pending = append(pending, "mfa_enrollment_required")
 		}
 	}
 
-	// Reset the lockout counter only when no MFA challenge remains. Password
-	// and MFA failures share the counter, so a reset on the password alone
-	// would let someone holding the password log in again to clear failed
-	// MFA guesses. mfaVerifyHandler resets it once the challenge passes.
-	if !slices.Contains(pending, "mfa_challenge") {
-		srv.lockout.RecordSuccess(ctx, input.Body.Email)
-	}
+	return pending, methods, nil
+}
 
+// issueSignInTokens finishes a sign-in whose credentials have been verified.
+// With steps pending it issues the pending token, which carries pending and
+// methods, and expires any full session in the browser; otherwise it issues
+// full tokens. Either way it records the last login time and writes the
+// login-success event, with actorEmail as the event's actor. It returns the
+// Set-Cookie values. Errors are logged here and returned as a 500 problem.
+// The lockout counter is the caller's: only a password sign-in touches it.
+func (srv *Server) issueSignInTokens(ctx context.Context, user *generated.User, actorEmail string, pending, methods []string) ([]string, error) {
 	// Non-fatal — last_login_at is informational only.
 	if err := srv.store.UpdateLastLogin(ctx, user.ID); err != nil {
-		slog.WarnContext(ctx, "login: update last login", "error", err)
+		slog.WarnContext(ctx, "sign-in: update last login", "error", err)
 	}
 
-	if len(pending) > 0 {
-		// Build MFA requirement reasons for the pending token claims.
-		var reasons []auth.MFARequiredReason
-		for _, p := range pending {
-			if p == "mfa_challenge" || p == "mfa_enrollment_required" {
-				reasons = srv.buildMFARequiredReasons(ctx, user.ID)
-				break
-			}
-		}
-
-		// Issue restricted pending token instead of full auth tokens.
-		pendingToken, ptErr := auth.IssuePendingToken(
-			secret, user.ID, int(user.TokenVersion),
-			pending, methods, reasons, srv.cfg.MFAPendingTokenTTL,
-		)
-		if ptErr != nil {
-			slog.ErrorContext(ctx, "login: issue pending token", "error", ptErr)
-			return nil, huma.Error500InternalServerError("internal error")
+	if len(pending) == 0 {
+		cookies, err := srv.issueFullAuthTokens(ctx, user)
+		if err != nil {
+			return nil, err
 		}
 		if srv.eventWriter != nil {
 			srv.eventWriter.Write(ctx, secure.Event{
 				Type:       secure.EventAuthLoginSuccess,
 				Severity:   secure.SeverityInfo,
 				ActorIP:    clientIP(ctx),
-				ActorEmail: input.Body.Email,
+				ActorEmail: actorEmail,
 				UserID:     &user.ID,
-				Details:    map[string]any{"pending": pending},
 			})
 		}
-		out := &loginOutput{}
-		out.Body.UserID = user.ID
-		out.Body.Pending = pending
-		out.Body.Methods = methods
-		// Expire any full session in this browser so the pending steps cannot
-		// be resolved against another user's access token.
-		out.SetCookie = append(
-			pendingTokenCookies(pendingToken, srv.cfg.CookieSecure, srv.cfg.MFAPendingTokenTTL),
-			clearAuthCookies(srv.cfg.CookieSecure)...,
-		)
-		return out, nil
+		return cookies, nil
 	}
 
-	// No pending items — issue full access + refresh tokens.
-	jti := uuid.New()
-	accessToken, err := auth.IssueAccessToken(secret, user.ID, int(user.TokenVersion), accessTokenTTL)
-	if err != nil {
-		slog.ErrorContext(ctx, "login: issue access token", "error", err)
-		return nil, huma.Error500InternalServerError("internal error")
-	}
-	refreshToken, err := auth.IssueRefreshToken(secret, user.ID, int(user.TokenVersion), jti, refreshTokenTTL)
-	if err != nil {
-		slog.ErrorContext(ctx, "login: issue refresh token", "error", err)
-		return nil, huma.Error500InternalServerError("internal error")
-	}
-	if err := srv.store.CreateRefreshToken(ctx, jti, user.ID, int(user.TokenVersion), time.Now().Add(refreshTokenTTL)); err != nil {
-		slog.ErrorContext(ctx, "login: create refresh token", "error", err)
-		return nil, huma.Error500InternalServerError("internal error")
+	// Build MFA requirement reasons for the pending token claims.
+	var reasons []auth.MFARequiredReason
+	for _, p := range pending {
+		if p == "mfa_challenge" || p == "mfa_enrollment_required" {
+			reasons = srv.buildMFARequiredReasons(ctx, user.ID)
+			break
+		}
 	}
 
+	// Issue restricted pending token instead of full auth tokens.
+	pendingToken, err := auth.IssuePendingToken(
+		srv.jwtSecret(), user.ID, int(user.TokenVersion),
+		pending, methods, reasons, srv.cfg.MFAPendingTokenTTL,
+	)
+	if err != nil {
+		slog.ErrorContext(ctx, "sign-in: issue pending token", "error", err)
+		return nil, huma.Error500InternalServerError("internal error")
+	}
 	if srv.eventWriter != nil {
 		srv.eventWriter.Write(ctx, secure.Event{
 			Type:       secure.EventAuthLoginSuccess,
 			Severity:   secure.SeverityInfo,
 			ActorIP:    clientIP(ctx),
-			ActorEmail: input.Body.Email,
+			ActorEmail: actorEmail,
 			UserID:     &user.ID,
+			Details:    map[string]any{"pending": pending},
 		})
 	}
-
-	out := &loginOutput{}
-	out.Body.UserID = user.ID
-	out.Body.Pending = []string{}
-	out.SetCookie = append(
-		authCookies(accessToken, refreshToken, srv.cfg.CookieSecure),
-		clearSignInCookies(srv.cfg.CookieSecure)...,
-	)
-	return out, nil
+	// Expire any full session in this browser so the pending steps cannot
+	// be resolved against another user's access token.
+	return append(
+		pendingTokenCookies(pendingToken, srv.cfg.CookieSecure, srv.cfg.MFAPendingTokenTTL),
+		clearAuthCookies(srv.cfg.CookieSecure)...,
+	), nil
 }
 
 // ── Refresh ───────────────────────────────────────────────────────────────────

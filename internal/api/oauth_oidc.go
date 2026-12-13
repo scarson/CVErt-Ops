@@ -302,8 +302,10 @@ func (srv *Server) oidcLinkCallbackHandler(w http.ResponseWriter, r *http.Reques
 		http.Error(w, "unauthorized — must be logged in to link identity", http.StatusUnauthorized)
 		return
 	}
+	// A token whose account is disabled or at another token_version is
+	// refused like an invalid token.
 	jwtClaims, err := auth.ParseAccessToken(cookie.Value, srv.jwtSecret(), srv.jwtPreviousSecretBytes())
-	if err != nil {
+	if err != nil || !srv.accessTokenAccountActive(ctx, jwtClaims) {
 		http.Error(w, "unauthorized", http.StatusUnauthorized)
 		return
 	}

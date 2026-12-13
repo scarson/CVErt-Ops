@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"log"
 	"log/slog"
 	"maps"
 	"net/http"
@@ -1183,15 +1184,44 @@ func TestRefreshGraceLosesConsumeRace(t *testing.T) {
 	}
 }
 
+// lockedBuffer collects writes from any goroutine and hands out copies of its
+// contents under the same mutex.
+type lockedBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+// Write appends p to the buffer.
+func (b *lockedBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+// Snapshot returns a copy of everything written so far.
+func (b *lockedBuffer) Snapshot() []byte {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return bytes.Clone(b.buf.Bytes())
+}
+
 // TestRefreshConsumeFails_NoCookies covers a consume that fails with a database
 // error: the refresh answers 500 and sets no cookies, so a token whose consume was
 // not confirmed is never handed out. Not parallel: it replaces the default logger to
 // check the error the handler logs.
 func TestRefreshConsumeFails_NoCookies(t *testing.T) {
-	var logs bytes.Buffer
-	orig := slog.Default()
-	slog.SetDefault(slog.New(slog.NewJSONHandler(&logs, nil)))
-	t.Cleanup(func() { slog.SetDefault(orig) })
+	// slog.SetDefault with a non-default handler also points the standard log
+	// package at that handler, and restoring the default slog logger does not undo
+	// it, so the log package's writer and flags are restored too. Detached goroutines
+	// of earlier tests may log while this test runs, hence the locked buffer.
+	logs := &lockedBuffer{}
+	origSlog, origLogWriter, origLogFlags := slog.Default(), log.Writer(), log.Flags()
+	slog.SetDefault(slog.New(slog.NewJSONHandler(logs, nil)))
+	t.Cleanup(func() {
+		slog.SetDefault(origSlog)
+		log.SetOutput(origLogWriter)
+		log.SetFlags(origLogFlags)
+	})
 
 	db := testutil.NewTestDB(t)
 	ctx := context.Background()
@@ -1222,19 +1252,22 @@ func TestRefreshConsumeFails_NoCookies(t *testing.T) {
 		t.Errorf("refresh token rows of the deleted user = %v, want none", after)
 	}
 
-	var errorRecords []map[string]any
-	for line := range bytes.Lines(logs.Bytes()) {
+	// Only the refresh handler logs messages starting with "refresh"; records from
+	// other tests' goroutines are ignored.
+	var refreshRecords []map[string]any
+	for line := range bytes.Lines(logs.Snapshot()) {
 		var record map[string]any
 		if err := json.Unmarshal(line, &record); err != nil {
 			t.Fatalf("parse log line %q: %v", line, err)
 		}
-		if record["level"] == "ERROR" {
-			errorRecords = append(errorRecords, record)
+		if msg, _ := record["msg"].(string); strings.HasPrefix(msg, "refresh") {
+			refreshRecords = append(refreshRecords, record)
 		}
 	}
-	if len(errorRecords) != 1 || errorRecords[0]["msg"] != "refresh: consume old token" ||
-		!strings.Contains(fmt.Sprint(errorRecords[0]["error"]), "refresh_tokens_user_id_fkey") {
-		t.Errorf("error log records = %v, want one \"refresh: consume old token\" naming refresh_tokens_user_id_fkey", errorRecords)
+	if len(refreshRecords) != 1 || refreshRecords[0]["level"] != "ERROR" ||
+		refreshRecords[0]["msg"] != "refresh: consume old token" ||
+		!strings.Contains(fmt.Sprint(refreshRecords[0]["error"]), "refresh_tokens_user_id_fkey") {
+		t.Errorf("refresh log records = %v, want one ERROR \"refresh: consume old token\" naming refresh_tokens_user_id_fkey", refreshRecords)
 	}
 }
 

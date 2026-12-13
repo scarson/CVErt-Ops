@@ -28,8 +28,8 @@ import (
 	"github.com/scarson/cvert-ops/internal/config"
 	"github.com/scarson/cvert-ops/internal/metrics"
 	"github.com/scarson/cvert-ops/internal/notify"
-	"github.com/scarson/cvert-ops/internal/secheaders"
 	"github.com/scarson/cvert-ops/internal/secure"
+	"github.com/scarson/cvert-ops/internal/securityheaders"
 	"github.com/scarson/cvert-ops/internal/store"
 	"github.com/scarson/cvert-ops/web"
 )
@@ -215,7 +215,7 @@ func (srv *Server) Handler() http.Handler {
 	// replaces it: huma's documentation page sets its own Content-Security-Policy.
 	r.Use(func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			for _, h := range secheaders.All() {
+			for _, h := range securityheaders.All() {
 				w.Header().Set(h.Name, h.Value)
 			}
 			next.ServeHTTP(w, r)

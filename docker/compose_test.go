@@ -248,8 +248,8 @@ func TestProductionRenderCarriesOperatorSettings(t *testing.T) {
 }
 
 // TestProductionCaddyReceivesHSTSMaxAge checks that HSTS_MAX_AGE reaches the
-// Caddy container, and that Caddy gets 0 when it is not set, so the
-// Strict-Transport-Security header the Caddyfile builds always holds a number.
+// Caddy container, and that Caddy gets 0 when it is not set, so the Caddyfile
+// never builds Strict-Transport-Security with an empty max-age.
 func TestProductionCaddyReceivesHSTSMaxAge(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

@@ -17,7 +17,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/scarson/cvert-ops/internal/crypto"
-	"github.com/scarson/cvert-ops/internal/secheaders"
+	"github.com/scarson/cvert-ops/internal/securityheaders"
 )
 
 // ── Database connectivity ────────────────────────────────────────────────────
@@ -344,7 +344,7 @@ func (c *SecurityHeadersCheck) Run(ctx context.Context) (string, string, error) 
 	defer resp.Body.Close() //nolint:errcheck // best-effort close on health check response
 
 	var missing []string
-	for _, h := range secheaders.All() {
+	for _, h := range securityheaders.All() {
 		if got := resp.Header.Get(h.Name); got != h.Value {
 			missing = append(missing, fmt.Sprintf("%s (want %q, got %q)", h.Name, h.Value, got))
 		}

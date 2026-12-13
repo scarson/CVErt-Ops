@@ -2056,7 +2056,7 @@ This is the one legitimate use of omitting a server timeout: when a subset of en
 
 **HTTP security response headers (required):**
 
-Standard security headers must be set on all responses. The first middleware in the chain (`internal/api/server.go`) sets each header in `internal/secheaders` before the next handler runs:
+Standard security headers must be set on every response from the main HTTP listener (the separate metrics listener serves only `/metrics`). The first middleware in the chain (`internal/api/server.go`) sets each header in `internal/securityheaders` before the next handler runs:
 
 ```
 X-Content-Type-Options: nosniff

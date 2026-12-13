@@ -8,7 +8,7 @@
 
 | Change | File | Description |
 |---|---|---|
-| Header list | `internal/secheaders/secheaders.go` | One ordered list of the four security headers and their values, with the policy as `ContentSecurityPolicy`. The server middleware and the doctor check both read it, so the check cannot drift from what the server sends. |
+| Header list | `internal/securityheaders/securityheaders.go` | One ordered list of the four security headers and their values, with the policy as `ContentSecurityPolicy`. The server middleware and the doctor check both read it, so the check cannot drift from what the server sends. |
 | Middleware | `internal/api/server.go` | The first middleware sets every header in the list before the next handler runs. A handler that sets its own value replaces it; huma's docs page does so for the CSP. |
 | Doctor | `internal/doctor/checks.go` | `SecurityHeadersCheck` compares each header in the list on `/healthz`, CSP included. It still runs only when it has a server address (the admin doctor endpoint), not from the CLI. |
 | Tests | `internal/api/smoke_test.go`, `internal/doctor/doctor_test.go` | The CSP on `/healthz`, an API route, the SPA root and the SPA fallback; the docs page keeps huma's own policy (exactly one CSP value, allowing unpkg) and still gets `X-Frame-Options`; doctor fails when the CSP is missing. The tests spell the policy out literally rather than reading the constant. |
@@ -26,7 +26,7 @@ Detection: a `securitypolicyviolation` listener. The built-in browser's console 
 
 ## Key decisions
 
-- **One shared header list, in its own package.** `internal/api` imports `internal/doctor`, so the doctor package cannot import the policy from the API package. A two-line package avoids copying the 200-character policy into both.
+- **One shared header list, in its own package.** `internal/api` imports `internal/doctor`, so the doctor package cannot import the policy from the API package. A small package avoids copying the 200-character policy into both.
 - **Toasts are unstyled, unrelated to CSP.** During the check, a vue-sonner toast rendered as a zero-height static element at the bottom of the page. vue-sonner 2 ships its CSS as `vue-sonner/style.css`, which the SPA never imports, and the built CSS has no sonner rules, so this happens under any policy. Reported as a follow-up, not fixed here.
 
 ## Quality checks

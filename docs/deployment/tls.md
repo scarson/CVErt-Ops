@@ -46,6 +46,8 @@ services:
       - ./Caddyfile:/etc/caddy/Caddyfile:ro
 ```
 
+A custom Caddyfile replaces `docker/Caddyfile`, including its `Strict-Transport-Security` header. Copy that `header` line into your file.
+
 ## Option 2: nginx
 
 ### Configuration
@@ -58,6 +60,7 @@ server {
     ssl_certificate     /etc/letsencrypt/live/cvert.example.com/fullchain.pem;
     ssl_certificate_key /etc/letsencrypt/live/cvert.example.com/privkey.pem;
     ssl_protocols       TLSv1.2 TLSv1.3;
+    add_header          Strict-Transport-Security "max-age=31536000" always;
     ssl_ciphers         HIGH:!aNULL:!MD5;
 
     location / {

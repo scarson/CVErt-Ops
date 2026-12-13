@@ -85,14 +85,15 @@ case "$root" in
 esac
 
 # Header names are case-insensitive; curl prints them as received, Caddy's HTTP/2 in lower case.
-headers="$(curl -sk -o /dev/null -D - "$base/" | tr -d '\r')"
+headers="$(curl -sk -o /dev/null -D - "$base/" | tr -d '\r' || true)"
 case "$(printf '%s\n' "$headers" | grep -i '^strict-transport-security:' || true)" in
     *"max-age=$hsts_max_age") echo "ok: Caddy sends Strict-Transport-Security with HSTS_MAX_AGE" ;;
     *) fail "Strict-Transport-Security through Caddy is not max-age=$hsts_max_age: $headers" ;;
 esac
-case "$(printf '%s\n' "$headers" | grep -i '^content-security-policy:' || true)" in
-    *"script-src 'self';"*) echo "ok: the web UI is served with a Content-Security-Policy" ;;
-    *) fail "/ has no Content-Security-Policy: $headers" ;;
+csp="$(printf '%s\n' "$headers" | grep -i '^content-security-policy:' || true)"
+case "$csp" in
+    *"script-src 'self';"*"frame-ancestors 'none'") echo "ok: the web UI is served with the server's Content-Security-Policy" ;;
+    *) fail "/ does not carry the server's Content-Security-Policy: $headers" ;;
 esac
 
 # Metrics listen on their own port; on the main port this path gets the web UI's fallback page.

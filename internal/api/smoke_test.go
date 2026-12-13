@@ -172,8 +172,8 @@ func newNilDBServer(t *testing.T) *httptest.Server {
 
 // ── Security header tests ────────────────────────────────────────────────────
 
-// TestSecurityHeaders_Healthz verifies that the security headers defined in
-// server.go are present on a successful /healthz response.
+// TestSecurityHeaders_Healthz verifies that the security headers the server's
+// middleware sets are present on a successful /healthz response.
 func TestSecurityHeaders_Healthz(t *testing.T) {
 	t.Parallel()
 

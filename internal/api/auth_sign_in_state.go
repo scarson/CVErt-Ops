@@ -36,11 +36,6 @@ func (srv *Server) signInStateHandler(ctx context.Context, input *signInStateInp
 	if err != nil {
 		return nil, err
 	}
-	// Disabling an account does not change its token_version, so the version
-	// check above does not refuse a disabled user.
-	if user.DisabledAt.Valid {
-		return nil, typedProblem(http.StatusUnauthorized, problemTypePendingSessionInvalid, "invalid session")
-	}
 
 	out := &signInStateOutput{}
 	out.Body.Pending = claims.Pending

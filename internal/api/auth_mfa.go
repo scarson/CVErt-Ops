@@ -396,9 +396,11 @@ func (srv *Server) validatePendingToken(tokenStr string, expectedStep string) (*
 
 // pendingSessionUser loads the user a pending token was issued to and checks
 // that the token's token_version matches the user row, so a pending token
-// issued before an admin action (forced reset, MFA reset) stops working. An
-// unknown user, a store error and a version mismatch all answer the typed 401
-// that tells a client in the middle of sign-in to start over.
+// issued before an admin action (forced reset, MFA reset) stops working. It
+// also refuses a disabled user: disabling an account does not change its
+// token_version. An unknown user, a store error, a version mismatch and a
+// disabled account all answer the typed 401 that tells a client in the middle
+// of sign-in to start over; the detail does not say the account is disabled.
 func (srv *Server) pendingSessionUser(ctx context.Context, claims *auth.PendingClaims) (*generated.User, error) {
 	user, err := srv.store.GetUserByID(ctx, claims.UserID)
 	if err != nil {
@@ -407,7 +409,7 @@ func (srv *Server) pendingSessionUser(ctx context.Context, claims *auth.PendingC
 	if err != nil || user == nil {
 		return nil, typedProblem(http.StatusUnauthorized, problemTypePendingSessionInvalid, "invalid session")
 	}
-	if int(user.TokenVersion) != claims.TokenVersion {
+	if int(user.TokenVersion) != claims.TokenVersion || user.DisabledAt.Valid {
 		return nil, typedProblem(http.StatusUnauthorized, problemTypePendingSessionInvalid, "session invalidated — please log in again")
 	}
 	return user, nil

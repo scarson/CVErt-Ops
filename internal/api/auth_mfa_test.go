@@ -3512,3 +3512,83 @@ func TestRecoveryCodeRegen_EmitsEvent(t *testing.T) {
 		t.Error("expected EventMFARecoveryCodesGenerated event")
 	}
 }
+
+// ── Disabled accounts in a pending sign-in ──────────────────────────────────
+
+// Disabling an account does not change its token_version, so a pending token
+// issued before the account was disabled must be refused by its own check.
+func TestMFAVerify_RefusesUserDisabledAfterSignIn(t *testing.T) {
+	t.Parallel()
+	db := testutil.NewTestDB(t)
+	ctx := context.Background()
+	srv, ts := newMFAServer(t, db)
+
+	reg := doRegister(t, ctx, ts, "verify-disabled@example.com", "test-password-1234")
+	userID := uuid.MustParse(reg.UserID)
+	secret := enrollTOTP(t, ctx, srv, userID)
+	pending := pendingCookie(t, ctx, ts, "verify-disabled@example.com", "test-password-1234")
+	if _, err := db.AdminDisableUser(ctx, userID); err != nil {
+		t.Fatalf("AdminDisableUser: %v", err)
+	}
+
+	code, err := totp.GenerateCode(secret, time.Now())
+	if err != nil {
+		t.Fatalf("generate TOTP: %v", err)
+	}
+	resp := doSessionRequest(t, ctx, ts, http.MethodPost, "/api/v1/auth/mfa/verify",
+		fmt.Sprintf(`{"method":"totp","code":%q}`, code), []*http.Cookie{pending})
+	defer resp.Body.Close() //nolint:errcheck,gosec // G104
+
+	if resp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("status = %d, want 401", resp.StatusCode)
+	}
+	if got := problemTypeOf(t, resp); got != problemTypePendingSessionInvalid {
+		t.Errorf("problem type = %q, want %q", got, problemTypePendingSessionInvalid)
+	}
+	for _, name := range []string{"access_token", "refresh_token"} {
+		if v := cookieValue(resp, name); v != "" {
+			t.Errorf("disabled user got a %s cookie", name)
+		}
+	}
+	if n := refreshTokenRows(t, db, userID); n != 0 {
+		t.Errorf("refresh_tokens rows = %d, want 0", n)
+	}
+}
+
+func TestEnrollment_RefusesDisabledUser(t *testing.T) {
+	t.Parallel()
+	db := testutil.NewTestDB(t)
+	ctx := context.Background()
+	srv, ts := newMFAServer(t, db)
+
+	user, err := db.CreateUser(ctx, "enroll-disabled@example.com", "Enroll Disabled", dummyPasswordHash, 1)
+	if err != nil {
+		t.Fatalf("CreateUser: %v", err)
+	}
+	token, err := auth.IssuePendingToken(srv.jwtSecret(), user.ID, int(user.TokenVersion),
+		[]string{"mfa_enrollment_required"}, nil, nil, time.Minute)
+	if err != nil {
+		t.Fatalf("IssuePendingToken: %v", err)
+	}
+	cookies := []*http.Cookie{requestCookie("mfa_pending_token", token)}
+
+	// The token is accepted while the account is enabled.
+	before := doSessionRequest(t, ctx, ts, http.MethodPost, "/api/v1/auth/mfa/totp/setup", "", cookies)
+	before.Body.Close() //nolint:errcheck,gosec // G104
+	if before.StatusCode != http.StatusOK {
+		t.Fatalf("setup before disabling: status = %d, want 200", before.StatusCode)
+	}
+
+	if _, err := db.AdminDisableUser(ctx, user.ID); err != nil {
+		t.Fatalf("AdminDisableUser: %v", err)
+	}
+	resp := doSessionRequest(t, ctx, ts, http.MethodPost, "/api/v1/auth/mfa/totp/setup", "", cookies)
+	defer resp.Body.Close() //nolint:errcheck,gosec // G104
+
+	if resp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("setup after disabling: status = %d, want 401", resp.StatusCode)
+	}
+	if got := problemTypeOf(t, resp); got != problemTypePendingSessionInvalid {
+		t.Errorf("problem type = %q, want %q", got, problemTypePendingSessionInvalid)
+	}
+}

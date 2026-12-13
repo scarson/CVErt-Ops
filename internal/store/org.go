@@ -256,8 +256,8 @@ func (s *Store) UpdateOrgMemberRole(ctx context.Context, orgID, userID uuid.UUID
 // group add running concurrently locks that row (FOR KEY SHARE), so it either
 // commits before the group rows are deleted here, or waits for this transaction
 // and then finds no membership. When no membership row is deleted, the group rows
-// are left alone: another removal deleted it, and rows present now belong to a
-// later membership.
+// are left alone: an overlapping removal may have deleted the membership, and the
+// user may have rejoined and joined groups since.
 func (s *Store) RemoveOrgMember(ctx context.Context, orgID, userID uuid.UUID) error {
 	return s.withOrgTx(ctx, orgID, func(q *generated.Queries) error {
 		deleted, err := q.DeleteOrgMember(ctx, generated.DeleteOrgMemberParams{

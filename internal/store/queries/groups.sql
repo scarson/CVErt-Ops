@@ -50,14 +50,22 @@ WHERE gm.group_id = $1 AND gm.org_id = $2
 ORDER BY u.display_name;
 
 -- name: AddGroupMemberSCIMManaged :exec
--- Adds the user only if they are a member of the org. Any other user is skipped.
--- FOR KEY SHARE waits out a concurrent RemoveOrgMember, as in AddGroupMember.
+-- Adds the user on behalf of the SCIM group scim_group_id, only if they are a
+-- member of the org and of that SCIM group. Any other user is skipped. Removal
+-- from the org deletes the SCIM group row, so a SCIM request still running from
+-- before a removal cannot add the user once they rejoin. FOR KEY SHARE waits out
+-- a concurrent RemoveOrgMember, as in AddGroupMember.
 INSERT INTO group_members (group_id, user_id, org_id, scim_managed)
 SELECT sqlc.arg(group_id), sqlc.arg(user_id), sqlc.arg(org_id), true
 WHERE EXISTS (
     SELECT 1 FROM org_members m
     WHERE m.org_id = sqlc.arg(org_id) AND m.user_id = sqlc.arg(user_id)
     FOR KEY SHARE
+)
+AND EXISTS (
+    SELECT 1 FROM scim_group_members sgm
+    WHERE sgm.scim_group_id = sqlc.arg(scim_group_id)
+      AND sgm.user_id = sqlc.arg(user_id) AND sgm.org_id = sqlc.arg(org_id)
 )
 ON CONFLICT (group_id, user_id) DO NOTHING;
 

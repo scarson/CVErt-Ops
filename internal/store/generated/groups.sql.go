@@ -59,19 +59,33 @@ WHERE EXISTS (
     WHERE m.org_id = $3 AND m.user_id = $2
     FOR KEY SHARE
 )
+AND EXISTS (
+    SELECT 1 FROM scim_group_members sgm
+    WHERE sgm.scim_group_id = $4
+      AND sgm.user_id = $2 AND sgm.org_id = $3
+)
 ON CONFLICT (group_id, user_id) DO NOTHING
 `
 
 type AddGroupMemberSCIMManagedParams struct {
-	GroupID uuid.UUID
-	UserID  uuid.UUID
-	OrgID   uuid.UUID
+	GroupID     uuid.UUID
+	UserID      uuid.UUID
+	OrgID       uuid.UUID
+	ScimGroupID uuid.UUID
 }
 
-// Adds the user only if they are a member of the org. Any other user is skipped.
-// FOR KEY SHARE waits out a concurrent RemoveOrgMember, as in AddGroupMember.
+// Adds the user on behalf of the SCIM group scim_group_id, only if they are a
+// member of the org and of that SCIM group. Any other user is skipped. Removal
+// from the org deletes the SCIM group row, so a SCIM request still running from
+// before a removal cannot add the user once they rejoin. FOR KEY SHARE waits out
+// a concurrent RemoveOrgMember, as in AddGroupMember.
 func (q *Queries) AddGroupMemberSCIMManaged(ctx context.Context, arg AddGroupMemberSCIMManagedParams) error {
-	_, err := q.db.ExecContext(ctx, addGroupMemberSCIMManaged, arg.GroupID, arg.UserID, arg.OrgID)
+	_, err := q.db.ExecContext(ctx, addGroupMemberSCIMManaged,
+		arg.GroupID,
+		arg.UserID,
+		arg.OrgID,
+		arg.ScimGroupID,
+	)
 	return err
 }
 

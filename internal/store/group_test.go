@@ -215,7 +215,9 @@ func TestAddGroupMember_Eligibility(t *testing.T) {
 
 // TestAddGroupMemberSCIMManaged_RequiresOrgMembership verifies that the SCIM
 // notification-group sync adds only members of the group's org: a user of
-// another org and an unknown user ID are skipped without error.
+// another org and an unknown user ID are skipped without error. The outsider's
+// SCIM group row is written as the superuser, since AddSCIMGroupMember refuses
+// it, so that only the org membership check stands in the way.
 func TestAddGroupMemberSCIMManaged_RequiresOrgMembership(t *testing.T) {
 	t.Parallel()
 	s := testutil.NewTestDB(t)
@@ -224,6 +226,7 @@ func TestAddGroupMemberSCIMManaged_RequiresOrgMembership(t *testing.T) {
 	org := s.MustCreateOrg(t, ctx, "GroupSCIMEligOrg")
 	otherOrg := s.MustCreateOrg(t, ctx, "GroupSCIMEligOtherOrg")
 	grp := s.MustCreateGroup(t, ctx, org.ID, "SCIM Elig Team", "")
+	scimGroup := mustCreateSCIMGroup(t, s, org.ID, "SCIM Elig IdP Team")
 
 	member := s.MustCreateUser(t, ctx, "scim-elig-member@example.com", "SCIMEligMember", "", 0)
 	if err := s.CreateOrgMember(ctx, org.ID, member.ID, "member"); err != nil {
@@ -233,9 +236,15 @@ func TestAddGroupMemberSCIMManaged_RequiresOrgMembership(t *testing.T) {
 	if err := s.CreateOrgMember(ctx, otherOrg.ID, outsider.ID, "owner"); err != nil {
 		t.Fatalf("CreateOrgMember(outsider): %v", err)
 	}
+	mustAddSCIMGroupMember(t, s, org.ID, scimGroup, member.ID)
+	if _, err := s.DB().ExecContext(ctx,
+		`INSERT INTO scim_group_members (scim_group_id, user_id, org_id) VALUES ($1, $2, $3)`,
+		scimGroup, outsider.ID, org.ID); err != nil {
+		t.Fatalf("insert outsider SCIM group row: %v", err)
+	}
 
 	for _, userID := range []uuid.UUID{member.ID, outsider.ID, uuid.New()} {
-		if err := s.AppStore.AddGroupMemberSCIMManaged(ctx, grp.ID, userID, org.ID); err != nil {
+		if err := s.AppStore.AddGroupMemberSCIMManaged(ctx, grp.ID, scimGroup, userID, org.ID); err != nil {
 			t.Fatalf("AddGroupMemberSCIMManaged(%s): %v", userID, err)
 		}
 	}
@@ -246,6 +255,53 @@ func TestAddGroupMemberSCIMManaged_RequiresOrgMembership(t *testing.T) {
 	}
 	if len(members) != 1 || members[0].UserID != member.ID || !members[0].ScimManaged {
 		t.Errorf("group members = %+v, want only the org member, scim_managed", members)
+	}
+}
+
+// TestAddGroupMemberSCIMManaged_RequiresSCIMGroupMembership verifies that the
+// SCIM notification-group sync adds a user only while they are in the SCIM group
+// the sync acts for. An org member outside that SCIM group is skipped, and so is
+// a user who was removed from the org and rejoined: the removal deleted their
+// SCIM group row, so a SCIM request still running from before the removal cannot
+// put the new membership into the notification group.
+func TestAddGroupMemberSCIMManaged_RequiresSCIMGroupMembership(t *testing.T) {
+	t.Parallel()
+	s := testutil.NewTestDB(t)
+	ctx := context.Background()
+
+	org := s.MustCreateOrg(t, ctx, "GroupSCIMSourceOrg")
+	grp := s.MustCreateGroup(t, ctx, org.ID, "SCIM Source Team", "")
+	scimGroup := mustCreateSCIMGroup(t, s, org.ID, "SCIM Source IdP Team")
+
+	inGroup := s.MustCreateUser(t, ctx, "scim-source-in@example.com", "SCIMSourceIn", "", 0)
+	notInGroup := s.MustCreateUser(t, ctx, "scim-source-out@example.com", "SCIMSourceOut", "", 0)
+	rejoined := s.MustCreateUser(t, ctx, "scim-source-rejoined@example.com", "SCIMSourceRejoined", "", 0)
+	for _, u := range []uuid.UUID{inGroup.ID, notInGroup.ID, rejoined.ID} {
+		if err := s.CreateOrgMember(ctx, org.ID, u, "member"); err != nil {
+			t.Fatalf("CreateOrgMember(%s): %v", u, err)
+		}
+	}
+	mustAddSCIMGroupMember(t, s, org.ID, scimGroup, inGroup.ID)
+	mustAddSCIMGroupMember(t, s, org.ID, scimGroup, rejoined.ID)
+	if err := s.RemoveOrgMember(ctx, org.ID, rejoined.ID); err != nil {
+		t.Fatalf("RemoveOrgMember: %v", err)
+	}
+	if err := s.CreateOrgMember(ctx, org.ID, rejoined.ID, "viewer"); err != nil {
+		t.Fatalf("CreateOrgMember (rejoin): %v", err)
+	}
+
+	for _, userID := range []uuid.UUID{inGroup.ID, notInGroup.ID, rejoined.ID} {
+		if err := s.AppStore.AddGroupMemberSCIMManaged(ctx, grp.ID, scimGroup, userID, org.ID); err != nil {
+			t.Fatalf("AddGroupMemberSCIMManaged(%s): %v", userID, err)
+		}
+	}
+
+	members, err := s.ListGroupMembers(ctx, org.ID, grp.ID)
+	if err != nil {
+		t.Fatalf("ListGroupMembers: %v", err)
+	}
+	if len(members) != 1 || members[0].UserID != inGroup.ID {
+		t.Errorf("group members = %+v, want only the user in the SCIM group", members)
 	}
 }
 

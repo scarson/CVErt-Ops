@@ -44,6 +44,9 @@ func TestNotifSync_Add_NewMember(t *testing.T) {
 	if err != nil {
 		t.Fatalf("setup: CreateSCIMGroup: %v", err)
 	}
+	if err := db.AddSCIMGroupMember(ctx, scimGroup.ID, user.ID, org.ID); err != nil {
+		t.Fatalf("setup: AddSCIMGroupMember: %v", err)
+	}
 
 	if err := srv.syncNotifGroupAdd(ctx, org.ID, user.ID, notifGroup.ID, scimGroup.ID); err != nil {
 		t.Fatalf("syncNotifGroupAdd: %v", err)
@@ -55,6 +58,45 @@ func TestNotifSync_Add_NewMember(t *testing.T) {
 	}
 	if !scimManaged {
 		t.Error("membership should be scim_managed=true")
+	}
+}
+
+// TestNotifSync_Add_SkipsRejoinedMember verifies that a notification group sync
+// still running for a SCIM group the user was in before being removed from the
+// org does not add the user after they rejoin: the removal took them out of the
+// SCIM group, and the sync adds only users who are in it.
+func TestNotifSync_Add_SkipsRejoinedMember(t *testing.T) {
+	t.Parallel()
+	db := testutil.NewTestDB(t)
+	ctx := context.Background()
+	srv := newSCIMTestServer(t, db)
+
+	org := db.MustCreateOrg(t, ctx, "notif-rejoin-"+uuid.New().String()[:8])
+	user := db.MustCreateUser(t, ctx, uuid.New().String()+"@example.com", "User", "hash", 1)
+	if err := db.CreateOrgMember(ctx, org.ID, user.ID, "member"); err != nil {
+		t.Fatalf("setup: %v", err)
+	}
+	notifGroup := db.MustCreateGroup(t, ctx, org.ID, "Alerts", "Alert group")
+	scimGroup, err := db.CreateSCIMGroup(ctx, org.ID, nil, "Engineering")
+	if err != nil {
+		t.Fatalf("setup: CreateSCIMGroup: %v", err)
+	}
+	if err := db.AddSCIMGroupMember(ctx, scimGroup.ID, user.ID, org.ID); err != nil {
+		t.Fatalf("setup: AddSCIMGroupMember: %v", err)
+	}
+
+	if err := db.RemoveOrgMember(ctx, org.ID, user.ID); err != nil {
+		t.Fatalf("RemoveOrgMember: %v", err)
+	}
+	if err := db.CreateOrgMember(ctx, org.ID, user.ID, "viewer"); err != nil {
+		t.Fatalf("CreateOrgMember (rejoin): %v", err)
+	}
+
+	if err := srv.syncNotifGroupAdd(ctx, org.ID, user.ID, notifGroup.ID, scimGroup.ID); err != nil {
+		t.Fatalf("syncNotifGroupAdd: %v", err)
+	}
+	if _, found := findGroupMember(t, db, ctx, org.ID, notifGroup.ID, user.ID); found {
+		t.Error("the rejoined user was added to the notification group, want not added")
 	}
 }
 
@@ -114,7 +156,10 @@ func TestNotifSync_Remove_SCIMManaged(t *testing.T) {
 	}
 
 	// Add via SCIM (scim_managed=true).
-	if err := db.AddGroupMemberSCIMManaged(ctx, notifGroup.ID, user.ID, org.ID); err != nil {
+	if err := db.AddSCIMGroupMember(ctx, scimGroup.ID, user.ID, org.ID); err != nil {
+		t.Fatalf("setup: AddSCIMGroupMember: %v", err)
+	}
+	if err := db.AddGroupMemberSCIMManaged(ctx, notifGroup.ID, scimGroup.ID, user.ID, org.ID); err != nil {
 		t.Fatalf("setup: AddGroupMemberSCIMManaged: %v", err)
 	}
 
@@ -204,7 +249,7 @@ func TestNotifSync_Remove_MultiMapping(t *testing.T) {
 	}
 
 	// Add SCIM-managed membership to notification group.
-	if err := db.AddGroupMemberSCIMManaged(ctx, notifGroup.ID, user.ID, org.ID); err != nil {
+	if err := db.AddGroupMemberSCIMManaged(ctx, notifGroup.ID, scimGroupA.ID, user.ID, org.ID); err != nil {
 		t.Fatalf("setup: AddGroupMemberSCIMManaged: %v", err)
 	}
 
@@ -247,14 +292,13 @@ func TestNotifSync_GroupDelete_NoRemoval(t *testing.T) {
 		t.Fatalf("setup: CreateSCIMGroup: %v", err)
 	}
 
-	// Add membership via SCIM.
-	if err := db.AddGroupMemberSCIMManaged(ctx, notifGroup.ID, user.ID, org.ID); err != nil {
-		t.Fatalf("setup: AddGroupMemberSCIMManaged: %v", err)
-	}
-
-	// Add user to SCIM group, then delete SCIM group (CASCADE deletes scim_group_members).
+	// Add user to SCIM group and the notification group via SCIM, then delete the
+	// SCIM group (CASCADE deletes scim_group_members).
 	if err := db.AddSCIMGroupMember(ctx, scimGroup.ID, user.ID, org.ID); err != nil {
 		t.Fatalf("setup: AddSCIMGroupMember: %v", err)
+	}
+	if err := db.AddGroupMemberSCIMManaged(ctx, notifGroup.ID, scimGroup.ID, user.ID, org.ID); err != nil {
+		t.Fatalf("setup: AddGroupMemberSCIMManaged: %v", err)
 	}
 	if err := db.DeleteSCIMGroup(ctx, org.ID, scimGroup.ID); err != nil {
 		t.Fatalf("DeleteSCIMGroup: %v", err)

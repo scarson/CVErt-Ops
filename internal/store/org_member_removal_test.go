@@ -70,15 +70,15 @@ func TestRemoveOrgMember_DeletesGroupMemberships(t *testing.T) {
 	otherGroup := s.MustCreateGroup(t, ctx, otherOrg.ID, "Other Team", "")
 	mustAddGroupMember(t, s.Store, org.ID, manual.ID, leaves.ID)
 	mustAddGroupMember(t, s.Store, org.ID, manual.ID, stays.ID)
-	if err := s.AddGroupMemberSCIMManaged(ctx, synced.ID, leaves.ID, org.ID); err != nil {
-		t.Fatalf("AddGroupMemberSCIMManaged: %v", err)
-	}
 	mustAddGroupMember(t, s.Store, otherOrg.ID, otherGroup.ID, leaves.ID)
 
 	scimGroup := mustCreateSCIMGroup(t, s, org.ID, "IdP Team")
 	otherSCIMGroup := mustCreateSCIMGroup(t, s, otherOrg.ID, "IdP Team")
 	mustAddSCIMGroupMember(t, s, org.ID, scimGroup, leaves.ID)
 	mustAddSCIMGroupMember(t, s, org.ID, scimGroup, stays.ID)
+	if err := s.AddGroupMemberSCIMManaged(ctx, synced.ID, scimGroup, leaves.ID, org.ID); err != nil {
+		t.Fatalf("AddGroupMemberSCIMManaged: %v", err)
+	}
 	mustAddSCIMGroupMember(t, s, otherOrg.ID, otherSCIMGroup, leaves.ID)
 
 	if err := s.AppStore.RemoveOrgMember(ctx, org.ID, leaves.ID); err != nil {
@@ -311,8 +311,8 @@ func TestGroupMemberAdds_WaitForMembershipRemoval(t *testing.T) {
 		{
 			name:  "scim managed",
 			query: "AddGroupMemberSCIMManaged",
-			add: func(ctx context.Context, s *store.Store, orgID, groupID, _, userID uuid.UUID) error {
-				return s.AddGroupMemberSCIMManaged(ctx, groupID, userID, orgID)
+			add: func(ctx context.Context, s *store.Store, orgID, groupID, scimGroupID, userID uuid.UUID) error {
+				return s.AddGroupMemberSCIMManaged(ctx, groupID, scimGroupID, userID, orgID)
 			},
 		},
 		{
@@ -337,6 +337,9 @@ func TestGroupMemberAdds_WaitForMembershipRemoval(t *testing.T) {
 			}
 			grp := s.MustCreateGroup(t, ctx, org.ID, "Race Team", "")
 			scimGroup := mustCreateSCIMGroup(t, s, org.ID, "Race IdP Team")
+			// The user is in the SCIM group until the removal, as when a SCIM
+			// request syncs their notification group.
+			mustAddSCIMGroupMember(t, s, org.ID, scimGroup, user.ID)
 
 			removal := mustBegin(t, s.DB())
 			mustExec(t, removal, `DELETE FROM org_members WHERE org_id = $1 AND user_id = $2`, org.ID, user.ID)

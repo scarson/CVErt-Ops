@@ -353,6 +353,10 @@ FROM alert_events ae
 WHERE ae.suppress_delivery = false
   AND ae.last_match_state  = true
   AND ae.last_fired_at < now() - interval '5 minutes'
+  -- A suspended org's deliveries are held pending, so fanning its events out again
+  -- would append them to a held open batch on every pass. Recovery resumes on unsuspend.
+  AND NOT EXISTS (SELECT 1 FROM organizations o
+                  WHERE o.id = ae.org_id AND o.suspended_at IS NOT NULL)
   AND NOT EXISTS (
       SELECT 1
       FROM notification_deliveries nd

@@ -70,6 +70,8 @@ vi.mock('lucide-vue-next', () => ({
   Loader2: { template: '<span />' },
 }))
 
+import { createPinia, setActivePinia } from 'pinia'
+import { useAuthStore } from '@/stores/auth'
 import AdminOrgsView from '../AdminOrgsView.vue'
 
 function listResponse(suspendedAt: string | null) {
@@ -91,6 +93,8 @@ function buttonWithText(wrapper: ReturnType<typeof mount>, text: string) {
 
 describe('AdminOrgsView suspend toggle', () => {
   beforeEach(() => {
+    setActivePinia(createPinia())
+    localStorage.clear()
     mockGet.mockReset()
     mockPatch.mockReset()
   })
@@ -138,5 +142,33 @@ describe('AdminOrgsView suspend toggle', () => {
     expect(wrapper.find('[data-testid="dialog"]').exists()).toBe(false)
     expect(mockPatch).toHaveBeenCalledTimes(1)
     expect(mockPatch.mock.calls[0]![1]).toMatchObject({ body: { suspend: false } })
+  })
+
+  it('updates the membership of an admin who suspends and unsuspends their own org', async () => {
+    const auth = useAuthStore()
+    auth.user = {
+      user_id: 'u1',
+      email: 'admin@example.com',
+      display_name: 'Admin',
+      is_site_admin: true,
+      force_password_reset: false,
+      has_password: true,
+      orgs: [{ org_id: 'org-1', name: 'Acme Corp', role: 'owner', suspended: false }],
+    }
+    auth.setActiveOrg('org-1')
+    mockGet.mockResolvedValue(listResponse(null))
+    mockPatch.mockResolvedValueOnce({ data: { suspended_at: '2026-12-13T00:00:00Z' }, error: undefined })
+    const wrapper = mount(AdminOrgsView)
+    await flushPromises()
+
+    await buttonWithText(wrapper, 'Suspend').trigger('click')
+    await wrapper.get('[data-testid="confirm-suspend-btn"]').trigger('click')
+    await flushPromises()
+    expect(auth.activeOrg?.suspended).toBe(true)
+
+    mockPatch.mockResolvedValueOnce({ data: { suspended_at: null }, error: undefined })
+    await buttonWithText(wrapper, 'Unsuspend').trigger('click')
+    await flushPromises()
+    expect(auth.activeOrg?.suspended).toBe(false)
   })
 })

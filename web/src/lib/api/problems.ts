@@ -9,6 +9,8 @@ export const PROBLEM_INVALID_CODE = 'urn:cvert:error:invalid-code'
 export const PROBLEM_INVALID_PASSWORD = 'urn:cvert:error:invalid-password'
 /** The TOTP enrollment step expired; setup must run again. */
 export const PROBLEM_ENROLLMENT_EXPIRED = 'urn:cvert:error:enrollment-expired'
+/** A site admin has suspended the organization the request acts in. */
+export const PROBLEM_ORG_SUSPENDED = 'urn:cvert:error:org_suspended'
 /** The account must change its password before using the app. */
 export const PROBLEM_PASSWORD_CHANGE_REQUIRED = 'password_change_required'
 

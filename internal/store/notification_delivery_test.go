@@ -2335,3 +2335,43 @@ func TestChunkedDelivery_RejectsEmptyDestination(t *testing.T) {
 		t.Errorf("progress = %d chunks to %v, want 0 chunks to dest-a", st.chunksSent, st.destination)
 	}
 }
+
+// TestOrphanedAlertEvents_SkipsSuspendedOrg checks that recovery leaves a suspended
+// org's events alone: its deliveries are held pending, and re-fanning an event into a
+// held open batch on every recovery pass would append it again each time.
+func TestOrphanedAlertEvents_SkipsSuspendedOrg(t *testing.T) {
+	t.Parallel()
+	s := testutil.NewTestDB(t)
+	ctx := context.Background()
+
+	orgID, ruleID, _ := setupDeliveryFixture(t, s, ctx, "susp")
+	insertAlertEventBackdated(t, s, ctx, orgID, ruleID, "CVE-2024-0091", 10*time.Minute)
+
+	isOrphaned := func() bool {
+		t.Helper()
+		orphaned, err := s.OrphanedAlertEvents(ctx, 100)
+		if err != nil {
+			t.Fatalf("OrphanedAlertEvents: %v", err)
+		}
+		for _, row := range orphaned {
+			if row.OrgID == orgID && row.RuleID == ruleID && row.CveID == "CVE-2024-0091" {
+				return true
+			}
+		}
+		return false
+	}
+
+	if _, err := s.DB().ExecContext(ctx, `UPDATE organizations SET suspended_at = now() WHERE id = $1`, orgID); err != nil {
+		t.Fatalf("suspend: %v", err)
+	}
+	if isOrphaned() {
+		t.Errorf("suspended org's event returned for recovery")
+	}
+
+	if _, err := s.DB().ExecContext(ctx, `UPDATE organizations SET suspended_at = NULL WHERE id = $1`, orgID); err != nil {
+		t.Fatalf("unsuspend: %v", err)
+	}
+	if !isOrphaned() {
+		t.Errorf("after unsuspend: event not returned for recovery")
+	}
+}

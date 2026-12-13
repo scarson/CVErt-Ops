@@ -30,9 +30,12 @@ WITH doomed AS (
 DELETE FROM alert_events ae USING doomed WHERE ae.id = doomed.id;
 
 -- name: CleanupNotificationDeliveries :execrows
+-- Pending and processing deliveries are still to be sent (a suspended org's are held
+-- pending until it is unsuspended), so only finished ones are deleted.
 WITH doomed AS (
     SELECT id FROM notification_deliveries
     WHERE org_id = ANY(@org_ids::uuid[]) AND created_at < @cutoff::timestamptz
+      AND status NOT IN ('pending', 'processing')
     ORDER BY created_at LIMIT @batch_size::int
 )
 DELETE FROM notification_deliveries nd USING doomed WHERE nd.id = doomed.id;

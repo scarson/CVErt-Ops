@@ -55,9 +55,9 @@ that passed the check before the suspension committed runs to completion; no tok
 |---|---|
 | Alert evaluation: realtime, batch and EPSS | The org's rules are evaluated as usual. `ListActiveRulesForEvaluation` and `ListActiveRulesForEPSS` return each rule with its org's suspension flag, and for a suspended org's rule the evaluator records matches the way an activation scan does: new events are inserted, and resolved ones reopened, with `suppress_delivery = true` and no fan-out. Resolutions are recorded as usual, but no resolution notification is fanned out for a suspended org. So the alert list and alert-event feed show everything that happened during the suspension, and nothing is sent for it, then or after unsuspend. An event recorded while suspended keeps `suppress_delivery = true` after unsuspend, so its later resolution sends no notification either, as for an activation-scan event. |
 | Activation scans already queued (a rule created, edited or re-enabled before the suspension) | Run normally; they already record with `suppress_delivery = true`. They let the rule reach `active`. No new scan can be queued while suspended, since rule creation and editing are refused. |
-| Notification delivery worker | Does not claim a suspended org's deliveries: `ClaimPendingDeliveries` leaves out rows whose org is suspended, so they stay `pending` and are sent after unsuspend. This holds every source of pending rows: deliveries queued before the suspension (open debounce batches, retries waiting out their backoff), orphan-recovery fan-out of events from before the suspension, and a site-admin retry. Evaluation creates no new deliveries for a suspended org. A claim already taken when the suspension commits finishes that attempt; a Slack delivery released mid-send resumes after unsuspend from its recorded chunk progress. |
+| Notification delivery worker | Does not claim a suspended org's deliveries: `ClaimPendingDeliveries` leaves out rows whose org is suspended, so they stay `pending` and are sent after unsuspend. This holds every source of pending rows: deliveries queued before the suspension (open debounce batches, retries waiting out their backoff), orphan-recovery fan-out of events from before the suspension, and a site-admin retry. Evaluation creates no new deliveries for a suspended org, and orphan recovery (`OrphanedAlertEvents`) leaves a suspended org's events alone, since fanning an event out again would append it to a held open batch on every pass. A claim already taken when the suspension commits finishes that attempt; a Slack delivery released mid-send resumes after unsuspend from its recorded chunk progress. |
 | Scheduled reports (digests) | A due report of a suspended org is advanced to its next slot without being sent, in the same transaction as the claim: `last_run_at` moves to the skipped run's cursor and the sent-version list is emptied. The first digest after unsuspend covers changes since the last skipped run, with the usual 2-minute re-scan overlap before that cursor (`digestRescanWindow`): **no backfill digest**. |
-| Retention cleanup | Unaffected; it applies the org's retention policy as usual. |
+| Retention cleanup | Applies the org's retention policy as usual, except that delivery cleanup deletes only finished deliveries, for every org: a `pending` or `processing` delivery is still to be sent, and a held one can be older than the delivery retention window (90 days by default). |
 | Feed ingestion, EPSS, search reindex | Unaffected (global corpus). |
 
 ### Unsuspend
@@ -107,7 +107,9 @@ One check per credential path, plus one filter per worker query:
   out rows of suspended orgs; the digest runner reads the org's suspension under a share lock with the claimed
   report and advances without sending.
 - SPA: the org switcher marks suspended orgs, a banner explains a suspended active org, and the admin suspend
-  toggle asks for confirmation and states the consequences above. An `org_suspended` problem's detail reads "This
+  toggle asks for confirmation and states the consequences above. A 403 `org_suspended` on any request reloads
+  the session's memberships, so an org suspended after sign-in shows as suspended; the admin toggle updates the
+  admin's own membership directly. The invitation page shows the suspension instead of its email-mismatch message. An `org_suspended` problem's detail reads "This
   organization is suspended. Contact your site administrator."
 
 The realtime and batch paths read the rule list from the database on every run (the compiled-rule cache is keyed

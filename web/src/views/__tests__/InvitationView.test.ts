@@ -274,6 +274,38 @@ describe('InvitationView', () => {
       expect(wrapper.text()).toContain('This invitation was sent to a different email')
     })
 
+    it('shows the suspension on a 403 org_suspended accept failure', async () => {
+      const auth = useAuthStore()
+      auth.user = {
+        user_id: 'u1',
+        email: 'sam@example.com',
+        display_name: 'Sam Carter',
+        is_site_admin: false,
+        force_password_reset: false,
+        has_password: true,
+        orgs: [],
+      }
+
+      mockGET.mockResolvedValue({
+        data: { org_name: 'Acme Corp', role: 'member', expires_at: '2026-12-31T00:00:00Z' },
+        error: undefined,
+      })
+
+      mockPOST.mockResolvedValue({
+        error: { status: 403, type: 'urn:cvert:error:org_suspended', detail: 'suspended' },
+        response: { status: 403 },
+      })
+
+      const wrapper = await mountInvitation()
+      await flushPromises()
+
+      await wrapper.find('[data-testid="accept-button"]').trigger('click')
+      await flushPromises()
+
+      expect(wrapper.text()).toContain('This organization is suspended')
+      expect(wrapper.text()).not.toContain('different email')
+    })
+
     it('shows error on 410 accept failure (expired)', async () => {
       const auth = useAuthStore()
       auth.user = {

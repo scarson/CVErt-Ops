@@ -146,6 +146,21 @@ func TestDigest_SuspendedOrgReportAdvancesWithoutDelivery(t *testing.T) {
 	if err := s.BindChannelToReport(ctx, org.ID, report.ID, chanID); err != nil {
 		t.Fatalf("BindChannelToReport: %v", err)
 	}
+	// The report has existed for a day, and sent a version in its last run. A CVE changed
+	// 10 minutes ago falls in the run the suspension skips, outside the 2-minute re-scan
+	// window before that run's cursor.
+	const skipped, after = "CVE-2026-94001", "CVE-2026-94002"
+	if _, err := s.DB().ExecContext(ctx,
+		`UPDATE scheduled_reports SET created_at = now() - interval '1 day',
+		        rescan_sent_cves = '[{"cve_id":"CVE-2026-94000","date_modified_canonical":"2026-12-01T00:00:00Z"}]'
+		 WHERE id = $1`, report.ID); err != nil {
+		t.Fatalf("age report: %v", err)
+	}
+	ingestCVE(t, s, ctx, skipped, "Analyzed", 9.0, false)
+	if _, err := s.DB().ExecContext(ctx,
+		`UPDATE cves SET date_modified_canonical = now() - interval '10 minutes' WHERE cve_id = $1`, skipped); err != nil {
+		t.Fatalf("age CVE: %v", err)
+	}
 
 	setOrgSuspended(t, s, org.ID, true)
 	w := newTestWorker(s, plainHTTPClient(), notify.WorkerConfig{
@@ -170,16 +185,22 @@ func TestDigest_SuspendedOrgReportAdvancesWithoutDelivery(t *testing.T) {
 	}
 	var nextRunAt time.Time
 	var lastRunAt sql.NullTime
+	var sentJSON string
 	if err := s.DB().QueryRowContext(ctx,
-		"SELECT next_run_at, last_run_at FROM scheduled_reports WHERE id = $1", report.ID).
-		Scan(&nextRunAt, &lastRunAt); err != nil {
+		"SELECT next_run_at, last_run_at, rescan_sent_cves::text FROM scheduled_reports WHERE id = $1", report.ID).
+		Scan(&nextRunAt, &lastRunAt, &sentJSON); err != nil {
 		t.Fatalf("read report: %v", err)
 	}
 	if !nextRunAt.After(time.Now()) || !lastRunAt.Valid {
 		t.Fatalf("skipped report not advanced: next_run_at=%v last_run_at=%v", nextRunAt, lastRunAt)
 	}
+	if sentJSON != "[]" {
+		t.Errorf("skipped report's sent versions = %s, want []", sentJSON)
+	}
 
-	// After unsuspend, the next due run sends.
+	// After unsuspend, the next due run sends the CVE changed after the skipped run, and
+	// not the one the skipped run would have sent.
+	ingestCVE(t, s, ctx, after, "Analyzed", 9.0, false)
 	setOrgSuspended(t, s, org.ID, false)
 	if _, err := s.DB().ExecContext(ctx,
 		"UPDATE scheduled_reports SET next_run_at = now() - interval '1 hour' WHERE id = $1", report.ID); err != nil {
@@ -188,5 +209,25 @@ func TestDigest_SuspendedOrgReportAdvancesWithoutDelivery(t *testing.T) {
 	w.RunDigestOnce(ctx)
 	if n := countDeliveries(); n != 1 {
 		t.Fatalf("after unsuspend: %d deliveries, want 1", n)
+	}
+	var payload []byte
+	if err := s.DB().QueryRowContext(ctx,
+		"SELECT payload FROM notification_deliveries WHERE report_id = $1", report.ID).Scan(&payload); err != nil {
+		t.Fatalf("read digest payload: %v", err)
+	}
+	var digest struct {
+		CVEs []struct {
+			CVEID string `json:"cve_id"`
+		} `json:"cves"`
+	}
+	if err := json.Unmarshal(payload, &digest); err != nil {
+		t.Fatalf("unmarshal digest payload %s: %v", payload, err)
+	}
+	var ids []string
+	for _, c := range digest.CVEs {
+		ids = append(ids, c.CVEID)
+	}
+	if len(ids) != 1 || ids[0] != after {
+		t.Errorf("first digest after unsuspend = %v, want [%s] only", ids, after)
 	}
 }

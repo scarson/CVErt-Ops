@@ -40,8 +40,9 @@ WHERE org_id = $1 AND user_id = $2;
 DELETE FROM org_members WHERE org_id = $1 AND user_id = $2;
 
 -- name: ListUserOrgs :many
--- Orgs the user can act in: deleted orgs and deactivated memberships are left out,
--- since every org route refuses them.
+-- The user's active memberships: deleted orgs and deactivated memberships are left out,
+-- since every org route refuses them. A suspended org is listed, with org_suspended
+-- set, so the caller can show why its routes refuse requests.
 SELECT om.org_id, om.role, o.name, (o.suspended_at IS NOT NULL)::boolean AS org_suspended FROM org_members om
 JOIN organizations o ON o.id = om.org_id
 WHERE om.user_id = $1 AND o.deleted_at IS NULL AND om.deactivated_at IS NULL

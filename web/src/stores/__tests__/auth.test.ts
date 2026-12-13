@@ -41,6 +41,47 @@ describe('auth store', () => {
     })
   })
 
+  describe('setOrgSuspended', () => {
+    it('updates the suspended flag of the matching membership', () => {
+      const auth = useAuthStore()
+      auth.user = {
+        user_id: 'u1',
+        email: 'sam@example.com',
+        display_name: 'Sam',
+        is_site_admin: true,
+        force_password_reset: false,
+        has_password: true,
+        orgs: [
+          { org_id: 'org-1', name: 'Org One', role: 'owner', suspended: false },
+          { org_id: 'org-2', name: 'Org Two', role: 'member', suspended: false },
+        ],
+      }
+      auth.setActiveOrg('org-1')
+
+      auth.setOrgSuspended('org-1', true)
+
+      expect(auth.activeOrg?.suspended).toBe(true)
+      expect(auth.user.orgs[1]!.suspended).toBe(false)
+    })
+
+    it('does nothing for an org the user is not a member of', () => {
+      const auth = useAuthStore()
+      auth.user = {
+        user_id: 'u1',
+        email: 'sam@example.com',
+        display_name: 'Sam',
+        is_site_admin: true,
+        force_password_reset: false,
+        has_password: true,
+        orgs: [{ org_id: 'org-1', name: 'Org One', role: 'owner', suspended: false }],
+      }
+
+      auth.setOrgSuspended('org-9', true)
+
+      expect(auth.user.orgs).toEqual([{ org_id: 'org-1', name: 'Org One', role: 'owner', suspended: false }])
+    })
+  })
+
   describe('loadPersistedOrg', () => {
     it('loads activeOrgId from localStorage', () => {
       const orgId = '550e8400-e29b-41d4-a716-446655440001'

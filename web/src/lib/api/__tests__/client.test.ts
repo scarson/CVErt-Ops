@@ -327,6 +327,47 @@ describe('password-change-required middleware', () => {
   })
 })
 
+describe('org-suspended middleware', () => {
+  afterEach(async () => {
+    const { setOrgSuspendedHandler } = await import('../client')
+    setOrgSuspendedHandler(null)
+  })
+
+  function problemResponse(status: number, type: string) {
+    return new Response(JSON.stringify({ type, status, detail: 'x' }), {
+      status,
+      headers: { 'Content-Type': 'application/problem+json' },
+    })
+  }
+
+  it('calls the registered handler on a 403 org_suspended problem', async () => {
+    const { orgSuspendedMiddleware, setOrgSuspendedHandler } = await import('../client')
+    const handler = vi.fn<() => void>()
+    setOrgSuspendedHandler(handler)
+
+    const result = (await orgSuspendedMiddleware.onResponse!({
+      ...middlewareParams(new Request('http://localhost/api/v1/orgs/o1/watchlists')),
+      response: problemResponse(403, 'urn:cvert:error:org_suspended'),
+    })) as Response
+
+    expect(handler).toHaveBeenCalledTimes(1)
+    expect(await result.json()).toMatchObject({ type: 'urn:cvert:error:org_suspended' })
+  })
+
+  it('ignores other 403 problems', async () => {
+    const { orgSuspendedMiddleware, setOrgSuspendedHandler } = await import('../client')
+    const handler = vi.fn<() => void>()
+    setOrgSuspendedHandler(handler)
+
+    await orgSuspendedMiddleware.onResponse!({
+      ...middlewareParams(new Request('http://localhost/api/v1/orgs/o1/watchlists')),
+      response: problemResponse(403, 'urn:cvert:error:tier-limit'),
+    })
+
+    expect(handler).not.toHaveBeenCalled()
+  })
+})
+
 describe('network error handling', () => {
   // Node's Request rejects the client's relative base URL, so tests pass an absolute one.
   const baseUrl = 'http://localhost/api/v1'

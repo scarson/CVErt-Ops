@@ -573,8 +573,9 @@ type ListUserOrgsRow struct {
 	OrgSuspended bool
 }
 
-// Orgs the user can act in: deleted orgs and deactivated memberships are left out,
-// since every org route refuses them.
+// The user's active memberships: deleted orgs and deactivated memberships are left out,
+// since every org route refuses them. A suspended org is listed, with org_suspended
+// set, so the caller can show why its routes refuse requests.
 func (q *Queries) ListUserOrgs(ctx context.Context, userID uuid.UUID) ([]ListUserOrgsRow, error) {
 	rows, err := q.db.QueryContext(ctx, listUserOrgs, userID)
 	if err != nil {

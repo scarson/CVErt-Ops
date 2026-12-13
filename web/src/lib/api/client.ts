@@ -3,7 +3,7 @@
 
 import createClient, { type Middleware } from 'openapi-fetch'
 import type { paths } from './schema'
-import { PROBLEM_PASSWORD_CHANGE_REQUIRED, problemType } from './problems'
+import { PROBLEM_ORG_SUSPENDED, PROBLEM_PASSWORD_CHANGE_REQUIRED, problemType } from './problems'
 
 const SAFE_METHODS = new Set(['GET', 'HEAD', 'OPTIONS'])
 
@@ -143,6 +143,27 @@ export const passwordChangeRequiredMiddleware: Middleware = {
   },
 }
 
+let orgSuspendedHandler: (() => void) | null = null
+
+// Registers the app's response to a 403 org_suspended: the org was suspended after the
+// session loaded its memberships, so the app reloads them.
+export function setOrgSuspendedHandler(handler: (() => void) | null) {
+  orgSuspendedHandler = handler
+}
+
+export const orgSuspendedMiddleware: Middleware = {
+  async onResponse({ response }) {
+    if (
+      response.status === 403 &&
+      orgSuspendedHandler &&
+      (await responseProblemType(response)) === PROBLEM_ORG_SUSPENDED
+    ) {
+      orgSuspendedHandler()
+    }
+    return response
+  },
+}
+
 // Converts fetch rejections (server unreachable, offline, DNS failure) into a
 // 503 problem response. Requests aborted by the caller still reject.
 export const networkErrorMiddleware: Middleware = {
@@ -162,6 +183,7 @@ const client = createClient<paths>({
 client.use(csrfMiddleware)
 client.use(refreshMiddleware)
 client.use(passwordChangeRequiredMiddleware)
+client.use(orgSuspendedMiddleware)
 client.use(networkErrorMiddleware)
 
 export default client

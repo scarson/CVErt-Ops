@@ -32,6 +32,9 @@ import {
 } from '@/components/ui/alert-dialog'
 import { Loader2 } from 'lucide-vue-next'
 import { toast } from 'vue-sonner'
+import { useAuthStore } from '@/stores/auth'
+
+const auth = useAuthStore()
 
 interface OrgEntry {
   id: string
@@ -133,6 +136,7 @@ async function setSuspended(org: OrgEntry, suspend: boolean) {
       orgs.value = orgs.value.map((o) =>
         o.id === org.id ? { ...o, suspended_at: data.suspended_at } : o,
       )
+      auth.setOrgSuspended(org.id, !!data.suspended_at)
       toast.success(suspend ? 'Organization suspended' : 'Organization unsuspended')
     } else {
       toast.error('Failed to update organization')

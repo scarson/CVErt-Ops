@@ -42,10 +42,46 @@ func (q *Queries) BeginChunkedDelivery(ctx context.Context, arg BeginChunkedDeli
 	return chunks_sent, err
 }
 
+const cancelDelivery = `-- name: CancelDelivery :execrows
+UPDATE notification_deliveries
+SET status        = 'cancelled',
+    batch_open    = false,
+    last_error    = $1,
+    last_error_for_org = $2,
+    updated_at    = now()
+WHERE id = $3
+  AND status = 'processing' AND last_attempted_at = $4::timestamptz
+`
+
+type CancelDeliveryParams struct {
+	LastError       sql.NullString
+	LastErrorForOrg sql.NullString
+	ID              uuid.UUID
+	ClaimedAt       time.Time
+}
+
+// Cancels a claimed delivery that will not be sent (its org is suspended), without
+// counting an attempt. Chunk progress is kept, and the row stays a closed batch. A
+// cancelled delivery is resent only by replay. Fenced on the worker's claim (see CompleteDelivery).
+func (q *Queries) CancelDelivery(ctx context.Context, arg CancelDeliveryParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, cancelDelivery,
+		arg.LastError,
+		arg.LastErrorForOrg,
+		arg.ID,
+		arg.ClaimedAt,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
 const claimPendingDeliveries = `-- name: ClaimPendingDeliveries :many
 
 SELECT id, org_id, rule_id, channel_id, kind, report_id, attempt_count, payload,
-       now()::timestamptz AS claimed_at
+       now()::timestamptz AS claimed_at,
+       EXISTS (SELECT 1 FROM organizations o
+               WHERE o.id = notification_deliveries.org_id AND o.suspended_at IS NOT NULL) AS org_suspended
 FROM notification_deliveries
 WHERE status = 'pending' AND send_after <= now()
 ORDER BY send_after
@@ -63,13 +99,15 @@ type ClaimPendingDeliveriesRow struct {
 	AttemptCount int32
 	Payload      json.RawMessage
 	ClaimedAt    time.Time
+	OrgSuspended bool
 }
 
 // ABOUTME: sqlc queries for the notification_deliveries delivery job queue.
 // ABOUTME: Claim uses FOR UPDATE SKIP LOCKED and closes the alert batch; debounce uses ON CONFLICT partial index.
 // claimed_at is the claim's token: MarkDeliveriesProcessing writes it to
 // last_attempted_at, and the worker's writes under the claim match on it, so a
-// claim taken again after a stuck reset is told apart.
+// claim taken again after a stuck reset is told apart. org_suspended is a subquery, not a
+// join, so FOR UPDATE locks only the delivery rows: the worker cancels a suspended org's rows.
 func (q *Queries) ClaimPendingDeliveries(ctx context.Context, limit int32) ([]ClaimPendingDeliveriesRow, error) {
 	rows, err := q.db.QueryContext(ctx, claimPendingDeliveries, limit)
 	if err != nil {
@@ -89,6 +127,7 @@ func (q *Queries) ClaimPendingDeliveries(ctx context.Context, limit int32) ([]Cl
 			&i.AttemptCount,
 			&i.Payload,
 			&i.ClaimedAt,
+			&i.OrgSuspended,
 		); err != nil {
 			return nil, err
 		}

@@ -209,6 +209,12 @@ func (w *Worker) runClaim(ctx context.Context) {
 
 	for _, row := range rows {
 		row := row
+		// A suspended org's delivery is cancelled, not sent. This comes before the org's
+		// slot, so a full slot cannot return it to pending instead.
+		if row.OrgSuspended {
+			w.cancel(detached, row, store.DeliveryFailure{Detail: orgSuspendedError, ForOrg: orgSuspendedError})
+			continue
+		}
 		sem := w.semaphore(row.OrgID)
 		// The claim tick never waits for an org's slot: one org's slow deliveries
 		// would otherwise hold every other org's claimed deliveries and the stuck
@@ -497,6 +503,23 @@ func (w *Worker) exhaust(ctx context.Context, row store.ClaimedDelivery, failure
 	} else if !owned {
 		w.logClaimLost(row, "failed")
 	}
+}
+
+// orgSuspendedError is the recorded error of a delivery cancelled because its org is suspended.
+const orgSuspendedError = "organization suspended"
+
+// cancel marks a claimed delivery cancelled with failure as its recorded error.
+func (w *Worker) cancel(ctx context.Context, row store.ClaimedDelivery, failure store.DeliveryFailure) {
+	owned, err := w.store.CancelDelivery(ctx, row, failure)
+	if err != nil {
+		w.log.Error("cancel delivery", "id", row.ID, "err", err)
+		return
+	}
+	if !owned {
+		w.logClaimLost(row, "cancelled")
+		return
+	}
+	w.log.Info("delivery cancelled: organization suspended", "id", row.ID, "org_id", row.OrgID)
 }
 
 // release returns a claimed delivery to pending, due after delaySeconds, with no attempt

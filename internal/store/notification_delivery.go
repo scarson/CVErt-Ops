@@ -175,6 +175,28 @@ func (s *Store) ExhaustDelivery(ctx context.Context, claim ClaimedDelivery, fail
 	return n == 1, nil
 }
 
+// CancelDelivery marks the delivery under claim cancelled, with failure as its recorded
+// error, without counting an attempt; chunk progress is kept. The worker cancels a
+// claimed delivery whose org is suspended. owned is false, and the row unchanged, when
+// the delivery is no longer processing under claim.
+func (s *Store) CancelDelivery(ctx context.Context, claim ClaimedDelivery, failure DeliveryFailure) (owned bool, err error) {
+	var n int64
+	err = s.withBypassTx(ctx, func(q *generated.Queries) error {
+		var err error
+		n, err = q.CancelDelivery(ctx, generated.CancelDeliveryParams{
+			ID:              claim.ID,
+			ClaimedAt:       claim.ClaimedAt,
+			LastError:       dbutil.NullString(failure.Detail),
+			LastErrorForOrg: dbutil.NullString(failure.ForOrg),
+		})
+		return err
+	})
+	if err != nil {
+		return false, fmt.Errorf("cancel delivery: %w", err)
+	}
+	return n == 1, nil
+}
+
 // ReleaseDelivery returns the delivery under claim to pending, due after delaySeconds
 // (a delay below zero is taken as zero), without counting an attempt or changing the
 // recorded error. The worker releases a delivery it did not attempt because the org had

@@ -540,6 +540,98 @@ func TestRemoveMember_Success(t *testing.T) {
 	}
 }
 
+// TestRemoveMember_DeletesGroupMemberships verifies that DELETE /members/{user_id}
+// takes the member out of the org's groups: after they are added to the org
+// again, the group lists no members. Their group in another org keeps them.
+func TestRemoveMember_DeletesGroupMemberships(t *testing.T) {
+	t.Parallel()
+	db := testutil.NewTestDB(t)
+	ctx := context.Background()
+	_, ts := newRegisterServer(t, db, "open")
+
+	aliceReg := doRegister(t, ctx, ts, "alice@example.com", "test-password-1234")
+	bobReg := doRegister(t, ctx, ts, "bob@example.com", "test-password-1234")
+	orgID, _ := uuid.Parse(aliceReg.OrgID)
+	bobUserID, _ := uuid.Parse(bobReg.UserID)
+	if err := db.CreateOrgMember(ctx, orgID, bobUserID, "member"); err != nil {
+		t.Fatalf("add bob: %v", err)
+	}
+	bobOrg := db.MustCreateOrg(t, ctx, "Bob Org")
+	if err := db.CreateOrgMember(ctx, bobOrg.ID, bobUserID, "owner"); err != nil {
+		t.Fatalf("add bob to his org: %v", err)
+	}
+
+	aliceLogin := doLogin(t, ctx, ts, "alice@example.com", "test-password-1234")
+	defer aliceLogin.Body.Close() //nolint:errcheck,gosec // G104
+	aliceToken := cookieValue(aliceLogin, "access_token")
+	bobLogin := doLogin(t, ctx, ts, "bob@example.com", "test-password-1234")
+	defer bobLogin.Body.Close() //nolint:errcheck,gosec // G104
+	bobToken := cookieValue(bobLogin, "access_token")
+
+	// createGroupWithBob creates a group in orgID and adds Bob to it.
+	createGroupWithBob := func(token, org, name string) string {
+		t.Helper()
+		createResp := doCreateGroup(t, ctx, ts, token, org, name, "")
+		defer createResp.Body.Close() //nolint:errcheck,gosec // G104
+		if createResp.StatusCode != http.StatusCreated {
+			b, _ := io.ReadAll(createResp.Body)
+			t.Fatalf("create %s: got %d, want 201. Body: %s", name, createResp.StatusCode, b)
+		}
+		var group struct {
+			ID string `json:"id"`
+		}
+		if err := json.NewDecoder(createResp.Body).Decode(&group); err != nil {
+			t.Fatalf("decode group: %v", err)
+		}
+		addResp := doAddGroupMember(t, ctx, ts, token, org, group.ID, bobReg.UserID)
+		defer addResp.Body.Close() //nolint:errcheck,gosec // G104
+		if addResp.StatusCode != http.StatusNoContent {
+			t.Fatalf("add bob to %s: got %d, want 204", name, addResp.StatusCode)
+		}
+		return group.ID
+	}
+	aliceGroup := createGroupWithBob(aliceToken, aliceReg.OrgID, "Alice Team")
+	bobGroup := createGroupWithBob(bobToken, bobOrg.ID.String(), "Bob Team")
+
+	resp := doRemoveMember(t, ctx, ts, aliceToken, aliceReg.OrgID, bobReg.UserID)
+	defer resp.Body.Close() //nolint:errcheck,gosec // G104
+	if resp.StatusCode != http.StatusNoContent {
+		t.Fatalf("remove member: got %d, want 204", resp.StatusCode)
+	}
+	if err := db.CreateOrgMember(ctx, orgID, bobUserID, "viewer"); err != nil {
+		t.Fatalf("re-add bob: %v", err)
+	}
+
+	// listGroupMemberIDs returns the user IDs the API lists for a group.
+	listGroupMemberIDs := func(token, org, groupID string) []string {
+		t.Helper()
+		listResp := doListGroupMembers(t, ctx, ts, token, org, groupID)
+		defer listResp.Body.Close() //nolint:errcheck,gosec // G104
+		if listResp.StatusCode != http.StatusOK {
+			t.Fatalf("list group members: got %d, want 200", listResp.StatusCode)
+		}
+		var envelope struct {
+			Items []struct {
+				UserID string `json:"user_id"`
+			} `json:"items"`
+		}
+		if err := json.NewDecoder(listResp.Body).Decode(&envelope); err != nil {
+			t.Fatalf("decode members: %v", err)
+		}
+		ids := make([]string, 0, len(envelope.Items))
+		for _, item := range envelope.Items {
+			ids = append(ids, item.UserID)
+		}
+		return ids
+	}
+	if got := listGroupMemberIDs(aliceToken, aliceReg.OrgID, aliceGroup); len(got) != 0 {
+		t.Errorf("Alice Team members after Bob rejoined = %v, want none", got)
+	}
+	if got := listGroupMemberIDs(bobToken, bobOrg.ID.String(), bobGroup); len(got) != 1 || got[0] != bobReg.UserID {
+		t.Errorf("Bob Team members = %v, want only Bob", got)
+	}
+}
+
 // TestRemoveMember_SoleOwner verifies that DELETE /members/{user_id} returns 403
 // when the target is the sole owner.
 func TestRemoveMember_SoleOwner(t *testing.T) {

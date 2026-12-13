@@ -149,7 +149,10 @@ type Config struct {
 	SCIMRateLimit float64 `env:"SCIM_RATE_LIMIT" envDefault:"50"` // requests per second per org
 
 	// ── SSO ─────────────────────────────────────────────────────────────────────
-	SSOEncryptionKey         string `env:"SSO_ENCRYPTION_KEY"`          // 32-byte hex key; required if SSO is used
+	// SSOEncryptionKey is a 32-byte hex key that encrypts SSO client secrets, TOTP
+	// secrets and webhook signing secrets. serve and worker refuse to start without
+	// a valid one; Load leaves it optional for commands that never decrypt.
+	SSOEncryptionKey         string `env:"SSO_ENCRYPTION_KEY"`
 	SSOEncryptionKeyPrevious string `env:"SSO_ENCRYPTION_KEY_PREVIOUS"` // previous key for rotation
 
 	// ── Feed scheduler ──────────────────────────────────────────────────────────

@@ -14,6 +14,7 @@ cat > "$work/smoke.env" <<EOF
 POSTGRES_PASSWORD=$(openssl rand -hex 32)
 APP_DB_PASSWORD=$(openssl rand -hex 32)
 JWT_SECRET=$(openssl rand -hex 32)
+SSO_ENCRYPTION_KEY=$(openssl rand -hex 32)
 CADDY_HOST=localhost
 CADDY_HTTP_PORT=$http_port
 CADDY_HTTPS_PORT=$https_port

@@ -9,7 +9,8 @@
 #   POSTGRES_PASSWORD    — strong random password (openssl rand -hex 32)
 #   APP_DB_PASSWORD      — strong random password (openssl rand -hex 32)
 #   JWT_SECRET           — ≥32 random bytes
-#   CADDY_HOST           — your public domain (e.g., cvert.example.com)
+#   SSO_ENCRYPTION_KEY   — 32-byte hex key (openssl rand -hex 32)
+#   CADDY_HOST          — your public domain (e.g., cvert.example.com)
 #   EXTERNAL_URL         — https://<CADDY_HOST>
 #
 # Changes from dev:
@@ -122,7 +123,6 @@ services:
       GITHUB_CLIENT_SECRET:
       GOOGLE_CLIENT_ID:
       GOOGLE_CLIENT_SECRET:
-      SSO_ENCRYPTION_KEY:
       SSO_ENCRYPTION_KEY_PREVIOUS:
       SCIM_RATE_LIMIT:
 

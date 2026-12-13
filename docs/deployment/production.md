@@ -178,6 +178,7 @@ CVErt Ops outputs structured JSON logs (`LOG_FORMAT=json`). Ship to your log agg
 
 - [ ] `COOKIE_SECURE=true` — HTTPS-only cookies
 - [ ] `JWT_SECRET` — unique, random, ≥32 bytes
+- [ ] `SSO_ENCRYPTION_KEY` — unique and random (`openssl rand -hex 32`), stored with your other secrets; it encrypts SSO client secrets, TOTP secrets and webhook signing secrets, and `serve` and `worker` refuse to start without it
 - [ ] `REGISTRATION_MODE=invite-only` — prevent open registration
 - [ ] TLS termination configured — no plaintext HTTP in production
 - [ ] `TRUSTED_PROXIES` — set to your reverse proxy CIDR

@@ -3,6 +3,7 @@
 package config
 
 import (
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -107,6 +108,28 @@ func TestLoadMigration_NeedsOnlyDatabaseURL(t *testing.T) {
 	}
 	if got := cfg.URL(); got != "postgres://admin@localhost/db" {
 		t.Errorf("URL() = %q, want DATABASE_URL_MIGRATE", got)
+	}
+}
+
+// TestLoad_EncryptionKeyOptional keeps SSO_ENCRYPTION_KEY optional in Load: serve
+// and worker require it in their own validation, and doctor, quota and
+// validate-feeds load this config without it.
+func TestLoad_EncryptionKeyOptional(t *testing.T) {
+	t.Setenv("DATABASE_URL", "postgres://test:test@localhost/test")
+	t.Setenv("JWT_SECRET", "test-secret-for-defaults")
+	for _, name := range []string{"SSO_ENCRYPTION_KEY", "SSO_ENCRYPTION_KEY_PREVIOUS"} {
+		t.Setenv(name, "") // restores the caller's value after the test
+		if err := os.Unsetenv(name); err != nil {
+			t.Fatalf("unset %s: %v", name, err)
+		}
+	}
+
+	cfg, err := Load()
+	if err != nil {
+		t.Fatalf("Load without SSO_ENCRYPTION_KEY: %v", err)
+	}
+	if cfg.SSOEncryptionKey != "" {
+		t.Errorf("SSOEncryptionKey = %q, want empty", cfg.SSOEncryptionKey)
 	}
 }
 

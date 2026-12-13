@@ -99,7 +99,7 @@ export const useAuthStore = defineStore('auth', () => {
     const { data, error, response } = await client.POST('/auth/login', {
       body: { email, password },
     })
-    if (error) {
+    if (!response.ok) {
       if (response.status === 401) {
         return { success: false, error: 'Invalid email or password' }
       }
@@ -160,14 +160,17 @@ export const useAuthStore = defineStore('auth', () => {
   }
 
   // Maps a failed step to a result; an invalid sign-in session sends the user
-  // back to the password form.
-  function stepFailure(error: unknown, fallback: string): StepResult {
+  // back to the password form. Callers decide failure on `response.ok`, not on
+  // `error`: the client leaves `error` empty for a failure with an empty body.
+  function stepFailure(response: Response, error: unknown, fallback: string): StepResult {
     const type = problemType(error)
-    if (type === PROBLEM_PENDING_SESSION_INVALID) {
-      return expiredSignIn()
-    }
     if (type === PROBLEM_INVALID_CODE) {
       return { ok: false, problemType: type, error: 'That code is not correct. Try again.' }
+    }
+    // Any other 401 during a pending sign-in means its session is gone: typed,
+    // untyped (the pending cookie is no longer sent), or with no body at all.
+    if (type === PROBLEM_PENDING_SESSION_INVALID || response.status === 401) {
+      return expiredSignIn()
     }
     return { ok: false, problemType: type, error: problemDetail(error, fallback) }
   }
@@ -177,13 +180,7 @@ export const useAuthStore = defineStore('auth', () => {
   // HttpOnly cookie, so the steps and email come from the server.
   async function resumeSignIn(): Promise<StepResult> {
     const { data, error, response } = await client.GET('/auth/sign-in-state')
-    // Decided on the status, not on `error`: the client leaves `error` empty
-    // for a failed response with an empty body.
-    if (!response.ok) {
-      // A 401 means the pending sign-in is gone; it cannot be continued.
-      if (response.status === 401) return expiredSignIn()
-      return stepFailure(error, 'Could not continue sign-in')
-    }
+    if (!response.ok) return stepFailure(response, error, 'Could not continue sign-in')
     const pending = data?.pending ?? []
     if (pending.length === 0) return expiredSignIn()
     setPendingSignIn(pending, data?.methods, data?.email ?? '')
@@ -193,8 +190,8 @@ export const useAuthStore = defineStore('auth', () => {
 
   // Asks the server to send an email code, or renews the session for TOTP.
   async function startMfaChallenge(method: MfaMethod): Promise<StepResult> {
-    const { error } = await client.POST('/auth/mfa/challenge', { body: { method } })
-    if (error) return stepFailure(error, 'Could not start verification')
+    const { error, response } = await client.POST('/auth/mfa/challenge', { body: { method } })
+    if (!response.ok) return stepFailure(response, error, 'Could not start verification')
     return { ok: true }
   }
 
@@ -203,20 +200,20 @@ export const useAuthStore = defineStore('auth', () => {
     code: string,
     rememberDevice: boolean,
   ): Promise<StepResult> {
-    const { data, error } = await client.POST('/auth/mfa/verify', {
+    const { data, error, response } = await client.POST('/auth/mfa/verify', {
       body: { method, code, remember_device: rememberDevice },
     })
-    if (error) return stepFailure(error, 'Verification failed')
+    if (!response.ok) return stepFailure(response, error, 'Verification failed')
     return advanceSignIn(data?.pending)
   }
 
   // Sets a new password for a forced reset during sign-in. The server does not
   // ask for the current password here: it may be the compromised one.
   async function completeForcedPasswordChange(newPassword: string): Promise<StepResult> {
-    const { data, error } = await client.POST('/auth/change-password', {
+    const { data, error, response } = await client.POST('/auth/change-password', {
       body: { new_password: newPassword },
     })
-    if (error) return stepFailure(error, 'Password change failed')
+    if (!response.ok) return stepFailure(response, error, 'Password change failed')
     return advanceSignIn(data?.pending)
   }
 

@@ -4,10 +4,12 @@ package store_test
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/scarson/cvert-ops/internal/testutil"
 )
@@ -251,12 +253,32 @@ func TestConsumeRefreshToken_InsertFails(t *testing.T) {
 	if err == nil || consumed {
 		t.Fatalf("ConsumeRefreshToken with unknown user = (%v, %v), want (false, error)", consumed, err)
 	}
+	var pgErr *pgconn.PgError
+	if !errors.As(err, &pgErr) || pgErr.Code != "23503" {
+		t.Errorf("ConsumeRefreshToken error = %v, want a foreign key violation (SQLSTATE 23503)", err)
+	}
 	old, err := s.GetRefreshToken(ctx, oldJTI)
 	if err != nil {
 		t.Fatalf("GetRefreshToken(old): %v", err)
 	}
 	if old == nil || old.UsedAt.Valid || old.ReplacedByJti.Valid {
 		t.Errorf("old token = %+v, want unused with no replacement", old)
+	}
+	assertRefreshTokenAbsent(t, s, ctx, newJTI)
+}
+
+// TestConsumeRefreshToken_UnknownToken covers a consume of a token that has no row:
+// the call reports false and stores no replacement.
+func TestConsumeRefreshToken_UnknownToken(t *testing.T) {
+	t.Parallel()
+	s := testutil.NewTestDB(t)
+	ctx := context.Background()
+
+	user := s.MustCreateUser(t, ctx, "consume-unknown@example.com", "ConsumeUnknown", "", 0)
+	newJTI := uuid.New()
+	consumed, err := s.ConsumeRefreshToken(ctx, uuid.New(), newJTI, user.ID, 1, time.Now().Add(7*24*time.Hour))
+	if err != nil || consumed {
+		t.Fatalf("ConsumeRefreshToken of unknown token = (%v, %v), want (false, nil)", consumed, err)
 	}
 	assertRefreshTokenAbsent(t, s, ctx, newJTI)
 }
@@ -305,6 +327,11 @@ func TestConsumeRefreshToken_ConcurrentUse(t *testing.T) {
 		consumed, err := s.ConsumeRefreshToken(ctx, oldJTI, newJTI, user.ID, 1, expires)
 		done <- consumeResult{consumed, err}
 	}()
+	select {
+	case r := <-done:
+		t.Fatalf("ConsumeRefreshToken returned (%v, %v) before waiting on the row lock", r.consumed, r.err)
+	default:
+	}
 	waitForLockWait(t, s, ctx, "MarkRefreshTokenUsedIfUnused")
 
 	otherJTI := uuid.New()

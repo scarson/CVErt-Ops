@@ -136,11 +136,13 @@ func TestAdminBulkRetryFailed_SkipsDeliveryClaimedMeanwhile(t *testing.T) {
 		err error
 	}
 	done := make(chan bulkResult, 1)
+	finished := make(chan struct{})
 	go func() {
+		defer close(finished)
 		n, err := s.AdminBulkRetryFailed(ctx, 10)
 		done <- bulkResult{n, err}
 	}()
-	waitForLockWait(t, s, ctx, "AdminBulkRetryFailed")
+	s.WaitForLockWait(t, ctx, "AdminBulkRetryFailed", finished)
 	if err := tx.Commit(); err != nil {
 		t.Fatalf("commit: %v", err)
 	}
@@ -163,29 +165,6 @@ func assertClaimKept(t *testing.T, s *testutil.TestDB, ctx context.Context, clai
 	st := readDeliveryState(t, s, ctx, claim.ID)
 	if st.status != "processing" || !st.lastAttemptedAt.Equal(claim.ClaimedAt) || st.chunksSent != 2 || st.destination.String != "dest-a" {
 		t.Errorf("delivery = %+v, want processing under the claim at %v with 2 chunks sent to dest-a", st, claim.ClaimedAt)
-	}
-}
-
-// waitForLockWait returns once a statement of this test's database whose text holds
-// queryName is waiting for a lock, failing the test after ten seconds.
-func waitForLockWait(t *testing.T, s *testutil.TestDB, ctx context.Context, queryName string) {
-	t.Helper()
-	deadline := time.Now().Add(10 * time.Second)
-	for {
-		var waiting int
-		if err := s.DB().QueryRowContext(ctx,
-			`SELECT count(*) FROM pg_stat_activity
-			 WHERE datname = current_database() AND pid <> pg_backend_pid()
-			   AND wait_event_type = 'Lock' AND position($1 in query) > 0`, queryName).Scan(&waiting); err != nil {
-			t.Fatalf("read lock waits: %v", err)
-		}
-		if waiting > 0 {
-			return
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("no %s statement waited for a lock within 10s", queryName)
-		}
-		time.Sleep(10 * time.Millisecond)
 	}
 }
 

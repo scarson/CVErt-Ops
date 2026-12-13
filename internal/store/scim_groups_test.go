@@ -147,7 +147,7 @@ func TestDeleteSCIMGroup_CascadesMembers(t *testing.T) {
 	require.Len(t, members, 1)
 
 	// Delete group.
-	_, err = db.DeleteSCIMGroup(ctx, org.ID, group.ID)
+	_, err = db.DeleteSCIMGroupAndSetRoles(ctx, org.ID, group.ID, "viewer")
 	require.NoError(t, err)
 
 	// Verify group gone.

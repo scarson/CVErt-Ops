@@ -59,11 +59,22 @@ SELECT om.created_at AS member_since
 FROM removed
 JOIN org_members om ON om.org_id = removed.org_id AND om.user_id = removed.user_id;
 
--- name: LockSCIMGroupForDelete :exec
--- Locks the SCIM group row before its members are read and deleted. Adds of a
--- member hold FOR KEY SHARE on this row (their foreign key check), so the lock
--- waits for adds in progress, and the member delete that follows sees their rows.
-SELECT 1 FROM scim_groups WHERE id = $1 AND org_id = $2 FOR UPDATE;
+-- name: LockSCIMGroupForMemberChange :one
+-- Locks the SCIM group row while one member is added or removed, and reads its
+-- mapping. FOR SHARE lets adds and removals of the group run side by side, and
+-- makes a mapping change or a delete of the group (FOR UPDATE) wait for them.
+SELECT mapped_role, mapped_group_id FROM scim_groups
+WHERE id = $1 AND org_id = $2
+FOR SHARE;
+
+-- name: LockSCIMGroupForUpdate :one
+-- Locks the SCIM group row for a mapping change or a delete, and reads its
+-- mapping. FOR UPDATE waits for member adds and removals in progress (FOR SHARE),
+-- for org member removals of the group's members (FOR KEY SHARE), and for the
+-- foreign key checks of inserts into scim_group_members, and makes later ones wait.
+SELECT mapped_role, mapped_group_id FROM scim_groups
+WHERE id = $1 AND org_id = $2
+FOR UPDATE;
 
 -- name: DeleteSCIMGroupMemberships :many
 -- Removes every member of the SCIM group and returns each one's user ID and the
@@ -119,12 +130,6 @@ SELECT user_id FROM scim_group_members WHERE scim_group_id = $1 AND org_id = $2;
 SELECT role, scim_exempt, created_at FROM org_members
 WHERE org_id = $1 AND user_id = $2
 FOR NO KEY UPDATE;
-
--- name: IsSCIMGroupMember :one
-SELECT EXISTS (
-    SELECT 1 FROM scim_group_members
-    WHERE scim_group_id = $1 AND user_id = $2 AND org_id = $3
-);
 
 -- name: ListUserSCIMGroups :many
 SELECT sg.* FROM scim_groups sg

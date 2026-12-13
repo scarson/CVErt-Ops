@@ -274,10 +274,13 @@ func TestRemoveOrgMember_WaitsForSCIMGroupDelete(t *testing.T) {
 	s.WaitForLockWait(t, ctx, "LockUserSCIMGroups", finished)
 
 	// While the removal waits on the first group, it holds no lock on the second
-	// group's row (it locks groups in ID order) and none on the user's SCIM group
+	// group's row (it locks groups in ID order), none on the membership row (it
+	// locks the groups first, as a group delete that recomputes the member's role
+	// locks the group before the membership), and none on the user's SCIM group
 	// rows (it locks the groups before deleting them).
 	probe := mustBegin(t, s.DB())
 	mustExec(t, probe, `SELECT 1 FROM scim_groups WHERE id = $1 FOR UPDATE NOWAIT`, second)
+	mustExec(t, probe, `SELECT 1 FROM org_members WHERE org_id = $1 AND user_id = $2 FOR NO KEY UPDATE NOWAIT`, org.ID, user.ID)
 	mustExec(t, probe, `SELECT 1 FROM scim_group_members WHERE scim_group_id = $1 AND user_id = $2 FOR UPDATE NOWAIT`, second, user.ID)
 	mustCommit(t, probe)
 

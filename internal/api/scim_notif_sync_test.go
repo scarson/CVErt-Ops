@@ -303,7 +303,7 @@ func TestNotifSync_GroupDelete_NoRemoval(t *testing.T) {
 	if err := db.AddGroupMemberSCIMManaged(ctx, notifGroup.ID, scimGroup.ID, user.ID, org.ID); err != nil {
 		t.Fatalf("setup: AddGroupMemberSCIMManaged: %v", err)
 	}
-	if _, err := db.DeleteSCIMGroup(ctx, org.ID, scimGroup.ID); err != nil {
+	if _, err := db.DeleteSCIMGroupAndSetRoles(ctx, org.ID, scimGroup.ID, "viewer"); err != nil {
 		t.Fatalf("DeleteSCIMGroup: %v", err)
 	}
 

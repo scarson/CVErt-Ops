@@ -161,51 +161,6 @@ func (s *Store) UpdateSCIMGroupMapping(ctx context.Context, orgID uuid.UUID, id 
 	})
 }
 
-// SCIMMembership is a user's membership of a SCIM group, with the org
-// membership it belongs to.
-type SCIMMembership struct {
-	UserID uuid.UUID
-	// MemberSince is the created_at of the user's org_members row. It identifies
-	// the org membership: a user who leaves the org and rejoins gets a new row.
-	MemberSince time.Time
-}
-
-// DeleteSCIMGroup deletes a SCIM group by ID and returns the memberships it
-// removed, read in the same transaction as the delete. Members who are not in
-// the org are removed but not returned. The group row is locked first, so an add
-// of a member in progress commits before the members are read, and later adds
-// wait for the delete and then fail on the missing group.
-func (s *Store) DeleteSCIMGroup(ctx context.Context, orgID uuid.UUID, id uuid.UUID) ([]SCIMMembership, error) {
-	var removed []SCIMMembership
-	err := s.withOrgTx(ctx, orgID, func(q *generated.Queries) error {
-		if err := q.LockSCIMGroupForDelete(ctx, generated.LockSCIMGroupForDeleteParams{
-			ID:    id,
-			OrgID: orgID,
-		}); err != nil {
-			return fmt.Errorf("lock group: %w", err)
-		}
-		rows, err := q.DeleteSCIMGroupMemberships(ctx, generated.DeleteSCIMGroupMembershipsParams{
-			ScimGroupID: id,
-			OrgID:       orgID,
-		})
-		if err != nil {
-			return fmt.Errorf("delete members: %w", err)
-		}
-		removed = make([]SCIMMembership, 0, len(rows))
-		for _, r := range rows {
-			removed = append(removed, SCIMMembership{UserID: r.UserID, MemberSince: r.MemberSince})
-		}
-		return q.DeleteSCIMGroup(ctx, generated.DeleteSCIMGroupParams{
-			ID:    id,
-			OrgID: orgID,
-		})
-	})
-	if err != nil {
-		return nil, fmt.Errorf("delete scim group: %w", err)
-	}
-	return removed, nil
-}
-
 // AddSCIMGroupMember adds a user to a SCIM group. Idempotent — duplicate adds are ignored.
 func (s *Store) AddSCIMGroupMember(ctx context.Context, scimGroupID, userID, orgID uuid.UUID) error {
 	return s.withOrgTx(ctx, orgID, func(q *generated.Queries) error {
@@ -241,30 +196,6 @@ func (s *Store) RemoveSCIMGroupMember(ctx context.Context, orgID uuid.UUID, scim
 		return nil, fmt.Errorf("remove scim group member: %w", err)
 	}
 	return memberSince, nil
-}
-
-// ListSCIMGroupMemberships returns the SCIM group's members who are in the org,
-// ordered by user ID, each with their org membership's MemberSince.
-func (s *Store) ListSCIMGroupMemberships(ctx context.Context, orgID uuid.UUID, scimGroupID uuid.UUID) ([]SCIMMembership, error) {
-	var result []SCIMMembership
-	err := s.withOrgTx(ctx, orgID, func(q *generated.Queries) error {
-		rows, err := q.ListSCIMGroupMemberships(ctx, generated.ListSCIMGroupMembershipsParams{
-			ScimGroupID: scimGroupID,
-			OrgID:       orgID,
-		})
-		if err != nil {
-			return err
-		}
-		result = make([]SCIMMembership, 0, len(rows))
-		for _, r := range rows {
-			result = append(result, SCIMMembership{UserID: r.UserID, MemberSince: r.MemberSince})
-		}
-		return nil
-	})
-	if err != nil {
-		return nil, fmt.Errorf("list scim group memberships: %w", err)
-	}
-	return result, nil
 }
 
 // ListSCIMGroupMembers returns all user IDs in the given SCIM group.

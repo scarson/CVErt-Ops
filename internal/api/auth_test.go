@@ -746,6 +746,94 @@ func TestRefreshGraceWindow(t *testing.T) {
 	}
 }
 
+// TestRefreshGraceWindow_ResignsReplacement covers a used token presented inside the
+// grace window while its replacement is unused: the refresh re-signs the replacement
+// without consuming it or storing a row, so two tabs sharing one cookie jar hold
+// the same live token whichever response the browser keeps. The replacement then
+// refreshes along the normal path.
+func TestRefreshGraceWindow_ResignsReplacement(t *testing.T) {
+	t.Parallel()
+	db := testutil.NewTestDB(t)
+	ctx := context.Background()
+	_, ts := newRegisterServer(t, db, "open")
+
+	userID, tokenA, _, version := loginForRefresh(t, ctx, db, ts, "grace-resign@example.com")
+	first, err := postRefresh(ctx, ts.Client(), ts.URL, tokenA)
+	if err != nil || first.status != http.StatusOK {
+		t.Fatalf("first refresh: status=%d err=%v", first.status, err)
+	}
+	jtiB := refreshTokenJTI(t, first.refreshToken)
+	before := userRefreshJTIs(t, ctx, db, userID)
+
+	grace, err := postRefresh(ctx, ts.Client(), ts.URL, tokenA)
+	if err != nil || grace.status != http.StatusOK {
+		t.Fatalf("grace refresh: status=%d err=%v", grace.status, err)
+	}
+	assertRefreshCookieFor(t, ctx, db, grace, jtiB)
+	assertRefreshTokenUnused(t, ctx, db, jtiB)
+	if after := userRefreshJTIs(t, ctx, db, userID); !maps.Equal(after, before) {
+		t.Errorf("refresh token rows = %v, want %v (the grace refresh stores nothing)", after, before)
+	}
+
+	next, err := postRefresh(ctx, ts.Client(), ts.URL, grace.refreshToken)
+	if err != nil || next.status != http.StatusOK {
+		t.Fatalf("refresh with the re-signed replacement: status=%d err=%v", next.status, err)
+	}
+	jtiC := refreshTokenJTI(t, next.refreshToken)
+	if rowB := mustGetRefreshToken(t, ctx, db, jtiB); !rowB.UsedAt.Valid || rowB.ReplacedByJti.UUID != jtiC {
+		t.Errorf("token B used=%v replaced_by_jti=%v, want used by C %s", rowB.UsedAt.Valid, rowB.ReplacedByJti, jtiC)
+	}
+	assertRefreshTokenUnused(t, ctx, db, jtiC)
+	if v := userTokenVersion(t, ctx, db, userID); v != version {
+		t.Errorf("token_version = %d, want %d (unchanged)", v, version)
+	}
+}
+
+// TestRefreshGraceWindow_ReplacementAlreadyConsumed covers the end state of a grace
+// refresh racing a normal refresh of the replacement B: B was consumed into C. The
+// original token A, presented inside the window, has no usable replacement and gets
+// 401 without revoking sessions; B, which the grace refresh may have handed out just
+// before B was consumed, is itself inside its window and gets C re-signed.
+func TestRefreshGraceWindow_ReplacementAlreadyConsumed(t *testing.T) {
+	t.Parallel()
+	db := testutil.NewTestDB(t)
+	ctx := context.Background()
+	_, ts := newRegisterServer(t, db, "open")
+
+	userID, tokenA, _, version := loginForRefresh(t, ctx, db, ts, "grace-consumed@example.com")
+	toB, err := postRefresh(ctx, ts.Client(), ts.URL, tokenA)
+	if err != nil || toB.status != http.StatusOK {
+		t.Fatalf("refresh A: status=%d err=%v", toB.status, err)
+	}
+	toC, err := postRefresh(ctx, ts.Client(), ts.URL, toB.refreshToken)
+	if err != nil || toC.status != http.StatusOK {
+		t.Fatalf("refresh B: status=%d err=%v", toC.status, err)
+	}
+	jtiC := refreshTokenJTI(t, toC.refreshToken)
+	before := userRefreshJTIs(t, ctx, db, userID)
+
+	withA, err := postRefresh(ctx, ts.Client(), ts.URL, tokenA)
+	if err != nil {
+		t.Fatalf("refresh A again: %v", err)
+	}
+	if withA.status != http.StatusUnauthorized || len(withA.setCookies) != 0 {
+		t.Errorf("refresh A again: status=%d cookies=%q, want 401 with no cookies", withA.status, withA.setCookies)
+	}
+
+	withB, err := postRefresh(ctx, ts.Client(), ts.URL, toB.refreshToken)
+	if err != nil || withB.status != http.StatusOK {
+		t.Fatalf("refresh B again: status=%d err=%v", withB.status, err)
+	}
+	assertRefreshCookieFor(t, ctx, db, withB, jtiC)
+	assertRefreshTokenUnused(t, ctx, db, jtiC)
+	if after := userRefreshJTIs(t, ctx, db, userID); !maps.Equal(after, before) {
+		t.Errorf("refresh token rows = %v, want %v (neither refresh stores a row)", after, before)
+	}
+	if v := userTokenVersion(t, ctx, db, userID); v != version {
+		t.Errorf("token_version = %d, want %d (unchanged)", v, version)
+	}
+}
+
 // refreshRaceTimeout bounds each refresh request of the refresh race tests and the
 // waits for their outcomes.
 const refreshRaceTimeout = 10 * time.Second
@@ -813,7 +901,44 @@ func receiveRefreshResult(t *testing.T, results <-chan refreshResult) refreshRes
 type refreshResult struct {
 	status       int
 	refreshToken string   // refresh_token cookie value, "" if none was set
+	accessToken  string   // access_token cookie value, "" if none was set
 	setCookies   []string // every Set-Cookie header of the response
+}
+
+// assertRefreshCookieFor checks that res carries a refresh token for the stored row
+// jti, with the row's expiry to the second and token_version, and an access token
+// for the row's user.
+func assertRefreshCookieFor(t *testing.T, ctx context.Context, db *testutil.TestDB, res refreshResult, jti uuid.UUID) {
+	t.Helper()
+	row := mustGetRefreshToken(t, ctx, db, jti)
+	claims, err := auth.ParseRefreshToken(res.refreshToken, []byte(testJWTSecret), nil)
+	if err != nil {
+		t.Fatalf("parse refresh cookie: %v", err)
+	}
+	if claims.JTI != jti {
+		t.Errorf("refresh cookie JTI = %s, want %s", claims.JTI, jti)
+	}
+	if want := row.ExpiresAt.Truncate(time.Second); claims.ExpiresAt == nil || !claims.ExpiresAt.Equal(want) {
+		t.Errorf("refresh cookie exp = %v, want the row's expires_at %v", claims.ExpiresAt, want)
+	}
+	if claims.UserID != row.UserID || claims.TokenVersion != int(row.TokenVersion) {
+		t.Errorf("refresh cookie user=%s tv=%d, want user=%s tv=%d", claims.UserID, claims.TokenVersion, row.UserID, row.TokenVersion)
+	}
+	access, err := auth.ParseAccessToken(res.accessToken, []byte(testJWTSecret), nil)
+	if err != nil {
+		t.Fatalf("parse access cookie: %v", err)
+	}
+	if access.UserID != row.UserID {
+		t.Errorf("access cookie user = %s, want %s", access.UserID, row.UserID)
+	}
+}
+
+// assertRefreshTokenUnused checks that the stored row jti is neither used nor replaced.
+func assertRefreshTokenUnused(t *testing.T, ctx context.Context, db *testutil.TestDB, jti uuid.UUID) {
+	t.Helper()
+	if row := mustGetRefreshToken(t, ctx, db, jti); row.UsedAt.Valid || row.ReplacedByJti.Valid {
+		t.Errorf("refresh token %s used=%v replaced_by_jti=%v, want unused and not replaced", jti, row.UsedAt.Valid, row.ReplacedByJti)
+	}
 }
 
 // postRefresh presents refreshToken to POST /api/v1/auth/refresh of the server at baseURL.
@@ -831,6 +956,7 @@ func postRefresh(ctx context.Context, client *http.Client, baseURL, refreshToken
 	return refreshResult{
 		status:       resp.StatusCode,
 		refreshToken: cookieValue(resp, "refresh_token"),
+		accessToken:  cookieValue(resp, "access_token"),
 		setCookies:   resp.Header.Values("Set-Cookie"),
 	}, nil
 }
@@ -961,8 +1087,8 @@ func insertUsedChainLink(t *testing.T, ctx context.Context, tx *sql.Tx, userID u
 }
 
 // TestRefreshConcurrentSameToken covers two refreshes presenting one unused token at
-// once: one consumes it, the other takes the grace path, and the session advances
-// along one chain.
+// once: one consumes it into B, the other takes the grace path and re-signs B, so
+// both answers name the same live token and the session stays on one chain.
 func TestRefreshConcurrentSameToken(t *testing.T) {
 	t.Parallel()
 	db := testutil.NewTestDB(t)
@@ -1020,38 +1146,23 @@ func TestRefreshConcurrentSameToken(t *testing.T) {
 	close(start)
 	requests.Wait()
 
-	issued := map[uuid.UUID]bool{}
 	for _, res := range results {
 		if res.status != http.StatusOK {
 			t.Fatalf("concurrent refresh: got %d, want 200", res.status)
 		}
-		issued[refreshTokenJTI(t, res.refreshToken)] = true
 	}
-	if len(issued) != 2 {
-		t.Fatalf("concurrent refreshes issued %d distinct refresh tokens, want 2", len(issued))
-	}
-
 	rowA := mustGetRefreshToken(t, ctx, db, jtiA)
-	if !rowA.ReplacedByJti.Valid || !issued[rowA.ReplacedByJti.UUID] {
-		t.Fatalf("token A replaced_by_jti = %v, want one of the issued tokens", rowA.ReplacedByJti)
+	if !rowA.ReplacedByJti.Valid {
+		t.Fatalf("token A replaced_by_jti = %v, want its replacement", rowA.ReplacedByJti)
 	}
 	jtiB := rowA.ReplacedByJti.UUID
-	var jtiC uuid.UUID
-	for jti := range issued {
-		if jti != jtiB {
-			jtiC = jti
-		}
+	// Both responses name B, so whichever cookie the browser keeps is live.
+	for _, res := range results {
+		assertRefreshCookieFor(t, ctx, db, res, jtiB)
 	}
-	rowB := mustGetRefreshToken(t, ctx, db, jtiB)
-	if !rowB.ReplacedByJti.Valid || rowB.ReplacedByJti.UUID != jtiC {
-		t.Errorf("token B replaced_by_jti = %v, want %s (the other issued token)", rowB.ReplacedByJti, jtiC)
-	}
-	if rowC := mustGetRefreshToken(t, ctx, db, jtiC); rowC.UsedAt.Valid {
-		t.Error("token C, the end of the chain, should be unused")
-	}
-
-	if after, want := userRefreshJTIs(t, ctx, db, userID), withJTIs(before, jtiB, jtiC); !maps.Equal(after, want) {
-		t.Errorf("refresh token rows = %v, want %v (the earlier rows plus the two issued tokens)", after, want)
+	assertRefreshTokenUnused(t, ctx, db, jtiB)
+	if after, want := userRefreshJTIs(t, ctx, db, userID), withJTIs(before, jtiB); !maps.Equal(after, want) {
+		t.Errorf("refresh token rows = %v, want %v (the earlier rows plus B only)", after, want)
 	}
 	if v := userTokenVersion(t, ctx, db, userID); v != versionBefore {
 		t.Errorf("token_version = %d, want %d (unchanged)", v, versionBefore)
@@ -1060,7 +1171,7 @@ func TestRefreshConcurrentSameToken(t *testing.T) {
 
 // TestRefreshLosesConsumeRace_TakesGracePath covers a refresh that read its token
 // as unused and then found it consumed by another request: it takes the grace path
-// and consumes that request's replacement.
+// and re-signs that request's replacement without consuming it.
 func TestRefreshLosesConsumeRace_TakesGracePath(t *testing.T) {
 	t.Parallel()
 	db := testutil.NewTestDB(t)
@@ -1081,16 +1192,13 @@ func TestRefreshLosesConsumeRace_TakesGracePath(t *testing.T) {
 	if res.status != http.StatusOK {
 		t.Fatalf("refresh after losing the race: got %d, want 200", res.status)
 	}
-	issued := refreshTokenJTI(t, res.refreshToken)
+	assertRefreshCookieFor(t, ctx, db, res, jtiX)
 	if rowA := mustGetRefreshToken(t, ctx, db, jtiA); rowA.ReplacedByJti.UUID != jtiX {
 		t.Errorf("token A replaced_by_jti = %v, want %s (the race winner's replacement)", rowA.ReplacedByJti, jtiX)
 	}
-	rowX := mustGetRefreshToken(t, ctx, db, jtiX)
-	if !rowX.UsedAt.Valid || rowX.ReplacedByJti.UUID != issued {
-		t.Errorf("token X used=%v replaced_by_jti=%v, want used by the issued token %s", rowX.UsedAt.Valid, rowX.ReplacedByJti, issued)
-	}
-	if after, want := userRefreshJTIs(t, ctx, db, userID), withJTIs(before, jtiX, issued); !maps.Equal(after, want) {
-		t.Errorf("refresh token rows = %v, want %v (the earlier rows plus X and the issued token)", after, want)
+	assertRefreshTokenUnused(t, ctx, db, jtiX)
+	if after, want := userRefreshJTIs(t, ctx, db, userID), withJTIs(before, jtiX); !maps.Equal(after, want) {
+		t.Errorf("refresh token rows = %v, want %v (the earlier rows plus X only)", after, want)
 	}
 	if v := userTokenVersion(t, ctx, db, userID); v != version {
 		t.Errorf("token_version = %d, want %d (unchanged)", v, version)
@@ -1132,52 +1240,6 @@ func TestRefreshLosesConsumeRace_ReplacementUsed(t *testing.T) {
 	}
 	if after, want := userRefreshJTIs(t, ctx, db, userID), withJTIs(before, jtiX); !maps.Equal(after, want) {
 		t.Errorf("refresh token rows = %v, want %v (the earlier rows plus X; the request stores nothing)", after, want)
-	}
-	if v := userTokenVersion(t, ctx, db, userID); v != version {
-		t.Errorf("token_version = %d, want %d (unchanged)", v, version)
-	}
-}
-
-// TestRefreshGraceLosesConsumeRace covers a grace-window refresh whose consume of the
-// replacement loses to another request: the presented token has no usable
-// replacement left, so the refresh answers 401 without revoking sessions.
-func TestRefreshGraceLosesConsumeRace(t *testing.T) {
-	t.Parallel()
-	db := testutil.NewTestDB(t)
-	ctx := context.Background()
-	_, ts := newRegisterServer(t, db, "open")
-
-	userID, tokenA, _, version := loginForRefresh(t, ctx, db, ts, "grace-race@example.com")
-
-	first, err := postRefresh(ctx, ts.Client(), ts.URL, tokenA)
-	if err != nil || first.status != http.StatusOK {
-		t.Fatalf("first refresh: status=%d err=%v", first.status, err)
-	}
-	jtiB := refreshTokenJTI(t, first.refreshToken)
-	before := userRefreshJTIs(t, ctx, db, userID)
-
-	tx, results := refreshBehindRowLock(t, ctx, db, ts, tokenA, jtiB)
-	jtiZ := uuid.New()
-	insertUsedChainLink(t, ctx, tx, userID, version, jtiB, jtiZ)
-	if err := tx.Commit(); err != nil {
-		t.Fatalf("commit: %v", err)
-	}
-
-	res := receiveRefreshResult(t, results)
-	if res.status != http.StatusUnauthorized {
-		t.Fatalf("grace refresh after losing the race: got %d, want 401", res.status)
-	}
-	if len(res.setCookies) != 0 {
-		t.Errorf("a 401 refresh set cookies %q, want none", res.setCookies)
-	}
-	if rowB := mustGetRefreshToken(t, ctx, db, jtiB); rowB.ReplacedByJti.UUID != jtiZ {
-		t.Errorf("token B replaced_by_jti = %v, want %s (the race winner's replacement)", rowB.ReplacedByJti, jtiZ)
-	}
-	if rowZ := mustGetRefreshToken(t, ctx, db, jtiZ); rowZ.UsedAt.Valid {
-		t.Error("token Z should stay unused: one presentation of A must not advance the chain twice")
-	}
-	if after, want := userRefreshJTIs(t, ctx, db, userID), withJTIs(before, jtiZ); !maps.Equal(after, want) {
-		t.Errorf("refresh token rows = %v, want %v (the earlier rows plus Z; the request stores nothing)", after, want)
 	}
 	if v := userTokenVersion(t, ctx, db, userID); v != version {
 		t.Errorf("token_version = %d, want %d (unchanged)", v, version)

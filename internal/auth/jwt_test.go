@@ -139,6 +139,33 @@ func TestRefreshTokenRoundTrip(t *testing.T) {
 	}
 }
 
+func TestIssueRefreshTokenUntil(t *testing.T) {
+	t.Parallel()
+	secret := []byte("test-secret-32-bytes-minimum-aaaa")
+	userID := uuid.MustParse("11111111-1111-1111-1111-111111111111")
+	jti := uuid.MustParse("22222222-2222-2222-2222-222222222222")
+	expiresAt := time.Now().Add(3*24*time.Hour + 1234*time.Millisecond)
+
+	tokenStr, err := auth.IssueRefreshTokenUntil(secret, userID, 4, jti, expiresAt)
+	if err != nil {
+		t.Fatalf("IssueRefreshTokenUntil: %v", err)
+	}
+	claims, err := auth.ParseRefreshToken(tokenStr, secret, nil)
+	if err != nil {
+		t.Fatalf("ParseRefreshToken: %v", err)
+	}
+	if claims.ExpiresAt == nil || !claims.ExpiresAt.Equal(expiresAt.Truncate(time.Second)) {
+		t.Errorf("exp = %v, want %v (expiresAt to the second)", claims.ExpiresAt, expiresAt.Truncate(time.Second))
+	}
+	if claims.JTI != jti || claims.ID != jti.String() {
+		t.Errorf("JTI = %v, ID = %q, want %v", claims.JTI, claims.ID, jti)
+	}
+	if claims.UserID != userID || claims.TokenVersion != 4 || claims.TokenType != auth.TokenTypeRefresh {
+		t.Errorf("UserID = %v, TokenVersion = %d, TokenType = %q, want %v, 4, %q",
+			claims.UserID, claims.TokenVersion, claims.TokenType, userID, auth.TokenTypeRefresh)
+	}
+}
+
 func TestRefreshTokenRejectsExpired(t *testing.T) {
 	t.Parallel()
 	secret := []byte("test-secret-32-bytes-minimum-aaaa")

@@ -9,6 +9,7 @@ cd "$(dirname "$0")/.."
 work="$(mktemp -d)"
 https_port=18443
 http_port=18080
+hsts_max_age=600
 
 cat > "$work/smoke.env" <<EOF
 POSTGRES_PASSWORD=$(openssl rand -hex 32)
@@ -18,6 +19,7 @@ SSO_ENCRYPTION_KEY=$(openssl rand -hex 32)
 CADDY_HOST=localhost
 CADDY_HTTP_PORT=$http_port
 CADDY_HTTPS_PORT=$https_port
+HSTS_MAX_AGE=$hsts_max_age
 EXTERNAL_URL=https://localhost:$https_port
 FEED_SCHEDULER_ENABLED=false
 REGISTRATION_MODE=open
@@ -77,10 +79,30 @@ case "$ready" in
     *) fail "/readyz through Caddy returned: $ready" ;;
 esac
 
-root="$(curl -sk "$base/")"
+# One request gives the web UI's status, body and headers. Header names are case-insensitive;
+# curl prints them as received, Caddy's HTTP/2 in lower case.
+root="$(curl -sk -D "$work/root-headers" "$base/")" || fail "requesting / through Caddy failed"
+headers="$(tr -d '\r' < "$work/root-headers")"
+case "$(printf '%s\n' "$headers" | head -n 1)" in
+    "HTTP/"*" 200"*) ;;
+    *) fail "/ did not answer 200: $headers" ;;
+esac
 case "$root" in
     *'id="app"'*) echo "ok: the image serves the built web UI" ;;
     *) fail "/ does not serve the built web UI: ${root:0:200}" ;;
+esac
+
+# Each header must arrive exactly once: a browser enforces every CSP value it receives,
+# including each policy of a comma-separated list in one field.
+hsts="$(printf '%s\n' "$headers" | grep -i '^strict-transport-security:' | tr '[:upper:]' '[:lower:]' || true)"
+[ "$hsts" = "strict-transport-security: max-age=$hsts_max_age" ] \
+    || fail "Strict-Transport-Security through Caddy is not exactly max-age=$hsts_max_age: $headers"
+echo "ok: Caddy sends Strict-Transport-Security with HSTS_MAX_AGE"
+csp="$(printf '%s\n' "$headers" | grep -i '^content-security-policy:' || true)"
+case "$csp" in
+    *$'\n'* | *,*) fail "/ has more than one Content-Security-Policy: $headers" ;;
+    *"script-src 'self';"*"frame-ancestors 'none'") echo "ok: the web UI is served with the server's Content-Security-Policy" ;;
+    *) fail "/ does not carry the server's Content-Security-Policy: $headers" ;;
 esac
 
 # Metrics listen on their own port; on the main port this path gets the web UI's fallback page.

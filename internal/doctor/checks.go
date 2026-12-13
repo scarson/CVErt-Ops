@@ -17,6 +17,7 @@ import (
 
 	"github.com/scarson/cvert-ops/internal/config"
 	"github.com/scarson/cvert-ops/internal/crypto"
+	"github.com/scarson/cvert-ops/internal/securityheaders"
 )
 
 // ── Database connectivity ────────────────────────────────────────────────────
@@ -342,16 +343,10 @@ func (c *SecurityHeadersCheck) Run(ctx context.Context) (string, string, error) 
 	}
 	defer resp.Body.Close() //nolint:errcheck // best-effort close on health check response
 
-	required := map[string]string{
-		"X-Content-Type-Options": "nosniff",
-		"X-Frame-Options":        "DENY",
-		"Referrer-Policy":        "strict-origin-when-cross-origin",
-	}
-
 	var missing []string
-	for header, expected := range required {
-		if got := resp.Header.Get(header); got != expected {
-			missing = append(missing, fmt.Sprintf("%s (want %q, got %q)", header, expected, got))
+	for _, h := range securityheaders.All() {
+		if got := resp.Header.Get(h.Name); got != h.Value {
+			missing = append(missing, fmt.Sprintf("%s (want %q, got %q)", h.Name, h.Value, got))
 		}
 	}
 

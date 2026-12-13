@@ -77,8 +77,8 @@ func TestNotifSync_Add_AlreadyManualMember(t *testing.T) {
 	}
 
 	// Add as manual member first (scim_managed=false).
-	if err := db.AddGroupMember(ctx, org.ID, notifGroup.ID, user.ID); err != nil {
-		t.Fatalf("setup: AddGroupMember: %v", err)
+	if eligible, inserted, err := db.AddGroupMember(ctx, org.ID, notifGroup.ID, user.ID); err != nil || !eligible || !inserted {
+		t.Fatalf("setup: AddGroupMember: eligible=%v inserted=%v err=%v", eligible, inserted, err)
 	}
 
 	// SCIM sync should not overwrite manual membership.
@@ -147,8 +147,8 @@ func TestNotifSync_Remove_ManualMember(t *testing.T) {
 	}
 
 	// Add as manual member (scim_managed=false).
-	if err := db.AddGroupMember(ctx, org.ID, notifGroup.ID, user.ID); err != nil {
-		t.Fatalf("setup: AddGroupMember: %v", err)
+	if eligible, inserted, err := db.AddGroupMember(ctx, org.ID, notifGroup.ID, user.ID); err != nil || !eligible || !inserted {
+		t.Fatalf("setup: AddGroupMember: eligible=%v inserted=%v err=%v", eligible, inserted, err)
 	}
 
 	// SCIM removal should not affect manual membership.

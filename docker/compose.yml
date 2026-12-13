@@ -20,7 +20,7 @@
 #   APP_PORT, MAILPIT_SMTP_PORT, MAILPIT_UI_PORT
 #   APP_ENV, LOG_LEVEL, LOG_FORMAT, REGISTRATION_MODE
 #   EXTERNAL_URL, COOKIE_SECURE, SHUTDOWN_TIMEOUT_SECONDS
-#   CADDY_HOST, CADDY_HTTP_PORT, CADDY_HTTPS_PORT
+#   CADDY_HOST, CADDY_HTTP_PORT, CADDY_HTTPS_PORT, HSTS_MAX_AGE
 #
 # Network topology:
 #   cvert-public-net  — Caddy ↔ App           (external internet access; feed APIs, ACME)
@@ -195,7 +195,8 @@ services:
   #       Then import caddy-root-ca.crt into your certificate store. The CA cert is
   #       stored in the caddy_data volume and reused across container restarts.
   # Prod: CADDY_HOST=cvert.example.com → Caddy auto-provisions TLS via Let's Encrypt.
-  #       Also update EXTERNAL_URL=https://cvert.example.com and COOKIE_SECURE=true.
+  #       Also update EXTERNAL_URL=https://cvert.example.com, COOKIE_SECURE=true
+  #       and HSTS_MAX_AGE=31536000.
   caddy:
     container_name: cvert-ops-caddy
     image: caddy:2-alpine
@@ -210,6 +211,9 @@ services:
       - caddy_config:/config  # Caddy internal config cache
     environment:
       CADDY_HOST: ${CADDY_HOST:-localhost}
+      # Strict-Transport-Security max-age in seconds. 0 for localhost, so other
+      # local development servers are not forced to HTTPS; 31536000 in production.
+      HSTS_MAX_AGE: ${HSTS_MAX_AGE:-0}
     depends_on:
       - app
     restart: unless-stopped

@@ -18,11 +18,19 @@
 #     Set these in .env alongside it:
 #       EXTERNAL_URL=https://cvert.example.com
 #       COOKIE_SECURE=true
+#       HSTS_MAX_AGE=31536000
 #
-# The Go app handles X-Content-Type-Options, X-Frame-Options, and Referrer-Policy
-# (PLAN.md §18.3). Caddy adds HSTS automatically for all HTTPS sites.
+# The Go app sets X-Content-Type-Options, X-Frame-Options, Referrer-Policy and
+# Content-Security-Policy (PLAN.md §18.3). Caddy does not add HSTS on its own,
+# so this file sets Strict-Transport-Security, with max-age from HSTS_MAX_AGE.
+# The default 0 suits localhost: HSTS on localhost would force HTTPS on every
+# other local development server in the browser, and max-age=0 makes a browser
+# forget an earlier HSTS entry for the host. includeSubDomains and preload are
+# not set, because they affect hosts the operator may not control.
 
 {$CADDY_HOST:localhost} {
+    header Strict-Transport-Security "max-age={$HSTS_MAX_AGE:0}"
+
     reverse_proxy app:8080
 
     # Compress responses — Caddy negotiates zstd or gzip with the client.

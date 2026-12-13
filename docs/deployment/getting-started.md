@@ -28,6 +28,7 @@ SSO_ENCRYPTION_KEY=generate-a-random-32-byte-hex-string
 # Required for production
 CADDY_HOST=cvert.example.com
 EXTERNAL_URL=https://cvert.example.com
+HSTS_MAX_AGE=31536000
 
 # SMTP — replace with your mail provider in production
 SMTP_HOST=smtp.example.com

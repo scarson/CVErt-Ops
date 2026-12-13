@@ -555,7 +555,7 @@ func (srv *Server) testChannelHandler(w http.ResponseWriter, r *http.Request) {
 	var testErr error
 	switch ch.Type {
 	case "webhook":
-		testErr = srv.testWebhookChannel(r.Context(), id)
+		testErr = srv.testWebhookChannel(r.Context(), orgID, id)
 	case "email":
 		testErr = srv.testEmailChannel(r.Context(), ch.Config)
 	default:
@@ -580,8 +580,8 @@ func (srv *Server) testChannelHandler(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, status, resp)
 }
 
-func (srv *Server) testWebhookChannel(ctx context.Context, channelID uuid.UUID) error {
-	delivery, err := srv.store.GetNotificationChannelForDelivery(ctx, channelID)
+func (srv *Server) testWebhookChannel(ctx context.Context, orgID, channelID uuid.UUID) error {
+	delivery, err := srv.store.GetNotificationChannelWithSecrets(ctx, orgID, channelID)
 	if err != nil {
 		return fmt.Errorf("load channel: %w", err)
 	}

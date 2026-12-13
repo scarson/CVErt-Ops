@@ -223,6 +223,38 @@ func TestComposeRefusesToRenderWithoutEncryptionKey(t *testing.T) {
 	}
 }
 
+// TestComposeCarriesBothEncryptionKeys checks that the current and previous
+// encryption keys both reach the app in the development and production stacks,
+// which the key change procedure of rotate-encryption-key needs.
+func TestComposeCarriesBothEncryptionKeys(t *testing.T) {
+	t.Parallel()
+	const previousKey = "1f1e1d1c1b1a191817161514131211100f0e0d0c0b0a09080706050403020100"
+	envContent := requiredWithoutAppPassword +
+		"APP_DB_PASSWORD=test-app-password\n" +
+		"SSO_ENCRYPTION_KEY_PREVIOUS=" + previousKey + "\n"
+	for name, files := range map[string][]string{
+		"development": {baseFile},
+		"production":  {baseFile, productionFile},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			rendered, err := renderCompose(t, writeEnvFile(t, envContent), files...)
+			if err != nil {
+				t.Fatalf("render: %v", err)
+			}
+			app := parseRender(t, rendered).Services["app"]
+			for key, want := range map[string]string{
+				"SSO_ENCRYPTION_KEY":          testEncryptionKey,
+				"SSO_ENCRYPTION_KEY_PREVIOUS": previousKey,
+			} {
+				if got := app.Environment[key]; got == nil || *got != want {
+					t.Errorf("app %s = %v, want %q", key, got, want)
+				}
+			}
+		})
+	}
+}
+
 func TestComposeRefusesToRenderWithoutAppPassword(t *testing.T) {
 	t.Parallel()
 	for name, files := range map[string][]string{

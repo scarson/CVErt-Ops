@@ -20,6 +20,14 @@ FROM notification_channels
 WHERE id = $1 AND deleted_at IS NULL
 LIMIT 1;
 
+-- name: GetNotificationChannelWithSecrets :one
+-- The same columns as GetNotificationChannelForDelivery, for one org: the channel
+-- test endpoint signs a test request with them. The secrets never leave the server.
+SELECT id, org_id, type, config, signing_secret_enc, signing_secret_secondary_enc
+FROM notification_channels
+WHERE id = $1 AND org_id = $2 AND deleted_at IS NULL
+LIMIT 1;
+
 -- name: ListNotificationChannels :many
 SELECT id, org_id, name, type, config, deleted_at, created_at, updated_at
 FROM notification_channels

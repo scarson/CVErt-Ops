@@ -1,8 +1,9 @@
 // ABOUTME: Applies the signing secret encryption migration to a database holding a webhook channel with both secrets.
-// ABOUTME: Checks that the plaintext columns and their values are gone, the ciphertext columns are empty, and the down file restores empty columns.
+// ABOUTME: Checks the plaintext columns are gone, the ciphertext columns start empty and survive a rerun, and down restores empty columns.
 package migrations_test
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"testing"
@@ -72,9 +73,23 @@ func TestEncryptChannelSigningSecretsMigration(t *testing.T) {
 	}
 	requireChannelWithoutCiphertext(t, ctx, tdb, channelID)
 
-	// The up file is safe to run again, as a retried deploy would.
+	// The up file is safe to run again, as a retried deploy would: secrets stored
+	// after the first run survive the second.
+	primaryEnc, secondaryEnc := []byte("stored-primary-ciphertext"), []byte("stored-secondary-ciphertext")
+	if _, err := tdb.DB().ExecContext(ctx, `UPDATE notification_channels
+		SET signing_secret_enc = $1, signing_secret_secondary_enc = $2 WHERE id = $3`,
+		primaryEnc, secondaryEnc, channelID); err != nil {
+		t.Fatalf("store ciphertexts: %v", err)
+	}
 	runMigrationFile(t, ctx, tdb.DB(), "000070_encrypt_channel_signing_secrets.up.sql")
-	requireChannelWithoutCiphertext(t, ctx, tdb, channelID)
+	var gotPrimary, gotSecondary []byte
+	if err := tdb.DB().QueryRowContext(ctx, `SELECT signing_secret_enc, signing_secret_secondary_enc FROM notification_channels WHERE id = $1`,
+		channelID).Scan(&gotPrimary, &gotSecondary); err != nil {
+		t.Fatalf("read ciphertexts after rerun: %v", err)
+	}
+	if !bytes.Equal(gotPrimary, primaryEnc) || !bytes.Equal(gotSecondary, secondaryEnc) {
+		t.Errorf("after rerun: ciphertexts = %q, %q; want %q, %q", gotPrimary, gotSecondary, primaryEnc, secondaryEnc)
+	}
 
 	if err := m.Migrate(69); err != nil {
 		t.Fatalf("migrate down to 000069: %v", err)

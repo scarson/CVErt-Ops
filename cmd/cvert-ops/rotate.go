@@ -57,13 +57,22 @@ Requires both SSO_ENCRYPTION_KEY and SSO_ENCRYPTION_KEY_PREVIOUS to be set.
 Procedure for a key change:
   1. Give every serve and worker process the new key as SSO_ENCRYPTION_KEY and
      the old key as SSO_ENCRYPTION_KEY_PREVIOUS, and restart them. Under Docker
-     Compose, recreate the services with "docker compose up -d": "docker compose
-     restart" does not apply changed environment variables.
-  2. Run this command with the same two variables.
+     Compose, set both in .env and recreate the services:
+       docker compose -f docker/compose.yml -f docker/compose.prod.yml \
+         --profile app --env-file .env up -d
+     ("docker compose restart" does not apply changed environment variables.)
+  2. Run this command with the same two variables. Under Compose, run it in the
+     app container, which has them after step 1:
+       docker compose -f docker/compose.yml -f docker/compose.prod.yml \
+         --profile app --env-file .env exec app /cvert-ops rotate-encryption-key
   3. Wait at least five minutes. A TOTP enrollment token carries a secret
      encrypted under the key in use when it was issued, and lives five minutes.
-  4. Remove SSO_ENCRYPTION_KEY_PREVIOUS and restart (under Compose, recreate)
-     every serve and worker process.
+  4. Remove SSO_ENCRYPTION_KEY_PREVIOUS and restart (under Compose, recreate as
+     in step 1) every serve and worker process.
+
+If CVERTOPS_SECRETS_FILE holds the keys, change the file in the same steps as
+the environment: a later reload sets each key the file gives a non-empty value,
+so a file still holding the old key as SSO_ENCRYPTION_KEY would bring it back.
 
 A config reload (SIGHUP or the admin reload endpoint) is not used for a key
 change: a request that read the old key before the reload still writes with it

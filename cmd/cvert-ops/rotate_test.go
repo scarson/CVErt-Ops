@@ -194,6 +194,41 @@ func TestRotateEncryptionKey_ReEncryptsEveryEncryptedColumn(t *testing.T) {
 	}
 }
 
+// TestRotateEncryptionKey_MixedKeysAndRerun starts from values under both keys, as
+// after processes using the new key have written some of them: the SSO secret and
+// the live channel's primary under the new key, the rest (the live channel's
+// secondary included) under the old one. The run leaves every value under the new
+// key alone, and a second run with the same keys does the same.
+func TestRotateEncryptionKey_MixedKeysAndRerun(t *testing.T) {
+	t.Parallel()
+	db := testutil.NewTestDB(t)
+	ctx := context.Background()
+	oldKey := generateTestKey(t)
+	newKey := generateTestKey(t)
+	f := seedRotationFixture(t, ctx, db, oldKey)
+
+	if _, err := db.Pool().Exec(ctx, "UPDATE sso_connections SET client_secret_enc = $1 WHERE id = $2",
+		mustEncrypt(t, newKey, f.ssoSecret, f.orgID[:]), f.ssoID); err != nil {
+		t.Fatalf("store SSO secret under the new key: %v", err)
+	}
+	if _, err := db.Pool().Exec(ctx, "UPDATE notification_channels SET signing_secret_enc = $1 WHERE id = $2",
+		mustEncrypt(t, newKey, f.livePrimary, notify.SigningSecretAAD(f.liveChannelID)), f.liveChannelID); err != nil {
+		t.Fatalf("store live primary under the new key: %v", err)
+	}
+
+	want := reEncryptedCounts{SSOConnections: 1, MFACredentials: 1, NotificationChannels: 2}
+	for _, run := range []string{"first run", "second run"} {
+		counts, err := reEncryptAllEncryptedColumns(ctx, db.AppStore.Pool(), newKey, oldKey, nil)
+		if err != nil {
+			t.Fatalf("%s: reEncryptAllEncryptedColumns: %v", run, err)
+		}
+		if counts != want {
+			t.Errorf("%s: counts = %+v, want %+v", run, counts, want)
+		}
+		assertUnderKeyAlone(t, ctx, db, f, newKey, oldKey)
+	}
+}
+
 // TestRotateEncryptionKey_UndecryptableValueRollsBackEverything corrupts one value
 // at a time. The run fails with an error naming the table, the row and the column,
 // and every value, including those the run re-encrypted before the failure, is

@@ -134,6 +134,45 @@ func TestGetNotificationChannelForDelivery_IncludesSecrets(t *testing.T) {
 	}
 }
 
+// TestGetNotificationChannelWithSecrets_OrgScoped covers the org-scoped read the
+// channel test endpoint uses: it returns the channel with its encrypted secrets to
+// its own org, and nothing to another org or for a soft-deleted channel. It runs as
+// the application role, so row-level security applies as in production.
+func TestGetNotificationChannelWithSecrets_OrgScoped(t *testing.T) {
+	t.Parallel()
+	s := testutil.NewTestDB(t)
+	ctx := context.Background()
+
+	org := s.MustCreateOrg(t, ctx, "NCSecretsOrg")
+	other := s.MustCreateOrg(t, ctx, "NCSecretsOther")
+	chanID, createdSecretEnc := mustCreateNotificationChannel(t, s, ctx, org.ID, "OrgScopedChannel")
+
+	got, err := s.AppStore.GetNotificationChannelWithSecrets(ctx, org.ID, chanID)
+	if err != nil {
+		t.Fatalf("GetNotificationChannelWithSecrets: %v", err)
+	}
+	if got == nil {
+		t.Fatal("GetNotificationChannelWithSecrets returned nil for the channel's own org")
+	}
+	if got.ID != chanID || got.OrgID != org.ID || got.Type != "webhook" {
+		t.Errorf("row = (%v, %v, %q), want (%v, %v, webhook)", got.ID, got.OrgID, got.Type, chanID, org.ID)
+	}
+	if !bytes.Equal(got.SigningSecretEnc, createdSecretEnc) {
+		t.Errorf("SigningSecretEnc = %x, want %x", got.SigningSecretEnc, createdSecretEnc)
+	}
+
+	if got, err := s.AppStore.GetNotificationChannelWithSecrets(ctx, other.ID, chanID); err != nil || got != nil {
+		t.Errorf("another org: GetNotificationChannelWithSecrets = (%v, %v), want (nil, nil)", got, err)
+	}
+
+	if err := s.SoftDeleteNotificationChannel(ctx, org.ID, chanID); err != nil {
+		t.Fatalf("SoftDeleteNotificationChannel: %v", err)
+	}
+	if got, err := s.AppStore.GetNotificationChannelWithSecrets(ctx, org.ID, chanID); err != nil || got != nil {
+		t.Errorf("soft-deleted: GetNotificationChannelWithSecrets = (%v, %v), want (nil, nil)", got, err)
+	}
+}
+
 func TestSoftDeleteNotificationChannel(t *testing.T) {
 	t.Parallel()
 	s := testutil.NewTestDB(t)

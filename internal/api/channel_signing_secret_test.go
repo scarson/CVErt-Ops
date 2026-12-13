@@ -382,8 +382,8 @@ func TestChannelTest_Webhook_SignedWithSecretFromCreation(t *testing.T) {
 }
 
 // TestChannelTest_Webhook_SecretUnderPreviousKey checks that the channel test
-// endpoint decrypts a secret encrypted under SSO_ENCRYPTION_KEY_PREVIOUS when the
-// server has that key set, and signs with it.
+// endpoint, in either format, decrypts a secret encrypted under
+// SSO_ENCRYPTION_KEY_PREVIOUS when the server has that key set, and signs with it.
 func TestChannelTest_Webhook_SecretUnderPreviousKey(t *testing.T) {
 	t.Parallel()
 	receiver, requests := newSignedReceiver(t)
@@ -393,16 +393,20 @@ func TestChannelTest_Webhook_SecretUnderPreviousKey(t *testing.T) {
 	ts := newPrivateDestServerWithPreviousKey(t, db, "127.0.0.1", "127.0.0.0/8", receiverPort(t, receiver), hex.EncodeToString(previous[:]))
 	orgID, token := signInAdmin(t, ctx, ts)
 
-	id := uuid.New()
-	secret, secretEnc, err := notify.NewSigningSecret(previous, id)
-	if err != nil {
-		t.Fatalf("NewSigningSecret: %v", err)
-	}
-	config := `{"url":"` + receiver.URL + `/hook","format":"json"}`
-	if _, err := db.CreateNotificationChannel(ctx, uuid.MustParse(orgID), id, "previous-key-hook", "webhook", json.RawMessage(config), secretEnc); err != nil {
-		t.Fatalf("CreateNotificationChannel: %v", err)
-	}
+	for _, format := range []string{notify.WebhookFormatJSON, notify.WebhookFormatSlack} {
+		t.Run(format, func(t *testing.T) {
+			id := uuid.New()
+			secret, secretEnc, err := notify.NewSigningSecret(previous, id)
+			if err != nil {
+				t.Fatalf("NewSigningSecret: %v", err)
+			}
+			config := `{"url":"` + receiver.URL + `/hook","format":"` + format + `"}`
+			if _, err := db.CreateNotificationChannel(ctx, uuid.MustParse(orgID), id, "previous-key-hook-"+format, "webhook", json.RawMessage(config), secretEnc); err != nil {
+				t.Fatalf("CreateNotificationChannel: %v", err)
+			}
 
-	testChannelOK(t, ctx, ts, token, orgID, id.String())
-	assertSignatureVerifies(t, <-requests, secret)
+			testChannelOK(t, ctx, ts, token, orgID, id.String())
+			assertSignatureVerifies(t, <-requests, secret)
+		})
+	}
 }

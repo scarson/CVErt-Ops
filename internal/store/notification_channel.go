@@ -1,5 +1,5 @@
 // ABOUTME: Store methods for notification channel CRUD and secret rotation.
-// ABOUTME: Signing secrets are stored encrypted, as given; only GetNotificationChannelForDelivery reads them.
+// ABOUTME: Signing secrets are stored encrypted, as given; only the delivery and channel-test reads return them.
 package store
 
 import (
@@ -33,6 +33,7 @@ type NotificationChannelStore interface {
 	CreateNotificationChannel(ctx context.Context, orgID, id uuid.UUID, name, chanType string, config json.RawMessage, secretEnc []byte) (*generated.CreateNotificationChannelRow, error)
 	GetNotificationChannel(ctx context.Context, orgID, id uuid.UUID) (*NotificationChannelRow, error)
 	GetNotificationChannelForDelivery(ctx context.Context, id uuid.UUID) (*NotificationChannelForDeliveryRow, error)
+	GetNotificationChannelWithSecrets(ctx context.Context, orgID, id uuid.UUID) (*NotificationChannelForDeliveryRow, error)
 	ListNotificationChannels(ctx context.Context, orgID uuid.UUID) ([]generated.ListNotificationChannelsRow, error)
 	UpdateNotificationChannel(ctx context.Context, orgID, id uuid.UUID, p UpdateNotificationChannelParams) (*generated.UpdateNotificationChannelRow, error)
 	SoftDeleteNotificationChannel(ctx context.Context, orgID, id uuid.UUID) error
@@ -99,6 +100,31 @@ func (s *Store) GetNotificationChannelForDelivery(ctx context.Context, id uuid.U
 			return fmt.Errorf("get notification channel for delivery: %w", err)
 		}
 		result = &row
+		return nil
+	})
+	return result, err
+}
+
+// GetNotificationChannelWithSecrets returns the channel with its encrypted signing
+// secrets if it belongs to orgID, for the channel test endpoint. It runs in the
+// org's transaction, so RLS applies. Returns (nil, nil) if not found, soft-deleted
+// or in another org.
+func (s *Store) GetNotificationChannelWithSecrets(ctx context.Context, orgID, id uuid.UUID) (*NotificationChannelForDeliveryRow, error) {
+	var result *NotificationChannelForDeliveryRow
+	err := s.withOrgTx(ctx, orgID, func(q *generated.Queries) error {
+		row, err := q.GetNotificationChannelWithSecrets(ctx, generated.GetNotificationChannelWithSecretsParams{
+			ID:    id,
+			OrgID: orgID,
+		})
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return fmt.Errorf("get notification channel with secrets: %w", err)
+		}
+		// Both queries select the same columns, so the row types convert.
+		delivery := NotificationChannelForDeliveryRow(row)
+		result = &delivery
 		return nil
 	})
 	return result, err

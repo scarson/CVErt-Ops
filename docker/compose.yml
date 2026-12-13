@@ -17,6 +17,7 @@
 #
 # Optional env vars (have sensible dev defaults):
 #   POSTGRES_USER, POSTGRES_DB, POSTGRES_PORT
+#   SSO_ENCRYPTION_KEY_PREVIOUS
 #   APP_PORT, MAILPIT_SMTP_PORT, MAILPIT_UI_PORT
 #   APP_ENV, LOG_LEVEL, LOG_FORMAT, REGISTRATION_MODE
 #   EXTERNAL_URL, COOKIE_SECURE, SHUTDOWN_TIMEOUT_SECONDS
@@ -160,6 +161,9 @@ services:
       # Encryption key for SSO client secrets, TOTP secrets and webhook signing
       # secrets; serve and worker exit at startup if it is missing or not 32 hex bytes.
       SSO_ENCRYPTION_KEY: ${SSO_ENCRYPTION_KEY:?SSO_ENCRYPTION_KEY must be set in .env (generate with openssl rand -hex 32)}
+      # The old key during a key change (cvert-ops rotate-encryption-key --help).
+      # Empty means no previous key.
+      SSO_ENCRYPTION_KEY_PREVIOUS: ${SSO_ENCRYPTION_KEY_PREVIOUS:-}
 
       # Server
       APP_ENV:                   ${APP_ENV:-development}

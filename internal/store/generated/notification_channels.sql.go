@@ -178,6 +178,43 @@ func (q *Queries) GetNotificationChannelForDelivery(ctx context.Context, id uuid
 	return i, err
 }
 
+const getNotificationChannelWithSecrets = `-- name: GetNotificationChannelWithSecrets :one
+SELECT id, org_id, type, config, signing_secret_enc, signing_secret_secondary_enc
+FROM notification_channels
+WHERE id = $1 AND org_id = $2 AND deleted_at IS NULL
+LIMIT 1
+`
+
+type GetNotificationChannelWithSecretsParams struct {
+	ID    uuid.UUID
+	OrgID uuid.UUID
+}
+
+type GetNotificationChannelWithSecretsRow struct {
+	ID                        uuid.UUID
+	OrgID                     uuid.UUID
+	Type                      string
+	Config                    json.RawMessage
+	SigningSecretEnc          []byte
+	SigningSecretSecondaryEnc []byte
+}
+
+// The same columns as GetNotificationChannelForDelivery, for one org: the channel
+// test endpoint signs a test request with them. The secrets never leave the server.
+func (q *Queries) GetNotificationChannelWithSecrets(ctx context.Context, arg GetNotificationChannelWithSecretsParams) (GetNotificationChannelWithSecretsRow, error) {
+	row := q.db.QueryRowContext(ctx, getNotificationChannelWithSecrets, arg.ID, arg.OrgID)
+	var i GetNotificationChannelWithSecretsRow
+	err := row.Scan(
+		&i.ID,
+		&i.OrgID,
+		&i.Type,
+		&i.Config,
+		&i.SigningSecretEnc,
+		&i.SigningSecretSecondaryEnc,
+	)
+	return i, err
+}
+
 const listNotificationChannels = `-- name: ListNotificationChannels :many
 SELECT id, org_id, name, type, config, deleted_at, created_at, updated_at
 FROM notification_channels

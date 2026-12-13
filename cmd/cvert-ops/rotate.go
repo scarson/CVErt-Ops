@@ -83,9 +83,10 @@ the environment: a later reload sets each key the file gives a non-empty value,
 so a file still holding the old key as SSO_ENCRYPTION_KEY would bring it back.
 
 After step 4, a value left under the old key shows as a decryption failure, not
-as a rejected credential: a webhook channel's test answers 409 and its
-deliveries fail with "signing secret cannot be decrypted with the configured
-keys"; a TOTP verification answers 500 and the log has "mfa-verify:
+as a rejected credential: for a webhook channel's primary secret, the channel
+test answers 409 and deliveries fail with "signing secret cannot be decrypted
+with the configured keys" (an undecryptable secondary secret is only left out
+of the signature, with a warning in the log); a TOTP verification answers 500 and the log has "mfa-verify:
 verification error" with "decrypt TOTP secret" (a wrong or expired code is a
 plain rejection). If putting the previous key back restores access, run this
 command again with both keys before removing it.

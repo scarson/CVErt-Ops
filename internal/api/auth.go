@@ -623,9 +623,11 @@ func (srv *Server) refreshHandler(ctx context.Context, input *refreshInput) (*re
 	return srv.refreshUsedToken(ctx, stored, secret)
 }
 
-// refreshUsedToken handles a presented token that was already used: inside the
-// 60-second grace window it advances to the token's replacement; after it, the reuse
-// is treated as theft and every session of the user is revoked.
+// refreshUsedToken handles a presented token that was already used. Inside the
+// 60-second grace window it tries to advance to the token's replacement, and answers
+// 401 when none is usable: there is no replacement, its token_version does not match
+// the user's, or another request consumed it first. After the window, the reuse is
+// treated as theft and every session of the user is revoked.
 func (srv *Server) refreshUsedToken(ctx context.Context, stored *generated.RefreshToken, secret []byte) (*refreshOutput, error) {
 	if time.Since(stored.UsedAt.Time) <= gracePeriod {
 		// Grace window: concurrent-tab scenario — re-issue based on the replacement.

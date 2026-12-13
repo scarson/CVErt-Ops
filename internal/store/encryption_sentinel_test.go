@@ -103,6 +103,62 @@ func TestEnsureEncryptionSentinel_RejectsSentinelUnderOtherKeys(t *testing.T) {
 	}
 }
 
+// TestEnsureEncryptionSentinel_RejectsDamagedSentinel stores a value too short to
+// be ciphertext.
+func TestEnsureEncryptionSentinel_RejectsDamagedSentinel(t *testing.T) {
+	t.Parallel()
+	db := testutil.NewTestDB(t)
+	ctx := context.Background()
+	if _, err := db.Pool().Exec(ctx,
+		"INSERT INTO system_settings (key, value) VALUES ($1, $2)", store.EncryptionSentinelSetting, []byte{1, 2, 3},
+	); err != nil {
+		t.Fatalf("store damaged sentinel: %v", err)
+	}
+
+	err := db.AppStore.EnsureEncryptionSentinel(ctx, randomKey(t), randomKey(t))
+	if !errors.Is(err, store.ErrEncryptionSentinelUndecryptable) {
+		t.Errorf("err = %v, want ErrEncryptionSentinelUndecryptable", err)
+	}
+}
+
+// TestEnsureEncryptionSentinel_ConcurrentStarts runs several processes' startup
+// at once on an empty table: each succeeds, and one sentinel is stored.
+func TestEnsureEncryptionSentinel_ConcurrentStarts(t *testing.T) {
+	t.Parallel()
+	db := testutil.NewTestDB(t)
+	ctx := context.Background()
+	key := randomKey(t)
+
+	const starts = 8
+	errs := make(chan error, starts)
+	start := make(chan struct{})
+	for range starts {
+		go func() {
+			<-start
+			errs <- db.AppStore.EnsureEncryptionSentinel(ctx, key, [32]byte{})
+		}()
+	}
+	close(start)
+	for range starts {
+		if err := <-errs; err != nil {
+			t.Errorf("concurrent EnsureEncryptionSentinel: %v", err)
+		}
+	}
+
+	var n int
+	if err := db.Pool().QueryRow(ctx,
+		"SELECT count(*) FROM system_settings WHERE key = $1", store.EncryptionSentinelSetting,
+	).Scan(&n); err != nil {
+		t.Fatalf("count sentinels: %v", err)
+	}
+	if n != 1 {
+		t.Errorf("sentinel rows = %d, want 1", n)
+	}
+	if err := crypto.DecryptSentinel(key, [32]byte{}, readSentinel(t, ctx, db)); err != nil {
+		t.Errorf("stored sentinel does not decrypt with the key: %v", err)
+	}
+}
+
 func TestEnsureEncryptionSentinel_RefusesZeroKey(t *testing.T) {
 	t.Parallel()
 	db := testutil.NewTestDB(t)

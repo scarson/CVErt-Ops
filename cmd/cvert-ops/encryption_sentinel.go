@@ -14,9 +14,9 @@ import (
 // ensureStartupEncryptionSentinel writes the encryption sentinel under
 // SSO_ENCRYPTION_KEY if none is stored, and checks that the stored one decrypts
 // with SSO_ENCRYPTION_KEY or SSO_ENCRYPTION_KEY_PREVIOUS. The caller refuses to
-// start on any error: with keys that do not decrypt the sentinel, the process
-// would fail every TOTP sign-in, SSO login and signed webhook delivery whose
-// secret is under the key in use.
+// start on any error: with a key that is not the one in use, the process would
+// fail every TOTP sign-in, SSO login and signed webhook delivery whose secret is
+// under the key in use.
 func ensureStartupEncryptionSentinel(ctx context.Context, st *store.Store, cfg *config.Config) error {
 	current, previous, err := cfg.EncryptionKeys()
 	if err != nil {
@@ -24,10 +24,10 @@ func ensureStartupEncryptionSentinel(ctx context.Context, st *store.Store, cfg *
 	}
 	err = st.EnsureEncryptionSentinel(ctx, current, previous)
 	if errors.Is(err, store.ErrEncryptionSentinelUndecryptable) {
-		return fmt.Errorf("refusing to start: %w. The configured keys are not the ones "+
-			"the stored secrets are encrypted with. Set SSO_ENCRYPTION_KEY to the key in use or, "+
-			"during a key change, set the old key as SSO_ENCRYPTION_KEY_PREVIOUS; "+
-			"see docs/deployment/runbooks/secret-rotation.md, which also covers a lost key", err)
+		return fmt.Errorf("refusing to start: %w. Either a configured key is not the key in use "+
+			"(set SSO_ENCRYPTION_KEY to the key in use or, during a key change, the old key as "+
+			"SSO_ENCRYPTION_KEY_PREVIOUS), or the stored sentinel is damaged; "+
+			"see docs/deployment/runbooks/secret-rotation.md, which covers both and a lost key", err)
 	}
 	if err != nil {
 		return fmt.Errorf("refusing to start: %w", err)

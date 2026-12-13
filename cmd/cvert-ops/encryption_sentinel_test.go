@@ -96,6 +96,60 @@ func TestKeyChangeProcedureNeverTripsSentinelCheck(t *testing.T) {
 	}
 }
 
+// TestKeyChangeRollbackNeverTripsSentinelCheck follows the runbook's rollback
+// after rotate-encryption-key ran: the old key becomes SSO_ENCRYPTION_KEY again,
+// the new key SSO_ENCRYPTION_KEY_PREVIOUS, and the command runs with them. Every
+// start passes, and the sentinel ends under the old key alone.
+func TestKeyChangeRollbackNeverTripsSentinelCheck(t *testing.T) {
+	t.Parallel()
+	db := testutil.NewTestDB(t)
+	ctx := context.Background()
+	oldKey, newKey := generateTestKey(t), generateTestKey(t)
+	f := seedRotationFixture(t, ctx, db, oldKey)
+
+	if _, err := reEncryptAllEncryptedColumns(ctx, db.AppStore.Pool(), newKey, oldKey, nil); err != nil {
+		t.Fatalf("rotate to the new key: %v", err)
+	}
+	if err := ensureStartupEncryptionSentinel(ctx, db.AppStore, keyConfig(oldKey, newKey)); err != nil {
+		t.Fatalf("restart with the old key and the new key as previous: %v", err)
+	}
+	if _, err := reEncryptAllEncryptedColumns(ctx, db.AppStore.Pool(), oldKey, newKey, nil); err != nil {
+		t.Fatalf("rotate back to the old key: %v", err)
+	}
+	if err := ensureStartupEncryptionSentinel(ctx, db.AppStore, keyConfig(oldKey, [32]byte{})); err != nil {
+		t.Fatalf("restart with the old key alone: %v", err)
+	}
+	assertUnderKeyAlone(t, ctx, db, f, oldKey, newKey)
+}
+
+// TestStartDuringRotation starts a process with the new key and the old key as
+// previous while rotate-encryption-key holds its row locks. The start does not
+// wait for the rotation and passes; so does a start with the new key alone after
+// the rotation commits.
+func TestStartDuringRotation(t *testing.T) {
+	t.Parallel()
+	db := testutil.NewTestDB(t)
+	ctx := context.Background()
+	oldKey, newKey := generateTestKey(t), generateTestKey(t)
+	seedRotationFixture(t, ctx, db, oldKey)
+
+	var startErr error
+	afterReads := func() {
+		startCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+		defer cancel()
+		startErr = ensureStartupEncryptionSentinel(startCtx, db.AppStore, keyConfig(newKey, oldKey))
+	}
+	if _, err := reEncryptAllEncryptedColumns(ctx, db.AppStore.Pool(), newKey, oldKey, afterReads); err != nil {
+		t.Fatalf("rotate-encryption-key: %v", err)
+	}
+	if startErr != nil {
+		t.Errorf("start while the rotation held its locks: %v", startErr)
+	}
+	if err := ensureStartupEncryptionSentinel(ctx, db.AppStore, keyConfig(newKey, [32]byte{})); err != nil {
+		t.Errorf("start with the new key alone after the rotation: %v", err)
+	}
+}
+
 // TestEnsureStartupEncryptionSentinel_RefusesOtherKeys covers a process started
 // with keys that are not the ones in use: a wrong key, or a key change without
 // the old key as SSO_ENCRYPTION_KEY_PREVIOUS.
@@ -125,11 +179,12 @@ func TestEnsureStartupEncryptionSentinel_RefusesOtherKeys(t *testing.T) {
 	}
 }
 
-// assertSentinelRefusal checks that a refusal names both key variables and the
-// runbook that explains what to do.
+// assertSentinelRefusal checks that a refusal names both key variables, both
+// causes (a wrong key or a damaged sentinel) and the runbook that explains what
+// to do.
 func assertSentinelRefusal(t *testing.T, name string, err error) {
 	t.Helper()
-	for _, part := range []string{"SSO_ENCRYPTION_KEY ", "SSO_ENCRYPTION_KEY_PREVIOUS", "docs/deployment/runbooks/secret-rotation.md"} {
+	for _, part := range []string{"SSO_ENCRYPTION_KEY ", "SSO_ENCRYPTION_KEY_PREVIOUS", "damaged", "docs/deployment/runbooks/secret-rotation.md"} {
 		if !strings.Contains(err.Error(), part) {
 			t.Errorf("%s: error %q does not contain %q", name, err, part)
 		}
@@ -138,8 +193,9 @@ func assertSentinelRefusal(t *testing.T, name string, err error) {
 
 // TestServeAndWorkerRefuseUndecryptableSentinel runs the serve and worker
 // commands against a database whose sentinel is under another key. Each must
-// return the refusal before it starts work. serve runs its auto-migrate first,
-// so the check also runs after migrations. It uses t.Setenv, so it cannot run in
+// return the refusal before it starts work. They connect as the application role,
+// as in production; serve runs its auto-migrate first, as the migration role, so
+// the check also runs after migrations. It uses t.Setenv, so it cannot run in
 // parallel.
 func TestServeAndWorkerRefuseUndecryptableSentinel(t *testing.T) {
 	db := testutil.NewTestDB(t)
@@ -149,14 +205,18 @@ func TestServeAndWorkerRefuseUndecryptableSentinel(t *testing.T) {
 	}
 	before := readSentinel(t, ctx, db)
 
-	// The commands replace the default logger; keep their startup logs quiet and
-	// restore the logger afterwards.
+	// The commands replace the default logger and set the package's log level;
+	// keep their startup logs quiet and restore both afterwards.
 	defaultLogger := slog.Default()
-	t.Cleanup(func() { slog.SetDefault(defaultLogger) })
+	defaultLevel := logLevel.Level()
+	t.Cleanup(func() {
+		slog.SetDefault(defaultLogger)
+		logLevel.Set(defaultLevel)
+	})
 
 	configuredKey := generateTestKey(t)
-	t.Setenv("DATABASE_URL", db.URL)
-	t.Setenv("DATABASE_URL_MIGRATE", "")
+	t.Setenv("DATABASE_URL", db.AppURL)
+	t.Setenv("DATABASE_URL_MIGRATE", db.URL)
 	t.Setenv("JWT_SECRET", strings.Repeat("j", 32))
 	t.Setenv("APP_ENV", "development")
 	t.Setenv("EXTERNAL_URL", "http://localhost:8080")

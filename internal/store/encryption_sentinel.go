@@ -16,8 +16,9 @@ import (
 const EncryptionSentinelSetting = "encryption_sentinel"
 
 // ErrEncryptionSentinelUndecryptable means the stored sentinel decrypts with
-// neither configured key: the keys are not the ones the stored secrets were
-// encrypted with.
+// neither configured key: a key is not the one in use, or the stored value is
+// damaged. A sentinel that decrypts shows only that a configured key matches the
+// one it was first written under; it does not check the other encrypted values.
 var ErrEncryptionSentinelUndecryptable = errors.New("encryption sentinel decrypts with neither SSO_ENCRYPTION_KEY nor SSO_ENCRYPTION_KEY_PREVIOUS")
 
 // EnsureEncryptionSentinel writes the sentinel encrypted under currentKey if

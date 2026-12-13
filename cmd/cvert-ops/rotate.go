@@ -56,10 +56,13 @@ command again (running it again is always safe):
   - TOTP secret: the user removes TOTP (DELETE /api/v1/auth/mfa/methods/totp)
     and enrolls again, or an org admin resets the user's MFA
     (POST /api/v1/orgs/{org_id}/members/{user_id}/reset-mfa).
-  - Encryption sentinel: it holds no secret. Connected as the migration role
-    (DATABASE_URL_MIGRATE; the application role cannot delete rows there), run
+  - Encryption sentinel: it holds no secret and is checked after every other
+    value, so this error means every other value decrypted. Connected as the
+    migration role (DATABASE_URL_MIGRATE), run
       DELETE FROM system_settings WHERE key = 'encryption_sentinel'
-    The next serve or worker start writes a new one under SSO_ENCRYPTION_KEY.
+    then start a serve or worker, which writes a new one under
+    SSO_ENCRYPTION_KEY, and run this command again. Its system_settings count is
+    0 when no sentinel is stored.
 
 Requires both SSO_ENCRYPTION_KEY and SSO_ENCRYPTION_KEY_PREVIOUS to be set.
 

@@ -58,6 +58,36 @@ func TestSentinel_RejectsValueWithOtherAssociatedData(t *testing.T) {
 	}
 }
 
+// TestSentinel_StoredFormat pins the format of a stored sentinel: AES-256-GCM
+// with associated data "encryption_sentinel". A change would make every stored
+// sentinel undecryptable, and serve and worker would refuse to start.
+func TestSentinel_StoredFormat(t *testing.T) {
+	t.Parallel()
+	key := testKey(t)
+	value, err := EncryptSentinel(key)
+	if err != nil {
+		t.Fatalf("EncryptSentinel: %v", err)
+	}
+	if _, err := Decrypt(key, value, []byte("encryption_sentinel")); err != nil {
+		t.Errorf("sentinel does not decrypt with associated data %q: %v", "encryption_sentinel", err)
+	}
+	stored, err := Encrypt(key, []byte("any content"), []byte("encryption_sentinel"))
+	if err != nil {
+		t.Fatalf("Encrypt: %v", err)
+	}
+	if err := DecryptSentinel(key, [32]byte{}, stored); err != nil {
+		t.Errorf("DecryptSentinel rejects a value with associated data %q: %v", "encryption_sentinel", err)
+	}
+}
+
+func TestSentinel_RejectsTruncatedValue(t *testing.T) {
+	t.Parallel()
+	key := testKey(t)
+	if err := DecryptSentinel(key, testKey(t), []byte{1, 2, 3}); err == nil {
+		t.Error("DecryptSentinel accepted a value shorter than a nonce")
+	}
+}
+
 func TestSentinel_EncryptionsDiffer(t *testing.T) {
 	t.Parallel()
 	key := testKey(t)

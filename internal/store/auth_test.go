@@ -327,12 +327,7 @@ func TestConsumeRefreshToken_ConcurrentUse(t *testing.T) {
 		consumed, err := s.ConsumeRefreshToken(ctx, oldJTI, newJTI, user.ID, 1, expires)
 		done <- consumeResult{consumed, err}
 	}()
-	select {
-	case r := <-done:
-		t.Fatalf("ConsumeRefreshToken returned (%v, %v) before waiting on the row lock", r.consumed, r.err)
-	default:
-	}
-	waitForLockWait(t, s, ctx, "MarkRefreshTokenUsedIfUnused")
+	s.WaitForLockWait(t, ctx, "MarkRefreshTokenUsedIfUnused", finished)
 
 	otherJTI := uuid.New()
 	if _, err := tx.ExecContext(ctx,

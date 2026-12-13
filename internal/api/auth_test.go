@@ -812,29 +812,6 @@ func mustGetRefreshToken(t *testing.T, ctx context.Context, db *testutil.TestDB,
 	return row
 }
 
-// waitForRefreshTokenLockWait returns once a statement of this test's database whose
-// text holds queryName is waiting for a lock, failing the test after ten seconds.
-func waitForRefreshTokenLockWait(t *testing.T, ctx context.Context, db *testutil.TestDB, queryName string) {
-	t.Helper()
-	deadline := time.Now().Add(10 * time.Second)
-	for {
-		var waiting int
-		if err := db.DB().QueryRowContext(ctx,
-			`SELECT count(*) FROM pg_stat_activity
-			 WHERE datname = current_database() AND pid <> pg_backend_pid()
-			   AND wait_event_type = 'Lock' AND position($1 in query) > 0`, queryName).Scan(&waiting); err != nil {
-			t.Fatalf("read lock waits: %v", err)
-		}
-		if waiting > 0 {
-			return
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("no %s statement waited for a lock within 10s", queryName)
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
-}
-
 // refreshBehindRowLock presents refreshToken to the refresh endpoint while the test
 // holds a row lock on lockedJTI, and returns once the request's update of a refresh
 // token is waiting on that lock. The caller changes rows through tx, commits it,
@@ -856,14 +833,16 @@ func refreshBehindRowLock(t *testing.T, ctx context.Context, db *testutil.TestDB
 	}
 
 	results := make(chan refreshResult, 1)
+	finished := make(chan struct{})
 	request.Go(func() {
+		defer close(finished)
 		res, err := postRefresh(ctx, ts.Client(), ts.URL, refreshToken)
 		if err != nil {
 			t.Errorf("refresh request: %v", err)
 		}
 		results <- res
 	})
-	waitForRefreshTokenLockWait(t, ctx, db, "MarkRefreshTokenUsedIfUnused")
+	db.WaitForLockWait(t, ctx, "MarkRefreshTokenUsedIfUnused", finished)
 	return tx, results
 }
 

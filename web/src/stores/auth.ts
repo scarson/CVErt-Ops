@@ -27,6 +27,7 @@ export interface StepResult {
 
 const ACTIVE_ORG_KEY = 'activeOrgId'
 const SIGN_IN_EXPIRED_NOTICE = 'Your sign-in session expired. Sign in again.'
+const PASSWORD_RESET_REQUIRED_NOTICE = 'An administrator requires a new password. Sign in to set one.'
 
 export const useAuthStore = defineStore('auth', () => {
   const user = ref<User | null>(null)
@@ -268,6 +269,19 @@ export const useAuthStore = defineStore('auth', () => {
     return { success: true }
   }
 
+  // Ends a full session whose user must set a new password. An administrator's
+  // forced reset also invalidates the user's sessions, so the server refuses a
+  // password change from this one; signing in again offers the password change
+  // as a sign-in step. Local state is cleared even when logout fails.
+  async function endSessionForPasswordReset() {
+    await logout()
+    clearAuth()
+    // The session is known to be over: the next navigation must not load the
+    // user again, which would repeat this if logout left the cookies in place.
+    sessionChecked.value = true
+    signInNotice.value = PASSWORD_RESET_REQUIRED_NOTICE
+  }
+
   function clearAuth() {
     user.value = null
     activeOrgId.value = null
@@ -301,6 +315,7 @@ export const useAuthStore = defineStore('auth', () => {
     resetPassword,
     verifyEmail,
     logout,
+    endSessionForPasswordReset,
     clearAuth,
   }
 })

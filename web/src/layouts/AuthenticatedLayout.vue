@@ -12,6 +12,7 @@ import {
   SheetTitle,
 } from '@/components/ui/sheet'
 import AppSidebar from '@/components/AppSidebar.vue'
+import OrgSuspendedBanner from '@/components/OrgSuspendedBanner.vue'
 
 const route = useRoute()
 const mobileOpen = ref(false)
@@ -56,6 +57,8 @@ watch(() => route.path, () => {
         </Sheet>
         <span class="ml-2 text-sm font-semibold">CVErt Ops</span>
       </header>
+
+      <OrgSuspendedBanner />
 
       <!-- Main content -->
       <main id="main-content" class="flex-1 overflow-y-auto p-4 md:p-6">

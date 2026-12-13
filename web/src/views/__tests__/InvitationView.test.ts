@@ -166,7 +166,7 @@ describe('InvitationView', () => {
         is_site_admin: false,
         force_password_reset: false,
         has_password: true,
-        orgs: [{ org_id: 'org-old', name: 'Old Org', role: 'admin' }],
+        orgs: [{ org_id: 'org-old', name: 'Old Org', role: 'admin', suspended: false }],
       }
       auth.setActiveOrg('org-old')
 
@@ -186,8 +186,8 @@ describe('InvitationView', () => {
           force_password_reset: false,
           has_password: true,
           orgs: [
-            { org_id: 'org-old', name: 'Old Org', role: 'admin' },
-            { org_id: 'org-new', name: 'Acme Corp', role: 'member' },
+            { org_id: 'org-old', name: 'Old Org', role: 'admin', suspended: false },
+            { org_id: 'org-new', name: 'Acme Corp', role: 'member', suspended: false },
           ],
         }
         return true

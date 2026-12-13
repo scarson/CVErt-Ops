@@ -1,0 +1,141 @@
+// ABOUTME: Tests for the AdminOrgsView suspend toggle: suspending asks for confirmation first,
+// ABOUTME: and unsuspending is sent at once.
+
+import { describe, it, expect, vi, beforeEach } from 'vitest'
+import { mount, flushPromises } from '@vue/test-utils'
+
+// vi.mock factories are hoisted above the file's other statements, so what they use is too.
+const { mockGet, mockPatch, passthrough } = vi.hoisted(() => ({
+  mockGet: vi.fn<(...args: unknown[]) => unknown>(),
+  mockPatch: vi.fn<(...args: unknown[]) => unknown>(),
+  passthrough: { template: '<div><slot /></div>' },
+}))
+
+vi.mock('@/lib/api/client', () => ({
+  default: {
+    GET: (...args: unknown[]) => mockGet(...args),
+    PATCH: (...args: unknown[]) => mockPatch(...args),
+  },
+}))
+
+vi.mock('vue-sonner', () => ({
+  toast: { success: vi.fn<(m: string) => void>(), error: vi.fn<(m: string) => void>() },
+}))
+
+vi.mock('@/components/ui/button', () => ({
+  Button: {
+    name: 'Button',
+    props: ['variant', 'size', 'disabled'],
+    emits: ['click'],
+    template: '<button :disabled="disabled" @click="$emit(\'click\')"><slot /></button>',
+  },
+}))
+
+vi.mock('@/components/ui/badge', () => ({
+  Badge: { name: 'Badge', props: ['variant'], template: '<span><slot /></span>' },
+}))
+
+vi.mock('@/components/ui/table', () => ({
+  Table: passthrough,
+  TableBody: passthrough,
+  TableCell: passthrough,
+  TableHead: passthrough,
+  TableHeader: passthrough,
+  TableRow: passthrough,
+}))
+
+vi.mock('@/components/ui/select', () => ({
+  Select: passthrough,
+  SelectContent: passthrough,
+  SelectItem: passthrough,
+  SelectTrigger: passthrough,
+  SelectValue: { template: '<span />' },
+}))
+
+// The dialog renders its content only while open, as the real one does.
+vi.mock('@/components/ui/alert-dialog', () => ({
+  AlertDialog: { props: ['open'], template: '<div v-if="open" data-testid="dialog"><slot /></div>' },
+  AlertDialogContent: passthrough,
+  AlertDialogHeader: passthrough,
+  AlertDialogFooter: passthrough,
+  AlertDialogTitle: passthrough,
+  AlertDialogDescription: passthrough,
+  AlertDialogCancel: {
+    emits: ['click'],
+    template: '<button data-testid="dialog-cancel" @click="$emit(\'click\')"><slot /></button>',
+  },
+}))
+
+vi.mock('lucide-vue-next', () => ({
+  Loader2: { template: '<span />' },
+}))
+
+import AdminOrgsView from '../AdminOrgsView.vue'
+
+function listResponse(suspendedAt: string | null) {
+  return {
+    data: {
+      items: [
+        { id: 'org-1', name: 'Acme Corp', tier: 'free', suspended_at: suspendedAt, created_at: '2026-01-01T00:00:00Z' },
+      ],
+    },
+    error: undefined,
+  }
+}
+
+function buttonWithText(wrapper: ReturnType<typeof mount>, text: string) {
+  const button = wrapper.findAll('button').find((b) => b.text() === text)
+  if (!button) throw new Error(`no button "${text}"`)
+  return button
+}
+
+describe('AdminOrgsView suspend toggle', () => {
+  beforeEach(() => {
+    mockGet.mockReset()
+    mockPatch.mockReset()
+  })
+
+  it('asks for confirmation before suspending, and suspends on confirm', async () => {
+    mockGet.mockResolvedValue(listResponse(null))
+    mockPatch.mockResolvedValue({ data: { suspended_at: '2026-12-13T00:00:00Z' }, error: undefined })
+    const wrapper = mount(AdminOrgsView)
+    await flushPromises()
+
+    await buttonWithText(wrapper, 'Suspend').trigger('click')
+    expect(mockPatch).not.toHaveBeenCalled()
+    const dialog = wrapper.get('[data-testid="dialog"]')
+    expect(dialog.text()).toContain('Acme Corp')
+    expect(dialog.text()).toContain('no alerts are evaluated')
+
+    await wrapper.get('[data-testid="confirm-suspend-btn"]').trigger('click')
+    await flushPromises()
+    expect(mockPatch).toHaveBeenCalledTimes(1)
+    expect(mockPatch.mock.calls[0]![1]).toMatchObject({ body: { suspend: true } })
+    expect(wrapper.find('[data-testid="dialog"]').exists()).toBe(false)
+  })
+
+  it('sends nothing when the confirmation is cancelled', async () => {
+    mockGet.mockResolvedValue(listResponse(null))
+    const wrapper = mount(AdminOrgsView)
+    await flushPromises()
+
+    await buttonWithText(wrapper, 'Suspend').trigger('click')
+    await wrapper.get('[data-testid="dialog-cancel"]').trigger('click')
+    await flushPromises()
+    expect(mockPatch).not.toHaveBeenCalled()
+    expect(wrapper.find('[data-testid="dialog"]').exists()).toBe(false)
+  })
+
+  it('unsuspends without a confirmation', async () => {
+    mockGet.mockResolvedValue(listResponse('2026-12-13T00:00:00Z'))
+    mockPatch.mockResolvedValue({ data: { suspended_at: null }, error: undefined })
+    const wrapper = mount(AdminOrgsView)
+    await flushPromises()
+
+    await buttonWithText(wrapper, 'Unsuspend').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="dialog"]').exists()).toBe(false)
+    expect(mockPatch).toHaveBeenCalledTimes(1)
+    expect(mockPatch.mock.calls[0]![1]).toMatchObject({ body: { suspend: false } })
+  })
+})

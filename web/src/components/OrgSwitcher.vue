@@ -26,6 +26,7 @@ const auth = useAuthStore()
         <span class="truncate">
           {{ auth.activeOrg?.name ?? 'Select org' }}
         </span>
+        <span v-if="auth.activeOrg?.suspended" class="ml-1 shrink-0 text-xs text-destructive">Suspended</span>
         <ChevronsUpDown class="ml-1 size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
       </button>
     </DropdownMenuTrigger>
@@ -39,6 +40,7 @@ const auth = useAuthStore()
         @click="auth.setActiveOrg(org.org_id)"
       >
         <span class="truncate">{{ org.name }}</span>
+        <span v-if="org.suspended" class="ml-2 shrink-0 text-xs text-destructive">Suspended</span>
         <Check
           v-if="auth.activeOrgId === org.org_id"
           class="ml-2 size-4 shrink-0"

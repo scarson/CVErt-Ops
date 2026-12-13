@@ -74,10 +74,10 @@ describe('auth store', () => {
         is_site_admin: false,
         force_password_reset: false,
         has_password: true,
-        orgs: [{ org_id: orgId, name: 'My Org', role: 'admin' }],
+        orgs: [{ org_id: orgId, name: 'My Org', role: 'admin', suspended: false }],
       }
       auth.setActiveOrg(orgId)
-      expect(auth.activeOrg).toEqual({ org_id: orgId, name: 'My Org', role: 'admin' })
+      expect(auth.activeOrg).toEqual({ org_id: orgId, name: 'My Org', role: 'admin', suspended: false })
     })
 
     it('returns null when activeOrgId does not match any user org', () => {
@@ -89,7 +89,7 @@ describe('auth store', () => {
         is_site_admin: false,
         force_password_reset: false,
         has_password: true,
-        orgs: [{ org_id: 'org-a', name: 'Org A', role: 'member' }],
+        orgs: [{ org_id: 'org-a', name: 'Org A', role: 'member', suspended: false }],
       }
       auth.setActiveOrg('nonexistent-org')
       expect(auth.activeOrg).toBeNull()
@@ -124,7 +124,7 @@ describe('auth store', () => {
         email: 'test@example.com',
         display_name: 'Test User',
         is_site_admin: false,
-        orgs: [{ org_id: 'org-1', name: 'Org One', role: 'owner' }],
+        orgs: [{ org_id: 'org-1', name: 'Org One', role: 'owner', suspended: false }],
       }
       vi.mocked(client.GET).mockResolvedValue({
         data: meData,
@@ -160,7 +160,7 @@ describe('auth store', () => {
         email: 'test@example.com',
         display_name: 'Test',
         is_site_admin: false,
-        orgs: [{ org_id: 'only-org', name: 'Only Org', role: 'admin' }],
+        orgs: [{ org_id: 'only-org', name: 'Only Org', role: 'admin', suspended: false }],
       }
       vi.mocked(client.GET).mockResolvedValue({
         data: meData,
@@ -182,8 +182,8 @@ describe('auth store', () => {
         display_name: 'Test',
         is_site_admin: false,
         orgs: [
-          { org_id: 'org-1', name: 'Org One', role: 'admin' },
-          { org_id: 'org-2', name: 'Org Two', role: 'member' },
+          { org_id: 'org-1', name: 'Org One', role: 'admin', suspended: false },
+          { org_id: 'org-2', name: 'Org Two', role: 'member', suspended: false },
         ],
       }
       vi.mocked(client.GET).mockResolvedValue({
@@ -205,7 +205,7 @@ describe('auth store', () => {
         email: 'test@example.com',
         display_name: 'Test',
         is_site_admin: false,
-        orgs: [{ org_id: 'current-org', name: 'Current', role: 'admin' }],
+        orgs: [{ org_id: 'current-org', name: 'Current', role: 'admin', suspended: false }],
       }
       vi.mocked(client.GET).mockResolvedValue({
         data: meData,
@@ -229,8 +229,8 @@ describe('auth store', () => {
         display_name: 'Test',
         is_site_admin: false,
         orgs: [
-          { org_id: 'org-1', name: 'Org One', role: 'admin' },
-          { org_id: 'org-2', name: 'Org Two', role: 'member' },
+          { org_id: 'org-1', name: 'Org One', role: 'admin', suspended: false },
+          { org_id: 'org-2', name: 'Org Two', role: 'member', suspended: false },
         ],
       }
       vi.mocked(client.GET).mockResolvedValue({
@@ -308,7 +308,7 @@ describe('auth store', () => {
         email: 'test@example.com',
         display_name: 'Test',
         is_site_admin: false,
-        orgs: [{ org_id: 'org-1', name: 'Org One', role: 'admin' }],
+        orgs: [{ org_id: 'org-1', name: 'Org One', role: 'admin', suspended: false }],
       }
       vi.mocked(client.POST).mockResolvedValue({
         data: undefined,

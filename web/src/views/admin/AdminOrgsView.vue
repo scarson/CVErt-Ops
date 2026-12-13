@@ -21,6 +21,15 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@/components/ui/select'
+import {
+  AlertDialog,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from '@/components/ui/alert-dialog'
 import { Loader2 } from 'lucide-vue-next'
 import { toast } from 'vue-sonner'
 
@@ -90,8 +99,31 @@ async function changeTier(orgId: string, tier: string) {
   }
 }
 
-async function toggleSuspend(org: OrgEntry) {
-  const suspend = !org.suspended_at
+// The org a suspend confirmation is open for, or null when none is.
+const suspendTarget = ref<OrgEntry | null>(null)
+const suspending = ref(false)
+
+// Suspending asks for confirmation first; unsuspending is sent at once.
+function onSuspendToggle(org: OrgEntry) {
+  if (org.suspended_at) {
+    void setSuspended(org, false)
+  } else {
+    suspendTarget.value = org
+  }
+}
+
+async function confirmSuspend() {
+  if (!suspendTarget.value) return
+  suspending.value = true
+  try {
+    await setSuspended(suspendTarget.value, true)
+  } finally {
+    suspending.value = false
+    suspendTarget.value = null
+  }
+}
+
+async function setSuspended(org: OrgEntry, suspend: boolean) {
   try {
     const { data, error: fetchError } = await client.PATCH('/admin/orgs/{org_id}', {
       params: { path: { org_id: org.id } },
@@ -175,7 +207,7 @@ onMounted(fetchOrgs)
             </TableCell>
             <TableCell class="text-muted-foreground">{{ formatDate(org.created_at) }}</TableCell>
             <TableCell>
-              <Button variant="outline" size="sm" @click="toggleSuspend(org)">
+              <Button variant="outline" size="sm" @click="onSuspendToggle(org)">
                 {{ org.suspended_at ? 'Unsuspend' : 'Suspend' }}
               </Button>
             </TableCell>
@@ -190,5 +222,30 @@ onMounted(fetchOrgs)
         </Button>
       </div>
     </div>
+
+    <AlertDialog :open="suspendTarget !== null" @update:open="(open) => { if (!open) suspendTarget = null }">
+      <AlertDialogContent>
+        <AlertDialogHeader>
+          <AlertDialogTitle>Suspend {{ suspendTarget?.name }}</AlertDialogTitle>
+          <AlertDialogDescription>
+            While it is suspended, its members, API keys and SCIM provisioning are refused, no alerts are
+            evaluated, due notifications are cancelled and scheduled reports are skipped. Unsuspending
+            restores access but does not raise alerts or send reports missed in the meantime; cancelled
+            notifications can be resent from the org's delivery log.
+          </AlertDialogDescription>
+        </AlertDialogHeader>
+        <AlertDialogFooter>
+          <AlertDialogCancel :disabled="suspending" @click="suspendTarget = null">Cancel</AlertDialogCancel>
+          <Button
+            data-testid="confirm-suspend-btn"
+            variant="destructive"
+            :disabled="suspending"
+            @click="confirmSuspend"
+          >
+            {{ suspending ? 'Suspending...' : 'Suspend' }}
+          </Button>
+        </AlertDialogFooter>
+      </AlertDialogContent>
+    </AlertDialog>
   </div>
 </template>

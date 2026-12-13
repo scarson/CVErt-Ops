@@ -228,10 +228,10 @@ onMounted(fetchOrgs)
         <AlertDialogHeader>
           <AlertDialogTitle>Suspend {{ suspendTarget?.name }}</AlertDialogTitle>
           <AlertDialogDescription>
-            While it is suspended, its members, API keys and SCIM provisioning are refused, no alerts are
-            evaluated, due notifications are cancelled and scheduled reports are skipped. Unsuspending
-            restores access but does not raise alerts or send reports missed in the meantime; cancelled
-            notifications can be resent from the org's delivery log.
+            While it is suspended, its members, API keys and SCIM provisioning are refused. Alerts raised
+            during the suspension are kept in the org's alert list, but no notification is sent for them,
+            then or after unsuspend. Notifications already pending are held and sent after unsuspend.
+            Scheduled reports due during the suspension are skipped.
           </AlertDialogDescription>
         </AlertDialogHeader>
         <AlertDialogFooter>

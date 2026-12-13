@@ -105,7 +105,8 @@ describe('AdminOrgsView suspend toggle', () => {
     expect(mockPatch).not.toHaveBeenCalled()
     const dialog = wrapper.get('[data-testid="dialog"]')
     expect(dialog.text()).toContain('Acme Corp')
-    expect(dialog.text()).toContain('no alerts are evaluated')
+    expect(dialog.text()).toContain('no notification is sent for them')
+    expect(dialog.text()).toContain('held and sent after unsuspend')
 
     await wrapper.get('[data-testid="confirm-suspend-btn"]').trigger('click')
     await flushPromises()

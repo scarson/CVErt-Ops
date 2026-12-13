@@ -608,6 +608,10 @@ func TestAdminForcePasswordReset_AdminTargetsAdmin(t *testing.T) {
 	}
 }
 
+// A forced reset is refused on an account with no password, so
+// force_password_reset is set only on accounts that have one. signInSteps
+// relies on this: it adds the password_reset step whenever the flag is set,
+// with no special case for accounts that sign in only through a provider.
 func TestAdminForcePasswordReset_OAuthOnlyAccount(t *testing.T) {
 	t.Parallel()
 	db := testutil.NewTestDB(t)
@@ -630,6 +634,23 @@ func TestAdminForcePasswordReset_OAuthOnlyAccount(t *testing.T) {
 	defer resp.Body.Close() //nolint:errcheck,gosec
 	if resp.StatusCode != http.StatusBadRequest {
 		t.Fatalf("OAuth-only account: got %d, want 400", resp.StatusCode)
+	}
+	var problem struct {
+		Detail string `json:"detail"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&problem); err != nil {
+		t.Fatalf("decode problem: %v", err)
+	}
+	if problem.Detail != noNativeIdentityProblem {
+		t.Errorf("detail = %q, want %q", problem.Detail, noNativeIdentityProblem)
+	}
+
+	user, err := srv.store.GetUserByID(ctx, actors.memberID)
+	if err != nil {
+		t.Fatalf("GetUserByID: %v", err)
+	}
+	if user.ForcePasswordReset {
+		t.Error("force_password_reset should stay false on an OAuth-only account")
 	}
 }
 

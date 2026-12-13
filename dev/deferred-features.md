@@ -380,3 +380,9 @@ Each item says what must be true before it is worth picking up, and where that w
 - *SaaS, an org passing the feed to others (an MSSP to its customers, sharing within an ISAC), or a public feed:* this is republishing to third parties. The likely obligation is attribution, which per-object `external_references` naming the originating advisory largely meets; MSRC's terms and any OSV upstream with an unusual licence need a proper check first. Hosted intelligence vendors leave collections of third-party indicators empty for this reason.
 
 *Pickable when:* a user needs CVErt Ops data in a SIEM or TIP that speaks only TAXII, or SaaS work wants an integration story for security operations teams. For self-hosted, start with the org-scoped alert-events collection; for SaaS or onward sharing, do the per-source licence check first.
+
+## 14. Binding Browser Sessions to the Device (DBSC)
+
+The design spike `dev/plans/2026-12-13-session-device-binding-design.md` compares refresh-token rotation alone, DPoP and Device Bound Session Credentials (DBSC), recommends DBSC and no DPoP, sets out the session design DBSC needs, and lists the decisions for Sam. The prototype against Chrome on the development host is designed in `dev/plans/2026-12-13-dbsc-prototype-design.md`; its results go to `dev/plans/<date>-dbsc-prototype-results.md`.
+
+*Pickable when:* the prototype results are in and Sam has answered the design spike's "Decisions for Sam" table. The next artifact is then an implementation plan.

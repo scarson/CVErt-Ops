@@ -122,7 +122,7 @@ GET /api/v1/admin/doctor
 The doctor checks:
 - Database connectivity and migration status
 - Security header configuration
-- Encryption sentinel integrity (if configured)
+- Encryption key sentinel: `serve` and `worker` write it at startup under `SSO_ENCRYPTION_KEY`; the check fails if it decrypts with neither configured key
 
 All checks should show `pass`. Any `warn` or `fail` status includes a message explaining the issue.
 

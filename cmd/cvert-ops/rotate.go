@@ -1,9 +1,10 @@
 // ABOUTME: CLI subcommand that re-encrypts every encrypted DB column with the current key.
-// ABOUTME: Covers SSO client secrets, TOTP secrets and webhook signing secrets in one transaction.
+// ABOUTME: Covers SSO client secrets, TOTP secrets, webhook signing secrets and the encryption key sentinel in one transaction.
 package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 
@@ -15,6 +16,7 @@ import (
 	"github.com/scarson/cvert-ops/internal/config"
 	"github.com/scarson/cvert-ops/internal/crypto"
 	"github.com/scarson/cvert-ops/internal/notify"
+	"github.com/scarson/cvert-ops/internal/store"
 )
 
 func rotateEncryptionKeyCmd() *cobra.Command {
@@ -28,6 +30,9 @@ that SSO_ENCRYPTION_KEY_PREVIOUS can be removed. The columns covered:
   mfa_credentials.secret_enc                          TOTP secrets
   notification_channels.signing_secret_enc            webhook signing secrets,
   notification_channels.signing_secret_secondary_enc  soft-deleted channels included
+  system_settings.value, key encryption_sentinel      the encryption key sentinel
+                                                      (written by serve and worker
+                                                      at startup, read by doctor)
 
 Each value is decrypted with SSO_ENCRYPTION_KEY or, failing that,
 SSO_ENCRYPTION_KEY_PREVIOUS, and encrypted again with SSO_ENCRYPTION_KEY. All rows
@@ -51,6 +56,14 @@ command again (running it again is always safe):
   - TOTP secret: the user removes TOTP (DELETE /api/v1/auth/mfa/methods/totp)
     and enrolls again, or an org admin resets the user's MFA
     (POST /api/v1/orgs/{org_id}/members/{user_id}/reset-mfa).
+  - Encryption sentinel ("system_settings row encryption_sentinel: decrypt
+    value"): it holds no secret and is decrypted after every other value, so
+    this error means every other value decrypted. Connected as the migration
+    role (DATABASE_URL_MIGRATE), run
+      DELETE FROM system_settings WHERE key = 'encryption_sentinel'
+    then start a serve or worker, which writes a new one under
+    SSO_ENCRYPTION_KEY, and run this command again. Its system_settings count is
+    0 when no sentinel is stored.
 
 Requires both SSO_ENCRYPTION_KEY and SSO_ENCRYPTION_KEY_PREVIOUS to be set.
 
@@ -131,11 +144,13 @@ func runRotateEncryptionKey(cmd *cobra.Command, _ []string) error {
 	slog.Info("encryption key rotation complete",
 		"sso_connections", counts.SSOConnections,
 		"mfa_credentials", counts.MFACredentials,
-		"notification_channels", counts.NotificationChannels)
+		"notification_channels", counts.NotificationChannels,
+		"system_settings", counts.EncryptionSentinel)
 	fmt.Println("Done. Rows re-encrypted:")
 	fmt.Printf("  sso_connections:       %d\n", counts.SSOConnections)
 	fmt.Printf("  mfa_credentials:       %d\n", counts.MFACredentials)
 	fmt.Printf("  notification_channels: %d\n", counts.NotificationChannels)
+	fmt.Printf("  system_settings:       %d (encryption sentinel)\n", counts.EncryptionSentinel)
 	return nil
 }
 
@@ -144,6 +159,9 @@ type reEncryptedCounts struct {
 	SSOConnections       int
 	MFACredentials       int
 	NotificationChannels int
+	// EncryptionSentinel is 1 when the system_settings row of the encryption
+	// sentinel was re-encrypted, 0 when there is none.
+	EncryptionSentinel int
 }
 
 // encryptedTable names a table, the encrypted columns that reEncryptRows writes,
@@ -242,6 +260,10 @@ func reEncryptAllEncryptedColumns(ctx context.Context, pool *pgxpool.Pool, curre
 		}
 		rowsByTable[i] = rows
 	}
+	sentinel, err := readEncryptionSentinel(ctx, tx)
+	if err != nil {
+		return reEncryptedCounts{}, err
+	}
 
 	if afterReads != nil {
 		afterReads()
@@ -254,12 +276,58 @@ func reEncryptAllEncryptedColumns(ctx context.Context, pool *pgxpool.Pool, curre
 		}
 		*table.count(&counts) = len(rowsByTable[i])
 	}
+	if sentinel != nil {
+		if err := reEncryptSentinel(ctx, tx, sentinel, currentKey, previousKey); err != nil {
+			return reEncryptedCounts{}, err
+		}
+		counts.EncryptionSentinel = 1
+	}
 
 	if err := tx.Commit(ctx); err != nil {
 		return reEncryptedCounts{}, fmt.Errorf("commit: %w", err)
 	}
 
 	return counts, nil
+}
+
+// readEncryptionSentinel reads and locks the encryption sentinel's system_settings
+// row. It returns nil when there is none: serve and worker write it at startup.
+func readEncryptionSentinel(ctx context.Context, tx pgx.Tx) ([]byte, error) {
+	var value []byte
+	err := tx.QueryRow(ctx,
+		"SELECT value FROM system_settings WHERE key = $1 FOR NO KEY UPDATE",
+		store.EncryptionSentinelSetting,
+	).Scan(&value)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("query system_settings row %s: %w", store.EncryptionSentinelSetting, err)
+	}
+	return value, nil
+}
+
+// reEncryptSentinel decrypts the sentinel with currentKey or previousKey and
+// writes a new encryption of it under currentKey.
+func reEncryptSentinel(ctx context.Context, tx pgx.Tx, sentinel []byte, currentKey, previousKey [32]byte) error {
+	row := "system_settings row " + store.EncryptionSentinelSetting
+	if err := crypto.DecryptSentinel(currentKey, previousKey, sentinel); err != nil {
+		return fmt.Errorf("%s: decrypt value: %w", row, err)
+	}
+	newSentinel, err := crypto.EncryptSentinel(currentKey)
+	if err != nil {
+		return fmt.Errorf("%s: re-encrypt value: %w", row, err)
+	}
+	tag, err := tx.Exec(ctx,
+		"UPDATE system_settings SET value = $1, updated_at = now() WHERE key = $2",
+		newSentinel, store.EncryptionSentinelSetting)
+	if err != nil {
+		return fmt.Errorf("%s: update: %w", row, err)
+	}
+	if tag.RowsAffected() != 1 {
+		return fmt.Errorf("%s: update: expected 1 row affected, got %d", row, tag.RowsAffected())
+	}
+	return nil
 }
 
 // readEncryptedRows reads and locks every row of table that holds an encrypted value.

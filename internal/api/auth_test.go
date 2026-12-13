@@ -838,29 +838,32 @@ func waitForRefreshTokenLockWait(t *testing.T, ctx context.Context, db *testutil
 // refreshBehindRowLock presents refreshToken to the refresh endpoint while the test
 // holds a row lock on lockedJTI, and returns once the request's update of a refresh
 // token is waiting on that lock. The caller changes rows through tx, commits it,
-// and then receives the request's outcome from the returned channel.
+// and then receives the request's outcome from the returned channel. If the test
+// ends first, cleanup rolls tx back and waits for the request to finish.
 func refreshBehindRowLock(t *testing.T, ctx context.Context, db *testutil.TestDB, ts *httptest.Server, refreshToken string, lockedJTI uuid.UUID) (*sql.Tx, <-chan refreshResult) {
 	t.Helper()
 	tx, err := db.DB().BeginTx(ctx, nil)
 	if err != nil {
 		t.Fatalf("begin lock transaction: %v", err)
 	}
-	t.Cleanup(func() { _ = tx.Rollback() })
+	var request sync.WaitGroup
+	t.Cleanup(func() {
+		_ = tx.Rollback()
+		request.Wait()
+	})
 	if _, err := tx.ExecContext(ctx, "SELECT jti FROM refresh_tokens WHERE jti = $1 FOR UPDATE", lockedJTI); err != nil {
 		t.Fatalf("lock refresh token row: %v", err)
 	}
 
 	results := make(chan refreshResult, 1)
-	go func() {
+	request.Go(func() {
 		res, err := postRefresh(ctx, ts.Client(), ts.URL, refreshToken)
 		if err != nil {
 			t.Errorf("refresh request: %v", err)
 		}
 		results <- res
-	}()
-	// Both the consume's conditional update and the unconditional mark-used update
-	// have names starting with MarkRefreshTokenUsed.
-	waitForRefreshTokenLockWait(t, ctx, db, "MarkRefreshTokenUsed")
+	})
+	waitForRefreshTokenLockWait(t, ctx, db, "MarkRefreshTokenUsedIfUnused")
 	return tx, results
 }
 
@@ -931,27 +934,27 @@ func TestRefreshConcurrentSameToken(t *testing.T) {
 		conn.Release()
 	}
 
-	var ready sync.WaitGroup
+	var ready, requests sync.WaitGroup
 	ready.Add(2)
 	start := make(chan struct{})
-	results := make(chan refreshResult, 2)
-	for _, client := range clients {
-		go func() {
+	results := make([]refreshResult, len(clients))
+	for i, client := range clients {
+		requests.Go(func() {
 			ready.Done()
 			<-start
 			res, err := postRefresh(ctx, client, ts.URL, tokenA)
 			if err != nil {
 				t.Errorf("refresh request: %v", err)
 			}
-			results <- res
-		}()
+			results[i] = res
+		})
 	}
 	ready.Wait()
 	close(start)
+	requests.Wait()
 
 	issued := map[uuid.UUID]bool{}
-	for range 2 {
-		res := <-results
+	for _, res := range results {
 		if res.status != http.StatusOK {
 			t.Fatalf("concurrent refresh: got %d, want 200", res.status)
 		}

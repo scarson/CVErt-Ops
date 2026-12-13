@@ -587,23 +587,7 @@ func (srv *Server) refreshHandler(ctx context.Context, input *refreshInput) (*re
 	}
 
 	if stored.UsedAt.Valid {
-		if time.Since(stored.UsedAt.Time) <= gracePeriod {
-			// Grace window: concurrent-tab scenario — re-issue based on the replacement.
-			return srv.refreshGrace(ctx, stored, secret)
-		}
-		// Outside grace window: token reuse without grace → treat as theft.
-		if _, incrErr := srv.store.IncrementTokenVersion(ctx, stored.UserID); incrErr != nil {
-			slog.ErrorContext(ctx, "refresh: increment token version on theft", "error", incrErr)
-		}
-		if srv.eventWriter != nil {
-			srv.eventWriter.Write(ctx, secure.Event{
-				Type:     secure.EventAuthTokenReuseDetected,
-				Severity: secure.SeverityCritical,
-				ActorIP:  clientIP(ctx),
-				UserID:   &stored.UserID,
-			})
-		}
-		return nil, huma.Error401Unauthorized("refresh token already used")
+		return srv.refreshUsedToken(ctx, stored, secret)
 	}
 
 	// Normal path: token not yet used.
@@ -617,7 +601,49 @@ func (srv *Server) refreshHandler(ctx context.Context, input *refreshInput) (*re
 		return nil, huma.Error401Unauthorized("session invalidated")
 	}
 
-	return srv.issueRefreshPair(ctx, user, stored.Jti, secret)
+	out, consumed, err := srv.issueRefreshPair(ctx, user, stored.Jti, secret)
+	if err != nil || consumed {
+		return out, err
+	}
+
+	// Another request consumed the token after this one read it as unused: the
+	// request is a reuse of a used token, decided on the row as it is now.
+	stored, err = srv.store.GetRefreshToken(ctx, claims.JTI)
+	if err != nil {
+		slog.ErrorContext(ctx, "refresh: re-read consumed token", "error", err)
+		return nil, huma.Error500InternalServerError("internal error")
+	}
+	if stored == nil {
+		return nil, huma.Error401Unauthorized("unknown refresh token")
+	}
+	if !stored.UsedAt.Valid {
+		slog.ErrorContext(ctx, "refresh: token reported not consumable is stored as unused")
+		return nil, huma.Error500InternalServerError("internal error")
+	}
+	return srv.refreshUsedToken(ctx, stored, secret)
+}
+
+// refreshUsedToken handles a presented token that was already used: inside the
+// 60-second grace window it advances to the token's replacement; after it, the reuse
+// is treated as theft and every session of the user is revoked.
+func (srv *Server) refreshUsedToken(ctx context.Context, stored *generated.RefreshToken, secret []byte) (*refreshOutput, error) {
+	if time.Since(stored.UsedAt.Time) <= gracePeriod {
+		// Grace window: concurrent-tab scenario — re-issue based on the replacement.
+		return srv.refreshGrace(ctx, stored, secret)
+	}
+	// Outside grace window: token reuse without grace → treat as theft.
+	if _, incrErr := srv.store.IncrementTokenVersion(ctx, stored.UserID); incrErr != nil {
+		slog.ErrorContext(ctx, "refresh: increment token version on theft", "error", incrErr)
+	}
+	if srv.eventWriter != nil {
+		srv.eventWriter.Write(ctx, secure.Event{
+			Type:     secure.EventAuthTokenReuseDetected,
+			Severity: secure.SeverityCritical,
+			ActorIP:  clientIP(ctx),
+			UserID:   &stored.UserID,
+		})
+	}
+	return nil, huma.Error401Unauthorized("refresh token already used")
 }
 
 // refreshGrace handles re-issue within the 60-second grace window.
@@ -643,31 +669,43 @@ func (srv *Server) refreshGrace(ctx context.Context, orig *generated.RefreshToke
 		return nil, huma.Error401Unauthorized("session invalidated")
 	}
 	// Advance the chain: consume token B, issue token C.
-	return srv.issueRefreshPair(ctx, user, tokenB.Jti, secret)
+	out, consumed, err := srv.issueRefreshPair(ctx, user, tokenB.Jti, secret)
+	if err != nil {
+		return nil, err
+	}
+	if !consumed {
+		// Another request consumed token B first, so orig has no usable replacement.
+		return nil, huma.Error401Unauthorized("refresh token invalid")
+	}
+	return out, nil
 }
 
-// issueRefreshPair issues a new access + refresh JWT pair and marks oldJTI as used.
-func (srv *Server) issueRefreshPair(ctx context.Context, user *generated.User, oldJTI uuid.UUID, secret []byte) (*refreshOutput, error) {
+// issueRefreshPair signs a new access + refresh JWT pair, then consumes oldJTI: it
+// stores the new refresh token and marks oldJTI used by it, in one transaction.
+// consumed is false, with no output and no error, when oldJTI was already used or
+// does not exist; nothing was stored and the caller must not issue cookies. Any
+// error answers 500, so a token whose consume was not confirmed is never handed out.
+func (srv *Server) issueRefreshPair(ctx context.Context, user *generated.User, oldJTI uuid.UUID, secret []byte) (out *refreshOutput, consumed bool, err error) {
 	newJTI := uuid.New()
 	accessToken, err := auth.IssueAccessToken(secret, user.ID, int(user.TokenVersion), accessTokenTTL)
 	if err != nil {
 		slog.ErrorContext(ctx, "refresh: issue access token", "error", err)
-		return nil, huma.Error500InternalServerError("internal error")
+		return nil, false, huma.Error500InternalServerError("internal error")
 	}
 	refreshToken, err := auth.IssueRefreshToken(secret, user.ID, int(user.TokenVersion), newJTI, refreshTokenTTL)
 	if err != nil {
 		slog.ErrorContext(ctx, "refresh: issue refresh token", "error", err)
-		return nil, huma.Error500InternalServerError("internal error")
+		return nil, false, huma.Error500InternalServerError("internal error")
 	}
-	if err := srv.store.CreateRefreshToken(ctx, newJTI, user.ID, int(user.TokenVersion), time.Now().Add(refreshTokenTTL)); err != nil {
-		slog.ErrorContext(ctx, "refresh: create new token", "error", err)
-		return nil, huma.Error500InternalServerError("internal error")
+	consumed, err = srv.store.ConsumeRefreshToken(ctx, oldJTI, newJTI, user.ID, int(user.TokenVersion), time.Now().Add(refreshTokenTTL))
+	if err != nil {
+		slog.ErrorContext(ctx, "refresh: consume old token", "error", err)
+		return nil, false, huma.Error500InternalServerError("internal error")
 	}
-	if err := srv.store.MarkRefreshTokenUsed(ctx, oldJTI, newJTI); err != nil {
-		slog.ErrorContext(ctx, "refresh: mark old token used", "error", err)
-		return nil, huma.Error500InternalServerError("internal error")
+	if !consumed {
+		return nil, false, nil
 	}
-	return &refreshOutput{SetCookie: authCookies(accessToken, refreshToken, srv.cfg.CookieSecure)}, nil
+	return &refreshOutput{SetCookie: authCookies(accessToken, refreshToken, srv.cfg.CookieSecure)}, true, nil
 }
 
 // ── Logout ────────────────────────────────────────────────────────────────────

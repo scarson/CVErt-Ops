@@ -720,6 +720,71 @@ func TestGroupMapping_SetNotificationGroup(t *testing.T) {
 	}
 }
 
+// TestGroupMapping_SetNotificationGroup_SkipsNonMembers verifies that mapping a
+// SCIM group to a notification group adds only the SCIM group's members who
+// belong to the org. A SCIM client can store any user ID in a SCIM group; a user
+// of another org must not reach the notification group, whose member list
+// shows emails.
+func TestGroupMapping_SetNotificationGroup_SkipsNonMembers(t *testing.T) {
+	t.Parallel()
+	env := newSCIMAdminEnv(t)
+	ctx := context.Background()
+	env.createSSOForSCIM(t)
+
+	createResp := doSCIMConfigCreate(t, env.ts, env.token, env.orgID.String())
+	defer createResp.Body.Close() //nolint:errcheck,gosec // G104
+	if createResp.StatusCode != http.StatusCreated {
+		b, _ := io.ReadAll(createResp.Body)
+		t.Fatalf("create config: got %d. Body: %s", createResp.StatusCode, b)
+	}
+
+	notifGroup := env.db.MustCreateGroup(t, ctx, env.orgID, "Security Team", "Security notifications")
+	scimGroup, err := env.db.CreateSCIMGroup(ctx, env.orgID, nil, "Security")
+	if err != nil {
+		t.Fatalf("create scim group: %v", err)
+	}
+
+	memberReg := doRegister(t, ctx, env.ts, "scim-skip-member@example.com", "test-password-1234")
+	memberID := mustParseUUID(t, memberReg.UserID)
+	if err := env.db.CreateOrgMember(ctx, env.orgID, memberID, "viewer"); err != nil {
+		t.Fatalf("create org member: %v", err)
+	}
+	// The outsider registers their own org and never joins this one.
+	outsiderReg := doRegister(t, ctx, env.ts, "scim-skip-outsider@example.com", "test-password-1234")
+	outsiderID := mustParseUUID(t, outsiderReg.UserID)
+	for _, id := range []uuid.UUID{memberID, outsiderID} {
+		if err := env.db.AddSCIMGroupMember(ctx, scimGroup.ID, id, env.orgID); err != nil {
+			t.Fatalf("add scim group member %s: %v", id, err)
+		}
+	}
+
+	body := `{"mapped_group_id":"` + notifGroup.ID.String() + `"}`
+	resp := doSCIMGroupMappingPatch(t, env.ts, env.token, env.orgID.String(),
+		scimGroup.ID.String(), body)
+	defer resp.Body.Close() //nolint:errcheck,gosec // G104
+	if resp.StatusCode != http.StatusOK {
+		b, _ := io.ReadAll(resp.Body)
+		t.Fatalf("set group mapping: got %d, want 200. Body: %s", resp.StatusCode, b)
+	}
+
+	members, err := env.db.ListGroupMembers(ctx, env.orgID, notifGroup.ID)
+	if err != nil {
+		t.Fatalf("list group members: %v", err)
+	}
+	if len(members) != 1 || members[0].UserID != memberID {
+		t.Errorf("notification group members = %+v, want only the org member", members)
+	}
+	var outsiderRows int
+	if err := env.db.DB().QueryRowContext(ctx,
+		`SELECT COUNT(*) FROM group_members WHERE group_id = $1 AND user_id = $2`,
+		notifGroup.ID, outsiderID).Scan(&outsiderRows); err != nil {
+		t.Fatalf("count outsider rows: %v", err)
+	}
+	if outsiderRows != 0 {
+		t.Errorf("outsider group_members rows = %d, want 0", outsiderRows)
+	}
+}
+
 // TestGroupMapping_ClearNotificationGroup verifies that mapped_group_id null
 // clears the notification group mapping and removes the SCIM group's members
 // from that notification group.

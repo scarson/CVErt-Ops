@@ -202,6 +202,74 @@ func TestAddGroupMember_Eligibility(t *testing.T) {
 	}
 }
 
+// TestAddGroupMemberSCIMManaged_RequiresOrgMembership verifies that the SCIM
+// notification-group sync adds only members of the group's org: a user of
+// another org and an unknown user ID are skipped without error.
+func TestAddGroupMemberSCIMManaged_RequiresOrgMembership(t *testing.T) {
+	t.Parallel()
+	s := testutil.NewTestDB(t)
+	ctx := context.Background()
+
+	org := s.MustCreateOrg(t, ctx, "GroupSCIMEligOrg")
+	otherOrg := s.MustCreateOrg(t, ctx, "GroupSCIMEligOtherOrg")
+	grp := s.MustCreateGroup(t, ctx, org.ID, "SCIM Elig Team", "")
+
+	member := s.MustCreateUser(t, ctx, "scim-elig-member@example.com", "SCIMEligMember", "", 0)
+	if err := s.CreateOrgMember(ctx, org.ID, member.ID, "member"); err != nil {
+		t.Fatalf("CreateOrgMember(member): %v", err)
+	}
+	outsider := s.MustCreateUser(t, ctx, "scim-elig-outsider@example.com", "SCIMEligOutsider", "", 0)
+	if err := s.CreateOrgMember(ctx, otherOrg.ID, outsider.ID, "owner"); err != nil {
+		t.Fatalf("CreateOrgMember(outsider): %v", err)
+	}
+
+	for _, userID := range []uuid.UUID{member.ID, outsider.ID, uuid.New()} {
+		if err := s.AppStore.AddGroupMemberSCIMManaged(ctx, grp.ID, userID, org.ID); err != nil {
+			t.Fatalf("AddGroupMemberSCIMManaged(%s): %v", userID, err)
+		}
+	}
+
+	members, err := s.ListGroupMembers(ctx, org.ID, grp.ID)
+	if err != nil {
+		t.Fatalf("ListGroupMembers: %v", err)
+	}
+	if len(members) != 1 || members[0].UserID != member.ID || !members[0].ScimManaged {
+		t.Errorf("group members = %+v, want only the org member, scim_managed", members)
+	}
+}
+
+// TestListGroupMembers_OmitsUsersWithoutOrgMembership verifies that the member
+// list shows only users who are still members of the org: a group row left
+// behind when a user is removed from the org is not listed.
+func TestListGroupMembers_OmitsUsersWithoutOrgMembership(t *testing.T) {
+	t.Parallel()
+	s := testutil.NewTestDB(t)
+	ctx := context.Background()
+
+	org := s.MustCreateOrg(t, ctx, "GroupListMembershipOrg")
+	grp := s.MustCreateGroup(t, ctx, org.ID, "List Team", "")
+
+	stays := s.MustCreateUser(t, ctx, "list-stays@example.com", "ListStays", "", 0)
+	leaves := s.MustCreateUser(t, ctx, "list-leaves@example.com", "ListLeaves", "", 0)
+	for _, u := range []uuid.UUID{stays.ID, leaves.ID} {
+		if err := s.CreateOrgMember(ctx, org.ID, u, "member"); err != nil {
+			t.Fatalf("CreateOrgMember(%s): %v", u, err)
+		}
+		mustAddGroupMember(t, s.Store, org.ID, grp.ID, u)
+	}
+	if err := s.RemoveOrgMember(ctx, org.ID, leaves.ID); err != nil {
+		t.Fatalf("RemoveOrgMember: %v", err)
+	}
+
+	members, err := s.AppStore.ListGroupMembers(ctx, org.ID, grp.ID)
+	if err != nil {
+		t.Fatalf("ListGroupMembers: %v", err)
+	}
+	if len(members) != 1 || members[0].UserID != stays.ID {
+		t.Errorf("group members = %+v, want only the user still in the org", members)
+	}
+}
+
 func TestListGroupMembers_OrgScoped(t *testing.T) {
 	t.Parallel()
 	s := testutil.NewTestDB(t)

@@ -50,7 +50,11 @@ func (q *Queries) AddGroupMember(ctx context.Context, arg AddGroupMemberParams) 
 
 const addGroupMemberSCIMManaged = `-- name: AddGroupMemberSCIMManaged :exec
 INSERT INTO group_members (group_id, user_id, org_id, scim_managed)
-VALUES ($1, $2, $3, true)
+SELECT $1, $2, $3, true
+WHERE EXISTS (
+    SELECT 1 FROM org_members m
+    WHERE m.org_id = $3 AND m.user_id = $2
+)
 ON CONFLICT (group_id, user_id) DO NOTHING
 `
 
@@ -60,6 +64,7 @@ type AddGroupMemberSCIMManagedParams struct {
 	OrgID   uuid.UUID
 }
 
+// Adds the user only if they are a member of the org. Any other user is skipped.
 func (q *Queries) AddGroupMemberSCIMManaged(ctx context.Context, arg AddGroupMemberSCIMManagedParams) error {
 	_, err := q.db.ExecContext(ctx, addGroupMemberSCIMManaged, arg.GroupID, arg.UserID, arg.OrgID)
 	return err
@@ -156,7 +161,9 @@ func (q *Queries) IsGroupMemberSCIMManaged(ctx context.Context, arg IsGroupMembe
 
 const listGroupMembers = `-- name: ListGroupMembers :many
 SELECT gm.id, gm.org_id, gm.group_id, gm.user_id, gm.created_at, gm.scim_managed, u.email, u.display_name
-FROM group_members gm JOIN users u ON u.id = gm.user_id
+FROM group_members gm
+JOIN users u ON u.id = gm.user_id
+JOIN org_members om ON om.org_id = gm.org_id AND om.user_id = gm.user_id
 WHERE gm.group_id = $1 AND gm.org_id = $2
 ORDER BY u.display_name
 `
@@ -177,6 +184,8 @@ type ListGroupMembersRow struct {
 	DisplayName string
 }
 
+// Lists only users who are members of the org, deactivated members included:
+// a group row whose user has left the org is not shown.
 func (q *Queries) ListGroupMembers(ctx context.Context, arg ListGroupMembersParams) ([]ListGroupMembersRow, error) {
 	rows, err := q.db.QueryContext(ctx, listGroupMembers, arg.GroupID, arg.OrgID)
 	if err != nil {

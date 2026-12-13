@@ -663,7 +663,8 @@ func (srv *Server) refreshUsedToken(ctx context.Context, stored *generated.Refre
 // orig's replacement exists, is unused and matches the token_version of an
 // enabled user, it
 // returns a fresh access token and a refresh token re-signed for the replacement,
-// with the replacement's stored expiry. It consumes nothing and stores nothing.
+// with the replacement's stored expiry. It consumes no refresh token and stores
+// no refresh token row.
 func (srv *Server) refreshGrace(ctx context.Context, orig *generated.RefreshToken, secret []byte) (*refreshOutput, error) {
 	if !orig.ReplacedByJti.Valid {
 		return nil, huma.Error401Unauthorized("refresh token invalid")

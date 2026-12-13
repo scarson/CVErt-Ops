@@ -29,7 +29,7 @@ Every place in `internal/api` that issues or accepts a credential without going 
 | `POST /auth/resend-verification` | accepted, sent mail | refuse |
 | `GET /auth/oidc/link-callback` | accepted, linked the identity | refuse |
 | `POST /auth/forgot-password` | created a reset token | no token, same 200 |
-| `POST /auth/reset-password` | set the password, issued a pending token | refuse with 400 |
+| `POST /auth/reset-password` | set the password; issued a pending token when an MFA step remained | refuse with 400 |
 | `POST /auth/verify-email` | accepted | none: it marks the email verified and issues no credential |
 | `POST /auth/logout` | accepted | none: it only revokes |
 | `POST /auth/register` | not applicable | none: it creates a new account |
@@ -46,6 +46,13 @@ Every place in `internal/api` that issues or accepts a credential without going 
 
 - **The middleware does not check `token_version` for access tokens** — a stale access token keeps working on middleware routes until it expires (at most 15 minutes). Disabled accounts are unaffected because the middleware checks `disabled_at`. Left as is; noted as a follow-up.
 - **Docker engine 500** — the engine answered `500 Internal Server Error` on `docker info` for a few minutes while another session ran tests. This session did not restart it, because that session's run was in progress; the coordinating session restarted Docker Desktop a few minutes later.
+
+## Codex review
+
+Rounds run in one `codex exec` session (`gpt-6.3-astra`). In both of the first two rounds codex declined to inventory the routes or certify the paths table above, so that table rests on this session's own reading of `server.go` and the huma registrations.
+
+- Round 1: a repeated disable was untested; the store test now covers it.
+- Round 2: the reset-password row overstated the earlier behaviour (a pending token was issued only when an MFA step remained); PLAN.md §7.1 called access tokens "fully stateless" though validation reads the user row; the `refreshGrace` comment said it "stores nothing". All three fixed. Declined: a finding that PLAN.md should say the security event is recorded only when an event writer is configured and is best-effort. The server binary always configures one, and every security event in PLAN.md is described the same way.
 
 ## Quality checks
 

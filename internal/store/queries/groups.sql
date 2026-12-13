@@ -19,10 +19,13 @@ UPDATE groups SET deleted_at = now() WHERE id = $1 AND org_id = $2;
 -- name: AddGroupMember :one
 -- Only a member of the org may join one of its groups. eligible and inserted are
 -- reported separately: a repeat add of a member inserts no row (ON CONFLICT DO
--- NOTHING) but is still eligible.
+-- NOTHING) but is still eligible. FOR KEY SHARE makes an add that runs while
+-- RemoveOrgMember deletes the membership wait for that removal and then add
+-- nothing, so its group row cannot outlive the membership.
 WITH eligible AS (
     SELECT 1 FROM org_members m
     WHERE m.org_id = sqlc.arg(org_id) AND m.user_id = sqlc.arg(user_id)
+    FOR KEY SHARE
 ), inserted AS (
     INSERT INTO group_members (org_id, group_id, user_id)
     SELECT sqlc.arg(org_id), sqlc.arg(group_id), sqlc.arg(user_id)
@@ -48,13 +51,19 @@ ORDER BY u.display_name;
 
 -- name: AddGroupMemberSCIMManaged :exec
 -- Adds the user only if they are a member of the org. Any other user is skipped.
+-- FOR KEY SHARE waits out a concurrent RemoveOrgMember, as in AddGroupMember.
 INSERT INTO group_members (group_id, user_id, org_id, scim_managed)
 SELECT sqlc.arg(group_id), sqlc.arg(user_id), sqlc.arg(org_id), true
 WHERE EXISTS (
     SELECT 1 FROM org_members m
     WHERE m.org_id = sqlc.arg(org_id) AND m.user_id = sqlc.arg(user_id)
+    FOR KEY SHARE
 )
 ON CONFLICT (group_id, user_id) DO NOTHING;
+
+-- name: DeleteUserGroupMemberships :exec
+-- Removes the user from every group of the org. Called when the user leaves the org.
+DELETE FROM group_members WHERE org_id = $1 AND user_id = $2;
 
 -- name: RemoveSCIMManagedGroupMember :exec
 DELETE FROM group_members

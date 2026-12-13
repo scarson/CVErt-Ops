@@ -41,6 +41,10 @@ ON CONFLICT (scim_group_id, user_id) DO NOTHING;
 -- name: RemoveSCIMGroupMember :exec
 DELETE FROM scim_group_members WHERE scim_group_id = $1 AND user_id = $2 AND org_id = $3;
 
+-- name: DeleteUserSCIMGroupMemberships :exec
+-- Removes the user from every SCIM group of the org. Called when the user leaves the org.
+DELETE FROM scim_group_members WHERE org_id = $1 AND user_id = $2;
+
 -- name: ListSCIMGroupMembers :many
 SELECT user_id FROM scim_group_members WHERE scim_group_id = $1 AND org_id = $2;
 

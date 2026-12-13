@@ -102,6 +102,21 @@ func (q *Queries) DeleteSCIMGroup(ctx context.Context, arg DeleteSCIMGroupParams
 	return err
 }
 
+const deleteUserSCIMGroupMemberships = `-- name: DeleteUserSCIMGroupMemberships :exec
+DELETE FROM scim_group_members WHERE org_id = $1 AND user_id = $2
+`
+
+type DeleteUserSCIMGroupMembershipsParams struct {
+	OrgID  uuid.UUID
+	UserID uuid.UUID
+}
+
+// Removes the user from every SCIM group of the org. Called when the user leaves the org.
+func (q *Queries) DeleteUserSCIMGroupMemberships(ctx context.Context, arg DeleteUserSCIMGroupMembershipsParams) error {
+	_, err := q.db.ExecContext(ctx, deleteUserSCIMGroupMemberships, arg.OrgID, arg.UserID)
+	return err
+}
+
 const getSCIMGroupByDisplayName = `-- name: GetSCIMGroupByDisplayName :one
 SELECT id, org_id, external_id, display_name, mapped_role, mapped_group_id, created_at, updated_at FROM scim_groups WHERE org_id = $1 AND display_name = $2
 `

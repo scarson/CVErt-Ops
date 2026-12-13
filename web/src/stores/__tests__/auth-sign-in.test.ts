@@ -257,8 +257,11 @@ describe('auth store sign-in steps', () => {
 
       const result = await auth.resumeSignIn()
 
-      expect(result.ok).toBe(false)
-      expect(result.error).toBe('Your sign-in session expired. Sign in again.')
+      expect(result).toEqual({
+        ok: false,
+        problemType: PROBLEM_PENDING_SESSION_INVALID,
+        error: 'Your sign-in session expired. Sign in again.',
+      })
       expect(auth.pendingSteps).toEqual([])
       expect(auth.signInEmail).toBe('')
       expect(auth.signInNotice).toBe('Your sign-in session expired. Sign in again.')
@@ -270,7 +273,11 @@ describe('auth store sign-in steps', () => {
 
       const result = await auth.resumeSignIn()
 
-      expect(result.ok).toBe(false)
+      expect(result).toEqual({
+        ok: false,
+        problemType: PROBLEM_PENDING_SESSION_INVALID,
+        error: 'Your sign-in session expired. Sign in again.',
+      })
       expect(auth.pendingSteps).toEqual([])
       expect(auth.signInEmail).toBe('')
       expect(auth.signInNotice).toBe('Your sign-in session expired. Sign in again.')
@@ -283,6 +290,7 @@ describe('auth store sign-in steps', () => {
       const result = await auth.resumeSignIn()
 
       expect(result.ok).toBe(false)
+      expect(result.problemType).toBeUndefined()
       expect(result.error).toBe('too many requests — try again later')
       expect(auth.pendingSteps).toEqual([])
       expect(auth.signInNotice).toBe('')

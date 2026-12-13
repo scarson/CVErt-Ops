@@ -8,11 +8,9 @@ import { nextTick } from 'vue'
 
 const mockPush = vi.fn<(...args: unknown[]) => unknown>()
 const mockReplace = vi.fn<(...args: unknown[]) => unknown>()
-const mockRouteQuery = {
-  redirect: undefined as string | undefined,
-  continue: undefined as string | undefined,
-  error: undefined as string | undefined,
-}
+// Rebuilt for each test with only the keys that test sets, so assertions on
+// the replaced query compare exact keys.
+let mockRouteQuery: Record<string, string> = {}
 
 vi.mock('vue-router', () => ({
   useRoute: vi.fn<() => { query: typeof mockRouteQuery }>(() => ({ query: mockRouteQuery })),
@@ -56,9 +54,7 @@ describe('LoginView', () => {
     setActivePinia(createPinia())
     localStorage.clear()
     vi.clearAllMocks()
-    mockRouteQuery.redirect = undefined
-    mockRouteQuery.continue = undefined
-    mockRouteQuery.error = undefined
+    mockRouteQuery = {}
     mockClient.GET.mockResolvedValue({ data: { github: false, google: false } } as any)
   })
 
@@ -460,15 +456,42 @@ describe('LoginView', () => {
       expect(mockReplace).toHaveBeenCalledWith({ query: { redirect: '/watchlists' } })
     })
 
-    it('does not show the password form while the sign-in is being restored', async () => {
+    it('never renders the password form while the sign-in is being restored', async () => {
       mockRouteQuery.continue = '1'
       mockSignInState(new Promise(() => {}))
 
       const wrapper = mount(LoginView, { global: { stubs: stepStubs } })
-      await flushPromises()
 
+      // First render, before the mount hook has run.
+      expect(wrapper.find('input[type="email"]').exists()).toBe(false)
       expect(wrapper.find('input[type="password"]').exists()).toBe(false)
       expect(wrapper.find('[data-testid="resuming-sign-in"]').exists()).toBe(true)
+
+      await flushPromises()
+
+      expect(wrapper.find('input[type="email"]').exists()).toBe(false)
+      expect(wrapper.find('input[type="password"]').exists()).toBe(false)
+      expect(wrapper.find('[data-testid="resuming-sign-in"]').exists()).toBe(true)
+    })
+
+    it('announces the expiry notice by changing the text of a status region that is already rendered', async () => {
+      mockRouteQuery.continue = '1'
+      let answer: (value: unknown) => void = () => {}
+      mockSignInState(new Promise((resolve) => (answer = resolve)))
+
+      const wrapper = mount(LoginView, { global: { stubs: stepStubs } })
+      await flushPromises()
+      const status = wrapper.find('[role="status"]')
+      expect(status.exists()).toBe(true)
+      expect(status.text()).toBe('Continuing sign-in...')
+
+      answer(expiredSignIn())
+      await flushPromises()
+
+      const after = wrapper.find('[role="status"]')
+      expect(after.element).toBe(status.element)
+      expect(after.text()).toBe('Your sign-in session expired. Sign in again.')
+      expect(wrapper.find('input[type="password"]').exists()).toBe(true)
     })
 
     it('shows the restored email in the email-code challenge', async () => {
@@ -553,6 +576,25 @@ describe('LoginView', () => {
 
       expect(wrapper.find('[data-testid="redirect-error"]').exists()).toBe(false)
       expect(wrapper.find('#login-error').text()).toBe('Invalid email or password')
+    })
+
+    it.each([
+      [{ continue: '0' }],
+      [{ continue: 'true' }],
+      [{ error: 'unknown_error' }],
+      [{ continue: '0', error: 'unknown_error' }],
+    ])('ignores the unrecognised parameters %j and removes them from the URL', async (params) => {
+      mockRouteQuery = { ...params, redirect: '/watchlists' }
+
+      const wrapper = mount(LoginView, { global: { stubs: stepStubs } })
+      await flushPromises()
+
+      expect(mockClient.GET).not.toHaveBeenCalledWith('/auth/sign-in-state')
+      expect(wrapper.find('[data-testid="redirect-error"]').exists()).toBe(false)
+      expect(wrapper.find('[role="alert"]').exists()).toBe(false)
+      expect(wrapper.find('input[type="password"]').exists()).toBe(true)
+      expect(mockReplace).toHaveBeenCalledTimes(1)
+      expect(mockReplace).toHaveBeenCalledWith({ query: { redirect: '/watchlists' } })
     })
 
     it('neither restores a sign-in nor changes the URL without either parameter', async () => {

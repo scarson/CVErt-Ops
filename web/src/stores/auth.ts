@@ -107,13 +107,18 @@ export const useAuthStore = defineStore('auth', () => {
     }
     const pending = data?.pending ?? []
     if (pending.length > 0) {
-      pendingSteps.value = pending
-      mfaMethods.value = data?.methods ?? []
-      signInEmail.value = email
+      setPendingSignIn(pending, data?.methods, email)
       return { success: false }
     }
     const fetched = await fetchMe()
     return { success: fetched }
+  }
+
+  // Records a sign-in that still has steps to complete.
+  function setPendingSignIn(pending: string[], methods: string[] | null | undefined, email: string) {
+    pendingSteps.value = pending
+    mfaMethods.value = methods ?? []
+    signInEmail.value = email
   }
 
   function resetSignIn() {
@@ -148,13 +153,18 @@ export const useAuthStore = defineStore('auth', () => {
     signInNotice.value = SIGN_IN_EXPIRED_NOTICE
   }
 
+  // Ends an expired sign-in and returns the result every caller reports for it.
+  function expiredSignIn(): StepResult {
+    expireSignIn()
+    return { ok: false, problemType: PROBLEM_PENDING_SESSION_INVALID, error: SIGN_IN_EXPIRED_NOTICE }
+  }
+
   // Maps a failed step to a result; an invalid sign-in session sends the user
   // back to the password form.
   function stepFailure(error: unknown, fallback: string): StepResult {
     const type = problemType(error)
     if (type === PROBLEM_PENDING_SESSION_INVALID) {
-      expireSignIn()
-      return { ok: false, problemType: type, error: SIGN_IN_EXPIRED_NOTICE }
+      return expiredSignIn()
     }
     if (type === PROBLEM_INVALID_CODE) {
       return { ok: false, problemType: type, error: 'That code is not correct. Try again.' }
@@ -169,20 +179,12 @@ export const useAuthStore = defineStore('auth', () => {
     const { data, error, response } = await client.GET('/auth/sign-in-state')
     if (error) {
       // A 401 means the pending sign-in is gone; it cannot be continued.
-      if (response.status === 401) {
-        expireSignIn()
-        return { ok: false, problemType: problemType(error), error: SIGN_IN_EXPIRED_NOTICE }
-      }
+      if (response.status === 401) return expiredSignIn()
       return stepFailure(error, 'Could not continue sign-in')
     }
     const pending = data?.pending ?? []
-    if (pending.length === 0) {
-      expireSignIn()
-      return { ok: false, error: SIGN_IN_EXPIRED_NOTICE }
-    }
-    pendingSteps.value = pending
-    mfaMethods.value = data?.methods ?? []
-    signInEmail.value = data?.email ?? ''
+    if (pending.length === 0) return expiredSignIn()
+    setPendingSignIn(pending, data?.methods, data?.email ?? '')
     signInNotice.value = ''
     return { ok: true }
   }

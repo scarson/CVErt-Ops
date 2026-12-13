@@ -6,6 +6,7 @@ import { computed, ref, onMounted } from 'vue'
 import { useRoute, useRouter, RouterLink } from 'vue-router'
 import { useAuthStore } from '@/stores/auth'
 import client from '@/lib/api/client'
+import { PROBLEM_PENDING_SESSION_INVALID } from '@/lib/api/problems'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
@@ -28,8 +29,9 @@ const githubEnabled = ref(false)
 const googleEnabled = ref(false)
 const hasOAuth = ref(false)
 // Restoring a sign-in that a provider redirect left pending, and an error the
-// redirect reported; both are read from the query once, on mount.
-const resuming = ref(false)
+// redirect reported; both come from the query. `resuming` starts true for a
+// resume so the password form never renders before the steps are known.
+const resuming = ref(route.query.continue === '1')
 const redirectError = ref('')
 
 const SUPPORTED_STEPS = ['mfa_challenge', 'password_reset', 'mfa_enrollment_required']
@@ -52,12 +54,12 @@ async function loadProviders() {
   }
 }
 
-async function resumeSignIn() {
+async function restorePendingSignIn() {
   resuming.value = true
   try {
     const result = await auth.resumeSignIn()
     // An expired sign-in is reported by the store's sign-in notice.
-    if (!result.ok && !auth.signInNotice) {
+    if (!result.ok && result.problemType !== PROBLEM_PENDING_SESSION_INVALID) {
       redirectError.value = result.error ?? 'Could not continue sign-in'
     }
   } finally {
@@ -75,7 +77,7 @@ async function handleRedirectQuery() {
     redirectError.value = 'This account is disabled.'
   }
   if (route.query.continue === '1') {
-    await resumeSignIn()
+    await restorePendingSignIn()
   }
 
   const query = { ...route.query }
@@ -133,18 +135,19 @@ function loginWithGoogle() {
     </CardContent>
     <CardHeader v-if="!currentStep" class="text-center">
       <CardTitle class="text-xl">Log in to your account</CardTitle>
+      <!-- Rendered before its text changes, so screen readers announce the change. -->
+      <div role="status" data-testid="sign-in-status">
+        <p v-if="resuming" class="text-sm text-muted-foreground" data-testid="resuming-sign-in">
+          Continuing sign-in...
+        </p>
+        <p v-else-if="auth.signInNotice" class="text-sm text-muted-foreground" data-testid="sign-in-notice">
+          {{ auth.signInNotice }}
+        </p>
+      </div>
     </CardHeader>
-    <CardContent v-if="!currentStep && resuming">
-      <p class="text-center text-sm text-muted-foreground" role="status" data-testid="resuming-sign-in">
-        Continuing sign-in...
-      </p>
-    </CardContent>
     <CardContent v-if="!currentStep && !resuming">
       <p v-if="redirectError" class="mb-4 text-sm text-destructive" role="alert" data-testid="redirect-error">
         {{ redirectError }}
-      </p>
-      <p v-if="auth.signInNotice" class="mb-4 text-sm text-muted-foreground" role="status" data-testid="sign-in-notice">
-        {{ auth.signInNotice }}
       </p>
       <form class="space-y-4" @submit.prevent="onSubmit">
         <div class="space-y-2">

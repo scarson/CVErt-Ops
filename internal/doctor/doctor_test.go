@@ -219,7 +219,7 @@ func TestSecurityHeadersCheck_AllPresent_Pass(t *testing.T) {
 func TestSecurityHeadersCheck_MissingHeaders_Fail(t *testing.T) {
 	t.Parallel()
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		// Only set one of the three required headers.
+		// Set only one of the required headers.
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		w.WriteHeader(http.StatusOK)
 	}))

@@ -3,8 +3,8 @@
 package securityheaders
 
 // ContentSecurityPolicy is the policy for responses from the main router,
-// including the SPA it serves. The SPA loads its scripts, styles and fonts
-// from /assets/ and has no inline script. style-src allows 'unsafe-inline'
+// including the SPA it serves. The SPA loads its scripts and stylesheet from
+// /assets/, uses the system's fonts, and has no inline script. style-src allows 'unsafe-inline'
 // because reka-ui's select popup adds a <style> element, which a browser check
 // of the built SPA showed blocked without it; inline styles cannot run script.
 // frame-ancestors 'none' matches X-Frame-Options: DENY. huma's documentation

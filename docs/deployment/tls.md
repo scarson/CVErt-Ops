@@ -18,7 +18,7 @@ EXTERNAL_URL=https://cvert.example.com
 HSTS_MAX_AGE=31536000
 ```
 
-`HSTS_MAX_AGE` sets the `max-age` of the `Strict-Transport-Security` header Caddy sends. Caddy does not add HSTS on its own. The default is `0`, for `localhost`: HSTS on `localhost` would force HTTPS on every other local development server in the browser. Set `31536000` (one year) for a real domain. `includeSubDomains` and `preload` are not sent, because they affect hosts the operator may not control.
+`HSTS_MAX_AGE` sets the `max-age` of the `Strict-Transport-Security` header Caddy sends, as a whole number of seconds. Nothing checks the value, and a browser ignores the header if it is anything else. Caddy does not add HSTS on its own. The default is `0`, for `localhost`: HSTS on `localhost` would force HTTPS on every other local development server in the browser. Set `31536000` (one year) for a real domain. `includeSubDomains` and `preload` are not sent, because they affect hosts the operator may not control.
 
 2. Start with the production overlay:
 

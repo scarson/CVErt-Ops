@@ -259,6 +259,7 @@ func TestProductionCaddyReceivesHSTSMaxAge(t *testing.T) {
 	}{
 		{"set", "HSTS_MAX_AGE=31536000\n", "31536000"},
 		{"omitted", "", "0"},
+		{"empty", "HSTS_MAX_AGE=\n", "0"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -268,8 +269,11 @@ func TestProductionCaddyReceivesHSTSMaxAge(t *testing.T) {
 				t.Fatalf("render: %v", err)
 			}
 			got := parseRender(t, rendered).Services["caddy"].Environment["HSTS_MAX_AGE"]
-			if got == nil || *got != tc.want {
-				t.Errorf("caddy HSTS_MAX_AGE = %v, want %q", got, tc.want)
+			switch {
+			case got == nil:
+				t.Errorf("caddy has no HSTS_MAX_AGE, want %q", tc.want)
+			case *got != tc.want:
+				t.Errorf("caddy HSTS_MAX_AGE = %q, want %q", *got, tc.want)
 			}
 		})
 	}

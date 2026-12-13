@@ -11,7 +11,7 @@
 | Header list | `internal/securityheaders/securityheaders.go` | One ordered list of the four security headers and their values, with the policy as `ContentSecurityPolicy`. The server middleware and the doctor check both read it, so the check cannot drift from what the server sends. |
 | Middleware | `internal/api/server.go` | The first middleware sets every header in the list before the next handler runs. A handler that sets its own value replaces it; huma's docs page does so for the CSP. |
 | Doctor | `internal/doctor/checks.go` | `SecurityHeadersCheck` compares each header in the list on `/healthz`, CSP included. It still runs only when it has a server address (the admin doctor endpoint), not from the CLI. |
-| Tests | `internal/api/smoke_test.go`, `internal/doctor/doctor_test.go` | The CSP on `/healthz`, an API route, the SPA root and the SPA fallback; the docs page keeps huma's own policy (exactly one CSP value, allowing unpkg) and still gets `X-Frame-Options`; doctor fails when the CSP is missing. The tests spell the policy out literally rather than reading the constant. |
+| Tests | `internal/api/smoke_test.go`, `internal/doctor/doctor_test.go` | The CSP on `/healthz`, an API route, the SPA root and the SPA fallback; the docs page keeps huma's own policy (exactly one CSP value, allowing unpkg) and still gets `X-Frame-Options`; doctor fails when the CSP is missing. The API tests spell the policy out literally rather than reading the constant. |
 
 Policy: `default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'`.
 

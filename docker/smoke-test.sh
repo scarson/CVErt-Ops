@@ -85,13 +85,16 @@ case "$root" in
 esac
 
 # Header names are case-insensitive; curl prints them as received, Caddy's HTTP/2 in lower case.
-headers="$(curl -sk -o /dev/null -D - "$base/" | tr -d '\r' || true)"
-case "$(printf '%s\n' "$headers" | grep -i '^strict-transport-security:' || true)" in
-    *"max-age=$hsts_max_age") echo "ok: Caddy sends Strict-Transport-Security with HSTS_MAX_AGE" ;;
-    *) fail "Strict-Transport-Security through Caddy is not max-age=$hsts_max_age: $headers" ;;
-esac
+# Each header must arrive exactly once: a browser enforces every CSP value it receives.
+raw_headers="$(curl -sk -o /dev/null -D - "$base/")" || fail "requesting / for its headers failed"
+headers="$(printf '%s\n' "$raw_headers" | tr -d '\r')"
+hsts="$(printf '%s\n' "$headers" | grep -i '^strict-transport-security:' | tr '[:upper:]' '[:lower:]' || true)"
+[ "$hsts" = "strict-transport-security: max-age=$hsts_max_age" ] \
+    || fail "Strict-Transport-Security through Caddy is not exactly max-age=$hsts_max_age: $headers"
+echo "ok: Caddy sends Strict-Transport-Security with HSTS_MAX_AGE"
 csp="$(printf '%s\n' "$headers" | grep -i '^content-security-policy:' || true)"
 case "$csp" in
+    *$'\n'*) fail "/ has more than one Content-Security-Policy: $headers" ;;
     *"script-src 'self';"*"frame-ancestors 'none'") echo "ok: the web UI is served with the server's Content-Security-Policy" ;;
     *) fail "/ does not carry the server's Content-Security-Policy: $headers" ;;
 esac

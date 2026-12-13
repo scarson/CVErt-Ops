@@ -9,7 +9,7 @@
 | Change | File | Description |
 |---|---|---|
 | Caddy | `docker/Caddyfile` | `header Strict-Transport-Security "max-age={$HSTS_MAX_AGE:0}"` in the site block. The header comment no longer claims Caddy adds HSTS on its own, and says why the default is `0` and why `includeSubDomains` and `preload` are not sent. |
-| Compose | `docker/compose.yml` | The Caddy service gets `HSTS_MAX_AGE: ${HSTS_MAX_AGE:-0}`, so the container always receives a number. `compose.prod.yml` does not override Caddy's environment, so it needs no change. |
+| Compose | `docker/compose.yml` | The Caddy service gets `HSTS_MAX_AGE: ${HSTS_MAX_AGE:-0}`, so the container always receives a value: `0` when the setting is unset or empty. Compose does not check that the value is a number. `compose.prod.yml` does not override Caddy's environment, so it needs no change. |
 | Render test | `docker/compose_test.go` | `TestProductionCaddyReceivesHSTSMaxAge`: with `HSTS_MAX_AGE=31536000` in the env file the rendered production Caddy service has that value; with it omitted, `0`. |
 | Smoke test | `docker/smoke-test.sh` | Sets `HSTS_MAX_AGE=600` and asserts `Strict-Transport-Security: max-age=600` on the SPA root through Caddy over HTTPS, and a `Content-Security-Policy` containing `script-src 'self';` on the same response. Header names are matched case-insensitively (Caddy answers over HTTP/2, in lower case). |
 | Docs | `.env.example`, `docs/deployment/tls.md`, `docs/deployment/getting-started.md`, `PLAN.md` §18.3, `CLAUDE.md`/`AGENTS.md` | `HSTS_MAX_AGE` documented, production value `31536000`; an operator with their own TLS proxy sets HSTS there (nginx example). PLAN.md §18.3 describes the built headers and the "no Content-Security-Policy or HSTS" item leaves the §18 Open work list. |

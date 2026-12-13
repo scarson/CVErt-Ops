@@ -313,7 +313,7 @@ describe('auth store', () => {
       vi.mocked(client.POST).mockResolvedValue({
         data: undefined,
         error: undefined,
-        response: {} as Response,
+        response: { status: 200, ok: true } as Response,
       })
       vi.mocked(client.GET).mockResolvedValue({
         data: meData,
@@ -333,7 +333,7 @@ describe('auth store', () => {
       vi.mocked(client.POST).mockResolvedValue({
         data: undefined,
         error: { type: 'about:blank', detail: 'invalid credentials' },
-        response: { status: 401 } as Response,
+        response: { status: 401, ok: false } as Response,
       })
 
       const auth = useAuthStore()
@@ -352,7 +352,7 @@ describe('auth store', () => {
           status: 503,
           detail: 'Could not reach the server. Check your connection and try again.',
         },
-        response: { status: 503 } as Response,
+        response: { status: 503, ok: false } as Response,
       })
 
       const auth = useAuthStore()

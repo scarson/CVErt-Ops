@@ -1,12 +1,12 @@
 // ABOUTME: Tests for route navigation guards.
-// ABOUTME: Verifies auth redirect, org check, and login redirect behavior.
+// ABOUTME: Verifies auth redirect, org check, login redirect, and the end of a session that must set a new password.
 
 import { describe, it, expect, beforeEach, vi } from 'vitest'
 import { nextTick } from 'vue'
 import { createRouter, createMemoryHistory } from 'vue-router'
 import { createPinia, setActivePinia } from 'pinia'
 import { useAuthStore } from '@/stores/auth'
-import { routes, authGuard, titleGuard } from '../index'
+import { routes, authGuard, titleGuard, handlePasswordChangeRequired } from '../index'
 
 // Routes import their views lazily, so a test's first navigation to a route
 // loads that view. Loading every view while the file is collected keeps that
@@ -24,6 +24,8 @@ vi.mock('@/lib/api/client', () => ({
     POST: vi.fn<(...args: unknown[]) => unknown>(),
   },
 }))
+
+import client from '@/lib/api/client'
 
 function createTestRouter() {
   const router = createRouter({
@@ -375,27 +377,118 @@ describe('route guards', () => {
       expect(router.currentRoute.value.name).toBe('account')
     })
 
-    it.each(['/cves', '/create-org', '/admin/dashboard'])(
-      'sends a user who must change their password from %s to the account page',
+  })
+
+  describe('forced password reset', () => {
+    const NOTICE = 'An administrator requires a new password. Sign in to set one.'
+
+    function user(forcePasswordReset: boolean) {
+      return {
+        user_id: 'u1',
+        email: 'test@example.com',
+        display_name: 'Test',
+        is_site_admin: true,
+        force_password_reset: forcePasswordReset,
+        has_password: true,
+        orgs: [{ org_id: 'org-1', name: 'My Org', role: 'admin' }],
+      }
+    }
+
+    function logoutAnswers(status: number) {
+      vi.mocked(client.POST).mockResolvedValue({
+        data: undefined,
+        error: status < 300 ? undefined : { type: 'about:blank', status, detail: 'logout failed' },
+        response: { status, ok: status < 300 } as Response,
+      } as any)
+    }
+
+    function expectSessionEnded(router: ReturnType<typeof createTestRouter>, from: string) {
+      const auth = useAuthStore()
+      expect(client.POST).toHaveBeenCalledWith('/auth/logout')
+      expect(router.currentRoute.value.name).toBe('login')
+      expect(router.currentRoute.value.query.redirect).toBe(from)
+      expect(auth.isAuthenticated).toBe(false)
+      expect(auth.signInNotice).toBe(NOTICE)
+    }
+
+    it.each(['/cves', '/create-org', '/admin/dashboard', '/settings/account'])(
+      'ends the session of a user who must set a new password, from %s',
       async (path) => {
+        logoutAnswers(204)
         const auth = useAuthStore()
-        auth.user = {
-          user_id: 'u1',
-          email: 'test@example.com',
-          display_name: 'Test',
-          is_site_admin: true,
-          force_password_reset: true,
-          has_password: true,
-          orgs: [],
-        }
+        auth.user = user(true)
+        auth.setActiveOrg('org-1')
 
         const router = createTestRouter()
         await router.push(path)
         await router.isReady()
 
-        expect(router.currentRoute.value.name).toBe('account')
+        expectSessionEnded(router, path)
       },
     )
+
+    it('ends the session when a page load finds a user who must set a new password', async () => {
+      logoutAnswers(204)
+      vi.mocked(client.GET).mockResolvedValue({
+        data: user(true),
+        error: undefined,
+        response: { status: 200, ok: true } as Response,
+      } as any)
+
+      const router = createTestRouter()
+      await router.push('/cves')
+      await router.isReady()
+
+      expectSessionEnded(router, '/cves')
+      expect(client.GET).toHaveBeenCalledWith('/auth/me')
+    })
+
+    it('ends the session locally, once, when logout fails', async () => {
+      logoutAnswers(503)
+      vi.mocked(client.GET).mockResolvedValue({
+        data: user(true),
+        error: undefined,
+        response: { status: 200, ok: true } as Response,
+      } as any)
+
+      const router = createTestRouter()
+      await router.push('/cves')
+      await router.isReady()
+
+      expectSessionEnded(router, '/cves')
+      // The redirect to the login page does not load the user again.
+      expect(client.GET).toHaveBeenCalledTimes(1)
+      expect(client.POST).toHaveBeenCalledTimes(1)
+    })
+
+    it('leaves a user who need not set a new password on the page', async () => {
+      const auth = useAuthStore()
+      auth.user = user(false)
+      auth.setActiveOrg('org-1')
+
+      const router = createTestRouter()
+      await router.push('/cves')
+      await router.isReady()
+
+      expect(router.currentRoute.value.name).toBe('cve-search')
+      expect(client.POST).not.toHaveBeenCalled()
+      expect(auth.signInNotice).toBe('')
+    })
+
+    it('ends the session when a request is refused until the password is changed', async () => {
+      // The user was loaded before the administrator forced the reset.
+      const auth = useAuthStore()
+      auth.user = user(false)
+      auth.setActiveOrg('org-1')
+      const router = createTestRouter()
+      await router.push('/watchlists')
+      await router.isReady()
+      logoutAnswers(204)
+
+      await handlePasswordChangeRequired(router)
+
+      expectSessionEnded(router, '/watchlists')
+    })
   })
 
   describe('title guard', () => {

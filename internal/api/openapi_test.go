@@ -265,7 +265,7 @@ func TestOpenAPISpec(t *testing.T) {
 		"/auth/me", "/auth/change-password",
 		"/auth/invitations/{token}", "/auth/invitations/{token}/accept",
 		"/auth/providers", "/auth/forgot-password", "/auth/reset-password",
-		"/auth/verify-email", "/auth/resend-verification",
+		"/auth/verify-email", "/auth/resend-verification", "/auth/sign-in-state",
 
 		// CVEs (huma-registered)
 		"/cves", "/cves/{cve_id}", "/cves/{cve_id}/sources", "/cves/{cve_id}/fix-status",

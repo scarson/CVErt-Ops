@@ -9,7 +9,6 @@ import (
 	"log/slog"
 	"net/http"
 	"strings"
-	"time"
 
 	"github.com/coreos/go-oidc/v3/oidc"
 	"github.com/go-chi/chi/v5"
@@ -229,7 +228,8 @@ func (srv *Server) oidcLoginHandler(w http.ResponseWriter, r *http.Request) {
 }
 
 // oidcCallbackHandler handles GET /api/v1/auth/oidc/callback.
-// Validates state, verifies the ID token, matches by provider identity, and issues JWT tokens.
+// Validates state, verifies the ID token, matches by provider identity, and ends
+// the sign-in through finishProviderSignIn, which redirects to the SPA.
 // Unlike Google/GitHub OAuth, SSO does NOT auto-create users — returns 403 if no linked identity.
 func (srv *Server) oidcCallbackHandler(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
@@ -253,33 +253,8 @@ func (srv *Server) oidcCallbackHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Issue JWT access + refresh tokens.
-	jwtSecret := srv.jwtSecret()
-	jti := uuid.New()
-	accessToken, err := auth.IssueAccessToken(jwtSecret, user.ID, int(user.TokenVersion), accessTokenTTL)
-	if err != nil {
-		slog.ErrorContext(ctx, "oidc callback: issue access token", "error", err)
-		http.Error(w, "internal error", http.StatusInternalServerError)
-		return
-	}
-	refreshTokenStr, err := auth.IssueRefreshToken(jwtSecret, user.ID, int(user.TokenVersion), jti, refreshTokenTTL)
-	if err != nil {
-		slog.ErrorContext(ctx, "oidc callback: issue refresh token", "error", err)
-		http.Error(w, "internal error", http.StatusInternalServerError)
-		return
-	}
-	if err := srv.store.CreateRefreshToken(ctx, jti, user.ID, int(user.TokenVersion), time.Now().Add(refreshTokenTTL)); err != nil {
-		slog.ErrorContext(ctx, "oidc callback: create refresh token", "error", err)
-		http.Error(w, "internal error", http.StatusInternalServerError)
-		return
-	}
-
-	_ = srv.store.UpdateLastLogin(ctx, user.ID)
-
-	for _, cookieStr := range append(authCookies(accessToken, refreshTokenStr, srv.cfg.CookieSecure), clearSignInCookies(srv.cfg.CookieSecure)...) {
-		w.Header().Add("Set-Cookie", cookieStr)
-	}
-	writeJSON(w, http.StatusOK, map[string]string{"user_id": user.ID.String()})
+	// Apply the remaining sign-in steps, issue tokens and redirect to the SPA.
+	srv.finishProviderSignIn(w, r, user)
 }
 
 // ── Identity linking flow ───────────────────────────────────────────────────

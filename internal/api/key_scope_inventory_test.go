@@ -96,6 +96,7 @@ var keyScopeRouteInventory = []struct {
 	{"POST", "/api/v1/auth/register", scopeDeny},
 	{"POST", "/api/v1/auth/resend-verification", scopeDeny},
 	{"POST", "/api/v1/auth/reset-password", scopeDeny},
+	{"GET", "/api/v1/auth/sign-in-state", scopeDeny},
 	{"POST", "/api/v1/auth/verify-email", scopeDeny},
 
 	// Site administration.

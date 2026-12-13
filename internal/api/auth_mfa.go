@@ -11,6 +11,7 @@ import (
 	"log/slog"
 	"math/big"
 	"net/http"
+	"slices"
 	"time"
 
 	"github.com/danielgtaylor/huma/v2"
@@ -97,6 +98,20 @@ func (srv *Server) mfaChallengeHandler(ctx context.Context, input *mfaChallengeI
 		return nil, typedProblem(http.StatusUnauthorized, problemTypePendingSessionInvalid, "invalid or expired pending token")
 	}
 
+	// Refuse a stale pending token or a disabled account.
+	user, err := srv.pendingSessionUser(ctx, claims)
+	if err != nil {
+		return nil, err
+	}
+	available, err := srv.mfaMethodAvailable(ctx, claims, input.Body.Method)
+	if err != nil {
+		slog.ErrorContext(ctx, "mfa-challenge: check method", "method", input.Body.Method, "error", err)
+		return nil, huma.Error500InternalServerError("internal error")
+	}
+	if !available {
+		return nil, errMFAMethodNotAvailable()
+	}
+
 	if input.Body.Method == "totp" {
 		// TOTP is client-side — just reissue the pending token with fresh TTL.
 		// Renewal needs no cap: mfaVerifyHandler counts each wrong code toward
@@ -129,12 +144,6 @@ func (srv *Server) mfaChallengeHandler(ctx context.Context, input *mfaChallengeI
 			})
 		}
 		return nil, huma.Error429TooManyRequests("too many email OTP requests — try again later")
-	}
-
-	user, err := srv.store.GetUserByID(ctx, claims.UserID)
-	if err != nil || user == nil {
-		slog.ErrorContext(ctx, "mfa-challenge: get user", "error", err)
-		return nil, huma.Error500InternalServerError("internal error")
 	}
 
 	code, err := generateEmailOTPCode()
@@ -209,13 +218,31 @@ func (srv *Server) mfaVerifyHandler(ctx context.Context, input *mfaVerifyInput) 
 		return nil, typedProblem(http.StatusUnauthorized, problemTypePendingSessionInvalid, "invalid or expired pending token")
 	}
 
-	// Verify token_version matches DB (prevents stale tokens after admin actions).
-	user, err := srv.store.GetUserByID(ctx, claims.UserID)
-	if err != nil || user == nil {
-		return nil, typedProblem(http.StatusUnauthorized, problemTypePendingSessionInvalid, "invalid session")
+	// Refuse a stale pending token or a disabled account.
+	user, err := srv.pendingSessionUser(ctx, claims)
+	if err != nil {
+		return nil, err
 	}
-	if int(user.TokenVersion) != claims.TokenVersion {
-		return nil, typedProblem(http.StatusUnauthorized, problemTypePendingSessionInvalid, "session invalidated — please log in again")
+	// A recovery code is accepted for any pending MFA challenge: it is checked
+	// against the user's own unused recovery codes.
+	if input.Body.Method != "recovery" {
+		available, err := srv.mfaMethodAvailable(ctx, claims, input.Body.Method)
+		if err != nil {
+			slog.ErrorContext(ctx, "mfa-verify: check method", "method", input.Body.Method, "error", err)
+			return nil, huma.Error500InternalServerError("internal error")
+		}
+		if !available {
+			if srv.eventWriter != nil {
+				srv.eventWriter.Write(ctx, secure.Event{
+					Type:     secure.EventMFAVerifyFailed,
+					Severity: secure.SeverityWarning,
+					ActorIP:  clientIP(ctx),
+					UserID:   &claims.UserID,
+					Details:  map[string]any{"method": input.Body.Method, "reason": "method not available"},
+				})
+			}
+			return nil, errMFAMethodNotAvailable()
+		}
 	}
 
 	// Account lockout check — failed codes count toward the same lockout as
@@ -367,9 +394,10 @@ func (srv *Server) mfaVerifyHandler(ctx context.Context, input *mfaVerifyInput) 
 
 // ── Helpers ──────────────────────────────────────────────────────────────────
 
-// validatePendingToken parses the pending token and checks that the expected
-// step is the first item in the pending array.
-func (srv *Server) validatePendingToken(tokenStr string, expectedStep string) (*auth.PendingClaims, error) {
+// parsePendingToken parses the pending token, checking its signature against the
+// current and previous JWT secrets and its expiry, and requires at least one
+// pending step.
+func (srv *Server) parsePendingToken(tokenStr string) (*auth.PendingClaims, error) {
 	if tokenStr == "" {
 		return nil, fmt.Errorf("missing pending token")
 	}
@@ -377,10 +405,69 @@ func (srv *Server) validatePendingToken(tokenStr string, expectedStep string) (*
 	if err != nil {
 		return nil, err
 	}
-	if len(claims.Pending) == 0 || claims.Pending[0] != expectedStep {
+	if len(claims.Pending) == 0 {
+		return nil, fmt.Errorf("pending token has no pending steps")
+	}
+	return claims, nil
+}
+
+// validatePendingToken parses the pending token and checks that the expected
+// step is the first item in the pending array.
+func (srv *Server) validatePendingToken(tokenStr string, expectedStep string) (*auth.PendingClaims, error) {
+	claims, err := srv.parsePendingToken(tokenStr)
+	if err != nil {
+		return nil, err
+	}
+	if claims.Pending[0] != expectedStep {
 		return nil, fmt.Errorf("unexpected pending step: want %s, got %v", expectedStep, claims.Pending)
 	}
 	return claims, nil
+}
+
+// pendingSessionUser loads the user a pending token was issued to and checks
+// that the token's token_version matches the user row, so a pending token
+// issued before an admin action (forced reset, MFA reset) stops working. It
+// also refuses a disabled user: disabling an account does not change its
+// token_version. Every refusal (unknown user, store error, version mismatch,
+// disabled account) is the same typed 401 with the same detail, which tells a
+// client in the middle of sign-in to start over and does not say which check
+// failed.
+func (srv *Server) pendingSessionUser(ctx context.Context, claims *auth.PendingClaims) (*generated.User, error) {
+	refused := typedProblem(http.StatusUnauthorized, problemTypePendingSessionInvalid, "session invalidated — please log in again")
+	user, err := srv.store.GetUserByID(ctx, claims.UserID)
+	if err != nil {
+		slog.ErrorContext(ctx, "pending session: get user", "user_id", claims.UserID, "error", err)
+		return nil, refused
+	}
+	if user == nil {
+		return nil, refused
+	}
+	if int(user.TokenVersion) != claims.TokenVersion || user.DisabledAt.Valid {
+		return nil, refused
+	}
+	return user, nil
+}
+
+// mfaMethodAvailable reports whether method ("totp" or "email_otp") can
+// answer this pending MFA challenge: the pending token must offer it, and the
+// user must still have it enrolled. Without this check an email code could
+// stand in for the TOTP factor of an account that never enrolled email codes.
+func (srv *Server) mfaMethodAvailable(ctx context.Context, claims *auth.PendingClaims, method string) (bool, error) {
+	if !slices.Contains(claims.Methods, method) {
+		return false, nil
+	}
+	cred, err := srv.store.GetMFACredentialByUserAndMethod(ctx, claims.UserID, method)
+	if err != nil {
+		return false, err
+	}
+	return cred != nil, nil
+}
+
+// errMFAMethodNotAvailable is the refusal of an MFA method that the pending
+// sign-in does not offer. The sign-in response already lists the offered
+// methods, so naming the refusal reveals nothing more.
+func errMFAMethodNotAvailable() error {
+	return huma.Error400BadRequest("MFA method not available for this sign-in")
 }
 
 // reissuePendingTokenCookies reissues the pending token with a fresh TTL.
@@ -403,16 +490,16 @@ func (srv *Server) issueFullAuthTokens(ctx context.Context, user *generated.User
 	jti := uuid.New()
 	accessToken, err := auth.IssueAccessToken(secret, user.ID, int(user.TokenVersion), accessTokenTTL)
 	if err != nil {
-		slog.ErrorContext(ctx, "mfa: issue access token", "error", err)
+		slog.ErrorContext(ctx, "sign-in: issue access token", "error", err)
 		return nil, huma.Error500InternalServerError("internal error")
 	}
 	refreshToken, err := auth.IssueRefreshToken(secret, user.ID, int(user.TokenVersion), jti, refreshTokenTTL)
 	if err != nil {
-		slog.ErrorContext(ctx, "mfa: issue refresh token", "error", err)
+		slog.ErrorContext(ctx, "sign-in: issue refresh token", "error", err)
 		return nil, huma.Error500InternalServerError("internal error")
 	}
 	if err := srv.store.CreateRefreshToken(ctx, jti, user.ID, int(user.TokenVersion), time.Now().Add(refreshTokenTTL)); err != nil {
-		slog.ErrorContext(ctx, "mfa: create refresh token", "error", err)
+		slog.ErrorContext(ctx, "sign-in: create refresh token", "error", err)
 		return nil, huma.Error500InternalServerError("internal error")
 	}
 	return append(
@@ -565,10 +652,12 @@ func (srv *Server) issueRememberDeviceToken(ctx context.Context, userID uuid.UUI
 		return "", fmt.Errorf("store device token: %w", err)
 	}
 
+	// The path covers every sign-in route: password sign-in and the GitHub,
+	// Google and OIDC callbacks are all under /api/v1/auth.
 	cookie := &http.Cookie{ //nolint:gosec // G124: HttpOnly and SameSite=Lax are set; Secure follows COOKIE_SECURE, which validateConfig requires for HTTPS deployments
 		Name:     "mfa_device_token",
 		Value:    token,
-		Path:     "/api/v1/auth/login",
+		Path:     "/api/v1/auth",
 		HttpOnly: true,
 		Secure:   srv.cfg.CookieSecure,
 		SameSite: http.SameSiteLaxMode,
@@ -988,7 +1077,7 @@ type mfaMethodsOutput struct {
 // mfaMethodsHandler handles GET /auth/mfa/methods.
 // Returns enrolled MFA methods, recovery code count, and enforcement status.
 func (srv *Server) mfaMethodsHandler(ctx context.Context, input *mfaMethodsInput) (*mfaMethodsOutput, error) {
-	userID, err := srv.resolveAccessTokenUserID(input.AccessToken)
+	userID, err := srv.resolveAccessTokenUserID(ctx, input.AccessToken)
 	if err != nil {
 		return nil, err
 	}
@@ -1033,7 +1122,7 @@ type mfaRemoveMethodInput struct {
 // Removes an MFA method after password re-authentication. Blocks removal
 // of the last method when MFA is mandated.
 func (srv *Server) mfaRemoveMethodHandler(ctx context.Context, input *mfaRemoveMethodInput) (*struct{}, error) {
-	userID, err := srv.resolveAccessTokenUserID(input.AccessToken)
+	userID, err := srv.resolveAccessTokenUserID(ctx, input.AccessToken)
 	if err != nil {
 		return nil, err
 	}
@@ -1141,7 +1230,7 @@ type mfaRegenerateCodesOutput struct {
 // mfaRegenerateCodesHandler handles POST /auth/mfa/recovery-codes/regenerate.
 // Requires active MFA enrollment and password re-authentication.
 func (srv *Server) mfaRegenerateCodesHandler(ctx context.Context, input *mfaRegenerateCodesInput) (*mfaRegenerateCodesOutput, error) {
-	userID, err := srv.resolveAccessTokenUserID(input.AccessToken)
+	userID, err := srv.resolveAccessTokenUserID(ctx, input.AccessToken)
 	if err != nil {
 		return nil, err
 	}
@@ -1265,10 +1354,11 @@ func (srv *Server) generateFirstEnrollmentRecoveryCodes(ctx context.Context, use
 // user. Only those claims may be reissued or progressed by the enrollment
 // handlers; any other pending cookie sent with an access token is ignored.
 func (srv *Server) resolveEnrollmentUserID(ctx context.Context, accessToken, pendingToken string) (uuid.UUID, *auth.PendingClaims, error) {
-	// Try access token first (fully authenticated user).
+	// Try access token first (fully authenticated user). A token whose account
+	// is disabled or at another token_version counts as no token.
 	if accessToken != "" {
 		claims, err := auth.ParseAccessToken(accessToken, srv.jwtSecret(), srv.jwtPreviousSecretBytes())
-		if err == nil {
+		if err == nil && srv.accessTokenAccountActive(ctx, claims) {
 			pending, pendingErr := srv.validateEnrollmentPendingToken(ctx, pendingToken)
 			if pendingErr != nil || pending.UserID != claims.UserID {
 				pending = nil
@@ -1288,6 +1378,20 @@ func (srv *Server) resolveEnrollmentUserID(ctx context.Context, accessToken, pen
 	return uuid.Nil, nil, huma.Error401Unauthorized("authentication required")
 }
 
+// accessTokenAccountActive reports whether the account an access token was
+// issued to is enabled and still at the token's token_version. Handlers that
+// read the access token cookie themselves, outside RequireAuthenticated, call
+// it so that disabling an account or invalidating its sessions takes effect
+// there too. A store error counts as inactive.
+func (srv *Server) accessTokenAccountActive(ctx context.Context, claims *auth.AccessClaims) bool {
+	user, err := srv.store.GetUserByID(ctx, claims.UserID)
+	if err != nil {
+		slog.ErrorContext(ctx, "access token: get user", "user_id", claims.UserID, "error", err)
+		return false
+	}
+	return user != nil && !user.DisabledAt.Valid && int(user.TokenVersion) == claims.TokenVersion
+}
+
 // validateEnrollmentPendingToken checks that the pending token's next step is
 // "mfa_enrollment_required" and that its token_version matches the DB
 // (prevents stale tokens after admin actions). Failures are typed so a client
@@ -1297,24 +1401,22 @@ func (srv *Server) validateEnrollmentPendingToken(ctx context.Context, pendingTo
 	if err != nil {
 		return nil, typedProblem(http.StatusUnauthorized, problemTypePendingSessionInvalid, "invalid or expired pending token")
 	}
-	user, err := srv.store.GetUserByID(ctx, claims.UserID)
-	if err != nil || user == nil {
-		return nil, typedProblem(http.StatusUnauthorized, problemTypePendingSessionInvalid, "authentication required")
-	}
-	if int(user.TokenVersion) != claims.TokenVersion {
-		return nil, typedProblem(http.StatusUnauthorized, problemTypePendingSessionInvalid, "session invalidated — please log in again")
+	if _, err := srv.pendingSessionUser(ctx, claims); err != nil {
+		return nil, err
 	}
 	return claims, nil
 }
 
 // resolveAccessTokenUserID extracts the user ID from an access token only.
-// Used by management endpoints that require full authentication.
-func (srv *Server) resolveAccessTokenUserID(accessToken string) (uuid.UUID, error) {
+// Used by management endpoints that require full authentication. A token
+// whose account is disabled or at another token_version is refused like an
+// invalid token.
+func (srv *Server) resolveAccessTokenUserID(ctx context.Context, accessToken string) (uuid.UUID, error) {
 	if accessToken == "" {
 		return uuid.Nil, huma.Error401Unauthorized("authentication required")
 	}
 	claims, err := auth.ParseAccessToken(accessToken, srv.jwtSecret(), srv.jwtPreviousSecretBytes())
-	if err != nil {
+	if err != nil || !srv.accessTokenAccountActive(ctx, claims) {
 		return uuid.Nil, huma.Error401Unauthorized("invalid or expired access token")
 	}
 	return claims.UserID, nil

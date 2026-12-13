@@ -27,14 +27,16 @@ export interface StepResult {
 
 const ACTIVE_ORG_KEY = 'activeOrgId'
 const SIGN_IN_EXPIRED_NOTICE = 'Your sign-in session expired. Sign in again.'
+const PASSWORD_RESET_REQUIRED_NOTICE = 'An administrator requires a new password. Sign in to set one.'
 
 export const useAuthStore = defineStore('auth', () => {
   const user = ref<User | null>(null)
   const activeOrgId = ref<string | null>(null)
   const sessionChecked = ref(false)
 
-  // Pending sign-in: the steps the server still requires after the password
-  // (mfa_challenge, password_reset, mfa_enrollment_required), in server order.
+  // Pending sign-in: the steps the server still requires after the password or
+  // a provider sign-in (mfa_challenge, password_reset, mfa_enrollment_required),
+  // in server order.
   // The pending token itself is an HttpOnly cookie the SPA cannot read.
   const pendingSteps = ref<string[]>([])
   const mfaMethods = ref<string[]>([])
@@ -98,7 +100,7 @@ export const useAuthStore = defineStore('auth', () => {
     const { data, error, response } = await client.POST('/auth/login', {
       body: { email, password },
     })
-    if (error) {
+    if (!response.ok) {
       if (response.status === 401) {
         return { success: false, error: 'Invalid email or password' }
       }
@@ -106,13 +108,18 @@ export const useAuthStore = defineStore('auth', () => {
     }
     const pending = data?.pending ?? []
     if (pending.length > 0) {
-      pendingSteps.value = pending
-      mfaMethods.value = data?.methods ?? []
-      signInEmail.value = email
+      setPendingSignIn(pending, data?.methods, email)
       return { success: false }
     }
     const fetched = await fetchMe()
     return { success: fetched }
+  }
+
+  // Records a sign-in that still has steps to complete.
+  function setPendingSignIn(pending: string[], methods: string[] | null | undefined, email: string) {
+    pendingSteps.value = pending
+    mfaMethods.value = methods ?? []
+    signInEmail.value = email
   }
 
   function resetSignIn() {
@@ -147,24 +154,45 @@ export const useAuthStore = defineStore('auth', () => {
     signInNotice.value = SIGN_IN_EXPIRED_NOTICE
   }
 
+  // Ends an expired sign-in and returns the result every caller reports for it.
+  function expiredSignIn(): StepResult {
+    expireSignIn()
+    return { ok: false, problemType: PROBLEM_PENDING_SESSION_INVALID, error: SIGN_IN_EXPIRED_NOTICE }
+  }
+
   // Maps a failed step to a result; an invalid sign-in session sends the user
-  // back to the password form.
-  function stepFailure(error: unknown, fallback: string): StepResult {
+  // back to the password form. Callers decide failure on `response.ok`, not on
+  // `error`: the client leaves `error` empty for a failure with an empty body.
+  function stepFailure(response: Response, error: unknown, fallback: string): StepResult {
     const type = problemType(error)
-    if (type === PROBLEM_PENDING_SESSION_INVALID) {
-      expireSignIn()
-      return { ok: false, problemType: type, error: SIGN_IN_EXPIRED_NOTICE }
-    }
     if (type === PROBLEM_INVALID_CODE) {
       return { ok: false, problemType: type, error: 'That code is not correct. Try again.' }
+    }
+    // Any other 401 during a pending sign-in means its session is gone: typed,
+    // untyped (the pending cookie is no longer sent), or with no body at all.
+    if (type === PROBLEM_PENDING_SESSION_INVALID || response.status === 401) {
+      return expiredSignIn()
     }
     return { ok: false, problemType: type, error: problemDetail(error, fallback) }
   }
 
+  // Restores a pending sign-in from the server after a GitHub, Google or SSO
+  // sign-in redirected back with steps remaining. The pending token is an
+  // HttpOnly cookie, so the steps and email come from the server.
+  async function resumeSignIn(): Promise<StepResult> {
+    const { data, error, response } = await client.GET('/auth/sign-in-state')
+    if (!response.ok) return stepFailure(response, error, 'Could not continue sign-in')
+    const pending = data?.pending ?? []
+    if (pending.length === 0) return expiredSignIn()
+    setPendingSignIn(pending, data?.methods, data?.email ?? '')
+    signInNotice.value = ''
+    return { ok: true }
+  }
+
   // Asks the server to send an email code, or renews the session for TOTP.
   async function startMfaChallenge(method: MfaMethod): Promise<StepResult> {
-    const { error } = await client.POST('/auth/mfa/challenge', { body: { method } })
-    if (error) return stepFailure(error, 'Could not start verification')
+    const { error, response } = await client.POST('/auth/mfa/challenge', { body: { method } })
+    if (!response.ok) return stepFailure(response, error, 'Could not start verification')
     return { ok: true }
   }
 
@@ -173,20 +201,20 @@ export const useAuthStore = defineStore('auth', () => {
     code: string,
     rememberDevice: boolean,
   ): Promise<StepResult> {
-    const { data, error } = await client.POST('/auth/mfa/verify', {
+    const { data, error, response } = await client.POST('/auth/mfa/verify', {
       body: { method, code, remember_device: rememberDevice },
     })
-    if (error) return stepFailure(error, 'Verification failed')
+    if (!response.ok) return stepFailure(response, error, 'Verification failed')
     return advanceSignIn(data?.pending)
   }
 
   // Sets a new password for a forced reset during sign-in. The server does not
   // ask for the current password here: it may be the compromised one.
   async function completeForcedPasswordChange(newPassword: string): Promise<StepResult> {
-    const { data, error } = await client.POST('/auth/change-password', {
+    const { data, error, response } = await client.POST('/auth/change-password', {
       body: { new_password: newPassword },
     })
-    if (error) return stepFailure(error, 'Password change failed')
+    if (!response.ok) return stepFailure(response, error, 'Password change failed')
     return advanceSignIn(data?.pending)
   }
 
@@ -241,6 +269,19 @@ export const useAuthStore = defineStore('auth', () => {
     return { success: true }
   }
 
+  // Ends a full session whose user must set a new password. An administrator's
+  // forced reset also invalidates the user's sessions, so the server refuses a
+  // password change from this one; signing in again offers the password change
+  // as a sign-in step. Local state is cleared even when logout fails.
+  async function endSessionForPasswordReset() {
+    await logout()
+    clearAuth()
+    // The session is known to be over: the next navigation must not load the
+    // user again, which would repeat this if logout left the cookies in place.
+    sessionChecked.value = true
+    signInNotice.value = PASSWORD_RESET_REQUIRED_NOTICE
+  }
+
   function clearAuth() {
     user.value = null
     activeOrgId.value = null
@@ -263,6 +304,7 @@ export const useAuthStore = defineStore('auth', () => {
     loadPersistedOrg,
     fetchMe,
     login,
+    resumeSignIn,
     startMfaChallenge,
     verifyMfa,
     completeForcedPasswordChange,
@@ -273,6 +315,7 @@ export const useAuthStore = defineStore('auth', () => {
     resetPassword,
     verifyEmail,
     logout,
+    endSessionForPasswordReset,
     clearAuth,
   }
 })

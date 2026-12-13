@@ -6,13 +6,9 @@ import (
 	"crypto/subtle"
 	"log/slog"
 	"net/http"
-	"time"
 
 	"github.com/coreos/go-oidc/v3/oidc"
-	"github.com/google/uuid"
 	"golang.org/x/oauth2"
-
-	"github.com/scarson/cvert-ops/internal/auth"
 )
 
 // googleClaims holds the subset of Google ID token claims we use.
@@ -51,7 +47,7 @@ func (srv *Server) googleInitHandler(w http.ResponseWriter, r *http.Request) {
 
 // googleCallbackHandler handles GET /api/v1/auth/oauth/google/callback.
 // Validates state + nonce, verifies the ID token, upserts the identity,
-// and issues JWT tokens as HttpOnly cookies.
+// and ends the sign-in through finishProviderSignIn.
 func (srv *Server) googleCallbackHandler(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 
@@ -158,33 +154,6 @@ func (srv *Server) googleCallbackHandler(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
-	// 8. Issue JWT access + refresh tokens.
-	secret := srv.jwtSecret()
-	jti := uuid.New()
-	accessToken, err := auth.IssueAccessToken(secret, user.ID, int(user.TokenVersion), accessTokenTTL)
-	if err != nil {
-		slog.ErrorContext(ctx, "google oidc: issue access token", "error", err)
-		http.Error(w, "internal error", http.StatusInternalServerError)
-		return
-	}
-	refreshTokenStr, err := auth.IssueRefreshToken(secret, user.ID, int(user.TokenVersion), jti, refreshTokenTTL)
-	if err != nil {
-		slog.ErrorContext(ctx, "google oidc: issue refresh token", "error", err)
-		http.Error(w, "internal error", http.StatusInternalServerError)
-		return
-	}
-	if err := srv.store.CreateRefreshToken(ctx, jti, user.ID, int(user.TokenVersion), time.Now().Add(refreshTokenTTL)); err != nil {
-		slog.ErrorContext(ctx, "google oidc: create refresh token", "error", err)
-		http.Error(w, "internal error", http.StatusInternalServerError)
-		return
-	}
-
-	// 9. Update last login timestamp (non-fatal — informational only).
-	_ = srv.store.UpdateLastLogin(ctx, user.ID)
-
-	// 10. Set auth cookies and redirect to frontend.
-	for _, cookieStr := range append(authCookies(accessToken, refreshTokenStr, srv.cfg.CookieSecure), clearSignInCookies(srv.cfg.CookieSecure)...) {
-		w.Header().Add("Set-Cookie", cookieStr)
-	}
-	http.Redirect(w, r, srv.cfg.FrontendURL, http.StatusFound)
+	// 8. Apply the remaining sign-in steps, issue tokens and redirect to the SPA.
+	srv.finishProviderSignIn(w, r, user)
 }

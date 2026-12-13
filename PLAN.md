@@ -819,7 +819,7 @@ Required pattern:
 - GitHub OAuth and Google OIDC, enabled when their client credentials are configured. They create a new user only when `REGISTRATION_MODE=open`, and they cannot be linked to an existing account: an email that already belongs to a user gets 409.
 - **Per-org generic OIDC SSO** (Enterprise tier): one SSO connection per org (`sso_connections`), for an identity provider such as Microsoft Entra ID, Okta or Keycloak. The client secret is encrypted at rest with AES-256-GCM (`internal/crypto`; key storage: `dev/specs/sso-secret-storage.md`). The org lists its email domains (`sso_email_domains`), and `POST /api/v1/auth/discover` maps a sign-in email to its org's connection. There is no just-in-time user creation: a signed-in member (member+) links their identity through `GET /api/v1/orgs/{org_id}/sso/link`, and an unlinked OIDC subject gets 403. Users can also be provisioned by SCIM (§7.5). The identity provider key is `oidc:<connection_id>`.
 - SAML is not built.
-- **Open:** the GitHub, Google and OIDC callbacks issue full tokens without an MFA challenge or a check of the user's MFA mandate (§7.4).
+- **Sign-in steps after a provider:** once the GitHub, Google or OIDC callback has resolved the account, it applies the same steps as password sign-in (§7.4): an MFA challenge when the user has MFA and no valid remember-device token, a forced password change, MFA enrollment under a mandate. Org SSO applies the app's MFA as well; it does not trust the identity provider's MFA. With steps pending, the callback sets the pending-token cookie and redirects to the frontend's `/login?continue=1`; the URL carries no steps and no token. The SPA reads the steps from `GET /api/v1/auth/sign-in-state`. Without steps, the callback issues full tokens and redirects to the frontend root. A disabled account gets no tokens and is redirected to `/login?error=account_disabled`. Redirect URLs are built from `FRONTEND_URL` (`/` for the API's own origin, or an absolute origin); hosting the SPA under a subpath is not supported.
 
 **Critical implementation split — GitHub is OAuth 2.0 only, NOT OIDC (required):**
 
@@ -942,11 +942,10 @@ Built in Phase 11. Design: `dev/plans/2026-03-16-phase11-mfa-totp-email-otp-desi
 - **Methods:** TOTP (SHA-1, 6 digits, 30-second step, ±1 step; a code's step is recorded so it cannot be replayed) and email one-time codes (6 digits, stored as SHA-256, valid `MFA_EMAIL_OTP_TTL` = 10 minutes, at most `MFA_EMAIL_OTP_MAX_PER_HOUR` = 5 per hour, `MFA_CHALLENGE_MAX_ATTEMPTS` = 3 tries). Enrolling generates 10 one-time recovery codes, stored as SHA-256. WebAuthn is not built.
 - **Secrets:** the TOTP secret is encrypted with AES-256-GCM under `SSO_ENCRYPTION_KEY`, with the user ID as associated data. `cvert-ops rotate-encryption-key` re-encrypts it with the other encrypted columns, so the previous key can be removed after a key change (§17, encryption key change).
 - **Tables:** `mfa_credentials`, `mfa_recovery_codes`, `mfa_challenges` (email codes and remembered devices), and org-scoped `mfa_requirements`. `organizations` holds `mfa_required_all`, `mfa_remember_device_allowed` and `mfa_remember_device_days` (7–90).
-- **Sign-in flow:** a correct password returns, in place of full tokens, a list of pending steps (`mfa_challenge`, `mfa_enrollment_required`, `password_reset`) and a pending token valid `MFA_PENDING_TOKEN_TTL` = 5 minutes. The client completes each step through `/api/v1/auth/mfa/*` (Appendix B).
+- **Sign-in flow:** a correct password, or a GitHub, Google or OIDC sign-in (§7.2), returns, in place of full tokens, a list of pending steps (`mfa_challenge`, `password_reset`, `mfa_enrollment_required`, in that order) and a pending token valid `MFA_PENDING_TOKEN_TTL` = 5 minutes, held in an HttpOnly cookie. Password sign-in returns the steps in its response body; after a provider redirect the client reads them, with the account's email, from `GET /api/v1/auth/sign-in-state`. The client completes each step through `/api/v1/auth/mfa/*` and `/api/v1/auth/change-password` (Appendix B). Every endpoint that accepts the pending token refuses it once the user's `token_version` has changed or the account is disabled.
 - **Mandates:** a user must use MFA if any of these holds: `MFA_REQUIRED_SITE_ADMINS` and they are site admin; `MFA_REQUIRED_ORG_OWNERS` and they own an org; an org they belong to sets `mfa_required_all` (owner, `PATCH /orgs/{org_id}/mfa-settings`); or an admin requires it for them (`POST`/`DELETE /orgs/{org_id}/members/{user_id}/require-mfa`). Removing a method needs the password and is refused while MFA is mandated for the user.
-- **Remember this device:** allowed only if every org the user belongs to allows it, for the smallest number of days among them.
-- **Admin actions:** admin+ can reset a member's MFA and force a password reset, for members below their own role (a site admin can act on anyone); both increment `token_version`. Wrong-length codes count as failed attempts and share the lockout counter (§7.1).
-- **Open:** federated sign-in (GitHub, Google, OIDC) does not apply MFA (§7.2).
+- **Remember this device:** allowed only if every org the user belongs to allows it, for the smallest number of days among them. The `mfa_device_token` cookie has the path `/api/v1/auth`, so it reaches the password sign-in and the provider callbacks alike.
+- **Admin actions:** admin+ can reset a member's MFA and force a password reset, for members below their own role (a site admin can act on anyone); both increment `token_version`. The SPA ends a session whose user must change their password and sends them to sign in again, where the password change is a sign-in step; the old session cannot change the password. Wrong-length codes count as failed attempts and share the lockout counter (§7.1).
 
 ### 7.5 SCIM Provisioning
 
@@ -1783,7 +1782,7 @@ All numbered phases are complete. The record of each is in `dev/implementation-l
 **Open work.** Each item names where it is described.
 - **Designed, waiting for a decision:** API client CLI and MCP server (`dev/plans/2026-11-13-api-client-cli-and-mcp-server-design.md`, draft for Sam's review; no code). Reading Red Hat's unfixed package states in the version check, so RHEL 8–10 main streams can answer `affected` or `not_affected` for CVEs Red Hat has not fixed (proposed, not built: `dev/plans/2026-11-13-redhat-unfixed-package-states-proposal.md` section 3). Deferred product-rule items (`dev/deferred-features.md` §12).
 - **Required before a multi-tenant hosted deployment:** encrypt the alert-event feed cursor or move to per-org positions (Appendix B, alert events); shared rate-limit state before more than one API instance (Decision D6, §16.1).
-- **Gaps between the design and the code, found in the 2026-11-14 review of this document** (marked **Open** where they are described): federated sign-in skips MFA (§7.2, §7.4); `http.TimeoutHandler` not applied (§18.3); CVE search outside the org rate limit (§16.1); digest watchlist scope ignored (§12); NVD attribution notice missing from the SPA (§3.2).
+- **Gaps between the design and the code, found in the 2026-11-14 review of this document** (marked **Open** where they are described): `http.TimeoutHandler` not applied (§18.3); CVE search outside the org rate limit (§16.1); digest watchlist scope ignored (§12); NVD attribution notice missing from the SPA (§3.2).
 - **Planned and not built:** Microsoft Teams channels (Slack is a webhook format, §11.1); weekly digests and AI digest summaries; CWE dictionary ingestion (§8.2); `import-bulk` (§17.1); CVE annotations and assignment, watchlist templates (§19.5); org deletion and ownership transfer; a session list and per-device sign-out; ecosystem-aware CVSS precedence (§5.1); CVSS and EPSS search filters (§8.1); SAML and WebAuthn; custom notification templates; tracing; exports and billing; SPA pages for alert rules, channels, reports, saved searches and SSO/SCIM settings (§20).
 
 ### 18.1 Worker Architecture (Decision)
@@ -2512,6 +2511,7 @@ The order the migrations were written in, which is also the dependency order:
 **Auth (huma-registered, rate-limited):**
 - `POST /api/v1/auth/register` — create account (respects `REGISTRATION_MODE`)
 - `POST /api/v1/auth/login` — log in, receive auth cookies
+- `GET /api/v1/auth/sign-in-state` — the remaining steps, MFA methods and email of the pending sign-in in the `mfa_pending_token` cookie; 401 `urn:cvert:error:pending-session-invalid` when that sign-in is missing, expired or invalidated (§7.4)
 - `POST /api/v1/auth/refresh` — rotate refresh token, issue new access token
 - `POST /api/v1/auth/logout` — log out, clear auth cookies
 - `GET /api/v1/auth/me` — current user profile + org memberships
@@ -2537,11 +2537,11 @@ The order the migrations were written in, which is also the dependency order:
 **SSO (chi-registered, rate-limited/authenticated):**
 - `POST /api/v1/auth/discover` — SSO email domain discovery (public, rate-limited)
 - `GET /api/v1/auth/oauth/github` — GitHub OAuth init (redirect)
-- `GET /api/v1/auth/oauth/github/callback` — GitHub OAuth callback
+- `GET /api/v1/auth/oauth/github/callback` — GitHub OAuth callback; redirects to the frontend, to `/login?continue=1` when sign-in steps remain (§7.2)
 - `GET /api/v1/auth/oauth/google` — Google OIDC init (redirect)
-- `GET /api/v1/auth/oauth/google/callback` — Google OIDC callback
+- `GET /api/v1/auth/oauth/google/callback` — Google OIDC callback; redirects like the GitHub callback
 - `GET /api/v1/auth/oidc/{connection_id}/login` — generic OIDC SSO login
-- `GET /api/v1/auth/oidc/callback` — generic OIDC callback
+- `GET /api/v1/auth/oidc/callback` — generic OIDC callback; redirects like the GitHub callback
 - `GET /api/v1/auth/oidc/link-callback` — OIDC identity link callback
 
 **Admin (site-admin only, cookie session only, chi-registered; §17):**

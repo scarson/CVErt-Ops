@@ -32,7 +32,7 @@ go build -o $env:TEMP\dbsc-proto.exe .
 & 'C:\Program Files\Google\Chrome\Application\chrome.exe' --user-data-dir=<scratch dir> --ignore-certificate-errors-spki-list=<spki from the start line> --remote-debugging-port=9333 --no-first-run https://localhost:8743/?auto=signin
 ```
 
-Never point `--user-data-dir` at a real profile. `--ignore-certificate-errors-spki-list` is honoured only together with `--user-data-dir`. Add `--headless` (and start the process hidden) to keep windows off the screen: headless Chrome 158 registered and refreshed with the same algorithms, proof format and timings as a visible window. Edge works the same way with `msedge.exe`.
+Never point `--user-data-dir` at a real profile. `--ignore-certificate-errors-spki-list` is honoured only together with `--user-data-dir`. Add `--headless` (and start the process hidden) to keep windows off the screen: headless Chrome 158 registered and refreshed with ES256 like a visible window, with the same proof format and similar timings (its one RS256 registration request was refused by the server, so headless RS256 is unconfirmed). Edge works the same way with `msedge.exe`.
 
 Drive it through the DevTools endpoint: `PUT http://127.0.0.1:9333/json/new?<url>` opens a tab (put only one query parameter in `<url>`, because `&` ends the outer query). Chrome's own DBSC events, including why a registration or refresh failed and why a session was deleted, come from the CDP commands `Network.enable` and `Network.enableDeviceBoundSessions` and the events `Network.deviceBoundSessionsAdded` and `Network.deviceBoundSessionEventOccurred`.
 

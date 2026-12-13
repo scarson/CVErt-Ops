@@ -821,8 +821,10 @@ func (srv *Server) changePasswordHandler(ctx context.Context, input *changePassw
 	// "password_reset". Earlier steps (mfa_challenge) must be cleared first so
 	// a password-only holder cannot change the password before proving MFA.
 	if input.AccessToken != "" {
+		// A token whose account is disabled or at another token_version
+		// counts as no token.
 		claims, parseErr := auth.ParseAccessToken(input.AccessToken, srv.jwtSecret(), srv.jwtPreviousSecretBytes())
-		if parseErr == nil {
+		if parseErr == nil && srv.accessTokenAccountActive(ctx, claims) {
 			userID = claims.UserID
 		}
 	}

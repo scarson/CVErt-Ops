@@ -3593,6 +3593,108 @@ func TestEnrollment_RefusesDisabledUser(t *testing.T) {
 	}
 }
 
+// The enrollment endpoints read the access token themselves, so they must
+// refuse it for a disabled account or a token_version that has moved on, as
+// they would refuse no token at all.
+func TestEnrollment_RefusesAccessTokenOfDisabledOrStaleAccount(t *testing.T) {
+	t.Parallel()
+	db := testutil.NewTestDB(t)
+	ctx := context.Background()
+
+	changes := []struct {
+		name   string
+		change func(t *testing.T, srv *Server, userID uuid.UUID)
+	}{
+		{"disabled user", func(t *testing.T, _ *Server, userID uuid.UUID) {
+			if _, err := db.AdminDisableUser(ctx, userID); err != nil {
+				t.Fatalf("AdminDisableUser: %v", err)
+			}
+		}},
+		{"token version incremented", func(t *testing.T, srv *Server, userID uuid.UUID) {
+			if _, err := srv.store.IncrementTokenVersion(ctx, userID); err != nil {
+				t.Fatalf("IncrementTokenVersion: %v", err)
+			}
+		}},
+	}
+	for _, tc := range changes {
+		t.Run(tc.name, func(t *testing.T) {
+			srv, ts := newMFAServer(t, db)
+			user, err := db.CreateUser(ctx, fmt.Sprintf("enroll-access-%s@example.com", uuid.NewString()[:8]),
+				"Enroll Access", dummyPasswordHash, 1)
+			if err != nil {
+				t.Fatalf("CreateUser: %v", err)
+			}
+			access, err := auth.IssueAccessToken(srv.jwtSecret(), user.ID, int(user.TokenVersion), 15*time.Minute)
+			if err != nil {
+				t.Fatalf("IssueAccessToken: %v", err)
+			}
+			cookies := []*http.Cookie{requestCookie("access_token", access)}
+
+			// The token is accepted before the change.
+			before := doSessionRequest(t, ctx, ts, http.MethodPost, "/api/v1/auth/mfa/totp/setup", "", cookies)
+			before.Body.Close() //nolint:errcheck,gosec // G104
+			if before.StatusCode != http.StatusOK {
+				t.Fatalf("setup before the change: status = %d, want 200", before.StatusCode)
+			}
+
+			tc.change(t, srv, user.ID)
+			resp := doSessionRequest(t, ctx, ts, http.MethodPost, "/api/v1/auth/mfa/totp/setup", "", cookies)
+			defer resp.Body.Close() //nolint:errcheck,gosec // G104
+
+			if resp.StatusCode != http.StatusUnauthorized {
+				t.Fatalf("setup after the change: status = %d, want 401", resp.StatusCode)
+			}
+			if cookieValue(resp, "mfa_enroll_token") != "" {
+				t.Error("refused setup issued an enrollment token")
+			}
+			if n, err := srv.store.CountMFACredentialsByUser(ctx, user.ID); err != nil || n != 0 {
+				t.Errorf("MFA credentials = %d (err %v), want 0", n, err)
+			}
+		})
+	}
+}
+
+// change-password reads the access token itself, so it must refuse the token
+// of a disabled account even when the current password is right.
+func TestChangePassword_RefusesAccessTokenOfDisabledUser(t *testing.T) {
+	t.Parallel()
+	db := testutil.NewTestDB(t)
+	ctx := context.Background()
+	srv, ts := newMFAServer(t, db)
+
+	hash, err := auth.HashPassword("test-password-1234")
+	if err != nil {
+		t.Fatalf("HashPassword: %v", err)
+	}
+	user, err := db.CreateUser(ctx, "change-disabled@example.com", "Change Disabled", hash, 1)
+	if err != nil {
+		t.Fatalf("CreateUser: %v", err)
+	}
+	access, err := auth.IssueAccessToken(srv.jwtSecret(), user.ID, int(user.TokenVersion), 15*time.Minute)
+	if err != nil {
+		t.Fatalf("IssueAccessToken: %v", err)
+	}
+	if _, err := db.AdminDisableUser(ctx, user.ID); err != nil {
+		t.Fatalf("AdminDisableUser: %v", err)
+	}
+
+	resp := doSessionRequest(t, ctx, ts, http.MethodPost, "/api/v1/auth/change-password",
+		`{"current_password":"test-password-1234","new_password":"a-brand-new-password-1234"}`,
+		[]*http.Cookie{requestCookie("access_token", access)})
+	defer resp.Body.Close() //nolint:errcheck,gosec // G104
+
+	if resp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("status = %d, want 401", resp.StatusCode)
+	}
+	after, err := srv.store.GetUserByID(ctx, user.ID)
+	if err != nil || after == nil {
+		t.Fatalf("GetUserByID: %v", err)
+	}
+	if after.PasswordHash.String != hash {
+		t.Error("the password changed for a disabled user")
+	}
+}
+
 // A forced password reset left as the last pending step must not let a user
 // disabled after sign-in set a password and receive full tokens.
 func TestChangePassword_PendingResetRefusesDisabledUser(t *testing.T) {

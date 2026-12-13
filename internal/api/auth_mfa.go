@@ -1354,10 +1354,11 @@ func (srv *Server) generateFirstEnrollmentRecoveryCodes(ctx context.Context, use
 // user. Only those claims may be reissued or progressed by the enrollment
 // handlers; any other pending cookie sent with an access token is ignored.
 func (srv *Server) resolveEnrollmentUserID(ctx context.Context, accessToken, pendingToken string) (uuid.UUID, *auth.PendingClaims, error) {
-	// Try access token first (fully authenticated user).
+	// Try access token first (fully authenticated user). A token whose account
+	// is disabled or at another token_version counts as no token.
 	if accessToken != "" {
 		claims, err := auth.ParseAccessToken(accessToken, srv.jwtSecret(), srv.jwtPreviousSecretBytes())
-		if err == nil {
+		if err == nil && srv.accessTokenAccountActive(ctx, claims) {
 			pending, pendingErr := srv.validateEnrollmentPendingToken(ctx, pendingToken)
 			if pendingErr != nil || pending.UserID != claims.UserID {
 				pending = nil
@@ -1375,6 +1376,20 @@ func (srv *Server) resolveEnrollmentUserID(ctx context.Context, accessToken, pen
 	}
 
 	return uuid.Nil, nil, huma.Error401Unauthorized("authentication required")
+}
+
+// accessTokenAccountActive reports whether the account an access token was
+// issued to is enabled and still at the token's token_version. Handlers that
+// read the access token cookie themselves, outside RequireAuthenticated, call
+// it so that disabling an account or invalidating its sessions takes effect
+// there too. A store error counts as inactive.
+func (srv *Server) accessTokenAccountActive(ctx context.Context, claims *auth.AccessClaims) bool {
+	user, err := srv.store.GetUserByID(ctx, claims.UserID)
+	if err != nil {
+		slog.ErrorContext(ctx, "access token: get user", "user_id", claims.UserID, "error", err)
+		return false
+	}
+	return user != nil && !user.DisabledAt.Valid && int(user.TokenVersion) == claims.TokenVersion
 }
 
 // validateEnrollmentPendingToken checks that the pending token's next step is

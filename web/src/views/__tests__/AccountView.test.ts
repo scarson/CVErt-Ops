@@ -1,5 +1,5 @@
 // ABOUTME: Tests for the account settings page.
-// ABOUTME: Verifies the password and two-factor sections and the forced-password-change mode.
+// ABOUTME: Verifies the password and two-factor sections.
 
 import { describe, it, expect, beforeEach, vi } from 'vitest'
 import { mount } from '@vue/test-utils'
@@ -19,13 +19,13 @@ const stubs = {
   MfaSettingsCard: { template: '<div data-testid="mfa-card" />' },
 }
 
-function signIn(forcePasswordReset: boolean) {
+function signIn() {
   useAuthStore().user = {
     user_id: 'u1',
     email: 'me@example.com',
     display_name: 'Me',
     is_site_admin: false,
-    force_password_reset: forcePasswordReset,
+    force_password_reset: false,
     has_password: true,
     orgs: [],
   }
@@ -41,20 +41,11 @@ describe('AccountView', () => {
   })
 
   it('shows the password and two-factor sections', () => {
-    signIn(false)
+    signIn()
     const wrapper = mountView()
 
     expect(wrapper.find('h1').text()).toBe('Account')
     expect(wrapper.find('[data-testid="password-card"]').exists()).toBe(true)
     expect(wrapper.find('[data-testid="mfa-card"]').exists()).toBe(true)
-  })
-
-  it('shows only the password change when a new password is required', () => {
-    signIn(true)
-    const wrapper = mountView()
-
-    expect(wrapper.find('[role="alert"]').text()).toContain('must change your password')
-    expect(wrapper.find('[data-testid="password-card"]').exists()).toBe(true)
-    expect(wrapper.find('[data-testid="mfa-card"]').exists()).toBe(false)
   })
 })

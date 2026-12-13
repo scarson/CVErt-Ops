@@ -1904,8 +1904,9 @@ func TestChangePassword_OAuthOnlyAccount(t *testing.T) {
 		t.Fatalf("create oauth user: %v", err)
 	}
 
-	// Issue a valid access token for this user.
-	accessToken, err := auth.IssueAccessToken([]byte(testJWTSecret), oauthUser.ID, 0, accessTokenTTL)
+	// Issue a valid access token for this user, at its token_version as
+	// sign-in would.
+	accessToken, err := auth.IssueAccessToken([]byte(testJWTSecret), oauthUser.ID, int(oauthUser.TokenVersion), accessTokenTTL)
 	if err != nil {
 		t.Fatalf("issue access token: %v", err)
 	}

@@ -68,6 +68,7 @@ var operationAccess = map[string]accessRule{
 	"POST /auth/logout":                        ownCredentialOp(),
 	"POST /auth/mfa/challenge":                 ownCredentialOp(),
 	"POST /auth/mfa/verify":                    ownCredentialOp(),
+	"GET /auth/sign-in-state":                  ownCredentialOp(),
 	"GET /auth/me":                             sessionOp(),
 	"POST /auth/change-password":               sessionOp(),
 	"POST /auth/resend-verification":           sessionOp(),

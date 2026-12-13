@@ -5513,6 +5513,43 @@
         ],
         "type": "object"
       },
+      "SignInStateOutputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "/api/v1/schemas/SignInStateOutputBody.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "email": {
+            "description": "The signing-in user's current email address",
+            "type": "string"
+          },
+          "methods": {
+            "description": "Available MFA methods (only when pending contains mfa_challenge)",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "pending": {
+            "description": "Remaining sign-in steps, in the order they must be completed",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "pending",
+          "email"
+        ],
+        "type": "object"
+      },
       "SpecListAPIKeysOutputBody": {
         "additionalProperties": false,
         "properties": {
@@ -8808,6 +8845,49 @@
         "tags": [
           "auth"
         ]
+      }
+    },
+    "/auth/sign-in-state": {
+      "get": {
+        "operationId": "auth-sign-in-state",
+        "parameters": [
+          {
+            "description": "Pending sign-in token set by sign-in when steps remain",
+            "in": "cookie",
+            "name": "mfa_pending_token",
+            "schema": {
+              "description": "Pending sign-in token set by sign-in when steps remain",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SignInStateOutputBody"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Get the remaining steps and email of the pending sign-in",
+        "tags": [
+          "auth"
+        ],
+        "x-own-credential": true
       }
     },
     "/auth/verify-email": {

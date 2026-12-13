@@ -3,8 +3,9 @@
 package store_test
 
 import (
+	"bytes"
 	"context"
-	"encoding/hex"
+	"crypto/rand"
 	"encoding/json"
 	"testing"
 
@@ -19,29 +20,48 @@ func webhookConfig(url string) json.RawMessage {
 	return b
 }
 
-// mustCreateNotificationChannel creates a notification channel or fatals the test.
-func mustCreateNotificationChannel(t *testing.T, s *testutil.TestDB, ctx context.Context, orgID uuid.UUID, name string) (uuid.UUID, string) {
+// secretCiphertext returns random bytes that stand in for an encrypted signing
+// secret. The store keeps the bytes it is given and never decrypts them.
+func secretCiphertext(t *testing.T) []byte {
 	t.Helper()
-	row, secret, err := s.CreateNotificationChannel(ctx, orgID, name, "webhook", webhookConfig("https://example.com/hook"))
+	b := make([]byte, 60)
+	if _, err := rand.Read(b); err != nil {
+		t.Fatalf("rand.Read: %v", err)
+	}
+	return b
+}
+
+// mustCreateNotificationChannel creates a webhook notification channel holding a
+// stand-in encrypted signing secret, or fatals the test. It returns the channel ID
+// and the stored secret bytes.
+func mustCreateNotificationChannel(t *testing.T, s *testutil.TestDB, ctx context.Context, orgID uuid.UUID, name string) (uuid.UUID, []byte) {
+	t.Helper()
+	secretEnc := secretCiphertext(t)
+	row, err := s.CreateNotificationChannel(ctx, orgID, uuid.New(), name, "webhook", webhookConfig("https://example.com/hook"), secretEnc)
 	if err != nil {
 		t.Fatalf("CreateNotificationChannel(%q): %v", name, err)
 	}
-	return row.ID, secret
+	return row.ID, secretEnc
 }
 
-func TestCreateNotificationChannel_SecretGenerated(t *testing.T) {
+func TestCreateNotificationChannel_StoresGivenIDAndSecret(t *testing.T) {
 	t.Parallel()
 	s := testutil.NewTestDB(t)
 	ctx := context.Background()
 
 	org := s.MustCreateOrg(t, ctx, "NCOrg1")
 
-	row, secret, err := s.CreateNotificationChannel(ctx, org.ID, "MyChannel", "webhook", webhookConfig("https://example.com/hook"))
+	id := uuid.New()
+	secretEnc := secretCiphertext(t)
+	row, err := s.CreateNotificationChannel(ctx, org.ID, id, "MyChannel", "webhook", webhookConfig("https://example.com/hook"), secretEnc)
 	if err != nil {
 		t.Fatalf("CreateNotificationChannel: %v", err)
 	}
 	if row == nil {
 		t.Fatal("CreateNotificationChannel returned nil row")
+	}
+	if row.ID != id {
+		t.Errorf("ID = %v, want the given %v", row.ID, id)
 	}
 	if row.Name != "MyChannel" {
 		t.Errorf("Name = %q, want MyChannel", row.Name)
@@ -50,16 +70,13 @@ func TestCreateNotificationChannel_SecretGenerated(t *testing.T) {
 		t.Errorf("Type = %q, want webhook", row.Type)
 	}
 
-	// Secret must be non-empty and valid hex.
-	if secret == "" {
-		t.Fatal("secret is empty")
-	}
-	b, err := hex.DecodeString(secret)
+	// The stored secret is the bytes passed in.
+	delivery, err := s.GetNotificationChannelForDelivery(ctx, id)
 	if err != nil {
-		t.Fatalf("secret is not valid hex: %v", err)
+		t.Fatalf("GetNotificationChannelForDelivery: %v", err)
 	}
-	if len(b) != 32 {
-		t.Errorf("secret decoded length = %d, want 32 bytes", len(b))
+	if !bytes.Equal(delivery.SigningSecretEnc, secretEnc) {
+		t.Errorf("SigningSecretEnc = %x, want %x", delivery.SigningSecretEnc, secretEnc)
 	}
 
 	// GetNotificationChannel must NOT return the signing secret.
@@ -95,14 +112,11 @@ func TestGetNotificationChannelForDelivery_IncludesSecrets(t *testing.T) {
 	if got == nil {
 		t.Fatal("GetNotificationChannelForDelivery returned nil for existing channel")
 	}
-	if !got.SigningSecret.Valid || got.SigningSecret.String == "" {
-		t.Error("SigningSecret is empty in delivery row")
+	if !bytes.Equal(got.SigningSecretEnc, createdSecret) {
+		t.Errorf("SigningSecretEnc = %x, want %x", got.SigningSecretEnc, createdSecret)
 	}
-	if got.SigningSecret.String != createdSecret {
-		t.Errorf("SigningSecret = %q, want %q", got.SigningSecret.String, createdSecret)
-	}
-	if got.SigningSecretSecondary.Valid {
-		t.Error("SigningSecretSecondary should be NULL on a new channel")
+	if got.SigningSecretSecondaryEnc != nil {
+		t.Error("SigningSecretSecondaryEnc should be NULL on a new channel")
 	}
 }
 
@@ -154,16 +168,14 @@ func TestRotateSigningSecret_MovesSecrets(t *testing.T) {
 	org := s.MustCreateOrg(t, ctx, "NCOrg4")
 	chanID, originalSecret := mustCreateNotificationChannel(t, s, ctx, org.ID, "RotateChannel")
 
-	// Rotate: old primary → secondary, new primary returned.
-	newPrimary, err := s.RotateSigningSecret(ctx, org.ID, chanID)
+	// Rotate: old primary → secondary, the given bytes become the primary.
+	newPrimary := secretCiphertext(t)
+	found, err := s.RotateSigningSecret(ctx, org.ID, chanID, newPrimary)
 	if err != nil {
 		t.Fatalf("RotateSigningSecret: %v", err)
 	}
-	if newPrimary == "" {
-		t.Fatal("RotateSigningSecret returned empty secret")
-	}
-	if newPrimary == originalSecret {
-		t.Error("new primary should differ from the original secret")
+	if !found {
+		t.Fatal("RotateSigningSecret reported no channel for a live channel")
 	}
 
 	// Verify via GetNotificationChannelForDelivery that rotation was applied correctly.
@@ -174,14 +186,11 @@ func TestRotateSigningSecret_MovesSecrets(t *testing.T) {
 	if got == nil {
 		t.Fatal("GetNotificationChannelForDelivery returned nil after rotate")
 	}
-	if got.SigningSecret.String != newPrimary {
-		t.Errorf("primary after rotate = %q, want %q", got.SigningSecret.String, newPrimary)
+	if !bytes.Equal(got.SigningSecretEnc, newPrimary) {
+		t.Errorf("primary after rotate = %x, want %x", got.SigningSecretEnc, newPrimary)
 	}
-	if !got.SigningSecretSecondary.Valid {
-		t.Fatal("secondary should be set after rotation")
-	}
-	if got.SigningSecretSecondary.String != originalSecret {
-		t.Errorf("secondary after rotate = %q, want original %q", got.SigningSecretSecondary.String, originalSecret)
+	if !bytes.Equal(got.SigningSecretSecondaryEnc, originalSecret) {
+		t.Errorf("secondary after rotate = %x, want original %x", got.SigningSecretSecondaryEnc, originalSecret)
 	}
 }
 
@@ -234,7 +243,7 @@ func TestClearSecondarySecret(t *testing.T) {
 	chanID, _ := mustCreateNotificationChannel(t, s, ctx, org.ID, "ClearSecondaryChannel")
 
 	// Rotate to populate the secondary secret.
-	_, err := s.RotateSigningSecret(ctx, org.ID, chanID)
+	_, err := s.RotateSigningSecret(ctx, org.ID, chanID, secretCiphertext(t))
 	if err != nil {
 		t.Fatalf("RotateSigningSecret: %v", err)
 	}
@@ -247,7 +256,7 @@ func TestClearSecondarySecret(t *testing.T) {
 	if got == nil {
 		t.Fatal("GetNotificationChannelForDelivery returned nil after rotate")
 	}
-	if !got.SigningSecretSecondary.Valid {
+	if got.SigningSecretSecondaryEnc == nil {
 		t.Fatal("secondary should be set after rotation")
 	}
 
@@ -264,7 +273,7 @@ func TestClearSecondarySecret(t *testing.T) {
 	if got == nil {
 		t.Fatal("GetNotificationChannelForDelivery returned nil after clear")
 	}
-	if got.SigningSecretSecondary.Valid {
+	if got.SigningSecretSecondaryEnc != nil {
 		t.Error("secondary should be NULL after ClearSecondarySecret")
 	}
 }
@@ -413,12 +422,12 @@ func TestRotateSigningSecret_CrossOrgIsolation(t *testing.T) {
 	chanID, originalSecret := mustCreateNotificationChannel(t, s, ctx, org1.ID, "Org1RotateChan")
 
 	// org2 must not be able to rotate org1's secret.
-	result, err := s.RotateSigningSecret(ctx, org2.ID, chanID)
+	found, err := s.RotateSigningSecret(ctx, org2.ID, chanID, secretCiphertext(t))
 	if err != nil {
 		t.Fatalf("RotateSigningSecret(wrong org): %v", err)
 	}
-	if result != "" {
-		t.Error("RotateSigningSecret with wrong org should return empty string")
+	if found {
+		t.Error("RotateSigningSecret with wrong org should report no channel")
 	}
 
 	// Verify the secret is unchanged.
@@ -429,7 +438,7 @@ func TestRotateSigningSecret_CrossOrgIsolation(t *testing.T) {
 	if got == nil {
 		t.Fatal("channel should still exist")
 	}
-	if got.SigningSecret.String != originalSecret {
+	if !bytes.Equal(got.SigningSecretEnc, originalSecret) {
 		t.Error("signing secret should be unchanged after cross-org rotate attempt")
 	}
 }
@@ -444,7 +453,7 @@ func TestClearSecondarySecret_CrossOrgIsolation(t *testing.T) {
 	chanID, _ := mustCreateNotificationChannel(t, s, ctx, org1.ID, "Org1ClearChan")
 
 	// Rotate to populate secondary.
-	if _, err := s.RotateSigningSecret(ctx, org1.ID, chanID); err != nil {
+	if _, err := s.RotateSigningSecret(ctx, org1.ID, chanID, secretCiphertext(t)); err != nil {
 		t.Fatalf("RotateSigningSecret: %v", err)
 	}
 
@@ -461,7 +470,7 @@ func TestClearSecondarySecret_CrossOrgIsolation(t *testing.T) {
 	if got == nil {
 		t.Fatal("channel should still exist")
 	}
-	if !got.SigningSecretSecondary.Valid {
+	if got.SigningSecretSecondaryEnc == nil {
 		t.Error("secondary secret should still be set after cross-org clear attempt")
 	}
 }
@@ -554,8 +563,8 @@ func TestGetNotificationChannelForDelivery_BypassRLSWorks(t *testing.T) {
 	if got == nil {
 		t.Fatal("expected non-nil channel from bypass path")
 	}
-	if got.SigningSecret.String != createdSecret {
-		t.Errorf("signing secret mismatch: got %q, want %q", got.SigningSecret.String, createdSecret)
+	if !bytes.Equal(got.SigningSecretEnc, createdSecret) {
+		t.Errorf("signing secret mismatch: got %x, want %x", got.SigningSecretEnc, createdSecret)
 	}
 }
 
@@ -609,12 +618,12 @@ func TestRotateSigningSecret_NotFound(t *testing.T) {
 
 	org := s.MustCreateOrg(t, ctx, "NCOrgRotNF")
 
-	secret, err := s.RotateSigningSecret(ctx, org.ID, uuid.New())
+	found, err := s.RotateSigningSecret(ctx, org.ID, uuid.New(), secretCiphertext(t))
 	if err != nil {
 		t.Fatalf("RotateSigningSecret(not found): %v", err)
 	}
-	if secret != "" {
-		t.Errorf("expected empty secret for nonexistent channel, got %q", secret)
+	if found {
+		t.Error("RotateSigningSecret reported a channel for a nonexistent ID")
 	}
 }
 
@@ -630,12 +639,12 @@ func TestRotateSigningSecret_SoftDeleted(t *testing.T) {
 		t.Fatalf("SoftDeleteNotificationChannel: %v", err)
 	}
 
-	secret, err := s.RotateSigningSecret(ctx, org.ID, chanID)
+	found, err := s.RotateSigningSecret(ctx, org.ID, chanID, secretCiphertext(t))
 	if err != nil {
 		t.Fatalf("RotateSigningSecret(soft-deleted): %v", err)
 	}
-	if secret != "" {
-		t.Errorf("expected empty secret for soft-deleted channel, got %q", secret)
+	if found {
+		t.Error("RotateSigningSecret reported a channel for a soft-deleted channel")
 	}
 }
 
@@ -719,7 +728,7 @@ func TestCreateNotificationChannel_EmailType_NoSecret(t *testing.T) {
 	emailCfg, _ := json.Marshal(map[string]any{
 		"recipients": []string{"test@example.com"},
 	})
-	row, secret, err := s.CreateNotificationChannel(ctx, org.ID, "EmailChan", "email", emailCfg)
+	row, err := s.CreateNotificationChannel(ctx, org.ID, uuid.New(), "EmailChan", "email", emailCfg, nil)
 	if err != nil {
 		t.Fatalf("CreateNotificationChannel(email): %v", err)
 	}
@@ -729,11 +738,8 @@ func TestCreateNotificationChannel_EmailType_NoSecret(t *testing.T) {
 	if row.Type != "email" {
 		t.Errorf("Type = %q, want email", row.Type)
 	}
-	if secret != "" {
-		t.Errorf("email channel should return empty secret, got %q", secret)
-	}
 
-	// Verify signing_secret is NULL in DB.
+	// Verify signing_secret_enc is NULL in DB.
 	got, err := s.GetNotificationChannelForDelivery(ctx, row.ID)
 	if err != nil {
 		t.Fatalf("GetNotificationChannelForDelivery: %v", err)
@@ -741,7 +747,7 @@ func TestCreateNotificationChannel_EmailType_NoSecret(t *testing.T) {
 	if got == nil {
 		t.Fatal("expected non-nil channel")
 	}
-	if got.SigningSecret.Valid {
-		t.Error("email channel should have NULL signing_secret")
+	if got.SigningSecretEnc != nil {
+		t.Error("email channel should have NULL signing_secret_enc")
 	}
 }

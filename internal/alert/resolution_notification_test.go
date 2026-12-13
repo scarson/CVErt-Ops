@@ -45,8 +45,14 @@ func newResolutionFixture(t *testing.T) *resolutionFixture {
 	ev := newTestEvaluator(t, tdb)
 	ev.SetDispatcher(notify.NewDispatcher(tdb.Store, 300))
 	orgID := createTestOrg(t, tdb.DB())
-	channel, _, err := tdb.CreateNotificationChannel(context.Background(), orgID, "resolution-channel", "webhook",
-		json.RawMessage(`{"url":"https://example.com/hook"}`))
+	// The fixture's deliveries are only queued, never sent, so any key will do.
+	channelID := uuid.New()
+	_, secretEnc, err := notify.NewSigningSecret([32]byte{0x01}, channelID)
+	if err != nil {
+		t.Fatalf("NewSigningSecret: %v", err)
+	}
+	channel, err := tdb.CreateNotificationChannel(context.Background(), orgID, channelID, "resolution-channel", "webhook",
+		json.RawMessage(`{"url":"https://example.com/hook"}`), secretEnc)
 	if err != nil {
 		t.Fatalf("CreateNotificationChannel: %v", err)
 	}

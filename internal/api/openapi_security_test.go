@@ -98,6 +98,8 @@ func newSecurityFixture(t *testing.T) *securityFixture {
 	// The test config leaves these per-user limits at zero, which refuses every request.
 	srv.cfg.MFAEmailOTPMaxPerHour = 100
 	srv.cfg.EmailVerificationMaxPerHour = 100
+	// Creating a webhook channel encrypts its signing secret with this key.
+	srv.cfg.SSOEncryptionKey = channelEncryptionKeyHex
 	ts := httptest.NewServer(srv.Handler())
 	t.Cleanup(ts.Close)
 	return &securityFixture{server: ts, api: srv, db: db, orgID: org.ID, keys: keys, session: session, siteAdmin: siteAdmin}

@@ -34,10 +34,14 @@ type WebhookConfig struct {
 
 // ChannelWebhookConfig builds the WebhookConfig for a webhook channel from its stored
 // config JSON ({"url": ..., "custom_headers": {...}, "format": ...}), decoded by ParseWebhookSettings,
-// and its signing secrets. Delivery and the channel test endpoint both use it so a test
-// sends exactly what a delivery would. Config the parser or CheckWebhookSettings
-// refuses is returned as an error. A config with no format is given WebhookFormatJSON.
-func ChannelWebhookConfig(ch *store.NotificationChannelForDeliveryRow) (WebhookConfig, error) {
+// and its signing secrets, decrypted with the keys from keys on every call. Delivery
+// and the channel test endpoint both use it so a test sends exactly what a delivery
+// would. Config the parser or CheckWebhookSettings refuses is returned as an error.
+// A config with no format is given WebhookFormatJSON. Every webhook channel, in
+// either format, is signed: a channel with no primary secret gives
+// ErrSigningSecretMissing, and a primary or secondary secret neither key decrypts
+// gives ErrSigningSecretUndecryptable.
+func ChannelWebhookConfig(ch *store.NotificationChannelForDeliveryRow, keys EncryptionKeys) (WebhookConfig, error) {
 	settings, err := ParseWebhookSettings(ch.Config)
 	if err != nil {
 		return WebhookConfig{}, err
@@ -49,10 +53,25 @@ func ChannelWebhookConfig(ch *store.NotificationChannelForDeliveryRow) (WebhookC
 	if format == "" {
 		format = WebhookFormatJSON
 	}
+	if ch.SigningSecretEnc == nil {
+		return WebhookConfig{}, ErrSigningSecretMissing
+	}
+	current, previous := keys()
+	secret, err := decryptSigningSecret(current, previous, ch.ID, ch.SigningSecretEnc)
+	if err != nil {
+		return WebhookConfig{}, err
+	}
+	var secondary string
+	if ch.SigningSecretSecondaryEnc != nil {
+		secondary, err = decryptSigningSecret(current, previous, ch.ID, ch.SigningSecretSecondaryEnc)
+		if err != nil {
+			return WebhookConfig{}, err
+		}
+	}
 	return WebhookConfig{
 		URL:                    settings.URL,
-		SigningSecret:          ch.SigningSecret.String,
-		SigningSecretSecondary: ch.SigningSecretSecondary.String,
+		SigningSecret:          secret,
+		SigningSecretSecondary: secondary,
 		CustomHeaders:          settings.CustomHeaders,
 		Format:                 format,
 	}, nil

@@ -19,8 +19,9 @@ WHERE rc.report_id = $1 AND rc.org_id = $2
 ORDER BY rc.created_at;
 
 -- name: ListActiveChannelsForDigest :many
--- Used by digest runner: fetches channel config + secrets for delivery creation.
-SELECT nc.id, nc.type, nc.config, nc.signing_secret, nc.signing_secret_secondary
+-- Used by digest runner: fetches the channels to create delivery rows for.
+-- Signing secrets are not selected. The delivery worker reads them when it sends.
+SELECT nc.id, nc.type, nc.config
 FROM report_channels rc
 JOIN notification_channels nc ON nc.id = rc.channel_id
 WHERE rc.report_id = $1 AND rc.org_id = $2

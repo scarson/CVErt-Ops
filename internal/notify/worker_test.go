@@ -36,7 +36,7 @@ func plainHTTPClient() *http.Client {
 
 // newTestWorker creates a Worker with default test SmtpConfig and empty externalURL.
 func newTestWorker(s *testutil.TestDB, client *http.Client, cfg notify.WorkerConfig) *notify.Worker {
-	return notify.NewWorker(s.Store, client, cfg, notify.SmtpConfig{}, "")
+	return notify.NewWorker(s.Store, client, cfg, notify.SmtpConfig{}, "", notify.SecretKeys)
 }
 
 // runClaimUntilAttempted runs the worker's claim tick until every delivery written
@@ -62,7 +62,7 @@ func TestRunClaimUntilAttempted_DeliveryAheadOfDatabaseClock(t *testing.T) {
 	org := s.MustCreateOrg(t, ctx, "WorkerClockAheadOrg")
 	rule := mustCreateAlertRule(t, s, ctx, org.ID, "WorkerClockAheadRule")
 	cfg, _ := json.Marshal(map[string]string{"url": srv.URL})
-	chanRow, _, err := s.CreateNotificationChannel(ctx, org.ID, "WorkerClockAheadChan", "webhook", json.RawMessage(cfg))
+	chanRow, _, err := notify.CreateChannel(s, ctx, org.ID, "WorkerClockAheadChan", "webhook", json.RawMessage(cfg))
 	if err != nil {
 		t.Fatalf("CreateNotificationChannel: %v", err)
 	}
@@ -115,7 +115,7 @@ func TestWorker_ClaimsAndDeliversPendingRow(t *testing.T) {
 
 	// Create a channel pointing at the test server.
 	cfg, _ := json.Marshal(map[string]string{"url": srv.URL})
-	chanRow, _, err := s.CreateNotificationChannel(ctx, org.ID, "WorkerDeliverChan", "webhook", json.RawMessage(cfg))
+	chanRow, _, err := notify.CreateChannel(s, ctx, org.ID, "WorkerDeliverChan", "webhook", json.RawMessage(cfg))
 	if err != nil {
 		t.Fatalf("CreateNotificationChannel: %v", err)
 	}
@@ -171,7 +171,7 @@ func TestWorker_RetryOnNon2xx(t *testing.T) {
 	rule := mustCreateAlertRule(t, s, ctx, org.ID, "WorkerRetryRule")
 
 	cfg, _ := json.Marshal(map[string]string{"url": srv.URL})
-	chanRow, _, err := s.CreateNotificationChannel(ctx, org.ID, "WorkerRetryChan", "webhook", json.RawMessage(cfg))
+	chanRow, _, err := notify.CreateChannel(s, ctx, org.ID, "WorkerRetryChan", "webhook", json.RawMessage(cfg))
 	if err != nil {
 		t.Fatalf("CreateNotificationChannel: %v", err)
 	}
@@ -242,7 +242,7 @@ func TestWorker_RefusedDestinationWithheldFromOrg(t *testing.T) {
 	org := s.MustCreateOrg(t, ctx, "WorkerRefusedOrg")
 	rule := mustCreateAlertRule(t, s, ctx, org.ID, "WorkerRefusedRule")
 	cfg, _ := json.Marshal(map[string]string{"url": srv.URL})
-	chanRow, _, err := s.CreateNotificationChannel(ctx, org.ID, "WorkerRefusedChan", "webhook", json.RawMessage(cfg))
+	chanRow, _, err := notify.CreateChannel(s, ctx, org.ID, "WorkerRefusedChan", "webhook", json.RawMessage(cfg))
 	if err != nil {
 		t.Fatalf("CreateNotificationChannel: %v", err)
 	}
@@ -375,7 +375,7 @@ func TestWorker_ExhaustsAfterMaxAttempts(t *testing.T) {
 	rule := mustCreateAlertRule(t, s, ctx, org.ID, "WorkerExhaustRule")
 
 	cfg, _ := json.Marshal(map[string]string{"url": srv.URL})
-	chanRow, _, err := s.CreateNotificationChannel(ctx, org.ID, "WorkerExhaustChan", "webhook", json.RawMessage(cfg))
+	chanRow, _, err := notify.CreateChannel(s, ctx, org.ID, "WorkerExhaustChan", "webhook", json.RawMessage(cfg))
 	if err != nil {
 		t.Fatalf("CreateNotificationChannel: %v", err)
 	}
@@ -467,7 +467,7 @@ func TestWorker_ExhaustsUnknownChannelType(t *testing.T) {
 	// Create a valid channel, then change the type to an unsupported value via raw SQL
 	// (the DB CHECK constraint rejects unknown types at insert time).
 	cfg, _ := json.Marshal(map[string]string{"url": "https://example.com"})
-	chanRow, _, err := s.CreateNotificationChannel(ctx, org.ID, "WorkerUnknownChan", "webhook", json.RawMessage(cfg))
+	chanRow, _, err := notify.CreateChannel(s, ctx, org.ID, "WorkerUnknownChan", "webhook", json.RawMessage(cfg))
 	if err != nil {
 		t.Fatalf("CreateNotificationChannel: %v", err)
 	}
@@ -529,7 +529,7 @@ func TestWorker_EmailChannel_InvalidSMTP(t *testing.T) {
 	emailCfg, _ := json.Marshal(map[string]any{
 		"recipients": []string{"test@example.com"},
 	})
-	chanRow, _, err := s.CreateNotificationChannel(ctx, org.ID, "WorkerEmailChan", "email", json.RawMessage(emailCfg))
+	chanRow, _, err := notify.CreateChannel(s, ctx, org.ID, "WorkerEmailChan", "email", json.RawMessage(emailCfg))
 	if err != nil {
 		t.Fatalf("CreateNotificationChannel: %v", err)
 	}
@@ -562,7 +562,7 @@ func TestWorker_EmailChannel_InvalidSMTP(t *testing.T) {
 		Host: "192.0.2.1", // TEST-NET, unreachable
 		Port: 25,
 		From: "test@example.com",
-	}, "https://cvert.example.com")
+	}, "https://cvert.example.com", notify.SecretKeys)
 	runClaimUntilAttempted(t, s, ctx, w)
 
 	// Connection failure is transient — should be retried (pending with attempt_count=1).
@@ -588,7 +588,7 @@ func queueDeliveryForStoredConfig(t *testing.T, s *testutil.TestDB, ctx context.
 	t.Helper()
 	org := s.MustCreateOrg(t, ctx, name+"Org")
 	rule := mustCreateAlertRule(t, s, ctx, org.ID, name+"Rule")
-	chanRow, _, err := s.CreateNotificationChannel(ctx, org.ID, name+"Chan", chanType, json.RawMessage(config))
+	chanRow, _, err := notify.CreateChannel(s, ctx, org.ID, name+"Chan", chanType, json.RawMessage(config))
 	if err != nil {
 		t.Fatalf("CreateNotificationChannel: %v", err)
 	}
@@ -662,7 +662,7 @@ func TestWorker_EmailConfigCaseVariantFailsPermanently(t *testing.T) {
 		Host: "127.0.0.1",
 		Port: ln.Addr().(*net.TCPAddr).Port,
 		From: "test@example.com",
-	}, "https://cvert.example.com")
+	}, "https://cvert.example.com", notify.SecretKeys)
 	runClaimUntilAttempted(t, s, ctx, w)
 
 	if n := smtpConns.Load(); n != 0 {
@@ -790,7 +790,7 @@ func TestWorker_EmailRecipientInvalidFailsPermanently(t *testing.T) {
 		Host: "127.0.0.1",
 		Port: ln.Addr().(*net.TCPAddr).Port,
 		From: "test@example.com",
-	}, "https://cvert.example.com")
+	}, "https://cvert.example.com", notify.SecretKeys)
 	runClaimUntilAttempted(t, s, ctx, w)
 
 	if n := smtpConns.Load(); n != 0 {
@@ -881,7 +881,7 @@ func TestWorker_BackoffSeconds_ReflectedInSendAfter(t *testing.T) {
 	rule := mustCreateAlertRule(t, s, ctx, org.ID, "WorkerBackoffRule")
 
 	cfg, _ := json.Marshal(map[string]string{"url": srv.URL})
-	chanRow, _, err := s.CreateNotificationChannel(ctx, org.ID, "WorkerBackoffChan", "webhook", json.RawMessage(cfg))
+	chanRow, _, err := notify.CreateChannel(s, ctx, org.ID, "WorkerBackoffChan", "webhook", json.RawMessage(cfg))
 	if err != nil {
 		t.Fatalf("CreateNotificationChannel: %v", err)
 	}
@@ -1148,7 +1148,7 @@ func TestWorker_EmailDigestBranch(t *testing.T) {
 	emailCfg, _ := json.Marshal(map[string]any{
 		"recipients": []string{"digest@example.com"},
 	})
-	chanRow, _, err := s.CreateNotificationChannel(ctx, org.ID, "WorkerDigestChan", "email", json.RawMessage(emailCfg))
+	chanRow, _, err := notify.CreateChannel(s, ctx, org.ID, "WorkerDigestChan", "email", json.RawMessage(emailCfg))
 	if err != nil {
 		t.Fatalf("CreateNotificationChannel: %v", err)
 	}
@@ -1193,7 +1193,7 @@ func TestWorker_EmailDigestBranch(t *testing.T) {
 		Host: "192.0.2.1",
 		Port: 25,
 		From: "test@example.com",
-	}, "https://cvert.example.com")
+	}, "https://cvert.example.com", notify.SecretKeys)
 	runClaimUntilAttempted(t, s, ctx, w)
 
 	// Digest delivery should retry on SMTP failure (pending with attempt_count=1).
@@ -1224,7 +1224,7 @@ func TestWorker_DigestPipeline_EndToEnd(t *testing.T) {
 	emailCfg, _ := json.Marshal(map[string]any{
 		"recipients": []string{"digest-e2e@example.com"},
 	})
-	chanRow, _, err := s.CreateNotificationChannel(ctx, org.ID, "DigestE2EChan", "email", json.RawMessage(emailCfg))
+	chanRow, _, err := notify.CreateChannel(s, ctx, org.ID, "DigestE2EChan", "email", json.RawMessage(emailCfg))
 	if err != nil {
 		t.Fatalf("CreateNotificationChannel: %v", err)
 	}
@@ -1233,7 +1233,7 @@ func TestWorker_DigestPipeline_EndToEnd(t *testing.T) {
 	emailCfg2, _ := json.Marshal(map[string]any{
 		"recipients": []string{"digest-e2e-2@example.com"},
 	})
-	chanRow2, _, err := s.CreateNotificationChannel(ctx, org.ID, "DigestE2EChan2", "email", json.RawMessage(emailCfg2))
+	chanRow2, _, err := notify.CreateChannel(s, ctx, org.ID, "DigestE2EChan2", "email", json.RawMessage(emailCfg2))
 	if err != nil {
 		t.Fatalf("CreateNotificationChannel (2): %v", err)
 	}
@@ -1351,7 +1351,7 @@ func TestWorker_Digest_IncludesCVECommittedAfterQuery(t *testing.T) {
 	emailCfg, _ := json.Marshal(map[string]any{
 		"recipients": []string{"late-commit@example.com"},
 	})
-	chanRow, _, err := s.CreateNotificationChannel(ctx, org.ID, "DigestLateCommitChan", "email", json.RawMessage(emailCfg))
+	chanRow, _, err := notify.CreateChannel(s, ctx, org.ID, "DigestLateCommitChan", "email", json.RawMessage(emailCfg))
 	if err != nil {
 		t.Fatalf("CreateNotificationChannel: %v", err)
 	}
@@ -1430,7 +1430,7 @@ func TestWorker_Digest_RescanWindowSkipsSentVersions(t *testing.T) {
 	emailCfg, _ := json.Marshal(map[string]any{
 		"recipients": []string{"rescan@example.com"},
 	})
-	chanRow, _, err := s.CreateNotificationChannel(ctx, org.ID, "DigestRescanChan", "email", json.RawMessage(emailCfg))
+	chanRow, _, err := notify.CreateChannel(s, ctx, org.ID, "DigestRescanChan", "email", json.RawMessage(emailCfg))
 	if err != nil {
 		t.Fatalf("CreateNotificationChannel: %v", err)
 	}
@@ -1502,7 +1502,7 @@ func TestWorker_Digest_MoreCVEsThanQueryLimit(t *testing.T) {
 	emailCfg, _ := json.Marshal(map[string]any{
 		"recipients": []string{"overflow@example.com"},
 	})
-	chanRow, _, err := s.CreateNotificationChannel(ctx, org.ID, "DigestOverflowChan", "email", json.RawMessage(emailCfg))
+	chanRow, _, err := notify.CreateChannel(s, ctx, org.ID, "DigestOverflowChan", "email", json.RawMessage(emailCfg))
 	if err != nil {
 		t.Fatalf("CreateNotificationChannel: %v", err)
 	}
@@ -1602,7 +1602,7 @@ func TestWorker_Digest_PreviousDeliveryPending(t *testing.T) {
 	emailCfg, _ := json.Marshal(map[string]any{
 		"recipients": []string{"pending@example.com"},
 	})
-	chanRow, _, err := s.CreateNotificationChannel(ctx, org.ID, "DigestPendingChan", "email", json.RawMessage(emailCfg))
+	chanRow, _, err := notify.CreateChannel(s, ctx, org.ID, "DigestPendingChan", "email", json.RawMessage(emailCfg))
 	if err != nil {
 		t.Fatalf("CreateNotificationChannel: %v", err)
 	}
@@ -1685,7 +1685,7 @@ func TestWorker_DigestPipeline_SendOnEmptyFalse_NoCVEs(t *testing.T) {
 	emailCfg, _ := json.Marshal(map[string]any{
 		"recipients": []string{"nosend@example.com"},
 	})
-	chanRow, _, err := s.CreateNotificationChannel(ctx, org.ID, "DigestNoSendChan", "email", json.RawMessage(emailCfg))
+	chanRow, _, err := notify.CreateChannel(s, ctx, org.ID, "DigestNoSendChan", "email", json.RawMessage(emailCfg))
 	if err != nil {
 		t.Fatalf("CreateNotificationChannel: %v", err)
 	}
@@ -1751,7 +1751,7 @@ func TestWorker_DigestPipeline_SeverityThresholdFiltering(t *testing.T) {
 	emailCfg, _ := json.Marshal(map[string]any{
 		"recipients": []string{"sev@example.com"},
 	})
-	chanRow, _, err := s.CreateNotificationChannel(ctx, org.ID, "DigestSevChan", "email", json.RawMessage(emailCfg))
+	chanRow, _, err := notify.CreateChannel(s, ctx, org.ID, "DigestSevChan", "email", json.RawMessage(emailCfg))
 	if err != nil {
 		t.Fatalf("CreateNotificationChannel: %v", err)
 	}

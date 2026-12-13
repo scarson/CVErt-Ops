@@ -130,7 +130,7 @@ func (f *channelRedactionFixture) deliveredConfig(t *testing.T) notify.WebhookCo
 	if err != nil || row == nil {
 		t.Fatalf("load channel for delivery: row=%v err=%v", row, err)
 	}
-	cfg, err := notify.ChannelWebhookConfig(row)
+	cfg, err := notify.ChannelWebhookConfig(row, channelEncryptionKeys(t))
 	if err != nil {
 		t.Fatalf("parse stored webhook config: %v", err)
 	}
@@ -449,10 +449,7 @@ func TestChannelConfig_StoredUnrecognisedFieldsMasked(t *testing.T) {
 	if err := json.Unmarshal([]byte(inertFieldChannelBody), &body); err != nil {
 		t.Fatalf("decode fixture body: %v", err)
 	}
-	row, _, err := db.CreateNotificationChannel(ctx, orgID, "Legacy Hook", "webhook", body.Config)
-	if err != nil {
-		t.Fatalf("store legacy channel: %v", err)
-	}
+	row, _ := mustStoreChannel(t, db, ctx, orgID, "Legacy Hook", "webhook", body.Config)
 	channelID := row.ID.String()
 
 	getResp := doGetChannel(t, ctx, ts, token, reg.OrgID, channelID)

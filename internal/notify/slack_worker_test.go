@@ -138,7 +138,7 @@ func testCVEID(i int) string {
 func createSlackChannel(t *testing.T, s *testutil.TestDB, ctx context.Context, orgID uuid.UUID, name, url string) uuid.UUID {
 	t.Helper()
 	cfg, _ := json.Marshal(map[string]string{"url": url, "format": notify.WebhookFormatSlack})
-	row, _, err := s.CreateNotificationChannel(ctx, orgID, name, "webhook", json.RawMessage(cfg))
+	row, _, err := notify.CreateChannel(s, ctx, orgID, name, "webhook", json.RawMessage(cfg))
 	if err != nil {
 		t.Fatalf("CreateNotificationChannel: %v", err)
 	}

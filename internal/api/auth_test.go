@@ -83,6 +83,7 @@ func newRegisterServer(t *testing.T, db *testutil.TestDB, regMode string) (*Serv
 		RegistrationMode:    regMode,
 		Argon2MaxConcurrent: 5,
 		MFAPendingTokenTTL:  5 * time.Minute,
+		SSOEncryptionKey:    channelEncryptionKeyHex,
 	}
 	srv, err := NewServer(db.Store, cfg, ServerDeps{})
 	if err != nil {

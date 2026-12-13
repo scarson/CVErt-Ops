@@ -4,6 +4,7 @@ package store_test
 
 import (
 	"context"
+	"strings"
 	"testing"
 
 	"github.com/scarson/cvert-ops/internal/testutil"
@@ -102,14 +103,17 @@ func TestListChannelsForRule_ExcludesSoftDeletedChannels(t *testing.T) {
 	}
 }
 
-func TestListActiveChannelsForFanout_IncludesSecrets(t *testing.T) {
+// TestListActiveChannelsForFanout_ReturnsChannel checks the fanout row. The row type
+// has no signing secret fields: fanout does not read them, so the query does not
+// select them (a compile-time check).
+func TestListActiveChannelsForFanout_ReturnsChannel(t *testing.T) {
 	t.Parallel()
 	s := testutil.NewTestDB(t)
 	ctx := context.Background()
 
 	org := s.MustCreateOrg(t, ctx, "ARCOrg4")
 	rule := mustCreateAlertRule(t, s, ctx, org.ID, "FanoutRule")
-	chanID, createdSecret := mustCreateNotificationChannel(t, s, ctx, org.ID, "FanoutChan")
+	chanID, _ := mustCreateNotificationChannel(t, s, ctx, org.ID, "FanoutChan")
 
 	if err := s.BindChannelToRule(ctx, rule.ID, chanID, org.ID); err != nil {
 		t.Fatalf("BindChannelToRule: %v", err)
@@ -127,14 +131,11 @@ func TestListActiveChannelsForFanout_IncludesSecrets(t *testing.T) {
 	if got.ID != chanID {
 		t.Errorf("ID = %v, want %v", got.ID, chanID)
 	}
-	if !got.SigningSecret.Valid || got.SigningSecret.String == "" {
-		t.Error("SigningSecret is empty in fanout row")
+	if got.Type != "webhook" {
+		t.Errorf("Type = %q, want webhook", got.Type)
 	}
-	if got.SigningSecret.String != createdSecret {
-		t.Errorf("SigningSecret = %q, want %q", got.SigningSecret.String, createdSecret)
-	}
-	if got.SigningSecretSecondary.Valid {
-		t.Error("SigningSecretSecondary should be NULL on a new channel")
+	if !strings.Contains(string(got.Config), "https://example.com/hook") {
+		t.Errorf("Config = %s, want the channel's stored config", got.Config)
 	}
 }
 

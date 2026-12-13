@@ -253,7 +253,7 @@ func runServe(cmd *cobra.Command, _ []string) error {
 		BackoffBaseSeconds:  cfg.NotifyBackoffBaseSeconds,
 		MaxConcurrentPerOrg: cfg.NotifyMaxConcurrentPerOrg,
 		RetentionEnabled:    cfg.RetentionCleanupEnabled,
-	}, smtpCfg, cfg.ExternalURL)
+	}, smtpCfg, cfg.ExternalURL, reloadableSigningKeys(configHolder))
 	deliveryWorker.SetDispatcher(dispatcher)
 	apiSrv.AddHealthCheck(deliveryWorker.Healthy)
 	deliveryDone := make(chan struct{})
@@ -379,6 +379,12 @@ func runWorker(cmd *cobra.Command, _ []string) error {
 	if err := validateConfig(cfg); err != nil {
 		return err
 	}
+	// The standalone worker has no reload holder: it decrypts webhook signing
+	// secrets with the keys it started with.
+	signingKeys, err := startupSigningKeys(cfg)
+	if err != nil {
+		return fmt.Errorf("webhook signing secret keys: %w", err)
+	}
 
 	logger := newLogger(cfg)
 	slog.SetDefault(logger)
@@ -450,7 +456,7 @@ func runWorker(cmd *cobra.Command, _ []string) error {
 		BackoffBaseSeconds:  cfg.NotifyBackoffBaseSeconds,
 		MaxConcurrentPerOrg: cfg.NotifyMaxConcurrentPerOrg,
 		RetentionEnabled:    cfg.RetentionCleanupEnabled,
-	}, smtpCfg, cfg.ExternalURL)
+	}, smtpCfg, cfg.ExternalURL, signingKeys)
 	alertEval.SetDispatcher(dispatcher)
 	deliveryWorker.SetDispatcher(dispatcher)
 	deliveryDone := make(chan struct{})

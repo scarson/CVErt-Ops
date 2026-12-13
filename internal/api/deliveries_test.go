@@ -5,14 +5,20 @@ package api
 import (
 	"bytes"
 	"context"
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 
+	"github.com/scarson/cvert-ops/internal/notify"
 	"github.com/scarson/cvert-ops/internal/store"
 	"github.com/scarson/cvert-ops/internal/testutil"
 )
@@ -75,11 +81,8 @@ func createTestDelivery(t *testing.T, ctx context.Context, db *testutil.TestDB, 
 	t.Helper()
 
 	// Create a channel.
-	chanRow, _, err := db.CreateNotificationChannel(ctx, orgID,
+	chanRow, _ := mustStoreChannel(t, db, ctx, orgID,
 		"Test Channel "+suffix, "webhook", json.RawMessage(`{"url":"https://example.com/hook"}`))
-	if err != nil {
-		t.Fatalf("create channel (%s): %v", suffix, err)
-	}
 	channelID = chanRow.ID
 
 	// Create an alert rule via the store directly.
@@ -867,5 +870,142 @@ func TestReplayDelivery_429_ProblemJSON(t *testing.T) {
 	}
 	if problem.Status != 429 {
 		t.Errorf("problem.status = %d, want 429", problem.Status)
+	}
+}
+
+// runWorkerUntilAttempted runs the delivery worker's claim tick until delivery id is
+// no longer pending. A claim can miss a delivery whose send_after the database clock
+// has not reached yet, so the tick is repeated.
+func runWorkerUntilAttempted(t *testing.T, ctx context.Context, db *testutil.TestDB, w *notify.Worker, id uuid.UUID) {
+	t.Helper()
+	deadline := time.Now().Add(30 * time.Second)
+	for {
+		w.RunOnce(ctx)
+		var status string
+		if err := db.DB().QueryRowContext(ctx,
+			"SELECT status FROM notification_deliveries WHERE id = $1", id).Scan(&status); err != nil {
+			t.Fatalf("read delivery status: %v", err)
+		}
+		if status != "pending" {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("delivery %v still pending after 30s", id)
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+}
+
+// TestRotateAndReplay_RecoversChannelWithoutSecret follows the recovery from the
+// migration that dropped the plaintext signing secrets: a webhook channel with no
+// secret fails its delivery permanently and sends nothing; an admin rotates the
+// secret and replays the delivery through the API; the delivery then arrives signed
+// with the new secret.
+func TestRotateAndReplay_RecoversChannelWithoutSecret(t *testing.T) {
+	t.Parallel()
+	type received struct {
+		header http.Header
+		body   []byte
+	}
+	requests := make(chan received, 10)
+	receiver := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		requests <- received{header: r.Header.Clone(), body: body}
+		w.WriteHeader(http.StatusOK)
+	}))
+	t.Cleanup(receiver.Close)
+
+	db := testutil.NewTestDB(t)
+	ctx := context.Background()
+	srv, ts := newRegisterServer(t, db, "open")
+	orgIDText, token := signInAdmin(t, ctx, ts)
+	orgID := uuid.MustParse(orgIDText)
+
+	// The channel as the migration leaves it: no signing secret.
+	chanRow, err := db.CreateNotificationChannel(ctx, orgID, uuid.New(), "Migrated Hook", "webhook",
+		json.RawMessage(`{"url":"`+receiver.URL+`/hook","format":"json"}`), nil)
+	if err != nil {
+		t.Fatalf("CreateNotificationChannel: %v", err)
+	}
+	rule, err := db.CreateAlertRule(ctx, orgID, store.CreateAlertRuleParams{
+		Name:       "Recovery Rule",
+		Logic:      "and",
+		Conditions: json.RawMessage(`[{"field":"in_cisa_kev","operator":"eq","value":true}]`),
+		Status:     "active",
+	})
+	if err != nil {
+		t.Fatalf("CreateAlertRule: %v", err)
+	}
+	if err := db.BindChannelToRule(ctx, rule.ID, chanRow.ID, orgID); err != nil {
+		t.Fatalf("BindChannelToRule: %v", err)
+	}
+	if err := db.UpsertDelivery(ctx, orgID, rule.ID, chanRow.ID, json.RawMessage(`[{"cve_id":"CVE-2024-00001"}]`), 0); err != nil {
+		t.Fatalf("UpsertDelivery: %v", err)
+	}
+	deliveryID := getDeliveryIDByChannel(t, ctx, db, orgID, chanRow.ID)
+
+	keys := func() (current, previous [32]byte) {
+		key, err := srv.ssoEncryptionKey()
+		if err != nil {
+			t.Errorf("server encryption key: %v", err)
+		}
+		return key, srv.ssoEncryptionKeyPrevious()
+	}
+	worker := notify.NewWorker(db.Store, &http.Client{Timeout: 5 * time.Second}, notify.WorkerConfig{
+		ClaimBatchSize: 10, MaxAttempts: 3, BackoffBaseSeconds: 1, MaxConcurrentPerOrg: 4,
+	}, notify.SmtpConfig{}, "", keys)
+
+	runWorkerUntilAttempted(t, ctx, db, worker, deliveryID)
+	var status, lastError string
+	if err := db.DB().QueryRowContext(ctx,
+		"SELECT status, last_error_for_org FROM notification_deliveries WHERE id = $1", deliveryID).
+		Scan(&status, &lastError); err != nil {
+		t.Fatalf("read delivery: %v", err)
+	}
+	if status != "failed" || lastError != notify.ErrSigningSecretMissing.Error() {
+		t.Fatalf("delivery = %s with %q, want failed with %q", status, lastError, notify.ErrSigningSecretMissing.Error())
+	}
+	if n := len(requests); n != 0 {
+		t.Fatalf("receiver got %d requests before rotation, want 0", n)
+	}
+
+	rotateResp := doRotateSecret(t, ctx, ts, token, orgIDText, chanRow.ID.String())
+	defer rotateResp.Body.Close() //nolint:errcheck,gosec // G104
+	if rotateResp.StatusCode != http.StatusOK {
+		t.Fatalf("rotate secret: got %d, want 200", rotateResp.StatusCode)
+	}
+	var rotated struct {
+		SigningSecret string `json:"signing_secret"`
+	}
+	if err := json.NewDecoder(rotateResp.Body).Decode(&rotated); err != nil {
+		t.Fatalf("decode rotate: %v", err)
+	}
+
+	replayResp := doReplayDelivery(t, ctx, ts, token, orgIDText, deliveryID.String())
+	defer replayResp.Body.Close() //nolint:errcheck,gosec // G104
+	if replayResp.StatusCode != http.StatusNoContent {
+		t.Fatalf("replay: got %d, want 204", replayResp.StatusCode)
+	}
+
+	runWorkerUntilAttempted(t, ctx, db, worker, deliveryID)
+	if err := db.DB().QueryRowContext(ctx,
+		"SELECT status FROM notification_deliveries WHERE id = $1", deliveryID).Scan(&status); err != nil {
+		t.Fatalf("read delivery: %v", err)
+	}
+	if status != "succeeded" {
+		t.Errorf("replayed delivery status = %q, want succeeded", status)
+	}
+	if n := len(requests); n != 1 {
+		t.Fatalf("receiver got %d requests after replay, want 1", n)
+	}
+	got := <-requests
+	mac := hmac.New(sha256.New, []byte(rotated.SigningSecret))
+	mac.Write([]byte(got.header.Get("X-CVErt-Timestamp") + "." + string(got.body)))
+	want := "sha256=" + hex.EncodeToString(mac.Sum(nil))
+	if sig := got.header.Get("X-CVErtOps-Signature"); sig != want {
+		t.Errorf("signature = %q, want %q (HMAC with the rotated secret)", sig, want)
+	}
+	if sig := got.header.Get("X-CVErtOps-Signature-Secondary"); sig != "" {
+		t.Errorf("secondary signature = %q, want none: the channel had no secret to keep", sig)
 	}
 }

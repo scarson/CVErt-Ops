@@ -163,6 +163,7 @@ func newPrivateDestServer(t *testing.T, db *testutil.TestDB, hosts, cidrs, ports
 		WebhookPrivateHosts: hosts,
 		WebhookPrivateCIDRs: cidrs,
 		WebhookPrivatePorts: ports,
+		SSOEncryptionKey:    channelEncryptionKeyHex,
 	}
 	srv, err := NewServer(db.Store, cfg, ServerDeps{})
 	if err != nil {
@@ -277,10 +278,7 @@ func TestChannelTest_Webhook_StoredConfigRefused(t *testing.T) {
 
 	// Stored directly, bypassing API validation, as for a row written before it existed.
 	config := `{"url":"` + receiver.URL + `/hook","custom_headers":{"Authorization":"Bearer tk_stored_secret","X-A":1}}`
-	ch, _, err := db.CreateNotificationChannel(ctx, mustParseUUID(t, reg.OrgID), "stored-hook", "webhook", json.RawMessage(config))
-	if err != nil {
-		t.Fatalf("CreateNotificationChannel: %v", err)
-	}
+	ch, _ := mustStoreChannel(t, db, ctx, mustParseUUID(t, reg.OrgID), "stored-hook", "webhook", json.RawMessage(config))
 
 	resp := doTestChannel(t, ctx, ts, token, reg.OrgID, ch.ID.String())
 	defer resp.Body.Close() //nolint:errcheck,gosec
@@ -336,10 +334,7 @@ func TestChannelTest_Webhook_BodyFollowsFormat(t *testing.T) {
 	sendTest := func(t *testing.T, formatKey string) map[string]any {
 		t.Helper()
 		config := `{"url":"` + receiver.URL + `/hook"` + formatKey + `}`
-		ch, _, err := db.CreateNotificationChannel(ctx, mustParseUUID(t, reg.OrgID), "hook-"+t.Name(), "webhook", json.RawMessage(config))
-		if err != nil {
-			t.Fatalf("CreateNotificationChannel: %v", err)
-		}
+		ch, _ := mustStoreChannel(t, db, ctx, mustParseUUID(t, reg.OrgID), "hook-"+t.Name(), "webhook", json.RawMessage(config))
 		resp := doTestChannel(t, ctx, ts, token, reg.OrgID, ch.ID.String())
 		defer resp.Body.Close() //nolint:errcheck,gosec
 		if resp.StatusCode != http.StatusOK {

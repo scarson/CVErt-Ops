@@ -361,9 +361,6 @@ func TestSSOConnection_SecretEncrypted(t *testing.T) {
 	}
 }
 
-// TestPatchSSO_ClientSecret covers both secret branches of PATCH: a body without
-// client_secret leaves the stored ciphertext unchanged, and a body with one stores
-// it encrypted under the current key, bound to the org.
 // TestPatchSSO_MetadataEditKeepsSecretWrittenAfterItsRead covers a metadata-only
 // PATCH whose read of the connection comes before another writer's change to the
 // secret (key rotation, for example) and whose update comes after it. A test
@@ -468,6 +465,9 @@ func TestPatchSSO_MetadataEditKeepsSecretWrittenAfterItsRead(t *testing.T) {
 	}
 }
 
+// TestPatchSSO_ClientSecret covers both secret branches of PATCH: a body without
+// client_secret leaves the stored ciphertext unchanged, and a body with one stores
+// it encrypted under the current key, bound to the org.
 func TestPatchSSO_ClientSecret(t *testing.T) {
 	t.Parallel()
 	db := testutil.NewTestDB(t)

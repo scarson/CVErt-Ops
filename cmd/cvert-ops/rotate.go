@@ -20,7 +20,7 @@ import (
 func rotateEncryptionKeyCmd() *cobra.Command {
 	return &cobra.Command{
 		Use:   "rotate-encryption-key",
-		Short: "Re-encrypt all secrets with the current SSO_ENCRYPTION_KEY",
+		Short: "Re-encrypt all encrypted values with the current SSO_ENCRYPTION_KEY",
 		Long: `Re-encrypts every encrypted value in the database with SSO_ENCRYPTION_KEY, so
 that SSO_ENCRYPTION_KEY_PREVIOUS can be removed. The columns covered:
 
@@ -31,14 +31,26 @@ that SSO_ENCRYPTION_KEY_PREVIOUS can be removed. The columns covered:
 
 Each value is decrypted with SSO_ENCRYPTION_KEY or, failing that,
 SSO_ENCRYPTION_KEY_PREVIOUS, and encrypted again with SSO_ENCRYPTION_KEY. All rows
-are updated in one transaction, which locks each row from its read to the commit,
-so a concurrent change to a row waits and then applies to the re-encrypted row.
+are updated in one transaction, which locks each row (FOR NO KEY UPDATE) from its
+read to the commit, so a concurrent change to a row waits and then applies to the
+re-encrypted row. Inserts of rows that only reference a locked row, such as
+deliveries for a channel, do not wait.
+
 A value that decrypts with neither key fails the run and changes nothing; the
-error names the table, the row and the column. For a live webhook channel's
-secondary secret, clear it (POST /api/v1/orgs/{org_id}/channels/{id}/clear-secondary)
-and run the command again. That endpoint does not reach a soft-deleted channel:
-set the named column of that row to NULL in the database, then run the command
-again. Running it again is always safe.
+error names the table, the row and the column. Replace the value, then run the
+command again (running it again is always safe):
+  - Live webhook channel, secondary secret: clear it
+    (POST /api/v1/orgs/{org_id}/channels/{id}/clear-secondary).
+  - Live webhook channel, primary secret: rotate the secret
+    (POST /api/v1/orgs/{org_id}/channels/{id}/rotate-secret), give the new
+    secret to the receiving system, then clear the secondary as above.
+  - Soft-deleted webhook channel: the endpoints above do not reach it; set the
+    named column of that row to NULL in the database.
+  - SSO connection: send a new client secret
+    (PATCH /api/v1/orgs/{org_id}/sso with client_secret).
+  - TOTP secret: the user removes TOTP (DELETE /api/v1/auth/mfa/methods/totp)
+    and enrolls again, or an org admin resets the user's MFA
+    (POST /api/v1/orgs/{org_id}/members/{user_id}/reset-mfa).
 
 Requires both SSO_ENCRYPTION_KEY and SSO_ENCRYPTION_KEY_PREVIOUS to be set.
 
@@ -111,12 +123,19 @@ type reEncryptedCounts struct {
 // encryptedTable names a table, the encrypted columns that reEncryptRows writes,
 // and the query that reads and locks its rows: id, the ID of the row's owner (org
 // or user), then the columns in the same order.
+//
+// The query locks with FOR NO KEY UPDATE, the lock the UPDATE of non-key columns
+// takes anyway. It blocks other writers of the row but not the key-share lock of
+// a foreign-key check, so rows referencing a locked row (deliveries, rule and
+// report bindings, SSO email domains) can still be inserted during the run.
 type encryptedTable struct {
 	name       string
 	columns    []string
 	selectRows string
 	// aad returns the associated data a row's values are encrypted with.
 	aad func(id, ownerID uuid.UUID) []byte
+	// count returns the field of reEncryptedCounts that counts this table's rows.
+	count func(c *reEncryptedCounts) *int
 }
 
 var (
@@ -124,16 +143,18 @@ var (
 		name:    "sso_connections",
 		columns: []string{"client_secret_enc"},
 		selectRows: `SELECT id, org_id, client_secret_enc FROM sso_connections
-			ORDER BY id FOR UPDATE`,
-		aad: func(_, orgID uuid.UUID) []byte { return orgID[:] },
+			ORDER BY id FOR NO KEY UPDATE`,
+		aad:   func(_, orgID uuid.UUID) []byte { return orgID[:] },
+		count: func(c *reEncryptedCounts) *int { return &c.SSOConnections },
 	}
 	// Email-OTP credentials have no secret.
 	mfaCredentialsTable = encryptedTable{
 		name:    "mfa_credentials",
 		columns: []string{"secret_enc"},
 		selectRows: `SELECT id, user_id, secret_enc FROM mfa_credentials
-			WHERE secret_enc IS NOT NULL ORDER BY id FOR UPDATE`,
-		aad: func(_, userID uuid.UUID) []byte { return userID[:] },
+			WHERE secret_enc IS NOT NULL ORDER BY id FOR NO KEY UPDATE`,
+		aad:   func(_, userID uuid.UUID) []byte { return userID[:] },
+		count: func(c *reEncryptedCounts) *int { return &c.MFACredentials },
 	}
 	// Soft-deleted channels are included: their secrets are under the old key
 	// too, and a receiving system may still accept them.
@@ -142,8 +163,9 @@ var (
 		columns: []string{"signing_secret_enc", "signing_secret_secondary_enc"},
 		selectRows: `SELECT id, org_id, signing_secret_enc, signing_secret_secondary_enc FROM notification_channels
 			WHERE signing_secret_enc IS NOT NULL OR signing_secret_secondary_enc IS NOT NULL
-			ORDER BY id FOR UPDATE`,
-		aad: func(id, _ uuid.UUID) []byte { return notify.SigningSecretAAD(id) },
+			ORDER BY id FOR NO KEY UPDATE`,
+		aad:   func(id, _ uuid.UUID) []byte { return notify.SigningSecretAAD(id) },
+		count: func(c *reEncryptedCounts) *int { return &c.NotificationChannels },
 	}
 )
 
@@ -158,14 +180,18 @@ type encryptedRow struct {
 // reEncryptAllEncryptedColumns re-encrypts every encrypted column with currentKey:
 // SSO client secrets, TOTP secrets and webhook signing secrets (primary and
 // secondary). Each value is decrypted with currentKey or previousKey. One
-// transaction reads every row with SELECT ... FOR UPDATE, then updates each, so a
-// concurrent writer waits for the commit and applies to the re-encrypted row. A
-// value that decrypts with neither key fails the run and rolls everything back.
+// transaction reads every row with SELECT ... FOR NO KEY UPDATE, then updates each,
+// so a concurrent writer of a row waits for the commit and applies to the
+// re-encrypted row. A value that decrypts with neither key fails the run and rolls
+// everything back.
 //
 // afterReads, when not nil, is called after the reads and before the updates, with
 // the row locks held. Production passes nil; tests use it to hold the transaction
 // open.
 func reEncryptAllEncryptedColumns(ctx context.Context, pool *pgxpool.Pool, currentKey, previousKey [32]byte, afterReads func()) (reEncryptedCounts, error) {
+	if currentKey == [32]byte{} {
+		return reEncryptedCounts{}, fmt.Errorf("current encryption key is required for rotation")
+	}
 	if previousKey == [32]byte{} {
 		return reEncryptedCounts{}, fmt.Errorf("previous encryption key is required for rotation")
 	}
@@ -195,21 +221,19 @@ func reEncryptAllEncryptedColumns(ctx context.Context, pool *pgxpool.Pool, curre
 		afterReads()
 	}
 
+	var counts reEncryptedCounts
 	for i, table := range tables {
 		if err := reEncryptRows(ctx, tx, table, rowsByTable[i], currentKey, previousKey); err != nil {
 			return reEncryptedCounts{}, err
 		}
+		*table.count(&counts) = len(rowsByTable[i])
 	}
 
 	if err := tx.Commit(ctx); err != nil {
 		return reEncryptedCounts{}, fmt.Errorf("commit: %w", err)
 	}
 
-	return reEncryptedCounts{
-		SSOConnections:       len(rowsByTable[0]),
-		MFACredentials:       len(rowsByTable[1]),
-		NotificationChannels: len(rowsByTable[2]),
-	}, nil
+	return counts, nil
 }
 
 // readEncryptedRows reads and locks every row of table that holds an encrypted value.

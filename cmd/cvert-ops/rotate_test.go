@@ -17,6 +17,7 @@ import (
 
 	"github.com/scarson/cvert-ops/internal/crypto"
 	"github.com/scarson/cvert-ops/internal/notify"
+	"github.com/scarson/cvert-ops/internal/store"
 	"github.com/scarson/cvert-ops/internal/testutil"
 )
 
@@ -348,6 +349,67 @@ func TestRotateEncryptionKey_ConcurrentSigningSecretRotationWaits(t *testing.T) 
 	}
 }
 
+// TestRotateEncryptionKey_ForeignKeyInsertDoesNotWait holds the rotation open after
+// its reads and binds an alert rule to a locked channel. The insert's foreign-key
+// check takes a key-share lock on the channel row, which the rotation's row lock
+// must not block: the rotation changes no key column.
+func TestRotateEncryptionKey_ForeignKeyInsertDoesNotWait(t *testing.T) {
+	t.Parallel()
+	db := testutil.NewTestDB(t)
+	ctx := context.Background()
+	oldKey := generateTestKey(t)
+	newKey := generateTestKey(t)
+	f := seedRotationFixture(t, ctx, db, oldKey)
+
+	rule, err := db.CreateAlertRule(ctx, f.orgID, store.CreateAlertRuleParams{
+		Name:       "rotate-fk-rule",
+		Logic:      "and",
+		Conditions: json.RawMessage(`[]`),
+		Status:     "draft",
+	})
+	if err != nil {
+		t.Fatalf("create alert rule: %v", err)
+	}
+
+	readsDone := make(chan struct{})
+	release := make(chan struct{})
+	// A failing test must still release the hook: the open transaction would
+	// otherwise keep the database cleanup waiting.
+	releaseHook := sync.OnceFunc(func() { close(release) })
+	t.Cleanup(releaseHook)
+	rotated := make(chan error, 1)
+	go func() {
+		_, err := reEncryptAllEncryptedColumns(ctx, db.AppStore.Pool(), newKey, oldKey, func() {
+			close(readsDone)
+			<-release
+		})
+		rotated <- err
+	}()
+	select {
+	case <-readsDone:
+	case err := <-rotated:
+		t.Fatalf("rotation returned %v before the hook ran", err)
+	case <-time.After(10 * time.Second):
+		t.Fatal("rotation did not finish its reads within 10s")
+	}
+
+	bindCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	if err := db.BindChannelToRule(bindCtx, rule.ID, f.liveChannelID, f.orgID); err != nil {
+		t.Errorf("bind channel to rule while the rotation holds its row locks: %v", err)
+	}
+
+	releaseHook()
+	select {
+	case err := <-rotated:
+		if err != nil {
+			t.Fatalf("reEncryptAllEncryptedColumns: %v", err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("rotation did not return after release")
+	}
+}
+
 // TestRotateEncryptionKey_SSOMetadataEditReadBeforeRotationKeepsNewCiphertext reads
 // the SSO connection, rotates, then writes a metadata-only update built from the
 // earlier read with a nil secret, as the PATCH handler does. The stored secret is
@@ -403,6 +465,26 @@ func TestRotateEncryptionKey_RefusesWithoutPreviousKey(t *testing.T) {
 	_, err := reEncryptAllEncryptedColumns(context.Background(), pool, newKey, zeroKey, nil)
 	if err == nil {
 		t.Fatal("expected error when previous key is zero, got nil")
+	}
+}
+
+func TestRotateEncryptionKey_RefusesWithoutCurrentKey(t *testing.T) {
+	t.Parallel()
+	db := testutil.NewTestDB(t)
+	ctx := context.Background()
+	oldKey := generateTestKey(t)
+	f := seedRotationFixture(t, ctx, db, oldKey)
+	before := readBytes(t, ctx, db, "SELECT client_secret_enc FROM sso_connections WHERE id = $1", f.ssoID)
+
+	_, err := reEncryptAllEncryptedColumns(ctx, db.AppStore.Pool(), [32]byte{}, oldKey, nil)
+	if err == nil {
+		t.Fatal("expected error when current key is zero, got nil")
+	}
+	if !strings.Contains(err.Error(), "current encryption key") {
+		t.Errorf("error %q does not name the current key", err)
+	}
+	if after := readBytes(t, ctx, db, "SELECT client_secret_enc FROM sso_connections WHERE id = $1", f.ssoID); !bytes.Equal(after, before) {
+		t.Error("client_secret_enc changed although the run was refused")
 	}
 }
 

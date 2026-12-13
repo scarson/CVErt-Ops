@@ -699,8 +699,17 @@ The `users` table includes `token_version INT NOT NULL DEFAULT 1`. This value is
 - User changes or resets their password
 - An org admin or a site admin forces a password reset, or an org admin resets the member's MFA
 - Refresh-token theft detection (below)
+- A site admin disables the user. Enabling the account again does not restore the old version, so the user signs in again.
 
-Removing a member and a site admin disabling a user do not increment it. Removal takes effect at once because every org-scoped request reads `org_members`; a disabled user is refused by the auth middleware, which checks `disabled_at` and `force_password_reset` on every cookie request.
+Removing a member does not increment it; removal takes effect at once because every org-scoped request reads `org_members`.
+
+**Disabled accounts:** a disabled account cannot obtain or use any credential. The `token_version` increment above ends its sessions, and every path that issues or accepts a credential also checks `disabled_at`, so a token at the current version is refused too:
+- The auth middleware refuses a disabled account's access token on every cookie request, and an API key whose creator is disabled.
+- Password sign-in and the GitHub, Google and OIDC callbacks issue nothing to a disabled account. Password sign-in answers as for an unknown email; the callbacks redirect to `/login?error=account_disabled`.
+- The refresh endpoint answers 401, issues nothing, consumes nothing, and writes an `auth.login_failed` security event with reason "account disabled"; the grace-window path refuses the same way.
+- Every endpoint that reads the access token cookie itself, outside the middleware (`/auth/me`, change-password, MFA enrollment and management, invitation accept, resend-verification, the OIDC link callback), refuses the token of a disabled account or one at another `token_version` as it refuses an invalid token.
+- Every endpoint that accepts the pending sign-in token refuses it for a disabled account (§7.4).
+- Forgot-password answers a disabled account as it answers an unknown email and creates no reset token; reset-password refuses a disabled account's reset token as an invalid token and sets no password.
 
 Incrementing `token_version` immediately invalidates all active refresh tokens for that user. Because access tokens are short-lived (≤15 min), the maximum window of unauthorized access after revocation is the remaining lifetime of any already-issued access token.
 
@@ -741,7 +750,7 @@ The grace path re-signs the replacement and does not issue a new one (decided 20
 
 Reuse inside the window with no usable replacement answers 401 and does not revoke sessions (decided 2026-12-12). That case occurs in ordinary use: a refresh racing a logout in another tab presents a token that logout recorded as its own replacement, and a tab that presents A after another tab has already refreshed again with B, within 60 seconds, finds B used. Revoking there would end every session on every device for those users. The protection it would add is small: it ends a thief's session only when the thief presents A within 60 seconds of the real user and after the chain has also moved past B. While B is unused, the thief takes the grace path instead, and revoking in this case does not close that exposure.
 
-This makes refresh tokens stateful (a successful refresh reads the presented token's row and the user; a grace refresh also reads the replacement, and a normal refresh writes the consume in one transaction) while keeping access tokens fully stateless. Granular per-device revocation (marking one `refresh_tokens` row as used without incrementing `token_version`) is architecturally possible; it is not built.
+This makes refresh tokens stateful (a successful refresh reads the presented token's row and the user; a grace refresh also reads the replacement, and a normal refresh writes the consume in one transaction) while access tokens keep no server-side state of their own: validating one reads only the user's row (`disabled_at` everywhere, and `token_version` on the endpoints that read the cookie outside the middleware). Granular per-device revocation (marking one `refresh_tokens` row as used without incrementing `token_version`) is architecturally possible; it is not built.
 
 **Password hashing (native auth):**
 - Algorithm: argon2id, with a small PHC-format encoder over `golang.org/x/crypto/argon2` (`internal/auth/hash.go`)

@@ -12,7 +12,8 @@ import (
 )
 
 const adminDisableUser = `-- name: AdminDisableUser :one
-UPDATE users SET disabled_at = now() WHERE id = $1 AND disabled_at IS NULL
+UPDATE users SET disabled_at = now(), token_version = token_version + 1
+WHERE id = $1 AND disabled_at IS NULL
 RETURNING id, email, display_name, password_hash, password_hash_version, token_version, created_at, last_login_at, is_site_admin, email_verified, disabled_at, locked_at, failed_login_count, force_password_reset
 `
 

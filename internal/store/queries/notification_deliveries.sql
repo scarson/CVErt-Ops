@@ -4,14 +4,15 @@
 -- name: ClaimPendingDeliveries :many
 -- claimed_at is the claim's token: MarkDeliveriesProcessing writes it to
 -- last_attempted_at, and the worker's writes under the claim match on it, so a
--- claim taken again after a stuck reset is told apart. org_suspended is a subquery, not a
--- join, so FOR UPDATE locks only the delivery rows: the worker cancels a suspended org's rows.
+-- claim taken again after a stuck reset is told apart. A suspended org's deliveries are
+-- left pending, and sent once the org is unsuspended. The org check is a subquery, not a
+-- join, so FOR UPDATE locks only the delivery rows.
 SELECT id, org_id, rule_id, channel_id, kind, report_id, attempt_count, payload,
-       now()::timestamptz AS claimed_at,
-       EXISTS (SELECT 1 FROM organizations o
-               WHERE o.id = notification_deliveries.org_id AND o.suspended_at IS NOT NULL) AS org_suspended
+       now()::timestamptz AS claimed_at
 FROM notification_deliveries
 WHERE status = 'pending' AND send_after <= now()
+  AND NOT EXISTS (SELECT 1 FROM organizations o
+                  WHERE o.id = notification_deliveries.org_id AND o.suspended_at IS NOT NULL)
 ORDER BY send_after
 LIMIT $1
 FOR UPDATE SKIP LOCKED;
@@ -55,19 +56,6 @@ WHERE id = sqlc.arg(id)
 UPDATE notification_deliveries
 SET status        = 'failed',
     attempt_count = attempt_count + 1,
-    last_error    = sqlc.narg(last_error),
-    last_error_for_org = sqlc.narg(last_error_for_org),
-    updated_at    = now()
-WHERE id = sqlc.arg(id)
-  AND status = 'processing' AND last_attempted_at = sqlc.arg(claimed_at)::timestamptz;
-
--- name: CancelDelivery :execrows
--- Cancels a claimed delivery that will not be sent (its org is suspended), without
--- counting an attempt. Chunk progress is kept, and the row stays a closed batch. A
--- cancelled delivery is resent only by replay. Fenced on the worker's claim (see CompleteDelivery).
-UPDATE notification_deliveries
-SET status        = 'cancelled',
-    batch_open    = false,
     last_error    = sqlc.narg(last_error),
     last_error_for_org = sqlc.narg(last_error_for_org),
     updated_at    = now()

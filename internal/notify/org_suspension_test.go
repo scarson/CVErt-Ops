@@ -1,5 +1,5 @@
-// ABOUTME: Integration tests that the delivery worker cancels a suspended org's claimed deliveries
-// ABOUTME: without sending them, even with the org's slots full, and sends again after unsuspend.
+// ABOUTME: Integration tests that the delivery worker holds a suspended org's deliveries pending and sends
+// ABOUTME: them after unsuspend, and that a suspended org's due digest is advanced without sending.
 package notify_test
 
 import (
@@ -31,30 +31,34 @@ func setOrgSuspended(t *testing.T, s *testutil.TestDB, orgID uuid.UUID, suspende
 	}
 }
 
-func TestWorker_CancelsSuspendedOrgDeliveries(t *testing.T) {
+func TestWorker_HoldsSuspendedOrgDeliveries(t *testing.T) {
 	t.Parallel()
 	s := testutil.NewTestDB(t)
 	ctx := context.Background()
-	var hits atomic.Int32
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		hits.Add(1)
-		w.WriteHeader(http.StatusOK)
-	}))
-	t.Cleanup(srv.Close)
 
-	org := s.MustCreateOrg(t, ctx, "SuspendedDeliveryOrg")
-	cfg, _ := json.Marshal(map[string]string{"url": srv.URL})
-	ch, _, err := notify.CreateChannel(s, ctx, org.ID, "SuspendedChan", "webhook", json.RawMessage(cfg))
-	if err != nil {
-		t.Fatalf("CreateNotificationChannel: %v", err)
+	// newReceiver returns a webhook receiver and a count of the requests it got.
+	newReceiver := func() (*httptest.Server, *atomic.Int32) {
+		var hits atomic.Int32
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			hits.Add(1)
+			w.WriteHeader(http.StatusOK)
+		}))
+		t.Cleanup(srv.Close)
+		return srv, &hits
 	}
-	queue := func(name string) uuid.UUID {
+	// queue creates a rule bound to a webhook channel of orgID and a due delivery for it.
+	queue := func(orgID uuid.UUID, url, name string) uuid.UUID {
 		t.Helper()
-		rule := mustCreateAlertRule(t, s, ctx, org.ID, name)
-		if err := s.BindChannelToRule(ctx, rule.ID, ch.ID, org.ID); err != nil {
+		cfg, _ := json.Marshal(map[string]string{"url": url})
+		ch, _, err := notify.CreateChannel(s, ctx, orgID, name+"Chan", "webhook", json.RawMessage(cfg))
+		if err != nil {
+			t.Fatalf("CreateNotificationChannel: %v", err)
+		}
+		rule := mustCreateAlertRule(t, s, ctx, orgID, name)
+		if err := s.BindChannelToRule(ctx, rule.ID, ch.ID, orgID); err != nil {
 			t.Fatalf("BindChannelToRule: %v", err)
 		}
-		if err := s.UpsertDelivery(ctx, org.ID, rule.ID, ch.ID, json.RawMessage(`{"cve_id":"CVE-2025-9070"}`), 0); err != nil {
+		if err := s.UpsertDelivery(ctx, orgID, rule.ID, ch.ID, json.RawMessage(`{"cve_id":"CVE-2025-9070"}`), 0); err != nil {
 			t.Fatalf("UpsertDelivery: %v", err)
 		}
 		id := deliveryForRule(t, s, ctx, rule.ID)
@@ -64,75 +68,60 @@ func TestWorker_CancelsSuspendedOrgDeliveries(t *testing.T) {
 		}
 		return id
 	}
-	first := queue("SuspendedFirst")
-	second := queue("SuspendedSecond")
-	// The second delivery has a recorded attempt and chunk progress, which cancelling keeps.
-	if _, err := s.DB().ExecContext(ctx,
-		`UPDATE notification_deliveries SET attempt_count = 2, chunks_sent = 1, chunks_destination = 'slack:x'
-		 WHERE id = $1`, second); err != nil {
-		t.Fatalf("set progress: %v", err)
+	readDelivery := func(id uuid.UUID) (status string, attempts int, lastError sql.NullString) {
+		t.Helper()
+		if err := s.DB().QueryRowContext(ctx,
+			"SELECT status, attempt_count, last_error FROM notification_deliveries WHERE id = $1", id).
+			Scan(&status, &attempts, &lastError); err != nil {
+			t.Fatalf("read delivery: %v", err)
+		}
+		return status, attempts, lastError
 	}
 
-	setOrgSuspended(t, s, org.ID, true)
-	// One slot per org and both deliveries in one claim: the second is cancelled even
-	// though the org's only slot is not free for it.
+	suspendedSrv, suspendedHits := newReceiver()
+	otherSrv, otherHits := newReceiver()
+	suspendedOrg := s.MustCreateOrg(t, ctx, "HeldDeliveryOrg")
+	otherOrg := s.MustCreateOrg(t, ctx, "UnsuspendedDeliveryOrg")
+	held := []uuid.UUID{
+		queue(suspendedOrg.ID, suspendedSrv.URL, "HeldFirst"),
+		queue(suspendedOrg.ID, suspendedSrv.URL, "HeldSecond"),
+	}
+	other := queue(otherOrg.ID, otherSrv.URL, "NotHeld")
+
+	setOrgSuspended(t, s, suspendedOrg.ID, true)
 	w := newTestWorker(s, plainHTTPClient(), notify.WorkerConfig{
 		ClaimBatchSize:      10,
 		MaxAttempts:         3,
 		BackoffBaseSeconds:  1,
-		MaxConcurrentPerOrg: 1,
+		MaxConcurrentPerOrg: 4,
 	})
 	w.RunOnce(ctx)
 
-	if n := hits.Load(); n != 0 {
-		t.Fatalf("receiver got %d requests from a suspended org, want 0", n)
+	if n := suspendedHits.Load(); n != 0 {
+		t.Fatalf("suspended org's receiver got %d requests, want 0", n)
 	}
-	for _, tc := range []struct {
-		id           uuid.UUID
-		wantAttempts int
-		wantChunks   int
-		wantDest     sql.NullString
-	}{
-		{first, 0, 0, sql.NullString{}},
-		{second, 2, 1, sql.NullString{String: "slack:x", Valid: true}},
-	} {
-		var status string
-		var attempts, chunks int
-		var dest, lastError, lastErrorForOrg sql.NullString
-		var batchOpen bool
-		if err := s.DB().QueryRowContext(ctx,
-			`SELECT status, attempt_count, chunks_sent, chunks_destination, last_error, last_error_for_org, batch_open
-			 FROM notification_deliveries WHERE id = $1`, tc.id).
-			Scan(&status, &attempts, &chunks, &dest, &lastError, &lastErrorForOrg, &batchOpen); err != nil {
-			t.Fatalf("read delivery: %v", err)
+	for _, id := range held {
+		status, attempts, lastError := readDelivery(id)
+		if status != "pending" || attempts != 0 || lastError.Valid {
+			t.Errorf("held delivery %v: status=%q attempts=%d last_error=%v, want pending, 0, none",
+				id, status, attempts, lastError)
 		}
-		if status != "cancelled" {
-			t.Errorf("delivery %v: status = %q, want cancelled", tc.id, status)
-		}
-		if attempts != tc.wantAttempts || chunks != tc.wantChunks || dest != tc.wantDest {
-			t.Errorf("delivery %v: attempts=%d chunks=%d dest=%v, want %d %d %v",
-				tc.id, attempts, chunks, dest, tc.wantAttempts, tc.wantChunks, tc.wantDest)
-		}
-		if lastError.String != "organization suspended" || lastErrorForOrg.String != "organization suspended" {
-			t.Errorf("delivery %v: errors = %q / %q, want \"organization suspended\" for both",
-				tc.id, lastError.String, lastErrorForOrg.String)
-		}
-		if batchOpen {
-			t.Errorf("delivery %v: batch_open = true, want false", tc.id)
-		}
+	}
+	// The other org's delivery in the same claim is sent.
+	if status, _, _ := readDelivery(other); status != "succeeded" || otherHits.Load() != 1 {
+		t.Errorf("other org's delivery: status=%q hits=%d, want succeeded and 1", status, otherHits.Load())
 	}
 
-	// After unsuspend, a new delivery is sent.
-	setOrgSuspended(t, s, org.ID, false)
-	third := queue("SuspendedThird")
+	// After unsuspend, the held deliveries are sent.
+	setOrgSuspended(t, s, suspendedOrg.ID, false)
 	w.RunOnce(ctx)
-	var status string
-	if err := s.DB().QueryRowContext(ctx,
-		"SELECT status FROM notification_deliveries WHERE id = $1", third).Scan(&status); err != nil {
-		t.Fatalf("read delivery: %v", err)
+	for _, id := range held {
+		if status, _, _ := readDelivery(id); status != "succeeded" {
+			t.Errorf("held delivery %v after unsuspend: status=%q, want succeeded", id, status)
+		}
 	}
-	if status != "succeeded" || hits.Load() != 1 {
-		t.Errorf("after unsuspend: status = %q, hits = %d, want succeeded and 1", status, hits.Load())
+	if n := suspendedHits.Load(); n != 2 {
+		t.Errorf("suspended org's receiver after unsuspend: %d requests, want 2", n)
 	}
 }
 

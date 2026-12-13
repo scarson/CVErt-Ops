@@ -1,5 +1,5 @@
 // ABOUTME: Tests for the auth store's multi-step sign-in (pending steps after password login).
-// ABOUTME: Covers MFA challenge and verify, forced password change, completion, expiry, and cancel.
+// ABOUTME: Covers MFA challenge and verify, forced password change, resume after a provider redirect, completion, expiry, and cancel.
 
 import { describe, it, expect, beforeEach, vi } from 'vitest'
 import { setActivePinia, createPinia } from 'pinia'
@@ -216,6 +216,76 @@ describe('auth store sign-in steps', () => {
 
       expect(auth.pendingSteps).toEqual([])
       expect(auth.signInNotice).toBe('Your sign-in session expired. Sign in again.')
+    })
+  })
+
+  describe('resumeSignIn', () => {
+    it('restores the steps, methods and email of the pending sign-in', async () => {
+      mockClient.GET.mockResolvedValueOnce(
+        ok({ pending: ['mfa_challenge', 'password_reset'], methods: ['totp', 'email_otp'], email: 'fed@example.com' }),
+      )
+      const auth = useAuthStore()
+      auth.signInNotice = 'Your sign-in session expired. Sign in again.'
+
+      const result = await auth.resumeSignIn()
+
+      expect(result).toEqual({ ok: true })
+      expect(mockClient.GET).toHaveBeenCalledWith('/auth/sign-in-state')
+      expect(auth.pendingSteps).toEqual(['mfa_challenge', 'password_reset'])
+      expect(auth.mfaMethods).toEqual(['totp', 'email_otp'])
+      expect(auth.signInEmail).toBe('fed@example.com')
+      expect(auth.signInNotice).toBe('')
+      expect(auth.isAuthenticated).toBe(false)
+    })
+
+    it('restores a sign-in without MFA methods', async () => {
+      mockClient.GET.mockResolvedValueOnce(ok({ pending: ['password_reset'], email: 'fed@example.com' }))
+      const auth = useAuthStore()
+
+      await auth.resumeSignIn()
+
+      expect(auth.pendingSteps).toEqual(['password_reset'])
+      expect(auth.mfaMethods).toEqual([])
+    })
+
+    it.each([
+      ['a typed 401', PROBLEM_PENDING_SESSION_INVALID],
+      ['an untyped 401', undefined],
+    ])('returns to the password form with the expiry notice on %s', async (_name, type) => {
+      mockClient.GET.mockResolvedValueOnce(problem(401, type, 'invalid or expired pending token'))
+      const auth = useAuthStore()
+
+      const result = await auth.resumeSignIn()
+
+      expect(result.ok).toBe(false)
+      expect(result.error).toBe('Your sign-in session expired. Sign in again.')
+      expect(auth.pendingSteps).toEqual([])
+      expect(auth.signInEmail).toBe('')
+      expect(auth.signInNotice).toBe('Your sign-in session expired. Sign in again.')
+    })
+
+    it('treats an empty pending list as an expired sign-in', async () => {
+      mockClient.GET.mockResolvedValueOnce(ok({ pending: [], email: 'fed@example.com' }))
+      const auth = useAuthStore()
+
+      const result = await auth.resumeSignIn()
+
+      expect(result.ok).toBe(false)
+      expect(auth.pendingSteps).toEqual([])
+      expect(auth.signInEmail).toBe('')
+      expect(auth.signInNotice).toBe('Your sign-in session expired. Sign in again.')
+    })
+
+    it('returns the server detail for other failures without the expiry notice', async () => {
+      mockClient.GET.mockResolvedValueOnce(problem(429, undefined, 'too many requests — try again later'))
+      const auth = useAuthStore()
+
+      const result = await auth.resumeSignIn()
+
+      expect(result.ok).toBe(false)
+      expect(result.error).toBe('too many requests — try again later')
+      expect(auth.pendingSteps).toEqual([])
+      expect(auth.signInNotice).toBe('')
     })
   })
 

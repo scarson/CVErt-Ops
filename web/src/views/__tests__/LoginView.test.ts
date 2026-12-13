@@ -1,5 +1,5 @@
 // ABOUTME: Tests for the login page view.
-// ABOUTME: Covers form rendering, validation, auth store integration, OAuth buttons, and redirect behavior.
+// ABOUTME: Covers form rendering, validation, auth store integration, OAuth buttons, redirect behavior, and the return from a provider sign-in.
 
 import { describe, it, expect, beforeEach, vi } from 'vitest'
 import { mount, flushPromises } from '@vue/test-utils'
@@ -7,11 +7,19 @@ import { createPinia, setActivePinia } from 'pinia'
 import { nextTick } from 'vue'
 
 const mockPush = vi.fn<(...args: unknown[]) => unknown>()
-const mockRouteQuery = { redirect: undefined as string | undefined }
+const mockReplace = vi.fn<(...args: unknown[]) => unknown>()
+const mockRouteQuery = {
+  redirect: undefined as string | undefined,
+  continue: undefined as string | undefined,
+  error: undefined as string | undefined,
+}
 
 vi.mock('vue-router', () => ({
   useRoute: vi.fn<() => { query: typeof mockRouteQuery }>(() => ({ query: mockRouteQuery })),
-  useRouter: vi.fn<() => { push: typeof mockPush }>(() => ({ push: mockPush })),
+  useRouter: vi.fn<() => { push: typeof mockPush; replace: typeof mockReplace }>(() => ({
+    push: mockPush,
+    replace: mockReplace,
+  })),
   RouterLink: {
     name: 'RouterLink',
     props: ['to'],
@@ -27,6 +35,7 @@ vi.mock('@/lib/api/client', () => ({
 }))
 
 import client from '@/lib/api/client'
+import { PROBLEM_PENDING_SESSION_INVALID } from '@/lib/api/problems'
 import { useAuthStore } from '@/stores/auth'
 import LoginView from '@/views/LoginView.vue'
 
@@ -48,6 +57,8 @@ describe('LoginView', () => {
     localStorage.clear()
     vi.clearAllMocks()
     mockRouteQuery.redirect = undefined
+    mockRouteQuery.continue = undefined
+    mockRouteQuery.error = undefined
     mockClient.GET.mockResolvedValue({ data: { github: false, google: false } } as any)
   })
 
@@ -399,6 +410,161 @@ describe('LoginView', () => {
       expect(wrapper.find('[data-testid="sign-in-notice"]').text()).toBe(
         'Your sign-in session expired. Sign in again.',
       )
+    })
+  })
+
+  describe('return from a provider sign-in', () => {
+    const stepStubs = {
+      MfaChallengeStep: { name: 'MfaChallengeStep', emits: ['complete'], template: '<div data-testid="step-mfa" />' },
+      ForcedPasswordStep: { name: 'ForcedPasswordStep', emits: ['complete'], template: '<div data-testid="step-password" />' },
+      MfaEnrollStep: { name: 'MfaEnrollStep', emits: ['complete'], template: '<div data-testid="step-enroll" />' },
+    }
+
+    // Answers the providers request with GitHub enabled and the sign-in state
+    // request with the given result.
+    function mockSignInState(result: unknown) {
+      mockClient.GET.mockImplementation((async (path: string) => {
+        if (path === '/auth/sign-in-state') return result
+        return { data: { github: true, google: false } }
+      }) as any)
+    }
+
+    function signInState(pending: string[], methods: string[] | undefined, email: string) {
+      return { data: { pending, methods, email }, error: undefined, response: { status: 200 } as Response }
+    }
+
+    function expiredSignIn() {
+      return {
+        data: undefined,
+        error: {
+          type: PROBLEM_PENDING_SESSION_INVALID,
+          status: 401,
+          detail: 'missing, invalid or expired pending token',
+        },
+        response: { status: 401 } as Response,
+      }
+    }
+
+    it('restores the pending sign-in and shows its first step', async () => {
+      mockRouteQuery.continue = '1'
+      mockRouteQuery.redirect = '/watchlists'
+      mockSignInState(signInState(['mfa_challenge', 'password_reset'], ['totp'], 'fed@example.com'))
+
+      const wrapper = mount(LoginView, { global: { stubs: stepStubs } })
+      await flushPromises()
+
+      expect(mockClient.GET).toHaveBeenCalledWith('/auth/sign-in-state')
+      expect(wrapper.find('[data-testid="step-mfa"]').exists()).toBe(true)
+      expect(wrapper.find('input[type="password"]').exists()).toBe(false)
+      expect(mockReplace).toHaveBeenCalledTimes(1)
+      expect(mockReplace).toHaveBeenCalledWith({ query: { redirect: '/watchlists' } })
+    })
+
+    it('does not show the password form while the sign-in is being restored', async () => {
+      mockRouteQuery.continue = '1'
+      mockSignInState(new Promise(() => {}))
+
+      const wrapper = mount(LoginView, { global: { stubs: stepStubs } })
+      await flushPromises()
+
+      expect(wrapper.find('input[type="password"]').exists()).toBe(false)
+      expect(wrapper.find('[data-testid="resuming-sign-in"]').exists()).toBe(true)
+    })
+
+    it('shows the restored email in the email-code challenge', async () => {
+      mockRouteQuery.continue = '1'
+      mockSignInState(signInState(['mfa_challenge'], ['email_otp'], 'fed@example.com'))
+
+      const wrapper = mount(LoginView)
+      await flushPromises()
+
+      expect(wrapper.text()).toContain('We can email a 6-digit code to fed@example.com.')
+    })
+
+    it('puts the restored email in the forced-password step for password managers', async () => {
+      mockRouteQuery.continue = '1'
+      mockSignInState(signInState(['password_reset'], undefined, 'fed@example.com'))
+
+      const wrapper = mount(LoginView)
+      await flushPromises()
+
+      const username = wrapper.find('input[autocomplete="username"]')
+      expect((username.element as HTMLInputElement).value).toBe('fed@example.com')
+    })
+
+    it('shows the sign-in form and the expiry notice when the sign-in expired', async () => {
+      mockRouteQuery.continue = '1'
+      mockSignInState(expiredSignIn())
+
+      const wrapper = mount(LoginView, { global: { stubs: stepStubs } })
+      await flushPromises()
+
+      expect(wrapper.find('input[type="password"]').exists()).toBe(true)
+      expect(wrapper.find('[data-testid="sign-in-notice"]').text()).toBe(
+        'Your sign-in session expired. Sign in again.',
+      )
+      expect(wrapper.find('[role="alert"]').exists()).toBe(false)
+      expect(wrapper.findAll('button').some((b) => b.text().includes('GitHub'))).toBe(true)
+      expect(mockReplace).toHaveBeenCalledWith({ query: {} })
+    })
+
+    it('shows the server detail at the sign-in form when restoring fails otherwise', async () => {
+      mockRouteQuery.continue = '1'
+      mockSignInState({
+        data: undefined,
+        error: { type: 'about:blank', status: 429, detail: 'too many requests — try again later' },
+        response: { status: 429 } as Response,
+      })
+
+      const wrapper = mount(LoginView, { global: { stubs: stepStubs } })
+      await flushPromises()
+
+      expect(wrapper.find('input[type="password"]').exists()).toBe(true)
+      expect(wrapper.find('[data-testid="redirect-error"]').text()).toBe('too many requests — try again later')
+      expect(wrapper.find('[data-testid="redirect-error"]').attributes('role')).toBe('alert')
+    })
+
+    it('shows that the account is disabled and removes the error from the URL', async () => {
+      mockRouteQuery.error = 'account_disabled'
+      mockRouteQuery.redirect = '/watchlists'
+
+      const wrapper = mount(LoginView, { global: { stubs: stepStubs } })
+      await flushPromises()
+
+      const alert = wrapper.find('[data-testid="redirect-error"]')
+      expect(alert.text()).toBe('This account is disabled.')
+      expect(alert.attributes('role')).toBe('alert')
+      expect(wrapper.find('input[type="password"]').exists()).toBe(true)
+      expect(mockClient.GET).not.toHaveBeenCalledWith('/auth/sign-in-state')
+      expect(mockReplace).toHaveBeenCalledWith({ query: { redirect: '/watchlists' } })
+    })
+
+    it('clears the redirect error when the user signs in with a password', async () => {
+      mockRouteQuery.error = 'account_disabled'
+      const auth = useAuthStore()
+      vi.spyOn(auth, 'login').mockResolvedValue({ success: false, error: 'Invalid email or password' })
+
+      const wrapper = mount(LoginView, { global: { stubs: stepStubs } })
+      await flushPromises()
+      await wrapper.find('input[type="email"]').setValue('other@example.com')
+      await wrapper.find('input[type="password"]').setValue('secret123')
+      await wrapper.find('form').trigger('submit')
+      await flushPromises()
+
+      expect(wrapper.find('[data-testid="redirect-error"]').exists()).toBe(false)
+      expect(wrapper.find('#login-error').text()).toBe('Invalid email or password')
+    })
+
+    it('neither restores a sign-in nor changes the URL without either parameter', async () => {
+      mockRouteQuery.redirect = '/watchlists'
+
+      const wrapper = mount(LoginView, { global: { stubs: stepStubs } })
+      await flushPromises()
+
+      expect(mockClient.GET).toHaveBeenCalledWith('/auth/providers')
+      expect(mockClient.GET).not.toHaveBeenCalledWith('/auth/sign-in-state')
+      expect(mockReplace).not.toHaveBeenCalled()
+      expect(wrapper.find('[data-testid="redirect-error"]').exists()).toBe(false)
     })
   })
 })

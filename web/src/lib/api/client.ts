@@ -71,6 +71,7 @@ const NO_REFRESH_PATHS = [
   '/auth/verify-email',
   '/auth/mfa/challenge',
   '/auth/mfa/verify',
+  '/auth/sign-in-state',
 ]
 
 function skipsRefresh(url: string): boolean {

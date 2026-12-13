@@ -33,8 +33,9 @@ export const useAuthStore = defineStore('auth', () => {
   const activeOrgId = ref<string | null>(null)
   const sessionChecked = ref(false)
 
-  // Pending sign-in: the steps the server still requires after the password
-  // (mfa_challenge, password_reset, mfa_enrollment_required), in server order.
+  // Pending sign-in: the steps the server still requires after the password or
+  // a provider sign-in (mfa_challenge, password_reset, mfa_enrollment_required),
+  // in server order.
   // The pending token itself is an HttpOnly cookie the SPA cannot read.
   const pendingSteps = ref<string[]>([])
   const mfaMethods = ref<string[]>([])
@@ -161,6 +162,31 @@ export const useAuthStore = defineStore('auth', () => {
     return { ok: false, problemType: type, error: problemDetail(error, fallback) }
   }
 
+  // Restores a pending sign-in from the server after a GitHub, Google or SSO
+  // sign-in redirected back with steps remaining. The pending token is an
+  // HttpOnly cookie, so the steps and email come from the server.
+  async function resumeSignIn(): Promise<StepResult> {
+    const { data, error, response } = await client.GET('/auth/sign-in-state')
+    if (error) {
+      // A 401 means the pending sign-in is gone; it cannot be continued.
+      if (response.status === 401) {
+        expireSignIn()
+        return { ok: false, problemType: problemType(error), error: SIGN_IN_EXPIRED_NOTICE }
+      }
+      return stepFailure(error, 'Could not continue sign-in')
+    }
+    const pending = data?.pending ?? []
+    if (pending.length === 0) {
+      expireSignIn()
+      return { ok: false, error: SIGN_IN_EXPIRED_NOTICE }
+    }
+    pendingSteps.value = pending
+    mfaMethods.value = data?.methods ?? []
+    signInEmail.value = data?.email ?? ''
+    signInNotice.value = ''
+    return { ok: true }
+  }
+
   // Asks the server to send an email code, or renews the session for TOTP.
   async function startMfaChallenge(method: MfaMethod): Promise<StepResult> {
     const { error } = await client.POST('/auth/mfa/challenge', { body: { method } })
@@ -263,6 +289,7 @@ export const useAuthStore = defineStore('auth', () => {
     loadPersistedOrg,
     fetchMe,
     login,
+    resumeSignIn,
     startMfaChallenge,
     verifyMfa,
     completeForcedPasswordChange,

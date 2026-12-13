@@ -142,6 +142,7 @@ describe('refresh middleware', () => {
     '/auth/verify-email',
     '/auth/mfa/challenge',
     '/auth/mfa/verify',
+    '/auth/sign-in-state',
   ])('does not attempt refresh for the sign-in endpoint %s', async (path) => {
     const { refreshMiddleware } = await import('../client')
     const fetchMock = vi.fn<typeof fetch>()

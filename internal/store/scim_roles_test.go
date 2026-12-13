@@ -420,3 +420,94 @@ func TestDeleteSCIMGroupAndSetRoles_WaitsForAddInProgress(t *testing.T) {
 		}
 	}
 }
+
+// TestRemoveSCIMGroupMemberAndSetRole_NonMemberChangesNothing verifies that a
+// SCIM group removal of a user who is not a member of the org changes nothing.
+// Removing the user from the org already removed their SCIM group rows. A row
+// present now was written for a later membership that the removal did not lock,
+// so deleting it could take a rejoined user out of a group they were just added
+// to. The row is written by the superuser to stand in for that later add.
+func TestRemoveSCIMGroupMemberAndSetRole_NonMemberChangesNothing(t *testing.T) {
+	t.Parallel()
+	s := testutil.NewTestDB(t)
+	ctx := context.Background()
+	org := s.MustCreateOrg(t, ctx, "SCIMRemoveNonMemberOrg")
+	scimGroup := mustCreateSCIMGroup(t, s, org.ID, "Late Group")
+	user := s.MustCreateUser(t, ctx, "scim-remove-nonmember@example.com", "NonMember", "", 0)
+	if _, err := s.DB().ExecContext(ctx,
+		`INSERT INTO scim_group_members (scim_group_id, user_id, org_id) VALUES ($1, $2, $3)`,
+		scimGroup, user.ID, org.ID); err != nil {
+		t.Fatalf("insert SCIM group row: %v", err)
+	}
+
+	change, err := s.AppStore.RemoveSCIMGroupMemberAndSetRole(ctx, org.ID, scimGroup, user.ID, "viewer")
+	if err != nil {
+		t.Fatalf("RemoveSCIMGroupMemberAndSetRole: %v", err)
+	}
+	if change.OrgMember || change.RoleChange != nil {
+		t.Errorf("change = %+v, want nothing done", change)
+	}
+	members, err := s.ListSCIMGroupMembers(ctx, org.ID, scimGroup)
+	if err != nil {
+		t.Fatalf("ListSCIMGroupMembers: %v", err)
+	}
+	if len(members) != 1 {
+		t.Errorf("SCIM group members = %v, want the row left in place", members)
+	}
+}
+
+// TestUpdateSCIMGroupMappingAndSetRoles_OneTransaction verifies that a mapping
+// change and the role changes it makes become visible together. While the
+// change waits to lock its second member, another connection must see neither
+// the new mapping nor the first member's new role; after it commits, all of
+// them. The second member's row is locked by a superuser transaction.
+func TestUpdateSCIMGroupMappingAndSetRoles_OneTransaction(t *testing.T) {
+	t.Parallel()
+	s := testutil.NewTestDB(t)
+	ctx := context.Background()
+	org := s.MustCreateOrg(t, ctx, "SCIMMappingTxOrg")
+	scimGroup := mustCreateSCIMGroup(t, s, org.ID, "Atomic")
+	first := mustCreateOrgMemberUser(t, s, org.ID, "scim-atomic-a@example.com", "viewer")
+	second := mustCreateOrgMemberUser(t, s, org.ID, "scim-atomic-b@example.com", "viewer")
+	if second.String() < first.String() {
+		first, second = second, first
+	}
+	mustAddSCIMGroupMember(t, s, org.ID, scimGroup, first)
+	mustAddSCIMGroupMember(t, s, org.ID, scimGroup, second)
+
+	hold := mustBegin(t, s.DB())
+	mustExec(t, hold, `SELECT 1 FROM org_members WHERE org_id = $1 AND user_id = $2 FOR SHARE`, org.ID, second)
+
+	finished := make(chan struct{})
+	updateErr := make(chan error, 1)
+	adminRole := "admin"
+	go func() {
+		defer close(finished)
+		_, err := s.AppStore.UpdateSCIMGroupMappingAndSetRoles(ctx, org.ID, scimGroup,
+			store.SCIMMappingUpdate{RoleSet: true, Role: &adminRole}, "viewer")
+		updateErr <- err
+	}()
+	s.WaitForLockWait(t, ctx, "GetOrgMemberForSCIMRole", finished)
+
+	group, err := s.GetSCIMGroup(ctx, org.ID, scimGroup)
+	if err != nil || group == nil {
+		t.Fatalf("GetSCIMGroup: %v", err)
+	}
+	if group.MappedRole.Valid {
+		t.Errorf("mapping visible before commit: %q", group.MappedRole.String)
+	}
+	if got := mustOrgRole(t, s, org.ID, first); got != "viewer" {
+		t.Errorf("first member's role visible before commit: %q", got)
+	}
+
+	mustCommit(t, hold)
+	<-finished
+	if err := <-updateErr; err != nil {
+		t.Fatalf("UpdateSCIMGroupMappingAndSetRoles: %v", err)
+	}
+	for _, id := range []uuid.UUID{first, second} {
+		if got := mustOrgRole(t, s, org.ID, id); got != "admin" {
+			t.Errorf("member %s role = %q, want admin", id, got)
+		}
+	}
+}

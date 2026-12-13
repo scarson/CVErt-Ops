@@ -45,19 +45,8 @@ WHERE EXISTS (
 )
 ON CONFLICT (scim_group_id, user_id) DO NOTHING;
 
--- name: RemoveSCIMGroupMember :one
--- Removes the user from the SCIM group and returns the created_at of the org
--- membership the removed row belonged to, which identifies that membership. No
--- row is returned if the user was not in the group or is not in the org.
-WITH removed AS (
-    DELETE FROM scim_group_members sgm
-    WHERE sgm.scim_group_id = sqlc.arg(scim_group_id)
-      AND sgm.user_id = sqlc.arg(user_id) AND sgm.org_id = sqlc.arg(org_id)
-    RETURNING sgm.user_id, sgm.org_id
-)
-SELECT om.created_at AS member_since
-FROM removed
-JOIN org_members om ON om.org_id = removed.org_id AND om.user_id = removed.user_id;
+-- name: RemoveSCIMGroupMember :exec
+DELETE FROM scim_group_members WHERE scim_group_id = $1 AND user_id = $2 AND org_id = $3;
 
 -- name: LockSCIMGroupForMemberChange :one
 -- Locks the SCIM group row while one member is added or removed, and reads its

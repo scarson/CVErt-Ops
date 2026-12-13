@@ -138,19 +138,19 @@ func (s *Store) RemoveSCIMGroupMemberAndSetRole(ctx context.Context, orgID, scim
 		result.GroupFound = true
 		result.MappedGroupID = group.MappedGroupID
 
+		// A user who is not a member of the org has no SCIM group rows: removing
+		// them from the org deleted those. A row present now belongs to a later
+		// membership this transaction has not locked, so it is left alone.
 		member, isMember, err := lockMemberForSCIMRole(ctx, q, orgID, userID)
-		if err != nil {
+		if err != nil || !isMember {
 			return err
 		}
-		if _, err := q.RemoveSCIMGroupMember(ctx, generated.RemoveSCIMGroupMemberParams{
+		if err := q.RemoveSCIMGroupMember(ctx, generated.RemoveSCIMGroupMemberParams{
 			ScimGroupID: scimGroupID,
 			UserID:      userID,
 			OrgID:       orgID,
-		}); err != nil && !errors.Is(err, sql.ErrNoRows) {
+		}); err != nil {
 			return fmt.Errorf("remove member: %w", err)
-		}
-		if !isMember {
-			return nil
 		}
 		result.OrgMember = true
 		result.SCIMExempt = member.ScimExempt

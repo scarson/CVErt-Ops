@@ -23,7 +23,7 @@ Every transaction that changes SCIM groups, their members or org membership take
 2. `org_members` rows, in user ID order.
 3. Membership rows.
 
-Changes to one group or one user therefore run one after the other, never in a cycle. The order is documented at the top of `internal/store/scim_roles.go`.
+Conflicting changes therefore run one after the other: a mapping change or delete waits for member adds and removals of the same group, and changes to one user wait for each other. Member adds and removals of one group run side by side. None wait in a cycle. The order is documented at the top of `internal/store/scim_roles.go`.
 
 The three orderings left open by #302:
 - **A mapping cleared, then a removal, before the PATCH lists members:** the removal now waits for the mapping change, which recomputes the user while they are still in the group.

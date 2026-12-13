@@ -213,7 +213,7 @@ func TestRoleRecompute_RemovedFromAllGroups(t *testing.T) {
 	// Add to a group with mapped role, then remove.
 	adminRole := "admin"
 	groupID := setupSCIMGroupWithMapping(t, db, ctx, orgID, userID, "Admins", &adminRole)
-	if _, err := db.RemoveSCIMGroupMember(ctx, orgID, groupID, userID); err != nil {
+	if err := db.RemoveSCIMGroupMember(ctx, orgID, groupID, userID); err != nil {
 		t.Fatalf("RemoveSCIMGroupMember: %v", err)
 	}
 

@@ -7,7 +7,6 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"time"
 
 	"github.com/google/uuid"
 
@@ -172,30 +171,16 @@ func (s *Store) AddSCIMGroupMember(ctx context.Context, scimGroupID, userID, org
 	})
 }
 
-// RemoveSCIMGroupMember removes a user from a SCIM group. It returns the
-// MemberSince of the org membership the removed row belonged to, or nil if the
-// user was not in the group or is not in the org.
-func (s *Store) RemoveSCIMGroupMember(ctx context.Context, orgID uuid.UUID, scimGroupID, userID uuid.UUID) (*time.Time, error) {
-	var memberSince *time.Time
-	err := s.withOrgTx(ctx, orgID, func(q *generated.Queries) error {
-		since, err := q.RemoveSCIMGroupMember(ctx, generated.RemoveSCIMGroupMemberParams{
+// RemoveSCIMGroupMember removes a user from a SCIM group. It changes no role;
+// SCIM requests use RemoveSCIMGroupMemberAndSetRole.
+func (s *Store) RemoveSCIMGroupMember(ctx context.Context, orgID uuid.UUID, scimGroupID, userID uuid.UUID) error {
+	return s.withOrgTx(ctx, orgID, func(q *generated.Queries) error {
+		return q.RemoveSCIMGroupMember(ctx, generated.RemoveSCIMGroupMemberParams{
 			ScimGroupID: scimGroupID,
 			UserID:      userID,
 			OrgID:       orgID,
 		})
-		if errors.Is(err, sql.ErrNoRows) {
-			return nil
-		}
-		if err != nil {
-			return err
-		}
-		memberSince = &since
-		return nil
 	})
-	if err != nil {
-		return nil, fmt.Errorf("remove scim group member: %w", err)
-	}
-	return memberSince, nil
 }
 
 // ListSCIMGroupMembers returns all user IDs in the given SCIM group.

@@ -83,7 +83,10 @@ func (srv *Server) scimCreateGroup(w http.ResponseWriter, r *http.Request) {
 		change, addErr := srv.store.AddSCIMGroupMemberAndSetRole(ctx, orgID, group.ID, userID, defaultRole)
 		if addErr != nil {
 			slog.ErrorContext(ctx, "scim: add group member", "group_id", group.ID, "user_id", userID, "error", addErr)
-			continue
+			// The change rolled back as a whole; report it rather than a
+			// member list that does not hold.
+			writeSCIMError(w, http.StatusInternalServerError, "", "internal error")
+			return
 		}
 		srv.finishSCIMMemberChange(ctx, orgID, userID, group.ID, change, true)
 	}
@@ -282,7 +285,10 @@ func (srv *Server) scimReplaceGroup(w http.ResponseWriter, r *http.Request) {
 			change, addErr := srv.store.AddSCIMGroupMemberAndSetRole(ctx, orgID, groupID, uid, defaultRole)
 			if addErr != nil {
 				slog.ErrorContext(ctx, "scim: add member in replace", "user_id", uid, "error", addErr)
-				continue
+				// The change rolled back as a whole; report it rather than a
+				// member list that does not hold.
+				writeSCIMError(w, http.StatusInternalServerError, "", "internal error")
+				return
 			}
 			srv.finishSCIMMemberChange(ctx, orgID, uid, groupID, change, true)
 		}
@@ -294,7 +300,10 @@ func (srv *Server) scimReplaceGroup(w http.ResponseWriter, r *http.Request) {
 			change, rmErr := srv.store.RemoveSCIMGroupMemberAndSetRole(ctx, orgID, groupID, uid, defaultRole)
 			if rmErr != nil {
 				slog.ErrorContext(ctx, "scim: remove member in replace", "user_id", uid, "error", rmErr)
-				continue
+				// The change rolled back as a whole; report it rather than a
+				// member list that does not hold.
+				writeSCIMError(w, http.StatusInternalServerError, "", "internal error")
+				return
 			}
 			srv.finishSCIMMemberChange(ctx, orgID, uid, groupID, change, false)
 		}
@@ -377,7 +386,10 @@ func (srv *Server) scimPatchGroup(w http.ResponseWriter, r *http.Request) {
 					change, addErr := srv.store.AddSCIMGroupMemberAndSetRole(ctx, orgID, group.ID, userID, defaultRole)
 					if addErr != nil {
 						slog.ErrorContext(ctx, "scim: patch add member", "user_id", userID, "error", addErr)
-						continue
+						// The change rolled back as a whole; report it rather than a
+						// member list that does not hold.
+						writeSCIMError(w, http.StatusInternalServerError, "", "internal error")
+						return
 					}
 					srv.finishSCIMMemberChange(ctx, orgID, userID, group.ID, change, true)
 				}
@@ -395,7 +407,10 @@ func (srv *Server) scimPatchGroup(w http.ResponseWriter, r *http.Request) {
 				change, rmErr := srv.store.RemoveSCIMGroupMemberAndSetRole(ctx, orgID, group.ID, userID, defaultRole)
 				if rmErr != nil {
 					slog.ErrorContext(ctx, "scim: patch remove member", "user_id", userID, "error", rmErr)
-					continue
+					// The change rolled back as a whole; report it rather than a
+					// member list that does not hold.
+					writeSCIMError(w, http.StatusInternalServerError, "", "internal error")
+					return
 				}
 				srv.finishSCIMMemberChange(ctx, orgID, userID, group.ID, change, false)
 			}

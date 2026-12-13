@@ -3651,6 +3651,91 @@ func TestEnrollment_RefusesAccessTokenOfDisabledOrStaleAccount(t *testing.T) {
 	}
 }
 
+// The MFA management endpoints read the access token themselves, so they must
+// refuse it for a disabled account or a token_version that has moved on, as
+// they refuse an invalid token, and leave the account's MFA state unchanged.
+func TestMFAManagement_RefusesAccessTokenOfDisabledOrStaleAccount(t *testing.T) {
+	t.Parallel()
+	db := testutil.NewTestDB(t)
+	ctx := context.Background()
+	hash, err := auth.HashPassword("test-password-1234")
+	if err != nil {
+		t.Fatalf("HashPassword: %v", err)
+	}
+
+	changes := []struct {
+		name   string
+		change func(t *testing.T, srv *Server, userID uuid.UUID)
+	}{
+		{"disabled user", func(t *testing.T, _ *Server, userID uuid.UUID) {
+			if _, err := db.AdminDisableUser(ctx, userID); err != nil {
+				t.Fatalf("AdminDisableUser: %v", err)
+			}
+		}},
+		{"token version incremented", func(t *testing.T, srv *Server, userID uuid.UUID) {
+			if _, err := srv.store.IncrementTokenVersion(ctx, userID); err != nil {
+				t.Fatalf("IncrementTokenVersion: %v", err)
+			}
+		}},
+	}
+	for _, tc := range changes {
+		t.Run(tc.name, func(t *testing.T) {
+			srv, ts := newMFAServer(t, db)
+			user, err := db.CreateUser(ctx, fmt.Sprintf("manage-access-%s@example.com", uuid.NewString()[:8]),
+				"Manage Access", hash, 1)
+			if err != nil {
+				t.Fatalf("CreateUser: %v", err)
+			}
+			enrollTOTP(t, ctx, srv, user.ID)
+			enrollEmailOTP(t, ctx, srv, user.ID)
+			codes, err := srv.store.GenerateRecoveryCodes(ctx, user.ID)
+			if err != nil {
+				t.Fatalf("GenerateRecoveryCodes: %v", err)
+			}
+			access, err := auth.IssueAccessToken(srv.jwtSecret(), user.ID, int(user.TokenVersion), 15*time.Minute)
+			if err != nil {
+				t.Fatalf("IssueAccessToken: %v", err)
+			}
+			cookies := []*http.Cookie{requestCookie("access_token", access)}
+
+			// The token is accepted before the change.
+			before := doSessionRequest(t, ctx, ts, http.MethodGet, "/api/v1/auth/mfa/methods", "", cookies)
+			before.Body.Close() //nolint:errcheck,gosec // G104
+			if before.StatusCode != http.StatusOK {
+				t.Fatalf("methods before the change: status = %d, want 200", before.StatusCode)
+			}
+
+			tc.change(t, srv, user.ID)
+
+			requests := []struct{ method, path, body string }{
+				{http.MethodGet, "/api/v1/auth/mfa/methods", ""},
+				{http.MethodPost, "/api/v1/auth/mfa/recovery-codes/regenerate", `{"current_password":"test-password-1234"}`},
+				{http.MethodDelete, "/api/v1/auth/mfa/methods/email_otp", `{"current_password":"test-password-1234"}`},
+			}
+			for _, r := range requests {
+				resp := doSessionRequest(t, ctx, ts, r.method, r.path, r.body, cookies)
+				resp.Body.Close() //nolint:errcheck,gosec // G104
+				if resp.StatusCode != http.StatusUnauthorized {
+					t.Errorf("%s %s: status = %d, want 401", r.method, r.path, resp.StatusCode)
+				}
+			}
+
+			if n, err := srv.store.CountMFACredentialsByUser(ctx, user.ID); err != nil || n != 2 {
+				t.Errorf("MFA credentials = %d (err %v), want 2", n, err)
+			}
+			// Regeneration replaces every code, so an original code that still
+			// verifies shows the codes were not regenerated.
+			ok, _, err := srv.store.VerifyRecoveryCode(ctx, user.ID, codes[0])
+			if err != nil {
+				t.Fatalf("VerifyRecoveryCode: %v", err)
+			}
+			if !ok {
+				t.Error("the original recovery codes were replaced")
+			}
+		})
+	}
+}
+
 // change-password reads the access token itself, so it must refuse the token
 // of a disabled account even when the current password is right.
 func TestChangePassword_RefusesAccessTokenOfDisabledUser(t *testing.T) {

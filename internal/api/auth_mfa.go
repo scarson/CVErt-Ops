@@ -1077,7 +1077,7 @@ type mfaMethodsOutput struct {
 // mfaMethodsHandler handles GET /auth/mfa/methods.
 // Returns enrolled MFA methods, recovery code count, and enforcement status.
 func (srv *Server) mfaMethodsHandler(ctx context.Context, input *mfaMethodsInput) (*mfaMethodsOutput, error) {
-	userID, err := srv.resolveAccessTokenUserID(input.AccessToken)
+	userID, err := srv.resolveAccessTokenUserID(ctx, input.AccessToken)
 	if err != nil {
 		return nil, err
 	}
@@ -1122,7 +1122,7 @@ type mfaRemoveMethodInput struct {
 // Removes an MFA method after password re-authentication. Blocks removal
 // of the last method when MFA is mandated.
 func (srv *Server) mfaRemoveMethodHandler(ctx context.Context, input *mfaRemoveMethodInput) (*struct{}, error) {
-	userID, err := srv.resolveAccessTokenUserID(input.AccessToken)
+	userID, err := srv.resolveAccessTokenUserID(ctx, input.AccessToken)
 	if err != nil {
 		return nil, err
 	}
@@ -1230,7 +1230,7 @@ type mfaRegenerateCodesOutput struct {
 // mfaRegenerateCodesHandler handles POST /auth/mfa/recovery-codes/regenerate.
 // Requires active MFA enrollment and password re-authentication.
 func (srv *Server) mfaRegenerateCodesHandler(ctx context.Context, input *mfaRegenerateCodesInput) (*mfaRegenerateCodesOutput, error) {
-	userID, err := srv.resolveAccessTokenUserID(input.AccessToken)
+	userID, err := srv.resolveAccessTokenUserID(ctx, input.AccessToken)
 	if err != nil {
 		return nil, err
 	}
@@ -1408,13 +1408,15 @@ func (srv *Server) validateEnrollmentPendingToken(ctx context.Context, pendingTo
 }
 
 // resolveAccessTokenUserID extracts the user ID from an access token only.
-// Used by management endpoints that require full authentication.
-func (srv *Server) resolveAccessTokenUserID(accessToken string) (uuid.UUID, error) {
+// Used by management endpoints that require full authentication. A token
+// whose account is disabled or at another token_version is refused like an
+// invalid token.
+func (srv *Server) resolveAccessTokenUserID(ctx context.Context, accessToken string) (uuid.UUID, error) {
 	if accessToken == "" {
 		return uuid.Nil, huma.Error401Unauthorized("authentication required")
 	}
 	claims, err := auth.ParseAccessToken(accessToken, srv.jwtSecret(), srv.jwtPreviousSecretBytes())
-	if err != nil {
+	if err != nil || !srv.accessTokenAccountActive(ctx, claims) {
 		return uuid.Nil, huma.Error401Unauthorized("invalid or expired access token")
 	}
 	return claims.UserID, nil

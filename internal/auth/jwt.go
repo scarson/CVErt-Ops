@@ -128,14 +128,21 @@ type RefreshClaims struct {
 	TokenType string `json:"token_type"`
 }
 
-// IssueRefreshToken creates a signed HS256 refresh token with a unique JTI.
+// IssueRefreshToken creates a signed HS256 refresh token with a unique JTI that
+// expires ttl from now.
 func IssueRefreshToken(secret []byte, userID uuid.UUID, tokenVersion int, jti uuid.UUID, ttl time.Duration) (string, error) {
-	now := time.Now()
+	return IssueRefreshTokenUntil(secret, userID, tokenVersion, jti, time.Now().Add(ttl))
+}
+
+// IssueRefreshTokenUntil creates a signed HS256 refresh token for jti that expires
+// at expiresAt, truncated to the second, so a token for an existing refresh token row
+// can carry that row's expiry.
+func IssueRefreshTokenUntil(secret []byte, userID uuid.UUID, tokenVersion int, jti uuid.UUID, expiresAt time.Time) (string, error) {
 	claims := RefreshClaims{
 		RegisteredClaims: jwt.RegisteredClaims{
 			ID:        jti.String(),
-			IssuedAt:  jwt.NewNumericDate(now),
-			ExpiresAt: jwt.NewNumericDate(now.Add(ttl)),
+			IssuedAt:  jwt.NewNumericDate(time.Now()),
+			ExpiresAt: jwt.NewNumericDate(expiresAt),
 		},
 		UserID:       userID,
 		TokenVersion: tokenVersion,

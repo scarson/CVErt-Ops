@@ -354,9 +354,19 @@ func (srv *Server) addGroupMemberHandler(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
-	if err := srv.store.AddGroupMember(r.Context(), orgID, groupID, userID); err != nil {
+	eligible, inserted, err := srv.store.AddGroupMember(r.Context(), orgID, groupID, userID)
+	if err != nil {
 		slog.ErrorContext(r.Context(), "add group member", "error", err)
 		writeProblem(w, http.StatusInternalServerError, "internal error")
+		return
+	}
+	if !eligible {
+		writeProblem(w, http.StatusNotFound, "user not found in org")
+		return
+	}
+	if !inserted {
+		// Already a member of the group: nothing changed, so nothing to audit.
+		w.WriteHeader(http.StatusNoContent)
 		return
 	}
 	srv.auditLog(r, audit.Entry{

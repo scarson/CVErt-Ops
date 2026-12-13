@@ -103,6 +103,45 @@ func TestSSOConnection_Update(t *testing.T) {
 	if !got.Enabled {
 		t.Error("expected Enabled = true after update")
 	}
+	if string(got.ClientSecretEnc) != "enc2" {
+		t.Errorf("ClientSecretEnc = %q, want %q", got.ClientSecretEnc, "enc2")
+	}
+}
+
+// TestSSOConnection_UpdateWithNilSecretKeepsStoredSecret covers a metadata-only
+// update: a nil secret leaves client_secret_enc as the database holds it when the
+// update runs, so a ciphertext written after the caller read the row is kept.
+func TestSSOConnection_UpdateWithNilSecretKeepsStoredSecret(t *testing.T) {
+	t.Parallel()
+	db := testutil.NewTestDB(t)
+	ctx := context.Background()
+
+	org := db.MustCreateOrg(t, ctx, "SSONilSecretOrg")
+
+	if _, err := db.CreateSSOConnection(ctx, org.ID, "Original", "https://idp.example.com", "client1", []byte("enc1"), nil, false); err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	// A writer that is not the update (key rotation, for example) replaces the
+	// ciphertext after the caller read the row.
+	if _, err := db.Pool().Exec(ctx,
+		"UPDATE sso_connections SET client_secret_enc = 'enc-rotated' WHERE org_id = $1", org.ID); err != nil {
+		t.Fatalf("replace ciphertext: %v", err)
+	}
+
+	if err := db.UpdateSSOConnection(ctx, org.ID, "Renamed", "https://idp.example.com", "client1", nil, []string{"openid"}, true); err != nil {
+		t.Fatalf("UpdateSSOConnection: %v", err)
+	}
+
+	got, err := db.GetSSOConnection(ctx, org.ID)
+	if err != nil {
+		t.Fatalf("GetSSOConnection: %v", err)
+	}
+	if got.DisplayName != "Renamed" || !got.Enabled {
+		t.Errorf("metadata = (%q, %v), want (%q, true)", got.DisplayName, got.Enabled, "Renamed")
+	}
+	if string(got.ClientSecretEnc) != "enc-rotated" {
+		t.Errorf("ClientSecretEnc = %q, want the stored %q", got.ClientSecretEnc, "enc-rotated")
+	}
 }
 
 func TestSSOConnection_Delete(t *testing.T) {

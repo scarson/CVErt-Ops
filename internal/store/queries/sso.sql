@@ -9,8 +9,11 @@ VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING *;
 SELECT * FROM sso_connections WHERE org_id = $1;
 
 -- name: UpdateSSOConnection :exec
+-- A NULL client_secret_enc keeps the stored ciphertext as it is when the update
+-- runs, so a metadata-only edit cannot write back a value that key rotation replaced.
 UPDATE sso_connections SET display_name = $2, issuer_url = $3, client_id = $4,
-    client_secret_enc = $5, scopes = $6, enabled = $7, updated_at = now()
+    client_secret_enc = COALESCE(sqlc.narg('client_secret_enc'), client_secret_enc),
+    scopes = $5, enabled = $6, updated_at = now()
 WHERE org_id = $1;
 
 -- name: DeleteSSOConnection :exec

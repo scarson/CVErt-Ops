@@ -17,6 +17,7 @@ import (
 
 	"github.com/scarson/cvert-ops/internal/audit"
 	"github.com/scarson/cvert-ops/internal/config"
+	"github.com/scarson/cvert-ops/internal/crypto"
 	"github.com/scarson/cvert-ops/internal/testutil"
 )
 
@@ -356,6 +357,78 @@ func TestSSOConnection_SecretEncrypted(t *testing.T) {
 	}
 	if len(conn.ClientSecretEnc) == 0 {
 		t.Fatal("client_secret_enc is empty")
+	}
+}
+
+// TestPatchSSO_ClientSecret covers both secret branches of PATCH: a body without
+// client_secret leaves the stored ciphertext unchanged, and a body with one stores
+// it encrypted under the current key, bound to the org.
+func TestPatchSSO_ClientSecret(t *testing.T) {
+	t.Parallel()
+	db := testutil.NewTestDB(t)
+	ctx := context.Background()
+	srv, ts := newSSOServer(t, db)
+
+	reg := doRegister(t, ctx, ts, "sso-patch-secret@example.com", "test-password-1234")
+	loginResp := doLogin(t, ctx, ts, "sso-patch-secret@example.com", "test-password-1234")
+	defer loginResp.Body.Close() //nolint:errcheck,gosec // G104
+	token := cookieValue(loginResp, "access_token")
+
+	orgID := mustParseUUID(t, reg.OrgID)
+	if err := db.UpdateOrgTier(ctx, orgID, "enterprise"); err != nil {
+		t.Fatalf("update tier: %v", err)
+	}
+	srv.tierCache.Invalidate(orgID)
+
+	resp := doCreateSSO(t, ctx, ts, token, reg.OrgID,
+		`{"display_name":"PatchSecret","issuer_url":"https://idp.patch.com","client_id":"patch-client","client_secret":"first-secret"}`)
+	defer resp.Body.Close() //nolint:errcheck,gosec // G104
+	if resp.StatusCode != http.StatusCreated {
+		body, _ := io.ReadAll(resp.Body)
+		t.Fatalf("create: got %d. Body: %s", resp.StatusCode, body)
+	}
+	before, err := db.GetSSOConnection(ctx, orgID)
+	if err != nil {
+		t.Fatalf("GetSSOConnection: %v", err)
+	}
+
+	resp2 := doPatchSSO(t, ctx, ts, token, reg.OrgID, `{"display_name":"Renamed"}`)
+	defer resp2.Body.Close() //nolint:errcheck,gosec // G104
+	if resp2.StatusCode != http.StatusOK {
+		body, _ := io.ReadAll(resp2.Body)
+		t.Fatalf("metadata patch: got %d. Body: %s", resp2.StatusCode, body)
+	}
+	afterMetadata, err := db.GetSSOConnection(ctx, orgID)
+	if err != nil {
+		t.Fatalf("GetSSOConnection: %v", err)
+	}
+	if !bytes.Equal(afterMetadata.ClientSecretEnc, before.ClientSecretEnc) {
+		t.Error("metadata-only patch changed client_secret_enc")
+	}
+	if afterMetadata.DisplayName != "Renamed" {
+		t.Errorf("display_name = %q, want Renamed", afterMetadata.DisplayName)
+	}
+
+	resp3 := doPatchSSO(t, ctx, ts, token, reg.OrgID, `{"client_secret":"second-secret"}`)
+	defer resp3.Body.Close() //nolint:errcheck,gosec // G104
+	if resp3.StatusCode != http.StatusOK {
+		body, _ := io.ReadAll(resp3.Body)
+		t.Fatalf("secret patch: got %d. Body: %s", resp3.StatusCode, body)
+	}
+	afterSecret, err := db.GetSSOConnection(ctx, orgID)
+	if err != nil {
+		t.Fatalf("GetSSOConnection: %v", err)
+	}
+	key, err := srv.ssoEncryptionKey()
+	if err != nil {
+		t.Fatalf("ssoEncryptionKey: %v", err)
+	}
+	plain, err := crypto.Decrypt(key, afterSecret.ClientSecretEnc, orgID[:])
+	if err != nil {
+		t.Fatalf("decrypt stored secret: %v", err)
+	}
+	if string(plain) != "second-secret" {
+		t.Errorf("stored secret = %q, want second-secret", plain)
 	}
 }
 
@@ -1046,6 +1119,32 @@ func TestSSOEncryptionKey_FallsBackToStartupConfig(t *testing.T) {
 	}
 	if got != startupKey {
 		t.Errorf("ssoEncryptionKey should fall back to startup config when no holder")
+	}
+}
+
+// TestSSOEncryptionKey_InvalidHexErrorOmitsKey keeps the startup key out of the
+// error, which the handlers log: the hex decoder's own error quotes the first
+// character that is not hex.
+func TestSSOEncryptionKey_InvalidHexErrorOmitsKey(t *testing.T) {
+	t.Parallel()
+
+	cfg := &config.Config{ //nolint:exhaustruct // test: only SSO key needed
+		SSOEncryptionKey: strings.Repeat("ab", 31) + "QW", // right length; Q and W are not hex
+	}
+	srv, _ := NewServer(nil, cfg, ServerDeps{})
+	t.Cleanup(srv.Close)
+
+	_, err := srv.ssoEncryptionKey()
+	if err == nil {
+		t.Fatal("expected error for invalid hex")
+	}
+	for _, leak := range []string{"Q", "W", "U+"} {
+		if strings.Contains(err.Error(), leak) {
+			t.Errorf("error %q contains %q, part of the key", err, leak)
+		}
+	}
+	if !strings.Contains(err.Error(), "SSO_ENCRYPTION_KEY") || !strings.Contains(err.Error(), "invalid hex") {
+		t.Errorf("error %q does not name the variable and say invalid hex", err)
 	}
 }
 

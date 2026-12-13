@@ -77,9 +77,11 @@ func (srv *Server) ssoEncryptionKey() ([32]byte, error) {
 	}
 	// Fallback to startup config (hex decode).
 	var key [32]byte
+	// The decoder's error quotes the offending character of the key, so it is
+	// not wrapped.
 	raw, err := hex.DecodeString(srv.cfg.SSOEncryptionKey)
 	if err != nil {
-		return key, fmt.Errorf("SSO_ENCRYPTION_KEY: invalid hex: %w", err)
+		return key, fmt.Errorf("SSO_ENCRYPTION_KEY: invalid hex")
 	}
 	if len(raw) != 32 {
 		return key, fmt.Errorf("SSO_ENCRYPTION_KEY: need 32 bytes, got %d", len(raw))
@@ -338,7 +340,9 @@ func (srv *Server) patchSSOHandler(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	secretEnc := current.ClientSecretEnc
+	// A nil secretEnc keeps the stored ciphertext: writing back current.ClientSecretEnc
+	// would restore a value that key rotation replaced after the read above.
+	var secretEnc []byte
 	if req.ClientSecret != nil {
 		key, err := srv.ssoEncryptionKey()
 		if err != nil {

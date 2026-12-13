@@ -179,7 +179,8 @@ func (q *Queries) LookupSSOByDomain(ctx context.Context, domain string) (LookupS
 
 const updateSSOConnection = `-- name: UpdateSSOConnection :exec
 UPDATE sso_connections SET display_name = $2, issuer_url = $3, client_id = $4,
-    client_secret_enc = $5, scopes = $6, enabled = $7, updated_at = now()
+    client_secret_enc = COALESCE($7, client_secret_enc),
+    scopes = $5, enabled = $6, updated_at = now()
 WHERE org_id = $1
 `
 
@@ -188,20 +189,22 @@ type UpdateSSOConnectionParams struct {
 	DisplayName     string
 	IssuerUrl       string
 	ClientID        string
-	ClientSecretEnc []byte
 	Scopes          []string
 	Enabled         bool
+	ClientSecretEnc []byte
 }
 
+// A NULL client_secret_enc keeps the stored ciphertext as it is when the update
+// runs, so a metadata-only edit cannot write back a value that key rotation replaced.
 func (q *Queries) UpdateSSOConnection(ctx context.Context, arg UpdateSSOConnectionParams) error {
 	_, err := q.db.ExecContext(ctx, updateSSOConnection,
 		arg.OrgID,
 		arg.DisplayName,
 		arg.IssuerUrl,
 		arg.ClientID,
-		arg.ClientSecretEnc,
 		pq.Array(arg.Scopes),
 		arg.Enabled,
+		arg.ClientSecretEnc,
 	)
 	return err
 }

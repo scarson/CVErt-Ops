@@ -33,28 +33,36 @@ function networkErrorResponse(): Response {
   )
 }
 
-async function refreshTokens(): Promise<boolean> {
+// Bounds each request made while holding the cross-tab refresh lock, so a stalled
+// request in one tab cannot keep every other tab from refreshing.
+const REFRESH_REQUEST_TIMEOUT_MS = 15_000
+
+// Sends a request made under the refresh lock and reports whether it succeeded.
+// It calls fetch directly so a 401 here does not re-enter the refresh middleware,
+// and it gives up after REFRESH_REQUEST_TIMEOUT_MS.
+async function requestSucceeds(url: string, init: RequestInit): Promise<boolean> {
+  const controller = new AbortController()
+  const timer = setTimeout(() => controller.abort(), REFRESH_REQUEST_TIMEOUT_MS)
   try {
-    const res = await fetch('/api/v1/auth/refresh', {
-      method: 'POST',
-      credentials: 'include',
-      headers: { 'X-Requested-By': 'CVErt-Ops' },
-    })
+    const res = await fetch(url, { ...init, credentials: 'include', signal: controller.signal })
     return res.ok
   } catch {
     return false
+  } finally {
+    clearTimeout(timer)
   }
 }
 
-// Reports whether the current access cookie is accepted. Calls fetch directly so
-// a 401 here does not re-enter the refresh middleware.
-async function sessionIsValid(): Promise<boolean> {
-  try {
-    const res = await fetch('/api/v1/auth/me', { credentials: 'include' })
-    return res.ok
-  } catch {
-    return false
-  }
+function refreshTokens(): Promise<boolean> {
+  return requestSucceeds('/api/v1/auth/refresh', {
+    method: 'POST',
+    headers: { 'X-Requested-By': 'CVErt-Ops' },
+  })
+}
+
+// Reports whether the server accepts the current access cookie.
+function sessionIsValid(): Promise<boolean> {
+  return requestSucceeds('/api/v1/auth/me', {})
 }
 
 const REFRESH_LOCK = 'cvert-ops-refresh'

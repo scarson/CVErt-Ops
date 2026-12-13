@@ -310,19 +310,30 @@ class QueueingLockManager {
 }
 
 // A backend shared by every simulated tab: one cookie jar, so a refresh by any
-// tab makes the session valid for all of them.
-function sharedBackend() {
+// tab makes the session valid for all of them. The first refreshFailures refresh
+// calls answer 401, and the first stalledCalls calls of any kind never answer
+// until their signal aborts.
+function sharedBackend({ refreshFailures = 0, stalledCalls = 0 } = {}) {
   let sessionValid = false
   let releaseRefresh: () => void = () => {}
   const refreshGate = new Promise<void>((resolve) => {
     releaseRefresh = resolve
   })
   const calls: string[] = []
-  const fetchMock = vi.fn<typeof fetch>(async (input) => {
+  const fetchMock = vi.fn<typeof fetch>(async (input, init) => {
     const url = input instanceof Request ? new URL(input.url).pathname : String(input)
     calls.push(url)
+    if (calls.length <= stalledCalls) {
+      return new Promise<Response>((_, reject) => {
+        init?.signal?.addEventListener('abort', () => reject(new DOMException('aborted', 'AbortError')))
+      })
+    }
     if (url === '/api/v1/auth/refresh') {
       await refreshGate
+      if (refreshFailures > 0) {
+        refreshFailures--
+        return new Response('', { status: 401 })
+      }
       sessionValid = true
       return new Response('', { status: 200 })
     }
@@ -355,9 +366,12 @@ describe('refresh across tabs', () => {
   })
 
   afterEach(() => {
+    vi.useRealTimers()
     globalThis.fetch = originalFetch
     Reflect.deleteProperty(navigator, 'locks')
     vi.restoreAllMocks()
+    // The last simulated tab's client captured the fake fetch; later imports get a fresh one.
+    vi.resetModules()
   })
 
   function installLocks() {
@@ -368,6 +382,7 @@ describe('refresh across tabs', () => {
 
   it('lets one tab refresh while another waits, then reuses its tokens', async () => {
     const locks = installLocks()
+    const requestSpy = vi.spyOn(locks, 'request')
     const backend = sharedBackend()
     globalThis.fetch = backend.fetchMock
 
@@ -387,7 +402,10 @@ describe('refresh across tabs', () => {
     expect((await resultA).status).toBe(200)
     expect((await resultB).status).toBe(200)
 
-    // Tab B found the session valid after waiting and did not refresh again.
+    // Each tab took the lock and probed once; tab B found the session valid after
+    // waiting and did not refresh again.
+    expect(requestSpy).toHaveBeenCalledTimes(2)
+    expect(backend.calls.filter((c) => c === '/api/v1/auth/me')).toHaveLength(2)
     expect(backend.calls.filter((c) => c === '/api/v1/auth/refresh')).toHaveLength(1)
     expect(locks.held.size).toBe(0)
   })
@@ -420,13 +438,54 @@ describe('refresh across tabs', () => {
     expect(backend.calls.filter((c) => c === '/api/v1/auth/refresh')).toHaveLength(1)
   })
 
-  it('releases the lock when the refresh fails, so the next tab can try', async () => {
+  it('passes the lock on after a failed refresh, and the failing tab can try again', async () => {
     const locks = installLocks()
-    const fetchMock = vi.fn<typeof fetch>(async () => new Response('', { status: 401 }))
-    globalThis.fetch = fetchMock
+    const requestSpy = vi.spyOn(locks, 'request')
+    const backend = sharedBackend({ refreshFailures: 1 })
+    backend.releaseRefresh()
+    globalThis.fetch = backend.fetchMock
 
-    const tab = await openTab()
-    expect((await tab('/cves')).status).toBe(401)
+    const tabA = await openTab()
+    const tabB = await openTab()
+
+    // Tab A's refresh fails; tab B, waiting, still finds the session rejected and refreshes.
+    const [resultA, resultB] = await Promise.all([tabA('/cves'), tabB('/watchlists')])
+    expect(resultA.status).toBe(401)
+    expect(resultB.status).toBe(200)
+    expect(backend.calls.filter((c) => c === '/api/v1/auth/refresh')).toHaveLength(2)
+
+    // Tab A's failed refresh is not cached: its next 401 takes the lock again.
+    expect((await tabA('/alerts')).status).toBe(200)
+    expect(requestSpy).toHaveBeenCalledTimes(3)
+    expect(locks.held.size).toBe(0)
+  })
+
+  it('gives up a stalled probe and refresh, so a waiting tab gets the lock', async () => {
+    vi.useFakeTimers()
+    const locks = installLocks()
+    // Tab A's probe and refresh never answer; everything after them does.
+    const backend = sharedBackend({ stalledCalls: 2 })
+    backend.releaseRefresh()
+    globalThis.fetch = backend.fetchMock
+
+    const tabA = await openTab()
+    const tabB = await openTab()
+    const resultA = tabA('/cves')
+    const resultB = tabB('/watchlists')
+
+    await vi.advanceTimersByTimeAsync(14_999)
+    expect(backend.calls).toEqual(['/api/v1/auth/me'])
+
+    await vi.advanceTimersByTimeAsync(15_001)
+    expect((await resultA).status).toBe(401)
+    expect((await resultB).status).toBe(200)
+    expect(backend.calls).toEqual([
+      '/api/v1/auth/me',
+      '/api/v1/auth/refresh',
+      '/api/v1/auth/me',
+      '/api/v1/auth/refresh',
+      '/api/v1/watchlists',
+    ])
     expect(locks.held.size).toBe(0)
   })
 

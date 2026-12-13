@@ -811,8 +811,8 @@ func TestRefreshGraceWindow_ResignsReplacement(t *testing.T) {
 }
 
 // TestRefreshGraceWindow_Boundary covers the length of the grace window: a used
-// token presented 20 seconds after its use re-signs its replacement, and one
-// presented 45 seconds after its use takes the theft branch and revokes every
+// token presented 25 seconds after its use re-signs its replacement, and one
+// presented 35 seconds after its use takes the theft branch and revokes every
 // session of the user.
 func TestRefreshGraceWindow_Boundary(t *testing.T) {
 	t.Parallel()
@@ -822,8 +822,8 @@ func TestRefreshGraceWindow_Boundary(t *testing.T) {
 		wantStatus  int
 		wantRevoked bool
 	}{
-		{name: "inside", usedAgo: "20 seconds", wantStatus: http.StatusOK},
-		{name: "outside", usedAgo: "45 seconds", wantStatus: http.StatusUnauthorized, wantRevoked: true},
+		{name: "inside", usedAgo: "25 seconds", wantStatus: http.StatusOK},
+		{name: "outside", usedAgo: "35 seconds", wantStatus: http.StatusUnauthorized, wantRevoked: true},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

@@ -117,7 +117,8 @@ func (s *Store) CleanupJobQueue(ctx context.Context, cutoff time.Time, batchSize
 }
 
 // CleanupRefreshTokens deletes up to batchSize expired tokens older than cutoff.
-// Caller should compute cutoff = now() - grace window (e.g., 60s).
+// Caller should compute cutoff = now() - a retention margin past expiry that is
+// longer than the refresh grace window (e.g., 60s).
 func (s *Store) CleanupRefreshTokens(ctx context.Context, cutoff time.Time, batchSize int) (int64, error) {
 	var n int64
 	err := s.withBypassTx(ctx, func(q *generated.Queries) error {

@@ -205,6 +205,11 @@ func TestUpdateSCIMGroupMappingAndSetRoles(t *testing.T) {
 		t.Errorf("member outside the group: role = %q, want viewer", got)
 	}
 
+	// A role set by hand since must survive a change of the notification group
+	// only: that change recomputes no one.
+	if err := s.UpdateOrgMemberRole(ctx, org.ID, members[0], "member"); err != nil {
+		t.Fatalf("UpdateOrgMemberRole: %v", err)
+	}
 	notifGroup := s.MustCreateGroup(t, ctx, org.ID, "Alerts", "")
 	change, err = s.AppStore.UpdateSCIMGroupMappingAndSetRoles(ctx, org.ID, scimGroup,
 		store.SCIMMappingUpdate{GroupSet: true, GroupID: &notifGroup.ID}, "viewer")
@@ -214,6 +219,9 @@ func TestUpdateSCIMGroupMappingAndSetRoles(t *testing.T) {
 	if len(change.RoleChanges) != 0 || !change.NewRole.Valid || change.NewRole.String != "admin" ||
 		!change.NewGroupID.Valid || change.NewGroupID.UUID != notifGroup.ID {
 		t.Errorf("set notification group: change = %+v, want role mapping kept and no recomputation", change)
+	}
+	if got := mustOrgRole(t, s, org.ID, members[0]); got != "member" {
+		t.Errorf("role set by hand after a notification-only change = %q, want member", got)
 	}
 
 	change, err = s.AppStore.UpdateSCIMGroupMappingAndSetRoles(ctx, org.ID, uuid.New(),
@@ -509,5 +517,91 @@ func TestUpdateSCIMGroupMappingAndSetRoles_OneTransaction(t *testing.T) {
 		if got := mustOrgRole(t, s, org.ID, id); got != "admin" {
 			t.Errorf("member %s role = %q, want admin", id, got)
 		}
+	}
+}
+
+// replaceMembershipWhilePaused runs op, which must lock the members of the SCIM
+// group in user ID order, and pauses it at the first member: a superuser
+// transaction holds that member's row. While op waits, the second member's
+// membership is replaced (removed and added again as member, with no SCIM
+// groups) the way an org member removal that did not see the group would leave
+// it. It returns the second member's ID.
+func replaceMembershipWhilePaused(t *testing.T, s *testutil.TestDB, orgID, scimGroupID uuid.UUID, op func()) uuid.UUID {
+	t.Helper()
+	ctx := context.Background()
+	a := mustCreateOrgMemberUser(t, s, orgID, "scim-replaced-a@example.com", "admin")
+	b := mustCreateOrgMemberUser(t, s, orgID, "scim-replaced-b@example.com", "admin")
+	first, second := a, b
+	if second.String() < first.String() {
+		first, second = second, first
+	}
+	mustAddSCIMGroupMember(t, s, orgID, scimGroupID, first)
+	mustAddSCIMGroupMember(t, s, orgID, scimGroupID, second)
+
+	hold := mustBegin(t, s.DB())
+	mustExec(t, hold, `SELECT 1 FROM org_members WHERE org_id = $1 AND user_id = $2 FOR SHARE`, orgID, first)
+	finished := make(chan struct{})
+	go func() {
+		defer close(finished)
+		op()
+	}()
+	s.WaitForLockWait(t, ctx, "GetOrgMemberForSCIMRole", finished)
+
+	replace := mustBegin(t, s.DB())
+	mustExec(t, replace, `DELETE FROM scim_group_members WHERE org_id = $1 AND user_id = $2`, orgID, second)
+	mustExec(t, replace, `DELETE FROM org_members WHERE org_id = $1 AND user_id = $2`, orgID, second)
+	mustCommit(t, replace)
+	replaced := mustBegin(t, s.DB())
+	mustExec(t, replaced, `INSERT INTO org_members (org_id, user_id, role) VALUES ($1, $2, 'member')`, orgID, second)
+	mustCommit(t, replaced)
+
+	mustCommit(t, hold)
+	<-finished
+	return second
+}
+
+// TestUpdateSCIMGroupMappingAndSetRoles_SkipsReplacedMembership verifies that a
+// mapping change recomputes only the memberships it listed. If a listed member's
+// membership is replaced while the change runs (the user left the org and
+// rejoined), the new membership keeps its role.
+func TestUpdateSCIMGroupMappingAndSetRoles_SkipsReplacedMembership(t *testing.T) {
+	t.Parallel()
+	s := testutil.NewTestDB(t)
+	ctx := context.Background()
+	f := newSCIMRoleFixture(t, s, "admin")
+
+	updateErr := make(chan error, 1)
+	second := replaceMembershipWhilePaused(t, s, f.org, f.scimGroup, func() {
+		_, err := s.AppStore.UpdateSCIMGroupMappingAndSetRoles(ctx, f.org, f.scimGroup,
+			store.SCIMMappingUpdate{RoleSet: true}, "viewer")
+		updateErr <- err
+	})
+	if err := <-updateErr; err != nil {
+		t.Fatalf("UpdateSCIMGroupMappingAndSetRoles: %v", err)
+	}
+	if got := mustOrgRole(t, s, f.org, second); got != "member" {
+		t.Errorf("replaced membership role = %q, want member (unchanged)", got)
+	}
+}
+
+// TestDeleteSCIMGroupAndSetRoles_SkipsReplacedMembership verifies that a SCIM
+// group delete recomputes only the memberships it listed, as the mapping change
+// does.
+func TestDeleteSCIMGroupAndSetRoles_SkipsReplacedMembership(t *testing.T) {
+	t.Parallel()
+	s := testutil.NewTestDB(t)
+	ctx := context.Background()
+	f := newSCIMRoleFixture(t, s, "admin")
+
+	deleteErr := make(chan error, 1)
+	second := replaceMembershipWhilePaused(t, s, f.org, f.scimGroup, func() {
+		_, err := s.AppStore.DeleteSCIMGroupAndSetRoles(ctx, f.org, f.scimGroup, "viewer")
+		deleteErr <- err
+	})
+	if err := <-deleteErr; err != nil {
+		t.Fatalf("DeleteSCIMGroupAndSetRoles: %v", err)
+	}
+	if got := mustOrgRole(t, s, f.org, second); got != "member" {
+		t.Errorf("replaced membership role = %q, want member (unchanged)", got)
 	}
 }

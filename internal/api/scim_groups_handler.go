@@ -85,7 +85,12 @@ func (srv *Server) scimCreateGroup(w http.ResponseWriter, r *http.Request) {
 			slog.ErrorContext(ctx, "scim: add group member", "group_id", group.ID, "user_id", userID, "error", addErr)
 			// The change rolled back as a whole; report it rather than a
 			// member list that does not hold.
-			writeSCIMError(w, http.StatusInternalServerError, "", "internal error")
+			srv.failSCIMGroupRequest(w, r, scimGroupAuditEntry(ctx, orgID, "create", group.ID, group.DisplayName), http.StatusInternalServerError, "internal error")
+			return
+		}
+		if !change.GroupFound {
+			// The group was deleted while this request ran.
+			srv.failSCIMGroupRequest(w, r, scimGroupAuditEntry(ctx, orgID, "create", group.ID, group.DisplayName), http.StatusNotFound, "group not found")
 			return
 		}
 		srv.finishSCIMMemberChange(ctx, orgID, userID, group.ID, change, true)
@@ -97,15 +102,7 @@ func (srv *Server) scimCreateGroup(w http.ResponseWriter, r *http.Request) {
 		slog.ErrorContext(ctx, "scim: list members after create", "error", err)
 	}
 
-	srv.auditLog(r, audit.Entry{
-		OrgID:      orgID,
-		Action:     "create",
-		EntityType: "scim_group",
-		EntityID:   group.ID.String(),
-		EntityName: group.DisplayName,
-		Success:    true,
-		Metadata:   map[string]any{"source": "scim", "scim_config_id": ctx.Value(ctxSCIMConfigID).(uuid.UUID).String()},
-	})
+	srv.auditLog(r, scimGroupAuditEntry(ctx, orgID, "create", group.ID, group.DisplayName))
 
 	resp := srv.buildSCIMGroupResponse(r, group.ID.String(), group.ExternalID.String, group.DisplayName, group.CreatedAt.Format("2006-01-02T15:04:05Z"), group.UpdatedAt.Format("2006-01-02T15:04:05Z"), memberIDs)
 	writeSCIMJSON(w, http.StatusCreated, resp)
@@ -287,7 +284,12 @@ func (srv *Server) scimReplaceGroup(w http.ResponseWriter, r *http.Request) {
 				slog.ErrorContext(ctx, "scim: add member in replace", "user_id", uid, "error", addErr)
 				// The change rolled back as a whole; report it rather than a
 				// member list that does not hold.
-				writeSCIMError(w, http.StatusInternalServerError, "", "internal error")
+				srv.failSCIMGroupRequest(w, r, scimGroupAuditEntry(ctx, orgID, "update", groupID, body.DisplayName), http.StatusInternalServerError, "internal error")
+				return
+			}
+			if !change.GroupFound {
+				// The group was deleted while this request ran.
+				srv.failSCIMGroupRequest(w, r, scimGroupAuditEntry(ctx, orgID, "update", groupID, body.DisplayName), http.StatusNotFound, "group not found")
 				return
 			}
 			srv.finishSCIMMemberChange(ctx, orgID, uid, groupID, change, true)
@@ -302,26 +304,27 @@ func (srv *Server) scimReplaceGroup(w http.ResponseWriter, r *http.Request) {
 				slog.ErrorContext(ctx, "scim: remove member in replace", "user_id", uid, "error", rmErr)
 				// The change rolled back as a whole; report it rather than a
 				// member list that does not hold.
-				writeSCIMError(w, http.StatusInternalServerError, "", "internal error")
+				srv.failSCIMGroupRequest(w, r, scimGroupAuditEntry(ctx, orgID, "update", groupID, body.DisplayName), http.StatusInternalServerError, "internal error")
+				return
+			}
+			if !change.GroupFound {
+				// The group was deleted while this request ran.
+				srv.failSCIMGroupRequest(w, r, scimGroupAuditEntry(ctx, orgID, "update", groupID, body.DisplayName), http.StatusNotFound, "group not found")
 				return
 			}
 			srv.finishSCIMMemberChange(ctx, orgID, uid, groupID, change, false)
 		}
 	}
 
-	srv.auditLog(r, audit.Entry{
-		OrgID:      orgID,
-		Action:     "update",
-		EntityType: "scim_group",
-		EntityID:   groupID.String(),
-		EntityName: body.DisplayName,
-		Success:    true,
-		Metadata:   map[string]any{"source": "scim", "scim_config_id": ctx.Value(ctxSCIMConfigID).(uuid.UUID).String()},
-	})
+	srv.auditLog(r, scimGroupAuditEntry(ctx, orgID, "update", groupID, body.DisplayName))
 
-	// Reload for response.
+	// Reload for response. The group may have been deleted meanwhile.
 	memberIDs, _ := srv.store.ListSCIMGroupMembers(ctx, orgID, groupID)
 	group, _ = srv.store.GetSCIMGroup(ctx, orgID, groupID)
+	if group == nil {
+		writeSCIMError(w, http.StatusNotFound, "", "group not found")
+		return
+	}
 	resp := srv.buildSCIMGroupResponse(r, group.ID.String(), group.ExternalID.String, group.DisplayName, group.CreatedAt.Format("2006-01-02T15:04:05Z"), group.UpdatedAt.Format("2006-01-02T15:04:05Z"), memberIDs)
 	writeSCIMJSON(w, http.StatusOK, resp)
 }
@@ -388,7 +391,12 @@ func (srv *Server) scimPatchGroup(w http.ResponseWriter, r *http.Request) {
 						slog.ErrorContext(ctx, "scim: patch add member", "user_id", userID, "error", addErr)
 						// The change rolled back as a whole; report it rather than a
 						// member list that does not hold.
-						writeSCIMError(w, http.StatusInternalServerError, "", "internal error")
+						srv.failSCIMGroupRequest(w, r, scimGroupAuditEntry(ctx, orgID, "update", groupID, group.DisplayName), http.StatusInternalServerError, "internal error")
+						return
+					}
+					if !change.GroupFound {
+						// The group was deleted while this request ran.
+						srv.failSCIMGroupRequest(w, r, scimGroupAuditEntry(ctx, orgID, "update", groupID, group.DisplayName), http.StatusNotFound, "group not found")
 						return
 					}
 					srv.finishSCIMMemberChange(ctx, orgID, userID, group.ID, change, true)
@@ -409,7 +417,12 @@ func (srv *Server) scimPatchGroup(w http.ResponseWriter, r *http.Request) {
 					slog.ErrorContext(ctx, "scim: patch remove member", "user_id", userID, "error", rmErr)
 					// The change rolled back as a whole; report it rather than a
 					// member list that does not hold.
-					writeSCIMError(w, http.StatusInternalServerError, "", "internal error")
+					srv.failSCIMGroupRequest(w, r, scimGroupAuditEntry(ctx, orgID, "update", groupID, group.DisplayName), http.StatusInternalServerError, "internal error")
+					return
+				}
+				if !change.GroupFound {
+					// The group was deleted while this request ran.
+					srv.failSCIMGroupRequest(w, r, scimGroupAuditEntry(ctx, orgID, "update", groupID, group.DisplayName), http.StatusNotFound, "group not found")
 					return
 				}
 				srv.finishSCIMMemberChange(ctx, orgID, userID, group.ID, change, false)
@@ -446,18 +459,14 @@ func (srv *Server) scimPatchGroup(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	srv.auditLog(r, audit.Entry{
-		OrgID:      orgID,
-		Action:     "update",
-		EntityType: "scim_group",
-		EntityID:   groupID.String(),
-		EntityName: group.DisplayName,
-		Success:    true,
-		Metadata:   map[string]any{"source": "scim", "scim_config_id": ctx.Value(ctxSCIMConfigID).(uuid.UUID).String()},
-	})
+	srv.auditLog(r, scimGroupAuditEntry(ctx, orgID, "update", groupID, group.DisplayName))
 
-	// Reload for response.
+	// Reload for response. The group may have been deleted meanwhile.
 	group, _ = srv.store.GetSCIMGroup(ctx, orgID, groupID)
+	if group == nil {
+		writeSCIMError(w, http.StatusNotFound, "", "group not found")
+		return
+	}
 	memberIDs, _ := srv.store.ListSCIMGroupMembers(ctx, orgID, groupID)
 	resp := srv.buildSCIMGroupResponse(r, group.ID.String(), group.ExternalID.String, group.DisplayName, group.CreatedAt.Format("2006-01-02T15:04:05Z"), group.UpdatedAt.Format("2006-01-02T15:04:05Z"), memberIDs)
 	writeSCIMJSON(w, http.StatusOK, resp)

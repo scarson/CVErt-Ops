@@ -47,8 +47,9 @@ type SCIMRoleChange struct {
 type SCIMMemberChange struct {
 	// GroupFound is false if the SCIM group does not exist; nothing was changed.
 	GroupFound bool
-	// OrgMember is whether the user is a member of the org. A user who is not is
-	// not added; removing one deletes their row and changes no role.
+	// OrgMember is whether the user is a member of the org. For a user who is not,
+	// nothing is changed: an add adds no row, and a removal leaves any row alone
+	// (it belongs to a later membership the removal did not lock).
 	OrgMember bool
 	// SCIMExempt is the member's scim_exempt flag.
 	SCIMExempt bool
@@ -219,7 +220,7 @@ func (s *Store) UpdateSCIMGroupMappingAndSetRoles(ctx context.Context, orgID, sc
 		if result.OldRole == result.NewRole {
 			return nil
 		}
-		result.RoleChanges, err = setSCIMRoles(ctx, q, orgID, result.Members, defaultRole)
+		result.RoleChanges, err = setSCIMRoles(ctx, q, orgID, memberships, defaultRole)
 		return err
 	})
 	if err != nil {
@@ -242,8 +243,8 @@ func (s *Store) DeleteSCIMGroupAndSetRoles(ctx context.Context, orgID, scimGroup
 		} else if err != nil {
 			return fmt.Errorf("lock group: %w", err)
 		}
-		// The group lock keeps its member list fixed; lock the members, in user ID
-		// order, before deleting their rows.
+		// Lock the listed members, in user ID order, before deleting their rows.
+		// A membership replaced since the listing is skipped, as in setSCIMRoles.
 		memberships, err := q.ListSCIMGroupMemberships(ctx, generated.ListSCIMGroupMembershipsParams{
 			ScimGroupID: scimGroupID,
 			OrgID:       orgID,
@@ -261,7 +262,7 @@ func (s *Store) DeleteSCIMGroupAndSetRoles(ctx context.Context, orgID, scimGroup
 			if err != nil {
 				return err
 			}
-			if isMember {
+			if isMember && row.CreatedAt.Equal(m.MemberSince) {
 				locked = append(locked, lockedMember{userID: m.UserID, row: row})
 			}
 		}
@@ -345,20 +346,23 @@ func lockMemberForSCIMRole(ctx context.Context, q *generated.Queries, orgID, use
 	return member, true, nil
 }
 
-// setSCIMRoles locks each user's membership in the order given (user ID order,
-// as the lock order requires) and recomputes their role. Users who are not
-// members of the org are skipped.
-func setSCIMRoles(ctx context.Context, q *generated.Queries, orgID uuid.UUID, userIDs []uuid.UUID, defaultRole string) ([]SCIMRoleChange, error) {
+// setSCIMRoles locks each listed membership in the order given (user ID order,
+// as the lock order requires) and recomputes its role. A user who is no longer a
+// member is skipped, and so is one whose membership was replaced since it was
+// listed: an org member removal that did not lock the group (it could not see a
+// group the user was being added to) and a rejoin can both commit in between,
+// and the new membership is not one this change acted on.
+func setSCIMRoles(ctx context.Context, q *generated.Queries, orgID uuid.UUID, memberships []generated.ListSCIMGroupMembershipsRow, defaultRole string) ([]SCIMRoleChange, error) {
 	var changes []SCIMRoleChange
-	for _, userID := range userIDs {
-		member, isMember, err := lockMemberForSCIMRole(ctx, q, orgID, userID)
+	for _, m := range memberships {
+		member, isMember, err := lockMemberForSCIMRole(ctx, q, orgID, m.UserID)
 		if err != nil {
 			return nil, err
 		}
-		if !isMember {
+		if !isMember || !member.CreatedAt.Equal(m.MemberSince) {
 			continue
 		}
-		change, err := setSCIMRole(ctx, q, orgID, userID, member, defaultRole)
+		change, err := setSCIMRole(ctx, q, orgID, m.UserID, member, defaultRole)
 		if err != nil {
 			return nil, err
 		}

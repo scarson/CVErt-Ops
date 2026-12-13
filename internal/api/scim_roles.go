@@ -1,13 +1,15 @@
 // ABOUTME: Follow-up work for SCIM group changes whose role changes the store made in the same transaction.
-// ABOUTME: Logs role changes and syncs the mapped notification group after a member add or removal.
+// ABOUTME: Logs role changes, syncs the mapped notification group and writes the requests' audit entries.
 package api
 
 import (
 	"context"
 	"log/slog"
+	"net/http"
 
 	"github.com/google/uuid"
 
+	"github.com/scarson/cvert-ops/internal/audit"
 	"github.com/scarson/cvert-ops/internal/store"
 )
 
@@ -43,4 +45,26 @@ func (srv *Server) finishSCIMMemberChange(ctx context.Context, orgID, userID, sc
 	if err := srv.syncNotifGroupRemove(ctx, orgID, userID, change.MappedGroupID.UUID, scimGroupID); err != nil {
 		slog.ErrorContext(ctx, "scim: sync notif group remove", "user_id", userID, "error", err)
 	}
+}
+
+// scimGroupAuditEntry is the audit entry of a SCIM group request.
+func scimGroupAuditEntry(ctx context.Context, orgID uuid.UUID, action string, groupID uuid.UUID, displayName string) audit.Entry {
+	return audit.Entry{
+		OrgID:      orgID,
+		Action:     action,
+		EntityType: "scim_group",
+		EntityID:   groupID.String(),
+		EntityName: displayName,
+		Success:    true,
+		Metadata:   map[string]any{"source": "scim", "scim_config_id": ctx.Value(ctxSCIMConfigID).(uuid.UUID).String()},
+	}
+}
+
+// failSCIMGroupRequest records a SCIM group request that stopped partway as a
+// failed audit entry and answers with status. Changes the request made before it
+// stopped stay committed; the entry records that the request did not complete.
+func (srv *Server) failSCIMGroupRequest(w http.ResponseWriter, r *http.Request, entry audit.Entry, status int, detail string) {
+	entry.Success = false
+	srv.auditLog(r, entry)
+	writeSCIMError(w, status, "", detail)
 }

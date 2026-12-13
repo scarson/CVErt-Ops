@@ -18,6 +18,7 @@ import (
 	"github.com/scarson/cvert-ops/internal/config"
 	"github.com/scarson/cvert-ops/internal/crypto"
 	"github.com/scarson/cvert-ops/internal/securityheaders"
+	"github.com/scarson/cvert-ops/internal/store"
 )
 
 // ── Database connectivity ────────────────────────────────────────────────────
@@ -173,18 +174,17 @@ func (c *EncryptionSentinelCheck) Run(ctx context.Context) (string, string, erro
 
 	var value []byte
 	err := c.DB.QueryRow(ctx,
-		"SELECT value FROM system_settings WHERE key = 'encryption_sentinel'",
+		"SELECT value FROM system_settings WHERE key = $1", store.EncryptionSentinelSetting,
 	).Scan(&value)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
-			// Sentinel not yet written — first serve hasn't run.
-			return StatusWarn, "encryption sentinel not initialized — run `serve` once", nil
+			// serve and worker write the sentinel at startup; neither has run yet.
+			return StatusWarn, "encryption sentinel not initialized — start `serve` or `worker` once", nil
 		}
 		return StatusFail, fmt.Sprintf("query system_settings: %v", err), nil
 	}
 
-	_, err = crypto.DecryptWithFallback(c.Key, c.PreviousKey, value, []byte("encryption_sentinel"))
-	if err != nil {
+	if err := crypto.DecryptSentinel(c.Key, c.PreviousKey, value); err != nil {
 		return StatusFail, fmt.Sprintf("sentinel decryption failed: %v — encryption key may have changed", err), nil
 	}
 	return StatusPass, "encryption sentinel decrypted successfully", nil

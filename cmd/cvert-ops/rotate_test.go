@@ -107,7 +107,24 @@ func seedRotationFixture(t *testing.T, ctx context.Context, db *testutil.TestDB,
 		json.RawMessage(`{"recipients":["a@example.com"]}`), nil); err != nil {
 		t.Fatalf("create email channel: %v", err)
 	}
+
+	// serve and worker write the sentinel at startup.
+	if err := db.AppStore.EnsureEncryptionSentinel(ctx, key, [32]byte{}); err != nil {
+		t.Fatalf("write encryption sentinel: %v", err)
+	}
 	return f
+}
+
+// readSentinel returns the stored encryption sentinel.
+func readSentinel(t *testing.T, ctx context.Context, db *testutil.TestDB) []byte {
+	t.Helper()
+	var b []byte
+	if err := db.Pool().QueryRow(ctx,
+		"SELECT value FROM system_settings WHERE key = $1", store.EncryptionSentinelSetting,
+	).Scan(&b); err != nil {
+		t.Fatalf("read encryption sentinel: %v", err)
+	}
+	return b
 }
 
 // encryptedValue is one encrypted column of one row, with the associated data it is
@@ -159,6 +176,14 @@ func assertUnderKeyAlone(t *testing.T, ctx context.Context, db *testutil.TestDB,
 			t.Errorf("%s: also decrypts with the other key", v.name)
 		}
 	}
+
+	sentinel := readSentinel(t, ctx, db)
+	if err := crypto.DecryptSentinel(key, [32]byte{}, sentinel); err != nil {
+		t.Errorf("encryption sentinel: decrypt with expected key: %v", err)
+	}
+	if err := crypto.DecryptSentinel(otherKey, [32]byte{}, sentinel); err == nil {
+		t.Error("encryption sentinel: also decrypts with the other key")
+	}
 }
 
 func TestRotateEncryptionKey_ReEncryptsEveryEncryptedColumn(t *testing.T) {
@@ -175,7 +200,7 @@ func TestRotateEncryptionKey_ReEncryptsEveryEncryptedColumn(t *testing.T) {
 		t.Fatalf("reEncryptAllEncryptedColumns: %v", err)
 	}
 
-	want := reEncryptedCounts{SSOConnections: 1, MFACredentials: 1, NotificationChannels: 2}
+	want := reEncryptedCounts{SSOConnections: 1, MFACredentials: 1, NotificationChannels: 2, EncryptionSentinel: 1}
 	if counts != want {
 		t.Errorf("counts = %+v, want %+v", counts, want)
 	}
@@ -216,7 +241,7 @@ func TestRotateEncryptionKey_MixedKeysAndRerun(t *testing.T) {
 		t.Fatalf("store live primary under the new key: %v", err)
 	}
 
-	want := reEncryptedCounts{SSOConnections: 1, MFACredentials: 1, NotificationChannels: 2}
+	want := reEncryptedCounts{SSOConnections: 1, MFACredentials: 1, NotificationChannels: 2, EncryptionSentinel: 1}
 	for _, run := range []string{"first run", "second run"} {
 		counts, err := reEncryptAllEncryptedColumns(ctx, db.AppStore.Pool(), newKey, oldKey, nil)
 		if err != nil {
@@ -295,7 +320,56 @@ func TestRotateEncryptionKey_UndecryptableValueRollsBackEverything(t *testing.T)
 					t.Errorf("%s changed although the run failed", v.name)
 				}
 			}
+			if err := crypto.DecryptSentinel(oldKey, [32]byte{}, readSentinel(t, ctx, db)); err != nil {
+				t.Errorf("encryption sentinel is no longer under the old key although the run failed: %v", err)
+			}
 		})
+	}
+}
+
+// TestRotateEncryptionKey_UndecryptableSentinelRollsBackEverything stores a
+// sentinel that decrypts with neither key. The run fails with an error naming the
+// system_settings row, and every other value is still the ciphertext it was.
+func TestRotateEncryptionKey_UndecryptableSentinelRollsBackEverything(t *testing.T) {
+	t.Parallel()
+	db := testutil.NewTestDB(t)
+	ctx := context.Background()
+	oldKey := generateTestKey(t)
+	newKey := generateTestKey(t)
+	f := seedRotationFixture(t, ctx, db, oldKey)
+
+	unreadable, err := crypto.EncryptSentinel(generateTestKey(t))
+	if err != nil {
+		t.Fatalf("EncryptSentinel: %v", err)
+	}
+	if _, err := db.Pool().Exec(ctx, "UPDATE system_settings SET value = $1 WHERE key = $2",
+		unreadable, store.EncryptionSentinelSetting); err != nil {
+		t.Fatalf("store undecryptable sentinel: %v", err)
+	}
+	before := make(map[string][]byte)
+	for _, v := range f.encryptedValues() {
+		before[v.name] = readBytes(t, ctx, db, v.query, v.id)
+	}
+
+	counts, err := reEncryptAllEncryptedColumns(ctx, db.AppStore.Pool(), newKey, oldKey, nil)
+	if err == nil {
+		t.Fatalf("reEncryptAllEncryptedColumns succeeded with counts %+v, want an error", counts)
+	}
+	for _, part := range []string{"system_settings", store.EncryptionSentinelSetting} {
+		if !strings.Contains(err.Error(), part) {
+			t.Errorf("error %q does not name %q", err, part)
+		}
+	}
+	if counts != (reEncryptedCounts{}) {
+		t.Errorf("counts = %+v, want zero after a failed run", counts)
+	}
+	for _, v := range f.encryptedValues() {
+		if after := readBytes(t, ctx, db, v.query, v.id); !bytes.Equal(after, before[v.name]) {
+			t.Errorf("%s changed although the run failed", v.name)
+		}
+	}
+	if after := readSentinel(t, ctx, db); !bytes.Equal(after, unreadable) {
+		t.Error("encryption sentinel changed although the run failed")
 	}
 }
 

@@ -29,7 +29,7 @@ import (
 const (
 	accessTokenTTL  = 15 * time.Minute
 	refreshTokenTTL = 7 * 24 * time.Hour
-	gracePeriod     = 60 * time.Second
+	gracePeriod     = 30 * time.Second
 
 	// dummyPasswordHash is a valid PHC-format argon2id hash used for login timing
 	// normalization. Running VerifyPassword against this for nonexistent users
@@ -569,7 +569,7 @@ type refreshOutput struct {
 }
 
 // refreshHandler handles POST /api/v1/auth/refresh.
-// Implements JTI rotation with 60-second grace window and theft detection per PLAN.md §7.1.
+// Implements JTI rotation with 30-second grace window and theft detection per PLAN.md §7.1.
 func (srv *Server) refreshHandler(ctx context.Context, input *refreshInput) (*refreshOutput, error) {
 	if err := srv.checkAuthRateLimit(ctx); err != nil {
 		return nil, err
@@ -634,7 +634,7 @@ func (srv *Server) refreshHandler(ctx context.Context, input *refreshInput) (*re
 }
 
 // refreshUsedToken handles a presented token that was already used. Inside the
-// 60-second grace window it re-signs the token's replacement without consuming it,
+// 30-second grace window it re-signs the token's replacement without consuming it,
 // and answers 401 when the replacement is not usable: there is none, it is already
 // used, its token_version does not match the user's, or the account is disabled.
 // After the window, the reuse
@@ -659,7 +659,7 @@ func (srv *Server) refreshUsedToken(ctx context.Context, stored *generated.Refre
 	return nil, huma.Error401Unauthorized("refresh token already used")
 }
 
-// refreshGrace handles a used token presented within the 60-second grace window. If
+// refreshGrace handles a used token presented within the 30-second grace window. If
 // orig's replacement exists, is unused and matches the token_version of an
 // enabled user, it
 // returns a fresh access token and a refresh token re-signed for the replacement,

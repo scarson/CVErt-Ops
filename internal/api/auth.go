@@ -811,8 +811,10 @@ type changePasswordOutput struct {
 func (srv *Server) changePasswordHandler(ctx context.Context, input *changePasswordInput) (*changePasswordOutput, error) {
 	var (
 		userID        uuid.UUID
+		user          *generated.User
 		pendingClaims *auth.PendingClaims
 		isRestricted  bool
+		err           error
 	)
 
 	// Resolve auth context: access token or pending token whose next step is
@@ -830,6 +832,12 @@ func (srv *Server) changePasswordHandler(ctx context.Context, input *changePassw
 			return nil, typedProblem(http.StatusUnauthorized, problemTypePendingSessionInvalid,
 				"invalid or expired pending token")
 		}
+		// Verify token_version matches DB and the account is not disabled
+		// (prevents stale tokens after admin actions).
+		user, err = srv.pendingSessionUser(ctx, claims)
+		if err != nil {
+			return nil, err
+		}
 		userID = claims.UserID
 		pendingClaims = claims
 		isRestricted = true
@@ -838,15 +846,12 @@ func (srv *Server) changePasswordHandler(ctx context.Context, input *changePassw
 		return nil, huma.Error401Unauthorized("authentication required")
 	}
 
-	user, err := srv.store.GetUserByID(ctx, userID)
-	if err != nil || user == nil {
-		slog.ErrorContext(ctx, "change-password: get user", "error", err)
-		return nil, huma.Error500InternalServerError("internal error")
-	}
-	// Verify token_version matches DB (prevents stale tokens after admin actions).
-	if isRestricted && int(user.TokenVersion) != pendingClaims.TokenVersion {
-		return nil, typedProblem(http.StatusUnauthorized, problemTypePendingSessionInvalid,
-			"session invalidated — please log in again")
+	if user == nil {
+		user, err = srv.store.GetUserByID(ctx, userID)
+		if err != nil || user == nil {
+			slog.ErrorContext(ctx, "change-password: get user", "error", err)
+			return nil, huma.Error500InternalServerError("internal error")
+		}
 	}
 	if !user.PasswordHash.Valid {
 		return nil, huma.Error400BadRequest("account uses OAuth authentication — password change not supported")

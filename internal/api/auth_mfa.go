@@ -97,6 +97,13 @@ func (srv *Server) mfaChallengeHandler(ctx context.Context, input *mfaChallengeI
 		return nil, typedProblem(http.StatusUnauthorized, problemTypePendingSessionInvalid, "invalid or expired pending token")
 	}
 
+	// Verify token_version matches DB and the account is not disabled
+	// (prevents stale tokens after admin actions).
+	user, err := srv.pendingSessionUser(ctx, claims)
+	if err != nil {
+		return nil, err
+	}
+
 	if input.Body.Method == "totp" {
 		// TOTP is client-side — just reissue the pending token with fresh TTL.
 		// Renewal needs no cap: mfaVerifyHandler counts each wrong code toward
@@ -129,12 +136,6 @@ func (srv *Server) mfaChallengeHandler(ctx context.Context, input *mfaChallengeI
 			})
 		}
 		return nil, huma.Error429TooManyRequests("too many email OTP requests — try again later")
-	}
-
-	user, err := srv.store.GetUserByID(ctx, claims.UserID)
-	if err != nil || user == nil {
-		slog.ErrorContext(ctx, "mfa-challenge: get user", "error", err)
-		return nil, huma.Error500InternalServerError("internal error")
 	}
 
 	code, err := generateEmailOTPCode()

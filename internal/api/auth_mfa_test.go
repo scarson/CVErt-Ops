@@ -3592,3 +3592,124 @@ func TestEnrollment_RefusesDisabledUser(t *testing.T) {
 		t.Errorf("problem type = %q, want %q", got, problemTypePendingSessionInvalid)
 	}
 }
+
+// A forced password reset left as the last pending step must not let a user
+// disabled after sign-in set a password and receive full tokens.
+func TestChangePassword_PendingResetRefusesDisabledUser(t *testing.T) {
+	t.Parallel()
+	db := testutil.NewTestDB(t)
+	ctx := context.Background()
+	srv, ts := newMFAServer(t, db)
+
+	user, err := db.CreateUser(ctx, "reset-disabled@example.com", "Reset Disabled", dummyPasswordHash, 1)
+	if err != nil {
+		t.Fatalf("CreateUser: %v", err)
+	}
+	if _, err := db.AdminForcePasswordReset(ctx, user.ID); err != nil {
+		t.Fatalf("AdminForcePasswordReset: %v", err)
+	}
+	forced, err := srv.store.GetUserByID(ctx, user.ID)
+	if err != nil || forced == nil {
+		t.Fatalf("GetUserByID: %v", err)
+	}
+	token, err := auth.IssuePendingToken(srv.jwtSecret(), user.ID, int(forced.TokenVersion),
+		[]string{"password_reset"}, nil, nil, time.Minute)
+	if err != nil {
+		t.Fatalf("IssuePendingToken: %v", err)
+	}
+	if _, err := db.AdminDisableUser(ctx, user.ID); err != nil {
+		t.Fatalf("AdminDisableUser: %v", err)
+	}
+
+	resp := doSessionRequest(t, ctx, ts, http.MethodPost, "/api/v1/auth/change-password",
+		`{"new_password":"a-brand-new-password-1234"}`, []*http.Cookie{requestCookie("mfa_pending_token", token)})
+	defer resp.Body.Close() //nolint:errcheck,gosec // G104
+
+	if resp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("status = %d, want 401", resp.StatusCode)
+	}
+	if got := problemTypeOf(t, resp); got != problemTypePendingSessionInvalid {
+		t.Errorf("problem type = %q, want %q", got, problemTypePendingSessionInvalid)
+	}
+	for _, name := range []string{"access_token", "refresh_token"} {
+		if v := cookieValue(resp, name); v != "" {
+			t.Errorf("disabled user got a %s cookie", name)
+		}
+	}
+	if n := refreshTokenRows(t, db, user.ID); n != 0 {
+		t.Errorf("refresh_tokens rows = %d, want 0", n)
+	}
+	after, err := srv.store.GetUserByID(ctx, user.ID)
+	if err != nil || after == nil {
+		t.Fatalf("GetUserByID: %v", err)
+	}
+	if after.PasswordHash.String != dummyPasswordHash {
+		t.Error("the password changed for a disabled user")
+	}
+}
+
+// An MFA challenge for a pending session that is stale or belongs to a
+// disabled account is refused for both methods: no pending token is
+// reissued and no email code is created.
+func TestMFAChallenge_RefusesInvalidatedPendingSession(t *testing.T) {
+	t.Parallel()
+	db := testutil.NewTestDB(t)
+	ctx := context.Background()
+
+	changes := []struct {
+		name   string
+		change func(t *testing.T, srv *Server, userID uuid.UUID)
+	}{
+		{"disabled user", func(t *testing.T, _ *Server, userID uuid.UUID) {
+			if _, err := db.AdminDisableUser(ctx, userID); err != nil {
+				t.Fatalf("AdminDisableUser: %v", err)
+			}
+		}},
+		{"token version incremented", func(t *testing.T, srv *Server, userID uuid.UUID) {
+			if _, err := srv.store.IncrementTokenVersion(ctx, userID); err != nil {
+				t.Fatalf("IncrementTokenVersion: %v", err)
+			}
+		}},
+	}
+	for _, change := range changes {
+		for _, method := range []string{"totp", "email_otp"} {
+			t.Run(change.name+"/"+method, func(t *testing.T) {
+				srv, ts := newMFAServer(t, db)
+				email := fmt.Sprintf("challenge-%s-%s@example.com", method, uuid.NewString()[:8])
+				user, err := db.CreateUser(ctx, email, "Challenge User", dummyPasswordHash, 1)
+				if err != nil {
+					t.Fatalf("CreateUser: %v", err)
+				}
+				enrollTOTP(t, ctx, srv, user.ID)
+				enrollEmailOTP(t, ctx, srv, user.ID)
+				token, err := auth.IssuePendingToken(srv.jwtSecret(), user.ID, int(user.TokenVersion),
+					[]string{"mfa_challenge"}, []string{"totp", "email_otp"}, nil, time.Minute)
+				if err != nil {
+					t.Fatalf("IssuePendingToken: %v", err)
+				}
+				change.change(t, srv, user.ID)
+
+				resp := doSessionRequest(t, ctx, ts, http.MethodPost, "/api/v1/auth/mfa/challenge",
+					fmt.Sprintf(`{"method":%q}`, method), []*http.Cookie{requestCookie("mfa_pending_token", token)})
+				defer resp.Body.Close() //nolint:errcheck,gosec // G104
+
+				if resp.StatusCode != http.StatusUnauthorized {
+					t.Fatalf("status = %d, want 401", resp.StatusCode)
+				}
+				if got := problemTypeOf(t, resp); got != problemTypePendingSessionInvalid {
+					t.Errorf("problem type = %q, want %q", got, problemTypePendingSessionInvalid)
+				}
+				if got := resp.Header.Values("Set-Cookie"); len(got) != 0 {
+					t.Errorf("Set-Cookie = %v, want none", got)
+				}
+				n, err := srv.store.CountRecentEmailOTPChallenges(ctx, user.ID, time.Now().Add(-time.Hour))
+				if err != nil {
+					t.Fatalf("CountRecentEmailOTPChallenges: %v", err)
+				}
+				if n != 0 {
+					t.Errorf("email OTP challenges = %d, want 0", n)
+				}
+			})
+		}
+	}
+}

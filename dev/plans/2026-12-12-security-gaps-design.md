@@ -10,8 +10,8 @@ Summary:
 |---|---|---|---|
 | 1 | GitHub, Google and OIDC sign-in issue full tokens with no MFA step | Yes | Fix |
 | 2 | Webhook signing secrets stored as plaintext | Yes | Fix |
-| 3 | Refresh-token reuse inside the 60-second grace window does not revoke the session | Yes | Decision for Sam; a related race fix is proposed |
-| 4 | Watchlist, alert rule and report ownership not enforced | Yes; the tables have no owner column | Decision for Sam |
+| 3 | Refresh-token reuse inside the 60-second grace window does not revoke the session | Yes | Decided: keep as built, record it; plus a race fix |
+| 4 | Watchlist, alert rule and report ownership not enforced | Yes; the tables have no owner column | Decided: every role with write access may edit; record it |
 | 5 | `rotate-encryption-key` does not re-encrypt TOTP secrets | Yes | Fix |
 | 6 | No Content-Security-Policy; no HSTS | Yes; `docker/Caddyfile` wrongly says Caddy adds HSTS automatically | Fix |
 
@@ -26,16 +26,14 @@ Choices that carry out the design as written, not new decisions:
 - **Org SSO sign-in applies app MFA.** PLAN.md §7.4 states the MFA mandates for every user, with no exception for SSO, and the code cannot verify what the identity provider did. A per-connection "trust the IdP's MFA" setting would be a new feature.
 - **The remember-device cookie's path widens to `/api/v1/auth`.** PLAN.md §7.4 describes "remember this device" as skipping the challenge at sign-in. With the current path the browser never sends the cookie to the federated callbacks, so the described behaviour cannot work for them without the change.
 
-Decisions that need Sam's approval before the code that depends on them is written:
+Decisions that needed Sam's approval, and his answers (2026-12-12):
 
-| Decision | Recommendation | Affects | Work blocked until answered |
-|---|---|---|---|
-| `SSO_ENCRYPTION_KEY` becomes required for `serve` and `worker` | Required | §2, §5 | §2 and §5 |
-| The webhook migration drops existing plaintext secrets, so existing webhook channels need a secret rotation and their failed deliveries a replay | Drop them (development data only) | §2 | §2 and §5 |
-| Refresh-token reuse inside the grace window with no usable replacement: 401 without revoking (as built) or revoke all sessions (original design) | Keep as built | §3 | The PLAN.md §7.1 rewrite only; the race fix proceeds |
-| Watchlists, alert rules and reports: shared editing by any member (as built) or per-user ownership | Shared editing | §4 | All of §4 |
-
-Writing a migration file is reversible before it merges. Applying it to a database is not: the dropped secrets cannot be restored. So the second decision is about applying it to any existing database, including dev testers' databases.
+| Decision | Sam's answer | Affects |
+|---|---|---|
+| `SSO_ENCRYPTION_KEY` becomes required for `serve` and `worker` | Required | §2, §5 |
+| The webhook migration drops existing plaintext secrets, so existing webhook channels need a secret rotation and their failed deliveries a replay. Applying it to a database cannot be undone. | Drop them (development data only) | §2 |
+| Refresh-token reuse inside the grace window with no usable replacement: 401 without revoking (as built) or revoke all sessions (original design) | Keep as built | §3 |
+| Watchlists, alert rules and reports: editable by every role with write access, or per-user ownership | Every role with write access: `member`, `admin` and `owner` may change any of them; `viewer` is read-only | §4 |
 
 Release order: §2 and §5 ship in one PR, so every encrypted column `rotate-encryption-key` must cover is covered from the first release that has it. §1, §3 (race fix) and §6 are independent of each other and of §2/§5.
 
@@ -79,7 +77,7 @@ Effect: a user with TOTP enrolled, or under an MFA mandate, can sign in with Git
 
 7. **New endpoint: `GET /api/v1/auth/sign-in-state`.** It reads the `mfa_pending_token` cookie, validates it as the MFA endpoints do (signature, expiry, `token_version` against the user row), and returns `{pending, methods, email}`: the steps and methods from its claims, and the user's current email from the user row. The SPA's step screens show the email, and after a provider redirect the SPA has no other way to know it. It answers `401` with `urn:cvert:error:pending-session-invalid` (`problemTypePendingSessionInvalid`) when the cookie is missing, invalid or expired. It uses `authRateLimit` like the other sign-in routes, is declared in the OpenAPI spec, and is added to PLAN.md Appendix B.
 
-8. **SPA.** On `LoginView` mount, if the query holds `continue=1`, the auth store calls `GET /auth/sign-in-state`; on success it sets `pendingSteps` and the methods, so the existing step components take over. On `401` it shows the sign-in form with "Your sign-in expired. Sign in again." The query parameter is removed with `router.replace`.
+8. **SPA.** On `LoginView` mount, if the query holds `continue=1`, the auth store calls `GET /auth/sign-in-state`; on success it sets `pendingSteps`, the methods, and `signInEmail` (the store field the step components read: the email-code challenge shows it, and the forced-password step puts it in a hidden username field for password managers), so the existing step components take over. On `401` it shows the sign-in form with "Your sign-in expired. Sign in again." The query parameter is removed with `router.replace`.
 
 9. **OIDC callback** redirects through the helper, like GitHub and Google: to the frontend root on success, to `/login?continue=1` when steps are pending. Its JSON answer ends a browser on a raw JSON page, and the SPA has no SSO button yet, so nothing depends on it. Its tests change from `200` JSON to `302`.
 
@@ -89,15 +87,17 @@ Effect: a user with TOTP enrolled, or under an MFA mandate, can sign in with Git
 
 Integration tests use the existing provider fixtures (`internal/api/oauth_github_test.go` serves a simulated GitHub API with `httptest`; Google and OIDC tests do the same). They are integration tests of our handlers against recorded provider behaviour, not end-to-end tests, and are named that way.
 
+Fixture changes first. The three provider fixtures build `config.Config` literals, which get no environment defaults: `MFAPendingTokenTTL` is zero (a pending token would expire at once), GitHub and Google have no encryption key (TOTP verification needs it), and all three pass `ServerDeps{}`, so there is no security event writer. Extend all three to match the MFA test server in `internal/api/auth_mfa_test.go`: a positive `MFAPendingTokenTTL`, the same encryption key configuration, and the real event writer. Event assertions wait for the writer's pending writes the way that file does, because events are written asynchronously.
+
 - Per callback (GitHub, Google, OIDC): a user with TOTP → `302` to the exact `/login?continue=1` URL, pending cookie set, and expiring `Set-Cookie` headers for `access_token` and `refresh_token` with the paths `clearAuthCookies` uses (follow `internal/api/auth_session_test.go`); a user with no MFA and no mandate → full tokens as today; a user under an org `mfa_required_all` mandate → `mfa_enrollment_required`; a valid remember-device token → full tokens; forced reset → `password_reset`.
 - Remember-device cookie: a client with a standards-following cookie jar (`net/http/cookiejar`) signs in with a password, passes an MFA verification with "remember this device" (the response that issues the cookie), then calls a callback URL; the callback must receive the cookie. This tests the path, which a test that sets the cookie by hand would not.
-- Disabled account, per callback: `302` to `/login?error=account_disabled`, no token or pending cookie, no refresh-token row, a login-failed event.
+- Disabled account, per callback: `302` to `/login?error=account_disabled`, no token or pending cookie, no refresh-token row; one `EventAuthLoginFailed` event for that user with reason "account disabled", and no login-success event.
 - Redirect helper: the three `FRONTEND_URL` shapes above.
 - `sign-in-state`: valid cookie (response includes the email), missing cookie, expired cookie, cookie after a `token_version` increment.
 - Flow test: GitHub callback for a TOTP user, then `sign-in-state`, then `mfa/verify` with a valid code → full tokens.
 - Admin endpoint: forced reset on a passwordless account is refused (pins the invariant in point 2).
 - `loginHandler` tests pass unchanged.
-- SPA unit tests: `LoginView` with `?continue=1` loads the steps and shows the email; with a `401` it shows the form and the message; with `?error=account_disabled` it shows the disabled message.
+- SPA unit tests: the auth store restores `pendingSteps`, methods and `signInEmail` from `sign-in-state`; `LoginView` with `?continue=1` shows the first step; the email-code challenge shows the restored email; the forced-password step's username field holds it; with a `401` the view shows the form and the message; with `?error=account_disabled` it shows the disabled message.
 - Not automated: a sign-in through the real GitHub and Google providers needs their credentials. The PR says so; Sam checks it by hand if he wants it checked.
 
 ---
@@ -118,17 +118,19 @@ Integration tests use the existing provider fixtures (`internal/api/oauth_github
 
 2. **Associated data:** `"webhook_signing_secret:" + channel_id`. The prefix keeps a webhook ciphertext from being accepted as another kind of secret (SSO client secrets use the bare org ID; TOTP secrets the bare user ID). The channel ID keeps a ciphertext from being moved between channels. The database assigns channel IDs today (`CreateNotificationChannel` returns `id`); the create path changes to generate a UUIDv4 in Go and insert it, so the ID is known when the secret is encrypted.
 
-3. **Schema.** A migration drops `signing_secret` and `signing_secret_secondary` and adds `signing_secret_enc BYTEA NULL` and `signing_secret_secondary_enc BYTEA NULL`. It is destructive: existing secrets are not carried over (a decision for Sam, in the table at the top). The case for it: the application has no users other than dev testers (CLAUDE.md). It conflicts with the PLAN.md §11.3 requirement that a secret change causes no delivery gap, so the PR says it plainly. After the migration, an existing webhook channel has no secret until an admin rotates it, and its deliveries fail permanently until then (point 6). Recovery: the admin rotates the secret, gives the new secret to the receiving system, and only then re-queues the failed deliveries with the existing replay endpoints. Replay takes only failed or cancelled deliveries and is limited to ten replay operations per org per hour (`internal/api/deliveries.go`), so a large backlog can take several hours to replay. A migration test runs it on a database holding a webhook channel with both secrets and checks the result. A recovery test: channel with no secret → delivery fails permanently with the "rotate the channel secret" message → rotate → replay → the delivery arrives signed with the new secret. The down file restores empty `TEXT` columns. No migration comment holds a semicolon.
+3. **Schema.** A migration drops `signing_secret` and `signing_secret_secondary` and adds `signing_secret_enc BYTEA NULL` and `signing_secret_secondary_enc BYTEA NULL`. It is destructive: existing secrets are not carried over (approved by Sam, see the Decisions table). The reason: the application has no users other than dev testers (CLAUDE.md). It conflicts with the PLAN.md §11.3 requirement that a secret change causes no delivery gap, so the PR says it plainly. After the migration, an existing webhook channel has no secret until an admin rotates it, and its deliveries fail permanently until then (point 6). Recovery: the admin rotates the secret, gives the new secret to the receiving system, and only then re-queues the failed deliveries with the existing replay endpoints. Replay takes only failed or cancelled deliveries and is limited to ten replay operations per org per hour (`internal/api/deliveries.go`), so a large backlog can take several hours to replay. A migration test runs it on a database holding a webhook channel with both secrets and checks the result. A recovery test: channel with no secret → delivery fails permanently with the "rotate the channel secret" message → rotate → replay → the delivery arrives signed with the new secret. The down file restores empty `TEXT` columns. No migration comment holds a semicolon.
 
 4. **Encryption in the API layer, as for SSO client secrets** (`internal/api/sso.go`): the handler generates the secret, encrypts it, and passes the ciphertext and the channel ID to the store. The store operations become:
 
    ```go
    // CreateNotificationChannel inserts a channel with the given ID. secretEnc is nil for non-webhook types.
-   CreateNotificationChannel(ctx, orgID, id uuid.UUID, name, typ string, config []byte, secretEnc []byte) (*NotificationChannelRow, error)
+   CreateNotificationChannel(ctx context.Context, orgID, id uuid.UUID, name, typ string, config []byte, secretEnc []byte) (*generated.CreateNotificationChannelRow, error)
    // RotateSigningSecret moves the current secret to the secondary slot and stores newSecretEnc as primary.
    // It reports false if no live channel with that ID exists in the org.
-   RotateSigningSecret(ctx, orgID, id uuid.UUID, newSecretEnc []byte) (bool, error)
+   RotateSigningSecret(ctx context.Context, orgID, id uuid.UUID, newSecretEnc []byte) (bool, error)
    ```
+
+   `CreateNotificationChannel` keeps returning the generated create-query row type it returns today; it only loses the plaintext secret it returns now. The parameter list follows the current method's order where it can; the implementer matches the existing parameter names.
 
    The rotate handler generates the plaintext, encrypts it, calls the store, answers `404` as today when the store reports false, and returns the plaintext once. Rotation still moves primary to secondary in one `UPDATE`; ciphertexts move unchanged because the associated data does not name the slot.
 
@@ -140,7 +142,7 @@ Integration tests use the existing provider fixtures (`internal/api/oauth_github
 
 7. **Remove the unused selects.** `ListActiveChannelsForFanout` and `ListActiveChannelsForDigest` stop selecting secret columns. The tests that assert those fields change to assert their absence.
 
-8. **The key becomes required** for `serve` and `worker` (a decision for Sam, in the table at the top): config validation refuses to start without a valid 32-byte hex key, and the error says how to generate one (`openssl rand -hex 32`). Other subcommands (`migrate`, `doctor`, `quota`, `validate-feeds`) keep it optional, except `rotate-encryption-key`, which already requires it. Compose enforces it as well, following its convention for `JWT_SECRET` (`${SSO_ENCRYPTION_KEY:?...}` in `docker/compose.yml`; `compose.prod.yml` already passes the variable). Update: `docker/smoke-test.sh` (it writes an env file without the key; CI runs it); the shared required-environment fixtures and the first-run test in `docker/compose_test.go` (the first-run test copies `.env.example` and supplies only `JWT_SECRET`; it must supply the key too, and the README first-run steps say to generate it); the successful cases in `cmd/cvert-ops/validate_config_test.go`; `.env.example`; README and deployment docs; `internal/testutil` if a test server is built from config. The key keeps its name; renaming it to `ENCRYPTION_KEY` is a separate change.
+8. **The key becomes required** for `serve` and `worker` (approved by Sam, see the Decisions table): config validation refuses to start without a valid 32-byte hex key, and the error says how to generate one (`openssl rand -hex 32`). Other subcommands (`migrate`, `doctor`, `quota`, `validate-feeds`) keep it optional, except `rotate-encryption-key`, which already requires it. Compose enforces it as well, following its convention for `JWT_SECRET` (`${SSO_ENCRYPTION_KEY:?...}` in `docker/compose.yml`; `compose.prod.yml` already passes the variable). Update: `docker/smoke-test.sh` (it writes an env file without the key; CI runs it); the shared required-environment fixtures and the first-run test in `docker/compose_test.go` (the first-run test copies `.env.example` and supplies only `JWT_SECRET`; it must supply the key too, and the README first-run steps say to generate it); the successful cases in `cmd/cvert-ops/validate_config_test.go`; `.env.example`; README and deployment docs; `internal/testutil` if a test server is built from config. The key keeps its name; renaming it to `ENCRYPTION_KEY` is a separate change.
 
 ### Tests
 
@@ -163,14 +165,14 @@ Integration tests use the existing provider fixtures (`internal/api/oauth_github
 
 The original design treated the last case as theft (revoke all sessions).
 
-### Decision for Sam
+### Decision
 
 Facts that bear on it:
 
 - **Usability.** That case occurs in ordinary use. Three tabs refresh at once: tab 1 consumes A and gets B; tab 2 presents A inside the window and consumes B to get C; tab 3 presents A, and B is used. Under the original design, tab 3 ends every session on every device. A refresh racing a logout in another tab lands in the same case.
 - **Security.** Revoking here would end a thief's session only in the narrow case where the thief presents A within 60 seconds of the real user and after the replacement chain has also moved on. While B is unused, the thief can take the grace path and gets a new pair. The grace window itself is that exposure, and revoking in this case does not close it. How much the revocation is worth is a risk judgment, and it is Sam's to make.
 
-Recommendation: keep the behaviour as built. If Sam agrees, PLAN.md §7.1 is rewritten so the flow and the "Grace period rationale" paragraph describe one behaviour: the grace path issues a new access and refresh pair from the replacement, and reuse inside the window with no usable replacement gets `401` without revocation, for the reasons above. The "Open work" entry is removed. If Sam chooses revocation, `refreshGrace` increments `token_version` in that case, and the multi-tab cost above is stated in PLAN.md.
+Decision (Sam, 2026-12-12): keep the behaviour as built. PLAN.md §7.1 is rewritten so the flow and the "Grace period rationale" paragraph describe one behaviour: the grace path issues a new access and refresh pair from the replacement, and reuse inside the window with no usable replacement gets `401` without revocation, for the reasons above. The "Open work" entry is removed. The race-fix PR makes this PLAN.md change, since it edits §7.1 anyway.
 
 ### Related fix (proceeds now): refresh is not atomic
 
@@ -188,7 +190,7 @@ Inside the transaction: insert the new row (the foreign key on `replaced_by_jti`
 
 `issueRefreshPair` signs both JWTs first, then calls `ConsumeRefreshToken`. On false, the handler re-reads the old row and takes the used-token path (grace or theft, by age). `refreshGrace` consuming the replacement uses the same method.
 
-Result contract: `(true, nil)` means this call consumed the token and the replacement row exists; `(false, nil)` means the token was already used, and nothing was stored; `(false, err)` means a database error, and nothing was stored. The handler answers `500` on an error and takes the used-token path on `(false, nil)`.
+Result contract: `(true, nil)` means this call consumed the token and the replacement row exists; `(false, nil)` means the token was already used, and the transaction was rolled back, so nothing was stored; `(false, err)` means the operation failed or its outcome is unknown. An error before the commit leaves nothing stored. An error from the commit itself does not prove that: the commit may have succeeded without the confirmation arriving. The handler answers `500` on any error and issues no cookies, so a token from an unconfirmed consume is never handed out. The worst case is an unused row the client never received, which expires with the others. The handler takes the used-token path on `(false, nil)`.
 
 Tests:
 
@@ -205,12 +207,12 @@ Tests:
 
 Any member can edit or delete any watchlist, watchlist item, alert rule or scheduled report in the org. The checks named "ownership" in `alert_rules.go` and `watchlists.go` (`ValidateWatchlistsOwnership`) confirm that a watchlist belongs to the org, not to a user. `watchlists`, `alert_rules` and `scheduled_reports` have no column that records who created them. Only `saved_searches` has `user_id` and checks it. The PLAN.md permission matrix ("as built") shows member+ with full CRUD, and §7.3 says the original own/any split is not enforced.
 
-### Decision for Sam
+### Decision
 
 - **Shared editing (as built).** Watchlists, rules and reports are org resources that any member can change. This deliberately does not support one use: a member who keeps their own resources and cannot change a teammate's. The `viewer` role does not stand in for that: a viewer cannot create anything, and also loses API-key creation and the inbound ingest endpoint. Accountability for edits is limited: the org audit-log endpoint is Enterprise-only (`internal/api/audit_log.go`), audit writes are asynchronous and best-effort (`internal/audit/writer.go`). The main update and delete of watchlists and alert rules are audited, but adding and removing watchlist items (`internal/api/watchlists.go`) and binding and unbinding a rule's channels (`internal/api/alert_rules.go`) appear not to be (confirm handler by handler when that work is planned). If Sam wants all edits to be traceable, that is a separate requirement: audit records on watchlist contents and channel bindings, not only on the resources themselves.
 - **Per-user ownership.** Add `created_by UUID NULL REFERENCES users(id) ON DELETE SET NULL` to the three tables, with a concurrently created index. Members may change only rows they created; admin and owner may change any. Questions that must be answered first: who may change rows whose creator was deleted or deactivated (proposal: admin+ only, plus an admin "reassign owner" action); whether watchlist items follow the watchlist's owner; which user an API key acts as (proposal: the key's creator), and what a `watch`-scoped automation key may do; whether a group (`watchlists.group_id`) grants edit rights (PLAN.md says groups grant none today). The SPA has a watchlist page, whose edit controls would need hiding; alert-rule and report pages do not exist yet (PLAN.md §20), so for them this is a requirement on future pages.
 
-Recommendation: shared editing, recorded in PLAN.md §7.3 as a decision with the trade-offs above, if Sam's model for an org is one team working on shared resources. If Sam wants individual ownership, the second option is the starting point for its own design.
+Decision (Sam, 2026-12-12): every role with write access may change any watchlist, watchlist item, alert rule or scheduled report in the org. Those roles are `member`, `admin` and `owner`; `viewer` is read-only, and a `watch`-scoped API key keeps its narrower allow-list. PLAN.md §7.3 replaces the "Open: decide whether to enforce ownership" sentence with this decision and the trade-offs above (no per-user ownership; audit limits). The "Open work" entry is removed. No code changes. The coordinating session makes this PLAN.md change on the design branch.
 
 ---
 
@@ -245,13 +247,15 @@ Rename the internal function so it reads as "re-encrypt every encrypted column".
 - The standalone `worker` reads them from its environment at startup only (§2 point 5).
 - `rotate-encryption-key` reads them from its own environment.
 
+A reload is not used for a key change. It changes what later reads of the config return, but a request that has already read the old key (an SSO connection being saved, a TOTP enrollment being confirmed) still writes with it after the reload. A restart does wait for those: graceful shutdown stops accepting requests and lets in-flight requests finish before the process exits (PLAN.md §18.1).
+
 So the help text and PLAN.md give this order:
-1. Give every `serve` and `worker` process the new key as `SSO_ENCRYPTION_KEY` and the old one as `SSO_ENCRYPTION_KEY_PREVIOUS`. Restart them, or reload `serve` processes. After this step, no process writes with the old key.
+1. Give every `serve` and `worker` process the new key as `SSO_ENCRYPTION_KEY` and the old one as `SSO_ENCRYPTION_KEY_PREVIOUS`, and restart them. Under Docker Compose, a restart (`docker compose restart`) does not apply changed environment variables: recreate the services with `docker compose up -d`, which recreates containers whose configuration changed. `docker compose ps` shows the new containers' creation times. After this step, every process uses the new key, and no request that read the old key is still running.
 2. Run `rotate-encryption-key` with the same two variables.
 3. Wait at least five minutes. In-flight TOTP enrollment tokens carry the secret encrypted under the key in use when they were issued, and they live for `enrollmentTokenTTL`, a fixed five minutes (`internal/api/auth_mfa.go`). That lifetime is not `MFA_PENDING_TOKEN_TTL`, which is configurable.
-4. Remove `SSO_ENCRYPTION_KEY_PREVIOUS` and **restart** every `serve` and `worker` process. A reload does not remove it.
+4. Remove `SSO_ENCRYPTION_KEY_PREVIOUS` and restart (under Compose, recreate) every `serve` and `worker` process. A reload does not remove a loaded key.
 
-Test: the existing reload code keeps a loaded previous key when the file omits it (pin this behaviour, which step 4 relies on being documented).
+Test: the existing reload code keeps a loaded previous key when the file omits it. This pins the behaviour that step 4 documents.
 
 ### Tests
 

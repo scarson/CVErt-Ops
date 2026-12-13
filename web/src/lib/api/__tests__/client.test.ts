@@ -286,14 +286,26 @@ describe('refresh middleware', () => {
 })
 
 // A LockManager that queues requests per name and grants each one only after
-// the previous holder's callback settles, as browsers do across tabs.
+// the previous holder's callback settles, as browsers do across tabs. A queued
+// request whose signal aborts rejects with AbortError and never runs.
 class QueueingLockManager {
   private tails = new Map<string, Promise<unknown>>()
   held = new Set<string>()
 
-  request<T>(name: string, callback: (lock: { name: string }) => Promise<T>): Promise<T> {
+  request<T>(
+    name: string,
+    options: { signal?: AbortSignal },
+    callback: (lock: { name: string }) => Promise<T>,
+  ): Promise<T> {
     const previous = this.tails.get(name) ?? Promise.resolve()
-    const granted = previous.then(async () => {
+    const signal = options.signal
+    const aborted = new Promise<never>((_, reject) => {
+      signal?.addEventListener('abort', () => reject(new DOMException('aborted', 'AbortError')))
+    })
+    // Waits for the previous holder; a queued request that aborts first leaves the
+    // queue without running, and the next request waits only for the real holder.
+    const turn = Promise.race([previous, aborted])
+    const granted = turn.then(async () => {
       this.held.add(name)
       try {
         return await callback({ name })
@@ -303,7 +315,7 @@ class QueueingLockManager {
     })
     this.tails.set(
       name,
-      granted.catch(() => undefined),
+      Promise.all([previous, granted.catch(() => undefined)]).then(() => undefined),
     )
     return granted
   }
@@ -487,6 +499,46 @@ describe('refresh across tabs', () => {
       '/api/v1/watchlists',
     ])
     expect(locks.held.size).toBe(0)
+  })
+
+  it('stops waiting for a holder that never releases the lock, without refreshing unlocked', async () => {
+    vi.useFakeTimers()
+    const locks = installLocks()
+    const backend = sharedBackend()
+    backend.releaseRefresh()
+    globalThis.fetch = backend.fetchMock
+
+    // Another tab took the lock and was suspended before its requests could time out.
+    void locks.request('cvert-ops-refresh', {}, () => new Promise<never>(() => {}))
+
+    const tab = await openTab()
+    let settled = false
+    const result = tab('/cves').finally(() => {
+      settled = true
+    })
+
+    await vi.advanceTimersByTimeAsync(44_999)
+    expect(settled).toBe(false)
+
+    await vi.advanceTimersByTimeAsync(1)
+    expect((await result).status).toBe(401)
+    expect(backend.calls).toEqual([])
+  })
+
+  it('does not time out a refresh when the browser has no Web Locks API', async () => {
+    vi.useFakeTimers()
+    const backend = sharedBackend({ stalledCalls: 1 })
+    globalThis.fetch = backend.fetchMock
+
+    const tab = await openTab()
+    let settled = false
+    void tab('/cves').finally(() => {
+      settled = true
+    })
+
+    await vi.advanceTimersByTimeAsync(120_000)
+    expect(settled).toBe(false)
+    expect(backend.calls).toEqual(['/api/v1/auth/refresh'])
   })
 
   it('refreshes without the lock when the lock manager refuses the request', async () => {

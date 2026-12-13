@@ -4,14 +4,18 @@ package api
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"net/http/cookiejar"
 	"net/http/httptest"
 	"net/url"
 	"slices"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
+	"github.com/pquerna/otp/totp"
 
 	"github.com/scarson/cvert-ops/internal/auth"
 	"github.com/scarson/cvert-ops/internal/secure"
@@ -427,6 +431,76 @@ func TestProviderSignIn_RememberedDeviceSkipsChallenge(t *testing.T) {
 			p.requireFullSession(t, resp, user.ID)
 			p.requireOneLoginSuccess(t, user, nil)
 		})
+	}
+}
+
+// A browser that chose "remember this device" when it passed an MFA challenge
+// after password sign-in sends the remember-device cookie to the provider
+// callbacks too, because the cookie's path covers them. The cookie here comes
+// from the server's response and is kept by a cookie jar, as a browser keeps
+// it; the test never sets it.
+func TestProviderSignIn_RememberDeviceCookieReachesCallback(t *testing.T) {
+	t.Parallel()
+	p := newGitHubSignIn(t)
+	ctx := context.Background()
+
+	email, password := "jar-remember@example.com", "test-password-1234"
+	reg := doRegister(t, ctx, p.ts, email, password)
+	userID := uuid.MustParse(reg.UserID)
+	secret := enrollTOTP(t, ctx, p.srv, userID)
+	if err := p.db.UpsertUserIdentity(ctx, userID, p.providerKey, p.providerUserID, email); err != nil {
+		t.Fatalf("UpsertUserIdentity: %v", err)
+	}
+	browser := newSignInClient(t)
+
+	// Password sign-in: the jar keeps the pending token.
+	loginReq, err := http.NewRequestWithContext(ctx, http.MethodPost, p.ts.URL+"/api/v1/auth/login",
+		strings.NewReader(fmt.Sprintf(`{"email":%q,"password":%q}`, email, password)))
+	if err != nil {
+		t.Fatalf("new login request: %v", err)
+	}
+	loginReq.Header.Set("Content-Type", "application/json")
+	loginResp, err := browser.Do(loginReq) //nolint:gosec // G704 false positive: ts.URL is httptest.Server
+	if err != nil {
+		t.Fatalf("login: %v", err)
+	}
+	loginResp.Body.Close() //nolint:errcheck,gosec // G104
+	if loginResp.StatusCode != http.StatusOK {
+		t.Fatalf("login: status = %d, want 200", loginResp.StatusCode)
+	}
+
+	// MFA verification with remember_device: the jar keeps mfa_device_token.
+	code, err := totp.GenerateCode(secret, time.Now())
+	if err != nil {
+		t.Fatalf("generate TOTP: %v", err)
+	}
+	verifyReq, err := http.NewRequestWithContext(ctx, http.MethodPost, p.ts.URL+"/api/v1/auth/mfa/verify",
+		strings.NewReader(fmt.Sprintf(`{"method":"totp","code":%q,"remember_device":true}`, code)))
+	if err != nil {
+		t.Fatalf("new verify request: %v", err)
+	}
+	verifyReq.Header.Set("Content-Type", "application/json")
+	verifyReq.Header.Set("X-Requested-By", "CVErt-Ops")
+	verifyResp, err := browser.Do(verifyReq) //nolint:gosec // G704 false positive: ts.URL is httptest.Server
+	if err != nil {
+		t.Fatalf("verify: %v", err)
+	}
+	verifyResp.Body.Close() //nolint:errcheck,gosec // G104
+	if verifyResp.StatusCode != http.StatusOK {
+		t.Fatalf("verify: status = %d, want 200", verifyResp.StatusCode)
+	}
+	if liveCookieValue(verifyResp, "mfa_device_token") == "" {
+		t.Fatal("verify with remember_device issued no mfa_device_token cookie")
+	}
+
+	// GitHub sign-in in the same browser: the callback receives the cookie
+	// and skips the MFA challenge.
+	resp := p.signIn(t, browser)
+	defer resp.Body.Close() //nolint:errcheck,gosec // G104
+
+	p.requireFullSession(t, resp, userID)
+	if n := len(p.userSecurityEvents(t, secure.EventMFARememberDeviceUsed, userID)); n != 1 {
+		t.Errorf("got %d %s events for the user, want 1", n, secure.EventMFARememberDeviceUsed)
 	}
 }
 

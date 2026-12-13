@@ -78,23 +78,28 @@ case "$ready" in
     *) fail "/readyz through Caddy returned: $ready" ;;
 esac
 
-root="$(curl -sk "$base/")"
+# One request gives the web UI's status, body and headers. Header names are case-insensitive;
+# curl prints them as received, Caddy's HTTP/2 in lower case.
+root="$(curl -sk -D "$work/root-headers" "$base/")" || fail "requesting / through Caddy failed"
+headers="$(tr -d '\r' < "$work/root-headers")"
+case "$(printf '%s\n' "$headers" | head -n 1)" in
+    "HTTP/"*" 200"*) ;;
+    *) fail "/ did not answer 200: $headers" ;;
+esac
 case "$root" in
     *'id="app"'*) echo "ok: the image serves the built web UI" ;;
     *) fail "/ does not serve the built web UI: ${root:0:200}" ;;
 esac
 
-# Header names are case-insensitive; curl prints them as received, Caddy's HTTP/2 in lower case.
-# Each header must arrive exactly once: a browser enforces every CSP value it receives.
-raw_headers="$(curl -sk -o /dev/null -D - "$base/")" || fail "requesting / for its headers failed"
-headers="$(printf '%s\n' "$raw_headers" | tr -d '\r')"
+# Each header must arrive exactly once: a browser enforces every CSP value it receives,
+# including each policy of a comma-separated list in one field.
 hsts="$(printf '%s\n' "$headers" | grep -i '^strict-transport-security:' | tr '[:upper:]' '[:lower:]' || true)"
 [ "$hsts" = "strict-transport-security: max-age=$hsts_max_age" ] \
     || fail "Strict-Transport-Security through Caddy is not exactly max-age=$hsts_max_age: $headers"
 echo "ok: Caddy sends Strict-Transport-Security with HSTS_MAX_AGE"
 csp="$(printf '%s\n' "$headers" | grep -i '^content-security-policy:' || true)"
 case "$csp" in
-    *$'\n'*) fail "/ has more than one Content-Security-Policy: $headers" ;;
+    *$'\n'* | *,*) fail "/ has more than one Content-Security-Policy: $headers" ;;
     *"script-src 'self';"*"frame-ancestors 'none'") echo "ok: the web UI is served with the server's Content-Security-Policy" ;;
     *) fail "/ does not carry the server's Content-Security-Policy: $headers" ;;
 esac

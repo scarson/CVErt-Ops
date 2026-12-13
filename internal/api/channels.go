@@ -130,7 +130,19 @@ func (srv *Server) createChannelHandler(w http.ResponseWriter, r *http.Request) 
 	}
 	req.Config = withFormat
 
-	row, secret, err := srv.store.CreateNotificationChannel(r.Context(), orgID, req.Name, req.Type, req.Config)
+	// The ID is chosen here because a webhook channel's signing secret is
+	// encrypted bound to it before the row is stored.
+	channelID := uuid.New()
+	var secret string
+	var secretEnc []byte
+	if req.Type == "webhook" {
+		secret, secretEnc, ok = srv.newSigningSecret(w, r, channelID)
+		if !ok {
+			return
+		}
+	}
+
+	row, err := srv.store.CreateNotificationChannel(r.Context(), orgID, channelID, req.Name, req.Type, req.Config, secretEnc)
 	if err != nil {
 		if isUniqueViolation(err) {
 			writeProblem(w, http.StatusConflict, "a channel with this name already exists")
@@ -415,18 +427,57 @@ func (srv *Server) rotateSecretHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	secret, err := srv.store.RotateSigningSecret(r.Context(), orgID, id)
+	secret, secretEnc, ok := srv.newSigningSecret(w, r, id)
+	if !ok {
+		return
+	}
+	found, err := srv.store.RotateSigningSecret(r.Context(), orgID, id, secretEnc)
 	if err != nil {
 		slog.ErrorContext(r.Context(), "rotate signing secret", "error", err)
 		writeProblem(w, http.StatusInternalServerError, "internal error")
 		return
 	}
-	if secret == "" {
+	if !found {
 		// Channel was deleted between GET and rotate (TOCTOU).
 		writeProblem(w, http.StatusNotFound, "not found")
 		return
 	}
 	writeJSON(w, http.StatusOK, rotateSecretResponse{SigningSecret: secret})
+}
+
+// newSigningSecret generates a signing secret for the webhook channel channelID and
+// encrypts it with the current encryption key, bound to the channel. It returns the
+// plaintext, shown to the caller once, and the ciphertext to store. When the key is
+// missing or encryption fails it logs the cause, writes a 500 and returns false.
+func (srv *Server) newSigningSecret(w http.ResponseWriter, r *http.Request, channelID uuid.UUID) (secret string, secretEnc []byte, ok bool) {
+	key, err := srv.ssoEncryptionKey()
+	if err != nil {
+		slog.ErrorContext(r.Context(), "webhook signing secret: encryption key", "error", err)
+		writeProblem(w, http.StatusInternalServerError, "server configuration error")
+		return "", nil, false
+	}
+	secret, secretEnc, err = notify.NewSigningSecret(key, channelID)
+	if err != nil {
+		slog.ErrorContext(r.Context(), "webhook signing secret: generate", "error", err)
+		writeProblem(w, http.StatusInternalServerError, "internal error")
+		return "", nil, false
+	}
+	return secret, secretEnc, true
+}
+
+// signingSecretKeys returns the key source the channel test endpoint decrypts
+// signing secrets with: the server's current and previous encryption keys, read
+// from the reloadable configuration on each call. A missing or invalid current key
+// is logged and given as the zero key. config.DecodeEncryptionKey refuses the
+// all-zero key, so no secret is encrypted under it, and the test reports the
+// secret as undecryptable.
+func (srv *Server) signingSecretKeys() (current, previous [32]byte) {
+	current, err := srv.ssoEncryptionKey()
+	if err != nil {
+		slog.Error("webhook signing secret: encryption key", "error", err)
+		current = [32]byte{}
+	}
+	return current, srv.ssoEncryptionKeyPrevious()
 }
 
 // clearSecondarySecretHandler handles POST /api/v1/orgs/{org_id}/channels/{id}/clear-secondary.
@@ -472,8 +523,11 @@ type testChannelResult struct {
 }
 
 // testChannelHandler handles POST /api/v1/orgs/{org_id}/channels/{id}/test.
-// Sends a test notification through the channel and reports success/failure.
-// Always returns 200; delivery outcome is in the response body.
+// Sends a test notification through the channel and reports the outcome in a
+// testChannelResult body: 200 with success true when the send succeeded, 502 with
+// success false and the error when it failed. A webhook channel whose signing
+// secret is missing or cannot be decrypted is not tested: the answer is a 409
+// problem whose detail is the reason, and nothing is sent.
 func (srv *Server) testChannelHandler(w http.ResponseWriter, r *http.Request) {
 	orgID, ok := r.Context().Value(ctxOrgID).(uuid.UUID)
 	if !ok {
@@ -501,11 +555,19 @@ func (srv *Server) testChannelHandler(w http.ResponseWriter, r *http.Request) {
 	var testErr error
 	switch ch.Type {
 	case "webhook":
-		testErr = srv.testWebhookChannel(r.Context(), id)
+		testErr = srv.testWebhookChannel(r.Context(), orgID, id)
 	case "email":
 		testErr = srv.testEmailChannel(r.Context(), ch.Config)
 	default:
 		writeProblem(w, http.StatusUnprocessableEntity, "unsupported channel type")
+		return
+	}
+
+	// A webhook channel whose signing secret is missing or undecryptable is not
+	// tested: nothing is sent unsigned, and the problem is the channel's state, not
+	// the receiver's answer.
+	if notify.IsSigningSecretError(testErr) {
+		writeProblem(w, http.StatusConflict, testErr.Error())
 		return
 	}
 
@@ -518,8 +580,8 @@ func (srv *Server) testChannelHandler(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, status, resp)
 }
 
-func (srv *Server) testWebhookChannel(ctx context.Context, channelID uuid.UUID) error {
-	delivery, err := srv.store.GetNotificationChannelForDelivery(ctx, channelID)
+func (srv *Server) testWebhookChannel(ctx context.Context, orgID, channelID uuid.UUID) error {
+	delivery, err := srv.store.GetNotificationChannelWithSecrets(ctx, orgID, channelID)
 	if err != nil {
 		return fmt.Errorf("load channel: %w", err)
 	}
@@ -536,9 +598,11 @@ func (srv *Server) testWebhookChannel(ctx context.Context, channelID uuid.UUID) 
 	// stored value: v2 puts the value in a parse error only for numeric and
 	// boolean fields, which the webhook settings type has none of, and
 	// notify.HeaderError and notify.ErrWebhookNoURL are fixed text.
-	cfg, err := notify.ChannelWebhookConfig(delivery)
+	// A missing or undecryptable signing secret comes back as the bare sentinel,
+	// which testChannelHandler answers with a 409.
+	cfg, err := notify.ChannelWebhookConfig(delivery, srv.signingSecretKeys, slog.Default())
 	if err != nil {
-		return fmt.Errorf("parse webhook config: %w", err)
+		return err
 	}
 
 	// A Slack channel gets a Slack message, so the user sees how it renders. The

@@ -184,8 +184,76 @@ func parseRender(t *testing.T, rendered string) renderedStack {
 	return stack
 }
 
+// testEncryptionKey has the form `openssl rand -hex 32` gives: 64 hex characters.
+const testEncryptionKey = "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f"
+
 const requiredWithoutAppPassword = "POSTGRES_PASSWORD=test-superuser-password\n" +
-	"JWT_SECRET=0123456789012345678901234567890123456789\n"
+	"JWT_SECRET=0123456789012345678901234567890123456789\n" +
+	"SSO_ENCRYPTION_KEY=" + testEncryptionKey + "\n"
+
+// TestComposeRefusesToRenderWithoutEncryptionKey matches serve and worker, which
+// refuse to start without SSO_ENCRYPTION_KEY: Compose stops before any container
+// starts and says how to make a key.
+func TestComposeRefusesToRenderWithoutEncryptionKey(t *testing.T) {
+	t.Parallel()
+	withoutKey := "POSTGRES_PASSWORD=test-superuser-password\n" +
+		"APP_DB_PASSWORD=test-app-password\n" +
+		"JWT_SECRET=0123456789012345678901234567890123456789\n"
+	for name, files := range map[string][]string{
+		"development": {baseFile},
+		"production":  {baseFile, productionFile},
+	} {
+		for variant, envContent := range map[string]string{
+			"unset": withoutKey,
+			"empty": withoutKey + "SSO_ENCRYPTION_KEY=\n",
+		} {
+			t.Run(name+" "+variant, func(t *testing.T) {
+				t.Parallel()
+				_, err := renderCompose(t, writeEnvFile(t, envContent), files...)
+				if err == nil {
+					t.Fatal("render succeeded without SSO_ENCRYPTION_KEY")
+				}
+				for _, want := range []string{"SSO_ENCRYPTION_KEY", "openssl rand -hex 32"} {
+					if !strings.Contains(err.Error(), want) {
+						t.Errorf("error does not contain %q: %v", want, err)
+					}
+				}
+			})
+		}
+	}
+}
+
+// TestComposeCarriesBothEncryptionKeys checks that the current and previous
+// encryption keys both reach the app in the development and production stacks,
+// which the key change procedure of rotate-encryption-key needs.
+func TestComposeCarriesBothEncryptionKeys(t *testing.T) {
+	t.Parallel()
+	const previousKey = "1f1e1d1c1b1a191817161514131211100f0e0d0c0b0a09080706050403020100"
+	envContent := requiredWithoutAppPassword +
+		"APP_DB_PASSWORD=test-app-password\n" +
+		"SSO_ENCRYPTION_KEY_PREVIOUS=" + previousKey + "\n"
+	for name, files := range map[string][]string{
+		"development": {baseFile},
+		"production":  {baseFile, productionFile},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			rendered, err := renderCompose(t, writeEnvFile(t, envContent), files...)
+			if err != nil {
+				t.Fatalf("render: %v", err)
+			}
+			app := parseRender(t, rendered).Services["app"]
+			for key, want := range map[string]string{
+				"SSO_ENCRYPTION_KEY":          testEncryptionKey,
+				"SSO_ENCRYPTION_KEY_PREVIOUS": previousKey,
+			} {
+				if got := app.Environment[key]; got == nil || *got != want {
+					t.Errorf("app %s = %v, want %q", key, got, want)
+				}
+			}
+		})
+	}
+}
 
 func TestComposeRefusesToRenderWithoutAppPassword(t *testing.T) {
 	t.Parallel()
@@ -230,6 +298,7 @@ func TestProductionRenderCarriesOperatorSettings(t *testing.T) {
 		"SMTP_HOST":             "smtp.example.test",
 		"SMTP_PORT":             "587",
 		"GITHUB_GHSA_TOKEN":     "test-github-token",
+		"SSO_ENCRYPTION_KEY":    testEncryptionKey,
 	} {
 		if got := app.Environment[key]; got == nil || *got != want {
 			t.Errorf("app %s = %v, want %q", key, got, want)
@@ -351,14 +420,16 @@ func TestPostgresGetsSharedMemoryForParallelQueries(t *testing.T) {
 }
 
 // TestDevelopmentStackRendersFromEnvExample keeps the documented first run
-// working: copy .env.example, set JWT_SECRET, start.
+// working: copy .env.example, set JWT_SECRET and SSO_ENCRYPTION_KEY, start.
 func TestDevelopmentStackRendersFromEnvExample(t *testing.T) {
 	t.Parallel()
 	example, err := os.ReadFile("../.env.example")
 	if err != nil {
 		t.Fatalf("read .env.example: %v", err)
 	}
-	envFile := writeEnvFile(t, string(example)+"\nJWT_SECRET=0123456789012345678901234567890123456789\n")
+	envFile := writeEnvFile(t, string(example)+
+		"\nJWT_SECRET=0123456789012345678901234567890123456789\n"+
+		"SSO_ENCRYPTION_KEY="+testEncryptionKey+"\n")
 	rendered, err := renderCompose(t, envFile, baseFile)
 	if err != nil {
 		t.Fatalf("render: %v", err)

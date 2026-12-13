@@ -1,5 +1,5 @@
 // ABOUTME: Vue Router configuration with auth and org guards.
-// ABOUTME: Redirects unauthenticated users to login, org-less users to create-org.
+// ABOUTME: Redirects unauthenticated users to login, org-less users to create-org; ends sessions that must set a new password.
 
 import { nextTick } from 'vue'
 import {
@@ -8,6 +8,7 @@ import {
   type NavigationGuardWithThis,
   type NavigationHookAfter,
   type RouteRecordRaw,
+  type Router,
 } from 'vue-router'
 import { useAuthStore } from '@/stores/auth'
 
@@ -168,6 +169,13 @@ export const authGuard: NavigationGuardWithThis<undefined> = async (to) => {
     await auth.fetchMe()
   }
 
+  // A full session of a user who must set a new password is always stale: the
+  // forced reset also invalidated it, and the server refuses its password
+  // change. End it; the checks below then send the user to the login page.
+  if (auth.isAuthenticated && auth.user?.force_password_reset) {
+    await auth.endSessionForPasswordReset()
+  }
+
   const requiresAuth = to.meta.requiresAuth !== false
   const requiresOrg = to.meta.requiresOrg === true
 
@@ -183,11 +191,6 @@ export const authGuard: NavigationGuardWithThis<undefined> = async (to) => {
     (to.name === 'login' || to.name === 'register')
   ) {
     return { name: 'cve-search' }
-  }
-
-  // The server refuses everything but the password change until it happens.
-  if (auth.isAuthenticated && auth.user?.force_password_reset && to.name !== 'account') {
-    return { name: 'account' }
   }
 
   // Redirect to create-org if user has no orgs.
@@ -209,6 +212,18 @@ export const authGuard: NavigationGuardWithThis<undefined> = async (to) => {
     auth.user.orgs.length > 0
   ) {
     auth.setActiveOrg(auth.user.orgs[0]!.org_id)
+  }
+}
+
+// Responds to a request the server refused until the password is changed: an
+// administrator forced a reset after this session's user was loaded. Ends the
+// session and sends the user to sign in again. Exported for test access.
+export async function handlePasswordChangeRequired(target: Router) {
+  const auth = useAuthStore()
+  await auth.endSessionForPasswordReset()
+  const current = target.currentRoute.value
+  if (current.name !== 'login') {
+    await target.push({ name: 'login', query: { redirect: current.fullPath } })
   }
 }
 

@@ -1,9 +1,10 @@
 -- ABOUTME: sqlc queries for notification channel CRUD.
--- ABOUTME: Secrets (signing_secret) are excluded from most queries; use GetChannelForDelivery.
+-- ABOUTME: Encrypted signing secrets are excluded from most queries; use GetNotificationChannelForDelivery.
 
 -- name: CreateNotificationChannel :one
-INSERT INTO notification_channels (org_id, name, type, config, signing_secret)
-VALUES ($1, $2, $3, $4, $5)
+-- The caller supplies the ID: the signing secret's ciphertext is bound to it.
+INSERT INTO notification_channels (id, org_id, name, type, config, signing_secret_enc)
+VALUES ($1, $2, $3, $4, $5, $6)
 RETURNING id, org_id, name, type, config, deleted_at, created_at, updated_at;
 
 -- name: GetNotificationChannel :one
@@ -13,10 +14,18 @@ WHERE id = $1 AND org_id = $2 AND deleted_at IS NULL
 LIMIT 1;
 
 -- name: GetNotificationChannelForDelivery :one
--- Includes signing secrets — used by delivery worker only; never exposed via API.
-SELECT id, org_id, type, config, signing_secret, signing_secret_secondary
+-- Includes the encrypted signing secrets — used by delivery worker only; never exposed via API.
+SELECT id, org_id, type, config, signing_secret_enc, signing_secret_secondary_enc
 FROM notification_channels
 WHERE id = $1 AND deleted_at IS NULL
+LIMIT 1;
+
+-- name: GetNotificationChannelWithSecrets :one
+-- The same columns as GetNotificationChannelForDelivery, for one org: the channel
+-- test endpoint signs a test request with them. The secrets never leave the server.
+SELECT id, org_id, type, config, signing_secret_enc, signing_secret_secondary_enc
+FROM notification_channels
+WHERE id = $1 AND org_id = $2 AND deleted_at IS NULL
 LIMIT 1;
 
 -- name: ListNotificationChannels :many
@@ -40,18 +49,18 @@ UPDATE notification_channels
 SET deleted_at = now(), updated_at = now()
 WHERE id = $1 AND org_id = $2 AND deleted_at IS NULL;
 
--- name: RotateSigningSecret :one
--- Atomically moves primary → secondary, sets new primary.
+-- name: RotateSigningSecret :execrows
+-- Atomically moves primary → secondary, sets new primary. The ciphertexts move
+-- unchanged: their associated data names the channel, not the slot.
 UPDATE notification_channels
-SET signing_secret_secondary = signing_secret,
-    signing_secret           = $3,
-    updated_at               = now()
-WHERE id = $1 AND org_id = $2 AND deleted_at IS NULL
-RETURNING signing_secret;
+SET signing_secret_secondary_enc = signing_secret_enc,
+    signing_secret_enc           = $3,
+    updated_at                   = now()
+WHERE id = $1 AND org_id = $2 AND deleted_at IS NULL;
 
 -- name: ClearSecondarySecret :exec
 UPDATE notification_channels
-SET signing_secret_secondary = NULL, updated_at = now()
+SET signing_secret_secondary_enc = NULL, updated_at = now()
 WHERE id = $1 AND org_id = $2 AND deleted_at IS NULL;
 
 -- name: ChannelHasActiveBoundRules :one

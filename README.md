@@ -216,11 +216,23 @@ web/                 Vue 3 SPA
 ### Development Setup
 
 ```bash
+# Create .env from the example, then set its two required secrets:
+#   JWT_SECRET          — openssl rand -base64 32
+#   SSO_ENCRYPTION_KEY  — openssl rand -hex 32
+cp .env.example .env
+
 # Generate TLS cert for dev Postgres (idempotent)
 bash docker/postgres-tls/generate-cert.sh
 
 # Start Postgres + Mailpit
 docker compose -f docker/compose.yml --env-file .env up -d
+
+# Load .env into this shell: the binary reads only its process environment.
+# Repeat in each new terminal that runs the binary. tr drops the carriage
+# returns a Windows checkout gives .env, which would end up in every value.
+set -a; . <(tr -d '\r' < .env); set +a
+# PowerShell:
+#   Get-Content .env | ForEach-Object { if ($_ -match '^([^#]\S+?)=(.*)') { [System.Environment]::SetEnvironmentVariable($matches[1], $matches[2], 'Process') } }
 
 # Run migrations
 go run ./cmd/cvert-ops migrate
@@ -256,6 +268,7 @@ CVErt Ops is configured via environment variables. Copy `.env.example` to `.env`
 
 - `DATABASE_URL` — PostgreSQL connection string
 - `JWT_SECRET` — Secret for signing JWTs
+- `SSO_ENCRYPTION_KEY` — 32-byte hex key (`openssl rand -hex 32`) that encrypts SSO client secrets, TOTP secrets and webhook signing secrets; `serve` and `worker` refuse to start without it
 - `REGISTRATION_MODE` — `open` or `invite-only` (default: `invite-only`)
 - `SMTP_*` — SMTP server settings for email notifications
 - `GEMINI_API_KEY` — Google Gemini API key (optional, for AI features)

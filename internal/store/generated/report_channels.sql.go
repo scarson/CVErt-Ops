@@ -7,7 +7,6 @@ package store
 
 import (
 	"context"
-	"database/sql"
 	"encoding/json"
 	"time"
 
@@ -60,7 +59,7 @@ func (q *Queries) ChannelHasActiveBoundReports(ctx context.Context, arg ChannelH
 }
 
 const listActiveChannelsForDigest = `-- name: ListActiveChannelsForDigest :many
-SELECT nc.id, nc.type, nc.config, nc.signing_secret, nc.signing_secret_secondary
+SELECT nc.id, nc.type, nc.config
 FROM report_channels rc
 JOIN notification_channels nc ON nc.id = rc.channel_id
 WHERE rc.report_id = $1 AND rc.org_id = $2
@@ -73,14 +72,13 @@ type ListActiveChannelsForDigestParams struct {
 }
 
 type ListActiveChannelsForDigestRow struct {
-	ID                     uuid.UUID
-	Type                   string
-	Config                 json.RawMessage
-	SigningSecret          sql.NullString
-	SigningSecretSecondary sql.NullString
+	ID     uuid.UUID
+	Type   string
+	Config json.RawMessage
 }
 
-// Used by digest runner: fetches channel config + secrets for delivery creation.
+// Used by digest runner: fetches the channels to create delivery rows for.
+// Signing secrets are not selected. The delivery worker reads them when it sends.
 func (q *Queries) ListActiveChannelsForDigest(ctx context.Context, arg ListActiveChannelsForDigestParams) ([]ListActiveChannelsForDigestRow, error) {
 	rows, err := q.db.QueryContext(ctx, listActiveChannelsForDigest, arg.ReportID, arg.OrgID)
 	if err != nil {
@@ -90,13 +88,7 @@ func (q *Queries) ListActiveChannelsForDigest(ctx context.Context, arg ListActiv
 	var items []ListActiveChannelsForDigestRow
 	for rows.Next() {
 		var i ListActiveChannelsForDigestRow
-		if err := rows.Scan(
-			&i.ID,
-			&i.Type,
-			&i.Config,
-			&i.SigningSecret,
-			&i.SigningSecretSecondary,
-		); err != nil {
+		if err := rows.Scan(&i.ID, &i.Type, &i.Config); err != nil {
 			return nil, err
 		}
 		items = append(items, i)

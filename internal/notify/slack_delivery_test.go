@@ -22,8 +22,8 @@ import (
 // on the same pacer, so two Workers cannot both send to one URL in the same second.
 func TestNewWorker_SharesSlackPacer(t *testing.T) {
 	t.Parallel()
-	first := NewWorker(nil, nil, WorkerConfig{MaxConcurrentPerOrg: 1}, SmtpConfig{}, "")
-	second := NewWorker(nil, nil, WorkerConfig{MaxConcurrentPerOrg: 1}, SmtpConfig{}, "")
+	first := NewWorker(nil, nil, WorkerConfig{MaxConcurrentPerOrg: 1}, SmtpConfig{}, "", SecretKeys)
+	second := NewWorker(nil, nil, WorkerConfig{MaxConcurrentPerOrg: 1}, SmtpConfig{}, "", SecretKeys)
 	if first.pacer != slackPacer || second.pacer != slackPacer {
 		t.Errorf("Worker pacers = %p, %p; want both slackPacer (%p)", first.pacer, second.pacer, slackPacer)
 	}
@@ -55,7 +55,7 @@ func TestDeliver_SlackClaimLostBeforeBegin(t *testing.T) {
 		t.Fatalf("CreateAlertRule: %v", err)
 	}
 	cfg, _ := json.Marshal(map[string]string{"url": srv.URL, "format": WebhookFormatSlack})
-	ch, _, err := s.CreateNotificationChannel(ctx, org.ID, "SlackClaimLostBeforeBeginChan", "webhook", cfg)
+	ch, _, err := CreateChannel(s, ctx, org.ID, "SlackClaimLostBeforeBeginChan", "webhook", cfg)
 	if err != nil {
 		t.Fatalf("CreateNotificationChannel: %v", err)
 	}
@@ -80,7 +80,7 @@ func TestDeliver_SlackClaimLostBeforeBegin(t *testing.T) {
 	}
 	current := s.ClaimDeliveryWhenDue(t, ctx, id)
 
-	w := NewWorker(s.Store, &http.Client{Timeout: 5 * time.Second}, WorkerConfig{MaxAttempts: 3, BackoffBaseSeconds: 1, MaxConcurrentPerOrg: 1}, SmtpConfig{}, "")
+	w := NewWorker(s.Store, &http.Client{Timeout: 5 * time.Second}, WorkerConfig{MaxAttempts: 3, BackoffBaseSeconds: 1, MaxConcurrentPerOrg: 1}, SmtpConfig{}, "", SecretKeys)
 	w.pacer = newDestinationPacer(time.Second, NewSteppingClock(pacerTestStart, 0))
 	logs := CaptureLog(w)
 	w.deliver(ctx, stale)

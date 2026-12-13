@@ -20,6 +20,7 @@ import (
 	"golang.org/x/oauth2"
 
 	"github.com/scarson/cvert-ops/internal/config"
+	"github.com/scarson/cvert-ops/internal/secure"
 	"github.com/scarson/cvert-ops/internal/testutil"
 )
 
@@ -109,6 +110,8 @@ func newGoogleMockServer(t *testing.T) *googleMockServer {
 }
 
 // newGoogleTestServer creates an API server with Google OIDC configured against the mock.
+// Like newMFAServer it can issue pending tokens and verify TOTP codes, and it
+// records security events through a real writer (srv.eventWriter).
 func newGoogleTestServer(t *testing.T, db *testutil.TestDB, googleMock *googleMockServer) (*Server, *httptest.Server) {
 	t.Helper()
 	cfg := &config.Config{ //nolint:exhaustruct,gosec // test: only relevant fields set; G101 false positive
@@ -117,8 +120,10 @@ func newGoogleTestServer(t *testing.T, db *testutil.TestDB, googleMock *googleMo
 		ExternalURL:         "http://localhost",
 		RegistrationMode:    "open",
 		FrontendURL:         "http://localhost:5173",
+		MFAPendingTokenTTL:  5 * time.Minute,
+		SSOEncryptionKey:    testSSOEncryptionKey,
 	}
-	srv, err := NewServer(db.Store, cfg, ServerDeps{})
+	srv, err := NewServer(db.Store, cfg, ServerDeps{EventWriter: secure.NewEventWriter(db.Store)})
 	if err != nil {
 		t.Fatalf("NewServer: %v", err)
 	}
@@ -276,8 +281,8 @@ func TestGoogleCallback_NewUser(t *testing.T) {
 	if resp.StatusCode != http.StatusFound {
 		t.Errorf("status = %d, want 302", resp.StatusCode)
 	}
-	if got := resp.Header.Get("Location"); got != "http://localhost:5173" {
-		t.Errorf("Location = %q, want %q", got, "http://localhost:5173")
+	if got := resp.Header.Get("Location"); got != "http://localhost:5173/" {
+		t.Errorf("Location = %q, want %q", got, "http://localhost:5173/")
 	}
 
 	// Verify auth cookies are set.
@@ -367,8 +372,8 @@ func TestGoogleCallback_ExistingUser(t *testing.T) {
 	if resp.StatusCode != http.StatusFound {
 		t.Errorf("status = %d, want 302", resp.StatusCode)
 	}
-	if got := resp.Header.Get("Location"); got != "http://localhost:5173" {
-		t.Errorf("Location = %q, want %q", got, "http://localhost:5173")
+	if got := resp.Header.Get("Location"); got != "http://localhost:5173/" {
+		t.Errorf("Location = %q, want %q", got, "http://localhost:5173/")
 	}
 
 	// Verify the same user was returned (looked up by provider sub, not email).
@@ -395,8 +400,10 @@ func TestGoogleCallback_InviteOnlyRejectsNewUser(t *testing.T) {
 		Argon2MaxConcurrent: 5,
 		ExternalURL:         "http://localhost",
 		RegistrationMode:    "invite-only",
+		MFAPendingTokenTTL:  5 * time.Minute,
+		SSOEncryptionKey:    testSSOEncryptionKey,
 	}
-	srv, err := NewServer(db.Store, cfg, ServerDeps{})
+	srv, err := NewServer(db.Store, cfg, ServerDeps{EventWriter: secure.NewEventWriter(db.Store)})
 	if err != nil {
 		t.Fatalf("NewServer: %v", err)
 	}
@@ -734,7 +741,7 @@ func TestGoogleCallback_MissingNonceCookie(t *testing.T) {
 	if err != nil {
 		t.Fatalf("new request: %v", err)
 	}
-	req.AddCookie(stateCookie) // only state cookie, no nonce cookie
+	req.AddCookie(stateCookie)  // only state cookie, no nonce cookie
 	resp, err := client.Do(req) //nolint:gosec // G704 false positive: ts.URL is httptest.Server
 	if err != nil {
 		t.Fatalf("callback: %v", err)
@@ -854,8 +861,8 @@ func TestGoogleCallback_IdentityLinking(t *testing.T) {
 	if resp.StatusCode != http.StatusFound {
 		t.Errorf("status = %d, want 302", resp.StatusCode)
 	}
-	if got := resp.Header.Get("Location"); got != "http://localhost:5173" {
-		t.Errorf("Location = %q, want %q", got, "http://localhost:5173")
+	if got := resp.Header.Get("Location"); got != "http://localhost:5173/" {
+		t.Errorf("Location = %q, want %q", got, "http://localhost:5173/")
 	}
 
 	// Verify the same user was returned (looked up by provider sub, not email).

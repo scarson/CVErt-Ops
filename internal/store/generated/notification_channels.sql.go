@@ -41,7 +41,7 @@ func (q *Queries) ChannelHasActiveBoundRules(ctx context.Context, arg ChannelHas
 
 const clearSecondarySecret = `-- name: ClearSecondarySecret :exec
 UPDATE notification_channels
-SET signing_secret_secondary = NULL, updated_at = now()
+SET signing_secret_secondary_enc = NULL, updated_at = now()
 WHERE id = $1 AND org_id = $2 AND deleted_at IS NULL
 `
 
@@ -57,17 +57,18 @@ func (q *Queries) ClearSecondarySecret(ctx context.Context, arg ClearSecondarySe
 
 const createNotificationChannel = `-- name: CreateNotificationChannel :one
 
-INSERT INTO notification_channels (org_id, name, type, config, signing_secret)
-VALUES ($1, $2, $3, $4, $5)
+INSERT INTO notification_channels (id, org_id, name, type, config, signing_secret_enc)
+VALUES ($1, $2, $3, $4, $5, $6)
 RETURNING id, org_id, name, type, config, deleted_at, created_at, updated_at
 `
 
 type CreateNotificationChannelParams struct {
-	OrgID         uuid.UUID
-	Name          string
-	Type          string
-	Config        json.RawMessage
-	SigningSecret sql.NullString
+	ID               uuid.UUID
+	OrgID            uuid.UUID
+	Name             string
+	Type             string
+	Config           json.RawMessage
+	SigningSecretEnc []byte
 }
 
 type CreateNotificationChannelRow struct {
@@ -82,14 +83,16 @@ type CreateNotificationChannelRow struct {
 }
 
 // ABOUTME: sqlc queries for notification channel CRUD.
-// ABOUTME: Secrets (signing_secret) are excluded from most queries; use GetChannelForDelivery.
+// ABOUTME: Encrypted signing secrets are excluded from most queries; use GetNotificationChannelForDelivery.
+// The caller supplies the ID: the signing secret's ciphertext is bound to it.
 func (q *Queries) CreateNotificationChannel(ctx context.Context, arg CreateNotificationChannelParams) (CreateNotificationChannelRow, error) {
 	row := q.db.QueryRowContext(ctx, createNotificationChannel,
+		arg.ID,
 		arg.OrgID,
 		arg.Name,
 		arg.Type,
 		arg.Config,
-		arg.SigningSecret,
+		arg.SigningSecretEnc,
 	)
 	var i CreateNotificationChannelRow
 	err := row.Scan(
@@ -145,22 +148,22 @@ func (q *Queries) GetNotificationChannel(ctx context.Context, arg GetNotificatio
 }
 
 const getNotificationChannelForDelivery = `-- name: GetNotificationChannelForDelivery :one
-SELECT id, org_id, type, config, signing_secret, signing_secret_secondary
+SELECT id, org_id, type, config, signing_secret_enc, signing_secret_secondary_enc
 FROM notification_channels
 WHERE id = $1 AND deleted_at IS NULL
 LIMIT 1
 `
 
 type GetNotificationChannelForDeliveryRow struct {
-	ID                     uuid.UUID
-	OrgID                  uuid.UUID
-	Type                   string
-	Config                 json.RawMessage
-	SigningSecret          sql.NullString
-	SigningSecretSecondary sql.NullString
+	ID                        uuid.UUID
+	OrgID                     uuid.UUID
+	Type                      string
+	Config                    json.RawMessage
+	SigningSecretEnc          []byte
+	SigningSecretSecondaryEnc []byte
 }
 
-// Includes signing secrets — used by delivery worker only; never exposed via API.
+// Includes the encrypted signing secrets — used by delivery worker only; never exposed via API.
 func (q *Queries) GetNotificationChannelForDelivery(ctx context.Context, id uuid.UUID) (GetNotificationChannelForDeliveryRow, error) {
 	row := q.db.QueryRowContext(ctx, getNotificationChannelForDelivery, id)
 	var i GetNotificationChannelForDeliveryRow
@@ -169,8 +172,45 @@ func (q *Queries) GetNotificationChannelForDelivery(ctx context.Context, id uuid
 		&i.OrgID,
 		&i.Type,
 		&i.Config,
-		&i.SigningSecret,
-		&i.SigningSecretSecondary,
+		&i.SigningSecretEnc,
+		&i.SigningSecretSecondaryEnc,
+	)
+	return i, err
+}
+
+const getNotificationChannelWithSecrets = `-- name: GetNotificationChannelWithSecrets :one
+SELECT id, org_id, type, config, signing_secret_enc, signing_secret_secondary_enc
+FROM notification_channels
+WHERE id = $1 AND org_id = $2 AND deleted_at IS NULL
+LIMIT 1
+`
+
+type GetNotificationChannelWithSecretsParams struct {
+	ID    uuid.UUID
+	OrgID uuid.UUID
+}
+
+type GetNotificationChannelWithSecretsRow struct {
+	ID                        uuid.UUID
+	OrgID                     uuid.UUID
+	Type                      string
+	Config                    json.RawMessage
+	SigningSecretEnc          []byte
+	SigningSecretSecondaryEnc []byte
+}
+
+// The same columns as GetNotificationChannelForDelivery, for one org: the channel
+// test endpoint signs a test request with them. The secrets never leave the server.
+func (q *Queries) GetNotificationChannelWithSecrets(ctx context.Context, arg GetNotificationChannelWithSecretsParams) (GetNotificationChannelWithSecretsRow, error) {
+	row := q.db.QueryRowContext(ctx, getNotificationChannelWithSecrets, arg.ID, arg.OrgID)
+	var i GetNotificationChannelWithSecretsRow
+	err := row.Scan(
+		&i.ID,
+		&i.OrgID,
+		&i.Type,
+		&i.Config,
+		&i.SigningSecretEnc,
+		&i.SigningSecretSecondaryEnc,
 	)
 	return i, err
 }
@@ -225,27 +265,28 @@ func (q *Queries) ListNotificationChannels(ctx context.Context, orgID uuid.UUID)
 	return items, nil
 }
 
-const rotateSigningSecret = `-- name: RotateSigningSecret :one
+const rotateSigningSecret = `-- name: RotateSigningSecret :execrows
 UPDATE notification_channels
-SET signing_secret_secondary = signing_secret,
-    signing_secret           = $3,
-    updated_at               = now()
+SET signing_secret_secondary_enc = signing_secret_enc,
+    signing_secret_enc           = $3,
+    updated_at                   = now()
 WHERE id = $1 AND org_id = $2 AND deleted_at IS NULL
-RETURNING signing_secret
 `
 
 type RotateSigningSecretParams struct {
-	ID            uuid.UUID
-	OrgID         uuid.UUID
-	SigningSecret sql.NullString
+	ID               uuid.UUID
+	OrgID            uuid.UUID
+	SigningSecretEnc []byte
 }
 
-// Atomically moves primary → secondary, sets new primary.
-func (q *Queries) RotateSigningSecret(ctx context.Context, arg RotateSigningSecretParams) (sql.NullString, error) {
-	row := q.db.QueryRowContext(ctx, rotateSigningSecret, arg.ID, arg.OrgID, arg.SigningSecret)
-	var signing_secret sql.NullString
-	err := row.Scan(&signing_secret)
-	return signing_secret, err
+// Atomically moves primary → secondary, sets new primary. The ciphertexts move
+// unchanged: their associated data names the channel, not the slot.
+func (q *Queries) RotateSigningSecret(ctx context.Context, arg RotateSigningSecretParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, rotateSigningSecret, arg.ID, arg.OrgID, arg.SigningSecretEnc)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
 }
 
 const softDeleteNotificationChannel = `-- name: SoftDeleteNotificationChannel :exec

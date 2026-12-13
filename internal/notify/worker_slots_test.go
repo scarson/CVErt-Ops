@@ -59,7 +59,7 @@ func TestWorker_FinishedDeliveryFreesSlotBeforeRunOnceReturns(t *testing.T) {
 
 	org := s.MustCreateOrg(t, ctx, "SlotsReuseOrg")
 	cfg, _ := json.Marshal(map[string]string{"url": srv.URL})
-	ch, _, err := s.CreateNotificationChannel(ctx, org.ID, "SlotsReuseChan", "webhook", json.RawMessage(cfg))
+	ch, _, err := notify.CreateChannel(s, ctx, org.ID, "SlotsReuseChan", "webhook", json.RawMessage(cfg))
 	if err != nil {
 		t.Fatalf("CreateNotificationChannel: %v", err)
 	}
@@ -136,7 +136,7 @@ func TestWorker_OrgWithoutFreeSlotDoesNotHoldClaimTick(t *testing.T) {
 
 	busyOrg := s.MustCreateOrg(t, ctx, "SlotsBusyOrg")
 	cfg, _ := json.Marshal(map[string]string{"url": busySrv.URL})
-	busyChan, _, err := s.CreateNotificationChannel(ctx, busyOrg.ID, "SlotsBusyChan", "webhook", json.RawMessage(cfg))
+	busyChan, _, err := notify.CreateChannel(s, ctx, busyOrg.ID, "SlotsBusyChan", "webhook", json.RawMessage(cfg))
 	if err != nil {
 		t.Fatalf("CreateNotificationChannel: %v", err)
 	}

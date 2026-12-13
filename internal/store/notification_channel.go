@@ -1,12 +1,10 @@
 // ABOUTME: Store methods for notification channel CRUD and secret rotation.
-// ABOUTME: Signing secrets are excluded from API-facing methods; only GetNotificationChannelForDelivery includes them.
+// ABOUTME: Signing secrets are stored encrypted, as given; only the delivery and channel-test reads return them.
 package store
 
 import (
 	"context"
-	"crypto/rand"
 	"database/sql"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -21,7 +19,7 @@ import (
 type NotificationChannelRow = generated.GetNotificationChannelRow
 
 // NotificationChannelForDeliveryRow is the notification channel record returned by
-// GetNotificationChannelForDelivery — includes signing secrets for the delivery worker.
+// GetNotificationChannelForDelivery — includes the encrypted signing secrets for the delivery worker.
 type NotificationChannelForDeliveryRow = generated.GetNotificationChannelForDeliveryRow
 
 // UpdateNotificationChannelParams holds the mutable fields for updating a notification channel.
@@ -32,56 +30,39 @@ type UpdateNotificationChannelParams struct {
 
 // NotificationChannelStore defines the DB operations for notification channel management.
 type NotificationChannelStore interface {
-	CreateNotificationChannel(ctx context.Context, orgID uuid.UUID, name, chanType string, config json.RawMessage) (*generated.CreateNotificationChannelRow, string, error)
+	CreateNotificationChannel(ctx context.Context, orgID, id uuid.UUID, name, chanType string, config json.RawMessage, secretEnc []byte) (*generated.CreateNotificationChannelRow, error)
 	GetNotificationChannel(ctx context.Context, orgID, id uuid.UUID) (*NotificationChannelRow, error)
 	GetNotificationChannelForDelivery(ctx context.Context, id uuid.UUID) (*NotificationChannelForDeliveryRow, error)
+	GetNotificationChannelWithSecrets(ctx context.Context, orgID, id uuid.UUID) (*NotificationChannelForDeliveryRow, error)
 	ListNotificationChannels(ctx context.Context, orgID uuid.UUID) ([]generated.ListNotificationChannelsRow, error)
 	UpdateNotificationChannel(ctx context.Context, orgID, id uuid.UUID, p UpdateNotificationChannelParams) (*generated.UpdateNotificationChannelRow, error)
 	SoftDeleteNotificationChannel(ctx context.Context, orgID, id uuid.UUID) error
-	RotateSigningSecret(ctx context.Context, orgID, id uuid.UUID) (string, error)
+	RotateSigningSecret(ctx context.Context, orgID, id uuid.UUID, newSecretEnc []byte) (bool, error)
 	ClearSecondarySecret(ctx context.Context, orgID, id uuid.UUID) error
 	ChannelHasActiveBoundRules(ctx context.Context, orgID, id uuid.UUID) (bool, error)
 }
 
-// generateSigningSecret returns a 32-byte crypto-random value encoded as a hex string.
-func generateSigningSecret() (string, error) {
-	b := make([]byte, 32)
-	if _, err := rand.Read(b); err != nil {
-		return "", fmt.Errorf("generate signing secret: %w", err)
-	}
-	return hex.EncodeToString(b), nil
-}
-
-// CreateNotificationChannel inserts a new notification channel. Webhook channels
-// get a server-generated signing secret; email channels do not.
-// Returns the created row and the raw secret (empty string for email channels).
-func (s *Store) CreateNotificationChannel(ctx context.Context, orgID uuid.UUID, name, chanType string, config json.RawMessage) (*generated.CreateNotificationChannelRow, string, error) {
-	var secret string
-	var signingSecretParam sql.NullString
-	if chanType == "webhook" {
-		var err error
-		secret, err = generateSigningSecret()
-		if err != nil {
-			return nil, "", err
-		}
-		signingSecretParam = sql.NullString{String: secret, Valid: true}
-	}
+// CreateNotificationChannel inserts a channel with the given ID. secretEnc is the
+// channel's encrypted signing secret, stored as given; it is nil for non-webhook
+// types. The caller supplies the ID because the ciphertext is bound to it.
+func (s *Store) CreateNotificationChannel(ctx context.Context, orgID, id uuid.UUID, name, chanType string, config json.RawMessage, secretEnc []byte) (*generated.CreateNotificationChannelRow, error) {
 	var row generated.CreateNotificationChannelRow
 	err := s.withOrgTx(ctx, orgID, func(q *generated.Queries) error {
 		var err error
 		row, err = q.CreateNotificationChannel(ctx, generated.CreateNotificationChannelParams{
-			OrgID:         orgID,
-			Name:          name,
-			Type:          chanType,
-			Config:        config,
-			SigningSecret: signingSecretParam,
+			ID:               id,
+			OrgID:            orgID,
+			Name:             name,
+			Type:             chanType,
+			Config:           config,
+			SigningSecretEnc: secretEnc,
 		})
 		return err
 	})
 	if err != nil {
-		return nil, "", fmt.Errorf("create notification channel: %w", err)
+		return nil, fmt.Errorf("create notification channel: %w", err)
 	}
-	return &row, secret, nil
+	return &row, nil
 }
 
 // GetNotificationChannel returns the channel with the given id within orgID,
@@ -119,6 +100,31 @@ func (s *Store) GetNotificationChannelForDelivery(ctx context.Context, id uuid.U
 			return fmt.Errorf("get notification channel for delivery: %w", err)
 		}
 		result = &row
+		return nil
+	})
+	return result, err
+}
+
+// GetNotificationChannelWithSecrets returns the channel with its encrypted signing
+// secrets if it belongs to orgID, for the channel test endpoint. It runs in the
+// org's transaction, so RLS applies. Returns (nil, nil) if not found, soft-deleted
+// or in another org.
+func (s *Store) GetNotificationChannelWithSecrets(ctx context.Context, orgID, id uuid.UUID) (*NotificationChannelForDeliveryRow, error) {
+	var result *NotificationChannelForDeliveryRow
+	err := s.withOrgTx(ctx, orgID, func(q *generated.Queries) error {
+		row, err := q.GetNotificationChannelWithSecrets(ctx, generated.GetNotificationChannelWithSecretsParams{
+			ID:    id,
+			OrgID: orgID,
+		})
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return fmt.Errorf("get notification channel with secrets: %w", err)
+		}
+		// Both queries select the same columns, so the row types convert.
+		delivery := NotificationChannelForDeliveryRow(row)
+		result = &delivery
 		return nil
 	})
 	return result, err
@@ -175,34 +181,27 @@ func (s *Store) SoftDeleteNotificationChannel(ctx context.Context, orgID, id uui
 	})
 }
 
-// RotateSigningSecret atomically promotes the current primary secret to secondary
-// and sets a new primary. Returns the new primary secret.
-// Returns ("", nil) if the channel is not found or soft-deleted.
-func (s *Store) RotateSigningSecret(ctx context.Context, orgID, id uuid.UUID) (string, error) {
-	newSecret, err := generateSigningSecret()
-	if err != nil {
-		return "", err
-	}
-	var result string
-	err = s.withOrgTx(ctx, orgID, func(q *generated.Queries) error {
-		returned, err := q.RotateSigningSecret(ctx, generated.RotateSigningSecretParams{
-			ID:            id,
-			OrgID:         orgID,
-			SigningSecret: sql.NullString{String: newSecret, Valid: true},
+// RotateSigningSecret moves the current encrypted secret to the secondary slot and
+// stores newSecretEnc as primary, in one UPDATE. It reports false if no live
+// channel with that ID exists in the org.
+func (s *Store) RotateSigningSecret(ctx context.Context, orgID, id uuid.UUID, newSecretEnc []byte) (bool, error) {
+	var updated int64
+	err := s.withOrgTx(ctx, orgID, func(q *generated.Queries) error {
+		var err error
+		updated, err = q.RotateSigningSecret(ctx, generated.RotateSigningSecretParams{
+			ID:               id,
+			OrgID:            orgID,
+			SigningSecretEnc: newSecretEnc,
 		})
-		if errors.Is(err, sql.ErrNoRows) {
-			return nil
-		}
-		if err != nil {
-			return fmt.Errorf("rotate signing secret: %w", err)
-		}
-		result = returned.String
-		return nil
+		return err
 	})
-	return result, err
+	if err != nil {
+		return false, fmt.Errorf("rotate signing secret: %w", err)
+	}
+	return updated > 0, nil
 }
 
-// ClearSecondarySecret removes the secondary signing secret after the grace period.
+// ClearSecondarySecret removes the encrypted secondary signing secret after the grace period.
 func (s *Store) ClearSecondarySecret(ctx context.Context, orgID, id uuid.UUID) error {
 	return s.withOrgTx(ctx, orgID, func(q *generated.Queries) error {
 		if err := q.ClearSecondarySecret(ctx, generated.ClearSecondarySecretParams{

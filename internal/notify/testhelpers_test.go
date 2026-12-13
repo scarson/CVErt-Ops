@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/google/uuid"
+	"github.com/scarson/cvert-ops/internal/notify"
 	"github.com/scarson/cvert-ops/internal/store"
 	"github.com/scarson/cvert-ops/internal/testutil"
 )
@@ -31,7 +32,7 @@ func mustCreateAlertRule(t *testing.T, s *testutil.TestDB, ctx context.Context, 
 func mustCreateNotificationChannel(t *testing.T, s *testutil.TestDB, ctx context.Context, orgID uuid.UUID, name string) (uuid.UUID, string) {
 	t.Helper()
 	cfg, _ := json.Marshal(map[string]string{"url": "https://example.com/hook"})
-	row, secret, err := s.CreateNotificationChannel(ctx, orgID, name, "webhook", json.RawMessage(cfg))
+	row, secret, err := notify.CreateChannel(s, ctx, orgID, name, "webhook", json.RawMessage(cfg))
 	if err != nil {
 		t.Fatalf("CreateNotificationChannel(%q): %v", name, err)
 	}

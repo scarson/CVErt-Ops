@@ -424,16 +424,16 @@ type MfaRequirement struct {
 }
 
 type NotificationChannel struct {
-	ID                     uuid.UUID
-	OrgID                  uuid.UUID
-	Name                   string
-	Type                   string
-	Config                 json.RawMessage
-	SigningSecret          sql.NullString
-	SigningSecretSecondary sql.NullString
-	DeletedAt              sql.NullTime
-	CreatedAt              time.Time
-	UpdatedAt              time.Time
+	ID                        uuid.UUID
+	OrgID                     uuid.UUID
+	Name                      string
+	Type                      string
+	Config                    json.RawMessage
+	DeletedAt                 sql.NullTime
+	CreatedAt                 time.Time
+	UpdatedAt                 time.Time
+	SigningSecretEnc          []byte
+	SigningSecretSecondaryEnc []byte
 }
 
 type NotificationDelivery struct {

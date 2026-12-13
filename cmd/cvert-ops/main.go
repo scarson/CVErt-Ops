@@ -253,7 +253,7 @@ func runServe(cmd *cobra.Command, _ []string) error {
 		BackoffBaseSeconds:  cfg.NotifyBackoffBaseSeconds,
 		MaxConcurrentPerOrg: cfg.NotifyMaxConcurrentPerOrg,
 		RetentionEnabled:    cfg.RetentionCleanupEnabled,
-	}, smtpCfg, cfg.ExternalURL)
+	}, smtpCfg, cfg.ExternalURL, reloadableSigningKeys(configHolder))
 	deliveryWorker.SetDispatcher(dispatcher)
 	apiSrv.AddHealthCheck(deliveryWorker.Healthy)
 	deliveryDone := make(chan struct{})
@@ -379,6 +379,12 @@ func runWorker(cmd *cobra.Command, _ []string) error {
 	if err := validateConfig(cfg); err != nil {
 		return err
 	}
+	// The standalone worker has no reload holder: it decrypts webhook signing
+	// secrets with the keys it started with.
+	signingKeys, err := startupSigningKeys(cfg)
+	if err != nil {
+		return fmt.Errorf("webhook signing secret keys: %w", err)
+	}
 
 	logger := newLogger(cfg)
 	slog.SetDefault(logger)
@@ -450,7 +456,7 @@ func runWorker(cmd *cobra.Command, _ []string) error {
 		BackoffBaseSeconds:  cfg.NotifyBackoffBaseSeconds,
 		MaxConcurrentPerOrg: cfg.NotifyMaxConcurrentPerOrg,
 		RetentionEnabled:    cfg.RetentionCleanupEnabled,
-	}, smtpCfg, cfg.ExternalURL)
+	}, smtpCfg, cfg.ExternalURL, signingKeys)
 	alertEval.SetDispatcher(dispatcher)
 	deliveryWorker.SetDispatcher(dispatcher)
 	deliveryDone := make(chan struct{})
@@ -857,11 +863,21 @@ func newAPIServer(st *store.Store, cfg *config.Config, deps api.ServerDeps) (*ap
 	return srv, auditWriter, nil
 }
 
-// validateConfig enforces startup invariants that environment parsing cannot express:
-// JWT_SECRET minimum length and HTTPS requirement for EXTERNAL_URL outside development.
+// validateConfig enforces startup invariants of serve and worker that environment
+// parsing cannot express: JWT_SECRET minimum length, a valid SSO_ENCRYPTION_KEY
+// (and SSO_ENCRYPTION_KEY_PREVIOUS when set), and HTTPS for EXTERNAL_URL outside
+// development. Commands that call config.Load but do not need the key to start
+// (doctor, quota, validate-feeds) start without it; migrate reads only
+// config.LoadMigration.
 func validateConfig(cfg *config.Config) error {
 	if len(cfg.JWTSecret) < 32 {
 		return fmt.Errorf("JWT_SECRET must be at least 32 bytes (got %d)", len(cfg.JWTSecret))
+	}
+	// The key encrypts SSO client secrets, TOTP secrets and webhook signing secrets.
+	// The hint does not say to generate a key: a bad previous key must be
+	// corrected to the key in use before the change, not replaced.
+	if _, _, err := cfg.EncryptionKeys(); err != nil {
+		return fmt.Errorf("%w (keys are made with: openssl rand -hex 32)", err)
 	}
 	if !cfg.IsDevelopment() && !strings.HasPrefix(cfg.ExternalURL, "https://") {
 		return fmt.Errorf("EXTERNAL_URL must use https:// in non-development environments (got %q)", cfg.ExternalURL)

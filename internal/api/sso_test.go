@@ -14,9 +14,11 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/scarson/cvert-ops/internal/audit"
 	"github.com/scarson/cvert-ops/internal/config"
+	"github.com/scarson/cvert-ops/internal/crypto"
 	"github.com/scarson/cvert-ops/internal/testutil"
 )
 
@@ -356,6 +358,184 @@ func TestSSOConnection_SecretEncrypted(t *testing.T) {
 	}
 	if len(conn.ClientSecretEnc) == 0 {
 		t.Fatal("client_secret_enc is empty")
+	}
+}
+
+// TestPatchSSO_MetadataEditKeepsSecretWrittenAfterItsRead covers a metadata-only
+// PATCH whose read of the connection comes before another writer's change to the
+// secret (key rotation, for example) and whose update comes after it. A test
+// transaction locks the row, the PATCH reads it and blocks on the lock in its
+// update, the transaction replaces client_secret_enc and commits. The stored
+// secret is the replacement, not the ciphertext the PATCH read.
+func TestPatchSSO_MetadataEditKeepsSecretWrittenAfterItsRead(t *testing.T) {
+	t.Parallel()
+	db := testutil.NewTestDB(t)
+	ctx := context.Background()
+	srv, ts := newSSOServer(t, db)
+
+	reg := doRegister(t, ctx, ts, "sso-patch-lock@example.com", "test-password-1234")
+	loginResp := doLogin(t, ctx, ts, "sso-patch-lock@example.com", "test-password-1234")
+	defer loginResp.Body.Close() //nolint:errcheck,gosec // G104
+	token := cookieValue(loginResp, "access_token")
+
+	orgID := mustParseUUID(t, reg.OrgID)
+	if err := db.UpdateOrgTier(ctx, orgID, "enterprise"); err != nil {
+		t.Fatalf("update tier: %v", err)
+	}
+	srv.tierCache.Invalidate(orgID)
+
+	resp := doCreateSSO(t, ctx, ts, token, reg.OrgID,
+		`{"display_name":"LockTest","issuer_url":"https://idp.lock.com","client_id":"lock-client","client_secret":"first-secret"}`)
+	defer resp.Body.Close() //nolint:errcheck,gosec // G104
+	if resp.StatusCode != http.StatusCreated {
+		body, _ := io.ReadAll(resp.Body)
+		t.Fatalf("create: got %d. Body: %s", resp.StatusCode, body)
+	}
+
+	key, err := srv.ssoEncryptionKey()
+	if err != nil {
+		t.Fatalf("ssoEncryptionKey: %v", err)
+	}
+	replacement, err := crypto.Encrypt(key, []byte("rotated-secret"), orgID[:])
+	if err != nil {
+		t.Fatalf("encrypt replacement: %v", err)
+	}
+
+	tx, err := db.DB().BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatalf("begin: %v", err)
+	}
+	defer tx.Rollback() //nolint:errcheck // no-op after commit
+	if _, err := tx.ExecContext(ctx, "SELECT 1 FROM sso_connections WHERE org_id = $1 FOR UPDATE", orgID); err != nil {
+		t.Fatalf("lock connection: %v", err)
+	}
+
+	type patchResult struct {
+		status int
+		body   string
+		err    error
+	}
+	patched := make(chan patchResult, 1)
+	patchFinished := make(chan struct{})
+	go func() {
+		defer close(patchFinished)
+		req, err := http.NewRequestWithContext(ctx, http.MethodPatch, ts.URL+"/api/v1/orgs/"+reg.OrgID+"/sso",
+			bytes.NewBufferString(`{"display_name":"Renamed"}`))
+		if err != nil {
+			patched <- patchResult{err: err}
+			return
+		}
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Cookie", "access_token="+token)
+		req.Header.Set("X-Requested-By", "CVErt-Ops")
+		resp, err := ts.Client().Do(req) //nolint:gosec // G704 false positive: ts.URL is httptest.Server
+		if err != nil {
+			patched <- patchResult{err: err}
+			return
+		}
+		defer resp.Body.Close() //nolint:errcheck,gosec // G104
+		body, _ := io.ReadAll(resp.Body)
+		patched <- patchResult{status: resp.StatusCode, body: string(body)}
+	}()
+
+	db.WaitForLockWait(t, ctx, "UpdateSSOConnection", patchFinished)
+	if _, err := tx.ExecContext(ctx, "UPDATE sso_connections SET client_secret_enc = $1 WHERE org_id = $2", replacement, orgID); err != nil {
+		t.Fatalf("replace secret: %v", err)
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatalf("commit: %v", err)
+	}
+
+	select {
+	case r := <-patched:
+		if r.err != nil || r.status != http.StatusOK {
+			t.Fatalf("metadata patch = (%d, %v). Body: %s", r.status, r.err, r.body)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("PATCH did not return after the locking transaction committed")
+	}
+
+	got, err := db.GetSSOConnection(ctx, orgID)
+	if err != nil || got == nil {
+		t.Fatalf("GetSSOConnection = (%v, %v)", got, err)
+	}
+	if !bytes.Equal(got.ClientSecretEnc, replacement) {
+		t.Error("client_secret_enc is not the replacement written after the PATCH read the connection")
+	}
+	if got.DisplayName != "Renamed" {
+		t.Errorf("display_name = %q, want Renamed", got.DisplayName)
+	}
+}
+
+// TestPatchSSO_ClientSecret covers both secret branches of PATCH: a body without
+// client_secret leaves the stored ciphertext unchanged, and a body with one stores
+// it encrypted under the current key, bound to the org.
+func TestPatchSSO_ClientSecret(t *testing.T) {
+	t.Parallel()
+	db := testutil.NewTestDB(t)
+	ctx := context.Background()
+	srv, ts := newSSOServer(t, db)
+
+	reg := doRegister(t, ctx, ts, "sso-patch-secret@example.com", "test-password-1234")
+	loginResp := doLogin(t, ctx, ts, "sso-patch-secret@example.com", "test-password-1234")
+	defer loginResp.Body.Close() //nolint:errcheck,gosec // G104
+	token := cookieValue(loginResp, "access_token")
+
+	orgID := mustParseUUID(t, reg.OrgID)
+	if err := db.UpdateOrgTier(ctx, orgID, "enterprise"); err != nil {
+		t.Fatalf("update tier: %v", err)
+	}
+	srv.tierCache.Invalidate(orgID)
+
+	resp := doCreateSSO(t, ctx, ts, token, reg.OrgID,
+		`{"display_name":"PatchSecret","issuer_url":"https://idp.patch.com","client_id":"patch-client","client_secret":"first-secret"}`)
+	defer resp.Body.Close() //nolint:errcheck,gosec // G104
+	if resp.StatusCode != http.StatusCreated {
+		body, _ := io.ReadAll(resp.Body)
+		t.Fatalf("create: got %d. Body: %s", resp.StatusCode, body)
+	}
+	before, err := db.GetSSOConnection(ctx, orgID)
+	if err != nil {
+		t.Fatalf("GetSSOConnection: %v", err)
+	}
+
+	resp2 := doPatchSSO(t, ctx, ts, token, reg.OrgID, `{"display_name":"Renamed"}`)
+	defer resp2.Body.Close() //nolint:errcheck,gosec // G104
+	if resp2.StatusCode != http.StatusOK {
+		body, _ := io.ReadAll(resp2.Body)
+		t.Fatalf("metadata patch: got %d. Body: %s", resp2.StatusCode, body)
+	}
+	afterMetadata, err := db.GetSSOConnection(ctx, orgID)
+	if err != nil {
+		t.Fatalf("GetSSOConnection: %v", err)
+	}
+	if !bytes.Equal(afterMetadata.ClientSecretEnc, before.ClientSecretEnc) {
+		t.Error("metadata-only patch changed client_secret_enc")
+	}
+	if afterMetadata.DisplayName != "Renamed" {
+		t.Errorf("display_name = %q, want Renamed", afterMetadata.DisplayName)
+	}
+
+	resp3 := doPatchSSO(t, ctx, ts, token, reg.OrgID, `{"client_secret":"second-secret"}`)
+	defer resp3.Body.Close() //nolint:errcheck,gosec // G104
+	if resp3.StatusCode != http.StatusOK {
+		body, _ := io.ReadAll(resp3.Body)
+		t.Fatalf("secret patch: got %d. Body: %s", resp3.StatusCode, body)
+	}
+	afterSecret, err := db.GetSSOConnection(ctx, orgID)
+	if err != nil {
+		t.Fatalf("GetSSOConnection: %v", err)
+	}
+	key, err := srv.ssoEncryptionKey()
+	if err != nil {
+		t.Fatalf("ssoEncryptionKey: %v", err)
+	}
+	plain, err := crypto.Decrypt(key, afterSecret.ClientSecretEnc, orgID[:])
+	if err != nil {
+		t.Fatalf("decrypt stored secret: %v", err)
+	}
+	if string(plain) != "second-secret" {
+		t.Errorf("stored secret = %q, want second-secret", plain)
 	}
 }
 
@@ -1046,6 +1226,32 @@ func TestSSOEncryptionKey_FallsBackToStartupConfig(t *testing.T) {
 	}
 	if got != startupKey {
 		t.Errorf("ssoEncryptionKey should fall back to startup config when no holder")
+	}
+}
+
+// TestSSOEncryptionKey_StartupKeyRefusals covers the startup fallback, which
+// decodes with config.DecodeEncryptionKey: an invalid key and the all-zero key,
+// which the code reads as "no key", are errors, and the error is the decoder's,
+// which holds no character of the key (tested in internal/config).
+func TestSSOEncryptionKey_StartupKeyRefusals(t *testing.T) {
+	t.Parallel()
+	for key, want := range map[string]string{
+		"~" + strings.Repeat("a", 63): "SSO_ENCRYPTION_KEY: the character at index 0 (counting from 0) is not a hex digit",
+		strings.Repeat("0", 64):       "SSO_ENCRYPTION_KEY is all zeros, which means no key",
+	} {
+		cfg := &config.Config{ //nolint:exhaustruct // test: only SSO key needed
+			SSOEncryptionKey: key,
+		}
+		srv, _ := NewServer(nil, cfg, ServerDeps{})
+		t.Cleanup(srv.Close)
+
+		got, err := srv.ssoEncryptionKey()
+		if err == nil || err.Error() != want {
+			t.Errorf("ssoEncryptionKey error = %v, want %q", err, want)
+		}
+		if got != ([32]byte{}) {
+			t.Errorf("ssoEncryptionKey = %x with an error, want zero", got)
+		}
 	}
 }
 

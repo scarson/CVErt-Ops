@@ -1,9 +1,10 @@
-// ABOUTME: Tests for auto-migrate on startup — advisory lock, flag skip, error handling.
+// ABOUTME: Tests for the migrate command and auto-migrate on startup — advisory lock, flag skip, errors.
 // ABOUTME: Unit tests for flag parsing; integration tests require testcontainers (Docker).
 package main
 
 import (
 	"context"
+	"os"
 	"testing"
 	"time"
 
@@ -53,6 +54,24 @@ func TestAutoMigrate_ReturnsAndReleasesItsLock(t *testing.T) {
 	}
 	if !acquired {
 		t.Error("autoMigrate returned while still holding the migration lock")
+	}
+}
+
+// TestRunMigrate_RunsWithoutEncryptionKey keeps the migrate command independent
+// of SSO_ENCRYPTION_KEY, which only serve and worker require.
+func TestRunMigrate_RunsWithoutEncryptionKey(t *testing.T) {
+	db := testutil.NewTestDB(t)
+	t.Setenv("DATABASE_URL", db.URL)
+	t.Setenv("DATABASE_URL_MIGRATE", "")
+	for _, name := range []string{"SSO_ENCRYPTION_KEY", "SSO_ENCRYPTION_KEY_PREVIOUS"} {
+		t.Setenv(name, "") // restores the caller's value after the test
+		if err := os.Unsetenv(name); err != nil {
+			t.Fatalf("unset %s: %v", name, err)
+		}
+	}
+
+	if err := runMigrate(migrateCmd(), nil); err != nil {
+		t.Fatalf("migrate without SSO_ENCRYPTION_KEY: %v", err)
 	}
 }
 

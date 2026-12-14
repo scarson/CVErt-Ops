@@ -1,61 +1,68 @@
 # Atomic alert event recording
 
-Date: 2026-12-14. Branch `claude/atomic-match-recording`, PR to `dev`.
-First of three PRs Sam ordered on 2026-12-13: this one, then suspension decided at the event write, then the alert fan-out design (`dev/plans/2026-12-13-alert-fanout-recorded-on-event-design.md`, which lists this PR under "Prerequisites"). No schema change.
+Date: 2026-12-14. Branch `claude/atomic-match-recording`, PR to `dev`. Revised after codex review round 1.
+First of three PRs Sam ordered on 2026-12-13: this one, then suspension decided at the event write, then the alert fan-out design (`dev/plans/2026-12-13-alert-fanout-recorded-on-event-design.md` on branch `claude/blissful-spence-dd6c1a`, which lists this PR under "Prerequisites"). No schema change.
 
 ## Problem
 
-1. **A returning match can be lost to retention.** The evaluator records a match in two transactions (`internal/alert/evaluator.go`, `evaluateRule`): `InsertAlertEvent` (`ON CONFLICT DO NOTHING`), then, if the event already existed, `ReopenAlertEvent`. Retention (`CleanupAlertEvents`) takes no feed lock. If retention deletes an expired, resolved event between the two, the insert has already returned "exists" and the reopen finds nothing, so the fire is not recorded until the CVE is evaluated again. For a rule whose only conditions are on EPSS that may be a long time.
-2. **The same loss inside one activation page.** `RecordActivationAlertEvents` runs `InsertActivationAlertEvents` (`DO NOTHING`) and then `ReopenActivationAlertEvents` in one transaction, but the `DO NOTHING` takes no lock on the existing row, so retention can delete it between the two statements.
-3. **Retention can delete an event that was just reopened.** `CleanupAlertEvents` picks expired rows in a CTE and deletes `USING doomed WHERE ae.id = doomed.id`. If a reopen updates the row after the CTE read it, the `DELETE` waits on the row lock, re-checks only `ae.id = doomed.id` on the new row version, and deletes the reopened event.
+1. **A returning match can be lost to retention.** The evaluator records a match in two transactions (`internal/alert/evaluator.go`, `evaluateRule`): `InsertAlertEvent` (`ON CONFLICT DO NOTHING`), then, if the event already existed, `ReopenAlertEvent`. Retention (`CleanupAlertEvents`) takes no feed lock. If retention deletes an expired, resolved event after the insert saw it and before the reopen, the reopen finds nothing and the fire is not recorded until the CVE is evaluated again. For a rule whose only conditions are on EPSS that may be a long time.
+2. **The same loss inside one page.** `RecordActivationAlertEvents` runs `InsertActivationAlertEvents` (`DO NOTHING`) and then `ReopenActivationAlertEvents` in one transaction, but `DO NOTHING` takes no lock on the existing row, so retention can delete it between the two statements. This method records activation-scan pages and also every match of a suspended org on the realtime, batch and EPSS paths (`evaluateRule` with `suppressDelivery`).
+3. **Retention can delete an event that was just reopened.** `CleanupAlertEvents` picks expired rows in a CTE and deletes `USING doomed WHERE ae.id = doomed.id`. If a reopen updates the row after the CTE's snapshot, the `DELETE` re-checks only `ae.id = doomed.id` on the new row version and deletes the reopened event.
 
 ## Design
 
 ### One statement records a match
 
-`InsertAlertEvent` and `ReopenAlertEvent` are replaced by one store method, `RecordAlertEvent(ctx, orgID, ruleID, cveID, materialHash, suppressDelivery) (uuid.UUID, error)`, backed by one statement under the org's feed lock:
+`InsertAlertEvent` and `ReopenAlertEvent` are replaced by one store method, `RecordAlertEvent(ctx, orgID, ruleID, cveID, materialHash, suppressDelivery) (uuid.UUID, error)`, which takes the org's feed lock and then runs one statement:
 
 ```sql
-INSERT INTO alert_events (org_id, rule_id, cve_id, material_hash, last_match_state, suppress_delivery, feed_seq)
-VALUES ($1, $2, $3, $4, true, $5, nextval('alert_event_feed_seq'))
+INSERT INTO alert_events (org_id, rule_id, cve_id, material_hash, last_match_state, suppress_delivery,
+                          first_fired_at, last_fired_at, feed_seq)
+VALUES ($1, $2, $3, $4, true, $5, statement_timestamp(), statement_timestamp(), nextval('alert_event_feed_seq'))
 ON CONFLICT (org_id, rule_id, cve_id, material_hash) DO UPDATE
 SET last_match_state  = true,
     suppress_delivery = EXCLUDED.suppress_delivery,
-    last_fired_at     = now(),
+    last_fired_at     = EXCLUDED.last_fired_at,
     times_fired       = alert_events.times_fired + 1,
     feed_seq          = EXCLUDED.feed_seq
 WHERE alert_events.last_match_state = false
 RETURNING id;
 ```
 
-- New key: inserts and returns the ID. Resolved event at the key: reopens it (same column changes as `ReopenAlertEvent` today) and returns the ID. Open event: changes nothing and returns no row, which the store maps to `uuid.Nil`. So the ID is returned exactly when the rule fired, as now, and fan-out stays exactly-once.
-- Postgres decides insert-or-update atomically: `ON CONFLICT DO UPDATE` locks the conflicting row, and if a concurrent transaction deletes that row, the insert is retried and the fire is recorded as a new event (PostgreSQL docs, `INSERT … ON CONFLICT`, "atomic INSERT or UPDATE outcome" under READ COMMITTED). Retention can no longer fall between the two steps, because there is only one.
-- `nextval` is drawn for every call, also when nothing is written; `InsertAlertEvent` does the same today on a conflict, so feed positions already have gaps and readers do not rely on their absence. A reopen takes the drawn value (`EXCLUDED.feed_seq`) instead of a second `nextval`.
-- Concurrent callers with the same key serialize on the row lock (and the feed lock): only one gets the ID.
+- **Outcomes.** New key: inserts and returns the ID. Resolved event at the key: reopens it and returns the ID; `first_fired_at` is kept, and the other columns change as `ReopenAlertEvent` changes them. Open event: changes nothing and returns no row, which the store maps to `uuid.Nil`.
+- **Concurrent delete.** `ON CONFLICT DO UPDATE` locks the conflicting row. If another transaction deletes that row, the statement waits for it and then retries the insert, recording the fire as a new event (PostgreSQL 18 docs, `INSERT … ON CONFLICT`: an atomic insert-or-update outcome under READ COMMITTED). With one statement there is no gap for retention to fall into.
+- **Which caller gets the ID.** For one insert or one resolved-to-open transition, exactly one concurrent caller gets the ID; the others see the row they wrote and get `uuid.Nil`. A resolve that runs in between (it takes the same feed lock) makes the next call a new transition with its own ID, as today. The ID makes the evaluator eligible to fan out; this PR does not change what happens after that (fan-out and recovery are the fan-out design's subject).
+- **Timestamps.** `statement_timestamp()` is when the upsert starts, after the feed lock is held. `now()` would be the transaction's start, before any wait for the feed lock. Today the insert's columns default to `now()` of its own transaction, and the reopen uses `now()` of a second transaction that starts after the insert ends; the statement start keeps the fire's time after any lock wait, as the reopen's separate transaction did.
+- **Feed positions.** `nextval` is drawn on every call, also when nothing is written; `InsertAlertEvent` does the same today on a conflict, so feed positions already have gaps and nothing relies on their absence. A reopen takes the drawn value (`EXCLUDED.feed_seq`) instead of a second `nextval`.
 
-The evaluator calls `RecordAlertEvent` once per match in place of the two calls. `AlertRuleStore` loses `InsertAlertEvent` and `ReopenAlertEvent` and gains `RecordAlertEvent`. Test callers of the two old methods move to `RecordAlertEvent`; tests of reopen behaviour become tests of `RecordAlertEvent` on a resolved event.
+The evaluator calls `RecordAlertEvent` once per match in place of the two calls. `AlertRuleStore` loses `InsertAlertEvent` and `ReopenAlertEvent` and gains `RecordAlertEvent`.
 
-### One statement records an activation page
+### One statement records a page
 
-`InsertActivationAlertEvents` and `ReopenActivationAlertEvents` are replaced by one query, `RecordActivationAlertEvents`, with the same upsert over the page:
+`InsertActivationAlertEvents` and `ReopenActivationAlertEvents` are replaced by one query, `RecordActivationAlertEvents`, the same upsert over the page:
 
 ```sql
-INSERT INTO alert_events (org_id, rule_id, cve_id, material_hash, last_match_state, suppress_delivery, feed_seq)
-SELECT $org_id, $rule_id, m.cve_id, m.material_hash, true, true, nextval('alert_event_feed_seq')
-FROM (SELECT DISTINCT cve_id, material_hash
-      FROM unnest($cve_ids::text[], $material_hashes::text[]) AS p(cve_id, material_hash)) m
+INSERT INTO alert_events (org_id, rule_id, cve_id, material_hash, last_match_state, suppress_delivery,
+                          first_fired_at, last_fired_at, feed_seq)
+SELECT sqlc.arg(org_id)::uuid, sqlc.arg(rule_id)::uuid, m.cve_id, m.material_hash, true, true,
+       statement_timestamp(), statement_timestamp(), nextval('alert_event_feed_seq')
+FROM (
+    SELECT DISTINCT
+           unnest(sqlc.arg(cve_ids)::text[])         AS cve_id,
+           unnest(sqlc.arg(material_hashes)::text[]) AS material_hash
+) m
 WHERE EXISTS (SELECT 1 FROM cves c WHERE c.cve_id = m.cve_id)
 ORDER BY m.cve_id, m.material_hash
 ON CONFLICT (org_id, rule_id, cve_id, material_hash) DO UPDATE
-SET last_match_state = true, suppress_delivery = true, last_fired_at = now(),
+SET last_match_state = true, suppress_delivery = true, last_fired_at = EXCLUDED.last_fired_at,
     times_fired = alert_events.times_fired + 1, feed_seq = EXCLUDED.feed_seq
 WHERE alert_events.last_match_state = false;
 ```
 
+- Two `unnest` calls in one select list run in lockstep and pair by position, as today. sqlc v1.30 does not accept the two-argument `unnest(a, b)` form, so the query keeps this one (codex checked both against the installed sqlc).
 - `DISTINCT` is required: `ON CONFLICT DO UPDATE` refuses to affect one row twice in a statement, and a page can repeat a pair. A repeated pair is written once, as now.
-- `ORDER BY` takes the row locks in a fixed order, so two writers of overlapping pages cannot wait on each other (all writers also hold the feed lock).
+- `ORDER BY` takes the row locks in a fixed order. Writers of one org also hold the feed lock, so the order matters only against retention, which never waits (below).
 - `:execrows` counts rows inserted plus rows reopened; open events are not counted. The store method's contract (number of events inserted or reopened) is unchanged.
-- Two-array `unnest` pairs by position, as the two `unnest` calls in the select list do today.
 
 ### Retention skips rows a writer holds
 
@@ -73,72 +80,74 @@ WITH doomed AS (
 DELETE FROM alert_events ae USING doomed WHERE ae.id = doomed.id;
 ```
 
-- A row a writer has locked (being reopened, or being recorded by the upsert) is skipped this run, not waited on, and a later run deletes it if it is still expired.
-- `FOR UPDATE` re-checks the CTE's `WHERE` against the newest row version before locking it, so a row reopened and committed between the scan and the lock fails the age test and is not locked or deleted.
-- Retention therefore never waits on a writer, and a writer only waits on retention's rows until retention commits. Retention's `DELETE` touches only rows it has already locked, so no wait cycle is possible between them.
-- When retention wins (it locked and deleted the row first), a concurrent `RecordAlertEvent` waits, then inserts the fire as a new event, as described above.
+- A row a writer has locked (being reopened, or held by the upsert) is skipped by this batch, not waited on. The runner repeats batches while rows are deleted, so a later batch or a later run deletes it if it is still expired.
+- A row a writer reopened and committed after the CTE's snapshot is re-read when the CTE locks it, fails the age test on its new version, and is left out of `doomed`, so it is not deleted (it may stay locked until retention commits).
+- Retention waits on no writer's row lock, and the rows its `DELETE` touches are the rows it already holds, so no wait cycle is possible between retention and the writers. A writer can wait on retention's rows until retention commits; if retention deleted the row, the upsert then inserts the fire as a new event.
+- The guarantee covers events whose new `last_fired_at` is after the cutoff. Retention with a window of 0 days (`internal/retention/runner.go` accepts it) sets the cutoff at its own start, so a fire recorded with an earlier statement time is still expired and is deleted, as that policy asks.
 
-### Unchanged
+### Unchanged, and its limits
 
-- The feed lock (`LockAlertEventFeed`) is taken first in both writer transactions, as now.
-- `ResolveAlertEvent`, the merge rename (`internal/merge/pipeline.go`) and the activation scan's paging are unchanged.
-- `CleanupAlertEvents`' signature and the retention runner are unchanged.
+- The feed lock (`LockAlertEventFeed`) is taken first in both writer transactions, as now. `ResolveAlertEvent` and the merge rename (`internal/merge/pipeline.go`) are unchanged.
+- **Rename gap (accepted, not closed here).** The evaluator's `cveExists` check runs before the feed lock, and the page's `EXISTS (… cves …)` reads the statement's snapshot. A rename committed before them is seen and the CVE is skipped; a rename that commits after them can still leave one event under the retired ID. `evaluator.go` documents this; the merge rename discovers orgs from existing events and cannot protect an org it does not find. This PR does not change that.
 
 ## Docs
 
-- CLAUDE.md, "Alert evaluation": the `alert_events` bullet describes the single upsert (`ON CONFLICT DO UPDATE … WHERE last_match_state = false RETURNING id`, ID only for an insert or a reopen) in place of `ON CONFLICT DO NOTHING` followed by `ReopenAlertEvent`.
-- PLAN.md §10 (the exactly-once paragraph that names `ON CONFLICT DO NOTHING RETURNING id` and the reopen): the same change.
-- `dev/implementation-pitfalls.md`: NOTIFY-14's fix text names the upsert; a new DB entry on a retention `DELETE … USING` CTE that re-checks only the ID, so it deletes a row updated after the CTE read it, and on insert-then-update in two statements losing the row to a concurrent delete. Checklist lines for both.
-- `dev/implementation-log/`: one entry for the PR.
+Each edit changes only the sentences that describe the changed behaviour, with no history wording ("previously", "now uses").
+- `CLAUDE.md` and `AGENTS.md`, "Alert evaluation": the `alert_events` bullet describes the single-event upsert (`ON CONFLICT DO UPDATE … WHERE last_match_state = false RETURNING id`: an ID only for an insert or a reopen) and the page upsert (a count of rows inserted or reopened).
+- `PLAN.md` §10: the exactly-once paragraph that names `ON CONFLICT DO NOTHING RETURNING id` and the reopen.
+- `internal/alert/evaluator.go`: the `cursorRescanWindow` comment's idempotence sentence ("alert_events inserts are ON CONFLICT DO NOTHING, reopens apply only to resolved events…").
+- `dev/implementation-pitfalls.md`: NOTIFY-14's fix text and NOTIFY-20's fix text and checklist line name the upsert. A new DB entry: retention `DELETE … USING` a CTE re-checks only the join to the CTE, so it deletes a row updated after the CTE's snapshot unless the CTE locks its rows; and an insert-or-update split into two statements loses the row to a concurrent delete between them. Checklist lines for both.
+- `dev/implementation-log/`: one entry after each implementation commit (CLAUDE.md, "Development Workflow"), named per `dev/implementation-log/README.md`.
 
 ## Tasks
 
-Each task is TDD: write the failing tests, run them to see them fail for the stated reason, implement, run the package's tests, commit. Use `sqlc generate` after changing `.sql` files and keep only the generated files with real changes (CLAUDE.md, "Code Generators in a CRLF Checkout"). Integration tests need Docker (testcontainers). Run `golangci-lint run --allow-parallel-runners` on changed packages before committing.
+Each task is TDD: write the failing tests, run them to see them fail for the stated reason, implement, run the tests named under Verification, commit, then add the implementation-log entry and commit it. Use `sqlc generate` after changing `.sql` files and keep only the generated files with real changes (CLAUDE.md, "Code Generators in a CRLF Checkout"). Integration tests need Docker (testcontainers). Run `golangci-lint run --allow-parallel-runners` on changed packages before committing. Force every interleaving in a test with locks and `TestDB.WaitForLockWait` (`internal/testutil/lockwait.go`), never with sleeps or goroutine start order. Tests that need rows in `cves` create them the way the surrounding test file does through store methods; do not add new raw `INSERT INTO cves` helpers (CLAUDE.md, "Test data seeding").
 
 ### Task 1: Retention skips rows a writer holds
 
 Files: `internal/store/queries/retention.sql` (`CleanupAlertEvents`), `internal/store/retention_test.go`, regenerated `internal/store/generated/retention.sql.go`.
 
-Tests (red first; the first fails on `dev`):
-- `TestCleanupAlertEvents_KeepsEventReopenedDuringCleanup`: an expired, resolved event. Transaction W (raw SQL on its own connection, bypass RLS) reopens it (`UPDATE … SET last_match_state = true, last_fired_at = now()`) and stays open. `CleanupAlertEvents` runs in a goroutine with the cutoff after the old fire. Commit W. Cleanup returns, and the event still exists. On `dev` cleanup waits on W's lock and then deletes the reopened row.
-- `TestCleanupAlertEvents_SkipsLockedRowWithoutWaiting`: transaction W holds `SELECT … FOR UPDATE` on an expired event and stays open; `CleanupAlertEvents` returns within a short deadline (use a context timeout of a few seconds and fail if it is hit), deleting other expired rows but not W's; after W rolls back, a second cleanup deletes it.
+Tests (red first; both fail on `dev`):
+- `TestCleanupAlertEvents_SkipsEventHeldByWriter`: an expired, resolved event and a second expired event. Transaction W (its own connection, bypass RLS) reopens the first (`UPDATE … SET last_match_state = true, last_fired_at = now()`) and stays open. `CleanupAlertEvents` (cutoff after the old fires) runs under a context timeout of a few seconds and must return without hitting it, having deleted the second event and not the first. Commit W; the first event exists, open, with its new `last_fired_at`. On `dev` cleanup waits on W's lock and hits the timeout.
+- `TestCleanupAlertEvents_KeepsEventReopenedAfterSnapshot`: forces the committed-update case. Create a test-only `BEFORE DELETE … FOR EACH STATEMENT` trigger on `alert_events` that calls `pg_advisory_xact_lock(<test key>)`; the test holds that advisory lock on its own connection. Start `CleanupAlertEvents` in a goroutine; wait with `WaitForLockWait` until it waits on the advisory lock (its snapshot is taken). Reopen the event in a committed transaction. Release the advisory lock. Cleanup returns, and the reopened event still exists. On `dev` the `DELETE` re-checks only the ID and deletes it. The trigger lives in the test's own database clone; drop it at the end anyway.
 - Existing `TestCleanupAlertEvents_OrgFilter` and `TestCleanupAlertEvents_AgesFromLastFire` pass unchanged.
 
-Change: add `FOR UPDATE SKIP LOCKED` to the CTE as in the design, and update the query comment to say why (a writer's locked row is skipped; `FOR UPDATE` re-checks the age on the newest version).
+Change: add `FOR UPDATE SKIP LOCKED` to the CTE as in the design, and update the query comment: a row a writer holds is skipped by this batch, and a row reopened after the snapshot fails the age test when it is locked.
 
 ### Task 2: One statement records a match
 
-Files: `internal/store/queries/alert_rules.sql` (replace `InsertAlertEvent` and `ReopenAlertEvent` with `RecordAlertEvent`), `internal/store/alert_rule.go` (method and `AlertRuleStore`), regenerated `internal/store/generated/alert_rules.sql.go`, `internal/alert/evaluator.go` (`evaluateRule`), and every test caller: `internal/alert/activation_page_test.go` and `evaluator_test.go` (test doubles implement `RecordAlertEvent`), `internal/alert/package_match_test.go`, `internal/api/alert_events_expand_test.go`, `alert_events_feed_test.go`, `alert_events_test.go`, `internal/store/alert_event_activation_test.go`, `alert_event_expand_test.go`, `alert_event_feed_test.go`, `alert_rule_test.go`. Find them all with a search for `InsertAlertEvent(` and `ReopenAlertEvent(`; none may remain.
+Files: `internal/store/queries/alert_rules.sql` (replace `InsertAlertEvent` and `ReopenAlertEvent` with `RecordAlertEvent`), `internal/store/alert_rule.go` (method and `AlertRuleStore`), regenerated `internal/store/generated/alert_rules.sql.go`, `internal/alert/evaluator.go` (`evaluateRule`, and the `cursorRescanWindow` comment), and every test caller: `internal/alert/activation_page_test.go` and `evaluator_test.go` (test doubles implement `RecordAlertEvent`), `internal/alert/package_match_test.go`, `internal/api/alert_events_expand_test.go`, `alert_events_feed_test.go`, `alert_events_test.go`, `internal/store/alert_event_activation_test.go`, `alert_event_expand_test.go`, `alert_event_feed_test.go`, `alert_rule_test.go`. Search for `InsertAlertEvent(` and `ReopenAlertEvent(`; none may remain.
 
 Tests (red first, in `internal/store/alert_rule_test.go`):
-- New key returns an ID; the row has `times_fired = 1`, `last_match_state = true` and the given `suppress_delivery`.
-- Open event at the key returns `uuid.Nil` and changes nothing (`times_fired`, `last_fired_at`, `feed_seq` unchanged).
-- Resolved event at the key returns the same ID; `last_match_state = true`, `times_fired` incremented, `last_fired_at` advanced, `feed_seq` greater than before, `suppress_delivery` replaced by the argument (test both values).
-- Concurrent `RecordAlertEvent` calls for one resolved key (start them together, e.g. 8 goroutines): exactly one returns the ID.
-- Retention wins: an expired, resolved event; transaction R deletes it (`DELETE … WHERE id = …`) and stays open; `RecordAlertEvent` for that key runs in a goroutine and blocks; commit R; the call returns a new, different ID and the new row has `times_fired = 1`.
-- Writer wins: the same event; `RecordAlertEvent` reopens it; `CleanupAlertEvents` with a cutoff after the old fire then leaves it in place.
-- The existing tests of reopen behaviour (search `ReopenAlertEvent` in `alert_rule_test.go`, `alert_event_feed_test.go`, `alert_event_activation_test.go`) are converted to `RecordAlertEvent`, keeping what each asserts (feed position moves on reopen, suppress flag replaced, only one concurrent reopener gets the ID). A test that asserted `ReopenAlertEvent` returns `uuid.Nil` for a missing event now asserts that `RecordAlertEvent` inserts it.
+- **Retention wins between the two steps** (the bug): an expired, resolved event. Transaction R locks it (`SELECT … FOR UPDATE`) and stays open, the row still present. A goroutine records the match through a test helper `recordMatch(...) uuid.UUID`; wait with `WaitForLockWait` until its `alert_events` statement waits on R. R deletes the row and commits. The helper returns a new ID different from the deleted one, and the new row has `times_fired = 1` and `last_match_state = true`. Write `recordMatch` first as today's protocol (`InsertAlertEvent`, then `ReopenAlertEvent` when it returned `uuid.Nil`) and run the test to see it fail (the reopen finds nothing and returns `uuid.Nil`); then implement `RecordAlertEvent`, make `recordMatch` call it, and see it pass.
+- New key returns an ID; the row has `times_fired = 1`, `last_match_state = true`, the given `suppress_delivery`, and `first_fired_at = last_fired_at`.
+- Open event at the key returns `uuid.Nil` and changes nothing (`times_fired`, `last_fired_at`, `feed_seq`, `suppress_delivery`).
+- Resolved event at the key, with its fire times backdated by an hour first: returns the same ID; `last_match_state = true`, `times_fired` incremented, `last_fired_at` later than the backdated value, `first_fired_at` unchanged, `feed_seq` greater than before, `suppress_delivery` replaced by the argument (both values).
+- Another material hash for an existing open event's CVE inserts a second event with a different ID; the original event's state is unchanged (look it up by its ID).
+- Concurrent `RecordAlertEvent` calls for one resolved key (8 goroutines released together): exactly one returns the ID.
+- Record, resolve, record (sequential, one key): both records return the same ID, `times_fired` is 2 after a new event's second fire, and the event is open at the end.
+- Writer wins: the expired, resolved event is recorded (reopened) first; `CleanupAlertEvents` with a cutoff after the old fire then leaves it in place.
+- The existing tests of reopen behaviour (search `ReopenAlertEvent` in `alert_rule_test.go`, `alert_event_feed_test.go`, `alert_event_activation_test.go`, `internal/alert/activation_page_test.go`) move to `RecordAlertEvent`, keeping what each asserts (feed position moves on reopen, suppress flag replaced, one concurrent reopener gets the ID). A test that asserted `ReopenAlertEvent` returns `uuid.Nil` for a missing key or another hash now asserts the insert of a distinct event and the original's unchanged state. Tests that compare timestamps across transactions backdate the fixture first rather than relying on two clock readings differing (`dev/testing-pitfalls.md`).
 
-Change: the query and method as in the design. The method keeps the feed lock first, maps `sql.ErrNoRows` to `uuid.Nil`, wraps errors as `record alert event: %w`, and its doc comment states the three outcomes and the concurrent-delete behaviour. In `evaluateRule`, replace the insert-then-reopen block with one `RecordAlertEvent` call; keep the `cveExists` check and the fan-out condition `eventID != uuid.Nil`. Update the `evaluateRule` comments that mention the two calls.
+Change: the query and method as in the design. The method keeps the feed lock first, maps `sql.ErrNoRows` to `uuid.Nil`, wraps errors as `record alert event: %w`, and its doc comment states the three outcomes, the concurrent-delete behaviour and the one-winner rule. In `evaluateRule`, replace the insert-then-reopen block with one `RecordAlertEvent` call; keep the `cveExists` check and the fan-out condition `eventID != uuid.Nil`. Update the comments in `evaluateRule` and the `cursorRescanWindow` comment that describe the two calls.
 
-### Task 3: One statement records an activation page
+### Task 3: One statement records a page
 
-Files: `internal/store/queries/alert_rules.sql` (replace `InsertActivationAlertEvents` and `ReopenActivationAlertEvents` with `RecordActivationAlertEvents`), `internal/store/alert_rule.go` (`RecordActivationAlertEvents` runs the one query after the feed lock), regenerated code, `internal/store/alert_event_activation_test.go`.
+Files: `internal/store/queries/alert_rules.sql` (replace `InsertActivationAlertEvents` and `ReopenActivationAlertEvents` with `RecordActivationAlertEvents`), `internal/store/alert_rule.go` (`RecordActivationAlertEvents` runs the one query after the feed lock; doc comment says it records activation pages and suspended orgs' matches), regenerated code, `internal/store/alert_event_activation_test.go`.
 
 Tests (red first):
-- A page with a new pair, a resolved pair, an open pair, a pair whose CVE is not in `cves`, and a repeated new pair: the count is 3 (new, repeated-new once, resolved); the open event is unchanged; no event exists for the missing CVE; every written event has `suppress_delivery = true`.
-- Retention wins inside a page: an expired, resolved event at a page pair; transaction R deletes it and stays open; `RecordActivationAlertEvents` runs in a goroutine and blocks; commit R; the pair is recorded as a new event and counted.
-- The existing activation tests pass unchanged in what they assert.
+- **Retention wins inside a page** (the bug): an expired, resolved event at one of the page's pairs. Transaction R locks it (`SELECT … FOR UPDATE`) and stays open. `RecordActivationAlertEvents` runs in a goroutine; wait with `WaitForLockWait` until its statement waits on R. R deletes the row and commits. The call returns a count of 1 for that pair, and a new event exists for it with `times_fired = 1`. On `dev` the insert's `DO NOTHING` passes the existing row, the reopen waits on R and then finds nothing, and the count is 0.
+- The existing activation tests (`alert_event_activation_test.go`, which already cover new, resolved, open, missing-CVE and repeated pairs) pass unchanged in what they assert.
 
-Change: the query as in the design (`DISTINCT`, two-array `unnest`, `ORDER BY`, `ON CONFLICT DO UPDATE … WHERE last_match_state = false`), and the method's doc comment updated to one statement.
+Change: the query as in the design, and the method's doc comment updated to one statement.
 
-### Task 4: Docs and implementation log
+### Task 4: Docs
 
-Files: `CLAUDE.md`, `PLAN.md`, `dev/implementation-pitfalls.md`, a new `dev/implementation-log/<UTC timestamp>-atomic-alert-event-recording.md` (naming in `dev/implementation-log/README.md`).
-
-Change: as in the Docs section. Keep each edit to the sentences that describe the changed behaviour; no history wording ("previously", "now uses").
+Files: `CLAUDE.md`, `AGENTS.md`, `PLAN.md`, `dev/implementation-pitfalls.md`, and the implementation-log entry for this task. As in the Docs section.
 
 ## Verification
 
-- Per task: the package tests for `internal/store` (`-run` the touched tests while working, then the package) and, for Task 2, `internal/alert` and `internal/api`.
-- Before the PR: `go test ./... -count=1 -timeout=600s` with the SPA build copied into `web/dist` (CLAUDE.md, "Worktree base branch"), and `golangci-lint run --allow-parallel-runners`.
+- Task 1: `go test ./internal/store -run 'TestCleanup' -count=1`, then `./internal/store` and `./internal/retention`.
+- Task 2: `./internal/store`, `./internal/alert`, `./internal/api`.
+- Task 3: `./internal/store`, then `./internal/alert` again, with `org_suspension_test.go`, `activation_page_test.go` and `reopen_event_test.go` among what it runs.
+- Before the PR: `go test ./... -count=1 -timeout=600s` with the SPA build in `web/dist` (CLAUDE.md, "Worktree base branch"), and `golangci-lint run --allow-parallel-runners`.

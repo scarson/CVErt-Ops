@@ -576,40 +576,55 @@ func TestFanOutAlertEvent_OnlyIfOpen(t *testing.T) {
 	assertFanoutPayload(t, s, ev, nil, "resolved event after the fan-out without onlyIfOpen")
 }
 
-// TestFanOutAlertEvent_ConcurrentClaimsOneWrites starts two fan-outs of one event while a
-// transaction of the test holds the event row, and releases it once both wait in the
-// claim. Exactly one claims the payload, and each channel's batch holds it once.
+// TestFanOutAlertEvent_ConcurrentClaimsOneWrites starts two fan-outs of one open event
+// while a transaction of the test holds the event row, and releases it once both wait in
+// the claim. The two are evaluator fan-outs, or an evaluator fan-out and a recovery
+// claim (onlyIfOpen). Exactly one claims the payload, and each channel's batch holds it
+// once.
 func TestFanOutAlertEvent_ConcurrentClaimsOneWrites(t *testing.T) {
 	t.Parallel()
-	s := testutil.NewTestDB(t)
 	ctx := context.Background()
-	f := newFanoutFixture(t, ctx, s, "FanOutConcurrent", 2)
-	const cveID = "CVE-2024-73061"
-	p := fanoutPayloadFor(t, cveID, 0.39)
-	ev := f.fire(t, ctx, s, cveID, "h", p)
+	cases := []struct {
+		name                     string
+		onlyIfOpen1, onlyIfOpen2 bool
+	}{
+		{"two evaluator fan-outs", false, false},
+		{"evaluator fan-out and recovery", false, true},
+	}
+	for i, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			s := testutil.NewTestDB(t)
+			f := newFanoutFixture(t, ctx, s, fmt.Sprintf("FanOutConcurrent%d", i), 2)
+			cveID := fmt.Sprintf("CVE-2024-7306%d", i+1)
+			p := fanoutPayloadFor(t, cveID, 0.39)
+			ev := f.fire(t, ctx, s, cveID, "h", p)
 
-	holder := mustBegin(t, s.DB())
-	var locked uuid.UUID
-	if err := holder.QueryRowContext(ctx, `SELECT id FROM alert_events WHERE id = $1 FOR UPDATE`, ev).Scan(&locked); err != nil {
-		t.Fatalf("lock event row: %v", err)
-	}
-	release := func() { _ = holder.Rollback() }
-	res1, done1 := f.startFanOut(t, ctx, s, release, ev, false)
-	res2, done2 := f.startFanOut(t, ctx, s, release, ev, false)
-	waitForStatementLockWaiters(t, ctx, s, "ClaimAlertEventPayload", 2, done1, done2)
-	mustCommit(t, holder)
+			holder := mustBegin(t, s.DB())
+			var locked uuid.UUID
+			if err := holder.QueryRowContext(ctx, `SELECT id FROM alert_events WHERE id = $1 FOR UPDATE`, ev).Scan(&locked); err != nil {
+				t.Fatalf("lock event row: %v", err)
+			}
+			release := func() { _ = holder.Rollback() }
+			res1, done1 := f.startFanOut(t, ctx, s, release, ev, tc.onlyIfOpen1)
+			res2, done2 := f.startFanOut(t, ctx, s, release, ev, tc.onlyIfOpen2)
+			waitForStatementLockWaiters(t, ctx, s, "ClaimAlertEventPayload", 2, done1, done2)
+			mustCommit(t, holder)
 
-	r1, r2 := <-res1, <-res2
-	if r1.err != nil || r2.err != nil {
-		t.Fatalf("fan-outs returned errors %v, %v", r1.err, r2.err)
+			r1, r2 := <-res1, <-res2
+			if r1.err != nil || r2.err != nil {
+				t.Fatalf("fan-outs returned errors %v, %v", r1.err, r2.err)
+			}
+			if r1.val == r2.val {
+				t.Errorf("fan-outs (onlyIfOpen %v, %v) returned %v and %v, want exactly one true",
+					tc.onlyIfOpen1, tc.onlyIfOpen2, r1.val, r2.val)
+			}
+			for _, ch := range f.channels {
+				assertAlertBatch(t, s, f.ruleID, ch, []json.RawMessage{p}, "after concurrent fan-outs")
+			}
+			assertOwed(t, s, ev, nil, "event after concurrent fan-outs")
+		})
 	}
-	if r1.val == r2.val {
-		t.Errorf("fan-outs returned %v and %v, want exactly one true", r1.val, r2.val)
-	}
-	for _, ch := range f.channels {
-		assertAlertBatch(t, s, f.ruleID, ch, []json.RawMessage{p}, "after concurrent fan-outs")
-	}
-	assertOwed(t, s, ev, nil, "event after concurrent fan-outs")
 }
 
 // TestFanOutAlertEvent_SecondClaimWritesAfterFirstRollsBack holds claim A after its claim,

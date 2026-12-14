@@ -540,15 +540,21 @@ func TestLateBinding_RenamedCVEReachesBatch(t *testing.T) {
 	}
 }
 
+// TestEvaluate_SkipsCVERenamedAfterCandidateRead renames a matching record to its CVE ID
+// after the batch evaluation's candidate read and before it records any event: nothing
+// is recorded or sent under the old ID. Another matching CVE of the same candidate read
+// (the control) is recorded and sent.
 func TestEvaluate_SkipsCVERenamedAfterCandidateRead(t *testing.T) {
 	tdb := testutil.NewTestDB(t)
 	ctx := context.Background()
-	const native, cve = "GHSA-late-racing", "CVE-2026-40004"
-	if err := merge.Ingest(ctx, tdb.Store, kevPatch(native, native), "osv"); err != nil {
-		t.Fatalf("merge.Ingest: %v", err)
+	const native, cve, control = "GHSA-late-racing", "CVE-2026-40004", "CVE-2026-40014"
+	for _, p := range []feed.CanonicalPatch{kevPatch(native, native), kevPatch(control, "KEV-"+control)} {
+		if err := merge.Ingest(ctx, tdb.Store, p, "osv"); err != nil {
+			t.Fatalf("merge.Ingest: %v", err)
+		}
 	}
 	f := newCVEListFixture(t, ctx, tdb, kevCondition)
-	f.push(t, ctx, native, cve)
+	f.push(t, ctx, native, cve, control)
 
 	// The late-binding promotion runs after the candidate query, before any event is inserted.
 	rules := &candidateReadHookStore{AlertRuleStore: tdb.AppStore, afterCandidateRead: func() {
@@ -568,6 +574,12 @@ func TestEvaluate_SkipsCVERenamedAfterCandidateRead(t *testing.T) {
 	}
 	if n := f.fanouts(native); n != 0 {
 		t.Errorf("%d notifications for a renamed CVE", n)
+	}
+	if n := countAlertEvents(t, f.db, f.rule.ID, control); n != 1 {
+		t.Errorf("%d events for the control %s, want 1", n, control)
+	}
+	if n := f.fanouts(control); n != 1 {
+		t.Errorf("%d notifications for the control %s, want 1", n, control)
 	}
 }
 

@@ -749,6 +749,76 @@ func TestRecovery_UnsuspendedOrgBehindCursorRecoveredNextTraversal(t *testing.T)
 	assertRecovered(t, s, ctx, e3, "after pass 4")
 }
 
+// TestRecovery_SupersededWhileSuspendedBehindCursor suspends org X, which owns the two
+// oldest events, so the traversal's cursor passes them. While X is suspended, the CVE of
+// the oldest event changes, and a fire of its rule at the new, current hash is suppressed
+// and retires the older payload. After unsuspend the traversal goes on from its cursor,
+// and the next traversal sends X's other event (the control) and nothing for the
+// superseded one.
+func TestRecovery_SupersededWhileSuspendedBehindCursor(t *testing.T) {
+	t.Parallel()
+	s := testutil.NewTestDB(t)
+	ctx := context.Background()
+
+	anchor := databaseNow(t, s, ctx)
+	orgX := s.MustCreateOrg(t, ctx, "TraversalSupersededOrgX")
+	orgY := s.MustCreateOrg(t, ctx, "TraversalSupersededOrgY")
+	r1, c1 := newBoundRule(t, s, ctx, orgX.ID, "TraversalSupersededR1")
+	rCtl, cCtl := newBoundRule(t, s, ctx, orgX.ID, "TraversalSupersededControl")
+	r2, c2 := newBoundRule(t, s, ctx, orgY.ID, "TraversalSupersededR2")
+	const supersededCVE = "CVE-2025-0461"
+	superseded := recordOwedFire(t, s, ctx, orgX.ID, r1, c1, supersededCVE, anchor.Add(-61*time.Minute))
+	control := recordOwedFire(t, s, ctx, orgX.ID, rCtl, cCtl, "CVE-2025-0462", anchor.Add(-60*time.Minute))
+	e2 := recordOwedFire(t, s, ctx, orgY.ID, r2, c2, "CVE-2025-0463", anchor.Add(-59*time.Minute))
+	setOrgSuspended(t, s, orgX.ID, true)
+
+	w, _ := newRecoveryWorker(t, s, 0)
+	notify.SetRecoveryPageSize(w, 1)
+
+	logs := runRecoveryPass(ctx, w)
+	assertNoErrorLogged(t, logs)
+	assertStillOwed(t, s, ctx, superseded, "after pass 1")
+	assertStillOwed(t, s, ctx, control, "after pass 1")
+	assertRecovered(t, s, ctx, e2, "after pass 1")
+	assertTraversalAt(t, w, e2, "after pass 1")
+
+	// While X is suspended, the CVE changes and the rule fires at its new, current hash.
+	// The fire is suppressed and retires the older payload.
+	olderHash := mustCurrentHash(t, s, ctx, supersededCVE)
+	ingestCVE(t, s, ctx, supersededCVE, "Analyzed", 5.0, false)
+	currentHash := mustCurrentHash(t, s, ctx, supersededCVE)
+	if currentHash == olderHash {
+		t.Fatalf("material_hash did not change with the CVSS score: %s", currentHash)
+	}
+	newID, suppressed, err := s.RecordAlertEvent(ctx, orgX.ID, r1, supersededCVE, currentHash, mustSnapshotPayload(t, s, ctx, supersededCVE))
+	if err != nil || newID == uuid.Nil || newID == superseded.id || !suppressed {
+		t.Fatalf("RecordAlertEvent at the current hash = %v, suppressed %v, %v; want a new suppressed event", newID, suppressed, err)
+	}
+	if p := storedFanoutPayload(t, s, ctx, superseded.id); p != nil {
+		t.Errorf("superseded event %s still owes payload %s after the fire at the current hash, want null", superseded.id, p)
+	}
+	setOrgSuspended(t, s, orgX.ID, false)
+
+	logs = runRecoveryPass(ctx, w)
+	assertNoErrorLogged(t, logs)
+	assertStillOwed(t, s, ctx, control, "after pass 2")
+	assertTraversalInactive(t, w, "after pass 2")
+
+	logs = runRecoveryPass(ctx, w)
+	assertNoErrorLogged(t, logs)
+	assertRecovered(t, s, ctx, control, "after pass 3")
+	assertTraversalAt(t, w, control, "after pass 3")
+
+	logs = runRecoveryPass(ctx, w)
+	assertNoErrorLogged(t, logs)
+	assertTraversalInactive(t, w, "after pass 4")
+	if n := ruleDeliveryCount(t, s, ctx, r1); n != 0 {
+		t.Errorf("rule of the superseded event has %d deliveries after pass 4, want none", n)
+	}
+	assertRecovered(t, s, ctx, control, "after pass 4")
+	assertRecovered(t, s, ctx, e2, "after pass 4")
+}
+
 // TestRecovery_KeepsBoundForWholeTraversal gives the first traversal a bound an hour
 // before the database's now(), and later traversals the store's bound. Events that fired
 // between the two bounds are left to the next traversal, so a traversal ends even while

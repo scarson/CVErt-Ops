@@ -40,6 +40,20 @@ func CVEIDsFor(advisoryID string) []string {
 	return []string{}
 }
 
+// MatchesTarget reports whether an advisory record answers a request's target:
+// its ID is the target, or the CVE its ID names (CVEIDsFor) is. Both compare
+// exactly; a feed's native alias for a record stored under another ID does not
+// match.
+func MatchesTarget(advisoryID, target string) bool {
+	return advisoryID == target || slices.Contains(CVEIDsFor(advisoryID), target)
+}
+
+// MaxTargetRecords is the most records one item can hold that match one target:
+// the record stored under the target's own ID, and, for a CVE ID, the per-CVE
+// distro tracker record of each prefix that names it. An item groups its rows
+// by advisory ID, so each ID is one record.
+func MaxTargetRecords() int { return len(distroCVEPrefixes) + 1 }
+
 // TrackerIDsFor returns the IDs of the per-CVE distro tracker records that name a
 // CVE, as DEBIAN-CVE-2024-7347 names CVE-2024-7347. Those records are stored under
 // their own IDs, so a reader of a CVE's distro data reads them too. Any ID that is

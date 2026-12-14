@@ -49,7 +49,15 @@ func Evaluate(ctx context.Context, items []Item, data Candidates, feeds map[stri
 // above which an affected advisory is epss_high.
 func EvaluateWithLimits(ctx context.Context, items []Item, data Candidates, feeds map[string]FeedStatus,
 	enrichment map[string]CVEEnrichment, limits Limits, epssThreshold float64) (Results, error) {
-	return evaluateItems(newWorkMeter(ctx), items, data, feeds, enrichment, limits, epssThreshold)
+	return EvaluateWithTarget(ctx, items, data, feeds, enrichment, limits, epssThreshold, "")
+}
+
+// EvaluateWithTarget is EvaluateWithLimits for a request that names a target
+// advisory or CVE ID: every result then carries a Target with the records that
+// match it. An empty targetID names none, and no result carries a Target.
+func EvaluateWithTarget(ctx context.Context, items []Item, data Candidates, feeds map[string]FeedStatus,
+	enrichment map[string]CVEEnrichment, limits Limits, epssThreshold float64, targetID string) (Results, error) {
+	return evaluateItems(newWorkMeter(ctx), items, data, feeds, enrichment, limits, epssThreshold, targetID)
 }
 
 // itemIdentity is what makes two items the same question: the parsed package or
@@ -61,7 +69,7 @@ type itemIdentity struct {
 }
 
 func evaluateItems(m *workMeter, items []Item, data Candidates, feeds map[string]FeedStatus,
-	enrichment map[string]CVEEnrichment, limits Limits, epssThreshold float64) (Results, error) {
+	enrichment map[string]CVEEnrichment, limits Limits, epssThreshold float64, targetID string) (Results, error) {
 	keys, uses := keysWithUses(items)
 	if !candidatesMatch(keys, data) {
 		return Results{}, errCandidatesMismatch
@@ -80,7 +88,7 @@ func evaluateItems(m *workMeter, items []Item, data Candidates, feeds map[string
 		identity := identityOf(item)
 		res, seen := evaluated[identity]
 		if item.Error != nil || !seen {
-			res = evaluateItem(m, item, uses[i], data, feeds, enrichment, limits, epssThreshold)
+			res = evaluateItem(m, item, uses[i], data, feeds, enrichment, limits, epssThreshold, targetID)
 			if err := m.Err(); err != nil {
 				return Results{}, err
 			}
@@ -270,12 +278,17 @@ func cnaRowIdentity(row CNARow) string {
 }
 
 // evaluateItem answers one item. Its priority is taken from every advisory it
-// lists before the listing is cut to maxListedAdvisories. The caller discards
-// the result when m.Err is non-nil afterwards.
+// lists before the listing is cut to maxListedAdvisories. A non-empty targetID
+// gives the result a Target. The caller discards the result when m.Err is
+// non-nil afterwards.
 func evaluateItem(m *workMeter, item Item, use itemKeys, data Candidates, feeds map[string]FeedStatus,
-	enrichment map[string]CVEEnrichment, limits Limits, epssThreshold float64) ItemResult {
+	enrichment map[string]CVEEnrichment, limits Limits, epssThreshold float64, targetID string) ItemResult {
 	res := ItemResult{Advisories: []Advisory{}, Warnings: []string{}}
 	res.Counts.CannotEvaluateByReason = map[Reason]int{}
+	if targetID != "" {
+		// Not evaluated until every candidate row of the item is grouped.
+		res.Target = &Target{ID: targetID, Records: []TargetRecord{}}
+	}
 	if item.Error != nil {
 		res.Status, res.Error = StatusInvalid, item.Error
 		return res
@@ -291,7 +304,11 @@ func evaluateItem(m *workMeter, item Item, use itemKeys, data Candidates, feeds 
 		return res
 	}
 	rows := rowsOf(use, data)
+	if res.Target != nil {
+		res.Target.Evaluated = true
+	}
 
+	// IDs are visited in order, so target records are added in advisory ID order.
 	cveIDs := make([]string, 0, len(rows.advisories))
 	for id := range rows.advisories {
 		cveIDs = append(cveIDs, id)
@@ -302,6 +319,7 @@ func evaluateItem(m *workMeter, item Item, use itemKeys, data Candidates, feeds 
 		a := rows.advisories[id]
 		if a.retracted {
 			res.Counts.Retracted++
+			res.Target.add(id, DispositionRetracted, nil)
 			continue
 		}
 		adv, out := evaluateAdvisory(m, item, id, a, enrichment, limits, epssThreshold)
@@ -309,16 +327,20 @@ func evaluateItem(m *workMeter, item Item, use itemKeys, data Candidates, feeds 
 			return res
 		}
 		t.add(out)
+		disposition := DispositionCannotEvaluate
 		switch out.Verdict {
 		case Affected:
 			res.Counts.Affected++
+			disposition = DispositionAffected
 		case NotAffected:
 			res.Counts.NotAffected++
+			res.Target.add(id, DispositionNotAffected, nil)
 			continue
 		default:
 			res.Counts.CannotEvaluate++
 			res.Counts.CannotEvaluateByReason[out.Reason]++
 		}
+		res.Target.add(id, disposition, &adv)
 		res.Advisories = append(res.Advisories, adv)
 	}
 
@@ -333,6 +355,23 @@ func evaluateItem(m *workMeter, item Item, use itemKeys, data Candidates, feeds 
 	}
 	setStatus(&res, item, rows, t)
 	return res
+}
+
+// add records the grouped record id with the outcome the evaluator computed for
+// it, when the record matches the target. listed is the record's listed form,
+// whose reason, fix and priority the record copies; it is nil for a retracted or
+// not-affected record, which is never listed. add does nothing on a nil Target,
+// which no target was requested for.
+func (t *Target) add(id, disposition string, listed *Advisory) {
+	if t == nil || !MatchesTarget(id, t.ID) {
+		return
+	}
+	rec := TargetRecord{AdvisoryID: id, CVEIDs: CVEIDsFor(id), Disposition: disposition}
+	if listed != nil {
+		rec.Reason, rec.FixedVersion, rec.FixMajor = listed.Reason, listed.FixedVersion, listed.FixMajor
+		rec.FixEcosystem, rec.Priority = listed.FixEcosystem, listed.Priority
+	}
+	t.Records = append(t.Records, rec)
 }
 
 // itemTally is what an item's advisories say beyond their counts, for its

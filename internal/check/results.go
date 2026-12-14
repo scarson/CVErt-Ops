@@ -58,6 +58,45 @@ type ItemResult struct {
 	AdvisoriesTruncated bool       `json:"advisories_truncated"`
 	Warnings            []string   `json:"warnings"`
 	Error               *ItemError `json:"error"`
+	// Target is set on every result when the request named a target, and on
+	// none otherwise.
+	Target *Target `json:"target,omitempty"`
+}
+
+// The target record dispositions: the outcome the evaluator computed for one
+// grouped advisory record.
+const (
+	DispositionAffected       = "affected"
+	DispositionNotAffected    = "not_affected"
+	DispositionCannotEvaluate = "cannot_evaluate"
+	DispositionRetracted      = "retracted"
+)
+
+// Target is what an item's candidate rows hold for the requested advisory or
+// CVE ID. Evaluated is true only when every candidate row of the item was read
+// and grouped; Records is then every grouped record whose advisory ID is the
+// target or names it as its CVE (CVEIDsFor), in advisory ID order, and is
+// empty otherwise. Records is never nil.
+type Target struct {
+	ID        string         `json:"id"`
+	Evaluated bool           `json:"evaluated"`
+	Records   []TargetRecord `json:"records"`
+}
+
+// TargetRecord is one grouped advisory record that matches the target, with
+// the outcome the evaluator computed for it. Reason and the fix and priority
+// members are those of the record's listed form (Advisory), whether or not the
+// listing holds it; a retracted or not-affected record has no listed form, so
+// they are nil.
+type TargetRecord struct {
+	AdvisoryID   string   `json:"advisory_id"`
+	CVEIDs       []string `json:"cve_ids"`
+	Disposition  string   `json:"disposition"`
+	Reason       *Reason  `json:"reason"`
+	FixedVersion *string  `json:"fixed_version"`
+	FixMajor     *string  `json:"fix_major"`
+	FixEcosystem *string  `json:"fix_ecosystem"`
+	Priority     *string  `json:"priority"`
 }
 
 // Component is what an item was checked as: a package (ecosystem and name) or a

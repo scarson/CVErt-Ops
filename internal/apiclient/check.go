@@ -85,6 +85,21 @@ type UnansweredItem struct {
 // whenever the run started, together with the error that stopped it, if any.
 // Request-level options are sent unchanged on every batch. Empty input is
 // refused.
+//
+// When req names a TargetId, every accepted result carries Target, checked
+// against the rest of its result (targetFault), and a result without one is
+// refused; when it names none, a result that carries the member, even as
+// null, is refused. What a caller may conclude from a block: a record's
+// Disposition is that one advisory record's outcome, and only the item's
+// Status not_affected clears the version, so a not_affected record does not.
+// Evaluated true with no record means no matching record among the item's
+// candidate rows: it does not say the advisory exists or that the component is
+// safe, and it says nothing about feed completeness (DataComplete does).
+// Evaluated false (an invalid item, or one over its candidate limit) says
+// nothing. Matching is on the stored advisory ID and the CVE that ID names,
+// never a feed's alias. A Disposition the client does not know is kept as
+// received and listed in Unsupported. docs/agents.md, section 3, "Asking
+// about one advisory", has the rest.
 func (c *Client) CheckComponents(exec *Execution, orgID openapi_types.UUID, req gen.CheckRequest) (*CheckRun, error) {
 	if exec == nil || exec.ctx == nil {
 		return nil, &InputError{Operation: OpCheckComponents, Field: "execution", Reason: "is nil: build one with NewExecution"}
@@ -113,34 +128,34 @@ const (
 	itemUnanswered
 )
 
-// checkRunner holds one batched check's state.
+// checkRunner holds one batched check's state. head and tail are the request
+// body around its items (checkEnvelope); envelope is their combined length.
 type checkRunner struct {
-	c        *Client
-	exec     *Execution
-	orgID    openapi_types.UUID
-	req      gen.CheckRequest
-	envelope []byte
-	encoded  [][]byte
-	state    []itemState
-	sent     []bool
-	run      CheckRun
-	merge    checkMerge
+	c          *Client
+	exec       *Execution
+	orgID      openapi_types.UUID
+	req        gen.CheckRequest
+	head, tail []byte
+	envelope   int
+	encoded    [][]byte
+	state      []itemState
+	sent       []bool
+	run        CheckRun
+	merge      checkMerge
 }
 
 func newCheckRunner(c *Client, exec *Execution, orgID openapi_types.UUID, req gen.CheckRequest) (*checkRunner, error) {
-	env := req
-	env.Items = []gen.CheckItem{}
-	envBytes, err := json.Marshal(env)
+	head, tail, err := checkEnvelope(req)
 	if err != nil {
 		return nil, err
 	}
 	r := &checkRunner{
 		c: c, exec: exec, orgID: orgID, req: req,
-		envelope: envBytes,
-		encoded:  make([][]byte, len(req.Items)),
-		state:    make([]itemState, len(req.Items)),
-		sent:     make([]bool, len(req.Items)),
-		merge:    newCheckMerge(),
+		head: head, tail: tail, envelope: len(head) + len(tail),
+		encoded: make([][]byte, len(req.Items)),
+		state:   make([]itemState, len(req.Items)),
+		sent:    make([]bool, len(req.Items)),
+		merge:   newCheckMerge(),
 	}
 	for i, item := range req.Items {
 		if r.encoded[i], err = json.Marshal(item); err != nil {
@@ -150,15 +165,48 @@ func newCheckRunner(c *Client, exec *Execution, orgID openapi_types.UUID, req ge
 	return r, nil
 }
 
+// checkEnvelope returns the request body of req around its items: head opens
+// the items member, which comes first, and tail closes it and holds every
+// other member of req as json.Marshal encodes it, escaping included, except a
+// null one: the generated TargetId has no omitempty, because target_id is
+// nullable, and null means the same as absent. A body is head, the encoded
+// items joined by commas, and tail, so its length is known before it is built.
+func checkEnvelope(req gen.CheckRequest) (head, tail []byte, err error) {
+	req.Items = []gen.CheckItem{}
+	raw, err := json.Marshal(req)
+	if err != nil {
+		return nil, nil, err
+	}
+	var members map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &members); err != nil {
+		return nil, nil, err
+	}
+	delete(members, "items")
+	for name, value := range members {
+		if string(value) == "null" {
+			delete(members, name)
+		}
+	}
+	head, tail = []byte(`{"items":[`), []byte(`]}`)
+	if len(members) == 0 {
+		return head, tail, nil
+	}
+	options, err := json.Marshal(members) // an object, its members in name order
+	if err != nil {
+		return nil, nil, err
+	}
+	return head, append([]byte(`],`), options[1:]...), nil
+}
+
 // batches cuts the items, in order, into batches of at most
 // MaxCheckBatchItems items and MaxCheckBatchBytes encoded bytes. An item too
 // large for a request of its own is left unanswered and in no batch.
 func (r *checkRunner) batches() [][]int {
 	var out [][]int
 	var cur []int
-	size := len(r.envelope)
+	size := r.envelope
 	for i, enc := range r.encoded {
-		if len(r.envelope)+len(enc) > MaxCheckBatchBytes {
+		if r.envelope+len(enc) > MaxCheckBatchBytes {
 			r.leave([]int{i}, &InputError{Operation: OpCheckComponents, Field: fmt.Sprintf("items[%d]", i),
 				Reason: fmt.Sprintf("alone is larger than the %d-byte request bound", MaxCheckBatchBytes)})
 			continue
@@ -169,7 +217,7 @@ func (r *checkRunner) batches() [][]int {
 		}
 		if len(cur) == MaxCheckBatchItems || size+add > MaxCheckBatchBytes {
 			out = append(out, cur)
-			cur, size, add = nil, len(r.envelope), len(enc)
+			cur, size, add = nil, r.envelope, len(enc)
 		}
 		cur = append(cur, i)
 		size += add
@@ -180,20 +228,19 @@ func (r *checkRunner) batches() [][]int {
 	return out
 }
 
-// encode builds the request body for the items at idx: the envelope, whose
-// items member is last and empty, with the encoded items placed between its
-// brackets. Its length is len(envelope) + the items' lengths + the commas.
+// encode builds the request body for the items at idx: the encoded items
+// between the envelope's head and tail. Its length is r.envelope + the items'
+// lengths + the commas.
 func (r *checkRunner) encode(idx []int) []byte {
 	var b bytes.Buffer
-	head, tail := r.envelope[:len(r.envelope)-2], r.envelope[len(r.envelope)-2:]
-	b.Write(head)
+	b.Write(r.head)
 	for k, i := range idx {
 		if k > 0 {
 			b.WriteByte(',')
 		}
 		b.Write(r.encoded[i])
 	}
-	b.Write(tail)
+	b.Write(r.tail)
 	return b.Bytes()
 }
 
@@ -280,7 +327,11 @@ func (r *checkRunner) accept(idx []int, resp *response) error {
 	// entries than the server ever sends. Decoding runs after the
 	// attempt's context has ended: it is bounded by the body's size limit, and
 	// encoding/json does not observe a context, so a deadline could not stop it.
-	shape := shapeCheck{rules: checkRules, itemArray: "results", itemKey: "index", maxItems: len(idx), arrayLimits: checkArrayLimits}
+	shape := shapeCheck{rules: checkRules, itemArray: "results", itemKey: "index", maxItems: len(idx), arrayLimits: checkArrayLimits,
+		noNullEntries: checkNoNullEntries}
+	if r.req.TargetId == nil {
+		shape.absent = map[string][]string{"results[]": {"target"}}
+	}
 	if err := shape.walk(resp.body); err != nil {
 		return invalid(err)
 	}
@@ -325,6 +376,9 @@ func (r *checkRunner) accept(idx []int, resp *response) error {
 		fault := shape.itemFaults[pos]
 		if fault == nil {
 			fault = contradiction(res)
+		}
+		if fault == nil && r.req.TargetId != nil {
+			fault = targetFault(res, *r.req.TargetId)
 		}
 		if fault != nil {
 			cause := invalid(fmt.Errorf("results[%d]: %w", pos, fault))
@@ -400,11 +454,31 @@ const (
 	maxMatchedRangesPerAdvisory = 20
 )
 
+// checkTrackerPrefixes are the prefixes of the per-CVE distro tracker records,
+// whose ID names the CVE inside it, as UBUNTU-CVE-2026-109618 names
+// CVE-2026-109618. They are copied from distroCVEPrefixes in
+// internal/check/advisory.go, which the client cannot import;
+// TestCheckTrackerPrefixesMatchServer reads them from that file and fails when
+// the copy differs.
+var checkTrackerPrefixes = []string{"UBUNTU-", "DEBIAN-", "ALPINE-", "BELL-"}
+
 // checkArrayLimits bound the nested lists of a check answer in the shape
-// pass, before anything is decoded.
+// pass, before anything is decoded. A target block holds at most the record
+// stored under the target's own ID and one tracker record per prefix that
+// names it; TestCheckTargetRecordsLimitMatchesSpec compares that bound with
+// the maxItems openapi.json declares.
 var checkArrayLimits = map[string]int{
 	"results[].advisories":                  maxAdvisoriesPerItem,
 	"results[].advisories[].matched_ranges": maxMatchedRangesPerAdvisory,
+	"results[].target.records":              len(checkTrackerPrefixes) + 1,
+}
+
+// checkNoNullEntries are the string arrays of a check answer that the wrapper
+// compares between a listed advisory and its target record, where a null entry
+// would decode to "" and hide a difference on the wire.
+var checkNoNullEntries = map[string]bool{
+	"results[].advisories[].cve_ids":     true,
+	"results[].target.records[].cve_ids": true,
 }
 
 // checkRules are the members a check answer must have, as openapi.json
@@ -419,7 +493,12 @@ var checkRules = map[string]objectRule{
 	"feeds[]": {schema: "CheckFeedStatus", required: []string{"name", "complete", "last_success_at"}, nullable: []string{"last_success_at"}},
 	"results[]": {schema: "CheckItemResult",
 		required: []string{"index", "id", "status", "reason", "priority", "component", "data_complete", "counts", "advisories", "advisories_truncated", "warnings", "error"},
-		nullable: []string{"id", "reason", "priority", "component", "error"}},
+		nullable: []string{"id", "reason", "priority", "component", "error"},
+		optional: []string{"target"}},
+	"results[].target": {schema: "CheckTarget", required: []string{"id", "evaluated", "records"}},
+	"results[].target.records[]": {schema: "CheckTargetRecord",
+		required: []string{"advisory_id", "cve_ids", "disposition", "reason", "fixed_version", "fix_major", "fix_ecosystem", "priority"},
+		nullable: []string{"reason", "fixed_version", "fix_major", "fix_ecosystem", "priority"}},
 	"results[].counts": {schema: "CheckCounts", required: []string{"affected", "cannot_evaluate", "not_affected", "retracted", "cannot_evaluate_by_reason"}},
 	"results[].component": {schema: "CheckComponent", required: []string{"kind", "version"},
 		optional: []string{"ecosystem", "name", "part", "product", "vendor"}},
@@ -491,6 +570,247 @@ func contradiction(res gen.CheckItemResult) error {
 		return fmt.Errorf("%s with a priority", res.Status)
 	case res.Error != nil:
 		return fmt.Errorf("%s with an item error", res.Status)
+	}
+	return nil
+}
+
+// trackerCVE returns the CVE an advisory ID names, by the derivation of
+// CVEIDsFor in internal/check/advisory.go: a CVE ID names itself, and a tracker
+// ID (checkTrackerPrefixes) names the CVE inside it. known is false for an ID
+// of any other form, whose CVEs the client does not derive.
+func trackerCVE(advisoryID string) (cve string, known bool) {
+	if strings.HasPrefix(advisoryID, "CVE-") {
+		return advisoryID, true
+	}
+	for _, prefix := range checkTrackerPrefixes {
+		if cve, ok := strings.CutPrefix(advisoryID, prefix); ok && strings.HasPrefix(cve, "CVE-") {
+			return cve, true
+		}
+	}
+	return "", false
+}
+
+// cveIDsFault returns why cve_ids differ from the CVE an advisory ID of a known
+// form names, or nil.
+func cveIDsFault(what, advisoryID string, cveIDs []string) error {
+	cve, known := trackerCVE(advisoryID)
+	if known && !slices.Equal(cveIDs, []string{cve}) {
+		return fmt.Errorf("%s %s has cve_ids %v; its ID names [%s]", what, advisoryID, cveIDs, cve)
+	}
+	return nil
+}
+
+// sameText reports whether two nullable enum or string members hold the same
+// value, or are both null.
+func sameText[A, B ~string](a *A, b *B) bool {
+	if a == nil || b == nil {
+		return a == nil && b == nil
+	}
+	return string(*a) == string(*b)
+}
+
+// listedDiffers returns the first member a target record and the listed
+// advisory with its ID both carry and disagree on, or "". A verdict and a
+// disposition are compared as received, so a value the client does not know
+// agrees only with the same value.
+func listedDiffers(rec gen.CheckTargetRecord, a gen.CheckAdvisory) string {
+	switch {
+	case string(rec.Disposition) != string(a.Verdict):
+		return "disposition " + string(rec.Disposition) + " against verdict " + string(a.Verdict)
+	case !slices.Equal(rec.CveIds, a.CveIds):
+		return "cve_ids"
+	case !sameText(rec.Reason, a.Reason):
+		return "reason"
+	case !sameText(rec.FixedVersion, a.FixedVersion):
+		return "fixed_version"
+	case !sameText(rec.FixMajor, a.FixMajor):
+		return "fix_major"
+	case !sameText(rec.FixEcosystem, a.FixEcosystem):
+		return "fix_ecosystem"
+	case !sameText(rec.Priority, a.Priority):
+		return "priority"
+	}
+	return ""
+}
+
+// carried returns the first of names, members of a target record that hold a
+// reason, a fix or a priority, that rec does not leave null, or "".
+func carried(rec gen.CheckTargetRecord, names ...string) string {
+	set := map[string]bool{"reason": rec.Reason != nil, "fixed_version": rec.FixedVersion != nil, "fix_major": rec.FixMajor != nil,
+		"fix_ecosystem": rec.FixEcosystem != nil, "priority": rec.Priority != nil}
+	for _, name := range names {
+		if set[name] {
+			return name
+		}
+	}
+	return ""
+}
+
+// targetFault returns why the target block of a result to a run that asked for
+// target states what the server cannot produce, or nil. Each rule follows
+// internal/check/evaluate.go:
+//   - evaluateItem gives the result its Target before its first return, with ID
+//     the request's target_id and Records an empty, non-nil list, so the block
+//     is present, names the target and holds a list;
+//   - Evaluated is set only after the returns for an invalid item (item.Error)
+//     and for an item over its candidate limit (overItemLimit, the only source
+//     of too_many_candidates, whatever status the answer shows), and records
+//     are added only in the loop after it, so an unevaluated block holds no
+//     record and those items are never evaluated; an item with an error takes
+//     the first of those returns, so it is never evaluated either; and since
+//     those two returns are the only ones before Evaluated is set, an
+//     unevaluated block comes only with status invalid, or with status
+//     cannot_evaluate and reason too_many_candidates (an unknown status is
+//     not judged);
+//   - the loop visits each grouped advisory ID once (rows.advisories is keyed
+//     by it), and Target.add records it only when MatchesTarget holds, so no
+//     record repeats, no advisory is listed twice, and each record names the
+//     target as its ID or among its cve_ids;
+//   - Target.add uses CVEIDsFor for cve_ids, and evaluateAdvisory uses it for a
+//     listed advisory, so a CVE or tracker ID's cve_ids are the CVE it names;
+//   - each Target.add sits beside the count increment of its outcome
+//     (Retracted, NotAffected, Affected, CannotEvaluate), and a cannot_evaluate
+//     record's beside CannotEvaluateByReason[out.Reason], the reason its
+//     listed form carries, so no disposition, and no reason of a
+//     cannot_evaluate record, has more records than its count;
+//   - evaluateAdvisory sets a fix (PickFix, fixEcosystem) only in its
+//     Affected branch and a reason only outside it, and advisoryPriority
+//     returns a tier for every affected advisory and nil for any other, so
+//     an affected record has no reason and has a priority, and a
+//     cannot_evaluate record has no fix and no priority, listed or cut;
+//   - setStatus's first rule makes an item with an affected record affected;
+//   - every listed advisory passes through Target.add with the same ID and its
+//     own Advisory value, whose members the record copies, so a listed advisory
+//     that names the target is a record and the two agree, the verdict and the
+//     disposition included (compared as received, known or not);
+//   - the listing is cut only past maxListedAdvisories, setting
+//     AdvisoriesTruncated, so an affected or cannot_evaluate record is listed
+//     unless the listing was cut;
+//   - a retracted or not_affected record is added with no listed form (the
+//     loop skips both before an advisory is listed), so it is not listed and
+//     its reason, fix and priority members are null.
+//
+// A disposition the client does not know is kept, and the rules that read a
+// disposition's meaning skip it; it still agrees with a listed verdict only
+// when the two are the same value.
+func targetFault(res gen.CheckItemResult, target string) error {
+	for i, a := range res.Advisories {
+		if err := cveIDsFault(fmt.Sprintf("advisories[%d]", i), a.AdvisoryId, a.CveIds); err != nil {
+			return err
+		}
+	}
+	tb := res.Target
+	switch {
+	case tb == nil:
+		return errors.New("target is missing or null, and the request asked for one")
+	case tb.Id != target:
+		return fmt.Errorf("target.id %q is not the requested %q", tb.Id, target)
+	case tb.Records == nil:
+		return errors.New("target.records is null")
+	case !tb.Evaluated && len(tb.Records) > 0:
+		return errors.New("target is not evaluated but holds records")
+	}
+	tooMany := res.Reason != nil && *res.Reason == gen.CheckItemResultReasonTooManyCandidates
+	if tb.Evaluated && (res.Status == gen.CheckItemResultStatusInvalid || tooMany) {
+		return fmt.Errorf("target is evaluated on an item with status %s whose candidates are not read", res.Status)
+	}
+	if tb.Evaluated && res.Error != nil {
+		return errors.New("target is evaluated on an item with an error")
+	}
+	notRead := res.Status == gen.CheckItemResultStatusInvalid || res.Status == gen.CheckItemResultStatusCannotEvaluate && tooMany
+	if !tb.Evaluated && res.Status.Valid() && !notRead {
+		return fmt.Errorf("target is not evaluated on an item with status %s, whose candidates were read", res.Status)
+	}
+
+	listed := make(map[string]gen.CheckAdvisory, len(res.Advisories))
+	for i, a := range res.Advisories {
+		if _, dup := listed[a.AdvisoryId]; dup {
+			return fmt.Errorf("advisories[%d] %s is listed twice", i, a.AdvisoryId)
+		}
+		listed[a.AdvisoryId] = a
+	}
+	seen := map[string]bool{}
+	perDisposition := map[gen.CheckTargetRecordDisposition]int64{}
+	perReason := map[string]int64{} // known cannot_evaluate records, by reason
+	for j, rec := range tb.Records {
+		at := fmt.Sprintf("target.records[%d] %s", j, rec.AdvisoryId)
+		if seen[rec.AdvisoryId] {
+			return fmt.Errorf("%s is repeated", at)
+		}
+		seen[rec.AdvisoryId] = true
+		if rec.AdvisoryId != target && !slices.Contains(rec.CveIds, target) {
+			return fmt.Errorf("%s names neither the target nor it among its cve_ids", at)
+		}
+		if err := cveIDsFault(fmt.Sprintf("target.records[%d]", j), rec.AdvisoryId, rec.CveIds); err != nil {
+			return err
+		}
+		a, isListed := listed[rec.AdvisoryId]
+		if isListed {
+			if member := listedDiffers(rec, a); member != "" {
+				return fmt.Errorf("%s differs from its listed advisory in %s", at, member)
+			}
+		}
+		if rec.Disposition.Valid() {
+			perDisposition[rec.Disposition]++
+		}
+		switch rec.Disposition {
+		case gen.CheckTargetRecordDispositionAffected, gen.CheckTargetRecordDispositionCannotEvaluate:
+			if !isListed && !res.AdvisoriesTruncated {
+				return fmt.Errorf("%s is %s but is not listed, and the listing is not truncated", at, rec.Disposition)
+			}
+		case gen.CheckTargetRecordDispositionNotAffected, gen.CheckTargetRecordDispositionRetracted:
+			if isListed {
+				return fmt.Errorf("%s is %s but is listed", at, rec.Disposition)
+			}
+		}
+		// The members each known disposition leaves null, also for a record cut
+		// from the listing.
+		var mustBeNull []string
+		switch rec.Disposition {
+		case gen.CheckTargetRecordDispositionAffected:
+			mustBeNull = []string{"reason"}
+			if rec.Priority == nil {
+				return fmt.Errorf("%s is affected and has no priority", at)
+			}
+		case gen.CheckTargetRecordDispositionCannotEvaluate:
+			mustBeNull = []string{"fixed_version", "fix_major", "fix_ecosystem", "priority"}
+			if rec.Reason != nil {
+				perReason[string(*rec.Reason)]++
+			}
+		case gen.CheckTargetRecordDispositionNotAffected, gen.CheckTargetRecordDispositionRetracted:
+			mustBeNull = []string{"reason", "fixed_version", "fix_major", "fix_ecosystem", "priority"}
+		}
+		if member := carried(rec, mustBeNull...); member != "" {
+			return fmt.Errorf("%s is %s and carries %s", at, rec.Disposition, member)
+		}
+		if rec.Disposition == gen.CheckTargetRecordDispositionAffected && res.Status != gen.CheckItemResultStatusAffected {
+			return fmt.Errorf("%s is an affected record on an item with status %s", at, res.Status)
+		}
+	}
+	for disposition, count := range map[gen.CheckTargetRecordDisposition]int64{
+		gen.CheckTargetRecordDispositionAffected:       res.Counts.Affected,
+		gen.CheckTargetRecordDispositionNotAffected:    res.Counts.NotAffected,
+		gen.CheckTargetRecordDispositionCannotEvaluate: res.Counts.CannotEvaluate,
+		gen.CheckTargetRecordDispositionRetracted:      res.Counts.Retracted,
+	} {
+		if perDisposition[disposition] > count {
+			return fmt.Errorf("target holds %d %s records, more than counts.%s %d", perDisposition[disposition], disposition, disposition, count)
+		}
+	}
+	for reason, n := range perReason {
+		if count := res.Counts.CannotEvaluateByReason[reason]; n > count {
+			return fmt.Errorf("target holds %d cannot_evaluate records with reason %s, more than counts.cannot_evaluate_by_reason.%s %d",
+				n, reason, reason, count)
+		}
+	}
+	// A listed advisory of a known ID form had its cve_ids checked above, so
+	// reading them names the same match its ID does; for any other form they
+	// are what the answer states, and a listed advisory that names the target
+	// must then be a record too.
+	for _, a := range res.Advisories {
+		if (a.AdvisoryId == target || slices.Contains(a.CveIds, target)) && !seen[a.AdvisoryId] {
+			return fmt.Errorf("listed advisory %s names the target and is not among the target records", a.AdvisoryId)
+		}
 	}
 	return nil
 }

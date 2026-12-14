@@ -116,14 +116,15 @@ All phases ship in one PR. A phase's banner records its commit on the feature br
 | 2 — Clone helper shared by both constructors | 🚧 Committed, PR open | `ce3f5c2b` | 4 cases pass |
 | 3 — Corpus template lifecycle | 🚧 Committed, PR open | `b37b04fd` | 26 cases pass; 2 break tests red |
 | 4 — Proof against the real corpus | 🚧 Committed, PR open | `6afdd91e`, `580b9334` | equivalence break test red |
-| 5 — Documentation and PR | 🚧 Committed, PR open | `7e452615` | after-run 61 cases; lint 0 issues |
+| 5 — Documentation and PR | 🚧 Committed, PR open | `7e452615` (its testing-pitfalls edit later withdrawn) | after-run 61 cases; lint 0 issues; PR review 2 rounds, mergeable |
 
 ### Deviations
 - Task 3.1: the concurrent first-use test has no start channel; its eight parallel subtests already start together when the group function returns (see the task's note).
 - Task 3.1: `cloneDB` and the seeding pool open pools through a new `openPool` helper in `postgres.go`, and the app-role login became two constants, so the two pool configurations are not duplicated.
+- Task 5.1: the `dev/testing-pitfalls.md` bullet is taken out of the PR at the orchestrator's request (the file is held by another session); the sentence waits in the infra handoff (see the task's note).
 
 ### Discoveries
-- _None yet._
+- One existing corpus caller asserts a clock-written column against its own start (`internal/api/cves_fix_status_test.go:97-100`); see Phase 5, "Adopting `NewCorpusDB`".
 
 ---
 
@@ -437,7 +438,14 @@ rounds only while the previous round produced material findings.
 
 ### Task 5.1: Cost line in testing-pitfalls
 
+**Deviation (2026-12-14, orchestrator's review of PR #377):** taken out of the PR. `dev/testing-pitfalls.md` is held by the fan-out-per-event work, and a campaign PR may edit only its lines that name a test (`CAMPAIGN.md` section 3). The file was restored from `origin/dev`. The sentence below waits in the infra handoff (`docs/handoffs/2026-12-14-test-audit-infra-handoff.md`, "Ready to dispatch"), to be applied after that work's PR merges.
+
 `dev/testing-pitfalls.md`, section 9, the bullet "Speed matters — `SeedCorpus` takes ~10s (Docker startup)" only: `SeedCorpus` took about 14 s on a quiet host and was observed at 17.1 and 48.0 s in one measurement run, with contention suspected (`dev/test-suite-audits/2026-12-14/inventory-db-lifecycle.md` section 4, `inventory-seedcorpus.md` section 2); a test that only needs the corpus uses `testutil.NewCorpusDB(t)`, a warm serial clone measured at 0.066 s (`inventory-db-lifecycle.md` section 4; about 0.019 s more than an empty clone, `inventory-seedcorpus.md` section 6). No other line of that file changes. Commit with its log entry.
+
+### Adopting `NewCorpusDB` (for the package sessions)
+
+- **First caller's cost.** The first `NewCorpusDB` in a test binary prepares the template. It runs the full seed with the adapters' real rate-limiter waits (MSRC about 3 s, Red Hat about 2.5 s), so about 14 s on a quiet host, once per binary. Concurrent first callers wait for that one seed, and every later call is a clone (0.066 s serial; 83 to 136 ms observed under load in this unit's runs).
+- **Clock-written columns.** In a clone these hold the time the template was prepared, not the time the test ran: `date_modified_canonical`, `date_first_seen`, `date_match_inputs_changed`, `date_epss_updated`, every `ingested_at`, and `cve_fix_first_seen.first_seen_at`. Of the existing corpus callers, one asserts such a column relative to its own start: `internal/api` `TestGetCVEFixStatus_SeededCorpus` (`internal/api/cves_fix_status_test.go:54,97-100`) requires the `first_seen` `fixed_at` to be after `start - 1h`. On a clone that still holds whenever the template was prepared within the hour before the test, which a binary under the 600 s timeout always is, but the claim weakens from "during this test" to "during this test binary". The adopter either keeps it on the direct seed or rewords the bound. The others compare fixture dates or a fixed clock (`internal/alert/dryrun_lookback_test.go:35`), or set the timestamps themselves (`internal/alert/watchlist_cve_test.go:158-159`), and are unaffected.
 
 ### Task 5.2: After-run, lint, PR
 

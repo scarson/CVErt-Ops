@@ -81,6 +81,7 @@ type Server struct {
 	healthChecks          []func() bool              // extra readiness checks (e.g., delivery worker)
 	humaAPI               huma.API                   // production huma API instance for spec merging
 	rootRouter            *chi.Mux                   // router Handler returns; the API key scope check matches routes against it
+	dbscDeadline          time.Duration              // bounds the work of one DBSC request; dbscRequestDeadline outside tests
 }
 
 // NewServer creates a Server. Returns an error if Google OIDC initialization fails.
@@ -134,6 +135,7 @@ func NewServer(s *store.Store, cfg *config.Config, deps ServerDeps) (*Server, er
 		rescanFunc:            deps.RescanFunc,
 		expectedSchemaVersion: deps.ExpectedSchemaVersion,
 		versionInfo:           deps.VersionInfo,
+		dbscDeadline:          dbscRequestDeadline,
 	}
 
 	// ── GitHub OAuth (optional) ───────────────────────────────────────────────

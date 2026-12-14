@@ -33,7 +33,7 @@
 | 5 | `/auth/refresh` on the session model | ✅ commit 3 |
 | 6 | DBSC proof verification (`internal/auth/dbsc.go`) | ✅ commit 5 |
 | 7 | Sign-in ends the earlier session; logout ends the session | ✅ commit 4 |
-| 8 | Registration offer on `/auth/me`; registration endpoint | ⬜ |
+| 8 | Registration offer on `/auth/me`; registration endpoint | ✅ commit 6 |
 | 9 | DBSC refresh endpoint | ⬜ |
 | 10 | Routing, CSRF exemption, config switch, inventories, metrics | ⬜ |
 | 11 | Retention for sessions and challenges | ⬜ |
@@ -861,6 +861,8 @@ A store error is returned; callers answer 500, because a sign-in that cannot end
 ---
 
 ## Task 8: Registration offer and registration endpoint
+
+Shipped in commit 6. The proof-signing helper is copied into package `api` (`dbsc_testhelpers_test.go`) rather than moved to `internal/testutil`: each copy's helper code is about 30 lines. A store refusal (400) is not logged; proof failures (warning) and store errors or the deadline (error) are.
 
 **Files:**
 - Create: `internal/api/dbsc.go` (handlers and wire formats), `internal/api/dbsc_test.go`, `internal/api/dbsc_testhelpers_test.go`

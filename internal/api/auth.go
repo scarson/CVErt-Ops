@@ -764,7 +764,8 @@ type orgEntry struct {
 
 // meOutput is the response body for GET /auth/me.
 type meOutput struct {
-	Body struct {
+	Registration string `header:"Secure-Session-Registration" doc:"DBSC registration offer for the browser session, when one is made"`
+	Body         struct {
 		UserID             string     `json:"user_id"`
 		Email              string     `json:"email"`
 		DisplayName        string     `json:"display_name"`
@@ -821,6 +822,7 @@ func (srv *Server) meHandler(ctx context.Context, input *meInput) (*meOutput, er
 			Suspended: row.OrgSuspended,
 		})
 	}
+	out.Registration = srv.offerDBSCRegistration(ctx, claims.SessionID)
 	return out, nil
 }
 

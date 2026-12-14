@@ -8113,7 +8113,15 @@
                 }
               }
             },
-            "description": "OK"
+            "description": "OK",
+            "headers": {
+              "Secure-Session-Registration": {
+                "schema": {
+                  "description": "DBSC registration offer for the browser session, when one is made",
+                  "type": "string"
+                }
+              }
+            }
           },
           "default": {
             "content": {

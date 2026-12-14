@@ -5432,6 +5432,7 @@ export interface operations {
             /** @description OK */
             200: {
                 headers: {
+                    "Secure-Session-Registration"?: string;
                     [name: string]: unknown;
                 };
                 content: {

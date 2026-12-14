@@ -133,8 +133,20 @@ Source findings: `dev/test-suite-audits/2026-12-14/inventory-web-vitest.md` (per
 - **If a strengthened assertion fails on unbroken code, stop.** That is a product bug: record it in Discoveries and tell the orchestrator. Do not soften the assertion.
 - **If any assertion flakes, fix the synchronisation** (`flushPromises`, awaiting the trigger); never remove or loosen the assertion.
 - **Pitfalls to re-read before each PR:** `dev/testing-pitfalls.md` section 12 (frontend state and error handling) and section 16 (test infrastructure hygiene).
-- **Before each Codex turn:** `codex-collab list`; wait while two `cvert-testaudit-*` turns are running.
+- **Codex slots.** The campaign allows two Codex turns at once, reserved atomically. Before each turn: `mkdir C:/Users/Sam/.local/state/cvert-test-audit/2026-12-14/codex-slots/slot-1`; if it fails, `slot-2`; if both fail, do other work and try later. Write `cvert-testaudit-web` into `<slot>/holder`, and `rm -r` the slot as soon as the turn's `STATUS` line arrives, whatever the status. A slot whose holder is not running per `codex-collab list` and whose holder file is over two minutes old is stale: remove it and tell the orchestrator.
 - **Commit message trailer:** `Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>`. One implementation-log file per work commit (`dev/implementation-log/README.md` has the naming rule).
+- **Case counts, step by step:** 696 at the audited commit; 677 after Phase 0; 679 after Phase 3. Regression tests of the later dialog fix are counted separately, after 679.
+
+## Checklist for every PR
+
+1. Before starting: `gh pr list --base dev --state open --json number,title,files`; no file of this phase is in another open PR.
+2. PR body: runner status lines and log paths; the case set before and after by file and full title, with status; every break run with its failing line.
+3. A changed test that contains a data loop: state its rows before and after.
+4. `npm run lint` (runs with `--fix`; inspect `git diff`) and `npm run type-check` clean.
+5. One implementation-log entry per commit.
+6. Astra review, at most three rounds, rounds and dispositions in the PR body.
+7. `git diff --stat origin/dev` shows only this phase's files.
+8. Report to the orchestrator, who merges.
 
 ---
 
@@ -153,11 +165,11 @@ No source file imports `web/src/views/FeedStatusView.vue` (`/admin/feeds` loads 
 **Step 3.** `git rm` the two components and the two specs. Then two one-line edits that would otherwise name a file that does not exist:
 
 - `web/src/views/admin/AdminFeedsView.vue`, the second `ABOUTME` line: replace "Extends the FeedStatusView pattern with admin-specific actions." with a description of what the view does, read from the file.
-- `PLAN.md`: delete the sentence "`web/src/views/FeedStatusView.vue` exists but has no route." and nothing else on that line. Another session has claimed `PLAN.md` (`CAMPAIGN.md` section 3), which allows a campaign PR to change only the lines that name what it removed.
+- `PLAN.md`: delete the sentence "`web/src/views/FeedStatusView.vue` exists but has no route." and nothing else on that line. Another session has claimed `PLAN.md`; `CAMPAIGN.md` section 3 allows editing only lines that cite a renamed test, while the orchestrator's instruction for this PR names `PLAN.md` among the living documents to update. Say in the PR body that this line is in a claimed file, so the orchestrator can sequence the merge.
 
-**Step 4.** Show no reference remains: search `web/src` for `FeedStatusView|ErrorAlert` → no match. Search the living documents (`dev/testing-pitfalls.md`, `dev/implementation-pitfalls.md`, `CLAUDE.md`, `PLAN.md`) for both names and the 19 titles. Dated reports and plans under `dev/` and `docs/perf-audits/` mention the components as of their date and are not rewritten; say so in the PR body.
+**Step 4.** Before deleting (Step 3), search the whole repository for `FeedStatusView|ErrorAlert` and for the 19 titles, so every citation is known. After deleting: `web/src` has no match, and neither do `dev/testing-pitfalls.md`, `dev/implementation-pitfalls.md`, `CLAUDE.md` or `PLAN.md`. Dated reports and plans under `dev/` and `docs/perf-audits/` mention the components as of their date and are not rewritten; say so in the PR body.
 
-**Step 5.** Whole suite after (`web-unused-after`). Expected: 677 passed. `test-targeted diff-cases --before <before.json> --after <after.json>` → `REMOVED: 19`, `ADDED: 0`, `STATUS_CHANGED: 0`, and the removed list equals Step 1's.
+**Step 5.** Whole suite after (`web-unused-after`). Expected: 677 passed. `test-targeted diff-cases --before <before.json> --after <after.json>` → `REMOVED: 19`, `ADDED: 0`, `STATUS_CHANGED: 0`, `STATUS: DIFFERENT` (exit 1, expected here). Put the 19 removed lines in the PR body as the removal map and check they equal Step 1's.
 
 **Step 6.** `npm run lint`, `npm run type-check`, `npm run build` clean. Implementation-log entry, Astra review, PR.
 
@@ -169,9 +181,11 @@ No source file imports `web/src/views/FeedStatusView.vue` (`/admin/feeds` loads 
 
 Branch: `claude/test-audit-web-runtime` from `origin/dev` with Phase 0 on it (merge `origin/dev` into the branch that carries this plan).
 
+**Order: Task 1.2 first, then 1.1,** so the screen and its unrelated-spec check already have the node annotations in place.
+
 ### Task 1.1: Screen `reka-ui` pre-bundling on the specs that render it
 
-**Files:** `web/vitest.config.ts` (temporary until Task 1.3).
+**Files:** `web/vitest.config.ts` (temporary until the decision).
 
 The set (they mount dialogs or selects): `src/views/__tests__/{MembersView,GroupsView,WatchlistListView,WatchlistDetailView}.test.ts`, `src/components/watchlist/__tests__/{AddItemDialog,CreateWatchlistDialog}.test.ts`, `src/components/settings/__tests__/{GroupDialog,GroupMembersDialog,InviteMemberDialog}.test.ts`, `src/components/account/__tests__/MfaSettingsCard.test.ts`.
 
@@ -191,11 +205,11 @@ The set (they mount dialogs or selects): `src/views/__tests__/{MembersView,Group
       },
 ```
 
-**Step 3.** Delete the optimizer cache (`Remove-Item -Recurse -Force -LiteralPath <worktree>\web\node_modules\.vite` from PowerShell), run the set once (`web-screen-on-cold`), then twice more (`web-screen-on-warm-1`, `-2`).
+**Step 3.** Delete only the optimizer cache: the `deps` directories under `web/node_modules/.vite` (list them, then `Remove-Item -Recurse -Force -LiteralPath <each>` from PowerShell; leave the rest of `.vite`). Run the set once (`web-screen-on-cold`), then twice more (`web-screen-on-warm-1`, `-2`).
 
-**Step 4.** Cold-start cost on an unrelated spec: delete the cache again and run `src/lib/api/__tests__/problems.test.ts` once with the optimizer on and once with it off.
+**Step 4.** Cold-start cost on an unrelated node spec: delete the optimizer cache again and run `src/lib/api/__tests__/problems.test.ts` once with the optimizer on, then once with it off. Leave `web/vitest.config.ts` in whichever state the decision below selects.
 
-**Keep the optimizer only if all of these hold:** every warm "on" run is at least 10% faster in `WALL` than every "off" run; the cold "on" run is no slower than the slower "off" run; all tests of the set pass; the console output has no new warning. Otherwise revert `web/vitest.config.ts` and record the numbers in Discoveries.
+**The screen passes only if all of these hold** (thresholds fixed before measuring): every warm "on" run is at least 10% faster in `WALL` than every "off" run; the cold "on" run of the set is no slower than the slower "off" run; the unrelated spec's cold "on" run is at most 2 s slower than its "off" run; all tests of the set pass; the console output has no new warning. If it fails, remove the optimizer block and record the numbers in Discoveries.
 
 ### Task 1.2: Run six DOM-free specs in the node environment
 
@@ -219,9 +233,14 @@ The set (they mount dialogs or selects): `src/views/__tests__/{MembersView,Group
 
 **Step 2.** Commit the work of Tasks 1.1 and 1.2 first, so the tree can switch cleanly.
 
-**Step 3.** Four runs with `--whole-suite`, alternating, within minutes of each other: `git switch --detach origin/dev` → `web-full-before-1`; `git switch claude/test-audit-web-runtime` → `web-full-after-1`; repeat for `-2`. Note what else was running (`codex-collab list`, `test-targeted slots`, the orchestrator's answer).
+**Step 3.** Four runs with `--whole-suite`, within minutes of each other, the two changes measured apart. Note what else was running (`codex-collab list`, `test-targeted slots`, the orchestrator's answer).
 
-**Expected:** 677 passed in all four; `diff-cases` between a before and an after report → `STATUS: SAME`; `.log` output of the after runs free of warnings. If the after runs are not faster than the before runs in both pairs, say so in the PR body; do not rerun.
+- If the screen passed, all four have the node annotations: (1) optimizer off, (2) optimizer on with a cold optimizer cache, (3) optimizer off, (4) optimizer on, warm. Keep the optimizer only if both "on" runs are faster in `WALL` than both "off" runs.
+- If the screen failed, two pairs of `git switch --detach origin/dev` (before) against this branch (after).
+
+The node annotations' own saving is Task 1.2's six-spec before-and-after.
+
+**Expected:** 677 passed in all four; `diff-cases` against Phase 0's `web-unused-after` report → `STATUS: SAME`; `.log` output free of warnings. If the result does not support a change, say so in the PR body; do not rerun.
 
 ### Task 1.4: Gate, review, PR
 
@@ -286,7 +305,7 @@ function requireTestId(id: string): HTMLElement {
 }
 
 export function getInput(id: string): HTMLInputElement {
-  return findTestId(id) as HTMLInputElement
+  return requireTestId(id) as HTMLInputElement
 }
 
 export function bodyText(): string {
@@ -295,7 +314,7 @@ export function bodyText(): string {
 
 // Sets the value through the native setter so v-model sees the input event.
 export async function setInputValue(id: string, value: string) {
-  const input = requireTestId(id) as HTMLInputElement
+  const input = getInput(id)
   Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set?.call(input, value)
   input.dispatchEvent(new Event('input', { bubbles: true }))
 }
@@ -466,6 +485,22 @@ function makeWatchlist(overrides: Parameters<typeof buildWatchlist>[0] = {}) {
 
 Compare every field of the old builder with the shared default before deleting it; every differing value goes in the local function. A field the old literal left out stays out unless the schema requires it (for example `makeCpeItem` passes `item_type: 'cpe'`, `ecosystem: undefined`, `package_name: undefined`).
 
+**Values that differ from the shared defaults and must survive:**
+
+| Spec | Values |
+|---|---|
+| `CveResultsTable` | its Log4j description |
+| `CveDetailView` | keep its own detail builder (`makeCVEDetail`): both flags true, two CWEs, vector, affected products |
+| `InviteMemberDialog` | `newuser@example.com` |
+| `CreateWatchlistDialog` | name `My Watchlist`, description `Test description`, zero items, `updated_at` 1 January |
+| `WatchlistDetailView` | `wl-123`, `Production Deps`, three items; the CPE item's 12 January date and Apache Log4j value |
+| `AddItemDialog` | 1 January for both item types; the `vendor:product` CPE |
+| `GroupMembersDialog` | group members and organization members stay separate builders |
+
+**Retry responses in `client.test.ts`:** the POST answer is `makeWatchlist({ id: watchlistID, name: 'Edge', description: undefined, item_count: 0 })`, the PATCH answer `makeWatchlist({ id: watchlistID, name: 'Renamed' })`. The POST request body keeps its `null` fields.
+
+`AdminOrgsView.test.ts` declares its own `type Schemas = components['schemas']`. The shared `ok` / `problem` add `response.ok` to `MfaEnrollment`'s results; that is intended.
+
 **Fixture corrections (from the inventory's section 4):**
 
 | Spec | Change |
@@ -486,10 +521,11 @@ Compare every field of the old builder with the shared default before deleting i
 
 | File | Change |
 |---|---|
-| `LoginView.test.ts`, `describe('OAuth buttons')` | `const realLocation = window.location` and an `afterEach` that redefines `window.location` to it (`writable: true`, `configurable: true`) |
+| `LoginView.test.ts`, `describe('OAuth buttons')` | `const locationDescriptor = Object.getOwnPropertyDescriptor(window, 'location')!` and an `afterEach` that calls `Object.defineProperty(window, 'location', locationDescriptor)`: Vitest installs an accessor, so restore the descriptor, not a value |
 | `ForgotPasswordView`, `ResetPasswordView`, `VerifyEmailView` | delete `const mockFetch …` and `vi.stubGlobal('fetch', mockFetch)` (never used) |
 | `RecoveryCodesDisplay` | save the property descriptors of `navigator.clipboard`, `URL.createObjectURL`, `URL.revokeObjectURL`; in `afterEach` redefine each, or `Reflect.deleteProperty` it when there was none |
-| `MfaSettingsCard`, `ForcedPasswordStep`, `MfaChallengeStep`, `MfaEnrollStep` | `enableAutoUnmount(afterEach)` from `@vue/test-utils`; in `MfaChallengeStep` delete `both.wrapper.unmount()` (a second unmount makes Vue warn) |
+| `MfaSettingsCard`, `ForcedPasswordStep`, `MfaEnrollStep` | `enableAutoUnmount(afterEach)` from `@vue/test-utils` |
+| `MfaChallengeStep` | keep the early `both.wrapper.unmount()` (the second mount uses a new Pinia). `mountStep` pushes its wrapper onto a `mounted` list; `afterEach` runs `for (const w of mounted.splice(0)) if (w.exists()) w.unmount()` |
 | `ResetPasswordView` | add `afterEach` to the `vitest` import |
 | `AdminOrgsView` | `mockNoteChanged.mockReset()` in `beforeEach` |
 
@@ -515,10 +551,10 @@ function scoreValue(wrapper: Awaited<ReturnType<typeof mountView>>, label: strin
 |---|---|---|
 | displays the CVE ID as page title | `expect(wrapper.find('h1').text()).toBe('CVE-2024-12345')` | `{{ cve.cve_id }}` → empty |
 | displays the status badge | `const header = wrapper.find('h1').element.parentElement!` then `expect(header.querySelector('[data-slot="badge"]')?.textContent?.trim()).toBe('Published')` | `{{ cve.status }}` → empty |
-| displays published and modified dates | set `process.env.TZ = 'UTC'` in the test (restore in an `afterEach` in that describe, as the KEV describe does); `toContain('Published: Dec 1, 2024')` and `toContain('Modified: Dec 15, 2024')` | both `formatDate(…)` outputs → `?` |
-| displays CVSS score | `expect(scoreValue(wrapper, 'CVSS')).toBe('9.8')` | CVSS `:value` → `"?"` |
-| displays KEV status | `expect(scoreValue(wrapper, 'KEV')).toBe('Yes')` | KEV value → `"No"` |
-| shows exploit availability | `expect(scoreValue(wrapper, 'Exploit')).toBe('Yes')` | Exploit value → `"No"` |
+| displays published and modified dates | set `process.env.TZ = 'UTC'` in the test before mounting (restore in an `afterEach` in that describe, as the KEV describe does); `toContain('Published: Dec 1, 2024')` and `toContain('Modified: Dec 15, 2024')` | both `formatDate(…)` outputs → `?` |
+| displays CVSS score | `expect(scoreValue(wrapper, 'CVSS')).toBe('9.8')` | `:value="cvssDisplay(cve)"` → `value="?"` (no colon) |
+| displays KEV status | `expect(scoreValue(wrapper, 'KEV')).toBe('Yes')` | the KEV card's `:value="…"` → `value="No"` |
+| shows exploit availability | `expect(scoreValue(wrapper, 'Exploit')).toBe('Yes')` | the Exploit card's `:value="…"` → `value="No"` |
 
 **`CveResultsTable.test.ts`**
 
@@ -548,21 +584,22 @@ expect(handler).not.toHaveBeenCalled()
 
 Break in `client.ts`: every org 403 reports suspended.
 
-**`guards.test.ts`** — both tests build their own router, because every app route has `meta.title`:
+**`guards.test.ts`** — keep each test's existing navigation and assertion (they check the real routes' titles) and append, inside the same test, a second navigation on its own router, because every app route has `meta.title`:
 
 ```ts
-const router = createRouter({
+const unnamedOrUntitled = createRouter({
   history: createMemoryHistory(),
   routes: [{ path: '/', name: 'two-word-page', component: { render: () => null } }],
 })
-router.afterEach(titleGuard)
-document.title = ''
-await router.push('/')
-await router.isReady()
+unnamedOrUntitled.afterEach(titleGuard)
+await unnamedOrUntitled.push('/')
+await unnamedOrUntitled.isReady()
 expect(document.title).toBe('Two Word Page | CVErt Ops')
 ```
 
-The fallback test is the same with no `name` and `toBe('CVErt Ops')`; replace its comment about `/login`, which will be false. Breaks in `router/index.ts`: `to.name.split('-')` → `'X'.split('-')`; the final `: 'CVErt Ops'` → `: 'Untitled'`.
+The fallback test appends the same with no `name` and `toBe('CVErt Ops')`. Its comment stays true for the `/login` half; shorten it so it does not claim that half verifies the fallback. Breaks in `router/index.ts`: `to.name.split('-')` → `'X'.split('-')`; the final `: 'CVErt Ops'` → `: 'Untitled'`.
+
+**Row 16 first:** that false positive was established by reading only. Before editing, apply the fallback break and run the unchanged test: it must pass. Then strengthen it and show it failing under the same break.
 
 **`MfaEnrollment.test.ts`** "restarts setup with a new QR code when the enrollment expired": the second setup answer is `{ qr_code_uri: TOTP_SETUP.qr_code_uri.replace('JBSWY3DPEHPK3PXP', 'NEWSECRETNEWSECRET'), secret: 'NEWSECRETNEWSECRET' }`; read `const first = wrapper.find('img[data-testid="totp-qr"]').attributes('src')` after `startTotp`, then after `submitCode` `expect(wrapper.find('img[data-testid="totp-qr"]').attributes('src')).not.toBe(first)`. Break in `MfaEnrollment.vue`: `qrDataUrl.value =` → `qrDataUrl.value ||=`.
 
@@ -574,19 +611,20 @@ The fallback test is the same with no `name` and `toBe('CVErt Ops')`; replace it
 const input = wrapper.find('input[type="search"]')
 await input.setValue('openssl')
 const enter = new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })
+expect(input.element.closest('form')).toBe(wrapper.find('form').element)
 input.element.dispatchEvent(enter)
 expect(enter.defaultPrevented).toBe(false)
 // jsdom performs no implicit form submission, so submit the form as a browser would.
 await wrapper.find('form').trigger('submit')
 
-expect(wrapper.emitted('search')![0]).toEqual([
-  { query: 'openssl', severity: '', kevOnly: false, ransomwareOnly: false },
+expect(wrapper.emitted('search')).toEqual([
+  [{ query: 'openssl', severity: '', kevOnly: false, ransomwareOnly: false }],
 ])
 ```
 
-Break: `@keydown.enter.prevent` on the search input.
+Break: `@keydown.enter.prevent` on the search input. Run this break on its own and quote its failing line, so it is shown that swallowing Enter is caught.
 
-"renders severity filter options": `expect(wrapper.findAll('#severity-filter option').map((o) => o.attributes('value'))).toEqual(['', 'critical', 'high', 'medium', 'low', 'unknown'])`. Break: delete the five severity `<option>`s.
+"renders severity filter options" (keep the existing `Severity` text assertion): `expect(wrapper.findAll('#severity-filter option').map((o) => o.attributes('value'))).toEqual(['', 'critical', 'high', 'medium', 'low', 'unknown'])`. Break: delete the five severity `<option>`s.
 
 **`CveScoreCard.test.ts`** "uses default styling when no severity provided": `expect(valueEl.classes()).toContain('text-foreground')`. Break: the default case returns `'text-red-600'`.
 
@@ -598,10 +636,12 @@ One production break per shared helper, each making a test that uses it fail; qu
 |---|---|---|
 | `RouterLinkAnchor` | `WatchlistListView.vue` name link `to` → `'/x'` | renders watchlist name as link to detail page |
 | `MfaEnrollmentStub` | `MfaSettingsCard.vue` passes `[]` as `enrolled-methods` | reloads without a code screen when adding a second method |
-| `findTestId`, `bodyText`, `cleanupPortals` | `MembersView.vue` removes "lose access" from the remove dialog | shows confirmation dialog when remove is clicked |
-| `setInputValue`, `clickTestId`, `getInput` | `AddItemDialog.vue` sends an empty `package_name` | submits package item correctly |
+| `findTestId` | `MembersView.vue` remove button `aria-label` → `Delete` | has accessible labels on remove member button |
+| `bodyText` (`cleanupPortals` is teardown in the same spec; no assertion reads it) | `MembersView.vue` removes "lose access" from the remove dialog | shows confirmation dialog when remove is clicked |
+| `setInputValue`, `getInput`, `clickTestId` | `AddItemDialog.vue` sends an empty `package_name` | submits package item correctly |
 | `stubPointerCapture` | `MembersView.vue` drops the Viewer option | admin role Select dropdown includes admin, member, and viewer options |
-| `makeUser`, `makeOrg` | `router/index.ts` drops the create-org redirect | redirects to /create-org when user has no orgs |
+| `makeUser` | `router/index.ts` drops the create-org redirect | redirects to /create-org when user has no orgs |
+| `makeOrg` | `stores/auth.ts` `setOrgSuspended` leaves the flag unchanged | auth store setOrgSuspended updates the suspended flag of the matching membership |
 | `makeCVEItem` | `CveResultsTable.vue` hides the KEV marker | marks only the rows in the CISA KEV catalog |
 | `makeMember`, `makeInvitation` | `MembersView.vue` renders no invitation email | renders pending invitations section when invitations exist |
 | `makeGroup` | `GroupsView.vue` renders no group name | renders groups table with data |
@@ -678,7 +718,8 @@ describe('CveDetailView with a router', () => {
     await router.isReady()
     const wrapper = mount(RouterView, { global: { plugins: [router] } })
     await flushPromises()
-    const first = wrapper.findComponent(CveDetailView).vm
+    // vm.$ is the component instance; vm itself is a new proxy on each findComponent.
+    const first = wrapper.findComponent(CveDetailView).vm.$
     expect(wrapper.find('h1').text()).toBe('CVE-2024-0001')
 
     mockGET.mockClear()
@@ -696,7 +737,7 @@ describe('CveDetailView with a router', () => {
       ],
     )
     // The same instance is still mounted, so the refetch came from the view's watch.
-    expect(wrapper.findComponent(CveDetailView).vm).toBe(first)
+    expect(wrapper.findComponent(CveDetailView).vm.$).toBe(first)
   })
 })
 ```
@@ -747,7 +788,7 @@ describe('InvitationView with a router', () => {
     await router.isReady()
     const wrapper = mount(RouterView, { global: { plugins: [router] } })
     await flushPromises()
-    const first = wrapper.findComponent(InvitationView).vm
+    const first = wrapper.findComponent(InvitationView).vm.$
     expect(wrapper.text()).toContain('Org token-a')
 
     mockGET.mockClear()
@@ -759,11 +800,11 @@ describe('InvitationView with a router', () => {
     expect(mockGET.mock.calls).toEqual([
       ['/auth/invitations/{token}', { params: { path: { token: 'token-b' } } }],
     ])
-    expect(wrapper.findComponent(InvitationView).vm).toBe(first)
+    expect(wrapper.findComponent(InvitationView).vm.$).toBe(first)
   })
 })
 ```
 
 **Show each failing.** `CveDetailView.vue`: `watch(cveId, () => {` → `watch(() => 0, () => {`. `InvitationView.vue`: `watch(token, async () => {` → `watch(() => 0, async () => {` (its `immediate: true` is the view's only first load, so the watch must still run once). Run the new spec, quote the failing line, `git checkout -- <view>`.
 
-**Gate:** both specs pass with no `Vue warn`; `npm run type-check`, `npm run lint`; implementation-log entry, Astra review, PR.
+**Gate:** both specs pass with no `Vue warn`; the case diff shows exactly two added entries (file and title) and 679 in total; the checklist above.

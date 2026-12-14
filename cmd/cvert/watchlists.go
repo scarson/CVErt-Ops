@@ -38,32 +38,43 @@ func (inv *invocation) watchlistsCommand() *cobra.Command {
 // pageFlags are the paging flags of a list route other than the feed.
 type pageFlags struct {
 	cursor string
-	limit  string
+	limit  int64
 	all    bool
 }
 
 func (f *pageFlags) register(cmd *cobra.Command, maxPage int64) {
 	fl := cmd.Flags()
 	fl.StringVar(&f.cursor, "cursor", "", "continue from a next_cursor printed earlier")
-	fl.StringVar(&f.limit, "limit", "", fmt.Sprintf("page size, 1 to %d; not with --all, which chooses it", maxPage))
+	limitFlag(cmd, &f.limit, maxPage, fmt.Sprintf("page size, 1 to %d; not with --all, which chooses it", maxPage))
 	fl.BoolVar(&f.all, "all", false, "follow next_cursor and print every item in one envelope, within the walk's bounds")
 }
 
 // pageParams checks the paging flags and returns the cursor and limit to
-// send: --limit with --all, and a --limit outside 1 to maxPage, are refused.
-// Every error is a *usageError.
-func (f *pageFlags) pageParams(cmd *cobra.Command, maxPage int64) (*string, *int64, error) {
+// send: --limit with --all is refused (limitFlag has refused a --limit out of
+// range). Every error is a *usageError.
+func (f *pageFlags) pageParams(cmd *cobra.Command) (*string, *int64, error) {
 	if !cmd.Flags().Changed("limit") {
 		return strOrNil(f.cursor), nil, nil
 	}
 	if f.all {
 		return nil, nil, &usageError{msg: "--limit cannot be used with --all, which chooses the page size itself"}
 	}
-	limit, err := parseLimit(f.limit, maxPage)
-	if err != nil {
-		return nil, nil, err
-	}
-	return strOrNil(f.cursor), &limit, nil
+	return strOrNil(f.cursor), &f.limit, nil
+}
+
+// limitFlag defines --limit on cmd, read into limit in base 10 by parseLimit at
+// every occurrence: a value pflag would read in another base, or one that is
+// not a number (such as the next flag taken as the value), is refused even
+// when a later occurrence is valid.
+func limitFlag(cmd *cobra.Command, limit *int64, maxPage int64, usage string) {
+	cmd.Flags().Func("limit", usage, func(value string) error {
+		v, err := parseLimit(value, maxPage)
+		if err != nil {
+			return err
+		}
+		*limit = v
+		return nil
+	})
 }
 
 // parseLimit reads a --limit in base 10, as the server does, and refuses a
@@ -92,7 +103,7 @@ func (inv *invocation) watchlistsListCommand() *cobra.Command {
 	}
 	f.register(cmd, maxWatchlistPage)
 	cmd.RunE = func(cmd *cobra.Command, _ []string) error {
-		cursor, limit, err := f.pageParams(cmd, maxWatchlistPage)
+		cursor, limit, err := f.pageParams(cmd)
 		if err != nil {
 			return inv.fail(err, false)
 		}
@@ -135,7 +146,7 @@ func (inv *invocation) watchlistItemsListCommand() *cobra.Command {
 		if err != nil {
 			return inv.fail(&usageError{msg: fmt.Sprintf("the watchlist ID must be a UUID, not %q", args[0])}, false)
 		}
-		cursor, limit, err := f.pageParams(cmd, maxWatchlistItemPage)
+		cursor, limit, err := f.pageParams(cmd)
 		if err != nil {
 			return inv.fail(err, false)
 		}

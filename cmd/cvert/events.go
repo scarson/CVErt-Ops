@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
-	"strconv"
 	"time"
 
 	"github.com/google/uuid"
@@ -35,7 +34,7 @@ func (inv *invocation) eventsCommand() *cobra.Command {
 type eventsFlags struct {
 	after, cursor, rule, cve, since string
 	open, closed, newest, all       bool
-	limit                           string
+	limit                           int64
 }
 
 func (inv *invocation) eventsListCommand() *cobra.Command {
@@ -57,7 +56,8 @@ func (inv *invocation) eventsListCommand() *cobra.Command {
 	fl.BoolVar(&f.open, "open", false, "only open events (hides resolves)")
 	fl.BoolVar(&f.closed, "closed", false, "only resolved events")
 	fl.StringVar(&f.since, "since", "", "only events whose last fire is at or after this RFC 3339 time; a resolve does not change it")
-	fl.StringVar(&f.limit, "limit", strconv.Itoa(maxEventPage), "events per page, 1 to 100; not with --all, which chooses it")
+	f.limit = maxEventPage
+	limitFlag(cmd, &f.limit, maxEventPage, "events per page, 1 to 100, default 100; not with --all, which chooses it")
 	fl.BoolVar(&f.all, "all", false, "follow next_cursor and print every entry in one envelope, within the walk's bounds")
 	cmd.RunE = func(cmd *cobra.Command, _ []string) error {
 		params, err := f.params(cmd)
@@ -116,12 +116,8 @@ func (f *eventsFlags) params(cmd *cobra.Command) (gen.ListAlertEventsParams, err
 	case changed("cve") && f.cve == "":
 		return gen.ListAlertEventsParams{}, &usageError{msg: "--cve is empty: give a CVE or advisory ID, or leave the flag out"}
 	}
-	limit, err := parseLimit(f.limit, maxEventPage)
-	if err != nil {
-		return gen.ListAlertEventsParams{}, err
-	}
 	expand := eventsExpand
-	p := gen.ListAlertEventsParams{Expand: &expand, Limit: &limit}
+	p := gen.ListAlertEventsParams{Expand: &expand, Limit: &f.limit}
 	if !f.newest {
 		order := gen.ListAlertEventsParamsOrderAsc
 		p.Order = &order

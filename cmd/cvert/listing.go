@@ -136,6 +136,9 @@ func failureSummary(err error) string {
 	case *apiclient.DecodeError:
 		return fmt.Sprintf("%s: the HTTP %d response is not a valid answer", e.Operation, e.Status)
 	case *apiclient.TransportError:
+		if e.ResponseReceived {
+			return fmt.Sprintf("%s: reading the HTTP %d response failed", e.Operation, e.Status)
+		}
 		return fmt.Sprintf("%s: the request failed before a complete answer", e.Operation)
 	default:
 		return "the request failed"
@@ -223,4 +226,3 @@ func cursorListAdvice(err error, _ int64, _ *string, _ bool) string {
 	}
 	return ""
 }
-

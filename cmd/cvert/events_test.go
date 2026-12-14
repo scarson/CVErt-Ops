@@ -180,6 +180,8 @@ func TestEventsList(t *testing.T) {
 			"a --since that is not RFC 3339":  {"--since", "2026-12-01"},
 			"an empty --cve":                  {"--cve", ""},
 			"an argument":                     {"extra"},
+			"--limit taking a flag as its value, then a valid one": {"--limit", "--closed", "--limit", "10"},
+			"an invalid --limit, then a valid one":                 {"--limit", "invalid", "--limit", "10"},
 		} {
 			t.Run(name, func(t *testing.T) {
 				res := runCLI(t, srv.URL, "", append([]string{"events", "list"}, args...)...)
@@ -191,7 +193,9 @@ func TestEventsList(t *testing.T) {
 	})
 
 	t.Run("a first poll that matched nothing prints next_cursor null and keeps every member", func(t *testing.T) {
-		srv := eventsServer(t, func(w http.ResponseWriter, _ url.Values) { writeJSON(w, 200, "{\"items\":[], \"x_extra\":{\"a\":1} }\r\n") })
+		srv := eventsServer(t, func(w http.ResponseWriter, _ url.Values) {
+			writeJSON(w, 200, "{\"items\":[], \"x_extra\":{\"a\":1} }\r\n")
+		})
 		res := runCLI(t, srv.URL, "", "events", "list")
 		// Only the member is inserted; the server's spacing and trailing line break are kept.
 		if want := "{\"items\":[], \"x_extra\":{\"a\":1} ,\"next_cursor\":null}\r\n\n"; res.code != exitOK || res.stdout != want {
@@ -307,7 +311,9 @@ func TestEventsList(t *testing.T) {
 	})
 
 	t.Run("a --limit with a leading zero is read in base 10", func(t *testing.T) {
-		srv := eventsServer(t, func(w http.ResponseWriter, _ url.Values) { writeJSON(w, 200, eventsPage(ptr("C1"), openEvents(0, 1)...)) })
+		srv := eventsServer(t, func(w http.ResponseWriter, _ url.Values) {
+			writeJSON(w, 200, eventsPage(ptr("C1"), openEvents(0, 1)...))
+		})
 		if res := runCLI(t, srv.URL, "", "events", "list", "--limit", "010"); res.code != exitOK {
 			t.Fatalf("exit %d; stderr:\n%s", res.code, res.stderr)
 		}
@@ -526,6 +532,24 @@ func TestEventsList(t *testing.T) {
 		if res.code != exitFailure || !strings.Contains(res.stderr, "HTTP 502") || strings.Contains(res.stderr, "--limit") ||
 			strings.Contains(res.stderr, "limit=1") {
 			t.Errorf("an oversized 502: exit %d, stderr %q; want 1, the status and no event-size advice", res.code, res.stderr)
+		}
+	})
+
+	t.Run("a summary keeps the status of a response whose body could not be read", func(t *testing.T) {
+		inv := newInvocation([]string{"CVERT_API_KEY=" + testKey}, strings.NewReader(""))
+		inv.stdout.WriteString(`{"items":[],"next_cursor":"C9"}` + "\n")
+		err := &apiclient.TransportError{Operation: apiclient.OpListAlertEvents, ResponseReceived: true, Status: 503, RequestID: "req-x",
+			Err: errors.New("unexpected EOF reading after=C9")}
+		var exit exitCodeError
+		if !errors.As(inv.reportListFailure(err, eventsAdvice(true, false, testOrgID), 100, ptr("C9")), &exit) {
+			t.Fatal("reportListFailure did not return an exit code")
+		}
+		var errOut strings.Builder
+		code := inv.flush(failingWriter{}, &errOut, int(exit))
+		stderr := errOut.String()
+		if code != exitFailure || !strings.Contains(stderr, "HTTP 503") || strings.Contains(stderr, "C9") ||
+			strings.Contains(stderr, "req-x") || strings.Contains(stderr, "unexpected EOF") {
+			t.Errorf("exit %d, stderr %q; want 1 and the status without the cursor, request ID or error text", code, stderr)
 		}
 	})
 

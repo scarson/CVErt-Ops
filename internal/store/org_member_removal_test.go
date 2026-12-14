@@ -274,10 +274,13 @@ func TestRemoveOrgMember_WaitsForSCIMGroupDelete(t *testing.T) {
 	s.WaitForLockWait(t, ctx, "LockUserSCIMGroups", finished)
 
 	// While the removal waits on the first group, it holds no lock on the second
-	// group's row (it locks groups in ID order) and none on the user's SCIM group
+	// group's row (it locks groups in ID order), none on the membership row (it
+	// locks the groups first, as a group delete that recomputes the member's role
+	// locks the group before the membership), and none on the user's SCIM group
 	// rows (it locks the groups before deleting them).
 	probe := mustBegin(t, s.DB())
 	mustExec(t, probe, `SELECT 1 FROM scim_groups WHERE id = $1 FOR UPDATE NOWAIT`, second)
+	mustExec(t, probe, `SELECT 1 FROM org_members WHERE org_id = $1 AND user_id = $2 FOR NO KEY UPDATE NOWAIT`, org.ID, user.ID)
 	mustExec(t, probe, `SELECT 1 FROM scim_group_members WHERE scim_group_id = $1 AND user_id = $2 FOR UPDATE NOWAIT`, second, user.ID)
 	mustCommit(t, probe)
 
@@ -288,6 +291,59 @@ func TestRemoveOrgMember_WaitsForSCIMGroupDelete(t *testing.T) {
 	}
 	if got := countUserRows(t, s, countSCIMGroupRowsSQL, org.ID, user.ID); got != 0 {
 		t.Errorf("SCIM group rows after removal = %d, want 0", got)
+	}
+}
+
+// TestRemoveOrgMember_KeepsMembershipReplacedWhileWaiting verifies that a removal
+// deletes only the membership it found. It locks the user's SCIM groups before
+// the membership row, so it can wait there (behind a mapping change or delete of
+// a group) while another removal commits and the user rejoins; it must then not
+// delete the new membership. The wait is a superuser transaction that locks the
+// group row, as a mapping change does.
+func TestRemoveOrgMember_KeepsMembershipReplacedWhileWaiting(t *testing.T) {
+	t.Parallel()
+	s := testutil.NewTestDB(t)
+	ctx := context.Background()
+
+	org := s.MustCreateOrg(t, ctx, "ReplacedWhileWaitingOrg")
+	user := s.MustCreateUser(t, ctx, "replaced-while-waiting@example.com", "Replaced", "", 0)
+	if err := s.CreateOrgMember(ctx, org.ID, user.ID, "member"); err != nil {
+		t.Fatalf("CreateOrgMember: %v", err)
+	}
+	scimGroup := mustCreateSCIMGroup(t, s, org.ID, "Waiting Group")
+	mustAddSCIMGroupMember(t, s, org.ID, scimGroup, user.ID)
+
+	mapping := mustBegin(t, s.DB())
+	mustExec(t, mapping, `SELECT 1 FROM scim_groups WHERE id = $1 FOR UPDATE`, scimGroup)
+
+	finished := make(chan struct{})
+	removeErr := make(chan error, 1)
+	go func() {
+		defer close(finished)
+		removeErr <- s.AppStore.RemoveOrgMember(ctx, org.ID, user.ID)
+	}()
+	s.WaitForLockWait(t, ctx, "LockUserSCIMGroups", finished)
+
+	// Another removal commits, and the user rejoins.
+	replace := mustBegin(t, s.DB())
+	mustExec(t, replace, `DELETE FROM scim_group_members WHERE org_id = $1 AND user_id = $2`, org.ID, user.ID)
+	mustExec(t, replace, `DELETE FROM org_members WHERE org_id = $1 AND user_id = $2`, org.ID, user.ID)
+	mustCommit(t, replace)
+	if err := s.CreateOrgMember(ctx, org.ID, user.ID, "viewer"); err != nil {
+		t.Fatalf("CreateOrgMember (rejoin): %v", err)
+	}
+
+	mustCommit(t, mapping)
+	<-finished
+	if err := <-removeErr; err != nil {
+		t.Fatalf("RemoveOrgMember: %v", err)
+	}
+	role, err := s.GetOrgMemberRole(ctx, org.ID, user.ID)
+	if err != nil {
+		t.Fatalf("GetOrgMemberRole: %v", err)
+	}
+	if role == nil || *role != "viewer" {
+		t.Errorf("rejoined membership after the delayed removal: role = %v, want viewer", role)
 	}
 }
 

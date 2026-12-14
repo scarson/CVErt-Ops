@@ -19,7 +19,6 @@ import (
 
 	"github.com/scarson/cvert-ops/internal/auth"
 	"github.com/scarson/cvert-ops/internal/config"
-	"github.com/scarson/cvert-ops/internal/store"
 	"github.com/scarson/cvert-ops/internal/testutil"
 )
 
@@ -524,7 +523,8 @@ func TestSCIMDeleteGroup_RecomputesRoles(t *testing.T) {
 	require.NoError(t, env.db.AddSCIMGroupMember(ctx, group.ID, userID, env.orgID))
 
 	// Recompute role to set user to admin.
-	require.NoError(t, env.srv.recomputeSCIMRole(ctx, env.orgID, userID, "viewer", store.SCIMRoleScope{}))
+	_, err = env.db.RecomputeSCIMRole(ctx, env.orgID, userID, "viewer")
+	require.NoError(t, err)
 	member, err := env.db.GetOrgMemberFull(ctx, env.orgID, userID)
 	require.NoError(t, err)
 	require.Equal(t, "admin", member.Role)
@@ -785,4 +785,41 @@ func TestSCIMReplaceGroup_NotFound(t *testing.T) {
 	defer resp.Body.Close()
 
 	require.Equal(t, http.StatusNotFound, resp.StatusCode)
+}
+
+// TestSCIMPatchGroup_AddFailureReturnsError verifies that a SCIM group PATCH
+// whose member add fails answers with an error and leaves no trace of the add.
+// The add and the role change it causes are one transaction, so a failed role
+// write rolls back the membership row too; answering 200 would report a member
+// the group does not have. The test makes the role write fail with a check
+// constraint on its own database.
+func TestSCIMPatchGroup_AddFailureReturnsError(t *testing.T) {
+	t.Parallel()
+	env := newSCIMGroupTestEnv(t)
+	ctx := context.Background()
+
+	userID := env.createTestUser(t, ctx, "viewer")
+	group, err := env.db.CreateSCIMGroup(ctx, env.orgID, nil, "FailingAdmins")
+	require.NoError(t, err)
+	adminRole := "admin"
+	require.NoError(t, env.db.UpdateSCIMGroupMapping(ctx, env.orgID, group.ID, &adminRole, nil))
+	_, err = env.db.DB().ExecContext(ctx,
+		`ALTER TABLE org_members ADD CONSTRAINT test_no_new_admins CHECK (role <> 'admin') NOT VALID`)
+	require.NoError(t, err)
+
+	patchResp := env.scimRequest(t, "PATCH", "/Groups/"+group.ID.String(), map[string]any{
+		"schemas": []string{"urn:ietf:params:scim:api:messages:2.0:PatchOp"},
+		"Operations": []map[string]any{
+			{"op": "add", "path": "members", "value": []map[string]string{{"value": userID.String()}}},
+		},
+	})
+	defer patchResp.Body.Close()
+	assert.Equal(t, http.StatusInternalServerError, patchResp.StatusCode)
+
+	members, err := env.db.ListSCIMGroupMembers(ctx, env.orgID, group.ID)
+	require.NoError(t, err)
+	assert.Empty(t, members, "the failed add must leave no membership row")
+	member, err := env.db.GetOrgMemberFull(ctx, env.orgID, userID)
+	require.NoError(t, err)
+	assert.Equal(t, "viewer", member.Role)
 }

@@ -103,12 +103,12 @@ notes and commit messages.
      in the Deviations / Discoveries subsections below it — never above the table. -->
 
 **Plan review:** ✅ COMPLETED 2026-12-14 — 3 rounds by Astra (Codex gpt-6.3-astra, turns 26-28); round 1 replaced the constructor wrappers with a response transformer, round 2 added the nil-entry case, round 3 found only wording, applied
-**Overall:** 0/3 phases shipped; Phase 1 in progress.
+**Overall:** 1/3 phases shipped; Phase 2 in progress.
 
 | Phase | Status | Ship SHA(s) | Notes |
 |---|---|---|---|
-| 1 — 5xx problems without error text, logged once | 🚧 In progress | — | on branch `claude/api-5xx-detail-null-byte` |
-| 2 — null bytes refused in path and query | ⬜ Not started | — | — |
+| 1 — 5xx problems without error text, logged once | ✅ Shipped | `64d751db` | red `api5xx-red`, green `api5xx-green`, break `api5xx-break` |
+| 2 — null bytes refused in path and query | 🚧 In progress | — | on branch `claude/api-5xx-detail-null-byte` |
 | 3 — verification and PR | ⬜ Not started | — | — |
 
 ### Deviations
@@ -168,7 +168,7 @@ notes and commit messages.
 
 ## Phase 1 — 5xx problems without error text, logged once
 
-**Execution Status:** 🚧 IN PROGRESS — claimed 2026-12-14T21:09Z (branch `claude/api-5xx-detail-null-byte`, 0/3 tasks shipped)
+**Execution Status:** ✅ SHIPPED at `64d751db` on 2026-12-14 (PR not yet open)
 
 BEFORE starting work:
 1. Invoke /superpowers:test-driven-development
@@ -223,7 +223,7 @@ Remove the `cfg.Transformers` line from `newHumaConfig`, leaving the function in
 
 ## Phase 2 — null bytes refused in path and query
 
-**Execution Status:** ⬜ NOT STARTED
+**Execution Status:** 🚧 IN PROGRESS — claimed 2026-12-14T21:11Z (branch `claude/api-5xx-detail-null-byte`, 0/4 tasks shipped)
 
 BEFORE starting work:
 1. Invoke /superpowers:test-driven-development

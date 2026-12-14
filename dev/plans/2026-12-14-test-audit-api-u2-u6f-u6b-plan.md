@@ -110,7 +110,7 @@ notes and commit messages.
 
 | Phase | Status | Ship SHA(s) | Notes |
 |---|---|---|---|
-| 1 — API-U2: `TestSmokeHealthz` on `NewTestDB`, feeds non-writers in parallel | 🚧 In progress | — | branch `claude/test-audit-api-u2` |
+| 1 — API-U2: `TestSmokeHealthz` on `NewTestDB`, feeds non-writers in parallel | 🚧 In progress — work committed, PR open | `467898e5` | branch `claude/test-audit-api-u2`; PR to be recorded |
 | 2 — API-U6f: middleware assertions | ⬜ Not started | — | after Phase 1's PR merges |
 | 3 — API-U6b: smoke assertions | ⬜ Not started | — | after Phase 2's PR merges |
 
@@ -135,7 +135,7 @@ notes and commit messages.
 
 ## Phase 1 — API-U2: `TestSmokeHealthz` on `NewTestDB`, feeds non-writers in parallel
 
-**Execution Status:** 🚧 IN PROGRESS — claimed 2026-12-14T07:37Z (branch `claude/test-audit-api-u2`, 0/4 tasks shipped)
+**Execution Status:** 🚧 IN PROGRESS — claimed 2026-12-14T07:37Z (branch `claude/test-audit-api-u2`, 4/4 tasks done, work at `467898e5`; after-run package elapsed 9.02 s against 15.38 s before, case set the same; PR review pending)
 
 Branch `claude/test-audit-api-u2`. Files: `internal/api/smoke_test.go` (only `TestSmokeHealthz`, the ABOUTME lines and imports), `internal/api/feeds_test.go`.
 

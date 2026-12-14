@@ -1,12 +1,14 @@
-// ABOUTME: Tests for the webhook delivery client's private-destination allowlist.
-// ABOUTME: Covers settings parsing and that only listed hosts may reach listed private networks.
+// ABOUTME: Tests for the outbound client's private-destination allowlist (webhooks and SSO).
+// ABOUTME: Covers settings parsing, that only listed hosts may reach listed private networks, and the response size cap.
 package notify_test
 
 import (
 	"context"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -55,6 +57,60 @@ func TestParsePrivateDestinations_Invalid(t *testing.T) {
 			assert.Error(t, err)
 		})
 	}
+}
+
+// privateDestinationErrorCases are invalid settings, each with the error the
+// webhook parser and the SSO parser give for it.
+var privateDestinationErrorCases = []struct{ name, hosts, cidrs, ports, webhookErr, ssoErr string }{
+	{"hosts without networks", "ntfy.example.test", "", "",
+		"WEBHOOK_PRIVATE_HOSTS requires WEBHOOK_PRIVATE_CIDRS",
+		"SSO_PRIVATE_HOSTS requires SSO_PRIVATE_CIDRS"},
+	{"networks without hosts", "", "10.0.0.0/8", "",
+		"WEBHOOK_PRIVATE_CIDRS and WEBHOOK_PRIVATE_PORTS require WEBHOOK_PRIVATE_HOSTS",
+		"SSO_PRIVATE_CIDRS and SSO_PRIVATE_PORTS require SSO_PRIVATE_HOSTS"},
+	{"bad network", "ntfy.example.test", "10.0.0.0/33", "",
+		`WEBHOOK_PRIVATE_CIDRS: "10.0.0.0/33" is not a CIDR network`,
+		`SSO_PRIVATE_CIDRS: "10.0.0.0/33" is not a CIDR network`},
+	{"host with port", "ntfy.example.test:8443", "10.0.0.0/8", "",
+		`WEBHOOK_PRIVATE_HOSTS: "ntfy.example.test:8443" is not a bare host name or IP address`,
+		`SSO_PRIVATE_HOSTS: "ntfy.example.test:8443" is not a bare host name or IP address`},
+	{"IPv6 host", "fd00::5", "10.0.0.0/8", "",
+		`WEBHOOK_PRIVATE_HOSTS: "fd00::5" is IPv6, which webhook delivery does not dial`,
+		`SSO_PRIVATE_HOSTS: "fd00::5" is IPv6, which SSO requests do not dial`},
+	{"IPv6 network", "ntfy.example.test", "fd00::/8", "",
+		`WEBHOOK_PRIVATE_CIDRS: "fd00::/8" is IPv6, which webhook delivery does not dial`,
+		`SSO_PRIVATE_CIDRS: "fd00::/8" is IPv6, which SSO requests do not dial`},
+	{"non-numeric port", "ntfy.example.test", "10.0.0.0/8", "https",
+		`WEBHOOK_PRIVATE_PORTS: "https" is not a port number`,
+		`SSO_PRIVATE_PORTS: "https" is not a port number`},
+}
+
+func TestParsePrivateDestinations_ErrorsNameWebhookSettings(t *testing.T) {
+	for _, tc := range privateDestinationErrorCases {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := notify.ParsePrivateDestinations(tc.hosts, tc.cidrs, tc.ports)
+			require.Error(t, err)
+			assert.Equal(t, tc.webhookErr, err.Error())
+		})
+	}
+}
+
+func TestParseSSOPrivateDestinations_ErrorsNameSSOSettings(t *testing.T) {
+	for _, tc := range privateDestinationErrorCases {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := notify.ParseSSOPrivateDestinations(tc.hosts, tc.cidrs, tc.ports)
+			require.Error(t, err)
+			assert.Equal(t, tc.ssoErr, err.Error())
+		})
+	}
+}
+
+func TestParseSSOPrivateDestinations_ListsHosts(t *testing.T) {
+	dests, err := notify.ParseSSOPrivateDestinations("IdP.Corp.Example.test, 10.0.0.9", "10.0.0.0/8", "8443")
+	require.NoError(t, err)
+	assert.True(t, dests.Allows("idp.corp.example.test"))
+	assert.True(t, dests.Allows("10.0.0.9"))
+	assert.False(t, dests.Allows("10.0.0.8"))
 }
 
 // loopbackReceiver starts a receiver on 127.0.0.1 and returns its port.
@@ -115,4 +171,43 @@ func TestBuildSafeClient_ListedHostOnUnlistedPortBlocked(t *testing.T) {
 	port := loopbackReceiver(t)
 	client := clientFor(t, "127.0.0.1", "127.0.0.0/8", "")
 	assert.ErrorContains(t, send(t, client, "http://127.0.0.1:"+port+"/hook"), "port: "+port+" not found in allowlist")
+}
+
+// bodyServer starts a server on 127.0.0.1 that answers every request with size bytes.
+func bodyServer(t *testing.T, size int) string {
+	t.Helper()
+	body := strings.Repeat("x", size)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = io.WriteString(w, body)
+	}))
+	t.Cleanup(srv.Close)
+	return srv.URL
+}
+
+// readThroughLimit fetches rawURL with responses capped at limit bytes and
+// reads the whole body.
+func readThroughLimit(t *testing.T, rawURL string, limit int64) ([]byte, error) {
+	t.Helper()
+	client := &http.Client{Transport: notify.LimitResponseBody(http.DefaultTransport, limit)}
+	req, err := http.NewRequestWithContext(context.Background(), http.MethodGet, rawURL, nil)
+	require.NoError(t, err)
+	resp, err := client.Do(req) //nolint:gosec // G704 false positive: rawURL is an httptest.Server
+	require.NoError(t, err)
+	defer resp.Body.Close() //nolint:errcheck // test
+	return io.ReadAll(resp.Body)
+}
+
+func TestLimitResponseBody_BodyWithinLimitIsRead(t *testing.T) {
+	for _, size := range []int{0, 100, 1024} {
+		body, err := readThroughLimit(t, bodyServer(t, size), 1024)
+		require.NoError(t, err, "body of %d bytes with a 1024-byte limit", size)
+		assert.Len(t, body, size)
+	}
+}
+
+func TestLimitResponseBody_OversizedBodyFails(t *testing.T) {
+	_, err := readThroughLimit(t, bodyServer(t, 1025), 1024)
+	require.Error(t, err, "a body one byte over the limit must fail, not be truncated")
+	assert.ErrorIs(t, err, notify.ErrResponseTooLarge)
+	assert.EqualError(t, err, "response body exceeds the size limit of 1024 bytes")
 }

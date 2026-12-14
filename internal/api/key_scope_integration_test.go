@@ -113,7 +113,7 @@ func newFixtureMember(t *testing.T, f *securityFixture, email string) (uuid.UUID
 	if err := f.db.CreateOrgMember(ctx, f.orgID, member.ID, "member"); err != nil {
 		t.Fatalf("add member: %v", err)
 	}
-	session, err := auth.IssueAccessToken([]byte(f.api.cfg.JWTSecret), member.ID, 1, 15*time.Minute)
+	session, err := auth.IssueAccessToken([]byte(f.api.cfg.JWTSecret), member.ID, 1, uuid.Nil, 15*time.Minute)
 	if err != nil {
 		t.Fatalf("issue member token: %v", err)
 	}

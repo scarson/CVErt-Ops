@@ -15,8 +15,9 @@ import (
 
 // globalTables are the tables Run cleans before the tier-gated ones, in its order.
 var globalTables = []string{
-	"cve_raw_payloads", "feed_fetch_log", "job_queue", "refresh_tokens", "ai_request_log",
-	"ai_cache", "ai_usage_counters", "security_events", "watchlist_items",
+	"cve_raw_payloads", "feed_fetch_log", "job_queue", "refresh_tokens", "dbsc_challenges",
+	"browser_sessions", "ai_request_log", "ai_cache", "ai_usage_counters", "security_events",
+	"watchlist_items",
 }
 
 // newTestRunner returns a Runner for db that logs as JSON to the returned buffer,

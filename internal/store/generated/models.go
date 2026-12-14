@@ -183,6 +183,21 @@ type AuditLog struct {
 	ApiKeyID   uuid.NullUUID
 }
 
+type BrowserSession struct {
+	ID               uuid.UUID
+	UserID           uuid.UUID
+	TokenVersion     int32
+	CreatedAt        time.Time
+	LastRenewedAt    time.Time
+	IdleExpiresAt    time.Time
+	EndedAt          sql.NullTime
+	EndReason        sql.NullString
+	DbscPublicKey    pqtype.NullRawMessage
+	DbscAlg          sql.NullString
+	DbscRegisteredAt sql.NullTime
+	DbscConfirmedAt  sql.NullTime
+}
+
 type CVE struct {
 	CveID                  string
 	Status                 sql.NullString
@@ -311,6 +326,15 @@ type CweDictionary struct {
 	CweID       string
 	Name        string
 	Description sql.NullString
+}
+
+type DbscChallenge struct {
+	ChallengeHash []byte
+	SessionID     uuid.UUID
+	Purpose       string
+	CreatedAt     time.Time
+	ExpiresAt     time.Time
+	UsedAt        sql.NullTime
 }
 
 type EmailVerificationToken struct {
@@ -510,6 +534,7 @@ type RefreshToken struct {
 	UsedAt        sql.NullTime
 	ReplacedByJti uuid.NullUUID
 	CreatedAt     time.Time
+	SessionID     uuid.UUID
 }
 
 type ReportChannel struct {

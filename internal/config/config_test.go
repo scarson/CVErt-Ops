@@ -89,6 +89,24 @@ func TestLogValue_EmptySecretsNotMasked(t *testing.T) {
 	}
 }
 
+// TestLogValue_ReportsDBSCSwitches verifies that the configuration summary
+// reports both switches DBSC depends on, so an operator can see from the startup
+// log whether DBSC is active.
+func TestLogValue_ReportsDBSCSwitches(t *testing.T) {
+	t.Parallel()
+	for _, want := range []bool{true, false} {
+		cfg := &Config{CookieSecure: !want, DBSCEnabled: want} //nolint:exhaustruct // test: only relevant fields
+		got := map[string]any{}
+		for _, attr := range cfg.LogValue().Group() {
+			got[attr.Key] = attr.Value.Any()
+		}
+		if got["dbsc_enabled"] != want || got["cookie_secure"] != !want {
+			t.Errorf("LogValue with DBSCEnabled=%v CookieSecure=%v: dbsc_enabled=%v cookie_secure=%v",
+				want, !want, got["dbsc_enabled"], got["cookie_secure"])
+		}
+	}
+}
+
 func TestLoadMigration_NeedsOnlyDatabaseURL(t *testing.T) {
 	t.Setenv("DATABASE_URL", "postgres://app@localhost/db")
 	t.Setenv("JWT_SECRET", "")
@@ -188,6 +206,7 @@ func TestLoad_Defaults(t *testing.T) {
 		// Auth
 		{"JWTAlgorithm", cfg.JWTAlgorithm, "HS256"},
 		{"CookieSecure", cfg.CookieSecure, false},
+		{"DBSCEnabled", cfg.DBSCEnabled, true},
 		{"Argon2MaxConcurrent", cfg.Argon2MaxConcurrent, 5},
 		// Email
 		{"SMTPHost", cfg.SMTPHost, "localhost"},

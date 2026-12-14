@@ -43,6 +43,7 @@ func (srv *Server) adminConfigHandler(w http.ResponseWriter, _ *http.Request) {
 		"frontend_url":      cfg.FrontendURL,
 		"registration_mode": cfg.RegistrationMode,
 		"cookie_secure":     cfg.CookieSecure,
+		"dbsc_enabled":      cfg.DBSCEnabled,
 
 		// Auth.
 		"jwt_algorithm":         cfg.JWTAlgorithm,

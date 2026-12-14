@@ -96,8 +96,8 @@ func SetChunkRequestTimeout(w *Worker, timeout time.Duration) {
 	w.chunkTimeout = timeout
 }
 
-// WebhookClientTimeout bounds one webhook request.
-const WebhookClientTimeout = webhookClientTimeout
+// OutboundClientTimeout bounds one webhook or SSO request.
+const OutboundClientTimeout = outboundClientTimeout
 
 // ChunkDestination is the chunks_destination value a delivery to cfg records.
 func ChunkDestination(cfg WebhookConfig) string {

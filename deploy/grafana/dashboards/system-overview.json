@@ -146,6 +146,27 @@
         },
         "overrides": []
       }
+    },
+    {
+      "title": "DBSC Requests by Outcome",
+      "description": "Device-bound session (DBSC) registration and refresh requests by outcome. A sustained share of refresh outcomes other than accepted and challenge signs bound sessions out as their cookies expire.",
+      "type": "timeseries",
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 24 },
+      "datasource": { "type": "prometheus", "uid": "${DS_PROMETHEUS}" },
+      "targets": [
+        {
+          "expr": "sum by (endpoint, outcome) (rate(cvertops_dbsc_requests_total{job=\"$job\"}[5m]))",
+          "legendFormat": "{{endpoint}} {{outcome}}",
+          "refId": "A"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "reqps",
+          "custom": { "drawStyle": "line", "fillOpacity": 10, "lineWidth": 2 }
+        },
+        "overrides": []
+      }
     }
   ],
   "schemaVersion": 39,

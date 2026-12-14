@@ -6,6 +6,7 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/google/uuid"
@@ -163,5 +164,22 @@ func TestNewServer_InvalidPrivateDestinations(t *testing.T) {
 	if err == nil {
 		srv.Close()
 		t.Fatal("NewServer with WEBHOOK_PRIVATE_HOSTS but no WEBHOOK_PRIVATE_CIDRS: got nil error")
+	}
+}
+
+// TestNewServer_InvalidSSOPrivateDestinations verifies that a malformed SSO
+// private-destination setting stops startup, with an error naming the setting.
+func TestNewServer_InvalidSSOPrivateDestinations(t *testing.T) {
+	t.Parallel()
+	cfg := &config.Config{ //nolint:exhaustruct // test: only the setting under test
+		SSOPrivateHosts: "idp.corp.example.test", // hosts without SSO_PRIVATE_CIDRS
+	}
+	srv, err := NewServer(nil, cfg, ServerDeps{})
+	if err == nil {
+		srv.Close()
+		t.Fatal("NewServer with SSO_PRIVATE_HOSTS but no SSO_PRIVATE_CIDRS: got nil error")
+	}
+	if !strings.Contains(err.Error(), "SSO_PRIVATE_HOSTS requires SSO_PRIVATE_CIDRS") {
+		t.Errorf("NewServer error = %q, want it to name SSO_PRIVATE_HOSTS and SSO_PRIVATE_CIDRS", err)
 	}
 }

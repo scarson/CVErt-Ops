@@ -30,7 +30,7 @@ func TestRequireSiteAdmin_NonAdmin_403(t *testing.T) {
 	}
 
 	secret := "testsecret"
-	token, err := auth.IssueAccessToken([]byte(secret), user.ID, 1, 15*time.Minute)
+	token, err := auth.IssueAccessToken([]byte(secret), user.ID, 1, uuid.Nil, 15*time.Minute)
 	if err != nil {
 		t.Fatalf("issue token: %v", err)
 	}
@@ -70,7 +70,7 @@ func TestRequireSiteAdmin_Admin_200(t *testing.T) {
 	}
 
 	secret := "testsecret"
-	token, err := auth.IssueAccessToken([]byte(secret), user.ID, 1, 15*time.Minute)
+	token, err := auth.IssueAccessToken([]byte(secret), user.ID, 1, uuid.Nil, 15*time.Minute)
 	if err != nil {
 		t.Fatalf("issue token: %v", err)
 	}
@@ -206,7 +206,7 @@ func TestAdminRoutes_APIKey_403(t *testing.T) {
 	}
 
 	// Positive control: the same site admin's session cookie reaches the handler.
-	token, err := auth.IssueAccessToken([]byte(secret), userID, 1, 15*time.Minute)
+	token, err := auth.IssueAccessToken([]byte(secret), userID, 1, uuid.Nil, 15*time.Minute)
 	if err != nil {
 		t.Fatalf("issue token: %v", err)
 	}

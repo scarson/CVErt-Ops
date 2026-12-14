@@ -10,6 +10,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/scarson/cvert-ops/internal/auth"
 	"github.com/scarson/cvert-ops/internal/doctor"
 	"github.com/scarson/cvert-ops/internal/testutil"
@@ -45,7 +47,7 @@ func TestAdminDoctor_NonAdmin_403(t *testing.T) {
 	}
 
 	secret := "test-jwt-secret-for-admin-doctor!!"
-	token, err := auth.IssueAccessToken([]byte(secret), user.ID, 1, 15*time.Minute)
+	token, err := auth.IssueAccessToken([]byte(secret), user.ID, 1, uuid.Nil, 15*time.Minute)
 	if err != nil {
 		t.Fatalf("issue token: %v", err)
 	}
@@ -81,7 +83,7 @@ func TestAdminDoctor_SiteAdmin_ReturnsChecks(t *testing.T) {
 	}
 
 	secret := "test-jwt-secret-for-admin-doctor!!"
-	token, err := auth.IssueAccessToken([]byte(secret), user.ID, 1, 15*time.Minute)
+	token, err := auth.IssueAccessToken([]byte(secret), user.ID, 1, uuid.Nil, 15*time.Minute)
 	if err != nil {
 		t.Fatalf("issue token: %v", err)
 	}

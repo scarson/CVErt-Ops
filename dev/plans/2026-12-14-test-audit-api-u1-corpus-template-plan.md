@@ -103,7 +103,7 @@ notes and commit messages.
      in the Deviations / Discoveries subsections below it — never above the table. -->
 
 **Plan review:** ✅ COMPLETED 2026-12-14 — 2 rounds, terminating round independent (Astra, `gpt-6.3-astra`, cross-model, turn 13): "ready to execute after the minor wording clarifications, no further round needed"; applied. Phase 3 was added after the review on the orchestrator's instruction and goes to the PR review
-**Overall:** Phases 1-4 committed (`eabb2ae4`, `ec7091db`, `fff728dd`, `4627be86`); Phase 5: lint clean, PR next.
+**Overall:** Phases 1-4 committed (`eabb2ae4`, `ec7091db`, `fff728dd`, `4627be86`); Phase 5: PR #397 (https://github.com/scarson/CVErt-Ops/pull/397) open, Astra PR review (turn 14) done and applied, CI pending.
 
 | Phase | Status | Ship SHA(s) | Notes |
 |---|---|---|---|
@@ -111,15 +111,16 @@ notes and commit messages.
 | 2 — KEV corpus test on `NewCorpusDB` | ✅ Committed | `ec7091db` | SAME; race ×3; break red |
 | 3 — No-cursors test shows the corpus was consulted | ✅ Committed | `fff728dd` | empty-DB break PASS before, FAIL after |
 | 4 — Check-integration golden tests on `NewCorpusDB` | ✅ Committed | `4627be86` | 28 names SAME; race ×3; two breaks red; hunks at lines 45-55 only |
-| 5 — Lint, PR | 🚧 In progress | — | lint 0 issues |
+| 5 — Lint, PR | 🚧 In progress | — | lint 0 issues; PR #397 (https://github.com/scarson/CVErt-Ops/pull/397) |
 
 ### Deviations
 - Plan review: independent cross-model rounds by the session's Astra collaborator, not `plan-review-cycle` (the campaign forbids starting Claude subagents, `CAMPAIGN.md` section 11).
-- Round 1 (turn 12): the no-cursors test's empty-database break is expected to pass, so it gets a second break (an NVD cursor on the clone); breaks are undone with the Edit tool, not `git checkout`; a database-only control (`TestRoleRecompute_SingleGroup`); a self-contained selection for the check-integration conversion (24 callers, now Phase 4); before-runs on the committed preceding tree instead of short-path worktrees; the golden-corpus test calls `newSecurityFixtureOn` and `setCheckCursors` inline; the seed-work statement in the PR.
+- PR review (turn 14): test code confirmed; the PR's timing explanation was too broad (the control's 0.14 → 5.54 s is the shared PostgreSQL start moving into the parallel phase), the loop rows are now listed explicitly, and this plan's wording and PR link are corrected.
+- Round 1 (turn 12): before Phase 3, the no-cursors test's empty-database break was expected to pass (it did), so it got a second break (an NVD cursor on the clone); breaks are undone with the Edit tool, not `git checkout`; a database-only control (`TestRoleRecompute_SingleGroup`); a self-contained selection for the check-integration conversion (24 callers, now Phase 4); before-runs on the committed preceding tree instead of short-path worktrees; the golden-corpus test calls `newSecurityFixtureOn` and `setCheckCursors` inline; the seed-work statement in the PR.
 
 ### Discoveries
 - The Phase 4 selection's before and after runs each skip `TestCheckIntegration_TargetedPatches/Mixed_snapshot`, a skip in the test itself and unchanged by this plan.
-- Coverage gap, fixed in Phase 3 with the orchestrator's authorization (2026-12-14): `TestCheckIntegration_GoldenCorpusNoCursors` asserts only incomplete-data flags (`check_integration_test.go:492-501`), so it passes on an empty database and cannot tell a fixed advisory on incomplete data from none.
+- Coverage gap, fixed in Phase 3 with the orchestrator's authorization (2026-12-14): `TestCheckIntegration_GoldenCorpusNoCursors` asserts only incomplete-data flags (`check_integration_test.go:492-501`), so before Phase 3 it passed on an empty database and could not tell a fixed advisory on incomplete data from none.
 
 ## Context the executor needs
 
@@ -204,9 +205,9 @@ $hits.Count
 
 ## Phase 5 — Lint, PR
 
-**Execution Status:** 🚧 IN PROGRESS — claimed 2026-12-14T09:45Z (branch `claude/test-audit-api-u1-corpus-template`); lint clean
+**Execution Status:** 🚧 IN PROGRESS — claimed 2026-12-14T09:45Z (branch `claude/test-audit-api-u1-corpus-template`); lint clean, PR #397 open, Astra PR review (turn 14) applied, CI pending
 
 - [x] **Step 1:** `golangci-lint run --allow-parallel-runners ./internal/api/...`: 0 issues.
 - [ ] **Step 2:** Plan banners commit with its own log entry; push; PR to `dev` titled `test(api): corpus tests on the corpus template; cves golden tests in parallel`. Body: per phase what changed and why it is safe; the timing pairs with controls (first-caller comparison, shared-template comparison, combined); the case sets; the race runs with every iteration; each break with its failure lines, including that before Phase 3 the no-cursors test passed on an empty database (log `api-u1-break-nocursors-empty-before`) and fails on one after it; runner status lines and log paths; loop rows outside named subtests in the changed tests; and the seed work: "A single-count API run containing all four corpus tests performs two full corpus seeds, down from four. Three tests use private clones of one shared corpus template. `TestGetCVEFixStatus_SeededCorpus` keeps its direct seed to preserve the relationship between `fixed_at` and its own run" (a `--count 3` run including it repeats its direct seed each iteration; the template is prepared once per binary); Astra review. Wait for CI with `gh pr checks <n> --watch` in the background; ready line to the orchestrator with the head SHA and CI result. 
 
-Do NOT: change any assertion; change `internal/testutil`; move `TestGetCVEFixStatus_SeededCorpus`; touch the claimed files.
+Do NOT: change any assertion other than the Phase 3 addition the orchestrator authorized; change `internal/testutil`; move `TestGetCVEFixStatus_SeededCorpus`; touch the claimed files.

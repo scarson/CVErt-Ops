@@ -23,6 +23,7 @@ import (
 	"github.com/scarson/cvert-ops/internal/notify"
 	"github.com/scarson/cvert-ops/internal/store"
 	generated "github.com/scarson/cvert-ops/internal/store/generated"
+	"github.com/scarson/cvert-ops/internal/testutil"
 )
 
 // setSuspended sets or clears organizations.suspended_at for orgID.
@@ -54,6 +55,14 @@ func ageAlertEvents(t *testing.T, db *sql.DB, ruleID uuid.UUID, cveIDs ...string
 	if n, err := res.RowsAffected(); err != nil || n != int64(len(cveIDs)) {
 		t.Fatalf("aged %d alert events (%v), want %d", n, err, len(cveIDs))
 	}
+}
+
+// runRecoveryPass runs one orphan recovery pass of a notification worker over tdb's store,
+// with the real dispatcher and debounceSeconds.
+func runRecoveryPass(ctx context.Context, tdb *testutil.TestDB, debounceSeconds int) {
+	w := notify.NewWorker(tdb.Store, nil, notify.WorkerConfig{MaxConcurrentPerOrg: 1}, notify.SmtpConfig{}, "", nil)
+	w.SetDispatcher(notify.NewDispatcher(tdb.Store, debounceSeconds))
+	w.RunRecoveryOnce(ctx)
 }
 
 // eventStates returns how many of the rule's events for cveID are open, and how many
@@ -633,9 +642,7 @@ func TestStaleSuspensionHint_SuspendedDuringFallback(t *testing.T) {
 	// left out for having no payload, not for its age.
 	setSuspended(t, db, f.orgID, false)
 	ageAlertEvents(t, db, rule.ID, first, second)
-	w := notify.NewWorker(f.tdb.Store, nil, notify.WorkerConfig{MaxConcurrentPerOrg: 1}, notify.SmtpConfig{}, "", nil)
-	w.SetDispatcher(notify.NewDispatcher(f.tdb.Store, 300))
-	w.RunRecoveryOnce(ctx)
+	runRecoveryPass(ctx, f.tdb, 300)
 
 	if got := queuedCVEs(t, db, rule.ID, "alert"); !slices.Equal(got, []string{first}) {
 		t.Errorf("alert deliveries after recovery %v, want only [%s]", got, first)

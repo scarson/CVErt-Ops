@@ -47,9 +47,11 @@ type handler struct {
 //
 // Only attribute keys are compared. The keys the next handler writes itself (time,
 // level, msg, and source with AddSource) are not, nor are the function, file and line
-// keys the JSON handler writes inline for a *slog.Source under an empty key, nor a
-// text handler's dotted key for a group member against a literal key with the same
-// dots. A context attribute named like one of these is written as well. A
+// keys the JSON handler writes inline for a *slog.Source under an empty key, nor the
+// dotted keys a text handler writes for group members: different attributes can
+// flatten to the same key (a group a holding b.c, a group a.b holding c, and a
+// literal a.b.c all write a.b.c). A context attribute named like one of these is
+// written as well. A
 // *slog.Source under an empty key counts as the key "", so a context attribute that
 // writes it and another that writes "" clash, and the one checked later is dropped,
 // although the JSON handler would write them under different keys.

@@ -116,12 +116,12 @@ notes and commit messages.
      in the Deviations / Discoveries subsections below it — never above the table. -->
 
 **Plan review:** ✅ COMPLETED 2026-12-14 — 1 round, independent (Astra, `gpt-6.3-astra`, cross-model, turn 32): "revise the probe to exercise the actual helper, narrow the selection to the group fixture, and account for the additional default-client sites … no further plan-review round is needed for those corrections". All applied.
-**Overall:** Phase 1 is PR #489 (https://github.com/scarson/CVErt-Ops/pull/489): the SCIM sites at `b63bd75c` and, on the orchestrator's instruction, the delivery worker test client at `c673ce01`. Phase 2 (MCP) is released by PR #485's merge (`be2ab52d`) and comes next as its own PR.
+**Overall:** Phase 1 shipped: PR #489 (https://github.com/scarson/CVErt-Ops/pull/489), the SCIM sites and the delivery worker test client, merged at `770918eb` on 2026-12-14. Phase 2 (MCP) committed at `1e93403a`; PR next.
 
 | Phase | Status | Ship SHA(s) | Notes |
 |---|---|---|---|
-| 1 — SCIM group requests off the default transport, probe, PR | 🚧 PR #489 open | `b63bd75c`, `c673ce01` | probe 113/500 failed before, 0/500 after; 32 cases SAME; race 96 |
-| 2 — MCP HTTP requests off the default transport | ⬜ Released, not started | — | `mcp_http_test.go` released at `be2ab52d`; next PR after #489 |
+| 1 — SCIM group requests off the default transport, probe, PR | ✅ Shipped | `b63bd75c`, `c673ce01` | probe 113/500 failed before, 0/500 after; 32 cases SAME; race 96; PR #489 merged at `770918eb` |
+| 2 — MCP HTTP requests off the default transport | 🚧 Committed, PR next | `1e93403a` | probe 50/300 failed before, 0/300 after; 15 cases SAME; race 45 |
 
 ### Deviations
 - Plan review: independent cross-model rounds by the session's Astra collaborator, not `plan-review-cycle` (the campaign forbids starting Claude subagents, `CAMPAIGN.md` section 11).
@@ -161,7 +161,7 @@ Line numbers are from `origin/dev` at `c506a1a1`; re-read each before editing.
 
 ## Phase 1 — SCIM group requests off the default transport, probe, PR
 
-**Execution Status:** 🚧 COMMITTED at `b63bd75c` on 2026-12-14 (claimed 2026-12-14T21:32Z, branch `claude/test-audit-api-scim-transport`); PR next
+**Execution Status:** ✅ SHIPPED at `b63bd75c` and `c673ce01` on 2026-12-14 (PR #489 merged at `770918eb`)
 
 BEFORE starting work:
 1. Invoke /superpowers:test-driven-development
@@ -203,7 +203,7 @@ Do NOT: change `internal/testutil` (the reroute package is ta-infra's); change a
 
 ## Phase 2 — MCP HTTP requests off the default transport
 
-**Execution Status:** ⬜ NOT STARTED. Released: PR #485 (https://github.com/scarson/CVErt-Ops/pull/485), which changed `mcp_http_test.go`, merged at `be2ab52d` (2026-12-14 21:40 UTC). The orchestrator assigned this phase as its own PR after #489, on a branch cut from a `dev` that contains `be2ab52d`. Earlier banner: ⏸ deferred while #485 held the file.
+**Execution Status:** 🚧 COMMITTED at `1e93403a` on 2026-12-14 (claimed 2026-12-14T21:59Z, branch `claude/test-audit-api-mcp-transport`, base `origin/dev` `770918eb`, which contains PR #485's merge `be2ab52d`); PR next
 
 When released, on a fresh branch off `dev`, re-read the file first, because that slice changes it. Then:
 - `connectWithKey`'s recorder gets a clone of `http.DefaultTransport` as its base, with `t.Cleanup(clone.CloseIdleConnections)`;

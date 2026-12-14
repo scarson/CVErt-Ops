@@ -94,8 +94,16 @@ Two conclusions:
 
 The orchestrator assigned a change to the `api` session at 22:16 UTC: the test reads the database's own clock (`SELECT clock_timestamp()`) before the requests and after each answer and requires that difference to be at least 10 s, so the timer and the measurement share one clock and the bound is as strict as before. The reasoning is decision D17 in `DECISIONS.md`.
 
+## `internal/api` passes at 22:32 UTC, after the test was changed
+
+PR #500 (merged at 22:31 UTC as `b8f5c952`) makes the test measure its wait on the database's clock. Its logs show the mismatch directly: in one run the same wait read 10.013 s and 10.018 s on the database clock and 9.849 s and 9.853 s in the test process. With the product's timeout temporarily set to 9.5 s the changed test fails at 9.52 s, so the 10 s bound still catches an early answer.
+
+`internal/api`, whole package, on `dev` at `b8f5c952`, from 22:32:12 to 22:33:11 UTC (label `wave5c-internal-api`): **PASS**, 2,443 cases, 2,442 pass, 1 skip (the same one as in every wave), 0 fail, 58.58 s. Against the 22:14 run the case set is identical by name, and the only status changes are the four dry-run cases from fail to pass. Against the first wave 5 run (`d6b1ea27`) one case is gone, `TestMiddleware_Recoverer_CVEPanic`, which PR #478 renamed to `TestAuthDiscover_NilStoreAnswers503AndServerStaysUp`, and 55 are added by the PRs merged in between.
+
+With this, every package of wave 5 has passed on `dev`.
+
 ## Still to run
 
-`internal/api` whole-package, after the VM clock is right. `internal/alert`, `internal/notify` and `internal/merge` had no campaign change in this wave. The full suite runs once at the end of the campaign.
+`internal/alert`, `internal/notify` and `internal/merge` had no campaign change in this wave. The full suite runs once at the end of the campaign.
 
 Full suite: not run since `36c52358`.

@@ -19,7 +19,7 @@ func TestServerDepsOrgRateLimitClockHoldsTheBucket(t *testing.T) {
 	var nowNanos atomic.Int64
 	nowNanos.Store(time.Date(2026, 12, 14, 12, 0, 0, 0, time.UTC).UnixNano())
 	clock := func() time.Time { return time.Unix(0, nowNanos.Load()) }
-	srv, err := NewServer(nil, &config.Config{JWTSecret: "org-rate-clock-test-secret"}, ServerDeps{OrgRateLimitClock: clock}) //nolint:exhaustruct // test: only the JWT secret is needed
+	srv, err := NewServer(nil, &config.Config{JWTSecret: testJWTSecret}, ServerDeps{OrgRateLimitClock: clock}) //nolint:exhaustruct // test: only the JWT secret is needed
 	if err != nil {
 		t.Fatalf("NewServer: %v", err)
 	}

@@ -25,7 +25,7 @@ Logs are in `C:\Users\Sam\.local\state\cvert-test-audit\2026-12-14\runs\alert-no
 | Before B, `095057Z-email-shared-before-b` | 1.74 s | 1.56 s | 4.11 s | 8.21 s |
 | After B, `095108Z-email-shared-after-b` | 1.38 s | 1.38 s | 6.74 s | 8.33 s |
 
-- **What the timings show.** The change removes two Inbucket container starts. Before, the two tests ran one after the other with their own containers. They cost 1.6 to 8.6 s each across these runs, depending on the host. In pair B the starts were fast and the Postgres container dominated, so the package time did not change.
+- **What the timings show.** The change replaces two Inbucket container starts with one shared start, so a cold binary saves one start. Before, the two tests ran one after the other with their own containers. They cost 1.6 to 8.6 s each across these runs, depending on the host. In pair B the starts were fast and the Postgres container dominated, so the package time did not change.
 - **diff-cases:** SAME. **`--race --count 3`:** PASS (`095033Z-email-shared-race3`).
 - **Break tests** (each restored with `git checkout`):
   - a `Bcc` header written directly in `EmailSend`: red on "Bcc header must not appear" (`email-shared-break-bcc-header`);

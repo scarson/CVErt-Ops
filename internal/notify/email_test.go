@@ -1,5 +1,5 @@
 // ABOUTME: Integration tests for SMTP email delivery via go-mail.
-// ABOUTME: Uses the test binary's shared Inbucket sink, a mailbox per test; includes header injection verification.
+// ABOUTME: Uses the test binary's shared Inbucket sink with private mailboxes; includes header injection verification.
 package notify_test
 
 import (

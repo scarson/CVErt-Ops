@@ -5,6 +5,7 @@
 import { ref, watch } from 'vue'
 import { useAuthStore } from '@/stores/auth'
 import client from '@/lib/api/client'
+import { problemMessage } from '@/lib/api/problems'
 import {
   Dialog,
   DialogContent,
@@ -77,7 +78,7 @@ async function handleCreate() {
     })
 
     if (fetchError) {
-      error.value = fetchError.detail ?? 'Failed to create watchlist'
+      error.value = problemMessage(fetchError, 'Failed to create watchlist')
       submitting.value = false
       return
     }

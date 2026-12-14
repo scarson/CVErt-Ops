@@ -91,6 +91,33 @@ func TestWriteDryRunFailure(t *testing.T) {
 	}
 }
 
+// TestWriteDryRunFailure_SlotsBusy checks that a dry-run with no free slot answers a
+// typed 503 with Retry-After: 1.
+func TestWriteDryRunFailure_SlotsBusy(t *testing.T) {
+	t.Parallel()
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/dry-run", nil)
+	writeDryRunFailure(rec, req, errDryRunSlotsBusy)
+
+	if rec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("got %d, want 503", rec.Code)
+	}
+	if got := rec.Header().Get("Retry-After"); got != "1" {
+		t.Errorf("Retry-After = %q, want 1", got)
+	}
+	var problem struct {
+		Type   string `json:"type"`
+		Status int    `json:"status"`
+		Detail string `json:"detail"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &problem); err != nil {
+		t.Fatalf("decode problem: %v", err)
+	}
+	if problem.Type != "urn:cvert:error:dry_run_busy" || problem.Status != http.StatusServiceUnavailable || problem.Detail == "" {
+		t.Errorf("problem = %+v, want type urn:cvert:error:dry_run_busy, status 503 and a detail", problem)
+	}
+}
+
 // TestDryRun_StatementTimeoutAnswersTimeLimit drives a real PostgreSQL statement
 // timeout through both dry-run routes. Another transaction holds an exclusive lock on
 // cves, so each route's candidate query waits until the dry-run's 10-second statement

@@ -961,7 +961,15 @@ export interface paths {
         };
         /**
          * List alert events
-         * @description With order=asc the list is a feed for pollers: store next_cursor, which is present once a position exists, and pass it as after on the next poll. Each change to an event (its first fire, a reopen, a resolve, or a move to a new CVE ID when an advisory is renamed) gives it a new position, and a poller sees each change exactly once, with no overlap between polls. Each entry shows the event's current state: last_match_state says whether it is open, times_fired counts fires, and changes not yet read collapse into one entry. Filters apply to that state. A page shorter than limit means the poller has caught up. With expand=rule, limit is at most 100.
+         * @description With order=asc the list is a feed that synchronises each event's current state; it is not a history of transitions. Each event has one entry. Each change to it (its first fire, a reopen, a resolve, or a move to a new CVE ID when an advisory is renamed) moves that entry to a new position, so the changes made between two polls arrive as one entry showing the state now: open, resolved and reopened again between polls arrives as one open entry. last_match_state says whether the event is open, times_fired counts its fires.
+         *
+         *     To poll: pass the previous response's next_cursor as after. Upsert each entry by id, and commit the effects of a page before storing its next_cursor, so that a crash does not skip a page. Resuming from the older cursor runs a new query: some events can arrive again (the upsert by id absorbs them), and the page can differ from the one before the crash, because events changed and moved later in the feed, or were deleted by retention, in between. A page shorter than limit means the poller has caught up; keep the cursor for the next run. next_cursor is absent only when the request had no after (or an empty one) and the page is empty (no events yet, or none that match the filters); poll again without after.
+         *
+         *     Filters apply to each event's current state. An entry whose current state a filter excludes is skipped when the cursor advances past it; an empty filtered page returns the cursor it was given. The same event id comes back if the event later changes to a state the filter admits. So a poller filtered on last_match_state=true does not see resolves, and a poller that must see them does not filter on state. The filters are part of a polling subscription: do not change them between polls that use one stored cursor. since compares the last fire, which a resolve does not move, so since with after can hide a recent resolve of an older fire.
+         *
+         *     Retention deletes events, open or resolved, whose last fire is older than the org's alert-event retention period, and a deletion has no feed entry, however short the poller's absence. A consumer that keeps a complete local copy reconciles periodically (reads again without after, matching events by id) instead of trusting its cursor alone.
+         *
+         *     expand fields describe the rule and the CVE as they are now, not as they were when the event fired. With expand=rule, limit is at most 100. A query string that does not parse (a semicolon separator, a bad percent escape) answers 400.
          */
         get: operations["list-alert-events"];
         put?: never;
@@ -979,7 +987,10 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** List alert rules */
+        /**
+         * List alert rules
+         * @description Newest first by creation, 20 rules per page (a fixed size); pass next_cursor as cursor for the next page. A query string that does not parse (a semicolon separator, a bad percent escape) answers 400.
+         */
         get: operations["list-alert-rules"];
         put?: never;
         /** Create an alert rule */
@@ -1005,7 +1016,7 @@ export interface paths {
          *
          *     With lookback_days, the response adds a lookback block. It counts the CVEs that match the rule on current data and whose date_published is in [since, time of the request], where since is lookback_days times 24 hours before the request, in whole seconds. CVEs with no date_published are not counted, and their number is not reported. Its basis, current_data_published_in_window, marks it as an estimate from current data, not a replay: no history of past field values is kept, so a CVE counts by its current fields, and one that matched in the past but no longer does is not counted. per_week has one entry per ISO week (Monday, UTC) from the week containing since through the current week, weeks with no matches included. When the look-back query reads more than 5,000 candidate CVEs, the block has partial true and no counts.
          *
-         *     Each dry-run query has a 10-second limit; a dry-run that runs past it answers 503 with problem type urn:cvert:error:dry_run_time_limit. At most 2 dry-runs, of saved and unsaved rules together, run at once on a server; a dry-run that finds none free answers 503 with Retry-After: 1.
+         *     Each dry-run query has a 10-second limit; a dry-run that runs past it answers 503 with problem type urn:cvert:error:dry_run_time_limit: narrow the rule or the look-back. At most 2 dry-runs, of saved and unsaved rules together, run at once on a server; a dry-run that finds none free answers 503 with problem type urn:cvert:error:dry_run_busy and Retry-After: 1: retry after that many seconds.
          *
          *     The rule is validated as create validates it, compiled for this org, and evaluated; nothing is stored. The first check that fails answers 422 with errors at: body.lookback_days (outside 1-365); body.watchlist_ids[i] for each watchlist ID that is not a UUID, the first 10 by index at most; body.logic (not "and" or "or"); body.conditions[i], with .<field> appended when the error names a field, or body.conditions, for DSL errors (warnings do not block); body.watchlist_ids when a watchlist is not in this org. An API key with the watch scope is refused (403, urn:cvert:error:key_scope).
          */
@@ -1102,7 +1113,7 @@ export interface paths {
          *
          *     With lookback_days, the response adds a lookback block. It counts the CVEs that match the rule on current data and whose date_published is in [since, time of the request], where since is lookback_days times 24 hours before the request, in whole seconds. CVEs with no date_published are not counted, and their number is not reported. Its basis, current_data_published_in_window, marks it as an estimate from current data, not a replay: no history of past field values is kept, so a CVE counts by its current fields, and one that matched in the past but no longer does is not counted. per_week has one entry per ISO week (Monday, UTC) from the week containing since through the current week, weeks with no matches included. When the look-back query reads more than 5,000 candidate CVEs, the block has partial true and no counts.
          *
-         *     Each dry-run query has a 10-second limit; a dry-run that runs past it answers 503 with problem type urn:cvert:error:dry_run_time_limit. At most 2 dry-runs, of saved and unsaved rules together, run at once on a server; a dry-run that finds none free answers 503 with Retry-After: 1.
+         *     Each dry-run query has a 10-second limit; a dry-run that runs past it answers 503 with problem type urn:cvert:error:dry_run_time_limit: narrow the rule or the look-back. At most 2 dry-runs, of saved and unsaved rules together, run at once on a server; a dry-run that finds none free answers 503 with problem type urn:cvert:error:dry_run_busy and Retry-After: 1: retry after that many seconds.
          *
          *     The request body is optional; with none, the response has no lookback block.
          */
@@ -1264,7 +1275,7 @@ export interface paths {
         put?: never;
         /**
          * Check component versions against known advisories
-         * @description For each listed component version, says which advisories affect it, which range matched, and the lowest version the advisory data no longer reports as affected. Takes 1 to 500 items within the 1 MiB request limit, and reads only the global CVE corpus. An item that cannot be read is answered with status invalid, and the others are still answered. Only not_affected clears a version: it means the version is not in any analysed or CNA-named advisory held. unresolved means no advisory was established as affected and the data leaves some unresolved; cannot_evaluate means the check could not be completed for the item; no_advisory_found means no matching advisory was found, not that the component is safe. Answers 422 with problem type urn:cvert:error:candidate_limit_exceeded when the request reads more candidate rows than one request may (split the request), and 503 when no check slot is free (with Retry-After) or the check did not finish within 30 seconds. Item values are not stored or logged.
+         * @description For each listed component version, says which advisories affect it, which range matched, and the lowest version the advisory data no longer reports as affected. Takes 1 to 500 items within the 1 MiB request limit, and reads only the global CVE corpus. An item that cannot be read is answered with status invalid, and the others are still answered. Only not_affected clears a version: it means the version is not in any analysed or CNA-named advisory held. unresolved means no advisory was established as affected and the data leaves some unresolved; cannot_evaluate means the check could not be completed for the item; no_advisory_found means no matching advisory was found, not that the component is safe. A request that fails is answered with nothing partial. Three failure conditions carry a machine-readable problem type; other validation and operational failures (such as 400, 413, a 422 for an empty or oversized items list, and 500) have no type. The three are: 422 urn:cvert:error:candidate_limit_exceeded when the request reads more candidate rows, or more bytes of row data, than one request may (split the items over several requests); 503 urn:cvert:error:check_busy when every check slot is in use, with a Retry-After header (retry after that many seconds); and 503 urn:cvert:error:check_time_limit when the check did not finish within its time limit, at most 30 seconds (retry, or split the items over several requests). Item values are not stored or logged.
          */
         post: operations["check-components"];
         delete?: never;
@@ -1928,7 +1939,7 @@ export interface paths {
         };
         /**
          * Describe the calling credential
-         * @description For an API key: the key's ID, name, role and expiry, and its org with the role the key acts with, the org's tier and its rate limit. A key's request counts against its org's rate limit. For a browser session: the user and each org where the membership is active, with whether a site admin has suspended it. Answers 403 for a key whose creator is no longer an active member of the key's org, and 403 with problem type urn:cvert:error:org_suspended for a key of a suspended org.
+         * @description For an API key: the key's ID, name, role and expiry, and its org with the role the key acts with, the org's tier and its rate limit. A key's request counts against its org's rate limit, and one over it answers 429 with problem type urn:cvert:error:rate_limited and Retry-After. For a browser session: the user and each org where the membership is active, with whether a site admin has suspended it. For both, the server's build version, for diagnostics. Answers 403 for a key whose creator is no longer an active member of the key's org, and 403 with problem type urn:cvert:error:org_suspended for a key of a suspended org.
          */
         get: operations["whoami"];
         put?: never;
@@ -2113,6 +2124,8 @@ export interface components {
             ecosystem: string;
             fixed?: string;
             introduced?: string;
+            /** @description Upper bound of the range, inclusive: the last version known to be affected. Absent when the range has none; a range usually has fixed or last_affected, not both. */
+            last_affected?: string;
             namespace?: string;
             package_name: string;
             range_type?: string;
@@ -2501,6 +2514,8 @@ export interface components {
              * @enum {string}
              */
             principal: "api_key" | "session";
+            /** @description The server that answered. Present for both principals. */
+            server: components["schemas"]["CallerServer"];
             /**
              * Format: uuid
              * @description The user the request acts as. For an API key, the user who created it.
@@ -2515,7 +2530,7 @@ export interface components {
             id: string;
             /** @description Organization name. */
             name: string;
-            /** @description The API rate limit that applies to requests in this org. */
+            /** @description The API rate limit that applies to requests in this org. A request to a route under the org API rate limit, and a key's whoami call, makes an initial check that spends one request from the bucket; push ingest spends one more for each patch after the first. When the initial check finds the bucket empty, it answers 429 with problem type urn:cvert:error:rate_limited and a Retry-After header: the whole seconds until the bucket holds a request again, or 60 when the org's rate is zero or less, since its bucket never refills. */
             rate_limit: components["schemas"]["CallerRateLimit"];
             /**
              * @description The role requests act with in this org.
@@ -2543,6 +2558,10 @@ export interface components {
              * @enum {string}
              */
             scope: "org";
+        };
+        CallerServer: {
+            /** @description The server build's version string; dev for a build that sets none. For diagnostics only: a client must not use it to decide whether an operation is supported. */
+            version: string;
         };
         ChangePasswordInputBody: {
             /**
@@ -5985,17 +6004,17 @@ export interface operations {
             query?: {
                 /** @description Full-text search query (supports quoted phrases and negation) */
                 q?: string;
-                /** @description Filter by severity: critical, high, medium, low, unknown */
+                /** @description Comma-separated severities to match, such as critical,high. Each value is compared, without regard to case, with the severity stored for the CVE. Feeds normally send a CVSS rating: critical, high, medium, low or none. Values are not checked against a list, so a value no CVE holds matches nothing. unknown is matched as a literal value too: it matches only a CVE whose stored severity is the text unknown. A CVE with no severity matches no value, so this filter cannot select CVEs without one. Empty = no filter. */
                 severity?: string[];
-                /** @description Filter CVEs modified on or after this date (ISO 8601); empty = no filter */
+                /** @description Keep CVEs whose date_modified is at or after this point. A date (YYYY-MM-DD) means 00:00:00 UTC on that day, so the whole day is included. An RFC 3339 timestamp with a UTC offset (2026-12-01T12:00:00Z or 2026-12-01T07:00:00-05:00, fractional seconds allowed) means that instant, included. A value that parses as neither a date nor an RFC 3339 timestamp is refused with 400. Empty = no filter. */
                 date_from?: string;
-                /** @description Filter CVEs modified on or before this date (ISO 8601); empty = no filter */
+                /** @description Keep CVEs whose date_modified is at or before this point. A date (YYYY-MM-DD) covers that whole UTC day: CVEs modified before 00:00:00 UTC on the next day. An RFC 3339 timestamp with a UTC offset (2026-12-01T12:00:00Z or 2026-12-01T07:00:00-05:00, fractional seconds allowed) means that instant, included. A value that parses as neither a date nor an RFC 3339 timestamp is refused with 400. Empty = no filter. */
                 date_to?: string;
                 /** @description Filter by CWE ID (e.g. CWE-79); empty = no filter */
                 cwe_id?: string;
                 /** @description Filter by affected package ecosystem, using OSV's names; a name without a release matches every release; empty = no filter */
                 ecosystem?: string;
-                /** @description Filter by affected package name (requires ecosystem); empty = no filter */
+                /** @description Filter by affected package name within ecosystem. ecosystem is required with it: package_name alone is refused with 422. Empty = no filter. */
                 package_name?: string;
                 /** @description Filter by CISA KEV status: 'true', 'false', or empty for no filter */
                 in_cisa_kev?: string;
@@ -6005,6 +6024,14 @@ export interface operations {
                 kev_ransomware_use?: string;
                 /** @description Filter CVEs added to CISA KEV on or after this date (YYYY-MM-DD, read as 00:00 UTC); excludes CVEs not in KEV; empty = no filter */
                 kev_added_since?: string;
+                /** @description Keep CVEs whose CVSS base score is at least this number, from 0 to 10. The score compared is the CVSS v4 score where the CVE has one and the CVSS v3 score otherwise; a CVE with neither does not match. Empty = no filter. */
+                cvss_min?: string;
+                /** @description Keep CVEs whose CVSS base score is at most this number, from 0 to 10. The score compared is the CVSS v4 score where the CVE has one and the CVSS v3 score otherwise; a CVE with neither does not match. Empty = no filter. */
+                cvss_max?: string;
+                /** @description Keep CVEs whose EPSS score is at least this number, a probability from 0 to 1 (0.05 means 5 percent; a percentage such as 5 is refused). A CVE with no EPSS score does not match. Empty = no filter. */
+                epss_min?: string;
+                /** @description Keep CVEs whose EPSS score is at most this number, a probability from 0 to 1 (0.05 means 5 percent; a percentage such as 5 is refused). A CVE with no EPSS score does not match. Empty = no filter. */
+                epss_max?: string;
                 /** @description Opaque pagination cursor returned in the previous response */
                 cursor?: string;
                 /** @description Page size (max 100) */
@@ -6313,15 +6340,15 @@ export interface operations {
                 rule_id?: string;
                 /** @description Filter by CVE ID */
                 cve_id?: string;
-                /** @description Filter by last match state */
-                last_match_state?: string;
-                /** @description Filter events since timestamp (RFC3339) */
+                /** @description true: only open events; false: only resolved ones. Any other value, an empty one or a repeated parameter answers 400. In the feed, a poller that must see resolves does not set it. */
+                last_match_state?: "true" | "false";
+                /** @description RFC3339 time: only events whose last fire (last_fired_at) is at or after it. A resolve does not change last_fired_at, so in the feed since can hide a recent resolve of an event that last fired before it. */
                 since?: string;
-                /** @description Pagination cursor for the default, descending order: the next_cursor of the previous page. */
+                /** @description Pagination cursor for the default, descending order: the next_cursor of the previous page. An empty value is treated as absent. Only a non-empty value the server cannot decode answers 400 with problem type urn:cvert:error:invalid_cursor. */
                 cursor?: string;
                 /** @description desc (default): newest first by first fire, paged with cursor. asc: feed order, for polling, paged with after. */
                 order?: "desc" | "asc";
-                /** @description With order=asc: the next_cursor of the previous response. Omit to start from the oldest event. */
+                /** @description With order=asc: the next_cursor of the previous response, kept with the same filters. Omit it, or send it empty, to start from the beginning of the feed. Only a non-empty value the server cannot decode, or one of another cursor format version, answers 400 with problem type urn:cvert:error:invalid_cursor: the stored position is unusable, so start again without after and reconcile by event id. */
                 after?: string;
                 /** @description Events per page; at most 100 with expand=rule. */
                 limit?: number;
@@ -6360,8 +6387,8 @@ export interface operations {
     "list-alert-rules": {
         parameters: {
             query?: {
-                /** @description Filter by status */
-                status?: string;
+                /** @description Only rules with this status. Any other value, an empty one or a repeated parameter answers 400. */
+                status?: "draft" | "activating" | "active" | "error" | "disabled";
                 /** @description Pagination cursor */
                 cursor?: string;
             };

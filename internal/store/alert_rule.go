@@ -65,7 +65,9 @@ type ListAlertEventsParams struct {
 	ExpandRule bool
 	// Ascending lists in feed order, feed_seq ascending, starting after AfterSeq when it
 	// is set. Positions become visible in position order (see LockAlertEventFeed), so a
-	// poller that resumes from the last row's FeedSeq sees each fire exactly once.
+	// poller that resumes from the last row's FeedSeq misses no event. Each event has one
+	// row, which every change moves to a new position: the poller reads each event's
+	// current state, and changes made between two polls arrive as one row.
 	// AfterTime and AfterID are ignored.
 	Ascending bool
 	AfterSeq  *int64

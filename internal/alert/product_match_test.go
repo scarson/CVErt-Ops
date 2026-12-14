@@ -329,7 +329,7 @@ func activationMatches(t *testing.T, ctx context.Context, tdb *testutil.TestDB, 
 }
 
 func TestProductMatch_SeededCorpus(t *testing.T) {
-	// Not parallel: the NVD golden fixtures set an environment variable.
+	t.Parallel()
 	tdb := testutil.NewTestDB(t)
 	testutil.SeedCorpus(t, tdb)
 	ev := newTestEvaluator(t, tdb)
@@ -381,7 +381,7 @@ func TestProductMatch_SeededCorpus(t *testing.T) {
 // candidate pages, and DryRun counts the same number. An "or" rule's search also
 // returns exactly the CVEs its conditions return alone.
 func TestProductMatch_SameAnswerOnEveryPath(t *testing.T) {
-	// Not parallel: the NVD golden fixtures set an environment variable.
+	t.Parallel()
 	tdb := testutil.NewTestDB(t)
 	testutil.SeedCorpus(t, tdb)
 	ev := newTestEvaluator(t, tdb)
@@ -505,7 +505,7 @@ func TestProductMatch_SameAnswerOnEveryPath(t *testing.T) {
 // NVD analysis, fires the rule; NVD's analysis then adds nodejs:node.js, the
 // material hash changes, and the rule fires a second time.
 func TestProductMatch_AcceptanceCNAThenNVD(t *testing.T) {
-	// Not parallel: the NVD golden fixtures set an environment variable.
+	t.Parallel()
 	tdb := testutil.NewTestDB(t)
 	ev := newTestEvaluator(t, tdb)
 	ctx := context.Background()

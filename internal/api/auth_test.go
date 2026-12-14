@@ -2788,22 +2788,33 @@ func TestAcceptInvitation_ConcurrentAccept(t *testing.T) {
 	defer bobLoginResp.Body.Close() //nolint:errcheck,gosec // G104
 	bobToken := cookieValue(bobLoginResp, "access_token")
 
-	// Two concurrent accepts using a barrier.
+	// Two concurrent accepts using a barrier. The workers send with sendAuthed and
+	// return request errors, because t.Fatalf must run on the test goroutine.
 	ready := make(chan struct{})
 	var wg sync.WaitGroup
 	results := make([]int, 2)
+	errs := make([]error, 2)
 	for i := 0; i < 2; i++ {
 		wg.Add(1)
 		go func(idx int) {
 			defer wg.Done()
 			<-ready
-			resp := doAcceptInvitation(t, ctx, ts, bobToken, invToken)
+			resp, err := sendAuthed(ctx, ts, bobToken, http.MethodPost, "/api/v1/auth/invitations/"+invToken+"/accept", "")
+			if err != nil {
+				errs[idx] = err
+				return
+			}
 			defer resp.Body.Close() //nolint:errcheck,gosec // G104
 			results[idx] = resp.StatusCode
 		}(i)
 	}
 	close(ready)
 	wg.Wait()
+	for i, err := range errs {
+		if err != nil {
+			t.Fatalf("accept[%d]: %v", i, err)
+		}
+	}
 
 	// Both should return 200 (idempotent).
 	for i, code := range results {

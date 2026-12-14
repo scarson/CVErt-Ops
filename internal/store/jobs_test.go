@@ -533,13 +533,23 @@ func TestHasPendingOrRunningJob_Succeeded(t *testing.T) {
 	ctx := context.Background()
 
 	lk := "feed:kev"
-	id, err := db.EnqueueJob(ctx, "feed_ingest", 0, json.RawMessage(`{}`), &lk, 3, nil)
+	// Due an hour ago, so the claim does not depend on the clock between transactions.
+	due := time.Now().Add(-time.Hour)
+	id, err := db.EnqueueJob(ctx, "feed_ingest", 0, json.RawMessage(`{}`), &lk, 3, &due)
 	if err != nil {
 		t.Fatalf("EnqueueJob: %v", err)
 	}
 
-	_, _ = db.ClaimJob(ctx, "feed_ingest", "worker-1")
-	_ = db.CompleteJob(ctx, id)
+	job, err := db.ClaimJob(ctx, "feed_ingest", "worker-1")
+	if err != nil {
+		t.Fatalf("ClaimJob: %v", err)
+	}
+	if job == nil || job.ID != id {
+		t.Fatalf("ClaimJob = %+v, want the enqueued job %s", job, id)
+	}
+	if err := db.CompleteJob(ctx, id); err != nil {
+		t.Fatalf("CompleteJob: %v", err)
+	}
 
 	has, err := db.HasPendingOrRunningJob(ctx, "feed:kev")
 	if err != nil {
@@ -556,13 +566,23 @@ func TestHasPendingOrRunningJob_Dead(t *testing.T) {
 	ctx := context.Background()
 
 	lk := "feed:epss"
-	id, err := db.EnqueueJob(ctx, "feed_ingest", 0, json.RawMessage(`{}`), &lk, 1, nil) // max 1 attempt
+	// Due an hour ago, so the claim does not depend on the clock between transactions.
+	due := time.Now().Add(-time.Hour)
+	id, err := db.EnqueueJob(ctx, "feed_ingest", 0, json.RawMessage(`{}`), &lk, 1, &due) // max 1 attempt
 	if err != nil {
 		t.Fatalf("EnqueueJob: %v", err)
 	}
 
-	_, _ = db.ClaimJob(ctx, "feed_ingest", "worker-1")
-	_ = db.FailJob(ctx, id, "fatal")
+	job, err := db.ClaimJob(ctx, "feed_ingest", "worker-1")
+	if err != nil {
+		t.Fatalf("ClaimJob: %v", err)
+	}
+	if job == nil || job.ID != id {
+		t.Fatalf("ClaimJob = %+v, want the enqueued job %s", job, id)
+	}
+	if err := db.FailJob(ctx, id, "fatal"); err != nil {
+		t.Fatalf("FailJob: %v", err)
+	}
 
 	has, err := db.HasPendingOrRunningJob(ctx, "feed:epss")
 	if err != nil {

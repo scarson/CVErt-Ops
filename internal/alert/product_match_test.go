@@ -330,8 +330,7 @@ func activationMatches(t *testing.T, ctx context.Context, tdb *testutil.TestDB, 
 
 func TestProductMatch_SeededCorpus(t *testing.T) {
 	t.Parallel()
-	tdb := testutil.NewTestDB(t)
-	testutil.SeedCorpus(t, tdb)
+	tdb := testutil.NewCorpusDB(t)
 	ev := newTestEvaluator(t, tdb)
 	ctx := context.Background()
 	orgID := createTestOrg(t, tdb.DB())
@@ -382,8 +381,7 @@ func TestProductMatch_SeededCorpus(t *testing.T) {
 // returns exactly the CVEs its conditions return alone.
 func TestProductMatch_SameAnswerOnEveryPath(t *testing.T) {
 	t.Parallel()
-	tdb := testutil.NewTestDB(t)
-	testutil.SeedCorpus(t, tdb)
+	tdb := testutil.NewCorpusDB(t)
 	ev := newTestEvaluator(t, tdb)
 	ctx := context.Background()
 	orgID := createTestOrg(t, tdb.DB())

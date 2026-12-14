@@ -364,75 +364,131 @@ func mustParse(t *testing.T, data string) dsl.Rule {
 	return r
 }
 
-func TestValidate_ValidRule(t *testing.T) {
+// TestValidate checks the validation of one rule per row. A row expects no entries at
+// all, no blocking error (warnings allowed), or an error on a named field whose
+// message contains a given text.
+func TestValidate(t *testing.T) {
 	t.Parallel()
-	r := mustParse(t, `{"logic":"and","conditions":[{"field":"cvss_v3_score","operator":"gte","value":7.0}]}`)
-	errs, _, _ := dsl.Validate(r, false)
-	if len(errs) != 0 {
-		t.Errorf("expected no errors, got %v", errs)
+	const (
+		noEntries = iota // no errors and no warnings
+		noError          // no error; warnings allowed
+		wantError        // an error on field whose message contains message
+	)
+	tests := []struct {
+		name    string
+		rule    string
+		want    int
+		field   string // wantError: the error's field; empty for a rule-level error
+		message string // wantError: a substring of the error's message
+	}{
+		{name: "ValidRule", want: noEntries,
+			rule: `{"logic":"and","conditions":[{"field":"cvss_v3_score","operator":"gte","value":7.0}]}`},
+		{name: "UnknownField", want: wantError, field: "does_not_exist", message: `unknown field "does_not_exist"`,
+			rule: `{"logic":"and","conditions":[{"field":"does_not_exist","operator":"eq","value":"x"}]}`},
+		{name: "InvalidOp", want: wantError, field: "cvss_v3_score", message: `operator "regex" is not valid for field "cvss_v3_score"`,
+			rule: `{"logic":"and","conditions":[{"field":"cvss_v3_score","operator":"regex","value":7.0}]}`},
+		{name: "InvalidFloatValue", want: wantError, field: "cvss_v3_score", message: "value must be a number",
+			rule: `{"logic":"and","conditions":[{"field":"cvss_v3_score","operator":"gte","value":"notanumber"}]}`},
+		{name: "InvalidEnumValue", want: wantError, field: "severity", message: `value "extreme" is not valid for "severity"`,
+			rule: `{"logic":"and","conditions":[{"field":"severity","operator":"eq","value":"extreme"}]}`},
+		{name: "ValidEnumInArray", want: noError,
+			rule: `{"logic":"and","conditions":[{"field":"severity","operator":"in","value":["high","critical"]}]}`},
+		{name: "InvalidEnumInArray", want: wantError, field: "severity", message: `value "extreme" is not valid for "severity"`,
+			rule: `{"logic":"and","conditions":[{"field":"severity","operator":"in","value":["high","extreme"]}]}`},
+		{name: "InvalidRegexPattern", want: wantError, field: "description_primary", message: "invalid regex",
+			rule: `{"logic":"and","conditions":[{"field":"severity","operator":"eq","value":"critical"},{"field":"description_primary","operator":"regex","value":"[invalid"}]}`},
+		// A regex on description_primary with no selective condition and no watchlist.
+		{name: "RegexOnlyWithoutSelectiveOrWatchlist", want: wantError, field: "", message: "a regex rule needs a condition that narrows",
+			rule: `{"logic":"and","conditions":[{"field":"description_primary","operator":"regex","value":".*rce.*"}]}`},
+		{name: "RegexWithSelectiveCondition_OK", want: noError,
+			rule: `{"logic":"and","conditions":[{"field":"severity","operator":"eq","value":"critical"},{"field":"description_primary","operator":"regex","value":".*rce.*"}]}`},
+		{name: "BoolValue", want: noError,
+			rule: `{"logic":"and","conditions":[{"field":"in_cisa_kev","operator":"eq","value":true}]}`},
+		{name: "InvalidBoolValue", want: wantError, field: "in_cisa_kev", message: "value must be a JSON boolean",
+			rule: `{"logic":"and","conditions":[{"field":"in_cisa_kev","operator":"eq","value":"yes"}]}`},
+		{name: "TimeValue", want: noError,
+			rule: `{"logic":"and","conditions":[{"field":"date_published","operator":"gte","value":"2024-01-01T00:00:00Z"}]}`},
+		{name: "InvalidTimeValue", want: wantError, field: "date_published", message: "value must be RFC 3339 time",
+			rule: `{"logic":"and","conditions":[{"field":"date_published","operator":"gte","value":"01/01/2024"}]}`},
+		{name: "StrArrayValue", want: noError,
+			rule: `{"logic":"and","conditions":[{"field":"cwe_ids","operator":"contains_any","value":["CWE-79","CWE-89"]}]}`},
+		{name: "AffectedEcosystem", want: noError,
+			rule: `{"logic":"and","conditions":[{"field":"affected.ecosystem","operator":"eq","value":"npm"}]}`},
+		{name: "InvalidEcosystem", want: wantError, field: "affected.ecosystem", message: `value "cobol" is not valid for "affected.ecosystem"`,
+			rule: `{"logic":"and","conditions":[{"field":"affected.ecosystem","operator":"eq","value":"cobol"}]}`},
+		// A time field with a number instead of a string.
+		{name: "TimeNonStringValue", want: wantError, field: "date_published", message: "value must be a JSON string",
+			rule: `{"logic":"and","conditions":[{"field":"date_published","operator":"gte","value":12345}]}`},
+		// A strArray field with a string instead of an array.
+		{name: "StrArrayInvalidValue", want: wantError, field: "cwe_ids", message: "value must be a JSON array of strings",
+			rule: `{"logic":"and","conditions":[{"field":"cwe_ids","operator":"contains_any","value":"CWE-79"}]}`},
+		{name: "AffectedEcosystemIn", want: noError,
+			rule: `{"logic":"and","conditions":[{"field":"affected.ecosystem","operator":"in","value":["npm","PyPI"]}]}`},
+		{name: "AffectedEcosystemInInvalidValue", want: wantError, field: "affected.ecosystem", message: `value "cobol" is not valid for "affected.ecosystem"`,
+			rule: `{"logic":"and","conditions":[{"field":"affected.ecosystem","operator":"in","value":["npm","cobol"]}]}`},
+		{name: "AffectedEcosystemNotIn", want: noError,
+			rule: `{"logic":"and","conditions":[{"field":"affected.ecosystem","operator":"not_in","value":["npm"]}]}`},
+		{name: "AffectedEcosystemNeq", want: noError,
+			rule: `{"logic":"and","conditions":[{"field":"affected.ecosystem","operator":"neq","value":"npm"}]}`},
+		{name: "AffectedEcosystemNeqInvalid", want: wantError, field: "affected.ecosystem", message: `value "cobol" is not valid for "affected.ecosystem"`,
+			rule: `{"logic":"and","conditions":[{"field":"affected.ecosystem","operator":"neq","value":"cobol"}]}`},
+		{name: "AffectedEcosystemInNonArrayValue", want: wantError, field: "affected.ecosystem", message: "value must be a JSON array of strings",
+			rule: `{"logic":"and","conditions":[{"field":"affected.ecosystem","operator":"in","value":"npm"}]}`},
+		{name: "AffectedEcosystemEqNonStringValue", want: wantError, field: "affected.ecosystem", message: "value must be a JSON string",
+			rule: `{"logic":"and","conditions":[{"field":"affected.ecosystem","operator":"eq","value":123}]}`},
+		{name: "AffectedPackageContains", want: noError,
+			rule: `{"logic":"and","conditions":[{"field":"affected.package","operator":"contains","value":"express"}]}`},
+		{name: "AffectedPackageStartsWith", want: noError,
+			rule: `{"logic":"and","conditions":[{"field":"affected.package","operator":"starts_with","value":"lib"}]}`},
+		{name: "AffectedPackageEndsWith", want: noError,
+			rule: `{"logic":"and","conditions":[{"field":"affected.package","operator":"ends_with","value":"-core"}]}`},
+		{name: "StringInArray", want: noError,
+			rule: `{"logic":"and","conditions":[{"field":"cve_id","operator":"in","value":["CVE-2024-0001","CVE-2024-0002"]}]}`},
+		{name: "StringInNonArrayValue", want: wantError, field: "cve_id", message: "value must be a JSON array of strings",
+			rule: `{"logic":"and","conditions":[{"field":"cve_id","operator":"in","value":"CVE-2024-0001"}]}`},
+		{name: "StringEqNonStringValue", want: wantError, field: "cve_id", message: "value must be a JSON string",
+			rule: `{"logic":"and","conditions":[{"field":"cve_id","operator":"eq","value":123}]}`},
+		{name: "EnumNeq", want: noError,
+			rule: `{"logic":"and","conditions":[{"field":"severity","operator":"neq","value":"low"}]}`},
+		{name: "EnumNotIn", want: noError,
+			rule: `{"logic":"and","conditions":[{"field":"severity","operator":"not_in","value":["low","none"]}]}`},
+		{name: "EnumNotInInvalid", want: wantError, field: "severity", message: `value "extreme" is not valid for "severity"`,
+			rule: `{"logic":"and","conditions":[{"field":"severity","operator":"not_in","value":["low","extreme"]}]}`},
+		{name: "TextNonStringValue", want: wantError, field: "description_primary", message: "value must be a JSON string",
+			rule: `{"logic":"and","conditions":[{"field":"description_primary","operator":"contains","value":123}]}`},
+		// A product condition lets a regex rule pass without a watchlist.
+		{name: "RegexRuleWithProductIsSelective", want: noEntries,
+			rule: ruleJSON("and",
+				`{"field":"description_primary","operator":"regex","value":"remote code"}`,
+				productCond("eq", `"nodejs:node.js"`))},
 	}
-}
-
-func TestValidate_UnknownField(t *testing.T) {
-	t.Parallel()
-	r := mustParse(t, `{"logic":"and","conditions":[{"field":"does_not_exist","operator":"eq","value":"x"}]}`)
-	errs, _, _ := dsl.Validate(r, false)
-	if !hasError(errs) {
-		t.Errorf("expected error for unknown field, got %v", errs)
-	}
-}
-
-func TestValidate_InvalidOp(t *testing.T) {
-	t.Parallel()
-	r := mustParse(t, `{"logic":"and","conditions":[{"field":"cvss_v3_score","operator":"regex","value":7.0}]}`)
-	errs, _, _ := dsl.Validate(r, false)
-	if !hasError(errs) {
-		t.Errorf("expected error for invalid op, got %v", errs)
-	}
-}
-
-func TestValidate_InvalidFloatValue(t *testing.T) {
-	t.Parallel()
-	r := mustParse(t, `{"logic":"and","conditions":[{"field":"cvss_v3_score","operator":"gte","value":"notanumber"}]}`)
-	errs, _, _ := dsl.Validate(r, false)
-	if !hasError(errs) {
-		t.Errorf("expected error for non-numeric value, got %v", errs)
-	}
-}
-
-func TestValidate_InvalidEnumValue(t *testing.T) {
-	t.Parallel()
-	r := mustParse(t, `{"logic":"and","conditions":[{"field":"severity","operator":"eq","value":"extreme"}]}`)
-	errs, _, _ := dsl.Validate(r, false)
-	if !hasError(errs) {
-		t.Errorf("expected error for invalid enum value, got %v", errs)
-	}
-}
-
-func TestValidate_ValidEnumInArray(t *testing.T) {
-	t.Parallel()
-	r := mustParse(t, `{"logic":"and","conditions":[{"field":"severity","operator":"in","value":["high","critical"]}]}`)
-	errs, _, _ := dsl.Validate(r, false)
-	if hasError(errs) {
-		t.Errorf("expected no errors for valid enum array, got %v", errs)
-	}
-}
-
-func TestValidate_InvalidEnumInArray(t *testing.T) {
-	t.Parallel()
-	r := mustParse(t, `{"logic":"and","conditions":[{"field":"severity","operator":"in","value":["high","extreme"]}]}`)
-	errs, _, _ := dsl.Validate(r, false)
-	if !hasError(errs) {
-		t.Errorf("expected error for invalid enum in array, got %v", errs)
-	}
-}
-
-func TestValidate_InvalidRegexPattern(t *testing.T) {
-	t.Parallel()
-	r := mustParse(t, `{"logic":"and","conditions":[{"field":"severity","operator":"eq","value":"critical"},{"field":"description_primary","operator":"regex","value":"[invalid"}]}`)
-	errs, _, _ := dsl.Validate(r, false)
-	if !hasError(errs) {
-		t.Errorf("expected error for invalid regex pattern, got %v", errs)
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			errs, _, _ := dsl.Validate(mustParse(t, tc.rule), false)
+			switch tc.want {
+			case noEntries:
+				if len(errs) != 0 {
+					t.Errorf("want no entries, got %+v", errs)
+				}
+			case noError:
+				if hasError(errs) {
+					t.Errorf("want no errors, got %v", errs)
+				}
+			case wantError:
+				// An empty message would accept any error on the field.
+				if tc.message == "" {
+					t.Fatal("row expects an error but names no message text")
+				}
+				if !slices.ContainsFunc(errs, func(e dsl.ValidationError) bool {
+					return e.Severity == "error" && e.Field == tc.field && strings.Contains(e.Message, tc.message)
+				}) {
+					t.Errorf("want an error on field %q containing %q, got %+v", tc.field, tc.message, errs)
+				}
+			default:
+				t.Fatalf("row has unknown expectation %d", tc.want)
+			}
+		})
 	}
 }
 
@@ -453,31 +509,12 @@ func TestValidate_RegexTooLong(t *testing.T) {
 	}
 }
 
-func TestValidate_RegexOnlyWithoutSelectiveOrWatchlist(t *testing.T) {
-	t.Parallel()
-	// regex on description_primary with no selective conditions and no watchlists
-	r := mustParse(t, `{"logic":"and","conditions":[{"field":"description_primary","operator":"regex","value":".*rce.*"}]}`)
-	errs, _, _ := dsl.Validate(r, false)
-	if !hasError(errs) {
-		t.Errorf("expected error for regex-only rule without selective conditions or watchlists")
-	}
-}
-
 func TestValidate_RegexOnlyWithWatchlists_OK(t *testing.T) {
 	t.Parallel()
 	r := mustParse(t, `{"logic":"and","conditions":[{"field":"description_primary","operator":"regex","value":".*rce.*"}]}`)
 	errs, _, _ := dsl.Validate(r, true) // hasWatchlists=true
 	if hasError(errs) {
 		t.Errorf("expected no errors with watchlists, got %v", errs)
-	}
-}
-
-func TestValidate_RegexWithSelectiveCondition_OK(t *testing.T) {
-	t.Parallel()
-	r := mustParse(t, `{"logic":"and","conditions":[{"field":"severity","operator":"eq","value":"critical"},{"field":"description_primary","operator":"regex","value":".*rce.*"}]}`)
-	errs, _, _ := dsl.Validate(r, false)
-	if hasError(errs) {
-		t.Errorf("expected no errors for regex with selective condition, got %v", errs)
 	}
 }
 
@@ -529,69 +566,6 @@ func TestValidate_NoEPSS(t *testing.T) {
 	}
 }
 
-func TestValidate_BoolValue(t *testing.T) {
-	t.Parallel()
-	r := mustParse(t, `{"logic":"and","conditions":[{"field":"in_cisa_kev","operator":"eq","value":true}]}`)
-	errs, _, _ := dsl.Validate(r, false)
-	if hasError(errs) {
-		t.Errorf("expected no errors for valid bool, got %v", errs)
-	}
-}
-
-func TestValidate_InvalidBoolValue(t *testing.T) {
-	t.Parallel()
-	r := mustParse(t, `{"logic":"and","conditions":[{"field":"in_cisa_kev","operator":"eq","value":"yes"}]}`)
-	errs, _, _ := dsl.Validate(r, false)
-	if !hasError(errs) {
-		t.Errorf("expected error for string bool value, got %v", errs)
-	}
-}
-
-func TestValidate_TimeValue(t *testing.T) {
-	t.Parallel()
-	r := mustParse(t, `{"logic":"and","conditions":[{"field":"date_published","operator":"gte","value":"2024-01-01T00:00:00Z"}]}`)
-	errs, _, _ := dsl.Validate(r, false)
-	if hasError(errs) {
-		t.Errorf("expected no errors for valid RFC3339 time, got %v", errs)
-	}
-}
-
-func TestValidate_InvalidTimeValue(t *testing.T) {
-	t.Parallel()
-	r := mustParse(t, `{"logic":"and","conditions":[{"field":"date_published","operator":"gte","value":"01/01/2024"}]}`)
-	errs, _, _ := dsl.Validate(r, false)
-	if !hasError(errs) {
-		t.Errorf("expected error for non-RFC3339 time, got %v", errs)
-	}
-}
-
-func TestValidate_StrArrayValue(t *testing.T) {
-	t.Parallel()
-	r := mustParse(t, `{"logic":"and","conditions":[{"field":"cwe_ids","operator":"contains_any","value":["CWE-79","CWE-89"]}]}`)
-	errs, _, _ := dsl.Validate(r, false)
-	if hasError(errs) {
-		t.Errorf("expected no errors for valid strArray, got %v", errs)
-	}
-}
-
-func TestValidate_AffectedEcosystem(t *testing.T) {
-	t.Parallel()
-	r := mustParse(t, `{"logic":"and","conditions":[{"field":"affected.ecosystem","operator":"eq","value":"npm"}]}`)
-	errs, _, _ := dsl.Validate(r, false)
-	if hasError(errs) {
-		t.Errorf("expected no errors for valid ecosystem, got %v", errs)
-	}
-}
-
-func TestValidate_InvalidEcosystem(t *testing.T) {
-	t.Parallel()
-	r := mustParse(t, `{"logic":"and","conditions":[{"field":"affected.ecosystem","operator":"eq","value":"cobol"}]}`)
-	errs, _, _ := dsl.Validate(r, false)
-	if !hasError(errs) {
-		t.Errorf("expected error for invalid ecosystem, got %v", errs)
-	}
-}
-
 // ─── Compile ─────────────────────────────────────────────────────────────────
 
 var (
@@ -616,6 +590,226 @@ func sqlOf(t *testing.T, c *dsl.CompiledRule) (string, []interface{}) {
 		t.Fatalf("ToSql: %v", err)
 	}
 	return sql, args
+}
+
+// TestCompile checks the SQL one compiled rule builds, one rule per row: fragments the
+// SQL must and must not contain, its exact arguments when a row lists them, and any
+// further check a row needs.
+func TestCompile(t *testing.T) {
+	t.Parallel()
+	watchlist := []uuid.UUID{uuid.MustParse("33333333-3333-3333-3333-333333333333")}
+	// arrayArg checks the arguments are one array holding values.
+	arrayArg := func(values ...string) func(*testing.T, *dsl.CompiledRule, string, []any) {
+		return func(t *testing.T, _ *dsl.CompiledRule, _ string, args []any) {
+			t.Helper()
+			assertOneArrayArg(t, args, values...)
+		}
+	}
+	// sqlContainsFold checks the SQL contains fragment, ignoring case.
+	sqlContainsFold := func(fragment string) func(*testing.T, *dsl.CompiledRule, string, []any) {
+		return func(t *testing.T, _ *dsl.CompiledRule, sql string, _ []any) {
+			t.Helper()
+			if !strings.Contains(strings.ToUpper(sql), fragment) {
+				t.Errorf("SQL %q does not contain %s in any case", sql, fragment)
+			}
+		}
+	}
+	tests := []struct {
+		name           string
+		rule           string
+		watchlists     []uuid.UUID
+		sqlContains    []string
+		sqlNotContains []string
+		args           []any // when non-nil, exactly these arguments
+		noArgs         bool  // assert zero arguments; not with a non-nil args, and a row may set neither
+		check          func(t *testing.T, c *dsl.CompiledRule, sql string, args []any)
+	}{
+		{name: "FloatGTE",
+			rule:        `{"logic":"and","conditions":[{"field":"cvss_v3_score","operator":"gte","value":7.0}]}`,
+			sqlContains: []string{"cves.cvss_v3_score", ">="}, args: []any{7.0}},
+		{name: "FloatLT",
+			rule:        `{"logic":"and","conditions":[{"field":"epss_score","operator":"lt","value":0.1}]}`,
+			sqlContains: []string{"cves.epss_score", "<"}},
+		{name: "EnumIn",
+			rule:        `{"logic":"and","conditions":[{"field":"severity","operator":"in","value":["high","critical"]}]}`,
+			sqlContains: []string{"lower(cves.severity) = ANY("}, check: arrayArg("high", "critical")},
+		{name: "BoolEq",
+			rule:        `{"logic":"and","conditions":[{"field":"in_cisa_kev","operator":"eq","value":true}]}`,
+			sqlContains: []string{"cves.in_cisa_kev"}, args: []any{true}},
+		{name: "TextContains",
+			rule:        `{"logic":"and","conditions":[{"field":"description_primary","operator":"contains","value":"apache"}]}`,
+			sqlContains: []string{"cves.description_primary"}, check: sqlContainsFold("ILIKE"), args: []any{"%apache%"}},
+		{name: "TextStartsWith",
+			rule: `{"logic":"and","conditions":[{"field":"description_primary","operator":"starts_with","value":"Linux"}]}`,
+			args: []any{"linux%"}},
+		{name: "TextEndsWith",
+			rule: `{"logic":"and","conditions":[{"field":"description_primary","operator":"ends_with","value":"RCE"}]}`,
+			args: []any{"%rce"}},
+		{name: "StrArrayContainsAny",
+			rule:        `{"logic":"and","conditions":[{"field":"cwe_ids","operator":"contains_any","value":["CWE-79","CWE-89"]}]}`,
+			sqlContains: []string{"cves.cwe_ids", "&&"}},
+		{name: "StrArrayContainsAll",
+			rule:        `{"logic":"and","conditions":[{"field":"cwe_ids","operator":"contains_all","value":["CWE-79"]}]}`,
+			sqlContains: []string{"cves.cwe_ids", "@>"}},
+		// Ecosystems compare exactly, so the index on cap.ecosystem can serve = ANY.
+		{name: "AffectedEcosystemEq",
+			rule:           `{"logic":"and","conditions":[{"field":"affected.ecosystem","operator":"eq","value":"npm"}]}`,
+			sqlContains:    []string{"cves.cve_id IN (", "cap.ecosystem = ANY("},
+			sqlNotContains: []string{"lower(cap.ecosystem)", "LIKE ANY("}, check: arrayArg("npm")},
+		{name: "AffectedPackageContains",
+			rule:        `{"logic":"and","conditions":[{"field":"affected.package","operator":"contains","value":"express"}]}`,
+			sqlContains: []string{"cve_affected_packages"}, check: sqlContainsFold("ILIKE"), args: []any{"%express%"}},
+		// severity provides the selective SQL; regex becomes a PostFilter.
+		{name: "RegexBecomesPostFilter",
+			rule:           `{"logic":"and","conditions":[{"field":"severity","operator":"eq","value":"critical"},{"field":"description_primary","operator":"regex","value":".*rce.*"}]}`,
+			sqlNotContains: []string{"regex", "rce"},
+			check: func(t *testing.T, c *dsl.CompiledRule, _ string, _ []any) {
+				if len(c.PostFilters) != 1 {
+					t.Errorf("expected 1 PostFilter, got %d", len(c.PostFilters))
+				}
+			}},
+		{name: "WatchlistSubqueryPresent", watchlists: watchlist,
+			rule:        `{"logic":"and","conditions":[{"field":"severity","operator":"eq","value":"critical"}]}`,
+			sqlContains: []string{"watchlist_items"}},
+		{name: "NoWatchlistSubqueryWhenEmpty",
+			rule:           `{"logic":"and","conditions":[{"field":"severity","operator":"eq","value":"critical"}]}`,
+			sqlNotContains: []string{"watchlist_items"}},
+		{name: "ANDLogicCombines",
+			rule:  `{"logic":"and","conditions":[{"field":"cvss_v3_score","operator":"gte","value":7.0},{"field":"in_cisa_kev","operator":"eq","value":true}]}`,
+			check: sqlContainsFold("AND")},
+		{name: "ORLogicCombines",
+			rule:  `{"logic":"or","conditions":[{"field":"cvss_v3_score","operator":"gte","value":7.0},{"field":"in_cisa_kev","operator":"eq","value":true}]}`,
+			check: sqlContainsFold("OR")},
+		{name: "TextContainsEscapesBackslash",
+			rule: `{"logic":"and","conditions":[{"field":"description_primary","operator":"contains","value":"C:\\Windows"}]}`,
+			args: []any{`%c:\\windows%`}},
+		{name: "TextContainsEscapesWildcards",
+			rule: `{"logic":"and","conditions":[{"field":"description_primary","operator":"contains","value":"100%"}]}`,
+			args: []any{`%100\%%`}},
+		{name: "TextContainsEscapesUnderscore",
+			rule: `{"logic":"and","conditions":[{"field":"description_primary","operator":"contains","value":"a_b"}]}`,
+			args: []any{`%a\_b%`}},
+		{name: "AffectedPackageEscapesWildcards",
+			rule: `{"logic":"and","conditions":[{"field":"affected.package","operator":"contains","value":"my%pkg"}]}`,
+			args: []any{`%my\%pkg%`}},
+		{name: "FloatGT",
+			rule:        `{"logic":"and","conditions":[{"field":"cvss_v3_score","operator":"gt","value":9.0}]}`,
+			sqlContains: []string{">"}, sqlNotContains: []string{">="}, args: []any{9.0}},
+		{name: "FloatEq",
+			rule:        `{"logic":"and","conditions":[{"field":"cvss_v3_score","operator":"eq","value":7.5}]}`,
+			sqlContains: []string{"cves.cvss_v3_score", "="}, args: []any{7.5}},
+		{name: "FloatNeq",
+			rule:        `{"logic":"and","conditions":[{"field":"cvss_v3_score","operator":"neq","value":0.0}]}`,
+			sqlContains: []string{"cves.cvss_v3_score", "<>"}, args: []any{0.0}},
+		{name: "EnumNotIn",
+			rule:        `{"logic":"and","conditions":[{"field":"severity","operator":"not_in","value":["low","none"]}]}`,
+			sqlContains: []string{"lower(cves.severity) <> ALL("}, check: arrayArg("low", "none")},
+		// The float value is in the arguments, not interpolated into the SQL string.
+		{name: "FloatValueIsParameterized",
+			rule:           `{"logic":"and","conditions":[{"field":"epss_score","operator":"gte","value":0.42}]}`,
+			sqlNotContains: []string{"0.42"}, args: []any{0.42}},
+		{name: "EnumValueIsParameterized",
+			rule:           `{"logic":"and","conditions":[{"field":"severity","operator":"eq","value":"critical"}]}`,
+			sqlNotContains: []string{"critical"}, args: []any{"critical"}},
+		// "false" is not interpolated into the SQL as a literal.
+		{name: "BoolValueIsParameterized",
+			rule:           `{"logic":"and","conditions":[{"field":"in_cisa_kev","operator":"eq","value":false}]}`,
+			sqlNotContains: []string{"false"}, args: []any{false}},
+		{name: "TimeField",
+			rule:        `{"logic":"and","conditions":[{"field":"date_published","operator":"gte","value":"2024-01-01T00:00:00Z"}]}`,
+			sqlContains: []string{"cves.date_published"},
+			check: func(t *testing.T, _ *dsl.CompiledRule, _ string, args []any) {
+				if len(args) != 1 {
+					t.Fatalf("expected 1 arg, got %d", len(args))
+				}
+			}},
+		{name: "StringEq",
+			rule:        `{"logic":"and","conditions":[{"field":"cve_id","operator":"eq","value":"CVE-2024-0001"}]}`,
+			sqlContains: []string{"cves.cve_id"}, args: []any{"CVE-2024-0001"}},
+		{name: "StringNeq",
+			rule:        `{"logic":"and","conditions":[{"field":"cve_id","operator":"neq","value":"CVE-2024-0001"}]}`,
+			sqlContains: []string{"cves.cve_id"}, args: []any{"CVE-2024-0001"}},
+		{name: "StringNotIn",
+			rule:        `{"logic":"and","conditions":[{"field":"cve_id","operator":"not_in","value":["CVE-2024-0001","CVE-2024-0002"]}]}`,
+			sqlContains: []string{"cves.cve_id <> ALL("}, check: arrayArg("CVE-2024-0001", "CVE-2024-0002")},
+		{name: "EnumNeq",
+			rule:        `{"logic":"and","conditions":[{"field":"severity","operator":"neq","value":"low"}]}`,
+			sqlContains: []string{"cves.severity"}, args: []any{"low"}},
+		{name: "BoolFalse",
+			rule:        `{"logic":"and","conditions":[{"field":"exploit_available","operator":"eq","value":false}]}`,
+			sqlContains: []string{"cves.exploit_available"}, args: []any{false}},
+		{name: "CVSSV4Score",
+			rule:        `{"logic":"and","conditions":[{"field":"cvss_v4_score","operator":"gt","value":8.0}]}`,
+			sqlContains: []string{"cves.cvss_v4_score"}, args: []any{8.0}},
+		// A CVE-ID set with = ANY(); pq.Array wraps the values as a single argument.
+		{name: "AffectedEcosystemIn",
+			rule:           `{"logic":"and","conditions":[{"field":"affected.ecosystem","operator":"in","value":["npm","PyPI"]}]}`,
+			sqlContains:    []string{"cves.cve_id IN (", "cap.ecosystem = ANY("},
+			sqlNotContains: []string{"EXISTS"}, check: arrayArg("npm", "PyPI")},
+		{name: "AffectedEcosystemNotIn",
+			rule:        `{"logic":"and","conditions":[{"field":"affected.ecosystem","operator":"not_in","value":["npm"]}]}`,
+			sqlContains: []string{"NOT EXISTS", "ANY("}},
+		{name: "AffectedEcosystemMatchesExactOrSuffixed",
+			rule:        `{"logic":"and","conditions":[{"field":"affected.ecosystem","operator":"eq","value":"Red Hat"}]}`,
+			sqlContains: []string{"(cap.ecosystem = ANY(", " OR cap.ecosystem LIKE ANY("},
+			check: func(t *testing.T, _ *dsl.CompiledRule, _ string, args []any) {
+				assertArrayArgs(t, args, []string{"Red Hat"}, []string{"Red Hat:%"})
+			}},
+		// The exact value is compared with =, so only the release pattern is escaped.
+		{name: "AffectedEcosystemEscapesLikeMetacharacters",
+			rule: `{"logic":"and","conditions":[{"field":"affected.ecosystem","operator":"eq","value":"Red Hat:enterprise_linux:8"}]}`,
+			check: func(t *testing.T, _ *dsl.CompiledRule, _ string, args []any) {
+				assertArrayArgs(t, args, []string{"Red Hat:enterprise_linux:8"}, []string{`Red Hat:enterprise\_linux:8:%`})
+			}},
+		{name: "AffectedPackageStartsWith",
+			rule: `{"logic":"and","conditions":[{"field":"affected.package","operator":"starts_with","value":"lib"}]}`,
+			args: []any{"lib%"}},
+		{name: "AffectedPackageEndsWith",
+			rule: `{"logic":"and","conditions":[{"field":"affected.package","operator":"ends_with","value":"core"}]}`,
+			args: []any{"%core"}},
+		{name: "BackslashEscaping",
+			rule: `{"logic":"and","conditions":[{"field":"description_primary","operator":"contains","value":"a\\b"}]}`,
+			args: []any{`%a\\b%`}},
+		{name: "AffectedPackageEscapesBackslash",
+			rule: `{"logic":"and","conditions":[{"field":"affected.package","operator":"contains","value":"a\\b"}]}`,
+			args: []any{`%a\\b%`}},
+		// The watchlist subquery filters soft-deleted items.
+		{name: "WatchlistDeletedAtFilter", watchlists: watchlist,
+			rule:        `{"logic":"and","conditions":[{"field":"severity","operator":"eq","value":"critical"}]}`,
+			sqlContains: []string{"wi.deleted_at IS NULL"}},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			c := compileRule(t, tc.rule, tc.watchlists)
+			sql, args := sqlOf(t, c)
+			for _, fragment := range tc.sqlContains {
+				if !strings.Contains(sql, fragment) {
+					t.Errorf("SQL %q does not contain %q", sql, fragment)
+				}
+			}
+			for _, fragment := range tc.sqlNotContains {
+				if strings.Contains(sql, fragment) {
+					t.Errorf("SQL %q contains %q", sql, fragment)
+				}
+			}
+			if tc.noArgs && tc.args != nil {
+				t.Fatal("row sets both args and noArgs")
+			}
+			if len(tc.sqlContains) == 0 && len(tc.sqlNotContains) == 0 && tc.args == nil && !tc.noArgs && tc.check == nil {
+				t.Fatal("row asserts nothing about the compiled query")
+			}
+			if tc.args != nil && !slices.Equal(args, tc.args) {
+				t.Errorf("args = %v, want %v", args, tc.args)
+			}
+			if tc.noArgs && len(args) != 0 {
+				t.Errorf("args = %v, want none", args)
+			}
+			if tc.check != nil {
+				tc.check(t, c, sql, args)
+			}
+		})
+	}
 }
 
 // TestWhere_IsDeterministicAcrossCalls checks a compiled rule, which the rule cache
@@ -647,171 +841,6 @@ func TestWhere_IsDeterministicAcrossCalls(t *testing.T) {
 				t.Errorf("%s %v: args differ between calls: %v vs %v", name, candidates, args1, args2)
 			}
 		}
-	}
-}
-
-func TestCompile_FloatGTE(t *testing.T) {
-	t.Parallel()
-	c := compileRule(t, `{"logic":"and","conditions":[{"field":"cvss_v3_score","operator":"gte","value":7.0}]}`, nil)
-	sql, args := sqlOf(t, c)
-	if !strings.Contains(sql, "cves.cvss_v3_score") || !strings.Contains(sql, ">=") {
-		t.Errorf("unexpected SQL %q", sql)
-	}
-	if len(args) != 1 || args[0] != 7.0 {
-		t.Errorf("unexpected args %v", args)
-	}
-}
-
-func TestCompile_FloatLT(t *testing.T) {
-	t.Parallel()
-	c := compileRule(t, `{"logic":"and","conditions":[{"field":"epss_score","operator":"lt","value":0.1}]}`, nil)
-	sql, _ := sqlOf(t, c)
-	if !strings.Contains(sql, "cves.epss_score") || !strings.Contains(sql, "<") {
-		t.Errorf("unexpected SQL %q", sql)
-	}
-}
-
-func TestCompile_EnumIn(t *testing.T) {
-	t.Parallel()
-	c := compileRule(t, `{"logic":"and","conditions":[{"field":"severity","operator":"in","value":["high","critical"]}]}`, nil)
-	sql, args := sqlOf(t, c)
-	if !strings.Contains(sql, "lower(cves.severity) = ANY(") {
-		t.Errorf("unexpected SQL %q", sql)
-	}
-	assertOneArrayArg(t, args, "high", "critical")
-}
-
-func TestCompile_BoolEq(t *testing.T) {
-	t.Parallel()
-	c := compileRule(t, `{"logic":"and","conditions":[{"field":"in_cisa_kev","operator":"eq","value":true}]}`, nil)
-	sql, args := sqlOf(t, c)
-	if !strings.Contains(sql, "cves.in_cisa_kev") {
-		t.Errorf("unexpected SQL %q", sql)
-	}
-	if len(args) != 1 || args[0] != true {
-		t.Errorf("unexpected args %v", args)
-	}
-}
-
-func TestCompile_TextContains(t *testing.T) {
-	t.Parallel()
-	c := compileRule(t, `{"logic":"and","conditions":[{"field":"description_primary","operator":"contains","value":"apache"}]}`, nil)
-	sql, args := sqlOf(t, c)
-	if !strings.Contains(sql, "cves.description_primary") || !strings.Contains(strings.ToUpper(sql), "ILIKE") {
-		t.Errorf("unexpected SQL %q", sql)
-	}
-	if len(args) != 1 || args[0] != "%apache%" {
-		t.Errorf("unexpected args %v", args)
-	}
-}
-
-func TestCompile_TextStartsWith(t *testing.T) {
-	t.Parallel()
-	c := compileRule(t, `{"logic":"and","conditions":[{"field":"description_primary","operator":"starts_with","value":"Linux"}]}`, nil)
-	_, args := sqlOf(t, c)
-	if len(args) != 1 || args[0] != "linux%" {
-		t.Errorf("expected lowercase starts_with pattern, got %v", args)
-	}
-}
-
-func TestCompile_TextEndsWith(t *testing.T) {
-	t.Parallel()
-	c := compileRule(t, `{"logic":"and","conditions":[{"field":"description_primary","operator":"ends_with","value":"RCE"}]}`, nil)
-	_, args := sqlOf(t, c)
-	if len(args) != 1 || args[0] != "%rce" {
-		t.Errorf("expected lowercase ends_with pattern, got %v", args)
-	}
-}
-
-func TestCompile_StrArrayContainsAny(t *testing.T) {
-	t.Parallel()
-	c := compileRule(t, `{"logic":"and","conditions":[{"field":"cwe_ids","operator":"contains_any","value":["CWE-79","CWE-89"]}]}`, nil)
-	sql, _ := sqlOf(t, c)
-	if !strings.Contains(sql, "cves.cwe_ids") || !strings.Contains(sql, "&&") {
-		t.Errorf("unexpected SQL %q", sql)
-	}
-}
-
-func TestCompile_StrArrayContainsAll(t *testing.T) {
-	t.Parallel()
-	c := compileRule(t, `{"logic":"and","conditions":[{"field":"cwe_ids","operator":"contains_all","value":["CWE-79"]}]}`, nil)
-	sql, _ := sqlOf(t, c)
-	if !strings.Contains(sql, "cves.cwe_ids") || !strings.Contains(sql, "@>") {
-		t.Errorf("unexpected SQL %q", sql)
-	}
-}
-
-func TestCompile_AffectedEcosystemEq(t *testing.T) {
-	t.Parallel()
-	c := compileRule(t, `{"logic":"and","conditions":[{"field":"affected.ecosystem","operator":"eq","value":"npm"}]}`, nil)
-	sql, args := sqlOf(t, c)
-	// Ecosystems compare exactly, so the index on cap.ecosystem can serve = ANY.
-	if !strings.Contains(sql, "cves.cve_id IN (") || !strings.Contains(sql, "cap.ecosystem = ANY(") ||
-		strings.Contains(sql, "lower(cap.ecosystem)") || strings.Contains(sql, "LIKE ANY(") {
-		t.Errorf("unexpected SQL %q", sql)
-	}
-	assertOneArrayArg(t, args, "npm")
-}
-
-func TestCompile_AffectedPackageContains(t *testing.T) {
-	t.Parallel()
-	c := compileRule(t, `{"logic":"and","conditions":[{"field":"affected.package","operator":"contains","value":"express"}]}`, nil)
-	sql, args := sqlOf(t, c)
-	if !strings.Contains(sql, "cve_affected_packages") || !strings.Contains(strings.ToUpper(sql), "ILIKE") {
-		t.Errorf("unexpected SQL %q", sql)
-	}
-	if len(args) != 1 || args[0] != "%express%" {
-		t.Errorf("unexpected args %v", args)
-	}
-}
-
-func TestCompile_RegexBecomesPostFilter(t *testing.T) {
-	t.Parallel()
-	// severity provides the selective SQL; regex becomes a PostFilter
-	c := compileRule(t, `{"logic":"and","conditions":[{"field":"severity","operator":"eq","value":"critical"},{"field":"description_primary","operator":"regex","value":".*rce.*"}]}`, nil)
-	if len(c.PostFilters) != 1 {
-		t.Errorf("expected 1 PostFilter, got %d", len(c.PostFilters))
-	}
-	sql, _ := sqlOf(t, c)
-	if strings.Contains(sql, "regex") || strings.Contains(sql, "rce") {
-		t.Errorf("regex should not appear in SQL: %q", sql)
-	}
-}
-
-func TestCompile_WatchlistSubqueryPresent(t *testing.T) {
-	t.Parallel()
-	wid := uuid.MustParse("33333333-3333-3333-3333-333333333333")
-	c := compileRule(t, `{"logic":"and","conditions":[{"field":"severity","operator":"eq","value":"critical"}]}`, []uuid.UUID{wid})
-	sql, _ := sqlOf(t, c)
-	if !strings.Contains(sql, "watchlist_items") {
-		t.Errorf("expected watchlist subquery in SQL: %q", sql)
-	}
-}
-
-func TestCompile_NoWatchlistSubqueryWhenEmpty(t *testing.T) {
-	t.Parallel()
-	c := compileRule(t, `{"logic":"and","conditions":[{"field":"severity","operator":"eq","value":"critical"}]}`, nil)
-	sql, _ := sqlOf(t, c)
-	if strings.Contains(sql, "watchlist_items") {
-		t.Errorf("unexpected watchlist subquery in SQL: %q", sql)
-	}
-}
-
-func TestCompile_ANDLogicCombines(t *testing.T) {
-	t.Parallel()
-	c := compileRule(t, `{"logic":"and","conditions":[{"field":"cvss_v3_score","operator":"gte","value":7.0},{"field":"in_cisa_kev","operator":"eq","value":true}]}`, nil)
-	sql, _ := sqlOf(t, c)
-	if !strings.Contains(strings.ToUpper(sql), "AND") {
-		t.Errorf("expected AND in SQL for LogicAnd: %q", sql)
-	}
-}
-
-func TestCompile_ORLogicCombines(t *testing.T) {
-	t.Parallel()
-	c := compileRule(t, `{"logic":"or","conditions":[{"field":"cvss_v3_score","operator":"gte","value":7.0},{"field":"in_cisa_kev","operator":"eq","value":true}]}`, nil)
-	sql, _ := sqlOf(t, c)
-	if !strings.Contains(strings.ToUpper(sql), "OR") {
-		t.Errorf("expected OR in SQL for LogicOr: %q", sql)
 	}
 }
 
@@ -1051,81 +1080,7 @@ func TestCompile_FTSValueIsParameterized(t *testing.T) {
 	}
 }
 
-// ─── ILIKE Wildcard Escaping ─────────────────────────────────────────────────
-
-func TestCompile_TextContainsEscapesBackslash(t *testing.T) {
-	t.Parallel()
-	c := compileRule(t, `{"logic":"and","conditions":[{"field":"description_primary","operator":"contains","value":"C:\\Windows"}]}`, nil)
-	_, args := sqlOf(t, c)
-	if len(args) != 1 || args[0] != `%c:\\windows%` {
-		t.Errorf("expected escaped backslash pattern, got %v", args)
-	}
-}
-
-func TestCompile_TextContainsEscapesWildcards(t *testing.T) {
-	t.Parallel()
-	c := compileRule(t, `{"logic":"and","conditions":[{"field":"description_primary","operator":"contains","value":"100%"}]}`, nil)
-	_, args := sqlOf(t, c)
-	if len(args) != 1 || args[0] != `%100\%%` {
-		t.Errorf("expected escaped ILIKE pattern %%100\\%%%%,  got %v", args)
-	}
-}
-
-func TestCompile_TextContainsEscapesUnderscore(t *testing.T) {
-	t.Parallel()
-	c := compileRule(t, `{"logic":"and","conditions":[{"field":"description_primary","operator":"contains","value":"a_b"}]}`, nil)
-	_, args := sqlOf(t, c)
-	if len(args) != 1 || args[0] != `%a\_b%` {
-		t.Errorf("expected escaped underscore pattern, got %v", args)
-	}
-}
-
-func TestCompile_AffectedPackageEscapesWildcards(t *testing.T) {
-	t.Parallel()
-	c := compileRule(t, `{"logic":"and","conditions":[{"field":"affected.package","operator":"contains","value":"my%pkg"}]}`, nil)
-	_, args := sqlOf(t, c)
-	if len(args) != 1 || args[0] != `%my\%pkg%` {
-		t.Errorf("expected escaped package pattern, got %v", args)
-	}
-}
-
 // ─── SQL Parameterization (non-FTS value types) ─────────────────────────────
-
-func TestCompile_FloatGT(t *testing.T) {
-	t.Parallel()
-	c := compileRule(t, `{"logic":"and","conditions":[{"field":"cvss_v3_score","operator":"gt","value":9.0}]}`, nil)
-	sql, args := sqlOf(t, c)
-	if !strings.Contains(sql, ">") || strings.Contains(sql, ">=") {
-		t.Errorf("expected > (not >=) in SQL %q", sql)
-	}
-	if len(args) != 1 || args[0] != 9.0 {
-		t.Errorf("unexpected args %v", args)
-	}
-}
-
-func TestCompile_FloatEq(t *testing.T) {
-	t.Parallel()
-	c := compileRule(t, `{"logic":"and","conditions":[{"field":"cvss_v3_score","operator":"eq","value":7.5}]}`, nil)
-	sql, args := sqlOf(t, c)
-	if !strings.Contains(sql, "cves.cvss_v3_score") || !strings.Contains(sql, "=") {
-		t.Errorf("unexpected SQL %q", sql)
-	}
-	if len(args) != 1 || args[0] != 7.5 {
-		t.Errorf("unexpected args %v", args)
-	}
-}
-
-func TestCompile_FloatNeq(t *testing.T) {
-	t.Parallel()
-	c := compileRule(t, `{"logic":"and","conditions":[{"field":"cvss_v3_score","operator":"neq","value":0.0}]}`, nil)
-	sql, args := sqlOf(t, c)
-	if !strings.Contains(sql, "cves.cvss_v3_score") || !strings.Contains(sql, "<>") {
-		t.Errorf("expected <> in SQL %q", sql)
-	}
-	if len(args) != 1 || args[0] != 0.0 {
-		t.Errorf("unexpected args %v", args)
-	}
-}
 
 func TestCompile_TimeGTE(t *testing.T) {
 	t.Parallel()
@@ -1140,16 +1095,6 @@ func TestCompile_TimeGTE(t *testing.T) {
 	if _, ok := args[0].(time.Time); !ok {
 		t.Errorf("expected time.Time arg, got %T", args[0])
 	}
-}
-
-func TestCompile_EnumNotIn(t *testing.T) {
-	t.Parallel()
-	c := compileRule(t, `{"logic":"and","conditions":[{"field":"severity","operator":"not_in","value":["low","none"]}]}`, nil)
-	sql, args := sqlOf(t, c)
-	if !strings.Contains(sql, "lower(cves.severity) <> ALL(") {
-		t.Errorf("unexpected SQL %q", sql)
-	}
-	assertOneArrayArg(t, args, "low", "none")
 }
 
 // assertOneArrayArg fails unless args is exactly one array parameter holding want.
@@ -1216,19 +1161,6 @@ func TestCompile_NullListBindsEmptyArray(t *testing.T) {
 	}
 }
 
-func TestCompile_FloatValueIsParameterized(t *testing.T) {
-	t.Parallel()
-	// Verify float value appears in args, not interpolated into the SQL string.
-	c := compileRule(t, `{"logic":"and","conditions":[{"field":"epss_score","operator":"gte","value":0.42}]}`, nil)
-	sql, args := sqlOf(t, c)
-	if strings.Contains(sql, "0.42") {
-		t.Errorf("float value should not appear in SQL: %q", sql)
-	}
-	if len(args) != 1 || args[0] != 0.42 {
-		t.Errorf("float value should be in args, got %v", args)
-	}
-}
-
 func TestCompile_TimeValueIsParameterized(t *testing.T) {
 	t.Parallel()
 	c := compileRule(t, `{"logic":"and","conditions":[{"field":"date_published","operator":"lt","value":"2025-06-15T12:00:00Z"}]}`, nil)
@@ -1241,31 +1173,6 @@ func TestCompile_TimeValueIsParameterized(t *testing.T) {
 	}
 	if ts, ok := args[0].(time.Time); !ok || ts.Year() != 2025 {
 		t.Errorf("time value should be in args as time.Time, got %v", args[0])
-	}
-}
-
-func TestCompile_EnumValueIsParameterized(t *testing.T) {
-	t.Parallel()
-	c := compileRule(t, `{"logic":"and","conditions":[{"field":"severity","operator":"eq","value":"critical"}]}`, nil)
-	sql, args := sqlOf(t, c)
-	if strings.Contains(sql, "critical") {
-		t.Errorf("enum value should not appear in SQL: %q", sql)
-	}
-	if len(args) != 1 || args[0] != "critical" {
-		t.Errorf("enum value should be in args, got %v", args)
-	}
-}
-
-func TestCompile_BoolValueIsParameterized(t *testing.T) {
-	t.Parallel()
-	c := compileRule(t, `{"logic":"and","conditions":[{"field":"in_cisa_kev","operator":"eq","value":false}]}`, nil)
-	sql, args := sqlOf(t, c)
-	// "false" should not be interpolated into the SQL as a literal.
-	if strings.Contains(sql, "false") {
-		t.Errorf("bool value should not appear in SQL: %q", sql)
-	}
-	if len(args) != 1 || args[0] != false {
-		t.Errorf("bool value should be in args, got %v", args)
 	}
 }
 
@@ -1404,179 +1311,6 @@ func TestParse_MultipleConditions(t *testing.T) {
 
 // ─── Validate (additional coverage) ──────────────────────────────────────────
 
-func TestValidate_TimeNonStringValue(t *testing.T) {
-	t.Parallel()
-	// time field with numeric value instead of string
-	r := mustParse(t, `{"logic":"and","conditions":[{"field":"date_published","operator":"gte","value":12345}]}`)
-	errs, _, _ := dsl.Validate(r, false)
-	if !hasError(errs) {
-		t.Errorf("expected error for non-string time value, got %v", errs)
-	}
-}
-
-func TestValidate_StrArrayInvalidValue(t *testing.T) {
-	t.Parallel()
-	// strArray field with a string instead of array
-	r := mustParse(t, `{"logic":"and","conditions":[{"field":"cwe_ids","operator":"contains_any","value":"CWE-79"}]}`)
-	errs, _, _ := dsl.Validate(r, false)
-	if !hasError(errs) {
-		t.Errorf("expected error for non-array strArray value, got %v", errs)
-	}
-}
-
-func TestValidate_AffectedEcosystemIn(t *testing.T) {
-	t.Parallel()
-	r := mustParse(t, `{"logic":"and","conditions":[{"field":"affected.ecosystem","operator":"in","value":["npm","PyPI"]}]}`)
-	errs, _, _ := dsl.Validate(r, false)
-	if hasError(errs) {
-		t.Errorf("expected no errors for valid affected.ecosystem in, got %v", errs)
-	}
-}
-
-func TestValidate_AffectedEcosystemInInvalidValue(t *testing.T) {
-	t.Parallel()
-	r := mustParse(t, `{"logic":"and","conditions":[{"field":"affected.ecosystem","operator":"in","value":["npm","cobol"]}]}`)
-	errs, _, _ := dsl.Validate(r, false)
-	if !hasError(errs) {
-		t.Errorf("expected error for invalid ecosystem in array, got %v", errs)
-	}
-}
-
-func TestValidate_AffectedEcosystemNotIn(t *testing.T) {
-	t.Parallel()
-	r := mustParse(t, `{"logic":"and","conditions":[{"field":"affected.ecosystem","operator":"not_in","value":["npm"]}]}`)
-	errs, _, _ := dsl.Validate(r, false)
-	if hasError(errs) {
-		t.Errorf("expected no errors for valid affected.ecosystem not_in, got %v", errs)
-	}
-}
-
-func TestValidate_AffectedEcosystemNeq(t *testing.T) {
-	t.Parallel()
-	r := mustParse(t, `{"logic":"and","conditions":[{"field":"affected.ecosystem","operator":"neq","value":"npm"}]}`)
-	errs, _, _ := dsl.Validate(r, false)
-	if hasError(errs) {
-		t.Errorf("expected no errors for valid affected.ecosystem neq, got %v", errs)
-	}
-}
-
-func TestValidate_AffectedEcosystemNeqInvalid(t *testing.T) {
-	t.Parallel()
-	r := mustParse(t, `{"logic":"and","conditions":[{"field":"affected.ecosystem","operator":"neq","value":"cobol"}]}`)
-	errs, _, _ := dsl.Validate(r, false)
-	if !hasError(errs) {
-		t.Errorf("expected error for invalid affected.ecosystem neq value, got %v", errs)
-	}
-}
-
-func TestValidate_AffectedEcosystemInNonArrayValue(t *testing.T) {
-	t.Parallel()
-	r := mustParse(t, `{"logic":"and","conditions":[{"field":"affected.ecosystem","operator":"in","value":"npm"}]}`)
-	errs, _, _ := dsl.Validate(r, false)
-	if !hasError(errs) {
-		t.Errorf("expected error for non-array in value, got %v", errs)
-	}
-}
-
-func TestValidate_AffectedEcosystemEqNonStringValue(t *testing.T) {
-	t.Parallel()
-	r := mustParse(t, `{"logic":"and","conditions":[{"field":"affected.ecosystem","operator":"eq","value":123}]}`)
-	errs, _, _ := dsl.Validate(r, false)
-	if !hasError(errs) {
-		t.Errorf("expected error for non-string eq value, got %v", errs)
-	}
-}
-
-func TestValidate_AffectedPackageContains(t *testing.T) {
-	t.Parallel()
-	r := mustParse(t, `{"logic":"and","conditions":[{"field":"affected.package","operator":"contains","value":"express"}]}`)
-	errs, _, _ := dsl.Validate(r, false)
-	if hasError(errs) {
-		t.Errorf("expected no errors for valid affected.package contains, got %v", errs)
-	}
-}
-
-func TestValidate_AffectedPackageStartsWith(t *testing.T) {
-	t.Parallel()
-	r := mustParse(t, `{"logic":"and","conditions":[{"field":"affected.package","operator":"starts_with","value":"lib"}]}`)
-	errs, _, _ := dsl.Validate(r, false)
-	if hasError(errs) {
-		t.Errorf("expected no errors for valid affected.package starts_with, got %v", errs)
-	}
-}
-
-func TestValidate_AffectedPackageEndsWith(t *testing.T) {
-	t.Parallel()
-	r := mustParse(t, `{"logic":"and","conditions":[{"field":"affected.package","operator":"ends_with","value":"-core"}]}`)
-	errs, _, _ := dsl.Validate(r, false)
-	if hasError(errs) {
-		t.Errorf("expected no errors for valid affected.package ends_with, got %v", errs)
-	}
-}
-
-func TestValidate_StringInArray(t *testing.T) {
-	t.Parallel()
-	r := mustParse(t, `{"logic":"and","conditions":[{"field":"cve_id","operator":"in","value":["CVE-2024-0001","CVE-2024-0002"]}]}`)
-	errs, _, _ := dsl.Validate(r, false)
-	if hasError(errs) {
-		t.Errorf("expected no errors for valid string in, got %v", errs)
-	}
-}
-
-func TestValidate_StringInNonArrayValue(t *testing.T) {
-	t.Parallel()
-	r := mustParse(t, `{"logic":"and","conditions":[{"field":"cve_id","operator":"in","value":"CVE-2024-0001"}]}`)
-	errs, _, _ := dsl.Validate(r, false)
-	if !hasError(errs) {
-		t.Errorf("expected error for non-array in value on string field, got %v", errs)
-	}
-}
-
-func TestValidate_StringEqNonStringValue(t *testing.T) {
-	t.Parallel()
-	r := mustParse(t, `{"logic":"and","conditions":[{"field":"cve_id","operator":"eq","value":123}]}`)
-	errs, _, _ := dsl.Validate(r, false)
-	if !hasError(errs) {
-		t.Errorf("expected error for non-string eq value on string field, got %v", errs)
-	}
-}
-
-func TestValidate_EnumNeq(t *testing.T) {
-	t.Parallel()
-	r := mustParse(t, `{"logic":"and","conditions":[{"field":"severity","operator":"neq","value":"low"}]}`)
-	errs, _, _ := dsl.Validate(r, false)
-	if hasError(errs) {
-		t.Errorf("expected no errors for valid enum neq, got %v", errs)
-	}
-}
-
-func TestValidate_EnumNotIn(t *testing.T) {
-	t.Parallel()
-	r := mustParse(t, `{"logic":"and","conditions":[{"field":"severity","operator":"not_in","value":["low","none"]}]}`)
-	errs, _, _ := dsl.Validate(r, false)
-	if hasError(errs) {
-		t.Errorf("expected no errors for valid enum not_in, got %v", errs)
-	}
-}
-
-func TestValidate_EnumNotInInvalid(t *testing.T) {
-	t.Parallel()
-	r := mustParse(t, `{"logic":"and","conditions":[{"field":"severity","operator":"not_in","value":["low","extreme"]}]}`)
-	errs, _, _ := dsl.Validate(r, false)
-	if !hasError(errs) {
-		t.Errorf("expected error for invalid enum value in not_in, got %v", errs)
-	}
-}
-
-func TestValidate_TextNonStringValue(t *testing.T) {
-	t.Parallel()
-	r := mustParse(t, `{"logic":"and","conditions":[{"field":"description_primary","operator":"contains","value":123}]}`)
-	errs, _, _ := dsl.Validate(r, false)
-	if !hasError(errs) {
-		t.Errorf("expected error for non-string text value, got %v", errs)
-	}
-}
-
 func TestValidate_TextRegexNonStringValue(t *testing.T) {
 	t.Parallel()
 	r := dsl.Rule{
@@ -1675,18 +1409,6 @@ func TestCompile_AllNumericOps(t *testing.T) {
 	}
 }
 
-func TestCompile_TimeField(t *testing.T) {
-	t.Parallel()
-	c := compileRule(t, `{"logic":"and","conditions":[{"field":"date_published","operator":"gte","value":"2024-01-01T00:00:00Z"}]}`, nil)
-	sql, args := sqlOf(t, c)
-	if !strings.Contains(sql, "cves.date_published") {
-		t.Errorf("SQL missing date_published reference: %q", sql)
-	}
-	if len(args) != 1 {
-		t.Fatalf("expected 1 arg, got %d", len(args))
-	}
-}
-
 func TestCompile_TimeFieldAllOps(t *testing.T) {
 	t.Parallel()
 	ops := []string{"gt", "gte", "lt", "lte", "eq", "neq"}
@@ -1708,76 +1430,6 @@ func TestCompile_TimeFieldAllOps(t *testing.T) {
 				t.Errorf("expected 1 arg, got %d: %v", len(args), args)
 			}
 		})
-	}
-}
-
-func TestCompile_StringEq(t *testing.T) {
-	t.Parallel()
-	c := compileRule(t, `{"logic":"and","conditions":[{"field":"cve_id","operator":"eq","value":"CVE-2024-0001"}]}`, nil)
-	sql, args := sqlOf(t, c)
-	if !strings.Contains(sql, "cves.cve_id") {
-		t.Errorf("SQL missing cve_id reference: %q", sql)
-	}
-	if len(args) != 1 || args[0] != "CVE-2024-0001" {
-		t.Errorf("unexpected args %v", args)
-	}
-}
-
-func TestCompile_StringNeq(t *testing.T) {
-	t.Parallel()
-	c := compileRule(t, `{"logic":"and","conditions":[{"field":"cve_id","operator":"neq","value":"CVE-2024-0001"}]}`, nil)
-	sql, args := sqlOf(t, c)
-	if !strings.Contains(sql, "cves.cve_id") {
-		t.Errorf("SQL missing cve_id reference: %q", sql)
-	}
-	if len(args) != 1 || args[0] != "CVE-2024-0001" {
-		t.Errorf("unexpected args %v", args)
-	}
-}
-
-func TestCompile_StringNotIn(t *testing.T) {
-	t.Parallel()
-	c := compileRule(t, `{"logic":"and","conditions":[{"field":"cve_id","operator":"not_in","value":["CVE-2024-0001","CVE-2024-0002"]}]}`, nil)
-	sql, args := sqlOf(t, c)
-	if !strings.Contains(sql, "cves.cve_id <> ALL(") {
-		t.Errorf("unexpected SQL %q", sql)
-	}
-	assertOneArrayArg(t, args, "CVE-2024-0001", "CVE-2024-0002")
-}
-
-func TestCompile_EnumNeq(t *testing.T) {
-	t.Parallel()
-	c := compileRule(t, `{"logic":"and","conditions":[{"field":"severity","operator":"neq","value":"low"}]}`, nil)
-	sql, args := sqlOf(t, c)
-	if !strings.Contains(sql, "cves.severity") {
-		t.Errorf("SQL missing severity reference: %q", sql)
-	}
-	if len(args) != 1 || args[0] != "low" {
-		t.Errorf("unexpected args %v", args)
-	}
-}
-
-func TestCompile_BoolFalse(t *testing.T) {
-	t.Parallel()
-	c := compileRule(t, `{"logic":"and","conditions":[{"field":"exploit_available","operator":"eq","value":false}]}`, nil)
-	sql, args := sqlOf(t, c)
-	if !strings.Contains(sql, "cves.exploit_available") {
-		t.Errorf("SQL missing exploit_available reference: %q", sql)
-	}
-	if len(args) != 1 || args[0] != false {
-		t.Errorf("unexpected args %v", args)
-	}
-}
-
-func TestCompile_CVSSV4Score(t *testing.T) {
-	t.Parallel()
-	c := compileRule(t, `{"logic":"and","conditions":[{"field":"cvss_v4_score","operator":"gt","value":8.0}]}`, nil)
-	sql, args := sqlOf(t, c)
-	if !strings.Contains(sql, "cves.cvss_v4_score") {
-		t.Errorf("SQL missing cvss_v4_score reference: %q", sql)
-	}
-	if len(args) != 1 || args[0] != 8.0 {
-		t.Errorf("unexpected args %v", args)
 	}
 }
 
@@ -1843,31 +1495,6 @@ func TestCompile_AffectedEcosystemNeq(t *testing.T) {
 	}
 }
 
-func TestCompile_AffectedEcosystemIn(t *testing.T) {
-	t.Parallel()
-	c := compileRule(t, `{"logic":"and","conditions":[{"field":"affected.ecosystem","operator":"in","value":["npm","PyPI"]}]}`, nil)
-	sql, args := sqlOf(t, c)
-	if !strings.Contains(sql, "cves.cve_id IN (") || strings.Contains(sql, "EXISTS") {
-		t.Errorf("expected a CVE-ID set for in: %q", sql)
-	}
-	if !strings.Contains(sql, "cap.ecosystem = ANY(") {
-		t.Errorf("expected ANY() for in: %q", sql)
-	}
-	assertOneArrayArg(t, args, "npm", "PyPI") // pq.Array wraps as single arg
-}
-
-func TestCompile_AffectedEcosystemNotIn(t *testing.T) {
-	t.Parallel()
-	c := compileRule(t, `{"logic":"and","conditions":[{"field":"affected.ecosystem","operator":"not_in","value":["npm"]}]}`, nil)
-	sql, _ := sqlOf(t, c)
-	if !strings.Contains(sql, "NOT EXISTS") {
-		t.Errorf("expected NOT EXISTS for not_in: %q", sql)
-	}
-	if !strings.Contains(sql, "ANY(") {
-		t.Errorf("expected ANY() for not_in: %q", sql)
-	}
-}
-
 func TestValidate_AffectedEcosystemRejectsNonCanonicalNames(t *testing.T) {
 	t.Parallel()
 	for _, v := range []string{"pypi", "cargo", "go", "maven", "NPM", "cobol", "Debian:"} {
@@ -1890,60 +1517,6 @@ func TestValidate_AffectedEcosystemAcceptsDistroValues(t *testing.T) {
 		if errs, _, _ := dsl.Validate(r, false); len(errs) != 0 {
 			t.Errorf("value %q: unexpected errors %v", v, errs)
 		}
-	}
-}
-
-func TestCompile_AffectedEcosystemMatchesExactOrSuffixed(t *testing.T) {
-	t.Parallel()
-	c := compileRule(t, `{"logic":"and","conditions":[{"field":"affected.ecosystem","operator":"eq","value":"Red Hat"}]}`, nil)
-	sql, args := sqlOf(t, c)
-	if !strings.Contains(sql, "(cap.ecosystem = ANY(") || !strings.Contains(sql, " OR cap.ecosystem LIKE ANY(") {
-		t.Errorf("unexpected SQL %q", sql)
-	}
-	assertArrayArgs(t, args, []string{"Red Hat"}, []string{"Red Hat:%"})
-}
-
-func TestCompile_AffectedEcosystemEscapesLikeMetacharacters(t *testing.T) {
-	t.Parallel()
-	c := compileRule(t, `{"logic":"and","conditions":[{"field":"affected.ecosystem","operator":"eq","value":"Red Hat:enterprise_linux:8"}]}`, nil)
-	_, args := sqlOf(t, c)
-	// The exact value is compared with =, so only the release pattern is escaped.
-	assertArrayArgs(t, args, []string{"Red Hat:enterprise_linux:8"}, []string{`Red Hat:enterprise\_linux:8:%`})
-}
-
-func TestCompile_AffectedPackageStartsWith(t *testing.T) {
-	t.Parallel()
-	c := compileRule(t, `{"logic":"and","conditions":[{"field":"affected.package","operator":"starts_with","value":"lib"}]}`, nil)
-	_, args := sqlOf(t, c)
-	if len(args) != 1 || args[0] != "lib%" {
-		t.Errorf("expected starts_with pattern 'lib%%', got %v", args)
-	}
-}
-
-func TestCompile_AffectedPackageEndsWith(t *testing.T) {
-	t.Parallel()
-	c := compileRule(t, `{"logic":"and","conditions":[{"field":"affected.package","operator":"ends_with","value":"core"}]}`, nil)
-	_, args := sqlOf(t, c)
-	if len(args) != 1 || args[0] != "%core" {
-		t.Errorf("expected ends_with pattern '%%core', got %v", args)
-	}
-}
-
-func TestCompile_BackslashEscaping(t *testing.T) {
-	t.Parallel()
-	c := compileRule(t, `{"logic":"and","conditions":[{"field":"description_primary","operator":"contains","value":"a\\b"}]}`, nil)
-	_, args := sqlOf(t, c)
-	if len(args) != 1 || args[0] != `%a\\b%` {
-		t.Errorf("expected escaped backslash pattern, got %v", args)
-	}
-}
-
-func TestCompile_AffectedPackageEscapesBackslash(t *testing.T) {
-	t.Parallel()
-	c := compileRule(t, `{"logic":"and","conditions":[{"field":"affected.package","operator":"contains","value":"a\\b"}]}`, nil)
-	_, args := sqlOf(t, c)
-	if len(args) != 1 || args[0] != `%a\\b%` {
-		t.Errorf("expected escaped backslash in package pattern, got %v", args)
 	}
 }
 
@@ -1972,19 +1545,6 @@ func TestCompile_WatchlistOrgIDBinding(t *testing.T) {
 	}
 	if !foundOrgID {
 		t.Errorf("orgID %v not found in SQL args %v — tenant isolation breach", orgID, args)
-	}
-}
-
-func TestCompile_WatchlistDeletedAtFilter(t *testing.T) {
-	t.Parallel()
-	wid := uuid.MustParse("33333333-3333-3333-3333-333333333333")
-	c := compileRule(t,
-		`{"logic":"and","conditions":[{"field":"severity","operator":"eq","value":"critical"}]}`,
-		[]uuid.UUID{wid},
-	)
-	sql, _ := sqlOf(t, c)
-	if !strings.Contains(sql, "wi.deleted_at IS NULL") {
-		t.Errorf("watchlist SQL must filter soft-deleted items: %q", sql)
 	}
 }
 
@@ -2382,26 +1942,29 @@ func TestValidate_AndSetConditionLimit(t *testing.T) {
 		{"or rule with 50", "or", slices.Concat(conds(20, product), conds(20, pkg), conds(10, ecoIn)), false},
 	}
 	for _, tt := range tests {
-		r := mustParse(t, ruleJSON(tt.logic, tt.conds...))
-		errs, _, _ := dsl.Validate(r, false)
-		blocking := blockingErrors(errs)
-		_, compileErr := dsl.Compile(r, testRuleID, 1, testOrgID, nil)
-		if !tt.refused {
-			if len(blocking) != 0 {
-				t.Errorf("%s: unexpected errors %+v", tt.name, blocking)
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			r := mustParse(t, ruleJSON(tt.logic, tt.conds...))
+			errs, _, _ := dsl.Validate(r, false)
+			blocking := blockingErrors(errs)
+			_, compileErr := dsl.Compile(r, testRuleID, 1, testOrgID, nil)
+			if !tt.refused {
+				if len(blocking) != 0 {
+					t.Errorf("%s: unexpected errors %+v", tt.name, blocking)
+				}
+				if compileErr != nil {
+					t.Errorf("%s: Compile: %v", tt.name, compileErr)
+				}
+				return
 			}
-			if compileErr != nil {
-				t.Errorf("%s: Compile: %v", tt.name, compileErr)
+			if len(blocking) != 1 || blocking[0].Message != msgTooManyAndSets || blocking[0].Index != -1 || blocking[0].Field != "" {
+				t.Errorf("%s: errors = %+v, want one rule-level %q", tt.name, blocking, msgTooManyAndSets)
 			}
-			continue
-		}
-		if len(blocking) != 1 || blocking[0].Message != msgTooManyAndSets || blocking[0].Index != -1 || blocking[0].Field != "" {
-			t.Errorf("%s: errors = %+v, want one rule-level %q", tt.name, blocking, msgTooManyAndSets)
-		}
-		// A stored rule past the limit fails closed when compiled.
-		if compileErr == nil || !strings.Contains(compileErr.Error(), msgTooManyAndSets) {
-			t.Errorf("%s: Compile error = %v, want %q", tt.name, compileErr, msgTooManyAndSets)
-		}
+			// A stored rule past the limit fails closed when compiled.
+			if compileErr == nil || !strings.Contains(compileErr.Error(), msgTooManyAndSets) {
+				t.Errorf("%s: Compile error = %v, want %q", tt.name, compileErr, msgTooManyAndSets)
+			}
+		})
 	}
 }
 
@@ -2456,12 +2019,15 @@ func TestValidate_PackageEmptyValues(t *testing.T) {
 		{"in null", `{"field":"affected.package","operator":"in","value":null}`, msgEmptyList},
 	}
 	for _, tt := range tests {
-		r := mustParse(t, ruleJSON("and", npm, tt.cond))
-		errs, _, _ := dsl.Validate(r, false)
-		if len(errs) != 1 || errs[0].Message != tt.msg || errs[0].Index != 1 ||
-			errs[0].Field != "affected.package" || errs[0].Severity != "error" {
-			t.Errorf("%s: errors = %+v, want one error %q at index 1", tt.name, errs, tt.msg)
-		}
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			r := mustParse(t, ruleJSON("and", npm, tt.cond))
+			errs, _, _ := dsl.Validate(r, false)
+			if len(errs) != 1 || errs[0].Message != tt.msg || errs[0].Index != 1 ||
+				errs[0].Field != "affected.package" || errs[0].Severity != "error" {
+				t.Errorf("%s: errors = %+v, want one error %q at index 1", tt.name, errs, tt.msg)
+			}
+		})
 	}
 }
 
@@ -2506,17 +2072,20 @@ func TestValidate_NeverMatchingEcosystems(t *testing.T) {
 		{"one ecosystem condition", ruleJSON("and", eco("eq", `"npm"`), pkgEq), false},
 	}
 	for _, tt := range tests {
-		errs, _, _ := dsl.Validate(mustParse(t, tt.rule), false)
-		found := findError(errs, msgNeverMatches)
-		if !tt.refused {
-			if len(found) != 0 {
-				t.Errorf("%s: refused as never matching: %+v", tt.name, errs)
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			errs, _, _ := dsl.Validate(mustParse(t, tt.rule), false)
+			found := findError(errs, msgNeverMatches)
+			if !tt.refused {
+				if len(found) != 0 {
+					t.Errorf("%s: refused as never matching: %+v", tt.name, errs)
+				}
+				return
 			}
-			continue
-		}
-		if len(found) != 1 || found[0].Index != -1 || found[0].Severity != "error" {
-			t.Errorf("%s: errors = %+v, want one rule-level %q", tt.name, errs, msgNeverMatches)
-		}
+			if len(found) != 1 || found[0].Index != -1 || found[0].Severity != "error" {
+				t.Errorf("%s: errors = %+v, want one rule-level %q", tt.name, errs, msgNeverMatches)
+			}
+		})
 	}
 }
 
@@ -2610,23 +2179,26 @@ func TestValidate_PackageMatchWithoutEcosystemWarns(t *testing.T) {
 		{"contains", ruleJSON("and", `{"field":"affected.package","operator":"contains","value":"lodash"}`), -1},
 	}
 	for _, tt := range tests {
-		errs, _, _ := dsl.Validate(mustParse(t, tt.rule), false)
-		found := findError(errs, msgNoEcosystemFirst)
-		if tt.warnIndex < 0 {
-			if len(found) != 0 {
-				t.Errorf("%s: unexpected warning %+v", tt.name, found)
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			errs, _, _ := dsl.Validate(mustParse(t, tt.rule), false)
+			found := findError(errs, msgNoEcosystemFirst)
+			if tt.warnIndex < 0 {
+				if len(found) != 0 {
+					t.Errorf("%s: unexpected warning %+v", tt.name, found)
+				}
+				return
 			}
-			continue
-		}
-		if len(found) != 1 || found[0].Index != tt.warnIndex || found[0].Severity != "warning" ||
-			found[0].Field != "affected.package" {
-			t.Errorf("%s: entries = %+v, want one warning at index %d", tt.name, errs, tt.warnIndex)
-		}
-		for _, e := range errs {
-			if e.Severity == "error" {
-				t.Errorf("%s: unexpected error %+v", tt.name, e)
+			if len(found) != 1 || found[0].Index != tt.warnIndex || found[0].Severity != "warning" ||
+				found[0].Field != "affected.package" {
+				t.Errorf("%s: entries = %+v, want one warning at index %d", tt.name, errs, tt.warnIndex)
 			}
-		}
+			for _, e := range errs {
+				if e.Severity == "error" {
+					t.Errorf("%s: unexpected error %+v", tt.name, e)
+				}
+			}
+		})
 	}
 }
 
@@ -2700,15 +2272,18 @@ func TestValidate_ProductValueErrors(t *testing.T) {
 		{"in with a string", "in", `"nodejs:node.js"`, "value must be a JSON array of strings: "},
 	}
 	for _, tt := range tests {
-		errs, _, _ := dsl.Validate(mustParse(t, ruleJSON("and", productCond(tt.op, tt.value))), false)
-		if len(errs) != 1 || !strings.HasPrefix(errs[0].Message, tt.msg) || errs[0].Index != 0 ||
-			errs[0].Field != "affected.cpe_product" || errs[0].Severity != "error" {
-			t.Errorf("%s: errors = %+v, want one error %q at index 0", tt.name, errs, tt.msg)
-		}
-		// The prefix match is for the JSON decoder's text only.
-		if !strings.HasSuffix(tt.msg, ": ") && len(errs) == 1 && errs[0].Message != tt.msg {
-			t.Errorf("%s: message = %q, want %q", tt.name, errs[0].Message, tt.msg)
-		}
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			errs, _, _ := dsl.Validate(mustParse(t, ruleJSON("and", productCond(tt.op, tt.value))), false)
+			if len(errs) != 1 || !strings.HasPrefix(errs[0].Message, tt.msg) || errs[0].Index != 0 ||
+				errs[0].Field != "affected.cpe_product" || errs[0].Severity != "error" {
+				t.Errorf("%s: errors = %+v, want one error %q at index 0", tt.name, errs, tt.msg)
+			}
+			// The prefix match is for the JSON decoder's text only.
+			if !strings.HasSuffix(tt.msg, ": ") && len(errs) == 1 && errs[0].Message != tt.msg {
+				t.Errorf("%s: message = %q, want %q", tt.name, errs[0].Message, tt.msg)
+			}
+		})
 	}
 }
 
@@ -2764,18 +2339,21 @@ func TestValidate_ProductUnmappedWarning(t *testing.T) {
 			[]string{`no other CNA spelling is known for "example:widget"; before NVD analyses a CVE, it matches only if the CNA record names vendor "example" and product "widget"`}},
 	}
 	for _, tt := range tests {
-		errs, _, _ := dsl.Validate(mustParse(t, ruleJSON("and", severity, tt.cond)), false)
-		var got []string
-		for _, e := range errs {
-			if e.Severity != "warning" || e.Index != 1 || e.Field != "affected.cpe_product" {
-				t.Errorf("%s: unexpected entry %+v", tt.name, e)
-				continue
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			errs, _, _ := dsl.Validate(mustParse(t, ruleJSON("and", severity, tt.cond)), false)
+			var got []string
+			for _, e := range errs {
+				if e.Severity != "warning" || e.Index != 1 || e.Field != "affected.cpe_product" {
+					t.Errorf("%s: unexpected entry %+v", tt.name, e)
+					continue
+				}
+				got = append(got, e.Message)
 			}
-			got = append(got, e.Message)
-		}
-		if !reflect.DeepEqual(got, tt.want) {
-			t.Errorf("%s: warnings = %q, want %q", tt.name, got, tt.want)
-		}
+			if !reflect.DeepEqual(got, tt.want) {
+				t.Errorf("%s: warnings = %q, want %q", tt.name, got, tt.want)
+			}
+		})
 	}
 }
 
@@ -2814,18 +2392,21 @@ func TestValidate_ProductLimit(t *testing.T) {
 		{"100 conditions each listing the same 50 products", "or", repeat(productInCond(t, vals[:50]), 100), true},
 	}
 	for _, tt := range tests {
-		r := mustParse(t, ruleJSON(tt.logic, tt.conds...))
-		errs, _, _ := dsl.Validate(r, false)
-		blocking := blockingErrors(errs)
-		if !tt.refused {
-			if len(blocking) != 0 {
-				t.Errorf("%s: unexpected errors %+v", tt.name, blocking)
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			r := mustParse(t, ruleJSON(tt.logic, tt.conds...))
+			errs, _, _ := dsl.Validate(r, false)
+			blocking := blockingErrors(errs)
+			if !tt.refused {
+				if len(blocking) != 0 {
+					t.Errorf("%s: unexpected errors %+v", tt.name, blocking)
+				}
+				return
 			}
-			continue
-		}
-		if len(blocking) != 1 || blocking[0].Message != msgTooManyProducts || blocking[0].Index != -1 {
-			t.Errorf("%s: errors = %+v, want one rule-level %q", tt.name, blocking, msgTooManyProducts)
-		}
+			if len(blocking) != 1 || blocking[0].Message != msgTooManyProducts || blocking[0].Index != -1 {
+				t.Errorf("%s: errors = %+v, want one rule-level %q", tt.name, blocking, msgTooManyProducts)
+			}
+		})
 	}
 }
 
@@ -2864,20 +2445,23 @@ func TestValidate_ProductWarningsWithinLimit(t *testing.T) {
 		{"100,000 unmapped products", 100000, 0, true},
 	}
 	for _, tt := range tests {
-		errs, _, _ := dsl.Validate(mustParse(t, ruleJSON("and", productInCond(t, distinctProducts(tt.products)))), false)
-		warnings := 0
-		for _, e := range errs {
-			if e.Severity == "warning" {
-				warnings++
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			errs, _, _ := dsl.Validate(mustParse(t, ruleJSON("and", productInCond(t, distinctProducts(tt.products)))), false)
+			warnings := 0
+			for _, e := range errs {
+				if e.Severity == "warning" {
+					warnings++
+				}
 			}
-		}
-		if warnings != tt.warnings {
-			t.Errorf("%s: %d warnings, want %d", tt.name, warnings, tt.warnings)
-		}
-		blocking := blockingErrors(errs)
-		if tt.refused != (len(blocking) == 1 && blocking[0].Message == msgTooManyProducts) || (!tt.refused && len(blocking) != 0) {
-			t.Errorf("%s: errors = %+v, want refused %v by %q alone", tt.name, blocking, tt.refused, msgTooManyProducts)
-		}
+			if warnings != tt.warnings {
+				t.Errorf("%s: %d warnings, want %d", tt.name, warnings, tt.warnings)
+			}
+			blocking := blockingErrors(errs)
+			if tt.refused != (len(blocking) == 1 && blocking[0].Message == msgTooManyProducts) || (!tt.refused && len(blocking) != 0) {
+				t.Errorf("%s: errors = %+v, want refused %v by %q alone", tt.name, blocking, tt.refused, msgTooManyProducts)
+			}
+		})
 	}
 }
 
@@ -2887,16 +2471,4 @@ func firstEntry(errs []dsl.ValidationError) dsl.ValidationError {
 		return dsl.ValidationError{}
 	}
 	return errs[0]
-}
-
-// TestValidate_RegexRuleWithProductIsSelective checks a product condition lets a
-// regex rule pass without a watchlist.
-func TestValidate_RegexRuleWithProductIsSelective(t *testing.T) {
-	t.Parallel()
-	r := mustParse(t, ruleJSON("and",
-		`{"field":"description_primary","operator":"regex","value":"remote code"}`,
-		productCond("eq", `"nodejs:node.js"`)))
-	if errs, _, _ := dsl.Validate(r, false); len(errs) != 0 {
-		t.Errorf("unexpected entries %+v", errs)
-	}
 }

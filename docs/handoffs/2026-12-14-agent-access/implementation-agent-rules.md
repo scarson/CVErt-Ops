@@ -22,6 +22,8 @@ Dozens of agents share this machine and one Docker engine.
 - First commands: `git status`, then `git fetch origin dev`, then `git switch -c <your branch> origin/dev`.
 - Run each git command alone, as a plain command from the worktree root. No `cd x && git ...`, no chained commands that include git, no `for` loops or heredocs around git.
 - `web/dist` is git-ignored and `internal/api` will not build without it: `cp -r /c/Users/Sam/Code/CVErt-Ops/web/dist web/dist` (never commit it).
+- Read code only inside your own worktree. `.claude\worktrees\` holds many other checkouts of this repository at older commits, and a search started from the repository root or from that directory returns their stale files.
+- Your scratch directory is shared with the other agents of the orchestrating session. Keep scratch files (test logs, a draft pull request body) in a private subfolder named for your slice: on 2026-12-14 one agent's draft pull request body was overwritten there by another's.
 - Never use `git stash`. Never `git add -A` without a `git status` first. Never skip a hook.
 - Commit small logical units. End each commit message with the Co-Authored-By attribution line your own session instructions give you.
 - Push your branch and open a pull request into `dev` with `gh pr create --base dev`. Body: what changed and why, the exact test commands you ran and their results, anything not verified. End the body with `🤖 Generated with [Claude Code](https://claude.com/claude-code)`. Do NOT merge. The orchestrator runs the review and lands it.
@@ -44,9 +46,10 @@ From the worktree root:
 
 1. `GENERATE_OPENAPI=1 go test -count=1 -run '^TestOpenAPISpec$' ./internal/api/` (rewrites `openapi.json`).
 2. `/c/Users/Sam/Code/CVErt-Ops/web/node_modules/.bin/openapi-typescript openapi.json -o web/src/lib/api/schema.d.ts`
-3. `git diff --ignore-cr-at-eol --stat` and read the diff of both files: it must hold only your changes. If `schema.d.ts` shows unrelated churn (a different generator version), restore it with `git checkout -- web/src/lib/api/schema.d.ts` and report that it needs regenerating.
+3. `go generate ./internal/apiclient/gen/` (rewrites the Go client from `openapi.json`) and commit `internal/apiclient/gen/client.gen.go` with the spec. The guard is `go test -count=1 -run '^TestClientInStep$' ./internal/apiclient/gen/`, which needs no database.
+4. `git diff --ignore-cr-at-eol --stat` and read the diff of all three files: it must hold only your changes. If `schema.d.ts` shows unrelated churn (a different generator version), restore it with `git checkout -- web/src/lib/api/schema.d.ts` and report that it needs regenerating.
 
-Another agent's pull request may land first and conflict in these two generated files. The orchestrator will then ask you to merge `origin/dev` and regenerate; do not pre-empt that.
+Another agent's pull request may land first and conflict in these three generated files. The orchestrator will then ask you to merge `origin/dev` and regenerate; do not pre-empt that.
 
 ## 5. Guards to run once at the end, by name
 

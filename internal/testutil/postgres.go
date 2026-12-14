@@ -15,6 +15,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/golang-migrate/migrate/v4"
 	migratepg "github.com/golang-migrate/migrate/v4/database/postgres"
@@ -95,23 +96,39 @@ var (
 )
 
 // Run runs the package's tests and then terminates the shared Postgres
-// container, if any test started one. Every package that calls NewTestDB needs
+// container and the shared SMTP sink, each if a test started it. Every package
+// that calls NewTestDB, NewCorpusDB or SharedSMTP needs
 //
 //	func TestMain(m *testing.M) { os.Exit(testutil.Run(m)) }
 func Run(m *testing.M) int {
 	runActive.Store(true)
 	code := m.Run()
-	if shared != nil {
-		shared.close()
-	}
+	// Every test has finished, so nothing still writes the shared state read here.
+	closeSharedContainers(shared, sharedSMTP.sink)
 	return code
+}
+
+// closeSharedContainers terminates the shared Postgres cluster and the shared
+// SMTP sink, each if it was started and independently of the other, so a binary
+// that used only one of them still removes it.
+func closeSharedContainers(c *cluster, s *smtpSink) {
+	if c != nil {
+		c.close()
+	}
+	if s != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		if err := s.ctr.Terminate(ctx); err != nil {
+			fmt.Fprintf(os.Stderr, "testutil: terminate shared inbucket container: %v\n", err)
+		}
+	}
 }
 
 // checkRunner reports whether the test binary's TestMain called Run.
 func checkRunner() error {
 	if !runActive.Load() {
-		return errors.New("testutil.NewTestDB needs the package's TestMain to call testutil.Run, " +
-			"which terminates the shared Postgres container: " +
+		return errors.New("testutil's shared containers (NewTestDB, NewCorpusDB, SharedSMTP) need the package's " +
+			"TestMain to call testutil.Run, which terminates the shared Postgres and SMTP containers: " +
 			"func TestMain(m *testing.M) { os.Exit(testutil.Run(m)) }")
 	}
 	return nil
@@ -154,8 +171,9 @@ func sharedCluster(t *testing.T) *cluster {
 }
 
 // cloneDB creates a database from template on c, opens the superuser and
-// app-role pools on it, and registers its cleanup: pools closed, then the
-// database dropped WITH (FORCE).
+// app-role pools and stores on it, and registers its cleanup: both stores'
+// *sql.DB handles closed, the app-role pool, then the superuser pool closed,
+// then the database dropped WITH (FORCE).
 func cloneDB(t *testing.T, c *cluster, template string) *TestDB {
 	t.Helper()
 	ctx := context.Background()
@@ -197,9 +215,23 @@ func cloneDB(t *testing.T, c *cluster, template string) *TestDB {
 	}
 	t.Cleanup(appPool.Close)
 
+	// store.New opens a *sql.DB over each pool, which closing the pool does not
+	// close; each keeps a connection-opener goroutine until Close. Registered
+	// after the pool cleanups, so the whole cleanup runs: both handles, the
+	// app-role pool, the superuser pool, then the database drop.
+	superStore, appStore := store.New(pool), store.New(appPool)
+	t.Cleanup(func() {
+		if err := superStore.DB().Close(); err != nil {
+			t.Errorf("close superuser database handle: %v", err)
+		}
+		if err := appStore.DB().Close(); err != nil {
+			t.Errorf("close app-role database handle: %v", err)
+		}
+	})
+
 	return &TestDB{
-		Store:    store.New(pool),
-		AppStore: store.New(appPool),
+		Store:    superStore,
+		AppStore: appStore,
 		URL:      dbURL.String(),
 		AppURL:   appURL.String(),
 	}

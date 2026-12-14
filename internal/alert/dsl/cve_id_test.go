@@ -25,17 +25,20 @@ func TestCompile_CVEIDValuesTakeTheStoredCase(t *testing.T) {
 		{`{"field":"cve_id","operator":"eq","value":"cve-2024-1234x"}`, "cve-2024-1234x"},
 	}
 	for _, tt := range tests {
-		c := compileRule(t, ruleJSON("and", tt.cond), nil)
-		_, args := whereOf(t, c, nil)
-		if len(args) != 1 {
-			t.Fatalf("%s: args = %v, want one", tt.cond, args)
-		}
-		got := args[0]
-		if a, ok := got.(*pq.StringArray); ok {
-			got = *a
-		}
-		if !reflect.DeepEqual(got, tt.want) {
-			t.Errorf("%s: arg = %#v, want %#v", tt.cond, got, tt.want)
-		}
+		t.Run(tt.cond, func(t *testing.T) {
+			t.Parallel()
+			c := compileRule(t, ruleJSON("and", tt.cond), nil)
+			_, args := whereOf(t, c, nil)
+			if len(args) != 1 {
+				t.Fatalf("%s: args = %v, want one", tt.cond, args)
+			}
+			got := args[0]
+			if a, ok := got.(*pq.StringArray); ok {
+				got = *a
+			}
+			if !reflect.DeepEqual(got, tt.want) {
+				t.Errorf("%s: arg = %#v, want %#v", tt.cond, got, tt.want)
+			}
+		})
 	}
 }

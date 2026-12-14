@@ -52,14 +52,8 @@ func TestResolveSeveralRowsOfOneSourceUnionTheirRanges(t *testing.T) {
 	}
 }
 
-// strPtr is a convenience helper for *string literals in test data.
-func strPtr(s string) *string { return &s }
-
 // f64Ptr is a convenience helper for *float64 literals in test data.
 func f64Ptr(f float64) *float64 { return &f }
-
-// boolPtr is a convenience helper for *bool literals in test data.
-func boolPtr(b bool) *bool { return &b }
 
 // ── CPE matches + CNA affected ────────────────────────────────────────────────
 
@@ -415,8 +409,8 @@ func TestResolveInCISAKEVAnySource(t *testing.T) {
 	t.Parallel()
 
 	sources := []generated.CveSource{
-		makeSource(SourceNVD, feed.CanonicalPatch{CVEID: "CVE-1", InCISAKEV: boolPtr(false)}),
-		makeSource(SourceKEV, feed.CanonicalPatch{CVEID: "CVE-1", InCISAKEV: boolPtr(true)}),
+		makeSource(SourceNVD, feed.CanonicalPatch{CVEID: "CVE-1", InCISAKEV: new(false)}),
+		makeSource(SourceKEV, feed.CanonicalPatch{CVEID: "CVE-1", InCISAKEV: new(true)}),
 	}
 	r, err := resolve(sources)
 	if err != nil {
@@ -437,8 +431,8 @@ func TestResolveKEVRansomwareUseAnySource(t *testing.T) {
 	t.Parallel()
 
 	sources := []generated.CveSource{
-		makeSource(SourceKEV, feed.CanonicalPatch{CVEID: "CVE-1", InCISAKEV: boolPtr(true), KEVRansomwareUse: boolPtr(false)}),
-		makeSource("vendor-kev", feed.CanonicalPatch{CVEID: "CVE-1", InCISAKEV: boolPtr(true), KEVRansomwareUse: boolPtr(true)}),
+		makeSource(SourceKEV, feed.CanonicalPatch{CVEID: "CVE-1", InCISAKEV: new(true), KEVRansomwareUse: new(false)}),
+		makeSource("vendor-kev", feed.CanonicalPatch{CVEID: "CVE-1", InCISAKEV: new(true), KEVRansomwareUse: new(true)}),
 		makeSource(SourceNVD, feed.CanonicalPatch{CVEID: "CVE-1"}),
 	}
 	r, err := resolve(sources)
@@ -454,9 +448,9 @@ func TestResolveKEVDatesEarliestAddedLatestDue(t *testing.T) {
 	t.Parallel()
 
 	sources := []generated.CveSource{
-		makeSource(SourceKEV, feed.CanonicalPatch{CVEID: "CVE-1", InCISAKEV: boolPtr(true),
+		makeSource(SourceKEV, feed.CanonicalPatch{CVEID: "CVE-1", InCISAKEV: new(true),
 			KEVDateAdded: utcDay(2024, time.March, 4), KEVDueDate: utcDay(2024, time.March, 25)}),
-		makeSource("vendor-kev", feed.CanonicalPatch{CVEID: "CVE-1", InCISAKEV: boolPtr(true),
+		makeSource("vendor-kev", feed.CanonicalPatch{CVEID: "CVE-1", InCISAKEV: new(true),
 			KEVDateAdded: utcDay(2024, time.March, 1), KEVDueDate: utcDay(2024, time.March, 22)}),
 		makeSource(SourceNVD, feed.CanonicalPatch{CVEID: "CVE-1"}),
 	}
@@ -476,7 +470,7 @@ func TestResolveKEVDatesFromAnySourceThatSuppliesThem(t *testing.T) {
 	t.Parallel()
 
 	sources := []generated.CveSource{
-		makeSource(SourceKEV, feed.CanonicalPatch{CVEID: "CVE-1", InCISAKEV: boolPtr(true), KEVDueDate: utcDay(2024, time.March, 25)}),
+		makeSource(SourceKEV, feed.CanonicalPatch{CVEID: "CVE-1", InCISAKEV: new(true), KEVDueDate: utcDay(2024, time.March, 25)}),
 		makeSource("vendor-kev", feed.CanonicalPatch{CVEID: "CVE-1", KEVDateAdded: utcDay(2024, time.March, 4)}),
 	}
 	r, err := resolve(sources)
@@ -494,11 +488,11 @@ func TestResolveKEVDatesFromAnySourceThatSuppliesThem(t *testing.T) {
 func TestResolveKEVFieldsClearedWhenNotInKEV(t *testing.T) {
 	t.Parallel()
 
-	for _, inKEV := range []*bool{nil, boolPtr(false)} {
+	for _, inKEV := range []*bool{nil, new(false)} {
 		sources := []generated.CveSource{
-			makeSource(SourceKEV, feed.CanonicalPatch{CVEID: "CVE-1", InCISAKEV: inKEV, KEVRansomwareUse: boolPtr(true),
+			makeSource(SourceKEV, feed.CanonicalPatch{CVEID: "CVE-1", InCISAKEV: inKEV, KEVRansomwareUse: new(true),
 				KEVDateAdded: utcDay(2024, time.March, 4), KEVDueDate: utcDay(2024, time.March, 25)}),
-			makeSource(SourceNVD, feed.CanonicalPatch{CVEID: "CVE-1", InCISAKEV: boolPtr(false)}),
+			makeSource(SourceNVD, feed.CanonicalPatch{CVEID: "CVE-1", InCISAKEV: new(false)}),
 		}
 		r, err := resolve(sources)
 		if err != nil {
@@ -515,8 +509,8 @@ func TestResolveExploitAvailableAnySource(t *testing.T) {
 	t.Parallel()
 
 	sources := []generated.CveSource{
-		makeSource(SourceNVD, feed.CanonicalPatch{CVEID: "CVE-1", ExploitAvailable: boolPtr(false)}),
-		makeSource(SourceGHSA, feed.CanonicalPatch{CVEID: "CVE-1", ExploitAvailable: boolPtr(true)}),
+		makeSource(SourceNVD, feed.CanonicalPatch{CVEID: "CVE-1", ExploitAvailable: new(false)}),
+		makeSource(SourceGHSA, feed.CanonicalPatch{CVEID: "CVE-1", ExploitAvailable: new(true)}),
 	}
 	r, err := resolve(sources)
 	if err != nil {

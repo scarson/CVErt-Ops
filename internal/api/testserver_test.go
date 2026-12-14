@@ -5,6 +5,7 @@ package api
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -130,20 +131,33 @@ func (s *testServer) do(t *testing.T, accessToken, method, path, body string) *h
 	return doAuthed(t, context.Background(), s.ts, accessToken, method, path, body)
 }
 
-// doAuthed sends a request to ts. It sets the access_token cookie when
-// accessToken is not empty, a JSON content type when body is not empty, and, on
-// every method but GET and HEAD, the X-Requested-By header that the CSRF
-// middleware checks on cookie-authenticated state-changing requests. The caller
-// closes the response body.
+// doAuthed sends a request to ts with sendAuthed and fails the test if the
+// request cannot be built or sent. It must run on the test's own goroutine; a
+// worker goroutine calls sendAuthed and hands the error back. The caller closes
+// the response body.
 func doAuthed(t *testing.T, ctx context.Context, ts *httptest.Server, accessToken, method, path, body string) *http.Response {
 	t.Helper()
+	resp, err := sendAuthed(ctx, ts, accessToken, method, path, body)
+	if err != nil {
+		t.Fatalf("%v", err)
+	}
+	return resp
+}
+
+// sendAuthed sends a request to ts. It sets the access_token cookie when
+// accessToken is not empty, a JSON content type when body is not empty, and, on
+// every method but GET and HEAD, the X-Requested-By header that the CSRF
+// middleware checks on cookie-authenticated state-changing requests. Its error
+// says whether building or sending the request failed. The caller closes the
+// response body.
+func sendAuthed(ctx context.Context, ts *httptest.Server, accessToken, method, path, body string) (*http.Response, error) {
 	var reader io.Reader
 	if body != "" {
 		reader = bytes.NewBufferString(body)
 	}
 	req, err := http.NewRequestWithContext(ctx, method, ts.URL+path, reader)
 	if err != nil {
-		t.Fatalf("build %s %s request: %v", method, path, err)
+		return nil, fmt.Errorf("build %s %s request: %w", method, path, err)
 	}
 	if body != "" {
 		req.Header.Set("Content-Type", "application/json")
@@ -156,7 +170,7 @@ func doAuthed(t *testing.T, ctx context.Context, ts *httptest.Server, accessToke
 	}
 	resp, err := ts.Client().Do(req) //nolint:gosec // G704 false positive: ts.URL is httptest.Server, not user input
 	if err != nil {
-		t.Fatalf("%s %s: %v", method, path, err)
+		return nil, fmt.Errorf("%s %s: %w", method, path, err)
 	}
-	return resp
+	return resp, nil
 }

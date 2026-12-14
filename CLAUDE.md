@@ -420,6 +420,7 @@ cmd/cvert-ops/       # cobra CLI entry points
 internal/ai/         # LLM client (Gemini) + quota + sanitization
 internal/alert/      # alert DSL compiler + evaluator
 internal/api/        # huma HTTP handlers + middleware
+internal/apiclient/  # Go API client; gen/ is generated from openapi.json (go generate ./internal/apiclient/gen/)
 internal/audit/      # audit logging
 internal/auth/       # JWT, OAuth, API keys, argon2id
 internal/config/     # caarlos0/env config structs
@@ -443,6 +444,7 @@ internal/tier/       # subscription tier logic
 internal/version/    # version checks against affected ranges, by ecosystem
 internal/worker/     # job queue + goroutine pool
 migrations/          # SQL files (embedded)
+tools/               # separate Go module pinning build tools (oapi-codegen); run with go tool -modfile=tools/go.mod
 web/                 # Vue 3 SPA (Vite + TypeScript + Tailwind 4)
 dev/                 # plans, research, bug hunts, test coverage reports
 ```

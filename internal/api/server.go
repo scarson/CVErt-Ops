@@ -49,6 +49,9 @@ type ServerDeps struct {
 	// OrgRateLimitClock is the time source of the per-org API rate limiter;
 	// nil means the real clock. A test holds it still so no bucket refills.
 	OrgRateLimitClock func() time.Time
+	// MCPLogger receives the MCP endpoint's identity errors and its tools' access-log lines;
+	// nil means slog.Default(). A test passes one to capture what it provokes.
+	MCPLogger *slog.Logger
 }
 
 // Server holds the dependencies for the HTTP layer.
@@ -89,6 +92,7 @@ type Server struct {
 	humaAPI               huma.API                   // production huma API instance for spec merging
 	rootRouter            *chi.Mux                   // router Handler returns; the API key scope check matches routes against it
 	dbscDeadline          time.Duration              // bounds the work of one DBSC request; dbscRequestDeadline outside tests
+	mcpLogger             *slog.Logger               // the MCP endpoint's logger; nil means slog.Default()
 }
 
 // ssoMaxResponseBytes caps one SSO response body (a discovery document, a key
@@ -167,6 +171,7 @@ func NewServer(s *store.Store, cfg *config.Config, deps ServerDeps) (*Server, er
 		expectedSchemaVersion: deps.ExpectedSchemaVersion,
 		versionInfo:           deps.VersionInfo,
 		dbscDeadline:          dbscRequestDeadline,
+		mcpLogger:             deps.MCPLogger,
 	}
 
 	// ── GitHub OAuth (optional) ───────────────────────────────────────────────

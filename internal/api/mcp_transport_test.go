@@ -176,6 +176,7 @@ func TestMCPTransport(t *testing.T) {
 		wantOps := []apiclient.Operation{
 			apiclient.OpWhoami, apiclient.OpListCVEs, apiclient.OpGetCVE,
 			apiclient.OpGetCVEFixStatus, apiclient.OpCheckComponents,
+			apiclient.OpListAlertEvents, apiclient.OpListWatchlists, apiclient.OpListWatchlistItems,
 		}
 		raw, err := os.ReadFile(filepath.Join("..", "..", "openapi.json"))
 		if err != nil {
@@ -220,6 +221,9 @@ func TestMCPTransport(t *testing.T) {
 			{"an unmatched route", http.MethodGet, "/api/v1/no-such-route"},
 			{"a wrong method", http.MethodPost, "/api/v1/whoami"},
 			{"another org", http.MethodPost, "/api/v1/orgs/" + other.String() + "/check"},
+			{"another org's alert events", http.MethodGet, "/api/v1/orgs/" + other.String() + "/alert-events"},
+			{"another org's watchlist items", http.MethodGet, "/api/v1/orgs/" + other.String() + "/watchlists/" + uuid.NewString() + "/items"},
+			{"a watchlist read the tools do not make", http.MethodGet, "/api/v1/orgs/" + f.orgID.String() + "/watchlists/" + uuid.NewString()},
 			{"an org ID that is not a UUID", http.MethodPost, "/api/v1/orgs/not-a-uuid/check"},
 		}
 		for _, tc := range cases {

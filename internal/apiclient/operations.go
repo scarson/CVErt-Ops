@@ -69,11 +69,12 @@ func (c *Client) GetCVEFixStatus(exec *Execution, id string) (*Result[gen.CVEFix
 	}, nil, nil)
 }
 
-// ListAlertEvents lists an org's alert events.
+// ListAlertEvents lists an org's alert events. A page that lacks a required member, or a
+// feed page without the position it must carry, is a *DecodeError, never a page.
 func (c *Client) ListAlertEvents(exec *Execution, orgID openapi_types.UUID, params *gen.ListAlertEventsParams) (*Result[gen.SpecListAlertEventsOutputBody], error) {
-	return run[gen.SpecListAlertEventsOutputBody](c, exec, OpListAlertEvents, func(ctx context.Context, gc *gen.Client, ed ...gen.RequestEditorFn) (*http.Response, error) {
+	return run(c, exec, OpListAlertEvents, func(ctx context.Context, gc *gen.Client, ed ...gen.RequestEditorFn) (*http.Response, error) {
 		return gc.ListAlertEvents(ctx, orgID, params, ed...)
-	}, nil, nil)
+	}, alertEventRules, checkAlertEvents(params))
 }
 
 // ListAlertRules lists an org's alert rules.
@@ -127,11 +128,12 @@ func (c *Client) DryRunAlertRule(exec *Execution, orgID, ruleID openapi_types.UU
 	}, nil, nil)
 }
 
-// ListWatchlists lists an org's watchlists.
+// ListWatchlists lists an org's watchlists. A page that lacks a required member is a
+// *DecodeError.
 func (c *Client) ListWatchlists(exec *Execution, orgID openapi_types.UUID, params *gen.ListWatchlistsParams) (*Result[gen.SpecListWatchlistsOutputBody], error) {
 	return run[gen.SpecListWatchlistsOutputBody](c, exec, OpListWatchlists, func(ctx context.Context, gc *gen.Client, ed ...gen.RequestEditorFn) (*http.Response, error) {
 		return gc.ListWatchlists(ctx, orgID, params, ed...)
-	}, nil, nil)
+	}, watchlistRules, nil)
 }
 
 // GetWatchlist returns one watchlist.
@@ -141,11 +143,12 @@ func (c *Client) GetWatchlist(exec *Execution, orgID, watchlistID openapi_types.
 	}, nil, nil)
 }
 
-// ListWatchlistItems lists a watchlist's items.
+// ListWatchlistItems lists a watchlist's items. A page that lacks a required member, or
+// holds an item of a known type without its type's fields, is a *DecodeError.
 func (c *Client) ListWatchlistItems(exec *Execution, orgID, watchlistID openapi_types.UUID, params *gen.ListWatchlistItemsParams) (*Result[gen.SpecListWatchlistItemsOutputBody], error) {
-	return run[gen.SpecListWatchlistItemsOutputBody](c, exec, OpListWatchlistItems, func(ctx context.Context, gc *gen.Client, ed ...gen.RequestEditorFn) (*http.Response, error) {
+	return run(c, exec, OpListWatchlistItems, func(ctx context.Context, gc *gen.Client, ed ...gen.RequestEditorFn) (*http.Response, error) {
 		return gc.ListWatchlistItems(ctx, orgID, watchlistID, params, ed...)
-	}, nil, nil)
+	}, watchlistItemRules, checkWatchlistItems)
 }
 
 // CreateWatchlistItem adds one item. It is never resent after a connection

@@ -28,6 +28,7 @@ import (
 // mcpToolNames is every tool the endpoint offers each identity, as the SDK lists them: by name.
 var mcpToolNames = []string{
 	mcpserver.ToolCheckComponents, mcpserver.ToolGetAdvisory, mcpserver.ToolGetFixStatus,
+	mcpserver.ToolListAlertEvents, mcpserver.ToolListWatchlistItems, mcpserver.ToolListWatchlists,
 	mcpserver.ToolSearchAdvisories, mcpserver.ToolWhoami,
 }
 

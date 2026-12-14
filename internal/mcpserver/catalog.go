@@ -107,7 +107,8 @@ func NewCatalog(d Deployment) (*Catalog, error) {
 
 // catalogTools returns every tool, in the order they are listed.
 func catalogTools() []toolDef {
-	return []toolDef{whoamiTool(), searchAdvisoriesTool(), getAdvisoryTool(), getFixStatusTool(), checkComponentsTool()}
+	return []toolDef{whoamiTool(), searchAdvisoriesTool(), getAdvisoryTool(), getFixStatusTool(), checkComponentsTool(),
+		listAlertEventsTool(), listWatchlistsTool(), listWatchlistItemsTool()}
 }
 
 // newCatalog builds a catalog of defs. A route whose minimum role is not a role is refused:

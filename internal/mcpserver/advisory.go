@@ -4,7 +4,9 @@ package mcpserver
 
 import (
 	"fmt"
+	"regexp"
 	"time"
+	"unicode/utf8"
 
 	"github.com/google/jsonschema-go/jsonschema"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -48,12 +50,26 @@ type getAdvisoryInput struct {
 	ID string `json:"id"`
 }
 
+// advisoryIDPattern is the pattern of get_advisory's id: a slash or a space would name
+// another route or no record.
+const advisoryIDPattern = `^[^\s/]+$`
+
+// advisoryIDRegexp is advisoryIDPattern compiled as the SDK's schema validator compiles a
+// pattern, with Go's regexp.
+var advisoryIDRegexp = regexp.MustCompile(advisoryIDPattern)
+
 var getAdvisorySchema = func() *jsonschema.Schema {
 	id := boundedString(advisoryMaxID, "A CVE ID or another advisory ID.")
-	// A slash or a space would name another route or no record.
-	id.Pattern = `^[^\s/]+$`
+	id.Pattern = advisoryIDPattern
 	return closedObject(map[string]*jsonschema.Schema{"id": id}, "id")
 }()
+
+// advisoryIDAdmitted reports whether get_advisory's input schema admits id: 1 to
+// advisoryMaxID characters matching advisoryIDPattern.
+func advisoryIDAdmitted(id string) bool {
+	n := utf8.RuneCountInString(id)
+	return n >= 1 && n <= advisoryMaxID && advisoryIDRegexp.MatchString(id)
+}
 
 func getAdvisoryTool() toolDef {
 	return toolDef{

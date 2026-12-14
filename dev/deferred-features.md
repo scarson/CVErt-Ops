@@ -385,4 +385,10 @@ Each item says what must be true before it is worth picking up, and where that w
 
 The design spike `dev/plans/2026-12-13-session-device-binding-design.md` compares refresh-token rotation alone, DPoP and Device Bound Session Credentials (DBSC), recommends DBSC and no DPoP, sets out the session design DBSC needs, and lists the decisions for Sam. The prototype against Chrome 158 and Edge 159 on the development host (designed in `dev/plans/2026-12-13-dbsc-prototype-design.md`) ran on 2026-12-13; its results are `dev/plans/2026-12-13-dbsc-prototype-results.md`, and the spike's DBSC section includes its corrections (HTTPS even in development, a sign-in ending the earlier DBSC session in the same browser, ending a browser's DBSC session through refresh responses rather than `Clear-Site-Data`, a lower bound on the bound cookie's lifetime).
 
-*Pickable when:* Sam has answered the design spike's "Decisions for Sam" table. The next artifact is then an implementation plan.
+*Pickable when:* Sam has answered the design spike's "Decisions for Sam" table. The implementation plan exists: `dev/plans/2026-12-13-dbsc-implementation-plan.md` (written and reviewed 2026-12-13; it assumes the spike's recommended answers, which Sam had not yet confirmed).
+
+## 15. SPA: Recovery After a Failed Token Refresh
+
+When the SPA's refresh fails, its refresh middleware returns the original 401 without clearing the signed-in state or navigating to sign-in (`web/src/lib/api/client.ts`, `web/src/stores/auth.ts`). A failed `fetchMe()` also leaves the auth store's user in place, and the router's guard (`web/src/router/index.ts`) sends a user to sign in only when the store has no user. So after a session ends, requests fail until the user reloads or signs out. This is independent of DBSC and applies today; under DBSC it also covers a confirmed session whose renewal has stopped for good (design spike, "SPA changes"). Found during the device-binding design spike on 2026-12-13.
+
+*Pickable when:* any time; a small, self-contained SPA change with Vitest coverage.

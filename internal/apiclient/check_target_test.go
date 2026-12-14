@@ -361,6 +361,15 @@ func TestCheckTargetResponse(t *testing.T) {
 			second["fixed_version"] = "8.5.4-0ubuntu1.6"
 			r["advisories"] = []any{listedTracker(), second}
 		}, "advisories[1] UBUNTU-CVE-2026-109618 is listed twice"},
+		"not evaluated on an item the evaluator groups": {func(r map[string]any) {
+			notEvaluable(r)
+			r["status"], r["reason"], r["target"] = "not_affected", "too_many_candidates", targetBlock(false)
+			counts(r)["not_affected"] = 1
+		}, "target is not evaluated on an item with status not_affected"},
+		"evaluated on an item with an error": {func(r map[string]any) {
+			notEvaluable(r)
+			r["status"], r["error"] = "cannot_evaluate", map[string]any{"code": "invalid_purl", "message": "m"}
+		}, "target is evaluated on an item with an error"},
 		"evaluated on an item over its candidate limit with another status": {func(r map[string]any) {
 			notEvaluable(r)
 			r["status"], r["reason"] = "unresolved", "too_many_candidates"

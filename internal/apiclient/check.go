@@ -656,7 +656,12 @@ func carried(rec gen.CheckTargetRecord, names ...string) string {
 //     and for an item over its candidate limit (overItemLimit, the only source
 //     of too_many_candidates, whatever status the answer shows), and records
 //     are added only in the loop after it, so an unevaluated block holds no
-//     record and those items are never evaluated;
+//     record and those items are never evaluated; an item with an error takes
+//     the first of those returns, so it is never evaluated either; and since
+//     those two returns are the only ones before Evaluated is set, an
+//     unevaluated block comes only with status invalid, or with status
+//     cannot_evaluate and reason too_many_candidates (an unknown status is
+//     not judged);
 //   - the loop visits each grouped advisory ID once (rows.advisories is keyed
 //     by it), and Target.add records it only when MatchesTarget holds, so no
 //     record repeats, no advisory is listed twice, and each record names the
@@ -708,6 +713,13 @@ func targetFault(res gen.CheckItemResult, target string) error {
 	tooMany := res.Reason != nil && *res.Reason == gen.CheckItemResultReasonTooManyCandidates
 	if tb.Evaluated && (res.Status == gen.CheckItemResultStatusInvalid || tooMany) {
 		return fmt.Errorf("target is evaluated on an item with status %s whose candidates are not read", res.Status)
+	}
+	if tb.Evaluated && res.Error != nil {
+		return errors.New("target is evaluated on an item with an error")
+	}
+	notRead := res.Status == gen.CheckItemResultStatusInvalid || res.Status == gen.CheckItemResultStatusCannotEvaluate && tooMany
+	if !tb.Evaluated && res.Status.Valid() && !notRead {
+		return fmt.Errorf("target is not evaluated on an item with status %s, whose candidates were read", res.Status)
 	}
 
 	listed := make(map[string]gen.CheckAdvisory, len(res.Advisories))

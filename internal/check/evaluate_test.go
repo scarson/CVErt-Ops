@@ -243,7 +243,7 @@ func run(t *testing.T, items []Item, r *testRows) Results {
 func runWith(t *testing.T, m *workMeter, items []Item, r *testRows, feeds map[string]FeedStatus,
 	enrichment map[string]CVEEnrichment, limits Limits) Results {
 	t.Helper()
-	got, err := evaluateItems(m, items, r.data, feeds, enrichment, limits, DefaultEPSSThreshold)
+	got, err := evaluateItems(m, items, r.data, feeds, enrichment, limits, DefaultEPSSThreshold, "")
 	if err != nil {
 		t.Fatalf("evaluateItems: %v", err)
 	}
@@ -1110,6 +1110,17 @@ func TestEvaluateRetracted(t *testing.T) {
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("item = %+v\nwant   %+v", got, want)
 	}
+
+	// A record retracted by its CNA row alone, beside rows that are not, is one
+	// retracted record for a target too.
+	for _, target := range []string{cveB, cveD} {
+		res := runTarget(t, items, r, nil, DefaultLimits, target).Results[0]
+		wantTarget := &Target{ID: target, Evaluated: true,
+			Records: []TargetRecord{{AdvisoryID: target, CVEIDs: []string{target}, Disposition: DispositionRetracted}}}
+		if !reflect.DeepEqual(res.Target, wantTarget) {
+			t.Errorf("target %s = %s, want one retracted record", target, jsonOf(t, res.Target))
+		}
+	}
 }
 
 func TestIsRetracted(t *testing.T) {
@@ -1338,7 +1349,7 @@ func TestEvaluatePriority(t *testing.T) {
 		} {
 			items := parseItems(npmItem)
 			r := rowsFor(t, items).packages("npm", "pkg", affectedPkg(cveC), affectedPkg(cveD))
-			got, err := evaluateItems(newWorkMeter(context.Background()), items, r.data, feedsWith(true), enrichment, DefaultLimits, tt.threshold)
+			got, err := evaluateItems(newWorkMeter(context.Background()), items, r.data, feedsWith(true), enrichment, DefaultLimits, tt.threshold, "")
 			if err != nil {
 				t.Fatalf("evaluateItems: %v", err)
 			}
@@ -1915,7 +1926,7 @@ func TestEvaluateCancelledPartway(t *testing.T) {
 			cancel()
 		}
 	}
-	got, err := evaluateItems(m, items, r.data, feedsWith(true), nil, DefaultLimits, DefaultEPSSThreshold)
+	got, err := evaluateItems(m, items, r.data, feedsWith(true), nil, DefaultLimits, DefaultEPSSThreshold, "")
 	if !errors.Is(err, context.Canceled) {
 		t.Errorf("err = %v, want context.Canceled", err)
 	}
@@ -2048,6 +2059,28 @@ func TestEvaluateJSON(t *testing.T) {
 			t.Errorf("JSON =\n%s\nwant\n%s", s, want)
 		}
 	})
+
+	t.Run("target member, after error", func(t *testing.T) {
+		t.Parallel()
+		const cve = "CVE-2026-111497"
+		items := parseItems(RawItem{CPE: "cpe:2.3:a:nodejs:node.js:*:*:*:*:*:*:*:*", Version: "24.22.0"}, RawItem{Ecosystem: "npm"})
+		r := rowsFor(t, items).cpes("nodejs", "node.js", cpeAt(cve, nodeCPE, "23.0.0", "24.22.1"))
+		got, err := evaluateItems(newWorkMeter(context.Background()), items, r.data, feeds, nil, DefaultLimits, DefaultEPSSThreshold, cve)
+		if err != nil {
+			t.Fatalf("evaluateItems: %v", err)
+		}
+		wantTargets := []string{
+			`"error":null,"target":{"id":"CVE-2026-111497","evaluated":true,"records":[{"advisory_id":"CVE-2026-111497",` +
+				`"cve_ids":["CVE-2026-111497"],"disposition":"affected","reason":null,"fixed_version":"24.22.1","fix_major":"same",` +
+				`"fix_ecosystem":null,"priority":"other"}]}}`,
+			`"message":"` + itemErrorMessages["invalid_form"] + `"},"target":{"id":"CVE-2026-111497","evaluated":false,"records":[]}}`,
+		}
+		for i, want := range wantTargets {
+			if s := jsonOf(t, got.Results[i]); !strings.HasSuffix(s, want) {
+				t.Errorf("item %d JSON =\n%s\nwant it to end\n%s", i, s, want)
+			}
+		}
+	})
 }
 
 // TestEvaluateItemOverLimitGroupsNoRows checks that an item over its row limit,
@@ -2076,16 +2109,23 @@ func TestEvaluateItemOverLimitGroupsNoRows(t *testing.T) { //nolint:paralleltest
 		"rows over the item limit": {overTotal.data, Limits{ItemRows: 100, AdvisoryRanges: 1000}},
 		"a key over its limit":     {overflowed.data, Limits{ItemRows: 1 << 30, AdvisoryRanges: 1000}},
 	} {
-		m := newWorkMeter(context.Background())
-		res := evaluateItem(m, items[0], uses[0], c.data, feeds, nil, c.limits, DefaultEPSSThreshold)
-		if res.Reason == nil || *res.Reason != ReasonTooManyCandidates {
-			t.Fatalf("%s: status %s, reason %v; want too_many_candidates", name, res.Status, res.Reason)
-		}
-		allocs := testing.AllocsPerRun(5, func() {
-			evaluateItem(m, items[0], uses[0], c.data, feeds, nil, c.limits, DefaultEPSSThreshold)
-		})
-		if allocs > 50 {
-			t.Errorf("%s: %.0f allocations per answer, want a few, however many rows its keys hold", name, allocs)
+		// A target does not change this: the item's rows are still not grouped,
+		// and its block says so.
+		for _, target := range []string{"", "CVE-2026-000001"} {
+			m := newWorkMeter(context.Background())
+			res := evaluateItem(m, items[0], uses[0], c.data, feeds, nil, c.limits, DefaultEPSSThreshold, target)
+			if res.Reason == nil || *res.Reason != ReasonTooManyCandidates {
+				t.Fatalf("%s, target %q: status %s, reason %v; want too_many_candidates", name, target, res.Status, res.Reason)
+			}
+			if target != "" && !reflect.DeepEqual(res.Target, &Target{ID: target, Records: []TargetRecord{}}) {
+				t.Errorf("%s: target = %s, want not evaluated with no record", name, jsonOf(t, res.Target))
+			}
+			allocs := testing.AllocsPerRun(5, func() {
+				evaluateItem(m, items[0], uses[0], c.data, feeds, nil, c.limits, DefaultEPSSThreshold, target)
+			})
+			if allocs > 50 {
+				t.Errorf("%s, target %q: %.0f allocations per answer, want a few, however many rows its keys hold", name, target, allocs)
+			}
 		}
 	}
 }

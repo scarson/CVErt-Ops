@@ -111,10 +111,13 @@ func (srv *Server) ingestHandler(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Rate limit accounting: each patch costs one token. The org rate limit middleware
-	// spent the first; the rest are spent here. A batch the bucket can never hold is
-	// refused outright, since no wait would admit it. Otherwise a refusal's Retry-After
-	// is the wait until the bucket holds a token for every patch, the first included,
-	// so that the whole batch sent again is admitted.
+	// spent the first before the body was read, and refuses with its own one-token
+	// 429 when the bucket is empty, whatever the batch size; the rest are spent here.
+	// A batch the bucket can never hold is refused outright, since no wait would admit
+	// it. Otherwise a refusal's Retry-After is the wait until the bucket holds a token
+	// for every patch, the first included. The wait reserves nothing: it holds only if
+	// the org's rate is unchanged and nothing else spends from the org's bucket in the
+	// meantime, so two callers given the same wait may not both be admitted.
 	if n := len(req.Patches); n > 1 {
 		limit := orgRateLimitFromPerMinute(60)
 		if resolver, ok := r.Context().Value(ctxTierResolver).(*tier.Resolver); ok {

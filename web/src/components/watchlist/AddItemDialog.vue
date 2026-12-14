@@ -127,7 +127,9 @@ async function handleAdd() {
     })
 
     if (fetchError) {
-      error.value = fetchError.detail ?? 'Failed to add item'
+      // A validation failure names each problem in errors[]; its detail does not.
+      const messages = fetchError.errors?.map((e) => e.message).filter(Boolean).join('; ')
+      error.value = messages || fetchError.detail || 'Failed to add item'
       submitting.value = false
       return
     }

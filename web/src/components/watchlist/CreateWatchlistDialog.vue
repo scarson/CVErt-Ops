@@ -77,7 +77,9 @@ async function handleCreate() {
     })
 
     if (fetchError) {
-      error.value = fetchError.detail ?? 'Failed to create watchlist'
+      // A validation failure names each problem in errors[]; its detail does not.
+      const messages = fetchError.errors?.map((e) => e.message).filter(Boolean).join('; ')
+      error.value = messages || fetchError.detail || 'Failed to create watchlist'
       submitting.value = false
       return
     }

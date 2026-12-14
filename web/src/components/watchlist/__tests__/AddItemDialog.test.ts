@@ -58,10 +58,16 @@ function mockAddConflict() {
   })
 }
 
-function mockAddValidationError() {
+// The server names each problem in errors[]; detail only says that validation failed.
+function mockAddValidationError(...messages: string[]) {
   mockPOST.mockResolvedValueOnce({
     data: undefined,
-    error: { status: 422, detail: 'package_name is required for package items' },
+    error: {
+      title: 'Unprocessable Entity',
+      status: 422,
+      detail: 'validation failed',
+      errors: messages.map((message) => ({ message, location: 'body.package_name' })),
+    },
   })
 }
 
@@ -283,7 +289,7 @@ describe('AddItemDialog', () => {
   })
 
   it('shows error on 422 validation', async () => {
-    mockAddValidationError()
+    mockAddValidationError('package_name must be 1 to 255 characters')
 
     await mountDialog()
     await flushPromises()
@@ -298,8 +304,27 @@ describe('AddItemDialog', () => {
     await flushPromises()
 
     const errorEl = findTestId('add-item-error')
-    expect(errorEl).not.toBeNull()
-    expect(errorEl?.textContent).toContain('package_name is required')
+    expect(errorEl?.textContent?.trim()).toBe('package_name must be 1 to 255 characters')
+  })
+
+  it('shows every validation message the server returns', async () => {
+    mockAddValidationError(
+      'package_name must be 1 to 255 characters',
+      'namespace must be at most 255 characters',
+    )
+
+    await mountDialog()
+    await flushPromises()
+    await selectEcosystem('npm')
+    await setInputValue('package-name-input', 'something')
+    await flushPromises()
+
+    await clickTestId('add-item-btn')
+    await flushPromises()
+
+    expect(findTestId('add-item-error')?.textContent?.trim()).toBe(
+      'package_name must be 1 to 255 characters; namespace must be at most 255 characters',
+    )
   })
 
   it('emits added event on success', async () => {

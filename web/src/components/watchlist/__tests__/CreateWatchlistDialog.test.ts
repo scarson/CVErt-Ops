@@ -194,6 +194,29 @@ describe('CreateWatchlistDialog', () => {
     expect(errorEl?.textContent).toContain('watchlist limit reached')
   })
 
+  it('shows the validation message on 422', async () => {
+    // The server names each problem in errors[]; detail only says that validation failed.
+    mockPOST.mockResolvedValueOnce({
+      data: undefined,
+      error: {
+        title: 'Unprocessable Entity',
+        status: 422,
+        detail: 'validation failed',
+        errors: [{ message: 'name is required', location: 'body.name' }],
+      },
+    })
+
+    await mountDialog()
+    await flushPromises()
+    await setInputValue('watchlist-name-input', 'Prod')
+    await flushPromises()
+
+    await clickTestId('create-watchlist-btn')
+    await flushPromises()
+
+    expect(findTestId('create-error')?.textContent?.trim()).toBe('name is required')
+  })
+
   it('emits created event on success', async () => {
     const entry = makeWatchlistEntry()
     mockCreateSuccess(entry)

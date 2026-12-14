@@ -81,8 +81,8 @@ func newExpandFixture(t *testing.T, s *testutil.TestDB, orgName string) expandFi
 	f.cpeItem = addItem(store.CreateWatchlistItemParams{ItemType: generated.WatchlistItemTypeCpe, CpeNormalized: ptr("cpe:2.3:a:acme:widget")})
 	// A deleted item that would match is left out.
 	deleted := addItem(store.CreateWatchlistItemParams{ItemType: generated.WatchlistItemTypePackage, Ecosystem: ptr("npm"), PackageName: ptr("LODASH")})
-	if ok, err := s.DeleteWatchlistItem(ctx, f.org, wl.ID, deleted); err != nil || !ok {
-		t.Fatalf("delete watchlist item: deleted=%v, err=%v", ok, err)
+	if row, err := s.DeleteWatchlistItem(ctx, f.org, wl.ID, deleted); err != nil || row == nil {
+		t.Fatalf("delete watchlist item: deleted=%v, err=%v", row, err)
 	}
 
 	rule, err := s.CreateAlertRule(ctx, f.org, store.CreateAlertRuleParams{

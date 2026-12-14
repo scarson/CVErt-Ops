@@ -119,16 +119,18 @@ notes and commit messages.
 | 5 — `FanOutAlertEvent` | ✅ Shipped 2026-12-14 | `588f8d99`, review fixes `be89360c` (log `bcc02caf`) | — |
 | 6 — Retention keeps owed events | ✅ Shipped 2026-12-14 | `36c9c1c8` (log `e2d274f4`) | — |
 | 7 — Merge rename | ✅ Shipped 2026-12-14 | `3f096434`, review fixes `5d9f25f9` (log `dfb23402`) | added tests, see Deviations |
-| 8 — Fan-out and recovery claim the payload | 🚧 In progress (claimed 2026-12-14T10:07Z, branch `claude/alert-fanout-impl-7f13e9`) | — | — |
-| 9 — Recovery traversal | ⬜ Not started | — | — |
+| 8 — Fan-out and recovery claim the payload | ✅ Shipped 2026-12-14 | `f49521a8`, `b91199ac`, `a18a444f`, `4fe93de2`, `7df6558f`, `6642dc7c`, `955102a1`, `3a0be84b` (logs `36b70c13`, `3fc37d97`, `70c9ba55`) | split in three parts, see Deviations |
+| 9 — Recovery traversal | 🚧 In progress (claimed 2026-12-14T11:44Z, branch `claude/alert-fanout-impl-7f13e9`) | — | — |
 | 10 — Docs | ⬜ Not started | — | — |
 
 ### Deviations
 - Task 4, scenario 6(a): its second mutation also fails the P_A assertion, so "fails only the P_M assertion" was dropped (coordinator's decision, 2026-12-14). Detail at the flag in Task 4, scenario 6(a).
 - Task 7: tests added beyond the plan, on the coordinator's instruction, to cover every rename case the design names: a moved event whose payload is already null, a resolved source with a leftover payload moving onto no canonical event (rewritten) and onto an open other-hash event (retired), and the same-hash collision under an EPSS-only rule (`TestLateBinding_ResolvedSourceLeftoverMoves`, `TestLateBinding_SameHashCollisionEPSSOnlyRuleLeavesNothingOwed`, `internal/alert/late_binding_test.go`).
 
+- Task 8: executed in three reviewed parts: production change and adapted tests (`f49521a8`), new store and alert tests (`a18a444f`, `4fe93de2`), new notify tests (`6642dc7c`, `955102a1`). `TestEvaluate_EventStoresCandidateSnapshot`, not in the adaptation list, now uses the recording dispatcher, because the real `Fanout` claims the payload it reads. `TestRecovery_SupersededWithInvertedTransactionOrder` adds an ordering lock: a test transaction queued on the feed lock between writers A and B, committed after the suspension returns, so the suspension commits before B reads the org (test code only). `TestFanout_BuildSnapshot_FullCVEData` became `TestFanout_SendsStoredPayload`, and `TestFanoutResolution_FullCVESnapshot` restores full-field coverage of `buildSnapshot`.
 ### Discoveries
-- _None yet._
+- Test helpers are duplicated across external test packages because PR 3 may not change `internal/testutil`: fire-time aging (`agedFireTime`/`ageAlertEvents` in `internal/alert` and `internal/notify`, `orphanAgedFireTime`/`agePastRecoveryBound` in `internal/store`), `applyEPSSScore` (alert, notify), delivery-batch assertions (alert, store), and the interleaving helpers in `internal/notify/interleave_test.go` (copies of `internal/store` test helpers). Candidates to move into `internal/testutil` after PR 3.
+- `migrations/000058_resolution_delivery_kind.up.sql` still says `OrphanedAlertEvents` treats an alert delivery as proof the alert was sent. It is an applied migration and is not edited.
 
 ## Rules for every task
 
@@ -638,7 +640,7 @@ Commit: `feat(merge): a CVE rename retires or rewrites alert fan-out payloads`.
 
 ## Phase 8 — Fan-out and recovery claim the payload
 
-**Execution Status:** 🚧 IN PROGRESS — claimed 2026-12-14T10:07Z, branch `claude/alert-fanout-impl-7f13e9`
+**Execution Status:** ✅ SHIPPED 2026-12-14 — production `f49521a8`, tests `a18a444f`, `4fe93de2`, `6642dc7c`, `955102a1`, review fixes `b91199ac`, `7df6558f`, `3a0be84b`
 
 ### Task 8: `Fanout` and `RecoverFanout` call `FanOutAlertEvent`, and recovery scans owed payloads
 
@@ -810,7 +812,7 @@ Commits: one green commit holds the production change, the interface change, the
 
 ## Phase 9 — Recovery traversal
 
-**Execution Status:** ⬜ NOT STARTED
+**Execution Status:** 🚧 IN PROGRESS — claimed 2026-12-14T11:44Z, branch `claude/alert-fanout-impl-7f13e9`
 
 ### Task 9: cursor traversal
 

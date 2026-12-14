@@ -48,7 +48,7 @@
 [^r4]: Lens selection disclosure: the fold changed every section bearing on seams, failure modes, alternatives and downstream readiness, so all lenses were re-run in one whole-doc read; Claude Fable is a premium tier, used on Sam's explicit request.
 [^w]: Repair-wave discipline rule 4 (wave above ten fixes). Elective: counts toward no gate timing, coverage or breaker evidence. [^g]: The 8 open rows plus the phase-minted P0-1 are in the gate list with the original design decisions.
 
-- Terminal state: stopped awaiting user (2026-11-13, second posing) — section 12 of the doc holds 17 open decisions; the run resumes when Sam answers them.
+- Terminal state: closed without the closure reads (2026-12-14) — Sam delegated the open decisions; they are settled in `dev/plans/2026-12-14-agent-access-decisions-and-delivery-plan.md` (section 3, the decision table). See "Gate answers (2026-12-14)" below for why the cold reader and ledger verifier were not run.
 
 ### Gate answers (Sam, 2026-11-13, in this session's chat)
 
@@ -58,6 +58,15 @@ Sam's words: "Steelman all of this, then get an independent Fable review. Read t
 - **Item 3 (client code):** answered as a burden of proof — the hand-written recommendation stands only with very strong justification over generated. The runner measured the generated option (row G2); the evidence does not meet that bar, so the design now recommends the generated client. The final choice remains Sam's.
 - **All items:** steelman each (row G3). Independent review by Claude Fable (row G4 records the round).
 - Items 1, 2, 4, 6–15 remain open.
+
+### Gate answers (2026-12-14: Sam delegated the decisions)
+
+Sam's words, in the session that resumed this work: "You own the assessment, any planning for next tasks, and execution."
+
+- **Items 2–4 and 6–18:** decided by Claude under that delegation, after an independent assessment by Codex (`gpt-6.3-astra`, high) of the design against `dev` at `36c52358`. The decision table is section 3 of `dev/plans/2026-12-14-agent-access-decisions-and-delivery-plan.md`. Six items differ from this design's recommendation: 6 (the tool list depends on key scope as well as role), 11 (a distinct `cve-items` operation, not a query parameter the whole-list replace would ignore), 12 (deferred to the rule tools), 14 (no blanket cap on identifiers), 17 (disabled by default until the real-host checks pass), 18 (non-tool MCP requests spend one org token).
+- **Item 1 (requirements coverage)** stays with Sam: the requirements are private.
+- **Three dependency sign-offs** stay with Sam: `yosida95/uritemplate/v3`, `segmentio/asm` and `apapsch/go-jsonmerge/v2` (section 7 of that document).
+- **Why the run closes without Phase 5 and the closure reads:** the delivery plan replaces this design's section 13 and corrects about twenty statements that landed work has overtaken (its section 9), so a closure read would certify a document that is about to be folded. Each delivery slice is checked by Codex before it is built, and its pull request is reviewed by Codex before it lands.
 
 ### Index (append-only rows; State cells edited in place)
 

@@ -3,21 +3,25 @@
 package api
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/go-chi/chi/v5/middleware"
 	"github.com/google/jsonschema-go/jsonschema"
 	"github.com/google/uuid"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/scarson/cvert-ops/internal/apiclient"
+	"github.com/scarson/cvert-ops/internal/mcpserver"
 )
 
 // TestProblemTypesMatchClient fails when a server constant that the client wrapper copied is
@@ -48,6 +52,13 @@ func TestProblemTypesMatchClient(t *testing.T) {
 	}
 	if len(apiclient.ProblemTypes()) != len(server) {
 		t.Errorf("the client lists %d problem types, this test compares %d", len(apiclient.ProblemTypes()), len(server))
+	}
+	// An MCP error result keeps a problem type whole only within its bound, so every type a
+	// caller recovers by must fit in it.
+	for _, typ := range append(apiclient.ProblemTypes(), problemTypeMCPIdentityUnavailable, problemTypeMCPIdentityLookupFailed) {
+		if len(typ) > mcpserver.MaxProblemTypeChars {
+			t.Errorf("problem type %q is longer than the %d characters an MCP error result keeps", typ, mcpserver.MaxProblemTypeChars)
+		}
 	}
 }
 
@@ -491,8 +502,13 @@ func TestMCPProtocol(t *testing.T) {
 		} {
 			entered := make(chan struct{}, 1)
 			release := make(chan struct{})
+			var releaseOnce sync.Once
+			releaseHandler := func() { releaseOnce.Do(func() { close(release) }) }
+			// Every wait below is bounded, and the handler is always released.
+			t.Cleanup(releaseHandler)
 			result := make(chan bool, 1)
-			served := make(chan struct{}, 4)
+			callServed := make(chan struct{}, 1)
+			disconnectSeen := make(chan struct{}, 1)
 			sdk := mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server {
 				s := mcp.NewServer(&mcp.Implementation{Name: "t", Version: "0"}, nil)
 				mcp.AddTool(s, &mcp.Tool{Name: "block", InputSchema: &jsonschema.Schema{Type: "object"}}, func(ctx context.Context, _ *mcp.CallToolRequest, _ struct{}) (*mcp.CallToolResult, any, error) {
@@ -507,25 +523,58 @@ func TestMCPProtocol(t *testing.T) {
 				})
 				return s
 			}, mcpHTTPOptions())
+			// Only the tools/call exchange signals: when the server sees its client go away, and
+			// when its HTTP handler returns.
 			ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				body, _ := io.ReadAll(r.Body)
+				r.Body = io.NopCloser(bytes.NewReader(body))
+				class, _ := classifyMCPMessage(body)
+				if class == mcpToolCall {
+					go func() {
+						<-r.Context().Done()
+						disconnectSeen <- struct{}{}
+					}()
+				}
 				sdk.ServeHTTP(w, r)
-				served <- struct{}{}
+				if class == mcpToolCall {
+					callServed <- struct{}{}
+				}
 			}))
 			session := connectMCPClient(t, t.Context(), ts.URL, ts.Client(), tc.version)
-			for len(served) > 0 {
-				<-served
-			}
 			callCtx, cancel := context.WithCancel(t.Context())
 			go func() {
-				<-entered
+				select {
+				case <-entered:
+				case <-time.After(10 * time.Second):
+				}
 				cancel()
 			}()
 			_, _ = session.CallTool(callCtx, &mcp.CallToolParams{Name: "block"})
-			// The HTTP handler has returned: the SDK has done all it does on the disconnect.
-			<-served
-			close(release)
-			if got := <-result; got != tc.wantCancelled {
-				t.Errorf("protocol %q: tool context cancelled by the disconnect = %v, want %v", tc.version, got, tc.wantCancelled)
+			// The server has seen the client go away: its request context has ended.
+			select {
+			case <-disconnectSeen:
+			case <-time.After(10 * time.Second):
+				t.Fatalf("protocol %q: the server did not see the client disconnect within 10 seconds", tc.version)
+			}
+			// A propagated cancellation ends the tool on its own; otherwise the tool, released,
+			// reports that its context is still live. The SDK then keeps the HTTP handler until
+			// the tool returns.
+			if !tc.wantCancelled {
+				releaseHandler()
+			}
+			select {
+			case got := <-result:
+				if got != tc.wantCancelled {
+					t.Errorf("protocol %q: tool context cancelled by the disconnect = %v, want %v", tc.version, got, tc.wantCancelled)
+				}
+			case <-time.After(10 * time.Second):
+				t.Errorf("protocol %q: the tool's context was not cancelled within 10 seconds of the disconnect", tc.version)
+			}
+			releaseHandler()
+			select {
+			case <-callServed:
+			case <-time.After(10 * time.Second):
+				t.Errorf("protocol %q: the tool call's HTTP handler did not return within 10 seconds", tc.version)
 			}
 			ts.Close()
 		}
@@ -563,6 +612,74 @@ func TestMCPProtocol(t *testing.T) {
 		defer ours.Close()
 		if got := post(ours); got != http.StatusOK {
 			t.Errorf("endpoint options: status %d, want 200", got)
+		}
+	})
+
+	t.Run("whoami describes the roles and scopes strict identity admits", func(t *testing.T) {
+		t.Parallel()
+		f := newMCPProtocolFixture(t, true)
+		var description string
+		for _, tool := range f.ep.catalog.Offered(mcpserver.Caller{OrgID: f.id.OrgID, Role: "viewer", KeyScope: apiKeyScopeFull}) {
+			if tool.Name == mcpserver.ToolWhoami {
+				description = tool.Description
+			}
+		}
+		if description == "" {
+			t.Fatal("whoami is not offered")
+		}
+		// An MCP caller's effective role is a key role that key creation accepts, lowered by
+		// its creator's role, so it is never owner.
+		for role := range validAPIKeyRoles {
+			if !strings.Contains(description, role) {
+				t.Errorf("whoami description does not name the role %s", role)
+			}
+		}
+		if strings.Contains(description, "owner") {
+			t.Error("whoami description names owner, which strict identity refuses")
+		}
+		for _, scope := range []string{apiKeyScopeFull, apiKeyScopeWatch} {
+			if apiKeyRoleScopeError(RoleMember.String(), scope) != nil || !strings.Contains(description, scope) {
+				t.Errorf("whoami description and key creation disagree on scope %s", scope)
+			}
+		}
+	})
+
+	t.Run("a body over the size limit is a 413 and spends nothing", func(t *testing.T) {
+		t.Parallel()
+		f := newMCPProtocolFixture(t, true)
+		var served atomic.Int32
+		f.ep.sdk = mcp.NewStreamableHTTPHandler(func(r *http.Request) *mcp.Server {
+			served.Add(1)
+			return f.ep.getServer(r)
+		}, mcpHTTPOptions())
+		// The production request size limit, in front of the identified request.
+		limited := middleware.RequestSize(1 << 20)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			f.ep.serveIdentified(w, r, f.id, mcpTestKey)
+		}))
+		ping := `{"jsonrpc":"2.0","id":1,"method":"ping"}`
+		post := func(size int) *httptest.ResponseRecorder {
+			// JSON allows trailing whitespace, so the message pads to any size.
+			body := ping + strings.Repeat(" ", size-len(ping))
+			r := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/v1/mcp", strings.NewReader(body))
+			r.Header.Set("Content-Type", "application/json")
+			r.Header.Set("Accept", mcpAccept)
+			r.Header.Set(mcpProtocolVersionHeader, "2025-11-25")
+			w := httptest.NewRecorder()
+			limited.ServeHTTP(w, r)
+			return w
+		}
+		before := f.tokens()
+		if w := post(1<<20 + 1); w.Code != http.StatusRequestEntityTooLarge {
+			t.Errorf("a body one byte over the limit: status %d, want 413", w.Code)
+		}
+		if spent := before - f.tokens(); spent != 0 || served.Load() != 0 {
+			t.Errorf("an over-limit body spent %v tokens and reached the SDK %d times; want neither", spent, served.Load())
+		}
+		if w := post(1 << 20); w.Code != http.StatusOK {
+			t.Errorf("a body of exactly the limit: status %d, want 200 (body %s)", w.Code, w.Body.String())
+		}
+		if spent := before - f.tokens(); spent != 1 || served.Load() != 1 {
+			t.Errorf("a body of exactly the limit spent %v tokens and reached the SDK %d times; want 1 and 1", spent, served.Load())
 		}
 	})
 

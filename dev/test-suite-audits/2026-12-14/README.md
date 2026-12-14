@@ -8,6 +8,7 @@ An audit of the tests that run by default in CVErt Ops (`go test ./...` and the 
 | `DECISIONS.md` | Decision log for Sam: each decision, the alternatives and the reason; items flagged for him at the top |
 | `baseline-timings.md` | Per-package and per-test wall-clock from one timed run per package, with host conditions |
 | `wave-1-timings.md` | The eight packages changed by the first fix PRs, run once each on `dev` after the merges: all pass. Explains why those package times are not a before-and-after measurement, and lists each PR's own timing pair |
+| `wave-2-timings.md` | The fifteen packages changed by the second wave of fix PRs, run on `dev` after the merges: all pass. `internal/alert`, `internal/api`, `internal/store` and `internal/merge` ran twice in a row each, with the other work on the host recorded beside them; lists what now sets each package's time |
 | `inventory-<package-slug>.md` | Per-package inventory and findings, written by the session that owns the area |
 | `FINDINGS.md` | Consolidated findings across all areas, ranked by cost, with the fix unit each one is assigned to |
 

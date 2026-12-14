@@ -455,6 +455,7 @@ func TestEvaluateLeavingOutRowsBelowChangesNoAnswer(t *testing.T) {
 	// own slot, which the parent sums once the group has finished. The CVEs are
 	// shared and only read.
 	type requestCounts struct {
+		ran                             bool // the subtest ran to its end
 		totals                          Counts
 		leftOut, fixes, tooMany, floors int
 	}
@@ -512,11 +513,17 @@ func TestEvaluateLeavingOutRowsBelowChangesNoAnswer(t *testing.T) {
 				if KeysFor(items).CPEPrefixes[0].Floor != "" {
 					rc.floors++
 				}
+				rc.ran = true
 				results[ri] = rc
 			})
 		}
 	})
 
+	// The totals hold only when every request ran: a -run filter that selects one
+	// subtest, or a failed one, leaves the other slots empty.
+	if slices.ContainsFunc(results, func(rc requestCounts) bool { return !rc.ran }) {
+		return
+	}
 	var totals Counts
 	leftOut, fixes, tooMany, floors := 0, 0, 0, 0
 	for _, rc := range results {
@@ -565,7 +572,8 @@ func TestCNAOrdersNeverPlaceADottedNumberBelowNumericOrder(t *testing.T) {
 	// are split into parallel subtests; each records its counts in its own slot,
 	// which the parent sums once the group has finished.
 	type chunkCounts struct {
-		pairs    int            // NumericOrder comparisons made
+		ran      bool           // the subtest ran to its end
+		pairs    int            // ordered pairs checked against the reference order
 		compared map[string]int // successful comparisons per version type
 	}
 	const rowsPerChunk = 74
@@ -596,11 +604,17 @@ func TestCNAOrdersNeverPlaceADottedNumberBelowNumericOrder(t *testing.T) {
 						}
 					}
 				}
+				result.ran = true
 				counts[i] = result
 			})
 		}
 	})
 
+	// The totals hold only when every chunk ran: a -run filter that selects one
+	// subtest, or a failed one, leaves the other slots empty.
+	if slices.ContainsFunc(counts, func(c chunkCounts) bool { return !c.ran }) {
+		return
+	}
 	pairs := 0
 	compared := map[string]int{}
 	for _, c := range counts {

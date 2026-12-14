@@ -119,3 +119,23 @@ func TestKeyInJSONEscapedFormIsWithheld(t *testing.T) {
 
 // cveDetailLists are the list members a CVEDetail answer holds.
 const cveDetailLists = `,"affected_cpe_matches":[],"affected_cpes":[],"affected_packages":[],"cna_affected":[],"references":[]`
+
+// TestSuppliedSecretsQuotedThreshold covers the %q form of a supplied value:
+// it is compared only when the value itself is at least 8 bytes long, and then
+// it is compared on its own. The invalid --output diagnostic prints its value
+// with %q and sends nothing.
+func TestSuppliedSecretsQuotedThreshold(t *testing.T) {
+	srv := unusedServer(t)
+	t.Run("a 7-byte value whose quoted form is 8 bytes withholds nothing", func(t *testing.T) {
+		const short = `ab\cdef`
+		res := runWith(t, "", []string{"CVERT_URL=" + srv.URL, "CVERT_API_KEY=" + short}, "", "--output", short, "whoami")
+		if res.code != exitUsage || !strings.Contains(res.stderr, "--output must be") {
+			t.Errorf("exit %d, stderr %q; want 2 and the ordinary usage error", res.code, res.stderr)
+		}
+	})
+	t.Run("an 8-byte value matched only in its quoted form is withheld", func(t *testing.T) {
+		const long = `abcd\efgh`
+		res := runWith(t, "", []string{"CVERT_URL=" + srv.URL, "CVERT_API_KEY=" + long}, "", "--output", long, "whoami")
+		assertWithheld(t, res)
+	})
+}

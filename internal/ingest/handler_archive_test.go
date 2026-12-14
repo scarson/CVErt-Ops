@@ -10,28 +10,17 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
-	"net/url"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/scarson/cvert-ops/internal/testutil/reroute"
+
 	"github.com/scarson/cvert-ops/internal/feed"
 	"github.com/scarson/cvert-ops/internal/feed/osv"
 	"github.com/scarson/cvert-ops/internal/testutil"
 )
-
-// redirectTransport sends every request to the test server, standing in for the
-// adapter's fixed upstream URL.
-type redirectTransport struct {
-	target *url.URL
-}
-
-func (rt redirectTransport) RoundTrip(req *http.Request) (*http.Response, error) {
-	req.URL.Scheme = rt.target.Scheme
-	req.URL.Host = rt.target.Host
-	return http.DefaultTransport.RoundTrip(req)
-}
 
 func osvTestAdvisory(i int) []byte {
 	return fmt.Appendf(nil, `{"id":"GHSA-test-%05d","aliases":["CVE-2024-%05d"]}`, i, i)
@@ -123,8 +112,7 @@ func TestFeedHandler_OSVBackfillContinuesAcrossJobsThenRunsIncrementally(t *test
 	}
 	srv := httptest.NewServer(bucket)
 	t.Cleanup(srv.Close)
-	target, _ := url.Parse(srv.URL)
-	client := &http.Client{Transport: redirectTransport{target: target}}
+	client := &http.Client{Transport: reroute.To(srv.URL)}
 
 	mergeMock := &mockMerge{}
 	handler := handlerWithStore(db.Store, db.Store, client, mergeMock.fn, NewAdapter, nil, nil)

@@ -17,6 +17,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/scarson/cvert-ops/internal/testutil/reroute"
+
 	"golang.org/x/time/rate"
 
 	"github.com/scarson/cvert-ops/internal/feed"
@@ -1240,22 +1242,7 @@ func TestPickPreferred(t *testing.T) {
 	})
 }
 
-// --- Fetch-level integration tests (httptest + redirectTransport) ---
-
-// redirectTransport intercepts outbound requests and rewrites their scheme/host
-// to point at the httptest server. This lets us test Fetch end-to-end without
-// modifying the hardcoded apiURL const.
-type redirectTransport struct {
-	targetURL string
-	inner     http.RoundTripper
-}
-
-func (rt *redirectTransport) RoundTrip(req *http.Request) (*http.Response, error) {
-	u, _ := url.Parse(rt.targetURL)
-	req.URL.Scheme = u.Scheme
-	req.URL.Host = u.Host
-	return rt.inner.RoundTrip(req)
-}
+// --- Fetch-level integration tests (httptest + reroute) ---
 
 // validNVDResponse is a minimal NVD API 2.0 response for Fetch tests.
 const validNVDResponse = `{
@@ -1318,10 +1305,7 @@ func TestFetch_Success(t *testing.T) {
 	defer ts.Close()
 
 	client := &http.Client{
-		Transport: &redirectTransport{
-			targetURL: ts.URL,
-			inner:     http.DefaultTransport,
-		},
+		Transport: reroute.To(ts.URL),
 	}
 	adapter := &Adapter{
 		client:      client,
@@ -1384,10 +1368,7 @@ func TestFetch_WithCursor(t *testing.T) {
 	defer ts.Close()
 
 	client := &http.Client{
-		Transport: &redirectTransport{
-			targetURL: ts.URL,
-			inner:     http.DefaultTransport,
-		},
+		Transport: reroute.To(ts.URL),
 	}
 	adapter := &Adapter{
 		client:      client,
@@ -1441,10 +1422,7 @@ func TestFetch_LastPage(t *testing.T) {
 	defer ts.Close()
 
 	client := &http.Client{
-		Transport: &redirectTransport{
-			targetURL: ts.URL,
-			inner:     http.DefaultTransport,
-		},
+		Transport: reroute.To(ts.URL),
 	}
 	adapter := &Adapter{
 		client:      client,
@@ -1506,7 +1484,7 @@ func newScriptedAdapter(t *testing.T, respond func(n int) string) (*Adapter, fun
 	t.Cleanup(ts.Close)
 
 	adapter := &Adapter{
-		client:      &http.Client{Transport: &redirectTransport{targetURL: ts.URL, inner: http.DefaultTransport}},
+		client:      &http.Client{Transport: reroute.To(ts.URL)},
 		rateLimiter: rate.NewLimiter(rate.Inf, 1),
 	}
 	return adapter, func() []string {
@@ -1682,10 +1660,7 @@ func TestFetch_HTTPError(t *testing.T) {
 	defer ts.Close()
 
 	client := &http.Client{
-		Transport: &redirectTransport{
-			targetURL: ts.URL,
-			inner:     http.DefaultTransport,
-		},
+		Transport: reroute.To(ts.URL),
 	}
 	adapter := &Adapter{
 		client:      client,
@@ -1733,10 +1708,7 @@ func TestFetch_ZeroWindowOmitsDateParams(t *testing.T) {
 	defer ts.Close()
 
 	client := &http.Client{
-		Transport: &redirectTransport{
-			targetURL: ts.URL,
-			inner:     http.DefaultTransport,
-		},
+		Transport: reroute.To(ts.URL),
 	}
 	adapter := &Adapter{
 		client:      client,
@@ -1778,10 +1750,7 @@ func TestFetch_NoDateResponseHeader(t *testing.T) {
 	defer ts.Close()
 
 	client := &http.Client{
-		Transport: &redirectTransport{
-			targetURL: ts.URL,
-			inner:     http.DefaultTransport,
-		},
+		Transport: reroute.To(ts.URL),
 	}
 	adapter := &Adapter{
 		client:      client,
@@ -1813,10 +1782,7 @@ func TestFetch_APIKeyHeader(t *testing.T) {
 	defer ts.Close()
 
 	client := &http.Client{
-		Transport: &redirectTransport{
-			targetURL: ts.URL,
-			inner:     http.DefaultTransport,
-		},
+		Transport: reroute.To(ts.URL),
 	}
 	// Construct the adapter directly to inject a test API key without env vars.
 	adapter := &Adapter{
@@ -1870,10 +1836,7 @@ func TestFetch_DateResponseHeader(t *testing.T) {
 	defer ts.Close()
 
 	client := &http.Client{
-		Transport: &redirectTransport{
-			targetURL: ts.URL,
-			inner:     http.DefaultTransport,
-		},
+		Transport: reroute.To(ts.URL),
 	}
 	adapter := &Adapter{
 		client:      client,

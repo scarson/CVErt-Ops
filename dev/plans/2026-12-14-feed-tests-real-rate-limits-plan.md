@@ -103,14 +103,14 @@ notes and commit messages.
      in the Deviations / Discoveries subsections below it — never above the table. -->
 
 **Plan review:** ✅ COMPLETED 2026-12-14 — 1 round by the area's Astra collaborator (`codex-collab` `cvert-testaudit-store-data`, turn 5, STATUS OK); one correction (the Task 3.1 break test) applied. `plan-review-cycle` was not run: CAMPAIGN.md section 11 forbids starting Claude subagents and section 8 names Astra as the plan reviewer.
-**Overall:** 3/4 phases shipped; phase 4 in progress (PR to `dev`).
+**Overall:** All phases shipped; PR #375 merged at `3dfe6334` on 2026-12-14.
 
 | Phase | Status | Ship SHA(s) | Notes |
 |---|---|---|---|
 | 1 — Before timings | ✅ Shipped | — (runs only) | logs `store-data-ufeed1-before-<pkg>`, taken during plan review |
 | 2 — Rate limits in `redhat`, `msrc`, `ghsa` | ✅ Shipped | `16bf5d9d` | 2026-12-14 |
 | 3 — EPSS DB tests in parallel | ✅ Shipped | `16bf5d9d`, `ef6b97a1` | `ef6b97a1` strips the `apiKey` header (see Deviations) |
-| 4 — Verification and PR | 🚧 In progress | — | PR #375 (https://github.com/scarson/CVErt-Ops/pull/375), branch `claude/feed-tests-real-rate-limits`; Astra PR review turn 6 clean |
+| 4 — Verification and PR | ✅ Shipped | merge `3dfe6334` | PR #375 (https://github.com/scarson/CVErt-Ops/pull/375) merged 2026-12-14 |
 
 ### Deviations
 - Phase 1: the before timings were taken during plan review, before any change, rather than as a separate step after it.
@@ -191,7 +191,7 @@ Review once from a perspective the tasks did not apply (does a now-parallel test
 
 ## Phase 4 — Verification and PR
 
-**Execution Status:** 🚧 IN PROGRESS — claimed 2026-12-14 08:47Z (branch `claude/feed-tests-real-rate-limits`; steps 1-5 done)
+**Execution Status:** ✅ SHIPPED — PR #375 merged at `3dfe6334` on 2026-12-14
 
 1. After timings: `--whole-package` for the four packages, labels `store-data-ufeed1-after-<pkg>`. Expected: `redhat` about 0.2 s, `msrc` about 0.2 s, `ghsa` about 0.2 s, `epss` about 2 s less than before.
 2. `test-targeted diff-cases --before <before log> --after <after log>` per package: no case removed, no status change; added only the three pin tests.

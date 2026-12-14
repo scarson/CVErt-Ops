@@ -101,12 +101,12 @@ notes and commit messages.
      in the Deviations / Discoveries subsections below it — never above the table. -->
 
 **Plan review:** ✅ COMPLETED 2026-12-14 — 1 round by the area's Astra collaborator (`codex-collab` `cvert-testaudit-store-data`, turn 20, STATUS OK), plan and diff together; no correctness findings, one low-priority note on testutil (Discoveries). `plan-review-cycle` was not run: CAMPAIGN.md section 11 forbids starting Claude subagents and section 8 names Astra as the plan reviewer.
-**Overall:** 1/2 phases shipped; phase 2 in progress (PR to `dev`).
+**Overall:** All phases shipped; PR #448 merged at `89407a76` on 2026-12-14.
 
 | Phase | Status | Ship SHA(s) | Notes |
 |---|---|---|---|
 | 1 — Conversion | ✅ Shipped | `d354b7ff` | 2026-12-14 |
-| 2 — Verification and PR | 🚧 In progress | — | PR #448 (https://github.com/scarson/CVErt-Ops/pull/448), branch `claude/feed-golden-shared-servers` |
+| 2 — Verification and PR | ✅ Shipped | merge `89407a76` | PR #448 (https://github.com/scarson/CVErt-Ops/pull/448) merged 2026-12-14 |
 
 ### Deviations
 - The conversion is mechanical and the orchestrator specified it, so the plan was written after it, and the Astra review covers the plan and the diff in one round.
@@ -135,7 +135,7 @@ and the client is `testutil.NewFixtureClient(base, srv.Server)`. The NVD golden 
 
 ## Phase 2 — Verification and PR
 
-**Execution Status:** 🚧 IN PROGRESS — claimed 2026-12-14 12:19Z (branch `claude/feed-golden-shared-servers`)
+**Execution Status:** ✅ SHIPPED — PR #448 merged at `89407a76` on 2026-12-14
 
 1. Every test in the five golden files, by name, before and after: `diff-cases` SAME for each package.
 2. Break tests, each restored with `git checkout --`:

@@ -106,12 +106,12 @@ notes and commit messages.
      in the Deviations / Discoveries subsections below it — never above the table. -->
 
 **Plan review:** ✅ COMPLETED 2026-12-14 — 1 round by the area's Astra collaborator (`codex-collab` `cvert-testaudit-store-data`, turn 22, STATUS OK), plan and diff together; no conversion defects, three record corrections applied (Deviations, Discoveries, Phase 2). `plan-review-cycle` was not run: CAMPAIGN.md section 11 forbids starting Claude subagents and section 8 names Astra as the plan reviewer.
-**Overall:** 1/2 phases shipped; phase 2 in progress (PR to `dev`).
+**Overall:** All phases shipped; PR #461 merged at `35b6e194` on 2026-12-14.
 
 | Phase | Status | Ship SHA(s) | Notes |
 |---|---|---|---|
 | 1 — Conversion | ✅ Shipped | `2f347018` | 2026-12-14 |
-| 2 — Verification and PR | 🚧 In progress | — | PR #461 (https://github.com/scarson/CVErt-Ops/pull/461), branch `claude/feed-defaultlog` |
+| 2 — Verification and PR | ✅ Shipped | merge `35b6e194` | PR #461 (https://github.com/scarson/CVErt-Ops/pull/461) merged 2026-12-14 |
 
 ### Deviations
 - The conversion is mechanical and the orchestrator specified it, so the plan was written after it, and the Astra review covers the plan and the diff in one round.
@@ -128,7 +128,7 @@ A one-off script replaced each three-line swap with `defaultlog.Replace(t, <the 
 
 ## Phase 2 — Verification and PR
 
-**Execution Status:** 🚧 IN PROGRESS — claimed 2026-12-14 15:36Z (branch `claude/feed-defaultlog`)
+**Execution Status:** ✅ SHIPPED — PR #461 merged at `35b6e194` on 2026-12-14
 
 1. Every test in the five `adapter_test.go` files, and `epss`'s `apply_batch_integration_test.go`, by name, before and after: `diff-cases` SAME (generic 31, ghsa 53, kev 73, nvd 68, epss 48 cases). The capture assertions pass.
 2. The defect, `nvd` (PR #455's shape): a named run of `TestParseNVDResponse` and `TestCveToCanonical_MalformedAffectedKeepsTheCVE`, counting the second test's warning line in the log. With `Replace`: 2 lines. With the two `Replace` calls swapped back to the hand-made swap: 0 lines. The same in `generic`: a named run of its two swapping tests and `TestCSAFWalk_CursorForAnotherIndexIsDiscarded` shows the walk's warning 1 time with `Replace` and 0 times with the hand-made swaps. Both pairs of runs pass: the break shows output lost from the log, not a failing test; `internal/testutil/defaultlog/defaultlog_test.go` holds the executable assertion that the log package is restored. Restored with `git checkout --`.

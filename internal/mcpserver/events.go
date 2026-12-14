@@ -31,6 +31,12 @@ var eventStateFilter = map[string]gen.ListAlertEventsParamsLastMatchState{
 	"closed": gen.ListAlertEventsParamsLastMatchStateFalse,
 }
 
+// eventRecovery is the way past one event this tool cannot return, at any limit: the REST
+// route without the expansions, whose matched watchlist items have no bound.
+const eventRecovery = "A smaller page cannot remove any more events. Use REST to recover this event: read it through " +
+	"GET /api/v1/orgs/{org_id}/alert-events?order=asc with the same after and filters (state as last_match_state=true or false), " +
+	"limit=1 and no expand, or report it to the operator. Never store a position past an event you have not processed."
+
 // eventStates are the state input's values, in the order the schema lists them.
 var eventStates = []string{"open", "closed"}
 
@@ -51,8 +57,8 @@ How the feed works:
 - A resolve changes neither first_fired_at nor last_fired_at. times_fired counts the event's fires.
 - Retention deletes events, open or resolved, whose last fire is older than the org's alert-event retention period, and a deletion has no feed entry. A caller that keeps open events reads the feed again without after from time to time and matches the events by id.
 - An after the server cannot decode is refused with status 400 and type urn:cvert:error:invalid_cursor: start again without after and reconcile your copy by id.
-- A change to the data an entry carries, and not to the event itself, does not move the event's entry. The CVE's severity, in_cisa_kev and epss, the rule's name and deletion, and the matched watchlist items are read when the page is read. So a CVE entering CISA KEV, a changed EPSS score or severity, a renamed or deleted rule, or a watchlist item added or removed gives the event no new entry. A caller that needs those fields current reads its open events again without after from time to time.
-- Each request this tool sends that the org's rate limiter admits spends one request of the org's rate limit, a request for a smaller page included; a request the limiter refuses spends none. A refused request (status 429, type urn:cvert:error:rate_limited, with retry_after_seconds) is a tool error with no page. Keep the after you sent and the same filters, and wait retry_after_seconds before you call again. If the call is refused again, send a smaller limit, down to 1: a page too large for this tool's result budget takes more than one request, and a smaller limit can need only one.
+- A change to the data an entry carries does not by itself advance the event's position. The CVE's severity, in_cisa_kev and epss, the rule's name and deletion, and the matched watchlist items are read when the page is read, so an entry you hold can be out of date without the feed showing it again. Alert evaluation can still act on such a change: it can resolve an open event whose CVE stops matching the rule, reopen a resolved event that matches again, or record a separate event, with its own id, at a different material hash. A caller that needs those fields current reads its open events again without after from time to time.
+- ` + rateLimitNote + `
 - A watch-scope key sees each event's rule name and deletion state here, though it cannot list rules.
 
 Inputs:
@@ -78,7 +84,7 @@ Result:
 - caught_up and limit_used: as above.
 - unsupported_values: present when the server's answer holds values this tool's client does not know, such as an item_type; each one shown is as received.
 
-When a page does not fit this tool's result budget, the tool asks again from the same position, with the same filters, for half as many events, and returns that page with its own next_after and limit_used, so no entry is skipped. A response larger than the 16 MiB the client reads is a tool error of kind body_too_large, before any smaller page is asked for: call again from the same after, with the same filters and a smaller limit. An event that does not fit even with every matched item left out is a tool error of kind result_too_large with no next_after: keep the after you sent. Calling again cannot help while that event is unchanged, at any limit: read it through GET /api/v1/orgs/{org_id}/alert-events?order=asc with the same after and filters (state as last_match_state=true or false), limit=1 and no expand, or report it to the operator. Never store a position past an event you have not processed. A position from the server longer than the 2,048 characters after accepts is a tool error of kind cursor_unusable with no page, because the page could not be continued from. Identifiers, ecosystems, package names, namespaces, CPEs, CVE IDs and severities are returned as stored; no result field is a feed's free-text description.
+When a page does not fit this tool's result budget, the tool asks again from the same position, with the same filters, for half as many events, and returns that page with its own next_after and limit_used, so no entry is skipped. A response larger than the 16 MiB the client reads is a tool error of kind body_too_large, before any smaller page is asked for: call again from the same after, with the same filters and a smaller limit, down to 1. At limit 1 it means one event's data is over that size: ` + eventRecovery + ` An event that does not fit this tool's result budget even with every matched item left out is a tool error of kind result_too_large with no next_after: keep the after you sent. ` + eventRecovery + ` A position from the server longer than the 2,048 characters after accepts is a tool error of kind cursor_unusable with no page, because the page could not be continued from. Identifiers, ecosystems, package names, namespaces, CPEs, CVE IDs and severities are returned as stored; no result field is a feed's free-text description.
 
 ` + memberTextNote + " " + untrustedTextNote + " " + failureNote
 
@@ -202,7 +208,11 @@ func (c *Catalog) listAlertEvents(exec *apiclient.Execution, call Call, in event
 		if err != nil {
 			body := c.describeCallError(exec.Context(), err)
 			if body.Kind == kindBodyTooLarge {
-				body.Message += " Call again from the same after, with the same filters and a smaller limit."
+				if limit > 1 {
+					body.Message += " Call again from the same after, with the same filters and a smaller limit, down to 1."
+				} else {
+					body.Message += " At limit 1 it is one event's data. " + eventRecovery
+				}
 			}
 			return errorOutcome(body)
 		}
@@ -281,9 +291,7 @@ func fitOneEvent(page eventsResult, requestID string) (*mcp.CallToolResult, outc
 	tooLarge := func(what string) (*mcp.CallToolResult, outcome) {
 		return errorOutcome(errorBody{Kind: kindResultTooLarge, Operation: string(apiclient.OpListAlertEvents), RequestID: requestID,
 			Message: fmt.Sprintf("%s is larger than this tool's result budget of %d characters even with every matched watchlist item left out. "+
-				"No next_after is returned: keep the after you sent. Calling again cannot help while the event is unchanged, at any limit: "+
-				"read it through GET /api/v1/orgs/{org_id}/alert-events?order=asc with the same after and filters, limit=1 and no expand, "+
-				"or report it to the operator. Never store a position past an event you have not processed.", what, ResultBudget)})
+				"No next_after is returned: keep the after you sent. %s", what, ResultBudget, eventRecovery)})
 	}
 	if len(page.Items) != 1 {
 		return tooLarge("The alert event page")

@@ -498,10 +498,10 @@ func testEventContinuation(t *testing.T) {
 		if _, hasNext := got["next_after"]; !res.IsError || got["kind"] != kindResultTooLarge || hasNext {
 			t.Errorf("result %v, want result_too_large with no next_after", got)
 		}
-		// Calling again cannot help, so the error names the way out.
+		// A smaller page cannot help, so the error names the way out.
 		msg, _ := got["message"].(string)
-		for _, want := range []string{"keep the after you sent", "limit=1 and no expand", "report it to the operator",
-			"Never store a position past an event you have not processed"} {
+		for _, want := range []string{"keep the after you sent", "A smaller page cannot remove any more events. Use REST to recover this event",
+			"limit=1 and no expand", "report it to the operator", "Never store a position past an event you have not processed"} {
 			if !strings.Contains(msg, want) {
 				t.Errorf("message %q lacks %q", msg, want)
 			}
@@ -515,13 +515,31 @@ func testEventContinuation(t *testing.T) {
 			_, _ = w.Write([]byte(strings.Repeat(" ", 16<<20+1)))
 		})
 		c, _ := newTestCatalog(t)
-		res := callToolArgs(t, connect(t, c, dataCall(t, huge)), ToolListAlertEvents, nil)
+		session := connect(t, c, dataCall(t, huge))
+		// At more than one event a page, a smaller limit is the way out.
+		res := callToolArgs(t, session, ToolListAlertEvents, nil)
 		got := decodeObject(t, resultText(t, res))
 		if !res.IsError || got["kind"] != kindBodyTooLarge {
 			t.Errorf("result %v, want body_too_large", got)
 		}
-		if msg, _ := got["message"].(string); !strings.Contains(msg, "Call again from the same after, with the same filters and a smaller limit") {
+		if msg, _ := got["message"].(string); !strings.Contains(msg, "Call again from the same after, with the same filters and a smaller limit, down to 1") {
 			t.Errorf("message %q does not say to call again with a smaller limit", msg)
+		}
+		// At one event a page, the limit cannot shrink: one event's data is over the limit.
+		res = callToolArgs(t, session, ToolListAlertEvents, map[string]any{"limit": 1})
+		got = decodeObject(t, resultText(t, res))
+		msg, _ := got["message"].(string)
+		if !res.IsError || got["kind"] != kindBodyTooLarge {
+			t.Errorf("limit 1: result %v, want body_too_large", got)
+		}
+		for _, want := range []string{"A smaller page cannot remove any more events. Use REST to recover this event",
+			"limit=1 and no expand", "report it to the operator", "Never store a position past an event you have not processed"} {
+			if !strings.Contains(msg, want) {
+				t.Errorf("limit 1: message %q lacks %q", msg, want)
+			}
+		}
+		if strings.Contains(msg, "smaller limit") {
+			t.Errorf("limit 1: message %q advises a smaller limit", msg)
 		}
 	})
 

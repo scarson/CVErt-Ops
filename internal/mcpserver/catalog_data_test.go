@@ -325,16 +325,20 @@ func testDataToolDescriptions(t *testing.T, c *Catalog) {
 			// The limiter spends a token only for a request it admits (internal/api/org_ratelimit.go),
 			// and a repeated refusal is escaped with a smaller limit.
 			"that the org's rate limiter admits spends one request of the org's rate limit, a request for a smaller page included; a request the limiter refuses spends none",
-			"Keep the after you sent and the same filters, and wait retry_after_seconds before you call again",
-			"If the call is refused again, send a smaller limit, down to 1",
+			"Keep the position you sent (after or cursor) and the other inputs, and wait retry_after_seconds before you call again",
+			"If the call is refused again, send a smaller limit, down to 1: a page too large for this tool's result budget can require another request",
 			// The two ways a poller can stop advancing, and the way out of each.
-			"body_too_large, before any smaller page is asked for: call again from the same after, with the same filters and a smaller limit",
-			"Calling again cannot help while that event is unchanged, at any limit: read it through GET /api/v1/orgs/{org_id}/alert-events?order=asc with the same after and filters",
+			"body_too_large, before any smaller page is asked for: call again from the same after, with the same filters and a smaller limit, down to 1",
+			"At limit 1 it means one event's data is over that size: A smaller page cannot remove any more events. Use REST to recover this event",
+			"result_too_large with no next_after: keep the after you sent. A smaller page cannot remove any more events. Use REST to recover this event",
+			"GET /api/v1/orgs/{org_id}/alert-events?order=asc with the same after and filters",
 			"limit=1 and no expand, or report it to the operator",
 			"Never store a position past an event you have not processed",
-			// The feed is selected by position and joins the current data (internal/store/alert_rule.go).
-			"A change to the data an entry carries, and not to the event itself, does not move the event's entry",
-			"gives the event no new entry. A caller that needs those fields current reads its open events again without after from time to time",
+			// The feed is selected by position and joins the current data (internal/store/alert_rule.go),
+			// while evaluation can still resolve, reopen or add an event (internal/alert/evaluator.go).
+			"A change to the data an entry carries does not by itself advance the event's position",
+			"Alert evaluation can still act on such a change: it can resolve an open event whose CVE stops matching the rule, reopen a resolved event that matches again, or record a separate event, with its own id, at a different material hash",
+			"A caller that needs those fields current reads its open events again without after from time to time",
 			"A watch-scope key sees each event's rule name and deletion state here, though it cannot list rules",
 			"compared as given",
 			"the CVE's data as held now, not at the fire",

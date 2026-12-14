@@ -5,6 +5,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -48,8 +49,8 @@ type invocation struct {
 	stdout bytes.Buffer
 	stderr bytes.Buffer
 
-	// apiKey is the configured key, or keyErr why it could not be loaded.
-	apiKey string
+	// key is the configured key, or keyErr why it could not be loaded.
+	key    suppliedKey
 	keyErr error
 	// secrets are the credential-like values the configuration supplied; the
 	// final check of both streams compares against each of them.
@@ -70,8 +71,8 @@ func newInvocation(env []string, stdin io.Reader) *invocation {
 			inv.env[name] = value
 		}
 	}
-	inv.apiKey, inv.keyErr = loadKey(inv.env)
-	inv.secrets = suppliedSecrets(inv.env, inv.apiKey)
+	inv.key, inv.keyErr = loadKey(inv.env)
+	inv.secrets = suppliedSecrets(inv.env, inv.key.fileContent)
 	return inv
 }
 
@@ -106,15 +107,17 @@ func (inv *invocation) execute(args []string) int {
 
 // flush writes the buffered streams, each only when it holds none of the
 // supplied secrets, and returns the exit code: 1 when anything was withheld.
+// Stdout is also read as JSON, so a secret written in a string with JSON
+// escapes is withheld too; the bytes written are the ones buffered.
 func (inv *invocation) flush(stdout, stderr io.Writer, code int) int {
 	withheld := false
-	for _, b := range []*bytes.Buffer{&inv.stdout, &inv.stderr} {
-		for _, secret := range inv.secrets {
-			if bytes.Contains(b.Bytes(), []byte(secret)) {
-				b.Reset()
-				withheld = true
-			}
-		}
+	if inv.holdsSecret(inv.stdout.Bytes()) || inv.jsonHoldsSecret(inv.stdout.Bytes()) {
+		inv.stdout.Reset()
+		withheld = true
+	}
+	if inv.holdsSecret(inv.stderr.Bytes()) {
+		inv.stderr.Reset()
+		withheld = true
 	}
 	_, outErr := stdout.Write(inv.stdout.Bytes())
 	_, _ = stderr.Write(inv.stderr.Bytes())
@@ -129,6 +132,36 @@ func (inv *invocation) flush(stdout, stderr io.Writer, code int) int {
 		}
 	}
 	return code
+}
+
+// holdsSecret reports whether text holds any supplied secret.
+func (inv *invocation) holdsSecret(text []byte) bool {
+	for _, secret := range inv.secrets {
+		if bytes.Contains(text, []byte(secret)) {
+			return true
+		}
+	}
+	return false
+}
+
+// jsonHoldsSecret reads text as JSON and reports whether a decoded string, an
+// object member name included, holds any supplied secret. Text that is not
+// JSON, such as a table, is read up to its first fault.
+func (inv *invocation) jsonHoldsSecret(text []byte) bool {
+	if len(inv.secrets) == 0 {
+		return false
+	}
+	dec := json.NewDecoder(bytes.NewReader(text))
+	dec.UseNumber()
+	for {
+		tok, err := dec.Token()
+		if err != nil {
+			return false
+		}
+		if s, ok := tok.(string); ok && inv.holdsSecret([]byte(s)) {
+			return true
+		}
+	}
 }
 
 func (inv *invocation) rootCommand() *cobra.Command {

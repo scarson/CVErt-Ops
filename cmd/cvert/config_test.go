@@ -20,6 +20,10 @@ func TestConfigurationErrorsExitTwoAndSendNothing(t *testing.T) {
 	if err := os.WriteFile(noCert, []byte("not a certificate\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	badKeyFile := filepath.Join(dir, "bad-key")
+	if err := os.WriteFile(badKeyFile, []byte("cvo_not-a-key\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	keyFile := filepath.Join(dir, "key")
 	if err := os.WriteFile(keyFile, []byte(testKey+"\n"), 0o600); err != nil {
 		t.Fatal(err)
@@ -33,7 +37,8 @@ func TestConfigurationErrorsExitTwoAndSendNothing(t *testing.T) {
 		{"no URL", []string{"CVERT_API_KEY=" + testKey}, nil, "CVERT_URL"},
 		{"both key settings", []string{"CVERT_URL=" + srv.URL, "CVERT_API_KEY=" + testKey, "CVERT_API_KEY_FILE=" + keyFile}, nil, "not both"},
 		{"neither key setting", []string{"CVERT_URL=" + srv.URL}, nil, "CVERT_API_KEY"},
-		{"malformed key", []string{"CVERT_URL=" + srv.URL, "CVERT_API_KEY=cvo_1234"}, nil, "malformed"},
+		{"malformed key", []string{"CVERT_URL=" + srv.URL, "CVERT_API_KEY=cvo_1234"}, nil, "CVERT_API_KEY holds a malformed API key"},
+		{"malformed key in the key file", []string{"CVERT_URL=" + srv.URL, "CVERT_API_KEY_FILE=" + badKeyFile}, nil, "CVERT_API_KEY_FILE holds a malformed API key"},
 		{"unreadable key file", []string{"CVERT_URL=" + srv.URL, "CVERT_API_KEY_FILE=" + filepath.Join(dir, "missing")}, nil, "CVERT_API_KEY_FILE"},
 		{"plain http to a named host", []string{"CVERT_URL=http://cvert.example.internal", "CVERT_API_KEY=" + testKey}, nil, "loopback"},
 		{"plain http to localhost", []string{"CVERT_URL=http://localhost:8080", "CVERT_API_KEY=" + testKey}, nil, "loopback"},

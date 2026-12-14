@@ -70,13 +70,52 @@ func TestMalformedKeyEchoedByAUsageErrorIsWithheld(t *testing.T) {
 	assertWithheld(t, runWith(t, malformed, []string{"CVERT_URL=" + srv.URL, "CVERT_API_KEY=" + malformed}, "", malformed))
 }
 
-func TestBothKeySettingsPrintNeitherValue(t *testing.T) {
+func TestBothKeySettingsWithholdEachValue(t *testing.T) {
 	srv := unusedServer(t)
 	keyFile := filepath.Join(t.TempDir(), "key")
 	writeFile(t, keyFile, testKey+"\n")
-	res := runWith(t, testKey, []string{"CVERT_URL=" + srv.URL, "CVERT_API_KEY=" + testKey, "CVERT_API_KEY_FILE=" + keyFile}, "", testKey, keyFile)
-	assertWithheld(t, res)
-	if strings.Contains(res.stderr, keyFile) {
-		t.Errorf("stderr holds the key file's path: %q", res.stderr)
+	env := []string{"CVERT_URL=" + srv.URL, "CVERT_API_KEY=" + testKey, "CVERT_API_KEY_FILE=" + keyFile}
+	// Each case echoes one of the two values only, so each comparison is
+	// exercised on its own.
+	for name, echoed := range map[string]string{"CVERT_API_KEY's value": testKey, "CVERT_API_KEY_FILE's value": keyFile} {
+		t.Run(name, func(t *testing.T) {
+			res := runWith(t, testKey, env, "", echoed)
+			assertWithheld(t, res)
+			if strings.Contains(res.stderr, keyFile) {
+				t.Errorf("stderr holds the key file's path: %q", res.stderr)
+			}
+		})
 	}
 }
+
+func TestKeyWithSurroundingWhitespaceIsWithheldWhenQuoted(t *testing.T) {
+	srv := unusedServer(t)
+	// A mistaken --output "$CVERT_API_KEY" quotes the value with %q, which
+	// prints the newline as \n.
+	res := runWith(t, testKey, []string{"CVERT_URL=" + srv.URL, "CVERT_API_KEY=" + testKey + "\n"}, "", "--output", testKey+"\n", "whoami")
+	assertWithheld(t, res)
+}
+
+func TestEachLineOfAKeyFileIsWithheld(t *testing.T) {
+	srv := unusedServer(t)
+	keyFile := filepath.Join(t.TempDir(), "key")
+	writeFile(t, keyFile, "# the CI key\n"+testKey+"\n")
+	res := runWith(t, testKey, []string{"CVERT_URL=" + srv.URL, "CVERT_API_KEY_FILE=" + keyFile}, "", testKey)
+	assertWithheld(t, res)
+}
+
+func TestKeyInJSONEscapedFormIsWithheld(t *testing.T) {
+	escaped := "cvo\\u005f" + testKeyHex
+	for name, body := range map[string]string{
+		"in a member value": `{"cve_id":"CVE-2026-1","x_echo":"` + escaped + `",` + cveItemFields + cveDetailLists + `}`,
+		"in a member name":  `{"cve_id":"CVE-2026-1","` + escaped + `":true,` + cveItemFields + cveDetailLists + `}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			srv := newAPIServer(t, func(w http.ResponseWriter, _ *http.Request, _ string) { writeJSON(w, 200, body) })
+			assertWithheld(t, runCLI(t, srv.URL, "", "cves", "get", "CVE-2026-1"))
+		})
+	}
+}
+
+// cveDetailLists are the list members a CVEDetail answer holds.
+const cveDetailLists = `,"affected_cpe_matches":[],"affected_cpes":[],"affected_packages":[],"cna_affected":[],"references":[]`

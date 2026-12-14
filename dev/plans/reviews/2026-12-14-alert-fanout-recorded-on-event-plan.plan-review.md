@@ -17,7 +17,7 @@ Baseline: about 420 lines at round 1 start, 10 tasks, 10 per-task verification b
 | 1 | self-review (Opus 5.5) | 8 | 8 | 0 | See note A |
 | 2 | independent, codex gpt-6.3-astra high, cold (codex round 1) | 20 | 20 | 0 | See note B |
 | 3 | independent, codex gpt-6.3-astra high, persistent (codex round 2) | 14 | 14 | 0 | See note C |
-| 4 | independent, codex gpt-6.3-astra high, persistent (codex round 3) | 9 | 0 (held) | 0 | See note D |
+| 4 | independent, codex gpt-6.3-astra high, persistent (codex round 3) | 9 | 9 (by targeted rewrite) | 0 | See notes D and E |
 
 Note A, round 1 fixes:
 - a Task 1 fixture path that went stale after Task 3;
@@ -80,6 +80,25 @@ Note D, round 4 (codex round 3):
   8. the debounce test's assertion depends on timing;
   9. stale recovery docs remain (a store comment, NOTIFY-26, the fan-out checklist).
 - The fixes are **held** on the coordinator's instruction (2026-12-14, Sam offline): for an in-between result, report and wait for a decision. None of the findings contradicts the design.
+
+Note E, breaker decision (2026-12-14):
+- **Who decided.** The coordinator session `local_8ebba107-944d-4e12-920a-8206da546f6b` decided for Sam, who was offline and had left the call to it. It first asked codex gpt-6.3-astra (high) for an independent opinion on the plan at `56428be6`.
+- **The options.** The runner's view was (a): fix in place and run round 4. The coordinator chose **(c): a targeted rewrite of the patched sections, then round 4, then implementation.**
+- **Why (c):**
+  - The deciding point was two cross-task handoffs that a fresh implementer following the plan literally would get wrong:
+    - Task 8 switched Task 7's rename test to the real dispatcher, which claims the payload Task 7 still asserted;
+    - Task 9's red runs needed seams that Task 8's code did not have.
+  - The late-append test had been partly fixed twice and still covered half the design's boundary.
+  - Five of the nine findings sat in mechanisms added by repairs, and the plateau trigger had fired.
+  - Cutting scope (b) would drop coverage the design requires.
+- **What was rewritten, from the design:**
+  - Task 4's supersession tests, as ordered scenarios: setup, precondition, operation, expected result, mutation;
+  - one rename fixture shared by Task 7 (stored-payload assertions) and Task 8 (separate delivery tests);
+  - the late-append boundary test, on a fixed synthetic timeline covering both sides of the boundary;
+  - the Task 8 seams for page size, bound source and page source, and Task 9's order: red run, traversal, state assertions.
+- **Fixed in place:** findings 1 (the sequence grant), 6 (age both events), 8 (the debounce interval) and 9 (the three stale docs).
+- **Left unchanged:** the production SQL, the transaction algorithm, the other concurrency recipes and the unaffected tests.
+- **Round 4.** It is Sam's last codex round, run as a bounded check. Its concrete corrections are fixed without a further round. Anything that depends on the implementation is carried into execution as verify-first notes.
 
 Notes: the pitfalls docs are `dev/implementation-pitfalls.md` and `dev/testing-pitfalls.md`, this project's equivalents of `docs/pitfalls/*`. The round-2 repair wave had more than ten findings. Its whole-diff re-read is done by codex round 2, a dispatched fresh context, after the runner's sweep for superseded claims, which fixed one stale claim at the raw SQL fallback rule.
 

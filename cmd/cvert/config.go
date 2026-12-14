@@ -4,7 +4,7 @@ package main
 
 import (
 	"errors"
-	"net/http"
+	"io/fs"
 	"os"
 	"strings"
 
@@ -32,11 +32,9 @@ func loadKey(env map[string]string) (string, error) {
 	case file != "":
 		raw, err := os.ReadFile(file) //nolint:gosec // G304: the file is the one the user names for the key
 		if err != nil {
-			var pathErr *os.PathError
-			if errors.As(err, &pathErr) {
-				err = pathErr.Err
-			}
-			return "", &configError{err: errors.New("read CVERT_API_KEY_FILE " + file + ": " + err.Error())}
+			// The OS error's text holds the path, which can be the key itself
+			// when it was put in the wrong variable: only its kind is shown.
+			return "", &configError{err: errors.New("CVERT_API_KEY_FILE " + fileErrorKind(err))}
 		}
 		return strings.TrimSpace(string(raw)), nil
 	default:
@@ -44,11 +42,34 @@ func loadKey(env map[string]string) (string, error) {
 	}
 }
 
-// wellFormedKey reports whether the wrapper's own key check accepts key. Only
-// such a key is ever sent, so only such a key is withheld from the output.
-func wellFormedKey(key string) bool {
-	_, err := apiclient.NewInProcess(http.DefaultTransport, key, "")
-	return err == nil
+// fileErrorKind describes a failed read of the key file by its kind alone.
+func fileErrorKind(err error) string {
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		return "names a file that does not exist"
+	case errors.Is(err, fs.ErrPermission):
+		return "names a file this user may not read"
+	default:
+		return "names a file that could not be read"
+	}
+}
+
+// minSecretLength is the shortest supplied value the final check of both
+// streams compares: a shorter one would withhold unrelated output, and every
+// diagnostic about the key is a fixed sentence that never repeats it.
+const minSecretLength = 8
+
+// suppliedSecrets returns the credential-like values the configuration
+// supplied, whether or not the client would accept them: both key settings as
+// given, and the key loaded from the file.
+func suppliedSecrets(env map[string]string, loaded string) []string {
+	var out []string
+	for _, v := range []string{env["CVERT_API_KEY"], env["CVERT_API_KEY_FILE"], loaded} {
+		if len(v) >= minSecretLength {
+			out = append(out, v)
+		}
+	}
+	return out
 }
 
 // clientConfig gathers the network client's configuration. Its error is a

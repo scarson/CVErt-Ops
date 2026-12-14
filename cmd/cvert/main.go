@@ -23,7 +23,7 @@ const defaultMaxWait = 2 * time.Minute
 
 // withheldMessage replaces any output that holds the configured key. It never
 // repeats the key.
-const withheldMessage = "cvert: output withheld: it contained the configured API key"
+const withheldMessage = "cvert: output withheld: it contained the configured API key or a key setting's value"
 
 func main() {
 	os.Exit(run(os.Args[1:], os.Environ(), os.Stdin, os.Stdout, os.Stderr))
@@ -51,9 +51,9 @@ type invocation struct {
 	// apiKey is the configured key, or keyErr why it could not be loaded.
 	apiKey string
 	keyErr error
-	// secret is apiKey when it is well formed, the only form ever sent; the
-	// final check of both streams compares against it.
-	secret string
+	// secrets are the credential-like values the configuration supplied; the
+	// final check of both streams compares against each of them.
+	secrets []string
 
 	url     string
 	output  string
@@ -71,11 +71,7 @@ func newInvocation(env []string, stdin io.Reader) *invocation {
 		}
 	}
 	inv.apiKey, inv.keyErr = loadKey(inv.env)
-	// A malformed key is never sent: the constructor refuses it with a message
-	// that does not repeat it.
-	if inv.keyErr == nil && wellFormedKey(inv.apiKey) {
-		inv.secret = inv.apiKey
-	}
+	inv.secrets = suppliedSecrets(inv.env, inv.apiKey)
 	return inv
 }
 
@@ -108,14 +104,16 @@ func (inv *invocation) execute(args []string) int {
 	}
 }
 
-// flush writes the buffered streams, each only when it does not hold the
-// configured key, and returns the exit code: 1 when anything was withheld.
+// flush writes the buffered streams, each only when it holds none of the
+// supplied secrets, and returns the exit code: 1 when anything was withheld.
 func (inv *invocation) flush(stdout, stderr io.Writer, code int) int {
 	withheld := false
 	for _, b := range []*bytes.Buffer{&inv.stdout, &inv.stderr} {
-		if inv.secret != "" && bytes.Contains(b.Bytes(), []byte(inv.secret)) {
-			b.Reset()
-			withheld = true
+		for _, secret := range inv.secrets {
+			if bytes.Contains(b.Bytes(), []byte(secret)) {
+				b.Reset()
+				withheld = true
+			}
 		}
 	}
 	_, outErr := stdout.Write(inv.stdout.Bytes())
@@ -160,7 +158,10 @@ func (inv *invocation) rootCommand() *cobra.Command {
 }
 
 // checkCommonFlags refuses values of the root's flags that no command accepts.
-func (inv *invocation) checkCommonFlags(_ *cobra.Command, _ []string) error {
+func (inv *invocation) checkCommonFlags(cmd *cobra.Command, _ []string) error {
+	if cmd.Flags().Changed("url") && inv.url == "" {
+		return inv.fail(&usageError{msg: "--url is empty: give the server's base URL, or leave the flag out to use CVERT_URL"}, false)
+	}
 	if inv.output != outputJSON && inv.output != outputTable {
 		return inv.fail(&usageError{msg: fmt.Sprintf("--output must be %s or %s, not %q", outputJSON, outputTable, inv.output)}, false)
 	}

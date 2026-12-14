@@ -43,6 +43,7 @@ func TestConfigurationErrorsExitTwoAndSendNothing(t *testing.T) {
 		{"negative --max-wait", []string{"CVERT_URL=" + srv.URL, "CVERT_API_KEY=" + testKey}, []string{"--max-wait", "-1s"}, "--max-wait"},
 		{"unknown --output", []string{"CVERT_URL=" + srv.URL, "CVERT_API_KEY=" + testKey}, []string{"--output", "yaml"}, "--output"},
 		{"unknown flag", []string{"CVERT_URL=" + srv.URL, "CVERT_API_KEY=" + testKey}, []string{"--colour"}, "colour"},
+		{"empty --url over CVERT_URL", []string{"CVERT_URL=" + srv.URL, "CVERT_API_KEY=" + testKey}, []string{"--url="}, "--url"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

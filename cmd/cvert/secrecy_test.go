@@ -55,3 +55,28 @@ func TestKeyInCAFilePathIsWithheld(t *testing.T) {
 	env := []string{"CVERT_URL=" + srv.URL, "CVERT_API_KEY=" + testKey, "CVERT_CA_FILE=" + caFile}
 	assertWithheld(t, runWith(t, testKey, env, "", "whoami"))
 }
+
+func TestKeyGivenAsTheKeyFileIsNeverPrinted(t *testing.T) {
+	srv := unusedServer(t)
+	res := runWith(t, testKey, []string{"CVERT_URL=" + srv.URL, "CVERT_API_KEY_FILE=" + testKey}, "", "whoami")
+	if res.code != exitUsage || res.stdout != "" || !strings.Contains(res.stderr, "CVERT_API_KEY_FILE") || !strings.Contains(res.stderr, "does not exist") {
+		t.Errorf("exit %d, stdout %q, stderr %q; want 2 and a fixed message naming CVERT_API_KEY_FILE", res.code, res.stdout, res.stderr)
+	}
+}
+
+func TestMalformedKeyEchoedByAUsageErrorIsWithheld(t *testing.T) {
+	const malformed = "cvo_malformed1234567"
+	srv := unusedServer(t)
+	assertWithheld(t, runWith(t, malformed, []string{"CVERT_URL=" + srv.URL, "CVERT_API_KEY=" + malformed}, "", malformed))
+}
+
+func TestBothKeySettingsPrintNeitherValue(t *testing.T) {
+	srv := unusedServer(t)
+	keyFile := filepath.Join(t.TempDir(), "key")
+	writeFile(t, keyFile, testKey+"\n")
+	res := runWith(t, testKey, []string{"CVERT_URL=" + srv.URL, "CVERT_API_KEY=" + testKey, "CVERT_API_KEY_FILE=" + keyFile}, "", testKey, keyFile)
+	assertWithheld(t, res)
+	if strings.Contains(res.stderr, keyFile) {
+		t.Errorf("stderr holds the key file's path: %q", res.stderr)
+	}
+}

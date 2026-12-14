@@ -2,7 +2,7 @@
 
 > **For Claude:** executed in the session that wrote it (the `store-data` session of the 2026-12-14 test-suite audit). One PR to `dev`, unit U-store-1 as the orchestrator scoped it: SD-4 in the files no other work holds, SD-5 and SD-7 of `dev/test-suite-audits/2026-12-14/inventory-internal-store.md`. Left out: the SD-4 sites in `alert_rule_test.go` and `watchlist_test.go`, `TestUpdateAlertRuleRun_WithError` (SD-11) and `strPtr` (SD-6), all in files that other work holds.
 
-**Goal:** Make six store tests fail at the setup step that breaks instead of later or not at all (SD-4); make three timestamp-ordering assertions independent of the clock by backdating the baseline row instead of sleeping 10 ms (SD-5); run `TestSetStatementTimeout_CancelsSlowQuery` in parallel (SD-7). No production code changes, and no assertion is weakened.
+**Goal:** Make four store tests (six setup calls) fail at the setup step that breaks instead of later or not at all (SD-4); make three timestamp-ordering assertions independent of the clock by backdating the baseline row instead of sleeping 10 ms (SD-5); run `TestSetStatementTimeout_CancelsSlowQuery` in parallel (SD-7). No production code changes, and no assertion is weakened.
 
 **Architecture:** Test-only edits in `internal/store`. Each test gets its own database from `testutil.NewTestDB`, so a test may change its own rows with SQL through the superuser pool (`tdb.DB()`) to set up a state.
 
@@ -106,11 +106,12 @@ notes and commit messages.
 | Phase | Status | Ship SHA(s) | Notes |
 |---|---|---|---|
 | 1 — Before runs | ✅ Shipped | — (runs only) | `20261214T092859Z-store-u1-before` (8 cases) |
-| 2 — Changes | ✅ Shipped | `fa86e572` | 2026-12-14 |
+| 2 — Changes | ✅ Shipped | `fa86e572`, `1db5ae98` | 2026-12-14; `1db5ae98` adds the recency check (see Deviations) |
 | 3 — Verification and PR | 🚧 In progress | — | branch `claude/store-setup-errors-clock`; steps 1-5 done |
 
 ### Deviations
 - Task 2.2: the SCIM backdating is one helper, `backdateSCIMConfig` in `scim_config_test.go`, used by both SCIM tests; the `UpdateSCIMConfig` break test covers it.
+- Task 2.2: `requireRecent` and the backdated CVE `date_first_seen` (`1db5ae98`), from the Astra PR review: a backdated baseline let an ordering check pass for a timestamp written from an old value. Three more break tests cover it (log entry).
 - Task 2.2: the unchanged-rows check of `TestInsertCVEFixFirstSeen_RecordsEachFixOnce` now labels each row by its own index (see Discoveries); not in the plan.
 
 ### Discoveries
@@ -140,7 +141,7 @@ Run the eight tests by name on the branch before any change, label `store-u1-bef
 
 ## Phase 2 — Changes
 
-**Execution Status:** ✅ SHIPPED at `fa86e572` on 2026-12-14
+**Execution Status:** ✅ SHIPPED at `fa86e572` and `1db5ae98` on 2026-12-14
 
 ### Task 2.1 — Checked setup errors (SD-4)
 

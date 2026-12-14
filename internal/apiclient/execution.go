@@ -62,7 +62,11 @@ type Policy struct {
 	OrgPacer OrgPacer
 }
 
-// OrgPacer spaces the org-rate-limited sends of one execution.
+// OrgPacer spaces the org-rate-limited sends of one execution. The client asks
+// Delay before each attempt, outside the attempt's timeout, and calls Sent just
+// before handing each request to the transport. An implementation must be safe
+// for concurrent use, but the two calls do not space concurrent callers: two
+// can each be told no delay before either records its send.
 type OrgPacer interface {
 	// Delay returns how long to wait, from now, before the next send.
 	Delay(now time.Time) time.Duration

@@ -82,8 +82,8 @@ func TestPacingBeforeAttempt(t *testing.T) {
 				if err := r.Context().Err(); err != nil {
 					t.Errorf("the request's context is done at send: %v", err)
 				}
-				if deadline, ok := r.Context().Deadline(); !ok || deadline.Sub(time.Now()) != apiclient.RequestTimeout {
-					t.Errorf("the request's deadline is %v away (set %v), want the whole %v", deadline.Sub(time.Now()), ok, apiclient.RequestTimeout)
+				if deadline, ok := r.Context().Deadline(); !ok || time.Until(deadline) != apiclient.RequestTimeout {
+					t.Errorf("the request's deadline is %v away (set %v), want the whole %v", time.Until(deadline), ok, apiclient.RequestTimeout)
 				}
 				if _, sends := pacer.recorded(); len(sends) != 1 {
 					t.Errorf("%d sends recorded when the transport began, want this one", len(sends))

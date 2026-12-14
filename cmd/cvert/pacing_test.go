@@ -187,14 +187,14 @@ func newPacedServer(t *testing.T, clock *testClock, whoami func(n int, w http.Re
 		ps.mu.Lock()
 		ps.starts = append(ps.starts, clock.since())
 		ps.mu.Unlock()
-		switch {
-		case r.URL.Path == "/api/v1/whoami":
+		switch r.URL.Path {
+		case "/api/v1/whoami":
 			n := whoamis
 			whoamis++
 			if whoami == nil || !whoami(n, w) {
 				writeJSON(w, 200, whoamiBody)
 			}
-		case r.URL.Path == checkPath:
+		case checkPath:
 			n := checks
 			checks++
 			if check != nil && check(n, w) {

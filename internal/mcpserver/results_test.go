@@ -267,8 +267,11 @@ func TestToolResults(t *testing.T) {
 			{"bare deadline", expired, context.DeadlineExceeded, "deadline_exceeded"},
 			{"transport after the call's deadline", expired, &apiclient.TransportError{Operation: apiclient.OpWhoami, Err: context.DeadlineExceeded}, "deadline_exceeded"},
 			{"transport after cancellation", cancelled, &apiclient.TransportError{Operation: apiclient.OpWhoami, Err: context.Canceled}, "canceled"},
-			// A problem is reported as a problem even when the call's context has ended since.
-			{"problem after cancellation", cancelled, &apiclient.Problem{Operation: apiclient.OpWhoami, Status: 503}, "problem"},
+			// An ended tool call wins over whatever the wrapper returned: the answer is late.
+			{"problem after cancellation", cancelled, &apiclient.Problem{Operation: apiclient.OpWhoami, Status: 503}, "canceled"},
+			{"problem after the call's deadline", expired, &apiclient.Problem{Operation: apiclient.OpWhoami, Status: 429, Type: "urn:cvert:error:rate_limited"}, "deadline_exceeded"},
+			{"undecodable after the call's deadline", expired, &apiclient.DecodeError{Operation: apiclient.OpWhoami, Status: 200, Err: errors.New("empty")}, "deadline_exceeded"},
+			{"redirect after cancellation", cancelled, &apiclient.RedirectError{Operation: apiclient.OpWhoami, Status: 302}, "canceled"},
 			{"other", live, errors.New("unexpected"), "internal"},
 		}
 		for _, tc := range cases {
@@ -360,6 +363,33 @@ func TestToolResults(t *testing.T) {
 			}
 			if strings.Contains(logs.String(), secret) {
 				t.Errorf("log holds %q:\n%s", secret, logs.String())
+			}
+		}
+	})
+
+	t.Run("a problem type is kept whole, or omitted", func(t *testing.T) {
+		t.Parallel()
+		within := "urn:cvert:error:" + strings.Repeat("a", MaxProblemTypeChars-len("urn:cvert:error:"))
+		over := within + "b"
+		for _, tc := range []struct {
+			name, typ string
+			omitted   bool
+		}{{"at the bound", within, false}, {"past the bound", over, true}} {
+			got := decodeObject(t, resultText(t, errorResult(describeError(context.Background(),
+				&apiclient.Problem{Operation: apiclient.OpWhoami, Status: 400, Type: tc.typ}))))
+			if tc.omitted {
+				if _, present := got["type"]; present || got["type_omitted"] != true {
+					t.Errorf("%s: type %v, type_omitted %v; want no type and type_omitted true", tc.name, got["type"], got["type_omitted"])
+				}
+				continue
+			}
+			if got["type"] != tc.typ || got["type_omitted"] != nil {
+				t.Errorf("%s: type %v, type_omitted %v; want the whole type and no flag", tc.name, got["type"], got["type_omitted"])
+			}
+		}
+		for _, typ := range apiclient.ProblemTypes() {
+			if len(typ) > MaxProblemTypeChars {
+				t.Errorf("the client recovers on %q, longer than the %d characters an error result keeps", typ, MaxProblemTypeChars)
 			}
 		}
 	})

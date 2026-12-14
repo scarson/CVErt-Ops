@@ -24,10 +24,14 @@ const ResultBudget = 48_000
 // MaxErrorChars bounds every error result, measured as ResultBudget is.
 const MaxErrorChars = 4_000
 
+// MaxProblemTypeChars is the longest problem type an error result holds. A type is never
+// cut, because a caller recovers by it: one within this length is kept whole, and a longer
+// one, which is no type the server declares, is left out and marked type_omitted.
+const MaxProblemTypeChars = 256
+
 // Cuts of the free text in an error result, in characters after escaping.
 const (
 	maxErrorTitle     = 256
-	maxErrorType      = 256
 	maxErrorDetail    = 1_000
 	maxErrorRequestID = 128
 	maxErrorLocation  = 256
@@ -124,9 +128,10 @@ type errorBody struct {
 	// Operation is the API operation the error came from, when there was one.
 	Operation string `json:"operation,omitempty"`
 	// Status is the HTTP status of the API's answer, when one arrived.
-	Status         int    `json:"status,omitempty"`
-	Type           string `json:"type,omitempty"`
-	TypeTruncated  bool   `json:"type_truncated,omitempty"`
+	Status int    `json:"status,omitempty"`
+	Type   string `json:"type,omitempty"`
+	// TypeOmitted is true when the problem's type was longer than MaxProblemTypeChars.
+	TypeOmitted    bool   `json:"type_omitted,omitempty"`
 	Title          string `json:"title,omitempty"`
 	TitleTruncated bool   `json:"title_truncated,omitempty"`
 	Detail         string `json:"detail,omitempty"`
@@ -153,10 +158,17 @@ type errorEntry struct {
 }
 
 // describeError turns an error from the wrapper, or the call's own context error, into an
-// error body. ctx is the tool call's context: a transport failure after the call's deadline
-// or cancellation is reported as that. The kind is decided by the error's top-level type, so
-// a problem wrapped inside another error is not read as an API answer.
+// error body. ctx is the tool call's context: once it has ended, its deadline or cancellation
+// is reported whatever the wrapper returned, since any answer is then late. Otherwise the kind
+// is decided by the error's top-level type, so a problem wrapped inside another error is not
+// read as an API answer.
 func describeError(ctx context.Context, err error) errorBody {
+	switch {
+	case errors.Is(ctx.Err(), context.DeadlineExceeded):
+		return deadlineBody()
+	case errors.Is(ctx.Err(), context.Canceled):
+		return canceledBody()
+	}
 	switch e := err.(type) {
 	case *apiclient.Problem:
 		return problemBody(e)
@@ -175,19 +187,26 @@ func describeError(ctx context.Context, err error) errorBody {
 	case *apiclient.AttemptRefusedError:
 		return errorBody{Kind: kindAttemptRefused, Operation: string(e.Operation),
 			Message: "The request was refused before it was sent."}
-	}
-	switch {
-	case errors.Is(ctx.Err(), context.DeadlineExceeded) || errors.Is(err, context.DeadlineExceeded):
-		return errorBody{Kind: kindDeadlineExceeded, Message: fmt.Sprintf(
-			"The server is busy: the tool call did not finish within %d seconds. Wait a little, then retry.", int(ToolCallTimeout/time.Second))}
-	case errors.Is(ctx.Err(), context.Canceled) || errors.Is(err, context.Canceled):
-		return errorBody{Kind: kindCanceled, Message: "The tool call was cancelled before it finished."}
-	}
-	if e, ok := err.(*apiclient.TransportError); ok {
+	case *apiclient.TransportError:
 		return errorBody{Kind: kindTransport, Operation: string(e.Operation), Status: e.Status, RequestID: e.RequestID,
 			Message: "The request to the API did not complete. Retry."}
 	}
+	switch {
+	case errors.Is(err, context.DeadlineExceeded):
+		return deadlineBody()
+	case errors.Is(err, context.Canceled):
+		return canceledBody()
+	}
 	return errorBody{Kind: kindInternal, Message: "The tool failed with an unexpected error."}
+}
+
+func deadlineBody() errorBody {
+	return errorBody{Kind: kindDeadlineExceeded, Message: fmt.Sprintf(
+		"The server is busy: the tool call did not finish within %d seconds. Wait a little, then retry.", int(ToolCallTimeout/time.Second))}
+}
+
+func canceledBody() errorBody {
+	return errorBody{Kind: kindCanceled, Message: "The tool call was cancelled before it finished."}
 }
 
 // problemBody describes an API problem from its typed fields.
@@ -234,11 +253,13 @@ func errorOutcome(b errorBody) (*mcp.CallToolResult, outcome) {
 
 // bound cuts b to MaxErrorChars: each free-text field to its own cut with a flag, at most
 // maxErrorEntries error entries, then entries from the end until the whole fits, counted in
-// ErrorsOmitted. The kind, the status and the Retry-After are never cut; the type is cut only
-// past maxErrorType characters, far longer than any type the server declares. With every other
-// field cut, the rest is at most about 2,300 characters, so dropping entries always ends it.
+// ErrorsOmitted. The kind, the status and the Retry-After are never cut, and neither is the
+// type: one longer than MaxProblemTypeChars is left out whole, with TypeOmitted. With every
+// other field cut, the rest is at most about 2,300 characters, so dropping entries always ends it.
 func bound(b errorBody) errorBody {
-	b.Type, b.TypeTruncated = cutFlag(b.Type, maxErrorType, b.TypeTruncated)
+	if _, long := cutEscaped(b.Type, MaxProblemTypeChars); long {
+		b.Type, b.TypeOmitted = "", true
+	}
 	b.Title, b.TitleTruncated = cutFlag(b.Title, maxErrorTitle, b.TitleTruncated)
 	b.Detail, b.DetailTruncated = cutFlag(b.Detail, maxErrorDetail, b.DetailTruncated)
 	b.RequestID, b.RequestIDTruncated = cutFlag(b.RequestID, maxErrorRequestID, b.RequestIDTruncated)

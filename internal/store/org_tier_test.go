@@ -278,7 +278,9 @@ func TestListAllOrgs(t *testing.T) {
 	// Create two orgs with different tiers.
 	org1 := db.MustCreateOrg(t, ctx, "AllOrg1")
 	org2 := db.MustCreateOrg(t, ctx, "AllOrg2")
-	_ = db.UpdateOrgTier(ctx, org2.ID, "enterprise")
+	if err := db.UpdateOrgTier(ctx, org2.ID, "enterprise"); err != nil {
+		t.Fatalf("UpdateOrgTier: %v", err)
+	}
 
 	// ListAllOrgs uses bypass (cross-org) — called via embedded Store.
 	orgs, err := db.ListAllOrgs(ctx)

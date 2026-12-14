@@ -137,8 +137,7 @@ func TestKEVFields_DueDateCorrectionRechecksThroughBatch(t *testing.T) {
 // known ransomware campaign use, and kev_date_added matches the stored calendar date.
 func TestKEVFields_SeededCorpus(t *testing.T) {
 	t.Parallel()
-	tdb := testutil.NewTestDB(t)
-	testutil.SeedCorpus(t, tdb)
+	tdb := testutil.NewCorpusDB(t)
 	ev := newTestEvaluator(t, tdb)
 	ctx := context.Background()
 	orgID := createTestOrg(t, tdb.DB())

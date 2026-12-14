@@ -1,5 +1,5 @@
 // ABOUTME: End-to-end version check cases: one subtest per row of design section 12's test data table.
-// ABOUTME: Data comes from the golden corpus (SeedCorpus) or from targeted patches merged through merge.Ingest.
+// ABOUTME: Data comes from the golden corpus (a NewCorpusDB clone) or from targeted patches merged through merge.Ingest.
 package api
 
 import (
@@ -238,8 +238,8 @@ const (
 // another.
 func TestCheckIntegration_GoldenCorpus(t *testing.T) {
 	t.Parallel()
-	f := newCompleteCheckFixture(t)
-	testutil.SeedCorpus(t, f.db)
+	f := newSecurityFixtureOn(t, testutil.NewCorpusDB(t))
+	setCheckCursors(t, f, "ghsa", "osv", "nvd")
 	kev := true
 	for _, id := range []string{"CVE-2026-109618", "CVE-2026-109619"} {
 		ingestCheckPatch(t, f, "kev", feed.CanonicalPatch{CVEID: id, SourceID: id, InCISAKEV: &kev, ExploitAvailable: &kev})
@@ -486,8 +486,7 @@ func sameTime(got *time.Time, want time.Time) bool {
 // golden corpus with no feed cursors written.
 func TestCheckIntegration_GoldenCorpusNoCursors(t *testing.T) {
 	t.Parallel()
-	f := newSecurityFixture(t)
-	testutil.SeedCorpus(t, f.db)
+	f := newSecurityFixtureOn(t, testutil.NewCorpusDB(t))
 
 	t.Run("Same, data incomplete", func(t *testing.T) {
 		results := checkItems(t, f, cpeItem("nodejs:node.js", "24.22.1"))
@@ -498,6 +497,11 @@ func TestCheckIntegration_GoldenCorpusNoCursors(t *testing.T) {
 		}
 		if len(results.Feeds) != 1 || results.Feeds[0].Name != "nvd" || results.Feeds[0].Complete {
 			t.Errorf("feeds = %+v, want nvd incomplete", results.Feeds)
+		}
+		// The corpus was consulted: its Node advisories were evaluated before
+		// the incomplete data made the answer cannot_evaluate.
+		if res.Counts.NotAffected == 0 {
+			t.Errorf("counts %+v, want the corpus's Node advisories counted as not affected", res.Counts)
 		}
 	})
 }

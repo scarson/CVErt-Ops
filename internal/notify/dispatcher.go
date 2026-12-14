@@ -15,17 +15,7 @@ import (
 )
 
 // cveSnapshot is the alert delivery payload for a single CVE match.
-type cveSnapshot struct {
-	CVEID       string   `json:"cve_id"`
-	Severity    *string  `json:"severity,omitempty"`
-	CVSSV3Score *float64 `json:"cvss_v3_score,omitempty"`
-	CVSSV4Score *float64 `json:"cvss_v4_score,omitempty"`
-	EPSSScore   *float64 `json:"epss_score,omitempty"`
-	Description string   `json:"description_primary,omitempty"`
-
-	ExploitAvail bool `json:"exploit_available"`
-	InCISAKEV    bool `json:"in_cisa_kev"`
-}
+type cveSnapshot = store.CVESnapshot
 
 // resolutionSnapshot is the delivery payload for a CVE that stopped matching a rule.
 // Its scores are the CVE's current values.
@@ -136,26 +126,8 @@ func (d *Dispatcher) buildSnapshot(ctx context.Context, cveID string) (cveSnapsh
 		return cveSnapshot{CVEID: cveID}, ""
 	}
 
-	snap := cveSnapshot{
-		CVEID:        row.CveID,
-		ExploitAvail: row.ExploitAvailable,
-		InCISAKEV:    row.InCisaKev,
-	}
-	if row.Severity.Valid {
-		snap.Severity = &row.Severity.String
-	}
-	if row.CvssV3Score.Valid {
-		snap.CVSSV3Score = &row.CvssV3Score.Float64
-	}
-	if row.CvssV4Score.Valid {
-		snap.CVSSV4Score = &row.CvssV4Score.Float64
-	}
-	if row.EpssScore.Valid {
-		snap.EPSSScore = &row.EpssScore.Float64
-	}
-	if row.DescriptionPrimary.Valid {
-		snap.Description = row.DescriptionPrimary.String
-	}
+	snap := store.NewCVESnapshot(row.CveID, row.Severity, row.CvssV3Score, row.CvssV4Score, row.EpssScore,
+		row.DescriptionPrimary.String, row.ExploitAvailable, row.InCisaKev)
 
 	return snap, row.Status.String
 }

@@ -130,6 +130,22 @@ const whoamiTransportBody = `{"principal":"api_key","user_id":"0b7ab0c4-2b0e-4a5
 	`"org":{"id":"6f1c2c43-6a4b-4f43-9a55-0d3f2b0c9e11","name":"o","role":"member","tier":"free","suspended":false,` +
 	`"rate_limit":{"scope":"org","requests_per_minute":60,"burst":10}},"server":{"version":"v1"}}`
 
+// panicRecorder is a request log entry that records the panics Recoverer reports to it, so
+// that a panic a test causes on purpose is asserted and not printed.
+type panicRecorder struct{ panics *[]any }
+
+func (panicRecorder) Write(int, int, http.Header, time.Duration, any) {}
+
+func (p panicRecorder) Panic(v any, _ []byte) { *p.panics = append(*p.panics, v) }
+
+// wantPanics checks that Recoverer recovered exactly the panic value want.
+func wantPanics(t *testing.T, got []any, want any) {
+	t.Helper()
+	if len(got) != 1 || got[0] != want {
+		t.Errorf("Recoverer recovered %v, want only %v", got, want)
+	}
+}
+
 // expiringContext is a context whose deadline the test reaches by calling expire: it then
 // reports context.DeadlineExceeded, as a context past its deadline does, without a wait.
 type expiringContext struct {
@@ -156,9 +172,11 @@ func (c *expiringContext) expire() { c.once.Do(func() { close(c.done) }) }
 
 func TestMCPTransport(t *testing.T) {
 	t.Run("allow-list equals the operations resolved through openapi.json", func(t *testing.T) {
-		// Written out independently of mcpTransportRoutes: the operations this pull
-		// request's tools call.
-		wantOps := []apiclient.Operation{apiclient.OpWhoami}
+		// Written out independently of mcpTransportRoutes: the operations the tools call.
+		wantOps := []apiclient.Operation{
+			apiclient.OpWhoami, apiclient.OpListCVEs, apiclient.OpGetCVE,
+			apiclient.OpGetCVEFixStatus, apiclient.OpCheckComponents,
+		}
 		raw, err := os.ReadFile(filepath.Join("..", "..", "openapi.json"))
 		if err != nil {
 			t.Fatalf("read openapi.json: %v", err)
@@ -191,11 +209,8 @@ func TestMCPTransport(t *testing.T) {
 		f := newMCPTransportFixture(t)
 		other := uuid.New()
 		tr := f.transport(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) }))
-		// The check route is admitted here so that the org rule is what refuses it.
-		tr.routes = map[string]apiclient.Operation{
-			"GET /api/v1/whoami":               apiclient.OpWhoami,
-			"POST /api/v1/orgs/{org_id}/check": apiclient.OpCheckComponents,
-		}
+		// The production allow-list admits the check route, so the org rule is what
+		// refuses another org's.
 		cases := []struct{ name, method, path string }{
 			{"CVE sources", http.MethodGet, "/api/v1/cves/CVE-2026-0001/sources"},
 			{"the endpoint itself", http.MethodPost, "/api/v1/mcp"},
@@ -385,12 +400,21 @@ func TestMCPTransport(t *testing.T) {
 			err          error
 			innerEnded   bool
 			writeResults []int
+			// panics are the values Recoverer recovered, as its log entry recorded them.
+			panics []any
 		}
 		run := func(t *testing.T, h func(w http.ResponseWriter, r *http.Request, o *outcome)) outcome {
 			t.Helper()
 			f := newMCPTransportFixture(t)
 			var o outcome
 			inner := chi.NewRouter()
+			// Recoverer reports a recovered panic to the request's log entry, and prints its
+			// stack only when there is none; this entry records it for the test instead.
+			inner.Use(func(next http.Handler) http.Handler {
+				return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					next.ServeHTTP(w, middleware.WithLogEntry(r, panicRecorder{panics: &o.panics}))
+				})
+			})
 			// As the production root router: Recoverer, then the marker of a panic in an
 			// inner dispatch.
 			inner.Use(middleware.Recoverer)
@@ -486,6 +510,7 @@ func TestMCPTransport(t *testing.T) {
 			if o.err != nil || o.status != http.StatusOK || len(o.body) != limit+1 {
 				t.Errorf("err %v, status %d, %d bytes; want the over-limit 200 response", o.err, o.status, len(o.body))
 			}
+			wantPanics(t, o.panics, "handler failed")
 		})
 		t.Run("a panic after a committed success below the cap", func(t *testing.T) {
 			o := run(t, func(w http.ResponseWriter, _ *http.Request, _ *outcome) {
@@ -496,6 +521,7 @@ func TestMCPTransport(t *testing.T) {
 			if !errors.Is(o.err, errMCPHandlerPanicked) {
 				t.Errorf("err %v, status %d, body %q; want errMCPHandlerPanicked and no response", o.err, o.status, o.body)
 			}
+			wantPanics(t, o.panics, "handler failed after writing")
 		})
 		t.Run("a panic before any write", func(t *testing.T) {
 			o := run(t, func(_ http.ResponseWriter, _ *http.Request, _ *outcome) {
@@ -504,6 +530,7 @@ func TestMCPTransport(t *testing.T) {
 			if o.err != nil || o.status != http.StatusInternalServerError {
 				t.Errorf("err %v, status %d; want Recoverer's 500 as the response", o.err, o.status)
 			}
+			wantPanics(t, o.panics, "handler failed before writing")
 		})
 		t.Run("ErrAbortHandler before the cap", func(t *testing.T) {
 			o := run(t, func(w http.ResponseWriter, _ *http.Request, _ *outcome) {

@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -23,6 +24,12 @@ import (
 	"github.com/scarson/cvert-ops/internal/apiclient"
 	"github.com/scarson/cvert-ops/internal/mcpserver"
 )
+
+// mcpToolNames is every tool the endpoint offers each identity, as the SDK lists them: by name.
+var mcpToolNames = []string{
+	mcpserver.ToolCheckComponents, mcpserver.ToolGetAdvisory, mcpserver.ToolGetFixStatus,
+	mcpserver.ToolSearchAdvisories, mcpserver.ToolWhoami,
+}
 
 // TestProblemTypesMatchClient fails when a server constant that the client wrapper copied is
 // renamed or changed: the wrapper cannot import internal/api, so only this test compares them.
@@ -486,8 +493,8 @@ func TestMCPProtocol(t *testing.T) {
 		for _, tool := range list.Tools {
 			names = append(names, tool.Name)
 		}
-		if len(names) != 1 || names[0] != "whoami" {
-			t.Errorf("tools = %v, want [whoami]", names)
+		if want := mcpToolNames; !slices.Equal(names, want) {
+			t.Errorf("tools = %v, want %v", names, want)
 		}
 	})
 

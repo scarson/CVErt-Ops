@@ -599,6 +599,16 @@ func TestToolResults(t *testing.T) {
 		}
 	})
 
+	t.Run("search, advisory and fix-status results", func(t *testing.T) {
+		t.Parallel()
+		testDataResults(t)
+	})
+
+	t.Run("check_components results", func(t *testing.T) {
+		t.Parallel()
+		testCheckResults(t)
+	})
+
 	t.Run("one log line per call", func(t *testing.T) {
 		t.Parallel()
 		c, logs := newTestCatalog(t)

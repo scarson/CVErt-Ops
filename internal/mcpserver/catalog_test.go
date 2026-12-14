@@ -9,6 +9,8 @@ import (
 
 	"github.com/google/jsonschema-go/jsonschema"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+
+	"github.com/scarson/cvert-ops/internal/apiclient"
 )
 
 func TestToolCatalog(t *testing.T) {
@@ -17,18 +19,20 @@ func TestToolCatalog(t *testing.T) {
 
 	t.Run("tool set per role and scope", func(t *testing.T) {
 		t.Parallel()
+		// Every route the five tools call accepts any role and both scopes.
+		all := []string{ToolWhoami, ToolSearchAdvisories, ToolGetAdvisory, ToolGetFixStatus, ToolCheckComponents}
 		cases := []struct {
 			role, scope string
 			want        []string
 		}{
-			{"viewer", "full", []string{ToolWhoami}},
-			{"member", "full", []string{ToolWhoami}},
-			{"admin", "full", []string{ToolWhoami}},
-			{"owner", "full", []string{ToolWhoami}},
-			{"viewer", "watch", []string{ToolWhoami}},
-			{"member", "watch", []string{ToolWhoami}},
-			{"admin", "watch", []string{ToolWhoami}},
-			{"owner", "watch", []string{ToolWhoami}},
+			{"viewer", "full", all},
+			{"member", "full", all},
+			{"admin", "full", all},
+			{"owner", "full", all},
+			{"viewer", "watch", all},
+			{"member", "watch", all},
+			{"admin", "watch", all},
+			{"owner", "watch", all},
 			// Fail closed: a role or scope the catalog does not know offers nothing.
 			{"superuser", "full", nil},
 			{"", "full", nil},
@@ -167,6 +171,37 @@ func TestToolCatalog(t *testing.T) {
 		}
 	})
 
+	t.Run("declared routes match openapi.json", func(t *testing.T) {
+		t.Parallel()
+		testDeclaredRoutes(t, c)
+	})
+
+	t.Run("a route minimum role that is not a role stops construction", func(t *testing.T) {
+		t.Parallel()
+		for _, role := range []string{"", "Viewer", "superuser"} {
+			def := whoamiTool()
+			def.routes = []apiRoute{{operation: apiclient.OpWhoami, minRole: role, watch: true}}
+			if _, err := newCatalog(Deployment{}, []toolDef{def}); err == nil {
+				t.Errorf("newCatalog accepted minimum role %q", role)
+			}
+		}
+	})
+
+	t.Run("vocabularies match openapi.json", func(t *testing.T) {
+		t.Parallel()
+		testVocabularies(t, c)
+	})
+
+	t.Run("data tool descriptions", func(t *testing.T) {
+		t.Parallel()
+		testDataToolDescriptions(t, c)
+	})
+
+	t.Run("input schemas refuse what they do not admit", func(t *testing.T) {
+		t.Parallel()
+		testSchemaRefusals(t, c)
+	})
+
 	t.Run("one execution's identity offered as given", func(t *testing.T) {
 		t.Parallel()
 		// An SDK client over in-memory transports lists what Register added.
@@ -179,8 +214,10 @@ func TestToolCatalog(t *testing.T) {
 		for _, tool := range list.Tools {
 			got = append(got, tool.Name)
 		}
-		if !slices.Equal(got, []string{ToolWhoami}) {
-			t.Errorf("listed %q, want [whoami]", got)
+		// The SDK lists registered tools sorted by name, which is a fixed order too.
+		want := slices.Sorted(slices.Values(toolNames(c.Offered(Caller{OrgID: testOrgID, Role: "viewer", KeyScope: "watch"}))))
+		if len(want) != 5 || !slices.Equal(got, want) {
+			t.Errorf("listed %q, want the five offered tools by name %q", got, want)
 		}
 	})
 }

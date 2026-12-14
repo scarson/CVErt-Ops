@@ -97,13 +97,31 @@ type Catalog struct {
 	now func() time.Time
 }
 
-// NewCatalog builds the catalog once. Each tool's input schema is built here and the same
-// pointer is registered on every request's server: the SDK's schema cache keys an explicit
-// schema by pointer and never evicts. A name in d.WriteTools that is not a write tool is
-// refused.
+// NewCatalog builds the catalog once. Each tool's input schema is built once, at package
+// initialisation, and the same pointer is registered on every request's server: the SDK's
+// schema cache keys an explicit schema by pointer and never evicts. A name in d.WriteTools
+// that is not a write tool is refused.
 func NewCatalog(d Deployment) (*Catalog, error) {
+	return newCatalog(d, catalogTools())
+}
+
+// catalogTools returns every tool, in the order they are listed.
+func catalogTools() []toolDef {
+	return []toolDef{whoamiTool(), searchAdvisoriesTool(), getAdvisoryTool(), getFixStatusTool(), checkComponentsTool()}
+}
+
+// newCatalog builds a catalog of defs. A route whose minimum role is not a role is refused:
+// eligibility would otherwise read it as the lowest rank and offer the tool to everyone.
+func newCatalog(d Deployment, defs []toolDef) (*Catalog, error) {
+	for _, def := range defs {
+		for _, r := range def.routes {
+			if _, ok := roleRank[r.minRole]; !ok {
+				return nil, fmt.Errorf("mcpserver: tool %s declares route %s with minimum role %q, which is not a role", def.tool.Name, r.operation, r.minRole)
+			}
+		}
+	}
 	c := &Catalog{
-		defs:        []toolDef{whoamiTool()},
+		defs:        defs,
 		writeNamed:  map[string]bool{},
 		webBaseURL:  d.WebBaseURL,
 		version:     d.Version,

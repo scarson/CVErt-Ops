@@ -66,7 +66,7 @@
 
 - **Round 1, naive fresh agent (2 findings applied):** added the orchestrator session id and where the binding rules live; named units by content instead of numbers.
 - **Round 2, recency bias (1):** found the SMTP-sink answer, asked mid-session and never sent; sent it at 08:16Z and recorded it.
-- **Round 7, manifest accuracy (1):** the repo line claimed two commits on the branch where there was one; corrected.
+- **Round 7, manifest accuracy (1):** the repo line counted the docs commits on the branch, a count the handoff's own commits keep changing; it now says only docs commits sit on top of the base.
 - **Round 3, seams (1):** recorded that Astra turn 6 was launched from this session's background shell, so a successor must read the reply file rather than wait for a notice.
 - **Round 4, operational guardrails (1):** recorded the codex-collab group rule replacing the `mkdir` slots.
 - **Round 5, loss-averse (1):** recorded the `--db no` deviation and that no instrumentation is left in the tree.
@@ -113,7 +113,7 @@
    in flight — stop and ask rather than improvising a reconciliation.
 
    What to check, and what it looked like when observed:
-   repo   C:\Users\Sam\Code\CVErt-Ops\.claude\worktrees\test-audit-infra-e3d524 (clone https://github.com/scarson/CVErt-Ops)  branch claude/test-audit-corpus-template  base origin/dev 49caa068  — one docs-only commit on top (the plan and this handoff), pushed
+   repo   C:\Users\Sam\Code\CVErt-Ops\.claude\worktrees\test-audit-infra-e3d524 (clone https://github.com/scarson/CVErt-Ops)  branch claude/test-audit-corpus-template  base origin/dev 49caa068  — only docs commits on top (the plan and this handoff), pushed
    PR     339, 346, 353 in scarson/CVErt-Ops  — all merged to dev (353 at 08:13:50Z)
    PR     none open by this session for unit 3  — none existed
    job    Astra review, codex-collab session cvert-testaudit-infra turn 6  — running since 08:13:22Z; reply file C:/Users/Sam/.local/state/codex-collab/cvert-testaudit-infra/turn-006.reply.md

@@ -335,6 +335,32 @@ func testListResults(t *testing.T) {
 		}
 	})
 
+	t.Run("a server cursor longer than the watchlist tools accept is not returned", func(t *testing.T) {
+		t.Parallel()
+		long := strings.Repeat("c", listMaxCursor+1)
+		watchlists := jsonOK(t, gen.SpecListWatchlistsOutputBody{Items: []gen.WatchlistEntry{{Id: testWatchlistID, Name: "w",
+			CreatedAt: time.Now(), UpdatedAt: time.Now()}}, NextCursor: &long})
+		cve := "CVE-2021-44228"
+		items := jsonOK(t, gen.SpecListWatchlistItemsOutputBody{Items: []gen.WatchlistItemEntry{{Id: uuid.New(), ItemType: "cve",
+			CveId: &cve, CreatedAt: time.Now()}}, NextCursor: &long})
+		c, _ := newTestCatalog(t)
+		for _, tc := range []struct {
+			tool string
+			h    http.Handler
+			args map[string]any
+		}{
+			{ToolListWatchlists, watchlists, nil},
+			{ToolListWatchlistItems, items, map[string]any{"watchlist_id": testWatchlistID.String()}},
+		} {
+			res := callToolArgs(t, connect(t, c, dataCall(t, tc.h)), tc.tool, tc.args)
+			got := decodeObject(t, resultText(t, res))
+			_, hasNext := got["next_cursor"]
+			if res.IsError || hasNext || got["continuation_unavailable"] != true || len(got["items"].([]any)) != 1 {
+				t.Errorf("%s: %v, want the page shown, continuation_unavailable true and no next_cursor", tc.tool, got)
+			}
+		}
+	})
+
 	t.Run("a watchlist that does not exist is the route's 404", func(t *testing.T) {
 		t.Parallel()
 		c, _ := newTestCatalog(t)
@@ -472,6 +498,14 @@ func testEventContinuation(t *testing.T) {
 		if _, hasNext := got["next_after"]; !res.IsError || got["kind"] != kindResultTooLarge || hasNext {
 			t.Errorf("result %v, want result_too_large with no next_after", got)
 		}
+		// Calling again cannot help, so the error names the way out.
+		msg, _ := got["message"].(string)
+		for _, want := range []string{"keep the after you sent", "limit=1 and no expand", "report it to the operator",
+			"Never store a position past an event you have not processed"} {
+			if !strings.Contains(msg, want) {
+				t.Errorf("message %q lacks %q", msg, want)
+			}
+		}
 	})
 
 	t.Run("a response over the client's byte limit is the size error", func(t *testing.T) {
@@ -482,8 +516,12 @@ func testEventContinuation(t *testing.T) {
 		})
 		c, _ := newTestCatalog(t)
 		res := callToolArgs(t, connect(t, c, dataCall(t, huge)), ToolListAlertEvents, nil)
-		if got := decodeObject(t, resultText(t, res)); !res.IsError || got["kind"] != kindBodyTooLarge {
+		got := decodeObject(t, resultText(t, res))
+		if !res.IsError || got["kind"] != kindBodyTooLarge {
 			t.Errorf("result %v, want body_too_large", got)
+		}
+		if msg, _ := got["message"].(string); !strings.Contains(msg, "Call again from the same after, with the same filters and a smaller limit") {
+			t.Errorf("message %q does not say to call again with a smaller limit", msg)
 		}
 	})
 

@@ -322,7 +322,19 @@ func testDataToolDescriptions(t *testing.T, c *Catalog) {
 			"A resolve changes neither first_fired_at nor last_fired_at. times_fired counts the event's fires",
 			"a deletion has no feed entry. A caller that keeps open events reads the feed again without after from time to time and matches the events by id",
 			"urn:cvert:error:invalid_cursor: start again without after and reconcile your copy by id",
-			"Each request this tool sends spends one request of the org's rate limit, a request for a smaller page included",
+			// The limiter spends a token only for a request it admits (internal/api/org_ratelimit.go),
+			// and a repeated refusal is escaped with a smaller limit.
+			"that the org's rate limiter admits spends one request of the org's rate limit, a request for a smaller page included; a request the limiter refuses spends none",
+			"Keep the after you sent and the same filters, and wait retry_after_seconds before you call again",
+			"If the call is refused again, send a smaller limit, down to 1",
+			// The two ways a poller can stop advancing, and the way out of each.
+			"body_too_large, before any smaller page is asked for: call again from the same after, with the same filters and a smaller limit",
+			"Calling again cannot help while that event is unchanged, at any limit: read it through GET /api/v1/orgs/{org_id}/alert-events?order=asc with the same after and filters",
+			"limit=1 and no expand, or report it to the operator",
+			"Never store a position past an event you have not processed",
+			// The feed is selected by position and joins the current data (internal/store/alert_rule.go).
+			"A change to the data an entry carries, and not to the event itself, does not move the event's entry",
+			"gives the event no new entry. A caller that needs those fields current reads its open events again without after from time to time",
 			"A watch-scope key sees each event's rule name and deletion state here, though it cannot list rules",
 			"compared as given",
 			"the CVE's data as held now, not at the fire",
@@ -332,8 +344,11 @@ func testDataToolDescriptions(t *testing.T, c *Catalog) {
 			"result_too_large with no next_after", "cursor_unusable", "rule_name", "is untrusted", "RFC 3339, UTC",
 		},
 		ToolListWatchlists: {"spends one request of the org's rate limit", "absent on the last page", "these smaller pages skip no entry",
-			"continuation_unavailable", "invalid_cursor", "The watchlist's description is not returned", "is untrusted", "RFC 3339, UTC"},
+			"continuation_unavailable", "invalid_cursor", "The watchlist's description is not returned", "is untrusted", "RFC 3339, UTC",
+			"a request the limiter refuses spends none", "wait retry_after_seconds before you call again", "If the call is refused again, send a smaller limit, down to 1"},
 		ToolListWatchlistItems: {"status 404", "never read it as a CVE item", "unsupported_values", "It does not carry a package's namespace",
+			"a request the limiter refuses spends none", "wait retry_after_seconds before you call again", "If the call is refused again, send a smaller limit, down to 1",
+			"keeps its item_type as received, has a null value, holds only the fields this tool knows",
 			"list_alert_events names a matched item's ID item_id and its CPE cpe", "absent on the last page", "continuation_unavailable",
 			"invalid_cursor", "is untrusted", "spends one request of the org's rate limit"},
 	} {

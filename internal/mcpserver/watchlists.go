@@ -27,7 +27,7 @@ var watchlistItemTypes = []string{"package", "cpe", "cve"}
 const continuationNote = `- next_cursor: present when another page follows; absent on the last page. Pass it as cursor for the next page, with the same inputs. When a page does not fit this tool's result budget, the tool asks again from the same cursor for a page of half as many entries, so a page can hold fewer entries than limit while next_cursor is present; these smaller pages skip no entry. The list can change between requests, so paging is not a snapshot.
 - continuation_unavailable: true, with no next_cursor, when the server's cursor for the next page is longer than the 2,048 characters this tool accepts as cursor. More entries may follow, and this tool cannot page to them.
 
-A cursor the server cannot decode is refused with status 400 and type urn:cvert:error:invalid_cursor: list again from the first page, without cursor. Each request this tool sends spends one request of the org's rate limit, a request for a smaller page included; a refused request (status 429, type urn:cvert:error:rate_limited, with retry_after_seconds) is a tool error with no page.`
+A cursor the server cannot decode is refused with status 400 and type urn:cvert:error:invalid_cursor: list again from the first page, without cursor. Each request this tool sends that the org's rate limiter admits spends one request of the org's rate limit, a request for a smaller page included; a request the limiter refuses spends none. A refused request (status 429, type urn:cvert:error:rate_limited, with retry_after_seconds) is a tool error with no page. Keep the cursor you sent and the other inputs, and wait retry_after_seconds before you call again. If the call is refused again, send a smaller limit, down to 1: a page too large for this tool's result budget takes more than one request, and a smaller limit can need only one.`
 
 const listWatchlistsDescription = `List the org's watchlists (GET /api/v1/orgs/{org_id}/watchlists), newest first by creation time.
 
@@ -59,7 +59,7 @@ Result:
 - items: one entry per item:
   - id: the item's ID (a UUID).
   - item_type: package, cpe or cve.
-  - value: the item in one string: the CVE ID of a cve item, ecosystem/package_name of a package item, the CPE of a cpe item. It does not carry a package's namespace. It is null for an item_type this tool does not know: such an item is shown as received and counted in unsupported_values; never read it as a CVE item.
+  - value: the item in one string: the CVE ID of a cve item, ecosystem/package_name of a package item, the CPE of a cpe item. It does not carry a package's namespace. It is null for an item_type this tool does not know: such an item keeps its item_type as received, has a null value, holds only the fields this tool knows, and is counted in unsupported_values; never read it as a CVE item.
   - the type's own fields as stored: ecosystem, package_name and namespace (when it has one) for a package item, cpe_normalized for a cpe item, cve_id for a cve item. These are this route's names: list_alert_events names a matched item's ID item_id and its CPE cpe.
   - created_at: when the item was added (RFC 3339, UTC).
 ` + continuationNote + `

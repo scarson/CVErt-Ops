@@ -631,6 +631,11 @@ func TestListResponsesHeldToTheirShape(t *testing.T) {
 		{"a resumed poll with nothing new and no cursor", events(resumed), `{"items":[]}`, false},
 		{"a resumed poll with nothing new and its cursor", events(resumed), `{"items":[],"next_cursor":"c1"}`, true},
 		{"a first poll that matches nothing, without a cursor", events(firstPoll), `{"items":[]}`, true},
+		// The cursor requirement is the ascending feed's: the last page of the descending
+		// order has entries and no cursor.
+		{"a descending last page with an entry and no cursor", events(&gen.ListAlertEventsParams{Order: ptr(gen.ListAlertEventsParamsOrderDesc)}),
+			`{"items":[` + alertEventJSON("") + `]}`, true},
+		{"a default-order last page with an entry and no cursor", events(nil), `{"items":[` + alertEventJSON("") + `]}`, true},
 		{"a package match without package_name", events(firstPoll),
 			page(alertEventJSON(eventMatchJSON(`,"item_type":"package","ecosystem":"npm"`))), false},
 		{"a package match without ecosystem", events(firstPoll),

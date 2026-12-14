@@ -14,9 +14,6 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
-	"sort"
-	"strings"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -171,39 +168,13 @@ func goldenPatchWhere(t *testing.T, caller, feedName, id string, key func(feed.C
 }
 
 func fetchNVDGolden(projectRoot string) ([]feed.CanonicalPatch, error) {
-	goldenDir := filepath.Join(projectRoot, "internal", "feed", "nvd", "testdata", "golden")
-	entries, err := os.ReadDir(goldenDir)
+	srv, err := newNVDGoldenServer(projectRoot)
 	if err != nil {
-		return nil, fmt.Errorf("NVD golden fixtures missing: %w", err)
+		return nil, err
 	}
-
-	var pages []string
-	for _, e := range entries {
-		if filepath.Ext(e.Name()) == ".json" {
-			pages = append(pages, filepath.Join(goldenDir, e.Name()))
-		}
-	}
-	sort.Strings(pages)
-
-	var requestCount atomic.Int64
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		idx := int(requestCount.Add(1)) - 1
-		if idx >= len(pages) {
-			http.Error(w, "no more pages", http.StatusNotFound)
-			return
-		}
-		data, err := os.ReadFile(pages[idx])
-		if err != nil {
-			http.Error(w, err.Error(), http.StatusInternalServerError)
-			return
-		}
-		w.Header().Set("Content-Type", "application/json")
-		w.Header().Set("Date", "Tue, 11 Mar 2026 10:00:00 GMT")
-		_, _ = w.Write(data)
-	}))
 	defer srv.Close()
 
-	client := NewFixtureClient("https://services.nvd.nist.gov", srv)
+	client := NewFixtureClient("https://services.nvd.nist.gov", srv.Server)
 
 	// The fetch makes one request, so the NVD limiter, faster with an API key,
 	// never waits. A key in the environment is read but never sent: fixtureTransport
@@ -216,25 +187,37 @@ func fetchNVDGolden(projectRoot string) ([]feed.CanonicalPatch, error) {
 		StartIndex:  0,
 	})
 
-	return fetchAllPatches(adapter, json.RawMessage(initialCursor))
+	return fetchGoldenChecked(srv, func() ([]feed.CanonicalPatch, error) {
+		return fetchAllPatches(adapter, json.RawMessage(initialCursor))
+	})
+}
+
+// fetchGoldenChecked runs fetch against srv, closes srv, and returns the fetch's
+// error joined with any request srv refused. The adapter's error comes first.
+// The refusals are kept even when the adapter fails, because an adapter's own
+// error need not name the path it requested, and an adapter that skips a 404
+// (Red Hat's details) would otherwise pass with a partial fetch.
+func fetchGoldenChecked(srv *GoldenFeedServer, fetch func() ([]feed.CanonicalPatch, error)) ([]feed.CanonicalPatch, error) {
+	patches, err := fetch()
+	srv.Close()
+	if err = errors.Join(err, srv.Unexpected()); err != nil {
+		return nil, err
+	}
+	return patches, nil
 }
 
 func fetchMITREGolden(projectRoot string) ([]feed.CanonicalPatch, error) {
-	goldenDir := filepath.Join(projectRoot, "internal", "feed", "mitre", "testdata", "golden")
-	zipData, err := os.ReadFile(filepath.Join(goldenDir, "cvelistV5.zip"))
+	srv, err := newMITREGoldenServer(projectRoot)
 	if err != nil {
-		return nil, fmt.Errorf("MITRE golden fixture missing: %w", err)
+		return nil, err
 	}
-
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("Content-Type", "application/zip")
-		_, _ = w.Write(zipData)
-	}))
 	defer srv.Close()
 
-	client := NewFixtureClient("https://github.com", srv)
+	client := NewFixtureClient("https://github.com", srv.Server)
 
-	return fetchAllPatches(mitre.New(client), nil)
+	return fetchGoldenChecked(srv, func() ([]feed.CanonicalPatch, error) {
+		return fetchAllPatches(mitre.New(client), nil)
+	})
 }
 
 func fetchGHSAGolden(projectRoot string) ([]feed.CanonicalPatch, error) {
@@ -297,99 +280,31 @@ func fetchKEVGolden(projectRoot string) ([]feed.CanonicalPatch, error) {
 }
 
 func fetchMSRCGolden(projectRoot string) ([]feed.CanonicalPatch, error) {
-	goldenDir := filepath.Join(projectRoot, "internal", "feed", "msrc", "testdata", "golden")
-
-	changesData, err := os.ReadFile(filepath.Join(goldenDir, "changes.csv"))
+	srv, err := newMSRCGoldenServer(projectRoot)
 	if err != nil {
-		return nil, fmt.Errorf("MSRC changes.csv fixture missing: %w", err)
+		return nil, err
 	}
-
-	csafDir := filepath.Join(goldenDir, "csaf")
-	csafEntries, err := os.ReadDir(csafDir)
-	if err != nil {
-		return nil, fmt.Errorf("MSRC CSAF fixtures missing: %w", err)
-	}
-
-	csafByName := make(map[string][]byte)
-	for _, e := range csafEntries {
-		if filepath.Ext(e.Name()) != ".json" {
-			continue
-		}
-		data, readErr := os.ReadFile(filepath.Join(csafDir, e.Name()))
-		if readErr != nil {
-			return nil, fmt.Errorf("read MSRC CSAF fixture %s: %w", e.Name(), readErr)
-		}
-		csafByName[e.Name()] = data
-	}
-
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		path := r.URL.Path
-
-		if strings.HasSuffix(path, "/changes.csv") {
-			w.Header().Set("Content-Type", "text/csv")
-			_, _ = w.Write(changesData)
-			return
-		}
-
-		if strings.HasSuffix(path, ".json") {
-			parts := strings.Split(path, "/")
-			filename := parts[len(parts)-1]
-			if data, ok := csafByName[filename]; ok {
-				w.Header().Set("Content-Type", "application/json")
-				_, _ = w.Write(data)
-				return
-			}
-		}
-
-		http.NotFound(w, r)
-	}))
 	defer srv.Close()
 
-	client := NewFixtureClient("https://msrc.microsoft.com", srv)
+	client := NewFixtureClient("https://msrc.microsoft.com", srv.Server)
 
-	return fetchAllPatches(msrc.New(client), nil)
+	return fetchGoldenChecked(srv, func() ([]feed.CanonicalPatch, error) {
+		return fetchAllPatches(msrc.New(client), nil)
+	})
 }
 
 func fetchRedHatGolden(projectRoot string) ([]feed.CanonicalPatch, error) {
-	goldenDir := filepath.Join(projectRoot, "internal", "feed", "redhat", "testdata", "golden")
-	listData, err := os.ReadFile(filepath.Join(goldenDir, "list.json"))
+	srv, err := newRedHatGoldenServer(projectRoot)
 	if err != nil {
-		return nil, fmt.Errorf("golden Red Hat fixture missing: %w", err)
+		return nil, err
 	}
-
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		path := r.URL.Path
-		if strings.HasSuffix(path, "/cve.json") {
-			_, _ = w.Write(listData)
-			return
-		}
-		if strings.Contains(path, "/cve/CVE-") {
-			parts := strings.Split(path, "/")
-			if len(parts) > 0 {
-				filename := parts[len(parts)-1]
-				cveID := strings.TrimSuffix(filename, ".json")
-				if strings.ContainsAny(cveID, "/\\") || strings.Contains(cveID, "..") {
-					http.NotFound(w, r)
-					return
-				}
-				detailPath := filepath.Join(goldenDir, "detail", cveID+".json")
-				data, err := os.ReadFile(detailPath) //nolint:gosec // G304: path validated above, reads from golden fixture directory
-				if err != nil {
-					http.NotFound(w, r)
-					return
-				}
-				_, _ = w.Write(data) //nolint:gosec // G705: test helper serves golden fixture data, not user input
-				return
-			}
-		}
-		http.NotFound(w, r)
-	}))
 	defer srv.Close()
 
-	client := NewFixtureClient("https://access.redhat.com", srv)
+	client := NewFixtureClient("https://access.redhat.com", srv.Server)
 
-	return fetchAllPatches(redhat.New(client), nil)
+	return fetchGoldenChecked(srv, func() ([]feed.CanonicalPatch, error) {
+		return fetchAllPatches(redhat.New(client), nil)
+	})
 }
 
 // errNoEPSSScores reports a golden EPSS apply after which no CVE has a score:

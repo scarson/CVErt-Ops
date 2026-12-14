@@ -68,7 +68,7 @@ jobs:
 
       # go vet for this package runs in Test: Other (go vet ./...).
       - name: test
-        run: go test -race -count=1 -timeout=1800s -run '${{ matrix.run-filter }}' ./internal/api/...
+        run: go test -race -count=1 -timeout=10m -run '${{ matrix.run-filter }}' ./internal/api/...
         env:
           TESTCONTAINERS_RYUK_DISABLED: "true"
 
@@ -94,7 +94,7 @@ jobs:
 
       # go vet for this package runs in Test: Other (go vet ./...).
       - name: test
-        run: go test -race -count=1 -timeout=1800s -run '${{ matrix.run-filter }}' ./internal/store/...
+        run: go test -race -count=1 -timeout=10m -run '${{ matrix.run-filter }}' ./internal/store/...
         env:
           TESTCONTAINERS_RYUK_DISABLED: "true"
 
@@ -130,7 +130,7 @@ jobs:
         # Ryuk disabled in CI — runners are ephemeral, no orphan risk.
         run: |
           packages=$(go list ./... | grep -v '/internal/api$\|/internal/store$')
-          go test -race -count=1 -timeout=900s $packages
+          go test -race -count=1 -timeout=10m $packages
         env:
           TESTCONTAINERS_RYUK_DISABLED: "true"
 

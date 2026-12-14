@@ -48,6 +48,8 @@ The session "Make orphan recovery track fan-out per event" is implementing a cha
 
 It does not change `internal/testutil`.
 
+**Update, 2026-12-14 about 07:52 UTC.** The implementation moved to a new session, "Implement alert fan-out recorded on the event" (branch `claude/alert-fanout-impl-7f13e9`), which started then; its design and plan merged as PR #348 (`dev/plans/2026-12-14-alert-fanout-recorded-on-event-plan.md`, section "Files this PR changes"). The claim above stands, and its list adds production files that a campaign unit might otherwise have touched: `internal/alert/evaluator.go`, `internal/notify/dispatcher.go` and `worker.go`, `internal/merge/pipeline.go`, `internal/store/alert_rule.go`, `notification_delivery.go` and `cve_snapshot.go`, and the store's query files. It announces its package runs to the orchestrator and sends one line when its PR merges.
+
 The session "CVErt Ops agent accessibility assessment" is fixing API contract defects. At 2026-12-14 07:12 UTC it had two open PRs to `dev`, and the general rule above applies to their files until each merges:
 
 - PR #331 (CVE search filter and version check): `internal/api/check_test.go`, `cves_test.go`, and `web/src/lib/api/schema.d.ts`.
@@ -58,6 +60,14 @@ Its reply (2026-12-14, about 07:16 UTC) lists the test files it expects to chang
 - `internal/api`: `watchlists_test.go`, `watchlists_replace_test.go`, `key_scope_integration_test.go`, `key_scope_inventory_test.go`, `audit_api_key_test.go`, `contract_test.go`, `openapi_security_test.go`, `openapi_test.go` (route data), `org_ratelimit_test.go`, `middleware_tier_test.go`, `whoami_test.go`. It will also add new test files to `internal/api`.
 - `internal/store`: possibly a new `watchlist_replace_test.go`.
 - `web`: only the generated `web/src/lib/api/schema.d.ts`. No Vitest spec file.
+
+Confirmed lists for its four open pull requests (2026-12-14, about 07:32 UTC), which replace the expected set above for those pull requests:
+
+- PR #331: `internal/api/check_test.go`, `cves_test.go`. **Merged at about 07:33 UTC (`1de302e9`); both files are released**, until the follow-up pull request below opens and takes `cves_test.go` again.
+- PR #332: `internal/api/alert_events_feed_test.go`, `alert_events_test.go`, `alert_list_params_test.go`, `alert_rules_dry_run_unsaved_test.go`, `alert_rules_test.go`, `dry_run_failure_test.go`; `internal/store/alert_event_feed_test.go` (comments only). **Merged at about 07:44 UTC (`9f3346d1`); released**, except `alert_events_feed_test.go`, `alert_events_test.go` and the store file, which the fan-out-per-event work still holds (list above).
+- PR #333: `internal/api/middleware_tier_test.go`, `org_ratelimit_test.go`, `whoami_test.go`. **Merged by 07:35 UTC; released.**
+- PR #335: `internal/api/watchlists_item_upkeep_test.go` (new), `key_scope_inventory_test.go` and `openapi_test.go` (one line each); `internal/store/alert_event_expand_test.go` (two lines); later additions: a new `internal/store/watchlist_conflict_test.go` and changes to `internal/store/watchlist_replace_test.go` or a new file beside it. Still open at 07:44 UTC.
+- One more pull request after those land ("contract follow-ups"): `internal/api` watchlist tests, `cves_test.go`, `ingest_test.go`, and `internal/store` watchlist tests. Its list follows when it opens.
 
 It plans no change to `internal/testutil` and will ask the orchestrator first if it needs one. Its pull requests change API behaviour that existing tests may assert (problem types on two version-check 503s and on cursor refusals, a date-only `date_to` that includes the whole day, 422 for `package_name` without `ecosystem`, refusal of unknown `last_match_state` and rule `status` values, 413 instead of 400 for an oversized JSON body). A failure in those areas after one of its merges is reported to the orchestrator, who passes it to that session.
 

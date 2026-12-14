@@ -298,6 +298,7 @@ func TestOpenAPISpec(t *testing.T) {
 		"/orgs/{org_id}/watchlists/{id}",
 		"/orgs/{org_id}/watchlists/{id}/items",
 		"/orgs/{org_id}/watchlists/{id}/items/{item_id}",
+		"/orgs/{org_id}/watchlists/{id}/cve-items",
 
 		// Spec-only: Alert Rules
 		"/orgs/{org_id}/alert-rules",

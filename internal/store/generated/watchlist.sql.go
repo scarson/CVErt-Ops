@@ -232,15 +232,18 @@ func (q *Queries) InsertWatchlistItems(ctx context.Context, arg InsertWatchlistI
 const listLiveWatchlistItems = `-- name: ListLiveWatchlistItems :many
 SELECT id, watchlist_id, org_id, item_type, ecosystem, package_name, namespace, cpe_normalized, created_at, deleted_at, cve_id FROM watchlist_items
 WHERE watchlist_id = $1 AND org_id = $2 AND deleted_at IS NULL
+  AND ($3::watchlist_item_type IS NULL OR item_type = $3::watchlist_item_type)
 `
 
 type ListLiveWatchlistItemsParams struct {
 	WatchlistID uuid.UUID
 	OrgID       uuid.UUID
+	ItemType    NullWatchlistItemType
 }
 
+// A null item_type lists every live item, otherwise only the live items of that type.
 func (q *Queries) ListLiveWatchlistItems(ctx context.Context, arg ListLiveWatchlistItemsParams) ([]WatchlistItem, error) {
-	rows, err := q.db.QueryContext(ctx, listLiveWatchlistItems, arg.WatchlistID, arg.OrgID)
+	rows, err := q.db.QueryContext(ctx, listLiveWatchlistItems, arg.WatchlistID, arg.OrgID, arg.ItemType)
 	if err != nil {
 		return nil, err
 	}
@@ -310,10 +313,11 @@ func (q *Queries) SoftDeleteWatchlist(ctx context.Context, arg SoftDeleteWatchli
 	return err
 }
 
-const softDeleteWatchlistItem = `-- name: SoftDeleteWatchlistItem :execrows
+const softDeleteWatchlistItem = `-- name: SoftDeleteWatchlistItem :one
 UPDATE watchlist_items
 SET deleted_at = now()
 WHERE id = $1 AND watchlist_id = $2 AND org_id = $3 AND deleted_at IS NULL
+RETURNING id, watchlist_id, org_id, item_type, ecosystem, package_name, namespace, cpe_normalized, created_at, deleted_at, cve_id
 `
 
 type SoftDeleteWatchlistItemParams struct {
@@ -322,12 +326,23 @@ type SoftDeleteWatchlistItemParams struct {
 	OrgID       uuid.UUID
 }
 
-func (q *Queries) SoftDeleteWatchlistItem(ctx context.Context, arg SoftDeleteWatchlistItemParams) (int64, error) {
-	result, err := q.db.ExecContext(ctx, softDeleteWatchlistItem, arg.ID, arg.WatchlistID, arg.OrgID)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected()
+func (q *Queries) SoftDeleteWatchlistItem(ctx context.Context, arg SoftDeleteWatchlistItemParams) (WatchlistItem, error) {
+	row := q.db.QueryRowContext(ctx, softDeleteWatchlistItem, arg.ID, arg.WatchlistID, arg.OrgID)
+	var i WatchlistItem
+	err := row.Scan(
+		&i.ID,
+		&i.WatchlistID,
+		&i.OrgID,
+		&i.ItemType,
+		&i.Ecosystem,
+		&i.PackageName,
+		&i.Namespace,
+		&i.CpeNormalized,
+		&i.CreatedAt,
+		&i.DeletedAt,
+		&i.CveID,
+	)
+	return i, err
 }
 
 const softDeleteWatchlistItemsByID = `-- name: SoftDeleteWatchlistItemsByID :exec

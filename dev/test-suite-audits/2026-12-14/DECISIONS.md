@@ -10,6 +10,16 @@ Items that the orchestrator and Astra could not agree on, proposed test deletion
 
 > **Standing instruction (Sam, 2026-12-14, about 07:20 UTC).** "I'm heading to bed so do not block on asking me things - collaborate with your collaborators and make sensible decisions and record them for later review." From this point the orchestrator decides the open items below with Astra and marks each "decided by the orchestrator, for Sam's review". Items that the brief reserves for Sam whatever happens stay open: a product-defect fix on a security, tenant-isolation, data-integrity or API-contract path that involves a real trade-off, and anything the orchestrator and Astra cannot agree on.
 
+### Part of the campaign cannot finish until the fan-out change merges (2026-12-14, for Sam's information)
+
+**What holds what.** The fan-out-per-event implementation (session "Implement alert fan-out recorded on the event", branch `claude/alert-fanout-impl-7f13e9`, plan `dev/plans/2026-12-14-alert-fanout-recorded-on-event-plan.md`) started at about 07:52 UTC. Its session said its PR is "many hours away, not tonight", and that you decide when it merges. Its file list (`CAMPAIGN.md` section 3) covers the large test files of `internal/alert` and `internal/notify`, nine test files in `internal/store`, and `internal/alert/evaluator.go`.
+
+**Campaign work that therefore waits past tonight:** the evaluator test seeding through the merge pipeline and the `t.Parallel` additions in `internal/alert` (up to about 20 s, and 62 raw-SQL fixture sites), the `internal/notify` client, receiver and log-capture units, the long-pole fixture in `internal/store`'s activation test, and the store tests in held files.
+
+**What was arranged so that less waits.** That session agreed that the three-test SMTP dial-timeout change in `internal/notify` (about 14 s) lands now, ahead of its later task that rewrites nearby tests. It was asked whether the candidate-cap change you approved (114 s) may land between two of its tasks. Its answer (about 07:55 UTC): yes if the change is on `dev` before its third task starts, expected one to two hours later, because that task adds a function in `internal/alert/evaluator.go` that calls the same query functions; after that point the change would conflict and must wait for the whole PR. The cap change was therefore moved to the front of the alert session's queue, with every acceptance criterion unchanged. The orchestrator merges it only after that session confirms its third task has not started. If the window is missed, the change waits and only a rebase is lost.
+
+**For you.** When the fan-out PR merges, the held units can be assigned from `FINDINGS.md` section 6. The child sessions keep their context for that; if they are gone, the inventories and this log are enough to restart each unit.
+
 ### Codex turns at once: the orchestrator and Astra disagree on how to count your cap (2026-12-14, open, needs Sam)
 
 **Your rule.** "Keep this campaign to at most eight concurrent agents (Claude sessions plus Codex turns in flight)."
@@ -21,6 +31,34 @@ Items that the orchestrator and Astra could not agree on, proposed test deletion
 **Cost.** Each fix unit needs a plan review and up to three PR review rounds, so two slots limit how many PRs can land overnight.
 
 **Needed from Sam.** Whether a session that is only waiting on its own Codex turn counts toward the eight. If it does not, the limit goes to four turns with the same atomic reservation.
+
+### Small items from the store and feed inventories (2026-12-14, open, needs Sam)
+
+None is started and nothing waits on them.
+
+- **Three tests that always skip.** `internal/feed/epss/apply_integration_test.go` holds three stubs that call `t.Skip` unconditionally, named for the invalid-gzip and model-version-change branches (`inventory-internal-feed.md`, finding SD-55). Options: write the real tests and remove the stubs, or delete the stubs. A deletion is yours to approve; recommended: real tests.
+- **Five public store methods with no production caller** (`inventory-internal-store.md`, section 6 table, finding SD-8). Delete them or test them; deleting is a production change.
+- **A logger on `worker.Pool`** (row 4 of the production-changes table below).
+
+### Golden feed tests without the real rate-limit wait (2026-12-14, decided by the orchestrator, for Sam's review)
+
+**What was found.** The golden tests of `internal/feed/redhat` and `internal/feed/msrc` spend 5.0 s and 4.0 s waiting on the adapters' production rate limiters (500 ms and 1 s per request), which is nearly all of each package's time (`inventory-internal-feed.md`, findings SD-50 and SD-51). The `store-data` session proposed giving those tests an adapter with an unlimited limiter through a package-internal `export_test.go`, and left it for you because your brief protects the golden tests.
+
+**Decision.** Approved, with a condition. Your rule is that golden tests are never deleted or skipped and their captured fixtures are never hand-edited; this change does neither, and no assertion changes. What it does remove is incidental: today the golden tests also happen to run with the production limiter. So the PR adds, per adapter, a unit test that pins the interval and burst of the limiter that `New` builds, which keeps that check on purpose instead of by accident. No production file changes.
+
+**Alternative.** Leave the waits: 9 s per run, for coverage nobody chose.
+
+### A documented rule and 175 call sites disagree: raw-SQL CVE rows in tests (2026-12-14, open, needs Sam)
+
+**The rule.** `CLAUDE.md`, "Test data seeding": "Do NOT seed CVE test data with raw SQL inserts", because a raw insert skips `material_hash`, the child tables and the search index (`dev/testing-pitfalls.md` section 7).
+
+**What exists.** 175 calls insert CVE rows with raw SQL: 125 calls to `testutil.SeedTestCVE` (`internal/testutil/seed.go:31`), a shared helper that itself does a raw insert, and 50 calls to `internal/alert`'s own `insertCVE` helpers. Evidence: `inventory-internal-testutil.md`, finding INFRA-9; `inventory-internal-alert.md`, finding AN-5.
+
+**The choice.** (a) Amend the rule to allow `SeedTestCVE` where a test needs a minimal row and reads no child table, hash or search row; or (b) keep the rule and migrate the callers to hand-built patches through `merge.Ingest`, which is a large change across many packages and slower per row.
+
+**What the campaign does meanwhile.** It converts the `internal/alert` evaluator tests (finding AN-5), because those tests exercise code that will read child tables and the made-up hashes are a known gap. It does not touch the 125 `SeedTestCVE` callers.
+
+**Needed from Sam.** (a) or (b) for `SeedTestCVE`.
 
 ### Production changes: Astra's answer and what was decided (2026-12-14, for Sam's review)
 
@@ -99,6 +137,8 @@ Evidence: `inventory-internal-alert.md` (finding AN-2), `inventory-cmd-cvert-ops
 **Needed from Sam.** Delete, or keep.
 
 **Ruling (Sam, 2026-12-14, about 07:10 UTC).** Delete both components. The web session removes each component with its spec in one PR of its own, which names the 19 removed tests and shows that nothing else imports either file. The suite's Vitest count goes from 696 to 677 for this reason and no other.
+
+**Done.** PR #343, merged at 07:40 UTC on 2026-12-14: both components and both specs deleted, the 19 removed test titles listed by name in the PR body, a whole-suite case comparison showing exactly those 19 removed and nothing else changed, `npm run lint`, `type-check` and `build` clean. The one living-document citation, a sentence in `PLAN.md`'s list of frontend features not yet built, saying the view existed without a route, was removed by the orchestrator.
 
 ### Product defect: two dialogs show "validation failed" without the field message (2026-12-14, fix planned)
 

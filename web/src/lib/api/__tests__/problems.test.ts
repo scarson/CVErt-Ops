@@ -1,5 +1,6 @@
 // ABOUTME: Tests for RFC 9457 problem helpers.
 // ABOUTME: Verifies problem type and detail extraction from API client errors.
+// @vitest-environment node
 
 import { describe, it, expect } from 'vitest'
 import { problemDetail, problemType, PROBLEM_INVALID_CODE } from '../problems'

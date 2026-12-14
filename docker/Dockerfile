@@ -29,13 +29,16 @@ RUN --mount=type=cache,target=/root/.cache/go-build \
 # Copy source and build a fully-static binary (no CGO, no libc dependency).
 # -trimpath: remove local file-system paths from the binary.
 # -s -w: strip symbol table and DWARF, reducing binary size ~30%.
+# -X main.version: the build version that GET /api/v1/whoami and
+# /api/v1/admin/version report; pass it with --build-arg VERSION=<version>.
 COPY . .
 COPY --from=frontend /web/dist ./web/dist
+ARG VERSION=dev
 RUN --mount=type=cache,target=/root/.cache/go-build \
     --mount=type=cache,target=/go/pkg/mod \
     CGO_ENABLED=0 GOOS=linux go build \
         -trimpath \
-        -ldflags="-s -w" \
+        -ldflags="-s -w -X 'main.version=${VERSION}'" \
         -o /cvert-ops \
         ./cmd/cvert-ops
 

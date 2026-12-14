@@ -549,6 +549,15 @@ func TestLookupAPIKeyIdentity(t *testing.T) {
 		id, err := f.api.lookupAPIKeyIdentity(k.ctx)
 		assertFound(t, k, wantFound{name: "Empty Role Key", keyRole: "", keyScope: "full", memberRole: "admin", role: RoleAdmin}, id, err)
 	})
+	t.Run("found, stored membership role unknown", func(t *testing.T) {
+		k := newKey(t, "Unknown Member Role", "admin", "admin", "full")
+		if _, err := f.db.DB().ExecContext(ctx,
+			`UPDATE org_members SET role = 'superuser' WHERE org_id = $1 AND user_id = $2`, k.orgID, k.userID); err != nil {
+			t.Fatalf("set member role: %v", err)
+		}
+		id, err := f.api.lookupAPIKeyIdentity(k.ctx)
+		assertFound(t, k, wantFound{name: "Unknown Member Role", keyRole: "admin", keyScope: "full", memberRole: "superuser", role: RoleViewer}, id, err)
+	})
 	t.Run("found, org suspended", func(t *testing.T) {
 		k := newKey(t, "Suspended Org", "admin", "member", "full")
 		suspend := true

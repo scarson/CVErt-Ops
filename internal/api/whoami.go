@@ -111,7 +111,7 @@ func (srv *Server) lookupAPIKeyIdentity(ctx context.Context) (*apiKeyIdentity, e
 
 	membership, err := srv.describeOrg(ctx, orgID, userID, keyRole)
 	if err != nil {
-		return nil, fmt.Errorf("describe org %s for API key %s: %w", orgID, keyID, err)
+		return nil, fmt.Errorf("describe API key org: %w", err)
 	}
 	if membership == nil {
 		return nil, errAPIKeyIdentityUnavailable
@@ -156,7 +156,10 @@ func (srv *Server) whoamiForAPIKey(w http.ResponseWriter, r *http.Request) {
 		writeProblem(w, http.StatusForbidden, "forbidden")
 		return
 	case err != nil:
-		slog.ErrorContext(ctx, "whoami: describe key org", "error", err)
+		// A failure comes after the context check, so the IDs are in the context.
+		orgID, _ := ctx.Value(ctxAPIKeyOrgID).(uuid.UUID)
+		keyID, _ := ctx.Value(ctxAPIKeyID).(uuid.UUID)
+		slog.ErrorContext(ctx, "whoami: describe key org", "org_id", orgID, "key_id", keyID, "error", err)
 		writeProblem(w, http.StatusInternalServerError, "internal error")
 		return
 	}

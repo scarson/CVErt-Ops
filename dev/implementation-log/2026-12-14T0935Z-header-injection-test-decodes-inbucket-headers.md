@@ -13,7 +13,7 @@
 
 ## Gotchas discovered
 
-- **go-mail encodes a CR or LF in the subject.** With `EmailSend`'s CR/LF stripping removed, go-mail sends the subject Q-encoded (`=?UTF-8?q?Normal_Subject=0D=0ABcc:_attacker@evil.com?=`), so no Bcc header appears and nothing reaches the attacker mailbox. The Bcc check and the empty-attacker-mailbox check therefore both pass without the sanitiser. Only the new Subject-value assertion catches its removal.
+- **go-mail encodes a CR or LF in the subject.** With `EmailSend`'s CR/LF stripping removed, go-mail sends the subject Q-encoded (`=?UTF-8?q?Normal_Subject=0D=0ABcc:_attacker@evil.com?=`), so no Bcc header appears and the Bcc check passes. The sanitiser's removal is caught by the new Subject-value assertion and by the existing CR check on the decoded subject (`msg.Subject` still holds "\r\n"). That was shown in a second run of the break with the Subject check made non-fatal for the run, because `require.Equal` stops the test, so in the first run the later checks never ran. The CR check is itself fatal, so the attacker-mailbox check did not run in either.
 
 ## Quality checks
 
@@ -22,6 +22,6 @@ Logs are in `C:\Users\Sam\.local\state\cvert-test-audit\2026-12-14\runs\alert-no
 - **The claim, proved red:** the new non-empty assertion with the old `headers` tag failed with "Should NOT be empty, but was map[]" (`20261214T092756Z-email-headers-red.jsonl`).
 - **Tests:** the four `TestEmailSend_*` tests PASS before on dev `db792d41` (`...092948Z-email-before`) and after (`...092847Z-email-after`). `diff-cases`: SAME.
 - **Break tests** (each restored with `git checkout`):
-  - subject sanitising removed: red on the Subject value only (`...email-break-bcc`), for the reason under Gotchas;
+  - subject sanitising removed: red on the Subject value (`...092902Z-email-break-bcc`); rerun with that check non-fatal, red on the Subject value and on "subject must not contain CR", while the Bcc check passed (`...093339Z-email-break-bcc-nonfatal`). See Gotchas;
   - a `Bcc` header written directly (`m.SetGenHeader("Bcc", ...)`): red on "Bcc header must not appear" (`...email-break-bcc-header`). With the old tag this check read an empty map and could not fail.
 - **golangci-lint** `--allow-parallel-runners ./internal/notify/...`: 0 issues.

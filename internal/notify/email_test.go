@@ -78,7 +78,8 @@ func TestEmailSend_SubjectHeaderInjection(t *testing.T) {
 		Port: smtp.Port,
 		From: "test@cvert-ops.local",
 	}
-	// Subject with injected headers — should be stripped, not cause error.
+	// A subject carrying an injected header line: EmailSend strips its CR and LF, so the
+	// injected text stays in the subject instead of becoming a header, and it is no error.
 	err := notify.EmailSend(context.Background(), cfg,
 		[]string{"victim@example.com"},
 		"Normal Subject\r\nBcc: attacker@evil.com",

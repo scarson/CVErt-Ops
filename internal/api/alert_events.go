@@ -17,14 +17,14 @@ import (
 )
 
 type alertEventEntry struct {
-	ID               string `json:"id"`
-	RuleID           string `json:"rule_id"`
+	ID               string `json:"id" format:"uuid"`
+	RuleID           string `json:"rule_id" format:"uuid"`
 	CveID            string `json:"cve_id"`
 	MaterialHash     string `json:"material_hash"`
 	LastMatchState   bool   `json:"last_match_state"`
 	SuppressDelivery bool   `json:"suppress_delivery"`
-	FirstFiredAt     string `json:"first_fired_at"`
-	LastFiredAt      string `json:"last_fired_at"`
+	FirstFiredAt     string `json:"first_fired_at" format:"date-time"`
+	LastFiredAt      string `json:"last_fired_at" format:"date-time"`
 	TimesFired       int32  `json:"times_fired"`
 
 	CVE  *AlertEventCVEContext  `json:"cve,omitempty" doc:"With expand=cve: the CVE's fields as held now. Absent when the CVE is not in the corpus."`

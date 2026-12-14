@@ -64,13 +64,13 @@ type patchWatchlistBody struct {
 }
 
 type watchlistEntry struct {
-	ID          string  `json:"id"`
+	ID          string  `json:"id" format:"uuid"`
 	Name        string  `json:"name"`
 	Description *string `json:"description,omitzero" nullable:"false"`
-	GroupID     *string `json:"group_id,omitzero" nullable:"false"`
+	GroupID     *string `json:"group_id,omitzero" nullable:"false" format:"uuid"`
 	ItemCount   int64   `json:"item_count"`
-	CreatedAt   string  `json:"created_at"`
-	UpdatedAt   string  `json:"updated_at"`
+	CreatedAt   string  `json:"created_at" format:"date-time"`
+	UpdatedAt   string  `json:"updated_at" format:"date-time"`
 }
 
 // createWatchlistItemBody fields beyond item_type apply to one item type each:
@@ -86,14 +86,14 @@ type createWatchlistItemBody struct {
 }
 
 type watchlistItemEntry struct {
-	ID            string  `json:"id"`
+	ID            string  `json:"id" format:"uuid"`
 	ItemType      string  `json:"item_type" enum:"package,cpe,cve"`
 	Ecosystem     *string `json:"ecosystem,omitzero" nullable:"false"`
 	PackageName   *string `json:"package_name,omitzero" nullable:"false"`
 	Namespace     *string `json:"namespace,omitzero" nullable:"false"`
 	CpeNormalized *string `json:"cpe_normalized,omitzero" nullable:"false"`
 	CveID         *string `json:"cve_id,omitzero" nullable:"false"`
-	CreatedAt     string  `json:"created_at"`
+	CreatedAt     string  `json:"created_at" format:"date-time"`
 }
 
 type replaceWatchlistItemsBody struct {

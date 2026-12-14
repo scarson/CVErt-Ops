@@ -52,16 +52,16 @@ type patchAlertRuleBody struct {
 }
 
 type alertRuleEntry struct {
-	ID               string          `json:"id"`
+	ID               string          `json:"id" format:"uuid"`
 	Name             string          `json:"name"`
-	Logic            string          `json:"logic"`
+	Logic            string          `json:"logic" enum:"and,or"`
 	Conditions       json.RawMessage `json:"conditions"`
-	WatchlistIDs     []string        `json:"watchlist_ids"`
+	WatchlistIDs     []string        `json:"watchlist_ids" format:"uuid"`
 	HasEPSSCondition bool            `json:"has_epss_condition"`
 	IsEPSSOnly       bool            `json:"is_epss_only"`
-	Status           string          `json:"status"`
-	CreatedAt        string          `json:"created_at"`
-	UpdatedAt        string          `json:"updated_at"`
+	Status           string          `json:"status" enum:"draft,activating,active,error,disabled"`
+	CreatedAt        string          `json:"created_at" format:"date-time"`
+	UpdatedAt        string          `json:"updated_at" format:"date-time"`
 }
 
 type alertRuleCursor struct {
@@ -87,7 +87,7 @@ type dslErrorEntry struct {
 	Index    int    `json:"index"`
 	Field    string `json:"field"`
 	Message  string `json:"message"`
-	Severity string `json:"severity"`
+	Severity string `json:"severity" enum:"error,warning"`
 }
 
 // ── Mapping helpers ───────────────────────────────────────────────────────────

@@ -79,9 +79,9 @@ func registerCVERoutes(api huma.API, srv *Server) {
 type CVEItem struct {
 	CVEID              string   `json:"cve_id"`
 	Status             *string  `json:"status,omitzero" nullable:"false"`
-	DatePublished      *string  `json:"date_published,omitzero" nullable:"false"` // RFC3339
-	DateModified       string   `json:"date_modified"`                            // RFC3339
-	DateFirstSeen      string   `json:"date_first_seen"`                          // RFC3339
+	DatePublished      *string  `json:"date_published,omitzero" nullable:"false" format:"date-time"` // RFC3339
+	DateModified       string   `json:"date_modified" format:"date-time"`                            // RFC3339
+	DateFirstSeen      string   `json:"date_first_seen" format:"date-time"`                          // RFC3339
 	DescriptionPrimary *string  `json:"description_primary,omitzero" nullable:"false"`
 	Severity           *string  `json:"severity,omitzero" nullable:"false"`
 	CVSSv3Score        *float64 `json:"cvss_v3_score,omitempty"`
@@ -173,9 +173,9 @@ type CVESourceResponse struct {
 	SourceName         string          `json:"source_name"`
 	SourceID           *string         `json:"source_id,omitzero" nullable:"false"`
 	NormalizedJSON     json.RawMessage `json:"normalized_json"`
-	SourceDateModified *string         `json:"source_date_modified,omitzero" nullable:"false"` // RFC3339
+	SourceDateModified *string         `json:"source_date_modified,omitzero" nullable:"false" format:"date-time"` // RFC3339
 	SourceURL          *string         `json:"source_url,omitzero" nullable:"false"`
-	IngestedAt         string          `json:"ingested_at"` // RFC3339
+	IngestedAt         string          `json:"ingested_at" format:"date-time"` // RFC3339
 }
 
 // cveListCursor is the internal JSON structure encoded in the opaque cursor string.

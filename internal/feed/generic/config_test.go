@@ -303,23 +303,17 @@ mapping:
   fields:
     cve_id: "id"
 `
-	if err := os.WriteFile(filepath.Join(dir, "good.yaml"), []byte(validYAML), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "good.yaml"), []byte(validYAML), 0o600))
 
 	// Invalid config (missing required fields)
 	invalidYAML := `
 url: "https://example.com/feed"
 format: json
 `
-	if err := os.WriteFile(filepath.Join(dir, "bad.yml"), []byte(invalidYAML), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "bad.yml"), []byte(invalidYAML), 0o600))
 
 	// Non-YAML file (should be ignored)
-	if err := os.WriteFile(filepath.Join(dir, "readme.txt"), []byte("not yaml"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "readme.txt"), []byte("not yaml"), 0o600))
 
 	configs, errs := LoadDir(dir)
 	assert.Len(t, configs, 1)
@@ -355,9 +349,7 @@ mapping:
   fields:
     cve_id: "id"
 `
-	if err := os.WriteFile(filepath.Join(dir, "feed.yaml"), []byte(validYAML), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "feed.yaml"), []byte(validYAML), 0o600))
 
 	loader := NewLoader(dir)
 	configs, errs := loader.Rescan()

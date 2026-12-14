@@ -4,6 +4,7 @@ package testutil
 
 import (
 	"context"
+	"database/sql"
 	"strings"
 	"testing"
 	"time"
@@ -86,6 +87,34 @@ func TestNewTestDB_DropsDatabaseAtCleanup(t *testing.T) {
 	}
 	if exists {
 		t.Errorf("database %q still exists after its test finished; want it dropped", name)
+	}
+}
+
+// TestNewTestDB_ClosesStoreHandlesAtCleanup verifies both stores' *sql.DB
+// handles are closed when their test ends. Closing the pools alone does not
+// close them, and each keeps a connection-opener goroutine until it is closed.
+func TestNewTestDB_ClosesStoreHandlesAtCleanup(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+
+	var handles = map[string]*sql.DB{}
+	ran := t.Run("owner", func(t *testing.T) {
+		db := NewTestDB(t)
+		handles["superuser"], handles["app-role"] = db.DB(), db.AppStore.DB()
+		for role, h := range handles {
+			if err := h.PingContext(ctx); err != nil {
+				t.Fatalf("ping %s handle during the test: %v", role, err)
+			}
+		}
+	})
+	if !ran || handles["superuser"] == nil || handles["app-role"] == nil {
+		t.Fatal("the owner subtest did not run to the end; nothing to check")
+	}
+
+	for _, role := range []string{"superuser", "app-role"} {
+		if err := handles[role].PingContext(ctx); err == nil || err.Error() != "sql: database is closed" {
+			t.Errorf("ping %s handle after its test = %v, want sql: database is closed", role, err)
+		}
 	}
 }
 

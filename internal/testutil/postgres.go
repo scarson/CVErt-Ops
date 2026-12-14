@@ -214,9 +214,23 @@ func cloneDB(t *testing.T, c *cluster, template string) *TestDB {
 	}
 	t.Cleanup(appPool.Close)
 
+	// store.New opens a *sql.DB over each pool, which closing the pool does not
+	// close; each keeps a connection-opener goroutine until Close. Registered
+	// after the pool cleanups, so the whole cleanup runs: both handles, the
+	// app-role pool, the superuser pool, then the database drop.
+	superStore, appStore := store.New(pool), store.New(appPool)
+	t.Cleanup(func() {
+		if err := superStore.DB().Close(); err != nil {
+			t.Errorf("close superuser database handle: %v", err)
+		}
+		if err := appStore.DB().Close(); err != nil {
+			t.Errorf("close app-role database handle: %v", err)
+		}
+	})
+
 	return &TestDB{
-		Store:    store.New(pool),
-		AppStore: store.New(appPool),
+		Store:    superStore,
+		AppStore: appStore,
 		URL:      dbURL.String(),
 		AppURL:   appURL.String(),
 	}

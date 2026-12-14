@@ -100,7 +100,7 @@ notes and commit messages.
 <!-- Plan review and Overall are the only lines above the table. New content goes
      in the Deviations / Discoveries subsections below it — never above the table. -->
 
-**Plan review:** ⬜ NOT RUN
+**Plan review:** ✅ COMPLETED 2026-12-14 — 1 round by the area's Astra collaborator (`codex-collab` `cvert-testaudit-store-data`, turn 19, STATUS OK), plan and diff together; no correctness findings, one wording correction applied. `plan-review-cycle` was not run: CAMPAIGN.md section 11 forbids starting Claude subagents and section 8 names Astra as the plan reviewer.
 **Overall:** 1/2 phases shipped; phase 2 in progress (PR to `dev`).
 
 | Phase | Status | Ship SHA(s) | Notes |
@@ -120,7 +120,7 @@ notes and commit messages.
 
 - `ingestPatch`: 44 calls, in `check_test.go`, `check_below_test.go`, `cve_version_ranges_test.go` and the held `alert_event_activation_test.go` and `alert_rule_test.go`. It keeps its signature (its callers include held files) and its body calls `tdb.MustIngest(t, context.Background(), patch, source)`. The `merge` import of `check_test.go` became unused and is removed.
 - `ingestBareCVE`: builds the patch itself, so it stays; its body calls `tdb.MustIngest(t, ctx, ..., merge.SourceNVD)`.
-- `ingestFixStatusPatch`: the same arguments as `MustIngest` in the same order, all 10 calls in `fix_status_test.go` (unheld), so the calls use `tdb.MustIngest(t, context.Background(), patch, source)` and the helper is deleted.
+- `ingestFixStatusPatch(t, tdb, patch, source)`: the patch and source in `MustIngest`'s order, with the store as an argument and `context.Background()` inside, all 10 calls in `fix_status_test.go` (unheld), so the calls use `tdb.MustIngest(t, context.Background(), patch, source)` and the helper is deleted.
 - No caller is inside a goroutine.
 
 ## Phase 2 — Verification and PR

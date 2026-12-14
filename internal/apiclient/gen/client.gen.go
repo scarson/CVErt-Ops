@@ -2236,7 +2236,7 @@ type ClientInterface interface {
 
 	// CheckComponentsWithBody Check component versions against known advisories
 	//
-	// For each listed component version, says which advisories affect it, which range matched, and the lowest version the advisory data no longer reports as affected. Takes 1 to 500 items within the 1 MiB request limit, and reads only the global CVE corpus. An item that cannot be read is answered with status invalid, and the others are still answered. Only not_affected clears a version: it means the version is not in any analysed or CNA-named advisory held. unresolved means no advisory was established as affected and the data leaves some unresolved; cannot_evaluate means the check could not be completed for the item; no_advisory_found means no matching advisory was found, not that the component is safe. A request that fails is answered with nothing partial. Three failure conditions carry a machine-readable problem type; other validation and operational failures (such as 400, 413, a 422 for an empty or oversized items list, and 500) have no type. The three are: 422 urn:cvert:error:candidate_limit_exceeded when the request reads more candidate rows, or more bytes of row data, than one request may (split the items over several requests); 503 urn:cvert:error:check_busy when every check slot is in use, with a Retry-After header (retry after that many seconds); and 503 urn:cvert:error:check_time_limit when the check did not finish within its time limit, at most 30 seconds (retry, or split the items over several requests). Item values are not stored or logged.
+	// For each listed component version, says which advisories affect it, which range matched, and the lowest version the advisory data no longer reports as affected. Takes 1 to 500 items within the 1 MiB request limit, and reads only the global CVE corpus. An item that cannot be read is answered with status invalid, and the others are still answered. Only not_affected clears a version: it means the version is not in any analysed or CNA-named advisory held. unresolved means no advisory was established as affected and the data leaves some unresolved; cannot_evaluate means the check could not be completed for the item; no_advisory_found means no matching advisory was found, not that the component is safe. Each item has exactly one of three forms: purl alone (with the version in the purl); ecosystem, name and version; or cpe, with version, which may be omitted when the CPE's own version component holds it. A bad item is answered in one of three ways. A body that is not valid JSON, or a member of the wrong JSON type, refuses the whole request with 400. An unknown member, in the body or in an item, refuses the whole request with 422 at its location. An item that decodes but is not a valid component (no form, two forms, a value too long, an unknown ecosystem, a missing version) is answered in the 200 with that item's status invalid and an error code, and the other items are answered. A request that fails is answered with nothing partial. Of the failures the check itself answers, three carry a machine-readable problem type; its other validation and operational failures (such as 400, 413, a 422 for an empty or oversized items list, and 500) have no type. The middleware in front of every org route adds typed refusals of its own, such as 403 urn:cvert:error:org_suspended and 429 urn:cvert:error:rate_limited; the declared responses list them. The three check types are: 422 urn:cvert:error:candidate_limit_exceeded when the request reads more candidate rows, or more bytes of row data, than one request may (split the items over several requests); 503 urn:cvert:error:check_busy when every check slot is in use, with a Retry-After header (retry after that many seconds); and 503 urn:cvert:error:check_time_limit when the check did not finish within its time limit, at most 30 seconds, or the request was cancelled (split the items over several requests: the same request sent again can run past the limit again). Item values are not stored or logged.
 	//
 	// Takes any type of body and a specified content type.
 	//
@@ -2245,7 +2245,7 @@ type ClientInterface interface {
 
 	// CheckComponents Check component versions against known advisories
 	//
-	// For each listed component version, says which advisories affect it, which range matched, and the lowest version the advisory data no longer reports as affected. Takes 1 to 500 items within the 1 MiB request limit, and reads only the global CVE corpus. An item that cannot be read is answered with status invalid, and the others are still answered. Only not_affected clears a version: it means the version is not in any analysed or CNA-named advisory held. unresolved means no advisory was established as affected and the data leaves some unresolved; cannot_evaluate means the check could not be completed for the item; no_advisory_found means no matching advisory was found, not that the component is safe. A request that fails is answered with nothing partial. Three failure conditions carry a machine-readable problem type; other validation and operational failures (such as 400, 413, a 422 for an empty or oversized items list, and 500) have no type. The three are: 422 urn:cvert:error:candidate_limit_exceeded when the request reads more candidate rows, or more bytes of row data, than one request may (split the items over several requests); 503 urn:cvert:error:check_busy when every check slot is in use, with a Retry-After header (retry after that many seconds); and 503 urn:cvert:error:check_time_limit when the check did not finish within its time limit, at most 30 seconds (retry, or split the items over several requests). Item values are not stored or logged.
+	// For each listed component version, says which advisories affect it, which range matched, and the lowest version the advisory data no longer reports as affected. Takes 1 to 500 items within the 1 MiB request limit, and reads only the global CVE corpus. An item that cannot be read is answered with status invalid, and the others are still answered. Only not_affected clears a version: it means the version is not in any analysed or CNA-named advisory held. unresolved means no advisory was established as affected and the data leaves some unresolved; cannot_evaluate means the check could not be completed for the item; no_advisory_found means no matching advisory was found, not that the component is safe. Each item has exactly one of three forms: purl alone (with the version in the purl); ecosystem, name and version; or cpe, with version, which may be omitted when the CPE's own version component holds it. A bad item is answered in one of three ways. A body that is not valid JSON, or a member of the wrong JSON type, refuses the whole request with 400. An unknown member, in the body or in an item, refuses the whole request with 422 at its location. An item that decodes but is not a valid component (no form, two forms, a value too long, an unknown ecosystem, a missing version) is answered in the 200 with that item's status invalid and an error code, and the other items are answered. A request that fails is answered with nothing partial. Of the failures the check itself answers, three carry a machine-readable problem type; its other validation and operational failures (such as 400, 413, a 422 for an empty or oversized items list, and 500) have no type. The middleware in front of every org route adds typed refusals of its own, such as 403 urn:cvert:error:org_suspended and 429 urn:cvert:error:rate_limited; the declared responses list them. The three check types are: 422 urn:cvert:error:candidate_limit_exceeded when the request reads more candidate rows, or more bytes of row data, than one request may (split the items over several requests); 503 urn:cvert:error:check_busy when every check slot is in use, with a Retry-After header (retry after that many seconds); and 503 urn:cvert:error:check_time_limit when the check did not finish within its time limit, at most 30 seconds, or the request was cancelled (split the items over several requests: the same request sent again can run past the limit again). Item values are not stored or logged.
 	//
 	// Takes a body of the `application/json` content type.
 	//
@@ -2264,7 +2264,7 @@ type ClientInterface interface {
 
 	// ReplaceWatchlistCveItemsWithBody Replace the CVE items in a watchlist
 	//
-	// Makes the watchlist's CVE items exactly the CVE IDs in the request, in one transaction, and returns how many CVE items were added, removed and left unchanged. It replaces every CVE item on the watchlist, including ones added by hand or by another writer. Package and CPE items are not changed. An empty cve_ids array removes every CVE item; a missing or null cve_ids is refused. IDs are validated as for a single cve item and stored in upper case; an ID that appears more than once counts once, and one invalid ID refuses the whole request. Repeating a request converges on the same list, and the counts describe only that request: a second run of the same request reports every item unchanged. Takes at most 10000 IDs within the 1 MiB request limit. Rules bound to the watchlist stay active and are not re-activated: they consider added CVE items at their next evaluation run, under the ordinary event deduplication and delivery rules: a CVE that already has an open event for a rule at the same material hash does not fire again; once its material hash changes, a CVE that still matches gets another event while the first stays open.
+	// Makes the watchlist's CVE items exactly the CVE IDs in the request, in one transaction, and returns how many CVE items were added, removed and left unchanged. It replaces every CVE item on the watchlist, including ones added by hand or by another writer. Package and CPE items are not changed. An empty cve_ids array removes every CVE item; a missing or null cve_ids is refused. IDs are validated as for a single cve item and stored in upper case; an ID that appears more than once counts once, and one invalid ID refuses the whole request. Repeating a request converges on the same list, and the counts describe only that request: a second run of the same request reports every item unchanged. Takes at most 10000 IDs within the 1 MiB request limit. Rules bound to the watchlist stay active and are not re-activated: they consider added CVE items at their next evaluation run, under the ordinary event deduplication and delivery rules: a CVE that already has an open event for a rule at the same material hash does not fire again; once its material hash changes, a CVE that still matches gets another event while the first stays open. Adding or removing a package or CPE item starts no scan of the CVEs already in the corpus and resolves no event at once: an existing CVE is evaluated against the changed list only when some other path selects it (the CVE changes, or it falls inside the two-minute window the batch and EPSS scans re-read behind their cursors).
 	//
 	// Takes any type of body and a specified content type.
 	//
@@ -2273,7 +2273,7 @@ type ClientInterface interface {
 
 	// ReplaceWatchlistCveItems Replace the CVE items in a watchlist
 	//
-	// Makes the watchlist's CVE items exactly the CVE IDs in the request, in one transaction, and returns how many CVE items were added, removed and left unchanged. It replaces every CVE item on the watchlist, including ones added by hand or by another writer. Package and CPE items are not changed. An empty cve_ids array removes every CVE item; a missing or null cve_ids is refused. IDs are validated as for a single cve item and stored in upper case; an ID that appears more than once counts once, and one invalid ID refuses the whole request. Repeating a request converges on the same list, and the counts describe only that request: a second run of the same request reports every item unchanged. Takes at most 10000 IDs within the 1 MiB request limit. Rules bound to the watchlist stay active and are not re-activated: they consider added CVE items at their next evaluation run, under the ordinary event deduplication and delivery rules: a CVE that already has an open event for a rule at the same material hash does not fire again; once its material hash changes, a CVE that still matches gets another event while the first stays open.
+	// Makes the watchlist's CVE items exactly the CVE IDs in the request, in one transaction, and returns how many CVE items were added, removed and left unchanged. It replaces every CVE item on the watchlist, including ones added by hand or by another writer. Package and CPE items are not changed. An empty cve_ids array removes every CVE item; a missing or null cve_ids is refused. IDs are validated as for a single cve item and stored in upper case; an ID that appears more than once counts once, and one invalid ID refuses the whole request. Repeating a request converges on the same list, and the counts describe only that request: a second run of the same request reports every item unchanged. Takes at most 10000 IDs within the 1 MiB request limit. Rules bound to the watchlist stay active and are not re-activated: they consider added CVE items at their next evaluation run, under the ordinary event deduplication and delivery rules: a CVE that already has an open event for a rule at the same material hash does not fire again; once its material hash changes, a CVE that still matches gets another event while the first stays open. Adding or removing a package or CPE item starts no scan of the CVEs already in the corpus and resolves no event at once: an existing CVE is evaluated against the changed list only when some other path selects it (the CVE changes, or it falls inside the two-minute window the batch and EPSS scans re-read behind their cursors).
 	//
 	// Takes a body of the `application/json` content type.
 	//
@@ -2289,7 +2289,7 @@ type ClientInterface interface {
 
 	// CreateWatchlistItemWithBody Add an item to a watchlist
 	//
-	// Adds one item to the watchlist. Answers 409 with problem type urn:cvert:error:watchlist_item_exists when an identical item is already on the watchlist, so the caller can treat the item as present. A package already listed with a different namespace is a 409 without that type: the stored item is not the one requested. A field that applies to another item type (ecosystem, package_name and namespace to package, cpe_normalized to cpe, cve_id to cve) is refused with 422 at that field, such as body.package_name on a cve item. A field sent as JSON null counts as absent and is accepted; a field sent as any string, the empty string included, counts as sent.
+	// Adds one item to the watchlist. Answers 409 with problem type urn:cvert:error:watchlist_item_exists when an identical item is already on the watchlist, so the caller can treat the item as present. A package already listed with a different namespace is a 409 without that type: the stored item is not the one requested. A field that applies to another item type (ecosystem, package_name and namespace to package, cpe_normalized to cpe, cve_id to cve) is refused with 422 at that field, such as body.package_name on a cve item. A field sent as JSON null counts as absent and is accepted; a field sent as any string, the empty string included, counts as sent. Fields by item_type, refused with 422 when missing or invalid: package needs ecosystem (an OSV ecosystem name) and package_name (1 to 255 characters, not blank), and takes namespace (at most 255 characters; the empty string means none, and one of only whitespace is refused); cpe needs cpe_normalized (starting with cpe:2.3:, at most 512 characters); cve needs cve_id (a CVE identifier such as CVE-2024-3094, at most 32 characters, stored in upper case). No text field may hold a NUL character. A package is unique on a watchlist by ecosystem and package_name, while an item's identity also includes the namespace: that is why the same package with another namespace is the 409 without a type. Rules bound to the watchlist stay active and are not re-activated: they consider added CVE items at their next evaluation run, under the ordinary event deduplication and delivery rules: a CVE that already has an open event for a rule at the same material hash does not fire again; once its material hash changes, a CVE that still matches gets another event while the first stays open. Adding or removing a package or CPE item starts no scan of the CVEs already in the corpus and resolves no event at once: an existing CVE is evaluated against the changed list only when some other path selects it (the CVE changes, or it falls inside the two-minute window the batch and EPSS scans re-read behind their cursors).
 	//
 	// Takes any type of body and a specified content type.
 	//
@@ -2298,7 +2298,7 @@ type ClientInterface interface {
 
 	// CreateWatchlistItem Add an item to a watchlist
 	//
-	// Adds one item to the watchlist. Answers 409 with problem type urn:cvert:error:watchlist_item_exists when an identical item is already on the watchlist, so the caller can treat the item as present. A package already listed with a different namespace is a 409 without that type: the stored item is not the one requested. A field that applies to another item type (ecosystem, package_name and namespace to package, cpe_normalized to cpe, cve_id to cve) is refused with 422 at that field, such as body.package_name on a cve item. A field sent as JSON null counts as absent and is accepted; a field sent as any string, the empty string included, counts as sent.
+	// Adds one item to the watchlist. Answers 409 with problem type urn:cvert:error:watchlist_item_exists when an identical item is already on the watchlist, so the caller can treat the item as present. A package already listed with a different namespace is a 409 without that type: the stored item is not the one requested. A field that applies to another item type (ecosystem, package_name and namespace to package, cpe_normalized to cpe, cve_id to cve) is refused with 422 at that field, such as body.package_name on a cve item. A field sent as JSON null counts as absent and is accepted; a field sent as any string, the empty string included, counts as sent. Fields by item_type, refused with 422 when missing or invalid: package needs ecosystem (an OSV ecosystem name) and package_name (1 to 255 characters, not blank), and takes namespace (at most 255 characters; the empty string means none, and one of only whitespace is refused); cpe needs cpe_normalized (starting with cpe:2.3:, at most 512 characters); cve needs cve_id (a CVE identifier such as CVE-2024-3094, at most 32 characters, stored in upper case). No text field may hold a NUL character. A package is unique on a watchlist by ecosystem and package_name, while an item's identity also includes the namespace: that is why the same package with another namespace is the 409 without a type. Rules bound to the watchlist stay active and are not re-activated: they consider added CVE items at their next evaluation run, under the ordinary event deduplication and delivery rules: a CVE that already has an open event for a rule at the same material hash does not fire again; once its material hash changes, a CVE that still matches gets another event while the first stays open. Adding or removing a package or CPE item starts no scan of the CVEs already in the corpus and resolves no event at once: an existing CVE is evaluated against the changed list only when some other path selects it (the CVE changes, or it falls inside the two-minute window the batch and EPSS scans re-read behind their cursors).
 	//
 	// Takes a body of the `application/json` content type.
 	//
@@ -2307,7 +2307,7 @@ type ClientInterface interface {
 
 	// ReplaceWatchlistItemsWithBody Replace all items in a watchlist
 	//
-	// Makes the watchlist hold exactly the items in the request, in one transaction, and returns how many were added, removed and left unchanged. Repeating a request changes nothing. Each item is validated as a single add validates it, and one invalid item refuses the whole request: a field that applies to another item type is refused with 422 at that field of the item, such as body.items[2].package_name on a cve item; JSON null counts as absent, while any string, the empty string included, counts as sent. Takes at most 10000 items within the 1 MiB request limit. Rules bound to the watchlist stay active and are not re-activated: they consider added CVE items at their next evaluation run, under the ordinary event deduplication and delivery rules: a CVE that already has an open event for a rule at the same material hash does not fire again; once its material hash changes, a CVE that still matches gets another event while the first stays open.
+	// Makes the watchlist hold exactly the items in the request, in one transaction, and returns how many were added, removed and left unchanged. Repeating a request changes nothing. Each item is validated as a single add validates it, and one invalid item refuses the whole request: a field that applies to another item type is refused with 422 at that field of the item, such as body.items[2].package_name on a cve item; JSON null counts as absent, while any string, the empty string included, counts as sent. Takes at most 10000 items within the 1 MiB request limit. Rules bound to the watchlist stay active and are not re-activated: they consider added CVE items at their next evaluation run, under the ordinary event deduplication and delivery rules: a CVE that already has an open event for a rule at the same material hash does not fire again; once its material hash changes, a CVE that still matches gets another event while the first stays open. Adding or removing a package or CPE item starts no scan of the CVEs already in the corpus and resolves no event at once: an existing CVE is evaluated against the changed list only when some other path selects it (the CVE changes, or it falls inside the two-minute window the batch and EPSS scans re-read behind their cursors).
 	//
 	// Takes any type of body and a specified content type.
 	//
@@ -2316,7 +2316,7 @@ type ClientInterface interface {
 
 	// ReplaceWatchlistItems Replace all items in a watchlist
 	//
-	// Makes the watchlist hold exactly the items in the request, in one transaction, and returns how many were added, removed and left unchanged. Repeating a request changes nothing. Each item is validated as a single add validates it, and one invalid item refuses the whole request: a field that applies to another item type is refused with 422 at that field of the item, such as body.items[2].package_name on a cve item; JSON null counts as absent, while any string, the empty string included, counts as sent. Takes at most 10000 items within the 1 MiB request limit. Rules bound to the watchlist stay active and are not re-activated: they consider added CVE items at their next evaluation run, under the ordinary event deduplication and delivery rules: a CVE that already has an open event for a rule at the same material hash does not fire again; once its material hash changes, a CVE that still matches gets another event while the first stays open.
+	// Makes the watchlist hold exactly the items in the request, in one transaction, and returns how many were added, removed and left unchanged. Repeating a request changes nothing. Each item is validated as a single add validates it, and one invalid item refuses the whole request: a field that applies to another item type is refused with 422 at that field of the item, such as body.items[2].package_name on a cve item; JSON null counts as absent, while any string, the empty string included, counts as sent. Takes at most 10000 items within the 1 MiB request limit. Rules bound to the watchlist stay active and are not re-activated: they consider added CVE items at their next evaluation run, under the ordinary event deduplication and delivery rules: a CVE that already has an open event for a rule at the same material hash does not fire again; once its material hash changes, a CVE that still matches gets another event while the first stays open. Adding or removing a package or CPE item starts no scan of the CVEs already in the corpus and resolves no event at once: an existing CVE is evaluated against the changed list only when some other path selects it (the CVE changes, or it falls inside the two-minute window the batch and EPSS scans re-read behind their cursors).
 	//
 	// Takes a body of the `application/json` content type.
 	//
@@ -2582,7 +2582,7 @@ func (c *Client) DryRunAlertRule(ctx context.Context, orgId openapi_types.UUID, 
 
 // CheckComponentsWithBody Check component versions against known advisories
 //
-// For each listed component version, says which advisories affect it, which range matched, and the lowest version the advisory data no longer reports as affected. Takes 1 to 500 items within the 1 MiB request limit, and reads only the global CVE corpus. An item that cannot be read is answered with status invalid, and the others are still answered. Only not_affected clears a version: it means the version is not in any analysed or CNA-named advisory held. unresolved means no advisory was established as affected and the data leaves some unresolved; cannot_evaluate means the check could not be completed for the item; no_advisory_found means no matching advisory was found, not that the component is safe. A request that fails is answered with nothing partial. Three failure conditions carry a machine-readable problem type; other validation and operational failures (such as 400, 413, a 422 for an empty or oversized items list, and 500) have no type. The three are: 422 urn:cvert:error:candidate_limit_exceeded when the request reads more candidate rows, or more bytes of row data, than one request may (split the items over several requests); 503 urn:cvert:error:check_busy when every check slot is in use, with a Retry-After header (retry after that many seconds); and 503 urn:cvert:error:check_time_limit when the check did not finish within its time limit, at most 30 seconds (retry, or split the items over several requests). Item values are not stored or logged.
+// For each listed component version, says which advisories affect it, which range matched, and the lowest version the advisory data no longer reports as affected. Takes 1 to 500 items within the 1 MiB request limit, and reads only the global CVE corpus. An item that cannot be read is answered with status invalid, and the others are still answered. Only not_affected clears a version: it means the version is not in any analysed or CNA-named advisory held. unresolved means no advisory was established as affected and the data leaves some unresolved; cannot_evaluate means the check could not be completed for the item; no_advisory_found means no matching advisory was found, not that the component is safe. Each item has exactly one of three forms: purl alone (with the version in the purl); ecosystem, name and version; or cpe, with version, which may be omitted when the CPE's own version component holds it. A bad item is answered in one of three ways. A body that is not valid JSON, or a member of the wrong JSON type, refuses the whole request with 400. An unknown member, in the body or in an item, refuses the whole request with 422 at its location. An item that decodes but is not a valid component (no form, two forms, a value too long, an unknown ecosystem, a missing version) is answered in the 200 with that item's status invalid and an error code, and the other items are answered. A request that fails is answered with nothing partial. Of the failures the check itself answers, three carry a machine-readable problem type; its other validation and operational failures (such as 400, 413, a 422 for an empty or oversized items list, and 500) have no type. The middleware in front of every org route adds typed refusals of its own, such as 403 urn:cvert:error:org_suspended and 429 urn:cvert:error:rate_limited; the declared responses list them. The three check types are: 422 urn:cvert:error:candidate_limit_exceeded when the request reads more candidate rows, or more bytes of row data, than one request may (split the items over several requests); 503 urn:cvert:error:check_busy when every check slot is in use, with a Retry-After header (retry after that many seconds); and 503 urn:cvert:error:check_time_limit when the check did not finish within its time limit, at most 30 seconds, or the request was cancelled (split the items over several requests: the same request sent again can run past the limit again). Item values are not stored or logged.
 //
 // Takes any type of body and a specified content type.
 //
@@ -2601,7 +2601,7 @@ func (c *Client) CheckComponentsWithBody(ctx context.Context, orgId openapi_type
 
 // CheckComponents Check component versions against known advisories
 //
-// For each listed component version, says which advisories affect it, which range matched, and the lowest version the advisory data no longer reports as affected. Takes 1 to 500 items within the 1 MiB request limit, and reads only the global CVE corpus. An item that cannot be read is answered with status invalid, and the others are still answered. Only not_affected clears a version: it means the version is not in any analysed or CNA-named advisory held. unresolved means no advisory was established as affected and the data leaves some unresolved; cannot_evaluate means the check could not be completed for the item; no_advisory_found means no matching advisory was found, not that the component is safe. A request that fails is answered with nothing partial. Three failure conditions carry a machine-readable problem type; other validation and operational failures (such as 400, 413, a 422 for an empty or oversized items list, and 500) have no type. The three are: 422 urn:cvert:error:candidate_limit_exceeded when the request reads more candidate rows, or more bytes of row data, than one request may (split the items over several requests); 503 urn:cvert:error:check_busy when every check slot is in use, with a Retry-After header (retry after that many seconds); and 503 urn:cvert:error:check_time_limit when the check did not finish within its time limit, at most 30 seconds (retry, or split the items over several requests). Item values are not stored or logged.
+// For each listed component version, says which advisories affect it, which range matched, and the lowest version the advisory data no longer reports as affected. Takes 1 to 500 items within the 1 MiB request limit, and reads only the global CVE corpus. An item that cannot be read is answered with status invalid, and the others are still answered. Only not_affected clears a version: it means the version is not in any analysed or CNA-named advisory held. unresolved means no advisory was established as affected and the data leaves some unresolved; cannot_evaluate means the check could not be completed for the item; no_advisory_found means no matching advisory was found, not that the component is safe. Each item has exactly one of three forms: purl alone (with the version in the purl); ecosystem, name and version; or cpe, with version, which may be omitted when the CPE's own version component holds it. A bad item is answered in one of three ways. A body that is not valid JSON, or a member of the wrong JSON type, refuses the whole request with 400. An unknown member, in the body or in an item, refuses the whole request with 422 at its location. An item that decodes but is not a valid component (no form, two forms, a value too long, an unknown ecosystem, a missing version) is answered in the 200 with that item's status invalid and an error code, and the other items are answered. A request that fails is answered with nothing partial. Of the failures the check itself answers, three carry a machine-readable problem type; its other validation and operational failures (such as 400, 413, a 422 for an empty or oversized items list, and 500) have no type. The middleware in front of every org route adds typed refusals of its own, such as 403 urn:cvert:error:org_suspended and 429 urn:cvert:error:rate_limited; the declared responses list them. The three check types are: 422 urn:cvert:error:candidate_limit_exceeded when the request reads more candidate rows, or more bytes of row data, than one request may (split the items over several requests); 503 urn:cvert:error:check_busy when every check slot is in use, with a Retry-After header (retry after that many seconds); and 503 urn:cvert:error:check_time_limit when the check did not finish within its time limit, at most 30 seconds, or the request was cancelled (split the items over several requests: the same request sent again can run past the limit again). Item values are not stored or logged.
 //
 // Takes a body of the `application/json` content type.
 //
@@ -2650,7 +2650,7 @@ func (c *Client) GetWatchlist(ctx context.Context, orgId openapi_types.UUID, id 
 
 // ReplaceWatchlistCveItemsWithBody Replace the CVE items in a watchlist
 //
-// Makes the watchlist's CVE items exactly the CVE IDs in the request, in one transaction, and returns how many CVE items were added, removed and left unchanged. It replaces every CVE item on the watchlist, including ones added by hand or by another writer. Package and CPE items are not changed. An empty cve_ids array removes every CVE item; a missing or null cve_ids is refused. IDs are validated as for a single cve item and stored in upper case; an ID that appears more than once counts once, and one invalid ID refuses the whole request. Repeating a request converges on the same list, and the counts describe only that request: a second run of the same request reports every item unchanged. Takes at most 10000 IDs within the 1 MiB request limit. Rules bound to the watchlist stay active and are not re-activated: they consider added CVE items at their next evaluation run, under the ordinary event deduplication and delivery rules: a CVE that already has an open event for a rule at the same material hash does not fire again; once its material hash changes, a CVE that still matches gets another event while the first stays open.
+// Makes the watchlist's CVE items exactly the CVE IDs in the request, in one transaction, and returns how many CVE items were added, removed and left unchanged. It replaces every CVE item on the watchlist, including ones added by hand or by another writer. Package and CPE items are not changed. An empty cve_ids array removes every CVE item; a missing or null cve_ids is refused. IDs are validated as for a single cve item and stored in upper case; an ID that appears more than once counts once, and one invalid ID refuses the whole request. Repeating a request converges on the same list, and the counts describe only that request: a second run of the same request reports every item unchanged. Takes at most 10000 IDs within the 1 MiB request limit. Rules bound to the watchlist stay active and are not re-activated: they consider added CVE items at their next evaluation run, under the ordinary event deduplication and delivery rules: a CVE that already has an open event for a rule at the same material hash does not fire again; once its material hash changes, a CVE that still matches gets another event while the first stays open. Adding or removing a package or CPE item starts no scan of the CVEs already in the corpus and resolves no event at once: an existing CVE is evaluated against the changed list only when some other path selects it (the CVE changes, or it falls inside the two-minute window the batch and EPSS scans re-read behind their cursors).
 //
 // Takes any type of body and a specified content type.
 //
@@ -2669,7 +2669,7 @@ func (c *Client) ReplaceWatchlistCveItemsWithBody(ctx context.Context, orgId ope
 
 // ReplaceWatchlistCveItems Replace the CVE items in a watchlist
 //
-// Makes the watchlist's CVE items exactly the CVE IDs in the request, in one transaction, and returns how many CVE items were added, removed and left unchanged. It replaces every CVE item on the watchlist, including ones added by hand or by another writer. Package and CPE items are not changed. An empty cve_ids array removes every CVE item; a missing or null cve_ids is refused. IDs are validated as for a single cve item and stored in upper case; an ID that appears more than once counts once, and one invalid ID refuses the whole request. Repeating a request converges on the same list, and the counts describe only that request: a second run of the same request reports every item unchanged. Takes at most 10000 IDs within the 1 MiB request limit. Rules bound to the watchlist stay active and are not re-activated: they consider added CVE items at their next evaluation run, under the ordinary event deduplication and delivery rules: a CVE that already has an open event for a rule at the same material hash does not fire again; once its material hash changes, a CVE that still matches gets another event while the first stays open.
+// Makes the watchlist's CVE items exactly the CVE IDs in the request, in one transaction, and returns how many CVE items were added, removed and left unchanged. It replaces every CVE item on the watchlist, including ones added by hand or by another writer. Package and CPE items are not changed. An empty cve_ids array removes every CVE item; a missing or null cve_ids is refused. IDs are validated as for a single cve item and stored in upper case; an ID that appears more than once counts once, and one invalid ID refuses the whole request. Repeating a request converges on the same list, and the counts describe only that request: a second run of the same request reports every item unchanged. Takes at most 10000 IDs within the 1 MiB request limit. Rules bound to the watchlist stay active and are not re-activated: they consider added CVE items at their next evaluation run, under the ordinary event deduplication and delivery rules: a CVE that already has an open event for a rule at the same material hash does not fire again; once its material hash changes, a CVE that still matches gets another event while the first stays open. Adding or removing a package or CPE item starts no scan of the CVEs already in the corpus and resolves no event at once: an existing CVE is evaluated against the changed list only when some other path selects it (the CVE changes, or it falls inside the two-minute window the batch and EPSS scans re-read behind their cursors).
 //
 // Takes a body of the `application/json` content type.
 //
@@ -2705,7 +2705,7 @@ func (c *Client) ListWatchlistItems(ctx context.Context, orgId openapi_types.UUI
 
 // CreateWatchlistItemWithBody Add an item to a watchlist
 //
-// Adds one item to the watchlist. Answers 409 with problem type urn:cvert:error:watchlist_item_exists when an identical item is already on the watchlist, so the caller can treat the item as present. A package already listed with a different namespace is a 409 without that type: the stored item is not the one requested. A field that applies to another item type (ecosystem, package_name and namespace to package, cpe_normalized to cpe, cve_id to cve) is refused with 422 at that field, such as body.package_name on a cve item. A field sent as JSON null counts as absent and is accepted; a field sent as any string, the empty string included, counts as sent.
+// Adds one item to the watchlist. Answers 409 with problem type urn:cvert:error:watchlist_item_exists when an identical item is already on the watchlist, so the caller can treat the item as present. A package already listed with a different namespace is a 409 without that type: the stored item is not the one requested. A field that applies to another item type (ecosystem, package_name and namespace to package, cpe_normalized to cpe, cve_id to cve) is refused with 422 at that field, such as body.package_name on a cve item. A field sent as JSON null counts as absent and is accepted; a field sent as any string, the empty string included, counts as sent. Fields by item_type, refused with 422 when missing or invalid: package needs ecosystem (an OSV ecosystem name) and package_name (1 to 255 characters, not blank), and takes namespace (at most 255 characters; the empty string means none, and one of only whitespace is refused); cpe needs cpe_normalized (starting with cpe:2.3:, at most 512 characters); cve needs cve_id (a CVE identifier such as CVE-2024-3094, at most 32 characters, stored in upper case). No text field may hold a NUL character. A package is unique on a watchlist by ecosystem and package_name, while an item's identity also includes the namespace: that is why the same package with another namespace is the 409 without a type. Rules bound to the watchlist stay active and are not re-activated: they consider added CVE items at their next evaluation run, under the ordinary event deduplication and delivery rules: a CVE that already has an open event for a rule at the same material hash does not fire again; once its material hash changes, a CVE that still matches gets another event while the first stays open. Adding or removing a package or CPE item starts no scan of the CVEs already in the corpus and resolves no event at once: an existing CVE is evaluated against the changed list only when some other path selects it (the CVE changes, or it falls inside the two-minute window the batch and EPSS scans re-read behind their cursors).
 //
 // Takes any type of body and a specified content type.
 //
@@ -2724,7 +2724,7 @@ func (c *Client) CreateWatchlistItemWithBody(ctx context.Context, orgId openapi_
 
 // CreateWatchlistItem Add an item to a watchlist
 //
-// Adds one item to the watchlist. Answers 409 with problem type urn:cvert:error:watchlist_item_exists when an identical item is already on the watchlist, so the caller can treat the item as present. A package already listed with a different namespace is a 409 without that type: the stored item is not the one requested. A field that applies to another item type (ecosystem, package_name and namespace to package, cpe_normalized to cpe, cve_id to cve) is refused with 422 at that field, such as body.package_name on a cve item. A field sent as JSON null counts as absent and is accepted; a field sent as any string, the empty string included, counts as sent.
+// Adds one item to the watchlist. Answers 409 with problem type urn:cvert:error:watchlist_item_exists when an identical item is already on the watchlist, so the caller can treat the item as present. A package already listed with a different namespace is a 409 without that type: the stored item is not the one requested. A field that applies to another item type (ecosystem, package_name and namespace to package, cpe_normalized to cpe, cve_id to cve) is refused with 422 at that field, such as body.package_name on a cve item. A field sent as JSON null counts as absent and is accepted; a field sent as any string, the empty string included, counts as sent. Fields by item_type, refused with 422 when missing or invalid: package needs ecosystem (an OSV ecosystem name) and package_name (1 to 255 characters, not blank), and takes namespace (at most 255 characters; the empty string means none, and one of only whitespace is refused); cpe needs cpe_normalized (starting with cpe:2.3:, at most 512 characters); cve needs cve_id (a CVE identifier such as CVE-2024-3094, at most 32 characters, stored in upper case). No text field may hold a NUL character. A package is unique on a watchlist by ecosystem and package_name, while an item's identity also includes the namespace: that is why the same package with another namespace is the 409 without a type. Rules bound to the watchlist stay active and are not re-activated: they consider added CVE items at their next evaluation run, under the ordinary event deduplication and delivery rules: a CVE that already has an open event for a rule at the same material hash does not fire again; once its material hash changes, a CVE that still matches gets another event while the first stays open. Adding or removing a package or CPE item starts no scan of the CVEs already in the corpus and resolves no event at once: an existing CVE is evaluated against the changed list only when some other path selects it (the CVE changes, or it falls inside the two-minute window the batch and EPSS scans re-read behind their cursors).
 //
 // Takes a body of the `application/json` content type.
 //
@@ -2743,7 +2743,7 @@ func (c *Client) CreateWatchlistItem(ctx context.Context, orgId openapi_types.UU
 
 // ReplaceWatchlistItemsWithBody Replace all items in a watchlist
 //
-// Makes the watchlist hold exactly the items in the request, in one transaction, and returns how many were added, removed and left unchanged. Repeating a request changes nothing. Each item is validated as a single add validates it, and one invalid item refuses the whole request: a field that applies to another item type is refused with 422 at that field of the item, such as body.items[2].package_name on a cve item; JSON null counts as absent, while any string, the empty string included, counts as sent. Takes at most 10000 items within the 1 MiB request limit. Rules bound to the watchlist stay active and are not re-activated: they consider added CVE items at their next evaluation run, under the ordinary event deduplication and delivery rules: a CVE that already has an open event for a rule at the same material hash does not fire again; once its material hash changes, a CVE that still matches gets another event while the first stays open.
+// Makes the watchlist hold exactly the items in the request, in one transaction, and returns how many were added, removed and left unchanged. Repeating a request changes nothing. Each item is validated as a single add validates it, and one invalid item refuses the whole request: a field that applies to another item type is refused with 422 at that field of the item, such as body.items[2].package_name on a cve item; JSON null counts as absent, while any string, the empty string included, counts as sent. Takes at most 10000 items within the 1 MiB request limit. Rules bound to the watchlist stay active and are not re-activated: they consider added CVE items at their next evaluation run, under the ordinary event deduplication and delivery rules: a CVE that already has an open event for a rule at the same material hash does not fire again; once its material hash changes, a CVE that still matches gets another event while the first stays open. Adding or removing a package or CPE item starts no scan of the CVEs already in the corpus and resolves no event at once: an existing CVE is evaluated against the changed list only when some other path selects it (the CVE changes, or it falls inside the two-minute window the batch and EPSS scans re-read behind their cursors).
 //
 // Takes any type of body and a specified content type.
 //
@@ -2762,7 +2762,7 @@ func (c *Client) ReplaceWatchlistItemsWithBody(ctx context.Context, orgId openap
 
 // ReplaceWatchlistItems Replace all items in a watchlist
 //
-// Makes the watchlist hold exactly the items in the request, in one transaction, and returns how many were added, removed and left unchanged. Repeating a request changes nothing. Each item is validated as a single add validates it, and one invalid item refuses the whole request: a field that applies to another item type is refused with 422 at that field of the item, such as body.items[2].package_name on a cve item; JSON null counts as absent, while any string, the empty string included, counts as sent. Takes at most 10000 items within the 1 MiB request limit. Rules bound to the watchlist stay active and are not re-activated: they consider added CVE items at their next evaluation run, under the ordinary event deduplication and delivery rules: a CVE that already has an open event for a rule at the same material hash does not fire again; once its material hash changes, a CVE that still matches gets another event while the first stays open.
+// Makes the watchlist hold exactly the items in the request, in one transaction, and returns how many were added, removed and left unchanged. Repeating a request changes nothing. Each item is validated as a single add validates it, and one invalid item refuses the whole request: a field that applies to another item type is refused with 422 at that field of the item, such as body.items[2].package_name on a cve item; JSON null counts as absent, while any string, the empty string included, counts as sent. Takes at most 10000 items within the 1 MiB request limit. Rules bound to the watchlist stay active and are not re-activated: they consider added CVE items at their next evaluation run, under the ordinary event deduplication and delivery rules: a CVE that already has an open event for a rule at the same material hash does not fire again; once its material hash changes, a CVE that still matches gets another event while the first stays open. Adding or removing a package or CPE item starts no scan of the CVEs already in the corpus and resolves no event at once: an existing CVE is evaluated against the changed list only when some other path selects it (the CVE changes, or it falls inside the two-minute window the batch and EPSS scans re-read behind their cursors).
 //
 // Takes a body of the `application/json` content type.
 //
@@ -4221,7 +4221,7 @@ type ClientWithResponsesInterface interface {
 
 	// CheckComponentsWithBodyWithResponse Check component versions against known advisories
 	//
-	// For each listed component version, says which advisories affect it, which range matched, and the lowest version the advisory data no longer reports as affected. Takes 1 to 500 items within the 1 MiB request limit, and reads only the global CVE corpus. An item that cannot be read is answered with status invalid, and the others are still answered. Only not_affected clears a version: it means the version is not in any analysed or CNA-named advisory held. unresolved means no advisory was established as affected and the data leaves some unresolved; cannot_evaluate means the check could not be completed for the item; no_advisory_found means no matching advisory was found, not that the component is safe. A request that fails is answered with nothing partial. Three failure conditions carry a machine-readable problem type; other validation and operational failures (such as 400, 413, a 422 for an empty or oversized items list, and 500) have no type. The three are: 422 urn:cvert:error:candidate_limit_exceeded when the request reads more candidate rows, or more bytes of row data, than one request may (split the items over several requests); 503 urn:cvert:error:check_busy when every check slot is in use, with a Retry-After header (retry after that many seconds); and 503 urn:cvert:error:check_time_limit when the check did not finish within its time limit, at most 30 seconds (retry, or split the items over several requests). Item values are not stored or logged.
+	// For each listed component version, says which advisories affect it, which range matched, and the lowest version the advisory data no longer reports as affected. Takes 1 to 500 items within the 1 MiB request limit, and reads only the global CVE corpus. An item that cannot be read is answered with status invalid, and the others are still answered. Only not_affected clears a version: it means the version is not in any analysed or CNA-named advisory held. unresolved means no advisory was established as affected and the data leaves some unresolved; cannot_evaluate means the check could not be completed for the item; no_advisory_found means no matching advisory was found, not that the component is safe. Each item has exactly one of three forms: purl alone (with the version in the purl); ecosystem, name and version; or cpe, with version, which may be omitted when the CPE's own version component holds it. A bad item is answered in one of three ways. A body that is not valid JSON, or a member of the wrong JSON type, refuses the whole request with 400. An unknown member, in the body or in an item, refuses the whole request with 422 at its location. An item that decodes but is not a valid component (no form, two forms, a value too long, an unknown ecosystem, a missing version) is answered in the 200 with that item's status invalid and an error code, and the other items are answered. A request that fails is answered with nothing partial. Of the failures the check itself answers, three carry a machine-readable problem type; its other validation and operational failures (such as 400, 413, a 422 for an empty or oversized items list, and 500) have no type. The middleware in front of every org route adds typed refusals of its own, such as 403 urn:cvert:error:org_suspended and 429 urn:cvert:error:rate_limited; the declared responses list them. The three check types are: 422 urn:cvert:error:candidate_limit_exceeded when the request reads more candidate rows, or more bytes of row data, than one request may (split the items over several requests); 503 urn:cvert:error:check_busy when every check slot is in use, with a Retry-After header (retry after that many seconds); and 503 urn:cvert:error:check_time_limit when the check did not finish within its time limit, at most 30 seconds, or the request was cancelled (split the items over several requests: the same request sent again can run past the limit again). Item values are not stored or logged.
 	//
 	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 	//
@@ -4230,7 +4230,7 @@ type ClientWithResponsesInterface interface {
 
 	// CheckComponentsWithResponse Check component versions against known advisories
 	//
-	// For each listed component version, says which advisories affect it, which range matched, and the lowest version the advisory data no longer reports as affected. Takes 1 to 500 items within the 1 MiB request limit, and reads only the global CVE corpus. An item that cannot be read is answered with status invalid, and the others are still answered. Only not_affected clears a version: it means the version is not in any analysed or CNA-named advisory held. unresolved means no advisory was established as affected and the data leaves some unresolved; cannot_evaluate means the check could not be completed for the item; no_advisory_found means no matching advisory was found, not that the component is safe. A request that fails is answered with nothing partial. Three failure conditions carry a machine-readable problem type; other validation and operational failures (such as 400, 413, a 422 for an empty or oversized items list, and 500) have no type. The three are: 422 urn:cvert:error:candidate_limit_exceeded when the request reads more candidate rows, or more bytes of row data, than one request may (split the items over several requests); 503 urn:cvert:error:check_busy when every check slot is in use, with a Retry-After header (retry after that many seconds); and 503 urn:cvert:error:check_time_limit when the check did not finish within its time limit, at most 30 seconds (retry, or split the items over several requests). Item values are not stored or logged.
+	// For each listed component version, says which advisories affect it, which range matched, and the lowest version the advisory data no longer reports as affected. Takes 1 to 500 items within the 1 MiB request limit, and reads only the global CVE corpus. An item that cannot be read is answered with status invalid, and the others are still answered. Only not_affected clears a version: it means the version is not in any analysed or CNA-named advisory held. unresolved means no advisory was established as affected and the data leaves some unresolved; cannot_evaluate means the check could not be completed for the item; no_advisory_found means no matching advisory was found, not that the component is safe. Each item has exactly one of three forms: purl alone (with the version in the purl); ecosystem, name and version; or cpe, with version, which may be omitted when the CPE's own version component holds it. A bad item is answered in one of three ways. A body that is not valid JSON, or a member of the wrong JSON type, refuses the whole request with 400. An unknown member, in the body or in an item, refuses the whole request with 422 at its location. An item that decodes but is not a valid component (no form, two forms, a value too long, an unknown ecosystem, a missing version) is answered in the 200 with that item's status invalid and an error code, and the other items are answered. A request that fails is answered with nothing partial. Of the failures the check itself answers, three carry a machine-readable problem type; its other validation and operational failures (such as 400, 413, a 422 for an empty or oversized items list, and 500) have no type. The middleware in front of every org route adds typed refusals of its own, such as 403 urn:cvert:error:org_suspended and 429 urn:cvert:error:rate_limited; the declared responses list them. The three check types are: 422 urn:cvert:error:candidate_limit_exceeded when the request reads more candidate rows, or more bytes of row data, than one request may (split the items over several requests); 503 urn:cvert:error:check_busy when every check slot is in use, with a Retry-After header (retry after that many seconds); and 503 urn:cvert:error:check_time_limit when the check did not finish within its time limit, at most 30 seconds, or the request was cancelled (split the items over several requests: the same request sent again can run past the limit again). Item values are not stored or logged.
 	//
 	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 	//
@@ -4253,7 +4253,7 @@ type ClientWithResponsesInterface interface {
 
 	// ReplaceWatchlistCveItemsWithBodyWithResponse Replace the CVE items in a watchlist
 	//
-	// Makes the watchlist's CVE items exactly the CVE IDs in the request, in one transaction, and returns how many CVE items were added, removed and left unchanged. It replaces every CVE item on the watchlist, including ones added by hand or by another writer. Package and CPE items are not changed. An empty cve_ids array removes every CVE item; a missing or null cve_ids is refused. IDs are validated as for a single cve item and stored in upper case; an ID that appears more than once counts once, and one invalid ID refuses the whole request. Repeating a request converges on the same list, and the counts describe only that request: a second run of the same request reports every item unchanged. Takes at most 10000 IDs within the 1 MiB request limit. Rules bound to the watchlist stay active and are not re-activated: they consider added CVE items at their next evaluation run, under the ordinary event deduplication and delivery rules: a CVE that already has an open event for a rule at the same material hash does not fire again; once its material hash changes, a CVE that still matches gets another event while the first stays open.
+	// Makes the watchlist's CVE items exactly the CVE IDs in the request, in one transaction, and returns how many CVE items were added, removed and left unchanged. It replaces every CVE item on the watchlist, including ones added by hand or by another writer. Package and CPE items are not changed. An empty cve_ids array removes every CVE item; a missing or null cve_ids is refused. IDs are validated as for a single cve item and stored in upper case; an ID that appears more than once counts once, and one invalid ID refuses the whole request. Repeating a request converges on the same list, and the counts describe only that request: a second run of the same request reports every item unchanged. Takes at most 10000 IDs within the 1 MiB request limit. Rules bound to the watchlist stay active and are not re-activated: they consider added CVE items at their next evaluation run, under the ordinary event deduplication and delivery rules: a CVE that already has an open event for a rule at the same material hash does not fire again; once its material hash changes, a CVE that still matches gets another event while the first stays open. Adding or removing a package or CPE item starts no scan of the CVEs already in the corpus and resolves no event at once: an existing CVE is evaluated against the changed list only when some other path selects it (the CVE changes, or it falls inside the two-minute window the batch and EPSS scans re-read behind their cursors).
 	//
 	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 	//
@@ -4262,7 +4262,7 @@ type ClientWithResponsesInterface interface {
 
 	// ReplaceWatchlistCveItemsWithResponse Replace the CVE items in a watchlist
 	//
-	// Makes the watchlist's CVE items exactly the CVE IDs in the request, in one transaction, and returns how many CVE items were added, removed and left unchanged. It replaces every CVE item on the watchlist, including ones added by hand or by another writer. Package and CPE items are not changed. An empty cve_ids array removes every CVE item; a missing or null cve_ids is refused. IDs are validated as for a single cve item and stored in upper case; an ID that appears more than once counts once, and one invalid ID refuses the whole request. Repeating a request converges on the same list, and the counts describe only that request: a second run of the same request reports every item unchanged. Takes at most 10000 IDs within the 1 MiB request limit. Rules bound to the watchlist stay active and are not re-activated: they consider added CVE items at their next evaluation run, under the ordinary event deduplication and delivery rules: a CVE that already has an open event for a rule at the same material hash does not fire again; once its material hash changes, a CVE that still matches gets another event while the first stays open.
+	// Makes the watchlist's CVE items exactly the CVE IDs in the request, in one transaction, and returns how many CVE items were added, removed and left unchanged. It replaces every CVE item on the watchlist, including ones added by hand or by another writer. Package and CPE items are not changed. An empty cve_ids array removes every CVE item; a missing or null cve_ids is refused. IDs are validated as for a single cve item and stored in upper case; an ID that appears more than once counts once, and one invalid ID refuses the whole request. Repeating a request converges on the same list, and the counts describe only that request: a second run of the same request reports every item unchanged. Takes at most 10000 IDs within the 1 MiB request limit. Rules bound to the watchlist stay active and are not re-activated: they consider added CVE items at their next evaluation run, under the ordinary event deduplication and delivery rules: a CVE that already has an open event for a rule at the same material hash does not fire again; once its material hash changes, a CVE that still matches gets another event while the first stays open. Adding or removing a package or CPE item starts no scan of the CVEs already in the corpus and resolves no event at once: an existing CVE is evaluated against the changed list only when some other path selects it (the CVE changes, or it falls inside the two-minute window the batch and EPSS scans re-read behind their cursors).
 	//
 	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 	//
@@ -4280,7 +4280,7 @@ type ClientWithResponsesInterface interface {
 
 	// CreateWatchlistItemWithBodyWithResponse Add an item to a watchlist
 	//
-	// Adds one item to the watchlist. Answers 409 with problem type urn:cvert:error:watchlist_item_exists when an identical item is already on the watchlist, so the caller can treat the item as present. A package already listed with a different namespace is a 409 without that type: the stored item is not the one requested. A field that applies to another item type (ecosystem, package_name and namespace to package, cpe_normalized to cpe, cve_id to cve) is refused with 422 at that field, such as body.package_name on a cve item. A field sent as JSON null counts as absent and is accepted; a field sent as any string, the empty string included, counts as sent.
+	// Adds one item to the watchlist. Answers 409 with problem type urn:cvert:error:watchlist_item_exists when an identical item is already on the watchlist, so the caller can treat the item as present. A package already listed with a different namespace is a 409 without that type: the stored item is not the one requested. A field that applies to another item type (ecosystem, package_name and namespace to package, cpe_normalized to cpe, cve_id to cve) is refused with 422 at that field, such as body.package_name on a cve item. A field sent as JSON null counts as absent and is accepted; a field sent as any string, the empty string included, counts as sent. Fields by item_type, refused with 422 when missing or invalid: package needs ecosystem (an OSV ecosystem name) and package_name (1 to 255 characters, not blank), and takes namespace (at most 255 characters; the empty string means none, and one of only whitespace is refused); cpe needs cpe_normalized (starting with cpe:2.3:, at most 512 characters); cve needs cve_id (a CVE identifier such as CVE-2024-3094, at most 32 characters, stored in upper case). No text field may hold a NUL character. A package is unique on a watchlist by ecosystem and package_name, while an item's identity also includes the namespace: that is why the same package with another namespace is the 409 without a type. Rules bound to the watchlist stay active and are not re-activated: they consider added CVE items at their next evaluation run, under the ordinary event deduplication and delivery rules: a CVE that already has an open event for a rule at the same material hash does not fire again; once its material hash changes, a CVE that still matches gets another event while the first stays open. Adding or removing a package or CPE item starts no scan of the CVEs already in the corpus and resolves no event at once: an existing CVE is evaluated against the changed list only when some other path selects it (the CVE changes, or it falls inside the two-minute window the batch and EPSS scans re-read behind their cursors).
 	//
 	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 	//
@@ -4289,7 +4289,7 @@ type ClientWithResponsesInterface interface {
 
 	// CreateWatchlistItemWithResponse Add an item to a watchlist
 	//
-	// Adds one item to the watchlist. Answers 409 with problem type urn:cvert:error:watchlist_item_exists when an identical item is already on the watchlist, so the caller can treat the item as present. A package already listed with a different namespace is a 409 without that type: the stored item is not the one requested. A field that applies to another item type (ecosystem, package_name and namespace to package, cpe_normalized to cpe, cve_id to cve) is refused with 422 at that field, such as body.package_name on a cve item. A field sent as JSON null counts as absent and is accepted; a field sent as any string, the empty string included, counts as sent.
+	// Adds one item to the watchlist. Answers 409 with problem type urn:cvert:error:watchlist_item_exists when an identical item is already on the watchlist, so the caller can treat the item as present. A package already listed with a different namespace is a 409 without that type: the stored item is not the one requested. A field that applies to another item type (ecosystem, package_name and namespace to package, cpe_normalized to cpe, cve_id to cve) is refused with 422 at that field, such as body.package_name on a cve item. A field sent as JSON null counts as absent and is accepted; a field sent as any string, the empty string included, counts as sent. Fields by item_type, refused with 422 when missing or invalid: package needs ecosystem (an OSV ecosystem name) and package_name (1 to 255 characters, not blank), and takes namespace (at most 255 characters; the empty string means none, and one of only whitespace is refused); cpe needs cpe_normalized (starting with cpe:2.3:, at most 512 characters); cve needs cve_id (a CVE identifier such as CVE-2024-3094, at most 32 characters, stored in upper case). No text field may hold a NUL character. A package is unique on a watchlist by ecosystem and package_name, while an item's identity also includes the namespace: that is why the same package with another namespace is the 409 without a type. Rules bound to the watchlist stay active and are not re-activated: they consider added CVE items at their next evaluation run, under the ordinary event deduplication and delivery rules: a CVE that already has an open event for a rule at the same material hash does not fire again; once its material hash changes, a CVE that still matches gets another event while the first stays open. Adding or removing a package or CPE item starts no scan of the CVEs already in the corpus and resolves no event at once: an existing CVE is evaluated against the changed list only when some other path selects it (the CVE changes, or it falls inside the two-minute window the batch and EPSS scans re-read behind their cursors).
 	//
 	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 	//
@@ -4298,7 +4298,7 @@ type ClientWithResponsesInterface interface {
 
 	// ReplaceWatchlistItemsWithBodyWithResponse Replace all items in a watchlist
 	//
-	// Makes the watchlist hold exactly the items in the request, in one transaction, and returns how many were added, removed and left unchanged. Repeating a request changes nothing. Each item is validated as a single add validates it, and one invalid item refuses the whole request: a field that applies to another item type is refused with 422 at that field of the item, such as body.items[2].package_name on a cve item; JSON null counts as absent, while any string, the empty string included, counts as sent. Takes at most 10000 items within the 1 MiB request limit. Rules bound to the watchlist stay active and are not re-activated: they consider added CVE items at their next evaluation run, under the ordinary event deduplication and delivery rules: a CVE that already has an open event for a rule at the same material hash does not fire again; once its material hash changes, a CVE that still matches gets another event while the first stays open.
+	// Makes the watchlist hold exactly the items in the request, in one transaction, and returns how many were added, removed and left unchanged. Repeating a request changes nothing. Each item is validated as a single add validates it, and one invalid item refuses the whole request: a field that applies to another item type is refused with 422 at that field of the item, such as body.items[2].package_name on a cve item; JSON null counts as absent, while any string, the empty string included, counts as sent. Takes at most 10000 items within the 1 MiB request limit. Rules bound to the watchlist stay active and are not re-activated: they consider added CVE items at their next evaluation run, under the ordinary event deduplication and delivery rules: a CVE that already has an open event for a rule at the same material hash does not fire again; once its material hash changes, a CVE that still matches gets another event while the first stays open. Adding or removing a package or CPE item starts no scan of the CVEs already in the corpus and resolves no event at once: an existing CVE is evaluated against the changed list only when some other path selects it (the CVE changes, or it falls inside the two-minute window the batch and EPSS scans re-read behind their cursors).
 	//
 	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 	//
@@ -4307,7 +4307,7 @@ type ClientWithResponsesInterface interface {
 
 	// ReplaceWatchlistItemsWithResponse Replace all items in a watchlist
 	//
-	// Makes the watchlist hold exactly the items in the request, in one transaction, and returns how many were added, removed and left unchanged. Repeating a request changes nothing. Each item is validated as a single add validates it, and one invalid item refuses the whole request: a field that applies to another item type is refused with 422 at that field of the item, such as body.items[2].package_name on a cve item; JSON null counts as absent, while any string, the empty string included, counts as sent. Takes at most 10000 items within the 1 MiB request limit. Rules bound to the watchlist stay active and are not re-activated: they consider added CVE items at their next evaluation run, under the ordinary event deduplication and delivery rules: a CVE that already has an open event for a rule at the same material hash does not fire again; once its material hash changes, a CVE that still matches gets another event while the first stays open.
+	// Makes the watchlist hold exactly the items in the request, in one transaction, and returns how many were added, removed and left unchanged. Repeating a request changes nothing. Each item is validated as a single add validates it, and one invalid item refuses the whole request: a field that applies to another item type is refused with 422 at that field of the item, such as body.items[2].package_name on a cve item; JSON null counts as absent, while any string, the empty string included, counts as sent. Takes at most 10000 items within the 1 MiB request limit. Rules bound to the watchlist stay active and are not re-activated: they consider added CVE items at their next evaluation run, under the ordinary event deduplication and delivery rules: a CVE that already has an open event for a rule at the same material hash does not fire again; once its material hash changes, a CVE that still matches gets another event while the first stays open. Adding or removing a package or CPE item starts no scan of the CVEs already in the corpus and resolves no event at once: an existing CVE is evaluated against the changed list only when some other path selects it (the CVE changes, or it falls inside the two-minute window the batch and EPSS scans re-read behind their cursors).
 	//
 	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 	//
@@ -4336,6 +4336,14 @@ type ListCvesResponse struct {
 	HTTPResponse *http.Response
 	// JSON200 the response for an HTTP 200 `application/json` response
 	JSON200 *ListCVEsBody
+	// ApplicationproblemJSON400 the response for an HTTP 400 `application/problem+json` response
+	ApplicationproblemJSON400 *ErrorModel
+	// ApplicationproblemJSON401 the response for an HTTP 401 `application/problem+json` response
+	ApplicationproblemJSON401 *ErrorModel
+	// ApplicationproblemJSON403 the response for an HTTP 403 `application/problem+json` response
+	ApplicationproblemJSON403 *ErrorModel
+	// ApplicationproblemJSON422 the response for an HTTP 422 `application/problem+json` response
+	ApplicationproblemJSON422 *ErrorModel
 	// ApplicationproblemJSONDefault the response for an HTTP default `application/problem+json` response
 	ApplicationproblemJSONDefault *ErrorModel
 }
@@ -4343,6 +4351,26 @@ type ListCvesResponse struct {
 // GetJSON200 returns the response for an HTTP 200 `application/json` response
 func (r ListCvesResponse) GetJSON200() *ListCVEsBody {
 	return r.JSON200
+}
+
+// GetApplicationproblemJSON400 returns the response for an HTTP 400 `application/problem+json` response
+func (r ListCvesResponse) GetApplicationproblemJSON400() *ErrorModel {
+	return r.ApplicationproblemJSON400
+}
+
+// GetApplicationproblemJSON401 returns the response for an HTTP 401 `application/problem+json` response
+func (r ListCvesResponse) GetApplicationproblemJSON401() *ErrorModel {
+	return r.ApplicationproblemJSON401
+}
+
+// GetApplicationproblemJSON403 returns the response for an HTTP 403 `application/problem+json` response
+func (r ListCvesResponse) GetApplicationproblemJSON403() *ErrorModel {
+	return r.ApplicationproblemJSON403
+}
+
+// GetApplicationproblemJSON422 returns the response for an HTTP 422 `application/problem+json` response
+func (r ListCvesResponse) GetApplicationproblemJSON422() *ErrorModel {
+	return r.ApplicationproblemJSON422
 }
 
 // GetApplicationproblemJSONDefault returns the response for an HTTP default `application/problem+json` response
@@ -4384,6 +4412,14 @@ type GetCveResponse struct {
 	HTTPResponse *http.Response
 	// JSON200 the response for an HTTP 200 `application/json` response
 	JSON200 *CVEDetail
+	// ApplicationproblemJSON400 the response for an HTTP 400 `application/problem+json` response
+	ApplicationproblemJSON400 *ErrorModel
+	// ApplicationproblemJSON401 the response for an HTTP 401 `application/problem+json` response
+	ApplicationproblemJSON401 *ErrorModel
+	// ApplicationproblemJSON403 the response for an HTTP 403 `application/problem+json` response
+	ApplicationproblemJSON403 *ErrorModel
+	// ApplicationproblemJSON404 the response for an HTTP 404 `application/problem+json` response
+	ApplicationproblemJSON404 *ErrorModel
 	// ApplicationproblemJSONDefault the response for an HTTP default `application/problem+json` response
 	ApplicationproblemJSONDefault *ErrorModel
 }
@@ -4391,6 +4427,26 @@ type GetCveResponse struct {
 // GetJSON200 returns the response for an HTTP 200 `application/json` response
 func (r GetCveResponse) GetJSON200() *CVEDetail {
 	return r.JSON200
+}
+
+// GetApplicationproblemJSON400 returns the response for an HTTP 400 `application/problem+json` response
+func (r GetCveResponse) GetApplicationproblemJSON400() *ErrorModel {
+	return r.ApplicationproblemJSON400
+}
+
+// GetApplicationproblemJSON401 returns the response for an HTTP 401 `application/problem+json` response
+func (r GetCveResponse) GetApplicationproblemJSON401() *ErrorModel {
+	return r.ApplicationproblemJSON401
+}
+
+// GetApplicationproblemJSON403 returns the response for an HTTP 403 `application/problem+json` response
+func (r GetCveResponse) GetApplicationproblemJSON403() *ErrorModel {
+	return r.ApplicationproblemJSON403
+}
+
+// GetApplicationproblemJSON404 returns the response for an HTTP 404 `application/problem+json` response
+func (r GetCveResponse) GetApplicationproblemJSON404() *ErrorModel {
+	return r.ApplicationproblemJSON404
 }
 
 // GetApplicationproblemJSONDefault returns the response for an HTTP default `application/problem+json` response
@@ -4432,6 +4488,16 @@ type GetCveFixStatusResponse struct {
 	HTTPResponse *http.Response
 	// JSON200 the response for an HTTP 200 `application/json` response
 	JSON200 *CVEFixStatus
+	// ApplicationproblemJSON400 the response for an HTTP 400 `application/problem+json` response
+	ApplicationproblemJSON400 *ErrorModel
+	// ApplicationproblemJSON401 the response for an HTTP 401 `application/problem+json` response
+	ApplicationproblemJSON401 *ErrorModel
+	// ApplicationproblemJSON403 the response for an HTTP 403 `application/problem+json` response
+	ApplicationproblemJSON403 *ErrorModel
+	// ApplicationproblemJSON404 the response for an HTTP 404 `application/problem+json` response
+	ApplicationproblemJSON404 *ErrorModel
+	// ApplicationproblemJSON422 the response for an HTTP 422 `application/problem+json` response
+	ApplicationproblemJSON422 *ErrorModel
 	// ApplicationproblemJSONDefault the response for an HTTP default `application/problem+json` response
 	ApplicationproblemJSONDefault *ErrorModel
 }
@@ -4439,6 +4505,31 @@ type GetCveFixStatusResponse struct {
 // GetJSON200 returns the response for an HTTP 200 `application/json` response
 func (r GetCveFixStatusResponse) GetJSON200() *CVEFixStatus {
 	return r.JSON200
+}
+
+// GetApplicationproblemJSON400 returns the response for an HTTP 400 `application/problem+json` response
+func (r GetCveFixStatusResponse) GetApplicationproblemJSON400() *ErrorModel {
+	return r.ApplicationproblemJSON400
+}
+
+// GetApplicationproblemJSON401 returns the response for an HTTP 401 `application/problem+json` response
+func (r GetCveFixStatusResponse) GetApplicationproblemJSON401() *ErrorModel {
+	return r.ApplicationproblemJSON401
+}
+
+// GetApplicationproblemJSON403 returns the response for an HTTP 403 `application/problem+json` response
+func (r GetCveFixStatusResponse) GetApplicationproblemJSON403() *ErrorModel {
+	return r.ApplicationproblemJSON403
+}
+
+// GetApplicationproblemJSON404 returns the response for an HTTP 404 `application/problem+json` response
+func (r GetCveFixStatusResponse) GetApplicationproblemJSON404() *ErrorModel {
+	return r.ApplicationproblemJSON404
+}
+
+// GetApplicationproblemJSON422 returns the response for an HTTP 422 `application/problem+json` response
+func (r GetCveFixStatusResponse) GetApplicationproblemJSON422() *ErrorModel {
+	return r.ApplicationproblemJSON422
 }
 
 // GetApplicationproblemJSONDefault returns the response for an HTTP default `application/problem+json` response
@@ -4480,6 +4571,16 @@ type GetCveSourcesResponse struct {
 	HTTPResponse *http.Response
 	// JSON200 the response for an HTTP 200 `application/json` response
 	JSON200 *GetCVESourcesBody
+	// ApplicationproblemJSON400 the response for an HTTP 400 `application/problem+json` response
+	ApplicationproblemJSON400 *ErrorModel
+	// ApplicationproblemJSON401 the response for an HTTP 401 `application/problem+json` response
+	ApplicationproblemJSON401 *ErrorModel
+	// ApplicationproblemJSON403 the response for an HTTP 403 `application/problem+json` response
+	ApplicationproblemJSON403 *ErrorModel
+	// ApplicationproblemJSON404 the response for an HTTP 404 `application/problem+json` response
+	ApplicationproblemJSON404 *ErrorModel
+	// ApplicationproblemJSON422 the response for an HTTP 422 `application/problem+json` response
+	ApplicationproblemJSON422 *ErrorModel
 	// ApplicationproblemJSONDefault the response for an HTTP default `application/problem+json` response
 	ApplicationproblemJSONDefault *ErrorModel
 }
@@ -4487,6 +4588,31 @@ type GetCveSourcesResponse struct {
 // GetJSON200 returns the response for an HTTP 200 `application/json` response
 func (r GetCveSourcesResponse) GetJSON200() *GetCVESourcesBody {
 	return r.JSON200
+}
+
+// GetApplicationproblemJSON400 returns the response for an HTTP 400 `application/problem+json` response
+func (r GetCveSourcesResponse) GetApplicationproblemJSON400() *ErrorModel {
+	return r.ApplicationproblemJSON400
+}
+
+// GetApplicationproblemJSON401 returns the response for an HTTP 401 `application/problem+json` response
+func (r GetCveSourcesResponse) GetApplicationproblemJSON401() *ErrorModel {
+	return r.ApplicationproblemJSON401
+}
+
+// GetApplicationproblemJSON403 returns the response for an HTTP 403 `application/problem+json` response
+func (r GetCveSourcesResponse) GetApplicationproblemJSON403() *ErrorModel {
+	return r.ApplicationproblemJSON403
+}
+
+// GetApplicationproblemJSON404 returns the response for an HTTP 404 `application/problem+json` response
+func (r GetCveSourcesResponse) GetApplicationproblemJSON404() *ErrorModel {
+	return r.ApplicationproblemJSON404
+}
+
+// GetApplicationproblemJSON422 returns the response for an HTTP 422 `application/problem+json` response
+func (r GetCveSourcesResponse) GetApplicationproblemJSON422() *ErrorModel {
+	return r.ApplicationproblemJSON422
 }
 
 // GetApplicationproblemJSONDefault returns the response for an HTTP default `application/problem+json` response
@@ -4523,18 +4649,53 @@ func (r GetCveSourcesResponse) ContentType() string {
 	return ""
 }
 
+// ListAlertEventsResponse429Headers the declared response headers of an HTTP 429 response for ListAlertEvents
+type ListAlertEventsResponse429Headers struct {
+	RetryAfter *int
+}
+
 type ListAlertEventsResponse struct {
 	Body         []byte
 	HTTPResponse *http.Response
 	// JSON200 the response for an HTTP 200 `application/json` response
 	JSON200 *SpecListAlertEventsOutputBody
+	// ApplicationproblemJSON400 the response for an HTTP 400 `application/problem+json` response
+	ApplicationproblemJSON400 *ErrorModel
+	// ApplicationproblemJSON401 the response for an HTTP 401 `application/problem+json` response
+	ApplicationproblemJSON401 *ErrorModel
+	// ApplicationproblemJSON403 the response for an HTTP 403 `application/problem+json` response
+	ApplicationproblemJSON403 *ErrorModel
+	// ApplicationproblemJSON429 the response for an HTTP 429 `application/problem+json` response
+	ApplicationproblemJSON429 *ErrorModel
 	// ApplicationproblemJSONDefault the response for an HTTP default `application/problem+json` response
 	ApplicationproblemJSONDefault *ErrorModel
+	// Headers429 the parsed response headers for an HTTP 429 response
+	Headers429 *ListAlertEventsResponse429Headers
 }
 
 // GetJSON200 returns the response for an HTTP 200 `application/json` response
 func (r ListAlertEventsResponse) GetJSON200() *SpecListAlertEventsOutputBody {
 	return r.JSON200
+}
+
+// GetApplicationproblemJSON400 returns the response for an HTTP 400 `application/problem+json` response
+func (r ListAlertEventsResponse) GetApplicationproblemJSON400() *ErrorModel {
+	return r.ApplicationproblemJSON400
+}
+
+// GetApplicationproblemJSON401 returns the response for an HTTP 401 `application/problem+json` response
+func (r ListAlertEventsResponse) GetApplicationproblemJSON401() *ErrorModel {
+	return r.ApplicationproblemJSON401
+}
+
+// GetApplicationproblemJSON403 returns the response for an HTTP 403 `application/problem+json` response
+func (r ListAlertEventsResponse) GetApplicationproblemJSON403() *ErrorModel {
+	return r.ApplicationproblemJSON403
+}
+
+// GetApplicationproblemJSON429 returns the response for an HTTP 429 `application/problem+json` response
+func (r ListAlertEventsResponse) GetApplicationproblemJSON429() *ErrorModel {
+	return r.ApplicationproblemJSON429
 }
 
 // GetApplicationproblemJSONDefault returns the response for an HTTP default `application/problem+json` response
@@ -4571,18 +4732,60 @@ func (r ListAlertEventsResponse) ContentType() string {
 	return ""
 }
 
+// ListAlertRulesResponse429Headers the declared response headers of an HTTP 429 response for ListAlertRules
+type ListAlertRulesResponse429Headers struct {
+	RetryAfter *int
+}
+
 type ListAlertRulesResponse struct {
 	Body         []byte
 	HTTPResponse *http.Response
 	// JSON200 the response for an HTTP 200 `application/json` response
 	JSON200 *SpecListAlertRulesOutputBody
+	// ApplicationproblemJSON400 the response for an HTTP 400 `application/problem+json` response
+	ApplicationproblemJSON400 *ErrorModel
+	// ApplicationproblemJSON401 the response for an HTTP 401 `application/problem+json` response
+	ApplicationproblemJSON401 *ErrorModel
+	// ApplicationproblemJSON403 the response for an HTTP 403 `application/problem+json` response
+	ApplicationproblemJSON403 *ErrorModel
+	// ApplicationproblemJSON422 the response for an HTTP 422 `application/problem+json` response
+	ApplicationproblemJSON422 *ErrorModel
+	// ApplicationproblemJSON429 the response for an HTTP 429 `application/problem+json` response
+	ApplicationproblemJSON429 *ErrorModel
 	// ApplicationproblemJSONDefault the response for an HTTP default `application/problem+json` response
 	ApplicationproblemJSONDefault *ErrorModel
+	// Headers429 the parsed response headers for an HTTP 429 response
+	Headers429 *ListAlertRulesResponse429Headers
 }
 
 // GetJSON200 returns the response for an HTTP 200 `application/json` response
 func (r ListAlertRulesResponse) GetJSON200() *SpecListAlertRulesOutputBody {
 	return r.JSON200
+}
+
+// GetApplicationproblemJSON400 returns the response for an HTTP 400 `application/problem+json` response
+func (r ListAlertRulesResponse) GetApplicationproblemJSON400() *ErrorModel {
+	return r.ApplicationproblemJSON400
+}
+
+// GetApplicationproblemJSON401 returns the response for an HTTP 401 `application/problem+json` response
+func (r ListAlertRulesResponse) GetApplicationproblemJSON401() *ErrorModel {
+	return r.ApplicationproblemJSON401
+}
+
+// GetApplicationproblemJSON403 returns the response for an HTTP 403 `application/problem+json` response
+func (r ListAlertRulesResponse) GetApplicationproblemJSON403() *ErrorModel {
+	return r.ApplicationproblemJSON403
+}
+
+// GetApplicationproblemJSON422 returns the response for an HTTP 422 `application/problem+json` response
+func (r ListAlertRulesResponse) GetApplicationproblemJSON422() *ErrorModel {
+	return r.ApplicationproblemJSON422
+}
+
+// GetApplicationproblemJSON429 returns the response for an HTTP 429 `application/problem+json` response
+func (r ListAlertRulesResponse) GetApplicationproblemJSON429() *ErrorModel {
+	return r.ApplicationproblemJSON429
 }
 
 // GetApplicationproblemJSONDefault returns the response for an HTTP default `application/problem+json` response
@@ -4619,18 +4822,81 @@ func (r ListAlertRulesResponse) ContentType() string {
 	return ""
 }
 
+// DryRunUnsavedAlertRuleResponse429Headers the declared response headers of an HTTP 429 response for DryRunUnsavedAlertRule
+type DryRunUnsavedAlertRuleResponse429Headers struct {
+	RetryAfter *int
+}
+
+// DryRunUnsavedAlertRuleResponse503Headers the declared response headers of an HTTP 503 response for DryRunUnsavedAlertRule
+type DryRunUnsavedAlertRuleResponse503Headers struct {
+	RetryAfter *int
+}
+
 type DryRunUnsavedAlertRuleResponse struct {
 	Body         []byte
 	HTTPResponse *http.Response
 	// JSON200 the response for an HTTP 200 `application/json` response
 	JSON200 *DryRunResponse
+	// ApplicationproblemJSON400 the response for an HTTP 400 `application/problem+json` response
+	ApplicationproblemJSON400 *ErrorModel
+	// ApplicationproblemJSON401 the response for an HTTP 401 `application/problem+json` response
+	ApplicationproblemJSON401 *ErrorModel
+	// ApplicationproblemJSON403 the response for an HTTP 403 `application/problem+json` response
+	ApplicationproblemJSON403 *ErrorModel
+	// ApplicationproblemJSON413 the response for an HTTP 413 `application/problem+json` response
+	ApplicationproblemJSON413 *ErrorModel
+	// ApplicationproblemJSON422 the response for an HTTP 422 `application/problem+json` response
+	ApplicationproblemJSON422 *ErrorModel
+	// ApplicationproblemJSON429 the response for an HTTP 429 `application/problem+json` response
+	ApplicationproblemJSON429 *ErrorModel
+	// ApplicationproblemJSON503 the response for an HTTP 503 `application/problem+json` response
+	ApplicationproblemJSON503 *ErrorModel
 	// ApplicationproblemJSONDefault the response for an HTTP default `application/problem+json` response
 	ApplicationproblemJSONDefault *ErrorModel
+	// Headers429 the parsed response headers for an HTTP 429 response
+	Headers429 *DryRunUnsavedAlertRuleResponse429Headers
+	// Headers503 the parsed response headers for an HTTP 503 response
+	Headers503 *DryRunUnsavedAlertRuleResponse503Headers
 }
 
 // GetJSON200 returns the response for an HTTP 200 `application/json` response
 func (r DryRunUnsavedAlertRuleResponse) GetJSON200() *DryRunResponse {
 	return r.JSON200
+}
+
+// GetApplicationproblemJSON400 returns the response for an HTTP 400 `application/problem+json` response
+func (r DryRunUnsavedAlertRuleResponse) GetApplicationproblemJSON400() *ErrorModel {
+	return r.ApplicationproblemJSON400
+}
+
+// GetApplicationproblemJSON401 returns the response for an HTTP 401 `application/problem+json` response
+func (r DryRunUnsavedAlertRuleResponse) GetApplicationproblemJSON401() *ErrorModel {
+	return r.ApplicationproblemJSON401
+}
+
+// GetApplicationproblemJSON403 returns the response for an HTTP 403 `application/problem+json` response
+func (r DryRunUnsavedAlertRuleResponse) GetApplicationproblemJSON403() *ErrorModel {
+	return r.ApplicationproblemJSON403
+}
+
+// GetApplicationproblemJSON413 returns the response for an HTTP 413 `application/problem+json` response
+func (r DryRunUnsavedAlertRuleResponse) GetApplicationproblemJSON413() *ErrorModel {
+	return r.ApplicationproblemJSON413
+}
+
+// GetApplicationproblemJSON422 returns the response for an HTTP 422 `application/problem+json` response
+func (r DryRunUnsavedAlertRuleResponse) GetApplicationproblemJSON422() *ErrorModel {
+	return r.ApplicationproblemJSON422
+}
+
+// GetApplicationproblemJSON429 returns the response for an HTTP 429 `application/problem+json` response
+func (r DryRunUnsavedAlertRuleResponse) GetApplicationproblemJSON429() *ErrorModel {
+	return r.ApplicationproblemJSON429
+}
+
+// GetApplicationproblemJSON503 returns the response for an HTTP 503 `application/problem+json` response
+func (r DryRunUnsavedAlertRuleResponse) GetApplicationproblemJSON503() *ErrorModel {
+	return r.ApplicationproblemJSON503
 }
 
 // GetApplicationproblemJSONDefault returns the response for an HTTP default `application/problem+json` response
@@ -4667,18 +4933,67 @@ func (r DryRunUnsavedAlertRuleResponse) ContentType() string {
 	return ""
 }
 
+// ValidateAlertRuleResponse429Headers the declared response headers of an HTTP 429 response for ValidateAlertRule
+type ValidateAlertRuleResponse429Headers struct {
+	RetryAfter *int
+}
+
 type ValidateAlertRuleResponse struct {
 	Body         []byte
 	HTTPResponse *http.Response
 	// JSON200 the response for an HTTP 200 `application/json` response
 	JSON200 *ValidateRuleResponse
+	// ApplicationproblemJSON400 the response for an HTTP 400 `application/problem+json` response
+	ApplicationproblemJSON400 *ErrorModel
+	// ApplicationproblemJSON401 the response for an HTTP 401 `application/problem+json` response
+	ApplicationproblemJSON401 *ErrorModel
+	// ApplicationproblemJSON403 the response for an HTTP 403 `application/problem+json` response
+	ApplicationproblemJSON403 *ErrorModel
+	// ApplicationproblemJSON413 the response for an HTTP 413 `application/problem+json` response
+	ApplicationproblemJSON413 *ErrorModel
+	// ApplicationproblemJSON422 the response for an HTTP 422 `application/problem+json` response
+	ApplicationproblemJSON422 *ErrorModel
+	// ApplicationproblemJSON429 the response for an HTTP 429 `application/problem+json` response
+	ApplicationproblemJSON429 *ErrorModel
 	// ApplicationproblemJSONDefault the response for an HTTP default `application/problem+json` response
 	ApplicationproblemJSONDefault *ErrorModel
+	// Headers429 the parsed response headers for an HTTP 429 response
+	Headers429 *ValidateAlertRuleResponse429Headers
 }
 
 // GetJSON200 returns the response for an HTTP 200 `application/json` response
 func (r ValidateAlertRuleResponse) GetJSON200() *ValidateRuleResponse {
 	return r.JSON200
+}
+
+// GetApplicationproblemJSON400 returns the response for an HTTP 400 `application/problem+json` response
+func (r ValidateAlertRuleResponse) GetApplicationproblemJSON400() *ErrorModel {
+	return r.ApplicationproblemJSON400
+}
+
+// GetApplicationproblemJSON401 returns the response for an HTTP 401 `application/problem+json` response
+func (r ValidateAlertRuleResponse) GetApplicationproblemJSON401() *ErrorModel {
+	return r.ApplicationproblemJSON401
+}
+
+// GetApplicationproblemJSON403 returns the response for an HTTP 403 `application/problem+json` response
+func (r ValidateAlertRuleResponse) GetApplicationproblemJSON403() *ErrorModel {
+	return r.ApplicationproblemJSON403
+}
+
+// GetApplicationproblemJSON413 returns the response for an HTTP 413 `application/problem+json` response
+func (r ValidateAlertRuleResponse) GetApplicationproblemJSON413() *ErrorModel {
+	return r.ApplicationproblemJSON413
+}
+
+// GetApplicationproblemJSON422 returns the response for an HTTP 422 `application/problem+json` response
+func (r ValidateAlertRuleResponse) GetApplicationproblemJSON422() *ErrorModel {
+	return r.ApplicationproblemJSON422
+}
+
+// GetApplicationproblemJSON429 returns the response for an HTTP 429 `application/problem+json` response
+func (r ValidateAlertRuleResponse) GetApplicationproblemJSON429() *ErrorModel {
+	return r.ApplicationproblemJSON429
 }
 
 // GetApplicationproblemJSONDefault returns the response for an HTTP default `application/problem+json` response
@@ -4715,18 +5030,88 @@ func (r ValidateAlertRuleResponse) ContentType() string {
 	return ""
 }
 
+// DryRunAlertRuleResponse429Headers the declared response headers of an HTTP 429 response for DryRunAlertRule
+type DryRunAlertRuleResponse429Headers struct {
+	RetryAfter *int
+}
+
+// DryRunAlertRuleResponse503Headers the declared response headers of an HTTP 503 response for DryRunAlertRule
+type DryRunAlertRuleResponse503Headers struct {
+	RetryAfter *int
+}
+
 type DryRunAlertRuleResponse struct {
 	Body         []byte
 	HTTPResponse *http.Response
 	// JSON200 the response for an HTTP 200 `application/json` response
 	JSON200 *DryRunResponse
+	// ApplicationproblemJSON400 the response for an HTTP 400 `application/problem+json` response
+	ApplicationproblemJSON400 *ErrorModel
+	// ApplicationproblemJSON401 the response for an HTTP 401 `application/problem+json` response
+	ApplicationproblemJSON401 *ErrorModel
+	// ApplicationproblemJSON403 the response for an HTTP 403 `application/problem+json` response
+	ApplicationproblemJSON403 *ErrorModel
+	// ApplicationproblemJSON404 the response for an HTTP 404 `application/problem+json` response
+	ApplicationproblemJSON404 *ErrorModel
+	// ApplicationproblemJSON413 the response for an HTTP 413 `application/problem+json` response
+	ApplicationproblemJSON413 *ErrorModel
+	// ApplicationproblemJSON422 the response for an HTTP 422 `application/problem+json` response
+	ApplicationproblemJSON422 *ErrorModel
+	// ApplicationproblemJSON429 the response for an HTTP 429 `application/problem+json` response
+	ApplicationproblemJSON429 *ErrorModel
+	// ApplicationproblemJSON503 the response for an HTTP 503 `application/problem+json` response
+	ApplicationproblemJSON503 *ErrorModel
 	// ApplicationproblemJSONDefault the response for an HTTP default `application/problem+json` response
 	ApplicationproblemJSONDefault *ErrorModel
+	// Headers429 the parsed response headers for an HTTP 429 response
+	Headers429 *DryRunAlertRuleResponse429Headers
+	// Headers503 the parsed response headers for an HTTP 503 response
+	Headers503 *DryRunAlertRuleResponse503Headers
 }
 
 // GetJSON200 returns the response for an HTTP 200 `application/json` response
 func (r DryRunAlertRuleResponse) GetJSON200() *DryRunResponse {
 	return r.JSON200
+}
+
+// GetApplicationproblemJSON400 returns the response for an HTTP 400 `application/problem+json` response
+func (r DryRunAlertRuleResponse) GetApplicationproblemJSON400() *ErrorModel {
+	return r.ApplicationproblemJSON400
+}
+
+// GetApplicationproblemJSON401 returns the response for an HTTP 401 `application/problem+json` response
+func (r DryRunAlertRuleResponse) GetApplicationproblemJSON401() *ErrorModel {
+	return r.ApplicationproblemJSON401
+}
+
+// GetApplicationproblemJSON403 returns the response for an HTTP 403 `application/problem+json` response
+func (r DryRunAlertRuleResponse) GetApplicationproblemJSON403() *ErrorModel {
+	return r.ApplicationproblemJSON403
+}
+
+// GetApplicationproblemJSON404 returns the response for an HTTP 404 `application/problem+json` response
+func (r DryRunAlertRuleResponse) GetApplicationproblemJSON404() *ErrorModel {
+	return r.ApplicationproblemJSON404
+}
+
+// GetApplicationproblemJSON413 returns the response for an HTTP 413 `application/problem+json` response
+func (r DryRunAlertRuleResponse) GetApplicationproblemJSON413() *ErrorModel {
+	return r.ApplicationproblemJSON413
+}
+
+// GetApplicationproblemJSON422 returns the response for an HTTP 422 `application/problem+json` response
+func (r DryRunAlertRuleResponse) GetApplicationproblemJSON422() *ErrorModel {
+	return r.ApplicationproblemJSON422
+}
+
+// GetApplicationproblemJSON429 returns the response for an HTTP 429 `application/problem+json` response
+func (r DryRunAlertRuleResponse) GetApplicationproblemJSON429() *ErrorModel {
+	return r.ApplicationproblemJSON429
+}
+
+// GetApplicationproblemJSON503 returns the response for an HTTP 503 `application/problem+json` response
+func (r DryRunAlertRuleResponse) GetApplicationproblemJSON503() *ErrorModel {
+	return r.ApplicationproblemJSON503
 }
 
 // GetApplicationproblemJSONDefault returns the response for an HTTP default `application/problem+json` response
@@ -4763,18 +5148,81 @@ func (r DryRunAlertRuleResponse) ContentType() string {
 	return ""
 }
 
+// CheckComponentsResponse429Headers the declared response headers of an HTTP 429 response for CheckComponents
+type CheckComponentsResponse429Headers struct {
+	RetryAfter *int
+}
+
+// CheckComponentsResponse503Headers the declared response headers of an HTTP 503 response for CheckComponents
+type CheckComponentsResponse503Headers struct {
+	RetryAfter *int
+}
+
 type CheckComponentsResponse struct {
 	Body         []byte
 	HTTPResponse *http.Response
 	// JSON200 the response for an HTTP 200 `application/json` response
 	JSON200 *CheckResults
+	// ApplicationproblemJSON400 the response for an HTTP 400 `application/problem+json` response
+	ApplicationproblemJSON400 *ErrorModel
+	// ApplicationproblemJSON401 the response for an HTTP 401 `application/problem+json` response
+	ApplicationproblemJSON401 *ErrorModel
+	// ApplicationproblemJSON403 the response for an HTTP 403 `application/problem+json` response
+	ApplicationproblemJSON403 *ErrorModel
+	// ApplicationproblemJSON413 the response for an HTTP 413 `application/problem+json` response
+	ApplicationproblemJSON413 *ErrorModel
+	// ApplicationproblemJSON422 the response for an HTTP 422 `application/problem+json` response
+	ApplicationproblemJSON422 *ErrorModel
+	// ApplicationproblemJSON429 the response for an HTTP 429 `application/problem+json` response
+	ApplicationproblemJSON429 *ErrorModel
+	// ApplicationproblemJSON503 the response for an HTTP 503 `application/problem+json` response
+	ApplicationproblemJSON503 *ErrorModel
 	// ApplicationproblemJSONDefault the response for an HTTP default `application/problem+json` response
 	ApplicationproblemJSONDefault *ErrorModel
+	// Headers429 the parsed response headers for an HTTP 429 response
+	Headers429 *CheckComponentsResponse429Headers
+	// Headers503 the parsed response headers for an HTTP 503 response
+	Headers503 *CheckComponentsResponse503Headers
 }
 
 // GetJSON200 returns the response for an HTTP 200 `application/json` response
 func (r CheckComponentsResponse) GetJSON200() *CheckResults {
 	return r.JSON200
+}
+
+// GetApplicationproblemJSON400 returns the response for an HTTP 400 `application/problem+json` response
+func (r CheckComponentsResponse) GetApplicationproblemJSON400() *ErrorModel {
+	return r.ApplicationproblemJSON400
+}
+
+// GetApplicationproblemJSON401 returns the response for an HTTP 401 `application/problem+json` response
+func (r CheckComponentsResponse) GetApplicationproblemJSON401() *ErrorModel {
+	return r.ApplicationproblemJSON401
+}
+
+// GetApplicationproblemJSON403 returns the response for an HTTP 403 `application/problem+json` response
+func (r CheckComponentsResponse) GetApplicationproblemJSON403() *ErrorModel {
+	return r.ApplicationproblemJSON403
+}
+
+// GetApplicationproblemJSON413 returns the response for an HTTP 413 `application/problem+json` response
+func (r CheckComponentsResponse) GetApplicationproblemJSON413() *ErrorModel {
+	return r.ApplicationproblemJSON413
+}
+
+// GetApplicationproblemJSON422 returns the response for an HTTP 422 `application/problem+json` response
+func (r CheckComponentsResponse) GetApplicationproblemJSON422() *ErrorModel {
+	return r.ApplicationproblemJSON422
+}
+
+// GetApplicationproblemJSON429 returns the response for an HTTP 429 `application/problem+json` response
+func (r CheckComponentsResponse) GetApplicationproblemJSON429() *ErrorModel {
+	return r.ApplicationproblemJSON429
+}
+
+// GetApplicationproblemJSON503 returns the response for an HTTP 503 `application/problem+json` response
+func (r CheckComponentsResponse) GetApplicationproblemJSON503() *ErrorModel {
+	return r.ApplicationproblemJSON503
 }
 
 // GetApplicationproblemJSONDefault returns the response for an HTTP default `application/problem+json` response
@@ -4811,18 +5259,60 @@ func (r CheckComponentsResponse) ContentType() string {
 	return ""
 }
 
+// ListWatchlistsResponse429Headers the declared response headers of an HTTP 429 response for ListWatchlists
+type ListWatchlistsResponse429Headers struct {
+	RetryAfter *int
+}
+
 type ListWatchlistsResponse struct {
 	Body         []byte
 	HTTPResponse *http.Response
 	// JSON200 the response for an HTTP 200 `application/json` response
 	JSON200 *SpecListWatchlistsOutputBody
+	// ApplicationproblemJSON400 the response for an HTTP 400 `application/problem+json` response
+	ApplicationproblemJSON400 *ErrorModel
+	// ApplicationproblemJSON401 the response for an HTTP 401 `application/problem+json` response
+	ApplicationproblemJSON401 *ErrorModel
+	// ApplicationproblemJSON403 the response for an HTTP 403 `application/problem+json` response
+	ApplicationproblemJSON403 *ErrorModel
+	// ApplicationproblemJSON422 the response for an HTTP 422 `application/problem+json` response
+	ApplicationproblemJSON422 *ErrorModel
+	// ApplicationproblemJSON429 the response for an HTTP 429 `application/problem+json` response
+	ApplicationproblemJSON429 *ErrorModel
 	// ApplicationproblemJSONDefault the response for an HTTP default `application/problem+json` response
 	ApplicationproblemJSONDefault *ErrorModel
+	// Headers429 the parsed response headers for an HTTP 429 response
+	Headers429 *ListWatchlistsResponse429Headers
 }
 
 // GetJSON200 returns the response for an HTTP 200 `application/json` response
 func (r ListWatchlistsResponse) GetJSON200() *SpecListWatchlistsOutputBody {
 	return r.JSON200
+}
+
+// GetApplicationproblemJSON400 returns the response for an HTTP 400 `application/problem+json` response
+func (r ListWatchlistsResponse) GetApplicationproblemJSON400() *ErrorModel {
+	return r.ApplicationproblemJSON400
+}
+
+// GetApplicationproblemJSON401 returns the response for an HTTP 401 `application/problem+json` response
+func (r ListWatchlistsResponse) GetApplicationproblemJSON401() *ErrorModel {
+	return r.ApplicationproblemJSON401
+}
+
+// GetApplicationproblemJSON403 returns the response for an HTTP 403 `application/problem+json` response
+func (r ListWatchlistsResponse) GetApplicationproblemJSON403() *ErrorModel {
+	return r.ApplicationproblemJSON403
+}
+
+// GetApplicationproblemJSON422 returns the response for an HTTP 422 `application/problem+json` response
+func (r ListWatchlistsResponse) GetApplicationproblemJSON422() *ErrorModel {
+	return r.ApplicationproblemJSON422
+}
+
+// GetApplicationproblemJSON429 returns the response for an HTTP 429 `application/problem+json` response
+func (r ListWatchlistsResponse) GetApplicationproblemJSON429() *ErrorModel {
+	return r.ApplicationproblemJSON429
 }
 
 // GetApplicationproblemJSONDefault returns the response for an HTTP default `application/problem+json` response
@@ -4859,18 +5349,60 @@ func (r ListWatchlistsResponse) ContentType() string {
 	return ""
 }
 
+// GetWatchlistResponse429Headers the declared response headers of an HTTP 429 response for GetWatchlist
+type GetWatchlistResponse429Headers struct {
+	RetryAfter *int
+}
+
 type GetWatchlistResponse struct {
 	Body         []byte
 	HTTPResponse *http.Response
 	// JSON200 the response for an HTTP 200 `application/json` response
 	JSON200 *WatchlistEntry
+	// ApplicationproblemJSON400 the response for an HTTP 400 `application/problem+json` response
+	ApplicationproblemJSON400 *ErrorModel
+	// ApplicationproblemJSON401 the response for an HTTP 401 `application/problem+json` response
+	ApplicationproblemJSON401 *ErrorModel
+	// ApplicationproblemJSON403 the response for an HTTP 403 `application/problem+json` response
+	ApplicationproblemJSON403 *ErrorModel
+	// ApplicationproblemJSON404 the response for an HTTP 404 `application/problem+json` response
+	ApplicationproblemJSON404 *ErrorModel
+	// ApplicationproblemJSON429 the response for an HTTP 429 `application/problem+json` response
+	ApplicationproblemJSON429 *ErrorModel
 	// ApplicationproblemJSONDefault the response for an HTTP default `application/problem+json` response
 	ApplicationproblemJSONDefault *ErrorModel
+	// Headers429 the parsed response headers for an HTTP 429 response
+	Headers429 *GetWatchlistResponse429Headers
 }
 
 // GetJSON200 returns the response for an HTTP 200 `application/json` response
 func (r GetWatchlistResponse) GetJSON200() *WatchlistEntry {
 	return r.JSON200
+}
+
+// GetApplicationproblemJSON400 returns the response for an HTTP 400 `application/problem+json` response
+func (r GetWatchlistResponse) GetApplicationproblemJSON400() *ErrorModel {
+	return r.ApplicationproblemJSON400
+}
+
+// GetApplicationproblemJSON401 returns the response for an HTTP 401 `application/problem+json` response
+func (r GetWatchlistResponse) GetApplicationproblemJSON401() *ErrorModel {
+	return r.ApplicationproblemJSON401
+}
+
+// GetApplicationproblemJSON403 returns the response for an HTTP 403 `application/problem+json` response
+func (r GetWatchlistResponse) GetApplicationproblemJSON403() *ErrorModel {
+	return r.ApplicationproblemJSON403
+}
+
+// GetApplicationproblemJSON404 returns the response for an HTTP 404 `application/problem+json` response
+func (r GetWatchlistResponse) GetApplicationproblemJSON404() *ErrorModel {
+	return r.ApplicationproblemJSON404
+}
+
+// GetApplicationproblemJSON429 returns the response for an HTTP 429 `application/problem+json` response
+func (r GetWatchlistResponse) GetApplicationproblemJSON429() *ErrorModel {
+	return r.ApplicationproblemJSON429
 }
 
 // GetApplicationproblemJSONDefault returns the response for an HTTP default `application/problem+json` response
@@ -4907,18 +5439,74 @@ func (r GetWatchlistResponse) ContentType() string {
 	return ""
 }
 
+// ReplaceWatchlistCveItemsResponse429Headers the declared response headers of an HTTP 429 response for ReplaceWatchlistCveItems
+type ReplaceWatchlistCveItemsResponse429Headers struct {
+	RetryAfter *int
+}
+
 type ReplaceWatchlistCveItemsResponse struct {
 	Body         []byte
 	HTTPResponse *http.Response
 	// JSON200 the response for an HTTP 200 `application/json` response
 	JSON200 *WatchlistItemsReplaced
+	// ApplicationproblemJSON400 the response for an HTTP 400 `application/problem+json` response
+	ApplicationproblemJSON400 *ErrorModel
+	// ApplicationproblemJSON401 the response for an HTTP 401 `application/problem+json` response
+	ApplicationproblemJSON401 *ErrorModel
+	// ApplicationproblemJSON403 the response for an HTTP 403 `application/problem+json` response
+	ApplicationproblemJSON403 *ErrorModel
+	// ApplicationproblemJSON404 the response for an HTTP 404 `application/problem+json` response
+	ApplicationproblemJSON404 *ErrorModel
+	// ApplicationproblemJSON413 the response for an HTTP 413 `application/problem+json` response
+	ApplicationproblemJSON413 *ErrorModel
+	// ApplicationproblemJSON422 the response for an HTTP 422 `application/problem+json` response
+	ApplicationproblemJSON422 *ErrorModel
+	// ApplicationproblemJSON429 the response for an HTTP 429 `application/problem+json` response
+	ApplicationproblemJSON429 *ErrorModel
 	// ApplicationproblemJSONDefault the response for an HTTP default `application/problem+json` response
 	ApplicationproblemJSONDefault *ErrorModel
+	// Headers429 the parsed response headers for an HTTP 429 response
+	Headers429 *ReplaceWatchlistCveItemsResponse429Headers
 }
 
 // GetJSON200 returns the response for an HTTP 200 `application/json` response
 func (r ReplaceWatchlistCveItemsResponse) GetJSON200() *WatchlistItemsReplaced {
 	return r.JSON200
+}
+
+// GetApplicationproblemJSON400 returns the response for an HTTP 400 `application/problem+json` response
+func (r ReplaceWatchlistCveItemsResponse) GetApplicationproblemJSON400() *ErrorModel {
+	return r.ApplicationproblemJSON400
+}
+
+// GetApplicationproblemJSON401 returns the response for an HTTP 401 `application/problem+json` response
+func (r ReplaceWatchlistCveItemsResponse) GetApplicationproblemJSON401() *ErrorModel {
+	return r.ApplicationproblemJSON401
+}
+
+// GetApplicationproblemJSON403 returns the response for an HTTP 403 `application/problem+json` response
+func (r ReplaceWatchlistCveItemsResponse) GetApplicationproblemJSON403() *ErrorModel {
+	return r.ApplicationproblemJSON403
+}
+
+// GetApplicationproblemJSON404 returns the response for an HTTP 404 `application/problem+json` response
+func (r ReplaceWatchlistCveItemsResponse) GetApplicationproblemJSON404() *ErrorModel {
+	return r.ApplicationproblemJSON404
+}
+
+// GetApplicationproblemJSON413 returns the response for an HTTP 413 `application/problem+json` response
+func (r ReplaceWatchlistCveItemsResponse) GetApplicationproblemJSON413() *ErrorModel {
+	return r.ApplicationproblemJSON413
+}
+
+// GetApplicationproblemJSON422 returns the response for an HTTP 422 `application/problem+json` response
+func (r ReplaceWatchlistCveItemsResponse) GetApplicationproblemJSON422() *ErrorModel {
+	return r.ApplicationproblemJSON422
+}
+
+// GetApplicationproblemJSON429 returns the response for an HTTP 429 `application/problem+json` response
+func (r ReplaceWatchlistCveItemsResponse) GetApplicationproblemJSON429() *ErrorModel {
+	return r.ApplicationproblemJSON429
 }
 
 // GetApplicationproblemJSONDefault returns the response for an HTTP default `application/problem+json` response
@@ -4955,18 +5543,67 @@ func (r ReplaceWatchlistCveItemsResponse) ContentType() string {
 	return ""
 }
 
+// ListWatchlistItemsResponse429Headers the declared response headers of an HTTP 429 response for ListWatchlistItems
+type ListWatchlistItemsResponse429Headers struct {
+	RetryAfter *int
+}
+
 type ListWatchlistItemsResponse struct {
 	Body         []byte
 	HTTPResponse *http.Response
 	// JSON200 the response for an HTTP 200 `application/json` response
 	JSON200 *SpecListWatchlistItemsOutputBody
+	// ApplicationproblemJSON400 the response for an HTTP 400 `application/problem+json` response
+	ApplicationproblemJSON400 *ErrorModel
+	// ApplicationproblemJSON401 the response for an HTTP 401 `application/problem+json` response
+	ApplicationproblemJSON401 *ErrorModel
+	// ApplicationproblemJSON403 the response for an HTTP 403 `application/problem+json` response
+	ApplicationproblemJSON403 *ErrorModel
+	// ApplicationproblemJSON404 the response for an HTTP 404 `application/problem+json` response
+	ApplicationproblemJSON404 *ErrorModel
+	// ApplicationproblemJSON422 the response for an HTTP 422 `application/problem+json` response
+	ApplicationproblemJSON422 *ErrorModel
+	// ApplicationproblemJSON429 the response for an HTTP 429 `application/problem+json` response
+	ApplicationproblemJSON429 *ErrorModel
 	// ApplicationproblemJSONDefault the response for an HTTP default `application/problem+json` response
 	ApplicationproblemJSONDefault *ErrorModel
+	// Headers429 the parsed response headers for an HTTP 429 response
+	Headers429 *ListWatchlistItemsResponse429Headers
 }
 
 // GetJSON200 returns the response for an HTTP 200 `application/json` response
 func (r ListWatchlistItemsResponse) GetJSON200() *SpecListWatchlistItemsOutputBody {
 	return r.JSON200
+}
+
+// GetApplicationproblemJSON400 returns the response for an HTTP 400 `application/problem+json` response
+func (r ListWatchlistItemsResponse) GetApplicationproblemJSON400() *ErrorModel {
+	return r.ApplicationproblemJSON400
+}
+
+// GetApplicationproblemJSON401 returns the response for an HTTP 401 `application/problem+json` response
+func (r ListWatchlistItemsResponse) GetApplicationproblemJSON401() *ErrorModel {
+	return r.ApplicationproblemJSON401
+}
+
+// GetApplicationproblemJSON403 returns the response for an HTTP 403 `application/problem+json` response
+func (r ListWatchlistItemsResponse) GetApplicationproblemJSON403() *ErrorModel {
+	return r.ApplicationproblemJSON403
+}
+
+// GetApplicationproblemJSON404 returns the response for an HTTP 404 `application/problem+json` response
+func (r ListWatchlistItemsResponse) GetApplicationproblemJSON404() *ErrorModel {
+	return r.ApplicationproblemJSON404
+}
+
+// GetApplicationproblemJSON422 returns the response for an HTTP 422 `application/problem+json` response
+func (r ListWatchlistItemsResponse) GetApplicationproblemJSON422() *ErrorModel {
+	return r.ApplicationproblemJSON422
+}
+
+// GetApplicationproblemJSON429 returns the response for an HTTP 429 `application/problem+json` response
+func (r ListWatchlistItemsResponse) GetApplicationproblemJSON429() *ErrorModel {
+	return r.ApplicationproblemJSON429
 }
 
 // GetApplicationproblemJSONDefault returns the response for an HTTP default `application/problem+json` response
@@ -5008,20 +5645,83 @@ type CreateWatchlistItemResponse201Headers struct {
 	Location *string
 }
 
+// CreateWatchlistItemResponse429Headers the declared response headers of an HTTP 429 response for CreateWatchlistItem
+type CreateWatchlistItemResponse429Headers struct {
+	RetryAfter *int
+}
+
 type CreateWatchlistItemResponse struct {
 	Body         []byte
 	HTTPResponse *http.Response
 	// JSON201 the response for an HTTP 201 `application/json` response
 	JSON201 *WatchlistItemEntry
+	// ApplicationproblemJSON400 the response for an HTTP 400 `application/problem+json` response
+	ApplicationproblemJSON400 *ErrorModel
+	// ApplicationproblemJSON401 the response for an HTTP 401 `application/problem+json` response
+	ApplicationproblemJSON401 *ErrorModel
+	// ApplicationproblemJSON403 the response for an HTTP 403 `application/problem+json` response
+	ApplicationproblemJSON403 *ErrorModel
+	// ApplicationproblemJSON404 the response for an HTTP 404 `application/problem+json` response
+	ApplicationproblemJSON404 *ErrorModel
+	// ApplicationproblemJSON409 the response for an HTTP 409 `application/problem+json` response
+	ApplicationproblemJSON409 *ErrorModel
+	// ApplicationproblemJSON413 the response for an HTTP 413 `application/problem+json` response
+	ApplicationproblemJSON413 *ErrorModel
+	// ApplicationproblemJSON422 the response for an HTTP 422 `application/problem+json` response
+	ApplicationproblemJSON422 *ErrorModel
+	// ApplicationproblemJSON429 the response for an HTTP 429 `application/problem+json` response
+	ApplicationproblemJSON429 *ErrorModel
 	// ApplicationproblemJSONDefault the response for an HTTP default `application/problem+json` response
 	ApplicationproblemJSONDefault *ErrorModel
 	// Headers201 the parsed response headers for an HTTP 201 response
 	Headers201 *CreateWatchlistItemResponse201Headers
+	// Headers429 the parsed response headers for an HTTP 429 response
+	Headers429 *CreateWatchlistItemResponse429Headers
 }
 
 // GetJSON201 returns the response for an HTTP 201 `application/json` response
 func (r CreateWatchlistItemResponse) GetJSON201() *WatchlistItemEntry {
 	return r.JSON201
+}
+
+// GetApplicationproblemJSON400 returns the response for an HTTP 400 `application/problem+json` response
+func (r CreateWatchlistItemResponse) GetApplicationproblemJSON400() *ErrorModel {
+	return r.ApplicationproblemJSON400
+}
+
+// GetApplicationproblemJSON401 returns the response for an HTTP 401 `application/problem+json` response
+func (r CreateWatchlistItemResponse) GetApplicationproblemJSON401() *ErrorModel {
+	return r.ApplicationproblemJSON401
+}
+
+// GetApplicationproblemJSON403 returns the response for an HTTP 403 `application/problem+json` response
+func (r CreateWatchlistItemResponse) GetApplicationproblemJSON403() *ErrorModel {
+	return r.ApplicationproblemJSON403
+}
+
+// GetApplicationproblemJSON404 returns the response for an HTTP 404 `application/problem+json` response
+func (r CreateWatchlistItemResponse) GetApplicationproblemJSON404() *ErrorModel {
+	return r.ApplicationproblemJSON404
+}
+
+// GetApplicationproblemJSON409 returns the response for an HTTP 409 `application/problem+json` response
+func (r CreateWatchlistItemResponse) GetApplicationproblemJSON409() *ErrorModel {
+	return r.ApplicationproblemJSON409
+}
+
+// GetApplicationproblemJSON413 returns the response for an HTTP 413 `application/problem+json` response
+func (r CreateWatchlistItemResponse) GetApplicationproblemJSON413() *ErrorModel {
+	return r.ApplicationproblemJSON413
+}
+
+// GetApplicationproblemJSON422 returns the response for an HTTP 422 `application/problem+json` response
+func (r CreateWatchlistItemResponse) GetApplicationproblemJSON422() *ErrorModel {
+	return r.ApplicationproblemJSON422
+}
+
+// GetApplicationproblemJSON429 returns the response for an HTTP 429 `application/problem+json` response
+func (r CreateWatchlistItemResponse) GetApplicationproblemJSON429() *ErrorModel {
+	return r.ApplicationproblemJSON429
 }
 
 // GetApplicationproblemJSONDefault returns the response for an HTTP default `application/problem+json` response
@@ -5058,18 +5758,81 @@ func (r CreateWatchlistItemResponse) ContentType() string {
 	return ""
 }
 
+// ReplaceWatchlistItemsResponse429Headers the declared response headers of an HTTP 429 response for ReplaceWatchlistItems
+type ReplaceWatchlistItemsResponse429Headers struct {
+	RetryAfter *int
+}
+
 type ReplaceWatchlistItemsResponse struct {
 	Body         []byte
 	HTTPResponse *http.Response
 	// JSON200 the response for an HTTP 200 `application/json` response
 	JSON200 *WatchlistItemsReplaced
+	// ApplicationproblemJSON400 the response for an HTTP 400 `application/problem+json` response
+	ApplicationproblemJSON400 *ErrorModel
+	// ApplicationproblemJSON401 the response for an HTTP 401 `application/problem+json` response
+	ApplicationproblemJSON401 *ErrorModel
+	// ApplicationproblemJSON403 the response for an HTTP 403 `application/problem+json` response
+	ApplicationproblemJSON403 *ErrorModel
+	// ApplicationproblemJSON404 the response for an HTTP 404 `application/problem+json` response
+	ApplicationproblemJSON404 *ErrorModel
+	// ApplicationproblemJSON409 the response for an HTTP 409 `application/problem+json` response
+	ApplicationproblemJSON409 *ErrorModel
+	// ApplicationproblemJSON413 the response for an HTTP 413 `application/problem+json` response
+	ApplicationproblemJSON413 *ErrorModel
+	// ApplicationproblemJSON422 the response for an HTTP 422 `application/problem+json` response
+	ApplicationproblemJSON422 *ErrorModel
+	// ApplicationproblemJSON429 the response for an HTTP 429 `application/problem+json` response
+	ApplicationproblemJSON429 *ErrorModel
 	// ApplicationproblemJSONDefault the response for an HTTP default `application/problem+json` response
 	ApplicationproblemJSONDefault *ErrorModel
+	// Headers429 the parsed response headers for an HTTP 429 response
+	Headers429 *ReplaceWatchlistItemsResponse429Headers
 }
 
 // GetJSON200 returns the response for an HTTP 200 `application/json` response
 func (r ReplaceWatchlistItemsResponse) GetJSON200() *WatchlistItemsReplaced {
 	return r.JSON200
+}
+
+// GetApplicationproblemJSON400 returns the response for an HTTP 400 `application/problem+json` response
+func (r ReplaceWatchlistItemsResponse) GetApplicationproblemJSON400() *ErrorModel {
+	return r.ApplicationproblemJSON400
+}
+
+// GetApplicationproblemJSON401 returns the response for an HTTP 401 `application/problem+json` response
+func (r ReplaceWatchlistItemsResponse) GetApplicationproblemJSON401() *ErrorModel {
+	return r.ApplicationproblemJSON401
+}
+
+// GetApplicationproblemJSON403 returns the response for an HTTP 403 `application/problem+json` response
+func (r ReplaceWatchlistItemsResponse) GetApplicationproblemJSON403() *ErrorModel {
+	return r.ApplicationproblemJSON403
+}
+
+// GetApplicationproblemJSON404 returns the response for an HTTP 404 `application/problem+json` response
+func (r ReplaceWatchlistItemsResponse) GetApplicationproblemJSON404() *ErrorModel {
+	return r.ApplicationproblemJSON404
+}
+
+// GetApplicationproblemJSON409 returns the response for an HTTP 409 `application/problem+json` response
+func (r ReplaceWatchlistItemsResponse) GetApplicationproblemJSON409() *ErrorModel {
+	return r.ApplicationproblemJSON409
+}
+
+// GetApplicationproblemJSON413 returns the response for an HTTP 413 `application/problem+json` response
+func (r ReplaceWatchlistItemsResponse) GetApplicationproblemJSON413() *ErrorModel {
+	return r.ApplicationproblemJSON413
+}
+
+// GetApplicationproblemJSON422 returns the response for an HTTP 422 `application/problem+json` response
+func (r ReplaceWatchlistItemsResponse) GetApplicationproblemJSON422() *ErrorModel {
+	return r.ApplicationproblemJSON422
+}
+
+// GetApplicationproblemJSON429 returns the response for an HTTP 429 `application/problem+json` response
+func (r ReplaceWatchlistItemsResponse) GetApplicationproblemJSON429() *ErrorModel {
+	return r.ApplicationproblemJSON429
 }
 
 // GetApplicationproblemJSONDefault returns the response for an HTTP default `application/problem+json` response
@@ -5106,11 +5869,53 @@ func (r ReplaceWatchlistItemsResponse) ContentType() string {
 	return ""
 }
 
+// DeleteWatchlistItemResponse429Headers the declared response headers of an HTTP 429 response for DeleteWatchlistItem
+type DeleteWatchlistItemResponse429Headers struct {
+	RetryAfter *int
+}
+
 type DeleteWatchlistItemResponse struct {
 	Body         []byte
 	HTTPResponse *http.Response
+	// ApplicationproblemJSON400 the response for an HTTP 400 `application/problem+json` response
+	ApplicationproblemJSON400 *ErrorModel
+	// ApplicationproblemJSON401 the response for an HTTP 401 `application/problem+json` response
+	ApplicationproblemJSON401 *ErrorModel
+	// ApplicationproblemJSON403 the response for an HTTP 403 `application/problem+json` response
+	ApplicationproblemJSON403 *ErrorModel
+	// ApplicationproblemJSON404 the response for an HTTP 404 `application/problem+json` response
+	ApplicationproblemJSON404 *ErrorModel
+	// ApplicationproblemJSON429 the response for an HTTP 429 `application/problem+json` response
+	ApplicationproblemJSON429 *ErrorModel
 	// ApplicationproblemJSONDefault the response for an HTTP default `application/problem+json` response
 	ApplicationproblemJSONDefault *ErrorModel
+	// Headers429 the parsed response headers for an HTTP 429 response
+	Headers429 *DeleteWatchlistItemResponse429Headers
+}
+
+// GetApplicationproblemJSON400 returns the response for an HTTP 400 `application/problem+json` response
+func (r DeleteWatchlistItemResponse) GetApplicationproblemJSON400() *ErrorModel {
+	return r.ApplicationproblemJSON400
+}
+
+// GetApplicationproblemJSON401 returns the response for an HTTP 401 `application/problem+json` response
+func (r DeleteWatchlistItemResponse) GetApplicationproblemJSON401() *ErrorModel {
+	return r.ApplicationproblemJSON401
+}
+
+// GetApplicationproblemJSON403 returns the response for an HTTP 403 `application/problem+json` response
+func (r DeleteWatchlistItemResponse) GetApplicationproblemJSON403() *ErrorModel {
+	return r.ApplicationproblemJSON403
+}
+
+// GetApplicationproblemJSON404 returns the response for an HTTP 404 `application/problem+json` response
+func (r DeleteWatchlistItemResponse) GetApplicationproblemJSON404() *ErrorModel {
+	return r.ApplicationproblemJSON404
+}
+
+// GetApplicationproblemJSON429 returns the response for an HTTP 429 `application/problem+json` response
+func (r DeleteWatchlistItemResponse) GetApplicationproblemJSON429() *ErrorModel {
+	return r.ApplicationproblemJSON429
 }
 
 // GetApplicationproblemJSONDefault returns the response for an HTTP default `application/problem+json` response
@@ -5147,18 +5952,53 @@ func (r DeleteWatchlistItemResponse) ContentType() string {
 	return ""
 }
 
+// WhoamiResponse429Headers the declared response headers of an HTTP 429 response for Whoami
+type WhoamiResponse429Headers struct {
+	RetryAfter *int
+}
+
 type WhoamiResponse struct {
 	Body         []byte
 	HTTPResponse *http.Response
 	// JSON200 the response for an HTTP 200 `application/json` response
 	JSON200 *CallerIdentity
+	// ApplicationproblemJSON400 the response for an HTTP 400 `application/problem+json` response
+	ApplicationproblemJSON400 *ErrorModel
+	// ApplicationproblemJSON401 the response for an HTTP 401 `application/problem+json` response
+	ApplicationproblemJSON401 *ErrorModel
+	// ApplicationproblemJSON403 the response for an HTTP 403 `application/problem+json` response
+	ApplicationproblemJSON403 *ErrorModel
+	// ApplicationproblemJSON429 the response for an HTTP 429 `application/problem+json` response
+	ApplicationproblemJSON429 *ErrorModel
 	// ApplicationproblemJSONDefault the response for an HTTP default `application/problem+json` response
 	ApplicationproblemJSONDefault *ErrorModel
+	// Headers429 the parsed response headers for an HTTP 429 response
+	Headers429 *WhoamiResponse429Headers
 }
 
 // GetJSON200 returns the response for an HTTP 200 `application/json` response
 func (r WhoamiResponse) GetJSON200() *CallerIdentity {
 	return r.JSON200
+}
+
+// GetApplicationproblemJSON400 returns the response for an HTTP 400 `application/problem+json` response
+func (r WhoamiResponse) GetApplicationproblemJSON400() *ErrorModel {
+	return r.ApplicationproblemJSON400
+}
+
+// GetApplicationproblemJSON401 returns the response for an HTTP 401 `application/problem+json` response
+func (r WhoamiResponse) GetApplicationproblemJSON401() *ErrorModel {
+	return r.ApplicationproblemJSON401
+}
+
+// GetApplicationproblemJSON403 returns the response for an HTTP 403 `application/problem+json` response
+func (r WhoamiResponse) GetApplicationproblemJSON403() *ErrorModel {
+	return r.ApplicationproblemJSON403
+}
+
+// GetApplicationproblemJSON429 returns the response for an HTTP 429 `application/problem+json` response
+func (r WhoamiResponse) GetApplicationproblemJSON429() *ErrorModel {
+	return r.ApplicationproblemJSON429
 }
 
 // GetApplicationproblemJSONDefault returns the response for an HTTP default `application/problem+json` response
@@ -5405,7 +6245,7 @@ func (c *ClientWithResponses) DryRunAlertRuleWithResponse(ctx context.Context, o
 
 // CheckComponentsWithBodyWithResponse Check component versions against known advisories
 //
-// For each listed component version, says which advisories affect it, which range matched, and the lowest version the advisory data no longer reports as affected. Takes 1 to 500 items within the 1 MiB request limit, and reads only the global CVE corpus. An item that cannot be read is answered with status invalid, and the others are still answered. Only not_affected clears a version: it means the version is not in any analysed or CNA-named advisory held. unresolved means no advisory was established as affected and the data leaves some unresolved; cannot_evaluate means the check could not be completed for the item; no_advisory_found means no matching advisory was found, not that the component is safe. A request that fails is answered with nothing partial. Three failure conditions carry a machine-readable problem type; other validation and operational failures (such as 400, 413, a 422 for an empty or oversized items list, and 500) have no type. The three are: 422 urn:cvert:error:candidate_limit_exceeded when the request reads more candidate rows, or more bytes of row data, than one request may (split the items over several requests); 503 urn:cvert:error:check_busy when every check slot is in use, with a Retry-After header (retry after that many seconds); and 503 urn:cvert:error:check_time_limit when the check did not finish within its time limit, at most 30 seconds (retry, or split the items over several requests). Item values are not stored or logged.
+// For each listed component version, says which advisories affect it, which range matched, and the lowest version the advisory data no longer reports as affected. Takes 1 to 500 items within the 1 MiB request limit, and reads only the global CVE corpus. An item that cannot be read is answered with status invalid, and the others are still answered. Only not_affected clears a version: it means the version is not in any analysed or CNA-named advisory held. unresolved means no advisory was established as affected and the data leaves some unresolved; cannot_evaluate means the check could not be completed for the item; no_advisory_found means no matching advisory was found, not that the component is safe. Each item has exactly one of three forms: purl alone (with the version in the purl); ecosystem, name and version; or cpe, with version, which may be omitted when the CPE's own version component holds it. A bad item is answered in one of three ways. A body that is not valid JSON, or a member of the wrong JSON type, refuses the whole request with 400. An unknown member, in the body or in an item, refuses the whole request with 422 at its location. An item that decodes but is not a valid component (no form, two forms, a value too long, an unknown ecosystem, a missing version) is answered in the 200 with that item's status invalid and an error code, and the other items are answered. A request that fails is answered with nothing partial. Of the failures the check itself answers, three carry a machine-readable problem type; its other validation and operational failures (such as 400, 413, a 422 for an empty or oversized items list, and 500) have no type. The middleware in front of every org route adds typed refusals of its own, such as 403 urn:cvert:error:org_suspended and 429 urn:cvert:error:rate_limited; the declared responses list them. The three check types are: 422 urn:cvert:error:candidate_limit_exceeded when the request reads more candidate rows, or more bytes of row data, than one request may (split the items over several requests); 503 urn:cvert:error:check_busy when every check slot is in use, with a Retry-After header (retry after that many seconds); and 503 urn:cvert:error:check_time_limit when the check did not finish within its time limit, at most 30 seconds, or the request was cancelled (split the items over several requests: the same request sent again can run past the limit again). Item values are not stored or logged.
 //
 // Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 //
@@ -5420,7 +6260,7 @@ func (c *ClientWithResponses) CheckComponentsWithBodyWithResponse(ctx context.Co
 
 // CheckComponentsWithResponse Check component versions against known advisories
 //
-// For each listed component version, says which advisories affect it, which range matched, and the lowest version the advisory data no longer reports as affected. Takes 1 to 500 items within the 1 MiB request limit, and reads only the global CVE corpus. An item that cannot be read is answered with status invalid, and the others are still answered. Only not_affected clears a version: it means the version is not in any analysed or CNA-named advisory held. unresolved means no advisory was established as affected and the data leaves some unresolved; cannot_evaluate means the check could not be completed for the item; no_advisory_found means no matching advisory was found, not that the component is safe. A request that fails is answered with nothing partial. Three failure conditions carry a machine-readable problem type; other validation and operational failures (such as 400, 413, a 422 for an empty or oversized items list, and 500) have no type. The three are: 422 urn:cvert:error:candidate_limit_exceeded when the request reads more candidate rows, or more bytes of row data, than one request may (split the items over several requests); 503 urn:cvert:error:check_busy when every check slot is in use, with a Retry-After header (retry after that many seconds); and 503 urn:cvert:error:check_time_limit when the check did not finish within its time limit, at most 30 seconds (retry, or split the items over several requests). Item values are not stored or logged.
+// For each listed component version, says which advisories affect it, which range matched, and the lowest version the advisory data no longer reports as affected. Takes 1 to 500 items within the 1 MiB request limit, and reads only the global CVE corpus. An item that cannot be read is answered with status invalid, and the others are still answered. Only not_affected clears a version: it means the version is not in any analysed or CNA-named advisory held. unresolved means no advisory was established as affected and the data leaves some unresolved; cannot_evaluate means the check could not be completed for the item; no_advisory_found means no matching advisory was found, not that the component is safe. Each item has exactly one of three forms: purl alone (with the version in the purl); ecosystem, name and version; or cpe, with version, which may be omitted when the CPE's own version component holds it. A bad item is answered in one of three ways. A body that is not valid JSON, or a member of the wrong JSON type, refuses the whole request with 400. An unknown member, in the body or in an item, refuses the whole request with 422 at its location. An item that decodes but is not a valid component (no form, two forms, a value too long, an unknown ecosystem, a missing version) is answered in the 200 with that item's status invalid and an error code, and the other items are answered. A request that fails is answered with nothing partial. Of the failures the check itself answers, three carry a machine-readable problem type; its other validation and operational failures (such as 400, 413, a 422 for an empty or oversized items list, and 500) have no type. The middleware in front of every org route adds typed refusals of its own, such as 403 urn:cvert:error:org_suspended and 429 urn:cvert:error:rate_limited; the declared responses list them. The three check types are: 422 urn:cvert:error:candidate_limit_exceeded when the request reads more candidate rows, or more bytes of row data, than one request may (split the items over several requests); 503 urn:cvert:error:check_busy when every check slot is in use, with a Retry-After header (retry after that many seconds); and 503 urn:cvert:error:check_time_limit when the check did not finish within its time limit, at most 30 seconds, or the request was cancelled (split the items over several requests: the same request sent again can run past the limit again). Item values are not stored or logged.
 //
 // Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 //
@@ -5461,7 +6301,7 @@ func (c *ClientWithResponses) GetWatchlistWithResponse(ctx context.Context, orgI
 
 // ReplaceWatchlistCveItemsWithBodyWithResponse Replace the CVE items in a watchlist
 //
-// Makes the watchlist's CVE items exactly the CVE IDs in the request, in one transaction, and returns how many CVE items were added, removed and left unchanged. It replaces every CVE item on the watchlist, including ones added by hand or by another writer. Package and CPE items are not changed. An empty cve_ids array removes every CVE item; a missing or null cve_ids is refused. IDs are validated as for a single cve item and stored in upper case; an ID that appears more than once counts once, and one invalid ID refuses the whole request. Repeating a request converges on the same list, and the counts describe only that request: a second run of the same request reports every item unchanged. Takes at most 10000 IDs within the 1 MiB request limit. Rules bound to the watchlist stay active and are not re-activated: they consider added CVE items at their next evaluation run, under the ordinary event deduplication and delivery rules: a CVE that already has an open event for a rule at the same material hash does not fire again; once its material hash changes, a CVE that still matches gets another event while the first stays open.
+// Makes the watchlist's CVE items exactly the CVE IDs in the request, in one transaction, and returns how many CVE items were added, removed and left unchanged. It replaces every CVE item on the watchlist, including ones added by hand or by another writer. Package and CPE items are not changed. An empty cve_ids array removes every CVE item; a missing or null cve_ids is refused. IDs are validated as for a single cve item and stored in upper case; an ID that appears more than once counts once, and one invalid ID refuses the whole request. Repeating a request converges on the same list, and the counts describe only that request: a second run of the same request reports every item unchanged. Takes at most 10000 IDs within the 1 MiB request limit. Rules bound to the watchlist stay active and are not re-activated: they consider added CVE items at their next evaluation run, under the ordinary event deduplication and delivery rules: a CVE that already has an open event for a rule at the same material hash does not fire again; once its material hash changes, a CVE that still matches gets another event while the first stays open. Adding or removing a package or CPE item starts no scan of the CVEs already in the corpus and resolves no event at once: an existing CVE is evaluated against the changed list only when some other path selects it (the CVE changes, or it falls inside the two-minute window the batch and EPSS scans re-read behind their cursors).
 //
 // Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 //
@@ -5476,7 +6316,7 @@ func (c *ClientWithResponses) ReplaceWatchlistCveItemsWithBodyWithResponse(ctx c
 
 // ReplaceWatchlistCveItemsWithResponse Replace the CVE items in a watchlist
 //
-// Makes the watchlist's CVE items exactly the CVE IDs in the request, in one transaction, and returns how many CVE items were added, removed and left unchanged. It replaces every CVE item on the watchlist, including ones added by hand or by another writer. Package and CPE items are not changed. An empty cve_ids array removes every CVE item; a missing or null cve_ids is refused. IDs are validated as for a single cve item and stored in upper case; an ID that appears more than once counts once, and one invalid ID refuses the whole request. Repeating a request converges on the same list, and the counts describe only that request: a second run of the same request reports every item unchanged. Takes at most 10000 IDs within the 1 MiB request limit. Rules bound to the watchlist stay active and are not re-activated: they consider added CVE items at their next evaluation run, under the ordinary event deduplication and delivery rules: a CVE that already has an open event for a rule at the same material hash does not fire again; once its material hash changes, a CVE that still matches gets another event while the first stays open.
+// Makes the watchlist's CVE items exactly the CVE IDs in the request, in one transaction, and returns how many CVE items were added, removed and left unchanged. It replaces every CVE item on the watchlist, including ones added by hand or by another writer. Package and CPE items are not changed. An empty cve_ids array removes every CVE item; a missing or null cve_ids is refused. IDs are validated as for a single cve item and stored in upper case; an ID that appears more than once counts once, and one invalid ID refuses the whole request. Repeating a request converges on the same list, and the counts describe only that request: a second run of the same request reports every item unchanged. Takes at most 10000 IDs within the 1 MiB request limit. Rules bound to the watchlist stay active and are not re-activated: they consider added CVE items at their next evaluation run, under the ordinary event deduplication and delivery rules: a CVE that already has an open event for a rule at the same material hash does not fire again; once its material hash changes, a CVE that still matches gets another event while the first stays open. Adding or removing a package or CPE item starts no scan of the CVEs already in the corpus and resolves no event at once: an existing CVE is evaluated against the changed list only when some other path selects it (the CVE changes, or it falls inside the two-minute window the batch and EPSS scans re-read behind their cursors).
 //
 // Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 //
@@ -5506,7 +6346,7 @@ func (c *ClientWithResponses) ListWatchlistItemsWithResponse(ctx context.Context
 
 // CreateWatchlistItemWithBodyWithResponse Add an item to a watchlist
 //
-// Adds one item to the watchlist. Answers 409 with problem type urn:cvert:error:watchlist_item_exists when an identical item is already on the watchlist, so the caller can treat the item as present. A package already listed with a different namespace is a 409 without that type: the stored item is not the one requested. A field that applies to another item type (ecosystem, package_name and namespace to package, cpe_normalized to cpe, cve_id to cve) is refused with 422 at that field, such as body.package_name on a cve item. A field sent as JSON null counts as absent and is accepted; a field sent as any string, the empty string included, counts as sent.
+// Adds one item to the watchlist. Answers 409 with problem type urn:cvert:error:watchlist_item_exists when an identical item is already on the watchlist, so the caller can treat the item as present. A package already listed with a different namespace is a 409 without that type: the stored item is not the one requested. A field that applies to another item type (ecosystem, package_name and namespace to package, cpe_normalized to cpe, cve_id to cve) is refused with 422 at that field, such as body.package_name on a cve item. A field sent as JSON null counts as absent and is accepted; a field sent as any string, the empty string included, counts as sent. Fields by item_type, refused with 422 when missing or invalid: package needs ecosystem (an OSV ecosystem name) and package_name (1 to 255 characters, not blank), and takes namespace (at most 255 characters; the empty string means none, and one of only whitespace is refused); cpe needs cpe_normalized (starting with cpe:2.3:, at most 512 characters); cve needs cve_id (a CVE identifier such as CVE-2024-3094, at most 32 characters, stored in upper case). No text field may hold a NUL character. A package is unique on a watchlist by ecosystem and package_name, while an item's identity also includes the namespace: that is why the same package with another namespace is the 409 without a type. Rules bound to the watchlist stay active and are not re-activated: they consider added CVE items at their next evaluation run, under the ordinary event deduplication and delivery rules: a CVE that already has an open event for a rule at the same material hash does not fire again; once its material hash changes, a CVE that still matches gets another event while the first stays open. Adding or removing a package or CPE item starts no scan of the CVEs already in the corpus and resolves no event at once: an existing CVE is evaluated against the changed list only when some other path selects it (the CVE changes, or it falls inside the two-minute window the batch and EPSS scans re-read behind their cursors).
 //
 // Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 //
@@ -5521,7 +6361,7 @@ func (c *ClientWithResponses) CreateWatchlistItemWithBodyWithResponse(ctx contex
 
 // CreateWatchlistItemWithResponse Add an item to a watchlist
 //
-// Adds one item to the watchlist. Answers 409 with problem type urn:cvert:error:watchlist_item_exists when an identical item is already on the watchlist, so the caller can treat the item as present. A package already listed with a different namespace is a 409 without that type: the stored item is not the one requested. A field that applies to another item type (ecosystem, package_name and namespace to package, cpe_normalized to cpe, cve_id to cve) is refused with 422 at that field, such as body.package_name on a cve item. A field sent as JSON null counts as absent and is accepted; a field sent as any string, the empty string included, counts as sent.
+// Adds one item to the watchlist. Answers 409 with problem type urn:cvert:error:watchlist_item_exists when an identical item is already on the watchlist, so the caller can treat the item as present. A package already listed with a different namespace is a 409 without that type: the stored item is not the one requested. A field that applies to another item type (ecosystem, package_name and namespace to package, cpe_normalized to cpe, cve_id to cve) is refused with 422 at that field, such as body.package_name on a cve item. A field sent as JSON null counts as absent and is accepted; a field sent as any string, the empty string included, counts as sent. Fields by item_type, refused with 422 when missing or invalid: package needs ecosystem (an OSV ecosystem name) and package_name (1 to 255 characters, not blank), and takes namespace (at most 255 characters; the empty string means none, and one of only whitespace is refused); cpe needs cpe_normalized (starting with cpe:2.3:, at most 512 characters); cve needs cve_id (a CVE identifier such as CVE-2024-3094, at most 32 characters, stored in upper case). No text field may hold a NUL character. A package is unique on a watchlist by ecosystem and package_name, while an item's identity also includes the namespace: that is why the same package with another namespace is the 409 without a type. Rules bound to the watchlist stay active and are not re-activated: they consider added CVE items at their next evaluation run, under the ordinary event deduplication and delivery rules: a CVE that already has an open event for a rule at the same material hash does not fire again; once its material hash changes, a CVE that still matches gets another event while the first stays open. Adding or removing a package or CPE item starts no scan of the CVEs already in the corpus and resolves no event at once: an existing CVE is evaluated against the changed list only when some other path selects it (the CVE changes, or it falls inside the two-minute window the batch and EPSS scans re-read behind their cursors).
 //
 // Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 //
@@ -5536,7 +6376,7 @@ func (c *ClientWithResponses) CreateWatchlistItemWithResponse(ctx context.Contex
 
 // ReplaceWatchlistItemsWithBodyWithResponse Replace all items in a watchlist
 //
-// Makes the watchlist hold exactly the items in the request, in one transaction, and returns how many were added, removed and left unchanged. Repeating a request changes nothing. Each item is validated as a single add validates it, and one invalid item refuses the whole request: a field that applies to another item type is refused with 422 at that field of the item, such as body.items[2].package_name on a cve item; JSON null counts as absent, while any string, the empty string included, counts as sent. Takes at most 10000 items within the 1 MiB request limit. Rules bound to the watchlist stay active and are not re-activated: they consider added CVE items at their next evaluation run, under the ordinary event deduplication and delivery rules: a CVE that already has an open event for a rule at the same material hash does not fire again; once its material hash changes, a CVE that still matches gets another event while the first stays open.
+// Makes the watchlist hold exactly the items in the request, in one transaction, and returns how many were added, removed and left unchanged. Repeating a request changes nothing. Each item is validated as a single add validates it, and one invalid item refuses the whole request: a field that applies to another item type is refused with 422 at that field of the item, such as body.items[2].package_name on a cve item; JSON null counts as absent, while any string, the empty string included, counts as sent. Takes at most 10000 items within the 1 MiB request limit. Rules bound to the watchlist stay active and are not re-activated: they consider added CVE items at their next evaluation run, under the ordinary event deduplication and delivery rules: a CVE that already has an open event for a rule at the same material hash does not fire again; once its material hash changes, a CVE that still matches gets another event while the first stays open. Adding or removing a package or CPE item starts no scan of the CVEs already in the corpus and resolves no event at once: an existing CVE is evaluated against the changed list only when some other path selects it (the CVE changes, or it falls inside the two-minute window the batch and EPSS scans re-read behind their cursors).
 //
 // Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 //
@@ -5551,7 +6391,7 @@ func (c *ClientWithResponses) ReplaceWatchlistItemsWithBodyWithResponse(ctx cont
 
 // ReplaceWatchlistItemsWithResponse Replace all items in a watchlist
 //
-// Makes the watchlist hold exactly the items in the request, in one transaction, and returns how many were added, removed and left unchanged. Repeating a request changes nothing. Each item is validated as a single add validates it, and one invalid item refuses the whole request: a field that applies to another item type is refused with 422 at that field of the item, such as body.items[2].package_name on a cve item; JSON null counts as absent, while any string, the empty string included, counts as sent. Takes at most 10000 items within the 1 MiB request limit. Rules bound to the watchlist stay active and are not re-activated: they consider added CVE items at their next evaluation run, under the ordinary event deduplication and delivery rules: a CVE that already has an open event for a rule at the same material hash does not fire again; once its material hash changes, a CVE that still matches gets another event while the first stays open.
+// Makes the watchlist hold exactly the items in the request, in one transaction, and returns how many were added, removed and left unchanged. Repeating a request changes nothing. Each item is validated as a single add validates it, and one invalid item refuses the whole request: a field that applies to another item type is refused with 422 at that field of the item, such as body.items[2].package_name on a cve item; JSON null counts as absent, while any string, the empty string included, counts as sent. Takes at most 10000 items within the 1 MiB request limit. Rules bound to the watchlist stay active and are not re-activated: they consider added CVE items at their next evaluation run, under the ordinary event deduplication and delivery rules: a CVE that already has an open event for a rule at the same material hash does not fire again; once its material hash changes, a CVE that still matches gets another event while the first stays open. Adding or removing a package or CPE item starts no scan of the CVEs already in the corpus and resolves no event at once: an existing CVE is evaluated against the changed list only when some other path selects it (the CVE changes, or it falls inside the two-minute window the batch and EPSS scans re-read behind their cursors).
 //
 // Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 //
@@ -5613,6 +6453,34 @@ func ParseListCvesResponse(rsp *http.Response) (*ListCvesResponse, error) {
 		}
 		response.JSON200 = &dest
 
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
+		var dest ErrorModel
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON400 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest ErrorModel
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON401 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
+		var dest ErrorModel
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON403 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 422:
+		var dest ErrorModel
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON422 = &dest
+
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && true:
 		var dest ErrorModel
 		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
@@ -5645,6 +6513,34 @@ func ParseGetCveResponse(rsp *http.Response) (*GetCveResponse, error) {
 			return nil, err
 		}
 		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
+		var dest ErrorModel
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON400 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest ErrorModel
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON401 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
+		var dest ErrorModel
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON403 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
+		var dest ErrorModel
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON404 = &dest
 
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && true:
 		var dest ErrorModel
@@ -5679,6 +6575,41 @@ func ParseGetCveFixStatusResponse(rsp *http.Response) (*GetCveFixStatusResponse,
 		}
 		response.JSON200 = &dest
 
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
+		var dest ErrorModel
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON400 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest ErrorModel
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON401 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
+		var dest ErrorModel
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON403 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
+		var dest ErrorModel
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON404 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 422:
+		var dest ErrorModel
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON422 = &dest
+
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && true:
 		var dest ErrorModel
 		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
@@ -5711,6 +6642,41 @@ func ParseGetCveSourcesResponse(rsp *http.Response) (*GetCveSourcesResponse, err
 			return nil, err
 		}
 		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
+		var dest ErrorModel
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON400 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest ErrorModel
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON401 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
+		var dest ErrorModel
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON403 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
+		var dest ErrorModel
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON404 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 422:
+		var dest ErrorModel
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON422 = &dest
 
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && true:
 		var dest ErrorModel
@@ -5745,6 +6711,34 @@ func ParseListAlertEventsResponse(rsp *http.Response) (*ListAlertEventsResponse,
 		}
 		response.JSON200 = &dest
 
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
+		var dest ErrorModel
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON400 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest ErrorModel
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON401 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
+		var dest ErrorModel
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON403 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 429:
+		var dest ErrorModel
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON429 = &dest
+
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && true:
 		var dest ErrorModel
 		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
@@ -5752,6 +6746,19 @@ func ParseListAlertEventsResponse(rsp *http.Response) (*ListAlertEventsResponse,
 		}
 		response.ApplicationproblemJSONDefault = &dest
 
+	}
+
+	switch {
+	case rsp.StatusCode == 429:
+		var headers ListAlertEventsResponse429Headers
+		if values := rsp.Header.Values("Retry-After"); len(values) > 0 {
+			var value int
+			if err := runtime.BindStyledParameterWithOptions("simple", "Retry-After", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "integer", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.RetryAfter = &value
+		}
+		response.Headers429 = &headers
 	}
 
 	return response, nil
@@ -5778,6 +6785,41 @@ func ParseListAlertRulesResponse(rsp *http.Response) (*ListAlertRulesResponse, e
 		}
 		response.JSON200 = &dest
 
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
+		var dest ErrorModel
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON400 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest ErrorModel
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON401 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
+		var dest ErrorModel
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON403 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 422:
+		var dest ErrorModel
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON422 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 429:
+		var dest ErrorModel
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON429 = &dest
+
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && true:
 		var dest ErrorModel
 		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
@@ -5785,6 +6827,19 @@ func ParseListAlertRulesResponse(rsp *http.Response) (*ListAlertRulesResponse, e
 		}
 		response.ApplicationproblemJSONDefault = &dest
 
+	}
+
+	switch {
+	case rsp.StatusCode == 429:
+		var headers ListAlertRulesResponse429Headers
+		if values := rsp.Header.Values("Retry-After"); len(values) > 0 {
+			var value int
+			if err := runtime.BindStyledParameterWithOptions("simple", "Retry-After", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "integer", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.RetryAfter = &value
+		}
+		response.Headers429 = &headers
 	}
 
 	return response, nil
@@ -5811,6 +6866,55 @@ func ParseDryRunUnsavedAlertRuleResponse(rsp *http.Response) (*DryRunUnsavedAler
 		}
 		response.JSON200 = &dest
 
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
+		var dest ErrorModel
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON400 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest ErrorModel
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON401 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
+		var dest ErrorModel
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON403 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 413:
+		var dest ErrorModel
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON413 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 422:
+		var dest ErrorModel
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON422 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 429:
+		var dest ErrorModel
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON429 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 503:
+		var dest ErrorModel
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON503 = &dest
+
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && true:
 		var dest ErrorModel
 		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
@@ -5818,6 +6922,29 @@ func ParseDryRunUnsavedAlertRuleResponse(rsp *http.Response) (*DryRunUnsavedAler
 		}
 		response.ApplicationproblemJSONDefault = &dest
 
+	}
+
+	switch {
+	case rsp.StatusCode == 429:
+		var headers DryRunUnsavedAlertRuleResponse429Headers
+		if values := rsp.Header.Values("Retry-After"); len(values) > 0 {
+			var value int
+			if err := runtime.BindStyledParameterWithOptions("simple", "Retry-After", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "integer", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.RetryAfter = &value
+		}
+		response.Headers429 = &headers
+	case rsp.StatusCode == 503:
+		var headers DryRunUnsavedAlertRuleResponse503Headers
+		if values := rsp.Header.Values("Retry-After"); len(values) > 0 {
+			var value int
+			if err := runtime.BindStyledParameterWithOptions("simple", "Retry-After", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "integer", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.RetryAfter = &value
+		}
+		response.Headers503 = &headers
 	}
 
 	return response, nil
@@ -5844,6 +6971,48 @@ func ParseValidateAlertRuleResponse(rsp *http.Response) (*ValidateAlertRuleRespo
 		}
 		response.JSON200 = &dest
 
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
+		var dest ErrorModel
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON400 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest ErrorModel
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON401 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
+		var dest ErrorModel
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON403 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 413:
+		var dest ErrorModel
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON413 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 422:
+		var dest ErrorModel
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON422 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 429:
+		var dest ErrorModel
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON429 = &dest
+
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && true:
 		var dest ErrorModel
 		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
@@ -5851,6 +7020,19 @@ func ParseValidateAlertRuleResponse(rsp *http.Response) (*ValidateAlertRuleRespo
 		}
 		response.ApplicationproblemJSONDefault = &dest
 
+	}
+
+	switch {
+	case rsp.StatusCode == 429:
+		var headers ValidateAlertRuleResponse429Headers
+		if values := rsp.Header.Values("Retry-After"); len(values) > 0 {
+			var value int
+			if err := runtime.BindStyledParameterWithOptions("simple", "Retry-After", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "integer", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.RetryAfter = &value
+		}
+		response.Headers429 = &headers
 	}
 
 	return response, nil
@@ -5877,6 +7059,62 @@ func ParseDryRunAlertRuleResponse(rsp *http.Response) (*DryRunAlertRuleResponse,
 		}
 		response.JSON200 = &dest
 
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
+		var dest ErrorModel
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON400 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest ErrorModel
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON401 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
+		var dest ErrorModel
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON403 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
+		var dest ErrorModel
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON404 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 413:
+		var dest ErrorModel
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON413 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 422:
+		var dest ErrorModel
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON422 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 429:
+		var dest ErrorModel
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON429 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 503:
+		var dest ErrorModel
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON503 = &dest
+
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && true:
 		var dest ErrorModel
 		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
@@ -5884,6 +7122,29 @@ func ParseDryRunAlertRuleResponse(rsp *http.Response) (*DryRunAlertRuleResponse,
 		}
 		response.ApplicationproblemJSONDefault = &dest
 
+	}
+
+	switch {
+	case rsp.StatusCode == 429:
+		var headers DryRunAlertRuleResponse429Headers
+		if values := rsp.Header.Values("Retry-After"); len(values) > 0 {
+			var value int
+			if err := runtime.BindStyledParameterWithOptions("simple", "Retry-After", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "integer", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.RetryAfter = &value
+		}
+		response.Headers429 = &headers
+	case rsp.StatusCode == 503:
+		var headers DryRunAlertRuleResponse503Headers
+		if values := rsp.Header.Values("Retry-After"); len(values) > 0 {
+			var value int
+			if err := runtime.BindStyledParameterWithOptions("simple", "Retry-After", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "integer", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.RetryAfter = &value
+		}
+		response.Headers503 = &headers
 	}
 
 	return response, nil
@@ -5910,6 +7171,55 @@ func ParseCheckComponentsResponse(rsp *http.Response) (*CheckComponentsResponse,
 		}
 		response.JSON200 = &dest
 
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
+		var dest ErrorModel
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON400 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest ErrorModel
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON401 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
+		var dest ErrorModel
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON403 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 413:
+		var dest ErrorModel
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON413 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 422:
+		var dest ErrorModel
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON422 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 429:
+		var dest ErrorModel
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON429 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 503:
+		var dest ErrorModel
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON503 = &dest
+
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && true:
 		var dest ErrorModel
 		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
@@ -5917,6 +7227,29 @@ func ParseCheckComponentsResponse(rsp *http.Response) (*CheckComponentsResponse,
 		}
 		response.ApplicationproblemJSONDefault = &dest
 
+	}
+
+	switch {
+	case rsp.StatusCode == 429:
+		var headers CheckComponentsResponse429Headers
+		if values := rsp.Header.Values("Retry-After"); len(values) > 0 {
+			var value int
+			if err := runtime.BindStyledParameterWithOptions("simple", "Retry-After", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "integer", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.RetryAfter = &value
+		}
+		response.Headers429 = &headers
+	case rsp.StatusCode == 503:
+		var headers CheckComponentsResponse503Headers
+		if values := rsp.Header.Values("Retry-After"); len(values) > 0 {
+			var value int
+			if err := runtime.BindStyledParameterWithOptions("simple", "Retry-After", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "integer", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.RetryAfter = &value
+		}
+		response.Headers503 = &headers
 	}
 
 	return response, nil
@@ -5943,6 +7276,41 @@ func ParseListWatchlistsResponse(rsp *http.Response) (*ListWatchlistsResponse, e
 		}
 		response.JSON200 = &dest
 
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
+		var dest ErrorModel
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON400 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest ErrorModel
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON401 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
+		var dest ErrorModel
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON403 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 422:
+		var dest ErrorModel
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON422 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 429:
+		var dest ErrorModel
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON429 = &dest
+
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && true:
 		var dest ErrorModel
 		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
@@ -5950,6 +7318,19 @@ func ParseListWatchlistsResponse(rsp *http.Response) (*ListWatchlistsResponse, e
 		}
 		response.ApplicationproblemJSONDefault = &dest
 
+	}
+
+	switch {
+	case rsp.StatusCode == 429:
+		var headers ListWatchlistsResponse429Headers
+		if values := rsp.Header.Values("Retry-After"); len(values) > 0 {
+			var value int
+			if err := runtime.BindStyledParameterWithOptions("simple", "Retry-After", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "integer", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.RetryAfter = &value
+		}
+		response.Headers429 = &headers
 	}
 
 	return response, nil
@@ -5976,6 +7357,41 @@ func ParseGetWatchlistResponse(rsp *http.Response) (*GetWatchlistResponse, error
 		}
 		response.JSON200 = &dest
 
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
+		var dest ErrorModel
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON400 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest ErrorModel
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON401 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
+		var dest ErrorModel
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON403 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
+		var dest ErrorModel
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON404 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 429:
+		var dest ErrorModel
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON429 = &dest
+
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && true:
 		var dest ErrorModel
 		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
@@ -5983,6 +7399,19 @@ func ParseGetWatchlistResponse(rsp *http.Response) (*GetWatchlistResponse, error
 		}
 		response.ApplicationproblemJSONDefault = &dest
 
+	}
+
+	switch {
+	case rsp.StatusCode == 429:
+		var headers GetWatchlistResponse429Headers
+		if values := rsp.Header.Values("Retry-After"); len(values) > 0 {
+			var value int
+			if err := runtime.BindStyledParameterWithOptions("simple", "Retry-After", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "integer", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.RetryAfter = &value
+		}
+		response.Headers429 = &headers
 	}
 
 	return response, nil
@@ -6009,6 +7438,55 @@ func ParseReplaceWatchlistCveItemsResponse(rsp *http.Response) (*ReplaceWatchlis
 		}
 		response.JSON200 = &dest
 
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
+		var dest ErrorModel
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON400 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest ErrorModel
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON401 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
+		var dest ErrorModel
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON403 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
+		var dest ErrorModel
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON404 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 413:
+		var dest ErrorModel
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON413 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 422:
+		var dest ErrorModel
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON422 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 429:
+		var dest ErrorModel
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON429 = &dest
+
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && true:
 		var dest ErrorModel
 		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
@@ -6016,6 +7494,19 @@ func ParseReplaceWatchlistCveItemsResponse(rsp *http.Response) (*ReplaceWatchlis
 		}
 		response.ApplicationproblemJSONDefault = &dest
 
+	}
+
+	switch {
+	case rsp.StatusCode == 429:
+		var headers ReplaceWatchlistCveItemsResponse429Headers
+		if values := rsp.Header.Values("Retry-After"); len(values) > 0 {
+			var value int
+			if err := runtime.BindStyledParameterWithOptions("simple", "Retry-After", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "integer", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.RetryAfter = &value
+		}
+		response.Headers429 = &headers
 	}
 
 	return response, nil
@@ -6042,6 +7533,48 @@ func ParseListWatchlistItemsResponse(rsp *http.Response) (*ListWatchlistItemsRes
 		}
 		response.JSON200 = &dest
 
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
+		var dest ErrorModel
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON400 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest ErrorModel
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON401 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
+		var dest ErrorModel
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON403 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
+		var dest ErrorModel
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON404 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 422:
+		var dest ErrorModel
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON422 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 429:
+		var dest ErrorModel
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON429 = &dest
+
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && true:
 		var dest ErrorModel
 		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
@@ -6049,6 +7582,19 @@ func ParseListWatchlistItemsResponse(rsp *http.Response) (*ListWatchlistItemsRes
 		}
 		response.ApplicationproblemJSONDefault = &dest
 
+	}
+
+	switch {
+	case rsp.StatusCode == 429:
+		var headers ListWatchlistItemsResponse429Headers
+		if values := rsp.Header.Values("Retry-After"); len(values) > 0 {
+			var value int
+			if err := runtime.BindStyledParameterWithOptions("simple", "Retry-After", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "integer", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.RetryAfter = &value
+		}
+		response.Headers429 = &headers
 	}
 
 	return response, nil
@@ -6075,6 +7621,62 @@ func ParseCreateWatchlistItemResponse(rsp *http.Response) (*CreateWatchlistItemR
 		}
 		response.JSON201 = &dest
 
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
+		var dest ErrorModel
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON400 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest ErrorModel
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON401 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
+		var dest ErrorModel
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON403 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
+		var dest ErrorModel
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON404 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 409:
+		var dest ErrorModel
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON409 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 413:
+		var dest ErrorModel
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON413 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 422:
+		var dest ErrorModel
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON422 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 429:
+		var dest ErrorModel
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON429 = &dest
+
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && true:
 		var dest ErrorModel
 		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
@@ -6095,6 +7697,16 @@ func ParseCreateWatchlistItemResponse(rsp *http.Response) (*CreateWatchlistItemR
 			headers.Location = &value
 		}
 		response.Headers201 = &headers
+	case rsp.StatusCode == 429:
+		var headers CreateWatchlistItemResponse429Headers
+		if values := rsp.Header.Values("Retry-After"); len(values) > 0 {
+			var value int
+			if err := runtime.BindStyledParameterWithOptions("simple", "Retry-After", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "integer", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.RetryAfter = &value
+		}
+		response.Headers429 = &headers
 	}
 
 	return response, nil
@@ -6121,6 +7733,62 @@ func ParseReplaceWatchlistItemsResponse(rsp *http.Response) (*ReplaceWatchlistIt
 		}
 		response.JSON200 = &dest
 
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
+		var dest ErrorModel
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON400 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest ErrorModel
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON401 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
+		var dest ErrorModel
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON403 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
+		var dest ErrorModel
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON404 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 409:
+		var dest ErrorModel
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON409 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 413:
+		var dest ErrorModel
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON413 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 422:
+		var dest ErrorModel
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON422 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 429:
+		var dest ErrorModel
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON429 = &dest
+
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && true:
 		var dest ErrorModel
 		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
@@ -6128,6 +7796,19 @@ func ParseReplaceWatchlistItemsResponse(rsp *http.Response) (*ReplaceWatchlistIt
 		}
 		response.ApplicationproblemJSONDefault = &dest
 
+	}
+
+	switch {
+	case rsp.StatusCode == 429:
+		var headers ReplaceWatchlistItemsResponse429Headers
+		if values := rsp.Header.Values("Retry-After"); len(values) > 0 {
+			var value int
+			if err := runtime.BindStyledParameterWithOptions("simple", "Retry-After", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "integer", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.RetryAfter = &value
+		}
+		response.Headers429 = &headers
 	}
 
 	return response, nil
@@ -6150,6 +7831,41 @@ func ParseDeleteWatchlistItemResponse(rsp *http.Response) (*DeleteWatchlistItemR
 	case rsp.StatusCode == 204:
 		break // No content-type
 
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
+		var dest ErrorModel
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON400 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest ErrorModel
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON401 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
+		var dest ErrorModel
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON403 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
+		var dest ErrorModel
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON404 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 429:
+		var dest ErrorModel
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON429 = &dest
+
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && true:
 		var dest ErrorModel
 		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
@@ -6157,6 +7873,19 @@ func ParseDeleteWatchlistItemResponse(rsp *http.Response) (*DeleteWatchlistItemR
 		}
 		response.ApplicationproblemJSONDefault = &dest
 
+	}
+
+	switch {
+	case rsp.StatusCode == 429:
+		var headers DeleteWatchlistItemResponse429Headers
+		if values := rsp.Header.Values("Retry-After"); len(values) > 0 {
+			var value int
+			if err := runtime.BindStyledParameterWithOptions("simple", "Retry-After", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "integer", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.RetryAfter = &value
+		}
+		response.Headers429 = &headers
 	}
 
 	return response, nil
@@ -6183,6 +7912,34 @@ func ParseWhoamiResponse(rsp *http.Response) (*WhoamiResponse, error) {
 		}
 		response.JSON200 = &dest
 
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
+		var dest ErrorModel
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON400 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest ErrorModel
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON401 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
+		var dest ErrorModel
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON403 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 429:
+		var dest ErrorModel
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON429 = &dest
+
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && true:
 		var dest ErrorModel
 		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
@@ -6190,6 +7947,19 @@ func ParseWhoamiResponse(rsp *http.Response) (*WhoamiResponse, error) {
 		}
 		response.ApplicationproblemJSONDefault = &dest
 
+	}
+
+	switch {
+	case rsp.StatusCode == 429:
+		var headers WhoamiResponse429Headers
+		if values := rsp.Header.Values("Retry-After"); len(values) > 0 {
+			var value int
+			if err := runtime.BindStyledParameterWithOptions("simple", "Retry-After", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "integer", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.RetryAfter = &value
+		}
+		response.Headers429 = &headers
 	}
 
 	return response, nil

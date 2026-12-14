@@ -85,7 +85,7 @@ type whoamiResult struct {
 func (c *Catalog) whoami(exec *apiclient.Execution, call Call) (*mcp.CallToolResult, outcome) {
 	res, err := call.Client.Whoami(exec)
 	if err != nil {
-		return errorOutcome(describeError(exec.Context(), err))
+		return errorOutcome(c.describeCallError(exec.Context(), err))
 	}
 	id := res.Value
 	if id.Org == nil || id.ApiKey == nil {

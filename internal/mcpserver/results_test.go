@@ -435,6 +435,22 @@ func TestToolResults(t *testing.T) {
 		})
 	})
 
+	t.Run("a request refused by the transport's clock at the deadline is deadline_exceeded", func(t *testing.T) {
+		t.Parallel()
+		c, _ := newTestCatalog(t)
+		// Both clocks read the call's deadline and neither timer has fired: the transport
+		// refuses as the in-process transport does when its clock reaches the deadline.
+		c.now = func() time.Time { return time.Now().Add(2 * c.callTimeout) }
+		call := whoamiCall(t, nil)
+		call.Client = newTestClient(t, roundTripFunc(func(*http.Request) (*http.Response, error) {
+			return nil, context.DeadlineExceeded
+		}))
+		session := connect(t, c, call)
+		if got := decodeObject(t, resultText(t, callTool(t, session, ToolWhoami))); got["kind"] != "deadline_exceeded" {
+			t.Errorf("kind = %v, want deadline_exceeded (result %v)", got["kind"], got)
+		}
+	})
+
 	t.Run("a disconnected outer request stops the call before it sends", func(t *testing.T) {
 		t.Parallel()
 		c, _ := newTestCatalog(t)

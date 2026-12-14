@@ -266,6 +266,18 @@ func (c *Catalog) callEnded(ctx context.Context, call Call) error {
 	return nil
 }
 
+// describeCallError describes the error that ended a tool call. Once the clock has reached the
+// call's deadline the call is deadline_exceeded, also when its context's timer has not yet
+// published that, as when the in-process transport refuses a response by its own clock and the
+// client reports a transport failure. It is for the outcome of the whole call: a cause a tool
+// records for part of its answer is described by describeError, by its own kind.
+func (c *Catalog) describeCallError(ctx context.Context, err error) errorBody {
+	if ended := c.ended(ctx); ended != nil {
+		return describeError(ctx, ended)
+	}
+	return describeError(ctx, err)
+}
+
 // outcome is what the log line says of a tool call: ok, or an error kind with the API's
 // status and problem type when there was one. It holds no text the API or a caller wrote.
 type outcome struct {

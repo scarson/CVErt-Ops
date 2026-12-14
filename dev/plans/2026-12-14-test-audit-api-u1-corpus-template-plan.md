@@ -103,21 +103,22 @@ notes and commit messages.
      in the Deviations / Discoveries subsections below it — never above the table. -->
 
 **Plan review:** ✅ COMPLETED 2026-12-14 — 2 rounds, terminating round independent (Astra, `gpt-6.3-astra`, cross-model, turn 13): "ready to execute after the minor wording clarifications, no further round needed"; applied. Phase 3 was added after the review on the orchestrator's instruction and goes to the PR review
-**Overall:** Phase 1 in progress.
+**Overall:** Phases 1-4 committed (`eabb2ae4`, `ec7091db`, `fff728dd`, `4627be86`); Phase 5: lint clean, PR next.
 
 | Phase | Status | Ship SHA(s) | Notes |
 |---|---|---|---|
-| 1 — `cves_test.go` golden and corpus tests in parallel | 🚧 In progress | — | on branch `claude/test-audit-api-u1-corpus-template` |
-| 2 — KEV corpus test on `NewCorpusDB` | ⬜ Not started | — | — |
-| 3 — No-cursors test shows the corpus was consulted | ⬜ Not started | — | assertion added, authorized by the orchestrator |
-| 4 — Check-integration golden tests on `NewCorpusDB` | ⬜ Not started | — | last code commit; `openapi_security_test.go` above line 160 only |
-| 5 — Lint, PR | ⬜ Not started | — | — |
+| 1 — `cves_test.go` golden and corpus tests in parallel | ✅ Committed | `eabb2ae4` | 8 pauses after; SAME |
+| 2 — KEV corpus test on `NewCorpusDB` | ✅ Committed | `ec7091db` | SAME; race ×3; break red |
+| 3 — No-cursors test shows the corpus was consulted | ✅ Committed | `fff728dd` | empty-DB break PASS before, FAIL after |
+| 4 — Check-integration golden tests on `NewCorpusDB` | ✅ Committed | `4627be86` | 28 names SAME; race ×3; two breaks red; hunks at lines 45-55 only |
+| 5 — Lint, PR | 🚧 In progress | — | lint 0 issues |
 
 ### Deviations
 - Plan review: independent cross-model rounds by the session's Astra collaborator, not `plan-review-cycle` (the campaign forbids starting Claude subagents, `CAMPAIGN.md` section 11).
 - Round 1 (turn 12): the no-cursors test's empty-database break is expected to pass, so it gets a second break (an NVD cursor on the clone); breaks are undone with the Edit tool, not `git checkout`; a database-only control (`TestRoleRecompute_SingleGroup`); a self-contained selection for the check-integration conversion (24 callers, now Phase 4); before-runs on the committed preceding tree instead of short-path worktrees; the golden-corpus test calls `newSecurityFixtureOn` and `setCheckCursors` inline; the seed-work statement in the PR.
 
 ### Discoveries
+- The Phase 4 selection's before and after runs each skip `TestCheckIntegration_TargetedPatches/Mixed_snapshot`, a skip in the test itself and unchanged by this plan.
 - Coverage gap, fixed in Phase 3 with the orchestrator's authorization (2026-12-14): `TestCheckIntegration_GoldenCorpusNoCursors` asserts only incomplete-data flags (`check_integration_test.go:492-501`), so it passes on an empty database and cannot tell a fixed advisory on incomplete data from none.
 
 ## Context the executor needs
@@ -132,7 +133,7 @@ notes and commit messages.
 
 ## Phase 1 — `cves_test.go` golden and corpus tests in parallel
 
-**Execution Status:** 🚧 IN PROGRESS — claimed 2026-12-14T09:28Z (branch `claude/test-audit-api-u1-corpus-template`, base `origin/dev` `d386d477`)
+**Execution Status:** ✅ COMMITTED at `eabb2ae4` on 2026-12-14; ships with the Phase 5 PR
 
 BEFORE starting work:
 1. Invoke /superpowers:test-driven-development
@@ -140,42 +141,42 @@ BEFORE starting work:
 
 Names file `C:/Users/Sam/.local/state/cvert-test-audit/2026-12-14/runs/api/api-u1-names.txt`: the four `cves_test.go` tests, the database-only control `TestRoleRecompute_SingleGroup` (`scim_roles_test.go`: `NewTestDB`, store calls, no registration, corpus or HTTP; already parallel), and the other three corpus tests, `TestCheckIntegration_GoldenCorpus`, `TestCheckIntegration_GoldenCorpusNoCursors` and `TestGetCVEFixStatus_SeededCorpus` (already parallel), so the same names give the whole PR's before and after. Eight names.
 
-- [ ] **Step 1:** Before-run on the branch base, before any edit (label `api-u1-before`): PASS; among the four `cves_test.go` names, no top-level `pause` (four in total: the control and the three other corpus tests). This run is also the PR's combined "before" (Phase 4 Step 4).
-- [ ] **Step 2:** Check that none of the four calls `t.Setenv`, `t.Chdir` or `CaptureDefaultLog`, or writes a package variable or registry (`grep -nE 'Setenv|Chdir|CaptureDefaultLog|SetDefault|Register' internal/api/cves_test.go`, read each hit's enclosing test). Add `t.Parallel()` as the first statement of each. Remove only the comment line at `cves_test.go:1563`.
-- [ ] **Step 3:** After-run (label `api-u1-p1-after`): PASS, `diff-cases` against `api-u1-before`: SAME; eight top-level `pause` events.
-- [ ] **Step 4:** Commit with a log entry.
+- [x] **Step 1:** Before-run on the branch base, before any edit (label `api-u1-before`): PASS; among the four `cves_test.go` names, no top-level `pause` (four in total: the control and the three other corpus tests). This run is also the PR's combined "before" (Phase 4 Step 4).
+- [x] **Step 2:** Check that none of the four calls `t.Setenv`, `t.Chdir` or `CaptureDefaultLog`, or writes a package variable or registry (`grep -nE 'Setenv|Chdir|CaptureDefaultLog|SetDefault|Register' internal/api/cves_test.go`, read each hit's enclosing test). Add `t.Parallel()` as the first statement of each. Remove only the comment line at `cves_test.go:1563`.
+- [x] **Step 3:** After-run (label `api-u1-p1-after`): PASS, `diff-cases` against `api-u1-before`: SAME; eight top-level `pause` events.
+- [x] **Step 4:** Commit with a log entry.
 
 ## Phase 2 — KEV corpus test on `NewCorpusDB`
 
-**Execution Status:** ⬜ NOT STARTED
+**Execution Status:** ✅ COMMITTED at `ec7091db` on 2026-12-14; ships with the Phase 5 PR
 
-- [ ] **Step 0:** Read `TestCVEs_KEVFieldsOnSeededCorpus` in full (`cves_test.go:1562-1746` at the branch base) and list every value it asserts. Confirm none is a clock-written column (see Context) or is compared with the current time (its cursor-pages subtest sorts the collected IDs before comparing; it does not depend on modification dates falling in its run); record the list in the log entry. If one is, stop and report to the orchestrator.
-- [ ] **Step 1: before** on the committed Phase 1 tree, before editing (label `api-u1-p2-before`, names file as Phase 1).
-- [ ] **Step 2:** Replace `db := testutil.NewTestDB(t)` and `testutil.SeedCorpus(t, db)` with `db := testutil.NewCorpusDB(t)`. Update its doc comment only if it names `SeedCorpus` or seeding.
-- [ ] **Step 3: after** (label `api-u1-p2-after`), minutes after Step 1, same names: PASS, `diff-cases` SAME. This is the **first-caller comparison**: the KEV test is the binary's only `NewCorpusDB` caller here, so it pays the template's preparation (about 14 s) plus its clone; report its elapsed, the control's, the three NVD tests' and package elapsed for both runs. Do not sum parallel tests' elapsed as wall-clock savings.
-- [ ] **Step 4:** `--count 3 --race` on the eight names (label `api-u1-p2-race3`): three passes each, no `DATA RACE`; report every iteration (iteration 1 prepares the template, later iterations clone it).
-- [ ] **Step 5: break** (label `api-u1-break-kev-empty`): replace `testutil.NewCorpusDB(t)` with `testutil.NewTestDB(t)` in the KEV test → it fails (list entries, detail requests and the ransomware set are missing). Record the failure lines. **Undo only that edit with the Edit tool** (not `git checkout`, which would discard Step 2), and confirm with `git diff` that the intended change alone remains.
-- [ ] **Step 6:** Commit with a log entry.
+- [x] **Step 0:** Read `TestCVEs_KEVFieldsOnSeededCorpus` in full (`cves_test.go:1562-1746` at the branch base) and list every value it asserts. Confirm none is a clock-written column (see Context) or is compared with the current time (its cursor-pages subtest sorts the collected IDs before comparing; it does not depend on modification dates falling in its run); record the list in the log entry. If one is, stop and report to the orchestrator.
+- [x] **Step 1: before** on the committed Phase 1 tree, before editing (label `api-u1-p2-before`, names file as Phase 1).
+- [x] **Step 2:** Replace `db := testutil.NewTestDB(t)` and `testutil.SeedCorpus(t, db)` with `db := testutil.NewCorpusDB(t)`. Update its doc comment only if it names `SeedCorpus` or seeding.
+- [x] **Step 3: after** (label `api-u1-p2-after`), minutes after Step 1, same names: PASS, `diff-cases` SAME. This is the **first-caller comparison**: the KEV test is the binary's only `NewCorpusDB` caller here, so it pays the template's preparation (about 14 s) plus its clone; report its elapsed, the control's, the three NVD tests' and package elapsed for both runs. Do not sum parallel tests' elapsed as wall-clock savings.
+- [x] **Step 4:** `--count 3 --race` on the eight names (label `api-u1-p2-race3`): three passes each, no `DATA RACE`; report every iteration (iteration 1 prepares the template, later iterations clone it).
+- [x] **Step 5: break** (label `api-u1-break-kev-empty`): replace `testutil.NewCorpusDB(t)` with `testutil.NewTestDB(t)` in the KEV test → it fails (list entries, detail requests and the ransomware set are missing). Record the failure lines. **Undo only that edit with the Edit tool** (not `git checkout`, which would discard Step 2), and confirm with `git diff` that the intended change alone remains.
+- [x] **Step 6:** Commit with a log entry.
 
 ## Phase 3 — The no-cursors test shows the corpus was consulted
 
-**Execution Status:** ⬜ NOT STARTED
+**Execution Status:** ✅ COMMITTED at `fff728dd` on 2026-12-14; ships with the Phase 5 PR
 
 Authorized by the orchestrator (2026-12-14, after PR #383): an assertion change, its own commit. `TestCheckIntegration_GoldenCorpusNoCursors` asserts only incomplete-data flags (`check_integration_test.go:492-501`), so it passes on an empty database. On incomplete data the evaluator still counts the advisories it evaluated before setting `cannot_evaluate`/`data_incomplete` (`internal/check/evaluate.go`, `setStatus`, counts set before the status), and the corpus's Node advisories are not-affected for 24.22.1 (the complete-data subtest asserts `res.Counts.NotAffected != 0`, `check_integration_test.go:263-271`).
 
-- [ ] **Step 1: break before** (label `api-u1-break-nocursors-empty-before`): replace `testutil.SeedCorpus(t, f.db)` in the test with nothing (empty database). Expected PASS: record the log as the evidence that the test passed on an empty database. Undo with the Edit tool; `git diff` clean for the file.
-- [ ] **Step 2:** In the subtest, after the existing checks, add: `if res.Counts.NotAffected == 0 { t.Errorf("counts %+v, want the corpus's Node advisories counted as not affected", res.Counts) }`. No other change.
-- [ ] **Step 3:** Run the test (label `api-u1-p3-nocursors`): PASS.
-- [ ] **Step 4: break after** (label `api-u1-break-nocursors-empty-after`): the same empty-database edit → FAIL on the new assertion. Record the failure line. Undo with the Edit tool; `git diff` shows only Step 2.
-- [ ] **Step 5:** Commit (`test(api): the no-cursors check test shows the corpus was consulted`, subject says "strengthen") with a log entry.
+- [x] **Step 1: break before** (label `api-u1-break-nocursors-empty-before`): replace `testutil.SeedCorpus(t, f.db)` in the test with nothing (empty database). Expected PASS: record the log as the evidence that the test passed on an empty database. Undo with the Edit tool; `git diff` clean for the file.
+- [x] **Step 2:** In the subtest, after the existing checks, add: `if res.Counts.NotAffected == 0 { t.Errorf("counts %+v, want the corpus's Node advisories counted as not affected", res.Counts) }`. No other change.
+- [x] **Step 3:** Run the test (label `api-u1-p3-nocursors`): PASS.
+- [x] **Step 4: break after** (label `api-u1-break-nocursors-empty-after`): the same empty-database edit → FAIL on the new assertion. Record the failure line. Undo with the Edit tool; `git diff` shows only Step 2.
+- [x] **Step 5:** Commit (`test(api): the no-cursors check test shows the corpus was consulted`, subject says "strengthen") with a log entry.
 
 ## Phase 4 — Check-integration golden tests on `NewCorpusDB`
 
-**Execution Status:** ⬜ NOT STARTED
+**Execution Status:** ✅ COMMITTED at `4627be86` on 2026-12-14; ships with the Phase 5 PR
 
 This is the PR's last code commit. In `openapi_security_test.go` change only `newSecurityFixture` (`:45-106` at the branch base) and add `newSecurityFixtureOn` next to it; touch nothing from line 160 down (the agent-access session's limit, relayed by the orchestrator on 2026-12-14; its PR #386 edits this file at hunks starting near lines 166, 185 and 291). Before the commit, `git diff -U0 -- internal/api/openapi_security_test.go` must show hunks only above line 160. If #386 lands first, merge `origin/dev` before the PR.
 
-- [ ] **Step 0: selection**, on the committed Phase 3 tree, before editing; freeze it for both runs (after the change the two golden tests no longer reach the original helpers). From the worktree root in PowerShell:
+- [x] **Step 0: selection**, on the committed Phase 3 tree, before editing; freeze it for both runs (after the change the two golden tests no longer reach the original helpers). From the worktree root in PowerShell:
 
 ```powershell
 $hits = git grep -h -E '^func |(newSecurityFixture|newCompleteCheckFixture)\(' HEAD -- 'internal/api/*_test.go' |
@@ -192,20 +193,20 @@ $hits.Count
 ```
 
   Expected: 24 fixture callers (Astra turn 12 counted them at `origin/dev` `4f8c1886`: `check_test.go` 10, `org_suspension_test.go` 5, `check_integration_test.go` 3, `key_scope_integration_test.go` 2, one each in `cves_test.go`, `log_middleware_test.go`, `openapi_security_test.go`, `watchlists_item_upkeep_test.go`), 28 names with the controls. Before-run (label `api-u1-p4-before`): PASS.
-- [ ] **Step 1:** In `openapi_security_test.go`, rename the body of `newSecurityFixture(t)` to `newSecurityFixtureOn(t *testing.T, db *testutil.TestDB) *securityFixture`, which uses `db` instead of creating one; `newSecurityFixture(t)` becomes `t.Helper(); return newSecurityFixtureOn(t, testutil.NewTestDB(t))`. `t.Helper()` and a doc comment in both. Every other caller is unchanged.
-- [ ] **Step 2:** `TestCheckIntegration_GoldenCorpus`: replace `f := newCompleteCheckFixture(t)` and `testutil.SeedCorpus(t, f.db)` with `f := newSecurityFixtureOn(t, testutil.NewCorpusDB(t))` then `setCheckCursors(t, f, "ghsa", "osv", "nvd")` (what `newCompleteCheckFixture` does, `check_integration_test.go:53-57`, which stays for its other callers). `TestCheckIntegration_GoldenCorpusNoCursors`: replace `newSecurityFixture(t)` and `SeedCorpus` with `newSecurityFixtureOn(t, testutil.NewCorpusDB(t))`. The golden-corpus test writes KEV and EPSS data and feed timestamps into its clone; a clone is private to the test (`internal/testutil/corpus.go:44-56`, privacy test `corpus_test.go:303-379`). Update the file's ABOUTME (`check_integration_test.go:2`) if it names `SeedCorpus`.
-- [ ] **Step 3: after** (label `api-u1-p4-after`) with the frozen names, within minutes of the before-run and before the race run: PASS, `diff-cases` SAME. Report whole-test and package elapsed for both runs: here two callers share one template preparation (`sync.Once`, `corpus.go:63-70`). `--count 3 --race` on the two golden tests (label `api-u1-p4-race3`), every iteration reported.
-- [ ] **Step 4: combined timing**: run `api-u1-names.txt` on the final tree (label `api-u1-combined-after`) and compare it with `api-u1-before` (the branch base, same eight names): `diff-cases` SAME; report each corpus test's elapsed and package elapsed. This is the end-to-end comparison, against four direct seeds at the base; report the time between the two runs and the control's elapsed on both sides. The adjacent phase pairs carry the attribution.
-- [ ] **Step 5: breaks**, each undone with the Edit tool only (not `git checkout`), then `git diff` checked:
+- [x] **Step 1:** In `openapi_security_test.go`, rename the body of `newSecurityFixture(t)` to `newSecurityFixtureOn(t *testing.T, db *testutil.TestDB) *securityFixture`, which uses `db` instead of creating one; `newSecurityFixture(t)` becomes `t.Helper(); return newSecurityFixtureOn(t, testutil.NewTestDB(t))`. `t.Helper()` and a doc comment in both. Every other caller is unchanged.
+- [x] **Step 2:** `TestCheckIntegration_GoldenCorpus`: replace `f := newCompleteCheckFixture(t)` and `testutil.SeedCorpus(t, f.db)` with `f := newSecurityFixtureOn(t, testutil.NewCorpusDB(t))` then `setCheckCursors(t, f, "ghsa", "osv", "nvd")` (what `newCompleteCheckFixture` does, `check_integration_test.go:53-57`, which stays for its other callers). `TestCheckIntegration_GoldenCorpusNoCursors`: replace `newSecurityFixture(t)` and `SeedCorpus` with `newSecurityFixtureOn(t, testutil.NewCorpusDB(t))`. The golden-corpus test writes KEV and EPSS data and feed timestamps into its clone; a clone is private to the test (`internal/testutil/corpus.go:44-56`, privacy test `corpus_test.go:303-379`). Update the file's ABOUTME (`check_integration_test.go:2`) if it names `SeedCorpus`.
+- [x] **Step 3: after** (label `api-u1-p4-after`) with the frozen names, within minutes of the before-run and before the race run: PASS, `diff-cases` SAME. Report whole-test and package elapsed for both runs: here two callers share one template preparation (`sync.Once`, `corpus.go:63-70`). `--count 3 --race` on the two golden tests (label `api-u1-p4-race3`), every iteration reported.
+- [x] **Step 4: combined timing**: run `api-u1-names.txt` on the final tree (label `api-u1-combined-after`) and compare it with `api-u1-before` (the branch base, same eight names): `diff-cases` SAME; report each corpus test's elapsed and package elapsed. This is the end-to-end comparison, against four direct seeds at the base; report the time between the two runs and the control's elapsed on both sides. The adjacent phase pairs carry the attribution.
+- [x] **Step 5: breaks**, each undone with the Edit tool only (not `git checkout`), then `git diff` checked:
   - `api-u1-break-check-empty`: swap `testutil.NewCorpusDB(t)` for `testutil.NewTestDB(t)` in both golden tests. Expected: both FAIL, `TestCheckIntegration_GoldenCorpus` on its corpus data (Node ranges, distro records, Drupal package) and `TestCheckIntegration_GoldenCorpusNoCursors` on the Phase 3 assertion.
   - `api-u1-break-nocursors-nvd`: keep the clone in the no-cursors test and add `setCheckCursors(t, f, "nvd")` after the fixture → it FAILS (the same Node version answers complete and not affected, as in `check_integration_test.go:263-271`).
-- [ ] **Step 6:** Commit (the PR's last code commit) with a log entry.
+- [x] **Step 6:** Commit (the PR's last code commit) with a log entry.
 
 ## Phase 5 — Lint, PR
 
-**Execution Status:** ⬜ NOT STARTED
+**Execution Status:** 🚧 IN PROGRESS — claimed 2026-12-14T09:45Z (branch `claude/test-audit-api-u1-corpus-template`); lint clean
 
-- [ ] **Step 1:** `golangci-lint run --allow-parallel-runners ./internal/api/...`: 0 issues.
+- [x] **Step 1:** `golangci-lint run --allow-parallel-runners ./internal/api/...`: 0 issues.
 - [ ] **Step 2:** Plan banners commit with its own log entry; push; PR to `dev` titled `test(api): corpus tests on the corpus template; cves golden tests in parallel`. Body: per phase what changed and why it is safe; the timing pairs with controls (first-caller comparison, shared-template comparison, combined); the case sets; the race runs with every iteration; each break with its failure lines, including that before Phase 3 the no-cursors test passed on an empty database (log `api-u1-break-nocursors-empty-before`) and fails on one after it; runner status lines and log paths; loop rows outside named subtests in the changed tests; and the seed work: "A single-count API run containing all four corpus tests performs two full corpus seeds, down from four. Three tests use private clones of one shared corpus template. `TestGetCVEFixStatus_SeededCorpus` keeps its direct seed to preserve the relationship between `fixed_at` and its own run" (a `--count 3` run including it repeats its direct seed each iteration; the template is prepared once per binary); Astra review. Wait for CI with `gh pr checks <n> --watch` in the background; ready line to the orchestrator with the head SHA and CI result. 
 
 Do NOT: change any assertion; change `internal/testutil`; move `TestGetCVEFixStatus_SeededCorpus`; touch the claimed files.

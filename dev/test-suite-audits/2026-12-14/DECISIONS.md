@@ -29,9 +29,9 @@ Items that the orchestrator and Astra could not agree on, proposed test deletion
 2. A case-insensitive column or index (`citext`, or a unique index on `lower(email)`), with the lookups changed to match.
 3. The lockout manager stops lowercasing and matches as login does. Smallest change; it keeps emails case-sensitive everywhere, which is the root of the problem.
 
-**Also open:** whether `Mixed.Case@example.com` and `mixed.case@example.com` can both register today. The `api` session was asked to say what the schema allows.
+**Related, read from the code and not run:** two accounts that differ only by case can both register. `users_email_uq` is a plain unique index on a text column (`migrations/000005_create_users.up.sql:18`, unchanged by any later migration), and registration's existence check is the exact-match `GetUserByEmail` (`internal/api/auth.go:143-149`). Options 1 and 2 therefore have to say what happens to such pairs if any exist.
 
-**What the campaign did:** the rewritten `TestDBLockout_CaseInsensitive` stores a lowercase address, as the manager assumes, and its comment and PR say that a stored mixed-case address is not covered. No test was added that asserts the defective behaviour.
+**What the campaign did:** PR #416 (merged 10:58 UTC) runs the three lockout tests against the real store under their old names. The rewritten `TestDBLockout_CaseInsensitive` stores a lowercase address, as the manager assumes, and its comment and the PR say that a stored mixed-case address is not covered. No test was added that asserts the defective behaviour.
 
 ### Part of the campaign cannot finish until the fan-out change merges (2026-12-14, for Sam's information)
 

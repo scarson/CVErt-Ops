@@ -105,13 +105,13 @@ notes and commit messages.
      in the Deviations / Discoveries subsections below it — never above the table. -->
 
 **Plan review:** ✅ COMPLETED 2026-12-14 — 2 rounds, terminating round independent (Astra, gpt-6.3-astra, `codex-collab` session `cvert-testaudit-infra` turn 22: "executable as written"; its count-wording nit applied)
-**Overall:** Committed; PR #413 to `dev` open, waiting for review and CI. Branch `claude/test-audit-store-helpers` cut from `origin/dev`. Review round 1 (Astra turn 20): 2 blocking (two missing break tests; a delivery fixture that debounced) and 7 smaller findings, all applied in this revision; the membership helper now takes an existing user.
+**Overall:** Shipped: PR #413 merged at `7437522b` on 2026-12-14T10:45Z with every CI job passing. Branch `claude/test-audit-store-helpers` cut from `origin/dev`. Review round 1 (Astra turn 20): 2 blocking (two missing break tests; a delivery fixture that debounced) and 7 smaller findings, all applied in this revision; the membership helper now takes an existing user.
 
 The phase ships in one PR; its banner becomes ✅ SHIPPED, with the merge SHA, when the PR merges.
 
 | Phase | Status | Ship SHA(s) | Notes |
 |---|---|---|---|
-| 1 — Six helpers on TestDB | 🚧 Committed, PR open | `87bfc0b0` | 6 tests green; 6 break tests red; after-run 80 cases, only additions |
+| 1 — Six helpers on TestDB | ✅ Shipped | `87bfc0b0`, `1baaaa3c` (merge `7437522b`) | 6 tests green; 6 break tests red; after-run 80 cases, only additions |
 
 ### Deviations
 - Task 1.1 step 1: the store-data session answered the signature question (sent 09:43Z) at about 10:34Z, after the PR opened; its two changes (`testing.TB`; each comment names its pool) are applied in a follow-up commit.
@@ -146,7 +146,7 @@ Do NOT: change or delete the package-local copies (`internal/store`, `internal/n
 
 ## Phase 1 — Six helpers on TestDB
 
-**Execution Status:** 🚧 COMMITTED at `87bfc0b0` on 2026-12-14 (PR open)
+**Execution Status:** ✅ SHIPPED at `87bfc0b0` (signatures in `1baaaa3c`) on 2026-12-14 (PR #413 merged at `7437522b`)
 
 ### Task 1.1: Signatures, tests, helpers
 

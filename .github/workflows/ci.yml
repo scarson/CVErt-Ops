@@ -66,10 +66,7 @@ jobs:
       - name: Build frontend (required for embed.go)
         run: cd web && npm ci && npm run build-only
 
-      - name: vet
-        # vet runs once per shard but is fast; avoids a separate job
-        run: go vet ./internal/api/...
-
+      # go vet for this package runs in Test: Other (go vet ./...).
       - name: test
         run: go test -race -count=1 -timeout=1800s -run '${{ matrix.run-filter }}' ./internal/api/...
         env:
@@ -95,9 +92,7 @@ jobs:
           go-version-file: go.mod
           cache: true
 
-      - name: vet
-        run: go vet ./internal/store/...
-
+      # go vet for this package runs in Test: Other (go vet ./...).
       - name: test
         run: go test -race -count=1 -timeout=1800s -run '${{ matrix.run-filter }}' ./internal/store/...
         env:
@@ -125,6 +120,8 @@ jobs:
         run: cd web && npm ci && npm run build-only
 
       - name: vet
+        # The one standalone vet of every package, api and store included:
+        # their test jobs do not vet.
         run: go vet ./...
 
       - name: test

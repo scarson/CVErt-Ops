@@ -339,6 +339,14 @@ func TestBodySizeLimit(t *testing.T) {
 
 // ── Input validation tests ───────────────────────────────────────────────────
 
+// noRedirectClient returns srv's client with redirect following turned off, so a
+// test reads the answer to the request it sent, not to a redirect's target.
+func noRedirectClient(srv *httptest.Server) *http.Client {
+	client := *srv.Client()
+	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	return &client
+}
+
 // knownCVE is the one CVE the CVE-endpoint fixture stores.
 const knownCVE = "CVE-2021-44228"
 
@@ -380,7 +388,7 @@ func (f *cveEndpointFixture) get(t *testing.T, path string) (int, string, []byte
 		t.Fatalf("new request %s: %v", path, err)
 	}
 	req.Header.Set("Cookie", "access_token="+f.token)
-	resp, err := f.srv.Client().Do(req) //nolint:gosec // G704 false positive: srv.URL is httptest.Server, not user input
+	resp, err := noRedirectClient(f.srv).Do(req) //nolint:gosec // G704 false positive: srv.URL is httptest.Server, not user input
 	if err != nil {
 		t.Fatalf("GET %s: %v", path, err)
 	}
@@ -415,7 +423,8 @@ func (f *cveEndpointFixture) requireKnownCVE(t *testing.T) {
 }
 
 // requireCVENotFound asserts the CVE handler's not-found answer for path: 404, a
-// problem document whose detail is "CVE not found", and no CVE data or file contents.
+// problem document whose detail is "CVE not found", and a body that contains
+// neither the stored CVE's ID nor the "root:" marker of /etc/passwd.
 func (f *cveEndpointFixture) requireCVENotFound(t *testing.T, path string) {
 	t.Helper()
 	status, contentType, body := f.get(t, path)
@@ -437,7 +446,7 @@ func (f *cveEndpointFixture) requireCVENotFound(t *testing.T, path string) {
 		t.Errorf("GET %s: problem %+v, want status 404, a title, and detail %q", path, problem, "CVE not found")
 	}
 	if bytes.Contains(body, []byte(knownCVE)) || bytes.Contains(body, []byte("root:")) {
-		t.Errorf("GET %s: body carries CVE data or file contents: %s", path, body)
+		t.Errorf("GET %s: body contains %s or \"root:\": %s", path, knownCVE, body)
 	}
 }
 
@@ -520,7 +529,7 @@ func TestMiddleware_RequestID_404(t *testing.T) {
 	if err != nil {
 		t.Fatalf("new request: %v", err)
 	}
-	resp, err := srv.Client().Do(req) //nolint:gosec // G704 false positive: srv.URL is httptest.Server, not user input
+	resp, err := noRedirectClient(srv).Do(req) //nolint:gosec // G704 false positive: srv.URL is httptest.Server, not user input
 	if err != nil {
 		t.Fatalf("GET /api/v1/does-not-exist: %v", err)
 	}

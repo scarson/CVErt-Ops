@@ -117,8 +117,8 @@ notes and commit messages.
 | 3 — Writers store the payload | ✅ Shipped 2026-12-14 | `89990c1f`, `705820cd`, review fixes `a30f7711` (log `1ce16c04`) | — |
 | 4 — Supersession | ✅ Shipped 2026-12-14 | `0eb7804c`, review fixes `1a2395e3` (log `c81a3030`) | scenario 6(a) deviation, see Deviations |
 | 5 — `FanOutAlertEvent` | ✅ Shipped 2026-12-14 | `588f8d99`, review fixes `be89360c` (log `bcc02caf`) | — |
-| 6 — Retention keeps owed events | 🚧 In progress (claimed 2026-12-14T09:29Z, branch `claude/alert-fanout-impl-7f13e9`) | — | — |
-| 7 — Merge rename | ⬜ Not started | — | — |
+| 6 — Retention keeps owed events | ✅ Shipped 2026-12-14 | `36c9c1c8` (log `e2d274f4`) | — |
+| 7 — Merge rename | 🚧 In progress (claimed 2026-12-14T09:39Z, branch `claude/alert-fanout-impl-7f13e9`) | — | — |
 | 8 — Fan-out and recovery claim the payload | ⬜ Not started | — | — |
 | 9 — Recovery traversal | ⬜ Not started | — | — |
 | 10 — Docs | ⬜ Not started | — | — |
@@ -528,7 +528,7 @@ Commit: `feat(store): claim an alert event's fan-out payload with its deliveries
 
 ## Phase 6 — Retention keeps owed events
 
-**Execution Status:** 🚧 IN PROGRESS — claimed 2026-12-14T09:29Z, branch `claude/alert-fanout-impl-7f13e9`
+**Execution Status:** ✅ SHIPPED 2026-12-14 — `36c9c1c8`
 
 ### Task 6: `CleanupAlertEvents` keeps open events whose fan-out is owed
 
@@ -556,7 +556,7 @@ Commit: `feat(store): retention keeps open alert events whose fan-out is owed`.
 
 ## Phase 7 — Merge rename
 
-**Execution Status:** ⬜ NOT STARTED
+**Execution Status:** 🚧 IN PROGRESS — claimed 2026-12-14T09:39Z, branch `claude/alert-fanout-impl-7f13e9`
 
 ### Task 7: the rename retires or rewrites payloads
 

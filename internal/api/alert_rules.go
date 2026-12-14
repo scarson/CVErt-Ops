@@ -406,10 +406,9 @@ func (srv *Server) listAlertRulesHandler(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
-	query, ok := parseStrictQuery(w, r)
-	if !ok {
-		return
-	}
+	// rejectMalformedQuery has refused a query string that does not parse, so no pair
+	// is dropped here.
+	query := r.URL.Query()
 
 	const limit = 20
 	var statusFilter *string

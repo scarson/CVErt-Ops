@@ -59,12 +59,14 @@ func malformedListQueries(param, value string) []string {
 	}
 }
 
-// assertMalformedQueryRefused checks that handler answers each malformed query string
-// with an untyped 400 whose detail says the query string is malformed.
+// assertMalformedQueryRefused checks that handler, behind the rejectMalformedQuery
+// middleware every /api/v1 route has, answers each malformed query string with an
+// untyped 400 whose detail says the query string is malformed.
 func assertMalformedQueryRefused(t *testing.T, handler http.HandlerFunc, queries []string) {
 	t.Helper()
+	guarded := rejectMalformedQuery(handler).ServeHTTP
 	for _, q := range queries {
-		status, problemType, detail := refusedListProblem(t, handler, q)
+		status, problemType, detail := refusedListProblem(t, guarded, q)
 		if status != http.StatusBadRequest || problemType != "" || !strings.Contains(detail, "malformed query string") {
 			t.Errorf("%s: got %d with type %q, detail %q; want 400 with no type and a malformed query string detail",
 				q, status, problemType, detail)

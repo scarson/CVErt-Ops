@@ -187,10 +187,9 @@ func (srv *Server) listAlertEventsHandler(w http.ResponseWriter, r *http.Request
 		writeProblem(w, http.StatusBadRequest, "bad request")
 		return
 	}
-	query, ok := parseStrictQuery(w, r)
-	if !ok {
-		return
-	}
+	// rejectMalformedQuery has refused a query string that does not parse, so no pair
+	// is dropped here.
+	query := r.URL.Query()
 
 	expandCVE, expandRule, ok := parseAlertEventExpand(query)
 	if !ok {

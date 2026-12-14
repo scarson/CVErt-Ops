@@ -237,6 +237,8 @@ The same PR adds direct store tests for nine methods that had none (four site-ad
 
 **The SMTP sink is built.** The first inventory did not propose it, because sharing saves only a few seconds. The `internal/api` inventory changed that: 14 password-reset tests send to whatever listens on the host's port 1025, which is the developer's Mailpit when it runs. That is a test that is not hermetic, so the sink is worth building for correctness, and the `infra` session agreed.
 
+**Order changed at 09:42 UTC on 2026-12-14, after units 1 to 3 had merged** (PRs #353, #377, #389). After unit 4, the store-level helpers on `TestDB` (7) and the `MockOIDC` options (8) come before the bulk CVE builder (6). Reason: the `store-data` and `api` sessions can adopt 7 and 8 at once in files nobody else holds, while four of the builder's five consumers are `internal/alert` tests in files the fan-out work holds, and the candidate-cap change removes the need for most of the 5,000-row seeds when it lands. Unit 5 is cut to its experiment, with a fifteen-minute limit. One small unit is added: an exported fixture client, so the `epss` golden test can drop its own copy of the key-stripping transport (from the review of PR #375).
+
 **Not done:** golden patches cached per binary (callers modify the patch they receive, and the measured fetch cost is small), and an option to inject the adapters' rate limiters (a production change; the template pays those waits once per binary).
 
 ### D9. Campaign PRs that change code wait for green CI, now that CI runs for `dev` (2026-12-14, decided by the orchestrator, for Sam's review)

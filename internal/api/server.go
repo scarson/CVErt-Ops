@@ -269,6 +269,10 @@ func (srv *Server) Handler() http.Handler {
 	registerAllSpecOps(specOnlyAPI)
 	mergeSpecPaths(api, specOnlyAPI)
 	applyOperationSecurity(api)
+	applyErrorResponses(api)
+
+	// ── Agent guide (public, with only the middleware the OpenAPI document has) ──
+	apiRouter.Get("/agents.md", agentGuideHandler)
 
 	// ── SSO discovery (public, no auth, rate limited by IP) ─────────────────────
 	apiRouter.With(srv.authRateLimit()).Post("/auth/discover", srv.discoverHandler)

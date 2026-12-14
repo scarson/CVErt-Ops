@@ -58,13 +58,15 @@ var keyScopeRouteInventory = []struct {
 	{"GET", "/api/v1/cves/{cve_id}/sources", scopeAllow},
 	{"GET", "/api/v1/cves/{cve_id}/fix-status", scopeAllow},
 
-	// OpenAPI documents and the docs page (huma).
+	// OpenAPI documents and the docs page (huma), and the agent guide. All public: the scope
+	// check never runs there.
 	{"GET", "/api/v1/docs", scopeDeny},
 	{"GET", "/api/v1/openapi-3.0.json", scopeDeny},
 	{"GET", "/api/v1/openapi-3.0.yaml", scopeDeny},
 	{"GET", "/api/v1/openapi.json", scopeDeny},
 	{"GET", "/api/v1/openapi.yaml", scopeDeny},
 	{"GET", "/api/v1/schemas/{schema}", scopeDeny},
+	{"GET", "/api/v1/agents.md", scopeDeny},
 
 	// Sign-in, sessions, MFA, OAuth and OIDC (huma and chi).
 	{"POST", "/api/v1/auth/change-password", scopeDeny},

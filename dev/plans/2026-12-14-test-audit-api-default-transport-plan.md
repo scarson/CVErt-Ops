@@ -116,12 +116,12 @@ notes and commit messages.
      in the Deviations / Discoveries subsections below it — never above the table. -->
 
 **Plan review:** ✅ COMPLETED 2026-12-14 — 1 round, independent (Astra, `gpt-6.3-astra`, cross-model, turn 32): "revise the probe to exercise the actual helper, narrow the selection to the group fixture, and account for the additional default-client sites … no further plan-review round is needed for those corrections". All applied.
-**Overall:** Phase 1 shipped: PR #489 (https://github.com/scarson/CVErt-Ops/pull/489), the SCIM sites and the delivery worker test client, merged at `770918eb` on 2026-12-14. Phase 2 (MCP) committed at `1e93403a`; PR next.
+**Overall:** Phase 1 shipped: PR #489 (https://github.com/scarson/CVErt-Ops/pull/489), the SCIM sites and the delivery worker test client, merged at `770918eb` on 2026-12-14. Phase 2 shipped: PR #495 (https://github.com/scarson/CVErt-Ops/pull/495), the MCP HTTP helpers at `1e93403a` and one shared `newOwnTransport` at `436d0431`, merged at `19522fbe`. **2/2 phases shipped.**
 
 | Phase | Status | Ship SHA(s) | Notes |
 |---|---|---|---|
 | 1 — SCIM group requests off the default transport, probe, PR | ✅ Shipped | `b63bd75c`, `c673ce01` | probe 113/500 failed before, 0/500 after; 32 cases SAME; race 96; PR #489 merged at `770918eb` |
-| 2 — MCP HTTP requests off the default transport | 🚧 Committed, PR next | `1e93403a` | probe 50/300 failed before, 0/300 after; 15 cases SAME; race 45 |
+| 2 — MCP HTTP requests off the default transport | ✅ Shipped | `1e93403a`, `436d0431` | probe 50/300 failed before, 0/300 after; 15 cases SAME; race 45; PR #495 merged at `19522fbe` |
 
 ### Deviations
 - Plan review: independent cross-model rounds by the session's Astra collaborator, not `plan-review-cycle` (the campaign forbids starting Claude subagents, `CAMPAIGN.md` section 11).
@@ -188,7 +188,7 @@ BEFORE starting work:
   - Then remove the instrumentation and the probe file, and confirm with `git diff` and `git status` that only the fix remains.
 - [x] **Step 3: after-run** (label `api-dt-after`, same names): PASS, `diff-cases` SAME.
 - [x] **Step 4:** `--count 3 --race` on the names (label `api-dt-race3`). Then `golangci-lint run --allow-parallel-runners ./internal/api/...`: 0 issues.
-- [ ] **Step 5:** Commit with a log entry, then this plan's banner with its own entry.
+- [x] **Step 5:** Commit with a log entry, then this plan's banner with its own entry.
   - PR to `dev` titled `test(api): SCIM group tests off the shared default transport`. Expected after-run: 22 names, 32 cases, SAME; race: 96 passes.
   - The body covers:
     - the cause, with the Go source lines;
@@ -203,7 +203,7 @@ Do NOT: change `internal/testutil` (the reroute package is ta-infra's); change a
 
 ## Phase 2 — MCP HTTP requests off the default transport
 
-**Execution Status:** 🚧 COMMITTED at `1e93403a` on 2026-12-14 (claimed 2026-12-14T21:59Z, branch `claude/test-audit-api-mcp-transport`, base `origin/dev` `770918eb`, which contains PR #485's merge `be2ab52d`); PR next
+**Execution Status:** ✅ SHIPPED at `1e93403a` and `436d0431` on 2026-12-14 (PR #495 merged at `19522fbe`; CI passed every job on head `436d0431`; claimed 2026-12-14T21:59Z, branch `claude/test-audit-api-mcp-transport`, base `origin/dev` `770918eb`, which contains PR #485's merge `be2ab52d`)
 
 When released, on a fresh branch off `dev`, re-read the file first, because that slice changes it. Then:
 - `connectWithKey`'s recorder gets a clone of `http.DefaultTransport` as its base, with `t.Cleanup(clone.CloseIdleConnections)`;

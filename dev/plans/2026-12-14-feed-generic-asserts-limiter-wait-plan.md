@@ -109,7 +109,7 @@ notes and commit messages.
 | 2 — `generic` assertions and parallel parser tests | ✅ Shipped | `04222624` | 2026-12-14 |
 | 3 — Rate-limiter wait tests | ✅ Shipped | `57a0430d`, `a62f6127` | 2026-12-14; `a62f6127` from the PR review |
 | 4 — NVD key on the wire | ✅ Shipped | `7f410688` | 2026-12-14 |
-| 5 — Verification and PR | 🚧 In progress | — | branch `claude/feed-generic-asserts-limiter-wait`; steps 1-4 done |
+| 5 — Verification and PR | 🚧 In progress | — | PR #407 (https://github.com/scarson/CVErt-Ops/pull/407), branch `claude/feed-generic-asserts-limiter-wait`; Astra PR review turn 13 applied |
 
 ### Deviations
 - Phase 3: the two detail tests use two entries and `rate.NewLimiter(0, 2)` and expect 2 requests, instead of one entry, burst 1 and 1 request, so a single wait for all detail requests also fails them (Astra PR review; `a62f6127`).

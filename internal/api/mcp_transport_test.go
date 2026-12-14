@@ -321,8 +321,16 @@ func TestMCPTransport(t *testing.T) {
 						cancelled <- errors.New("the inner request was not cancelled within 10 seconds")
 					}
 				}))
+				// The worker cancels once the handler has started, and is released when the test
+				// ends however it ends, so a request that is never dispatched cannot hold it.
+				testDone := make(chan struct{})
+				defer close(testDone)
 				go func() {
-					<-started
+					select {
+					case <-started:
+					case <-testDone:
+						return
+					}
 					if which == "attempt" {
 						cancelAttempt()
 					} else {
@@ -334,8 +342,13 @@ func TestMCPTransport(t *testing.T) {
 					readAll(t, resp)
 					t.Errorf("a cancelled attempt returned a response, status %d; want the context's error", resp.StatusCode)
 				}
-				if got := <-cancelled; !errors.Is(got, context.Canceled) {
-					t.Errorf("inner context ended with %v, want context.Canceled", got)
+				select {
+				case got := <-cancelled:
+					if !errors.Is(got, context.Canceled) {
+						t.Errorf("inner context ended with %v, want context.Canceled", got)
+					}
+				case <-time.After(10 * time.Second):
+					t.Errorf("the handler never ran or never reported (RoundTrip error: %v)", err)
 				}
 			})
 		}
@@ -545,9 +558,10 @@ func TestMCPTransport(t *testing.T) {
 					}
 					write(w)
 				}))
+				req := transportRequest(t, attempt, http.MethodGet, "/api/v1/whoami")
 				done := make(chan error, 1)
 				go func() {
-					resp, err := tr.RoundTrip(transportRequest(t, attempt, http.MethodGet, "/api/v1/whoami"))
+					resp, err := tr.RoundTrip(req)
 					if err == nil {
 						_ = resp.Body.Close()
 					}
@@ -604,6 +618,47 @@ func TestMCPTransport(t *testing.T) {
 		}
 		if p, ok := errors.AsType[*apiclient.Problem](err); ok {
 			t.Errorf("the late answer came back as a problem %v", p)
+		}
+	})
+
+	t.Run("a response ready exactly as the deadline passes", func(t *testing.T) {
+		deadline := time.Now().Add(time.Hour)
+		for _, tc := range []struct {
+			name      string
+			body      int // bytes written
+			wantError bool
+		}{
+			{"below the cap", 2, true},
+			{"over the limit", 9, false},
+		} {
+			f := newMCPTransportFixture(t)
+			tr := f.transport(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = writeN(w, tc.body, tc.body)
+			}))
+			tr.limit = func(apiclient.Operation) int64 { return 8 }
+			// The clock reads the deadline itself when the response is ready; neither
+			// context's timer has fired.
+			tr.now = func() time.Time { return deadline }
+			ctx, cancel := context.WithDeadline(t.Context(), deadline)
+			resp, err := tr.RoundTrip(transportRequest(t, ctx, http.MethodGet, "/api/v1/whoami"))
+			cancel()
+			if tc.wantError {
+				if !errors.Is(err, context.DeadlineExceeded) {
+					t.Errorf("%s: err = %v, want context.DeadlineExceeded", tc.name, err)
+				}
+				if err == nil {
+					readAll(t, resp)
+				}
+				continue
+			}
+			if err != nil {
+				t.Errorf("%s: err = %v, want the over-limit response, which the client refuses by size", tc.name, err)
+				continue
+			}
+			if body := readAll(t, resp); len(body) != 9 {
+				t.Errorf("%s: body %d bytes, want 9", tc.name, len(body))
+			}
 		}
 	})
 

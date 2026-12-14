@@ -51,6 +51,8 @@ type mcpTransport struct {
 	orgID    uuid.UUID // the authenticated key's org; another org's routes are refused
 	// limit returns the most body bytes the client accepts for op.
 	limit func(op apiclient.Operation) int64
+	// now reads the clock that decides whether a deadline has passed.
+	now func() time.Time
 
 	outer         context.Context // cancellation only: no value of it reaches the inner request
 	authorization string
@@ -71,6 +73,7 @@ func newMCPTransport(root *chi.Mux, dispatch http.Handler, outer *http.Request, 
 		routes:        mcpTransportRoutes,
 		orgID:         orgID,
 		limit:         apiclient.Operation.ResponseLimit,
+		now:           time.Now,
 		outer:         outer.Context(),
 		authorization: outer.Header.Get("Authorization"),
 		remoteAddr:    outer.RemoteAddr,
@@ -141,6 +144,10 @@ func (t *mcpTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	}
 	if err := t.outer.Err(); err != nil {
 		return nil, fmt.Errorf("the MCP request ended: %w", err)
+	}
+	// The clock can reach the earliest deadline before either context's timer publishes it.
+	if d, ok := earliestDeadline(req.Context(), t.outer); ok && !t.now().Before(d) {
+		return nil, context.DeadlineExceeded
 	}
 	return w.response(req), nil
 }

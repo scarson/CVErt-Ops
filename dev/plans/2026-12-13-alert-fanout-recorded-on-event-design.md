@@ -1,6 +1,6 @@
 # Alert fan-out recorded on the event
 
-Date: 2026-12-13, revised 2026-12-14. Status: approved by Sam on 2026-12-14 (the editorial-pass output, commit 8996ee50); not yet implemented. Reviewed in six rounds of codex review (gpt-6.3-astra, one session): three on the original design, three on the revision against the two prerequisite changes (see "Builds on"). After the approval, two wording corrections the editorial pass reported were applied, each making the text agree with the design's other sections: claim step 1 lists the `onlyIfOpen` condition, and the Guarantee says a recovery claim adds a fire once only when it commits.
+Date: 2026-12-13, revised 2026-12-14. Status: approved by Sam on 2026-12-14 (the editorial-pass output, commit 8996ee50); implemented on branch `claude/alert-fanout-impl-7f13e9` by `dev/plans/2026-12-14-alert-fanout-recorded-on-event-plan.md`. Reviewed in six rounds of codex review (gpt-6.3-astra, one session): three on the original design, three on the revision against the two prerequisite changes (see "Builds on"). After the approval, two wording corrections the editorial pass reported were applied, each making the text agree with the design's other sections: claim step 1 lists the `onlyIfOpen` condition, and the Guarantee says a recovery claim adds a fire once only when it commits.
 Found during the org-suspension design (`dev/plans/2026-12-13-org-suspension-design.md`, "Out of scope"; merged as scarson/CVErt-Ops#305). Branch `claude/alert-fanout-on-event`.
 
 ## Builds on
@@ -8,7 +8,7 @@ Found during the org-suspension design (`dev/plans/2026-12-13-org-suspension-des
 Sam chose this order on 2026-12-13, on codex's recommendation. Both prerequisites change the event-writing statements this design extends:
 
 1. **Atomic alert event recording** (scarson/CVErt-Ops#320, `dev/plans/2026-12-14-atomic-alert-event-recording.md`): `RecordAlertEvent` records a match in one `INSERT … ON CONFLICT DO UPDATE … WHERE alert_events.last_match_state = false RETURNING id` under the org feed lock. `RecordActivationAlertEvents` does the same over a page. Retention's `CleanupAlertEvents` locks its candidates with `FOR UPDATE SKIP LOCKED`.
-2. **Suspension decided at the event write** (scarson/CVErt-Ops#324, branch `claude/suspension-at-event-write`, `dev/plans/2026-12-14-suspension-decided-at-event-write.md`): `RecordAlertEvent(ctx, orgID, ruleID, cveID, hash) (id, suppressed, err)` and `ResolveAlertEvent` read the org's suspension with `GetOrgSuspendedForShare` after the feed lock. `RecordSuspendedOrgAlertEvents` writes a suspended org's page only while the org is still suspended, with per-match fallback. New events' fire times are `statement_timestamp()`.
+2. **Suspension decided at the event write** (scarson/CVErt-Ops#324, `dev/plans/2026-12-14-suspension-decided-at-event-write.md`): `RecordAlertEvent(ctx, orgID, ruleID, cveID, hash) (id, suppressed, err)` and `ResolveAlertEvent` read the org's suspension with `GetOrgSuspendedForShare` after the feed lock. `RecordSuspendedOrgAlertEvents` writes a suspended org's page only while the org is still suspended, with per-match fallback. New events' fire times are `statement_timestamp()`.
 
 ## Problem
 

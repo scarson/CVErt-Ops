@@ -78,7 +78,7 @@ func TestAlertEventsFeedSeqMigration(t *testing.T) {
 
 	runMigrationFile(t, ctx, db, "000062_alert_events_feed_seq.up.sql")
 
-	if _, err := tdb.RecordAlertEvent(ctx, org.ID, rule.ID, "CVE-2024-4", "h", false); err != nil {
+	if _, _, err := tdb.RecordAlertEvent(ctx, org.ID, rule.ID, "CVE-2024-4", "h"); err != nil {
 		t.Fatalf("record event after migration: %v", err)
 	}
 

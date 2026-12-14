@@ -43,8 +43,9 @@ WHERE id = $1 AND org_id = $2;
 
 -- name: ListActiveRulesForEvaluation :many
 -- Loads all active non-EPSS-only rules across all orgs for realtime and batch evaluation.
--- Called from worker (bypass_rls); no org_id filter. org_suspended tells the evaluator to
--- record a suspended org's fires with delivery suppressed.
+-- Called from worker (bypass_rls); no org_id filter. org_suspended chooses how the
+-- evaluator first tries to record a rule's matches (a suspended org's as one page); the
+-- transaction that writes each event reads the suspension again and decides suppression.
 SELECT sqlc.embed(alert_rules), (o.suspended_at IS NOT NULL)::boolean AS org_suspended
 FROM alert_rules
 JOIN organizations o ON o.id = alert_rules.org_id
@@ -53,8 +54,9 @@ ORDER BY alert_rules.id;
 
 -- name: ListActiveRulesForEPSS :many
 -- Loads all active rules with EPSS conditions across all orgs for EPSS evaluation.
--- Called from worker (bypass_rls); no org_id filter. org_suspended tells the evaluator to
--- record a suspended org's fires with delivery suppressed.
+-- Called from worker (bypass_rls); no org_id filter. org_suspended chooses how the
+-- evaluator first tries to record a rule's matches (a suspended org's as one page); the
+-- transaction that writes each event reads the suspension again and decides suppression.
 SELECT sqlc.embed(alert_rules), (o.suspended_at IS NOT NULL)::boolean AS org_suspended
 FROM alert_rules
 JOIN organizations o ON o.id = alert_rules.org_id
@@ -88,11 +90,14 @@ SELECT pg_advisory_xact_lock(1178944836, hashtext(sqlc.arg(org_id)::uuid::text))
 -- callers exactly one receives it for each insert or reopen and is eligible to fan out.
 -- DO UPDATE locks the conflicting row: if another transaction deletes it,
 -- the statement waits and then inserts. A position is drawn on every call, and an
--- inserted or reopened event takes it, so a feed poller sees the fire. A new event keeps
--- the column defaults for its fire times. The caller holds the org's feed lock
--- (LockAlertEventFeed), taken before this statement locks the row.
-INSERT INTO alert_events (org_id, rule_id, cve_id, material_hash, last_match_state, suppress_delivery, feed_seq)
-VALUES ($1, $2, $3, $4, true, $5, nextval('alert_event_feed_seq'))
+-- inserted or reopened event takes it, so a feed poller sees the fire. A new event's
+-- first_fired_at and last_fired_at are this statement's start, as a reopen's
+-- last_fired_at is: the statement runs after its transaction holds the feed lock, so
+-- lock waits cannot give a fire written after another an earlier time. The caller holds
+-- the org's feed lock (LockAlertEventFeed), taken before this statement locks the row.
+INSERT INTO alert_events (org_id, rule_id, cve_id, material_hash, last_match_state, suppress_delivery, feed_seq,
+                          first_fired_at, last_fired_at)
+VALUES ($1, $2, $3, $4, true, $5, nextval('alert_event_feed_seq'), statement_timestamp(), statement_timestamp())
 ON CONFLICT (org_id, rule_id, cve_id, material_hash) DO UPDATE
 SET last_match_state  = true,
     suppress_delivery = EXCLUDED.suppress_delivery,
@@ -113,11 +118,13 @@ RETURNING id;
 -- transaction deletes it, the statement waits and then inserts. ORDER BY takes the row
 -- locks in a fixed order. A CVE no longer in cves is skipped: a late-binding merge can
 -- rename a CVE after the candidate query returned it, and an event under the old ID could
--- never resolve. A new event keeps the column defaults for its fire times. The caller
--- holds the org's feed lock (LockAlertEventFeed), taken before this statement locks rows.
-INSERT INTO alert_events (org_id, rule_id, cve_id, material_hash, last_match_state, suppress_delivery, feed_seq)
+-- never resolve. A new event's first_fired_at and last_fired_at are this statement's
+-- start, as in RecordAlertEvent. The caller holds the org's feed lock
+-- (LockAlertEventFeed), taken before this statement locks rows.
+INSERT INTO alert_events (org_id, rule_id, cve_id, material_hash, last_match_state, suppress_delivery, feed_seq,
+                          first_fired_at, last_fired_at)
 SELECT sqlc.arg(org_id)::uuid, sqlc.arg(rule_id)::uuid, m.cve_id, m.material_hash, true, true,
-       nextval('alert_event_feed_seq')
+       nextval('alert_event_feed_seq'), statement_timestamp(), statement_timestamp()
 FROM (
     SELECT DISTINCT
            unnest(sqlc.arg(cve_ids)::text[])         AS cve_id,

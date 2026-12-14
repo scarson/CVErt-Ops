@@ -4,10 +4,14 @@ package alert_test
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -341,6 +345,100 @@ func (d *failingResolutionDispatcher) Fanout(context.Context, uuid.UUID, uuid.UU
 func (d *failingResolutionDispatcher) FanoutResolution(context.Context, uuid.UUID, uuid.UUID, string) error {
 	d.calls.Add(1)
 	return fmt.Errorf("simulated resolution fan-out failure")
+}
+
+// resolveFailingStore uses the real store but fails ResolveAlertEvent while
+// failuresLeft > 0, as a database failure during the resolve would.
+type resolveFailingStore struct {
+	store.AlertRuleStore
+	failuresLeft atomic.Int32
+}
+
+func (s *resolveFailingStore) ResolveAlertEvent(ctx context.Context, ruleID, orgID uuid.UUID, cveID string) (bool, error) {
+	if s.failuresLeft.Add(-1) >= 0 {
+		return false, errors.New("simulated resolve failure")
+	}
+	return s.AlertRuleStore.ResolveAlertEvent(ctx, ruleID, orgID, cveID)
+}
+
+// setBatchCursor stores the batch path's cursor at since, with no held runs.
+func setBatchCursor(t *testing.T, ctx context.Context, db *sql.DB, since time.Time) {
+	t.Helper()
+	raw, err := json.Marshal(map[string]time.Time{"since": since})
+	if err != nil {
+		t.Fatalf("marshal cursor: %v", err)
+	}
+	if _, err := db.ExecContext(ctx,
+		`UPDATE feed_sync_state SET cursor_json = $1 WHERE feed_name = 'alert:batch'`, raw); err != nil {
+		t.Fatalf("set batch cursor: %v", err)
+	}
+}
+
+// TestResolutionNotification_ResolveErrorHoldsCursor fails a resolve on the batch path.
+// The rule's evaluation fails, so the run holds the cursor and the next run resolves the
+// event. The CVE changed after the cursor but outside the window each run re-scans
+// behind it, so a run that advanced the cursor would never select the CVE again.
+func TestResolutionNotification_ResolveErrorHoldsCursor(t *testing.T) {
+	f := newResolutionFixture(t)
+	ctx := context.Background()
+	db := f.tdb.DB()
+
+	const cveID = "CVE-2098-8001"
+	f.ingestScore(t, ctx, cveID, 9.8)
+	rule := f.activeBoundRule(t, ctx, highScoreCondition)
+	f.runBatch(t, ctx)
+	assertEventOpen(t, db, rule.ID, cveID)
+
+	f.ingestScore(t, ctx, cveID, 4.3)
+	setBatchCursor(t, ctx, db, time.Now().Add(-time.Hour))
+	if _, err := db.ExecContext(ctx, `
+		UPDATE cves SET date_modified_canonical = now() - interval '30 minutes',
+		                date_match_inputs_changed = now() - interval '30 minutes'
+		WHERE cve_id = $1`, cveID); err != nil {
+		t.Fatalf("backdate change dates: %v", err)
+	}
+	heldSince := getCursorSince(t, db, "alert:batch")
+
+	st := &resolveFailingStore{AlertRuleStore: f.tdb.Store}
+	st.failuresLeft.Store(1)
+	ev, logBuf := newLoggedEvaluator(f.tdb, st)
+	ev.SetDispatcher(notify.NewDispatcher(f.tdb.Store, 300))
+
+	if err := ev.EvaluateBatch(ctx); err != nil {
+		t.Fatalf("EvaluateBatch with the failing resolve: %v", err)
+	}
+	if s := getLatestRunStatus(t, db, rule.ID); s != "error" {
+		t.Errorf("run status after the failed resolve = %q, want error", s)
+	}
+	if !strings.Contains(logBuf.String(), "simulated resolve failure") {
+		t.Errorf("want the resolve failure logged, got log %q", logBuf.String())
+	}
+	if got := getCursorSince(t, db, "alert:batch"); !got.Equal(heldSince) {
+		t.Errorf("cursor since = %v after the failed resolve, want it held at %v", got, heldSince)
+	}
+	if n := getCursorHeldRuns(t, db, "alert:batch"); n != 1 {
+		t.Errorf("held_runs = %d after the failed resolve, want 1", n)
+	}
+	if !getMatchState(t, db, rule.ID, cveID) {
+		t.Error("event resolved although the resolve failed")
+	}
+	if got := f.resolutionsForRule(t, ctx, rule.ID); len(got) != 0 {
+		t.Errorf("resolutions after the failed resolve = %+v, want none", got)
+	}
+
+	if err := ev.EvaluateBatch(ctx); err != nil {
+		t.Fatalf("EvaluateBatch after the failure: %v", err)
+	}
+	if getMatchState(t, db, rule.ID, cveID) {
+		t.Error("event still open after the run that followed the failure")
+	}
+	f.assertOneResolution(t, ctx, rule.ID, cveID, noMatchReason)
+	if n := getCursorHeldRuns(t, db, "alert:batch"); n != 0 {
+		t.Errorf("held_runs = %d after a successful run, want 0", n)
+	}
+	if got := getCursorSince(t, db, "alert:batch"); !got.After(heldSince) {
+		t.Errorf("cursor since = %v after a successful run, want it advanced past %v", got, heldSince)
+	}
 }
 
 func TestResolutionNotification_FanoutErrorLeavesEventResolved(t *testing.T) {

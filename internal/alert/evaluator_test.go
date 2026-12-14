@@ -2229,7 +2229,7 @@ type eventRecordFailingStore struct {
 	failuresLeft int
 }
 
-func (s *eventRecordFailingStore) RecordAlertEvent(ctx context.Context, orgID, ruleID uuid.UUID, cveID, materialHash string, suppressDelivery bool) (uuid.UUID, error) {
+func (s *eventRecordFailingStore) RecordAlertEvent(ctx context.Context, orgID, ruleID uuid.UUID, cveID, materialHash string) (uuid.UUID, bool, error) {
 	if ruleID == s.ruleID {
 		s.mu.Lock()
 		fail := s.failuresLeft != 0
@@ -2238,10 +2238,10 @@ func (s *eventRecordFailingStore) RecordAlertEvent(ctx context.Context, orgID, r
 		}
 		s.mu.Unlock()
 		if fail {
-			return uuid.Nil, errors.New("simulated record failure")
+			return uuid.Nil, false, errors.New("simulated record failure")
 		}
 	}
-	return s.AlertRuleStore.RecordAlertEvent(ctx, orgID, ruleID, cveID, materialHash, suppressDelivery)
+	return s.AlertRuleStore.RecordAlertEvent(ctx, orgID, ruleID, cveID, materialHash)
 }
 
 // newLoggedEvaluator returns an evaluator over st whose error log is written to the

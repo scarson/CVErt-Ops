@@ -24,13 +24,14 @@ const (
 func (inv *invocation) watchlistsCommand() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "watchlists",
-		Short: "Read the org's watchlists and their items",
+		Short: "Read the org's watchlists, and read and change their items",
 	}
 	items := &cobra.Command{
 		Use:   "items",
-		Short: "Read one watchlist's items",
+		Short: "Read and change one watchlist's items",
 	}
-	items.AddCommand(inv.watchlistItemsListCommand())
+	items.AddCommand(inv.watchlistItemsListCommand(), inv.watchlistItemsAddCommand(), inv.watchlistItemsRemoveCommand(),
+		inv.watchlistItemsReplaceCommand())
 	cmd.AddCommand(inv.watchlistsListCommand(), items)
 	return cmd
 }
@@ -62,10 +63,10 @@ func (f *pageFlags) pageParams(cmd *cobra.Command) (*string, *int64, error) {
 	return strOrNil(f.cursor), &f.limit, nil
 }
 
-// limitFlag defines --limit on cmd, read into limit in base 10 by parseLimit at
-// every occurrence: a value pflag would read in another base, or one that is
-// not a number (such as the next flag taken as the value), is refused even
-// when a later occurrence is valid.
+// limitFlag defines --limit on cmd, read into limit. Every occurrence is
+// parsed in base 10, as the server reads it (so 010 is 10), and a value that
+// is not a whole number from 1 to maxPage is refused at once, even when a
+// later occurrence is valid.
 func limitFlag(cmd *cobra.Command, limit *int64, maxPage int64, usage string) {
 	cmd.Flags().Func("limit", usage, func(value string) error {
 		v, err := parseLimit(value, maxPage)

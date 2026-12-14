@@ -58,7 +58,7 @@ func (inv *invocation) cvesSearchCommand() *cobra.Command {
 	fl.StringVar(&f.cvssMax, "cvss-max", "", "CVSS base score at most this, 0 to 10")
 	fl.StringVar(&f.epssMin, "epss-min", "", "EPSS score at least this, 0 to 1")
 	fl.StringVar(&f.epssMax, "epss-max", "", "EPSS score at most this, 0 to 1")
-	fl.Int64Var(&f.limit, "limit", 0, "page size, at most 100; not with --all, which chooses it")
+	limitFlag(cmd, &f.limit, maxCVEPage, "page size, 1 to 100; not with --all, which chooses it")
 	fl.StringVar(&f.cursor, "cursor", "", "continue from a next_cursor printed earlier")
 	fl.BoolVar(&f.all, "all", false, "follow next_cursor and print every item in one envelope, stopping after 10000")
 	cmd.RunE = func(cmd *cobra.Command, _ []string) error {

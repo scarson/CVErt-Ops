@@ -359,3 +359,13 @@ func TestCvesSearchTableNotesTheCursor(t *testing.T) {
 		}
 	})
 }
+
+func TestCvesSearchLimitIsReadInBase10(t *testing.T) {
+	srv := newAPIServer(t, func(w http.ResponseWriter, _ *http.Request, _ string) { writeJSON(w, 200, `{"items":[]}`) })
+	if res := runCLI(t, srv.URL, "", "cves", "search", "--limit", "010"); res.code != exitOK {
+		t.Fatalf("exit %d; stderr:\n%s", res.code, res.stderr)
+	}
+	if reqs := srv.recorded(); len(reqs) != 1 || !strings.Contains(reqs[0].query, "limit=10") || strings.Contains(reqs[0].query, "limit=8") {
+		t.Errorf("requests %+v, want limit=10", reqs)
+	}
+}

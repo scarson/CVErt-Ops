@@ -2255,7 +2255,7 @@ cvert-ops/
 │   ├── cvert-ops/        # cobra CLI: main.go (serve, worker, migrate, import-bulk), doctor.go, quota.go, rotate.go, validate.go
 │   └── healthcheck/      # tiny binary for the container HEALTHCHECK
 ├── internal/
-│   ├── ai/               # LLMClient interface + Gemini adapter, prompt sanitization
+│   ├── ai/               # LLMClient interface + Gemini adapter
 │   ├── alert/            # alert evaluator, rule cache; dsl/ holds the DSL parser, validator and compiler
 │   ├── api/              # HTTP handlers, huma operations, middleware, SPA serving, OpenAPI spec
 │   ├── audit/            # org audit log writer + secret redaction
@@ -2278,6 +2278,7 @@ cvert-ops/
 │   ├── secure/           # security event pipeline
 │   ├── store/            # repository layer: queries/ (sqlc input), generated/ (sqlc output), squirrel for dynamic SQL
 │   ├── testutil/         # test database helpers, SeedCorpus
+│   ├── textclean/        # strips markdown links, HTML tags and control characters from untrusted text
 │   ├── tier/             # tier limits and feature flags
 │   ├── version/          # ecosystem-native version and range comparison (§9.2)
 │   └── worker/           # job queue + goroutine pool

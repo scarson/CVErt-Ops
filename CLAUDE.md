@@ -417,7 +417,7 @@ When suppression is necessary, prefer **inline `//nolint:linter // reason`** ove
 
 ```
 cmd/cvert-ops/       # cobra CLI entry points
-internal/ai/         # LLM client (Gemini) + quota + sanitization
+internal/ai/         # LLM client (Gemini) + quota
 internal/alert/      # alert DSL compiler + evaluator
 internal/api/        # huma HTTP handlers + middleware
 internal/audit/      # audit logging
@@ -439,6 +439,7 @@ internal/search/     # FTS + facets
 internal/secure/     # security event pipeline (async writer + rate limiting)
 internal/store/      # repository layer (sqlc + squirrel)
 internal/testutil/   # shared test helpers
+internal/textclean/  # strips markdown links, HTML tags and control characters from untrusted text
 internal/tier/       # subscription tier logic
 internal/version/    # version checks against affected ranges, by ecosystem
 internal/worker/     # job queue + goroutine pool

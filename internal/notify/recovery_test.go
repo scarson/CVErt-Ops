@@ -3,6 +3,7 @@
 package notify_test
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -14,6 +15,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/scarson/cvert-ops/internal/alert"
 	"github.com/scarson/cvert-ops/internal/feed"
 	"github.com/scarson/cvert-ops/internal/merge"
 	"github.com/scarson/cvert-ops/internal/notify"
@@ -161,9 +163,11 @@ func TestRecovery_LateAppendLeavesOneEntry(t *testing.T) {
 }
 
 // TestRecovery_EPSSOnlyRuleAfterNonEPSSChange loses the fan-out of a fire of a rule whose
-// only condition is on the EPSS score. The CVE's severity then changes and its EPSS score
-// does not, so no evaluation of that rule would select the CVE and fire again. Recovery
-// sends the fire with the payload stored when it fired.
+// only condition is on the EPSS score. The fire comes from the evaluator's EPSS path, the
+// only path that evaluates such a rule, run with no dispatcher, so the fire's own fan-out
+// never runs and its payload stays on the event. The CVE's severity then changes and its
+// EPSS score does not, so no evaluation of that rule would select the CVE and fire again.
+// Recovery sends the fire with the payload stored when it fired.
 func TestRecovery_EPSSOnlyRuleAfterNonEPSSChange(t *testing.T) {
 	t.Parallel()
 	s := testutil.NewTestDB(t)
@@ -191,7 +195,23 @@ func TestRecovery_EPSSOnlyRuleAfterNonEPSSChange(t *testing.T) {
 	}
 	ingestSeverity("HIGH")
 	applyEPSSScore(t, s, ctx, cveID, epssScore)
-	eventID, payload := mustRecordFire(t, s, ctx, org.ID, rule.ID, cveID)
+	payload := mustSnapshotPayload(t, s, ctx, cveID)
+
+	// The EPSS path fires the rule. With no dispatcher, the fire's own fan-out never runs.
+	var evalLog bytes.Buffer
+	evaluator := alert.New(s.AppStore.DB(), s.AppStore, alert.NewRuleCache(), slog.New(slog.NewTextHandler(&evalLog, nil)), 0)
+	if err := evaluator.EvaluateEPSS(ctx); err != nil {
+		t.Fatalf("EvaluateEPSS: %v", err)
+	}
+	if out := evalLog.String(); strings.Contains(out, "level=ERROR") {
+		t.Errorf("evaluator logged an error:\n%s", out)
+	}
+	var eventID uuid.UUID
+	if err := s.DB().QueryRowContext(ctx,
+		`SELECT id FROM alert_events WHERE rule_id = $1 AND cve_id = $2 AND last_match_state`, rule.ID, cveID).Scan(&eventID); err != nil {
+		t.Fatalf("read the open event of the EPSS-only rule for %s after EvaluateEPSS: %v", cveID, err)
+	}
+	assertPayloadEqual(t, s, ctx, eventID, payload, "event after the EPSS path's fire")
 	ageAlertEvents(t, s, ctx, eventID)
 
 	// A change that leaves the EPSS score alone: a new severity.

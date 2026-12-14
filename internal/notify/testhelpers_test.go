@@ -12,6 +12,7 @@ import (
 	"github.com/lib/pq"
 	"github.com/stretchr/testify/assert"
 
+	"github.com/scarson/cvert-ops/internal/alert/dsl"
 	"github.com/scarson/cvert-ops/internal/notify"
 	"github.com/scarson/cvert-ops/internal/store"
 	"github.com/scarson/cvert-ops/internal/testutil"
@@ -25,14 +26,26 @@ func mustCreateAlertRule(t *testing.T, s *testutil.TestDB, ctx context.Context, 
 }
 
 // mustCreateAlertRuleWhere creates a draft alert rule with the given DSL conditions, all
-// of which must hold, or fatals the test.
+// of which must hold, or fatals the test. The rule's EPSS flags are those dsl.Validate
+// derives from the conditions, as the rule handlers store them, so the evaluator selects
+// the rule on the paths it would select a rule saved through the API.
 func mustCreateAlertRuleWhere(t *testing.T, s *testutil.TestDB, ctx context.Context, orgID uuid.UUID, name, conditions string) *store.AlertRuleRow {
 	t.Helper()
+	parsed, err := dsl.ParseConditions(json.RawMessage(conditions))
+	if err != nil {
+		t.Fatalf("parse conditions of %q: %v", name, err)
+	}
+	errs, hasEPSS, isEPSSOnly := dsl.Validate(dsl.Rule{Logic: dsl.LogicAnd, Conditions: parsed}, false)
+	if len(errs) != 0 {
+		t.Fatalf("validation of the conditions of %q reported %+v, want nothing", name, errs)
+	}
 	r, err := s.CreateAlertRule(ctx, orgID, store.CreateAlertRuleParams{
-		Name:       name,
-		Logic:      "and",
-		Conditions: json.RawMessage(conditions),
-		Status:     "draft",
+		Name:             name,
+		Logic:            "and",
+		Conditions:       json.RawMessage(conditions),
+		HasEpssCondition: hasEPSS,
+		IsEpssOnly:       isEPSSOnly,
+		Status:           "draft",
 	})
 	if err != nil {
 		t.Fatalf("CreateAlertRule(%q): %v", name, err)

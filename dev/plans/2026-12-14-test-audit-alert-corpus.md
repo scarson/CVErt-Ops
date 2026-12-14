@@ -101,13 +101,13 @@ notes and commit messages.
      in the Deviations / Discoveries subsections below it — never above the table. -->
 
 **Plan review:** ✅ COMPLETED 2026-12-14 — 1 round by Astra (`codex-collab` session `cvert-testaudit-alert-notify`, turn 3, finished normally; gpt-6.3-astra, high effort) in place of `plan-review-cycle`, whose Claude reviewers the campaign forbids; all findings applied
-**Overall:** Phases 1-2 shipped (`3027630f`, `c37b0ecd`); Phase 3 in progress (PR open).
+**Overall:** All 3 phases shipped; PR #345 merged at `17b2543a` on 2026-12-14.
 
 | Phase | Status | Ship SHA(s) | Notes |
 |---|---|---|---|
 | 1 — Before-runs | ✅ Shipped | — (measurement only) | log `runs/alert-notify/20261214T072310Z-alert-corpus-before.jsonl` |
 | 2 — Targeted fixtures | ✅ Shipped | `3027630f`, `c37b0ecd` | branch `claude/test-audit-alert-corpus`; Task 2.4 dropped (see Deviations) |
-| 3 — Evidence and PR | 🚧 In progress | — | breaks done; Astra PR review done (turn 4, no blocking findings, corrections applied); PR open |
+| 3 — Evidence and PR | ✅ Shipped | `c37b0ecd` | [PR #345](https://github.com/scarson/CVErt-Ops/pull/345) merged at `17b2543a` on 2026-12-14 |
 
 ### Deviations
 - Task 2.4 dropped after review: `TestProductMatch_SeededCorpus` stays on the seeded corpus. The orchestrator relayed Astra's rule that an exact-set test stays on the corpus unless a smaller set demonstrably rejects the same records, and Astra's PR review found further near misses in the corpus (another Chrome CVE, `indy-node`). The targeted version and its breaks 5, 6 and 6a were reverted before the PR; the test moves to the seeded template with the other corpus tests.
@@ -226,7 +226,7 @@ BEFORE marking Phase 2 complete:
 
 ## Phase 3 — Evidence and PR
 
-**Execution Status:** 🚧 IN PROGRESS — claimed 2026-12-14T07:36Z (branch `claude/test-audit-alert-corpus`)
+**Execution Status:** ✅ SHIPPED at `c37b0ecd` on 2026-12-14 (PR #345 merged at `17b2543a`)
 
 ### Task 3.1: after-runs
 

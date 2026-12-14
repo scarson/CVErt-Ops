@@ -12,9 +12,11 @@ import (
 )
 
 // TestSeedCorpus pins what SeedCorpus stores in an empty database: every feed's
-// patches, the CVEs they make, each source's advisories and the EPSS scores. The
-// helper itself skips a feed that returns no patches, so a feed that stops working
-// shows up here and nowhere else. The counts change when the golden fixtures do.
+// patches, the CVEs they make, each source's advisories and the EPSS scores. It is
+// the corpus's own completeness check: the helper skips a feed that returns no
+// patches, and other tests notice only the losses that touch what they read. It
+// runs in parallel, which also shows that SeedCorpus can be called from a parallel
+// test. The counts change when the golden fixtures do.
 func TestSeedCorpus(t *testing.T) {
 	t.Parallel()
 	if testing.Short() {
@@ -47,7 +49,7 @@ func TestSeedCorpus(t *testing.T) {
 	if err != nil {
 		t.Fatalf("count advisories: %v", err)
 	}
-	defer rows.Close() //nolint:errcheck
+	defer rows.Close()
 	advisories := map[string]int{}
 	for rows.Next() {
 		var source string
@@ -67,21 +69,11 @@ func TestSeedCorpus(t *testing.T) {
 	}
 }
 
-// TestSeedCorpus_ParallelCallers verifies that SeedCorpus and an NVD GoldenPatch
-// can be called from parallel tests: neither may change process-wide state such as
-// environment variables, which the testing package forbids in a parallel test.
-func TestSeedCorpus_ParallelCallers(t *testing.T) {
+// TestGoldenPatch_NVDInParallelTest verifies that GoldenPatch can fetch an NVD record
+// in a parallel test, where the testing package forbids t.Setenv.
+func TestGoldenPatch_NVDInParallelTest(t *testing.T) {
 	t.Parallel()
-	t.Run("SeedCorpus", func(t *testing.T) {
-		t.Parallel()
-		if stats := testutil.SeedCorpus(t, testutil.NewTestDB(t)); stats.TotalCVEs == 0 {
-			t.Fatal("SeedCorpus produced 0 CVEs")
-		}
-	})
-	t.Run("GoldenPatch nvd", func(t *testing.T) {
-		t.Parallel()
-		if p := testutil.GoldenPatch(t, "nvd", "CVE-2017-17461"); p.CVEID != "CVE-2017-17461" {
-			t.Fatalf("GoldenPatch returned %q, want CVE-2017-17461", p.CVEID)
-		}
-	})
+	if p := testutil.GoldenPatch(t, "nvd", "CVE-2017-17461"); p.CVEID != "CVE-2017-17461" {
+		t.Fatalf("GoldenPatch returned %q, want CVE-2017-17461", p.CVEID)
+	}
 }

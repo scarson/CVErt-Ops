@@ -77,6 +77,21 @@ groups:
           summary: "DB connection pool utilization exceeds 90%"
           description: "{{ $value | humanizePercentage }} of database connections are acquired. Consider increasing max_conns or investigating slow queries."
 
+      - alert: DBSCRefreshTemporaryFailures
+        expr: >
+          sum(rate(cvertops_dbsc_requests_total{endpoint="refresh",outcome="temporary"}[5m]))
+          /
+          sum(rate(cvertops_dbsc_requests_total{endpoint="refresh"}[5m]))
+          > 0.5
+          and
+          sum(rate(cvertops_dbsc_requests_total{endpoint="refresh"}[5m])) > 0
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "More than half of DBSC refresh requests fail temporarily"
+          description: "{{ $value | humanizePercentage }} of device-bound session refresh requests answered 429 or 5xx over the last 5 minutes. Chrome keeps each session but sends its requests without the bound cookie, so a persistent fault signs out every bound session as its cookie expires. Check the database and the refresh endpoint's logs."
+
       - alert: SecurityCriticalEvent
         expr: rate(cvertops_security_events_total{severity="critical"}[5m]) > 0
         for: 0m

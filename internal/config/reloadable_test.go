@@ -14,6 +14,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/scarson/cvert-ops/internal/testutil/defaultlog"
 )
 
 func TestLoadFromSecretsFile_ValidFile(t *testing.T) {
@@ -133,9 +135,7 @@ func TestLoadFromSecretsFile_RefusesZeroSSOKeys(t *testing.T) {
 func TestLoadFromConfig_IgnoresZeroSSOKeys(t *testing.T) {
 	zero := strings.Repeat("0", 64)
 	var logs bytes.Buffer
-	prev := slog.Default()
-	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
-	t.Cleanup(func() { slog.SetDefault(prev) })
+	defaultlog.Replace(t, slog.NewTextHandler(&logs, nil))
 
 	rc := LoadFromConfig(&Config{SSOEncryptionKey: zero, SSOEncryptionKeyPrevious: zero}) //nolint:exhaustruct // test: only the keys
 	if rc.SSOEncryptionKey != ([32]byte{}) || rc.SSOEncryptionKeyPrev != ([32]byte{}) {

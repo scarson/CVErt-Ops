@@ -85,7 +85,7 @@ func newSecurityFixtureOn(t *testing.T, db *testutil.TestDB) *securityFixture {
 		}
 		keys[role] = raw
 	}
-	session, err := auth.IssueAccessToken([]byte(secret), owner.ID, 1, 15*time.Minute)
+	session, err := auth.IssueAccessToken([]byte(secret), owner.ID, 1, uuid.Nil, 15*time.Minute)
 	if err != nil {
 		t.Fatalf("issue owner token: %v", err)
 	}
@@ -96,7 +96,7 @@ func newSecurityFixtureOn(t *testing.T, db *testutil.TestDB) *securityFixture {
 	if err := db.SetFirstSiteAdmin(ctx, admin.ID); err != nil {
 		t.Fatalf("set site admin: %v", err)
 	}
-	siteAdmin, err := auth.IssueAccessToken([]byte(secret), admin.ID, 1, 15*time.Minute)
+	siteAdmin, err := auth.IssueAccessToken([]byte(secret), admin.ID, 1, uuid.Nil, 15*time.Minute)
 	if err != nil {
 		t.Fatalf("issue site admin token: %v", err)
 	}

@@ -255,6 +255,31 @@ func TestComposeCarriesBothEncryptionKeys(t *testing.T) {
 	}
 }
 
+// TestComposeCarriesDBSCEnabled checks that DBSC_ENABLED from .env reaches the
+// app in the development and production stacks, so an operator can turn
+// device-bound sessions off in either.
+func TestComposeCarriesDBSCEnabled(t *testing.T) {
+	t.Parallel()
+	envContent := requiredWithoutAppPassword +
+		"APP_DB_PASSWORD=test-app-password\n" +
+		"DBSC_ENABLED=false\n"
+	for name, files := range map[string][]string{
+		"development": {baseFile},
+		"production":  {baseFile, productionFile},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			rendered, err := renderCompose(t, writeEnvFile(t, envContent), files...)
+			if err != nil {
+				t.Fatalf("render: %v", err)
+			}
+			if got := parseRender(t, rendered).Services["app"].Environment["DBSC_ENABLED"]; got == nil || *got != "false" {
+				t.Errorf("app DBSC_ENABLED = %v, want %q", got, "false")
+			}
+		})
+	}
+}
+
 func TestComposeRefusesToRenderWithoutAppPassword(t *testing.T) {
 	t.Parallel()
 	for name, files := range map[string][]string{
@@ -279,6 +304,7 @@ func TestProductionRenderCarriesOperatorSettings(t *testing.T) {
 	envFile := writeEnvFile(t, requiredWithoutAppPassword+
 		"APP_DB_PASSWORD=test-app-password\n"+
 		"WEBHOOK_PRIVATE_HOSTS=ntfy.example.test\n"+
+		"SSO_PRIVATE_HOSTS=idp.example.test\n"+
 		"TRUSTED_PROXIES=172.16.0.0/12\n"+
 		"SMTP_HOST=smtp.example.test\n"+
 		"SMTP_PORT=587\n"+
@@ -294,6 +320,7 @@ func TestProductionRenderCarriesOperatorSettings(t *testing.T) {
 	app := parseRender(t, rendered).Services["app"]
 	for key, want := range map[string]string{ //nolint:gosec // G101: placeholder values for this render only
 		"WEBHOOK_PRIVATE_HOSTS": "ntfy.example.test",
+		"SSO_PRIVATE_HOSTS":     "idp.example.test",
 		"TRUSTED_PROXIES":       "172.16.0.0/12",
 		"SMTP_HOST":             "smtp.example.test",
 		"SMTP_PORT":             "587",

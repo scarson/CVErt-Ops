@@ -25,7 +25,8 @@ type githubEmail struct {
 }
 
 // githubInitHandler handles GET /api/v1/auth/oauth/github.
-// Generates state, sets the oauth_state cookie, and redirects to GitHub's authorize URL.
+// Ends the browser session the access cookie names, generates state, sets the
+// oauth_state cookie, and redirects to GitHub's authorize URL.
 func (srv *Server) githubInitHandler(w http.ResponseWriter, r *http.Request) {
 	if srv.ghOAuth == nil {
 		http.Error(w, "GitHub OAuth not configured", http.StatusNotImplemented)
@@ -35,6 +36,9 @@ func (srv *Server) githubInitHandler(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		slog.ErrorContext(r.Context(), "github oauth init: generate state", "error", err)
 		http.Error(w, "internal error", http.StatusInternalServerError)
+		return
+	}
+	if !srv.endSessionBeforeProviderSignIn(w, r) {
 		return
 	}
 	srv.setStateCookie(w, state)

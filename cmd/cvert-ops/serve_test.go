@@ -11,6 +11,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/scarson/cvert-ops/internal/api"
 	"github.com/scarson/cvert-ops/internal/auth"
 	"github.com/scarson/cvert-ops/internal/config"
@@ -50,7 +52,7 @@ func TestNewAPIServer_AuditsMutations(t *testing.T) {
 	if err := db.CreateOrgMember(ctx, org.ID, user.ID, "owner"); err != nil {
 		t.Fatalf("create org member: %v", err)
 	}
-	token, err := auth.IssueAccessToken([]byte(secret), user.ID, 1, 15*time.Minute)
+	token, err := auth.IssueAccessToken([]byte(secret), user.ID, 1, uuid.Nil, 15*time.Minute)
 	if err != nil {
 		t.Fatalf("issue token: %v", err)
 	}

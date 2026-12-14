@@ -67,6 +67,7 @@ func buildOpenAPISpec(t *testing.T) map[string]any {
 // undocumentedRoutePrefixes lists route families deliberately left out of the
 // spec, under /api/v1.
 var undocumentedRoutePrefixes = []string{
+	"/auth/dbsc/",  // browser protocol endpoints (DBSC), not a JSON API
 	"/auth/oauth/", // browser redirects to and from OAuth providers
 	"/auth/oidc/",  // browser redirects to and from OIDC providers
 	"/docs",        // huma's API documentation page

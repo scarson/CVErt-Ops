@@ -96,7 +96,7 @@ func TestRequireAuthenticated_JWT_Valid(t *testing.T) {
 	}
 
 	secret := []byte("testsecret")
-	token, err := auth.IssueAccessToken(secret, user.ID, 1, 15*time.Minute)
+	token, err := auth.IssueAccessToken(secret, user.ID, 1, uuid.Nil, 15*time.Minute)
 	if err != nil {
 		t.Fatalf("issue token: %v", err)
 	}
@@ -130,7 +130,7 @@ func TestRequireAuthenticated_JWT_Expired_401(t *testing.T) {
 	secret := []byte("testsecret")
 	userID := uuid.New()
 	// Issue token with TTL in the past — already expired when parsed.
-	token, _ := auth.IssueAccessToken(secret, userID, 1, -1*time.Minute)
+	token, _ := auth.IssueAccessToken(secret, userID, 1, uuid.Nil, -1*time.Minute)
 
 	srv := newAuthTestServer(t, "testsecret", nil)
 	handler := srv.RequireAuthenticated()(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -280,7 +280,7 @@ func TestRequireAuthenticated_JWT_WrongSecret_401(t *testing.T) {
 	t.Parallel()
 	userID := uuid.New()
 	// Sign with a different secret than the server uses.
-	token, err := auth.IssueAccessToken([]byte("wrong-secret"), userID, 1, 15*time.Minute)
+	token, err := auth.IssueAccessToken([]byte("wrong-secret"), userID, 1, uuid.Nil, 15*time.Minute)
 	if err != nil {
 		t.Fatalf("issue token: %v", err)
 	}
@@ -380,7 +380,7 @@ func TestRequireAuthenticated_ForcePasswordReset_BlocksNonAuthEndpoints(t *testi
 	}
 
 	secret := []byte("testsecret")
-	token, err := auth.IssueAccessToken(secret, user.ID, 1, 15*time.Minute)
+	token, err := auth.IssueAccessToken(secret, user.ID, 1, uuid.Nil, 15*time.Minute)
 	if err != nil {
 		t.Fatalf("issue token: %v", err)
 	}
@@ -436,7 +436,7 @@ func TestRequireAuthenticated_ForcePasswordReset_AllowsChangePassword(t *testing
 	}
 
 	secret := []byte("testsecret")
-	token, err := auth.IssueAccessToken(secret, user.ID, 1, 15*time.Minute)
+	token, err := auth.IssueAccessToken(secret, user.ID, 1, uuid.Nil, 15*time.Minute)
 	if err != nil {
 		t.Fatalf("issue token: %v", err)
 	}
@@ -477,7 +477,7 @@ func TestRequireAuthenticated_ForcePasswordReset_AllowsMe(t *testing.T) {
 	}
 
 	secret := []byte("testsecret")
-	token, err := auth.IssueAccessToken(secret, user.ID, 1, 15*time.Minute)
+	token, err := auth.IssueAccessToken(secret, user.ID, 1, uuid.Nil, 15*time.Minute)
 	if err != nil {
 		t.Fatalf("issue token: %v", err)
 	}
@@ -518,7 +518,7 @@ func TestRequireAuthenticated_ForcePasswordReset_AllowsMFARoutes(t *testing.T) {
 	}
 
 	secret := []byte("testsecret")
-	token, err := auth.IssueAccessToken(secret, user.ID, 1, 15*time.Minute)
+	token, err := auth.IssueAccessToken(secret, user.ID, 1, uuid.Nil, 15*time.Minute)
 	if err != nil {
 		t.Fatalf("issue token: %v", err)
 	}
@@ -658,7 +658,7 @@ func TestRequireAuthenticated_DisabledUser_JWT_401(t *testing.T) {
 	}
 
 	secret := []byte("testsecret")
-	token, err := auth.IssueAccessToken(secret, user.ID, 1, 15*time.Minute)
+	token, err := auth.IssueAccessToken(secret, user.ID, 1, uuid.Nil, 15*time.Minute)
 	if err != nil {
 		t.Fatalf("issue token: %v", err)
 	}
@@ -765,7 +765,7 @@ func TestRequireAuthenticated_ReadsFromConfigHolder(t *testing.T) {
 	}))
 
 	// Issue a token with the NEW secret (not yet known to the server).
-	token, err := auth.IssueAccessToken([]byte(newSecret), user.ID, 1, 15*time.Minute)
+	token, err := auth.IssueAccessToken([]byte(newSecret), user.ID, 1, uuid.Nil, 15*time.Minute)
 	if err != nil {
 		t.Fatalf("issue token: %v", err)
 	}

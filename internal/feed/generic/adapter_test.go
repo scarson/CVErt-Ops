@@ -14,6 +14,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/scarson/cvert-ops/internal/testutil/defaultlog"
+
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -157,9 +159,7 @@ func TestAdapter_CVSS00Preserved(t *testing.T) {
 func TestAdapter_NonFiniteCVSSScoresDropped(t *testing.T) {
 	// No t.Parallel() — replaces the global slog logger to capture the warnings.
 	var logBuf bytes.Buffer
-	oldLogger := slog.Default()
-	slog.SetDefault(slog.New(slog.NewTextHandler(&logBuf, nil)))
-	t.Cleanup(func() { slog.SetDefault(oldLogger) })
+	defaultlog.Replace(t, slog.NewTextHandler(&logBuf, nil))
 
 	// gjson's Float() parses a string value with strconv.ParseFloat, which
 	// accepts NaN and infinity spellings, and turns a number too large for
@@ -828,9 +828,7 @@ func TestAdapter_AuthEnvVarUnset(t *testing.T) {
 
 	// Capture slog output so the expected WARN doesn't leak to test output.
 	var logBuf bytes.Buffer
-	oldLogger := slog.Default()
-	slog.SetDefault(slog.New(slog.NewTextHandler(&logBuf, nil)))
-	t.Cleanup(func() { slog.SetDefault(oldLogger) })
+	defaultlog.Replace(t, slog.NewTextHandler(&logBuf, nil))
 
 	var gotAuth string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

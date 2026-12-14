@@ -118,7 +118,7 @@ func (s *testServer) signIn(t *testing.T, userID uuid.UUID) string {
 	if u == nil {
 		t.Fatalf("get user %s: not found", userID)
 	}
-	token, err := auth.IssueAccessToken(s.srv.jwtSecret(), userID, int(u.TokenVersion), accessTokenTTL)
+	token, err := auth.IssueAccessToken(s.srv.jwtSecret(), userID, int(u.TokenVersion), uuid.Nil, accessTokenTTL)
 	if err != nil {
 		t.Fatalf("issue access token: %v", err)
 	}

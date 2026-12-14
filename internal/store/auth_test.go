@@ -4,12 +4,10 @@ package store_test
 
 import (
 	"context"
-	"errors"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/scarson/cvert-ops/internal/testutil"
 )
@@ -125,7 +123,11 @@ func TestGetUserByProviderID_NotFound(t *testing.T) {
 	}
 }
 
-func TestRefreshTokenCRUD(t *testing.T) {
+// TestGetRefreshToken_ReadsSessionToken verifies that GetRefreshToken returns the
+// first refresh token CreateBrowserSession stores: its user, session, times and
+// token_version, unused. Rotation and retirement are tested with the methods that
+// perform them (RefreshBrowserSession, EndBrowserSession).
+func TestGetRefreshToken_ReadsSessionToken(t *testing.T) {
 	t.Parallel()
 	s := testutil.NewTestDB(t)
 	ctx := context.Background()
@@ -135,12 +137,10 @@ func TestRefreshTokenCRUD(t *testing.T) {
 		t.Fatalf("CreateUser: %v", err)
 	}
 
+	now := testNow()
 	jti := uuid.New()
-	expires := time.Now().Add(7 * 24 * time.Hour)
-	err = s.CreateRefreshToken(ctx, jti, user.ID, 1, expires)
-	if err != nil {
-		t.Fatalf("CreateRefreshToken: %v", err)
-	}
+	expires := now.Add(7 * 24 * time.Hour)
+	sessionID := createSessionWithTokenExpiring(t, ctx, s, user.ID, jti, expires, now)
 
 	rt, err := s.GetRefreshToken(ctx, jti)
 	if err != nil {
@@ -155,27 +155,11 @@ func TestRefreshTokenCRUD(t *testing.T) {
 	if rt.UsedAt.Valid {
 		t.Error("UsedAt should be null initially")
 	}
-
-	// Create the replacement token first — replaced_by_jti is a FK to refresh_tokens(jti).
-	// In the real auth flow: issue new token, then mark old as used pointing at the new one.
-	newJTI := uuid.New()
-	if err = s.CreateRefreshToken(ctx, newJTI, user.ID, 1, expires); err != nil {
-		t.Fatalf("CreateRefreshToken (replacement): %v", err)
+	if rt.SessionID != sessionID || !rt.CreatedAt.Equal(now) || !rt.ExpiresAt.Equal(expires) {
+		t.Errorf("session, created_at, expires_at = %v, %v, %v; want %v, %v, %v", rt.SessionID, rt.CreatedAt, rt.ExpiresAt, sessionID, now, expires)
 	}
-	err = s.MarkRefreshTokenUsed(ctx, jti, newJTI)
-	if err != nil {
-		t.Fatalf("MarkRefreshTokenUsed: %v", err)
-	}
-
-	rt2, err := s.GetRefreshToken(ctx, jti)
-	if err != nil {
-		t.Fatalf("GetRefreshToken after mark: %v", err)
-	}
-	if !rt2.UsedAt.Valid {
-		t.Error("UsedAt should be set after MarkRefreshTokenUsed")
-	}
-	if rt2.ReplacedByJti.UUID != newJTI {
-		t.Errorf("ReplacedByJti = %v, want %v", rt2.ReplacedByJti.UUID, newJTI)
+	if rt.TokenVersion != user.TokenVersion || rt.ReplacedByJti.Valid {
+		t.Errorf("token_version, replaced_by_jti = %v, %v; want %v and no replacement", rt.TokenVersion, rt.ReplacedByJti, user.TokenVersion)
 	}
 }
 
@@ -191,169 +175,6 @@ func TestGetRefreshToken_NotFound(t *testing.T) {
 	if rt != nil {
 		t.Errorf("expected nil for non-existent token, got %+v", rt)
 	}
-}
-
-// TestConsumeRefreshToken_Sequential covers a first consume, which stores the
-// replacement, and a second consume of the same token, which inserts its replacement
-// before the conditional update matches nothing and must roll that insert back.
-func TestConsumeRefreshToken_Sequential(t *testing.T) {
-	t.Parallel()
-	s := testutil.NewTestDB(t)
-	ctx := context.Background()
-
-	user := s.MustCreateUser(t, ctx, "consume-seq@example.com", "ConsumeSeq", "", 0)
-	expires := time.Now().Add(7 * 24 * time.Hour)
-	oldJTI := uuid.New()
-	if err := s.CreateRefreshToken(ctx, oldJTI, user.ID, 1, expires); err != nil {
-		t.Fatalf("CreateRefreshToken: %v", err)
-	}
-
-	firstJTI := uuid.New()
-	consumed, err := s.ConsumeRefreshToken(ctx, oldJTI, firstJTI, user.ID, 3, expires)
-	if err != nil || !consumed {
-		t.Fatalf("first ConsumeRefreshToken = (%v, %v), want (true, nil)", consumed, err)
-	}
-	assertRefreshTokenReplacedBy(t, s, ctx, oldJTI, firstJTI)
-	replacement, err := s.GetRefreshToken(ctx, firstJTI)
-	if err != nil {
-		t.Fatalf("GetRefreshToken(replacement): %v", err)
-	}
-	if replacement == nil {
-		t.Fatal("replacement token was not stored")
-	}
-	if replacement.UserID != user.ID || replacement.TokenVersion != 3 || replacement.UsedAt.Valid || replacement.ReplacedByJti.Valid {
-		t.Errorf("replacement = %+v, want unused token of user %v at token_version 3", replacement, user.ID)
-	}
-
-	secondJTI := uuid.New()
-	consumed, err = s.ConsumeRefreshToken(ctx, oldJTI, secondJTI, user.ID, 3, expires)
-	if err != nil || consumed {
-		t.Fatalf("second ConsumeRefreshToken = (%v, %v), want (false, nil)", consumed, err)
-	}
-	assertRefreshTokenAbsent(t, s, ctx, secondJTI)
-	assertRefreshTokenReplacedBy(t, s, ctx, oldJTI, firstJTI)
-}
-
-// TestConsumeRefreshToken_InsertFails covers a replacement that violates the users
-// foreign key: the call reports the error and leaves the old token unused.
-func TestConsumeRefreshToken_InsertFails(t *testing.T) {
-	t.Parallel()
-	s := testutil.NewTestDB(t)
-	ctx := context.Background()
-
-	user := s.MustCreateUser(t, ctx, "consume-fail@example.com", "ConsumeFail", "", 0)
-	expires := time.Now().Add(7 * 24 * time.Hour)
-	oldJTI := uuid.New()
-	if err := s.CreateRefreshToken(ctx, oldJTI, user.ID, 1, expires); err != nil {
-		t.Fatalf("CreateRefreshToken: %v", err)
-	}
-
-	newJTI := uuid.New()
-	consumed, err := s.ConsumeRefreshToken(ctx, oldJTI, newJTI, uuid.New(), 1, expires)
-	if err == nil || consumed {
-		t.Fatalf("ConsumeRefreshToken with unknown user = (%v, %v), want (false, error)", consumed, err)
-	}
-	var pgErr *pgconn.PgError
-	if !errors.As(err, &pgErr) || pgErr.Code != "23503" {
-		t.Errorf("ConsumeRefreshToken error = %v, want a foreign key violation (SQLSTATE 23503)", err)
-	}
-	old, err := s.GetRefreshToken(ctx, oldJTI)
-	if err != nil {
-		t.Fatalf("GetRefreshToken(old): %v", err)
-	}
-	if old == nil || old.UsedAt.Valid || old.ReplacedByJti.Valid {
-		t.Errorf("old token = %+v, want unused with no replacement", old)
-	}
-	assertRefreshTokenAbsent(t, s, ctx, newJTI)
-}
-
-// TestConsumeRefreshToken_UnknownToken covers a consume of a token that has no row:
-// the call reports false and stores no replacement.
-func TestConsumeRefreshToken_UnknownToken(t *testing.T) {
-	t.Parallel()
-	s := testutil.NewTestDB(t)
-	ctx := context.Background()
-
-	user := s.MustCreateUser(t, ctx, "consume-unknown@example.com", "ConsumeUnknown", "", 0)
-	newJTI := uuid.New()
-	consumed, err := s.ConsumeRefreshToken(ctx, uuid.New(), newJTI, user.ID, 1, time.Now().Add(7*24*time.Hour))
-	if err != nil || consumed {
-		t.Fatalf("ConsumeRefreshToken of unknown token = (%v, %v), want (false, nil)", consumed, err)
-	}
-	assertRefreshTokenAbsent(t, s, ctx, newJTI)
-}
-
-// TestConsumeRefreshToken_ConcurrentUse covers a consume that waits on the old token's
-// row lock while another transaction uses the token and commits. The waiting update
-// re-reads the committed row, matches nothing, and the call stores nothing.
-func TestConsumeRefreshToken_ConcurrentUse(t *testing.T) {
-	t.Parallel()
-	s := testutil.NewTestDB(t)
-	ctx := context.Background()
-
-	user := s.MustCreateUser(t, ctx, "consume-race@example.com", "ConsumeRace", "", 0)
-	expires := time.Now().Add(7 * 24 * time.Hour)
-	oldJTI := uuid.New()
-	if err := s.CreateRefreshToken(ctx, oldJTI, user.ID, 1, expires); err != nil {
-		t.Fatalf("CreateRefreshToken: %v", err)
-	}
-
-	tx, err := s.DB().BeginTx(ctx, nil)
-	if err != nil {
-		t.Fatalf("begin: %v", err)
-	}
-	type consumeResult struct {
-		consumed bool
-		err      error
-	}
-	done := make(chan consumeResult, 1)
-	finished := make(chan struct{})
-	t.Cleanup(func() {
-		_ = tx.Rollback() // no-op after commit
-		select {
-		case <-finished:
-		case <-time.After(10 * time.Second):
-			t.Error("ConsumeRefreshToken did not return after the locking transaction ended")
-		}
-	})
-	if _, err := tx.ExecContext(ctx, `SELECT 1 FROM refresh_tokens WHERE jti = $1 FOR UPDATE`, oldJTI); err != nil {
-		close(finished)
-		t.Fatalf("lock old token: %v", err)
-	}
-
-	newJTI := uuid.New()
-	go func() {
-		defer close(finished)
-		consumed, err := s.ConsumeRefreshToken(ctx, oldJTI, newJTI, user.ID, 1, expires)
-		done <- consumeResult{consumed, err}
-	}()
-	s.WaitForLockWait(t, ctx, "MarkRefreshTokenUsedIfUnused", finished)
-
-	otherJTI := uuid.New()
-	if _, err := tx.ExecContext(ctx,
-		`INSERT INTO refresh_tokens (jti, user_id, token_version, expires_at) VALUES ($1, $2, 1, $3)`,
-		otherJTI, user.ID, expires); err != nil {
-		t.Fatalf("insert other replacement: %v", err)
-	}
-	if _, err := tx.ExecContext(ctx,
-		`UPDATE refresh_tokens SET used_at = now(), replaced_by_jti = $2 WHERE jti = $1`,
-		oldJTI, otherJTI); err != nil {
-		t.Fatalf("use old token: %v", err)
-	}
-	if err := tx.Commit(); err != nil {
-		t.Fatalf("commit: %v", err)
-	}
-
-	select {
-	case r := <-done:
-		if r.err != nil || r.consumed {
-			t.Errorf("ConsumeRefreshToken = (%v, %v), want (false, nil)", r.consumed, r.err)
-		}
-	case <-time.After(10 * time.Second):
-		t.Fatal("ConsumeRefreshToken did not return after the other transaction committed")
-	}
-	assertRefreshTokenAbsent(t, s, ctx, newJTI)
-	assertRefreshTokenReplacedBy(t, s, ctx, oldJTI, otherJTI)
 }
 
 // assertRefreshTokenReplacedBy checks that the token jti is used and names replacedBy
@@ -544,20 +365,15 @@ func TestDeleteExpiredRefreshTokens(t *testing.T) {
 	ctx := context.Background()
 
 	user := s.MustCreateUser(t, ctx, "expire@example.com", "ExpireUser", "", 0)
+	now := testNow()
 
 	// Create a token that expired over 60 seconds ago.
 	expiredJTI := uuid.New()
-	err := s.CreateRefreshToken(ctx, expiredJTI, user.ID, 1, time.Now().Add(-2*time.Minute))
-	if err != nil {
-		t.Fatalf("CreateRefreshToken (expired): %v", err)
-	}
+	createSessionWithTokenExpiring(t, ctx, s, user.ID, expiredJTI, time.Now().Add(-2*time.Minute), now)
 
 	// Create a token that expires in the future.
 	activeJTI := uuid.New()
-	err = s.CreateRefreshToken(ctx, activeJTI, user.ID, 1, time.Now().Add(7*24*time.Hour))
-	if err != nil {
-		t.Fatalf("CreateRefreshToken (active): %v", err)
-	}
+	createSessionWithTokenExpiring(t, ctx, s, user.ID, activeJTI, time.Now().Add(7*24*time.Hour), now)
 
 	n, err := s.DeleteExpiredRefreshTokens(ctx)
 	if err != nil {

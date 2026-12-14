@@ -21,7 +21,8 @@ import (
 // remember-device cookie is valid; forced password reset; MFA enrollment
 // under a mandate) and redirects to the SPA: to /login?continue=1 with a
 // pending token when steps remain, to the root with full tokens otherwise. The
-// redirect carries no step names and no token. A disabled account gets no
+// redirect carries no step names and no token. Issuing either token ends the
+// browser session the request's access cookie names. A disabled account gets no
 // tokens, any pending or enrollment cookie in the browser is expired, and it
 // is redirected to /login?error=account_disabled. The lockout
 // counter is not touched: no password was tried.
@@ -61,7 +62,11 @@ func (srv *Server) finishProviderSignIn(w http.ResponseWriter, r *http.Request, 
 		http.Error(w, "internal error", http.StatusInternalServerError)
 		return
 	}
-	cookies, err := srv.issueSignInTokens(ctx, user, user.Email, pending, methods)
+	var priorAccessToken string
+	if c, err := r.Cookie("access_token"); err == nil {
+		priorAccessToken = c.Value
+	}
+	cookies, err := srv.issueSignInTokens(ctx, user, user.Email, pending, methods, priorAccessToken)
 	if err != nil {
 		// issueSignInTokens has logged the error.
 		http.Error(w, "internal error", http.StatusInternalServerError)

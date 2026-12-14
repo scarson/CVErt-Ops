@@ -64,7 +64,7 @@ func TestRequireOrgRole_SufficientRole_200(t *testing.T) {
 		t.Fatalf("create member: %v", err)
 	}
 
-	token, err := auth.IssueAccessToken([]byte("rbactestsecret"), user.ID, 1, 15*time.Minute)
+	token, err := auth.IssueAccessToken([]byte("rbactestsecret"), user.ID, 1, uuid.Nil, 15*time.Minute)
 	if err != nil {
 		t.Fatalf("issue token: %v", err)
 	}
@@ -97,7 +97,7 @@ func TestRequireOrgRole_InsufficientRole_403(t *testing.T) {
 	user := db.MustCreateUser(t, ctx, "rbac_viewer@example.com", "RBACViewer", "", 0)
 	_ = db.CreateOrgMember(ctx, org.ID, user.ID, "viewer")
 
-	token, _ := auth.IssueAccessToken([]byte("rbactestsecret2"), user.ID, 1, 15*time.Minute)
+	token, _ := auth.IssueAccessToken([]byte("rbactestsecret2"), user.ID, 1, uuid.Nil, 15*time.Minute)
 
 	srv := newRBACServer(t, db, "rbactestsecret2")
 	ts, _ := buildRBACTestServer(t, srv, RoleAdmin)
@@ -125,7 +125,7 @@ func TestRequireOrgRole_NotAMember_403(t *testing.T) {
 	// user is deliberately NOT added to the org.
 	user := db.MustCreateUser(t, ctx, "rbac_outsider@example.com", "RBACOutsider", "", 0)
 
-	token, _ := auth.IssueAccessToken([]byte("rbactestsecret3"), user.ID, 1, 15*time.Minute)
+	token, _ := auth.IssueAccessToken([]byte("rbactestsecret3"), user.ID, 1, uuid.Nil, 15*time.Minute)
 
 	srv := newRBACServer(t, db, "rbactestsecret3")
 	ts, _ := buildRBACTestServer(t, srv, RoleViewer)
@@ -292,7 +292,7 @@ func TestRequireOrgRole_ExactRoleMatch(t *testing.T) {
 				t.Fatalf("create member: %v", err)
 			}
 
-			token, err := auth.IssueAccessToken([]byte("exactrolesecret"), user.ID, 1, 15*time.Minute)
+			token, err := auth.IssueAccessToken([]byte("exactrolesecret"), user.ID, 1, uuid.Nil, 15*time.Minute)
 			if err != nil {
 				t.Fatalf("issue token: %v", err)
 			}
@@ -449,7 +449,7 @@ func TestRequireOrgRole_DeactivatedMember(t *testing.T) {
 		t.Fatalf("deactivate member: %v", err)
 	}
 
-	token, err := auth.IssueAccessToken([]byte("rbacdeactivatedsecret"), user.ID, 1, 15*time.Minute)
+	token, err := auth.IssueAccessToken([]byte("rbacdeactivatedsecret"), user.ID, 1, uuid.Nil, 15*time.Minute)
 	if err != nil {
 		t.Fatalf("issue token: %v", err)
 	}

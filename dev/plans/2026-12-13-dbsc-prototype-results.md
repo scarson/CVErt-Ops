@@ -187,3 +187,176 @@ Made in `dev/plans/2026-12-13-session-device-binding-design.md`, DBSC section an
 - Whether anything remains on the machine after a session ends or a profile is deleted, beyond the empty `certutil` listing in Q13.
 - macOS, and Chrome's software-key testing mode.
 - The DevTools Application panel's DBSC view.
+
+## Implementation verification, 2026-12-14
+
+Task 14 of `dev/plans/2026-12-13-dbsc-implementation-plan.md` (the browser verification run): what Chrome and Edge did against the CVErt Ops implementation, branch `claude/dbsc-implementation` at `253446e6`. Runs between 07:21 and 07:49 UTC, and a follow-up run between 08:08 and 08:17 UTC at `cb0328b9` for what the first run could not produce: the OIDC callback through a local provider ([item 5, OIDC](#5-continued-oidc-sign-in-through-a-local-provider-chrome)) and the `403` challenge exchange ([403 exchange](#the-403-challenge-exchange-chrome)). Every time below is UTC. The Go tests of the plan remain the acceptance criteria for server behaviour; this section records the browsers' side.
+
+### Setup
+
+- **Browsers.** Chrome 158.0.8127.109 and Edge 159.0.4402.55 (`/json/version`), headless (`--headless=new`), each item in its own new scratch profile (`--user-data-dir` under the session's scratch directory, deleted afterwards), started with `--ignore-certificate-errors-spki-list=<pin>`, `--remote-debugging-port` and `--no-first-run`. The profile used for item 5 also had `--host-resolver-rules` mapping `github.com` and `*.github.com` to `~NOTFOUND`, so no request could reach GitHub.
+- **Stack.** The backend binary built from `253446e6`, run with `serve` on `:8080` with `COOKIE_SECURE=true`, `DBSC_ENABLED=true`, `EXTERNAL_URL` and `FRONTEND_URL` set to `https://localhost:5173`, the feed scheduler and retention cleanup off, and dummy `GITHUB_CLIENT_ID` and `GITHUB_CLIENT_SECRET` values. Its own Postgres 18 container, migrated by the superuser, with the app connecting as `cvert_ops_app` (`NOBYPASSRLS`, created by `docker/init-app-role.sh`). Vite 8.3.5 over HTTPS with the `.dev-tls/` certificate from `scripts/dev-tls-cert.sh`, run with `DEBUG=vite:proxy`, which logs the arrival time of every request it proxies to the backend; that log is the request timeline below ("proxy" times), since the backend logs no access lines. All secrets were generated for the run; the accounts were test accounts in that database only.
+- **Driving and observation.** Requests ran in the page through `Runtime.evaluate` (`fetch` with `X-Requested-By: CVErt-Ops`, as the runbook's "Signing in without a window" shows); a bound cookie was expired on demand with `Network.deleteCookies`. A CDP recorder per browser sent `Network.enable`, `Network.enableDeviceBoundSessions` and `Runtime.enable` and recorded `Network.deviceBoundSessionsAdded`, `Network.deviceBoundSessionEventOccurred`, the request and response events (with their `ExtraInfo` events: cookies sent, `Set-Cookie` received) and console messages. Server-side evidence: the `browser_sessions`, `dbsc_challenges` and `refresh_tokens` rows, the backend log, and `cvertops_dbsc_requests_total`. Session identifiers are abbreviated to 8 characters.
+- **Logs** (JSONL per browser, backend, proxy and provider logs, final row and metric snapshots) were kept only for the session, in its temporary scratch directory. They are not in git and are not preserved; they held no secrets (request bodies were removed from the CDP logs, and the proxy logs recorded cookie names, never values). The first run's Vite proxy log was overwritten by the follow-up run; the first run's request times quoted below were read from it during the run.
+- **Follow-up run.** The backend was built from an export of the committed tree at `cb0328b9` (`git archive`), and Vite ran from that export, so files being edited in the worktree were not used. A new scratch database and new secrets. The backend listened on `127.0.0.1:8081` behind a header-logging reverse proxy on `:8080` (the port Vite proxies to), which logged for each request the presence and length of `Secure-Session-Response`, `Sec-Secure-Session-Id`, `Sec-Fetch-Site`, the names of the cookies sent and set, and the `Secure-Session-Challenge` and `Location` response headers ("tap" times below); it never logged cookie values. The OIDC provider is described in item 5, OIDC. The `.dev-tls/` certificate had been regenerated at 08:02:45 between the runs, so the follow-up's browsers used the new pin.
+
+### What Chrome stored at registration
+
+Every registration in the run (eleven, ten in Chrome and one in Edge) produced the same session in CDP `creationEventDetails.newSession`: `refreshUrl` `https://localhost:5173/api/v1/auth/dbsc/refresh`; `inclusionRules` with origin `https://localhost:5173`, `includeSite: false` and two exclusions, `/assets/` (host pattern `*`) and `/api/v1/auth/dbsc/refresh` (host pattern `localhost`, added by Chrome); one cookie craving `{"name":"access_token","domain":"localhost","path":"/","secure":true,"httpOnly":true,"sameSite":"Lax"}`; `allowedRefreshInitiators` empty; an expiry 400 days ahead; and `cachedChallenge` set to the advance challenge from the registration response. This is what the runbook's "Inspecting the session" expects.
+
+Each registration was preceded, in the same millisecond, by a `challengeEventDetails` event with `challengeResult: NoSessionMatch` for that advance challenge: Chrome reads the registration response's `Secure-Session-Challenge` header before the session exists. The session stores the challenge anyway (`cachedChallenge`), and every first refresh used it.
+
+Offer to registration request (the offer's challenge creation on the server to the registration's arrival at the proxy): ES256 143 to 232 ms in Chrome, 199 ms in Edge; RS256 1.28 s.
+
+### 1. Password sign-in, registration, confirmation, 25 minutes of use (Chrome)
+
+Profile 1, user 1, session `b5e6d0f9`.
+
+- Sign-in 07:23:07.929; offer 07:23:07.957; registration (ES256) stored 07:23:08.116, CDP `creationEventDetails` `fetchResult: Success` 07:23:08.139. The registration response set the 10-minute bound cookie (expiry 07:33:08).
+- From 07:24:21 a page timer requested `GET /api/v1/auth/me` every 55 s: 27 requests until 07:48:11, all `200` except one `502` from Vite at 07:28:56, while the backend was restarting for item 2 (no DBSC request was involved).
+- Renewals, each a CDP `refreshEventDetails` `refreshResult: Refreshed`, `fetchResult: Success`, `wasFullyProactiveRefresh: true`, each one request using the challenge sent in advance:
+
+  | Cookie expiry | Last request that did not renew (time left) | Request that renewed (time left) | Refresh at proxy | Server renewal |
+  |---|---|---|---|---|
+  | 07:33:08 | 07:30:46.6 (141 s) | 07:31:41.6 (86 s) | 07:31:42.135 | 07:31:42.142, confirmation |
+  | 07:41:42 | 07:39:01.6 (160 s) | 07:39:56.6 (105 s) | 07:39:56.652 | 07:39:56.666 |
+  | 07:49:56 | 07:47:16.6 (160 s) | 07:48:11.6 (105 s) | 07:48:11.599 | 07:48:11.604 |
+
+  Each renewal followed the first request made in the last 120 seconds of the cookie's life, and no earlier request started one (results Q5). The held request was not delayed: the refresh reached the server after the request that started it (537 ms after it the first time, 55 ms and 19 ms the next two times).
+- Confirmation: at 07:31:42.142 `dbsc_confirmed_at` was set and the session's refresh token marked used with itself as replacement (retired). At 07:36 the profile's cookie jar held only `access_token` (expiry 07:41:42); the refresh cookie had been cleared.
+- The run spanned three backend restarts (07:27:55, 07:28:50, 07:34:07; item 2 and item 8); every later renewal succeeded.
+
+Result: observed as the plan expects.
+
+### 2. RS256 (Chrome)
+
+A scratch backend binary built with `registrationHeader` edited to offer `(RS256)` only; the edit was reverted with `git checkout` right after the build, before anything else ran. Profile 2, user 2, session `bd5ffe98`. The RS256 build served from 07:27:55 to 07:28:50.
+
+- Sign-in 07:28:21.519, offer 07:28:21.577, registration stored 07:28:22.899 with `dbsc_alg` `RS256` (CDP `Success` 07:28:23.017).
+- Back on the normal build, two refreshes forced by deleting the bound cookie and requesting `/api/v1/auth/me`: 07:29:35.810 (confirmation; refresh token retired) and 07:30:12.516. Both were held refreshes (`Refreshed`/`Success`, `wasFullyProactiveRefresh: false`), each one request with the advance challenge, and both held requests answered `200`.
+
+Result: observed. This is the first RS256 refresh on this host (the prototype had none).
+
+### 3. Sign-in as another user while the first session's cookie is near expiry (Chrome)
+
+Profile 3. User 3 signed in at 07:30:47 (session `fcdf7744`, registered 07:30:47.468, not yet confirmed; cookie expiry 07:40:47).
+
+- At 07:39:08.8, with 99 s left on the cookie, the page signed in as user 4. The login request (proxy 07:39:08.837) carried `access_token` and `refresh_token` of session `fcdf7744`. The server ended `fcdf7744` at 07:39:08.894 with reason `sign_in` and retired its refresh token; the login response set user 4's cookies (new session `d8225c16`).
+- Session `fcdf7744`'s proactive refresh reached the proxy at 07:39:08.960, after the login and the following `/auth/me` had been answered, and was terminated: CDP 07:39:08.968 `FatalError`/`ServerRequestedTermination` (`wasFullyProactiveRefresh: true`), deletion reason `ServerRequested`. Its advance challenge stayed unused: the server answered termination because the session had ended.
+- Session `d8225c16` registered at 07:39:09.165. At 07:39:33 `/auth/me` in that profile answered `200` as user 4: no overwrite.
+
+Result: observed; no overwrite, the earlier session terminated. Which cookie the late refresh carried is not visible: Chrome's DBSC requests do not appear in the page's network events, and the server does not log request cookies.
+
+### 4. The newer-session rule (Chrome)
+
+Profile 4. The case needs an earlier session that is still live and wants a refresh while the browser holds a newer session's cookie. It was produced the way it arises in use: the earlier session's refresh fails temporarily when a sign-in is held for it.
+
+- User 5 signed in at 07:30:50 (session `885cecc1`, registered 07:30:51.208).
+- 07:33:26: a `CHECK` constraint added in the scratch database made every renewal of `885cecc1` fail. 07:33:35: the bound cookie deleted and a sign-in as user 6 started. Chrome held the login and refreshed `885cecc1`: `503` (backend ERROR `dbsc refresh: renew session`, constraint violation), CDP `ServerError`/`TransientHttpError`. The held login went ahead without an access cookie, so it ended nothing, and created session `8627bcde` (user 6), which registered at 07:33:35.460. The constraint was dropped at 07:33:55.
+- At 07:41:41.98, with user 6's cookie 114 s from expiry, one `/auth/me` made both sessions refresh proactively. `885cecc1` reached the proxy at 07:41:41.984; the server consumed its advance challenge (issued 07:30:51, 10 min 51 s earlier, unused because the `503` rolled back) and, at 07:41:41.988, ended it with reason `sign_in` and retired its refresh token; CDP 07:41:42.005 `FatalError`/`ServerRequestedTermination`, deletion `ServerRequested`. `8627bcde` reached the proxy at 07:41:42.107 and renewed (and confirmed) at 07:41:42.110; CDP `Refreshed`/`Success`. At 07:42:22 `/auth/me` answered as user 6.
+
+A consumed challenge followed by `sign_in` is the newer-session path: an already-ended session is terminated before its challenge is consumed, as in item 3. Result: observed; termination, and the newer session kept its cookie.
+
+### 5. Provider sign-in with an earlier session (Chrome)
+
+Profile 5, user 7, session `0cfc0117` (registered 07:30:55.886, not yet confirmed). GitHub with dummy client values; github.com unreachable by the resolver rule above.
+
+- **Start.** 07:31:19.68: bound cookie deleted, then `Page.navigate` to `https://localhost:5173/api/v1/auth/oauth/github` (CDP initiator `other`; `Sec-Fetch-Site: none`, `Sec-Fetch-Mode: navigate`, `Sec-Fetch-User: ?1`). Chrome held the navigation and refreshed first: refresh at the proxy 07:31:19.719, server renewal and confirmation 07:31:19.723, CDP `Refreshed`/`Success` (`wasFullyProactiveRefresh: false`) 07:31:19.750. The start request then reached the proxy at 07:31:19.751 carrying `access_token` (its only cookie; the confirming renewal had cleared the refresh cookie). The server ended `0cfc0117` at 07:31:19.756 with reason `sign_in` and answered `302` to `https://github.com/login/oauth/authorize?client_id=...&redirect_uri=https%3A%2F%2Flocalhost%3A5173%2Fapi%2Fv1%2Fauth%2Foauth%2Fgithub%2Fcallback&...`, clearing `access_token` and `refresh_token` and setting `oauth_state`. The GitHub request failed with `net::ERR_NAME_NOT_RESOLVED` (07:31:19.774); Chrome's error page retried it twice, failing the same way, before the page was sent to `about:blank`.
+- At 07:40:54 a navigation to the SPA in that profile was held for a refresh of `0cfc0117`, which the server terminated (`FatalError`/`ServerRequestedTermination`, deletion `ServerRequested`).
+- **Callback**: not produced with GitHub (no provider credentials, and no real third-party site may be used). Both kinds of callback were produced with OIDC and a local provider in the follow-up run (next section).
+
+Result: start observed: Chrome refreshed the session before the start request, the start request carried its cookie, and the server ended it with `sign_in`.
+
+### 5, continued: OIDC sign-in through a local provider (Chrome)
+
+**Provider.** A mock OpenID Connect provider on this host: discovery, JWKS and token over plain HTTP at the issuer `http://127.0.0.1:7801` (the backend's back channel; it does not trust the self-signed certificate), and `/authorize` over HTTPS at `https://127.0.0.1:7802` with the `.dev-tls/` certificate, whose SAN includes `127.0.0.1`. `127.0.0.1` is a different site from `localhost`, so the provider is cross-site to `https://localhost:5173`. It signs RS256 ID tokens with the `nonce` from the authorization request, `aud` the client ID and `sub` a fixed subject. `/authorize` has two modes: `redirect` answers `302` to the callback at once (an uninterrupted redirect chain); `page` answers an HTML page with a Continue link to the callback (a navigation from the provider's own page). The backend's OIDC code (`internal/api/oauth_oidc.go`) fetches discovery with `oidc.NewProvider` and needs no development setting for a loopback issuer.
+
+**Connection.** User 1's organization was set to the enterprise tier in the scratch database (SSO requires it), and user 1, its owner, created the connection through `POST /api/v1/orgs/{org_id}/sso` (issuer `http://127.0.0.1:7801`, client ID and a generated secret; connection `c7723e92`). User 1 linked the provider's subject to the account through the app's own link flow, `GET /api/v1/orgs/{org_id}/sso/link`, in a separate profile (`{"status":"linked"}`; `user_identities` row `oidc:c7723e92…`). Every OIDC sign-in below signs in user 1.
+
+In each run session A was signed in with a password, registered and unconfirmed. Its bound cookie was deleted, then `/api/v1/auth/oidc/c7723e92-…/login` was opened from the address bar (`Page.navigate`).
+
+**The start (all three runs).** The same as with GitHub: Chrome held the navigation and refreshed A (one request, with a proof and the refresh cookie), which confirmed A. The start request (`Sec-Fetch-Site: none`) carried A's new `access_token`. The server ended A with reason `sign_in` and answered `302` to the provider, clearing `access_token` and `refresh_token` and setting `oauth_state` and `oidc_nonce`:
+
+| Run | Session A | A's refresh (tap) | Start (tap) | A ended (`sign_in`) |
+|---|---|---|---|---|
+| redirect | `26eb1191` (user 2) | 08:12:35.061 | 08:12:35.096 | 08:12:35.100 |
+| page, click from script | `873fb88c` (user 3) | 08:13:34.484 | 08:13:34.531 | 08:13:34.539 |
+| page, mouse click | `a6d4acb4` (user 5) | 08:14:50.093 | 08:14:50.126 | 08:14:50.131 |
+
+**The callback.**
+
+- **Uninterrupted redirect chain** (profile R). The provider's `/authorize` received the navigation at 08:12:35.142 (`Sec-Fetch-Site: none`, `Sec-Fetch-User: ?1`) and answered `302`. The callback was the next redirect of the same navigation: CDP `requestWillBeSent` 08:12:35.145, same request ID as the start, initiator type `other`, at the tap 08:12:35.152 with `Sec-Fetch-Site: none` and `Sec-Fetch-Mode: navigate`. It carried only `oauth_state` and `oidc_nonce`, no access cookie. Chrome did not hold it: no DBSC event came between the start and the callback. The server exchanged the code (provider token request 08:12:35.167), created session `6f621e1d` for user 1 (08:12:35.202) and redirected to the SPA with its cookies. The SPA's `/auth/me` carried the offer, and `6f621e1d` registered at 08:12:35.846.
+- **Navigation from the provider's page, clicked from script** (profile P). The provider page was served at 08:13:34.562. At 08:13:41.854 the link was clicked with `element.click()` through `Runtime.evaluate`. Callback: CDP 08:13:41.862, initiator type `script`, `hasUserGesture: false`, `Referer: https://127.0.0.1:7802/`, `Sec-Fetch-Site: cross-site`, no `Sec-Fetch-User`. Only `oauth_state` and `oidc_nonce` were sent, it was not held, and session `c93594ce` (user 1) was created at 08:13:41.926 and registered at 08:13:42.387.
+- **Navigation from the provider's page, mouse click** (profile P2). At 08:15:11.45 the link was clicked with `Input.dispatchMouseEvent` (pressed and released at the link). Callback: CDP 08:15:11.459, initiator type `other`, `hasUserGesture: true`, `Referer: https://127.0.0.1:7802/`, `Sec-Fetch-Site: cross-site`, `Sec-Fetch-User: ?1`. Only `oauth_state` and `oidc_nonce` were sent, it was not held, and session `eb3a0a15` (user 1) was created at 08:15:11.546 and registered at 08:15:12.026.
+
+In all three runs Chrome still had session A in its store after the sign-in, with no access cookie of its own; nothing refreshed A during the observation. The GitHub run above shows what follows: A's next refresh is terminated, because the start ended it on the server.
+
+Result: observed for both kinds of callback. No callback carried an access cookie or was held for a DBSC refresh; the start ended A with `sign_in` each time; each callback created and registered a new session for the provider's user.
+
+### 6. Logout with an expired bound cookie (Chrome)
+
+Profile 6, user 8, session `6d8db1c0` (registered 07:32:04.459).
+
+- 07:32:50.07: bound cookie deleted, then `POST /api/v1/auth/logout`. Chrome held it and refreshed: refresh at the proxy 07:32:50.100, renewal and confirmation 07:32:50.102, CDP `Refreshed`/`Success`. The logout reached the proxy at 07:32:50.128 with the new `access_token`; the server ended the session at 07:32:50.137 (reason `logout`) and the response (`200`) cleared `access_token` and `refresh_token`.
+- 07:33:01: the next request (`/auth/me`) was held; the refresh (proxy 07:33:01.026) was terminated: CDP `FatalError`/`ServerRequestedTermination`, deletion `ServerRequested`. The held request went on with no cookie and got `401`.
+
+Result: observed as the plan expects.
+
+### 7. Renewal before confirmation (Chrome)
+
+Profile 7, user 9, session `f845ec7a` (registered 07:32:07.687, unconfirmed). 07:32:27.32: bound cookie deleted, then a navigation to `https://localhost:5173/`, which loads the SPA and its API client. Chrome held the navigation and refreshed through DBSC: refresh at the proxy 07:32:27.351, renewal and confirmation 07:32:27.362 (refresh token retired), CDP `Refreshed`/`Success` 07:32:27.445. The page and the SPA's `/auth/me` (07:32:27.736, `200`) went out with the new cookie. The SPA did not call `/api/v1/auth/refresh`.
+
+Result: observed; the mechanism was a DBSC refresh held by Chrome, which also confirmed the session.
+
+### 8. Backend restart and a refresh endpoint answering 503 (Chrome)
+
+- **Restart.** The backend was stopped and started at 07:34:07 (answering at 07:34:08). Profile 8, user 10, session `4eb5e273` (registered 07:32:11.292 under the previous process): a refresh forced at 07:34:20 succeeded (renewal and confirmation 07:34:20.612). Item 1's session also renewed normally after all three restarts.
+- **503.** 07:34:38: a `CHECK` constraint made renewals of `4eb5e273` fail. Two refreshes forced at 07:34:53 and 07:35:03 both got `503` (backend ERROR `dbsc refresh: renew session` each time); CDP `ServerError`/`TransientHttpError` with `failedRequest` `responseError: 503` and the problem body `{"title":"Service Unavailable","status":503,"detail":"refresh temporarily unavailable"}`. Each held `/auth/me` went on without the cookie and got `401`; the session stayed in Chrome. Both refreshes were forced: the one at 07:35:03 was started by a second `/auth/me` request, made while the cookie was still missing, 10 s after the first failure. Chrome made it at once, so it did not hold back the refresh after the first temporary failure. Chrome started no refresh of its own between the requests.
+- **Recovery.** Constraint dropped at 07:35:26. The next request, at 07:35:36, was held and the refresh succeeded (renewal 07:35:36.184, CDP `Refreshed`/`Success`), one request using the advance challenge that the failed attempts had not consumed.
+
+Item 4 produced the same temporary result for a held sign-in. Result: observed; the session survived both.
+
+### Edge 159
+
+Edge profile, user 2, session `89c88d5b`. Sign-in 07:36:21.816, ES256 registration stored 07:36:22.061 (CDP `Success`, with the same stored session as Chrome, above), and a held refresh forced at 07:36:40: renewal and confirmation 07:36:40.568, CDP `Refreshed`/`Success`, refresh token retired. Result: observed, the same as Chrome for registration and a held refresh. The other cases were not run in Edge (see "Not observed").
+
+### The 403 challenge exchange (Chrome)
+
+Follow-up run, profile B, user 4, session `6f62b773` (registered 08:12:22.986, unconfirmed). Times are at the tap unless marked CDP.
+
+- **A proof for an unknown challenge.** At 08:15:34 both of the session's `dbsc_challenges` rows (the used registration challenge and the unused advance challenge Chrome held) were deleted in the scratch database. At 08:15:44.34 the bound cookie was deleted and `/auth/me` requested. Chrome held it and refreshed:
+  1. 08:15:44.411 `POST /api/v1/auth/dbsc/refresh` with `Sec-Secure-Session-Id` and `Secure-Session-Response` (202 bytes: the proof for the deleted challenge) and the refresh cookie → `403` with `Secure-Session-Challenge` and a fresh challenge (created 08:15:44.503). CDP 08:15:44.538 `challengeEventDetails` `Success` with that challenge.
+  2. 08:15:44.557 the same request with a proof for the fresh challenge → `200`, setting `access_token` and clearing `refresh_token`, with the next challenge. Server renewal and confirmation 08:15:44.557. CDP 08:15:44.576 `Refreshed`/`Success`, `wasFullyProactiveRefresh: false`.
+  3. The held `/auth/me` answered `200` with the new cookie.
+- **No proof at all.** The browser was stopped (process killed) and started again on the same profile at 08:16:05. Its `deviceBoundSessionsAdded` (08:16:10.737) listed the session with `cachedChallenge: null`: Chrome does not keep the challenge across a restart. The access cookie was absent after the restart, so the navigation to the SPA at 08:16:21.5 was held:
+  1. 08:16:21.508 refresh with `Sec-Secure-Session-Id` and no `Secure-Session-Response` → `403` with a fresh challenge. CDP 08:16:21.583 `challengeEventDetails` `Success`.
+  2. 08:16:21.613 signed retry → `200`. CDP 08:16:21.686 `Refreshed`/`Success`.
+  The next forced refresh, 08:16:28.104, was one request again, with the challenge sent in advance by that `200`.
+
+The killed browser also lost its most recent cookie changes: the refresh cookie that the 08:15:44 renewal had cleared was back after the restart and was sent at 08:16:21, and the renewal cleared it again. This comes from killing the process, which the test did; it is not something Chrome or the server does in normal use.
+
+Result: observed. Both `403` cases match the runbook's exchange steps 4 to 6.
+
+### Server-side counts
+
+`cvertops_dbsc_requests_total` for the last backend process of the first run (07:34:07 to the end): refresh `accepted` 6, `temporary` 2, `terminated` 3; register `accepted` 2. These match the refreshes and registrations recorded above for that period. Over the whole first run Chrome reported 11 registrations and 19 refreshes (CDP `creationEventDetails` and `refreshEventDetails`): item 1: 3, item 2: 2, item 3: 1, item 4: 3, item 5: 2, item 6: 2, item 7: 1, item 8: 4, Edge: 1. Each was one request. The Vite proxy log, counted at 07:43, held 11 registration requests and 18 refresh requests, one for each refresh recorded by then, and it later logged item 1's third renewal at 07:48:11 as the nineteenth. No refresh needed a `403` round trip, and item 4 had one `503` and no retry before the constraint was dropped. The follow-up run's backend counted refresh `accepted` 6 and `challenge` 2, and register `accepted` 8. These match the start refreshes of item 5 (OIDC), the three renewals and two `403`s of the 403 exchange, and the registrations of the setup profile, the three A sessions, profile B and the three OIDC sessions. No `auth.dbsc_proof_invalid` event was recorded and the backend logged no refused proof; its only DBSC log lines are the three `dbsc refresh: renew session` errors caused on purpose in the first run: one in item 4 (07:33:35) and two in item 8 (07:34:53 and 07:35:03).
+
+### Not observed
+
+- **The GitHub and Google callbacks:** no provider credentials exist, and no real third-party site may be used. Their start was observed with GitHub and dummy client values, and both kinds of callback were observed with OIDC and a local provider. The OAuth callbacks finish through the same `finishProviderSignIn` as OIDC, but their browser side was not observed.
+- **A real provider's own pages** (its sign-in and consent screens): the local provider's page with one link stood in for them.
+- **An idle page not renewing:** item 1 kept the page active throughout, as the plan asks; the idle case was not run.
+- **Which cookie a late proactive refresh carried** (item 3): not visible from the page or the server logs.
+- **Two concurrent refreshes from two tabs:** not attempted, as the plan says.
+- **Edge beyond registration and a held refresh:** logout, termination, a `503` refresh, the newer-session rule, RS256, and renewal timing over 25 minutes were run only in Chrome.
+
+### Differences from the runbook and the plan's expectations
+
+1. The runbook's table of `challengeEventDetails` values listed only `Success` (the runbook has since been updated). Every registration also produced `NoSessionMatch` for the registration response's advance challenge, immediately before the session was created, without any effect: the session kept that challenge and used it.
+2. Under the Vite dev server the SPA's scripts are served from `/src/`, `/node_modules/.vite/` and `/@vite/client`, which are inside the DBSC scope (only `/assets/` is excluded). With an expired bound cookie a page load in development holds those requests too; the exclusion that keeps static files out of the scope applies to the production build. This affects only local testing.
+3. All local profiles share the sign-in limiter (10 a minute per address, burst 10) as well as the DBSC per-IP limit, because every request reaches the backend from the loopback address. The SPA's `/login` page calls `/api/v1/auth/refresh` on load, which spends that budget: opening the SPA in eight profiles at 07:27 left room for four account registrations before `429`. The runbook's "Rate limits" described only the DBSC limiters (the runbook has since been updated).
+4. Two unexplained delays, neither affecting a result: one registration (profile 4, 07:30:50.714 at the proxy) took 494 ms in the server, where the other ten took 3 to 42 ms; and one backend start (07:28:50) took 14 s before it answered, where the others took under 1 s.
+5. Results Q9 leaves open whether Chrome holds a provider callback for a refresh, and expects that an uninterrupted redirect chain may keep the site as its initiator. Chrome held neither kind of callback, although the earlier session was still in its store with no access cookie: not the redirect chain (whose start it had held; `Sec-Fetch-Site: none` on every hop, through the cross-site provider), and not the navigation from the provider's page (`Sec-Fetch-Site: cross-site`, with or without a user gesture). The design does not depend on it, as the plan says, because the start request ends the earlier session.
+6. Chrome does not keep a session's challenge across a browser restart (`cachedChallenge: null` after the restart), so the first refresh after a restart carries no proof and takes a `403` round trip. The runbook's exchange step 4 described this case ("If Chrome holds no challenge for the session") without saying when it arises (the runbook has since been updated); results Q13 saw the same after a profile copy.
+
+Everything else matched the runbook: the wire behaviour, the `403` exchange for an unknown challenge and for no proof, the inclusion rules and cookie craving it predicts, the status-code table for `200`, termination and `503`, the confirmation and refresh-cookie clearing, the `503` with an ERROR log on a store failure, and the metric outcomes.

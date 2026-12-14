@@ -21,7 +21,8 @@ type googleClaims struct {
 }
 
 // googleInitHandler handles GET /api/v1/auth/oauth/google.
-// Generates state + nonce, sets cookies, and redirects to Google's authorize URL.
+// Ends the browser session the access cookie names, generates state + nonce, sets
+// cookies, and redirects to Google's authorize URL.
 func (srv *Server) googleInitHandler(w http.ResponseWriter, r *http.Request) {
 	if srv.googleOIDC == nil {
 		http.Error(w, "Google OIDC not configured", http.StatusNotImplemented)
@@ -37,6 +38,9 @@ func (srv *Server) googleInitHandler(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		slog.ErrorContext(r.Context(), "google oidc init: generate nonce", "error", err)
 		http.Error(w, "internal error", http.StatusInternalServerError)
+		return
+	}
+	if !srv.endSessionBeforeProviderSignIn(w, r) {
 		return
 	}
 	srv.setStateCookie(w, state)

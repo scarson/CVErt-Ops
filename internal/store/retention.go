@@ -135,6 +135,42 @@ func (s *Store) CleanupRefreshTokens(ctx context.Context, cutoff time.Time, batc
 	return n, nil
 }
 
+// CleanupDBSCChallenges deletes up to batchSize DBSC challenges that expired before cutoff.
+func (s *Store) CleanupDBSCChallenges(ctx context.Context, cutoff time.Time, batchSize int) (int64, error) {
+	var n int64
+	err := s.withBypassTx(ctx, func(q *generated.Queries) error {
+		var err error
+		n, err = q.CleanupDBSCChallenges(ctx, generated.CleanupDBSCChallengesParams{
+			Cutoff:    cutoff,
+			BatchSize: int32(batchSize), //nolint:gosec // G115: batch sizes are always small
+		})
+		return err
+	})
+	if err != nil {
+		return 0, fmt.Errorf("cleanup dbsc_challenges: %w", err)
+	}
+	return n, nil
+}
+
+// CleanupBrowserSessions deletes up to batchSize browser sessions that ended, or went
+// idle, before cutoff and have no refresh token expiring at or after cutoff. Their
+// challenges and refresh tokens are deleted with them.
+func (s *Store) CleanupBrowserSessions(ctx context.Context, cutoff time.Time, batchSize int) (int64, error) {
+	var n int64
+	err := s.withBypassTx(ctx, func(q *generated.Queries) error {
+		var err error
+		n, err = q.CleanupBrowserSessions(ctx, generated.CleanupBrowserSessionsParams{
+			Cutoff:    cutoff,
+			BatchSize: int32(batchSize), //nolint:gosec // G115: batch sizes are always small
+		})
+		return err
+	})
+	if err != nil {
+		return 0, fmt.Errorf("cleanup browser_sessions: %w", err)
+	}
+	return n, nil
+}
+
 // CleanupAIRequestLogBatch deletes up to batchSize rows older than cutoff.
 func (s *Store) CleanupAIRequestLogBatch(ctx context.Context, cutoff time.Time, batchSize int) (int64, error) {
 	var n int64

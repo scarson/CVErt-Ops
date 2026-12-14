@@ -110,7 +110,7 @@ notes and commit messages.
 | Phase | Status | Ship SHA(s) | Notes |
 |---|---|---|---|
 | 1 — Conversion | ✅ Shipped | `3776f762` | 2026-12-14 |
-| 2 — Verification and PR | 🚧 In progress | — | branch `claude/feed-reroute-transport` |
+| 2 — Verification and PR | 🚧 In progress | — | PR #452 (https://github.com/scarson/CVErt-Ops/pull/452), branch `claude/feed-reroute-transport` |
 
 ### Deviations
 - The conversion is mechanical and the orchestrator specified it, so the plan was written after it, and the Astra review covers the plan and the diff in one round.

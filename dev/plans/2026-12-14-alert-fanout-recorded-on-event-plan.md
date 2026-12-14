@@ -108,7 +108,7 @@ notes and commit messages.
      in the Deviations / Discoveries subsections below it — never above the table. -->
 
 **Plan review:** ⚠️ TERMINATED-FOR-EXECUTION 2026-12-14 — 5 rounds (1 self-review, 4 codex gpt-6.3-astra), 5 verify-first flags annotated in place; the round-4 repairs were not re-reviewed (Sam's 4-round cap; closure per the coordinator's instruction)
-**Overall:** 🚧 In progress since 2026-12-14T07:49Z on branch `claude/alert-fanout-impl-7f13e9` (worktree `.claude/worktrees/alert-fanout-impl-7f13e9`).
+**Overall:** 🚧 All ten phases implemented on branch `claude/alert-fanout-impl-7f13e9` (worktree `.claude/worktrees/alert-fanout-impl-7f13e9`), claimed 2026-12-14T07:49Z. Remaining: the "Before the PR" steps (codex review, full suite, PR to `dev`).
 
 | Phase | Status | Ship SHA(s) | Notes |
 |---|---|---|---|
@@ -120,8 +120,8 @@ notes and commit messages.
 | 6 — Retention keeps owed events | ✅ Shipped 2026-12-14 | `36c9c1c8` (log `e2d274f4`) | — |
 | 7 — Merge rename | ✅ Shipped 2026-12-14 | `3f096434`, review fixes `5d9f25f9` (log `dfb23402`) | added tests, see Deviations |
 | 8 — Fan-out and recovery claim the payload | ✅ Shipped 2026-12-14 | `f49521a8`, `b91199ac`, `a18a444f`, `4fe93de2`, `7df6558f`, `6642dc7c`, `955102a1`, `3a0be84b` (logs `36b70c13`, `3fc37d97`, `70c9ba55`) | split in three parts, see Deviations |
-| 9 — Recovery traversal | 🚧 In progress (claimed 2026-12-14T11:44Z, branch `claude/alert-fanout-impl-7f13e9`) | — | — |
-| 10 — Docs | ⬜ Not started | — | — |
+| 9 — Recovery traversal | ✅ Shipped 2026-12-14 | `56a51842`, review fixes `cd10078c` (log `1279f312`) | — |
+| 10 — Docs | ✅ Shipped 2026-12-14 | `c20fb0e4` (log `2f74ae78`) | — |
 
 ### Deviations
 - Task 4, scenario 6(a): its second mutation also fails the P_A assertion, so "fails only the P_M assertion" was dropped (coordinator's decision, 2026-12-14). Detail at the flag in Task 4, scenario 6(a).
@@ -812,7 +812,7 @@ Commits: one green commit holds the production change, the interface change, the
 
 ## Phase 9 — Recovery traversal
 
-**Execution Status:** 🚧 IN PROGRESS — claimed 2026-12-14T11:44Z, branch `claude/alert-fanout-impl-7f13e9`
+**Execution Status:** ✅ SHIPPED 2026-12-14 — `56a51842`, `cd10078c`
 
 ### Task 9: cursor traversal
 
@@ -895,7 +895,7 @@ After Phases 5–9, review the batch once from a perspective no single task appl
 
 ## Phase 10 — Docs
 
-**Execution Status:** ⬜ NOT STARTED
+**Execution Status:** ✅ SHIPPED 2026-12-14 — `c20fb0e4`
 
 ### Task 10: docs
 

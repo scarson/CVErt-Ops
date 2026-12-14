@@ -134,3 +134,74 @@ func TestCheckListLimitsMatchServer(t *testing.T) {
 		t.Errorf("checkArrayLimits = %v does not use the copied limits", checkArrayLimits)
 	}
 }
+
+// TestCheckTargetRecordsLimitMatchesSpec compares the shape pass's bound on a
+// target block's records with the maxItems openapi.json declares for them,
+// which the server derives from its tracker prefix list.
+func TestCheckTargetRecordsLimitMatchesSpec(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join(internalRepoRoot(t), "openapi.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc struct {
+		Components struct {
+			Schemas map[string]struct {
+				Properties map[string]struct {
+					MaxItems *int `json:"maxItems"`
+				} `json:"properties"`
+			} `json:"schemas"`
+		} `json:"components"`
+	}
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		t.Fatal(err)
+	}
+	spec := doc.Components.Schemas["CheckTarget"].Properties["records"].MaxItems
+	if spec == nil {
+		t.Fatal("openapi.json declares no maxItems for CheckTarget.records")
+	}
+	if got, ok := checkArrayLimits["results[].target.records"]; !ok || got != *spec {
+		t.Errorf("checkArrayLimits[results[].target.records] = %d (set %v); openapi.json CheckTarget.records maxItems = %d", got, ok, *spec)
+	}
+}
+
+// TestCheckTrackerPrefixesMatchServer reads distroCVEPrefixes from
+// internal/check/advisory.go, the prefixes whose records name the CVE inside
+// their ID, and fails when the client's copy differs.
+func TestCheckTrackerPrefixesMatchServer(t *testing.T) {
+	path := filepath.Join(internalRepoRoot(t), "internal", "check", "advisory.go")
+	file, err := parser.ParseFile(token.NewFileSet(), path, nil, parser.SkipObjectResolution)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var server []string
+	found := false
+	ast.Inspect(file, func(n ast.Node) bool {
+		spec, ok := n.(*ast.ValueSpec)
+		if !ok || len(spec.Names) != 1 || spec.Names[0].Name != "distroCVEPrefixes" || len(spec.Values) != 1 {
+			return true
+		}
+		lit, ok := spec.Values[0].(*ast.CompositeLit)
+		if !ok {
+			t.Fatalf("distroCVEPrefixes is not a composite literal")
+		}
+		found = true
+		for _, elt := range lit.Elts {
+			b, ok := elt.(*ast.BasicLit)
+			if !ok {
+				t.Fatalf("distroCVEPrefixes holds %T, not a string literal", elt)
+			}
+			s, err := strconv.Unquote(b.Value)
+			if err != nil {
+				t.Fatal(err)
+			}
+			server = append(server, s)
+		}
+		return false
+	})
+	if !found {
+		t.Fatal("internal/check/advisory.go has no distroCVEPrefixes")
+	}
+	if !slices.Equal(server, checkTrackerPrefixes) {
+		t.Errorf("internal/check/advisory.go has distroCVEPrefixes %q; the client's copy is %q", server, checkTrackerPrefixes)
+	}
+}

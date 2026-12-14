@@ -62,6 +62,12 @@ type shapeCheck struct {
 	// body as soon as the entry past the bound begins, before it is read.
 	arrayLimits map[string]int
 
+	// absent names, by pattern, declared members that this answer must not
+	// carry, null included, because of what its request asked: a check that
+	// named no target_id gets no target member. A present one is the current
+	// item's fault.
+	absent map[string][]string
+
 	// item is the position of the item array entry being read, or -1.
 	item int
 
@@ -155,6 +161,13 @@ func (s *shapeCheck) object(pattern, path string) error {
 	}
 	if _, err := s.dec.Token(); err != nil {
 		return err
+	}
+	for _, name := range s.absent[pattern] {
+		if _, present := members[name]; present {
+			if err := s.fault(false, fmt.Errorf("%s is present, and the request did not ask for it", joinPath(path, name))); err != nil {
+				return err
+			}
+		}
 	}
 	if !ruled {
 		return nil

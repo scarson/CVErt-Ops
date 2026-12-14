@@ -220,7 +220,7 @@ func TestCheckAPI_TargetIDRefused(t *testing.T) {
 		"leading space":           `" CVE-2026-109618"`,
 		"trailing newline":        `"CVE-2026-109618\n"`,
 		"inner tab":               `"CVE-2026\t109618"`,
-		"no-break space":          `"CVE-2026` + " " + `109618"`,
+		"no-break space":          `"CVE-2026` + "\u00a0" + `109618"`,
 		"NUL":                     `"CVE-2026-109618\u0000"`,
 		"DEL":                     `"CVE-2026-109618` + "\u007f" + `"`,
 		"C1 control":              `"CVE-2026-109618` + "\u0085" + `"`,
@@ -272,8 +272,8 @@ func TestValidTargetID(t *testing.T) {
 		strings.Repeat("A", 257):    false,
 		strings.Repeat("é", 257):    false,
 		"CVE 2026":                  false,
-		"CVE 2026":                  false, // em space
-		"CVE​2026":                  true,  // zero-width space is a format character, not white space
+		"CVE\u20032026":             false, // em space
+		"CVE\u200b2026":             true,  // zero-width space is a format character, not white space
 		"CVE-2026\x1b":              false,
 		"CVE-2026/1":                false,
 		"pkg:npm/left-pad@1.0.0":    false,

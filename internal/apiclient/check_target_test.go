@@ -1,0 +1,384 @@
+// ABOUTME: Tests of check-components with a target_id: the encoded body of every batch and split, and the acceptance
+// ABOUTME: of each result's target block, one refusal per rule with a valid sibling kept, plus runs that asked for none.
+package apiclient_test
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/scarson/cvert-ops/internal/apiclient"
+	"github.com/scarson/cvert-ops/internal/apiclient/gen"
+)
+
+const (
+	targetCVE     = "CVE-2026-109618"
+	targetTracker = "UBUNTU-CVE-2026-109618"
+	targetFix     = "8.5.4-0ubuntu1.5"
+)
+
+// targetBlock is a target block for targetCVE.
+func targetBlock(evaluated bool, records ...any) map[string]any {
+	if records == nil {
+		records = []any{}
+	}
+	return map[string]any{"id": targetCVE, "evaluated": evaluated, "records": records}
+}
+
+// withTargets answers every item of req with okBody's result and an evaluated
+// target block with no record.
+func withTargets(req gen.CheckRequest) batchOpts {
+	return batchOpts{results: func(rs []map[string]any) {
+		for _, r := range rs {
+			r["target"] = map[string]any{"id": *req.TargetId, "evaluated": true, "records": []any{}}
+		}
+	}}
+}
+
+// wantBodyAsAsked decodes one request body and requires that it holds exactly
+// the request-level options asked for and the items at idx, in order.
+func wantBodyAsAsked(t *testing.T, name string, body []byte, asked gen.CheckRequest, idx []int) {
+	t.Helper()
+	var members map[string]json.RawMessage
+	if err := json.Unmarshal(body, &members); err != nil {
+		t.Fatalf("%s: body does not decode: %v\n%s", name, err, body)
+	}
+	var got gen.CheckRequest
+	if err := json.Unmarshal(body, &got); err != nil {
+		t.Fatalf("%s: body does not decode as a check request: %v", name, err)
+	}
+	if len(members) != 3 || got.TargetId == nil || *got.TargetId != *asked.TargetId ||
+		got.EpssThreshold == nil || *got.EpssThreshold != *asked.EpssThreshold {
+		t.Errorf("%s: members %d, target_id %v, epss_threshold %v; want items and the two options as asked",
+			name, len(members), got.TargetId, got.EpssThreshold)
+	}
+	want := make([]gen.CheckItem, len(idx))
+	for k, i := range idx {
+		want[k] = asked.Items[i]
+	}
+	gotItems, _ := json.Marshal(got.Items)
+	wantItems, _ := json.Marshal(want)
+	if !bytes.Equal(gotItems, wantItems) {
+		t.Errorf("%s: items = %s, want %s", name, gotItems, wantItems)
+	}
+}
+
+func callBodies(s *checkServer) [][]byte {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := make([][]byte, len(s.calls))
+	for i, c := range s.calls {
+		out[i] = c.body
+	}
+	return out
+}
+
+func TestCheckTargetRequest(t *testing.T) {
+	t.Run("one batch, exact body", func(t *testing.T) {
+		s := &checkServer{respond: func(_ int, req gen.CheckRequest, r *http.Request) (*http.Response, error) {
+			return okResponse(r, req, withTargets(req)), nil
+		}}
+		req := gen.CheckRequest{Items: purlItems(1), EpssThreshold: ptr(0.25), TargetId: ptr(targetCVE)}
+		if _, err := runCheck(t, s, apiclient.MCPPolicy(), req); err != nil {
+			t.Fatal(err)
+		}
+		want := `{"items":[{"id":"id-0","purl":"pkg:npm/p0@1.0.0"}],"epss_threshold":0.25,"target_id":"CVE-2026-109618"}`
+		if bodies := callBodies(s); len(bodies) != 1 || string(bodies[0]) != want {
+			t.Fatalf("bodies = %q, want one: %s", bodies, want)
+		}
+	})
+
+	t.Run("first batches, cut by count and by size with escaped options", func(t *testing.T) {
+		// A target that encodes escaped, and items of about 2 KiB: the size bound
+		// cuts, and each body must be measured with the options as encoded.
+		target := "X-<&>-" + strings.Repeat("é", 50)
+		items := make([]gen.CheckItem, 1001)
+		for i := range items {
+			items[i] = gen.CheckItem{Purl: ptr(fmt.Sprintf("pkg:npm/%s@%d", strings.Repeat("a", 2000+i%7), i)), Id: ptr(fmt.Sprintf("<%d>", i))}
+		}
+		items[0].Purl = ptr("pkg:npm/small@1")
+		s := &checkServer{respond: func(_ int, req gen.CheckRequest, r *http.Request) (*http.Response, error) {
+			return okResponse(r, req, withTargets(req)), nil
+		}}
+		req := gen.CheckRequest{Items: items, EpssThreshold: ptr(0.25), TargetId: ptr(target)}
+		run, err := runCheck(t, s, apiclient.CLIPolicy(time.Minute), req)
+		if err != nil || len(run.Results) != len(items) {
+			t.Fatalf("err %v, %d results; want every item answered", err, len(run.Results))
+		}
+		bodies := callBodies(s)
+		if len(bodies) < 3 {
+			t.Fatalf("%d requests, want the size bound to cut several", len(bodies))
+		}
+		next := 0
+		for i, body := range bodies {
+			if len(body) > apiclient.MaxCheckBatchBytes {
+				t.Errorf("request %d has %d bytes, over the %d bound", i, len(body), apiclient.MaxCheckBatchBytes)
+			}
+			var got gen.CheckRequest
+			_ = json.Unmarshal(body, &got)
+			idx := make([]int, len(got.Items))
+			for k := range idx {
+				idx[k] = next + k
+			}
+			wantBodyAsAsked(t, fmt.Sprintf("request %d", i), body, req, idx)
+			next += len(got.Items)
+			if i < len(bodies)-1 {
+				one, _ := json.Marshal(items[next])
+				if len(body)+1+len(one) <= apiclient.MaxCheckBatchBytes {
+					t.Errorf("request %d (%d bytes) had room for the next item (%d bytes)", i, len(body), len(one))
+				}
+			}
+		}
+		if next != len(items) {
+			t.Errorf("the requests held %d items, want %d", next, len(items))
+		}
+	})
+
+	for name, respond := range map[string]func(req gen.CheckRequest, r *http.Request) *http.Response{
+		"candidate-limit split": func(req gen.CheckRequest, r *http.Request) *http.Response {
+			if len(req.Items) > 1 {
+				return problemResponse(r, 422, apiclient.ProblemTypeCandidateLimit, "")
+			}
+			return okResponse(r, req, withTargets(req))
+		},
+		"time-limit split": func(req gen.CheckRequest, r *http.Request) *http.Response {
+			if len(req.Items) > 2 {
+				return problemResponse(r, 503, apiclient.ProblemTypeCheckTimeLimit, "")
+			}
+			return okResponse(r, req, withTargets(req))
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := &checkServer{respond: func(_ int, req gen.CheckRequest, r *http.Request) (*http.Response, error) {
+				return respond(req, r), nil
+			}}
+			req := gen.CheckRequest{Items: purlItems(4), EpssThreshold: ptr(0.5), TargetId: ptr(targetTracker)}
+			run, err := runCheck(t, s, apiclient.CLIPolicy(time.Minute), req)
+			if err != nil || len(run.Results) != 4 {
+				t.Fatalf("err %v, %d results; want every item answered after the split", err, len(run.Results))
+			}
+			bodies := callBodies(s)
+			if len(bodies) < 3 {
+				t.Fatalf("%d requests, want the batch and its halves", len(bodies))
+			}
+			// Each request is the whole batch or a run of it; every one carries
+			// the options.
+			for i, body := range bodies {
+				var got gen.CheckRequest
+				_ = json.Unmarshal(body, &got)
+				first := slices.IndexFunc(req.Items, func(it gen.CheckItem) bool { return *it.Id == *got.Items[0].Id })
+				idx := make([]int, len(got.Items))
+				for k := range idx {
+					idx[k] = first + k
+				}
+				wantBodyAsAsked(t, fmt.Sprintf("request %d", i), body, req, idx)
+			}
+		})
+	}
+}
+
+// listedTracker is the listed form of the affected tracker record.
+func listedTracker() map[string]any {
+	return map[string]any{"advisory_id": targetTracker, "cve_ids": []any{targetCVE}, "verdict": "affected", "reason": nil,
+		"fixed_version": targetFix, "fix_major": "same", "fix_ecosystem": "Ubuntu:26.04:LTS", "matched_ranges": []any{},
+		"matched_ranges_total": 0, "severity": nil, "cvss_v3_score": nil, "epss_score": nil, "in_cisa_kev": nil, "priority": "other"}
+}
+
+// trackerRecord is the target record of the affected tracker record.
+func trackerRecord() map[string]any {
+	return map[string]any{"advisory_id": targetTracker, "cve_ids": []any{targetCVE}, "disposition": "affected", "reason": nil,
+		"fixed_version": targetFix, "fix_major": "same", "fix_ecosystem": "Ubuntu:26.04:LTS", "priority": "other"}
+}
+
+// unlistedRecord is a target record with no listed form.
+func unlistedRecord(id, disposition string, cveIDs ...any) map[string]any {
+	if cveIDs == nil {
+		cveIDs = []any{}
+	}
+	return map[string]any{"advisory_id": id, "cve_ids": cveIDs, "disposition": disposition, "reason": nil,
+		"fixed_version": nil, "fix_major": nil, "fix_ecosystem": nil, "priority": nil}
+}
+
+func counts(r map[string]any) map[string]any { return r["counts"].(map[string]any) }
+
+func target(r map[string]any) map[string]any { return r["target"].(map[string]any) }
+
+// checkTargeted runs two items with targetCVE. Item 0 has no matching record;
+// item 1 is affected through the tracker record, listed and in its target
+// block, and then changed by change.
+func checkTargeted(t *testing.T, change func(r map[string]any)) (*apiclient.CheckRun, error) {
+	t.Helper()
+	s := &checkServer{respond: func(_ int, req gen.CheckRequest, r *http.Request) (*http.Response, error) {
+		return okResponse(r, req, batchOpts{results: func(rs []map[string]any) {
+			rs[0]["target"] = targetBlock(true)
+			rs[1]["status"], rs[1]["priority"] = "affected", "other"
+			counts(rs[1])["affected"] = 1
+			rs[1]["advisories"] = []any{listedTracker()}
+			rs[1]["target"] = targetBlock(true, trackerRecord())
+			change(rs[1])
+		}}), nil
+	}}
+	return runCheck(t, s, apiclient.CLIPolicy(time.Minute), gen.CheckRequest{Items: purlItems(2), TargetId: ptr(targetCVE)})
+}
+
+func TestCheckTargetResponse(t *testing.T) {
+	notEvaluable := func(r map[string]any) {
+		r["priority"], r["advisories"], r["target"] = nil, []any{}, targetBlock(true)
+		counts(r)["affected"] = 0
+	}
+	cases := map[string]struct {
+		change func(r map[string]any)
+		want   string
+	}{
+		"target absent":   {func(r map[string]any) { delete(r, "target") }, "target is missing or null"},
+		"target null":     {func(r map[string]any) { r["target"] = nil }, "target is missing or null"},
+		"another id":      {func(r map[string]any) { target(r)["id"] = "CVE-2026-109619" }, "target.id"},
+		"records null":    {func(r map[string]any) { target(r)["records"] = nil }, "records is null"},
+		"records missing": {func(r map[string]any) { delete(target(r), "records") }, "records is missing"},
+		"not evaluated, with records": {func(r map[string]any) { target(r)["evaluated"] = false },
+			"not evaluated but holds records"},
+		"evaluated on an invalid item": {func(r map[string]any) {
+			notEvaluable(r)
+			r["status"], r["data_complete"], r["error"] = "invalid", false, map[string]any{"code": "invalid_purl", "message": "m"}
+		}, "evaluated on an item"},
+		"evaluated on an item over its candidate limit": {func(r map[string]any) {
+			notEvaluable(r)
+			r["status"], r["reason"] = "cannot_evaluate", "too_many_candidates"
+		}, "evaluated on an item"},
+		"repeated record": {func(r map[string]any) {
+			counts(r)["affected"] = 2
+			target(r)["records"] = []any{trackerRecord(), trackerRecord()}
+		}, "is repeated"},
+		"record that names neither the target nor its CVE": {func(r map[string]any) {
+			counts(r)["not_affected"] = 1
+			target(r)["records"] = []any{trackerRecord(), unlistedRecord("USN-8948-1", "not_affected")}
+		}, "names neither"},
+		"more records of a disposition than its count": {func(r map[string]any) {
+			target(r)["records"] = []any{unlistedRecord(targetCVE, "not_affected", targetCVE), trackerRecord()}
+		}, "not_affected records"},
+		"affected record on an item that is not affected": {func(r map[string]any) {
+			r["status"], r["reason"], r["data_complete"] = "cannot_evaluate", "data_incomplete", false
+		}, "affected record on an item with status cannot_evaluate"},
+		"tracker advisory listed with empty cve_ids beside an empty target": {func(r map[string]any) {
+			r["advisories"].([]any)[0].(map[string]any)["cve_ids"] = []any{}
+			r["target"] = targetBlock(true)
+		}, "cve_ids"},
+		"fabricated CVE association": {func(r map[string]any) {
+			const other = "UBUNTU-CVE-2026-000001"
+			r["advisories"].([]any)[0].(map[string]any)["advisory_id"] = other
+			target(r)["records"].([]any)[0].(map[string]any)["advisory_id"] = other
+		}, "its ID names [CVE-2026-000001]"},
+		"listed advisory matching the target missing from the records": {func(r map[string]any) {
+			r["target"] = targetBlock(true)
+		}, "is not among the target records"},
+		"record whose fix differs from its listed advisory": {func(r map[string]any) {
+			target(r)["records"].([]any)[0].(map[string]any)["fixed_version"] = "8.5.4-0ubuntu1.6"
+		}, "fixed_version"},
+		"record whose disposition differs from its listed advisory's verdict": {func(r map[string]any) {
+			adv := r["advisories"].([]any)[0].(map[string]any)
+			adv["verdict"], adv["reason"], adv["priority"] = "cannot_evaluate", "invalid_range", nil
+			adv["fixed_version"], adv["fix_major"], adv["fix_ecosystem"] = nil, nil, nil
+			counts(r)["cannot_evaluate"] = 1
+			counts(r)["cannot_evaluate_by_reason"] = map[string]any{"invalid_range": 1}
+		}, "disposition"},
+		"affected record not listed while the listing is complete": {func(r map[string]any) {
+			r["advisories"] = []any{}
+		}, "is not listed"},
+		"not-affected record with a priority": {func(r map[string]any) {
+			counts(r)["not_affected"] = 1
+			rec := unlistedRecord(targetCVE, "not_affected", targetCVE)
+			rec["priority"] = "other"
+			target(r)["records"] = []any{rec, trackerRecord()}
+		}, "carries priority"},
+		"retracted record with a reason": {func(r map[string]any) {
+			counts(r)["retracted"] = 1
+			rec := unlistedRecord("DEBIAN-"+targetCVE, "retracted", targetCVE)
+			rec["reason"] = "invalid_range"
+			target(r)["records"] = []any{rec, trackerRecord()}
+		}, "carries reason"},
+	}
+	for name, tc := range cases {
+		run, err := checkTargeted(t, tc.change)
+		wantItemOneUnanswered(t, name, run, err)
+		if len(run.Unanswered) == 1 && !strings.Contains(run.Unanswered[0].Cause.Error(), tc.want) {
+			t.Errorf("%s: cause %q, want it to say %q", name, run.Unanswered[0].Cause, tc.want)
+		}
+	}
+
+	t.Run("valid answers are kept", func(t *testing.T) {
+		for name, change := range map[string]func(r map[string]any){
+			"as built": func(map[string]any) {},
+			"affected record cut from a truncated listing": func(r map[string]any) {
+				r["advisories"], r["advisories_truncated"] = []any{}, true
+			},
+			"each disposition": func(r map[string]any) {
+				counts(r)["not_affected"], counts(r)["retracted"] = 1, 1
+				target(r)["records"] = []any{unlistedRecord("ALPINE-"+targetCVE, "retracted", targetCVE),
+					unlistedRecord(targetCVE, "not_affected", targetCVE), trackerRecord()}
+			},
+			"a record of another form that names the target": func(r map[string]any) {
+				counts(r)["not_affected"] = 1
+				target(r)["records"] = []any{unlistedRecord("GHSA-xxxx-yyyy-zzzz", "not_affected", targetCVE), trackerRecord()}
+			},
+		} {
+			run, err := checkTargeted(t, change)
+			if err != nil || len(run.Results) != 2 {
+				t.Errorf("%s: err %v, %d answered; want both answered", name, err, len(run.Results))
+			}
+		}
+	})
+
+	t.Run("unknown disposition is kept and reported", func(t *testing.T) {
+		run, err := checkTargeted(t, func(r map[string]any) {
+			target(r)["records"] = []any{unlistedRecord(targetCVE, "partly_affected", targetCVE), trackerRecord()}
+		})
+		if err != nil || len(run.Results) != 2 {
+			t.Fatalf("err %v, %d answered; want both answered", err, len(run.Results))
+		}
+		want := []apiclient.UnsupportedValue{{Path: "results[1].target.records[0].disposition", Value: "partly_affected"}}
+		if !slices.Equal(run.Unsupported, want) {
+			t.Errorf("Unsupported = %v, want %v", run.Unsupported, want)
+		}
+		rec := run.Results[1].Target.Records[0]
+		if rec.Disposition.Valid() || string(rec.Disposition) != "partly_affected" {
+			t.Errorf("disposition = %q (valid %v), want it kept as received", rec.Disposition, rec.Disposition.Valid())
+		}
+	})
+
+	t.Run("a run that asked for no target", func(t *testing.T) {
+		for name, tc := range map[string]struct {
+			target  any
+			present bool
+		}{
+			"member absent": {nil, false},
+			"member null":   {nil, true},
+			"member set":    {targetBlock(true), true},
+		} {
+			s := &checkServer{respond: func(_ int, req gen.CheckRequest, r *http.Request) (*http.Response, error) {
+				return okResponse(r, req, batchOpts{results: func(rs []map[string]any) {
+					if tc.present {
+						rs[1]["target"] = tc.target
+					}
+				}}), nil
+			}}
+			run, err := runCheck(t, s, apiclient.CLIPolicy(time.Minute), gen.CheckRequest{Items: purlItems(2)})
+			if !tc.present {
+				if err != nil || len(run.Results) != 2 {
+					t.Errorf("%s: err %v, %d answered; want both answered", name, err, len(run.Results))
+				}
+				continue
+			}
+			wantItemOneUnanswered(t, name, run, err)
+			var de *apiclient.DecodeError
+			if len(run.Unanswered) == 1 && (!errors.As(run.Unanswered[0].Cause, &de) || !strings.Contains(de.Error(), "target")) {
+				t.Errorf("%s: cause %v, want a DecodeError about target", name, run.Unanswered[0].Cause)
+			}
+		}
+	})
+}

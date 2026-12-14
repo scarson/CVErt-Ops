@@ -2539,7 +2539,9 @@ func TestOrphanedAlertEvents_ScanExclusions(t *testing.T) {
 	fired := orphanAgedFireTime
 
 	// Case 2: the fan-out ran, its delivery succeeded, and retention deleted the delivery.
-	// Its delivery is claimed before any other case writes one.
+	// Its delivery is claimed before any other case writes one: ClaimDeliveryWhenDue
+	// leaves any other due delivery it claims in processing, which would change the
+	// other cases' deliveries.
 	retained := newFanoutFixture(t, ctx, s, "ScanRetained", 1)
 	retainedEvent := retained.fire(t, ctx, s, "CVE-2024-0101", "h", fanoutPayloadFor(t, "CVE-2024-0101", 0.1))
 	mustFanOutNow(t, s, ctx, retained.orgID, retainedEvent)
@@ -2641,9 +2643,11 @@ func TestOrphanedAlertEvents_ScanExclusions(t *testing.T) {
 	}
 }
 
-// TestOrphanedAlertEvents_PagesWithEqualTimestamps pages through three owed events with
-// one last_fired_at. The scan orders them by ID within the time, so a page that ends
-// inside the tie continues from the last row's ID.
+// TestOrphanedAlertEvents_PagesWithEqualTimestamps pages through four owed events: three
+// with one last_fired_at, and one that fired an hour earlier and has the highest ID of
+// the four. The scan orders by (last_fired_at, id): the earlier event comes first despite
+// its ID, the tied events follow in ID order, and a page that ends inside the tie
+// continues from the last row's ID.
 func TestOrphanedAlertEvents_PagesWithEqualTimestamps(t *testing.T) {
 	t.Parallel()
 	s := testutil.NewTestDB(t)
@@ -2651,29 +2655,36 @@ func TestOrphanedAlertEvents_PagesWithEqualTimestamps(t *testing.T) {
 
 	f := newFanoutFixture(t, ctx, s, "ScanPages", 1)
 	var ids []uuid.UUID
-	for _, cveID := range []string{"CVE-2024-0111", "CVE-2024-0112", "CVE-2024-0113"} {
+	for _, cveID := range []string{"CVE-2024-0111", "CVE-2024-0112", "CVE-2024-0113", "CVE-2024-0114"} {
 		ids = append(ids, f.fire(t, ctx, s, cveID, "h", fanoutPayloadFor(t, cveID, 0.1)))
 	}
-	setFireTimes(t, s, ctx, orphanAgedFireTime, ids...)
 	slices.SortFunc(ids, func(a, b uuid.UUID) int { return bytes.Compare(a[:], b[:]) })
+	tied, earliest := ids[:3], ids[3]
+	earlierTime := orphanAgedFireTime.Add(-time.Hour)
+	setFireTimes(t, s, ctx, orphanAgedFireTime, tied...)
+	setFireTimes(t, s, ctx, earlierTime, earliest)
 
-	assertPage := func(rows []generated.OrphanedAlertEventsRow, want []uuid.UUID, page string) {
+	type orphan struct {
+		id    uuid.UUID
+		fired time.Time
+	}
+	assertPage := func(rows []generated.OrphanedAlertEventsRow, want []orphan, page string) {
 		t.Helper()
-		got := make([]uuid.UUID, len(rows))
-		for i, row := range rows {
-			got[i] = row.ID
-			if row.OrgID != f.orgID || !row.LastFiredAt.Equal(orphanAgedFireTime) {
-				t.Errorf("%s row %d = %+v, want org %s and last_fired_at %v", page, i, row, f.orgID, orphanAgedFireTime)
-			}
+		if len(rows) != len(want) {
+			t.Fatalf("%s returned %+v, want %+v", page, rows, want)
 		}
-		if !slices.Equal(got, want) {
-			t.Fatalf("%s returned events %v, want %v", page, got, want)
+		for i, row := range rows {
+			if row.ID != want[i].id || row.OrgID != f.orgID || !row.LastFiredAt.Equal(want[i].fired) {
+				t.Fatalf("%s row %d = %+v, want event %s of org %s fired at %v", page, i, row, want[i].id, f.orgID, want[i].fired)
+			}
 		}
 	}
 	first := orphanPage(t, s, ctx, time.Time{}, uuid.Nil, orphanScanBound, 2)
-	assertPage(first, ids[:2], "first page")
+	assertPage(first, []orphan{{earliest, earlierTime}, {tied[0], orphanAgedFireTime}}, "first page")
 	second := orphanPage(t, s, ctx, first[1].LastFiredAt, first[1].ID, orphanScanBound, 2)
-	assertPage(second, ids[2:], "second page")
+	assertPage(second, []orphan{{tied[1], orphanAgedFireTime}, {tied[2], orphanAgedFireTime}}, "second page")
+	third := orphanPage(t, s, ctx, second[1].LastFiredAt, second[1].ID, orphanScanBound, 2)
+	assertPage(third, nil, "third page")
 }
 
 // TestOrphanedAlertEvents_LateAppendBoundary is the late-append boundary case. An event's
@@ -2744,11 +2755,7 @@ func TestOrphanedAlertEvents_LateAppendBoundary(t *testing.T) {
 	if d := mustOneAlertDelivery(t, s, ctx, f.ruleID, "after the batch succeeded"); d.ID != batchID || d.Status != "succeeded" {
 		t.Fatalf("rule's delivery %s is %s, want batch %s succeeded", d.ID, d.Status, batchID)
 	}
-	var deliveries int
-	if err := s.DB().QueryRowContext(ctx, `SELECT count(*) FROM notification_deliveries WHERE rule_id = $1`, f.ruleID).Scan(&deliveries); err != nil {
-		t.Fatalf("count deliveries: %v", err)
-	}
-	if deliveries != 1 {
+	if deliveries := ruleDeliveryCount(t, s, f.ruleID); deliveries != 1 {
 		t.Fatalf("rule has %d deliveries, want only the batch", deliveries)
 	}
 

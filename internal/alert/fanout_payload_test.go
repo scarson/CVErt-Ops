@@ -57,20 +57,23 @@ type asyncCall struct {
 	err  error
 }
 
-// startCall runs call in its own goroutine. The test's cleanup releases holds, where the
-// call may be stopped, and waits for the call to return, so the call never outlives the
-// test's database handles.
-func startCall(t *testing.T, call func() error, holds ...*holdPoint) *asyncCall {
+// startCall runs call in its own goroutine with a context of its own. The test's cleanup
+// releases holds, where the call may be stopped, cancels the call's context, so that a
+// call stuck in the database returns, and waits for the call to return. The call
+// therefore never outlives the test's database handles.
+func startCall(t *testing.T, call func(ctx context.Context) error, holds ...*holdPoint) *asyncCall {
 	t.Helper()
+	ctx, cancel := context.WithCancel(context.Background())
 	c := &asyncCall{done: make(chan struct{})}
 	go func() {
 		defer close(c.done)
-		c.err = call()
+		c.err = call(ctx)
 	}()
 	t.Cleanup(func() {
 		for _, h := range holds {
 			h.release()
 		}
+		cancel()
 		<-c.done
 	})
 	return c
@@ -392,7 +395,7 @@ func TestEvaluate_FanoutSendsStoredSnapshot(t *testing.T) {
 	disp, held := heldFanout(f.tdb)
 	ev, logBuf := newLoggedEvaluator(f.tdb, f.tdb.Store)
 	ev.SetDispatcher(disp)
-	run := startCall(t, func() error { return ev.EvaluateRealtime(ctx, cveID) }, held)
+	run := startCall(t, func(ctx context.Context) error { return ev.EvaluateRealtime(ctx, cveID) }, held)
 	waitReached(t, held, run, "the fan-out")
 
 	eventID, _, _ := eventFireState(t, db, rule.ID, cveID)
@@ -424,19 +427,6 @@ func TestEvaluate_FanoutSendsStoredSnapshot(t *testing.T) {
 	}
 }
 
-// unresolvedHoldStore is the real store with GetUnresolvedAlertEventCVEs held at a hold
-// point before it reads. evaluateRule calls it after its candidate query and before it
-// records or resolves any event.
-type unresolvedHoldStore struct {
-	store.AlertRuleStore
-	held *holdPoint
-}
-
-func (s *unresolvedHoldStore) GetUnresolvedAlertEventCVEs(ctx context.Context, ruleID, orgID uuid.UUID) ([]string, error) {
-	s.held.hold()
-	return s.AlertRuleStore.GetUnresolvedAlertEventCVEs(ctx, ruleID, orgID)
-}
-
 // TestEvaluate_StaleResolveDoesNotLoseFire is the stale resolve. Evaluator A reads the
 // candidates while the CVE does not match, and is held. The CVE changes to match, and
 // evaluator B records a fire with its payload and is held in its fan-out. A resumes and
@@ -454,8 +444,8 @@ func TestEvaluate_StaleResolveDoesNotLoseFire(t *testing.T) {
 	// Evaluator A reads the candidates, which do not match, and is held before it lists
 	// the rule's open events.
 	aHeld := newHoldPoint()
-	evA, logA := newLoggedEvaluator(f.tdb, &unresolvedHoldStore{AlertRuleStore: f.tdb.Store, held: aHeld})
-	runA := startCall(t, func() error { return evA.EvaluateRealtime(ctx, cveID) }, aHeld)
+	evA, logA := newLoggedEvaluator(f.tdb, &candidateReadHookStore{AlertRuleStore: f.tdb.Store, afterCandidateRead: aHeld.hold})
+	runA := startCall(t, func(ctx context.Context) error { return evA.EvaluateRealtime(ctx, cveID) }, aHeld)
 	waitReached(t, aHeld, runA, "evaluator A's read of the open events")
 
 	// The CVE changes to match. Evaluator B records the fire and is held in its fan-out.
@@ -464,7 +454,7 @@ func TestEvaluate_StaleResolveDoesNotLoseFire(t *testing.T) {
 	dispB, bHeld := heldFanout(f.tdb)
 	evB, logB := newLoggedEvaluator(f.tdb, f.tdb.Store)
 	evB.SetDispatcher(dispB)
-	runB := startCall(t, func() error { return evB.EvaluateRealtime(ctx, cveID) }, bHeld)
+	runB := startCall(t, func(ctx context.Context) error { return evB.EvaluateRealtime(ctx, cveID) }, bHeld)
 	waitReached(t, bHeld, runB, "evaluator B's fan-out")
 	eventID, _, _ := eventFireState(t, db, rule.ID, cveID)
 	if got := dispB.fanouts(); !slices.Equal(got, []uuid.UUID{eventID}) {

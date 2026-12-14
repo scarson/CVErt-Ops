@@ -161,15 +161,21 @@ func assertAlertBatch(t *testing.T, s *testutil.TestDB, ruleID, channelID uuid.U
 	assert.Equal(t, canonicalEntries(t, want), canonicalEntries(t, batches[0]), "%s: channel %s batch entries", msg, channelID)
 }
 
-// assertNoDeliveries checks that the rule has no delivery of any kind or status.
-func assertNoDeliveries(t *testing.T, s *testutil.TestDB, ruleID uuid.UUID, msg string) {
+// ruleDeliveryCount returns how many deliveries of any kind or status the rule has.
+func ruleDeliveryCount(t *testing.T, s *testutil.TestDB, ruleID uuid.UUID) int {
 	t.Helper()
 	var n int
 	if err := s.DB().QueryRowContext(context.Background(),
 		`SELECT count(*) FROM notification_deliveries WHERE rule_id = $1`, ruleID).Scan(&n); err != nil {
 		t.Fatalf("count deliveries: %v", err)
 	}
-	if n != 0 {
+	return n
+}
+
+// assertNoDeliveries checks that the rule has no delivery of any kind or status.
+func assertNoDeliveries(t *testing.T, s *testutil.TestDB, ruleID uuid.UUID, msg string) {
+	t.Helper()
+	if n := ruleDeliveryCount(t, s, ruleID); n != 0 {
 		t.Errorf("%s: rule %s has %d deliveries, want none", msg, ruleID, n)
 	}
 }

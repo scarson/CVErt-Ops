@@ -830,11 +830,11 @@ func TestLateBinding_ResolvedSourceLeftoverRetiredWithoutNewPosition(t *testing.
 	f.assertCanonicalUnchanged(t, ctx, true)
 }
 
-// deliverAlerts binds a new webhook channel to the fixture's rule and gives its
+// useDeliveringDispatcher binds a new webhook channel to the fixture's rule and gives its
 // evaluator the real dispatcher, with no debounce, through a pausingDispatcher with
 // pause. It runs after the promotion, which ran with the recording dispatcher, and checks
 // that the rule has no delivery yet. It returns the dispatcher and the channel's ID.
-func (f *renameFixture) deliverAlerts(t *testing.T, ctx context.Context, pause func(orgID, eventID uuid.UUID)) (*pausingDispatcher, uuid.UUID) {
+func (f *renameFixture) useDeliveringDispatcher(t *testing.T, ctx context.Context, pause func(orgID, eventID uuid.UUID)) (*pausingDispatcher, uuid.UUID) {
 	t.Helper()
 	channelID := createWebhookChannel(t, ctx, f.tdb, f.orgID, "rename-channel")
 	if err := f.tdb.BindChannelToRule(ctx, f.rule.ID, channelID, f.orgID); err != nil {
@@ -846,11 +846,18 @@ func (f *renameFixture) deliverAlerts(t *testing.T, ctx context.Context, pause f
 	return d, channelID
 }
 
-// recoveryControl records an owed open event that recovery sends: a fire with its payload,
-// recorded through the store, of another active rule of the fixture's org bound to
-// channelID, for a CVE outside the rename. It returns the control's rule ID, CVE ID and
-// payload.
-func (f *renameFixture) recoveryControl(t *testing.T, ctx context.Context, channelID uuid.UUID) (uuid.UUID, string, json.RawMessage) {
+// owedControl is an eligible control's open event, whose payload is owed.
+type owedControl struct {
+	ruleID  uuid.UUID
+	eventID uuid.UUID
+	cveID   string
+	payload json.RawMessage
+}
+
+// recordOwedControl records an owed open event that a fan-out or recovery sends: a fire
+// with its payload, recorded through the store, of another active rule of the fixture's
+// org bound to channelID, for a CVE outside the rename.
+func (f *renameFixture) recordOwedControl(t *testing.T, ctx context.Context, channelID uuid.UUID) owedControl {
 	t.Helper()
 	const cveID = "CVE-2026-40020"
 	if err := merge.Ingest(ctx, f.tdb.Store, kevPatch(cveID, "KEV-"+cveID), "osv"); err != nil {
@@ -866,7 +873,7 @@ func (f *renameFixture) recoveryControl(t *testing.T, ctx context.Context, chann
 	if err != nil || id == uuid.Nil || suppressed {
 		t.Fatalf("RecordAlertEvent(control) = %v, %v, %v, want an event with delivery enabled", id, suppressed, err)
 	}
-	return rule.ID, cveID, payload
+	return owedControl{ruleID: rule.ID, eventID: id, cveID: cveID, payload: payload}
 }
 
 // TestLateBinding_RenameDeliveries_SameHashResolvedCanonical sends the alerts of a
@@ -883,7 +890,7 @@ func TestLateBinding_RenameDeliveries_SameHashResolvedCanonical(t *testing.T) {
 		f := newRenameFixture(t, canonicalResolvedSameHash, sourceOpen)
 		// The payload is read in the fan-out, before the real dispatcher claims it.
 		var beforeClaim json.RawMessage
-		d, _ := f.deliverAlerts(t, ctx, func(_, eventID uuid.UUID) {
+		d, _ := f.useDeliveringDispatcher(t, ctx, func(_, eventID uuid.UUID) {
 			beforeClaim = f.payloadOf(t, ctx, eventID)
 		})
 
@@ -903,18 +910,26 @@ func TestLateBinding_RenameDeliveries_SameHashResolvedCanonical(t *testing.T) {
 
 	t.Run("not matching", func(t *testing.T) {
 		f := newRenameFixture(t, canonicalResolvedSameHash, sourceOpen)
-		d, _ := f.deliverAlerts(t, ctx, nil)
+		d, channelID := f.useDeliveringDispatcher(t, ctx, nil)
 
 		f.reevaluateNotMatching(t, ctx)
 		if got := d.fanouts(); len(got) != 0 {
 			t.Errorf("Fanout calls %v, want none", got)
 		}
 		assertNoRuleDeliveries(t, f.db, f.rule.ID, "after a re-evaluation that does not match")
+
+		// The control: an owed event's fan-out through the same dispatcher and channel delivers.
+		control := f.recordOwedControl(t, ctx, channelID)
+		if err := d.Fanout(ctx, f.orgID, control.eventID); err != nil {
+			t.Fatalf("Fanout(control): %v", err)
+		}
+		assertOneAlertBatch(t, f.db, control.ruleID, control.payload)
+		assertNoRuleDeliveries(t, f.db, f.rule.ID, "after the control's fan-out")
 	})
 
 	t.Run("matching, org suspended", func(t *testing.T) {
 		f := newRenameFixture(t, canonicalResolvedSameHash, sourceOpen)
-		d, channelID := f.deliverAlerts(t, ctx, nil)
+		d, channelID := f.useDeliveringDispatcher(t, ctx, nil)
 
 		f.reevaluateMatching(t, ctx, true)
 		if got := d.fanouts(); len(got) != 0 {
@@ -925,12 +940,12 @@ func TestLateBinding_RenameDeliveries_SameHashResolvedCanonical(t *testing.T) {
 		// After unsuspend, both events and an owed control are aged past the recovery
 		// bound, so the rename's events are left out for their state, not their age.
 		setSuspended(t, f.db, f.orgID, false)
-		controlRule, controlCVE, controlPayload := f.recoveryControl(t, ctx, channelID)
+		control := f.recordOwedControl(t, ctx, channelID)
 		ageAlertEvents(t, f.db, f.rule.ID, f.canonical, f.native)
-		ageAlertEvents(t, f.db, controlRule, controlCVE)
+		ageAlertEvents(t, f.db, control.ruleID, control.cveID)
 		runRecoveryPass(ctx, f.tdb, 0)
 		assertNoRuleDeliveries(t, f.db, f.rule.ID, "after recovery")
-		assertOneAlertBatch(t, f.db, controlRule, controlPayload)
+		assertOneAlertBatch(t, f.db, control.ruleID, control.payload)
 	})
 }
 
@@ -941,7 +956,7 @@ func TestLateBinding_RenameDeliveries_SameHashResolvedCanonical(t *testing.T) {
 func TestLateBinding_RenameDeliveries_ResolvedSourceLeftover(t *testing.T) {
 	ctx := context.Background()
 	f := newRenameFixture(t, canonicalOpenSameHash, sourceResolvedLeftover)
-	d, _ := f.deliverAlerts(t, ctx, nil)
+	d, _ := f.useDeliveringDispatcher(t, ctx, nil)
 
 	if err := d.Fanout(ctx, f.orgID, f.sourceEvent); err != nil {
 		t.Fatalf("Fanout(source event): %v", err)

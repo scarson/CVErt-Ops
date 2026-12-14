@@ -18,7 +18,8 @@ import (
 
 // failRecorder is a testing.TB that records failures instead of failing the
 // real test. Its Fatalf, Fatal and FailNow stop the calling goroutine with
-// runtime.Goexit, as testing.T does. Every other method goes to the real t.
+// runtime.Goexit, as testing.T does. Helper does nothing; every other method goes
+// to the real t.
 type failRecorder struct {
 	testing.TB
 	mu      sync.Mutex
@@ -75,13 +76,14 @@ func runFailing(t *testing.T, call func(tb testing.TB)) (rec *failRecorder, retu
 }
 
 // mustStop requires that the call stopped with exactly one fatal containing want.
+// It reports with Errorf, so the database checks after it still run.
 func mustStop(t *testing.T, rec *failRecorder, returned bool, want string) {
 	t.Helper()
 	if returned {
-		t.Fatal("the helper returned normally, want it stopped by a fatal")
+		t.Error("the helper returned normally, want it stopped by a fatal")
 	}
 	if len(rec.fatals) != 1 || !strings.Contains(rec.fatals[0], want) {
-		t.Fatalf("fatals %q, want exactly one containing %q", rec.fatals, want)
+		t.Errorf("fatals %q, want exactly one containing %q", rec.fatals, want)
 	}
 }
 
@@ -96,7 +98,8 @@ func countCVEs(t *testing.T, ctx context.Context, tdb *testutil.TestDB) int {
 	return n
 }
 
-// scoredSpecs builds n specs CVE-<year>-<100000+i> with the look-back fixture's values.
+// scoredSpecs builds n specs CVE-<year>-<100000+i>, shaped like the look-back
+// fixture (Published, CVSS 8.0, one published date) with its own description.
 func scoredSpecs(year, n int, published time.Time) []testutil.CVESpec {
 	specs := make([]testutil.CVESpec, n)
 	for i := range specs {
@@ -141,8 +144,9 @@ func TestIngestCVEs_StoresEachSpecThroughMerge(t *testing.T) {
 		t.Errorf("CVE-2030-1002: severity %v, cvss %v, published %v, want all NULL", partial.Severity, partial.CvssV3Score, partial.DatePublished)
 	}
 	sevOnly := tdb.MustGetCVE(t, ctx, "CVE-2030-1003")
-	if sevOnly.Severity.String != "low" || sevOnly.Status.Valid || sevOnly.DescriptionPrimary.Valid {
-		t.Errorf("CVE-2030-1003: severity %v, status %v, description %v, want low and two NULLs", sevOnly.Severity, sevOnly.Status, sevOnly.DescriptionPrimary)
+	if sevOnly.Severity.String != "low" || sevOnly.Status.Valid || sevOnly.DescriptionPrimary.Valid || sevOnly.CvssV3Score.Valid || sevOnly.DatePublished.Valid {
+		t.Errorf("CVE-2030-1003: severity %v, status %v, description %v, cvss %v, published %v; want low and four NULLs",
+			sevOnly.Severity, sevOnly.Status, sevOnly.DescriptionPrimary, sevOnly.CvssV3Score, sevOnly.DatePublished)
 	}
 
 	for _, id := range []string{"CVE-2030-1001", "CVE-2030-1002", "CVE-2030-1003"} {
@@ -402,6 +406,39 @@ func TestSetModifiedCanonical_SetsOneColumnAndNothingElse(t *testing.T) {
 	for id, c := range map[string]time.Time{"CVE-2034-1": first.DateMatchInputsChanged.Time, "CVE-2034-2": second.DateMatchInputsChanged.Time} {
 		if !c.Equal(before[id].inputs) {
 			t.Errorf("%s: date_match_inputs_changed moved from %v to %v", id, before[id].inputs, c)
+		}
+	}
+}
+
+// TestSetModifiedCanonical_SetsSeveralAtOnce covers the digest's use: many CVEs
+// set to one time in one call, with others left alone.
+func TestSetModifiedCanonical_SetsSeveralAtOnce(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	tdb := testutil.NewTestDB(t)
+	tdb.IngestCVEs(t, ctx, "nvd", []testutil.CVESpec{{ID: "CVE-2034-21"}, {ID: "CVE-2034-22"}, {ID: "CVE-2034-23"}})
+	tdb.ApplyEPSSScores(t, ctx, scoreDate, map[string]float64{"CVE-2034-21": 0.1, "CVE-2034-22": 0.2, "CVE-2034-23": 0.3})
+	before := map[string]*struct{ modified, epss, inputs time.Time }{}
+	for _, id := range []string{"CVE-2034-21", "CVE-2034-22", "CVE-2034-23"} {
+		c := tdb.MustGetCVE(t, ctx, id)
+		before[id] = &struct{ modified, epss, inputs time.Time }{c.DateModifiedCanonical, c.DateEpssUpdated.Time, c.DateMatchInputsChanged.Time}
+	}
+
+	at := time.Date(2026, 5, 6, 7, 8, 9, 654321000, time.UTC)
+	tdb.SetModifiedCanonical(t, ctx, []string{"CVE-2034-21", "CVE-2034-22"}, at)
+
+	for _, id := range []string{"CVE-2034-21", "CVE-2034-22", "CVE-2034-23"} {
+		c := tdb.MustGetCVE(t, ctx, id)
+		want := at
+		if id == "CVE-2034-23" {
+			want = before[id].modified
+		}
+		if !c.DateModifiedCanonical.Equal(want) {
+			t.Errorf("%s: date_modified_canonical %v, want %v", id, c.DateModifiedCanonical, want)
+		}
+		if !c.DateEpssUpdated.Time.Equal(before[id].epss) || !c.DateMatchInputsChanged.Time.Equal(before[id].inputs) {
+			t.Errorf("%s: date_epss_updated %v, date_match_inputs_changed %v; want both unchanged (%v, %v)",
+				id, c.DateEpssUpdated.Time, c.DateMatchInputsChanged.Time, before[id].epss, before[id].inputs)
 		}
 	}
 }

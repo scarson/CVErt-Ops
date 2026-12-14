@@ -13,6 +13,7 @@ import (
 	"time"
 
 	cerrdefs "github.com/containerd/errdefs"
+	"github.com/google/uuid"
 	"github.com/moby/moby/client"
 	"github.com/testcontainers/testcontainers-go"
 
@@ -28,7 +29,12 @@ import (
 //  2. Run the binary — capture the container ID from stdout
 //  3. Wait up to 30s for Docker to report the container as removed
 //  4. Assert the container no longer exists
+//
+// It runs in parallel with the package's other tests: the helper's container
+// carries no owner labels, so no orphan sweep removes it, and the test shares
+// no package state.
 func TestRyuk_ReapsOrphanedContainers(t *testing.T) {
+	t.Parallel()
 	if os.Getenv("TESTCONTAINERS_RYUK_DISABLED") == "true" {
 		t.Skip("Ryuk is disabled via TESTCONTAINERS_RYUK_DISABLED env var")
 	}
@@ -50,6 +56,12 @@ func TestRyuk_ReapsOrphanedContainers(t *testing.T) {
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
 	cmd.Dir = findProjectRoot(t)
+	// The helper gets its own Ryuk session. With TESTCONTAINERS_SESSION_ID or
+	// a session.id property set, it would otherwise join this binary's
+	// session, and Ryuk, which reaps only when every client of a session has
+	// disconnected, would wait for the shared Postgres container's connection,
+	// which lasts until the package's tests end.
+	cmd.Env = append(os.Environ(), "TESTCONTAINERS_SESSION_ID="+uuid.NewString())
 
 	// The helper exits non-zero on purpose — we expect an error.
 	err := cmd.Run()

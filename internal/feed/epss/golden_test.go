@@ -197,15 +197,13 @@ func seedNVDForEPSS(t *testing.T, db *testutil.TestDB) []feed.CanonicalPatch {
 	}))
 	t.Cleanup(srv.Close)
 
-	client := &http.Client{
-		Transport: withoutNVDAPIKey{inner: testutil.NewURLRewriteTransport(
-			"https://services.nvd.nist.gov", srv.URL, http.DefaultTransport)},
-	}
+	client := testutil.NewFixtureClient("https://services.nvd.nist.gov", srv)
 
 	// No NVD_API_KEY: the fixture is one page, and the adapter's limiter lets its
 	// first request through at once whichever interval the key selects. Setting
 	// the key would also forbid t.Parallel. A key already in the environment is
-	// still read by nvd.New; withoutNVDAPIKey keeps it off the wire.
+	// still read by nvd.New; the fixture client keeps it off the wire, and the
+	// fixture server above fails the test if one arrives.
 	adapter := nvd.New(client)
 
 	initialCursor, _ := json.Marshal(nvd.Cursor{
@@ -276,53 +274,4 @@ func parseGoldenEPSSScores(t *testing.T, gzData []byte) map[string]float64 {
 		t.Fatal("parsed 0 scores from golden EPSS CSV")
 	}
 	return scores
-}
-
-// withoutNVDAPIKey drops the apiKey header that nvd.New adds when NVD_API_KEY is
-// set in the environment, so a developer's real key never reaches the fixture
-// server.
-type withoutNVDAPIKey struct {
-	inner http.RoundTripper
-}
-
-func (w withoutNVDAPIKey) RoundTrip(req *http.Request) (*http.Response, error) {
-	req = req.Clone(req.Context())
-	req.Header.Del("apiKey") //nolint:canonicalheader // written as the NVD adapter writes it; Go canonicalizes header names
-	return w.inner.RoundTrip(req)
-}
-
-// TestWithoutNVDAPIKey_DropsTheHeader checks the transport removes the apiKey
-// header on the wire and leaves the caller's request as it was. The golden test's
-// fixture server also rejects the header, but sees one only when NVD_API_KEY is set.
-func TestWithoutNVDAPIKey_DropsTheHeader(t *testing.T) {
-	t.Parallel()
-	var received atomic.Int32
-	var keys atomic.Int32
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		received.Add(1)
-		keys.Add(int32(len(r.Header.Values("apiKey")))) //nolint:canonicalheader,gosec // written as the NVD adapter writes it; Go canonicalizes header names; a test header count fits int32
-		w.WriteHeader(http.StatusNoContent)
-	}))
-	defer srv.Close()
-
-	req, err := http.NewRequestWithContext(context.Background(), http.MethodGet, srv.URL, nil)
-	if err != nil {
-		t.Fatalf("new request: %v", err)
-	}
-	req.Header.Set("apiKey", "synthetic-key") //nolint:canonicalheader // written as the NVD adapter writes it; Go canonicalizes header names
-	resp, err := withoutNVDAPIKey{inner: http.DefaultTransport}.RoundTrip(req)
-	if err != nil {
-		t.Fatalf("RoundTrip: %v", err)
-	}
-	_ = resp.Body.Close()
-
-	if received.Load() != 1 {
-		t.Fatalf("server received %d requests, want 1", received.Load())
-	}
-	if n := keys.Load(); n != 0 {
-		t.Errorf("server received %d apiKey header values, want 0", n)
-	}
-	if got := req.Header.Get("apiKey"); got != "synthetic-key" { //nolint:canonicalheader // written as the NVD adapter writes it; Go canonicalizes header names
-		t.Errorf("caller's request apiKey = %q, want it unchanged", got)
-	}
 }

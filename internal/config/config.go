@@ -34,6 +34,9 @@ type Config struct {
 	FrontendURL            string `env:"FRONTEND_URL"             envDefault:"/"`
 	ShutdownTimeoutSeconds int    `env:"SHUTDOWN_TIMEOUT_SECONDS" envDefault:"60"`
 	RegistrationMode       string `env:"REGISTRATION_MODE"        envDefault:"invite-only"`
+	// MCPEnabled registers the MCP endpoint, POST /api/v1/mcp. Off by default until the
+	// endpoint has been checked against the agent hosts it serves.
+	MCPEnabled bool `env:"MCP_ENABLED" envDefault:"false"`
 
 	// ── Auth — JWT ───────────────────────────────────────────────────────────────
 	JWTSecret         string `env:"JWT_SECRET,required"`

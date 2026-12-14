@@ -103,16 +103,17 @@ notes and commit messages.
      in the Deviations / Discoveries subsections below it — never above the table. -->
 
 **Plan review:** ✅ COMPLETED 2026-12-14 — 1 round, independent (Astra, `gpt-6.3-astra`, cross-model, turn 21): "ready to execute after correcting the builder count, naming the two break witnesses and resolving the temporary-edit hold; no further plan-review round needed"; applied. Phase 1b was added afterwards on the orchestrator's instruction and goes to the PR review
-**Overall:** Phases 1 and 1b committed (`11f2636d`, `864d9ff4`); Phase 2: race and lint done, PR next.
+**Overall:** 3/3 phases shipped. PR #426 (https://github.com/scarson/CVErt-Ops/pull/426) merged at `a2b038bb` on 2026-12-14, after CI passed every job on head `8afd1e38`. The orchestrator decided against any further request-helper adoption PR in this campaign (recorded under D10 in `dev/test-suite-audits/2026-12-14/DECISIONS.md`).
 
 | Phase | Status | Ship SHA(s) | Notes |
 |---|---|---|---|
-| 1 — Helpers and builder on the shared helpers | ✅ Committed | `11f2636d` | 1,041 → 968 lines; SAME; 2 breaks red |
-| 1b — Fail-open test captures its log | ✅ Committed | `864d9ff4` | break red; no uncaptured record |
-| 2 — Runs, lint, PR | 🚧 In progress | — | race ×3, lint 0 |
+| 1 — Helpers and builder on the shared helpers | ✅ Shipped | `11f2636d` | 1,041 → 968 lines; SAME; 2 breaks red; PR #426 merged at `a2b038bb` |
+| 1b — Fail-open test captures its log | ✅ Shipped | `864d9ff4` | break red; no uncaptured record; PR #426 merged at `a2b038bb` |
+| 2 — Runs, lint, PR | ✅ Shipped | `8afd1e38` | race ×3, lint 0; PR #426 merged at `a2b038bb` |
 
 ### Deviations
 - Plan review: independent cross-model rounds by the session's Astra collaborator, not `plan-review-cycle` (the campaign forbids starting Claude subagents, `CAMPAIGN.md` section 11).
+- Phase 1 Step 4: the breaks were restored with `git checkout -- internal/api/testserver_test.go` (the file had no other change), not the Edit tool. Phase 1b added a third break. Phase 2 Step 1 ran all 37 names, not only `groups_test.go`'s tests. Phase 1b adds one assertion; no existing assertion changed (Astra PR review, turn 22).
 
 ### Discoveries
 - _None yet._
@@ -134,7 +135,7 @@ notes and commit messages.
 
 ## Phase 1 — Helpers and builder on the shared helpers
 
-**Execution Status:** ✅ COMMITTED at `11f2636d` on 2026-12-14; ships with the Phase 2 PR
+**Execution Status:** ✅ SHIPPED at `11f2636d` on 2026-12-14 (PR #426 merged at `a2b038bb`)
 
 BEFORE starting work:
 1. Invoke /superpowers:test-driven-development
@@ -148,7 +149,7 @@ BEFORE starting work:
   - Signatures and doc comments stay. Remove `bytes`, which becomes unused. `io` and `strings` stay, because they are used at `groups_test.go:654,658`. Confirm with `go vet`.
 - [x] **Step 2:** Replace each `_, ts := newRegisterServer(t, db, "open")` with `ts := newTestServer(t, db).ts`. Leave any call with another mode or that uses the `*Server`; there are none at the base, so recheck.
 - [x] **Step 3: after-run** (label `api-adopt-after`, same names): PASS, and `diff-cases` SAME. Record the reduction from `git diff --numstat <base>...HEAD -- internal/api/groups_test.go`.
-- [x] **Step 4: breaks**, each undone with the Edit tool and checked with `git diff`:
+- [x] **Step 4: breaks**, each undone and checked with `git diff` (executed: restored with `git checkout -- internal/api/testserver_test.go`; see Deviations):
   - `api-adopt-break-csrf`: in `sendAuthed`, temporarily skip the `X-Requested-By` header. Run `TestCreateGroup_Success` and `TestGetGroup_NotFound`. Expected: the first FAILS with `create group: got 403, want 201` (`groups_test.go:155-158`), and the second, a GET, PASSES.
   - `api-adopt-break-builder`: in `newTestServer`, temporarily set the default `RegistrationMode` to `invite-only`. Run `TestCreateGroup_AsViewer`. Expected: Alice's first-user registration still succeeds (invite-only allows the first user), and Bob's FAILS in `doRegister` with `register: got 403, want 201` (`groups_test.go:194`), showing the test now gets its config from `newTestServer`.
   - Run the two breaks separately.
@@ -156,7 +157,7 @@ BEFORE starting work:
 
 ## Phase 1b — The fail-open test captures its log
 
-**Execution Status:** ✅ COMMITTED at `864d9ff4` on 2026-12-14; ships with the Phase 2 PR
+**Execution Status:** ✅ SHIPPED at `864d9ff4` on 2026-12-14 (PR #426 merged at `a2b038bb`)
 
 Added by the orchestrator (2026-12-14), as its own commit. `TestDBLockout_FailOpenOnDBError` (`lockout_test.go`) makes the manager's `Check` log `lockout: get state` at `ERROR` (`lockout.go:54`), and nothing captures it, against the rule that test output is pristine (seen in `api-u11-before.jsonl:78`).
 
@@ -169,21 +170,21 @@ Added by the orchestrator (2026-12-14), as its own commit. `TestDBLockout_FailOp
 
 ## Phase 2 — Runs, lint, PR
 
-**Execution Status:** 🚧 IN PROGRESS — claimed 2026-12-14T11:07Z; race and lint done
+**Execution Status:** ✅ SHIPPED at `8afd1e38` on 2026-12-14 (PR #426 merged at `a2b038bb`)
 
-- [x] **Step 1:** `--count 3 --race` on `groups_test.go`'s tests (label `api-adopt-race3`).
+- [x] **Step 1:** `--count 3 --race` on the 37 names of `api-adopt-names.txt` (label `api-adopt-race3`).
 - [x] **Step 2:** `golangci-lint run --allow-parallel-runners ./internal/api/...`: 0 issues.
-- [ ] **Step 3:** Commit the plan banners with their own log entry, push, and open a PR to `dev` titled `test(api): groups tests use the shared request and server helpers`. The body covers:
+- [x] **Step 3:** Commit the plan banners with their own log entry, push, and open a PR to `dev` titled `test(api): groups tests use the shared request and server helpers`. The body covers:
   - the line reduction, before and after;
   - runner status lines and log paths;
   - the fail-open log commit, now serial;
   - that the temporary break edits in `testserver_test.go`, held by PR #409, were never committed;
   - the case sets for the file and for the outside callers;
-  - the two breaks;
+  - the three breaks (CSRF, builder, fail-open log);
   - the race run and lint;
-  - that no assertion changed and the tests still register and log in;
+  - that no existing assertion changed (Phase 1b adds one) and the tests still register and log in;
   - the Astra review.
 
   Then wait for CI with `gh pr checks <n> --watch` in the background, and send the orchestrator the ready line with the head SHA, the CI result and the line reduction.
 
-Do NOT: change an assertion; convert a test to `firstUser`/`user` (the orchestrator did not assign that); touch any other file except the temporary break edits.
+Do NOT: change an existing assertion (Phase 1b adds one); convert a test to `firstUser`/`user` (the orchestrator did not assign that); touch any other file except the temporary break edits.

@@ -559,10 +559,10 @@ func bindAdvisoryToCVE(ctx context.Context, tx *sql.Tx, q *generated.Queries, pa
 // moveAlertEvents carries a CVE's alert events to its new ID and reports whether any
 // moved. alert_events is org-scoped, and this worker path acts across orgs. Each event's
 // outcome depends on what the new ID already holds for the same org and rule:
-//   - an event at the same hash, open or resolved: the event would collide with it, so
-//     it stays on the old ID, closed, so that it cannot stay open against a CVE that no
-//     longer exists. Its fan-out payload is retired, and only an event that changes from
-//     open to resolved takes a new feed position;
+//   - an event at the same hash, open or resolved: the event would collide with it. It
+//     stays on the old ID and is closed, because it cannot stay open against a CVE that
+//     no longer exists. Its fan-out payload is retired, and only an event that changes
+//     from open to resolved takes a new feed position;
 //   - an open event at another hash: the event moves and its payload is retired, because
 //     that CVE's alert is already sent, owed or suppressed;
 //   - only resolved events at other hashes, or none: the event moves and its payload's

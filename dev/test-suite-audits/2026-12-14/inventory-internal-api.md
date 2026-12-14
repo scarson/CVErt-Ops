@@ -353,4 +353,22 @@ PR-sized and file-disjoint while open at the same time. Units that touch the sam
 | API-U9 (pending decision): dry-run timeout | API-2 | `dry_run_failure_test.go`, plus `internal/alert` | an exported dry-run timeout option in `internal/alert`, decided by the orchestrator with the alert-notify session | 10 s serial |
 | API-U10 (after U1): OpenAPI security matrix | API-8 | `openapi_security_test.go` | U1 | measured in the unit |
 
+### Units that touch files claimed by other work
+
+On 2026-12-14 these `internal/api` test files belonged to other work. The session fixing API contract defects claimed them for PRs #331, #332 and #333 and two more being built. That list is its expected set, not a confirmed diff. The orchestrator separately claimed the alert-event files for fan-out work. A unit that touches one of these files starts only after the work that claims it has merged. Each unit checks `gh pr list --base dev --state open --json number,title,files` again before it starts.
+
+| Claimed files | Units that touch them |
+|---|---|
+| `cves_test.go` | API-U1 |
+| `openapi_security_test.go` | API-U1, API-U10 |
+| `alert_events_test.go`, `alert_events_feed_test.go`, `alert_events_expand_test.go` (fan-out claim as well), `alert_list_params_test.go`, `alert_rules_test.go`, `alert_rules_dry_run_unsaved_test.go` | API-U4c; API-U5 and API-U6a (`alert_rules_test.go`) |
+| `dry_run_failure_test.go` | API-U9 |
+| `watchlists_test.go`, `watchlists_replace_test.go` | API-U4d; API-U6a (`watchlists_test.go`) |
+| `audit_api_key_test.go`, `org_ratelimit_test.go`, `middleware_tier_test.go` | API-U4f; API-U6a (`middleware_tier_test.go`) |
+| `check_test.go`, `key_scope_integration_test.go`, `key_scope_inventory_test.go`, `contract_test.go`, `openapi_test.go`, `whoami_test.go` | no unit |
+
+Units free of these claims: API-U2, API-U3, API-U4a, API-U4b, API-U4e, API-U6b to API-U6f, API-U7, API-U8a to API-U8d. API-U4f is free except for its three claimed files, which can be left to a later PR.
+
+Those PRs change behaviour that existing tests may assert. The changes: problem types on the version check's two 503s and on cursor refusals; a date-only `date_to` that includes the whole day; 422 for `package_name` without an ecosystem; refusal of unknown `last_match_state` and rule status values; 413 instead of 400 for an oversized JSON body. A failure of a targeted run in those areas after one of their merges goes to the orchestrator. This session does not fix it.
+
 Not proposed as units: API-9 (`infra` session), API-10 (needs a decision on the test's contract), API-12 (Sam decides), API-19 (`store-data` area), API-21 (no deletion).

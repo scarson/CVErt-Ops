@@ -16,7 +16,7 @@ Observed 2026-12-14T20:32Z. `origin/dev` was at `d6b1ea27`; other sessions merge
 - **Merged into `dev` by this work, twenty-four pull requests.** The twenty-three of handoff 6, and 458 (handoff 6 itself, `7ea05469`). Each has a closing comment, and the test-audit session was sent a line for each.
 - **Open from this work:** 462 (targeted advisory answer: endpoint, spec, client wrapper) and 463 (three MCP list tools). Both are in Codex review; the table under "In flight" says where each stands.
 - **This session did not run from about 15:47Z to 20:13Z.** The workstation appears to have been suspended (no system log was read to confirm it). Both agents had committed nothing in that interval and resumed without a command having been cut off, by their own reports.
-- **Pull request 458 was not merged by this session.** It was merged at 16:57:41Z by the repository owner's GitHub account, at the reviewed head `74567642`, during that interval; this session's own merge command at 20:14Z found it merged. Its closing comment says so. Sam has been told and has not said whether it was him.
+- **Pull request 458 was not merged by this session.** It was merged at 16:57:41Z by the repository owner's GitHub account, during that interval, at head `74567642`, which applied the review of `2f6eed0d` (no reviewer round read `74567642` itself); this session's own merge command at 20:14Z found it merged. Its closing comment says so. Sam has been told and has not said whether it was him.
 - **Full suite on the shared machine:** not run since `36c52358`, by Sam's instruction. CI on GitHub runs the whole suite on every pull request into `dev`.
 
 ## In flight
@@ -33,13 +33,15 @@ Observed 2026-12-14T20:32Z. `origin/dev` was at `d6b1ea27`; other sessions merge
 | CI | passed 11 of 11 on `1e688080`; not read for `6521b9fb` | passed 11 of 11 on `4d2e48d6`; not read for `3fd20c87` |
 | Closing comment, audit line | owed at merge | owed at merge |
 
+**Update observed at 2026-12-14T20:39Z, after the table was written:** 462's round-2 fixes were pushed as `03701d0a` (committed 20:35:21Z; the commit before it, `2f3182cd`, is a merge of documents only), and its third and last round was sent to the reviewer at about 20:39Z as turn 48, reading the agent's worktree. 463's round 2 (turn 46) said "land after fixes (F6, F7)": F6, the refresh advice must say that evaluation can resolve or reopen an event, or create a new one at another material hash, when expanded data changes; F7, a single expanded event over 16 MiB needs a recovery instruction at `limit=1` (REST without `expand`, or an operator); F8 and F9 are wording nits. All four were sent to `mcp-feed-tools` at about 20:39Z; its third round goes on the head it pushes. CI read at 20:38Z: 463 passed 11 of 11 on `3fd20c87`; 462 was still running on `03701d0a`.
+
 What round 2 asked of `check-target` (its message is the only place the instructions are written besides the reviewer's reply file `turn-045.reply.md`): refuse an evaluated target whenever the item's reason is `too_many_candidates`, whatever the status (the blocker); null fix fields and priority for a known `cannot_evaluate` record, a null reason and a non-null priority for a known `affected` record, each only if the evaluator guarantees it; a record's reason held against `counts.cannot_evaluate_by_reason`; the description of `CheckCounts.Retracted` aligned with the corrected `retracted` text, with the spec artifacts regenerated; a null element in a `cve_ids` array refused in the shape pass. It was told to run named tests in `internal/apiclient`, the spec guards, and the two database-free packages whole, and not to run the database test.
 
 One side effect of round 1 on 462 that a reader of the diff should know: marking `target_id` nullable changed the generated Go request type to `TargetId *string` with no `omitempty`, so the wrapper's envelope now drops request-level members whose value is null, and a test asserts the exact body of an untargeted run. Every production caller builds its check request through the wrapper (`cmd/cvert/check.go`, `internal/mcpserver/check.go`); only tests of the generated client call it directly.
 
 ### What the orchestrator read itself
 
-- 462: the wrapper's changes in full at `1e688080` (`internal/apiclient/check.go`, `shape.go`). It judged the acceptance rules sound; the reviewer then found two blockers in them, one in a choice the orchestrator had called right (accepting a record of an unknown ID form). The evaluator, the handler and the tests were not read; nor were the fixes of round 1.
+- 462: the wrapper's changes in full at `1e688080` (`internal/apiclient/check.go`, `shape.go`). It judged the acceptance rules sound; the reviewer then found two blockers in them. One was next to a choice the orchestrator had called right: accepting a listed advisory of an unknown ID form stays correct, but the wrapper also accepted an empty target block beside such an advisory whose `cve_ids` named the target. The evaluator, the handler and the tests were not read; nor were the fixes of round 1.
 - 463: `internal/mcpserver/events.go` in full at `4d2e48d6`; no defect found, and the reviewer found none in behaviour either. `watchlists.go`, the wrapper's `lists.go`, the logger change and the tests were not read; nor were the fixes of round 1 (description and error text, two tests).
 
 ### Codex sessions
@@ -54,18 +56,20 @@ Session `local_90f959ae-a6bb-4054-ad4f-7a34a90d6e52` has the test-file lists of 
 ## Queue, in order
 
 0. **This handoff's own pull request, 467.** It was opened without a reviewer round, because the reviewer session was busy and the context had to be freed. Its review was sent to the reviewer session at about 20:35Z as turn 47, reading the orchestrator's worktree on branch `docs/agent-access-handoff-7`: do not switch that worktree's branch while `codex-collab status --name cvert-agent-ux-reviewer` shows the turn running. Before the pull request lands: read `turn-047.reply.md` (handoffs 4, 5 and 6 each had must-fix findings their self-check missed), apply the findings, every check passed for the exact head, merge with `--match-head-commit`, the closing comment, the audit line. If it reads merged, check the comment and the line separately.
-1. **463, the MCP list tools.** Turn 46 ended at about 20:34Z; its reply was not read before this handoff was written. Read `turn-046.reply.md` (if the file does not exist, read `codex-collab status --name cvert-agent-ux-reviewer`: a turn that died without a reply is a dead round, to be sent again with the same brief). If it says land with nothing or with small findings: read the round-1 fix diff (`git diff 4d2e48d6..3fd20c87 -- internal` in the agent's worktree), confirm every check passed for `3fd20c87`, and land. If it has findings to fix: send them to `mcp-feed-tools` by name with the test budget restated in full, then the third and last round on the new head.
-2. **462, the targeted advisory answer.** When `check-target` reports its round-2 fixes (ask it by name if no report arrives; its branch head moving past `6521b9fb` on `origin` is the sign): read the fix diff, the blocker first; then the third and last round in the reviewer session on the new head, asking for the next instance of the contradiction class, which has produced findings in every round (a listed advisory and a target record, or a record and the item's counts, saying different things). Every blocker is resolved before a merge; after this last round, a blocker's fix is accepted only when it is the reviewer's own stated correction and the orchestrator has read the fix and its regression test; otherwise hold and tell Sam.
-3. **Whichever of the two lands second merges `origin/dev` first.** They share `internal/apiclient/rules_internal_test.go` (different functions) and both touch `internal/apiclient`. If 462 lands second, its agent regenerates the spec artifacts once more; if 463 lands second, its agent only merges. Read the checks for the merged head before landing.
-4. **The `target_id` input of `check_components`,** after both are on `dev`: a small brief or a direct dispatch to an agent that knows `internal/mcpserver/check.go`, with the 16-item result budget remeasured. `check-target`'s first report gives the sizes: the bounded part of a block at its largest is about 1,380 bytes by its own hand calculation, a real corpus block measured 271 bytes, and `fixed_version` and `fix_ecosystem` are unbounded.
-5. **CLI pacing,** then **CLI events and watchlists**, each from a brief the collaborator checked and the reviewer reviewed. The next CLI slice also takes the two nits of 450's last round (delivery plan, section 9).
-6. Then: rule tools and commands, MCP write tools, real-host checks and default on, stdio. `mcp-feed-tools`'s first report lists what the write tools can reuse.
+1. **462 and 463: find where each stands before sending anything.** Do not infer it from the branch head moving: the first commit on 462 after `6521b9fb` was `2f3182cd`, a merge of documents only, and the round-2 fixes came later in `03701d0a`. For each pull request, read the reviewer turns after 42: their `turn-NNN.in.md` files name the head each reviewed (they keep the original briefs even if the orchestrator's scratch folder is cleared), and their replies give the findings and the verdict. Read the agent's commits since each reviewed head, ask the agent by name for its last report, count the rounds already spent against the three, and confirm in the diff that the fixes asked for are there. Resume at the first step that is not done, and never repeat a completed review on the same head.
+   A turn counts as finished when `codex-collab status` records it as ended with status OK and its reply holds a verdict. A reply file exists while a turn is still running, and a partial reply can contain a Findings heading, so read the whole reply and the status. If they disagree, reconcile them before spending another round. A turn that ended without a usable reply is a dead round: send the same brief again.
+2. **Each round's fixes.** Send the findings to the pull request's agent by name, with the test budget restated in full. Read the fix diff (the blocker first), then send the next round on the new head. For 462's last round, ask by name for the next instance of the contradiction class, which has produced findings in every round (a listed advisory and a target record, or a record and the item's counts, saying different things).
+3. **Before either merge, integrate.** The two share `internal/apiclient/rules_internal_test.go` (separate functions); only 462 changes the generated artifacts. If the other pull request has landed, have this one's agent merge `origin/dev` first; if this is 462, it regenerates all three spec artifacts (`openapi.json`, `web/src/lib/api/schema.d.ts`, `internal/apiclient/gen/client.gen.go`). Read the resulting diff and wait for every check to pass on the resulting head. The targeted-answer brief requires the regeneration (`check-target-brief.md`, what to do when the list tools land first).
+4. **Landing, the same for both.** Every blocker is resolved before a merge. After round three, a blocker's fix is accepted only when it is the reviewer's own stated correction and the orchestrator has read the fix and its regression test; otherwise hold and tell Sam. A last round that says "land" with small findings permits recorded follow-ups without a new commit. Then: every check passed for the exact head, merge with `--match-head-commit`, the closing comment (every round, its findings, what was run), the audit line. If the pull request reads merged, check the comment and the line separately.
+5. **The `target_id` input of `check_components`,** after both are on `dev`: a small brief or a direct dispatch to an agent that knows `internal/mcpserver/check.go`, with the 16-item result budget remeasured. `check-target`'s first report gives sizes: about 1,380 bytes for the bounded part of a block, by its hand calculation for the identifiers it assumed (an illustration, not a maximum), and 271 bytes for a real corpus block; `fixed_version` and `fix_ecosystem` are unbounded. The reviewer showed the estimate is not a maximum: a valid `target_id` of 256 `<` characters renders as 1,536 UTF-16 units by itself after JSON escaping, and identifiers repeat across the block's ID and up to five records. The slice measures the rendered result in UTF-16 units with maximal escaped identifiers, and decides what happens when a complete target block cannot fit.
+6. **CLI pacing,** then **CLI events and watchlists**, each from a brief the collaborator checked and the reviewer reviewed. The next CLI slice also takes the two nits of 450's last round (delivery plan, section 9).
+7. Then: rule tools and commands, MCP write tools, real-host checks and default on, stdio. `mcp-feed-tools`'s first report lists what the write tools can reuse.
 
 Outside that order, eligible as soon as 462 has landed: the small contract fix, its own pull request (the check handler's comment and `check_time_limit` detail still say "retry, or split"; `ChannelEntry.created_at` and `updated_at` lack `format: date-time`).
 
 ## Decisions and facts since handoff 6
 
-- **The wrapper's acceptance of a `target` block is where 462's review has spent all its findings.** Round 1: a listed advisory of an unknown ID form naming the target could be missing from the block; an unknown enum value let a verdict and a disposition disagree. Round 2: a `too_many_candidates` reason with another status still passed as evaluated; fix and priority members no disposition can have; a record's reason against the reason counts; a null element in `cve_ids`. Each fix closed its instance and the next round found the neighbouring one. Ask the last round for the neighbour by name.
+- **Most of 462's findings concerned contradictions between the target block, the ordinary listing and the item's counts.** Unknown advisory forms remain supported; a listed advisory that names the target through `cve_ids` must appear in the block. The brief's review and both implementation rounds each found a related inconsistency (the other findings were documentation, request nullability and test coverage). Round 1: an empty block was accepted beside a listed advisory of an unknown ID form whose `cve_ids` named the target; an unknown enum value let a verdict and a disposition disagree. Round 2: a `too_many_candidates` reason with another status still passed as evaluated; fix and priority members no disposition can have; a record's reason against the reason counts; a null element in `cve_ids`. Each fix closed its instance and the next round found the neighbouring one. Ask the last round for the neighbour by name.
 - **463's review changed text, not behaviour.** The feed tool's position handling, `caught_up`, projection and size enforcement were verified as built. The findings were about what a caller does when it is stuck: a repeated 429 on a refetch (send a smaller `limit`), a page over the byte limit (smaller `limit`), one event too large to show (read it through REST or report it; never advance past it), and that a change to expanded data alone does not move an event in the feed. The agent wrote "gives the event no new entry" for that last point; round 2 was asked whether any listed change does move an event.
 - **The injectable logger landed in 463 as `ServerDeps.MCPLogger`,** defaulting to `slog.Default()`; `TestMCPHTTP` asserts that its six provoked ERROR records are the only ones. Sam was told of this production change at about 15:15Z and has not answered.
 - **The test-audit session's fix to the MCP transport test (its pull request 455) was on `dev` before both agents branched.**
@@ -127,11 +131,11 @@ Unchanged from handoff 6. Unanswered: who merged 458; 16 check items per MCP cal
    repo   origin/dev — tip d6b1ea27 at 20:32Z; other sessions merge into it continuously
    PR     the twenty-four merged pull requests of this work, the latest being 450, 454 and 458 in scarson/CVErt-Ops — merged as 531cefb9, 829cbb82, 7ea05469, each with a closing comment; 458 was merged at 16:57Z by the owner's account, not by this session
    PR     467 in scarson/CVErt-Ops (this handoff; documentation only; branch docs/agent-access-handoff-7) — opened at 20:33Z; its review sent to the reviewer session at about 20:35Z as turn 47 (reply: turn-047.reply.md), not yet read or applied; do not switch the orchestrator worktree's branch while that turn runs
-   PR     462 in scarson/CVErt-Ops (targeted advisory answer; branch feat/check-target-id) — open, head 6521b9fb; review rounds 1 and 2 done (reviewer turns 43 and 45); round-2 fixes sent to its agent at 20:31Z and not yet pushed; one round left; CI passed on 1e688080, not read for 6521b9fb
-   PR     463 in scarson/CVErt-Ops (three MCP list tools; branch feat/mcp-feed-and-watchlist-tools) — open, head 3fd20c87; round 1 done (turn 44), its fixes pushed; round 2 (turn 46) running at 20:32Z; CI passed on 4d2e48d6, not read for 3fd20c87
-   agent  check-target (worktree agent-ace4ec51266133a16) — applying round-2 fixes since 20:31Z; check by SendMessage to the name, or by the branch head on origin moving past 6521b9fb
-   agent  mcp-feed-tools (worktree agent-a7a5ad14dc6dec78e) — idle at 20:32Z, its round-1 fixes pushed; resume by SendMessage to the name
-   job    Codex session cvert-agent-ux-reviewer (state dir C:\Users\Sam\.local\state\codex-collab\cvert-agent-ux-reviewer) — turn 46 (PR 463 round 2) ended at about 20:34Z, its reply turn-046.reply.md not yet read; turn 47 (this handoff) sent at about 20:35Z; a turn that ended without a reply file holding a Findings block is a dead round, to be sent again with the same brief
+   PR     462 in scarson/CVErt-Ops (targeted advisory answer; branch feat/check-target-id) — open; review rounds 1 and 2 done (reviewer turns 43 and 45); at 20:39Z head 03701d0a holding the round-2 fixes, and the third and last round sent as reviewer turn 48 on that head; CI running on 03701d0a at 20:38Z
+   PR     463 in scarson/CVErt-Ops (three MCP list tools; branch feat/mcp-feed-and-watchlist-tools) — open, head 3fd20c87; rounds 1 and 2 done (turns 44 and 46; round 2: land after fixes F6, F7, with nits F8, F9); those four sent to its agent at about 20:39Z; one round left, on the head it pushes; CI passed 11 of 11 on 3fd20c87
+   agent  check-target (worktree agent-ace4ec51266133a16) — pushed its round-2 fixes as 03701d0a by 20:39Z, then idle; resume by SendMessage to the name
+   agent  mcp-feed-tools (worktree agent-a7a5ad14dc6dec78e) — applying 463's round-2 findings since about 20:39Z; ask it by name for its report
+   job    Codex session cvert-agent-ux-reviewer (state dir C:\Users\Sam\.local\state\codex-collab\cvert-agent-ux-reviewer) — turn 46 (PR 463 round 2) ended at 20:34Z and turn 47 (this handoff) at 20:38Z, both read and acted on; turn 48 (PR 462 round 3) sent at about 20:39Z; a turn is finished when its recorded status is OK and its whole reply gives a verdict (a reply file exists while a turn runs); a turn that ended without a usable reply is a dead round, to be sent again with the same brief from its turn-NNN.in.md
    job    Codex session cvert-agent-ux-collab (state dir beside it) — 11 turns, idle
    job    background tasks — a compaction or restart loses notifications, so read `codex-collab status --name <session>`, the turn reply files and `gh pr view <n> --json headRefOid,statusCheckRollup` rather than waiting
    other  session local_90f959ae-a6bb-4054-ad4f-7a34a90d6e52 (test suite audit) — has the test-file lists of 462 and 463 and a line for every merge through 458; receipt cannot be checked from here
@@ -177,37 +181,52 @@ Unchanged from handoff 6. Unanswered: who merged 458; 16 check items per MCP cal
       its review; apply the findings; merge when every check has passed for
       its exact head; closing comment; audit line. If it reads merged, check
       the comment and the line separately.
-   a. Pull request 463: read turn-046.reply.md. If it says land (with
-      nothing, or with small findings to record), read the round-1 fix diff,
-      confirm every check passed for the exact head, land it, post the
-      closing comment (all rounds, findings, what was run), send the audit
-      line. If it has findings to fix, send them to mcp-feed-tools with the
-      test budget restated in full; then the third and last round.
-   b. Pull request 462: when check-target reports its round-2 fixes (ask it
-      by name if no report arrives), read the fix diff, the blocker first,
-      then run the third and last review round on the new head, asking for
-      the next instance of the contradiction class by name. Every blocker is
-      resolved before a merge; after round three a blocker's fix is accepted
-      only when it is the reviewer's own stated correction and you have read
-      the fix and its regression test, otherwise hold and tell Sam; a last
-      round that says "land" with small findings permits recorded
-      follow-ups. Land on green CI for the exact head.
-   c. Whichever of 462 and 463 lands second merges origin/dev first; if that
-      is 462, its agent regenerates the spec artifacts once more.
-   d. After both are on dev: the target_id input of the check_components
-      tool, with its 16-item budget remeasured.
-   e. CLI pacing, then CLI events and watchlists, each from a brief that the
+   a. Pull requests 462 and 463: before sending any review, find where each
+      stands. Read the reviewer turns after 42 (their turn-NNN.in.md files
+      name the head each reviewed; their replies give findings and verdict),
+      the agent's commits since that head, and the agent's last report (ask
+      it by name). Do not go by the branch head moving alone: a merge of
+      documents can move it without the fixes. Count the rounds spent
+      against the three, confirm in the diff that the fixes asked for are
+      there, resume at the first step not done, and never repeat a completed
+      review on the same head. A turn is finished when codex-collab status
+      records it ended OK and its whole reply gives a verdict; a reply file
+      exists while a turn runs; reconcile any disagreement before spending
+      another round.
+   b. Each round's findings go to that pull request's agent by name, with
+      the test budget restated in full; read the fix diff, the blocker
+      first; then the next round on the new head. For 462's last round, ask
+      by name for the next instance of the contradiction class.
+   c. Before either merge: if the other pull request has landed, have this
+      one's agent merge origin/dev; if this is 462, it regenerates all three
+      spec artifacts. Read the resulting diff and wait for every check to
+      pass on the resulting head.
+   d. Landing, the same for both: every blocker is resolved before a merge;
+      after round three a blocker's fix is accepted only when it is the
+      reviewer's own stated correction and you have read the fix and its
+      regression test, otherwise hold and tell Sam; a last round that says
+      "land" with small findings permits recorded follow-ups. Merge the
+      exact head on green CI with --match-head-commit, then the closing
+      comment (every round, findings, what was run) and the audit line. If
+      a pull request reads merged, check the comment and the line
+      separately.
+   e. After both are on dev: the target_id input of the check_components
+      tool, with its 16-item budget remeasured in UTF-16 units with maximal
+      escaped identifiers.
+   f. CLI pacing, then CLI events and watchlists, each from a brief that the
       collaborator checked and the reviewer reviewed; the next CLI slice also
       takes the two nits of pull request 450's last round (delivery plan,
       section 9).
-   f. Then the delivery plan's section 5, in its order.
+   g. Then the delivery plan's section 5, in its order.
    Outside that order, eligible as soon as 462 has landed: the small
    contract fix, its own pull request.
 ````
 
 ## Review of this handoff
 
-Self-check only, by the perspectives the handoff procedure asks for. No reviewer round was run before this file was committed; the queue's first item is that round.
+One reviewer round, turn 47, on `41a3c944`: land after fixes, seven findings, three must-fix. All are applied. The three must-fix findings: the queue could spend the last round twice, or review a merge that does not contain the fixes, because it went by the branch head moving rather than reconstructing the rounds from the reviewer's input files (handoff 6's recovery rule, now restored); the step that integrates `dev` came after the instruction to land; and 463 had no complete path from its third round to landing. The others: a round is finished by its recorded status and its whole reply, not by a Findings heading; the description of 462's first blocker was wrong (unknown advisory forms are still accepted; the defect was an empty block beside one whose `cve_ids` named the target); the 1,380-byte figure is an estimate, not a maximum; 458's head `74567642` applied a review and was not itself reviewed.
+
+The self-check written before that round, by the perspectives the handoff procedure asks for:
 
 - **A fresh agent with no context:** each pull request has one column that says, step by step, what is done and what is owed; the agents, the Codex sessions and the test-audit session are named with where they live and how to reach them.
 - **Recency bias:** the mid-session items are kept: the unexplained merge of 458, the suspension, the unanswered logger decision, the unexplained timings, what is still owed to the collaborator.

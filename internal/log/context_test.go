@@ -175,6 +175,25 @@ func TestHandler_ContextKeyWrittenOnce(t *testing.T) {
 	assert.Equal(t, "plain", decodeOne(t, plainLastBuf)["user_id"])
 }
 
+// Two members of one inline context group that write the same top-level key, at any
+// depth of nesting, produce that key once, with the later member's value.
+func TestHandler_InlineContextGroupRepeatedKeyWrittenOnce(t *testing.T) {
+	t.Parallel()
+	logger, buf := newCapture()
+	ctx := logpkg.Enrich(context.Background(), "", slog.GroupValue(
+		slog.String("user_id", "first"),
+		slog.Group("", slog.String("user_id", "second")),
+		slog.String("org_id", "org-1"),
+	))
+
+	logger.InfoContext(ctx, "message")
+
+	assert.Equal(t, 1, strings.Count(buf.String(), `"user_id"`), "record %s", buf.String())
+	record := decodeOne(t, buf)
+	assert.Equal(t, "second", record["user_id"])
+	assert.Equal(t, "org-1", record["org_id"])
+}
+
 // slog's handlers write a non-empty attribute with an empty key, so that key counts
 // as the record's own.
 func TestHandler_EmptyKeyAttributeWinsOverContext(t *testing.T) {

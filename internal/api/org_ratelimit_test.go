@@ -154,6 +154,9 @@ func TestOrgRateLimiter_Eviction(t *testing.T) {
 	// Advance past eviction TTL.
 	now = now.Add(evictTTL + time.Second)
 	lim.evictIdle()
+	if _, kept := lim.entries[orgA]; kept {
+		t.Fatal("org A's idle entry was not evicted")
+	}
 
 	// After eviction, org A should get a fresh limiter (full burst).
 	for i := 0; i < 10; i++ {

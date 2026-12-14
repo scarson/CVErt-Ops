@@ -14,6 +14,7 @@ Logs in `C:\Users\Sam\.local\state\cvert-test-audit\2026-12-14\runs\store-data\`
 - Per-file construction sites before and after: 11/11, 11/11, 5/5, 1/1, 6/6, 9/9, 1/1, 9/9, 1/1 (table in the plan, with the grep commands).
 - Break per package, at the transport and without dialing: every `reroute.To(...)` given `""` ("needs a scheme and a host"); failing tests: epss 13, ghsa 10, kev 8, mitre 5, msrc 7, nvd 13, osv 5, redhat 8, ingest 1. Restored with `git checkout --`.
 - `--race --count 3`: PASS for the nine sets.
+- Astra review (turn 21): no findings; it confirmed all 54 targets, the 42 inner transports and the per-file table.
 - `golangci-lint run --allow-parallel-runners ./internal/feed/... ./internal/ingest/...`: 0 issues.
 
 Full suite: not run since `36c52358` (the campaign runs targeted tests).

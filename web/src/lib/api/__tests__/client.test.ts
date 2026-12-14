@@ -883,6 +883,22 @@ describe('network error handling', () => {
     expect(error).toMatchObject({ status: 503, title: 'Network Error' })
   })
 
+  it('lets the org-access middleware forget a request that failed to send', async () => {
+    const { default: client, orgAccessMiddleware } = await import('../client')
+    const onError = vi.spyOn(orgAccessMiddleware, 'onError')
+    const orgID = '11111111-2222-3333-4444-555555555555'
+
+    const { response } = await client.GET('/orgs/{org_id}/watchlists', {
+      baseUrl,
+      fetch: failedFetch,
+      params: { path: { org_id: orgID } },
+    })
+
+    expect(response.status).toBe(503)
+    expect(onError).toHaveBeenCalledOnce()
+    onError.mockRestore()
+  })
+
   it('still rejects when the request was aborted by the caller', async () => {
     const { default: client } = await import('../client')
     const controller = new AbortController()

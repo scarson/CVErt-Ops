@@ -107,7 +107,7 @@ notes and commit messages.
 |---|---|---|---|
 | 1 — Before runs | ✅ Shipped | — (runs only) | `20261214T092859Z-store-u1-before` (8 cases) |
 | 2 — Changes | ✅ Shipped | `fa86e572`, `1db5ae98`, `28571660` | 2026-12-14; `1db5ae98` and `28571660` add the recency check (see Deviations) |
-| 3 — Verification and PR | 🚧 In progress | — | branch `claude/store-setup-errors-clock`; steps 1-5 done |
+| 3 — Verification and PR | 🚧 In progress | — | PR #399 (https://github.com/scarson/CVErt-Ops/pull/399), branch `claude/store-setup-errors-clock`; Astra PR review turns 10 and 11 applied |
 
 ### Deviations
 - Task 2.2: the SCIM backdating is one helper, `backdateSCIMConfig` in `scim_config_test.go`, used by both SCIM tests; the `UpdateSCIMConfig` break test covers it.

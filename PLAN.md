@@ -2293,7 +2293,7 @@ Built (`web/src/router/index.ts`):
 - **Signed in:** create org, CVE search, CVE detail (scores, affected packages and ranges, fix status by distribution (§9.4), source comparison), watchlists and watchlist detail, members, groups, account (password, MFA enrolment and methods)
 - **Site admin:** dashboard, orgs, users, feeds, deliveries, audit log, system
 
-Not built: alert rules (list, builder, event history), notification channels and org delivery log, scheduled reports, saved searches, AI natural-language search and summaries, SSO and SCIM settings, the org audit log, billing. `web/src/views/FeedStatusView.vue` exists but has no route. The NVD attribution notice (§3.2) is not shown.
+Not built: alert rules (list, builder, event history), notification channels and org delivery log, scheduled reports, saved searches, AI natural-language search and summaries, SSO and SCIM settings, the org audit log, billing. The NVD attribution notice (§3.2) is not shown.
 
 ### 20.3 API Design Implications
 

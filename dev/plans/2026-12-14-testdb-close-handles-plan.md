@@ -104,7 +104,7 @@ notes and commit messages.
 <!-- Plan review and Overall are the only lines above the table. New content goes
      in the Deviations / Discoveries subsections below it — never above the table. -->
 
-**Plan review:** ⬜ NOT RUN
+**Plan review:** ✅ COMPLETED 2026-12-14 — 1 round, terminating round independent (Astra, gpt-6.3-astra, `codex-collab` session `cvert-testaudit-infra` turn 16: "executable as written"; its nil-handle guard and per-role diagnostics applied)
 **Overall:** Not started. Branch `claude/test-audit-testdb-close-handles` cut from `origin/dev` after PR #389 merged (`ca012670`).
 
 The phase ships in one PR; its banner becomes ✅ SHIPPED, with the merge SHA, when the PR merges.
@@ -117,7 +117,7 @@ The phase ships in one PR; its banner becomes ✅ SHIPPED, with the merge SHA, w
 - _None yet._
 
 ### Discoveries
-- _None yet._
+- Two `internal/api` background writes can outlast their test's cleanup (plan review turn 16): the API-key last-used update (`internal/api/middleware_auth.go:153-157`, untracked goroutine) and the SCIM audit writer, whose `Flush` the fixture never registers (`internal/api/scim_audit_test.go:65-91`). A late write fails with `closed pool` today and `sql: database is closed` after this unit. Reported to the orchestrator for the api session; not fixed here.
 
 ---
 
@@ -155,21 +155,22 @@ Do NOT: add a `Close` method to `store.Store` (outside this area; the stores' `D
 - Modify: `internal/testutil/postgres_test.go`
 
 1. Baseline: run every top-level test of `internal/testutil` except `TestRyuk_ReapsOrphanedContainers` (list with `go test -list '.*' ./internal/testutil`), label `infra-u4-before`.
-2. Test (red, then green), `TestNewTestDB_ClosesStoreHandlesAtCleanup` (`t.Parallel()`): in a subtest, `db := NewTestDB(t)`, keep `db.DB()` and `db.AppStore.DB()` in outer variables, and `Ping` each once (both succeed, so the handles worked while the test ran). After the subtest returns, `Ping` on each returns an error whose text is exactly `sql: database is closed` (`database/sql`'s unexported `errDBClosed`; not `sql.ErrConnDone`, which belongs to a `*sql.Conn`). Run it: it fails today (the `Ping` after cleanup returns a closed-pool error instead).
+2. Test (red, then green), `TestNewTestDB_ClosesStoreHandlesAtCleanup` (`t.Parallel()` on the parent only): in a subtest, `db := NewTestDB(t)`, keep `db.DB()` and `db.AppStore.DB()` in outer variables, and `Ping` each once (both succeed, so the handles worked while the test ran). If `t.Run` returns false, or either kept handle is nil (a failed setup, or a subtest a `-run` filter skipped), the parent stops with `t.Fatal` before any `Ping`, as `corpus_internal_test.go:70-78` guards its handles. Each handle is checked and reported by its role (superuser, app-role), so a failure names the handle left open. After the subtest returns, `Ping` on each returns an error whose text is exactly `sql: database is closed` (`database/sql`'s unexported `errDBClosed`; not `sql.ErrConnDone`, which belongs to a `*sql.Conn`). Run it: it fails today (the `Ping` after cleanup returns a closed-pool error instead).
 3. Change: in `cloneDB`, after `t.Cleanup(appPool.Close)`, construct the two stores into variables, then register
    ```go
    // Registered after the pool cleanups, so it runs before them (cleanups run
    // last-in first-out). store.New opens a *sql.DB over each pool that closing the
    // pool does not close; each keeps a connection-opener goroutine until Close.
    t.Cleanup(func() {
-   	for _, s := range []*store.Store{superStore, appStore} {
-   		if err := s.DB().Close(); err != nil {
-   			t.Errorf("close test database handle: %v", err)
-   		}
+   	if err := superStore.DB().Close(); err != nil {
+   		t.Errorf("close superuser database handle: %v", err)
+   	}
+   	if err := appStore.DB().Close(); err != nil {
+   		t.Errorf("close app-role database handle: %v", err)
    	}
    })
    ```
-   and return the `TestDB` with those two stores. `NewCorpusDB` gets the fix through `cloneDB`.
+   and return the `TestDB` with those two stores. `NewCorpusDB` gets the fix through `cloneDB`. Update the comment that describes `cloneDB`'s cleanup so it gives the whole sequence: both handles, then the app-role pool, then the superuser pool, then the database drop. The order is a code-review invariant: the test proves the handles are closed, not that they close before the pools.
 4. Run the new test and `TestNewTestDB_IsolatedDatabasesShareOneCluster`, `TestNewTestDB_DropsDatabaseAtCleanup`, `TestNewCorpusDB_DropsDatabaseAtCleanup`, `TestNewCorpusDB_ClonesArePrivate` (green).
 5. Break test (after committing the green change; restore with `git checkout -- internal/testutil/postgres.go`, tree clean before and after): close only the superuser handle; the new test fails on the app-role handle. Quote the failing line.
 6. After-run: the baseline list plus the new test, label `infra-u4-after`; `test-targeted diff-cases --before <baseline> --after <after>`: only the addition.

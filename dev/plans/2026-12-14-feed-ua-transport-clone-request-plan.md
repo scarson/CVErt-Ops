@@ -98,12 +98,12 @@ notes and commit messages.
 <!-- Plan review and Overall are the only lines above the table. New content goes
      in the Deviations / Discoveries subsections below it — never above the table. -->
 
-**Plan review:** ✅ COMPLETED 2026-12-14 — 1 round (Astra turn 024, plan and diff together): one should-fix (Clone deep-copies Trailer) and one wording nit, both applied
+**Plan review:** ✅ COMPLETED 2026-12-14 — 2 rounds (Astra turns 024 and 025): one should-fix (Clone deep-copies Trailer), one plan wording nit and two test nits, all applied; turn 025 had no production findings
 **Overall:** 1/1 phases shipped.
 
 | Phase | Status | Ship SHA(s) | Notes |
 |---|---|---|---|
-| 1 — RoundTrip copies the request before setting the agent | ✅ Shipped | `b124ba3e`, `1bb51c42` | PR to follow |
+| 1 — RoundTrip copies the request before setting the agent | ✅ Shipped | `b124ba3e`, `1bb51c42`, `741aed21` (test nits) | PR to follow |
 
 ### Deviations
 - Step 2: a shallow copy (`WithContext` plus a cloned header map) replaced `req.Clone`, and a second test was added. Astra turn 024 found that `Clone` deep-copies `Trailer`. See Phase 1, step 2.
@@ -113,7 +113,7 @@ notes and commit messages.
 
 ## Phase 1 — RoundTrip copies the request before setting the agent
 
-**Execution Status:** ✅ SHIPPED at `b124ba3e` and `1bb51c42` on 2026-12-14 (PR to dev to follow; merge SHA recorded after merge)
+**Execution Status:** ✅ SHIPPED at `b124ba3e`, `1bb51c42` and `741aed21` (test nits) on 2026-12-14 (PR to dev to follow; merge SHA recorded after merge)
 
 Files: `internal/feed/util.go` (`UserAgentTransport.RoundTrip`) and `internal/feed/util_test.go` (two new tests). The tests go after `TestWrapClientWithUA_Idempotent`, away from the lines PR #474 changed.
 

@@ -20,3 +20,4 @@
 - A break that drops the header-map clone turns both new tests red. It was restored with `git checkout --`.
 - `internal/feed/generic`'s `TestCSAFWalk_SendsProjectUserAgent` (a direct request) and `TestCSAFWalk_RedirectToAnotherHostRefused` (a refused redirect) pass under `-race`.
 - `golangci-lint` is clean.
+- Astra turn 025 found no production issues. Its two test nits are applied: the trailer test sends a chunked body (`ContentLength = -1`), and its capturing transport closes the request body. The test still fails against `req.Clone`.

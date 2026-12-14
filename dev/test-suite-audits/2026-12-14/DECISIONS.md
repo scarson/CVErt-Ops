@@ -10,6 +10,42 @@ Items that the orchestrator and Astra could not agree on, proposed test deletion
 
 > **Standing instruction (Sam, 2026-12-14, about 07:20 UTC).** "I'm heading to bed so do not block on asking me things - collaborate with your collaborators and make sensible decisions and record them for later review." From this point the orchestrator decides the open items below with Astra and marks each "decided by the orchestrator, for Sam's review". Items that the brief reserves for Sam whatever happens stay open: a product-defect fix on a security, tenant-isolation, data-integrity or API-contract path that involves a real trade-off, and anything the orchestrator and Astra cannot agree on.
 
+### Codex turns at once: the orchestrator and Astra disagree on how to count your cap (2026-12-14, open, needs Sam)
+
+**Your rule.** "Keep this campaign to at most eight concurrent agents (Claude sessions plus Codex turns in flight)."
+
+**The disagreement.** The campaign has six Claude sessions. The orchestrator read "in flight" as applying to both, so a session that only waits for its own Codex turn would not count, and allowed four Codex turns at once (decision D7) because the review queue had become the bottleneck. Astra's reading: an idle Claude session is still a Claude session, six plus four is ten, and only you can authorise the other reading. It also found a mechanical fault: checking `codex-collab list` and then starting a turn is not atomic, so several sessions can take the same free slot.
+
+**What is in force.** Astra's reading, because it is the one that cannot exceed what you wrote: two Codex turns at once, reserved atomically (`CAMPAIGN.md` section 5). D7 was in force for about ten minutes, during which four campaign Codex turns ran at once while three Claude sessions were working. To use fewer turns, one plan may cover two or three small fix units.
+
+**Cost.** Each fix unit needs a plan review and up to three PR review rounds, so two slots limit how many PRs can land overnight.
+
+**Needed from Sam.** Whether a session that is only waiting on its own Codex turn counts toward the eight. If it does not, the limit goes to four turns with the same atomic reservation.
+
+### Production changes: Astra's answer and what was decided (2026-12-14, for Sam's review)
+
+You wrote "If your codex collaborator agrees, I approve those two." Astra's answer (orchestrator's Codex session `cvert-testaudit-orch`, turn 2; reply at `C:/Users/Sam/.local/state/codex-collab/cvert-testaudit-orch/turn-002.reply.md`), after reading the production code:
+
+| # | Change | Astra | Outcome |
+|---|---|---|---|
+| 1 | Candidate cap in `internal/alert` as a private `Evaluator` field with a test-only setter | Agrees, with conditions | **Approved under your condition.** Starts when the fan-out-per-event work has merged. The conditions below are acceptance criteria of the PR |
+| 2 | `automemlimit` import in a Linux-only file | Agrees. The library's non-Linux build always returns "cgroups not supported", and the deployment image is Linux | **Approved under your condition.** Assigned |
+| 3 | Logger on `notify.Dispatcher` | No production change: capture the fallback warning where a test means to trigger it, seed a real CVE where it does not | Decided by the orchestrator: no production change |
+| 4 | Logger on `worker.Pool` | Recommends a private field set from `slog.Default()` in `New`, replaced directly by same-package tests, no exported setter; "subject to Sam's authorization" | **Left for you, not started.** It buys quiet test output only (70 lines) and nothing waits on it |
+| 5 | Logger on `secure.EventWriter` | No production change: capture the default log in the writer tests | Decided by the orchestrator: no production change |
+| 6 | Exported dry-run timeout setter in `internal/alert` | Keep the 10-second API test: it proves both routes enforce the production duration, and a setter would lose that | Decided by the orchestrator: no change, the 10.2 s serial test stays |
+
+**Astra's conditions for the cap change**, all adopted:
+
+- `candidateCap = 5000` stays as the production default constant; `New` sets the field and the chunk size from it. A constructor test asserts both equal the literal 5,000 and that the activation page (1,000) fits under the cap.
+- The effective cap is passed explicitly to the package-level query functions (`candidateQuery`, `candidateSelect`, `runCandidateQuery`), for the ordinary and the look-back queries. The overflow warning also reports the cap (`evaluator.go:831-834`).
+- The `keptingest` measurement tests call `candidateQuery` and name `candidateCap` (`kept_ingest_measure_test.go:391,458,615,814`). They are out of the campaign's scope and are not run, but they must still compile: the PR builds them with the tag (`go vet -tags keptingest ./internal/alert`), which runs nothing.
+- The setter rejects non-positive values and sets cap and chunk size together. Activation discards the partial flag, so a small cap must never reach an activation test.
+- A test asserts the SQL limit the query builder produces, because a hard-coded `LIMIT 5001` would survive every small-fixture overflow test.
+- The small-cap tests keep what the 5,000-row tests prove: exactly at the cap succeeds; over it returns partial with no matches and the count at cap plus one and one metric increment; batch and EPSS runs cover one full chunk plus a remainder with every CVE firing once. The chunking loop and the SQL limit are each broken once to show a test fails.
+- Tests that cross the 1,000-row page keep doing so; three rows no longer do. The 5,000-ID parameter-limit test in `internal/alert/dsl/sets_test.go:506-515` is unchanged.
+- The API schema text that states 5,000 (`internal/api/alert_rules.go:840,851`) is unchanged.
+
 ### Three tests that assert only their own fake (2026-12-14, decided by the orchestrator, for Sam's review)
 
 The project `CLAUDE.md` requires that you be warned about tests of mocked behaviour. The `internal/api` inventory found three: `TestDBLockout_CaseInsensitive`, `TestDBLockout_DifferentEmails` and `TestDBLockout_AdminUnlockWorks` (`internal/api/lockout_test.go:158-224`).
@@ -35,7 +71,7 @@ Not in the brief's scope; recorded so you can decide.
 
 **Decision (orchestrator, under the standing instruction).** As recommended. The `store-data` session adds direct `internal/store` tests for the six filtered or paginated methods and the three lockout methods, once its inventory has confirmed the list, as one PR that adds tests and changes none. The other 25 methods and the 23 event types are not done in this campaign; they are listed in `FINDINGS.md` for a coverage pass.
 
-### Production changes that exist only to make tests cheaper or quieter (2026-12-14, open)
+### Production changes that exist only to make tests cheaper or quieter (2026-12-14, the question; outcome in "Production changes: Astra's answer and what was decided" above)
 
 Your brief limits the campaign to tests and test helpers, apart from defect fixes. The alert, notify and worker inventories found five places where the cheapest fix touches production code without changing what it does. None is started. The first is the second-largest saving in the whole suite, so a ruling on it is worth having early; the work it unblocks cannot start anyway until the fan-out-per-event change is on `dev`.
 
@@ -134,7 +170,9 @@ Evidence: `inventory-internal-alert.md` (finding AN-2), `inventory-cmd-cvert-ops
 
 **Made by the orchestrator alone** at about 07:05 UTC, because both Codex slots of the campaign were in use. It goes to Astra with the consolidated findings.
 
-### D7. Up to four campaign Codex turns at once, when the owning session waits idle (2026-12-14)
+### D7. Up to four campaign Codex turns at once, when the owning session waits idle (2026-12-14, withdrawn the same hour)
+
+**Withdrawn.** Astra disagreed with the reading of Sam's cap that this decision rests on, and found the slot check was not atomic. The limit is two turns again, reserved atomically. The disagreement is at the top of this file for Sam ("Codex turns at once"). The text below is kept as the record of what was decided and why.
 
 **Decision.** The convention of two Codex turns at once (D2, "Budget") becomes: fewer than two running, start and keep working; two or three running, start but do nothing else until the turn returns; four running, wait. The rule is in `CAMPAIGN.md` section 5.
 

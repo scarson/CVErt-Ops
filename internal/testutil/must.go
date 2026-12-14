@@ -4,9 +4,13 @@ package testutil
 
 import (
 	"context"
+	"encoding/json"
 	"testing"
 
 	"github.com/google/uuid"
+	"github.com/scarson/cvert-ops/internal/feed"
+	"github.com/scarson/cvert-ops/internal/merge"
+	"github.com/scarson/cvert-ops/internal/store"
 	generated "github.com/scarson/cvert-ops/internal/store/generated"
 )
 
@@ -48,4 +52,73 @@ func (tdb *TestDB) MustGetCVE(t *testing.T, ctx context.Context, cveID string) *
 		t.Fatalf("setup: GetCVE(%q): %v", cveID, err)
 	}
 	return cve
+}
+
+// MustIngest merges one patch from source through the real merge pipeline or
+// fatals the test.
+func (tdb *TestDB) MustIngest(t *testing.T, ctx context.Context, patch feed.CanonicalPatch, source string) {
+	t.Helper()
+	if err := merge.Ingest(ctx, tdb.Store, patch, source); err != nil {
+		t.Fatalf("setup: Ingest(%s, source %s, advisory %s): %v", patch.CVEID, source, patch.SourceID, err)
+	}
+}
+
+// MustCreateOrgMember adds an existing user to an org with the given role or
+// fatals the test.
+func (tdb *TestDB) MustCreateOrgMember(t *testing.T, ctx context.Context, orgID, userID uuid.UUID, role string) {
+	t.Helper()
+	if err := tdb.CreateOrgMember(ctx, orgID, userID, role); err != nil {
+		t.Fatalf("setup: CreateOrgMember(org %s, user %s, %s): %v", orgID, userID, role, err)
+	}
+}
+
+// MustCreateAlertRule creates a draft rule matching critical-severity CVEs or
+// fatals the test.
+func (tdb *TestDB) MustCreateAlertRule(t *testing.T, ctx context.Context, orgID uuid.UUID, name string) *store.AlertRuleRow {
+	t.Helper()
+	r, err := tdb.CreateAlertRule(ctx, orgID, store.CreateAlertRuleParams{
+		Name:       name,
+		Logic:      "and",
+		Conditions: json.RawMessage(`[{"field":"severity","operator":"eq","value":"critical"}]`),
+		Status:     "draft",
+	})
+	if err != nil {
+		t.Fatalf("setup: CreateAlertRule(%q): %v", name, err)
+	}
+	return r
+}
+
+// SetOrgSuspended suspends or unsuspends an org through AdminPatchOrg, the path
+// production takes, or fatals the test.
+func (tdb *TestDB) SetOrgSuspended(t *testing.T, ctx context.Context, orgID uuid.UUID, suspended bool) {
+	t.Helper()
+	if _, err := tdb.AdminPatchOrg(ctx, orgID, store.AdminPatchOrgParams{Suspend: &suspended}); err != nil {
+		t.Fatalf("setup: set org %s suspended=%v: %v", orgID, suspended, err)
+	}
+}
+
+// CountPendingDeliveries counts the pending notification deliveries of one rule
+// on one channel.
+func (tdb *TestDB) CountPendingDeliveries(t *testing.T, ctx context.Context, ruleID, channelID uuid.UUID) int {
+	t.Helper()
+	var count int
+	if err := tdb.DB().QueryRowContext(ctx,
+		`SELECT COUNT(*) FROM notification_deliveries WHERE rule_id=$1 AND channel_id=$2 AND status='pending'`,
+		ruleID, channelID,
+	).Scan(&count); err != nil {
+		t.Fatalf("setup: count pending deliveries: %v", err)
+	}
+	return count
+}
+
+// ReadEncryptionSentinel returns the stored encryption sentinel's bytes.
+func (tdb *TestDB) ReadEncryptionSentinel(t *testing.T, ctx context.Context) []byte {
+	t.Helper()
+	var value []byte
+	if err := tdb.Pool().QueryRow(ctx,
+		"SELECT value FROM system_settings WHERE key = $1", store.EncryptionSentinelSetting,
+	).Scan(&value); err != nil {
+		t.Fatalf("setup: read encryption sentinel: %v", err)
+	}
+	return value
 }

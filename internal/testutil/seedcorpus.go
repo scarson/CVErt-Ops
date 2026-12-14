@@ -5,6 +5,8 @@ package testutil
 import (
 	"context"
 	"encoding/json"
+	"fmt"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -178,10 +180,12 @@ func fetchNVDGolden(t *testing.T, projectRoot string) []feed.CanonicalPatch {
 	t.Cleanup(srv.Close)
 
 	client := &http.Client{
-		Transport: NewURLRewriteTransport("https://services.nvd.nist.gov", srv.URL, http.DefaultTransport),
+		Transport: NewURLRewriteTransport("https://services.nvd.nist.gov", srv.URL, fixtureTransport{}),
 	}
 
-	t.Setenv("NVD_API_KEY", "golden-test-dummy-key")
+	// The fetch makes one request, so the NVD limiter, faster with an API key,
+	// never waits. A key in the environment is read but never sent: fixtureTransport
+	// removes it.
 	adapter := nvd.New(client)
 
 	initialCursor, _ := json.Marshal(nvd.Cursor{
@@ -208,7 +212,7 @@ func fetchMITREGolden(t *testing.T, projectRoot string) []feed.CanonicalPatch {
 	t.Cleanup(srv.Close)
 
 	client := &http.Client{
-		Transport: NewURLRewriteTransport("https://github.com", srv.URL, http.DefaultTransport),
+		Transport: NewURLRewriteTransport("https://github.com", srv.URL, fixtureTransport{}),
 	}
 
 	return fetchAllPatches(t, mitre.New(client), nil)
@@ -229,7 +233,7 @@ func fetchGHSAGolden(t *testing.T, projectRoot string) []feed.CanonicalPatch {
 	t.Cleanup(srv.Close)
 
 	client := &http.Client{
-		Transport: NewURLRewriteTransport("https://api.github.com", srv.URL, http.DefaultTransport),
+		Transport: NewURLRewriteTransport("https://api.github.com", srv.URL, fixtureTransport{}),
 	}
 
 	return fetchAllPatches(t, ghsa.New(client), nil)
@@ -255,7 +259,7 @@ func fetchOSVGolden(t *testing.T, projectRoot string) []feed.CanonicalPatch {
 	t.Cleanup(srv.Close)
 
 	client := &http.Client{
-		Transport: NewURLRewriteTransport("https://osv-vulnerabilities.storage.googleapis.com", srv.URL, http.DefaultTransport),
+		Transport: NewURLRewriteTransport("https://osv-vulnerabilities.storage.googleapis.com", srv.URL, fixtureTransport{}),
 	}
 
 	return fetchAllPatches(t, osv.New(client), nil)
@@ -276,7 +280,7 @@ func fetchKEVGolden(t *testing.T, projectRoot string) []feed.CanonicalPatch {
 	t.Cleanup(srv.Close)
 
 	client := &http.Client{
-		Transport: NewURLRewriteTransport("https://www.cisa.gov", srv.URL, http.DefaultTransport),
+		Transport: NewURLRewriteTransport("https://www.cisa.gov", srv.URL, fixtureTransport{}),
 	}
 
 	return fetchAllPatches(t, kev.New(client), nil)
@@ -333,7 +337,7 @@ func fetchMSRCGolden(t *testing.T, projectRoot string) []feed.CanonicalPatch {
 	t.Cleanup(srv.Close)
 
 	client := &http.Client{
-		Transport: NewURLRewriteTransport("https://msrc.microsoft.com", srv.URL, http.DefaultTransport),
+		Transport: NewURLRewriteTransport("https://msrc.microsoft.com", srv.URL, fixtureTransport{}),
 	}
 
 	return fetchAllPatches(t, msrc.New(client), nil)
@@ -378,7 +382,7 @@ func fetchRedHatGolden(t *testing.T, projectRoot string) []feed.CanonicalPatch {
 	t.Cleanup(srv.Close)
 
 	client := &http.Client{
-		Transport: NewURLRewriteTransport("https://access.redhat.com", srv.URL, http.DefaultTransport),
+		Transport: NewURLRewriteTransport("https://access.redhat.com", srv.URL, fixtureTransport{}),
 	}
 
 	return fetchAllPatches(t, redhat.New(client), nil)
@@ -400,7 +404,7 @@ func applyEPSSGolden(t *testing.T, db *TestDB, projectRoot string) int {
 	t.Cleanup(srv.Close)
 
 	client := &http.Client{
-		Transport: NewURLRewriteTransport("https://epss.empiricalsecurity.com", srv.URL, http.DefaultTransport),
+		Transport: NewURLRewriteTransport("https://epss.empiricalsecurity.com", srv.URL, fixtureTransport{}),
 	}
 
 	adapter := epss.New(client)
@@ -439,4 +443,22 @@ func fetchAllPatches(t *testing.T, adapter feed.Adapter, initialCursor json.RawM
 		cursor = result.NextCursor
 	}
 	return all
+}
+
+// fixtureTransport is the transport under every fixture client this file builds.
+// The adapters read credentials from the environment (the NVD adapter sends
+// NVD_API_KEY in an apiKey header), so it removes that header before a request
+// leaves the process, and it refuses any host but loopback: a URL the rewrite does
+// not match is passed through unchanged, and must fail rather than reach a real
+// upstream.
+type fixtureTransport struct{}
+
+func (fixtureTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	host := req.URL.Hostname()
+	if ip := net.ParseIP(host); host != "localhost" && (ip == nil || !ip.IsLoopback()) {
+		return nil, fmt.Errorf("fixture client refused request to %s: golden fixtures are served on loopback only", host)
+	}
+	req = req.Clone(req.Context())
+	req.Header.Del("apiKey") //nolint:canonicalheader // the NVD adapter sends this exact name
+	return http.DefaultTransport.RoundTrip(req)
 }

@@ -92,7 +92,7 @@ For each category below, state ✅ (no issues), ❌ (issue found), or N/A (not a
 
 - **Regex without SQL prefilter:** Any alert rule using `regex` operator that isn't guarded by at least one SQL-side filter (severity, watchlist, date window, CISA KEV, affected ecosystem)? Regex must be a post-filter on a bounded candidate set.
 
-- **`alert_events` insert without dedup guard:** Any `INSERT INTO alert_events` that doesn't use `ON CONFLICT (org_id, rule_id, cve_id, material_hash) DO NOTHING RETURNING id`? Concurrent workers fire duplicate notifications.
+- **`alert_events` insert without dedup guard:** Any `INSERT INTO alert_events` that doesn't use `ON CONFLICT (org_id, rule_id, cve_id, material_hash) DO UPDATE ... WHERE alert_events.last_match_state = false RETURNING id`, with fan-out only when it returns an ID? Concurrent workers fire duplicate notifications. An insert with `DO NOTHING` followed by a separate reopen `UPDATE` loses the fire when retention deletes the row between them (implementation-pitfalls.md DB-28, cleanup deletes and split upserts).
 
 - **Dry-run path that commits `alert_events`:** Any dry-run code path that doesn't unconditionally ROLLBACK (or use a read-only code path)? A committed dry-run poisons the dedup baseline.
 

@@ -69,7 +69,7 @@ Work through each section. For each item mark **✅ OK**, **❌ FAIL** (with wha
   ```
 - [ ] **Child join tables** (e.g., `group_members`) have a unique constraint preventing duplicate relationships
 - [ ] **JSONB upserts** use `IS DISTINCT FROM` in the `WHERE` clause to avoid TOAST churn on no-op updates
-- [ ] **Dedup-by-insert** tables (e.g., `alert_events`) have a `UNIQUE(...)` constraint enabling `ON CONFLICT DO NOTHING RETURNING id`
+- [ ] **Dedup-by-insert** tables (e.g., `alert_events`) have a `UNIQUE(...)` constraint that the dedup statement's `ON CONFLICT` targets (`alert_events` uses `ON CONFLICT ... DO UPDATE ... WHERE last_match_state = false RETURNING id`)
 
 ---
 

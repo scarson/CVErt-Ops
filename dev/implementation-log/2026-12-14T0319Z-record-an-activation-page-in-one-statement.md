@@ -1,7 +1,7 @@
 # Record an activation page in one statement
 
 > **Date:** 2026-12-14
-> **Commits:** `b970d29d` on `claude/atomic-match-recording`
+> **Commits:** `b970d29d`, `6384b8ef` on `claude/atomic-match-recording`
 > **Plan:** `dev/plans/2026-12-14-atomic-alert-event-recording.md` (Task 3: one statement records an activation page)
 
 ## What was built
@@ -18,7 +18,7 @@
 - **`DISTINCT` over the paired `unnest` calls** — `ON CONFLICT DO UPDATE` refuses to affect one row twice in a statement, and a page can repeat a pair. The existing repeated-pair case in `TestRecordActivationAlertEvents_MatchesPerEventPath` covers it.
 - **`ORDER BY cve_id, material_hash`** — row locks are taken in a fixed order. Writers of one org already serialize on the feed lock, so this matters only against retention, which skips locked rows.
 - **Reopen time is `statement_timestamp()`**, matching `RecordAlertEvent`. No existing test compares an activation reopen's `last_fired_at` with a clock reading.
-- **The new test inlines its goroutine harness** — `startRecordMatch` in `internal/store/alert_rule_test.go` runs `RecordAlertEvent` and returns an ID, so the page write uses the same pattern (30-second deadline, cleanup that rolls back the retention transaction and waits for the call) with a count result.
+- **The test runs the page write with `startHeldCall`** — the generic helper in `internal/store/alert_rule_test.go` that `startRecordMatch` also uses: it runs the call in a goroutine with a 30-second deadline, and its cleanup rolls back the retention transaction and waits for the call. Here the result is a count rather than an ID.
 - **The test's CVE is ingested with `ingestPatch`** — the page skips a pair whose CVE has no `cves` row, which would skip it before it could wait on the event.
 
 ## Gotchas discovered

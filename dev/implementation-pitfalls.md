@@ -25,7 +25,7 @@ This document serves three audiences. Start here, then go directly to the sectio
 | § | Section | You're working on... | Entries | Checklist |
 |---|---------|---------------------|---------|-----------|
 | 1 | [Feed Adapters & Data Ingestion](#1-feed-adapters--data-ingestion) | Feed adapters, streaming, ZIP, cursors, aliases | FEED-1 – FEED-27 | §1.C |
-| 2 | [Database & Query Patterns](#2-database--query-patterns) | Store methods, migrations, SQL, RLS, transaction helpers | DB-1 – DB-27 | §2.C |
+| 2 | [Database & Query Patterns](#2-database--query-patterns) | Store methods, migrations, SQL, RLS, transaction helpers | DB-1 – DB-28 | §2.C |
 | 3 | [Authentication & Security](#3-authentication--security) | Auth, OAuth, JWT, API keys, MFA, lockout, secrets | AUTH-1 – AUTH-26 | §3.C |
 | 4 | [API Design & HTTP](#4-api-design--http) | HTTP handlers, middleware, pagination, validation | API-1 – API-17 | §4.C |
 | 5 | [Notification & Alert Evaluation](#5-notification--alert-evaluation) | Alerts, delivery, webhooks, fan-out, debounce | NOTIFY-1 – NOTIFY-25 | §5.C |
@@ -952,6 +952,24 @@ On the candidate paths the `OR`-ed range and name terms cost planning time inste
 
 ---
 
+### DB-28: A Cleanup Delete or a Split Upsert Loses a Row a Concurrent Writer Changed
+
+**The Flaw:** Two statement shapes let retention lose a returning alert match.
+1. **Eligibility only in the candidate CTE.** `CleanupAlertEvents` picked expired events in a CTE and ran `DELETE FROM alert_events ae USING doomed WHERE ae.id = doomed.id`. The age test was only in the CTE. Under READ COMMITTED, when the `DELETE` reaches a row that another transaction updated and committed after the statement's snapshot, PostgreSQL re-checks the `DELETE`'s own conditions on the new row version; it does not re-run the CTE. The only condition left was the ID join, so a resolved event reopened in that interval, with a `last_fired_at` after the cutoff, was deleted.
+2. **Insert-or-update split into two statements.** The evaluator recorded a match as `INSERT ... ON CONFLICT DO NOTHING` and then, when the event already existed, an `UPDATE ... WHERE last_match_state = false` that reopened it. `DO NOTHING` takes no lock on the existing row, so retention could delete it between the two statements, and the `UPDATE` then matched nothing. Running both statements in one transaction does not help: nothing holds the row between them.
+
+**Status: FIXED — `CleanupAlertEvents` locks its candidates in the CTE with `FOR UPDATE SKIP LOCKED` (`internal/store/queries/retention.sql`). `RecordAlertEvent` (one match) and `RecordActivationAlertEvents` (a page) record matches with one `INSERT ... ON CONFLICT ... DO UPDATE ... WHERE alert_events.last_match_state = false` statement each (`internal/store/queries/alert_rules.sql`).**
+
+**Why It Matters:** The fire is lost without an error: no event is recorded and nothing is notified until the CVE is evaluated again, which for a rule whose only conditions are on EPSS can be a long time. Both races need a delete and a writer to meet on one row within milliseconds, so tests that do not force the interleaving never see them. The tests in `internal/store/retention_test.go` and `internal/store/alert_rule_test.go` force it: one transaction holds the row lock, and `TestDB.WaitForLockWait` (`internal/testutil/lockwait.go`) waits until the other statement is blocked on it.
+
+**The Fix:**
+- **Cleanup `DELETE ... USING` a candidate CTE:** either lock the candidates in the CTE with `FOR UPDATE SKIP LOCKED`, or repeat every eligibility condition on the outer `DELETE`. With the lock, a row another transaction holds is skipped by this batch (a later batch or run deletes it if it is still eligible), and a row updated and committed after the snapshot is re-read when the CTE locks it and fails the eligibility test on its new version. Retention then never waits on a writer's row lock. `CleanupAlertEvents` uses the lock. Repeating the conditions makes the `DELETE`'s re-check on the new row version apply them: `CleanupNotificationDeliveries` repeats `status NOT IN ('pending', 'processing')`, so a delivery retried to `pending` after the CTE read it is kept.
+- **Insert-or-update:** use one `INSERT ... ON CONFLICT (...) DO UPDATE SET ... WHERE <update condition> RETURNING id`. `DO UPDATE` locks the conflicting row; if another transaction deletes it, the statement waits for that transaction and then inserts. Over a set of rows, de-duplicate the input (`SELECT DISTINCT`), because `DO UPDATE` cannot affect one row twice in a statement, and `ORDER BY` the conflict key so row locks are taken in a fixed order.
+
+**The Lesson:** Under READ COMMITTED, a statement that meets a row changed after its snapshot re-checks only that statement's own conditions on the new row version, never a CTE's or an earlier statement's. Every condition that makes a row eligible for a delete or update must be in the statement that writes the row, or enforced by a lock that statement holds. A CTE-only eligibility test is safe only when no statement can move a qualifying row back out of eligibility (a timestamp that is never updated, a terminal status); check that before copying the shape to another table. `ON CONFLICT DO NOTHING` followed by a second statement is check-then-act with no lock between the steps.
+
+---
+
 ### Review Checklist
 
 Use this checklist when reviewing store methods, migrations, or SQL queries.
@@ -970,6 +988,8 @@ Use this checklist when reviewing store methods, migrations, or SQL queries.
 - [ ] **EPSS advisory lock:** EPSS two-statement pattern acquires the same per-CVE advisory lock as the merge pipeline (DB-8)?
 - [ ] **Bounded btree keys:** Does every btree index over feed-supplied text index a bounded form (digest, `left(...)`, or a length cap at parse time), so one long value cannot fail a merge (DB-26)?
 - [ ] **DSL predicate shape:** Was each new alert-rule or search predicate explained against one candidate CVE and against the whole corpus, with positive conditions as uncorrelated sets carrying the candidate IDs, `OR`-ed range predicates rather than joins to `unnest()` when there are no candidate IDs, bound arrays when there are, and negative conditions as `NOT EXISTS` (DB-27)?
+- [ ] **Cleanup delete re-check:** Does every `DELETE ... USING` a candidate CTE either lock the candidates in the CTE (`FOR UPDATE SKIP LOCKED`) or repeat the CTE's eligibility conditions on the outer `DELETE`, unless no statement can move a qualifying row back out of eligibility (DB-28)?
+- [ ] **One-statement upsert:** Is every insert-or-update of a row that another transaction can delete written as one `INSERT ... ON CONFLICT ... DO UPDATE`, never `ON CONFLICT DO NOTHING` followed by a separate `UPDATE` (DB-28)?
 
 ---
 
@@ -2071,7 +2091,7 @@ wg.Wait()
 
 Concurrent evaluators (realtime triggered by CVE upsert, batch evaluator running on schedule) can both evaluate the same CVE against the same rule at the same time. Without a constraint, both INSERT into `alert_events`, producing duplicate alert entries and duplicate notification fan-outs.
 
-**Fix:** `UNIQUE(org_id, rule_id, cve_id, material_hash)` on `alert_events`. All inserts use `ON CONFLICT DO NOTHING RETURNING id`. Fan-out only fires when the `RETURNING` clause actually returns a row (meaning the insert succeeded, not a conflict). This makes concurrent evaluation idempotent — the second evaluator's insert is a no-op.
+**Fix:** `UNIQUE(org_id, rule_id, cve_id, material_hash)` on `alert_events`. `RecordAlertEvent` records a match in one statement: `ON CONFLICT (org_id, rule_id, cve_id, material_hash) DO UPDATE ... WHERE alert_events.last_match_state = false RETURNING id`. `RecordActivationAlertEvents` runs the same upsert over a page and returns the count of events it inserted or reopened. Fan-out only fires when the `RETURNING` clause returns a row, meaning the statement inserted a new event or reopened a resolved one. An open event at the key is left unchanged and returns no row. This makes concurrent evaluation idempotent — only one evaluator inserts or reopens the event, and the others' statements are no-ops. Do not split it into `ON CONFLICT DO NOTHING` followed by a reopen `UPDATE`: a concurrent delete between the two loses the fire (DB-28, cleanup deletes and split upserts).
 
 ---
 
@@ -2126,7 +2146,7 @@ When a webhook endpoint goes down, all deliveries targeting it fail and are sche
 
 **Why It Matters:** The alert is silently lost: no error, no partial run, and the cursor moves on. It happens whenever the database clock lags the app clock (the likely cause of an intermittent `TestEvaluatorEPSS` failure against Docker Desktop, in which every subtest that expected a match after the first run found none), and with no skew at all when a writer transaction straddles the evaluator's scan.
 
-**The Fix:** Start each scan `cursorRescanWindow` (2 minutes) behind the stored cursor (`internal/alert/evaluator.go`, `evaluateBatchPath`). Re-evaluating a CVE is idempotent: `alert_events` inserts are `ON CONFLICT DO NOTHING` and fan-out runs only for newly inserted events. Taking the cursor from the database clock would not help: it does not cover commit lag, and the batch path's timestamps come from the Go clock.
+**The Fix:** Start each scan `cursorRescanWindow` (2 minutes) behind the stored cursor (`internal/alert/evaluator.go`, `evaluateBatchPath`). Re-evaluating a CVE is idempotent: recording a match (`ON CONFLICT ... DO UPDATE ... WHERE alert_events.last_match_state = false RETURNING id`) leaves an open event unchanged, and fan-out runs only for events the statement inserted or reopened (NOTIFY-14, alert_events dedup). Taking the cursor from the database clock would not help: it does not cover commit lag, and the batch path's timestamps come from the Go clock.
 
 **The Lesson:** A timestamp cursor is safe only if every row is stamped by the same clock that sets the cursor and becomes visible before any later cursor is taken. When either fails, scan with an overlap and make re-processing idempotent. FEED-14 applies the same rule to NVD sync.
 
@@ -2207,7 +2227,7 @@ When a webhook endpoint goes down, all deliveries targeting it fail and are sche
 - [ ] Notification channels soft-deleted (`deleted_at` column), not hard-deleted?
 - [ ] Retry delay uses full jitter to prevent thundering herd?
 - [ ] Dry-run evaluation does NOT persist to `alert_events` (read-only path or explicit ROLLBACK)?
-- [ ] `alert_events` UNIQUE on `(org_id, rule_id, cve_id, material_hash)` with `ON CONFLICT DO NOTHING RETURNING id`?
+- [ ] `alert_events` UNIQUE on `(org_id, rule_id, cve_id, material_hash)`, and every match recorded by one `ON CONFLICT ... DO UPDATE ... WHERE alert_events.last_match_state = false RETURNING id` statement, with fan-out only when it returns an ID (NOTIFY-14, DB-28)?
 - [ ] Channel deletion pre-flight: DELETE /channels/{id} returns 409 if active alert rules reference the channel (NOTIFY-7)?
 - [ ] Timestamp-cursor scans start a re-scan window behind the stored cursor, and re-processing a row in that window is idempotent (NOTIFY-20)?
 - [ ] Digest scans start a re-scan window behind `last_run_at`, take the next cursor before the query, and leave out CVE versions already sent (NOTIFY-21)?
@@ -2219,6 +2239,7 @@ When a webhook endpoint goes down, all deliveries targeting it fail and are sche
 - DB transaction during external I/O: see testing-pitfalls.md §8
 - Fan-out delivery testing: see testing-pitfalls.md §14
 - Channel config validated by the API and read by delivery through one shared parser: see API-14
+- Alert events recorded by one upsert, and retention locking its candidates so a reopened event is not deleted: see DB-28
 
 ---
 
@@ -3016,6 +3037,7 @@ These findings were predictive. Many proved accurate when implementation began; 
 | 2026-11-15 | Review during the encoding/json/v2 migration (Red Hat CVSS parsing) | Feeds (FEED-25) | Empirical — Red Hat and generic adapters could emit NaN/±Inf scores, which fail `merge.Ingest` and stop the feed run |
 | 2026-12-10 | Vendor CSAF presets design review (`dev/plans/2026-12-10-vendor-csaf-feed-presets-design.md`) | Feeds (FEED-26, FEED-27) | Empirical — a shared CSAF tracking ID as source ID would have moved rows between CVEs; every captured vendor document names note kinds in `category`, which the parser did not read |
 | 2026-12-12 | Cisco CSAF preset | Feeds (FEED-27 updated) | Empirical — captured Cisco documents put no description note on any vulnerability, and the description fallback to the document summary had to enter the content hash |
+| 2026-12-14 | Atomic alert event recording (`dev/plans/2026-12-14-atomic-alert-event-recording.md`) | Database (DB-28), Notification (NOTIFY-14, NOTIFY-20 updated) | Empirical — retention could delete a just-reopened alert event, and a match recorded as an insert then a reopen lost the fire to a delete between them; both reproduced with forced lock interleavings |
 
 ## A.3 Meta-Observations on the Review Process
 
@@ -3056,13 +3078,13 @@ All pitfalls by domain, with entry count and key themes. For detailed status per
 | Section | Entries | Key Themes |
 |---------|---------|------------|
 | §1 Feed Adapters | FEED-1 – FEED-27 | Streaming JSON (Token/More), ZIP temp-file bridging, timestamp parsing, null bytes, alias PK resolution, NVD rate limits/cursors, one-page-per-Fetch, response body drain, range dedupe and withdrawal semantics, upstream JSON kept on v1 `encoding/json`, non-finite scores dropped, one source ID per CVE, CSAF note `category` |
-| §2 Database & Query | DB-1 – DB-27 | EPSS two-statement pattern + advisory locks, FTS isolation, RLS dual-layer (org_id + SET LOCAL), transaction helper selection, IS DISTINCT FROM guards, CREATE INDEX CONCURRENTLY, soft-delete partial indexes, ANY() arrays, nullable zero-value, bounded btree keys over feed text |
+| §2 Database & Query | DB-1 – DB-28 | EPSS two-statement pattern + advisory locks, FTS isolation, RLS dual-layer (org_id + SET LOCAL), transaction helper selection, IS DISTINCT FROM guards, CREATE INDEX CONCURRENTLY, soft-delete partial indexes, ANY() arrays, nullable zero-value, bounded btree keys over feed text, cleanup deletes and upserts safe against a concurrent writer |
 | §3 Auth & Security | AUTH-1 – AUTH-26 | JWT WithValidMethods, argon2 semaphore (non-blocking), refresh JTI + theft detection, OAuth state/nonce, API keys (opaque + sha256), webhook HMAC + redirect SSRF, identity by provider_user_id, atomic token consumption, security code dedup, enumeration-safe error paths, in-memory state eviction/normalization |
 | §4 API & HTTP | API-1 – API-17 | WithoutCancel for background goroutines, PATCH pointer types, RequestSize + Slowloris timeouts, keyset pagination composite cursor, pgx SimpleProtocol, unique constraint → 409, PATCH/POST validation parity, API contract consistency, admin dynamic resource discovery, commit-order polling cursor, fresh context for in-process dispatch, one decoder for a value validated and used in different places, validator and decoder agreeing on member names (security: API-15), `UnmarshalJSONFrom` for v2 strictness, `omitzero` + `nullable:"false"` |
 | §5 Notification & Alert | NOTIFY-1 – NOTIFY-25 | Activation scan (silent + async + paginated + zombie sweep), EPSS separate evaluator, dry-run isolation, rejected CVE filter, webhook delivery (3-phase + timeout + MaxConnsPerHost + body drain), fan-out (WaitGroup + per-channel continue), debounce, soft-delete channels, retry jitter, evaluator cursor re-scan window, digest re-scan window with sent-version list, digest total count beyond the row limit, digest claim held for the whole run, alert debounce index over open batches only |
 | §6 Architecture & Ops | ARCH-1 – ARCH-48 | RLS deployment config, timezone/automemlimit/SimpleProtocol imports, migration locks, DST-safe scheduling, connection pool sizing, statement timeout, rate limiter eviction, feature flag enforcement points, infrastructure-consumer connection, silent error suppression, config constant invariants, goroutine lifecycle (WithoutCancel + join + semaphore + timeout), stable bytes for hash inputs (v1 marshal, RFC 8785, v2 map order) |
 
-**Total: ~167 pitfall entries across 6 domains.**
+**Total: ~168 pitfall entries across 6 domains.**
 
 ---
 

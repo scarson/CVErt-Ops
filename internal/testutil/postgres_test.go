@@ -98,7 +98,9 @@ func TestNewTestDB_ClosesStoreHandlesAtCleanup(t *testing.T) {
 	ctx := context.Background()
 
 	var handles = map[string]*sql.DB{}
+	started := false
 	ran := t.Run("owner", func(t *testing.T) {
+		started = true
 		db := NewTestDB(t)
 		handles["superuser"], handles["app-role"] = db.DB(), db.AppStore.DB()
 		for role, h := range handles {
@@ -107,6 +109,9 @@ func TestNewTestDB_ClosesStoreHandlesAtCleanup(t *testing.T) {
 			}
 		}
 	})
+	if !started {
+		return // a -run filter excluded the owner subtest; there is nothing to check
+	}
 	if !ran || handles["superuser"] == nil || handles["app-role"] == nil {
 		t.Fatal("the owner subtest did not run to the end; nothing to check")
 	}

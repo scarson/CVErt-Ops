@@ -171,8 +171,9 @@ func sharedCluster(t *testing.T) *cluster {
 }
 
 // cloneDB creates a database from template on c, opens the superuser and
-// app-role pools on it, and registers its cleanup: pools closed, then the
-// database dropped WITH (FORCE).
+// app-role pools and stores on it, and registers its cleanup: both stores'
+// *sql.DB handles closed, the app-role pool, then the superuser pool closed,
+// then the database dropped WITH (FORCE).
 func cloneDB(t *testing.T, c *cluster, template string) *TestDB {
 	t.Helper()
 	ctx := context.Background()

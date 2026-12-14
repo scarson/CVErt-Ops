@@ -114,7 +114,7 @@ The phase ships in one PR; its banner becomes ✅ SHIPPED, with the merge SHA, w
 | 1 — Close both handles at cleanup | 🚧 Committed, PR open | `c6caf3b5` | red then green; break test red; after-run 76 cases, only additions |
 
 ### Deviations
-- _None yet._
+- Task 1.1 step 2: the test returns quietly when a `-run` filter excluded its `owner` subtest (`t.Run` returns true then); the plan's guard would have failed that run. PR review turn 17.
 
 ### Discoveries
 - Two `internal/api` background writes can outlast their test's cleanup (plan review turn 16): the API-key last-used update (`internal/api/middleware_auth.go:153-157`, untracked goroutine) and the SCIM audit writer, whose `Flush` the fixture never registers (`internal/api/scim_audit_test.go:65-91`). A late write fails with `closed pool` today and `sql: database is closed` after this unit. Reported to the orchestrator for the api session; not fixed here.

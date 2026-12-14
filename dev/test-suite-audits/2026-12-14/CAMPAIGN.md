@@ -1,0 +1,120 @@
+# Test-suite audit campaign, 2026-12-14: rules for every session
+
+This file is the working agreement for the audit of the tests in the default run (`go test ./...` and the Vitest suite in `web/`), the fix plans, and the fix PRs to `dev`. The orchestrator session ("Test suite audit and performance plan") owns it and may change it during the campaign. Child sessions read the live copy in the orchestrator's worktree at the start of each phase:
+
+`C:\Users\Sam\Code\CVErt-Ops\.claude\worktrees\beautiful-cannon-c521e3\dev\test-suite-audits\2026-12-14\CAMPAIGN.md`
+
+The copy that lands on `dev` is the record of what the rules were.
+
+## 1. What Sam asked for
+
+An audit ranked by cost, then fixes, for:
+
+1. **Performance.** Where wall-clock time goes per package and per test: container start, per-test template clones and pool creation, `testutil.SeedCorpus` where a hand-crafted `CanonicalPatch` or shared seeded state would do, tests that are serial and need not be (`t.Setenv`, `testutil.CaptureDefaultLog`), sleeps and polling on real timers, extra containers (SMTP, the Compose test in `docker/`), the size and split of `internal/api`, CI shard balance, the cost of `-race` in CI, and anything that makes a targeted run slower than needed.
+2. **Inefficiency and redundancy.** Tests that duplicate another test's inputs and assertions. Tests that assert only what their own fake returned. Repeated arrange code that a table or a builder in `internal/testutil` would remove. Table cases written as copies of one function.
+3. **Inconsistency.** Several fakes doing one job in different ways (HTTP servers, LLM clients, OIDC providers, mail sinks). Mixed assertion styles for the same kind of test. Fakes whose responses differ from the real upstream or from our own API. Tests that live in a package other than the one whose behaviour they verify (store behaviour tested only through the HTTP stack).
+4. **Missing shared helpers.** Helpers copied between packages instead of living in `internal/testutil`, and helpers that exist there and are not used. The same question for setup shared between Vitest spec files.
+
+## 2. Scope
+
+In scope: every Go test in the default build of the root module (`go list ./...`, 45 packages), including `internal/testutil`, `migrations`, `docker` and `dev/cmd/capture-feeds`, and the Vitest suite (`cd web && npm run test:unit`).
+
+Out of scope, do not run and do not change:
+
+- The `keptingest` build-tag tests in `internal/alert` (`kept_ingest_*_test.go`). They read the kept full-ingest database. Its Docker volume `cvert-check-ingest-pgdata` is kept data and never scratch.
+- `dev/prototypes/` (the DBSC prototype, a separate Go module that `go list ./...` does not include).
+- Production code. A test problem that turns out to be a product defect is recorded and fixed in a separate PR under TDD (section 9).
+
+Golden-file tests (`internal/feed/<adapter>/golden_test.go`) are in scope for performance and consistency and are never deleted or skipped. Captured upstream responses under `testdata` are never hand-edited.
+
+## 3. Areas and owners
+
+Each child session owns one area for the audit and for the later fixes. A session changes only files in its own area. The area table is in `README.md` in this directory.
+
+`internal/testutil` has one owner, the `infra` session. Any other session that needs a new or changed helper there writes the request into its findings (what the helper does, the call sites it replaces, with counts) and the orchestrator assigns it to `infra`. Package sessions adopt a new helper only after the PR that adds it is on `origin/dev`.
+
+Files changed by another session's open PR to `dev` belong to that session until the PR merges. Check with `gh pr list --base dev --state open --json number,title,files` before you start a fix unit.
+
+## 4. Test-run discipline. Read this twice.
+
+Docker Desktop is shared by every session on this host and fails under load (the engine answers every request with a 500, or the testcontainers reaper fails to start). Every DB-backed test binary starts a Postgres container.
+
+- **Baseline timings come from the orchestrator's logs.** One timed `go test -json` run per package, one package at a time, done once. Read those logs (section 6). Do not measure a package again.
+- **Run only the named tests you need**, with the campaign's runner (section 5): the specific test functions, not the file and not the package. A whole DB-backed package "to be safe" is what turns several agents into Docker contention, timing noise and reruns. A whole-package run needs the orchestrator's agreement in advance.
+- **No rerun without a relevant change.** Read the saved log instead. Do not rerun after a docs-only or comment-only edit.
+- **Never call `go test` directly on a DB-backed package.** The runner takes one of two host-wide slots first, which keeps the campaign at two DB-backed runs at once.
+- **Environment failures are not test failures.** A run that fails at container setup with a reaper or engine error is reported by the runner as `ENV_FAIL`. Rerun that one invocation once. If it fails again, stop DB-backed runs and tell the orchestrator. Do not run `docker desktop restart`. Only the orchestrator does that, after checking with the other sessions.
+- **Timing on this host is noisy.** Prefer comparisons taken from the same run. Record what else was running. Do not report a slow run as a regression without a second data point.
+- A change to `internal/testutil` affects every package that imports it. The `infra` session runs the tests that use the changed helper, and the orchestrator's wave check covers the rest.
+
+## 5. The runner
+
+`test-targeted` (path and usage in `README.md`, section "Tools"). Use it for every Go and Vitest run in this campaign. Pass `--db yes` for any test that starts a container by another route than `NewTestDB` (`testutil.NewTestSMTP`, `docker/compose_test.go`, `internal/api/smoke_test.go`), so that it takes a slot too.
+
+Codex turns share a budget as well: Sam capped the campaign at eight agents at once, counting Claude sessions and Codex turns in flight. Before you start a Codex turn, run `codex-collab list`. If two `cvert-testaudit-*` sessions are already running a turn, do other work and try again later. It runs exactly the named tests with `go test -json` or Vitest's JSON reporter, saves the log, reports `STATUS: PASS | FAIL | ENV_FAIL | NOT_FOUND | BUILD_FAIL | LOCK_TIMEOUT | TIMEOUT`, and has `cases`, `diff-cases` and `timings` subcommands over saved logs.
+
+## 6. Shared files outside the repository
+
+`C:\Users\Sam\.local\state\cvert-test-audit\2026-12-14\`
+
+- `baseline\`: the orchestrator's `go test -json` log per package, the Vitest JSON report, and `timings.md`. Read-only for children.
+- `codex\`: Codex brief and message files.
+- `runs\<area>\`: pass this as `--log-dir` so your logs are kept where the orchestrator can read them.
+
+## 7. A fix must not weaken the suite
+
+For every fix PR, the PR body carries:
+
+1. **The test-case set before and after, by name and by status.** `go test -list` shows only top-level tests. Take the case set from the `-json` log of a run of the affected tests before the change and after it (`test-targeted cases --status`, `test-targeted diff-cases`). Compare the terminal status of each case too: a case that passed before and is skipped after is a removed case. A run that selected nothing, or a truncated log, proves nothing. Every removed or renamed case is accounted for in a rename map, one line per case. A case folded into a table keeps a named `t.Run` subtest so that it stays visible in the log. For Vitest use the JSON report of the affected spec files (file plus full test title).
+   Names do not show everything. A loop over rows inside one test, without `t.Run`, can lose a row and keep its name (`internal/store/check_test.go:172-178` checks two floors under one name). When a changed test has such a loop, the PR body states the rows before and after. Subtest names generated from data (`internal/feed/generic/golden_test.go:126-135`) must come out the same.
+2. **A break test** for every new shared helper and every consolidated table: break the code under test once, watch the test go red, restore with `git checkout -- <file>`. Quote the failing output line.
+3. **Before-and-after timing** for a performance fix, from the same host state where possible (run the affected tests before and after within minutes of each other).
+
+Deleting or merging tests is conservative:
+
+- Fold duplicates into a table that keeps every case.
+- Delete a test only when it is provably identical to another (same inputs, same assertions, same code path). Even then, list it in the findings as a proposed deletion. The orchestrator records every deletion in `DECISIONS.md` for Sam before it merges.
+- A test that asserts nothing but its own fake is not deleted or rewritten by a child. Report it. Sam must be told about each one.
+- Never delete or skip a test because it fails.
+
+Test names are cited in `dev/testing-pitfalls.md`, `dev/implementation-pitfalls.md`, `CLAUDE.md`, `PLAN.md`, the bug-hunt and coverage reports under `dev/`, handoffs and code comments. Search for a name before you rename, move or remove the test, and update the living documents. Do not rewrite old `dev/implementation-log/` entries. A rename of an `internal/api` or `internal/store` test can move it between the CI shards (`^Test[A-I]` and `^Test[J-Z]` in `.github/workflows/ci.yml`): say so in the PR body when it does.
+
+## 8. Phases
+
+**A. Inventory.** One file per package (or per group of small packages) in this directory, named `inventory-<package-slug>.md`. Template in `README.md`. Every count has the command that produced it next to it, so a reader can run it again. Static analysis plus the baseline logs. No new timing runs.
+
+**B. Findings.** In the same inventory file, a findings table. Each finding has: an ID (`<AREA>-<n>`), category (performance, cannot-fail, duplicate, inconsistency, helper, placement), what it costs (seconds of wall-clock per run from the baseline log; or the number of tests that cannot fail; or the number of duplicated lines), evidence (`file:line`, test names), the proposed fix, the files the fix touches, and the risk. Rank by cost. The orchestrator consolidates all areas into `FINDINGS.md` and assigns fix units.
+
+**C. Fix plans.** One plan per PR-sized unit, written with the `superpowers-plus:writing-plans-enhanced` skill into `dev/plans/`, reviewed by the owning session's Astra collaborator. Units do not overlap in files.
+
+**D. Fixes.** One PR to `dev` per unit, from a branch cut from current `origin/dev`. The orchestrator merges a PR as soon as it meets every criterion in section 10.
+
+## 9. Product defects found on the way
+
+Record the defect in your findings with a failing test or a precise reproduction. Do not fix it inside a test PR. The orchestrator decides: an unambiguous, safe correctness fix gets its own PR under TDD and the standard review, and is listed in `DECISIONS.md`. A fix on a security, tenant-isolation, data-integrity or public-API-contract path that involves a real decision is flagged to Sam and not merged.
+
+## 10. PR criteria
+
+A PR to `dev` is ready to merge when all of these hold, and its body shows each one:
+
+- Targeted tests pass (runner status lines and log paths).
+- Test-case set accounted for (section 7).
+- Break test shown, where section 7 requires one.
+- Astra review: at most three rounds in the session's own Codex session, valid findings fixed before each resend. A round counts only if Codex finished normally and returned findings. A dead round is relaunched and not counted. The review may be skipped when Astra already reviewed that exact work during the session, and the PR body says so.
+- `golangci-lint run --allow-parallel-runners <touched packages>` is clean. For `web/`: `npm run lint` and `npm run type-check`.
+- Each commit has its entry in `dev/implementation-log/` (naming rules in `dev/implementation-log/README.md`).
+- The PR touches only files in the session's area, and no file in another session's open PR.
+
+`.github/workflows/ci.yml` runs only for `main`, so a PR to `dev` gets no checks. These local runs are the only gate. Nobody in this campaign opens or pushes to a `dev` to `main` PR.
+
+## 11. Working conventions
+
+- **Worktree setup.** A new worktree has no `web/dist`, and `internal/api`, `cmd/cvert-ops` and `web` then fail to build with `pattern all:dist: no matching files found`. From the worktree root: `cp -r ../../../web/dist web/dist`.
+- **Bring the branch up to date first:** `git fetch origin`, then `git merge origin/dev`.
+- **Git and shell.** One plain git command per Bash call. No `for` loops, heredocs or chained commands that include git. Write scripts with the Write tool and run the file. `C:\Users\Sam\.claude\CLAUDE.md` has the details.
+- **Project rules apply in full:** `CLAUDE.md` at the repository root. ABOUTME lines, no temporal comments, match surrounding style, no `//nolint` without a reason, never skip a hook.
+- **Astra collaborator.** Each session has a persistent `codex-collab` session on `gpt-6.3-astra` at high effort (`/c/Users/Sam/.local/share/toolsmith/tools/bin/codex-collab --help`). Consult it at every meaningful decision and for plan and PR review. Phrase briefs as correctness and regression review. Tell it not to run DB-backed tests or Docker. One Codex turn in flight per session at most, and run it as a background task.
+- **No further Claude agents.** A child session starts no sessions, subagents or workflows, except the toolsmith (`subagent_type: "toolsmith:toolsmith"`) when it needs a helper tool.
+- **Reporting.** End a phase by ending your turn with a short report: what is done, where the files are, what is blocked, what you need decided. The orchestrator answers with the next instruction. Do not wait inside a turn for the orchestrator.
+- **Journal.** Record insights in the private journal as you go.
+- **Papercuts.** Friction that cost more than a few minutes goes in `C:\Users\Sam\Code\sandbox\papercuts.md`, one appended line.

@@ -358,7 +358,7 @@ func getStoredUser(t *testing.T, ctx context.Context, s callerSetup, id uuid.UUI
 // and returns the response without IDs.
 func fetchMe(t *testing.T, ctx context.Context, s callerSetup, token string, userID uuid.UUID, wantOrgID string) meSnapshot {
 	t.Helper()
-	resp := s.srv.do(t, token, http.MethodGet, "/api/v1/auth/me", "")
+	resp := doAuthed(t, ctx, s.srv.ts, token, http.MethodGet, "/api/v1/auth/me", "")
 	defer resp.Body.Close() //nolint:errcheck,gosec // G104
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("%s: /auth/me for %s: got %d, want 200", s.side, userID, resp.StatusCode)

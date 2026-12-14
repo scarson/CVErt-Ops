@@ -8,13 +8,13 @@ import (
 	"database/sql"
 	"net/http"
 	"net/http/httptest"
-	"strings"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
 
 	"github.com/scarson/cvert-ops/internal/auth"
+	logpkg "github.com/scarson/cvert-ops/internal/log"
 	"github.com/scarson/cvert-ops/internal/testutil"
 )
 
@@ -246,8 +246,8 @@ func TestRequireSiteAdmin_NoAuth_401(t *testing.T) {
 // TestRequireSiteAdmin_UnknownUser_500 replaces the default logger, so it does not
 // run in parallel.
 func TestRequireSiteAdmin_UnknownUser_500(t *testing.T) {
-	// Capture expected error log to keep test output pristine.
-	buf := testutil.CaptureDefaultLog(t, testutil.TextLog, nil)
+	// Capture the expected error log, as JSON so the test can select its own record.
+	logs := testutil.CaptureDefaultLog(t, testutil.JSONLog, nil)
 
 	db := testutil.NewTestDB(t)
 
@@ -257,6 +257,9 @@ func TestRequireSiteAdmin_UnknownUser_500(t *testing.T) {
 	// Manually inject ctxUserID with a non-existent user, then RequireSiteAdmin.
 	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		ctx := context.WithValue(r.Context(), ctxUserID, fakeUserID)
+		// The request ID marks this request's records, so a record another test's
+		// leftover goroutine writes cannot satisfy the assertions below.
+		ctx = logpkg.Enrich(ctx, "request_id", t.Name())
 		srv.RequireSiteAdmin()(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 			w.WriteHeader(http.StatusOK)
 		})).ServeHTTP(w, r.WithContext(ctx))
@@ -274,7 +277,18 @@ func TestRequireSiteAdmin_UnknownUser_500(t *testing.T) {
 	if resp.StatusCode != http.StatusInternalServerError {
 		t.Errorf("unknown user: got %d, want 500", resp.StatusCode)
 	}
-	if !strings.Contains(buf.String(), "check site admin") {
-		t.Errorf("expected 'check site admin' in log output, got: %s", buf.String())
+	records := logs.JSONRecords(t, "request_id", t.Name())
+	if len(records) != 1 {
+		t.Fatalf("log records for this request = %v, want exactly one", records)
+	}
+	record := records[0]
+	if record["level"] != "ERROR" {
+		t.Errorf("record level = %v, want ERROR", record["level"])
+	}
+	if record["msg"] != "check site admin" {
+		t.Errorf("record msg = %v, want %q", record["msg"], "check site admin")
+	}
+	if record["user_id"] != fakeUserID.String() {
+		t.Errorf("record user_id = %v, want %s", record["user_id"], fakeUserID)
 	}
 }

@@ -64,6 +64,10 @@ func newSCIMAuditTestEnv(t *testing.T) *scimAuditTestEnv {
 
 	ew := secure.NewEventWriter(db.Store)
 	aw := audit.NewWriter(db.Store, slog.Default())
+	// The writer logs in goroutines. Cleanups run last-registered first, so this flush
+	// runs after the server and listener cleanups registered below and before the
+	// database's, registered earlier by NewTestDB: no audit write outlives the database.
+	t.Cleanup(aw.Flush)
 
 	cfg := &config.Config{ //nolint:exhaustruct,gosec // test: only relevant fields set; G101 false positive
 		JWTSecret: "scim-audit-test-secret-32bytes-m",

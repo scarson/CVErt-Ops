@@ -1,5 +1,6 @@
 // ABOUTME: Tests for the badge variant chosen for a feed fetch log status.
 // ABOUTME: A partial run is a normal backfill slice, so it must not render as an error.
+// @vitest-environment node
 
 import { describe, it, expect } from 'vitest'
 import { feedLogBadgeVariant } from '@/lib/feedLogStatus'

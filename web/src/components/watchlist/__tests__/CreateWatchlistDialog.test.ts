@@ -6,15 +6,13 @@ import { mount, flushPromises, VueWrapper } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 import { useAuthStore } from '@/stores/auth'
 import CreateWatchlistDialog from '@/components/watchlist/CreateWatchlistDialog.vue'
+import { clickTestId, findTestId, getInput, setInputValue } from '@/__tests__/dom'
+import { makeWatchlist } from '@/__tests__/fixtures'
 
-vi.mock('vue-router', () => ({
+vi.mock('vue-router', async () => ({
   useRoute: vi.fn<() => unknown>(() => ({ params: {} })),
   useRouter: vi.fn<() => unknown>(() => ({ push: vi.fn<(...args: unknown[]) => unknown>() })),
-  RouterLink: {
-    name: 'RouterLink',
-    props: ['to'],
-    template: '<a :href="to"><slot /></a>',
-  },
+  RouterLink: (await import('@/__tests__/stubs')).RouterLinkAnchor,
 }))
 
 const mockPOST = vi.fn<(...args: unknown[]) => unknown>()
@@ -30,16 +28,14 @@ vi.mock('@/lib/api/client', () => ({
 
 const TEST_ORG_ID = '00000000-0000-0000-0000-000000000001'
 
-function makeWatchlistEntry(overrides: Record<string, unknown> = {}) {
-  return {
-    id: 'wl-001',
+function makeWatchlistEntry(overrides: Parameters<typeof makeWatchlist>[0] = {}) {
+  return makeWatchlist({
     name: 'My Watchlist',
     description: 'Test description',
     item_count: 0,
-    created_at: '2025-01-01T00:00:00Z',
     updated_at: '2025-01-01T00:00:00Z',
     ...overrides,
-  }
+  })
 }
 
 function mockCreateSuccess(entry = makeWatchlistEntry()) {
@@ -59,36 +55,16 @@ function mockCreateConflict() {
 function mockCreateForbidden() {
   mockPOST.mockResolvedValueOnce({
     data: undefined,
-    error: { status: 403, detail: 'tier limit: max watchlists reached' },
+    error: {
+      type: 'urn:cvert:error:tier-limit',
+      status: 403,
+      detail: 'watchlist limit reached for current tier',
+    },
   })
 }
 
 // Dialog content renders inside a portal (teleported to body).
 // We mount with attachTo: document.body and query the document for elements.
-function findTestId(id: string): HTMLElement | null {
-  return document.querySelector(`[data-testid="${id}"]`)
-}
-
-function getInput(testId: string): HTMLInputElement {
-  return findTestId(testId) as HTMLInputElement
-}
-
-async function setInputValue(testId: string, value: string) {
-  const input = getInput(testId)
-  // Trigger native input event so v-model picks it up
-  const nativeInputValueSetter = Object.getOwnPropertyDescriptor(
-    HTMLInputElement.prototype,
-    'value',
-  )?.set
-  nativeInputValueSetter?.call(input, value)
-  input.dispatchEvent(new Event('input', { bubbles: true }))
-}
-
-async function clickTestId(testId: string) {
-  const el = findTestId(testId)
-  el?.click()
-}
-
 let wrapper: VueWrapper
 
 async function mountDialog(open = true) {
@@ -215,7 +191,57 @@ describe('CreateWatchlistDialog', () => {
     await flushPromises()
 
     const errorEl = findTestId('create-error')
-    expect(errorEl?.textContent).toContain('max watchlists reached')
+    expect(errorEl?.textContent).toContain('watchlist limit reached')
+  })
+
+  it('shows the validation message on 422', async () => {
+    // The server names each problem in errors[]; detail only says that validation failed.
+    mockPOST.mockResolvedValueOnce({
+      data: undefined,
+      error: {
+        title: 'Unprocessable Entity',
+        status: 422,
+        detail: 'validation failed',
+        errors: [{ message: 'name is required', location: 'body.name' }],
+      },
+    })
+
+    await mountDialog()
+    await flushPromises()
+    await setInputValue('watchlist-name-input', 'Prod')
+    await flushPromises()
+
+    await clickTestId('create-watchlist-btn')
+    await flushPromises()
+
+    expect(findTestId('create-error')?.textContent?.trim()).toBe('name is required')
+  })
+
+  it.each([
+    {
+      name: 'a 400 carries a decoder message',
+      error: {
+        status: 400,
+        detail: 'invalid request body',
+        errors: [{ message: 'invalid JSON: jsontext: unexpected EOF', location: 'body' }],
+      },
+    },
+    {
+      name: 'a 422 carries no message',
+      error: { status: 422, detail: 'validation failed', errors: [] },
+    },
+  ])('shows the detail when $name', async ({ error }) => {
+    mockPOST.mockResolvedValueOnce({ data: undefined, error })
+
+    await mountDialog()
+    await flushPromises()
+    await setInputValue('watchlist-name-input', 'Prod')
+    await flushPromises()
+
+    await clickTestId('create-watchlist-btn')
+    await flushPromises()
+
+    expect(findTestId('create-error')?.textContent?.trim()).toBe(error.detail)
   })
 
   it('emits created event on success', async () => {

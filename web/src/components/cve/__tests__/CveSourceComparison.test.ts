@@ -8,14 +8,10 @@ import CveSourceComparison from '@/components/cve/CveSourceComparison.vue'
 
 type CVESourceResponse = components['schemas']['CVESourceResponse']
 
-vi.mock('vue-router', () => ({
+vi.mock('vue-router', async () => ({
   useRoute: vi.fn<() => unknown>(() => ({ query: {} })),
   useRouter: vi.fn<() => unknown>(() => ({ push: vi.fn<(...args: unknown[]) => unknown>() })),
-  RouterLink: {
-    name: 'RouterLink',
-    props: ['to'],
-    template: '<a :href="to"><slot /></a>',
-  },
+  RouterLink: (await import('@/__tests__/stubs')).RouterLinkAnchor,
 }))
 
 function makeSource(overrides: Partial<CVESourceResponse> = {}): CVESourceResponse {

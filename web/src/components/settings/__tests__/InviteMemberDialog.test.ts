@@ -6,15 +6,13 @@ import { mount, flushPromises, VueWrapper } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 import { useAuthStore } from '@/stores/auth'
 import InviteMemberDialog from '@/components/settings/InviteMemberDialog.vue'
+import { clickTestId, findTestId, getInput, setInputValue } from '@/__tests__/dom'
+import { makeInvitation } from '@/__tests__/fixtures'
 
-vi.mock('vue-router', () => ({
+vi.mock('vue-router', async () => ({
   useRoute: vi.fn<() => unknown>(() => ({ params: {} })),
   useRouter: vi.fn<() => unknown>(() => ({ push: vi.fn<(...args: unknown[]) => unknown>() })),
-  RouterLink: {
-    name: 'RouterLink',
-    props: ['to'],
-    template: '<a :href="to"><slot /></a>',
-  },
+  RouterLink: (await import('@/__tests__/stubs')).RouterLinkAnchor,
 }))
 
 const mockPOST = vi.fn<(...args: unknown[]) => unknown>()
@@ -30,15 +28,8 @@ vi.mock('@/lib/api/client', () => ({
 
 const TEST_ORG_ID = '00000000-0000-0000-0000-000000000001'
 
-function makeInvitationEntry(overrides: Record<string, unknown> = {}) {
-  return {
-    id: 'inv-001',
-    email: 'newuser@example.com',
-    role: 'member',
-    expires_at: '2025-01-08T00:00:00Z',
-    created_at: '2025-01-01T00:00:00Z',
-    ...overrides,
-  }
+function makeInvitationEntry(overrides: Parameters<typeof makeInvitation>[0] = {}) {
+  return makeInvitation({ email: 'newuser@example.com', ...overrides })
 }
 
 function mockInviteSuccess(entry = makeInvitationEntry()) {
@@ -46,30 +37,6 @@ function mockInviteSuccess(entry = makeInvitationEntry()) {
     data: entry,
     error: undefined,
   })
-}
-
-// Dialog content renders inside a portal (teleported to body).
-function findTestId(id: string): HTMLElement | null {
-  return document.querySelector(`[data-testid="${id}"]`)
-}
-
-function getInput(testId: string): HTMLInputElement {
-  return findTestId(testId) as HTMLInputElement
-}
-
-async function setInputValue(testId: string, value: string) {
-  const input = getInput(testId)
-  const nativeInputValueSetter = Object.getOwnPropertyDescriptor(
-    HTMLInputElement.prototype,
-    'value',
-  )?.set
-  nativeInputValueSetter?.call(input, value)
-  input.dispatchEvent(new Event('input', { bubbles: true }))
-}
-
-async function clickTestId(testId: string) {
-  const el = findTestId(testId)
-  el?.click()
 }
 
 let wrapper: VueWrapper

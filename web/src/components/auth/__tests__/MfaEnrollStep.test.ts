@@ -1,12 +1,15 @@
 // ABOUTME: Tests for the mandatory MFA enrollment step shown during sign-in.
 // ABOUTME: Covers recovery code hand-off, completing sign-in, session expiry, and cancel.
 
-import { describe, it, expect, beforeEach, vi } from 'vitest'
-import { mount, flushPromises } from '@vue/test-utils'
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
+import { mount, flushPromises, enableAutoUnmount } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
-import { defineComponent, h } from 'vue'
 import { useAuthStore } from '@/stores/auth'
+// Stands in for MfaEnrollment so the step's hand-off logic is tested in isolation.
+import { MfaEnrollmentStub } from '@/__tests__/stubs'
 import MfaEnrollStep from '../MfaEnrollStep.vue'
+
+enableAutoUnmount(afterEach)
 
 vi.mock('@/lib/api/client', () => ({
   default: {
@@ -14,16 +17,6 @@ vi.mock('@/lib/api/client', () => ({
     POST: vi.fn<(...args: unknown[]) => unknown>(),
   },
 }))
-
-// Stand-in for MfaEnrollment so the step's hand-off logic is tested in isolation.
-const MfaEnrollmentStub = defineComponent({
-  name: 'MfaEnrollment',
-  props: { enrolledMethods: { type: Array, required: true } },
-  emits: ['enrolled', 'session-expired'],
-  setup() {
-    return () => h('div', { 'data-testid': 'mfa-enrollment' })
-  },
-})
 
 async function mountStep() {
   const auth = useAuthStore()

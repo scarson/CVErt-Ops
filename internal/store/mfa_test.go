@@ -526,18 +526,26 @@ func TestRecoveryCode_ConcurrentConsumption(t *testing.T) {
 	barrier := make(chan struct{})
 	var wg sync.WaitGroup
 	results := make([]bool, 2)
+	errs := make([]error, 2)
 
 	for i := 0; i < 2; i++ {
 		wg.Add(1)
 		go func(idx int) {
 			defer wg.Done()
 			<-barrier
-			ok, _, _ := s.VerifyRecoveryCode(ctx, user.ID, code)
-			results[idx] = ok
+			ok, _, err := s.VerifyRecoveryCode(ctx, user.ID, code)
+			results[idx], errs[idx] = ok, err
 		}(i)
 	}
 	close(barrier)
 	wg.Wait()
+
+	// The losing call finds no unused code and returns false without an error.
+	for i, err := range errs {
+		if err != nil {
+			t.Errorf("concurrent consumption: call %d error: %v", i, err)
+		}
+	}
 
 	// Exactly one should succeed.
 	if results[0] == results[1] {

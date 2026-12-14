@@ -1,5 +1,6 @@
 // ABOUTME: Tests for shared utility functions.
 // ABOUTME: Covers safeHref URL sanitization for XSS prevention.
+// @vitest-environment node
 
 import { describe, it, expect } from 'vitest'
 import { safeHref } from '../utils'

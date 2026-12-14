@@ -5,6 +5,7 @@ import { describe, it, expect, beforeEach, vi } from 'vitest'
 import { mount } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 import { useAuthStore } from '@/stores/auth'
+import { makeOrg, makeUser } from '@/__tests__/fixtures'
 
 vi.mock('@/lib/api/client', () => ({
   default: {
@@ -17,15 +18,11 @@ import OrgSuspendedBanner from '@/components/OrgSuspendedBanner.vue'
 
 function seed(suspended: boolean) {
   const auth = useAuthStore()
-  auth.user = {
-    user_id: 'u1',
+  auth.user = makeUser({
     email: 'sam@example.com',
     display_name: 'Sam Carter',
-    is_site_admin: false,
-    force_password_reset: false,
-    has_password: true,
-    orgs: [{ org_id: 'org-1', name: 'Acme Corp', role: 'owner', suspended }],
-  }
+    orgs: [makeOrg({ name: 'Acme Corp', role: 'owner', suspended })],
+  })
   auth.setActiveOrg('org-1')
 }
 

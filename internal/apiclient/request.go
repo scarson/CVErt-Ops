@@ -142,6 +142,9 @@ func run[T any](c *Client, exec *Execution, op Operation, call callFunc, validat
 		return nil, err
 	}
 	res := &Result[T]{Status: resp.status, RequestID: resp.requestID, Raw: resp.body, Retried: meta.retried}
+	if _, empty := any(res.Value).(NoContent); empty {
+		return res, nil
+	}
 	if err := json.Unmarshal(resp.body, &res.Value); err != nil {
 		return nil, &DecodeError{Operation: op, Status: resp.status, RequestID: resp.requestID, Err: err, raw: resp.body}
 	}

@@ -32,6 +32,10 @@ func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { retu
 func handlerTransport(h http.Handler) http.RoundTripper {
 	return roundTripFunc(func(r *http.Request) (*http.Response, error) {
 		rec := httptest.NewRecorder()
+		if r.Body == nil {
+			// A server-side request always has a body; a client-side GET has none.
+			r.Body = http.NoBody
+		}
 		h.ServeHTTP(rec, r)
 		resp := rec.Result()
 		resp.Request = r

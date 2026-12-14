@@ -178,6 +178,7 @@ In production only Caddy publishes host ports, so everything else goes through y
 | Variable | Default | Description |
 |----------|---------|-------------|
 | `COOKIE_SECURE` | `false` | Set `true` in production (HTTPS) |
+| `DBSC_ENABLED` | `true` | DBSC (device-bound sessions in Chrome and Edge) is active when this is true and `COOKIE_SECURE` is true. Setting it to false stops new registrations; sessions already bound keep renewing. Keep `COOKIE_SECURE` true while DBSC is in use: a bound session's instructions tell Chrome its cookie is `Secure`, so after `COOKIE_SECURE` is switched off Chrome treats the cookie the server then sets as missing. |
 | `LOCKOUT_THRESHOLD` | `5` | Failed login attempts before lockout |
 | `LOCKOUT_DURATION` | `15m` | Account lockout duration |
 | `CORS_ALLOWED_ORIGINS` | (none) | Comma-separated allowed origins |

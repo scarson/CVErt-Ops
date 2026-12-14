@@ -238,6 +238,8 @@ func TestBrowserSessionSchema(t *testing.T) {
 			"ended_at", "$3", "browser_sessions_end_complete"},
 		{"session with an unknown end reason",
 			"ended_at, end_reason", "$3, 'expired'", "browser_sessions_end_reason_check"},
+		{"session ended for an invalid proof, which ends no session",
+			"ended_at, end_reason", "$3, 'invalid_proof'", "browser_sessions_end_reason_check"},
 		{"session with an unknown key algorithm",
 			"dbsc_public_key, dbsc_alg, dbsc_registered_at", `'{"kty":"EC"}', 'HS256', $3`, "browser_sessions_dbsc_alg_check"},
 	}
@@ -1143,10 +1145,13 @@ func mustOffer(t *testing.T, ctx context.Context, db *testutil.TestDB, sessionID
 }
 
 // registerParams builds a registration with challenge of the ES256 key jwk at now,
-// with a fresh advance refresh challenge.
-func registerParams(challenge string, jwk []byte, now time.Time) store.RegisterDBSCKeyParams {
+// presenting the refresh token refreshJTI, with no access cookie and a fresh
+// advance refresh challenge.
+func registerParams(challenge string, refreshJTI uuid.UUID, jwk []byte, now time.Time) store.RegisterDBSCKeyParams {
 	return store.RegisterDBSCKeyParams{
 		Challenge:     challenge,
+		RefreshJTI:    refreshJTI,
+		RefreshGrace:  testGrace,
 		PublicKeyJWK:  jwk,
 		Alg:           "ES256",
 		Now:           now,
@@ -1154,6 +1159,32 @@ func registerParams(challenge string, jwk []byte, now time.Time) store.RegisterD
 		NextChallenge: newChallenge(),
 		NextTTL:       testRefreshChallengeTTL,
 	}
+}
+
+// sessionRefreshJTI returns the JTI of the session's one unused refresh token,
+// failing the test unless it has exactly one.
+func sessionRefreshJTI(t *testing.T, ctx context.Context, db *testutil.TestDB, sessionID uuid.UUID) uuid.UUID {
+	t.Helper()
+	rows, err := db.DB().QueryContext(ctx, `SELECT jti FROM refresh_tokens WHERE session_id = $1 AND used_at IS NULL`, sessionID)
+	if err != nil {
+		t.Fatalf("read unused refresh tokens: %v", err)
+	}
+	defer rows.Close() //nolint:errcheck // read-only rows
+	var jtis []uuid.UUID
+	for rows.Next() {
+		var jti uuid.UUID
+		if err := rows.Scan(&jti); err != nil {
+			t.Fatalf("scan refresh token: %v", err)
+		}
+		jtis = append(jtis, jti)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("read unused refresh tokens: %v", err)
+	}
+	if len(jtis) != 1 {
+		t.Fatalf("session %v has %d unused refresh tokens, want 1", sessionID, len(jtis))
+	}
+	return jtis[0]
 }
 
 // mustRegister runs RegisterDBSCKey and fails the test on an error or a result other than want.
@@ -1175,7 +1206,7 @@ func mustRegister(t *testing.T, ctx context.Context, db *testutil.TestDB, p stor
 func registerSession(t *testing.T, ctx context.Context, db *testutil.TestDB, sessionID uuid.UUID, now time.Time) (jwk []byte, refreshChallenge string) {
 	t.Helper()
 	jwk = testP256JWK(t)
-	p := registerParams(mustOffer(t, ctx, db, sessionID, now), jwk, now)
+	p := registerParams(mustOffer(t, ctx, db, sessionID, now), sessionRefreshJTI(t, ctx, db, sessionID), jwk, now)
 	mustRegister(t, ctx, db, p, store.DBSCAccepted)
 	return jwk, p.NextChallenge
 }
@@ -1515,7 +1546,7 @@ func TestOfferDBSCRegistration_LapseBoundary(t *testing.T) {
 			sessionID, _ := createSessionWithToken(t, ctx, s, user.ID, t0.Add(-time.Hour))
 			jwk := testP256JWK(t)
 			first := mustOffer(t, ctx, s, sessionID, t0.Add(-time.Minute))
-			mustRegister(t, ctx, s, registerParams(first, jwk, t0), store.DBSCAccepted)
+			mustRegister(t, ctx, s, registerParams(first, sessionRefreshJTI(t, ctx, s, sessionID), jwk, t0), store.DBSCAccepted)
 
 			again := newChallenge()
 			if got := offer(t, ctx, s, sessionID, again, t0.Add(c.after)); got != c.want {
@@ -1551,7 +1582,7 @@ func TestRegisterDBSCKey_Accepted(t *testing.T) {
 	challenge := mustOffer(t, ctx, s, sessionID, offered)
 
 	jwk := testP256JWK(t)
-	p := registerParams(challenge, jwk, offered.Add(time.Second))
+	p := registerParams(challenge, sessionRefreshJTI(t, ctx, s, sessionID), jwk, offered.Add(time.Second))
 	res := mustRegister(t, ctx, s, p, store.DBSCAccepted)
 	if res.SessionID != sessionID || res.User.ID != user.ID {
 		t.Errorf("result = %+v, want session %v of user %v", res, sessionID, user.ID)
@@ -1586,10 +1617,10 @@ func TestRegisterDBSCKey_ChallengeRefused(t *testing.T) {
 	t.Run("presented again after success", func(t *testing.T) {
 		sessionID, _ := createSessionWithToken(t, ctx, s, user.ID, t0.Add(-time.Hour))
 		challenge := mustOffer(t, ctx, s, sessionID, t0)
-		mustRegister(t, ctx, s, registerParams(challenge, testP256JWK(t), t0), store.DBSCAccepted)
+		mustRegister(t, ctx, s, registerParams(challenge, sessionRefreshJTI(t, ctx, s, sessionID), testP256JWK(t), t0), store.DBSCAccepted)
 		before := snapshotSession(t, ctx, s, sessionID)
 
-		p := registerParams(challenge, testP256JWK(t), t0.Add(time.Second))
+		p := registerParams(challenge, sessionRefreshJTI(t, ctx, s, sessionID), testP256JWK(t), t0.Add(time.Second))
 		mustRegister(t, ctx, s, p, store.DBSCChallengeInvalid)
 		requireSessionUnchanged(t, ctx, s, sessionID, before)
 		requireChallengeAbsent(t, ctx, s, p.NextChallenge)
@@ -1600,7 +1631,7 @@ func TestRegisterDBSCKey_ChallengeRefused(t *testing.T) {
 		challenge := mustOffer(t, ctx, s, sessionID, t0)
 		before := snapshotSession(t, ctx, s, sessionID)
 
-		p := registerParams(challenge, testP256JWK(t), t0.Add(testRegistrationTTL))
+		p := registerParams(challenge, sessionRefreshJTI(t, ctx, s, sessionID), testP256JWK(t), t0.Add(testRegistrationTTL))
 		mustRegister(t, ctx, s, p, store.DBSCChallengeInvalid)
 		requireSessionUnchanged(t, ctx, s, sessionID, before)
 		requireChallengeAbsent(t, ctx, s, p.NextChallenge)
@@ -1609,7 +1640,7 @@ func TestRegisterDBSCKey_ChallengeRefused(t *testing.T) {
 	t.Run("just before expiry", func(t *testing.T) {
 		sessionID, _ := createSessionWithToken(t, ctx, s, user.ID, t0.Add(-time.Hour))
 		challenge := mustOffer(t, ctx, s, sessionID, t0)
-		mustRegister(t, ctx, s, registerParams(challenge, testP256JWK(t), t0.Add(testRegistrationTTL-time.Microsecond)), store.DBSCAccepted)
+		mustRegister(t, ctx, s, registerParams(challenge, sessionRefreshJTI(t, ctx, s, sessionID), testP256JWK(t), t0.Add(testRegistrationTTL-time.Microsecond)), store.DBSCAccepted)
 	})
 
 	t.Run("refresh challenge", func(t *testing.T) {
@@ -1617,14 +1648,14 @@ func TestRegisterDBSCKey_ChallengeRefused(t *testing.T) {
 		challenge := insertChallenge(t, ctx, s, sessionID, "refresh", t0, testRefreshChallengeTTL)
 		before := snapshotSession(t, ctx, s, sessionID)
 
-		p := registerParams(challenge, testP256JWK(t), t0.Add(time.Second))
+		p := registerParams(challenge, sessionRefreshJTI(t, ctx, s, sessionID), testP256JWK(t), t0.Add(time.Second))
 		mustRegister(t, ctx, s, p, store.DBSCChallengeInvalid)
 		requireSessionUnchanged(t, ctx, s, sessionID, before)
 		requireChallengeAbsent(t, ctx, s, p.NextChallenge)
 	})
 
 	t.Run("unknown challenge", func(t *testing.T) {
-		p := registerParams(newChallenge(), testP256JWK(t), t0)
+		p := registerParams(newChallenge(), uuid.New(), testP256JWK(t), t0)
 		mustRegister(t, ctx, s, p, store.DBSCChallengeInvalid)
 		requireChallengeAbsent(t, ctx, s, p.NextChallenge)
 	})
@@ -1645,7 +1676,7 @@ func TestRegisterDBSCKey_SessionNotLive(t *testing.T) {
 		markSessionEnded(t, ctx, s, sessionID, now.Add(-time.Second))
 		before := snapshotSession(t, ctx, s, sessionID)
 
-		p := registerParams(challenge, testP256JWK(t), now)
+		p := registerParams(challenge, sessionRefreshJTI(t, ctx, s, sessionID), testP256JWK(t), now)
 		mustRegister(t, ctx, s, p, store.DBSCSessionEnded)
 		requireSessionUnchanged(t, ctx, s, sessionID, before)
 		requireChallengeAbsent(t, ctx, s, p.NextChallenge)
@@ -1656,7 +1687,7 @@ func TestRegisterDBSCKey_SessionNotLive(t *testing.T) {
 		challenge := mustOffer(t, ctx, s, sessionID, now.Add(-time.Minute))
 		before := snapshotSession(t, ctx, s, sessionID)
 
-		p := registerParams(challenge, testP256JWK(t), now)
+		p := registerParams(challenge, sessionRefreshJTI(t, ctx, s, sessionID), testP256JWK(t), now)
 		mustRegister(t, ctx, s, p, store.DBSCSessionEnded)
 		requireSessionUnchanged(t, ctx, s, sessionID, before)
 		requireChallengeAbsent(t, ctx, s, p.NextChallenge)
@@ -1679,7 +1710,7 @@ func TestRegisterDBSCKey_AlreadyRegistered(t *testing.T) {
 		challenge := insertChallenge(t, ctx, s, sessionID, "registration", t0.Add(time.Minute), testRegistrationTTL)
 		before := snapshotSession(t, ctx, s, sessionID)
 
-		p := registerParams(challenge, testP256JWK(t), t0.Add(2*time.Minute))
+		p := registerParams(challenge, sessionRefreshJTI(t, ctx, s, sessionID), testP256JWK(t), t0.Add(2*time.Minute))
 		mustRegister(t, ctx, s, p, store.DBSCAlreadyRegistered)
 		requireSessionUnchanged(t, ctx, s, sessionID, before)
 		requireChallengeAbsent(t, ctx, s, p.NextChallenge)
@@ -1692,7 +1723,7 @@ func TestRegisterDBSCKey_AlreadyRegistered(t *testing.T) {
 		challenge := insertChallenge(t, ctx, s, sessionID, "registration", justBefore, testRegistrationTTL)
 		before := snapshotSession(t, ctx, s, sessionID)
 
-		p := registerParams(challenge, testP256JWK(t), justBefore)
+		p := registerParams(challenge, sessionRefreshJTI(t, ctx, s, sessionID), testP256JWK(t), justBefore)
 		mustRegister(t, ctx, s, p, store.DBSCAlreadyRegistered)
 		requireSessionUnchanged(t, ctx, s, sessionID, before)
 		requireChallengeAbsent(t, ctx, s, p.NextChallenge)
@@ -1705,7 +1736,7 @@ func TestRegisterDBSCKey_AlreadyRegistered(t *testing.T) {
 		challenge := insertChallenge(t, ctx, s, sessionID, "registration", later, testRegistrationTTL)
 		before := snapshotSession(t, ctx, s, sessionID)
 
-		p := registerParams(challenge, testP256JWK(t), later)
+		p := registerParams(challenge, sessionRefreshJTI(t, ctx, s, sessionID), testP256JWK(t), later)
 		mustRegister(t, ctx, s, p, store.DBSCAlreadyRegistered)
 		requireSessionUnchanged(t, ctx, s, sessionID, before)
 		requireChallengeAbsent(t, ctx, s, p.NextChallenge)
@@ -1725,7 +1756,7 @@ func TestRegisterDBSCKey_LapsedReregistration(t *testing.T) {
 
 	lapsed := t0.Add(testRegistrationLapse)
 	jwk := testP256JWK(t)
-	p := registerParams(mustOffer(t, ctx, s, sessionID, lapsed), jwk, lapsed)
+	p := registerParams(mustOffer(t, ctx, s, sessionID, lapsed), sessionRefreshJTI(t, ctx, s, sessionID), jwk, lapsed)
 	mustRegister(t, ctx, s, p, store.DBSCAccepted)
 
 	sess := loadSession(t, ctx, s, sessionID)
@@ -1763,7 +1794,7 @@ func TestRegisterDBSCKey_UserState(t *testing.T) {
 			challenge := mustOffer(t, ctx, s, sessionID, now.Add(-time.Minute))
 			c.change(t, user.ID)
 
-			p := registerParams(challenge, testP256JWK(t), now)
+			p := registerParams(challenge, sessionRefreshJTI(t, ctx, s, sessionID), testP256JWK(t), now)
 			res := mustRegister(t, ctx, s, p, store.DBSCSessionEnded)
 			if res.SessionID != sessionID || res.User.ID != user.ID {
 				t.Errorf("result = %+v, want session %v of user %v", res, sessionID, user.ID)
@@ -1793,8 +1824,8 @@ func TestRegisterDBSCKey_ConcurrentSameChallenge(t *testing.T) {
 	challenge := mustOffer(t, ctx, s, sessionID, now)
 
 	lock := lockSession(t, ctx, s, sessionID)
-	pA := registerParams(challenge, testP256JWK(t), now.Add(time.Second))
-	pB := registerParams(challenge, testP256JWK(t), now.Add(2*time.Second))
+	pA := registerParams(challenge, sessionRefreshJTI(t, ctx, s, sessionID), testP256JWK(t), now.Add(time.Second))
+	pB := registerParams(challenge, sessionRefreshJTI(t, ctx, s, sessionID), testP256JWK(t), now.Add(2*time.Second))
 	register := func(p store.RegisterDBSCKeyParams) func(context.Context) (*store.DBSCRegistration, error) {
 		return func(ctx context.Context) (*store.DBSCRegistration, error) { return s.RegisterDBSCKey(ctx, p) }
 	}
@@ -1837,7 +1868,7 @@ func TestRegisterDBSCKey_ChallengeUsedWhileWaiting(t *testing.T) {
 	challenge := mustOffer(t, ctx, s, sessionID, now)
 
 	lock := lockSession(t, ctx, s, sessionID)
-	p := registerParams(challenge, testP256JWK(t), now.Add(time.Second))
+	p := registerParams(challenge, sessionRefreshJTI(t, ctx, s, sessionID), testP256JWK(t), now.Add(time.Second))
 	call, finished := startLocked(ctx, lock, func(ctx context.Context) (*store.DBSCRegistration, error) {
 		return s.RegisterDBSCKey(ctx, p)
 	})
@@ -1859,6 +1890,153 @@ func TestRegisterDBSCKey_ChallengeUsedWhileWaiting(t *testing.T) {
 	}
 	requireChallengeUsed(t, ctx, s, challenge, now) // as the test transaction left it
 	requireChallengeAbsent(t, ctx, s, p.NextChallenge)
+}
+
+// TestRegisterDBSCKey_RefreshToken covers the refresh token a registration must
+// present, so that holding only the session's short-lived access cookie (which
+// reads the offered challenge from /auth/me) does not let a holder bind the
+// session to a key of their own. A token of the session that is unused, or was
+// used at most the grace window ago with an unused replacement (a concurrent
+// /auth/refresh rotated it), is accepted. A token used longer ago, one used
+// inside the window whose replacement is used or absent, another session's
+// token or an unknown JTI is DBSCRefreshTokenInvalid, and nothing is committed.
+func TestRegisterDBSCKey_RefreshToken(t *testing.T) {
+	t.Parallel()
+	s := testutil.NewTestDB(t)
+	ctx := context.Background()
+	user := s.MustCreateUser(t, ctx, "dbsc-register-token@example.com", "DBSCRegisterToken", "", 0)
+	t0 := testNow()
+
+	t.Run("unused token", func(t *testing.T) {
+		sessionID, jti := createSessionWithToken(t, ctx, s, user.ID, t0.Add(-time.Hour))
+		p := registerParams(mustOffer(t, ctx, s, sessionID, t0), jti, testP256JWK(t), t0)
+		mustRegister(t, ctx, s, p, store.DBSCAccepted)
+		requireTokenUnused(t, ctx, s, jti)
+	})
+
+	t.Run("used exactly the grace window ago", func(t *testing.T) {
+		sessionID, oldJTI, replacementJTI := rotateOnce(t, ctx, s, user.ID, t0.Add(-time.Hour), t0)
+		p := registerParams(mustOffer(t, ctx, s, sessionID, t0), oldJTI, testP256JWK(t), t0.Add(testGrace))
+		mustRegister(t, ctx, s, p, store.DBSCAccepted)
+		requireFirstLinkUnchanged(t, ctx, s, oldJTI, t0, replacementJTI)
+		requireTokenUnused(t, ctx, s, replacementJTI)
+	})
+
+	refused := []struct {
+		name  string
+		setup func(t *testing.T) (sessionID, presented uuid.UUID, now time.Time)
+	}{
+		{"used just past the grace window", func(t *testing.T) (uuid.UUID, uuid.UUID, time.Time) {
+			sessionID, oldJTI, _ := rotateOnce(t, ctx, s, user.ID, t0.Add(-time.Hour), t0)
+			return sessionID, oldJTI, t0.Add(testGrace + time.Microsecond)
+		}},
+		{"used inside the grace window, replacement used", func(t *testing.T) (uuid.UUID, uuid.UUID, time.Time) {
+			sessionID, oldJTI, replacementJTI := rotateOnce(t, ctx, s, user.ID, t0.Add(-time.Hour), t0)
+			mustRefresh(t, ctx, s, refreshParams(replacementJTI, t0.Add(time.Second)), store.RefreshRotated)
+			return sessionID, oldJTI, t0.Add(2 * time.Second)
+		}},
+		{"used inside the grace window without a replacement", func(t *testing.T) (uuid.UUID, uuid.UUID, time.Time) {
+			sessionID, jti := createSessionWithToken(t, ctx, s, user.ID, t0.Add(-time.Hour))
+			if _, err := s.DB().ExecContext(ctx, `UPDATE refresh_tokens SET used_at = $2 WHERE jti = $1`, jti, t0); err != nil {
+				t.Fatalf("mark token used without a replacement: %v", err)
+			}
+			return sessionID, jti, t0.Add(time.Second)
+		}},
+		{"another session's token", func(t *testing.T) (uuid.UUID, uuid.UUID, time.Time) {
+			sessionID, _ := createSessionWithToken(t, ctx, s, user.ID, t0.Add(-time.Hour))
+			_, otherJTI := createSessionWithToken(t, ctx, s, user.ID, t0.Add(-time.Hour))
+			return sessionID, otherJTI, t0
+		}},
+		{"no such token", func(t *testing.T) (uuid.UUID, uuid.UUID, time.Time) {
+			sessionID, _ := createSessionWithToken(t, ctx, s, user.ID, t0.Add(-time.Hour))
+			return sessionID, uuid.New(), t0
+		}},
+	}
+	for _, c := range refused {
+		t.Run(c.name, func(t *testing.T) {
+			sessionID, presented, now := c.setup(t)
+			challenge := mustOffer(t, ctx, s, sessionID, t0)
+			before := snapshotSession(t, ctx, s, sessionID)
+			token, err := s.GetRefreshToken(ctx, presented)
+			if err != nil {
+				t.Fatalf("GetRefreshToken: %v", err)
+			}
+			var otherBefore *sessionState
+			if token != nil && token.SessionID != sessionID {
+				st := snapshotSession(t, ctx, s, token.SessionID)
+				otherBefore = &st
+			}
+
+			p := registerParams(challenge, presented, testP256JWK(t), now)
+			res := mustRegister(t, ctx, s, p, store.DBSCRefreshTokenInvalid)
+			if res.SessionID != sessionID {
+				t.Errorf("result session = %v, want %v", res.SessionID, sessionID)
+			}
+			requireSessionUnchanged(t, ctx, s, sessionID, before)
+			requireChallengeAbsent(t, ctx, s, p.NextChallenge)
+			if otherBefore != nil {
+				requireSessionUnchanged(t, ctx, s, otherBefore.Session.ID, *otherBefore)
+			}
+		})
+	}
+}
+
+// TestRegisterDBSCKey_NewerSession covers the session the registration request's
+// access cookie names. When it is another session, live and created after the
+// registering session, a sign-in replaced the registering session in this
+// browser while its registration was in flight: the registration is
+// DBSCNewerSession and commits nothing, so its response cannot set the old
+// session's cookie over the new one. An older, ended or unknown session named by
+// the cookie, or the registering session itself, does not refuse.
+func TestRegisterDBSCKey_NewerSession(t *testing.T) {
+	t.Parallel()
+	s := testutil.NewTestDB(t)
+	ctx := context.Background()
+	user := s.MustCreateUser(t, ctx, "dbsc-register-newer@example.com", "DBSCRegisterNewer", "", 0)
+	t0 := testNow()
+
+	t.Run("live newer session refuses", func(t *testing.T) {
+		sessionID, jti := createSessionWithToken(t, ctx, s, user.ID, t0.Add(-time.Hour))
+		newerID, _ := createSessionWithToken(t, ctx, s, user.ID, t0.Add(-time.Minute))
+		challenge := mustOffer(t, ctx, s, sessionID, t0)
+		before := snapshotSession(t, ctx, s, sessionID)
+		newerBefore := snapshotSession(t, ctx, s, newerID)
+
+		p := registerParams(challenge, jti, testP256JWK(t), t0)
+		p.CookieSessionID = newerID
+		res := mustRegister(t, ctx, s, p, store.DBSCNewerSession)
+		if res.SessionID != sessionID {
+			t.Errorf("result session = %v, want %v", res.SessionID, sessionID)
+		}
+		requireSessionUnchanged(t, ctx, s, sessionID, before)
+		requireSessionUnchanged(t, ctx, s, newerID, newerBefore)
+		requireChallengeAbsent(t, ctx, s, p.NextChallenge)
+	})
+
+	accepted := []struct {
+		name   string
+		cookie func(t *testing.T, sessionID uuid.UUID) uuid.UUID
+	}{
+		{"older session", func(t *testing.T, _ uuid.UUID) uuid.UUID {
+			id, _ := createSessionWithToken(t, ctx, s, user.ID, t0.Add(-2*time.Hour))
+			return id
+		}},
+		{"ended newer session", func(t *testing.T, _ uuid.UUID) uuid.UUID {
+			id, _ := createSessionWithToken(t, ctx, s, user.ID, t0.Add(-time.Minute))
+			markSessionEnded(t, ctx, s, id, t0.Add(-time.Second))
+			return id
+		}},
+		{"unknown session", func(_ *testing.T, _ uuid.UUID) uuid.UUID { return uuid.New() }},
+		{"the registering session", func(_ *testing.T, sessionID uuid.UUID) uuid.UUID { return sessionID }},
+	}
+	for _, c := range accepted {
+		t.Run(c.name, func(t *testing.T) {
+			sessionID, jti := createSessionWithToken(t, ctx, s, user.ID, t0.Add(-time.Hour))
+			p := registerParams(mustOffer(t, ctx, s, sessionID, t0), jti, testP256JWK(t), t0)
+			p.CookieSessionID = c.cookie(t, sessionID)
+			mustRegister(t, ctx, s, p, store.DBSCAccepted)
+		})
+	}
 }
 
 func TestLoadDBSCKey(t *testing.T) {
@@ -2136,6 +2314,94 @@ func TestRenewDBSCSession_FirstRenewalConfirms(t *testing.T) {
 		t.Errorf("other session dbsc_confirmed_at = %v, want unset", other.DbscConfirmedAt)
 	}
 	requireSessionUnchanged(t, ctx, s, otherID, otherBefore)
+}
+
+// TestRenewDBSCSession_NewerSession covers the newer-session rule, applied under
+// the lock only after the renewal consumed an unused challenge of the session.
+// When p.CookieSessionID names another session, live and created after the
+// refreshing one, a sign-in replaced the refreshing session in this browser: the
+// call ends it (reason sign_in, refresh tokens retired), keeps the challenge
+// used, confirms and renews nothing, and is DBSCNewerSession. A proof for a used
+// challenge, as a replay of a captured proof would send, is DBSCChallengeInvalid
+// and ends nothing whatever cookie comes with it. An older, ended or unknown
+// session named by the cookie, or the refreshing session itself, does not
+// refuse.
+func TestRenewDBSCSession_NewerSession(t *testing.T) {
+	t.Parallel()
+	s := testutil.NewTestDB(t)
+	ctx := context.Background()
+	user := s.MustCreateUser(t, ctx, "dbsc-renew-newer@example.com", "DBSCRenewNewer", "", 0)
+	now := testNow()
+	registered := now.Add(-10 * time.Minute)
+
+	t.Run("live newer session ends the refreshing session", func(t *testing.T) {
+		sessionID, _ := createSessionWithToken(t, ctx, s, user.ID, now.Add(-time.Hour))
+		_, advance := registerSession(t, ctx, s, sessionID, registered)
+		newerID, _ := createSessionWithToken(t, ctx, s, user.ID, now.Add(-time.Minute))
+		newerBefore := snapshotSession(t, ctx, s, newerID)
+
+		p := renewParams(sessionID, advance, registered, now)
+		p.CookieSessionID = newerID
+		mustRenew(t, ctx, s, p, store.DBSCNewerSession)
+		st := snapshotSession(t, ctx, s, sessionID)
+		if !st.Session.EndedAt.Valid || !st.Session.EndedAt.Time.Equal(now) || st.Session.EndReason.String != "sign_in" {
+			t.Errorf("ended_at, end_reason = %v, %v; want %v, sign_in", st.Session.EndedAt, st.Session.EndReason, now)
+		}
+		if st.Session.DbscConfirmedAt.Valid || !st.Session.LastRenewedAt.Equal(now.Add(-time.Hour)) {
+			t.Errorf("session = %+v, want unconfirmed and not renewed", st.Session)
+		}
+		for _, rt := range st.Tokens {
+			if !rt.UsedAt.Valid || !rt.UsedAt.Time.Equal(now) || rt.ReplacedByJti.UUID != rt.Jti {
+				t.Errorf("token %v used_at, replaced_by_jti = %v, %v; want retired at %v naming itself", rt.Jti, rt.UsedAt, rt.ReplacedByJti, now)
+			}
+		}
+		requireChallengeUsed(t, ctx, s, advance, now)
+		requireChallengeAbsent(t, ctx, s, p.NextChallenge)
+		requireSessionUnchanged(t, ctx, s, newerID, newerBefore)
+	})
+
+	t.Run("used challenge ends nothing", func(t *testing.T) {
+		sessionID, _ := createSessionWithToken(t, ctx, s, user.ID, now.Add(-time.Hour))
+		_, advance := registerSession(t, ctx, s, sessionID, registered)
+		first := renewParams(sessionID, advance, registered, now.Add(-time.Minute))
+		mustRenew(t, ctx, s, first, store.DBSCAccepted)
+		newerID, _ := createSessionWithToken(t, ctx, s, user.ID, now.Add(-30*time.Second))
+		before := snapshotSession(t, ctx, s, sessionID)
+
+		p := renewParams(sessionID, advance, registered, now)
+		p.CookieSessionID = newerID
+		mustRenew(t, ctx, s, p, store.DBSCChallengeInvalid)
+		requireSessionUnchanged(t, ctx, s, sessionID, before)
+		requireChallengeAbsent(t, ctx, s, p.NextChallenge)
+	})
+
+	accepted := []struct {
+		name   string
+		cookie func(t *testing.T, sessionID uuid.UUID) uuid.UUID
+	}{
+		{"older session", func(t *testing.T, _ uuid.UUID) uuid.UUID {
+			id, _ := createSessionWithToken(t, ctx, s, user.ID, now.Add(-2*time.Hour))
+			return id
+		}},
+		{"ended newer session", func(t *testing.T, _ uuid.UUID) uuid.UUID {
+			id, _ := createSessionWithToken(t, ctx, s, user.ID, now.Add(-time.Minute))
+			markSessionEnded(t, ctx, s, id, now.Add(-time.Second))
+			return id
+		}},
+		{"unknown session", func(_ *testing.T, _ uuid.UUID) uuid.UUID { return uuid.New() }},
+		{"the refreshing session", func(_ *testing.T, sessionID uuid.UUID) uuid.UUID { return sessionID }},
+	}
+	for _, c := range accepted {
+		t.Run(c.name, func(t *testing.T) {
+			sessionID, _ := createSessionWithToken(t, ctx, s, user.ID, now.Add(-time.Hour))
+			_, advance := registerSession(t, ctx, s, sessionID, registered)
+			p := renewParams(sessionID, advance, registered, now)
+			p.CookieSessionID = c.cookie(t, sessionID)
+			if res := mustRenew(t, ctx, s, p, store.DBSCAccepted); !res.ConfirmedNow {
+				t.Error("ConfirmedNow = false, want the renewal to confirm the session")
+			}
+		})
+	}
 }
 
 // TestRenewDBSCSession_ChallengeRefused covers refresh challenges a renewal cannot
@@ -2506,10 +2772,10 @@ func TestBrowserSession_DBSCAppRoleGrants(t *testing.T) {
 	user := s.MustCreateUser(t, ctx, "dbsc-grants@example.com", "DBSCGrants", "", 0)
 	app := s.AppStore
 	now := testNow()
-	sessionID := uuid.New()
+	sessionID, refreshJTI := uuid.New(), uuid.New()
 	if err := app.CreateBrowserSession(ctx, store.NewBrowserSession{
 		SessionID: sessionID, UserID: user.ID, TokenVersion: 1, Now: now.Add(-time.Hour), IdleTTL: testIdleTTL,
-		RefreshJTI: uuid.New(), RefreshExpiresAt: now.Add(testRefreshTTL),
+		RefreshJTI: refreshJTI, RefreshExpiresAt: now.Add(testRefreshTTL),
 	}); err != nil {
 		t.Fatalf("CreateBrowserSession as the app role: %v", err)
 	}
@@ -2519,7 +2785,7 @@ func TestBrowserSession_DBSCAppRoleGrants(t *testing.T) {
 	if err != nil || !offered {
 		t.Fatalf("OfferDBSCRegistration as the app role = %v, %v; want true", offered, err)
 	}
-	p := registerParams(challenge, testP256JWK(t), now)
+	p := registerParams(challenge, refreshJTI, testP256JWK(t), now)
 	reg, err := app.RegisterDBSCKey(ctx, p)
 	if err != nil || reg.Refused != store.DBSCAccepted {
 		t.Fatalf("RegisterDBSCKey as the app role = %+v, %v; want DBSCAccepted", reg, err)

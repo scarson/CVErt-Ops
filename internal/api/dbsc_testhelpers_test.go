@@ -24,6 +24,7 @@ import (
 
 	"github.com/golang-jwt/jwt/v5"
 	"github.com/google/uuid"
+	"golang.org/x/time/rate"
 
 	"github.com/scarson/cvert-ops/internal/auth"
 	"github.com/scarson/cvert-ops/internal/config"
@@ -34,17 +35,30 @@ import (
 // dbscServerOptions changes the defaults of newDBSCServer.
 type dbscServerOptions struct {
 	insecureCookies bool          // COOKIE_SECURE false, which keeps DBSC inactive
+	dbscDisabled    bool          // DBSC_ENABLED false, which stops new registration offers
 	deadline        time.Duration // replaces dbscRequestDeadline when not zero
 	events          bool          // record security events with a real writer, srv.eventWriter
+	// externalURLSuffix is appended to EXTERNAL_URL, for example "/" to test an
+	// EXTERNAL_URL written with a trailing slash.
+	externalURLSuffix string
+	// frozenIPLimit gives the DBSC per-IP limiter its production burst and a
+	// refill of one request per hour, so a test that drains it is not undone by
+	// the production refill of five requests per second.
+	frozenIPLimit bool
+	// trustedProxies sets TRUSTED_PROXIES, so that requests from the test
+	// client (127.0.0.1) can name their client address in X-Forwarded-For.
+	trustedProxies string
 }
 
 // newDBSCServer starts a TLS test server in open registration mode, with
-// COOKIE_SECURE on unless opts says otherwise, so that DBSC is active and Secure
-// cookies flow as in a browser. EXTERNAL_URL is the server's own URL. The
-// registration and refresh endpoints are mounted next to srv.Handler(), behind
-// the client IP middleware their rate limit reads. With opts.events, security
-// events go to the test database through a real secure.EventWriter; read them
-// with flushAndQueryEvents(t, srv.eventWriter, db, eventType).
+// COOKIE_SECURE and DBSC_ENABLED on unless opts says otherwise, so that DBSC is
+// active and Secure cookies flow as in a browser. Config literals get no
+// envDefault values, so both switches are set here. EXTERNAL_URL is the server's own URL. Every
+// request goes through the production router, srv.Handler(), so routing, CSRF
+// and the global middleware apply to the DBSC endpoints as in production. With
+// opts.events, security events go to the test database through a real
+// secure.EventWriter; read them with flushAndQueryEvents(t, srv.eventWriter,
+// db, eventType).
 func newDBSCServer(t *testing.T, db *testutil.TestDB, opts dbscServerOptions) (*Server, *httptest.Server) {
 	t.Helper()
 	cfg := &config.Config{ //nolint:exhaustruct // test: only relevant fields set
@@ -54,6 +68,8 @@ func newDBSCServer(t *testing.T, db *testutil.TestDB, opts dbscServerOptions) (*
 		MFAPendingTokenTTL:  5 * time.Minute,
 		SSOEncryptionKey:    channelEncryptionKeyHex,
 		CookieSecure:        !opts.insecureCookies,
+		DBSCEnabled:         !opts.dbscDisabled,
+		TrustedProxies:      opts.trustedProxies,
 	}
 	var deps ServerDeps
 	if opts.events {
@@ -66,14 +82,14 @@ func newDBSCServer(t *testing.T, db *testutil.TestDB, opts dbscServerOptions) (*
 	if opts.deadline != 0 {
 		srv.dbscDeadline = opts.deadline
 	}
-	mux := http.NewServeMux()
-	mux.Handle("POST "+dbscRegisterPath, clientIPMiddleware(srv.trustedProxies)(http.HandlerFunc(srv.dbscRegisterHandler)))
-	mux.Handle("POST "+dbscRefreshPath, clientIPMiddleware(srv.trustedProxies)(http.HandlerFunc(srv.dbscRefreshHandler)))
-	mux.Handle("/", srv.Handler())
-	ts := httptest.NewUnstartedServer(mux)
+	if opts.frozenIPLimit {
+		srv.dbscIPLimiter.Stop()
+		srv.dbscIPLimiter = newIPRateLimiter(rate.Every(time.Hour), dbscIPBurst, time.Hour)
+	}
+	ts := httptest.NewUnstartedServer(srv.Handler())
 	// The listener exists before the server starts, so the configuration is
 	// complete before any request reads it.
-	cfg.ExternalURL = "https://" + ts.Listener.Addr().String()
+	cfg.ExternalURL = "https://" + ts.Listener.Addr().String() + opts.externalURLSuffix
 	ts.StartTLS()
 	t.Cleanup(ts.Close)
 	t.Cleanup(srv.Close)
@@ -93,6 +109,15 @@ type dbscBrowser struct {
 
 	ts     *httptest.Server
 	client *http.Client // sends cookies from and stores cookies in the jar
+
+	// signAudience adds the aud claim Chrome adds with
+	// DeviceBoundSessionsIncludeAudienceClaim: the URL the proof is sent to.
+	signAudience bool
+	// audience, when not "", is the aud claim of every proof instead.
+	audience string
+	// jwkExtra holds members added to the jwk header of registration proofs
+	// beside the key's own.
+	jwkExtra map[string]any
 }
 
 // newDBSCBrowser returns a browser with an empty cookie jar and a fresh key for
@@ -125,6 +150,14 @@ func newDBSCBrowser(t *testing.T, ts *httptest.Server, alg string) *dbscBrowser 
 	}
 }
 
+// useServer points the browser at ts, keeping its key, session, challenge and
+// cookie jar. Cookies do not depend on the port, so the jar's cookies for
+// another test server on the same host go to ts too.
+func (b *dbscBrowser) useServer(ts *httptest.Server) {
+	b.ts = ts
+	b.client = &http.Client{Transport: ts.Client().Transport, Jar: b.cookies}
+}
+
 // publicJWK returns the browser key's public JWK as Chrome sends it.
 func (b *dbscBrowser) publicJWK(t *testing.T) map[string]any {
 	t.Helper()
@@ -144,14 +177,28 @@ func (b *dbscBrowser) publicJWK(t *testing.T) map[string]any {
 }
 
 // proof signs a dbsc+jwt proof for the challenge jti with the browser's key. A
-// registration proof carries the public key in its jwk header; a refresh proof
-// does not.
+// registration proof carries the public key, with b.jwkExtra, in its jwk
+// header; a refresh proof does not. With b.signAudience or b.audience the proof
+// carries an aud claim.
 func (b *dbscBrowser) proof(t *testing.T, jti string, registration bool) string {
 	t.Helper()
-	tok := jwt.NewWithClaims(jwt.GetSigningMethod(b.alg), jwt.MapClaims{"jti": jti})
+	claims := jwt.MapClaims{"jti": jti}
+	switch {
+	case b.audience != "":
+		claims["aud"] = b.audience
+	case b.signAudience && registration:
+		claims["aud"] = b.ts.URL + dbscRegisterPath
+	case b.signAudience:
+		claims["aud"] = b.ts.URL + dbscRefreshPath
+	}
+	tok := jwt.NewWithClaims(jwt.GetSigningMethod(b.alg), claims)
 	tok.Header["typ"] = "dbsc+jwt"
 	if registration {
-		tok.Header["jwk"] = b.publicJWK(t)
+		jwk := b.publicJWK(t)
+		for name, value := range b.jwkExtra {
+			jwk[name] = value
+		}
+		tok.Header["jwk"] = jwk
 	}
 	s, err := tok.SignedString(b.key)
 	if err != nil {
@@ -273,7 +320,7 @@ func (b *dbscBrowser) dbscRequest(t *testing.T, ctx context.Context, path string
 	if err != nil {
 		t.Fatalf("POST %s: %v", path, err)
 	}
-	b.recordChallenge(resp)
+	b.recordChallenge(resp.Header)
 	return resp
 }
 
@@ -365,16 +412,37 @@ func (b *dbscBrowser) refreshToken(t *testing.T) string {
 	return ""
 }
 
+// setRefreshToken replaces the refresh_token cookie the jar holds for the auth
+// endpoints with token, as the server sets it; "" removes it.
+func (b *dbscBrowser) setRefreshToken(t *testing.T, token string) {
+	t.Helper()
+	u, err := url.Parse(b.ts.URL + "/api/v1/auth/refresh")
+	if err != nil {
+		t.Fatalf("parse refresh URL: %v", err)
+	}
+	c := &http.Cookie{Name: "refresh_token", Value: token, Path: "/api/v1/auth", Secure: true, HttpOnly: true} //nolint:gosec // G124: test cookie jar entry, set as the server sets it
+	if token == "" {
+		c.MaxAge = -1
+	}
+	b.cookies.SetCookies(u, []*http.Cookie{c})
+}
+
 // sessionChallengePattern matches a Secure-Session-Challenge header and captures
 // the challenge and the session identifier.
 var sessionChallengePattern = regexp.MustCompile(`^"([A-Za-z0-9_-]{43})";id="([^"]+)"$`)
 
-// recordChallenge keeps the challenge and session identifier of a
-// Secure-Session-Challenge header on resp, as Chrome does.
-func (b *dbscBrowser) recordChallenge(resp *http.Response) {
-	if m := sessionChallengePattern.FindStringSubmatch(resp.Header.Get("Secure-Session-Challenge")); m != nil {
-		b.challenge, b.sessionID = m[1], m[2]
+// recordChallenge keeps the challenge of a Secure-Session-Challenge header in
+// the response header h, as Chrome does: Chrome files a challenge under the
+// session it names and ignores one naming a session it does not hold. The
+// browser holds at most one session, so it keeps a challenge naming that
+// session, or, while it holds none (a registration response), takes the session
+// the challenge names. A challenge naming another session is ignored.
+func (b *dbscBrowser) recordChallenge(h http.Header) {
+	m := sessionChallengePattern.FindStringSubmatch(h.Get("Secure-Session-Challenge"))
+	if m == nil || (b.sessionID != "" && m[2] != b.sessionID) {
+		return
 	}
+	b.challenge, b.sessionID = m[1], m[2]
 }
 
 // register sends a registration request signed for challenge, with headers

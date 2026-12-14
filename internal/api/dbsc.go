@@ -6,15 +6,19 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
+	"golang.org/x/time/rate"
 
 	"github.com/scarson/cvert-ops/internal/auth"
 	logpkg "github.com/scarson/cvert-ops/internal/log"
+	"github.com/scarson/cvert-ops/internal/metrics"
 	"github.com/scarson/cvert-ops/internal/secure"
 	"github.com/scarson/cvert-ops/internal/store"
 )
@@ -25,6 +29,19 @@ import (
 const (
 	dbscRegisterPath = "/api/v1/auth/dbsc/register"
 	dbscRefreshPath  = "/api/v1/auth/dbsc/refresh"
+)
+
+// DBSC rate limits, separate from the sign-in limiter so that renewing bound
+// sessions never spends an address's sign-in budget. The per-IP limit, shared by
+// both endpoints, leaves room for many browsers behind one NAT address. The
+// per-session limit on the refresh endpoint is above what Chrome sends (it signs
+// at most 6 times per 9 minutes) and bounds load from one session identifier.
+const (
+	dbscIPRate              = rate.Limit(300.0 / 60) // 300 requests a minute
+	dbscIPBurst             = 100
+	dbscSessionInterval     = 10 * time.Second // one refresh request per interval
+	dbscSessionBurst        = 10
+	dbscRateLimitRetryAfter = "60"
 )
 
 // registrationHeader is the Secure-Session-Registration value offering ES256
@@ -73,11 +90,51 @@ func newDBSCChallenge() (string, error) {
 	return base64.RawURLEncoding.EncodeToString(b), nil
 }
 
-// dbscActive reports whether the server offers DBSC registration. Chrome
-// processes DBSC only over TLS, and a deployment served over HTTPS sets
-// COOKIE_SECURE.
+// dbscActive reports whether the server offers DBSC registration: DBSC_ENABLED
+// is on, and so is COOKIE_SECURE, because Chrome processes DBSC only over TLS
+// and a deployment served over HTTPS sets COOKIE_SECURE. It gates offers only:
+// the registration and refresh endpoints keep serving when it is false, so
+// sessions already bound keep renewing.
 func (srv *Server) dbscActive() bool {
-	return srv.cfg.CookieSecure
+	return srv.cfg.DBSCEnabled && srv.cfg.CookieSecure
+}
+
+// dbscAudience returns the absolute URL of the DBSC endpoint at path, the aud a
+// browser signs: EXTERNAL_URL, without a trailing "/", followed by path.
+func (srv *Server) dbscAudience(path string) string {
+	return strings.TrimRight(srv.cfg.ExternalURL, "/") + path
+}
+
+// allowDBSCRequest applies the checks both DBSC endpoints run first. A request
+// whose Sec-Fetch-Site is not same-origin answers 400; one over the per-IP DBSC
+// limit answers 429, which Chrome treats as temporary. It reports whether the
+// handler goes on.
+func (srv *Server) allowDBSCRequest(w http.ResponseWriter, r *http.Request) bool {
+	if r.Header.Get("Sec-Fetch-Site") != "same-origin" {
+		writeProblem(w, http.StatusBadRequest, "DBSC requests must be same-origin")
+		return false
+	}
+	if !srv.dbscIPLimiter.Allow(clientIP(r.Context())) {
+		writeDBSCRateLimited(w)
+		return false
+	}
+	return true
+}
+
+// dbscSessionLimitKey is the per-session limiter's key for a refresh of
+// sessionID from client address ip. The address is part of the key so that a
+// sender who knows a session identifier cannot spend the budget of the
+// session's own browser from another address; the per-IP limiter bounds the
+// total from each address.
+func dbscSessionLimitKey(sessionID uuid.UUID, ip string) string {
+	return sessionID.String() + " " + ip
+}
+
+// writeDBSCRateLimited answers 429 with Retry-After, which Chrome treats as a
+// temporary failure (results Q8).
+func writeDBSCRateLimited(w http.ResponseWriter) {
+	w.Header().Set("Retry-After", dbscRateLimitRetryAfter)
+	writeProblem(w, http.StatusTooManyRequests, "rate limit exceeded; retry after 60 seconds")
 }
 
 // offerDBSCRegistration returns a Secure-Session-Registration value offering
@@ -114,26 +171,49 @@ func (srv *Server) offerDBSCRegistration(ctx context.Context, sessionID uuid.UUI
 // attempt, 429 and 503 are temporary.
 //
 // The session comes from the challenge the proof signs, never from the access
-// cookie the request carries, which may be another session's (results Q9). On
-// success it sets an access cookie with the bound lifetime and sends the first
-// refresh challenge in advance; the refresh cookie stays, because the session
-// keeps renewing through it until its first DBSC refresh confirms it.
+// cookie the request carries, which may be another session's (results Q9). The
+// request must also present that session's refresh cookie (its path,
+// /api/v1/auth, covers this endpoint, so Chrome sends it: results Q10): the
+// access cookie alone reads the offered challenge from /auth/me, and must not be
+// enough to bind the session to a key the caller holds. When the access cookie
+// names another live session created after this one, a sign-in has replaced
+// this session in the browser, and the registration is refused so that its
+// response does not set this session's cookie over the newer one.
+//
+// On success it sets an access cookie with the bound lifetime and sends the
+// first refresh challenge in advance; the refresh cookie stays, because the
+// session keeps renewing through it until its first DBSC refresh confirms it.
+// A proof whose aud is not EXTERNAL_URL's registration endpoint answers 503 and
+// logs a warning: EXTERNAL_URL is misconfigured, but a registration proof is
+// signed with a key of the sender's choosing, so the log must not be an ERROR
+// that any account holder can raise.
 //
 // Nothing here logs the proof, a challenge or a cookie value.
 func (srv *Server) dbscRegisterHandler(w http.ResponseWriter, r *http.Request) {
-	if r.Header.Get("Sec-Fetch-Site") != "same-origin" {
-		writeProblem(w, http.StatusBadRequest, "DBSC requests must be same-origin")
-		return
-	}
-	if !srv.rateLimiter.Allow(clientIP(r.Context())) {
-		w.Header().Set("Retry-After", "60")
-		writeProblem(w, http.StatusTooManyRequests, "rate limit exceeded; retry after 60 seconds")
+	if !srv.allowDBSCRequest(w, r) {
 		return
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), srv.dbscDeadline)
 	defer cancel()
 
-	proof, err := auth.VerifyDBSCRegistration(r.Header.Get("Secure-Session-Response"), srv.cfg.ExternalURL+dbscRegisterPath)
+	refreshCookie, err := r.Cookie("refresh_token")
+	if err != nil {
+		writeProblem(w, http.StatusBadRequest, "refresh token required")
+		return
+	}
+	refresh, err := auth.ParseRefreshToken(refreshCookie.Value, srv.jwtSecret(), srv.jwtPreviousSecretBytes())
+	if err != nil {
+		writeProblem(w, http.StatusBadRequest, "invalid or expired refresh token")
+		return
+	}
+	proof, err := auth.VerifyDBSCRegistration(r.Header.Get("Secure-Session-Response"), srv.dbscAudience(dbscRegisterPath))
+	if errors.Is(err, auth.ErrDBSCAudience) {
+		// WARN, not ERROR: a registration proof is signed with a key the sender
+		// chose, so any account holder can send one with another aud.
+		slog.WarnContext(ctx, "dbsc register: proof aud is not EXTERNAL_URL", "error", err)
+		writeProblem(w, http.StatusServiceUnavailable, "registration temporarily unavailable")
+		return
+	}
 	if err != nil {
 		slog.WarnContext(ctx, "dbsc register: proof refused", "error", err)
 		writeProblem(w, http.StatusBadRequest, "invalid registration proof")
@@ -146,13 +226,16 @@ func (srv *Server) dbscRegisterHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	res, err := srv.store.RegisterDBSCKey(ctx, store.RegisterDBSCKeyParams{
-		Challenge:     proof.JTI,
-		PublicKeyJWK:  proof.JWK,
-		Alg:           proof.Alg,
-		Now:           time.Now(),
-		Lapse:         dbscRegistrationLapse,
-		NextChallenge: next,
-		NextTTL:       dbscRefreshChallengeTTL,
+		Challenge:       proof.JTI,
+		RefreshJTI:      refresh.JTI,
+		RefreshGrace:    gracePeriod,
+		CookieSessionID: srv.sessionNamedByAccessCookie(r),
+		PublicKeyJWK:    proof.JWK,
+		Alg:             proof.Alg,
+		Now:             time.Now(),
+		Lapse:           dbscRegistrationLapse,
+		NextChallenge:   next,
+		NextTTL:         dbscRefreshChallengeTTL,
 	})
 	if err != nil {
 		slog.ErrorContext(ctx, "dbsc register: store", "error", err)
@@ -183,7 +266,20 @@ func (srv *Server) dbscRegisterHandler(w http.ResponseWriter, r *http.Request) {
 // with a proof signed by the session's key for an unused challenge it answers 200
 // with an empty body, a new access cookie with the bound lifetime and the next
 // challenge in advance. The first renewal confirms the session, which retires its
-// refresh tokens, so the response also expires the refresh cookie.
+// refresh tokens, so every renewal also expires the refresh cookie: a browser
+// that lost the confirming response, or stored a late /auth/refresh response,
+// still holds a retired one.
+//
+// The newer-session rule (results Q9) is applied by RenewDBSCSession, under the
+// session lock, only after a proof signed by the session's key consumed an unused
+// challenge: when the request's unexpired access cookie names another live
+// session created after this one, a sign-in replaced this session in the browser,
+// so the store ends it (reason "sign_in") and the answer is termination, and a
+// late answer cannot set this session's cookie over the newer one. A replayed
+// proof for a used challenge gets a fresh challenge and ends nothing. A proof
+// whose aud is not EXTERNAL_URL's refresh endpoint answers 503 and logs an
+// error, ending nothing: the proof is the browser's own, and EXTERNAL_URL is
+// misconfigured.
 //
 // It is a plain handler because Chrome acts on the status code (results Q7, Q8):
 // 403 makes it sign the challenge it holds; 429 and 5xx are temporary, and the
@@ -191,17 +287,13 @@ func (srv *Server) dbscRegisterHandler(w http.ResponseWriter, r *http.Request) {
 // counts an empty 200 as a successful refresh even without a cookie, so every
 // refusal that should end the browser's session answers termination
 // instructions: 200 with the session identifier and "continue": false. Every
-// store error, and the deadline, answers 503.
+// store error, and the deadline, answers 503. Past the per-IP limit, and past
+// the per-session limit checked once the session identifier parses, it answers
+// 429 before any store read.
 //
 // Nothing here logs the proof, a challenge or a cookie value.
 func (srv *Server) dbscRefreshHandler(w http.ResponseWriter, r *http.Request) {
-	if r.Header.Get("Sec-Fetch-Site") != "same-origin" {
-		writeProblem(w, http.StatusBadRequest, "DBSC requests must be same-origin")
-		return
-	}
-	if !srv.rateLimiter.Allow(clientIP(r.Context())) {
-		w.Header().Set("Retry-After", "60")
-		writeProblem(w, http.StatusTooManyRequests, "rate limit exceeded; retry after 60 seconds")
+	if !srv.allowDBSCRequest(w, r) {
 		return
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), srv.dbscDeadline)
@@ -215,6 +307,10 @@ func (srv *Server) dbscRefreshHandler(w http.ResponseWriter, r *http.Request) {
 	sessionID, err := uuid.Parse(sid)
 	if err != nil {
 		writeDBSCTermination(w, sid)
+		return
+	}
+	if !srv.dbscSessionLimiter.Allow(dbscSessionLimitKey(sessionID, clientIP(r.Context()))) {
+		writeDBSCRateLimited(w)
 		return
 	}
 	now := time.Now()
@@ -232,25 +328,19 @@ func (srv *Server) dbscRefreshHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	ended, err := srv.endSessionOlderThanAccessCookie(ctx, r, sess, now)
-	if err != nil {
-		slog.ErrorContext(ctx, "dbsc refresh: end older session", "session_id", sessionID, "error", err)
-		writeDBSCUnavailable(w)
-		return
-	}
-	if ended {
-		writeDBSCTermination(w, sid)
-		return
-	}
-
 	rawProof := r.Header.Get("Secure-Session-Response")
 	if rawProof == "" {
 		srv.answerDBSCChallenge(ctx, w, sessionID, sid)
 		return
 	}
-	proof, err := auth.VerifyDBSCRefresh(rawProof, sess.PublicKeyJWK, sess.Alg, srv.cfg.ExternalURL+dbscRefreshPath)
+	proof, err := auth.VerifyDBSCRefresh(rawProof, sess.PublicKeyJWK, sess.Alg, srv.dbscAudience(dbscRefreshPath))
+	if errors.Is(err, auth.ErrDBSCAudience) {
+		slog.ErrorContext(ctx, "dbsc refresh: proof aud is not EXTERNAL_URL", "session_id", sessionID, "error", err)
+		writeDBSCUnavailable(w)
+		return
+	}
 	if err != nil {
-		srv.endSessionForInvalidProof(ctx, w, sessionID, sid, err)
+		srv.terminateForInvalidProof(ctx, w, sessionID, sid, err)
 		return
 	}
 
@@ -264,6 +354,7 @@ func (srv *Server) dbscRefreshHandler(w http.ResponseWriter, r *http.Request) {
 		SessionID:       sessionID,
 		Challenge:       proof.JTI,
 		KeyRegisteredAt: sess.RegisteredAt,
+		CookieSessionID: srv.sessionNamedByAccessCookie(r),
 		Now:             now,
 		IdleTTL:         sessionIdleTTL,
 		NextChallenge:   next,
@@ -280,7 +371,7 @@ func (srv *Server) dbscRefreshHandler(w http.ResponseWriter, r *http.Request) {
 		// proof (results Q5). A key replaced since LoadDBSCKey is refused at the
 		// next proof. Neither ends the session: ask for a proof of a fresh challenge.
 		srv.answerDBSCChallenge(ctx, w, sessionID, sid)
-	case store.DBSCSessionEnded, store.DBSCSessionNotRegistered:
+	case store.DBSCSessionEnded, store.DBSCSessionNotRegistered, store.DBSCNewerSession:
 		writeDBSCTermination(w, sid)
 	case store.DBSCAccepted:
 		// The proof is accepted: later records of this request name its user.
@@ -292,9 +383,7 @@ func (srv *Server) dbscRefreshHandler(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		w.Header().Add("Set-Cookie", accessCookie(token, boundAccessTokenTTL, srv.cfg.CookieSecure))
-		if res.ConfirmedNow {
-			w.Header().Add("Set-Cookie", clearRefreshCookie(srv.cfg.CookieSecure))
-		}
+		w.Header().Add("Set-Cookie", clearRefreshCookie(srv.cfg.CookieSecure))
 		w.Header().Set("Secure-Session-Challenge", challengeHeader(next, sessionID))
 		w.Header().Set("Cache-Control", "no-store")
 		w.WriteHeader(http.StatusOK)
@@ -304,32 +393,16 @@ func (srv *Server) dbscRefreshHandler(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// endSessionOlderThanAccessCookie applies the newer-session rule (results Q9): when
-// the request carries an unexpired access cookie of another session that is live
-// and was created after the refreshing session sess, a sign-in has replaced sess
-// in this browser while sess was refreshing. It ends sess (reason "sign_in") and
-// returns true, so a late answer to this refresh cannot set sess's cookie over
-// the newer sign-in's cookie.
-func (srv *Server) endSessionOlderThanAccessCookie(ctx context.Context, r *http.Request, sess *store.DBSCSessionKey, now time.Time) (bool, error) {
+// sessionNamedByAccessCookie returns the browser session the request's access
+// cookie names, or uuid.Nil when it carries none, or one that is expired,
+// unparseable or without sid. The DBSC endpoints pass it to the store for the
+// newer-session rule.
+func (srv *Server) sessionNamedByAccessCookie(r *http.Request) uuid.UUID {
 	c, err := r.Cookie("access_token")
 	if err != nil {
-		return false, nil
+		return uuid.Nil
 	}
-	other := srv.sessionNamedByAccessToken(c.Value)
-	if other == uuid.Nil || other == sess.SessionID {
-		return false, nil
-	}
-	newer, err := srv.store.LoadDBSCKey(ctx, other, now)
-	if err != nil {
-		return false, err
-	}
-	if newer == nil || !newer.Live || !newer.CreatedAt.After(sess.CreatedAt) {
-		return false, nil
-	}
-	if err := srv.endBrowserSession(ctx, sess.SessionID, "sign_in"); err != nil {
-		return false, err
-	}
-	return true, nil
+	return srv.sessionNamedByAccessToken(c.Value)
 }
 
 // answerDBSCChallenge stores a fresh refresh challenge for the session and answers
@@ -362,12 +435,14 @@ func (srv *Server) answerDBSCChallenge(ctx context.Context, w http.ResponseWrite
 	}
 }
 
-// endSessionForInvalidProof handles a proof that failed verification against the
+// terminateForInvalidProof handles a proof that failed verification against the
 // session's stored key, verifyErr. Such a proof can never become valid, and
 // Chrome would otherwise retry up to its round-trip limit, so it records an
-// auth.dbsc_proof_invalid event, ends the session (reason "invalid_proof") and
-// answers termination instructions; a store error answers 503.
-func (srv *Server) endSessionForInvalidProof(ctx context.Context, w http.ResponseWriter, sessionID uuid.UUID, sid string, verifyErr error) {
+// auth.dbsc_proof_invalid event and answers termination instructions. It leaves
+// the server session alone: anyone who knows the session identifier can send an
+// invalid proof. A session whose browser holds no valid key cannot renew through
+// DBSC, and once confirmed it has no refresh token either, so it idle-expires.
+func (srv *Server) terminateForInvalidProof(ctx context.Context, w http.ResponseWriter, sessionID uuid.UUID, sid string, verifyErr error) {
 	slog.WarnContext(ctx, "dbsc refresh: proof refused", "session_id", sessionID, "error", verifyErr)
 	if srv.eventWriter != nil {
 		srv.eventWriter.Write(ctx, secure.Event{
@@ -377,12 +452,50 @@ func (srv *Server) endSessionForInvalidProof(ctx context.Context, w http.Respons
 			Details:  map[string]any{"session_id": sessionID},
 		})
 	}
-	if err := srv.endBrowserSession(ctx, sessionID, "invalid_proof"); err != nil {
-		slog.ErrorContext(ctx, "dbsc refresh: end session after invalid proof", "session_id", sessionID, "error", err)
-		writeDBSCUnavailable(w)
-		return
-	}
 	writeDBSCTermination(w, sid)
+}
+
+// countDBSCRequests wraps the DBSC handler of endpoint ("register" or "refresh")
+// so that each response it writes raises metrics.DBSCRequestsTotal once, under
+// the outcome dbscOutcome gives it. A handler that panics writes no response of
+// its own and is not counted; chi's Recoverer answers 500 for it.
+func countDBSCRequests(endpoint string, next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		sw := &statusWriter{ResponseWriter: w, code: http.StatusOK}
+		next(sw, r)
+		metrics.DBSCRequestsTotal.WithLabelValues(endpoint, dbscOutcome(sw.code, sw.Header())).Inc()
+	}
+}
+
+// dbscOutcome classifies a DBSC response for metrics.DBSCRequestsTotal by what
+// Chrome does with it (results Q7, Q8). The status decides first:
+//   - accepted: 200 that sets a cookie. A registration, or a renewal of the
+//     bound access cookie.
+//   - terminated: 200 without a cookie. Termination instructions, after which
+//     Chrome deletes its session: an unknown, ended, unregistered or replaced
+//     session, an invalid refresh proof, or a user who may no longer sign in.
+//   - challenge: 403. A fresh refresh challenge for Chrome to sign.
+//   - temporary: 429 and every 5xx. A rate limit, a store error, the deadline
+//     or a proof aud that is not EXTERNAL_URL (503), a token-signing or encoding
+//     failure or an unknown store result (500). Chrome keeps the session and lets the held request go on
+//     without the cookie.
+//   - refused: every other status, which the handlers send only as 400. A
+//     request that is not same-origin, a refresh without Sec-Secure-Session-Id,
+//     or a registration without a usable refresh cookie, or whose proof or
+//     challenge is refused. Chrome ends the registration attempt or the session.
+func dbscOutcome(status int, header http.Header) string {
+	switch {
+	case status == http.StatusOK && len(header.Values("Set-Cookie")) > 0:
+		return "accepted"
+	case status == http.StatusOK:
+		return "terminated"
+	case status == http.StatusForbidden:
+		return "challenge"
+	case status == http.StatusTooManyRequests || status >= http.StatusInternalServerError:
+		return "temporary"
+	default:
+		return "refused"
+	}
 }
 
 // writeDBSCTermination answers termination instructions for the browser's DBSC

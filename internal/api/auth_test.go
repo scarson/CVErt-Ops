@@ -1766,9 +1766,16 @@ func confirmSessionThroughStore(t *testing.T, ctx context.Context, db *testutil.
 	if err != nil || !offered {
 		t.Fatalf("OfferDBSCRegistration = %v, %v; want an offer", offered, err)
 	}
+	var refreshJTI uuid.UUID
+	if err := db.DB().QueryRowContext(ctx,
+		`SELECT jti FROM refresh_tokens WHERE session_id = $1 AND used_at IS NULL`, sessionID).Scan(&refreshJTI); err != nil {
+		t.Fatalf("read the session's unused refresh token: %v", err)
+	}
 	firstRefresh := uuid.NewString()
 	reg, err := db.RegisterDBSCKey(ctx, store.RegisterDBSCKeyParams{
 		Challenge:     registration,
+		RefreshJTI:    refreshJTI,
+		RefreshGrace:  gracePeriod,
 		PublicKeyJWK:  testP256PublicJWK(t),
 		Alg:           "ES256",
 		Now:           now,

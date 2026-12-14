@@ -3,11 +3,13 @@
 package auth_test
 
 import (
+	"bytes"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/rsa"
 	"encoding/json"
+	"errors"
 	"math/big"
 	"reflect"
 	"strings"
@@ -128,26 +130,105 @@ func TestVerifyDBSCRegistration_RS256Accepted(t *testing.T) {
 	}
 }
 
-// TestVerifyDBSCRegistration_JWKReturnedAsSent pins that the JWK comes back
-// byte for byte as the browser sent it, not re-encoded.
-func TestVerifyDBSCRegistration_JWKReturnedAsSent(t *testing.T) {
+// TestVerifyDBSCRegistration_JWKReturnedCanonical pins that the JWK comes back
+// re-encoded from the parsed key with only the members that define it: kty,
+// crv, x and y for EC, kty, n and e for RSA. Other members the browser sent, and
+// a leading zero byte in e, are dropped, so the stored key carries nothing the
+// browser chose beyond the key itself.
+func TestVerifyDBSCRegistration_JWKReturnedCanonical(t *testing.T) {
 	t.Parallel()
 	ks := testDBSCKeys(t)
-	m := ecJWK(t, ks.ec)
-	jwk := `{"y":"` + m["y"].(string) + `", "x":"` + m["x"].(string) + `","kty":"EC","crv":"P-256"}`
-	header := `{"alg":"ES256","jwk":` + jwk + `,"typ":"dbsc+jwt"}`
-	signingString := b64url([]byte(header)) + "." + b64url([]byte(`{"jti":"c1"}`))
-	sig, err := jwt.SigningMethodES256.Sign(signingString, ks.ec)
-	if err != nil {
-		t.Fatalf("sign: %v", err)
+
+	t.Run("EC", func(t *testing.T) {
+		t.Parallel()
+		m := ecJWK(t, ks.ec)
+		jwk := `{"y":"` + m["y"].(string) + `", "x":"` + m["x"].(string) +
+			`","kty":"EC","crv":"P-256","kid":"browser-key","use":"sig","alg":"ES256","key_ops":["verify"],"ext":true}`
+		header := `{"alg":"ES256","jwk":` + jwk + `,"typ":"dbsc+jwt"}`
+		signingString := b64url([]byte(header)) + "." + b64url([]byte(`{"jti":"c1"}`))
+		sig, err := jwt.SigningMethodES256.Sign(signingString, ks.ec)
+		if err != nil {
+			t.Fatalf("sign: %v", err)
+		}
+
+		proof, err := auth.VerifyDBSCRegistration(signingString+"."+b64url(sig), dbscRegisterURL)
+		if err != nil {
+			t.Fatalf("VerifyDBSCRegistration: %v", err)
+		}
+		want := `{"crv":"P-256","kty":"EC","x":"` + m["x"].(string) + `","y":"` + m["y"].(string) + `"}`
+		if string(proof.JWK) != want {
+			t.Fatalf("JWK = %s, want %s", proof.JWK, want)
+		}
+	})
+
+	t.Run("RSA", func(t *testing.T) {
+		t.Parallel()
+		sent := rsaJWK(ks.rsa)
+		want := map[string]any{"kty": "RSA", "n": sent["n"], "e": "AQAB"}
+		sent["e"] = b64url([]byte{0, 1, 0, 1}) // 65537 with a leading zero byte
+		sent["kid"] = "browser-key"
+		sent["alg"] = "RS256"
+		tok := signDBSCProof(t, jwt.SigningMethodRS256, ks.rsa, sent, jwt.MapClaims{"jti": "c1"})
+
+		proof, err := auth.VerifyDBSCRegistration(tok, dbscRegisterURL)
+		if err != nil {
+			t.Fatalf("VerifyDBSCRegistration: %v", err)
+		}
+		assertJWKEqual(t, proof.JWK, want)
+	})
+}
+
+// TestVerifyDBSC_AudienceMismatchIsDistinguishable verifies that a validly
+// signed proof whose aud is a string other than the endpoint's URL is refused
+// with an error matching auth.ErrDBSCAudience, which the endpoints treat as a
+// configuration error (EXTERNAL_URL is not the URL the browser used). An aud
+// that is not a string is a malformed proof, refused without that error.
+func TestVerifyDBSC_AudienceMismatchIsDistinguishable(t *testing.T) {
+	t.Parallel()
+	ks := testDBSCKeys(t)
+	jwk := ecJWK(t, ks.ec)
+
+	reg := signDBSCProof(t, jwt.SigningMethodES256, ks.ec, jwk, jwt.MapClaims{"jti": "c1", "aud": "https://other.example/api/v1/auth/dbsc/register"})
+	if _, err := auth.VerifyDBSCRegistration(reg, dbscRegisterURL); !errors.Is(err, auth.ErrDBSCAudience) {
+		t.Errorf("registration with another aud: error %v, want one matching auth.ErrDBSCAudience", err)
+	}
+	refresh := signDBSCProof(t, jwt.SigningMethodES256, ks.ec, nil, jwt.MapClaims{"jti": "c2", "aud": "https://other.example/api/v1/auth/dbsc/refresh"})
+	if _, err := auth.VerifyDBSCRefresh(refresh, jwkJSON(t, jwk), "ES256", dbscRefreshURL); !errors.Is(err, auth.ErrDBSCAudience) {
+		t.Errorf("refresh with another aud: error %v, want one matching auth.ErrDBSCAudience", err)
 	}
 
-	proof, err := auth.VerifyDBSCRegistration(signingString+"."+b64url(sig), dbscRegisterURL)
-	if err != nil {
-		t.Fatalf("VerifyDBSCRegistration: %v", err)
+	notString := signDBSCProof(t, jwt.SigningMethodES256, ks.ec, jwk, jwt.MapClaims{"jti": "c1", "aud": []string{dbscRegisterURL}})
+	if _, err := auth.VerifyDBSCRegistration(notString, dbscRegisterURL); err == nil || errors.Is(err, auth.ErrDBSCAudience) {
+		t.Errorf("registration with a non-string aud: error %v, want a refusal not matching auth.ErrDBSCAudience", err)
 	}
-	if string(proof.JWK) != jwk {
-		t.Fatalf("JWK = %s, want %s", proof.JWK, jwk)
+	forged := signDBSCProof(t, jwt.SigningMethodES256, ks.otherEC, jwk, jwt.MapClaims{"jti": "c1", "aud": "https://other.example/"})
+	if _, err := auth.VerifyDBSCRegistration(forged, dbscRegisterURL); err == nil || errors.Is(err, auth.ErrDBSCAudience) {
+		t.Errorf("badly signed registration with another aud: error %v, want a signature refusal not matching auth.ErrDBSCAudience", err)
+	}
+}
+
+// TestVerifyDBSCRegistration_RSAModulusBoundary verifies that a 4096-bit modulus
+// passes the key checks and a 4097-bit one does not. Neither modulus is a real
+// key: the 4096-bit one is refused only for its signature, which shows the size
+// check let it through, and no slow 4096-bit key generation is needed.
+func TestVerifyDBSCRegistration_RSAModulusBoundary(t *testing.T) {
+	t.Parallel()
+	ks := testDBSCKeys(t)
+	modulus := func(bits int) string {
+		n := new(big.Int).Sub(new(big.Int).Lsh(big.NewInt(1), uint(bits)), big.NewInt(1)) // 2^bits - 1, odd
+		return b64url(n.Bytes())
+	}
+	jwk := func(bits int) map[string]any {
+		return map[string]any{"kty": "RSA", "n": modulus(bits), "e": "AQAB"}
+	}
+
+	_, err := auth.VerifyDBSCRegistration(signDBSCProof(t, jwt.SigningMethodRS256, ks.rsa, jwk(4096), jwt.MapClaims{"jti": "c1"}), dbscRegisterURL)
+	if err == nil || strings.Contains(err.Error(), "bits") || !strings.Contains(err.Error(), "verification error") {
+		t.Errorf("4096-bit modulus: error %v, want only the signature refused", err)
+	}
+	_, err = auth.VerifyDBSCRegistration(signDBSCProof(t, jwt.SigningMethodRS256, ks.rsa, jwk(4097), jwt.MapClaims{"jti": "c1"}), dbscRegisterURL)
+	if err == nil || !strings.Contains(err.Error(), "at most 4096") {
+		t.Errorf("4097-bit modulus: error %v, want a refusal containing %q", err, "at most 4096")
 	}
 }
 
@@ -162,6 +243,70 @@ func TestVerifyDBSC_AudienceEqualToEndpointAccepted(t *testing.T) {
 	refresh := signDBSCProof(t, jwt.SigningMethodES256, ks.ec, nil, jwt.MapClaims{"jti": "c2", "aud": dbscRefreshURL})
 	if _, err := auth.VerifyDBSCRefresh(refresh, jwkJSON(t, jwk), "ES256", dbscRefreshURL); err != nil {
 		t.Fatalf("VerifyDBSCRefresh with matching aud: %v", err)
+	}
+}
+
+// proofOfLength returns a proof exactly n bytes long, built by sign from a kid
+// header member and a pad claim. Base64url cannot encode every length, so it
+// tries kid values of up to three characters, each with the pad lengths around
+// the one that reaches n.
+func proofOfLength(t *testing.T, n int, sign func(kid, pad string) string) string {
+	t.Helper()
+	for kid := ""; len(kid) < 4; kid += "k" {
+		short := len(sign(kid, ""))
+		for padLen := max(0, (n-short)*3/4-8); ; padLen++ {
+			tok := sign(kid, strings.Repeat("a", padLen))
+			if len(tok) == n {
+				return tok
+			}
+			if len(tok) > n {
+				break
+			}
+		}
+	}
+	t.Fatalf("no proof of exactly %d bytes", n)
+	return ""
+}
+
+// TestVerifyDBSC_SizeLimitBoundary verifies the size limit at its boundary on
+// both endpoints: a proof of exactly 8192 bytes is verified like any other, and
+// one of 8193 bytes is refused for its size.
+func TestVerifyDBSC_SizeLimitBoundary(t *testing.T) {
+	t.Parallel()
+	ks := testDBSCKeys(t)
+	ec := ecJWK(t, ks.ec)
+	header := func(kid string, members map[string]any) map[string]any {
+		h := map[string]any{"typ": "dbsc+jwt"}
+		for k, v := range members {
+			h[k] = v
+		}
+		if kid != "" {
+			h["kid"] = kid
+		}
+		return h
+	}
+	registration := func(kid, pad string) string {
+		return signWithHeader(t, ks.ec, header(kid, map[string]any{"jwk": ec}), jwt.MapClaims{"jti": "c1", "pad": pad})
+	}
+	refresh := func(kid, pad string) string {
+		return signWithHeader(t, ks.ec, header(kid, nil), jwt.MapClaims{"jti": "c2", "pad": pad})
+	}
+
+	reg, err := auth.VerifyDBSCRegistration(proofOfLength(t, 8192, registration), dbscRegisterURL)
+	if err != nil || reg.JTI != "c1" {
+		t.Errorf("8192-byte registration proof: proof %+v, error %v; want it accepted with jti c1", reg, err)
+	}
+	ref, err := auth.VerifyDBSCRefresh(proofOfLength(t, 8192, refresh), jwkJSON(t, ec), "ES256", dbscRefreshURL)
+	if err != nil || ref.JTI != "c2" {
+		t.Errorf("8192-byte refresh proof: proof %+v, error %v; want it accepted with jti c2", ref, err)
+	}
+
+	const tooLong = "8193 bytes, limit 8192"
+	if _, err := auth.VerifyDBSCRegistration(proofOfLength(t, 8193, registration), dbscRegisterURL); err == nil || !strings.Contains(err.Error(), tooLong) {
+		t.Errorf("8193-byte registration proof: error %v, want one containing %q", err, tooLong)
+	}
+	if _, err := auth.VerifyDBSCRefresh(proofOfLength(t, 8193, refresh), jwkJSON(t, ec), "ES256", dbscRefreshURL); err == nil || !strings.Contains(err.Error(), tooLong) {
+		t.Errorf("8193-byte refresh proof: error %v, want one containing %q", err, tooLong)
 	}
 }
 
@@ -249,18 +394,20 @@ func TestVerifyDBSCRegistration_Refusals(t *testing.T) {
 		{"no jwk", es(nil, good), "no jwk"},
 		{"key under JWK, not jwk", signWithHeader(t, ks.ec, map[string]any{"typ": "dbsc+jwt", "JWK": ec}, good), "no jwk"},
 		{"jwk not an object", signWithHeader(t, ks.ec, map[string]any{"typ": "dbsc+jwt", "jwk": "key"}, good), "not a JSON object"},
-		{"unsupported kty", es(map[string]any{"kty": "OKP", "crv": "Ed25519", "x": ec["x"]}, good), "kty"},
-		{"P-384 key", es(p384JWK, good), "crv"},
+		{"unsupported kty", es(map[string]any{"kty": "OKP", "crv": "Ed25519", "x": ec["x"]}, good), `kty "OKP" not supported`},
+		{"P-384 key", es(p384JWK, good), `crv "P-384" not supported`},
 		{"short P-256 coordinate", es(with(ec, "x", b64url(make([]byte, 31))), good), "32 bytes"},
 		{"P-256 point not on the curve", es(with(ec, "y", b64url(make([]byte, 32))), good), "P-256 point"},
 		{"coordinate not base64url", es(with(ec, "x", "not base64!"), good), `jwk "x"`},
 		{"no kty", es(map[string]any{"crv": "P-256", "x": ec["x"], "y": ec["y"]}, good), `jwk "kty"`},
 		{"kty not a string", es(with(ec, "kty", 2), good), `jwk "kty"`},
 		{"RSA 1024-bit key", signDBSCProof(t, jwt.SigningMethodRS256, ks.rsa, with(rsaPub, "n", b64url(modulus1024)), good), "at least 2048"},
+		{"RSA 8192-bit modulus", signDBSCProof(t, jwt.SigningMethodRS256, ks.rsa, with(rsaPub, "n", b64url(bytes.Repeat([]byte{0xff}, 1024))), good), "at most 4096"},
 		{"RSA e = 1", signDBSCProof(t, jwt.SigningMethodRS256, ks.rsa, with(rsaPub, "e", b64url([]byte{1})), good), "exponent"},
+		{"RSA e = 3", signDBSCProof(t, jwt.SigningMethodRS256, ks.rsa, with(rsaPub, "e", b64url([]byte{3})), good), "exponent"},
+		{"RSA e = 65539", signDBSCProof(t, jwt.SigningMethodRS256, ks.rsa, with(rsaPub, "e", b64url([]byte{1, 0, 3})), good), "exponent"},
 		{"RSA e = 2^31", signDBSCProof(t, jwt.SigningMethodRS256, ks.rsa, with(rsaPub, "e", b64url(twoTo31)), good), "exponent"},
-		{"EC JWK with d", es(with(ec, "d", b64url(ecPriv)), good), "private member"},
-		{"RSA JWK with p", signDBSCProof(t, jwt.SigningMethodRS256, ks.rsa, with(rsaPub, "p", b64url(ks.rsa.Primes[0].Bytes())), good), "private member"},
+		{"EC JWK with d", es(with(ec, "d", b64url(ecPriv)), good), `private member "d"`},
 		{"missing jti", es(ec, jwt.MapClaims{"authorization": "a1"}), "jti"},
 		{"empty jti", es(ec, jwt.MapClaims{"jti": ""}), "jti"},
 		{"non-string jti", es(ec, jwt.MapClaims{"jti": 42}), "jti"},
@@ -268,6 +415,27 @@ func TestVerifyDBSCRegistration_Refusals(t *testing.T) {
 		{"aud refresh URL on registration", es(ec, jwt.MapClaims{"jti": "c1", "aud": dbscRefreshURL}), "aud"},
 		{"aud not a string", es(ec, jwt.MapClaims{"jti": "c1", "aud": []string{dbscRegisterURL}}), "aud"},
 		{"9 KiB token", es(ec, jwt.MapClaims{"jti": "c1", "pad": strings.Repeat("a", 9*1024)}), "limit 8192"},
+	}
+	// Every private member of RFC 7518 sections 6.2.2 and 6.3.2 is refused, on a
+	// public RSA key that is otherwise accepted.
+	prime := b64url(ks.rsa.Primes[0].Bytes())
+	for _, member := range []struct {
+		name  string
+		value any
+	}{
+		{"d", b64url(ks.rsa.D.Bytes())},
+		{"p", prime},
+		{"q", b64url(ks.rsa.Primes[1].Bytes())},
+		{"dp", prime},
+		{"dq", prime},
+		{"qi", prime},
+		{"oth", []map[string]any{{"r": prime, "d": prime, "t": prime}}},
+	} {
+		cases = append(cases, dbscRefusal{
+			"RSA JWK with " + member.name,
+			signDBSCProof(t, jwt.SigningMethodRS256, ks.rsa, with(rsaPub, member.name, member.value), good),
+			`private member "` + member.name + `"`,
+		})
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

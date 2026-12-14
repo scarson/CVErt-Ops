@@ -283,11 +283,18 @@ const (
 // its user was disabled or is at another token_version.
 const endReasonUserState = "user_state"
 
+// endReasonSignIn is the end_reason of a session a DBSC renewal ended because a
+// newer session's access cookie came with it: a sign-in replaced it.
+const endReasonSignIn = "sign_in"
+
 // DBSCRefusal is the result of a DBSC store operation: DBSCAccepted, or why the
-// operation did not do what was asked. Only DBSCSessionEnded can come with a
-// committed change: when the call itself found the user disabled or at another
-// token_version, it ended the session (reason "user_state") and retired its
-// refresh tokens before returning. Every other refusal committed nothing.
+// operation did not do what was asked. Only two refusals can come with a
+// committed change. DBSCSessionEnded: when the call itself found the user
+// disabled or at another token_version, it ended the session (reason
+// "user_state") and retired its refresh tokens before returning.
+// DBSCNewerSession from RenewDBSCSession: it consumed the challenge, then ended
+// the session (reason "sign_in") and retired its refresh tokens. Every other
+// refusal committed nothing.
 //
 // Every DBSC method takes locks in RefreshBrowserSession's order: the session row
 // first (LockBrowserSession), then the session's challenge and token rows, then
@@ -303,6 +310,8 @@ const (
 	DBSCSessionNotRegistered             // refresh for a session with no key
 	DBSCAlreadyRegistered                // registration for a session registered and not lapsed, or confirmed
 	DBSCKeyChanged                       // the key was replaced after the caller loaded it
+	DBSCRefreshTokenInvalid              // registration presenting no usable refresh token of the session
+	DBSCNewerSession                     // the request's access cookie names a live session created after this one
 )
 
 // String names the refusal, for test failures and logs.
@@ -320,6 +329,10 @@ func (r DBSCRefusal) String() string {
 		return "DBSCAlreadyRegistered"
 	case DBSCKeyChanged:
 		return "DBSCKeyChanged"
+	case DBSCRefreshTokenInvalid:
+		return "DBSCRefreshTokenInvalid"
+	case DBSCNewerSession:
+		return "DBSCNewerSession"
 	}
 	return fmt.Sprintf("DBSCRefusal(%d)", int(r))
 }
@@ -414,8 +427,19 @@ func (s *Store) OfferDBSCRegistration(ctx context.Context, sessionID uuid.UUID, 
 
 // RegisterDBSCKeyParams describes the registration a verified registration proof asks for.
 type RegisterDBSCKeyParams struct {
-	Challenge     string // the proof's jti: the registration challenge
-	PublicKeyJWK  []byte // the proof's jwk header, re-encoded as JSON
+	Challenge string // the proof's jti: the registration challenge
+	// RefreshJTI is the JTI of the refresh token the request presented. It must
+	// be a token of the challenge's session, unused, or used at most
+	// RefreshGrace before Now with an unused replacement in the session.
+	RefreshJTI   uuid.UUID
+	RefreshGrace time.Duration
+	// CookieSessionID is the session the request's unexpired access cookie
+	// names, or uuid.Nil when it carries none.
+	CookieSessionID uuid.UUID
+	// PublicKeyJWK is the canonical public JWK auth.VerifyDBSCRegistration
+	// returns: only kty, crv, x and y, or kty, n and e, re-encoded from the
+	// parsed key, never the jwk header as the browser sent it.
+	PublicKeyJWK  []byte
 	Alg           string // "ES256" or "RS256"
 	Now           time.Time
 	Lapse         time.Duration // a registered, unconfirmed session may register again this long after
@@ -437,7 +461,14 @@ type DBSCRegistration struct {
 // lock, so a challenge presented a second time is DBSCChallengeInvalid whatever
 // the session's state. Under the session row's lock: a session not live is
 // DBSCSessionEnded; one registered and confirmed, or registered less than Lapse
-// ago, is DBSCAlreadyRegistered; a disabled user or a changed token_version ends
+// ago, is DBSCAlreadyRegistered; a p.RefreshJTI that is not a token of the
+// session, unused or used at most p.RefreshGrace ago with an unused replacement
+// in the session (the tokens /auth/refresh would still honour), is
+// DBSCRefreshTokenInvalid. That refusal is all: a used token presented here is
+// not treated as reuse, and token_version is not incremented, because
+// /auth/refresh detects reuse when the token is presented there;
+// a p.CookieSessionID naming another session that is live and was created after
+// this one is DBSCNewerSession; a disabled user or a changed token_version ends
 // the session (reason "user_state") and is DBSCSessionEnded; a challenge used
 // while this call waited for the lock is DBSCChallengeInvalid, unless a
 // concurrent registration of the same session used it, which the registered
@@ -476,6 +507,22 @@ func (s *Store) RegisterDBSCKey(ctx context.Context, p RegisterDBSCKeyParams) (*
 		}
 		if !registrationOpen(session, p.Now, p.Lapse) {
 			res.Refused = DBSCAlreadyRegistered
+			return nil
+		}
+		usable, err := refreshTokenUsableForSession(ctx, q, p.RefreshJTI, sessionID, p.Now, p.RefreshGrace)
+		if err != nil {
+			return err
+		}
+		if !usable {
+			res.Refused = DBSCRefreshTokenInvalid
+			return nil
+		}
+		superseded, err := newerLiveSession(ctx, q, p.CookieSessionID, session, p.Now)
+		if err != nil {
+			return err
+		}
+		if superseded {
+			res.Refused = DBSCNewerSession
 			return nil
 		}
 		user, err := q.GetUserByID(ctx, session.UserID)
@@ -518,6 +565,56 @@ func (s *Store) RegisterDBSCKey(ctx context.Context, p RegisterDBSCKeyParams) (*
 		return nil, fmt.Errorf("register dbsc key: %w", err)
 	}
 	return &res, nil
+}
+
+// refreshTokenUsableForSession reports whether the refresh token jti belongs to
+// the session and is unused, or is a token RefreshBrowserSession would answer
+// with its replacement: used at most grace before now, with a replacement that
+// exists, belongs to the session and is unused (graceRefreshToken's rule). The
+// caller holds the session row's lock, so no rotation of the session's tokens
+// runs meanwhile.
+func refreshTokenUsableForSession(ctx context.Context, q *generated.Queries, jti, sessionID uuid.UUID, now time.Time, grace time.Duration) (bool, error) {
+	token, err := q.GetRefreshToken(ctx, jti)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if token.SessionID != sessionID {
+		return false, nil
+	}
+	if !token.UsedAt.Valid {
+		return true, nil
+	}
+	if now.Sub(token.UsedAt.Time) > grace || !token.ReplacedByJti.Valid {
+		return false, nil
+	}
+	replacement, err := q.GetRefreshToken(ctx, token.ReplacedByJti.UUID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return replacement.SessionID == sessionID && !replacement.UsedAt.Valid, nil
+}
+
+// newerLiveSession reports whether otherID names a session other than session
+// that is live at now and was created after it. It reads the other row without
+// locking it: taking a second session lock would need an order between sessions.
+func newerLiveSession(ctx context.Context, q *generated.Queries, otherID uuid.UUID, session generated.BrowserSession, now time.Time) (bool, error) {
+	if otherID == uuid.Nil || otherID == session.ID {
+		return false, nil
+	}
+	other, err := q.GetBrowserSession(ctx, otherID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return sessionLive(other, now) && other.CreatedAt.After(session.CreatedAt), nil
 }
 
 // DBSCSessionKey is what the refresh endpoint needs about a session before it
@@ -624,6 +721,9 @@ type RenewDBSCParams struct {
 	SessionID       uuid.UUID
 	Challenge       string    // the proof's jti
 	KeyRegisteredAt time.Time // dbsc_registered_at seen by LoadDBSCKey
+	// CookieSessionID is the session the request's unexpired access cookie
+	// names, or uuid.Nil when it carries none.
+	CookieSessionID uuid.UUID
 	Now             time.Time
 	IdleTTL         time.Duration // the renewal extends the session's idle expiry to Now + IdleTTL
 	NextChallenge   string        // refresh challenge sent in advance with the response
@@ -647,8 +747,14 @@ type DBSCRenewal struct {
 // DBSCSessionEnded. Only then is the challenge consumed, and only if it is an
 // unused, unexpired refresh challenge of this session (else DBSCChallengeInvalid),
 // so a refused session does not burn a challenge and a challenge refusal ends
-// nothing. The lock serializes this with sign-in and logout, which end the session
-// under the same lock: a renewal that waited on one decides on the ended session.
+// nothing. After the challenge is consumed, a p.CookieSessionID naming another
+// session that is live and was created after this one means a sign-in replaced
+// this session in the browser: the session is ended (reason "sign_in", refresh
+// tokens retired) and the result is DBSCNewerSession. Applying that rule only
+// to a proof for an unused challenge keeps a replayed proof from ending a
+// session. The lock serializes this with sign-in and logout, which end the
+// session under the same lock: a renewal that waited on one decides on the
+// ended session.
 // Uses withBypassTx since browser_sessions is a global table.
 func (s *Store) RenewDBSCSession(ctx context.Context, p RenewDBSCParams) (*DBSCRenewal, error) {
 	var res DBSCRenewal
@@ -692,6 +798,14 @@ func (s *Store) RenewDBSCSession(ctx context.Context, p RenewDBSCParams) (*DBSCR
 		}
 		if err != nil {
 			return err
+		}
+		superseded, err := newerLiveSession(ctx, q, p.CookieSessionID, session, p.Now)
+		if err != nil {
+			return err
+		}
+		if superseded {
+			res.Refused = DBSCNewerSession
+			return endSession(ctx, q, p.SessionID, endReasonSignIn, p.Now)
 		}
 		if !session.DbscConfirmedAt.Valid {
 			if err := q.ConfirmBrowserSessionDBSC(ctx, generated.ConfirmBrowserSessionDBSCParams{Now: p.Now, ID: p.SessionID}); err != nil {

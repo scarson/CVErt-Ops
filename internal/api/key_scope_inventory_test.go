@@ -68,6 +68,8 @@ var keyScopeRouteInventory = []struct {
 
 	// Sign-in, sessions, MFA, OAuth and OIDC (huma and chi).
 	{"POST", "/api/v1/auth/change-password", scopeDeny},
+	{"POST", "/api/v1/auth/dbsc/refresh", scopeDeny},
+	{"POST", "/api/v1/auth/dbsc/register", scopeDeny},
 	{"POST", "/api/v1/auth/discover", scopeDeny},
 	{"POST", "/api/v1/auth/forgot-password", scopeDeny},
 	{"GET", "/api/v1/auth/invitations/{token}", scopeDeny},

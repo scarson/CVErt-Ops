@@ -35,7 +35,7 @@
 | 7 | Sign-in ends the earlier session; logout ends the session | ✅ commit 4 |
 | 8 | Registration offer on `/auth/me`; registration endpoint | ✅ commit 6 |
 | 9 | DBSC refresh endpoint | ✅ commit 7 |
-| 10 | Routing, CSRF exemption, config switch, inventories, metrics | ⬜ |
+| 10 | Routing, CSRF exemption, config switch, inventories, metrics | ✅ commit 8 (with the group C review fixes) |
 | 11 | Retention for sessions and challenges | ⬜ |
 | 12 | HTTPS for local development and the DBSC test runbook | ⬜ |
 | 13 | Documentation: PLAN.md, deferred features, pitfalls | ⬜ |
@@ -1005,6 +1005,20 @@ Rules from the results doc that the tests below pin down. Observed in Chrome 158
 
 ## Task 10: Routing, CSRF exemption, configuration switch, inventories, metrics
 
+Ships in commit 8. Task 10's own deviations: the metric is `cvertops_dbsc_requests_total` (the existing prefix); a wrapper (`countDBSCRequests`, `dbscOutcome`) counts each response exactly once from its status and headers instead of an increment in each path; `DBSC_ENABLED` is added to `docker/compose.prod.yml`, which `TestProductionAppReceivesEverySetting` requires.
+
+Commit 8 also carries these changes from the group C review to Tasks 6, 8 and 9, which override the task texts above where they differ:
+
+- Registration must present the session's refresh cookie: `RegisterDBSCKey` takes `RefreshJTI` and `RefreshGrace` (`gracePeriod`) and, under the session lock before the challenge is consumed, refuses (`DBSCRefreshTokenInvalid`, 400) a token that is not the session's, or that `/auth/refresh` would not honour (used longer than the grace window ago, or used inside it without an unused replacement in the session). It is a refusal only, with no reuse detection. A missing or unparseable refresh cookie is 400 before any store work.
+- Registration whose access cookie names another live session created after the registering one is refused (`DBSCNewerSession`, 400). The check is in the store, under the lock, because only the challenge names the registering session.
+- An invalid refresh proof terminates the browser's session and writes `auth.dbsc_proof_invalid`, but no longer ends the server session; `invalid_proof` is removed from `browser_sessions.end_reason`.
+- The refresh endpoint's newer-session rule moves into `RenewDBSCSession` (`CookieSessionID`): under the lock, after the challenge is consumed, it ends the session (`sign_in`) and returns `DBSCNewerSession`, answered with termination. A replayed proof for a used challenge gets a fresh challenge and ends nothing.
+- Every accepted renewal clears the refresh cookie, not only the confirming one.
+- The proof audience is `EXTERNAL_URL` without a trailing `/` plus the path; an `aud` mismatch (`auth.ErrDBSCAudience`) answers 503 and ends nothing, logged as ERROR on refresh and as WARN on registration (registration proofs are self-signed, so any account holder can send one).
+- RSA keys: modulus 2048 to 4096 bits, exponent exactly 65537. The stored key is the canonical JWK (`kty`, `crv`, `x`, `y` or `kty`, `n`, `e`), re-encoded from the parsed key.
+- DBSC has its own limiters instead of the sign-in limiter: per IP for both endpoints (300 a minute, burst 100) and per session identifier and client IP for refresh (one per 10 s, burst 10), both 429 with `Retry-After: 60`.
+- `/api/v1/admin/config` reports `dbsc_enabled`.
+
 **Files:**
 - Modify: `internal/api/server.go` (routes, near the OAuth routes at lines 275–284), `internal/api/middleware_csrf.go`, `internal/config/config.go`, `internal/config/config_test.go`, `internal/api/openapi_test.go` (`undocumentedRoutePrefixes`, line 69), `internal/api/key_scope_inventory_test.go` (around line 87), `internal/metrics/` (counter), `.env.example` and the configuration reference (find it with `grep -rln "COOKIE_SECURE" docs *.md .env.example`)
 
@@ -1016,7 +1030,7 @@ Rules from the results doc that the tests below pin down. Observed in Chrome 158
 
 **Inventories:** add `"/auth/dbsc/", // browser protocol endpoints (DBSC), not a JSON API` to `undocumentedRoutePrefixes`; add both routes to `keyScopeRouteInventory` with `scopeDeny`.
 
-**Metrics:** `cvert_dbsc_requests_total{endpoint="register|refresh", outcome="..."}` in `internal/metrics` (follow the existing counter declarations there), outcomes `accepted`, `challenge`, `terminated`, `refused`, `temporary`. A persistent fault in the refresh endpoint signs out every confirmed user as their cookies expire (design spike, "Size and risk"); this counter is how an operator sees it. Test with `prometheus/testutil.ToFloat64` in one accepted and one terminated case.
+**Metrics:** `cvertops_dbsc_requests_total{endpoint="register|refresh", outcome="..."}` in `internal/metrics` (the `cvertops_` prefix every existing metric uses; follow the existing counter declarations there), outcomes `accepted`, `challenge`, `terminated`, `refused`, `temporary`. A persistent fault in the refresh endpoint signs out every confirmed user as their cookies expire (design spike, "Size and risk"); this counter is how an operator sees it. Test with `prometheus/testutil.ToFloat64` in one accepted and one terminated case.
 
 **Commands:** `go test ./internal/api -run 'TestCSRF|TestOpenAPISpec|TestKeyScopeRouteInventory|TestDBSC|TestMe_' -count=1`, `go test ./internal/config ./internal/metrics -count=1`.
 

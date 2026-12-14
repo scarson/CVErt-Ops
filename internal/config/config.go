@@ -43,6 +43,10 @@ type Config struct {
 	// ── Auth — Cookies ───────────────────────────────────────────────────────────
 	// Must be false for http://localhost; must be true in production with TLS.
 	CookieSecure bool `env:"COOKIE_SECURE" envDefault:"false"`
+	// DBSC (device-bound sessions in Chrome and Edge) is active when this and
+	// CookieSecure are true. False stops new registrations; sessions already
+	// bound keep renewing through the DBSC refresh endpoint.
+	DBSCEnabled bool `env:"DBSC_ENABLED" envDefault:"true"`
 
 	// ── Auth — Argon2id ──────────────────────────────────────────────────────────
 	// Max simultaneous hash operations; each allocates ~19.5 MB.
@@ -234,6 +238,7 @@ func (c *Config) LogValue() slog.Value {
 		slog.String("external_url", c.ExternalURL),
 		slog.String("frontend_url", c.FrontendURL),
 		slog.Bool("cookie_secure", c.CookieSecure),
+		slog.Bool("dbsc_enabled", c.DBSCEnabled),
 		slog.String("registration_mode", c.RegistrationMode),
 		slog.String("jwt_secret", masked(c.JWTSecret)),
 		slog.String("jwt_secret_previous", masked(c.JWTSecretPrevious)),

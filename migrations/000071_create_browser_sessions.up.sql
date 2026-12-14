@@ -12,7 +12,7 @@ CREATE TABLE IF NOT EXISTS browser_sessions (
     last_renewed_at      timestamptz NOT NULL,
     idle_expires_at      timestamptz NOT NULL,
     ended_at             timestamptz NULL,
-    end_reason           text        NULL CHECK (end_reason IN ('logout', 'sign_in', 'invalid_proof', 'user_state')),
+    end_reason           text        NULL CHECK (end_reason IN ('logout', 'sign_in', 'user_state')),
     dbsc_public_key      jsonb       NULL,
     dbsc_alg             text        NULL CHECK (dbsc_alg IN ('ES256', 'RS256')),
     dbsc_registered_at   timestamptz NULL,

@@ -13,7 +13,7 @@ const (
 	EventAuthPasswordChanged       = "auth.password_changed"
 	EventAuthTokenReuseDetected    = "auth.token_reuse_detected"          //nolint:gosec // G101 false positive: event type label, not a credential
 	EventAuthClosedSessionRefresh  = "auth.closed_session_refresh"        // a refresh token of a DBSC-confirmed, ended or idle-expired browser session. Details "confirmed" is true only for a session that is confirmed and not ended: the ended check comes first, so a confirmed session that was later ended reports false
-	EventAuthDBSCProofInvalid      = "auth.dbsc_proof_invalid"            // a DBSC refresh proof that failed verification against the session's stored key; the refresh endpoint ends the session. Details "session_id"
+	EventAuthDBSCProofInvalid      = "auth.dbsc_proof_invalid"            // a DBSC refresh proof that failed verification against the session's stored key; the refresh endpoint answers termination instructions and leaves the server session live. Details "session_id"
 	EventAuthAPIKeyCreated         = "auth.api_key_created"               //nolint:gosec // G101 false positive: event type label, not a credential
 	EventAuthAPIKeyUsedAfterRevoke = "auth.api_key_used_after_revocation" //nolint:gosec // G101 false positive: event type label, not a credential
 	EventAdminUserDisabled         = "admin.user_disabled"

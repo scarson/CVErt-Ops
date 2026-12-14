@@ -1,5 +1,5 @@
-// ABOUTME: Per-IP in-memory rate limiter for auth endpoints, and client IP resolution
-// ABOUTME: that honours forwarded headers only from TRUSTED_PROXIES.
+// ABOUTME: In-memory rate limiter keyed by client IP (or a DBSC session identifier and client IP) for auth and DBSC
+// ABOUTME: endpoints, and client IP resolution that honours forwarded headers only from TRUSTED_PROXIES.
 package api
 
 import (

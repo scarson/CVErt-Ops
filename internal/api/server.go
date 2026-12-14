@@ -57,6 +57,8 @@ type Server struct {
 	dryRunSem             chan struct{} // server-wide slots for concurrent alert-rule dry-runs, all orgs together
 	checkLimits           check.Limits  // per-item and per-advisory version check limits
 	rateLimiter           *ipRateLimiter
+	dbscIPLimiter         *ipRateLimiter             // per client IP, both DBSC endpoints
+	dbscSessionLimiter    *ipRateLimiter             // per DBSC session identifier and client IP, the refresh endpoint
 	ghOAuth               *oauth2.Config             // nil when GitHub OAuth is not configured
 	ghAPIBaseURL          string                     // GitHub REST API base URL; overridable in tests
 	googleOIDC            *oidc.Provider             // nil when Google OIDC is not configured
@@ -120,6 +122,8 @@ func NewServer(s *store.Store, cfg *config.Config, deps ServerDeps) (*Server, er
 		dryRunSem:             make(chan struct{}, maxConcurrentDryRuns),
 		checkLimits:           check.DefaultLimits,
 		rateLimiter:           rl,
+		dbscIPLimiter:         newIPRateLimiter(dbscIPRate, dbscIPBurst, evictTTL),
+		dbscSessionLimiter:    newIPRateLimiter(rate.Every(dbscSessionInterval), dbscSessionBurst, evictTTL),
 		orgRL:                 orgRL,
 		tierCache:             tc,
 		ghAPIBaseURL:          "https://api.github.com",
@@ -184,6 +188,12 @@ func NewServer(s *store.Store, cfg *config.Config, deps ServerDeps) (*Server, er
 func (srv *Server) Close() {
 	if srv.rateLimiter != nil {
 		srv.rateLimiter.Stop()
+	}
+	if srv.dbscIPLimiter != nil {
+		srv.dbscIPLimiter.Stop()
+	}
+	if srv.dbscSessionLimiter != nil {
+		srv.dbscSessionLimiter.Stop()
 	}
 	if srv.orgRL != nil {
 		srv.orgRL.Stop()
@@ -284,6 +294,13 @@ func (srv *Server) Handler() http.Handler {
 	apiRouter.With(srv.authRateLimit()).Get("/auth/oidc/{connection_id}/login", srv.oidcLoginHandler)
 	apiRouter.With(srv.authRateLimit()).Get("/auth/oidc/callback", srv.oidcCallbackHandler)
 	apiRouter.With(srv.authRateLimit()).Get("/auth/oidc/link-callback", srv.oidcLinkCallbackHandler)
+
+	// ── DBSC (chi, not huma — Chrome acts on the status codes) ───────────────
+	// No authRateLimit wrapper: the handlers rate-limit after their
+	// Sec-Fetch-Site check, with the 429 Chrome treats as temporary. csrfProtect
+	// exempts both paths. Each response is counted in cvertops_dbsc_requests_total.
+	apiRouter.Post("/auth/dbsc/register", countDBSCRequests("register", srv.dbscRegisterHandler))
+	apiRouter.Post("/auth/dbsc/refresh", countDBSCRequests("refresh", srv.dbscRefreshHandler))
 
 	// ── Credential self-description (API key or session) ────────────────────
 	apiRouter.With(srv.RequireAuthenticated()).Get("/whoami", srv.whoamiHandler)

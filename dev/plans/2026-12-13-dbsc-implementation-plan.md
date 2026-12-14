@@ -31,7 +31,7 @@
 | 3 | Store: DBSC registration, renewal, confirmation, ending, challenges | ✅ commit 2 |
 | 4 | Access token `sid` claim; sign-in creates the session | ✅ commit 1 |
 | 5 | `/auth/refresh` on the session model | ✅ commit 3 |
-| 6 | DBSC proof verification (`internal/auth/dbsc.go`) | ⬜ |
+| 6 | DBSC proof verification (`internal/auth/dbsc.go`) | ✅ commit 5 |
 | 7 | Sign-in ends the earlier session; logout ends the session | ✅ commit 4 |
 | 8 | Registration offer on `/auth/me`; registration endpoint | ⬜ |
 | 9 | DBSC refresh endpoint | ⬜ |
@@ -774,6 +774,8 @@ Add:
 ---
 
 ## Task 6: DBSC proof verification
+
+Shipped in commit 5. Beyond the spec: the RSA private member `oth` is refused with the other private members, a non-string `aud` is refused, and the header's `jwk` member is matched by its exact name (Go's JSON struct decoding would match `JWK` too).
 
 **Files:**
 - Create: `internal/auth/dbsc.go`, `internal/auth/dbsc_test.go`

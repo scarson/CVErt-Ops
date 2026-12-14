@@ -105,18 +105,18 @@ notes and commit messages.
      in the Deviations / Discoveries subsections below it — never above the table. -->
 
 **Plan review:** ✅ COMPLETED 2026-12-14 — 3 rounds, terminating round independent (Astra, gpt-6.3-astra, `codex-collab` session `cvert-testaudit-infra` turn 8: "executable as written"; its two wording corrections applied)
-**Overall:** All six phases committed on the feature branch; PR to `dev` open (see table). After-run: 61 cases pass, only additions against the baseline. Branch `claude/test-audit-corpus-template` cut from `origin/dev` at `49caa068` (after PR #353, unit 1, merged). Review round 1 (Astra, `codex-collab` session `cvert-testaudit-infra` turn 6, 2026-12-14) returned 11 findings, all applied in `9e95b06b`. Round 2 (turn 7) resolved 7 of them and left 7 small corrections (EPSS count semantics, a negative validator test, panic and closed-pool tests, the catalog check on empty tables, the query for tables with no normalized column, timing wording, the subtest barrier), all applied in `6b66f3c5`; round 3 (turn 8) resolved them.
+**Overall:** All six phases shipped: PR #377 merged at `36bd16ed` on 2026-12-14T09:11Z with every CI job passing (11 checks). After-run: 61 cases pass, only additions against the baseline. Branch `claude/test-audit-corpus-template` cut from `origin/dev` at `49caa068` (after PR #353, unit 1, merged). Review round 1 (Astra, `codex-collab` session `cvert-testaudit-infra` turn 6, 2026-12-14) returned 11 findings, all applied in `9e95b06b`. Round 2 (turn 7) resolved 7 of them and left 7 small corrections (EPSS count semantics, a negative validator test, panic and closed-pool tests, the catalog check on empty tables, the query for tables with no normalized column, timing wording, the subtest barrier), all applied in `6b66f3c5`; round 3 (turn 8) resolved them.
 
 All phases ship in one PR. A phase's banner records its commit on the feature branch when the phase is committed (🚧 with the SHA); it becomes ✅ SHIPPED, with the merge SHA, when the PR merges. The contract's "reachable on the default branch" check applies from that point.
 
 | Phase | Status | Ship SHA(s) | Notes |
 |---|---|---|---|
 | 0 — Baseline | ✅ Done (no commit) | — | 29 cases pass at `49caa068` code; `TestSeedCorpus` 25.37 s; log `20261214T082742Z-infra-u3-before.jsonl` |
-| 1 — Strict, error-returning seed | 🚧 Committed, PR open | `bec05df0` | 8 testutil + 3 merge cases pass |
-| 2 — Clone helper shared by both constructors | 🚧 Committed, PR open | `ce3f5c2b` | 4 cases pass |
-| 3 — Corpus template lifecycle | 🚧 Committed, PR open | `b37b04fd` | 26 cases pass; 2 break tests red |
-| 4 — Proof against the real corpus | 🚧 Committed, PR open | `6afdd91e`, `580b9334` | equivalence break test red |
-| 5 — Documentation and PR | 🚧 Committed, PR open | `7e452615` (its testing-pitfalls edit later withdrawn) | after-run 61 cases; lint 0 issues; PR review 2 rounds, mergeable |
+| 1 — Strict, error-returning seed | ✅ Shipped | `bec05df0` | 8 testutil + 3 merge cases pass |
+| 2 — Clone helper shared by both constructors | ✅ Shipped | `ce3f5c2b` | 4 cases pass |
+| 3 — Corpus template lifecycle | ✅ Shipped | `b37b04fd` | 26 cases pass; 2 break tests red |
+| 4 — Proof against the real corpus | ✅ Shipped | `6afdd91e`, `580b9334` | equivalence break test red |
+| 5 — Documentation and PR | ✅ Shipped | `7e452615` (its testing-pitfalls edit later withdrawn) | after-run 61 cases; lint 0 issues; PR review 2 rounds, mergeable |
 
 ### Deviations
 - Task 3.1: the concurrent first-use test has no start channel; its eight parallel subtests already start together when the group function returns (see the task's note).
@@ -186,7 +186,7 @@ No commit.
 
 ## Phase 1 — Strict, error-returning seed
 
-**Execution Status:** 🚧 COMMITTED at `bec05df0` on 2026-12-14 (branch `claude/test-audit-corpus-template`, PR open); becomes ✅ SHIPPED with the merge SHA
+**Execution Status:** ✅ SHIPPED at `bec05df0` on 2026-12-14 (PR #377 merged at `36bd16ed`)
 
 Today `SeedCorpus` calls `t.Fatalf` inside each fetcher, registers each fixture server with `t.Cleanup`, skips a feed that returns no patches with a log line (`seedcorpus.go`, the loop in `SeedCorpus`), skips a missing EPSS fixture and only `t.Error`s on a nil EPSS cursor (`seedcorpus.go:378-381,397-399`). A seed that runs inside a `sync.Once` cannot use `t`. This phase makes one strict core that returns an error; `SeedCorpus` and `GoldenPatch`/`GoldenAdvisory` wrap it.
 
@@ -255,7 +255,7 @@ findings.
 
 ## Phase 2 — Clone helper shared by both constructors
 
-**Execution Status:** 🚧 COMMITTED at `ce3f5c2b` on 2026-12-14 (PR open)
+**Execution Status:** ✅ SHIPPED at `ce3f5c2b` on 2026-12-14 (PR #377 merged at `36bd16ed`)
 
 ### Task 2.1: Extract `sharedCluster` and `cloneDB`
 
@@ -283,7 +283,7 @@ Run `TestNewTestDB_IsolatedDatabasesShareOneCluster`, `TestNewTestDB_DropsDataba
 
 ## Phase 3 — Corpus template lifecycle
 
-**Execution Status:** 🚧 COMMITTED at `b37b04fd` on 2026-12-14 (PR open)
+**Execution Status:** ✅ SHIPPED at `b37b04fd` on 2026-12-14 (PR #377 merged at `36bd16ed`)
 
 ### Task 3.1: `corpusTemplate`, `NewCorpusDB`, and their lifecycle tests
 
@@ -389,7 +389,7 @@ material findings.
 
 ## Phase 4 — Proof against the real corpus
 
-**Execution Status:** 🚧 COMMITTED at `6afdd91e` (Task 4.1) and `580b9334` (Task 4.2) on 2026-12-14 (PR open)
+**Execution Status:** ✅ SHIPPED at `6afdd91e` (Task 4.1) and `580b9334` (Task 4.2) on 2026-12-14 (PR #377 merged at `36bd16ed`)
 
 Both tasks write `internal/testutil/corpus_test.go` (new, `package testutil_test`); run them one after the other.
 
@@ -434,7 +434,7 @@ rounds only while the previous round produced material findings.
 
 ## Phase 5 — Documentation and PR
 
-**Execution Status:** 🚧 COMMITTED at `7e452615` on 2026-12-14 (PR open; after-run log `20261214T084902Z-infra-u3-after.jsonl`)
+**Execution Status:** ✅ SHIPPED at `7e452615` on 2026-12-14 (PR #377 merged at `36bd16ed`; after-run log `20261214T084902Z-infra-u3-after.jsonl`)
 
 ### Task 5.1: Cost line in testing-pitfalls
 

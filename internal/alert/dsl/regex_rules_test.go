@@ -142,26 +142,29 @@ func TestValidate_RegexNeedsANarrowingCondition(t *testing.T) {
 		{`{"field":"kev_due_date","operator":"gte","value":"2026-01-01T00:00:00Z"}`, false},
 	}
 	for _, tt := range tests {
-		r := mustParse(t, ruleJSON("and", tt.cond, regex))
-		errs, _, _ := dsl.Validate(r, false)
-		got := false
-		for _, e := range errs {
-			if e.Message == msgRegexNeedsNarrowing {
-				got = true
-				if e.Index != -1 || e.Severity != "error" {
-					t.Errorf("%s: error %+v, want rule-level error", tt.cond, e)
+		t.Run(tt.cond, func(t *testing.T) {
+			t.Parallel()
+			r := mustParse(t, ruleJSON("and", tt.cond, regex))
+			errs, _, _ := dsl.Validate(r, false)
+			got := false
+			for _, e := range errs {
+				if e.Message == msgRegexNeedsNarrowing {
+					got = true
+					if e.Index != -1 || e.Severity != "error" {
+						t.Errorf("%s: error %+v, want rule-level error", tt.cond, e)
+					}
 				}
 			}
-		}
-		if got == tt.narrow {
-			t.Errorf("%s: narrowing error = %v, want %v (errors %+v)", tt.cond, got, !tt.narrow, errs)
-		}
-		// A watchlist narrows the candidates whatever the conditions.
-		errs, _, _ = dsl.Validate(r, true)
-		for _, e := range errs {
-			if e.Message == msgRegexNeedsNarrowing {
-				t.Errorf("%s with a watchlist: unexpected narrowing error", tt.cond)
+			if got == tt.narrow {
+				t.Errorf("%s: narrowing error = %v, want %v (errors %+v)", tt.cond, got, !tt.narrow, errs)
 			}
-		}
+			// A watchlist narrows the candidates whatever the conditions.
+			errs, _, _ = dsl.Validate(r, true)
+			for _, e := range errs {
+				if e.Message == msgRegexNeedsNarrowing {
+					t.Errorf("%s with a watchlist: unexpected narrowing error", tt.cond)
+				}
+			}
+		})
 	}
 }

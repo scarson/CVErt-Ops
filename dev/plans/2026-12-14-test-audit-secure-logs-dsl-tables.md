@@ -109,12 +109,12 @@ notes and commit messages.
      in the Deviations / Discoveries subsections below it — never above the table. -->
 
 **Plan review:** ✅ COMPLETED 2026-12-14 — 3 rounds, terminating round independent (Codex collaborator, cross-model, turn 14 of the alert-notify review session); its one remaining correction (keep the rollback-error assertion) applied as it specified, with no further round needed by its verdict
-**Overall:** Not started.
+**Overall:** Phase 1 shipped and merged; Phase 2 in review in PR #390 (as of 2026-12-14 09:30 UTC).
 
 | Phase | Status | Ship SHA(s) | Notes |
 |---|---|---|---|
-| 1 — U-secure-logs | 🚧 In progress | — | branch `claude/test-audit-secure-logs` |
-| 2 — U-dsl-tables | ⬜ Not started | — | — |
+| 1 — U-secure-logs | ✅ Shipped | `98177be8`, `82e86f45` | [PR #384](https://github.com/scarson/CVErt-Ops/pull/384) merged at `2292dcdd` |
+| 2 — U-dsl-tables | 🚧 In review | `f3c07bdf`, `95a61394`, `773abf7b` | [PR #390](https://github.com/scarson/CVErt-Ops/pull/390) open |
 
 ### Deviations
 - _None yet._
@@ -135,7 +135,7 @@ notes and commit messages.
 
 ## Phase 1 — U-secure-logs (AN-50, AN-52)
 
-**Execution Status:** 🚧 IN PROGRESS — claimed 2026-12-14T09:10Z (branch `claude/test-audit-secure-logs`)
+**Execution Status:** ✅ SHIPPED at `98177be8` and `82e86f45` on 2026-12-14 (PR #384 merged at `2292dcdd`)
 
 Branch from `origin/dev`: `claude/test-audit-secure-logs`. Files: `internal/secure/writer_test.go`, `internal/secure/syslog_test.go`. `EventWriter` logs through the `slog` package functions (`internal/secure/writer.go:74,87,103,117,129,153,158`):
 - WARN "security event rate limited" (`event_type`, `actor_ip`);
@@ -193,7 +193,7 @@ Use `JSONRecords(t, "msg", <message>)` to count records and check their attribut
 
 ## Phase 2 — U-dsl-tables (AN-10, AN-11, AN-12, AN-13)
 
-**Execution Status:** ⬜ NOT STARTED
+**Execution Status:** 🚧 IN PROGRESS — claimed 2026-12-14T09:13Z (branch `claude/test-audit-dsl-tables`; PR #390 open)
 
 Branch from `origin/dev` after Phase 1's PR is open: `claude/test-audit-dsl-tables`. Files: `internal/alert/dsl/dsl_test.go`, the dsl test files named in Task 2.3, `internal/alert/dsl/postfilter_test.go`, `internal/alert/postfilter_test.go`. Not `where_golden_test.go` or `testdata/where.golden`: **no golden rewrite**.
 

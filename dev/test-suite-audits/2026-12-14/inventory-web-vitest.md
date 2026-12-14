@@ -11,6 +11,7 @@ Audited commit: `36c52358` (`origin/dev`, merge of PR #324). All paths below are
 - 50 spec files, 696 tests, 17.95 s wall-clock in the baseline. Output is clean: a full run printed no Vue warning, stderr block or unhandled rejection.
 - The time goes into per-file import and environment setup, not into tests (summed over workers: environment 176.95 s, import 158.61 s, tests 22.13 s).
 - 20 tests pass while the behaviour they name is broken. 19 are shown by breaking the production code; 1 more (the router fallback-title test) never reaches the branch its title names.
+- 19 tests verify two components that no source file imports, `FeedStatusView.vue` (13) and `ErrorAlert.vue` (6). The routed feeds page, `AdminFeedsView.vue`, has no spec.
 - No test asserts only the return value of its own mock, and no two tests are provably identical. No deletion is proposed.
 
 ## 1. Shape
@@ -108,7 +109,7 @@ The "ms" column is test execution only. It excludes the import and environment t
 
 Summed over workers in the baseline run: transform 37.55 s, import 158.61 s, tests 22.13 s, environment 176.95 s. Wall-clock 17.95 s on 24 logical CPUs (`nproc`).
 
-The slowest tests are mostly the first test of a file, which pays for the first render of its component tree:
+The slowest tests. Three of the eight are the first test in their file; the others are probably the first render of a particular dialog (an inference, not measured):
 
 ```
 jq -r '.testResults[] | .name as $f | .assertionResults[] | [(.duration|floor), ($f|sub(".*/web/src/";"")), .fullName] | @tsv' BASE | sort -nr | head
@@ -125,7 +126,7 @@ jq -r '.testResults[] | .name as $f | .assertionResults[] | [(.duration|floor), 
 | 276 | `GroupMembersDialog.test.ts` | GroupMembersDialog loading state shows loading indicator while fetching members |
 | 269 | `AddItemDialog.test.ts` | AddItemDialog posts the canonical name of the selected ecosystem |
 
-No test sleeps on a real timer. The long waits in `lib/api/client.test.ts` and `ResetPasswordView.test.ts` run under fake timers.
+No test waits a material time on a real timer (`lib/api/client.test.ts:470` awaits one zero-delay timer). The long waits in `lib/api/client.test.ts` and `ResetPasswordView.test.ts` run under fake timers.
 
 ### Environment cost
 
@@ -143,7 +144,7 @@ npx vitest run <the six files> --environment node    # RUNS/env-node.log
 
 In a full run these files share about two dozen workers, so the full-suite gain will be much smaller than 5 s. From the baseline average (176.95 s / 50 files) it is about 21 worker-seconds, roughly 1 s of wall-clock. That second figure is an estimate, not a measurement.
 
-No other file can move: the store tests need `localStorage`, `client.test.ts` needs `window.location`, and `guards.test.ts` needs `document`.
+A seventh file, `stores/auth-client-responses.test.ts`, also passes under node (21 of 21, `RUNS/env-node-auth-client.log`); its saving was not timed as a pair. `client.test.ts` needs `window.location`, `guards.test.ts` needs `document`, and the other store specs use `localStorage`.
 
 ### Import cost
 
@@ -153,11 +154,11 @@ One run of one slow file with Vitest's import breakdown:
 npx vitest run src/views/__tests__/MembersView.test.ts --experimental.importDurations.print --experimental.importDurations.limit 25   # RUNS/import-members.log
 ```
 
-Import took 5.77 s. `node_modules/reka-ui/dist/index.js` alone took 2.97 s of it (self time). The next largest single module was the `components/ui/dialog` index at 0.71 s. `lucide-vue-next` loads as one CommonJS file in 0.05 s and is not a cost.
+Import took 5.77 s. `node_modules/reka-ui/dist/index.js` alone took 2.97 s of it (self time). The next largest single module was the `components/ui/dialog` index at 0.71 s. `lucide-vue-next` loaded as one CommonJS file in 0.05 s in this sample.
 
 This is one file on a host that was also running other work, so the absolute figures are high. It does show that one third-party barrel dominates the import time of a component spec. How many of the 50 files pay it, and what pre-bundling saves, is not yet measured.
 
-The full run made for section 6 took 56 s, against 17.95 s in the baseline. A Codex review was running on the host at the time, so this is noise, not a regression.
+The full run made for section 6 took 56 s, against 17.95 s in the baseline. A Codex review was running on the host at the time, so the cause is not established.
 
 ## 3. Shared setup and helpers
 
@@ -193,8 +194,9 @@ grep -rl "has_password: " --include='*.test.ts' src | wc -l          # 10 files,
 |---|---|---|
 | API client | module-level `vi.fn` with a delegating factory, `GET: (...args) => mockGET(...args)` | 16 files |
 | | factory of `vi.fn()`, then `vi.mocked(client.GET)` | 9 files |
-| | `vi.hoisted` (`AdminOrgsView`), or `mockResolvedValue` inside the factory (`AdminSystemView`) | 1 each |
-| | real client over a replaced `fetch` (`client.test.ts`, `auth-client-responses.test.ts`) | deliberate |
+| | `mockResolvedValue` inside the factory (`AdminSystemView`) | 1 file |
+| | factory of `vi.fn()` that no test reads (it only keeps the real client out) | 8 files |
+| | real client over a replaced `fetch` (`client.test.ts`, `auth-client-responses.test.ts`) | deliberate, not part of the 34 files that mock the client |
 | Reset between tests | `vi.clearAllMocks` (keeps queued `mockResolvedValueOnce` values, so files add `mockReset` per mock) | 25 files |
 | | `vi.resetAllMocks` | 6 files |
 | Router | mocked `vue-router` | 25 files |
@@ -208,20 +210,22 @@ The delegating mocks are typed `(...args: unknown[]) => unknown`, so `vue-tsc` c
 
 | Fixture | Difference | Contract |
 |---|---|---|
-| `MembersView.test.ts:38-47,88-93`, `GroupMembersDialog.test.ts:46-55` | org members and the role PATCH result lack `active`, `scim_exempt` | `MemberEntry` in the schema; `internal/api/orgs.go` |
+| `MembersView.test.ts:38-47,88-93`, `GroupMembersDialog.test.ts:46-55` | org members and the role PATCH result lack `active`, `scim_exempt` | `MemberEntry`, `PatchMemberResponseBody`; `internal/api/orgs.go` |
 | `auth.test.ts` `fetchMe` cases (from line 163) | user lacks `force_password_reset`, `has_password` | `MeOutputBody` |
-| `GroupsView.test.ts:80-85`, `MembersView.test.ts:107-112` | seeded user lacks `is_site_admin`, `has_password`, `suspended`, hidden by `as any` | `MeOutputBody`, `OrgEntry` |
-| `AdminOrgsView.test.ts:79-87` | org rows lack `member_count`, `last_activity_at` | `AdminOrgRow` |
+| `GroupsView.test.ts:80-85`, `MembersView.test.ts:107-112` | seeded user lacks `is_site_admin`, `force_password_reset`, `has_password`, `suspended`, hidden by `as any` | `MeOutputBody`, `OrgEntry` |
+| `AdminOrgsView.test.ts:79-87,106,138,162,173` | org rows lack `member_count`, `last_activity_at`; PATCH returns only `suspended_at` where the server returns the organization | `AdminOrgRow`, `AdminOrgResponse`; `internal/api/admin_orgs.go` |
+| `auth.test.ts:354-358` | a successful login has no body; the server sends `user_id` and `pending` | the login response; `internal/api/auth.go` |
+| `client.test.ts:336-338,365` | retry responses lack required watchlist fields (low: these cases test transport) | `WatchlistEntry` |
 | `LoginView.test.ts:58,424,556`, `RegisterView.test.ts:49` | providers lack `registration_mode` | `AuthProvidersOutputBody` |
 | `AddItemDialog.test.ts:74-79` | puts the field message in `detail` | the server sends `detail: "validation failed"` with the message in `errors[]` (`internal/api/watchlists.go:589-592`) |
-| `CreateWatchlistDialog.test.ts:59-64` | `detail: 'tier limit: max watchlists reached'` | the server sends `watchlist limit reached for current tier` (`internal/api/watchlists.go:263`) |
+| `CreateWatchlistDialog.test.ts:59-64` | `detail: 'tier limit: max watchlists reached'` | the server sends `watchlist limit reached for current tier` with the tier-limit problem `type`, which the fake omits (`internal/api/watchlists.go:263`) |
 | `GroupMembersDialog.test.ts:146`, `WatchlistDetailView.test.ts:192` | simulate a network failure by rejecting the client method | the real client turns a failed `fetch` into a resolved 503 problem (`src/lib/api/client.ts`, `networkErrorMiddleware`) |
 
 A missing `type` on a problem is not drift: ordinary Go problems omit it.
 
 The `validation failed` row also points at product behaviour: `AddItemDialog.vue:130` shows only `detail`, so a user sees "validation failed" without the field message. See section 9, "For Sam".
 
-## 5. Tests that cannot fail
+## 5. Tests that pass with their named behaviour broken
 
 **Mock-only tests: none.** No test asserts only what its own mock returned. The tests that assert a call with the values they supplied (`LoginView`, `RegisterView`, `ResetPasswordView`, `ForgotPasswordView`, `VerifyEmailView` submission tests, and the dialogs' request-body tests) do check that the component reads its input and wires it to the call, so a disconnected handler fails them.
 
@@ -229,7 +233,7 @@ The `validation failed` row also points at product behaviour: `AddItemDialog.vue
 
 | # | File and full test title | What was broken, and the test still passed | Assertion that would catch it |
 |---|---|---|---|
-| 1 | `CveDetailView.test.ts` · CveDetailView header displays the CVE ID as page title | `<h1>` emptied; the source tabs still contain the ID | the `h1` text equals the ID |
+| 1 | `CveDetailView.test.ts` · CveDetailView header displays the CVE ID as page title | `<h1>` emptied; the reference URL on the page contains the ID | the `h1` text equals the ID |
 | 2 | `CveDetailView.test.ts` · CveDetailView header displays the status badge | badge emptied; the `Published:` date label matches | the header badge's text |
 | 3 | `CveDetailView.test.ts` · CveDetailView header displays published and modified dates | both dates replaced by `?`; `2024` is in the CVE ID | the two formatted dates |
 | 4 | `CveDetailView.test.ts` · CveDetailView score cards displays KEV status | KEV card stuck on "No"; the Exploit card supplies "Yes" | the KEV card's value |
@@ -238,21 +242,23 @@ The `validation failed` row also points at product behaviour: `AddItemDialog.vue
 | 7 | `CveResultsTable.test.ts` · CveResultsTable rendering truncates long descriptions | description not rendered at all | the cell holds a shortened prefix |
 | 8 | `CveResultsTable.test.ts` · CveResultsTable date formatting formats the modified date | date replaced by `?`; `2024` is in the CVE ID | the formatted date |
 | 9 | `WatchlistListView.test.ts` · WatchlistListView rendering with data truncates long descriptions | description not rendered at all | the cell holds a shortened prefix |
-| 10 | `FeedStatusView.test.ts` · FeedStatusView shows healthy badge for feeds with zero failures | healthy and failing swapped | the badge in that feed's row |
-| 11 | `FeedStatusView.test.ts` · FeedStatusView shows failing badge for feeds with consecutive failures | healthy and failing swapped | the badge in that feed's row |
+| 10 | `FeedStatusView.test.ts` · FeedStatusView shows healthy badge for feeds with zero failures | healthy and failing swapped | the badge in that feed's row, if the component is kept (WEB-10) |
+| 11 | `FeedStatusView.test.ts` · FeedStatusView shows failing badge for feeds with consecutive failures | healthy and failing swapped | the same |
 | 12 | `MembersView.test.ts` · MembersView rendering with data shows role badges for each member | every badge reads "owner" | the four badge texts |
 | 13 | `MembersView.test.ts` · MembersView role change error handling reverts role display and shows error when PATCH fails | the failed role applied to the row | the row's role after the failure |
 | 14 | `client.test.ts` · org-access middleware reports nothing for other 403 problems or routes outside an org | every org 403 reported as a suspension. The test calls `onResponse` without `onRequest`, so the middleware returns at the missing request number before it reads the problem (`src/lib/api/client.ts`, `orgAccessMiddleware`) | run it through the file's own `startRequest` helper |
-| 15 | `guards.test.ts` · route guards title guard sets document title for multi-word route names | name formatting in `titleGuard` replaced by a constant; every route has `meta.title` (`src/router/index.ts`), so that code never runs | call `titleGuard` with a route that has no `meta.title` |
+| 15 | `guards.test.ts` · route guards title guard sets document title for multi-word route names | name formatting in `titleGuard` replaced by a constant; every route these tests resolve has `meta.title` (`src/router/index.ts`), so that code never runs | call `titleGuard` with a route that has no `meta.title` |
 | 16 | `guards.test.ts` · route guards title guard sets fallback title when route has no name | not mutated, by reading the code: navigates to `/login`, which has a name and a title | call `titleGuard` with neither |
 | 17 | `MfaEnrollment.test.ts` · MfaEnrollment authenticator app restarts setup with a new QR code when the enrollment expired | the first QR code kept after restart; both setup responses carry the same URI | a different URI, and a different image `src` |
-| 18 | `CveSearchFilters.test.ts` · CveSearchFilters events emits search on Enter key in search input | Enter swallowed on the input; the test submits the form directly | trigger Enter, or retitle |
+| 18 | `CveSearchFilters.test.ts` · CveSearchFilters events emits search on Enter key in search input | Enter swallowed on the input; the test submits the form directly | dispatch a cancelable Enter `keydown`, assert it is not default-prevented, keep the submit assertion. jsdom does no implicit form submission, so triggering Enter alone proves nothing |
 | 19 | `CveSearchFilters.test.ts` · CveSearchFilters rendering renders severity filter options | every severity option except "All" removed | the option values |
 | 20 | `CveScoreCard.test.ts` · CveScoreCard severity coloring uses default styling when no severity provided | default styled red | the class is `text-foreground` |
 
-Row 14 matters most: no test in `client.test.ts`, the only spec that runs this middleware, failed when every org-scoped 403 was reported as a suspension. A tier-limit refusal could then raise the "organization is suspended" banner with the suite green.
+Row 14 matters most: no test in `client.test.ts`, the only spec that directly exercises this handler, failed when every org-scoped 403 was reported as a suspension. A tier-limit refusal could then raise the "organization is suspended" banner with those tests green. The mutation runs covered the affected specs, not the whole suite.
 
-None of these is deleted or rewritten here.
+Date assertions (rows 3 and 8) must allow for the local time zone: both views format with `toLocaleDateString` and no fixed zone.
+
+These tests still cover other behaviour; each misses the behaviour its title names. None is deleted or rewritten here.
 
 ### Tests that call component internals
 
@@ -277,6 +283,7 @@ The full run (`npx vitest run --reporter=default --reporter=json`, `RUNS/full.lo
 | `navigator.clipboard`, `URL.createObjectURL` and `URL.revokeObjectURL` replaced, not restored | `RecoveryCodesDisplay.test.ts:15,53` |
 | Mounted into `document.body` and never unmounted (the body is cleared by hand) | `MfaSettingsCard`, `ForcedPasswordStep`, `MfaEnrollStep`; `MfaChallengeStep` unmounts in one test only |
 | `afterEach` used without import (works through `globals: true`) | `ResetPasswordView.test.ts:48` |
+| `mockNoteChanged` is not reset between tests, so an earlier test's call satisfies `toHaveBeenCalledWith('org-1')`. With the notification skipped for the admin's own org, all 4 tests passed (`RUNS/mutant-adminorgs.log`) | `AdminOrgsView.test.ts:97-102,171` |
 
 The `globalThis.fetch` replacements in `client.test.ts` and `AdminSystemView.test.ts` are restored. `process.env.TZ` changes in the three date specs are restored.
 
@@ -294,9 +301,9 @@ Blocks that are one `it.each` table: the seven CSRF method cases (`client.test.t
 
 | Item | Covered by | Gaps |
 |---|---|---|
-| Error states, not blank pages | error-state tests in `MembersView`, `GroupsView`, `WatchlistListView`, `WatchlistDetailView`, `CveDetailView`, `CveSearchView`, `FeedStatusView`, `GroupMembersDialog`, `MfaSettingsCard`, `InvitationView` | no spec at all for the admin audit log, dashboard, deliveries, feeds and users views; `AdminOrgsView` has no load-failure test |
+| Error states, not blank pages | error-state tests in `MembersView`, `GroupsView`, `WatchlistListView`, `WatchlistDetailView`, `CveDetailView`, `CveSearchView`, `GroupMembersDialog`, `MfaSettingsCard`, `InvitationView` (and `FeedStatusView`, which nothing renders) | no spec at all for the admin audit log, dashboard, deliveries, feeds and users views; `AdminOrgsView` has no load-failure test |
 | Mutation error feedback | member remove, role change and invitation cancel; group delete; watchlist delete and rename; item add and delete; watchlist and org create; registration; logout; MFA and password flows | none for `GroupDialog` save, `InviteMemberDialog` send, `GroupMembersDialog` add or remove, `FeedStatusView` run, `AdminOrgsView` suspend |
-| Stale data on route parameter change | query changes on the search view (`CveSearchView.routing.test.ts`); stale-response ordering on the CVE view | **no test changes a route parameter.** With the `watch(cveId, …)` in `CveDetailView.vue:164` disabled, all 39 tests passed. `InvitationView.vue:25` has the same kind of watch, also untested. This is the bug the section records for `CveDetailView` |
+| Stale data on route parameter change | query changes on the search view (`CveSearchView.routing.test.ts`); stale-response ordering on the CVE view | **no test changes a route parameter.** With the `watch(cveId, …)` in `CveDetailView.vue:164` disabled, all 39 tests passed. `InvitationView.vue:25` has the same kind of watch, untested by inspection (not mutated). This is the bug the section records for `CveDetailView` |
 | Org switch cache invalidation | `MembersView`, `GroupsView`, `WatchlistListView` assert the refetch arguments; `WatchlistDetailView` asserts the redirect | the three refetch tests never assert that the previous org's rows are gone |
 | Refresh deduplication | `client.test.ts` "refresh across tabs" | none found |
 | Request body on retry | `client.test.ts` "retry of a request with a body after a token refresh" | none found |
@@ -304,25 +311,27 @@ Blocks that are one `it.each` table: the seven CSRF method cases (`client.test.t
 
 ## 9. Findings
 
-Ranked by cost: wall-clock first, then tests that cannot fail, then repeated code.
+Ranked by cost: measured wall-clock first, then likely wall-clock, then tests that miss their behaviour, then repeated code.
 
 | ID | Category | Cost | Evidence | Proposed fix | Files | Risk |
 |---|---|---|---|---|---|---|
-| WEB-1 | performance | `reka-ui`'s index took 2.97 s of 5.77 s import in one measured spec; suite total not yet measured | section 2, "Import cost" | measure `test.deps.optimizer.client` with `include: ['reka-ui']` (Vitest docs: bundles a dependency into one file for jsdom runs); adopt only if the full-suite gain is real | `vitest.config.ts` | the bundled copy may resolve differently; all 696 must pass with clean output |
-| WEB-2 | performance | 6.35 s → 1.01 s for the six files alone; about 21 worker-seconds, roughly 1 s wall, per full run (estimate) | section 2, "Environment cost" | a `// @vitest-environment node` line in six files | the six files | low: a later DOM use fails loudly |
-| WEB-3 | cannot-fail | 20 tests | section 5 | strengthen each assertion as tabled, **after a decision** (the campaign does not let a child session rewrite these unasked) | 10 spec files | a stronger assertion may expose a product bug |
+| WEB-2 | performance | 6.35 s → 1.01 s for the six files alone; about 21 worker-seconds, roughly 1 s wall, per full run (estimate) | section 2, "Environment cost" | a `// @vitest-environment node` line in six files, plus `auth-client-responses.test.ts` | seven files | low: a later DOM use fails loudly |
+| WEB-1 | performance | `reka-ui`'s index took 2.97 s of 5.77 s import in one measured spec; suite gain not measured | section 2, "Import cost" | measure `test.deps.optimizer.client` with `enabled: true` (without it Vitest ignores `include`) and `include: ['reka-ui']`; adopt only if the gain exceeds timing noise | `vitest.config.ts` | the bundled copy may behave differently; a cold cache pays the pre-bundling, possibly on targeted runs too |
+| WEB-3 | cannot-fail | 20 tests | section 5 | strengthen each assertion as tabled. **Recommended**, after a decision: the campaign does not let a child session rewrite these unasked | 10 spec files | a stronger assertion may expose a product bug |
+| WEB-10 | redundancy | 19 tests and 2 spec files for components no user can reach | `src/router/index.ts:126` loads `AdminFeedsView.vue`; no source file imports `FeedStatusView.vue` or `ErrorAlert.vue` | decision for Sam: delete each component with its spec in a separate change (production code, outside this campaign), or keep | 2 components, 2 specs | deleting a component someone meant to wire up |
 | WEB-4 | coverage gap (§12) | the route-parameter watches can be deleted with the suite green | section 8 | one real-router case each for `CveDetailView` and `InvitationView`; outside the campaign's scope unless approved | two spec files | none |
 | WEB-5 | helper | 24 copies of the `RouterLink` stub; about 30 repeated DOM-helper definitions; CVE, user, org, group, member and watchlist builders repeated | section 3 | helper modules in `src/__tests__/` | about 30 spec files, 3 new modules | a helper can hide what a test arranges; keep values that matter explicit at the call site |
-| WEB-6 | inconsistency | 8 fixture groups differ from the API, none type-checked | section 4 | type the new builders from `schema.d.ts`, so `npm run type-check` catches drift | same files as WEB-5 | correcting a message string changes test input; assertions stay equally strict |
-| WEB-7 | hygiene | 5 items; no visible output | section 6 | restore `window.location`, delete the dead `fetch` stubs, restore clipboard and URL stubs, unmount, import `afterEach` | 9 spec files | low |
+| WEB-6 | inconsistency | 10 fixture groups differ from the API, none type-checked | section 4 | typed builders catch missing and misnamed fields; message text, `errors[]` placement and rejected-versus-503 need separate fixture corrections | same files as WEB-5 | correcting a message string changes test input; assertions stay equally strict |
+| WEB-7 | hygiene | 6 items, one of which hides a broken notification; no visible output | section 6 | restore `window.location`, delete the dead `fetch` stubs, restore clipboard and URL stubs, unmount, import `afterEach`, reset `mockNoteChanged` | 10 spec files | low |
 | WEB-8 | inconsistency | two client-mock styles, two reset calls, two ways to fake a network failure | section 4 | no wholesale change; fix only where a file is already being edited | none | — |
 | WEB-9 | redundancy | table-shaped blocks | section 7 | not proposed | none | — |
 
 ### For Sam
 
 - **Product behaviour, not fixed here:** the add-item dialog shows only a problem's `detail`, and the server's validation problems put the field message in `errors[]` (`internal/api/watchlists.go:589-592`, `src/components/watchlist/AddItemDialog.vue:130`). A user sees "validation failed". `CreateWatchlistDialog.vue:80` reads `detail` the same way.
-- **Tests that cannot fail:** the 20 in section 5. None asserts only its own mock.
-- **Proposed deletions:** none.
+- **Tests that pass with their named behaviour broken:** the 20 in section 5. None asserts only its own mock. Recommendation: allow strengthening them in PR 2.
+- **Unused components:** `FeedStatusView.vue` and `ErrorAlert.vue` (WEB-10). Recommendation: delete them with their specs in a separate change; until decided, PR 2 leaves both specs alone.
+- **Proposed deletions of duplicate tests:** none.
 
 ## Proposed fix units
 
@@ -330,7 +339,7 @@ Two PRs with no file in common. Both keep all 696 test names.
 
 | PR | Covers | Files | Gate beyond the campaign's |
 |---|---|---|---|
-| 1. Vitest runtime | WEB-1, WEB-2 | `vitest.config.ts`, the six DOM-free specs | before-and-after full-suite timing; drop WEB-1 if the gain is within noise |
-| 2. Shared test support and hygiene | WEB-5, WEB-6, WEB-7, and WEB-3 if approved | new modules in `src/__tests__/`, the other spec files that adopt them | one break test per new helper; for each strengthened assertion, the failing output against its mutation |
+| 1. Vitest runtime | WEB-2, WEB-1 | `vitest.config.ts`, the seven specs moved to node | measured separately: current config; WEB-2 alone; WEB-2 plus WEB-1 with a cold and a warm cache; one small node spec and one `reka-ui` dialog spec. Drop WEB-1 if the gain is within noise or a Select, portal or dialog interaction changes |
+| 2. Shared test support and hygiene | WEB-5, WEB-6, WEB-7, and WEB-3 if approved | new modules in `src/__tests__/`, the other spec files that adopt them | one break test per new helper; for each strengthened assertion, the failing output against its mutation; fixtures, helpers, assertions and hygiene in separate commits |
 
 No new `internal/testutil` helper is needed.

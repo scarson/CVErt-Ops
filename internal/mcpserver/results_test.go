@@ -1,0 +1,461 @@
+// ABOUTME: Tests of tool results: the whoami projection, cleaning and cuts, one JSON for the
+// ABOUTME: structured and text content, typed error results, their bounds, and the log line.
+package mcpserver
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"reflect"
+	"strings"
+	"testing"
+	"time"
+	"unicode/utf8"
+
+	"github.com/scarson/cvert-ops/internal/apiclient"
+)
+
+// whoamiBody returns a GET /whoami answer for an API key with the given names and expiry.
+func whoamiBody(orgName, keyName, expiresAt string) string {
+	exp := "null"
+	if expiresAt != "" {
+		exp = fmt.Sprintf("%q", expiresAt)
+	}
+	return fmt.Sprintf(`{"principal":"api_key","user_id":"0b7ab0c4-2b0e-4a5d-9b7e-2f6b1f3c4d5e",`+
+		`"api_key":{"id":"4c1d8f8e-0f3a-4f6c-8e0e-6d5b3a2c1f0e","name":%s,"role":"member","scope":"watch","expires_at":%s},`+
+		`"org":{"id":%q,"name":%s,"role":"viewer","tier":"pro","suspended":false,`+
+		`"rate_limit":{"scope":"org","requests_per_minute":120,"burst":20}},`+
+		`"server":{"version":"v1.2.3"}}`, jsonString(keyName), exp, testOrgID.String(), jsonString(orgName))
+}
+
+// jsonString returns s as a JSON string.
+func jsonString(s string) string {
+	b, err := json.Marshal(s)
+	if err != nil {
+		panic(err)
+	}
+	return string(b)
+}
+
+// whoamiCall returns a Call whose client answers GET /whoami with h.
+func whoamiCall(t *testing.T, h http.Handler) Call {
+	t.Helper()
+	return Call{
+		Client:    newTestClient(t, handlerTransport(h)),
+		Caller:    Caller{OrgID: testOrgID, Role: "viewer", KeyScope: "watch"},
+		KeyID:     "4c1d8f8e-0f3a-4f6c-8e0e-6d5b3a2c1f0e",
+		RequestID: "req-results-test",
+	}
+}
+
+// utf16Len counts s in UTF-16 code units, as an agent host counts a result.
+func utf16Len(s string) int {
+	n := 0
+	for _, r := range s {
+		if r > 0xFFFF {
+			n += 2
+		} else {
+			n++
+		}
+	}
+	return n
+}
+
+func decodeObject(t *testing.T, text string) map[string]any {
+	t.Helper()
+	var m map[string]any
+	if err := json.Unmarshal([]byte(text), &m); err != nil {
+		t.Fatalf("result text is not a JSON object: %v\n%s", err, text)
+	}
+	return m
+}
+
+func TestToolResults(t *testing.T) {
+	t.Parallel()
+
+	t.Run("whoami projection", func(t *testing.T) {
+		t.Parallel()
+		c, _ := newTestCatalog(t)
+		session := connect(t, c, whoamiCall(t, jsonResponse(http.StatusOK, whoamiBody("Acme", "patch-runner", "2027-01-02T03:04:05Z"))))
+		res := callTool(t, session, ToolWhoami)
+		if res.IsError {
+			t.Fatalf("whoami is an error result: %s", resultText(t, res))
+		}
+		text := resultText(t, res)
+		got := decodeObject(t, text)
+		want := map[string]any{
+			"org_id":              testOrgID.String(),
+			"org_name":            "Acme",
+			"org_name_truncated":  false,
+			"role":                "viewer",
+			"key_scope":           "watch",
+			"tier":                "pro",
+			"requests_per_minute": float64(120),
+			"burst":               float64(20),
+			"key_name":            "patch-runner",
+			"key_name_truncated":  false,
+			"key_expires_at":      "2027-01-02T03:04:05Z",
+			"server_version":      "v1.2.3",
+			"write_tools_offered": []any{},
+		}
+		if !reflect.DeepEqual(got, want) {
+			t.Errorf("whoami result =\n%v\nwant\n%v", got, want)
+		}
+		// The structured content holds the same JSON as the text block.
+		structured, err := json.Marshal(res.StructuredContent)
+		if err != nil {
+			t.Fatalf("marshal structured content: %v", err)
+		}
+		if !reflect.DeepEqual(decodeObject(t, string(structured)), got) {
+			t.Errorf("structured content %s differs from text %s", structured, text)
+		}
+	})
+
+	t.Run("whoami with no expiry", func(t *testing.T) {
+		t.Parallel()
+		c, _ := newTestCatalog(t)
+		session := connect(t, c, whoamiCall(t, jsonResponse(http.StatusOK, whoamiBody("Acme", "k", ""))))
+		got := decodeObject(t, resultText(t, callTool(t, session, ToolWhoami)))
+		v, present := got["key_expires_at"]
+		if !present || v != nil {
+			t.Errorf("key_expires_at = %v (present %v), want null", v, present)
+		}
+	})
+
+	t.Run("one marshal for structured and text content", func(t *testing.T) {
+		t.Parallel()
+		res := renderResult(map[string]any{"a": "<&>", "b": []int{1, 2}})
+		raw, ok := res.StructuredContent.(json.RawMessage)
+		if !ok {
+			t.Fatalf("structured content is %T, want json.RawMessage", res.StructuredContent)
+		}
+		if string(raw) != resultText(t, res) {
+			t.Errorf("structured %s and text %s differ", raw, resultText(t, res))
+		}
+		if res.IsError {
+			t.Error("renderResult made an error result")
+		}
+	})
+
+	t.Run("whoami cleans and cuts free text", func(t *testing.T) {
+		t.Parallel()
+		c, _ := newTestCatalog(t)
+		session := connect(t, c, whoamiCall(t, jsonResponse(http.StatusOK,
+			whoamiBody("[Acme](https://evil.example) <b>Corp</b>\u202e", "key\u0007 one", ""))))
+		got := decodeObject(t, resultText(t, callTool(t, session, ToolWhoami)))
+		if got["org_name"] != "Acme Corp" {
+			t.Errorf("org_name = %q, want cleaned to %q", got["org_name"], "Acme Corp")
+		}
+		if got["key_name"] != "key one" {
+			t.Errorf("key_name = %q, want cleaned to %q", got["key_name"], "key one")
+		}
+	})
+
+	t.Run("whoami worst case fits the budget", func(t *testing.T) {
+		t.Parallel()
+		// '&' survives cleaning and escapes to six characters; a supplementary-plane
+		// character counts two UTF-16 units.
+		long := strings.Repeat("&\U0001F600", 10_000)
+		c, _ := newTestCatalog(t)
+		session := connect(t, c, whoamiCall(t, jsonResponse(http.StatusOK, whoamiBody(long, long, "2027-01-02T03:04:05Z"))))
+		text := resultText(t, callTool(t, session, ToolWhoami))
+		got := decodeObject(t, text)
+		for _, field := range []string{"org_name", "key_name"} {
+			s, _ := got[field].(string)
+			if n := utf8.RuneCountInString(s); n != 256 {
+				t.Errorf("%s has %d characters, want cut to 256", field, n)
+			}
+			if got[field+"_truncated"] != true {
+				t.Errorf("%s_truncated = %v, want true", field, got[field+"_truncated"])
+			}
+		}
+		if n := utf16Len(text); n > ResultBudget {
+			t.Errorf("worst-case whoami result is %d characters, over the %d budget", n, ResultBudget)
+		}
+	})
+
+	t.Run("an API problem is a typed tool error", func(t *testing.T) {
+		t.Parallel()
+		c, _ := newTestCatalog(t)
+		body := `{"type":"urn:cvert:error:rate_limited","title":"Too Many Requests","status":429,"detail":"rate limit exceeded",` +
+			`"errors":[{"location":"query.limit","message":"too large"}]}`
+		session := connect(t, c, whoamiCall(t, jsonResponse(http.StatusTooManyRequests, body,
+			"Retry-After", "7", "X-Request-Id", "req-429")))
+		res := callTool(t, session, ToolWhoami)
+		if !res.IsError {
+			t.Fatalf("a 429 gave a result that is not an error: %s", resultText(t, res))
+		}
+		got := decodeObject(t, resultText(t, res))
+		checks := map[string]any{
+			"kind":                "problem",
+			"status":              float64(429),
+			"type":                "urn:cvert:error:rate_limited",
+			"title":               "Too Many Requests",
+			"detail":              "rate limit exceeded",
+			"retry_after_seconds": float64(7),
+			"request_id":          "req-429",
+			"operation":           "whoami",
+		}
+		for k, want := range checks {
+			if got[k] != want {
+				t.Errorf("%s = %v, want %v", k, got[k], want)
+			}
+		}
+		errs, _ := got["errors"].([]any)
+		if len(errs) != 1 {
+			t.Fatalf("errors = %v, want one entry", got["errors"])
+		}
+		entry, _ := errs[0].(map[string]any)
+		if entry["location"] != "query.limit" || entry["message"] != "too large" {
+			t.Errorf("errors[0] = %v, want location query.limit, message too large", entry)
+		}
+		structured, err := json.Marshal(res.StructuredContent)
+		if err != nil {
+			t.Fatalf("marshal structured content: %v", err)
+		}
+		if !reflect.DeepEqual(decodeObject(t, string(structured)), got) {
+			t.Errorf("structured content %s differs from text", structured)
+		}
+	})
+
+	t.Run("retry_after_seconds absent, and zero when zero", func(t *testing.T) {
+		t.Parallel()
+		problem := `{"type":"urn:cvert:error:rate_limited","title":"Too Many Requests","status":429,"detail":"x"}`
+		for _, tc := range []struct {
+			name    string
+			headers []string
+			want    any
+			present bool
+		}{
+			{"absent", nil, nil, false},
+			{"zero", []string{"Retry-After", "0"}, float64(0), true},
+			{"not a number", []string{"Retry-After", "soon"}, nil, false},
+		} {
+			c, _ := newTestCatalog(t)
+			session := connect(t, c, whoamiCall(t, jsonResponse(http.StatusTooManyRequests, problem, tc.headers...)))
+			got := decodeObject(t, resultText(t, callTool(t, session, ToolWhoami)))
+			v, present := got["retry_after_seconds"]
+			if present != tc.present || v != tc.want {
+				t.Errorf("%s: retry_after_seconds = %v (present %v), want %v (present %v)", tc.name, v, present, tc.want, tc.present)
+			}
+		}
+	})
+
+	t.Run("each wrapper error kind", func(t *testing.T) {
+		t.Parallel()
+		live := context.Background()
+		expired, cancelExpired := context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
+		defer cancelExpired()
+		cancelled, cancel := context.WithCancel(context.Background())
+		cancel()
+		cases := []struct {
+			name string
+			ctx  context.Context
+			err  error
+			kind string
+		}{
+			{"problem", live, &apiclient.Problem{Operation: apiclient.OpWhoami, Status: 403, Type: "urn:cvert:error:org_suspended"}, "problem"},
+			{"transport", live, &apiclient.TransportError{Operation: apiclient.OpWhoami, Err: errors.New("connection reset")}, "transport"},
+			{"body too large", live, &apiclient.BodyTooLargeError{Operation: apiclient.OpWhoami, Status: 200, Limit: 16 << 20}, "body_too_large"},
+			{"redirect", live, &apiclient.RedirectError{Operation: apiclient.OpWhoami, Status: 302, Location: "https://elsewhere.example"}, "redirect"},
+			{"undecodable", live, &apiclient.DecodeError{Operation: apiclient.OpWhoami, Status: 200, Err: errors.New("bad")}, "undecodable"},
+			{"input", live, &apiclient.InputError{Operation: apiclient.OpCheckComponents, Field: "items", Reason: "is empty"}, "invalid_input"},
+			{"attempt refused", live, &apiclient.AttemptRefusedError{Operation: apiclient.OpWhoami, Err: errors.New("no")}, "attempt_refused"},
+			{"bare cancellation", cancelled, context.Canceled, "canceled"},
+			{"bare deadline", expired, context.DeadlineExceeded, "deadline_exceeded"},
+			{"transport after the call's deadline", expired, &apiclient.TransportError{Operation: apiclient.OpWhoami, Err: context.DeadlineExceeded}, "deadline_exceeded"},
+			{"transport after cancellation", cancelled, &apiclient.TransportError{Operation: apiclient.OpWhoami, Err: context.Canceled}, "canceled"},
+			// A problem is reported as a problem even when the call's context has ended since.
+			{"problem after cancellation", cancelled, &apiclient.Problem{Operation: apiclient.OpWhoami, Status: 503}, "problem"},
+			{"other", live, errors.New("unexpected"), "internal"},
+		}
+		for _, tc := range cases {
+			body := describeError(tc.ctx, tc.err)
+			if body.Kind != tc.kind {
+				t.Errorf("%s: kind = %q, want %q", tc.name, body.Kind, tc.kind)
+			}
+			if body.Message == "" {
+				t.Errorf("%s: no message", tc.name)
+			}
+			res := errorResult(body)
+			if !res.IsError {
+				t.Errorf("%s: result is not an error", tc.name)
+			}
+		}
+		if got := describeError(context.Background(), &apiclient.InputError{Field: "items", Reason: "is empty"}); got.Field != "items" || got.Reason != "is empty" {
+			t.Errorf("input error field, reason = %q, %q; want items, is empty", got.Field, got.Reason)
+		}
+		if got := describeError(expired, context.DeadlineExceeded); !strings.Contains(got.Message, "busy") || !strings.Contains(got.Message, "retry") {
+			t.Errorf("deadline message = %q, want it to say the server is busy and to retry", got.Message)
+		}
+	})
+
+	t.Run("deadline of the tool call", func(t *testing.T) {
+		t.Parallel()
+		c, _ := newTestCatalog(t)
+		c.callTimeout = 20 * time.Millisecond
+		blocked := http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) { <-r.Context().Done() })
+		session := connect(t, c, whoamiCall(t, blocked))
+		got := decodeObject(t, resultText(t, callTool(t, session, ToolWhoami)))
+		if got["kind"] != "deadline_exceeded" {
+			t.Errorf("kind = %v, want deadline_exceeded", got["kind"])
+		}
+	})
+
+	t.Run("a disconnected outer request stops the call before it sends", func(t *testing.T) {
+		t.Parallel()
+		c, _ := newTestCatalog(t)
+		sent := false
+		call := whoamiCall(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			sent = true
+			w.WriteHeader(http.StatusOK)
+		}))
+		gone, cancel := context.WithCancel(context.Background())
+		cancel()
+		call.Disconnect = gone
+		session := connect(t, c, call)
+		got := decodeObject(t, resultText(t, callTool(t, session, ToolWhoami)))
+		if got["kind"] != "canceled" {
+			t.Errorf("kind = %v, want canceled", got["kind"])
+		}
+		if sent {
+			t.Error("the API request was sent after the outer request had gone")
+		}
+	})
+
+	t.Run("a disconnect during the call cancels it", func(t *testing.T) {
+		t.Parallel()
+		c, _ := newTestCatalog(t)
+		gone, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		started := make(chan struct{})
+		call := whoamiCall(t, http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+			close(started)
+			<-r.Context().Done()
+		}))
+		call.Disconnect = gone
+		go func() {
+			<-started
+			cancel()
+		}()
+		session := connect(t, c, call)
+		got := decodeObject(t, resultText(t, callTool(t, session, ToolWhoami)))
+		if got["kind"] != "canceled" {
+			t.Errorf("kind = %v, want canceled", got["kind"])
+		}
+	})
+
+	t.Run("no key, raw body or header in an error result or the log", func(t *testing.T) {
+		t.Parallel()
+		c, logs := newTestCatalog(t)
+		body := fmt.Sprintf(`{"type":"urn:cvert:error:key_scope","title":"Forbidden","status":403,`+
+			`"detail":"key %s refused","errors":[{"location":"header.Authorization","message":"Bearer %s"}],"marker":"RAW-BODY-MARKER"}`, testKey, testKey)
+		session := connect(t, c, whoamiCall(t, jsonResponse(http.StatusForbidden, body, "X-Secret-Header", "HEADER-MARKER")))
+		text := resultText(t, callTool(t, session, ToolWhoami))
+		for _, secret := range []string{testKey, strings.TrimPrefix(testKey, "cvo_"), "RAW-BODY-MARKER", "HEADER-MARKER"} {
+			if strings.Contains(text, secret) {
+				t.Errorf("tool result holds %q:\n%s", secret, text)
+			}
+			if strings.Contains(logs.String(), secret) {
+				t.Errorf("log holds %q:\n%s", secret, logs.String())
+			}
+		}
+	})
+
+	t.Run("error results are bounded", func(t *testing.T) {
+		t.Parallel()
+		// Every free-text field at its worst: characters that escape to six, far past
+		// each field's cut, and more error entries than are kept.
+		worst := strings.Repeat("&", 20_000)
+		var entries []string
+		for range 50 {
+			entries = append(entries, fmt.Sprintf(`{"location":%q,"message":%q}`, worst, worst))
+		}
+		body := fmt.Sprintf(`{"type":"urn:cvert:error:candidate_limit_exceeded","title":%q,"status":422,"detail":%q,"errors":[%s]}`,
+			worst, worst, strings.Join(entries, ","))
+		c, _ := newTestCatalog(t)
+		session := connect(t, c, whoamiCall(t, jsonResponse(http.StatusUnprocessableEntity, body,
+			"Retry-After", "3", "X-Request-Id", strings.Repeat("r", 5000))))
+		text := resultText(t, callTool(t, session, ToolWhoami))
+		if n := utf16Len(text); n > MaxErrorChars {
+			t.Errorf("worst-case error result is %d characters, over %d:\n%.300s", n, MaxErrorChars, text)
+		}
+		got := decodeObject(t, text)
+		// What a caller recovers with is never cut.
+		if got["kind"] != "problem" || got["status"] != float64(422) ||
+			got["type"] != "urn:cvert:error:candidate_limit_exceeded" || got["retry_after_seconds"] != float64(3) {
+			t.Errorf("kind, status, type, retry_after_seconds = %v, %v, %v, %v; want problem, 422, the type, 3",
+				got["kind"], got["status"], got["type"], got["retry_after_seconds"])
+		}
+		for _, flag := range []string{"detail_truncated", "request_id_truncated", "title_truncated"} {
+			if got[flag] != true {
+				t.Errorf("%s = %v, want true", flag, got[flag])
+			}
+		}
+		if rid, _ := got["request_id"].(string); len(rid) != 128 {
+			t.Errorf("request_id has %d characters, want 128", len(rid))
+		}
+		errs, _ := got["errors"].([]any)
+		omitted, _ := got["errors_omitted"].(float64)
+		if len(errs) == 0 || len(errs) > 10 {
+			t.Errorf("errors has %d entries, want between 1 and 10", len(errs))
+		}
+		if int(omitted)+len(errs) != 50 {
+			t.Errorf("errors kept %d + errors_omitted %v = %d, want 50", len(errs), omitted, int(omitted)+len(errs))
+		}
+		for i, e := range errs {
+			entry, _ := e.(map[string]any)
+			if entry["location_truncated"] != true || entry["message_truncated"] != true {
+				t.Errorf("errors[%d] cut flags = %v, %v; want true, true", i, entry["location_truncated"], entry["message_truncated"])
+			}
+		}
+	})
+
+	t.Run("an over-budget result becomes a typed error", func(t *testing.T) {
+		t.Parallel()
+		res := renderResult(map[string]string{"x": strings.Repeat("a", ResultBudget)})
+		if !res.IsError {
+			t.Fatal("a result over the budget was returned as it was")
+		}
+		got := decodeObject(t, resultText(t, res))
+		if got["kind"] != "result_too_large" {
+			t.Errorf("kind = %v, want result_too_large", got["kind"])
+		}
+	})
+
+	t.Run("one log line per call", func(t *testing.T) {
+		t.Parallel()
+		c, logs := newTestCatalog(t)
+		session := connect(t, c, whoamiCall(t, jsonResponse(http.StatusOK, whoamiBody("Acme", "k", ""))))
+		callTool(t, session, ToolWhoami)
+		lines := strings.Split(strings.TrimSpace(logs.String()), "\n")
+		if len(lines) != 1 {
+			t.Fatalf("log has %d lines, want 1:\n%s", len(lines), logs.String())
+		}
+		var line map[string]any
+		if err := json.Unmarshal([]byte(lines[0]), &line); err != nil {
+			t.Fatalf("log line is not JSON: %v\n%s", err, lines[0])
+		}
+		want := map[string]any{
+			"tool":       ToolWhoami,
+			"key_id":     "4c1d8f8e-0f3a-4f6c-8e0e-6d5b3a2c1f0e",
+			"request_id": "req-results-test",
+			"outcome":    "ok",
+		}
+		for k, v := range want {
+			if line[k] != v {
+				t.Errorf("log %s = %v, want %v", k, line[k], v)
+			}
+		}
+		if _, ok := line["duration_ms"].(float64); !ok {
+			t.Errorf("log has no duration_ms: %v", line)
+		}
+		for _, k := range []string{"arguments", "args", "params", "header", "authorization"} {
+			if _, ok := line[k]; ok {
+				t.Errorf("log carries %s: %v", k, line)
+			}
+		}
+	})
+}

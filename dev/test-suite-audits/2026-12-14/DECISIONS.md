@@ -33,9 +33,11 @@ Items that the orchestrator and Astra could not agree on, proposed test deletion
 
 **What the campaign did:** PR #416 (merged 10:58 UTC) runs the three lockout tests against the real store under their old names. The rewritten `TestDBLockout_CaseInsensitive` stores a lowercase address, as the manager assumes, and its comment and the PR say that a stored mixed-case address is not covered. No test was added that asserts the defective behaviour.
 
-### Security defect: a 500 response carries the internal error text, and a null byte in a CVE ID causes one (2026-12-14, open, needs Sam)
+### Security defect: a 500 response carries the internal error text, and a null byte in a CVE ID causes one (2026-12-14, fix approved by Sam, in progress)
 
-**Found by** the `api` session at about 20:55 UTC, while strengthening `TestNullByte_CVEEndpoint` (run `api-u6b-cve-green`, base `07292c55`). The orchestrator confirmed the mechanism by reading `dev`; it did not rerun the request.
+**Sam's ruling (in chat, between 20:54 and 20:57 UTC on 2026-12-14):** fix it as recommended below: strip `errors[]` from every 5xx response, log the dropped text with the request ID in the same change, and refuse a null byte in any path or query parameter with 400. Assigned to the `alert-notify` session as a separate product PR under TDD, with the project's security review and an Astra review before it opens. A null byte inside a JSON body is not in scope. The `api` session strengthens `TestNullByte_CVEEndpoint` after that PR merges.
+
+**Found by** the `api` session between 20:50 and 20:53 UTC, while strengthening `TestNullByte_CVEEndpoint` (run `api-u6b-cve-green`, base `07292c55`). The orchestrator confirmed the mechanism by reading `dev`; it did not rerun the request.
 
 **What was seen.** `GET /api/v1/cves/CVE-2021-44228%00injected`, authenticated, on a database that holds CVE-2021-44228, answers:
 
@@ -390,6 +392,14 @@ The `alert-notify` session's plan for the candidate-cap change (approved by you 
 **Why fix sites this rare.** Each fix is a line or two, and a red CI job in an untouched package costs an investigation every time it happens, under this campaign's own rule.
 
 **Not decided.** A lint rule against `http.DefaultClient` and `http.DefaultTransport` in test files would stop new sites. It is not proposed yet: the `infra` session is first assessing a lint rule for hand-made default-logger swaps, and the two can be judged together.
+
+### D16. A lint rule against hand-made default-logger swaps in test files (2026-12-14, decided by the orchestrator, for Sam's review)
+
+**What.** The `infra` session is to add a `forbidigo` rule to `.golangci.yml` that refuses `slog.SetDefault`, `log.SetOutput`, `log.SetFlags` and `log.SetPrefix` in test files outside `internal/testutil/defaultlog`. Its assessment with the pinned golangci-lint 2.15.0: three small edits to the configuration, 0 findings on `dev` today, and a trial caught a direct call, an aliased import and a function value.
+
+**Why.** The logger-swap defect (`FINDINGS.md` section 4) was fixed at all 14 sites, and nothing stopped a fifteenth from being written. The rule costs nothing today because there are no uses, and it points a contributor at the `defaultlog` package.
+
+**Limits.** Production code is not covered: `cmd/cvert-ops` sets the default logger on purpose. A similar rule for `http.DefaultClient` and `http.DefaultTransport` in test files is not part of this; it would have findings today, and the session reports their count so that it can be judged.
 
 ### D7. Up to four campaign Codex turns at once, when the owning session waits idle (2026-12-14, withdrawn the same hour)
 

@@ -283,8 +283,8 @@ func TestRecordSuspendedOrgAlertEvents_Supersession(t *testing.T) {
 	}
 
 	// An already-open pair repeated in the page fires nothing, and a CVE missing from cves
-	// is skipped, so neither retires anything. Characterization: it passes before
-	// supersession exists.
+	// is skipped, so neither retires anything. Characterization: the payloads it checks
+	// survive with or without retirement.
 	t.Run("open pair and missing CVE", func(t *testing.T) {
 		org := s.MustCreateOrg(t, ctx, "PageSupersessionOpenOrg")
 		r := mustCreateAlertRule(t, s, ctx, org.ID, "PageSupersessionOpenRule")

@@ -98,15 +98,16 @@ SELECT pg_advisory_xact_lock(1178944836, hashtext(sqlc.arg(org_id)::uuid::text))
 -- reopened event stores fanout_payload, the fire's delivery payload for its fan-out, or
 -- null for a suppressed fire. A reopen replaces any earlier payload, including one left
 -- over on the resolved event. A fire at the CVE's current material_hash (cves, read in
--- this statement, with '' for a CVE missing from cves) supersedes the rule's events for
--- the CVE at other hashes: retired sets their owed payloads to null, delivered or
--- suppressed fire alike. A stale fire, at a hash no longer current, retires nothing, and
--- no payload at the current hash is retired. Retirement is driven only by the row fired
--- returns, so a record of an open event retires nothing. The inserted row is not visible
--- to retired's scan, and a reopened row, visible in its version before this statement,
--- is excluded by ID, so no row is updated twice. retired locks only owed rows of the
--- same org, after the row fired locked, under the feed lock. The caller holds the org's
--- feed lock (LockAlertEventFeed), taken before this statement locks the row.
+-- this statement, with the empty string for a CVE missing from cves) supersedes the
+-- rule's events for the CVE at other hashes: retired sets their stored payloads, owed or
+-- left over on a resolved event, to null, delivered or suppressed fire alike. A stale
+-- fire, at a hash no longer current, retires nothing, and no payload at the current hash
+-- is retired. Retirement is driven only by the row fired returns, so a record of an open
+-- event retires nothing. The inserted row is not visible to retired's scan, and a
+-- reopened row, visible in its version before this statement, is excluded by ID, so no
+-- row is updated twice. retired locks only rows of the same org that store a payload,
+-- after the row fired locked, under the feed lock. The caller holds the org's feed lock
+-- (LockAlertEventFeed), taken before this statement locks the row.
 WITH fired AS (
     INSERT INTO alert_events (org_id, rule_id, cve_id, material_hash, last_match_state, suppress_delivery, feed_seq,
                               first_fired_at, last_fired_at, fanout_payload)
@@ -149,11 +150,12 @@ SELECT id FROM fired;
 -- payload: a new event's fanout_payload is null, and a reopen replaces any payload left
 -- over on the resolved event with null. Each pair inserted or reopened at its CVE's
 -- current material_hash supersedes the rule's events for that CVE at other hashes, as in
--- RecordAlertEvent: retired sets their owed payloads to null. Retirement is driven only by
--- the rows fired returns, so an already-open pair and a skipped CVE retire nothing.
--- Inserted rows are not visible to retired's scan, and reopened rows, visible in their
--- versions before this statement, are excluded by ID, so no row is updated twice. retired
--- locks only owed rows of the same org, after the rows fired locked, under the feed lock.
+-- RecordAlertEvent: retired sets their stored payloads, owed or left over on a resolved
+-- event, to null. Retirement is driven only by the rows fired returns, so an already-open
+-- pair and a skipped CVE retire nothing. Inserted rows are not visible to retired's scan,
+-- and reopened rows, visible in their versions before this statement, are excluded by
+-- ID, so no row is updated twice. retired locks only rows of the same org that store a
+-- payload, after the rows fired locked, under the feed lock.
 -- The caller holds the org's feed lock (LockAlertEventFeed), taken before this statement
 -- locks rows.
 WITH fired AS (

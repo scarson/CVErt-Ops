@@ -364,9 +364,10 @@ func (s *Store) UpdateAlertRuleRun(ctx context.Context, id uuid.UUID, status str
 // table's CHECK refuses a payload on a suppressed event.
 //
 // An inserted or reopened event at the CVE's current material_hash supersedes the rule's
-// events for the CVE at other hashes, in the same statement: their owed payloads are set
-// to null, whether this fire is delivered or suppressed. A fire at a hash that is no
-// longer current, and a record of an open event, retire nothing.
+// events for the CVE at other hashes, in the same statement: their stored payloads, owed
+// or left over on a resolved event, are set to null, whether this fire is delivered or
+// suppressed. A fire at a hash that is no longer current, and a record of an open event,
+// retire nothing.
 //
 // The suspension is read in this transaction, after the feed lock, with a share lock on
 // the org row. A suspend or unsuspend updates that row, so it waits for this transaction
@@ -485,11 +486,12 @@ func (s *Store) RecordSuspendedOrgAlertEvents(ctx context.Context, orgID, ruleID
 // new key inserts an open event, a resolved event reopens with last_fired_at set to the
 // statement's start, and an open event is left as it is. A match repeated in the page is
 // recorded once. Each event inserted or reopened at its CVE's current material_hash
-// retires the owed payloads of the rule's events for that CVE at other hashes, as in
-// RecordAlertEvent; the count does not include those retirements. The statement locks a conflicting event before it updates it. If another
-// transaction, such as retention, deletes that event meanwhile, the statement waits for
-// it and then inserts a new event, so the fire is not lost. The caller's transaction must
-// hold the org's feed lock.
+// retires the stored payloads (owed, or left over on a resolved event) of the rule's
+// events for that CVE at other hashes, as in RecordAlertEvent; the count does not include
+// those retirements. The statement locks a conflicting event before it updates it. If
+// another transaction, such as retention, deletes that event meanwhile, the statement
+// waits for it and then inserts a new event, so the fire is not lost. The caller's
+// transaction must hold the org's feed lock.
 func writeSuppressedPage(ctx context.Context, q *generated.Queries, orgID, ruleID uuid.UUID, matches []AlertEventMatch) (int64, error) {
 	cveIDs := make([]string, len(matches))
 	hashes := make([]string, len(matches))

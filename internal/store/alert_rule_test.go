@@ -1911,7 +1911,8 @@ func TestRecordAlertEvent_CurrentHashFireRetiresOlderPayload(t *testing.T) {
 // TestRecordAlertEvent_ReturnsFiredIDWithOlderEvents records a fire at the CVE's current
 // hash N with zero, one and three older events of the rule present. The call returns N's
 // event ID, not an older event's, and a second record of the open event returns uuid.Nil
-// and leaves its payload. Characterization: it passes before supersession exists.
+// and leaves its payload. Characterization: the ID it checks is the fired event's with or
+// without retirement.
 func TestRecordAlertEvent_ReturnsFiredIDWithOlderEvents(t *testing.T) {
 	t.Parallel()
 	s := testutil.NewTestDB(t)
@@ -1953,8 +1954,8 @@ func TestRecordAlertEvent_ReturnsFiredIDWithOlderEvents(t *testing.T) {
 
 // TestRecordAlertEvent_StaleFireRetiresNothing has a delayed evaluator record a fire at
 // hash A after the CVE moved to B and B's fire owes its payload. A is not the current
-// hash, so the stale fire is recorded and retires nothing. Characterization: it passes
-// before supersession exists.
+// hash, so the stale fire is recorded and retires nothing. Characterization: the payload
+// it checks survives with or without retirement.
 func TestRecordAlertEvent_StaleFireRetiresNothing(t *testing.T) {
 	t.Parallel()
 	s := testutil.NewTestDB(t)
@@ -1992,8 +1993,8 @@ func TestRecordAlertEvent_StaleFireRetiresNothing(t *testing.T) {
 // TestRecordAlertEvent_StaleFireWithThirdVersionCurrent is the three-version case: B's
 // payload is owed, the CVE is back at C whose event is open (so recording C fires
 // nothing), and a delayed evaluator records a stale fire at A. Neither A nor B is the
-// current hash, so B's payload survives. Characterization: it passes before supersession
-// exists.
+// current hash, so B's payload survives. Characterization: the payload it checks after
+// the stale fire survives with or without retirement.
 func TestRecordAlertEvent_StaleFireWithThirdVersionCurrent(t *testing.T) {
 	t.Parallel()
 	s := testutil.NewTestDB(t)
@@ -2013,6 +2014,7 @@ func TestRecordAlertEvent_StaleFireWithThirdVersionCurrent(t *testing.T) {
 			c := mustRecordNewFire(t, ctx, s, org.ID, r.ID, cveID, hC, pC1)
 			hB := v.at(6.0)
 			b := mustRecordNewFire(t, ctx, s, org.ID, r.ID, cveID, hB, pB)
+			assertFanoutPayload(t, s, c, nil, "setup: C after B")
 			v.at(7.0)
 			if again := mustRecordFire(t, ctx, s, org.ID, r.ID, cveID, hC, pC2); again.ID != uuid.Nil {
 				t.Fatalf("setup: record of C's open event returned %v, want uuid.Nil", again.ID)
@@ -2039,7 +2041,8 @@ func TestRecordAlertEvent_StaleFireWithThirdVersionCurrent(t *testing.T) {
 
 // TestRecordAlertEvent_OpenEventFireRetiresNothing records a match at the CVE's current
 // hash B while B's event is open, so nothing fires, and A's payload is owed. A record that
-// fires nothing retires nothing. Characterization: it passes before supersession exists.
+// fires nothing retires nothing. Characterization: the payload it checks survives with
+// or without retirement.
 func TestRecordAlertEvent_OpenEventFireRetiresNothing(t *testing.T) {
 	t.Parallel()
 	s := testutil.NewTestDB(t)

@@ -40,7 +40,9 @@ func (e *TransportError) GoString() string {
 }
 
 // Format shows the redacted error text, or GoString for %#v.
-func (e *TransportError) Format(f fmt.State, verb rune) { formatError(f, verb, e.Error(), e.GoString()) }
+func (e *TransportError) Format(f fmt.State, verb rune) {
+	formatError(f, verb, e.Error(), e.GoString())
+}
 
 // MarshalJSON encodes the error's facts and redacted text.
 func (e *TransportError) MarshalJSON() ([]byte, error) {
@@ -105,7 +107,9 @@ func (e *BodyTooLargeError) GoString() string {
 }
 
 // Format shows the error text, or GoString for %#v.
-func (e *BodyTooLargeError) Format(f fmt.State, verb rune) { formatError(f, verb, e.Error(), e.GoString()) }
+func (e *BodyTooLargeError) Format(f fmt.State, verb rune) {
+	formatError(f, verb, e.Error(), e.GoString())
+}
 
 // MarshalJSON encodes the error's facts and text.
 func (e *BodyTooLargeError) MarshalJSON() ([]byte, error) {

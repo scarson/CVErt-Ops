@@ -103,13 +103,13 @@ notes and commit messages.
      in the Deviations / Discoveries subsections below it — never above the table. -->
 
 **Plan review:** ✅ COMPLETED 2026-12-14 — 3 rounds by Astra (Codex gpt-6.3-astra, turns 26-28); round 1 replaced the constructor wrappers with a response transformer, round 2 added the nil-entry case, round 3 found only wording, applied
-**Overall:** 2/3 phases shipped; Phase 3 in progress.
+**Overall:** 3/3 phases shipped; PR #482 merged to dev as `27ad21d3`.
 
 | Phase | Status | Ship SHA(s) | Notes |
 |---|---|---|---|
 | 1 — 5xx problems without error text, logged once | ✅ Shipped | `64d751db` | red `api5xx-red`, green `api5xx-green`, break `api5xx-break` |
 | 2 — null bytes refused in path and query | ✅ Shipped | `681629a6` | red `apinul-red`, green `apinul-green`, break `apinul-break-query`, guide `apinul-guide` |
-| 3 — verification and PR | 🚧 In progress | — | PR #482 (https://github.com/scarson/CVErt-Ops/pull/482), open; whole package `api-whole-fix` |
+| 3 — verification and PR | ✅ Shipped | `94f62385` | PR #482 (https://github.com/scarson/CVErt-Ops/pull/482) merged 2026-12-14 21:32:58 UTC as `27ad21d3`; whole package `api-whole-fix` |
 
 ### Deviations
 - Task 1.1 and Task 2.1: after Astra's PR review (turn 29), commit `d077f192` added `TestServerErrorProblem_ServiceUnavailableLogsEveryEntry` (a 503, two entries around a nil one) and a repeated-query-value row in `TestRejectNullBytes`. Each was shown red under the wrong implementation it targets. Detail in the implementation log.
@@ -168,7 +168,7 @@ notes and commit messages.
 
 ## Phase 1 — 5xx problems without error text, logged once
 
-**Execution Status:** ✅ SHIPPED at `64d751db` on 2026-12-14 (PR #482)
+**Execution Status:** ✅ SHIPPED at `64d751db` on 2026-12-14 (PR #482 merged at `27ad21d3`)
 
 BEFORE starting work:
 1. Invoke /superpowers:test-driven-development
@@ -223,7 +223,7 @@ Remove the `cfg.Transformers` line from `newHumaConfig`, leaving the function in
 
 ## Phase 2 — null bytes refused in path and query
 
-**Execution Status:** ✅ SHIPPED at `681629a6` on 2026-12-14 (PR #482)
+**Execution Status:** ✅ SHIPPED at `681629a6` on 2026-12-14 (PR #482 merged at `27ad21d3`)
 
 BEFORE starting work:
 1. Invoke /superpowers:test-driven-development
@@ -266,7 +266,7 @@ Review the batch once, from a perspective the individual tasks did not apply: wh
 
 ## Phase 3 — verification and PR
 
-**Execution Status:** 🚧 IN PROGRESS — claimed 2026-12-14T21:13Z (branch `claude/api-5xx-detail-null-byte`)
+**Execution Status:** ✅ SHIPPED at `94f62385` on 2026-12-14 (PR #482 merged at `27ad21d3`; CI green on 94f62385)
 
 1. Commit Phase 1 and Phase 2 as separate commits (`fix(api): …`), each subject saying what the change does.
 2. `go vet ./internal/api/` and `golangci-lint run --allow-parallel-runners ./internal/api/...`: no issues.

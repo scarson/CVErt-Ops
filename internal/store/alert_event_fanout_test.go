@@ -409,6 +409,13 @@ func TestFanOutAlertEvent_NoBoundChannelRetires(t *testing.T) {
 		if err := s.SoftDeleteNotificationChannel(ctx, f.orgID, f.channels[0]); err != nil {
 			t.Fatalf("delete channel: %v", err)
 		}
+		bound, err := s.ChannelRuleBindingExists(ctx, f.ruleID, f.channels[0], f.orgID)
+		if err != nil {
+			t.Fatalf("ChannelRuleBindingExists: %v", err)
+		}
+		if !bound {
+			t.Fatal("precondition: the deleted channel is no longer bound to the rule, want the binding kept")
+		}
 		const cveID = "CVE-2024-73032"
 		p := fanoutPayloadFor(t, cveID, 0.35)
 		ev := f.fire(t, ctx, s, cveID, "h", p)
@@ -433,10 +440,13 @@ func TestFanOutAlertEvent_NoBoundChannelRetires(t *testing.T) {
 	})
 }
 
-// TestFanOutAlertEvent_UpsertFailureRollsBackEveryChannel makes the delivery insert fail
-// for the channel with the larger ID, which the claim writes second: the call returns the
-// error, neither channel has a delivery, and the payload is still owed. Without the
-// failure, the next call writes both.
+// TestFanOutAlertEvent_UpsertFailureRollsBackEveryChannel makes a delivery insert fail
+// when the rule already has an alert delivery, so the claim's second insert fails after
+// its first wrote a row, whatever the order of the channels. The call returns the error,
+// neither channel has a delivery, so the written row was rolled back, and the payload is
+// still owed. The failure names the channel the claim wrote second, which must be the one
+// with the larger ID: the claim writes in channel-ID order. Without the failure, the next
+// call writes both.
 func TestFanOutAlertEvent_UpsertFailureRollsBackEveryChannel(t *testing.T) {
 	t.Parallel()
 	s := testutil.NewTestDB(t)
@@ -462,12 +472,13 @@ func TestFanOutAlertEvent_UpsertFailureRollsBackEveryChannel(t *testing.T) {
 	for _, ddl := range []string{
 		fmt.Sprintf(`CREATE FUNCTION test_refuse_delivery() RETURNS trigger LANGUAGE plpgsql AS $$
 		BEGIN
-			IF NEW.channel_id = '%s'::uuid THEN
-				RAISE EXCEPTION '%s';
+			IF EXISTS (SELECT 1 FROM notification_deliveries
+			           WHERE rule_id = NEW.rule_id AND kind = 'alert') THEN
+				RAISE EXCEPTION '%s for channel %%', NEW.channel_id;
 			END IF;
 			RETURN NEW;
 		END
-		$$`, f.channels[1], refusal),
+		$$`, refusal),
 		`CREATE TRIGGER test_refuse_delivery BEFORE INSERT ON notification_deliveries
 		FOR EACH ROW EXECUTE FUNCTION test_refuse_delivery()`,
 	} {
@@ -485,7 +496,8 @@ func TestFanOutAlertEvent_UpsertFailureRollsBackEveryChannel(t *testing.T) {
 	if err == nil {
 		t.Fatalf("fan-out with a refused delivery returned claimed=%v and no error, want the refusal", claimed)
 	}
-	assert.ErrorContains(t, err, refusal)
+	assert.ErrorContains(t, err, fmt.Sprintf("%s for channel %s", refusal, f.channels[1]),
+		"the refused insert is the second, for the channel with the larger ID")
 	if claimed {
 		t.Error("fan-out with a refused delivery returned true, want false")
 	}

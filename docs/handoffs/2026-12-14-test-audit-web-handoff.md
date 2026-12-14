@@ -30,7 +30,7 @@ The plan for #343, #354, #358 and #361 is [`dev/plans/2026-12-14-vitest-runtime-
 ## What is left
 
 1. **PR #363.** If it merged, this session's assignment is complete; send the closing report and stop. The orchestrator then adds the `DECISIONS.md` line it promised for this product fix. If it is open, there is nothing to do unless a `<ci-monitor-event>` or a review comment arrives. If it was closed unmerged, check whether `dev` already contains the change in `AddItemDialog.vue` before redoing anything, then ask the orchestrator.
-2. **For the `DECISIONS.md` line:** the dialogs read `errors[]` only on a 422, and the same few lines are in both dialogs. The question of putting them in `web/src/lib/api/problems.ts` instead went to the orchestrator and got no answer, so the copies are the default taken.
+2. **For the `DECISIONS.md` line:** the dialogs read `errors[]` only on a 422. The orchestrator answered, after this document was first written, that the rule belongs in one helper: it is `problemMessage` in `web/src/lib/api/problems.ts`, and both dialogs call it in PR #363.
 
 ## Follow-ups outside this assignment
 
@@ -51,7 +51,7 @@ None of these was changed. Each is for the orchestrator or Sam to place.
 - A break run that reports `CASES: 0` did not compile and proves nothing. Changing `||` to `??` next to another `||` needs parentheses. Do not cite `...081439Z-web-dialog-fallback-break`; the valid run is `...081449Z-web-dialog-fallback-break-2`.
 - Do not move `auth-client-responses.test.ts` to the node environment (the plan's Phase 1 says why: Node has `navigator.locks`, jsdom does not).
 - Start no Claude agents except the toolsmith. Change only `web/`, `dev/plans/` and `dev/implementation-log/` (this document is the exception, written at Sam's request). One implementation-log entry per commit.
-- No CI ran on PRs to `dev` at the time of writing. PR #355 (CI on PRs to `dev`) was open; if it has merged, PRs now get checks.
+- PR #355 merged after this document was first written, so PRs to `dev` now run CI.
 - Run logs: `C:\Users\Sam\.local\state\cvert-test-audit\2026-12-14\runs\web\`. Codex briefs: `...\2026-12-14\codex\web-turn-NNN.md`.
 
 ## Review of this handoff

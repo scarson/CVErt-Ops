@@ -406,6 +406,11 @@ func (srv *Server) listAlertRulesHandler(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
+	query, ok := parseStrictQuery(w, r)
+	if !ok {
+		return
+	}
+
 	const limit = 20
 	var statusFilter *string
 	var afterTime *time.Time
@@ -413,14 +418,14 @@ func (srv *Server) listAlertRulesHandler(w http.ResponseWriter, r *http.Request)
 
 	// status is given once, as one of the statuses the alert_rules CHECK constraint
 	// allows: an empty, repeated or unknown value is refused rather than matching nothing.
-	if vals, present := r.URL.Query()["status"]; present {
+	if vals, present := query["status"]; present {
 		if len(vals) != 1 || !isAlertRuleStatus(vals[0]) {
 			writeProblem(w, http.StatusBadRequest, "invalid status (draft, activating, active, error or disabled)")
 			return
 		}
 		statusFilter = &vals[0]
 	}
-	if c := r.URL.Query().Get("cursor"); c != "" {
+	if c := query.Get("cursor"); c != "" {
 		var cur alertRuleCursor
 		if err := decodePageCursor(c, &cur); err != nil {
 			writeProblem(w, http.StatusBadRequest, "invalid cursor")

@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strings"
 	"testing"
 	"time"
 
@@ -16,9 +17,9 @@ import (
 )
 
 // refusedListProblem calls handler with query in an org's context and returns the
-// response status and the problem's type member. The server has no store, so a
-// handler that accepts the query panics when it reads one; that fails the test.
-func refusedListProblem(t *testing.T, handler http.HandlerFunc, query string) (int, string) {
+// response status and the problem's type and detail members. The server has no store,
+// so a handler that accepts the query panics when it reads one; that fails the test.
+func refusedListProblem(t *testing.T, handler http.HandlerFunc, query string) (status int, problemType, detail string) {
 	t.Helper()
 	ctx := context.WithValue(t.Context(), ctxOrgID, uuid.New())
 	req := httptest.NewRequestWithContext(ctx, http.MethodGet, "/list"+query, nil)
@@ -44,7 +45,31 @@ func refusedListProblem(t *testing.T, handler http.HandlerFunc, query string) (i
 	if problem.Detail == "" {
 		t.Errorf("%s: problem has no detail", query)
 	}
-	return rec.Code, problem.Type
+	return rec.Code, problem.Type, problem.Detail
+}
+
+// malformedListQueries are query strings url.ParseQuery refuses. r.URL.Query() drops
+// the malformed pair instead, so a handler that reads it would lose the filter or
+// keep only the well-formed one of two values.
+func malformedListQueries(param, value string) []string {
+	return []string{
+		"?" + param + "=" + value + ";" + value,
+		"?" + param + "=" + value + "&" + param + "=%ZZ",
+		"?order=asc&after=%ZZ",
+	}
+}
+
+// assertMalformedQueryRefused checks that handler answers each malformed query string
+// with an untyped 400 whose detail says the query string is malformed.
+func assertMalformedQueryRefused(t *testing.T, handler http.HandlerFunc, queries []string) {
+	t.Helper()
+	for _, q := range queries {
+		status, problemType, detail := refusedListProblem(t, handler, q)
+		if status != http.StatusBadRequest || problemType != "" || !strings.Contains(detail, "malformed query string") {
+			t.Errorf("%s: got %d with type %q, detail %q; want 400 with no type and a malformed query string detail",
+				q, status, problemType, detail)
+		}
+	}
 }
 
 // TestListAlertEventsHandler_RefusedParameters checks that last_match_state accepts
@@ -77,11 +102,12 @@ func TestListAlertEventsHandler_RefusedParameters(t *testing.T) {
 		{"?order=asc&cursor=" + url.QueryEscape(descCursor), ""},
 		{"?after=" + url.QueryEscape(encodeAlertEventFeedCursor(3)), ""},
 	} {
-		status, problemType := refusedListProblem(t, srv.listAlertEventsHandler, tc.query)
+		status, problemType, _ := refusedListProblem(t, srv.listAlertEventsHandler, tc.query)
 		if status != http.StatusBadRequest || problemType != tc.wantType {
 			t.Errorf("%s: got %d with type %q, want 400 with type %q", tc.query, status, problemType, tc.wantType)
 		}
 	}
+	assertMalformedQueryRefused(t, srv.listAlertEventsHandler, malformedListQueries("last_match_state", "true"))
 }
 
 // TestListAlertRulesHandler_RefusedStatus checks that the status filter accepts only
@@ -93,9 +119,10 @@ func TestListAlertRulesHandler_RefusedStatus(t *testing.T) {
 		"?status=enabled", "?status=ACTIVE", "?status=deleted", "?status=active,draft",
 		"?status=", "?status=active&status=draft", "?status=active&status=active",
 	} {
-		status, problemType := refusedListProblem(t, srv.listAlertRulesHandler, q)
+		status, problemType, _ := refusedListProblem(t, srv.listAlertRulesHandler, q)
 		if status != http.StatusBadRequest || problemType != "" {
 			t.Errorf("%s: got %d with type %q, want 400 with no type", q, status, problemType)
 		}
 	}
+	assertMalformedQueryRefused(t, srv.listAlertRulesHandler, malformedListQueries("status", "active"))
 }

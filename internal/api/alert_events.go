@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"time"
@@ -60,8 +61,8 @@ type AlertEventWatchlistMatch struct {
 }
 
 // parseAlertEventExpand reads ?expand=, a comma-separated subset of cve and rule.
-func parseAlertEventExpand(r *http.Request) (expandCVE, expandRule bool, ok bool) {
-	raw, present := r.URL.Query()["expand"]
+func parseAlertEventExpand(query url.Values) (expandCVE, expandRule bool, ok bool) {
+	raw, present := query["expand"]
 	if !present {
 		return false, false, true
 	}
@@ -177,16 +178,19 @@ func encodeAlertEventFeedCursor(seq int64) string {
 // ?order=asc lists in feed order from ?after=. Each change moves an event to a new
 // position, so a poller sees each event's current state; changes it has not read yet
 // arrive as one entry. next_cursor is the position to resume from, absent only on a
-// page without ?after= that has no entries.
+// page without ?after= (an empty value counts as absent) that has no entries.
 func (srv *Server) listAlertEventsHandler(w http.ResponseWriter, r *http.Request) {
 	orgID, ok := r.Context().Value(ctxOrgID).(uuid.UUID)
 	if !ok {
 		writeProblem(w, http.StatusBadRequest, "bad request")
 		return
 	}
-	query := r.URL.Query()
+	query, ok := parseStrictQuery(w, r)
+	if !ok {
+		return
+	}
 
-	expandCVE, expandRule, ok := parseAlertEventExpand(r)
+	expandCVE, expandRule, ok := parseAlertEventExpand(query)
 	if !ok {
 		writeProblem(w, http.StatusBadRequest, "invalid expand (comma-separated cve, rule)")
 		return
@@ -232,7 +236,7 @@ func (srv *Server) listAlertEventsHandler(w http.ResponseWriter, r *http.Request
 		return
 	}
 
-	if s := r.URL.Query().Get("rule_id"); s != "" {
+	if s := query.Get("rule_id"); s != "" {
 		id, err := uuid.Parse(s)
 		if err != nil {
 			writeProblem(w, http.StatusBadRequest, "invalid rule_id")
@@ -240,7 +244,7 @@ func (srv *Server) listAlertEventsHandler(w http.ResponseWriter, r *http.Request
 		}
 		p.RuleID = &id
 	}
-	if s := r.URL.Query().Get("cve_id"); s != "" {
+	if s := query.Get("cve_id"); s != "" {
 		p.CveID = &s
 	}
 	// last_match_state is given once, as true or false: an empty or repeated value is
@@ -253,7 +257,7 @@ func (srv *Server) listAlertEventsHandler(w http.ResponseWriter, r *http.Request
 		v := vals[0] == "true"
 		p.LastMatchState = &v
 	}
-	if s := r.URL.Query().Get("since"); s != "" {
+	if s := query.Get("since"); s != "" {
 		t, err := time.Parse(time.RFC3339, s)
 		if err != nil {
 			writeProblem(w, http.StatusBadRequest, "invalid since (RFC3339)")
@@ -261,7 +265,7 @@ func (srv *Server) listAlertEventsHandler(w http.ResponseWriter, r *http.Request
 		}
 		p.Since = &t
 	}
-	if c := r.URL.Query().Get("cursor"); c != "" {
+	if c := query.Get("cursor"); c != "" {
 		var cur alertEventCursor
 		if err := decodePageCursor(c, &cur); err != nil {
 			writeProblemTyped(w, http.StatusBadRequest, problemTypeInvalidCursor, "invalid cursor")

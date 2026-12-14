@@ -135,6 +135,31 @@ func TestAlertEvents_FeedParameterValidation(t *testing.T) {
 			t.Errorf("%s: status = %d, want 200 (body %s)", q, status, body)
 		}
 	}
+
+	// An empty after is a first poll: the fixture's one event and the same cursor.
+	first := f.feedPage(t, "?order=asc")
+	emptyAfter := f.feedPage(t, "?order=asc&after=")
+	if len(emptyAfter.Items) != 1 || emptyAfter.Items[0].CveID != expandCVEID || emptyAfter.NextCursor == "" ||
+		emptyAfter.NextCursor != first.NextCursor {
+		t.Errorf("?order=asc&after= = %+v, want the first poll %+v", emptyAfter, first)
+	}
+
+	// A first page whose filter matches nothing (the fixture's event is open) has an
+	// empty items array and no next_cursor member.
+	status, body := f.list(t, "?order=asc&last_match_state=false")
+	if status != http.StatusOK {
+		t.Fatalf("?order=asc&last_match_state=false: status = %d, want 200 (body %s)", status, body)
+	}
+	var members map[string]json.RawMessage
+	if err := json.Unmarshal(body, &members); err != nil {
+		t.Fatalf("decode %s: %v", body, err)
+	}
+	if string(members["items"]) != "[]" {
+		t.Errorf("items = %s, want []", members["items"])
+	}
+	if raw, present := members["next_cursor"]; present {
+		t.Errorf("next_cursor = %s, want the member absent", raw)
+	}
 }
 
 // TestAlertEvents_FeedWithRuleFilterAndExpand polls the feed for one rule, with

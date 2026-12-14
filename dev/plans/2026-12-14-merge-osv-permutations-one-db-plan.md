@@ -106,7 +106,7 @@ notes and commit messages.
 | Phase | Status | Ship SHA(s) | Notes |
 |---|---|---|---|
 | 1 — Change | ✅ Shipped | `00b2e24c` | 2026-12-14 |
-| 2 — Verification and PR | 🚧 In progress | — | branch `claude/merge-osv-permutations-one-db` |
+| 2 — Verification and PR | 🚧 In progress | — | PR #424 (https://github.com/scarson/CVErt-Ops/pull/424), branch `claude/merge-osv-permutations-one-db` |
 
 ### Deviations
 - The unit is small and specified by the inventory, so the plan was written after the change, and the Astra review covers the plan and the diff in one round.

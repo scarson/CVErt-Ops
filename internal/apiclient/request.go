@@ -40,11 +40,20 @@ func (s *sendRecorder) Do(req *http.Request) (*http.Response, error) {
 	return s.http.Do(req)
 }
 
-// attemptOnce sends one request and judges its response. sent reports whether
-// the request reached the transport.
-func (c *Client) attemptOnce(ctx context.Context, op Operation, call callFunc) (resp *response, sent bool, err error) {
-	ctx, cancel := context.WithTimeout(ctx, RequestTimeout)
+// attemptOnce runs the execution's hook, sends one request and judges its
+// response. sent reports whether the request reached the transport.
+func (c *Client) attemptOnce(exec *Execution, op Operation, call callFunc) (resp *response, sent bool, err error) {
+	ctx, cancel := context.WithTimeout(exec.ctx, RequestTimeout)
 	defer cancel()
+	if hook := exec.policy.BeforeAttempt; hook != nil {
+		finished, err := hook(ctx, op)
+		if err != nil {
+			return nil, false, &AttemptRefusedError{Operation: op, Err: err}
+		}
+		if finished != nil {
+			defer finished()
+		}
+	}
 	doer := &sendRecorder{http: c.http}
 	gc := &gen.Client{Server: c.base, Client: doer}
 	httpResp, err := call(ctx, gc, c.editRequest)
@@ -152,6 +161,9 @@ type sendMeta struct {
 
 // do sends one operation's request under exec.
 func (c *Client) do(exec *Execution, op Operation, call callFunc) (*response, sendMeta, error) {
-	resp, sent, err := c.attemptOnce(exec.ctx, op, call)
+	if exec == nil || exec.ctx == nil {
+		return nil, sendMeta{}, &InputError{Operation: op, Field: "execution", Reason: "is nil: build one with NewExecution"}
+	}
+	resp, sent, err := c.attemptOnce(exec, op, call)
 	return resp, sendMeta{sent: sent}, err
 }

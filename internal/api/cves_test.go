@@ -1746,7 +1746,8 @@ func TestCVEs_KEVFieldsOnSeededCorpus(t *testing.T) {
 
 // TestListCVEs_DateFilters checks what each form of date_from and date_to
 // selects: a YYYY-MM-DD date covers its whole UTC day in either parameter, and an
-// RFC 3339 timestamp is that instant, included. Other forms are refused with 400.
+// RFC 3339 timestamp is that instant, included. Values that parse as neither are
+// refused with 400.
 func TestListCVEs_DateFilters(t *testing.T) {
 	t.Parallel()
 	db := testutil.NewTestDB(t)
@@ -1830,6 +1831,91 @@ func TestListCVEs_PackageNameRequiresEcosystem(t *testing.T) {
 	}
 }
 
+// TestListCVEs_ScoreFilters checks the CVSS and EPSS filters of GET /cves through
+// real requests: an explicit 0 bound is a filter, unlike an absent one; the CVSS
+// filters compare the v4 score where a CVE has one; a CVE without the score never
+// matches a filter on it; and NaN and infinities are refused with 422.
+func TestListCVEs_ScoreFilters(t *testing.T) {
+	t.Parallel()
+	f := newSecurityFixture(t)
+	ctx := t.Context()
+
+	const (
+		zeroScores = "CVE-2026-7001" // CVSS v3 0.0, EPSS 0
+		v4Below    = "CVE-2026-7002" // CVSS v3 9.8 and v4 4.0, EPSS 0.9
+		v3Only     = "CVE-2026-7003" // CVSS v3 5.0, EPSS 0.5
+		noScores   = "CVE-2026-7004" // no CVSS score, no EPSS score
+	)
+	for _, c := range []struct {
+		id     string
+		v3, v4 *float64
+	}{
+		{zeroScores, floatPtr(0), nil},
+		{v4Below, floatPtr(9.8), floatPtr(4.0)},
+		{v3Only, floatPtr(5.0), nil},
+		{noScores, nil, nil},
+	} {
+		if err := merge.Ingest(ctx, f.db.Store, feed.CanonicalPatch{
+			CVEID: c.id, Status: "published", CVSSv3Score: c.v3, CVSSv4Score: c.v4,
+		}, "mitre"); err != nil {
+			t.Fatalf("Ingest %s: %v", c.id, err)
+		}
+	}
+	applyEPSSScores(t, f, map[string]string{zeroScores: "0.00000", v4Below: "0.9", v3Only: "0.5"})
+
+	all := []string{zeroScores, v4Below, v3Only, noScores}
+	tests := []struct {
+		query string
+		want  []string
+	}{
+		{"", all},
+		{"cvss_min=0", []string{zeroScores, v4Below, v3Only}},
+		{"cvss_max=0", []string{zeroScores}},
+		{"cvss_min=5", []string{v3Only}},
+		{"cvss_max=4.5", []string{zeroScores, v4Below}},
+		{"epss_min=0", []string{zeroScores, v4Below, v3Only}},
+		{"epss_max=0", []string{zeroScores}},
+		{"epss_min=0.6", []string{v4Below}},
+		{"epss_max=0.6", []string{zeroScores, v3Only}},
+	}
+	for _, tt := range tests {
+		t.Run("query "+tt.query, func(t *testing.T) {
+			items := listCVEItems(t, f.server, f.session, tt.query)
+			got := make([]string, 0, len(items))
+			for id := range items {
+				got = append(got, id)
+			}
+			slices.Sort(got)
+			want := slices.Sorted(slices.Values(tt.want))
+			if !slices.Equal(got, want) {
+				t.Errorf("GET /cves?%s: got %v, want %v", tt.query, got, want)
+			}
+		})
+	}
+
+	for _, tt := range []struct{ param, value string }{
+		{"cvss_min", "NaN"}, {"cvss_max", "Inf"}, {"epss_min", "nan"}, {"epss_max", "-Infinity"},
+	} {
+		t.Run("refuses "+tt.param+"="+tt.value, func(t *testing.T) {
+			status, raw := getCVEJSON(t, f.server, f.session, "/api/v1/cves?"+tt.param+"="+tt.value)
+			if status != http.StatusUnprocessableEntity {
+				t.Fatalf("status %d, want 422: %s", status, raw)
+			}
+			var problem struct {
+				Errors []struct {
+					Location string `json:"location"`
+				} `json:"errors"`
+			}
+			if err := json.Unmarshal(raw, &problem); err != nil {
+				t.Fatalf("decode problem: %v", err)
+			}
+			if len(problem.Errors) != 1 || problem.Errors[0].Location != "query."+tt.param {
+				t.Errorf("errors = %s, want one at query.%s", raw, tt.param)
+			}
+		})
+	}
+}
+
 // TestListCVEsSpec_ScoreFiltersDocumented checks the published spec lists the
 // CVSS and EPSS score filters of GET /cves as optional query parameters with
 // their ranges, so a generated client can send them.
@@ -1855,6 +1941,10 @@ func TestListCVEsSpec_ScoreFiltersDocumented(t *testing.T) {
 		}
 		if p["in"] != "query" || p["required"] == true {
 			t.Errorf("%s: in = %v, required = %v; want an optional query parameter", name, p["in"], p["required"])
+		}
+		// A string, so an absent parameter stays distinct from an explicit 0.
+		if schema, _ := p["schema"].(map[string]any); schema["type"] != "string" {
+			t.Errorf("%s: schema = %v, want type string", name, p["schema"])
 		}
 		doc, _ := p["description"].(string)
 		for _, want := range wantInDoc {

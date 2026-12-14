@@ -1757,7 +1757,9 @@ func registerCheckSpecOps(api huma.API) {
 			"version is not in any analysed or CNA-named advisory held. unresolved means no advisory was established as " +
 			"affected and the data leaves some unresolved; cannot_evaluate means the check could not be completed for " +
 			"the item; no_advisory_found means no matching advisory was found, not that the component is safe. " +
-			"A request that fails is answered with nothing partial, under one of three problem types: " +
+			"A request that fails is answered with nothing partial. Three failure conditions carry a machine-readable " +
+			"problem type; other validation and operational failures (such as 400, 413, a 422 for a malformed items " +
+			"list, and 500) have no type. The three are: " +
 			"422 urn:cvert:error:candidate_limit_exceeded when the request reads more candidate rows, or more bytes of " +
 			"row data, than one request may (split the items over several requests); 503 urn:cvert:error:check_busy " +
 			"when every check slot is in use, with a Retry-After header (retry after that many seconds); and 503 " +

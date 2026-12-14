@@ -22,6 +22,8 @@ Dozens of agents share this machine and one Docker engine.
 - First commands: `git status`, then `git fetch origin dev`, then `git switch -c <your branch> origin/dev`.
 - Run each git command alone, as a plain command from the worktree root. No `cd x && git ...`, no chained commands that include git, no `for` loops or heredocs around git.
 - `web/dist` is git-ignored and `internal/api` will not build without it: `cp -r /c/Users/Sam/Code/CVErt-Ops/web/dist web/dist` (never commit it).
+- Read code only inside your own worktree. `.claude\worktrees\` holds many other checkouts of this repository at older commits, and a search started from the repository root or from that directory returns their stale files.
+- Your scratch directory is shared with the other agents of the orchestrating session. Keep scratch files (test logs, a draft pull request body) in a private subfolder named for your slice: on 2026-12-14 one agent's draft pull request body was overwritten there by another's.
 - Never use `git stash`. Never `git add -A` without a `git status` first. Never skip a hook.
 - Commit small logical units. End each commit message with the Co-Authored-By attribution line your own session instructions give you.
 - Push your branch and open a pull request into `dev` with `gh pr create --base dev`. Body: what changed and why, the exact test commands you ran and their results, anything not verified. End the body with `🤖 Generated with [Claude Code](https://claude.com/claude-code)`. Do NOT merge. The orchestrator runs the review and lands it.

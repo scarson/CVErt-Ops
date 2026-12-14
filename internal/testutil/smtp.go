@@ -204,6 +204,13 @@ type InboxMessageDetail struct {
 	ID      string              `json:"id"`
 	Subject string              `json:"subject"`
 	Headers map[string][]string `json:"header"`
+	Body    InboxMessageBody    `json:"body"`
+}
+
+// InboxMessageBody is a message's text and HTML parts, as Inbucket decodes them.
+type InboxMessageBody struct {
+	Text string `json:"text"`
+	HTML string `json:"html"`
 }
 
 // mailboxWait is how long WaitForMessages waits in all. The sink is shared by

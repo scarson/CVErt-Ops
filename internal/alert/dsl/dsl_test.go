@@ -476,11 +476,17 @@ func TestValidate(t *testing.T) {
 					t.Errorf("want no errors, got %v", errs)
 				}
 			case wantError:
+				// An empty message would accept any error on the field.
+				if tc.message == "" {
+					t.Fatal("row expects an error but names no message text")
+				}
 				if !slices.ContainsFunc(errs, func(e dsl.ValidationError) bool {
 					return e.Severity == "error" && e.Field == tc.field && strings.Contains(e.Message, tc.message)
 				}) {
 					t.Errorf("want an error on field %q containing %q, got %+v", tc.field, tc.message, errs)
 				}
+			default:
+				t.Fatalf("row has unknown expectation %d", tc.want)
 			}
 		})
 	}
@@ -615,6 +621,7 @@ func TestCompile(t *testing.T) {
 		sqlContains    []string
 		sqlNotContains []string
 		args           []any // when non-nil, exactly these arguments
+		noArgs         bool  // assert zero arguments; not with a non-nil args, and a row may set neither
 		check          func(t *testing.T, c *dsl.CompiledRule, sql string, args []any)
 	}{
 		{name: "FloatGTE",
@@ -786,8 +793,17 @@ func TestCompile(t *testing.T) {
 					t.Errorf("SQL %q contains %q", sql, fragment)
 				}
 			}
+			if tc.noArgs && tc.args != nil {
+				t.Fatal("row sets both args and noArgs")
+			}
+			if len(tc.sqlContains) == 0 && len(tc.sqlNotContains) == 0 && tc.args == nil && !tc.noArgs && tc.check == nil {
+				t.Fatal("row asserts nothing about the compiled query")
+			}
 			if tc.args != nil && !slices.Equal(args, tc.args) {
 				t.Errorf("args = %v, want %v", args, tc.args)
+			}
+			if tc.noArgs && len(args) != 0 {
+				t.Errorf("args = %v, want none", args)
 			}
 			if tc.check != nil {
 				tc.check(t, c, sql, args)

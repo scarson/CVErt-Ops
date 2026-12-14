@@ -67,10 +67,7 @@ func TestCreateWatchlistItem_CVE(t *testing.T) {
 	org := s.MustCreateOrg(t, ctx, "WLCVE1")
 	w := mustCreateWatchlist(t, s, ctx, org.ID, "CVEs")
 
-	item, err := s.CreateWatchlistItem(ctx, org.ID, w.ID, cveItem("CVE-2024-3094"))
-	if err != nil {
-		t.Fatalf("CreateWatchlistItem: %v", err)
-	}
+	item := mustAddWatchlistItem(t, s, ctx, org.ID, w.ID, cveItem("CVE-2024-3094"))
 	if item.ItemType != "cve" || item.CveID.String != "CVE-2024-3094" {
 		t.Errorf("item = (%q, %q), want (cve, CVE-2024-3094)", item.ItemType, item.CveID.String)
 	}
@@ -106,10 +103,7 @@ func TestCreateWatchlistItem_CVEUniqueAmongLiveItems(t *testing.T) {
 	org := s.MustCreateOrg(t, ctx, "WLCVE3")
 	w := mustCreateWatchlist(t, s, ctx, org.ID, "CVEs")
 
-	first, err := s.CreateWatchlistItem(ctx, org.ID, w.ID, cveItem("CVE-2024-3094"))
-	if err != nil {
-		t.Fatalf("first CreateWatchlistItem: %v", err)
-	}
+	first := mustAddWatchlistItem(t, s, ctx, org.ID, w.ID, cveItem("CVE-2024-3094"))
 	if _, err := s.CreateWatchlistItem(ctx, org.ID, w.ID, cveItem("CVE-2024-3094")); err == nil {
 		t.Fatal("second live item for the same CVE: want unique violation, got nil")
 	}
@@ -400,10 +394,7 @@ func TestDeleteWatchlistItem_WaitsForWatchlistLock(t *testing.T) {
 	defer cancel()
 	org := s.MustCreateOrg(t, ctx, "WLDeleteLock")
 	w := mustCreateWatchlist(t, s, ctx, org.ID, "CVEs")
-	item, err := s.CreateWatchlistItem(ctx, org.ID, w.ID, cveItem("CVE-2024-0001"))
-	if err != nil {
-		t.Fatalf("CreateWatchlistItem: %v", err)
-	}
+	item := mustAddWatchlistItem(t, s, ctx, org.ID, w.ID, cveItem("CVE-2024-0001"))
 	replace := holdWatchlistLock(t, s, ctx, w.ID)
 
 	var row *store.WatchlistItemRow
@@ -505,10 +496,7 @@ func TestDeleteWatchlistItem_SoftDeletedWatchlistNotFound(t *testing.T) {
 	ctx := context.Background()
 	org := s.MustCreateOrg(t, ctx, "WLDeleteGone")
 	w := mustCreateWatchlist(t, s, ctx, org.ID, "Gone")
-	item, err := s.CreateWatchlistItem(ctx, org.ID, w.ID, cveItem("CVE-2024-0001"))
-	if err != nil {
-		t.Fatalf("CreateWatchlistItem: %v", err)
-	}
+	item := mustAddWatchlistItem(t, s, ctx, org.ID, w.ID, cveItem("CVE-2024-0001"))
 	if err := s.DeleteWatchlist(ctx, org.ID, w.ID); err != nil {
 		t.Fatalf("DeleteWatchlist: %v", err)
 	}

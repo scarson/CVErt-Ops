@@ -433,26 +433,39 @@ func TestMCPHTTP(t *testing.T) {
 		// Suspended after authentication passed, as the lookup finds it, with a stored role
 		// that would otherwise be the 500: the suspension is answered.
 		k := f.keyInNewOrg(t, "admin", "superuser", "full")
-		// The lookup runs on the test server's goroutine, so it returns its setup failure
-		// rather than failing the test there; the test goroutine reports it.
-		suspendErr := make(chan error, 1)
+		// The lookup runs on the test server's goroutine, so it records its setup result
+		// without blocking, and returns a failure rather than failing the test there; the test
+		// goroutine reports both, and that the lookup ran exactly once.
+		var (
+			lookupMu    sync.Mutex
+			lookupCalls int
+			suspendErr  error
+		)
 		suspendDuringLookup := f.endpointServer(t, func(ctx context.Context) (*apiKeyIdentity, error) {
+			setupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+			defer cancel()
 			suspend := true
-			_, err := f.db.AdminPatchOrg(context.WithoutCancel(ctx), k.orgID, store.AdminPatchOrgParams{Suspend: &suspend})
-			suspendErr <- err
+			_, err := f.db.AdminPatchOrg(setupCtx, k.orgID, store.AdminPatchOrgParams{Suspend: &suspend})
+			lookupMu.Lock()
+			lookupCalls++
+			if suspendErr == nil {
+				suspendErr = err
+			}
+			lookupMu.Unlock()
 			if err != nil {
 				return nil, fmt.Errorf("suspend the org: %w", err)
 			}
 			return f.srv.lookupAPIKeyIdentity(ctx)
 		}, f.srv.rootRouter)
 		status, _, body := rawPost(t, suspendDuringLookup.URL+"/api/v1/mcp", k.raw, toolsListBody)
-		select {
-		case err := <-suspendErr:
-			if err != nil {
-				t.Fatalf("suspend during the lookup: %v", err)
-			}
-		default:
-			t.Fatal("the injected lookup did not run")
+		lookupMu.Lock()
+		calls, setupErr := lookupCalls, suspendErr
+		lookupMu.Unlock()
+		if calls != 1 {
+			t.Errorf("the injected lookup ran %d times, want 1", calls)
+		}
+		if setupErr != nil {
+			t.Fatalf("suspend during the lookup: %v", setupErr)
 		}
 		if typ, _ := problemDetail(t, body); status != http.StatusForbidden || typ != problemTypeOrgSuspended {
 			t.Errorf("suspended as the lookup found it: status %d, type %q; want 403 org_suspended (body %s)", status, typ, body)

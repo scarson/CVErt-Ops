@@ -37,6 +37,7 @@ func goldenPatches(t *testing.T) map[string]feed.CanonicalPatch {
 const nodeJSCriteria = "cpe:2.3:a:nodejs:node.js:*:*:*:*:-:*:*:*"
 
 func TestFetch_GoldenCPEMatches_OneCriteriaKeepsEveryBranchRange(t *testing.T) {
+	t.Parallel()
 	p := goldenPatches(t)["CVE-2026-56847"]
 
 	want := []feed.CPEMatch{
@@ -53,6 +54,7 @@ func TestFetch_GoldenCPEMatches_OneCriteriaKeepsEveryBranchRange(t *testing.T) {
 }
 
 func TestFetch_GoldenCPEMatches_VersionEndExcluding(t *testing.T) {
+	t.Parallel()
 	p := goldenPatches(t)["CVE-2026-111497"]
 
 	want := feed.CPEMatch{
@@ -70,6 +72,7 @@ func TestFetch_GoldenCPEMatches_VersionEndExcluding(t *testing.T) {
 // A firmware CVE names its hardware as vulnerable: false. The hardware stays in
 // AffectedCPEs, which is a material_hash input and what CPE watchlist items match.
 func TestFetch_GoldenCPEMatches_RunningOnPlatformKeepsItsFlag(t *testing.T) {
+	t.Parallel()
 	p := goldenPatches(t)["CVE-2017-12542"]
 
 	const (
@@ -89,6 +92,7 @@ func TestFetch_GoldenCPEMatches_RunningOnPlatformKeepsItsFlag(t *testing.T) {
 }
 
 func TestFetch_GoldenCPEMatches_NotYetAnalysedHasNone(t *testing.T) {
+	t.Parallel()
 	p := goldenPatches(t)["CVE-2026-107832"]
 
 	if p.CVEID == "" {
@@ -101,6 +105,7 @@ func TestFetch_GoldenCPEMatches_NotYetAnalysedHasNone(t *testing.T) {
 
 // NVD relays the CNA's affected[] before it analyses a CVE.
 func TestFetch_GoldenCNAAffected_RelayedBeforeAnalysis(t *testing.T) {
+	t.Parallel()
 	p := goldenPatches(t)["CVE-2026-107832"]
 
 	want := []feed.CNAAffected{{
@@ -121,6 +126,7 @@ func TestFetch_GoldenCNAAffected_RelayedBeforeAnalysis(t *testing.T) {
 // cve.affected[] also holds other organisations' data. Only the entry from the
 // CVE's own sourceIdentifier is the CNA's: here Google's, not Siemens's.
 func TestFetch_GoldenCNAAffected_OnlyFromTheCVEsOwnCNA(t *testing.T) {
+	t.Parallel()
 	p := goldenPatches(t)["CVE-2026-111497"]
 
 	if len(p.CNAAffected) != 1 || p.CNAAffected[0].Vendor != "Google" || p.CNAAffected[0].Product != "Brotli" {
@@ -131,6 +137,7 @@ func TestFetch_GoldenCNAAffected_OnlyFromTheCVEsOwnCNA(t *testing.T) {
 // The raw payload is re-marshalled from the adapter's types, so it keeps a range
 // only if those types decode it.
 func TestFetch_GoldenRawPayloadKeepsRanges(t *testing.T) {
+	t.Parallel()
 	p := goldenPatches(t)["CVE-2026-111497"]
 
 	if !bytes.Contains(p.RawPayload, []byte(`"versionEndExcluding":"24.22.1"`)) {
@@ -140,6 +147,7 @@ func TestFetch_GoldenRawPayloadKeepsRanges(t *testing.T) {
 
 // TestFetch_GoldenFiles runs the NVD adapter against captured real API responses.
 func TestFetch_GoldenFiles(t *testing.T) {
+	t.Parallel()
 	allPatches, requests := fetchGolden(t)
 
 	if len(allPatches) == 0 {
@@ -201,17 +209,12 @@ func fetchGolden(t *testing.T) ([]feed.CanonicalPatch, int64) {
 	t.Cleanup(srv.Close)
 
 	// Rewrite NVD API URL to our test server.
-	client := &http.Client{
-		Transport: testutil.NewURLRewriteTransport(
-			"https://services.nvd.nist.gov",
-			srv.URL,
-			http.DefaultTransport,
-		),
-	}
+	client := testutil.NewFixtureClient("https://services.nvd.nist.gov", srv)
 
-	// Set a dummy API key so the adapter uses the faster rate limiter (0.6s/req
-	// instead of 6s/req). Golden tests don't hit the real NVD API.
-	t.Setenv("NVD_API_KEY", "golden-test-dummy-key")
+	// No NVD_API_KEY: the fixture is one page, and the adapter's limiter lets its
+	// first request through at once whichever interval the key selects. The
+	// fixture client removes the apiKey header, so a key in the environment
+	// never reaches the fixture server.
 	adapter := nvd.New(client)
 
 	// Construct a cursor whose window covers a recent range so the adapter

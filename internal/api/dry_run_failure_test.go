@@ -166,8 +166,9 @@ func TestDryRun_StatementTimeoutAnswersTimeLimit(t *testing.T) {
 			t.Run(name, func(t *testing.T) {
 				t.Parallel()
 				// The readings bracket the request: the first completes before it is
-				// sent and the second starts after its answer, so their difference can
-				// only be longer than the statement's wait.
+				// sent and the second starts after its answer, so, provided the database
+				// clock does not step backwards, their difference includes the whole
+				// statement timeout.
 				start := dbNow(t)
 				status, _, raw := f.postWith(t, &client, f.token, f.orgID, call[0], call[1])
 				elapsed := dbNow(t).Sub(start)

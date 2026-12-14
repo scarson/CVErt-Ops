@@ -1,5 +1,5 @@
 // ABOUTME: Test helpers for check_components: a fake check endpoint that answers, splits or refuses each
-// ABOUTME: batch by its items' ids, answer builders in the API's shape, and the index partition assertion.
+// ABOUTME: batch by its items' ids, answer and target builders in the API's shape, and the partition assertion.
 package mcpserver
 
 import (
@@ -8,6 +8,8 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -16,6 +18,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	openapi_types "github.com/oapi-codegen/runtime/types"
 
+	"github.com/scarson/cvert-ops/internal/apiclient"
 	"github.com/scarson/cvert-ops/internal/apiclient/gen"
 )
 
@@ -23,18 +26,25 @@ import (
 const (
 	candidateLimitBody = `{"type":"urn:cvert:error:candidate_limit_exceeded","title":"Unprocessable Entity","status":422,"detail":"split the items"}`
 	timeLimitBody      = `{"type":"urn:cvert:error:check_time_limit","title":"Service Unavailable","status":503,"detail":"took too long"}`
+	// The validation problem of a target_id the server refuses: it has no type.
+	badTargetBody = `{"title":"Unprocessable Entity","status":422,"detail":"validation failed",` +
+		`"errors":[{"location":"body.target_id","message":"must not contain /"}]}`
 )
 
-// checkServer is a fake check endpoint. A batch holding an item whose id starts with "big"
-// is refused with the candidate limit; otherwise one holding an id starting with "slow" is
-// refused with the time limit; otherwise each item is answered with answer(id). onBatch,
+// checkServer is a fake check endpoint. A request whose target_id holds "/" is refused with
+// a validation problem at body.target_id. Otherwise a batch holding an item whose id starts
+// with "big" is refused with the candidate limit; otherwise one holding an id starting with
+// "slow" is refused with the time limit; otherwise each item is answered with answer(id),
+// and, for a request with a target_id, the target block target gives, or targetFor's. onBatch,
 // when set, runs first with the batch's ids.
 type checkServer struct {
 	answer  func(id string) gen.CheckItemResult
+	target  func(res gen.CheckItemResult, targetID string) *gen.CheckTarget
 	onBatch func(ids []string)
 
 	mu      sync.Mutex
 	batches [][]string
+	bodies  []string
 }
 
 func (s *checkServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -52,9 +62,14 @@ func (s *checkServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	s.mu.Lock()
 	s.batches = append(s.batches, ids)
+	s.bodies = append(s.bodies, string(body))
 	s.mu.Unlock()
 	if s.onBatch != nil {
 		s.onBatch(ids)
+	}
+	if req.TargetId != nil && strings.Contains(*req.TargetId, "/") {
+		jsonResponse(http.StatusUnprocessableEntity, badTargetBody).ServeHTTP(w, r)
+		return
 	}
 	for _, id := range ids {
 		if strings.HasPrefix(id, "big") {
@@ -72,12 +87,131 @@ func (s *checkServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if answer == nil {
 		answer = func(id string) gen.CheckItemResult { return affectedItem(id, 1) }
 	}
+	target := s.target
+	if target == nil {
+		target = targetFor
+	}
 	results := make([]gen.CheckItemResult, len(ids))
 	for i, id := range ids {
 		results[i] = answer(id)
 		results[i].Index = int64(i)
+		if req.TargetId != nil {
+			results[i].Target = target(results[i], *req.TargetId)
+		}
 	}
 	jsonResponse(http.StatusOK, checkResultsBody(results)).ServeHTTP(w, r)
+}
+
+// targetFor is the target block the server gives res for targetID: not evaluated, with no
+// record, for an invalid item or one whose candidates were not all read; otherwise one record
+// for each listed advisory that names the target, carrying the advisory's members.
+func targetFor(res gen.CheckItemResult, targetID string) *gen.CheckTarget {
+	tb := &gen.CheckTarget{Id: targetID, Records: []gen.CheckTargetRecord{}}
+	if res.Status == gen.CheckItemResultStatusInvalid || res.Reason != nil && *res.Reason == gen.CheckItemResultReasonTooManyCandidates {
+		return tb
+	}
+	tb.Evaluated = true
+	for _, a := range res.Advisories {
+		if a.AdvisoryId != targetID && !slices.Contains(a.CveIds, targetID) {
+			continue
+		}
+		rec := gen.CheckTargetRecord{AdvisoryId: a.AdvisoryId, CveIds: a.CveIds, Disposition: gen.CheckTargetRecordDisposition(a.Verdict),
+			FixedVersion: a.FixedVersion, FixEcosystem: a.FixEcosystem}
+		if a.Reason != nil {
+			v := gen.CheckTargetRecordReason(*a.Reason)
+			rec.Reason = &v
+		}
+		if a.FixMajor != nil {
+			v := gen.CheckTargetRecordFixMajor(*a.FixMajor)
+			rec.FixMajor = &v
+		}
+		if a.Priority != nil {
+			v := gen.CheckTargetRecordPriority(*a.Priority)
+			rec.Priority = &v
+		}
+		tb.Records = append(tb.Records, rec)
+	}
+	return tb
+}
+
+// targetCheckID is the target_id of the tests that build their runs directly.
+const targetCheckID = "CVE-2026-00042"
+
+// sizedTarget is an evaluated target block for id with one affected record, padded in its
+// fixed_version so that the block is exactly units characters once encoded, after prefix.
+func sizedTarget(t *testing.T, id, prefix string, units int) *gen.CheckTarget {
+	t.Helper()
+	priority := gen.CheckTargetRecordPriorityOther
+	major := gen.CheckTargetRecordFixMajorSame
+	tb := &gen.CheckTarget{Id: id, Evaluated: true, Records: []gen.CheckTargetRecord{{AdvisoryId: id, CveIds: []string{id},
+		Disposition: gen.CheckTargetRecordDispositionAffected, FixedVersion: strPtr(prefix), FixMajor: &major, Priority: &priority}}}
+	pad := units - encodedLen(tb)
+	if pad < 0 {
+		t.Fatalf("a target block is %d characters before padding, over the %d asked for", encodedLen(tb), units)
+	}
+	*tb.Records[0].FixedVersion = prefix + strings.Repeat("9", pad)
+	if n := encodedLen(tb); n != units {
+		t.Fatalf("padded target block is %d characters, want %d", n, units)
+	}
+	return tb
+}
+
+// targetRun is a completed run for target_id targetCheckID of one affected answer per size,
+// item i with id t<i>, its own component and two advisories, and a target block of sizes[i]
+// characters.
+func targetRun(t *testing.T, sizes ...int) (*apiclient.CheckRun, []*string) {
+	t.Helper()
+	run := &apiclient.CheckRun{DataComplete: true, Unanswered: []apiclient.UnansweredItem{},
+		Feeds: []gen.CheckFeedStatus{{Name: "osv", Complete: true}}, ExploitData: &gen.CheckExploitData{}, PriorityEpssThreshold: floatPtr(0.1)}
+	var ids []*string
+	for i, size := range sizes {
+		id := fmt.Sprintf("t%d", i)
+		ids = append(ids, &id)
+		r := affectedItem(id, 2)
+		r.Index = int64(i)
+		r.Target = sizedTarget(t, targetCheckID, "", size)
+		run.Results = append(run.Results, r)
+	}
+	return run, ids
+}
+
+// decodeJSON returns v encoded and decoded again, as a result's members decode.
+func decodeJSON(t *testing.T, v any) any {
+	t.Helper()
+	raw, err := json.Marshal(v)
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	var out any
+	if err := json.Unmarshal(raw, &out); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	return out
+}
+
+// assertTargets checks that each answer of a decoded check result carries exactly the target
+// block of its input index in run, nulls included, and returns the answered indexes.
+func assertTargets(t *testing.T, got map[string]any, run *apiclient.CheckRun) []int {
+	t.Helper()
+	want := map[int]any{}
+	for _, r := range run.Results {
+		want[int(r.Index)] = decodeJSON(t, r.Target)
+	}
+	for _, e := range got["results"].([]any) {
+		item := e.(map[string]any)
+		i := int(item["index"].(float64))
+		if !reflect.DeepEqual(item["target"], want[i]) {
+			t.Errorf("answer %d target = %.300v, want the accepted block %.300v", i, item["target"], want[i])
+		}
+	}
+	return indexesOf(got["results"])
+}
+
+// causeCode returns the code of the cause an unanswered entry points at.
+func causeCode(t *testing.T, got map[string]any, entry any) string {
+	t.Helper()
+	code, _ := causeOf(t, got, entry)["code"].(string)
+	return code
 }
 
 // recordedTransport answers every request with h and returns the response whatever the

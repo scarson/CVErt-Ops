@@ -186,6 +186,11 @@ func testVocabularies(t *testing.T, c *Catalog) {
 		{"advisory verdict", checkVerdicts, "CheckAdvisory", "verdict", check},
 		{"fix_major", checkFixMajors, "CheckAdvisory", "fix_major", check},
 		{"matched-range evidence", checkEvidence, "CheckMatchedRange", "evidence", check},
+		{"target record disposition", checkDispositions, "CheckTargetRecord", "disposition", check},
+		// A target record's nullable members take the values of a listed advisory's.
+		{"target record reason", checkAdvisoryReasons, "CheckTargetRecord", "reason", check},
+		{"target record fix_major", checkFixMajors, "CheckTargetRecord", "fix_major", check},
+		{"target record priority", checkPriorities, "CheckTargetRecord", "priority", check},
 		{"release status", fixReleaseStatuses, "CVEFixStatusRelease", "status", fix},
 		{"package status", fixPackageStatuses, "CVEFixStatusPackage", "status", fix},
 		{"package kind", fixPackageKinds, "CVEFixStatusPackage", "package_kind", fix},
@@ -236,6 +241,15 @@ func testVocabularies(t *testing.T, c *Catalog) {
 		if lms := parameterEnum(t, doc, apiclient.OpListAlertEvents, "last_match_state"); !sameSet(sent, lms) {
 			t.Errorf("state is sent as %v, openapi.json last_match_state takes %v", sent, lms)
 		}
+	}
+	// The target_id input has the bounds and the pattern of the request field it is sent as.
+	spec := schemaProperty(t, doc, "CheckRequest", "target_id")
+	input := checkSchema.Properties["target_id"]
+	if input == nil || input.Type != "string" || input.MinLength == nil || input.MaxLength == nil ||
+		float64(*input.MinLength) != spec["minLength"] || float64(*input.MaxLength) != spec["maxLength"] {
+		t.Errorf("target_id input %+v, openapi.json CheckRequest.target_id %v", input, spec)
+	} else if pattern, _ := spec["pattern"].(string); input.Pattern != pattern {
+		t.Errorf("target_id input pattern %q, openapi.json %q", input.Pattern, pattern)
 	}
 	// Item reasons and advisory reasons are different sets.
 	if sameSet(checkItemReasons, checkAdvisoryReasons) {
@@ -304,6 +318,25 @@ func testDataToolDescriptions(t *testing.T, c *Catalog) {
 			"1 to 16", "never read it as cleared", "says nothing about whether the version is affected",
 			"retry_after_seconds", "advisories_omitted", "advisories_truncated", "matched_ranges_total", "component_omitted",
 			"is not the same as a release line", "Ubuntu:Pro:",
+			// The target block, as the spec texts and the agent guide give it.
+			"compared exactly, case included, with stored advisory IDs and with the CVE each ID names",
+			"It applies to every item", "An ID the corpus does not hold is answered like any other",
+			"present on every answer, invalid items included, when target_id is sent; absent otherwise",
+			"records is then empty and says nothing",
+			"not that the feeds are complete",
+			"evaluated true with records empty means no candidate record of the item matches the target",
+			"that does not say whether the advisory exists, and it does not say the component is safe",
+			"at most 5, every match listed", "does not resolve a feed's own ID or alias",
+			"Each record is also counted once in the item's counts under its disposition",
+			"The block never replaces status: only the item's status not_affected clears a version; a record's disposition not_affected does not",
+			"skipped when the version is evaluated, but its presence can still establish that a distribution package exists",
+			// The rule a caller relies on: a target block is never shown cut.
+			"A target block is never cut",
+			"An item whose complete compact answer, with its whole target block, does not fit this tool's result budget is in unanswered",
+			"The component echo and the advisories can still be cut",
+			"code compact_answer_too_large", "code target_budget_exceeded",
+			"Send the withheld items again in smaller calls with the same target_id",
+			"If an item sent alone is still withheld, read it through POST /api/v1/orgs/{org_id}/check",
 		},
 		ToolListAlertEvents: {
 			// docs/agents.md section 5, the feed's rules a poller follows.
@@ -328,8 +361,8 @@ func testDataToolDescriptions(t *testing.T, c *Catalog) {
 			"Keep the position you sent (after or cursor) and the other inputs, and wait retry_after_seconds before you call again",
 			"If the call is refused again, send a smaller limit, down to 1: a page too large for this tool's result budget can require another request",
 			// The two ways a poller can stop advancing, and the way out of each.
-			"body_too_large, before any smaller page is asked for: call again from the same after, with the same filters and a smaller limit, down to 1",
-			"At limit 1 it means one event's data is over that size: A smaller page cannot remove any more events. Use REST to recover this event",
+			"body_too_large, on any request, a smaller-page refetch included: call again from the same after, with the same filters and a smaller limit, down to 1",
+			"When the request that failed had limit 1, it means one event's data is over that size: A smaller page cannot remove any more events. Use REST to recover this event",
 			"result_too_large with no next_after: keep the after you sent. A smaller page cannot remove any more events. Use REST to recover this event",
 			"GET /api/v1/orgs/{org_id}/alert-events?order=asc with the same after and filters",
 			"limit=1 and no expand, or report it to the operator",
@@ -362,6 +395,11 @@ func testDataToolDescriptions(t *testing.T, c *Catalog) {
 				t.Errorf("%s description lacks %q", name, p)
 			}
 		}
+	}
+	// A retracted record can establish that a distribution package exists, so it does take
+	// part in the status.
+	if d := findTool(t, tools, ToolCheckComponents).Description; strings.Contains(d, "take no part in the status") {
+		t.Error("check_components description says retracted records take no part in the status")
 	}
 }
 
@@ -415,6 +453,9 @@ func testSchemaRefusals(t *testing.T, c *Catalog) {
 		{"check: an id over 128 characters", ToolCheckComponents, map[string]any{"items": []any{
 			map[string]any{"id": strings.Repeat("i", 129), "purl": "pkg:npm/a@1"}}}},
 		{"check: epss_threshold zero", ToolCheckComponents, map[string]any{"items": []any{item}, "epss_threshold": 0}},
+		{"check: an empty target_id", ToolCheckComponents, map[string]any{"items": []any{item}, "target_id": ""}},
+		{"check: a target_id over 256 characters", ToolCheckComponents, map[string]any{"items": []any{item},
+			"target_id": strings.Repeat("C", 257)}},
 		{"events: an extra property", ToolListAlertEvents, map[string]any{"since": "2026-01-01T00:00:00Z"}},
 		{"events: a cursor input", ToolListAlertEvents, map[string]any{"cursor": "c"}},
 		{"events: an order input", ToolListAlertEvents, map[string]any{"order": "desc"}},

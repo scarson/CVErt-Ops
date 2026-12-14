@@ -321,8 +321,7 @@ func TestExecuteDSLQuery_ExcludesRejectedWithdrawn(t *testing.T) {
 // including CVEs with no severity, and in matches none.
 func TestExecuteDSLQuery_EmptySeverityLists(t *testing.T) {
 	t.Parallel()
-	tdb := testutil.NewTestDB(t)
-	testutil.SeedCorpus(t, tdb)
+	tdb := testutil.NewCorpusDB(t)
 	ctx := context.Background()
 
 	want := map[string]bool{}

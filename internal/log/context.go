@@ -40,11 +40,19 @@ type handler struct {
 // and the like) carries the attributes Enrich stored in that context. A key the
 // record already sets, or that the logger was given with With, keeps the record's own
 // value, and of two context attributes writing one key the one Enrich added last is
-// kept, so for a next handler without ReplaceAttr the output holds no top-level key
-// twice unless the record or its logger repeats one itself. Keys are compared as
-// slog's handlers write them: the members of a group with an empty key count as
-// top-level keys. After WithGroup, the context's attributes are written inside the group,
-// like the record's own.
+// kept (within one group, the later member). Keys are compared as slog's handlers
+// write them: the members of a group with an empty key count as top-level keys. So for
+// a next handler without ReplaceAttr, the context adds no top-level key that an
+// attribute of the record, its logger or the context already writes.
+//
+// Only attribute keys are compared. The keys the next handler writes itself (time,
+// level, msg, and source with AddSource) are not, nor are the function, file and line
+// keys the JSON handler writes inline for a *slog.Source under an empty key, nor a
+// text handler's dotted key for a group member against a literal key with the same
+// dots. A context attribute named like one of these is written as well.
+//
+// After WithGroup, the context's attributes are written inside the group, like the
+// record's own.
 //
 // When the context carries attributes, the record's attributes and those given with
 // With are resolved here and passed on resolved, so a LogValuer is evaluated once and
@@ -79,8 +87,7 @@ func (h *handler) Handle(ctx context.Context, r slog.Record) error {
 	var added []slog.Attr
 	for _, a := range slices.Backward(attrs) {
 		if a, ok := written(a); ok {
-			if a, ok := untaken(a, taken); ok {
-				addTopLevelKeys(taken, a)
+			if a, ok := claim(a, taken); ok {
 				added = append(added, a)
 			}
 		}
@@ -111,6 +118,11 @@ func (h *handler) WithAttrs(attrs []slog.Attr) slog.Handler {
 // value) is dropped, so is a nil or zero *slog.Source, and a group is written only if
 // at least one of its members is. Leaving the dropped parts out also keeps clear of a
 // fault in Go 1.27's JSON handler, which omits the separator after a group it drops.
+//
+// written drops one shape slog writes: a member that resolves to an empty group
+// (only a LogValuer can produce one, since slog.GroupValue removes empty groups) is
+// written by slog as nothing, yet counts as written, so a named group holding only
+// such members appears as an empty group ("g":{} in JSON). written drops that group.
 func written(a slog.Attr) (slog.Attr, bool) {
 	a.Value = a.Value.Resolve()
 	if a.Value.Kind() != slog.KindGroup {
@@ -129,21 +141,28 @@ func written(a slog.Attr) (slog.Attr, bool) {
 	return a, len(members) > 0
 }
 
-// untaken returns a, an attribute returned by written, without the parts that would
-// write a top-level key already in taken, reporting whether anything is left. A group
-// with an empty key loses only its members whose keys are taken and keeps the rest:
-// slog's handlers write each of its members as a top-level key of its own, so each
-// member is checked as a separate attribute would be.
-func untaken(a slog.Attr, taken map[string]bool) (slog.Attr, bool) {
+// claim returns a, an attribute returned by written, without the parts that would
+// write a top-level key already in taken, adds the keys of the parts it keeps to
+// taken, and reports whether anything is left. A group with an empty key loses only
+// its members whose keys are taken and keeps the rest: slog's handlers write each of
+// its members as a top-level key of its own, so each member is checked as a separate
+// attribute would be. Its members are checked last first, so of two writing one key
+// the later is kept, and the kept members stay in their order.
+func claim(a slog.Attr, taken map[string]bool) (slog.Attr, bool) {
 	if a.Value.Kind() != slog.KindGroup || a.Key != "" {
-		return a, !taken[a.Key]
+		if taken[a.Key] {
+			return a, false
+		}
+		taken[a.Key] = true
+		return a, true
 	}
 	var members []slog.Attr
-	for _, m := range a.Value.Group() {
-		if m, ok := untaken(m, taken); ok {
+	for _, m := range slices.Backward(a.Value.Group()) {
+		if m, ok := claim(m, taken); ok {
 			members = append(members, m)
 		}
 	}
+	slices.Reverse(members)
 	a.Value = slog.GroupValue(members...)
 	return a, len(members) > 0
 }

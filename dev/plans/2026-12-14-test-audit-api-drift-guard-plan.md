@@ -103,16 +103,17 @@ notes and commit messages.
      in the Deviations / Discoveries subsections below it — never above the table. -->
 
 **Plan review:** ✅ COMPLETED 2026-12-14 — 2 rounds, terminating round independent (Astra, `gpt-6.3-astra`, cross-model, turn 10): "ready to execute after minor corrections, no further round needed"; the corrections are applied
-**Overall:** Phases 1-2 committed (`8f4ee259`, `f04ad4c4`, lint fix `0fc7f0ce`); Phase 3: PR open, Astra PR review and CI pending.
+**Overall:** Phases 1-2 committed (`8f4ee259`, `f04ad4c4`, lint fix `0fc7f0ce`, review fix `a514e38d`); Phase 3: PR #383 (https://github.com/scarson/CVErt-Ops/pull/383) open, Astra PR review done and applied, CI pending.
 
 | Phase | Status | Ship SHA(s) | Notes |
 |---|---|---|---|
-| 1 — Drift guard | ✅ Committed | `8f4ee259`, `0fc7f0ce` | 4/4 breaks fail; race ×3 pass |
+| 1 — Drift guard | ✅ Committed | `8f4ee259`, `0fc7f0ce`, `a514e38d` | 5/5 breaks fail; race ×3 pass; PR #383 |
 | 2 — Concurrent-accept goroutines return errors | ✅ Committed | `f04ad4c4` | 64 names, 96 cases SAME; break fails on the test goroutine |
-| 3 — Lint, PR | 🚧 In progress | — | lint 0 issues; PR number in the banner below |
+| 3 — Lint, PR | 🚧 In progress | — | lint 0 issues; PR #383 (https://github.com/scarson/CVErt-Ops/pull/383) |
 
 ### Deviations
 - Plan review: independent cross-model rounds by the session's Astra collaborator (`codex-collab` session `cvert-testaudit-api`), not `plan-review-cycle`: the campaign forbids starting Claude subagents (`CAMPAIGN.md` section 11), and the orchestrator assigned review to Astra.
+- PR review (turn 11): the log check counted both sides' records together, and the guard's addresses were used by other tests; it now checks each side after its own setup with `logs.Reset()` between, on the domain `drift-guard.test`, with a fifth break (`api-drift-break-helperlog`, the helpers logging the warning). A malformed returned org ID fails instead of panicking.
 - Round 1 (turn 9) changed the design: the guard is serial and captures the registration warnings (`CaptureDefaultLog`) instead of running in parallel with unchecked output; it adds database-local return-value checks, an unfiltered membership count, helper-side `signInSteps`, JSON field-presence checks, a fourth break (`user`'s returned org) and a `sendAuthed` break; Phase 2's selection is every test reaching `doAuthed` (63), not 64 hand-picked names.
 
 ### Discoveries
@@ -188,7 +189,7 @@ print(len(names), collections.Counter(f for f, n in hits), file=sys.stderr)
 
 ## Phase 3 — Lint, PR
 
-**Execution Status:** 🚧 IN PROGRESS — claimed 2026-12-14T09:12Z (branch `claude/test-audit-api-drift-guard`); lint clean, PR next
+**Execution Status:** 🚧 IN PROGRESS — claimed 2026-12-14T09:12Z (branch `claude/test-audit-api-drift-guard`); lint clean, PR #383 open, Astra PR review (turn 11) applied at `a514e38d`, CI pending
 
 - [x] **Step 1:** `golangci-lint run --allow-parallel-runners ./internal/api/...`: 0 issues.
 - [ ] **Step 2:** Plan banners commit with its own log entry; push; PR to `dev` titled `test(api): guard the caller helpers against drift from registration`. Body per `CAMPAIGN.md` section 10: the new test as a case-set addition (Phase 2's SAME does not show it), its two users and two construction paths as rows, what it compares and asserts, the serial trade-off, the four Phase 1 breaks and the Phase 2 break with failure lines, every run's label, log path and runner `STATUS`/`CASES` lines, Astra review. Wait for CI with `gh pr checks <n> --watch` in the background; ready line to the orchestrator with the CI result.

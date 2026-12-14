@@ -117,35 +117,49 @@ type TestDB struct {
 // via t.Cleanup; the container is terminated by Run.
 func NewTestDB(t *testing.T) *TestDB {
 	t.Helper()
-	ctx := context.Background()
+	return cloneDB(t, sharedCluster(t), templateDBName)
+}
 
+// sharedCluster checks that TestMain called Run, starts the binary's cluster on
+// first use, and returns it.
+func sharedCluster(t *testing.T) *cluster {
+	t.Helper()
 	if err := checkRunner(); err != nil {
 		t.Fatal(err)
 	}
-	clusterOnce.Do(func() { shared, sharedErr = startCluster(ctx) })
+	clusterOnce.Do(func() { shared, sharedErr = startCluster(context.Background()) })
 	if sharedErr != nil {
 		t.Fatalf("start shared postgres: %v", sharedErr)
 	}
+	return shared
+}
+
+// cloneDB creates a database from template on c, opens the superuser and
+// app-role pools on it, and registers its cleanup: pools closed, then the
+// database dropped WITH (FORCE).
+func cloneDB(t *testing.T, c *cluster, template string) *TestDB {
+	t.Helper()
+	ctx := context.Background()
 
 	suffix := make([]byte, 8)
 	if _, err := rand.Read(suffix); err != nil {
 		t.Fatalf("database name: %v", err)
 	}
 	name := "test_" + hex.EncodeToString(suffix)
-	if _, err := shared.admin.ExecContext(ctx, fmt.Sprintf("CREATE DATABASE %s TEMPLATE %s",
-		pgx.Identifier{name}.Sanitize(), pgx.Identifier{templateDBName}.Sanitize())); err != nil {
+	if _, err := c.admin.ExecContext(ctx, fmt.Sprintf("CREATE DATABASE %s TEMPLATE %s",
+		pgx.Identifier{name}.Sanitize(), pgx.Identifier{template}.Sanitize())); err != nil {
 		t.Fatalf("create test database: %v", err)
 	}
 	// Registered before the pools, so it runs after they close (cleanups run
 	// last-in first-out). FORCE ends any connection a test leaked.
 	t.Cleanup(func() {
-		if _, err := shared.admin.ExecContext(ctx, fmt.Sprintf("DROP DATABASE IF EXISTS %s WITH (FORCE)",
+		if _, err := c.admin.ExecContext(ctx, fmt.Sprintf("DROP DATABASE IF EXISTS %s WITH (FORCE)",
 			pgx.Identifier{name}.Sanitize())); err != nil {
 			t.Logf("drop test database %s: %v", name, err)
 		}
 	})
 
-	dbURL := shared.url
+	dbURL := c.url
 	dbURL.Path = "/" + name
 
 	// Superuser pool for data setup (bypasses RLS). Both pools use the query mode

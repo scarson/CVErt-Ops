@@ -101,12 +101,12 @@ notes and commit messages.
      in the Deviations / Discoveries subsections below it — never above the table. -->
 
 **Plan review:** ✅ COMPLETED 2026-12-14 — 1 round by the area's Astra collaborator (`codex-collab` `cvert-testaudit-store-data`, turn 15, STATUS OK), plan and diff together; no code findings, two record corrections (one applied here; the other is the count in commit `0fcfad0d`'s message, 25 where 35 is right, corrected in the PR body). `plan-review-cycle` was not run: CAMPAIGN.md section 11 forbids starting Claude subagents and section 8 names Astra as the plan reviewer.
-**Overall:** 1/2 phases shipped; phase 2 in progress (PR to `dev`).
+**Overall:** All phases shipped; PR #417 merged at `52907ccb` on 2026-12-14.
 
 | Phase | Status | Ship SHA(s) | Notes |
 |---|---|---|---|
 | 1 — Changes | ✅ Shipped | `0fcfad0d` | 2026-12-14 |
-| 2 — Verification and PR | 🚧 In progress | — | PR #417 (https://github.com/scarson/CVErt-Ops/pull/417), branch `claude/store-watchlist-setup-strptr` |
+| 2 — Verification and PR | ✅ Shipped | merge `52907ccb` | PR #417 (https://github.com/scarson/CVErt-Ops/pull/417) merged 2026-12-14 |
 
 ### Deviations
 - The unit is small and was specified by the orchestrator, so the plan was written after the change, and the Astra review covers the plan and the diff in one round.
@@ -123,7 +123,7 @@ notes and commit messages.
 
 ## Phase 2 — Verification and PR
 
-**Execution Status:** 🚧 IN PROGRESS — claimed 2026-12-14 10:42Z (branch `claude/store-watchlist-setup-strptr`)
+**Execution Status:** ✅ SHIPPED — PR #417 merged at `52907ccb` on 2026-12-14
 
 1. Before (detached worktree at `origin/dev`) and after runs of the 51 tests in the three files, by name; `diff-cases` SAME.
 2. `--race --count 3`.

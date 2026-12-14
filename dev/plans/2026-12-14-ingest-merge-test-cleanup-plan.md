@@ -101,14 +101,14 @@ notes and commit messages.
      in the Deviations / Discoveries subsections below it — never above the table. -->
 
 **Plan review:** ✅ COMPLETED 2026-12-14 — 1 round by the area's Astra collaborator (`codex-collab` `cvert-testaudit-store-data`, turn 7, STATUS OK); three corrections applied (Task 2.1b for the log checks that could not fail, the rename-map format and expected diff result, the pinned before commit and the loop rows) and two import notes added to Tasks 2.1 and 3.1. `plan-review-cycle` was not run: CAMPAIGN.md section 11 forbids starting Claude subagents and section 8 names Astra as the plan reviewer.
-**Overall:** 3/4 phases shipped; phase 4 in progress (PR to `dev`).
+**Overall:** All phases shipped; PR #388 merged at `db792d41` on 2026-12-14.
 
 | Phase | Status | Ship SHA(s) | Notes |
 |---|---|---|---|
 | 1 — Before runs | ✅ Shipped | — (runs only) | `20261214T090155Z-ingest-before` (61 cases), `20261214T090209Z-merge-u1-before` (72 cases) |
 | 2 — `internal/ingest` | ✅ Shipped | `1aa1d316` | 2026-12-14 |
 | 3 — `internal/merge` | ✅ Shipped | `1aa1d316` | 2026-12-14 |
-| 4 — Verification and PR | 🚧 In progress | — | PR #388 (https://github.com/scarson/CVErt-Ops/pull/388), branch `claude/ingest-merge-test-cleanup`; Astra PR review turn 8 clean |
+| 4 — Verification and PR | ✅ Shipped | merge `db792d41` | PR #388 (https://github.com/scarson/CVErt-Ops/pull/388) merged 2026-12-14 |
 
 ### Deviations
 - Task 2.1b was added by the plan review, before execution; it is part of the plan, not a deviation from it. No other deviation.
@@ -219,7 +219,7 @@ No break test for Phase 3: no new helper or table. The targeted runs and the cas
 
 ## Phase 4 — Verification and PR
 
-**Execution Status:** 🚧 IN PROGRESS — claimed 2026-12-14 09:14Z (branch `claude/ingest-merge-test-cleanup`; steps 1-5 done)
+**Execution Status:** ✅ SHIPPED — PR #388 merged at `db792d41` on 2026-12-14
 
 1. After runs: `ingest-names-after.txt` is the before list with the four `TestBackoffDuration_*` names replaced by `TestBackoffDuration`. Alternate: after, before (from a temporary detached worktree at `40732f8b`, the commit this branch was cut from, so a moving `origin/dev` cannot change the comparison), after. Merge: `merge-names-u1.txt` once after. The ingest set names every top-level test (51 before, 48 after the backoff fold), so it is the whole package run by name; the orchestrator asked for before-and-after timing of performance fixes, which this is.
 2. `test-targeted diff-cases` with a rename map, one tab-separated line per case with the fully qualified package on both sides (`github.com/scarson/cvert-ops/internal/ingest`): `TestBackoffDuration_NegativeInput` → `TestBackoffDuration/negative_input`, `_Zero` → `/zero`, `_One` → `/one`, `_Capped` → `/capped`. Expected: `REMOVED: 0`, `ADDED: 1` (the parent `TestBackoffDuration`), `STATUS_CHANGED: 0`, `STATUS: DIFFERENT` (exit 1, because of the new parent); ingest goes from 61 cases to 62. Merge: SAME.

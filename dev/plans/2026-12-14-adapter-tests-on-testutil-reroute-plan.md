@@ -105,12 +105,12 @@ notes and commit messages.
      in the Deviations / Discoveries subsections below it — never above the table. -->
 
 **Plan review:** ✅ COMPLETED 2026-12-14 — 1 round by the area's Astra collaborator (`codex-collab` `cvert-testaudit-store-data`, turn 21, STATUS OK), plan and diff together; no findings. `plan-review-cycle` was not run: CAMPAIGN.md section 11 forbids starting Claude subagents and section 8 names Astra as the plan reviewer.
-**Overall:** 1/2 phases shipped; phase 2 in progress (PR to `dev`).
+**Overall:** All phases shipped; PR #452 merged at `b87ebd15` on 2026-12-14.
 
 | Phase | Status | Ship SHA(s) | Notes |
 |---|---|---|---|
 | 1 — Conversion | ✅ Shipped | `3776f762` | 2026-12-14 |
-| 2 — Verification and PR | 🚧 In progress | — | PR #452 (https://github.com/scarson/CVErt-Ops/pull/452), branch `claude/feed-reroute-transport` |
+| 2 — Verification and PR | ✅ Shipped | merge `b87ebd15` | PR #452 (https://github.com/scarson/CVErt-Ops/pull/452) merged 2026-12-14 |
 
 ### Deviations
 - The conversion is mechanical and the orchestrator specified it, so the plan was written after it, and the Astra review covers the plan and the diff in one round.
@@ -142,7 +142,7 @@ Per-file construction sites (`git show origin/dev:<file> | grep -o 'redirectTran
 
 ## Phase 2 — Verification and PR
 
-**Execution Status:** 🚧 IN PROGRESS — claimed 2026-12-14 14:59Z (branch `claude/feed-reroute-transport`)
+**Execution Status:** ✅ SHIPPED — PR #452 merged at `b87ebd15` on 2026-12-14
 
 1. Every test in the nine files, by name, before and after: `diff-cases` SAME per package (epss 40, ghsa 53, kev 73, mitre 57, msrc 19, nvd 68, osv 56, redhat 43, ingest 1 cases).
 2. Break per package, failing at the transport and dialing nothing: every `reroute.To(...)` in the file given `""`, so `RoundTrip` returns "needs a scheme and a host". Failures: epss 13, ghsa 10, kev 8, mitre 5, msrc 7, nvd 13, osv 5, redhat 8, ingest 1. Restored with `git checkout --`.

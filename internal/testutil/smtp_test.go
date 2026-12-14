@@ -28,9 +28,47 @@ func sendTestMail(t *testing.T, s *TestSMTP, to, subject string, headers ...stri
 		b.WriteString(h + "\r\n")
 	}
 	b.WriteString("\r\nbody\r\n")
+	sendRawMail(t, s, to, b.String())
+}
+
+// sendRawMail sends msg, a complete message with headers, to the address to.
+func sendRawMail(t *testing.T, s *TestSMTP, to, msg string) {
+	t.Helper()
 	addr := net.JoinHostPort(s.Host, strconv.Itoa(s.Port))
-	if err := smtp.SendMail(addr, nil, "sender@cvert-ops.test", []string{to}, []byte(b.String())); err != nil {
+	if err := smtp.SendMail(addr, nil, "sender@cvert-ops.test", []string{to}, []byte(msg)); err != nil {
 		t.Fatalf("send mail to %s: %v", to, err)
+	}
+}
+
+// TestMailbox_MessageHasTextAndHTMLBodies sends a message whose text and HTML
+// parts differ, so a reader that returns one part as both, or neither, fails.
+// The text part is quoted-printable UTF-8, as the application's mail library
+// sends it, so the body must come back decoded: "=3D" as "=", "=C3=A9" as "é".
+func TestMailbox_MessageHasTextAndHTMLBodies(t *testing.T) {
+	t.Parallel()
+	sink := SharedSMTP(t)
+	a := sink.NewMailbox(t)
+	msg := "From: sender@cvert-ops.test\r\nTo: " + a.Address + "\r\nSubject: two parts\r\n" +
+		"Date: Mon, 14 Dec 2026 10:00:00 +0000\r\n" +
+		"MIME-Version: 1.0\r\nContent-Type: multipart/alternative; boundary=part\r\n\r\n" +
+		"--part\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Transfer-Encoding: quoted-printable\r\n\r\n" +
+		"Reset your caf=C3=A9 password: https://cvert-ops.test/reset?token=3Dtext-part\r\n" +
+		"--part\r\nContent-Type: text/html; charset=utf-8\r\n\r\n" +
+		"<p><a href=\"https://cvert-ops.test/reset?token=html-part\">Reset</a></p>\r\n" +
+		"--part--\r\n"
+	sendRawMail(t, sink, a.Address, msg)
+
+	listed := a.WaitForMessages(t, 1)
+	got := a.Message(t, listed[0].ID)
+
+	if !strings.Contains(got.Body.Text, "token=text-part") || strings.Contains(got.Body.Text, "token=html-part") {
+		t.Errorf("Body.Text = %q, want the text part only, decoded", got.Body.Text)
+	}
+	if !strings.Contains(got.Body.Text, "café") {
+		t.Errorf("Body.Text = %q, want its quoted-printable UTF-8 decoded to café", got.Body.Text)
+	}
+	if !strings.Contains(got.Body.HTML, "token=html-part") || strings.Contains(got.Body.HTML, "token=text-part") {
+		t.Errorf("Body.HTML = %q, want the HTML part only", got.Body.HTML)
 	}
 }
 

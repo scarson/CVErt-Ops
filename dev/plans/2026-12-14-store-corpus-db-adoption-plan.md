@@ -107,7 +107,7 @@ notes and commit messages.
 |---|---|---|---|
 | 1 — Before run | ✅ Shipped | — (runs only) | `20261214T102511Z-store-u2-before-1` |
 | 2 — Conversion | ✅ Shipped | `664b3e49` | 2026-12-14 |
-| 3 — Verification and PR | 🚧 In progress | — | branch `claude/store-corpus-db-adoption` |
+| 3 — Verification and PR | 🚧 In progress | — | PR #414 (https://github.com/scarson/CVErt-Ops/pull/414), branch `claude/store-corpus-db-adoption` |
 
 ### Deviations
 - The unit is small and fully specified by the orchestrator, so the plan was written after the conversion, and the Astra review covers the plan and the diff in one round.

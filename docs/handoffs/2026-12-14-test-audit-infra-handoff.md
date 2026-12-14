@@ -3,8 +3,9 @@
 > **Date:** 2026-12-14. **Author:** the `infra` child session of the test-suite audit (session name "ta-infra", worktree `C:\Users\Sam\Code\CVErt-Ops\.claude\worktrees\test-audit-infra-e3d524`).
 > **Campaign rules (binding):** `dev/test-suite-audits/2026-12-14/CAMPAIGN.md` on `dev`, newer copy in the orchestrator's worktree `C:\Users\Sam\Code\CVErt-Ops\.claude\worktrees\beautiful-cannon-c521e3\dev\test-suite-audits\2026-12-14\CAMPAIGN.md`. Orchestrator session id `local_90f959ae-a6bb-4054-ad4f-7a34a90d6e52` ("Test suite audit and performance plan"); it assigns fix units, merges PRs, and decides while Sam is away overnight.
 
-## Headline state (observed 2026-12-14 08:14Z)
+## Headline state (observed 2026-12-14 08:14Z; unit-3 update below observed 08:53Z)
 
+- **Update 08:53Z:** unit 3 (corpus template) is implemented and PR #377 (https://github.com/scarson/CVErt-Ops/pull/377) was open against `dev`, branch `claude/test-audit-corpus-template` with `origin/dev` (`e10ac0eb`) merged in; code commits `bec05df0`, `ce3f5c2b`, `b37b04fd`, `6afdd91e`, `580b9334`, `7e452615`. After-run 61 cases pass, only additions against the baseline; lint 0 issues. The plan review finished after 3 rounds (Astra turns 6–8, "executable as written"). Astra PR review round 1 (turn 9, brief `C:\Users\Sam\.local\state\cvert-test-audit\2026-12-14\codex\infra-turn-009.md`) was running; reply at `C:/Users/Sam/.local/state/codex-collab/cvert-testaudit-infra/turn-009.reply.md`. The orchestrator gets one line once the review settles.
 - Worktree branch was `claude/test-audit-corpus-template`, cut from `origin/dev` at `49caa068` (the merge of PR #353). It held two uncommitted-then-committed docs: the unit-3 plan and this handoff.
 - PRs by this session, all merged to `dev`: #339 (inventory, 07:28Z), #346 (measurements and helper-request verdicts, 07:48Z), #353 (fix unit 1, SeedCorpus without `t.Setenv`, 08:13:50Z).
 - Astra (`codex-collab` session `cvert-testaudit-infra`, `gpt-6.3-astra`, high effort) turn 6 was running since 08:13:22Z: the independent review of the unit-3 plan. Reply path: `C:/Users/Sam/.local/state/codex-collab/cvert-testaudit-infra/turn-006.reply.md`. It was launched from a background shell of this session; a successor session will not get its completion notice, so read the reply file (`codex-collab status --name cvert-testaudit-infra` shows whether it ended).
@@ -24,7 +25,8 @@
 
 ## In flight
 
-- **Unit 3 plan review.** Update observed 2026-12-14 08:35Z: round 1 (Astra turn 6) returned 11 findings, all applied to the plan in commit "docs(plan): apply review round 1 to the corpus template plan" on `claude/test-audit-corpus-template`. Round 2 (turn 7, brief `C:\Users\Sam\.local\state\cvert-test-audit\2026-12-14\codex\infra-turn-007.md`) was running, reply at `C:/Users/Sam/.local/state/codex-collab/cvert-testaudit-infra/turn-007.reply.md`. Next: read it, apply valid findings, flip the plan's **Plan review** line (✅ COMPLETED or ⚠️, with rounds and date), commit, then execute. Campaign cap: at most 3 Astra rounds per plan or PR; one round remains for the plan.
+- **Unit 3 PR #377 review (08:53Z).** Round 1 of up to 3 (turn 9) was running. Apply valid findings on the branch (runner-only reruns of affected tests, a log entry per commit), then send the orchestrator one line. If #377 merged, record the merge SHA in the plan's banners (✅ SHIPPED) and move to the shared SMTP sink. If it closed unmerged, check `dev` for `internal/testutil/corpus.go` before redoing anything.
+- **Unit 3 plan review (done).** Round 3 (turn 8) found the plan executable as written; history below. Update observed 2026-12-14 08:35Z: round 1 (Astra turn 6) returned 11 findings, all applied to the plan in commit "docs(plan): apply review round 1 to the corpus template plan" on `claude/test-audit-corpus-template`. Round 2 (turn 7, brief `C:\Users\Sam\.local\state\cvert-test-audit\2026-12-14\codex\infra-turn-007.md`) was running, reply at `C:/Users/Sam/.local/state/codex-collab/cvert-testaudit-infra/turn-007.reply.md`. Next: read it, apply valid findings, flip the plan's **Plan review** line (✅ COMPLETED or ⚠️, with rounds and date), commit, then execute. Campaign cap: at most 3 Astra rounds per plan or PR; one round remains for the plan.
 
 ## Ready to dispatch (the orchestrator's decision D8 in `dev/test-suite-audits/2026-12-14/DECISIONS.md`, received 08:25Z)
 
@@ -58,6 +60,7 @@
 - Unit 3 depends on unit 1's `newFixtureClient`; it is on `dev` (#353). The plan's Phase 1 converts the fetchers to error-returning functions that `defer srv.Close()`; they must keep calling `newFixtureClient`.
 - Other sessions (`alert-notify`, `api`, `store-data`) were told to make their `SeedCorpus` and NVD `GoldenPatch` callers parallel after #353; they will adopt `NewCorpusDB` only after unit 3 merges. Unit 3 must not change callers outside `internal/testutil`.
 - The orchestrator's and the inventory's fix-unit numbers differ; this doc names units by what they do.
+- **Update 08:52Z: PR #355 had merged** (`7e83f95f` on `dev`), so the "if #355 merged" branch below applies; the orchestrator still decides when the CI unit starts.
 - **CI unit waits on PR #355** (from outside the campaign; it changes `.github/workflows/ci.yml` to run CI for pull requests to `dev` and take the Go version from `go.mod`). As of 08:20Z the orchestrator said the CI unit starts from `dev` only after #355 merges or closes, and it will say when that is settled. If #355 merged, the premise "CI runs only for `main`, so nothing on `dev` verifies it" in `inventory-ci.md` no longer holds: re-read the workflow before writing the CI unit, and expect the PR's own checks to verify it. If #355 closed unmerged, confirm its changes are not on `dev` some other way, then proceed as the inventory describes. If still open, do not start the CI unit.
 - Codex: at 08:20Z the orchestrator restored the campaign limit to two concurrent `cvert-testaudit-` turns, enforced by `codex-collab` itself.
 
@@ -78,7 +81,7 @@
 # CVErt-Ops test audit (infra): corpus template unit
 
 0. Ground yourself before doing anything else. The state described below was
-   observed at 2026-12-14 08:14Z, except where an entry below says otherwise.
+   observed at 2026-12-14 08:53Z, except where an entry below says otherwise.
    The world may have moved since — finding that it did is the normal case,
    not an anomaly.
 
@@ -112,23 +115,23 @@
    in flight — stop and ask rather than improvising a reconciliation.
 
    What to check, and what it looked like when observed:
-   repo   C:\Users\Sam\Code\CVErt-Ops\.claude\worktrees\test-audit-infra-e3d524 (clone https://github.com/scarson/CVErt-Ops)  branch claude/test-audit-corpus-template  base origin/dev 49caa068  — only docs commits on top (the plan and this handoff), pushed
+   repo   C:\Users\Sam\Code\CVErt-Ops\.claude\worktrees\test-audit-infra-e3d524 (clone https://github.com/scarson/CVErt-Ops)  branch claude/test-audit-corpus-template  origin/dev e10ac0eb merged in; unit-3 code commits bec05df0..7e452615, then plan-status and handoff commits — pushed
    PR     339, 346, 353 in scarson/CVErt-Ops  — all merged to dev (353 at 08:13:50Z)
-   PR     none open by this session for unit 3  — none existed
-   job    Astra plan review round 2, codex-collab session cvert-testaudit-infra turn 7  — running at 08:35Z (round 1, turn 6, done and applied); reply file C:/Users/Sam/.local/state/codex-collab/cvert-testaudit-infra/turn-007.reply.md
-   tree   internal/testutil  — no temporary instrumentation present
+   PR     377 in scarson/CVErt-Ops (unit 3, corpus template)  — open, CI not yet reported, at 08:53Z
+   PR     355 in scarson/CVErt-Ops (CI on dev PRs, outside the campaign)  — merged (7e83f95f)
+   job    Astra PR review round 1, codex-collab session cvert-testaudit-infra turn 9  — running at 08:53Z; reply file C:/Users/Sam/.local/state/codex-collab/cvert-testaudit-infra/turn-009.reply.md
+   tree   internal/testutil  — no temporary instrumentation present (break tests restored)
 
 1. Read docs/handoffs/2026-12-14-test-audit-infra-handoff.md in the worktree,
    then the campaign rules (CAMPAIGN.md, path in the handoff) and
    dev/plans/2026-12-14-corpus-template-plan.md.
-2. If turn 7 ended (codex-collab status --name cvert-testaudit-infra), read its
-   reply, apply valid findings to the plan, flip the plan's Plan review line,
-   and commit. If it is still running, wait; if it died, relaunch the same
-   brief (C:\Users\Sam\.local\state\cvert-test-audit\2026-12-14\codex\infra-turn-007.md).
-3. Execute the plan on claude/test-audit-corpus-template (TDD, runner only),
-   open the PR to dev, get Astra's review (max 3 rounds), and send the
-   orchestrator (session id local_90f959ae-a6bb-4054-ad4f-7a34a90d6e52) one
-   line when it is ready.
+2. If turn 9 ended (codex-collab status --name cvert-testaudit-infra), read its
+   reply and apply valid findings on the branch (runner-only reruns, a log
+   entry per commit); at most two more rounds. If it died, relaunch the same
+   brief (C:\Users\Sam\.local\state\cvert-test-audit\2026-12-14\codex\infra-turn-009.md).
+3. When the review settles, send the orchestrator (session id
+   local_90f959ae-a6bb-4054-ad4f-7a34a90d6e52) one line that PR 377 is ready.
+   If 377 already merged, record its merge SHA in the plan's banners.
 4. Then the next units in the handoff's "Ready to dispatch" list (the
    orchestrator's decision D8: shared SMTP sink next), one PR at a time, each
    from current origin/dev.

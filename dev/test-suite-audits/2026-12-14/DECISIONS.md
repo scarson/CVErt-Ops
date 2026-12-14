@@ -399,6 +399,8 @@ The `alert-notify` session's plan for the candidate-cap change (approved by you 
 - `NewURLRewriteTransport`'s eleven callers are left as they are: every handler behind them writes a body, so none is exposed today.
 - A pitfalls entry (in `dev/testing-pitfalls.md`, when the fan-out work releases that file) states the rule: a parallel test sends through its test server's own client or a private transport, not through `http.DefaultTransport` or `http.DefaultClient`.
 
+**Outcome (22:12 UTC on 2026-12-14).** All assigned sites are fixed: PR #474 (feeds), PR #480 (the fixture transport), PR #489 (SCIM and one delivery test, a site Astra's plan review added) and PR #495 (three MCP sites). Each showed failures under a temporary trace-hook probe before the change and none after, with its case set unchanged.
+
 **Why fix sites this rare.** Each fix is a line or two, and a red CI job in an untouched package costs an investigation every time it happens, under this campaign's own rule.
 
 **Not decided.** A lint rule against `http.DefaultClient` and `http.DefaultTransport` in test files would stop new sites. It is not proposed yet: the `infra` session is first assessing a lint rule for hand-made default-logger swaps, and the two can be judged together. Counted at 21:13 UTC by the `infra` session: such a rule would have 31 findings today, in 19 files. It is not proposed: most of those sites receive responses with bodies and are not exposed, so the rule would cost 31 edits or suppressions to prevent a failure seen once.

@@ -22,45 +22,21 @@ import (
 // Returns the response (caller must close Body).
 func doCreateOrg(t *testing.T, ctx context.Context, ts *httptest.Server, accessToken, name string) *http.Response {
 	t.Helper()
-	body := fmt.Sprintf(`{"name":%q}`, name)
-	req, _ := http.NewRequestWithContext(ctx, http.MethodPost, ts.URL+"/api/v1/orgs", bytes.NewBufferString(body))
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Cookie", "access_token="+accessToken)
-	req.Header.Set("X-Requested-By", "CVErt-Ops")
-	resp, err := ts.Client().Do(req) //nolint:gosec // G704 false positive: srv.URL is httptest.Server
-	if err != nil {
-		t.Fatalf("create org request: %v", err)
-	}
-	return resp
+	return doAuthed(t, ctx, ts, accessToken, http.MethodPost, "/api/v1/orgs", fmt.Sprintf(`{"name":%q}`, name))
 }
 
 // doGetOrg calls GET /api/v1/orgs/{orgID} with the given access token.
 // Returns the response (caller must close Body).
 func doGetOrg(t *testing.T, ctx context.Context, ts *httptest.Server, accessToken, orgID string) *http.Response {
 	t.Helper()
-	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, ts.URL+"/api/v1/orgs/"+orgID, nil)
-	req.Header.Set("Cookie", "access_token="+accessToken)
-	resp, err := ts.Client().Do(req) //nolint:gosec // G704 false positive: srv.URL is httptest.Server
-	if err != nil {
-		t.Fatalf("get org request: %v", err)
-	}
-	return resp
+	return doAuthed(t, ctx, ts, accessToken, http.MethodGet, "/api/v1/orgs/"+orgID, "")
 }
 
 // doUpdateOrg calls PATCH /api/v1/orgs/{orgID} with the given access token and name.
 // Returns the response (caller must close Body).
 func doUpdateOrg(t *testing.T, ctx context.Context, ts *httptest.Server, accessToken, orgID, name string) *http.Response {
 	t.Helper()
-	body := fmt.Sprintf(`{"name":%q}`, name)
-	req, _ := http.NewRequestWithContext(ctx, http.MethodPatch, ts.URL+"/api/v1/orgs/"+orgID, bytes.NewBufferString(body))
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Cookie", "access_token="+accessToken)
-	req.Header.Set("X-Requested-By", "CVErt-Ops")
-	resp, err := ts.Client().Do(req) //nolint:gosec // G704 false positive: srv.URL is httptest.Server
-	if err != nil {
-		t.Fatalf("update org request: %v", err)
-	}
-	return resp
+	return doAuthed(t, ctx, ts, accessToken, http.MethodPatch, "/api/v1/orgs/"+orgID, fmt.Sprintf(`{"name":%q}`, name))
 }
 
 // TestCreateOrg_Success verifies that POST /api/v1/orgs creates an org and
@@ -69,7 +45,8 @@ func TestCreateOrg_Success(t *testing.T) {
 	t.Parallel()
 	db := testutil.NewTestDB(t)
 	ctx := context.Background()
-	_, ts := newRegisterServer(t, db, "open")
+	s := newTestServer(t, db)
+	ts := s.ts
 
 	aliceReg := doRegister(t, ctx, ts, "alice@example.com", "test-password-1234")
 	aliceUserID, err := uuid.Parse(aliceReg.UserID)
@@ -124,7 +101,8 @@ func TestCreateOrg_Unauthenticated(t *testing.T) {
 	t.Parallel()
 	db := testutil.NewTestDB(t)
 	ctx := context.Background()
-	_, ts := newRegisterServer(t, db, "open")
+	s := newTestServer(t, db)
+	ts := s.ts
 
 	body := `{"name":"Test Org"}`
 	req, _ := http.NewRequestWithContext(ctx, http.MethodPost, ts.URL+"/api/v1/orgs", bytes.NewBufferString(body))
@@ -145,7 +123,8 @@ func TestGetOrg_Success(t *testing.T) {
 	t.Parallel()
 	db := testutil.NewTestDB(t)
 	ctx := context.Background()
-	_, ts := newRegisterServer(t, db, "open")
+	s := newTestServer(t, db)
+	ts := s.ts
 
 	aliceReg := doRegister(t, ctx, ts, "alice@example.com", "test-password-1234")
 	loginResp := doLogin(t, ctx, ts, "alice@example.com", "test-password-1234")
@@ -183,7 +162,8 @@ func TestGetOrg_NotMember(t *testing.T) {
 	t.Parallel()
 	db := testutil.NewTestDB(t)
 	ctx := context.Background()
-	_, ts := newRegisterServer(t, db, "open")
+	s := newTestServer(t, db)
+	ts := s.ts
 
 	aliceReg := doRegister(t, ctx, ts, "alice@example.com", "test-password-1234")
 	doRegister(t, ctx, ts, "bob@example.com", "test-password-1234")
@@ -205,7 +185,8 @@ func TestUpdateOrg_AsOwner(t *testing.T) {
 	t.Parallel()
 	db := testutil.NewTestDB(t)
 	ctx := context.Background()
-	_, ts := newRegisterServer(t, db, "open")
+	s := newTestServer(t, db)
+	ts := s.ts
 
 	aliceReg := doRegister(t, ctx, ts, "alice@example.com", "test-password-1234")
 	loginResp := doLogin(t, ctx, ts, "alice@example.com", "test-password-1234")
@@ -236,7 +217,8 @@ func TestUpdateOrg_AsViewer(t *testing.T) {
 	t.Parallel()
 	db := testutil.NewTestDB(t)
 	ctx := context.Background()
-	_, ts := newRegisterServer(t, db, "open")
+	s := newTestServer(t, db)
+	ts := s.ts
 
 	aliceReg := doRegister(t, ctx, ts, "alice@example.com", "test-password-1234")
 	bobReg := doRegister(t, ctx, ts, "bob@example.com", "test-password-1234")
@@ -264,55 +246,25 @@ func TestUpdateOrg_AsViewer(t *testing.T) {
 // doListMembers calls GET /api/v1/orgs/{orgID}/members.
 func doListMembers(t *testing.T, ctx context.Context, ts *httptest.Server, accessToken, orgID string) *http.Response {
 	t.Helper()
-	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, ts.URL+"/api/v1/orgs/"+orgID+"/members", nil)
-	req.Header.Set("Cookie", "access_token="+accessToken)
-	resp, err := ts.Client().Do(req) //nolint:gosec // G704 false positive: srv.URL is httptest.Server
-	if err != nil {
-		t.Fatalf("list members request: %v", err)
-	}
-	return resp
+	return doAuthed(t, ctx, ts, accessToken, http.MethodGet, "/api/v1/orgs/"+orgID+"/members", "")
 }
 
 // doUpdateMemberRole calls PATCH /api/v1/orgs/{orgID}/members/{userID}.
 func doUpdateMemberRole(t *testing.T, ctx context.Context, ts *httptest.Server, accessToken, orgID, userID, role string) *http.Response {
 	t.Helper()
-	body := fmt.Sprintf(`{"role":%q}`, role)
-	req, _ := http.NewRequestWithContext(ctx, http.MethodPatch, ts.URL+"/api/v1/orgs/"+orgID+"/members/"+userID, bytes.NewBufferString(body))
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Cookie", "access_token="+accessToken)
-	req.Header.Set("X-Requested-By", "CVErt-Ops")
-	resp, err := ts.Client().Do(req) //nolint:gosec // G704 false positive: srv.URL is httptest.Server
-	if err != nil {
-		t.Fatalf("update member role request: %v", err)
-	}
-	return resp
+	return doAuthed(t, ctx, ts, accessToken, http.MethodPatch, "/api/v1/orgs/"+orgID+"/members/"+userID, fmt.Sprintf(`{"role":%q}`, role))
 }
 
 // doPatchMember calls PATCH /api/v1/orgs/{orgID}/members/{userID} with arbitrary JSON body.
 func doPatchMember(t *testing.T, ctx context.Context, ts *httptest.Server, accessToken, orgID, userID, body string) *http.Response {
 	t.Helper()
-	req, _ := http.NewRequestWithContext(ctx, http.MethodPatch, ts.URL+"/api/v1/orgs/"+orgID+"/members/"+userID, bytes.NewBufferString(body))
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Cookie", "access_token="+accessToken)
-	req.Header.Set("X-Requested-By", "CVErt-Ops")
-	resp, err := ts.Client().Do(req) //nolint:gosec // G704 false positive: srv.URL is httptest.Server
-	if err != nil {
-		t.Fatalf("patch member request: %v", err)
-	}
-	return resp
+	return doAuthed(t, ctx, ts, accessToken, http.MethodPatch, "/api/v1/orgs/"+orgID+"/members/"+userID, body)
 }
 
 // doRemoveMember calls DELETE /api/v1/orgs/{orgID}/members/{userID}.
 func doRemoveMember(t *testing.T, ctx context.Context, ts *httptest.Server, accessToken, orgID, userID string) *http.Response {
 	t.Helper()
-	req, _ := http.NewRequestWithContext(ctx, http.MethodDelete, ts.URL+"/api/v1/orgs/"+orgID+"/members/"+userID, nil)
-	req.Header.Set("Cookie", "access_token="+accessToken)
-	req.Header.Set("X-Requested-By", "CVErt-Ops")
-	resp, err := ts.Client().Do(req) //nolint:gosec // G704 false positive: srv.URL is httptest.Server
-	if err != nil {
-		t.Fatalf("remove member request: %v", err)
-	}
-	return resp
+	return doAuthed(t, ctx, ts, accessToken, http.MethodDelete, "/api/v1/orgs/"+orgID+"/members/"+userID, "")
 }
 
 // TestListMembers_Success verifies that GET /members returns 200 with a member list.
@@ -320,7 +272,8 @@ func TestListMembers_Success(t *testing.T) {
 	t.Parallel()
 	db := testutil.NewTestDB(t)
 	ctx := context.Background()
-	_, ts := newRegisterServer(t, db, "open")
+	s := newTestServer(t, db)
+	ts := s.ts
 
 	aliceReg := doRegister(t, ctx, ts, "alice@example.com", "test-password-1234")
 	loginResp := doLogin(t, ctx, ts, "alice@example.com", "test-password-1234")
@@ -359,7 +312,8 @@ func TestListMembers_NotMember(t *testing.T) {
 	t.Parallel()
 	db := testutil.NewTestDB(t)
 	ctx := context.Background()
-	_, ts := newRegisterServer(t, db, "open")
+	s := newTestServer(t, db)
+	ts := s.ts
 
 	aliceReg := doRegister(t, ctx, ts, "alice@example.com", "test-password-1234")
 	doRegister(t, ctx, ts, "bob@example.com", "test-password-1234")
@@ -381,7 +335,8 @@ func TestUpdateMemberRole_Success(t *testing.T) {
 	t.Parallel()
 	db := testutil.NewTestDB(t)
 	ctx := context.Background()
-	_, ts := newRegisterServer(t, db, "open")
+	s := newTestServer(t, db)
+	ts := s.ts
 
 	aliceReg := doRegister(t, ctx, ts, "alice@example.com", "test-password-1234")
 	bobReg := doRegister(t, ctx, ts, "bob@example.com", "test-password-1234")
@@ -417,7 +372,8 @@ func TestUpdateMemberRole_CannotAssignOwner(t *testing.T) {
 	t.Parallel()
 	db := testutil.NewTestDB(t)
 	ctx := context.Background()
-	_, ts := newRegisterServer(t, db, "open")
+	s := newTestServer(t, db)
+	ts := s.ts
 
 	aliceReg := doRegister(t, ctx, ts, "alice@example.com", "test-password-1234")
 	bobReg := doRegister(t, ctx, ts, "bob@example.com", "test-password-1234")
@@ -444,7 +400,8 @@ func TestUpdateMemberRole_CannotChangeExistingOwner(t *testing.T) {
 	t.Parallel()
 	db := testutil.NewTestDB(t)
 	ctx := context.Background()
-	_, ts := newRegisterServer(t, db, "open")
+	s := newTestServer(t, db)
+	ts := s.ts
 
 	// alice is auto-bootstrapped as owner; she tries to demote herself.
 	aliceReg := doRegister(t, ctx, ts, "alice@example.com", "test-password-1234")
@@ -466,7 +423,8 @@ func TestUpdateMemberRole_CannotExceedCallerRole(t *testing.T) {
 	t.Parallel()
 	db := testutil.NewTestDB(t)
 	ctx := context.Background()
-	_, ts := newRegisterServer(t, db, "open")
+	s := newTestServer(t, db)
+	ts := s.ts
 
 	aliceReg := doRegister(t, ctx, ts, "alice@example.com", "test-password-1234")
 	bobReg := doRegister(t, ctx, ts, "bob@example.com", "test-password-1234")
@@ -508,7 +466,8 @@ func TestRemoveMember_Success(t *testing.T) {
 	t.Parallel()
 	db := testutil.NewTestDB(t)
 	ctx := context.Background()
-	_, ts := newRegisterServer(t, db, "open")
+	s := newTestServer(t, db)
+	ts := s.ts
 
 	aliceReg := doRegister(t, ctx, ts, "alice@example.com", "test-password-1234")
 	bobReg := doRegister(t, ctx, ts, "bob@example.com", "test-password-1234")
@@ -545,7 +504,8 @@ func TestRemoveMember_DeletesGroupMemberships(t *testing.T) {
 	t.Parallel()
 	db := testutil.NewTestDB(t)
 	ctx := context.Background()
-	_, ts := newRegisterServer(t, db, "open")
+	s := newTestServer(t, db)
+	ts := s.ts
 
 	aliceReg := doRegister(t, ctx, ts, "alice@example.com", "test-password-1234")
 	bobReg := doRegister(t, ctx, ts, "bob@example.com", "test-password-1234")
@@ -636,7 +596,8 @@ func TestRemoveMember_SoleOwner(t *testing.T) {
 	t.Parallel()
 	db := testutil.NewTestDB(t)
 	ctx := context.Background()
-	_, ts := newRegisterServer(t, db, "open")
+	s := newTestServer(t, db)
+	ts := s.ts
 
 	aliceReg := doRegister(t, ctx, ts, "alice@example.com", "test-password-1234")
 
@@ -657,65 +618,31 @@ func TestRemoveMember_SoleOwner(t *testing.T) {
 // doCreateInvitation calls POST /api/v1/orgs/{orgID}/invitations.
 func doCreateInvitation(t *testing.T, ctx context.Context, ts *httptest.Server, accessToken, orgID, email, role string) *http.Response {
 	t.Helper()
-	body := fmt.Sprintf(`{"email":%q,"role":%q}`, email, role)
-	req, _ := http.NewRequestWithContext(ctx, http.MethodPost, ts.URL+"/api/v1/orgs/"+orgID+"/invitations", bytes.NewBufferString(body))
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Cookie", "access_token="+accessToken)
-	req.Header.Set("X-Requested-By", "CVErt-Ops")
-	resp, err := ts.Client().Do(req) //nolint:gosec // G704 false positive: srv.URL is httptest.Server
-	if err != nil {
-		t.Fatalf("create invitation request: %v", err)
-	}
-	return resp
+	return doAuthed(t, ctx, ts, accessToken, http.MethodPost, "/api/v1/orgs/"+orgID+"/invitations", fmt.Sprintf(`{"email":%q,"role":%q}`, email, role))
 }
 
 // doListInvitations calls GET /api/v1/orgs/{orgID}/invitations.
 func doListInvitations(t *testing.T, ctx context.Context, ts *httptest.Server, accessToken, orgID string) *http.Response {
 	t.Helper()
-	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, ts.URL+"/api/v1/orgs/"+orgID+"/invitations", nil)
-	req.Header.Set("Cookie", "access_token="+accessToken)
-	resp, err := ts.Client().Do(req) //nolint:gosec // G704 false positive: srv.URL is httptest.Server
-	if err != nil {
-		t.Fatalf("list invitations request: %v", err)
-	}
-	return resp
+	return doAuthed(t, ctx, ts, accessToken, http.MethodGet, "/api/v1/orgs/"+orgID+"/invitations", "")
 }
 
 // doCancelInvitation calls DELETE /api/v1/orgs/{orgID}/invitations/{id}.
 func doCancelInvitation(t *testing.T, ctx context.Context, ts *httptest.Server, accessToken, orgID, invID string) *http.Response {
 	t.Helper()
-	req, _ := http.NewRequestWithContext(ctx, http.MethodDelete, ts.URL+"/api/v1/orgs/"+orgID+"/invitations/"+invID, nil)
-	req.Header.Set("Cookie", "access_token="+accessToken)
-	req.Header.Set("X-Requested-By", "CVErt-Ops")
-	resp, err := ts.Client().Do(req) //nolint:gosec // G704 false positive: srv.URL is httptest.Server
-	if err != nil {
-		t.Fatalf("cancel invitation request: %v", err)
-	}
-	return resp
+	return doAuthed(t, ctx, ts, accessToken, http.MethodDelete, "/api/v1/orgs/"+orgID+"/invitations/"+invID, "")
 }
 
-// doGetInvitation calls GET /api/v1/auth/invitations/{token} (public).
+// doGetInvitation calls GET /api/v1/auth/invitations/{token} (public, no session cookie).
 func doGetInvitation(t *testing.T, ctx context.Context, ts *httptest.Server, token string) *http.Response {
 	t.Helper()
-	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, ts.URL+"/api/v1/auth/invitations/"+token, nil)
-	resp, err := ts.Client().Do(req) //nolint:gosec // G704 false positive: srv.URL is httptest.Server
-	if err != nil {
-		t.Fatalf("get invitation request: %v", err)
-	}
-	return resp
+	return doAuthed(t, ctx, ts, "", http.MethodGet, "/api/v1/auth/invitations/"+token, "")
 }
 
 // doAcceptInvitation calls POST /api/v1/auth/invitations/{token}/accept.
 func doAcceptInvitation(t *testing.T, ctx context.Context, ts *httptest.Server, accessToken, token string) *http.Response {
 	t.Helper()
-	req, _ := http.NewRequestWithContext(ctx, http.MethodPost, ts.URL+"/api/v1/auth/invitations/"+token+"/accept", nil)
-	req.Header.Set("Cookie", "access_token="+accessToken)
-	req.Header.Set("X-Requested-By", "CVErt-Ops")
-	resp, err := ts.Client().Do(req) //nolint:gosec // G704 false positive: srv.URL is httptest.Server
-	if err != nil {
-		t.Fatalf("accept invitation request: %v", err)
-	}
-	return resp
+	return doAuthed(t, ctx, ts, accessToken, http.MethodPost, "/api/v1/auth/invitations/"+token+"/accept", "")
 }
 
 // TestCreateInvitation_Success verifies that POST /invitations returns 202.
@@ -723,7 +650,8 @@ func TestCreateInvitation_Success(t *testing.T) {
 	t.Parallel()
 	db := testutil.NewTestDB(t)
 	ctx := context.Background()
-	_, ts := newRegisterServer(t, db, "open")
+	s := newTestServer(t, db)
+	ts := s.ts
 
 	aliceReg := doRegister(t, ctx, ts, "alice@example.com", "test-password-1234")
 	loginResp := doLogin(t, ctx, ts, "alice@example.com", "test-password-1234")
@@ -760,7 +688,8 @@ func TestCreateInvitation_AsViewer(t *testing.T) {
 	t.Parallel()
 	db := testutil.NewTestDB(t)
 	ctx := context.Background()
-	_, ts := newRegisterServer(t, db, "open")
+	s := newTestServer(t, db)
+	ts := s.ts
 
 	aliceReg := doRegister(t, ctx, ts, "alice@example.com", "test-password-1234")
 	bobReg := doRegister(t, ctx, ts, "bob@example.com", "test-password-1234")
@@ -787,7 +716,8 @@ func TestCreateInvitation_RoleCapByCallerRole(t *testing.T) {
 	t.Parallel()
 	db := testutil.NewTestDB(t)
 	ctx := context.Background()
-	_, ts := newRegisterServer(t, db, "open")
+	s := newTestServer(t, db)
+	ts := s.ts
 
 	aliceReg := doRegister(t, ctx, ts, "alice@example.com", "test-password-1234")
 	bobReg := doRegister(t, ctx, ts, "bob@example.com", "test-password-1234")
@@ -824,7 +754,8 @@ func TestCreateInvitation_MemberCannotInviteAsAdmin(t *testing.T) {
 	t.Parallel()
 	db := testutil.NewTestDB(t)
 	ctx := context.Background()
-	_, ts := newRegisterServer(t, db, "open")
+	s := newTestServer(t, db)
+	ts := s.ts
 
 	aliceReg := doRegister(t, ctx, ts, "alice@example.com", "test-password-1234")
 	bobReg := doRegister(t, ctx, ts, "bob@example.com", "test-password-1234")
@@ -853,7 +784,8 @@ func TestListInvitations_Success(t *testing.T) {
 	t.Parallel()
 	db := testutil.NewTestDB(t)
 	ctx := context.Background()
-	_, ts := newRegisterServer(t, db, "open")
+	s := newTestServer(t, db)
+	ts := s.ts
 
 	aliceReg := doRegister(t, ctx, ts, "alice@example.com", "test-password-1234")
 	loginResp := doLogin(t, ctx, ts, "alice@example.com", "test-password-1234")
@@ -896,7 +828,8 @@ func TestCancelInvitation_Success(t *testing.T) {
 	t.Parallel()
 	db := testutil.NewTestDB(t)
 	ctx := context.Background()
-	_, ts := newRegisterServer(t, db, "open")
+	s := newTestServer(t, db)
+	ts := s.ts
 
 	aliceReg := doRegister(t, ctx, ts, "alice@example.com", "test-password-1234")
 	loginResp := doLogin(t, ctx, ts, "alice@example.com", "test-password-1234")
@@ -938,7 +871,8 @@ func TestGetInvitation_Success(t *testing.T) {
 	t.Parallel()
 	db := testutil.NewTestDB(t)
 	ctx := context.Background()
-	_, ts := newRegisterServer(t, db, "open")
+	s := newTestServer(t, db)
+	ts := s.ts
 
 	aliceReg := doRegister(t, ctx, ts, "alice@example.com", "test-password-1234")
 	loginResp := doLogin(t, ctx, ts, "alice@example.com", "test-password-1234")
@@ -989,7 +923,8 @@ func TestGetInvitation_NotFound(t *testing.T) {
 	t.Parallel()
 	db := testutil.NewTestDB(t)
 	ctx := context.Background()
-	_, ts := newRegisterServer(t, db, "open")
+	s := newTestServer(t, db)
+	ts := s.ts
 
 	resp := doGetInvitation(t, ctx, ts, "deadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeef")
 	defer resp.Body.Close() //nolint:errcheck,gosec // G104
@@ -1003,7 +938,8 @@ func TestAcceptInvitation_Success(t *testing.T) {
 	t.Parallel()
 	db := testutil.NewTestDB(t)
 	ctx := context.Background()
-	_, ts := newRegisterServer(t, db, "open")
+	s := newTestServer(t, db)
+	ts := s.ts
 
 	aliceReg := doRegister(t, ctx, ts, "alice@example.com", "test-password-1234")
 	bobReg := doRegister(t, ctx, ts, "bob@example.com", "test-password-1234")
@@ -1054,7 +990,8 @@ func TestAcceptInvitation_Idempotent(t *testing.T) {
 	t.Parallel()
 	db := testutil.NewTestDB(t)
 	ctx := context.Background()
-	_, ts := newRegisterServer(t, db, "open")
+	s := newTestServer(t, db)
+	ts := s.ts
 
 	aliceReg := doRegister(t, ctx, ts, "alice@example.com", "test-password-1234")
 	bobReg := doRegister(t, ctx, ts, "bob@example.com", "test-password-1234")
@@ -1108,7 +1045,8 @@ func TestAcceptInvitation_WrongEmail(t *testing.T) {
 	t.Parallel()
 	db := testutil.NewTestDB(t)
 	ctx := context.Background()
-	_, ts := newRegisterServer(t, db, "open")
+	s := newTestServer(t, db)
+	ts := s.ts
 
 	aliceReg := doRegister(t, ctx, ts, "alice@example.com", "test-password-1234")
 	doRegister(t, ctx, ts, "bob@example.com", "test-password-1234")
@@ -1152,7 +1090,8 @@ func TestCrossOrg_MemberOperations(t *testing.T) {
 	t.Parallel()
 	db := testutil.NewTestDB(t)
 	ctx := context.Background()
-	_, ts := newRegisterServer(t, db, "open")
+	s := newTestServer(t, db)
+	ts := s.ts
 
 	// Alice registers first (gets auto-bootstrapped org).
 	aliceReg := doRegister(t, ctx, ts, "alice@example.com", "test-password-1234")
@@ -1252,7 +1191,8 @@ func TestCreateOrg_EmptyName(t *testing.T) {
 	t.Parallel()
 	db := testutil.NewTestDB(t)
 	ctx := context.Background()
-	_, ts := newRegisterServer(t, db, "open")
+	s := newTestServer(t, db)
+	ts := s.ts
 
 	doRegister(t, ctx, ts, "alice@example.com", "test-password-1234")
 	loginResp := doLogin(t, ctx, ts, "alice@example.com", "test-password-1234")
@@ -1272,7 +1212,8 @@ func TestCreateOrg_WhitespaceName(t *testing.T) {
 	t.Parallel()
 	db := testutil.NewTestDB(t)
 	ctx := context.Background()
-	_, ts := newRegisterServer(t, db, "open")
+	s := newTestServer(t, db)
+	ts := s.ts
 
 	doRegister(t, ctx, ts, "alice@example.com", "test-password-1234")
 	loginResp := doLogin(t, ctx, ts, "alice@example.com", "test-password-1234")
@@ -1292,7 +1233,8 @@ func TestUpdateOrg_WhitespaceName(t *testing.T) {
 	t.Parallel()
 	db := testutil.NewTestDB(t)
 	ctx := context.Background()
-	_, ts := newRegisterServer(t, db, "open")
+	s := newTestServer(t, db)
+	ts := s.ts
 
 	aliceReg := doRegister(t, ctx, ts, "alice@example.com", "test-password-1234")
 	loginResp := doLogin(t, ctx, ts, "alice@example.com", "test-password-1234")
@@ -1312,7 +1254,8 @@ func TestRemoveMember_NotFound(t *testing.T) {
 	t.Parallel()
 	db := testutil.NewTestDB(t)
 	ctx := context.Background()
-	_, ts := newRegisterServer(t, db, "open")
+	s := newTestServer(t, db)
+	ts := s.ts
 
 	aliceReg := doRegister(t, ctx, ts, "alice@example.com", "test-password-1234")
 	loginResp := doLogin(t, ctx, ts, "alice@example.com", "test-password-1234")
@@ -1334,7 +1277,8 @@ func TestRemoveMember_AdminCannotRemoveOwner(t *testing.T) {
 	t.Parallel()
 	db := testutil.NewTestDB(t)
 	ctx := context.Background()
-	_, ts := newRegisterServer(t, db, "open")
+	s := newTestServer(t, db)
+	ts := s.ts
 
 	// Alice (owner) creates org. Bob and Charlie register.
 	aliceReg := doRegister(t, ctx, ts, "alice@example.com", "test-password-1234")
@@ -1369,7 +1313,8 @@ func TestCreateInvitation_InvalidRole(t *testing.T) {
 	t.Parallel()
 	db := testutil.NewTestDB(t)
 	ctx := context.Background()
-	_, ts := newRegisterServer(t, db, "open")
+	s := newTestServer(t, db)
+	ts := s.ts
 
 	aliceReg := doRegister(t, ctx, ts, "alice@example.com", "test-password-1234")
 	loginResp := doLogin(t, ctx, ts, "alice@example.com", "test-password-1234")
@@ -1395,23 +1340,20 @@ func TestCreateInvitation_EmailFailureDoesNotBlock(t *testing.T) {
 	db := testutil.NewTestDB(t)
 	ctx := context.Background()
 
-	// Create server with SMTP pointing to an unreachable host.
-	cfg := &config.Config{ //nolint:exhaustruct // test: only relevant fields set
-		JWTSecret:           "regtestsecret",
-		RegistrationMode:    "open",
-		Argon2MaxConcurrent: 5,
-		SMTPHost:            "unreachable.invalid",
-		SMTPPort:            9999,
-		SMTPFrom:            "test@cvert-ops.test",
-		ExternalURL:         "https://app.cvert-ops.test",
-	}
-	srv, err := NewServer(db.Store, cfg, ServerDeps{})
-	if err != nil {
-		t.Fatalf("NewServer: %v", err)
-	}
-	ts := httptest.NewServer(srv.Handler())
-	t.Cleanup(ts.Close)
-	t.Cleanup(srv.Close)
+	// Create server with SMTP pointing to an unreachable host. The option replaces
+	// the whole configuration, so only these fields are set.
+	s := newTestServer(t, db, func(c *config.Config) {
+		*c = config.Config{ //nolint:exhaustruct // test: only relevant fields set
+			JWTSecret:           "regtestsecret",
+			RegistrationMode:    "open",
+			Argon2MaxConcurrent: 5,
+			SMTPHost:            "unreachable.invalid",
+			SMTPPort:            9999,
+			SMTPFrom:            "test@cvert-ops.test",
+			ExternalURL:         "https://app.cvert-ops.test",
+		}
+	})
+	ts := s.ts
 
 	reg := doRegister(t, ctx, ts, "alice@example.com", "test-password-1234")
 	loginResp := doLogin(t, ctx, ts, "alice@example.com", "test-password-1234")
@@ -1462,22 +1404,15 @@ func TestCreateInvitation_EmailFailureDoesNotBlock(t *testing.T) {
 // doResendInvitation calls POST /api/v1/orgs/{orgID}/invitations/{id}/resend.
 func doResendInvitation(t *testing.T, ctx context.Context, ts *httptest.Server, accessToken, orgID, invitationID string) *http.Response {
 	t.Helper()
-	req, _ := http.NewRequestWithContext(ctx, http.MethodPost,
-		ts.URL+"/api/v1/orgs/"+orgID+"/invitations/"+invitationID+"/resend", nil)
-	req.Header.Set("Cookie", "access_token="+accessToken)
-	req.Header.Set("X-Requested-By", "CVErt-Ops")
-	resp, err := ts.Client().Do(req) //nolint:gosec // G704 false positive: ts.URL is httptest.Server
-	if err != nil {
-		t.Fatalf("resend invitation request: %v", err)
-	}
-	return resp
+	return doAuthed(t, ctx, ts, accessToken, http.MethodPost, "/api/v1/orgs/"+orgID+"/invitations/"+invitationID+"/resend", "")
 }
 
 func TestResendInvitation_Success(t *testing.T) {
 	t.Parallel()
 	db := testutil.NewTestDB(t)
 	ctx := context.Background()
-	_, ts := newRegisterServer(t, db, "open")
+	s := newTestServer(t, db)
+	ts := s.ts
 
 	reg := doRegister(t, ctx, ts, "admin@example.com", "test-password-1234")
 	loginResp := doLogin(t, ctx, ts, "admin@example.com", "test-password-1234")
@@ -1520,7 +1455,8 @@ func TestResendInvitation_NotFound(t *testing.T) {
 	t.Parallel()
 	db := testutil.NewTestDB(t)
 	ctx := context.Background()
-	_, ts := newRegisterServer(t, db, "open")
+	s := newTestServer(t, db)
+	ts := s.ts
 
 	reg := doRegister(t, ctx, ts, "admin@example.com", "test-password-1234")
 	loginResp := doLogin(t, ctx, ts, "admin@example.com", "test-password-1234")
@@ -1539,7 +1475,8 @@ func TestResendInvitation_AlreadyAccepted(t *testing.T) {
 	t.Parallel()
 	db := testutil.NewTestDB(t)
 	ctx := context.Background()
-	_, ts := newRegisterServer(t, db, "open")
+	s := newTestServer(t, db)
+	ts := s.ts
 
 	reg := doRegister(t, ctx, ts, "admin@example.com", "test-password-1234")
 	loginResp := doLogin(t, ctx, ts, "admin@example.com", "test-password-1234")
@@ -1586,7 +1523,8 @@ func TestCreateInvitation_DuplicatePending(t *testing.T) {
 	t.Parallel()
 	db := testutil.NewTestDB(t)
 	ctx := context.Background()
-	_, ts := newRegisterServer(t, db, "open")
+	s := newTestServer(t, db)
+	ts := s.ts
 
 	aliceReg := doRegister(t, ctx, ts, "alice@example.com", "test-password-1234")
 	loginResp := doLogin(t, ctx, ts, "alice@example.com", "test-password-1234")
@@ -1614,7 +1552,8 @@ func TestCancelInvitation_NotFound(t *testing.T) {
 	t.Parallel()
 	db := testutil.NewTestDB(t)
 	ctx := context.Background()
-	_, ts := newRegisterServer(t, db, "open")
+	s := newTestServer(t, db)
+	ts := s.ts
 
 	aliceReg := doRegister(t, ctx, ts, "alice@example.com", "test-password-1234")
 	loginResp := doLogin(t, ctx, ts, "alice@example.com", "test-password-1234")
@@ -1633,7 +1572,8 @@ func TestResendInvitation_RequiresAdmin(t *testing.T) {
 	t.Parallel()
 	db := testutil.NewTestDB(t)
 	ctx := context.Background()
-	_, ts := newRegisterServer(t, db, "open")
+	s := newTestServer(t, db)
+	ts := s.ts
 
 	reg := doRegister(t, ctx, ts, "admin@example.com", "test-password-1234")
 	loginResp := doLogin(t, ctx, ts, "admin@example.com", "test-password-1234")
@@ -1677,29 +1617,13 @@ func TestResendInvitation_RequiresAdmin(t *testing.T) {
 // doCreateOrgRaw calls POST /api/v1/orgs with a raw JSON body string.
 func doCreateOrgRaw(t *testing.T, ctx context.Context, ts *httptest.Server, accessToken, rawJSON string) *http.Response {
 	t.Helper()
-	req, _ := http.NewRequestWithContext(ctx, http.MethodPost, ts.URL+"/api/v1/orgs", bytes.NewBufferString(rawJSON))
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Cookie", "access_token="+accessToken)
-	req.Header.Set("X-Requested-By", "CVErt-Ops")
-	resp, err := ts.Client().Do(req) //nolint:gosec // G704 false positive: ts.URL is httptest.Server
-	if err != nil {
-		t.Fatalf("create org raw: %v", err)
-	}
-	return resp
+	return doAuthed(t, ctx, ts, accessToken, http.MethodPost, "/api/v1/orgs", rawJSON)
 }
 
 // doUpdateOrgRaw calls PATCH /api/v1/orgs/{orgID} with a raw JSON body string.
 func doUpdateOrgRaw(t *testing.T, ctx context.Context, ts *httptest.Server, accessToken, orgID, rawJSON string) *http.Response {
 	t.Helper()
-	req, _ := http.NewRequestWithContext(ctx, http.MethodPatch, ts.URL+"/api/v1/orgs/"+orgID, bytes.NewBufferString(rawJSON))
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Cookie", "access_token="+accessToken)
-	req.Header.Set("X-Requested-By", "CVErt-Ops")
-	resp, err := ts.Client().Do(req) //nolint:gosec // G704 false positive: ts.URL is httptest.Server
-	if err != nil {
-		t.Fatalf("update org raw: %v", err)
-	}
-	return resp
+	return doAuthed(t, ctx, ts, accessToken, http.MethodPatch, "/api/v1/orgs/"+orgID, rawJSON)
 }
 
 // TestCreateOrg_MalformedJSON verifies that POST /orgs with invalid JSON returns 400
@@ -1708,7 +1632,8 @@ func TestCreateOrg_MalformedJSON(t *testing.T) {
 	t.Parallel()
 	db := testutil.NewTestDB(t)
 	ctx := context.Background()
-	_, ts := newRegisterServer(t, db, "open")
+	s := newTestServer(t, db)
+	ts := s.ts
 
 	doRegister(t, ctx, ts, "alice@example.com", "test-password-1234")
 	loginResp := doLogin(t, ctx, ts, "alice@example.com", "test-password-1234")
@@ -1730,7 +1655,8 @@ func TestCreateOrg_LocationHeader(t *testing.T) {
 	t.Parallel()
 	db := testutil.NewTestDB(t)
 	ctx := context.Background()
-	_, ts := newRegisterServer(t, db, "open")
+	s := newTestServer(t, db)
+	ts := s.ts
 
 	doRegister(t, ctx, ts, "alice@example.com", "test-password-1234")
 	loginResp := doLogin(t, ctx, ts, "alice@example.com", "test-password-1234")
@@ -1764,7 +1690,8 @@ func TestListMembers_Envelope(t *testing.T) {
 	t.Parallel()
 	db := testutil.NewTestDB(t)
 	ctx := context.Background()
-	_, ts := newRegisterServer(t, db, "open")
+	s := newTestServer(t, db)
+	ts := s.ts
 
 	aliceReg := doRegister(t, ctx, ts, "alice@example.com", "test-password-1234")
 	loginResp := doLogin(t, ctx, ts, "alice@example.com", "test-password-1234")
@@ -1793,7 +1720,8 @@ func TestListInvitations_Envelope(t *testing.T) {
 	t.Parallel()
 	db := testutil.NewTestDB(t)
 	ctx := context.Background()
-	_, ts := newRegisterServer(t, db, "open")
+	s := newTestServer(t, db)
+	ts := s.ts
 
 	aliceReg := doRegister(t, ctx, ts, "alice@example.com", "test-password-1234")
 	loginResp := doLogin(t, ctx, ts, "alice@example.com", "test-password-1234")
@@ -1824,7 +1752,8 @@ func TestUpdateOrg_OmittedNamePreserved(t *testing.T) {
 	t.Parallel()
 	db := testutil.NewTestDB(t)
 	ctx := context.Background()
-	_, ts := newRegisterServer(t, db, "open")
+	s := newTestServer(t, db)
+	ts := s.ts
 
 	aliceReg := doRegister(t, ctx, ts, "alice@example.com", "test-password-1234")
 	loginResp := doLogin(t, ctx, ts, "alice@example.com", "test-password-1234")
@@ -1856,7 +1785,8 @@ func TestCreateOrg_ValidationError_ProblemJSON(t *testing.T) {
 	t.Parallel()
 	db := testutil.NewTestDB(t)
 	ctx := context.Background()
-	_, ts := newRegisterServer(t, db, "open")
+	s := newTestServer(t, db)
+	ts := s.ts
 
 	doRegister(t, ctx, ts, "alice@example.com", "test-password-1234")
 	loginResp := doLogin(t, ctx, ts, "alice@example.com", "test-password-1234")
@@ -1890,7 +1820,8 @@ func TestPatchMember_Deactivate(t *testing.T) {
 	t.Parallel()
 	db := testutil.NewTestDB(t)
 	ctx := context.Background()
-	_, ts := newRegisterServer(t, db, "open")
+	s := newTestServer(t, db)
+	ts := s.ts
 
 	aliceReg := doRegister(t, ctx, ts, "alice@example.com", "test-password-1234")
 	bobReg := doRegister(t, ctx, ts, "bob@example.com", "test-password-1234")
@@ -1929,7 +1860,8 @@ func TestPatchMember_Reactivate(t *testing.T) {
 	t.Parallel()
 	db := testutil.NewTestDB(t)
 	ctx := context.Background()
-	_, ts := newRegisterServer(t, db, "open")
+	s := newTestServer(t, db)
+	ts := s.ts
 
 	aliceReg := doRegister(t, ctx, ts, "alice@example.com", "test-password-1234")
 	bobReg := doRegister(t, ctx, ts, "bob@example.com", "test-password-1234")
@@ -1973,7 +1905,8 @@ func TestPatchMember_SoleOwnerProtection(t *testing.T) {
 	t.Parallel()
 	db := testutil.NewTestDB(t)
 	ctx := context.Background()
-	_, ts := newRegisterServer(t, db, "open")
+	s := newTestServer(t, db)
+	ts := s.ts
 
 	aliceReg := doRegister(t, ctx, ts, "alice@example.com", "test-password-1234")
 
@@ -1995,7 +1928,8 @@ func TestPatchMember_SCIMExempt(t *testing.T) {
 	t.Parallel()
 	db := testutil.NewTestDB(t)
 	ctx := context.Background()
-	_, ts := newRegisterServer(t, db, "open")
+	s := newTestServer(t, db)
+	ts := s.ts
 
 	aliceReg := doRegister(t, ctx, ts, "alice@example.com", "test-password-1234")
 	bobReg := doRegister(t, ctx, ts, "bob@example.com", "test-password-1234")
@@ -2034,7 +1968,8 @@ func TestPatchMember_RequiresAdmin(t *testing.T) {
 	t.Parallel()
 	db := testutil.NewTestDB(t)
 	ctx := context.Background()
-	_, ts := newRegisterServer(t, db, "open")
+	s := newTestServer(t, db)
+	ts := s.ts
 
 	aliceReg := doRegister(t, ctx, ts, "alice@example.com", "test-password-1234")
 	bobReg := doRegister(t, ctx, ts, "bob@example.com", "test-password-1234")

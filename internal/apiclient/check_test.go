@@ -291,10 +291,9 @@ func TestCheckInvalidResultIndexesAreAClientError(t *testing.T) {
 			rs[1]["index"] = 5
 			return rs
 		},
-		"no index":  func(rs []map[string]any) []map[string]any { delete(rs[0], "index"); return rs },
-		"no status": func(rs []map[string]any) []map[string]any { delete(rs[0], "status"); return rs },
-		"null data_complete": func(rs []map[string]any) []map[string]any {
-			rs[0]["data_complete"] = nil
+		"no index": func(rs []map[string]any) []map[string]any { delete(rs[0], "index"); return rs },
+		"null index": func(rs []map[string]any) []map[string]any {
+			rs[0]["index"] = nil
 			return rs
 		},
 	}
@@ -924,5 +923,97 @@ func TestCheckResultCountBoundedBeforeDecoding(t *testing.T) {
 	}
 	if run == nil || len(run.Unanswered) != 2 {
 		t.Fatalf("run = %+v, want both items unanswered", run)
+	}
+}
+
+// checkWithResult answers two items; item 1's result is changed by change.
+func checkWithResult(t *testing.T, change func(r map[string]any)) (*apiclient.CheckRun, error) {
+	t.Helper()
+	s := &checkServer{respond: func(_ int, req gen.CheckRequest, r *http.Request) (*http.Response, error) {
+		return okResponse(r, req, batchOpts{results: func(rs []map[string]any) { change(rs[1]) }}), nil
+	}}
+	return runCheck(t, s, apiclient.CLIPolicy(time.Minute), gen.CheckRequest{Items: purlItems(2)})
+}
+
+// wantItemOneUnanswered checks that item 0 was answered and item 1 left
+// unanswered with a decode cause.
+func wantItemOneUnanswered(t *testing.T, name string, run *apiclient.CheckRun, err error) {
+	t.Helper()
+	if err != nil {
+		t.Errorf("%s: err = %v, want none: the fault is item 1's alone", name, err)
+		return
+	}
+	if !slices.Equal(answeredIndexes(run), []int64{0}) || !slices.Equal(unansweredIndexes(run), []int{1}) {
+		t.Errorf("%s: answered %v unanswered %v, want 0 answered and 1 unanswered", name, answeredIndexes(run), unansweredIndexes(run))
+		return
+	}
+	var de *apiclient.DecodeError
+	if u := run.Unanswered[0]; !u.Sent || !errors.As(u.Cause, &de) {
+		t.Errorf("%s: unanswered = %+v, want sent with a DecodeError cause", name, u)
+	}
+	if run.DataComplete {
+		t.Errorf("%s: data_complete is true with an unanswered item", name)
+	}
+}
+
+func TestCheckResultMissingRequiredFieldIsUnanswered(t *testing.T) {
+	cases := map[string]func(r map[string]any){
+		"no advisories_truncated":   func(r map[string]any) { delete(r, "advisories_truncated") },
+		"null advisories_truncated": func(r map[string]any) { r["advisories_truncated"] = nil },
+		"no counts":                 func(r map[string]any) { delete(r, "counts") },
+		"no counts.not_affected":    func(r map[string]any) { delete(r["counts"].(map[string]any), "not_affected") },
+		"no warnings":               func(r map[string]any) { delete(r, "warnings") },
+		"no priority":               func(r map[string]any) { delete(r, "priority") },
+		"no status":                 func(r map[string]any) { delete(r, "status") },
+		"null data_complete":        func(r map[string]any) { r["data_complete"] = nil },
+		"advisory without matched_ranges_total": func(r map[string]any) {
+			r["status"], r["advisories"] = "affected", []any{map[string]any{"advisory_id": "CVE-1", "cve_ids": []any{}, "verdict": "affected",
+				"reason": nil, "fixed_version": nil, "fix_major": nil, "fix_ecosystem": nil, "matched_ranges": []any{},
+				"severity": nil, "cvss_v3_score": nil, "epss_score": nil, "in_cisa_kev": nil, "priority": "other"}}
+			r["counts"].(map[string]any)["affected"] = 1
+		},
+	}
+	for name, change := range cases {
+		run, err := checkWithResult(t, change)
+		wantItemOneUnanswered(t, name, run, err)
+	}
+}
+
+func TestCheckContradictoryFavourableVerdictIsUnanswered(t *testing.T) {
+	counts := func(r map[string]any) map[string]any { return r["counts"].(map[string]any) }
+	cases := map[string]func(r map[string]any){
+		"not_affected with incomplete data": func(r map[string]any) {
+			r["status"], r["data_complete"] = "not_affected", false
+			counts(r)["not_affected"] = 1
+		},
+		"not_affected with no not-affected record": func(r map[string]any) { r["status"] = "not_affected" },
+		"not_affected with an affected count": func(r map[string]any) {
+			r["status"] = "not_affected"
+			counts(r)["not_affected"], counts(r)["affected"] = 1, 1
+		},
+		"not_affected with an unresolved count": func(r map[string]any) {
+			r["status"] = "not_affected"
+			counts(r)["not_affected"], counts(r)["cannot_evaluate"] = 1, 1
+		},
+		"no_advisory_found with incomplete data":       func(r map[string]any) { r["data_complete"] = false },
+		"no_advisory_found with a not-affected record": func(r map[string]any) { counts(r)["not_affected"] = 2 },
+		"no_advisory_found with a priority":            func(r map[string]any) { r["priority"] = "kev" },
+		"no_advisory_found with an advisory listed": func(r map[string]any) {
+			r["advisories"] = []any{map[string]any{"advisory_id": "CVE-1", "cve_ids": []any{}, "verdict": "affected",
+				"reason": nil, "fixed_version": nil, "fix_major": nil, "fix_ecosystem": nil, "matched_ranges": []any{},
+				"matched_ranges_total": 0, "severity": nil, "cvss_v3_score": nil, "epss_score": nil, "in_cisa_kev": nil, "priority": "other"}}
+		},
+	}
+	for name, change := range cases {
+		run, err := checkWithResult(t, change)
+		wantItemOneUnanswered(t, name, run, err)
+	}
+
+	run, err := checkWithResult(t, func(r map[string]any) {
+		r["status"] = "not_affected"
+		counts(r)["not_affected"], counts(r)["retracted"] = 1, 3
+	})
+	if err != nil || len(run.Results) != 2 {
+		t.Fatalf("a consistent not_affected answer: err %v, %d answered; want both answered", err, len(run.Results))
 	}
 }

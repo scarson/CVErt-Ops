@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"slices"
@@ -271,7 +272,7 @@ func (r *checkRunner) accept(idx []int, resp *response) error {
 	// allocate results for more items than were sent. Decoding runs after the
 	// attempt's context has ended: it is bounded by the body's size limit, and
 	// encoding/json does not observe a context, so a deadline could not stop it.
-	shape := shapeCheck{rules: checkRules, itemArray: "results", maxItems: len(idx)}
+	shape := shapeCheck{rules: checkRules, itemArray: "results", itemKey: "index", maxItems: len(idx)}
 	if err := shape.walk(resp.body); err != nil {
 		return invalid(err)
 	}
@@ -297,8 +298,19 @@ func (r *checkRunner) accept(idx []int, resp *response) error {
 	if r.merge.threshold != nil && *r.merge.threshold != batch.PriorityEpssThreshold {
 		return invalid(fmt.Errorf("priority_epss_threshold %v differs from %v in an earlier batch", batch.PriorityEpssThreshold, *r.merge.threshold))
 	}
-	for _, res := range batch.Results {
+	// A result that lacks a required member, or whose favourable verdict
+	// contradicts its own data, is not an answer: its item is unanswered with
+	// a decode cause and is never reported as cleared.
+	for pos, res := range batch.Results {
 		orig := idx[res.Index]
+		fault := shape.itemFaults[pos]
+		if fault == nil {
+			fault = contradiction(res)
+		}
+		if fault != nil {
+			r.leave([]int{orig}, invalid(fmt.Errorf("results[%d]: %w", pos, fault)))
+			continue
+		}
 		res.Index = int64(orig)
 		r.state[orig] = itemAnswered
 		r.run.Results = append(r.run.Results, res)
@@ -329,16 +341,62 @@ func (r *checkRunner) finish(stop error) *CheckRun {
 	return &run
 }
 
-// checkRules are the members a check answer must have: the fields whose zero
-// value would misreport completeness, the index of each result, and its status.
+// checkRules are the members a check answer must have, as openapi.json
+// declares them (TestObjectRulesMatchOpenAPI keeps them in step). A missing
+// required member would decode to a zero value that states a fact: false for
+// advisories_truncated, zero counts, no priority.
 var checkRules = map[string]objectRule{
 	"": {schema: "CheckResults", required: []string{"data_complete", "feeds", "priority_epss_threshold", "exploit_data", "results"},
 		optional: []string{"$schema"}},
-	"exploit_data": {schema: "CheckExploitData", required: []string{"stale"},
-		optional: []string{"kev_last_success_at", "epss_last_success_at", "epss_score_date"}},
-	"feeds[]": {schema: "CheckFeedStatus", required: []string{"name", "complete"}, optional: []string{"last_success_at"}},
-	"results[]": {schema: "CheckItemResult", required: []string{"index", "status", "data_complete"},
-		optional: []string{"id", "reason", "priority", "component", "counts", "advisories", "advisories_truncated", "warnings", "error"}},
+	"exploit_data": {schema: "CheckExploitData", required: []string{"kev_last_success_at", "epss_last_success_at", "epss_score_date", "stale"},
+		nullable: []string{"kev_last_success_at", "epss_last_success_at", "epss_score_date"}},
+	"feeds[]": {schema: "CheckFeedStatus", required: []string{"name", "complete", "last_success_at"}, nullable: []string{"last_success_at"}},
+	"results[]": {schema: "CheckItemResult",
+		required: []string{"index", "id", "status", "reason", "priority", "component", "data_complete", "counts", "advisories", "advisories_truncated", "warnings", "error"},
+		nullable: []string{"id", "reason", "priority", "component", "error"}},
+	"results[].counts": {schema: "CheckCounts", required: []string{"affected", "cannot_evaluate", "not_affected", "retracted", "cannot_evaluate_by_reason"}},
+	"results[].component": {schema: "CheckComponent", required: []string{"kind", "version"},
+		optional: []string{"ecosystem", "name", "part", "product", "vendor"}},
+	"results[].error": {schema: "CheckItemError", required: []string{"code", "message"}},
+	"results[].advisories[]": {schema: "CheckAdvisory",
+		required: []string{"advisory_id", "cve_ids", "verdict", "reason", "fixed_version", "fix_major", "fix_ecosystem", "matched_ranges",
+			"matched_ranges_total", "severity", "cvss_v3_score", "epss_score", "in_cisa_kev", "priority"},
+		nullable: []string{"reason", "fixed_version", "fix_major", "fix_ecosystem", "severity", "cvss_v3_score", "epss_score", "in_cisa_kev", "priority"}},
+	"results[].advisories[].matched_ranges[]": {schema: "CheckMatchedRange", required: []string{"evidence", "introduced"},
+		optional: []string{"cpe", "ecosystem", "fixed", "last_affected"}},
+}
+
+// contradiction returns why a favourable verdict contradicts its own data, or
+// nil. internal/check/evaluate.go (setStatus) gives not_affected only with
+// complete data, no affected or unresolved record and at least one record
+// that does not report the version affected; it gives no_advisory_found only
+// with complete data and no record of those three kinds. Advisories are
+// listed only when affected or unresolved, and a priority only when affected.
+func contradiction(res gen.CheckItemResult) error {
+	c := res.Counts
+	switch res.Status {
+	case gen.CheckItemResultStatusNotAffected:
+		if c.NotAffected == 0 {
+			return errors.New("not_affected with no record that does not report the version affected")
+		}
+	case gen.CheckItemResultStatusNoAdvisoryFound:
+		if c.NotAffected != 0 {
+			return errors.New("no_advisory_found with a record that does not report the version affected")
+		}
+	default:
+		return nil
+	}
+	switch {
+	case !res.DataComplete:
+		return fmt.Errorf("%s with incomplete data", res.Status)
+	case c.Affected != 0 || c.CannotEvaluate != 0:
+		return fmt.Errorf("%s with an affected or unresolved record", res.Status)
+	case len(res.Advisories) != 0:
+		return fmt.Errorf("%s with advisories listed", res.Status)
+	case res.Priority != nil:
+		return fmt.Errorf("%s with a priority", res.Status)
+	}
+	return nil
 }
 
 // checkUnsupported lists the unknown enum values of one result.

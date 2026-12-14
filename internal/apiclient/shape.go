@@ -44,10 +44,18 @@ func (r objectRule) declared(name string) (string, bool) {
 type shapeCheck struct {
 	rules map[string]objectRule
 	// itemArray is the pattern of an array whose entries answer items, such as
-	// "results"; maxItems bounds its length, which items reports.
-	itemArray string
-	maxItems  int
-	items     int
+	// "results"; maxItems bounds its length, which items reports. A missing or
+	// null member inside one entry is that entry's fault, kept in itemFaults by
+	// position, except itemKey (the entry's index), whose absence leaves the
+	// entry unattributable and so fails the whole body.
+	itemArray  string
+	itemKey    string
+	maxItems   int
+	items      int
+	itemFaults map[int]error
+
+	// item is the position of the item array entry being read, or -1.
+	item int
 
 	dec *json.Decoder
 }
@@ -56,6 +64,8 @@ type shapeCheck struct {
 func (s *shapeCheck) walk(raw []byte) error {
 	s.dec = json.NewDecoder(bytes.NewReader(raw))
 	s.dec.UseNumber()
+	s.item = -1
+	s.itemFaults = map[int]error{}
 	if _, err := s.value("", ""); err != nil {
 		return err
 	}
@@ -120,11 +130,20 @@ func (s *shapeCheck) object(pattern, path string) error {
 	}
 	for _, name := range rule.required {
 		isNull, present := members[name]
-		if !present {
-			return fmt.Errorf("%s is missing", joinPath(path, name))
+		var fault error
+		switch {
+		case !present:
+			fault = fmt.Errorf("%s is missing", joinPath(path, name))
+		case isNull && !contains(rule.nullable, name):
+			fault = fmt.Errorf("%s is null", joinPath(path, name))
+		default:
+			continue
 		}
-		if isNull && !contains(rule.nullable, name) {
-			return fmt.Errorf("%s is null", joinPath(path, name))
+		if s.item < 0 || (pattern == s.itemArray+"[]" && name == s.itemKey) {
+			return fault
+		}
+		if _, seen := s.itemFaults[s.item]; !seen {
+			s.itemFaults[s.item] = fault
 		}
 	}
 	return nil
@@ -137,8 +156,14 @@ func (s *shapeCheck) array(pattern, path string) error {
 		if isItems && n >= s.maxItems {
 			return fmt.Errorf("%s has more than %d entries", pathText(path), s.maxItems)
 		}
+		if isItems {
+			s.item = n
+		}
 		if _, err := s.value(pattern+"[]", path+"["+strconv.Itoa(n)+"]"); err != nil {
 			return err
+		}
+		if isItems {
+			s.item = -1
 		}
 		n++
 	}

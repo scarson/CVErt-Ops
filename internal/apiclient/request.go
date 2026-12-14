@@ -63,7 +63,7 @@ func (c *Client) attemptOnce(exec *Execution, op Operation, call callFunc) (resp
 	if hook := exec.policy.BeforeAttempt; hook != nil {
 		finished, err := hook(ctx, op)
 		if err != nil {
-			return nil, false, &AttemptRefusedError{Operation: op, Err: err}
+			return nil, false, &AttemptRefusedError{Operation: op, Err: c.red().err(err)}
 		}
 		if finished != nil {
 			defer finished()
@@ -76,10 +76,10 @@ func (c *Client) attemptOnce(exec *Execution, op Operation, call callFunc) (resp
 		if httpResp != nil && httpResp.Body != nil {
 			_ = httpResp.Body.Close()
 		}
-		return nil, doer.sent, &TransportError{Operation: op, Err: err}
+		return nil, doer.sent, &TransportError{Operation: op, Err: c.red().err(err)}
 	}
 	defer func() { _ = httpResp.Body.Close() }()
-	resp, err = judge(op, httpResp)
+	resp, err = judge(op, httpResp, c.red())
 	return resp, true, err
 }
 
@@ -87,24 +87,24 @@ func (c *Client) attemptOnce(exec *Execution, op Operation, call callFunc) (resp
 // limit plus one byte and classifies it. Size comes first, for any status;
 // then a 3xx is a redirect; then the status decides between a success and a
 // *Problem.
-func judge(op Operation, httpResp *http.Response) (*response, error) {
+func judge(op Operation, httpResp *http.Response, red redactor) (*response, error) {
 	limit := op.ResponseLimit()
-	requestID := httpResp.Header.Get(requestIDHeader)
+	requestID := red.str(httpResp.Header.Get(requestIDHeader))
 	body, readErr := io.ReadAll(io.LimitReader(httpResp.Body, limit+1))
 	if int64(len(body)) > limit {
 		return nil, &BodyTooLargeError{Operation: op, Status: httpResp.StatusCode, RequestID: requestID, Limit: limit}
 	}
 	if readErr != nil {
-		return nil, &TransportError{Operation: op, ResponseReceived: true, Status: httpResp.StatusCode, RequestID: requestID, Err: readErr}
+		return nil, &TransportError{Operation: op, ResponseReceived: true, Status: httpResp.StatusCode, RequestID: requestID, Err: red.err(readErr)}
 	}
 	status := httpResp.StatusCode
 	switch {
 	case status >= 300 && status < 400:
-		return nil, &RedirectError{Operation: op, Status: status, RequestID: requestID, Location: httpResp.Header.Get("Location")}
+		return nil, &RedirectError{Operation: op, Status: status, RequestID: requestID, Location: red.str(httpResp.Header.Get("Location"))}
 	case status >= 200 && status < 300:
 		return &response{status: status, requestID: requestID, body: body}, nil
 	default:
-		return nil, newProblem(op, httpResp, requestID, body)
+		return nil, newProblem(op, httpResp, requestID, body, red)
 	}
 }
 
@@ -163,12 +163,12 @@ func run[T any](c *Client, exec *Execution, op Operation, call callFunc, validat
 		return res, nil
 	}
 	if err := json.Unmarshal(resp.body, &res.Value); err != nil {
-		return nil, &DecodeError{Operation: op, Status: resp.status, RequestID: resp.requestID, Err: err, raw: resp.body}
+		return nil, &DecodeError{Operation: op, Status: resp.status, RequestID: resp.requestID, Err: c.red().err(err), raw: resp.body}
 	}
 	if validate != nil {
 		unsupported, err := validate(resp.body, &res.Value)
 		if err != nil {
-			return nil, &DecodeError{Operation: op, Status: resp.status, RequestID: resp.requestID, Err: err, raw: resp.body}
+			return nil, &DecodeError{Operation: op, Status: resp.status, RequestID: resp.requestID, Err: c.red().err(err), raw: resp.body}
 		}
 		res.Unsupported = unsupported
 	}

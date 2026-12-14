@@ -144,6 +144,9 @@ func newClient(base, key, userAgent string, transport http.RoundTripper) *Client
 	}
 }
 
+// red returns the redactor for the client's key.
+func (c *Client) red() redactor { return redactor(c.key) }
+
 // BaseURL returns the URL the spec's paths are resolved against: the
 // deployment URL with /api/v1/ appended once, ending in a slash.
 func (c *Client) BaseURL() string { return c.base }

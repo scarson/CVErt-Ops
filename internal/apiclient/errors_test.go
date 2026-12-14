@@ -3,6 +3,7 @@
 package apiclient_test
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -106,5 +107,106 @@ func TestAttemptRefusedErrorUnwraps(t *testing.T) {
 	err := &apiclient.AttemptRefusedError{Operation: apiclient.OpWhoami, Err: cause}
 	if !errors.Is(err, cause) || !strings.Contains(err.Error(), "lane closed") || !strings.Contains(err.Error(), "whoami") {
 		t.Fatalf("AttemptRefusedError = %v", err)
+	}
+}
+
+// keyEchoErrors returns one error of each kind whose source text holds the
+// configured key: a transport error, a redirect Location, a request ID, a
+// header, and every decoded problem field.
+func keyEchoErrors(t *testing.T) map[string]error {
+	t.Helper()
+	answer := func(respond roundTripFunc) error {
+		c := inProcessClient(t, respond)
+		_, err := c.Whoami(exec(t))
+		if err == nil {
+			t.Fatal("whoami succeeded, want an error")
+		}
+		return err
+	}
+	problemBody := `{"type":"urn:x:` + testKey + `","title":"title ` + testKey + `","detail":"detail ` + testKey +
+		`","errors":[{"location":"body.` + testKey + `","message":"message ` + testKey + `"}]}`
+	return map[string]error{
+		"transport": answer(func(*http.Request) (*http.Response, error) {
+			return nil, errors.New("dial failed; Authorization: Bearer " + testKey)
+		}),
+		"redirect": answer(func(r *http.Request) (*http.Response, error) {
+			resp := textResponse(r, http.StatusFound, "", "")
+			resp.Header.Set("Location", "https://elsewhere.example/?k="+testKey)
+			resp.Header.Set("X-Request-Id", "req-"+testKey)
+			return resp, nil
+		}),
+		"too large": answer(func(r *http.Request) (*http.Response, error) {
+			resp := sizedResponse(r, http.StatusOK, "", apiclient.MaxResponseBytes+1, nil)
+			resp.Header.Set("X-Request-Id", "req-"+testKey)
+			return resp, nil
+		}),
+		"problem": answer(func(r *http.Request) (*http.Response, error) {
+			resp := textResponse(r, http.StatusBadRequest, "application/problem+json", problemBody)
+			resp.Header.Set("X-Request-Id", "req-"+testKey)
+			resp.Header.Set("X-Echo", testKey)
+			return resp, nil
+		}),
+		"refused": func() error {
+			c := inProcessClient(t, roundTripFunc(nil))
+			p := apiclient.Policy{BeforeAttempt: func(context.Context, apiclient.Operation) (func(), error) {
+				return nil, errors.New("lane refused key " + testKey)
+			}}
+			_, err := c.Whoami(apiclient.NewExecution(t.Context(), p))
+			return err
+		}(),
+	}
+}
+
+func TestKeyRedactedFromEveryErrorForm(t *testing.T) {
+	for kind, err := range keyEchoErrors(t) {
+		forms := []error{err, fmt.Errorf("outer: %w", err), fmt.Errorf("outer: %w", fmt.Errorf("middle: %w", err))}
+		if inner := errors.Unwrap(err); inner != nil {
+			forms = append(forms, inner)
+		}
+		for _, v := range forms {
+			if containsKey(v.Error()) {
+				t.Errorf("%s: Error() shows the key: %s", kind, v.Error())
+			}
+			for _, verb := range []string{"%v", "%+v", "%#v", "%s", "%q"} {
+				if out := fmt.Sprintf(verb, v); containsKey(out) {
+					t.Errorf("%s: %s shows the key: %s", kind, verb, out)
+				}
+			}
+			if raw, jerr := json.Marshal(v); jerr == nil && containsKey(string(raw)) {
+				t.Errorf("%s: JSON shows the key: %s", kind, raw)
+			}
+		}
+		if s, ok := err.(fmt.Stringer); ok && containsKey(s.String()) {
+			t.Errorf("%s: String() shows the key", kind)
+		}
+		if g, ok := err.(fmt.GoStringer); ok && containsKey(g.GoString()) {
+			t.Errorf("%s: GoString() shows the key", kind)
+		}
+	}
+}
+
+func TestKeyRedactedFromProblemFieldsButKeptInRawBody(t *testing.T) {
+	var p *apiclient.Problem
+	if !errors.As(keyEchoErrors(t)["problem"], &p) {
+		t.Fatal("no problem")
+	}
+	fields := []string{p.Type, p.Title, p.Detail, p.RequestID, p.Errors[0].Location, p.Errors[0].Message}
+	for _, vs := range p.Header {
+		fields = append(fields, vs...)
+	}
+	for _, f := range fields {
+		if containsKey(f) {
+			t.Errorf("a problem field shows the key: %q", f)
+		}
+	}
+	if p.Detail != "detail [REDACTED]" {
+		t.Errorf("Detail = %q, want the key replaced and the rest kept", p.Detail)
+	}
+	if !containsKey(string(p.RawBody())) {
+		t.Error("RawBody lost the bytes as received")
+	}
+	var re *apiclient.RedirectError
+	if !errors.As(keyEchoErrors(t)["redirect"], &re) || containsKey(re.Location) || containsKey(re.RequestID) {
+		t.Errorf("redirect fields show the key: %+v", re)
 	}
 }

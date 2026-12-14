@@ -1,8 +1,9 @@
 // ABOUTME: The client's own error types: transport failure, body over the limit, refused redirect, undecodable body,
-// ABOUTME: a refused attempt and a locally refused input. None is a *Problem, and none shows a key or a raw body.
+// ABOUTME: a refused attempt and a locally refused input. None is a *Problem; their text never shows a key or raw body.
 package apiclient
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -31,6 +32,20 @@ func (e *TransportError) Error() string {
 }
 
 func (e *TransportError) Unwrap() error { return e.Err }
+
+// GoString shows the error's fields with the underlying error as its redacted text.
+func (e *TransportError) GoString() string {
+	return fmt.Sprintf("&apiclient.TransportError{Operation: %q, ResponseReceived: %v, Status: %d, RequestID: %q, Err: %q}",
+		e.Operation, e.ResponseReceived, e.Status, e.RequestID, errorText(e.Err))
+}
+
+// Format shows the redacted error text, or GoString for %#v.
+func (e *TransportError) Format(f fmt.State, verb rune) { formatError(f, verb, e.Error(), e.GoString()) }
+
+// MarshalJSON encodes the error's facts and redacted text.
+func (e *TransportError) MarshalJSON() ([]byte, error) {
+	return json.Marshal(errorJSON{Kind: "transport", Operation: e.Operation, Status: e.Status, RequestID: e.RequestID, Message: e.Error()})
+}
 
 // transientErrnos are the socket errors that mean a connection was refused,
 // reset or aborted, which a second attempt can get past. The last three are the
@@ -83,6 +98,20 @@ func (e *BodyTooLargeError) Error() string {
 		e.Operation, e.Status, e.Limit, requestIDText(e.RequestID))
 }
 
+// GoString shows the error's fields.
+func (e *BodyTooLargeError) GoString() string {
+	return fmt.Sprintf("&apiclient.BodyTooLargeError{Operation: %q, Status: %d, RequestID: %q, Limit: %d}",
+		e.Operation, e.Status, e.RequestID, e.Limit)
+}
+
+// Format shows the error text, or GoString for %#v.
+func (e *BodyTooLargeError) Format(f fmt.State, verb rune) { formatError(f, verb, e.Error(), e.GoString()) }
+
+// MarshalJSON encodes the error's facts and text.
+func (e *BodyTooLargeError) MarshalJSON() ([]byte, error) {
+	return json.Marshal(errorJSON{Kind: "body_too_large", Operation: e.Operation, Status: e.Status, RequestID: e.RequestID, Message: e.Error()})
+}
+
 // RedirectError is a 3xx response. Redirects are never followed, so the key
 // is never sent to another location. It is neither a success nor a *Problem.
 type RedirectError struct {
@@ -95,6 +124,20 @@ type RedirectError struct {
 func (e *RedirectError) Error() string {
 	return fmt.Sprintf("apiclient: %s: the server answered HTTP %d, a redirect to %q, which the client does not follow (request %s)",
 		e.Operation, e.Status, e.Location, requestIDText(e.RequestID))
+}
+
+// GoString shows the error's fields.
+func (e *RedirectError) GoString() string {
+	return fmt.Sprintf("&apiclient.RedirectError{Operation: %q, Status: %d, RequestID: %q, Location: %q}",
+		e.Operation, e.Status, e.RequestID, e.Location)
+}
+
+// Format shows the error text, or GoString for %#v.
+func (e *RedirectError) Format(f fmt.State, verb rune) { formatError(f, verb, e.Error(), e.GoString()) }
+
+// MarshalJSON encodes the error's facts and text.
+func (e *RedirectError) MarshalJSON() ([]byte, error) {
+	return json.Marshal(errorJSON{Kind: "redirect", Operation: e.Operation, Status: e.Status, RequestID: e.RequestID, Message: e.Error()})
 }
 
 // DecodeError is a success response whose body does not decode into the
@@ -123,6 +166,14 @@ func (e *DecodeError) GoString() string {
 		e.Operation, e.Status, e.RequestID, errorText(e.Err))
 }
 
+// Format shows the error text, or GoString for %#v; never the raw body.
+func (e *DecodeError) Format(f fmt.State, verb rune) { formatError(f, verb, e.Error(), e.GoString()) }
+
+// MarshalJSON encodes the error's facts and text, without the raw body.
+func (e *DecodeError) MarshalJSON() ([]byte, error) {
+	return json.Marshal(errorJSON{Kind: "undecodable", Operation: e.Operation, Status: e.Status, RequestID: e.RequestID, Message: e.Error()})
+}
+
 // InputError is an input the client refuses before sending anything, such as
 // a nil replace list or an empty check.
 type InputError struct {
@@ -148,6 +199,21 @@ func (e *AttemptRefusedError) Error() string {
 }
 
 func (e *AttemptRefusedError) Unwrap() error { return e.Err }
+
+// GoString shows the error's fields with the hook's error as its redacted text.
+func (e *AttemptRefusedError) GoString() string {
+	return fmt.Sprintf("&apiclient.AttemptRefusedError{Operation: %q, Err: %q}", e.Operation, errorText(e.Err))
+}
+
+// Format shows the redacted error text, or GoString for %#v.
+func (e *AttemptRefusedError) Format(f fmt.State, verb rune) {
+	formatError(f, verb, e.Error(), e.GoString())
+}
+
+// MarshalJSON encodes the operation and the redacted text.
+func (e *AttemptRefusedError) MarshalJSON() ([]byte, error) {
+	return json.Marshal(errorJSON{Kind: "attempt_refused", Operation: e.Operation, Message: e.Error()})
+}
 
 func requestIDText(id string) string {
 	if id == "" {

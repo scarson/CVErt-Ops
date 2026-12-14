@@ -265,7 +265,7 @@ func (r *checkRunner) leave(idx []int, cause error) {
 // *DecodeError that stops the run.
 func (r *checkRunner) accept(idx []int, resp *response) error {
 	invalid := func(err error) error {
-		return &DecodeError{Operation: OpCheckComponents, Status: resp.status, RequestID: resp.requestID, Err: err, raw: resp.body}
+		return &DecodeError{Operation: OpCheckComponents, Status: resp.status, RequestID: resp.requestID, Err: r.c.red().err(err), raw: resp.body}
 	}
 	var batch gen.CheckResults
 	if err := json.Unmarshal(resp.body, &batch); err != nil {

@@ -143,12 +143,14 @@ func (p Problem) MarshalJSON() ([]byte, error) {
 }
 
 // newProblem builds the Problem of an error response from its status, headers
-// and raw body. The body is decoded only when the content type is JSON.
-func newProblem(op Operation, resp *http.Response, requestID string, body []byte) *Problem {
+// and raw body. The body is decoded only when the content type is JSON. Every
+// text field and header value has the key removed; RawBody keeps the bytes as
+// received.
+func newProblem(op Operation, resp *http.Response, requestID string, body []byte, red redactor) *Problem {
 	p := &Problem{
 		Operation: op,
 		Status:    resp.StatusCode,
-		Header:    resp.Header.Clone(),
+		Header:    red.header(resp.Header),
 		RequestID: requestID,
 		raw:       body,
 	}
@@ -160,12 +162,12 @@ func newProblem(op Operation, resp *http.Response, requestID string, body []byte
 	if err := json.Unmarshal(body, &m); err != nil {
 		return p
 	}
-	p.Type = deref(m.Type)
-	p.Title = deref(m.Title)
-	p.Detail = deref(m.Detail)
+	p.Type = red.str(deref(m.Type))
+	p.Title = red.str(deref(m.Title))
+	p.Detail = red.str(deref(m.Detail))
 	if m.Errors != nil {
 		for _, e := range *m.Errors {
-			p.Errors = append(p.Errors, ProblemError{Location: deref(e.Location), Message: deref(e.Message)})
+			p.Errors = append(p.Errors, ProblemError{Location: red.str(deref(e.Location)), Message: red.str(deref(e.Message))})
 		}
 	}
 	return p

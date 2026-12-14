@@ -171,8 +171,9 @@ func sharedCluster(t *testing.T) *cluster {
 }
 
 // cloneDB creates a database from template on c, opens the superuser and
-// app-role pools on it, and registers its cleanup: pools closed, then the
-// database dropped WITH (FORCE).
+// app-role pools and stores on it, and registers its cleanup: both stores'
+// *sql.DB handles closed, the app-role pool, then the superuser pool closed,
+// then the database dropped WITH (FORCE).
 func cloneDB(t *testing.T, c *cluster, template string) *TestDB {
 	t.Helper()
 	ctx := context.Background()
@@ -214,9 +215,23 @@ func cloneDB(t *testing.T, c *cluster, template string) *TestDB {
 	}
 	t.Cleanup(appPool.Close)
 
+	// store.New opens a *sql.DB over each pool, which closing the pool does not
+	// close; each keeps a connection-opener goroutine until Close. Registered
+	// after the pool cleanups, so the whole cleanup runs: both handles, the
+	// app-role pool, the superuser pool, then the database drop.
+	superStore, appStore := store.New(pool), store.New(appPool)
+	t.Cleanup(func() {
+		if err := superStore.DB().Close(); err != nil {
+			t.Errorf("close superuser database handle: %v", err)
+		}
+		if err := appStore.DB().Close(); err != nil {
+			t.Errorf("close app-role database handle: %v", err)
+		}
+	})
+
 	return &TestDB{
-		Store:    store.New(pool),
-		AppStore: store.New(appPool),
+		Store:    superStore,
+		AppStore: appStore,
 		URL:      dbURL.String(),
 		AppURL:   appURL.String(),
 	}

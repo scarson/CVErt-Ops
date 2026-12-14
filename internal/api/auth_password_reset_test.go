@@ -20,18 +20,21 @@ import (
 	"github.com/scarson/cvert-ops/internal/testutil"
 )
 
-// newPasswordResetServer creates a Server + httptest.Server for password reset tests.
+// newPasswordResetServer creates a Server + httptest.Server for password reset
+// tests. It sends its mail to the test binary's shared SMTP sink; each test reads
+// its own mailbox (newMailbox).
 func newPasswordResetServer(t *testing.T) (*testutil.TestDB, *httptest.Server) {
 	t.Helper()
 	db := testutil.NewTestDB(t)
+	smtp := testutil.SharedSMTP(t)
 	cfg := &config.Config{ //nolint:exhaustruct // test: only relevant fields set
 		JWTSecret:               "resettest-secret-key",
 		RegistrationMode:        "open",
 		Argon2MaxConcurrent:     5,
 		PasswordResetTokenTTL:   1 * time.Hour,
 		PasswordResetMaxPerHour: 3,
-		SMTPHost:                "localhost",
-		SMTPPort:                1025,
+		SMTPHost:                smtp.Host,
+		SMTPPort:                smtp.Port,
 		SMTPFrom:                "test@example.com",
 		ExternalURL:             "http://localhost:8080",
 	}
@@ -50,11 +53,14 @@ func TestForgotPassword_ExistingUser(t *testing.T) {
 	db, ts := newPasswordResetServer(t)
 	ctx := context.Background()
 
+	mbx := newMailbox(t)
+
 	// Register a user.
-	doRegister(t, ctx, ts, "reset-exist@example.com", "test-password-1234")
+	doRegister(t, ctx, ts, mbx.Address, "test-password-1234")
+	registered := wantMail(t, mbx, verifySubject)
 
 	// Request password reset.
-	body := `{"email":"reset-exist@example.com"}`
+	body := fmt.Sprintf(`{"email":%q}`, mbx.Address)
 	req, _ := http.NewRequestWithContext(ctx, http.MethodPost, ts.URL+"/api/v1/auth/forgot-password", bytes.NewBufferString(body))
 	req.Header.Set("Content-Type", "application/json")
 	resp, err := ts.Client().Do(req) //nolint:gosec // G704 false positive: ts.URL is httptest.Server
@@ -68,7 +74,7 @@ func TestForgotPassword_ExistingUser(t *testing.T) {
 	}
 
 	// Verify token was created in DB.
-	user, err := db.GetUserByEmail(ctx, "reset-exist@example.com")
+	user, err := db.GetUserByEmail(ctx, mbx.Address)
 	if err != nil || user == nil {
 		t.Fatalf("GetUserByEmail: %v", err)
 	}
@@ -79,15 +85,31 @@ func TestForgotPassword_ExistingUser(t *testing.T) {
 	if count != 1 {
 		t.Errorf("token count = %d, want 1", count)
 	}
+	// The reset email is sent in the background; wait for it.
+	resetID := requireNewID(t, registered, wantMail(t, mbx, verifySubject, resetSubject))
+
+	// Follow the emailed link as the user does: the reset page posts its token.
+	token := mailedToken(t, mbx, resetID, "http://localhost:8080/reset-password?token=")
+	resetResp := doResetPassword(t, ctx, ts, token, "mailed-link-password-123")
+	defer resetResp.Body.Close() //nolint:errcheck,gosec // G104
+	if resetResp.StatusCode != http.StatusOK {
+		t.Fatalf("reset with the emailed link's token: got %d, want 200", resetResp.StatusCode)
+	}
+	loginResp := doLogin(t, ctx, ts, mbx.Address, "mailed-link-password-123")
+	defer loginResp.Body.Close() //nolint:errcheck,gosec // G104
+	if loginResp.StatusCode != http.StatusOK {
+		t.Fatalf("login with the password set through the emailed link: got %d, want 200", loginResp.StatusCode)
+	}
 }
 
 func TestForgotPassword_NonexistentUser(t *testing.T) {
 	t.Parallel()
 	_, ts := newPasswordResetServer(t)
 	ctx := context.Background()
+	mbx := newMailbox(t) // an address with no user
 
 	// Request reset for nonexistent email — should still return 200.
-	body := `{"email":"nobody@example.com"}`
+	body := fmt.Sprintf(`{"email":%q}`, mbx.Address)
 	req, _ := http.NewRequestWithContext(ctx, http.MethodPost, ts.URL+"/api/v1/auth/forgot-password", bytes.NewBufferString(body))
 	req.Header.Set("Content-Type", "application/json")
 	resp, err := ts.Client().Do(req) //nolint:gosec // G704 false positive
@@ -99,6 +121,8 @@ func TestForgotPassword_NonexistentUser(t *testing.T) {
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("got %d, want 200 (no enumeration)", resp.StatusCode)
 	}
+	// An unknown address gets no email: the handler returns before sending.
+	wantMail(t, mbx)
 }
 
 func TestForgotPassword_RateLimit(t *testing.T) {
@@ -106,15 +130,17 @@ func TestForgotPassword_RateLimit(t *testing.T) {
 	db, ts := newPasswordResetServer(t)
 	ctx := context.Background()
 
-	doRegister(t, ctx, ts, "ratelimit@example.com", "test-password-1234")
-	user, err := db.GetUserByEmail(ctx, "ratelimit@example.com")
+	mbx := newMailbox(t)
+	doRegister(t, ctx, ts, mbx.Address, "test-password-1234")
+	user, err := db.GetUserByEmail(ctx, mbx.Address)
 	if err != nil {
 		t.Fatalf("setup: GetUserByEmail: %v", err)
 	}
+	wantMail(t, mbx, verifySubject)
 
 	// Send 3 requests (max per hour).
 	for i := range 3 {
-		body := `{"email":"ratelimit@example.com"}`
+		body := fmt.Sprintf(`{"email":%q}`, mbx.Address)
 		req, _ := http.NewRequestWithContext(ctx, http.MethodPost, ts.URL+"/api/v1/auth/forgot-password", bytes.NewBufferString(body))
 		req.Header.Set("Content-Type", "application/json")
 		resp, err := ts.Client().Do(req) //nolint:gosec // G704 false positive
@@ -126,9 +152,11 @@ func TestForgotPassword_RateLimit(t *testing.T) {
 			t.Fatalf("request %d: got %d, want 200", i, resp.StatusCode)
 		}
 	}
+	// The three accepted requests each send a reset email in the background.
+	delivered := wantMail(t, mbx, verifySubject, resetSubject, resetSubject, resetSubject)
 
 	// 4th request: still returns 200 (anti-enumeration), but no new token is created.
-	body := `{"email":"ratelimit@example.com"}`
+	body := fmt.Sprintf(`{"email":%q}`, mbx.Address)
 	req, _ := http.NewRequestWithContext(ctx, http.MethodPost, ts.URL+"/api/v1/auth/forgot-password", bytes.NewBufferString(body))
 	req.Header.Set("Content-Type", "application/json")
 	resp, err := ts.Client().Do(req) //nolint:gosec // G704 false positive
@@ -149,6 +177,8 @@ func TestForgotPassword_RateLimit(t *testing.T) {
 	if count != 3 {
 		t.Errorf("token count = %d, want 3 (4th request should be silently dropped)", count)
 	}
+	// The dropped request sends nothing: a snapshot still holds the same four.
+	requireSameIDs(t, delivered, mbx.ListMessages(t))
 }
 
 func TestResetPassword_ValidToken(t *testing.T) {
@@ -156,10 +186,12 @@ func TestResetPassword_ValidToken(t *testing.T) {
 	db, ts := newPasswordResetServer(t)
 	ctx := context.Background()
 
-	doRegister(t, ctx, ts, "valid-reset@example.com", "test-password-1234")
+	mbx := newMailbox(t)
+	doRegister(t, ctx, ts, mbx.Address, "test-password-1234")
+	wantMail(t, mbx, verifySubject)
 
 	// Request password reset.
-	forgotBody := `{"email":"valid-reset@example.com"}`
+	forgotBody := fmt.Sprintf(`{"email":%q}`, mbx.Address)
 	req, _ := http.NewRequestWithContext(ctx, http.MethodPost, ts.URL+"/api/v1/auth/forgot-password", bytes.NewBufferString(forgotBody))
 	req.Header.Set("Content-Type", "application/json")
 	resp, err := ts.Client().Do(req) //nolint:gosec // G704 false positive
@@ -167,9 +199,11 @@ func TestResetPassword_ValidToken(t *testing.T) {
 		t.Fatalf("forgot request: %v", err)
 	}
 	resp.Body.Close() //nolint:errcheck,gosec // G104
+	// The reset email is sent in the background; wait for it.
+	wantMail(t, mbx, verifySubject, resetSubject)
 
 	// Extract the token from DB (in a real scenario, user gets it via email).
-	user, err := db.GetUserByEmail(ctx, "valid-reset@example.com")
+	user, err := db.GetUserByEmail(ctx, mbx.Address)
 	if err != nil {
 		t.Fatalf("setup: GetUserByEmail: %v", err)
 	}
@@ -204,7 +238,7 @@ func TestResetPassword_ValidToken(t *testing.T) {
 	}
 
 	// Verify: login with old password should fail, new password should succeed.
-	loginResp := doLogin(t, ctx, ts, "valid-reset@example.com", "brand-new-password-123")
+	loginResp := doLogin(t, ctx, ts, mbx.Address, "brand-new-password-123")
 	defer loginResp.Body.Close() //nolint:errcheck,gosec
 	if loginResp.StatusCode != http.StatusOK {
 		t.Fatalf("login with new password: got %d, want 200", loginResp.StatusCode)
@@ -216,9 +250,11 @@ func TestResetPassword_ExpiredToken(t *testing.T) {
 	db, ts := newPasswordResetServer(t)
 	ctx := context.Background()
 
-	doRegister(t, ctx, ts, "expired-reset@example.com", "test-password-1234")
+	mbx := newMailbox(t)
+	doRegister(t, ctx, ts, mbx.Address, "test-password-1234")
+	wantMail(t, mbx, verifySubject)
 
-	user, err := db.GetUserByEmail(ctx, "expired-reset@example.com")
+	user, err := db.GetUserByEmail(ctx, mbx.Address)
 	if err != nil {
 		t.Fatalf("setup: GetUserByEmail: %v", err)
 	}
@@ -250,8 +286,10 @@ func TestResetPassword_UsedToken(t *testing.T) {
 	db, ts := newPasswordResetServer(t)
 	ctx := context.Background()
 
-	doRegister(t, ctx, ts, "used-reset@example.com", "test-password-1234")
-	user, err := db.GetUserByEmail(ctx, "used-reset@example.com")
+	mbx := newMailbox(t)
+	doRegister(t, ctx, ts, mbx.Address, "test-password-1234")
+	wantMail(t, mbx, verifySubject)
+	user, err := db.GetUserByEmail(ctx, mbx.Address)
 	if err != nil {
 		t.Fatalf("setup: GetUserByEmail: %v", err)
 	}
@@ -315,8 +353,10 @@ func TestResetPassword_WeakPassword(t *testing.T) {
 	db, ts := newPasswordResetServer(t)
 	ctx := context.Background()
 
-	doRegister(t, ctx, ts, "weak-pw@example.com", "test-password-1234")
-	user, err := db.GetUserByEmail(ctx, "weak-pw@example.com")
+	mbx := newMailbox(t)
+	doRegister(t, ctx, ts, mbx.Address, "test-password-1234")
+	wantMail(t, mbx, verifySubject)
+	user, err := db.GetUserByEmail(ctx, mbx.Address)
 	if err != nil {
 		t.Fatalf("setup: GetUserByEmail: %v", err)
 	}
@@ -350,8 +390,10 @@ func TestResetPassword_ConcurrentUse(t *testing.T) {
 	ctx := context.Background()
 
 	// Register a user.
-	doRegister(t, ctx, ts, "concurrent-reset@example.com", "test-password-1234")
-	user, err := db.GetUserByEmail(ctx, "concurrent-reset@example.com")
+	mbx := newMailbox(t)
+	doRegister(t, ctx, ts, mbx.Address, "test-password-1234")
+	wantMail(t, mbx, verifySubject)
+	user, err := db.GetUserByEmail(ctx, mbx.Address)
 	if err != nil || user == nil {
 		t.Fatalf("GetUserByEmail: %v", err)
 	}
@@ -402,18 +444,20 @@ func TestResetPassword_ConcurrentUse(t *testing.T) {
 }
 
 // newPasswordResetMFAServer creates a Server + httptest.Server with MFA config
-// for testing MFA gating in the password reset flow.
+// for testing MFA gating in the password reset flow. It sends its mail to the
+// test binary's shared SMTP sink.
 func newPasswordResetMFAServer(t *testing.T) (*testutil.TestDB, *Server, *httptest.Server) {
 	t.Helper()
 	db := testutil.NewTestDB(t)
+	smtp := testutil.SharedSMTP(t)
 	cfg := &config.Config{ //nolint:exhaustruct,gosec // test: only relevant fields; G101 false positive on test secret
 		JWTSecret:               "resetmfa-test-secret-32-bytes!!",
 		RegistrationMode:        "open",
 		Argon2MaxConcurrent:     5,
 		PasswordResetTokenTTL:   1 * time.Hour,
 		PasswordResetMaxPerHour: 3,
-		SMTPHost:                "localhost",
-		SMTPPort:                1025,
+		SMTPHost:                smtp.Host,
+		SMTPPort:                smtp.Port,
 		SMTPFrom:                "test@example.com",
 		ExternalURL:             "http://localhost:8080",
 		MFAPendingTokenTTL:      5 * time.Minute,
@@ -466,7 +510,9 @@ func TestResetPassword_WithMFAEnrolled_ReturnsPendingToken(t *testing.T) {
 	ctx := context.Background()
 
 	// Register user and enroll TOTP.
-	reg := doRegister(t, ctx, ts, "resetmfa@example.com", "test-password-1234")
+	mbx := newMailbox(t)
+	reg := doRegister(t, ctx, ts, mbx.Address, "test-password-1234")
+	wantMail(t, mbx, verifySubject)
 	userID, err := uuid.Parse(reg.UserID)
 	if err != nil {
 		t.Fatalf("parse user ID: %v", err)
@@ -517,15 +563,17 @@ func TestResetPassword_NoMFA_Mandated_ReturnsPendingToken(t *testing.T) {
 	db := testutil.NewTestDB(t)
 	ctx := context.Background()
 
-	// Create server with site-wide MFA mandate for site admins.
+	// Create server with site-wide MFA mandate for site admins. It sends its
+	// mail to the test binary's shared SMTP sink.
+	smtp := testutil.SharedSMTP(t)
 	cfg := &config.Config{ //nolint:exhaustruct // test: only relevant fields set
 		JWTSecret:               "resetmfa-mandate-secret-32bytes",
 		RegistrationMode:        "open",
 		Argon2MaxConcurrent:     5,
 		PasswordResetTokenTTL:   1 * time.Hour,
 		PasswordResetMaxPerHour: 3,
-		SMTPHost:                "localhost",
-		SMTPPort:                1025,
+		SMTPHost:                smtp.Host,
+		SMTPPort:                smtp.Port,
 		SMTPFrom:                "test@example.com",
 		ExternalURL:             "http://localhost:8080",
 		MFAPendingTokenTTL:      5 * time.Minute,
@@ -541,7 +589,9 @@ func TestResetPassword_NoMFA_Mandated_ReturnsPendingToken(t *testing.T) {
 	t.Cleanup(srv.Close)
 
 	// Register user — first user becomes site admin.
-	reg := doRegister(t, ctx, ts, "mandatemfa@example.com", "test-password-1234")
+	mbx := newMailbox(t)
+	reg := doRegister(t, ctx, ts, mbx.Address, "test-password-1234")
+	wantMail(t, mbx, verifySubject)
 	userID, err := uuid.Parse(reg.UserID)
 	if err != nil {
 		t.Fatalf("parse user ID: %v", err)
@@ -585,7 +635,9 @@ func TestResetPassword_NoMFA_NotRequired_ReturnsEmpty(t *testing.T) {
 	ctx := context.Background()
 
 	// Register user (no MFA enrolled, no mandate).
-	reg := doRegister(t, ctx, ts, "nomfa-reset@example.com", "test-password-1234")
+	mbx := newMailbox(t)
+	reg := doRegister(t, ctx, ts, mbx.Address, "test-password-1234")
+	wantMail(t, mbx, verifySubject)
 	userID, err := uuid.Parse(reg.UserID)
 	if err != nil {
 		t.Fatalf("parse user ID: %v", err)

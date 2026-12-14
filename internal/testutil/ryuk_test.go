@@ -5,13 +5,19 @@ package testutil_test
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"os"
 	"os/exec"
 	"strings"
 	"testing"
 	"time"
 
+	cerrdefs "github.com/containerd/errdefs"
+	"github.com/google/uuid"
 	"github.com/moby/moby/client"
+	"github.com/testcontainers/testcontainers-go"
+
+	"github.com/scarson/cvert-ops/internal/testutil"
 )
 
 // TestRyuk_ReapsOrphanedContainers verifies that when a test process exits
@@ -23,7 +29,12 @@ import (
 //  2. Run the binary — capture the container ID from stdout
 //  3. Wait up to 30s for Docker to report the container as removed
 //  4. Assert the container no longer exists
+//
+// It runs in parallel with the package's other tests: the helper's container
+// carries no owner labels, so no orphan sweep removes it, and the test shares
+// no package state.
 func TestRyuk_ReapsOrphanedContainers(t *testing.T) {
+	t.Parallel()
 	if os.Getenv("TESTCONTAINERS_RYUK_DISABLED") == "true" {
 		t.Skip("Ryuk is disabled via TESTCONTAINERS_RYUK_DISABLED env var")
 	}
@@ -45,6 +56,12 @@ func TestRyuk_ReapsOrphanedContainers(t *testing.T) {
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
 	cmd.Dir = findProjectRoot(t)
+	// The helper gets its own Ryuk session. With TESTCONTAINERS_SESSION_ID or
+	// a session.id property set, it would otherwise join this binary's
+	// session, and Ryuk, which reaps only when every client of a session has
+	// disconnected, would wait for the shared Postgres container's connection,
+	// which lasts until the package's tests end.
+	cmd.Env = append(os.Environ(), "TESTCONTAINERS_SESSION_ID="+uuid.NewString())
 
 	// The helper exits non-zero on purpose — we expect an error.
 	err := cmd.Run()
@@ -58,42 +75,69 @@ func TestRyuk_ReapsOrphanedContainers(t *testing.T) {
 	}
 	t.Logf("crash helper started container %s and exited", containerID)
 
-	// Connect to Docker and poll until the container is gone.
-	cli, err := client.New(client.FromEnv)
+	// Connect to Docker and poll until the container is gone. The client
+	// resolves the daemon as testcontainers does in the helper (tc.host before
+	// DOCKER_HOST), so a not-found answer comes from the daemon that ran the
+	// container, not from another one.
+	cli, err := testcontainers.NewDockerClientWithOpts(ctx)
 	if err != nil {
 		t.Fatalf("docker client: %v", err)
 	}
-	defer cli.Close()
+	defer cli.Close() //nolint:errcheck
+
+	// Each daemon call is bounded: the client sets no request timeout, so an
+	// unresponsive daemon would otherwise hold the test past its deadline.
+	inspect := func() (client.ContainerInspectResult, error) {
+		callCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+		defer cancel()
+		return cli.ContainerInspect(callCtx, containerID, client.ContainerInspectOptions{})
+	}
+	// removeOrphan force-removes the container with a fresh context and
+	// describes any failure other than not-found, for the failure message.
+	removeOrphan := func() string {
+		callCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		_, err := cli.ContainerRemove(callCtx, containerID, client.ContainerRemoveOptions{Force: true})
+		if err != nil && !cerrdefs.IsNotFound(err) {
+			return fmt.Sprintf("\nForced removal also failed, so the container may still exist: %v", err)
+		}
+		return ""
+	}
 
 	start := time.Now()
 	deadline := start.Add(30 * time.Second)
 	for time.Now().Before(deadline) {
-		info, inspectErr := cli.ContainerInspect(ctx, containerID, client.ContainerInspectOptions{})
-		if inspectErr != nil {
-			// Container not found — Ryuk reaped it successfully.
+		info, inspectErr := inspect()
+		absent, err := testutil.ContainerAbsent(inspectErr)
+		switch {
+		case absent:
 			t.Logf("container %s reaped by Ryuk after %s", containerID, time.Since(start).Round(time.Second))
 			return
-		}
-		// State is a pointer and may be nil in the inspect response.
-		if info.Container.State != nil && !info.Container.State.Running {
+		case err != nil:
+			// Not a not-found error, so it says nothing about removal: keep polling.
+			t.Logf("inspect container %s: %v; polling again", containerID, err)
+		case info.Container.State != nil && !info.Container.State.Running:
+			// State is a pointer and may be nil in the inspect response.
 			t.Logf("container %s stopped, waiting for removal...", containerID)
 		}
 		time.Sleep(1 * time.Second)
 	}
 
 	// Last check — maybe it was removed right at the deadline.
-	_, inspectErr := cli.ContainerInspect(ctx, containerID, client.ContainerInspectOptions{})
-	if inspectErr != nil {
+	_, inspectErr := inspect()
+	absent, err := testutil.ContainerAbsent(inspectErr)
+	if absent {
 		t.Logf("container %s reaped by Ryuk (at deadline)", containerID)
 		return
 	}
+	if err != nil {
+		t.Fatalf("inspect container %s at the deadline: %v; cannot tell whether Ryuk reaped it%s", containerID, err, removeOrphan())
+	}
 
 	// Clean up the orphan ourselves, then fail.
-	_, _ = cli.ContainerStop(ctx, containerID, client.ContainerStopOptions{})
-	_, _ = cli.ContainerRemove(ctx, containerID, client.ContainerRemoveOptions{Force: true})
 	t.Fatalf("Ryuk did NOT reap container %s within 30s — container was orphaned.\n"+
 		"Check that ryuk.disabled is not set in ~/.testcontainers.properties\n"+
-		"Crash helper stderr:\n%s", containerID, stderr.String())
+		"Crash helper stderr:\n%s%s", containerID, stderr.String(), removeOrphan())
 }
 
 // findProjectRoot walks up from CWD to find go.mod.

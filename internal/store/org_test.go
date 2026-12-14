@@ -53,7 +53,7 @@ func TestGetOrgMemberRole_NonMember(t *testing.T) {
 
 	org := s.MustCreateOrg(t, ctx, "OrgA")
 	user := s.MustCreateUser(t, ctx, "alice@example.com", "Alice", "", 0)
-	_ = s.CreateOrgMember(ctx, org.ID, user.ID, "member")
+	s.MustCreateOrgMember(t, ctx, org.ID, user.ID, "member")
 
 	// Different user — not a member.
 	stranger := s.MustCreateUser(t, ctx, "stranger@example.com", "Stranger", "", 0)
@@ -73,7 +73,7 @@ func TestGetOrgMemberRole_Member(t *testing.T) {
 
 	org := s.MustCreateOrg(t, ctx, "OrgB")
 	user := s.MustCreateUser(t, ctx, "bob@example.com", "Bob", "", 0)
-	_ = s.CreateOrgMember(ctx, org.ID, user.ID, "admin")
+	s.MustCreateOrgMember(t, ctx, org.ID, user.ID, "admin")
 
 	role, err := s.GetOrgMemberRole(ctx, org.ID, user.ID)
 	if err != nil {
@@ -96,8 +96,8 @@ func TestListOrgMembers_OnlyShowsOwnOrg(t *testing.T) {
 	org2 := s.MustCreateOrg(t, ctx, "Org2")
 	user1 := s.MustCreateUser(t, ctx, "u1@example.com", "U1", "", 0)
 	user2 := s.MustCreateUser(t, ctx, "u2@example.com", "U2", "", 0)
-	_ = s.CreateOrgMember(ctx, org1.ID, user1.ID, "owner")
-	_ = s.CreateOrgMember(ctx, org2.ID, user2.ID, "owner")
+	s.MustCreateOrgMember(t, ctx, org1.ID, user1.ID, "owner")
+	s.MustCreateOrgMember(t, ctx, org2.ID, user2.ID, "owner")
 
 	members, err := s.ListOrgMembers(ctx, org1.ID)
 	if err != nil {
@@ -120,8 +120,8 @@ func TestListUserOrgs_MultipleOrgs(t *testing.T) {
 	orgA := s.MustCreateOrg(t, ctx, "Alpha Corp")
 	orgB := s.MustCreateOrg(t, ctx, "Beta Corp")
 	user := s.MustCreateUser(t, ctx, "carol@example.com", "Carol", "", 0)
-	_ = s.CreateOrgMember(ctx, orgA.ID, user.ID, "member")
-	_ = s.CreateOrgMember(ctx, orgB.ID, user.ID, "admin")
+	s.MustCreateOrgMember(t, ctx, orgA.ID, user.ID, "member")
+	s.MustCreateOrgMember(t, ctx, orgB.ID, user.ID, "admin")
 
 	orgs, err := s.ListUserOrgs(ctx, user.ID)
 	if err != nil {
@@ -146,7 +146,7 @@ func TestUpdateAndRemoveOrgMember(t *testing.T) {
 
 	org := s.MustCreateOrg(t, ctx, "ChangeOrg")
 	user := s.MustCreateUser(t, ctx, "dave2@example.com", "Dave", "", 0)
-	_ = s.CreateOrgMember(ctx, org.ID, user.ID, "viewer")
+	s.MustCreateOrgMember(t, ctx, org.ID, user.ID, "viewer")
 
 	// Promote to admin.
 	if err := s.UpdateOrgMemberRole(ctx, org.ID, user.ID, "admin"); err != nil {
@@ -180,7 +180,7 @@ func TestCreateOrgInvitation_AcceptFlow(t *testing.T) {
 
 	org := s.MustCreateOrg(t, ctx, "InviteOrg")
 	admin := s.MustCreateUser(t, ctx, "admin@example.com", "Admin", "", 0)
-	_ = s.CreateOrgMember(ctx, org.ID, admin.ID, "admin")
+	s.MustCreateOrgMember(t, ctx, org.ID, admin.ID, "admin")
 
 	token := "abc123token"
 	expires := time.Now().Add(48 * time.Hour)
@@ -223,7 +223,7 @@ func TestListOrgInvitations_ExpiryFiltering(t *testing.T) {
 
 	org := s.MustCreateOrg(t, ctx, "FilterOrg")
 	admin := s.MustCreateUser(t, ctx, "admin2@example.com", "Admin2", "", 0)
-	_ = s.CreateOrgMember(ctx, org.ID, admin.ID, "admin")
+	s.MustCreateOrgMember(t, ctx, org.ID, admin.ID, "admin")
 
 	// Active invitation.
 	if _, err := s.CreateOrgInvitation(ctx, org.ID, "active@example.com", "member",
@@ -351,7 +351,7 @@ func TestAcceptOrgInvitation_Flow(t *testing.T) {
 
 	org := s.MustCreateOrg(t, ctx, "AcceptInvOrg")
 	admin := s.MustCreateUser(t, ctx, "acceptinv-admin@example.com", "Admin", "", 0)
-	_ = s.CreateOrgMember(ctx, org.ID, admin.ID, "admin")
+	s.MustCreateOrgMember(t, ctx, org.ID, admin.ID, "admin")
 
 	token := "accept-flow-token"
 	inv, err := s.CreateOrgInvitation(ctx, org.ID, "joiner@example.com", "member", token, admin.ID, time.Now().Add(48*time.Hour))
@@ -395,9 +395,9 @@ func TestGetOrgOwnerCount(t *testing.T) {
 	user1 := s.MustCreateUser(t, ctx, "owner1@example.com", "Owner1", "", 0)
 	user2 := s.MustCreateUser(t, ctx, "owner2@example.com", "Owner2", "", 0)
 	user3 := s.MustCreateUser(t, ctx, "member1@example.com", "Member1", "", 0)
-	_ = s.CreateOrgMember(ctx, org.ID, user1.ID, "owner")
-	_ = s.CreateOrgMember(ctx, org.ID, user2.ID, "owner")
-	_ = s.CreateOrgMember(ctx, org.ID, user3.ID, "member")
+	s.MustCreateOrgMember(t, ctx, org.ID, user1.ID, "owner")
+	s.MustCreateOrgMember(t, ctx, org.ID, user2.ID, "owner")
+	s.MustCreateOrgMember(t, ctx, org.ID, user3.ID, "member")
 
 	n, err := s.GetOrgOwnerCount(ctx, org.ID)
 	if err != nil {
@@ -476,7 +476,7 @@ func TestCancelInvitation(t *testing.T) {
 
 	org := s.MustCreateOrg(t, ctx, "CancelInvOrg")
 	admin := s.MustCreateUser(t, ctx, "cancelinv-admin@example.com", "CancelAdmin", "", 0)
-	_ = s.CreateOrgMember(ctx, org.ID, admin.ID, "admin")
+	s.MustCreateOrgMember(t, ctx, org.ID, admin.ID, "admin")
 
 	inv, err := s.CreateOrgInvitation(ctx, org.ID, "cancel@example.com", "member", "cancel-tok", admin.ID, time.Now().Add(48*time.Hour))
 	if err != nil {
@@ -526,9 +526,7 @@ func TestListUserOrgs_LeavesOutDeactivatedMemberships(t *testing.T) {
 	active := s.MustCreateOrg(t, ctx, "Active Org")
 	left := s.MustCreateOrg(t, ctx, "Left Org")
 	for _, org := range []uuid.UUID{active.ID, left.ID} {
-		if err := s.CreateOrgMember(ctx, org, user.ID, "member"); err != nil {
-			t.Fatalf("CreateOrgMember: %v", err)
-		}
+		s.MustCreateOrgMember(t, ctx, org, user.ID, "member")
 	}
 	if err := s.DeactivateOrgMember(ctx, left.ID, user.ID); err != nil {
 		t.Fatalf("DeactivateOrgMember: %v", err)

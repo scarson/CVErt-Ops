@@ -105,16 +105,16 @@ notes and commit messages.
      in the Deviations / Discoveries subsections below it — never above the table. -->
 
 **Plan review:** ✅ COMPLETED 2026-12-14 — 3 rounds, terminating round independent (Astra, gpt-6.3-astra, `codex-collab` session `cvert-testaudit-infra` turn 13: "executable as written")
-**Overall:** All phases committed; PR to `dev` open, waiting for review and CI. Branch `claude/test-audit-smtp-sink` cut from `origin/dev` at `e10ac0eb`; PR #377 merged at `36bd16ed` (09:11Z) and `origin/dev` was merged into this branch, so Task 0.1 step 1 is done. Review round 1 (Astra, `codex-collab` session `cvert-testaudit-infra` turn 11, 2026-12-14): 2 blocking and 8 smaller findings, all applied in `d90169a4`. Round 2 (turn 12): 8 resolved, 2 partly, plus 3 should-fix and 2 nits (timeout test scheduling, positive `ListMessages` check, failed-start cleanup and owner labels, container-test count, race-free break 5), all applied in `3220085e`; round 3 (turn 13) resolved them.
+**Overall:** All phases shipped: PR #389 merged at `ca012670` on 2026-12-14 with every CI job passing. Branch `claude/test-audit-smtp-sink` cut from `origin/dev` at `e10ac0eb`; PR #377 merged at `36bd16ed` (09:11Z) and `origin/dev` was merged into this branch, so Task 0.1 step 1 is done. Review round 1 (Astra, `codex-collab` session `cvert-testaudit-infra` turn 11, 2026-12-14): 2 blocking and 8 smaller findings, all applied in `d90169a4`. Round 2 (turn 12): 8 resolved, 2 partly, plus 3 should-fix and 2 nits (timeout test scheduling, positive `ListMessages` check, failed-start cleanup and owner labels, container-test count, race-free break 5), all applied in `3220085e`; round 3 (turn 13) resolved them.
 
 All phases ship in one PR. A phase's banner records its commit on the feature branch when the phase is committed (🚧 with the SHA); it becomes ✅ SHIPPED, with the merge SHA, when the PR merges. The contract's "reachable on the default branch" check applies from that point.
 
 | Phase | Status | Ship SHA(s) | Notes |
 |---|---|---|---|
 | 0 — Base and baseline | ✅ Done (no commit) | — | dev merged in (`0a257504`); baseline 61 cases, `20261214T091339Z-infra-smtp-before.jsonl` |
-| 1 — Mailbox and readers | 🚧 Committed, PR open | `8fd5bd9c` | 6 cases pass |
-| 2 — One container per binary | 🚧 Committed, PR open | `a042f826`, `e33bfdc6` | 16 cases pass; 7 break tests red |
-| 3 — PR | 🚧 PR open | — | after-run 74 cases, only additions; lint 0 issues |
+| 1 — Mailbox and readers | ✅ Shipped | `8fd5bd9c` | 6 cases pass |
+| 2 — One container per binary | ✅ Shipped | `a042f826`, `e33bfdc6` | 16 cases pass; 7 break tests red |
+| 3 — PR | ✅ Shipped | `3361deaf` (final head) | after-run 74 cases, only additions; lint 0 issues |
 
 ### Deviations
 - _None yet._
@@ -177,7 +177,7 @@ No commit.
 
 ## Phase 1 — Mailbox and readers
 
-**Execution Status:** 🚧 COMMITTED at `8fd5bd9c` on 2026-12-14 (PR open)
+**Execution Status:** ✅ SHIPPED at `8fd5bd9c` on 2026-12-14 (PR #389 merged at `ca012670`)
 
 ### Task 1.1: `Mailbox`, `NewMailbox`, and the Inbucket readers
 
@@ -240,7 +240,7 @@ Commit: `test(testutil): per-test SMTP mailboxes and Inbucket readers`, with its
 
 ## Phase 2 — One container per binary
 
-**Execution Status:** 🚧 COMMITTED at `a042f826` (break tests recorded in `e33bfdc6`) on 2026-12-14 (PR open)
+**Execution Status:** ✅ SHIPPED at `a042f826` (break tests recorded in `e33bfdc6`) on 2026-12-14 (PR #389 merged at `ca012670`)
 
 ### Task 2.1: `SharedSMTP` and `Run`
 
@@ -339,7 +339,7 @@ only while the previous round produced material findings.
 
 ## Phase 3 — PR
 
-**Execution Status:** 🚧 IN PROGRESS — claimed 2026-12-14T09:22Z (branch `claude/test-audit-smtp-sink`; PR open, review and CI pending)
+**Execution Status:** ✅ SHIPPED 2026-12-14: PR #389 merged at `ca012670` (09:42Z), every CI job passing on `3361deaf`; PR review 2 rounds, mergeable
 
 ### Task 3.1: After-run, lint, PR
 

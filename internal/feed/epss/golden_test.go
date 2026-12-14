@@ -175,7 +175,12 @@ func seedNVDForEPSS(t *testing.T, db *testutil.TestDB) []feed.CanonicalPatch {
 	sort.Strings(pages)
 
 	var requestCount atomic.Int64
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if len(r.Header.Values("apiKey")) != 0 { //nolint:canonicalheader // written as the NVD adapter writes it; Go canonicalizes header names
+			t.Errorf("fixture request carried an NVD apiKey header")
+			http.Error(w, "apiKey header sent", http.StatusBadRequest)
+			return
+		}
 		idx := int(requestCount.Add(1)) - 1
 		if idx >= len(pages) {
 			http.Error(w, "no more pages", http.StatusNotFound)
@@ -192,15 +197,13 @@ func seedNVDForEPSS(t *testing.T, db *testutil.TestDB) []feed.CanonicalPatch {
 	}))
 	t.Cleanup(srv.Close)
 
-	client := &http.Client{
-		Transport: withoutNVDAPIKey{inner: testutil.NewURLRewriteTransport(
-			"https://services.nvd.nist.gov", srv.URL, http.DefaultTransport)},
-	}
+	client := testutil.NewFixtureClient("https://services.nvd.nist.gov", srv)
 
 	// No NVD_API_KEY: the fixture is one page, and the adapter's limiter lets its
 	// first request through at once whichever interval the key selects. Setting
 	// the key would also forbid t.Parallel. A key already in the environment is
-	// still read by nvd.New; withoutNVDAPIKey keeps it off the wire.
+	// still read by nvd.New; the fixture client keeps it off the wire, and the
+	// fixture server above fails the test if one arrives.
 	adapter := nvd.New(client)
 
 	initialCursor, _ := json.Marshal(nvd.Cursor{
@@ -271,17 +274,4 @@ func parseGoldenEPSSScores(t *testing.T, gzData []byte) map[string]float64 {
 		t.Fatal("parsed 0 scores from golden EPSS CSV")
 	}
 	return scores
-}
-
-// withoutNVDAPIKey drops the apiKey header that nvd.New adds when NVD_API_KEY is
-// set in the environment, so a developer's real key never reaches the fixture
-// server.
-type withoutNVDAPIKey struct {
-	inner http.RoundTripper
-}
-
-func (w withoutNVDAPIKey) RoundTrip(req *http.Request) (*http.Response, error) {
-	req = req.Clone(req.Context())
-	req.Header.Del("apiKey") //nolint:canonicalheader // the NVD adapter sends this exact lowercase name
-	return w.inner.RoundTrip(req)
 }

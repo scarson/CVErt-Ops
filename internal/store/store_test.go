@@ -35,9 +35,7 @@ func TestWithBypassTx_SetsSessionVar(t *testing.T) {
 	// withBypassTx and returns nil when RLS hides the row.
 	org := s.MustCreateOrg(t, ctx, "BypassOrg")
 	user := s.MustCreateUser(t, ctx, "bypass-user@example.com", "Bypass User", "", 0)
-	if err := s.CreateOrgMember(ctx, org.ID, user.ID, "admin"); err != nil {
-		t.Fatalf("setup: CreateOrgMember: %v", err)
-	}
+	s.MustCreateOrgMember(t, ctx, org.ID, user.ID, "admin")
 	member, err := s.AppStore.GetOrgMemberRoleAndStatus(ctx, org.ID, user.ID)
 	if err != nil {
 		t.Fatalf("AppStore.GetOrgMemberRoleAndStatus: %v", err)
@@ -73,14 +71,8 @@ func TestWithOrgTx_RLSEnforced(t *testing.T) {
 	if err != nil {
 		t.Fatalf("setup: CreateUser orgtx2: %v", err)
 	}
-	err = s.CreateOrgMember(ctx, org1.ID, u1.ID, "member")
-	if err != nil {
-		t.Fatalf("setup: CreateOrgMember org1/u1: %v", err)
-	}
-	err = s.CreateOrgMember(ctx, org2.ID, u2.ID, "member")
-	if err != nil {
-		t.Fatalf("setup: CreateOrgMember org2/u2: %v", err)
-	}
+	s.MustCreateOrgMember(t, ctx, org1.ID, u1.ID, "member")
+	s.MustCreateOrgMember(t, ctx, org2.ID, u2.ID, "member")
 
 	// ListOrgMembers uses withOrgTx internally (sqlc queries).
 	members, err := s.AppStore.ListOrgMembers(ctx, org1.ID)
@@ -195,14 +187,8 @@ func TestWorkerTx_BypassRLSEnabled(t *testing.T) {
 	if err != nil {
 		t.Fatalf("setup: CreateUser wtx2: %v", err)
 	}
-	err = s.CreateOrgMember(ctx, org1.ID, u1.ID, "member")
-	if err != nil {
-		t.Fatalf("setup: CreateOrgMember org1/u1: %v", err)
-	}
-	err = s.CreateOrgMember(ctx, org2.ID, u2.ID, "member")
-	if err != nil {
-		t.Fatalf("setup: CreateOrgMember org2/u2: %v", err)
-	}
+	s.MustCreateOrgMember(t, ctx, org1.ID, u1.ID, "member")
+	s.MustCreateOrgMember(t, ctx, org2.ID, u2.ID, "member")
 
 	var count int
 	err = s.AppStore.WorkerTx(ctx, func(tx pgx.Tx) error {

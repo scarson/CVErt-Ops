@@ -240,7 +240,7 @@ In order. Units 1 and 2 gate about 160 s of serial time in `internal/alert` and 
 2. **Corpus template** (INFRA-1, INFRA-17). `NewCorpusDB(t) *TestDB`, the error-returning seed, the equivalence, first-use, failure and sealing tests, the `dev/testing-pitfalls.md` section 9 correction. Detail in `inventory-seedcorpus.md`. After unit 1, which touches the same file. Unit 2 closes its own seeding pool and `*sql.DB` itself, whether or not unit 4 has landed.
 3. **Shared SMTP sink** (INFRA-6, upgraded by the api requests). `SharedSMTP`, `NewMailbox`, the moved Inbucket readers.
 4. **`NewTestDB` closes its `*sql.DB` handles** (INFRA-25). `postgres.go` and `postgres_test.go`.
-5. **`FILE_COPY` clones** (INFRA-29), only after the experiment in `inventory-db-lifecycle.md` section 6 shows a gain. `postgres.go`; measured and landed separately from unit 4, so the effect can be attributed.
+5. **`FILE_COPY` clones** (INFRA-29): measured on 2026-12-14 and not adopted (about 14.5% faster in `internal/store`, no change in `internal/api`; `inventory-db-lifecycle.md` section 4, "Whole-package `STRATEGY FILE_COPY` experiment").
 6. **Merge-backed bulk CVE builder, EPSS scores and canonical-time setter** (the bulk builder request in section 7, INFRA-27).
 7. **Store-level helpers on `TestDB`** (INFRA-5, INFRA-7, INFRA-8). `CountPendingDeliveries`, `MustCreateAlertRule`, `ReadEncryptionSentinel`, `SetOrgSuspended`, `MustCreateOrgMember` in a new file, each with its own test and break test.
 8. **MockOIDC options** (INFRA-11 and the api request).

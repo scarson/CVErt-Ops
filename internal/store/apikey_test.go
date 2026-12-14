@@ -22,7 +22,7 @@ func TestLookupAPIKey_ValidKey(t *testing.T) {
 
 	org := s.MustCreateOrg(t, ctx, "KeyOrg1")
 	user := s.MustCreateUser(t, ctx, "keyuser1@example.com", "KeyUser1", "", 0)
-	_ = s.CreateOrgMember(ctx, org.ID, user.ID, "admin")
+	s.MustCreateOrgMember(t, ctx, org.ID, user.ID, "admin")
 
 	hash := "validhash_" + uuid.New().String()
 	key, err := s.CreateAPIKey(ctx, org.ID, user.ID, hash, "CI Key", "member", "full", sql.NullTime{})
@@ -246,7 +246,7 @@ func TestGetOrgAPIKey(t *testing.T) {
 
 	org := s.MustCreateOrg(t, ctx, "KeyOrg9")
 	user := s.MustCreateUser(t, ctx, "keyuser9@example.com", "KeyUser9", "", 0)
-	_ = s.CreateOrgMember(ctx, org.ID, user.ID, "admin")
+	s.MustCreateOrgMember(t, ctx, org.ID, user.ID, "admin")
 
 	hash := "getorgkey_" + uuid.New().String()
 	key, err := s.CreateAPIKey(ctx, org.ID, user.ID, hash, "GetMe", "member", "full", sql.NullTime{})

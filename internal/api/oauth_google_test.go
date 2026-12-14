@@ -45,6 +45,8 @@ func (m *googleMockServer) getNonce() string {
 }
 
 // newGoogleMockServer creates a mock OIDC server using stdlib RSA + golang-jwt for ID token signing.
+// It generates its own key on every call. newGoogleSignIn in
+// provider_sign_in_test.go uses it; the tests in this file use testutil.NewMockGoogle.
 func newGoogleMockServer(t *testing.T) *googleMockServer {
 	t.Helper()
 	privateKey, err := rsa.GenerateKey(rand.Reader, 2048)
@@ -109,10 +111,20 @@ func newGoogleMockServer(t *testing.T) *googleMockServer {
 	return mock
 }
 
-// newGoogleTestServer creates an API server with Google OIDC configured against the mock.
-// Like newMFAServer it can issue pending tokens and verify TOTP codes, and it
-// records security events through a real writer (srv.eventWriter).
+// newGoogleTestServer creates an API server with Google OIDC configured against
+// googleMock, the package's own Google fake; newGoogleSignIn in
+// provider_sign_in_test.go uses it. Tests in this file use testutil.NewMockGoogle
+// and newGoogleTestServerAt.
 func newGoogleTestServer(t *testing.T, db *testutil.TestDB, googleMock *googleMockServer) (*Server, *httptest.Server) {
+	t.Helper()
+	return newGoogleTestServerAt(t, db, googleMock.server.URL)
+}
+
+// newGoogleTestServerAt creates an API server with Google OIDC configured against
+// the mock issuer at issuerURL. Like newMFAServer it can issue pending tokens and
+// verify TOTP codes, and it records security events through a real writer
+// (srv.eventWriter).
+func newGoogleTestServerAt(t *testing.T, db *testutil.TestDB, issuerURL string) (*Server, *httptest.Server) {
 	t.Helper()
 	cfg := &config.Config{ //nolint:exhaustruct,gosec // test: only relevant fields set; G101 false positive
 		JWTSecret:           "ggtest-secret-32-bytes-minimum-aa",
@@ -129,7 +141,7 @@ func newGoogleTestServer(t *testing.T, db *testutil.TestDB, googleMock *googleMo
 	}
 	// Create a real oidc.Provider pointing to the mock server (no real Google call).
 	ctx := context.Background()
-	provider, err := oidc.NewProvider(ctx, googleMock.server.URL)
+	provider, err := oidc.NewProvider(ctx, issuerURL)
 	if err != nil {
 		t.Fatalf("oidc.NewProvider (mock): %v", err)
 	}
@@ -181,8 +193,8 @@ func TestGoogleInit_NotConfigured(t *testing.T) {
 func TestGoogleInit_Configured(t *testing.T) {
 	t.Parallel()
 	db := testutil.NewTestDB(t)
-	googleMock := newGoogleMockServer(t)
-	_, ts := newGoogleTestServer(t, db, googleMock)
+	googleMock := testutil.NewMockGoogle(t)
+	_, ts := newGoogleTestServerAt(t, db, googleMock.Server.URL)
 
 	client := ts.Client()
 	client.CheckRedirect = noRedirect
@@ -229,8 +241,8 @@ func TestGoogleInit_Configured(t *testing.T) {
 func TestGoogleCallback_NewUser(t *testing.T) {
 	t.Parallel()
 	db := testutil.NewTestDB(t)
-	googleMock := newGoogleMockServer(t)
-	_, ts := newGoogleTestServer(t, db, googleMock)
+	googleMock := testutil.NewMockGoogle(t)
+	_, ts := newGoogleTestServerAt(t, db, googleMock.Server.URL)
 
 	// Step 1: Init to capture state + nonce cookies.
 	client := ts.Client()
@@ -262,7 +274,7 @@ func TestGoogleCallback_NewUser(t *testing.T) {
 	}
 
 	// Step 2: Tell mock server what nonce to embed in the ID token.
-	googleMock.setNonce(nonceCookie.Value)
+	googleMock.SetNonce(nonceCookie.Value)
 
 	// Step 3: Call callback with state + nonce cookies.
 	callbackURL := ts.URL + "/api/v1/auth/oauth/google/callback?code=fake-code&state=" + stateCookie.Value
@@ -318,8 +330,8 @@ func TestGoogleCallback_NewUser(t *testing.T) {
 func TestGoogleCallback_ExistingUser(t *testing.T) {
 	t.Parallel()
 	db := testutil.NewTestDB(t)
-	googleMock := newGoogleMockServer(t)
-	_, ts := newGoogleTestServer(t, db, googleMock)
+	googleMock := testutil.NewMockGoogle(t)
+	_, ts := newGoogleTestServerAt(t, db, googleMock.Server.URL)
 
 	// Pre-create user linked to Google sub.
 	ctx := t.Context()
@@ -354,7 +366,7 @@ func TestGoogleCallback_ExistingUser(t *testing.T) {
 		}
 	}
 
-	googleMock.setNonce(nonceCookie.Value)
+	googleMock.SetNonce(nonceCookie.Value)
 
 	callbackURL := ts.URL + "/api/v1/auth/oauth/google/callback?code=fake-code&state=" + stateCookie.Value
 	req, err := http.NewRequestWithContext(context.Background(), http.MethodGet, callbackURL, nil)
@@ -392,7 +404,7 @@ func TestGoogleCallback_ExistingUser(t *testing.T) {
 func TestGoogleCallback_InviteOnlyRejectsNewUser(t *testing.T) {
 	t.Parallel()
 	db := testutil.NewTestDB(t)
-	googleMock := newGoogleMockServer(t)
+	googleMock := testutil.NewMockGoogle(t)
 
 	// Create test server with invite-only registration mode.
 	cfg := &config.Config{ //nolint:exhaustruct,gosec // test: only relevant fields set; G101 false positive
@@ -408,7 +420,7 @@ func TestGoogleCallback_InviteOnlyRejectsNewUser(t *testing.T) {
 		t.Fatalf("NewServer: %v", err)
 	}
 	ctx := context.Background()
-	provider, err := oidc.NewProvider(ctx, googleMock.server.URL)
+	provider, err := oidc.NewProvider(ctx, googleMock.Server.URL)
 	if err != nil {
 		t.Fatalf("oidc.NewProvider (mock): %v", err)
 	}
@@ -454,7 +466,7 @@ func TestGoogleCallback_InviteOnlyRejectsNewUser(t *testing.T) {
 	}
 
 	// Step 2: Tell mock server what nonce to embed in the ID token.
-	googleMock.setNonce(nonceCookie.Value)
+	googleMock.SetNonce(nonceCookie.Value)
 
 	// Step 3: Call callback — no user exists, registration mode is invite-only.
 	callbackURL := ts.URL + "/api/v1/auth/oauth/google/callback?code=fake-code&state=" + stateCookie.Value
@@ -487,8 +499,8 @@ func TestGoogleCallback_InviteOnlyRejectsNewUser(t *testing.T) {
 func TestGoogleCallback_EmailCollisionReturns409(t *testing.T) {
 	t.Parallel()
 	db := testutil.NewTestDB(t)
-	googleMock := newGoogleMockServer(t)
-	_, ts := newGoogleTestServer(t, db, googleMock)
+	googleMock := testutil.NewMockGoogle(t)
+	_, ts := newGoogleTestServerAt(t, db, googleMock.Server.URL)
 
 	// Pre-create a user with the same email via native registration (no Google identity linked).
 	ctx := t.Context()
@@ -526,7 +538,7 @@ func TestGoogleCallback_EmailCollisionReturns409(t *testing.T) {
 		t.Fatal("no oidc_nonce cookie from init")
 	}
 
-	googleMock.setNonce(nonceCookie.Value)
+	googleMock.SetNonce(nonceCookie.Value)
 
 	// Step 2: Callback — CreateUser should fail with unique violation on email.
 	callbackURL := ts.URL + "/api/v1/auth/oauth/google/callback?code=fake-code&state=" + stateCookie.Value
@@ -550,8 +562,8 @@ func TestGoogleCallback_EmailCollisionReturns409(t *testing.T) {
 func TestGoogleCallback_UpdatesLastLogin(t *testing.T) {
 	t.Parallel()
 	db := testutil.NewTestDB(t)
-	googleMock := newGoogleMockServer(t)
-	_, ts := newGoogleTestServer(t, db, googleMock)
+	googleMock := testutil.NewMockGoogle(t)
+	_, ts := newGoogleTestServerAt(t, db, googleMock.Server.URL)
 
 	// Pre-create user with Google identity linked.
 	ctx := t.Context()
@@ -596,7 +608,7 @@ func TestGoogleCallback_UpdatesLastLogin(t *testing.T) {
 		}
 	}
 
-	googleMock.setNonce(nonceCookie.Value)
+	googleMock.SetNonce(nonceCookie.Value)
 
 	callbackURL := ts.URL + "/api/v1/auth/oauth/google/callback?code=fake-code&state=" + stateCookie.Value
 	req, err := http.NewRequestWithContext(context.Background(), http.MethodGet, callbackURL, nil)
@@ -628,8 +640,8 @@ func TestGoogleCallback_UpdatesLastLogin(t *testing.T) {
 func TestGoogleCallback_InvalidState(t *testing.T) {
 	t.Parallel()
 	db := testutil.NewTestDB(t)
-	googleMock := newGoogleMockServer(t)
-	_, ts := newGoogleTestServer(t, db, googleMock)
+	googleMock := testutil.NewMockGoogle(t)
+	_, ts := newGoogleTestServerAt(t, db, googleMock.Server.URL)
 
 	client := ts.Client()
 	client.CheckRedirect = noRedirect
@@ -653,8 +665,8 @@ func TestGoogleCallback_InvalidState(t *testing.T) {
 func TestGoogleCallback_NonceMismatch(t *testing.T) {
 	t.Parallel()
 	db := testutil.NewTestDB(t)
-	googleMock := newGoogleMockServer(t)
-	_, ts := newGoogleTestServer(t, db, googleMock)
+	googleMock := testutil.NewMockGoogle(t)
+	_, ts := newGoogleTestServerAt(t, db, googleMock.Server.URL)
 
 	// Init to get valid state + nonce cookies.
 	client := ts.Client()
@@ -680,7 +692,7 @@ func TestGoogleCallback_NonceMismatch(t *testing.T) {
 	}
 
 	// Mock returns ID token with a DIFFERENT nonce than what's in the cookie.
-	googleMock.setNonce("tampered-nonce-value")
+	googleMock.SetNonce("tampered-nonce-value")
 
 	callbackURL := ts.URL + "/api/v1/auth/oauth/google/callback?code=fake-code&state=" + stateCookie.Value
 	req, err := http.NewRequestWithContext(context.Background(), http.MethodGet, callbackURL, nil)
@@ -702,8 +714,8 @@ func TestGoogleCallback_NonceMismatch(t *testing.T) {
 func TestGoogleCallback_MissingNonceCookie(t *testing.T) {
 	t.Parallel()
 	db := testutil.NewTestDB(t)
-	googleMock := newGoogleMockServer(t)
-	_, ts := newGoogleTestServer(t, db, googleMock)
+	googleMock := testutil.NewMockGoogle(t)
+	_, ts := newGoogleTestServerAt(t, db, googleMock.Server.URL)
 
 	client := ts.Client()
 	client.CheckRedirect = noRedirect
@@ -733,7 +745,7 @@ func TestGoogleCallback_MissingNonceCookie(t *testing.T) {
 	}
 
 	// Tell mock to embed the correct nonce so ID token passes verification.
-	googleMock.setNonce(nonceCookie.Value)
+	googleMock.SetNonce(nonceCookie.Value)
 
 	// Call callback WITH state cookie but WITHOUT nonce cookie.
 	callbackURL := ts.URL + "/api/v1/auth/oauth/google/callback?code=fake-code&state=" + stateCookie.Value
@@ -755,8 +767,8 @@ func TestGoogleCallback_MissingNonceCookie(t *testing.T) {
 func TestGoogleCallback_MismatchedStateCookie(t *testing.T) {
 	t.Parallel()
 	db := testutil.NewTestDB(t)
-	googleMock := newGoogleMockServer(t)
-	_, ts := newGoogleTestServer(t, db, googleMock)
+	googleMock := testutil.NewMockGoogle(t)
+	_, ts := newGoogleTestServerAt(t, db, googleMock.Server.URL)
 
 	client := ts.Client()
 	client.CheckRedirect = noRedirect
@@ -802,8 +814,8 @@ func TestGoogleCallback_MismatchedStateCookie(t *testing.T) {
 func TestGoogleCallback_IdentityLinking(t *testing.T) {
 	t.Parallel()
 	db := testutil.NewTestDB(t)
-	googleMock := newGoogleMockServer(t)
-	_, ts := newGoogleTestServer(t, db, googleMock)
+	googleMock := testutil.NewMockGoogle(t)
+	_, ts := newGoogleTestServerAt(t, db, googleMock.Server.URL)
 
 	// Pre-create a user with a DIFFERENT email and link to the same Google sub.
 	// On next OAuth login, the existing user should be found by provider sub
@@ -843,7 +855,7 @@ func TestGoogleCallback_IdentityLinking(t *testing.T) {
 		t.Fatal("missing cookies from init")
 	}
 
-	googleMock.setNonce(nonceCookie.Value)
+	googleMock.SetNonce(nonceCookie.Value)
 
 	callbackURL := ts.URL + "/api/v1/auth/oauth/google/callback?code=fake-code&state=" + stateCookie.Value
 	req, err := http.NewRequestWithContext(context.Background(), http.MethodGet, callbackURL, nil)

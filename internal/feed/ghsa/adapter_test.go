@@ -14,6 +14,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -949,6 +950,30 @@ func TestNew_RateLimitIsOneRequestPerSecond(t *testing.T) {
 	}
 	if got := a.rateLimiter.Burst(); got != 1 {
 		t.Errorf("burst = %d, want 1", got)
+	}
+}
+
+// TestFetch_RateLimitRefusedBeforeRequest checks Fetch waits on the limiter before
+// it requests a page: a limiter that refuses at once stops it before any request.
+func TestFetch_RateLimitRefusedBeforeRequest(t *testing.T) {
+	t.Parallel()
+	var requests atomic.Int32
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		requests.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`[]`))
+	}))
+	defer ts.Close()
+
+	target, _ := url.Parse(ts.URL)
+	a := New(&http.Client{Transport: &redirectTransport{target: target, inner: http.DefaultTransport}})
+	a.rateLimiter = rate.NewLimiter(0, 0)
+	_, err := a.Fetch(context.Background(), nil)
+	if err == nil || !strings.Contains(err.Error(), "ghsa: rate limit") {
+		t.Errorf("Fetch error = %v, want a ghsa rate limit error", err)
+	}
+	if n := requests.Load(); n != 0 {
+		t.Errorf("server received %d requests, want 0", n)
 	}
 }
 

@@ -4,7 +4,9 @@ package merge_test
 
 import (
 	"context"
+	"fmt"
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/scarson/cvert-ops/internal/feed"
@@ -56,41 +58,49 @@ func TestIngest_KeepsOneRangePerBranch(t *testing.T) {
 
 func TestIngest_OSVAdvisoriesAllSurviveInAnyOrder(t *testing.T) {
 	t.Parallel()
-	const cveID = "CVE-2026-20002"
-	ghsa := feed.CanonicalPatch{CVEID: cveID, SourceID: "GHSA-a", AffectedPackages: []feed.AffectedPackage{
-		{Ecosystem: "PyPI", PackageName: "x", RangeType: "ECOSYSTEM", Introduced: "0", Fixed: "1.0"},
-	}}
-	pysec := feed.CanonicalPatch{CVEID: cveID, SourceID: "PYSEC-b", AffectedPackages: []feed.AffectedPackage{
-		{Ecosystem: "PyPI", PackageName: "x", RangeType: "ECOSYSTEM", Introduced: "2.0", Fixed: "2.5"},
-	}}
-	bare := feed.CanonicalPatch{CVEID: cveID, SourceID: cveID}
-	permutations := [][]feed.CanonicalPatch{
-		{ghsa, pysec, bare}, {ghsa, bare, pysec}, {pysec, ghsa, bare},
-		{pysec, bare, ghsa}, {bare, ghsa, pysec}, {bare, pysec, ghsa},
+	s := testutil.NewTestDB(t)
+	orders := [][]string{
+		{"ghsa", "pysec", "bare"}, {"ghsa", "bare", "pysec"}, {"pysec", "ghsa", "bare"},
+		{"pysec", "bare", "ghsa"}, {"bare", "ghsa", "pysec"}, {"bare", "pysec", "ghsa"},
 	}
 
+	// Each order has its own CVE and its own advisory IDs in the one database:
+	// merge moves an advisory ID already bound to another CVE, so shared IDs would
+	// let the orders interfere. Neither the CVE ID nor the source IDs are
+	// material_hash inputs, so the hashes of the six CVEs can still be compared.
 	hashes := make(map[string]bool)
-	for _, order := range permutations {
-		s := testutil.NewTestDB(t)
-		for _, p := range order {
-			mustIngest(t, s, p, "osv")
-		}
-		var sources, ranges int
-		var hash string
-		db := s.DB()
-		if err := db.QueryRowContext(context.Background(), "SELECT count(*) FROM cve_sources WHERE cve_id = $1", cveID).Scan(&sources); err != nil {
-			t.Fatalf("count sources: %v", err)
-		}
-		if err := db.QueryRowContext(context.Background(), "SELECT count(*) FROM cve_affected_packages WHERE cve_id = $1", cveID).Scan(&ranges); err != nil {
-			t.Fatalf("count ranges: %v", err)
-		}
-		if err := db.QueryRowContext(context.Background(), "SELECT material_hash FROM cves WHERE cve_id = $1", cveID).Scan(&hash); err != nil {
-			t.Fatalf("read hash: %v", err)
-		}
-		if sources != 3 || ranges != 2 {
-			t.Errorf("sources = %d, ranges = %d, want 3 and 2", sources, ranges)
-		}
-		hashes[hash] = true
+	for i, order := range orders {
+		t.Run(strings.Join(order, "_"), func(t *testing.T) {
+			cveID := fmt.Sprintf("CVE-2026-2%04d", i+2)
+			patches := map[string]feed.CanonicalPatch{
+				"ghsa": {CVEID: cveID, SourceID: fmt.Sprintf("GHSA-a-%d", i), AffectedPackages: []feed.AffectedPackage{
+					{Ecosystem: "PyPI", PackageName: "x", RangeType: "ECOSYSTEM", Introduced: "0", Fixed: "1.0"},
+				}},
+				"pysec": {CVEID: cveID, SourceID: fmt.Sprintf("PYSEC-b-%d", i), AffectedPackages: []feed.AffectedPackage{
+					{Ecosystem: "PyPI", PackageName: "x", RangeType: "ECOSYSTEM", Introduced: "2.0", Fixed: "2.5"},
+				}},
+				"bare": {CVEID: cveID, SourceID: cveID},
+			}
+			for _, name := range order {
+				mustIngest(t, s, patches[name], "osv")
+			}
+			var sources, ranges int
+			var hash string
+			db := s.DB()
+			if err := db.QueryRowContext(context.Background(), "SELECT count(*) FROM cve_sources WHERE cve_id = $1", cveID).Scan(&sources); err != nil {
+				t.Fatalf("count sources: %v", err)
+			}
+			if err := db.QueryRowContext(context.Background(), "SELECT count(*) FROM cve_affected_packages WHERE cve_id = $1", cveID).Scan(&ranges); err != nil {
+				t.Fatalf("count ranges: %v", err)
+			}
+			if err := db.QueryRowContext(context.Background(), "SELECT material_hash FROM cves WHERE cve_id = $1", cveID).Scan(&hash); err != nil {
+				t.Fatalf("read hash: %v", err)
+			}
+			if sources != 3 || ranges != 2 {
+				t.Errorf("sources = %d, ranges = %d, want 3 and 2", sources, ranges)
+			}
+			hashes[hash] = true
+		})
 	}
 	if len(hashes) != 1 {
 		t.Errorf("material_hash varied with processing order: %v", hashes)

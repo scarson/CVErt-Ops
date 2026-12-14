@@ -174,13 +174,7 @@ func fetchGoldenFrom(t *testing.T, cursor []byte) *feed.FetchResult {
 	}))
 	t.Cleanup(srv.Close)
 
-	client := &http.Client{
-		Transport: testutil.NewURLRewriteTransport(
-			"https://github.com",
-			srv.URL,
-			http.DefaultTransport,
-		),
-	}
+	client := testutil.NewFixtureClient("https://github.com", srv)
 
 	adapter := mitre.New(client)
 	t.Cleanup(func() { _ = adapter.Close() })

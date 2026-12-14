@@ -160,8 +160,8 @@ func TestCreateWatchlistItem_Package(t *testing.T) {
 
 	item := mustAddWatchlistItem(t, s, ctx, org.ID, w.ID, store.CreateWatchlistItemParams{
 		ItemType:    "package",
-		Ecosystem:   strPtr("npm"),
-		PackageName: strPtr("express"),
+		Ecosystem:   new("npm"),
+		PackageName: new("express"),
 	})
 	if item.ItemType != "package" {
 		t.Errorf("ItemType = %q, want package", item.ItemType)
@@ -189,7 +189,7 @@ func TestCreateWatchlistItem_CPE(t *testing.T) {
 
 	item := mustAddWatchlistItem(t, s, ctx, org.ID, w.ID, store.CreateWatchlistItemParams{
 		ItemType:      "cpe",
-		CpeNormalized: strPtr("cpe:2.3:a:vendor:product:1.0:*:*:*:*:*:*:*"),
+		CpeNormalized: new("cpe:2.3:a:vendor:product:1.0:*:*:*:*:*:*:*"),
 	})
 	if item.ItemType != "cpe" {
 		t.Errorf("ItemType = %q, want cpe", item.ItemType)
@@ -206,8 +206,8 @@ func TestCreateWatchlistItem_DuplicateConflict(t *testing.T) {
 
 	p := store.CreateWatchlistItemParams{
 		ItemType:    "package",
-		Ecosystem:   strPtr("npm"),
-		PackageName: strPtr("lodash"),
+		Ecosystem:   new("npm"),
+		PackageName: new("lodash"),
 	}
 	if _, err := s.CreateWatchlistItem(ctx, org.ID, w.ID, p); err != nil {
 		t.Fatalf("CreateWatchlistItem (first): %v", err)
@@ -228,8 +228,8 @@ func TestDeleteWatchlistItem(t *testing.T) {
 
 	item := mustAddWatchlistItem(t, s, ctx, org.ID, w.ID, store.CreateWatchlistItemParams{
 		ItemType:    "package",
-		Ecosystem:   strPtr("pypi"),
-		PackageName: strPtr("requests"),
+		Ecosystem:   new("pypi"),
+		PackageName: new("requests"),
 	})
 
 	if _, err := s.DeleteWatchlistItem(ctx, org.ID, w.ID, item.ID); err != nil {
@@ -254,12 +254,12 @@ func TestListWatchlistItems_ItemTypeFilter(t *testing.T) {
 	w := mustCreateWatchlist(t, s, ctx, org.ID, "MixedList")
 
 	if _, err := s.CreateWatchlistItem(ctx, org.ID, w.ID, store.CreateWatchlistItemParams{
-		ItemType: "cpe", CpeNormalized: strPtr("cpe:2.3:a:a:b:1.0:*:*:*:*:*:*:*"),
+		ItemType: "cpe", CpeNormalized: new("cpe:2.3:a:a:b:1.0:*:*:*:*:*:*:*"),
 	}); err != nil {
 		t.Fatalf("setup: CreateWatchlistItem(cpe): %v", err)
 	}
 	if _, err := s.CreateWatchlistItem(ctx, org.ID, w.ID, store.CreateWatchlistItemParams{
-		ItemType: "package", Ecosystem: strPtr("npm"), PackageName: strPtr("axios"),
+		ItemType: "package", Ecosystem: new("npm"), PackageName: new("axios"),
 	}); err != nil {
 		t.Fatalf("setup: CreateWatchlistItem(package): %v", err)
 	}
@@ -404,12 +404,12 @@ func TestListWatchlistItems_RLSIsolation(t *testing.T) {
 	w2 := mustCreateWatchlist(t, s, ctx, org2.ID, "Org2-Items")
 
 	if _, err := s.CreateWatchlistItem(ctx, org1.ID, w1.ID, store.CreateWatchlistItemParams{
-		ItemType: "package", Ecosystem: strPtr("npm"), PackageName: strPtr("express"),
+		ItemType: "package", Ecosystem: new("npm"), PackageName: new("express"),
 	}); err != nil {
 		t.Fatalf("setup: CreateWatchlistItem(org1): %v", err)
 	}
 	if _, err := s.CreateWatchlistItem(ctx, org2.ID, w2.ID, store.CreateWatchlistItemParams{
-		ItemType: "package", Ecosystem: strPtr("pypi"), PackageName: strPtr("django"),
+		ItemType: "package", Ecosystem: new("pypi"), PackageName: new("django"),
 	}); err != nil {
 		t.Fatalf("setup: CreateWatchlistItem(org2): %v", err)
 	}
@@ -433,12 +433,12 @@ func TestDeleteWatchlist_ItemCountDropsToZero(t *testing.T) {
 
 	// Add items.
 	if _, err := s.CreateWatchlistItem(ctx, org.ID, w.ID, store.CreateWatchlistItemParams{
-		ItemType: "package", Ecosystem: strPtr("npm"), PackageName: strPtr("lodash"),
+		ItemType: "package", Ecosystem: new("npm"), PackageName: new("lodash"),
 	}); err != nil {
 		t.Fatalf("setup: CreateWatchlistItem(lodash): %v", err)
 	}
 	if _, err := s.CreateWatchlistItem(ctx, org.ID, w.ID, store.CreateWatchlistItemParams{
-		ItemType: "cpe", CpeNormalized: strPtr("cpe:2.3:a:v:p:1.0:*:*:*:*:*:*:*"),
+		ItemType: "cpe", CpeNormalized: new("cpe:2.3:a:v:p:1.0:*:*:*:*:*:*:*"),
 	}); err != nil {
 		t.Fatalf("setup: CreateWatchlistItem(cpe): %v", err)
 	}
@@ -544,7 +544,7 @@ func TestCountWatchlistItems_AfterDelete(t *testing.T) {
 	w := mustCreateWatchlist(t, s, ctx, org.ID, "CountAfterDel")
 
 	item := mustAddWatchlistItem(t, s, ctx, org.ID, w.ID, store.CreateWatchlistItemParams{
-		ItemType: "package", Ecosystem: strPtr("npm"), PackageName: strPtr("foo"),
+		ItemType: "package", Ecosystem: new("npm"), PackageName: new("foo"),
 	})
 
 	count1, err := s.CountWatchlistItems(ctx, org.ID, w.ID)
@@ -578,12 +578,12 @@ func TestGetWatchlist_IncludesItemCount(t *testing.T) {
 	w := mustCreateWatchlist(t, s, ctx, org.ID, "ItemCountList")
 
 	if _, err := s.CreateWatchlistItem(ctx, org.ID, w.ID, store.CreateWatchlistItemParams{
-		ItemType: "package", Ecosystem: strPtr("npm"), PackageName: strPtr("a"),
+		ItemType: "package", Ecosystem: new("npm"), PackageName: new("a"),
 	}); err != nil {
 		t.Fatalf("setup: CreateWatchlistItem(a): %v", err)
 	}
 	if _, err := s.CreateWatchlistItem(ctx, org.ID, w.ID, store.CreateWatchlistItemParams{
-		ItemType: "package", Ecosystem: strPtr("npm"), PackageName: strPtr("b"),
+		ItemType: "package", Ecosystem: new("npm"), PackageName: new("b"),
 	}); err != nil {
 		t.Fatalf("setup: CreateWatchlistItem(b): %v", err)
 	}
@@ -604,7 +604,9 @@ func TestValidateWatchlistsOwnership_DeletedWatchlist(t *testing.T) {
 
 	org := s.MustCreateOrg(t, ctx, "WLOrg16")
 	w := mustCreateWatchlist(t, s, ctx, org.ID, "DeletedOwnership")
-	_ = s.DeleteWatchlist(ctx, org.ID, w.ID)
+	if err := s.DeleteWatchlist(ctx, org.ID, w.ID); err != nil {
+		t.Fatalf("DeleteWatchlist: %v", err)
+	}
 
 	// Deleted watchlist should NOT count as owned.
 	ok, err := s.ValidateWatchlistsOwnership(ctx, org.ID, []uuid.UUID{w.ID})
@@ -626,17 +628,14 @@ func TestCreateWatchlistItem_Namespace(t *testing.T) {
 
 	item := mustAddWatchlistItem(t, s, ctx, org.ID, w.ID, store.CreateWatchlistItemParams{
 		ItemType:    "package",
-		Ecosystem:   strPtr("maven"),
-		PackageName: strPtr("commons-lang"),
-		Namespace:   strPtr("org.apache"),
+		Ecosystem:   new("maven"),
+		PackageName: new("commons-lang"),
+		Namespace:   new("org.apache"),
 	})
 	if !item.Namespace.Valid || item.Namespace.String != "org.apache" {
 		t.Errorf("Namespace = %v, want org.apache", item.Namespace)
 	}
 }
-
-// strPtr returns a pointer to s.
-func strPtr(s string) *string { return &s }
 
 // Silence unused import.
 var _ = time.Time{}

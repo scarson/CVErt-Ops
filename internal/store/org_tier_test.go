@@ -63,7 +63,7 @@ func TestCountAlertRulesByOrg(t *testing.T) {
 
 	org := db.MustCreateOrg(t, ctx, "CountRulesOrg")
 	user := db.MustCreateUser(t, ctx, "countru@example.com", "Counter", "", 0)
-	_ = db.CreateOrgMember(ctx, org.ID, user.ID, "owner")
+	db.MustCreateOrgMember(t, ctx, org.ID, user.ID, "owner")
 
 	// Create two active rules via AppStore (RLS-constrained).
 	for i := 0; i < 2; i++ {
@@ -109,7 +109,7 @@ func TestCountWatchlistsByOrg(t *testing.T) {
 
 	org := db.MustCreateOrg(t, ctx, "CountWLOrg")
 	user := db.MustCreateUser(t, ctx, "countwl@example.com", "Counter", "", 0)
-	_ = db.CreateOrgMember(ctx, org.ID, user.ID, "owner")
+	db.MustCreateOrgMember(t, ctx, org.ID, user.ID, "owner")
 
 	// Create two watchlists.
 	for i := 0; i < 2; i++ {
@@ -144,7 +144,7 @@ func TestCountMembersByOrg(t *testing.T) {
 
 	org := db.MustCreateOrg(t, ctx, "CountMemOrg")
 	user := db.MustCreateUser(t, ctx, "countm@example.com", "Counter", "", 0)
-	_ = db.CreateOrgMember(ctx, org.ID, user.ID, "owner")
+	db.MustCreateOrgMember(t, ctx, org.ID, user.ID, "owner")
 
 	// Org creator = 1 member.
 	count, err := db.AppStore.CountMembersByOrg(ctx, org.ID)
@@ -157,7 +157,7 @@ func TestCountMembersByOrg(t *testing.T) {
 
 	// Add another member.
 	user2 := db.MustCreateUser(t, ctx, "countm2@example.com", "Counter2", "", 0)
-	_ = db.CreateOrgMember(ctx, org.ID, user2.ID, "member")
+	db.MustCreateOrgMember(t, ctx, org.ID, user2.ID, "member")
 
 	count, err = db.AppStore.CountMembersByOrg(ctx, org.ID)
 	if err != nil {
@@ -175,7 +175,7 @@ func TestCountMemberSlotsUsedByOrg(t *testing.T) {
 
 	org := db.MustCreateOrg(t, ctx, "SlotsOrg")
 	user := db.MustCreateUser(t, ctx, "slots@example.com", "Slots", "", 0)
-	_ = db.CreateOrgMember(ctx, org.ID, user.ID, "owner")
+	db.MustCreateOrgMember(t, ctx, org.ID, user.ID, "owner")
 
 	// 1 member, 0 pending invitations → 1 slot used.
 	count, err := db.AppStore.CountMemberSlotsUsedByOrg(ctx, org.ID)

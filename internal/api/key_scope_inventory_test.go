@@ -52,6 +52,9 @@ var keyScopeRouteInventory = []struct {
 	// Credential self-description.
 	{"GET", "/api/v1/whoami", scopeAllow},
 
+	// MCP endpoint, registered when MCP_ENABLED is true; the inventory's server enables it.
+	{"POST", "/api/v1/mcp", scopeAllow},
+
 	// CVE corpus (huma operations).
 	{"GET", "/api/v1/cves", scopeAllow},
 	{"GET", "/api/v1/cves/{cve_id}", scopeAllow},
@@ -422,6 +425,7 @@ func TestMountNodeHandlers_DirectHandlerOnMount(t *testing.T) {
 func TestKeyScopeRouteInventory(t *testing.T) {
 	t.Parallel()
 	srv := newDBFreeTestServer(t)
+	srv.cfg.MCPEnabled = true
 	srv.Handler()
 	root := srv.rootRouter
 	if root == nil {

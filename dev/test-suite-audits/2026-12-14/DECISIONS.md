@@ -10,6 +10,29 @@ Items that the orchestrator and Astra could not agree on, proposed test deletion
 
 > **Standing instruction (Sam, 2026-12-14, about 07:20 UTC).** "I'm heading to bed so do not block on asking me things - collaborate with your collaborators and make sensible decisions and record them for later review." From this point the orchestrator decides the open items below with Astra and marks each "decided by the orchestrator, for Sam's review". Items that the brief reserves for Sam whatever happens stay open: a product-defect fix on a security, tenant-isolation, data-integrity or API-contract path that involves a real trade-off, and anything the orchestrator and Astra cannot agree on.
 
+### Security defect: account lockout never engages for a stored email with capital letters (2026-12-14, open, needs Sam)
+
+**Found by** the `api` session at about 10:43 UTC while rewriting the three lockout tests on the real store. The orchestrator confirmed it by reading the code. It is not fixed: the brief reserves for you a defect on a security path whose fix involves a real decision.
+
+**What happens.**
+- Registration stores the email as typed (`registerInput`, `internal/api/auth.go:102`).
+- Login finds the user by exact match (`GetUserByEmail`, `internal/store/queries/auth.sql:12-13`, `WHERE email = $1`) and passes the typed email to the lockout manager.
+- The lockout manager lowercases the email before every call (`internal/api/lockout.go:47,96,109`), and `RecordLoginFailure` updates `WHERE email = @email` (`auth.sql:89-98`). `users.email` is case-sensitive text (`migrations/000005_create_users.up.sql:7`).
+- So for a stored address with a capital letter the update matches no row, the resulting "no rows" error is ignored as "unknown user", and the check also finds no state.
+
+**Evidence** (a probe the session did not commit; logs `C:/Users/Sam/.local/state/cvert-test-audit/2026-12-14/runs/api/*api-u11-probe-mixedcase*.jsonl`). Six wrong passwords each, on one server: `lower.case@example.com` ended with a stored `failed_login_count` of 5, `locked_at` set, and a 429. `Mixed.Case@Example.com` ended with a count of 0 and no lock; its 429 came from the in-memory login rate limiter once enough attempts had been sent, and in a shorter probe the right password then answered 200.
+
+**Effect.** An account whose stored email has a capital letter has no persistent lockout: nothing that survives a restart or spans instances. Only the in-memory rate limiter protects it.
+
+**Options, each of which changes behaviour users can see:**
+1. Lowercase the email wherever it is stored (registration, admin and SCIM creation, email change), with a migration for existing rows. It has to decide what happens to two existing accounts that differ only by case.
+2. A case-insensitive column or index (`citext`, or a unique index on `lower(email)`), with the lookups changed to match.
+3. The lockout manager stops lowercasing and matches as login does. Smallest change; it keeps emails case-sensitive everywhere, which is the root of the problem.
+
+**Related, read from the code and not run:** two accounts that differ only by case can both register. `users_email_uq` is a plain unique index on a text column (`migrations/000005_create_users.up.sql:18`, unchanged by any later migration), and registration's existence check is the exact-match `GetUserByEmail` (`internal/api/auth.go:143-149`). Options 1 and 2 therefore have to say what happens to such pairs if any exist.
+
+**What the campaign did:** PR #416 (merged 10:58 UTC) runs the three lockout tests against the real store under their old names. The rewritten `TestDBLockout_CaseInsensitive` stores a lowercase address, as the manager assumes, and its comment and the PR say that a stored mixed-case address is not covered. No test was added that asserts the defective behaviour.
+
 ### Part of the campaign cannot finish until the fan-out change merges (2026-12-14, for Sam's information)
 
 **What holds what.** The fan-out-per-event implementation (session "Implement alert fan-out recorded on the event", branch `claude/alert-fanout-impl-7f13e9`, plan `dev/plans/2026-12-14-alert-fanout-recorded-on-event-plan.md`) started at about 07:52 UTC. Its session said its PR is "many hours away, not tonight", and that you decide when it merges. Its file list (`CAMPAIGN.md` section 3) covers the large test files of `internal/alert` and `internal/notify`, nine test files in `internal/store`, and `internal/alert/evaluator.go`.
@@ -35,6 +58,15 @@ Items that the orchestrator and Astra could not agree on, proposed test deletion
 **Cost.** Each fix unit needs a plan review and up to three PR review rounds, so two slots limit how many PRs can land overnight.
 
 **Needed from Sam.** Whether a session that is only waiting on its own Codex turn counts toward the eight. If it does not, the limit goes to four turns with the same atomic reservation.
+
+### Product behaviour noticed while fixing tests (2026-12-14, open, needs Sam)
+
+None is changed by the campaign and nothing waits on them. Each was found by a session making a nearby test able to fail.
+
+- **Mail carries no To header.** `EmailSend` (`internal/notify/email.go:24-41`) adds every recipient as Bcc and sets no To, so verification, password-reset and notification mail arrive with no visible recipient. Found by the `api` session's Astra plan review when a test was asked to assert the To header. For mail to one person this is unusual, and some filters score a missing To header as a spam signal. Options: keep it (it hides recipients from each other when a channel has several), or set To for single-recipient mail.
+- **The API key "last used" update is not waited for, and its error is discarded.** `internal/api/middleware_auth.go:153-157` runs `UpdateAPIKeyLastUsed` in a goroutine with `_ =`. A failed update is never logged, and shutdown does not wait for one in flight. Found by the `infra` session's Astra plan review. The campaign only adds a test that asserts the update happens. Options: leave it as best effort, or log the error and track the goroutine with the server's shutdown.
+- **The subject sanitiser is a second layer, not the only one.** With the CR and LF stripping in `EmailSend` removed, the mail library still encodes the line break, so no header is injected (shown in PR #393's break run). No action proposed; the test now pins the subject value that only the sanitiser produces.
+- **A new test in the default run downloads modules on a cold cache.** `TestClientInStep` in `internal/apiclient/gen` (PR #385, the agent-access work) runs the code generator: 0.57 s warm, 7.18 s cold, and a clear failure when offline with an empty module cache. Recorded so the default run's one network dependency is known.
 
 ### Small items from the store and feed inventories (2026-12-14, open, needs Sam)
 
@@ -239,6 +271,10 @@ The same PR adds direct store tests for nine methods that had none (four site-ad
 
 **Order changed at 09:42 UTC on 2026-12-14, after units 1 to 3 had merged** (PRs #353, #377, #389). After unit 4, the store-level helpers on `TestDB` (7) and the `MockOIDC` options (8) come before the bulk CVE builder (6). Reason: the `store-data` and `api` sessions can adopt 7 and 8 at once in files nobody else holds, while four of the builder's five consumers are `internal/alert` tests in files the fan-out work holds, and the candidate-cap change removes the need for most of the 5,000-row seeds when it lands. Unit 5 is cut to its experiment, with a fifteen-minute limit. One small unit is added: an exported fixture client, so the `epss` golden test can drop its own copy of the key-stripping transport (from the review of PR #375).
 
+**The unit 5 experiment ran, and it changed the plan again (10:01 UTC).** As an exception to the named-tests rule, the `infra` session ran `internal/store` as a whole package four times with an uncommitted switch, interleaved: 30.94 s and 30.91 s with the current clone strategy (`WAL_LOG`), 25.65 s and 27.21 s with `STRATEGY FILE_COPY`; the slowest clone fell from about 500 ms to under 300 ms; 774 cases passed in each run. That is 12 to 17 % of the package for a few lines. The open risk is that `FILE_COPY` forces a checkpoint per `CREATE DATABASE`; the `infra` session's Astra reviews that as a design question (cost under many concurrent clones in a write-heavy package, the two templates, failure paths, CI's runners). If it finds no blocker, the change goes ahead of unit 7, with one more interleaved set on `internal/api` and a test that pins the strategy. Astra's answer (the `infra` session's turn 21, about 10:10 UTC): no blocker. The test cluster runs with `fsync`, `synchronous_commit` and `full_page_writes` off, concurrent clones can share a forced checkpoint, and every `DROP DATABASE` already forces one; the corpus template's one-time creation stays on `WAL_LOG`. It expects a smaller gain or none on CI's 4-vCPU runners under `-race`, and asked for a serial-heavy package as well, so a set on `internal/alert` was added. If that set shows a slowdown, the result is recorded and the change is dropped; a per-package choice is not worth its machinery.
+
+**Outcome (10:20 UTC): not adopted.** The `internal/api` set showed no gain: 56.77 s and 57.22 s with `WAL_LOG`, 56.87 s and 57.12 s with `FILE_COPY`, 1,039 clones per run, and a slower clone median with `FILE_COPY`. A gain in one package and none in the package with the most clones does not justify changing how every test database is created. The `internal/alert` set was stopped after its first run. The numbers, the method and Astra's analysis are in `inventory-db-lifecycle.md` section 4 (PR #410). Units 7 and 8 followed (PRs #413 and #418), then an exported fixture client (PR #420). A small unit was also added and done between units: the message body in the SMTP readers (PR #404), so API tests can assert the link in a mail.
+
 **Not done:** golden patches cached per binary (callers modify the patch they receive, and the measured fetch cost is small), and an option to inject the adapters' rate limiters (a production change; the template pays those waits once per binary).
 
 ### D9. Campaign PRs that change code wait for green CI, now that CI runs for `dev` (2026-12-14, decided by the orchestrator, for Sam's review)
@@ -270,6 +306,8 @@ The same PR adds direct store tests for nine methods that had none (four site-ad
 
 **Not done, and what would settle it.** The cheapest measurement of the Argon2 cost where it matters (4 vCPUs, `-race`): the 51 tests at commits `a80f195a` and `7690b4d6`, four slots, alternating twice in each direction on a quiet host, Linux if possible. Astra would leave it optional and so does the orchestrator: this host was not quiet at any time tonight.
 
+**Outcome of item 3 (11:18 UTC): one PR, and no second.** PR #426 (`a2b038bb`) turned the ten request helpers in `groups_test.go` into one shared-helper call each, signatures unchanged, and 23 server constructions into the shared builder. The file went from 1,041 to 968 lines, about 7 %. Case set identical; a CSRF break and a builder break each went red. The `api` session's assessment, with which the orchestrator agrees: the gain is lines and one shared header policy, with no run time saved and no defect found. No further adoption PR is assigned.
+
 **For you.** If you want the conversion done anyway, for the suite's speed in CI or for uniform test setup, say so: the helpers and the per-test check list in PR #366's body are the template, and 19 of the files are held by other open work, so it would run in several passes.
 
 ### D11. Candidate-cap plan: two rulings on Astra's plan review (2026-12-14, decided by the orchestrator, for Sam's review)
@@ -278,6 +316,41 @@ The `alert-notify` session's plan for the candidate-cap change (approved by you 
 
 1. **The small-cap batch and EPSS tests may drop below one 1,000-row page.** The condition "tests that cross the 1,000-row page keep doing so; three rows no longer do" comes from Astra's sentence "preserve multi-page coverage separately, since three rows no longer cross `candidatePageSize`", which names the existing page tests as the starting point. Those tests satisfy it: `TestEvaluateBatch_PaginatesMultiplePages` runs 1,050 CVEs through the production page size end to end, and the batch and EPSS pagers each have a test with two-row pages (`batch_candidates_test.go`). Batch and EPSS runs reach the pager through one shared call that passes the page size (`evaluator.go:255`). Conditions: the 1,050-CVE test keeps 1,050 rows at the production page size (no page-size setter, also not for `FINDINGS.md` rank 5); the two pager tests are unchanged; the plan cites the shared call, and if the fan-out PR separates the two paths the EPSS test stays above one page; one more break (the paging loop stops after the first page) shows all three tests fail.
 2. **One whole-package run of `internal/alert` is allowed for this PR,** on its final commit before it opens, through the runner, after a line to the orchestrator (who checks that no other announced run of that package is going). The change is to production code that every evaluator test constructs, so named tests cannot be traced to it. No second run without a relevant change. CI's run of the package under `-race` must be green on the PR's head as for every code PR. The `keptingest` tests are compiled with `go vet -tags keptingest ./internal/alert` and never run.
+
+### D12. Three changes to the CI workflow go ahead as one PR (2026-12-14, decided by the orchestrator, for Sam's review)
+
+**What.** The audit found three things in `.github/workflows/ci.yml` (`FINDINGS.md`, the paragraph on other `infra` findings; `inventory-ci.md`). PR #355 from other work changed only the triggers and the Go version source, so all three still apply:
+- each of the four API and store shard jobs runs `go vet` on its package, which the `Test: Other` job's `go vet ./...` already covers (33 to 66 s per shard);
+- the `go test` timeouts are 1,800 s and 900 s, above the jobs' 15-minute limit, so a stuck test binary is killed by the runner with no Go stack dump; `-timeout=10m` gives the dump first;
+- `govulncheck@latest` is not pinned, while the linter is.
+
+**Decision.** The `infra` session makes the three changes in one PR, one commit each so that any one can be reverted alone, after its helper units. Conditions: it shows that no package ends up vetted by no job; it gives each test job's longest observed duration beside the new timeout; it checks the current `govulncheck` release on the web before pinning, as the repository's dependency rule requires; the PR's own CI run is the evidence, all eleven jobs green, with job durations beside a recent run; an Astra review of the diff asks whether any path now skips a check that ran before.
+
+**Why it is the campaign's to do.** The brief asks for the default run's cost and consistency, and these are in the audit's findings. The change is to CI configuration, not to product code.
+
+**For you.** The workflow also runs for pull requests to `main`, which only you open; the PR body states exactly what changes for those runs. If you would rather make CI changes yourself, close the PR: nothing else in the campaign depends on it.
+
+**Outcome (11:17 UTC): merged as PR #423 (`9af85aaf`),** three commits, so any one of them can be reverted alone. What the orchestrator checked in the PR's own run (49271527019, all eleven jobs green on the head commit): the `Test: Other` job's `go vet ./...` step ran and passed in 42 s; an API shard job has no vet step and its tests passed; the scan job installed `govulncheck@v1.11.0` and printed "No vulnerabilities found." in the same 3 s as a run with `@latest`, so the pinned binary loads the module. Durations are single runs and establish no saving per job. The saving the PR states is the removed steps: 28, 53, 23 and 33 s in the comparison run, 137 s of runner time, off those four jobs and not off the workflow's wall-clock, because `Test: Other` is still the longest job. The margin for the timeout: the slowest test binaries in the latest run before it were `internal/alert` at 129 s and `internal/check` at 89 s, against 600 s per binary. Astra's review found no path that skips a check and added one qualification, which the PR states: the lower timeout makes a stack dump likelier, not certain.
+
+### D13. The merge tests keep their own ingest helper (2026-12-14, decided by the orchestrator, for Sam's review)
+
+**What.** The audit's unit for shared setup helpers (`FINDINGS.md` section 3, the `TestDB` methods) included replacing the 58 calls of `mustIngest` in `internal/merge` tests with `testutil.TestDB.MustIngest`. The `store-data` session asked before doing it and recommended against.
+
+**Decision.** `internal/merge` keeps its local `mustIngest`. `MustIngest` is used only inside the three store-side helpers where an ingest is setup (`ingestPatch`, `ingestFixStatusPatch`, `ingestBareCVE`), in files nobody else holds.
+
+**Why.** The finding was copies of one helper across packages. Since PR #388 `internal/merge` has one copy, so nothing is duplicated there. All 58 calls are in `TestIngest_*` tests, where the ingest is the behaviour under test, and the shared helper reports a failure as "setup: Ingest(...)", which would point a reader at the wrong step. Removing that prefix from the shared helper would make the label less accurate for every caller that does use it for setup.
+
+**For you.** Nothing to decide unless you want one ingest helper everywhere regardless: then the shared helper's message loses its "setup:" prefix first.
+
+### D14. One test case removed, with the test that covers it instead (2026-12-14, decided by the orchestrator, for Sam's review)
+
+**What.** `TestWithoutNVDAPIKey_DropsTheHeader` in `internal/feed/epss/golden_test.go` is gone since PR #436 (11:48 UTC). It is the only test case the campaign has removed outright; every other change kept, renamed or moved its cases. The campaign itself had added it, in PR #407.
+
+**Why it could go.** It tested a transport local to that golden test, which dropped the NVD API key so that a developer's real key never reaches the fixture server. PR #436 replaces that transport with the shared fixture client from `internal/testutil` (PR #420), so the code the test exercised no longer exists.
+
+**What covers it now.** The removed test asserted three things: the server received one request, the request carried no `apiKey` header, and the caller's own request still held exactly the value it set. `TestFixtureTransport_DropsCredentialHeaders` in `internal/testutil/fixturetransport_test.go` asserts the same three on the shared transport, for `apiKey` and for `Authorization`. The third assertion was weaker there (the caller's header non-empty) until PR #438, which the `store-data` session's reviewer asked for and which merged eighteen seconds before PR #436, in that order on purpose. The EPSS golden test's fixture server still rejects any request that carries the key.
+
+**For you.** The brief asks that a proposed deletion goes to you. This one was decided without waiting, under your instruction not to block: the test's subject was deleted, and an equivalent test exists on its replacement. If you want the removed test back as a second check through the public `NewFixtureClient` in the `epss` package, it is fifteen lines.
 
 ### D7. Up to four campaign Codex turns at once, when the owning session waits idle (2026-12-14, withdrawn the same hour)
 

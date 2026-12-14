@@ -18,13 +18,11 @@ import (
 func ingestBareCVE(t *testing.T, ctx context.Context, tdb *testutil.TestDB, cveID string) {
 	t.Helper()
 	description := "First-seen fixture"
-	if err := merge.Ingest(ctx, tdb.Store, feed.CanonicalPatch{
+	tdb.MustIngest(t, ctx, feed.CanonicalPatch{
 		CVEID:              cveID,
 		Status:             "Published",
 		DescriptionPrimary: &description,
-	}, merge.SourceNVD); err != nil {
-		t.Fatalf("merge.Ingest(%s): %v", cveID, err)
-	}
+	}, merge.SourceNVD)
 }
 
 // fixKey is the part of a first-seen row that identifies the fix.

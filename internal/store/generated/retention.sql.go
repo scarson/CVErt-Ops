@@ -87,6 +87,7 @@ WITH doomed AS (
     WHERE org_id = ANY($1::uuid[])
       AND first_fired_at < $2::timestamptz
       AND last_fired_at < $2::timestamptz
+      AND (fanout_payload IS NULL OR NOT last_match_state)
     ORDER BY first_fired_at LIMIT $3::int
     FOR UPDATE SKIP LOCKED
 )
@@ -106,7 +107,9 @@ type CleanupAlertEventsParams struct {
 // than waited on: the retention runner repeats batches and runs, so a row that is still
 // expired is deleted later. A row reopened and committed after this statement's snapshot
 // is re-read when the CTE locks it, fails the age test on its new version, and is left
-// out of doomed.
+// out of doomed. An open event whose fan-out is owed is kept, and FOR UPDATE re-checks
+// this on the newest version, so an event reopened with a payload after the snapshot is
+// kept too.
 func (q *Queries) CleanupAlertEvents(ctx context.Context, arg CleanupAlertEventsParams) (int64, error) {
 	result, err := q.db.ExecContext(ctx, cleanupAlertEvents, pq.Array(arg.OrgIds), arg.Cutoff, arg.BatchSize)
 	if err != nil {

@@ -10,7 +10,6 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
-	"strings"
 	"testing"
 
 	"github.com/google/uuid"
@@ -1386,10 +1385,12 @@ func TestCreateInvitation_InvalidRole(t *testing.T) {
 
 // TestCreateInvitation_EmailFailureDoesNotBlock verifies that the invitation is
 // created successfully even when the SMTP email send fails (best-effort delivery).
+// The warning it logs passes through the server's middleware, so it also checks that
+// a handler's record carries the request's ID, the caller's user ID and the org ID.
 // It replaces the default logger, so it does not run in parallel.
 func TestCreateInvitation_EmailFailureDoesNotBlock(t *testing.T) {
 	// Capture expected WARN log to keep test output pristine and verify it.
-	logBuf := captureDefaultLog(t, textLog, nil)
+	logBuf := testutil.CaptureDefaultLog(t, testutil.JSONLog, nil)
 
 	db := testutil.NewTestDB(t)
 	ctx := context.Background()
@@ -1436,10 +1437,25 @@ func TestCreateInvitation_EmailFailureDoesNotBlock(t *testing.T) {
 		t.Errorf("invitation email = %q, want bob@example.com", invitations[0].Email)
 	}
 
-	// Verify the warning was logged.
-	logOutput := logBuf.String()
-	if !strings.Contains(logOutput, "invitation email failed") {
-		t.Errorf("expected 'invitation email failed' warning in logs, got: %s", logOutput)
+	// Verify the warning was logged with the request's attributes.
+	var warning map[string]any
+	for line := range bytes.Lines(logBuf.Bytes()) {
+		var record map[string]any
+		if err := json.Unmarshal(line, &record); err != nil {
+			t.Fatalf("parse log line %q: %v", line, err)
+		}
+		if record["msg"] == "invitation email failed" {
+			warning = record
+		}
+	}
+	if warning == nil {
+		t.Fatalf("expected 'invitation email failed' warning in logs, got: %s", logBuf.String())
+	}
+	if id, _ := warning["request_id"].(string); id == "" {
+		t.Errorf("warning has no request_id: %v", warning)
+	}
+	if warning["user_id"] != reg.UserID || warning["org_id"] != reg.OrgID {
+		t.Errorf("warning user_id = %v, org_id = %v; want %s, %s", warning["user_id"], warning["org_id"], reg.UserID, reg.OrgID)
 	}
 }
 

@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"slices"
 	"strings"
 	"time"
@@ -19,7 +20,6 @@ import (
 	"github.com/scarson/cvert-ops/internal/dbutil"
 	"github.com/scarson/cvert-ops/internal/ecosystem"
 	"github.com/scarson/cvert-ops/internal/feed"
-	logpkg "github.com/scarson/cvert-ops/internal/log"
 	generated "github.com/scarson/cvert-ops/internal/store/generated"
 )
 
@@ -273,7 +273,7 @@ func canonicalize(ctx context.Context, q *generated.Queries, cveID string) error
 	stored := make([]feed.AffectedPackage, 0, len(resolved.AffectedPackages))
 	for _, pkg := range resolved.AffectedPackages {
 		if len(pkg.PackageName) > maxIndexedPackageNameBytes {
-			logpkg.FromContext(ctx).WarnContext(ctx, "merge: package name too long to index, entry left out",
+			slog.WarnContext(ctx, "merge: package name too long to index, entry left out",
 				"cve_id", cveID, "ecosystem", pkg.Ecosystem, "name_bytes", len(pkg.PackageName))
 			continue
 		}

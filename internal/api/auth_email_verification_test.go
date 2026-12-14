@@ -242,6 +242,49 @@ func TestResendVerification_Authenticated(t *testing.T) {
 	}
 }
 
+// TestResendVerification_LogRecordNamesCaller: the handler authenticates its own
+// access token rather than going through RequireAuthenticated, and its log records
+// must still carry the caller's user_id. With no SMTP configured, the resend logs
+// a warning. It replaces the default logger, so it does not run in parallel.
+func TestResendVerification_LogRecordNamesCaller(t *testing.T) {
+	logs := testutil.CaptureDefaultLog(t, testutil.JSONLog, nil)
+	_, ts := newEmailVerificationServer(t)
+	ctx := context.Background()
+
+	const email = "resend-log@example.com"
+	reg := doRegister(t, ctx, ts, email, "test-password-1234")
+	loginResp := doLogin(t, ctx, ts, email, "test-password-1234")
+	defer loginResp.Body.Close() //nolint:errcheck,gosec
+	accessCookie := cookieValue(loginResp, "access_token")
+
+	req, _ := http.NewRequestWithContext(ctx, http.MethodPost, ts.URL+"/api/v1/auth/resend-verification", nil)
+	req.Header.Set("Cookie", "access_token="+accessCookie)
+	req.Header.Set("X-Requested-By", "CVErt-Ops")
+	resp, err := ts.Client().Do(req) //nolint:gosec // G704 false positive
+	if err != nil {
+		t.Fatalf("request: %v", err)
+	}
+	defer resp.Body.Close() //nolint:errcheck,gosec // G104
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("resend: got %d, want 200", resp.StatusCode)
+	}
+
+	var callerRecords int
+	for line := range bytes.Lines(logs.Bytes()) {
+		var record map[string]any
+		if err := json.Unmarshal(line, &record); err != nil {
+			t.Fatalf("parse log line %q: %v", line, err)
+		}
+		if record["msg"] == "send-verification: SMTP not configured, skipping email" &&
+			record["email"] == email && record["user_id"] == reg.UserID {
+			callerRecords++
+		}
+	}
+	if callerRecords != 1 {
+		t.Errorf("resend warnings carrying user_id %s = %d, want 1; logs:\n%s", reg.UserID, callerRecords, logs.String())
+	}
+}
+
 func TestResendVerification_Unauthenticated(t *testing.T) {
 	t.Parallel()
 	_, ts := newEmailVerificationServer(t)

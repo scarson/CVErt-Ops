@@ -32,7 +32,7 @@ func (srv *Server) signInStateHandler(ctx context.Context, input *signInStateInp
 	if err != nil {
 		return nil, typedProblem(http.StatusUnauthorized, problemTypePendingSessionInvalid, "invalid or expired pending token")
 	}
-	user, err := srv.pendingSessionUser(ctx, claims)
+	_, user, err := srv.pendingSessionUser(ctx, claims)
 	if err != nil {
 		return nil, err
 	}

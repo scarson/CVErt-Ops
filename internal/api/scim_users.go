@@ -159,7 +159,7 @@ func (srv *Server) scimCreateUser(w http.ResponseWriter, r *http.Request) {
 			// Deactivated member.
 			if member.ScimExempt {
 				slog.WarnContext(ctx, "scim create: exempt user, skipping reactivation",
-					slog.String("user_id", existingUser.ID.String()))
+					slog.String("target_user_id", existingUser.ID.String()))
 				srv.fireSCIMEvent(ctx, secure.EventSCIMExemptSuppressed, &orgID)
 				srv.scimAuditLog(r, orgID, scimConfigID, audit.Entry{
 					OrgID:      orgID,
@@ -264,7 +264,7 @@ func (srv *Server) scimCreateUser(w http.ResponseWriter, r *http.Request) {
 				})
 			} else if member.DeactivatedAt.Valid && member.ScimExempt {
 				slog.WarnContext(ctx, "scim create: exempt user, skipping reactivation",
-					slog.String("user_id", existingUser.ID.String()))
+					slog.String("target_user_id", existingUser.ID.String()))
 				srv.fireSCIMEvent(ctx, secure.EventSCIMExemptSuppressed, &orgID)
 				srv.scimAuditLog(r, orgID, scimConfigID, audit.Entry{
 					OrgID:      orgID,
@@ -630,7 +630,7 @@ func (srv *Server) scimReplaceUser(w http.ResponseWriter, r *http.Request) {
 	// SCIM-exempt: return current state without modification.
 	if member.ScimExempt {
 		slog.WarnContext(ctx, "scim replace user: exempt user, skipping",
-			slog.String("user_id", userID.String()))
+			slog.String("target_user_id", userID.String()))
 		srv.fireSCIMEvent(ctx, secure.EventSCIMExemptSuppressed, &orgID)
 		srv.scimAuditLog(r, orgID, scimConfigID, audit.Entry{
 			OrgID:      orgID,
@@ -786,7 +786,7 @@ func (srv *Server) scimPatchUser(w http.ResponseWriter, r *http.Request) {
 	// SCIM-exempt: return current state without modification.
 	if member.ScimExempt {
 		slog.WarnContext(ctx, "scim patch user: exempt user, skipping",
-			slog.String("user_id", userID.String()))
+			slog.String("target_user_id", userID.String()))
 		srv.fireSCIMEvent(ctx, secure.EventSCIMExemptSuppressed, &orgID)
 		srv.scimAuditLog(r, orgID, scimConfigID, audit.Entry{
 			OrgID:      orgID,
@@ -1035,7 +1035,7 @@ func (srv *Server) scimDeleteUser(w http.ResponseWriter, r *http.Request) {
 	// SCIM-exempt: return 204 without modification.
 	if member.ScimExempt {
 		slog.WarnContext(ctx, "scim delete user: exempt user, skipping",
-			slog.String("user_id", userID.String()))
+			slog.String("target_user_id", userID.String()))
 		srv.fireSCIMEvent(ctx, secure.EventSCIMExemptSuppressed, &orgID)
 		srv.scimAuditLog(r, orgID, scimConfigID, audit.Entry{
 			OrgID:      orgID,

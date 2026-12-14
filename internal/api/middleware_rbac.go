@@ -8,6 +8,8 @@ import (
 
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
+
+	logpkg "github.com/scarson/cvert-ops/internal/log"
 )
 
 // RequireOrgRole returns a middleware that verifies the authenticated user is a
@@ -67,6 +69,7 @@ func (srv *Server) RequireOrgRole(minRole Role) func(http.Handler) http.Handler 
 			}
 
 			ctx := context.WithValue(r.Context(), ctxOrgID, orgID)
+			ctx = logpkg.Enrich(ctx, "org_id", orgID)
 			ctx = context.WithValue(ctx, ctxRole, effectiveRole)
 			next.ServeHTTP(w, r.WithContext(ctx))
 		})

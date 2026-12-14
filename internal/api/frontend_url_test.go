@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/scarson/cvert-ops/internal/config"
+	"github.com/scarson/cvert-ops/internal/testutil"
 )
 
 func TestFrontendURL(t *testing.T) {
@@ -59,7 +60,7 @@ func TestFrontendURL(t *testing.T) {
 // serves the SPA, and logs one error. It replaces the process's default
 // logger, so it does not run in parallel.
 func TestFrontendURL_UnparsableFallsBackToAPIOrigin(t *testing.T) {
-	logs := captureDefaultLog(t, jsonLog, nil)
+	logs := testutil.CaptureDefaultLog(t, testutil.JSONLog, nil)
 
 	srv := &Server{cfg: &config.Config{FrontendURL: "https://[::1"}} //nolint:exhaustruct // test: only FrontendURL is read
 	got := srv.frontendURL(context.Background(), "/login", url.Values{"continue": {"1"}})

@@ -3,9 +3,7 @@
 package api
 
 import (
-	"bytes"
 	"encoding/json"
-	"log/slog"
 	"net/http"
 	"reflect"
 	"slices"
@@ -258,15 +256,15 @@ func TestGetCVEFixStatus_UnknownRejectedAndUnauthenticated(t *testing.T) {
 
 // TestLogUnreadableFixStatusSources: an answer with unreadable sources is logged
 // at warn level with the CVE ID, the sources and the unreadable source IDs;
-// an answer without is not logged. The entry goes to the request's logger.
+// an answer without is not logged. The entry carries the request's context
+// attributes. It replaces the default logger, so it does not run in parallel.
 func TestLogUnreadableFixStatusSources(t *testing.T) {
-	t.Parallel()
-	var logs bytes.Buffer
-	ctx := logpkg.WithLogger(t.Context(), slog.New(slog.NewJSONHandler(&logs, nil)))
+	logs := testutil.CaptureDefaultLog(t, testutil.JSONLog, nil)
+	ctx := logpkg.Enrich(t.Context(), "request_id", t.Name())
 
 	logUnreadableFixStatusSources(ctx, fixstatus.Response{CVEID: "CVE-2026-1", SourcesUnavailable: []string{}, UnparsedSourceIDs: []string{}})
-	if logs.Len() != 0 {
-		t.Fatalf("logged %s for an answer with no unreadable source", logs.String())
+	if records := logs.JSONRecords(t, "request_id", t.Name()); len(records) != 0 {
+		t.Fatalf("logged %v for an answer with no unreadable source", records)
 	}
 
 	logUnreadableFixStatusSources(ctx, fixstatus.Response{
@@ -274,10 +272,11 @@ func TestLogUnreadableFixStatusSources(t *testing.T) {
 		SourcesUnavailable: []string{"osv", "redhat"},
 		UnparsedSourceIDs:  []string{"DSA-1-1", "USN-2-1"},
 	})
-	var entry map[string]any
-	if err := json.Unmarshal(logs.Bytes(), &entry); err != nil {
-		t.Fatalf("decode log %q: %v", logs.String(), err)
+	records := logs.JSONRecords(t, "request_id", t.Name())
+	if len(records) != 1 {
+		t.Fatalf("logged %d records for the request, want 1: %v", len(records), records)
 	}
+	entry := records[0]
 	want := map[string]any{
 		"level":                 "WARN",
 		"cve_id":                "CVE-2026-2",

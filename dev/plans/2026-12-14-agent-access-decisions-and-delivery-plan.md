@@ -2,9 +2,9 @@
 
 Date: 2026-12-14. Author: Claude, for Sam, with an independent assessment by Codex (`gpt-6.3-astra`). Status: in execution.
 
-This document settles the open decisions of the API client CLI and MCP server design (`dev/plans/2026-11-13-api-client-cli-and-mcp-server-design.md`, sections 12 "Decisions for Sam" and 13 "Delivery") and replaces that design's three-pull-request delivery with smaller slices. The design stays the reference for everything this document does not change. Section 9 lists the statements in the design that the code on `dev` has overtaken; where the two documents differ, this one is right.
+This document settles the open decisions of the API client CLI and MCP server design (`dev/plans/2026-11-13-api-client-cli-and-mcp-server-design.md`, sections 12 "Decisions for Sam" and 13 "Delivery") and replaces that design's three-pull-request delivery with smaller slices. The design stays the reference for everything this document does not change. Section 9 assigns every remaining assessment finding to a slice. Section 10 lists the statements in the design that the code on `dev` has overtaken; where the two documents differ, this one is right.
 
-Sam delegated the decisions on 2026-12-14: "You own the assessment, any planning for next tasks, and execution." Three dependency sign-offs and one requirements check stay with Sam (section 8).
+Sam delegated the decisions on 2026-12-14: "You own the assessment, any planning for next tasks, and execution." Sam accepted three stale transitive modules the same day (section 7). One requirements check stays with Sam (section 8).
 
 ## 1. Where the work stood
 
@@ -25,8 +25,8 @@ Claude and Codex each read the handlers as an agent holding a viewer or watch-sc
 4. **A result size budget can skip data.** An MCP tool that fetches 100 events, returns the 35 that fit, and passes on the server's cursor skips 65 events.
 5. **A key's role does not say what it can call.** A watch-scoped key cannot list, validate or dry-run rules, and could not have called the MCP endpoint, because the watch allow-list (`internal/api/key_scope.go`) refuses routes it does not name. A suspended org's key is refused on `whoami` itself.
 6. **Filters that silently mean something else.** `last_match_state=open` selected closed events; `package_name` without `ecosystem` applied no filter; a date-only `date_to` excluded that day; `item_type` and rule `status` filters accepted any string; four score filters on `/cves` were missing from the spec.
-7. **Watchlists and version checks answer different questions.** A package item has no version; it matches advisories that name the package. Adding a package or CPE item does not evaluate the CVEs already in the corpus until each next changes, and removing one does not resolve its past matches. That is intended (PLAN.md §9, "This applies to CVE items only": adding a package would otherwise alert on its whole history), but the served spec states only the CVE case, so a scanner author would not know.
-8. **Input alternatives live in prose.** Check items, watchlist items and DSL conditions each have mutually exclusive forms the schemas do not express.
+7. **Watchlists and version checks answer different questions.** A package item has no version; it matches advisories that name the package. Adding or removing a package or CPE item starts no scan of the CVEs already in the corpus and resolves nothing at once: an existing CVE is evaluated against the changed list only when some other path selects it (it changes, or it falls inside the two-minute window the batch and EPSS scans re-read behind their cursors). That is intended (PLAN.md §9, "This applies to CVE items only": adding a package would otherwise alert on its whole history), but the served spec states only the CVE case, so a scanner author would not know.
+8. **Input requirements live in prose.** A check item has three forms and a DSL condition has a field and operator vocabulary, neither expressed in the schemas. A watchlist item's required fields depend on `item_type`, which the schema does not say, and the handler ignores fields that belong to another type instead of refusing them.
 9. **Errors lose the information an agent needs to recover.** Several distinct outcomes shared a status with no problem type: check time limit against check busy, a duplicate item against other conflicts, a refused cursor against other bad requests. The org rate limit answered `Retry-After: 60` for a bucket that refills in about a second.
 10. **Limits are learned by hitting them.**
 
@@ -48,7 +48,7 @@ Item numbers are those of the design's section 12.
 | 8. Transport security | `CVERT_CA_FILE`; no plain HTTP beyond loopback | As recommended. |
 | 9. Org setting | None; the org comes from `whoami` | As recommended. |
 | 10. Audit of item writes | Added | As recommended. |
-| 11. Scanner-fed watchlists | A distinct operation, `PUT /orgs/{org_id}/watchlists/{id}/cve-items`. A duplicate single add answers 409 with problem type `urn:cvert:error:watchlist_item_exists`, and clients read only that type as "already present". | Changed from a query parameter: see finding 1. The CLI refuses an empty CVE list unless told the scan really found nothing. |
+| 11. Scanner-fed watchlists | A distinct operation, `PUT /orgs/{org_id}/watchlists/{id}/cve-items`. A duplicate single add answers 409 with problem type `urn:cvert:error:watchlist_item_exists`, and clients read only that type as "already present". | Changed from a query parameter, which the whole-list replace would ignore (section 2, the first finding). The route needs member or above, is on the watch-scope allow-list, refuses anything but CVE IDs, and leaves package and CPE rows untouched. The CLI refuses an empty CVE list unless told the scan really found nothing. |
 | 12. DSL reference | Decided when the rule tools are built; first option is a generated, store-free catalog from `ExportFieldDescriptions()` | Deferred: the first MCP delivery has no rule tools. |
 | 13. Pacing | Long org-scoped runs are paced from `whoami`'s rate, counted on requests actually sent | As recommended, simplified. |
 | 14. Text given to agents | Full cleaning on free-text descriptions. Identifiers and version strings are returned unaltered when representable and flagged when altered. References stay structured. `Sanitize` moves to a store-free package. | Changed: no blanket 512-character cap on identifiers an agent passes back. |
@@ -57,15 +57,15 @@ Item numbers are those of the design's section 12.
 | 17. Endpoint default | Ships disabled (`MCP_ENABLED=false`); switched on by default in the pull request that passes the real-host checks with Claude Code and Codex | Changed: off only until the checks pass. |
 | 18. Rate accounting | Inner API requests are charged as today. An MCP request whose method is not `tools/call` spends one token of the caller's org bucket. | Changed: discovery loops are metered without charging a tool call twice. The `/cves` routes are outside the org limiter on REST, so the tools that call only them (`search_advisories`, `get_advisory`, `get_fix_status`) spend no token either; that parity is kept and documented. |
 
-Order of delivery: REST contract fixes, then the generated client, then read-only MCP over HTTP, then the CLI. The design built the whole CLI first; agents need none of it to use the HTTP endpoint.
+Order of priority: REST contract fixes, then the generated client, then read-only MCP over HTTP, then the CLI. The design built the whole CLI first; agents need none of it to use the HTTP endpoint. Once the client wrapper exists, the MCP and CLI slices may be built in parallel in separate worktrees; the MCP slice is started first and reviewed first.
 
-The design's acceptance criterion (its section 11, second bullet) is narrowed: an agent with a viewer or watch key answers "which advisories affect component X at version V, and what is each one's candidate fix" in one `check_components` call, and reads an advisory's ranges, including `last_affected`, in a second.
+The design's acceptance criterion (its section 11, second bullet) is narrowed: an agent with a viewer or watch key learns from one `check_components` call whether component X at version V is affected, the highest-priority advisories that affect it with each one's candidate fix, and how many more exist than were listed (the server lists at most 100 advisories per item and reports `advisories_truncated`; the tool lists fewer and reports its own omitted count). It reads an advisory's ranges, including `last_affected`, in a second call. The call does not promise every affecting advisory's ID.
 
-**Targeted advisory answer (decided: built right after the first MCP delivery).** `POST /check` gains an optional request-level `target_id`, an advisory or CVE ID that applies to every item. Each result then carries `target: {id, records: [{advisory_id, disposition, ...}]}`, with one record per stored advisory record whose ID is the target or whose CVE IDs include it, and `disposition` one of `affected`, `not_affected`, `cannot_evaluate`, `retracted`. An empty `records` means no matching record among that item's candidate rows; it says nothing about whether the advisory exists or the component is safe. The existing evaluator produces every disposition (it already computes the not-affected and retracted outcomes and discards them before listing), so the change reads no extra rows and runs no extra query. This restores the "is X at V affected by CVE Y" question without a second version comparator in any client.
+**Targeted advisory answer (decided: built right after the first MCP delivery).** `POST /check` gains an optional request-level `target_id`, an advisory or CVE ID that applies to every item. Each result then carries `target: {id, evaluated, records: [{advisory_id, disposition, ...}]}`, with one record per stored advisory record whose ID is the target or whose CVE IDs include it, and `disposition` one of `affected`, `not_affected`, `cannot_evaluate`, `retracted`. `evaluated` is false, and `records` empty, for an item whose candidates were not all read: an invalid item, or one over a candidate limit (the evaluator returns before it groups such an item's rows, and the store can cut rows past its per-key limit). Only `evaluated: true` with empty `records` means no matching record among that item's candidate rows, and even that says nothing about whether the advisory exists or the component is safe. A disposition is one advisory record's verdict; the item's `status` stays the overall verdict and still accounts for incomplete feeds and distribution coverage. The existing evaluator produces every disposition (it already computes the not-affected and retracted outcomes and discards them before listing), so the change reads no extra rows and runs no extra query. This restores the "is X at V affected by CVE Y" question without a second version comparator in any client.
 
 ## 4. Rules every client slice follows
 
-- **Continuation.** A cursor a tool returns never points past an entry the caller did not receive. A tool that cannot fit a page asks the server again for a smaller one and returns that page's cursor.
+- **Continuation.** A cursor a tool returns never points past an entry the caller did not receive. A tool that cannot fit a page asks the server again for a smaller one and returns that page's cursor. At a page of one entry it stops shrinking: it returns that entry and its cursor, cuts the entry's nested data (an alert event's matched watchlist items have no server-side limit) and reports how many nested entries it cut. It never loops and never drops the entry.
 - **Minimum result.** Every admitted check item keeps a compact answer (status, reason, priority, counts, completeness flags) whatever the size budget; only nested evidence is cut, with a count of what was cut. The MCP item limit is chosen so that this always fits, and is lower than the REST limit of 500.
 - **Capabilities.** The tool list is built from the caller's effective role and key scope. A caller is never offered a tool the server would refuse.
 - **Errors.** Clients keep the problem's `type`, `status`, `detail`, each error's `location` and `message`, `Retry-After`, and the request ID. Recovery keys on the problem type, never on message text.
@@ -84,10 +84,10 @@ Each row is one pull request into `dev`, reviewed by Codex before it lands.
 | Watchlist items | Audit rows for single add and remove; the typed duplicate 409; `item_type` filter validated; 413 for an oversized body; the CVE-only replace operation | — |
 | Rate limit and identity | `Retry-After` computed from the bucket; problem type `rate_limited`; the server's build version in `whoami` | — |
 | Agent guide | `docs/agents.md`, served at `/api/v1/agents.md` and linked from the OpenAPI description: keys and `whoami`, the viewer and watch capability matrix, check examples and the verdict table, the polling recipe, safe watchlist upkeep, errors and recovery | The four slices above |
-| Design fold | The corrections of section 9 applied to the design; the PLAN.md section | — |
-| Generated client | `tools/go.mod`, the filtered generated client, the regeneration check | The contract slices; Sam's sign-off on `go-jsonmerge` |
+| Design revision | The 2026-11-13 design's text edited so that it agrees with the decisions of section 3 and the corrections of section 10; the PLAN.md section on the API client and MCP server | — |
+| Generated client | `tools/go.mod`, the filtered generated client, the regeneration check | The contract slices |
 | Client wrapper | `internal/apiclient`: transport, structured problem errors, retries, check batching | Generated client |
-| MCP over HTTP, read-only | `internal/mcpserver` and `internal/api/mcp.go` with `whoami`, `search_advisories`, `get_advisory`, `check_components`, `get_fix_status`; scope-aware tool list; the watch allow-list entry; disabled by default | Client wrapper; Sam's sign-off on the SDK's two stale modules |
+| MCP over HTTP, read-only | `internal/mcpserver` and `internal/api/mcp.go` with `whoami`, `search_advisories`, `get_advisory`, `check_components`, `get_fix_status`; scope-aware tool list; the watch allow-list entry; disabled by default | Client wrapper |
 | Targeted advisory answer | `target_id` on `POST /check` and the `target` block in each result (section 3); then the same parameter on `check_components` | MCP over HTTP |
 | MCP events and watchlist reads | `list_alert_events`, `list_watchlists`, `list_watchlist_items` | MCP over HTTP |
 | CLI foundation | `cmd/cvert`: configuration, exit codes, `whoami`, `cves`, `check` with purl and JSON input; the image and CI build | Client wrapper |
@@ -103,7 +103,22 @@ Slices with no dependency between them are built in parallel in separate worktre
 
 Pull requests into `dev` run no CI: `.github/workflows/ci.yml` triggers on `main` only. Sam's rule for this work is the smallest test run that covers the change, never the full suite, because many agents share the machine and its Docker engine. This is an exception, for this work, to CLAUDE.md's rule that the full suite runs before any merge to `dev`. Each slice therefore runs, by name, the tests it adds or changes, and once, in one invocation, the five guards a spec or route change can break, none of which starts a database container: `TestOpenAPISpec` (drift against `openapi.json`), `TestOpenAPISpec_MatchesRoutes`, `TestOpenAPISecurity_TableCoversEveryOperation`, `TestKeyScopeRouteInventory` and `TestResponseEncoding`. A slice that adds a route also runs `TestOpenAPISecurity_MatchesEnforcement`, which needs the database and proves the declared minimum role is the enforced one. `GENERATE_OPENAPI` must be unset for the drift test: any non-empty value, `0` included, makes it rewrite the file. Each completion report ends with `Full suite: not run since <sha>`. The full suite runs when `dev` goes to `main`.
 
-The first cold reader of each pull request is Codex, told that the author ran a minimal set of tests, so callers and tests elsewhere that depend on changed behaviour are its first concern.
+Each pull request is reviewed by Codex, which did not write it and is told that the author ran a minimal set of tests, so callers and tests elsewhere that depend on changed behaviour are its first concern.
+
+Acceptance cases the client slices prove with tests before the agent work is called complete:
+
+1. A viewer key and a watch key each get the right tool list; neither is offered a tool the server would refuse.
+2. A suspended org's key gets a recognisable suspension error at start and on a later call.
+3. The check tool tells apart affected, not affected, unresolved, invalid, incomplete data and stale priority data.
+4. A named advisory that the ordinary listing would omit is never reported as not affecting the component.
+5. A distribution fix-status answer keeps the package kind and the release stream.
+6. An event resolved and reopened between two polls arrives as its current state.
+7. Replaying a page after an interrupted poll converges.
+8. Cutting a result to its size budget never skips a top-level entry.
+9. A CVE-only replace keeps the watchlist's package and CPE items.
+10. A CVE-only replace sent to a server without that route cannot become a whole-list replace.
+11. An empty scanner input does not clear a watchlist unless the caller said the scan found nothing.
+12. A caller without permission is not offered a write tool because the deployment named it.
 
 ## 7. Dependencies, checked 2026-12-14
 
@@ -112,9 +127,11 @@ The first cold reader of each pull request is Codex, told that the author ran a 
 | `github.com/modelcontextprotocol/go-sdk` | v1.9.1 | Use. Fixes advisory GHSA-gmc3-mcxv-gqgv (client-side redirects, below v1.9.0) and a v1.9.0 regression in integer tool arguments. Stateless mode builds the server once per request, so the design's memoised `getServer` is not needed. `ServerOptions.SetCacheable` sets `cacheScope` on `tools/list`. |
 | `github.com/oapi-codegen/oapi-codegen/v2` (build tool) | v2.9.0 | Use. v2.8.2, the design's pin, links a `kin-openapi` version with a known vulnerability (GO-2026-6789). v2.9.0 drops the archived `gopkg.in/yaml.v3`. Pin `schema-merging-behavior: v2`. |
 | `github.com/oapi-codegen/runtime` | v1.10.0 | Use. Query strings now encode a space as `%20`. |
-| `github.com/yosida95/uritemplate/v3` | v3.0.2 | Needs Sam's sign-off: no commit since 2022-04; linked by the SDK, unreachable while no resource template is registered. |
-| `github.com/segmentio/asm` | v1.1.3 | Needs Sam's sign-off: no commit since 2023-11, and it is on the SDK's JSON parsing path, so authenticated MCP request bodies reach it. The design called it active; it is not. |
-| `github.com/apapsch/go-jsonmerge/v2` | v2.0.0 | Needs Sam's sign-off: last push 2021-11; imported by the generated client's runtime, never called by the filtered client. |
+| `github.com/yosida95/uritemplate/v3` | v3.0.2 | Accepted by Sam on 2026-12-14. No commit since 2022-04; linked by the SDK, unreachable while no resource template is registered. |
+| `github.com/segmentio/asm` | v1.1.3 | Accepted by Sam on 2026-12-14. No commit since 2023-11, and it is on the SDK's JSON parsing path, so authenticated MCP request bodies reach it, after the 1 MiB body limit. Its parent `segmentio/encoding` is maintained (released 2026-03). The design called `asm` active; it is not. |
+| `github.com/apapsch/go-jsonmerge/v2` | v2.0.0 | Accepted by Sam on 2026-12-14. Last push 2021-11; imported by the generated client's runtime, never called by the filtered client. |
+
+All three fail the dependency rule's 24-month maintenance check, have no advisory, and cannot be avoided with the chosen SDK and generator. Sam's acceptance covers them as transitive modules of those two libraries; a slice that registers an MCP resource template, or generates a union type, makes one of the unreachable two reachable and needs the question asked again.
 
 MCP protocol 2026-07-28 is still the current revision; the next is planned for 2027-03-30. The Events extension (SEP-3415) merged as final on 2026-11-19, and the Go SDK does not implement it yet, so `list_alert_events` stays an ordinary tool.
 
@@ -122,12 +139,49 @@ Agent host facts for the MCP slices: Codex's default tool timeout is 300 seconds
 
 ## 8. Open
 
-- **Sam: the three stale modules of section 7.** The generated-client and MCP slices wait on them.
 - **Sam: requirements coverage** (design section 12 item 1).
 - **Real-host checks:** request headers and time limits of Claude Code and Codex against a running endpoint.
 - **A first poll that matches nothing returns no cursor.** Feed positions of events that existed before the feed are negative, so no fixed "start" cursor exists. Clients poll again without `after`. A server-side start-of-feed cursor would remove the special case; not planned.
 
-## 9. Corrections to the design
+## 9. Assessment findings and the slice that takes each
+
+Findings from the 2026-12-14 assessment that the four contract slices of section 5 do not cover. None is dropped; each names where it lands.
+
+| Finding | Lands in |
+|---|---|
+| The served spec states the list-change behaviour for CVE items only. It must also say that a package or CPE item matches a CVE when that CVE next changes, and that removing one does not resolve past matches (PLAN.md §9). | Agent guide slice (spec text for the item add, whole-list replace and CVE-only replace operations, and the guide) |
+| No operation says which key scopes may call it. Add an `x-api-key-scopes` extension to each operation, derived from the watch allow-list in `internal/api/key_scope.go`, beside the existing `x-min-role`. | Agent guide slice |
+| Check items have three mutually exclusive forms (purl; ecosystem, name and version; CPE with a version that may be embedded) that the schema lists as six optional fields. Add examples of each form to the spec. A malformed item answers 200 with status `invalid`, while an unknown member refuses the whole request with 422; say so. | Agent guide slice |
+| The watchlist item create body requires only `item_type` in the schema; the handler requires more per type and applies limits (package names to 255 characters, where the check accepts 512). Document per type. Package uniqueness is by ecosystem and name, while identity includes the namespace. | Agent guide slice |
+| A single watchlist item add ignores fields that belong to another item type: `item_type: "cve"` with a valid `cve_id` and a `package_name` succeeds, and the package name is dropped silently. | Agent guide slice: refuse fields of another type with 422, and say so in the spec |
+| `severity=unknown` matches only a stored text "unknown", which no built-in feed stores, and no filter selects CVEs that have no severity; `none`, which NVD sends, works but was not a listed value. | Agent guide slice: decide the vocabulary (at least document `none`; consider a value that selects CVEs with no severity) |
+| An invalid `date_from` or `date_to` answers 400 with "use ISO 8601 format", while every other search filter error answers 422 with a location; the detail also overstates what is accepted (RFC 3339 with an offset, or `YYYY-MM-DD`). | Agent guide slice |
+| `severity=a&severity=b` keeps only the first value, because the parameter is comma-separated; the score filters accept hex floats such as `0x1p-2`. | Agent guide slice (documented; refuse hex floats if it is one line) |
+| The comment on the CVSS filter in `internal/store/cve.go` says the `COALESCE` keeps rows with NULL scores, which is false: a CVE with neither score is dropped. A test doc comment in `internal/api/cves_test.go` sits above the wrong test. | Agent guide slice (both are false comments) |
+| Severity is taken from CVSS v3 first by the NVD and MITRE adapters, while the CVSS filters prefer the v4 score, so a severity filter and a score filter can disagree for one CVE. | Documented in the agent guide; no change planned |
+| An empty item list does not prove the watchlist exists: the list endpoint answers 200 with no items for a deleted watchlist, while the detail and replace endpoints answer 404. | Agent guide slice (documented); a fix to answer 404 is a candidate for the same pull request if it is small |
+| `validate` checks a rule's structure and counts its watchlist IDs; it does not check that the watchlists exist and belong to the org, which the unsaved dry-run does. | Rule tools and commands slice (tool descriptions) |
+| `conditions` is unconstrained JSON in the spec; the DSL has a field and operator vocabulary and limits (100 conditions, 50 products, ten set conditions in an AND rule). | Rule tools and commands slice (the DSL catalog decision) |
+| The agent operations declare a success response and `default` only. Declare the statuses whose recovery differs (401, 403, 404, 409, 413, 422, 429, 503) with their problem types and `Retry-After`. | Agent guide slice, for the operations the clients call |
+| Limits are not discoverable: candidate rows and bytes per check, evidence limits (100 advisories, 20 matched ranges), fixed page sizes. | The contract slices state page sizes; the agent guide lists the rest |
+| The other `invalid cursor` refusals (watchlists, rules, CVE search) carry no problem type; only the alert-event cursors get `invalid_cursor`. | Agent guide slice, if the alert-feed slice's constant can be reused unchanged |
+| The per-IP rate limit answers a fixed `Retry-After: 60`, and the ingest route's 429 sends no `Retry-After`. | Reported by the rate limit and identity slice; fixed only if an agent-facing route is affected |
+| The README says a viewer key gives read-only access. A full-scope viewer key can still call routes that are not reads (revoking its own creator's credentials, creating an org). | Agent guide slice: describe the MCP viewer tool set as read-only, and correct the README sentence |
+| A whole-list or CVE-only replace with an empty list is valid and clears items; a failed scanner pipeline that outputs nothing looks the same as a clean scan. | CLI events and watchlists slice: the CLI refuses an empty list without an explicit flag |
+| A Trivy report that lists only vulnerable packages, or packages without purls, checks a subset. The result must carry machine-readable input coverage (entries seen, usable, skipped, submitted, answered, unanswered, and whether the input was a full inventory), not only a stderr summary. | CLI events and watchlists slice |
+| Retention deletes events, open ones included, with no feed entry, so a poller that kept an open event never sees it close. | Alert feed contract slice (documented: such a poller reconciles). A server-side marker is not planned. |
+| Comments in `internal/store/alert_rule.go` (on `ListAlertEventsParams.Ascending`) and `internal/store/alert_event_feed_test.go` still say a poller sees each fire exactly once. | Alert feed contract slice (reworded in the same pull request) |
+| A CVE rename that collides with an existing event closes the original event instead of moving it. | Agent guide slice (documented in the polling recipe) |
+
+Facts about the MCP SDK (v1.9.1) for the MCP slices, from the 2026-12-14 source read:
+
+- The server is built per request in stateless mode, so set `ServerOptions.SchemaCache`, or every request resolves every tool schema again.
+- The `SetCacheable` hook runs with the server's mutex held and must not call back into the server.
+- The SDK requires `Accept` to list both `application/json` and `text/event-stream`, and `Content-Type: application/json`, even in JSON response mode.
+- v1.9.0 has a regression that rejects integer arguments written as `3.0` after validation; v1.9.1 fixes it. Do not pin v1.9.0.
+- A tool can raise Claude Code's 50,000-character file threshold for its own results with `_meta["anthropic/maxResultSizeChars"]` in `tools/list` (ceiling 500,000). Not planned; the budget stays below the default.
+
+## 10. Corrections to the design
 
 Statements in `dev/plans/2026-11-13-api-client-cli-and-mcp-server-design.md` that `dev` has overtaken. The design fold slice applies them.
 
@@ -141,11 +195,11 @@ Statements in `dev/plans/2026-11-13-api-client-cli-and-mcp-server-design.md` tha
 - **Result budget (section 7.7).** The continuation and minimum-result rules of section 4 above; the budget is in characters.
 - **Links (section 7.7).** `FRONTEND_URL`, when absolute, is the web base, ahead of `EXTERNAL_URL`.
 - **SDK (sections 4.1, 7.3, 9.3).** v1.9.1; no memoised `getServer`; request cancellation propagation is set explicitly and tested.
-- **Generator (section 4.2).** v2.9.0; the spec holds 170 operations; the generator's module list changed.
+- **Generator (section 4.2).** v2.9.0; the generator's module list changed, and the spec holds more operations than the 140 measured then (143 at `36c52358`, before the contract slices).
 - **Dependencies (section 4.1).** `segmentio/asm` is not active.
 - **Events extension (section 7.4).** Merged as final; not in the Go SDK.
 - **Text (section 12 item 14), defaults (item 17), accounting (item 18).** As decided in section 3 above.
 - **Rate accounting test (section 9.3).** `tools/list` spends an org token, so it does not succeed against a spent bucket.
 - **Delivery (section 13).** Replaced by section 5 above.
 
-One statement in PLAN.md §9 is also overtaken: "Listing a CVE again with no material change does not alert again." The match upsert reopens a resolved event at the same rule, CVE and material hash (`RecordAlertEvent`, `internal/store/queries/alert_rules.sql`), and a reopened event fans out. The design fold slice corrects it after confirming the behaviour with the evaluator's tests.
+One statement in PLAN.md §9 is also overtaken: "Listing a CVE again with no material change does not alert again." The match upsert reopens a resolved event at the same rule, CVE and material hash (`RecordAlertEvent`, `internal/store/queries/alert_rules.sql`), and a reopened event is delivered when it is an unsuppressed fire in normal evaluation. A reopen recorded by a rule's activation scan, or in a suspended org, stays silent, as PLAN.md's activation and suspension rules say. The design revision slice corrects the sentence after confirming the behaviour with the evaluator's tests (`internal/alert/reopen_event_test.go`).

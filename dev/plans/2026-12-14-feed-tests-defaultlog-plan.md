@@ -105,7 +105,7 @@ notes and commit messages.
 <!-- Plan review and Overall are the only lines above the table. New content goes
      in the Deviations / Discoveries subsections below it — never above the table. -->
 
-**Plan review:** ⬜ NOT RUN
+**Plan review:** ✅ COMPLETED 2026-12-14 — 1 round by the area's Astra collaborator (`codex-collab` `cvert-testaudit-store-data`, turn 22, STATUS OK), plan and diff together; no conversion defects, three record corrections applied (Deviations, Discoveries, Phase 2). `plan-review-cycle` was not run: CAMPAIGN.md section 11 forbids starting Claude subagents and section 8 names Astra as the plan reviewer.
 **Overall:** 1/2 phases shipped; phase 2 in progress (PR to `dev`).
 
 | Phase | Status | Ship SHA(s) | Notes |
@@ -115,10 +115,10 @@ notes and commit messages.
 
 ### Deviations
 - The conversion is mechanical and the orchestrator specified it, so the plan was written after it, and the Astra review covers the plan and the diff in one round.
-- The break the orchestrator described ("Replace swapped back for the hand-made swap") shows the defect only in `nvd`, the one package with a later test that logs through the default logger. For the other four the capture-assertion break is given instead, as the orchestrator allowed. A first form of that break (`Replace` replaced by `Preserve`) did not compile, because each test's buffer became unused; the form used keeps `Replace` and the buffer and gives the handler a level above every record.
+- The break the orchestrator described ("Replace swapped back for the hand-made swap") is shown in `nvd` and `generic`, the two packages with a later test that logs through the default logger; for `ghsa`, `kev` and `epss` the capture-assertion break is given instead, as the orchestrator allowed. A first form of that break (`Replace` replaced by `Preserve`) did not compile, because the `log/slog` import became unused; the form used keeps `Replace` and gives the handler a level above every record.
 
 ### Discoveries
-- In a whole run of each package's tests, only `nvd` has a test that logs through the default logger (`TestCveToCanonical_MalformedAffectedKeepsTheCVE`, "WARN skipping malformed affected array ... CVE-2024-5008"); `test2json` attributes that parallel test's line to whichever test is running, so the line counts per test move between runs while the total does not.
+- Two packages have a test that logs through the default logger: `nvd` (`TestCveToCanonical_MalformedAffectedKeepsTheCVE`, "WARN skipping malformed affected array ... CVE-2024-5008") and `generic` (`TestCSAFWalk_CursorForAnotherIndexIsDiscarded` in `csaf_walk_test.go`, "WARN generic feed: cursor is for another index", found by the review; it was outside the runs of `adapter_test.go`'s tests); `test2json` attributes that parallel test's line to whichever test is running, so the line counts per test move between runs while the total does not.
 
 ## Phase 1 — Conversion
 
@@ -131,6 +131,6 @@ A one-off script replaced each three-line swap with `defaultlog.Replace(t, <the 
 **Execution Status:** 🚧 IN PROGRESS — claimed 2026-12-14 15:36Z (branch `claude/feed-defaultlog`)
 
 1. Every test in the five `adapter_test.go` files, and `epss`'s `apply_batch_integration_test.go`, by name, before and after: `diff-cases` SAME (generic 31, ghsa 53, kev 73, nvd 68, epss 48 cases). The capture assertions pass.
-2. The defect, `nvd` (PR #455's shape): a named run of `TestParseNVDResponse` and `TestCveToCanonical_MalformedAffectedKeepsTheCVE`, counting the second test's warning line in the log. With `Replace`: 2 lines. With the two `Replace` calls swapped back to the hand-made swap: 0 lines. Restored with `git checkout --`.
+2. The defect, `nvd` (PR #455's shape): a named run of `TestParseNVDResponse` and `TestCveToCanonical_MalformedAffectedKeepsTheCVE`, counting the second test's warning line in the log. With `Replace`: 2 lines. With the two `Replace` calls swapped back to the hand-made swap: 0 lines. The same in `generic`: a named run of its two swapping tests and `TestCSAFWalk_CursorForAnotherIndexIsDiscarded` shows the walk's warning 1 time with `Replace` and 0 times with the hand-made swaps. Both pairs of runs pass: the break shows output lost from the log, not a failing test; `internal/testutil/defaultlog/defaultlog_test.go` holds the executable assertion that the log package is restored. Restored with `git checkout --`.
 3. Capture-assertion break, all five packages: every `Replace` handler given `&slog.HandlerOptions{Level: slog.Level(100)}`, so no record reaches the buffer; failing tests: generic 2, ghsa 2, kev 20 (subtests included), nvd 3, epss 9 (including `epss.CaptureWarnings`'s callers). Restored with `git checkout --`.
 4. `--race --count 3`, lint, log, Astra review, PR, CI with `gh pr checks <n> --watch`, ready line. CI shard: `Test: Other`.

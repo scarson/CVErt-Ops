@@ -11,9 +11,10 @@ The 11 hand-made default-logger swaps in the `epss`, `generic`, `ghsa`, `kev` an
 Logs in `C:\Users\Sam\.local\state\cvert-test-audit\2026-12-14\runs\store-data\` (`*dl-*`).
 
 - Case sets: `diff-cases` SAME (generic 31, ghsa 53, kev 73, nvd 68, epss 48).
-- The defect, in `nvd`: a named run of `TestParseNVDResponse` and `TestCveToCanonical_MalformedAffectedKeepsTheCVE` shows the second test's warning ("WARN skipping malformed affected array ... CVE-2024-5008") 2 times with `Replace` and 0 times with the two swaps made by hand again. No other package has a later test that logs through the default logger.
+- The defect, in `nvd`: a named run of `TestParseNVDResponse` and `TestCveToCanonical_MalformedAffectedKeepsTheCVE` shows the second test's warning ("WARN skipping malformed affected array ... CVE-2024-5008") 2 times with `Replace` and 0 times with the two swaps made by hand again. The same in `generic` with `TestCSAFWalk_CursorForAnotherIndexIsDiscarded` (1 line with `Replace`, 0 with hand-made swaps). Both breaks show output lost, not a failing test; `defaultlog`'s own tests assert the restoration.
 - Capture-assertion break, all five: a handler level above every record fails generic 2, ghsa 2, kev 20, nvd 3, epss 9 tests. Restored with `git checkout --`.
 - `--race --count 3`: PASS for the five sets.
+- Astra review (turn 22): no conversion defects; three record corrections applied.
 - `golangci-lint run --allow-parallel-runners ./internal/feed/...`: 0 issues.
 
 Full suite: not run since `36c52358` (the campaign runs targeted tests).

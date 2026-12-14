@@ -8,6 +8,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -432,11 +433,27 @@ func TestMCPHTTP(t *testing.T) {
 		// Suspended after authentication passed, as the lookup finds it, with a stored role
 		// that would otherwise be the 500: the suspension is answered.
 		k := f.keyInNewOrg(t, "admin", "superuser", "full")
+		// The lookup runs on the test server's goroutine, so it returns its setup failure
+		// rather than failing the test there; the test goroutine reports it.
+		suspendErr := make(chan error, 1)
 		suspendDuringLookup := f.endpointServer(t, func(ctx context.Context) (*apiKeyIdentity, error) {
-			f.suspend(t, k.orgID)
+			suspend := true
+			_, err := f.db.AdminPatchOrg(context.WithoutCancel(ctx), k.orgID, store.AdminPatchOrgParams{Suspend: &suspend})
+			suspendErr <- err
+			if err != nil {
+				return nil, fmt.Errorf("suspend the org: %w", err)
+			}
 			return f.srv.lookupAPIKeyIdentity(ctx)
 		}, f.srv.rootRouter)
 		status, _, body := rawPost(t, suspendDuringLookup.URL+"/api/v1/mcp", k.raw, toolsListBody)
+		select {
+		case err := <-suspendErr:
+			if err != nil {
+				t.Fatalf("suspend during the lookup: %v", err)
+			}
+		default:
+			t.Fatal("the injected lookup did not run")
+		}
 		if typ, _ := problemDetail(t, body); status != http.StatusForbidden || typ != problemTypeOrgSuspended {
 			t.Errorf("suspended as the lookup found it: status %d, type %q; want 403 org_suspended (body %s)", status, typ, body)
 		}

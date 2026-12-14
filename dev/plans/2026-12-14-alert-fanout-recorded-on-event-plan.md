@@ -108,14 +108,14 @@ notes and commit messages.
      in the Deviations / Discoveries subsections below it — never above the table. -->
 
 **Plan review:** ⚠️ TERMINATED-FOR-EXECUTION 2026-12-14 — 5 rounds (1 self-review, 4 codex gpt-6.3-astra), 5 verify-first flags annotated in place; the round-4 repairs were not re-reviewed (Sam's 4-round cap; closure per the coordinator's instruction)
-**Overall:** 🚧 In progress since 2026-12-14T08:20Z on branch `claude/alert-fanout-impl-7f13e9` (worktree `.claude/worktrees/alert-fanout-impl-7f13e9`).
+**Overall:** 🚧 In progress since 2026-12-14T07:49Z on branch `claude/alert-fanout-impl-7f13e9` (worktree `.claude/worktrees/alert-fanout-impl-7f13e9`).
 
 | Phase | Status | Ship SHA(s) | Notes |
 |---|---|---|---|
 | 1 — Migration | ✅ Shipped 2026-12-14 | `8c55d7e2` (log `7207ca2a`) | — |
 | 2 — Snapshot type in the store | ✅ Shipped 2026-12-14 | `e5845f56` (log `76cf60ce`) | — |
-| 3 — Writers store the payload | 🚧 In progress (claimed 2026-12-14T08:45Z, branch `claude/alert-fanout-impl-7f13e9`) | — | — |
-| 4 — Supersession | ⬜ Not started | — | — |
+| 3 — Writers store the payload | ✅ Shipped 2026-12-14 | `89990c1f`, `705820cd`, review fixes `a30f7711` (log `1ce16c04`) | — |
+| 4 — Supersession | 🚧 In progress (claimed 2026-12-14T08:42Z, branch `claude/alert-fanout-impl-7f13e9`) | — | — |
 | 5 — `FanOutAlertEvent` | ⬜ Not started | — | — |
 | 6 — Retention keeps owed events | ⬜ Not started | — | — |
 | 7 — Merge rename | ⬜ Not started | — | — |
@@ -265,7 +265,7 @@ Commit: `refactor(store): move the alert delivery snapshot type to the store`.
 
 ## Phase 3 — Writers store the payload
 
-**Execution Status:** 🚧 IN PROGRESS — claimed 2026-12-14T08:45Z, branch `claude/alert-fanout-impl-7f13e9`
+**Execution Status:** ✅ SHIPPED 2026-12-14 — `89990c1f`, `705820cd`, `a30f7711`
 
 ### Task 3: `RecordAlertEvent` stores the fire's payload, and the evaluator builds it from the candidate query
 
@@ -317,7 +317,7 @@ Commits: `feat(store): record alert events with their fan-out payload`, and `fea
 
 ## Phase 4 — Supersession
 
-**Execution Status:** ⬜ NOT STARTED
+**Execution Status:** 🚧 IN PROGRESS — claimed 2026-12-14T08:42Z, branch `claude/alert-fanout-impl-7f13e9`
 
 ### Task 4: a fire at the CVE's current hash retires older owed payloads
 

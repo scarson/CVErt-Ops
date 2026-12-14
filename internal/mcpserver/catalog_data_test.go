@@ -335,6 +335,7 @@ func testDataToolDescriptions(t *testing.T, c *Catalog) {
 			"An item whose complete compact answer, with its whole target block, does not fit this tool's result budget is in unanswered",
 			"The component echo and the advisories can still be cut",
 			"code compact_answer_too_large", "code target_budget_exceeded",
+			"A smaller call does not increase the per-item reservation. Read the item through POST /api/v1/orgs/{org_id}/check, with the same target_id when one was supplied.",
 			"Send the withheld items again in smaller calls with the same target_id",
 			"If an item sent alone is still withheld, read it through POST /api/v1/orgs/{org_id}/check",
 		},

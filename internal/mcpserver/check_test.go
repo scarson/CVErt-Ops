@@ -792,17 +792,20 @@ func testCheckTargets(t *testing.T) {
 
 	// present renders run through the real renderer and checks the partition and every
 	// answer's target block.
-	present := func(t *testing.T, run *apiclient.CheckRun, ids []*string) (map[string]any, string) {
+	// presentStopped renders run, which stop ended when it is not nil, as the tool does
+	// (checkResult), so the result's error flag and kind are the tool's own.
+	presentStopped := func(t *testing.T, run *apiclient.CheckRun, stop error, ids []*string) (map[string]any, string, *mcp.CallToolResult) {
 		t.Helper()
 		c, _ := newTestCatalog(t)
-		out := c.presentCheck(context.Background(), run, nil, nil, ids)
-		res, _ := partialResult(out, outcome{kind: kindPartial})
-		if len(out.Unanswered) == 0 {
-			res, _ = renderOutcome(out)
-		}
-		got := assertPartition(t, res, len(ids))
+		res, _ := c.checkResult(context.Background(), Call{}, run, stop, ids)
+		got := checkPartition(t, res, len(ids), stop != nil)
 		assertTargets(t, got, run)
-		return got, resultText(t, res)
+		return got, resultText(t, res), res
+	}
+	present := func(t *testing.T, run *apiclient.CheckRun, ids []*string) (map[string]any, string) {
+		t.Helper()
+		got, text, _ := presentStopped(t, run, nil, ids)
+		return got, text
 	}
 	withheld := func(t *testing.T, got map[string]any, want []int) {
 		t.Helper()
@@ -942,18 +945,95 @@ func testCheckTargets(t *testing.T) {
 		t.Parallel()
 		run, ids := targetRun(t, 400, 60_000, 400)
 		run.Results = slices.Delete(run.Results, 0, 1)
+		// The wrapper records the refused result's own decode cause for its item, and stops the
+		// run with a second decode error that counts the refused results.
 		run.Unanswered = []apiclient.UnansweredItem{{Index: 0, ID: ids[0], Sent: true,
-			Cause: &apiclient.DecodeError{Operation: apiclient.OpCheckComponents, Status: 200, Err: errors.New("target block refused")}}}
-		got, _ := present(t, run, ids)
+			Cause: &apiclient.DecodeError{Operation: apiclient.OpCheckComponents, Status: 200, Err: errors.New("results[0]: target block refused")}}}
+		stop := &apiclient.DecodeError{Operation: apiclient.OpCheckComponents, Status: 200, Err: errors.New("1 of 3 results were refused")}
+		got, _, res := presentStopped(t, run, stop, ids)
+		if !res.IsError || got["kind"] != kindPartial || !slices.Equal(indexesOf(got["results"]), []int{2}) {
+			t.Errorf("result (error %v) kind %v, answered %v; want a partial error answering index 2", res.IsError, got["kind"], indexesOf(got["results"]))
+		}
+		causes := got["causes"].([]any)
 		unanswered := got["unanswered"].([]any)
-		if !slices.Equal(indexesOf(unanswered), []int{0, 1}) || len(got["causes"].([]any)) != 2 {
-			t.Fatalf("unanswered %v, causes %v; want [0 1] with two causes", indexesOf(unanswered), got["causes"])
+		if !slices.Equal(indexesOf(unanswered), []int{0, 1}) || len(causes) != 2 {
+			t.Fatalf("unanswered %v, causes %v; want [0 1] with two causes", indexesOf(unanswered), causes)
+		}
+		if first := causes[0].(map[string]any); first["kind"] != kindUndecodable {
+			t.Errorf("first cause %v, want the stopping decode error", first)
 		}
 		if cause := causeOf(t, got, unanswered[0]); cause["kind"] != kindUndecodable {
 			t.Errorf("item 0 cause %v, want undecodable", cause)
 		}
-		if cause := causeOf(t, got, unanswered[1]); cause["code"] != "target_budget_exceeded" {
-			t.Errorf("item 1 cause %v, want target_budget_exceeded", cause)
+		if cause := causeOf(t, got, unanswered[1]); cause["kind"] != kindResultTooLarge || cause["code"] != "target_budget_exceeded" {
+			t.Errorf("item 1 cause %v, want result_too_large with code target_budget_exceeded", cause)
+		}
+		if at := unanswered[1].(map[string]any)["cause"]; at != float64(1) {
+			t.Errorf("item 1 points at cause %v, want 1, the budget cause after the stop", at)
+		}
+	})
+
+	t.Run("an advisory cut from the listing keeps its target record whole", func(t *testing.T) {
+		t.Parallel()
+		// The server lists 100 advisories; the tool shows 20. The target names the 43rd.
+		const target = "CVE-2026-00042"
+		s := &checkServer{answer: func(id string) gen.CheckItemResult {
+			r := affectedItem(id, 100)
+			r.Counts.Affected = 140
+			r.AdvisoriesTruncated = true
+			return r
+		}}
+		_, _, session := checkSession(t, s)
+		args := checkItems("a")
+		args["target_id"] = target
+		got := assertPartition(t, callToolArgs(t, session, ToolCheckComponents, args), 1)
+		item := got["results"].([]any)[0].(map[string]any)
+		listed := item["advisories"].([]any)
+		if len(listed) != checkMaxAdvisories || item["advisories_omitted"] != float64(80) {
+			t.Errorf("listed %d, advisories_omitted %v; want %d and 80", len(listed), item["advisories_omitted"], checkMaxAdvisories)
+		}
+		for _, a := range listed {
+			if a.(map[string]any)["advisory_id"] == "GHSA-a-042" {
+				t.Error("GHSA-a-042 is among the advisories shown; the test needs it cut")
+			}
+		}
+		want := decodeObject(t, `{"id":"CVE-2026-00042","evaluated":true,"records":[{"advisory_id":"GHSA-a-042","cve_ids":["CVE-2026-00042"],`+
+			`"disposition":"affected","reason":null,"fixed_version":"1.0.1","fix_major":"same","fix_ecosystem":null,"priority":"other"}]}`)
+		if !reflect.DeepEqual(item["target"], want) {
+			t.Errorf("target = %v, want the whole record of the cut advisory %v", item["target"], want)
+		}
+	})
+
+	t.Run("a block's records keep their order", func(t *testing.T) {
+		t.Parallel()
+		// Two records of one target in advisory_id order: the CVE record does not report the
+		// version affected, and the distribution's tracker record is retracted.
+		const target = "CVE-2026-00007"
+		s := &checkServer{
+			answer: func(id string) gen.CheckItemResult {
+				r := notAffectedItem(id)
+				r.Counts.Retracted = 1
+				return r
+			},
+			target: func(_ gen.CheckItemResult, targetID string) *gen.CheckTarget {
+				return &gen.CheckTarget{Id: targetID, Evaluated: true, Records: []gen.CheckTargetRecord{
+					{AdvisoryId: targetID, CveIds: []string{targetID}, Disposition: gen.CheckTargetRecordDispositionNotAffected},
+					{AdvisoryId: "UBUNTU-" + targetID, CveIds: []string{targetID}, Disposition: gen.CheckTargetRecordDispositionRetracted},
+				}}
+			},
+		}
+		_, _, session := checkSession(t, s)
+		args := checkItems("n0")
+		args["target_id"] = target
+		got := assertPartition(t, callToolArgs(t, session, ToolCheckComponents, args), 1)
+		block, _ := got["results"].([]any)[0].(map[string]any)["target"].(map[string]any)
+		records, _ := block["records"].([]any)
+		var order []string
+		for _, r := range records {
+			order = append(order, fmt.Sprint(r.(map[string]any)["advisory_id"], " ", r.(map[string]any)["disposition"]))
+		}
+		if want := []string{target + " not_affected", "UBUNTU-" + target + " retracted"}; !slices.Equal(order, want) {
+			t.Errorf("records %v, want %v in the server's order", order, want)
 		}
 	})
 }

@@ -143,7 +143,7 @@ func checkLookbackCounts(t *testing.T, counts *alert.LookbackCounts, inWindow []
 }
 
 func TestDryRunLookback_SeededCorpus(t *testing.T) {
-	// Not parallel: the NVD golden fixtures set an environment variable.
+	t.Parallel()
 	tdb := testutil.NewTestDB(t)
 	testutil.SeedCorpus(t, tdb)
 	ev := newTestEvaluator(t, tdb)

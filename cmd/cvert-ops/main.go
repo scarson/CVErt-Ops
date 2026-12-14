@@ -23,11 +23,6 @@ import (
 	// /usr/share/zoneinfo (PLAN.md §18.3).
 	_ "time/tzdata"
 
-	// Automatically sets GOMEMLIMIT from the cgroup memory limit so that
-	// the Go GC triggers before the OOM killer fires in containers
-	// (PLAN.md §18.3).
-	_ "github.com/KimMachineGun/automemlimit"
-
 	"github.com/golang-migrate/migrate/v4"
 	migratepg "github.com/golang-migrate/migrate/v4/database/postgres"
 	"github.com/golang-migrate/migrate/v4/source/iofs"

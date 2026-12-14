@@ -6,15 +6,12 @@ import { mount, flushPromises, VueWrapper } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 import { useAuthStore } from '@/stores/auth'
 import AddItemDialog from '@/components/watchlist/AddItemDialog.vue'
+import { clickTestId, findTestId, setInputValue, stubPointerCapture } from '@/__tests__/dom'
 
-vi.mock('vue-router', () => ({
+vi.mock('vue-router', async () => ({
   useRoute: vi.fn<() => unknown>(() => ({ params: {} })),
   useRouter: vi.fn<() => unknown>(() => ({ push: vi.fn<(...args: unknown[]) => unknown>() })),
-  RouterLink: {
-    name: 'RouterLink',
-    props: ['to'],
-    template: '<a :href="to"><slot /></a>',
-  },
+  RouterLink: (await import('@/__tests__/stubs')).RouterLinkAnchor,
 }))
 
 const mockPOST = vi.fn<(...args: unknown[]) => unknown>()
@@ -78,25 +75,6 @@ function mockAddValidationError() {
   })
 }
 
-// Dialog content renders inside a portal (teleported to body).
-function findTestId(id: string): HTMLElement | null {
-  return document.querySelector(`[data-testid="${id}"]`)
-}
-
-function getInput(testId: string): HTMLInputElement {
-  return findTestId(testId) as HTMLInputElement
-}
-
-async function setInputValue(testId: string, value: string) {
-  const input = getInput(testId)
-  const nativeInputValueSetter = Object.getOwnPropertyDescriptor(
-    HTMLInputElement.prototype,
-    'value',
-  )?.set
-  nativeInputValueSetter?.call(input, value)
-  input.dispatchEvent(new Event('input', { bubbles: true }))
-}
-
 // reka-ui Select is hard to interact with in JSDOM, so we call the
 // exposed selectEcosystem method directly (same pattern as MembersView tests).
 async function selectEcosystem(value: string) {
@@ -111,8 +89,7 @@ async function selectEcosystem(value: string) {
 async function openEcosystemSelect() {
   const trigger = findTestId('ecosystem-select-trigger')
   if (!trigger) throw new Error('ecosystem-select-trigger not found')
-  trigger.hasPointerCapture = () => false
-  trigger.releasePointerCapture = () => {}
+  stubPointerCapture(trigger)
   trigger.dispatchEvent(
     new PointerEvent('pointerdown', { bubbles: true, cancelable: true, button: 0, pointerId: 1 }),
   )
@@ -130,11 +107,6 @@ async function clickOption(testId: string) {
     new PointerEvent('pointerup', { bubbles: true, cancelable: true, button: 0, pointerId: 1 }),
   )
   await flushPromises()
-}
-
-async function clickTestId(testId: string) {
-  const el = findTestId(testId)
-  el?.click()
 }
 
 let wrapper: VueWrapper

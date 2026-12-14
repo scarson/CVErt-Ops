@@ -6,18 +6,15 @@ import { mount, flushPromises, VueWrapper } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 import { useAuthStore } from '@/stores/auth'
 import WatchlistDetailView from '@/views/WatchlistDetailView.vue'
+import { clickTestId, findTestId, setInputValue } from '@/__tests__/dom'
 
 let mockRouteParams: Record<string, string> = { id: 'wl-123' }
 const mockPush = vi.fn<(...args: unknown[]) => unknown>()
 
-vi.mock('vue-router', () => ({
+vi.mock('vue-router', async () => ({
   useRoute: vi.fn<() => { params: Record<string, string> }>(() => ({ params: mockRouteParams })),
   useRouter: vi.fn<() => { push: typeof mockPush }>(() => ({ push: mockPush })),
-  RouterLink: {
-    name: 'RouterLink',
-    props: ['to'],
-    template: '<a :href="to"><slot /></a>',
-  },
+  RouterLink: (await import('@/__tests__/stubs')).RouterLinkAnchor,
 }))
 
 const mockGET = vi.fn<(...args: unknown[]) => unknown>()
@@ -106,30 +103,6 @@ function mockDeleteItemSuccess() {
     data: undefined,
     error: undefined,
   })
-}
-
-// Dialog content renders inside a portal (teleported to body).
-function findTestId(id: string): HTMLElement | null {
-  return document.querySelector(`[data-testid="${id}"]`)
-}
-
-function getInput(testId: string): HTMLInputElement {
-  return findTestId(testId) as HTMLInputElement
-}
-
-async function setInputValue(testId: string, value: string) {
-  const input = getInput(testId)
-  const nativeInputValueSetter = Object.getOwnPropertyDescriptor(
-    HTMLInputElement.prototype,
-    'value',
-  )?.set
-  nativeInputValueSetter?.call(input, value)
-  input.dispatchEvent(new Event('input', { bubbles: true }))
-}
-
-async function clickTestId(testId: string) {
-  const el = findTestId(testId)
-  el?.click()
 }
 
 let wrapper: VueWrapper

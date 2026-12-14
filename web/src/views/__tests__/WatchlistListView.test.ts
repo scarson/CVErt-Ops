@@ -6,17 +6,14 @@ import { mount, flushPromises, VueWrapper } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 import { useAuthStore } from '@/stores/auth'
 import WatchlistListView from '@/views/WatchlistListView.vue'
+import { bodyText, findTestId } from '@/__tests__/dom'
 
 const mockPush = vi.fn<(...args: unknown[]) => unknown>()
 
-vi.mock('vue-router', () => ({
+vi.mock('vue-router', async () => ({
   useRoute: vi.fn<() => { params: Record<string, unknown> }>(() => ({ params: {} })),
   useRouter: vi.fn<() => { push: typeof mockPush }>(() => ({ push: mockPush })),
-  RouterLink: {
-    name: 'RouterLink',
-    props: ['to'],
-    template: '<a :href="to"><slot /></a>',
-  },
+  RouterLink: (await import('@/__tests__/stubs')).RouterLinkAnchor,
 }))
 
 const mockGET = vi.fn<(...args: unknown[]) => unknown>()
@@ -64,15 +61,6 @@ function mockDeleteSuccess() {
     data: undefined,
     error: undefined,
   })
-}
-
-// Dialog/AlertDialog content renders via portal to document.body.
-function findTestId(id: string): HTMLElement | null {
-  return document.querySelector(`[data-testid="${id}"]`)
-}
-
-function bodyText(): string {
-  return document.body.textContent ?? ''
 }
 
 let wrapper: VueWrapper

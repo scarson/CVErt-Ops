@@ -7,16 +7,12 @@ import { createPinia, setActivePinia } from 'pinia'
 
 const mockRouteQuery = { token: undefined as string | undefined }
 
-vi.mock('vue-router', () => ({
+vi.mock('vue-router', async () => ({
   useRoute: vi.fn<() => { query: typeof mockRouteQuery }>(() => ({ query: mockRouteQuery })),
   useRouter: vi.fn<() => { push: (...args: unknown[]) => unknown }>(() => ({
     push: vi.fn<(...args: unknown[]) => unknown>(),
   })),
-  RouterLink: {
-    name: 'RouterLink',
-    props: ['to'],
-    template: '<a :href="to"><slot /></a>',
-  },
+  RouterLink: (await import('@/__tests__/stubs')).RouterLinkAnchor,
 }))
 
 vi.mock('@/lib/api/client', () => ({

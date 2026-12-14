@@ -6,15 +6,12 @@ import { mount, flushPromises, VueWrapper } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 import { useAuthStore } from '@/stores/auth'
 import GroupMembersDialog from '@/components/settings/GroupMembersDialog.vue'
+import { bodyText, cleanupPortals } from '@/__tests__/dom'
 
-vi.mock('vue-router', () => ({
+vi.mock('vue-router', async () => ({
   useRoute: vi.fn<() => unknown>(() => ({ params: {} })),
   useRouter: vi.fn<() => unknown>(() => ({ push: vi.fn<(...args: unknown[]) => unknown>() })),
-  RouterLink: {
-    name: 'RouterLink',
-    props: ['to'],
-    template: '<a :href="to"><slot /></a>',
-  },
+  RouterLink: (await import('@/__tests__/stubs')).RouterLinkAnchor,
 }))
 
 const mockGET = vi.fn<(...args: unknown[]) => unknown>()
@@ -87,10 +84,6 @@ function findAllTestId(id: string): NodeListOf<HTMLElement> {
   return document.querySelectorAll(`[data-testid="${id}"]`)
 }
 
-function bodyText(): string {
-  return document.body.textContent ?? ''
-}
-
 let wrapper: VueWrapper
 
 async function mountDialog(props: { open?: boolean; groupId?: string; groupName?: string } = {}) {
@@ -104,13 +97,6 @@ async function mountDialog(props: { open?: boolean; groupId?: string; groupName?
     attachTo: document.body,
   })
   return wrapper
-}
-
-// Clean up portaled DOM elements
-function cleanupPortals() {
-  document
-    .querySelectorAll('[data-reka-portal], [data-radix-popper-content-wrapper]')
-    .forEach((el) => el.remove())
 }
 
 describe('GroupMembersDialog', () => {

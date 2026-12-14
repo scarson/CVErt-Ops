@@ -4,9 +4,9 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest'
 import { mount, flushPromises } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
-import { defineComponent, h } from 'vue'
 import { useAuthStore } from '@/stores/auth'
 import { PROBLEM_INVALID_PASSWORD } from '@/lib/api/problems'
+import { MfaEnrollmentStub } from '@/__tests__/stubs'
 import MfaSettingsCard from '../MfaSettingsCard.vue'
 
 vi.mock('@/lib/api/client', () => ({
@@ -22,15 +22,6 @@ import client from '@/lib/api/client'
 const mockGET = vi.mocked(client.GET)
 const mockPOST = vi.mocked(client.POST)
 const mockDELETE = vi.mocked(client.DELETE)
-
-const MfaEnrollmentStub = defineComponent({
-  name: 'MfaEnrollment',
-  props: { enrolledMethods: { type: Array, required: true } },
-  emits: ['enrolled', 'session-expired'],
-  setup() {
-    return () => h('div', { 'data-testid': 'mfa-enrollment' })
-  },
-})
 
 function methodsResponse(overrides: Record<string, unknown> = {}) {
   return {

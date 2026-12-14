@@ -13,7 +13,7 @@ const mockPush = vi.fn<(...args: unknown[]) => unknown>()
 const mockReplace = vi.fn<(...args: unknown[]) => unknown>()
 let mockRouteQuery: Record<string, string | undefined> = {}
 
-vi.mock('vue-router', () => ({
+vi.mock('vue-router', async () => ({
   useRoute: vi.fn<() => { query: Record<string, string | undefined> }>(() => ({
     query: mockRouteQuery,
   })),
@@ -21,11 +21,7 @@ vi.mock('vue-router', () => ({
     push: mockPush,
     replace: mockReplace,
   })),
-  RouterLink: {
-    name: 'RouterLink',
-    props: ['to'],
-    template: '<a :href="to"><slot /></a>',
-  },
+  RouterLink: (await import('@/__tests__/stubs')).RouterLinkAnchor,
 }))
 
 const mockGET = vi.fn<(...args: unknown[]) => unknown>()

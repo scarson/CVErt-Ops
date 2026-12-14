@@ -13,7 +13,7 @@ type CVEFixStatus = components['schemas']['CVEFixStatus']
 
 let mockRouteParams: Record<string, string> = {}
 
-vi.mock('vue-router', () => ({
+vi.mock('vue-router', async () => ({
   useRoute: vi.fn<() => { params: Record<string, string>; query: Record<string, unknown> }>(() => ({
     params: mockRouteParams,
     query: {},
@@ -24,11 +24,7 @@ vi.mock('vue-router', () => ({
     push: vi.fn<(...args: unknown[]) => unknown>(),
     back: vi.fn<(...args: unknown[]) => unknown>(),
   })),
-  RouterLink: {
-    name: 'RouterLink',
-    props: ['to'],
-    template: '<a :href="to"><slot /></a>',
-  },
+  RouterLink: (await import('@/__tests__/stubs')).RouterLinkAnchor,
 }))
 
 const mockGET = vi.fn<(path: string, ...args: unknown[]) => unknown>()

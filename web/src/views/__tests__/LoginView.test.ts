@@ -12,17 +12,13 @@ const mockReplace = vi.fn<(...args: unknown[]) => unknown>()
 // the replaced query compare exact keys.
 let mockRouteQuery: Record<string, string> = {}
 
-vi.mock('vue-router', () => ({
+vi.mock('vue-router', async () => ({
   useRoute: vi.fn<() => { query: typeof mockRouteQuery }>(() => ({ query: mockRouteQuery })),
   useRouter: vi.fn<() => { push: typeof mockPush; replace: typeof mockReplace }>(() => ({
     push: mockPush,
     replace: mockReplace,
   })),
-  RouterLink: {
-    name: 'RouterLink',
-    props: ['to'],
-    template: '<a :href="to"><slot /></a>',
-  },
+  RouterLink: (await import('@/__tests__/stubs')).RouterLinkAnchor,
 }))
 
 vi.mock('@/lib/api/client', () => ({
@@ -38,6 +34,12 @@ import { useAuthStore } from '@/stores/auth'
 import LoginView from '@/views/LoginView.vue'
 
 const mockClient = vi.mocked(client)
+
+const stepStubs = {
+  MfaChallengeStep: { name: 'MfaChallengeStep', emits: ['complete'], template: '<div data-testid="step-mfa" />' },
+  ForcedPasswordStep: { name: 'ForcedPasswordStep', emits: ['complete'], template: '<div data-testid="step-password" />' },
+  MfaEnrollStep: { name: 'MfaEnrollStep', emits: ['complete'], template: '<div data-testid="step-enroll" />' },
+}
 
 function mockProvidersResponse(github = true, google = true) {
   mockClient.GET.mockResolvedValueOnce({
@@ -332,12 +334,6 @@ describe('LoginView', () => {
     })
   })
   describe('pending sign-in steps', () => {
-    const stepStubs = {
-      MfaChallengeStep: { name: 'MfaChallengeStep', emits: ['complete'], template: '<div data-testid="step-mfa" />' },
-      ForcedPasswordStep: { name: 'ForcedPasswordStep', emits: ['complete'], template: '<div data-testid="step-password" />' },
-      MfaEnrollStep: { name: 'MfaEnrollStep', emits: ['complete'], template: '<div data-testid="step-enroll" />' },
-    }
-
     async function mountWithSteps() {
       const { default: LoginView } = await import('@/views/LoginView.vue')
       return mount(LoginView, { global: { stubs: stepStubs } })
@@ -410,12 +406,6 @@ describe('LoginView', () => {
   })
 
   describe('return from a provider sign-in', () => {
-    const stepStubs = {
-      MfaChallengeStep: { name: 'MfaChallengeStep', emits: ['complete'], template: '<div data-testid="step-mfa" />' },
-      ForcedPasswordStep: { name: 'ForcedPasswordStep', emits: ['complete'], template: '<div data-testid="step-password" />' },
-      MfaEnrollStep: { name: 'MfaEnrollStep', emits: ['complete'], template: '<div data-testid="step-enroll" />' },
-    }
-
     // Answers the providers request with GitHub enabled and the sign-in state
     // request with the given result.
     function mockSignInState(result: unknown) {

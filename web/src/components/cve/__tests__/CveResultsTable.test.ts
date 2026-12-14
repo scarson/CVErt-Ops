@@ -8,14 +8,10 @@ import CveResultsTable from '@/components/cve/CveResultsTable.vue'
 
 type CVEItem = components['schemas']['CVEItem']
 
-vi.mock('vue-router', () => ({
+vi.mock('vue-router', async () => ({
   useRoute: vi.fn<() => unknown>(() => ({ query: {} })),
   useRouter: vi.fn<() => unknown>(() => ({ push: vi.fn<(...args: unknown[]) => unknown>() })),
-  RouterLink: {
-    name: 'RouterLink',
-    props: ['to'],
-    template: '<a :href="to"><slot /></a>',
-  },
+  RouterLink: (await import('@/__tests__/stubs')).RouterLinkAnchor,
 }))
 
 function makeCVE(overrides: Partial<CVEItem> = {}): CVEItem {

@@ -6,17 +6,14 @@ import { mount, flushPromises, VueWrapper } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 import { useAuthStore } from '@/stores/auth'
 import MembersView from '@/views/MembersView.vue'
+import { bodyText, cleanupPortals, findTestId, stubPointerCapture } from '@/__tests__/dom'
 
 const mockPush = vi.fn<(...args: unknown[]) => unknown>()
 
-vi.mock('vue-router', () => ({
+vi.mock('vue-router', async () => ({
   useRoute: vi.fn<() => unknown>(() => ({ params: {} })),
   useRouter: vi.fn<() => unknown>(() => ({ push: mockPush })),
-  RouterLink: {
-    name: 'RouterLink',
-    props: ['to'],
-    template: '<a :href="to"><slot /></a>',
-  },
+  RouterLink: (await import('@/__tests__/stubs')).RouterLinkAnchor,
 }))
 
 const mockGET = vi.fn<(...args: unknown[]) => unknown>()
@@ -92,15 +89,6 @@ function mockPatchSuccess(userId: string, role: string) {
   })
 }
 
-// Dialog/AlertDialog content renders via portal to document.body.
-function findTestId(id: string): HTMLElement | null {
-  return document.querySelector(`[data-testid="${id}"]`)
-}
-
-function bodyText(): string {
-  return document.body.textContent ?? ''
-}
-
 function setupAuthStore(role: string) {
   const auth = useAuthStore()
   auth.activeOrgId = TEST_ORG_ID
@@ -118,10 +106,7 @@ function setupAuthStore(role: string) {
 async function openRoleSelectAndGetOptions(): Promise<string[]> {
   const trigger = findTestId('role-select-trigger')
   if (!trigger) throw new Error('role-select-trigger not found')
-  if (!trigger.hasPointerCapture) {
-    trigger.hasPointerCapture = () => false
-    trigger.releasePointerCapture = () => {}
-  }
+  if (!trigger.hasPointerCapture) stubPointerCapture(trigger)
   trigger.dispatchEvent(
     new PointerEvent('pointerdown', { bubbles: true, cancelable: true, button: 0, pointerId: 1 }),
   )
@@ -137,13 +122,6 @@ async function mountView() {
     attachTo: document.body,
   })
   return wrapper
-}
-
-// Clean up portaled DOM elements (reka-ui Select, AlertDialog, Dialog)
-function cleanupPortals() {
-  document
-    .querySelectorAll('[data-reka-portal], [data-radix-popper-content-wrapper]')
-    .forEach((el) => el.remove())
 }
 
 describe('MembersView', () => {

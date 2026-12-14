@@ -4,8 +4,9 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest'
 import { mount, flushPromises } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
-import { defineComponent, h } from 'vue'
 import { useAuthStore } from '@/stores/auth'
+// Stands in for MfaEnrollment so the step's hand-off logic is tested in isolation.
+import { MfaEnrollmentStub } from '@/__tests__/stubs'
 import MfaEnrollStep from '../MfaEnrollStep.vue'
 
 vi.mock('@/lib/api/client', () => ({
@@ -14,16 +15,6 @@ vi.mock('@/lib/api/client', () => ({
     POST: vi.fn<(...args: unknown[]) => unknown>(),
   },
 }))
-
-// Stand-in for MfaEnrollment so the step's hand-off logic is tested in isolation.
-const MfaEnrollmentStub = defineComponent({
-  name: 'MfaEnrollment',
-  props: { enrolledMethods: { type: Array, required: true } },
-  emits: ['enrolled', 'session-expired'],
-  setup() {
-    return () => h('div', { 'data-testid': 'mfa-enrollment' })
-  },
-})
 
 async function mountStep() {
   const auth = useAuthStore()

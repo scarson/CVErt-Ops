@@ -9,14 +9,10 @@ import { useAuthStore } from '@/stores/auth'
 const mockPush = vi.fn<(...args: unknown[]) => unknown>()
 
 // Mock vue-router
-vi.mock('vue-router', () => ({
+vi.mock('vue-router', async () => ({
   useRoute: vi.fn<() => unknown>(() => ({ path: '/cves' })),
   useRouter: vi.fn<() => unknown>(() => ({ push: mockPush })),
-  RouterLink: {
-    name: 'RouterLink',
-    props: ['to'],
-    template: '<a :href="to"><slot /></a>',
-  },
+  RouterLink: (await import('@/__tests__/stubs')).RouterLinkAnchor,
 }))
 
 // Mock API client (needed by auth store)

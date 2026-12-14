@@ -181,7 +181,8 @@ const busyDefaultWait = time.Second
 //   - a connection failure before any response is sent once more when the
 //     failure is transient, the context is live and the operation is
 //     replayable (the body is rebuilt from bytes the client holds);
-//   - anything else, time limits included, is returned at once.
+//   - anything else, time limits and a refusal by the hook included, is
+//     returned at once.
 //
 // A wait is taken only when it fits in the execution's budget and before the
 // context's deadline. Attempts are bounded by count as well.
@@ -200,11 +201,15 @@ func (c *Client) do(exec *Execution, op Operation, call callFunc) (*response, se
 		if err == nil {
 			return resp, meta, nil
 		}
+		// A refusal by the hook is never recovered from, whatever error it
+		// wraps: no attempt was sent.
+		if refusal, ok := err.(*AttemptRefusedError); ok {
+			return nil, meta, refusal
+		}
 		if attempt >= exec.maxAttempts() {
 			return nil, meta, err
 		}
-		var te *TransportError
-		if errors.As(err, &te) {
+		if te, ok := err.(*TransportError); ok {
 			if connRetried || !op.replayable() || !te.transient() || exec.ctx.Err() != nil {
 				return nil, meta, err
 			}

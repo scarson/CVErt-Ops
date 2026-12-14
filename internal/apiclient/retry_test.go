@@ -432,9 +432,12 @@ func TestConnectionFailureRetriedOnce(t *testing.T) {
 
 func TestTransientFailuresRetried(t *testing.T) {
 	failures := map[string]error{
-		"refused":    &net.OpError{Op: "dial", Err: syscall.ECONNREFUSED},
-		"reset":      &net.OpError{Op: "read", Err: syscall.ECONNRESET},
-		"closed eof": fmt.Errorf("server closed the connection: %w", io.EOF),
+		"refused":         &net.OpError{Op: "dial", Err: syscall.ECONNREFUSED},
+		"reset":           &net.OpError{Op: "read", Err: syscall.ECONNRESET},
+		"closed eof":      fmt.Errorf("server closed the connection: %w", io.EOF),
+		"windows refused": &net.OpError{Op: "dial", Err: os.NewSyscallError("connectex", syscall.Errno(10061))},
+		"windows reset":   &net.OpError{Op: "read", Err: os.NewSyscallError("wsarecv", syscall.Errno(10054))},
+		"dns temporary":   &net.OpError{Op: "dial", Err: &net.DNSError{Err: "server misbehaving", Name: "x", IsTemporary: true}},
 	}
 	for name, failure := range failures {
 		rt := thenWhoami(func(*http.Request) (*http.Response, error) { return nil, failure })
@@ -447,9 +450,13 @@ func TestTransientFailuresRetried(t *testing.T) {
 
 func TestNonTransientFailuresNotRetried(t *testing.T) {
 	failures := map[string]error{
-		"handler aborted": errors.New("in-process handler aborted"),
-		"dns permanent":   &net.OpError{Op: "dial", Err: &net.DNSError{Err: "no such host", Name: "x", IsNotFound: true}},
-		"timeout":         context.DeadlineExceeded,
+		"handler aborted":            errors.New("in-process handler aborted"),
+		"dns permanent":              &net.OpError{Op: "dial", Err: &net.DNSError{Err: "no such host", Name: "x", IsNotFound: true}},
+		"timeout":                    context.DeadlineExceeded,
+		"dial address not available": &net.OpError{Op: "dial", Err: os.NewSyscallError("connect", syscall.EADDRNOTAVAIL)},
+		"dial bad address":           &net.OpError{Op: "dial", Err: &net.AddrError{Err: "missing port in address", Addr: "host"}},
+		"dial no route":              &net.OpError{Op: "dial", Err: os.NewSyscallError("connect", syscall.EHOSTUNREACH)},
+		"dial permission":            &net.OpError{Op: "dial", Err: os.NewSyscallError("connect", syscall.EACCES)},
 	}
 	for name, failure := range failures {
 		rt := thenWhoami(func(*http.Request) (*http.Response, error) { return nil, failure })
@@ -471,5 +478,37 @@ func TestConnectionRetryNeedsLiveContext(t *testing.T) {
 	_, err := c.Whoami(apiclient.NewExecution(ctx, apiclient.Policy{}))
 	if err == nil || rt.count() != 1 {
 		t.Fatalf("err %v after %d requests, want the failure after 1", err, rt.count())
+	}
+}
+
+func TestHookRefusalIsNeverRecovered(t *testing.T) {
+	refusals := map[string]error{
+		"rate-limit problem": &apiclient.Problem{Status: 429, Type: apiclient.ProblemTypeRateLimited, RetryAfter: time.Second, HasRetryAfter: true},
+		"busy problem":       &apiclient.Problem{Status: 503, Type: apiclient.ProblemTypeCheckBusy, RetryAfter: time.Second, HasRetryAfter: true},
+		"transient transport": &apiclient.TransportError{Operation: apiclient.OpCheckComponents,
+			Err: &net.OpError{Op: "dial", Err: syscall.ECONNREFUSED}},
+		"candidate limit": &apiclient.Problem{Status: 422, Type: apiclient.ProblemTypeCandidateLimit},
+		"time limit":      &apiclient.Problem{Status: 503, Type: apiclient.ProblemTypeCheckTimeLimit},
+	}
+	for name, refusal := range refusals {
+		for _, op := range []apiclient.Operation{apiclient.OpWhoami, apiclient.OpCheckComponents} {
+			clock := newFakeClock()
+			var hooks int
+			p := testPolicy(apiclient.CLIPolicy(time.Minute), clock)
+			p.BeforeAttempt = func(context.Context, apiclient.Operation) (func(), error) {
+				hooks++
+				return nil, refusal
+			}
+			rt := thenOK()
+			c := inProcessClient(t, rt)
+			err := callOp(c, apiclient.NewExecution(t.Context(), p), op)
+			var re *apiclient.AttemptRefusedError
+			if !errors.As(err, &re) {
+				t.Errorf("%s on %s: err = %v, want the AttemptRefusedError", name, op, err)
+			}
+			if hooks != 1 || rt.count() != 0 || len(clock.waits()) != 0 {
+				t.Errorf("%s on %s: %d hook calls, %d requests, waits %v; want 1, 0, none", name, op, hooks, rt.count(), clock.waits())
+			}
+		}
 	}
 }

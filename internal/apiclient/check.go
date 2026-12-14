@@ -207,6 +207,11 @@ func (r *checkRunner) send(idx []int, timeSplitLeft bool) error {
 	if meta.retried {
 		r.run.Retried = true
 	}
+	if _, refused := err.(*AttemptRefusedError); refused {
+		// The hook refused the attempt: nothing was sent, so no split rule
+		// applies, whatever the refusal wraps.
+		return err
+	}
 	switch {
 	case err == nil:
 		return r.accept(idx, resp)

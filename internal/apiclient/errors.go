@@ -32,29 +32,39 @@ func (e *TransportError) Error() string {
 
 func (e *TransportError) Unwrap() error { return e.Err }
 
+// transientErrnos are the socket errors that mean a connection was refused,
+// reset or aborted, which a second attempt can get past. The last three are the
+// Windows Sockets codes for the same failures (WSAECONNREFUSED,
+// WSAECONNRESET, WSAECONNABORTED): Windows reports those, not the syscall
+// constants above them.
+var transientErrnos = []syscall.Errno{
+	syscall.ECONNREFUSED, syscall.ECONNRESET, syscall.ECONNABORTED,
+	syscall.Errno(10061), syscall.Errno(10054), syscall.Errno(10053),
+}
+
 // transient reports whether the failure is a recognised transient network
-// failure before any response: a refused or reset connection, a dial failure,
-// or a connection the server closed before answering. Any other transport
-// error, such as one the in-process transport returns when a handler aborts,
-// a TLS verification failure or a cancelled context, is not.
+// failure before any response: a refused, reset or aborted connection, a
+// connection the server closed before answering, or a temporary DNS failure.
+// Any other failure is not: a permanent dial error (no route, an address not
+// available, a malformed address, a refused permission), an error the
+// in-process transport returns when a handler aborts, a TLS verification
+// failure, a timeout or a cancelled context.
 func (e *TransportError) transient() bool {
 	if e.ResponseReceived {
 		return false
 	}
 	err := e.Err
-	if errors.Is(err, syscall.ECONNREFUSED) || errors.Is(err, syscall.ECONNRESET) || errors.Is(err, syscall.ECONNABORTED) {
-		return true
+	for _, errno := range transientErrnos {
+		if errors.Is(err, errno) {
+			return true
+		}
 	}
 	if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
 		return true
 	}
-	var op *net.OpError
-	if errors.As(err, &op) && op.Op == "dial" {
-		var dnsErr *net.DNSError
-		if errors.As(err, &dnsErr) {
-			return dnsErr.IsTemporary
-		}
-		return true
+	var dnsErr *net.DNSError
+	if errors.As(err, &dnsErr) {
+		return dnsErr.IsTemporary
 	}
 	return false
 }

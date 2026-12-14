@@ -54,10 +54,14 @@ func logRecords(t *testing.T, logs *testutil.CapturedLog) []map[string]any {
 }
 
 // loggedTables returns the table attribute of each record with message msg, in order.
-func loggedTables(t *testing.T, logs *testutil.CapturedLog, msg string) []string {
+// A record with msg at any level other than level fails the test.
+func loggedTables(t *testing.T, logs *testutil.CapturedLog, level, msg string) []string {
 	t.Helper()
 	var tables []string
 	for _, r := range logs.JSONRecords(t, "msg", msg) {
+		if got, _ := r["level"].(string); got != level {
+			t.Errorf("record %q logged at %s, want %s: %v", msg, got, level, r)
+		}
 		table, _ := r["table"].(string)
 		tables = append(tables, table)
 	}

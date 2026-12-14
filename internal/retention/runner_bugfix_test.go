@@ -28,7 +28,7 @@ func TestRunnerRun_ReturnsCancelledContextError(t *testing.T) {
 	}
 	// Each global table stops at its first check, and Run returns before the
 	// tier-gated tables.
-	if got := loggedTables(t, logs, "retention context cancelled"); !slices.Equal(got, globalTables) {
+	if got := loggedTables(t, logs, "WARN", "retention context cancelled"); !slices.Equal(got, globalTables) {
 		t.Errorf("context-cancelled warnings for tables %v, want %v", got, globalTables)
 	}
 }

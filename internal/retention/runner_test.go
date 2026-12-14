@@ -269,7 +269,7 @@ func TestRunner_MaxRuntime(t *testing.T) {
 	}
 	// The deadline has passed by each global table's first check after one batch at
 	// most, so every one of them stops on it.
-	stopped := loggedTables(t, logs, "retention max runtime reached, stopping")
+	stopped := loggedTables(t, logs, "WARN", "retention max runtime reached, stopping")
 	for _, table := range globalTables {
 		if !slices.Contains(stopped, table) {
 			t.Errorf("no max-runtime warning for %s; warnings for %v", table, stopped)
@@ -700,7 +700,7 @@ func TestRunner_ErrorIsolation(t *testing.T) {
 	if err := runner.Run(ctx); err != nil {
 		t.Fatalf("Run returned error: %v (should be nil even with per-table errors)", err)
 	}
-	if got := loggedTables(t, logs, "retention cleanup error"); !slices.Equal(got, []string{"cve_raw_payloads"}) {
+	if got := loggedTables(t, logs, "ERROR", "retention cleanup error"); !slices.Equal(got, []string{"cve_raw_payloads"}) {
 		t.Errorf("cleanup errors logged for tables %v, want [cve_raw_payloads]", got)
 	}
 

@@ -509,7 +509,7 @@ func TestUserAgentTransport_SetsUA(t *testing.T) {
 
 	client := &http.Client{
 		Transport: &UserAgentTransport{
-			Base:      http.DefaultTransport,
+			Base:      srv.Client().Transport,
 			UserAgent: "TestAgent/1.0",
 		},
 	}
@@ -537,7 +537,7 @@ func TestUserAgentTransport_DoesNotOverride(t *testing.T) {
 
 	client := &http.Client{
 		Transport: &UserAgentTransport{
-			Base:      http.DefaultTransport,
+			Base:      srv.Client().Transport,
 			UserAgent: "TestAgent/1.0",
 		},
 	}

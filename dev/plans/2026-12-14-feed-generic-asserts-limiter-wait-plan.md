@@ -100,19 +100,19 @@ notes and commit messages.
 <!-- Plan review and Overall are the only lines above the table. New content goes
      in the Deviations / Discoveries subsections below it — never above the table. -->
 
-**Plan review:** ⬜ NOT RUN
-**Overall:** Not started.
+**Plan review:** ✅ COMPLETED 2026-12-14 — 1 round by the area's Astra collaborator (`codex-collab` `cvert-testaudit-store-data`, turn 12, STATUS OK); corrections applied: a transport unit test for `withoutNVDAPIKey`, committing before the Phase 4 break tests, the second-request fixture conditions, named after runs, and the loop rows. `plan-review-cycle` was not run: CAMPAIGN.md section 11 forbids starting Claude subagents and section 8 names Astra as the plan reviewer.
+**Overall:** 1/5 phases shipped (the before runs).
 
 | Phase | Status | Ship SHA(s) | Notes |
 |---|---|---|---|
-| 1 — Before runs | ⬜ Not started | — | — |
+| 1 — Before runs | ✅ Shipped | — (runs only) | `*store-data-ufeed2-before-*` (generic 145 cases with 1 skip already there, redhat 43, msrc 18, ghsa 66, epss 1) |
 | 2 — `generic` assertions and parallel parser tests | ⬜ Not started | — | — |
 | 3 — Rate-limiter wait tests | ⬜ Not started | — | — |
 | 4 — NVD key on the wire | ⬜ Not started | — | — |
 | 5 — Verification and PR | ⬜ Not started | — | — |
 
 ### Deviations
-- _None yet._
+- Phase 1: the before runs of `generic`, `redhat`, `msrc` and `ghsa` used `--whole-package`, which CAMPAIGN.md allows only when the orchestrator asks (plan review). The packages have no database and take about a second each; the after runs name every test instead, and the PR body says so.
 
 ### Discoveries
 - _None yet._
@@ -131,7 +131,7 @@ Do NOT delete, skip or weaken a test, and do NOT change a fixture under `testdat
 
 ## Phase 1 — Before runs
 
-**Execution Status:** ⬜ NOT STARTED
+**Execution Status:** ✅ SHIPPED (runs only, no commit) on 2026-12-14
 
 `--whole-package` before any change for `./internal/feed/generic`, `./internal/feed/redhat`, `./internal/feed/msrc`, `./internal/feed/ghsa` (labels `store-data-ufeed2-before-<pkg>`); these packages have no database and run in about a second each, so the whole package is the cheapest exact case set. For `./internal/feed/epss`, name `TestApply_GoldenFiles` only (label `store-data-ufeed2-before-epss`).
 
@@ -166,7 +166,7 @@ The pin tests from PR #375 check the limiter's interval and burst, but no test f
 | `msrc` | `TestFetch_RateLimitRefusedBeforeDocumentRequest` | `rate.NewLimiter(0, 1)`, context with a 30 s timeout | CSAF document, `adapter.go:378` | `changes.csv` lists at least one document; error containing `"msrc: rate limit"`; exactly 1 request |
 | `ghsa` | `TestFetch_RateLimitRefusedBeforeRequest` | `rate.NewLimiter(0, 0)` | page, `adapter.go:118` | error containing `"ghsa: rate limit"`; 0 requests |
 
-Each test calls `t.Parallel()` (these packages have no process-wide state in these tests). Handlers report unexpected requests with `t.Errorf` and `http.Error`, never `t.Fatalf` (Task 2.1).
+For the two second-request tests, the first response must lead to a second `Wait`: the Red Hat list must name a CVE with a non-empty `CVE` field, and the MSRC `changes.csv` must list a document newer than the zero cursor (plan review; `redhat/adapter.go:441-454`, `msrc/adapter.go:341-353`). Each test calls `t.Parallel()` (these packages have no process-wide state in these tests). Handlers report unexpected requests with `t.Errorf` and `http.Error`, never `t.Fatalf` (Task 2.1).
 
 Break tests, each restored with `git checkout -- internal/feed/<pkg>/adapter.go`: delete the `Wait` call and its error check at each of the five call sites, one at a time, and run that site's test. Expected: the test fails (a request is made, or `Fetch` succeeds or fails with another error).
 
@@ -174,17 +174,23 @@ Break tests, each restored with `git checkout -- internal/feed/<pkg>/adapter.go`
 
 **Execution Status:** ⬜ NOT STARTED
 
-`internal/feed/epss/golden_test.go`, `seedNVDForEPSS`: the fixture handler, before it serves a response, checks `r.Header.Get("apiKey")`; when it is non-empty it calls `t.Errorf("fixture request carried an NVD apiKey header")` and `http.Error(w, "apiKey header sent", http.StatusBadRequest)` and returns. With `withoutNVDAPIKey` in place the header never arrives, so the test passes with or without `NVD_API_KEY` set.
+`internal/feed/epss/golden_test.go`, `seedNVDForEPSS`: the fixture handler, before it serves a response, checks `len(r.Header.Values("apiKey")) != 0` (an empty header counts too); when it is true it calls `t.Errorf("fixture request carried an NVD apiKey header")` and `http.Error(w, "apiKey header sent", http.StatusBadRequest)` and returns. With `withoutNVDAPIKey` in place the header never arrives, so the test passes with or without `NVD_API_KEY` set.
 
 The testutil fixture client that also strips the header (`internal/testutil/fixturetransport.go`, `newFixtureClient`) is unexported at the plan's commit, so `withoutNVDAPIKey` stays. If an exported fixture client exists when this phase runs, use it and delete the local type instead (orchestrator's instruction), and record that under Deviations.
 
-Break test: replace the client's transport `withoutNVDAPIKey{inner: X}` with `X` and run `TestApply_GoldenFiles` with `--env NVD_API_KEY=would-leak-if-sent`. Expected: the test fails with "fixture request carried an NVD apiKey header". Restore with `git checkout -- internal/feed/epss/golden_test.go` and run it again without the variable and with it: both pass.
+The header check only sees a key when `NVD_API_KEY` is set, so it is not a regression test in an ordinary run (plan review). Add `TestWithoutNVDAPIKey_DropsTheHeader` to the same file (no database, `t.Parallel()`): an `httptest` server records the `apiKey` values it receives; a request carrying `apiKey: synthetic-key` goes through `withoutNVDAPIKey{inner: http.DefaultTransport}`; assert the server saw no `apiKey` header, and that the caller's request still carries its header (the wrapper works on a clone). The pattern follows `internal/testutil/fixturetransport_test.go:18-49`.
+
+Commit the passing Phase 4 change before the break tests, so `git checkout` restores the committed test and not the file before the change (plan review).
+
+Break tests, each restored with `git checkout -- internal/feed/epss/golden_test.go`:
+- Make `withoutNVDAPIKey.RoundTrip` pass the request through without deleting the header. Expected: `TestWithoutNVDAPIKey_DropsTheHeader` fails.
+- Replace the client's transport `withoutNVDAPIKey{inner: X}` with `X` and run `TestApply_GoldenFiles` with `--env NVD_API_KEY=would-leak-if-sent`. Expected: the test fails with "fixture request carried an NVD apiKey header". After restoring, run it again without the variable and with it: both pass.
 
 ## Phase 5 — Verification and PR
 
 **Execution Status:** ⬜ NOT STARTED
 
-1. After runs with the same labels' `after` form; `diff-cases` per package. Expected: `generic` SAME; `redhat` +2, `msrc` +2, `ghsa` +1 (the new tests), nothing removed or changed; `epss` SAME.
+1. After runs with the same labels' `after` form, naming every top-level test of each package (`--run-file` built from the before log's case list plus the new tests), not `--whole-package` (see Deviations); `diff-cases` per package. Expected: `generic` SAME; `redhat` +2, `msrc` +2, `ghsa` +1, `epss` +1 (`TestWithoutNVDAPIKey_DropsTheHeader`; the epss runs name `TestApply_GoldenFiles` and it), nothing removed or changed. Loop rows without `t.Run` in changed tests: the CSV, ROLIE and RSS limit loops in `generic/index_test.go:192-207` are unchanged; state them in the PR body.
 2. `--race --count 3` once for `generic`, `redhat`, `msrc` and `ghsa` (whole package, no database) and for `TestApply_GoldenFiles`.
 3. The break tests of Phases 3 and 4, quoted in the PR body.
 4. `golangci-lint run --allow-parallel-runners ./internal/feed/generic/... ./internal/feed/redhat/... ./internal/feed/msrc/... ./internal/feed/ghsa/... ./internal/feed/epss/...` clean.

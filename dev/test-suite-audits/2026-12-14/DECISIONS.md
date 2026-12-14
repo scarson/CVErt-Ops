@@ -28,6 +28,8 @@ Items that the orchestrator and Astra could not agree on, proposed test deletion
 
 **What is in force.** Astra's reading, because it is the one that cannot exceed what you wrote: two Codex turns at once, reserved atomically (`CAMPAIGN.md` section 5). D7 was in force for about ten minutes, during which four campaign Codex turns ran at once while three Claude sessions were working. To use fewer turns, one plan may cover two or three small fix units.
 
+**Enforcement (from 08:02 UTC).** The manual reservation did not hold either: Astra's third review found four campaign turns running between 07:36 and 07:41 UTC under it. The orchestrator had the `codex-collab` tool changed so that the tool applies the limit: sessions whose name starts with `cvert-testaudit-` form a group of at most two turns, and `start` and `send` wait for a slot before launching Codex. No session reserves anything by hand. The change was tested with a stub in place of Codex (three launchers under a limit of two, a killed holder, a timed-out wait); no real Codex turn had run through it when it was switched on. If you approve four turns, the change is one command: `codex-collab group set --prefix cvert-testaudit- --max-turns 4`.
+
 **Cost.** Each fix unit needs a plan review and up to three PR review rounds, so two slots limit how many PRs can land overnight.
 
 **Needed from Sam.** Whether a session that is only waiting on its own Codex turn counts toward the eight. If it does not, the limit goes to four turns with the same atomic reservation.
@@ -209,6 +211,14 @@ Evidence: `inventory-internal-alert.md` (finding AN-2), `inventory-cmd-cvert-ops
 **Alternatives.** Report the 20 and change nothing: rejected, a stronger assertion cannot weaken the suite and every test name is kept. Fold table-shaped blocks into `it.each`: rejected by the web session, it renames cases to save lines only.
 
 **Made by the orchestrator alone** at about 07:05 UTC, because both Codex slots of the campaign were in use. It goes to Astra with the consolidated findings.
+
+### D8. Order of the shared-helper work in `internal/testutil` (2026-12-14, decided by the orchestrator, for Sam's review)
+
+**Decision.** The order the `infra` session proposed in `inventory-internal-testutil.md` section 8 is accepted: (1) `SeedCorpus` and `GoldenPatch` without `t.Setenv`, with a strict `TestSeedCorpus`; (2) the corpus template `NewCorpusDB`; (3) one shared SMTP sink per test binary with per-test mailboxes; (4) `NewTestDB` closes its `*sql.DB` handles; (5) file-copy clones, only if an experiment shows a gain; (6) a merge-backed bulk CVE builder with EPSS and timestamp helpers; (7) store-level helpers on `TestDB`; (8) `MockOIDC` options; (9) the package's own container tests.
+
+**The SMTP sink is built.** The first inventory did not propose it, because sharing saves only a few seconds. The `internal/api` inventory changed that: 14 password-reset tests send to whatever listens on the host's port 1025, which is the developer's Mailpit when it runs. That is a test that is not hermetic, so the sink is worth building for correctness, and the `infra` session agreed.
+
+**Not done:** golden patches cached per binary (callers modify the patch they receive, and the measured fetch cost is small), and an option to inject the adapters' rate limiters (a production change; the template pays those waits once per binary).
 
 ### D7. Up to four campaign Codex turns at once, when the owning session waits idle (2026-12-14, withdrawn the same hour)
 

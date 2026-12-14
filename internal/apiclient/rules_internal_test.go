@@ -206,3 +206,49 @@ func TestCheckTrackerPrefixesMatchServer(t *testing.T) {
 		t.Errorf("internal/check/advisory.go has distroCVEPrefixes %q; the client's copy is %q", server, checkTrackerPrefixes)
 	}
 }
+
+// TestCheckPriorityTiersMatchServer reads priorityOrder, and the constants it
+// lists, from internal/check/priority.go, and fails when the client's copy of
+// the tier order differs.
+func TestCheckPriorityTiersMatchServer(t *testing.T) {
+	path := filepath.Join(internalRepoRoot(t), "internal", "check", "priority.go")
+	file, err := parser.ParseFile(token.NewFileSet(), path, nil, parser.SkipObjectResolution)
+	if err != nil {
+		t.Fatal(err)
+	}
+	consts := map[string]string{}
+	var order []ast.Expr
+	ast.Inspect(file, func(n ast.Node) bool {
+		spec, ok := n.(*ast.ValueSpec)
+		if !ok {
+			return true
+		}
+		for i, name := range spec.Names {
+			if i >= len(spec.Values) {
+				continue
+			}
+			switch v := spec.Values[i].(type) {
+			case *ast.BasicLit:
+				if s, err := strconv.Unquote(v.Value); err == nil {
+					consts[name.Name] = s
+				}
+			case *ast.CompositeLit:
+				if name.Name == "priorityOrder" {
+					order = v.Elts
+				}
+			}
+		}
+		return true
+	})
+	var server []string
+	for _, elt := range order {
+		id, ok := elt.(*ast.Ident)
+		if !ok {
+			t.Fatalf("priorityOrder holds %T, not a constant name", elt)
+		}
+		server = append(server, consts[id.Name])
+	}
+	if len(server) == 0 || !slices.Equal(server, priorityTiers) {
+		t.Errorf("internal/check/priority.go has priorityOrder %q; the client's copy is %q", server, priorityTiers)
+	}
+}

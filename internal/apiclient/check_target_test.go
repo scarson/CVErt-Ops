@@ -243,6 +243,19 @@ func counts(r map[string]any) map[string]any { return r["counts"].(map[string]an
 
 func target(r map[string]any) map[string]any { return r["target"].(map[string]any) }
 
+// cannotEvaluate turns checkTargeted's affected item into an unresolved one
+// whose tracker record, listed and in the block, cannot be evaluated for
+// reason. The caller sets counts.cannot_evaluate_by_reason.
+func cannotEvaluate(r map[string]any, reason any) {
+	adv, rec := r["advisories"].([]any)[0].(map[string]any), target(r)["records"].([]any)[0].(map[string]any)
+	for _, m := range []map[string]any{adv, rec} {
+		m["reason"], m["fixed_version"], m["fix_major"], m["fix_ecosystem"], m["priority"] = reason, nil, nil, nil, nil
+	}
+	adv["verdict"], rec["disposition"] = "cannot_evaluate", "cannot_evaluate"
+	r["status"], r["priority"] = "unresolved", nil
+	counts(r)["affected"], counts(r)["cannot_evaluate"] = 0, 1
+}
+
 // checkTargeted runs two items with targetCVE. Item 0 has no matching record;
 // item 1 is affected through the tracker record, listed and in its target
 // block, and then changed by change.
@@ -414,6 +427,48 @@ func TestCheckTargetResponse(t *testing.T) {
 			adv["advisory_id"], adv["cve_ids"] = "FUTURE-1", []any{targetCVE, ""}
 			rec["advisory_id"], rec["cve_ids"] = "FUTURE-1", []any{targetCVE, nil}
 		}, "results[1].target.records[0].cve_ids[1] is null"},
+		"cannot_evaluate record with a null reason": {func(r map[string]any) {
+			cannotEvaluate(r, nil)
+			counts(r)["cannot_evaluate_by_reason"] = map[string]any{"invalid_range": 1}
+		}, "is cannot_evaluate and has no reason"},
+		"cannot_evaluate record with an empty reason": {func(r map[string]any) {
+			cannotEvaluate(r, "")
+			counts(r)["cannot_evaluate_by_reason"] = map[string]any{"": 1}
+		}, "is cannot_evaluate and has no reason"},
+		"affected record of a higher tier than the item's": {func(r map[string]any) {
+			r["advisories"].([]any)[0].(map[string]any)["priority"] = "kev_ransomware"
+			target(r)["records"].([]any)[0].(map[string]any)["priority"] = "kev_ransomware"
+		}, "priority kev_ransomware is above the item's priority other"},
+		"affected record on an item with no priority": {func(r map[string]any) {
+			r["priority"] = nil
+		}, "is affected and the item has no priority"},
+		"retracted record beside distro_package_not_found": {func(r map[string]any) {
+			r["status"], r["reason"], r["priority"], r["advisories"] = "cannot_evaluate", "distro_package_not_found", nil, []any{}
+			counts(r)["affected"], counts(r)["retracted"] = 0, 1
+			target(r)["records"] = []any{unlistedRecord("DEBIAN-"+targetCVE, "retracted", targetCVE)}
+		}, "distro_package_not_found with a record"},
+		"advisory count beside distro_package_not_found": {func(r map[string]any) {
+			r["status"], r["reason"], r["priority"], r["advisories"] = "cannot_evaluate", "distro_package_not_found", nil, []any{}
+			counts(r)["affected"], counts(r)["not_affected"] = 0, 1
+			r["target"] = targetBlock(true)
+		}, "distro_package_not_found with an advisory record counted"},
+		"affected record cut from the listing with fix_major and no fixed_version": {func(r map[string]any) {
+			r["advisories"], r["advisories_truncated"] = []any{}, true
+			target(r)["records"].([]any)[0].(map[string]any)["fixed_version"] = nil
+		}, "target.records[0] UBUNTU-CVE-2026-109618 has fix_major without fixed_version"},
+		"affected record cut from the listing with an empty fixed_version": {func(r map[string]any) {
+			r["advisories"], r["advisories_truncated"] = []any{}, true
+			target(r)["records"].([]any)[0].(map[string]any)["fixed_version"] = ""
+		}, "target.records[0] UBUNTU-CVE-2026-109618 has an empty fixed_version"},
+		"affected record cut from the listing with fix_ecosystem and no fix": {func(r map[string]any) {
+			r["advisories"], r["advisories_truncated"] = []any{}, true
+			rec := target(r)["records"].([]any)[0].(map[string]any)
+			rec["fixed_version"], rec["fix_major"] = nil, nil
+		}, "target.records[0] UBUNTU-CVE-2026-109618 has fix_ecosystem without fixed_version"},
+		"affected record and listed advisory agreeing on fix members with no fix": {func(r map[string]any) {
+			r["advisories"].([]any)[0].(map[string]any)["fixed_version"] = nil
+			target(r)["records"].([]any)[0].(map[string]any)["fixed_version"] = nil
+		}, "advisories[0] UBUNTU-CVE-2026-109618 has fix_major without fixed_version"},
 		"retracted record with a reason": {func(r map[string]any) {
 			counts(r)["retracted"] = 1
 			rec := unlistedRecord("DEBIAN-"+targetCVE, "retracted", targetCVE)
@@ -443,6 +498,28 @@ func TestCheckTargetResponse(t *testing.T) {
 			"a record of another form that names the target": func(r map[string]any) {
 				counts(r)["not_affected"] = 1
 				target(r)["records"] = []any{unlistedRecord("GHSA-xxxx-yyyy-zzzz", "not_affected", targetCVE), trackerRecord()}
+			},
+			"an invalid item, not evaluated": func(r map[string]any) {
+				r["status"], r["priority"], r["data_complete"], r["advisories"] = "invalid", nil, false, []any{}
+				r["error"], r["target"] = map[string]any{"code": "invalid_purl", "message": "m"}, targetBlock(false)
+				counts(r)["affected"] = 0
+			},
+			"an item over its candidate limit, not evaluated": func(r map[string]any) {
+				r["status"], r["reason"], r["priority"], r["advisories"] = "cannot_evaluate", "too_many_candidates", nil, []any{}
+				r["target"] = targetBlock(false)
+				counts(r)["affected"] = 0
+			},
+			"an affected record of a lower tier than the item's": func(r map[string]any) {
+				r["priority"] = "kev"
+			},
+			"an affected record with no fix": func(r map[string]any) {
+				for _, m := range []map[string]any{r["advisories"].([]any)[0].(map[string]any), target(r)["records"].([]any)[0].(map[string]any)} {
+					m["fixed_version"], m["fix_major"], m["fix_ecosystem"] = nil, nil, nil
+				}
+			},
+			"a cannot_evaluate record whose unfamiliar reason its count agrees with": func(r map[string]any) {
+				cannotEvaluate(r, "future_reason")
+				counts(r)["cannot_evaluate_by_reason"] = map[string]any{"future_reason": 1}
 			},
 		} {
 			run, err := checkTargeted(t, change)
@@ -516,4 +593,46 @@ func TestCheckTargetResponse(t *testing.T) {
 			}
 		}
 	})
+}
+
+// TestCheckListedFixMembers checks, in a run that asked for no target, that a
+// listed advisory's fix members come together as the evaluator sets them:
+// fixed_version and fix_major both or neither, fixed_version never empty, and
+// fix_ecosystem only beside fixed_version.
+func TestCheckListedFixMembers(t *testing.T) {
+	affected := func(change func(adv map[string]any)) func(r map[string]any) {
+		return func(r map[string]any) {
+			adv := listedTracker()
+			change(adv)
+			r["status"], r["priority"], r["advisories"] = "affected", "other", []any{adv}
+			counts(r)["affected"] = 1
+		}
+	}
+	for name, tc := range map[string]struct {
+		change func(adv map[string]any)
+		want   string
+	}{
+		"fix_major without fixed_version": {func(adv map[string]any) { adv["fixed_version"] = nil },
+			"has fix_major without fixed_version"},
+		"fixed_version without fix_major": {func(adv map[string]any) { adv["fix_major"] = nil },
+			"has fixed_version without fix_major"},
+		"empty fixed_version": {func(adv map[string]any) { adv["fixed_version"] = "" }, "has an empty fixed_version"},
+		"fix_ecosystem without a fix": {func(adv map[string]any) { adv["fixed_version"], adv["fix_major"] = nil, nil },
+			"has fix_ecosystem without fixed_version"},
+	} {
+		run, err := checkWithResult(t, affected(tc.change))
+		wantItemOneUnanswered(t, name, run, err)
+		if len(run.Unanswered) == 1 && !strings.Contains(run.Unanswered[0].Cause.Error(), tc.want) {
+			t.Errorf("%s: cause %q, want it to say %q", name, run.Unanswered[0].Cause, tc.want)
+		}
+	}
+	for name, change := range map[string]func(adv map[string]any){
+		"a fix":            func(map[string]any) {},
+		"no fix":           func(adv map[string]any) { adv["fixed_version"], adv["fix_major"], adv["fix_ecosystem"] = nil, nil, nil },
+		"no fix_ecosystem": func(adv map[string]any) { adv["fix_ecosystem"] = nil },
+	} {
+		if run, err := checkWithResult(t, affected(change)); err != nil || len(run.Results) != 2 {
+			t.Errorf("%s: err %v, %d answered; want both answered", name, err, len(run.Results))
+		}
+	}
 }

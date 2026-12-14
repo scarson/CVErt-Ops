@@ -529,8 +529,17 @@ var checkRules = map[string]objectRule{
 //   - setStatus gives not_affected only with complete data, no affected or
 //     unresolved record and at least one record that does not report the
 //     version affected, and no_advisory_found only with complete data and no
-//     record of those three kinds; a priority is set only when affected.
+//     record of those three kinds; a priority is set only when affected;
+//   - evaluateAdvisory sets fixed_version and fix_major together, only when
+//     PickFix selects a non-empty version (and PickFix classifies the major of
+//     every version it selects), and fix_ecosystem only beside them, so for
+//     any status a listed advisory's fix members come together (fixFault).
 func contradiction(res gen.CheckItemResult) error {
+	for i, a := range res.Advisories {
+		if err := fixFault(fmt.Sprintf("advisories[%d] %s", i, a.AdvisoryId), a.FixedVersion, a.FixMajor, a.FixEcosystem); err != nil {
+			return err
+		}
+	}
 	c := res.Counts
 	if c.Affected < 0 || c.CannotEvaluate < 0 || c.NotAffected < 0 || c.Retracted < 0 {
 		return errors.New("a count is negative")
@@ -633,6 +642,30 @@ func listedDiffers(rec gen.CheckTargetRecord, a gen.CheckAdvisory) string {
 	return ""
 }
 
+// priorityTiers are the priority tier values, highest first, copied from
+// priorityOrder in internal/check/priority.go, which the client cannot import;
+// TestCheckPriorityTiersMatchServer reads them from that file and fails when
+// the copy differs.
+var priorityTiers = []string{"kev_ransomware", "kev", "epss_high", "other"}
+
+// fixFault returns why the fix members of a listed advisory or a target record
+// (named by at) do not come together as the evaluator sets them, or nil: a
+// fixed_version is never empty and always has a fix_major, and a fix_major or
+// a fix_ecosystem never comes without a fixed_version.
+func fixFault[M ~string](at string, fixed *string, major *M, eco *string) error {
+	switch {
+	case fixed != nil && *fixed == "":
+		return fmt.Errorf("%s has an empty fixed_version", at)
+	case fixed == nil && major != nil:
+		return fmt.Errorf("%s has fix_major without fixed_version", at)
+	case fixed != nil && major == nil:
+		return fmt.Errorf("%s has fixed_version without fix_major", at)
+	case fixed == nil && eco != nil:
+		return fmt.Errorf("%s has fix_ecosystem without fixed_version", at)
+	}
+	return nil
+}
+
 // carried returns the first of names, members of a target record that hold a
 // reason, a fix or a priority, that rec does not leave null, or "".
 func carried(rec gen.CheckTargetRecord, names ...string) string {
@@ -678,6 +711,17 @@ func carried(rec gen.CheckTargetRecord, names ...string) string {
 //     returns a tier for every affected advisory and nil for any other, so
 //     an affected record has no reason and has a priority, and a
 //     cannot_evaluate record has no fix and no priority, listed or cut;
+//     withFailureReason gives every advisory that cannot be evaluated a
+//     non-empty reason (evaluation_failed when it has none), so a
+//     cannot_evaluate record always has one, and every record's fix members
+//     come together as fixFault states;
+//   - evaluateItem takes the item's priority with itemPriority, the highest
+//     tier of every advisory it lists, before the listing is cut, so an item
+//     with an affected record has a priority, and no affected record's tier is
+//     above it (a tier the client does not know is not compared);
+//   - setStatus gives distro_package_not_found only when the item grouped no
+//     advisory record at all (len(rows.advisories) == 0; a retracted record
+//     counts), so that reason comes with no target record and no count;
 //   - setStatus's first rule makes an item with an affected record affected;
 //   - every listed advisory passes through Target.add with the same ID and its
 //     own Advisory value, whose members the record copies, so a listed advisory
@@ -720,6 +764,16 @@ func targetFault(res gen.CheckItemResult, target string) error {
 	notRead := res.Status == gen.CheckItemResultStatusInvalid || res.Status == gen.CheckItemResultStatusCannotEvaluate && tooMany
 	if !tb.Evaluated && res.Status.Valid() && !notRead {
 		return fmt.Errorf("target is not evaluated on an item with status %s, whose candidates were read", res.Status)
+	}
+
+	if res.Reason != nil && *res.Reason == gen.CheckItemResultReasonDistroPackageNotFound {
+		c := res.Counts
+		switch {
+		case len(tb.Records) > 0:
+			return errors.New("item reason distro_package_not_found with a record in the target block")
+		case c.Affected > 0 || c.CannotEvaluate > 0 || c.NotAffected > 0 || c.Retracted > 0:
+			return errors.New("item reason distro_package_not_found with an advisory record counted")
+		}
 	}
 
 	listed := make(map[string]gen.CheckAdvisory, len(res.Advisories))
@@ -772,16 +826,27 @@ func targetFault(res gen.CheckItemResult, target string) error {
 			if rec.Priority == nil {
 				return fmt.Errorf("%s is affected and has no priority", at)
 			}
+			if res.Priority == nil {
+				return fmt.Errorf("%s is affected and the item has no priority", at)
+			}
+			// Both ranks are known values here only when both tiers are.
+			if r, i := slices.Index(priorityTiers, string(*rec.Priority)), slices.Index(priorityTiers, string(*res.Priority)); r >= 0 && i >= 0 && r < i {
+				return fmt.Errorf("%s priority %s is above the item's priority %s", at, *rec.Priority, *res.Priority)
+			}
 		case gen.CheckTargetRecordDispositionCannotEvaluate:
 			mustBeNull = []string{"fixed_version", "fix_major", "fix_ecosystem", "priority"}
-			if rec.Reason != nil {
-				perReason[string(*rec.Reason)]++
+			if rec.Reason == nil || *rec.Reason == "" {
+				return fmt.Errorf("%s is cannot_evaluate and has no reason", at)
 			}
+			perReason[string(*rec.Reason)]++
 		case gen.CheckTargetRecordDispositionNotAffected, gen.CheckTargetRecordDispositionRetracted:
 			mustBeNull = []string{"reason", "fixed_version", "fix_major", "fix_ecosystem", "priority"}
 		}
 		if member := carried(rec, mustBeNull...); member != "" {
 			return fmt.Errorf("%s is %s and carries %s", at, rec.Disposition, member)
+		}
+		if err := fixFault(at, rec.FixedVersion, rec.FixMajor, rec.FixEcosystem); err != nil {
+			return err
 		}
 		if rec.Disposition == gen.CheckTargetRecordDispositionAffected && res.Status != gen.CheckItemResultStatusAffected {
 			return fmt.Errorf("%s is an affected record on an item with status %s", at, res.Status)

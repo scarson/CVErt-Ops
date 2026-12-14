@@ -2,7 +2,7 @@
 
 > **Date:** 2026-12-14
 > **Branch:** `claude/api-5xx-detail-null-byte`
-> **Context:** a security defect found by the test-suite audit's api session. Record: `dev/test-suite-audits/2026-12-14/DECISIONS.md`, section "Security defect: a 500 response carries the internal error text, and a null byte in a CVE ID causes one". Sam approved three behaviours at about 21:00 UTC: strip `errors[]` from every 5xx, log the dropped text with the request ID, and refuse a null byte in any path or query parameter with 400. Plan: `dev/plans/2026-12-14-api-5xx-detail-and-null-byte-plan.md`, reviewed in three Astra rounds.
+> **Context:** a security defect found by the test-suite audit's api session. Record: `dev/test-suite-audits/2026-12-14/DECISIONS.md`, section "Security defect: a 500 response carries the internal error text, and a null byte in a CVE ID causes one". Sam approved three behaviours between 20:54 and 20:57 UTC: strip `errors[]` from every 5xx, log the dropped text with the request ID, and refuse a null byte in any path or query parameter with 400. Plan: `dev/plans/2026-12-14-api-5xx-detail-and-null-byte-plan.md`, reviewed in three Astra rounds.
 
 ## What was built
 

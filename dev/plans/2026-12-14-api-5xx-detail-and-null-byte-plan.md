@@ -8,7 +8,7 @@
 
 **Tech Stack:** Go 1.27, huma v2.41.0 (`github.com/danielgtaylor/huma/v2`), chi v5, slog with `internal/log` context attributes, testcontainers Postgres through `internal/testutil`.
 
-**Approval and source:** Sam approved the three behaviours in chat at about 21:00 UTC on 2026-12-14: strip `errors[]` from every 5xx response, log the dropped text with the request ID in the same change, and refuse a null byte in any path or query parameter with 400. The defect record is `dev/test-suite-audits/2026-12-14/DECISIONS.md`, section "Security defect: a 500 response carries the internal error text, and a null byte in a CVE ID causes one".
+**Approval and source:** Sam approved the three behaviours in chat between 20:54 and 20:57 UTC on 2026-12-14: strip `errors[]` from every 5xx response, log the dropped text with the request ID in the same change, and refuse a null byte in any path or query parameter with 400. The defect record is `dev/test-suite-audits/2026-12-14/DECISIONS.md`, section "Security defect: a 500 response carries the internal error text, and a null byte in a CVE ID causes one".
 
 ## Living Document Contract
 

@@ -105,13 +105,13 @@ notes and commit messages.
      in the Deviations / Discoveries subsections below it — never above the table. -->
 
 **Plan review:** ✅ COMPLETED 2026-12-14 — 2 rounds, terminating round independent (Astra, gpt-6.3-astra, `codex-collab` session `cvert-testaudit-infra` turn 25: all round-1 findings resolved; its one blocker, a helper name colliding with `smtp.go`'s `getJSON`, and three nits applied)
-**Overall:** Committed; PR #418 to `dev` open, waiting for review and CI. Branch `claude/test-audit-mockoidc-options` cut from `origin/dev` after PRs #401, #404 and #410 merged. Review round 1 (Astra turn 24): no blocker, six should-fix points and two nits (identity set before the server starts; strict token verification; literal defaults; all seven reserved claims; map ownership; a test that the Google preset shares the key), all applied in this revision; the orchestrator confirmed independent keys by default with `WithSharedKey` opt-in.
+**Overall:** Shipped: PR #418 merged at `28d35a1f` on 2026-12-14T10:58Z with every CI job passing. Branch `claude/test-audit-mockoidc-options` cut from `origin/dev` after PRs #401, #404 and #410 merged. Review round 1 (Astra turn 24): no blocker, six should-fix points and two nits (identity set before the server starts; strict token verification; literal defaults; all seven reserved claims; map ownership; a test that the Google preset shares the key), all applied in this revision; the orchestrator confirmed independent keys by default with `WithSharedKey` opt-in.
 
 The phase ships in one PR; its banner becomes ✅ SHIPPED, with the merge SHA, when the PR merges.
 
 | Phase | Status | Ship SHA(s) | Notes |
 |---|---|---|---|
-| 1 — Options and the Google preset | 🚧 Committed, PR open | `5249bde1` | 6 tests green; 6 break tests red; after-run 83 cases, only additions |
+| 1 — Options and the Google preset | ✅ Shipped | `5249bde1` | PR #418 merged at `28d35a1f`; 6 tests green; 6 break tests red; after-run 83 cases, only additions |
 
 ### Deviations
 - _None yet._
@@ -146,7 +146,7 @@ Do NOT: change `internal/api` (the api session adopts); change any default of `N
 
 ## Phase 1 — Options and the Google preset
 
-**Execution Status:** 🚧 COMMITTED at `5249bde1` on 2026-12-14 (PR open)
+**Execution Status:** ✅ SHIPPED at `5249bde1` on 2026-12-14 (PR #418 merged at `28d35a1f`)
 
 ### Task 1.1: Options, preset, tests
 

@@ -377,6 +377,7 @@ func (srv *Server) Handler() http.Handler {
 						r.With(srv.RequireOrgRole(RoleMember)).Put("/", srv.replaceWatchlistItemsHandler)
 						r.With(srv.RequireOrgRole(RoleMember)).Delete("/{item_id}", srv.deleteWatchlistItemHandler)
 					})
+					r.With(srv.RequireOrgRole(RoleMember)).Put("/cve-items", srv.replaceWatchlistCVEItemsHandler)
 				})
 			})
 

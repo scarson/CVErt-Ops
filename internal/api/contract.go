@@ -132,10 +132,10 @@ func typedProblem(status int, problemType, detail string) error {
 }
 
 // decodeJSON decodes the request body into dst and reports whether it succeeded.
-// On failure it has already written the problem response: 422 for an object
-// member that dst does not define, which the published request schemas forbid
-// with additionalProperties false, and 400 for anything else that does not
-// decode into dst. Member names match case-sensitively, as in the schemas.
+// On failure it has already written the problem response: 413 for a body over
+// the request size limit, 422 for an object member that dst does not define,
+// which the published request schemas forbid with additionalProperties false,
+// and 400 for anything else that does not decode into dst. Member names match case-sensitively, as in the schemas.
 // The caller is responsible for semantic validation after decode.
 func decodeJSON(w http.ResponseWriter, r *http.Request, dst any) bool {
 	body, err := io.ReadAll(r.Body)
@@ -159,9 +159,14 @@ func decodeJSONBytes(w http.ResponseWriter, body []byte, dst any) bool {
 }
 
 // writeBodyDecodeFailure answers a request body that could not be read or
-// decoded: 422 at the member's location for an object member the target does
-// not define, 400 for anything else.
+// decoded: 413 for a body over the request size limit, which
+// middleware.RequestSize reports as a read error, 422 at the member's location
+// for an object member the target does not define, 400 for anything else.
 func writeBodyDecodeFailure(w http.ResponseWriter, err error) {
+	if tooLarge, ok := errors.AsType[*http.MaxBytesError](err); ok {
+		writeProblem(w, http.StatusRequestEntityTooLarge, fmt.Sprintf("request body is larger than %d bytes", tooLarge.Limit))
+		return
+	}
 	if semErr, ok := errors.AsType[*jsonv2.SemanticError](err); ok && errors.Is(semErr.Err, jsonv2.ErrUnknownName) {
 		writeProblemWithErrors(w, http.StatusUnprocessableEntity, "validation failed", &huma.ErrorDetail{
 			Message:  validation.MsgUnexpectedProperty,

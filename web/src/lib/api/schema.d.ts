@@ -1880,6 +1880,26 @@ export interface paths {
         patch: operations["update-watchlist"];
         trace?: never;
     };
+    "/orgs/{org_id}/watchlists/{id}/cve-items": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Replace the CVE items in a watchlist
+         * @description Makes the watchlist's CVE items exactly the CVE IDs in the request, in one transaction, and returns how many CVE items were added, removed and left unchanged. It replaces every CVE item on the watchlist, including ones added by hand or by another writer. Package and CPE items are not changed. An empty cve_ids array removes every CVE item; a missing or null cve_ids is refused. IDs are validated as for a single cve item and stored in upper case; an ID that appears more than once counts once, and one invalid ID refuses the whole request. Repeating a request converges on the same list, and the counts describe only that request: a second run of the same request reports every item unchanged. Takes at most 10000 IDs within the 1 MiB request limit. Rules bound to the watchlist stay active and are not re-activated: their next evaluation run alerts on an added CVE item that already matches them.
+         */
+        put: operations["replace-watchlist-cve-items"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/orgs/{org_id}/watchlists/{id}/items": {
         parameters: {
             query?: never;
@@ -1887,14 +1907,20 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** List watchlist items */
+        /**
+         * List watchlist items
+         * @description Lists the watchlist's items, 50 to a page, oldest item ID first. Pass next_cursor as cursor for the next page.
+         */
         get: operations["list-watchlist-items"];
         /**
          * Replace all items in a watchlist
          * @description Makes the watchlist hold exactly the items in the request, in one transaction, and returns how many were added, removed and left unchanged. Repeating a request changes nothing. Takes at most 10000 items within the 1 MiB request limit. Rules bound to the watchlist stay active and are not re-activated: their next evaluation run alerts on an added CVE item that already matches them.
          */
         put: operations["replace-watchlist-items"];
-        /** Add an item to a watchlist */
+        /**
+         * Add an item to a watchlist
+         * @description Adds one item to the watchlist. Answers 409 with problem type urn:cvert:error:watchlist_item_exists when an identical item is already on the watchlist, so the caller can treat the item as present. A package already listed with a different namespace is a 409 without that type: the stored item is not the one requested.
+         */
         post: operations["create-watchlist-item"];
         delete?: never;
         options?: never;
@@ -3899,6 +3925,16 @@ export interface components {
             readonly $schema?: string;
             org_id?: string;
             user_id: string;
+        };
+        ReplaceWatchlistCVEItemsBody: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example /api/v1/schemas/ReplaceWatchlistCVEItemsBody.json
+             */
+            readonly $schema?: string;
+            /** @description The complete set of CVE identifiers the watchlist's CVE items should hold, such as CVE-2024-3094. Stored in upper case. An empty array removes every CVE item. */
+            cve_ids: string[];
         };
         ReplaceWatchlistItemsBody: {
             /**
@@ -9176,11 +9212,49 @@ export interface operations {
             };
         };
     };
+    "replace-watchlist-cve-items": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Organization ID */
+                org_id: string;
+                /** @description Watchlist ID */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ReplaceWatchlistCVEItemsBody"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WatchlistItemsReplaced"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
     "list-watchlist-items": {
         parameters: {
             query?: {
-                /** @description Filter by item type */
-                item_type?: string;
+                /** @description List only items of this type. Any other value is refused with 400. */
+                item_type?: "package" | "cpe" | "cve";
                 /** @description Pagination cursor */
                 cursor?: string;
             };

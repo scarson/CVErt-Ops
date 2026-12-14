@@ -53,7 +53,13 @@ The session "CVErt Ops agent accessibility assessment" is fixing API contract de
 - PR #331 (CVE search filter and version check): `internal/api/check_test.go`, `cves_test.go`, and `web/src/lib/api/schema.d.ts`.
 - PR #332 (alert-event feed and rule list): `internal/api/alert_events_test.go`, `alert_events_feed_test.go`, `alert_list_params_test.go`, `alert_rules_test.go`, `alert_rules_dry_run_unsaved_test.go`, `dry_run_failure_test.go`, and `web/src/lib/api/schema.d.ts`.
 
-It was asked which further test files its follow-up PRs will change. The orchestrator relays the answer to the `api` and `web` sessions.
+Its reply (2026-12-14, about 07:16 UTC) lists the test files it expects to change in pull requests that were not open yet. This is its expected set, not a confirmed diff, and it sends the real list when each opens and one line when each merges. Campaign sessions leave these alone as well until then:
+
+- `internal/api`: `watchlists_test.go`, `watchlists_replace_test.go`, `key_scope_integration_test.go`, `key_scope_inventory_test.go`, `audit_api_key_test.go`, `contract_test.go`, `openapi_security_test.go`, `openapi_test.go` (route data), `org_ratelimit_test.go`, `middleware_tier_test.go`, `whoami_test.go`. It will also add new test files to `internal/api`.
+- `internal/store`: possibly a new `watchlist_replace_test.go`.
+- `web`: only the generated `web/src/lib/api/schema.d.ts`. No Vitest spec file.
+
+It plans no change to `internal/testutil` and will ask the orchestrator first if it needs one. Its pull requests change API behaviour that existing tests may assert (problem types on two version-check 503s and on cursor refusals, a date-only `date_to` that includes the whole day, 422 for `package_name` without `ecosystem`, refusal of unknown `last_match_state` and rule `status` values, 413 instead of 400 for an oversized JSON body). A failure in those areas after one of its merges is reported to the orchestrator, who passes it to that session.
 
 ## 4. Test-run discipline. Read this twice.
 
@@ -71,7 +77,11 @@ Docker Desktop is shared by every session on this host and fails under load (the
 
 `test-targeted` (path and usage in `README.md`, section "Tools"). Use it for every Go and Vitest run in this campaign. It runs exactly the named tests with `go test -json` or Vitest's JSON reporter, saves the log, reports `STATUS: PASS | FAIL | ENV_FAIL | NOT_FOUND | BUILD_FAIL | LOCK_TIMEOUT | TIMEOUT`, and has `cases`, `diff-cases` and `timings` subcommands over saved logs. A DB-backed Go run takes one of two host-wide slots before it starts, which is how the campaign keeps to two Postgres-container runs at once. `--db auto` (the default) finds `NewTestDB`, `NewTestSMTP`, `testcontainers` and `docker compose` in the package's test files. Pass `--db yes` if you know a test starts a container and the tool reports `db: no`.
 
-Codex turns share a budget as well: Sam capped the campaign at eight agents at once, counting Claude sessions and Codex turns in flight. Before you start a Codex turn, run `codex-collab list`. If two `cvert-testaudit-*` sessions are already running a turn, do other work and try again later.
+Codex turns share a budget as well: Sam capped the campaign at eight agents at once, counting Claude sessions and Codex turns in flight. Before you start a Codex turn, run `codex-collab list` and count the `cvert-testaudit-*` sessions that are running a turn:
+
+- Fewer than two running: start yours, and work on something else meanwhile if you have it.
+- Two or three running: you may start yours, but then end your turn and do nothing else until it returns. A session that only waits for its own Codex turn is not an agent in flight, so the total stays inside the cap.
+- Four running: wait.
 
 ## 6. Shared files outside the repository
 

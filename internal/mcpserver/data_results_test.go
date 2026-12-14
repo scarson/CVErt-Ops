@@ -253,6 +253,37 @@ func testDataResults(t *testing.T) {
 		}
 	})
 
+	t.Run("an ordinary empty search page is returned unchanged", func(t *testing.T) {
+		t.Parallel()
+		next := "at-1"
+		page := searchResult{Items: []searchEntry{}, NextCursor: &next}
+		res, out := fitOneSearchEntry(page)
+		want, _ := json.Marshal(page)
+		if res.IsError || out != outcomeOK || resultText(t, res) != string(want) {
+			t.Errorf("error %v, outcome %v, text %s; want %s", res.IsError, out, resultText(t, res), want)
+		}
+	})
+
+	t.Run("one entry that fits whole only with the shorter flag gets a shortened summary", func(t *testing.T) {
+		t.Parallel()
+		entry := searchEntry{ID: "CVE-2026-0011", URL: "https://cvert.example.test/cves/CVE-2026-0011", Modified: "2026-12-01T00:00:00Z", Summary: "a"}
+		entry.Summary += strings.Repeat("a", ResultBudget+1-encodedLen(searchResult{Items: []searchEntry{entry}}))
+		page := searchResult{Items: []searchEntry{entry}}
+		marked := entry
+		marked.SummaryTruncated = true
+		if n, m := encodedLen(page), encodedLen(searchResult{Items: []searchEntry{marked}}); n != ResultBudget+1 || m != ResultBudget {
+			t.Fatalf("page is %d characters, %d with summary_truncated true; want %d and %d", n, m, ResultBudget+1, ResultBudget)
+		}
+		res, _ := fitOneSearchEntry(page)
+		text := resultText(t, res)
+		e := decodeObject(t, text)["items"].([]any)[0].(map[string]any)
+		summary, _ := e["summary"].(string)
+		if res.IsError || e["summary_truncated"] != true || summary != entry.Summary[:len(entry.Summary)-1] || utf16Len(text) != ResultBudget-1 {
+			t.Errorf("error %v, summary_truncated %v, summary of %d characters (whole is %d), result %d characters; want the summary one shorter and marked cut",
+				res.IsError, e["summary_truncated"], len(summary), len(entry.Summary), utf16Len(text))
+		}
+	})
+
 	t.Run("a single search entry that fits the budget exactly without its summary is returned", func(t *testing.T) {
 		t.Parallel()
 		entry := searchEntry{ID: "", URL: "https://cvert.example.test/cves/x", Modified: "2026-12-01T00:00:00Z", SummaryTruncated: true}
@@ -281,7 +312,11 @@ func testDataResults(t *testing.T) {
 			advised  bool
 		}{
 			{"a short ID", "CVE-2026-0010", true},
+			{"an ID of get_advisory's longest length", strings.Repeat("A", advisoryMaxID), true},
 			{"an ID longer than get_advisory takes", strings.Repeat("A", 25_000), false},
+			// get_advisory's schema requires at least one character.
+			{"an empty ID", "", false},
+			{"an ID with a slash", "CVE-2026-0010/sources", false},
 		} {
 			// The URL carries the size, so that the entry is too large whatever its ID.
 			entry := searchEntry{ID: tc.id, URL: "https://cvert.example.test/cves/" + strings.Repeat("u", ResultBudget), Modified: "2026-12-01T00:00:00Z"}

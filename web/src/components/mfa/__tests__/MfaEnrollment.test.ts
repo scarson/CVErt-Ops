@@ -9,6 +9,7 @@ import {
   PROBLEM_INVALID_CODE,
   PROBLEM_PENDING_SESSION_INVALID,
 } from '@/lib/api/problems'
+import { ok, problem } from '@/__tests__/fixtures'
 import MfaEnrollment from '../MfaEnrollment.vue'
 
 vi.mock('@/lib/api/client', () => ({
@@ -25,18 +26,6 @@ const mockPOST = vi.mocked(client.POST)
 const TOTP_SETUP = {
   qr_code_uri: 'otpauth://totp/CVErt%20Ops:me@example.com?secret=JBSWY3DPEHPK3PXP&issuer=CVErt%20Ops',
   secret: 'JBSWY3DPEHPK3PXP',
-}
-
-function ok(data: unknown) {
-  return { data, error: undefined, response: { status: 200 } as Response } as any
-}
-
-function problem(status: number, type: string | undefined, detail: string) {
-  return {
-    data: undefined,
-    error: { type: type ?? 'about:blank', status, detail },
-    response: { status } as Response,
-  } as any
 }
 
 function mountEnrollment(enrolledMethods: string[] = []) {

@@ -57,7 +57,7 @@ describe('LoginView', () => {
     localStorage.clear()
     vi.clearAllMocks()
     mockRouteQuery = {}
-    mockClient.GET.mockResolvedValue({ data: { github: false, google: false } } as any)
+    mockClient.GET.mockResolvedValue({ data: { github: false, google: false, registration_mode: 'open' } } as any)
   })
 
   describe('rendering', () => {
@@ -411,7 +411,7 @@ describe('LoginView', () => {
     function mockSignInState(result: unknown) {
       mockClient.GET.mockImplementation((async (path: string) => {
         if (path === '/auth/sign-in-state') return result
-        return { data: { github: true, google: false } }
+        return { data: { github: true, google: false, registration_mode: 'open' } }
       }) as any)
     }
 
@@ -543,7 +543,7 @@ describe('LoginView', () => {
       // A 200 whose body is not JSON makes the client's request reject.
       mockClient.GET.mockImplementation((async (path: string) => {
         if (path === '/auth/sign-in-state') throw new SyntaxError('Unexpected end of JSON input')
-        return { data: { github: true, google: false } }
+        return { data: { github: true, google: false, registration_mode: 'open' } }
       }) as any)
 
       const wrapper = mount(LoginView, { global: { stubs: stepStubs } })

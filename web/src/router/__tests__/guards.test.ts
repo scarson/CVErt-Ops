@@ -6,6 +6,7 @@ import { nextTick } from 'vue'
 import { createRouter, createMemoryHistory } from 'vue-router'
 import { createPinia, setActivePinia } from 'pinia'
 import { useAuthStore } from '@/stores/auth'
+import { makeOrg, makeUser } from '@/__tests__/fixtures'
 import { routes, authGuard, titleGuard, handlePasswordChangeRequired } from '../index'
 
 // Routes import their views lazily, so a test's first navigation to a route
@@ -82,15 +83,7 @@ describe('route guards', () => {
 
     it('redirects authenticated users away from login page', async () => {
       const auth = useAuthStore()
-      auth.user = {
-        user_id: 'u1',
-        email: 'test@example.com',
-        display_name: 'Test',
-        is_site_admin: false,
-        force_password_reset: false,
-        has_password: true,
-        orgs: [{ org_id: 'org-1', name: 'My Org', role: 'admin', suspended: false }],
-      }
+      auth.user = makeUser({ orgs: [makeOrg()] })
       vi.spyOn(auth, 'fetchMe').mockResolvedValue(true)
 
       const router = createTestRouter()
@@ -102,15 +95,7 @@ describe('route guards', () => {
 
     it('redirects authenticated users away from register page', async () => {
       const auth = useAuthStore()
-      auth.user = {
-        user_id: 'u1',
-        email: 'test@example.com',
-        display_name: 'Test',
-        is_site_admin: false,
-        force_password_reset: false,
-        has_password: true,
-        orgs: [{ org_id: 'org-1', name: 'My Org', role: 'admin', suspended: false }],
-      }
+      auth.user = makeUser({ orgs: [makeOrg()] })
       vi.spyOn(auth, 'fetchMe').mockResolvedValue(true)
 
       const router = createTestRouter()
@@ -122,15 +107,7 @@ describe('route guards', () => {
 
     it('redirects to /create-org when user has no orgs', async () => {
       const auth = useAuthStore()
-      auth.user = {
-        user_id: 'u1',
-        email: 'test@example.com',
-        display_name: 'Test',
-        is_site_admin: false,
-        force_password_reset: false,
-        has_password: true,
-        orgs: [],
-      }
+      auth.user = makeUser()
       vi.spyOn(auth, 'fetchMe').mockResolvedValue(true)
 
       const router = createTestRouter()
@@ -142,15 +119,7 @@ describe('route guards', () => {
 
     it('redirects to /create-org when user has null orgs (Go nil slice)', async () => {
       const auth = useAuthStore()
-      auth.user = {
-        user_id: 'u1',
-        email: 'test@example.com',
-        display_name: 'Test',
-        is_site_admin: false,
-        force_password_reset: false,
-        has_password: true,
-        orgs: null as unknown as [],
-      }
+      auth.user = makeUser({ orgs: null as unknown as [] })
       vi.spyOn(auth, 'fetchMe').mockResolvedValue(true)
 
       const router = createTestRouter()
@@ -162,15 +131,7 @@ describe('route guards', () => {
 
     it('allows access when authenticated with active org', async () => {
       const auth = useAuthStore()
-      auth.user = {
-        user_id: 'u1',
-        email: 'test@example.com',
-        display_name: 'Test',
-        is_site_admin: false,
-        force_password_reset: false,
-        has_password: true,
-        orgs: [{ org_id: 'org-1', name: 'My Org', role: 'admin', suspended: false }],
-      }
+      auth.user = makeUser({ orgs: [makeOrg()] })
       auth.setActiveOrg('org-1')
       vi.spyOn(auth, 'fetchMe').mockResolvedValue(true)
 
@@ -184,18 +145,9 @@ describe('route guards', () => {
 
     it('auto-selects first org when user has orgs but none selected', async () => {
       const auth = useAuthStore()
-      auth.user = {
-        user_id: 'u1',
-        email: 'test@example.com',
-        display_name: 'Test',
-        is_site_admin: false,
-        force_password_reset: false,
-        has_password: true,
-        orgs: [
-          { org_id: 'org-1', name: 'Org One', role: 'admin', suspended: false },
-          { org_id: 'org-2', name: 'Org Two', role: 'member', suspended: false },
-        ],
-      }
+      auth.user = makeUser({
+        orgs: [makeOrg({ name: 'Org One' }), makeOrg({ org_id: 'org-2', name: 'Org Two', role: 'member' })],
+      })
       vi.spyOn(auth, 'fetchMe').mockResolvedValue(true)
 
       const router = createTestRouter()
@@ -208,15 +160,7 @@ describe('route guards', () => {
 
     it('does not call fetchMe when already authenticated', async () => {
       const auth = useAuthStore()
-      auth.user = {
-        user_id: 'u1',
-        email: 'test@example.com',
-        display_name: 'Test',
-        is_site_admin: false,
-        force_password_reset: false,
-        has_password: true,
-        orgs: [{ org_id: 'org-1', name: 'My Org', role: 'admin', suspended: false }],
-      }
+      auth.user = makeUser({ orgs: [makeOrg()] })
       auth.setActiveOrg('org-1')
       const fetchSpy = vi.spyOn(auth, 'fetchMe').mockResolvedValue(true)
 
@@ -276,15 +220,7 @@ describe('route guards', () => {
 
     it('allows create-org access for authenticated user without org', async () => {
       const auth = useAuthStore()
-      auth.user = {
-        user_id: 'u1',
-        email: 'test@example.com',
-        display_name: 'Test',
-        is_site_admin: false,
-        force_password_reset: false,
-        has_password: true,
-        orgs: [],
-      }
+      auth.user = makeUser()
       vi.spyOn(auth, 'fetchMe').mockResolvedValue(true)
 
       const router = createTestRouter()
@@ -296,15 +232,7 @@ describe('route guards', () => {
 
     it('redirects / to /cves', async () => {
       const auth = useAuthStore()
-      auth.user = {
-        user_id: 'u1',
-        email: 'test@example.com',
-        display_name: 'Test',
-        is_site_admin: false,
-        force_password_reset: false,
-        has_password: true,
-        orgs: [{ org_id: 'org-1', name: 'My Org', role: 'admin', suspended: false }],
-      }
+      auth.user = makeUser({ orgs: [makeOrg()] })
       auth.setActiveOrg('org-1')
       vi.spyOn(auth, 'fetchMe').mockResolvedValue(true)
 
@@ -318,15 +246,7 @@ describe('route guards', () => {
 
     it('redirects non-admin users away from admin routes', async () => {
       const auth = useAuthStore()
-      auth.user = {
-        user_id: 'u1',
-        email: 'test@example.com',
-        display_name: 'Test',
-        is_site_admin: false,
-        force_password_reset: false,
-        has_password: true,
-        orgs: [{ org_id: 'org-1', name: 'My Org', role: 'admin', suspended: false }],
-      }
+      auth.user = makeUser({ orgs: [makeOrg()] })
       auth.setActiveOrg('org-1')
       vi.spyOn(auth, 'fetchMe').mockResolvedValue(true)
 
@@ -339,15 +259,7 @@ describe('route guards', () => {
 
     it('allows site admin access to admin routes', async () => {
       const auth = useAuthStore()
-      auth.user = {
-        user_id: 'u1',
-        email: 'test@example.com',
-        display_name: 'Test',
-        is_site_admin: true,
-        force_password_reset: false,
-        has_password: true,
-        orgs: [{ org_id: 'org-1', name: 'My Org', role: 'admin', suspended: false }],
-      }
+      auth.user = makeUser({ is_site_admin: true, orgs: [makeOrg()] })
       auth.setActiveOrg('org-1')
       vi.spyOn(auth, 'fetchMe').mockResolvedValue(true)
 
@@ -360,15 +272,7 @@ describe('route guards', () => {
 
     it('allows the account page for a user without an org', async () => {
       const auth = useAuthStore()
-      auth.user = {
-        user_id: 'u1',
-        email: 'test@example.com',
-        display_name: 'Test',
-        is_site_admin: false,
-        force_password_reset: false,
-        has_password: true,
-        orgs: [],
-      }
+      auth.user = makeUser()
 
       const router = createTestRouter()
       await router.push('/settings/account')
@@ -383,15 +287,11 @@ describe('route guards', () => {
     const NOTICE = 'An administrator requires a new password. Sign in to set one.'
 
     function user(forcePasswordReset: boolean) {
-      return {
-        user_id: 'u1',
-        email: 'test@example.com',
-        display_name: 'Test',
+      return makeUser({
         is_site_admin: true,
         force_password_reset: forcePasswordReset,
-        has_password: true,
-        orgs: [{ org_id: 'org-1', name: 'My Org', role: 'admin', suspended: false }],
-      }
+        orgs: [makeOrg()],
+      })
     }
 
     function logoutAnswers(status: number) {
@@ -494,15 +394,7 @@ describe('route guards', () => {
   describe('title guard', () => {
     it('sets document title from meta.title', async () => {
       const auth = useAuthStore()
-      auth.user = {
-        user_id: 'u1',
-        email: 'test@example.com',
-        display_name: 'Test',
-        is_site_admin: false,
-        force_password_reset: false,
-        has_password: true,
-        orgs: [{ org_id: 'org-1', name: 'My Org', role: 'admin', suspended: false }],
-      }
+      auth.user = makeUser({ orgs: [makeOrg()] })
       auth.setActiveOrg('org-1')
       vi.spyOn(auth, 'fetchMe').mockResolvedValue(true)
 
@@ -515,15 +407,7 @@ describe('route guards', () => {
 
     it('sets document title for multi-word route names', async () => {
       const auth = useAuthStore()
-      auth.user = {
-        user_id: 'u1',
-        email: 'test@example.com',
-        display_name: 'Test',
-        is_site_admin: true,
-        force_password_reset: false,
-        has_password: true,
-        orgs: [{ org_id: 'org-1', name: 'My Org', role: 'admin', suspended: false }],
-      }
+      auth.user = makeUser({ is_site_admin: true, orgs: [makeOrg()] })
       auth.setActiveOrg('org-1')
       vi.spyOn(auth, 'fetchMe').mockResolvedValue(true)
 
@@ -551,15 +435,7 @@ describe('route guards', () => {
 
     it('focuses the h1 element after route change', async () => {
       const auth = useAuthStore()
-      auth.user = {
-        user_id: 'u1',
-        email: 'test@example.com',
-        display_name: 'Test',
-        is_site_admin: false,
-        force_password_reset: false,
-        has_password: true,
-        orgs: [{ org_id: 'org-1', name: 'My Org', role: 'admin', suspended: false }],
-      }
+      auth.user = makeUser({ orgs: [makeOrg()] })
       auth.setActiveOrg('org-1')
       vi.spyOn(auth, 'fetchMe').mockResolvedValue(true)
 

@@ -7,6 +7,10 @@ import { createPinia, setActivePinia } from 'pinia'
 import { useAuthStore } from '@/stores/auth'
 import WatchlistDetailView from '@/views/WatchlistDetailView.vue'
 import { clickTestId, findTestId, setInputValue } from '@/__tests__/dom'
+import {
+  makeWatchlist as buildWatchlist,
+  makeWatchlistItem as makePackageItem,
+} from '@/__tests__/fixtures'
 
 let mockRouteParams: Record<string, string> = { id: 'wl-123' }
 const mockPush = vi.fn<(...args: unknown[]) => unknown>()
@@ -32,42 +36,20 @@ vi.mock('@/lib/api/client', () => ({
 
 const TEST_ORG_ID = '00000000-0000-0000-0000-000000000001'
 
-function makeWatchlist(overrides: Record<string, unknown> = {}) {
-  return {
-    id: 'wl-123',
-    name: 'Production Deps',
-    description: 'Tracks production packages',
-    item_count: 3,
-    created_at: '2025-01-01T00:00:00Z',
-    updated_at: '2025-01-15T10:30:00Z',
-    ...overrides,
-  }
+function makeWatchlist(overrides: Parameters<typeof buildWatchlist>[0] = {}) {
+  return buildWatchlist({ id: 'wl-123', name: 'Production Deps', item_count: 3, ...overrides })
 }
 
-function makePackageItem(overrides: Record<string, unknown> = {}) {
-  return {
-    id: 'item-001',
-    item_type: 'package',
-    ecosystem: 'npm',
-    package_name: 'lodash',
-    namespace: undefined,
-    cpe_normalized: undefined,
-    created_at: '2025-01-10T00:00:00Z',
-    ...overrides,
-  }
-}
-
-function makeCpeItem(overrides: Record<string, unknown> = {}) {
-  return {
+function makeCpeItem(overrides: Parameters<typeof makePackageItem>[0] = {}) {
+  return makePackageItem({
     id: 'item-002',
     item_type: 'cpe',
     ecosystem: undefined,
     package_name: undefined,
-    namespace: undefined,
     cpe_normalized: 'cpe:2.3:a:apache:log4j:*:*:*:*:*:*:*:*',
     created_at: '2025-01-12T00:00:00Z',
     ...overrides,
-  }
+  })
 }
 
 function mockWatchlistSuccess(wl = makeWatchlist()) {

@@ -7,6 +7,7 @@ import { createPinia, setActivePinia } from 'pinia'
 import { useAuthStore } from '@/stores/auth'
 import { PROBLEM_INVALID_PASSWORD } from '@/lib/api/problems'
 import { MfaEnrollmentStub } from '@/__tests__/stubs'
+import { makeUser } from '@/__tests__/fixtures'
 import MfaSettingsCard from '../MfaSettingsCard.vue'
 
 vi.mock('@/lib/api/client', () => ({
@@ -38,15 +39,11 @@ function methodsResponse(overrides: Record<string, unknown> = {}) {
 }
 
 function signIn(hasPassword = true) {
-  useAuthStore().user = {
-    user_id: 'u1',
+  useAuthStore().user = makeUser({
     email: 'me@example.com',
     display_name: 'Me',
-    is_site_admin: false,
-    force_password_reset: false,
     has_password: hasPassword,
-    orgs: [],
-  }
+  })
 }
 
 async function mountCard() {

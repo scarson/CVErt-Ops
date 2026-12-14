@@ -7,6 +7,7 @@ import { createPinia, setActivePinia } from 'pinia'
 import { useAuthStore } from '@/stores/auth'
 import CreateWatchlistDialog from '@/components/watchlist/CreateWatchlistDialog.vue'
 import { clickTestId, findTestId, getInput, setInputValue } from '@/__tests__/dom'
+import { makeWatchlist } from '@/__tests__/fixtures'
 
 vi.mock('vue-router', async () => ({
   useRoute: vi.fn<() => unknown>(() => ({ params: {} })),
@@ -27,16 +28,14 @@ vi.mock('@/lib/api/client', () => ({
 
 const TEST_ORG_ID = '00000000-0000-0000-0000-000000000001'
 
-function makeWatchlistEntry(overrides: Record<string, unknown> = {}) {
-  return {
-    id: 'wl-001',
+function makeWatchlistEntry(overrides: Parameters<typeof makeWatchlist>[0] = {}) {
+  return makeWatchlist({
     name: 'My Watchlist',
     description: 'Test description',
     item_count: 0,
-    created_at: '2025-01-01T00:00:00Z',
     updated_at: '2025-01-01T00:00:00Z',
     ...overrides,
-  }
+  })
 }
 
 function mockCreateSuccess(entry = makeWatchlistEntry()) {
@@ -56,7 +55,11 @@ function mockCreateConflict() {
 function mockCreateForbidden() {
   mockPOST.mockResolvedValueOnce({
     data: undefined,
-    error: { status: 403, detail: 'tier limit: max watchlists reached' },
+    error: {
+      type: 'urn:cvert:error:tier-limit',
+      status: 403,
+      detail: 'watchlist limit reached for current tier',
+    },
   })
 }
 
@@ -188,7 +191,7 @@ describe('CreateWatchlistDialog', () => {
     await flushPromises()
 
     const errorEl = findTestId('create-error')
-    expect(errorEl?.textContent).toContain('max watchlists reached')
+    expect(errorEl?.textContent).toContain('watchlist limit reached')
   })
 
   it('emits created event on success', async () => {

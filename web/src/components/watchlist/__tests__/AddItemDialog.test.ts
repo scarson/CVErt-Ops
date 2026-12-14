@@ -7,6 +7,7 @@ import { createPinia, setActivePinia } from 'pinia'
 import { useAuthStore } from '@/stores/auth'
 import AddItemDialog from '@/components/watchlist/AddItemDialog.vue'
 import { clickTestId, findTestId, setInputValue, stubPointerCapture } from '@/__tests__/dom'
+import { makeWatchlistItem } from '@/__tests__/fixtures'
 
 vi.mock('vue-router', async () => ({
   useRoute: vi.fn<() => unknown>(() => ({ params: {} })),
@@ -28,30 +29,19 @@ vi.mock('@/lib/api/client', () => ({
 const TEST_ORG_ID = '00000000-0000-0000-0000-000000000001'
 const TEST_WATCHLIST_ID = 'wl-123'
 
-function makePackageItem(overrides: Record<string, unknown> = {}) {
-  return {
-    id: 'item-001',
-    item_type: 'package',
-    ecosystem: 'npm',
-    package_name: 'lodash',
-    namespace: undefined,
-    cpe_normalized: undefined,
-    created_at: '2025-01-01T00:00:00Z',
-    ...overrides,
-  }
+function makePackageItem(overrides: Parameters<typeof makeWatchlistItem>[0] = {}) {
+  return makeWatchlistItem({ created_at: '2025-01-01T00:00:00Z', ...overrides })
 }
 
-function makeCpeItem(overrides: Record<string, unknown> = {}) {
-  return {
+function makeCpeItem(overrides: Parameters<typeof makeWatchlistItem>[0] = {}) {
+  return makePackageItem({
     id: 'item-002',
     item_type: 'cpe',
     ecosystem: undefined,
     package_name: undefined,
-    namespace: undefined,
     cpe_normalized: 'cpe:2.3:a:vendor:product:*:*:*:*:*:*:*:*',
-    created_at: '2025-01-01T00:00:00Z',
     ...overrides,
-  }
+  })
 }
 
 function mockAddSuccess(item: Record<string, unknown> = makePackageItem()) {

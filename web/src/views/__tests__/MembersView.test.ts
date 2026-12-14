@@ -7,6 +7,7 @@ import { createPinia, setActivePinia } from 'pinia'
 import { useAuthStore } from '@/stores/auth'
 import MembersView from '@/views/MembersView.vue'
 import { bodyText, cleanupPortals, findTestId, stubPointerCapture } from '@/__tests__/dom'
+import { makeInvitation, makeMember, makeOrg, makeUser } from '@/__tests__/fixtures'
 
 const mockPush = vi.fn<(...args: unknown[]) => unknown>()
 
@@ -31,28 +32,6 @@ vi.mock('@/lib/api/client', () => ({
 
 const TEST_ORG_ID = '00000000-0000-0000-0000-000000000001'
 const TEST_USER_ID = '00000000-0000-0000-0000-000000000099'
-
-function makeMember(overrides: Record<string, unknown> = {}) {
-  return {
-    user_id: 'user-001',
-    email: 'alice@example.com',
-    display_name: 'Alice Smith',
-    role: 'member',
-    joined_at: '2025-01-01T00:00:00Z',
-    ...overrides,
-  }
-}
-
-function makeInvitation(overrides: Record<string, unknown> = {}) {
-  return {
-    id: 'inv-001',
-    email: 'pending@example.com',
-    role: 'member',
-    expires_at: '2025-01-08T00:00:00Z',
-    created_at: '2025-01-01T00:00:00Z',
-    ...overrides,
-  }
-}
 
 function mockMembersSuccess(members = [makeMember()]) {
   mockGET.mockResolvedValueOnce({
@@ -84,7 +63,7 @@ function mockDeleteSuccess() {
 
 function mockPatchSuccess(userId: string, role: string) {
   mockPATCH.mockResolvedValueOnce({
-    data: { user_id: userId, role },
+    data: { user_id: userId, role, active: true, scim_exempt: false },
     error: undefined,
   })
 }
@@ -92,12 +71,12 @@ function mockPatchSuccess(userId: string, role: string) {
 function setupAuthStore(role: string) {
   const auth = useAuthStore()
   auth.activeOrgId = TEST_ORG_ID
-  auth.user = {
+  auth.user = makeUser({
     user_id: TEST_USER_ID,
     email: 'me@example.com',
     display_name: 'Current User',
-    orgs: [{ org_id: TEST_ORG_ID, name: 'Test Org', role }],
-  } as any
+    orgs: [makeOrg({ org_id: TEST_ORG_ID, name: 'Test Org', role })],
+  })
   return auth
 }
 

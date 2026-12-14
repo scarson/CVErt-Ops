@@ -3,10 +3,8 @@
 
 import { describe, it, expect, vi } from 'vitest'
 import { mount } from '@vue/test-utils'
-import type { components } from '@/lib/api/schema'
 import CveResultsTable from '@/components/cve/CveResultsTable.vue'
-
-type CVEItem = components['schemas']['CVEItem']
+import { makeCVEItem } from '@/__tests__/fixtures'
 
 vi.mock('vue-router', async () => ({
   useRoute: vi.fn<() => unknown>(() => ({ query: {} })),
@@ -14,24 +12,12 @@ vi.mock('vue-router', async () => ({
   RouterLink: (await import('@/__tests__/stubs')).RouterLinkAnchor,
 }))
 
-function makeCVE(overrides: Partial<CVEItem> = {}): CVEItem {
-  return {
-    cve_id: 'CVE-2024-12345',
+function makeCVE(overrides: Parameters<typeof makeCVEItem>[0] = {}) {
+  return makeCVEItem({
     description_primary:
       'A critical vulnerability in Apache Log4j allows remote code execution via crafted log messages.',
-    cvss_v3_score: 9.8,
-    epss_score: 0.975,
-    severity: 'critical',
-    date_modified: '2024-12-15T10:30:00Z',
-    date_published: '2024-12-01T00:00:00Z',
-    date_first_seen: '2024-12-01T00:00:00Z',
-    cwe_ids: ['CWE-502'],
-    exploit_available: false,
-    in_cisa_kev: false,
-    kev_ransomware_use: false,
-    cvss_score_diverges: false,
     ...overrides,
-  }
+  })
 }
 
 async function mountTable(props = {}) {

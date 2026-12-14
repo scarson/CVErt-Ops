@@ -3,6 +3,7 @@
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import type { MergedOptions } from 'openapi-fetch'
+import { makeWatchlist } from '@/__tests__/fixtures'
 
 // Helper to build the MiddlewareCallbackParams shape that openapi-fetch expects.
 function middlewareParams(request: Request) {
@@ -333,7 +334,7 @@ describe('retry of a request with a body after a token refresh', () => {
 
   it('resends a POST with the same body', async () => {
     const { default: client } = await import('../client')
-    const created = { id: watchlistID, name: 'Edge', description: null, group_id: null }
+    const created = makeWatchlist({ id: watchlistID, name: 'Edge', description: undefined, item_count: 0 })
     const server = expiredTokenServer(
       () => new Response(JSON.stringify(created), { status: 201, headers: { 'Content-Type': 'application/json' } }),
     )
@@ -362,7 +363,7 @@ describe('retry of a request with a body after a token refresh', () => {
   it('resends a PATCH with the same body', async () => {
     const { default: client } = await import('../client')
     const server = expiredTokenServer(
-      () => new Response(JSON.stringify({ id: watchlistID }), { status: 200, headers: { 'Content-Type': 'application/json' } }),
+      () => new Response(JSON.stringify(makeWatchlist({ id: watchlistID, name: 'Renamed' })), { status: 200, headers: { 'Content-Type': 'application/json' } }),
     )
     const body = { name: 'Renamed' }
 

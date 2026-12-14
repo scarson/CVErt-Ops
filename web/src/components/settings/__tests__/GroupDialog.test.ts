@@ -8,6 +8,7 @@ import { useAuthStore } from '@/stores/auth'
 import type { GroupEntry } from '@/components/settings/GroupDialog.vue'
 import GroupDialog from '@/components/settings/GroupDialog.vue'
 import { clickTestId, findTestId, getInput, setInputValue } from '@/__tests__/dom'
+import { makeGroup } from '@/__tests__/fixtures'
 
 vi.mock('vue-router', async () => ({
   useRoute: vi.fn<() => unknown>(() => ({ params: {} })),
@@ -28,16 +29,6 @@ vi.mock('@/lib/api/client', () => ({
 }))
 
 const TEST_ORG_ID = '00000000-0000-0000-0000-000000000001'
-
-function makeGroup(overrides: Record<string, unknown> = {}) {
-  return {
-    id: 'grp-001',
-    name: 'Engineering',
-    description: 'Dev team',
-    created_at: '2025-01-01T00:00:00Z',
-    ...overrides,
-  }
-}
 
 function mockCreateSuccess(entry = makeGroup()) {
   mockPOST.mockResolvedValueOnce({

@@ -42,7 +42,7 @@ describe('RegisterView', () => {
     setActivePinia(createPinia())
     localStorage.clear()
     vi.clearAllMocks()
-    mockClient.GET.mockResolvedValue({ data: { github: false, google: false } } as any)
+    mockClient.GET.mockResolvedValue({ data: { github: false, google: false, registration_mode: 'open' } } as any)
   })
 
   describe('rendering', () => {

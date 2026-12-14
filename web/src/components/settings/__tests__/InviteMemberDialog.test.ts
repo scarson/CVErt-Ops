@@ -7,6 +7,7 @@ import { createPinia, setActivePinia } from 'pinia'
 import { useAuthStore } from '@/stores/auth'
 import InviteMemberDialog from '@/components/settings/InviteMemberDialog.vue'
 import { clickTestId, findTestId, getInput, setInputValue } from '@/__tests__/dom'
+import { makeInvitation } from '@/__tests__/fixtures'
 
 vi.mock('vue-router', async () => ({
   useRoute: vi.fn<() => unknown>(() => ({ params: {} })),
@@ -27,15 +28,8 @@ vi.mock('@/lib/api/client', () => ({
 
 const TEST_ORG_ID = '00000000-0000-0000-0000-000000000001'
 
-function makeInvitationEntry(overrides: Record<string, unknown> = {}) {
-  return {
-    id: 'inv-001',
-    email: 'newuser@example.com',
-    role: 'member',
-    expires_at: '2025-01-08T00:00:00Z',
-    created_at: '2025-01-01T00:00:00Z',
-    ...overrides,
-  }
+function makeInvitationEntry(overrides: Parameters<typeof makeInvitation>[0] = {}) {
+  return makeInvitation({ email: 'newuser@example.com', ...overrides })
 }
 
 function mockInviteSuccess(entry = makeInvitationEntry()) {

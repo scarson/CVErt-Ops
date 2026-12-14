@@ -6,6 +6,7 @@ import { mount, flushPromises } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 import { useAuthStore } from '@/stores/auth'
 import InvitationView from '@/views/InvitationView.vue'
+import { makeOrg, makeUser } from '@/__tests__/fixtures'
 
 let mockRouteParams: Record<string, string> = { token: 'test-token-abc' }
 const mockPush = vi.fn<(...args: unknown[]) => unknown>()
@@ -89,15 +90,7 @@ describe('InvitationView', () => {
 
     it('shows "Accept Invitation" for authenticated users', async () => {
       const auth = useAuthStore()
-      auth.user = {
-        user_id: 'u1',
-        email: 'sam@example.com',
-        display_name: 'Sam Carter',
-        is_site_admin: false,
-        force_password_reset: false,
-        has_password: true,
-        orgs: [],
-      }
+      auth.user = makeUser({ email: 'sam@example.com', display_name: 'Sam Carter' })
 
       mockGET.mockResolvedValue({
         data: { org_name: 'Acme Corp', role: 'member', expires_at: '2026-12-31T00:00:00Z' },
@@ -155,15 +148,11 @@ describe('InvitationView', () => {
   describe('accept flow', () => {
     it('calls POST, refreshes auth, activates joined org, and navigates to /cves on success', async () => {
       const auth = useAuthStore()
-      auth.user = {
-        user_id: 'u1',
+      auth.user = makeUser({
         email: 'sam@example.com',
         display_name: 'Sam Carter',
-        is_site_admin: false,
-        force_password_reset: false,
-        has_password: true,
-        orgs: [{ org_id: 'org-old', name: 'Old Org', role: 'admin', suspended: false }],
-      }
+        orgs: [makeOrg({ org_id: 'org-old', name: 'Old Org' })],
+      })
       auth.setActiveOrg('org-old')
 
       mockGET.mockResolvedValue({
@@ -174,18 +163,14 @@ describe('InvitationView', () => {
       mockPOST.mockResolvedValue({ error: undefined })
       vi.spyOn(auth, 'fetchMe').mockImplementation(async () => {
         // After fetchMe, user now has both orgs
-        auth.user = {
-          user_id: 'u1',
+        auth.user = makeUser({
           email: 'sam@example.com',
           display_name: 'Sam Carter',
-          is_site_admin: false,
-          force_password_reset: false,
-          has_password: true,
           orgs: [
-            { org_id: 'org-old', name: 'Old Org', role: 'admin', suspended: false },
-            { org_id: 'org-new', name: 'Acme Corp', role: 'member', suspended: false },
+            makeOrg({ org_id: 'org-old', name: 'Old Org' }),
+            makeOrg({ org_id: 'org-new', name: 'Acme Corp', role: 'member' }),
           ],
-        }
+        })
         return true
       })
       const setActiveOrgSpy = vi.spyOn(auth, 'setActiveOrg')
@@ -210,15 +195,7 @@ describe('InvitationView', () => {
 
     it('shows error on 401 accept failure', async () => {
       const auth = useAuthStore()
-      auth.user = {
-        user_id: 'u1',
-        email: 'sam@example.com',
-        display_name: 'Sam Carter',
-        is_site_admin: false,
-        force_password_reset: false,
-        has_password: true,
-        orgs: [],
-      }
+      auth.user = makeUser({ email: 'sam@example.com', display_name: 'Sam Carter' })
 
       mockGET.mockResolvedValue({
         data: { org_name: 'Acme Corp', role: 'member', expires_at: '2026-12-31T00:00:00Z' },
@@ -241,15 +218,7 @@ describe('InvitationView', () => {
 
     it('shows error on 403 accept failure (email mismatch)', async () => {
       const auth = useAuthStore()
-      auth.user = {
-        user_id: 'u1',
-        email: 'sam@example.com',
-        display_name: 'Sam Carter',
-        is_site_admin: false,
-        force_password_reset: false,
-        has_password: true,
-        orgs: [],
-      }
+      auth.user = makeUser({ email: 'sam@example.com', display_name: 'Sam Carter' })
 
       mockGET.mockResolvedValue({
         data: { org_name: 'Acme Corp', role: 'member', expires_at: '2026-12-31T00:00:00Z' },
@@ -272,15 +241,7 @@ describe('InvitationView', () => {
 
     it('shows the suspension on a 403 org_suspended accept failure', async () => {
       const auth = useAuthStore()
-      auth.user = {
-        user_id: 'u1',
-        email: 'sam@example.com',
-        display_name: 'Sam Carter',
-        is_site_admin: false,
-        force_password_reset: false,
-        has_password: true,
-        orgs: [],
-      }
+      auth.user = makeUser({ email: 'sam@example.com', display_name: 'Sam Carter' })
 
       mockGET.mockResolvedValue({
         data: { org_name: 'Acme Corp', role: 'member', expires_at: '2026-12-31T00:00:00Z' },
@@ -304,15 +265,7 @@ describe('InvitationView', () => {
 
     it('shows error on 410 accept failure (expired)', async () => {
       const auth = useAuthStore()
-      auth.user = {
-        user_id: 'u1',
-        email: 'sam@example.com',
-        display_name: 'Sam Carter',
-        is_site_admin: false,
-        force_password_reset: false,
-        has_password: true,
-        orgs: [],
-      }
+      auth.user = makeUser({ email: 'sam@example.com', display_name: 'Sam Carter' })
 
       mockGET.mockResolvedValue({
         data: { org_name: 'Acme Corp', role: 'member', expires_at: '2026-12-31T00:00:00Z' },

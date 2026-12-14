@@ -7,6 +7,7 @@ import { createPinia, setActivePinia } from 'pinia'
 import { useAuthStore } from '@/stores/auth'
 import WatchlistListView from '@/views/WatchlistListView.vue'
 import { bodyText, findTestId } from '@/__tests__/dom'
+import { makeWatchlist } from '@/__tests__/fixtures'
 
 const mockPush = vi.fn<(...args: unknown[]) => unknown>()
 
@@ -29,18 +30,6 @@ vi.mock('@/lib/api/client', () => ({
 }))
 
 const TEST_ORG_ID = '00000000-0000-0000-0000-000000000001'
-
-function makeWatchlist(overrides: Record<string, unknown> = {}) {
-  return {
-    id: 'wl-001',
-    name: 'Production Dependencies',
-    description: 'Tracks production packages',
-    item_count: 12,
-    created_at: '2025-01-01T00:00:00Z',
-    updated_at: '2025-01-15T10:30:00Z',
-    ...overrides,
-  }
-}
 
 function mockListSuccess(items = [makeWatchlist()], nextCursor?: string) {
   mockGET.mockResolvedValueOnce({

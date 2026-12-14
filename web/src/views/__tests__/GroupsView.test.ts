@@ -7,6 +7,7 @@ import { createPinia, setActivePinia } from 'pinia'
 import { useAuthStore } from '@/stores/auth'
 import GroupsView from '@/views/GroupsView.vue'
 import { bodyText, cleanupPortals, findTestId } from '@/__tests__/dom'
+import { makeGroup, makeOrg, makeUser } from '@/__tests__/fixtures'
 
 const mockPush = vi.fn<(...args: unknown[]) => unknown>()
 
@@ -30,16 +31,6 @@ vi.mock('@/lib/api/client', () => ({
 
 const TEST_ORG_ID = '00000000-0000-0000-0000-000000000001'
 const TEST_USER_ID = '00000000-0000-0000-0000-000000000099'
-
-function makeGroup(overrides: Record<string, unknown> = {}) {
-  return {
-    id: 'grp-001',
-    name: 'Engineering',
-    description: 'Dev team',
-    created_at: '2025-01-01T00:00:00Z',
-    ...overrides,
-  }
-}
 
 function mockGroupsSuccess(groups = [makeGroup()]) {
   mockGET.mockResolvedValueOnce({
@@ -65,12 +56,12 @@ function mockDeleteSuccess() {
 function setupAuthStore(role: string) {
   const auth = useAuthStore()
   auth.activeOrgId = TEST_ORG_ID
-  auth.user = {
+  auth.user = makeUser({
     user_id: TEST_USER_ID,
     email: 'me@example.com',
     display_name: 'Current User',
-    orgs: [{ org_id: TEST_ORG_ID, name: 'Test Org', role }],
-  } as any
+    orgs: [makeOrg({ org_id: TEST_ORG_ID, name: 'Test Org', role })],
+  })
   return auth
 }
 

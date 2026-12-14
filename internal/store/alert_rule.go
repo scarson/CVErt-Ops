@@ -390,12 +390,16 @@ type AlertEventMatch struct {
 	MaterialHash string
 }
 
-// RecordActivationAlertEvents records one page of an activation scan's matches in one
-// transaction, in two statements, for every match whose CVE still exists: each event gets
-// the state RecordAlertEvent with suppressDelivery set would give it, and a reopened
-// event's last_fired_at is the transaction's start. New events are inserted with ON
-// CONFLICT DO NOTHING; resolved events at a matched hash reopen; open events are left as
-// they are.
+// RecordActivationAlertEvents records a page of matches with delivery suppressed, in one
+// statement: a page of an activation scan, or the matches of a suspended org on the
+// realtime, batch and EPSS paths. Each match whose CVE still exists gets the outcome
+// RecordAlertEvent with suppressDelivery set gives it: a new key inserts an open event, a
+// resolved event reopens with last_fired_at set to the statement's start, and an open
+// event is left as it is. A match repeated in the page is recorded once.
+//
+// The statement locks a conflicting event before it updates it. If another transaction,
+// such as retention, deletes that event meanwhile, the statement waits for it and then
+// inserts a new event, so the fire is not lost.
 // It takes the org's feed lock once, before any position is drawn or row locked, and
 // returns the number of events inserted or reopened.
 // Worker path: uses bypass_rls since this is called from the alert evaluator.
@@ -414,27 +418,14 @@ func (s *Store) RecordActivationAlertEvents(ctx context.Context, orgID, ruleID u
 		if err := q.LockAlertEventFeed(ctx, orgID); err != nil {
 			return fmt.Errorf("lock alert event feed: %w", err)
 		}
-		inserted, err := q.InsertActivationAlertEvents(ctx, generated.InsertActivationAlertEventsParams{
+		var err error
+		written, err = q.RecordActivationAlertEvents(ctx, generated.RecordActivationAlertEventsParams{
 			OrgID:          orgID,
 			RuleID:         ruleID,
 			CveIds:         cveIDs,
 			MaterialHashes: hashes,
 		})
-		if err != nil {
-			return fmt.Errorf("insert events: %w", err)
-		}
-		// Runs after the insert, so the events it just created are open and not touched.
-		reopened, err := q.ReopenActivationAlertEvents(ctx, generated.ReopenActivationAlertEventsParams{
-			OrgID:          orgID,
-			RuleID:         ruleID,
-			CveIds:         cveIDs,
-			MaterialHashes: hashes,
-		})
-		if err != nil {
-			return fmt.Errorf("reopen events: %w", err)
-		}
-		written = inserted + reopened
-		return nil
+		return err
 	})
 	if err != nil {
 		return 0, fmt.Errorf("record activation alert events: %w", err)

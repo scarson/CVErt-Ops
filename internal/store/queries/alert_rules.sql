@@ -101,45 +101,36 @@ SET last_match_state  = true,
 WHERE alert_events.last_match_state = false
 RETURNING id;
 
--- name: InsertActivationAlertEvents :execrows
--- Inserts an activation-scan page of matches as events with suppress_delivery = true,
--- pairing cve_ids and material_hashes by position. A pair whose event exists is skipped
--- (ON CONFLICT DO NOTHING), and so is a pair repeated in the page after its first row.
--- A CVE no longer in cves is skipped: a late-binding merge can rename a CVE after the
--- candidate query returned it, and an event under the old ID could never resolve.
--- The caller holds the org's feed lock (LockAlertEventFeed).
+-- name: RecordActivationAlertEvents :execrows
+-- Records a page of matches with suppress_delivery = true, pairing cve_ids and
+-- material_hashes by position: two unnest calls in one select list advance together.
+-- Each pair gets the outcome RecordAlertEvent gives one match: a new key inserts an open
+-- event, a resolved event reopens with last_fired_at set to this statement's start, and
+-- an open event is left unchanged. The row count is the number of events inserted or
+-- reopened. DISTINCT writes a pair repeated in the page once, since DO UPDATE cannot
+-- affect one row twice in a statement. DO UPDATE locks a conflicting row: if another
+-- transaction deletes it, the statement waits and then inserts. ORDER BY takes the row
+-- locks in a fixed order. A CVE no longer in cves is skipped: a late-binding merge can
+-- rename a CVE after the candidate query returned it, and an event under the old ID could
+-- never resolve. A new event keeps the column defaults for its fire times. The caller
+-- holds the org's feed lock (LockAlertEventFeed), taken before this statement locks rows.
 INSERT INTO alert_events (org_id, rule_id, cve_id, material_hash, last_match_state, suppress_delivery, feed_seq)
 SELECT sqlc.arg(org_id)::uuid, sqlc.arg(rule_id)::uuid, m.cve_id, m.material_hash, true, true,
        nextval('alert_event_feed_seq')
 FROM (
-    SELECT unnest(sqlc.arg(cve_ids)::text[])         AS cve_id,
+    SELECT DISTINCT
+           unnest(sqlc.arg(cve_ids)::text[])         AS cve_id,
            unnest(sqlc.arg(material_hashes)::text[]) AS material_hash
 ) m
 WHERE EXISTS (SELECT 1 FROM cves c WHERE c.cve_id = m.cve_id)
-ON CONFLICT (org_id, rule_id, cve_id, material_hash) DO NOTHING;
-
--- name: ReopenActivationAlertEvents :execrows
--- Reopens the resolved events of an activation-scan page with suppress_delivery = true,
--- setting last_fired_at to the transaction's start. Pairs are matched by position as in
--- InsertActivationAlertEvents, with the same skip of CVEs no longer in cves. A pair
--- repeated in the page updates its event once. The caller holds the org's feed lock
--- (LockAlertEventFeed), taken before this statement locks the rows.
-UPDATE alert_events ae
+ORDER BY m.cve_id, m.material_hash
+ON CONFLICT (org_id, rule_id, cve_id, material_hash) DO UPDATE
 SET last_match_state  = true,
     suppress_delivery = true,
-    last_fired_at     = now(),
-    times_fired       = ae.times_fired + 1,
-    feed_seq          = nextval('alert_event_feed_seq')
-FROM (
-    SELECT unnest(sqlc.arg(cve_ids)::text[])         AS cve_id,
-           unnest(sqlc.arg(material_hashes)::text[]) AS material_hash
-) m
-WHERE ae.org_id = sqlc.arg(org_id)::uuid
-  AND ae.rule_id = sqlc.arg(rule_id)::uuid
-  AND ae.cve_id = m.cve_id
-  AND ae.material_hash = m.material_hash
-  AND ae.last_match_state = false
-  AND EXISTS (SELECT 1 FROM cves c WHERE c.cve_id = m.cve_id);
+    last_fired_at     = statement_timestamp(),
+    times_fired       = alert_events.times_fired + 1,
+    feed_seq          = EXCLUDED.feed_seq
+WHERE alert_events.last_match_state = false;
 
 -- name: GetUnresolvedAlertEventCVEs :many
 -- Returns CVE IDs of events that last matched for this rule, used for resolution detection.

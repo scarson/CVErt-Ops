@@ -1,5 +1,5 @@
-// ABOUTME: Tests RecordActivationAlertEvents, which writes an activation-scan page of matches in one transaction.
-// ABOUTME: Compares its rows with the per-event RecordAlertEvent path, and checks the feed lock and the CVE existence guard.
+// ABOUTME: Tests RecordActivationAlertEvents, which writes a page of suppressed matches in one statement.
+// ABOUTME: Compares its rows with the per-event RecordAlertEvent path, and checks the feed lock, the CVE guard and a retention delete.
 package store_test
 
 import (
@@ -7,10 +7,12 @@ import (
 	"fmt"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/lib/pq"
 
+	"github.com/scarson/cvert-ops/internal/feed"
 	"github.com/scarson/cvert-ops/internal/store"
 	"github.com/scarson/cvert-ops/internal/testutil"
 )
@@ -297,5 +299,87 @@ func TestRecordActivationAlertEvents_AppRole(t *testing.T) {
 	}
 	if n, err := s.AppStore.RecordActivationAlertEvents(ctx, org.ID, rule.ID, page); err != nil || n != 1 {
 		t.Fatalf("AppStore.RecordActivationAlertEvents (reopen): written %d, err %v", n, err)
+	}
+}
+
+// TestRecordActivationAlertEvents_RetentionDeletesEventDuringPage has retention delete an
+// expired, resolved event while a page that matches it is being recorded. The retention
+// transaction holds the event's row lock while the page write waits on it, then deletes
+// the row and commits. The fire must not be lost: the page records a new event for it.
+func TestRecordActivationAlertEvents_RetentionDeletesEventDuringPage(t *testing.T) {
+	t.Parallel()
+	s := testutil.NewTestDB(t)
+	ctx := context.Background()
+	org := s.MustCreateOrg(t, ctx, "ActivationRetentionRaceOrg")
+	rule := mustCreateAlertRule(t, s, ctx, org.ID, "ActivationRetentionRaceRule")
+	const cve = "CVE-2024-86201"
+	// The page skips a pair whose CVE has no cves row, before it could wait on the event.
+	ingestPatch(t, s, "nvd", feed.CanonicalPatch{CVEID: cve})
+
+	oldID := mustSeedResolvedEvent(t, ctx, s, org.ID, rule.ID, cve, "h", false)
+	backdateAlertEvent(t, s, oldID, 400*24*time.Hour)
+
+	retention := mustBegin(t, s.DB())
+	mustExec(t, retention, "SET LOCAL app.bypass_rls = 'on'")
+	mustExec(t, retention, `SELECT id FROM alert_events WHERE id = $1 FOR UPDATE`, oldID)
+
+	// The page write runs with a deadline. The cleanup frees the row lock and waits for
+	// the call, so a failing test leaves no statement running; registered after
+	// mustBegin, it runs before mustBegin's rollback.
+	type result struct {
+		written int64
+		err     error
+	}
+	pageCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	res := make(chan result, 1)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		defer cancel()
+		n, err := s.RecordActivationAlertEvents(pageCtx, org.ID, rule.ID, []store.AlertEventMatch{{CVEID: cve, MaterialHash: "h"}})
+		res <- result{n, err}
+	}()
+	t.Cleanup(func() {
+		_ = retention.Rollback()
+		<-done
+	})
+
+	s.WaitForLockWait(t, ctx, "alert_events", done)
+	mustExec(t, retention, `DELETE FROM alert_events WHERE id = $1`, oldID)
+	mustCommit(t, retention)
+
+	got := <-res
+	if got.err != nil {
+		t.Fatalf("RecordActivationAlertEvents: %v", got.err)
+	}
+	if got.written != 1 {
+		t.Errorf("written = %d, want 1: the fire was lost when retention deleted the event", got.written)
+	}
+	rows, err := s.DB().QueryContext(ctx, `
+		SELECT id, last_match_state, suppress_delivery, times_fired
+		FROM alert_events WHERE rule_id = $1 AND cve_id = $2 AND material_hash = 'h'`, rule.ID, cve)
+	if err != nil {
+		t.Fatalf("read events: %v", err)
+	}
+	defer rows.Close() //nolint:errcheck
+	var events int
+	for rows.Next() {
+		var id uuid.UUID
+		var open, suppressed bool
+		var timesFired int32
+		if err := rows.Scan(&id, &open, &suppressed, &timesFired); err != nil {
+			t.Fatalf("scan event: %v", err)
+		}
+		events++
+		if id == oldID || !open || !suppressed || timesFired != 1 {
+			t.Errorf("event %v: open %v, suppressed %v, times_fired %d; want a new event (not %v), open, suppressed, fired once",
+				id, open, suppressed, timesFired, oldID)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("iterate events: %v", err)
+	}
+	if events != 1 {
+		t.Errorf("events for the pair = %d, want 1", events)
 	}
 }

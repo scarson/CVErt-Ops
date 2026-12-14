@@ -110,7 +110,9 @@ describe('MfaEnrollment', () => {
 
       expect(mockPOST).toHaveBeenLastCalledWith('/auth/mfa/totp/setup')
       expect(wrapper.find('[role="alert"]').text()).toContain('previous QR code no longer works')
-      expect(wrapper.find('img[data-testid="totp-qr"]').attributes('src')).not.toBe(firstImage)
+      const replacement = wrapper.find('img[data-testid="totp-qr"]').attributes('src')
+      expect(replacement).toMatch(/^data:image\/svg\+xml,/)
+      expect(replacement).not.toBe(firstImage)
     })
   })
 

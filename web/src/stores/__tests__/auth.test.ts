@@ -298,6 +298,17 @@ describe('auth store', () => {
       expect(result.success).toBe(true)
       expect(result.error).toBeUndefined()
       expect(auth.isAuthenticated).toBe(true)
+
+      // A successful response with no body also means there are no pending steps.
+      setActivePinia(createPinia())
+      vi.mocked(client.POST).mockResolvedValue({
+        data: undefined,
+        error: undefined,
+        response: { status: 200, ok: true } as Response,
+      })
+      const bodyless = useAuthStore()
+      expect(await bodyless.login('test@example.com', 'password123')).toEqual({ success: true })
+      expect(bodyless.isAuthenticated).toBe(true)
     })
 
     it('returns error on failed login', async () => {

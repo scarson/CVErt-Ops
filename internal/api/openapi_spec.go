@@ -660,7 +660,7 @@ type specCreateWatchlistItemOutput struct {
 type specListWatchlistItemsInput struct {
 	OrgID       string `path:"org_id" format:"uuid" doc:"Organization ID"`
 	WatchlistID string `path:"id" format:"uuid" doc:"Watchlist ID"`
-	ItemType    string `query:"item_type" doc:"Filter by item type"`
+	ItemType    string `query:"item_type" enum:"package,cpe,cve" doc:"List only items of this type. Give it at most once: an empty, repeated or unknown value is refused with 400."`
 	Cursor      string `query:"cursor" doc:"Pagination cursor"`
 }
 type specListWatchlistItemsOutput struct {
@@ -677,6 +677,12 @@ type specReplaceWatchlistItemsInput struct {
 }
 type specReplaceWatchlistItemsOutput struct {
 	Body watchlistItemsReplaced
+}
+
+type specReplaceWatchlistCVEItemsInput struct {
+	OrgID       string                       `path:"org_id" format:"uuid" doc:"Organization ID"`
+	WatchlistID string                       `path:"id" format:"uuid" doc:"Watchlist ID"`
+	Body        replaceWatchlistCVEItemsBody `json:"body"`
 }
 
 type specDeleteWatchlistItemInput struct {
@@ -728,10 +734,13 @@ func registerWatchlistsSpecOps(api huma.API) {
 	}, noopHandler[specDeleteWatchlistInput, struct{}]())
 
 	huma.Register(api, huma.Operation{
-		OperationID:   "create-watchlist-item",
-		Method:        http.MethodPost,
-		Path:          "/orgs/{org_id}/watchlists/{id}/items",
-		Summary:       "Add an item to a watchlist",
+		OperationID: "create-watchlist-item",
+		Method:      http.MethodPost,
+		Path:        "/orgs/{org_id}/watchlists/{id}/items",
+		Summary:     "Add an item to a watchlist",
+		Description: "Adds one item to the watchlist. Answers 409 with problem type urn:cvert:error:watchlist_item_exists " +
+			"when an identical item is already on the watchlist, so the caller can treat the item as present. " +
+			"A package already listed with a different namespace is a 409 without that type: the stored item is not the one requested.",
 		Tags:          []string{"Watchlists"},
 		DefaultStatus: http.StatusCreated,
 	}, noopHandler[specCreateWatchlistItemInput, specCreateWatchlistItemOutput]())
@@ -741,6 +750,7 @@ func registerWatchlistsSpecOps(api huma.API) {
 		Method:      http.MethodGet,
 		Path:        "/orgs/{org_id}/watchlists/{id}/items",
 		Summary:     "List watchlist items",
+		Description: "Lists the watchlist's items, 50 to a page, ordered by item ID ascending. Pass next_cursor as cursor for the next page.",
 		Tags:        []string{"Watchlists"},
 	}, noopHandler[specListWatchlistItemsInput, specListWatchlistItemsOutput]())
 
@@ -752,9 +762,30 @@ func registerWatchlistsSpecOps(api huma.API) {
 		Description: "Makes the watchlist hold exactly the items in the request, in one transaction, " +
 			"and returns how many were added, removed and left unchanged. Repeating a request changes nothing. " +
 			"Takes at most 10000 items within the 1 MiB request limit. Rules bound to the watchlist stay active and " +
-			"are not re-activated: their next evaluation run alerts on an added CVE item that already matches them.",
+			"are not re-activated: they consider added CVE items at their next evaluation run, under the ordinary event " +
+			"deduplication and delivery rules: a CVE that already has an open event for a rule at the same material hash " +
+			"does not fire again; once its material hash changes, a CVE that still matches gets another event while the first stays open.",
 		Tags: []string{"Watchlists"},
 	}, noopHandler[specReplaceWatchlistItemsInput, specReplaceWatchlistItemsOutput]())
+
+	huma.Register(api, huma.Operation{
+		OperationID: "replace-watchlist-cve-items",
+		Method:      http.MethodPut,
+		Path:        "/orgs/{org_id}/watchlists/{id}/cve-items",
+		Summary:     "Replace the CVE items in a watchlist",
+		Description: "Makes the watchlist's CVE items exactly the CVE IDs in the request, in one transaction, and returns " +
+			"how many CVE items were added, removed and left unchanged. It replaces every CVE item on the watchlist, " +
+			"including ones added by hand or by another writer. Package and CPE items are not changed. " +
+			"An empty cve_ids array removes every CVE item; a missing or null cve_ids is refused. " +
+			"IDs are validated as for a single cve item and stored in upper case; an ID that appears more than once counts once, " +
+			"and one invalid ID refuses the whole request. Repeating a request converges on the same list, and the counts " +
+			"describe only that request: a second run of the same request reports every item unchanged. " +
+			"Takes at most 10000 IDs within the 1 MiB request limit. Rules bound to the watchlist stay active and " +
+			"are not re-activated: they consider added CVE items at their next evaluation run, under the ordinary event " +
+			"deduplication and delivery rules: a CVE that already has an open event for a rule at the same material hash " +
+			"does not fire again; once its material hash changes, a CVE that still matches gets another event while the first stays open.",
+		Tags: []string{"Watchlists"},
+	}, noopHandler[specReplaceWatchlistCVEItemsInput, specReplaceWatchlistItemsOutput]())
 
 	huma.Register(api, huma.Operation{
 		OperationID: "delete-watchlist-item",

@@ -5089,6 +5089,32 @@
         ],
         "type": "object"
       },
+      "ReplaceWatchlistCVEItemsBody": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "/api/v1/schemas/ReplaceWatchlistCVEItemsBody.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "cve_ids": {
+            "description": "The complete set of CVE identifiers the watchlist's CVE items should hold, such as CVE-2024-3094. Stored in upper case. An empty array removes every CVE item.",
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 10000,
+            "type": "array"
+          }
+        },
+        "required": [
+          "cve_ids"
+        ],
+        "type": "object"
+      },
       "ReplaceWatchlistItemsBody": {
         "additionalProperties": false,
         "properties": {
@@ -14994,8 +15020,84 @@
         "x-min-role": "member"
       }
     },
+    "/orgs/{org_id}/watchlists/{id}/cve-items": {
+      "put": {
+        "description": "Makes the watchlist's CVE items exactly the CVE IDs in the request, in one transaction, and returns how many CVE items were added, removed and left unchanged. It replaces every CVE item on the watchlist, including ones added by hand or by another writer. Package and CPE items are not changed. An empty cve_ids array removes every CVE item; a missing or null cve_ids is refused. IDs are validated as for a single cve item and stored in upper case; an ID that appears more than once counts once, and one invalid ID refuses the whole request. Repeating a request converges on the same list, and the counts describe only that request: a second run of the same request reports every item unchanged. Takes at most 10000 IDs within the 1 MiB request limit. Rules bound to the watchlist stay active and are not re-activated: they consider added CVE items at their next evaluation run, under the ordinary event deduplication and delivery rules: a CVE that already has an open event for a rule at the same material hash does not fire again; once its material hash changes, a CVE that still matches gets another event while the first stays open.",
+        "operationId": "replace-watchlist-cve-items",
+        "parameters": [
+          {
+            "description": "Organization ID",
+            "in": "path",
+            "name": "org_id",
+            "required": true,
+            "schema": {
+              "description": "Organization ID",
+              "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Watchlist ID",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "description": "Watchlist ID",
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ReplaceWatchlistCVEItemsBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WatchlistItemsReplaced"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "summary": "Replace the CVE items in a watchlist",
+        "tags": [
+          "Watchlists"
+        ],
+        "x-min-role": "member"
+      }
+    },
     "/orgs/{org_id}/watchlists/{id}/items": {
       "get": {
+        "description": "Lists the watchlist's items, 50 to a page, ordered by item ID ascending. Pass next_cursor as cursor for the next page.",
         "operationId": "list-watchlist-items",
         "parameters": [
           {
@@ -15021,12 +15123,17 @@
             }
           },
           {
-            "description": "Filter by item type",
+            "description": "List only items of this type. Give it at most once: an empty, repeated or unknown value is refused with 400.",
             "explode": false,
             "in": "query",
             "name": "item_type",
             "schema": {
-              "description": "Filter by item type",
+              "description": "List only items of this type. Give it at most once: an empty, repeated or unknown value is refused with 400.",
+              "enum": [
+                "package",
+                "cpe",
+                "cve"
+              ],
               "type": "string"
             }
           },
@@ -15078,6 +15185,7 @@
         "x-min-role": "viewer"
       },
       "post": {
+        "description": "Adds one item to the watchlist. Answers 409 with problem type urn:cvert:error:watchlist_item_exists when an identical item is already on the watchlist, so the caller can treat the item as present. A package already listed with a different namespace is a 409 without that type: the stored item is not the one requested.",
         "operationId": "create-watchlist-item",
         "parameters": [
           {
@@ -15157,7 +15265,7 @@
         "x-min-role": "member"
       },
       "put": {
-        "description": "Makes the watchlist hold exactly the items in the request, in one transaction, and returns how many were added, removed and left unchanged. Repeating a request changes nothing. Takes at most 10000 items within the 1 MiB request limit. Rules bound to the watchlist stay active and are not re-activated: their next evaluation run alerts on an added CVE item that already matches them.",
+        "description": "Makes the watchlist hold exactly the items in the request, in one transaction, and returns how many were added, removed and left unchanged. Repeating a request changes nothing. Takes at most 10000 items within the 1 MiB request limit. Rules bound to the watchlist stay active and are not re-activated: they consider added CVE items at their next evaluation run, under the ordinary event deduplication and delivery rules: a CVE that already has an open event for a rule at the same material hash does not fire again; once its material hash changes, a CVE that still matches gets another event while the first stays open.",
         "operationId": "replace-watchlist-items",
         "parameters": [
           {

@@ -1,4 +1,4 @@
-// ABOUTME: Integration tests for Dispatcher.Fanout — delivery of an event's stored payload, retirement and debounce.
+// ABOUTME: Integration tests for Dispatcher.Fanout and RecoverFanout — delivery of an event's stored payload, retirement, debounce and write failure.
 // ABOUTME: Uses testutil.NewTestDB; each test runs against a real Postgres testcontainer.
 package notify_test
 
@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -340,5 +341,92 @@ func TestFanout_SendsStoredPayload(t *testing.T) {
 	if snap["in_cisa_kev"] != true {
 		t.Errorf("in_cisa_kev = %v, want true", snap["in_cisa_kev"])
 	}
+	assert.Nil(t, storedFanoutPayload(t, s, ctx, eventID), "fanout_payload after the fan-out, want null (claimed)")
+}
+
+// TestRecoverFanout_ResolvedAfterScanWritesNothing resolves an owed event after the
+// recovery scan returned it. RecoverFanout for it writes nothing, since its claim requires
+// an open event, and leaves the payload. The evaluator's Fanout for the same event, whose
+// claim does not require an open event, still writes the leftover payload.
+func TestRecoverFanout_ResolvedAfterScanWritesNothing(t *testing.T) {
+	t.Parallel()
+	s := testutil.NewTestDB(t)
+	ctx := context.Background()
+
+	org := s.MustCreateOrg(t, ctx, "RecoverResolvedOrg")
+	chanID, _ := mustCreateNotificationChannel(t, s, ctx, org.ID, "RecoverResolvedChan")
+	rule := mustCreateActiveBoundRule(t, s, ctx, org.ID, "RecoverResolvedRule", chanID)
+	const cveID = "CVE-2025-0021"
+	ingestCVE(t, s, ctx, cveID, "Analyzed", 9.8, false)
+	eventID, payload := mustRecordFire(t, s, ctx, org.ID, rule.ID, cveID)
+	ageAlertEvents(t, s, ctx, eventID)
+
+	if orgID, ok := orphanedEvents(t, s, ctx)[eventID]; !ok || orgID != org.ID {
+		t.Fatalf("owed event %s: scan returned %v with org %s, want returned with org %s", eventID, ok, orgID, org.ID)
+	}
+	if _, err := s.ResolveAlertEvent(ctx, rule.ID, org.ID, cveID); err != nil {
+		t.Fatalf("ResolveAlertEvent: %v", err)
+	}
+
+	d := notify.NewDispatcher(s.Store, 0)
+	if err := d.RecoverFanout(ctx, org.ID, eventID); err != nil {
+		t.Fatalf("RecoverFanout: %v", err)
+	}
+	if n := ruleDeliveryCount(t, s, ctx, rule.ID); n != 0 {
+		t.Errorf("RecoverFanout of a resolved event wrote %d deliveries, want none", n)
+	}
+	assertPayloadEqual(t, s, ctx, eventID, payload, "after RecoverFanout of the resolved event")
+
+	if err := d.Fanout(ctx, org.ID, eventID); err != nil {
+		t.Fatalf("Fanout: %v", err)
+	}
+	assertBatchEntries(t, s, ctx, rule.ID, chanID, payload)
+	assert.Nil(t, storedFanoutPayload(t, s, ctx, eventID), "fanout_payload after the fan-out, want null (claimed)")
+}
+
+// TestFanout_UpsertFailureReturnsErrorAndKeepsPayload fans out to a rule with two
+// channels while a test trigger refuses the delivery insert for the channel written
+// second. Fanout returns the error, the first channel's delivery is rolled back with it,
+// and the event keeps its payload. With the trigger dropped, the same fan-out writes both
+// channels.
+func TestFanout_UpsertFailureReturnsErrorAndKeepsPayload(t *testing.T) {
+	t.Parallel()
+	s := testutil.NewTestDB(t)
+	ctx := context.Background()
+
+	org := s.MustCreateOrg(t, ctx, "FanoutFailOrg")
+	chanA, _ := mustCreateNotificationChannel(t, s, ctx, org.ID, "FanoutFailChanA")
+	chanB, _ := mustCreateNotificationChannel(t, s, ctx, org.ID, "FanoutFailChanB")
+	rule := mustCreateActiveBoundRule(t, s, ctx, org.ID, "FanoutFailRule", chanA, chanB)
+	const cveID = "CVE-2025-0022"
+	ingestCVE(t, s, ctx, cveID, "Analyzed", 9.8, false)
+	eventID, payload := mustRecordFire(t, s, ctx, org.ID, rule.ID, cveID)
+
+	// The fan-out writes channels in ID order; the trigger refuses the later one.
+	later := chanB
+	if bytes.Compare(chanA[:], chanB[:]) > 0 {
+		later = chanA
+	}
+	const refusal = "test: delivery insert refused"
+	drop := installTrigger(t, ctx, s, "refuse_delivery", "BEFORE INSERT", "notification_deliveries",
+		fmt.Sprintf("FOR EACH ROW WHEN (NEW.channel_id = '%s'::uuid)", later),
+		fmt.Sprintf("RAISE EXCEPTION '%s';\nRETURN NEW;", refusal))
+
+	d := notify.NewDispatcher(s.Store, 0)
+	err := d.Fanout(ctx, org.ID, eventID)
+	if err == nil || !strings.Contains(err.Error(), refusal) {
+		t.Fatalf("Fanout with a refused delivery insert = %v, want the refusal", err)
+	}
+	if n := ruleDeliveryCount(t, s, ctx, rule.ID); n != 0 {
+		t.Errorf("failed fan-out left %d deliveries, want none", n)
+	}
+	assertPayloadEqual(t, s, ctx, eventID, payload, "after the failed fan-out")
+
+	drop()
+	if err := d.Fanout(ctx, org.ID, eventID); err != nil {
+		t.Fatalf("Fanout after the trigger was dropped: %v", err)
+	}
+	assertBatchEntries(t, s, ctx, rule.ID, chanA, payload)
+	assertBatchEntries(t, s, ctx, rule.ID, chanB, payload)
 	assert.Nil(t, storedFanoutPayload(t, s, ctx, eventID), "fanout_payload after the fan-out, want null (claimed)")
 }

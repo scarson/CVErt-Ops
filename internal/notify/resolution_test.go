@@ -134,8 +134,9 @@ func TestFanoutResolution_CarriesCurrentScore(t *testing.T) {
 
 // TestFanoutResolution_FullCVESnapshot sends a resolution for a CVE with every snapshot
 // field set: the entry carries each of the CVE row's values, read by the dispatcher's
-// snapshot builder. The three scores are distinct, so a builder that passes one in
-// another's place fails. Characterization: it describes the builder as it is.
+// snapshot builder. The three scores are distinct and the exploit and KEV flags differ,
+// so a builder that passes one in another's place fails. Characterization: it describes
+// the builder as it is.
 func TestFanoutResolution_FullCVESnapshot(t *testing.T) {
 	t.Parallel()
 	s := testutil.NewTestDB(t)
@@ -150,7 +151,7 @@ func TestFanoutResolution_FullCVESnapshot(t *testing.T) {
 	// The merge pipeline writes every field but the EPSS score, which the EPSS adapter writes.
 	const cveID = "CVE-2025-7012"
 	severity, description := "HIGH", "Heap overflow in the resolution snapshot component"
-	cvssV3, cvssV4, yes := 9.1, 7.3, true
+	cvssV3, cvssV4, yes, no := 9.1, 7.3, true, false
 	const epssScore = 0.42
 	if err := merge.Ingest(ctx, s.Store, feed.CanonicalPatch{
 		CVEID:              cveID,
@@ -160,7 +161,7 @@ func TestFanoutResolution_FullCVESnapshot(t *testing.T) {
 		CVSSv3Score:        &cvssV3,
 		CVSSv4Score:        &cvssV4,
 		ExploitAvailable:   &yes,
-		InCISAKEV:          &yes,
+		InCISAKEV:          &no,
 	}, "nvd"); err != nil {
 		t.Fatalf("merge.Ingest(%s): %v", cveID, err)
 	}
@@ -192,7 +193,7 @@ func TestFanoutResolution_FullCVESnapshot(t *testing.T) {
 		"epss_score":          epssScore,
 		"description_primary": description,
 		"exploit_available":   true,
-		"in_cisa_kev":         true,
+		"in_cisa_kev":         false,
 		"reason":              "CVE no longer matches this rule's conditions",
 	}
 	if !reflect.DeepEqual(items[0], want) {

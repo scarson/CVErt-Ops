@@ -423,7 +423,7 @@ func (e *earliest[T]) add(v *T) {
 
 func timeBefore(a, b time.Time) bool { return a.Before(b) }
 
-func dateBefore(a, b openapi_types.Date) bool { return a.Time.Before(b.Time) }
+func dateBefore(a, b openapi_types.Date) bool { return a.Before(b.Time) }
 
 func newCheckMerge() checkMerge {
 	return checkMerge{

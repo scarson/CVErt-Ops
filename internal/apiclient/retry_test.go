@@ -18,6 +18,10 @@ import (
 	"github.com/scarson/cvert-ops/internal/apiclient"
 )
 
+// responder answers one request in a scripted transport; the client closes
+// the body of every response it returns.
+type responder func(r *http.Request) (*http.Response, error)
+
 // scripted answers the n-th request (from 0) with respond(n), counting them.
 type scripted struct {
 	calls   atomic.Int32
@@ -43,7 +47,7 @@ func problemResponse(r *http.Request, status int, typ, retryAfter string) *http.
 
 // thenWhoami answers the first len(first) requests with first and every later
 // one with a whoami success.
-func thenWhoami(first ...func(r *http.Request) (*http.Response, error)) *scripted {
+func thenWhoami(first ...responder) *scripted {
 	return &scripted{respond: func(n int, r *http.Request) (*http.Response, error) {
 		if n < len(first) {
 			return first[n](r)
@@ -52,13 +56,13 @@ func thenWhoami(first ...func(r *http.Request) (*http.Response, error)) *scripte
 	}}
 }
 
-func answer(status int, typ, retryAfter string) func(r *http.Request) (*http.Response, error) {
+func answer(status int, typ, retryAfter string) responder {
 	return func(r *http.Request) (*http.Response, error) {
 		return problemResponse(r, status, typ, retryAfter), nil
 	}
 }
 
-func refused() func(*http.Request) (*http.Response, error) {
+func refused() responder {
 	return func(*http.Request) (*http.Response, error) {
 		return nil, &net.OpError{Op: "dial", Net: "tcp", Err: os.NewSyscallError("connect", syscall.ECONNREFUSED)}
 	}

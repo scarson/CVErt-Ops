@@ -42,7 +42,7 @@ func TestNewBaseURL(t *testing.T) {
 }
 
 func TestNewRefusesURL(t *testing.T) {
-	cases := map[string]string{
+	cases := map[string]string{ //nolint:gosec // G101: test URLs with userinfo the constructor must refuse; no real credential
 		"userinfo":            "https://user:pass@cvert.example",
 		"user only":           "https://user@cvert.example",
 		"query":               "https://cvert.example/?a=b",

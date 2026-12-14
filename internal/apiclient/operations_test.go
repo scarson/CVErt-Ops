@@ -411,10 +411,10 @@ func TestConcurrentCallsGetTheirOwnResponses(t *testing.T) {
 		w.Header().Set("Content-Type", "application/json")
 		if strings.HasSuffix(id, "7") {
 			w.WriteHeader(http.StatusNotFound)
-			_, _ = fmt.Fprintf(w, `{"status":404,"detail":"no %s"}`, id)
+			_, _ = fmt.Fprintf(w, `{"status":404,"detail":"no %s"}`, id) //nolint:gosec // G705: a test server echoing a test ID as JSON
 			return
 		}
-		_, _ = fmt.Fprintf(w, `{"cve_id":%q}`, id)
+		_, _ = fmt.Fprintf(w, `{"cve_id":%q}`, id) //nolint:gosec // G705: a test server echoing a test ID as JSON
 	}))
 	t.Cleanup(srv.Close)
 	c, err := apiclient.New(apiclient.Config{URL: srv.URL, APIKey: testKey})

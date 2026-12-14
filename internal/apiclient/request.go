@@ -39,7 +39,10 @@ type sendRecorder struct {
 
 func (s *sendRecorder) Do(req *http.Request) (*http.Response, error) {
 	s.sent = true
-	return s.http.Do(req)
+	// The URL is the configured deployment's base (checked by New) or the
+	// in-process origin, joined with a generated operation path.
+	return s.http.Do(req) //nolint:gosec // G704: the destination is the operator-configured API base, not untrusted input
+
 }
 
 // attemptOnce runs the execution's hook, sends one request and judges its

@@ -155,7 +155,8 @@ func TestNoCookieStoredOrSent(t *testing.T) {
 	var cookies []string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		cookies = append(cookies, r.Header.Get("Cookie"))
-		http.SetCookie(w, &http.Cookie{Name: "session", Value: "abc", Path: "/"})
+		http.SetCookie(w, &http.Cookie{Name: "session", Value: "abc", Path: "/"}) //nolint:gosec // G124: a test server's cookie that the client must ignore
+
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = io.WriteString(w, whoamiBody)
 	}))

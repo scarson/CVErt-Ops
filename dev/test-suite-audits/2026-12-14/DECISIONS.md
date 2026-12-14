@@ -332,6 +332,16 @@ The `alert-notify` session's plan for the candidate-cap change (approved by you 
 
 **Outcome (11:17 UTC): merged as PR #423 (`9af85aaf`),** three commits, so any one of them can be reverted alone. What the orchestrator checked in the PR's own run (49271527019, all eleven jobs green on the head commit): the `Test: Other` job's `go vet ./...` step ran and passed in 42 s; an API shard job has no vet step and its tests passed; the scan job installed `govulncheck@v1.11.0` and printed "No vulnerabilities found." in the same 3 s as a run with `@latest`, so the pinned binary loads the module. Durations are single runs and establish no saving per job. The saving the PR states is the removed steps: 28, 53, 23 and 33 s in the comparison run, 137 s of runner time, off those four jobs and not off the workflow's wall-clock, because `Test: Other` is still the longest job. The margin for the timeout: the slowest test binaries in the latest run before it were `internal/alert` at 129 s and `internal/check` at 89 s, against 600 s per binary. Astra's review found no path that skips a check and added one qualification, which the PR states: the lower timeout makes a stack dump likelier, not certain.
 
+### D13. The merge tests keep their own ingest helper (2026-12-14, decided by the orchestrator, for Sam's review)
+
+**What.** The audit's unit for shared setup helpers (`FINDINGS.md` section 3, the `TestDB` methods) included replacing the 58 calls of `mustIngest` in `internal/merge` tests with `testutil.TestDB.MustIngest`. The `store-data` session asked before doing it and recommended against.
+
+**Decision.** `internal/merge` keeps its local `mustIngest`. `MustIngest` is used only inside the three store-side helpers where an ingest is setup (`ingestPatch`, `ingestFixStatusPatch`, `ingestBareCVE`), in files nobody else holds.
+
+**Why.** The finding was copies of one helper across packages. Since PR #388 `internal/merge` has one copy, so nothing is duplicated there. All 58 calls are in `TestIngest_*` tests, where the ingest is the behaviour under test, and the shared helper reports a failure as "setup: Ingest(...)", which would point a reader at the wrong step. Removing that prefix from the shared helper would make the label less accurate for every caller that does use it for setup.
+
+**For you.** Nothing to decide unless you want one ingest helper everywhere regardless: then the shared helper's message loses its "setup:" prefix first.
+
 ### D7. Up to four campaign Codex turns at once, when the owning session waits idle (2026-12-14, withdrawn the same hour)
 
 **Withdrawn.** Astra disagreed with the reading of Sam's cap that this decision rests on, and found the slot check was not atomic. The limit is two turns again, reserved atomically. The disagreement is at the top of this file for Sam ("Codex turns at once"). The text below is kept as the record of what was decided and why.

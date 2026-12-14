@@ -56,6 +56,12 @@ func TestInsertCVEFixFirstSeen_RecordsEachFixOnce(t *testing.T) {
 	q := generated.New(tdb.AppStore.DB())
 	const cveID = "CVE-2026-6901"
 	ingestBareCVE(t, ctx, tdb, cveID)
+	// The CVE was first seen two hours ago, so a fix date copied from it is not
+	// recent and fails requireRecent below.
+	if _, err := tdb.DB().ExecContext(ctx,
+		"UPDATE cves SET date_first_seen = date_first_seen - interval '2 hours' WHERE cve_id = $1", cveID); err != nil {
+		t.Fatalf("backdate date_first_seen: %v", err)
+	}
 
 	// A fix listed twice in one call is recorded once, and an empty fixed
 	// version is skipped. Fixed versions have no length bound, and one over the
@@ -83,6 +89,7 @@ func TestInsertCVEFixFirstSeen_RecordsEachFixOnce(t *testing.T) {
 		if !ts.Valid {
 			t.Fatalf("after first insert: %+v has no first_seen_at", keys[i])
 		}
+		requireRecent(t, tdb, ctx, ts.Time, "first insert first_seen_at")
 	}
 
 	// The recorded dates move an hour into the past, so a fix first seen in the
@@ -126,6 +133,7 @@ func TestInsertCVEFixFirstSeen_RecordsEachFixOnce(t *testing.T) {
 	if !second[2].Valid || !second[2].Time.After(first[1].Time) {
 		t.Errorf("fix first seen in the second insert has first_seen_at %v, want later than %v", second[2], first[1].Time)
 	}
+	requireRecent(t, tdb, ctx, second[2].Time, "second insert first_seen_at")
 }
 
 func TestCVEFixFirstSeen_DeletedWithCVE(t *testing.T) {

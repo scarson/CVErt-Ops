@@ -5,6 +5,7 @@ package store_test
 import (
 	"context"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/scarson/cvert-ops/internal/store"
@@ -37,6 +38,18 @@ func backdateSCIMConfig(t *testing.T, db *testutil.TestDB, ctx context.Context, 
 	require.NoError(t, err)
 	require.NotNil(t, baseline)
 	return baseline
+}
+
+// requireRecent fails the test unless ts is within the last ten minutes by the
+// database's clock. With a backdated baseline, an ordering check alone also passes
+// for a timestamp written from an old value; this check rejects that, and still
+// tolerates the clock steps that make comparisons across transactions unreliable.
+func requireRecent(t *testing.T, db *testutil.TestDB, ctx context.Context, ts time.Time, what string) {
+	t.Helper()
+	var recent bool
+	require.NoError(t, db.DB().QueryRowContext(ctx,
+		"SELECT $1::timestamptz > now() - interval '10 minutes'", ts).Scan(&recent))
+	require.True(t, recent, "%s = %v, want within the last ten minutes", what, ts)
 }
 
 func TestCreateSCIMConfig(t *testing.T) {
@@ -158,6 +171,7 @@ func TestUpdateSCIMConfig(t *testing.T) {
 	require.True(t, cfg.Enabled)
 	require.Equal(t, "member", cfg.DefaultRole)
 	require.True(t, cfg.UpdatedAt.After(baseline.UpdatedAt), "updated_at %v, want after %v", cfg.UpdatedAt, baseline.UpdatedAt)
+	requireRecent(t, db, ctx, cfg.UpdatedAt, "updated_at")
 }
 
 func TestUpdateSCIMConfigToken(t *testing.T) {
@@ -180,6 +194,7 @@ func TestUpdateSCIMConfigToken(t *testing.T) {
 	require.Equal(t, "new_hash", cfg.TokenHash)
 	require.Equal(t, "new_", cfg.TokenPrefix)
 	require.True(t, cfg.UpdatedAt.After(baseline.UpdatedAt), "updated_at %v, want after %v", cfg.UpdatedAt, baseline.UpdatedAt)
+	requireRecent(t, db, ctx, cfg.UpdatedAt, "updated_at")
 }
 
 func TestDeleteSCIMConfig(t *testing.T) {

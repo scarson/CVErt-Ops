@@ -114,7 +114,7 @@ The phase ships in one PR; its banner becomes ✅ SHIPPED, with the merge SHA, w
 | 1 — Six helpers on TestDB | 🚧 Committed, PR open | `87bfc0b0` | 6 tests green; 6 break tests red; after-run 80 cases, only additions |
 
 ### Deviations
-- Task 1.1 step 1: the store-data session had not answered the signature question (sent 2026-12-14 09:43Z) when execution started at 10:27Z, so the plan's signatures are built; it may still ask for changes in review.
+- Task 1.1 step 1: the store-data session answered the signature question (sent 09:43Z) at about 10:34Z, after the PR opened; its two changes (`testing.TB`; each comment names its pool) are applied in a follow-up commit.
 
 ### Discoveries
 - The copies match as the plan expected (plan review turn 20): the rule and pending-count copies are byte-identical, the sentinel copies differ only in naming and messages. No copy was wrong.

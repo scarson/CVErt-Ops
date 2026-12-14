@@ -1,8 +1,6 @@
 // ABOUTME: Helpers for reading RFC 9457 problem responses returned by the API client.
 // ABOUTME: Lets callers branch on the problem type instead of the status code or detail text.
 
-import type { components } from './schema'
-
 /** The sign-in session (pending token) is missing, expired, or belongs to another user. */
 export const PROBLEM_PENDING_SESSION_INVALID = 'urn:cvert:error:pending-session-invalid'
 /** A submitted MFA or enrollment code was wrong. */
@@ -31,9 +29,12 @@ export function problemType(error: unknown): string | undefined {
  */
 export function problemMessage(error: unknown, fallback: string): string {
   if (typeof error === 'object' && error !== null) {
-    const { status, errors } = error as components['schemas']['ErrorModel']
-    if (status === 422) {
-      const messages = errors?.map((e) => e.message).filter(Boolean).join('; ')
+    const { status, errors } = error as { status?: unknown; errors?: unknown }
+    if (status === 422 && Array.isArray(errors)) {
+      const messages = errors
+        .map((e: unknown) => (typeof e === 'object' && e !== null ? (e as { message?: unknown }).message : undefined))
+        .filter((m): m is string => typeof m === 'string' && m !== '')
+        .join('; ')
       if (messages) return messages
     }
   }

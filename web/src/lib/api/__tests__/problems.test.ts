@@ -51,6 +51,19 @@ describe('problemMessage', () => {
     expect(problemMessage(invalid(undefined), 'fallback')).toBe('validation failed')
   })
 
+  it.each([
+    ['an object', {}],
+    ['a string', 'name is required'],
+    ['a list of nulls', [null]],
+    ['a list with a numeric message', [{ message: 42 }]],
+  ])('returns the detail of a 422 whose errors is %s', (_name, errors) => {
+    expect(problemMessage({ status: 422, detail: 'validation failed', errors }, 'fallback')).toBe('validation failed')
+  })
+
+  it('keeps the well-formed messages of a partly malformed 422', () => {
+    expect(problemMessage({ status: 422, errors: [null, { message: 'a' }] }, 'fallback')).toBe('a')
+  })
+
   it('ignores errors[] on other statuses', () => {
     const error: ErrorModel = {
       type: 'about:blank',

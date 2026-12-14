@@ -26,11 +26,15 @@ linters:
 
   settings:
     # slog.SetDefault with a handler other than slog's own also redirects the
-    # standard log package and clears its flags, and restoring slog's default
-    # does not undo that, so later default-logger output in the test binary is
-    # lost. defaultlog.Replace restores both. Scoped to test files below.
+    # standard log package and clears its flags. Restoring only slog's built-in
+    # default does not undo that, so later default-logger output in the test
+    # binary is lost until the log package's writer is restored.
+    # defaultlog.Replace restores both. Scoped to test files below. Mutating the
+    # standard logger through its methods (log.Default().SetOutput) is not
+    # caught: forbidding those methods would also forbid configuring private loggers.
     forbidigo:
       analyze-types: true # match by package, so import aliases and function values are caught
+      exclude-godoc-examples: false # Example functions in test files are checked too
       forbid:
         - pattern: '^slog\.SetDefault$'
           pkg: '^log/slog$'

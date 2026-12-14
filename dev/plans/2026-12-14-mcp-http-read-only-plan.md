@@ -196,7 +196,7 @@ The tool takes no package argument in this slice, as the REST operation takes no
 
 ### `whoami`
 
-The design's fields, with `write_tools_offered` as an empty list in this slice.
+The design's fields, with `write_tools_offered` as an empty list in this slice. `org_name` and `key_name` are free text with no bound of their own (key creation requires only a non-blank name, and the column is unbounded text), so each is cleaned and cut at 256 characters with an `org_name_truncated` or `key_name_truncated` flag; the "Failure information is bounded" rule under `check_components` covers this tool's error results as it does every tool's.
 
 ### Input schemas
 
@@ -223,6 +223,7 @@ Content as the design's section 7.6. Each of the five tools is annotated read-on
 - `internal/config/config.go`: `MCPEnabled bool`, `env:"MCP_ENABLED"`, default false.
 - `internal/api/server.go`: `POST /mcp` registered beside `/whoami` when enabled.
 - `internal/api/key_scope.go`: `POST /api/v1/mcp` joins `watchScopeRoutes`.
+- `internal/api/openapi_security_test.go`: `TestOpenAPISecurity_APIKeyScopesMatchEnforcement`, added with the agent guide, requires every allow-list entry to be published on an OpenAPI operation; it excepts exactly `POST /api/v1/mcp`, by full match.
 - `internal/api/key_scope_inventory_test.go`: the matching entry, with the inventory's server built with the endpoint enabled. Built with the default, the test would fail: it walks the allow-list and rejects an entry the router does not have.
 - **The route is not in the OpenAPI document.** MCP is its own protocol, with JSON-RPC dispatch, version negotiation and several response forms; a REST operation for it would tell a generated client nothing. SCIM is left out of the document on the same ground (`internal/api/openapi_test.go`). The route-parity test excludes exactly `POST /mcp`, by full match and not by prefix, and runs against a router with the endpoint enabled.
 - So there is **no security-table entry and no `x-min-role`** for it: the table's kinds declare bearer and cookie authentication together, which would misdescribe this route, and the table's coverage test rejects an entry with no operation. `TestOpenAPISecurity_MatchesEnforcement` therefore proves nothing about this route; `TestMCPHTTP` proves its access rules.

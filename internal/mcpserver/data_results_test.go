@@ -246,8 +246,57 @@ func testDataResults(t *testing.T) {
 		if e["summary"] != "short" || e["summary_truncated"] != false {
 			t.Errorf("entry = %v, want the whole summary and summary_truncated false", e)
 		}
-		if r, _ := fitOneSearchEntry(searchResult{Items: []searchEntry{}}); !r.IsError {
-			t.Error("a page with no entry reached the entry cut without an error")
+		// A page with no entry that is over the budget is a bounded error, not an index panic.
+		huge := strings.Repeat("c", ResultBudget)
+		if r, _ := fitOneSearchEntry(searchResult{Items: []searchEntry{}, NextCursor: &huge}); !r.IsError {
+			t.Error("an over-budget page with no entry was not refused")
+		}
+	})
+
+	t.Run("a single search entry that fits the budget exactly without its summary is returned", func(t *testing.T) {
+		t.Parallel()
+		entry := searchEntry{ID: "", URL: "https://cvert.example.test/cves/x", Modified: "2026-12-01T00:00:00Z", SummaryTruncated: true}
+		base := encodedLen(searchResult{Items: []searchEntry{entry}})
+		entry.ID = strings.Repeat("A", ResultBudget-base)
+		if n := encodedLen(searchResult{Items: []searchEntry{entry}}); n != ResultBudget {
+			t.Fatalf("summary-free page is %d characters, want exactly %d", n, ResultBudget)
+		}
+		entry.Summary, entry.SummaryTruncated = "a summary that cannot fit", false
+		res, _ := fitOneSearchEntry(searchResult{Items: []searchEntry{entry}})
+		text := resultText(t, res)
+		got := decodeObject(t, text)
+		if res.IsError || utf16Len(text) != ResultBudget {
+			t.Fatalf("error %v, %d characters: %.200s", res.IsError, utf16Len(text), text)
+		}
+		e := got["items"].([]any)[0].(map[string]any)
+		if _, present := e["summary"]; present || e["summary_truncated"] != true {
+			t.Errorf("summary present %v, summary_truncated %v; want the summary left out and marked", present, e["summary_truncated"])
+		}
+	})
+
+	t.Run("an oversized search entry names get_advisory only for an ID it takes", func(t *testing.T) {
+		t.Parallel()
+		for _, tc := range []struct {
+			name, id string
+			advised  bool
+		}{
+			{"a short ID", "CVE-2026-0010", true},
+			{"an ID longer than get_advisory takes", strings.Repeat("A", 25_000), false},
+		} {
+			// The URL carries the size, so that the entry is too large whatever its ID.
+			entry := searchEntry{ID: tc.id, URL: "https://cvert.example.test/cves/" + strings.Repeat("u", ResultBudget), Modified: "2026-12-01T00:00:00Z"}
+			res, _ := fitOneSearchEntry(searchResult{Items: []searchEntry{entry}})
+			got := decodeObject(t, resultText(t, res))
+			msg, _ := got["message"].(string)
+			if !res.IsError || got["kind"] != kindResultTooLarge {
+				t.Errorf("%s: result %v, want result_too_large", tc.name, got)
+			}
+			if strings.Contains(msg, "read it with get_advisory") != tc.advised {
+				t.Errorf("%s: message %q; get_advisory advised %v, want %v", tc.name, msg, !tc.advised, tc.advised)
+			}
+			if !tc.advised && !strings.Contains(msg, "cannot be read with get_advisory") {
+				t.Errorf("%s: message %q, want it to say the record cannot be read with get_advisory", tc.name, msg)
+			}
 		}
 	})
 

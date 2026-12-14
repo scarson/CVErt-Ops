@@ -5,6 +5,7 @@ package mcpserver
 import (
 	"fmt"
 	"strconv"
+	"strings"
 	"time"
 	"unicode/utf8"
 
@@ -62,7 +63,7 @@ Result:
   - epss: the EPSS probability from 0 to 1; null when not scored.
   - in_cisa_kev, exploit_available: true or false.
   - modified: the record's date_modified (RFC 3339, UTC), which modified_since compares.
-  - summary: the description, cut at 300 characters, with HTML tags removed, markdown links reduced to their text, and control and format characters other than tabs and newlines removed (other markdown is kept); absent when the record has none. summary_truncated is true when it was cut.
+  - summary: the description, cut at 300 characters, with HTML tags removed, ordinary inline markdown links reduced to their text, and control and format characters other than tabs and newlines removed (other markup can remain, a link with nested brackets included); absent when the record has none. summary_truncated is true when it was cut.
 - next_cursor: present when another page follows; absent on the last page. When a page does not fit this tool's result budget, the tool asks again from the same cursor for a page of half as many entries, so a page can hold fewer entries than limit while next_cursor is present. Pass next_cursor as given: it continues after the last entry shown, so these smaller pages skip no entry. The corpus can change between requests: a record modified between two pages can move out of the pages that remain, so paging is not a snapshot.
 - continuation_unavailable: true, with no next_cursor, when the server's cursor for the next page is longer than the 2,048 characters this tool accepts as cursor. More entries may follow, and this tool cannot page to them; narrow the filters instead.
 
@@ -254,28 +255,48 @@ func (c *Catalog) searchAdvisories(exec *apiclient.Execution, call Call, in sear
 
 // fitOneSearchEntry cuts the summary of a page's one entry until the page fits.
 func fitOneSearchEntry(page searchResult) (*mcp.CallToolResult, outcome) {
+	if encodedLen(page) <= ResultBudget {
+		return renderOutcome(page)
+	}
 	if len(page.Items) == 0 {
 		return errorOutcome(errorBody{Kind: kindResultTooLarge, Operation: string(apiclient.OpListCVEs), Message: fmt.Sprintf(
 			"The search page holds no entry but is larger than this tool's result budget of %d characters.", ResultBudget)})
 	}
 	e := &page.Items[0]
 	summary, wasCut := e.Summary, e.SummaryTruncated
-	// The base is measured with summary_truncated false, its longer form.
-	e.Summary, e.SummaryTruncated = "", false
+	if summary == "" {
+		return entryTooLarge(e.ID)
+	}
+	// The page does not fit with the whole summary, so the summary is cut: measure the base
+	// with the flag it will carry.
+	e.Summary, e.SummaryTruncated = "", true
 	base := encodedLen(page)
 	if base > ResultBudget {
-		return errorOutcome(errorBody{Kind: kindResultTooLarge, Operation: string(apiclient.OpListCVEs), Message: fmt.Sprintf(
-			"The search entry %s is larger than this tool's result budget of %d characters even without its summary; read it with get_advisory.",
-			boundedID(e.ID), ResultBudget)})
+		return entryTooLarge(e.ID)
 	}
 	// The summary member adds its name, quotes and comma to the escaped text.
 	room := ResultBudget - base - len(`,"summary":""`)
-	cut := summary != ""
-	if room > 0 && summary != "" {
+	if room > 0 {
+		var cut bool
 		e.Summary, cut = cutEscaped(summary, room)
+		if !cut && !wasCut {
+			// The whole summary fits only with the shorter flag; it is cut by one more unit.
+			e.Summary, _ = cutEscaped(summary, room-1)
+		}
 	}
-	e.SummaryTruncated = wasCut || cut
 	return renderOutcome(page)
+}
+
+// entryTooLarge is the error for a search entry whose fields other than its summary do not
+// fit the budget. It names get_advisory only for an ID that tool's schema admits.
+func entryTooLarge(id string) (*mcp.CallToolResult, outcome) {
+	advice := "read it with get_advisory"
+	if utf8.RuneCountInString(id) > advisoryMaxID || strings.ContainsAny(id, "/ \t\n\r\v\f") {
+		advice = fmt.Sprintf("its ID is not one get_advisory takes (at most %d characters, with no space or slash), so it cannot be read with get_advisory", advisoryMaxID)
+	}
+	return errorOutcome(errorBody{Kind: kindResultTooLarge, Operation: string(apiclient.OpListCVEs), Message: fmt.Sprintf(
+		"The search entry %s is larger than this tool's result budget of %d characters even without its summary; %s.",
+		boundedID(id), ResultBudget, advice)})
 }
 
 // boundedID is an ID quoted in a message, cut so that the message stays short.

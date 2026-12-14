@@ -32,7 +32,7 @@ Result:
 - kev_date_added: the calendar date CISA added the CVE to KEV, YYYY-MM-DD with no time; null when it is not in KEV.
 - kev_due_date: the calendar date by which CISA requires US federal agencies to remediate it, YYYY-MM-DD with no time; null when it is not in KEV.
 - published: when the record was published (RFC 3339, UTC); null when no source gives a date.
-- description: cut at 4,000 characters, with HTML tags removed, markdown links reduced to their text, and control and format characters other than tabs and newlines removed (other markdown is kept); absent when there is none. description_truncated is true when it was cut.
+- description: cut at 4,000 characters, with HTML tags removed, ordinary inline markdown links reduced to their text, and control and format characters other than tabs and newlines removed (other markup can remain, a link with nested brackets included); absent when there is none. description_truncated is true when it was cut.
 - cwe_ids: the record's CWE IDs.
 - affected_packages: package ranges as {ecosystem, package, namespace, range_type, introduced, fixed, last_affected}. introduced is the lower bound, inclusive; fixed is the upper bound, exclusive; last_affected is the upper bound, inclusive: the last version known to be affected. A range usually has fixed or last_affected, not both. A bound, the range type and the namespace are null when the range has none.
 - cpe_matches: NVD's affected CPEs with their version ranges, one entry per range, as {cpe, version_start_including, version_start_excluding, version_end_including, version_end_excluding}; a bound is null when absent, and a CPE that carries its version in the string has none. Empty until an NVD record with configurations is ingested.

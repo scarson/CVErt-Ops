@@ -133,9 +133,9 @@ When any item is unanswered, or the run stopped on an error, the result is a too
 - type urn:cvert:error:rate_limited (status 429): wait retry_after_seconds, then send the unanswered items.
 - kind result_too_large: the server's answer for the item was larger than this tool can present; no verdict of it is shown.
 - kind deadline_exceeded or canceled: the call ended first; send the unanswered items again.
+- kind undecodable: the server's answer for the item could not be read as the documented response.
 
 A tool error of kind deadline_exceeded or canceled with no results and no unanswered means the call reached its 50-second limit, or was cancelled, before its result was returned: no item has a verdict, and every item is to be sent again.
-- kind undecodable: the server's answer for the item could not be read as the documented response.
 
 ` + untrustedTextNote + " " + failureNote
 
@@ -287,19 +287,26 @@ func (c *Catalog) checkComponents(exec *apiclient.Execution, call Call, in check
 	for i, it := range in.Items {
 		ids[i] = it.ID
 	}
-	return c.checkResult(exec.Context(), run, stop, ids)
+	return c.checkResult(exec.Context(), call, run, stop, ids)
 }
 
 // checkResult renders run, which stop ended when it is not nil, for the items whose caller
-// ids are ids. The error that stopped the run is described as the outcome of the whole call,
-// with the call's context: a deadline the transport reports as a failed request is a deadline.
+// ids are ids. The error that stopped the run is described as the outcome of the whole call:
+// once the call has ended (its context, the clock against its deadline, or the outer
+// request's disconnect, which the transport can see before the call's context does), the
+// stop is that end, so a deadline or disconnect the transport reports as a failed request
+// is a deadline or a cancellation.
 // Every other recorded cause is described by its own kind, through a context that cannot end,
 // so the call's end does not relabel causes recorded before it. A run with anything
 // unanswered, or one that stopped, is an error result that carries what was answered.
-func (c *Catalog) checkResult(ctx context.Context, run *apiclient.CheckRun, stop error, ids []*string) (*mcp.CallToolResult, outcome) {
+func (c *Catalog) checkResult(ctx context.Context, call Call, run *apiclient.CheckRun, stop error, ids []*string) (*mcp.CallToolResult, outcome) {
 	var stopBody *errorBody
 	if stop != nil {
-		b := c.describeCallError(ctx, stop)
+		cause := stop
+		if ended := c.callEnded(ctx, call); ended != nil {
+			cause = ended
+		}
+		b := c.describeCallError(ctx, cause)
 		stopBody = &b
 	}
 	out := c.presentCheck(context.WithoutCancel(ctx), run, stop, stopBody, ids)

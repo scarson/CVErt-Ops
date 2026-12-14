@@ -543,6 +543,49 @@ func testCheckPartialRuns(t *testing.T) {
 		}
 	})
 
+	t.Run("an outer disconnect the transport sees before the call's context does is a cancellation", func(t *testing.T) {
+		t.Parallel()
+		c, logs := newTestCatalog(t)
+		s := &checkServer{}
+		served := 0
+		// The disconnect reaches the call's context only asynchronously; this one never does,
+		// so the call's context stays live while the transport reports the outer request's end.
+		gone := &errOnlyContext{Context: context.Background()}
+		call := dataCall(t, s)
+		call.Disconnect = gone
+		call.Client = newTestClient(t, roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			served++
+			if served <= 2 {
+				return handlerTransport(s).RoundTrip(r)
+			}
+			gone.end(context.Canceled)
+			return nil, fmt.Errorf("the MCP request ended: %w", context.Canceled)
+		}))
+		in := checkInput{}
+		for _, id := range []string{"big0", "a1", "a2"} {
+			in.Items = append(in.Items, checkItemInput{ID: strPtr(id), Purl: strPtr("pkg:npm/" + id + "@1")})
+		}
+		res := c.run(context.Background(), ToolCheckComponents, call, func(_ context.Context, exec *apiclient.Execution) (*mcp.CallToolResult, outcome) {
+			return c.checkComponents(exec, call, in)
+		})
+		got := assertPartition(t, res, 3)
+		if first := got["causes"].([]any)[0].(map[string]any); first["kind"] != kindCanceled {
+			t.Errorf("first cause %v, want canceled, the outer request's end", first)
+		}
+		unanswered := got["unanswered"].([]any)
+		if c := causeOf(t, got, unanswered[0]); c["type"] != apiclient.ProblemTypeCandidateLimit {
+			t.Errorf("big0's cause %v, want the candidate-limit problem recorded before the disconnect", c)
+		}
+		for _, u := range unanswered[1:] {
+			if at := u.(map[string]any)["cause"]; at != float64(0) {
+				t.Errorf("unanswered %v points at cause %v, want 0", u, at)
+			}
+		}
+		if !strings.Contains(logs.String(), `"outcome":"canceled"`) {
+			t.Errorf("log %s, want outcome canceled", logs.String())
+		}
+	})
+
 	t.Run("a run that stopped with nothing unanswered is an error that names the stop", func(t *testing.T) {
 		t.Parallel()
 		c, _ := newTestCatalog(t)
@@ -557,8 +600,8 @@ func testCheckPartialRuns(t *testing.T) {
 			run.Results = append(run.Results, r)
 		}
 		stop := &apiclient.DecodeError{Operation: apiclient.OpCheckComponents, Status: 200, Err: errors.New("bad")}
-		res, oc := c.checkResult(context.Background(), run, stop, ids)
-		got := assertPartition(t, res, 2)
+		res, oc := c.checkResult(context.Background(), Call{}, run, stop, ids)
+		got := checkPartition(t, res, 2, true)
 		if !res.IsError || got["answered"] != float64(2) || oc.kind != kindUndecodable {
 			t.Errorf("result %v (error %v), outcome %v; want an error with both answers and the stop as outcome", got, res.IsError, oc)
 		}

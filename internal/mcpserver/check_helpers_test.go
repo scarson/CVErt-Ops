@@ -167,8 +167,15 @@ func checkItems(ids ...string) map[string]any {
 // of unanswered are disjoint and together are 0 to n-1; anything unanswered makes the result
 // an error of kind partial with data_complete false; enrichment is absent when nothing is
 // answered; every unanswered item points at a cause or says it was omitted. It returns the
-// decoded result.
+// decoded result. A result with every item answered must not be an error.
 func assertPartition(t *testing.T, res *mcp.CallToolResult, n int) map[string]any {
+	t.Helper()
+	return checkPartition(t, res, n, false)
+}
+
+// checkPartition is assertPartition for a run that stopped on an error when stopped is true:
+// a result with every item answered is then an error of kind partial that names the stop.
+func checkPartition(t *testing.T, res *mcp.CallToolResult, n int, stopped bool) map[string]any {
 	t.Helper()
 	text := resultText(t, res)
 	got := decodeObject(t, text)
@@ -213,9 +220,12 @@ func assertPartition(t *testing.T, res *mcp.CallToolResult, n int) map[string]an
 				t.Errorf("unanswered %v has no cause", u)
 			}
 		}
-	} else if res.IsError && (got["kind"] != kindPartial || len(causes) == 0 || got["data_complete"] != false) {
-		// Every item answered is an error only when the run stopped: it names the stop.
-		t.Errorf("every item is answered, but the result is an error that names no stop: %.500s", text)
+	} else if stopped {
+		if !res.IsError || got["kind"] != kindPartial || len(causes) == 0 || got["data_complete"] != false {
+			t.Errorf("the run stopped, but error %v, kind %v, %d causes, data_complete %v", res.IsError, got["kind"], len(causes), got["data_complete"])
+		}
+	} else if res.IsError {
+		t.Errorf("every item is answered, but the result is an error: %.500s", text)
 	}
 	if len(results) == 0 {
 		for _, k := range []string{"exploit_data", "incomplete_feeds", "priority_epss_threshold"} {

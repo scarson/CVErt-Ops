@@ -46,6 +46,9 @@ type ServerDeps struct {
 	RescanFunc            func() // called after successful config reload
 	ExpectedSchemaVersion int
 	VersionInfo           VersionInfo
+	// OrgRateLimitClock is the time source of the per-org API rate limiter;
+	// nil means the real clock. A test holds it still so no bucket refills.
+	OrgRateLimitClock func() time.Time
 }
 
 // Server holds the dependencies for the HTTP layer.
@@ -101,7 +104,11 @@ func NewServer(s *store.Store, cfg *config.Config, deps ServerDeps) (*Server, er
 	}
 	// 10 requests per minute, burst of 10.
 	rl := newIPRateLimiter(rate.Limit(10.0/60), 10, evictTTL)
-	orgRL := newOrgRateLimiter(time.Now, evictTTL)
+	orgClock := time.Now
+	if deps.OrgRateLimitClock != nil {
+		orgClock = deps.OrgRateLimitClock
+	}
+	orgRL := newOrgRateLimiter(orgClock, evictTTL)
 	tc := newTierCache(time.Now, 30*time.Second, 5*time.Minute)
 	lockoutThreshold := cfg.LockoutThreshold
 	if lockoutThreshold == 0 {

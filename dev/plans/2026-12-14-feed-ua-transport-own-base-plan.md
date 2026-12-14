@@ -103,13 +103,13 @@ notes and commit messages.
 
 | Phase | Status | Ship SHA(s) | Notes |
 |---|---|---|---|
-| 1 — tests forward through the server's transport | ✅ Shipped | `fcc9e986` | PR to follow |
+| 1 — tests forward through the server's transport | ✅ Shipped | `fcc9e986` | PR #474 merged at `8fcab085` |
 
 ### Deviations
 - _None yet._
 
 ### Discoveries
-- `UserAgentTransport.RoundTrip` (`internal/feed/util.go:202-207`) sets `User-Agent` on the caller's request. `net/http.RoundTripper`'s contract says a round tripper should not modify the request. Production code, so recorded for the orchestrator, not changed here.
+- `UserAgentTransport.RoundTrip` (`internal/feed/util.go:202-207`) sets `User-Agent` on the caller's request. `net/http.RoundTripper`'s contract says a round tripper should not modify the request. Production code, so recorded for the orchestrator, not changed here. Fixed afterwards at Sam's direction: `dev/plans/2026-12-14-feed-ua-transport-clone-request-plan.md`.
 - Other feed tests that pass `http.DefaultTransport` (`epss`, `ghsa`, `kev`, `osv` golden tests) get responses with bodies, and a connection with a body is pooled only after `RoundTrip` returns, so they are outside the gap. `nvd/adapter_test.go:1684` (`TestFetch_InvalidCursor`) sends no request.
 
 ## Cause
@@ -118,7 +118,7 @@ Found by ta-infra in PR #470 (`reroute.To` forwards through a private transport)
 
 ## Phase 1 — tests forward through the server's transport
 
-**Execution Status:** ✅ SHIPPED at `fcc9e986` on 2026-12-14 (PR to dev to follow; merge SHA recorded after merge)
+**Execution Status:** ✅ SHIPPED at `fcc9e986` on 2026-12-14 (PR #474 merged at `8fcab085`)
 
 Files: `internal/feed/util_test.go` only.
 

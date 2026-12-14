@@ -6,6 +6,7 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"net/http/httptrace"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -90,5 +91,55 @@ func TestNewFixtureClient_RefusesOtherDestinations(t *testing.T) {
 	}
 	if n := fixtureHits.Load(); n != 0 {
 		t.Errorf("the fixture server received %d requests for another host, want 0", n)
+	}
+}
+
+// TestNewFixtureClient_SurvivesCloseIdleConnectionsOnTheDefaultTransport closes
+// http.DefaultTransport's idle connections, as httptest.Server.Close does, from
+// a PutIdleConn trace hook. net/http calls that hook on the read-loop goroutine
+// after pooling the connection of a bodyless response and before handing the
+// response to RoundTrip, so the close lands in that gap on every round trip.
+// Through the shared default transport some of these round trips fail with
+// "http: CloseIdleConnections called".
+//
+// It is not parallel: it closes the default transport's idle connections, and
+// a parallel sibling using that transport could be hit by it.
+func TestNewFixtureClient_SurvivesCloseIdleConnectionsOnTheDefaultTransport(t *testing.T) {
+	fixture := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusNoContent) // no body, so the connection is pooled before RoundTrip returns
+	}))
+	t.Cleanup(fixture.Close)
+	var pooled atomic.Int32
+	trace := &httptrace.ClientTrace{PutIdleConn: func(err error) {
+		if err == nil {
+			pooled.Add(1)
+			http.DefaultTransport.(*http.Transport).CloseIdleConnections()
+		}
+	}}
+	ctx := httptrace.WithClientTrace(t.Context(), trace)
+	// The original base is rewritten to the fixture server, and the client
+	// refuses any other host, so no request can leave the machine.
+	client := testutil.NewFixtureClient("https://services.nvd.nist.gov", fixture)
+
+	const n = 500
+	for i := range n {
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://services.nvd.nist.gov/x", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp, err := client.Do(req)
+		if err != nil {
+			t.Fatalf("round trip %d of %d: %v", i+1, n, err)
+		}
+		_ = resp.Body.Close()
+		// A response with a body is pooled only after RoundTrip returns, so the
+		// close would no longer land in the gap: the fixture must stay bodyless.
+		if resp.StatusCode != http.StatusNoContent || resp.ContentLength != 0 {
+			t.Fatalf("round trip %d of %d: status %d, Content-Length %d; want 204 with no body from the fixture", i+1, n, resp.StatusCode, resp.ContentLength)
+		}
+	}
+	// The hook must have run, or the test proved nothing about the gap.
+	if got := pooled.Load(); got == 0 {
+		t.Fatalf("PutIdleConn reported no pooled connection in %d round trips; the close never ran in the gap", n)
 	}
 }

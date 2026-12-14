@@ -306,7 +306,7 @@ Errors with no problem type:
 
 | Status | Meaning | What to do |
 |---|---|---|
-| 400 | A malformed query string (a semicolon separator, a bad percent escape), a credential in the URL, a path ID that is not a UUID, a body that is not valid JSON, an invalid filter, order, expand or limit value on the alert-event list, an invalid status filter on the alert-rule list, an invalid `item_type` on the item list. | Fix the request. |
+| 400 | A malformed query string (a semicolon separator, a bad percent escape), a null byte in the path or the query, a credential in the URL, a path ID that is not a UUID, a body that is not valid JSON, an invalid filter, order, expand or limit value on the alert-event list, an invalid status filter on the alert-rule list, an invalid `item_type` on the item list. | Fix the request. |
 | 401 | No credential, or one the server does not accept: an unknown, revoked or expired key, or a disabled creator. | Do not retry with the same key. Tell the operator. |
 | 403 | The effective role is below the operation's `x-min-role`, the key belongs to another org, or the creator is not an active member of the org. | Do not retry unchanged. Call `whoami` to read the current role. |
 | 404 | The resource does not exist in the org, or has been deleted. | Do not retry. |

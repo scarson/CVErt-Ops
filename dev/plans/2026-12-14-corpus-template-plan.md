@@ -105,21 +105,22 @@ notes and commit messages.
      in the Deviations / Discoveries subsections below it — never above the table. -->
 
 **Plan review:** ✅ COMPLETED 2026-12-14 — 3 rounds, terminating round independent (Astra, gpt-6.3-astra, `codex-collab` session `cvert-testaudit-infra` turn 8: "executable as written"; its two wording corrections applied)
-**Overall:** Phase 0 done (baseline below). Branch `claude/test-audit-corpus-template` cut from `origin/dev` at `49caa068` (after PR #353, unit 1, merged). Review round 1 (Astra, `codex-collab` session `cvert-testaudit-infra` turn 6, 2026-12-14) returned 11 findings, all applied in `9e95b06b`. Round 2 (turn 7) resolved 7 of them and left 7 small corrections (EPSS count semantics, a negative validator test, panic and closed-pool tests, the catalog check on empty tables, the query for tables with no normalized column, timing wording, the subtest barrier), all applied in `6b66f3c5`; round 3 (turn 8) resolved them.
+**Overall:** All six phases committed on the feature branch; PR to `dev` open (see table). After-run: 61 cases pass, only additions against the baseline. Branch `claude/test-audit-corpus-template` cut from `origin/dev` at `49caa068` (after PR #353, unit 1, merged). Review round 1 (Astra, `codex-collab` session `cvert-testaudit-infra` turn 6, 2026-12-14) returned 11 findings, all applied in `9e95b06b`. Round 2 (turn 7) resolved 7 of them and left 7 small corrections (EPSS count semantics, a negative validator test, panic and closed-pool tests, the catalog check on empty tables, the query for tables with no normalized column, timing wording, the subtest barrier), all applied in `6b66f3c5`; round 3 (turn 8) resolved them.
 
 All phases ship in one PR. A phase's banner records its commit on the feature branch when the phase is committed (🚧 with the SHA); it becomes ✅ SHIPPED, with the merge SHA, when the PR merges. The contract's "reachable on the default branch" check applies from that point.
 
 | Phase | Status | Ship SHA(s) | Notes |
 |---|---|---|---|
 | 0 — Baseline | ✅ Done (no commit) | — | 29 cases pass at `49caa068` code; `TestSeedCorpus` 25.37 s; log `20261214T082742Z-infra-u3-before.jsonl` |
-| 1 — Strict, error-returning seed | 🚧 In progress | — | branch `claude/test-audit-corpus-template` |
-| 2 — Clone helper shared by both constructors | ⬜ Not started | — | — |
-| 3 — Corpus template lifecycle | ⬜ Not started | — | — |
-| 4 — Proof against the real corpus | ⬜ Not started | — | — |
-| 5 — Documentation and PR | ⬜ Not started | — | — |
+| 1 — Strict, error-returning seed | 🚧 Committed, PR open | `bec05df0` | 8 testutil + 3 merge cases pass |
+| 2 — Clone helper shared by both constructors | 🚧 Committed, PR open | `ce3f5c2b` | 4 cases pass |
+| 3 — Corpus template lifecycle | 🚧 Committed, PR open | `b37b04fd` | 26 cases pass; 2 break tests red |
+| 4 — Proof against the real corpus | 🚧 Committed, PR open | `6afdd91e`, `580b9334` | equivalence break test red |
+| 5 — Documentation and PR | 🚧 Committed, PR open | `7e452615` | after-run 61 cases; lint 0 issues |
 
 ### Deviations
-- _None yet._
+- Task 3.1: the concurrent first-use test has no start channel; its eight parallel subtests already start together when the group function returns (see the task's note).
+- Task 3.1: `cloneDB` and the seeding pool open pools through a new `openPool` helper in `postgres.go`, and the app-role login became two constants, so the two pool configurations are not duplicated.
 
 ### Discoveries
 - _None yet._
@@ -184,7 +185,7 @@ No commit.
 
 ## Phase 1 — Strict, error-returning seed
 
-**Execution Status:** 🚧 IN PROGRESS — claimed 2026-12-14T08:31Z (branch `claude/test-audit-corpus-template`; tests written, red run BUILD_FAIL `20261214T082908Z-infra-u3-p1-red.jsonl`)
+**Execution Status:** 🚧 COMMITTED at `bec05df0` on 2026-12-14 (branch `claude/test-audit-corpus-template`, PR open); becomes ✅ SHIPPED with the merge SHA
 
 Today `SeedCorpus` calls `t.Fatalf` inside each fetcher, registers each fixture server with `t.Cleanup`, skips a feed that returns no patches with a log line (`seedcorpus.go`, the loop in `SeedCorpus`), skips a missing EPSS fixture and only `t.Error`s on a nil EPSS cursor (`seedcorpus.go:378-381,397-399`). A seed that runs inside a `sync.Once` cannot use `t`. This phase makes one strict core that returns an error; `SeedCorpus` and `GoldenPatch`/`GoldenAdvisory` wrap it.
 
@@ -253,7 +254,7 @@ findings.
 
 ## Phase 2 — Clone helper shared by both constructors
 
-**Execution Status:** ⬜ NOT STARTED
+**Execution Status:** 🚧 COMMITTED at `ce3f5c2b` on 2026-12-14 (PR open)
 
 ### Task 2.1: Extract `sharedCluster` and `cloneDB`
 
@@ -281,7 +282,7 @@ Run `TestNewTestDB_IsolatedDatabasesShareOneCluster`, `TestNewTestDB_DropsDataba
 
 ## Phase 3 — Corpus template lifecycle
 
-**Execution Status:** ⬜ NOT STARTED
+**Execution Status:** 🚧 COMMITTED at `b37b04fd` on 2026-12-14 (PR open)
 
 ### Task 3.1: `corpusTemplate`, `NewCorpusDB`, and their lifecycle tests
 
@@ -362,7 +363,7 @@ func (ct *corpusTemplate) prepare(ctx context.Context, c *cluster) error {
 
 Tests (each calls `t.Parallel()`; the first five build their own `corpusTemplate` named `"corpus_test_" + <8 random bytes hex>` with a fake seed and `validate` returning nil, and register a cleanup after `sharedCluster(t)` that calls `dropTemplate(context.Background(), shared.admin, name)` and reports its error with `t.Errorf`; a fake seed counts its own calls in a closure variable, an `atomic.Int32`):
 
-- `TestCorpusTemplate_ConcurrentFirstUseSeedsOnceAndClones`: fake seed `CREATE TABLE corpus_marker (x int); INSERT INTO corpus_marker VALUES (1)` through `s.DB()`. A grouping `t.Run("group", ...)` registers eight parallel subtests, then closes the start channel before its function returns; each subtest calls `t.Parallel()`, waits on the channel, calls `cloneFromTemplate(t, ct)`, checks `current_database()` and one `corpus_marker` row, and writes the name into its own slot of a fixed-length `names [8]string`. Nothing waits for the children to signal readiness: Go runs parallel subtests only after their parent's function returns, and `-parallel` may be below eight (`testing.go:1958-1960,2140-2145` in the Go source). After the group returns, the seed ran once, the eight names are distinct, and a ninth `cloneFromTemplate` still succeeds (the first clones' cleanups ran).
+- `TestCorpusTemplate_ConcurrentFirstUseSeedsOnceAndClones`: fake seed `CREATE TABLE corpus_marker (x int); INSERT INTO corpus_marker VALUES (1)` through `s.DB()`. A grouping `t.Run("group", ...)` registers eight parallel subtests, then closes the start channel before its function returns; each subtest calls `t.Parallel()`, waits on the channel, (**Deviation:** implemented without the channel: the testing package already starts the parallel subtests together when the group function returns, so the channel added nothing.) calls `cloneFromTemplate(t, ct)`, checks `current_database()` and one `corpus_marker` row, and writes the name into its own slot of a fixed-length `names [8]string`. Nothing waits for the children to signal readiness: Go runs parallel subtests only after their parent's function returns, and `-parallel` may be below eight (`testing.go:1958-1960,2140-2145` in the Go source). After the group returns, the seed ran once, the eight names are distinct, and a ninth `cloneFromTemplate` still succeeds (the first clones' cleanups ran).
 - `TestCorpusTemplate_FailedSeedFailsEveryCallerAndLeavesNothing`: fake seed inserts the marker row, then returns a sentinel error. Eight concurrent `ct.prepare(ctx, c)` calls all return an error that `errors.Is` the sentinel; a ninth call returns it too and the seed ran once; `pg_database` has no row for the name. A variant with `validate` returning a sentinel (seed succeeded) behaves the same.
 - `TestCorpusTemplate_InterruptedPrepareLeavesNothing`: the fake seed keeps `s.DB()` and `s.Pool()` in closure variables, then panics with a sentinel value. The test calls `ct.prepare` in a function that recovers, and requires the recovered value to be that sentinel. A second `prepare` returns an error that `errors.Is` `errPrepareInterrupted`; the seed ran once; the kept handles are closed (as in the next test); `pg_database` has no row for the name.
 - `TestCorpusTemplate_ClosesSeedingHandles`: the fake seed keeps `s.DB()` and `s.Pool()` in closure variables. After a successful `prepare`, `Ping` on the `*sql.DB` returns an error whose text is `sql: database is closed`, and `Acquire` on the pool returns an error whose text is exactly `closed pool` (`puddle.ErrClosedPool`, `github.com/jackc/puddle/v2@v2.2.2/pool.go:23,371`, returned unwrapped by `pgxpool/pool.go:614-617`; compared by text because importing `puddle` would make it a direct dependency in `go.mod`, a file outside this unit); the same after a failed seed (a second template).
@@ -387,7 +388,7 @@ material findings.
 
 ## Phase 4 — Proof against the real corpus
 
-**Execution Status:** ⬜ NOT STARTED
+**Execution Status:** 🚧 COMMITTED at `6afdd91e` (Task 4.1) and `580b9334` (Task 4.2) on 2026-12-14 (PR open)
 
 Both tasks write `internal/testutil/corpus_test.go` (new, `package testutil_test`); run them one after the other.
 
@@ -432,7 +433,7 @@ rounds only while the previous round produced material findings.
 
 ## Phase 5 — Documentation and PR
 
-**Execution Status:** ⬜ NOT STARTED
+**Execution Status:** 🚧 COMMITTED at `7e452615` on 2026-12-14 (PR open; after-run log `20261214T084902Z-infra-u3-after.jsonl`)
 
 ### Task 5.1: Cost line in testing-pitfalls
 

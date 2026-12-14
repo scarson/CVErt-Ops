@@ -115,8 +115,8 @@ notes and commit messages.
 | 1 — Migration | ✅ Shipped 2026-12-14 | `8c55d7e2` (log `7207ca2a`) | — |
 | 2 — Snapshot type in the store | ✅ Shipped 2026-12-14 | `e5845f56` (log `76cf60ce`) | — |
 | 3 — Writers store the payload | ✅ Shipped 2026-12-14 | `89990c1f`, `705820cd`, review fixes `a30f7711` (log `1ce16c04`) | — |
-| 4 — Supersession | 🚧 In progress (claimed 2026-12-14T08:42Z, branch `claude/alert-fanout-impl-7f13e9`) | — | — |
-| 5 — `FanOutAlertEvent` | ⬜ Not started | — | — |
+| 4 — Supersession | ✅ Shipped 2026-12-14 | `0eb7804c`, review fixes `1a2395e3` (log `c81a3030`) | scenario 6(a) deviation, see Deviations |
+| 5 — `FanOutAlertEvent` | 🚧 In progress (claimed 2026-12-14T09:08Z, branch `claude/alert-fanout-impl-7f13e9`) | — | — |
 | 6 — Retention keeps owed events | ⬜ Not started | — | — |
 | 7 — Merge rename | ⬜ Not started | — | — |
 | 8 — Fan-out and recovery claim the payload | ⬜ Not started | — | — |
@@ -317,7 +317,7 @@ Commits: `feat(store): record alert events with their fan-out payload`, and `fea
 
 ## Phase 4 — Supersession
 
-**Execution Status:** 🚧 IN PROGRESS — claimed 2026-12-14T08:42Z, branch `claude/alert-fanout-impl-7f13e9`
+**Execution Status:** ✅ SHIPPED 2026-12-14 — `0eb7804c`, `1a2395e3`
 
 ### Task 4: a fire at the CVE's current hash retires older owed payloads
 
@@ -439,7 +439,7 @@ Commit: `feat(store): a fire at the current hash retires superseded fan-out payl
 
 ## Phase 5 — `FanOutAlertEvent`
 
-**Execution Status:** ⬜ NOT STARTED
+**Execution Status:** 🚧 IN PROGRESS — claimed 2026-12-14T09:08Z, branch `claude/alert-fanout-impl-7f13e9`
 
 ### Task 5: claim a payload and write every channel's delivery in one transaction
 

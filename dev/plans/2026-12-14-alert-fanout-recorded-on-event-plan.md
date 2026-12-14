@@ -118,13 +118,14 @@ notes and commit messages.
 | 4 — Supersession | ✅ Shipped 2026-12-14 | `0eb7804c`, review fixes `1a2395e3` (log `c81a3030`) | scenario 6(a) deviation, see Deviations |
 | 5 — `FanOutAlertEvent` | ✅ Shipped 2026-12-14 | `588f8d99`, review fixes `be89360c` (log `bcc02caf`) | — |
 | 6 — Retention keeps owed events | ✅ Shipped 2026-12-14 | `36c9c1c8` (log `e2d274f4`) | — |
-| 7 — Merge rename | 🚧 In progress (claimed 2026-12-14T09:39Z, branch `claude/alert-fanout-impl-7f13e9`) | — | — |
-| 8 — Fan-out and recovery claim the payload | ⬜ Not started | — | — |
+| 7 — Merge rename | ✅ Shipped 2026-12-14 | `3f096434`, review fixes `5d9f25f9` (log `dfb23402`) | added tests, see Deviations |
+| 8 — Fan-out and recovery claim the payload | 🚧 In progress (claimed 2026-12-14T10:07Z, branch `claude/alert-fanout-impl-7f13e9`) | — | — |
 | 9 — Recovery traversal | ⬜ Not started | — | — |
 | 10 — Docs | ⬜ Not started | — | — |
 
 ### Deviations
 - Task 4, scenario 6(a): its second mutation also fails the P_A assertion, so "fails only the P_M assertion" was dropped (coordinator's decision, 2026-12-14). Detail at the flag in Task 4, scenario 6(a).
+- Task 7: tests added beyond the plan, on the coordinator's instruction, to cover every rename case the design names: a moved event whose payload is already null, a resolved source with a leftover payload moving onto no canonical event (rewritten) and onto an open other-hash event (retired), and the same-hash collision under an EPSS-only rule (`TestLateBinding_ResolvedSourceLeftoverMoves`, `TestLateBinding_SameHashCollisionEPSSOnlyRuleLeavesNothingOwed`, `internal/alert/late_binding_test.go`).
 
 ### Discoveries
 - _None yet._
@@ -556,7 +557,7 @@ Commit: `feat(store): retention keeps open alert events whose fan-out is owed`.
 
 ## Phase 7 — Merge rename
 
-**Execution Status:** 🚧 IN PROGRESS — claimed 2026-12-14T09:39Z, branch `claude/alert-fanout-impl-7f13e9`
+**Execution Status:** ✅ SHIPPED 2026-12-14 — `3f096434`, `5d9f25f9`
 
 ### Task 7: the rename retires or rewrites payloads
 
@@ -637,7 +638,7 @@ Commit: `feat(merge): a CVE rename retires or rewrites alert fan-out payloads`.
 
 ## Phase 8 — Fan-out and recovery claim the payload
 
-**Execution Status:** ⬜ NOT STARTED
+**Execution Status:** 🚧 IN PROGRESS — claimed 2026-12-14T10:07Z, branch `claude/alert-fanout-impl-7f13e9`
 
 ### Task 8: `Fanout` and `RecoverFanout` call `FanOutAlertEvent`, and recovery scans owed payloads
 

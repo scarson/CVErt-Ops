@@ -1189,19 +1189,140 @@ func TestCheckImpossibleCountsAndFlagsAreUnanswered(t *testing.T) {
 			r["status"], r["advisories_truncated"] = "not_affected", true
 			counts(r)["not_affected"] = 1
 		},
+		"not_affected with reason distro_package_not_found": func(r map[string]any) {
+			r["status"], r["reason"] = "not_affected", "distro_package_not_found"
+			counts(r)["not_affected"] = 1
+		},
+		"cannot_evaluate distro_package_not_found with an advisory counted": func(r map[string]any) {
+			r["status"], r["reason"] = "cannot_evaluate", "distro_package_not_found"
+			counts(r)["retracted"] = 1
+		},
+		"not_affected with reason distro_lists_fixes_only": func(r map[string]any) {
+			r["status"], r["reason"] = "not_affected", "distro_lists_fixes_only"
+			counts(r)["not_affected"] = 1
+		},
+		"affected item below its listed advisory's tier": func(r map[string]any) {
+			r["status"], r["priority"], r["advisories"] = "affected", "other", []any{listedCVE("CVE-2026-000002", "kev")}
+			counts(r)["affected"] = 1
+		},
+		"affected item above every affected advisory, all listed": func(r map[string]any) {
+			r["status"], r["priority"], r["advisories"] = "affected", "kev", []any{listedCVE("CVE-2026-000002", "other")}
+			counts(r)["affected"] = 1
+		},
+		"listed cannot_evaluate advisory with a fix": func(r map[string]any) {
+			adv := listedCannot("CVE-2026-000002", "invalid_range")
+			adv["fixed_version"], adv["fix_major"] = "2.0", "different"
+			r["status"], r["advisories"] = "unresolved", []any{adv}
+			counts(r)["cannot_evaluate"] = 1
+			counts(r)["cannot_evaluate_by_reason"] = map[string]any{"invalid_range": 1}
+		},
+		"listed cannot_evaluate advisory with no reason": func(r map[string]any) {
+			r["status"], r["advisories"] = "unresolved", []any{listedCannot("CVE-2026-000002", nil)}
+			counts(r)["cannot_evaluate"] = 1
+			counts(r)["cannot_evaluate_by_reason"] = map[string]any{"invalid_range": 1}
+		},
+		"not_affected with reason distro_stream_incomplete": func(r map[string]any) {
+			r["status"], r["reason"] = "not_affected", "distro_stream_incomplete"
+			counts(r)["not_affected"] = 1
+		},
+		"no_advisory_found with reason too_many_candidates": func(r map[string]any) {
+			r["reason"] = "too_many_candidates"
+		},
+		"unresolved with an affected count and a listed affected advisory": func(r map[string]any) {
+			r["status"], r["advisories"] = "unresolved", []any{listedCVE("CVE-2026-000002", "kev")}
+			counts(r)["affected"] = 1
+		},
+		"an item tier above every listed one, the listing cut": func(r map[string]any) {
+			r["status"], r["priority"], r["advisories_truncated"] = "affected", "kev", true
+			r["advisories"] = []any{listedCVE("CVE-2026-000002", "other")}
+			counts(r)["affected"] = 101
+		},
+		"distro_package_not_found with a count on a status the client does not know": func(r map[string]any) {
+			r["status"], r["reason"] = "future_status", "distro_package_not_found"
+			counts(r)["retracted"] = 1
+		},
+		"listed cannot_evaluate advisory whose reason has no count": func(r map[string]any) {
+			r["status"], r["advisories"] = "unresolved", []any{listedCannot("CVE-2026-000002", "too_many_ranges")}
+			counts(r)["cannot_evaluate"] = 1
+			counts(r)["cannot_evaluate_by_reason"] = map[string]any{"invalid_range": 1}
+		},
+		"fixes-only distribution cleared without a reason": func(r map[string]any) {
+			r["status"] = "not_affected"
+			r["component"] = map[string]any{"kind": "package", "ecosystem": "Alpine:v3.22", "name": "openssl", "version": "3.3.2-r0"}
+			counts(r)["not_affected"] = 1
+		},
+		"Ubuntu sub-stream cleared without a reason": func(r map[string]any) {
+			r["status"] = "not_affected"
+			r["component"] = map[string]any{"kind": "package", "ecosystem": "Ubuntu:Pro:FIPS-updates:22.04:LTS", "name": "openssl", "version": "3.0.2-0ubuntu1.10+Fips1"}
+			counts(r)["not_affected"] = 1
+		},
+		"affected KEV advisory and item both ranked other": func(r map[string]any) {
+			a := listedCVE("CVE-2026-000002", "other")
+			a["in_cisa_kev"] = true
+			r["status"], r["priority"] = "affected", "other"
+			r["advisories"] = []any{a}
+			counts(r)["affected"] = 1
+		},
+		"unresolved with a too_many_ranges count": func(r map[string]any) {
+			r["status"], r["advisories"] = "unresolved", []any{listedCannot("CVE-2026-000002", "too_many_ranges")}
+			counts(r)["cannot_evaluate"] = 1
+			counts(r)["cannot_evaluate_by_reason"] = map[string]any{"too_many_ranges": 1}
+		},
 	}
 	for name, change := range cases {
 		run, err := checkWithResult(t, change)
 		wantItemOneUnanswered(t, name, run, err)
 	}
 
-	run, err := checkWithResult(t, func(r map[string]any) {
-		r["status"] = "unresolved"
-		counts(r)["cannot_evaluate"] = 3
-		counts(r)["cannot_evaluate_by_reason"] = map[string]any{"invalid_range": 2, "commit_ranges_only": 1}
-	})
-	if err != nil || len(run.Results) != 2 {
-		t.Fatalf("reason counts that sum to cannot_evaluate: err %v, %d answered; want both answered", err, len(run.Results))
+	for name, change := range map[string]func(r map[string]any){
+		"reason counts that sum to cannot_evaluate": func(r map[string]any) {
+			r["status"] = "unresolved"
+			counts(r)["cannot_evaluate"] = 3
+			counts(r)["cannot_evaluate_by_reason"] = map[string]any{"invalid_range": 2, "commit_ranges_only": 1}
+		},
+		"a distro package with no advisory record": func(r map[string]any) {
+			r["status"], r["reason"] = "cannot_evaluate", "distro_package_not_found"
+		},
+		"a fixes-only distribution with records not affected": func(r map[string]any) {
+			r["status"], r["reason"] = "unresolved", "distro_lists_fixes_only"
+			counts(r)["not_affected"] = 1
+		},
+		"a truncated listing whose highest tier is the item's": func(r map[string]any) {
+			r["status"], r["priority"], r["advisories_truncated"] = "affected", "kev", true
+			r["advisories"] = []any{listedCVE("CVE-2026-000002", "kev"), listedCVE("CVE-2026-000003", "other")}
+			counts(r)["affected"] = 3
+		},
+		"distro_package_not_found with no count on a status the client does not know": func(r map[string]any) {
+			r["status"], r["reason"] = "future_status", "distro_package_not_found"
+		},
+		"an item tier equal to the highest listed": func(r map[string]any) {
+			r["status"], r["priority"] = "affected", "kev"
+			r["advisories"] = []any{listedCVE("CVE-2026-000002", "kev"), listedCVE("CVE-2026-000003", "other")}
+			counts(r)["affected"] = 2
+		},
+		"an item tier the client does not know": func(r map[string]any) {
+			r["status"], r["priority"], r["advisories"] = "affected", "future_tier", []any{listedCVE("CVE-2026-000002", "kev")}
+			counts(r)["affected"] = 1
+		},
+		"a listed tier the client does not know": func(r map[string]any) {
+			r["status"], r["priority"], r["advisories"] = "affected", "other", []any{listedCVE("CVE-2026-000002", "future_tier")}
+			counts(r)["affected"] = 1
+		},
+		"cannot_evaluate with a too_many_ranges count": func(r map[string]any) {
+			r["status"], r["reason"], r["advisories"] = "cannot_evaluate", "too_many_ranges", []any{listedCannot("CVE-2026-000002", "too_many_ranges")}
+			counts(r)["cannot_evaluate"] = 1
+			counts(r)["cannot_evaluate_by_reason"] = map[string]any{"too_many_ranges": 1}
+		},
+		"affected with a too_many_ranges count": func(r map[string]any) {
+			r["status"], r["priority"] = "affected", "other"
+			r["advisories"] = []any{listedCVE("CVE-2026-000002", "other"), listedCannot("CVE-2026-000003", "too_many_ranges")}
+			counts(r)["affected"], counts(r)["cannot_evaluate"] = 1, 1
+			counts(r)["cannot_evaluate_by_reason"] = map[string]any{"too_many_ranges": 1}
+		},
+	} {
+		if run, err := checkWithResult(t, change); err != nil || len(run.Results) != 2 {
+			t.Errorf("%s: err %v, %d answered; want both answered", name, err, len(run.Results))
+		}
 	}
 }
 

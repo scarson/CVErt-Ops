@@ -111,7 +111,7 @@ The phase ships in one PR; its banner becomes ✅ SHIPPED, with the merge SHA, w
 
 | Phase | Status | Ship SHA(s) | Notes |
 |---|---|---|---|
-| 1 — Options and the Google preset | ⬜ Not started | — | — |
+| 1 — Options and the Google preset | 🚧 Committed, PR open | `5249bde1` | 6 tests green; 6 break tests red; after-run 83 cases, only additions |
 
 ### Deviations
 - _None yet._
@@ -146,7 +146,7 @@ Do NOT: change `internal/api` (the api session adopts); change any default of `N
 
 ## Phase 1 — Options and the Google preset
 
-**Execution Status:** ⬜ NOT STARTED
+**Execution Status:** 🚧 COMMITTED at `5249bde1` on 2026-12-14 (PR open)
 
 ### Task 1.1: Options, preset, tests
 

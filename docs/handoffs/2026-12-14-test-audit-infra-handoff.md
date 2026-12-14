@@ -24,7 +24,7 @@
 
 ## In flight
 
-- **Unit 3 plan review** (Astra turn 6). Next: read the reply, apply valid findings to the plan, flip its **Plan review** line (✅ COMPLETED or ⚠️, with rounds and date), commit. Campaign cap: at most 3 Astra rounds per PR or plan; a round counts only if Codex ended with STATUS OK and gave findings.
+- **Unit 3 plan review.** Update observed 2026-12-14 08:35Z: round 1 (Astra turn 6) returned 11 findings, all applied to the plan in commit "docs(plan): apply review round 1 to the corpus template plan" on `claude/test-audit-corpus-template`. Round 2 (turn 7, brief `C:\Users\Sam\.local\state\cvert-test-audit\2026-12-14\codex\infra-turn-007.md`) was running, reply at `C:/Users/Sam/.local/state/codex-collab/cvert-testaudit-infra/turn-007.reply.md`. Next: read it, apply valid findings, flip the plan's **Plan review** line (✅ COMPLETED or ⚠️, with rounds and date), commit, then execute. Campaign cap: at most 3 Astra rounds per plan or PR; one round remains for the plan.
 
 ## Ready to dispatch (the orchestrator's decision D8 in `dev/test-suite-audits/2026-12-14/DECISIONS.md`, received 08:25Z)
 
@@ -115,16 +115,16 @@
    repo   C:\Users\Sam\Code\CVErt-Ops\.claude\worktrees\test-audit-infra-e3d524 (clone https://github.com/scarson/CVErt-Ops)  branch claude/test-audit-corpus-template  base origin/dev 49caa068  — only docs commits on top (the plan and this handoff), pushed
    PR     339, 346, 353 in scarson/CVErt-Ops  — all merged to dev (353 at 08:13:50Z)
    PR     none open by this session for unit 3  — none existed
-   job    Astra review, codex-collab session cvert-testaudit-infra turn 6  — running since 08:13:22Z; reply file C:/Users/Sam/.local/state/codex-collab/cvert-testaudit-infra/turn-006.reply.md
+   job    Astra plan review round 2, codex-collab session cvert-testaudit-infra turn 7  — running at 08:35Z (round 1, turn 6, done and applied); reply file C:/Users/Sam/.local/state/codex-collab/cvert-testaudit-infra/turn-007.reply.md
    tree   internal/testutil  — no temporary instrumentation present
 
 1. Read docs/handoffs/2026-12-14-test-audit-infra-handoff.md in the worktree,
    then the campaign rules (CAMPAIGN.md, path in the handoff) and
    dev/plans/2026-12-14-corpus-template-plan.md.
-2. If turn 6 ended (codex-collab status --name cvert-testaudit-infra), read its
+2. If turn 7 ended (codex-collab status --name cvert-testaudit-infra), read its
    reply, apply valid findings to the plan, flip the plan's Plan review line,
    and commit. If it is still running, wait; if it died, relaunch the same
-   brief (C:\Users\Sam\.local\state\cvert-test-audit\2026-12-14\codex\infra-turn-006.md).
+   brief (C:\Users\Sam\.local\state\cvert-test-audit\2026-12-14\codex\infra-turn-007.md).
 3. Execute the plan on claude/test-audit-corpus-template (TDD, runner only),
    open the PR to dev, get Astra's review (max 3 rounds), and send the
    orchestrator (session id local_90f959ae-a6bb-4054-ad4f-7a34a90d6e52) one

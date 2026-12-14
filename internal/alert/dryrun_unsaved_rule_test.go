@@ -73,7 +73,7 @@ func TestDryRunRule_UnsavedRuleWritesNoAlertEvents(t *testing.T) {
 		if opts.LookbackDays > 0 && (result.Lookback == nil || result.Lookback.Counts == nil || result.Lookback.Counts.Total == 0) {
 			t.Errorf("DryRunRule(%+v): Lookback = %+v, want matches counted", opts, result.Lookback)
 		} else if opts.LookbackDays > 0 && result.Lookback.Counts.Total != 1 {
-			t.Errorf("DryRunRule(%+v): look-back counted %d matches, want 1 (only %s is in the window)",
+			t.Errorf("DryRunRule(%+v): look-back counted %d matches, want 1 (only %s matches in the window)",
 				opts, result.Lookback.Counts.Total, cveInWindow)
 		}
 

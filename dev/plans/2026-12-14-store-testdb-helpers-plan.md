@@ -104,7 +104,7 @@ notes and commit messages.
 <!-- Plan review and Overall are the only lines above the table. New content goes
      in the Deviations / Discoveries subsections below it — never above the table. -->
 
-**Plan review:** ⬜ NOT RUN
+**Plan review:** ✅ COMPLETED 2026-12-14 — 2 rounds, terminating round independent (Astra, gpt-6.3-astra, `codex-collab` session `cvert-testaudit-infra` turn 22: "executable as written"; its count-wording nit applied)
 **Overall:** Not started. Branch `claude/test-audit-store-helpers` cut from `origin/dev`. Review round 1 (Astra turn 20): 2 blocking (two missing break tests; a delivery fixture that debounced) and 7 smaller findings, all applied in this revision; the membership helper now takes an existing user. Waits behind the FILE_COPY unit, which the orchestrator moved ahead of this one.
 
 The phase ships in one PR; its banner becomes ✅ SHIPPED, with the merge SHA, when the PR merges.
@@ -114,7 +114,7 @@ The phase ships in one PR; its banner becomes ✅ SHIPPED, with the merge SHA, w
 | 1 — Six helpers on TestDB | ⬜ Not started | — | — |
 
 ### Deviations
-- _None yet._
+- Task 1.1 step 1: the store-data session had not answered the signature question (sent 2026-12-14 09:43Z) when execution started at 10:27Z, so the plan's signatures are built; it may still ask for changes in review.
 
 ### Discoveries
 - _None yet._
@@ -159,7 +159,7 @@ Do NOT: change or delete the package-local copies (`internal/store`, `internal/n
 | Helper | Moved from | Body |
 |---|---|---|
 | `MustIngest(t, ctx, patch feed.CanonicalPatch, source string)` | `internal/merge/range_data_integration_test.go:15` (`mustIngest`); also the patterns at `internal/store/check_test.go:32-37` (arguments in the other order) and `internal/store/fix_status_test.go:20-25` | `merge.Ingest(ctx, tdb.Store, patch, source)`; fail with the CVE ID, the source and `patch.SourceID` (fix_status's extra diagnostic, which tells one of a CVE's several advisories from another) |
-| `MustCreateOrgMember(t, ctx, orgID, userID uuid.UUID, role string)` | the 244 `CreateOrgMember` calls that check the error by hand (INFRA-8); `internal/store/scim_roles_test.go:50` (`mustCreateOrgMemberUser`) becomes `MustCreateUser` plus this | `CreateOrgMember(ctx, orgID, userID, role)`; fail with the org, the user and the role. Membership only: it takes an existing user, so the same-user fixtures (`internal/store/org_test.go:122-124`, `internal/store/org_member_removal_test.go:117-130`) and the api login helper, which needs a password user (`internal/api/apikeys_test.go:670-679`), can use it |
+| `MustCreateOrgMember(t, ctx, orgID, userID uuid.UUID, role string)` | existing `CreateOrgMember` setup calls, including discarded and manually checked errors (INFRA-8; 127 in `internal/api` and 121 in `internal/store` tests at `eedb40e8`, 6 and 35 of them `_ =`); `internal/store/scim_roles_test.go:50` (`mustCreateOrgMemberUser`) becomes `MustCreateUser` plus this | `CreateOrgMember(ctx, orgID, userID, role)`; fail with the org, the user and the role. Membership only: it takes an existing user, so the same-user fixtures (`internal/store/org_test.go:122-124`, `internal/store/org_member_removal_test.go:117-130`) and the api login helper, which needs a password user (`internal/api/apikeys_test.go:670-679`), can use it |
 | `MustCreateAlertRule(t, ctx, orgID uuid.UUID, name string) *store.AlertRuleRow` | `internal/store/alert_rule_test.go:21` and `internal/notify/testhelpers_test.go:17` (byte-identical) | `CreateAlertRule` with logic `and`, one `severity eq critical` condition, status `draft` |
 | `SetOrgSuspended(t, ctx, orgID uuid.UUID, suspended bool)` | `internal/store/alert_event_suspension_test.go:19`; raw-SQL copies at `internal/notify/org_suspension_test.go:23` and `internal/alert/org_suspension_test.go:27-36` | `AdminPatchOrg(ctx, orgID, store.AdminPatchOrgParams{Suspend: &suspended})` (the production path, which keeps an existing suspension timestamp and skips deleted orgs, `internal/store/admin_org.go:106-120`; INFRA-7) |
 | `CountPendingDeliveries(t, ctx, ruleID, channelID uuid.UUID) int` | `internal/store/notification_delivery_test.go:39` and `internal/notify/dispatcher_test.go:16` (byte-identical) | `SELECT COUNT(*) FROM notification_deliveries WHERE rule_id=$1 AND channel_id=$2 AND status='pending'` through `tdb.DB()` |

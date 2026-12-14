@@ -16,8 +16,11 @@ What the REST operations answer, and what each key may call, is in the agent gui
 | `cvert cves sources <id>` | `GET /cves/{id}/sources` |
 | `cvert cves fix-status <id>` | `GET /cves/{id}/fix-status` |
 | `cvert check [FILE\|-]` | `GET /whoami`, then `POST /orgs/{org}/check` in batches |
+| `cvert events list [flags]` | `GET /whoami`, then `GET /orgs/{org}/alert-events?order=asc&expand=cve,rule` (with `--newest`, the default order) |
+| `cvert watchlists list [flags]` | `GET /whoami`, then `GET /orgs/{org}/watchlists` |
+| `cvert watchlists items list <watchlist-id> [flags]` | `GET /whoami`, then `GET /orgs/{org}/watchlists/{id}/items` |
 
-Still to come, and not present in this build: `events list`, `rules list`, `rules validate`, `rules dry-run`, the `watchlists` commands, `check --input trivy`, and `cvert mcp`, the stdio MCP server. The design that lists them is `dev/plans/2026-11-13-api-client-cli-and-mcp-server-design.md` (section 5: commands, output, exit codes, retries); its decisions and the order of delivery are in `dev/plans/2026-12-14-agent-access-decisions-and-delivery-plan.md`.
+Still to come, and not present in this build: the watchlist writes (`watchlists items add`, `remove` and `replace`), `rules list`, `rules validate`, `rules dry-run`, `check --input trivy`, and `cvert mcp`, the stdio MCP server. The design that lists them is `dev/plans/2026-11-13-api-client-cli-and-mcp-server-design.md` (section 5: commands, output, exit codes, retries); its decisions and the order of delivery are in `dev/plans/2026-12-14-agent-access-decisions-and-delivery-plan.md`.
 
 ## Installation
 
@@ -47,21 +50,24 @@ docker run --rm --entrypoint /cvert \
 | API key | `CVERT_API_KEY`, or `CVERT_API_KEY_FILE` naming a file that holds it | Exactly one of the two. A file's content is trimmed of surrounding whitespace. The key must be `cvo_` and 64 lower-case hex characters. No flag takes the key, so it never appears in a command line or shell history. A diagnostic about either setting, a malformed key included, names the variable the key came from and never its value, the file's path or the file's content. |
 | Private CA | `CVERT_CA_FILE` | Optional. A PEM file whose certificates are trusted in addition to the system roots, for a server behind a proxy with a certificate from a private CA. |
 
-Every configuration error exits 2 and sends nothing. The `cves` commands need no org. `check` asks `whoami` once for the key's org, and needs a key that belongs to one.
+Every configuration error exits 2 and sends nothing. The `cves` commands need no org. `check`, `events list` and the `watchlists` commands ask `whoami` once for the key's org, and need a key that belongs to one; every flag and ID is checked before that request.
 
 The client sends the key as `Authorization: Bearer`, keeps no cookies, follows no redirect (a redirect is an error), and sends `User-Agent: cvert/<version>`. Each request has 60 seconds. It never logs a request body or the key, and it never writes the key to stdout or stderr: if any text it is about to write holds the value of `CVERT_API_KEY`, the value of `CVERT_API_KEY_FILE` or the content of that file (each as given, trimmed, and line by line trimmed, each form when it is at least 8 bytes long, whether or not it is a valid key), that text is withheld, a fixed message says so, and the command exits 1 whatever its exit code would have been. The check finds these values written literally, as Go's `%q` quoting prints them, and, on stdout, in a JSON string with escapes; other encodings of the key, such as base64, are not detected.
 
 ## Output
 
-`--output json`, the default, prints the server's response body unchanged, followed by a newline, for `whoami` and the `cves` commands; `cves search` prints the server's `{items, next_cursor}` envelope unchanged. `check` prints the merged result of its batches (below).
+`--output json`, the default, prints the server's response body unchanged, followed by a newline, for `whoami` and the `cves` commands; `cves search`, `events list` and the watchlist lists print the server's `{items, next_cursor}` envelope unchanged, except that a first `events list` poll in feed order that matched nothing, which the server answers without a `next_cursor`, is printed with `"next_cursor": null`. `check` prints the merged result of its batches (below).
 
-`--output table` prints fixed columns for a person. It is not a stable interface: scripts use JSON. Every control character in a cell is shown as `?`.
+`--output table` prints fixed columns for a person. It is not a stable interface: scripts use JSON. Every control character in a cell is shown as `?`, and a cell longer than 128 code points is cut to 127 and an ellipsis; JSON values and cursors are never cut.
 
 | Command | Columns |
 |---|---|
 | `cves search` | CVE, severity, CVSS v3, EPSS, KEV, modified |
 | `cves get` | One row per affected range: ecosystem or CPE, package or product, introduced, fixed (the exclusive upper bound), last affected (the inclusive upper bound, a version that is still affected) |
 | `check` | One row per listed advisory: index, component, status, advisory, verdict, priority, fixed version. An answered item that lists no advisory, and an unanswered item, each get a row of their own. |
+| `events list` | Event ID, state (`open` or `closed`, from `last_match_state` alone), CVE, rule name, severity, KEV, first fired. Without the CVE context, severity and KEV show `-` (unknown, not "no"); without the rule context, the rule name shows `-`. |
+| `watchlists list` | Watchlist ID, name, item count, updated |
+| `watchlists items list` | Item ID, type, value (`ecosystem/package` for a package, the normalized CPE, or the CVE ID) |
 
 `whoami`, `cves sources` and `cves fix-status` print JSON whatever `--output` says, with a note on stderr.
 
@@ -71,14 +77,40 @@ Errors go to stderr as one line, `cvert: <message>`, followed for an API error b
 
 Filters mirror the endpoint's: `--q`, `--severity` (repeat it, or separate values with commas), `--date-from`, `--date-to`, `--cwe`, `--ecosystem`, `--package` (needs `--ecosystem`), `--kev`, `--kev-ransomware`, `--kev-added-since`, `--exploit`, `--cvss-min`, `--cvss-max`, `--epss-min`, `--epss-max`, `--limit` (at most 100), `--cursor`. The boolean filters send `true`, or `false` when given as `--kev=false`.
 
-`--cursor` continues from a `next_cursor` printed earlier. `--all` follows `next_cursor` and prints one envelope, `{"items": [...], "next_cursor": ...}`, holding every item and the cursor to continue from. With `--output table`, the table goes to stdout and one note on stderr gives the cursor to continue from, and says when `--all` stopped at its limit with more to read:
+`--cursor` continues from a `next_cursor` printed earlier. `--all` follows `next_cursor` and prints one envelope, `{"items": [...], "next_cursor": ...}`, holding every item and the cursor to continue from. The same `--all` rules apply to every list command (`events list` in feed order adds one, below). With `--output table`, the table goes to stdout and one note on stderr gives the cursor to continue from, and says what stopped `--all` with more to read; the note is written only when the table is delivered, never after a table withheld for holding a key setting's value or one that could not be written:
 
-- It stops after 10,000 items. When more could follow, it adds `"truncated": true`; a walk that ends with no cursor is complete, even at exactly 10,000 items. Each page asks only for what is left of the 10,000, so the printed cursor never skips an item.
-- An empty page ends the walk, and the cursor it carried is printed.
-- When a page fails part-way, the items gathered so far are printed with the last cursor the server gave, and the command exits with that failure's code. A failure of the first page prints nothing to stdout.
-- `--limit` cannot be used with `--all`, which chooses the page size itself.
+- After each page, the walk is complete on an empty page (the cursor it carried is printed) or a page without a cursor. Otherwise it stops with `"truncated": true` after 10,000 items, or once the encoded items it gathered reach 16 MiB (after the page that crosses it, so the output can approach twice that). A walk that ends complete is never marked truncated, even at exactly 10,000 items. Each page asks only for what is left of the 10,000, so the printed cursor never skips an item. A truncated walk exits 0; continue from its cursor.
+- When a page fails part-way, the items gathered so far are printed with the last cursor the server gave, and the command exits with that failure's code; the envelope then has no `truncated` member, which does not mean the walk is complete. A failure of the first page prints nothing to stdout.
+- `--limit` cannot be used with `--all`, which chooses the page size itself (100 for `/cves` and events, 20 for watchlists, 50 for watchlist items).
 
 Results are ordered by modification time, newest first, so a CVE modified while `--all` walks the pages moves above the walk and is missed. A script that needs every change polls with `--date-from` and an overlap.
+
+### `events list`
+
+`events list` reads the org's alert events with the CVE and rule context (`expand=cve,rule`). In feed order, the default, it is a feed: each entry is one event's current state, at the feed position of its latest change (first fire, reopen, resolve, or a move to a new CVE ID), not a history of changes. `--newest` lists newest first fire first, for a person browsing, and pages with `--cursor`; feed order pages with `--after`. The two cursor kinds never mix: `--cursor` in feed order, and `--after` with `--newest` (even empty), are refused with exit 2.
+
+Filters: `--rule` (a rule ID), `--cve` (a CVE or advisory ID, compared exactly), `--open` or `--closed` (not both), `--since` (an RFC 3339 time, compared with `last_fired_at`), and `--limit` (1 to 100, default 100). An empty `--after` starts from the beginning.
+
+To keep a copy of the events in step:
+
+1. Poll without `--after`. Upsert each entry into your copy by event `id`, processing entries in the printed order, so that the last occurrence of an ID decides its state: an event that changes while `--all` walks the pages can appear twice, and every occurrence is printed.
+2. Commit the effects of the page, then store its `next_cursor`. Store it only after the commit, so that a crash does not skip a page.
+3. Poll again with `--after` set to the stored cursor, with the same filters as the poll that produced it.
+4. Read the events again without `--after` from time to time, matching them by `id`: retention deletes events, open or resolved, and a deletion has no feed entry.
+
+Rules:
+
+- A first poll that matched nothing prints `"items": []` and `"next_cursor": null`: poll again later without `--after`. Every poll with a non-empty `--after` prints a `next_cursor`, also when it shows no entry; store that one. The client keeps no cursor file: it prints the cursor and takes it back through `--after`.
+- `--open` hides resolves: a poller that must see an event close does not filter on state. `--since` compares `last_fired_at`, which a resolve does not change, so it can hide a recent resolve.
+- `last_match_state` true means open. Never read an event's state from its rule's deletion or from `suppress_delivery`.
+- Caught up: a successful single feed page shorter than the `--limit` it asked for means caught up, for those filters, when the page was read; a full page means poll again. A successful feed-order `--all` walk ends at the first such short page; without `truncated` it has caught up, and a truncated walk resumes at once from its printed cursor. A non-zero exit never establishes completion, even when the output holds a short page or no `truncated` member.
+- A cursor the server cannot use (400, problem type `urn:cvert:error:invalid_cursor`) exits 8. Start again without `--after` and reconcile your copy by event ID; the client never restarts by itself. Under `--newest`, list again without `--cursor`.
+- A success response larger than the 16 MiB the client reads exits 1. When the failed request asked for more than one event, call again from the same position with the same filters and a smaller `--limit` (during `--all`, retry one page without `--all`). At `--limit 1` it is one event's data: read it through `GET /api/v1/orgs/{org_id}/alert-events?order=asc` with the same `after` and filters, `limit=1` and no `expand` (under `--newest`, with the same `cursor` and the default order), process the event, and only then store a position past it. A response over the limit with an error status exits 1 with no such advice. A literal cursor in this advice is printed only when the output holding it was delivered; otherwise the advice says to resume from your last committed cursor, or from the beginning if you have none.
+- Polling spends the org's rate limit, `whoami` included, and is paced like every org-scoped command (below).
+
+### `watchlists list` and `watchlists items list`
+
+`watchlists list` lists the org's watchlists, and `watchlists items list <watchlist-id>` one watchlist's items, with `--cursor`, `--all` and `--limit` (1 to 20 for watchlists, 1 to 50 for items); `--type package|cpe|cve` lists items of one type. A watchlist ID that is not a UUID, a `--limit` outside the route's bounds, `--limit` with `--all`, and an empty or unknown `--type` exit 2 before any request. A cursor the server cannot use exits 8: list again without `--cursor`.
 
 ## `check`
 
@@ -123,14 +155,14 @@ cvert check inventory.txt | jq -c '.unanswered[] | {index, cause}'
 | Code | Meaning |
 |---:|---|
 | 0 | Success, including a search that found nothing. `check` exits 0 whatever its items' statuses, unless `--fail-on` is given. |
-| 1 | Unexpected failure: a network error, an answer the client cannot decode or that is over its size limit, a redirect; for `check`, an answer the client refused (the merged output is still printed), or `--fail-on` unable to decide an item (its priority is a value the client does not know, or it is affected with no priority, or its status is a value the client does not know and it has no priority). |
+| 1 | Unexpected failure: a network error, an answer the client cannot decode or that is over its size limit (for `events list`, with advice by the request's limit), a redirect, or output withheld because it held a key setting's value; for `check`, an answer the client refused (the merged output is still printed), or `--fail-on` unable to decide an item (its priority is a value the client does not know, or it is affected with no priority, or its status is a value the client does not know and it has no priority). |
 | 2 | Usage, configuration or input error. Nothing was sent. |
 | 3 | Not found: `cves get`, `cves sources` or `cves fix-status` got 404. |
 | 4 | Authentication failed (401): the key is unknown, revoked or expired, or its creator is disabled. |
 | 5 | Permission denied (403): the key's role or scope is too narrow, its creator has left the org, or the org is suspended (reported as suspension). |
 | 6 | Rate limited (429 `rate_limited`), or the check slot busy (503 `check_busy`), and the client stopped retrying: the wait would not fit in `--max-wait`, the attempt count ran out, or a rate limit came with no usable `Retry-After`. |
 | 7 | Server error: any other 5xx. |
-| 8 | Request rejected: any other 4xx. A problem with a status outside 400 to 599 is unclassified and exits 1. |
+| 8 | Request rejected: any other 4xx, a list cursor the server cannot use (`urn:cvert:error:invalid_cursor`) included. A problem with a status outside 400 to 599 is unclassified and exits 1. |
 | 9 | `check`: some items were left unanswered after the splits; the merged output is printed, and stderr counts the unanswered items by cause (a problem's status, type and request ID; any other cause's kind). |
 | 10 | Rule invalid; `rules validate` is not in this build. |
 | 11 | `check --fail-on`: an answered item's priority is that tier or higher; stderr says the tier and how many items reached it. |
@@ -141,4 +173,4 @@ For `check`, an operational failure decides first: a failure that stopped the ru
 
 Requests are sent one after another, never in parallel. On a 429 `rate_limited`, and on a 503 `check_busy` from the check, the client waits for `Retry-After` (plus up to 500 ms for a busy check) and tries again, at most five attempts for one request. `--max-wait` (default `2m`) is the total time one command may spend in those waits, `whoami` and every batch together; it does not bound the command's whole run time. `--max-wait 0` allows only a zero total wait on refusals: a refusal with a positive `Retry-After`, which is what the server sends, is returned at once; a typed 429 (`urn:cvert:error:rate_limited`) with a valid `Retry-After: 0` is still retried, within the attempt bound; and a busy check's jitter counts toward the total, so a busy check normally cannot be retried. Pacing (below) still applies under `--max-wait 0`. A rate limit with no usable `Retry-After` is returned at once whatever the budget; a busy check with none waits one second (plus the jitter) and tries again while the budget allows. A connection failure before any response is retried once, and only when it is a recognised transient one (a refused, reset or aborted connection, a connection closed before the answer, or a temporary DNS failure, which may itself report a timeout); a TLS verification failure, or any other timeout, is not retried.
 
-`check` paces its requests to leave room in the org's rate limit for the web UI and other keys. The rate comes from the `whoami` that `check` makes first (`org.rate_limit.requests_per_minute` and `burst`). The client counts the requests it hands to its transport in this command, `whoami` and every retry included: half the burst, rounded up, goes at once, and after that consecutive requests start at least 120 seconds / `requests_per_minute` apart, half the org's rate (2 seconds on the free tier of 60 a minute). The `whoami` attempts are counted, but until `whoami` succeeds the rate is not known, so they run under the ordinary retry rules only: at 6 a minute with a burst of 1, a `whoami` connection failure is retried at once although the interval is 20 seconds. The first check then waits only for the spacing still outstanding since the last send: time spent waiting for an answer or in a retry wait counts toward the spacing, so a `whoami` that took 20 seconds to answer leaves the first check no wait at all. Idle time gives no credit for a later burst. On the free tier, with every answer instant and successful, the first six requests of a `check`, `whoami` included, start at 0, 0, 0, 0, 0 and 2 seconds. A short command can be slowed too: at a burst of 1 or 2 the first check request waits after `whoami`, and at one request a minute the interval is two minutes. A rate of zero or less is not paced, and the `cves` commands, which are outside the org limiter, are never paced. Pacing waits come before each request's 60-second timeout starts and do not spend `--max-wait`, which bounds only waits on refusals. Pacing waits have no total bound: at one request a minute, a `check` of 60 batches after `whoami` takes about two hours of pacing alone. A caller that needs a hard limit on the run time sets it with its job's own timeout. Pacing is per command: it keeps no state between commands and cannot guarantee admission while other callers spend the same org's bucket, so a refusal can still happen and is handled as above.
+Every org-scoped command (`check`, `events list`, `watchlists list` and `watchlists items list`) paces its requests to leave room in the org's rate limit for the web UI and other keys. The rate comes from the `whoami` that the command makes first (`org.rate_limit.requests_per_minute` and `burst`). The client counts the requests it hands to its transport in this command, `whoami` and every retry included: half the burst, rounded up, goes at once, and after that consecutive requests start at least 120 seconds / `requests_per_minute` apart, half the org's rate (2 seconds on the free tier of 60 a minute). The `whoami` attempts are counted, but until `whoami` succeeds the rate is not known, so they run under the ordinary retry rules only: at 6 a minute with a burst of 1, a `whoami` connection failure is retried at once although the interval is 20 seconds. The first request after `whoami` then waits only for the spacing still outstanding since the last send: time spent waiting for an answer or in a retry wait counts toward the spacing, so a `whoami` that took 20 seconds to answer leaves that request no wait at all. Idle time gives no credit for a later burst. On the free tier, with every answer instant and successful, the first six requests of a `check`, `whoami` included, start at 0, 0, 0, 0, 0 and 2 seconds. A short command can be slowed too: at a burst of 1 or 2 the first request after `whoami` waits, and at one request a minute the interval is two minutes. A rate of zero or less is not paced, and the `cves` commands, which are outside the org limiter, are never paced. Pacing waits come before each request's 60-second timeout starts and do not spend `--max-wait`, which bounds only waits on refusals. Pacing waits have no total bound. At one request a minute, with a burst of one, fast successful responses and no retries, the 60th batch starts about two hours after `whoami`. A caller that needs a hard limit on the run time sets it with its job's own timeout. Pacing is per command: it keeps no state between commands and cannot guarantee admission while other callers spend the same org's bucket, so a refusal can still happen and is handled as above.

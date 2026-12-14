@@ -66,7 +66,7 @@ Confirmed lists for its four open pull requests (2026-12-14, about 07:32 UTC), w
 - PR #331: `internal/api/check_test.go`, `cves_test.go`. **Merged at about 07:33 UTC (`1de302e9`); both files are released**, until the follow-up pull request below opens and takes `cves_test.go` again.
 - PR #332: `internal/api/alert_events_feed_test.go`, `alert_events_test.go`, `alert_list_params_test.go`, `alert_rules_dry_run_unsaved_test.go`, `alert_rules_test.go`, `dry_run_failure_test.go`; `internal/store/alert_event_feed_test.go` (comments only). **Merged at about 07:44 UTC (`9f3346d1`); released**, except `alert_events_feed_test.go`, `alert_events_test.go` and the store file, which the fan-out-per-event work still holds (list above).
 - PR #333: `internal/api/middleware_tier_test.go`, `org_ratelimit_test.go`, `whoami_test.go`. **Merged by 07:35 UTC; released.**
-- PR #335: `internal/api/watchlists_item_upkeep_test.go` (new), `key_scope_inventory_test.go` and `openapi_test.go` (one line each); `internal/store/alert_event_expand_test.go` (two lines); later additions: a new `internal/store/watchlist_conflict_test.go` and changes to `internal/store/watchlist_replace_test.go` or a new file beside it. Still open at 07:44 UTC.
+- PR #335: `internal/api/watchlists_item_upkeep_test.go` (new), `key_scope_inventory_test.go` and `openapi_test.go` (one line each); `internal/store/alert_event_expand_test.go` (two lines); later additions: a new `internal/store/watchlist_conflict_test.go` and changes to `internal/store/watchlist_replace_test.go` or a new file beside it. Merged at 08:02 UTC on 2026-12-14. Released by that merge: `key_scope_inventory_test.go`, `openapi_test.go`, `alert_event_expand_test.go`. The watchlist test files in both packages stay held by the follow-up pull request in the next entry.
 - One more pull request after those land ("contract follow-ups"): `internal/api` watchlist tests, `cves_test.go`, `ingest_test.go`, and `internal/store` watchlist tests. Its list follows when it opens.
 
 It plans no change to `internal/testutil` and will ask the orchestrator first if it needs one. Its pull requests change API behaviour that existing tests may assert (problem types on two version-check 503s and on cursor refusals, a date-only `date_to` that includes the whole day, 422 for `package_name` without `ecosystem`, refusal of unknown `last_match_state` and rule `status` values, 413 instead of 400 for an oversized JSON body). A failure in those areas after one of its merges is reported to the orchestrator, who passes it to that session.
@@ -87,22 +87,18 @@ Docker Desktop is shared by every session on this host and fails under load (the
 
 `test-targeted` (path and usage in `README.md`, section "Tools"). Use it for every Go and Vitest run in this campaign. It runs exactly the named tests with `go test -json` or Vitest's JSON reporter, saves the log, reports `STATUS: PASS | FAIL | ENV_FAIL | NOT_FOUND | BUILD_FAIL | LOCK_TIMEOUT | TIMEOUT`, and has `cases`, `diff-cases` and `timings` subcommands over saved logs. A DB-backed Go run takes one of two host-wide slots before it starts, which is how the campaign keeps to two Postgres-container runs at once. `--db auto` (the default) finds `NewTestDB`, `NewTestSMTP`, `testcontainers` and `docker compose` in the package's test files. Pass `--db yes` if you know a test starts a container and the tool reports `db: no`.
 
-Codex turns share a budget as well: Sam capped the campaign at eight agents at once, counting Claude sessions and Codex turns in flight. The campaign has six Claude sessions, so at most two Codex turns run at once. A slot is reserved atomically, because `codex-collab list` followed by a start lets two sessions take the same free slot:
+Codex turns share a budget as well: Sam capped the campaign at eight agents at once, counting Claude sessions and Codex turns in flight. The campaign has six Claude sessions, so at most two Codex turns run at once. From 08:02 UTC on 2026-12-14 the `codex-collab` tool enforces this itself: the session-name prefix `cvert-testaudit-` is a group with a turn limit, and `start` and `send` take one of the group's slots before they launch Codex. A session does nothing to reserve a slot.
 
-```
-mkdir C:/Users/Sam/.local/state/cvert-test-audit/2026-12-14/codex-slots/slot-1     # exit 0: you hold slot 1
-mkdir C:/Users/Sam/.local/state/cvert-test-audit/2026-12-14/codex-slots/slot-2     # only if the first failed; exit 0: you hold slot 2
-echo cvert-testaudit-<area> > C:/Users/Sam/.local/state/cvert-test-audit/2026-12-14/codex-slots/slot-<n>/holder
-```
-
-`mkdir` without `-p` fails if the directory exists, which is what makes the reservation atomic.
-
-- If both `mkdir` calls fail, both slots are taken: do work that needs no Codex turn and try again later. Do not start the turn.
-- Release the slot as soon as your turn's `STATUS:` line arrives, whatever the status: `rm -r` on your slot directory. A relaunch after a dead round reserves again.
-- A stale slot: its `holder` names a session that `codex-collab list` shows as not running, and the `holder` file is more than two minutes old. Remove it and tell the orchestrator.
+- No slot free: `start` or `send` waits (one line on stderr names the holders), then launches when a slot frees. The wait is not counted against `--timeout-min`. After 120 minutes without a slot the call ends with `STATUS: SLOT_TIMEOUT` (exit 6): nothing was launched and no turn was counted, so run the same command again. `--no-slot-wait` gives `SLOT_TIMEOUT` at once, for a session that prefers to do other work and try later.
+- The final block of every call starts with a `SLOT_WAIT: <seconds>` line. The lines after it are unchanged.
+- `codex-collab group list` shows the limit, the holders, the waiters, and any turn that runs uncounted (`no-slot`: launched before the group existed).
+- Only the orchestrator runs `codex-collab group set` or `group remove`.
+- A session whose name does not start with `cvert-testaudit-` is not limited, so every campaign Codex session keeps that prefix.
 - To use fewer turns, one plan may cover a session's next two or three small fix units, and one review turn may cover a plan and the questions you have saved up.
 
-(An earlier version of this rule allowed four turns when the owning session waited idle. The orchestrator's Astra collaborator disagreed with that reading of Sam's cap, so it was withdrawn; see `DECISIONS.md`, "Codex turns at once".)
+Until 08:02 UTC the rule was a manual reservation (`mkdir` of a slot directory under `codex-slots/` in the shared state directory). It was replaced because the limit was still exceeded under it (four turns between 07:36 and 07:41 UTC). The slot directories are no longer read; a session that still holds one removes it when its turn ends.
+
+(An earlier version of the limit allowed four turns when the owning session waited idle. The orchestrator's Astra collaborator disagreed with that reading of Sam's cap, so it was withdrawn; see `DECISIONS.md`, "Codex turns at once".)
 
 ## 6. Shared files outside the repository
 

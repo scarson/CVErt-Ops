@@ -124,7 +124,7 @@ A top-level test's time includes its subtests.
 | 29 | 13.55 | yes | `internal/store` | `TestRecordActivationAlertEvents_FullPage` |
 | 30 | 13.15 | no | `internal/merge` | `TestSeedCorpus_StoresOnlyCanonicalEcosystems` |
 
-24 of the 30 are serial. Thirteen top-level tests have `Corpus` in their name; together they took 218 s (`internal/api` 4 tests, 79.2 s; `internal/alert` 3, 53.8 s; `internal/merge` 3, 33.2 s; `internal/store` 2, 32.6 s; `internal/testutil` 1, 19.4 s). `testutil.SeedCorpus` has 20 call sites, so this is a lower bound on its cost: a caller that does not name the corpus is not counted. The first serial test of a package also pays for the package's Postgres container start and template migration, which this table cannot separate from the test's own work. The `infra` inventory measures that split.
+24 of the 30 are serial. Thirteen top-level tests have `Corpus` in their name; together they took 218 s (`internal/api` 4 tests, 79.2 s; `internal/alert` 3, 53.8 s; `internal/merge` 3, 33.2 s; `internal/store` 2, 32.6 s; `internal/testutil` 1, 19.4 s). `testutil.SeedCorpus` has 20 call sites, so this is a lower bound on its cost: a caller that does not name the corpus is not counted. The first serial test of a package also pays for the package's Postgres container start and template migration, which this table cannot separate from the test's own work. The split was measured afterwards with five instrumented targeted runs: container start is 4.1 to 9.3 s per test binary, template migration 1.1 to 2.2 s, and a clone of a corpus-seeded template costs about 0.02 s more than a clone of the empty one (`inventory-db-lifecycle.md`, the section with the measurement results).
 
 ## Vitest
 

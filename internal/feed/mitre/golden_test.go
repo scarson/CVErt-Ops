@@ -4,10 +4,6 @@ package mitre_test
 
 import (
 	"context"
-	"net/http"
-	"net/http/httptest"
-	"os"
-	"path/filepath"
 	"reflect"
 	"slices"
 	"testing"
@@ -161,20 +157,13 @@ func fetchGolden(t *testing.T) *feed.FetchResult {
 // fetchGoldenFrom runs one Fetch over the curated cvelistV5 ZIP from the given cursor.
 func fetchGoldenFrom(t *testing.T, cursor []byte) *feed.FetchResult {
 	t.Helper()
-	goldenDir := filepath.Join("testdata", "golden")
-	zipData, err := os.ReadFile(filepath.Join(goldenDir, "cvelistV5.zip"))
+	srv, err := testutil.NewMITREGoldenServer()
 	if err != nil {
-		t.Fatalf("golden fixture missing: %v", err)
+		t.Fatalf("MITRE golden server: %v", err)
 	}
+	srv.CheckAtCleanup(t)
 
-	// Serve the ZIP file for any request.
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("Content-Type", "application/zip")
-		_, _ = w.Write(zipData)
-	}))
-	t.Cleanup(srv.Close)
-
-	client := testutil.NewFixtureClient("https://github.com", srv)
+	client := testutil.NewFixtureClient("https://github.com", srv.Server)
 
 	adapter := mitre.New(client)
 	t.Cleanup(func() { _ = adapter.Close() })

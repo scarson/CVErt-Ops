@@ -9,7 +9,7 @@ Campaign rules (read before any work): `dev/test-suite-audits/2026-12-14/CAMPAIG
 - Worktree `C:\Users\Sam\Code\CVErt-Ops\.claude\worktrees\test-audit-api-29b61f`, branch `claude/test-audit-api-u4a`. Its pilot commits: `a80f195a` (commit 1), `7690b4d6` (commit 2); this handoff and the plan update are committed on top and pushed. Branch base `9c8596bc`; `origin/dev` was at `49caa068`, 65 commits ahead. None of the pilot's files changed on `origin/dev` in between (`git diff --stat 9c8596bc origin/dev -- internal/api/orgs_test.go internal/api/testserver_test.go <the seven caller files>` was empty).
 - No PR open for API-U4a. Open PRs to `dev` then: #361 (web), #355 (CI on PRs to dev), #344 (docs), #108 (old docs).
 - No measurement worktrees left (`C:/w/u4a-c1`, `C:/w/u4a-c2` were removed; `git worktree list` showed none under `C:/w/`).
-- No Codex slot held (`C:/Users/Sam/.local/state/cvert-test-audit/2026-12-14/codex-slots/`).
+- No Codex turn running for `cvert-testaudit-api`. Since 08:02 UTC `codex-collab` itself enforces the campaign's Codex slots (guardrails below).
 - Merged earlier this session: PR #336 (inventory), #337 (claimed-files section), #347 (API-U2, merge commit `ac04f2da`, 07:48 UTC).
 
 ## What shipped this session
@@ -31,8 +31,8 @@ Still to do, in order:
 3. Decide the two setup statements the conversion did not strengthen (`TestResendInvitation_AlreadyAccepted` ignores its acceptance status, `TestResendInvitation_RequiresAdmin` ignores its membership-insert error): either strengthen them in this PR (require success; strengthening is allowed) or name them as left for API-U6d. Plan Deviations says which applies.
 4. `golangci-lint run --allow-parallel-runners ./internal/api/...` (expect 0 issues).
 5. Commit 3: the plan's banners and table naming `a80f195a` and `7690b4d6`, with its own implementation-log entry (the handoff commit already covers part of this; check what the plan still says).
-6. PR to `dev`, title `test(api): test server, request and caller helpers, piloted on orgs tests`. Body: `CAMPAIGN.md` section 10 items, plus the orchestrator's (a) elapsed of every orgs test at base, c1, c2 with sums and medians (use the plan's results; state plainly "within noise at 24 slots, inconclusive"), (b) case sets (`test-targeted diff-cases`), (c) one line per converted test on why it depends on no registration or login side effect, and the three left as they are (`TestCreateOrg_Success` keeps real register and login because it asserts the login response; `TestCreateOrg_Unauthenticated`, `TestGetInvitation_NotFound` need no caller), (d) the break tests. Since PR #355, CI may run on PRs to `dev`; read the checks once the PR is open.
-7. Astra PR review (reserve a slot first). Then report the PR and the numbers to the orchestrator (SendMessage to `local_90f959ae-a6bb-4054-ad4f-7a34a90d6e52`) and stop: the orchestrator decides API-U4b to U4f on these numbers.
+6. PR to `dev`, title `test(api): test server, request and caller helpers, piloted on orgs tests`. Body: `CAMPAIGN.md` section 10 items, plus the orchestrator's (a) elapsed of every orgs test at base, c1, c2 with sums and medians (use the plan's results; state plainly "within noise at 24 slots, inconclusive"), (b) case sets (`test-targeted diff-cases`), (c) one line per converted test on why it depends on no registration or login side effect, and the three left as they are (`TestCreateOrg_Success` keeps real register and login because it asserts the login response; `TestCreateOrg_Unauthenticated`, `TestGetInvitation_NotFound` need no caller), (d) the break tests; and, as the orchestrator asked, that registration's verification-mail attempt no longer happens in `TestCreateInvitation_EmailFailureDoesNotBlock` and that the test never asserted it. Since PR #355, CI may run on PRs to `dev`; read the checks once the PR is open.
+7. Astra PR review (codex-collab takes the slot). Then report the PR and the numbers to the orchestrator (SendMessage to `local_90f959ae-a6bb-4054-ad4f-7a34a90d6e52`) and stop: the orchestrator decides API-U4b to U4f on these numbers.
 
 If the orchestrator has meanwhile given different instructions for the pilot, they win.
 
@@ -43,19 +43,20 @@ If the orchestrator has meanwhile given different instructions for the pilot, th
 
 ## Deferred items
 
-- **Corpus tests in parallel (part of API-U1) and TestGetCVE_* (API-3):** waits for the orchestrator's go-ahead after `ta-infra`'s change that removes `SeedCorpus`'s `t.Setenv`. PR #353 (`claude/test-audit-seedcorpus-parallel`) had merged to `dev` when observed; the orchestrator said it would announce the merge and assign the unit. Files not held: `cves_fix_status_test.go`, `check_integration_test.go`; `cves_test.go` was released by #331's merge but the contract session's later "contract follow-ups" PR will take it again, so a unit touching it goes in quickly and stays small. Accepted decision for `TestGetCVEFixStatus_SeededCorpus`: on the corpus clone, compare `fixed_at` with the stored `cve_fix_first_seen` row and keep the `first_seen` source check; break test: make the handler return the published date.
+- **Corpus tests in parallel (part of API-U1) and TestGetCVE_* (API-3): assigned** by the orchestrator at about 08:20 UTC as the next small PR right after the pilot. PR #353 is on `dev` (`49caa068`), so `SeedCorpus` and `GoldenPatch(t, "nvd", ...)` no longer call `t.Setenv`. Add `t.Parallel` to their callers in files no other work holds; per test, check nothing else forbids it (`t.Setenv`, `t.Chdir`, `CaptureDefaultLog`, a package variable it writes, a registry it mutates). Evidence: before-and-after timing of the named tests, the case set, one `--count 3 --race` run, lint; no break test needed. Astra may review it together with the next plan in one turn. Files not held: `cves_fix_status_test.go`, `check_integration_test.go`; `cves_test.go` was released by #331's merge but the contract session's later "contract follow-ups" PR will take it again, so a unit touching it goes in quickly and stays small. Accepted decision for `TestGetCVEFixStatus_SeededCorpus`: on the corpus clone, compare `fixed_at` with the stored `cve_fix_first_seen` row and keep the `first_seen` source check; break test: make the handler return the published date.
 - **API-U4b to U4f:** wait for the orchestrator's decision on the pilot's numbers.
+- **Candidate unit, store placement (store inventory finding SD-14):** the seven `TestRoleRecompute_*` tests in `internal/api/scim_roles_test.go:67-230` call only `db.RecomputeSCIMRole` (a store method) and the file-local helper `setupSCIMGroupWithMapping` (`scim_roles_test.go:46`); nothing else from `internal/api`. Moving them, with the helper, to `internal/store` is about 170 lines, one file each side; it changes CI shards (both packages are split by name) and needs the `store-data` session to receive them. Not now: the orchestrator sequences it with `store-data` after the pilot.
 - **API-U3 (SMTP sink), API-U7 (OIDC/GitHub fakes):** wait for `ta-infra` helpers H4 and H3 on `origin/dev`.
 - **Dropped:** API-U9 (dry-run timeout; the test stays as it is).
 - **For Sam, not this session:** API-10 (lockout sleep), API-19 (34 store methods without direct tests, with `store-data`), API-20 (23 security event types no API test names).
 
 ## Files held by other work (check `gh pr list --base dev --state open --json number,title,files` before every unit)
 
-When last relayed: `alert_events_test.go`, `alert_events_feed_test.go`, `alert_events_expand_test.go` (fan-out-per-event work); the contract session's coming "contract follow-ups" PR on the watchlist tests, `cves_test.go` and `ingest_test.go`. Released: `check_test.go`, `cves_test.go` (for now), `middleware_tier_test.go`, `org_ratelimit_test.go`, `whoami_test.go`, `alert_list_params_test.go`, `alert_rules_dry_run_unsaved_test.go`, `alert_rules_test.go`, `dry_run_failure_test.go`. Contract PRs changed asserted behaviour (problem types on version-check 503s and cursor refusals, whole-day `date_to`, 422 for `package_name` without ecosystem, refusal of unknown `last_match_state` and rule status, 413 for oversized JSON); a failure in those areas after a merge goes to the orchestrator, not fixed here. Take every "before" case set from a run on the branch base.
+When last relayed (about 08:20 UTC): `alert_events_test.go`, `alert_events_feed_test.go`, `alert_events_expand_test.go` (fan-out-per-event work); the contract session's coming "contract follow-ups" PR on the watchlist tests (`watchlists_item_upkeep_test.go` included), `cves_test.go`, `ingest_test.go`, `alert_list_params_test.go` and any other alert list test file, plus a new query-string middleware in `internal/api/server.go` (merge `origin/dev` before targeted runs once it lands). Released: `check_test.go`, `middleware_tier_test.go`, `org_ratelimit_test.go`, `whoami_test.go`, `alert_rules_dry_run_unsaved_test.go`, `alert_rules_test.go`, `dry_run_failure_test.go`, `key_scope_inventory_test.go`, `openapi_test.go` (PR #335 merged 08:02 UTC; it changed `watchlists.go`, `key_scope.go`, `contract.go`, `server.go`, `openapi_spec.go`). Contract PRs changed asserted behaviour (problem types on version-check 503s and cursor refusals, whole-day `date_to`, 422 for `package_name` without ecosystem, refusal of unknown `last_match_state` and rule status, 413 for oversized JSON); a failure in those areas after a merge goes to the orchestrator, not fixed here. Take every "before" case set from a run on the branch base.
 
 ## Operational guardrails from this session
 
-- **Codex slots:** before each Astra turn, `mkdir C:/Users/Sam/.local/state/cvert-test-audit/2026-12-14/codex-slots/slot-1` (else `slot-2`; both taken → work without Codex and retry), write `cvert-testaudit-api` into `<slot>/holder`, and `rm -r` the slot at the turn's STATUS line, whatever the status. Chaining `codex-collab send ...; rm -r <slot>` in one background command does that automatically. Astra session: `codex-collab` name `cvert-testaudit-api` (`/c/Users/Sam/.local/share/toolsmith/tools/bin/codex-collab send --name cvert-testaudit-api --message <file>`), brief files under `C:/Users/Sam/.local/state/cvert-test-audit/2026-12-14/codex/api-msg-NNN.md` (last used: 006).
+- **Codex slots (rule changed at 08:02 UTC):** `codex-collab` enforces the campaign's limit itself for the `cvert-testaudit-` group: `start` and `send` take a slot and wait for one; nothing is reserved or released by hand any more (the `mkdir` slot directories are retired). The final block starts with `SLOT_WAIT: <seconds>`; `STATUS: SLOT_TIMEOUT` (exit 6) after 120 minutes means nothing launched, run it again. `codex-collab group list` shows holders. Astra session: `codex-collab` name `cvert-testaudit-api` (`/c/Users/Sam/.local/share/toolsmith/tools/bin/codex-collab send --name cvert-testaudit-api --message <file>`), brief files under `C:/Users/Sam/.local/state/cvert-test-audit/2026-12-14/codex/api-msg-NNN.md` (last used: 006).
 - **Runner:** `/c/Users/Sam/.local/share/toolsmith/tools/bin/test-targeted go --cwd <worktree root> --pkg ./internal/api --run-file <names> --label api-<unit>-<what> --log-dir C:/Users/Sam/.local/state/cvert-test-audit/2026-12-14/runs/api`. In its logs a `pause` event marks a parallel test. `diff-cases` gives `STATUS: SAME` or `DIFFERENT` (additions count as different).
 - **Plans:** written with `superpowers-plus:writing-plans-enhanced` into `dev/plans/`, reviewed by Astra instead of `plan-review-cycle` (recorded as a deviation in each plan). Each work commit has its own `dev/implementation-log/YYYY-MM-DDTHHMMZ-<slug>.md` entry; the plan's SHA-bearing banner update is a separate commit with its own entry. A PR the orchestrator merges early can strand a later push (PR #336 merged before its second commit; it needed a follow-up PR #337): confirm a PR's state before pushing more to it.
 - **Timing on this host is noisy** (CPU often 90-100 % from other work). Compare code states in adjacent alternating runs from separate worktrees, report medians, record CPU load and `test-targeted slots`, and say "within noise" plainly when it is.
@@ -64,10 +65,11 @@ When last relayed: `alert_events_test.go`, `alert_events_feed_test.go`, `alert_e
 ## Priority queue
 
 1. Finish API-U4a (In flight, steps 1-7).
-2. Astra round 3 on the API-U6f/U6b plan; then API-U6f; then API-U6b.
-3. API-U11.
-4. Corpus parallel unit, when the orchestrator assigns it.
-5. API-U4b to U4f, if the orchestrator decides so.
+2. The corpus-parallel PR (Deferred items, now assigned).
+3. Astra round 3 on the API-U6f/U6b plan; then API-U6f; then API-U6b.
+4. API-U11.
+5. Candidate: the TestRoleRecompute_* move (SD-14), when the orchestrator sequences it.
+6. API-U4b to U4f, if the orchestrator decides so.
 
 ## Adversarial review of this handoff
 
@@ -126,7 +128,7 @@ When last relayed: `alert_events_test.go`, `alert_events_feed_test.go`, `alert_e
    PR     #353 in scarson/CVErt-Ops  — merged (SeedCorpus t.Setenv removal by ta-infra); orchestrator still to assign the corpus unit
    PR     #355 in scarson/CVErt-Ops  — open (CI on PRs to dev)
    worktrees  none under C:/w/  — the two measurement worktrees were removed
-   codex slots  C:/Users/Sam/.local/state/cvert-test-audit/2026-12-14/codex-slots/  — none held by cvert-testaudit-api
+   codex   group cvert-testaudit- in codex-collab  — slots taken by codex-collab itself since 08:02 UTC; cvert-testaudit-api held none (codex-collab group list)
    messages  orchestrator local_90f959ae-a6bb-4054-ad4f-7a34a90d6e52  — UNVERIFIED for anything sent after 08:15 UTC (read your queued messages first; its instructions win)
 
 1. You are the session that owns the `api` area of the CVErt-Ops test-suite
@@ -140,7 +142,7 @@ When last relayed: `alert_events_test.go`, `alert_events_feed_test.go`, `alert_e
    origin/dev, rerun the two names files once, the wrong-org break test,
    decide the two unstrengthened setup statements, lint, the plan's banner
    commit with its log entry, PR to dev with the orchestrator's items (a)-(d),
-   Astra PR review with a reserved Codex slot). Report the PR and the numbers
+   Astra PR review; codex-collab takes the Codex slot itself). Report the PR and the numbers
    to the orchestrator with SendMessage and stop until it answers.
 3. Then follow the handoff's priority queue (API-U6f/U6b plan round 3,
    API-U6f, API-U6b, API-U11), one PR at a time, each handed to the

@@ -718,6 +718,17 @@ func TestSoftDeleteNotificationChannel_Idempotent(t *testing.T) {
 	if err := s.SoftDeleteNotificationChannel(ctx, org.ID, chanID); err != nil {
 		t.Fatalf("SoftDelete (second, idempotent): %v", err)
 	}
+
+	// The channel is deleted: two nil returns alone would also pass for a delete
+	// that changes nothing.
+	var deleted bool
+	if err := s.DB().QueryRowContext(ctx,
+		"SELECT deleted_at IS NOT NULL FROM notification_channels WHERE id = $1", chanID).Scan(&deleted); err != nil {
+		t.Fatalf("read channel: %v", err)
+	}
+	if !deleted {
+		t.Error("channel deleted_at is NULL after two deletes")
+	}
 }
 
 func TestChannelHasActiveBoundRules_DraftDisabledExcluded(t *testing.T) {

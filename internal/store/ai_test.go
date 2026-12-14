@@ -5,6 +5,7 @@ package store_test
 import (
 	"context"
 	"encoding/json"
+	"reflect"
 	"testing"
 	"time"
 
@@ -122,8 +123,55 @@ func TestUpdateAIUsageTokens(t *testing.T) {
 		t.Fatalf("UpdateAIUsageTokens (second): %v", err)
 	}
 
-	// No direct way to read tokens from store methods, but if no error, the update succeeded.
-	// The DB constraint validates non-negative values.
+	// No store method reads tokens back, so read the counter row directly.
+	if in, out := aiTokenTotals(t, s, org.ID, "summarize"); in != 300 || out != 200 {
+		t.Errorf("tokens = %d in, %d out; want 300 and 200", in, out)
+	}
+}
+
+// aiTokenTotals reads the token totals of an org's usage counter row for a feature
+// through the superuser connection.
+func aiTokenTotals(t *testing.T, s *testutil.TestDB, orgID uuid.UUID, feature string) (input, output int) {
+	t.Helper()
+	if err := s.DB().QueryRowContext(context.Background(),
+		"SELECT input_tokens, output_tokens FROM ai_usage_counters WHERE org_id = $1 AND feature = $2",
+		orgID, feature).Scan(&input, &output); err != nil {
+		t.Fatalf("read token totals: %v", err)
+	}
+	return input, output
+}
+
+// aiRequestLogRow is the stored part of an AI request log entry that the tests check.
+type aiRequestLogRow struct {
+	Feature, InputHash, Status, ErrorType string
+	CacheHit                              bool
+	InputTokens, OutputTokens             int
+}
+
+// aiRequestLogRows reads an org's AI request log rows, ordered by input hash,
+// through the superuser connection.
+func aiRequestLogRows(t *testing.T, s *testutil.TestDB, orgID uuid.UUID) []aiRequestLogRow {
+	t.Helper()
+	rows, err := s.DB().QueryContext(context.Background(), `
+		SELECT feature, input_hash, status, coalesce(error_type, ''), cache_hit,
+		       coalesce(input_tokens, 0), coalesce(output_tokens, 0)
+		FROM ai_request_log WHERE org_id = $1 ORDER BY input_hash`, orgID)
+	if err != nil {
+		t.Fatalf("read AI request log: %v", err)
+	}
+	defer rows.Close() //nolint:errcheck // read-only query in a test
+	var out []aiRequestLogRow
+	for rows.Next() {
+		var r aiRequestLogRow
+		if err := rows.Scan(&r.Feature, &r.InputHash, &r.Status, &r.ErrorType, &r.CacheHit, &r.InputTokens, &r.OutputTokens); err != nil {
+			t.Fatalf("scan AI request log: %v", err)
+		}
+		out = append(out, r)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("read AI request log: %v", err)
+	}
+	return out
 }
 
 func TestGetAIQuotaOverride_NotFound(t *testing.T) {
@@ -446,6 +494,15 @@ func TestInsertAIRequestLog(t *testing.T) {
 	if err != nil {
 		t.Fatalf("InsertAIRequestLog (cache hit): %v", err)
 	}
+
+	want := []aiRequestLogRow{
+		{Feature: "nl_search", InputHash: "abc123", Status: "success", InputTokens: 100, OutputTokens: 50},
+		{Feature: "summarize", InputHash: "def456", Status: "error", ErrorType: "rate_limited"},
+		{Feature: "nl_search", InputHash: "ghi789", Status: "success", CacheHit: true},
+	}
+	if got := aiRequestLogRows(t, s, org.ID); !reflect.DeepEqual(got, want) {
+		t.Errorf("request log = %+v, want %+v", got, want)
+	}
 }
 
 func TestAIUsage_OrgIsolation(t *testing.T) {
@@ -579,6 +636,11 @@ func TestUpdateAIUsageTokens_AppStoreRLS(t *testing.T) {
 	if err := s.AppStore.UpdateAIUsageTokens(ctx, org.ID, "summarize", 100, 50); err != nil {
 		t.Fatalf("AppStore.UpdateAIUsageTokens: %v", err)
 	}
+
+	// Under RLS an update that matches no row is not an error, so read the row back.
+	if in, out := aiTokenTotals(t, s, org.ID, "summarize"); in != 100 || out != 50 {
+		t.Errorf("tokens = %d in, %d out; want 100 and 50", in, out)
+	}
 }
 
 func TestGetAIQuotaOverride_AppStoreRLS(t *testing.T) {
@@ -691,5 +753,10 @@ func TestInsertAIRequestLog_AppStoreRLS(t *testing.T) {
 	})
 	if err != nil {
 		t.Fatalf("AppStore.InsertAIRequestLog: %v", err)
+	}
+
+	want := []aiRequestLogRow{{Feature: "nl_search", InputHash: "rlshash1", Status: "success", InputTokens: 50, OutputTokens: 25}}
+	if got := aiRequestLogRows(t, s, org.ID); !reflect.DeepEqual(got, want) {
+		t.Errorf("request log = %+v, want %+v", got, want)
 	}
 }

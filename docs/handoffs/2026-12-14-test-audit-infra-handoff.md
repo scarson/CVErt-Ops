@@ -3,7 +3,13 @@
 > **Date:** 2026-12-14. **Author:** the `infra` child session of the test-suite audit (session name "ta-infra", worktree `C:\Users\Sam\Code\CVErt-Ops\.claude\worktrees\test-audit-infra-e3d524`).
 > **Campaign rules (binding):** `dev/test-suite-audits/2026-12-14/CAMPAIGN.md` on `dev`, newer copy in the orchestrator's worktree `C:\Users\Sam\Code\CVErt-Ops\.claude\worktrees\beautiful-cannon-c521e3\dev\test-suite-audits\2026-12-14\CAMPAIGN.md`. Orchestrator session id `local_90f959ae-a6bb-4054-ad4f-7a34a90d6e52` ("Test suite audit and performance plan"); it assigns fix units, merges PRs, and decides while Sam is away overnight.
 
-## Headline state (observed 2026-12-14 08:14Z; unit-3 update below observed 08:53Z)
+## Headline state (observed 2026-12-14 08:14Z; later updates stamped in each entry)
+
+- **Update 09:24Z:**
+  - **Corpus template.** PR #377 merged at `36bd16ed` (09:11:46Z) with all 11 CI checks passing, and its plan banners read ✅ SHIPPED. The orchestrator, not this session, tells the alert, API and store sessions that `NewCorpusDB` exists.
+  - **SMTP sink.** It is implemented on `claude/test-audit-smtp-sink`. PR #389 (https://github.com/scarson/CVErt-Ops/pull/389) was open against `dev` at head `e40ae759`. Its plan, `dev/plans/2026-12-14-shared-smtp-sink-plan.md`, was reviewed in 3 rounds (Astra turns 11–13). The after-run had 74 cases with only additions, and all 7 break tests failed as intended.
+  - **In flight.** Astra PR review round 1 (turn 14, brief `C:\Users\Sam\.local\state\cvert-test-audit\2026-12-14\codex\infra-turn-014.md`) and the PR's CI were both running.
+  - **Reported to the orchestrator.** `internal/notify/email_test.go:118` decodes Inbucket headers from `headers`, but the field is `header`, so that test's Bcc check is vacuous. It belongs to the alert-notify session.
 
 - **Update 08:53Z:** unit 3 (corpus template) is implemented and PR #377 (https://github.com/scarson/CVErt-Ops/pull/377) was open against `dev`, branch `claude/test-audit-corpus-template` with `origin/dev` (`e10ac0eb`) merged in; code commits `bec05df0`, `ce3f5c2b`, `b37b04fd`, `6afdd91e`, `580b9334`, `7e452615`. After-run 61 cases pass, only additions against the baseline; lint 0 issues. The plan review finished after 3 rounds (Astra turns 6–8, "executable as written"). Astra PR review round 1 (turn 9, brief `C:\Users\Sam\.local\state\cvert-test-audit\2026-12-14\codex\infra-turn-009.md`) was running; reply at `C:/Users/Sam/.local/state/codex-collab/cvert-testaudit-infra/turn-009.reply.md`. The orchestrator gets one line once the review settles.
 - Worktree branch was `claude/test-audit-corpus-template`, cut from `origin/dev` at `49caa068` (the merge of PR #353). It held two uncommitted-then-committed docs: the unit-3 plan and this handoff.
@@ -24,6 +30,10 @@
 | Unit-3 plan (corpus template, `NewCorpusDB`), not yet reviewed | `dev/plans/2026-12-14-corpus-template-plan.md` (committed on `claude/test-audit-corpus-template`) |
 
 ## In flight
+
+- **SMTP sink PR #389 (09:24Z).** Apply Astra's review findings on `claude/test-audit-smtp-sink`. The campaign allows 3 rounds; round 1 was turn 14. Every CI job must pass on the final head (orchestrator's decision D9); the app's PR monitor, with Auto-fix on, wakes the session on a failing job. Then send the orchestrator one line with the head SHA and the CI result.
+  - **If #389 merged:** record the merge SHA in the SMTP plan's banners. The next unit is item 3 of "Ready to dispatch" (`NewTestDB` closes its two handles).
+  - **If it closed unmerged:** check `dev` for `SharedSMTP` in `internal/testutil/smtp.go` before redoing anything.
 
 - **Unit 3 PR #377, update 09:00Z.** The orchestrator's review (at `ec381153`) accepted the design and asked to take `dev/testing-pitfalls.md` out of the PR (done) and to record the adoption notes (plan, Phase 5, "Adopting `NewCorpusDB`"; done). Astra rounds 1 and 2 (turns 9, 10) found it mergeable, and their findings are applied. What remains: green CI on the final head, then one ready line to the orchestrator with the head SHA. The orchestrator, not this session, tells the alert, API and store sessions once it merges. A PR that changes Go code now merges only with every CI job passing (orchestrator's decision D9, `CAMPAIGN.md` section 10).
 - **Unit 3 PR #377 review (08:53Z).** Round 1 of up to 3 (turn 9) was running. Apply valid findings on the branch (runner-only reruns of affected tests, a log entry per commit), then send the orchestrator one line. If #377 merged, record the merge SHA in the plan's banners (✅ SHIPPED) and move to the shared SMTP sink. If it closed unmerged, check `dev` for `internal/testutil/corpus.go` before redoing anything.
@@ -84,7 +94,7 @@
 # CVErt-Ops test audit (infra): corpus template unit
 
 0. Ground yourself before doing anything else. The state described below was
-   observed at 2026-12-14 08:53Z, except where an entry below says otherwise.
+   observed at 2026-12-14 09:24Z, except where an entry below says otherwise.
    The world may have moved since — finding that it did is the normal case,
    not an anomaly.
 
@@ -118,23 +128,23 @@
    in flight — stop and ask rather than improvising a reconciliation.
 
    What to check, and what it looked like when observed:
-   repo   C:\Users\Sam\Code\CVErt-Ops\.claude\worktrees\test-audit-infra-e3d524 (clone https://github.com/scarson/CVErt-Ops)  branch claude/test-audit-corpus-template  origin/dev e10ac0eb merged in; unit-3 code commits bec05df0..7e452615, then plan-status and handoff commits — pushed
-   PR     339, 346, 353 in scarson/CVErt-Ops  — all merged to dev (353 at 08:13:50Z)
-   PR     377 in scarson/CVErt-Ops (unit 3, corpus template)  — open, CI not yet reported, at 08:53Z
-   PR     355 in scarson/CVErt-Ops (CI on dev PRs, outside the campaign)  — merged (7e83f95f)
-   job    Astra PR review round 1, codex-collab session cvert-testaudit-infra turn 9  — running at 08:53Z; reply file C:/Users/Sam/.local/state/codex-collab/cvert-testaudit-infra/turn-009.reply.md
+   repo   C:\Users\Sam\Code\CVErt-Ops\.claude\worktrees\test-audit-infra-e3d524 (clone https://github.com/scarson/CVErt-Ops)  branch claude/test-audit-smtp-sink  tip after e40ae759 (plus this handoff commit) — pushed
+   PR     339, 346, 353, 377 in scarson/CVErt-Ops  — all merged to dev (377 at 36bd16ed, 09:11:46Z, CI green)
+   PR     389 in scarson/CVErt-Ops (shared SMTP sink)  — open at 09:24Z, CI pending
+   job    Astra PR 389 review round 1, codex-collab session cvert-testaudit-infra turn 14  — running at 09:24Z; reply file C:/Users/Sam/.local/state/codex-collab/cvert-testaudit-infra/turn-014.reply.md
    tree   internal/testutil  — no temporary instrumentation present (break tests restored)
 
 1. Read docs/handoffs/2026-12-14-test-audit-infra-handoff.md in the worktree,
    then the campaign rules (CAMPAIGN.md, path in the handoff) and
-   dev/plans/2026-12-14-corpus-template-plan.md.
-2. If turn 9 ended (codex-collab status --name cvert-testaudit-infra), read its
+   dev/plans/2026-12-14-shared-smtp-sink-plan.md.
+2. If turn 14 ended (codex-collab status --name cvert-testaudit-infra), read its
    reply and apply valid findings on the branch (runner-only reruns, a log
    entry per commit); at most two more rounds. If it died, relaunch the same
-   brief (C:\Users\Sam\.local\state\cvert-test-audit\2026-12-14\codex\infra-turn-009.md).
-3. When the review settles, send the orchestrator (session id
-   local_90f959ae-a6bb-4054-ad4f-7a34a90d6e52) one line that PR 377 is ready.
-   If 377 already merged, record its merge SHA in the plan's banners.
+   brief (C:\Users\Sam\.local\state\cvert-test-audit\2026-12-14\codex\infra-turn-014.md).
+3. When the review settles and CI on the final head is green, send the
+   orchestrator (session id local_90f959ae-a6bb-4054-ad4f-7a34a90d6e52) one
+   line with the head SHA. If 389 already merged, record its merge SHA in the
+   SMTP plan's banners and start "Ready to dispatch" item 3.
 4. Then the next units in the handoff's "Ready to dispatch" list (the
    orchestrator's decision D8: shared SMTP sink next), one PR at a time, each
    from current origin/dev.

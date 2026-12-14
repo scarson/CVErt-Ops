@@ -371,13 +371,15 @@ func TestSlackSeverity(t *testing.T) {
 		{strPtr("\U00002028\U0000202E"), ":white_circle: Unknown"},
 	}
 	for _, tc := range tests {
-		if got := slackSeverity(tc.in); got != tc.want {
-			name := "<nil>"
-			if tc.in != nil {
-				name = *tc.in
-			}
-			t.Errorf("slackSeverity(%q) = %q, want %q", name, got, tc.want)
+		name := "<nil>"
+		if tc.in != nil {
+			name = *tc.in
 		}
+		t.Run(fmt.Sprintf("%q", name), func(t *testing.T) {
+			if got := slackSeverity(tc.in); got != tc.want {
+				t.Errorf("slackSeverity(%q) = %q, want %q", name, got, tc.want)
+			}
+		})
 	}
 }
 

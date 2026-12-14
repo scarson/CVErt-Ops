@@ -403,7 +403,10 @@ func TestRedactURL(t *testing.T) {
 		{"://not-a-url", notify.RedactedValue},
 	}
 	for _, tc := range tests {
-		assert.Equal(t, tc.want, notify.RedactURL(tc.raw), "RedactURL(%q)", tc.raw)
+		t.Run(tc.raw, func(t *testing.T) {
+			t.Parallel()
+			assert.Equal(t, tc.want, notify.RedactURL(tc.raw), "RedactURL(%q)", tc.raw)
+		})
 	}
 }
 

@@ -214,6 +214,8 @@ func (w *Worker) RunStuckResetOnce(ctx context.Context) {
 }
 
 // RunRecoveryOnce executes a single orphaned-event recovery tick. Used in tests only.
+// It must not run concurrently with Start: the recovery traversal state has no mutex,
+// and Start's recovery ticker also runs recovery passes.
 func (w *Worker) RunRecoveryOnce(ctx context.Context) {
 	w.runRecovery(ctx)
 }

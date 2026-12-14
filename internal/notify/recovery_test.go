@@ -137,10 +137,7 @@ func TestRecovery_LateAppendLeavesOneEntry(t *testing.T) {
 
 	// T is ten minutes before the database's now(), read once, which puts the event past
 	// the recovery bound; the batch was created ten minutes before T.
-	var fireTime time.Time
-	if err := s.DB().QueryRowContext(ctx, `SELECT now() - interval '10 minutes'`).Scan(&fireTime); err != nil {
-		t.Fatalf("read the fire time: %v", err)
-	}
+	fireTime := databaseNow(t, s, ctx).Add(-10 * time.Minute)
 	setFireTimes(t, s, ctx, fireTime, eventID)
 	setDeliveryCreatedAt(t, s, ctx, batchID, fireTime.Add(-10*time.Minute))
 
@@ -821,6 +818,9 @@ func TestRecovery_KeepsBoundForWholeTraversal(t *testing.T) {
 		if !call.bound.Equal(firstBound) {
 			t.Errorf("pass %d read its page with bound %v, want the first traversal's %v", i+1, call.bound, firstBound)
 		}
+	}
+	if boundCalls != 2 {
+		t.Errorf("the bound source was called %d times, want twice: by pass 1 and by pass 4", boundCalls)
 	}
 	if len(storeBounds) != 1 {
 		t.Fatalf("the store's bound was read %d times %v, want once, by pass 4", len(storeBounds), storeBounds)

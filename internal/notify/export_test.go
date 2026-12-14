@@ -5,6 +5,7 @@ package notify
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"log/slog"
 	"strconv"
 	"strings"
@@ -100,7 +101,12 @@ func SetChunkRequestTimeout(w *Worker, timeout time.Duration) {
 }
 
 // SetRecoveryPageSize makes each recovery pass of w read at most size orphaned events.
+// It panics when size is below 1: no page would then be short, so a traversal would
+// never end.
 func SetRecoveryPageSize(w *Worker, size int) {
+	if size < 1 {
+		panic(fmt.Sprintf("notify.SetRecoveryPageSize: size must be at least 1, got %d", size))
+	}
 	w.recoveryPageSize = size
 }
 

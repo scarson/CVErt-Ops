@@ -82,8 +82,9 @@ func (c *CapturedLog) Reset() {
 // it must not run alongside another test: a parallel test logging at the same time
 // would write into this test's buffer, and a parallel test replacing it too would
 // take this test's records. defaultlog.Replace makes the testing package enforce
-// that, and restores the slog default together with the standard log package's
-// writer, flags and prefix, which slog.SetDefault redirects (see package defaultlog).
+// that. It also restores the slog default and the standard log package's writer
+// and flags, which slog.SetDefault redirects and clears, and the log prefix, which
+// code under test may change (see package defaultlog).
 func CaptureDefaultLog(t testing.TB, format LogFormat, opts *slog.HandlerOptions) *CapturedLog {
 	t.Helper()
 	logs := &CapturedLog{}

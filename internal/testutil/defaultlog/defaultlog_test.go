@@ -51,12 +51,37 @@ func requireState(t *testing.T, got, want state) {
 	}
 }
 
-// builtinBaseline preserves the test's state and sets a known one: slog's own
+// isolate restores the four values at the end of t on its own, without
+// defaultlog, then calls Preserve. Its cleanup is registered first, so it runs
+// last: a broken Preserve under a break test cannot leave state behind for
+// later tests in the binary.
+func isolate(t *testing.T) {
+	t.Helper()
+	before := current()
+	t.Cleanup(func() {
+		slog.SetDefault(before.logger)
+		log.SetOutput(before.writer)
+		log.SetFlags(before.flags)
+		log.SetPrefix(before.prefix)
+	})
+	defaultlog.Preserve(t)
+}
+
+// skipUnlessRan skips the parent when a -run filter left out the subtest its
+// assertions depend on, so a filtered run neither fails nor passes vacuously.
+func skipUnlessRan(t *testing.T, ran bool) {
+	t.Helper()
+	if !ran {
+		t.Skip("the subtest under test was filtered out")
+	}
+}
+
+// builtinBaseline isolates the test and sets a known state: slog's own
 // default logger, which writes through the log package, and the log package
 // writing to real, the stand-in for the test binary's real output.
 func builtinBaseline(t *testing.T) (real *bytes.Buffer) {
 	t.Helper()
-	defaultlog.Preserve(t)
+	isolate(t)
 	real = &bytes.Buffer{}
 	slog.SetDefault(initialDefault) // slog's own handler: the log package is left alone
 	log.SetOutput(real)
@@ -65,11 +90,11 @@ func builtinBaseline(t *testing.T) (real *bytes.Buffer) {
 	return real
 }
 
-// customBaseline preserves the test's state, installs a custom slog logger,
+// customBaseline isolates the test, installs a custom slog logger,
 // which redirects the log package, then sets the log package independently.
 func customBaseline(t *testing.T) state {
 	t.Helper()
-	defaultlog.Preserve(t)
+	isolate(t)
 	slog.SetDefault(slog.New(slog.NewTextHandler(&bytes.Buffer{}, nil)))
 	log.SetOutput(&bytes.Buffer{})
 	log.SetFlags(baseFlags)
@@ -80,10 +105,13 @@ func customBaseline(t *testing.T) state {
 func TestReplace_LaterLinesReachTheRealOutput(t *testing.T) {
 	real := builtinBaseline(t)
 	var capture bytes.Buffer
+	ran := false
 	t.Run("replace", func(t *testing.T) {
+		ran = true
 		defaultlog.Replace(t, slog.NewTextHandler(&capture, nil))
 		slog.Info("M-INSIDE")
 	})
+	skipUnlessRan(t, ran)
 
 	slog.Info("M-SLOG-AFTER")
 	log.Print("M-LOG-AFTER")
@@ -107,10 +135,13 @@ func TestReplace_LaterLinesReachTheRealOutput(t *testing.T) {
 func TestReplace_RestoresExactlyFromTheBuiltinBaseline(t *testing.T) {
 	builtinBaseline(t)
 	want := current()
+	ran := false
 	t.Run("replace", func(t *testing.T) {
+		ran = true
 		defaultlog.Replace(t, slog.NewTextHandler(&bytes.Buffer{}, nil))
 		log.SetPrefix("changed: ")
 	})
+	skipUnlessRan(t, ran)
 	requireState(t, current(), want)
 	if slog.Default() != initialDefault {
 		t.Error("slog.Default() is not slog's own default logger after the replacement ended")
@@ -122,10 +153,13 @@ func TestReplace_RestoresExactlyFromTheBuiltinBaseline(t *testing.T) {
 // the log writer and flags, so they must be restored after it.
 func TestReplace_RestoresExactlyFromACustomBaseline(t *testing.T) {
 	want := customBaseline(t)
+	ran := false
 	t.Run("replace", func(t *testing.T) {
+		ran = true
 		defaultlog.Replace(t, slog.NewJSONHandler(&bytes.Buffer{}, nil))
 		log.SetPrefix("changed: ")
 	})
+	skipUnlessRan(t, ran)
 	requireState(t, current(), want)
 }
 
@@ -133,12 +167,15 @@ func TestPreserve_RestoresWhatTheCodeUnderTestReplaced(t *testing.T) {
 	real := builtinBaseline(t)
 	want := current()
 	var other bytes.Buffer
+	ran := false
 	t.Run("command replaces the logger", func(t *testing.T) {
+		ran = true
 		defaultlog.Preserve(t)
 		// What the serve and worker commands do at startup.
 		slog.SetDefault(slog.New(slog.NewJSONHandler(&other, nil)))
 		log.SetPrefix("cmd: ")
 	})
+	skipUnlessRan(t, ran)
 	requireState(t, current(), want)
 	slog.Info("M-SLOG-AFTER")
 	if !strings.Contains(real.String(), "M-SLOG-AFTER") || strings.Contains(other.String(), "M-SLOG-AFTER") {
@@ -148,19 +185,30 @@ func TestPreserve_RestoresWhatTheCodeUnderTestReplaced(t *testing.T) {
 
 func TestReplace_NestedReplacementsUnwindInOrder(t *testing.T) {
 	want := customBaseline(t)
+	ranA := false
 	t.Run("A", func(t *testing.T) {
-		var bufA bytes.Buffer
+		ranA = true
+		var bufA, bufB bytes.Buffer
 		defaultlog.Replace(t, slog.NewTextHandler(&bufA, nil))
 		afterA := current()
+		ranB := false
 		t.Run("B", func(t *testing.T) {
-			defaultlog.Replace(t, slog.NewTextHandler(&bytes.Buffer{}, nil))
+			ranB = true
+			defaultlog.Replace(t, slog.NewTextHandler(&bufB, nil))
+			slog.Info("M-B")
 		})
+		skipUnlessRan(t, ranB)
+		// B's replacement took effect while it was active, and only for B.
+		if !strings.Contains(bufB.String(), "M-B") || strings.Contains(bufA.String(), "M-B") {
+			t.Errorf("M-B, logged inside B, reached B %q and A %q; want B only", bufB.String(), bufA.String())
+		}
 		requireState(t, current(), afterA)
 		slog.Info("M-INSIDE")
-		if !strings.Contains(bufA.String(), "M-INSIDE") {
-			t.Errorf("after B ended, A's handler lacks M-INSIDE: %q", bufA.String())
+		if !strings.Contains(bufA.String(), "M-INSIDE") || strings.Contains(bufB.String(), "M-INSIDE") {
+			t.Errorf("after B ended, M-INSIDE reached A %q and B %q; want A only", bufA.String(), bufB.String())
 		}
 	})
+	skipUnlessRan(t, ranA)
 	requireState(t, current(), want)
 }
 
@@ -182,7 +230,7 @@ func expectParallelPanic(t *testing.T) {
 // is left behind.
 
 func TestReplace_RefusedInAParallelTest(t *testing.T) {
-	defaultlog.Preserve(t)
+	isolate(t)
 	t.Run("parallel", func(t *testing.T) {
 		t.Parallel()
 		defer expectParallelPanic(t)
@@ -191,7 +239,7 @@ func TestReplace_RefusedInAParallelTest(t *testing.T) {
 }
 
 func TestPreserve_ThenParallelIsRefused(t *testing.T) {
-	defaultlog.Preserve(t)
+	isolate(t)
 	t.Run("preserve then parallel", func(t *testing.T) {
 		defaultlog.Preserve(t)
 		defer expectParallelPanic(t)
@@ -202,7 +250,7 @@ func TestPreserve_ThenParallelIsRefused(t *testing.T) {
 // TestReplace_RefusedUnderAParallelAncestor is the nvd shape: a serial subtest
 // whose parent is parallel still runs alongside other parallel tests.
 func TestReplace_RefusedUnderAParallelAncestor(t *testing.T) {
-	defaultlog.Preserve(t)
+	isolate(t)
 	t.Run("parallel parent", func(t *testing.T) {
 		t.Parallel()
 		t.Run("serial child", func(t *testing.T) {

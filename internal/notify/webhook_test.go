@@ -260,39 +260,24 @@ func TestSend_NetworkError(t *testing.T) {
 	assert.Contains(t, err.Error(), "webhook POST")
 }
 
-// closedPort returns a loopback port that nothing listens on and that no other socket
-// can take until the test ends. The port is the local end of a connection the helper
-// holds open: a dial to it is refused, because no listener has it, and a listener
-// asking for port 0, or for this port, cannot be given it while the connection lives.
+// closedPort returns a loopback port that nothing listens on for the whole test run:
+// port 1. Tests bind servers to port 0, and neither Linux (32768-60999 by default) nor
+// Windows (49152 and up) gives port 1 to a port-0 bind, so no parallel test's server
+// can be given it. A port freed by closing a listener can be given to another test's
+// server before the dial, which then succeeds.
 func closedPort(t *testing.T) string {
 	t.Helper()
-	ctx := context.Background()
-	l, err := (&net.ListenConfig{}).Listen(ctx, "tcp", "127.0.0.1:0")
-	require.NoError(t, err)
-	t.Cleanup(func() { _ = l.Close() })
-	client, err := (&net.Dialer{}).DialContext(ctx, "tcp", l.Addr().String())
-	require.NoError(t, err)
-	t.Cleanup(func() { _ = client.Close() })
-	server, err := l.Accept()
-	require.NoError(t, err)
-	t.Cleanup(func() { _ = server.Close() })
-	return strconv.Itoa(client.LocalAddr().(*net.TCPAddr).Port)
+	return "1"
 }
 
-// TestClosedPort_RefusesDialsAndListeners checks closedPort's claim on the platform
-// the tests run on: a dial to the port fails, and a listener cannot bind it.
-func TestClosedPort_RefusesDialsAndListeners(t *testing.T) {
+// TestClosedPort_RefusesDials checks closedPort's port on the platform the tests run
+// on: nothing listens on it, so a dial fails.
+func TestClosedPort_RefusesDials(t *testing.T) {
 	t.Parallel()
-	ctx := context.Background()
 	addr := "127.0.0.1:" + closedPort(t)
-
-	if conn, err := (&net.Dialer{}).DialContext(ctx, "tcp", addr); err == nil {
+	if conn, err := (&net.Dialer{}).DialContext(context.Background(), "tcp", addr); err == nil {
 		_ = conn.Close()
 		t.Errorf("dial %s succeeded, want it refused", addr)
-	}
-	if l, err := (&net.ListenConfig{}).Listen(ctx, "tcp", addr); err == nil {
-		_ = l.Close()
-		t.Errorf("listen on %s succeeded, want the port held", addr)
 	}
 }
 

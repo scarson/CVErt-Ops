@@ -38,7 +38,7 @@ var exitCodes = []struct {
 	{exitNotFound, "not found: a single-resource lookup got 404"},
 	{exitAuthentication, "authentication failed (401): the key is unknown, revoked or expired, or its creator is disabled"},
 	{exitPermission, "permission denied (403), including a suspended organization"},
-	{exitRateLimited, "rate limited or check busy, and the client stopped retrying: --max-wait, the attempt count, or no usable Retry-After"},
+	{exitRateLimited, "rate limited or check busy, and the client stopped retrying: --max-wait, the attempt count, or a rate limit with no usable Retry-After"},
 	{exitServerError, "server error (another 5xx)"},
 	{exitRejected, "request rejected (another 4xx)"},
 	{exitPartial, "check: some items were left unanswered; the merged output is printed"},

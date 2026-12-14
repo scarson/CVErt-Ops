@@ -2,9 +2,9 @@
 
 > **For Claude:** REQUIRED SUB-SKILL: Use superpowers:executing-plans to implement this plan task-by-task. The test-suite audit campaign forbids further Claude agents, so the `web` session executes it inline.
 
-**Goal:** Two PRs to `dev` that make the Vitest suite in `web/` cheaper to run, give its specs one set of typed fixtures and helpers, and make 18 tests fail when the behaviour in their title is broken.
+**Goal:** Four PRs to `dev`: delete two components nothing imports, make the Vitest suite in `web/` cheaper to run, give its specs one set of typed fixtures and helpers with 18 tests that fail when the behaviour in their title is broken, and cover the two route-parameter watches.
 
-**Architecture:** PR 1 changes only how specs run: six DOM-free specs move to the node environment, and `reka-ui` pre-bundling is adopted only if measurement shows a gain. PR 2 adds three helper modules in `web/src/__tests__/`, adopts them, repairs teardown, and strengthens assertions. No production file changes in either PR.
+**Architecture:** Phase 0 deletes `FeedStatusView.vue`, `ErrorAlert.vue` and their specs. Phase 1 changes only how specs run: six DOM-free specs move to the node environment, and `reka-ui` pre-bundling is adopted only if measurement shows a gain. Phase 2 adds three helper modules in `web/src/__tests__/`, adopts them, repairs teardown, and strengthens assertions. Phase 3 adds two real-router specs. Phases 1 to 3 change no production file. They run in that order, each branching from `origin/dev` after the one before it has merged.
 
 **Tech Stack:** Vitest 4.1.12, jsdom, @vue/test-utils 2, Vue 3, TypeScript (`vue-tsc`), the campaign runner `test-targeted`.
 
@@ -107,8 +107,10 @@ notes and commit messages.
 
 | Phase | Status | Ship SHA(s) | Notes |
 |---|---|---|---|
-| 1 — Vitest runtime (PR 1) | ⬜ Not started | — | — |
-| 2 — Shared test support, hygiene, assertions (PR 2) | ⬜ Not started | — | branches after PR 1 is on `dev` |
+| 0 — Delete the two unused components | ⬜ Not started | — | first, so later case counts are stable |
+| 1 — Vitest runtime | ⬜ Not started | — | branches after Phase 0 is on `dev` |
+| 2 — Shared test support, hygiene, assertions | ⬜ Not started | — | branches after Phase 1 is on `dev` |
+| 3 — Route-parameter specs | ⬜ Not started | — | branches after Phase 2 is on `dev` |
 
 ### Deviations
 - _None yet._
@@ -123,9 +125,10 @@ notes and commit messages.
 Source findings: `dev/test-suite-audits/2026-12-14/inventory-web-vitest.md` (per-file inventory; findings are named `WEB-<n>` there). Campaign rules: `CAMPAIGN.md` beside it (section 7: a fix must not weaken the suite; section 10: PR criteria). Decisions: `DECISIONS.md`, "Vitest fixes: two test PRs, and the 20 tests that miss their named behaviour are strengthened".
 
 - **Runner.** Every Vitest run goes through `/c/Users/Sam/.local/share/toolsmith/tools/bin/test-targeted vitest --cwd <worktree>/web --file <spec>... --label web-<what> --log-dir C:/Users/Sam/.local/state/cvert-test-audit/2026-12-14/runs/web`. Never `npx vitest run`. The last four output lines are `STATUS`, `CASES`, `WALL`, `LOG`.
-- **Scope.** Only files under `web/`, plus `dev/plans/` and `dev/implementation-log/`. Never touch `web/src/views/FeedStatusView.vue`, `web/src/components/ErrorAlert.vue`, or their two specs (`FeedStatusView.test.ts`, `ErrorAlert.test.ts`): a decision on deleting them is pending.
-- **No new route-parameter tests** and no other added coverage.
-- **Every test keeps its full title.** The suite is 696 tests before and after.
+- **Scope.** Only files under `web/`, plus `dev/plans/` and `dev/implementation-log/`. The one exception is a single sentence of `PLAN.md` in Phase 0.
+- **Added coverage is Phase 3's two specs and nothing else.**
+- **Every surviving test keeps its full title.** The suite is 696 tests at the audited commit, 677 after Phase 0 removes 19, and 679 after Phase 3 adds 2.
+- **Approvals.** On 2026-12-14 Sam ruled, relayed by the campaign orchestrator: "Delete both unused components; add the route-parameter tests. No preference from me on the product defect items."
 - **Production breaks are temporary.** After every break run: `git checkout -- web/src/<file>` then `git status --short` showing no production file.
 - **If a strengthened assertion fails on unbroken code, stop.** That is a product bug: record it in Discoveries and tell the orchestrator. Do not soften the assertion.
 - **If any assertion flakes, fix the synchronisation** (`flushPromises`, awaiting the trigger); never remove or loosen the assertion.
@@ -135,11 +138,36 @@ Source findings: `dev/test-suite-audits/2026-12-14/inventory-web-vitest.md` (per
 
 ---
 
-## Phase 1 — Vitest runtime (PR 1)
+## Phase 0 — Delete the two unused components
 
 **Execution Status:** ⬜ NOT STARTED
 
-Branch: `claude/test-audit-web-runtime` from `origin/dev`. This plan file is committed on it.
+Branch `claude/test-audit-web-unused` from `origin/dev`.
+
+No source file imports `web/src/views/FeedStatusView.vue` (`/admin/feeds` loads `views/admin/AdminFeedsView.vue`, `web/src/router/index.ts`) or `web/src/components/ErrorAlert.vue`.
+
+**Step 1.** Record the 19 titles: run `src/views/__tests__/FeedStatusView.test.ts` and `src/components/__tests__/ErrorAlert.test.ts` (`web-unused-specs`), then `test-targeted cases --log <that report>`.
+
+**Step 2.** Run the whole suite before the change (`web-unused-before`, `--whole-suite`). Expected: 696 passed.
+
+**Step 3.** `git rm` the two components and the two specs. Then two one-line edits that would otherwise name a file that does not exist:
+
+- `web/src/views/admin/AdminFeedsView.vue`, the second `ABOUTME` line: replace "Extends the FeedStatusView pattern with admin-specific actions." with a description of what the view does, read from the file.
+- `PLAN.md`: delete the sentence "`web/src/views/FeedStatusView.vue` exists but has no route." and nothing else on that line. Another session has claimed `PLAN.md` (`CAMPAIGN.md` section 3), which allows a campaign PR to change only the lines that name what it removed.
+
+**Step 4.** Show no reference remains: search `web/src` for `FeedStatusView|ErrorAlert` → no match. Search the living documents (`dev/testing-pitfalls.md`, `dev/implementation-pitfalls.md`, `CLAUDE.md`, `PLAN.md`) for both names and the 19 titles. Dated reports and plans under `dev/` and `docs/perf-audits/` mention the components as of their date and are not rewritten; say so in the PR body.
+
+**Step 5.** Whole suite after (`web-unused-after`). Expected: 677 passed. `test-targeted diff-cases --before <before.json> --after <after.json>` → `REMOVED: 19`, `ADDED: 0`, `STATUS_CHANGED: 0`, and the removed list equals Step 1's.
+
+**Step 6.** `npm run lint`, `npm run type-check`, `npm run build` clean. Implementation-log entry, Astra review, PR.
+
+---
+
+## Phase 1 — Vitest runtime
+
+**Execution Status:** ⬜ NOT STARTED
+
+Branch: `claude/test-audit-web-runtime` from `origin/dev` with Phase 0 on it (merge `origin/dev` into the branch that carries this plan).
 
 ### Task 1.1: Screen `reka-ui` pre-bundling on the specs that render it
 
@@ -193,7 +221,7 @@ The set (they mount dialogs or selects): `src/views/__tests__/{MembersView,Group
 
 **Step 3.** Four runs with `--whole-suite`, alternating, within minutes of each other: `git switch --detach origin/dev` → `web-full-before-1`; `git switch claude/test-audit-web-runtime` → `web-full-after-1`; repeat for `-2`. Note what else was running (`codex-collab list`, `test-targeted slots`, the orchestrator's answer).
 
-**Expected:** 696 passed in all four; `diff-cases` between a before and an after report → `STATUS: SAME`; `.log` output of the after runs free of warnings. If the after runs are not faster than the before runs in both pairs, say so in the PR body; do not rerun.
+**Expected:** 677 passed in all four; `diff-cases` between a before and an after report → `STATUS: SAME`; `.log` output of the after runs free of warnings. If the after runs are not faster than the before runs in both pairs, say so in the PR body; do not rerun.
 
 ### Task 1.4: Gate, review, PR
 
@@ -201,11 +229,11 @@ The set (they mount dialogs or selects): `src/views/__tests__/{MembersView,Group
 
 ---
 
-## Phase 2 — Shared test support, hygiene, assertions (PR 2)
+## Phase 2 — Shared test support, hygiene, assertions
 
 **Execution Status:** ⬜ NOT STARTED
 
-Branch `claude/test-audit-web-support` from `origin/dev` **after PR 1 is merged**. PR 1 and PR 2 share no spec or config file.
+Branch `claude/test-audit-web-support` from `origin/dev` **after Phase 1 is merged**. Phases 1 and 2 share no spec or config file.
 
 **Spec files touched (39):**
 `components/__tests__/{AppSidebar,OrgSuspendedBanner}`, `components/account/__tests__/{ChangePasswordCard,MfaSettingsCard}`, `components/auth/__tests__/{ForcedPasswordStep,MfaChallengeStep,MfaEnrollStep}`, `components/mfa/__tests__/{MfaEnrollment,RecoveryCodesDisplay}`, `components/cve/__tests__/{CveResultsTable,CveScoreCard,CveSearchFilters,CveSourceComparison}`, `components/settings/__tests__/{GroupDialog,GroupMembersDialog,InviteMemberDialog}`, `components/watchlist/__tests__/{AddItemDialog,CreateWatchlistDialog}`, `lib/api/__tests__/client`, `router/__tests__/guards`, `stores/__tests__/{auth,auth-sign-in}`, `views/__tests__/{AccountView,CreateOrgView,CveDetailView,CveSearchView,CveSearchView.routing,ForgotPasswordView,GroupsView,InvitationView,LoginView,MembersView,NotFoundView,RegisterView,ResetPasswordView,VerifyEmailView,WatchlistDetailView,WatchlistListView}`, `views/admin/__tests__/AdminOrgsView` (all under `web/src/`, suffix `.test.ts`).
@@ -290,7 +318,7 @@ export function stubPointerCapture(element: HTMLElement) {
 }
 ```
 
-**Adopt.** In the 23 specs that declare the `RouterLink` object (not `FeedStatusView.test.ts`), make the `vi.mock('vue-router', …)` factory `async` and write `RouterLink: (await import('@/__tests__/stubs')).RouterLinkAnchor`. Leave each factory's `useRoute` and `useRouter` as they are. Use `MfaEnrollmentStub` in `MfaSettingsCard.test.ts` and `MfaEnrollStep.test.ts`. Replace the local DOM helpers with imports in the nine specs that define them; keep `openRoleSelectAndGetOptions`, `openEcosystemSelect`, `clickOption`, `selectEcosystem` and `findAllTestId` local, calling `stubPointerCapture` where they polyfill. In `LoginView.test.ts` hoist the two identical `stepStubs` objects to one file-level constant.
+**Adopt.** In the 23 specs that declare the `RouterLink` object, make the `vi.mock('vue-router', …)` factory `async` and write `RouterLink: (await import('@/__tests__/stubs')).RouterLinkAnchor`. Leave each factory's `useRoute` and `useRouter` as they are. Use `MfaEnrollmentStub` in `MfaSettingsCard.test.ts` and `MfaEnrollStep.test.ts`. Replace the local DOM helpers with imports in the nine specs that define them; keep `openRoleSelectAndGetOptions`, `openEcosystemSelect`, `clickOption`, `selectEcosystem` and `findAllTestId` local, calling `stubPointerCapture` where they polyfill. In `LoginView.test.ts` hoist the two identical `stepStubs` objects to one file-level constant.
 
 **Do NOT** add a Vitest `setupFiles` entry, a shared `vi.mock` wrapper, or helpers used by only one spec.
 
@@ -584,3 +612,158 @@ One production break per shared helper, each making a test that uses it fail; qu
 Then: run all 39 specs (`web-support-after`); `test-targeted diff-cases --before <web-support-before.json> --after <web-support-after.json>` → `STATUS: SAME`; the `.log` free of `Vue warn` and stderr; `npm run type-check` and `npm run lint` clean; `git diff --stat origin/dev` shows only `web/` test files, `dev/plans/` and `dev/implementation-log/`. Astra review (at most three rounds), push, open the PR with the case diff, the break-test lines and the list of fixtures deliberately not changed. Report to the orchestrator.
 
 **After this batch:** read the whole PR 2 diff once for a lost value: every old builder default must appear either in the shared builder or in that spec's local function.
+
+---
+
+## Phase 3 — Route-parameter specs
+
+**Execution Status:** ⬜ NOT STARTED
+
+Branch `claude/test-audit-web-routes` from `origin/dev` with Phase 2 on it. Two new files, in the style of `web/src/views/__tests__/CveSearchView.routing.test.ts`: a real memory router with the app's routes, rendered through `RouterView` as `App.vue` does, so a parameter change reuses the component. The existing specs mock `useRoute` with a plain object, under which the watches can never fire.
+
+**Create `web/src/views/__tests__/CveDetailView.routing.test.ts`:**
+
+```ts
+// ABOUTME: Tests the CVE detail view against a real router, for navigation from one CVE to another.
+// ABOUTME: The view is reused across the parameter change, so it must fetch and show the new CVE.
+
+import { describe, it, expect, beforeEach, vi } from 'vitest'
+import { mount, flushPromises } from '@vue/test-utils'
+import { createRouter, createMemoryHistory, RouterView } from 'vue-router'
+import { createPinia, setActivePinia } from 'pinia'
+import type { components } from '@/lib/api/schema'
+import { makeCVEItem } from '@/__tests__/fixtures'
+import { routes } from '@/router'
+import CveDetailView from '@/views/CveDetailView.vue'
+
+type CVEDetail = components['schemas']['CVEDetail']
+type Init = { params: { path: { cve_id: string } } }
+
+const mockGET = vi.fn<(path: string, init: Init) => unknown>()
+
+vi.mock('@/lib/api/client', () => ({
+  default: {
+    GET: (path: string, init: Init) => mockGET(path, init),
+    POST: vi.fn<(...args: unknown[]) => unknown>(),
+  },
+}))
+
+function detail(cveID: string): CVEDetail {
+  return {
+    ...makeCVEItem({ cve_id: cveID, description_primary: `Description of ${cveID}` }),
+    affected_cpe_matches: [],
+    cna_affected: [],
+    affected_cpes: [],
+    affected_packages: [],
+    references: [],
+  }
+}
+
+describe('CveDetailView with a router', () => {
+  beforeEach(() => {
+    setActivePinia(createPinia())
+    mockGET.mockReset()
+    mockGET.mockImplementation((path, init) =>
+      Promise.resolve(
+        path === '/cves/{cve_id}'
+          ? { data: detail(init.params.path.cve_id), error: undefined }
+          : { data: undefined, error: { status: 404 } },
+      ),
+    )
+  })
+
+  it('fetches and shows the new CVE when the route changes to another CVE', async () => {
+    const router = createRouter({ history: createMemoryHistory(), routes })
+    await router.push('/cves/CVE-2024-0001')
+    await router.isReady()
+    const wrapper = mount(RouterView, { global: { plugins: [router] } })
+    await flushPromises()
+    const first = wrapper.findComponent(CveDetailView).vm
+    expect(wrapper.find('h1').text()).toBe('CVE-2024-0001')
+
+    mockGET.mockClear()
+    await router.push('/cves/CVE-2024-0002')
+    await flushPromises()
+
+    expect(wrapper.find('h1').text()).toBe('CVE-2024-0002')
+    expect(wrapper.text()).toContain('Description of CVE-2024-0002')
+    expect(wrapper.text()).not.toContain('Description of CVE-2024-0001')
+    expect(mockGET.mock.calls.map(([path, init]) => [path, init.params.path.cve_id]).sort()).toEqual(
+      [
+        ['/cves/{cve_id}', 'CVE-2024-0002'],
+        ['/cves/{cve_id}/fix-status', 'CVE-2024-0002'],
+        ['/cves/{cve_id}/sources', 'CVE-2024-0002'],
+      ],
+    )
+    // The same instance is still mounted, so the refetch came from the view's watch.
+    expect(wrapper.findComponent(CveDetailView).vm).toBe(first)
+  })
+})
+```
+
+**Create `web/src/views/__tests__/InvitationView.routing.test.ts`:**
+
+```ts
+// ABOUTME: Tests the invitation view against a real router, for navigation from one invitation to another.
+// ABOUTME: The view is reused across the parameter change, so it must load and show the new invitation.
+
+import { describe, it, expect, beforeEach, vi } from 'vitest'
+import { mount, flushPromises } from '@vue/test-utils'
+import { createRouter, createMemoryHistory, RouterView } from 'vue-router'
+import { createPinia, setActivePinia } from 'pinia'
+import { routes } from '@/router'
+import InvitationView from '@/views/InvitationView.vue'
+
+type Init = { params: { path: { token: string } } }
+
+const mockGET = vi.fn<(path: string, init: Init) => unknown>()
+
+vi.mock('@/lib/api/client', () => ({
+  default: {
+    GET: (path: string, init: Init) => mockGET(path, init),
+    POST: vi.fn<(...args: unknown[]) => unknown>(),
+  },
+}))
+
+describe('InvitationView with a router', () => {
+  beforeEach(() => {
+    setActivePinia(createPinia())
+    mockGET.mockReset()
+    mockGET.mockImplementation((_path, init) =>
+      Promise.resolve({
+        data: {
+          org_name: `Org ${init.params.path.token}`,
+          role: 'member',
+          expires_at: '2026-12-31T00:00:00Z',
+        },
+        error: undefined,
+      }),
+    )
+  })
+
+  it('loads and shows the new invitation when the route changes to another token', async () => {
+    const router = createRouter({ history: createMemoryHistory(), routes })
+    await router.push('/invitations/token-a')
+    await router.isReady()
+    const wrapper = mount(RouterView, { global: { plugins: [router] } })
+    await flushPromises()
+    const first = wrapper.findComponent(InvitationView).vm
+    expect(wrapper.text()).toContain('Org token-a')
+
+    mockGET.mockClear()
+    await router.push('/invitations/token-b')
+    await flushPromises()
+
+    expect(wrapper.text()).toContain('Org token-b')
+    expect(wrapper.text()).not.toContain('Org token-a')
+    expect(mockGET.mock.calls).toEqual([
+      ['/auth/invitations/{token}', { params: { path: { token: 'token-b' } } }],
+    ])
+    expect(wrapper.findComponent(InvitationView).vm).toBe(first)
+  })
+})
+```
+
+**Show each failing.** `CveDetailView.vue`: `watch(cveId, () => {` → `watch(() => 0, () => {`. `InvitationView.vue`: `watch(token, async () => {` → `watch(() => 0, async () => {` (its `immediate: true` is the view's only first load, so the watch must still run once). Run the new spec, quote the failing line, `git checkout -- <view>`.
+
+**Gate:** both specs pass with no `Vue warn`; `npm run type-check`, `npm run lint`; implementation-log entry, Astra review, PR.

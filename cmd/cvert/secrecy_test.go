@@ -134,7 +134,7 @@ func TestSuppliedSecretsQuotedThreshold(t *testing.T) {
 		}
 	})
 	t.Run("an 8-byte value matched only in its quoted form is withheld", func(t *testing.T) {
-		const long = `abcd\efgh`
+		const long = `abc\defg` // exactly 8 bytes
 		res := runWith(t, "", []string{"CVERT_URL=" + srv.URL, "CVERT_API_KEY=" + long}, "", "--output", long, "whoami")
 		assertWithheld(t, res)
 	})

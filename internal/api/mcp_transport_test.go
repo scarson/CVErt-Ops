@@ -8,7 +8,6 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
-	"log/slog"
 	"maps"
 	"net/http"
 	"net/http/httptest"
@@ -28,6 +27,7 @@ import (
 	promtestutil "github.com/prometheus/client_golang/prometheus/testutil"
 
 	"github.com/scarson/cvert-ops/internal/apiclient"
+	"github.com/scarson/cvert-ops/internal/testutil"
 )
 
 // mcpTestKey is a well-formed key no server issued, recognisable in any text it reaches.
@@ -714,10 +714,9 @@ func TestMCPTransport(t *testing.T) {
 	})
 
 	t.Run("what an overflow leaves in the logs and the HTTP metrics", func(t *testing.T) {
-		var logs bytes.Buffer
-		previous := slog.Default()
-		slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
-		defer slog.SetDefault(previous)
+		// CaptureDefaultLog also restores the standard log package's writer and flags, which
+		// slog.SetDefault redirects and restoring the slog default does not put back.
+		logs := testutil.CaptureDefaultLog(t, testutil.TextLog, nil)
 
 		f := newMCPTransportFixture(t)
 		total := prometheus.NewCounterVec(prometheus.CounterOpts{Name: "mcp_transport_test_requests_total"}, []string{"method", "route", "status_code"})

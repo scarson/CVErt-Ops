@@ -32,6 +32,17 @@ Area `store-data`. Audited commit `origin/dev` at `36c52358`. Commands run from 
 
 Command for the NVD split: `awk '/^func Test/{name=$2; g=""} /GoldenPatch\(t, "?[a-z.]+/{match($0,/GoldenPatch\(t, [^,]+/); g=g" "substr($0,RSTART+13,RLENGTH-13)} /^}/{if(name!="") print name": "g; name=""}' internal/merge/version_ranges_integration_test.go`. Two of the six "nvd" tests take the source from a table (`source`, `tc.source`) whose rows include `"nvd"`.
 
+### 1.2 What each `SeedCorpus` caller needs
+
+Classification as in `inventory-internal-alert.md` (AN-1 detail). The package has two `SeedCorpus` callers (`grep -n 'SeedCorpus(' internal/merge/*_test.go`); the third serial test the orchestrator's count grouped with them is the block of `version_ranges` tests that run serially because `GoldenPatch("nvd")` sets the NVD key (section 1.1), not a corpus caller.
+
+| Test | s (baseline) | Asserts | Writes corpus | Needs | Proposal |
+|---|---|---|---|---|---|
+| `TestMaterialHash_GoldenCorpusMatchesPins` (`material_hash_golden_test.go:49-78`, through `goldenCorpusHashes` `:24-47`) | 19.6 (includes container start) | Every corpus CVE's stored `material_hash` equals its pin in `testdata/golden_material_hashes.json`, and the pin set matches the corpus | No (reads `cves` only) | Direct ingestion through the merge pipeline: the hashes are what the pipeline computes, so the merge is under test. Keep the pin-regeneration path. | Ingest directly. A template built by the same `SeedCorpus` in the same test binary would run the same merge code, so reading a clone would test the same thing; that is the orchestrator's call. Either way, parallel once `SeedCorpus` stops calling `t.Setenv`. |
+| `TestSeedCorpus_StoresOnlyCanonicalEcosystems` (`range_data_integration_test.go:100-125`) | 13.2 | No `cve_affected_packages` row uses a GHSA ecosystem spelling; CVE-2021-42771 has exactly one ecosystem value, `PyPI` | No | Direct ingestion: it checks what the merge stores from every feed's spelling | As above. If both keep direct ingestion, one seed per test binary shared by the two (the same template mechanism, built in this package) still halves the cost. |
+
+Neither test fits targeted CVEs: both assert over the whole corpus.
+
 ## 2. Time
 
 Wall-clock in the orchestrator's table (`per-package.tsv`, build included; serial baseline of the whole suite 965 s): internal/merge 40 s. The run is close to serial (2.08 tests in flight on average) because the two `SeedCorpus` tests and the twelve `version_ranges` tests run one at a time before any parallel test resumes, and the parallel phase is only about 2 s.

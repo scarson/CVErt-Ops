@@ -1408,25 +1408,26 @@ func TestResendInvitation_AlreadyAccepted(t *testing.T) {
 	// Create invitation and accept it.
 	createResp := doCreateInvitation(t, ctx, ts, adminToken, reg.OrgID, "bob@example.com", "member")
 	defer createResp.Body.Close() //nolint:errcheck,gosec
+	if createResp.StatusCode != http.StatusAccepted {
+		t.Fatalf("create invitation: got %d, want 202", createResp.StatusCode)
+	}
 	var inv struct {
 		ID string `json:"id"`
 	}
-	json.NewDecoder(createResp.Body).Decode(&inv) //nolint:errcheck,gosec
+	if err := json.NewDecoder(createResp.Body).Decode(&inv); err != nil {
+		t.Fatalf("decode invitation: %v", err)
+	}
 
-	// Register bob and accept.
+	// Bob, the invitee, accepts.
 	bobReg := s.user(t, "bob@example.com")
-	bobToken := bobReg.Token
-
-	invitations, _ := db.ListOrgInvitations(ctx, uuid.MustParse(reg.OrgID)) //nolint:errcheck
-	if len(invitations) > 0 {
-		acceptReq, _ := http.NewRequestWithContext(ctx, http.MethodPost,
-			ts.URL+"/api/v1/auth/invitations/"+invitations[0].Token+"/accept", nil)
-		acceptReq.Header.Set("Cookie", "access_token="+bobToken)
-		acceptReq.Header.Set("X-Requested-By", "CVErt-Ops")
-		acceptResp, _ := ts.Client().Do(acceptReq) //nolint:gosec,errcheck
-		if acceptResp != nil {
-			acceptResp.Body.Close() //nolint:errcheck,gosec
-		}
+	invitations, err := db.ListOrgInvitations(ctx, uuid.MustParse(reg.OrgID))
+	if err != nil || len(invitations) != 1 {
+		t.Fatalf("list invitations from DB: err=%v, len=%d", err, len(invitations))
+	}
+	acceptResp := doAcceptInvitation(t, ctx, ts, bobReg.Token, invitations[0].Token)
+	acceptResp.Body.Close() //nolint:errcheck,gosec
+	if acceptResp.StatusCode != http.StatusOK {
+		t.Fatalf("accept invitation: got %d, want 200", acceptResp.StatusCode)
 	}
 
 	// Resend should fail — invitation already accepted.
@@ -1508,12 +1509,8 @@ func TestResendInvitation_RequiresAdmin(t *testing.T) {
 
 	// Add viewer to org via direct store call (simpler than invitation flow).
 	orgID := uuid.MustParse(reg.OrgID)
-	viewerUser, err := db.GetUserByEmail(ctx, "viewer@example.com")
-	if err != nil {
-		t.Fatalf("setup: GetUserByEmail: %v", err)
-	}
-	if viewerUser != nil {
-		db.CreateOrgMember(ctx, orgID, viewerUser.ID, "viewer") //nolint:errcheck,gosec
+	if err := db.CreateOrgMember(ctx, orgID, uuid.MustParse(viewerReg.UserID), "viewer"); err != nil {
+		t.Fatalf("setup: add viewer to org: %v", err)
 	}
 
 	// Viewer tries to resend — should be 403.

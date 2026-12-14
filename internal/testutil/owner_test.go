@@ -187,8 +187,8 @@ func TestAlreadyRemoved_RecognisesGoneAndInProgress(t *testing.T) {
 }
 
 // TestRemoveOrphanedContainers runs serially, so that no other test in this
-// binary runs beside it. A parallel test's first container would run this
-// binary's own orphan sweep (OwnerOption's ownerOnce), which could remove the
+// binary runs beside it. The first parallel caller of OwnerOption could run
+// this binary's own orphan sweep (OwnerOption's ownerOnce), which could remove the
 // dead-owner container before this test's sweep does, and the test would pass
 // without its own removeOrphanedContainers call having removed anything.
 // Another test binary's sweep can still do that; serial running cannot

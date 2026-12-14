@@ -25,3 +25,16 @@ Wave 4's whole-package run took 38.4 s with the Ryuk test serial (16.4 s), so a 
 
 - `golangci-lint run ./internal/testutil/...`: 0 issues.
 - CI runs with Ryuk disabled, so the Ryuk test skips there, as before.
+
+## PR review round 1
+
+Astra (`codex-collab` session `cvert-testaudit-infra`, turn 30) raised one blocker and one nit.
+
+- **Blocker: a shared Ryuk session.** With `TESTCONTAINERS_SESSION_ID` or a `session.id` property set, the crash helper would join this binary's Ryuk session. Ryuk reaps a session only when every client has disconnected. Once the test runs in parallel with tests that hold the shared Postgres container's connection open until the package ends, the helper's container is not reaped before the deadline. The helper now gets a fresh `TESTCONTAINERS_SESSION_ID` through `cmd.Env`, and the parent's environment is unchanged.
+  - Confirmed both ways, with `TESTCONTAINERS_SESSION_ID` set for the whole test binary and `TestSeedCorpus` running beside the Ryuk test.
+  - **Without the fix:** the Ryuk test failed, "Ryuk did NOT reap container ... within 30s" (`20261214T114532Z-infra-u12-session-break.jsonl`). Its forced removal left no container behind.
+  - **With the fix:** both tests passed in 18.02 s (`20261214T114505Z-infra-u12-session-fixed.jsonl`).
+  - No repository configuration sets either override, so the default run was not affected.
+- **Nit:** the owner test's comment now says the binary's sweep runs on the first parallel caller of `OwnerOption`, not on any test's first container.
+
+After the fixes, the nine named tests pass: 10 cases in 26.66 s (`20261214T114417Z-infra-u12-r1.jsonl`), and Ryuk reaped after 11 s. Lint reports 0 issues.

@@ -253,7 +253,7 @@ func testListResults(t *testing.T) {
 		t.Parallel()
 		desc := "SECRET-DESCRIPTION"
 		next := "w-next"
-		body := gen.SpecListWatchlistsOutputBody{Items: []gen.WatchlistEntry{{Id: testWatchlistID, Name: "<i>Prod</i>‮", ItemCount: 12,
+		body := gen.SpecListWatchlistsOutputBody{Items: []gen.WatchlistEntry{{Id: testWatchlistID, Name: "<i>Prod</i>\u202e", ItemCount: 12,
 			Description: &desc, CreatedAt: time.Date(2026, 12, 1, 9, 0, 0, 0, time.FixedZone("x", 3600)), UpdatedAt: time.Now()}}, NextCursor: &next}
 		var query url.Values
 		h := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

@@ -10,6 +10,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -24,7 +26,9 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/scarson/cvert-ops/internal/auth"
+	"github.com/scarson/cvert-ops/internal/config"
 	"github.com/scarson/cvert-ops/internal/feed/epss"
+	logpkg "github.com/scarson/cvert-ops/internal/log"
 	"github.com/scarson/cvert-ops/internal/mcpserver"
 	"github.com/scarson/cvert-ops/internal/store"
 	"github.com/scarson/cvert-ops/internal/testutil"
@@ -36,12 +40,13 @@ const mcpLegacyProtocol = "2025-11-25"
 
 // mcpHTTPFixture is one server with the endpoint enabled, over one database holding the
 // golden corpus, with its org rate limiter's clock frozen so no bucket refills while a test
-// runs.
+// runs. The endpoint logs to logs, in JSON.
 type mcpHTTPFixture struct {
 	db     *testutil.TestDB
 	srv    *Server
 	ts     *httptest.Server
 	frozen time.Time
+	logs   *testutil.CapturedLog
 }
 
 // mcpKey is an API key with the org and user it belongs to.
@@ -55,14 +60,54 @@ type mcpKey struct {
 func newMCPHTTPFixture(t *testing.T) *mcpHTTPFixture {
 	t.Helper()
 	db := testutil.NewCorpusDB(t)
-	srv := newAuthTestServer(t, "mcp-http-test-secret", db)
+	logs := &testutil.CapturedLog{}
+	cfg := &config.Config{JWTSecret: "mcp-http-test-secret"} //nolint:exhaustruct,gosec // test: only the JWT secret is needed; G101 false positive, the secret of a test server
+	srv, err := NewServer(db.Store, cfg, ServerDeps{MCPLogger: slog.New(logpkg.NewHandler(slog.NewJSONHandler(logs, nil)))})
+	if err != nil {
+		t.Fatalf("NewServer: %v", err)
+	}
+	t.Cleanup(srv.Close)
 	srv.cfg.MCPEnabled = true
 	frozen := time.Now()
 	srv.orgRL.Stop()
 	srv.orgRL = newOrgRateLimiter(func() time.Time { return frozen }, time.Hour)
 	ts := httptest.NewServer(srv.Handler())
 	t.Cleanup(ts.Close)
-	return &mcpHTTPFixture{db: db, srv: srv, ts: ts, frozen: frozen}
+	return &mcpHTTPFixture{db: db, srv: srv, ts: ts, frozen: frozen, logs: logs}
+}
+
+// watchlist creates a watchlist named name in orgID holding items, and returns its ID.
+func (f *mcpHTTPFixture) watchlist(t *testing.T, orgID uuid.UUID, name string, items ...store.CreateWatchlistItemParams) uuid.UUID {
+	t.Helper()
+	ctx := context.Background()
+	wl, err := f.db.CreateWatchlist(ctx, orgID, uuid.NullUUID{}, name, sql.NullString{})
+	if err != nil {
+		t.Fatalf("create watchlist: %v", err)
+	}
+	for _, item := range items {
+		if created, err := f.db.CreateWatchlistItem(ctx, orgID, wl.ID, item); err != nil || created == nil {
+			t.Fatalf("create watchlist item %+v: %v (created %v)", item, err, created)
+		}
+	}
+	return wl.ID
+}
+
+// cveItem is a watchlist item for cveID.
+func cveItem(cveID string) store.CreateWatchlistItemParams {
+	return store.CreateWatchlistItemParams{ItemType: store.WatchlistItemType("cve"), CveID: &cveID}
+}
+
+// mcpToolCallLines returns the endpoint's access-log lines for keyID's tool calls, by tool.
+func (f *mcpHTTPFixture) mcpToolCallLines(t *testing.T, keyID uuid.UUID) map[string]int {
+	t.Helper()
+	lines := map[string]int{}
+	for _, rec := range f.logs.JSONRecords(t, "key_id", keyID.String()) {
+		if rec["msg"] == "mcp tool call" && rec["level"] == "INFO" {
+			tool, _ := rec["tool"].(string)
+			lines[tool]++
+		}
+	}
+	return lines
 }
 
 // newOrg creates an org whose one member has memberRole, with an API rate limit override of
@@ -271,12 +316,15 @@ func toolResultObject(t *testing.T, res *mcp.CallToolResult) map[string]any {
 	return m
 }
 
-// mcpDataToolCalls is one valid call of each data tool on the golden corpus.
+// mcpDataToolCalls is one valid call of each data tool on the golden corpus, but for
+// list_watchlist_items, which needs a watchlist of the caller's org.
 var mcpDataToolCalls = map[string]map[string]any{
 	mcpserver.ToolSearchAdvisories: {"limit": 2},
 	mcpserver.ToolGetAdvisory:      {"id": "CVE-2021-44228"},
 	mcpserver.ToolGetFixStatus:     {"cve_id": "CVE-2025-14174"},
 	mcpserver.ToolCheckComponents:  {"items": []any{map[string]any{"purl": "pkg:npm/lodash@4.17.20"}}},
+	mcpserver.ToolListAlertEvents:  {"limit": 5},
+	mcpserver.ToolListWatchlists:   {},
 }
 
 // callMCPTool calls name with args and returns the result and its JSON object.
@@ -360,6 +408,24 @@ func TestMCPHTTP(t *testing.T) {
 	t.Parallel()
 	f := newMCPHTTPFixture(t)
 	endpoint := f.ts.URL + "/api/v1/mcp"
+	// The subtests provoke six errors on purpose: one failed identity lookup (refusals) and
+	// five stored identities the server does not write (strict identity). These, and no other
+	// error, reach the endpoint's logger. A cleanup runs after every subtest, parallel ones
+	// included.
+	t.Cleanup(func() {
+		var got []string
+		for _, rec := range f.logs.JSONRecords(t, "level", "ERROR") {
+			msg, _ := rec["msg"].(string)
+			got = append(got, msg)
+		}
+		want := []string{"mcp: identity lookup failed"}
+		for range 5 {
+			want = append(want, "mcp: stored API key identity is not one the server writes")
+		}
+		if slices.Sort(got); !slices.Equal(got, want) {
+			t.Errorf("ERROR records %q, want %q", got, want)
+		}
+	})
 
 	// The subtests that call check_components run first, one after another and before the
 	// parallel ones: the server admits one check at a time, and feed completeness is global to
@@ -397,7 +463,15 @@ func TestMCPHTTP(t *testing.T) {
 				if res.IsError || got["role"] != tc.wantRole || got["key_scope"] != tc.scope || got["org_id"] != key.orgID.String() {
 					t.Errorf("%s (protocol %q): whoami = %v (error %v), want role %s, scope %s, org %s", tc.name, version, got, res.IsError, tc.wantRole, tc.scope, key.orgID)
 				}
-				for name, args := range mcpDataToolCalls {
+				calls := maps.Clone(mcpDataToolCalls)
+				calls[mcpserver.ToolListWatchlistItems] = map[string]any{
+					"watchlist_id": f.watchlist(t, key.orgID, "each key", cveItem("CVE-2021-44228")).String()}
+				for _, name := range mcpToolNames {
+					if _, ok := calls[name]; !ok && name != mcpserver.ToolWhoami {
+						t.Fatalf("no call of %s", name)
+					}
+				}
+				for name, args := range calls {
 					if res, got := callMCPTool(t, session, name, args); res.IsError {
 						t.Errorf("%s (protocol %q): %s failed: %v", tc.name, version, name, got)
 					}
@@ -891,6 +965,209 @@ func TestMCPHTTP(t *testing.T) {
 			case <-time.After(10 * time.Second):
 				t.Errorf("protocol %q: the inner request was not cancelled after the disconnect", version)
 			}
+		}
+	})
+
+	t.Run("the alert event feed polled through list_alert_events", func(t *testing.T) {
+		t.Parallel()
+		ctx := context.Background()
+		// 600 a minute: a burst of 100, so the polls below never meet the limiter.
+		orgID, userID := f.newOrg(t, "owner", 600)
+		key := f.newKey(t, orgID, userID, "member", "watch")
+		wl := f.watchlist(t, orgID, "feed", cveItem("CVE-2021-44228"))
+		rule, err := f.db.CreateAlertRule(ctx, orgID, store.CreateAlertRuleParams{Name: "<b>Feed</b> rule", Logic: "and",
+			Conditions: json.RawMessage(`[{"field":"cvss_v3_score","operator":"gte","value":0}]`), WatchlistIds: []uuid.UUID{wl}, Status: "active"})
+		if err != nil {
+			t.Fatalf("create rule: %v", err)
+		}
+		// The last CVE is not in the corpus, so its event has no CVE data.
+		cves := []string{"CVE-2021-44228", "CVE-2025-14174", "CVE-2099-0001"}
+		event := map[string]string{}
+		for _, cve := range cves {
+			id, _, err := f.db.RecordAlertEvent(ctx, orgID, rule.ID, cve, "hash-1")
+			if err != nil {
+				t.Fatalf("record event %s: %v", cve, err)
+			}
+			event[cve] = id.String()
+		}
+		session, _ := connectWithKey(t, t.Context(), endpoint, key.raw, "")
+		polls := 0
+		poll := func(t *testing.T, args map[string]any) (map[string]any, []map[string]any) {
+			t.Helper()
+			polls++
+			res, got := callMCPTool(t, session, mcpserver.ToolListAlertEvents, args)
+			if res.IsError {
+				t.Fatalf("list_alert_events %v: %v", args, got)
+			}
+			var entries []map[string]any
+			for _, e := range got["items"].([]any) {
+				entries = append(entries, e.(map[string]any))
+			}
+			return got, entries
+		}
+		ids := func(entries []map[string]any) []string {
+			var out []string
+			for _, e := range entries {
+				out = append(out, e["id"].(string))
+			}
+			return out
+		}
+		// A poller's copy, upserted by event id.
+		upsert := func(copy map[string]map[string]any, entries []map[string]any) {
+			for _, e := range entries {
+				copy[e["id"].(string)] = e
+			}
+		}
+		live := map[string]map[string]any{}
+
+		// A first poll and a resumed one, to the end.
+		first, firstEntries := poll(t, map[string]any{"limit": 2})
+		upsert(live, firstEntries)
+		if !slices.Equal(ids(firstEntries), []string{event[cves[0]], event[cves[1]]}) || first["caught_up"] != false || first["limit_used"] != float64(2) {
+			t.Fatalf("first poll %v, want the first two events, not caught up", first)
+		}
+		older, _ := first["next_after"].(string)
+		e1 := firstEntries[0]
+		matches, _ := e1["matched_watchlist_items"].([]any)
+		if e1["rule_name"] != "Feed rule" || e1["rule_deleted"] != false || e1["open"] != true || e1["in_cisa_kev"] == nil ||
+			!strings.HasSuffix(e1["url"].(string), "/cves/CVE-2021-44228") || len(matches) != 1 {
+			t.Errorf("first event %v, want its cleaned rule name, open, its CVE data and one matched item", e1)
+		} else if m := matches[0].(map[string]any); m["item_type"] != "cve" || m["cve_id"] != "CVE-2021-44228" || m["watchlist_id"] != wl.String() {
+			t.Errorf("matched item %v, want the feed watchlist's CVE item", m)
+		}
+		if m, ok := firstEntries[1]["matched_watchlist_items"].([]any); !ok || len(m) != 0 || firstEntries[1]["matched_watchlist_items_omitted"] != float64(0) {
+			t.Errorf("second event %v, want no matched item ([] and 0)", firstEntries[1])
+		}
+		second, secondEntries := poll(t, map[string]any{"limit": 2, "after": older})
+		upsert(live, secondEntries)
+		if !slices.Equal(ids(secondEntries), []string{event[cves[2]]}) || second["caught_up"] != true {
+			t.Fatalf("resumed poll %v, want the third event, caught up", second)
+		}
+		for _, k := range []string{"severity", "in_cisa_kev", "epss"} {
+			if v, present := secondEntries[0][k]; !present || v != nil {
+				t.Errorf("an event whose CVE is not in the corpus: %s = %v (present %v), want null", k, v, present)
+			}
+		}
+		end, _ := second["next_after"].(string)
+
+		// Nothing new: no entry, and the server's position.
+		idle, idleEntries := poll(t, map[string]any{"after": end})
+		if len(idleEntries) != 0 || idle["caught_up"] != true || idle["next_after"] != end {
+			t.Errorf("poll with nothing new %v, want no entry, caught up, next_after %s", idle, end)
+		}
+
+		// Resolved and reopened between two polls: one entry, in its current state.
+		if _, err := f.db.ResolveAlertEvent(ctx, rule.ID, orgID, cves[0]); err != nil {
+			t.Fatalf("resolve: %v", err)
+		}
+		if _, _, err := f.db.RecordAlertEvent(ctx, orgID, rule.ID, cves[0], "hash-1"); err != nil {
+			t.Fatalf("reopen: %v", err)
+		}
+		reopened, reopenedEntries := poll(t, map[string]any{"after": end})
+		upsert(live, reopenedEntries)
+		if !slices.Equal(ids(reopenedEntries), []string{event[cves[0]]}) || reopenedEntries[0]["open"] != true || reopenedEntries[0]["times_fired"] != float64(2) {
+			t.Fatalf("poll after a resolve and a reopen %v, want the event once, open, fired twice", reopenedEntries)
+		}
+		end, _ = reopened["next_after"].(string)
+
+		// Filters apply to the current state: a resolve shows to state closed and to no filter,
+		// and not to state open.
+		if _, err := f.db.ResolveAlertEvent(ctx, rule.ID, orgID, cves[1]); err != nil {
+			t.Fatalf("resolve: %v", err)
+		}
+		if _, closed := poll(t, map[string]any{"state": "closed"}); !slices.Equal(ids(closed), []string{event[cves[1]]}) || closed[0]["open"] != false {
+			t.Errorf("state closed from the start %v, want only the resolved event", closed)
+		}
+		if _, open := poll(t, map[string]any{"state": "open", "after": end}); len(open) != 0 {
+			t.Errorf("state open after the resolve %v, want no entry", open)
+		}
+		_, resolved := poll(t, map[string]any{"after": end})
+		upsert(live, resolved)
+		if !slices.Equal(ids(resolved), []string{event[cves[1]]}) || resolved[0]["open"] != false {
+			t.Errorf("unfiltered poll after the resolve %v, want the resolved event", resolved)
+		}
+
+		// A poller that replays from an older position after an interruption converges on the
+		// same copy when it upserts by id.
+		replayed := map[string]map[string]any{}
+		upsert(replayed, firstEntries)
+		after := older
+		for range 5 {
+			got, entries := poll(t, map[string]any{"limit": 2, "after": after})
+			upsert(replayed, entries)
+			after, _ = got["next_after"].(string)
+			if got["caught_up"] == true {
+				break
+			}
+		}
+		if len(replayed) != len(cves) || len(live) != len(cves) {
+			t.Fatalf("copies hold %d and %d events, want %d", len(replayed), len(live), len(cves))
+		}
+		for id, want := range live {
+			got := replayed[id]
+			for _, k := range []string{"cve_id", "open", "times_fired", "last_fired_at"} {
+				if got[k] != want[k] {
+					t.Errorf("event %s: replayed %s = %v, live copy %v", id, k, got[k], want[k])
+				}
+			}
+		}
+
+		// Each call's access-log line reaches the endpoint's logger.
+		if n := f.mcpToolCallLines(t, key.id)[mcpserver.ToolListAlertEvents]; n != polls {
+			t.Errorf("%d access-log lines for list_alert_events, want %d", n, polls)
+		}
+	})
+
+	t.Run("watchlists and their items through the tools", func(t *testing.T) {
+		t.Parallel()
+		key := f.keyInNewOrg(t, "owner", "viewer", "full")
+		eco, pkg, cpe := "PyPI", "requests", "cpe:2.3:a:apache:http_server"
+		olderWL := f.watchlist(t, key.orgID, "older")
+		wl := f.watchlist(t, key.orgID, "<i>Prod</i> deps",
+			store.CreateWatchlistItemParams{ItemType: "package", Ecosystem: &eco, PackageName: &pkg},
+			store.CreateWatchlistItemParams{ItemType: "cpe", CpeNormalized: &cpe},
+			cveItem("CVE-2021-44228"))
+		other := f.keyInNewOrg(t, "owner", "member", "full")
+		theirs := f.watchlist(t, other.orgID, "theirs", cveItem("CVE-2021-44228"))
+		session, _ := connectWithKey(t, t.Context(), endpoint, key.raw, "")
+
+		// Newest first, one a page.
+		res, got := callMCPTool(t, session, mcpserver.ToolListWatchlists, map[string]any{"limit": 1})
+		items, _ := got["items"].([]any)
+		next, _ := got["next_cursor"].(string)
+		if res.IsError || len(items) != 1 || next == "" {
+			t.Fatalf("first watchlist page %v, want one entry and a next_cursor", got)
+		}
+		if w := items[0].(map[string]any); w["id"] != wl.String() || w["name"] != "Prod deps" || w["item_count"] != float64(3) ||
+			!strings.HasSuffix(w["url"].(string), "/watchlists/"+wl.String()) {
+			t.Errorf("newest watchlist %v, want %s named Prod deps with 3 items and its link", w, wl)
+		}
+		res, got = callMCPTool(t, session, mcpserver.ToolListWatchlists, map[string]any{"limit": 1, "cursor": next})
+		items, _ = got["items"].([]any)
+		if _, more := got["next_cursor"]; res.IsError || len(items) != 1 || items[0].(map[string]any)["id"] != olderWL.String() || more {
+			t.Errorf("second watchlist page %v, want the older watchlist and no next_cursor", got)
+		}
+
+		// Items by type.
+		for typ, value := range map[string]string{"package": "PyPI/requests", "cpe": cpe, "cve": "CVE-2021-44228"} {
+			res, got := callMCPTool(t, session, mcpserver.ToolListWatchlistItems, map[string]any{"watchlist_id": wl.String(), "item_type": typ})
+			items, _ := got["items"].([]any)
+			if res.IsError || len(items) != 1 {
+				t.Errorf("item_type %s: %v, want one item", typ, got)
+				continue
+			}
+			if item := items[0].(map[string]any); item["item_type"] != typ || item["value"] != value {
+				t.Errorf("item_type %s: item %v, want value %s", typ, item, value)
+			}
+		}
+		if res, got := callMCPTool(t, session, mcpserver.ToolListWatchlistItems, map[string]any{"watchlist_id": wl.String()}); res.IsError || len(got["items"].([]any)) != 3 {
+			t.Errorf("unfiltered items %v, want all three", got)
+		}
+
+		// Another org's watchlist does not exist in the caller's org.
+		res, got = callMCPTool(t, session, mcpserver.ToolListWatchlistItems, map[string]any{"watchlist_id": theirs.String()})
+		if !res.IsError || got["kind"] != "problem" || got["status"] != float64(http.StatusNotFound) {
+			t.Errorf("another org's watchlist: %v, want a problem 404", got)
 		}
 	})
 }

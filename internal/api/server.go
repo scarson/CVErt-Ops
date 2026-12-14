@@ -49,6 +49,9 @@ type ServerDeps struct {
 	// OrgRateLimitClock is the time source of the per-org API rate limiter;
 	// nil means the real clock. A test holds it still so no bucket refills.
 	OrgRateLimitClock func() time.Time
+	// MCPLogger receives the MCP endpoint's identity errors and its tools' access-log lines;
+	// nil means slog.Default(). A test passes one to capture what it provokes.
+	MCPLogger *slog.Logger
 }
 
 // Server holds the dependencies for the HTTP layer.
@@ -84,6 +87,7 @@ type Server struct {
 	healthChecks          []func() bool              // extra readiness checks (e.g., delivery worker)
 	humaAPI               huma.API                   // production huma API instance for spec merging
 	rootRouter            *chi.Mux                   // router Handler returns; the API key scope check matches routes against it
+	mcpLogger             *slog.Logger               // the MCP endpoint's logger; nil means slog.Default()
 }
 
 // NewServer creates a Server. Returns an error if Google OIDC initialization fails.
@@ -141,6 +145,7 @@ func NewServer(s *store.Store, cfg *config.Config, deps ServerDeps) (*Server, er
 		rescanFunc:            deps.RescanFunc,
 		expectedSchemaVersion: deps.ExpectedSchemaVersion,
 		versionInfo:           deps.VersionInfo,
+		mcpLogger:             deps.MCPLogger,
 	}
 
 	// ── GitHub OAuth (optional) ───────────────────────────────────────────────

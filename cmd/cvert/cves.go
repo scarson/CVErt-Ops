@@ -4,8 +4,8 @@ package main
 
 import (
 	"encoding/json"
+	"fmt"
 	"strconv"
-	"strings"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -78,6 +78,7 @@ func (inv *invocation) cvesSearchCommand() *cobra.Command {
 			}
 			if inv.output == outputTable {
 				inv.cveTable(res.Value.Items)
+				inv.noteContinuation(res.Value.NextCursor, false)
 			} else {
 				inv.printRaw(res.Raw)
 			}
@@ -158,7 +159,22 @@ func (inv *invocation) printWalk(walk walkResult) error {
 		}
 	}
 	inv.cveTable(items)
+	inv.noteContinuation(walk.NextCursor, walk.Truncated)
 	return nil
+}
+
+// noteContinuation says on stderr, for table output, which a script cannot
+// read a cursor from, where the listing can be continued, and whether --all
+// stopped at its limit with more to read.
+func (inv *invocation) noteContinuation(cursor *string, truncated bool) {
+	if cursor == nil {
+		return
+	}
+	stopped := ""
+	if truncated {
+		stopped = fmt.Sprintf("--all stopped at %d items with more to read; ", maxWalkItems)
+	}
+	fmt.Fprintf(&inv.stderr, "cvert: note: %snext_cursor: %s (continue with --cursor)\n", stopped, cleanText(*cursor))
 }
 
 // cveTable writes search results as a table: CVE, severity, CVSS v3, EPSS,
@@ -198,34 +214,43 @@ func (inv *invocation) cvesGetCommand() *cobra.Command {
 }
 
 // rangeTable writes one row per affected range of a record: package ranges,
-// then NVD's CPE matches.
+// then NVD's CPE matches. FIXED is the exclusive upper bound; LAST AFFECTED is
+// the inclusive one, a version that is still affected.
 func (inv *invocation) rangeTable(d gen.CVEDetail) {
 	var rows [][]string
 	for _, p := range d.AffectedPackages {
-		fixed := deref(p.Fixed)
-		if fixed == "" && p.LastAffected != nil {
-			fixed = "<=" + *p.LastAffected
-		}
-		rows = append(rows, []string{p.Ecosystem, p.PackageName, deref(p.Introduced), fixed})
+		rows = append(rows, []string{p.Ecosystem, p.PackageName, deref(p.Introduced), deref(p.Fixed), deref(p.LastAffected)})
 	}
 	for _, m := range d.AffectedCpeMatches {
 		introduced := deref(m.VersionStartIncluding)
 		if introduced == "" && m.VersionStartExcluding != nil {
 			introduced = ">" + *m.VersionStartExcluding
 		}
-		fixed := deref(m.VersionEndExcluding)
-		if fixed == "" && m.VersionEndIncluding != nil {
-			fixed = "<=" + *m.VersionEndIncluding
-		}
-		rows = append(rows, []string{m.Cpe, cpeProduct(m.Cpe), introduced, fixed})
+		rows = append(rows, []string{m.Cpe, cpeProduct(m.Cpe), introduced, deref(m.VersionEndExcluding), deref(m.VersionEndIncluding)})
 	}
-	writeTable(&inv.stdout, []string{"ECOSYSTEM/CPE", "PACKAGE/PRODUCT", "INTRODUCED", "FIXED"}, rows)
+	writeTable(&inv.stdout, []string{"ECOSYSTEM/CPE", "PACKAGE/PRODUCT", "INTRODUCED", "FIXED", "LAST AFFECTED"}, rows)
 }
 
-// cpeProduct returns the vendor:product of a CPE 2.3 string, or "".
+// cpeFields is the number of colon-separated fields of a CPE 2.3 string.
+const cpeFields = 13
+
+// cpeProduct returns the vendor:product of a CPE 2.3 string, splitting only on
+// colons that a backslash does not escape, or "" when the string does not have
+// the 13 fields of a CPE 2.3 name.
 func cpeProduct(cpe string) string {
-	parts := strings.Split(cpe, ":")
-	if len(parts) < 5 {
+	var parts []string
+	start := 0
+	for i := 0; i < len(cpe); i++ {
+		switch cpe[i] {
+		case '\\':
+			i++ // the escaped character is part of the field
+		case ':':
+			parts = append(parts, cpe[start:i])
+			start = i + 1
+		}
+	}
+	parts = append(parts, cpe[start:])
+	if len(parts) != cpeFields {
 		return ""
 	}
 	return parts[3] + ":" + parts[4]

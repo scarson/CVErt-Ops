@@ -276,3 +276,82 @@ func TestJSONOnlyCommandsNoteTableOutput(t *testing.T) {
 }
 
 func ptr[T any](v T) *T { return &v }
+
+// tableRow returns the fields of the table line that starts with first.
+func tableRow(t *testing.T, stdout, first string) []string {
+	t.Helper()
+	for _, line := range strings.Split(stdout, "\n") {
+		if f := strings.Fields(line); len(f) > 0 && f[0] == first {
+			return f
+		}
+	}
+	t.Fatalf("no row starts with %q in:\n%s", first, stdout)
+	return nil
+}
+
+func TestCvesGetTableSeparatesTheLastAffectedVersion(t *testing.T) {
+	get := `{"cve_id":"CVE-2026-1",` + cveItemFields + `,"affected_cpes":[],"cna_affected":[],"references":[],` +
+		`"affected_packages":[{"ecosystem":"npm","package_name":"through","introduced":"1.0","last_affected":"2.4"},` +
+		`{"ecosystem":"PyPI","package_name":"fixed","introduced":"0","fixed":"3.0"}],` +
+		`"affected_cpe_matches":[{"cpe":"cpe:2.3:a:acme:widget:*:*:*:*:*:*:*:*","cpe_normalized":"acme:widget","version_start_excluding":"1.0","version_end_including":"3.1"}]}`
+	srv := newAPIServer(t, func(w http.ResponseWriter, _ *http.Request, _ string) { writeJSON(w, 200, get) })
+	res := runCLI(t, srv.URL, "", "--output", "table", "cves", "get", "CVE-2026-1")
+	if res.code != exitOK || !strings.Contains(res.stdout, "FIXED") || !strings.Contains(res.stdout, "LAST AFFECTED") {
+		t.Fatalf("exit %d, stdout:\n%s", res.code, res.stdout)
+	}
+	for first, want := range map[string][]string{
+		"npm":  {"npm", "through", "1.0", "-", "2.4"},
+		"PyPI": {"PyPI", "fixed", "0", "3.0", "-"},
+		"cpe:2.3:a:acme:widget:*:*:*:*:*:*:*:*": {"cpe:2.3:a:acme:widget:*:*:*:*:*:*:*:*", "acme:widget", ">1.0", "-", "3.1"},
+	} {
+		if got := tableRow(t, res.stdout, first); strings.Join(got, " ") != strings.Join(want, " ") {
+			t.Errorf("row %v, want %v", got, want)
+		}
+	}
+}
+
+func TestCPEProductSplitsOnUnescapedColons(t *testing.T) {
+	for cpe, want := range map[string]string{
+		`cpe:2.3:a:foo\:bar:baz_qux:1.0:*:*:*:*:*:*:*`: `foo\:bar:baz_qux`,
+		`cpe:2.3:a:acme:widget:*:*:*:*:*:*:*:*`:        "acme:widget",
+		`cpe:2.3:a:acme:widget`:                        "",
+		`cpe:2.3:a:acme:widget:*:*:*:*:*:*:*:*:extra`:  "",
+	} {
+		if got := cpeProduct(cpe); got != want {
+			t.Errorf("cpeProduct(%q) = %q, want %q", cpe, got, want)
+		}
+	}
+}
+
+func TestCvesSearchTableNotesTheCursor(t *testing.T) {
+	t.Run("one page", func(t *testing.T) {
+		srv := newAPIServer(t, func(w http.ResponseWriter, _ *http.Request, _ string) {
+			writeJSON(w, 200, `{"items":[`+cveItem("CVE-2026-1")+`],"next_cursor":"next-page"}`)
+		})
+		res := runCLI(t, srv.URL, "", "--output", "table", "cves", "search")
+		if res.code != exitOK || strings.Contains(res.stdout, "next-page") || res.stderr != "cvert: note: next_cursor: next-page (continue with --cursor)\n" {
+			t.Errorf("exit %d, stdout %q, stderr %q", res.code, res.stdout, res.stderr)
+		}
+	})
+	t.Run("--all stopped", func(t *testing.T) {
+		res := runCLI(t, pagingServer(t).URL, "", "--output", "table", "cves", "search", "--all")
+		want := "cvert: note: --all stopped at 10000 items with more to read; next_cursor: 10000 (continue with --cursor)\n"
+		if res.code != exitOK || res.stderr != want || strings.Count(res.stdout, "\n") != maxWalkItems+1 {
+			t.Errorf("exit %d, %d stdout lines, stderr %q; want %d rows and %q", res.code, strings.Count(res.stdout, "\n"), res.stderr, maxWalkItems, want)
+		}
+	})
+	t.Run("--all failed part-way", func(t *testing.T) {
+		srv := newAPIServer(t, func(w http.ResponseWriter, r *http.Request, _ string) {
+			if r.URL.Query().Get("cursor") == "" {
+				writeJSON(w, 200, `{"items":[`+cveItem("CVE-2026-1")+`],"next_cursor":"c1"}`)
+				return
+			}
+			writeProblem(w, 500, "", "Internal Server Error", "boom")
+		})
+		res := runCLI(t, srv.URL, "", "--output", "table", "cves", "search", "--all")
+		if res.code != exitServerError || !strings.Contains(res.stdout, "CVE-2026-1") ||
+			!strings.HasPrefix(res.stderr, "cvert: note: next_cursor: c1 (continue with --cursor)\n") || !strings.Contains(res.stderr, "HTTP 500") {
+			t.Errorf("exit %d, stdout %q, stderr %q", res.code, res.stdout, res.stderr)
+		}
+	})
+}

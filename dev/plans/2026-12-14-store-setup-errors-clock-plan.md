@@ -100,12 +100,12 @@ notes and commit messages.
 <!-- Plan review and Overall are the only lines above the table. New content goes
      in the Deviations / Discoveries subsections below it — never above the table. -->
 
-**Plan review:** ⬜ NOT RUN
-**Overall:** Not started.
+**Plan review:** ✅ COMPLETED 2026-12-14 — 1 round by the area's Astra collaborator (`codex-collab` `cvert-testaudit-store-data`, turn 9, STATUS OK); two corrections applied (a past `runAfter` so the claim check is clock-independent; `SELECT DISTINCT` in the fix-first-seen break test) plus the corrected prediction for the `ClaimJob` break and smaller notes. `plan-review-cycle` was not run: CAMPAIGN.md section 11 forbids starting Claude subagents and section 8 names Astra as the plan reviewer.
+**Overall:** 1/3 phases shipped (the before run).
 
 | Phase | Status | Ship SHA(s) | Notes |
 |---|---|---|---|
-| 1 — Before runs | ⬜ Not started | — | — |
+| 1 — Before runs | ✅ Shipped | — (runs only) | `20261214T092859Z-store-u1-before` (8 cases) |
 | 2 — Changes | ⬜ Not started | — | — |
 | 3 — Verification and PR | ⬜ Not started | — | — |
 
@@ -133,9 +133,9 @@ Do NOT change what any test asserts except to make it stricter, delete a test, o
 
 ## Phase 1 — Before runs
 
-**Execution Status:** ⬜ NOT STARTED
+**Execution Status:** ✅ SHIPPED (runs only, no commit) on 2026-12-14
 
-Run the eight tests by name on the branch before any change, label `store-u1-before`. This is the case-set baseline. SD-7 saves about 0.1 s, below what this host can measure, so no timing pair is taken (CAMPAIGN.md section 10 asks for timing for a performance fix; the PR body states the inventory's estimate instead).
+Run the eight tests by name on the branch before any change, label `store-u1-before`. This is the case-set baseline and the before timing. SD-7 saves about 0.1 s, below the run-to-run spread on this host; the PR body reports the before and after runs anyway (plan review).
 
 ## Phase 2 — Changes
 
@@ -144,21 +144,22 @@ Run the eight tests by name on the branch before any change, label `store-u1-bef
 ### Task 2.1 — Checked setup errors (SD-4)
 
 - `group_test.go:513`: `if err := s.SoftDeleteGroup(ctx, org.ID, grp2.ID); err != nil { t.Fatalf("SoftDeleteGroup: %v", err) }`.
-- `jobs_test.go:541-542` and `:564-565`: check `ClaimJob`'s error, and that it returned the job the test enqueued (`job == nil || job.ID != id` → `t.Fatalf`; the two tests enqueue one job each, so the claim must return it). Check `CompleteJob`'s and `FailJob`'s errors. Read `ClaimJob`'s return type (`internal/store/jobs.go:34`, `(*Job, error)`) for the ID field name.
+- `jobs_test.go:541-542` and `:564-565`: check `ClaimJob`'s error, and that it returned the job the test enqueued (`job == nil || job.ID != id` → `t.Fatalf`; the two tests enqueue one job each, so the claim must return it). Check `CompleteJob`'s and `FailJob`'s errors. `ClaimJob` returns `(*Job, error)` with field `ID` (`internal/store/jobs.go:34-51`).
+- In the same two tests, pass a `runAfter` one hour in the past to `EnqueueJob` (today `nil`, which the query turns into `now()`): the claim requires `run_after <= now()` in another transaction, so with `nil` a backward clock step could make the new claim check fail (plan review; `generated/jobs.sql.go:26-28,80-83`).
 - `org_tier_test.go:281`: check `UpdateOrgTier`'s error.
 
 Use `t.Fatalf` with the method name, matching the surrounding checks in each file.
 
-Break test: in `internal/store/generated/jobs.sql.go`, make the `ClaimJob` query match no row (add `AND false` to its `WHERE`). `ClaimJob` then returns `nil, nil` (`internal/store/jobs.go:39-41`), and `CompleteJob` and `FailJob` are `:exec` queries that return no error when no row matches. Expected: both `TestHasPendingOrRunningJob_Succeeded` and `_Dead` fail at the new claim check, naming the claim. Today they fail too, but only at the final assertion ("should return false for succeeded job"), which does not say which step broke. Restore with `git checkout --`.
+Break test: in `internal/store/generated/jobs.sql.go`, make the `ClaimJob` query match no row (add `AND false` to its `WHERE`). `ClaimJob` then returns `nil, nil` (`internal/store/jobs.go:39-41`), and `CompleteJob` and `FailJob` are `:exec` queries that return no error when no row matches. Expected: both `TestHasPendingOrRunningJob_Succeeded` and `_Dead` fail at the new claim check, naming the claim. Today `_Succeeded` passes under this break, because `CompleteJob` updates the job by ID whatever its status, and `_Dead` fails only at its final assertion (plan review; `generated/jobs.sql.go:65-72,110-128`). Restore with `git checkout --`.
 
 ### Task 2.2 — Clock-independent timestamps (SD-5)
 
-- `TestUpdateSCIMConfig` and `TestUpdateSCIMConfigToken` (`scim_config_test.go`): delete the `time.Sleep(10 * time.Millisecond)`. After `CreateSCIMConfig`, set `created_at` and `updated_at` of the test's row one hour into the past: `UPDATE scim_configs SET created_at = created_at - interval '1 hour', updated_at = updated_at - interval '1 hour' WHERE org_id = $1` through `db.DB()`, and read the baseline back with `GetSCIMConfig`. After the update or rotation, assert `cfg.UpdatedAt.After(baseline.UpdatedAt)`. This is stricter than the current `After(created.CreatedAt)`: it shows the update moved `updated_at`. Remove the `time` import if nothing else uses it.
-- `TestInsertCVEFixFirstSeen_RecordsEachFixOnce` (`cve_fix_first_seen_test.go`): delete the sleep before the second insert. After the first insert and its checks, set `first_seen_at` of the CVE's rows one hour into the past (`UPDATE cve_fix_first_seen SET first_seen_at = first_seen_at - interval '1 hour' WHERE cve_id = $1`, through `tdb.DB()`), and read `first` again with `listFixes`. The rest of the test stays: the three unchanged rows equal the backdated times, and the new fix's time is after `first[1]`. Update the comment above the second insert so it says why the times are backdated.
+- `TestUpdateSCIMConfig` and `TestUpdateSCIMConfigToken` (`scim_config_test.go`): delete the `time.Sleep(10 * time.Millisecond)`. After `CreateSCIMConfig`, set `created_at` and `updated_at` of the test's row one hour into the past: `UPDATE scim_configs SET created_at = created_at - interval '1 hour', updated_at = updated_at - interval '1 hour' WHERE org_id = $1` through `db.DB()`, and read the baseline back with `GetSCIMConfig` (require no error and a non-nil result). After the update or rotation, assert `cfg.UpdatedAt.After(baseline.UpdatedAt)`. This is stricter than the current `After(created.CreatedAt)`: it shows the update moved `updated_at`. The `created` variable is then unused (`_, err :=`), and the `time` import too if nothing else uses it.
+- `TestInsertCVEFixFirstSeen_RecordsEachFixOnce` (`cve_fix_first_seen_test.go`): delete the sleep before the second insert. After the first insert and its checks, set `first_seen_at` of the CVE's rows one hour into the past (`UPDATE cve_fix_first_seen SET first_seen_at = first_seen_at - interval '1 hour' WHERE cve_id = $1`, through `tdb.DB()`; require that it affected exactly 3 rows), and read `first` again with `listFixes`. Remove the `time` import if nothing else uses it. The rest of the test stays: the three unchanged rows equal the backdated times, and the new fix's time is after `first[1]`. Update the comment above the second insert so it says why the times are backdated.
 
 Break tests, each restored with `git checkout -- internal/store/generated/<file>`:
 - `scim_config.sql.go`: remove `, updated_at = now()` from `UpdateSCIMConfig`. Expected: `TestUpdateSCIMConfig` fails at the `After` assertion.
-- `cves.sql.go`: change `ON CONFLICT (cve_id, fix_key) DO NOTHING` in `InsertCVEFixFirstSeen` to `DO UPDATE SET first_seen_at = now()`. Expected: `TestInsertCVEFixFirstSeen_RecordsEachFixOnce` fails at the unchanged-rows check.
+- `cves.sql.go`: in `InsertCVEFixFirstSeen`, change `ON CONFLICT (cve_id, fix_key) DO NOTHING` to `DO UPDATE SET first_seen_at = now()` and `SELECT $1::text` to `SELECT DISTINCT $1::text`. The `DISTINCT` is needed only for the mutation: the first insert repeats one fix on purpose, and `DO UPDATE` on two rows with one key raises a cardinality error before the assertion under test (plan review). Expected: `TestInsertCVEFixFirstSeen_RecordsEachFixOnce` fails at the unchanged-rows check (`cve_fix_first_seen_test.go:111-115`).
 
 ### Task 2.3 — Parallel (SD-7)
 
@@ -168,7 +169,7 @@ Break tests, each restored with `git checkout -- internal/store/generated/<file>
 
 **Execution Status:** ⬜ NOT STARTED
 
-1. After run of the eight tests, label `store-u1-after`; `test-targeted diff-cases`: SAME expected.
+1. After run of the eight tests, label `store-u1-after`; `test-targeted diff-cases`: SAME expected. Loop rows without `t.Run` in `TestInsertCVEFixFirstSeen_RecordsEachFixOnce` (the `first` validity loop and the three unchanged rows): state them before and after in the PR body.
 2. `--race --count 3` once for the eight tests.
 3. The break tests of Tasks 2.1 and 2.2, quoted in the PR body.
 4. `golangci-lint run --allow-parallel-runners ./internal/store/...` clean.

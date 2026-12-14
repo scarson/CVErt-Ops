@@ -131,9 +131,10 @@ func (s *testServer) do(t *testing.T, accessToken, method, path, body string) *h
 }
 
 // doAuthed sends a request to ts. It sets the access_token cookie when
-// accessToken is not empty, a JSON content type when body is not empty, and the
-// X-Requested-By header that the CSRF middleware requires for every method but
-// GET and HEAD. The caller closes the response body.
+// accessToken is not empty, a JSON content type when body is not empty, and, on
+// every method but GET and HEAD, the X-Requested-By header that the CSRF
+// middleware checks on cookie-authenticated state-changing requests. The caller
+// closes the response body.
 func doAuthed(t *testing.T, ctx context.Context, ts *httptest.Server, accessToken, method, path, body string) *http.Response {
 	t.Helper()
 	var reader io.Reader

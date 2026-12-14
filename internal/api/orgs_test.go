@@ -422,7 +422,7 @@ func TestUpdateMemberRole_CannotExceedCallerRole(t *testing.T) {
 		t.Fatalf("add carol: %v", err)
 	}
 
-	// Login as bob (admin); try to promote carol to "admin" (equal — OK), then "owner" (blocked)
+	// Bob (admin) promotes carol to "member" (allowed), then tries "owner" (rejected).
 	bobToken := bobReg.Token
 
 	// Admin can promote to member (≤ admin).
@@ -1039,9 +1039,9 @@ func TestCrossOrg_MemberOperations(t *testing.T) {
 	s := newTestServer(t, db)
 	ts := s.ts
 
-	// Alice registers first (gets auto-bootstrapped org).
+	// Alice is the first user and owns the bootstrap org.
 	aliceReg := s.firstUser(t, "alice@example.com")
-	// Bob registers second (no auto-bootstrap — only first user gets one).
+	// Bob is a later user with no org (only the first user gets a bootstrap org).
 	bobReg := s.user(t, "bob@example.com")
 
 	// Bob creates his own org via the API.
@@ -1214,7 +1214,7 @@ func TestRemoveMember_AdminCannotRemoveOwner(t *testing.T) {
 	s := newTestServer(t, db)
 	ts := s.ts
 
-	// Alice (owner) creates org. Bob and Charlie register.
+	// Alice is the first user and owns the bootstrap org. Bob and Charlie are later users.
 	aliceReg := s.firstUser(t, "alice@example.com")
 	bobReg := s.user(t, "bob@example.com")
 	charlieReg := s.user(t, "charlie@example.com")
@@ -1498,10 +1498,18 @@ func TestResendInvitation_RequiresAdmin(t *testing.T) {
 	// Create invitation.
 	createResp := doCreateInvitation(t, ctx, ts, adminToken, reg.OrgID, "bob@example.com", "member")
 	defer createResp.Body.Close() //nolint:errcheck,gosec
+	if createResp.StatusCode != http.StatusAccepted {
+		t.Fatalf("create invitation: got %d, want 202", createResp.StatusCode)
+	}
 	var inv struct {
 		ID string `json:"id"`
 	}
-	json.NewDecoder(createResp.Body).Decode(&inv) //nolint:errcheck,gosec
+	if err := json.NewDecoder(createResp.Body).Decode(&inv); err != nil {
+		t.Fatalf("decode invitation: %v", err)
+	}
+	if inv.ID == "" {
+		t.Fatal("create invitation: response has no invitation id")
+	}
 
 	// Create a viewer user in the org.
 	viewerReg := s.user(t, "viewer@example.com")

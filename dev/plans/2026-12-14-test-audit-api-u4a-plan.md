@@ -102,7 +102,7 @@ notes and commit messages.
      in the Deviations / Discoveries subsections below it — never above the table. -->
 
 **Plan review:** ✅ COMPLETED 2026-12-14 — 1 round, independent (Astra, `gpt-6.3-astra`, cross-model, turn 6), verdict "revise before execution"; every finding applied as Astra proposed it, and the PR review checks the plan as executed.
-**Overall:** Phases 1-3 done; Phase 4 done except the PR review: all five break tests, branch merged with `origin/dev`, setup of two resend tests strengthened (`6d70a198`), lint clean; PR open, Astra PR review pending.
+**Overall:** Phases 1-3 done; Phase 4 done except the PR review: all five break tests, branch merged with `origin/dev`, setup of two resend tests strengthened (`6d70a198`), lint clean; PR #366 open; Astra PR review (turn 7) done, its corrections applied, waiting for the orchestrator.
 
 | Phase | Status | Ship SHA(s) | Notes |
 |---|---|---|---|
@@ -120,11 +120,11 @@ notes and commit messages.
 
 ### Discoveries
 - Host load during all timing runs: 59-100 % CPU from other work (Windows Defender `msmpeng` at about 3.7 cores, .NET test hosts and compilers, a backup client). Two base runs of identical code differed by 50 % in package elapsed.
-- `auth_test.go:2274-2295` calls `doAcceptInvitation` from worker goroutines; its transport-error path uses `t.Fatalf`, which Go allows only on the test goroutine. Unchanged by this pilot (the helper keeps that one path); a follow-up outside this file.
+- `auth_test.go:2274-2295` calls `doAcceptInvitation` from worker goroutines; its transport-error path uses `t.Fatalf`, which Go allows only on the test goroutine. Not fixed by this pilot: `doAuthed` keeps that path and also fails with `t.Fatalf` if the request cannot be built, a second path reachable from those goroutines (it cannot fail for the fixed paths these callers send). A follow-up outside this file.
 
 ### Results so far (logs in `C:/Users/Sam/.local/state/cvert-test-audit/2026-12-14/runs/api/`)
 
-Figures per run: parallel interval (first top-level `cont` to last top-level end), sum and median of the 48 converted tests' elapsed. Paired runs at the default `-parallel` (24):
+Figures per run: parallel interval (first top-level `cont` to last top-level end), sum and median of the elapsed of the 47 converted parallel tests (the serial email test `TestCreateInvitation_EmailFailureDoesNotBlock` is excluded). Paired runs at the default `-parallel` (24):
 
 | Run | State | Parallel s | Converted sum s | Converted median s | Other DB holders |
 |---|---|---|---|---|---|
@@ -135,7 +135,7 @@ Figures per run: parallel interval (first top-level `cont` to last top-level end
 | pair-5 | c1 | 2.16 | 43.45 | 0.81 | 0 |
 | pair-6 | c2 | 2.17 | 47.39 | 0.80 | 2 |
 
-Medians over the three runs: c1 parallel 2.16 s, sum 43.45 s, median 0.81 s; c2 parallel 2.17 s, sum 47.39 s, median 0.82 s. **At 24 slots the saving is within noise** (the c2 runs had concurrent DB runs of other sessions).
+Medians over the three runs: c1 parallel 2.16 s, sum 43.45 s, median 0.81 s; c2 parallel 2.17 s, sum 47.39 s, median 0.82 s. **No saving was observed at 24 slots.** Competing workloads differed between the two states (the c2 runs overlapped other sessions' DB runs; how much their work overlapped the measured intervals is not established by the logs), so the effect is inconclusive.
 
 At `GOMAXPROCS=4 -parallel 4`:
 
@@ -146,11 +146,13 @@ At `GOMAXPROCS=4 -parallel 4`:
 | p4-3 | c2 | 3.22 | 11.60 | 0.24 |
 | p4-4 | c1 | 8.99 | 34.14 | 0.66 |
 
-The calmer pair (p4-1, p4-2) shows commit 2 0.84 s (27 %) shorter in the parallel interval and 0.07 s lower in the median per converted test. In p4-4 the host CPU was at 100 %, so that pair is unusable. Reading: a small saving where CPU is scarce, none measurable at 24 slots; inconclusive under this host load. Single checks: base-1 10.03 s / base-2 15.35 s package, c1 17.19 s, c2 11.94 s (not comparable, different load).
+The calmer pair (p4-1, p4-2) shows commit 2 0.84 s (27 %) shorter in the parallel interval and 0.07 s lower in the median per converted test. In p4-4 the host CPU was at 100 %, so that pair is unusable. Reading: one four-slot pair showed about 27 % shorter parallel execution, which needs further measurement under controlled load; nothing here supports a package-wide saving estimate, or a conclusion that removing Argon2 from setup has no value. Single checks: base-1 10.03 s / base-2 15.35 s package, c1 17.19 s, c2 11.94 s (not comparable, different load).
 
 Break tests (each restored with `git checkout -- <file>`): builder option made a no-op → `orgs_test.go:1322: expected 'invitation email failed' warning in logs, got: `; request helper without the CSRF header → `orgs_test.go:193: update org: got 403, want 200`; viewer membership inserted as admin → `orgs_test.go:232: got 200, want 403`; token signed with `TokenVersion-1` → `orgs_test.go:928: accept invitation: got 401, want 200`. `firstUser` returning a random org → `orgs_test.go:135: get org: got 403, want 200` and `orgs_test.go:193: update org: got 403, want 200`.
 
 Case sets: `api-u4a-c1` and `api-u4a-c2` against `api-u4a-base-1`: SAME (58 cases); external callers `api-u4a-callers-c1` and `-c2` against `api-u4a-callers-base`: SAME (37 cases). After merging `origin/dev` (`49caa068`) into the branch: `api-u4a-merged` and `api-u4a-callers-merged`: PASS, SAME against the base runs. The two strengthened resend tests: `api-u4a-resend-setup`, PASS.
+
+Astra PR review (turn 7, at `5de37771`): conversions, caller helpers and shared request helpers confirmed; corrections applied: the timing figures cover 47 tests, not 48; the timing conclusion is qualified; the per-test lines in the PR body are corrected; four stale setup comments in `orgs_test.go` and the `doAuthed` CSRF comment are corrected; `TestResendInvitation_RequiresAdmin` now also requires invitation creation to answer 202 with a decodable, non-empty ID. Checks: `api-u4a-review-fix` (both resend tests) PASS; break `api-u4a-break-resend-create` (invitation role `bogus-role`) → `orgs_test.go:1502: create invitation: got 422, want 202`, restored; lint 0 issues.
 
 ## Context the executor needs
 
@@ -160,7 +162,7 @@ Case sets: `api-u4a-c1` and `api-u4a-c2` against `api-u4a-base-1`: SAME (58 case
 
 **What registration and login do** (`internal/api/auth.go`): `CreateUser` with the display name derived from the email's local part (`:163-173`); `SetFirstSiteAdmin` (`:183`), a no-op once a site admin exists (`internal/store/queries/auth.sql:73-77`); `BootstrapFirstUserOrg` named `"<display name>'s Organization"`, only when the user count is one, creating the owner membership (`:194`, `internal/store/org.go:96-138`); a verification token and mail (`:203-205`). Login: Argon2 verification, lockout reset, pending sign-in steps, `last_login_at`, a success event, the access-token cookie (signed with `srv.jwtSecret()`, the user's `TokenVersion` and `accessTokenTTL`, `auth.go:31,503-508`, `auth_mfa.go:492-505`) and a refresh-token row and cookie. `RequireAuthenticated` checks the token and the account's enabled and forced-reset state (`middleware_auth.go:69-98`, `internal/store/queries/auth.sql:79-84`); it does not compare token versions. Invitation acceptance checks the token version and compares the caller's stored email with the invitation's (`auth.go:1123-1155`, `auth_mfa.go:1391-1414`).
 
-**External callers of the six shared request helpers** (signatures unchanged; their files are not changed): `ai_test.go`, `saved_searches_test.go` (also `inviteAndLogin`, `:692-718`, used by `ingest_test.go:329`), `audit_integration_test.go`, `scim_admin_test.go`, `auth_test.go`, `org_suspension_test.go`, `disabled_account_test.go`. List the enclosing tests with `rg -n '\b(doCreateOrg|doUpdateMemberRole|doRemoveMember|doCreateInvitation|doGetInvitation|doAcceptInvitation|inviteAndLogin)\(' internal/api -g '*_test.go' -g '!orgs_test.go'` and the enclosing `func Test` names; write them to `runs/api/api-u4a-callers.txt`. Note: `auth_test.go:2274-2295` calls `doAcceptInvitation` from worker goroutines, and its transport-error path uses `t.Fatalf`, which Go restricts to the test goroutine; `doAuthed` keeps that one path and adds no other `t.Fatalf` reachable from those goroutines. A fix of the concurrent caller is a follow-up outside this file (record it in Discoveries).
+**External callers of the six shared request helpers** (signatures unchanged; their files are not changed): `ai_test.go`, `saved_searches_test.go` (also `inviteAndLogin`, `:692-718`, used by `ingest_test.go:329`), `audit_integration_test.go`, `scim_admin_test.go`, `auth_test.go`, `org_suspension_test.go`, `disabled_account_test.go`. List the enclosing tests with `rg -n '\b(doCreateOrg|doUpdateMemberRole|doRemoveMember|doCreateInvitation|doGetInvitation|doAcceptInvitation|inviteAndLogin)\(' internal/api -g '*_test.go' -g '!orgs_test.go'` and the enclosing `func Test` names; write them to `runs/api/api-u4a-callers.txt`. Note: `auth_test.go:2274-2295` calls `doAcceptInvitation` from worker goroutines, and its transport-error path uses `t.Fatalf`, which Go restricts to the test goroutine; `doAuthed` keeps that path and adds a checked `t.Fatalf` on request construction, also reachable from those goroutines (see Discoveries). A fix of the concurrent caller is a follow-up outside this file (record it in Discoveries).
 
 ## Phase 1 — Base timing
 
@@ -218,7 +220,7 @@ Do NOT: change any assertion; touch another test file; change `newRegisterServer
 
 ## Phase 4 — Paired timing, break tests, case set, PR
 
-**Execution Status:** 🚧 IN PROGRESS — claimed 2026-12-14T08:05Z (branch `claude/test-audit-api-u4a`; Steps 1-3 done, Step 4: lint clean, commit 4 is this record, PR open, Astra PR review pending)
+**Execution Status:** 🚧 IN PROGRESS — claimed 2026-12-14T08:05Z (branch `claude/test-audit-api-u4a`; Steps 1-3 done, Step 4: lint clean, PR #366 open, Astra PR review done and its corrections applied; waiting for the orchestrator)
 
 - [ ] **Step 1 (paired timing).** The incremental saving of commit 2 is measured against commit 1 in adjacent pairs, because two base runs differed by 50 %. Create two short-path worktrees at commit 1 and commit 2 (`git worktree add C:/w/u4a-c1 <sha1>`, `git worktree add C:/w/u4a-c2 <sha2>`; copy `web/dist` into each), and run the 51 names alternately in the order c1, c2, c2, c1, c1, c2 (labels `api-u4a-pair-<n>-<state>`), recording `test-targeted slots` and the host CPU load before each run. Remove both worktrees afterwards (`git worktree remove`). These six runs measure two different code states in a fixed alternation; they are not reruns of unchanged code. If the orchestrator disallows them, report the single c1 and c2 samples and say the result is inconclusive under this noise.
 - [ ] **Step 2 (figures).** Per run: package elapsed (primary), runner `WALL`, the parallel interval (first top-level `cont` to the last top-level terminal event), the sum and median of the 51 top-level elapsed values (`test-targeted timings --log <log> --top 51`). Per state: the median of each figure over its three runs. Saving = `(C1 − C2) / C1` on package elapsed, with the range over the three pairs. Show the 48 converted tests apart from the three unchanged controls (`TestCreateOrg_Success`, `TestCreateOrg_Unauthenticated`, `TestGetInvitation_NotFound`) and from the serial email test. If the pairs disagree in sign or the range spans zero, the result is "inconclusive", stated plainly.

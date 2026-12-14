@@ -1564,8 +1564,7 @@ func listCVEItems(t *testing.T, ts *httptest.Server, token, query string) map[st
 // KEV without it; CVE-2026-111497 is not in KEV.
 func TestCVEs_KEVFieldsOnSeededCorpus(t *testing.T) {
 	t.Parallel()
-	db := testutil.NewTestDB(t)
-	testutil.SeedCorpus(t, db)
+	db := testutil.NewCorpusDB(t)
 	ts, token := newCVETestServer(t, db)
 
 	t.Run("list items carry the KEV fields", func(t *testing.T) {

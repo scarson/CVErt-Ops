@@ -75,13 +75,7 @@ func TestFetch_GoldenFiles(t *testing.T) {
 	}))
 	t.Cleanup(srv.Close)
 
-	client := &http.Client{
-		Transport: testutil.NewURLRewriteTransport(
-			"https://msrc.microsoft.com",
-			srv.URL,
-			http.DefaultTransport,
-		),
-	}
+	client := testutil.NewFixtureClient("https://msrc.microsoft.com", srv)
 
 	adapter := msrc.NewUnlimited(client)
 

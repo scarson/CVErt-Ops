@@ -153,6 +153,10 @@ func TestCvesSearchAllStopsAtTenThousand(t *testing.T) {
 		t.Errorf("%d requests, want %d", len(reqs), maxWalkItems/maxCVEPage)
 	}
 	for _, r := range reqs {
+		if r.path != "/api/v1/cves" {
+			t.Errorf("request to %s while paging, want only /api/v1/cves: the /cves routes need no whoami", r.path)
+			break
+		}
 		if q, _ := url.ParseQuery(r.query); q.Get("limit") != strconv.Itoa(maxCVEPage) {
 			t.Errorf("request %s asks for limit %s, want %d", r.query, q.Get("limit"), maxCVEPage)
 			break

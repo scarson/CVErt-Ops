@@ -16,6 +16,7 @@ import (
 	openapi_types "github.com/oapi-codegen/runtime/types"
 
 	"github.com/scarson/cvert-ops/internal/apiclient/gen"
+	"github.com/scarson/cvert-ops/internal/ecosystem"
 )
 
 // Check batch bounds. The size bound is measured on the encoded request,
@@ -589,6 +590,15 @@ func contradiction(res gen.CheckItemResult) error {
 		// An unfamiliar reason is kept for Unsupported.
 		return fmt.Errorf("%s with reason %s", res.Status, *res.Reason)
 	}
+	if comp := res.Component; comp != nil &&
+		comp.Kind == gen.CheckComponentKindPackage && comp.Ecosystem != nil {
+		eco := *comp.Ecosystem
+		if ecosystem.IsSubStream(eco) ||
+			(res.Status == gen.CheckItemResultStatusNotAffected &&
+				ecosystem.ListsFixesOnly(eco)) {
+			return fmt.Errorf("%s contradicts coverage for ecosystem %s", res.Status, eco)
+		}
+	}
 	return nil
 }
 
@@ -756,6 +766,11 @@ func listedFault(res gen.CheckItemResult) error {
 			if tier < 0 {
 				allKnown = false
 				continue
+			}
+			if a.InCisaKev != nil && *a.InCisaKev &&
+				*a.Priority != gen.CheckAdvisoryPriorityKev &&
+				*a.Priority != gen.CheckAdvisoryPriorityKevRansomware {
+				return fmt.Errorf("%s is in CISA KEV with priority %s", at, *a.Priority)
 			}
 			if item >= 0 && tier < item {
 				return fmt.Errorf("%s priority %s is above the item's priority %s", at, *a.Priority, *res.Priority)

@@ -38,7 +38,7 @@ func affectedResult(priority any, advisories ...string) map[string]any {
 			"advisory_id": id, "cve_ids": []string{id}, "verdict": "affected", "reason": nil,
 			"fixed_version": "1.0.1", "fix_major": "same", "fix_ecosystem": "npm",
 			"matched_ranges":       []any{map[string]any{"evidence": "package_range", "ecosystem": "npm", "introduced": "0", "fixed": "1.0.1"}},
-			"matched_ranges_total": 1, "severity": "HIGH", "cvss_v3_score": 7.5, "epss_score": 0.2, "in_cisa_kev": true, "priority": priority,
+			"matched_ranges_total": 1, "severity": "HIGH", "cvss_v3_score": 7.5, "epss_score": 0.2, "in_cisa_kev": priority == "kev" || priority == "kev_ransomware", "priority": priority,
 		}
 	}
 	return map[string]any{

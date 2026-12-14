@@ -1246,6 +1246,23 @@ func TestCheckImpossibleCountsAndFlagsAreUnanswered(t *testing.T) {
 			counts(r)["cannot_evaluate"] = 1
 			counts(r)["cannot_evaluate_by_reason"] = map[string]any{"invalid_range": 1}
 		},
+		"fixes-only distribution cleared without a reason": func(r map[string]any) {
+			r["status"] = "not_affected"
+			r["component"] = map[string]any{"kind": "package", "ecosystem": "Alpine:v3.22", "name": "openssl", "version": "3.3.2-r0"}
+			counts(r)["not_affected"] = 1
+		},
+		"Ubuntu sub-stream cleared without a reason": func(r map[string]any) {
+			r["status"] = "not_affected"
+			r["component"] = map[string]any{"kind": "package", "ecosystem": "Ubuntu:Pro:FIPS-updates:22.04:LTS", "name": "openssl", "version": "3.0.2-0ubuntu1.10+Fips1"}
+			counts(r)["not_affected"] = 1
+		},
+		"affected KEV advisory and item both ranked other": func(r map[string]any) {
+			a := listedCVE("CVE-2026-000002", "other")
+			a["in_cisa_kev"] = true
+			r["status"], r["priority"] = "affected", "other"
+			r["advisories"] = []any{a}
+			counts(r)["affected"] = 1
+		},
 		"unresolved with a too_many_ranges count": func(r map[string]any) {
 			r["status"], r["advisories"] = "unresolved", []any{listedCannot("CVE-2026-000002", "too_many_ranges")}
 			counts(r)["cannot_evaluate"] = 1

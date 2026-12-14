@@ -3,6 +3,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"net"
 	"os"
@@ -85,8 +86,27 @@ func TestRunMigrate_RunsWithoutEncryptionKey(t *testing.T) {
 		}
 	}
 
+	// runMigrate logs through the default logger; this test is serial, so it can take it.
+	logs := testutil.CaptureDefaultLog(t, testutil.JSONLog, nil)
+
 	if err := runMigrate(migrateCmd(), nil); err != nil {
 		t.Fatalf("migrate without SSO_ENCRYPTION_KEY: %v", err)
+	}
+
+	// The command logs that it starts and that it finished, with the schema version,
+	// and nothing else.
+	if records := logs.JSONRecords(t, "msg", "running migrations"); len(records) != 1 || records[0]["level"] != "INFO" {
+		t.Errorf("start records = %v, want one INFO; log:\n%s", records, logs.String())
+	}
+	done := logs.JSONRecords(t, "msg", "migrations complete")
+	if len(done) != 1 || done[0]["level"] != "INFO" {
+		t.Fatalf("completion records = %v, want one INFO; log:\n%s", done, logs.String())
+	}
+	if version, _ := done[0]["version"].(float64); version < 1 {
+		t.Errorf("completion record version = %v, want a migrated schema version", done[0]["version"])
+	}
+	if n := len(bytes.Split(bytes.TrimSpace(logs.Bytes()), []byte("\n"))); n != 2 {
+		t.Errorf("logged %d records, want the two above; log:\n%s", n, logs.String())
 	}
 }
 

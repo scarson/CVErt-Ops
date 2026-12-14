@@ -257,8 +257,9 @@ func TestResendVerification_RefusesDisabledAccount(t *testing.T) {
 	// check can stop the email.
 	db, ts := newEmailVerificationServerWithSMTP(t, 10)
 	ctx := context.Background()
+	mbx := newMailbox(t)
 
-	user := createDisabledUser(t, ctx, db, "resend-disabled@example.com")
+	user := createDisabledUser(t, ctx, db, mbx.Address)
 	// The JWT secret of newEmailVerificationServerWithSMTP.
 	access, err := auth.IssueAccessToken([]byte("verifytest-secret-key"), user.ID, int(user.TokenVersion), 15*time.Minute)
 	if err != nil {
@@ -278,6 +279,7 @@ func TestResendVerification_RefusesDisabledAccount(t *testing.T) {
 	if count != 0 {
 		t.Errorf("verification tokens created for a disabled account = %d, want 0", count)
 	}
+	wantMail(t, mbx) // no verification email
 }
 
 // Forgot-password answers a disabled account exactly as it answers an unknown

@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"testing"
 	"time"
 
@@ -41,12 +42,13 @@ func newEmailVerificationServer(t *testing.T) (*testutil.TestDB, *httptest.Serve
 	return db, ts
 }
 
-// newEmailVerificationServerWithSMTP creates a Server backed by a real Inbucket SMTP container.
-// Use for tests that verify actual email delivery (resend, rate limiting).
+// newEmailVerificationServerWithSMTP creates a Server that sends its mail to the
+// test binary's shared Inbucket SMTP sink. Use for tests that verify actual email
+// delivery (resend, rate limiting); each reads its own mailbox (newMailbox).
 func newEmailVerificationServerWithSMTP(t *testing.T, maxPerHour int) (*testutil.TestDB, *httptest.Server) {
 	t.Helper()
 	db := testutil.NewTestDB(t)
-	smtp := testutil.NewTestSMTP(t)
+	smtp := testutil.SharedSMTP(t)
 	cfg := &config.Config{ //nolint:exhaustruct // test: only relevant fields set
 		JWTSecret:                   "verifytest-secret-key",
 		RegistrationMode:            "open",
@@ -216,11 +218,13 @@ func TestResendVerification_Authenticated(t *testing.T) {
 	t.Parallel()
 	_, ts := newEmailVerificationServerWithSMTP(t, 10)
 	ctx := context.Background()
+	mbx := newMailbox(t)
 
-	doRegister(t, ctx, ts, "resend@example.com", "test-password-1234")
+	doRegister(t, ctx, ts, mbx.Address, "test-password-1234")
+	registered := wantMail(t, mbx, verifySubject)
 
 	// Login to get auth cookie.
-	loginResp := doLogin(t, ctx, ts, "resend@example.com", "test-password-1234")
+	loginResp := doLogin(t, ctx, ts, mbx.Address, "test-password-1234")
 	defer loginResp.Body.Close() //nolint:errcheck,gosec
 	accessCookie := cookieValue(loginResp, "access_token")
 	if accessCookie == "" {
@@ -240,6 +244,8 @@ func TestResendVerification_Authenticated(t *testing.T) {
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("resend: got %d, want 200", resp.StatusCode)
 	}
+	resent := wantMail(t, mbx, verifySubject, verifySubject)
+	requireNewID(t, registered, resent)
 }
 
 // TestResendVerification_LogRecordNamesCaller: the handler authenticates its own
@@ -328,15 +334,17 @@ func TestResendVerification_RateLimit(t *testing.T) {
 	// EmailVerificationMaxPerHour = 4: registration (1 token) + 3 resends = 4 = limit.
 	db, ts := newEmailVerificationServerWithSMTP(t, 4)
 	ctx := context.Background()
+	mbx := newMailbox(t)
 
-	// Registration creates 1 implicit token.
-	doRegister(t, ctx, ts, "resend-ratelimit@example.com", "test-password-1234")
-	user, err := db.GetUserByEmail(ctx, "resend-ratelimit@example.com")
+	// Registration creates 1 implicit token and sends its verification email.
+	doRegister(t, ctx, ts, mbx.Address, "test-password-1234")
+	user, err := db.GetUserByEmail(ctx, mbx.Address)
 	if err != nil {
 		t.Fatalf("setup: GetUserByEmail: %v", err)
 	}
+	delivered := wantMail(t, mbx, verifySubject)
 
-	loginResp := doLogin(t, ctx, ts, "resend-ratelimit@example.com", "test-password-1234")
+	loginResp := doLogin(t, ctx, ts, mbx.Address, "test-password-1234")
 	defer loginResp.Body.Close() //nolint:errcheck,gosec
 	accessCookie := cookieValue(loginResp, "access_token")
 	if accessCookie == "" {
@@ -356,6 +364,10 @@ func TestResendVerification_RateLimit(t *testing.T) {
 		if resp.StatusCode != http.StatusOK {
 			t.Fatalf("resend %d: got %d, want 200", i, resp.StatusCode)
 		}
+		// Each accepted resend sends one more email: registration's plus i+1.
+		now := wantMail(t, mbx, slices.Repeat([]string{verifySubject}, 2+i)...)
+		requireNewID(t, delivered, now)
+		delivered = now
 	}
 
 	// 4th resend should be rate-limited (429).
@@ -371,6 +383,8 @@ func TestResendVerification_RateLimit(t *testing.T) {
 	if resp.StatusCode != http.StatusTooManyRequests {
 		t.Fatalf("4th resend: got %d, want 429", resp.StatusCode)
 	}
+	// The refused resend sends nothing: the mailbox holds the same four emails.
+	requireSameIDs(t, delivered, wantMail(t, mbx, slices.Repeat([]string{verifySubject}, 4)...))
 
 	// Verify: only 4 tokens in DB (1 from registration + 3 resends).
 	count, err := db.CountRecentEmailVerificationTokens(ctx, user.ID, time.Now().Add(-1*time.Minute))

@@ -83,6 +83,7 @@ Each row is one pull request into `dev`, reviewed by Codex before it lands.
 | Alert feed contract | Strict `last_match_state`; problem type `invalid_cursor`; a cursor without a position refused; spec text for current-state semantics and for when `next_cursor` is absent; rule `status` filter validated; problem type `dry_run_busy` | — |
 | Watchlist items | Audit rows for single add and remove; the typed duplicate 409; `item_type` filter validated; 413 for an oversized body; the CVE-only replace operation | — |
 | Rate limit and identity | `Retry-After` computed from the bucket; problem type `rate_limited`; the server's build version in `whoami` | — |
+| Contract follow-ups | The handler changes listed in section 9: fields of another item type refused on a watchlist item add; the severity filter's vocabulary; one status and an accurate message for invalid dates; the org-bucket 429 on push ingest; false comments corrected | The four slices above |
 | Agent guide | `docs/agents.md`, served at `/api/v1/agents.md` and linked from the OpenAPI description: keys and `whoami`, the viewer and watch capability matrix, check examples and the verdict table, the polling recipe, safe watchlist upkeep, errors and recovery | The four slices above |
 | Design revision | The 2026-11-13 design's text edited so that it agrees with the decisions of section 3 and the corrections of section 10; the PLAN.md section on the API client and MCP server | — |
 | Generated client | `tools/go.mod`, the filtered generated client, the regeneration check | The contract slices |
@@ -145,7 +146,7 @@ Agent host facts for the MCP slices: Codex's default tool timeout is 300 seconds
 
 ## 9. Assessment findings and the slice that takes each
 
-Findings from the 2026-12-14 assessment that the four contract slices of section 5 do not cover. None is dropped; each names where it lands.
+Findings from the 2026-12-14 assessment, and defects the contract slices' authors reported outside their tasks, that the four contract slices of section 5 do not cover. None is dropped; each names where it lands. A row assigned to the agent guide slice that changes what a handler does, and not only what the spec or the guide says, is built in the contract follow-ups slice, so that the guide's pull request holds documentation and spec text only.
 
 | Finding | Lands in |
 |---|---|
@@ -165,7 +166,11 @@ Findings from the 2026-12-14 assessment that the four contract slices of section
 | The agent operations declare a success response and `default` only. Declare the statuses whose recovery differs (401, 403, 404, 409, 413, 422, 429, 503) with their problem types and `Retry-After`. | Agent guide slice, for the operations the clients call |
 | Limits are not discoverable: candidate rows and bytes per check, evidence limits (100 advisories, 20 matched ranges), fixed page sizes. | The contract slices state page sizes; the agent guide lists the rest |
 | The other `invalid cursor` refusals (watchlists, rules, CVE search) carry no problem type; only the alert-event cursors get `invalid_cursor`. | Agent guide slice, if the alert-feed slice's constant can be reused unchanged |
-| The per-IP rate limit answers a fixed `Retry-After: 60`, and the ingest route's 429 sends no `Retry-After`. | Reported by the rate limit and identity slice; fixed only if an agent-facing route is affected |
+| The push-ingest route spends from the same org bucket and answers its 429 with no `Retry-After` and no problem type (`internal/api/ingest.go`). | Contract follow-ups slice: the computed header and `rate_limited` type, as on every other org-bucket refusal |
+| The other 429s carry no problem type, and most no `Retry-After`: the per-IP limit (fixed 60), the sign-in limit, account lockout, email one-time codes, the daily AI quota (header: seconds to midnight UTC), the delivery replay limit. | Not agent-facing except the AI quota and replay limit; documented in the agent guide for those two. No change planned. |
+| The account lockout 429 puts the remaining seconds in `errors[].value`, and the shared problem writer clears every `errors[].value`, so the client probably never receives the wait. Found by reading, not tested. | Outside this work (browser sign-in). Listed for Sam; needs its own fix and test. |
+| A tier override of `-1` or `0` for `api_rate_limit` gives a bucket that allows one request and then refuses for ever, where `-1` means unlimited for other limits. | Outside this work (tier configuration). Listed for Sam; needs a decision on what `-1` means here. |
+| The container images built by `docker/compose.yml` do not pass the `VERSION` build argument, so they report `dev` in `whoami`. | Contract follow-ups slice, if a version source exists at build time; otherwise when a release pipeline exists |
 | The README says a viewer key gives read-only access. A full-scope viewer key can still call routes that are not reads (revoking its own creator's credentials, creating an org). | Agent guide slice: describe the MCP viewer tool set as read-only, and correct the README sentence |
 | A whole-list or CVE-only replace with an empty list is valid and clears items; a failed scanner pipeline that outputs nothing looks the same as a clean scan. | CLI events and watchlists slice: the CLI refuses an empty list without an explicit flag |
 | A Trivy report that lists only vulnerable packages, or packages without purls, checks a subset. The result must carry machine-readable input coverage (entries seen, usable, skipped, submitted, answered, unanswered, and whether the input was a full inventory), not only a stderr summary. | CLI events and watchlists slice |

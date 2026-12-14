@@ -26,7 +26,8 @@ func TestNewBaseURL(t *testing.T) {
 		{"https://cvert.example:8443/a%20b", "https://cvert.example:8443/a%20b/api/v1/"},
 		{"http://127.0.0.1:8080", "http://127.0.0.1:8080/api/v1/"},
 		{"http://[::1]:8080/x", "http://[::1]:8080/x/api/v1/"},
-		{"http://localhost:8080", "http://localhost:8080/api/v1/"},
+		{"http://127.1.2.3:8080", "http://127.1.2.3:8080/api/v1/"},
+		{"https://localhost:8443", "https://localhost:8443/api/v1/"},
 		{"HTTPS://CVERT.example", "https://CVERT.example/api/v1/"},
 	}
 	for _, tc := range cases {
@@ -66,6 +67,19 @@ func TestNewRefusesURL(t *testing.T) {
 		}
 		if containsKey(err.Error()) {
 			t.Errorf("%s: error repeats the key: %v", name, err)
+		}
+	}
+}
+
+func TestNewRefusesPlainHTTPToLocalhostName(t *testing.T) {
+	for _, in := range []string{"http://localhost:8080", "http://LOCALHOST", "http://app.localhost:8080", "http://localhost.:8080"} {
+		_, err := apiclient.New(apiclient.Config{URL: in, APIKey: testKey})
+		if err == nil {
+			t.Errorf("New(%q) succeeded: the name can resolve to an address that is not loopback", in)
+			continue
+		}
+		if !strings.Contains(err.Error(), "127.0.0.1") || !strings.Contains(err.Error(), "https") {
+			t.Errorf("New(%q) error %q does not say to use 127.0.0.1 or https", in, err)
 		}
 	}
 }

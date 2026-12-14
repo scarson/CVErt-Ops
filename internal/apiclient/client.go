@@ -93,7 +93,7 @@ type Client struct {
 
 // New builds a client that reaches a deployment over the network. It sends no
 // request. The key must be well formed, the URL must have no userinfo, query or
-// fragment, and plain http is allowed only to a loopback host.
+// fragment, and plain http is allowed only to a literal loopback IP address.
 func New(cfg Config) (*Client, error) {
 	if err := checkKey(cfg.APIKey); err != nil {
 		return nil, err
@@ -205,11 +205,11 @@ func apiBase(raw string) (string, error) {
 	switch u.Scheme {
 	case "https":
 	case "http":
-		if !isLoopback(u.Hostname()) {
-			return "", errors.New("apiclient: plain http is allowed only to a loopback host; use https")
+		if !isLoopbackIP(u.Hostname()) {
+			return "", errors.New("apiclient: plain http is allowed only to a literal loopback address, such as http://127.0.0.1:8080; use https for any other host, localhost included")
 		}
 	default:
-		return "", errors.New("apiclient: the server URL must use https (or http to a loopback host)")
+		return "", errors.New("apiclient: the server URL must use https (or http to a literal loopback address)")
 	}
 	path := strings.TrimRight(u.EscapedPath(), "/")
 	if !strings.HasSuffix(path, apiPath) {
@@ -218,12 +218,11 @@ func apiBase(raw string) (string, error) {
 	return u.Scheme + "://" + u.Host + path + "/", nil
 }
 
-// isLoopback reports whether host is a loopback IP address or the name
-// localhost.
-func isLoopback(host string) bool {
-	if strings.EqualFold(host, "localhost") {
-		return true
-	}
+// isLoopbackIP reports whether host is a literal loopback IP address
+// (127.0.0.0/8 or ::1). A name, localhost included, is not: it can resolve to
+// an address that is not loopback, and the key would then cross the network
+// in clear text.
+func isLoopbackIP(host string) bool {
 	ip := net.ParseIP(host)
 	return ip != nil && ip.IsLoopback()
 }

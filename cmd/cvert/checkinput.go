@@ -10,9 +10,24 @@ import (
 	"fmt"
 	"io"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/scarson/cvert-ops/internal/apiclient/gen"
 )
+
+// checkUTF8 refuses input that is not valid UTF-8, naming the first invalid
+// byte. Go's JSON decoder would replace such bytes inside a string, and the
+// item would be checked under a name the input did not hold.
+func checkUTF8(data []byte) error {
+	for off := 0; off < len(data); {
+		r, size := utf8.DecodeRune(data[off:])
+		if r == utf8.RuneError && size == 1 {
+			return &usageError{msg: fmt.Sprintf("the input is not valid UTF-8: byte offset %d", off)}
+		}
+		off += size
+	}
+	return nil
+}
 
 // parsePurls reads one package URL per line. Blank lines and lines starting
 // with # are skipped; an input with no purl left is refused.

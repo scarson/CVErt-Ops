@@ -211,6 +211,10 @@ func TestCheckInputAndFlagErrorsSendNothing(t *testing.T) {
 		{"threshold not a number", purlLines("a"), []string{"--epss-threshold", "high"}, "--epss-threshold"},
 		{"missing file", "", []string{t.TempDir() + "/missing.txt"}, "missing.txt"},
 		{"two files", "", []string{"a.txt", "b.txt"}, "arg"},
+		{"empty --fail-on", purlLines("kev"), []string{"--fail-on="}, "--fail-on"},
+		{"empty --epss-threshold", purlLines("a"), []string{"--epss-threshold="}, "--epss-threshold"},
+		{"invalid UTF-8 in a purl", "pkg:npm/a\xff@1\n", nil, "not valid UTF-8: byte offset 9"},
+		{"invalid UTF-8 in JSON", `[{"purl":"pkg:npm/a` + "\xfe" + `@1"}]`, []string{"--input", "json"}, "not valid UTF-8: byte offset 19"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -254,12 +258,12 @@ func TestCheckFailOnPrecedence(t *testing.T) {
 		want   int
 		stderr string
 	}{
-		{"kev reaches kev", []string{"a", "kev"}, "kev", exitPriorityTier, ""},
-		{"ransomware reaches kev", []string{"kev_ransomware"}, "kev", exitPriorityTier, ""},
+		{"kev reaches kev", []string{"a", "kev"}, "kev", exitPriorityTier, "--fail-on kev reached by 1 of 2 answered items"},
+		{"ransomware reaches kev", []string{"kev_ransomware"}, "kev", exitPriorityTier, "--fail-on kev reached by 1 of 1 answered items"},
 		{"epss_high does not reach kev", []string{"epss_high", "other", "a"}, "kev", exitOK, ""},
-		{"epss_high reaches epss_high", []string{"epss_high"}, "epss_high", exitPriorityTier, ""},
+		{"epss_high reaches epss_high", []string{"epss_high"}, "epss_high", exitPriorityTier, "--fail-on epss_high reached by 1 of 1 answered items"},
 		{"kev does not reach kev_ransomware", []string{"kev"}, "kev_ransomware", exitOK, ""},
-		{"a tier reached wins over an unknown value", []string{"zzz_unknown", "kev"}, "kev", exitPriorityTier, ""},
+		{"a tier reached wins over an unknown value", []string{"zzz_unknown", "kev"}, "kev", exitPriorityTier, "--fail-on kev reached by 1 of 2 answered items"},
 		{"an unknown value cannot be decided", []string{"a", "zzz_unknown"}, "kev", exitFailure, `item 1`},
 		{"affected with no priority cannot be decided", []string{"none"}, "kev", exitFailure, "item 0"},
 		{"no --fail-on leaves the code alone", []string{"kev", "zzz_unknown"}, "", exitOK, "zzz_unknown"},
@@ -334,9 +338,13 @@ func TestCheckUnansweredCausesAreStructured(t *testing.T) {
 	var cause map[string]any
 	_ = json.Unmarshal(out.Unanswered[0].Cause, &cause)
 	want := map[string]any{"kind": "problem", "status": float64(422), "type": apiclient.ProblemTypeCandidateLimit,
-		"title": "Unprocessable Entity", "detail": "too many candidate rows"}
+		"title": "Unprocessable Entity", "detail": "too many candidate rows", "request_id": "req-1"}
 	if fmt.Sprint(cause) != fmt.Sprint(want) {
 		t.Errorf("cause = %v, want %v", cause, want)
+	}
+	wantStderr := "cvert: 1 of 2 items unanswered\n  1 item: HTTP 422 " + apiclient.ProblemTypeCandidateLimit + " (request req-1)\n"
+	if !strings.HasSuffix(res.stderr, wantStderr) || strings.Contains(res.stderr, "huge") {
+		t.Errorf("stderr = %q, want it to end with %q and name no component", res.stderr, wantStderr)
 	}
 }
 

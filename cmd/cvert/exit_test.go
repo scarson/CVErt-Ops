@@ -52,6 +52,8 @@ func TestExitCodeForError(t *testing.T) {
 		{"400", problem(apiclient.OpListCVEs, 400, apiclient.ProblemTypeInvalidCursor), false, exitRejected},
 		{"422", problem(apiclient.OpListCVEs, 422, ""), false, exitRejected},
 		{"429 without the rate_limited type", problem(apiclient.OpListCVEs, 429, ""), false, exitRejected},
+		{"a problem status above 599", problem(apiclient.OpListCVEs, 600, ""), false, exitFailure},
+		{"a problem status below 400", problem(apiclient.OpListCVEs, 399, ""), false, exitFailure},
 		{"an error of another kind", fmt.Errorf("something else"), false, exitFailure},
 	}
 	for _, tc := range cases {
@@ -96,6 +98,9 @@ func TestCheckExitCode(t *testing.T) {
 		{"a tier not reached", kevRun, nil, "kev_ransomware", exitOK},
 		{"an unknown priority", &apiclient.CheckRun{Results: []gen.CheckItemResult{result(0, clean, nil), result(1, affected, priority("zzz"))}}, nil, "kev", exitFailure},
 		{"affected with no priority", &apiclient.CheckRun{Results: []gen.CheckItemResult{result(0, affected, nil)}}, nil, "kev", exitFailure},
+		{"an unknown status with no priority", &apiclient.CheckRun{Results: []gen.CheckItemResult{result(0, clean, nil), result(1, "zzz_status", nil)}}, nil, "kev", exitFailure},
+		{"an unknown status with no priority, a tier reached", &apiclient.CheckRun{Results: []gen.CheckItemResult{result(0, "zzz_status", nil), result(1, affected, priority("kev"))}}, nil, "kev", exitPriorityTier},
+		{"an unknown status without --fail-on", &apiclient.CheckRun{Results: []gen.CheckItemResult{result(0, "zzz_status", nil)}}, nil, "", exitOK},
 		{"no --fail-on", &apiclient.CheckRun{Results: []gen.CheckItemResult{result(0, affected, priority("zzz"))}}, nil, "", exitOK},
 	}
 	for _, tc := range cases {

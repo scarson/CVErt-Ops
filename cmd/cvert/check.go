@@ -10,6 +10,7 @@ import (
 	"math"
 	"os"
 	"strconv"
+	"strings"
 
 	"github.com/spf13/cobra"
 
@@ -44,6 +45,9 @@ type checkFlags struct {
 	input         string
 	epssThreshold string
 	failOn        string
+	// thresholdSet and failOnSet say whether the flag was given at all, so an
+	// explicitly empty value (an unset shell variable) is refused, not ignored.
+	thresholdSet, failOnSet bool
 }
 
 func (inv *invocation) checkCommand() *cobra.Command {
@@ -61,7 +65,10 @@ func (inv *invocation) checkCommand() *cobra.Command {
 	fl.StringVar(&f.input, "input", inputPurls, "input format: purls or json")
 	fl.StringVar(&f.epssThreshold, "epss-threshold", "", "EPSS score at or above which an affected advisory not in KEV is epss_high; above 0, at most 1")
 	fl.StringVar(&f.failOn, "fail-on", "", "exit 11 when an answered item's priority is this tier or higher: kev_ransomware, kev or epss_high")
-	cmd.RunE = func(_ *cobra.Command, args []string) error { return inv.runCheck(f, args) }
+	cmd.RunE = func(cmd *cobra.Command, args []string) error {
+		f.thresholdSet, f.failOnSet = cmd.Flags().Changed("epss-threshold"), cmd.Flags().Changed("fail-on")
+		return inv.runCheck(f, args)
+	}
 	return cmd
 }
 
@@ -106,12 +113,12 @@ func (f checkFlags) request(stdin io.Reader, args []string) (gen.CheckRequest, e
 	if f.input != inputPurls && f.input != inputJSON {
 		return req, &usageError{msg: fmt.Sprintf("--input must be %s or %s, not %q", inputPurls, inputJSON, f.input)}
 	}
-	if f.failOn != "" {
+	if f.failOnSet {
 		if _, ok := priorityRank[f.failOn]; !ok || f.failOn == string(gen.CheckItemResultPriorityOther) {
 			return req, &usageError{msg: fmt.Sprintf("--fail-on must be one of %v, not %q", failOnTiers, f.failOn)}
 		}
 	}
-	if f.epssThreshold != "" {
+	if f.thresholdSet {
 		v, err := strconv.ParseFloat(f.epssThreshold, 64)
 		if err != nil || math.IsNaN(v) || math.IsInf(v, 0) || v <= 0 || v > 1 {
 			return req, &usageError{msg: fmt.Sprintf("--epss-threshold must be a number above 0 and at most 1, not %q", f.epssThreshold)}
@@ -120,6 +127,9 @@ func (f checkFlags) request(stdin io.Reader, args []string) (gen.CheckRequest, e
 	}
 	data, err := readInput(stdin, args)
 	if err != nil {
+		return req, err
+	}
+	if err := checkUTF8(data); err != nil {
 		return req, err
 	}
 	if f.input == inputJSON {
@@ -147,12 +157,13 @@ func readInput(stdin io.Reader, args []string) ([]byte, error) {
 	return data, nil
 }
 
-// checkExitCode decides a check run's exit code. An error that stopped the run
-// decides first: a refused answer is 1, anything else its own code. Then
-// unanswered items give 9. Only then does --fail-on speak, on each answered
-// item's own priority: a tier reached gives 11, even when another item's
-// priority is unknown; otherwise an unknown priority, or an affected item with
-// none, cannot be decided and gives 1 with the reason.
+// checkExitCode decides a check run's exit code and the line that explains it,
+// if any. An error that stopped the run decides first: a refused answer is 1,
+// anything else its own code (the error itself is reported). Then unanswered
+// items give 9. Only then does --fail-on speak, on each answered item's own
+// priority: a tier reached gives 11, even when another item's priority is
+// unknown; otherwise an unknown priority, an affected item with none, or an
+// unknown status with none cannot be decided and gives 1.
 func checkExitCode(run *apiclient.CheckRun, stop error, failOn string) (int, string) {
 	if stop != nil {
 		if _, refused := stop.(*apiclient.DecodeError); refused {
@@ -161,19 +172,22 @@ func checkExitCode(run *apiclient.CheckRun, stop error, failOn string) (int, str
 		return exitCodeFor(stop, false), ""
 	}
 	if len(run.Unanswered) > 0 {
-		return exitPartial, ""
+		return exitPartial, unansweredSummary(run)
 	}
 	if failOn == "" {
 		return exitOK, ""
 	}
-	tier := priorityRank[failOn]
+	tier, reached := priorityRank[failOn], 0
 	for _, r := range run.Results {
 		if r.Priority == nil {
 			continue
 		}
 		if rank, known := priorityRank[string(*r.Priority)]; known && rank >= tier {
-			return exitPriorityTier, ""
+			reached++
 		}
+	}
+	if reached > 0 {
+		return exitPriorityTier, fmt.Sprintf("--fail-on %s reached by %d of %d answered items", failOn, reached, len(run.Results))
 	}
 	for _, r := range run.Results {
 		switch {
@@ -183,9 +197,54 @@ func checkExitCode(run *apiclient.CheckRun, stop error, failOn string) (int, str
 			}
 		case r.Status == gen.CheckItemResultStatusAffected:
 			return exitFailure, fmt.Sprintf("--fail-on %s cannot decide item %d: it is affected and has no priority", failOn, r.Index)
+		case !r.Status.Valid():
+			return exitFailure, fmt.Sprintf("--fail-on %s cannot decide item %d: its status %q is a value this client does not know and it has no priority", failOn, r.Index, string(r.Status))
 		}
 	}
 	return exitOK, ""
+}
+
+// unansweredSummary says how many items are unanswered, then counts them by
+// cause: a problem by its status, type and request ID, any other cause by its
+// kind. It never names a component.
+func unansweredSummary(run *apiclient.CheckRun) string {
+	var order []string
+	counts := map[string]int{}
+	for _, u := range run.Unanswered {
+		key := causeSummary(u.Cause)
+		if counts[key] == 0 {
+			order = append(order, key)
+		}
+		counts[key]++
+	}
+	var b strings.Builder
+	fmt.Fprintf(&b, "%d of %d items unanswered", len(run.Unanswered), len(run.Results)+len(run.Unanswered))
+	for _, key := range order {
+		fmt.Fprintf(&b, "\n  %s: %s", plural(counts[key], "item"), key)
+	}
+	return b.String()
+}
+
+func causeSummary(err error) string {
+	c := causeOf(err)
+	if c.Kind != "problem" {
+		return c.Kind
+	}
+	s := fmt.Sprintf("HTTP %d", c.Status)
+	if c.Type != "" {
+		s += " " + cleanText(c.Type)
+	}
+	if c.RequestID == "" {
+		return s + " (request without an ID)"
+	}
+	return s + " (request " + cleanText(c.RequestID) + ")"
+}
+
+func plural(n int, noun string) string {
+	if n == 1 {
+		return "1 " + noun
+	}
+	return fmt.Sprintf("%d %ss", n, noun)
 }
 
 // checkOutput is the merged result in the endpoint's response shape, with the
@@ -216,8 +275,9 @@ type cause struct {
 	Status  int    `json:"status,omitempty"`
 	Type    string `json:"type,omitempty"`
 	Title   string `json:"title,omitempty"`
-	Detail  string `json:"detail,omitempty"`
-	Message string `json:"message,omitempty"`
+	Detail    string `json:"detail,omitempty"`
+	RequestID string `json:"request_id,omitempty"`
+	Message   string `json:"message,omitempty"`
 }
 
 // inputCoverage counts what happened to the input. full_inventory is null for
@@ -236,7 +296,7 @@ type inputCoverage struct {
 func causeOf(err error) cause {
 	switch e := err.(type) {
 	case *apiclient.Problem:
-		return cause{Kind: "problem", Status: e.Status, Type: e.Type, Title: e.Title, Detail: e.Detail}
+		return cause{Kind: "problem", Status: e.Status, Type: e.Type, Title: e.Title, Detail: e.Detail, RequestID: e.RequestID}
 	case *apiclient.InputError:
 		return cause{Kind: "input", Message: e.Error()}
 	case *apiclient.DecodeError:

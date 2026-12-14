@@ -38,8 +38,8 @@ var exitCodes = []struct {
 	{exitNotFound, "not found: a single-resource lookup got 404"},
 	{exitAuthentication, "authentication failed (401): the key is unknown, revoked or expired, or its creator is disabled"},
 	{exitPermission, "permission denied (403), including a suspended organization"},
-	{exitRateLimited, "rate limited or check busy, and --max-wait ran out"},
-	{exitServerError, "server error (5xx)"},
+	{exitRateLimited, "rate limited or check busy, and the client stopped retrying: --max-wait, the attempt count, or no usable Retry-After"},
+	{exitServerError, "server error (another 5xx)"},
 	{exitRejected, "request rejected (another 4xx)"},
 	{exitPartial, "check: some items were left unanswered; the merged output is printed"},
 	{exitRuleInvalid, "rule invalid (rules validate, not yet in this client)"},
@@ -96,9 +96,12 @@ func problemExitCode(p *apiclient.Problem, lookup bool) int {
 	case p.Status == http.StatusServiceUnavailable && p.Type == apiclient.ProblemTypeCheckBusy &&
 		p.Operation == apiclient.OpCheckComponents:
 		return exitRateLimited
-	case p.Status >= 500:
+	case p.Status >= 500 && p.Status <= 599:
 		return exitServerError
-	default:
+	case p.Status >= 400 && p.Status <= 499:
 		return exitRejected
+	default:
+		// A status outside the two classes is unclassified.
+		return exitFailure
 	}
 }

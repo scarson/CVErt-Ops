@@ -5,6 +5,7 @@
 import { ref, watch } from 'vue'
 import { useAuthStore } from '@/stores/auth'
 import client from '@/lib/api/client'
+import { problemMessage } from '@/lib/api/problems'
 import {
   Dialog,
   DialogContent,
@@ -77,12 +78,7 @@ async function handleCreate() {
     })
 
     if (fetchError) {
-      // A 422 names each problem in errors[]; its detail does not. Other statuses
-      // can carry decoder diagnostics there, so they show the detail.
-      const messages =
-        fetchError.status === 422 &&
-        fetchError.errors?.map((e) => e.message).filter(Boolean).join('; ')
-      error.value = messages || fetchError.detail || 'Failed to create watchlist'
+      error.value = problemMessage(fetchError, 'Failed to create watchlist')
       submitting.value = false
       return
     }

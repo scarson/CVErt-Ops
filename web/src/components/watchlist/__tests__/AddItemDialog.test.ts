@@ -8,6 +8,7 @@ import { useAuthStore } from '@/stores/auth'
 import AddItemDialog from '@/components/watchlist/AddItemDialog.vue'
 import { clickTestId, findTestId, setInputValue, stubPointerCapture } from '@/__tests__/dom'
 import { makeWatchlistItem } from '@/__tests__/fixtures'
+import type { components } from '@/lib/api/schema'
 
 vi.mock('vue-router', async () => ({
   useRoute: vi.fn<() => unknown>(() => ({ params: {} })),
@@ -62,7 +63,14 @@ function mockAddConflict() {
 function mockAddValidationError(...errors: { message: string; location: string }[]) {
   mockPOST.mockResolvedValueOnce({
     data: undefined,
-    error: { title: 'Unprocessable Entity', status: 422, detail: 'validation failed', errors },
+    error: {
+      // The server omits `type` for an untyped problem, which means about:blank.
+      type: 'about:blank',
+      title: 'Unprocessable Entity',
+      status: 422,
+      detail: 'validation failed',
+      errors,
+    } satisfies components['schemas']['ErrorModel'],
   })
 }
 

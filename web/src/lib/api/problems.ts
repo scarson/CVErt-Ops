@@ -1,6 +1,8 @@
 // ABOUTME: Helpers for reading RFC 9457 problem responses returned by the API client.
 // ABOUTME: Lets callers branch on the problem type instead of the status code or detail text.
 
+import type { components } from './schema'
+
 /** The sign-in session (pending token) is missing, expired, or belongs to another user. */
 export const PROBLEM_PENDING_SESSION_INVALID = 'urn:cvert:error:pending-session-invalid'
 /** A submitted MFA or enrollment code was wrong. */
@@ -20,6 +22,22 @@ export function problemType(error: unknown): string | undefined {
   const type = (error as { type?: unknown }).type
   if (typeof type !== 'string' || type === '' || type === 'about:blank') return undefined
   return type
+}
+
+/**
+ * Returns the text to show a user for a failed request. A 422 names each
+ * problem in errors[], because its detail only says that validation failed.
+ * Other statuses can carry decoder diagnostics there, so they give the detail.
+ */
+export function problemMessage(error: unknown, fallback: string): string {
+  if (typeof error === 'object' && error !== null) {
+    const { status, errors } = error as components['schemas']['ErrorModel']
+    if (status === 422) {
+      const messages = errors?.map((e) => e.message).filter(Boolean).join('; ')
+      if (messages) return messages
+    }
+  }
+  return problemDetail(error, fallback)
 }
 
 /** Returns the problem detail, or the fallback when the error carries none. */

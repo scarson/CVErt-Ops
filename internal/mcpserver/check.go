@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -85,7 +86,7 @@ var (
 	checkEvidence       = []string{"package_range", "nvd_cpe", "cna"}
 )
 
-var checkDescription = `Check whether component versions are affected by known vulnerabilities (POST /api/v1/orgs/{org_id}/check, in the key's org). The check reads the global vulnerability corpus and stores nothing. Each request it sends spends one request of the org's rate limit: usually one per call, more when the server refuses a batch for its candidate limit and the tool splits it, or when every check slot is busy and the tool waits and sends again within its 50-second limit.
+var checkDescription = `Check whether component versions are affected by known vulnerabilities (POST /api/v1/orgs/{org_id}/check, in the key's org). The check reads the global vulnerability corpus and stores nothing. Each request it sends that the org's rate limiter admits spends one request of the org's rate limit; a request the limiter refuses spends none. That is usually one per call, more when the server refuses a batch for its candidate limit and the tool splits it, or when every check slot is busy and the tool waits and sends again within its 50-second limit.
 
 Input:
 - items: 1 to 16 components; split a larger inventory over several calls. Each item has exactly one form: {purl} with the version inside the purl; {ecosystem, name, version} with an OSV ecosystem name (a distribution ecosystem names a release, such as Debian:13 or Ubuntu:26.04:LTS); or {cpe} (a CPE 2.3 formatted string) with version, which may be left out when the CPE's own version component holds it. An optional id (up to 128 characters) is echoed as the answer's id, or null when it is empty, too long or holds a control character. Correlate answers with items by index, the item's position in items: ids can repeat.
@@ -95,13 +96,13 @@ Each answer in results:
 - index, id.
 - status, one of: ` + strings.Join(checkItemStatuses, ", ") + `. Only not_affected clears a version.
   - affected: at least one advisory reports this version affected. Read advisories for each fix.
-  - not_affected: every advisory found for the item was decided and none reports this version affected. It covers only the advisories the corpus holds, and it is given only when the item's data_complete is true.
+  - not_affected: every advisory found for the item was decided and none reports this version affected: the version is not in any analysed or CNA-named advisory the corpus holds. That is the whole coverage of the clearance; it says nothing about an advisory the corpus does not hold. It is given only when the item's data_complete is true.
   - unresolved: no advisory was established as affected, and either one or more advisories could not be decided for this version, or reason is distro_lists_fixes_only. The version is not cleared.
   - cannot_evaluate: the check could not be completed for this item. Read reason, or the listed advisories when reason is null. The version is not cleared.
   - no_advisory_found: no matching advisory was found in the searched data. That is not a statement that the component is safe. It is given only when data_complete is true.
   - invalid: the item could not be read; error says why. It says nothing about the component.
   A status this list does not name is one the server added after this tool was written: never read it as cleared.
-- reason: set when an item-level rule gave the status; null when the status comes from the listed advisories, each with its own reason. Values: ` + strings.Join(checkItemReasons, ", ") + `. distro_lists_fixes_only comes with unresolved even when every advisory found was evaluated and none reports the version affected: the distribution's feed records issued fixes only, so a vulnerability it has not fixed has no record and the item is never cleared, though the answer shows that no published fix is missing for the version. data_incomplete: a feed the item depends on has not finished a full walk or has not succeeded for 7 days. distro_package_not_found: the distribution's data names no package of that name; distribution packages are named by source package (php8.5, not php8.5-cli). sdk_version_not_comparable: a .NET version numbered as an SDK; send the runtime version. too_many_candidates: the item alone reads more candidate rows than one item may.
+- reason: set when an item-level rule gave the status; null when the status comes from the listed advisories, each with its own reason. Values: ` + strings.Join(checkItemReasons, ", ") + `. distro_lists_fixes_only comes with unresolved even when every advisory found was evaluated and none reports the version affected: the distribution's feed records issued fixes only, so a vulnerability it has not fixed has no record and the item is never cleared, though the answer shows that no published fix is missing for the version. data_incomplete: a feed the item depends on has not finished a full walk or has not succeeded for 7 days. distro_package_not_found: the distribution's data names no package of that name; the OSV records of Alpaquita, Alpine, Debian and Ubuntu name source packages, so send the source package name for those (php8.5, not php8.5-cli). sdk_version_not_comparable: a .NET version numbered as an SDK; send the runtime version. too_many_candidates: the item alone reads more candidate rows than one item may.
 - error: {code, message} for an invalid item, null otherwise. Codes: ` + strings.Join(checkErrorCodes, ", ") + `.
 - priority: the highest exploitation priority among all of the item's affected advisories, listed or not, highest first: ` + strings.Join(checkPriorities, ", ") + `; null when no advisory reports the version affected. It ranks affected advisories and says nothing about whether the version is affected.
 - data_complete: every feed the item depends on has finished a full walk and succeeded within 7 days. An invalid item always has false. For a valid item with false, the status is never not_affected, unresolved or no_advisory_found.
@@ -110,13 +111,13 @@ Each answer in results:
 - warnings: ` + strings.Join(checkWarnings, ", ") + ` when it applies.
 - component: what the item was checked as: {kind (` + strings.Join(checkComponentKinds, " or ") + `), ecosystem, name, part, vendor, product, version}; null for an invalid item. component_omitted is true when this tool left it out to fit its result budget.
 - advisories: advisories that report the version affected or cannot be evaluated, in the server's order (by priority, then CISA KEV, then score), each {advisory_id, url, cve_ids, verdict, reason, priority, fixed_version, fix_major, fix_ecosystem, severity, cvss_v3, epss, in_cisa_kev, matched_ranges, matched_ranges_total}:
-  - advisory_id works with get_advisory, which gives the advisory's ranges, including last_affected. cve_ids can be empty: advisory IDs and CVE IDs differ.
+  - advisory_id works with get_advisory, which gives the advisory's ranges, including last_affected, and takes IDs of up to 256 characters (a longer ID cannot be read with it). cve_ids can be empty: advisory IDs and CVE IDs differ.
   - verdict: ` + strings.Join(checkVerdicts, " or ") + `. reason: why it could not be evaluated, null when affected; values: ` + strings.Join(checkAdvisoryReasons, ", ") + `.
   - fixed_version: the lowest version the advisory data no longer reports as affected; null when none is known. fix_major (` + strings.Join(checkFixMajors, ", ") + `): whether fixed_version has the version's leading number, which is not the same as a release line. fix_ecosystem: the ecosystem of the package range that names the fix; Ubuntu:Pro:<release> means the fix is published only through Ubuntu Pro.
   - epss null means not known; in_cisa_kev null means not known, not false.
   - matched_ranges: at most 5 of the ranges that contain the version, each {evidence (` + strings.Join(checkEvidence, ", ") + `), ecosystem, cpe, introduced, fixed, last_affected}. matched_ranges_total is how many ranges contain it; the verdict and the fix use all of them.
   This tool lists at most 20 advisories per item, spread across the items when its result budget is short, and advisories_omitted counts the item's listed advisories it left out, beside the server's advisories_truncated. An advisory that does not affect the version is never listed, so an advisory missing from an item's list says nothing about that advisory: it may not affect the version, or it may have been left out by the server or this tool. Only the status not_affected clears a version.
-- unsupported_values, on an answer or the root: how many values in the server's answer this tool's client does not know; each is shown as received.
+- unsupported_values, on an answer or the root: how many values in the server's answer this tool's client does not know. Each one shown is as received; one inside an advisory this tool left out, or in an answer it withheld, is counted and not shown.
 
 Root:
 - data_complete: true only when the data behind every answer given was complete and no item is unanswered. A call whose every item is invalid can have data_complete true: the server leaves invalid items out of it.
@@ -126,12 +127,14 @@ Root:
 - priority_epss_threshold: the threshold the answers used.
 When no item is answered, incomplete_feeds, exploit_data and priority_epss_threshold are absent: their absence means not known.
 
-When any item is unanswered, the result is a tool error (isError) of kind partial that still carries the answers given. Every item sent is in exactly one of results and unanswered, by index. unanswered lists each item with no answer as {index, id (as sent), sent (whether a request holding it reached the server), cause (a position in causes), or cause_omitted}. An unanswered item has no verdict: never treat it as cleared. causes lists the distinct causes, each with a kind and, for kind problem, its status, type, detail, errors and retry_after_seconds:
+When any item is unanswered, or the run stopped on an error, the result is a tool error (isError) of kind partial that still carries the answers given; when the run stopped on an error, that error is first in causes. In a result that has results and unanswered, every input index, of items sent or not, is in exactly one of the two. unanswered lists each item with no answer as {index, id (as sent), sent (whether a request holding it reached the client's transport, which does not show that the server received or evaluated it), cause (a position in causes), or cause_omitted}. An unanswered item has no verdict: never treat it as cleared. causes lists the distinct causes, each with a kind and, for kind problem, its status, type, detail, errors and retry_after_seconds:
 - type urn:cvert:error:candidate_limit_exceeded: the item alone reads more candidate rows or bytes than one request may. Stop sending it, and report it with the request ID.
-- type urn:cvert:error:check_time_limit: the check did not finish within its time limit, or was cancelled. Send the items later in calls of fewer items, not the same call unchanged.
+- type urn:cvert:error:check_time_limit: the check did not finish within its time limit, or was cancelled. Send the items later in calls of fewer items, not the same call unchanged. A single item that gets it cannot be split: stop sending it in this run and report it with the request ID; a later run can answer it.
 - type urn:cvert:error:rate_limited (status 429): wait retry_after_seconds, then send the unanswered items.
 - kind result_too_large: the server's answer for the item was larger than this tool can present; no verdict of it is shown.
 - kind deadline_exceeded or canceled: the call ended first; send the unanswered items again.
+
+A tool error of kind deadline_exceeded or canceled with no results and no unanswered means the call reached its 50-second limit, or was cancelled, before its result was returned: no item has a verdict, and every item is to be sent again.
 - kind undecodable: the server's answer for the item could not be read as the documented response.
 
 ` + untrustedTextNote + " " + failureNote
@@ -280,22 +283,44 @@ func (c *Catalog) checkComponents(exec *apiclient.Execution, call Call, in check
 	if run == nil {
 		return errorOutcome(c.describeCallError(exec.Context(), stop))
 	}
-	// A recorded cause is described by its own kind: a context that cannot end keeps the
-	// call's end from relabelling causes recorded before it.
 	ids := make([]*string, len(in.Items))
 	for i, it := range in.Items {
 		ids[i] = it.ID
 	}
-	out := c.presentCheck(context.WithoutCancel(exec.Context()), run, stop, ids)
-	if len(out.Unanswered) == 0 {
+	return c.checkResult(exec.Context(), run, stop, ids)
+}
+
+// checkResult renders run, which stop ended when it is not nil, for the items whose caller
+// ids are ids. The error that stopped the run is described as the outcome of the whole call,
+// with the call's context: a deadline the transport reports as a failed request is a deadline.
+// Every other recorded cause is described by its own kind, through a context that cannot end,
+// so the call's end does not relabel causes recorded before it. A run with anything
+// unanswered, or one that stopped, is an error result that carries what was answered.
+func (c *Catalog) checkResult(ctx context.Context, run *apiclient.CheckRun, stop error, ids []*string) (*mcp.CallToolResult, outcome) {
+	var stopBody *errorBody
+	if stop != nil {
+		b := c.describeCallError(ctx, stop)
+		stopBody = &b
+	}
+	out := c.presentCheck(context.WithoutCancel(ctx), run, stop, stopBody, ids)
+	if stopBody == nil && len(out.Unanswered) == 0 {
 		return renderOutcome(out)
 	}
 	oc := outcome{kind: kindPartial}
-	if stop != nil {
-		b := c.describeCallError(exec.Context(), stop)
-		oc = outcome{kind: b.Kind, status: b.Status, problemType: b.Type}
+	if stopBody != nil {
+		oc = outcome{kind: stopBody.Kind, status: stopBody.Status, problemType: stopBody.Type}
 	}
 	return partialResult(out, oc)
+}
+
+// sameError reports whether a and b are the same error value. A cause the client recorded
+// for an item is the stopping error itself when the run's stop left that item unanswered.
+func sameError(a, b error) bool {
+	if a == nil || b == nil {
+		return false
+	}
+	t := reflect.TypeOf(a)
+	return t == reflect.TypeOf(b) && t.Comparable() && a == b
 }
 
 // tooLargeCause is the cause of an item whose compact answer is larger than this tool
@@ -310,8 +335,9 @@ var noAnswerCause = errorBody{Kind: kindInternal, Operation: string(apiclient.Op
 
 // presentCheck builds the result of run for the items whose caller ids are ids. Every index
 // of ids is in exactly one of results and unanswered. causeCtx describes recorded causes and
-// must not end.
-func (c *Catalog) presentCheck(causeCtx context.Context, run *apiclient.CheckRun, stop error, ids []*string) checkResult {
+// must not end. stopBody, when not nil, describes stop, the error that stopped the run: it is
+// the first cause, also of each item whose recorded cause is stop itself.
+func (c *Catalog) presentCheck(causeCtx context.Context, run *apiclient.CheckRun, stop error, stopBody *errorBody, ids []*string) checkResult {
 	n := len(ids)
 	out := checkResult{Results: []checkAnswer{}, Unanswered: []checkUnanswered{}, UnsupportedValues: len(run.Unsupported)}
 	unsupported := map[int]int{}
@@ -353,7 +379,10 @@ func (c *Catalog) presentCheck(causeCtx context.Context, run *apiclient.CheckRun
 		}
 		placed[u.Index] = true
 		cause := noAnswerCause
-		if u.Cause != nil {
+		switch {
+		case stopBody != nil && sameError(u.Cause, stop):
+			cause = *stopBody
+		case u.Cause != nil:
 			cause = describeError(causeCtx, u.Cause)
 		}
 		gaps = append(gaps, pending{checkUnanswered{Index: u.Index, ID: u.ID, Sent: u.Sent}, cause})
@@ -377,8 +406,8 @@ func (c *Catalog) presentCheck(causeCtx context.Context, run *apiclient.CheckRun
 		causes = append(causes, bound(b))
 		return len(causes) - 1
 	}
-	if stop != nil && len(gaps) > 0 {
-		addCause(describeError(causeCtx, stop))
+	if stopBody != nil {
+		addCause(*stopBody)
 	}
 	at := make([]int, len(gaps))
 	for g := range gaps {
@@ -401,7 +430,7 @@ func (c *Catalog) presentCheck(causeCtx context.Context, run *apiclient.CheckRun
 		out.Results = []checkAnswer{}
 	}
 	out.Answered = len(answers)
-	out.DataComplete = run.DataComplete && len(out.Unanswered) == 0
+	out.DataComplete = run.DataComplete && len(out.Unanswered) == 0 && stopBody == nil
 	if out.Answered > 0 {
 		feeds := []checkFeed{}
 		size := 2
@@ -421,10 +450,14 @@ func (c *Catalog) presentCheck(causeCtx context.Context, run *apiclient.CheckRun
 		out.ExploitData = run.ExploitData
 		out.PriorityEPSSThreshold = run.PriorityEpssThreshold
 	}
-	if len(out.Unanswered) > 0 {
+	switch {
+	case len(out.Unanswered) > 0:
 		out.Kind = kindPartial
 		out.Message = fmt.Sprintf("%d of %d items were answered. Each item in unanswered has no verdict; its cause says what to do.",
 			out.Answered, n)
+	case stopBody != nil:
+		out.Kind = kindPartial
+		out.Message = "Every item was answered, but the check run stopped with the error in causes."
 	}
 	fillCheck(&out, components, evidence)
 	return out

@@ -213,8 +213,9 @@ func assertPartition(t *testing.T, res *mcp.CallToolResult, n int) map[string]an
 				t.Errorf("unanswered %v has no cause", u)
 			}
 		}
-	} else if res.IsError {
-		t.Errorf("every item is answered, but the result is an error: %.500s", text)
+	} else if res.IsError && (got["kind"] != kindPartial || len(causes) == 0 || got["data_complete"] != false) {
+		// Every item answered is an error only when the run stopped: it names the stop.
+		t.Errorf("every item is answered, but the result is an error that names no stop: %.500s", text)
 	}
 	if len(results) == 0 {
 		for _, k := range []string{"exploit_data", "incomplete_feeds", "priority_epss_threshold"} {

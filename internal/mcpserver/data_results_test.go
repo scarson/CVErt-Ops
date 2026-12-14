@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/scarson/cvert-ops/internal/apiclient/gen"
 )
 
@@ -196,6 +197,155 @@ func testDataResults(t *testing.T) {
 		}
 		if _, present := got["releases"]; present {
 			t.Error("a partial inventory was returned")
+		}
+	})
+
+	t.Run("a CNA entry cut past its default keeps the omitted count the description warns on", func(t *testing.T) {
+		t.Parallel()
+		unaffected, affected := "unaffected", "affected"
+		versions := make([]gen.CNAVersionResponse, 0, 25)
+		for i := range 24 {
+			v := fmt.Sprintf("1.%d", i)
+			versions = append(versions, gen.CNAVersionResponse{Version: &v, Status: &unaffected})
+		}
+		// The one affected version is past the 20 the tool shows.
+		last := "9.9"
+		versions = append(versions, gen.CNAVersionResponse{Version: &last, Status: &affected})
+		d := gen.CVEDetail{CveId: "CVE-2026-0005", DateModified: time.Now(),
+			CnaAffected: []gen.CNAAffectedResponse{{Vendor: strPtr("v"), Product: strPtr("p"), DefaultStatus: &unaffected, Versions: versions}}}
+		c, _ := newTestCatalog(t)
+		got := decodeObject(t, resultText(t, callToolArgs(t, connect(t, c, dataCall(t, jsonOK(t, d))), ToolGetAdvisory, map[string]any{"id": "CVE-2026-0005"})))
+		cna := got["cna_affected"].([]any)[0].(map[string]any)
+		if cna["default_status"] != "unaffected" || len(cna["versions"].([]any)) != advisoryMaxCNAVersions || cna["versions_omitted"] != float64(5) {
+			t.Fatalf("CNA entry = %v, want the default, 20 versions and 5 omitted", cna)
+		}
+		if strings.Contains(fmt.Sprint(cna["versions"]), "9.9") {
+			t.Fatal("the affected version past the cut is shown; the test no longer covers the cut")
+		}
+		desc := findTool(t, c.Offered(Caller{OrgID: testOrgID, Role: "viewer", KeyScope: "full"}), ToolGetAdvisory).Description
+		if !strings.Contains(desc, "When versions_omitted is greater than 0, this tool left versions out, and a version not shown must never be classified from default_status") {
+			t.Error("the description does not forbid classifying an unlisted version from default_status after a cut")
+		}
+	})
+
+	t.Run("an advisory ID of the schema's longest length is read", func(t *testing.T) {
+		t.Parallel()
+		id := strings.Repeat("A", advisoryMaxID)
+		c, _ := newTestCatalog(t)
+		res := callToolArgs(t, connect(t, c, dataCall(t, jsonOK(t, gen.CVEDetail{CveId: id, DateModified: time.Now()}))), ToolGetAdvisory, map[string]any{"id": id})
+		if got := decodeObject(t, resultText(t, res)); res.IsError || got["id"] != id {
+			t.Errorf("result %v (error %v), want the record", got, res.IsError)
+		}
+	})
+
+	t.Run("a single search entry that fits whole is not marked cut", func(t *testing.T) {
+		t.Parallel()
+		page := searchResult{Items: []searchEntry{{ID: "CVE-2026-0006", Summary: "short", Modified: "2026-12-01T00:00:00Z"}}}
+		got := decodeObject(t, resultText(t, func() *mcp.CallToolResult { r, _ := fitOneSearchEntry(page); return r }()))
+		e := got["items"].([]any)[0].(map[string]any)
+		if e["summary"] != "short" || e["summary_truncated"] != false {
+			t.Errorf("entry = %v, want the whole summary and summary_truncated false", e)
+		}
+		if r, _ := fitOneSearchEntry(searchResult{Items: []searchEntry{}}); !r.IsError {
+			t.Error("a page with no entry reached the entry cut without an error")
+		}
+	})
+
+	t.Run("a server cursor longer than the tool accepts is not returned", func(t *testing.T) {
+		t.Parallel()
+		long := strings.Repeat("c", searchMaxCursor+1)
+		accepted := strings.Repeat("c", searchMaxCursor)
+		for _, tc := range []struct {
+			name   string
+			cursor string
+			items  int
+		}{{"with entries", long, 1}, {"with no entry and a cursor over the budget", strings.Repeat("c", 60_000), 0}, {"at the bound", accepted, 1}} {
+			body := gen.ListCVEsBody{Items: []gen.CVEItem{}, NextCursor: &tc.cursor}
+			for range tc.items {
+				body.Items = append(body.Items, corpusEntry("CVE-2026-0007"))
+			}
+			c, _ := newTestCatalog(t)
+			session := connect(t, c, dataCall(t, jsonOK(t, body)))
+			res := callToolArgs(t, session, ToolSearchAdvisories, nil)
+			got := decodeObject(t, resultText(t, res))
+			if res.IsError {
+				t.Errorf("%s: error %v", tc.name, got)
+				continue
+			}
+			next, present := got["next_cursor"]
+			if tc.cursor == accepted {
+				// A cursor the tool returns is one it accepts.
+				if !present || next != accepted || got["continuation_unavailable"] != nil {
+					t.Errorf("%s: next_cursor present %v, continuation_unavailable %v", tc.name, present, got["continuation_unavailable"])
+				}
+				if res := callToolArgs(t, session, ToolSearchAdvisories, map[string]any{"cursor": next}); res.IsError {
+					t.Errorf("%s: the returned cursor was refused: %s", tc.name, resultText(t, res))
+				}
+				continue
+			}
+			if present || got["continuation_unavailable"] != true || len(got["items"].([]any)) != tc.items {
+				t.Errorf("%s: next_cursor present %v, continuation_unavailable %v, %d items", tc.name, present, got["continuation_unavailable"], len(got["items"].([]any)))
+			}
+		}
+	})
+
+	t.Run("fix status keeps a package's statements together across case", func(t *testing.T) {
+		t.Parallel()
+		// OSV "OpenSSL" and Red Hat "openssl" sit together in the server's order. The entry that
+		// explains the release takes most of the budget; across the paddings below, the room
+		// left goes from none to more than both statements, so it passes the sizes where one
+		// statement fits and the pair does not.
+		ssl := []gen.CVEFixStatusPackage{
+			{Name: "OpenSSL", PackageKind: gen.CVEFixStatusPackagePackageKindUnknown, Source: gen.CVEFixStatusPackageSourceOsv,
+				Status: gen.CVEFixStatusPackageStatusFixed, FixedVersion: strPtr("3.0.7"), AdvisoryIds: []string{}},
+			{Name: "openssl", PackageKind: gen.CVEFixStatusPackagePackageKindSource, Source: gen.CVEFixStatusPackageSourceRedhat,
+				Status: gen.CVEFixStatusPackageStatusFixed, FixedVersion: strPtr("1:3.0.7-27.el9"), AdvisoryIds: []string{}},
+		}
+		outcomes := map[int]int{}
+		for pad := 47_000; pad < 47_900; pad += 7 {
+			rel := gen.CVEFixStatusRelease{Ecosystem: "Red Hat:enterprise_linux:9", Status: gen.CVEFixStatusReleaseStatusAffectedNoFix,
+				Packages: append([]gen.CVEFixStatusPackage{{Name: "aaa-" + strings.Repeat("u", pad), PackageKind: gen.CVEFixStatusPackagePackageKindSource,
+					Source: gen.CVEFixStatusPackageSourceRedhat, Status: gen.CVEFixStatusPackageStatusAffectedNoFix, AdvisoryIds: []string{}}}, ssl...)}
+			out, ok := fitFixStatus(gen.CVEFixStatus{CveId: "CVE-2026-0008", Releases: []gen.CVEFixStatusRelease{rel}}, 0)
+			if !ok {
+				t.Fatalf("pad %d: the summary did not fit", pad)
+			}
+			if len(out.Releases[0].Packages) == 0 {
+				break // the explaining entry no longer fits: the room left has passed zero
+			}
+			kept := 0
+			for _, p := range out.Releases[0].Packages {
+				if strings.EqualFold(p.Name, "openssl") {
+					kept++
+				}
+			}
+			outcomes[kept]++
+		}
+		if outcomes[1] != 0 || outcomes[0] == 0 || outcomes[2] == 0 {
+			t.Errorf("OpenSSL statements kept, by count over the paddings: %v; want only none or both", outcomes)
+		}
+	})
+
+	t.Run("fix status when the summaries fit and some explaining entries do not", func(t *testing.T) {
+		t.Parallel()
+		fs := gen.CVEFixStatus{CveId: "CVE-2026-0009"}
+		for r := range 40 {
+			fs.Releases = append(fs.Releases, gen.CVEFixStatusRelease{Ecosystem: fmt.Sprintf("Debian:%d", r), Status: gen.CVEFixStatusReleaseStatusAffectedNoFix,
+				Packages: []gen.CVEFixStatusPackage{{Name: fmt.Sprintf("explains-%02d-%s", r, strings.Repeat("e", 2_000)),
+					PackageKind: gen.CVEFixStatusPackagePackageKindSource, Source: gen.CVEFixStatusPackageSourceOsv,
+					Status: gen.CVEFixStatusPackageStatusAffectedNoFix, AdvisoryIds: []string{}}}})
+		}
+		out, ok := fitFixStatus(fs, 0)
+		if !ok || len(out.Releases) != 40 {
+			t.Fatalf("ok %v, %d releases; want every summary kept", ok, len(out.Releases))
+		}
+		first, last := out.Releases[0], out.Releases[39]
+		if len(first.Packages) != 1 || len(last.Packages) != 0 || last.PackagesOmitted != 1 || out.PackagesOmittedTotal == 0 {
+			t.Errorf("first release keeps %d, last %d (omitted %d), total omitted %d; want explaining entries kept in release order while they fit",
+				len(first.Packages), len(last.Packages), last.PackagesOmitted, out.PackagesOmittedTotal)
+		}
+		if n := encodedLen(out); n > ResultBudget {
+			t.Errorf("result is %d characters", n)
 		}
 	})
 }

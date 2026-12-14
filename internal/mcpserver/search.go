@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strconv"
 	"time"
+	"unicode/utf8"
 
 	"github.com/google/jsonschema-go/jsonschema"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -53,7 +54,7 @@ Inputs:
 
 Result:
 - items: one entry per CVE record:
-  - id: the record's ID, usually a CVE ID; pass it to get_advisory.
+  - id: the record's ID, usually a CVE ID; pass it to get_advisory, which takes IDs of up to 256 characters (a longer ID cannot be read with it).
   - url: the record's page in the web UI.
   - status: the record's stored status, such as PUBLISHED or REJECTED (compare without regard to case); null when none is stored.
   - severity: the severity stored for the record (compare without regard to case); null when none is stored.
@@ -61,8 +62,9 @@ Result:
   - epss: the EPSS probability from 0 to 1; null when not scored.
   - in_cisa_kev, exploit_available: true or false.
   - modified: the record's date_modified (RFC 3339, UTC), which modified_since compares.
-  - summary: the description, cleaned of markup and control characters and cut at 300 characters; absent when the record has none. summary_truncated is true when it was cut.
-- next_cursor: present when another page follows; absent on the last page. When a page does not fit this tool's result budget, the tool asks again from the same cursor for a smaller page, so a page can hold fewer entries than limit while next_cursor is present. Pass next_cursor as given: it continues after the last entry shown, and no entry is skipped.
+  - summary: the description, cut at 300 characters, with HTML tags removed, markdown links reduced to their text, and control and format characters other than tabs and newlines removed (other markdown is kept); absent when the record has none. summary_truncated is true when it was cut.
+- next_cursor: present when another page follows; absent on the last page. When a page does not fit this tool's result budget, the tool asks again from the same cursor for a page of half as many entries, so a page can hold fewer entries than limit while next_cursor is present. Pass next_cursor as given: it continues after the last entry shown, so these smaller pages skip no entry. The corpus can change between requests: a record modified between two pages can move out of the pages that remain, so paging is not a snapshot.
+- continuation_unavailable: true, with no next_cursor, when the server's cursor for the next page is longer than the 2,048 characters this tool accepts as cursor. More entries may follow, and this tool cannot page to them; narrow the filters instead.
 
 A cursor the server cannot decode is refused with type urn:cvert:error:invalid_cursor: search again from the first page. A filter value that does not parse is refused with status 422.
 
@@ -191,10 +193,17 @@ type searchResult struct {
 	Items []searchEntry `json:"items"`
 	// NextCursor is the presented page's cursor exactly as the server gave it.
 	NextCursor *string `json:"next_cursor,omitempty"`
+	// ContinuationUnavailable is true when the server's cursor is longer than this tool's
+	// cursor input accepts, so it is not returned.
+	ContinuationUnavailable bool `json:"continuation_unavailable,omitempty"`
 }
 
 func (c *Catalog) searchPage(body gen.ListCVEsBody) searchResult {
 	out := searchResult{Items: make([]searchEntry, 0, len(body.Items)), NextCursor: body.NextCursor}
+	// A cursor the next call could not send is not returned: the schema would refuse it.
+	if out.NextCursor != nil && utf8.RuneCountInString(*out.NextCursor) > searchMaxCursor {
+		out.NextCursor, out.ContinuationUnavailable = nil, true
+	}
 	for _, item := range body.Items {
 		e := searchEntry{
 			ID:               item.CveId,
@@ -235,7 +244,8 @@ func (c *Catalog) searchAdvisories(exec *apiclient.Execution, call Call, in sear
 			return renderOutcome(page)
 		}
 		if len(page.Items) > 1 && limit > 1 {
-			limit /= 2
+			// A short page is halved from what it held, not from the limit asked for.
+			limit = min(limit, int64(len(page.Items))) / 2
 			continue
 		}
 		return fitOneSearchEntry(page)
@@ -244,9 +254,14 @@ func (c *Catalog) searchAdvisories(exec *apiclient.Execution, call Call, in sear
 
 // fitOneSearchEntry cuts the summary of a page's one entry until the page fits.
 func fitOneSearchEntry(page searchResult) (*mcp.CallToolResult, outcome) {
+	if len(page.Items) == 0 {
+		return errorOutcome(errorBody{Kind: kindResultTooLarge, Operation: string(apiclient.OpListCVEs), Message: fmt.Sprintf(
+			"The search page holds no entry but is larger than this tool's result budget of %d characters.", ResultBudget)})
+	}
 	e := &page.Items[0]
-	summary := e.Summary
-	e.Summary, e.SummaryTruncated = "", e.SummaryTruncated || summary != ""
+	summary, wasCut := e.Summary, e.SummaryTruncated
+	// The base is measured with summary_truncated false, its longer form.
+	e.Summary, e.SummaryTruncated = "", false
 	base := encodedLen(page)
 	if base > ResultBudget {
 		return errorOutcome(errorBody{Kind: kindResultTooLarge, Operation: string(apiclient.OpListCVEs), Message: fmt.Sprintf(
@@ -255,9 +270,11 @@ func fitOneSearchEntry(page searchResult) (*mcp.CallToolResult, outcome) {
 	}
 	// The summary member adds its name, quotes and comma to the escaped text.
 	room := ResultBudget - base - len(`,"summary":""`)
+	cut := summary != ""
 	if room > 0 && summary != "" {
-		e.Summary, _ = cutEscaped(summary, room)
+		e.Summary, cut = cutEscaped(summary, room)
 	}
+	e.SummaryTruncated = wasCut || cut
 	return renderOutcome(page)
 }
 

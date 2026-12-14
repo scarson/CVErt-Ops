@@ -614,10 +614,21 @@ func TestMCPHTTP(t *testing.T) {
 			}))
 			key := f.keyInNewOrg(t, "owner", "member", "full")
 			session, _ := connectWithKey(t, t.Context(), gated.URL+"/api/v1/mcp", key.raw, version)
-			callCtx, cancel := context.WithCancel(t.Context())
-			go func() {
-				<-entered
+			// The call has its own bound, and the worker waits for the gate or that bound, so
+			// neither can block the test; both are released when the subtest ends.
+			callCtx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+			workerDone := make(chan struct{})
+			t.Cleanup(func() {
 				cancel()
+				<-workerDone
+			})
+			go func() {
+				defer close(workerDone)
+				select {
+				case <-entered:
+					cancel()
+				case <-callCtx.Done():
+				}
 			}()
 			if _, err := session.CallTool(callCtx, &mcp.CallToolParams{Name: mcpserver.ToolCheckComponents,
 				Arguments: mcpDataToolCalls[mcpserver.ToolCheckComponents]}); err == nil {

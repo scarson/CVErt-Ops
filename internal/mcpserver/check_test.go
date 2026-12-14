@@ -145,7 +145,7 @@ func testCheckResults(t *testing.T) {
 			r.Index = int64(i)
 			run.Results = append(run.Results, r)
 		}
-		out := c.presentCheck(context.Background(), run, nil, ids)
+		out := c.presentCheck(context.Background(), run, nil, nil, ids)
 		res, oc := renderOutcome(out)
 		got := assertPartition(t, res, checkMaxItems)
 		if oc.kind != outcomeOK.kind {
@@ -202,7 +202,7 @@ func testCheckResults(t *testing.T) {
 				}
 				run.Results = append(run.Results, r)
 			}
-			res, _ := partialResult(c.presentCheck(context.Background(), run, nil, ids), outcome{kind: kindPartial})
+			res, _ := partialResult(c.presentCheck(context.Background(), run, nil, nil, ids), outcome{kind: kindPartial})
 			got := assertPartition(t, res, 3)
 			if !slices.Equal(indexesOf(got["unanswered"]), tc.oversized) {
 				t.Errorf("%s: unanswered %v, want %v", tc.name, indexesOf(got["unanswered"]), tc.oversized)
@@ -337,7 +337,12 @@ func testCheckWorstCase(t *testing.T) {
 		if tc.unanswered > 0 {
 			stop = rateLimited
 		}
-		out := c.presentCheck(context.Background(), run, stop, ids)
+		var stopBody *errorBody
+		if stop != nil {
+			b := describeError(context.Background(), stop)
+			stopBody = &b
+		}
+		out := c.presentCheck(context.Background(), run, stop, stopBody, ids)
 		var res *mcp.CallToolResult
 		if tc.unanswered > 0 {
 			res, _ = partialResult(out, outcome{kind: kindPartial})
@@ -493,6 +498,72 @@ func testCheckPartialRuns(t *testing.T) {
 		}
 		if !strings.Contains(logs.String(), `"outcome":"canceled"`) {
 			t.Errorf("log %s, want outcome canceled", logs.String())
+		}
+	})
+
+	t.Run("a deadline the transport reports during dispatch is the stop's kind; an earlier refusal keeps its own", func(t *testing.T) {
+		t.Parallel()
+		c, logs := newTestCatalog(t)
+		s := &checkServer{}
+		served := 0
+		call := dataCall(t, s)
+		call.Client = newTestClient(t, roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			served++
+			if served <= 2 {
+				return handlerTransport(s).RoundTrip(r)
+			}
+			// The clock reaches the call's deadline during the third request, which the
+			// transport then refuses, as the in-process transport does, before any timer fires.
+			c.now = func() time.Time { return time.Now().Add(2 * c.callTimeout) }
+			return nil, context.DeadlineExceeded
+		}))
+		in := checkInput{}
+		for _, id := range []string{"big0", "a1", "a2"} {
+			in.Items = append(in.Items, checkItemInput{ID: strPtr(id), Purl: strPtr("pkg:npm/" + id + "@1")})
+		}
+		res := c.run(context.Background(), ToolCheckComponents, call, func(_ context.Context, exec *apiclient.Execution) (*mcp.CallToolResult, outcome) {
+			return c.checkComponents(exec, call, in)
+		})
+		got := assertPartition(t, res, 3)
+		causes := got["causes"].([]any)
+		if first := causes[0].(map[string]any); first["kind"] != kindDeadlineExceeded {
+			t.Errorf("first cause %v, want deadline_exceeded, as the log names it", first)
+		}
+		unanswered := got["unanswered"].([]any)
+		if c := causeOf(t, got, unanswered[0]); c["kind"] != kindProblem || c["type"] != apiclient.ProblemTypeCandidateLimit {
+			t.Errorf("big0's cause %v, want the candidate-limit problem recorded before the deadline", c)
+		}
+		for _, u := range unanswered[1:] {
+			if at := u.(map[string]any)["cause"]; at != float64(0) {
+				t.Errorf("unanswered %v points at cause %v, want 0, the deadline that stopped the run", u, at)
+			}
+		}
+		if !strings.Contains(logs.String(), `"outcome":"deadline_exceeded"`) {
+			t.Errorf("log %s, want outcome deadline_exceeded", logs.String())
+		}
+	})
+
+	t.Run("a run that stopped with nothing unanswered is an error that names the stop", func(t *testing.T) {
+		t.Parallel()
+		c, _ := newTestCatalog(t)
+		run := &apiclient.CheckRun{DataComplete: true, Unanswered: []apiclient.UnansweredItem{}, ExploitData: &gen.CheckExploitData{},
+			PriorityEpssThreshold: floatPtr(0.1)}
+		var ids []*string
+		for i := range 2 {
+			id := fmt.Sprintf("a%d", i)
+			ids = append(ids, &id)
+			r := notAffectedItem(id)
+			r.Index = int64(i)
+			run.Results = append(run.Results, r)
+		}
+		stop := &apiclient.DecodeError{Operation: apiclient.OpCheckComponents, Status: 200, Err: errors.New("bad")}
+		res, oc := c.checkResult(context.Background(), run, stop, ids)
+		got := assertPartition(t, res, 2)
+		if !res.IsError || got["answered"] != float64(2) || oc.kind != kindUndecodable {
+			t.Errorf("result %v (error %v), outcome %v; want an error with both answers and the stop as outcome", got, res.IsError, oc)
+		}
+		if first := got["causes"].([]any)[0].(map[string]any); first["kind"] != kindUndecodable {
+			t.Errorf("causes %v, want the stop first", got["causes"])
 		}
 	})
 

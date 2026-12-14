@@ -148,6 +148,24 @@ func TestResultContinuation(t *testing.T) {
 		}
 	})
 
+	t.Run("a short page that does not fit is halved from what it held", func(t *testing.T) {
+		t.Parallel()
+		// Three entries, each shown twice with a long ID, do not fit together; one does.
+		corpus := &fakeCorpus{}
+		for i := range 3 {
+			corpus.entries = append(corpus.entries, corpusEntry(fmt.Sprintf("CVE-2026-%05d-%s", i, strings.Repeat("A", 10_000))))
+		}
+		c, _ := newTestCatalog(t)
+		res := callToolArgs(t, connect(t, c, dataCall(t, corpus)), ToolSearchAdvisories, map[string]any{"limit": 50})
+		var limits []string
+		for _, q := range corpus.take() {
+			limits = append(limits, q.Get("limit"))
+		}
+		if got := decodeObject(t, resultText(t, res)); res.IsError || len(got["items"].([]any)) != 1 || !slices.Equal(limits, []string{"50", "1"}) {
+			t.Errorf("error %v, limits %v; want one entry after fetches of 50 and 1", res.IsError, limits)
+		}
+	})
+
 	t.Run("a response over the client's byte limit stays the size error", func(t *testing.T) {
 		t.Parallel()
 		c, _ := newTestCatalog(t)

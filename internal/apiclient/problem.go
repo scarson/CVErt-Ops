@@ -73,7 +73,9 @@ type Problem struct {
 	RetryAfter    time.Duration
 	HasRetryAfter bool
 	RequestID     string
-	// Header holds the response's headers. Formatting and JSON never show it.
+	// Header holds the response's headers with the key removed from each
+	// value; names are kept as received. Formatting and JSON never show it,
+	// and a caller does not log it (see the package documentation).
 	Header http.Header
 	raw    []byte
 }
@@ -103,8 +105,8 @@ func (p *Problem) Error() string {
 	return b.String()
 }
 
-// RawBody returns the body exactly as received. Formatting and JSON encoding
-// of a Problem never include it.
+// RawBody returns the body exactly as received, not redacted: a caller does
+// not log it. Formatting and JSON encoding of a Problem never include it.
 func (p *Problem) RawBody() []byte { return p.raw }
 
 // GoString shows the problem's fields without its headers or raw body.

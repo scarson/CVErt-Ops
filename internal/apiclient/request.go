@@ -5,7 +5,6 @@ package apiclient
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -125,7 +124,8 @@ type Result[T any] struct {
 	Value     T
 	Status    int
 	RequestID string
-	// Raw is the body exactly as received.
+	// Raw is the body exactly as received, not redacted: a caller does not
+	// log it.
 	Raw []byte
 	// Sends counts the attempts that reached the transport: more than one
 	// after a wait on a rate limit or busy slot, or a connection retry.
@@ -260,8 +260,10 @@ func (c *Client) do(exec *Execution, op Operation, call callFunc) (*response, se
 // dry runs. Neither type says that any other operation, a write included, was
 // refused before it took effect, so for those it is returned at once.
 func waitFor(exec *Execution, op Operation, err error) (time.Duration, bool) {
-	var p *Problem
-	if !errors.As(err, &p) {
+	// Only a problem response that judge returned is waited on, never a
+	// problem found inside another error.
+	p, ok := err.(*Problem)
+	if !ok {
 		return 0, false
 	}
 	switch {

@@ -935,12 +935,14 @@ func checkWithResult(t *testing.T, change func(r map[string]any)) (*apiclient.Ch
 	return runCheck(t, s, apiclient.CLIPolicy(time.Minute), gen.CheckRequest{Items: purlItems(2)})
 }
 
-// wantItemOneUnanswered checks that item 0 was answered and item 1 left
-// unanswered with a decode cause.
+// wantItemOneUnanswered checks that the run stopped with a DecodeError, item
+// 0 (a valid sibling) was kept as answered and item 1 left unanswered with a
+// decode cause.
 func wantItemOneUnanswered(t *testing.T, name string, run *apiclient.CheckRun, err error) {
 	t.Helper()
-	if err != nil {
-		t.Errorf("%s: err = %v, want none: the fault is item 1's alone", name, err)
+	var stop *apiclient.DecodeError
+	if !errors.As(err, &stop) {
+		t.Errorf("%s: err = %v, want a stopping DecodeError", name, err)
 		return
 	}
 	if !slices.Equal(answeredIndexes(run), []int64{0}) || !slices.Equal(unansweredIndexes(run), []int{1}) {
@@ -1027,7 +1029,7 @@ func TestCheckNestedUnknownEnumsReported(t *testing.T) {
 			rs[0]["counts"].(map[string]any)["affected"] = 1
 			rs[0]["advisories"] = []any{map[string]any{"advisory_id": "CVE-1", "cve_ids": []any{}, "verdict": "affected",
 				"reason": nil, "fixed_version": "2", "fix_major": "next_decade", "fix_ecosystem": nil,
-				"matched_ranges": []any{map[string]any{"evidence": "rumour", "introduced": "0"}},
+				"matched_ranges":       []any{map[string]any{"evidence": "rumour", "introduced": "0"}},
 				"matched_ranges_total": 1, "severity": nil, "cvss_v3_score": nil, "epss_score": nil, "in_cisa_kev": nil, "priority": "other"}}
 		}}), nil
 	}}
@@ -1044,5 +1046,194 @@ func TestCheckNestedUnknownEnumsReported(t *testing.T) {
 	}
 	if !slices.Equal(sortedUnsupported(run.Unsupported), want) {
 		t.Fatalf("Unsupported = %v, want %v", run.Unsupported, want)
+	}
+}
+
+func TestCheckNullObjectsAreNotAnswers(t *testing.T) {
+	cases := map[string]func(req gen.CheckRequest) string{
+		"null result":             func(req gen.CheckRequest) string { return withResults(req, `[null]`) },
+		"result that is a number": func(req gen.CheckRequest) string { return withResults(req, `[7]`) },
+		"null feed entry": func(req gen.CheckRequest) string {
+			return strings.Replace(okBody(req, batchOpts{}), `"feeds":[`, `"feeds":[null,`, 1)
+		},
+		"null advisory": func(req gen.CheckRequest) string {
+			return okBody(req, batchOpts{results: func(rs []map[string]any) {
+				rs[0]["status"], rs[0]["priority"], rs[0]["advisories"] = "affected", "other", []any{nil}
+				rs[0]["counts"].(map[string]any)["affected"] = 1
+			}})
+		},
+		"null matched range": func(req gen.CheckRequest) string {
+			return okBody(req, batchOpts{results: func(rs []map[string]any) {
+				rs[0]["status"], rs[0]["priority"] = "affected", "other"
+				rs[0]["counts"].(map[string]any)["affected"] = 1
+				rs[0]["advisories"] = []any{map[string]any{"advisory_id": "CVE-1", "cve_ids": []any{}, "verdict": "affected",
+					"reason": nil, "fixed_version": nil, "fix_major": nil, "fix_ecosystem": nil, "matched_ranges": []any{nil},
+					"matched_ranges_total": 1, "severity": nil, "cvss_v3_score": nil, "epss_score": nil, "in_cisa_kev": nil, "priority": "other"}}
+			}})
+		},
+		"null body": func(gen.CheckRequest) string { return `null` },
+	}
+	for name, body := range cases {
+		run, err := runCheck(t, rawCheckServer(body), apiclient.MCPPolicy(), gen.CheckRequest{Items: purlItems(1)})
+		if run == nil || len(run.Results) != 0 || len(run.Unanswered) != 1 {
+			t.Errorf("%s: run = %+v (err %v), want the item unanswered", name, run, err)
+			continue
+		}
+		var de *apiclient.DecodeError
+		if !errors.As(run.Unanswered[0].Cause, &de) {
+			t.Errorf("%s: cause = %v, want a DecodeError", name, run.Unanswered[0].Cause)
+		}
+	}
+	// A nullable object member may be null.
+	run, err := runCheck(t, allAnswered(), apiclient.MCPPolicy(), gen.CheckRequest{Items: purlItems(1)})
+	if err != nil || len(run.Results) != 1 || run.Results[0].Component != nil || run.Results[0].Error != nil {
+		t.Fatalf("null component and error: err %v, run %+v; want the item answered", err, run)
+	}
+}
+
+func TestCheckWhollyRefusedBatchStopsWithoutMetadata(t *testing.T) {
+	s := &checkServer{respond: func(_ int, req gen.CheckRequest, r *http.Request) (*http.Response, error) {
+		no := false
+		return okResponse(r, req, batchOpts{results: func(rs []map[string]any) {
+			for _, res := range rs {
+				res["data_complete"] = false // contradicts no_advisory_found
+			}
+		}, dataComplete: &no}), nil
+	}}
+	run, err := runCheck(t, s, apiclient.CLIPolicy(time.Minute), gen.CheckRequest{Items: purlItems(2)})
+	var de *apiclient.DecodeError
+	if !errors.As(err, &de) {
+		t.Fatalf("err = %v, want a stopping DecodeError", err)
+	}
+	if len(run.Results) != 0 || run.ExploitData != nil || run.PriorityEpssThreshold != nil || len(run.Feeds) != 0 || run.DataComplete {
+		t.Fatalf("run = %+v, want no result and no batch metadata", run)
+	}
+	if len(run.Unanswered) != 2 {
+		t.Fatalf("unanswered = %+v, want both items", run.Unanswered)
+	}
+	for _, u := range run.Unanswered {
+		var cause *apiclient.DecodeError
+		if !u.Sent || !errors.As(u.Cause, &cause) {
+			t.Errorf("unanswered %+v, want sent with a decode cause", u)
+		}
+	}
+}
+
+func TestCheckRefusedItemStopsBeforeTheNextBatch(t *testing.T) {
+	s := &checkServer{respond: func(_ int, req gen.CheckRequest, r *http.Request) (*http.Response, error) {
+		return okResponse(r, req, batchOpts{results: func(rs []map[string]any) {
+			if len(rs) > 1 {
+				delete(rs[1], "advisories_truncated")
+			}
+		}}), nil
+	}}
+	run, err := runCheck(t, s, apiclient.CLIPolicy(time.Minute), gen.CheckRequest{Items: purlItems(501)})
+	var de *apiclient.DecodeError
+	if !errors.As(err, &de) {
+		t.Fatalf("err = %v, want a stopping DecodeError", err)
+	}
+	if !slices.Equal(s.sizes(), []int{500}) {
+		t.Fatalf("batch sizes %v, want the second batch never sent", s.sizes())
+	}
+	if len(run.Results) != 499 || len(run.Unanswered) != 2 {
+		t.Fatalf("%d answered, unanswered %+v; want 499 and items 1 and 500", len(run.Results), run.Unanswered)
+	}
+	refused, unsent := run.Unanswered[0], run.Unanswered[1]
+	var cause *apiclient.DecodeError
+	if refused.Index != 1 || !refused.Sent || !errors.As(refused.Cause, &cause) {
+		t.Errorf("refused item = %+v, want index 1, sent, a decode cause", refused)
+	}
+	if unsent.Index != 500 || unsent.Sent || !errors.Is(unsent.Cause, err) {
+		t.Errorf("unsent item = %+v, want index 500, not sent, the stopping error", unsent)
+	}
+	if run.ExploitData == nil || run.PriorityEpssThreshold == nil {
+		t.Errorf("the batch with accepted results did not contribute its metadata")
+	}
+}
+
+func TestCheckImpossibleCountsAndFlagsAreUnanswered(t *testing.T) {
+	counts := func(r map[string]any) map[string]any { return r["counts"].(map[string]any) }
+	cases := map[string]func(r map[string]any){
+		"not_affected with a negative not-affected count": func(r map[string]any) {
+			r["status"] = "not_affected"
+			counts(r)["not_affected"] = -1
+		},
+		"no_advisory_found with a negative retracted count": func(r map[string]any) { counts(r)["retracted"] = -1 },
+		"no_advisory_found with a negative count by reason": func(r map[string]any) {
+			counts(r)["cannot_evaluate_by_reason"] = map[string]any{"invalid_range": -1}
+		},
+		"affected with a negative unresolved count": func(r map[string]any) {
+			r["status"], r["priority"] = "affected", "other"
+			counts(r)["affected"], counts(r)["cannot_evaluate"] = 1, -1
+		},
+		"not_affected with an item error": func(r map[string]any) {
+			r["status"] = "not_affected"
+			counts(r)["not_affected"] = 1
+			r["error"] = map[string]any{"code": "invalid_purl", "message": "m"}
+		},
+		"no_advisory_found with an item error": func(r map[string]any) {
+			r["error"] = map[string]any{"code": "invalid_purl", "message": "m"}
+		},
+		"no_advisory_found with truncated advisories": func(r map[string]any) { r["advisories_truncated"] = true },
+		"not_affected with truncated advisories": func(r map[string]any) {
+			r["status"], r["advisories_truncated"] = "not_affected", true
+			counts(r)["not_affected"] = 1
+		},
+	}
+	for name, change := range cases {
+		run, err := checkWithResult(t, change)
+		wantItemOneUnanswered(t, name, run, err)
+	}
+}
+
+const advisoryEntry = `{"advisory_id":"CVE-1","cve_ids":[],"verdict":"affected","reason":null,"fixed_version":null,"fix_major":null,` +
+	`"fix_ecosystem":null,"matched_ranges":[],"matched_ranges_total":0,"severity":null,"cvss_v3_score":null,"epss_score":null,` +
+	`"in_cisa_kev":null,"priority":"other"}`
+
+const affectedHead = `{"index":0,"id":null,"status":"affected","reason":null,"priority":"other","component":null,"data_complete":true,` +
+	`"counts":{"affected":1,"cannot_evaluate":0,"not_affected":0,"retracted":0,"cannot_evaluate_by_reason":{}},` +
+	`"advisories_truncated":false,"warnings":[],"error":null,`
+
+// bodyWithResultTail is a valid one-item answer whose results array holds one
+// result made of affectedHead and tail, with nothing after tail.
+func bodyWithResultTail(req gen.CheckRequest, tail string) string {
+	valid := withResults(req, "[]") // results is the last member
+	return strings.TrimSuffix(valid, "]}") + affectedHead + tail
+}
+
+func repeatJoined(entry string, n int) string {
+	return strings.TrimSuffix(strings.Repeat(entry+",", n), ",")
+}
+
+func TestCheckNestedListsBoundedBeforeDecoding(t *testing.T) {
+	cases := map[string]struct {
+		tail string
+		want string
+	}{
+		"101 advisories": {`"advisories":[` + repeatJoined(advisoryEntry, 101) + `, not JSON`, "more than 100 entries"},
+		"21 matched ranges": {`"advisories":[` + strings.Replace(advisoryEntry, `"matched_ranges":[]`,
+			`"matched_ranges":[`+repeatJoined(`{"evidence":"package","introduced":"0"}`, 21)+`, not JSON`, 1), "more than 20 entries"},
+	}
+	for name, tc := range cases {
+		s := rawCheckServer(func(req gen.CheckRequest) string { return bodyWithResultTail(req, tc.tail) })
+		run, err := runCheck(t, s, apiclient.MCPPolicy(), gen.CheckRequest{Items: purlItems(1)})
+		var de *apiclient.DecodeError
+		if !errors.As(err, &de) || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("%s: err = %v, want a DecodeError saying %q, found before the tail", name, err, tc.want)
+			continue
+		}
+		if len(run.Results) != 0 || len(run.Unanswered) != 1 {
+			t.Errorf("%s: run = %+v, want the item unanswered", name, run)
+		}
+	}
+
+	ranges := repeatJoined(`{"evidence":"package","introduced":"0"}`, 20)
+	full := strings.Replace(advisoryEntry, `"matched_ranges":[],"matched_ranges_total":0`, `"matched_ranges":[`+ranges+`],"matched_ranges_total":20`, 1)
+	s := rawCheckServer(func(req gen.CheckRequest) string {
+		return bodyWithResultTail(req, `"advisories":[`+repeatJoined(full, 100)+`]}]}`)
+	})
+	run, err := runCheck(t, s, apiclient.MCPPolicy(), gen.CheckRequest{Items: purlItems(1)})
+	if err != nil || len(run.Results) != 1 || len(run.Results[0].Advisories) != 100 {
+		t.Fatalf("100 advisories of 20 ranges: err %v, run %+v; want the item answered", err, run)
 	}
 }

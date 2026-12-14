@@ -4,9 +4,13 @@ package apiclient
 
 import (
 	"encoding/json"
+	"go/ast"
+	"go/parser"
+	"go/token"
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -95,5 +99,38 @@ func internalRepoRoot(t *testing.T) string {
 			t.Fatal("no directory above the test holds openapi.json")
 		}
 		dir = parent
+	}
+}
+
+// TestCheckListLimitsMatchServer reads the server's listing limits from
+// internal/check/evaluate.go, where they are unexported constants, and fails
+// when the client's copies differ.
+func TestCheckListLimitsMatchServer(t *testing.T) {
+	path := filepath.Join(internalRepoRoot(t), "internal", "check", "evaluate.go")
+	file, err := parser.ParseFile(token.NewFileSet(), path, nil, parser.SkipObjectResolution)
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := map[string]string{}
+	ast.Inspect(file, func(n ast.Node) bool {
+		if spec, ok := n.(*ast.ValueSpec); ok {
+			for i, name := range spec.Names {
+				if i >= len(spec.Values) {
+					continue
+				}
+				if lit, ok := spec.Values[i].(*ast.BasicLit); ok {
+					server[name.Name] = lit.Value
+				}
+			}
+		}
+		return true
+	})
+	for serverName, ours := range map[string]int{"maxListedAdvisories": maxAdvisoriesPerItem, "maxMatchedRanges": maxMatchedRangesPerAdvisory} {
+		if got := server[serverName]; got != strconv.Itoa(ours) {
+			t.Errorf("internal/check/evaluate.go has %s = %q; the client's copy is %d", serverName, got, ours)
+		}
+	}
+	if checkArrayLimits["results[].advisories"] != maxAdvisoriesPerItem || checkArrayLimits["results[].advisories[].matched_ranges"] != maxMatchedRangesPerAdvisory {
+		t.Errorf("checkArrayLimits = %v does not use the copied limits", checkArrayLimits)
 	}
 }

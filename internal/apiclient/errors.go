@@ -21,7 +21,10 @@ type TransportError struct {
 	ResponseReceived bool
 	Status           int
 	RequestID        string
-	Err              error
+	// Err shows its text with the key removed. What it wraps, reached with
+	// errors.Unwrap or errors.As, is the original error: a caller does not
+	// log that.
+	Err error
 }
 
 func (e *TransportError) Error() string {
@@ -40,7 +43,9 @@ func (e *TransportError) GoString() string {
 }
 
 // Format shows the redacted error text, or GoString for %#v.
-func (e *TransportError) Format(f fmt.State, verb rune) { formatError(f, verb, e.Error(), e.GoString()) }
+func (e *TransportError) Format(f fmt.State, verb rune) {
+	formatError(f, verb, e.Error(), e.GoString())
+}
 
 // MarshalJSON encodes the error's facts and redacted text.
 func (e *TransportError) MarshalJSON() ([]byte, error) {
@@ -105,7 +110,9 @@ func (e *BodyTooLargeError) GoString() string {
 }
 
 // Format shows the error text, or GoString for %#v.
-func (e *BodyTooLargeError) Format(f fmt.State, verb rune) { formatError(f, verb, e.Error(), e.GoString()) }
+func (e *BodyTooLargeError) Format(f fmt.State, verb rune) {
+	formatError(f, verb, e.Error(), e.GoString())
+}
 
 // MarshalJSON encodes the error's facts and text.
 func (e *BodyTooLargeError) MarshalJSON() ([]byte, error) {
@@ -146,8 +153,9 @@ type DecodeError struct {
 	Operation Operation
 	Status    int
 	RequestID string
-	Err       error
-	raw       []byte
+	// Err shows its text with the key removed; what it wraps is the original.
+	Err error
+	raw []byte
 }
 
 func (e *DecodeError) Error() string {
@@ -157,7 +165,8 @@ func (e *DecodeError) Error() string {
 
 func (e *DecodeError) Unwrap() error { return e.Err }
 
-// RawBody returns the body exactly as received.
+// RawBody returns the body exactly as received, not redacted: a caller does
+// not log it.
 func (e *DecodeError) RawBody() []byte { return e.raw }
 
 // GoString shows the error without its raw body.
@@ -191,7 +200,9 @@ func (e *InputError) Error() string {
 // refused; nothing was sent for it.
 type AttemptRefusedError struct {
 	Operation Operation
-	Err       error
+	// Err is the hook's error, shown with the key removed; what it wraps is
+	// the original.
+	Err error
 }
 
 func (e *AttemptRefusedError) Error() string {

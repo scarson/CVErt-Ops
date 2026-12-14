@@ -78,9 +78,13 @@ type UnansweredItem struct {
 // time-limit 503 splits once per branch of the split tree when the policy
 // allows, and otherwise leaves the batch's items unanswered. An item that
 // alone exceeds a limit is unanswered. Any other failure stops the run: no
-// further batch is sent. The merged result is returned whenever the run
-// started, together with the error that stopped it, if any. Request-level
-// options are sent unchanged on every batch. Empty input is refused.
+// further batch is sent. A 200 answer that is malformed is such a failure: a
+// *DecodeError, whether the whole body is refused or only some of its results
+// (the batch's valid results are then kept, and each refused item is
+// unanswered with its own decode cause). The merged result is returned
+// whenever the run started, together with the error that stopped it, if any.
+// Request-level options are sent unchanged on every batch. Empty input is
+// refused.
 func (c *Client) CheckComponents(exec *Execution, orgID openapi_types.UUID, req gen.CheckRequest) (*CheckRun, error) {
 	if exec == nil || exec.ctx == nil {
 		return nil, &InputError{Operation: OpCheckComponents, Field: "execution", Reason: "is nil: build one with NewExecution"}
@@ -215,10 +219,13 @@ func (r *checkRunner) send(idx []int, timeSplitLeft bool) error {
 		// applies, whatever the refusal wraps.
 		return err
 	}
+	// Split rules read only a problem response that judge returned, never a
+	// problem found inside another error, such as a transport failure.
+	problem, _ := err.(*Problem)
 	switch {
 	case err == nil:
 		return r.accept(idx, resp)
-	case IsCandidateLimit(err):
+	case problem != nil && IsCandidateLimit(problem):
 		if len(idx) == 1 {
 			r.leave(idx, err)
 			return nil
@@ -227,7 +234,7 @@ func (r *checkRunner) send(idx []int, timeSplitLeft bool) error {
 			return cerr
 		}
 		return r.halves(idx, timeSplitLeft)
-	case IsCheckTimeLimit(err):
+	case problem != nil && IsCheckTimeLimit(problem):
 		// The time-limit type also covers a cancelled request.
 		if cerr := r.exec.ctx.Err(); cerr != nil {
 			return cerr
@@ -267,12 +274,13 @@ func (r *checkRunner) accept(idx []int, resp *response) error {
 	invalid := func(err error) error {
 		return &DecodeError{Operation: OpCheckComponents, Status: resp.status, RequestID: resp.requestID, Err: r.c.red().err(err), raw: resp.body}
 	}
-	// The streaming pass bounds the result count before the generated slice
-	// is built, so a body inside the byte limit cannot make the decoder
-	// allocate results for more items than were sent. Decoding runs after the
+	// The streaming pass bounds the result count, and the advisories and
+	// matched ranges of each result, before the generated slices are built,
+	// so a body inside the byte limit cannot make the decoder allocate more
+	// entries than the server ever sends. Decoding runs after the
 	// attempt's context has ended: it is bounded by the body's size limit, and
 	// encoding/json does not observe a context, so a deadline could not stop it.
-	shape := shapeCheck{rules: checkRules, itemArray: "results", itemKey: "index", maxItems: len(idx)}
+	shape := shapeCheck{rules: checkRules, itemArray: "results", itemKey: "index", maxItems: len(idx), arrayLimits: checkArrayLimits}
 	if err := shape.walk(resp.body); err != nil {
 		return invalid(err)
 	}
@@ -300,7 +308,12 @@ func (r *checkRunner) accept(idx []int, resp *response) error {
 	}
 	// A result that lacks a required member, or whose favourable verdict
 	// contradicts its own data, is not an answer: its item is unanswered with
-	// a decode cause and is never reported as cleared.
+	// a decode cause and is never reported as cleared. The batch's other
+	// results are independent answers and are kept, but a malformed answer
+	// stops the run, and only a batch with an accepted result contributes
+	// its completeness, feeds, exploit data and threshold.
+	accepted := 0
+	var refused []error
 	for pos, res := range batch.Results {
 		orig := idx[res.Index]
 		fault := shape.itemFaults[pos]
@@ -308,15 +321,23 @@ func (r *checkRunner) accept(idx []int, resp *response) error {
 			fault = contradiction(res)
 		}
 		if fault != nil {
-			r.leave([]int{orig}, invalid(fmt.Errorf("results[%d]: %w", pos, fault)))
+			cause := invalid(fmt.Errorf("results[%d]: %w", pos, fault))
+			r.leave([]int{orig}, cause)
+			refused = append(refused, cause)
 			continue
 		}
 		res.Index = int64(orig)
 		r.state[orig] = itemAnswered
 		r.run.Results = append(r.run.Results, res)
 		r.run.Unsupported = append(r.run.Unsupported, unknownEnums(res, fmt.Sprintf("results[%d]", orig))...)
+		accepted++
 	}
-	r.merge.add(batch)
+	if accepted > 0 {
+		r.merge.add(batch)
+	}
+	if len(refused) > 0 {
+		return invalid(fmt.Errorf("%d of %d results were refused, the first: %w", len(refused), len(batch.Results), errors.Unwrap(refused[0])))
+	}
 	return nil
 }
 
@@ -339,6 +360,23 @@ func (r *checkRunner) finish(stop error) *CheckRun {
 	}
 	r.merge.apply(&run)
 	return &run
+}
+
+// The server's limits on the lists nested in one check result. They are
+// copied from maxListedAdvisories and maxMatchedRanges in
+// internal/check/evaluate.go, which the client cannot import and which are
+// unexported; TestCheckListLimitsMatchServer reads them from that file and
+// fails when a copy differs.
+const (
+	maxAdvisoriesPerItem        = 100
+	maxMatchedRangesPerAdvisory = 20
+)
+
+// checkArrayLimits bound the nested lists of a check answer in the shape
+// pass, before anything is decoded.
+var checkArrayLimits = map[string]int{
+	"results[].advisories":                  maxAdvisoriesPerItem,
+	"results[].advisories[].matched_ranges": maxMatchedRangesPerAdvisory,
 }
 
 // checkRules are the members a check answer must have, as openapi.json
@@ -366,17 +404,33 @@ var checkRules = map[string]objectRule{
 		optional: []string{"cpe", "ecosystem", "fixed", "last_affected"}},
 }
 
-// contradiction returns why a favourable verdict contradicts its own data, or
-// nil. internal/check/evaluate.go (setStatus) gives not_affected only with
-// complete data, no affected or unresolved record and at least one record
-// that does not report the version affected; it gives no_advisory_found only
-// with complete data and no record of those three kinds. Advisories are
-// listed only when affected or unresolved, and a priority only when affected.
+// contradiction returns why a result states what the server cannot produce,
+// or nil. It follows internal/check/evaluate.go:
+//   - evaluateItem's counts start at zero and are only incremented (the loop
+//     over an item's advisories), so no count is negative, for any status;
+//   - an item that could not be read returns at once with status invalid and
+//     its error (the early return on item.Error), so a favourable verdict has
+//     no error;
+//   - advisories_truncated is set only when more than maxListedAdvisories
+//     advisories are listed, and advisories are listed only when affected or
+//     unresolved, so a favourable verdict lists none and is not truncated;
+//   - setStatus gives not_affected only with complete data, no affected or
+//     unresolved record and at least one record that does not report the
+//     version affected, and no_advisory_found only with complete data and no
+//     record of those three kinds; a priority is set only when affected.
 func contradiction(res gen.CheckItemResult) error {
 	c := res.Counts
+	if c.Affected < 0 || c.CannotEvaluate < 0 || c.NotAffected < 0 || c.Retracted < 0 {
+		return errors.New("a count is negative")
+	}
+	for reason, n := range c.CannotEvaluateByReason {
+		if n < 0 {
+			return fmt.Errorf("counts.cannot_evaluate_by_reason.%s is negative", reason)
+		}
+	}
 	switch res.Status {
 	case gen.CheckItemResultStatusNotAffected:
-		if c.NotAffected == 0 {
+		if c.NotAffected <= 0 {
 			return errors.New("not_affected with no record that does not report the version affected")
 		}
 	case gen.CheckItemResultStatusNoAdvisoryFound:
@@ -393,8 +447,12 @@ func contradiction(res gen.CheckItemResult) error {
 		return fmt.Errorf("%s with an affected or unresolved record", res.Status)
 	case len(res.Advisories) != 0:
 		return fmt.Errorf("%s with advisories listed", res.Status)
+	case res.AdvisoriesTruncated:
+		return fmt.Errorf("%s with advisories_truncated", res.Status)
 	case res.Priority != nil:
 		return fmt.Errorf("%s with a priority", res.Status)
+	case res.Error != nil:
+		return fmt.Errorf("%s with an item error", res.Status)
 	}
 	return nil
 }

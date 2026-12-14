@@ -72,8 +72,7 @@ func ruleMatches(t *testing.T, ctx context.Context, tdb *testutil.TestDB, compil
 // empty answers.
 func TestProductMatch_CandidateFormEqualsRangeForm(t *testing.T) {
 	t.Parallel()
-	tdb := testutil.NewTestDB(t)
-	testutil.SeedCorpus(t, tdb)
+	tdb := testutil.NewCorpusDB(t)
 	ctx := context.Background()
 	orgID := createTestOrg(t, tdb.DB())
 	ingestProductMatchCorpus(t, ctx, tdb)

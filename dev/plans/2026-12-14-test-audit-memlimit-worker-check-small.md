@@ -101,14 +101,14 @@ notes and commit messages.
      in the Deviations / Discoveries subsections below it — never above the table. -->
 
 **Plan review:** ✅ COMPLETED 2026-12-14 — 1 round by Astra (`codex-collab` session `cvert-testaudit-alert-notify`, turn 5, finished normally) in place of `plan-review-cycle`, whose Claude reviewers the campaign forbids; all findings applied
-**Overall:** Phases 1-2 shipped and merged; Phase 3 in review (PR #362); Phase 4 in progress (as of 2026-12-14 08:15 UTC).
+**Overall:** All four phases shipped and merged (as of 2026-12-14 09:30 UTC).
 
 | Phase | Status | Ship SHA(s) | Notes |
 |---|---|---|---|
 | 1 — U-cmd-memlimit | ✅ Shipped | `083ee03e` | [PR #350](https://github.com/scarson/CVErt-Ops/pull/350) merged at `16a78dca` |
 | 2 — U-worker | ✅ Shipped | `b69d2b07`, `d502bcc1` | [PR #359](https://github.com/scarson/CVErt-Ops/pull/359) merged at `c9bdcb69` |
-| 3 — U-check | 🚧 In review | `0e4612a8`, `0fc33967`, `6fcc8853` | [PR #362](https://github.com/scarson/CVErt-Ops/pull/362) open at 08:15 UTC |
-| 4 — U-small | 🚧 In progress | — | branch `claude/test-audit-small`, WIP commit `be190496` (retention and audit done, not yet run) |
+| 3 — U-check | ✅ Shipped | `0e4612a8`, `0fc33967`, `6fcc8853` | [PR #362](https://github.com/scarson/CVErt-Ops/pull/362) merged at `9d7be2b1` |
+| 4 — U-small | ✅ Shipped | `be190496`, `3ad55edf`, `f90109b3`, `3bb20cd8` | [PR #379](https://github.com/scarson/CVErt-Ops/pull/379) merged at `6efecd6b` |
 
 ### Deviations
 - Phase 1: no separate PR review round; Astra approved the exact edit in the plan review (turn 5), recorded in PR #350.
@@ -184,7 +184,7 @@ Current weakness: with a 2 s poll and a 50 ms handler, handlers would never over
 
 ## Phase 3 — U-check (AN-14, AN-15, AN-16)
 
-**Execution Status:** 🚧 IN PROGRESS — claimed 2026-12-14T08:00Z (branch `claude/test-audit-check-parallel`; PR #362 open)
+**Execution Status:** ✅ SHIPPED at `0e4612a8`, `0fc33967` and `6fcc8853` on 2026-12-14 (PR #362 merged at `9d7be2b1`)
 
 Branch from `origin/dev`. Files: `internal/check/cpe_below_test.go`, `cpe_test.go`, `fix_test.go`, `input_test.go`, `keys_test.go`, `names_test.go`.
 
@@ -208,7 +208,7 @@ Desired: one parallel subtest per request (`equivalenceRequests()`, 19 requests:
 
 ## Phase 4 — U-small (AN-40, AN-51, AN-53, AN-54)
 
-**Execution Status:** 🚧 IN PROGRESS — claimed 2026-12-14T08:10Z (branch `claude/test-audit-small`)
+**Execution Status:** ✅ SHIPPED at `be190496`, `3ad55edf`, `f90109b3` and `3bb20cd8` on 2026-12-14 (PR #379 merged at `6efecd6b`)
 
 Branch from `origin/dev`. Files: `cmd/cvert-ops/auto_migrate_test.go`, `internal/retention/runner_test.go`, `internal/retention/runner_bugfix_test.go`, `internal/audit/writer_test.go`, `internal/secure/ratelimit_test.go`, `internal/ai/quota_test.go`.
 

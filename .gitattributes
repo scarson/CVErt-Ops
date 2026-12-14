@@ -1,2 +1,8 @@
 # Shell scripts run inside Linux containers: a CRLF shebang line stops the container from starting.
 *.sh text eol=lf
+
+# The agent guide is embedded and served as it is checked out, so every build serves the same bytes.
+docs/agents.md text eol=lf
+
+# The generated API client is compared byte for byte with the generator's output (LF) by TestClientInStep.
+internal/apiclient/gen/client.gen.go text eol=lf

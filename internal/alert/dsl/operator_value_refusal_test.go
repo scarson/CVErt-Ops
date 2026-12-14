@@ -63,11 +63,14 @@ func TestCompile_RefusesStoredOperatorsSeenCompilingWrongly(t *testing.T) {
 		{Field: "in_cisa_kev", Op: "neq", Value: json.RawMessage(`true`)},
 		{Field: "fts_query", Op: "eq", Value: json.RawMessage(`"openssl"`)},
 	} {
-		r := dsl.Rule{Logic: dsl.LogicAnd, Conditions: []dsl.Condition{c}}
-		if compiled, err := dsl.Compile(r, testRuleID, 1, testOrgID, nil); err == nil {
-			sql, _, _ := compiled.Where(nil).ToSql()
-			t.Errorf("%s %s: compiled to %q, want an error", c.Field, c.Op, sql)
-		}
+		t.Run(c.Field+" "+c.Op, func(t *testing.T) {
+			t.Parallel()
+			r := dsl.Rule{Logic: dsl.LogicAnd, Conditions: []dsl.Condition{c}}
+			if compiled, err := dsl.Compile(r, testRuleID, 1, testOrgID, nil); err == nil {
+				sql, _, _ := compiled.Where(nil).ToSql()
+				t.Errorf("%s %s: compiled to %q, want an error", c.Field, c.Op, sql)
+			}
+		})
 	}
 }
 

@@ -42,10 +42,17 @@ type securityFixture struct {
 	siteAdmin string            // access token of a site admin who is in no org
 }
 
+// newSecurityFixture builds a securityFixture over a new, empty test database.
 func newSecurityFixture(t *testing.T) *securityFixture {
 	t.Helper()
+	return newSecurityFixtureOn(t, testutil.NewTestDB(t))
+}
+
+// newSecurityFixtureOn builds a securityFixture over db, which a test passes
+// when it needs data in the database first, such as a clone of the corpus.
+func newSecurityFixtureOn(t *testing.T, db *testutil.TestDB) *securityFixture {
+	t.Helper()
 	ctx := context.Background()
-	db := testutil.NewTestDB(t)
 	const secret = "test-jwt-secret-openapi-security"
 
 	org, err := db.CreateOrg(ctx, "Security Conformance")
@@ -166,6 +173,9 @@ type declaredOperation struct {
 	schemes  []string
 	minRole  string
 	ownToken bool
+	// apiKeyScopes is x-api-key-scopes; hasAPIKeyScopes is false when the extension is absent.
+	apiKeyScopes    []string
+	hasAPIKeyScopes bool
 }
 
 // declaredOperations reads every operation's security from the served spec.
@@ -185,6 +195,13 @@ func declaredOperations(t *testing.T, handler http.Handler) []declaredOperation 
 			}
 			declared.minRole, _ = op["x-min-role"].(string)
 			declared.ownToken, _ = op["x-own-credential"].(bool)
+			var scopes []any
+			scopes, declared.hasAPIKeyScopes = op["x-api-key-scopes"].([]any)
+			declared.apiKeyScopes = []string{}
+			for _, scope := range scopes {
+				s, _ := scope.(string)
+				declared.apiKeyScopes = append(declared.apiKeyScopes, s)
+			}
 			ops = append(ops, declared)
 		}
 	}
@@ -287,6 +304,45 @@ func TestOpenAPISecurity_TableCoversEveryOperation(t *testing.T) {
 	for name := range documented {
 		if _, ok := operationAccess[name]; !ok {
 			t.Errorf("%s has no operationAccess entry", name)
+		}
+	}
+}
+
+// TestOpenAPISecurity_APIKeyScopesMatchEnforcement checks x-api-key-scopes on every operation
+// against what the server enforces: an operation that accepts no API key (public, its own
+// credential, or a browser session only) publishes no scope; one that accepts API keys
+// publishes full, and watch as well when its route is on the watch allow-list. Every
+// allow-list entry must be published on some operation, so a route the spec names
+// differently from the router fails here.
+func TestOpenAPISecurity_APIKeyScopesMatchEnforcement(t *testing.T) {
+	t.Parallel()
+	watchPublished := map[string]bool{}
+	for _, op := range declaredOperations(t, newOpenAPITestHandler(t)) {
+		if !op.hasAPIKeyScopes {
+			t.Errorf("%s: no x-api-key-scopes", op.name)
+			continue
+		}
+		want := []string{}
+		access, ok := operationAccess[op.name]
+		if !ok {
+			t.Errorf("%s: no operationAccess entry", op.name)
+			continue
+		}
+		if access.kind == accessAny && slices.Contains(op.schemes, bearerAuthScheme) {
+			want = append(want, apiKeyScopeFull)
+			method, path, _ := strings.Cut(op.name, " ")
+			if _, watch := watchScopeRoutes[method+" /api/v1"+path]; watch {
+				want = append(want, apiKeyScopeWatch)
+				watchPublished[method+" /api/v1"+path] = true
+			}
+		}
+		if !slices.Equal(op.apiKeyScopes, want) {
+			t.Errorf("%s: x-api-key-scopes = %q, want %q", op.name, op.apiKeyScopes, want)
+		}
+	}
+	for route := range watchScopeRoutes {
+		if !watchPublished[route] {
+			t.Errorf("watchScopeRoutes has %s, which no operation publishes with the watch scope", route)
 		}
 	}
 }

@@ -42,7 +42,9 @@ On `claude/test-audit-small`:
 ## Held, with the unblock condition
 
 - **U-alert-cap (AN-2, AN-4):** approved on Astra's conditions (read them in `DECISIONS.md`, "Production changes: Astra's answer and what was decided", before planning). Held until the fan-out-per-event work (branch `claude/alert-fanout-on-event`; see `docs/handoffs/2026-12-14-alert-fanout-implementation-handoff.md`) has merged to dev and the orchestrator says so. Must show `go vet -tags keptingest ./internal/alert` compiles (never run those tests).
-- **U-alert-seeding, U-notify-smtp, U-notify-clients, U-notify-logs:** held on the same fan-out merge (they touch claimed files). U-notify-logs' dispatcher part is decided: no logger on `Dispatcher`; capture the fallback warning serially where a test means it, seed a real CVE where its absence is incidental.
+- **U-alert-seeding, U-notify-clients, U-notify-logs:** held on the same fan-out merge (they touch claimed files). U-notify-logs' dispatcher part is decided: no logger on `Dispatcher`; capture the fallback warning serially where a test means it, seed a real CVE where its absence is incidental. (U-notify-smtp was moved ahead with the fan-out session's agreement and shipped as PR #372.)
+- **Trailing colon in the SMTP dial assertions** (Astra, PR #380 review; deferred by the orchestrator, 2026-12-14 09:06 UTC). `closedPort` returns port 1, so `"dial tcp 127.0.0.1:"+port` also matches port 10 or 1234. Add the trailing colon at `internal/notify/worker_test.go:572,1211` and `resolution_test.go:293` (line numbers at `51b98ff5`). This is a precision gain, not a correctness fix. It is held with the notify units above, on the same fan-out merge.
+- **U-alert-cap plan:** reviewed in 4 Astra rounds and committed on branch `claude/test-audit-alert-cap` (`6b165405`, plan only). It records the orchestrator's rulings on page crossing and the whole-package run.
 - **U-alert-template:** needs ta-infra's seeded corpus template (`NewCorpusDB`, helper request H1) on `origin/dev`.
 - **U-notify-mail (AN-25):** needs a shared Inbucket helper (H3).
 - **AN-33 (logger on `worker.Pool`):** left for Sam; do not start.

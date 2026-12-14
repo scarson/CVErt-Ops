@@ -125,8 +125,7 @@ type AlertRuleStore interface {
 	ListAlertRules(ctx context.Context, orgID uuid.UUID, status *string, afterTime *time.Time, afterID *uuid.UUID, limit int) ([]AlertRuleRow, error)
 	InsertAlertRuleRun(ctx context.Context, ruleID, orgID uuid.UUID, path string) (*generated.AlertRuleRun, error)
 	UpdateAlertRuleRun(ctx context.Context, id uuid.UUID, status string, candidatesEvaluated, matchesFound int32, errorMsg *string) error
-	InsertAlertEvent(ctx context.Context, orgID, ruleID uuid.UUID, cveID, materialHash string, suppressDelivery bool) (uuid.UUID, error)
-	ReopenAlertEvent(ctx context.Context, orgID, ruleID uuid.UUID, cveID, materialHash string, suppressDelivery bool) (uuid.UUID, error)
+	RecordAlertEvent(ctx context.Context, orgID, ruleID uuid.UUID, cveID, materialHash string, suppressDelivery bool) (uuid.UUID, error)
 	RecordActivationAlertEvents(ctx context.Context, orgID, ruleID uuid.UUID, matches []AlertEventMatch) (int64, error)
 	GetUnresolvedAlertEventCVEs(ctx context.Context, ruleID, orgID uuid.UUID) ([]string, error)
 	ResolveAlertEvent(ctx context.Context, ruleID, orgID uuid.UUID, cveID string) (bool, error)
@@ -339,17 +338,35 @@ func (s *Store) UpdateAlertRuleRun(ctx context.Context, id uuid.UUID, status str
 	})
 }
 
-// InsertAlertEvent inserts a new alert event using exactly-once ON CONFLICT DO NOTHING semantics.
-// Returns the new event ID, or uuid.Nil if the event already existed (duplicate suppressed).
+// RecordAlertEvent records that the rule matched the CVE at materialHash, in one statement.
+// Its result decides whether the caller may fan out:
+//   - No event at the key: inserts an open event and returns its ID.
+//   - A resolved event at the key: reopens it and returns its ID. first_fired_at is kept;
+//     last_fired_at becomes the start of the recording statement, times_fired goes up by
+//     one, and the event moves to a new feed position.
+//   - An open event at the key: changes nothing and returns uuid.Nil.
+//
+// suppressDelivery is stored on an inserted or reopened event, replacing the stored value
+// on a reopen: delivery recovery reads it, and the latest fire decides whether to notify.
+//
+// The statement locks a conflicting event before it updates it. If another transaction,
+// such as retention, deletes that event meanwhile, the statement waits for it and then
+// inserts a new event, so the fire is not lost. Of concurrent callers for one key, exactly
+// one gets the ID for each insert or resolved-to-open transition, and only that caller is
+// eligible to fan out; the others get uuid.Nil. Fan-out runs after this transaction
+// commits, so recording the fire does not ensure its delivery: the evaluator logs a
+// fan-out failure and continues.
 // Worker path: uses bypass_rls since this is called from the alert evaluator.
-func (s *Store) InsertAlertEvent(ctx context.Context, orgID, ruleID uuid.UUID, cveID, materialHash string, suppressDelivery bool) (uuid.UUID, error) {
+func (s *Store) RecordAlertEvent(ctx context.Context, orgID, ruleID uuid.UUID, cveID, materialHash string, suppressDelivery bool) (uuid.UUID, error) {
 	var id uuid.UUID
 	err := s.withBypassTx(ctx, func(q *generated.Queries) error {
+		// The feed lock comes before the row lock: every writer of feed positions takes
+		// them in this order, so none can hold the row while waiting for the lock.
 		if err := q.LockAlertEventFeed(ctx, orgID); err != nil {
 			return fmt.Errorf("lock alert event feed: %w", err)
 		}
 		var err error
-		id, err = q.InsertAlertEvent(ctx, generated.InsertAlertEventParams{
+		id, err = q.RecordAlertEvent(ctx, generated.RecordAlertEventParams{
 			OrgID:            orgID,
 			RuleID:           ruleID,
 			CveID:            cveID,
@@ -357,49 +374,14 @@ func (s *Store) InsertAlertEvent(ctx context.Context, orgID, ruleID uuid.UUID, c
 			SuppressDelivery: suppressDelivery,
 		})
 		if errors.Is(err, sql.ErrNoRows) {
-			// ON CONFLICT DO NOTHING: event already exists for this (org, rule, cve, hash).
+			// The event is open: the conflict's WHERE excluded it from the update.
 			id = uuid.Nil
 			return nil
 		}
 		return err
 	})
 	if err != nil {
-		return uuid.Nil, fmt.Errorf("insert alert event: %w", err)
-	}
-	return id, nil
-}
-
-// ReopenAlertEvent marks a resolved alert event open again when its CVE matches the rule
-// at a material_hash the rule already fired on. It returns the event's ID only to the
-// caller whose update changed the state, and uuid.Nil if the event is already open or does
-// not exist. Postgres re-checks the state after waiting on the row lock, so concurrent
-// evaluators cannot both receive an ID. suppressDelivery replaces the stored value: delivery
-// recovery reads it, and the reopen, not the original fire, decides whether to notify.
-// Worker path: uses bypass_rls since this is called from the alert evaluator.
-func (s *Store) ReopenAlertEvent(ctx context.Context, orgID, ruleID uuid.UUID, cveID, materialHash string, suppressDelivery bool) (uuid.UUID, error) {
-	var id uuid.UUID
-	err := s.withBypassTx(ctx, func(q *generated.Queries) error {
-		// The feed lock comes before the row lock: an insert of the same event holds
-		// the feed lock and can wait on this row, so the reverse order could deadlock.
-		if err := q.LockAlertEventFeed(ctx, orgID); err != nil {
-			return fmt.Errorf("lock alert event feed: %w", err)
-		}
-		var err error
-		id, err = q.ReopenAlertEvent(ctx, generated.ReopenAlertEventParams{
-			OrgID:            orgID,
-			RuleID:           ruleID,
-			CveID:            cveID,
-			MaterialHash:     materialHash,
-			SuppressDelivery: suppressDelivery,
-		})
-		if errors.Is(err, sql.ErrNoRows) {
-			id = uuid.Nil
-			return nil
-		}
-		return err
-	})
-	if err != nil {
-		return uuid.Nil, fmt.Errorf("reopen alert event: %w", err)
+		return uuid.Nil, fmt.Errorf("record alert event: %w", err)
 	}
 	return id, nil
 }
@@ -410,13 +392,18 @@ type AlertEventMatch struct {
 	MaterialHash string
 }
 
-// RecordActivationAlertEvents records one page of an activation scan's matches in one
-// transaction, with the same results as InsertAlertEvent followed, when the event exists,
-// by ReopenAlertEvent, each with suppressDelivery set, for every match whose CVE still
-// exists. New events are inserted with ON CONFLICT DO NOTHING; resolved events at a
-// matched hash reopen; open events are left as they are. It takes the org's feed lock
-// once, before any position is drawn or row locked, and returns the number of events
-// inserted or reopened.
+// RecordActivationAlertEvents records a page of matches with delivery suppressed, in one
+// statement: a page of an activation scan, or the matches of a suspended org on the
+// realtime, batch and EPSS paths. Each match whose CVE still exists gets the outcome
+// RecordAlertEvent with suppressDelivery set gives it: a new key inserts an open event, a
+// resolved event reopens with last_fired_at set to the statement's start, and an open
+// event is left as it is. A match repeated in the page is recorded once.
+//
+// The statement locks a conflicting event before it updates it. If another transaction,
+// such as retention, deletes that event meanwhile, the statement waits for it and then
+// inserts a new event, so the fire is not lost.
+// It takes the org's feed lock once, before any position is drawn or row locked, and
+// returns the number of events inserted or reopened.
 // Worker path: uses bypass_rls since this is called from the alert evaluator.
 func (s *Store) RecordActivationAlertEvents(ctx context.Context, orgID, ruleID uuid.UUID, matches []AlertEventMatch) (int64, error) {
 	if len(matches) == 0 {
@@ -433,27 +420,14 @@ func (s *Store) RecordActivationAlertEvents(ctx context.Context, orgID, ruleID u
 		if err := q.LockAlertEventFeed(ctx, orgID); err != nil {
 			return fmt.Errorf("lock alert event feed: %w", err)
 		}
-		inserted, err := q.InsertActivationAlertEvents(ctx, generated.InsertActivationAlertEventsParams{
+		var err error
+		written, err = q.RecordActivationAlertEvents(ctx, generated.RecordActivationAlertEventsParams{
 			OrgID:          orgID,
 			RuleID:         ruleID,
 			CveIds:         cveIDs,
 			MaterialHashes: hashes,
 		})
-		if err != nil {
-			return fmt.Errorf("insert events: %w", err)
-		}
-		// Runs after the insert, so the events it just created are open and not touched.
-		reopened, err := q.ReopenActivationAlertEvents(ctx, generated.ReopenActivationAlertEventsParams{
-			OrgID:          orgID,
-			RuleID:         ruleID,
-			CveIds:         cveIDs,
-			MaterialHashes: hashes,
-		})
-		if err != nil {
-			return fmt.Errorf("reopen events: %w", err)
-		}
-		written = inserted + reopened
-		return nil
+		return err
 	})
 	if err != nil {
 		return 0, fmt.Errorf("record activation alert events: %w", err)
@@ -486,7 +460,7 @@ func (s *Store) GetUnresolvedAlertEventCVEs(ctx context.Context, ruleID, orgID u
 func (s *Store) ResolveAlertEvent(ctx context.Context, ruleID, orgID uuid.UUID, cveID string) (bool, error) {
 	var suppressed []bool
 	err := s.withBypassTx(ctx, func(q *generated.Queries) error {
-		// The feed lock comes before the row locks, as in ReopenAlertEvent.
+		// The feed lock comes before the row locks, as in RecordAlertEvent.
 		if err := q.LockAlertEventFeed(ctx, orgID); err != nil {
 			return fmt.Errorf("lock alert event feed: %w", err)
 		}

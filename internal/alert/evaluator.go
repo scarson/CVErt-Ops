@@ -183,9 +183,9 @@ const candidatePageSize = 1000
 // their writer commits: date_epss_updated is Postgres now() (transaction start), and
 // date_modified_canonical is the merge worker's Go clock, read before its upsert. A row
 // stamped before the cursor but committed after the previous run's scan would otherwise
-// never be evaluated. Re-evaluating a CVE is idempotent: alert_events inserts are
-// ON CONFLICT DO NOTHING, reopens apply only to resolved events, resolves apply only to
-// open events, and fan-out runs only for events that a run inserted, reopened or resolved.
+// never be evaluated. Re-evaluating a CVE is idempotent: recording a match leaves an open
+// event unchanged and inserts or reopens otherwise, resolves apply only to open events,
+// and fan-out runs only for events that a run inserted, reopened or resolved.
 //
 // The window must exceed clock skew between the app and database hosts plus the longest
 // gap between a writer taking its timestamp and committing. Both are normally well under
@@ -314,7 +314,7 @@ func (e *Evaluator) evaluateBatchPath(ctx context.Context, cfg batchConfig) erro
 
 // EvaluateActivation runs the activation scan for a newly created rule. Iterates the full
 // CVE corpus in 1,000-row keyset pages, writes each page's events with
-// suppress_delivery=true in one transaction, then
+// suppress_delivery=true in one statement, then
 // transitions the rule to 'active'. Called by the worker processing 'alert_activation' jobs.
 func (e *Evaluator) EvaluateActivation(ctx context.Context, ruleID, orgID uuid.UUID) error {
 	rule, err := e.rules.GetAlertRule(ctx, orgID, ruleID)
@@ -518,7 +518,7 @@ func (e *Evaluator) dryRunCorpus(ctx context.Context, tx *sql.Tx, compiled *dsl.
 // evaluateRule runs the DSL query against candidateIDs, applies PostFilters, inserts
 // alert_events, and detects resolutions. suppressDelivery=true marks events that send
 // nothing (the activation scan baseline, and every fire while the rule's org is
-// suspended), writes all of them in one transaction since none is fanned out, and fans
+// suspended), writes all of them in one statement since none is fanned out, and fans
 // out no resolution notification. suppressResolution=true skips resolution detection
 // (activation).
 // statementTimeoutMS overrides the connection-level statement_timeout when > 0.
@@ -565,7 +565,7 @@ func (e *Evaluator) evaluateRule(
 	// Record alert_events for matches that are new or have returned after resolving.
 	if suppressDelivery {
 		// Suppressed events are not fanned out, so the page's events are written in one
-		// transaction. The store skips CVEs renamed since the candidate query, as
+		// statement. The store skips CVEs renamed since the candidate query, as
 		// cveExists does for the per-event path.
 		page := make([]store.AlertEventMatch, len(matched))
 		for i, m := range matched {
@@ -583,16 +583,11 @@ func (e *Evaluator) evaluateRule(
 			if !exists {
 				continue
 			}
-			eventID, err := e.rules.InsertAlertEvent(ctx, orgID, compiled.RuleID, m.CVEID, m.MaterialHash, false)
+			// Inserts a new event or reopens a resolved one; uuid.Nil means the event is
+			// already open, so the rule does not fire again.
+			eventID, err := e.rules.RecordAlertEvent(ctx, orgID, compiled.RuleID, m.CVEID, m.MaterialHash, false)
 			if err != nil {
-				return len(matched), false, len(candidateIDs), fmt.Errorf("insert alert event %s: %w", m.CVEID, err)
-			}
-			if eventID == uuid.Nil {
-				// The rule already fired at this hash. It fires again only if the event was resolved.
-				eventID, err = e.rules.ReopenAlertEvent(ctx, orgID, compiled.RuleID, m.CVEID, m.MaterialHash, false)
-				if err != nil {
-					return len(matched), false, len(candidateIDs), fmt.Errorf("reopen alert event %s: %w", m.CVEID, err)
-				}
+				return len(matched), false, len(candidateIDs), fmt.Errorf("record alert event %s: %w", m.CVEID, err)
 			}
 			if e.dispatcher != nil && eventID != uuid.Nil {
 				if fErr := e.dispatcher.Fanout(ctx, orgID, compiled.RuleID, m.CVEID); fErr != nil {

@@ -249,9 +249,9 @@ func TestPackageMatch_EventsResolveUnderCorrelation(t *testing.T) {
 			t.Fatalf("rule status %q, want active", s)
 		}
 		// An event opened under the uncorrelated reading, at the CVE's current hash.
-		id, err := tdb.InsertAlertEvent(ctx, orgID, rule.ID, cvePkgMixed, hash, false)
+		id, err := tdb.RecordAlertEvent(ctx, orgID, rule.ID, cvePkgMixed, hash, false)
 		if err != nil || id == uuid.Nil {
-			t.Fatalf("InsertAlertEvent: id %v, err %v", id, err)
+			t.Fatalf("RecordAlertEvent: id %v, err %v", id, err)
 		}
 		if !getMatchState(t, tdb.DB(), rule.ID, cvePkgMixed) {
 			t.Fatal("inserted event is not open")

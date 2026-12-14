@@ -1,10 +1,11 @@
 // ABOUTME: Integration tests for bounded-batch retention cleanup queries.
-// ABOUTME: Verifies each table's cleanup respects cutoff, batch size, and filters.
+// ABOUTME: Verifies each table's cleanup respects cutoff, batch size, filters, and rows held by concurrent writers.
 package store_test
 
 import (
 	"context"
 	"database/sql"
+	"fmt"
 	"testing"
 	"time"
 
@@ -204,6 +205,198 @@ func TestCleanupAlertEvents_AgesFromLastFire(t *testing.T) {
 	}
 	if remaining != "CVE-2024-0003" {
 		t.Errorf("remaining event = %s, want CVE-2024-0003 (reopened after the cutoff)", remaining)
+	}
+}
+
+// seedResolvedAlertEvent inserts a resolved event (last_match_state false) of org that first
+// and last fired at firedAt, under a rule of its own, and returns the event's ID.
+func seedResolvedAlertEvent(t *testing.T, db *testutil.TestDB, orgID uuid.UUID, cveID string, firedAt time.Time) uuid.UUID {
+	t.Helper()
+	ctx := context.Background()
+	var ruleID uuid.UUID
+	if err := db.Pool().QueryRow(ctx,
+		`INSERT INTO alert_rules (org_id, name, logic, conditions, status)
+		 VALUES ($1, $2, 'and', '[]'::jsonb, 'active') RETURNING id`,
+		orgID, "rule-"+cveID,
+	).Scan(&ruleID); err != nil {
+		t.Fatalf("create rule: %v", err)
+	}
+	var id uuid.UUID
+	if err := db.Pool().QueryRow(ctx,
+		`INSERT INTO alert_events (org_id, rule_id, cve_id, material_hash, first_fired_at, last_fired_at, last_match_state, feed_seq)
+		 VALUES ($1, $2, $3, 'hash1', $4, $4, false, nextval('alert_event_feed_seq')) RETURNING id`,
+		orgID, ruleID, cveID, firedAt,
+	).Scan(&id); err != nil {
+		t.Fatalf("seed alert_events: %v", err)
+	}
+	return id
+}
+
+// reopenAlertEventSQL reopens an event: it marks it open and moves its last fire to now,
+// the two columns of a reopen that retention's age test reads and these tests assert.
+const reopenAlertEventSQL = `UPDATE alert_events SET last_match_state = true, last_fired_at = now()
+	WHERE id = $1 RETURNING last_fired_at`
+
+// TestCleanupAlertEvents_SkipsEventHeldByWriter holds one expired event's row lock in an
+// open reopen transaction. Cleanup must not wait on it: it deletes the other expired
+// event, leaves the held one, and the reopen commits.
+func TestCleanupAlertEvents_SkipsEventHeldByWriter(t *testing.T) {
+	t.Parallel()
+	db := testutil.NewTestDB(t)
+	ctx := context.Background()
+
+	now := time.Now().UTC()
+	oldTime := now.Add(-400 * 24 * time.Hour)
+	org := db.MustCreateOrg(t, ctx, "RetentionHeldOrg")
+	heldID := seedResolvedAlertEvent(t, db, org.ID, "CVE-2024-0005", oldTime)
+	freeID := seedResolvedAlertEvent(t, db, org.ID, "CVE-2024-0006", oldTime)
+
+	// mustBegin rolls the writer back at cleanup if the test fails before it commits.
+	writer := mustBegin(t, db.DB())
+	mustExec(t, writer, "SET LOCAL app.bypass_rls = 'on'")
+	var reopenedAt time.Time
+	if err := writer.QueryRowContext(ctx, reopenAlertEventSQL, heldID).Scan(&reopenedAt); err != nil {
+		t.Fatalf("reopen held event: %v", err)
+	}
+
+	cleanupCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	cutoff := now.Add(-365 * 24 * time.Hour)
+	n, err := db.AppStore.CleanupAlertEvents(cleanupCtx, []uuid.UUID{org.ID}, cutoff, 100)
+	if err != nil {
+		t.Fatalf("CleanupAlertEvents while a writer holds an event: %v", err)
+	}
+	if n != 1 {
+		t.Errorf("deleted = %d, want 1 (only the event no writer holds)", n)
+	}
+	mustCommit(t, writer)
+
+	var freeRemaining int
+	if err := db.DB().QueryRowContext(ctx,
+		"SELECT COUNT(*) FROM alert_events WHERE id = $1", freeID,
+	).Scan(&freeRemaining); err != nil {
+		t.Fatalf("count free event: %v", err)
+	}
+	if freeRemaining != 0 {
+		t.Errorf("event no writer held remains, want it deleted")
+	}
+
+	var open bool
+	var lastFired time.Time
+	if err := db.DB().QueryRowContext(ctx,
+		"SELECT last_match_state, last_fired_at FROM alert_events WHERE id = $1", heldID,
+	).Scan(&open, &lastFired); err != nil {
+		t.Fatalf("read held event: %v", err)
+	}
+	if !open || !lastFired.Equal(reopenedAt) {
+		t.Errorf("held event: open = %v, last_fired_at = %v, want open with last_fired_at %v", open, lastFired, reopenedAt)
+	}
+}
+
+// cleanupGateLockKey is the advisory lock the test trigger below waits on.
+const cleanupGateLockKey = 7340021
+
+// TestCleanupAlertEvents_KeepsEventReopenedAfterSnapshot reopens an expired event and
+// commits after the cleanup statement has taken its snapshot. A statement-level BEFORE
+// DELETE trigger holds the statement on an advisory lock the test owns, so the reopen
+// lands between the snapshot and the statement's first row read. Cleanup must keep the
+// reopened event.
+func TestCleanupAlertEvents_KeepsEventReopenedAfterSnapshot(t *testing.T) {
+	t.Parallel()
+	db := testutil.NewTestDB(t)
+	ctx := context.Background()
+
+	now := time.Now().UTC()
+	oldTime := now.Add(-400 * 24 * time.Hour)
+	org := db.MustCreateOrg(t, ctx, "RetentionReopenRaceOrg")
+	eventID := seedResolvedAlertEvent(t, db, org.ID, "CVE-2024-0007", oldTime)
+
+	if _, err := db.DB().ExecContext(ctx, fmt.Sprintf(`
+		CREATE FUNCTION test_wait_for_cleanup_gate() RETURNS trigger LANGUAGE plpgsql AS $$
+		BEGIN
+			PERFORM pg_advisory_xact_lock(%d);
+			RETURN NULL;
+		END
+		$$`, cleanupGateLockKey)); err != nil {
+		t.Fatalf("create gate function: %v", err)
+	}
+	if _, err := db.DB().ExecContext(ctx, `
+		CREATE TRIGGER test_cleanup_gate BEFORE DELETE ON alert_events
+		FOR EACH STATEMENT EXECUTE FUNCTION test_wait_for_cleanup_gate()`); err != nil {
+		t.Fatalf("create gate trigger: %v", err)
+	}
+	t.Cleanup(func() {
+		if _, err := db.DB().ExecContext(context.Background(), `DROP TRIGGER test_cleanup_gate ON alert_events`); err != nil {
+			t.Errorf("drop gate trigger: %v", err)
+		}
+		if _, err := db.DB().ExecContext(context.Background(), `DROP FUNCTION test_wait_for_cleanup_gate()`); err != nil {
+			t.Errorf("drop gate function: %v", err)
+		}
+	})
+
+	gate := mustBegin(t, db.DB())
+	mustExec(t, gate, "SELECT pg_advisory_xact_lock($1)", cleanupGateLockKey)
+
+	type cleanupResult struct {
+		n   int64
+		err error
+	}
+	cleanupCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	cutoff := now.Add(-365 * 24 * time.Hour)
+	result := make(chan cleanupResult, 1)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		n, err := db.AppStore.CleanupAlertEvents(cleanupCtx, []uuid.UUID{org.ID}, cutoff, 100)
+		result <- cleanupResult{n, err}
+	}()
+	// Runs before mustBegin's rollback: releases the gate so the cleanup statement can
+	// finish, then waits for it, so a failing test leaves no statement running.
+	t.Cleanup(func() {
+		_ = gate.Rollback()
+		<-done
+	})
+
+	db.WaitForLockWait(t, ctx, "DELETE FROM alert_events ae USING doomed", done)
+
+	reopenCtx, cancelReopen := context.WithTimeout(ctx, 10*time.Second)
+	defer cancelReopen()
+	reopen, err := db.DB().BeginTx(reopenCtx, nil)
+	if err != nil {
+		t.Fatalf("begin reopen: %v", err)
+	}
+	if _, err := reopen.ExecContext(reopenCtx, "SET LOCAL app.bypass_rls = 'on'"); err != nil {
+		_ = reopen.Rollback()
+		t.Fatalf("bypass rls: %v", err)
+	}
+	var reopenedAt time.Time
+	if err := reopen.QueryRowContext(reopenCtx, reopenAlertEventSQL, eventID).Scan(&reopenedAt); err != nil {
+		_ = reopen.Rollback()
+		t.Fatalf("reopen event: %v", err)
+	}
+	if err := reopen.Commit(); err != nil {
+		t.Fatalf("commit reopen: %v", err)
+	}
+
+	mustCommit(t, gate)
+	res := <-result
+	if res.err != nil {
+		t.Fatalf("CleanupAlertEvents: %v", res.err)
+	}
+	if res.n != 0 {
+		t.Errorf("deleted = %d, want 0 (the only expired event was reopened)", res.n)
+	}
+
+	var open bool
+	var lastFired time.Time
+	if err := db.DB().QueryRowContext(ctx,
+		"SELECT last_match_state, last_fired_at FROM alert_events WHERE id = $1", eventID,
+	).Scan(&open, &lastFired); err != nil {
+		t.Fatalf("read reopened event: %v", err)
+	}
+	if !open || !lastFired.Equal(reopenedAt) {
+		t.Errorf("reopened event: open = %v, last_fired_at = %v, want open with last_fired_at %v", open, lastFired, reopenedAt)
 	}
 }
 

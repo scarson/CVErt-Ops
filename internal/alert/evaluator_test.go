@@ -416,7 +416,7 @@ func TestEvaluatorRealtime(t *testing.T) {
 			}
 		}
 
-		// ON CONFLICT DO NOTHING ensures only one row
+		// RecordAlertEvent leaves an open event at the same key unchanged, so one row remains
 		if n := countAlertEvents(t, tdb.DB(), rule.ID, cveID); n != 1 {
 			t.Fatalf("want 1 alert_event after dedup, got %d", n)
 		}
@@ -547,12 +547,11 @@ func TestEvaluatorRealtime(t *testing.T) {
 		lowScore := 4.0
 		insertCVE(t, tdb.DB(), cveID, "Analyzed", "patched", &lowScore, "hashresolve2")
 
-		// NOTE: With the same material_hash approach, the ON CONFLICT DO NOTHING means
-		// a new event is not inserted (different hash). Resolution detection looks at
-		// previously matched events that no longer match the DSL for this CVE.
-		// We need to simulate this properly: the first event has hash "hashresolve1",
-		// the CVE now has hash "hashresolve2". The evaluator evaluates cveID against the
-		// rule, finds no match (score too low), and marks existing event as resolved.
+		// NOTE: RecordAlertEvent records only matches, so no event is recorded at the new
+		// hash. Resolution detection looks at previously matched events that no longer
+		// match the DSL for this CVE: the first event has hash "hashresolve1", the CVE now
+		// has hash "hashresolve2". The evaluator evaluates cveID against the rule, finds
+		// no match (score too low), and marks the existing event as resolved.
 		if err := ev.EvaluateRealtime(ctx, cveID); err != nil {
 			t.Fatalf("second evaluation: %v", err)
 		}
@@ -869,7 +868,7 @@ func TestEvaluatorBatch(t *testing.T) {
 	if err := ev.EvaluateBatch(ctx); err != nil {
 		t.Fatalf("second EvaluateBatch: %v", err)
 	}
-	// Still just 1 event (dedup from ON CONFLICT DO NOTHING, and cursor filters most CVEs)
+	// Still just 1 event (RecordAlertEvent leaves the open event unchanged, and the cursor filters most CVEs)
 	if n := countAlertEvents(t, tdb.DB(), rule.ID, cveID); n != 1 {
 		t.Fatalf("want 1 alert_event after second batch, got %d", n)
 	}
@@ -1004,7 +1003,7 @@ func TestEvaluateRealtime_FanoutNotCalledForDuplicateEvent(t *testing.T) {
 	if err := ev.EvaluateRealtime(ctx, cveID); err != nil {
 		t.Fatalf("EvaluateRealtime (first): %v", err)
 	}
-	// Second call: same material_hash → ON CONFLICT DO NOTHING → uuid.Nil → Fanout must not fire.
+	// Second call: same material_hash, event still open → RecordAlertEvent returns uuid.Nil → Fanout must not fire.
 	if err := ev.EvaluateRealtime(ctx, cveID); err != nil {
 		t.Fatalf("EvaluateRealtime (second): %v", err)
 	}
@@ -2220,17 +2219,17 @@ func TestEvaluateBatch_PaginatesMultiplePages(t *testing.T) {
 // Batch evaluator — rule failures must not move the cursor past unevaluated CVEs
 // ──────────────────────────────────────────────────────────────────────────────
 
-// eventInsertFailingStore uses the real store but fails InsertAlertEvent for one rule
+// eventRecordFailingStore uses the real store but fails RecordAlertEvent for one rule
 // while failuresLeft > 0. failuresLeft < 0 fails every call. It simulates a transient
 // database failure (statement timeout, dropped connection) during one rule's evaluation.
-type eventInsertFailingStore struct {
+type eventRecordFailingStore struct {
 	store.AlertRuleStore
 	ruleID       uuid.UUID
 	mu           sync.Mutex
 	failuresLeft int
 }
 
-func (s *eventInsertFailingStore) InsertAlertEvent(ctx context.Context, orgID, ruleID uuid.UUID, cveID, materialHash string, suppressDelivery bool) (uuid.UUID, error) {
+func (s *eventRecordFailingStore) RecordAlertEvent(ctx context.Context, orgID, ruleID uuid.UUID, cveID, materialHash string, suppressDelivery bool) (uuid.UUID, error) {
 	if ruleID == s.ruleID {
 		s.mu.Lock()
 		fail := s.failuresLeft != 0
@@ -2239,10 +2238,10 @@ func (s *eventInsertFailingStore) InsertAlertEvent(ctx context.Context, orgID, r
 		}
 		s.mu.Unlock()
 		if fail {
-			return uuid.Nil, errors.New("simulated insert failure")
+			return uuid.Nil, errors.New("simulated record failure")
 		}
 	}
-	return s.AlertRuleStore.InsertAlertEvent(ctx, orgID, ruleID, cveID, materialHash, suppressDelivery)
+	return s.AlertRuleStore.RecordAlertEvent(ctx, orgID, ruleID, cveID, materialHash, suppressDelivery)
 }
 
 // newLoggedEvaluator returns an evaluator over st whose error log is written to the
@@ -2282,7 +2281,7 @@ func TestEvaluateBatch_RuleErrorDoesNotSkipCVEs(t *testing.T) {
 	rule := mustRule(t, ctx, tdb.Store, orgID, "and", cvssCond, nil)
 	activateRule(t, ctx, tdb.Store, orgID, rule.ID)
 
-	st := &eventInsertFailingStore{AlertRuleStore: tdb.Store, ruleID: rule.ID, failuresLeft: 1}
+	st := &eventRecordFailingStore{AlertRuleStore: tdb.Store, ruleID: rule.ID, failuresLeft: 1}
 	ev, logBuf := newLoggedEvaluator(tdb, st)
 
 	if err := ev.EvaluateBatch(ctx); err != nil {
@@ -2291,7 +2290,7 @@ func TestEvaluateBatch_RuleErrorDoesNotSkipCVEs(t *testing.T) {
 	if s := getLatestRunStatus(t, tdb.DB(), rule.ID); s != "error" {
 		t.Fatalf("first run status = %q, want error", s)
 	}
-	if !strings.Contains(logBuf.String(), "simulated insert failure") {
+	if !strings.Contains(logBuf.String(), "simulated record failure") {
 		t.Fatalf("want the rule failure logged, got log %q", logBuf.String())
 	}
 
@@ -2389,7 +2388,7 @@ func TestEvaluateBatch_PersistentRuleErrorAdvancesCursorAfterCap(t *testing.T) {
 	healthy := mustRule(t, ctx, tdb.Store, orgID, "and", cvssCond, nil)
 	activateRule(t, ctx, tdb.Store, orgID, healthy.ID)
 
-	st := &eventInsertFailingStore{AlertRuleStore: tdb.Store, ruleID: failing.ID, failuresLeft: -1}
+	st := &eventRecordFailingStore{AlertRuleStore: tdb.Store, ruleID: failing.ID, failuresLeft: -1}
 	ev, logBuf := newLoggedEvaluator(tdb, st)
 
 	if err := ev.EvaluateBatch(ctx); err != nil {

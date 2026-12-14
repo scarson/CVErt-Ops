@@ -135,75 +135,6 @@ func (q *Queries) GetUnresolvedAlertEventCVEs(ctx context.Context, arg GetUnreso
 	return items, nil
 }
 
-const insertActivationAlertEvents = `-- name: InsertActivationAlertEvents :execrows
-INSERT INTO alert_events (org_id, rule_id, cve_id, material_hash, last_match_state, suppress_delivery, feed_seq)
-SELECT $1::uuid, $2::uuid, m.cve_id, m.material_hash, true, true,
-       nextval('alert_event_feed_seq')
-FROM (
-    SELECT unnest($3::text[])         AS cve_id,
-           unnest($4::text[]) AS material_hash
-) m
-WHERE EXISTS (SELECT 1 FROM cves c WHERE c.cve_id = m.cve_id)
-ON CONFLICT (org_id, rule_id, cve_id, material_hash) DO NOTHING
-`
-
-type InsertActivationAlertEventsParams struct {
-	OrgID          uuid.UUID
-	RuleID         uuid.UUID
-	CveIds         []string
-	MaterialHashes []string
-}
-
-// Inserts an activation-scan page of matches as events with suppress_delivery = true,
-// pairing cve_ids and material_hashes by position. A pair whose event exists is skipped
-// (ON CONFLICT DO NOTHING), and so is a pair repeated in the page after its first row.
-// A CVE no longer in cves is skipped: a late-binding merge can rename a CVE after the
-// candidate query returned it, and an event under the old ID could never resolve.
-// The caller holds the org's feed lock (LockAlertEventFeed).
-func (q *Queries) InsertActivationAlertEvents(ctx context.Context, arg InsertActivationAlertEventsParams) (int64, error) {
-	result, err := q.db.ExecContext(ctx, insertActivationAlertEvents,
-		arg.OrgID,
-		arg.RuleID,
-		pq.Array(arg.CveIds),
-		pq.Array(arg.MaterialHashes),
-	)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected()
-}
-
-const insertAlertEvent = `-- name: InsertAlertEvent :one
-INSERT INTO alert_events (org_id, rule_id, cve_id, material_hash, last_match_state, suppress_delivery, feed_seq)
-VALUES ($1, $2, $3, $4, true, $5, nextval('alert_event_feed_seq'))
-ON CONFLICT (org_id, rule_id, cve_id, material_hash) DO NOTHING
-RETURNING id
-`
-
-type InsertAlertEventParams struct {
-	OrgID            uuid.UUID
-	RuleID           uuid.UUID
-	CveID            string
-	MaterialHash     string
-	SuppressDelivery bool
-}
-
-// Exactly-once insert: fan-out only when a new row is created.
-// Returns the new row id; empty result means the event already existed (DO NOTHING).
-// The caller holds the org's feed lock (LockAlertEventFeed).
-func (q *Queries) InsertAlertEvent(ctx context.Context, arg InsertAlertEventParams) (uuid.UUID, error) {
-	row := q.db.QueryRowContext(ctx, insertAlertEvent,
-		arg.OrgID,
-		arg.RuleID,
-		arg.CveID,
-		arg.MaterialHash,
-		arg.SuppressDelivery,
-	)
-	var id uuid.UUID
-	err := row.Scan(&id)
-	return id, err
-}
-
 const insertAlertRuleRun = `-- name: InsertAlertRuleRun :one
 INSERT INTO alert_rule_runs (rule_id, org_id, path, status, started_at)
 VALUES ($1, $2, $3, 'running', now())
@@ -353,39 +284,47 @@ func (q *Queries) LockAlertEventFeed(ctx context.Context, orgID uuid.UUID) error
 	return err
 }
 
-const reopenActivationAlertEvents = `-- name: ReopenActivationAlertEvents :execrows
-UPDATE alert_events ae
-SET last_match_state  = true,
-    suppress_delivery = true,
-    last_fired_at     = now(),
-    times_fired       = ae.times_fired + 1,
-    feed_seq          = nextval('alert_event_feed_seq')
+const recordActivationAlertEvents = `-- name: RecordActivationAlertEvents :execrows
+INSERT INTO alert_events (org_id, rule_id, cve_id, material_hash, last_match_state, suppress_delivery, feed_seq)
+SELECT $1::uuid, $2::uuid, m.cve_id, m.material_hash, true, true,
+       nextval('alert_event_feed_seq')
 FROM (
-    SELECT unnest($3::text[])         AS cve_id,
+    SELECT DISTINCT
+           unnest($3::text[])         AS cve_id,
            unnest($4::text[]) AS material_hash
 ) m
-WHERE ae.org_id = $1::uuid
-  AND ae.rule_id = $2::uuid
-  AND ae.cve_id = m.cve_id
-  AND ae.material_hash = m.material_hash
-  AND ae.last_match_state = false
-  AND EXISTS (SELECT 1 FROM cves c WHERE c.cve_id = m.cve_id)
+WHERE EXISTS (SELECT 1 FROM cves c WHERE c.cve_id = m.cve_id)
+ORDER BY m.cve_id, m.material_hash
+ON CONFLICT (org_id, rule_id, cve_id, material_hash) DO UPDATE
+SET last_match_state  = true,
+    suppress_delivery = true,
+    last_fired_at     = statement_timestamp(),
+    times_fired       = alert_events.times_fired + 1,
+    feed_seq          = EXCLUDED.feed_seq
+WHERE alert_events.last_match_state = false
 `
 
-type ReopenActivationAlertEventsParams struct {
+type RecordActivationAlertEventsParams struct {
 	OrgID          uuid.UUID
 	RuleID         uuid.UUID
 	CveIds         []string
 	MaterialHashes []string
 }
 
-// Reopens the resolved events of an activation-scan page, the set-based form of
-// ReopenAlertEvent with suppress_delivery = true. Pairs are matched by position as in
-// InsertActivationAlertEvents, with the same skip of CVEs no longer in cves. A pair
-// repeated in the page updates its event once. The caller holds the org's feed lock
-// (LockAlertEventFeed), taken before this statement locks the rows.
-func (q *Queries) ReopenActivationAlertEvents(ctx context.Context, arg ReopenActivationAlertEventsParams) (int64, error) {
-	result, err := q.db.ExecContext(ctx, reopenActivationAlertEvents,
+// Records a page of matches with suppress_delivery = true, pairing cve_ids and
+// material_hashes by position: two unnest calls in one select list advance together.
+// Each pair gets the outcome RecordAlertEvent gives one match: a new key inserts an open
+// event, a resolved event reopens with last_fired_at set to this statement's start, and
+// an open event is left unchanged. The row count is the number of events inserted or
+// reopened. DISTINCT writes a pair repeated in the page once, since DO UPDATE cannot
+// affect one row twice in a statement. DO UPDATE locks a conflicting row: if another
+// transaction deletes it, the statement waits and then inserts. ORDER BY takes the row
+// locks in a fixed order. A CVE no longer in cves is skipped: a late-binding merge can
+// rename a CVE after the candidate query returned it, and an event under the old ID could
+// never resolve. A new event keeps the column defaults for its fire times. The caller
+// holds the org's feed lock (LockAlertEventFeed), taken before this statement locks rows.
+func (q *Queries) RecordActivationAlertEvents(ctx context.Context, arg RecordActivationAlertEventsParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, recordActivationAlertEvents,
 		arg.OrgID,
 		arg.RuleID,
 		pq.Array(arg.CveIds),
@@ -397,22 +336,20 @@ func (q *Queries) ReopenActivationAlertEvents(ctx context.Context, arg ReopenAct
 	return result.RowsAffected()
 }
 
-const reopenAlertEvent = `-- name: ReopenAlertEvent :one
-UPDATE alert_events
+const recordAlertEvent = `-- name: RecordAlertEvent :one
+INSERT INTO alert_events (org_id, rule_id, cve_id, material_hash, last_match_state, suppress_delivery, feed_seq)
+VALUES ($1, $2, $3, $4, true, $5, nextval('alert_event_feed_seq'))
+ON CONFLICT (org_id, rule_id, cve_id, material_hash) DO UPDATE
 SET last_match_state  = true,
-    suppress_delivery = $5,
-    last_fired_at     = now(),
-    times_fired       = times_fired + 1,
-    feed_seq          = nextval('alert_event_feed_seq')
-WHERE org_id = $1
-  AND rule_id = $2
-  AND cve_id = $3
-  AND material_hash = $4
-  AND last_match_state = false
+    suppress_delivery = EXCLUDED.suppress_delivery,
+    last_fired_at     = statement_timestamp(),
+    times_fired       = alert_events.times_fired + 1,
+    feed_seq          = EXCLUDED.feed_seq
+WHERE alert_events.last_match_state = false
 RETURNING id
 `
 
-type ReopenAlertEventParams struct {
+type RecordAlertEventParams struct {
 	OrgID            uuid.UUID
 	RuleID           uuid.UUID
 	CveID            string
@@ -420,14 +357,18 @@ type ReopenAlertEventParams struct {
 	SuppressDelivery bool
 }
 
-// Reopens a resolved event when its CVE matches the rule again at the same material_hash.
-// Returns the id only when this statement changed the state, so fan-out stays exactly-once.
-// An empty result means the event is already open or does not exist.
-// The reopened event moves to a new feed position, so a feed poller sees the fire.
-// The caller holds the org's feed lock (LockAlertEventFeed), taken before this
-// statement locks the row.
-func (q *Queries) ReopenAlertEvent(ctx context.Context, arg ReopenAlertEventParams) (uuid.UUID, error) {
-	row := q.db.QueryRowContext(ctx, reopenAlertEvent,
+// Records that the rule matched the CVE at material_hash. A new key inserts an open event;
+// a resolved event at the key reopens, keeping first_fired_at, with last_fired_at set to
+// this statement's start; an open event is left unchanged and no row is returned. The id
+// is returned only when this statement inserted or reopened the event, so of concurrent
+// callers exactly one receives it for each insert or reopen and is eligible to fan out.
+// DO UPDATE locks the conflicting row: if another transaction deletes it,
+// the statement waits and then inserts. A position is drawn on every call, and an
+// inserted or reopened event takes it, so a feed poller sees the fire. A new event keeps
+// the column defaults for its fire times. The caller holds the org's feed lock
+// (LockAlertEventFeed), taken before this statement locks the row.
+func (q *Queries) RecordAlertEvent(ctx context.Context, arg RecordAlertEventParams) (uuid.UUID, error) {
+	row := q.db.QueryRowContext(ctx, recordAlertEvent,
 		arg.OrgID,
 		arg.RuleID,
 		arg.CveID,

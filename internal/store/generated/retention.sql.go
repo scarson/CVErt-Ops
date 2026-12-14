@@ -88,6 +88,7 @@ WITH doomed AS (
       AND first_fired_at < $2::timestamptz
       AND last_fired_at < $2::timestamptz
     ORDER BY first_fired_at LIMIT $3::int
+    FOR UPDATE SKIP LOCKED
 )
 DELETE FROM alert_events ae USING doomed WHERE ae.id = doomed.id
 `
@@ -100,6 +101,12 @@ type CleanupAlertEventsParams struct {
 
 // An event's age counts from its most recent fire. last_fired_at is never earlier than
 // first_fired_at, so the bound on first_fired_at lets this scan use that column's index.
+// The CTE locks the rows it picks and skips rows another transaction holds, so retention
+// waits on no writer's row lock. A row a writer holds is skipped by this batch rather
+// than waited on: the retention runner repeats batches and runs, so a row that is still
+// expired is deleted later. A row reopened and committed after this statement's snapshot
+// is re-read when the CTE locks it, fails the age test on its new version, and is left
+// out of doomed.
 func (q *Queries) CleanupAlertEvents(ctx context.Context, arg CleanupAlertEventsParams) (int64, error) {
 	result, err := q.db.ExecContext(ctx, cleanupAlertEvents, pq.Array(arg.OrgIds), arg.Cutoff, arg.BatchSize)
 	if err != nil {

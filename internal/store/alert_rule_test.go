@@ -11,8 +11,8 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/scarson/cvert-ops/internal/feed"
 	"github.com/scarson/cvert-ops/internal/store"
-	generated "github.com/scarson/cvert-ops/internal/store/generated"
 	"github.com/scarson/cvert-ops/internal/testutil"
 )
 
@@ -164,7 +164,7 @@ func TestSetAlertRuleStatus(t *testing.T) {
 	}
 }
 
-func TestInsertAlertEvent_DeduplicatesOnConflict(t *testing.T) {
+func TestRecordAlertEvent_DeduplicatesOnConflict(t *testing.T) {
 	t.Parallel()
 	s := testutil.NewTestDB(t)
 	ctx := context.Background()
@@ -172,26 +172,26 @@ func TestInsertAlertEvent_DeduplicatesOnConflict(t *testing.T) {
 	org := s.MustCreateOrg(t, ctx, "AROrg6")
 	r := mustCreateAlertRule(t, s, ctx, org.ID, "DedupeRule")
 
-	// First insert returns a new ID.
-	id1, err := s.InsertAlertEvent(ctx, org.ID, r.ID, "CVE-2024-0001", "hash1", false)
+	// First record returns a new ID.
+	id1, err := s.RecordAlertEvent(ctx, org.ID, r.ID, "CVE-2024-0001", "hash1", false)
 	if err != nil {
-		t.Fatalf("InsertAlertEvent (first): %v", err)
+		t.Fatalf("RecordAlertEvent (first): %v", err)
 	}
 	if id1 == uuid.Nil {
-		t.Error("first insert should return a non-nil UUID")
+		t.Error("first record should return a non-nil UUID")
 	}
 
-	// Second insert with same (org, rule, cve, hash) returns zero UUID (DO NOTHING).
-	id2, err := s.InsertAlertEvent(ctx, org.ID, r.ID, "CVE-2024-0001", "hash1", false)
+	// Second record with same (org, rule, cve, hash) finds the event open and returns zero UUID.
+	id2, err := s.RecordAlertEvent(ctx, org.ID, r.ID, "CVE-2024-0001", "hash1", false)
 	if err != nil {
-		t.Fatalf("InsertAlertEvent (duplicate): %v", err)
+		t.Fatalf("RecordAlertEvent (duplicate): %v", err)
 	}
 	if id2 != uuid.Nil {
-		t.Errorf("duplicate insert should return uuid.Nil, got %v", id2)
+		t.Errorf("duplicate record should return uuid.Nil, got %v", id2)
 	}
 }
 
-func TestReopenAlertEvent(t *testing.T) {
+func TestRecordAlertEvent_Reopen(t *testing.T) {
 	t.Parallel()
 	s := testutil.NewTestDB(t)
 	ctx := context.Background()
@@ -200,33 +200,17 @@ func TestReopenAlertEvent(t *testing.T) {
 	r := mustCreateAlertRule(t, s, ctx, org.ID, "ReopenRule")
 	const cveID, hash = "CVE-2024-0200", "reopen-hash"
 
-	eventID, err := s.InsertAlertEvent(ctx, org.ID, r.ID, cveID, hash, true)
+	eventID, err := s.RecordAlertEvent(ctx, org.ID, r.ID, cveID, hash, true)
 	if err != nil {
-		t.Fatalf("setup: InsertAlertEvent: %v", err)
+		t.Fatalf("setup: RecordAlertEvent: %v", err)
 	}
 
-	getEvent := func() generated.AlertEvent {
+	getEvent := func() alertEventState {
 		t.Helper()
-		events, err := s.ListAlertEvents(ctx, org.ID, store.ListAlertEventsParams{Limit: 10})
-		if err != nil {
-			t.Fatalf("ListAlertEvents: %v", err)
-		}
-		if len(events) != 1 {
-			t.Fatalf("events = %d, want 1", len(events))
-		}
-		return events[0].AlertEvent
+		return readAlertEventState(t, s, eventID)
 	}
-	reopen := func(materialHash string, suppressDelivery bool) uuid.UUID {
-		t.Helper()
-		id, err := s.ReopenAlertEvent(ctx, org.ID, r.ID, cveID, materialHash, suppressDelivery)
-		if err != nil {
-			t.Fatalf("ReopenAlertEvent: %v", err)
-		}
-		return id
-	}
-
-	if id := reopen(hash, false); id != uuid.Nil {
-		t.Errorf("reopen of an open event returned %v, want uuid.Nil", id)
+	if id := mustRecordMatch(t, ctx, s, org.ID, r.ID, cveID, hash, false); id != uuid.Nil {
+		t.Errorf("record of an open event returned %v, want uuid.Nil", id)
 	}
 	if e := getEvent(); e.TimesFired != 1 || !e.SuppressDelivery {
 		t.Errorf("open event changed: times_fired=%d suppress_delivery=%v", e.TimesFired, e.SuppressDelivery)
@@ -235,15 +219,19 @@ func TestReopenAlertEvent(t *testing.T) {
 	if _, err := s.ResolveAlertEvent(ctx, r.ID, org.ID, cveID); err != nil {
 		t.Fatalf("ResolveAlertEvent: %v", err)
 	}
+	// Moves the fire times back, so the reopen's last_fired_at is compared with a time
+	// no clock reading of this test can equal.
+	backdateAlertEvent(t, s, eventID, time.Hour)
 
-	if id := reopen("other-hash", false); id != uuid.Nil {
-		t.Errorf("reopen at another material_hash returned %v, want uuid.Nil", id)
+	resolved := getEvent()
+	if id := mustRecordMatch(t, ctx, s, org.ID, r.ID, cveID, "other-hash", false); id == uuid.Nil || id == eventID {
+		t.Errorf("record at another material_hash returned %v, want a new event ID other than %v", id, eventID)
 	}
-	if e := getEvent(); e.LastMatchState {
-		t.Error("reopen at another material_hash changed the event")
+	if e := getEvent(); !e.equal(resolved) {
+		t.Errorf("record at another material_hash changed the event: before %+v, after %+v", resolved, e)
 	}
 
-	if id := reopen(hash, false); id != eventID {
+	if id := mustRecordMatch(t, ctx, s, org.ID, r.ID, cveID, hash, false); id != eventID {
 		t.Errorf("reopen returned %v, want %v", id, eventID)
 	}
 	e := getEvent()
@@ -260,11 +248,463 @@ func TestReopenAlertEvent(t *testing.T) {
 		t.Errorf("last_fired_at = %v, want after first_fired_at %v", e.LastFiredAt, e.FirstFiredAt)
 	}
 
-	if id := reopen(hash, false); id != uuid.Nil {
+	if id := mustRecordMatch(t, ctx, s, org.ID, r.ID, cveID, hash, false); id != uuid.Nil {
 		t.Errorf("second reopen returned %v, want uuid.Nil", id)
 	}
 	if e := getEvent(); e.TimesFired != 2 {
 		t.Errorf("times_fired after second reopen = %d, want 2", e.TimesFired)
+	}
+}
+
+// recordMatch records that ruleID matched cveID at hash, as the evaluator's per-event
+// path does. It returns the event ID when this call inserted or reopened the event,
+// which makes the caller eligible to fan out, and uuid.Nil otherwise.
+func recordMatch(ctx context.Context, s *testutil.TestDB, orgID, ruleID uuid.UUID, cveID, hash string, suppress bool) (uuid.UUID, error) {
+	return s.RecordAlertEvent(ctx, orgID, ruleID, cveID, hash, suppress)
+}
+
+// mustRecordMatch is recordMatch for the test goroutine: it fails the test on an error.
+func mustRecordMatch(t *testing.T, ctx context.Context, s *testutil.TestDB, orgID, ruleID uuid.UUID, cveID, hash string, suppress bool) uuid.UUID {
+	t.Helper()
+	id, err := recordMatch(ctx, s, orgID, ruleID, cveID, hash, suppress)
+	if err != nil {
+		t.Fatalf("record match %s/%s: %v", cveID, hash, err)
+	}
+	return id
+}
+
+// callResult is what one call started by startHeldCall returned.
+type callResult[T any] struct {
+	val T
+	err error
+}
+
+// startHeldCall runs call in a goroutine with a 30-second deadline, for a test that holds
+// a lock the call will wait on. It returns a channel that receives the result and one
+// that is closed when the call returns. Its cleanup calls release, which must free the
+// held lock, and then waits for the call, so a failing test leaves no statement running;
+// registered after mustBegin, it runs before mustBegin's rollback.
+func startHeldCall[T any](t *testing.T, ctx context.Context, release func(), call func(context.Context) (T, error)) (<-chan callResult[T], <-chan struct{}) {
+	t.Helper()
+	callCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	res := make(chan callResult[T], 1)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		defer cancel()
+		val, err := call(callCtx)
+		res <- callResult[T]{val, err}
+	}()
+	t.Cleanup(func() {
+		release()
+		<-done
+	})
+	return res, done
+}
+
+// startRecordMatch runs recordMatch with startHeldCall. The result's val is the ID
+// recordMatch returned.
+func startRecordMatch(t *testing.T, ctx context.Context, s *testutil.TestDB, release func(), orgID, ruleID uuid.UUID, cveID, hash string, suppress bool) (<-chan callResult[uuid.UUID], <-chan struct{}) {
+	t.Helper()
+	return startHeldCall(t, ctx, release, func(ctx context.Context) (uuid.UUID, error) {
+		return recordMatch(ctx, s, orgID, ruleID, cveID, hash, suppress)
+	})
+}
+
+// mustSeedResolvedEvent records a match for a new key and resolves it, returning the
+// event's ID.
+func mustSeedResolvedEvent(t *testing.T, ctx context.Context, s *testutil.TestDB, orgID, ruleID uuid.UUID, cveID, hash string, suppress bool) uuid.UUID {
+	t.Helper()
+	id := mustRecordMatch(t, ctx, s, orgID, ruleID, cveID, hash, suppress)
+	if id == uuid.Nil {
+		t.Fatalf("seed %s/%s: record returned uuid.Nil for a new key", cveID, hash)
+	}
+	if _, err := s.ResolveAlertEvent(ctx, ruleID, orgID, cveID); err != nil {
+		t.Fatalf("seed %s/%s: ResolveAlertEvent: %v", cveID, hash, err)
+	}
+	return id
+}
+
+// alertEventState is the part of an alert event that recording a match decides.
+type alertEventState struct {
+	LastMatchState   bool
+	SuppressDelivery bool
+	TimesFired       int32
+	FirstFiredAt     time.Time
+	LastFiredAt      time.Time
+	FeedSeq          int64
+}
+
+func (a alertEventState) equal(b alertEventState) bool {
+	return a.LastMatchState == b.LastMatchState && a.SuppressDelivery == b.SuppressDelivery &&
+		a.TimesFired == b.TimesFired && a.FirstFiredAt.Equal(b.FirstFiredAt) &&
+		a.LastFiredAt.Equal(b.LastFiredAt) && a.FeedSeq == b.FeedSeq
+}
+
+// readAlertEventState reads the event with the given ID, failing the test if it is gone.
+func readAlertEventState(t *testing.T, s *testutil.TestDB, id uuid.UUID) alertEventState {
+	t.Helper()
+	var e alertEventState
+	if err := s.DB().QueryRowContext(context.Background(), `
+		SELECT last_match_state, suppress_delivery, times_fired, first_fired_at, last_fired_at, feed_seq
+		FROM alert_events WHERE id = $1`, id).Scan(
+		&e.LastMatchState, &e.SuppressDelivery, &e.TimesFired, &e.FirstFiredAt, &e.LastFiredAt, &e.FeedSeq,
+	); err != nil {
+		t.Fatalf("read alert event %s: %v", id, err)
+	}
+	return e
+}
+
+// backdateAlertEvent moves an event's fire times back by age, so a later fire is compared
+// with a time no clock reading of this test can equal.
+func backdateAlertEvent(t *testing.T, s *testutil.TestDB, id uuid.UUID, age time.Duration) {
+	t.Helper()
+	if _, err := s.DB().ExecContext(context.Background(), `
+		UPDATE alert_events
+		SET first_fired_at = first_fired_at - make_interval(secs => $2),
+		    last_fired_at  = last_fired_at - make_interval(secs => $2)
+		WHERE id = $1`, id, age.Seconds()); err != nil {
+		t.Fatalf("backdate alert event %s: %v", id, err)
+	}
+}
+
+// TestRecordAlertEvent_NewKeyInsertsEvent records a match for a key with no event, with
+// delivery suppressed and not.
+func TestRecordAlertEvent_NewKeyInsertsEvent(t *testing.T) {
+	t.Parallel()
+	s := testutil.NewTestDB(t)
+	ctx := context.Background()
+	org := s.MustCreateOrg(t, ctx, "RecordNewOrg")
+	r := mustCreateAlertRule(t, s, ctx, org.ID, "RecordNewRule")
+
+	for i, suppress := range []bool{false, true} {
+		cveID := fmt.Sprintf("CVE-2024-%04d", 8100+i)
+		id := mustRecordMatch(t, ctx, s, org.ID, r.ID, cveID, "h", suppress)
+		if id == uuid.Nil {
+			t.Fatalf("record of a new key (suppress %v) returned uuid.Nil", suppress)
+		}
+		e := readAlertEventState(t, s, id)
+		if !e.LastMatchState || e.TimesFired != 1 || e.SuppressDelivery != suppress || !e.FirstFiredAt.Equal(e.LastFiredAt) {
+			t.Errorf("new event (suppress %v) = %+v, want open, fired once, suppress_delivery %v, first_fired_at = last_fired_at",
+				suppress, e, suppress)
+		}
+	}
+}
+
+// TestRecordAlertEvent_OpenEventUnchanged records a match for a key whose event is
+// already open: nothing changes and no caller is told to fan out.
+func TestRecordAlertEvent_OpenEventUnchanged(t *testing.T) {
+	t.Parallel()
+	s := testutil.NewTestDB(t)
+	ctx := context.Background()
+	org := s.MustCreateOrg(t, ctx, "RecordOpenOrg")
+	r := mustCreateAlertRule(t, s, ctx, org.ID, "RecordOpenRule")
+	const cveID = "CVE-2024-8110"
+
+	id := mustRecordMatch(t, ctx, s, org.ID, r.ID, cveID, "h", true)
+	before := readAlertEventState(t, s, id)
+
+	if got := mustRecordMatch(t, ctx, s, org.ID, r.ID, cveID, "h", false); got != uuid.Nil {
+		t.Errorf("record of an open event returned %v, want uuid.Nil", got)
+	}
+	if after := readAlertEventState(t, s, id); !after.equal(before) {
+		t.Errorf("open event changed: before %+v, after %+v", before, after)
+	}
+}
+
+// TestRecordAlertEvent_ResolvedEventReopens records a match for a key whose event is
+// resolved, once with delivery and once suppressed, so the stored flag is replaced by
+// each value in turn.
+func TestRecordAlertEvent_ResolvedEventReopens(t *testing.T) {
+	t.Parallel()
+	s := testutil.NewTestDB(t)
+	ctx := context.Background()
+	org := s.MustCreateOrg(t, ctx, "RecordReopenOrg")
+	r := mustCreateAlertRule(t, s, ctx, org.ID, "RecordReopenRule")
+	const cveID = "CVE-2024-8120"
+
+	id := mustRecordMatch(t, ctx, s, org.ID, r.ID, cveID, "h", true)
+	for _, suppress := range []bool{false, true} {
+		if _, err := s.ResolveAlertEvent(ctx, r.ID, org.ID, cveID); err != nil {
+			t.Fatalf("ResolveAlertEvent: %v", err)
+		}
+		backdateAlertEvent(t, s, id, time.Hour)
+		before := readAlertEventState(t, s, id)
+
+		if got := mustRecordMatch(t, ctx, s, org.ID, r.ID, cveID, "h", suppress); got != id {
+			t.Fatalf("record of a resolved event (suppress %v) returned %v, want %v", suppress, got, id)
+		}
+		after := readAlertEventState(t, s, id)
+		if !after.LastMatchState {
+			t.Errorf("suppress %v: last_match_state = false after reopen, want true", suppress)
+		}
+		if after.TimesFired != before.TimesFired+1 {
+			t.Errorf("suppress %v: times_fired = %d, want %d", suppress, after.TimesFired, before.TimesFired+1)
+		}
+		if !after.LastFiredAt.After(before.LastFiredAt) {
+			t.Errorf("suppress %v: last_fired_at = %v, want after the backdated %v", suppress, after.LastFiredAt, before.LastFiredAt)
+		}
+		if !after.FirstFiredAt.Equal(before.FirstFiredAt) {
+			t.Errorf("suppress %v: first_fired_at = %v, want it kept at %v", suppress, after.FirstFiredAt, before.FirstFiredAt)
+		}
+		if after.FeedSeq <= before.FeedSeq {
+			t.Errorf("suppress %v: feed_seq = %d, want greater than %d", suppress, after.FeedSeq, before.FeedSeq)
+		}
+		if after.SuppressDelivery != suppress {
+			t.Errorf("suppress_delivery = %v after a reopen with %v, want it replaced", after.SuppressDelivery, suppress)
+		}
+	}
+}
+
+// TestRecordAlertEvent_OtherHashInsertsSecondEvent records a match at a new material_hash
+// for a CVE whose event is open: a second event is inserted and the first is untouched.
+func TestRecordAlertEvent_OtherHashInsertsSecondEvent(t *testing.T) {
+	t.Parallel()
+	s := testutil.NewTestDB(t)
+	ctx := context.Background()
+	org := s.MustCreateOrg(t, ctx, "RecordOtherHashOrg")
+	r := mustCreateAlertRule(t, s, ctx, org.ID, "RecordOtherHashRule")
+	const cveID = "CVE-2024-8130"
+
+	first := mustRecordMatch(t, ctx, s, org.ID, r.ID, cveID, "hashA", false)
+	before := readAlertEventState(t, s, first)
+
+	second := mustRecordMatch(t, ctx, s, org.ID, r.ID, cveID, "hashB", false)
+	if second == uuid.Nil || second == first {
+		t.Fatalf("record at another hash returned %v, want a new event ID other than %v", second, first)
+	}
+	if after := readAlertEventState(t, s, first); !after.equal(before) {
+		t.Errorf("original event changed: before %+v, after %+v", before, after)
+	}
+}
+
+// TestRecordAlertEvent_OneConcurrentCallerGetsID holds the org's feed lock, starts eight
+// callers recording the same resolved key, and releases the lock once at least two of
+// them wait on it. Exactly one reopens the event and gets its ID.
+func TestRecordAlertEvent_OneConcurrentCallerGetsID(t *testing.T) {
+	t.Parallel()
+	s := testutil.NewTestDB(t)
+	ctx := context.Background()
+	org := s.MustCreateOrg(t, ctx, "RecordRaceOrg")
+	r := mustCreateAlertRule(t, s, ctx, org.ID, "RecordRaceRule")
+	const cveID = "CVE-2024-8140"
+
+	id := mustSeedResolvedEvent(t, ctx, s, org.ID, r.ID, cveID, "h", false)
+	before := readAlertEventState(t, s, id)
+
+	holder := mustBegin(t, s.DB())
+	mustExec(t, holder, lockFeedSQL, org.ID)
+
+	const callers = 8
+	release := func() { _ = holder.Rollback() }
+	results := make([]<-chan callResult[uuid.UUID], callers)
+	for i := range callers {
+		results[i], _ = startRecordMatch(t, ctx, s, release, org.ID, r.ID, cveID, "h", false)
+	}
+
+	waitForFeedLockWaiters(t, s, org.ID, 2)
+	mustCommit(t, holder)
+
+	var winners, losers int
+	for _, ch := range results {
+		res := <-ch
+		switch {
+		case res.err != nil:
+			t.Errorf("recordMatch: %v", res.err)
+		case res.val == id:
+			winners++
+		case res.val == uuid.Nil:
+			losers++
+		default:
+			t.Errorf("recordMatch returned %v, want %v or uuid.Nil", res.val, id)
+		}
+	}
+	if winners != 1 || losers != callers-1 {
+		t.Errorf("callers given the ID = %d, given uuid.Nil = %d; want 1 and %d", winners, losers, callers-1)
+	}
+	if after := readAlertEventState(t, s, id); after.TimesFired != before.TimesFired+1 || !after.LastMatchState {
+		t.Errorf("event after the race = %+v, want open with times_fired %d", after, before.TimesFired+1)
+	}
+}
+
+// TestRecordAlertEvent_RecordResolveRecord records a new key, resolves it and records it
+// again: both records report the same event.
+func TestRecordAlertEvent_RecordResolveRecord(t *testing.T) {
+	t.Parallel()
+	s := testutil.NewTestDB(t)
+	ctx := context.Background()
+	org := s.MustCreateOrg(t, ctx, "RecordCycleOrg")
+	r := mustCreateAlertRule(t, s, ctx, org.ID, "RecordCycleRule")
+	const cveID = "CVE-2024-8150"
+
+	first := mustRecordMatch(t, ctx, s, org.ID, r.ID, cveID, "h", false)
+	if _, err := s.ResolveAlertEvent(ctx, r.ID, org.ID, cveID); err != nil {
+		t.Fatalf("ResolveAlertEvent: %v", err)
+	}
+	second := mustRecordMatch(t, ctx, s, org.ID, r.ID, cveID, "h", false)
+	if first == uuid.Nil || second != first {
+		t.Fatalf("records returned %v then %v, want the same event ID twice", first, second)
+	}
+	if e := readAlertEventState(t, s, first); e.TimesFired != 2 || !e.LastMatchState {
+		t.Errorf("event = %+v, want open with times_fired 2", e)
+	}
+}
+
+// TestRecordAlertEvent_WriterBeatsRetention reopens an expired, resolved event before
+// retention runs: the reopen moves its last fire past the cutoff, so retention keeps it.
+func TestRecordAlertEvent_WriterBeatsRetention(t *testing.T) {
+	t.Parallel()
+	s := testutil.NewTestDB(t)
+	ctx := context.Background()
+	org := s.MustCreateOrg(t, ctx, "RecordBeforeRetentionOrg")
+	r := mustCreateAlertRule(t, s, ctx, org.ID, "RecordBeforeRetentionRule")
+	const cveID = "CVE-2024-8160"
+
+	id := mustSeedResolvedEvent(t, ctx, s, org.ID, r.ID, cveID, "h", false)
+	backdateAlertEvent(t, s, id, 400*24*time.Hour)
+
+	if got := mustRecordMatch(t, ctx, s, org.ID, r.ID, cveID, "h", false); got != id {
+		t.Fatalf("record of the expired event returned %v, want %v", got, id)
+	}
+	cutoff := time.Now().Add(-365 * 24 * time.Hour)
+	n, err := s.CleanupAlertEvents(ctx, []uuid.UUID{org.ID}, cutoff, 100)
+	if err != nil {
+		t.Fatalf("CleanupAlertEvents: %v", err)
+	}
+	if n != 0 {
+		t.Errorf("deleted = %d, want 0 (the event fired again after the cutoff)", n)
+	}
+	if e := readAlertEventState(t, s, id); !e.LastMatchState || e.TimesFired != 2 {
+		t.Errorf("event after cleanup = %+v, want open with times_fired 2", e)
+	}
+}
+
+// TestRecordAlertEvent_RetentionDeletesEventDuringRecord has retention delete an expired,
+// resolved event while a match for it is being recorded. The retention transaction holds
+// the event's row lock while the recording waits on it, then deletes the row and commits.
+// The fire must not be lost: it is recorded as a new event.
+func TestRecordAlertEvent_RetentionDeletesEventDuringRecord(t *testing.T) {
+	t.Parallel()
+	s := testutil.NewTestDB(t)
+	ctx := context.Background()
+	org := s.MustCreateOrg(t, ctx, "RecordRetentionRaceOrg")
+	r := mustCreateAlertRule(t, s, ctx, org.ID, "RecordRetentionRaceRule")
+	const cveID = "CVE-2024-8170"
+	ingestPatch(t, s, "nvd", feed.CanonicalPatch{CVEID: cveID})
+
+	oldID := mustSeedResolvedEvent(t, ctx, s, org.ID, r.ID, cveID, "h", false)
+	backdateAlertEvent(t, s, oldID, 400*24*time.Hour)
+
+	retention := mustBegin(t, s.DB())
+	mustExec(t, retention, "SET LOCAL app.bypass_rls = 'on'")
+	mustExec(t, retention, `SELECT id FROM alert_events WHERE id = $1 FOR UPDATE`, oldID)
+
+	res, done := startRecordMatch(t, ctx, s, func() { _ = retention.Rollback() }, org.ID, r.ID, cveID, "h", false)
+
+	s.WaitForLockWait(t, ctx, "alert_events", done)
+	mustExec(t, retention, `DELETE FROM alert_events WHERE id = $1`, oldID)
+	mustCommit(t, retention)
+
+	got := <-res
+	if got.err != nil {
+		t.Fatalf("recordMatch: %v", got.err)
+	}
+	if got.val == uuid.Nil {
+		t.Fatal("recordMatch returned uuid.Nil: the fire was lost when retention deleted the event")
+	}
+	if got.val == oldID {
+		t.Fatalf("recordMatch returned the deleted event's ID %v, want a new event", oldID)
+	}
+	if e := readAlertEventState(t, s, got.val); e.TimesFired != 1 || !e.LastMatchState {
+		t.Errorf("recorded event = %+v, want open with times_fired 1", e)
+	}
+}
+
+// TestRecordAlertEvent_ReopenTimeIsRecordingStatementStart has a test trigger compare a
+// reopen's last_fired_at with statement_timestamp() inside the recording statement. The
+// recording transaction first waits for the org's feed lock, held by the test, so the
+// transaction's start and the recording statement's start differ.
+func TestRecordAlertEvent_ReopenTimeIsRecordingStatementStart(t *testing.T) {
+	t.Parallel()
+	s := testutil.NewTestDB(t)
+	ctx := context.Background()
+	org := s.MustCreateOrg(t, ctx, "RecordReopenTimeOrg")
+	r := mustCreateAlertRule(t, s, ctx, org.ID, "RecordReopenTimeRule")
+	const cveID = "CVE-2024-8180"
+
+	id := mustSeedResolvedEvent(t, ctx, s, org.ID, r.ID, cveID, "h", false)
+	readReopenTimes := installReopenTimeProbe(t, ctx, s)
+
+	holder := mustBegin(t, s.DB())
+	mustExec(t, holder, lockFeedSQL, org.ID)
+
+	res, done := startRecordMatch(t, ctx, s, func() { _ = holder.Rollback() }, org.ID, r.ID, cveID, "h", false)
+
+	s.WaitForLockWait(t, ctx, "LockAlertEventFeed", done)
+	mustCommit(t, holder)
+
+	got := <-res
+	if got.err != nil || got.val != id {
+		t.Fatalf("recordMatch: id %v, err %v; want %v, nil", got.val, got.err, id)
+	}
+	if recorded := readReopenTimes(); len(recorded) != 1 || !recorded[0] {
+		t.Errorf("reopens recorded = %v, want one whose last_fired_at is the recording statement's start", recorded)
+	}
+}
+
+// installReopenTimeProbe adds a test trigger to alert_events that, for each update from
+// resolved to open, records whether the new last_fired_at equals statement_timestamp(),
+// the start of the statement making the update. It returns a function that reads the
+// recorded comparisons in the order they were made. The test's cleanup drops the trigger.
+func installReopenTimeProbe(t *testing.T, ctx context.Context, s *testutil.TestDB) func() []bool {
+	t.Helper()
+	for _, ddl := range []string{
+		`CREATE TABLE test_reopen_times (seq bigserial PRIMARY KEY, at_statement_start boolean NOT NULL)`,
+		`CREATE FUNCTION test_record_reopen_time() RETURNS trigger LANGUAGE plpgsql AS $$
+		BEGIN
+			IF OLD.last_match_state = false AND NEW.last_match_state = true THEN
+				INSERT INTO test_reopen_times (at_statement_start) VALUES (NEW.last_fired_at = statement_timestamp());
+			END IF;
+			RETURN NEW;
+		END
+		$$`,
+		`CREATE TRIGGER test_reopen_time BEFORE UPDATE ON alert_events
+		FOR EACH ROW EXECUTE FUNCTION test_record_reopen_time()`,
+	} {
+		if _, err := s.DB().ExecContext(ctx, ddl); err != nil {
+			t.Fatalf("create reopen-time probe: %v", err)
+		}
+	}
+	t.Cleanup(func() {
+		for _, ddl := range []string{
+			`DROP TRIGGER test_reopen_time ON alert_events`,
+			`DROP FUNCTION test_record_reopen_time()`,
+			`DROP TABLE test_reopen_times`,
+		} {
+			if _, err := s.DB().ExecContext(context.Background(), ddl); err != nil {
+				t.Errorf("drop reopen-time probe: %v", err)
+			}
+		}
+	})
+	return func() []bool {
+		t.Helper()
+		rows, err := s.DB().QueryContext(ctx, `SELECT at_statement_start FROM test_reopen_times ORDER BY seq`)
+		if err != nil {
+			t.Fatalf("read reopen-time probe: %v", err)
+		}
+		defer rows.Close() //nolint:errcheck
+		var recorded []bool
+		for rows.Next() {
+			var atStart bool
+			if err := rows.Scan(&atStart); err != nil {
+				t.Fatalf("scan reopen-time probe: %v", err)
+			}
+			recorded = append(recorded, atStart)
+		}
+		if err := rows.Err(); err != nil {
+			t.Fatalf("iterate reopen-time probe: %v", err)
+		}
+		return recorded
 	}
 }
 
@@ -276,8 +716,8 @@ func TestResolveAlertEvent(t *testing.T) {
 	org := s.MustCreateOrg(t, ctx, "AROrg7")
 	r := mustCreateAlertRule(t, s, ctx, org.ID, "ResolveRule")
 
-	if _, err := s.InsertAlertEvent(ctx, org.ID, r.ID, "CVE-2024-0002", "hash2", false); err != nil {
-		t.Fatalf("setup: InsertAlertEvent: %v", err)
+	if _, err := s.RecordAlertEvent(ctx, org.ID, r.ID, "CVE-2024-0002", "hash2", false); err != nil {
+		t.Fatalf("setup: RecordAlertEvent: %v", err)
 	}
 
 	// Before resolving: should appear in unresolved list.
@@ -323,8 +763,8 @@ func TestResolveAlertEvent_ReportsNotifiableTransition(t *testing.T) {
 			r := mustCreateAlertRule(t, s, ctx, org.ID, "ResolveNotifyRule "+tc.name)
 			cveID := fmt.Sprintf("CVE-2024-%04d", 7000+i)
 			for j, suppressed := range tc.suppressed {
-				if _, err := s.InsertAlertEvent(ctx, org.ID, r.ID, cveID, fmt.Sprintf("hash%d", j), suppressed); err != nil {
-					t.Fatalf("setup: InsertAlertEvent: %v", err)
+				if _, err := s.RecordAlertEvent(ctx, org.ID, r.ID, cveID, fmt.Sprintf("hash%d", j), suppressed); err != nil {
+					t.Fatalf("setup: RecordAlertEvent: %v", err)
 				}
 			}
 
@@ -364,8 +804,8 @@ func TestResolveAlertEvent_ConcurrentResolversNotifyOnce(t *testing.T) {
 	r := mustCreateAlertRule(t, s, ctx, org.ID, "ResolveRaceRule")
 
 	const cveID = "CVE-2024-7100"
-	if _, err := s.InsertAlertEvent(ctx, org.ID, r.ID, cveID, "hash", false); err != nil {
-		t.Fatalf("setup: InsertAlertEvent: %v", err)
+	if _, err := s.RecordAlertEvent(ctx, org.ID, r.ID, cveID, "hash", false); err != nil {
+		t.Fatalf("setup: RecordAlertEvent: %v", err)
 	}
 
 	const resolvers = 8
@@ -527,11 +967,11 @@ func TestListAlertEvents_RLSIsolation(t *testing.T) {
 	r1 := mustCreateAlertRule(t, s, ctx, org1.ID, "RLSEventRule1")
 	r2 := mustCreateAlertRule(t, s, ctx, org2.ID, "RLSEventRule2")
 
-	if _, err := s.InsertAlertEvent(ctx, org1.ID, r1.ID, "CVE-2024-0100", "rls1", false); err != nil {
-		t.Fatalf("setup: InsertAlertEvent: %v", err)
+	if _, err := s.RecordAlertEvent(ctx, org1.ID, r1.ID, "CVE-2024-0100", "rls1", false); err != nil {
+		t.Fatalf("setup: RecordAlertEvent: %v", err)
 	}
-	if _, err := s.InsertAlertEvent(ctx, org2.ID, r2.ID, "CVE-2024-0101", "rls2", false); err != nil {
-		t.Fatalf("setup: InsertAlertEvent: %v", err)
+	if _, err := s.RecordAlertEvent(ctx, org2.ID, r2.ID, "CVE-2024-0101", "rls2", false); err != nil {
+		t.Fatalf("setup: RecordAlertEvent: %v", err)
 	}
 
 	events, err := s.AppStore.ListAlertEvents(ctx, org1.ID, store.ListAlertEventsParams{Limit: 10})
@@ -555,14 +995,14 @@ func TestListAlertEvents_Filters(t *testing.T) {
 	r1 := mustCreateAlertRule(t, s, ctx, org.ID, "EventRule1")
 	r2 := mustCreateAlertRule(t, s, ctx, org.ID, "EventRule2")
 
-	if _, err := s.InsertAlertEvent(ctx, org.ID, r1.ID, "CVE-2024-0010", "h10", false); err != nil {
-		t.Fatalf("setup: InsertAlertEvent: %v", err)
+	if _, err := s.RecordAlertEvent(ctx, org.ID, r1.ID, "CVE-2024-0010", "h10", false); err != nil {
+		t.Fatalf("setup: RecordAlertEvent: %v", err)
 	}
-	if _, err := s.InsertAlertEvent(ctx, org.ID, r1.ID, "CVE-2024-0011", "h11", false); err != nil {
-		t.Fatalf("setup: InsertAlertEvent: %v", err)
+	if _, err := s.RecordAlertEvent(ctx, org.ID, r1.ID, "CVE-2024-0011", "h11", false); err != nil {
+		t.Fatalf("setup: RecordAlertEvent: %v", err)
 	}
-	if _, err := s.InsertAlertEvent(ctx, org.ID, r2.ID, "CVE-2024-0012", "h12", false); err != nil {
-		t.Fatalf("setup: InsertAlertEvent: %v", err)
+	if _, err := s.RecordAlertEvent(ctx, org.ID, r2.ID, "CVE-2024-0012", "h12", false); err != nil {
+		t.Fatalf("setup: RecordAlertEvent: %v", err)
 	}
 
 	// Filter by rule_id.
@@ -706,7 +1146,7 @@ func TestListActiveRulesForEPSS(t *testing.T) {
 	}
 }
 
-func TestInsertAlertEvent_DifferentMaterialHash(t *testing.T) {
+func TestRecordAlertEvent_DifferentMaterialHash(t *testing.T) {
 	t.Parallel()
 	s := testutil.NewTestDB(t)
 	ctx := context.Background()
@@ -715,20 +1155,20 @@ func TestInsertAlertEvent_DifferentMaterialHash(t *testing.T) {
 	r := mustCreateAlertRule(t, s, ctx, org.ID, "DiffHashRule")
 
 	// Same (org, rule, cve) but different material_hash should create separate events.
-	id1, err := s.InsertAlertEvent(ctx, org.ID, r.ID, "CVE-2024-0020", "hashA", false)
+	id1, err := s.RecordAlertEvent(ctx, org.ID, r.ID, "CVE-2024-0020", "hashA", false)
 	if err != nil {
-		t.Fatalf("InsertAlertEvent (hashA): %v", err)
+		t.Fatalf("RecordAlertEvent (hashA): %v", err)
 	}
 	if id1 == uuid.Nil {
-		t.Error("first insert should return non-nil UUID")
+		t.Error("first record should return non-nil UUID")
 	}
 
-	id2, err := s.InsertAlertEvent(ctx, org.ID, r.ID, "CVE-2024-0020", "hashB", false)
+	id2, err := s.RecordAlertEvent(ctx, org.ID, r.ID, "CVE-2024-0020", "hashB", false)
 	if err != nil {
-		t.Fatalf("InsertAlertEvent (hashB): %v", err)
+		t.Fatalf("RecordAlertEvent (hashB): %v", err)
 	}
 	if id2 == uuid.Nil {
-		t.Error("second insert with different hash should return non-nil UUID")
+		t.Error("second record with different hash should return non-nil UUID")
 	}
 	if id1 == id2 {
 		t.Error("different hashes should produce different event IDs")
@@ -743,11 +1183,11 @@ func TestListAlertEvents_LastMatchStateFilter(t *testing.T) {
 	org := s.MustCreateOrg(t, ctx, "AROrg16")
 	r := mustCreateAlertRule(t, s, ctx, org.ID, "MatchStateRule")
 
-	if _, err := s.InsertAlertEvent(ctx, org.ID, r.ID, "CVE-2024-0030", "h30", false); err != nil {
-		t.Fatalf("setup: InsertAlertEvent: %v", err)
+	if _, err := s.RecordAlertEvent(ctx, org.ID, r.ID, "CVE-2024-0030", "h30", false); err != nil {
+		t.Fatalf("setup: RecordAlertEvent: %v", err)
 	}
-	if _, err := s.InsertAlertEvent(ctx, org.ID, r.ID, "CVE-2024-0031", "h31", false); err != nil {
-		t.Fatalf("setup: InsertAlertEvent: %v", err)
+	if _, err := s.RecordAlertEvent(ctx, org.ID, r.ID, "CVE-2024-0031", "h31", false); err != nil {
+		t.Fatalf("setup: RecordAlertEvent: %v", err)
 	}
 
 	// Resolve one event.
@@ -794,8 +1234,8 @@ func TestListAlertEvents_SinceFilter(t *testing.T) {
 	org := s.MustCreateOrg(t, ctx, "AROrg17")
 	r := mustCreateAlertRule(t, s, ctx, org.ID, "SinceRule")
 
-	if _, err := s.InsertAlertEvent(ctx, org.ID, r.ID, "CVE-2024-0040", "h40", false); err != nil {
-		t.Fatalf("setup: InsertAlertEvent: %v", err)
+	if _, err := s.RecordAlertEvent(ctx, org.ID, r.ID, "CVE-2024-0040", "h40", false); err != nil {
+		t.Fatalf("setup: RecordAlertEvent: %v", err)
 	}
 
 	// Since = now() means only events from now onward — the just-inserted event should be excluded.
@@ -867,8 +1307,8 @@ func TestListAlertEvents_Pagination(t *testing.T) {
 	for i := range 5 {
 		cveID := "CVE-2024-005" + string(rune('0'+i))
 		hash := "ph" + string(rune('0'+i))
-		if _, err := s.InsertAlertEvent(ctx, org.ID, r.ID, cveID, hash, false); err != nil {
-			t.Fatalf("setup: InsertAlertEvent: %v", err)
+		if _, err := s.RecordAlertEvent(ctx, org.ID, r.ID, cveID, hash, false); err != nil {
+			t.Fatalf("setup: RecordAlertEvent: %v", err)
 		}
 	}
 
@@ -935,7 +1375,7 @@ func TestSoftDeleteAlertRule_NotVisibleInList(t *testing.T) {
 	}
 }
 
-func TestInsertAlertEvent_SuppressDelivery(t *testing.T) {
+func TestRecordAlertEvent_SuppressDelivery(t *testing.T) {
 	t.Parallel()
 	s := testutil.NewTestDB(t)
 	ctx := context.Background()
@@ -943,9 +1383,9 @@ func TestInsertAlertEvent_SuppressDelivery(t *testing.T) {
 	org := s.MustCreateOrg(t, ctx, "AROrg20")
 	r := mustCreateAlertRule(t, s, ctx, org.ID, "SuppressRule")
 
-	id, err := s.InsertAlertEvent(ctx, org.ID, r.ID, "CVE-2024-0060", "h60", true)
+	id, err := s.RecordAlertEvent(ctx, org.ID, r.ID, "CVE-2024-0060", "h60", true)
 	if err != nil {
-		t.Fatalf("InsertAlertEvent (suppress): %v", err)
+		t.Fatalf("RecordAlertEvent (suppress): %v", err)
 	}
 	if id == uuid.Nil {
 		t.Fatal("expected non-nil event ID")
@@ -1017,8 +1457,8 @@ func TestListAlertEvents_DefaultLimit(t *testing.T) {
 
 	org := s.MustCreateOrg(t, ctx, "AROrg23")
 	r := mustCreateAlertRule(t, s, ctx, org.ID, "DefaultLimitRule")
-	if _, err := s.InsertAlertEvent(ctx, org.ID, r.ID, "CVE-2024-0070", "h70", false); err != nil {
-		t.Fatalf("setup: InsertAlertEvent: %v", err)
+	if _, err := s.RecordAlertEvent(ctx, org.ID, r.ID, "CVE-2024-0070", "h70", false); err != nil {
+		t.Fatalf("setup: RecordAlertEvent: %v", err)
 	}
 
 	// Limit = 0 should default to 100 (per ListAlertEvents implementation).

@@ -97,7 +97,7 @@ func newExpandFixture(t *testing.T, s *testutil.TestDB, orgName string) expandFi
 	}
 	f.rule = rule.ID
 	for _, cve := range []string{f.pkgCVE, f.cpeCVE, f.plainCVE, f.missingCVE} {
-		if _, err := s.InsertAlertEvent(ctx, f.org, rule.ID, cve, "hash-"+cve, false); err != nil {
+		if _, err := s.RecordAlertEvent(ctx, f.org, rule.ID, cve, "hash-"+cve, false); err != nil {
 			t.Fatalf("insert event %s: %v", cve, err)
 		}
 	}

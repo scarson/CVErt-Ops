@@ -20,7 +20,7 @@ Observed 2026-12-14T07:53Z, with `origin/dev` at `79215625`. Other sessions merg
 - **Merged into `dev` by this session, each after two Codex review rounds:** pull request 331 (search and check contract) as `1de302e9`; 333 (org rate limit `Retry-After`, problem type `rate_limited`, server version in `whoami`) as `e49d155c`; 332 (alert feed contract) as `9f3346d1`; 329 (the plan, the client plan, the first handoff) as `0dcde7bb`.
 - **Open, [scarson/CVErt-Ops#335](https://github.com/scarson/CVErt-Ops/pull/335)** (watchlist items and the CVE-only replace): head was `ed5e168c`, GitHub reported it mergeable. Two review rounds done, all findings fixed. Its third and last round was queued behind 344's round, as background task `ba7sn7eyf`.
 - **Open, [scarson/CVErt-Ops#344](https://github.com/scarson/CVErt-Ops/pull/344)** (design revision: the 2026-11-13 design and PLAN.md brought into agreement with the two plans): head was `206d8c3f`, mergeable. Its first review round was running (reviewer turn 11, started 07:50:39Z), as background task `b04gke12q`.
-- **This handoff's branch:** `docs/agent-access-handoff-2`, cut from `origin/dev` at `79215625` in the orchestrator's worktree `C:\Users\Sam\Code\CVErt-Ops\.claude\worktrees\distracted-diffie-6a7ca1`. It holds this file, the contract follow-ups brief, and a status paragraph in the plan's section 5. Whether it was pushed and has a pull request is stated in the session's closing report, written after this file.
+- **This handoff's branch:** `docs/agent-access-handoff-2`, cut from `origin/dev` at `79215625` in the orchestrator's worktree `C:\Users\Sam\Code\CVErt-Ops\.claude\worktrees\distracted-diffie-6a7ca1`. It holds this file, the contract follow-ups brief, and a status paragraph in the plan's section 5. It was pushed and opened as [scarson/CVErt-Ops#352](https://github.com/scarson/CVErt-Ops/pull/352) at 2026-12-14T07:56Z, not yet reviewed.
 - **Full suite:** not run since `36c52358` (where the session started), by Sam's instruction. The first full run will be whoever takes `dev` to `main`.
 - **Codex scratch:** `codex-collab scratch` for both sessions listed no temp directory created by either. Nothing to clean.
 
@@ -160,11 +160,12 @@ New:
    in flight — stop and ask rather than improvising a reconciliation.
 
    What to check, and what it looked like when observed:
-   repo   C:\Users\Sam\Code\CVErt-Ops\.claude\worktrees\distracted-diffie-6a7ca1 (clone of scarson/CVErt-Ops on GitHub)  branch docs/agent-access-handoff-2, cut from origin/dev 79215625 — held the second handoff; pushed or not: see the session's closing report
+   repo   C:\Users\Sam\Code\CVErt-Ops\.claude\worktrees\distracted-diffie-6a7ca1 (clone of scarson/CVErt-Ops on GitHub)  branch docs/agent-access-handoff-2, cut from origin/dev 79215625 — held the second handoff, pushed, working tree clean
    repo   origin/dev — tip 79215625; other sessions merge into it continuously
    PR     329, 331, 332, 333 in scarson/CVErt-Ops — merged as 0dcde7bb, 1de302e9, 9f3346d1, e49d155c
    PR     335 in scarson/CVErt-Ops (watchlist items) — open, head ed5e168c, mergeable; no CI runs on pull requests into dev
    PR     344 in scarson/CVErt-Ops (design revision) — open, head 206d8c3f, mergeable
+   PR     352 in scarson/CVErt-Ops (the second handoff, docs only) — open, not reviewed
    job    Codex session cvert-agent-ux-reviewer (codex-collab state dir C:\Users\Sam\.local\state\codex-collab\cvert-agent-ux-reviewer) — 11 turns, turn 11 (344 round 1) running since 07:50:39Z
    job    background task b04gke12q (344 round 1) and ba7sn7eyf (335 round 3, queued) — running; a compaction or restart may have lost their notifications, so read `codex-collab status --name cvert-agent-ux-reviewer` and the turn reply files rather than waiting
    job    Codex session cvert-agent-ux-collab — 3 turns, idle

@@ -103,20 +103,21 @@ notes and commit messages.
      in the Deviations / Discoveries subsections below it — never above the table. -->
 
 **Plan review:** ✅ COMPLETED 2026-12-14 — 1 round by the area's Astra collaborator (`codex-collab` `cvert-testaudit-store-data`, turn 5, STATUS OK); one correction (the Task 3.1 break test) applied. `plan-review-cycle` was not run: CAMPAIGN.md section 11 forbids starting Claude subagents and section 8 names Astra as the plan reviewer.
-**Overall:** Not started.
+**Overall:** 3/4 phases shipped; phase 4 in progress (PR to `dev`).
 
 | Phase | Status | Ship SHA(s) | Notes |
 |---|---|---|---|
-| 1 — Before timings | ⬜ Not started | — | — |
-| 2 — Rate limits in `redhat`, `msrc`, `ghsa` | ⬜ Not started | — | — |
-| 3 — EPSS DB tests in parallel | ⬜ Not started | — | — |
-| 4 — Verification and PR | ⬜ Not started | — | — |
+| 1 — Before timings | ✅ Shipped | — (runs only) | logs `store-data-ufeed1-before-<pkg>`, taken during plan review |
+| 2 — Rate limits in `redhat`, `msrc`, `ghsa` | ✅ Shipped | `16bf5d9d` | 2026-12-14 |
+| 3 — EPSS DB tests in parallel | ✅ Shipped | `16bf5d9d`, `ef6b97a1` | `ef6b97a1` strips the `apiKey` header (see Deviations) |
+| 4 — Verification and PR | 🚧 In progress | — | branch `claude/feed-tests-real-rate-limits`; Astra PR review turn 6 clean |
 
 ### Deviations
-- _None yet._
+- Phase 1: the before timings were taken during plan review, before any change, rather than as a separate step after it.
+- Task 3.2: removing `t.Setenv` alone would let a developer's ambient `NVD_API_KEY` reach the fixture request. `ef6b97a1` wraps the fixture transport in `withoutNVDAPIKey` (`internal/feed/epss/golden_test.go`), which deletes the `apiKey` header on a clone of each request. The key still selects the adapter's 600 ms or 6 s interval, which does not matter for the one-page fixture (burst 1, first wait immediate).
 
 ### Discoveries
-- _None yet._
+- _None._ The after run of `TestApply_GoldenFiles` took 1.81 s (`20261214T081234Z-store-data-ufeed1-after-epss`), with no 6 s wait, so the fetch makes one request.
 
 ## Rules for every task
 
@@ -134,13 +135,13 @@ BEFORE marking a task complete: run the task's tests; if an assertion races, fix
 
 ## Phase 1 — Before timings
 
-**Execution Status:** ⬜ NOT STARTED
+**Execution Status:** ✅ SHIPPED (runs only, no commit) on 2026-12-14
 
 `test-targeted go --whole-package` for `./internal/feed/redhat`, `./internal/feed/msrc`, `./internal/feed/ghsa`, `./internal/feed/epss`, each on `origin/dev` before any change, labels `store-data-ufeed1-before-<pkg>`. Record package elapsed and case counts. These logs are also the "before" case sets for `diff-cases`.
 
 ## Phase 2 — Rate limits in `redhat`, `msrc`, `ghsa`
 
-**Execution Status:** ⬜ NOT STARTED
+**Execution Status:** ✅ SHIPPED at `16bf5d9d` on 2026-12-14
 
 ### Task 2.1 — `redhat`
 
@@ -171,7 +172,7 @@ Review the batch once from a perspective the tasks did not apply (does any remai
 
 ## Phase 3 — EPSS DB tests in parallel
 
-**Execution Status:** ⬜ NOT STARTED
+**Execution Status:** ✅ SHIPPED at `16bf5d9d` and `ef6b97a1` on 2026-12-14
 
 ### Task 3.1 — Scope the advisory-lock wait
 
@@ -190,7 +191,7 @@ Review once from a perspective the tasks did not apply (does a now-parallel test
 
 ## Phase 4 — Verification and PR
 
-**Execution Status:** ⬜ NOT STARTED
+**Execution Status:** 🚧 IN PROGRESS — claimed 2026-12-14 08:47Z (branch `claude/feed-tests-real-rate-limits`; steps 1-5 done)
 
 1. After timings: `--whole-package` for the four packages, labels `store-data-ufeed1-after-<pkg>`. Expected: `redhat` about 0.2 s, `msrc` about 0.2 s, `ghsa` about 0.2 s, `epss` about 2 s less than before.
 2. `test-targeted diff-cases --before <before log> --after <after log>` per package: no case removed, no status change; added only the three pin tests.

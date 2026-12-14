@@ -147,6 +147,29 @@ func TestListHandlers_EmptyLimitIsAccepted(t *testing.T) {
 	}
 }
 
+// TestParsePageLimit_AbsentAndEmptyGiveTheMaximum checks that an absent limit and a single
+// empty one (?limit=) both select the list's largest page size, for each size the three
+// lists use, and write no response.
+func TestParsePageLimit_AbsentAndEmptyGiveTheMaximum(t *testing.T) {
+	t.Parallel()
+	for _, maxLimit := range []int{maxWatchlistPage, maxAlertRulePage, maxWatchlistItemPage} {
+		for _, rawQuery := range []string{"", "limit=", "cursor=abc&limit="} {
+			query, err := url.ParseQuery(rawQuery)
+			if err != nil {
+				t.Fatalf("parse %q: %v", rawQuery, err)
+			}
+			rec := httptest.NewRecorder()
+			got, ok := parsePageLimit(rec, query, maxLimit)
+			if !ok || got != maxLimit {
+				t.Errorf("max %d, query %q: got %d, %v; want %d, true", maxLimit, rawQuery, got, ok, maxLimit)
+			}
+			if rec.Body.Len() != 0 {
+				t.Errorf("max %d, query %q: wrote a response: %s", maxLimit, rawQuery, rec.Body.Bytes())
+			}
+		}
+	}
+}
+
 // TestListRoutes_LimitPagesAtRequestedSize checks, through the full stack, that the
 // watchlist, watchlist item and alert rule lists return at most limit entries, give a
 // cursor only when another entry follows, and give none when the last page is exactly

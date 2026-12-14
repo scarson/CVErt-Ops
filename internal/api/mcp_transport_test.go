@@ -156,9 +156,11 @@ func (c *expiringContext) expire() { c.once.Do(func() { close(c.done) }) }
 
 func TestMCPTransport(t *testing.T) {
 	t.Run("allow-list equals the operations resolved through openapi.json", func(t *testing.T) {
-		// Written out independently of mcpTransportRoutes: the operations this pull
-		// request's tools call.
-		wantOps := []apiclient.Operation{apiclient.OpWhoami}
+		// Written out independently of mcpTransportRoutes: the operations the tools call.
+		wantOps := []apiclient.Operation{
+			apiclient.OpWhoami, apiclient.OpListCVEs, apiclient.OpGetCVE,
+			apiclient.OpGetCVEFixStatus, apiclient.OpCheckComponents,
+		}
 		raw, err := os.ReadFile(filepath.Join("..", "..", "openapi.json"))
 		if err != nil {
 			t.Fatalf("read openapi.json: %v", err)
@@ -191,11 +193,8 @@ func TestMCPTransport(t *testing.T) {
 		f := newMCPTransportFixture(t)
 		other := uuid.New()
 		tr := f.transport(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) }))
-		// The check route is admitted here so that the org rule is what refuses it.
-		tr.routes = map[string]apiclient.Operation{
-			"GET /api/v1/whoami":               apiclient.OpWhoami,
-			"POST /api/v1/orgs/{org_id}/check": apiclient.OpCheckComponents,
-		}
+		// The production allow-list admits the check route, so the org rule is what
+		// refuses another org's.
 		cases := []struct{ name, method, path string }{
 			{"CVE sources", http.MethodGet, "/api/v1/cves/CVE-2026-0001/sources"},
 			{"the endpoint itself", http.MethodPost, "/api/v1/mcp"},

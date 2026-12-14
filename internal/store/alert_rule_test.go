@@ -1736,12 +1736,12 @@ func TestPageWriters_ReopenClearsLeftoverPayload(t *testing.T) {
 	cases := []struct {
 		name  string
 		cveID string
-		write func(ruleID uuid.UUID, page []store.AlertEventMatch) (int64, error)
+		write func(t *testing.T, ruleID uuid.UUID, page []store.AlertEventMatch) (int64, error)
 	}{
-		{"RecordActivationAlertEvents", "CVE-2024-71061", func(ruleID uuid.UUID, page []store.AlertEventMatch) (int64, error) {
+		{"RecordActivationAlertEvents", "CVE-2024-71061", func(_ *testing.T, ruleID uuid.UUID, page []store.AlertEventMatch) (int64, error) {
 			return s.RecordActivationAlertEvents(ctx, org.ID, ruleID, page)
 		}},
-		{"RecordSuspendedOrgAlertEvents", "CVE-2024-71062", func(ruleID uuid.UUID, page []store.AlertEventMatch) (int64, error) {
+		{"RecordSuspendedOrgAlertEvents", "CVE-2024-71062", func(t *testing.T, ruleID uuid.UUID, page []store.AlertEventMatch) (int64, error) {
 			setOrgSuspended(t, s, org.ID, true)
 			defer setOrgSuspended(t, s, org.ID, false)
 			n, suspended, err := s.RecordSuspendedOrgAlertEvents(ctx, org.ID, ruleID, page)
@@ -1766,7 +1766,7 @@ func TestPageWriters_ReopenClearsLeftoverPayload(t *testing.T) {
 			assertFanoutPayload(t, s, fire.ID, p, "resolved event's leftover payload")
 			before := readAlertEventState(t, s, fire.ID)
 
-			n, err := tc.write(r.ID, []store.AlertEventMatch{{CVEID: tc.cveID, MaterialHash: "h"}})
+			n, err := tc.write(t, r.ID, []store.AlertEventMatch{{CVEID: tc.cveID, MaterialHash: "h"}})
 			if err != nil {
 				t.Fatalf("page write: %v", err)
 			}

@@ -891,8 +891,8 @@ var candidateColumns = []string{
 
 // evaluationColumns are the columns of an evaluation candidate row, in the order
 // queryEvaluationCandidates scans them: candidateColumns, then the delivery payload's
-// other fields, the columns GetCVESnapshot reads apart from cve_id and
-// description_primary.
+// other fields, the columns GetCVESnapshot reads apart from cve_id, description_primary
+// and status.
 var evaluationColumns = slices.Concat(candidateColumns, []string{
 	"cves.severity",
 	"cves.cvss_v3_score",
@@ -1152,7 +1152,7 @@ func (e *Evaluator) changedCVEs(ctx context.Context, since, until time.Time, pag
 // or the database clock, so cursorRescanWindow covers both. Each date is its own scan
 // (see changeScan). A zero since returns every CVE, in cve_id order. Rejected and
 // withdrawn CVEs are included: evaluateRule resolves open events only for CVEs in its
-// candidate list, and queryCandidates keeps them from matching.
+// candidate list, and the evaluation query (candidateSelect) keeps them from matching.
 func (e *Evaluator) getCVEsModifiedSince(ctx context.Context, since, until time.Time, pageSize int) ([]string, error) {
 	if since.IsZero() {
 		return collectChanges(ctx, pageSize, e.idPage("", pageSize))

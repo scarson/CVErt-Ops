@@ -6,7 +6,6 @@ import (
 	"context"
 	"log/slog"
 	"os"
-	"sync"
 	"testing"
 	"time"
 
@@ -15,7 +14,6 @@ import (
 	"github.com/scarson/cvert-ops/internal/alert"
 	"github.com/scarson/cvert-ops/internal/feed"
 	"github.com/scarson/cvert-ops/internal/merge"
-	"github.com/scarson/cvert-ops/internal/store"
 	"github.com/scarson/cvert-ops/internal/testutil"
 )
 
@@ -205,19 +203,6 @@ func TestLateBinding_RenamedCVEReachesBatch(t *testing.T) {
 	}
 }
 
-// renamingStore performs a late-binding promotion at the point evaluateRule has finished
-// its candidate query and has not yet started inserting events.
-type renamingStore struct {
-	store.AlertRuleStore
-	rename func()
-	once   sync.Once
-}
-
-func (s *renamingStore) GetUnresolvedAlertEventCVEs(ctx context.Context, ruleID, orgID uuid.UUID) ([]string, error) {
-	s.once.Do(s.rename)
-	return s.AlertRuleStore.GetUnresolvedAlertEventCVEs(ctx, ruleID, orgID)
-}
-
 func TestEvaluate_SkipsCVERenamedAfterCandidateRead(t *testing.T) {
 	tdb := testutil.NewTestDB(t)
 	ctx := context.Background()
@@ -228,7 +213,8 @@ func TestEvaluate_SkipsCVERenamedAfterCandidateRead(t *testing.T) {
 	f := newCVEListFixture(t, ctx, tdb, kevCondition)
 	f.push(t, ctx, native, cve)
 
-	rules := &renamingStore{AlertRuleStore: tdb.AppStore, rename: func() {
+	// The late-binding promotion runs after the candidate query, before any event is inserted.
+	rules := &candidateReadHookStore{AlertRuleStore: tdb.AppStore, afterCandidateRead: func() {
 		if err := merge.Ingest(ctx, tdb.Store, kevPatch(cve, native), "osv"); err != nil {
 			t.Errorf("merge.Ingest (promotion): %v", err)
 		}

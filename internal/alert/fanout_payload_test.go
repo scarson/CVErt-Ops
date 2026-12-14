@@ -22,7 +22,8 @@ import (
 )
 
 // candidateReadHookStore runs afterCandidateRead once, at the point evaluateRule has
-// finished its candidate query and has not yet recorded any event.
+// finished its candidate query and has not yet recorded any event: the first
+// GetUnresolvedAlertEventCVEs call.
 type candidateReadHookStore struct {
 	store.AlertRuleStore
 	afterCandidateRead func()
@@ -89,11 +90,24 @@ func detailedPatch(cveID string, cvssV3 float64) feed.CanonicalPatch {
 	}
 }
 
-// ingestDetailedCVE ingests detailedPatch(cveID, cvssV3) through the merge pipeline.
+// fixtureEPSSScore is the EPSS score ingestDetailedCVE gives a CVE.
+const fixtureEPSSScore = 0.42
+
+// ingestDetailedCVE ingests detailedPatch(cveID, cvssV3) through the merge pipeline,
+// then gives the CVE fixtureEPSSScore through the EPSS adapter, so every snapshot field
+// is set.
 func ingestDetailedCVE(t *testing.T, ctx context.Context, tdb *testutil.TestDB, cveID string, cvssV3 float64) {
 	t.Helper()
 	if err := merge.Ingest(ctx, tdb.Store, detailedPatch(cveID, cvssV3), "nvd"); err != nil {
 		t.Fatalf("merge.Ingest(%s): %v", cveID, err)
+	}
+	applyEPSSScore(t, ctx, tdb, cveID, fixtureEPSSScore)
+	row, err := tdb.GetCVESnapshot(ctx, cveID)
+	if err != nil || row == nil {
+		t.Fatalf("GetCVESnapshot(%s) = %v, %v", cveID, row, err)
+	}
+	if !row.EpssScore.Valid || row.EpssScore.Float64 != fixtureEPSSScore {
+		t.Fatalf("epss_score of %s = %+v, want %v", cveID, row.EpssScore, fixtureEPSSScore)
 	}
 }
 

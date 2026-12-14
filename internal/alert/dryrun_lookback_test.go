@@ -144,8 +144,7 @@ func checkLookbackCounts(t *testing.T, counts *alert.LookbackCounts, inWindow []
 
 func TestDryRunLookback_SeededCorpus(t *testing.T) {
 	t.Parallel()
-	tdb := testutil.NewTestDB(t)
-	testutil.SeedCorpus(t, tdb)
+	tdb := testutil.NewCorpusDB(t)
 	ev := newTestEvaluator(t, tdb)
 	ev.SetClock(func() time.Time { return lookbackNow })
 	ctx := context.Background()

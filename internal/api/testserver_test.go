@@ -1,5 +1,5 @@
 // ABOUTME: Test helpers that start an API server over a test database and send authenticated requests to it.
-// ABOUTME: newTestServer builds the server with options; doAuthed sends a request with the session cookie and CSRF header.
+// ABOUTME: newTestServer builds the server, firstUser and user create signed-in callers, doAuthed sends their requests.
 package api
 
 import (
@@ -8,10 +8,14 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
+	"github.com/scarson/cvert-ops/internal/auth"
 	"github.com/scarson/cvert-ops/internal/config"
+	generated "github.com/scarson/cvert-ops/internal/store/generated"
 	"github.com/scarson/cvert-ops/internal/testutil"
 )
 
@@ -46,6 +50,78 @@ func newTestServer(t *testing.T, db *testutil.TestDB, opts ...func(*config.Confi
 	t.Cleanup(ts.Close)
 	t.Cleanup(srv.Close)
 	return &testServer{srv: srv, ts: ts, db: db}
+}
+
+// testCaller is a signed-in user of a testServer: the user's ID, the org it owns
+// ("" for a user without one), and an access token for the session cookie. The IDs
+// are strings, as the registration response carries them.
+type testCaller struct {
+	UserID string
+	Email  string
+	OrgID  string
+	Token  string
+}
+
+// firstUser creates the server's first user as registration does: the user, its
+// promotion to site admin, and its bootstrap org named "<local part>'s
+// Organization" with the user as owner. It fails the test if another user exists,
+// because then registration would give the user no org. The token is signed as
+// login signs one, without running Argon2. The password hash never verifies, so a
+// test that must log in with a password registers through the HTTP API instead.
+func (s *testServer) firstUser(t *testing.T, email string) testCaller {
+	t.Helper()
+	ctx := context.Background()
+	u := s.createUser(t, email)
+	if err := s.db.SetFirstSiteAdmin(ctx, u.ID); err != nil {
+		t.Fatalf("set first site admin %s: %v", email, err)
+	}
+	org, err := s.db.BootstrapFirstUserOrg(ctx, u.ID, u.DisplayName+"'s Organization")
+	if err != nil {
+		t.Fatalf("bootstrap org for %s: %v", email, err)
+	}
+	if org == nil {
+		t.Fatalf("bootstrap org for %s: no org, so %s is not the first user", email, email)
+	}
+	return testCaller{UserID: u.ID.String(), Email: email, OrgID: org.ID.String(), Token: s.signIn(t, u.ID)}
+}
+
+// user creates a later user as registration does once a first user exists: the
+// user alone, with no org and no site-admin role. Registration's site-admin
+// promotion and org bootstrap are both no-ops at that point, so user calls
+// neither; it assumes firstUser already ran.
+func (s *testServer) user(t *testing.T, email string) testCaller {
+	t.Helper()
+	u := s.createUser(t, email)
+	return testCaller{UserID: u.ID.String(), Email: email, Token: s.signIn(t, u.ID)}
+}
+
+// createUser creates a user with the display name registration derives from the
+// email's local part and a password hash that never verifies.
+func (s *testServer) createUser(t *testing.T, email string) *generated.User {
+	t.Helper()
+	displayName := email
+	if at := strings.Index(email, "@"); at > 0 {
+		displayName = email[:at]
+	}
+	return s.db.MustCreateUser(t, context.Background(), email, displayName, "fakehash", 1)
+}
+
+// signIn returns an access token for the user, signed with the server's secret,
+// the user's current token version and the access-token lifetime login uses.
+func (s *testServer) signIn(t *testing.T, userID uuid.UUID) string {
+	t.Helper()
+	u, err := s.db.GetUserByID(context.Background(), userID)
+	if err != nil {
+		t.Fatalf("get user %s: %v", userID, err)
+	}
+	if u == nil {
+		t.Fatalf("get user %s: not found", userID)
+	}
+	token, err := auth.IssueAccessToken(s.srv.jwtSecret(), userID, int(u.TokenVersion), accessTokenTTL)
+	if err != nil {
+		t.Fatalf("issue access token: %v", err)
+	}
+	return token
 }
 
 // do sends an authenticated request to the server; see doAuthed.

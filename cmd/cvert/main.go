@@ -62,10 +62,15 @@ type invocation struct {
 
 	client *apiclient.Client
 	exec   *apiclient.Execution
+	// pacer spaces the command's org-rate-limited requests; keyOrg gives it
+	// the org's rate.
+	pacer *orgPacer
+	// clock is the execution's time source; nil means the real clock.
+	clock apiclient.Clock
 }
 
 func newInvocation(env []string, stdin io.Reader) *invocation {
-	inv := &invocation{env: map[string]string{}, stdin: stdin}
+	inv := &invocation{env: map[string]string{}, stdin: stdin, pacer: &orgPacer{}}
 	for _, kv := range env {
 		if name, value, ok := strings.Cut(kv, "="); ok && name != "" {
 			inv.env[name] = value
@@ -185,7 +190,7 @@ func (inv *invocation) rootCommand() *cobra.Command {
 	pf := root.PersistentFlags()
 	pf.StringVar(&inv.url, "url", "", "server base URL, such as https://cvert.example.internal (default $CVERT_URL)")
 	pf.StringVarP(&inv.output, "output", "o", outputJSON, "output format: json or table")
-	pf.DurationVar(&inv.maxWait, "max-wait", defaultMaxWait, "longest total wait on rate limits and busy checks; 0 waits for none")
+	pf.DurationVar(&inv.maxWait, "max-wait", defaultMaxWait, "longest total wait on refusals (rate limits, busy checks); 0 allows only zero-second waits; pacing waits are separate")
 	root.AddCommand(inv.whoamiCommand(), inv.cvesCommand(), inv.checkCommand())
 	return root
 }
@@ -219,7 +224,10 @@ func (inv *invocation) api() (*apiclient.Client, *apiclient.Execution, error) {
 		return nil, nil, &configError{err: err}
 	}
 	inv.client = client
-	inv.exec = apiclient.NewExecution(context.Background(), apiclient.CLIPolicy(inv.maxWait))
+	policy := apiclient.CLIPolicy(inv.maxWait)
+	policy.OrgPacer = inv.pacer
+	policy.Clock = inv.clock
+	inv.exec = apiclient.NewExecution(context.Background(), policy)
 	return inv.client, inv.exec, nil
 }
 

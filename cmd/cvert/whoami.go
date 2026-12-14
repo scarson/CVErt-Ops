@@ -43,5 +43,6 @@ func (inv *invocation) keyOrg(client *apiclient.Client, exec *apiclient.Executio
 	if res.Value.Principal != gen.CallerIdentityPrincipalApiKey || res.Value.Org == nil {
 		return gen.CallerOrg{}, inv.fail(errors.New("whoami did not answer with an API key's identity in an org; this command needs a key that belongs to an org"), false)
 	}
+	inv.pacer.configure(res.Value.Org.RateLimit)
 	return *res.Value.Org, nil
 }

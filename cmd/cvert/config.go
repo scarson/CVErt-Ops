@@ -70,15 +70,16 @@ const minSecretLength = 8
 // suppliedSecrets returns the credential-like values the configuration
 // supplied, whether or not the client would accept them. For each source
 // (CVERT_API_KEY, CVERT_API_KEY_FILE as given, the key file's content) it
-// holds the raw value, its trimmed form and each trimmed non-empty line, and
-// of each of those the form Go's %q prints between its quotes, so a value
-// echoed by a diagnostic that escapes a newline or a backslash is still
-// recognised.
+// holds the raw value, its trimmed form and each trimmed line, each when at
+// least minSecretLength bytes long, and of each of those the form Go's %q
+// prints between its quotes, so a value echoed by a diagnostic that escapes a
+// newline or a backslash is still recognised. The length is that of the form
+// itself: a shorter value whose quoted spelling grows past it is not compared.
 func suppliedSecrets(env map[string]string, fileContent string) []string {
 	seen := map[string]bool{}
 	var out []string
 	add := func(v string) {
-		if len(v) < minSecretLength || seen[v] {
+		if seen[v] {
 			return
 		}
 		seen[v] = true
@@ -90,6 +91,9 @@ func suppliedSecrets(env map[string]string, fileContent string) []string {
 			forms = append(forms, strings.TrimSpace(line))
 		}
 		for _, f := range forms {
+			if len(f) < minSecretLength {
+				continue
+			}
 			add(f)
 			quoted := strconv.Quote(f)
 			add(quoted[1 : len(quoted)-1])

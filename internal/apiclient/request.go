@@ -31,14 +31,20 @@ type response struct {
 
 // sendRecorder is the generated client's Doer for one attempt. It hands the
 // request to the transport itself, so the response reaches judge exactly as
-// the transport returned it, and notes that the request was handed over.
+// the transport returned it, and notes that the request was handed over. When
+// recordSend is set it is called just before the hand-over, so the org pacer
+// counts the send at dispatch, not when its answer arrives.
 type sendRecorder struct {
-	transport http.RoundTripper
-	sent      bool
+	transport  http.RoundTripper
+	recordSend func()
+	sent       bool
 }
 
 func (s *sendRecorder) Do(req *http.Request) (*http.Response, error) {
 	s.sent = true
+	if s.recordSend != nil {
+		s.recordSend()
+	}
 	// The URL is the configured deployment's base (checked by New) or the
 	// in-process origin, joined with a generated operation path.
 	resp, err := s.transport.RoundTrip(req) //nolint:gosec // G704: the destination is the operator-configured API base, not untrusted input
@@ -69,6 +75,9 @@ func (c *Client) attemptOnce(exec *Execution, op Operation, call callFunc) (resp
 		}
 	}
 	doer := &sendRecorder{transport: c.transport}
+	if pacer := exec.pacer(op); pacer != nil {
+		doer.recordSend = func() { pacer.Sent(exec.clock().Now()) }
+	}
 	gc := &gen.Client{Server: c.base, Client: doer}
 	httpResp, err := call(ctx, gc, c.editRequest)
 	if err != nil {
@@ -211,7 +220,9 @@ const busyDefaultWait = time.Second
 //     returned at once.
 //
 // A wait is taken only when it fits in the execution's budget and before the
-// context's deadline. Attempts are bounded by count as well.
+// context's deadline. Attempts are bounded by count as well. Before every
+// attempt of an org-rate-limited operation the policy's OrgPacer, when set,
+// may ask for a wait of its own, which spends none of the budget.
 func (c *Client) do(exec *Execution, op Operation, call callFunc) (*response, sendMeta, error) {
 	var meta sendMeta
 	if exec == nil || exec.ctx == nil {
@@ -220,6 +231,10 @@ func (c *Client) do(exec *Execution, op Operation, call callFunc) (*response, se
 	connRetried := false
 	for attempt := 1; ; attempt++ {
 		if err := exec.ctx.Err(); err != nil {
+			return nil, meta, err
+		}
+		// The org pacer's wait, outside and before the attempt's timeout.
+		if err := exec.pace(op); err != nil {
 			return nil, meta, err
 		}
 		resp, sent, err := c.attemptOnce(exec, op, call)

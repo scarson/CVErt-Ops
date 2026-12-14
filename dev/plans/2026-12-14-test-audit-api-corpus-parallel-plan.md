@@ -103,7 +103,7 @@ notes and commit messages.
      in the Deviations / Discoveries subsections below it — never above the table. -->
 
 **Plan review:** ⏭ SKIPPED 2026-12-14 — the orchestrator ruled that this one-statement change needs no separate plan round: Astra reviews this plan with the PR, in one turn with round 3 of the API-U6f/U6b plan
-**Overall:** Phase 1 shipped on the branch at `29762bc2`; PR open, Astra review and CI pending.
+**Overall:** Phase 1 shipped on the branch at `29762bc2`; PR #374 open, Astra review done and its corrections applied; CI pending.
 
 | Phase | Status | Ship SHA(s) | Notes |
 |---|---|---|---|
@@ -147,11 +147,13 @@ Do NOT: touch `cves_test.go` (held); change any assertion; change `internal/test
 
 **Results** (logs in `C:/Users/Sam/.local/state/cvert-test-audit/2026-12-14/runs/api/`):
 
-| Test | Before s (serial) | After s (parallel) | Race ×3, last s |
-|---|---|---|---|
-| `TestCheckIntegration_GoldenCorpus` | 20.69 | 25.65 | 33.56 |
-| `TestCheckIntegration_GoldenCorpusNoCursors` | 16.22 | 25.50 | 32.86 |
-| `TestGetCVEFixStatus_SeededCorpus` | 14.41 | 25.45 | 33.07 |
-| Package elapsed | 52.24 | 27.72 | 77.06 |
+| Test | Before s (serial) | After s (parallel) | Race, iteration 1 s | Race, iteration 3 s |
+|---|---|---|---|---|
+| `TestCheckIntegration_GoldenCorpus` | 20.69 | 25.65 | 33.56 | 20.70 |
+| `TestCheckIntegration_GoldenCorpusNoCursors` | 16.22 | 25.50 | 32.86 | 20.31 |
+| `TestGetCVEFixStatus_SeededCorpus` | 14.41 | 25.45 | 33.07 | 20.28 |
+| Package elapsed | 52.24 | 27.72 | 77.06 (all three iterations) | |
 
-Before (`api-corpus-before`, at `8d0ed8bb`): PASS, 24 cases, no top-level `pause`. After (`api-corpus-after`): PASS, 24 cases, three top-level `pause` events, `diff-cases` SAME. Each test is slower alone because the three seeds now run at once on the shared container and CPU; the package finishes 24.5 s (47 %) sooner. Race (`api-corpus-race3`, `--count 3 --race`): PASS, 72 terminal passes (24 × 3), no `DATA RACE`. Lint: 0 issues.
+Before (`api-corpus-before`, at `8d0ed8bb`): PASS, 24 cases, no top-level `pause`. After (`api-corpus-after`): PASS, 24 cases, three top-level `pause` events, `diff-cases` SAME. Each test takes longer, likely because the three seeds now run at once on the shared container and CPU (not isolated); the three-test run finished 24.5 s (47 %) sooner. This does not establish the saving for the whole `internal/api` package. Race (`api-corpus-race3`, `--count 3 --race`): PASS, 72 terminal passes (24 × 3), no `DATA RACE`. Lint: 0 issues.
+
+Astra PR review (turn 8, at `2e3efe2e`): the three tests share no fixture data, registry or default logger with other parallel tests (they do update the process-wide Prometheus collectors, which no test reads as absolute values); timing assertions keep their meaning; comment removals correct. Corrections applied to this record and the PR body: the race column held the first iteration's times under a "last" label; the unchanged loop rows and the log directory and runner statuses are added to the PR body (`CAMPAIGN.md` section 10).

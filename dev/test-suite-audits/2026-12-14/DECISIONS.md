@@ -33,6 +33,29 @@ Items that the orchestrator and Astra could not agree on, proposed test deletion
 
 **What the campaign did:** PR #416 (merged 10:58 UTC) runs the three lockout tests against the real store under their old names. The rewritten `TestDBLockout_CaseInsensitive` stores a lowercase address, as the manager assumes, and its comment and the PR say that a stored mixed-case address is not covered. No test was added that asserts the defective behaviour.
 
+### Security defect: a 500 response carries the internal error text, and a null byte in a CVE ID causes one (2026-12-14, open, needs Sam)
+
+**Found by** the `api` session at about 20:55 UTC, while strengthening `TestNullByte_CVEEndpoint` (run `api-u6b-cve-green`, base `07292c55`). The orchestrator confirmed the mechanism by reading `dev`; it did not rerun the request.
+
+**What was seen.** `GET /api/v1/cves/CVE-2021-44228%00injected`, authenticated, on a database that holds CVE-2021-44228, answers:
+
+```
+500 {"title":"Internal Server Error","status":500,"detail":"unexpected error occurred",
+     "errors":[{"message":"get cve detail: ERROR: invalid byte sequence for encoding \"UTF8\": 0x00 (SQLSTATE 22021)"}]}
+```
+
+**Two defects.**
+
+1. **Internal error text in 500 bodies, on any route.** A handler that returns a plain Go error (for example `fmt.Errorf("get cve detail: %w", err)` in `getCVEHandler`, `internal/api/cves.go`) gets a 500 from huma whose `errors[]` holds that error's text. The API's wrapper of huma's error constructor, `problemWithoutValues` (`internal/api/openapi_spec.go:59`), removes only `errors[].value`. About 33 handler returns in `internal/api` wrap an error this way, by a search for `return nil, fmt.Errorf(`; bare `return nil, err` returns were not counted. Database error text can name tables, columns and constraints. Only this one route was observed doing it.
+2. **A null byte in the CVE ID reaches PostgreSQL.** The handler passes the path value to the store unchecked, PostgreSQL refuses `\x00` in text, and the refusal becomes the 500. Other routes with a text path or query parameter may do the same; none was checked.
+
+**Why it is not fixed here.** The campaign changes tests. Both fixes are small, but each has a choice that is yours under the brief's rule for defects on a public API path:
+
+- For 1: drop `errors[]` from every 5xx response in the existing wrapper. The choice is where the dropped text goes. The orchestrator did not find where a handler's plain error is logged, so removing it from the response may remove the only place it appears. Recommended: strip it from the response and log it with the request ID in the same change.
+- For 2: the status for a malformed CVE ID (404 as for an unknown ID, or 400/422), and whether the check is a format check on the CVE ID or a general refusal of null bytes in parameters. Recommended: refuse a null byte in any path or query parameter with 400 in one middleware, since it is never valid input.
+
+**What the campaign did.** Nothing changed: `TestNullByte_CVEEndpoint` stays as it is on `dev` (it accepts any status but 200, on a server without a database), and its stronger version waits for the fix. No test asserts the defective behaviour.
+
 ### Part of the campaign cannot finish until the fan-out change merges (2026-12-14, for Sam's information)
 
 **What holds what.** The fan-out-per-event implementation (session "Implement alert fan-out recorded on the event", branch `claude/alert-fanout-impl-7f13e9`, plan `dev/plans/2026-12-14-alert-fanout-recorded-on-event-plan.md`) started at about 07:52 UTC. Its session said its PR is "many hours away, not tonight", and that you decide when it merges. Its file list (`CAMPAIGN.md` section 3) covers the large test files of `internal/alert` and `internal/notify`, nine test files in `internal/store`, and `internal/alert/evaluator.go`.
@@ -352,6 +375,21 @@ The `alert-notify` session's plan for the candidate-cap change (approved by you 
 **What covers it now.** The removed test asserted three things: the server received one request, the request carried no `apiKey` header, and the caller's own request still held exactly the value it set. `TestFixtureTransport_DropsCredentialHeaders` in `internal/testutil/fixturetransport_test.go` asserts the same three on the shared transport, for `apiKey` and for `Authorization`. The third assertion was weaker there (the caller's header non-empty) until PR #438, which the `store-data` session's reviewer asked for and which merged eighteen seconds before PR #436, in that order on purpose. The EPSS golden test's fixture server still rejects any request that carries the key.
 
 **For you.** The brief asks that a proposed deletion goes to you. This one was decided without waiting, under your instruction not to block: the test's subject was deleted, and an equivalent test exists on its replacement. If you want the removed test back as a second check through the public `NewFixtureClient` in the `epss` package, it is fifteen lines.
+
+### D15. Tests that share the default HTTP transport: fix the exposed sites, leave the rest (2026-12-14, decided by the orchestrator, for Sam's review)
+
+**What happened.** One test in `internal/testutil/reroute` failed once in CI with "http: CloseIdleConnections called". The `infra` session found the cause in the Go 1.27.5 source and reproduced it on Linux under the race detector: for a response with no body, Go's HTTP transport returns the connection to its idle pool before it hands the response to the caller, and every `httptest.Server.Close` closes the idle connections of the shared `http.DefaultTransport`. A parallel test's server close can therefore close another test's connection while its request is still in flight. Measured rates: 4 failures in 25,000 runs of that package's tests as they were, and 128 of 3,000 round trips when a trace hook places the close inside the gap on purpose. With `reroute.To` forwarding through its own copy of the transport, both are 0 (PR #470).
+
+**The question.** The same exposure exists wherever a parallel test receives a bodyless response through the shared transport. The `infra` session and its reviewer counted those sites by reading each handler.
+
+**Decided.**
+- The sites that are exposed get the same small fix, each in its owner's area: the fixture transport in `internal/testutil` (two of its own tests receive a 204) goes to `infra`; `scimRequest` and the MCP legacy handshake in `internal/api` go to the `api` session; two User-Agent tests in `internal/feed` go to `store-data`. Each PR shows failures before and none after with a temporary copy of the trace-hook probe, and an unchanged case set.
+- `NewURLRewriteTransport`'s eleven callers are left as they are: every handler behind them writes a body, so none is exposed today.
+- A pitfalls entry (in `dev/testing-pitfalls.md`, when the fan-out work releases that file) states the rule: a parallel test sends through its test server's own client or a private transport, not through `http.DefaultTransport` or `http.DefaultClient`.
+
+**Why fix sites this rare.** Each fix is a line or two, and a red CI job in an untouched package costs an investigation every time it happens, under this campaign's own rule.
+
+**Not decided.** A lint rule against `http.DefaultClient` and `http.DefaultTransport` in test files would stop new sites. It is not proposed yet: the `infra` session is first assessing a lint rule for hand-made default-logger swaps, and the two can be judged together.
 
 ### D7. Up to four campaign Codex turns at once, when the owning session waits idle (2026-12-14, withdrawn the same hour)
 

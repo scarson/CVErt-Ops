@@ -20,6 +20,9 @@ import (
 
 const whoamiTestSecret = "test-jwt-secret-whoami"
 
+// whoamiTestVersion is the build version the fixture's server is given.
+const whoamiTestVersion = "v0.0.0-whoami-test"
+
 // whoamiFixture is one org with an owner, and a server that issues sessions for that owner.
 type whoamiFixture struct {
 	server  *httptest.Server
@@ -45,6 +48,7 @@ func newWhoamiFixture(t *testing.T) *whoamiFixture {
 		t.Fatalf("add owner: %v", err)
 	}
 	srv := newAuthTestServer(t, whoamiTestSecret, db)
+	srv.versionInfo = VersionInfo{Version: whoamiTestVersion, Commit: "unknown", BuildTime: "unknown"}
 	ts := httptest.NewServer(srv.Handler())
 	t.Cleanup(ts.Close)
 	return &whoamiFixture{server: ts, api: srv, db: db, orgID: org.ID, ownerID: owner.ID}
@@ -82,8 +86,11 @@ type whoamiBody struct {
 		Scope     string  `json:"scope"`
 		ExpiresAt *string `json:"expires_at"`
 	} `json:"api_key"`
-	Org  *whoamiOrgBody  `json:"org"`
-	Orgs []whoamiOrgBody `json:"orgs"`
+	Org    *whoamiOrgBody  `json:"org"`
+	Orgs   []whoamiOrgBody `json:"orgs"`
+	Server *struct {
+		Version string `json:"version"`
+	} `json:"server"`
 }
 
 type whoamiOrgBody struct {
@@ -179,6 +186,9 @@ func TestWhoami_APIKey(t *testing.T) {
 	}
 	if got.Orgs != nil {
 		t.Errorf("orgs = %+v, want absent for a key caller", got.Orgs)
+	}
+	if got.Server == nil || got.Server.Version != whoamiTestVersion {
+		t.Errorf("server = %+v, want version %s (body %s)", got.Server, whoamiTestVersion, body)
 	}
 }
 
@@ -276,6 +286,21 @@ func TestWhoami_Session(t *testing.T) {
 	if o.ID != f.orgID.String() || o.Role != "owner" || o.Tier != "free" || o.RateLimit.RequestsPerMinute != 60 {
 		t.Errorf("orgs[0] = %+v, want the owner's free org at 60/min", o)
 	}
+	if got.Server == nil || got.Server.Version != whoamiTestVersion {
+		t.Errorf("server = %+v, want version %s (body %s)", got.Server, whoamiTestVersion, body)
+	}
+}
+
+// TestServerVersion_DefaultsToDev reports dev for a server given no build version.
+func TestServerVersion_DefaultsToDev(t *testing.T) {
+	t.Parallel()
+	if got := (&Server{}).serverVersion(); got != "dev" { //nolint:exhaustruct // unit test
+		t.Errorf("serverVersion() with no version = %q, want dev", got)
+	}
+	srv := &Server{versionInfo: VersionInfo{Version: "v1.2.3"}} //nolint:exhaustruct // unit test
+	if got := srv.serverVersion(); got != "v1.2.3" {
+		t.Errorf("serverVersion() = %q, want v1.2.3", got)
+	}
 }
 
 // TestWhoami_Unauthenticated refuses a caller with no credential or a bad key.
@@ -320,7 +345,14 @@ func TestWhoami_APIKeyCountsAgainstOrgRateLimit(t *testing.T) {
 	if status, body := f.get(t, raw, ""); status != http.StatusOK {
 		t.Fatalf("call 1: status = %d, want 200 (body %s)", status, body)
 	}
-	if status, _ := f.get(t, raw, ""); status != http.StatusTooManyRequests {
-		t.Errorf("call 2: status = %d, want 429", status)
+	status, body := f.get(t, raw, "")
+	if status != http.StatusTooManyRequests {
+		t.Fatalf("call 2: status = %d, want 429 (body %s)", status, body)
+	}
+	var problem struct {
+		Type string `json:"type"`
+	}
+	if err := json.Unmarshal(body, &problem); err != nil || problem.Type != "urn:cvert:error:rate_limited" {
+		t.Errorf("call 2: problem type = %q (decode error %v), want urn:cvert:error:rate_limited (body %s)", problem.Type, err, body)
 	}
 }

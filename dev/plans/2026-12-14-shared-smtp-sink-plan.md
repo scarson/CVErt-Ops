@@ -104,8 +104,8 @@ notes and commit messages.
 <!-- Plan review and Overall are the only lines above the table. New content goes
      in the Deviations / Discoveries subsections below it — never above the table. -->
 
-**Plan review:** ⬜ NOT RUN
-**Overall:** Not started. Branch `claude/test-audit-smtp-sink` cut from `origin/dev` at `e10ac0eb`; waits for PR #377 to merge (see Campaign context). Review round 1 (Astra, `codex-collab` session `cvert-testaudit-infra` turn 11, 2026-12-14): 2 blocking and 8 smaller findings, all applied in `d90169a4`. Round 2 (turn 12): 8 resolved, 2 partly, plus 3 should-fix and 2 nits (timeout test scheduling, positive `ListMessages` check, failed-start cleanup and owner labels, container-test count, race-free break 5), all applied in this revision; round 3 checks them.
+**Plan review:** ✅ COMPLETED 2026-12-14 — 3 rounds, terminating round independent (Astra, gpt-6.3-astra, `codex-collab` session `cvert-testaudit-infra` turn 13: "executable as written")
+**Overall:** Not started. Branch `claude/test-audit-smtp-sink` cut from `origin/dev` at `e10ac0eb`; PR #377 merged at `36bd16ed` (09:11Z) and `origin/dev` was merged into this branch, so Task 0.1 step 1 is done. Review round 1 (Astra, `codex-collab` session `cvert-testaudit-infra` turn 11, 2026-12-14): 2 blocking and 8 smaller findings, all applied in `d90169a4`. Round 2 (turn 12): 8 resolved, 2 partly, plus 3 should-fix and 2 nits (timeout test scheduling, positive `ListMessages` check, failed-start cleanup and owner labels, container-test count, race-free break 5), all applied in `3220085e`; round 3 (turn 13) resolved them.
 
 All phases ship in one PR. A phase's banner records its commit on the feature branch when the phase is committed (🚧 with the SHA); it becomes ✅ SHIPPED, with the merge SHA, when the PR merges. The contract's "reachable on the default branch" check applies from that point.
 

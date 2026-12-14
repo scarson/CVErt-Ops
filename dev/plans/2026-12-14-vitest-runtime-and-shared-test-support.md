@@ -110,7 +110,7 @@ notes and commit messages.
 | 0 — Delete the two unused components | ✅ Shipped | `3e5091fb` | PR #343 merged 2026-12-14 (`9b8a1973`) |
 | 1 — Vitest runtime | ✅ Shipped | `27b19b76`, `271f20a5` | PR #354 merged 2026-12-14 (`ecd69159`) |
 | 2 — Shared test support, hygiene, assertions | ✅ Shipped | `d805d4f4`, `ab785bb6`, `fd2737c2`, `0987f931`, `b8ceb9c9` | PR #358 merged 2026-12-14 (`81cd24cb`) |
-| 3 — Route-parameter specs | ✅ Shipped | `71199837` | PR opening from `claude/test-audit-web-routes` |
+| 3 — Route-parameter specs | ✅ Shipped | `71199837` | PR #361 from `claude/test-audit-web-routes` |
 
 ### Deviations
 - Phase 0: the one-sentence `PLAN.md` edit is left out while PR 329 holds the file; asked the orchestrator.
@@ -662,7 +662,7 @@ Then: run all 39 specs (`web-support-after`); `test-targeted diff-cases --before
 
 ## Phase 3 — Route-parameter specs
 
-**Execution Status:** ✅ SHIPPED at `71199837` on 2026-12-14 (PR opening from `claude/test-audit-web-routes`).
+**Execution Status:** ✅ SHIPPED at `71199837` on 2026-12-14 (PR #361 from `claude/test-audit-web-routes`).
 
 Branch `claude/test-audit-web-routes` from `origin/dev` with Phase 2 on it. Two new files, in the style of `web/src/views/__tests__/CveSearchView.routing.test.ts`: a real memory router with the app's routes, rendered through `RouterView` as `App.vue` does, so a parameter change reuses the component. The existing specs mock `useRoute` with a plain object, under which the watches can never fire.
 

@@ -419,10 +419,14 @@ func compileRule(t *testing.T, logic, conditions string, orgID uuid.UUID, watchl
 // another org's watchlist matches nothing through it, whichever org it was compiled
 // for, while the owning org's dry-run of the same rule matches the listed CVEs.
 func TestDryRunRule_OtherOrgWatchlistMatchesNothing(t *testing.T) {
-	// Not parallel: the NVD golden fixtures set an environment variable.
+	t.Parallel()
 	tdb := testutil.NewTestDB(t)
-	testutil.SeedCorpus(t, tdb)
 	ctx := context.Background()
+	// The two listed CVEs, and a critical CVE in the look-back window that is not
+	// listed: a dry-run that ignored the watchlist would count it.
+	ingestTargetedCVE(t, ctx, tdb, "CVE-2017-5638", "CRITICAL", time.Date(2017, 3, 11, 0, 0, 0, 0, time.UTC))
+	ingestTargetedCVE(t, ctx, tdb, "CVE-2021-44228", "CRITICAL", time.Date(2021, 12, 10, 0, 0, 0, 0, time.UTC))
+	ingestTargetedCVE(t, ctx, tdb, "CVE-2025-90001", "CRITICAL", time.Date(2025, 6, 1, 0, 0, 0, 0, time.UTC))
 	ownerOrg := createTestOrg(t, tdb.DB())
 	callerOrg := createTestOrg(t, tdb.DB())
 

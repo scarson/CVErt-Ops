@@ -1,5 +1,5 @@
 // ABOUTME: Tests the ascending alert-event feed: positions are drawn under the org's feed lock, so
-// ABOUTME: they become visible in position order and a poller sees each change to an event exactly once.
+// ABOUTME: they become visible in position order and a poller reads each event's current state, one entry per event.
 package store_test
 
 import (
@@ -255,7 +255,8 @@ func TestAlertEventFeed_ConcurrentWritersDoNotDeadlock(t *testing.T) {
 
 // TestListAlertEvents_AscendingConcurrentWriters is the feed's acceptance test: a
 // writer that starts later cannot make its event visible before an earlier writer's,
-// so a poller that stores its position sees every event exactly once, in order.
+// so a poller that stores its position misses no event and reads each one once, in
+// position order.
 func TestListAlertEvents_AscendingConcurrentWriters(t *testing.T) {
 	t.Parallel()
 	s := testutil.NewTestDB(t)

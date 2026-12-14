@@ -6,6 +6,7 @@ import (
 	"context"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -19,9 +20,14 @@ import (
 // "negate" was meant to invert the condition. The rules are written through the
 // store, which bypasses the API's validation as a row written before it would.
 func TestEvaluateBatch_StoredConditionWithUnknownKeyFailsClosed(t *testing.T) {
+	t.Parallel()
 	tdb := testutil.NewTestDB(t)
 	ctx := context.Background()
-	testutil.SeedCorpus(t, tdb)
+	// Two critical CVEs for the control rule to fire on, and a low one it must not.
+	published := time.Date(2025, 6, 1, 0, 0, 0, 0, time.UTC)
+	ingestTargetedCVE(t, ctx, tdb, "CVE-2025-90021", "CRITICAL", published)
+	ingestTargetedCVE(t, ctx, tdb, "CVE-2025-90022", "CRITICAL", published)
+	ingestTargetedCVE(t, ctx, tdb, "CVE-2025-90023", "LOW", published)
 	orgID := createTestOrg(t, tdb.DB())
 
 	var wantControlEvents int
@@ -34,6 +40,9 @@ func TestEvaluateBatch_StoredConditionWithUnknownKeyFailsClosed(t *testing.T) {
 	}
 	if wantControlEvents == 0 {
 		t.Fatal("corpus has no critical CVEs; the control rule would prove nothing")
+	}
+	if wantControlEvents != 2 {
+		t.Fatalf("corpus has %d critical CVEs, want the 2 written above", wantControlEvents)
 	}
 
 	control := mustRule(t, ctx, tdb.Store, orgID, "and",

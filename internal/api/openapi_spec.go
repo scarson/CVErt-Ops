@@ -778,7 +778,7 @@ type specCreateAlertRuleOutput struct {
 
 type specListAlertRulesInput struct {
 	OrgID  string `path:"org_id" format:"uuid" doc:"Organization ID"`
-	Status string `query:"status" doc:"Filter by status"`
+	Status string `query:"status" enum:"draft,activating,active,error,disabled" doc:"Only rules with this status. Any other value, an empty one or a repeated parameter answers 400."`
 	Cursor string `query:"cursor" doc:"Pagination cursor"`
 }
 type specListAlertRulesOutput struct {
@@ -837,8 +837,9 @@ const dryRunDescription = "Evaluates the rule against the current CVE corpus wit
 	"through the current week, weeks with no matches included. When the look-back query reads more than 5,000 candidate " +
 	"CVEs, the block has partial true and no counts.\n\n" +
 	"Each dry-run query has a 10-second limit; a dry-run that runs past it answers 503 with problem type " +
-	"urn:cvert:error:dry_run_time_limit. At most 2 dry-runs, of saved and unsaved rules together, run at once " +
-	"on a server; a dry-run that finds none free answers 503 with Retry-After: 1."
+	"urn:cvert:error:dry_run_time_limit: narrow the rule or the look-back. At most 2 dry-runs, of saved and unsaved rules " +
+	"together, run at once on a server; a dry-run that finds none free answers 503 with problem type " +
+	"urn:cvert:error:dry_run_busy and Retry-After: 1: retry after that many seconds."
 
 type specDryRunUnsavedAlertRuleInput struct {
 	OrgID string         `path:"org_id" format:"uuid" doc:"Organization ID"`
@@ -904,7 +905,9 @@ func registerAlertRulesSpecOps(api huma.API) {
 		Method:      http.MethodGet,
 		Path:        "/orgs/{org_id}/alert-rules",
 		Summary:     "List alert rules",
-		Tags:        []string{"Alert Rules"},
+		Description: "Newest first by creation, 20 rules per page (a fixed size); pass next_cursor as cursor for the next page. " +
+			"A query string that does not parse (a semicolon separator, a bad percent escape) answers 400.",
+		Tags: []string{"Alert Rules"},
 	}, noopHandler[specListAlertRulesInput, specListAlertRulesOutput]())
 
 	huma.Register(api, huma.Operation{
@@ -995,11 +998,11 @@ type specListAlertEventsInput struct {
 	OrgID          string `path:"org_id" format:"uuid" doc:"Organization ID"`
 	RuleID         string `query:"rule_id" doc:"Filter by rule ID"`
 	CveID          string `query:"cve_id" doc:"Filter by CVE ID"`
-	LastMatchState string `query:"last_match_state" doc:"Filter by last match state"`
-	Since          string `query:"since" doc:"Filter events since timestamp (RFC3339)"`
-	Cursor         string `query:"cursor" doc:"Pagination cursor for the default, descending order: the next_cursor of the previous page."`
+	LastMatchState string `query:"last_match_state" enum:"true,false" doc:"true: only open events; false: only resolved ones. Any other value, an empty one or a repeated parameter answers 400. In the feed, a poller that must see resolves does not set it."`
+	Since          string `query:"since" doc:"RFC3339 time: only events whose last fire (last_fired_at) is at or after it. A resolve does not change last_fired_at, so in the feed since can hide a recent resolve of an event that last fired before it."`
+	Cursor         string `query:"cursor" doc:"Pagination cursor for the default, descending order: the next_cursor of the previous page. An empty value is treated as absent. Only a non-empty value the server cannot decode answers 400 with problem type urn:cvert:error:invalid_cursor."`
 	Order          string `query:"order" enum:"desc,asc" default:"desc" doc:"desc (default): newest first by first fire, paged with cursor. asc: feed order, for polling, paged with after."`
-	After          string `query:"after" doc:"With order=asc: the next_cursor of the previous response. Omit to start from the oldest event."`
+	After          string `query:"after" doc:"With order=asc: the next_cursor of the previous response, kept with the same filters. Omit it, or send it empty, to start from the beginning of the feed. Only a non-empty value the server cannot decode, or one of another cursor format version, answers 400 with problem type urn:cvert:error:invalid_cursor: the stored position is unusable, so start again without after and reconcile by event id."`
 	Limit          int    `query:"limit" minimum:"1" maximum:"1000" default:"100" doc:"Events per page; at most 100 with expand=rule."`
 	Expand         string `query:"expand" doc:"Comma-separated context to embed in each event, read in the same query: cve (severity, CVSS, KEV, EPSS, status) and rule (name and the watchlist items that match the CVE). Example: cve,rule."`
 }
@@ -1016,11 +1019,28 @@ func registerAlertEventsSpecOps(api huma.API) {
 		Method:      http.MethodGet,
 		Path:        "/orgs/{org_id}/alert-events",
 		Summary:     "List alert events",
-		Description: "With order=asc the list is a feed for pollers: store next_cursor, which is present once a position exists, and pass it as after on the next poll. " +
-			"Each change to an event (its first fire, a reopen, a resolve, or a move to a new CVE ID when an advisory is renamed) gives it a new position, " +
-			"and a poller sees each change exactly once, with no overlap between polls. Each entry shows the event's current state: last_match_state " +
-			"says whether it is open, times_fired counts fires, and changes not yet read collapse into one entry. Filters apply to that state. " +
-			"A page shorter than limit means the poller has caught up. With expand=rule, limit is at most 100.",
+		Description: "With order=asc the list is a feed that synchronises each event's current state; it is not a history of transitions. " +
+			"Each event has one entry. Each change to it (its first fire, a reopen, a resolve, or a move to a new CVE ID when an advisory is renamed) " +
+			"moves that entry to a new position, so the changes made between two polls arrive as one entry showing the state now: " +
+			"open, resolved and reopened again between polls arrives as one open entry. last_match_state says whether the event is open, " +
+			"times_fired counts its fires.\n\n" +
+			"To poll: pass the previous response's next_cursor as after. Upsert each entry by id, and commit the effects of a page before " +
+			"storing its next_cursor, so that a crash does not skip a page. Resuming from the older cursor runs a new query: some events " +
+			"can arrive again (the upsert by id absorbs them), and the page can differ from the one before the crash, because events " +
+			"changed and moved later in the feed, or were deleted by retention, in between. A page shorter than limit means the poller " +
+			"has caught up; keep the cursor for the next run. next_cursor is absent only when the request had no after (or an empty one) " +
+			"and the page is empty (no events yet, or none that match the filters); poll again without after.\n\n" +
+			"Filters apply to each event's current state. An entry whose current state a filter excludes is skipped when the cursor " +
+			"advances past it; an empty filtered page returns the cursor it was given. The same event id comes back if the event later " +
+			"changes to a state the filter admits. So a poller filtered on last_match_state=true does not see resolves, and a poller that " +
+			"must see them does not filter on state. The filters are part of a polling subscription: do not change them between polls that " +
+			"use one stored cursor. since compares the last fire, which a resolve does not move, so since with after can hide a recent " +
+			"resolve of an older fire.\n\n" +
+			"Retention deletes events, open or resolved, whose last fire is older than the org's alert-event retention period, and a " +
+			"deletion has no feed entry, however short the poller's absence. A consumer that keeps a complete local copy reconciles " +
+			"periodically (reads again without after, matching events by id) instead of trusting its cursor alone.\n\n" +
+			"expand fields describe the rule and the CVE as they are now, not as they were when the event fired. With expand=rule, " +
+			"limit is at most 100. A query string that does not parse (a semicolon separator, a bad percent escape) answers 400.",
 		Tags: []string{"Alert Events"},
 	}, noopHandler[specListAlertEventsInput, specListAlertEventsOutput]())
 }

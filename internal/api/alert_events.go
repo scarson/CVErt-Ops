@@ -138,6 +138,11 @@ type alertEventFeedCursor struct {
 // cursors instead of misreading them.
 const alertEventFeedCursorVersion = 1
 
+// problemTypeInvalidCursor marks a 400 for an after or cursor value the server cannot
+// decode, including one of another cursor format version. The stored position is
+// unusable: a poller starts again without after and reconciles what it holds by event id.
+const problemTypeInvalidCursor = "urn:cvert:error:invalid_cursor"
+
 const (
 	defaultAlertEventLimit = 100
 	maxAlertEventLimit     = 1000
@@ -146,13 +151,19 @@ const (
 	maxExpandedRuleLimit = 100
 )
 
-// decodeAlertEventFeedCursor parses an ?after= value.
+// decodeAlertEventFeedCursor parses an ?after= value. It decodes alertEventFeedCursor's
+// members into pointers, so a cursor that lacks the position, or gives it as null, is
+// refused instead of read as position 0, which would skip every negative position
+// (events that existed when feed positions were introduced).
 func decodeAlertEventFeedCursor(s string) (int64, bool) {
-	var cur alertEventFeedCursor
-	if err := decodePageCursor(s, &cur); err != nil || cur.V != alertEventFeedCursorVersion {
+	var cur struct {
+		V   *int   `json:"v"`
+		Seq *int64 `json:"s"`
+	}
+	if err := decodePageCursor(s, &cur); err != nil || cur.V == nil || *cur.V != alertEventFeedCursorVersion || cur.Seq == nil {
 		return 0, false
 	}
-	return cur.Seq, true
+	return *cur.Seq, true
 }
 
 func encodeAlertEventFeedCursor(seq int64) string {
@@ -163,8 +174,10 @@ func encodeAlertEventFeedCursor(seq int64) string {
 // Optional filters: ?rule_id=, ?cve_id=, ?last_match_state=, ?since=.
 // ?since= keeps events whose most recent fire is at or after the given time.
 // The default order is (first_fired_at DESC, id DESC), paged with ?cursor=.
-// ?order=asc lists in feed order from ?after=, and next_cursor is always the
-// position to resume from, so a poller sees each fire exactly once.
+// ?order=asc lists in feed order from ?after=. Each change moves an event to a new
+// position, so a poller sees each event's current state; changes it has not read yet
+// arrive as one entry. next_cursor is the position to resume from, absent only on a
+// page without ?after= that has no entries.
 func (srv *Server) listAlertEventsHandler(w http.ResponseWriter, r *http.Request) {
 	orgID, ok := r.Context().Value(ctxOrgID).(uuid.UUID)
 	if !ok {
@@ -209,7 +222,7 @@ func (srv *Server) listAlertEventsHandler(w http.ResponseWriter, r *http.Request
 		if s := query.Get("after"); s != "" {
 			after, ok := decodeAlertEventFeedCursor(s)
 			if !ok {
-				writeProblem(w, http.StatusBadRequest, "invalid after")
+				writeProblemTyped(w, http.StatusBadRequest, problemTypeInvalidCursor, "invalid after")
 				return
 			}
 			p.AfterSeq = &after
@@ -230,8 +243,14 @@ func (srv *Server) listAlertEventsHandler(w http.ResponseWriter, r *http.Request
 	if s := r.URL.Query().Get("cve_id"); s != "" {
 		p.CveID = &s
 	}
-	if s := r.URL.Query().Get("last_match_state"); s != "" {
-		v := s == "true"
+	// last_match_state is given once, as true or false: an empty or repeated value is
+	// refused rather than read as no filter.
+	if vals, present := query["last_match_state"]; present {
+		if len(vals) != 1 || (vals[0] != "true" && vals[0] != "false") {
+			writeProblem(w, http.StatusBadRequest, "invalid last_match_state (true or false)")
+			return
+		}
+		v := vals[0] == "true"
 		p.LastMatchState = &v
 	}
 	if s := r.URL.Query().Get("since"); s != "" {
@@ -245,17 +264,17 @@ func (srv *Server) listAlertEventsHandler(w http.ResponseWriter, r *http.Request
 	if c := r.URL.Query().Get("cursor"); c != "" {
 		var cur alertEventCursor
 		if err := decodePageCursor(c, &cur); err != nil {
-			writeProblem(w, http.StatusBadRequest, "invalid cursor")
+			writeProblemTyped(w, http.StatusBadRequest, problemTypeInvalidCursor, "invalid cursor")
 			return
 		}
 		t, err := time.Parse(time.RFC3339Nano, cur.T)
 		if err != nil {
-			writeProblem(w, http.StatusBadRequest, "invalid cursor")
+			writeProblemTyped(w, http.StatusBadRequest, problemTypeInvalidCursor, "invalid cursor")
 			return
 		}
 		id, err := uuid.Parse(cur.ID)
 		if err != nil {
-			writeProblem(w, http.StatusBadRequest, "invalid cursor")
+			writeProblemTyped(w, http.StatusBadRequest, problemTypeInvalidCursor, "invalid cursor")
 			return
 		}
 		p.AfterTime = &t

@@ -287,7 +287,8 @@ func TestDryRun_RouteOrder(t *testing.T) {
 }
 
 // TestDryRun_ConcurrencyLimit checks that both dry-run endpoints answer 503 with
-// Retry-After when every dry-run slot is taken, and run once one is free.
+// Retry-After and problem type dry_run_busy when every dry-run slot is taken, and
+// run once one is free.
 func TestDryRun_ConcurrencyLimit(t *testing.T) {
 	t.Parallel()
 	f := newDryRunFixture(t)
@@ -325,10 +326,13 @@ func TestDryRun_ConcurrencyLimit(t *testing.T) {
 				name, status, header.Get("Retry-After"), raw)
 		}
 		var problem struct {
+			Type   string `json:"type"`
 			Detail string `json:"detail"`
 		}
-		if err := json.Unmarshal(raw, &problem); err != nil || !strings.Contains(problem.Detail, "dry-run slots") {
-			t.Errorf("%s with every slot taken: problem %s, want a detail naming the dry-run slots", name, raw)
+		if err := json.Unmarshal(raw, &problem); err != nil || !strings.Contains(problem.Detail, "dry-run slots") ||
+			problem.Type != problemTypeDryRunBusy {
+			t.Errorf("%s with every slot taken: problem %s, want type %s and a detail naming the dry-run slots",
+				name, raw, problemTypeDryRunBusy)
 		}
 	}
 

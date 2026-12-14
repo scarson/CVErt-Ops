@@ -116,6 +116,8 @@ func TestAlertEvents_FeedParameterValidation(t *testing.T) {
 		"?expand=rule&limit=101", // expand=rule pages are capped at 100
 		"?order=asc&expand=cve,rule&limit=101",
 		"?order=asc&limit=abc",
+		"?order=asc&last_match_state=open", // only true or false
+		"?order=asc&last_match_state=",
 	} {
 		if status, body := f.list(t, q); status != http.StatusBadRequest {
 			t.Errorf("%s: status = %d, want 400 (body %s)", q, status, body)
@@ -126,7 +128,8 @@ func TestAlertEvents_FeedParameterValidation(t *testing.T) {
 		"?order=asc&after=" + encodeAlertEventFeedCursor(-3), // history positions are negative
 		"?expand=rule&limit=100", "?expand=cve&limit=1000",
 		"?order=asc&rule_id=" + f.ruleID.String() + "&cve_id=" + expandCVEID,
-		"?order=asc&last_match_state=true", "?order=asc&since=2026-01-01T00:00:00Z",
+		"?order=asc&last_match_state=true", "?order=asc&last_match_state=false", "?last_match_state=false",
+		"?order=asc&since=2026-01-01T00:00:00Z",
 	} {
 		if status, body := f.list(t, q); status != http.StatusOK {
 			t.Errorf("%s: status = %d, want 200 (body %s)", q, status, body)

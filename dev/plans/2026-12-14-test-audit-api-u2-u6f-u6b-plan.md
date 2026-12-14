@@ -112,7 +112,7 @@ notes and commit messages.
 |---|---|---|---|
 | 1 — API-U2: `TestSmokeHealthz` on `NewTestDB`, feeds non-writers in parallel | ✅ Shipped | `467898e5`, `512be102` | PR #347 https://github.com/scarson/CVErt-Ops/pull/347 merged at `ac04f2da`; Astra PR review turn 5: ready |
 | 2 — API-U6f: middleware assertions | ✅ Shipped | `52eb7ef6`, `11e4d7a7` | PR #468 https://github.com/scarson/CVErt-Ops/pull/468 merged at `07292c55`; CI passed every job on head `197063bd`; Astra turn 28: ready |
-| 3 — API-U6b: smoke assertions | 🚧 In progress | `e7d3f3ea` | branch `claude/test-audit-api-u6b`; the null-byte task was dropped (Deviations); +2 cases after the rename map; 3 breaks red |
+| 3 — API-U6b: smoke assertions | 🚧 PR open | `e7d3f3ea`, `9853b239` | PR #478 https://github.com/scarson/CVErt-Ops/pull/478; the null-byte task was dropped (Deviations); +2 cases after the rename map; 3 breaks red |
 
 ### Deviations
 - Task 1.1: the reference before-run is a rerun on the fast-forwarded branch base `23e5558c`, not the 07:21 UTC run (see the note in Task 1.1).
@@ -137,14 +137,15 @@ notes and commit messages.
 - Phase 3, as executed on `07292c55`:
   - **Task 3.2's null-byte half was dropped** (orchestrator, option (b)). Its run found the product defect in Discoveries, so `TestNullByte_CVEEndpoint` stays exactly as on `dev`, and its stronger version follows the product fix. Only `TestPathTraversal_CVEEndpoint` moved to the new fixture. Its break is `api-u6b-break-traversal-2`, rerun on the final code.
   - Task 3.2 Step 1: the fixture is a helper type, `cveEndpointFixture`, rather than code in each parent test. It sends the token as a `Cookie` header, because `requestCookie` is not visible from `package api_test` and gosec G124 refuses an `http.Cookie` literal.
-  - Task 3.3 Step 3: the old name remains only in the dated audit inventory (`inventory-internal-api.md:235,246`), which records the finding as it stood.
-  - Line numbers on `07292c55`: `r.Use(middleware.Recoverer)` is at `server.go:284`. The orchestrator approved the temporary edit after PR #463 merged.
+  - Task 3.3 Step 3: no executable reference to the old name remains. It still appears in this plan, in the dated implementation log, and in the dated audit inventory (`inventory-internal-api.md:235,246`), which records the finding as it stood.
+  - After the PR review (Astra turn 30), `TestMiddleware_RequestID_404` and the CVE-endpoint fixture no longer follow redirects (`noRedirectClient`), at `9853b239`. A regression that redirected either request elsewhere could otherwise have passed on the redirect target's answer.
+  - Line numbers on `07292c55`: `r.Use(middleware.Recoverer)` is at `server.go:289` (Astra turn 30). The before-run log records HEAD `6fbc8476`, the plan-only claim commit on top of `07292c55`. The orchestrator approved the temporary edit after PR #463 merged.
 - Plan review: independent cross-model rounds by the session's Astra collaborator (`codex-collab` session `cvert-testaudit-api`), not `plan-review-cycle`. The campaign rules forbid starting Claude subagents (`CAMPAIGN.md` section 11, "No further Claude agents"), and the orchestrator assigned the review to Astra. Round 1 (turn 3, API-U2 alone): eight findings, applied. Round 2 (turn 4, all three units): Phase 1 ready after one fix; Phases 2-3 revised (transitive test selection, positive-control identity, exact log assertion, a recoverer test through chi's request log entry, the malformed-input contract fixed before running, sequential phases).
 
 ### Discoveries
 - **Product defect, Task 3.2 (reported to the orchestrator 2026-12-14 ~20:55 UTC).** The orchestrator chose to ship U6b without the null-byte change: `TestNullByte_CVEEndpoint` stays exactly as on `dev`. It recorded both issues for Sam at the top of `dev/test-suite-audits/2026-12-14/DECISIONS.md`. Sam approved the product fix at about 21:00 UTC, which another session is making: strip `errors[]` from 5xx responses, log the text, and refuse a null byte in a path or query with 400. This session strengthens `TestNullByte_CVEEndpoint` after that PR merges.
   - The request: `GET /api/v1/cves/CVE-2021-44228%00injected`, authenticated, on a database that stores CVE-2021-44228 (run `api-u6b-cve-green`, base `07292c55`).
-  - The answer: **500**, body `{"title":"Internal Server Error","status":500,"detail":"unexpected error occurred","errors":[{"message":"get cve detail: ERROR: invalid byte sequence for encoding \"UTF8\": 0x00 (SQLSTATE 22021)"}]}`.
+  - The answer: **500**, body (its `$schema` field omitted here) `{"title":"Internal Server Error","status":500,"detail":"unexpected error occurred","errors":[{"message":"get cve detail: ERROR: invalid byte sequence for encoding \"UTF8\": 0x00 (SQLSTATE 22021)"}]}`.
   - The contract decided before the run: 404, the problem "CVE not found".
   - Two observations:
     - `getCVEHandler` (`internal/api/cves.go:531-541`) passes the ID to PostgreSQL unchecked, and the `\x00` error becomes a 500;
@@ -358,7 +359,7 @@ Added by the orchestrator on 2026-12-14. The fixture (`internal/api/scim_audit_t
 
 ## Phase 3 — API-U6b: smoke assertions
 
-**Execution Status:** 🚧 IN PROGRESS — claimed 2026-12-14T20:49Z (branch `claude/test-audit-api-u6b`, base `origin/dev` `07292c55`, the merge of Phase 2's PR #468, which contains PR #463). Tasks 3.0, 3.1, 3.2 (traversal only) and 3.3 committed at `e7d3f3ea`, with race and lint; PR next. The null-byte half of Task 3.2 was dropped (Deviations, Discoveries).
+**Execution Status:** 🚧 IN PROGRESS — claimed 2026-12-14T20:49Z (branch `claude/test-audit-api-u6b`, base `origin/dev` `07292c55`, the merge of Phase 2's PR #468, which contains PR #463). Tasks 3.0, 3.1, 3.2 (traversal only) and 3.3 were committed at `e7d3f3ea`, and the no-redirect fix from the PR review at `9853b239`, with race and lint. PR #478 (https://github.com/scarson/CVErt-Ops/pull/478) is open. The null-byte half of Task 3.2 was dropped (Deviations, Discoveries).
 
 Starts after Phase 2's PR has merged. Branch `claude/test-audit-api-u6b`, cut from `origin/dev` then; its first commit records Phase 2's merge. Files: `internal/api/smoke_test.go`, `internal/api/server_test.go`.
 
@@ -413,7 +414,7 @@ Current behaviour: a nil-store, unauthenticated server. The tests reject only 20
   - Record the request, status and body in this plan's Discoveries, and report it to the orchestrator as a product defect (`CAMPAIGN.md` section 9).
   - Do not change the assertion to what the code does, and do not open a PR with a failing test. The orchestrator decides whether the defect fix comes first.
 - [x] **Step 5 (break tests)**, one per test, each restored with the Edit tool:
-  - Null byte: temporarily request `/api/v1/cves/CVE-2021-44228` in the null-byte step. Expected: that step fails (200 with the record).
+  - Null byte: **dropped** with the null-byte half of Task 3.2 (Deviations); not run. Planned: temporarily request `/api/v1/cves/CVE-2021-44228` in the null-byte step. Expected: that step fails (200 with the record).
   - Traversal: temporarily request `/api/v1/cves/CVE-2021-44228` in the traversal step. Expected: that step fails.
 
 ### Task 3.3: The recoverer, tested for real, and the discover test named for what it does

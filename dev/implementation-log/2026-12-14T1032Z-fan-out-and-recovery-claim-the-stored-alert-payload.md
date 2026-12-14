@@ -17,7 +17,7 @@
 
 - **The mock dispatcher fails loudly without a lookup.** `Fanout` panics with a message naming `newMockDispatcher` when the lookup is nil; a lookup error is reported with `t.Errorf`. A mock built with `&mockDispatcher{}` therefore cannot silently record nothing.
 - **Aged fixtures use one fixed time** (2026-01-01 UTC) for `first_fired_at` and `last_fired_at`, and the store scan uses the database's `now()`, read in its own statement, as the bound. No assertion compares clocks across transactions.
-- **`TestFanout_SendsStoredPayload` keeps every field check of the test it replaces.** It ingests the CVE through the merge pipeline and the EPSS adapter (a copy of `internal/alert`'s `applyEPSSScore`, since `internal/testutil` is out of scope), so the stored payload has every field, then changes the CVE through `ingestCVE` and checks the delivered entry holds the fire-time values verbatim.
+- **`TestFanout_SendsStoredPayload` keeps every field check of the test it replaces, but narrows what they cover.** It ingests the CVE through the merge pipeline and the EPSS adapter (a copy of `internal/alert`'s `applyEPSSScore`, since `internal/testutil` is out of scope), so the stored payload has every field, then changes the CVE through `ingestCVE` and checks the delivered entry holds the fire-time values verbatim. The commit body's "Narrowed: none" is wrong: `TestFanout_BuildSnapshot_FullCVEData` was the only test that sent a fully populated CVE through `Dispatcher.buildSnapshot`, which `FanoutResolution` still uses, and the rewritten test no longer reaches `buildSnapshot`. The follow-up commit adds `TestFanoutResolution_FullCVESnapshot` (`internal/notify/resolution_test.go`), which restores that coverage through resolution fan-out.
 
 ## Gotchas discovered
 

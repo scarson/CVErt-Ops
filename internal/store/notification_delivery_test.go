@@ -2368,8 +2368,8 @@ func TestOrphanedAlertEvents_SkipsSupersededEvent(t *testing.T) {
 }
 
 // TestOrphanedAlertEvents_SkipsSuspendedOrg checks that recovery leaves a suspended
-// org's events alone: its deliveries are held pending, and re-fanning an event into a
-// held open batch on every recovery pass would append it again each time.
+// org's events out of its scan: the fan-out claim refuses a suspended org, so recovery
+// leaves the payload owed until the org is unsuspended, and then returns the event.
 func TestOrphanedAlertEvents_SkipsSuspendedOrg(t *testing.T) {
 	t.Parallel()
 	s := testutil.NewTestDB(t)

@@ -166,6 +166,17 @@ func TestFanout_Debounce_AppendsToExistingRow(t *testing.T) {
 		t.Fatalf("after first Fanout: pending rows = %d, want 1", count)
 	}
 
+	// Fix the open batch's window to past values that are not a 5s window, so the
+	// assertions below show that the append wrote both.
+	pastWindow := time.Date(2026, time.January, 1, 0, 0, 0, 0, time.UTC)
+	if res, err := s.DB().ExecContext(ctx,
+		`UPDATE notification_deliveries SET send_after = $1, updated_at = $1
+		 WHERE rule_id=$2 AND channel_id=$3 AND status='pending'`, pastWindow, rule.ID, chanID); err != nil {
+		t.Fatalf("fix the batch window: %v", err)
+	} else if n, _ := res.RowsAffected(); n != 1 {
+		t.Fatalf("fixed the window of %d batches, want 1", n)
+	}
+
 	// Second Fanout for the same rule+channel: must debounce (append to existing row).
 	if err := d.Fanout(ctx, org.ID, secondEvent); err != nil {
 		t.Fatalf("Fanout (second): %v", err)
@@ -183,12 +194,16 @@ func TestFanout_Debounce_AppendsToExistingRow(t *testing.T) {
 	// The append restarted the debounce window: one upsert statement sets send_after to its
 	// transaction's now() plus the 5s debounce and updated_at to the same now().
 	var deliveryID uuid.UUID
-	var windowIsDebounce bool
+	var windowIsDebounce, updatedAtWritten bool
 	if err := s.DB().QueryRowContext(ctx,
-		`SELECT id, send_after - updated_at = interval '5 seconds' FROM notification_deliveries
+		`SELECT id, send_after - updated_at = interval '5 seconds', updated_at <> $3
+		 FROM notification_deliveries
 		 WHERE rule_id=$1 AND channel_id=$2 AND status='pending'`,
-		rule.ID, chanID).Scan(&deliveryID, &windowIsDebounce); err != nil {
+		rule.ID, chanID, pastWindow).Scan(&deliveryID, &windowIsDebounce, &updatedAtWritten); err != nil {
 		t.Fatalf("read debounce window: %v", err)
+	}
+	if !updatedAtWritten {
+		t.Errorf("updated_at is still the fixed past value: the append did not write it")
 	}
 	if !windowIsDebounce {
 		t.Errorf("send_after - updated_at is not the 5s debounce window")

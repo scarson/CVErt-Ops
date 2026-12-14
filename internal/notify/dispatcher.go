@@ -54,7 +54,8 @@ func NewDispatcher(st *store.Store, debounceSeconds int) *Dispatcher {
 // the fire commits. It claims the payload and writes one debounced delivery per channel
 // in one transaction (store.FanOutAlertEvent). It writes nothing when the payload was
 // already claimed or retired, or the org is suspended, which leaves the payload for
-// after unsuspend. It does not require the event to be open, so a resolve committed
+// after unsuspend. A deleted, draft or disabled rule, or one with no bound channel,
+// has no recipient: the claim retires the payload with no delivery. It does not require the event to be open, so a resolve committed
 // between the fire and this call does not stop the fire's alert. If any channel's write
 // fails, no channel gets a delivery, the payload stays on the event for recovery, and
 // Fanout returns the error.

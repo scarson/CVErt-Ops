@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strconv"
 	"strings"
 	"testing"
@@ -128,6 +129,74 @@ func TestFanoutResolution_CarriesCurrentScore(t *testing.T) {
 	items := pendingResolutionItems(t, s, ctx, rule.ID, chanID)
 	if len(items) != 1 || items[0].CVSSV3Score == nil || *items[0].CVSSV3Score != 4.3 {
 		t.Errorf("payload = %+v, want one item with cvss_v3_score 4.3", items)
+	}
+}
+
+// TestFanoutResolution_FullCVESnapshot sends a resolution for a CVE with every snapshot
+// field set: the entry carries each of the CVE row's values, read by the dispatcher's
+// snapshot builder. The three scores are distinct, so a builder that passes one in
+// another's place fails. Characterization: it describes the builder as it is.
+func TestFanoutResolution_FullCVESnapshot(t *testing.T) {
+	t.Parallel()
+	s := testutil.NewTestDB(t)
+	ctx := context.Background()
+	org := s.MustCreateOrg(t, ctx, "ResolutionFullOrg")
+	rule := mustCreateAlertRule(t, s, ctx, org.ID, "ResolutionFullRule")
+	chanID, _ := mustCreateNotificationChannel(t, s, ctx, org.ID, "ResolutionFullChan")
+	if err := s.BindChannelToRule(ctx, rule.ID, chanID, org.ID); err != nil {
+		t.Fatalf("BindChannelToRule: %v", err)
+	}
+
+	// The merge pipeline writes every field but the EPSS score, which the EPSS adapter writes.
+	const cveID = "CVE-2025-7012"
+	severity, description := "HIGH", "Heap overflow in the resolution snapshot component"
+	cvssV3, cvssV4, yes := 9.1, 7.3, true
+	const epssScore = 0.42
+	if err := merge.Ingest(ctx, s.Store, feed.CanonicalPatch{
+		CVEID:              cveID,
+		Status:             "Analyzed",
+		Severity:           &severity,
+		DescriptionPrimary: &description,
+		CVSSv3Score:        &cvssV3,
+		CVSSv4Score:        &cvssV4,
+		ExploitAvailable:   &yes,
+		InCISAKEV:          &yes,
+	}, "nvd"); err != nil {
+		t.Fatalf("merge.Ingest(%s): %v", cveID, err)
+	}
+	applyEPSSScore(t, s, ctx, cveID, epssScore)
+
+	if err := notify.NewDispatcher(s.Store, 300).FanoutResolution(ctx, org.ID, rule.ID, cveID); err != nil {
+		t.Fatalf("FanoutResolution: %v", err)
+	}
+
+	var raw []byte
+	if err := s.DB().QueryRowContext(ctx,
+		`SELECT payload FROM notification_deliveries
+		 WHERE rule_id = $1 AND channel_id = $2 AND kind = 'resolution' AND status = 'pending'`,
+		rule.ID, chanID).Scan(&raw); err != nil {
+		t.Fatalf("scan resolution delivery: %v", err)
+	}
+	var items []map[string]any
+	if err := json.Unmarshal(raw, &items); err != nil {
+		t.Fatalf("unmarshal resolution payload %s: %v", raw, err)
+	}
+	if len(items) != 1 {
+		t.Fatalf("payload items = %d, want 1: %s", len(items), raw)
+	}
+	want := map[string]any{
+		"cve_id":              cveID,
+		"severity":            severity,
+		"cvss_v3_score":       cvssV3,
+		"cvss_v4_score":       cvssV4,
+		"epss_score":          epssScore,
+		"description_primary": description,
+		"exploit_available":   true,
+		"in_cisa_kev":         true,
+		"reason":              "CVE no longer matches this rule's conditions",
+	}
+	if !reflect.DeepEqual(items[0], want) {
+		t.Errorf("resolution entry = %v, want %v", items[0], want)
 	}
 }
 

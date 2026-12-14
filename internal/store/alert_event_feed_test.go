@@ -97,24 +97,35 @@ func mustCommit(t *testing.T, tx *sql.Tx) {
 }
 
 // waitForFeedLockWaiters returns once at least n sessions in this database are waiting
-// for org's feed lock, or fails after 30 seconds.
-func waitForFeedLockWaiters(t *testing.T, db *sql.DB, org uuid.UUID, n int) {
+// for org's feed lock, or fails after 30 seconds. It reads pg_locks through the
+// application role's pool: the tests' lock holders and writers use the superuser pool,
+// and when they take all of its connections a read through it would wait behind them.
+// The deadline also bounds each read.
+func waitForFeedLockWaiters(t *testing.T, s *testutil.TestDB, org uuid.UUID, n int) {
 	t.Helper()
-	for deadline := time.Now().Add(30 * time.Second); time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	for {
 		var waiting int
-		if err := db.QueryRowContext(context.Background(), `
+		if err := s.AppStore.DB().QueryRowContext(ctx, `
 			SELECT count(DISTINCT pid) FROM pg_locks
 			WHERE locktype = 'advisory' AND NOT granted
 			  AND database = (SELECT oid FROM pg_database WHERE datname = current_database())
 			  AND classid = 1178944836 AND objid = hashtext($1::uuid::text)::oid AND objsubid = 2`,
 			org).Scan(&waiting); err != nil {
+			if ctx.Err() != nil {
+				t.Fatalf("fewer than %d sessions waited for the feed lock of org %s within 30s", n, org)
+			}
 			t.Fatalf("read pg_locks: %v", err)
 		}
 		if waiting >= n {
 			return
 		}
+		if ctx.Err() != nil {
+			t.Fatalf("fewer than %d sessions waited for the feed lock of org %s within 30s", n, org)
+		}
+		time.Sleep(20 * time.Millisecond)
 	}
-	t.Fatalf("fewer than %d sessions waited for the feed lock of org %s", n, org)
 }
 
 // TestAlertEventFeed_WritersTakeFeedLock checks that RecordAlertEvent, inserting and
@@ -157,7 +168,7 @@ func TestAlertEventFeed_WritersTakeFeedLock(t *testing.T) {
 			changed, err := tc.write()
 			done <- result{changed, err}
 		}()
-		waitForFeedLockWaiters(t, s.DB(), org.ID, 1)
+		waitForFeedLockWaiters(t, s, org.ID, 1)
 		select {
 		case r := <-done:
 			t.Fatalf("%s returned (%v, %v) while the feed lock was held", tc.name, r.changed, r.err)
@@ -181,14 +192,23 @@ func TestAlertEventFeed_AppRoleCanDrawPositions(t *testing.T) {
 	org := s.MustCreateOrg(t, ctx, "FeedAppRoleOrg")
 	rule := mustCreateAlertRule(t, s, ctx, org.ID, "FeedAppRoleRule")
 
-	if id, err := s.AppStore.RecordAlertEvent(ctx, org.ID, rule.ID, "CVE-2024-82101", "h", false); err != nil || id == uuid.Nil {
+	const cve = "CVE-2024-82101"
+
+	id, err := s.AppStore.RecordAlertEvent(ctx, org.ID, rule.ID, cve, "h", false)
+	if err != nil || id == uuid.Nil {
 		t.Fatalf("AppStore.RecordAlertEvent: id %v, err %v", id, err)
 	}
-	if _, err := s.AppStore.ResolveAlertEvent(ctx, rule.ID, org.ID, "CVE-2024-82101"); err != nil {
+	if _, err := s.AppStore.ResolveAlertEvent(ctx, rule.ID, org.ID, cve); err != nil {
 		t.Fatalf("AppStore.ResolveAlertEvent: %v", err)
 	}
-	if id, err := s.AppStore.RecordAlertEvent(ctx, org.ID, rule.ID, "CVE-2024-82101", "h", false); err != nil || id == uuid.Nil {
-		t.Fatalf("AppStore.RecordAlertEvent (reopen): id %v, err %v", id, err)
+	if e := readAlertEventState(t, s, id); e.LastMatchState {
+		t.Fatalf("event after AppStore.ResolveAlertEvent = %+v, want it resolved", e)
+	}
+	if got, err := s.AppStore.RecordAlertEvent(ctx, org.ID, rule.ID, cve, "h", false); err != nil || got != id {
+		t.Fatalf("AppStore.RecordAlertEvent (reopen): id %v, err %v; want %v, nil", got, err, id)
+	}
+	if e := readAlertEventState(t, s, id); !e.LastMatchState || e.TimesFired != 2 {
+		t.Errorf("event after the reopen = %+v, want open with times_fired 2", e)
 	}
 }
 
@@ -252,7 +272,7 @@ func TestListAlertEvents_AscendingConcurrentWriters(t *testing.T) {
 		_, err := s.RecordAlertEvent(ctx, org.ID, rule.ID, "CVE-2024-80002", "h", false)
 		late <- err
 	}()
-	waitForFeedLockWaiters(t, s.DB(), org.ID, 1)
+	waitForFeedLockWaiters(t, s, org.ID, 1)
 
 	p := &feedPoller{t: t, s: s, org: org.ID, limit: 10}
 	if rows := p.poll(); len(rows) != 0 {

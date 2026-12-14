@@ -360,8 +360,9 @@ type RecordAlertEventParams struct {
 // Records that the rule matched the CVE at material_hash. A new key inserts an open event;
 // a resolved event at the key reopens, keeping first_fired_at, with last_fired_at set to
 // this statement's start; an open event is left unchanged and no row is returned. The id
-// is returned only when this statement inserted or reopened the event, so fan-out stays
-// exactly-once. DO UPDATE locks the conflicting row: if another transaction deletes it,
+// is returned only when this statement inserted or reopened the event, so of concurrent
+// callers exactly one receives it for each insert or reopen and is eligible to fan out.
+// DO UPDATE locks the conflicting row: if another transaction deletes it,
 // the statement waits and then inserts. A position is drawn on every call, and an
 // inserted or reopened event takes it, so a feed poller sees the fire. A new event keeps
 // the column defaults for its fire times. The caller holds the org's feed lock

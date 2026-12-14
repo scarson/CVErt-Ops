@@ -339,7 +339,7 @@ func (s *Store) UpdateAlertRuleRun(ctx context.Context, id uuid.UUID, status str
 }
 
 // RecordAlertEvent records that the rule matched the CVE at materialHash, in one statement.
-// Its result decides fan-out, so each fire is delivered once:
+// Its result decides whether the caller may fan out:
 //   - No event at the key: inserts an open event and returns its ID.
 //   - A resolved event at the key: reopens it and returns its ID. first_fired_at is kept;
 //     last_fired_at becomes the start of the recording statement, times_fired goes up by
@@ -352,8 +352,10 @@ func (s *Store) UpdateAlertRuleRun(ctx context.Context, id uuid.UUID, status str
 // The statement locks a conflicting event before it updates it. If another transaction,
 // such as retention, deletes that event meanwhile, the statement waits for it and then
 // inserts a new event, so the fire is not lost. Of concurrent callers for one key, exactly
-// one gets the ID for each insert or resolved-to-open transition; the others get
-// uuid.Nil.
+// one gets the ID for each insert or resolved-to-open transition, and only that caller is
+// eligible to fan out; the others get uuid.Nil. Fan-out runs after this transaction
+// commits, so recording the fire does not ensure its delivery: the evaluator logs a
+// fan-out failure and continues.
 // Worker path: uses bypass_rls since this is called from the alert evaluator.
 func (s *Store) RecordAlertEvent(ctx context.Context, orgID, ruleID uuid.UUID, cveID, materialHash string, suppressDelivery bool) (uuid.UUID, error) {
 	var id uuid.UUID

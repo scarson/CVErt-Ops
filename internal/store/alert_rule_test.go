@@ -502,7 +502,7 @@ func TestRecordAlertEvent_OneConcurrentCallerGetsID(t *testing.T) {
 		results[i], _ = startRecordMatch(t, ctx, s, release, org.ID, r.ID, cveID, "h", false)
 	}
 
-	waitForFeedLockWaiters(t, s.DB(), org.ID, 2)
+	waitForFeedLockWaiters(t, s, org.ID, 2)
 	mustCommit(t, holder)
 
 	var winners, losers int
@@ -633,13 +633,37 @@ func TestRecordAlertEvent_ReopenTimeIsRecordingStatementStart(t *testing.T) {
 	const cveID = "CVE-2024-8180"
 
 	id := mustSeedResolvedEvent(t, ctx, s, org.ID, r.ID, cveID, "h", false)
+	readReopenTimes := installReopenTimeProbe(t, ctx, s)
 
+	holder := mustBegin(t, s.DB())
+	mustExec(t, holder, lockFeedSQL, org.ID)
+
+	res, done := startRecordMatch(t, ctx, s, func() { _ = holder.Rollback() }, org.ID, r.ID, cveID, "h", false)
+
+	s.WaitForLockWait(t, ctx, "LockAlertEventFeed", done)
+	mustCommit(t, holder)
+
+	got := <-res
+	if got.err != nil || got.val != id {
+		t.Fatalf("recordMatch: id %v, err %v; want %v, nil", got.val, got.err, id)
+	}
+	if recorded := readReopenTimes(); len(recorded) != 1 || !recorded[0] {
+		t.Errorf("reopens recorded = %v, want one whose last_fired_at is the recording statement's start", recorded)
+	}
+}
+
+// installReopenTimeProbe adds a test trigger to alert_events that, for each update from
+// resolved to open, records whether the new last_fired_at equals statement_timestamp(),
+// the start of the statement making the update. It returns a function that reads the
+// recorded comparisons in the order they were made. The test's cleanup drops the trigger.
+func installReopenTimeProbe(t *testing.T, ctx context.Context, s *testutil.TestDB) func() []bool {
+	t.Helper()
 	for _, ddl := range []string{
-		`CREATE TABLE test_reopen_times (at_statement_start boolean NOT NULL)`,
+		`CREATE TABLE test_reopen_times (seq bigserial PRIMARY KEY, at_statement_start boolean NOT NULL)`,
 		`CREATE FUNCTION test_record_reopen_time() RETURNS trigger LANGUAGE plpgsql AS $$
 		BEGIN
 			IF OLD.last_match_state = false AND NEW.last_match_state = true THEN
-				INSERT INTO test_reopen_times VALUES (NEW.last_fired_at = statement_timestamp());
+				INSERT INTO test_reopen_times (at_statement_start) VALUES (NEW.last_fired_at = statement_timestamp());
 			END IF;
 			RETURN NEW;
 		END
@@ -662,37 +686,25 @@ func TestRecordAlertEvent_ReopenTimeIsRecordingStatementStart(t *testing.T) {
 			}
 		}
 	})
-
-	holder := mustBegin(t, s.DB())
-	mustExec(t, holder, lockFeedSQL, org.ID)
-
-	res, done := startRecordMatch(t, ctx, s, func() { _ = holder.Rollback() }, org.ID, r.ID, cveID, "h", false)
-
-	s.WaitForLockWait(t, ctx, "LockAlertEventFeed", done)
-	mustCommit(t, holder)
-
-	got := <-res
-	if got.err != nil || got.val != id {
-		t.Fatalf("recordMatch: id %v, err %v; want %v, nil", got.val, got.err, id)
-	}
-	rows, err := s.DB().QueryContext(ctx, `SELECT at_statement_start FROM test_reopen_times`)
-	if err != nil {
-		t.Fatalf("read reopen-time probe: %v", err)
-	}
-	defer rows.Close() //nolint:errcheck
-	var recorded []bool
-	for rows.Next() {
-		var atStart bool
-		if err := rows.Scan(&atStart); err != nil {
-			t.Fatalf("scan reopen-time probe: %v", err)
+	return func() []bool {
+		t.Helper()
+		rows, err := s.DB().QueryContext(ctx, `SELECT at_statement_start FROM test_reopen_times ORDER BY seq`)
+		if err != nil {
+			t.Fatalf("read reopen-time probe: %v", err)
 		}
-		recorded = append(recorded, atStart)
-	}
-	if err := rows.Err(); err != nil {
-		t.Fatalf("iterate reopen-time probe: %v", err)
-	}
-	if len(recorded) != 1 || !recorded[0] {
-		t.Errorf("reopens recorded = %v, want one whose last_fired_at is the recording statement's start", recorded)
+		defer rows.Close() //nolint:errcheck
+		var recorded []bool
+		for rows.Next() {
+			var atStart bool
+			if err := rows.Scan(&atStart); err != nil {
+				t.Fatalf("scan reopen-time probe: %v", err)
+			}
+			recorded = append(recorded, atStart)
+		}
+		if err := rows.Err(); err != nil {
+			t.Fatalf("iterate reopen-time probe: %v", err)
+		}
+		return recorded
 	}
 }
 

@@ -105,7 +105,7 @@ notes and commit messages.
      in the Deviations / Discoveries subsections below it — never above the table. -->
 
 **Plan review:** ⬜ NOT RUN
-**Overall:** Not started. Branch `claude/test-audit-store-helpers` cut from `origin/dev`.
+**Overall:** Not started. Branch `claude/test-audit-store-helpers` cut from `origin/dev`. Review round 1 (Astra turn 20): 2 blocking (two missing break tests; a delivery fixture that debounced) and 7 smaller findings, all applied in this revision; the membership helper now takes an existing user. Waits behind the FILE_COPY unit, which the orchestrator moved ahead of this one.
 
 The phase ships in one PR; its banner becomes ✅ SHIPPED, with the merge SHA, when the PR merges.
 
@@ -158,23 +158,29 @@ Do NOT: change or delete the package-local copies (`internal/store`, `internal/n
 
 | Helper | Moved from | Body |
 |---|---|---|
-| `MustIngest(t, ctx, patch feed.CanonicalPatch, source string)` | `internal/merge/range_data_integration_test.go:15` (`mustIngest`) | `merge.Ingest(ctx, tdb.Store, patch, source)`; fail with the CVE ID and source |
-| `MustCreateOrgMember(t, ctx, orgID uuid.UUID, email, role string) *generated.User` | `internal/store/scim_roles_test.go:50` (`mustCreateOrgMemberUser`, which returns the ID) | `MustCreateUser(t, ctx, email, email, "", 0)`, then `CreateOrgMember(ctx, orgID, u.ID, role)`; returns the user |
+| `MustIngest(t, ctx, patch feed.CanonicalPatch, source string)` | `internal/merge/range_data_integration_test.go:15` (`mustIngest`); also the patterns at `internal/store/check_test.go:32-37` (arguments in the other order) and `internal/store/fix_status_test.go:20-25` | `merge.Ingest(ctx, tdb.Store, patch, source)`; fail with the CVE ID, the source and `patch.SourceID` (fix_status's extra diagnostic, which tells one of a CVE's several advisories from another) |
+| `MustCreateOrgMember(t, ctx, orgID, userID uuid.UUID, role string)` | the 244 `CreateOrgMember` calls that check the error by hand (INFRA-8); `internal/store/scim_roles_test.go:50` (`mustCreateOrgMemberUser`) becomes `MustCreateUser` plus this | `CreateOrgMember(ctx, orgID, userID, role)`; fail with the org, the user and the role. Membership only: it takes an existing user, so the same-user fixtures (`internal/store/org_test.go:122-124`, `internal/store/org_member_removal_test.go:117-130`) and the api login helper, which needs a password user (`internal/api/apikeys_test.go:670-679`), can use it |
 | `MustCreateAlertRule(t, ctx, orgID uuid.UUID, name string) *store.AlertRuleRow` | `internal/store/alert_rule_test.go:21` and `internal/notify/testhelpers_test.go:17` (byte-identical) | `CreateAlertRule` with logic `and`, one `severity eq critical` condition, status `draft` |
-| `SetOrgSuspended(t, ctx, orgID uuid.UUID, suspended bool)` | `internal/store/alert_event_suspension_test.go:19` | `AdminPatchOrg(ctx, orgID, store.AdminPatchOrgParams{Suspend: &suspended})` (the production path; INFRA-7: notify's copy writes `suspended_at` with raw SQL) |
+| `SetOrgSuspended(t, ctx, orgID uuid.UUID, suspended bool)` | `internal/store/alert_event_suspension_test.go:19`; raw-SQL copies at `internal/notify/org_suspension_test.go:23` and `internal/alert/org_suspension_test.go:27-36` | `AdminPatchOrg(ctx, orgID, store.AdminPatchOrgParams{Suspend: &suspended})` (the production path, which keeps an existing suspension timestamp and skips deleted orgs, `internal/store/admin_org.go:106-120`; INFRA-7) |
 | `CountPendingDeliveries(t, ctx, ruleID, channelID uuid.UUID) int` | `internal/store/notification_delivery_test.go:39` and `internal/notify/dispatcher_test.go:16` (byte-identical) | `SELECT COUNT(*) FROM notification_deliveries WHERE rule_id=$1 AND channel_id=$2 AND status='pending'` through `tdb.DB()` |
 | `ReadEncryptionSentinel(t, ctx) []byte` | `internal/store/encryption_sentinel_test.go:28` and `cmd/cvert-ops/rotate_test.go:119` | `SELECT value FROM system_settings WHERE key = $1` with `store.EncryptionSentinelSetting`, through `tdb.Pool()` |
 
-Before moving each body, read every copy and record a difference between copies in Discoveries; the move keeps the store-package copy's behaviour unless a difference shows that copy is wrong.
+Before moving each body, read every copy and record a difference between copies in Discoveries; the move keeps the store-package copy's behaviour unless a difference shows that copy is wrong. Failure messages take the `setup:` prefix of `must.go`'s existing helpers.
 
-**Step 2 — tests (red: BUILD_FAIL, then green).** One test per helper, each `t.Parallel()` on its own `NewTestDB` (`MustIngest` on `GoldenPatch(t, "nvd", "CVE-2017-17461")`, the NVD record `TestGoldenPatch_NVDInParallelTest` uses):
-- `TestMustIngest_StoresTheCVE`: after `MustIngest`, `MustGetCVE` returns the CVE and `cve_sources` has one row for the source.
-- `TestMustCreateOrgMember_AddsUserWithRole`: the returned user's email is the given one, and the store reports the user's membership of the org with the given role (`GetOrgMemberRole` or the store method the copy's callers check with).
-- `TestMustCreateAlertRule_CreatesDraftRule`: the returned rule has the name, status `draft`, and reads back through `GetAlertRule(ctx, orgID, id)`.
-- `TestSetOrgSuspended_SuspendsAndUnsuspends`: suspend, then the org reads as suspended; unsuspend, then not (read through `GetOrgSuspendedForShare` or the store's org read the copy's tests use).
-- `TestCountPendingDeliveries_CountsOnlyPendingForRuleAndChannel`: with two pending deliveries for (rule, channel), one for another channel and one non-pending, the count is 2. Create the rows through the store's delivery methods, as `internal/store/notification_delivery_test.go` does; if that needs more than a page of setup, STOP and raise it: the test is then a copy of that file's setup, and the store-data session's own tests already cover the helper's query.
-- `TestReadEncryptionSentinel_ReadsTheStoredValue`: after the store writes the sentinel the way `encryption_sentinel_test.go` does, the helper returns the same bytes.
-No test covers a helper's failure path: each calls `t.Fatalf`, which needs a real failing `*testing.T`, and the failure line is the one each helper keeps unchanged from its copy. Do not fake a `testing.T` to cover it.
+**Step 1b — baseline**, before any test is written: every `internal/testutil` test except `TestRyuk_ReapsOrphanedContainers` (list with `go test -list '.*' ./internal/testutil`), label `infra-u7-before`.
+
+**Step 2 — tests (red: BUILD_FAIL, then green).** One test per helper, each `t.Parallel()` on its own `NewTestDB`. Every read-back that can return nil (`MustGetCVE`, `GetOrgMemberRole`, `GetAlertRule`, `GetOrgByID`) is checked non-nil before its fields are compared.
+- `TestMustIngest_StoresTheCVE`: `MustIngest` of `GoldenPatch(t, "nvd", "CVE-2017-17461")` with source `nvd`; `MustGetCVE` returns the CVE (non-nil), and `GetCVESources(ctx, cveID)` returns exactly one row whose source name is `nvd` and whose source ID is the patch's `SourceID`.
+- `TestMustCreateOrgMember_AddsMembershipWithRole`: an org and a `MustCreateUser` user; after `MustCreateOrgMember(..., "admin")`, `GetOrgMemberRole(ctx, orgID, userID)` is non-nil and `admin`.
+- `TestMustCreateAlertRule_CreatesDraftRule`: the returned rule reads back through `GetAlertRule(ctx, orgID, id)` (non-nil) with the name, status `draft`, logic `and`, and conditions that decode to exactly one `{"field":"severity","operator":"eq","value":"critical"}`.
+- `TestSetOrgSuspended_SuspendsAndUnsuspends`: suspend, then `GetOrgByID(ctx, orgID)` (non-nil) has `SuspendedAt.Valid`; unsuspend, then not (`internal/store/org.go:141-159`).
+- `TestCountPendingDeliveries_CountsOnlyPendingForRuleAndChannel`: rows built through the store's delivery methods, in this order, because two pending alert deliveries for one (rule, channel) debounce into one row (`internal/store/notification_delivery.go:29-56`):
+  1. an alert delivery for (rule R, channel C), then claimed with `ClaimUntilDeliveriesAttempted` (as `notification_delivery_test.go:97-108`, avoiding the clock race in `dev/testing-pitfalls.md`), so it is processing, not pending;
+  2. a pending alert and a pending resolution for (R, C), which batch separately (`notification_delivery.go:59-63`);
+  3. a pending delivery for (R, another channel), and one for (another rule, C).
+  The count for (R, C) is 2.
+- `TestReadEncryptionSentinel_ReadsTheStoredValue`: `AppStore.EnsureEncryptionSentinel(ctx, key, [32]byte{})` writes it; the expected bytes are read independently with `generated.New(tdb.DB()).GetSystemSetting(ctx, store.EncryptionSentinelSetting)`; the helper's result is `bytes.Equal` to them (the ciphertext's nonce is random, so it cannot be recomputed).
+No test covers a helper's failure path: each calls `t.Fatalf`, which needs a real failing `*testing.T`. Do not fake a `testing.T` to cover it.
 
 **Step 3 — implement** the six methods in `must.go` (imports: `internal/feed`, `internal/merge`, `internal/store` as needed). Run the six tests plus `TestGoldenPatch_NVDInParallelTest` (green).
 
@@ -183,7 +189,9 @@ No test covers a helper's failure path: each calls `t.Fatalf`, which needs a rea
 **Step 5 — break tests** (after the commit; each from a clean tree, restored with `git checkout -- internal/testutil/must.go`, tree clean after):
 1. `MustCreateAlertRule` creates status `active`: its test fails.
 2. `SetOrgSuspended` ignores `suspended` and always suspends: its test fails at the unsuspend check.
-3. `CountPendingDeliveries` drops the `channel_id` condition: its test fails (3, want 2).
-4. `MustCreateOrgMember` skips the membership: its test fails.
+3. `CountPendingDeliveries` drops the `channel_id` condition and its bound argument: its test fails (3, want 2), not with a parameter-count error.
+4. `MustCreateOrgMember` skips the membership: its test fails on the nil role.
+5. `MustIngest` passes source `mitre` instead of the given one: its test fails on the source name.
+6. `ReadEncryptionSentinel` returns the bytes with one changed: its test fails on `bytes.Equal`.
 
-**Step 6 — after-run, lint, PR.** Baseline before step 2 (every `internal/testutil` test except Ryuk, label `infra-u7-before`); after-run the same list plus the six, `diff-cases` (only additions); lint 0 issues; plan status commit; PR titled `test(testutil): store-level TestDB helpers` listing, per helper, the copies it replaces and the session that owns them; Astra rounds; CI green on the final head; the orchestrator's ready line.
+**Step 6 — after-run, lint, PR.** After-run the Step 1b list plus the six, `diff-cases` (only additions); lint 0 issues; plan status commit; PR titled `test(testutil): store-level TestDB helpers` listing, per helper, the copies it replaces and the session that owns them; Astra rounds; CI green on the final head; the orchestrator's ready line.

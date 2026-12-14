@@ -13,7 +13,8 @@
 | `TestRunner_MaxRuntime` | `internal/retention/runner_test.go` | Asserts a WARN "retention max runtime reached, stopping" for every global table |
 | `TestRunner_ErrorIsolation` | `internal/retention/runner_test.go` | Asserts the ERROR "retention cleanup error" names `cve_raw_payloads` alone |
 | `TestRunnerRun_ReturnsCancelledContextError` | `internal/retention/runner_bugfix_test.go` | Asserts a WARN "retention context cancelled" for every global table, in order |
-| `TestWriter_NonBlocking` | `internal/audit/writer_test.go` | Proves `Log` returns while its insert waits on a locked `audit_log`, within 10 s. It then drops the table and asserts the one ERROR "audit log insert" record (entity type `test`, action `create`) and no other record |
+| `TestRunner_WatchlistItemsMinimumWindow` | `internal/retention/runner_test.go` | Uses the same strict helper in place of its own text logger; asserts one WARN with `configured_days` 1 and `minimum_days` 7, as before |
+| `TestWriter_NonBlocking` | `internal/audit/writer_test.go` | Proves `Log` returns while its insert waits on a locked `audit_log`, within 10 s. It then drops the table and asserts the one ERROR "audit log insert" record (entity type `test`, action `create`) and no other record. On every path after `Log` starts, the lock is released and the insert is awaited with a 10 s bound, and the locking transaction has a one-minute deadline, so a failure cannot leave the insert running into the database's cleanup |
 | `TestEventRateLimiter_TTLEviction` | `internal/secure/ratelimit_test.go` | Runs in a `synctest` bubble. Asserts 1,000 buckets before eviction and 0 after. The old bound was at most 100 remaining |
 | `TestResolveLimit_TierDefault` | `internal/ai/quota_test.go` | One parallel subtest per tier, named `tier="..."` |
 
@@ -49,3 +50,9 @@ Retention and audit time is mostly the shared container start, which varies betw
   - (c) a failed table logged at Warn: red after `f90109b3`.
   - (d) `evict` skips every second key: red, 250 buckets left.
 - **golangci-lint** `--allow-parallel-runners` on the five packages: 0 issues.
+- **Astra review** (turn 10) found:
+  - audit failure paths that skipped the wait for the insert;
+  - MaxRuntime comments that claimed "at most one batch" (strict `After` allows another batch at the exact deadline);
+  - the minimum-window test still on its own text logger.
+
+  All three are fixed in `3bb20cd8`. Retention and audit rerun PASS (`...085053Z-small-after3-ret`, `...085104Z-small-after3-audit`); audit `--race --count 3` PASS (`...085154Z-small-race3b-audit`). Break (b) rerun: red after 10 s with no hang (`...small-break-b2-sync`).

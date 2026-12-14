@@ -113,6 +113,32 @@ func (e *DecodeError) GoString() string {
 		e.Operation, e.Status, e.RequestID, errorText(e.Err))
 }
 
+// InputError is an input the client refuses before sending anything, such as
+// a nil replace list or an empty check.
+type InputError struct {
+	Operation Operation
+	// Field names the refused input, such as items or cve_ids.
+	Field  string
+	Reason string
+}
+
+func (e *InputError) Error() string {
+	return fmt.Sprintf("apiclient: %s: %s %s; nothing was sent", e.Operation, e.Field, e.Reason)
+}
+
+// AttemptRefusedError is an attempt that the execution's BeforeAttempt hook
+// refused; nothing was sent for it.
+type AttemptRefusedError struct {
+	Operation Operation
+	Err       error
+}
+
+func (e *AttemptRefusedError) Error() string {
+	return fmt.Sprintf("apiclient: %s: the attempt was refused before sending: %v", e.Operation, e.Err)
+}
+
+func (e *AttemptRefusedError) Unwrap() error { return e.Err }
+
 func requestIDText(id string) string {
 	if id == "" {
 		return "without an ID"

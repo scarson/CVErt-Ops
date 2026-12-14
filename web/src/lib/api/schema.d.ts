@@ -1275,7 +1275,7 @@ export interface paths {
         put?: never;
         /**
          * Check component versions against known advisories
-         * @description For each listed component version, says which advisories affect it, which range matched, and the lowest version the advisory data no longer reports as affected. Takes 1 to 500 items within the 1 MiB request limit, and reads only the global CVE corpus. An item that cannot be read is answered with status invalid, and the others are still answered. Only not_affected clears a version: it means the version is not in any analysed or CNA-named advisory held. unresolved means no advisory was established as affected and the data leaves some unresolved; cannot_evaluate means the check could not be completed for the item; no_advisory_found means no matching advisory was found, not that the component is safe. Answers 422 with problem type urn:cvert:error:candidate_limit_exceeded when the request reads more candidate rows than one request may (split the request), and 503 when no check slot is free (with Retry-After) or the check did not finish within 30 seconds. Item values are not stored or logged.
+         * @description For each listed component version, says which advisories affect it, which range matched, and the lowest version the advisory data no longer reports as affected. Takes 1 to 500 items within the 1 MiB request limit, and reads only the global CVE corpus. An item that cannot be read is answered with status invalid, and the others are still answered. Only not_affected clears a version: it means the version is not in any analysed or CNA-named advisory held. unresolved means no advisory was established as affected and the data leaves some unresolved; cannot_evaluate means the check could not be completed for the item; no_advisory_found means no matching advisory was found, not that the component is safe. A request that fails is answered with nothing partial. Three failure conditions carry a machine-readable problem type; other validation and operational failures (such as 400, 413, a 422 for an empty or oversized items list, and 500) have no type. The three are: 422 urn:cvert:error:candidate_limit_exceeded when the request reads more candidate rows, or more bytes of row data, than one request may (split the items over several requests); 503 urn:cvert:error:check_busy when every check slot is in use, with a Retry-After header (retry after that many seconds); and 503 urn:cvert:error:check_time_limit when the check did not finish within its time limit, at most 30 seconds (retry, or split the items over several requests). Item values are not stored or logged.
          */
         post: operations["check-components"];
         delete?: never;
@@ -2124,6 +2124,8 @@ export interface components {
             ecosystem: string;
             fixed?: string;
             introduced?: string;
+            /** @description Upper bound of the range, inclusive: the last version known to be affected. Absent when the range has none; a range usually has fixed or last_affected, not both. */
+            last_affected?: string;
             namespace?: string;
             package_name: string;
             range_type?: string;
@@ -5996,17 +5998,17 @@ export interface operations {
             query?: {
                 /** @description Full-text search query (supports quoted phrases and negation) */
                 q?: string;
-                /** @description Filter by severity: critical, high, medium, low, unknown */
+                /** @description Comma-separated severities to match, such as critical,high. Each value is compared, without regard to case, with the severity stored for the CVE. Feeds normally send a CVSS rating: critical, high, medium, low or none. Values are not checked against a list, so a value no CVE holds matches nothing. unknown is matched as a literal value too: it matches only a CVE whose stored severity is the text unknown. A CVE with no severity matches no value, so this filter cannot select CVEs without one. Empty = no filter. */
                 severity?: string[];
-                /** @description Filter CVEs modified on or after this date (ISO 8601); empty = no filter */
+                /** @description Keep CVEs whose date_modified is at or after this point. A date (YYYY-MM-DD) means 00:00:00 UTC on that day, so the whole day is included. An RFC 3339 timestamp with a UTC offset (2026-12-01T12:00:00Z or 2026-12-01T07:00:00-05:00, fractional seconds allowed) means that instant, included. A value that parses as neither a date nor an RFC 3339 timestamp is refused with 400. Empty = no filter. */
                 date_from?: string;
-                /** @description Filter CVEs modified on or before this date (ISO 8601); empty = no filter */
+                /** @description Keep CVEs whose date_modified is at or before this point. A date (YYYY-MM-DD) covers that whole UTC day: CVEs modified before 00:00:00 UTC on the next day. An RFC 3339 timestamp with a UTC offset (2026-12-01T12:00:00Z or 2026-12-01T07:00:00-05:00, fractional seconds allowed) means that instant, included. A value that parses as neither a date nor an RFC 3339 timestamp is refused with 400. Empty = no filter. */
                 date_to?: string;
                 /** @description Filter by CWE ID (e.g. CWE-79); empty = no filter */
                 cwe_id?: string;
                 /** @description Filter by affected package ecosystem, using OSV's names; a name without a release matches every release; empty = no filter */
                 ecosystem?: string;
-                /** @description Filter by affected package name (requires ecosystem); empty = no filter */
+                /** @description Filter by affected package name within ecosystem. ecosystem is required with it: package_name alone is refused with 422. Empty = no filter. */
                 package_name?: string;
                 /** @description Filter by CISA KEV status: 'true', 'false', or empty for no filter */
                 in_cisa_kev?: string;
@@ -6016,6 +6018,14 @@ export interface operations {
                 kev_ransomware_use?: string;
                 /** @description Filter CVEs added to CISA KEV on or after this date (YYYY-MM-DD, read as 00:00 UTC); excludes CVEs not in KEV; empty = no filter */
                 kev_added_since?: string;
+                /** @description Keep CVEs whose CVSS base score is at least this number, from 0 to 10. The score compared is the CVSS v4 score where the CVE has one and the CVSS v3 score otherwise; a CVE with neither does not match. Empty = no filter. */
+                cvss_min?: string;
+                /** @description Keep CVEs whose CVSS base score is at most this number, from 0 to 10. The score compared is the CVSS v4 score where the CVE has one and the CVSS v3 score otherwise; a CVE with neither does not match. Empty = no filter. */
+                cvss_max?: string;
+                /** @description Keep CVEs whose EPSS score is at least this number, a probability from 0 to 1 (0.05 means 5 percent; a percentage such as 5 is refused). A CVE with no EPSS score does not match. Empty = no filter. */
+                epss_min?: string;
+                /** @description Keep CVEs whose EPSS score is at most this number, a probability from 0 to 1 (0.05 means 5 percent; a percentage such as 5 is refused). A CVE with no EPSS score does not match. Empty = no filter. */
+                epss_max?: string;
                 /** @description Opaque pagination cursor returned in the previous response */
                 cursor?: string;
                 /** @description Page size (max 100) */

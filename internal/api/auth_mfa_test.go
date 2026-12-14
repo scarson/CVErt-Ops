@@ -240,6 +240,49 @@ func TestMFAChallengeEmailOTP(t *testing.T) {
 	}
 }
 
+// TestMFAChallenge_LogRecordNamesCaller: the challenge handler validates a pending
+// token, not an access token, and its records must still carry the caller's
+// user_id. With no SMTP configured, sending the OTP logs a warning. It replaces
+// the default logger, so it does not run in parallel.
+func TestMFAChallenge_LogRecordNamesCaller(t *testing.T) {
+	logs := testutil.CaptureDefaultLog(t, testutil.JSONLog, nil)
+	db := testutil.NewTestDB(t)
+	ctx := context.Background()
+	srv, ts := newMFAServer(t, db)
+
+	const email = "emailotp-log@example.com"
+	reg := doRegister(t, ctx, ts, email, "test-password-1234")
+	userID, _ := uuid.Parse(reg.UserID)
+	enrollEmailOTP(t, ctx, srv, userID)
+
+	loginResp := doLogin(t, ctx, ts, email, "test-password-1234")
+	pendingToken := cookieValue(loginResp, "mfa_pending_token")
+	loginResp.Body.Close() //nolint:errcheck,gosec
+
+	req, _ := http.NewRequestWithContext(ctx, http.MethodPost,
+		ts.URL+"/api/v1/auth/mfa/challenge", bytes.NewBufferString(`{"method":"email_otp"}`))
+	req.Header.Set("Content-Type", "application/json")
+	req.AddCookie(requestCookie("mfa_pending_token", pendingToken))
+	resp, err := ts.Client().Do(req) //nolint:gosec
+	if err != nil {
+		t.Fatalf("challenge request: %v", err)
+	}
+	defer resp.Body.Close() //nolint:errcheck,gosec
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("challenge: got %d, want 200", resp.StatusCode)
+	}
+
+	var warnings int
+	for _, record := range logs.JSONRecords(t, "user_id", reg.UserID) {
+		if record["msg"] == "mfa-otp: SMTP not configured, skipping email" && record["email"] == email {
+			warnings++
+		}
+	}
+	if warnings != 1 {
+		t.Errorf("OTP warnings carrying user_id %s = %d, want 1; logs:\n%s", reg.UserID, warnings, logs.String())
+	}
+}
+
 func TestMFAChallengeTOTP(t *testing.T) {
 	t.Parallel()
 	db := testutil.NewTestDB(t)

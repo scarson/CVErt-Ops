@@ -247,7 +247,7 @@ func TestRequireSiteAdmin_NoAuth_401(t *testing.T) {
 // run in parallel.
 func TestRequireSiteAdmin_UnknownUser_500(t *testing.T) {
 	// Capture expected error log to keep test output pristine.
-	buf := captureDefaultLog(t, textLog, nil)
+	buf := testutil.CaptureDefaultLog(t, testutil.TextLog, nil)
 
 	db := testutil.NewTestDB(t)
 

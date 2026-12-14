@@ -81,7 +81,7 @@ func TestChannelTest_Webhook_Unreachable(t *testing.T) {
 // Slack incoming-webhook URL is its credential. It replaces the process's default
 // logger, so it does not run in parallel.
 func TestChannelTest_Webhook_FailureLogsMaskedURL(t *testing.T) {
-	logs := captureDefaultLog(t, textLog, nil)
+	logs := testutil.CaptureDefaultLog(t, testutil.TextLog, nil)
 
 	db := testutil.NewTestDB(t)
 	ctx := context.Background()

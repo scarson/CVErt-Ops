@@ -5,12 +5,12 @@ package api
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"time"
 
 	"github.com/danielgtaylor/huma/v2"
 
 	"github.com/scarson/cvert-ops/internal/fixstatus"
-	logpkg "github.com/scarson/cvert-ops/internal/log"
 	"github.com/scarson/cvert-ops/internal/store"
 )
 
@@ -91,7 +91,7 @@ func logUnreadableFixStatusSources(ctx context.Context, resp fixstatus.Response)
 	if len(resp.SourcesUnavailable) == 0 {
 		return
 	}
-	logpkg.FromContext(ctx).WarnContext(ctx, "fix status: stored source data could not be read",
+	slog.WarnContext(ctx, "fix status: stored source data could not be read",
 		"cve_id", resp.CVEID,
 		"sources", resp.SourcesUnavailable,
 		"unreadable_source_ids", resp.UnparsedSourceIDs)

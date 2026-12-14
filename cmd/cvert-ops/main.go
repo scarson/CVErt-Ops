@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"os"
@@ -47,6 +48,7 @@ import (
 	"github.com/scarson/cvert-ops/internal/feed/epss"
 	"github.com/scarson/cvert-ops/internal/feed/generic"
 	"github.com/scarson/cvert-ops/internal/ingest"
+	logpkg "github.com/scarson/cvert-ops/internal/log"
 	"github.com/scarson/cvert-ops/internal/merge"
 	"github.com/scarson/cvert-ops/internal/metrics"
 	"github.com/scarson/cvert-ops/internal/notify"
@@ -113,7 +115,7 @@ func runServe(cmd *cobra.Command, _ []string) error {
 		return err
 	}
 
-	logger := newLogger(cfg)
+	logger := newLogger(cfg, os.Stderr)
 	slog.SetDefault(logger)
 
 	db, err := newPool(cmd.Context(), cfg)
@@ -389,7 +391,7 @@ func runWorker(cmd *cobra.Command, _ []string) error {
 		return fmt.Errorf("webhook signing secret keys: %w", err)
 	}
 
-	logger := newLogger(cfg)
+	logger := newLogger(cfg, os.Stderr)
 	slog.SetDefault(logger)
 
 	db, err := newPool(cmd.Context(), cfg)
@@ -899,14 +901,16 @@ func validateConfig(cfg *config.Config) error {
 // Updated at startup and on config reload via SIGHUP.
 var logLevel slog.LevelVar
 
-func newLogger(cfg *config.Config) *slog.Logger {
+// The logger writes to out, and every record logged with a context carries the
+// attributes that context holds (request_id, user_id, org_id; logpkg.NewHandler).
+func newLogger(cfg *config.Config, out io.Writer) *slog.Logger {
 	logLevel.Set(parseLogLevel(cfg.LogLevel))
 
 	opts := &slog.HandlerOptions{Level: &logLevel}
 	if cfg.LogFormat == "text" || cfg.IsDevelopment() {
-		return slog.New(slog.NewTextHandler(os.Stderr, opts))
+		return slog.New(logpkg.NewHandler(slog.NewTextHandler(out, opts)))
 	}
-	return slog.New(slog.NewJSONHandler(os.Stderr, opts))
+	return slog.New(logpkg.NewHandler(slog.NewJSONHandler(out, opts)))
 }
 
 // parseLogLevel converts a string level name to an slog.Level.

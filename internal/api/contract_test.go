@@ -21,6 +21,8 @@ import (
 	"github.com/danielgtaylor/huma/v2"
 	"github.com/danielgtaylor/huma/v2/adapters/humachi"
 	"github.com/go-chi/chi/v5"
+
+	"github.com/scarson/cvert-ops/internal/testutil"
 )
 
 func mustJSON(v any) []byte {
@@ -667,7 +669,7 @@ func (failingMarshaler) MarshalJSON() ([]byte, error) {
 }
 
 func TestWriteJSON_MarshalFailureWritesProblem(t *testing.T) {
-	logs := captureDefaultLog(t, textLog, nil)
+	logs := testutil.CaptureDefaultLog(t, testutil.TextLog, nil)
 
 	rec := httptest.NewRecorder()
 	writeJSON(rec, http.StatusOK, map[string]any{"value": failingMarshaler{}})

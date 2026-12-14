@@ -19,7 +19,7 @@ func logSCIMRoleChanges(ctx context.Context, orgID uuid.UUID, changes ...store.S
 	for _, c := range changes {
 		slog.InfoContext(ctx, "scim role recomputation changed role",
 			slog.String("org_id", orgID.String()),
-			slog.String("user_id", c.UserID.String()),
+			slog.String("target_user_id", c.UserID.String()),
 			slog.String("old_role", c.OldRole),
 			slog.String("new_role", c.NewRole),
 		)
@@ -39,12 +39,12 @@ func (srv *Server) finishSCIMMemberChange(ctx context.Context, orgID, userID, sc
 	}
 	if added {
 		if err := srv.syncNotifGroupAdd(ctx, orgID, userID, change.MappedGroupID.UUID, scimGroupID); err != nil {
-			slog.ErrorContext(ctx, "scim: sync notif group add", "user_id", userID, "error", err)
+			slog.ErrorContext(ctx, "scim: sync notif group add", "target_user_id", userID, "error", err)
 		}
 		return
 	}
 	if err := srv.syncNotifGroupRemove(ctx, orgID, userID, change.MappedGroupID.UUID, scimGroupID); err != nil {
-		slog.ErrorContext(ctx, "scim: sync notif group remove", "user_id", userID, "error", err)
+		slog.ErrorContext(ctx, "scim: sync notif group remove", "target_user_id", userID, "error", err)
 	}
 }
 

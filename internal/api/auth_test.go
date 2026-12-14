@@ -1420,7 +1420,7 @@ func TestRefreshLosesConsumeRace_ReplacementUsed(t *testing.T) {
 // not confirmed is never handed out. Not parallel: it replaces the default logger to
 // check the error the handler logs.
 func TestRefreshConsumeFails_NoCookies(t *testing.T) {
-	logs := captureDefaultLog(t, jsonLog, nil)
+	logs := testutil.CaptureDefaultLog(t, testutil.JSONLog, nil)
 
 	db := testutil.NewTestDB(t)
 	ctx := context.Background()
@@ -1467,6 +1467,10 @@ func TestRefreshConsumeFails_NoCookies(t *testing.T) {
 		refreshRecords[0]["msg"] != "refresh: consume old token" ||
 		!strings.Contains(fmt.Sprint(refreshRecords[0]["error"]), "refresh_tokens_user_id_fkey") {
 		t.Errorf("refresh log records = %v, want one ERROR \"refresh: consume old token\" naming refresh_tokens_user_id_fkey", refreshRecords)
+	}
+	// The refresh token established who is calling, so the record names them.
+	if len(refreshRecords) == 1 && refreshRecords[0]["user_id"] != userID.String() {
+		t.Errorf("refresh error record user_id = %v, want %s", refreshRecords[0]["user_id"], userID)
 	}
 }
 

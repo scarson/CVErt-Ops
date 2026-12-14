@@ -739,6 +739,67 @@ func TestGroupMapping_SetRole_RecomputesEveryMember(t *testing.T) {
 	}
 }
 
+// TestGroupMapping_RoleChangeLogNamesCallerAndMember: when an admin's mapping
+// change recomputes another member's role, the log record names the admin as
+// user_id and the member as target_user_id. It replaces the default logger, so it
+// does not run in parallel.
+func TestGroupMapping_RoleChangeLogNamesCallerAndMember(t *testing.T) {
+	logs := testutil.CaptureDefaultLog(t, testutil.JSONLog, nil)
+	env := newSCIMAdminEnv(t)
+	ctx := context.Background()
+	env.createSSOForSCIM(t)
+
+	createResp := doSCIMConfigCreate(t, env.ts, env.token, env.orgID.String())
+	defer createResp.Body.Close() //nolint:errcheck,gosec // G104
+	if createResp.StatusCode != http.StatusCreated {
+		b, _ := io.ReadAll(createResp.Body)
+		t.Fatalf("create config: got %d. Body: %s", createResp.StatusCode, b)
+	}
+	owner, err := env.db.GetUserByEmail(ctx, "scim-admin-owner@example.com")
+	if err != nil {
+		t.Fatalf("get owner: %v", err)
+	}
+	scimGroup, err := env.db.CreateSCIMGroup(ctx, env.orgID, nil, "Platform")
+	if err != nil {
+		t.Fatalf("create scim group: %v", err)
+	}
+	reg := doRegister(t, ctx, env.ts, "scim-log-member@example.com", "test-password-1234")
+	member := mustParseUUID(t, reg.UserID)
+	if err := env.db.CreateOrgMember(ctx, env.orgID, member, "viewer"); err != nil {
+		t.Fatalf("create org member: %v", err)
+	}
+	if err := env.db.AddSCIMGroupMember(ctx, scimGroup.ID, member, env.orgID); err != nil {
+		t.Fatalf("add scim group member: %v", err)
+	}
+
+	resp := doSCIMGroupMappingPatch(t, env.ts, env.token, env.orgID.String(),
+		scimGroup.ID.String(), `{"mapped_role":"admin"}`)
+	defer resp.Body.Close() //nolint:errcheck,gosec // G104
+	if resp.StatusCode != http.StatusOK {
+		b, _ := io.ReadAll(resp.Body)
+		t.Fatalf("set role mapping: got %d, want 200. Body: %s", resp.StatusCode, b)
+	}
+
+	var found bool
+	for line := range bytes.Lines(logs.Bytes()) {
+		var record map[string]any
+		if err := json.Unmarshal(line, &record); err != nil {
+			t.Fatalf("parse log line %q: %v", line, err)
+		}
+		if record["msg"] != "scim role recomputation changed role" || record["target_user_id"] != member.String() {
+			continue
+		}
+		found = true
+		if record["user_id"] != owner.ID.String() || record["org_id"] != env.orgID.String() {
+			t.Errorf("role change record user_id = %v, org_id = %v; want the admin %s and org %s",
+				record["user_id"], record["org_id"], owner.ID, env.orgID)
+		}
+	}
+	if !found {
+		t.Fatalf("no role change record with target_user_id %s; logs:\n%s", member, logs.String())
+	}
+}
+
 // TestGroupMapping_NotificationOnlyPatchKeepsCurrentRoleMapping verifies that a
 // mapping PATCH which sets only the notification group leaves the role mapping
 // as it is when the PATCH writes, not as it was when the PATCH started. The PATCH

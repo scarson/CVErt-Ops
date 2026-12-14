@@ -20,6 +20,7 @@ import (
 
 	"github.com/scarson/cvert-ops/internal/audit"
 	"github.com/scarson/cvert-ops/internal/auth"
+	logpkg "github.com/scarson/cvert-ops/internal/log"
 	"github.com/scarson/cvert-ops/internal/secure"
 	"github.com/scarson/cvert-ops/internal/store"
 	generated "github.com/scarson/cvert-ops/internal/store/generated"
@@ -610,6 +611,8 @@ func (srv *Server) refreshHandler(ctx context.Context, input *refreshInput) (*re
 	if int(user.TokenVersion) != int(stored.TokenVersion) {
 		return nil, huma.Error401Unauthorized("session invalidated")
 	}
+	// The session is valid: later records of this request name its user.
+	ctx = logpkg.Enrich(ctx, "user_id", user.ID)
 
 	out, consumed, err := srv.issueRefreshPair(ctx, user, stored.Jti, secret)
 	if err != nil || consumed {
@@ -688,6 +691,8 @@ func (srv *Server) refreshGrace(ctx context.Context, orig *generated.RefreshToke
 	if int(user.TokenVersion) != int(tokenB.TokenVersion) {
 		return nil, huma.Error401Unauthorized("session invalidated")
 	}
+	// The session is valid: later records of this request name its user.
+	ctx = logpkg.Enrich(ctx, "user_id", user.ID)
 	// Re-sign token B without consuming it or storing a row: every tab that presents
 	// orig inside the window gets a cookie for the same live token B, whichever
 	// response its browser keeps in the shared cookie jar.
@@ -821,8 +826,8 @@ func (srv *Server) meHandler(ctx context.Context, input *meInput) (*meOutput, er
 	}
 	// A token whose account is disabled or at another token_version is
 	// refused like an invalid token.
-	claims, err := auth.ParseAccessToken(input.AccessToken, srv.jwtSecret(), srv.jwtPreviousSecretBytes())
-	if err != nil || !srv.accessTokenAccountActive(ctx, claims) {
+	ctx, claims, ok := srv.activeAccessToken(ctx, input.AccessToken)
+	if !ok {
 		return nil, huma.Error401Unauthorized("invalid or expired access token")
 	}
 
@@ -905,8 +910,8 @@ func (srv *Server) changePasswordHandler(ctx context.Context, input *changePassw
 	if input.AccessToken != "" {
 		// A token whose account is disabled or at another token_version
 		// counts as no token.
-		claims, parseErr := auth.ParseAccessToken(input.AccessToken, srv.jwtSecret(), srv.jwtPreviousSecretBytes())
-		if parseErr == nil && srv.accessTokenAccountActive(ctx, claims) {
+		if userCtx, claims, ok := srv.activeAccessToken(ctx, input.AccessToken); ok {
+			ctx = userCtx
 			userID = claims.UserID
 		}
 	}
@@ -917,7 +922,7 @@ func (srv *Server) changePasswordHandler(ctx context.Context, input *changePassw
 				"invalid or expired pending token")
 		}
 		// Refuse a stale pending token or a disabled account.
-		user, err = srv.pendingSessionUser(ctx, claims)
+		ctx, user, err = srv.pendingSessionUser(ctx, claims)
 		if err != nil {
 			return nil, err
 		}
@@ -1121,8 +1126,8 @@ func (srv *Server) acceptInvitationHandler(ctx context.Context, input *acceptInv
 	}
 	// A token whose account is disabled or at another token_version is
 	// refused like an invalid token.
-	claims, err := auth.ParseAccessToken(input.AccessToken, srv.jwtSecret(), srv.jwtPreviousSecretBytes())
-	if err != nil || !srv.accessTokenAccountActive(ctx, claims) {
+	ctx, claims, ok := srv.activeAccessToken(ctx, input.AccessToken)
+	if !ok {
 		return nil, huma.Error401Unauthorized("invalid or expired access token")
 	}
 

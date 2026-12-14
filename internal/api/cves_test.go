@@ -240,6 +240,31 @@ func TestResolveOptionalFilters(t *testing.T) {
 			wantErrs: 1,
 		},
 		{
+			name:     "cvss_min NaN — fails both range comparisons, so is refused explicitly",
+			params:   map[string]string{"cvss_min": "NaN"},
+			wantErrs: 1,
+		},
+		{
+			name:     "epss_max nan in lower case",
+			params:   map[string]string{"epss_max": "nan"},
+			wantErrs: 1,
+		},
+		{
+			name:     "cvss_max infinity",
+			params:   map[string]string{"cvss_max": "+Inf"},
+			wantErrs: 1,
+		},
+		{
+			name:     "epss_min negative infinity",
+			params:   map[string]string{"epss_min": "-Infinity"},
+			wantErrs: 1,
+		},
+		{
+			name:        "epss_min zero is valid",
+			params:      map[string]string{"epss_min": "0"},
+			wantEPSSMin: floatPtr(0),
+		},
+		{
 			name:    "in_cisa_kev true",
 			params:  map[string]string{"in_cisa_kev": "true"},
 			wantKEV: boolPtr(true),
@@ -312,13 +337,16 @@ func TestResolveOptionalFilters(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
-			input := &ListCVEsInput{}
 			// Simulate huma binding the string fields.
-			input.InCISAKEV = tc.params["in_cisa_kev"]
-			input.ExploitAvail = tc.params["exploit_available"]
-
-			queryFn := func(name string) string { return tc.params[name] }
-			errs := input.resolveOptionalFilters(queryFn)
+			input := &ListCVEsInput{
+				InCISAKEV:    tc.params["in_cisa_kev"],
+				ExploitAvail: tc.params["exploit_available"],
+				CVSSMin:      tc.params["cvss_min"],
+				CVSSMax:      tc.params["cvss_max"],
+				EPSSMin:      tc.params["epss_min"],
+				EPSSMax:      tc.params["epss_max"],
+			}
+			errs := input.resolveOptionalFilters()
 
 			if len(errs) != tc.wantErrs {
 				t.Errorf("resolveOptionalFilters errors: got %d, want %d — %v", len(errs), tc.wantErrs, errs)
@@ -327,10 +355,10 @@ func TestResolveOptionalFilters(t *testing.T) {
 				return
 			}
 
-			checkFloatPtr(t, "CVSSMin", input.CVSSMin, tc.wantCVSSMin)
-			checkFloatPtr(t, "CVSSMax", input.CVSSMax, tc.wantCVSSMax)
-			checkFloatPtr(t, "EPSSMin", input.EPSSMin, tc.wantEPSSMin)
-			checkFloatPtr(t, "EPSSMax", input.EPSSMax, tc.wantEPSSMax)
+			checkFloatPtr(t, "cvssMin", input.cvssMin, tc.wantCVSSMin)
+			checkFloatPtr(t, "cvssMax", input.cvssMax, tc.wantCVSSMax)
+			checkFloatPtr(t, "epssMin", input.epssMin, tc.wantEPSSMin)
+			checkFloatPtr(t, "epssMax", input.epssMax, tc.wantEPSSMax)
 			checkBoolPtr(t, "inCISAKEVBool", input.inCISAKEVBool, tc.wantKEV)
 			checkBoolPtr(t, "exploitAvailBool", input.exploitAvailBool, tc.wantExploit)
 		})
@@ -374,7 +402,7 @@ func TestResolveOptionalFilters_KEVFields(t *testing.T) {
 			t.Parallel()
 
 			input := &ListCVEsInput{KEVRansomwareUse: tc.ransomware, KEVAddedSince: tc.addedSince}
-			errs := input.resolveOptionalFilters(func(string) string { return "" })
+			errs := input.resolveOptionalFilters()
 
 			if tc.wantErrAt != "" {
 				if len(errs) != 1 {
@@ -1196,6 +1224,45 @@ func TestGetCVE_ReturnsEveryRangeAndVersionField(t *testing.T) {
 	}
 }
 
+// TestGetCVE_AffectedPackagesCarryLastAffected checks a package range's
+// inclusive upper bound reaches the detail response as last_affected, and that
+// the member is absent from a range that has none, as fixed and introduced are.
+func TestGetCVE_AffectedPackagesCarryLastAffected(t *testing.T) {
+	db := testutil.NewTestDB(t)
+	ts, token := newCVETestServer(t, db)
+	ctx := context.Background()
+
+	const cveID = "CVE-2024-99961"
+	if err := merge.Ingest(ctx, db.Store, feed.CanonicalPatch{
+		CVEID:  cveID,
+		Status: "published",
+		AffectedPackages: []feed.AffectedPackage{
+			{Ecosystem: "npm", PackageName: "widget-a", RangeType: "SEMVER", Introduced: "1.0.0", Fixed: "1.4.0"},
+			{Ecosystem: "npm", PackageName: "widget-b", RangeType: "SEMVER", Introduced: "2.0.0", LastAffected: "2.3.1"},
+		},
+	}, "osv"); err != nil {
+		t.Fatalf("Ingest: %v", err)
+	}
+
+	status, raw := getCVEJSON(t, ts, token, "/api/v1/cves/"+cveID)
+	if status != http.StatusOK {
+		t.Fatalf("GET /cves/%s: status %d, body %s", cveID, status, raw)
+	}
+	var detail struct {
+		AffectedPackages []map[string]any `json:"affected_packages"`
+	}
+	if err := json.Unmarshal(raw, &detail); err != nil {
+		t.Fatalf("decode detail body: %v", err)
+	}
+	want := []map[string]any{
+		{"ecosystem": "npm", "package_name": "widget-a", "range_type": "SEMVER", "introduced": "1.0.0", "fixed": "1.4.0"},
+		{"ecosystem": "npm", "package_name": "widget-b", "range_type": "SEMVER", "introduced": "2.0.0", "last_affected": "2.3.1"},
+	}
+	if !reflect.DeepEqual(detail.AffectedPackages, want) {
+		t.Errorf("affected_packages = %v, want %v", detail.AffectedPackages, want)
+	}
+}
+
 // TestGetCVE_NotFound verifies that GET /cves/{cve_id} returns 404 for a
 // nonexistent CVE ID.
 func TestGetCVE_NotFound(t *testing.T) {
@@ -1675,4 +1742,125 @@ func TestCVEs_KEVFieldsOnSeededCorpus(t *testing.T) {
 			}
 		}
 	})
+}
+
+// TestListCVEs_DateFilters checks what each form of date_from and date_to
+// selects: a YYYY-MM-DD date covers its whole UTC day in either parameter, and an
+// RFC 3339 timestamp is that instant, included. Other forms are refused with 400.
+func TestListCVEs_DateFilters(t *testing.T) {
+	t.Parallel()
+	db := testutil.NewTestDB(t)
+	ts, token := newCVETestServer(t, db)
+
+	seeded := map[string]time.Time{
+		"CVE-2026-6001": time.Date(2026, 11, 30, 23, 59, 59, 0, time.UTC),
+		"CVE-2026-6002": time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC),
+		"CVE-2026-6003": time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC),
+		"CVE-2026-6004": time.Date(2026, 12, 1, 23, 59, 59, 999999000, time.UTC),
+		"CVE-2026-6005": time.Date(2026, 12, 2, 0, 0, 0, 0, time.UTC),
+	}
+	for id, modified := range seeded {
+		db.SeedTestCVE(t, id, "HIGH", &testutil.SeedCVEOpts{DateModifiedCanonical: &modified})
+	}
+
+	tests := []struct {
+		query string
+		want  []string
+	}{
+		{"date_to=2026-12-01", []string{"CVE-2026-6001", "CVE-2026-6002", "CVE-2026-6003", "CVE-2026-6004"}},
+		{"date_to=" + url.QueryEscape("2026-12-01T12:00:00Z"), []string{"CVE-2026-6001", "CVE-2026-6002", "CVE-2026-6003"}},
+		{"date_to=" + url.QueryEscape("2026-12-01T07:00:00-05:00"), []string{"CVE-2026-6001", "CVE-2026-6002", "CVE-2026-6003"}},
+		{"date_to=" + url.QueryEscape("2026-12-01T11:59:59.5Z"), []string{"CVE-2026-6001", "CVE-2026-6002"}},
+		{"date_from=2026-12-01", []string{"CVE-2026-6002", "CVE-2026-6003", "CVE-2026-6004", "CVE-2026-6005"}},
+		{"date_from=" + url.QueryEscape("2026-12-01T12:00:00Z"), []string{"CVE-2026-6003", "CVE-2026-6004", "CVE-2026-6005"}},
+		{"date_from=2026-12-01&date_to=2026-12-01", []string{"CVE-2026-6002", "CVE-2026-6003", "CVE-2026-6004"}},
+	}
+	for _, tt := range tests {
+		items := listCVEItems(t, ts, token, tt.query)
+		got := make([]string, 0, len(items))
+		for id := range items {
+			got = append(got, id)
+		}
+		slices.Sort(got)
+		if !slices.Equal(got, tt.want) {
+			t.Errorf("GET /cves?%s: got %v, want %v", tt.query, got, tt.want)
+		}
+	}
+
+	for _, value := range []string{"2026-12-1", "20261201", "2026-12-01T12:00Z", "2026-12-01 12:00:00Z", "2026-12-01T12:00:00"} {
+		for _, param := range []string{"date_from", "date_to"} {
+			query := param + "=" + url.QueryEscape(value)
+			if status, raw := getCVEJSON(t, ts, token, "/api/v1/cves?"+query); status != http.StatusBadRequest {
+				t.Errorf("GET /cves?%s: status %d, want 400: %s", query, status, raw)
+			}
+		}
+	}
+}
+
+// TestListCVEs_PackageNameRequiresEcosystem checks that package_name without
+// ecosystem is refused with 422 at query.package_name, rather than answered
+// without a package filter, and that ecosystem alone or both together are accepted.
+func TestListCVEs_PackageNameRequiresEcosystem(t *testing.T) {
+	t.Parallel()
+	db := testutil.NewTestDB(t)
+	ts, token := newCVETestServer(t, db)
+
+	status, raw := getCVEJSON(t, ts, token, "/api/v1/cves?package_name=lodash")
+	if status != http.StatusUnprocessableEntity {
+		t.Fatalf("package_name alone: status %d, want 422: %s", status, raw)
+	}
+	var problem struct {
+		Errors []struct {
+			Message  string `json:"message"`
+			Location string `json:"location"`
+		} `json:"errors"`
+	}
+	if err := json.Unmarshal(raw, &problem); err != nil {
+		t.Fatalf("decode problem: %v", err)
+	}
+	if len(problem.Errors) != 1 || problem.Errors[0].Location != "query.package_name" ||
+		!strings.Contains(problem.Errors[0].Message, "ecosystem is required") {
+		t.Errorf("errors = %s, want one at query.package_name saying ecosystem is required", raw)
+	}
+
+	for _, query := range []string{"ecosystem=npm", "ecosystem=npm&package_name=lodash"} {
+		if status, raw := getCVEJSON(t, ts, token, "/api/v1/cves?"+query); status != http.StatusOK {
+			t.Errorf("GET /cves?%s: status %d, want 200: %s", query, status, raw)
+		}
+	}
+}
+
+// TestListCVEsSpec_ScoreFiltersDocumented checks the published spec lists the
+// CVSS and EPSS score filters of GET /cves as optional query parameters with
+// their ranges, so a generated client can send them.
+func TestListCVEsSpec_ScoreFiltersDocumented(t *testing.T) {
+	spec := buildOpenAPISpec(t)
+	op := spec["paths"].(map[string]any)["/cves"].(map[string]any)["get"].(map[string]any)
+	params := map[string]map[string]any{}
+	for _, raw := range op["parameters"].([]any) {
+		p := raw.(map[string]any)
+		params[p["name"].(string)] = p
+	}
+
+	for name, wantInDoc := range map[string][]string{
+		"cvss_min": {"0 to 10", "CVSS v4"},
+		"cvss_max": {"0 to 10", "CVSS v4"},
+		"epss_min": {"0 to 1", "probability"},
+		"epss_max": {"0 to 1", "probability"},
+	} {
+		p, ok := params[name]
+		if !ok {
+			t.Errorf("%s is not a parameter of GET /cves", name)
+			continue
+		}
+		if p["in"] != "query" || p["required"] == true {
+			t.Errorf("%s: in = %v, required = %v; want an optional query parameter", name, p["in"], p["required"])
+		}
+		doc, _ := p["description"].(string)
+		for _, want := range wantInDoc {
+			if !strings.Contains(doc, want) {
+				t.Errorf("%s description %q does not say %q", name, doc, want)
+			}
+		}
+	}
 }

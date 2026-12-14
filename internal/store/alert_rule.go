@@ -349,10 +349,11 @@ func (s *Store) UpdateAlertRuleRun(ctx context.Context, id uuid.UUID, status str
 //     one, and the event moves to a new feed position.
 //   - An open event at the key: changes nothing and returns uuid.Nil.
 //
-// suppressed reports whether the org was suspended when the fire was recorded. An
-// inserted or reopened event stores it as suppress_delivery, replacing the stored value
-// on a reopen: delivery recovery reads it, and the latest fire decides whether to notify.
-// The caller fans out only an ID returned with suppressed false.
+// suppressed is the org's suspension as this call read it. It matters only when the ID
+// is not uuid.Nil: an inserted or reopened event stores it as suppress_delivery,
+// replacing the stored value on a reopen, since delivery recovery reads it and the latest
+// fire decides whether to notify. The caller fans out only an ID returned with suppressed
+// false.
 //
 // The suspension is read in this transaction, after the feed lock, with a share lock on
 // the org row. A suspend or unsuspend updates that row, so it waits for this transaction
@@ -406,11 +407,23 @@ type AlertEventMatch struct {
 }
 
 // RecordActivationAlertEvents records a page of an activation scan with delivery
-// suppressed, whatever the org's suspension, in one statement (see recordSuppressedPage).
-// It returns the number of events inserted or reopened.
+// suppressed, whatever the org's suspension, in one statement (see writeSuppressedPage).
+// It takes the org's feed lock once, before any position is drawn or row locked, and
+// returns the number of events inserted or reopened. An empty page writes nothing.
 // Worker path: uses bypass_rls since this is called from the alert evaluator.
 func (s *Store) RecordActivationAlertEvents(ctx context.Context, orgID, ruleID uuid.UUID, matches []AlertEventMatch) (int64, error) {
-	written, _, err := s.recordSuppressedPage(ctx, orgID, ruleID, matches, false)
+	if len(matches) == 0 {
+		return 0, nil
+	}
+	var written int64
+	err := s.withBypassTx(ctx, func(q *generated.Queries) error {
+		if err := q.LockAlertEventFeed(ctx, orgID); err != nil {
+			return fmt.Errorf("lock alert event feed: %w", err)
+		}
+		var err error
+		written, err = writeSuppressedPage(ctx, q, orgID, ruleID, matches)
+		return err
+	})
 	if err != nil {
 		return 0, fmt.Errorf("record activation alert events: %w", err)
 	}
@@ -418,69 +431,57 @@ func (s *Store) RecordActivationAlertEvents(ctx context.Context, orgID, ruleID u
 }
 
 // RecordSuspendedOrgAlertEvents records a page of matches of an org that was suspended
-// when the evaluator loaded its rules. It reads the org's suspension in its transaction,
-// after the feed lock, with a share lock on the org row, as RecordAlertEvent does. If the
-// org is still suspended, it records the page with delivery suppressed in one statement
-// (see recordSuppressedPage) and returns the number of events inserted or reopened, with
+// when the evaluator loaded its rules. It takes the org's feed lock, then reads the org's
+// suspension with a share lock on the org row, as RecordAlertEvent does. If the org is
+// still suspended, it records the page with delivery suppressed in one statement (see
+// writeSuppressedPage) and returns the number of events inserted or reopened, with
 // orgSuspended true. If the org is no longer suspended, it writes nothing and returns
-// orgSuspended false; the caller then records each match with RecordAlertEvent.
+// orgSuspended false; the caller then records each match with RecordAlertEvent. An empty
+// page writes nothing and reports the suspension read.
 // Worker path: uses bypass_rls since this is called from the alert evaluator.
 func (s *Store) RecordSuspendedOrgAlertEvents(ctx context.Context, orgID, ruleID uuid.UUID, matches []AlertEventMatch) (written int64, orgSuspended bool, err error) {
-	written, orgSuspended, err = s.recordSuppressedPage(ctx, orgID, ruleID, matches, true)
+	err = s.withBypassTx(ctx, func(q *generated.Queries) error {
+		if err := q.LockAlertEventFeed(ctx, orgID); err != nil {
+			return fmt.Errorf("lock alert event feed: %w", err)
+		}
+		var err error
+		if orgSuspended, err = q.GetOrgSuspendedForShare(ctx, orgID); err != nil {
+			return fmt.Errorf("check org suspended: %w", err)
+		}
+		if !orgSuspended || len(matches) == 0 {
+			return nil
+		}
+		written, err = writeSuppressedPage(ctx, q, orgID, ruleID, matches)
+		return err
+	})
 	if err != nil {
 		return 0, false, fmt.Errorf("record suspended org alert events: %w", err)
 	}
 	return written, orgSuspended, nil
 }
 
-// recordSuppressedPage records a page of matches with delivery suppressed, in one
-// statement. Each match whose CVE still exists gets the outcome RecordAlertEvent gives it
-// while the org is suspended: a new key inserts an open event, a resolved event reopens
-// with last_fired_at set to the statement's start, and an open event is left as it is. A
-// match repeated in the page is recorded once.
-//
-// The statement locks a conflicting event before it updates it. If another transaction,
-// such as retention, deletes that event meanwhile, the statement waits for it and then
-// inserts a new event, so the fire is not lost.
-// It takes the org's feed lock once, before any position is drawn or row locked. When
-// onlyWhileSuspended is set, it then reads the org's suspension with a share lock on the
-// org row and writes the page only if the org is suspended; orgSuspended reports what it
-// read. It returns the number of events inserted or reopened.
-func (s *Store) recordSuppressedPage(ctx context.Context, orgID, ruleID uuid.UUID, matches []AlertEventMatch, onlyWhileSuspended bool) (written int64, orgSuspended bool, err error) {
-	if len(matches) == 0 && !onlyWhileSuspended {
-		return 0, false, nil
-	}
+// writeSuppressedPage records a page of matches with delivery suppressed, in one
+// statement, and returns the number of events inserted or reopened. Each match whose CVE
+// still exists gets the outcome RecordAlertEvent gives it while the org is suspended: a
+// new key inserts an open event, a resolved event reopens with last_fired_at set to the
+// statement's start, and an open event is left as it is. A match repeated in the page is
+// recorded once. The statement locks a conflicting event before it updates it. If another
+// transaction, such as retention, deletes that event meanwhile, the statement waits for
+// it and then inserts a new event, so the fire is not lost. The caller's transaction must
+// hold the org's feed lock.
+func writeSuppressedPage(ctx context.Context, q *generated.Queries, orgID, ruleID uuid.UUID, matches []AlertEventMatch) (int64, error) {
 	cveIDs := make([]string, len(matches))
 	hashes := make([]string, len(matches))
 	for i, m := range matches {
 		cveIDs[i] = m.CVEID
 		hashes[i] = m.MaterialHash
 	}
-	err = s.withBypassTx(ctx, func(q *generated.Queries) error {
-		if err := q.LockAlertEventFeed(ctx, orgID); err != nil {
-			return fmt.Errorf("lock alert event feed: %w", err)
-		}
-		var err error
-		if onlyWhileSuspended {
-			if orgSuspended, err = q.GetOrgSuspendedForShare(ctx, orgID); err != nil {
-				return fmt.Errorf("check org suspended: %w", err)
-			}
-			if !orgSuspended || len(matches) == 0 {
-				return nil
-			}
-		}
-		written, err = q.RecordActivationAlertEvents(ctx, generated.RecordActivationAlertEventsParams{
-			OrgID:          orgID,
-			RuleID:         ruleID,
-			CveIds:         cveIDs,
-			MaterialHashes: hashes,
-		})
-		return err
+	return q.RecordActivationAlertEvents(ctx, generated.RecordActivationAlertEventsParams{
+		OrgID:          orgID,
+		RuleID:         ruleID,
+		CveIds:         cveIDs,
+		MaterialHashes: hashes,
 	})
-	if err != nil {
-		return 0, false, err
-	}
-	return written, orgSuspended, nil
 }
 
 // GetUnresolvedAlertEventCVEs returns the CVE IDs of alert events for ruleID that are

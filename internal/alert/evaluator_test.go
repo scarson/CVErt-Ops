@@ -949,7 +949,7 @@ func TestEvaluateRealtime_FanoutNotCalledForSuppressedEvent(t *testing.T) {
 		insertCVE(t, tdb.DB(), cveID, "Analyzed", "suppressed fanout test", &score, fmt.Sprintf("hashsupp%d", i))
 	}
 
-	// Create rule in 'activating' state (activation scan uses suppressDelivery=true)
+	// Create rule in 'activating' state (the activation scan records its pages with delivery suppressed)
 	conds := json.RawMessage(cvssCondition)
 	row, err := tdb.CreateAlertRule(ctx, orgID, store.CreateAlertRuleParams{
 		Name:       "fanout-suppress-test-rule",
@@ -2253,15 +2253,17 @@ func newLoggedEvaluator(tdb *testutil.TestDB, st store.AlertRuleStore) (*alert.E
 	return alert.New(tdb.DB(), st, alert.NewRuleCache(), log, 0), &buf
 }
 
-// backdateModified sets a CVE's date_modified_canonical to age before now, outside the
-// window each batch run re-scans behind its cursor.
+// backdateModified sets a CVE's date_modified_canonical and date_match_inputs_changed
+// to age before now, outside the window each batch run re-scans behind its cursor.
 func backdateModified(t *testing.T, db *sql.DB, cveID string, age time.Duration) {
 	t.Helper()
 	if _, err := db.ExecContext(context.Background(),
-		`UPDATE cves SET date_modified_canonical = now() - make_interval(secs => $1) WHERE cve_id = $2`,
+		`UPDATE cves SET date_modified_canonical   = now() - make_interval(secs => $1),
+		                 date_match_inputs_changed = now() - make_interval(secs => $1)
+		 WHERE cve_id = $2`,
 		age.Seconds(), cveID,
 	); err != nil {
-		t.Fatalf("backdate date_modified_canonical for %s: %v", cveID, err)
+		t.Fatalf("backdate change dates for %s: %v", cveID, err)
 	}
 }
 

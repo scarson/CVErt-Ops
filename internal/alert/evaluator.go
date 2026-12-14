@@ -278,7 +278,7 @@ func (e *Evaluator) evaluateBatchPath(ctx context.Context, cfg batchConfig) erro
 			e.failUncompilableRule(ctx, &rule.AlertRuleRow, cfg.metricsLabel, compErr)
 			continue
 		}
-		matchCount, partial, candidatesEval, evalErr := e.evaluateRuleInChunks(ctx, compiled, ruleCandidateIDs, rule.OrgID, rule.OrgSuspended)
+		matchCount, partial, candidatesEval, evalErr := e.evaluateRuleInChunks(ctx, compiled, ruleCandidateIDs, rule.OrgID, recordingFor(rule.OrgSuspended))
 		if evalErr != nil {
 			e.log.Error("evaluate rule "+cfg.metricsLabel, "rule_id", rule.ID, "err", evalErr)
 		}
@@ -603,7 +603,8 @@ func (e *Evaluator) evaluateRule(
 		}
 		for _, prevID := range prevMatched {
 			if candidateSet[prevID] && !matchedIDs[prevID] {
-				// shouldNotify is false when the org is suspended at the resolve.
+				// shouldNotify is false when no delivered event was resolved by this call, or
+				// when the org is suspended at the resolve.
 				shouldNotify, err := e.rules.ResolveAlertEvent(ctx, compiled.RuleID, orgID, prevID)
 				if err != nil {
 					return len(matched), false, len(candidateIDs), fmt.Errorf("resolve alert event %s: %w", prevID, err)
@@ -625,17 +626,10 @@ func (e *Evaluator) evaluateRule(
 // leaves out CVEs renamed since the candidate query, as cveExists does for the
 // per-match path.
 func (e *Evaluator) recordMatches(ctx context.Context, ruleID, orgID uuid.UUID, matched []cveSummary, recording eventRecording) error {
-	page := func() []store.AlertEventMatch {
-		p := make([]store.AlertEventMatch, len(matched))
-		for i, m := range matched {
-			p[i] = store.AlertEventMatch{CVEID: m.CVEID, MaterialHash: m.MaterialHash}
-		}
-		return p
-	}
 	switch recording {
 	case recordActivation:
 		// The activation baseline is never fanned out, so the page is written in one statement.
-		if _, err := e.rules.RecordActivationAlertEvents(ctx, orgID, ruleID, page()); err != nil {
+		if _, err := e.rules.RecordActivationAlertEvents(ctx, orgID, ruleID, alertEventMatches(matched)); err != nil {
 			return fmt.Errorf("record alert events: %w", err)
 		}
 		return nil
@@ -645,13 +639,15 @@ func (e *Evaluator) recordMatches(ctx context.Context, ruleID, orgID uuid.UUID, 
 		}
 		// While the org is still suspended no fire is fanned out, so the page is written
 		// in one statement.
-		_, stillSuspended, err := e.rules.RecordSuspendedOrgAlertEvents(ctx, orgID, ruleID, page())
+		_, stillSuspended, err := e.rules.RecordSuspendedOrgAlertEvents(ctx, orgID, ruleID, alertEventMatches(matched))
 		if err != nil {
 			return fmt.Errorf("record alert events: %w", err)
 		}
 		if stillSuspended {
 			return nil
 		}
+		// The org is no longer suspended and the page wrote nothing, so each match is
+		// recorded below as for an org that was active when the rules were loaded.
 	}
 	for _, m := range matched {
 		exists, err := e.cveExists(ctx, m.CVEID)
@@ -678,6 +674,15 @@ func (e *Evaluator) recordMatches(ctx context.Context, ruleID, orgID uuid.UUID, 
 	return nil
 }
 
+// alertEventMatches returns the matched candidates as a page for the store's page writers.
+func alertEventMatches(matched []cveSummary) []store.AlertEventMatch {
+	page := make([]store.AlertEventMatch, len(matched))
+	for i, m := range matched {
+		page[i] = store.AlertEventMatch{CVEID: m.CVEID, MaterialHash: m.MaterialHash}
+	}
+	return page
+}
+
 // cveExists reports whether a CVE row still exists. A late-binding merge can rename a
 // CVE after the candidate query that returned it, and an event recorded under the old
 // ID could never resolve. A rename that commits between this check and the insert that
@@ -695,20 +700,19 @@ func (e *Evaluator) cveExists(ctx context.Context, cveID string) (bool, error) {
 // candidate query returns at most one row per candidate ID (the only join is the 1:1
 // cve_search_index), so no chunk can exceed the cap. Resolution detection stays correct per
 // chunk because chunks are disjoint. Stops at the first error or partial chunk.
-// orgSuspended is whether the rule's org was suspended when the rules were loaded; it
-// chooses how matches are first recorded (see recordingFor).
+// recording is passed to each chunk's evaluateRule.
 // Returns (matchCount, partial, candidatesEval, err) summed over the evaluated chunks.
 func (e *Evaluator) evaluateRuleInChunks(
 	ctx context.Context,
 	compiled *dsl.CompiledRule,
 	candidateIDs []string,
 	orgID uuid.UUID,
-	orgSuspended bool,
+	recording eventRecording,
 ) (int, bool, int, error) {
 	var totalMatches, totalEvaluated int
 	for start := 0; start < len(candidateIDs); start += candidateCap {
 		end := min(start+candidateCap, len(candidateIDs))
-		matchCount, partial, candidatesEval, err := e.evaluateRule(ctx, compiled, candidateIDs[start:end], orgID, recordingFor(orgSuspended), 0)
+		matchCount, partial, candidatesEval, err := e.evaluateRule(ctx, compiled, candidateIDs[start:end], orgID, recording, 0)
 		totalMatches += matchCount
 		totalEvaluated += candidatesEval
 		if err != nil || partial {

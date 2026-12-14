@@ -3,11 +3,10 @@
 package alert_test
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"encoding/json"
-	"log/slog"
-	"os"
 	"slices"
 	"sync"
 	"testing"
@@ -283,21 +282,30 @@ func (s *staleHintStore) ListActiveRulesForEPSS(ctx context.Context) ([]store.Ac
 	return rules, err
 }
 
-// evaluatorOver returns an evaluator over st with the real dispatcher, like the fixture's.
-func (f *resolutionFixture) evaluatorOver(st store.AlertRuleStore) *alert.Evaluator {
-	log := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelError}))
-	ev := alert.New(f.tdb.DB(), st, alert.NewRuleCache(), log, 0)
+// evaluatorOver returns an evaluator over st with the real dispatcher, like the fixture's,
+// and the buffer its error log is written to.
+func (f *resolutionFixture) evaluatorOver(st store.AlertRuleStore) (*alert.Evaluator, *bytes.Buffer) {
+	ev, logBuf := newLoggedEvaluator(f.tdb, st)
 	ev.SetDispatcher(notify.NewDispatcher(f.tdb.Store, 300))
-	return ev
+	return ev, logBuf
 }
 
 // staleHintEvaluator returns an evaluator that suspends the fixture's org (or unsuspends
-// it, when suspend is false) right after it lists the active rules.
-func (f *resolutionFixture) staleHintEvaluator(t *testing.T, suspend bool) *alert.Evaluator {
+// it, when suspend is false) right after it lists the active rules, and the buffer its
+// error log is written to.
+func (f *resolutionFixture) staleHintEvaluator(t *testing.T, suspend bool) (*alert.Evaluator, *bytes.Buffer) {
 	t.Helper()
 	return f.evaluatorOver(&staleHintStore{AlertRuleStore: f.tdb.Store, afterLoad: func() {
 		setSuspended(t, f.tdb.DB(), f.orgID, suspend)
 	}})
+}
+
+// assertNoErrorLog fails the test if the evaluator logged an error.
+func assertNoErrorLog(t *testing.T, logBuf *bytes.Buffer) {
+	t.Helper()
+	if logBuf.Len() != 0 {
+		t.Errorf("evaluator logged errors: %s", logBuf.String())
+	}
 }
 
 // TestStaleSuspensionHint_Fire changes the org's suspension after each path has loaded
@@ -344,7 +352,9 @@ func TestStaleSuspensionHint_Fire(t *testing.T) {
 			rule := p.rule(t, f)
 			const cveID = "CVE-2026-94001"
 
-			p.fire(t, f, f.staleHintEvaluator(t, true), cveID)
+			ev, logBuf := f.staleHintEvaluator(t, true)
+			p.fire(t, f, ev, cveID)
+			assertNoErrorLog(t, logBuf)
 			if open, suppressed := eventStates(t, db, rule.ID, cveID); open != 1 || suppressed != 1 {
 				t.Errorf("fire after a suspend: open=%d suppressed=%d, want 1 and 1", open, suppressed)
 			}
@@ -359,7 +369,9 @@ func TestStaleSuspensionHint_Fire(t *testing.T) {
 			setSuspended(t, db, f.orgID, true)
 			const cveID = "CVE-2026-94002"
 
-			p.fire(t, f, f.staleHintEvaluator(t, false), cveID)
+			ev, logBuf := f.staleHintEvaluator(t, false)
+			p.fire(t, f, ev, cveID)
+			assertNoErrorLog(t, logBuf)
 			if open, suppressed := eventStates(t, db, rule.ID, cveID); open != 1 || suppressed != 0 {
 				t.Errorf("fire after an unsuspend: open=%d suppressed=%d, want 1 and 0", open, suppressed)
 			}
@@ -398,9 +410,11 @@ func TestStaleSuspensionHint_Resolution(t *testing.T) {
 
 			setSuspended(t, db, f.orgID, tc.suspendAtLoad)
 			f.ingestScore(t, ctx, cveID, 4.0)
-			if err := f.staleHintEvaluator(t, tc.suspendAtWrite).EvaluateRealtime(ctx, cveID); err != nil {
+			ev, logBuf := f.staleHintEvaluator(t, tc.suspendAtWrite)
+			if err := ev.EvaluateRealtime(ctx, cveID); err != nil {
 				t.Fatalf("EvaluateRealtime: %v", err)
 			}
+			assertNoErrorLog(t, logBuf)
 			if open, _ := eventStates(t, db, rule.ID, cveID); open != 0 {
 				t.Fatalf("event after the CVE stopped matching: %d open, want 0", open)
 			}
@@ -515,10 +529,13 @@ func TestStaleSuspensionHint_FallbackRecordsEachMatch(t *testing.T) {
 
 	setSuspended(t, db, f.orgID, true)
 	st := f.newFallbackStore(t)
+	ev, logBuf := f.evaluatorOver(st)
+	// AlertMatchesTotal is a process-wide counter, so this test must not call t.Parallel().
 	matchesBefore := promtestutil.ToFloat64(metrics.AlertMatchesTotal.WithLabelValues("batch"))
-	if err := f.evaluatorOver(st).EvaluateBatch(ctx); err != nil {
+	if err := ev.EvaluateBatch(ctx); err != nil {
 		t.Fatalf("EvaluateBatch: %v", err)
 	}
+	assertNoErrorLog(t, logBuf)
 
 	if want := []pageCall{{ruleID: rule.ID}}; !slices.Equal(st.pages, want) {
 		t.Errorf("suspended-org page writes %+v, want %+v (nothing written, org reported active)", st.pages, want)
@@ -572,9 +589,11 @@ func TestStaleSuspensionHint_SuspendedDuringFallback(t *testing.T) {
 	setSuspended(t, db, f.orgID, true)
 	st := f.newFallbackStore(t)
 	st.afterFirstFire = func() { setSuspended(t, db, f.orgID, true) }
-	if err := f.evaluatorOver(st).EvaluateBatch(ctx); err != nil {
+	ev, logBuf := f.evaluatorOver(st)
+	if err := ev.EvaluateBatch(ctx); err != nil {
 		t.Fatalf("EvaluateBatch: %v", err)
 	}
+	assertNoErrorLog(t, logBuf)
 
 	// Candidate order is not fixed, so the CVE recorded first is the one observed.
 	if len(st.fired) != 2 {

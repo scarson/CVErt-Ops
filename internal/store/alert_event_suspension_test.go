@@ -4,6 +4,9 @@ package store_test
 
 import (
 	"context"
+	"database/sql"
+	"errors"
+	"fmt"
 	"testing"
 
 	"github.com/google/uuid"
@@ -121,47 +124,148 @@ func TestRecordAlertEvent_SuspendWaitsForRecording(t *testing.T) {
 	}
 }
 
-// TestRecordAlertEvent_WaitsForUncommittedSuspensionChange starts a record while a
-// suspend or an unsuspend of the org is uncommitted. The record must wait for it and
-// decide the fire by the committed result.
-func TestRecordAlertEvent_WaitsForUncommittedSuspensionChange(t *testing.T) {
+// readEventByKey reads the rule's event for cveID at hash, and whether there is one.
+func readEventByKey(t *testing.T, s *testutil.TestDB, ruleID uuid.UUID, cveID, hash string) (alertEventState, bool) {
+	t.Helper()
+	var id uuid.UUID
+	err := s.DB().QueryRowContext(context.Background(),
+		`SELECT id FROM alert_events WHERE rule_id = $1 AND cve_id = $2 AND material_hash = $3`,
+		ruleID, cveID, hash).Scan(&id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return alertEventState{}, false
+	}
+	if err != nil {
+		t.Fatalf("read event %s/%s: %v", cveID, hash, err)
+	}
+	return readAlertEventState(t, s, id), true
+}
+
+// TestEventWriters_WaitForUncommittedSuspensionChange runs each writer that reads the
+// org's suspension (RecordAlertEvent, ResolveAlertEvent, RecordSuspendedOrgAlertEvents)
+// while the org's feed lock is held and a suspend or an unsuspend of the org is
+// uncommitted. The writer must wait for the feed lock first, then for the org row, and
+// decide by the committed suspension.
+func TestEventWriters_WaitForUncommittedSuspensionChange(t *testing.T) {
 	t.Parallel()
 	s := testutil.NewTestDB(t)
 	ctx := context.Background()
 	org := s.MustCreateOrg(t, ctx, "UncommittedChangeOrg")
-	r := mustCreateAlertRule(t, s, ctx, org.ID, "UncommittedChangeRule")
 
-	for _, tc := range []struct {
+	writers := []struct {
+		name string
+		// seed prepares cveID for the write while the org is active.
+		seed func(t *testing.T, ruleID uuid.UUID, cveID string)
+		// write runs the writer and returns whether it decided that the org is suspended.
+		write func(ctx context.Context, ruleID uuid.UUID, cveID string) (bool, error)
+		// check verifies the events left by a write that decided suspended.
+		check func(t *testing.T, ruleID uuid.UUID, cveID string, suspended bool)
+	}{
+		{
+			name: "RecordAlertEvent",
+			seed: func(*testing.T, uuid.UUID, string) {},
+			write: func(ctx context.Context, ruleID uuid.UUID, cveID string) (bool, error) {
+				fire, err := recordMatch(ctx, s, org.ID, ruleID, cveID, "h")
+				if err == nil && fire.ID == uuid.Nil {
+					err = errors.New("record of a new key returned uuid.Nil")
+				}
+				return fire.Suppressed, err
+			},
+			check: func(t *testing.T, ruleID uuid.UUID, cveID string, suspended bool) {
+				if e, ok := readEventByKey(t, s, ruleID, cveID, "h"); !ok || !e.LastMatchState || e.SuppressDelivery != suspended {
+					t.Errorf("event = %+v (found %v), want open with suppress_delivery %v", e, ok, suspended)
+				}
+			},
+		},
+		{
+			name: "ResolveAlertEvent",
+			seed: func(t *testing.T, ruleID uuid.UUID, cveID string) {
+				mustRecordMatch(t, ctx, s, org.ID, ruleID, cveID, "h", false)
+			},
+			write: func(ctx context.Context, ruleID uuid.UUID, cveID string) (bool, error) {
+				notify, err := s.ResolveAlertEvent(ctx, ruleID, org.ID, cveID)
+				return !notify, err
+			},
+			check: func(t *testing.T, ruleID uuid.UUID, cveID string, _ bool) {
+				if e, ok := readEventByKey(t, s, ruleID, cveID, "h"); !ok || e.LastMatchState {
+					t.Errorf("event = %+v (found %v), want it resolved", e, ok)
+				}
+			},
+		},
+		{
+			name: "RecordSuspendedOrgAlertEvents",
+			seed: func(t *testing.T, _ uuid.UUID, cveID string) { ingestCVEs(t, s, cveID) },
+			write: func(ctx context.Context, ruleID uuid.UUID, cveID string) (bool, error) {
+				written, suspended, err := s.RecordSuspendedOrgAlertEvents(ctx, org.ID, ruleID,
+					[]store.AlertEventMatch{{CVEID: cveID, MaterialHash: "h"}})
+				var want int64
+				if suspended {
+					want = 1
+				}
+				if err == nil && written != want {
+					err = fmt.Errorf("written = %d with orgSuspended %v, want %d", written, suspended, want)
+				}
+				return suspended, err
+			},
+			check: func(t *testing.T, ruleID uuid.UUID, cveID string, suspended bool) {
+				e, ok := readEventByKey(t, s, ruleID, cveID, "h")
+				if suspended && (!ok || !e.LastMatchState || !e.SuppressDelivery) {
+					t.Errorf("event = %+v (found %v), want open and suppressed", e, ok)
+				}
+				if !suspended && ok {
+					t.Errorf("event = %+v, want none: the page writes nothing for an active org", e)
+				}
+			},
+		},
+	}
+	changes := []struct {
 		name           string
-		cveID          string
 		suspendedFirst bool
 		change         string
-		wantSuppressed bool
+		wantSuspended  bool
 	}{
-		{"Suspend", "CVE-2024-87201", false, `UPDATE organizations SET suspended_at = now() WHERE id = $1`, true},
-		{"Unsuspend", "CVE-2024-87202", true, `UPDATE organizations SET suspended_at = NULL WHERE id = $1`, false},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			setOrgSuspended(t, s, org.ID, tc.suspendedFirst)
+		{"Suspend", false, `UPDATE organizations SET suspended_at = now() WHERE id = $1`, true},
+		{"Unsuspend", true, `UPDATE organizations SET suspended_at = NULL WHERE id = $1`, false},
+	}
 
-			changer := mustBegin(t, s.DB())
-			mustExec(t, changer, tc.change, org.ID)
+	n := 0
+	for _, w := range writers {
+		for _, tc := range changes {
+			n++
+			cveID := fmt.Sprintf("CVE-2024-872%02d", n)
+			t.Run(w.name+"/"+tc.name, func(t *testing.T) {
+				setOrgSuspended(t, s, org.ID, false)
+				r := mustCreateAlertRule(t, s, ctx, org.ID, "UncommittedChangeRule "+w.name+" "+tc.name)
+				w.seed(t, r.ID, cveID)
+				setOrgSuspended(t, s, org.ID, tc.suspendedFirst)
 
-			recorded, done := startRecordMatch(t, ctx, s, func() { _ = changer.Rollback() }, org.ID, r.ID, tc.cveID, "h")
-			s.WaitForLockWait(t, ctx, "GetOrgSuspendedForShare", done)
-			mustCommit(t, changer)
+				feedHolder := mustBegin(t, s.DB())
+				mustExec(t, feedHolder, lockFeedSQL, org.ID)
+				changer := mustBegin(t, s.DB())
+				mustExec(t, changer, tc.change, org.ID)
+				release := func() {
+					_ = feedHolder.Rollback()
+					_ = changer.Rollback()
+				}
 
-			rec := <-recorded
-			if rec.err != nil || rec.val.ID == uuid.Nil {
-				t.Fatalf("recordMatch: id %v, err %v; want a new event", rec.val.ID, rec.err)
-			}
-			if rec.val.Suppressed != tc.wantSuppressed {
-				t.Errorf("fire after the %s committed reported suppressed %v, want %v", tc.name, rec.val.Suppressed, tc.wantSuppressed)
-			}
-			if e := readAlertEventState(t, s, rec.val.ID); e.SuppressDelivery != tc.wantSuppressed {
-				t.Errorf("fire after the %s committed = %+v, want suppress_delivery %v", tc.name, e, tc.wantSuppressed)
-			}
-		})
+				res, done := startHeldCall(t, ctx, release, func(ctx context.Context) (bool, error) {
+					return w.write(ctx, r.ID, cveID)
+				})
+				// The feed lock comes before the org row.
+				s.WaitForLockWait(t, ctx, "LockAlertEventFeed", done)
+				mustCommit(t, feedHolder)
+				s.WaitForLockWait(t, ctx, "GetOrgSuspendedForShare", done)
+				mustCommit(t, changer)
+
+				got := <-res
+				if got.err != nil {
+					t.Fatalf("%s: %v", w.name, got.err)
+				}
+				if got.val != tc.wantSuspended {
+					t.Errorf("%s after the %s committed decided suspended %v, want %v", w.name, tc.name, got.val, tc.wantSuspended)
+				}
+				w.check(t, r.ID, cveID, tc.wantSuspended)
+			})
+		}
 	}
 }
 

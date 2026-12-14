@@ -368,9 +368,13 @@ func setBatchCursor(t *testing.T, ctx context.Context, db *sql.DB, since time.Ti
 	if err != nil {
 		t.Fatalf("marshal cursor: %v", err)
 	}
-	if _, err := db.ExecContext(ctx,
-		`UPDATE feed_sync_state SET cursor_json = $1 WHERE feed_name = 'alert:batch'`, raw); err != nil {
+	res, err := db.ExecContext(ctx,
+		`UPDATE feed_sync_state SET cursor_json = $1 WHERE feed_name = 'alert:batch'`, raw)
+	if err != nil {
 		t.Fatalf("set batch cursor: %v", err)
+	}
+	if n, err := res.RowsAffected(); err != nil || n != 1 {
+		t.Fatalf("set batch cursor: updated %d rows, err %v; want 1 (the batch cursor row)", n, err)
 	}
 }
 
@@ -391,12 +395,7 @@ func TestResolutionNotification_ResolveErrorHoldsCursor(t *testing.T) {
 
 	f.ingestScore(t, ctx, cveID, 4.3)
 	setBatchCursor(t, ctx, db, time.Now().Add(-time.Hour))
-	if _, err := db.ExecContext(ctx, `
-		UPDATE cves SET date_modified_canonical = now() - interval '30 minutes',
-		                date_match_inputs_changed = now() - interval '30 minutes'
-		WHERE cve_id = $1`, cveID); err != nil {
-		t.Fatalf("backdate change dates: %v", err)
-	}
+	backdateModified(t, db, cveID, 30*time.Minute)
 	heldSince := getCursorSince(t, db, "alert:batch")
 
 	st := &resolveFailingStore{AlertRuleStore: f.tdb.Store}

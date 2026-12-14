@@ -13,6 +13,7 @@ Logs in `C:\Users\Sam\.local\state\cvert-test-audit\2026-12-14\runs\store-data\`
 - Case sets: `diff-cases` SAME for `nvd` (8), `mitre` (6), `redhat` (2), `msrc` (1), `epss` (`TestApply_GoldenFiles`).
 - Break tests, each restored with `git checkout --`: a wrong fixture answer per package (an asserted NVD CVE ID changed, an empty Red Hat list, an empty MSRC `changes.csv`, an empty MITRE archive) fails the golden test on its assertions; no NVD page fails the NVD and EPSS golden tests, and no MSRC CSAF file fails the MSRC golden test, at the constructor ("NVD golden server: ... no .json pages", "MSRC golden server: ... no CSAF files"), not as a skip.
 - `--race --count 3`: PASS for the five sets.
+- Astra review (turn 20): no correctness findings. Note: The shared constructors find the fixtures from the repository root, which testutil derives from `runtime.Caller` (`internal/testutil/seedcorpus.go:119-121`, `goldenfeedserver.go:98-100`); the golden tests used package-relative `testdata` paths before. Under `go test -trimpath` that root is module-relative and the lookup could fail. Neither CI nor the campaign runs tests with `-trimpath` (the Dockerfile uses it for the binary build only), and `SeedCorpus` already works this way; passed to the orchestrator for the infra session, which owns testutil.
 - `golangci-lint run --allow-parallel-runners` on the five packages: 0 issues.
 
 Full suite: not run since `36c52358` (the campaign runs targeted tests).

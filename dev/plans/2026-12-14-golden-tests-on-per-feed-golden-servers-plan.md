@@ -100,7 +100,7 @@ notes and commit messages.
 <!-- Plan review and Overall are the only lines above the table. New content goes
      in the Deviations / Discoveries subsections below it — never above the table. -->
 
-**Plan review:** ⬜ NOT RUN
+**Plan review:** ✅ COMPLETED 2026-12-14 — 1 round by the area's Astra collaborator (`codex-collab` `cvert-testaudit-store-data`, turn 20, STATUS OK), plan and diff together; no correctness findings, one low-priority note on testutil (Discoveries). `plan-review-cycle` was not run: CAMPAIGN.md section 11 forbids starting Claude subagents and section 8 names Astra as the plan reviewer.
 **Overall:** 1/2 phases shipped; phase 2 in progress (PR to `dev`).
 
 | Phase | Status | Ship SHA(s) | Notes |
@@ -115,6 +115,7 @@ notes and commit messages.
 
 ### Discoveries
 - No golden test made a request the stricter servers refuse; the Red Hat golden list names no CVE without a detail file.
+- The shared constructors find the fixtures from the repository root, which testutil derives from `runtime.Caller` (`internal/testutil/seedcorpus.go:119-121`, `goldenfeedserver.go:98-100`); the golden tests used package-relative `testdata` paths before. Under `go test -trimpath` that root is module-relative and the lookup could fail. Neither CI nor the campaign runs tests with `-trimpath` (the Dockerfile uses it for the binary build only), and `SeedCorpus` already works this way; passed to the orchestrator for the infra session, which owns testutil.
 
 ## Phase 1 — Conversion
 

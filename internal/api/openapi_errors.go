@@ -30,7 +30,7 @@ const (
 	errCursor          = " A cursor the server cannot decode answers with problem type urn:cvert:error:invalid_cursor: list again from the first page, without cursor."
 	errUnauthenticated = "No credential, or one the server does not accept: an unknown, revoked or expired API key, or a key or session whose user is disabled. No problem type. Do not retry with the same credential."
 	errSuspended       = "Forbidden. Problem type urn:cvert:error:org_suspended: a site admin has suspended the key's org, and every request " +
-		"with the key is refused; stop and tell the operator."
+		"with the key to a route that authenticates it is refused (public routes, such as GET /agents.md, still answer); stop and tell the operator."
 	errSessionMustChange = " A browser session whose user must change their password first gets problem type password_change_required."
 	errOrgScope          = errSuspended + " No problem type: the caller's effective role is below the operation's x-min-role, the key " +
 		"belongs to another org, the caller (for a key, its creator) is not an active member of the org, or a browser session's " +
@@ -40,8 +40,11 @@ const (
 	errWhoami      = errSuspended + " No problem type: the key's creator is no longer an active member of the key's org." + errSessionMustChange
 	errNotFound    = "Not found: the resource does not exist in the org, or has been deleted. No problem type."
 	errCVENotFound = "Not found: no CVE with this ID is held. No problem type."
+	errEmptyCVEID  = "Validation failed: the CVE ID path segment is empty (such as /cves//sources), at path.cve_id. No problem type. Send a CVE ID."
 	errTooLarge    = "The request body is larger than the 1 MiB request limit. No problem type. Send a smaller body."
-	errValidation  = "Validation failed. No problem type; each errors entry names the location and the defect. Fix the request at that location."
+	errValidation  = "Validation failed. No problem type. errors, when present, names a location and a defect for each entry; it can be absent, " +
+		"and it can name only the first defect found (a whole-list replace stops at its first invalid item). Fix what it names, and expect that " +
+		"the next request can be refused for another defect."
 	errQueryLimit  = "Validation failed: limit outside its range, not an integer, or repeated (at query.limit). No problem type. Fix the request."
 	errRateLimited = "Rate limited: the org's request bucket is empty. Problem type urn:cvert:error:rate_limited. Wait the Retry-After seconds before sending more requests in this org; every key and session acting in the org shares the bucket. " +
 		"Retry-After is 60 when the org's rate is zero or less: that bucket never refills, and waiting does not help."
@@ -82,12 +85,14 @@ var operationErrorResponses = map[string][]errorResponse{
 		{http.StatusUnauthorized, errUnauthenticated, false},
 		{http.StatusForbidden, errCorpus, false},
 		{http.StatusNotFound, errCVENotFound, false},
+		{http.StatusUnprocessableEntity, errEmptyCVEID, false},
 	},
 	"get-cve-fix-status": {
 		{http.StatusBadRequest, errMalformedQuery, false},
 		{http.StatusUnauthorized, errUnauthenticated, false},
 		{http.StatusForbidden, errCorpus, false},
 		{http.StatusNotFound, errCVENotFound, false},
+		{http.StatusUnprocessableEntity, errEmptyCVEID, false},
 	},
 	"check-components": {
 		{http.StatusBadRequest, errMalformedQuery + errPathID + errBadJSON, false},
@@ -95,13 +100,17 @@ var operationErrorResponses = map[string][]errorResponse{
 		{http.StatusForbidden, errOrgScope, false},
 		{http.StatusRequestEntityTooLarge, errTooLarge, false},
 		{http.StatusUnprocessableEntity, "Validation failed. Problem type urn:cvert:error:candidate_limit_exceeded: the request reads " +
-			"more candidate rows, or more bytes of row data, than one request may; split the items over several requests. " +
+			"more candidate rows, or more bytes of row data, than one request may; split the items over several requests. A request of " +
+			"one item that is still refused cannot be answered by this server: stop sending that item and report it. " +
 			"No problem type: an empty or oversized items list, an epss_threshold out of range, or an unknown member; " +
 			"each errors entry names the location. An item that is not a valid component is not a 422: it is answered in the 200 with status invalid.", false},
 		{http.StatusTooManyRequests, errRateLimited, true},
 		{http.StatusServiceUnavailable, "Service unavailable, two kinds. " +
-			"Problem type urn:cvert:error:check_busy, with Retry-After: every version check slot of the server is in use and nothing was read; wait the Retry-After seconds and send the same request. " +
-			"Problem type urn:cvert:error:check_time_limit, with no Retry-After: the check did not finish within its time limit and nothing was answered; split the items over several requests rather than sending the same request again.", true},
+			"Problem type urn:cvert:error:check_busy, with Retry-After: every version check slot of the server is in use; the body was read and parsed, " +
+			"but no candidate rows were read; wait the Retry-After seconds and send the same request. " +
+			"Problem type urn:cvert:error:check_time_limit, with no Retry-After: the check did not finish within its time limit, or the request was " +
+			"cancelled, and nothing was answered; split the items over several requests rather than sending the same request again. A request of " +
+			"one item that still runs past the limit cannot be answered by this server: stop sending that item and report it.", true},
 	},
 	"list-alert-events": {
 		{http.StatusBadRequest, errMalformedQuery + errPathID + " So is an invalid filter, order, expand or limit (at most 1000, and at most 100 with expand=rule), " +

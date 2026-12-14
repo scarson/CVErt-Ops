@@ -6,6 +6,7 @@ import (
 	"go/ast"
 	"go/parser"
 	"go/token"
+	"net/http"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -13,6 +14,8 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+
+	"github.com/scarson/cvert-ops/internal/testutil"
 )
 
 // agentClientOperations are the operations the generated API client keeps. Each one
@@ -154,6 +157,40 @@ func TestOpenAPIErrorResponses_DeclaredStatuses(t *testing.T) {
 				if _, has := headers["Retry-After"]; has != r.retryAfter {
 					t.Errorf("%d: Retry-After declared = %v, want %v", r.status, has, r.retryAfter)
 				}
+			}
+		})
+	}
+}
+
+// TestOpenAPIErrorResponses_EmptyCVEIDDeclared sends the two CVE sub-resource reads with an
+// empty CVE ID path segment (/cves//sources), which the router matches to the operation with
+// an empty cve_id, as an authenticated caller, and checks that the server refuses it with a
+// problem whose status the operation declares.
+func TestOpenAPIErrorResponses_EmptyCVEIDDeclared(t *testing.T) {
+	t.Parallel()
+	db := testutil.NewTestDB(t)
+	ts, token := newCVETestServer(t, db)
+	responses := map[string]map[string]any{}
+	for _, item := range buildOpenAPISpec(t)["paths"].(map[string]any) {
+		for _, raw := range item.(map[string]any) {
+			op := raw.(map[string]any)
+			if id, _ := op["operationId"].(string); id != "" {
+				responses[id], _ = op["responses"].(map[string]any)
+			}
+		}
+	}
+	for _, tc := range []struct{ operation, path string }{
+		{"get-cve-sources", "/api/v1/cves//sources"},
+		{"get-cve-fix-status", "/api/v1/cves//fix-status"},
+	} {
+		t.Run(tc.operation, func(t *testing.T) {
+			status, body := getCVEJSON(t, ts, token, tc.path)
+			t.Logf("GET %s answered %d: %s", tc.path, status, body)
+			if status != http.StatusUnprocessableEntity {
+				t.Errorf("GET %s: status %d, want 422 for the empty cve_id", tc.path, status)
+			}
+			if _, declared := responses[tc.operation][strconv.Itoa(status)]; !declared {
+				t.Errorf("%s answers %d for an empty cve_id, which the operation does not declare", tc.operation, status)
 			}
 		})
 	}

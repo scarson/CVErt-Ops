@@ -1295,7 +1295,7 @@ export interface paths {
         put?: never;
         /**
          * Check component versions against known advisories
-         * @description For each listed component version, says which advisories affect it, which range matched, and the lowest version the advisory data no longer reports as affected. Takes 1 to 500 items within the 1 MiB request limit, and reads only the global CVE corpus. An item that cannot be read is answered with status invalid, and the others are still answered. Only not_affected clears a version: it means the version is not in any analysed or CNA-named advisory held. unresolved means no advisory was established as affected and the data leaves some unresolved; cannot_evaluate means the check could not be completed for the item; no_advisory_found means no matching advisory was found, not that the component is safe. Each item has exactly one of three forms: purl alone (with the version in the purl); ecosystem, name and version; or cpe, with version, which may be omitted when the CPE's own version component holds it. A bad item is answered in one of three ways. A body that is not valid JSON, or a member of the wrong JSON type, refuses the whole request with 400. An unknown member, in the body or in an item, refuses the whole request with 422 at its location. An item that decodes but is not a valid component (no form, two forms, a value too long, an unknown ecosystem, a missing version) is answered in the 200 with that item's status invalid and an error code, and the other items are answered. A request that fails is answered with nothing partial. Three failure conditions carry a machine-readable problem type; other validation and operational failures (such as 400, 413, a 422 for an empty or oversized items list, and 500) have no type. The three are: 422 urn:cvert:error:candidate_limit_exceeded when the request reads more candidate rows, or more bytes of row data, than one request may (split the items over several requests); 503 urn:cvert:error:check_busy when every check slot is in use, with a Retry-After header (retry after that many seconds); and 503 urn:cvert:error:check_time_limit when the check did not finish within its time limit, at most 30 seconds (split the items over several requests: the same request sent again can run past the limit again). Item values are not stored or logged.
+         * @description For each listed component version, says which advisories affect it, which range matched, and the lowest version the advisory data no longer reports as affected. Takes 1 to 500 items within the 1 MiB request limit, and reads only the global CVE corpus. An item that cannot be read is answered with status invalid, and the others are still answered. Only not_affected clears a version: it means the version is not in any analysed or CNA-named advisory held. unresolved means no advisory was established as affected and the data leaves some unresolved; cannot_evaluate means the check could not be completed for the item; no_advisory_found means no matching advisory was found, not that the component is safe. Each item has exactly one of three forms: purl alone (with the version in the purl); ecosystem, name and version; or cpe, with version, which may be omitted when the CPE's own version component holds it. A bad item is answered in one of three ways. A body that is not valid JSON, or a member of the wrong JSON type, refuses the whole request with 400. An unknown member, in the body or in an item, refuses the whole request with 422 at its location. An item that decodes but is not a valid component (no form, two forms, a value too long, an unknown ecosystem, a missing version) is answered in the 200 with that item's status invalid and an error code, and the other items are answered. A request that fails is answered with nothing partial. Of the failures the check itself answers, three carry a machine-readable problem type; its other validation and operational failures (such as 400, 413, a 422 for an empty or oversized items list, and 500) have no type. The middleware in front of every org route adds typed refusals of its own, such as 403 urn:cvert:error:org_suspended and 429 urn:cvert:error:rate_limited; the declared responses list them. The three check types are: 422 urn:cvert:error:candidate_limit_exceeded when the request reads more candidate rows, or more bytes of row data, than one request may (split the items over several requests); 503 urn:cvert:error:check_busy when every check slot is in use, with a Retry-After header (retry after that many seconds); and 503 urn:cvert:error:check_time_limit when the check did not finish within its time limit, at most 30 seconds, or the request was cancelled (split the items over several requests: the same request sent again can run past the limit again). Item values are not stored or logged.
          */
         post: operations["check-components"];
         delete?: never;
@@ -1950,7 +1950,7 @@ export interface paths {
         put: operations["replace-watchlist-items"];
         /**
          * Add an item to a watchlist
-         * @description Adds one item to the watchlist. Answers 409 with problem type urn:cvert:error:watchlist_item_exists when an identical item is already on the watchlist, so the caller can treat the item as present. A package already listed with a different namespace is a 409 without that type: the stored item is not the one requested. A field that applies to another item type (ecosystem, package_name and namespace to package, cpe_normalized to cpe, cve_id to cve) is refused with 422 at that field, such as body.package_name on a cve item. A field sent as JSON null counts as absent and is accepted; a field sent as any string, the empty string included, counts as sent. Fields by item_type, refused with 422 when missing or invalid: package needs ecosystem (an OSV ecosystem name) and package_name (1 to 255 characters, not blank), and takes namespace (at most 255 characters; empty means none); cpe needs cpe_normalized (starting with cpe:2.3:, at most 512 characters); cve needs cve_id (a CVE identifier such as CVE-2024-3094, at most 32 characters, stored in upper case). No text field may hold a NUL character. A package is unique on a watchlist by ecosystem and package_name, while an item's identity also includes the namespace: that is why the same package with another namespace is the 409 without a type. Rules bound to the watchlist stay active and are not re-activated: they consider added CVE items at their next evaluation run, under the ordinary event deduplication and delivery rules: a CVE that already has an open event for a rule at the same material hash does not fire again; once its material hash changes, a CVE that still matches gets another event while the first stays open. Adding or removing a package or CPE item starts no scan of the CVEs already in the corpus and resolves no event at once: an existing CVE is evaluated against the changed list only when some other path selects it (the CVE changes, or it falls inside the two-minute window the batch and EPSS scans re-read behind their cursors).
+         * @description Adds one item to the watchlist. Answers 409 with problem type urn:cvert:error:watchlist_item_exists when an identical item is already on the watchlist, so the caller can treat the item as present. A package already listed with a different namespace is a 409 without that type: the stored item is not the one requested. A field that applies to another item type (ecosystem, package_name and namespace to package, cpe_normalized to cpe, cve_id to cve) is refused with 422 at that field, such as body.package_name on a cve item. A field sent as JSON null counts as absent and is accepted; a field sent as any string, the empty string included, counts as sent. Fields by item_type, refused with 422 when missing or invalid: package needs ecosystem (an OSV ecosystem name) and package_name (1 to 255 characters, not blank), and takes namespace (at most 255 characters; the empty string means none, and one of only whitespace is refused); cpe needs cpe_normalized (starting with cpe:2.3:, at most 512 characters); cve needs cve_id (a CVE identifier such as CVE-2024-3094, at most 32 characters, stored in upper case). No text field may hold a NUL character. A package is unique on a watchlist by ecosystem and package_name, while an item's identity also includes the namespace: that is why the same package with another namespace is the 409 without a type. Rules bound to the watchlist stay active and are not re-activated: they consider added CVE items at their next evaluation run, under the ordinary event deduplication and delivery rules: a CVE that already has an open event for a rule at the same material hash does not fire again; once its material hash changes, a CVE that still matches gets another event while the first stays open. Adding or removing a package or CPE item starts no scan of the CVEs already in the corpus and resolves no event at once: an existing CVE is evaluated against the changed list only when some other path selects it (the CVE changes, or it falls inside the two-minute window the batch and EPSS scans re-read behind their cursors).
          */
         post: operations["create-watchlist-item"];
         delete?: never;
@@ -6179,7 +6179,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["ErrorModel"];
                 };
             };
-            /** @description Forbidden. Problem type urn:cvert:error:org_suspended: a site admin has suspended the key's org, and every request with the key is refused; stop and tell the operator. A browser session whose user must change their password first gets problem type password_change_required. */
+            /** @description Forbidden. Problem type urn:cvert:error:org_suspended: a site admin has suspended the key's org, and every request with the key to a route that authenticates it is refused (public routes, such as GET /agents.md, still answer); stop and tell the operator. A browser session whose user must change their password first gets problem type password_change_required. */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -6188,7 +6188,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["ErrorModel"];
                 };
             };
-            /** @description Validation failed. No problem type; each errors entry names the location and the defect. Fix the request at that location. Answered for a filter value that does not parse or is out of range, package_name without ecosystem, an unknown ecosystem, and a limit outside 1 to 100. */
+            /** @description Validation failed. No problem type. errors, when present, names a location and a defect for each entry; it can be absent, and it can name only the first defect found (a whole-list replace stops at its first invalid item). Fix what it names, and expect that the next request can be refused for another defect. Answered for a filter value that does not parse or is out of range, package_name without ecosystem, an unknown ecosystem, and a limit outside 1 to 100. */
             422: {
                 headers: {
                     [name: string]: unknown;
@@ -6247,7 +6247,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["ErrorModel"];
                 };
             };
-            /** @description Forbidden. Problem type urn:cvert:error:org_suspended: a site admin has suspended the key's org, and every request with the key is refused; stop and tell the operator. A browser session whose user must change their password first gets problem type password_change_required. */
+            /** @description Forbidden. Problem type urn:cvert:error:org_suspended: a site admin has suspended the key's org, and every request with the key to a route that authenticates it is refused (public routes, such as GET /agents.md, still answer); stop and tell the operator. A browser session whose user must change their password first gets problem type password_change_required. */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -6315,7 +6315,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["ErrorModel"];
                 };
             };
-            /** @description Forbidden. Problem type urn:cvert:error:org_suspended: a site admin has suspended the key's org, and every request with the key is refused; stop and tell the operator. A browser session whose user must change their password first gets problem type password_change_required. */
+            /** @description Forbidden. Problem type urn:cvert:error:org_suspended: a site admin has suspended the key's org, and every request with the key to a route that authenticates it is refused (public routes, such as GET /agents.md, still answer); stop and tell the operator. A browser session whose user must change their password first gets problem type password_change_required. */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -6326,6 +6326,15 @@ export interface operations {
             };
             /** @description Not found: no CVE with this ID is held. No problem type. */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description Validation failed: the CVE ID path segment is empty (such as /cves//sources), at path.cve_id. No problem type. Send a CVE ID. */
+            422: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -6383,7 +6392,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["ErrorModel"];
                 };
             };
-            /** @description Forbidden. Problem type urn:cvert:error:org_suspended: a site admin has suspended the key's org, and every request with the key is refused; stop and tell the operator. A browser session whose user must change their password first gets problem type password_change_required. */
+            /** @description Forbidden. Problem type urn:cvert:error:org_suspended: a site admin has suspended the key's org, and every request with the key to a route that authenticates it is refused (public routes, such as GET /agents.md, still answer); stop and tell the operator. A browser session whose user must change their password first gets problem type password_change_required. */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -6394,6 +6403,15 @@ export interface operations {
             };
             /** @description Not found: no CVE with this ID is held. No problem type. */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description Validation failed: the CVE ID path segment is empty (such as /cves//sources), at path.cve_id. No problem type. Send a CVE ID. */
+            422: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -6644,7 +6662,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["ErrorModel"];
                 };
             };
-            /** @description Forbidden. Problem type urn:cvert:error:org_suspended: a site admin has suspended the key's org, and every request with the key is refused; stop and tell the operator. No problem type: the caller's effective role is below the operation's x-min-role, the key belongs to another org, the caller (for a key, its creator) is not an active member of the org, or a browser session's state-changing request lacks X-Requested-By. Do not retry unchanged. A browser session whose user must change their password first gets problem type password_change_required. */
+            /** @description Forbidden. Problem type urn:cvert:error:org_suspended: a site admin has suspended the key's org, and every request with the key to a route that authenticates it is refused (public routes, such as GET /agents.md, still answer); stop and tell the operator. No problem type: the caller's effective role is below the operation's x-min-role, the key belongs to another org, the caller (for a key, its creator) is not an active member of the org, or a browser session's state-changing request lacks X-Requested-By. Do not retry unchanged. A browser session whose user must change their password first gets problem type password_change_required. */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -6721,7 +6739,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["ErrorModel"];
                 };
             };
-            /** @description Forbidden. Problem type urn:cvert:error:org_suspended: a site admin has suspended the key's org, and every request with the key is refused; stop and tell the operator. No problem type: the caller's effective role is below the operation's x-min-role, the key belongs to another org, the caller (for a key, its creator) is not an active member of the org, or a browser session's state-changing request lacks X-Requested-By. Do not retry unchanged. A browser session whose user must change their password first gets problem type password_change_required. Problem type urn:cvert:error:key_scope: the key's scope does not allow this operation (a watch-scoped key outside its allow-list); use a full-scope key. */
+            /** @description Forbidden. Problem type urn:cvert:error:org_suspended: a site admin has suspended the key's org, and every request with the key to a route that authenticates it is refused (public routes, such as GET /agents.md, still answer); stop and tell the operator. No problem type: the caller's effective role is below the operation's x-min-role, the key belongs to another org, the caller (for a key, its creator) is not an active member of the org, or a browser session's state-changing request lacks X-Requested-By. Do not retry unchanged. A browser session whose user must change their password first gets problem type password_change_required. Problem type urn:cvert:error:key_scope: the key's scope does not allow this operation (a watch-scoped key outside its allow-list); use a full-scope key. */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -6851,7 +6869,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["ErrorModel"];
                 };
             };
-            /** @description Forbidden. Problem type urn:cvert:error:org_suspended: a site admin has suspended the key's org, and every request with the key is refused; stop and tell the operator. No problem type: the caller's effective role is below the operation's x-min-role, the key belongs to another org, the caller (for a key, its creator) is not an active member of the org, or a browser session's state-changing request lacks X-Requested-By. Do not retry unchanged. A browser session whose user must change their password first gets problem type password_change_required. Problem type urn:cvert:error:key_scope: the key's scope does not allow this operation (a watch-scoped key outside its allow-list); use a full-scope key. */
+            /** @description Forbidden. Problem type urn:cvert:error:org_suspended: a site admin has suspended the key's org, and every request with the key to a route that authenticates it is refused (public routes, such as GET /agents.md, still answer); stop and tell the operator. No problem type: the caller's effective role is below the operation's x-min-role, the key belongs to another org, the caller (for a key, its creator) is not an active member of the org, or a browser session's state-changing request lacks X-Requested-By. Do not retry unchanged. A browser session whose user must change their password first gets problem type password_change_required. Problem type urn:cvert:error:key_scope: the key's scope does not allow this operation (a watch-scoped key outside its allow-list); use a full-scope key. */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -6869,7 +6887,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["ErrorModel"];
                 };
             };
-            /** @description Validation failed. No problem type; each errors entry names the location and the defect. Fix the request at that location. */
+            /** @description Validation failed. No problem type. errors, when present, names a location and a defect for each entry; it can be absent, and it can name only the first defect found (a whole-list replace stops at its first invalid item). Fix what it names, and expect that the next request can be refused for another defect. */
             422: {
                 headers: {
                     [name: string]: unknown;
@@ -6954,7 +6972,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["ErrorModel"];
                 };
             };
-            /** @description Forbidden. Problem type urn:cvert:error:org_suspended: a site admin has suspended the key's org, and every request with the key is refused; stop and tell the operator. No problem type: the caller's effective role is below the operation's x-min-role, the key belongs to another org, the caller (for a key, its creator) is not an active member of the org, or a browser session's state-changing request lacks X-Requested-By. Do not retry unchanged. A browser session whose user must change their password first gets problem type password_change_required. Problem type urn:cvert:error:key_scope: the key's scope does not allow this operation (a watch-scoped key outside its allow-list); use a full-scope key. */
+            /** @description Forbidden. Problem type urn:cvert:error:org_suspended: a site admin has suspended the key's org, and every request with the key to a route that authenticates it is refused (public routes, such as GET /agents.md, still answer); stop and tell the operator. No problem type: the caller's effective role is below the operation's x-min-role, the key belongs to another org, the caller (for a key, its creator) is not an active member of the org, or a browser session's state-changing request lacks X-Requested-By. Do not retry unchanged. A browser session whose user must change their password first gets problem type password_change_required. Problem type urn:cvert:error:key_scope: the key's scope does not allow this operation (a watch-scoped key outside its allow-list); use a full-scope key. */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -6972,7 +6990,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["ErrorModel"];
                 };
             };
-            /** @description Validation failed. No problem type; each errors entry names the location and the defect. Fix the request at that location. Answered for an unknown member of the body; a rule that is not valid is answered in the 200 with valid false. */
+            /** @description Validation failed. No problem type. errors, when present, names a location and a defect for each entry; it can be absent, and it can name only the first defect found (a whole-list replace stops at its first invalid item). Fix what it names, and expect that the next request can be refused for another defect. Answered for an unknown member of the body; a rule that is not valid is answered in the 200 with valid false. */
             422: {
                 headers: {
                     [name: string]: unknown;
@@ -7254,7 +7272,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["ErrorModel"];
                 };
             };
-            /** @description Forbidden. Problem type urn:cvert:error:org_suspended: a site admin has suspended the key's org, and every request with the key is refused; stop and tell the operator. No problem type: the caller's effective role is below the operation's x-min-role, the key belongs to another org, the caller (for a key, its creator) is not an active member of the org, or a browser session's state-changing request lacks X-Requested-By. Do not retry unchanged. A browser session whose user must change their password first gets problem type password_change_required. Problem type urn:cvert:error:key_scope: the key's scope does not allow this operation (a watch-scoped key outside its allow-list); use a full-scope key. */
+            /** @description Forbidden. Problem type urn:cvert:error:org_suspended: a site admin has suspended the key's org, and every request with the key to a route that authenticates it is refused (public routes, such as GET /agents.md, still answer); stop and tell the operator. No problem type: the caller's effective role is below the operation's x-min-role, the key belongs to another org, the caller (for a key, its creator) is not an active member of the org, or a browser session's state-changing request lacks X-Requested-By. Do not retry unchanged. A browser session whose user must change their password first gets problem type password_change_required. Problem type urn:cvert:error:key_scope: the key's scope does not allow this operation (a watch-scoped key outside its allow-list); use a full-scope key. */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -7281,7 +7299,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["ErrorModel"];
                 };
             };
-            /** @description Validation failed. No problem type; each errors entry names the location and the defect. Fix the request at that location. */
+            /** @description Validation failed. No problem type. errors, when present, names a location and a defect for each entry; it can be absent, and it can name only the first defect found (a whole-list replace stops at its first invalid item). Fix what it names, and expect that the next request can be refused for another defect. */
             422: {
                 headers: {
                     [name: string]: unknown;
@@ -7786,7 +7804,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["ErrorModel"];
                 };
             };
-            /** @description Forbidden. Problem type urn:cvert:error:org_suspended: a site admin has suspended the key's org, and every request with the key is refused; stop and tell the operator. No problem type: the caller's effective role is below the operation's x-min-role, the key belongs to another org, the caller (for a key, its creator) is not an active member of the org, or a browser session's state-changing request lacks X-Requested-By. Do not retry unchanged. A browser session whose user must change their password first gets problem type password_change_required. */
+            /** @description Forbidden. Problem type urn:cvert:error:org_suspended: a site admin has suspended the key's org, and every request with the key to a route that authenticates it is refused (public routes, such as GET /agents.md, still answer); stop and tell the operator. No problem type: the caller's effective role is below the operation's x-min-role, the key belongs to another org, the caller (for a key, its creator) is not an active member of the org, or a browser session's state-changing request lacks X-Requested-By. Do not retry unchanged. A browser session whose user must change their password first gets problem type password_change_required. */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -7804,7 +7822,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["ErrorModel"];
                 };
             };
-            /** @description Validation failed. Problem type urn:cvert:error:candidate_limit_exceeded: the request reads more candidate rows, or more bytes of row data, than one request may; split the items over several requests. No problem type: an empty or oversized items list, an epss_threshold out of range, or an unknown member; each errors entry names the location. An item that is not a valid component is not a 422: it is answered in the 200 with status invalid. */
+            /** @description Validation failed. Problem type urn:cvert:error:candidate_limit_exceeded: the request reads more candidate rows, or more bytes of row data, than one request may; split the items over several requests. A request of one item that is still refused cannot be answered by this server: stop sending that item and report it. No problem type: an empty or oversized items list, an epss_threshold out of range, or an unknown member; each errors entry names the location. An item that is not a valid component is not a 422: it is answered in the 200 with status invalid. */
             422: {
                 headers: {
                     [name: string]: unknown;
@@ -7824,7 +7842,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["ErrorModel"];
                 };
             };
-            /** @description Service unavailable, two kinds. Problem type urn:cvert:error:check_busy, with Retry-After: every version check slot of the server is in use and nothing was read; wait the Retry-After seconds and send the same request. Problem type urn:cvert:error:check_time_limit, with no Retry-After: the check did not finish within its time limit and nothing was answered; split the items over several requests rather than sending the same request again. */
+            /** @description Service unavailable, two kinds. Problem type urn:cvert:error:check_busy, with Retry-After: every version check slot of the server is in use; the body was read and parsed, but no candidate rows were read; wait the Retry-After seconds and send the same request. Problem type urn:cvert:error:check_time_limit, with no Retry-After: the check did not finish within its time limit, or the request was cancelled, and nothing was answered; split the items over several requests rather than sending the same request again. A request of one item that still runs past the limit cannot be answered by this server: stop sending that item and report it. */
             503: {
                 headers: {
                     /** @description Seconds to wait before sending the request again. */
@@ -9677,7 +9695,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["ErrorModel"];
                 };
             };
-            /** @description Forbidden. Problem type urn:cvert:error:org_suspended: a site admin has suspended the key's org, and every request with the key is refused; stop and tell the operator. No problem type: the caller's effective role is below the operation's x-min-role, the key belongs to another org, the caller (for a key, its creator) is not an active member of the org, or a browser session's state-changing request lacks X-Requested-By. Do not retry unchanged. A browser session whose user must change their password first gets problem type password_change_required. */
+            /** @description Forbidden. Problem type urn:cvert:error:org_suspended: a site admin has suspended the key's org, and every request with the key to a route that authenticates it is refused (public routes, such as GET /agents.md, still answer); stop and tell the operator. No problem type: the caller's effective role is below the operation's x-min-role, the key belongs to another org, the caller (for a key, its creator) is not an active member of the org, or a browser session's state-changing request lacks X-Requested-By. Do not retry unchanged. A browser session whose user must change their password first gets problem type password_change_required. */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -9795,7 +9813,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["ErrorModel"];
                 };
             };
-            /** @description Forbidden. Problem type urn:cvert:error:org_suspended: a site admin has suspended the key's org, and every request with the key is refused; stop and tell the operator. No problem type: the caller's effective role is below the operation's x-min-role, the key belongs to another org, the caller (for a key, its creator) is not an active member of the org, or a browser session's state-changing request lacks X-Requested-By. Do not retry unchanged. A browser session whose user must change their password first gets problem type password_change_required. */
+            /** @description Forbidden. Problem type urn:cvert:error:org_suspended: a site admin has suspended the key's org, and every request with the key to a route that authenticates it is refused (public routes, such as GET /agents.md, still answer); stop and tell the operator. No problem type: the caller's effective role is below the operation's x-min-role, the key belongs to another org, the caller (for a key, its creator) is not an active member of the org, or a browser session's state-changing request lacks X-Requested-By. Do not retry unchanged. A browser session whose user must change their password first gets problem type password_change_required. */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -9950,7 +9968,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["ErrorModel"];
                 };
             };
-            /** @description Forbidden. Problem type urn:cvert:error:org_suspended: a site admin has suspended the key's org, and every request with the key is refused; stop and tell the operator. No problem type: the caller's effective role is below the operation's x-min-role, the key belongs to another org, the caller (for a key, its creator) is not an active member of the org, or a browser session's state-changing request lacks X-Requested-By. Do not retry unchanged. A browser session whose user must change their password first gets problem type password_change_required. */
+            /** @description Forbidden. Problem type urn:cvert:error:org_suspended: a site admin has suspended the key's org, and every request with the key to a route that authenticates it is refused (public routes, such as GET /agents.md, still answer); stop and tell the operator. No problem type: the caller's effective role is below the operation's x-min-role, the key belongs to another org, the caller (for a key, its creator) is not an active member of the org, or a browser session's state-changing request lacks X-Requested-By. Do not retry unchanged. A browser session whose user must change their password first gets problem type password_change_required. */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -9977,7 +9995,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["ErrorModel"];
                 };
             };
-            /** @description Validation failed. No problem type; each errors entry names the location and the defect. Fix the request at that location. Answered for a missing or null cve_ids, more than 10000 IDs, an ID that is not a CVE identifier, and an unknown member; nothing is changed. */
+            /** @description Validation failed. No problem type. errors, when present, names a location and a defect for each entry; it can be absent, and it can name only the first defect found (a whole-list replace stops at its first invalid item). Fix what it names, and expect that the next request can be refused for another defect. Answered for a missing or null cve_ids, more than 10000 IDs, an ID that is not a CVE identifier, and an unknown member; nothing is changed. */
             422: {
                 headers: {
                     [name: string]: unknown;
@@ -10056,7 +10074,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["ErrorModel"];
                 };
             };
-            /** @description Forbidden. Problem type urn:cvert:error:org_suspended: a site admin has suspended the key's org, and every request with the key is refused; stop and tell the operator. No problem type: the caller's effective role is below the operation's x-min-role, the key belongs to another org, the caller (for a key, its creator) is not an active member of the org, or a browser session's state-changing request lacks X-Requested-By. Do not retry unchanged. A browser session whose user must change their password first gets problem type password_change_required. */
+            /** @description Forbidden. Problem type urn:cvert:error:org_suspended: a site admin has suspended the key's org, and every request with the key to a route that authenticates it is refused (public routes, such as GET /agents.md, still answer); stop and tell the operator. No problem type: the caller's effective role is below the operation's x-min-role, the key belongs to another org, the caller (for a key, its creator) is not an active member of the org, or a browser session's state-changing request lacks X-Requested-By. Do not retry unchanged. A browser session whose user must change their password first gets problem type password_change_required. */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -10150,7 +10168,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["ErrorModel"];
                 };
             };
-            /** @description Forbidden. Problem type urn:cvert:error:org_suspended: a site admin has suspended the key's org, and every request with the key is refused; stop and tell the operator. No problem type: the caller's effective role is below the operation's x-min-role, the key belongs to another org, the caller (for a key, its creator) is not an active member of the org, or a browser session's state-changing request lacks X-Requested-By. Do not retry unchanged. A browser session whose user must change their password first gets problem type password_change_required. */
+            /** @description Forbidden. Problem type urn:cvert:error:org_suspended: a site admin has suspended the key's org, and every request with the key to a route that authenticates it is refused (public routes, such as GET /agents.md, still answer); stop and tell the operator. No problem type: the caller's effective role is below the operation's x-min-role, the key belongs to another org, the caller (for a key, its creator) is not an active member of the org, or a browser session's state-changing request lacks X-Requested-By. Do not retry unchanged. A browser session whose user must change their password first gets problem type password_change_required. */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -10186,7 +10204,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["ErrorModel"];
                 };
             };
-            /** @description Validation failed. No problem type; each errors entry names the location and the defect. Fix the request at that location. Answered for a missing items, more than 10000 items, an invalid item, a field of another item type, and an unknown member; nothing is changed. */
+            /** @description Validation failed. No problem type. errors, when present, names a location and a defect for each entry; it can be absent, and it can name only the first defect found (a whole-list replace stops at its first invalid item). Fix what it names, and expect that the next request can be refused for another defect. Answered for a missing items, more than 10000 items, an invalid item, a field of another item type, and an unknown member; nothing is changed. */
             422: {
                 headers: {
                     [name: string]: unknown;
@@ -10263,7 +10281,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["ErrorModel"];
                 };
             };
-            /** @description Forbidden. Problem type urn:cvert:error:org_suspended: a site admin has suspended the key's org, and every request with the key is refused; stop and tell the operator. No problem type: the caller's effective role is below the operation's x-min-role, the key belongs to another org, the caller (for a key, its creator) is not an active member of the org, or a browser session's state-changing request lacks X-Requested-By. Do not retry unchanged. A browser session whose user must change their password first gets problem type password_change_required. */
+            /** @description Forbidden. Problem type urn:cvert:error:org_suspended: a site admin has suspended the key's org, and every request with the key to a route that authenticates it is refused (public routes, such as GET /agents.md, still answer); stop and tell the operator. No problem type: the caller's effective role is below the operation's x-min-role, the key belongs to another org, the caller (for a key, its creator) is not an active member of the org, or a browser session's state-changing request lacks X-Requested-By. Do not retry unchanged. A browser session whose user must change their password first gets problem type password_change_required. */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -10299,7 +10317,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["ErrorModel"];
                 };
             };
-            /** @description Validation failed. No problem type; each errors entry names the location and the defect. Fix the request at that location. Answered for a missing or invalid field of the item type, a field of another item type, and an unknown member. */
+            /** @description Validation failed. No problem type. errors, when present, names a location and a defect for each entry; it can be absent, and it can name only the first defect found (a whole-list replace stops at its first invalid item). Fix what it names, and expect that the next request can be refused for another defect. Answered for a missing or invalid field of the item type, a field of another item type, and an unknown member. */
             422: {
                 headers: {
                     [name: string]: unknown;
@@ -10371,7 +10389,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["ErrorModel"];
                 };
             };
-            /** @description Forbidden. Problem type urn:cvert:error:org_suspended: a site admin has suspended the key's org, and every request with the key is refused; stop and tell the operator. No problem type: the caller's effective role is below the operation's x-min-role, the key belongs to another org, the caller (for a key, its creator) is not an active member of the org, or a browser session's state-changing request lacks X-Requested-By. Do not retry unchanged. A browser session whose user must change their password first gets problem type password_change_required. */
+            /** @description Forbidden. Problem type urn:cvert:error:org_suspended: a site admin has suspended the key's org, and every request with the key to a route that authenticates it is refused (public routes, such as GET /agents.md, still answer); stop and tell the operator. No problem type: the caller's effective role is below the operation's x-min-role, the key belongs to another org, the caller (for a key, its creator) is not an active member of the org, or a browser session's state-changing request lacks X-Requested-By. Do not retry unchanged. A browser session whose user must change their password first gets problem type password_change_required. */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -10447,7 +10465,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["ErrorModel"];
                 };
             };
-            /** @description Forbidden. Problem type urn:cvert:error:org_suspended: a site admin has suspended the key's org, and every request with the key is refused; stop and tell the operator. No problem type: the key's creator is no longer an active member of the key's org. A browser session whose user must change their password first gets problem type password_change_required. */
+            /** @description Forbidden. Problem type urn:cvert:error:org_suspended: a site admin has suspended the key's org, and every request with the key to a route that authenticates it is refused (public routes, such as GET /agents.md, still answer); stop and tell the operator. No problem type: the key's creator is no longer an active member of the key's org. A browser session whose user must change their password first gets problem type password_change_required. */
             403: {
                 headers: {
                     [name: string]: unknown;

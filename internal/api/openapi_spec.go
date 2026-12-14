@@ -761,7 +761,7 @@ func registerWatchlistsSpecOps(api huma.API) {
 			"cve_id to cve) is refused with 422 at that field, such as body.package_name on a cve item. " +
 			"A field sent as JSON null counts as absent and is accepted; a field sent as any string, the empty string included, counts as sent. " +
 			"Fields by item_type, refused with 422 when missing or invalid: package needs ecosystem (an OSV ecosystem name) and " +
-			"package_name (1 to 255 characters, not blank), and takes namespace (at most 255 characters; empty means none); " +
+			"package_name (1 to 255 characters, not blank), and takes namespace (at most 255 characters; the empty string means none, and one of only whitespace is refused); " +
 			"cpe needs cpe_normalized (starting with cpe:2.3:, at most 512 characters); cve needs cve_id (a CVE identifier " +
 			"such as CVE-2024-3094, at most 32 characters, stored in upper case). No text field may hold a NUL character. " +
 			"A package is unique on a watchlist by ecosystem and package_name, while an item's identity also includes the " +
@@ -1861,14 +1861,17 @@ func registerCheckSpecOps(api huma.API) {
 			"with 422 at its location. An item that decodes but is not a valid component (no form, two forms, a value too " +
 			"long, an unknown ecosystem, a missing version) is answered in the 200 with that item's status invalid and an " +
 			"error code, and the other items are answered. " +
-			"A request that fails is answered with nothing partial. Three failure conditions carry a machine-readable " +
-			"problem type; other validation and operational failures (such as 400, 413, a 422 for an empty or " +
-			"oversized items list, and 500) have no type. The three are: " +
+			"A request that fails is answered with nothing partial. Of the failures the check itself answers, three carry " +
+			"a machine-readable problem type; its other validation and operational failures (such as 400, 413, a 422 for an " +
+			"empty or oversized items list, and 500) have no type. The middleware in front of every org route adds typed " +
+			"refusals of its own, such as 403 urn:cvert:error:org_suspended and 429 urn:cvert:error:rate_limited; the " +
+			"declared responses list them. The three check types are: " +
 			"422 urn:cvert:error:candidate_limit_exceeded when the request reads more candidate rows, or more bytes of " +
 			"row data, than one request may (split the items over several requests); 503 urn:cvert:error:check_busy " +
 			"when every check slot is in use, with a Retry-After header (retry after that many seconds); and 503 " +
-			"urn:cvert:error:check_time_limit when the check did not finish within its time limit, at most 30 seconds " +
-			"(split the items over several requests: the same request sent again can run past the limit again). " +
+			"urn:cvert:error:check_time_limit when the check did not finish within its time limit, at most 30 seconds, or " +
+			"the request was cancelled (split the items over several requests: the same request sent again can run past the " +
+			"limit again). " +
 			"Item values are not stored or logged.",
 		Tags: []string{"Version Check"},
 		RequestBody: &huma.RequestBody{

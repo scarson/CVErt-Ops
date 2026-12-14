@@ -27,23 +27,25 @@ Call `GET /whoami` first. For an API key, the answer has these members:
 - `org.rate_limit`: the org's request bucket, as `requests_per_minute` and `burst` (see section 7).
 - `server.version`: the server's build version, or `dev`. Use it for diagnostics only. Do not use it to decide whether an operation exists.
 
-The effective role is the lower of two roles: the key's role, and the creator's current role in the org. The server computes it on every request. So the effective role changes when an admin changes the creator's role.
+The effective role is the lower of two roles: the key's role, and the creator's current role in the org. The server computes it on every request to a route under `/orgs/{org_id}/`, and `whoami` reports it. So the effective role changes when an admin changes the creator's role. The `/cves` routes authenticate the key but compute no org role: any key the server accepts can read them.
 
-A key of an org that a site admin has suspended gets 403 with problem type `urn:cvert:error:org_suspended` on every route that authenticates the key, `whoami` included. The server checks suspension before it checks the key's scope. Stop and tell the operator; retrying does not help.
+A key of an org that a site admin has suspended gets 403 with problem type `urn:cvert:error:org_suspended` on every route that authenticates the key, `whoami` and the `/cves` routes included. The server checks suspension before it checks the key's scope. Stop and tell the operator; retrying does not help. A public route, such as this guide's, authenticates no key: it answers whatever key is sent, a suspended org's key included.
 
 Other answers from `whoami`:
 
 - 401: the key is unknown, revoked or expired, or its creator's account is disabled.
-- 403 with no problem type: the creator is no longer an active member of the key's org. Every org route refuses such a key.
+- 403 with no problem type: the creator is no longer an active member of the key's org. Every org route refuses such a key. The `/cves` routes do not check membership, so they still answer it.
 
 ## 2. What a key can do
 
 Two things decide whether a key may call an operation:
 
-1. The key's scope. Each operation in the OpenAPI document has the extension `x-api-key-scopes`. It lists the key scopes that may call the operation. An empty list means the operation accepts no API key: it is public, or only a browser session can call it.
-2. The key's effective role. The extension `x-min-role` gives the lowest effective role the operation accepts. An operation with no `x-min-role` accepts any authenticated caller.
+1. The key's scope. Each operation in the OpenAPI document has the extension `x-api-key-scopes`. It lists the key scopes that may call the operation. An empty list means the operation accepts no API key: it is public, only a browser session can call it, or it has its own credential.
+2. The key's effective role. The extension `x-min-role` gives the lowest effective role the operation accepts. An operation with no `x-min-role` and with `security` accepts any caller that security accepts.
 
-A key outside its scope gets 403 with problem type `urn:cvert:error:key_scope`. A key whose effective role is too low gets 403 with no problem type.
+An operation with `x-own-credential: true` (such as `POST /auth/refresh`) is authenticated by a dedicated cookie that it documents as a parameter (a refresh token, an MFA pending token or an enrollment token). It has no `x-min-role` and no key scope: it needs that credential, and an API key does not stand in for it.
+
+On a route that authenticates the key, a key outside its scope gets 403 with problem type `urn:cvert:error:key_scope`, and a key whose effective role is too low gets 403 with no problem type. A public route checks neither.
 
 A watch-scoped key is always created with the role `member`. Its effective role is the lower of `member` and its creator's current org role. If the creator becomes an admin or an owner, the key stays at `member`. If the creator becomes a viewer, the key's effective role becomes `viewer`, and its watchlist writes are refused with 403.
 
@@ -77,7 +79,7 @@ It can also call the AI routes (`POST /orgs/{org_id}/ai/nl-search` and `POST /or
 
 ### Item forms
 
-Each item has exactly one of three forms. The optional `id` is echoed in the result.
+Each item has exactly one of three forms. The optional `id` is echoed in the result, unless it is empty, longer than 128 characters, or holds a control character or invalid UTF-8: the result's `id` is then null. Correlate results with items by `index`, the item's position in the request; results come in request order.
 
 A purl, with the version inside the purl. Send no other component field with it:
 
@@ -117,17 +119,19 @@ Each result has a `status`:
 | `status` | Meaning | What an agent may conclude |
 |---|---|---|
 | `affected` | At least one advisory reports this version affected. | The version is affected. Read `advisories` for each fix (`fixed_version`, `fix_major`, `fix_ecosystem`). |
-| `not_affected` | Every advisory found was decided, and none reports this version affected. | The version is not in any advisory held. This is the only status that clears a version. It is given only when the item's `data_complete` is true. |
-| `unresolved` | No advisory was established as affected, and one or more advisories could not be decided for this version. | Nothing. The version is not cleared. Read each listed advisory's `reason` and `counts.cannot_evaluate_by_reason`, or the item's `reason`. |
+| `not_affected` | Every advisory found for the item was decided, and none reports this version affected. | The version is not in any analysed or CNA-named advisory held. That is the whole coverage of the clearance: it says nothing about an advisory the corpus does not hold. This is the only status that clears a version. It is given only when the item's `data_complete` is true. |
+| `unresolved` | No advisory was established as affected, and either one or more advisories could not be decided for this version, or the item's `reason` is `distro_lists_fixes_only`. | Nothing. The version is not cleared. Read each listed advisory's `reason` and `counts.cannot_evaluate_by_reason`, or the item's `reason`. |
 | `cannot_evaluate` | The check could not be completed for this item. | Nothing. The version is not cleared. Read `reason`, or the listed advisories when `reason` is null. |
 | `no_advisory_found` | No matching advisory was found in the searched data. | Only that no advisory matched. This is not a statement that the component is safe. It is given only when the item's `data_complete` is true. |
 | `invalid` | The item could not be read. | Nothing about the component. Fix the item; `error` says what is wrong. |
 
+The item reason `distro_lists_fixes_only` comes with `unresolved` even when every advisory found was evaluated and none reports the version affected. The item is a package of a distribution whose feed records issued fixes only (Red Hat, AlmaLinux, Rocky Linux, Alpine, SUSE, openSUSE, Azure Linux, Mageia, TuxCare, openEuler, Red Hat Lightwell, and any distribution not known to record unfixed vulnerabilities). A vulnerability that such a distribution has not fixed has no record, so the check never clears an item of it. The answer still shows that no published fix is missing for the version, and a version below a published fix still answers `affected`.
+
 Other members that qualify the answer:
 
 - `priority` ranks the item's affected advisories by exploitation: `kev_ransomware`, `kev`, `epss_high`, `other`, highest first. It is null when no advisory reports the version affected. It says nothing about whether the version is affected.
-- `data_complete`, at the top level and on each item, is true when every feed the item depends on has finished a full walk and succeeded within 7 days. When it is false for a valid item, a feed that item depends on is incomplete, and the item's status is never `not_affected`, `unresolved` or `no_advisory_found`.
-- `exploit_data.stale` is true when the CISA KEV or EPSS data behind `priority` is old. It qualifies `priority` only. It does not change `data_complete` or the feeds.
+- `data_complete`, on each item, is true when every feed the item depends on has finished a full walk and succeeded within 7 days. An `invalid` item always has `data_complete` false. The top-level `data_complete` combines the valid items only: a request whose items are all invalid has a top-level `data_complete` of true while each result has false. When an item's `data_complete` is false for a valid item, a feed that item depends on is incomplete, and the item's status is never `not_affected`, `unresolved` or `no_advisory_found`.
+- `exploit_data.stale` is true when the CISA KEV or EPSS data behind `priority` is old, or when its age is not known (a feed that never succeeded, or an EPSS model run date that is not recorded). It qualifies `priority` only. It does not change `data_complete` or the feeds.
 - `advisories_truncated` is true when more advisories applied than are listed. `status`, `priority` and `counts` use all of them. An advisory that is absent from `advisories` can still affect the version.
 - `matched_ranges_total` on an advisory counts every range that contains the version. It can be larger than the number `matched_ranges` lists. The verdict and the fix use every range.
 
@@ -136,15 +140,17 @@ Other members that qualify the answer:
 - At most 500 items per request, within the 1 MiB request body limit.
 - One request reads at most 200,000 candidate rows and 134,217,728 bytes (128 MiB) of row data. A request over either limit is refused with 422 and problem type `urn:cvert:error:candidate_limit_exceeded`. Split the items over several requests.
 - One item reads at most 50,000 candidate rows. An item over that limit is answered with status `cannot_evaluate` and reason `too_many_candidates`.
-- An advisory with more than 1,000 ranges for one item makes that item `cannot_evaluate` with reason `too_many_ranges`.
+- An advisory with more than 1,000 ranges for one item is not evaluated: it is listed with verdict `cannot_evaluate` and reason `too_many_ranges`. The item is still `affected` when another advisory affects the version. Otherwise the item is `cannot_evaluate` with reason `too_many_ranges`, unless a failure about the item's version (such as `invalid_version` or `unknown_version_scheme`) gives its reason first.
 - At most 100 advisories are listed per item, and at most 20 matched ranges per advisory.
 - A package `name` can have at most 512 characters.
 
 ### Check failures
 
-- 503 with problem type `urn:cvert:error:check_busy` and a `Retry-After` header: every check slot of the server is in use (one check runs at a time on a server), and nothing was read. Wait the `Retry-After` seconds and send the same request.
-- 503 with problem type `urn:cvert:error:check_time_limit` and no `Retry-After`: the check did not finish within its time limit (at most 30 seconds), and nothing was answered. Split the items over several requests. Do not send the same request again unchanged: it can run past the limit again.
+- 503 with problem type `urn:cvert:error:check_busy` and a `Retry-After` header: every check slot of the server is in use (one check runs at a time on a server). The server read and parsed the body, but read no candidate rows. Wait the `Retry-After` seconds and send the same request.
+- 503 with problem type `urn:cvert:error:check_time_limit` and no `Retry-After`: the check did not finish within its time limit (at most 30 seconds), or the request was cancelled, and nothing was answered. Split the items over several requests. Do not send the same request again unchanged: it can run past the limit again.
 - 422 with problem type `urn:cvert:error:candidate_limit_exceeded`: split the items over several requests.
+
+A request of one item that still gets `check_time_limit` or `candidate_limit_exceeded` cannot be answered by this server. Stop sending that item, and report it to the operator with the request ID.
 
 A failed check answers nothing partial.
 
@@ -158,7 +164,7 @@ Filters:
 - `cvss_min` and `cvss_max` (0 to 10) compare the CVE's CVSS v4 score where it has one, and its CVSS v3 score otherwise. A CVE with neither score does not match.
 - The stored severity can come from the CVSS v3 rating even when the CVE has a v4 score: the NVD and MITRE adapters take the v3 rating first. So a severity filter and a score filter can disagree for one CVE.
 - `epss_min` and `epss_max` take a probability from 0 to 1 (0.05 means 5 percent). A CVE with no EPSS score does not match.
-- `date_from` and `date_to` filter on `date_modified`. Each accepts two forms: a date (`2026-12-01`), or an RFC 3339 timestamp with a UTC offset (`2026-12-01T12:00:00Z`). A `date_to` date covers that whole UTC day. Any other form is refused with 422 at `query.date_from` or `query.date_to`.
+- `date_from` and `date_to` filter on `date_modified`. Each accepts two forms: a date (`2026-12-01`), or an RFC 3339 timestamp with a UTC offset (`2026-12-01T12:00:00Z`). A `date_to` date covers that whole UTC day. An empty value (`date_from=`) means no filter. Any other form is refused with 422 at `query.date_from` or `query.date_to`.
 - `package_name` needs `ecosystem`. `package_name` without `ecosystem` is refused with 422.
 
 A filter value that does not parse is refused with 422 at its location.
@@ -183,7 +189,7 @@ Rules:
 - An event that is resolved and reopened between two polls arrives once, in its current state. `last_match_state` true means open; `times_fired` counts its fires.
 - Filters apply to each event's current state. A poller that filters on `last_match_state=true` does not see resolves. To see resolves, do not filter on state.
 - `since` compares `last_fired_at`, which a resolve does not change. So `since` can hide a recent resolve of an event that last fired before it.
-- When a CVE is renamed, its events move to the new CVE ID, each at a new feed position. An event that would collide with an existing event of the same rule and material hash under the new ID is not moved: it is closed (`last_match_state` false) under the old CVE ID, at a new feed position.
+- When a CVE is renamed, its events move to the new CVE ID, each at a new feed position. An event that would collide with an existing event of the same rule and material hash under the new ID is not moved, and stays under the old CVE ID. If it is open, it is closed (`last_match_state` false) at a new feed position. If it is already resolved, it keeps its existing feed position, so no feed entry reports the rename for it.
 - Retention deletes events, open or resolved, whose last fire is older than the org's alert-event retention period. A deletion has no feed entry. A poller that keeps open events must reconcile from time to time: read the events again without `after`, and match them by `id`.
 - Resuming from an older cursor after a crash can return some events again. The upsert by `id` absorbs them.
 - `limit` is from 1 to 1000, default 100. With `expand=rule`, `limit` is at most 100.
@@ -191,11 +197,12 @@ Rules:
 
 ## 6. Keeping a watchlist in step with a scanner
 
-Three operations change items:
+Four operations change items:
 
 - `PUT /orgs/{org_id}/watchlists/{id}/cve-items` with `{"cve_ids": [...]}` makes the watchlist's CVE items exactly the listed IDs. It leaves package and CPE items untouched. It replaces every CVE item on the watchlist, including ones added by hand or by another writer. Use it to mirror a scanner's CVE output.
 - `PUT /orgs/{org_id}/watchlists/{id}/items` with `{"items": [...]}` makes the watchlist hold exactly the listed items, of every type. It removes every item, of any type, that the list does not name.
 - `POST /orgs/{org_id}/watchlists/{id}/items` adds one item.
+- `DELETE /orgs/{org_id}/watchlists/{id}/items/{item_id}` removes one item.
 
 Both replace operations run in one transaction and return the counts `added`, `removed` and `unchanged`. Repeating a request changes nothing. One invalid item refuses the whole request, and nothing is changed.
 
@@ -210,7 +217,7 @@ Fields by item type:
 
 | `item_type` | Required fields | Optional | Limits |
 |---|---|---|---|
-| `package` | `ecosystem` (an OSV ecosystem name), `package_name` | `namespace` (empty means none) | `package_name` 1 to 255 characters, not blank; `namespace` at most 255 characters |
+| `package` | `ecosystem` (an OSV ecosystem name), `package_name` | `namespace` (the empty string means none) | `package_name` 1 to 255 characters, not blank; `namespace` at most 255 characters, and a non-empty `namespace` of only whitespace is refused |
 | `cpe` | `cpe_normalized` | none | starts with `cpe:2.3:`, at most 512 characters |
 | `cve` | `cve_id` | none | a CVE identifier such as `CVE-2024-3094`, at most 32 characters; stored in upper case |
 
@@ -233,12 +240,14 @@ The item list pages with `limit` (1 to 50, default 50) and `next_cursor`, ordere
 
 ## 7. Errors and recovery
 
-Every error is an RFC 9457 problem document (`application/problem+json`). Keep these members:
+Every error the application itself answers is an RFC 9457 problem document (`application/problem+json`). Two kinds of response are not: a path the router does not know, or a method a route does not support, gets the router's plain 404 or 405. Keep the status of any unexpected response, even when its body does not decode as a problem.
+
+Keep these members of a problem:
 
 - `type`: the problem type, when the error has one. An error with no type has no `type` member.
 - `status`: the HTTP status.
 - `detail`: a sentence for a person. Do not parse it.
-- `errors`: for a validation error, one entry per defect, each with `location` (such as `body.items[3].cve_id` or `query.limit`) and `message`.
+- `errors`: for a validation error, entries each with `location` (such as `body.items[3].cve_id` or `query.limit`) and `message`. It is optional. It can be absent: an unknown `ecosystem` on `GET /cves` is refused with 422 and no `errors`. It can name only the first defect: a whole-list replace stops at its first invalid item. Handle a problem with no `errors`, and expect a corrected request to be refused for another defect.
 - The `Retry-After` response header, when present: whole seconds to wait.
 - The `X-Request-Id` response header: quote it when you report a problem to the operator.
 
@@ -248,14 +257,14 @@ Problem types an agent can meet on the operations of section 2:
 
 | Problem type | Status | Meaning | What to do |
 |---|---|---|---|
-| `urn:cvert:error:org_suspended` | 403 | A site admin has suspended the key's org. Every request with the key is refused. | Stop. Tell the operator. Do not retry automatically. |
+| `urn:cvert:error:org_suspended` | 403 | A site admin has suspended the key's org. Every request with the key to a route that authenticates it is refused. | Stop. Tell the operator. Do not retry automatically. |
 | `urn:cvert:error:key_scope` | 403 | The key's scope does not allow the operation. | Do not retry. Use a full-scope key, or stay within the operations whose `x-api-key-scopes` lists `watch`. |
 | `urn:cvert:error:rate_limited` | 429 | The org's request bucket is empty. | Wait the `Retry-After` seconds, then continue. |
 | `urn:cvert:error:invalid_cursor` | 400 | The server cannot decode the cursor or `after` value. | List again from the first page. A feed poller starts again without `after` and reconciles by event `id`. |
 | `urn:cvert:error:watchlist_item_exists` | 409 | An identical item is already on the watchlist. | Treat the item as present. |
-| `urn:cvert:error:candidate_limit_exceeded` | 422 | The check reads more candidate rows or bytes than one request may. | Split the items over several requests. |
-| `urn:cvert:error:check_busy` | 503 | Every check slot is in use. Nothing was read. | Wait the `Retry-After` seconds and send the same request. |
-| `urn:cvert:error:check_time_limit` | 503 | The check did not finish within its time limit. Nothing was answered. | Split the items. Do not send the same request unchanged. |
+| `urn:cvert:error:candidate_limit_exceeded` | 422 | The check reads more candidate rows or bytes than one request may. | Split the items over several requests. A single item that still fails: stop and report it. |
+| `urn:cvert:error:check_busy` | 503 | Every check slot is in use. The body was read, but no candidate rows were. | Wait the `Retry-After` seconds and send the same request. |
+| `urn:cvert:error:check_time_limit` | 503 | The check did not finish within its time limit, or the request was cancelled. Nothing was answered. | Split the items. Do not send the same request unchanged. A single item that still fails: stop and report it. |
 | `urn:cvert:error:dry_run_busy` | 503 | Every dry-run slot of the server is in use. | Wait the `Retry-After` seconds and send the same request. |
 | `urn:cvert:error:dry_run_time_limit` | 503 | A dry-run query ran past its time limit. | Narrow the rule or the look-back before sending again. |
 
@@ -269,25 +278,27 @@ Errors with no problem type:
 | 404 | The resource does not exist in the org, or has been deleted. | Do not retry. |
 | 409 | A conflict other than `watchlist_item_exists` (section 6). | Read section 6. |
 | 413 | The request body is larger than 1 MiB. | Send a smaller body. For the check, split the items. |
-| 422 | Validation failed. `errors[].location` names each defect. | Fix the request at those locations. |
+| 422 | Validation failed. `errors[].location`, when present, names a defect; it can be absent or name only the first. | Fix what it names, and expect another pass. |
 | 503 | On a dry-run: this server cannot run dry-runs, because alert evaluation is not configured. | Do not retry. |
 
 A 503 is not one thing. Only `check_busy` and `dry_run_busy` are worth sending again unchanged, after `Retry-After`. Do not retry every 503.
 
-The OpenAPI document declares, for the operations of section 2, each error status the operation can answer, with the problem types it carries and the `Retry-After` header where it applies.
+The OpenAPI document declares, for the operations of section 2, each error status the application answers for the operation, with the problem types it carries and the `Retry-After` header where it applies. Each of those operations also keeps a `default` response for failures that are not declared, such as 500.
 
 ### Rate limiting
 
 Each org has one request bucket. Every key and every browser session acting in the org spends from it. `whoami` gives its size: the bucket refills at `requests_per_minute` and holds at most `burst` requests.
 
-These requests spend one request from the bucket:
+Among the operations of section 2, these requests spend one request from the bucket:
 
 - every request to a route under `/orgs/{org_id}/`, after the server has checked that the caller is a member of the org. A request that is then refused because the operation needs a higher role has spent its request.
 - `GET /whoami` with an API key.
 
 These requests spend nothing from the bucket: the `/cves` routes, `GET /whoami` with a browser session, `POST /orgs`, and the public routes.
 
-On 429 with problem type `urn:cvert:error:rate_limited`, `Retry-After` is the whole seconds until the bucket holds a request again. It is 60 when the org's rate is zero or less; such a bucket never refills, so waiting does not help. The wait reserves nothing: another caller in the org can spend the request first.
+Push ingest (`POST /orgs/{org_id}/ingest`), which is not one of the operations of section 2, is charged differently: one request for each patch, with its own refusals and waits. The description of `org.rate_limit` in the `whoami` response schema of the OpenAPI document states its rules.
+
+On 429 with problem type `urn:cvert:error:rate_limited` from an operation of section 2, `Retry-After` is the whole seconds until the bucket holds a request again. It is 60 when the org's rate is zero or less; such a bucket never refills, so waiting does not help. The wait reserves nothing: another caller in the org can spend the request first.
 
 Two other 429s can reach an agent. Neither has a problem type:
 

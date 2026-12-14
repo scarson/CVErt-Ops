@@ -157,7 +157,11 @@ func TestAgentGuide_AgreesWithCode(t *testing.T) {
 	}
 
 	sources := guideLimitSources()
+	seen := map[string]bool{}
 	for _, row := range guideLimitRows(t, guide) {
+		if len(row) == 5 {
+			seen[row[4]] = true
+		}
 		if len(row) != 5 {
 			t.Errorf("limits row %q has %d cells, want 5", row, len(row))
 			continue
@@ -178,6 +182,17 @@ func TestAgentGuide_AgreesWithCode(t *testing.T) {
 		}
 		if got != want {
 			t.Errorf("%s: the guide says %d, %s is %d", limit, got, source, want)
+		}
+	}
+	// A row deleted from the guide would otherwise escape the comparison above.
+	for source := range sources {
+		if !seen[source] {
+			t.Errorf("the limits table has no row with source %s", source)
+		}
+	}
+	for source := range unguardedLimitSources {
+		if !seen[source] {
+			t.Errorf("the limits table has no row with source %s", source)
 		}
 	}
 }

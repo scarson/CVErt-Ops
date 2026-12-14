@@ -101,21 +101,21 @@ notes and commit messages.
      in the Deviations / Discoveries subsections below it — never above the table. -->
 
 **Plan review:** ✅ COMPLETED 2026-12-14 — 1 round by the area's Astra collaborator (`codex-collab` `cvert-testaudit-store-data`, turn 12, STATUS OK); corrections applied: a transport unit test for `withoutNVDAPIKey`, committing before the Phase 4 break tests, the second-request fixture conditions, named after runs, and the loop rows. `plan-review-cycle` was not run: CAMPAIGN.md section 11 forbids starting Claude subagents and section 8 names Astra as the plan reviewer.
-**Overall:** 1/5 phases shipped (the before runs).
+**Overall:** 4/5 phases shipped; phase 5 in progress (PR to `dev`).
 
 | Phase | Status | Ship SHA(s) | Notes |
 |---|---|---|---|
 | 1 — Before runs | ✅ Shipped | — (runs only) | `*store-data-ufeed2-before-*` (generic 145 cases with 1 skip already there, redhat 43, msrc 18, ghsa 66, epss 1) |
-| 2 — `generic` assertions and parallel parser tests | ⬜ Not started | — | — |
-| 3 — Rate-limiter wait tests | ⬜ Not started | — | — |
-| 4 — NVD key on the wire | ⬜ Not started | — | — |
-| 5 — Verification and PR | ⬜ Not started | — | — |
+| 2 — `generic` assertions and parallel parser tests | ✅ Shipped | `04222624` | 2026-12-14 |
+| 3 — Rate-limiter wait tests | ✅ Shipped | `57a0430d` | 2026-12-14 |
+| 4 — NVD key on the wire | ✅ Shipped | `7f410688` | 2026-12-14 |
+| 5 — Verification and PR | 🚧 In progress | — | branch `claude/feed-generic-asserts-limiter-wait`; steps 1-4 done |
 
 ### Deviations
 - Phase 1: the before runs of `generic`, `redhat`, `msrc` and `ghsa` used `--whole-package`, which CAMPAIGN.md allows only when the orchestrator asks (plan review). The packages have no database and take about a second each; the after runs name every test instead, and the PR body says so.
 
 ### Discoveries
-- _None yet._
+- The first Phase 4 wrapper-removal mutation did not compile (unbalanced brace); the second form ran and failed as expected. Recorded in the log entry.
 
 ## Rules for every task
 
@@ -137,7 +137,7 @@ Do NOT delete, skip or weaken a test, and do NOT change a fixture under `testdat
 
 ## Phase 2 — `generic` assertions and parallel parser tests
 
-**Execution Status:** ⬜ NOT STARTED
+**Execution Status:** ✅ SHIPPED at `04222624` on 2026-12-14
 
 ### Task 2.1 — Handlers do not call `t.Fatalf` (SD-58)
 
@@ -154,7 +154,7 @@ Do NOT delete, skip or weaken a test, and do NOT change a fixture under `testdat
 
 ## Phase 3 — Rate-limiter wait tests
 
-**Execution Status:** ⬜ NOT STARTED
+**Execution Status:** ✅ SHIPPED at `57a0430d` on 2026-12-14
 
 The pin tests from PR #375 check the limiter's interval and burst, but no test fails if `Fetch` stops calling `rateLimiter.Wait`. Add one in-package test per call site. Each uses the file's existing fixture-server pattern (for example the server and client set-up of `TestFetch_Success` in the same file), counts the requests the server receives with an `atomic.Int32`, builds the adapter with `New(client)`, and replaces `a.rateLimiter` with a refusing limiter.
 
@@ -172,7 +172,7 @@ Break tests, each restored with `git checkout -- internal/feed/<pkg>/adapter.go`
 
 ## Phase 4 — NVD key on the wire
 
-**Execution Status:** ⬜ NOT STARTED
+**Execution Status:** ✅ SHIPPED at `7f410688` on 2026-12-14
 
 `internal/feed/epss/golden_test.go`, `seedNVDForEPSS`: the fixture handler, before it serves a response, checks `len(r.Header.Values("apiKey")) != 0` (an empty header counts too); when it is true it calls `t.Errorf("fixture request carried an NVD apiKey header")` and `http.Error(w, "apiKey header sent", http.StatusBadRequest)` and returns. With `withoutNVDAPIKey` in place the header never arrives, so the test passes with or without `NVD_API_KEY` set.
 
@@ -188,7 +188,7 @@ Break tests, each restored with `git checkout -- internal/feed/epss/golden_test.
 
 ## Phase 5 — Verification and PR
 
-**Execution Status:** ⬜ NOT STARTED
+**Execution Status:** 🚧 IN PROGRESS — claimed 2026-12-14 10:10Z (branch `claude/feed-generic-asserts-limiter-wait`; steps 1-4 done)
 
 1. After runs with the same labels' `after` form, naming every top-level test of each package (`--run-file` built from the before log's case list plus the new tests), not `--whole-package` (see Deviations); `diff-cases` per package. Expected: `generic` SAME; `redhat` +2, `msrc` +2, `ghsa` +1, `epss` +1 (`TestWithoutNVDAPIKey_DropsTheHeader`; the epss runs name `TestApply_GoldenFiles` and it), nothing removed or changed. Loop rows without `t.Run` in changed tests: the CSV, ROLIE and RSS limit loops in `generic/index_test.go:192-207` are unchanged; state them in the PR body.
 2. `--race --count 3` once for `generic`, `redhat`, `msrc` and `ghsa` (whole package, no database) and for `TestApply_GoldenFiles`.

@@ -97,28 +97,48 @@ SELECT pg_advisory_xact_lock(1178944836, hashtext(sqlc.arg(org_id)::uuid::text))
 -- lock waits cannot give a fire written after another an earlier time. An inserted or
 -- reopened event stores fanout_payload, the fire's delivery payload for its fan-out, or
 -- null for a suppressed fire. A reopen replaces any earlier payload, including one left
--- over on the resolved event. The caller holds the org's feed lock (LockAlertEventFeed),
--- taken before this statement locks the row.
-INSERT INTO alert_events (org_id, rule_id, cve_id, material_hash, last_match_state, suppress_delivery, feed_seq,
-                          first_fired_at, last_fired_at, fanout_payload)
-VALUES ($1, $2, $3, $4, true, $5, nextval('alert_event_feed_seq'), statement_timestamp(), statement_timestamp(),
-        sqlc.narg(fanout_payload)::jsonb)
-ON CONFLICT (org_id, rule_id, cve_id, material_hash) DO UPDATE
-SET last_match_state  = true,
-    suppress_delivery = EXCLUDED.suppress_delivery,
-    last_fired_at     = statement_timestamp(),
-    times_fired       = alert_events.times_fired + 1,
-    feed_seq          = EXCLUDED.feed_seq,
-    fanout_payload    = EXCLUDED.fanout_payload
-WHERE alert_events.last_match_state = false
-RETURNING id;
+-- over on the resolved event. A fire at the CVE's current material_hash (cves, read in
+-- this statement, with '' for a CVE missing from cves) supersedes the rule's events for
+-- the CVE at other hashes: retired sets their owed payloads to null, delivered or
+-- suppressed fire alike. A stale fire, at a hash no longer current, retires nothing, and
+-- no payload at the current hash is retired. Retirement is driven only by the row fired
+-- returns, so a record of an open event retires nothing. The inserted row is not visible
+-- to retired's scan, and a reopened row, visible in its version before this statement,
+-- is excluded by ID, so no row is updated twice. retired locks only owed rows of the
+-- same org, after the row fired locked, under the feed lock. The caller holds the org's
+-- feed lock (LockAlertEventFeed), taken before this statement locks the row.
+WITH fired AS (
+    INSERT INTO alert_events (org_id, rule_id, cve_id, material_hash, last_match_state, suppress_delivery, feed_seq,
+                              first_fired_at, last_fired_at, fanout_payload)
+    VALUES ($1, $2, $3, $4, true, $5, nextval('alert_event_feed_seq'), statement_timestamp(), statement_timestamp(),
+            sqlc.narg(fanout_payload)::jsonb)
+    ON CONFLICT (org_id, rule_id, cve_id, material_hash) DO UPDATE
+    SET last_match_state  = true,
+        suppress_delivery = EXCLUDED.suppress_delivery,
+        last_fired_at     = statement_timestamp(),
+        times_fired       = alert_events.times_fired + 1,
+        feed_seq          = EXCLUDED.feed_seq,
+        fanout_payload    = EXCLUDED.fanout_payload
+    WHERE alert_events.last_match_state = false
+    RETURNING id, org_id, rule_id, cve_id, material_hash
+),
+retired AS (
+    UPDATE alert_events ae SET fanout_payload = NULL
+    FROM cves c
+    WHERE ae.fanout_payload IS NOT NULL
+      AND c.cve_id = ae.cve_id AND ae.material_hash <> COALESCE(c.material_hash, '')
+      AND EXISTS (SELECT 1 FROM fired f WHERE f.org_id = ae.org_id AND f.rule_id = ae.rule_id AND f.cve_id = ae.cve_id
+                  AND f.material_hash = COALESCE(c.material_hash, ''))
+      AND NOT EXISTS (SELECT 1 FROM fired f WHERE f.id = ae.id)
+)
+SELECT id FROM fired;
 
--- name: RecordActivationAlertEvents :execrows
+-- name: RecordActivationAlertEvents :one
 -- Records a page of matches with suppress_delivery = true, pairing cve_ids and
 -- material_hashes by position: two unnest calls in one select list advance together.
 -- Each pair gets the outcome RecordAlertEvent gives one match: a new key inserts an open
 -- event, a resolved event reopens with last_fired_at set to this statement's start, and
--- an open event is left unchanged. The row count is the number of events inserted or
+-- an open event is left unchanged. The result is the number of events inserted or
 -- reopened. DISTINCT writes a pair repeated in the page once, since DO UPDATE cannot
 -- affect one row twice in a statement. DO UPDATE locks a conflicting row: if another
 -- transaction deletes it, the statement waits and then inserts. ORDER BY takes the row
@@ -127,27 +147,47 @@ RETURNING id;
 -- never resolve. A new event's first_fired_at and last_fired_at are this statement's
 -- start, as in RecordAlertEvent. A page fire is suppressed, so it stores no fan-out
 -- payload: a new event's fanout_payload is null, and a reopen replaces any payload left
--- over on the resolved event with null. The caller holds the org's feed lock
--- (LockAlertEventFeed), taken before this statement locks rows.
-INSERT INTO alert_events (org_id, rule_id, cve_id, material_hash, last_match_state, suppress_delivery, feed_seq,
-                          first_fired_at, last_fired_at)
-SELECT sqlc.arg(org_id)::uuid, sqlc.arg(rule_id)::uuid, m.cve_id, m.material_hash, true, true,
-       nextval('alert_event_feed_seq'), statement_timestamp(), statement_timestamp()
-FROM (
-    SELECT DISTINCT
-           unnest(sqlc.arg(cve_ids)::text[])         AS cve_id,
-           unnest(sqlc.arg(material_hashes)::text[]) AS material_hash
-) m
-WHERE EXISTS (SELECT 1 FROM cves c WHERE c.cve_id = m.cve_id)
-ORDER BY m.cve_id, m.material_hash
-ON CONFLICT (org_id, rule_id, cve_id, material_hash) DO UPDATE
-SET last_match_state  = true,
-    suppress_delivery = true,
-    last_fired_at     = statement_timestamp(),
-    times_fired       = alert_events.times_fired + 1,
-    feed_seq          = EXCLUDED.feed_seq,
-    fanout_payload    = NULL
-WHERE alert_events.last_match_state = false;
+-- over on the resolved event with null. Each pair inserted or reopened at its CVE's
+-- current material_hash supersedes the rule's events for that CVE at other hashes, as in
+-- RecordAlertEvent: retired sets their owed payloads to null. Retirement is driven only by
+-- the rows fired returns, so an already-open pair and a skipped CVE retire nothing.
+-- Inserted rows are not visible to retired's scan, and reopened rows, visible in their
+-- versions before this statement, are excluded by ID, so no row is updated twice. retired
+-- locks only owed rows of the same org, after the rows fired locked, under the feed lock.
+-- The caller holds the org's feed lock (LockAlertEventFeed), taken before this statement
+-- locks rows.
+WITH fired AS (
+    INSERT INTO alert_events (org_id, rule_id, cve_id, material_hash, last_match_state, suppress_delivery, feed_seq,
+                              first_fired_at, last_fired_at)
+    SELECT sqlc.arg(org_id)::uuid, sqlc.arg(rule_id)::uuid, m.cve_id, m.material_hash, true, true,
+           nextval('alert_event_feed_seq'), statement_timestamp(), statement_timestamp()
+    FROM (
+        SELECT DISTINCT
+               unnest(sqlc.arg(cve_ids)::text[])         AS cve_id,
+               unnest(sqlc.arg(material_hashes)::text[]) AS material_hash
+    ) m
+    WHERE EXISTS (SELECT 1 FROM cves c WHERE c.cve_id = m.cve_id)
+    ORDER BY m.cve_id, m.material_hash
+    ON CONFLICT (org_id, rule_id, cve_id, material_hash) DO UPDATE
+    SET last_match_state  = true,
+        suppress_delivery = true,
+        last_fired_at     = statement_timestamp(),
+        times_fired       = alert_events.times_fired + 1,
+        feed_seq          = EXCLUDED.feed_seq,
+        fanout_payload    = NULL
+    WHERE alert_events.last_match_state = false
+    RETURNING id, org_id, rule_id, cve_id, material_hash
+),
+retired AS (
+    UPDATE alert_events ae SET fanout_payload = NULL
+    FROM cves c
+    WHERE ae.fanout_payload IS NOT NULL
+      AND c.cve_id = ae.cve_id AND ae.material_hash <> COALESCE(c.material_hash, '')
+      AND EXISTS (SELECT 1 FROM fired f WHERE f.org_id = ae.org_id AND f.rule_id = ae.rule_id AND f.cve_id = ae.cve_id
+                  AND f.material_hash = COALESCE(c.material_hash, ''))
+      AND NOT EXISTS (SELECT 1 FROM fired f WHERE f.id = ae.id)
+)
+SELECT count(*) FROM fired;
 
 -- name: GetUnresolvedAlertEventCVEs :many
 -- Returns CVE IDs of events that last matched for this rule, used for resolution detection.

@@ -1784,3 +1784,341 @@ func TestPageWriters_ReopenClearsLeftoverPayload(t *testing.T) {
 		})
 	}
 }
+
+// cveVersions ingests versions of one CVE that differ in their CVSS v3 score, a material
+// field, and checks that each score gives its own material_hash: a new score must give a
+// hash no earlier score gave, and a score ingested again must give the hash it gave
+// before.
+type cveVersions struct {
+	t      *testing.T
+	s      *testutil.TestDB
+	cveID  string
+	hashes map[float64]string
+}
+
+func newCVEVersions(t *testing.T, s *testutil.TestDB, cveID string) *cveVersions {
+	return &cveVersions{t: t, s: s, cveID: cveID, hashes: map[float64]string{}}
+}
+
+// at ingests the version with CVSS v3 score and returns the CVE's material_hash.
+func (v *cveVersions) at(score float64) string {
+	v.t.Helper()
+	ingestPatch(v.t, v.s, "nvd", feed.CanonicalPatch{CVEID: v.cveID, Status: "published", CVSSv3Score: &score})
+	got := v.current()
+	if want, ok := v.hashes[score]; ok {
+		if got != want {
+			v.t.Fatalf("%s: re-ingesting CVSS v3 %.1f gave hash %s, want its earlier hash %s", v.cveID, score, got, want)
+		}
+		return got
+	}
+	for other, h := range v.hashes {
+		if h == got {
+			v.t.Fatalf("%s: CVSS v3 %.1f gave hash %s, the hash of CVSS v3 %.1f", v.cveID, score, got, other)
+		}
+	}
+	v.hashes[score] = got
+	return got
+}
+
+// current returns the CVE's material_hash as stored in cves.
+func (v *cveVersions) current() string {
+	v.t.Helper()
+	var h string
+	if err := v.s.DB().QueryRowContext(context.Background(),
+		`SELECT material_hash FROM cves WHERE cve_id = $1`, v.cveID).Scan(&h); err != nil {
+		v.t.Fatalf("read material_hash of %s: %v", v.cveID, err)
+	}
+	return h
+}
+
+// assertOwed checks that the event is open and stores want as its fan-out payload.
+func assertOwed(t *testing.T, s *testutil.TestDB, id uuid.UUID, want json.RawMessage, msg string) {
+	t.Helper()
+	if e := readAlertEventState(t, s, id); !e.LastMatchState {
+		t.Errorf("%s: event %s is resolved, want open", msg, id)
+	}
+	assertFanoutPayload(t, s, id, want, msg)
+}
+
+// mustRecordNewFire records a fire with payload while the org is active and fails the
+// test unless it inserted or reopened an event with delivery enabled.
+func mustRecordNewFire(t *testing.T, ctx context.Context, s *testutil.TestDB, orgID, ruleID uuid.UUID, cveID, hash string, payload json.RawMessage) uuid.UUID {
+	t.Helper()
+	fire := mustRecordFire(t, ctx, s, orgID, ruleID, cveID, hash, payload)
+	if fire.ID == uuid.Nil || fire.Suppressed {
+		t.Fatalf("record %s/%s = %+v, want an event ID with delivery enabled", cveID, hash, fire)
+	}
+	return fire.ID
+}
+
+// suppressionCases are the two ways the fire under test is recorded: with the org active,
+// and with the org suspended first, so the fire is suppressed.
+var suppressionCases = []struct {
+	name     string
+	suppress bool
+}{{"unsuppressed", false}, {"suppressed", true}}
+
+// TestRecordAlertEvent_CurrentHashFireRetiresOlderPayload records a fire at the CVE's
+// current hash B while an event of the same rule at the CVE's older hash A still owes its
+// payload. The fire retires that payload, delivered or suppressed, and leaves the owed
+// payloads of another rule at A and of another CVE alone.
+func TestRecordAlertEvent_CurrentHashFireRetiresOlderPayload(t *testing.T) {
+	t.Parallel()
+	s := testutil.NewTestDB(t)
+	ctx := context.Background()
+
+	for i, tc := range suppressionCases {
+		t.Run(tc.name, func(t *testing.T) {
+			org := s.MustCreateOrg(t, ctx, "RetireOlderOrg"+tc.name)
+			r1 := mustCreateAlertRule(t, s, ctx, org.ID, "RetireOlderRule1")
+			r2 := mustCreateAlertRule(t, s, ctx, org.ID, "RetireOlderRule2")
+			cveID, otherCVE := fmt.Sprintf("CVE-2024-7210%d", i), fmt.Sprintf("CVE-2024-7211%d", i)
+			v := newCVEVersions(t, s, cveID)
+			x := newCVEVersions(t, s, otherCVE)
+			pA1, pA2 := fanoutPayloadFor(t, cveID, 0.11), fanoutPayloadFor(t, cveID, 0.12)
+			pB, pX := fanoutPayloadFor(t, cveID, 0.13), fanoutPayloadFor(t, otherCVE, 0.14)
+
+			hA := v.at(5.0)
+			a1 := mustRecordNewFire(t, ctx, s, org.ID, r1.ID, cveID, hA, pA1)
+			a2 := mustRecordNewFire(t, ctx, s, org.ID, r2.ID, cveID, hA, pA2)
+			xID := mustRecordNewFire(t, ctx, s, org.ID, r1.ID, otherCVE, x.at(4.0), pX)
+			hB := v.at(6.0)
+
+			assertOwed(t, s, a1, pA1, "precondition: rule 1's event at A")
+			assertOwed(t, s, a2, pA2, "precondition: rule 2's event at A")
+			assertOwed(t, s, xID, pX, "precondition: the other CVE's event")
+
+			if tc.suppress {
+				setOrgSuspended(t, s, org.ID, true)
+			}
+			fire := mustRecordFire(t, ctx, s, org.ID, r1.ID, cveID, hB, pB)
+			if fire.ID == uuid.Nil || fire.Suppressed != tc.suppress {
+				t.Fatalf("fire at B = %+v, want an event ID with suppressed %v", fire, tc.suppress)
+			}
+
+			assertFanoutPayload(t, s, a1, nil, "rule 1's event at A after the fire at B")
+			if tc.suppress {
+				assertFanoutPayload(t, s, fire.ID, nil, "suppressed fire at B")
+			} else {
+				assertFanoutPayload(t, s, fire.ID, pB, "fire at B")
+			}
+			assertOwed(t, s, a2, pA2, "rule 2's event at A")
+			assertOwed(t, s, xID, pX, "the other CVE's event")
+		})
+	}
+}
+
+// TestRecordAlertEvent_ReturnsFiredIDWithOlderEvents records a fire at the CVE's current
+// hash N with zero, one and three older events of the rule present. The call returns N's
+// event ID, not an older event's, and a second record of the open event returns uuid.Nil
+// and leaves its payload. Characterization: it passes before supersession exists.
+func TestRecordAlertEvent_ReturnsFiredIDWithOlderEvents(t *testing.T) {
+	t.Parallel()
+	s := testutil.NewTestDB(t)
+	ctx := context.Background()
+	org := s.MustCreateOrg(t, ctx, "FiredIDOrg")
+
+	for i, older := range []int{0, 1, 3} {
+		t.Run(fmt.Sprintf("%d older", older), func(t *testing.T) {
+			r := mustCreateAlertRule(t, s, ctx, org.ID, fmt.Sprintf("FiredIDRule%d", older))
+			cveID := fmt.Sprintf("CVE-2024-7212%d", i)
+			v := newCVEVersions(t, s, cveID)
+
+			var olderIDs []uuid.UUID
+			for j := range older {
+				h := v.at(float64(4 + j))
+				olderIDs = append(olderIDs, mustRecordNewFire(t, ctx, s, org.ID, r.ID, cveID, h, fanoutPayloadFor(t, cveID, 0.1+float64(j)/100)))
+			}
+			hN := v.at(9.0)
+			pN := fanoutPayloadFor(t, cveID, 0.5)
+
+			fire := mustRecordFire(t, ctx, s, org.ID, r.ID, cveID, hN, pN)
+			if want := eventIDAt(t, s, r.ID, cveID, hN); fire.ID != want {
+				t.Fatalf("fire at N returned %v, want N's event %v", fire.ID, want)
+			}
+			for _, id := range olderIDs {
+				if fire.ID == id {
+					t.Errorf("fire at N returned the older event's ID %v", id)
+				}
+			}
+			assertFanoutPayload(t, s, fire.ID, pN, "fire at N")
+
+			if again := mustRecordFire(t, ctx, s, org.ID, r.ID, cveID, hN, fanoutPayloadFor(t, cveID, 0.6)); again.ID != uuid.Nil {
+				t.Errorf("record of the open event at N returned %v, want uuid.Nil", again.ID)
+			}
+			assertFanoutPayload(t, s, fire.ID, pN, "N's event recorded again")
+		})
+	}
+}
+
+// TestRecordAlertEvent_StaleFireRetiresNothing has a delayed evaluator record a fire at
+// hash A after the CVE moved to B and B's fire owes its payload. A is not the current
+// hash, so the stale fire is recorded and retires nothing. Characterization: it passes
+// before supersession exists.
+func TestRecordAlertEvent_StaleFireRetiresNothing(t *testing.T) {
+	t.Parallel()
+	s := testutil.NewTestDB(t)
+	ctx := context.Background()
+
+	for i, tc := range suppressionCases {
+		t.Run(tc.name, func(t *testing.T) {
+			org := s.MustCreateOrg(t, ctx, "StaleFireOrg"+tc.name)
+			r := mustCreateAlertRule(t, s, ctx, org.ID, "StaleFireRule")
+			cveID := fmt.Sprintf("CVE-2024-7213%d", i)
+			v := newCVEVersions(t, s, cveID)
+			pA, pB := fanoutPayloadFor(t, cveID, 0.21), fanoutPayloadFor(t, cveID, 0.22)
+
+			hA := v.at(5.0)
+			hB := v.at(6.0)
+			b := mustRecordNewFire(t, ctx, s, org.ID, r.ID, cveID, hB, pB)
+
+			if cur := v.current(); cur != hB {
+				t.Fatalf("precondition: CVE at %s, want B %s", cur, hB)
+			}
+			assertOwed(t, s, b, pB, "precondition: B's event")
+
+			if tc.suppress {
+				setOrgSuspended(t, s, org.ID, true)
+			}
+			stale := mustRecordFire(t, ctx, s, org.ID, r.ID, cveID, hA, pA)
+			if want := eventIDAt(t, s, r.ID, cveID, hA); stale.ID != want || stale.Suppressed != tc.suppress {
+				t.Fatalf("stale fire at A = %+v, want inserted event %v with suppressed %v", stale, want, tc.suppress)
+			}
+			assertOwed(t, s, b, pB, "B's event after the stale fire at A")
+		})
+	}
+}
+
+// TestRecordAlertEvent_StaleFireWithThirdVersionCurrent is the three-version case: B's
+// payload is owed, the CVE is back at C whose event is open (so recording C fires
+// nothing), and a delayed evaluator records a stale fire at A. Neither A nor B is the
+// current hash, so B's payload survives. Characterization: it passes before supersession
+// exists.
+func TestRecordAlertEvent_StaleFireWithThirdVersionCurrent(t *testing.T) {
+	t.Parallel()
+	s := testutil.NewTestDB(t)
+	ctx := context.Background()
+
+	for i, tc := range suppressionCases {
+		t.Run(tc.name, func(t *testing.T) {
+			org := s.MustCreateOrg(t, ctx, "ThirdVersionOrg"+tc.name)
+			r := mustCreateAlertRule(t, s, ctx, org.ID, "ThirdVersionRule")
+			cveID := fmt.Sprintf("CVE-2024-7214%d", i)
+			v := newCVEVersions(t, s, cveID)
+			pA, pB := fanoutPayloadFor(t, cveID, 0.31), fanoutPayloadFor(t, cveID, 0.32)
+			pC1, pC2 := fanoutPayloadFor(t, cveID, 0.33), fanoutPayloadFor(t, cveID, 0.34)
+
+			hA := v.at(5.0)
+			hC := v.at(7.0)
+			c := mustRecordNewFire(t, ctx, s, org.ID, r.ID, cveID, hC, pC1)
+			hB := v.at(6.0)
+			b := mustRecordNewFire(t, ctx, s, org.ID, r.ID, cveID, hB, pB)
+			v.at(7.0)
+			if again := mustRecordFire(t, ctx, s, org.ID, r.ID, cveID, hC, pC2); again.ID != uuid.Nil {
+				t.Fatalf("setup: record of C's open event returned %v, want uuid.Nil", again.ID)
+			}
+
+			if cur := v.current(); cur != hC {
+				t.Fatalf("precondition: CVE at %s, want C %s", cur, hC)
+			}
+			if e := readAlertEventState(t, s, c); !e.LastMatchState {
+				t.Fatalf("precondition: C's event is resolved, want open")
+			}
+			assertOwed(t, s, b, pB, "precondition: B's event")
+
+			if tc.suppress {
+				setOrgSuspended(t, s, org.ID, true)
+			}
+			if stale := mustRecordFire(t, ctx, s, org.ID, r.ID, cveID, hA, pA); stale.ID == uuid.Nil {
+				t.Fatalf("stale fire at A returned uuid.Nil, want an inserted event")
+			}
+			assertOwed(t, s, b, pB, "B's event after the stale fire at A")
+		})
+	}
+}
+
+// TestRecordAlertEvent_OpenEventFireRetiresNothing records a match at the CVE's current
+// hash B while B's event is open, so nothing fires, and A's payload is owed. A record that
+// fires nothing retires nothing. Characterization: it passes before supersession exists.
+func TestRecordAlertEvent_OpenEventFireRetiresNothing(t *testing.T) {
+	t.Parallel()
+	s := testutil.NewTestDB(t)
+	ctx := context.Background()
+	org := s.MustCreateOrg(t, ctx, "OpenEventFireOrg")
+	r := mustCreateAlertRule(t, s, ctx, org.ID, "OpenEventFireRule")
+	const cveID = "CVE-2024-72150"
+	v := newCVEVersions(t, s, cveID)
+	pA, pB1, pB2 := fanoutPayloadFor(t, cveID, 0.41), fanoutPayloadFor(t, cveID, 0.42), fanoutPayloadFor(t, cveID, 0.43)
+
+	hB := v.at(6.0)
+	b := mustRecordNewFire(t, ctx, s, org.ID, r.ID, cveID, hB, pB1)
+	hA := v.at(5.0)
+	a := mustRecordNewFire(t, ctx, s, org.ID, r.ID, cveID, hA, pA)
+	v.at(6.0)
+
+	if cur := v.current(); cur != hB {
+		t.Fatalf("precondition: CVE at %s, want B %s", cur, hB)
+	}
+	if e := readAlertEventState(t, s, b); !e.LastMatchState {
+		t.Fatalf("precondition: B's event is resolved, want open")
+	}
+	assertOwed(t, s, a, pA, "precondition: A's event")
+
+	if fire := mustRecordFire(t, ctx, s, org.ID, r.ID, cveID, hB, pB2); fire.ID != uuid.Nil {
+		t.Errorf("record of B's open event returned %v, want uuid.Nil", fire.ID)
+	}
+	assertOwed(t, s, a, pA, "A's event after the record of B's open event")
+}
+
+// TestRecordAlertEvent_EqualFireTimesStillRetire gives both fires one last_fired_at with
+// a test-only trigger: supersession compares hashes, not fire times, so the fire at the
+// current hash B still retires A's owed payload.
+func TestRecordAlertEvent_EqualFireTimesStillRetire(t *testing.T) {
+	t.Parallel()
+	s := testutil.NewTestDB(t)
+	ctx := context.Background()
+	org := s.MustCreateOrg(t, ctx, "EqualFireTimesOrg")
+	r := mustCreateAlertRule(t, s, ctx, org.ID, "EqualFireTimesRule")
+	const cveID = "CVE-2024-72160"
+	v := newCVEVersions(t, s, cveID)
+	pA, pB := fanoutPayloadFor(t, cveID, 0.51), fanoutPayloadFor(t, cveID, 0.52)
+
+	for _, ddl := range []string{
+		`CREATE FUNCTION test_fixed_fire_time() RETURNS trigger LANGUAGE plpgsql AS $$
+		BEGIN
+			NEW.last_fired_at := timestamptz '2026-01-01 00:00:00+00';
+			IF TG_OP = 'INSERT' THEN
+				NEW.first_fired_at := timestamptz '2026-01-01 00:00:00+00';
+			END IF;
+			RETURN NEW;
+		END
+		$$`,
+		`CREATE TRIGGER test_fixed_fire_time BEFORE INSERT OR UPDATE ON alert_events
+		FOR EACH ROW EXECUTE FUNCTION test_fixed_fire_time()`,
+	} {
+		if _, err := s.DB().ExecContext(ctx, ddl); err != nil {
+			t.Fatalf("create fixed fire time trigger: %v", err)
+		}
+	}
+	t.Cleanup(func() {
+		for _, ddl := range []string{
+			`DROP TRIGGER test_fixed_fire_time ON alert_events`,
+			`DROP FUNCTION test_fixed_fire_time()`,
+		} {
+			if _, err := s.DB().ExecContext(context.Background(), ddl); err != nil {
+				t.Errorf("drop fixed fire time trigger: %v", err)
+			}
+		}
+	})
+
+	a := mustRecordNewFire(t, ctx, s, org.ID, r.ID, cveID, v.at(5.0), pA)
+	assertOwed(t, s, a, pA, "precondition: A's event")
+
+	b := mustRecordNewFire(t, ctx, s, org.ID, r.ID, cveID, v.at(6.0), pB)
+
+	if ea, eb := readAlertEventState(t, s, a), readAlertEventState(t, s, b); !ea.LastFiredAt.Equal(eb.LastFiredAt) {
+		t.Fatalf("last_fired_at of A %v and B %v differ, want the trigger's one time", ea.LastFiredAt, eb.LastFiredAt)
+	}
+	assertFanoutPayload(t, s, a, nil, "A's event after the fire at B")
+	assertFanoutPayload(t, s, b, pB, "fire at B")
+}

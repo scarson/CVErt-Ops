@@ -109,5 +109,5 @@ Fix units that touch files claimed by work outside the campaign (`CAMPAIGN.md` s
 
 | What | Where | State |
 |---|---|---|
-| The add-item and create-watchlist dialogs show "validation failed" without the server's field message | `web/src/components/watchlist/AddItemDialog.vue:130`, `CreateWatchlistDialog.vue:80` | Fix assigned as its own PR under TDD (`DECISIONS.md`) |
+| The add-item and create-watchlist dialogs show "validation failed" without the server's field message | `web/src/components/watchlist/AddItemDialog.vue:130`, `CreateWatchlistDialog.vue:80` | Fixed in PR #363 (merged 08:37 UTC): a shared `problemMessage` helper shows the messages in `errors[]` for a 422. Other call sites that show only `detail` are listed in `DECISIONS.md` for Sam |
 | `EmailSend` sets no dial timeout, so an unreachable SMTP host holds a delivery for the mail library's 15 s default | `internal/notify/email.go:26` | Recorded. Not a defect by itself; no change proposed |

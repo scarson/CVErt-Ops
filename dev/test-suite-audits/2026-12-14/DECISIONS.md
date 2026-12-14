@@ -144,7 +144,7 @@ Evidence: `inventory-internal-alert.md` (finding AN-2), `inventory-cmd-cvert-ops
 
 **Done.** PR #343, merged at 07:40 UTC on 2026-12-14: both components and both specs deleted, the 19 removed test titles listed by name in the PR body, a whole-suite case comparison showing exactly those 19 removed and nothing else changed, `npm run lint`, `type-check` and `build` clean. The one living-document citation, a sentence in `PLAN.md`'s list of frontend features not yet built, saying the view existed without a route, was removed by the orchestrator.
 
-### Product defect: two dialogs show "validation failed" without the field message (2026-12-14, fix planned)
+### Product defect: two dialogs show "validation failed" without the field message (2026-12-14, fixed in PR #363, for Sam's review)
 
 **What was found.** The server's validation problems carry `detail: "validation failed"` and put the field message in `errors[]` (`internal/api/watchlists.go:589-592`). `web/src/components/watchlist/AddItemDialog.vue:130` and `CreateWatchlistDialog.vue:80` display only `detail`. The tests did not catch it because their fake puts the field message in `detail`. Evidence: `inventory-web-vitest.md`, section 4 and "For Sam".
 
@@ -153,6 +153,10 @@ Evidence: `inventory-internal-alert.md` (finding AN-2), `inventory-cmd-cvert-ops
 **Reply (Sam, 2026-12-14, about 07:10 UTC).** No preference. The fix goes ahead as planned.
 
 **Placement (decided by the orchestrator at 08:17 UTC, for Sam's review).** The two dialogs need the same few lines: show the messages in `errors[]`, otherwise `detail`. The web session asked whether to write them once in `web/src/lib/api/problems.ts`, with a spec, instead of copying them into both dialogs. Yes, because the project rule is to avoid duplicated code. Conditions: TDD, the helper's spec and one failing spec per dialog first; the only callers in this PR are the two watchlist dialogs; other places that show only `detail` are listed in the PR body and recorded here, not changed. The PR is #363; it is listed here again when it merges.
+
+**Merged (PR #363, 08:37 UTC, `c474e783`), for Sam's review.** `problemMessage` in `web/src/lib/api/problems.ts` returns the messages in `errors[]` joined with "; " for a 422, and the problem's `detail` otherwise; `AddItemDialog.vue` and `CreateWatchlistDialog.vue` call it. Two things the review rounds added: only a 422 reads `errors[]`, because on a 400 that field carries the Go decoder's error text (`internal/api/contract.go`), which should not be shown to a user; and a malformed 422 body (`errors` not a list, or entries without a message) falls back to `detail` instead of throwing. The dialog specs were shown failing first; the `AddItemDialog` fixture now has the shape the server sends, typed against the schema. Three Astra rounds; CI green on all eleven jobs; Vitest 694 cases.
+
+**Not changed, for a later decision.** Other places in `web/src` show only `detail`: `components/settings/GroupDialog.vue` (two call sites), `components/settings/InviteMemberDialog.vue`, `views/CreateOrgView.vue`, `views/admin/AdminUsersView.vue`, `components/account/ChangePasswordCard.vue`, `components/account/MfaSettingsCard.vue` (two call sites), `components/mfa/MfaEnrollment.vue`, and `stores/auth.ts` (login, sign-in steps, password reset, email verification, logout). Whether their endpoints send `errors[]` on a 422 was not checked. If they do, they have the same defect and the same one-line fix.
 
 ### Coverage gap: no test changes a route parameter (2026-12-14, ruled: add the tests)
 

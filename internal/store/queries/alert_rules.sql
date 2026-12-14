@@ -210,3 +210,27 @@ SET last_match_state = false,
     feed_seq         = nextval('alert_event_feed_seq')
 WHERE rule_id = $1 AND org_id = $2 AND cve_id = $3 AND last_match_state = true
 RETURNING suppress_delivery;
+
+-- name: ClaimAlertEventPayload :one
+-- Claims the event's stored fan-out payload: locks the event row and sets fanout_payload
+-- to null, returning the payload as it was before the claim and the event's rule_id. It
+-- claims only a payload that is not null, of an org that is not suspended, and, with
+-- only_if_open (recovery), of an open event; otherwise it returns no row and changes
+-- nothing. FOR UPDATE under READ COMMITTED re-checks the alert_events conditions on the
+-- row's newest version after a wait: a claim that waited on a committed claim finds a
+-- null payload and returns no row, and one that waited on a claim that rolled back finds
+-- the payload and claims it. A claim that waited on a reopen takes the reopening fire's
+-- payload. The org's suspension is read without locks: a suspension committed after the
+-- claim does not undo it.
+WITH claimed AS (
+    SELECT id, rule_id, fanout_payload FROM alert_events
+    WHERE alert_events.id = sqlc.arg(id) AND alert_events.org_id = sqlc.arg(org_id)
+      AND fanout_payload IS NOT NULL
+      AND (NOT sqlc.arg(only_if_open)::boolean OR last_match_state)
+      AND NOT EXISTS (SELECT 1 FROM organizations o
+                      WHERE o.id = alert_events.org_id AND o.suspended_at IS NOT NULL)
+    FOR UPDATE
+)
+UPDATE alert_events ae SET fanout_payload = NULL
+FROM claimed WHERE ae.id = claimed.id
+RETURNING claimed.rule_id, claimed.fanout_payload;

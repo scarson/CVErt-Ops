@@ -15,6 +15,49 @@ import (
 	"github.com/sqlc-dev/pqtype"
 )
 
+const claimAlertEventPayload = `-- name: ClaimAlertEventPayload :one
+WITH claimed AS (
+    SELECT id, rule_id, fanout_payload FROM alert_events
+    WHERE alert_events.id = $1 AND alert_events.org_id = $2
+      AND fanout_payload IS NOT NULL
+      AND (NOT $3::boolean OR last_match_state)
+      AND NOT EXISTS (SELECT 1 FROM organizations o
+                      WHERE o.id = alert_events.org_id AND o.suspended_at IS NOT NULL)
+    FOR UPDATE
+)
+UPDATE alert_events ae SET fanout_payload = NULL
+FROM claimed WHERE ae.id = claimed.id
+RETURNING claimed.rule_id, claimed.fanout_payload
+`
+
+type ClaimAlertEventPayloadParams struct {
+	ID         uuid.UUID
+	OrgID      uuid.UUID
+	OnlyIfOpen bool
+}
+
+type ClaimAlertEventPayloadRow struct {
+	RuleID        uuid.UUID
+	FanoutPayload pqtype.NullRawMessage
+}
+
+// Claims the event's stored fan-out payload: locks the event row and sets fanout_payload
+// to null, returning the payload as it was before the claim and the event's rule_id. It
+// claims only a payload that is not null, of an org that is not suspended, and, with
+// only_if_open (recovery), of an open event; otherwise it returns no row and changes
+// nothing. FOR UPDATE under READ COMMITTED re-checks the alert_events conditions on the
+// row's newest version after a wait: a claim that waited on a committed claim finds a
+// null payload and returns no row, and one that waited on a claim that rolled back finds
+// the payload and claims it. A claim that waited on a reopen takes the reopening fire's
+// payload. The org's suspension is read without locks: a suspension committed after the
+// claim does not undo it.
+func (q *Queries) ClaimAlertEventPayload(ctx context.Context, arg ClaimAlertEventPayloadParams) (ClaimAlertEventPayloadRow, error) {
+	row := q.db.QueryRowContext(ctx, claimAlertEventPayload, arg.ID, arg.OrgID, arg.OnlyIfOpen)
+	var i ClaimAlertEventPayloadRow
+	err := row.Scan(&i.RuleID, &i.FanoutPayload)
+	return i, err
+}
+
 const createAlertRule = `-- name: CreateAlertRule :one
 
 INSERT INTO alert_rules (

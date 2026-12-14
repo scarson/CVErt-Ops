@@ -75,6 +75,65 @@ func (s *Store) upsertOpenBatch(ctx context.Context, query string, orgID, ruleID
 	})
 }
 
+// FanOutAlertEvent fans out the alert event's stored payload in one transaction: it
+// claims the payload, lists the rule's recipients and writes one debounced delivery per
+// recipient with the claimed payload, as UpsertDelivery does. It returns claimed true
+// when this call claimed the payload.
+//
+// The claim takes the payload only if it is not null, the org is not suspended, and,
+// with onlyIfOpen (recovery), the event is open. Otherwise the call writes nothing and
+// returns false: the fan-out was committed or retired by another call, or the org is
+// suspended and the payload stays for after unsuspend. A suspension committed after the
+// claim does not undo it; the delivery worker holds the deliveries until unsuspend.
+//
+// The recipients are the rule's bound, not-deleted channels, read in one statement with
+// the rule's state. A deleted rule, a draft or disabled rule, or a rule with no such
+// channel has none: the claim commits with no delivery, and the obligation is retired.
+// If any delivery write fails, the transaction rolls back, no channel gets a delivery,
+// and the payload stays on the event for recovery.
+//
+// Locks: the claim locks the event row, then the deliveries take the channels' open batch
+// rows in channel-ID order, so two fan-outs on one rule take them in the same order.
+// Event writers take the org's feed lock and then event rows, and never take batch rows.
+// The delivery worker takes batch rows with SKIP LOCKED and never takes event rows. No
+// wait cycle is possible.
+// Worker path: uses bypass_rls since this is called from the dispatcher.
+func (s *Store) FanOutAlertEvent(ctx context.Context, orgID, eventID uuid.UUID, onlyIfOpen bool, debounceSeconds int) (claimed bool, err error) {
+	err = s.withBypassRawTx(ctx, func(tx *sql.Tx) error {
+		q := generated.New(tx)
+		row, err := q.ClaimAlertEventPayload(ctx, generated.ClaimAlertEventPayloadParams{
+			ID:         eventID,
+			OrgID:      orgID,
+			OnlyIfOpen: onlyIfOpen,
+		})
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return fmt.Errorf("claim alert event payload: %w", err)
+		}
+		channels, err := q.ListFanoutRecipients(ctx, generated.ListFanoutRecipientsParams{
+			RuleID: row.RuleID,
+			OrgID:  orgID,
+		})
+		if err != nil {
+			return fmt.Errorf("list fan-out recipients: %w", err)
+		}
+		for _, channelID := range channels {
+			if _, err := tx.ExecContext(ctx, upsertDeliverySQL, orgID, row.RuleID, channelID,
+				[]byte(row.FanoutPayload.RawMessage), debounceSeconds); err != nil {
+				return fmt.Errorf("upsert delivery for channel %s: %w", channelID, err)
+			}
+		}
+		claimed = true
+		return nil
+	})
+	if err != nil {
+		return false, fmt.Errorf("fan out alert event: %w", err)
+	}
+	return claimed, nil
+}
+
 // ClaimPendingDeliveries atomically claims up to limit pending delivery rows
 // that are ready to send (send_after <= now()) and transitions them to
 // "processing". Both SELECT FOR UPDATE SKIP LOCKED and the status UPDATE

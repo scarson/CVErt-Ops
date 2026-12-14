@@ -19,13 +19,30 @@ WHERE arc.rule_id = $1 AND arc.org_id = $2
 ORDER BY arc.created_at;
 
 -- name: ListActiveChannelsForFanout :many
--- Used by Dispatcher.Fanout: fetches the channels to create delivery rows for.
+-- Used by resolution fan-out (Dispatcher.FanoutResolution): fetches the channels to
+-- create resolution delivery rows for. Alert fan-out lists its recipients with
+-- ListFanoutRecipients, in the transaction that claims the event's payload.
 -- Signing secrets are not selected. The delivery worker reads them when it sends.
 SELECT nc.id, nc.type, nc.config
 FROM alert_rule_channels arc
 JOIN notification_channels nc ON nc.id = arc.channel_id
 WHERE arc.rule_id = $1 AND arc.org_id = $2
   AND nc.deleted_at IS NULL;
+
+-- name: ListFanoutRecipients :many
+-- Returns the IDs of the channels an alert fan-out writes deliveries to: the rule's bound,
+-- not-deleted channels, ordered by channel ID, the order in which the fan-out takes their
+-- batch rows. Joined to the rule, it returns nothing for a deleted rule or one whose
+-- status is draft or disabled, the statuses the channel-delete pre-flight treats as
+-- inactive (ChannelHasActiveBoundRules). One statement reads the rule's state and its
+-- bindings from one snapshot, without locks.
+SELECT nc.id FROM alert_rules r
+JOIN alert_rule_channels arc ON arc.rule_id = r.id AND arc.org_id = r.org_id
+JOIN notification_channels nc ON nc.id = arc.channel_id
+WHERE r.id = sqlc.arg(rule_id) AND r.org_id = sqlc.arg(org_id)
+  AND r.deleted_at IS NULL AND r.status NOT IN ('draft', 'disabled')
+  AND nc.deleted_at IS NULL
+ORDER BY nc.id;
 
 -- name: ChannelRuleBindingExists :one
 SELECT EXISTS(

@@ -61,9 +61,7 @@ func TestRemoveOrgMember_DeletesGroupMemberships(t *testing.T) {
 	for _, m := range []struct{ org, user uuid.UUID }{
 		{org.ID, leaves.ID}, {org.ID, stays.ID}, {otherOrg.ID, leaves.ID},
 	} {
-		if err := s.CreateOrgMember(ctx, m.org, m.user, "member"); err != nil {
-			t.Fatalf("CreateOrgMember: %v", err)
-		}
+		s.MustCreateOrgMember(t, ctx, m.org, m.user, "member")
 	}
 
 	manual := s.MustCreateGroup(t, ctx, org.ID, "Manual Team", "")
@@ -115,9 +113,7 @@ func TestRemoveOrgMember_RejoinRestoresNoGroups(t *testing.T) {
 
 	org := s.MustCreateOrg(t, ctx, "RejoinOrg")
 	user := s.MustCreateUser(t, ctx, "rejoin@example.com", "Rejoin", "", 0)
-	if err := s.CreateOrgMember(ctx, org.ID, user.ID, "member"); err != nil {
-		t.Fatalf("CreateOrgMember: %v", err)
-	}
+	s.MustCreateOrgMember(t, ctx, org.ID, user.ID, "member")
 	grp := s.MustCreateGroup(t, ctx, org.ID, "Rejoin Team", "")
 	mustAddGroupMember(t, s.Store, org.ID, grp.ID, user.ID)
 	scimGroup := mustCreateSCIMGroup(t, s, org.ID, "Rejoin IdP Team")
@@ -126,9 +122,7 @@ func TestRemoveOrgMember_RejoinRestoresNoGroups(t *testing.T) {
 	if err := s.AppStore.RemoveOrgMember(ctx, org.ID, user.ID); err != nil {
 		t.Fatalf("RemoveOrgMember: %v", err)
 	}
-	if err := s.CreateOrgMember(ctx, org.ID, user.ID, "viewer"); err != nil {
-		t.Fatalf("CreateOrgMember (rejoin): %v", err)
-	}
+	s.MustCreateOrgMember(t, ctx, org.ID, user.ID, "viewer")
 
 	members, err := s.AppStore.ListGroupMembers(ctx, org.ID, grp.ID)
 	if err != nil {
@@ -163,9 +157,7 @@ func TestAddSCIMGroupMember_RequiresOrgMembership(t *testing.T) {
 	for _, m := range []struct{ org, user uuid.UUID }{
 		{org.ID, member.ID}, {org.ID, deactivated.ID}, {otherOrg.ID, outsider.ID},
 	} {
-		if err := s.CreateOrgMember(ctx, m.org, m.user, "member"); err != nil {
-			t.Fatalf("CreateOrgMember: %v", err)
-		}
+		s.MustCreateOrgMember(t, ctx, m.org, m.user, "member")
 	}
 	if err := s.DeactivateOrgMember(ctx, org.ID, deactivated.ID); err != nil {
 		t.Fatalf("DeactivateOrgMember: %v", err)
@@ -202,9 +194,7 @@ func TestRemoveOrgMember_WaitsForGroupAddInProgress(t *testing.T) {
 
 	org := s.MustCreateOrg(t, ctx, "AddFirstOrg")
 	user := s.MustCreateUser(t, ctx, "add-first@example.com", "AddFirst", "", 0)
-	if err := s.CreateOrgMember(ctx, org.ID, user.ID, "member"); err != nil {
-		t.Fatalf("CreateOrgMember: %v", err)
-	}
+	s.MustCreateOrgMember(t, ctx, org.ID, user.ID, "member")
 	grp := s.MustCreateGroup(t, ctx, org.ID, "Add First Team", "")
 	scimGroup := mustCreateSCIMGroup(t, s, org.ID, "Add First IdP Team")
 
@@ -249,9 +239,7 @@ func TestRemoveOrgMember_WaitsForSCIMGroupDelete(t *testing.T) {
 
 	org := s.MustCreateOrg(t, ctx, "SCIMDeleteOrderOrg")
 	user := s.MustCreateUser(t, ctx, "scim-delete-order@example.com", "SCIMDeleteOrder", "", 0)
-	if err := s.CreateOrgMember(ctx, org.ID, user.ID, "member"); err != nil {
-		t.Fatalf("CreateOrgMember: %v", err)
-	}
+	s.MustCreateOrgMember(t, ctx, org.ID, user.ID, "member")
 	// The group with the smaller ID ("first") is created after the other one, so
 	// a scan in storage order meets the groups out of ID order.
 	second := mustCreateSCIMGroup(t, s, org.ID, "Order IdP Team 0")
@@ -307,9 +295,7 @@ func TestRemoveOrgMember_KeepsMembershipReplacedWhileWaiting(t *testing.T) {
 
 	org := s.MustCreateOrg(t, ctx, "ReplacedWhileWaitingOrg")
 	user := s.MustCreateUser(t, ctx, "replaced-while-waiting@example.com", "Replaced", "", 0)
-	if err := s.CreateOrgMember(ctx, org.ID, user.ID, "member"); err != nil {
-		t.Fatalf("CreateOrgMember: %v", err)
-	}
+	s.MustCreateOrgMember(t, ctx, org.ID, user.ID, "member")
 	scimGroup := mustCreateSCIMGroup(t, s, org.ID, "Waiting Group")
 	mustAddSCIMGroupMember(t, s, org.ID, scimGroup, user.ID)
 
@@ -329,9 +315,7 @@ func TestRemoveOrgMember_KeepsMembershipReplacedWhileWaiting(t *testing.T) {
 	mustExec(t, replace, `DELETE FROM scim_group_members WHERE org_id = $1 AND user_id = $2`, org.ID, user.ID)
 	mustExec(t, replace, `DELETE FROM org_members WHERE org_id = $1 AND user_id = $2`, org.ID, user.ID)
 	mustCommit(t, replace)
-	if err := s.CreateOrgMember(ctx, org.ID, user.ID, "viewer"); err != nil {
-		t.Fatalf("CreateOrgMember (rejoin): %v", err)
-	}
+	s.MustCreateOrgMember(t, ctx, org.ID, user.ID, "viewer")
 
 	mustCommit(t, mapping)
 	<-finished
@@ -360,9 +344,7 @@ func TestRemoveOrgMember_SkipsGroupsWhenNoMembershipDeleted(t *testing.T) {
 
 	org := s.MustCreateOrg(t, ctx, "DoubleRemoveOrg")
 	user := s.MustCreateUser(t, ctx, "double-remove@example.com", "DoubleRemove", "", 0)
-	if err := s.CreateOrgMember(ctx, org.ID, user.ID, "member"); err != nil {
-		t.Fatalf("CreateOrgMember: %v", err)
-	}
+	s.MustCreateOrgMember(t, ctx, org.ID, user.ID, "member")
 	grp := s.MustCreateGroup(t, ctx, org.ID, "Double Remove Team", "")
 	scimGroup := mustCreateSCIMGroup(t, s, org.ID, "Double Remove IdP Team")
 
@@ -446,9 +428,7 @@ func TestGroupMemberAdds_WaitForMembershipRemoval(t *testing.T) {
 
 			org := s.MustCreateOrg(t, ctx, "RaceOrg")
 			user := s.MustCreateUser(t, ctx, "race@example.com", "Race", "", 0)
-			if err := s.CreateOrgMember(ctx, org.ID, user.ID, "member"); err != nil {
-				t.Fatalf("CreateOrgMember: %v", err)
-			}
+			s.MustCreateOrgMember(t, ctx, org.ID, user.ID, "member")
 			grp := s.MustCreateGroup(t, ctx, org.ID, "Race Team", "")
 			scimGroup := mustCreateSCIMGroup(t, s, org.ID, "Race IdP Team")
 			// The user is in the SCIM group until the removal, as when a SCIM

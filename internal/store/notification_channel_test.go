@@ -757,7 +757,7 @@ func TestChannelHasActiveBoundRules_DraftDisabledExcluded(t *testing.T) {
 	chanID, _ := mustCreateNotificationChannel(t, s, ctx, org.ID, "DraftDisableChan")
 
 	// Create a rule in draft status (default from mustCreateAlertRule is 'activating').
-	rule := mustCreateAlertRule(t, s, ctx, org.ID, "DraftRule")
+	rule := s.MustCreateAlertRule(t, ctx, org.ID, "DraftRule")
 	if err := s.SetAlertRuleStatus(ctx, org.ID, rule.ID, "draft"); err != nil {
 		t.Fatalf("SetAlertRuleStatus(draft): %v", err)
 	}

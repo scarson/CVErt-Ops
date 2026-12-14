@@ -612,7 +612,7 @@ func TestGetAlertRuleName_Found(t *testing.T) {
 	ctx := context.Background()
 
 	org := s.MustCreateOrg(t, ctx, "RuleNameOrg")
-	rule := mustCreateAlertRule(t, s, ctx, org.ID, "NamedRule")
+	rule := s.MustCreateAlertRule(t, ctx, org.ID, "NamedRule")
 
 	name, err := s.GetAlertRuleName(ctx, rule.ID)
 	if err != nil {

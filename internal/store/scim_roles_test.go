@@ -23,9 +23,7 @@ func newSCIMRoleFixture(t *testing.T, s *testutil.TestDB, role string) scimRoleF
 	ctx := context.Background()
 	org := s.MustCreateOrg(t, ctx, "SCIMRoleOrg")
 	user := s.MustCreateUser(t, ctx, "scim-role@example.com", "SCIMRole", "", 0)
-	if err := s.CreateOrgMember(ctx, org.ID, user.ID, role); err != nil {
-		t.Fatalf("CreateOrgMember: %v", err)
-	}
+	s.MustCreateOrgMember(t, ctx, org.ID, user.ID, role)
 	scimGroup := mustCreateSCIMGroup(t, s, org.ID, "SCIM Role Admins")
 	adminRole := "admin"
 	if err := s.UpdateSCIMGroupMapping(ctx, org.ID, scimGroup, &adminRole, nil); err != nil {
@@ -51,9 +49,7 @@ func mustCreateOrgMemberUser(t *testing.T, s *testutil.TestDB, orgID uuid.UUID, 
 	t.Helper()
 	ctx := context.Background()
 	u := s.MustCreateUser(t, ctx, email, email, "", 0)
-	if err := s.CreateOrgMember(ctx, orgID, u.ID, role); err != nil {
-		t.Fatalf("CreateOrgMember: %v", err)
-	}
+	s.MustCreateOrgMember(t, ctx, orgID, u.ID, role)
 	return u.ID
 }
 

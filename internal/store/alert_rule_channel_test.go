@@ -17,7 +17,7 @@ func TestBindChannelToRule_Idempotent(t *testing.T) {
 	ctx := context.Background()
 
 	org := s.MustCreateOrg(t, ctx, "ARCOrg1")
-	rule := mustCreateAlertRule(t, s, ctx, org.ID, "BindRule")
+	rule := s.MustCreateAlertRule(t, ctx, org.ID, "BindRule")
 	chanID, _ := mustCreateNotificationChannel(t, s, ctx, org.ID, "BindChan")
 
 	// First bind.
@@ -46,7 +46,7 @@ func TestUnbindChannelFromRule(t *testing.T) {
 	ctx := context.Background()
 
 	org := s.MustCreateOrg(t, ctx, "ARCOrg2")
-	rule := mustCreateAlertRule(t, s, ctx, org.ID, "UnbindRule")
+	rule := s.MustCreateAlertRule(t, ctx, org.ID, "UnbindRule")
 	chanID, _ := mustCreateNotificationChannel(t, s, ctx, org.ID, "UnbindChan")
 
 	if err := s.BindChannelToRule(ctx, rule.ID, chanID, org.ID); err != nil {
@@ -82,7 +82,7 @@ func TestListChannelsForRule_ExcludesSoftDeletedChannels(t *testing.T) {
 	ctx := context.Background()
 
 	org := s.MustCreateOrg(t, ctx, "ARCOrg3")
-	rule := mustCreateAlertRule(t, s, ctx, org.ID, "SoftDeleteRule")
+	rule := s.MustCreateAlertRule(t, ctx, org.ID, "SoftDeleteRule")
 	chanID, _ := mustCreateNotificationChannel(t, s, ctx, org.ID, "SoftDeleteChan")
 
 	if err := s.BindChannelToRule(ctx, rule.ID, chanID, org.ID); err != nil {
@@ -114,7 +114,7 @@ func TestListActiveChannelsForFanout_ReturnsChannel(t *testing.T) {
 	ctx := context.Background()
 
 	org := s.MustCreateOrg(t, ctx, "ARCOrg4")
-	rule := mustCreateAlertRule(t, s, ctx, org.ID, "FanoutRule")
+	rule := s.MustCreateAlertRule(t, ctx, org.ID, "FanoutRule")
 	chanID, _ := mustCreateNotificationChannel(t, s, ctx, org.ID, "FanoutChan")
 
 	if err := s.BindChannelToRule(ctx, rule.ID, chanID, org.ID); err != nil {
@@ -148,7 +148,7 @@ func TestListChannelsForRule_CrossOrgIsolation(t *testing.T) {
 
 	org1 := s.MustCreateOrg(t, ctx, "ARCOrg6a")
 	org2 := s.MustCreateOrg(t, ctx, "ARCOrg6b")
-	rule := mustCreateAlertRule(t, s, ctx, org1.ID, "CrossOrgRule")
+	rule := s.MustCreateAlertRule(t, ctx, org1.ID, "CrossOrgRule")
 	chanID, _ := mustCreateNotificationChannel(t, s, ctx, org1.ID, "CrossOrgChan")
 
 	if err := s.BindChannelToRule(ctx, rule.ID, chanID, org1.ID); err != nil {
@@ -171,7 +171,7 @@ func TestListActiveChannelsForFanout_ExcludesSoftDeletedChannels(t *testing.T) {
 	ctx := context.Background()
 
 	org := s.MustCreateOrg(t, ctx, "ARCOrg7")
-	rule := mustCreateAlertRule(t, s, ctx, org.ID, "FanoutSoftDeleteRule")
+	rule := s.MustCreateAlertRule(t, ctx, org.ID, "FanoutSoftDeleteRule")
 	chanID, _ := mustCreateNotificationChannel(t, s, ctx, org.ID, "FanoutSoftDeleteChan")
 
 	if err := s.BindChannelToRule(ctx, rule.ID, chanID, org.ID); err != nil {
@@ -199,7 +199,7 @@ func TestChannelRuleBindingExists(t *testing.T) {
 	ctx := context.Background()
 
 	org := s.MustCreateOrg(t, ctx, "ARCOrg5")
-	rule := mustCreateAlertRule(t, s, ctx, org.ID, "ExistsRule")
+	rule := s.MustCreateAlertRule(t, ctx, org.ID, "ExistsRule")
 	chanID, _ := mustCreateNotificationChannel(t, s, ctx, org.ID, "ExistsChan")
 
 	// Before binding: must not exist.
@@ -232,7 +232,7 @@ func TestBindChannelToRule_CrossOrgIsolation(t *testing.T) {
 
 	org1 := s.MustCreateOrg(t, ctx, "ARCIsoBindA")
 	org2 := s.MustCreateOrg(t, ctx, "ARCIsoBindB")
-	rule := mustCreateAlertRule(t, s, ctx, org1.ID, "IsoBindRule")
+	rule := s.MustCreateAlertRule(t, ctx, org1.ID, "IsoBindRule")
 	chanID, _ := mustCreateNotificationChannel(t, s, ctx, org1.ID, "IsoBindChan")
 
 	// org2 must not be able to bind org1's channel to org1's rule.
@@ -257,7 +257,7 @@ func TestUnbindChannelFromRule_CrossOrgIsolation(t *testing.T) {
 
 	org1 := s.MustCreateOrg(t, ctx, "ARCIsoUnbindA")
 	org2 := s.MustCreateOrg(t, ctx, "ARCIsoUnbindB")
-	rule := mustCreateAlertRule(t, s, ctx, org1.ID, "IsoUnbindRule")
+	rule := s.MustCreateAlertRule(t, ctx, org1.ID, "IsoUnbindRule")
 	chanID, _ := mustCreateNotificationChannel(t, s, ctx, org1.ID, "IsoUnbindChan")
 
 	if err := s.BindChannelToRule(ctx, rule.ID, chanID, org1.ID); err != nil {
@@ -286,7 +286,7 @@ func TestListActiveChannelsForFanout_CrossOrgIsolation(t *testing.T) {
 
 	org1 := s.MustCreateOrg(t, ctx, "ARCIsoFanoutA")
 	org2 := s.MustCreateOrg(t, ctx, "ARCIsoFanoutB")
-	rule := mustCreateAlertRule(t, s, ctx, org1.ID, "IsoFanoutRule")
+	rule := s.MustCreateAlertRule(t, ctx, org1.ID, "IsoFanoutRule")
 	chanID, _ := mustCreateNotificationChannel(t, s, ctx, org1.ID, "IsoFanoutChan")
 
 	if err := s.BindChannelToRule(ctx, rule.ID, chanID, org1.ID); err != nil {
@@ -319,7 +319,7 @@ func TestChannelRuleBindingExists_CrossOrgIsolation(t *testing.T) {
 
 	org1 := s.MustCreateOrg(t, ctx, "ARCIsoExistsA")
 	org2 := s.MustCreateOrg(t, ctx, "ARCIsoExistsB")
-	rule := mustCreateAlertRule(t, s, ctx, org1.ID, "IsoExistsRule")
+	rule := s.MustCreateAlertRule(t, ctx, org1.ID, "IsoExistsRule")
 	chanID, _ := mustCreateNotificationChannel(t, s, ctx, org1.ID, "IsoExistsChan")
 
 	if err := s.BindChannelToRule(ctx, rule.ID, chanID, org1.ID); err != nil {
@@ -342,7 +342,7 @@ func TestUnbindChannelFromRule_NoOp(t *testing.T) {
 	ctx := context.Background()
 
 	org := s.MustCreateOrg(t, ctx, "ARCOrgUnbindNoOp")
-	rule := mustCreateAlertRule(t, s, ctx, org.ID, "UnbindNoOpRule")
+	rule := s.MustCreateAlertRule(t, ctx, org.ID, "UnbindNoOpRule")
 	chanID, _ := mustCreateNotificationChannel(t, s, ctx, org.ID, "UnbindNoOpChan")
 
 	// Unbinding something that was never bound should not error.

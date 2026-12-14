@@ -7,6 +7,7 @@ import (
 	"context"
 	"database/sql"
 	"log/slog"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -162,7 +163,7 @@ func TestRunner_AllTables(t *testing.T) {
 	cfg := defaultConfig()
 	cfg.AlertEventsDays = 90 // match other tables so 100-day-old data gets cleaned
 	cfg.AuditLogDays = 90    // match other tables so 100-day-old data gets cleaned
-	runner := retention.NewRunner(db.Store, cfg, slog.Default())
+	runner, _ := newTestRunner(t, db, cfg)
 	if err := runner.Run(ctx); err != nil {
 		t.Fatalf("Run: %v", err)
 	}
@@ -262,9 +263,17 @@ func TestRunner_MaxRuntime(t *testing.T) {
 	cfg.MaxRuntimeSeconds = 0 // immediate deadline — should stop after first table
 	cfg.BatchSize = 5
 
-	runner := retention.NewRunner(db.Store, cfg, slog.Default())
+	runner, logs := newTestRunner(t, db, cfg, "retention max runtime reached, stopping")
 	if err := runner.Run(ctx); err != nil {
 		t.Fatalf("Run: %v", err)
+	}
+	// The deadline has passed by each global table's first check after one batch at
+	// most, so every one of them stops on it.
+	stopped := loggedTables(t, logs, "retention max runtime reached, stopping")
+	for _, table := range globalTables {
+		if !slices.Contains(stopped, table) {
+			t.Errorf("no max-runtime warning for %s; warnings for %v", table, stopped)
+		}
 	}
 
 	// Some rows may have been deleted, but the test is that the runner didn't panic
@@ -299,7 +308,7 @@ func TestRunner_Disabled(t *testing.T) {
 	cfg := defaultConfig()
 	cfg.Enabled = false
 
-	runner := retention.NewRunner(db.Store, cfg, slog.Default())
+	runner, _ := newTestRunner(t, db, cfg)
 	if err := runner.Run(ctx); err != nil {
 		t.Fatalf("Run: %v", err)
 	}
@@ -374,7 +383,7 @@ func TestRunner_PerOrgGroup(t *testing.T) {
 	// Enterprise: 365 days → boundary (200d old) should be retained.
 	cfg.AlertEventsDays = 90 // free default
 
-	runner := retention.NewRunner(db.Store, cfg, slog.Default())
+	runner, _ := newTestRunner(t, db, cfg)
 	if err := runner.Run(ctx); err != nil {
 		t.Fatalf("Run: %v", err)
 	}
@@ -446,7 +455,7 @@ func TestRunner_AuditLogRetention(t *testing.T) {
 	// Enterprise: 365 days override → boundary (200d old) should be retained.
 	cfg.AuditLogDays = 90
 
-	runner := retention.NewRunner(db.Store, cfg, slog.Default())
+	runner, _ := newTestRunner(t, db, cfg)
 	if err := runner.Run(ctx); err != nil {
 		t.Fatalf("Run: %v", err)
 	}
@@ -498,7 +507,7 @@ func TestRunner_AuditLogBatchSize(t *testing.T) {
 	cfg.AuditLogDays = 90
 	cfg.BatchSize = 5 // should loop: 5 + 5 + 5
 
-	runner := retention.NewRunner(db.Store, cfg, slog.Default())
+	runner, _ := newTestRunner(t, db, cfg)
 	if err := runner.Run(ctx); err != nil {
 		t.Fatalf("Run: %v", err)
 	}
@@ -552,7 +561,7 @@ func TestRunner_UnlimitedRetentionSkipsOrg(t *testing.T) {
 	cfg := defaultConfig()
 	cfg.AlertEventsDays = 90 // default would delete 500-day-old data
 
-	runner := retention.NewRunner(db.Store, cfg, slog.Default())
+	runner, _ := newTestRunner(t, db, cfg)
 	if err := runner.Run(ctx); err != nil {
 		t.Fatalf("Run: %v", err)
 	}
@@ -600,7 +609,7 @@ func TestRunner_AICleanup(t *testing.T) {
 		t.Fatalf("seed ai usage: %v", err)
 	}
 
-	runner := retention.NewRunner(db.Store, defaultConfig(), slog.Default())
+	runner, _ := newTestRunner(t, db, defaultConfig())
 	if err := runner.Run(ctx); err != nil {
 		t.Fatalf("Run: %v", err)
 	}
@@ -640,7 +649,7 @@ func TestRunner_BatchLoop(t *testing.T) {
 	cfg := defaultConfig()
 	cfg.BatchSize = 10 // should loop: 10 + 10 + 5
 
-	runner := retention.NewRunner(db.Store, cfg, slog.Default())
+	runner, _ := newTestRunner(t, db, cfg)
 	if err := runner.Run(ctx); err != nil {
 		t.Fatalf("Run: %v", err)
 	}
@@ -687,9 +696,12 @@ func TestRunner_ErrorIsolation(t *testing.T) {
 	}
 
 	cfg := defaultConfig()
-	runner := retention.NewRunner(db.Store, cfg, slog.Default())
+	runner, logs := newTestRunner(t, db, cfg, "retention cleanup error")
 	if err := runner.Run(ctx); err != nil {
 		t.Fatalf("Run returned error: %v (should be nil even with per-table errors)", err)
+	}
+	if got := loggedTables(t, logs, "retention cleanup error"); !slices.Equal(got, []string{"cve_raw_payloads"}) {
+		t.Errorf("cleanup errors logged for tables %v, want [cve_raw_payloads]", got)
 	}
 
 	// feed_fetch_log should be cleaned despite the cve_raw_payloads error.
@@ -750,7 +762,8 @@ func TestRunner_WatchlistItems(t *testing.T) {
 
 	cfg := defaultConfig()
 	cfg.WatchlistItemsDays = 30
-	if err := retention.NewRunner(db.Store, cfg, slog.Default()).Run(ctx); err != nil {
+	runner, _ := newTestRunner(t, db, cfg)
+	if err := runner.Run(ctx); err != nil {
 		t.Fatalf("Run: %v", err)
 	}
 
@@ -835,7 +848,7 @@ func TestRunner_KeepsUnsentDeliveries(t *testing.T) {
 		}
 	}
 
-	runner := retention.NewRunner(db.Store, defaultConfig(), slog.Default())
+	runner, _ := newTestRunner(t, db, defaultConfig())
 	if err := runner.Run(ctx); err != nil {
 		t.Fatalf("Run: %v", err)
 	}

@@ -108,7 +108,7 @@ notes and commit messages.
 | 1 — Before runs | ✅ Shipped | — (runs only) | `20261214T090155Z-ingest-before` (61 cases), `20261214T090209Z-merge-u1-before` (72 cases) |
 | 2 — `internal/ingest` | ✅ Shipped | `1aa1d316` | 2026-12-14 |
 | 3 — `internal/merge` | ✅ Shipped | `1aa1d316` | 2026-12-14 |
-| 4 — Verification and PR | 🚧 In progress | — | branch `claude/ingest-merge-test-cleanup`; steps 1-5 done |
+| 4 — Verification and PR | 🚧 In progress | — | PR #388 (https://github.com/scarson/CVErt-Ops/pull/388), branch `claude/ingest-merge-test-cleanup`; Astra PR review turn 8 clean |
 
 ### Deviations
 - Task 2.1b was added by the plan review, before execution; it is part of the plan, not a deviation from it. No other deviation.

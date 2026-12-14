@@ -105,14 +105,14 @@ notes and commit messages.
 <!-- Plan review and Overall are the only lines above the table. New content goes
      in the Deviations / Discoveries subsections below it — never above the table. -->
 
-**Plan review:** Phase 1 ✅ COMPLETED 2026-12-14 — 2 rounds, terminating round independent (Astra, `gpt-6.3-astra`, cross-model). Phases 2-3: round 3 (Astra turn 8) said "revise before execution"; revised, with two tasks the orchestrator added (2.4, 2.5); round 4 (Astra turn 20) said "revise before execution; no further review round needed for these specific corrections"; applied. **Held:** PR #409 edits `middleware_auth_test.go`, `middleware_site_admin_test.go` and `server_test.go`; Phases 2-3 wait for it to merge (reported to the orchestrator).
-**Overall:** 1/3 phases shipped (PR #347 merged at `ac04f2da` on 2026-12-14); Phases 2-3 deferred until PR #409 merges.
+**Plan review:** Phase 1 ✅ COMPLETED 2026-12-14 — 2 rounds, terminating round independent (Astra, `gpt-6.3-astra`, cross-model). Phases 2-3: round 3 (Astra turn 8) said "revise before execution"; revised, with two tasks the orchestrator added (2.4, 2.5); round 4 (Astra turn 20) said "revise before execution; no further review round needed for these specific corrections"; applied. PR #409, which held `middleware_auth_test.go`, `middleware_site_admin_test.go` and `server_test.go`, merged at `b4610e38`. Phase 2's PR review (Astra turn 27): fix the API-key wait's deadline (done, `11e4d7a7`), then ready.
+**Overall:** 1/3 phases shipped (PR #347 merged at `ac04f2da` on 2026-12-14). PR #409 merged at `b4610e38` (2026-12-14 16:56 UTC). Phase 2 is PR #468 (https://github.com/scarson/CVErt-Ops/pull/468), work `52eb7ef6` and `11e4d7a7`, open. Phase 3 starts after #468 merges.
 
 | Phase | Status | Ship SHA(s) | Notes |
 |---|---|---|---|
 | 1 — API-U2: `TestSmokeHealthz` on `NewTestDB`, feeds non-writers in parallel | ✅ Shipped | `467898e5`, `512be102` | PR #347 https://github.com/scarson/CVErt-Ops/pull/347 merged at `ac04f2da`; Astra PR review turn 5: ready |
-| 2 — API-U6f: middleware assertions | ⏸ Deferred | — | pending PR #409 merging — see banner |
-| 3 — API-U6b: smoke assertions | ⏸ Deferred | — | pending PR #409 merging, then Phase 2's PR — see banner |
+| 2 — API-U6f: middleware assertions | 🚧 PR open | `52eb7ef6`, `11e4d7a7` | PR #468 https://github.com/scarson/CVErt-Ops/pull/468; 111 names; DIFFERENT by the two added subtests only; 5 breaks red |
+| 3 — API-U6b: smoke assertions | ⏸ Deferred | — | pending PR #468 merging — see banner |
 
 ### Deviations
 - Task 1.1: the reference before-run is a rerun on the fast-forwarded branch base `23e5558c`, not the 07:21 UTC run (see the note in Task 1.1).
@@ -128,6 +128,12 @@ notes and commit messages.
   - `diff-cases` `DIFFERENT` exiting 1;
   - Phase 1's merge SHA.
 - Added by the orchestrator (2026-12-14): Task 2.4 (the API-key test waits for and asserts `last_used_at`) and Task 2.5 (the SCIM audit fixture flushes its audit writer before the database closes).
+- Phase 2, as executed on `c11efe56`:
+  - Task 2.0 Step 1: the selection came from the toolsmith tool `go-tests-reaching` (`go/ast`) instead of the inline Python walk, which the toolsmith rule forbids writing by hand. 111 names: 99 reaching `newAuthTestServer`, one more than at `7314228e`; 11 `TestSCIMAudit_*`; 1 control.
+  - Line numbers on `c11efe56`: the Bearer check is `middleware_auth.go:55`, the async last-used block `:154-157`, the site-admin message `middleware_site_admin.go:30`, and the audit writer is created at `scim_audit_test.go:66`.
+  - Task 2.2's break was restored with `git checkout`, as planned. Task 2.5's temporary code was removed with `git checkout` of `writer.go`, and `scim_audit_test.go` was restored from a saved copy with `cp`.
+  - Task 2.6 Step 2: the race run covered 15 selected tests: four middleware tests (three changed, plus `TestRequireAuthenticated_NoCredentials_401`, the builder break's test) and all 11 SCIM audit tests, 10 of which use the changed fixture (`TestSCIMAudit_TokenCreateSecurityEvent` builds its own server through `newSCIMAdminEnv`).
+  - Task 2.4, after the PR review (Astra turn 27): one 5 s context now bounds the whole post-request wait, every read and every pause, at `11e4d7a7`. Before, each read had its own 5 s timeout and could run past the deadline. The break and race runs were repeated (`api-u6f-break-lastused-2`, `api-u6f-lastused-race3`).
 - Plan review: independent cross-model rounds by the session's Astra collaborator (`codex-collab` session `cvert-testaudit-api`), not `plan-review-cycle`. The campaign rules forbid starting Claude subagents (`CAMPAIGN.md` section 11, "No further Claude agents"), and the orchestrator assigned the review to Astra. Round 1 (turn 3, API-U2 alone): eight findings, applied. Round 2 (turn 4, all three units): Phase 1 ready after one fix; Phases 2-3 revised (transitive test selection, positive-control identity, exact log assertion, a recoverer test through chi's request log entry, the malformed-input contract fixed before running, sequential phases).
 
 ### Discoveries
@@ -210,7 +216,9 @@ Do NOT: change any assertion; make the two writers parallel; add a lock or a reg
 
 ## Phase 2 — API-U6f: middleware assertions
 
-**Execution Status:** ⏸ DEFERRED pending PR #409 (device-bound sessions) merging into `dev`: it edits `middleware_auth_test.go` and `middleware_site_admin_test.go`, which this phase changes. See https://github.com/scarson/CVErt-Ops/pull/409; the phase is pickable once that PR reads merged. Then recount the selection on the new base (110 names at `7314228e`) and take the before-run there.
+**Execution Status:** 🚧 IN PROGRESS — claimed 2026-12-14T20:27Z (branch `claude/test-audit-api-u6f`, base `origin/dev` `c11efe56`, after PR #409 merged at `b4610e38`). Tasks 2.0-2.5 committed at `52eb7ef6`. The API-key wait's deadline was fixed after the PR review, at `11e4d7a7`. Race and lint passed. PR #468 (https://github.com/scarson/CVErt-Ops/pull/468) is open. #409 had changed none of the five targets; their line numbers moved (see Deviations).
+
+Earlier banner: ⏸ DEFERRED pending PR #409 (device-bound sessions) merging into `dev`, because it edited `middleware_auth_test.go` and `middleware_site_admin_test.go`.
 
 Starts after Phase 1's PR has merged; it merged as `ac04f2da` (PR #347), recorded in the Phase 1 banner and table by the handoff commit on 2026-12-14. Branch `claude/test-audit-api-u6f`, cut from `origin/dev` once #409 has merged.
 
@@ -229,7 +237,7 @@ Line numbers below are from `origin/dev` at `7314228e`; re-read each before edit
 
 ### Task 2.0: Affected tests and before-run
 
-- [ ] **Step 1: selection.** List every top-level test that reaches `newAuthTestServer`, directly or through any helper that calls it, plus `TestSCIMAudit_*`. From the worktree root, with the source walk below (110 names at `7314228e`, Astra turn 20: 98 reaching `newAuthTestServer`, 11 `TestSCIMAudit_*`, 1 control; recount here). Run it with the runner's `--run-file`, invoking the runner as `dev/test-suite-audits/2026-12-14/README.md` gives it. Write the names to `C:/Users/Sam/.local/state/cvert-test-audit/2026-12-14/runs/api/api-u6f-names.txt` and freeze them for the before and after runs.
+- [x] **Step 1: selection.** List every top-level test that reaches `newAuthTestServer`, directly or through any helper that calls it, plus `TestSCIMAudit_*`. From the worktree root, with the source walk below (110 names at `7314228e`, Astra turn 20: 98 reaching `newAuthTestServer`, 11 `TestSCIMAudit_*`, 1 control; recount here). Run it with the runner's `--run-file`, invoking the runner as `dev/test-suite-audits/2026-12-14/README.md` gives it. Write the names to `C:/Users/Sam/.local/state/cvert-test-audit/2026-12-14/runs/api/api-u6f-names.txt` and freeze them for the before and after runs.
 
 ```powershell
 @'
@@ -250,14 +258,14 @@ print(len(names), file=sys.stderr)
 '@ | python -B -X utf8 - | Set-Content -Encoding utf8 C:/Users/Sam/.local/state/cvert-test-audit/2026-12-14/runs/api/api-u6f-names.txt
 ```
 
-- [ ] **Step 2:** Run the list before any edit (label `api-u6f-before`). Expected: `STATUS: PASS`. Tests in held files are only run, not changed.
+- [x] **Step 2:** Run the list before any edit (label `api-u6f-before`). Expected: `STATUS: PASS`. Tests in held files are only run, not changed.
 
 ### Task 2.1: `newAuthTestServer` fails on a `NewServer` error
 
 **Files:** `internal/api/middleware_auth_test.go:54-65`.
 
-- [ ] **Step 1:** Replace both `srv, _ = NewServer(...)` (`:59`, `:61`) with a checked error, `t.Fatalf("NewServer: %v", err)`, before `t.Cleanup(srv.Close)` is registered. The store is nil when `db` is nil, as now.
-- [ ] **Step 2 (break test):** Temporarily set `TrustedProxies: "not-a-cidr"` in the helper's config (`internal/config/config.go:145`). `parseTrustedProxies` refuses it (`ratelimit.go:100-109`), and `NewServer` returns the error (`server.go:93-96`).
+- [x] **Step 1:** Replace both `srv, _ = NewServer(...)` (`:59`, `:61`) with a checked error, `t.Fatalf("NewServer: %v", err)`, before `t.Cleanup(srv.Close)` is registered. The store is nil when `db` is nil, as now.
+- [x] **Step 2 (break test):** Temporarily set `TrustedProxies: "not-a-cidr"` in the helper's config (`internal/config/config.go:145`). `parseTrustedProxies` refuses it (`ratelimit.go:100-109`), and `NewServer` returns the error (`server.go:93-96`).
   - Run `TestRequireAuthenticated_NoCredentials_401` (label `api-u6f-break-newserver`).
   - Expected: `STATUS: FAIL`, with a line containing `NewServer:` and `TRUSTED_PROXIES`. The code on `origin/dev` would panic on a nil server instead. Quote the line.
   - Undo only the temporary config edit with the Edit tool, so the checked error stays, and confirm with `git diff`.
@@ -268,13 +276,13 @@ print(len(names), file=sys.stderr)
 
 Current behaviour: a `Basic` Authorization header and no cookie answer 401. An immediate refusal of any non-Bearer header would give the same 401 (`middleware_auth.go:54-69,96-98`), so the test cannot tell the two apart.
 
-- [ ] **Step 1:** Two named subtests under the same top-level test:
+- [x] **Step 1:** Two named subtests under the same top-level test:
   - `no_cookie`: the current case and assertion, unchanged (401).
   - `valid_cookie`: the same `Basic` header plus a valid `access_token` cookie. Build the user and token as the existing passing middleware test does (`middleware_auth_test.go:88-125`).
     - The wrapped handler records the user ID it finds in the request context and answers 200.
     - Call the handler synchronously with `handler.ServeHTTP(rec, req)` on an `httptest.NewRecorder()`, as at `middleware_auth_test.go:393-399`, so no variable is shared between a server goroutine and the test goroutine.
     - Assert 200, that the handler ran, and that the user ID is the test user's.
-- [ ] **Step 2 (break test):** Temporarily make `RequireAuthenticated` refuse any non-empty Authorization header that is not `Bearer` (`middleware_auth.go:54`).
+- [x] **Step 2 (break test):** Temporarily make `RequireAuthenticated` refuse any non-empty Authorization header that is not `Bearer` (`middleware_auth.go:54`).
   - Run the test (label `api-u6f-break-bearer`).
   - Expected: `valid_cookie` fails on the 401, and `no_cookie` passes. Quote it.
   - Restore with `git checkout -- internal/api/middleware_auth.go`; that file has no other changes.
@@ -285,7 +293,7 @@ Current behaviour: a `Basic` Authorization header and no cookie answer 401. An i
 
 Current: it captures the default logger as text and checks `strings.Contains` over the whole buffer. A leftover goroutine of an earlier test could satisfy that (`dev/testing-pitfalls.md` §16).
 
-- [ ] **Step 1:** Capture as `testutil.JSONLog`.
+- [x] **Step 1:** Capture as `testutil.JSONLog`.
   - In the wrapping handler, add `ctx = logpkg.Enrich(ctx, "request_id", t.Name())` (`internal/log/context.go:23-28`).
   - Replace the `Contains` check with `logs.JSONRecords(t, "request_id", t.Name())` and assert:
     - exactly one record;
@@ -293,7 +301,7 @@ Current: it captures the default logger as text and checks `strings.Contains` ov
     - `msg` is `check site admin` (`middleware_site_admin.go:28-32`);
     - `record["user_id"] == fakeUserID.String()`: a decoded JSON value is a string, as at `log_middleware_test.go:93`.
   - Keep the 500 assertion and the serial run. Remove the `strings` import if nothing else uses it.
-- [ ] **Step 2 (break test):** Temporarily change the message at `middleware_site_admin.go:28-32`.
+- [x] **Step 2 (break test):** Temporarily change the message at `middleware_site_admin.go:28-32`.
   - Run the test (label `api-u6f-break-sitelog`).
   - Expected: `STATUS: FAIL` on the message assertion. Quote it.
   - Restore with `git checkout -- internal/api/middleware_site_admin.go`.
@@ -305,12 +313,12 @@ Added by the orchestrator on 2026-12-14. `RequireAuthenticated` updates the key'
 - Production code stays unchanged; the orchestrator records it for Sam as a product question.
 - Only this test, whose subject is API-key authentication, changes. The many other tests that merely use an API key are left as they are.
 
-- [ ] **Step 1:** Keep the key's ID from `db.CreateAPIKey` (it is discarded now).
+- [x] **Step 1:** Keep the key's ID from `db.CreateAPIKey` (it is discarded now).
   - Before the request, read the key with `db.GetOrgAPIKey(ctx, org.ID, key.ID)` (`internal/store/apikey.go:45-58`; precedent `internal/store/apikey_test.go:310-344`). Fail at once on an error or a missing row, then require `LastUsedAt` NULL.
   - After the response and the existing assertions, poll the same read every 20 ms until `LastUsedAt` is non-NULL, under a 5 s deadline, with a timeout context for the reads themselves. Fail at once on an error or a missing row; only a NULL timestamp polls again. If the deadline passes, fail with `t.Fatalf` naming it.
   - The NULL-to-non-NULL change shows this request caused the update. Make no Go-clock freshness comparison.
   - This waits for the committed update to become visible; it does not join the goroutine. It also keeps the write inside the test, before the database is closed.
-- [ ] **Step 2 (break test):** Temporarily remove the whole asynchronous update block (`middleware_auth.go:153-157`, the `go func() { … }()`). Removing only the call would leave `bgCtx` unused and fail to compile.
+- [x] **Step 2 (break test):** Temporarily remove the whole asynchronous update block (`middleware_auth.go:153-157`, the `go func() { … }()`). Removing only the call would leave `bgCtx` unused and fail to compile.
   - Run the test (label `api-u6f-break-lastused`).
   - Expected: the existing response and identity assertions pass, and the receipt deadline is the only failure.
   - Restore with `git checkout -- internal/api/middleware_auth.go`.
@@ -319,8 +327,8 @@ Added by the orchestrator on 2026-12-14. `RequireAuthenticated` updates the key'
 
 Added by the orchestrator on 2026-12-14. The fixture (`internal/api/scim_audit_test.go:30-100`) creates `aw := audit.NewWriter(...)` (`:66`). `audit.Writer.Log` writes in a goroutine (`internal/audit/writer.go:45-80`), and only the tests that call the env's flush helper (`:135`) wait for it. A provisioning test that does not can leave an audit write running after its database is closed.
 
-- [ ] **Step 1:** In the fixture, right after `aw` is created, register `t.Cleanup(aw.Flush)`. Cleanups run last-registered first, so this runs after the server and listener cleanups (registered later) and before the database's (registered earlier, by `NewTestDB`). Add a comment saying so.
-- [ ] **Step 2 (break test):** With `TestSCIMAudit_UserProvisionedSecurityEvent` (`scim_audit_test.go:349-371`), which provisions a user and waits for security events but never queries audit entries:
+- [x] **Step 1:** In the fixture, right after `aw` is created, register `t.Cleanup(aw.Flush)`. Cleanups run last-registered first, so this runs after the server and listener cleanups (registered later) and before the database's (registered earlier, by `NewTestDB`). Add a comment saying so.
+- [x] **Step 2 (break test):** With `TestSCIMAudit_UserProvisionedSecurityEvent` (`scim_audit_test.go:349-371`), which provisions a user and waits for security events but never queries audit entries:
   - Temporarily add a short sleep at the start of the audit writer's goroutine (`internal/audit/writer.go`).
   - In the fixture, temporarily register an **asserting** cleanup immediately before `t.Cleanup(aw.Flush)`. Cleanups run last-registered first, so it runs after the flush.
   - That cleanup counts the fixture org's member-create audit entries through the store with a fresh bounded context, because `t.Context()` is cancelled during cleanup, and requires exactly one (`scim_users.go:371-380`). It must not call `env.queryAuditEntries`, which flushes the writer itself.
@@ -330,15 +338,15 @@ Added by the orchestrator on 2026-12-14. The fixture (`internal/api/scim_audit_t
 
 ### Task 2.6: Runs, lint, PR
 
-- [ ] **Step 1:** Run `api-u6f-names.txt` after the edits (label `api-u6f-after`).
+- [x] **Step 1:** Run `api-u6f-names.txt` after the edits (label `api-u6f-after`).
   - `diff-cases` against `api-u6f-before`: expected `STATUS: DIFFERENT`, with exactly the two added subtests of `TestRequireAuthenticated_AuthHeaderNoBearerPrefix`, no removed case, and no status change.
   - `DIFFERENT` makes the tool exit 1. That exit code alone is not a failure: read the added list.
-- [ ] **Step 2:** `--count 3 --race` on the changed tests (label `api-u6f-race3`).
+- [x] **Step 2:** `--count 3 --race` on the changed tests (label `api-u6f-race3`).
 - [ ] **Step 3:** Lint, commits per "Commits per phase", PR titled `test(api): strengthen middleware auth, site-admin log and SCIM audit assertions`, Astra PR review, CI, ready line.
 
 ## Phase 3 — API-U6b: smoke assertions
 
-**Execution Status:** ⏸ DEFERRED pending PR #409 (https://github.com/scarson/CVErt-Ops/pull/409, which edits `server_test.go`) merging, and then Phase 2's PR merging. Pickable once both read merged.
+**Execution Status:** ⏸ DEFERRED pending Phase 2's PR #468 (https://github.com/scarson/CVErt-Ops/pull/468) merging. PR #409, which edited `server_test.go`, merged at `b4610e38`. Pickable once #468 reads merged.
 
 Starts after Phase 2's PR has merged. Branch `claude/test-audit-api-u6b`, cut from `origin/dev` then; its first commit records Phase 2's merge. Files: `internal/api/smoke_test.go`, `internal/api/server_test.go`.
 

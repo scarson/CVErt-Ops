@@ -20,11 +20,12 @@ DELETE FROM feed_fetch_log f USING doomed WHERE f.id = doomed.id;
 -- name: CleanupAlertEvents :execrows
 -- An event's age counts from its most recent fire. last_fired_at is never earlier than
 -- first_fired_at, so the bound on first_fired_at lets this scan use that column's index.
--- The CTE locks the rows it picks, so retention waits on no writer's row lock. A row a
--- writer holds is skipped by this batch rather than waited on: the retention runner
--- repeats batches and runs, so a row that is still expired is deleted later. A row
--- reopened and committed after this statement's snapshot is re-read when the CTE locks
--- it, fails the age test on its new version, and is left out of doomed.
+-- The CTE locks the rows it picks and skips rows another transaction holds, so retention
+-- waits on no writer's row lock. A row a writer holds is skipped by this batch rather
+-- than waited on: the retention runner repeats batches and runs, so a row that is still
+-- expired is deleted later. A row reopened and committed after this statement's snapshot
+-- is re-read when the CTE locks it, fails the age test on its new version, and is left
+-- out of doomed.
 WITH doomed AS (
     SELECT id FROM alert_events
     WHERE org_id = ANY(@org_ids::uuid[])

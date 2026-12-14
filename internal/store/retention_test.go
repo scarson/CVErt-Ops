@@ -1,5 +1,5 @@
 // ABOUTME: Integration tests for bounded-batch retention cleanup queries.
-// ABOUTME: Verifies each table's cleanup respects cutoff, batch size, and filters.
+// ABOUTME: Verifies each table's cleanup respects cutoff, batch size, filters, and rows held by concurrent writers.
 package store_test
 
 import (
@@ -208,9 +208,9 @@ func TestCleanupAlertEvents_AgesFromLastFire(t *testing.T) {
 	}
 }
 
-// seedExpiredAlertEvent inserts a resolved event (last_match_state false) of org that first
+// seedResolvedAlertEvent inserts a resolved event (last_match_state false) of org that first
 // and last fired at firedAt, under a rule of its own, and returns the event's ID.
-func seedExpiredAlertEvent(t *testing.T, db *testutil.TestDB, orgID uuid.UUID, cveID string, firedAt time.Time) uuid.UUID {
+func seedResolvedAlertEvent(t *testing.T, db *testutil.TestDB, orgID uuid.UUID, cveID string, firedAt time.Time) uuid.UUID {
 	t.Helper()
 	ctx := context.Background()
 	var ruleID uuid.UUID
@@ -232,8 +232,8 @@ func seedExpiredAlertEvent(t *testing.T, db *testutil.TestDB, orgID uuid.UUID, c
 	return id
 }
 
-// reopenAlertEventSQL reopens an event the way the evaluator does when a resolved match
-// fires again.
+// reopenAlertEventSQL reopens an event: it marks it open and moves its last fire to now,
+// the two columns of a reopen that retention's age test reads and these tests assert.
 const reopenAlertEventSQL = `UPDATE alert_events SET last_match_state = true, last_fired_at = now()
 	WHERE id = $1 RETURNING last_fired_at`
 
@@ -248,8 +248,8 @@ func TestCleanupAlertEvents_SkipsEventHeldByWriter(t *testing.T) {
 	now := time.Now().UTC()
 	oldTime := now.Add(-400 * 24 * time.Hour)
 	org := db.MustCreateOrg(t, ctx, "RetentionHeldOrg")
-	heldID := seedExpiredAlertEvent(t, db, org.ID, "CVE-2024-0005", oldTime)
-	freeID := seedExpiredAlertEvent(t, db, org.ID, "CVE-2024-0006", oldTime)
+	heldID := seedResolvedAlertEvent(t, db, org.ID, "CVE-2024-0005", oldTime)
+	freeID := seedResolvedAlertEvent(t, db, org.ID, "CVE-2024-0006", oldTime)
 
 	// mustBegin rolls the writer back at cleanup if the test fails before it commits.
 	writer := mustBegin(t, db.DB())
@@ -309,7 +309,7 @@ func TestCleanupAlertEvents_KeepsEventReopenedAfterSnapshot(t *testing.T) {
 	now := time.Now().UTC()
 	oldTime := now.Add(-400 * 24 * time.Hour)
 	org := db.MustCreateOrg(t, ctx, "RetentionReopenRaceOrg")
-	eventID := seedExpiredAlertEvent(t, db, org.ID, "CVE-2024-0007", oldTime)
+	eventID := seedResolvedAlertEvent(t, db, org.ID, "CVE-2024-0007", oldTime)
 
 	if _, err := db.DB().ExecContext(ctx, fmt.Sprintf(`
 		CREATE FUNCTION test_wait_for_cleanup_gate() RETURNS trigger LANGUAGE plpgsql AS $$

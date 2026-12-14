@@ -103,13 +103,13 @@ notes and commit messages.
      in the Deviations / Discoveries subsections below it — never above the table. -->
 
 **Plan review:** ✅ COMPLETED 2026-12-14 — 2 independent rounds (Astra); round 2's single finding (Phase 3 case count) applied as it stated, not re-reviewed
-**Overall:** 0/4 phases shipped.
+**Overall:** 1/4 phases shipped.
 
 | Phase | Status | Ship SHA(s) | Notes |
 |---|---|---|---|
-| 0 — Delete the two unused components | 🚧 In progress | `3e5091fb` | PR #343 open |
-| 1 — Vitest runtime | 🚧 In progress | — | branch `claude/test-audit-web-runtime` |
-| 2 — Shared test support, hygiene, assertions | ⬜ Not started | — | branches after Phase 1 is on `dev` |
+| 0 — Delete the two unused components | ✅ Shipped | `3e5091fb` | PR #343 merged 2026-12-14 (`9b8a1973`) |
+| 1 — Vitest runtime | 🚧 In progress | `27b19b76`, `271f20a5` | branch `claude/test-audit-web-runtime`, PR opening |
+| 2 — Shared test support, hygiene, assertions | 🚧 In progress | — | branch `claude/test-audit-web-support`, awaiting review |
 | 3 — Route-parameter specs | ⬜ Not started | — | branches after Phase 2 is on `dev` |
 
 ### Deviations
@@ -120,6 +120,8 @@ notes and commit messages.
 ### Discoveries
 - Phase 1, Task 1.1: the screen passed with 12 other Codex turns on the host. `WALL` off 8.03 / 8.60 s, on cold 8.15 s, on warm 5.74 / 6.10 s; summed import 36.6 / 33.1 s off and 16.4–18.1 s on; unrelated node spec cold 1.32 s on, 1.13 s off. Logs: `runs/web/*web-screen-*`, `*web-unrelated-*`.
 - Phase 1: a cold cache pre-bundles `reka-ui` even for a run that selects only a node spec (the `deps` directory appears after it).
+- Phase 1, Task 1.3: four full runs, 677 of 677 each, on a host running other sessions' work. `WALL` off 21.87 / 25.65 s, on 17.29 s (cold) / 20.19 s (warm); summed import 201 / 228 s off, 63 / 99 s on. Both "on" runs beat both "off" runs, so the optimizer stays.
+- Phase 2: `git checkout -- <directory>` after a break run also discards uncommitted specs under it. Commit the specs before breaking production code.
 
 ---
 
@@ -155,7 +157,7 @@ Source findings: `dev/test-suite-audits/2026-12-14/inventory-web-vitest.md` (per
 
 ## Phase 0 — Delete the two unused components
 
-**Execution Status:** 🚧 IN PROGRESS — claimed 2026-12-14 07:32Z (branch `claude/test-audit-web-unused`, work at `3e5091fb`; PR #343 open, awaiting merge). The `PLAN.md` sentence is not in that PR: open PR 329 holds the file.
+**Execution Status:** ✅ SHIPPED at `3e5091fb` on 2026-12-14 (PR #343 merged at `9b8a1973`). The `PLAN.md` sentence needed no edit: PR 329 removed it when it merged.
 
 Branch `claude/test-audit-web-unused` from `origin/dev`.
 

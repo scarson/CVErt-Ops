@@ -124,7 +124,7 @@ notes and commit messages.
 | 10 — Docs | ⬜ Not started | — | — |
 
 ### Deviations
-- _None yet._
+- Task 4, scenario 6(a): its second mutation also fails the P_A assertion, so "fails only the P_M assertion" was dropped (coordinator's decision, 2026-12-14). Detail at the flag in Task 4, scenario 6(a).
 
 ### Discoveries
 - _None yet._
@@ -411,6 +411,7 @@ Each scenario asserts its precondition right before the operation under test. Sc
        - In the page query's `retired`, replace the fired-row `EXISTS` with `ae.org_id = sqlc.arg(org_id) AND ae.rule_id = sqlc.arg(rule_id) AND ae.cve_id = ANY(sqlc.arg(cve_ids)::text[])`. Codex verified it generates with the `int64` result, still counts 0, and clears P_A. The P_A assertion must fail.
        - Make the same replacement, and also replace the join on `cves c` with the scalar comparison `ae.material_hash <> COALESCE((SELECT material_hash FROM cves WHERE cve_id = ae.cve_id), '')`. A page CVE missing from `cves` then has its owed payloads retired. The P_M assertion must fail.
      - **Verify first** (round 4 repair, not re-reviewed): confirm that `RecordAlertEvent` records M's event with no `cves` row, and that the second mutation generates and fails only the P_M assertion.
+     - **Deviation (2026-12-14, coordinator's decision):** the first part held. The second did not: the second mutation fails both the P_A and the P_M assertion (`internal/store/alert_event_activation_test.go:324-325`), because it keeps the first mutation's replacement, which retires P_A by itself. "Only" is dropped. The pair still shows what the check is for: P_M passes under the first mutation and fails under the second, so the P_M assertion alone detects retirement of a payload whose CVE has no `cves` row. No further mutation or fixture variant was added.
    - (b) Red first: an unseen pair repeated at the current hash.
      - Setup: versions A, then B for CVE Y; record A while active, then ingest B.
      - Precondition: P_A is owed, and Y is at B with no event.

@@ -30,6 +30,7 @@ var watchScopeRoutes = map[string]struct{}{
 	"PUT /api/v1/orgs/{org_id}/watchlists/{id}/cve-items":          {},
 	"GET /api/v1/orgs/{org_id}/alert-events":                       {},
 	"POST /api/v1/orgs/{org_id}/check":                             {},
+	"POST /api/v1/mcp":                                             {},
 }
 
 // normaliseRoutePattern turns a route pattern as chi reports it into the form the allow-list

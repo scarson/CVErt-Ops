@@ -17,6 +17,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/scarson/cvert-ops/internal/testutil/defaultlog"
+
 	"github.com/scarson/cvert-ops/internal/testutil/reroute"
 
 	"github.com/scarson/cvert-ops/internal/feed"
@@ -1327,9 +1329,7 @@ func TestFetchPage_TypeErrorSkipsRecord(t *testing.T) {
 	defer ts.Close()
 
 	var buf bytes.Buffer
-	origHandler := slog.Default().Handler()
-	slog.SetDefault(slog.New(slog.NewTextHandler(&buf, nil)))
-	t.Cleanup(func() { slog.SetDefault(slog.New(origHandler)) })
+	defaultlog.Replace(t, slog.NewTextHandler(&buf, nil))
 
 	client := &http.Client{
 		Transport: reroute.To(ts.URL),
@@ -1370,9 +1370,7 @@ func TestFetchPage_SyntaxErrorStopsStream(t *testing.T) {
 	defer ts.Close()
 
 	var buf bytes.Buffer
-	origHandler := slog.Default().Handler()
-	slog.SetDefault(slog.New(slog.NewTextHandler(&buf, nil)))
-	t.Cleanup(func() { slog.SetDefault(slog.New(origHandler)) })
+	defaultlog.Replace(t, slog.NewTextHandler(&buf, nil))
 
 	client := &http.Client{
 		Transport: reroute.To(ts.URL),

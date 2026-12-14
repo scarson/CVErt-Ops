@@ -28,3 +28,15 @@ Logs are in `C:\Users\Sam\.local\state\cvert-test-audit\2026-12-14\runs\alert-no
   - `Send` building its request with `context.WithoutCancel(ctx)`: `TestSend_ContextCancellation` red, "Expected error with \"context canceled\" in chain but got nil" (`an22-break-ctx`);
   - `buildSafeurlClient` not setting `MaxConnsPerHost`: both client tests red, public and private transports at 0 (`an22-break-maxconns`).
 - **golangci-lint** `--allow-parallel-runners ./internal/notify/...`: 0 issues.
+
+## Review round (Astra, turn 22)
+
+Astra found that requiring the send to succeed was not enough. Fixed in `99c2a752`:
+- **The secondary-signature test** read the header with `Get`, which returns `""` for a header sent with an empty value as well as for a missing one. It now reads `Header.Values` and also checks that the primary signature arrived.
+- **The denied-header tests** checked fewer headers than their comments said. Both now check the real timestamp and HMAC through one helper, `assertTimestampAndSignature`, which `TestSend_HMACHeadersCorrect` also uses. The mixed-case test also checks the Host and Transfer-Encoding it sends.
+- **The cancellation test** closes the server before reading its count.
+
+Checks after the fixes:
+- 35 cases PASS (`...102114Z-an22-after2`); `--race --count 3` PASS (`...102211Z-an22-race3b`); lint 0 issues.
+- Break: custom headers re-applied after the computed ones. Both denied-header tests red on Content-Type, the timestamp and the HMAC (`an22-break-denylist`).
+- Break: the secondary header sent empty when unset. Red, where `Get` would have passed (`an22-break-secondary-empty`).

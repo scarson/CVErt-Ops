@@ -181,13 +181,15 @@ func TestRequireAuthenticated_APIKey_Valid(t *testing.T) {
 	if err != nil {
 		t.Fatalf("create api key: %v", err)
 	}
-	// readLastUsed reads the key's last_used_at, failing at once on an error or a missing row.
-	readLastUsed := func() sql.NullTime {
+	// readLastUsed reads the key's last_used_at under readCtx, failing at once on an
+	// error or a missing row; a read that readCtx ends fails with ended.
+	readLastUsed := func(readCtx context.Context, ended string) sql.NullTime {
 		t.Helper()
-		readCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
-		defer cancel()
 		got, err := db.GetOrgAPIKey(readCtx, org.ID, key.ID)
 		if err != nil {
+			if readCtx.Err() != nil {
+				t.Fatalf("%s (%v)", ended, err)
+			}
 			t.Fatalf("get api key: %v", err)
 		}
 		if got == nil {
@@ -195,7 +197,9 @@ func TestRequireAuthenticated_APIKey_Valid(t *testing.T) {
 		}
 		return got.LastUsedAt
 	}
-	if lastUsed := readLastUsed(); lastUsed.Valid {
+	preCtx, cancelPre := context.WithTimeout(ctx, 5*time.Second)
+	defer cancelPre()
+	if lastUsed := readLastUsed(preCtx, "reading the key before the request took over 5s"); lastUsed.Valid {
 		t.Fatalf("last_used_at = %v before any request, want NULL", lastUsed.Time)
 	}
 
@@ -229,13 +233,19 @@ func TestRequireAuthenticated_APIKey_Valid(t *testing.T) {
 
 	// RequireAuthenticated records last_used_at in a goroutine that nothing waits for.
 	// The change from NULL shows this request caused the update, and waiting for it
-	// keeps the write inside the test, before the database is closed.
-	deadline := time.Now().Add(5 * time.Second)
-	for !readLastUsed().Valid {
-		if time.Now().After(deadline) {
-			t.Fatalf("last_used_at still NULL 5s after an authenticated request")
+	// keeps the write inside the test, before the database is closed. One 5s context
+	// bounds the whole wait: every read and every pause between reads.
+	const stillNull = "last_used_at still NULL 5s after an authenticated request"
+	pollCtx, cancelPoll := context.WithTimeout(ctx, 5*time.Second)
+	defer cancelPoll()
+	ticker := time.NewTicker(20 * time.Millisecond)
+	defer ticker.Stop()
+	for !readLastUsed(pollCtx, stillNull).Valid {
+		select {
+		case <-pollCtx.Done():
+			t.Fatal(stillNull)
+		case <-ticker.C:
 		}
-		time.Sleep(20 * time.Millisecond)
 	}
 }
 

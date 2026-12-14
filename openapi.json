@@ -1730,6 +1730,7 @@
             "description": "Secrets are masked for every role. custom_headers keeps header names with each value replaced by [REDACTED]; url is reduced to scheme://host/***. A webhook format of json or slack is shown unmasked; a webhook config stored without a format is delivered as json. The value of any field delivery does not read is replaced by [REDACTED]."
           },
           "created_at": {
+            "format": "date-time",
             "type": "string"
           },
           "id": {
@@ -1749,6 +1750,7 @@
             "type": "string"
           },
           "updated_at": {
+            "format": "date-time",
             "type": "string"
           }
         },
@@ -1779,6 +1781,7 @@
             "description": "Secrets are masked for every role. custom_headers keeps header names with each value replaced by [REDACTED]; url is reduced to scheme://host/***. A webhook format of json or slack is shown unmasked; a webhook config stored without a format is delivered as json. The value of any field delivery does not read is replaced by [REDACTED]."
           },
           "created_at": {
+            "format": "date-time",
             "type": "string"
           },
           "id": {
@@ -1794,6 +1797,7 @@
             "type": "string"
           },
           "updated_at": {
+            "format": "date-time",
             "type": "string"
           }
         },

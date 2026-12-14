@@ -106,11 +106,14 @@ notes and commit messages.
      in the Deviations / Discoveries subsections below it — never above the table. -->
 
 **Plan review:** ⬜ NOT RUN
-**Overall:** Not started. Branch `claude/test-audit-golden-servers` cut from `origin/dev`. Before-runs taken 2026-12-14T11:49Z, all passing:
+**Overall:** Not started. Branch `claude/test-audit-golden-servers`, cut from `origin/dev` and merged with `origin/dev` at `5edbe894`. That merge brought in PR #436, after which the four golden tests fetch through `NewFixtureClient`. It changed only test files; `seedcorpus.go`, the adapters and the migrations are untouched.
+
+Before-runs were taken 2026-12-14T11:49-11:52Z on code identical in those paths, all passing:
 - `internal/testutil`, the 20 corpus tests in `runs/infra/u10-tests.txt`: 34 cases (`20261214T114921Z-infra-u10-before-testutil.jsonl`).
-- `internal/api`, three `TestGetCVE_*` NVD and MITRE callers (`u10-api.txt`): 3 cases (`20261214T114949Z-infra-u10-before-api.jsonl`).
-- `internal/merge`, four NVD and MITRE callers (`u10-merge.txt`): 4 cases (`20261214T115003Z-infra-u10-before-merge.jsonl`).
+- `internal/api`, three `TestGetCVE_*` callers that read NVD and MITRE golden patches (`u10-api.txt`): 3 cases (`20261214T114949Z-infra-u10-before-api.jsonl`).
+- `internal/merge`, four such callers (`u10-merge.txt`): 4 cases (`20261214T115003Z-infra-u10-before-merge.jsonl`).
 - `internal/alert`, `TestProductMatch_AcceptanceCNAThenNVD`: 1 case (`20261214T115011Z-infra-u10-before-alert.jsonl`).
+- **Seeded-corpus digest:** each table's row count and a SHA-256 of its rows, with the clock and random columns normalized as `corpus_test.go`'s `generatedColumns` lists them. 55 tables, 11 with rows (`runs/infra/u10-digest-before.txt`, from `20261214T115236Z-infra-u10-digest-before.jsonl`).
 
 | Phase | Status | Ship SHA(s) | Notes |
 |---|---|---|---|
@@ -124,25 +127,40 @@ notes and commit messages.
 
 ## What the existing servers do
 
-The two sides were compared on 2026-12-14. For each feed, the seedcorpus fetcher is `internal/testutil/seedcorpus.go`, and the golden test is `internal/feed/<feed>/golden_test.go`.
+The two sides were compared on 2026-12-14, before PR #436. For each feed, the seedcorpus fetcher is `internal/testutil/seedcorpus.go`, and the golden test is `internal/feed/<feed>/golden_test.go`. PR #436 changed only the golden tests' clients, not their servers.
 
 | Feed | Serves | Differences |
 |---|---|---|
-| NVD | `.json` pages from `internal/feed/nvd/testdata/golden` in name order, one per request, any path. `Date: Tue, 11 Mar 2026 10:00:00 GMT` (the cursor depends on it) and `Content-Type: application/json`. 404 past the last page | The golden test fails on zero pages and returns its request count. The 404 text differs |
+| NVD | `.json` pages from `internal/feed/nvd/testdata/golden` in name order, one per request, any path and method, with `Content-Type: application/json` and `Date: Tue, 11 Mar 2026 10:00:00 GMT`. The cursor uses the body's timestamp first and falls back to `Date` (`internal/feed/nvd/adapter.go:169-179`); the fixture carries its own timestamp. A request past the last page gets 404, and an unreadable page 500 | The golden test fails on zero pages and returns its request count. The 404 text differs |
 | MITRE | `cvelistV5.zip` for any path and method, `application/zip` | none |
-| MSRC | a path ending `/changes.csv` gets `changes.csv` (`text/csv`); a path ending `.json` whose last segment names a file in `csaf/` gets that file; anything else 404 | The golden test fails on zero CSAF files |
-| Red Hat | a path ending `/cve.json` gets `list.json`; a path containing `/cve/CVE-` gets `detail/<id>.json`; anything else 404; `application/json` on every answer | seedcorpus refuses an ID containing `/`, `\` or `..`. The golden test has that refusal missing, plus a `/cve.json?` match that can never fire |
+| MSRC | a path ending `/changes.csv` gets `changes.csv` (`text/csv`); a path ending `.json` whose last segment names a file in `csaf/` gets that file (`application/json`), in any directory; anything else 404 | The golden test fails on zero CSAF files |
+| Red Hat | a path ending `/cve.json` gets `list.json`; a path containing `/cve/CVE-` gets `detail/<id>.json`, where `<id>` is the last segment with an optional `.json` trimmed, so an extensionless path is served too; anything else 404. JSON content type on served answers; `http.NotFound` overwrites it with text | seedcorpus refuses an ID containing `/`, `\` or `..`. The golden test has that refusal missing, plus a `/cve.json?` match that an ordinary query string never reaches |
 
-None checks request headers. Fixture coverage is complete: Red Hat has 5 list CVEs and 5 detail files, and MSRC has 3 `changes.csv` rows and 3 CSAF files.
+None checks request headers.
+
+## What the adapters request today
+
+These were read from the adapters on 2026-12-14. Strict routing must accept exactly these requests.
+
+| Feed | Requests per complete golden fetch | Evidence |
+|---|---|---|
+| NVD | 1: GET `/rest/json/cves/2.0` with query parameters | The adapter stops paging on `totalResults` and the cursor clock, not on a 404 (`computeNextCursor`, `internal/feed/nvd/adapter.go:261-287`). The one fixture page has `totalResults` 29, under `resultsPerPage` 2000, and its timestamp equals the cursor's `WindowEnd`, so the cursor is caught up. A request after the last page is therefore not part of a normal fetch, and is recorded |
+| MITRE | 1: GET `/CVEProject/cvelistV5/archive/refs/heads/main.zip` | `bulkZIPURL` (`internal/feed/mitre/adapter.go:36`), downloaded with `feed.DownloadToTemp`, which uses `GET` (`internal/feed/util.go:260`). The incremental fetch from a cursor downloads the same archive and filters locally |
+| MSRC | 4: GET `/csaf/advisories/changes.csv`, then GET `/csaf/advisories/<path>` for each of the 3 paths in `changes.csv` | `baseURL` plus the entry path (`internal/feed/msrc/adapter.go:29,382-389`) |
+| Red Hat | 6: GET `/hydra/rest/securitydata/cve.json` with a query, then GET `/hydra/rest/securitydata/cve/<id>.json` for each of the 5 list CVEs | `baseURL` plus `cve.json` and `cve/` plus `url.PathEscape(id)` (`internal/feed/redhat/adapter.go:30,408,457`). A detail 404 is skipped and the fetch continues (`:469-475`), which is why the post-fetch check matters |
+
+Fixture coverage is complete: Red Hat has 5 list CVEs and 5 detail files, and MSRC has 3 `changes.csv` paths and 3 CSAF files. The adapters also send `Accept` and `User-Agent`, which the servers accept. No other credential header needs refusing.
 
 ## Design
+
+**Surface.** It is kept small on the orchestrator's instruction: one constructor per feed, `Unexpected()`, `CheckAtCleanup(t)`, and `Requests()` only because the NVD golden test logs its request count. There are no options and no per-test configuration.
 
 **`GoldenFeedServer`** (new file `internal/testutil/goldenfeedserver.go`):
 
 ```go
-// GoldenFeedServer serves one feed's golden fixtures. It answers every request
-// it has no fixture for with an error status and records it, so a test can
-// fail on a request its fixtures do not cover.
+// GoldenFeedServer serves one feed's golden fixtures. It refuses every request
+// it has no fixture for, and every request that carries a credential header,
+// and records each, so a fetch that strays from the fixtures can be failed.
 type GoldenFeedServer struct {
 	*httptest.Server
 	requests   atomic.Int64
@@ -150,37 +168,49 @@ type GoldenFeedServer struct {
 	unexpected []string
 }
 
-func (s *GoldenFeedServer) Requests() int64   // requests received, expected or not
-func (s *GoldenFeedServer) Unexpected() error // nil, or one error naming every unexpected request
-func (s *GoldenFeedServer) CloseAtCleanup(t testing.TB) // t.Cleanup: Close, then t.Errorf with Unexpected() if non-nil
+func (s *GoldenFeedServer) Requests() int64       // requests received, refused or not
+func (s *GoldenFeedServer) Unexpected() error     // nil, or one error listing every refused request in arrival order
+func (s *GoldenFeedServer) CheckAtCleanup(t testing.TB) // t.Cleanup: Close the server, then t.Errorf("%v", Unexpected()) if non-nil
 ```
 
-Every constructor wraps its feed's handler in one shared handler. It counts each request, then refuses and records, in this order:
-- **A non-GET method:** 405, recorded as `"<METHOD> <path>: method not allowed"`.
-- **A credential header:** a request carrying `apiKey` or `Authorization` gets 400, recorded as `"<METHOD> <path>: credential header <name> sent to a fixture server"`. The header value is never logged. This check is stricter than either current side. It matches the EPSS golden server, and `NewFixtureClient` already removes these headers.
-- **No fixture:** when the feed handler reports it has none, 404, recorded as `"<METHOD> <path>: no fixture"`.
+**One handler contract.** A feed handler has the signature `func(w http.ResponseWriter, r *http.Request) (refusal string)`. It writes a response and returns `""` when it serves a fixture. When it has none, it writes nothing and returns a short reason, such as `"no fixture"` or `"no fixture page left"`.
 
-The feed handler has the signature `func(w http.ResponseWriter, r *http.Request) bool`. It returns false when it has no fixture, and the shared handler then writes the 404 and records the request.
+The shared handler alone records and responds to refusals. For each request it:
+1. increments `requests`;
+2. refuses a non-GET method: `405`, `"<METHOD> <path>: method not allowed"`;
+3. refuses a request where `len(r.Header.Values(name)) > 0` for `apiKey` or `Authorization`, so an empty value counts too: `400`, `"<METHOD> <path>: credential header <name> sent to a fixture server"`. The value is never recorded;
+4. otherwise calls the feed handler, and for a non-empty refusal writes `404` and records `"<METHOD> <path>: <refusal>"`.
 
-**Constructors.** Each one reads its fixtures when called and returns a wrapped error when they are missing:
+The record is appended under `mu` **before** the response is written. So once the client has its response, `Unexpected()` already includes the refusal. The path is `r.URL.Path`.
+
+**Constructors.** Each reads its fixtures eagerly and returns a wrapped error when a required file is missing. An exported form finds them from `goldenProjectRoot()`, and an unexported form takes a project root (`newNVDGoldenServer(projectRoot string)` and so on), which the seedcorpus fetchers call.
+
 - **`NewNVDGoldenServer() (*GoldenFeedServer, error)`**
-  - It requires path `/rest/json/cves/2.0`, the NVD adapter's `apiURL`.
-  - It serves the next page with both headers above. A request past the last page is recorded as `"... no fixture page left"`.
-  - Zero `.json` pages is a constructor error.
+  - It serves only path `/rest/json/cves/2.0`.
+  - It keeps its own `atomic.Int64` page index, separate from `requests`, which only a request on that path advances. A refused method, header or path consumes no page.
+  - It serves the next page with both headers. Past the last page it refuses with `"no fixture page left"`.
+  - Zero `.json` pages is a constructor error. Pages are read into memory at construction, so an unreadable page is a constructor error too, not a 500.
 - **`NewMITREGoldenServer() (*GoldenFeedServer, error)`**
-  - It requires path `/CVEProject/cvelistV5/archive/refs/heads/main.zip`, the MITRE adapter's `bulkZIPURL`.
+  - It serves only `/CVEProject/cvelistV5/archive/refs/heads/main.zip`, with `application/zip`.
 - **`NewMSRCGoldenServer() (*GoldenFeedServer, error)`**
-  - It serves `/csaf/advisories/changes.csv`, and `/csaf/advisories/<dir>/<file>` when `<file>` names a CSAF fixture. These come from the MSRC adapter's `baseURL` plus the `changes.csv` path.
-  - Zero CSAF files is a constructor error.
+  - It serves `/csaf/advisories/changes.csv` (`text/csv`), and `/csaf/advisories/<p>` exactly, for each path `<p>` listed in `changes.csv`, with the file `csaf/<base(p)>` (`application/json`).
+  - A wrong directory with a known file name is refused.
+  - A `changes.csv` path with no CSAF file, and zero CSAF files, are constructor errors.
 - **`NewRedHatGoldenServer() (*GoldenFeedServer, error)`**
-  - It serves `/hydra/rest/securitydata/cve.json` (the query string is ignored), and `/hydra/rest/securitydata/cve/<id>.json` when `<id>` matches `^CVE-\d{4}-\d{4,}$` and `detail/<id>.json` exists. These come from the adapter's `baseURL` plus `cve.json`, and `cve/` plus the ID. The pattern is stricter than seedcorpus's traversal refusal and implies it.
-  - `Content-Type: application/json` goes only on served fixtures.
+  - It serves `/hydra/rest/securitydata/cve.json` (the query is not part of the path), and `/hydra/rest/securitydata/cve/<id>.json` when `<id>` matches `^CVE-\d{4}-\d{4,}$` and `detail/<id>.json` was loaded. An extensionless path is refused.
+  - The list and every `detail/*.json` are read at construction. A missing list or detail directory is a constructor error. A request for a valid-looking ID with no detail file is refused at request time with `"no fixture"`, so the post-fetch check catches the skipped detail.
+  - `application/json` goes on served answers.
 
-Each exported constructor finds fixtures from `goldenProjectRoot()`. An unexported form takes a project root, `newNVDGoldenServer(projectRoot string)` and so on, which the seedcorpus fetchers call with the `projectRoot` they receive.
+**What strict routing changes.** Today the servers serve NVD and MITRE for any path, and MSRC and Red Hat by suffix. The constructors require the adapters' real paths, all of which are listed above. If an adapter's URL changes, its golden fetch fails with the recorded path, instead of passing on a fixture served at a path the adapter no longer uses.
 
-**Strictness change on routing.** The current servers serve NVD and MITRE for any path, and MSRC and Red Hat by suffix. The constructors require the adapters' real paths. If an adapter changes its URL, the golden fetch now fails with the recorded path instead of passing on a fixture served at a path the adapter no longer uses.
+**seedcorpus adoption.** `fetchNVDGolden`, `fetchMITREGolden`, `fetchMSRCGolden` and `fetchRedHatGolden` each:
+1. build the server with the unexported constructor, returning its error;
+2. fetch through `NewFixtureClient(<upstream>, srv.Server)` as now, with no other change to adapter construction, cursors or `fetchAllPatches`;
+3. close the server, then return `errors.Join(fetchErr, srv.Unexpected())`. The adapter's error comes first, and the recorded paths are kept even when the adapter fails, because the NVD adapter's own error does not name the path.
 
-**seedcorpus adoption.** `fetchNVDGolden`, `fetchMITREGolden`, `fetchMSRCGolden` and `fetchRedHatGolden` each call the unexported constructor and `defer srv.Close()`. They fetch through `NewFixtureClient(<upstream>, srv.Server)` as now. After a fetch with no error, each returns `srv.Unexpected()` if that is non-nil. A fetch error is returned first, as now. Adapter construction, cursors and `fetchAllPatches` do not change.
+A seed that made an unexpected request therefore fails instead of passing quietly, including a Red Hat fetch that skipped a refused detail.
+
+**Golden test adopters** (store-data, after this merges). Since PR #436 (`da034e41`), the four golden tests already fetch through `NewFixtureClient` and set no `NVD_API_KEY`. An adopter must keep `NewFixtureClient(<upstream>, srv.Server)`; it strips both credential headers. Through `NewURLRewriteTransport`, the NVD adapter would send any key in the environment, and every request would be refused with 400. MSRC's and Red Hat's golden tests use `NewUnlimited` adapters, which make the same requests.
 
 ## Phase 1 — Servers, tests, seedcorpus adoption
 
@@ -194,35 +224,52 @@ BEFORE starting work:
 
 **Files:**
 - Create: `internal/testutil/goldenfeedserver.go`
-- Create: `internal/testutil/goldenfeedserver_test.go`, in package `testutil_test`, exported API only
+- Create: `internal/testutil/goldenfeedserver_test.go`, in package `testutil_test`, exported API only, no Docker, parallel
+- Create: `internal/testutil/goldenfeedserver_internal_test.go`, in package `testutil`, for constructor errors against a temporary root
 
-The tests need no Docker, so they are pure and parallel:
-- **One test per constructor, a serving case.** Each GETs the real adapter path(s) and compares the body byte for byte with the fixture read from `../feed/<feed>/testdata/golden`; the test's working directory is `internal/testutil`. It also checks the content type and, for NVD, the `Date` header.
-- **One test per constructor, a no-fixture case.** Each sends a GET for another path and requires a 404, an `Unexpected()` error naming that path, and `Requests()` counting it.
-- **NVD:** past the last page, 404 and recorded.
-- **Red Hat:** `/hydra/rest/securitydata/cve/..%2Fsecret.json` and `cve/CVE-1.json` get 404 and are recorded.
-- **MSRC:** an unknown CSAF name gets 404 and is recorded.
-- **Shared refusals:**
-  - a POST gets 405 and is recorded;
-  - `apiKey` and `Authorization` each get 400 and are recorded, and the recorded text does not contain the header value.
-- **`CloseAtCleanup`:** with a fake `testing.TB` (a struct that embeds `testing.TB` and records `Errorf` and `Cleanup`), it calls `Errorf` once after an unexpected request and not after a clean one, and the server is closed afterwards.
-- **Constructor errors:** the unexported forms, run from an internal test against a temporary root, return an error for a missing fixture directory, zero NVD pages and zero CSAF files. That file is `internal/testutil/goldenfeedserver_internal_test.go`.
+Requests in these tests go through `srv.Client()`, plain HTTP to the server, never through `NewFixtureClient`, which would strip the headers under test.
+
+**Per constructor:**
+- **Serving:** GET each real adapter path (for NVD and Red Hat with the adapters' query parameters). Compare the body byte for byte with the fixture read from `../feed/<feed>/testdata/golden`, and check the status, content type and, for NVD, `Date`. `Unexpected()` is nil afterwards.
+- **Refused paths that reuse fixture names**, each a 404 with `Unexpected()` naming the path:
+  - **NVD:** `/other/rest/json/cves/2.0`, sent **before** the valid request, which must then still get page 1. Also a second valid request past the last page, recorded as `no fixture page left`.
+  - **MITRE:** `/CVEProject/cvelistV5/archive/refs/heads/other.zip` and `/main.zip`.
+  - **MSRC:** `/other/changes.csv`, and `/csaf/advisories/2025/msrc_cve-2026-32194.json`, a known file name in the wrong directory.
+  - **Red Hat:** `/other/cve.json`, `/hydra/rest/securitydata/cve/CVE-2026-0001` (extensionless), `cve/..%2Fsecret.json`, and `cve/<an existing detail id>.json` under the wrong prefix `/hydra/rest/other/cve/`.
+
+**Shared**, on any one constructor:
+- a POST gets 405;
+- `apiKey` and `Authorization` get 400, each with a non-empty and an empty value; the recorded text never contains the value.
+
+**Concurrency:** one server receives 20 concurrent requests, 10 valid and 10 refused, with distinct paths. Afterwards `Requests()` is exactly 20, and `Unexpected()` names all 10 refused paths and returns the same text on a second call. It runs under `-race`.
+
+**`CheckAtCleanup`:** a fake `testing.TB` embeds `testing.TB` and records `Errorf` and `Cleanup` calls. Running the recorded cleanups calls `Errorf` once after a refused request and never after a clean run. The server is closed afterwards: a request then fails to connect.
+
+**Constructor errors** (internal file): a missing fixture directory for each feed; zero NVD pages; zero CSAF files; a `changes.csv` path with no CSAF file; a missing Red Hat list.
 
 Write the tests, run them red (undefined symbols), implement, and run them green.
 
 ### Task 1.2: seedcorpus uses the constructors
 
-**Files:** Modify `internal/testutil/seedcorpus.go`, the four fetchers only.
+**Files:** Modify `internal/testutil/seedcorpus.go`, the four fetchers only, as in Design. Remove imports that become unused.
 
-Replace each inline server as in Design. Remove the imports that become unused. Do NOT change `fetchGHSAGolden`, `fetchOSVGolden`, `fetchKEVGolden`, `applyEPSSGolden` or any fixture.
+Do NOT change `fetchGHSAGolden`, `fetchOSVGolden`, `fetchKEVGolden`, `applyEPSSGolden`, any fixture, or any golden test.
 
 ### Task 1.3: Evidence
 
-- **After-runs:** the same four sets as the before-runs, then `test-targeted diff-cases` for each, which must report `STATUS: SAME`. `TestSeedCorpus` and `TestValidateGoldenCorpus_*` exercise all four fetchers. The callers exercise NVD and MITRE through `GoldenPatch`.
-- **Break:** with the shared handler serving no-fixture requests silently (no record), the no-fixture tests fail.
-- **Race:** `-race` on the new tests plus `TestSeedCorpus`.
+- **After-runs:** the same four sets as the before-runs, each compared with `test-targeted diff-cases`, which must report `STATUS: SAME`. `TestSeedCorpus` and `TestValidateGoldenCorpus_*` exercise all four fetchers. The callers exercise NVD and MITRE through `GoldenPatch`.
+- **Seeded corpus unchanged:** rerun the uncommitted digest test, `internal/testutil/zz_corpus_digest_test.go`. It is a measurement aid, deleted before committing. The digest of all 55 tables must match `u10-digest-before.txt` exactly.
+- **Breaks,** none needing the network, and each must turn the named tests red:
+  1. the shared handler serves a refused request silently, writing 404 without recording it: the refused-path tests go red;
+  2. the credential check is removed: the credential tests go red;
+  3. MSRC and Red Hat routing go back to suffix matching: the wrong-prefix and wrong-directory tests go red.
+- **Race:** `-race` on the new tests, plus `TestSeedCorpus`.
 - **Lint:** `golangci-lint run --allow-parallel-runners ./internal/testutil/...`.
 
 BEFORE marking this phase complete: review the tests against `dev/testing-pitfalls.md`, and run them to green. If an assertion races or flakes, fix the synchronization, never the assertion.
 
-After this group: one review pass from a perspective the tasks did not apply, namely the golden tests that will adopt the constructors. Check that each still gets what it relies on: the NVD request count, the MITRE incremental fetch from a cursor (the same URL), and MSRC's `NewUnlimited` adapter, which is unaffected.
+After this group: one review pass from the perspective of the golden tests that will adopt the constructors. Check:
+- the NVD request count;
+- MITRE's incremental fetch, which requests the same URL;
+- the MSRC and Red Hat `NewUnlimited` adapters;
+- that each adopter keeps `NewFixtureClient`.

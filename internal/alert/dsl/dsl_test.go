@@ -2382,26 +2382,29 @@ func TestValidate_AndSetConditionLimit(t *testing.T) {
 		{"or rule with 50", "or", slices.Concat(conds(20, product), conds(20, pkg), conds(10, ecoIn)), false},
 	}
 	for _, tt := range tests {
-		r := mustParse(t, ruleJSON(tt.logic, tt.conds...))
-		errs, _, _ := dsl.Validate(r, false)
-		blocking := blockingErrors(errs)
-		_, compileErr := dsl.Compile(r, testRuleID, 1, testOrgID, nil)
-		if !tt.refused {
-			if len(blocking) != 0 {
-				t.Errorf("%s: unexpected errors %+v", tt.name, blocking)
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			r := mustParse(t, ruleJSON(tt.logic, tt.conds...))
+			errs, _, _ := dsl.Validate(r, false)
+			blocking := blockingErrors(errs)
+			_, compileErr := dsl.Compile(r, testRuleID, 1, testOrgID, nil)
+			if !tt.refused {
+				if len(blocking) != 0 {
+					t.Errorf("%s: unexpected errors %+v", tt.name, blocking)
+				}
+				if compileErr != nil {
+					t.Errorf("%s: Compile: %v", tt.name, compileErr)
+				}
+				return
 			}
-			if compileErr != nil {
-				t.Errorf("%s: Compile: %v", tt.name, compileErr)
+			if len(blocking) != 1 || blocking[0].Message != msgTooManyAndSets || blocking[0].Index != -1 || blocking[0].Field != "" {
+				t.Errorf("%s: errors = %+v, want one rule-level %q", tt.name, blocking, msgTooManyAndSets)
 			}
-			continue
-		}
-		if len(blocking) != 1 || blocking[0].Message != msgTooManyAndSets || blocking[0].Index != -1 || blocking[0].Field != "" {
-			t.Errorf("%s: errors = %+v, want one rule-level %q", tt.name, blocking, msgTooManyAndSets)
-		}
-		// A stored rule past the limit fails closed when compiled.
-		if compileErr == nil || !strings.Contains(compileErr.Error(), msgTooManyAndSets) {
-			t.Errorf("%s: Compile error = %v, want %q", tt.name, compileErr, msgTooManyAndSets)
-		}
+			// A stored rule past the limit fails closed when compiled.
+			if compileErr == nil || !strings.Contains(compileErr.Error(), msgTooManyAndSets) {
+				t.Errorf("%s: Compile error = %v, want %q", tt.name, compileErr, msgTooManyAndSets)
+			}
+		})
 	}
 }
 
@@ -2456,12 +2459,15 @@ func TestValidate_PackageEmptyValues(t *testing.T) {
 		{"in null", `{"field":"affected.package","operator":"in","value":null}`, msgEmptyList},
 	}
 	for _, tt := range tests {
-		r := mustParse(t, ruleJSON("and", npm, tt.cond))
-		errs, _, _ := dsl.Validate(r, false)
-		if len(errs) != 1 || errs[0].Message != tt.msg || errs[0].Index != 1 ||
-			errs[0].Field != "affected.package" || errs[0].Severity != "error" {
-			t.Errorf("%s: errors = %+v, want one error %q at index 1", tt.name, errs, tt.msg)
-		}
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			r := mustParse(t, ruleJSON("and", npm, tt.cond))
+			errs, _, _ := dsl.Validate(r, false)
+			if len(errs) != 1 || errs[0].Message != tt.msg || errs[0].Index != 1 ||
+				errs[0].Field != "affected.package" || errs[0].Severity != "error" {
+				t.Errorf("%s: errors = %+v, want one error %q at index 1", tt.name, errs, tt.msg)
+			}
+		})
 	}
 }
 
@@ -2506,17 +2512,20 @@ func TestValidate_NeverMatchingEcosystems(t *testing.T) {
 		{"one ecosystem condition", ruleJSON("and", eco("eq", `"npm"`), pkgEq), false},
 	}
 	for _, tt := range tests {
-		errs, _, _ := dsl.Validate(mustParse(t, tt.rule), false)
-		found := findError(errs, msgNeverMatches)
-		if !tt.refused {
-			if len(found) != 0 {
-				t.Errorf("%s: refused as never matching: %+v", tt.name, errs)
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			errs, _, _ := dsl.Validate(mustParse(t, tt.rule), false)
+			found := findError(errs, msgNeverMatches)
+			if !tt.refused {
+				if len(found) != 0 {
+					t.Errorf("%s: refused as never matching: %+v", tt.name, errs)
+				}
+				return
 			}
-			continue
-		}
-		if len(found) != 1 || found[0].Index != -1 || found[0].Severity != "error" {
-			t.Errorf("%s: errors = %+v, want one rule-level %q", tt.name, errs, msgNeverMatches)
-		}
+			if len(found) != 1 || found[0].Index != -1 || found[0].Severity != "error" {
+				t.Errorf("%s: errors = %+v, want one rule-level %q", tt.name, errs, msgNeverMatches)
+			}
+		})
 	}
 }
 
@@ -2610,23 +2619,26 @@ func TestValidate_PackageMatchWithoutEcosystemWarns(t *testing.T) {
 		{"contains", ruleJSON("and", `{"field":"affected.package","operator":"contains","value":"lodash"}`), -1},
 	}
 	for _, tt := range tests {
-		errs, _, _ := dsl.Validate(mustParse(t, tt.rule), false)
-		found := findError(errs, msgNoEcosystemFirst)
-		if tt.warnIndex < 0 {
-			if len(found) != 0 {
-				t.Errorf("%s: unexpected warning %+v", tt.name, found)
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			errs, _, _ := dsl.Validate(mustParse(t, tt.rule), false)
+			found := findError(errs, msgNoEcosystemFirst)
+			if tt.warnIndex < 0 {
+				if len(found) != 0 {
+					t.Errorf("%s: unexpected warning %+v", tt.name, found)
+				}
+				return
 			}
-			continue
-		}
-		if len(found) != 1 || found[0].Index != tt.warnIndex || found[0].Severity != "warning" ||
-			found[0].Field != "affected.package" {
-			t.Errorf("%s: entries = %+v, want one warning at index %d", tt.name, errs, tt.warnIndex)
-		}
-		for _, e := range errs {
-			if e.Severity == "error" {
-				t.Errorf("%s: unexpected error %+v", tt.name, e)
+			if len(found) != 1 || found[0].Index != tt.warnIndex || found[0].Severity != "warning" ||
+				found[0].Field != "affected.package" {
+				t.Errorf("%s: entries = %+v, want one warning at index %d", tt.name, errs, tt.warnIndex)
 			}
-		}
+			for _, e := range errs {
+				if e.Severity == "error" {
+					t.Errorf("%s: unexpected error %+v", tt.name, e)
+				}
+			}
+		})
 	}
 }
 
@@ -2700,15 +2712,18 @@ func TestValidate_ProductValueErrors(t *testing.T) {
 		{"in with a string", "in", `"nodejs:node.js"`, "value must be a JSON array of strings: "},
 	}
 	for _, tt := range tests {
-		errs, _, _ := dsl.Validate(mustParse(t, ruleJSON("and", productCond(tt.op, tt.value))), false)
-		if len(errs) != 1 || !strings.HasPrefix(errs[0].Message, tt.msg) || errs[0].Index != 0 ||
-			errs[0].Field != "affected.cpe_product" || errs[0].Severity != "error" {
-			t.Errorf("%s: errors = %+v, want one error %q at index 0", tt.name, errs, tt.msg)
-		}
-		// The prefix match is for the JSON decoder's text only.
-		if !strings.HasSuffix(tt.msg, ": ") && len(errs) == 1 && errs[0].Message != tt.msg {
-			t.Errorf("%s: message = %q, want %q", tt.name, errs[0].Message, tt.msg)
-		}
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			errs, _, _ := dsl.Validate(mustParse(t, ruleJSON("and", productCond(tt.op, tt.value))), false)
+			if len(errs) != 1 || !strings.HasPrefix(errs[0].Message, tt.msg) || errs[0].Index != 0 ||
+				errs[0].Field != "affected.cpe_product" || errs[0].Severity != "error" {
+				t.Errorf("%s: errors = %+v, want one error %q at index 0", tt.name, errs, tt.msg)
+			}
+			// The prefix match is for the JSON decoder's text only.
+			if !strings.HasSuffix(tt.msg, ": ") && len(errs) == 1 && errs[0].Message != tt.msg {
+				t.Errorf("%s: message = %q, want %q", tt.name, errs[0].Message, tt.msg)
+			}
+		})
 	}
 }
 
@@ -2764,18 +2779,21 @@ func TestValidate_ProductUnmappedWarning(t *testing.T) {
 			[]string{`no other CNA spelling is known for "example:widget"; before NVD analyses a CVE, it matches only if the CNA record names vendor "example" and product "widget"`}},
 	}
 	for _, tt := range tests {
-		errs, _, _ := dsl.Validate(mustParse(t, ruleJSON("and", severity, tt.cond)), false)
-		var got []string
-		for _, e := range errs {
-			if e.Severity != "warning" || e.Index != 1 || e.Field != "affected.cpe_product" {
-				t.Errorf("%s: unexpected entry %+v", tt.name, e)
-				continue
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			errs, _, _ := dsl.Validate(mustParse(t, ruleJSON("and", severity, tt.cond)), false)
+			var got []string
+			for _, e := range errs {
+				if e.Severity != "warning" || e.Index != 1 || e.Field != "affected.cpe_product" {
+					t.Errorf("%s: unexpected entry %+v", tt.name, e)
+					continue
+				}
+				got = append(got, e.Message)
 			}
-			got = append(got, e.Message)
-		}
-		if !reflect.DeepEqual(got, tt.want) {
-			t.Errorf("%s: warnings = %q, want %q", tt.name, got, tt.want)
-		}
+			if !reflect.DeepEqual(got, tt.want) {
+				t.Errorf("%s: warnings = %q, want %q", tt.name, got, tt.want)
+			}
+		})
 	}
 }
 
@@ -2814,18 +2832,21 @@ func TestValidate_ProductLimit(t *testing.T) {
 		{"100 conditions each listing the same 50 products", "or", repeat(productInCond(t, vals[:50]), 100), true},
 	}
 	for _, tt := range tests {
-		r := mustParse(t, ruleJSON(tt.logic, tt.conds...))
-		errs, _, _ := dsl.Validate(r, false)
-		blocking := blockingErrors(errs)
-		if !tt.refused {
-			if len(blocking) != 0 {
-				t.Errorf("%s: unexpected errors %+v", tt.name, blocking)
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			r := mustParse(t, ruleJSON(tt.logic, tt.conds...))
+			errs, _, _ := dsl.Validate(r, false)
+			blocking := blockingErrors(errs)
+			if !tt.refused {
+				if len(blocking) != 0 {
+					t.Errorf("%s: unexpected errors %+v", tt.name, blocking)
+				}
+				return
 			}
-			continue
-		}
-		if len(blocking) != 1 || blocking[0].Message != msgTooManyProducts || blocking[0].Index != -1 {
-			t.Errorf("%s: errors = %+v, want one rule-level %q", tt.name, blocking, msgTooManyProducts)
-		}
+			if len(blocking) != 1 || blocking[0].Message != msgTooManyProducts || blocking[0].Index != -1 {
+				t.Errorf("%s: errors = %+v, want one rule-level %q", tt.name, blocking, msgTooManyProducts)
+			}
+		})
 	}
 }
 
@@ -2864,20 +2885,23 @@ func TestValidate_ProductWarningsWithinLimit(t *testing.T) {
 		{"100,000 unmapped products", 100000, 0, true},
 	}
 	for _, tt := range tests {
-		errs, _, _ := dsl.Validate(mustParse(t, ruleJSON("and", productInCond(t, distinctProducts(tt.products)))), false)
-		warnings := 0
-		for _, e := range errs {
-			if e.Severity == "warning" {
-				warnings++
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			errs, _, _ := dsl.Validate(mustParse(t, ruleJSON("and", productInCond(t, distinctProducts(tt.products)))), false)
+			warnings := 0
+			for _, e := range errs {
+				if e.Severity == "warning" {
+					warnings++
+				}
 			}
-		}
-		if warnings != tt.warnings {
-			t.Errorf("%s: %d warnings, want %d", tt.name, warnings, tt.warnings)
-		}
-		blocking := blockingErrors(errs)
-		if tt.refused != (len(blocking) == 1 && blocking[0].Message == msgTooManyProducts) || (!tt.refused && len(blocking) != 0) {
-			t.Errorf("%s: errors = %+v, want refused %v by %q alone", tt.name, blocking, tt.refused, msgTooManyProducts)
-		}
+			if warnings != tt.warnings {
+				t.Errorf("%s: %d warnings, want %d", tt.name, warnings, tt.warnings)
+			}
+			blocking := blockingErrors(errs)
+			if tt.refused != (len(blocking) == 1 && blocking[0].Message == msgTooManyProducts) || (!tt.refused && len(blocking) != 0) {
+				t.Errorf("%s: errors = %+v, want refused %v by %q alone", tt.name, blocking, tt.refused, msgTooManyProducts)
+			}
+		})
 	}
 }
 

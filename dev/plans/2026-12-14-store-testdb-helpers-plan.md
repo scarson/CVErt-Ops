@@ -1,12 +1,16 @@
-# Store tests on the TestDB helpers (memberships and alert rules): implementation plan
+# Store-Level `TestDB` Helpers Implementation Plan
 
-> **For Claude:** executed in the session that wrote it (the `store-data` session of the 2026-12-14 test-suite audit). One PR to `dev`, the store part of unit U-store-3 (SD-3 and the `mustCreateAlertRule` part of SD-6 of `dev/test-suite-audits/2026-12-14/inventory-internal-store.md`), unblocked by PR #413, which added the helpers to `testutil.TestDB` (`internal/testutil/must.go`). The merge part (`MustIngest`) is a separate PR.
+> **For Claude:** REQUIRED SUB-SKILL: Use superpowers:executing-plans to implement this plan task-by-task.
 
-**Goal:** Setup calls of `CreateOrgMember` in the store test files no other work holds use `TestDB.MustCreateOrgMember`, so a failed membership insert fails the test at the step that broke; the unheld callers of the local `mustCreateAlertRule` use `TestDB.MustCreateAlertRule`. No production code changes.
+**Goal:** Give `testutil.TestDB` six setup and inspection helpers that packages now copy into their own test files, so the copies can go and every package uses the production path the helper takes.
 
-**Architecture:** `MustCreateOrgMember(t, ctx, orgID, userID, role)` calls `CreateOrgMember` on the superuser store and fatals on error; it has the same `ON CONFLICT DO NOTHING` behaviour (`must.go:66-75`). `MustCreateAlertRule` creates the same draft rule as the local helper (`must.go:76-90`, `alert_rule_test.go:21-33`).
+**Architecture:** Six methods on `*testutil.TestDB` in `internal/testutil/must.go`, beside the existing `MustCreateOrg`/`MustCreateUser`, with the same conventions: `(t *testing.T, ctx context.Context, ...)` first, `t.Helper()`, and `t.Fatalf("setup: ...")` on error. Each is the body of an existing package-local copy, moved, not rewritten. Callers outside `internal/testutil` are not changed: the owning sessions adopt the helpers in their own PRs.
 
-**Tech Stack:** Go 1.27, `internal/testutil`.
+**Tech Stack:** Go 1.27, the existing `internal/store`, `internal/store/generated` and `internal/merge` packages (already imported by `testutil`), the campaign runner `test-targeted`.
+
+**Campaign context:** test-suite audit of 2026-12-14, area `infra`, D8 unit 7 (moved ahead of unit 6 by the orchestrator, so the store-data session can adopt the helpers now). Findings INFRA-5, INFRA-7 and INFRA-8: `dev/test-suite-audits/2026-12-14/inventory-internal-testutil.md` section 3 (the duplicate table) and section 7. The store-data session is the main consumer; its requested signatures, if they arrive, replace the proposals below (Task 1.1 step 1).
+
+---
 
 ## Living Document Contract
 
@@ -100,37 +104,94 @@ notes and commit messages.
 <!-- Plan review and Overall are the only lines above the table. New content goes
      in the Deviations / Discoveries subsections below it — never above the table. -->
 
-**Plan review:** ⬜ NOT RUN
-**Overall:** 1/2 phases shipped; phase 2 in progress (PR to `dev`).
+**Plan review:** ✅ COMPLETED 2026-12-14 — 2 rounds, terminating round independent (Astra, gpt-6.3-astra, `codex-collab` session `cvert-testaudit-infra` turn 22: "executable as written"; its count-wording nit applied)
+**Overall:** Shipped: PR #413 merged at `7437522b` on 2026-12-14T10:45Z with every CI job passing. Branch `claude/test-audit-store-helpers` cut from `origin/dev`. Review round 1 (Astra turn 20): 2 blocking (two missing break tests; a delivery fixture that debounced) and 7 smaller findings, all applied in this revision; the membership helper now takes an existing user.
+
+The phase ships in one PR; its banner becomes ✅ SHIPPED, with the merge SHA, when the PR merges.
 
 | Phase | Status | Ship SHA(s) | Notes |
 |---|---|---|---|
-| 1 — Conversion | ✅ Shipped | `a1102582` | 2026-12-14 |
-| 2 — Verification and PR | 🚧 In progress | — | branch `claude/store-testdb-helpers` |
+| 1 — Six helpers on TestDB | ✅ Shipped | `87bfc0b0`, `1baaaa3c` (merge `7437522b`) | 6 tests green; 6 break tests red; after-run 80 cases, only additions |
 
 ### Deviations
-- The conversion is mechanical and the orchestrator specified its scope, so the plan was written after it, and the Astra review covers the plan and the diff in one round.
-- The handoff counted 36 discarded calls; the conversion found 35 (`org_test.go` 14, `org_tx_test.go` 14, `org_tier_test.go` 5, `apikey_test.go` 2).
+- Task 1.1 step 1: the store-data session answered the signature question (sent 09:43Z) at about 10:34Z, after the PR opened; its two changes (`testing.TB`; each comment names its pool) are applied in a follow-up commit.
 
 ### Discoveries
-- With the membership insert failing, `TestCountAlertRulesByOrg` and `TestGetOrgAPIKey` passed on `origin/dev`, and `TestGetOrgOwnerCount` failed only at its final assertion ("GetOrgOwnerCount = 0, want 2"). See Phase 2.
+- The copies match as the plan expected (plan review turn 20): the rule and pending-count copies are byte-identical, the sentinel copies differ only in naming and messages. No copy was wrong.
 
-## Phase 1 — Conversion
+---
 
-**Execution Status:** ✅ SHIPPED at `a1102582` on 2026-12-14
+## Rules
 
-A one-off script converted three shapes in `admin_list_test.go`, `apikey_test.go`, `group_test.go`, `mfa_test.go`, `org_member_removal_test.go`, `org_test.go`, `org_tier_test.go`, `org_tx_test.go`, `scim_roles_test.go`, `store_test.go`:
-- `_ = X.CreateOrgMember(ctx, ...)` (35);
-- `if err := X.CreateOrgMember(ctx, ...); err != nil { t.Fatalf(...) }` (61);
-- `err = X.CreateOrgMember(ctx, ...)` followed by `if err != nil { t.Fatalf(...) }` (4, in `store_test.go`),
-to `X.MustCreateOrgMember(t, ctx, ...)`. Kept: the two calls of `TestCreateOrgMember_Duplicate` (`org_test.go`), which test the `ON CONFLICT` behaviour. No `CreateOrgMember` call is left in the ten files otherwise, and none of the converted calls is inside a goroutine. The rejoin calls (a user re-added after removal) are converted: the helper calls the same method, so their behaviour is unchanged.
+```
+BEFORE starting work:
+1. Invoke /superpowers:test-driven-development
+2. Read dev/testing-pitfalls.md (sections 7 and 16)
+Follow TDD: write failing test → implement → verify green.
+```
 
-`mustCreateAlertRule(t, X, ctx, ...)` became `X.MustCreateAlertRule(t, ctx, ...)` in `admin_list_test.go` (3), `alert_rule_channel_test.go` (12), `notification_channel_test.go` (1), `scheduled_report_test.go` (1). The local helper stays in `alert_rule_test.go`, held by the fan-out work; `setOrgSuspended` and `countPendingDeliveries` are defined and used only in held files and are left.
+```
+BEFORE marking this task complete:
+1. Review the tests against dev/testing-pitfalls.md
+2. Run the tests and confirm green
+If an assertion races or flakes, fix it with deterministic synchronization,
+never by weakening it; if that fails, STOP and raise it to the orchestrator.
+```
 
-## Phase 2 — Verification and PR
+Campaign rules (`dev/test-suite-audits/2026-12-14/CAMPAIGN.md`, binding): tests only through `/c/Users/Sam/.local/share/toolsmith/tools/bin/test-targeted go --cwd <worktree> --pkg ./internal/testutil --run <Name>... --label infra-u7-<what> --log-dir C:/Users/Sam/.local/state/cvert-test-audit/2026-12-14/runs/infra` (never `--db no`, never `--whole-package`); change only `internal/testutil` and this unit's docs; one implementation-log entry per commit; one plain git command per Bash call; `golangci-lint run --allow-parallel-runners ./internal/testutil/...` before the PR; every CI job passing on the final head (D9).
 
-**Execution Status:** 🚧 IN PROGRESS — claimed 2026-12-14 11:14Z (branch `claude/store-testdb-helpers`)
+Do NOT: change or delete the package-local copies (`internal/store`, `internal/notify`, `internal/merge`, `cmd/cvert-ops`, `internal/api` own them); write raw SQL where the copy used a store method; add a helper nobody calls today.
 
-1. The 224 tests of the 13 changed files, by name, before (detached worktree at `origin/dev`) and after; `diff-cases` SAME (254 cases).
-2. Break test on both versions: the `CreateOrgMember` insert names a column that does not exist (`internal/store/generated/org.sql.go:162`), and three tests whose call was discarded run. Before: 2 pass, `TestGetOrgOwnerCount` fails at `org_test.go:407: GetOrgOwnerCount = 0, want 2`. After: all 3 fail at setup, for example `apikey_test.go:249: setup: CreateOrgMember(...): create org member: ERROR: ...`. Restored with `git checkout --`.
-3. `--race --count 3`, lint, log entry, Astra review, PR, CI with `gh pr checks <n> --watch`, ready line. Shards: the changed tests are in both `Test: Store (A-I)` and `Test: Store (J-Z)`; none is added or renamed.
+---
+
+## Phase 1 — Six helpers on TestDB
+
+**Execution Status:** ✅ SHIPPED at `87bfc0b0` (signatures in `1baaaa3c`) on 2026-12-14 (PR #413 merged at `7437522b`)
+
+### Task 1.1: Signatures, tests, helpers
+
+**Files:**
+- Modify: `internal/testutil/must.go`
+- Create: `internal/testutil/must_test.go` (`package testutil_test`, so the tests call the helpers as adopters will)
+
+**Step 1 — signatures.** Record in Deviations whether the store-data session answered the signature question (sent 2026-12-14 09:43Z) and what it changed. Without an answer, build these, each a move of the named copy:
+
+| Helper | Moved from | Body |
+|---|---|---|
+| `MustIngest(t, ctx, patch feed.CanonicalPatch, source string)` | `internal/merge/range_data_integration_test.go:15` (`mustIngest`); also the patterns at `internal/store/check_test.go:32-37` (arguments in the other order) and `internal/store/fix_status_test.go:20-25` | `merge.Ingest(ctx, tdb.Store, patch, source)`; fail with the CVE ID, the source and `patch.SourceID` (fix_status's extra diagnostic, which tells one of a CVE's several advisories from another) |
+| `MustCreateOrgMember(t, ctx, orgID, userID uuid.UUID, role string)` | existing `CreateOrgMember` setup calls, including discarded and manually checked errors (INFRA-8; 127 in `internal/api` and 121 in `internal/store` tests at `eedb40e8`, 6 and 35 of them `_ =`); `internal/store/scim_roles_test.go:50` (`mustCreateOrgMemberUser`) becomes `MustCreateUser` plus this | `CreateOrgMember(ctx, orgID, userID, role)`; fail with the org, the user and the role. Membership only: it takes an existing user, so the same-user fixtures (`internal/store/org_test.go:122-124`, `internal/store/org_member_removal_test.go:117-130`) and the api login helper, which needs a password user (`internal/api/apikeys_test.go:670-679`), can use it |
+| `MustCreateAlertRule(t, ctx, orgID uuid.UUID, name string) *store.AlertRuleRow` | `internal/store/alert_rule_test.go:21` and `internal/notify/testhelpers_test.go:17` (byte-identical) | `CreateAlertRule` with logic `and`, one `severity eq critical` condition, status `draft` |
+| `SetOrgSuspended(t, ctx, orgID uuid.UUID, suspended bool)` | `internal/store/alert_event_suspension_test.go:19`; raw-SQL copies at `internal/notify/org_suspension_test.go:23` and `internal/alert/org_suspension_test.go:27-36` | `AdminPatchOrg(ctx, orgID, store.AdminPatchOrgParams{Suspend: &suspended})` (the production path, which keeps an existing suspension timestamp and skips deleted orgs, `internal/store/admin_org.go:106-120`; INFRA-7) |
+| `CountPendingDeliveries(t, ctx, ruleID, channelID uuid.UUID) int` | `internal/store/notification_delivery_test.go:39` and `internal/notify/dispatcher_test.go:16` (byte-identical) | `SELECT COUNT(*) FROM notification_deliveries WHERE rule_id=$1 AND channel_id=$2 AND status='pending'` through `tdb.DB()` |
+| `ReadEncryptionSentinel(t, ctx) []byte` | `internal/store/encryption_sentinel_test.go:28` and `cmd/cvert-ops/rotate_test.go:119` | `SELECT value FROM system_settings WHERE key = $1` with `store.EncryptionSentinelSetting`, through `tdb.Pool()` |
+
+Before moving each body, read every copy and record a difference between copies in Discoveries; the move keeps the store-package copy's behaviour unless a difference shows that copy is wrong. Failure messages take the `setup:` prefix of `must.go`'s existing helpers.
+
+**Step 1b — baseline**, before any test is written: every `internal/testutil` test except `TestRyuk_ReapsOrphanedContainers` (list with `go test -list '.*' ./internal/testutil`), label `infra-u7-before`.
+
+**Step 2 — tests (red: BUILD_FAIL, then green).** One test per helper, each `t.Parallel()` on its own `NewTestDB`. Every read-back that can return nil (`MustGetCVE`, `GetOrgMemberRole`, `GetAlertRule`, `GetOrgByID`) is checked non-nil before its fields are compared.
+- `TestMustIngest_StoresTheCVE`: `MustIngest` of `GoldenPatch(t, "nvd", "CVE-2017-17461")` with source `nvd`; `MustGetCVE` returns the CVE (non-nil), and `GetCVESources(ctx, cveID)` returns exactly one row whose source name is `nvd` and whose source ID is the patch's `SourceID`.
+- `TestMustCreateOrgMember_AddsMembershipWithRole`: an org and a `MustCreateUser` user; after `MustCreateOrgMember(..., "admin")`, `GetOrgMemberRole(ctx, orgID, userID)` is non-nil and `admin`.
+- `TestMustCreateAlertRule_CreatesDraftRule`: the returned rule reads back through `GetAlertRule(ctx, orgID, id)` (non-nil) with the name, status `draft`, logic `and`, and conditions that decode to exactly one `{"field":"severity","operator":"eq","value":"critical"}`.
+- `TestSetOrgSuspended_SuspendsAndUnsuspends`: suspend, then `GetOrgByID(ctx, orgID)` (non-nil) has `SuspendedAt.Valid`; unsuspend, then not (`internal/store/org.go:141-159`).
+- `TestCountPendingDeliveries_CountsOnlyPendingForRuleAndChannel`: rows built through the store's delivery methods, in this order, because two pending alert deliveries for one (rule, channel) debounce into one row (`internal/store/notification_delivery.go:29-56`):
+  1. an alert delivery for (rule R, channel C), then claimed with `ClaimUntilDeliveriesAttempted` (as `notification_delivery_test.go:97-108`, avoiding the clock race in `dev/testing-pitfalls.md`), so it is processing, not pending;
+  2. a pending alert and a pending resolution for (R, C), which batch separately (`notification_delivery.go:59-63`);
+  3. a pending delivery for (R, another channel), and one for (another rule, C).
+  The count for (R, C) is 2.
+- `TestReadEncryptionSentinel_ReadsTheStoredValue`: `AppStore.EnsureEncryptionSentinel(ctx, key, [32]byte{})` writes it; the expected bytes are read independently with `generated.New(tdb.DB()).GetSystemSetting(ctx, store.EncryptionSentinelSetting)`; the helper's result is `bytes.Equal` to them (the ciphertext's nonce is random, so it cannot be recomputed).
+No test covers a helper's failure path: each calls `t.Fatalf`, which needs a real failing `*testing.T`. Do not fake a `testing.T` to cover it.
+
+**Step 3 — implement** the six methods in `must.go` (imports: `internal/feed`, `internal/merge`, `internal/store` as needed). Run the six tests plus `TestGoldenPatch_NVDInParallelTest` (green).
+
+**Step 4 — commit** `test(testutil): store-level TestDB helpers`, with its log entry.
+
+**Step 5 — break tests** (after the commit; each from a clean tree, restored with `git checkout -- internal/testutil/must.go`, tree clean after):
+1. `MustCreateAlertRule` creates status `active`: its test fails.
+2. `SetOrgSuspended` ignores `suspended` and always suspends: its test fails at the unsuspend check.
+3. `CountPendingDeliveries` drops the `channel_id` condition and its bound argument: its test fails (3, want 2), not with a parameter-count error.
+4. `MustCreateOrgMember` skips the membership: its test fails on the nil role.
+5. `MustIngest` passes source `mitre` instead of the given one: its test fails on the source name.
+6. `ReadEncryptionSentinel` returns the bytes with one changed: its test fails on `bytes.Equal`.
+
+**Step 6 — after-run, lint, PR.** After-run the Step 1b list plus the six, `diff-cases` (only additions); lint 0 issues; plan status commit; PR titled `test(testutil): store-level TestDB helpers` listing, per helper, the copies it replaces and the session that owns them; Astra rounds; CI green on the final head; the orchestrator's ready line.

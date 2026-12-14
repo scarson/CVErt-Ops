@@ -1,6 +1,6 @@
 # Store tests on the TestDB membership and alert-rule helpers
 
-**Campaign:** test-suite audit of 2026-12-14 (`dev/test-suite-audits/2026-12-14/CAMPAIGN.md`), area store-data, the store part of U-store-3 (SD-3, and the `mustCreateAlertRule` part of SD-6). Plan: `dev/plans/2026-12-14-store-testdb-helpers-plan.md`. Commit `a1102582` on branch `claude/store-testdb-helpers`.
+**Campaign:** test-suite audit of 2026-12-14 (`dev/test-suite-audits/2026-12-14/CAMPAIGN.md`), area store-data, the store part of U-store-3 (SD-3, and the `mustCreateAlertRule` part of SD-6). Plan: `dev/plans/2026-12-14-store-tests-on-testdb-helpers-plan.md`. Commit `a1102582` on branch `claude/store-testdb-helpers`.
 
 ## What was built
 

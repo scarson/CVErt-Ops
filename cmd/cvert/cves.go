@@ -4,7 +4,6 @@ package main
 
 import (
 	"encoding/json"
-	"fmt"
 	"strconv"
 	"time"
 
@@ -71,42 +70,23 @@ func (inv *invocation) cvesSearchCommand() *cobra.Command {
 		if err != nil {
 			return inv.fail(err, false)
 		}
-		if !f.all {
-			res, err := client.ListCVEs(exec, &params)
-			if err != nil {
-				return inv.fail(err, false)
-			}
-			if inv.output == outputTable {
-				inv.cveTable(res.Value.Items)
-				inv.noteContinuation(res.Value.NextCursor, false)
-			} else {
-				inv.printRaw(res.Raw)
-			}
-			inv.noteUnsupported(res.Unsupported)
-			return nil
-		}
-		walk, err := walkAll(params.Cursor, maxCVEPage, maxWalkItems, func(cursor *string, limit int) (listPage, error) {
-			p := params
-			p.Cursor = cursor
-			l := int64(limit)
-			p.Limit = &l
-			res, err := client.ListCVEs(exec, &p)
-			if err != nil {
-				return listPage{}, err
-			}
-			inv.noteUnsupported(res.Unsupported)
-			return pageOf(res.Raw)
+		return inv.runList(listSpec{
+			cursorFlag: "--cursor",
+			start:      params.Cursor,
+			pageMax:    maxCVEPage,
+			limit:      params.Limit,
+			all:        f.all,
+			fetch: func(cursor *string, limit *int64) ([]byte, []apiclient.UnsupportedValue, error) {
+				p := params
+				p.Cursor, p.Limit = cursor, limit
+				res, err := client.ListCVEs(exec, &p)
+				if err != nil {
+					return nil, nil, err
+				}
+				return res.Raw, res.Unsupported, nil
+			},
+			render: inv.cveRows,
 		})
-		if err != nil && walk.pages == 0 {
-			return inv.fail(err, false)
-		}
-		if perr := inv.printWalk(walk); perr != nil {
-			return inv.fail(perr, false)
-		}
-		if err != nil {
-			return inv.fail(err, false)
-		}
-		return nil
 	}
 	return cmd
 }
@@ -147,34 +127,16 @@ func (f *searchFlags) params(cmd *cobra.Command) (gen.ListCvesParams, error) {
 	return p, nil
 }
 
-// printWalk prints what --all gathered: one envelope, or a table of its items.
-func (inv *invocation) printWalk(walk walkResult) error {
-	if inv.output != outputTable {
-		return inv.printJSON(walk)
-	}
-	items := make([]gen.CVEItem, len(walk.Items))
-	for i, raw := range walk.Items {
-		if err := json.Unmarshal(raw, &items[i]); err != nil {
+// cveRows writes search results, as the server sent them, as a table.
+func (inv *invocation) cveRows(raw []json.RawMessage) error {
+	items := make([]gen.CVEItem, len(raw))
+	for i, r := range raw {
+		if err := json.Unmarshal(r, &items[i]); err != nil {
 			return err
 		}
 	}
 	inv.cveTable(items)
-	inv.noteContinuation(walk.NextCursor, walk.Truncated)
 	return nil
-}
-
-// noteContinuation says on stderr, for table output, which a script cannot
-// read a cursor from, where the listing can be continued, and whether --all
-// stopped at its limit with more to read.
-func (inv *invocation) noteContinuation(cursor *string, truncated bool) {
-	if cursor == nil {
-		return
-	}
-	stopped := ""
-	if truncated {
-		stopped = fmt.Sprintf("--all stopped at %d items with more to read; ", maxWalkItems)
-	}
-	fmt.Fprintf(&inv.stderr, "cvert: note: %snext_cursor: %s (continue with --cursor)\n", stopped, cleanText(*cursor))
 }
 
 // cveTable writes search results as a table: CVE, severity, CVSS v3, EPSS,
@@ -185,7 +147,7 @@ func (inv *invocation) cveTable(items []gen.CVEItem) {
 		rows[i] = []string{c.CveId, deref(c.Severity), number(c.CvssV3Score), number(c.EpssScore), yesNo(c.InCisaKev),
 			c.DateModified.UTC().Format(time.RFC3339)}
 	}
-	writeTable(&inv.stdout, []string{"CVE", "SEVERITY", "CVSS V3", "EPSS", "KEV", "MODIFIED"}, rows)
+	inv.writeTable([]string{"CVE", "SEVERITY", "CVSS V3", "EPSS", "KEV", "MODIFIED"}, rows)
 }
 
 func (inv *invocation) cvesGetCommand() *cobra.Command {
@@ -228,7 +190,7 @@ func (inv *invocation) rangeTable(d gen.CVEDetail) {
 		}
 		rows = append(rows, []string{m.Cpe, cpeProduct(m.Cpe), introduced, deref(m.VersionEndExcluding), deref(m.VersionEndIncluding)})
 	}
-	writeTable(&inv.stdout, []string{"ECOSYSTEM/CPE", "PACKAGE/PRODUCT", "INTRODUCED", "FIXED", "LAST AFFECTED"}, rows)
+	inv.writeTable([]string{"ECOSYSTEM/CPE", "PACKAGE/PRODUCT", "INTRODUCED", "FIXED", "LAST AFFECTED"}, rows)
 }
 
 // cpeFields is the number of colon-separated fields of a CPE 2.3 string.

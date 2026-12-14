@@ -361,7 +361,7 @@ func (inv *invocation) printCheck(run *apiclient.CheckRun, items []gen.CheckItem
 		unanswered = unanswered[1:]
 		rows = append(rows, []string{strconv.Itoa(u.Index), describeItem(items[u.Index]), "unanswered", "", "", "", ""})
 	}
-	writeTable(&inv.stdout, []string{"INDEX", "COMPONENT", "STATUS", "ADVISORY", "VERDICT", "PRIORITY", "FIXED"}, rows)
+	inv.writeTable([]string{"INDEX", "COMPONENT", "STATUS", "ADVISORY", "VERDICT", "PRIORITY", "FIXED"}, rows)
 	return nil
 }
 

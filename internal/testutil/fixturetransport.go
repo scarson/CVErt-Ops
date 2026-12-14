@@ -32,13 +32,24 @@ type fixtureTransport struct {
 	next   http.RoundTripper
 }
 
-// newFixtureTransport returns a fixtureTransport for srv over http.DefaultTransport.
+// newFixtureTransport returns a fixtureTransport for srv over its own clone of
+// http.DefaultTransport, never http.DefaultTransport itself.
+// httptest.Server.Close calls http.DefaultTransport.CloseIdleConnections
+// (net/http/httptest/server.go:515 in Go 1.27.5), so in a parallel test binary
+// any test's server close reaches every idle connection in the shared pool.
+// For a response with no body, (*persistConn).readLoop puts the connection in
+// the idle pool (net/http/transport.go:2561) before it hands the response to
+// RoundTrip (transport.go:2568). A close landing between the two can make
+// RoundTrip fail with "http: CloseIdleConnections called". No other test's
+// server close reaches a private clone. A clone's connections all go to srv,
+// and they end when srv closes them, which its Close does to every idle
+// connection. internal/testutil/reroute's To does the same, for the same reason.
 func newFixtureTransport(srv *httptest.Server) fixtureTransport {
 	u, err := url.Parse(srv.URL)
 	if err != nil {
 		panic(fmt.Sprintf("httptest server URL %q: %v", srv.URL, err))
 	}
-	return fixtureTransport{scheme: u.Scheme, host: u.Host, next: http.DefaultTransport}
+	return fixtureTransport{scheme: u.Scheme, host: u.Host, next: http.DefaultTransport.(*http.Transport).Clone()}
 }
 
 func (t fixtureTransport) RoundTrip(req *http.Request) (*http.Response, error) {

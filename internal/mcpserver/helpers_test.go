@@ -5,6 +5,7 @@ package mcpserver
 import (
 	"bytes"
 	"context"
+	"errors"
 	"io"
 	"log/slog"
 	"net/http"
@@ -116,6 +117,30 @@ func callTool(t *testing.T, session *mcp.ClientSession, name string) *mcp.CallTo
 		t.Fatalf("call %s: %v", name, err)
 	}
 	return res
+}
+
+// callToolArgs calls name with args and returns the result.
+func callToolArgs(t *testing.T, session *mcp.ClientSession, name string, args map[string]any) *mcp.CallToolResult {
+	t.Helper()
+	res, err := session.CallTool(context.WithoutCancel(t.Context()), &mcp.CallToolParams{Name: name, Arguments: args})
+	if err != nil {
+		t.Fatalf("call %s: %v", name, err)
+	}
+	return res
+}
+
+// errUnexpectedRequest is what a transport returns for a request a test does not expect.
+var errUnexpectedRequest = errors.New("the test expected no API request")
+
+// dataCall returns a Call whose client answers every request with h.
+func dataCall(t *testing.T, h http.Handler) Call {
+	t.Helper()
+	return Call{
+		Client:    newTestClient(t, handlerTransport(h)),
+		Caller:    Caller{OrgID: testOrgID, Role: "viewer", KeyScope: "full"},
+		KeyID:     "4c1d8f8e-0f3a-4f6c-8e0e-6d5b3a2c1f0e",
+		RequestID: "req-data-test",
+	}
 }
 
 // resultText returns the one text block of res.

@@ -10,7 +10,7 @@ Two test files, no production change:
 - `internal/config/reloadable_test.go`: `TestLoadFromConfig_IgnoresZeroSSOKeys` installs its text handler with `defaultlog.Replace(t, slog.NewTextHandler(&logs, nil))`. The handler, the buffer and the assertions are unchanged.
 - `cmd/cvert-ops/encryption_sentinel_test.go`: `TestServeAndWorkerRefuseUndecryptableSentinel` calls `defaultlog.Preserve(t)` before the serve and worker commands install their own logger. It keeps its own `logLevel` restore, which `defaultlog` does not cover.
 
-Both tests are serial, with no parallel ancestor. Both already called `t.Setenv`, so the guard in `defaultlog` (it calls `t.Setenv` too) did not fire.
+Both tests are serial, with no parallel ancestor, so the guard in `defaultlog` (it calls `t.Setenv`) does not fire. The sentinel test already called `t.Setenv`; the config test did not.
 
 ## What the defect did at each site
 

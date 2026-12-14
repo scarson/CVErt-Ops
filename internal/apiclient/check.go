@@ -78,9 +78,13 @@ type UnansweredItem struct {
 // time-limit 503 splits once per branch of the split tree when the policy
 // allows, and otherwise leaves the batch's items unanswered. An item that
 // alone exceeds a limit is unanswered. Any other failure stops the run: no
-// further batch is sent. The merged result is returned whenever the run
-// started, together with the error that stopped it, if any. Request-level
-// options are sent unchanged on every batch. Empty input is refused.
+// further batch is sent. A 200 answer that is malformed is such a failure: a
+// *DecodeError, whether the whole body is refused or only some of its results
+// (the batch's valid results are then kept, and each refused item is
+// unanswered with its own decode cause). The merged result is returned
+// whenever the run started, together with the error that stopped it, if any.
+// Request-level options are sent unchanged on every batch. Empty input is
+// refused.
 func (c *Client) CheckComponents(exec *Execution, orgID openapi_types.UUID, req gen.CheckRequest) (*CheckRun, error) {
 	if exec == nil || exec.ctx == nil {
 		return nil, &InputError{Operation: OpCheckComponents, Field: "execution", Reason: "is nil: build one with NewExecution"}
@@ -300,7 +304,12 @@ func (r *checkRunner) accept(idx []int, resp *response) error {
 	}
 	// A result that lacks a required member, or whose favourable verdict
 	// contradicts its own data, is not an answer: its item is unanswered with
-	// a decode cause and is never reported as cleared.
+	// a decode cause and is never reported as cleared. The batch's other
+	// results are independent answers and are kept, but a malformed answer
+	// stops the run, and only a batch with an accepted result contributes
+	// its completeness, feeds, exploit data and threshold.
+	accepted := 0
+	var refused []error
 	for pos, res := range batch.Results {
 		orig := idx[res.Index]
 		fault := shape.itemFaults[pos]
@@ -308,15 +317,23 @@ func (r *checkRunner) accept(idx []int, resp *response) error {
 			fault = contradiction(res)
 		}
 		if fault != nil {
-			r.leave([]int{orig}, invalid(fmt.Errorf("results[%d]: %w", pos, fault)))
+			cause := invalid(fmt.Errorf("results[%d]: %w", pos, fault))
+			r.leave([]int{orig}, cause)
+			refused = append(refused, cause)
 			continue
 		}
 		res.Index = int64(orig)
 		r.state[orig] = itemAnswered
 		r.run.Results = append(r.run.Results, res)
 		r.run.Unsupported = append(r.run.Unsupported, unknownEnums(res, fmt.Sprintf("results[%d]", orig))...)
+		accepted++
 	}
-	r.merge.add(batch)
+	if accepted > 0 {
+		r.merge.add(batch)
+	}
+	if len(refused) > 0 {
+		return invalid(fmt.Errorf("%d of %d results were refused, the first: %w", len(refused), len(batch.Results), errors.Unwrap(refused[0])))
+	}
 	return nil
 }
 

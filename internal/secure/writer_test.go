@@ -247,10 +247,10 @@ func TestEventWriter_BoundedConcurrency(t *testing.T) {
 	db := testutil.NewTestDB(t)
 	ctx := context.Background()
 
-	// Acquire an exclusive advisory lock from the test connection. The
-	// EventWriter's INSERT calls use withBypassTx which acquires the same
-	// connection pool. By holding a table-level lock we force writer
-	// goroutines to block, filling the semaphore.
+	// Hold an exclusive table lock on security_events from a connection of the
+	// pool. The EventWriter's INSERT calls use withBypassTx, which takes other
+	// connections from the same pool, so the writer goroutines block on the lock
+	// and fill the semaphore.
 	lockConn, err := db.Store.Pool().Acquire(ctx)
 	if err != nil {
 		t.Fatalf("acquire lock conn: %v", err)
@@ -304,12 +304,10 @@ func TestEventWriter_BoundedConcurrency(t *testing.T) {
 	// Wait for all Write calls to return (they either got a slot or were dropped).
 	wg.Wait()
 
-	// Verify bounded goroutine count: the delta should be <= 55 (50 semaphore + overhead).
+	// baseGoroutines counts the writer goroutines blocked on the lock. The count from
+	// before the writes cannot be taken here, because the Write calls have returned;
+	// the semaphore bound is checked below through the stored rows and the drops.
 	baseGoroutines := runtime.NumGoroutine()
-	// The blocked goroutines are part of the writer's wg, so they show up in NumGoroutine.
-	// baseGoroutines includes them. We can't measure the delta from before the writes
-	// because the Write calls already returned. Instead, verify the semaphore bound
-	// by checking that fewer than totalWrites events were written (some were dropped).
 	// Release the lock so blocked goroutines can complete.
 	if err := unlock(); err != nil {
 		t.Fatalf("rollback lock: %v", err)
@@ -320,8 +318,9 @@ func TestEventWriter_BoundedConcurrency(t *testing.T) {
 		t.FailNow()
 	}
 
-	// After Stop, all goroutines should have completed. Check that the goroutine
-	// count returned to near the base (the blocked goroutines are gone).
+	// Stop waits up to its drain timeout for the blocked writes, and the log check
+	// above fails the test if it timed out. The count must then not have grown by more
+	// than 5 over baseGoroutines, which still counted the blocked writers.
 	afterStop := runtime.NumGoroutine()
 	if afterStop > baseGoroutines+5 {
 		t.Errorf("goroutine leak after Stop: before=%d, after=%d", baseGoroutines, afterStop)

@@ -128,6 +128,25 @@ func TestListHandlers_RefuseInvalidLimit(t *testing.T) {
 	}
 }
 
+// TestListHandlers_EmptyLimitIsAccepted checks that a single empty limit (?limit=) is not
+// refused, as the spec says: it counts as absent. A bad cursor in the same query stops the
+// handler before it reads the store, so the answer is the cursor's 400, not limit's 422.
+func TestListHandlers_EmptyLimitIsAccepted(t *testing.T) {
+	t.Parallel()
+	srv := &Server{}
+	for name, handler := range map[string]http.HandlerFunc{
+		"watchlists":      srv.listWatchlistsHandler,
+		"alert rules":     srv.listAlertRulesHandler,
+		"watchlist items": srv.listWatchlistItemsHandler,
+	} {
+		status, problem := refusedRouteProblem(t, handler, "?limit=&cursor=not-a-cursor")
+		if status != http.StatusBadRequest || problem.Type != problemTypeInvalidCursor {
+			t.Errorf("%s ?limit=: got %d with type %q and errors %+v, want the cursor's 400 with type %q",
+				name, status, problem.Type, problem.Errors, problemTypeInvalidCursor)
+		}
+	}
+}
+
 // TestListRoutes_LimitPagesAtRequestedSize checks, through the full stack, that the
 // watchlist, watchlist item and alert rule lists return at most limit entries, give a
 // cursor only when another entry follows, and give none when the last page is exactly

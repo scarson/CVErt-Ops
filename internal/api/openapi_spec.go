@@ -625,7 +625,7 @@ type specGetWatchlistOutput struct {
 type specListWatchlistsInput struct {
 	OrgID  string `path:"org_id" format:"uuid" doc:"Organization ID"`
 	Cursor string `query:"cursor" doc:"Pagination cursor: the next_cursor of the previous page. A value the server cannot decode answers 400 with problem type urn:cvert:error:invalid_cursor; list again from the first page."`
-	Limit  int    `query:"limit" minimum:"1" maximum:"20" default:"20" doc:"Watchlists per page, from 1 to 20. A value outside that range, one that is not an integer, or a repeated limit answers 422 at query.limit. next_cursor is present only when another entry follows the page."`
+	Limit  int    `query:"limit" minimum:"1" maximum:"20" default:"20" doc:"Watchlists per page, from 1 to 20. Absent, or given once with an empty value (?limit=), it is the largest size. A value outside that range, one that is not an integer, or a repeated limit answers 422 at query.limit. next_cursor is present only when another entry follows the page."`
 }
 type specListWatchlistsOutput struct {
 	Body struct {
@@ -663,7 +663,7 @@ type specListWatchlistItemsInput struct {
 	WatchlistID string `path:"id" format:"uuid" doc:"Watchlist ID"`
 	ItemType    string `query:"item_type" enum:"package,cpe,cve" doc:"List only items of this type. Give it at most once: an empty, repeated or unknown value is refused with 400."`
 	Cursor      string `query:"cursor" doc:"Pagination cursor: the next_cursor of the previous page. A value the server cannot decode answers 400 with problem type urn:cvert:error:invalid_cursor; list again from the first page."`
-	Limit       int    `query:"limit" minimum:"1" maximum:"50" default:"50" doc:"Items per page, from 1 to 50. A value outside that range, one that is not an integer, or a repeated limit answers 422 at query.limit. next_cursor is present only when another entry follows the page."`
+	Limit       int    `query:"limit" minimum:"1" maximum:"50" default:"50" doc:"Items per page, from 1 to 50. Absent, or given once with an empty value (?limit=), it is the largest size. A value outside that range, one that is not an integer, or a repeated limit answers 422 at query.limit. next_cursor is present only when another entry follows the page."`
 }
 type specListWatchlistItemsOutput struct {
 	Body struct {
@@ -744,7 +744,8 @@ func registerWatchlistsSpecOps(api huma.API) {
 			"when an identical item is already on the watchlist, so the caller can treat the item as present. " +
 			"A package already listed with a different namespace is a 409 without that type: the stored item is not the one requested. " +
 			"A field that applies to another item type (ecosystem, package_name and namespace to package, cpe_normalized to cpe, " +
-			"cve_id to cve) is refused with 422 at that field, such as body.package_name on a cve item.",
+			"cve_id to cve) is refused with 422 at that field, such as body.package_name on a cve item. " +
+			"A field sent as JSON null counts as absent and is accepted; a field sent as any string, the empty string included, counts as sent.",
 		Tags:          []string{"Watchlists"},
 		DefaultStatus: http.StatusCreated,
 	}, noopHandler[specCreateWatchlistItemInput, specCreateWatchlistItemOutput]())
@@ -767,7 +768,8 @@ func registerWatchlistsSpecOps(api huma.API) {
 		Description: "Makes the watchlist hold exactly the items in the request, in one transaction, " +
 			"and returns how many were added, removed and left unchanged. Repeating a request changes nothing. " +
 			"Each item is validated as a single add validates it, and one invalid item refuses the whole request: " +
-			"a field that applies to another item type is refused with 422 at that field of the item, such as body.items[2].package_name on a cve item. " +
+			"a field that applies to another item type is refused with 422 at that field of the item, such as body.items[2].package_name on a cve item; " +
+			"JSON null counts as absent, while any string, the empty string included, counts as sent. " +
 			"Takes at most 10000 items within the 1 MiB request limit. Rules bound to the watchlist stay active and " +
 			"are not re-activated: they consider added CVE items at their next evaluation run, under the ordinary event " +
 			"deduplication and delivery rules: a CVE that already has an open event for a rule at the same material hash " +
@@ -818,7 +820,7 @@ type specListAlertRulesInput struct {
 	OrgID  string `path:"org_id" format:"uuid" doc:"Organization ID"`
 	Status string `query:"status" enum:"draft,activating,active,error,disabled" doc:"Only rules with this status. Any other value, an empty one or a repeated parameter answers 400."`
 	Cursor string `query:"cursor" doc:"Pagination cursor: the next_cursor of the previous page. A value the server cannot decode answers 400 with problem type urn:cvert:error:invalid_cursor; list again from the first page."`
-	Limit  int    `query:"limit" minimum:"1" maximum:"20" default:"20" doc:"Rules per page, from 1 to 20. A value outside that range, one that is not an integer, or a repeated limit answers 422 at query.limit. next_cursor is present only when another entry follows the page."`
+	Limit  int    `query:"limit" minimum:"1" maximum:"20" default:"20" doc:"Rules per page, from 1 to 20. Absent, or given once with an empty value (?limit=), it is the largest size. A value outside that range, one that is not an integer, or a repeated limit answers 422 at query.limit. next_cursor is present only when another entry follows the page."`
 }
 type specListAlertRulesOutput struct {
 	Body struct {

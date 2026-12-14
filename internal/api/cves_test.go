@@ -869,7 +869,8 @@ func TestListCVEs_EcosystemFilterValidatesName(t *testing.T) {
 }
 
 // TestListCVEs_SeverityFilterMatchesStoredCase verifies the filter accepts either
-// case and matches values as feeds store them: NVD and MITRE uppercase, GHSA lowercase.
+// case and matches a stored severity in either case: the test seeds both upper- and
+// lower-case severities itself.
 func TestListCVEs_SeverityFilterMatchesStoredCase(t *testing.T) {
 	t.Parallel()
 	db := testutil.NewTestDB(t)

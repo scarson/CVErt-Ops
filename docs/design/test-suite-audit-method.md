@@ -203,9 +203,20 @@ Keep a handoff current with: assignments per session, reviews outstanding, held 
 
 ## 7. Open at the time of writing
 
-- The group limit in `codex-collab` was being built; until it is in use the two-turn limit rests on a reservation convention that has been seen to fail.
+- The group limit in `codex-collab` was being built when sections 1 to 7 were written; it has been in use since 08:02 UTC (section 8, notes). Before that the two-turn limit rested on a reservation convention that was seen to fail.
 - The stale-reservation rule of that convention lets one session remove a reservation another has just taken. It is replaced by the tool change and should not be copied.
 
 ## 8. The fix half
 
 To be written when the campaign ends: how plans were reviewed, how many review rounds PRs needed, how the merge queue and the per-wave checks went, what the before-and-after measurements showed against the estimates in `FINDINGS.md`, and what the final full-suite run cost.
+
+### Notes collected while the fix half runs
+
+These are observations written down as they happened, so that they survive a loss of the orchestrator's context. They are folded into the text of this section at the end.
+
+- **A message to a working session does not interrupt it.** A message sent to a session that is in the middle of a turn is queued and read when that turn ends. The alert session reported "next is the worker unit" at about 07:55 UTC and then worked on it for one turn of more than fifteen minutes; two messages telling it that the candidate-cap change had a deadline and came first sat unread for that time. A change of priority has to reach a session before its turn starts, or the orchestrator has to be willing to stop the turn. Stopping a turn while the session runs break tests risks leaving a mutated production file in its worktree, so it was not done here. For the next audit: each session's brief ends every report with "wait for the orchestrator's answer before starting the next unit" when an ordering question is open, and a deadline is stated in the brief of the unit it applies to.
+- **A limit that agents apply by hand was exceeded twice; a limit the tool applies was not.** See section 5 and `CAMPAIGN.md` section 5. The tool change took one subagent about fifteen minutes and was switched on at 08:02 UTC with a limit of one while a turn started before the switch was still running, then raised to two.
+- **Counting assertions per file is a cheap check on a consolidation change.** For PR #358 (39 spec files moved onto shared helpers) the orchestrator compared the number of `expect(` calls per file on `dev` and on the PR head with two `git grep -c` commands. No file lost any. It does not show that an assertion was not replaced by a weaker one; the reviewer's reading and the break tests cover that. The Codex reviewer had found one dropped assertion in the same PR, which the count would also have found before the fix.
+- **A break test of a network guard must not need the network.** PR #353's test for "the fixture transport refuses a host that is not loopback" named a real host. With the guard removed the test sent a real request, and on a host without network access it could not fail, because the dial error also names the host. The orchestrator's review found it; the Codex review round had not run yet.
+- **New tests in new files can still depend on work in flight.** PR #356 added a store test in a new file that calls a helper defined in a test file another session holds, and that expects one delivery row per rule and channel, which that session's feature changes. No held file was edited, so the file-disjoint rule passed it. The orchestrator told the other session at merge time. For the next audit the merge check asks "which helpers and which behaviour does a new test depend on, and does other work in flight change them", not only "which files does the PR touch".
+- **A PR may be mergeable before its session says so.** PRs #354, #356 and #358 were merged on their PR bodies and the orchestrator's own checks; the sessions' "ready" lines had not arrived, because the sessions had already gone on to their next unit. This saved waiting. It is safe only because the PR body carries all the evidence and the session opens the PR last.

@@ -1,5 +1,5 @@
 // ABOUTME: The check_components tool: one batched check of 1 to 16 items, every item answered or listed
-// ABOUTME: as unanswered with its cause; compact answers are never cut, while components and evidence fill what is left.
+// ABOUTME: as unanswered with its cause; compact answers and target blocks are never cut, while components and evidence fill what is left.
 package mcpserver
 
 import (
@@ -30,6 +30,14 @@ import (
 //	exploit data, threshold, counts and the envelope's names, about    =    600
 //
 // which leaves room inside ResultBudget for the component echo and the evidence.
+//
+// A target block has no useful bound: its id, the target_id, escapes to up to 1,536
+// characters by itself and repeats in up to five records, whose fixes have no bound. So it is
+// not part of the per-item reservation. When the call has a target_id, the complete blocks
+// share what the compact answers and the rest of the result leave of ResultBudget:
+// selectTargets withholds the answers with the largest blocks, whole, until the result with
+// every remaining block fits, and the component echo and the evidence then fill what is left.
+// With every answer withheld, the figures above cover the result.
 const (
 	// checkMaxItems is the most items one call takes.
 	checkMaxItems = 16
@@ -59,6 +67,8 @@ const (
 	checkMaxName      = 512
 	checkMaxVersion   = 256
 	checkMaxCPE       = 512
+	// checkMaxTargetID is the request field's own bound (CheckRequest.target_id).
+	checkMaxTargetID = 256
 )
 
 // kindPartial is the kind of a check result that answers some items and lists the rest.
@@ -84,6 +94,7 @@ var (
 	checkVerdicts       = []string{"affected", "cannot_evaluate"}
 	checkFixMajors      = []string{"same", "different", "unknown"}
 	checkEvidence       = []string{"package_range", "nvd_cpe", "cna"}
+	checkDispositions   = []string{"affected", "not_affected", "cannot_evaluate", "retracted"}
 )
 
 var checkDescription = `Check whether component versions are affected by known vulnerabilities (POST /api/v1/orgs/{org_id}/check, in the key's org). The check reads the global vulnerability corpus and stores nothing. Each request it sends that the org's rate limiter admits spends one request of the org's rate limit; a request the limiter refuses spends none. That is usually one per call, more when the server refuses a batch for its candidate limit and the tool splits it, or when every check slot is busy and the tool waits and sends again within its 50-second limit.
@@ -91,6 +102,7 @@ var checkDescription = `Check whether component versions are affected by known v
 Input:
 - items: 1 to 16 components; split a larger inventory over several calls. Each item has exactly one form: {purl} with the version inside the purl; {ecosystem, name, version} with an OSV ecosystem name (a distribution ecosystem names a release, such as Debian:13 or Ubuntu:26.04:LTS); or {cpe} (a CPE 2.3 formatted string) with version, which may be left out when the CPE's own version component holds it. An optional id (up to 128 characters) is echoed as the answer's id, or null when it is empty, too long or holds a control character. Correlate answers with items by index, the item's position in items: ids can repeat.
 - epss_threshold: greater than 0 and at most 1, default 0.1: the EPSS score at or above which an affected advisory not in CISA KEV has priority epss_high.
+- target_id: optional, 1 to 256 characters: an advisory or CVE ID, such as CVE-2026-109618, to answer "is this version affected by this advisory" for every item. It applies to every item, and each answer then carries target. It is compared exactly, case included, with stored advisory IDs and with the CVE each ID names. The server refuses an ID that holds whitespace, a control character or / with a problem of status 422 at body.target_id, and then answers no item. An ID the corpus does not hold is answered like any other.
 
 Each answer in results:
 - index, id.
@@ -106,7 +118,11 @@ Each answer in results:
 - error: {code, message} for an invalid item, null otherwise. Codes: ` + strings.Join(checkErrorCodes, ", ") + `.
 - priority: the highest exploitation priority among all of the item's affected advisories, listed or not, highest first: ` + strings.Join(checkPriorities, ", ") + `; null when no advisory reports the version affected. It ranks affected advisories and says nothing about whether the version is affected.
 - data_complete: every feed the item depends on has finished a full walk and succeeded within 7 days. An invalid item always has false. For a valid item with false, the status is never not_affected, unresolved or no_advisory_found.
-- counts: advisory records found for the item, by verdict: affected, cannot_evaluate, not_affected, retracted (records of a rejected or withdrawn CVE, which take no part in the status), and cannot_evaluate_by_reason.
+- counts: advisory records found for the item, by verdict: affected, cannot_evaluate, not_affected, retracted (records whose stored record is rejected or withdrawn: each is skipped when the version is evaluated, but its presence can still establish that a distribution package exists), and cannot_evaluate_by_reason.
+- target: present on every answer, invalid items included, when target_id is sent; absent otherwise. {id (the target_id as sent), evaluated, records}. The block never replaces status: only the item's status not_affected clears a version; a record's disposition not_affected does not.
+  - evaluated false: the item is invalid, or its candidates were not all read (status cannot_evaluate, reason too_many_candidates); records is then empty and says nothing. evaluated true says the item's candidate records were read and grouped, not that the feeds are complete: an item with data_complete false can have evaluated true. evaluated true with records empty means no candidate record of the item matches the target; that does not say whether the advisory exists, and it does not say the component is safe.
+  - records: at most 5, every match listed, in advisory_id order, each {advisory_id, cve_ids, disposition, reason, fixed_version, fix_major, fix_ecosystem, priority}. A record matches when its advisory_id is the target, or when its ID names the target as its CVE (a CVE record, or a per-CVE distribution tracker record such as UBUNTU-CVE-2026-109618). Matching compares IDs: it does not resolve a feed's own ID or alias for an advisory stored under another ID. disposition is that one record's outcome for the version, one of: ` + strings.Join(checkDispositions, ", ") + `. affected: the record reports the version affected. not_affected: the record does not report the version affected. cannot_evaluate: the record could not be evaluated for the version; reason says why. retracted: the stored record is rejected or withdrawn; it is skipped when the version is evaluated, but its presence can still establish that a distribution package exists. reason, fixed_version, fix_major, fix_ecosystem and priority are as on a listed advisory, also for a record beyond the advisories listed: reason is null unless disposition is cannot_evaluate, priority null unless it is affected, fixed_version null unless it is affected and a fix is known. Each record is also counted once in the item's counts under its disposition.
+  - A target block is never cut: it is shown whole, as the client accepted it. An item whose complete compact answer, with its whole target block, does not fit this tool's result budget is in unanswered with no verdict (code target_budget_exceeded or compact_answer_too_large below). The component echo and the advisories can still be cut, as below, from an answer whose target block is shown whole.
 - advisories_truncated: the server listed fewer advisories than applied (it lists at most 100). status, priority and counts use all of them.
 - warnings: ` + strings.Join(checkWarnings, ", ") + ` when it applies.
 - component: what the item was checked as: {kind (` + strings.Join(checkComponentKinds, " or ") + `), ecosystem, name, part, vendor, product, version}; null for an invalid item. component_omitted is true when this tool left it out to fit its result budget.
@@ -127,11 +143,12 @@ Root:
 - priority_epss_threshold: the threshold the answers used.
 When no item is answered, incomplete_feeds, exploit_data and priority_epss_threshold are absent: their absence means not known.
 
-When any item is unanswered, or the run stopped on an error, the result is a tool error (isError) of kind partial that still carries the answers given; when the run stopped on an error, that error is first in causes. In a result that has results and unanswered, every input index, of items sent or not, is in exactly one of the two. unanswered lists each item with no answer as {index, id (as sent), sent (whether a request holding it reached the client's transport, which does not show that the server received or evaluated it), cause (a position in causes), or cause_omitted}. An unanswered item has no verdict: never treat it as cleared. causes lists the distinct causes, each with a kind and, for kind problem, its status, type, detail, errors and retry_after_seconds:
+When any item is unanswered, or the run stopped on an error, the result is a tool error (isError) of kind partial that still carries the answers given; when the run stopped on an error, that error is first in causes. In a result that has results and unanswered, every input index, of items sent or not, is in exactly one of the two. unanswered lists each item with no answer as {index, id (as sent), sent (whether a request holding it reached the client's transport, which does not show that the server received or evaluated it), cause (a position in causes), or cause_omitted}. An unanswered item has no verdict: never treat it as cleared. causes lists the distinct causes, each with a kind, for kind problem its status, type, detail, errors and retry_after_seconds, and for kind result_too_large a code; decide by the type or the code, never by the message:
 - type urn:cvert:error:candidate_limit_exceeded: the item alone reads more candidate rows or bytes than one request may. Stop sending it, and report it with the request ID.
 - type urn:cvert:error:check_time_limit: the check did not finish within its time limit, or was cancelled. Send the items later in calls of fewer items, not the same call unchanged. A single item that gets it cannot be split: stop sending it in this run and report it with the request ID; a later run can answer it.
 - type urn:cvert:error:rate_limited (status 429): wait retry_after_seconds, then send the unanswered items.
-- kind result_too_large: the server's answer for the item was larger than this tool can present; no verdict of it is shown.
+- kind result_too_large, code compact_answer_too_large: the item's compact answer, without any target block, is larger than this tool reserves for one item; no verdict of it is shown. A smaller call does not increase the per-item reservation. Read the item through POST /api/v1/orgs/{org_id}/check, with the same target_id when one was supplied.
+- kind result_too_large, code target_budget_exceeded: the answers of this call with their complete target blocks were larger than this tool's result budget, so this item's answer was withheld whole and has no verdict; it is not necessarily too large by itself. Send the withheld items again in smaller calls with the same target_id. If an item sent alone is still withheld, read it through POST /api/v1/orgs/{org_id}/check.
 - kind deadline_exceeded or canceled: the call ended first; send the unanswered items again.
 - kind undecodable: the server's answer for the item could not be read as the documented response.
 
@@ -143,6 +160,7 @@ A tool error of kind deadline_exceeded or canceled with no results and no unansw
 type checkInput struct {
 	Items         []checkItemInput `json:"items"`
 	EPSSThreshold *float64         `json:"epss_threshold,omitempty"`
+	TargetID      *string          `json:"target_id,omitempty"`
 }
 
 type checkItemInput struct {
@@ -184,6 +202,7 @@ var checkSchema = func() *jsonschema.Schema {
 			Description: "1 to 16 components, each in exactly one form."},
 		"epss_threshold": {Type: "number", ExclusiveMinimum: &exclusive, Maximum: &most,
 			Description: "Greater than 0 and at most 1; default 0.1."},
+		"target_id": boundedString(checkMaxTargetID, "An advisory or CVE ID to answer for every item, compared exactly, case included."),
 	}, "items")
 }()
 
@@ -224,8 +243,8 @@ type checkAdvisory struct {
 	MatchedRangesTotal int64                   `json:"matched_ranges_total"`
 }
 
-// checkAnswer is one answered item: its compact answer, which is never cut, then the
-// component echo and the evidence, which fill the room left.
+// checkAnswer is one answered item: its compact answer and its target block, neither of which
+// is ever cut, then the component echo and the evidence, which fill the room left.
 type checkAnswer struct {
 	Index               int64               `json:"index"`
 	ID                  *string             `json:"id"`
@@ -237,11 +256,13 @@ type checkAnswer struct {
 	AdvisoriesTruncated bool                `json:"advisories_truncated"`
 	Warnings            []string            `json:"warnings"`
 	Error               *gen.CheckItemError `json:"error"`
-	UnsupportedValues   int                 `json:"unsupported_values,omitempty"`
-	Component           json.RawMessage     `json:"component,omitempty"`
-	ComponentOmitted    bool                `json:"component_omitted,omitempty"`
-	Advisories          []checkAdvisory     `json:"advisories"`
-	AdvisoriesOmitted   int                 `json:"advisories_omitted"`
+	// Target is the block the client accepted, shown whole; nil when the call has no target_id.
+	Target            *gen.CheckTarget `json:"target,omitempty"`
+	UnsupportedValues int              `json:"unsupported_values,omitempty"`
+	Component         json.RawMessage  `json:"component,omitempty"`
+	ComponentOmitted  bool             `json:"component_omitted,omitempty"`
+	Advisories        []checkAdvisory  `json:"advisories"`
+	AdvisoriesOmitted int              `json:"advisories_omitted"`
 }
 
 // checkUnanswered is an item with no answer.
@@ -271,7 +292,7 @@ type checkResult struct {
 }
 
 func (in checkInput) request() gen.CheckRequest {
-	req := gen.CheckRequest{EpssThreshold: in.EPSSThreshold, Items: make([]gen.CheckItem, len(in.Items))}
+	req := gen.CheckRequest{EpssThreshold: in.EPSSThreshold, TargetId: in.TargetID, Items: make([]gen.CheckItem, len(in.Items))}
 	for i, it := range in.Items {
 		req.Items[i] = gen.CheckItem{Id: it.ID, Purl: it.Purl, Ecosystem: it.Ecosystem, Name: it.Name, Version: it.Version, Cpe: it.CPE}
 	}
@@ -330,15 +351,47 @@ func sameError(a, b error) bool {
 	return t == reflect.TypeOf(b) && t.Comparable() && a == b
 }
 
-// tooLargeCause is the cause of an item whose compact answer is larger than this tool
-// reserves for one item.
-var tooLargeCause = errorBody{Kind: kindResultTooLarge, Operation: string(apiclient.OpCheckComponents),
+// The codes of the two result_too_large causes, which the description names: a caller
+// recovers from each differently.
+const (
+	codeCompactAnswerTooLarge = "compact_answer_too_large"
+	codeTargetBudgetExceeded  = "target_budget_exceeded"
+)
+
+// compactTooLargeCause is the cause of an item whose compact answer, without its target
+// block, is larger than this tool reserves for one item.
+var compactTooLargeCause = errorBody{Kind: kindResultTooLarge, Code: codeCompactAnswerTooLarge, Operation: string(apiclient.OpCheckComponents),
 	Message: "The server's answer for this item is larger than this tool can present within its result budget; no verdict of it is shown."}
+
+// targetBudgetCause is the cause of an item withheld because the call's answers with their
+// complete target blocks did not all fit ResultBudget.
+var targetBudgetCause = errorBody{Kind: kindResultTooLarge, Code: codeTargetBudgetExceeded, Operation: string(apiclient.OpCheckComponents),
+	Message: "The answers of this call, with their complete target blocks, are larger than this tool's result budget; " +
+		"this item's answer was withheld whole and has no verdict. Send the withheld items again in smaller calls with the same target_id. " +
+		"If an item sent alone is still withheld, read it through POST /api/v1/orgs/{org_id}/check."}
 
 // noAnswerCause is the cause of an item the client's merged result neither answered nor
 // listed as unanswered.
 var noAnswerCause = errorBody{Kind: kindInternal, Operation: string(apiclient.OpCheckComponents),
 	Message: "No answer was recorded for this item."}
+
+// checkGap is an unanswered item and its cause, before the distinct causes are listed.
+type checkGap struct {
+	item  checkUnanswered
+	cause errorBody
+}
+
+// checkParts is one answer and what may be added to it: its target block, shown whole or
+// not at all, and its component echo and evidence, which fill the room left. An answer's
+// parts stay together, so an answer withheld takes its own component and evidence with it.
+type checkParts struct {
+	answer    checkAnswer
+	component json.RawMessage
+	evidence  []checkAdvisory
+	target    *gen.CheckTarget
+	// targetLen is target's encoded length, measured once.
+	targetLen int
+}
 
 // presentCheck builds the result of run for the items whose caller ids are ids. Every index
 // of ids is in exactly one of results and unanswered. causeCtx describes recorded causes and
@@ -346,7 +399,6 @@ var noAnswerCause = errorBody{Kind: kindInternal, Operation: string(apiclient.Op
 // the first cause, also of each item whose recorded cause is stop itself.
 func (c *Catalog) presentCheck(causeCtx context.Context, run *apiclient.CheckRun, stop error, stopBody *errorBody, ids []*string) checkResult {
 	n := len(ids)
-	out := checkResult{Results: []checkAnswer{}, Unanswered: []checkUnanswered{}, UnsupportedValues: len(run.Unsupported)}
 	unsupported := map[int]int{}
 	for _, u := range run.Unsupported {
 		var i int
@@ -355,16 +407,9 @@ func (c *Catalog) presentCheck(causeCtx context.Context, run *apiclient.CheckRun
 		}
 	}
 
-	// Each unanswered item's cause, as a key into the distinct causes.
-	type pending struct {
-		item  checkUnanswered
-		cause errorBody
-	}
-	var gaps []pending
+	var gaps []checkGap
 	placed := make([]bool, n)
-	var answers []checkAnswer
-	var evidence [][]checkAdvisory
-	var components []json.RawMessage
+	var parts []checkParts
 	for _, res := range run.Results {
 		i := int(res.Index)
 		if i < 0 || i >= n || placed[i] {
@@ -373,12 +418,14 @@ func (c *Catalog) presentCheck(causeCtx context.Context, run *apiclient.CheckRun
 		placed[i] = true
 		a, comp, adv := c.compactAnswer(res, unsupported[i])
 		if encodedLen(a) > checkCompactAnswerChars {
-			gaps = append(gaps, pending{checkUnanswered{Index: i, ID: ids[i], Sent: true}, tooLargeCause})
+			gaps = append(gaps, checkGap{checkUnanswered{Index: i, ID: ids[i], Sent: true}, compactTooLargeCause})
 			continue
 		}
-		answers = append(answers, a)
-		components = append(components, comp)
-		evidence = append(evidence, adv)
+		p := checkParts{answer: a, component: comp, evidence: adv, target: res.Target}
+		if res.Target != nil {
+			p.targetLen = encodedLen(res.Target)
+		}
+		parts = append(parts, p)
 	}
 	for _, u := range run.Unanswered {
 		if u.Index < 0 || u.Index >= n || placed[u.Index] {
@@ -392,14 +439,105 @@ func (c *Catalog) presentCheck(causeCtx context.Context, run *apiclient.CheckRun
 		case u.Cause != nil:
 			cause = describeError(causeCtx, u.Cause)
 		}
-		gaps = append(gaps, pending{checkUnanswered{Index: u.Index, ID: u.ID, Sent: u.Sent}, cause})
+		gaps = append(gaps, checkGap{checkUnanswered{Index: u.Index, ID: u.ID, Sent: u.Sent}, cause})
 	}
 	for i := range n {
 		if !placed[i] {
-			gaps = append(gaps, pending{checkUnanswered{Index: i, ID: ids[i]}, noAnswerCause})
+			gaps = append(gaps, checkGap{checkUnanswered{Index: i, ID: ids[i]}, noAnswerCause})
 		}
 	}
-	slices.SortFunc(gaps, func(a, b pending) int { return a.item.Index - b.item.Index })
+
+	parts, out := selectTargets(run, stopBody, ids, parts, gaps)
+	components := make([]json.RawMessage, len(parts))
+	evidence := make([][]checkAdvisory, len(parts))
+	for k, p := range parts {
+		components[k], evidence[k] = p.component, p.evidence
+	}
+	fillCheck(&out, components, evidence)
+	return out
+}
+
+// selectTargets returns the answers of parts that are shown, in their order, and the compact
+// result that shows each of them with its complete target block. While the result with every
+// remaining block does not fit ResultBudget, it withholds the answer with the largest block
+// (of equal ones, the highest index), whole, as unanswered with targetBudgetCause, and builds
+// the result again. A withholding need not shorten the result (the first adds the partial
+// message and a cause, and the unanswered entry carries the caller's id), so the loop ends
+// only when the result fits or no answer with a block is left: at most checkMaxItems times.
+func selectTargets(run *apiclient.CheckRun, stopBody *errorBody, ids []*string, parts []checkParts, gaps []checkGap) ([]checkParts, checkResult) {
+	for {
+		out := assembleCheck(run, stopBody, len(ids), parts, gaps)
+		if showTargets(&out, parts) {
+			return parts, out
+		}
+		k := largestTarget(parts)
+		if k < 0 {
+			return parts, out
+		}
+		i := int(parts[k].answer.Index)
+		gaps = append(gaps, checkGap{checkUnanswered{Index: i, ID: ids[i], Sent: true}, targetBudgetCause})
+		parts = slices.Delete(parts, k, k+1)
+	}
+}
+
+// targetMemberChars is what a target member adds to an answer besides its block: its name
+// and the comma that separates it from the answer's next member.
+var targetMemberChars = len(`"target":,`)
+
+// showTargets gives each answer of out, which holds no target block, the block of its parts
+// when the result then fits ResultBudget, and reports whether it fits. The length is measured
+// from out's own and each block's cached length, so a result whose blocks are far larger than
+// the budget is never encoded whole; a result the measure puts within the budget is encoded
+// once to confirm it, and keeps no block when that fails.
+func showTargets(out *checkResult, parts []checkParts) bool {
+	size := encodedLen(out)
+	blocks := false
+	for _, p := range parts {
+		if p.target != nil {
+			size += targetMemberChars + p.targetLen
+			blocks = true
+		}
+	}
+	if !blocks || size > ResultBudget {
+		return size <= ResultBudget
+	}
+	for k := range out.Results {
+		out.Results[k].Target = parts[k].target
+	}
+	if encodedLen(out) <= ResultBudget {
+		return true
+	}
+	for k := range out.Results {
+		out.Results[k].Target = nil
+	}
+	return false
+}
+
+// largestTarget returns the position in parts of the answer with the largest target block,
+// the highest index among equal ones, or -1 when no answer has a block.
+func largestTarget(parts []checkParts) int {
+	k := -1
+	for j, p := range parts {
+		if p.target == nil {
+			continue
+		}
+		if k < 0 || p.targetLen > parts[k].targetLen || p.targetLen == parts[k].targetLen && p.answer.Index > parts[k].answer.Index {
+			k = j
+		}
+	}
+	return k
+}
+
+// assembleCheck builds the compact result of run for n items: the answers of parts, in their
+// order and with no target block, and the items of gaps, in index order, each pointing at its
+// distinct cause, the one that stopped the run (stopBody) first.
+func assembleCheck(run *apiclient.CheckRun, stopBody *errorBody, n int, parts []checkParts, gaps []checkGap) checkResult {
+	out := checkResult{Results: make([]checkAnswer, 0, len(parts)), Unanswered: []checkUnanswered{}, UnsupportedValues: len(run.Unsupported)}
+	for _, p := range parts {
+		out.Results = append(out.Results, p.answer)
+	}
+	gaps = slices.Clone(gaps)
+	slices.SortFunc(gaps, func(a, b checkGap) int { return a.item.Index - b.item.Index })
 
 	// Distinct causes, the one that stopped the run first.
 	var causes []errorBody
@@ -432,11 +570,7 @@ func (c *Catalog) presentCheck(causeCtx context.Context, run *apiclient.CheckRun
 		out.Unanswered = append(out.Unanswered, item)
 	}
 
-	out.Results = answers
-	if out.Results == nil {
-		out.Results = []checkAnswer{}
-	}
-	out.Answered = len(answers)
+	out.Answered = len(out.Results)
 	out.DataComplete = run.DataComplete && len(out.Unanswered) == 0 && stopBody == nil
 	if out.Answered > 0 {
 		feeds := []checkFeed{}
@@ -466,7 +600,6 @@ func (c *Catalog) presentCheck(causeCtx context.Context, run *apiclient.CheckRun
 		out.Kind = kindPartial
 		out.Message = "Every item was answered, but the check run stopped with the error in causes."
 	}
-	fillCheck(&out, components, evidence)
 	return out
 }
 
@@ -590,7 +723,7 @@ func fillCheck(out *checkResult, components []json.RawMessage, evidence [][]chec
 
 // causeKey identifies a cause by its safe structured fields, never by its text.
 func causeKey(b errorBody) string {
-	return b.Kind + "\x00" + strconv.Itoa(b.Status) + "\x00" + b.Type + "\x00" + strconv.FormatBool(b.TypeOmitted)
+	return b.Kind + "\x00" + b.Code + "\x00" + strconv.Itoa(b.Status) + "\x00" + b.Type + "\x00" + strconv.FormatBool(b.TypeOmitted)
 }
 
 // boundCauses cuts the list of distinct causes to checkCauseListChars. The first cause, the

@@ -14,6 +14,7 @@ import (
 	"maps"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -570,6 +571,48 @@ func TestMCPHTTP(t *testing.T) {
 			t.Errorf("incomplete feeds: %v (error %v), want cannot_evaluate data_incomplete with nvd incomplete", got, res.IsError)
 		}
 		f.setFeedState(t, now, now)
+	})
+
+	t.Run("a targeted check on the corpus carries each item's target block", func(t *testing.T) {
+		key := f.keyInNewOrg(t, "owner", "viewer", "full")
+		session, _ := connectWithKey(t, t.Context(), endpoint, key.raw, "")
+		const target = "CVE-2026-109618"
+		res, got := callMCPTool(t, session, mcpserver.ToolCheckComponents, map[string]any{"target_id": target, "items": []any{
+			map[string]any{"id": "php", "ecosystem": "Ubuntu:26.04:LTS", "name": "php8.5", "version": "8.5.4-0ubuntu1.4"},
+			nodeCPE("node", "24.22.0"),
+			map[string]any{"id": "invalid", "purl": "pkg:npm/lodash"},
+		}})
+		if res.IsError || got["answered"] != float64(3) {
+			t.Fatalf("targeted check = %v (error %v), want three answers", got, res.IsError)
+		}
+		answers := checkAnswers(t, got)
+		for id, item := range answers {
+			block, err := json.Marshal(item["target"])
+			if err != nil {
+				t.Fatalf("marshal target: %v", err)
+			}
+			t.Logf("item %s: target block of %d characters: %s", id, len(block), block)
+		}
+		php := answers["php"]
+		listed := listedAdvisory(php, ubuntuPHPAdvisory1)
+		if php["status"] != "affected" || listed == nil {
+			t.Fatalf("php item = %v, want affected with %s listed", php, ubuntuPHPAdvisory1)
+		}
+		// The affected record carries what its listed advisory carries.
+		want := map[string]any{"id": target, "evaluated": true, "records": []any{map[string]any{
+			"advisory_id": ubuntuPHPAdvisory1, "cve_ids": []any{target}, "disposition": "affected", "reason": nil,
+			"fixed_version": ubuntuPHPFix, "fix_major": listed["fix_major"], "fix_ecosystem": "Ubuntu:26.04:LTS", "priority": listed["priority"],
+		}}}
+		if !reflect.DeepEqual(php["target"], want) {
+			t.Errorf("php target = %v, want %v", php["target"], want)
+		}
+		if a := answers["node"]; !reflect.DeepEqual(a["target"], map[string]any{"id": target, "evaluated": true, "records": []any{}}) {
+			t.Errorf("node target = %v, want evaluated with no record", a["target"])
+		}
+		if a := answers["invalid"]; a["status"] != "invalid" ||
+			!reflect.DeepEqual(a["target"], map[string]any{"id": target, "evaluated": false, "records": []any{}}) {
+			t.Errorf("invalid item = %v, want invalid with a target block that is not evaluated", a)
+		}
 	})
 
 	t.Run("a distribution's fix status keeps the release stream and package kind", func(t *testing.T) {

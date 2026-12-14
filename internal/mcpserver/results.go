@@ -143,7 +143,10 @@ func cutEscaped(s string, limit int) (string, bool) {
 // wrapper's typed error fields, which hold the key redacted, or from this package's fixed
 // text: never an unwrapped cause, a raw body or a header.
 type errorBody struct {
-	Kind    string `json:"kind"`
+	Kind string `json:"kind"`
+	// Code tells apart the causes of one kind that need different recoveries, when a kind has
+	// them; it is a stable value of this package, never an API problem type.
+	Code    string `json:"code,omitempty"`
 	Message string `json:"message"`
 	// Operation is the API operation the error came from, when there was one.
 	Operation string `json:"operation,omitempty"`

@@ -115,6 +115,7 @@ notes and commit messages.
 ### Deviations
 - Phase 0: the one-sentence `PLAN.md` edit is left out while PR 329 holds the file; asked the orchestrator.
 - Phase 1: the node annotations and the pre-bundling screen start before Phase 0 merges; they do not depend on it.
+- Phase 2: branched from `origin/dev` while Phase 1 waits to run its full-suite timings. It shares no spec or config file with Phases 0 or 1. This plan is updated for it only on the Phase 1 branch until Phase 1 merges.
 
 ### Discoveries
 - Phase 1, Task 1.1: the screen passed with 12 other Codex turns on the host. `WALL` off 8.03 / 8.60 s, on cold 8.15 s, on warm 5.74 / 6.10 s; summed import 36.6 / 33.1 s off and 16.4–18.1 s on; unrelated node spec cold 1.32 s on, 1.13 s off. Logs: `runs/web/*web-screen-*`, `*web-unrelated-*`.
@@ -252,7 +253,7 @@ The node annotations' own saving is Task 1.2's six-spec before-and-after.
 
 ## Phase 2 — Shared test support, hygiene, assertions
 
-**Execution Status:** ⬜ NOT STARTED
+**Execution Status:** 🚧 IN PROGRESS — claimed 2026-12-14 07:41Z (branch `claude/test-audit-web-support`).
 
 Branch `claude/test-audit-web-support` from `origin/dev` **after Phase 1 is merged**. Phases 1 and 2 share no spec or config file.
 

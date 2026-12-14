@@ -1,7 +1,7 @@
 # Plan review checkpoint: 2026-12-14-alert-fanout-recorded-on-event-plan
 
 Plan: `dev/plans/2026-12-14-alert-fanout-recorded-on-event-plan.md`
-Run started: 2026-12-14. Status: **active**.
+Run started: 2026-12-14. Status: **finalized**, TERMINATED-FOR-EXECUTION after 5 rounds, with 5 verify-first flags annotated in place.
 Baseline: about 420 lines at round 1 start, 10 tasks, 10 per-task verification blocks. After the round-2 repairs: 764 lines, still 10 tasks.
 
 **Reviewer plan**
@@ -18,6 +18,7 @@ Baseline: about 420 lines at round 1 start, 10 tasks, 10 per-task verification b
 | 2 | independent, codex gpt-6.3-astra high, cold (codex round 1) | 20 | 20 | 0 | See note B |
 | 3 | independent, codex gpt-6.3-astra high, persistent (codex round 2) | 14 | 14 | 0 | See note C |
 | 4 | independent, codex gpt-6.3-astra high, persistent (codex round 3) | 9 | 9 (by targeted rewrite) | 0 | See notes D and E |
+| 5 | independent, codex gpt-6.3-astra high, persistent (codex round 4, Sam's last), bounded check | 7 | 7 (not re-reviewed) | 0 | See note F |
 
 Note A, round 1 fixes:
 - a Task 1 fixture path that went stale after Task 3;
@@ -99,6 +100,35 @@ Note E, breaker decision (2026-12-14):
 - **Fixed in place:** findings 1 (the sequence grant), 6 (age both events), 8 (the debounce interval) and 9 (the three stale docs).
 - **Left unchanged:** the production SQL, the transaction algorithm, the other concurrency recipes and the unaffected tests.
 - **Round 4.** It is Sam's last codex round, run as a bounded check. Its concrete corrections are fixed without a further round. Anything that depends on the implementation is carried into execution as verify-first notes.
+
+Note F, round 5 (codex round 4), a bounded check:
+- Verdicts on the round-3 findings: 8 fixed, 1 partly fixed (#4).
+- Findings: 7, all concrete corrections, none of them verify-first:
+  1. a description change does not change `material_hash`, so the Task 4 fixtures now vary CVSS v3;
+  2. the rename fixture's watchlist sequence was unspecified, so the canonical event could be resolved by accident;
+  3. the non-match variant needs watchlist removal, because the promotion's `kevPatch` restores KEV;
+  4. two rename-delivery subtests were already green, so they are now characterization;
+  5. the skipped-CVE case protected no payload of its own;
+  6. equal timestamps made the traversal order random;
+  7. a state assertion on an inactive traversal's bound.
+- All seven were fixed without another round, on the coordinator's instruction. The repaired spans carry five verify-first annotations:
+  - the Task 4 fixture hashes;
+  - Task 4 scenario 6(a);
+  - the rename fixture states;
+  - the rename-delivery labels;
+  - the Task 9 bound assertions.
+
+## Completion summary
+
+**Terminal:** TERMINATED-FOR-EXECUTION after 5 rounds, with 5 verify-first flags. The plan is partly verified, not certified clean. Each flagged span is verify-before-build, and a defect execution finds there goes back to the plan's owner as a finding.
+
+**Rounds:** 1 self-review (8 findings), then codex rounds of 20, 14, 9 and 7. Every finding was fixed and none rejected. The cross-model requirement for the named surfaces was met by codex.
+
+**Observations for memory:**
+- Most of the defects were in test recipes, not production SQL. The production statements were settled by codex's PostgreSQL and sqlc probes in round 2 and did not change afterwards.
+- Repair waves kept adding mechanisms (seams, fixture orders, gates), and those mechanisms drew the next round's findings.
+- What broke the cycle was the coordinator's targeted rewrite of the patched sections from the design, which removed two cross-task contradictions.
+- Lesson: when a test moves from one task to another, or a later task changes a fixture an earlier task asserts on, write the shared fixture once and give each task its own assertions.
 
 Notes: the pitfalls docs are `dev/implementation-pitfalls.md` and `dev/testing-pitfalls.md`, this project's equivalents of `docs/pitfalls/*`. The round-2 repair wave had more than ten findings. Its whole-diff re-read is done by codex round 2, a dispatched fresh context, after the runner's sweep for superseded claims, which fixed one stale claim at the raw SQL fallback rule.
 

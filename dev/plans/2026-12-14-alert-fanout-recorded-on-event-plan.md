@@ -107,7 +107,7 @@ notes and commit messages.
 <!-- Plan review and Overall are the only lines above the table. New content goes
      in the Deviations / Discoveries subsections below it — never above the table. -->
 
-**Plan review:** ⬜ NOT RUN
+**Plan review:** ⚠️ TERMINATED-FOR-EXECUTION 2026-12-14 — 5 rounds (1 self-review, 4 codex gpt-6.3-astra), 5 verify-first flags annotated in place; the round-4 repairs were not re-reviewed (Sam's 4-round cap; closure per the coordinator's instruction)
 **Overall:** Not started.
 
 | Phase | Status | Ship SHA(s) | Notes |
@@ -343,7 +343,9 @@ Do NOT add a `last_fired_at` comparison. Do NOT retire at the current hash. Do N
 
 Tests, in `internal/store/alert_rule_test.go`.
 
-**How the fixtures are built.** A CVE gets versions through `ingestPatch` with different material fields (a different description, say). Each ingest sets a new `material_hash`, which the test reads back from `cves`. Re-ingesting an earlier version's fields brings the CVE back to that version's hash. "Record X" means `RecordAlertEvent` at hash X with a distinguishable payload P_X, while the org is active, unless the step says otherwise.
+**How the fixtures are built.** A CVE gets versions through `ingestPatch` with different CVSS v3 scores. The description is not a material field (`internal/merge/hash.go:26-39`), so changing it leaves `material_hash` as it is; codex showed that through `merge.Ingest`. After each ingest the test reads the hash back from `cves` and asserts it differs from every earlier version's. Re-ingesting an earlier version's score brings the CVE back to that version's hash; assert equality with the saved hash.
+
+> **Verify first** (plan-review round 4 repair, not re-reviewed): before writing the scenarios, ingest three CVSS v3 versions and confirm that each gives a distinct `material_hash` and that restoring a score restores its hash. If one does not, stop and report. "Record X" means `RecordAlertEvent` at hash X with a distinguishable payload P_X, while the org is active, unless the step says otherwise.
 
 From this task on, a current-hash fire retires older owed payloads, so fixture steps must run in the order given. Recording a step out of order retires the payload the test needs (codex showed this on PostgreSQL 18.4).
 
@@ -399,11 +401,16 @@ Each scenario asserts its precondition right before the operation under test. Sc
    - Mutation: in `retired`, replace the `EXISTS (SELECT 1 FROM fired …)` condition with `ae.org_id = $1 AND ae.rule_id = $2 AND ae.cve_id = $3` (the statement's own parameters). That retires P_A although nothing fired.
 6. `TestRecordSuspendedOrgAlertEvents_Supersession`, the page writer, with the org suspended before each page call:
    - (a) *Characterization*: an already-open repeated pair and a missing CVE.
-     - Setup: the B, A, B setup of scenario 5 for CVE X.
-     - Precondition: X is at B, B's event is open, and P_A is owed.
-     - Operation: a page of `(X, B)` twice plus a CVE ID not in `cves`.
-     - Expected: count 0, and P_A is unchanged.
-     - Mutation: in the page query's `retired`, replace the fired-row `EXISTS` with `ae.org_id = sqlc.arg(org_id) AND ae.rule_id = sqlc.arg(rule_id) AND ae.cve_id = ANY(sqlc.arg(cve_ids)::text[])`. Codex verified it generates with the `int64` result, still counts 0, and clears P_A, so the payload assertion fails.
+     - Setup:
+       - the B, A, B setup of scenario 5 for CVE X;
+       - for a CVE ID M that is not in `cves`, record an event at hash M1 with payload P_M through `RecordAlertEvent`. That method does not need a `cves` row.
+     - Precondition: X is at B, B's event is open, and P_A and P_M are owed.
+     - Operation: a page of `(X, B)` twice, plus `(M, M2)` at a different hash.
+     - Expected: count 0, P_A and P_M unchanged, and no event exists for `(M, M2)`.
+     - Mutations, each run on its own:
+       - In the page query's `retired`, replace the fired-row `EXISTS` with `ae.org_id = sqlc.arg(org_id) AND ae.rule_id = sqlc.arg(rule_id) AND ae.cve_id = ANY(sqlc.arg(cve_ids)::text[])`. Codex verified it generates with the `int64` result, still counts 0, and clears P_A. The P_A assertion must fail.
+       - Make the same replacement, and also replace the join on `cves c` with the scalar comparison `ae.material_hash <> COALESCE((SELECT material_hash FROM cves WHERE cve_id = ae.cve_id), '')`. A page CVE missing from `cves` then has its owed payloads retired. The P_M assertion must fail.
+     - **Verify first** (round 4 repair, not re-reviewed): confirm that `RecordAlertEvent` records M's event with no `cves` row, and that the second mutation generates and fails only the P_M assertion.
    - (b) Red first: an unseen pair repeated at the current hash.
      - Setup: versions A, then B for CVE Y; record A while active, then ingest B.
      - Precondition: P_A is owed, and Y is at B with no event.
@@ -585,26 +592,37 @@ Tests in `internal/alert/late_binding_test.go`.
 
 **The rename fixture, which Task 8 reuses.** Add `newRenameFixture(t, canonical canonicalState, source sourceState) *renameFixture`, built on `newCVEListFixture` and its recording `mockDispatcher`. That dispatcher claims nothing, so every stored payload stays on its event for the assertions. Model the setup on `TestLateBinding_EventCollidingAtTargetIsClosed` (same hash) and `TestLateBinding_UnchangedTargetResolvesMovedAlert` (other hash).
 
-The fixture builds, in order:
-1. The canonical CVE and the source's native-ID advisory, ingested with `merge.Ingest` and `kevPatch` as the existing tests do. No channel is bound to the rule.
-2. The canonical event, by `canonicalState`. Save each event's ID when it fires: `eventFor` selects by rule and CVE without a hash or ordering (`late_binding_test.go:27-35`), so it cannot tell two events of one CVE apart.
-   - `canonicalNone`: no canonical event.
-   - `canonicalOpenSameHash`: an open event at the hash the source will have.
-   - `canonicalResolvedSameHash`: as above, then its payload is claimed with `FanOutAlertEvent(ctx, org, id, false, 0)`. No channel is bound, so the claim retires it with no delivery. Then the canonical CVE is changed so the rule no longer matches it, as `TestLateBinding_UnchangedTargetResolvesMovedAlert` resolves an event, and is evaluated, which resolves it. The canonical event keeps the hash it fired at.
-   - `canonicalOpenOtherHash`, and `canonicalOpenOtherHashSuppressed`, where the org is suspended during that fire and then unsuspended: an open event at another hash.
-   - `canonicalResolvedOtherHash`: as `canonicalOpenOtherHash`, then claimed and resolved as above.
-3. The source event, by `sourceState`, fired by evaluating while the CVE exists under the native ID:
-   - `sourceOpen`: left open with its payload;
-   - `sourceResolvedLeftover`: then resolved by a non-matching evaluation. Resolution leaves the payload, so it is left over.
-4. The promotion: `merge.Ingest(ctx, tdb.AppStore, kevPatch(cve, native), "osv")`.
+The fixture's rule matches through a watchlist of CVE IDs. `f.push` (`internal/alert/watchlist_cve_test.go:64-77`) replaces the watchlist's whole contents on each call, so every step below states the full list. The promotion's `kevPatch` sets `InCISAKEV = true`, and the merge accepts a KEV assertion from any source (`internal/merge/resolve.go:194-201`). So matching and non-matching are controlled by the watchlist contents, never by the CVE's KEV flag.
 
-It returns the saved event IDs, a `payloadOf(id)` reader and `feedSeqOf(id)`. Assert each payload precondition right after the step that creates it.
+The fixture builds, in order:
+1. The canonical CVE and the source's native-ID advisory, ingested with `merge.Ingest` and `kevPatch` as the existing tests do. No channel is bound to the rule. For the same-hash states, both have the same material content, so they share a hash. For the other-hash states, the canonical CVE gets a different CVSS v3 score, so its hash differs. Assert that relation.
+2. The canonical event, by `canonicalState`, with the watchlist holding only the canonical ID while it fires. Save each event's ID when it fires: `eventFor` selects by rule and CVE without a hash or ordering (`late_binding_test.go:27-35`), so it cannot tell two events of one CVE apart.
+   - `canonicalNone`: no canonical event.
+   - `canonicalOpenSameHash`: an open event at the shared hash.
+   - `canonicalResolvedSameHash`:
+     - start as `canonicalOpenSameHash`;
+     - claim its payload with `FanOutAlertEvent(ctx, org, id, false, 0)`; no channel is bound, so the claim retires it with no delivery;
+     - set the watchlist to only the native ID and evaluate the canonical ID, which resolves the canonical event.
+
+     It keeps the hash it fired at.
+   - `canonicalOpenOtherHash`: an open event at the canonical CVE's own hash.
+   - `canonicalOpenOtherHashSuppressed`: the same, with the org suspended during the fire and unsuspended after it.
+   - `canonicalResolvedOtherHash`: as `canonicalOpenOtherHash`, then claimed and resolved as above.
+3. The source event, by `sourceState`, fired by evaluating the native ID. The watchlist holds both IDs for the open-canonical states, so the canonical event stays open. It holds only the native ID for the others.
+   - `sourceOpen`: left open with its payload;
+   - `sourceResolvedLeftover`: then resolved by removing the native ID from the watchlist and evaluating it. Resolution leaves the payload, so it is left over.
+4. Before the promotion, assert each event's open state, `suppress_delivery`, payload and hash relation. Save the source's payload and `feed_seq` for the comparisons below.
+5. The promotion: `merge.Ingest(ctx, tdb.AppStore, kevPatch(cve, native), "osv")`.
+
+It returns the saved event IDs, the saved source payload and `feed_seq`, a `payloadOf(id)` reader, and `feedSeqOf(id)`.
+
+> **Verify first** (plan-review round 4 repair, not re-reviewed): the watchlist sequence and the step-4 assertions are the check. Build each fixture state once and confirm its step-4 assertions pass before writing the tests on it. If a state cannot be reached as written, stop and report: do not work around it.
 
 Task 7's tests assert stored payloads and event states only. Task 8 adds separate delivery tests on the same fixture and does not edit these.
 - `TestLateBinding_SameHashCollisionRetiresPayload`, with `canonicalOpenSameHash` and `canonicalResolvedSameHash` subtests and `sourceOpen`. After the promotion, the source event is still on the native ID, closed, with a null payload. With the resolved canonical event, one more step in three subtests:
-  - a batch evaluation while the canonical CVE matches and the org is active reopens the canonical event, which stores its new payload. A reopen needs the match at the event's own hash. So before this evaluation, re-ingest the canonical CVE with the content it fired with, and assert that `cves.material_hash` equals the event's hash. The promotion re-merges the canonical row, and an evaluation at another hash would insert a new event instead;
-  - an evaluation where it does not match leaves both payloads null;
-  - an evaluation while the org is suspended leaves both payloads null.
+  - matching, org active: set the watchlist to the canonical ID and batch-evaluate. The evaluation reopens the canonical event, which stores its new payload. A reopen needs the match at the event's own hash: assert `cves.material_hash` equals the event's hash before evaluating. If the promotion's re-merge changed it, re-ingest the canonical content it fired with first, because an evaluation at another hash would insert a new event instead;
+  - not matching: set the watchlist to no ID (or another CVE) and evaluate the canonical ID. The canonical event stays resolved, and both payloads are null;
+  - matching, org suspended: as the matching case, with the org suspended. The canonical event reopens with `suppress_delivery = true` and a null payload. The source payload is null.
 - `TestLateBinding_OpenEventAtOtherHashRetiresMovedPayload`, with `canonicalOpenOtherHash` and `canonicalOpenOtherHashSuppressed` subtests and `sourceOpen`. The source event moves to the canonical ID and its payload is null.
 - `TestLateBinding_MovedPayloadRewritesCVEID`, with `canonicalResolvedOtherHash` and `canonicalNone` subtests and `sourceOpen`. The source event moves, and its payload is kept with `cve_id` equal to the canonical ID and every other key unchanged (`JSONEq` against the original with `cve_id` replaced).
 - `TestLateBinding_ResolvedSourceLeftoverRetiredWithoutNewPosition`, with `canonicalOpenSameHash` and `sourceResolvedLeftover`. The source payload is null after the promotion, and its `feed_seq` is unchanged.
@@ -709,15 +727,16 @@ Test changes. Keep what each test protects, and never delete a test: rewrite it.
   - after unsuspend, age both events past the recovery bound (each one's `first_fired_at` and `last_fired_at`), so the second is excluded for being suppressed with no payload rather than for its age. Then run one recovery pass. The test is in package `alert_test`, which cannot use `notify_test`'s `newTestWorker`, and `resolutionFixture` does not keep its dispatcher. So build `notify.NewDispatcher(f.tdb.Store, 300)` and a worker with `notify.NewWorker` (a positive `MaxConcurrentPerOrg`), call `SetDispatcher`, then `RunRecoveryOnce`. `queuedCVEs` is exactly the first CVE.
 - Task 7's rename tests stay as they are. Only `newRenameFixture`'s `mockDispatcher` changes, to the new signature (above).
 
-New tests. Each is red first against Task 7's code, where `Fanout` still builds its payload from the CVE's current row and recovery still guesses from delivery times.
+New tests. Each is red first against Task 7's code unless marked. On that code, `Fanout` still builds its payload from the CVE's current row, and recovery still guesses from delivery times.
 - `TestRecoverFanout_ResolvedAfterScanWritesNothing` (`internal/notify`): the scan returns an owed open event. The event resolves. `RecoverFanout` for that ID writes nothing. The evaluator's `Fanout` for the same leftover payload writes it. Mutation: make `RecoverFanout` pass `false`. The test must fail.
 - Rename deliveries (`internal/alert/late_binding_test.go`), new test functions on Task 7's `newRenameFixture`.
   - The fixture runs to the end of its promotion with the recording dispatcher. Then bind a webhook channel to the rule and call `SetDispatcher(notify.NewDispatcher(tdb.Store, 0))` on the fixture's evaluator. Assert the rule has no delivery yet, then run the step under test.
-  - `TestLateBinding_RenameDeliveries_SameHashResolvedCanonical` (`canonicalResolvedSameHash`, `sourceOpen`), three subtests:
-    - a matching batch evaluation with the org active, after the same re-ingest to the event's hash as in Task 7, sends exactly one delivery, whose batch array is exactly the canonical event's new payload, read just before the dispatcher claims it through a blocking dispatcher double that delegates. The canonical payload is null afterwards;
-    - a non-matching evaluation sends nothing;
-    - an evaluation while the org is suspended sends nothing. After unsuspend, age both events past the recovery bound and run a recovery pass: it still sends nothing.
-  - `TestLateBinding_RenameDeliveries_ResolvedSourceLeftover` (`canonicalOpenSameHash`, `sourceResolvedLeftover`): `Fanout(ctx, org, sourceID)` writes nothing.
+  - `TestLateBinding_RenameDeliveries_SameHashResolvedCanonical` (`canonicalResolvedSameHash`, `sourceOpen`), three subtests on the same three steps as Task 7's:
+    - matching, org active, red first: one delivery, whose batch array is exactly the canonical event's new payload. Read the payload just before the dispatcher claims it, through a blocking dispatcher double that delegates. The canonical payload is null afterwards. That null is what fails on Task 7's code, whose `Fanout` does not claim the payload;
+    - not matching, *characterization*: no delivery;
+    - matching, org suspended, *characterization*: no delivery. After unsuspend, age both events past the recovery bound and run a recovery pass: still no delivery.
+  - `TestLateBinding_RenameDeliveries_ResolvedSourceLeftover` (`canonicalOpenSameHash`, `sourceResolvedLeftover`), red first: `Fanout(ctx, org, sourceID)` writes nothing. Task 7's `Fanout` builds and sends the CVE's current row.
+  - **Verify first** (round 4 repair, not re-reviewed): run each subtest on Task 7's code before the change, and confirm its red or characterization label holds.
 - `TestFanout_UpsertFailureReturnsErrorAndKeepsPayload` (`internal/notify`): a test-only trigger makes the delivery insert fail. `Fanout` returns a non-nil error, and the event's payload is unchanged.
 - `TestAlertRecoveryBound` (`internal/store`). Write the bound as an sqlc query, `AlertRecoveryBound :one` (`SELECT (now() - interval '5 minutes')::timestamptz`), which the store method runs in a bypass transaction.
   - The test opens one transaction on `tdb.DB()` and runs `generated.New(tx).AlertRecoveryBound` and `SELECT now()` in it. `now()` is the same within a transaction, so the bound equals exactly `now()` minus five minutes.
@@ -814,7 +833,11 @@ Change (step 2):
   - Move the cursor to the last row returned, whether its fan-out succeeded or not.
   - If the page has fewer rows than the limit, end the traversal, so the next pass starts a new one.
 
-Tests in `internal/notify/recovery_test.go`. All events are owed, aged past every bound in use, and on rules with bound channels. A fan-out fails through a test-only trigger on `notification_deliveries` that raises for one channel's ID.
+Tests in `internal/notify/recovery_test.go`.
+- All events are owed and on rules with bound channels.
+- Each event's `first_fired_at` and `last_fired_at` are set to a distinct fixed offset from one anchor, the database's `now()` read once per test. Events "in the order listed" get increasing offsets, one minute apart. Equal times would leave the order to random UUIDs, and codex saw it change between runs.
+- Events are aged past every bound in use, except where a test places them between two bounds on purpose.
+- A fan-out fails through a test-only trigger on `notification_deliveries` that raises for one channel's ID.
 - `TestRecovery_ContinuesPastFailingPage`, red.
   - Setup: page size 2. F1 and F2 fail, on rule R1's channel, and are aged to sort first. E3, on rule R2, is aged to sort last.
   - Pass 1 logs a failure for F1 and for F2.
@@ -839,11 +862,13 @@ Tests in `internal/notify/recovery_test.go`. All events are owed, aged past ever
 
   Red on Task 8: its pass 2 delivers E1. State assertions (step 3): the cursor after passes 1 and 2, and inactive after pass 3.
 - `TestRecovery_KeepsBoundForWholeTraversal`, red. The bound source returns a bound one hour before the database's `now()` on its first call, and the real bound (`store.AlertRecoveryBound`) on later calls. This uses no wall-clock timing (`dev/testing-pitfalls.md` §16).
-  - Setup: page size 1. O1 and O2 are aged two hours, before the first bound. N1, N2 and N3 are aged 30 minutes, between the two bounds.
+  - Setup: page size 1, offsets from the anchor:
+    - O1 at −121 minutes and O2 at −120 minutes, before the first bound;
+    - N1 at −32, N2 at −31 and N3 at −30 minutes, between the two bounds. This is the deliberate exception to aging past every bound.
   - Passes 1 and 2 deliver O1 and O2. Pass 3 delivers nothing.
   - Pass 4 delivers N1.
 
-  Red on Task 8: it calls the bound source on every pass, so its pass 3 delivers N1. Mutation, after step 2: read the bound on every pass. The test must fail. State assertion (step 3): the bound is unchanged across passes 1 to 3.
+  Red on Task 8: it calls the bound source on every pass, so its pass 3 delivers N1. Mutation, after step 2: read the bound on every pass. The test must fail. The bound assertions go through the page-source seam (a recording wrapper around the real page source): passes 1 to 3 pass the same bound, and pass 4 passes the real, later bound. State assertion (step 3): inactive after pass 3. The stored bound of an inactive traversal is unspecified, so do not assert it. **Verify first** (round 4 repair, not re-reviewed): confirm the page-source wrapper records the bound of every call, and that the bound-reread mutation fails the test.
 - `TestRecovery_BoundReadErrorLeavesTraversalInactive`, *characterization* in its behaviour. Task 8 also logs the error and attempts nothing.
   - Setup: one owed event, and a bound source that fails on its first call.
   - Pass 1 logs the error and delivers nothing.

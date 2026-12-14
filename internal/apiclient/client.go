@@ -1,5 +1,5 @@
 // ABOUTME: Client construction: the network constructor (URL rules, key format, private CA) and the in-process one.
-// ABOUTME: The client owns its http.Client (no redirects, no cookies) and never shows its key in any formatting.
+// ABOUTME: The client sends through its transport alone (no redirects, no cookies) and never shows its key in any formatting.
 package apiclient
 
 import (
@@ -88,7 +88,7 @@ type Client struct {
 	base      string
 	key       string
 	userAgent string
-	http      *http.Client
+	transport http.RoundTripper
 }
 
 // New builds a client that reaches a deployment over the network. It sends no
@@ -137,13 +137,10 @@ func newClient(base, key, userAgent string, transport http.RoundTripper) *Client
 		base:      base,
 		key:       key,
 		userAgent: userAgent,
-		http: &http.Client{
-			Transport: transport,
-			// A redirect is returned as it is and refused by the caller, so the
-			// key is never sent to another location.
-			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
-			// No Jar: no cookie is stored or sent.
-		},
+		// Requests go straight to the transport, with no http.Client: nothing
+		// parses or follows a redirect before the response is judged, and no
+		// cookie is stored or sent. Timeouts come from each attempt's context.
+		transport: transport,
 	}
 }
 

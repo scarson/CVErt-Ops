@@ -363,3 +363,30 @@ func TestRoundTripErrorIsTransportErrorAndNotRetried(t *testing.T) {
 		t.Fatalf("%d attempts, want 1", n)
 	}
 }
+
+func TestMalformedRedirectLocationIsJudgedLikeAnyResponse(t *testing.T) {
+	const location = "http://[::1:bad/%zz"
+	redirect := func(size int64) *apiclient.Client {
+		return inProcessClient(t, roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			resp := sizedResponse(r, http.StatusFound, "<html>moved</html>", size, nil)
+			resp.Header.Set("Location", location)
+			resp.Header.Set("X-Request-Id", "req-loc")
+			return resp, nil
+		}))
+	}
+
+	_, err := redirect(64).Whoami(exec(t))
+	var re *apiclient.RedirectError
+	if !errors.As(err, &re) {
+		t.Fatalf("ordinary body: err = %v, want *RedirectError", err)
+	}
+	if re.Status != http.StatusFound || re.RequestID != "req-loc" || re.Location != location {
+		t.Fatalf("ordinary body: RedirectError = %+v", re)
+	}
+
+	_, err = redirect(apiclient.MaxResponseBytes + 1).Whoami(exec(t))
+	var tl *apiclient.BodyTooLargeError
+	if !errors.As(err, &tl) || tl.Status != http.StatusFound || tl.RequestID != "req-loc" {
+		t.Fatalf("oversized body: err = %v, want *BodyTooLargeError for the 302", err)
+	}
+}

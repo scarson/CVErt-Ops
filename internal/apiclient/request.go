@@ -30,19 +30,29 @@ type response struct {
 	body      []byte
 }
 
-// sendRecorder is the generated client's Doer for one attempt. It notes that
-// the request was handed to the transport.
+// sendRecorder is the generated client's Doer for one attempt. It hands the
+// request to the transport itself, so the response reaches judge exactly as
+// the transport returned it, and notes that the request was handed over.
 type sendRecorder struct {
-	http *http.Client
-	sent bool
+	transport http.RoundTripper
+	sent      bool
 }
 
 func (s *sendRecorder) Do(req *http.Request) (*http.Response, error) {
 	s.sent = true
 	// The URL is the configured deployment's base (checked by New) or the
 	// in-process origin, joined with a generated operation path.
-	return s.http.Do(req) //nolint:gosec // G704: the destination is the operator-configured API base, not untrusted input
-
+	resp, err := s.transport.RoundTrip(req) //nolint:gosec // G704: the destination is the operator-configured API base, not untrusted input
+	if err != nil {
+		if resp != nil && resp.Body != nil {
+			_ = resp.Body.Close()
+		}
+		return nil, err
+	}
+	if resp.Body == nil {
+		resp.Body = http.NoBody
+	}
+	return resp, nil
 }
 
 // attemptOnce runs the execution's hook, sends one request and judges its
@@ -59,7 +69,7 @@ func (c *Client) attemptOnce(exec *Execution, op Operation, call callFunc) (resp
 			defer finished()
 		}
 	}
-	doer := &sendRecorder{http: c.http}
+	doer := &sendRecorder{transport: c.transport}
 	gc := &gen.Client{Server: c.base, Client: doer}
 	httpResp, err := call(ctx, gc, c.editRequest)
 	if err != nil {

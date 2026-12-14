@@ -36,6 +36,15 @@ const (
 // than one request may. The caller splits the request.
 const problemTypeCandidateLimit = "urn:cvert:error:candidate_limit_exceeded"
 
+// problemTypeCheckBusy marks a 503 for a version check that found every check
+// slot in use; nothing was read. The caller retries after the Retry-After header.
+const problemTypeCheckBusy = "urn:cvert:error:check_busy"
+
+// problemTypeCheckTimeLimit marks a 503 for a version check that did not finish
+// within its time limit, or whose request was cancelled; nothing was answered.
+// The caller retries, or splits the items over several requests.
+const problemTypeCheckTimeLimit = "urn:cvert:error:check_time_limit"
+
 // CheckRequest is the version check request body.
 type CheckRequest struct {
 	Items         []CheckItem `json:"items" minItems:"1" maxItems:"500" doc:"The components to check, answered in this order. An item that cannot be read is answered with status invalid; the others are still answered."`
@@ -242,7 +251,7 @@ func (srv *Server) checkComponentsHandler(w http.ResponseWriter, r *http.Request
 	results, err := srv.runCheck(ctx, orgID, items, keys, epssThreshold)
 	if errors.Is(err, errCheckSlotsBusy) {
 		w.Header().Set("Retry-After", "1")
-		writeProblem(w, http.StatusServiceUnavailable, "all version check slots are in use; retry shortly")
+		writeProblemTyped(w, http.StatusServiceUnavailable, problemTypeCheckBusy, "all version check slots are in use; retry shortly")
 		return
 	}
 	if err != nil {
@@ -300,9 +309,9 @@ func writeCheckFailure(w http.ResponseWriter, r *http.Request, ctx context.Conte
 	switch {
 	case errors.Is(err, store.ErrCandidateLimit):
 		writeProblemTyped(w, http.StatusUnprocessableEntity, problemTypeCandidateLimit,
-			"the request reads more candidate rows than one request may; split the items over several requests")
+			"the request reads more candidate rows, or more bytes of row data, than one request may; split the items over several requests")
 	case ctx.Err() != nil, pgErrCode(err) == store.SQLStateQueryCanceled:
-		writeProblem(w, http.StatusServiceUnavailable,
+		writeProblemTyped(w, http.StatusServiceUnavailable, problemTypeCheckTimeLimit,
 			"the version check took too long or the request was cancelled, so nothing was answered; retry, or split the items over several requests")
 	default:
 		slog.ErrorContext(r.Context(), "version check", "error", err)

@@ -1756,9 +1756,15 @@ func registerCheckSpecOps(api huma.API) {
 			"with status invalid, and the others are still answered. Only not_affected clears a version: it means the " +
 			"version is not in any analysed or CNA-named advisory held. unresolved means no advisory was established as " +
 			"affected and the data leaves some unresolved; cannot_evaluate means the check could not be completed for " +
-			"the item; no_advisory_found means no matching advisory was found, not that the component is safe. Answers 422 with problem type urn:cvert:error:candidate_limit_exceeded when the request " +
-			"reads more candidate rows than one request may (split the request), and 503 when no check slot is " +
-			"free (with Retry-After) or the check did not finish within 30 seconds. Item values are not stored or logged.",
+			"the item; no_advisory_found means no matching advisory was found, not that the component is safe. " +
+			"A request that fails is answered with nothing partial. Three failure conditions carry a machine-readable " +
+			"problem type; other validation and operational failures (such as 400, 413, a 422 for an empty or " +
+			"oversized items list, and 500) have no type. The three are: " +
+			"422 urn:cvert:error:candidate_limit_exceeded when the request reads more candidate rows, or more bytes of " +
+			"row data, than one request may (split the items over several requests); 503 urn:cvert:error:check_busy " +
+			"when every check slot is in use, with a Retry-After header (retry after that many seconds); and 503 " +
+			"urn:cvert:error:check_time_limit when the check did not finish within its time limit, at most 30 seconds " +
+			"(retry, or split the items over several requests). Item values are not stored or logged.",
 		Tags: []string{"Version Check"},
 	}, noopHandler[struct {
 		OrgID string `path:"org_id" format:"uuid"`
@@ -2150,9 +2156,11 @@ func registerWhoamiSpecOps(api huma.API) {
 		Summary:       "Describe the calling credential",
 		DefaultStatus: http.StatusOK,
 		Description: "For an API key: the key's ID, name, role and expiry, and its org with the role the key acts with, " +
-			"the org's tier and its rate limit. A key's request counts against its org's rate limit. For a browser " +
+			"the org's tier and its rate limit. A key's request counts against its org's rate limit, and one over it " +
+			"answers 429 with problem type urn:cvert:error:rate_limited and Retry-After. For a browser " +
 			"session: the user and each org where the membership is active, with whether a site admin has suspended " +
-			"it. Answers 403 for a key whose creator is no longer an active member of the key's org, and 403 with " +
+			"it. For both, the server's build version, for diagnostics. Answers 403 for a key whose creator is no " +
+			"longer an active member of the key's org, and 403 with " +
 			"problem type urn:cvert:error:org_suspended for a key of a suspended org.",
 		Tags: []string{"Auth"},
 	}, noopHandler[struct{}, struct {

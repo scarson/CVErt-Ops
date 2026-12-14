@@ -66,12 +66,9 @@ jobs:
       - name: Build frontend (required for embed.go)
         run: cd web && npm ci && npm run build-only
 
-      - name: vet
-        # vet runs once per shard but is fast; avoids a separate job
-        run: go vet ./internal/api/...
-
+      # go vet for this package runs in Test: Other (go vet ./...).
       - name: test
-        run: go test -race -count=1 -timeout=1800s -run '${{ matrix.run-filter }}' ./internal/api/...
+        run: go test -race -count=1 -timeout=10m -run '${{ matrix.run-filter }}' ./internal/api/...
         env:
           TESTCONTAINERS_RYUK_DISABLED: "true"
 
@@ -95,11 +92,9 @@ jobs:
           go-version-file: go.mod
           cache: true
 
-      - name: vet
-        run: go vet ./internal/store/...
-
+      # go vet for this package runs in Test: Other (go vet ./...).
       - name: test
-        run: go test -race -count=1 -timeout=1800s -run '${{ matrix.run-filter }}' ./internal/store/...
+        run: go test -race -count=1 -timeout=10m -run '${{ matrix.run-filter }}' ./internal/store/...
         env:
           TESTCONTAINERS_RYUK_DISABLED: "true"
 
@@ -125,6 +120,9 @@ jobs:
         run: cd web && npm ci && npm run build-only
 
       - name: vet
+        # The one standalone vet of every package, api and store included:
+        # their test jobs have no standalone vet step (go test runs only its
+        # restricted vet checks there).
         run: go vet ./...
 
       - name: test
@@ -133,7 +131,7 @@ jobs:
         # Ryuk disabled in CI — runners are ephemeral, no orphan risk.
         run: |
           packages=$(go list ./... | grep -v '/internal/api$\|/internal/store$')
-          go test -race -count=1 -timeout=900s $packages
+          go test -race -count=1 -timeout=10m $packages
         env:
           TESTCONTAINERS_RYUK_DISABLED: "true"
 
@@ -159,7 +157,7 @@ jobs:
         run: cd web && npm ci && npm run build-only
 
       - name: Install govulncheck
-        run: go install golang.org/x/vuln/cmd/govulncheck@latest
+        run: go install golang.org/x/vuln/cmd/govulncheck@v1.11.0
 
       - name: govulncheck
         run: govulncheck ./...

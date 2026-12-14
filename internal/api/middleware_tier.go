@@ -6,6 +6,8 @@ import (
 	"context"
 	"log/slog"
 	"net/http"
+	"strconv"
+	"time"
 
 	"github.com/google/uuid"
 	"golang.org/x/time/rate"
@@ -93,13 +95,33 @@ func orgRateLimitFromPerMinute(perMinute int) orgRateLimit {
 	return orgRateLimit{perMinute: perMinute, burst: max(perMinute/6, 1)}
 }
 
+// problemTypeRateLimited marks a 429 for a request over its org's API rate limit. The
+// budget is shared by every API key and session acting in the org. The caller waits
+// the Retry-After seconds, when the bucket holds a token again, before sending more.
+const problemTypeRateLimited = "urn:cvert:error:rate_limited"
+
+// retryAfterUnbounded is the Retry-After sent when the org's bucket never refills (a
+// tier override set its rate to zero or less), so no wait would make a request allowed.
+const retryAfterUnbounded = 60
+
 // allowOrgRequest spends one request from the org's bucket. When the bucket is
-// empty it writes a 429 and returns false.
+// empty it writes a 429 whose Retry-After is the seconds until it holds a token,
+// and returns false.
 func (srv *Server) allowOrgRequest(w http.ResponseWriter, orgID uuid.UUID, limit orgRateLimit) bool {
-	if srv.orgRL.Allow(orgID, rate.Limit(float64(limit.perMinute)/60.0), limit.burst) {
+	allowed, wait := srv.orgRL.Allow(orgID, rate.Limit(float64(limit.perMinute)/60.0), limit.burst)
+	if allowed {
 		return true
 	}
-	w.Header().Set("Retry-After", "60")
-	writeProblem(w, http.StatusTooManyRequests, "rate limit exceeded")
+	w.Header().Set("Retry-After", strconv.Itoa(retryAfterSeconds(wait)))
+	writeProblemTyped(w, http.StatusTooManyRequests, problemTypeRateLimited, "rate limit exceeded")
 	return false
+}
+
+// retryAfterSeconds rounds wait up to whole seconds, and at least 1, for Retry-After.
+// rate.InfDuration, a bucket that never refills, gives retryAfterUnbounded.
+func retryAfterSeconds(wait time.Duration) int {
+	if wait == rate.InfDuration {
+		return retryAfterUnbounded
+	}
+	return max(int((wait+time.Second-1)/time.Second), 1)
 }

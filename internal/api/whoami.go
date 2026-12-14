@@ -1,5 +1,5 @@
 // ABOUTME: GET /api/v1/whoami describes the calling credential: for an API key, the key, its org,
-// ABOUTME: the role it acts with, the org's tier and rate limit; for a session, each org the user is active in.
+// ABOUTME: the role it acts with, the org's tier and rate limit; for a session, each org the user is active in; for both, the server's build version.
 package api
 
 import (
@@ -18,6 +18,12 @@ type callerIdentity struct {
 	APIKey    *callerAPIKey `json:"api_key,omitempty" doc:"The calling key. Present only when principal is api_key."`
 	Org       *callerOrg    `json:"org,omitempty" doc:"The org the key belongs to; a key can reach no other org. Present only when principal is api_key."`
 	Orgs      []callerOrg   `json:"orgs,omitempty" doc:"Each org where the user's membership is active, by name. Present only when principal is session."`
+	Server    callerServer  `json:"server" doc:"The server that answered. Present for both principals."`
+}
+
+// callerServer describes the server that answered the request.
+type callerServer struct {
+	Version string `json:"version" doc:"The server build's version string; dev for a build that sets none. For diagnostics only: a client must not use it to decide whether an operation is supported."`
 }
 
 // callerAPIKey is the calling key's metadata. It never includes the key or its hash.
@@ -37,7 +43,7 @@ type callerOrg struct {
 	Role      string          `json:"role" enum:"viewer,member,admin,owner" doc:"The role requests act with in this org."`
 	Tier      string          `json:"tier" doc:"The org's subscription tier."`
 	Suspended bool            `json:"suspended" doc:"True when a site admin has suspended the org. Requests in a suspended org get 403 with problem type urn:cvert:error:org_suspended."`
-	RateLimit callerRateLimit `json:"rate_limit" doc:"The API rate limit that applies to requests in this org."`
+	RateLimit callerRateLimit `json:"rate_limit" doc:"The API rate limit that applies to requests in this org. A request to a route under the org API rate limit, and a key's whoami call, makes an initial check that spends one request from the bucket; push ingest spends one more for each patch after the first. When the initial check finds the bucket empty, it answers 429 with problem type urn:cvert:error:rate_limited and a Retry-After header: the whole seconds until the bucket holds a request again, or 60 when the org's rate is zero or less, since its bucket never refills."`
 }
 
 // callerRateLimit is a token bucket: it refills at requests_per_minute and holds at most burst.
@@ -103,6 +109,7 @@ func (srv *Server) whoamiForAPIKey(w http.ResponseWriter, r *http.Request, userI
 		UserID:    userID.String(),
 		APIKey:    apiKey,
 		Org:       org,
+		Server:    callerServer{Version: srv.serverVersion()},
 	})
 }
 
@@ -130,7 +137,16 @@ func (srv *Server) whoamiForSession(w http.ResponseWriter, r *http.Request, user
 		Principal: "session",
 		UserID:    userID.String(),
 		Orgs:      orgs,
+		Server:    callerServer{Version: srv.serverVersion()},
 	})
+}
+
+// serverVersion returns the build version the server was given, or dev when it was given none.
+func (srv *Server) serverVersion() string {
+	if srv.versionInfo.Version == "" {
+		return "dev"
+	}
+	return srv.versionInfo.Version
 }
 
 // describeOrg returns the org as userID acts in it, with the role capped to keyRole

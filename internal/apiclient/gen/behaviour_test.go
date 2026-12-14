@@ -87,7 +87,7 @@ const checkFixture = `{
 }`
 
 const (
-	listFixture     = `{"items":[],"next_cursor":null}`
+	listFixture     = `{"items":[]}`
 	replacedFixture = `{"added":1,"removed":0,"unchanged":0}`
 	validFixture    = `{"valid":true,"errors":[],"warnings":[],"has_epss_condition":false,"is_epss_only":false}`
 )
@@ -453,7 +453,10 @@ func TestEmptyNoContentResponse(t *testing.T) {
 // float64, so it arrives changed. This is why the wrapper sends rules through
 // the WithBody form.
 func TestRuleConditionsKeepLargeIntegersThroughRawBody(t *testing.T) {
-	const big = "9007199254740993"
+	const (
+		big     = "9007199254740993"
+		rounded = "9007199254740992"
+	)
 	rule := `{"logic":"and","conditions":[{"field":"cvss_v3_score","operator":"gt","value":` + big + `}],"watchlist_ids":[]}`
 
 	t.Run("raw body", func(t *testing.T) {
@@ -465,8 +468,8 @@ func TestRuleConditionsKeepLargeIntegersThroughRawBody(t *testing.T) {
 		if req.Method != http.MethodPost || req.Path != "/api/v1/orgs/"+testOrgID.String()+"/alert-rules/validate" {
 			t.Errorf("request = %s %s, want POST .../alert-rules/validate", req.Method, req.Path)
 		}
-		if !bytes.Contains(req.Body, []byte(":"+big+"}")) {
-			t.Errorf("request body = %s, want the integer %s unchanged", req.Body, big)
+		if string(req.Body) != rule {
+			t.Errorf("request body = %s, want the supplied bytes unchanged: %s", req.Body, rule)
 		}
 	})
 
@@ -479,8 +482,19 @@ func TestRuleConditionsKeepLargeIntegersThroughRawBody(t *testing.T) {
 		srv.send(t, "ValidateAlertRule", func(c *gen.Client) (*http.Response, error) {
 			return c.ValidateAlertRule(t.Context(), testOrgID, typed)
 		})
-		if body := srv.only(t).Body; bytes.Contains(body, []byte(big)) {
-			t.Errorf("typed request body = %s kept %s; the typed form was expected to lose it", body, big)
+		body := srv.only(t).Body
+		dec := json.NewDecoder(bytes.NewReader(body))
+		dec.UseNumber()
+		var sent struct {
+			Conditions []struct {
+				Value json.Number `json:"value"`
+			} `json:"conditions"`
+		}
+		if err := dec.Decode(&sent); err != nil {
+			t.Fatalf("decode typed request body: %v\nbody: %s", err, body)
+		}
+		if len(sent.Conditions) != 1 || sent.Conditions[0].Value != rounded {
+			t.Errorf("typed request body = %s, want one condition whose value is %s, the float64 rounding of %s", body, rounded, big)
 		}
 	})
 }

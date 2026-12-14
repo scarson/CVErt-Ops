@@ -454,8 +454,8 @@ func (s *fallbackStore) RecordSuspendedOrgAlertEvents(ctx context.Context, orgID
 	return written, suspended, err
 }
 
-func (s *fallbackStore) RecordAlertEvent(ctx context.Context, orgID, ruleID uuid.UUID, cveID, materialHash string) (uuid.UUID, bool, error) {
-	id, suppressed, err := s.AlertRuleStore.RecordAlertEvent(ctx, orgID, ruleID, cveID, materialHash)
+func (s *fallbackStore) RecordAlertEvent(ctx context.Context, orgID, ruleID uuid.UUID, cveID, materialHash string, payload json.RawMessage) (uuid.UUID, bool, error) {
+	id, suppressed, err := s.AlertRuleStore.RecordAlertEvent(ctx, orgID, ruleID, cveID, materialHash, payload)
 	if err != nil || id == uuid.Nil {
 		return id, suppressed, err
 	}

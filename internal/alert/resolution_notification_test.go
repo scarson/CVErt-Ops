@@ -568,7 +568,7 @@ func TestResolutionNotification_CVEWithTwoOpenEventsResolvesOnce(t *testing.T) {
 
 	f.ingestScore(t, ctx, cveID, 4.3)
 	st := &reopenAfterResolveStore{AlertRuleStore: f.tdb.Store, reopen: func() {
-		if id, _, err := f.tdb.RecordAlertEvent(ctx, f.orgID, rule.ID, cveID, reopenedHash); err != nil || id == uuid.Nil {
+		if id, _, err := f.tdb.RecordAlertEvent(ctx, f.orgID, rule.ID, cveID, reopenedHash, nil); err != nil || id == uuid.Nil {
 			t.Errorf("reopen: id %v, err %v; want the event reopened", id, err)
 		}
 	}}

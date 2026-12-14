@@ -14,6 +14,7 @@ import (
 	sq "github.com/Masterminds/squirrel"
 	"github.com/google/uuid"
 	"github.com/lib/pq"
+	"github.com/sqlc-dev/pqtype"
 
 	"github.com/scarson/cvert-ops/internal/alert/dsl"
 	"github.com/scarson/cvert-ops/internal/dbutil"
@@ -127,7 +128,7 @@ type AlertRuleStore interface {
 	ListAlertRules(ctx context.Context, orgID uuid.UUID, status *string, afterTime *time.Time, afterID *uuid.UUID, limit int) ([]AlertRuleRow, error)
 	InsertAlertRuleRun(ctx context.Context, ruleID, orgID uuid.UUID, path string) (*generated.AlertRuleRun, error)
 	UpdateAlertRuleRun(ctx context.Context, id uuid.UUID, status string, candidatesEvaluated, matchesFound int32, errorMsg *string) error
-	RecordAlertEvent(ctx context.Context, orgID, ruleID uuid.UUID, cveID, materialHash string) (uuid.UUID, bool, error)
+	RecordAlertEvent(ctx context.Context, orgID, ruleID uuid.UUID, cveID, materialHash string, payload json.RawMessage) (uuid.UUID, bool, error)
 	RecordActivationAlertEvents(ctx context.Context, orgID, ruleID uuid.UUID, matches []AlertEventMatch) (int64, error)
 	RecordSuspendedOrgAlertEvents(ctx context.Context, orgID, ruleID uuid.UUID, matches []AlertEventMatch) (int64, bool, error)
 	GetUnresolvedAlertEventCVEs(ctx context.Context, ruleID, orgID uuid.UUID) ([]string, error)
@@ -357,6 +358,11 @@ func (s *Store) UpdateAlertRuleRun(ctx context.Context, id uuid.UUID, status str
 // fire decides whether to notify. The caller fans out only an ID returned with suppressed
 // false.
 //
+// payload is the fire's delivery payload. An inserted or reopened event with delivery
+// enabled stores it in fanout_payload for its fan-out to claim; a reopen replaces any
+// earlier payload. A suppressed fire stores null, whatever payload was passed: the
+// table's CHECK refuses a payload on a suppressed event.
+//
 // The suspension is read in this transaction, after the feed lock, with a share lock on
 // the org row. A suspend or unsuspend updates that row, so it waits for this transaction
 // to commit, and this transaction waits for an uncommitted one and reads its result: the
@@ -371,7 +377,7 @@ func (s *Store) UpdateAlertRuleRun(ctx context.Context, id uuid.UUID, status str
 // commits, so recording the fire does not ensure its delivery: the evaluator logs a
 // fan-out failure and continues.
 // Worker path: uses bypass_rls since this is called from the alert evaluator.
-func (s *Store) RecordAlertEvent(ctx context.Context, orgID, ruleID uuid.UUID, cveID, materialHash string) (id uuid.UUID, suppressed bool, err error) {
+func (s *Store) RecordAlertEvent(ctx context.Context, orgID, ruleID uuid.UUID, cveID, materialHash string, payload json.RawMessage) (id uuid.UUID, suppressed bool, err error) {
 	err = s.withBypassTx(ctx, func(q *generated.Queries) error {
 		// Locks are taken in the order feed lock, org row, event row: every writer of feed
 		// positions takes them in this order, so none can hold a later one while waiting
@@ -383,12 +389,17 @@ func (s *Store) RecordAlertEvent(ctx context.Context, orgID, ruleID uuid.UUID, c
 		if suppressed, err = q.GetOrgSuspendedForShare(ctx, orgID); err != nil {
 			return fmt.Errorf("check org suspended: %w", err)
 		}
+		var stored pqtype.NullRawMessage
+		if !suppressed && payload != nil {
+			stored = pqtype.NullRawMessage{RawMessage: payload, Valid: true}
+		}
 		id, err = q.RecordAlertEvent(ctx, generated.RecordAlertEventParams{
 			OrgID:            orgID,
 			RuleID:           ruleID,
 			CveID:            cveID,
 			MaterialHash:     materialHash,
 			SuppressDelivery: suppressed,
+			FanoutPayload:    stored,
 		})
 		if errors.Is(err, sql.ErrNoRows) {
 			// The event is open: the conflict's WHERE excluded it from the update.

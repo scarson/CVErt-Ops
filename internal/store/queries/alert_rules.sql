@@ -94,17 +94,22 @@ SELECT pg_advisory_xact_lock(1178944836, hashtext(sqlc.arg(org_id)::uuid::text))
 -- inserted or reopened event takes it, so a feed poller sees the fire. A new event's
 -- first_fired_at and last_fired_at are this statement's start, as a reopen's
 -- last_fired_at is: the statement runs after its transaction holds the feed lock, so
--- lock waits cannot give a fire written after another an earlier time. The caller holds
--- the org's feed lock (LockAlertEventFeed), taken before this statement locks the row.
+-- lock waits cannot give a fire written after another an earlier time. An inserted or
+-- reopened event stores fanout_payload, the fire's delivery payload for its fan-out, or
+-- null for a suppressed fire. A reopen replaces any earlier payload, including one left
+-- over on the resolved event. The caller holds the org's feed lock (LockAlertEventFeed),
+-- taken before this statement locks the row.
 INSERT INTO alert_events (org_id, rule_id, cve_id, material_hash, last_match_state, suppress_delivery, feed_seq,
-                          first_fired_at, last_fired_at)
-VALUES ($1, $2, $3, $4, true, $5, nextval('alert_event_feed_seq'), statement_timestamp(), statement_timestamp())
+                          first_fired_at, last_fired_at, fanout_payload)
+VALUES ($1, $2, $3, $4, true, $5, nextval('alert_event_feed_seq'), statement_timestamp(), statement_timestamp(),
+        sqlc.narg(fanout_payload)::jsonb)
 ON CONFLICT (org_id, rule_id, cve_id, material_hash) DO UPDATE
 SET last_match_state  = true,
     suppress_delivery = EXCLUDED.suppress_delivery,
     last_fired_at     = statement_timestamp(),
     times_fired       = alert_events.times_fired + 1,
-    feed_seq          = EXCLUDED.feed_seq
+    feed_seq          = EXCLUDED.feed_seq,
+    fanout_payload    = EXCLUDED.fanout_payload
 WHERE alert_events.last_match_state = false
 RETURNING id;
 
@@ -120,7 +125,9 @@ RETURNING id;
 -- locks in a fixed order. A CVE no longer in cves is skipped: a late-binding merge can
 -- rename a CVE after the candidate query returned it, and an event under the old ID could
 -- never resolve. A new event's first_fired_at and last_fired_at are this statement's
--- start, as in RecordAlertEvent. The caller holds the org's feed lock
+-- start, as in RecordAlertEvent. A page fire is suppressed, so it stores no fan-out
+-- payload: a new event's fanout_payload is null, and a reopen replaces any payload left
+-- over on the resolved event with null. The caller holds the org's feed lock
 -- (LockAlertEventFeed), taken before this statement locks rows.
 INSERT INTO alert_events (org_id, rule_id, cve_id, material_hash, last_match_state, suppress_delivery, feed_seq,
                           first_fired_at, last_fired_at)
@@ -138,7 +145,8 @@ SET last_match_state  = true,
     suppress_delivery = true,
     last_fired_at     = statement_timestamp(),
     times_fired       = alert_events.times_fired + 1,
-    feed_seq          = EXCLUDED.feed_seq
+    feed_seq          = EXCLUDED.feed_seq,
+    fanout_payload    = NULL
 WHERE alert_events.last_match_state = false;
 
 -- name: GetUnresolvedAlertEventCVEs :many

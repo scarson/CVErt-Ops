@@ -680,7 +680,7 @@ func (e *Evaluator) recordMatches(ctx context.Context, ruleID, orgID uuid.UUID, 
 		// Inserts a new event or reopens a resolved one; uuid.Nil means the event is
 		// already open, so the rule does not fire again. suppressed means the org was
 		// suspended when the fire was recorded, so it is not delivered.
-		eventID, suppressed, err := e.rules.RecordAlertEvent(ctx, orgID, ruleID, m.CVEID, m.MaterialHash)
+		eventID, suppressed, err := e.rules.RecordAlertEvent(ctx, orgID, ruleID, m.CVEID, m.MaterialHash, nil)
 		if err != nil {
 			return fmt.Errorf("record alert event %s: %w", m.CVEID, err)
 		}

@@ -31,7 +31,7 @@ Wrong content:
 
 ## Guarantee
 
-One committed enqueue per delivered fire and bound channel: each fire of an event with delivery enabled is added to each channel's debounce batch exactly once, or is retired without delivery for a reason listed below. Outbound sending stays at-least-once, as PLAN.md §11.2 says: a process that stops after a receiver accepts a message and before `CompleteDelivery` commits sends it again after stuck-delivery recovery. Each channel's delivery is still an independent job with its own attempts and failures.
+At most one committed enqueue per fire and bound channel: each fire of an event with delivery enabled is added to each channel's debounce batch at most once. It is added exactly once if its own fan-out commits, or, while its event stays open, if recovery claims it; it is retired without delivery for a reason listed below (superseded, rule inactive or unbound, rename collision, replaced by a reopen's payload), and recovery stops trying once the event resolves (see the payload states below). Outbound sending stays at-least-once, as PLAN.md §11.2 says: a process that stops after a receiver accepts a message and before `CompleteDelivery` commits sends it again after stuck-delivery recovery. Each channel's delivery is still an independent job with its own attempts and failures.
 
 ## Design
 
@@ -39,7 +39,15 @@ Store each fire's delivery payload on the event until it is fanned out. The fan-
 
 ### Schema (one migration)
 
-- `alert_events.fanout_payload jsonb NULL`. Not null means the event's latest fire has delivery enabled and its fan-out is still owed; the value is that fire's delivery snapshot (the JSON the dispatcher sends today). It is set to null when the fan-out is committed or retired, so the payload is stored only while it is owed.
+- `alert_events.fanout_payload jsonb NULL`: the delivery snapshot (the JSON the dispatcher sends today) of the event's latest fire with delivery enabled, until a fan-out claims it or it is retired. It is set to null when claimed or retired, and replaced by a reopen's payload. Its meaning depends on the event's state:
+
+  | Event | `fanout_payload` | Meaning |
+  |---|---|---|
+  | open | not null | owed: the fire's own fan-out and recovery can claim it |
+  | resolved | not null | left over: only a fan-out already called for that fire (the evaluator's, after the event's commit) can claim it; recovery does not, and retention deletes it with the event |
+  | either | null | nothing to claim |
+
+  Resolution therefore ends the recovery guarantee for a fire whose own fan-out did not commit (it stopped, rolled back, or found the org suspended), as on `dev`, where recovery also skips resolved events.
 - `CHECK (fanout_payload IS NULL OR NOT suppress_delivery)`, named, added `NOT VALID` and then validated.
 - Partial index `alert_events_fanout_pending_idx ON alert_events (last_fired_at, id) WHERE fanout_payload IS NOT NULL AND last_match_state`, created and dropped `CONCURRENTLY` in a no-transaction migration, as `000062` does. It holds only the owed fan-outs of open events, which are what recovery scans (see Resolution and Recovery).
 - Each statement can be run again after a partial failure, since the runner applies them one at a time: `ADD COLUMN IF NOT EXISTS`; the constraint is dropped if it exists and added again; an index left invalid by a failed concurrent build is dropped (`DROP INDEX CONCURRENTLY IF EXISTS`) before `CREATE INDEX CONCURRENTLY IF NOT EXISTS`.
@@ -56,7 +64,7 @@ The evaluator's event writers (`RecordAlertEvent`, the page writers, `ResolveAle
 | `RecordActivationAlertEvents`, `RecordSuspendedOrgAlertEvents` (the page upsert) | null | stale owed payloads set to null (superseded), for each row inserted or reopened |
 | `ResolveAlertEvent` | unchanged | unchanged |
 | Merge rename (`internal/merge/pipeline.go`), moved events | `cve_id` inside the payload rewritten to the new ID, or null if the new ID already has an open event for the same org and rule | unchanged |
-| Merge rename, events closed on the old ID | null (retired) | unchanged |
+| Merge rename, events left on the old ID by a same-hash collision (closed if open; already resolved ones too) | null (retired); only events that change from open to resolved get a new `feed_seq` | unchanged |
 
 **Which payloads a fire supersedes.** Only a fire at the CVE's current `material_hash` (`COALESCE(cves.material_hash, '')`, the form the candidate query uses, read in the same statement) retires anything, and it retires owed payloads on the other events of the same org, rule and CVE whose hash is not the current one. Write order alone is not version order: an evaluator that read the CVE before a change can write its event after an evaluator that read it after the change. A stale fire (its hash no longer current) therefore retires nothing, and no fire retires an owed payload at the current hash. Requiring the firing row to be current matters when a third version is current: with an owed payload at B, the CVE back at an earlier hash C whose event is still open (so recording C fires nothing), and a delayed evaluator recording a stale fire at A, the payload at B survives (codex reproduced the loss without this condition on PostgreSQL 18). When neither the fire nor the owed event is at the current hash, the owed payload stays and is sent; this errs toward a possibly outdated alert over a lost one. A CVE that changes from A to B and fires at B retires the owed payload at A, including when the fire at B is suppressed during a suspension, which is the case #305 guards. This replaces the newer-fire predicate (`last_fired_at` comparison) that #305 added to recovery, so supersession no longer depends on fire times, which can tie or be inverted by a clock step. A CVE that returns to an earlier hash A fires through a reopen in `RecordAlertEvent` or not at all, and retires an owed payload at B in the first case. In the second, the event at A is still open and the payload at B stays owed and is sent, as on `dev`.
 
@@ -100,7 +108,7 @@ This does not depend on the evaluator's dispatcher, which tests leave nil: an ev
 
 ### Fan-out claims the payload
 
-`Dispatcher.Fanout(ctx, orgID, eventID)` calls one store method, `FanOutAlertEvent(ctx, orgID, eventID, debounceSeconds)`, which runs in one bypass transaction:
+`Dispatcher.Fanout(ctx, orgID, eventID)` (called by the evaluator right after the fire commits) and `Dispatcher.RecoverFanout(ctx, orgID, eventID)` (called by recovery) call one store method, `FanOutAlertEvent(ctx, orgID, eventID, onlyIfOpen, debounceSeconds)`, which runs in one bypass transaction. Recovery passes `onlyIfOpen = true`, so its claim also requires `last_match_state`: an event that resolves between recovery's scan and its claim is not sent (codex reproduced the late send without this on PostgreSQL 18). The evaluator's own fan-out passes `false`, so a stale resolve committed between the fire and its fan-out does not stop it.
 
 1. Claim: lock the event row and set `fanout_payload` to null, returning the old payload and `rule_id`, only if the payload is not null and the org is not suspended. No row means there is nothing to do: the fan-out was committed or retired by someone else, or the org is suspended (the payload stays for after unsuspend). Return without writing. A suspension that commits after the claim does not undo it: the deliveries written are held by the delivery worker's claim until unsuspend, as #305 specifies for deliveries queued before a suspension.
 2. List the recipients in one statement: the rule's bound, not-deleted channels, ordered by channel ID, joined to the rule and returning nothing if the rule is deleted or its status is `draft` or `disabled` (the statuses the channel-delete pre-flight treats as inactive, PLAN.md §11.3). One statement reads the rule's state and its bindings from one snapshot.
@@ -109,7 +117,7 @@ This does not depend on the evaluator's dispatcher, which tests leave nil: an ev
 
 Recipients are the channels bound when the fan-out runs, as today; for a recovered event that is when recovery runs. Rule state and bindings are read without locks, as of the recipient statement's snapshot: a change committed before that statement starts applies to this fan-out, and one committed after it applies from the next fan-out on.
 
-If any upsert fails, the transaction rolls back and the payload stays for recovery: no channel's delivery is lost (case 5), at the cost of all channels waiting for recovery. `Fanout` returns the error; the evaluator logs it and goes on, as now.
+If any upsert fails, the transaction rolls back and the payload stays for recovery: while the event stays open, no channel's delivery is lost (case 5), at the cost of all channels waiting for recovery; if it resolves first, the payload is left over and not sent (see the payload states). `Fanout` returns the error; the evaluator logs it and goes on, as now.
 
 Locks: the claim locks one event row, then the debounce batch rows of the rule's channels in channel-ID order. Two fan-outs on the same rule therefore take the batch rows in the same order. Event writers take the feed advisory lock and then event rows, and never batch rows; the delivery worker takes batch rows with `SKIP LOCKED` and never event rows. No wait cycle is possible.
 
@@ -129,9 +137,9 @@ ORDER BY ae.last_fired_at, ae.id
 LIMIT $n
 ```
 
-The worker keeps the traversal in memory. A traversal starts with the cursor before every row and the bound at the database's `now()` minus 5 minutes, read when it starts. Each pass returns the next page, the worker calls `Fanout` for each ID, and the cursor moves to the last row returned, whether its fan-out succeeded or not. A pass that returns fewer rows than the limit ends the traversal, and the next pass starts a new one. Events that keep failing therefore cannot hold the head of the scan, and events that fire during a traversal, or an org unsuspended behind the cursor, are scanned by the next traversal. Each process traverses on its own; the claim makes that safe.
+The worker keeps the traversal in memory. A traversal starts with the cursor before every row and the bound at the database's `now()` minus 5 minutes, read when it starts. Each pass returns the next page, the worker calls `RecoverFanout` for each ID, and the cursor moves to the last row returned, whether its fan-out succeeded or not. A pass that returns fewer rows than the limit ends the traversal, and the next pass starts a new one. Events that keep failing therefore cannot hold the head of the scan, and events that fire during a traversal, or an org unsuspended behind the cursor, are scanned by the next traversal. Each process traverses on its own; the claim makes that safe.
 
-`Fanout` re-checks in its claim everything that decides whether to send, so a row that changed after the scan is skipped or retired correctly.
+`RecoverFanout`'s claim re-checks everything that decides whether recovery sends (payload owed, event open, org not suspended), so a row that changed after the scan is skipped. If the event resolved and reopened in between, the claim takes the reopening fire's payload, which is then sent once, by whichever of recovery and that fire's own fan-out claims first.
 
 Deliveries are not part of the condition, so batch appends (case 1), retention of deliveries (case 2) and other deliveries on the rule (case 4) have no effect. The payload is the fired version (case 6), including `description_primary` and the EPSS score at fire time, whether or not the evaluator ever runs on a later change.
 
@@ -162,6 +170,10 @@ Store:
 - A stale resolve does not lose a fire's alert: evaluator A reads the candidates (the CVE does not match) and pauses (a test double blocks after the candidate read); the CVE changes and evaluator B records a matching fire with its payload, holding its fan-out (a test double blocks `Dispatcher.Fanout`); A resumes and resolves B's event (the pre-existing race); B's fan-out then runs and enqueues B's alert with its stored payload, as on `dev`.
 - `FanOutAlertEvent`: writes one delivery per channel with the stored payload and nulls it; a second call writes nothing; a suspended org's call writes nothing and keeps the payload; a deleted, draft or disabled rule retires it with no delivery; no bound channel retires it; a failed upsert rolls back every channel and keeps the payload.
 - Two `FanOutAlertEvent` calls for the same event at the same time: one writes, the other writes nothing; when the first rolls back while the second waits, the second writes.
+- Recovery after a resolve: recovery's scan returns an owed open event; the event resolves; `RecoverFanout` for that ID writes nothing (its claim requires an open event). The evaluator's `Fanout` for a resolved event's leftover payload still writes it.
+- Claim against reopen, both lock orders, with distinguishable payloads and per-entry batch assertions: the claim locks first (the old payload is enqueued, the reopen stores its own, which is enqueued once later); the reopen locks first (the waiting claim takes the reopening fire's payload and the later claim finds nothing). A suppressed reopen while a claim waits leaves the claim nothing to send. A resolved event's leftover payload superseded by a newer fire before its delayed fan-out runs: the delayed fan-out writes nothing.
+- Suspension, then resolution, then unsuspension: the first fire's own fan-out finds the org suspended and leaves the payload; the event resolves while suspended; after unsuspend, recovery sends nothing for it and retention deletes it by age (the documented end of the recovery guarantee).
+- Merge rename with a resolved source event that still has a leftover payload and a same-hash canonical event: the payload is retired, a later `Fanout` for the source ID writes nothing, and the source event's `feed_seq` is unchanged.
 - Two `FanOutAlertEvent` calls for different events on one rule with two channels, run at the same time against existing open batches, both commit.
 - Recovery scan: returns an owed open event older than the bound; leaves out a younger one, a resolved one, a suspended org's, and a fanned-out one whose deliveries were deleted (case 2) or that was appended to a batch created 10 minutes before it fired (case 1); returns a lost event on a rule with another recent delivery (case 4); pages by `(last_fired_at, id)` with equal timestamps.
 - Late-append boundary: an already-succeeded delivery whose debounce batch's `created_at` is between one minute before the event's transaction start and one minute before its recording statement's start. The delivery-time heuristic on `dev` re-fans that event (codex reproduced it on PostgreSQL 18); recovery here leaves it alone because its payload is null.

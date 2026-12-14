@@ -35,9 +35,9 @@
 5. **`MockOIDC` options** (INFRA-11 and the api request H3): proposed API in `inventory-internal-testutil.md` section 7; keys independent by default, `WithSharedKey()` opt-in.
 6. **CI PR** (INFRA-18 remove the four per-shard `go vet` steps and keep `test-other`'s; INFRA-20 `-timeout=10m`; INFRA-22 pin `govulncheck`, verifying the current release by web search first): `.github/workflows/ci.yml` only, after the testutil units; run `actionlint` if installed (do not install; say if missing); PR body says CI runs only for `main`.
 
-## Owed to the orchestrator (not yet sent)
+## Sent to the orchestrator at handoff time (08:16Z)
 
-- **Shared SMTP sink decision input.** It asked whether to build it after the store helpers and at what size. Answer to send: yes, after the store helpers. About 200 lines with tests: `SharedSMTP(t)`, per-test `Mailbox` unique by Inbucket local part, `ListMessages`/`WaitForMessages`/`Message` moved from `internal/notify/email_test.go:123-153`, and `Run` terminating the SMTP container also when Postgres never started. The hermeticity defect (14 api password-reset tests sending to host port 1025) is the main reason, not speed. Design detail: `inventory-internal-testutil.md` section 7.
+- **Shared SMTP sink decision input** (sent; the orchestrator decides). It asked whether to build it after the store helpers and at what size. The answer sent: yes, after the store helpers. About 200 lines with tests: `SharedSMTP(t)`, per-test `Mailbox` unique by Inbucket local part, `ListMessages`/`WaitForMessages`/`Message` moved from `internal/notify/email_test.go:123-153`, and `Run` terminating the SMTP container also when Postgres never started. The hermeticity defect (14 api password-reset tests sending to host port 1025) is the main reason, not speed. Design detail: `inventory-internal-testutil.md` section 7.
 
 ## Not assigned (do not start)
 
@@ -65,7 +65,8 @@
 ## Adversarial review of this handoff
 
 - **Round 1, naive fresh agent (2 findings applied):** added the orchestrator session id and where the binding rules live; named units by content instead of numbers.
-- **Round 2, recency bias (1):** added the owed SMTP-sink answer, which was asked mid-session and never sent.
+- **Round 2, recency bias (1):** found the SMTP-sink answer, asked mid-session and never sent; sent it at 08:16Z and recorded it.
+- **Round 7, manifest accuracy (1):** the repo line claimed two commits on the branch where there was one; corrected.
 - **Round 3, seams (1):** recorded that Astra turn 6 was launched from this session's background shell, so a successor must read the reply file rather than wait for a notice.
 - **Round 4, operational guardrails (1):** recorded the codex-collab group rule replacing the `mkdir` slots.
 - **Round 5, loss-averse (1):** recorded the `--db no` deviation and that no instrumentation is left in the tree.
@@ -112,7 +113,7 @@
    in flight — stop and ask rather than improvising a reconciliation.
 
    What to check, and what it looked like when observed:
-   repo   C:\Users\Sam\Code\CVErt-Ops\.claude\worktrees\test-audit-infra-e3d524 (clone https://github.com/scarson/CVErt-Ops)  branch claude/test-audit-corpus-template  base origin/dev 49caa068  — two docs commits (plan, handoff), pushed
+   repo   C:\Users\Sam\Code\CVErt-Ops\.claude\worktrees\test-audit-infra-e3d524 (clone https://github.com/scarson/CVErt-Ops)  branch claude/test-audit-corpus-template  base origin/dev 49caa068  — one docs-only commit on top (the plan and this handoff), pushed
    PR     339, 346, 353 in scarson/CVErt-Ops  — all merged to dev (353 at 08:13:50Z)
    PR     none open by this session for unit 3  — none existed
    job    Astra review, codex-collab session cvert-testaudit-infra turn 6  — running since 08:13:22Z; reply file C:/Users/Sam/.local/state/codex-collab/cvert-testaudit-infra/turn-006.reply.md
@@ -128,8 +129,8 @@
 3. Execute the plan on claude/test-audit-corpus-template (TDD, runner only),
    open the PR to dev, get Astra's review (max 3 rounds), and send the
    orchestrator (session id local_90f959ae-a6bb-4054-ad4f-7a34a90d6e52) one
-   line when it is ready. Also send it the owed SMTP-sink answer from the
-   handoff's "Owed to the orchestrator" section.
+   line when it is ready. (The shared SMTP sink answer was already sent at
+   08:16Z; the orchestrator decides whether it is built.)
 4. Then the next units in the handoff's "Ready to dispatch" list, one PR at a
    time, each from current origin/dev, as the orchestrator assigns.
 ```

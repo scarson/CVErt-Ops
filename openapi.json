@@ -2274,6 +2274,10 @@
             ],
             "type": "string"
           },
+          "target": {
+            "$ref": "#/components/schemas/CheckTarget",
+            "description": "What this item's candidate rows hold for the request's target_id. Present on every result, invalid items included, when the request has a target_id, and absent otherwise. It never replaces status: status stays the item's verdict, and only status not_affected clears the version."
+          },
           "warnings": {
             "description": "Warnings about the answer.",
             "items": {
@@ -2367,6 +2371,12 @@
             "maxItems": 500,
             "minItems": 1,
             "type": "array"
+          },
+          "target_id": {
+            "description": "An advisory or CVE ID to answer for every item, such as CVE-2026-109618: each result then carries target. It is compared exactly, case included, with stored advisory IDs and with the CVE each ID names. 1 to 256 characters, with no whitespace, control character or /. An ID the corpus does not hold is answered like any other. Null or absent: no result carries target.",
+            "maxLength": 256,
+            "minLength": 1,
+            "type": "string"
           }
         },
         "required": [
@@ -2420,6 +2430,137 @@
           "priority_epss_threshold",
           "exploit_data",
           "results"
+        ],
+        "type": "object"
+      },
+      "CheckTarget": {
+        "additionalProperties": false,
+        "properties": {
+          "evaluated": {
+            "description": "True when every candidate row of the item was read and grouped into advisory records. False for an invalid item and for an item whose candidates were not all read (status cannot_evaluate with reason too_many_candidates); records is then empty and says nothing. True says the item's candidate rows were processed, not that the feeds are complete: an item with data_complete false can have evaluated true.",
+            "type": "boolean"
+          },
+          "id": {
+            "description": "The request's target_id, as sent.",
+            "type": "string"
+          },
+          "records": {
+            "description": "Each of the item's advisory records whose advisory_id is the target_id, or whose advisory_id names the target_id as its CVE (a CVE record, or a per-CVE distribution tracker record such as UBUNTU-CVE-2026-109618), in advisory_id order. Matching uses the stored advisory ID only: an advisory stored under another ID is not found by a feed's own ID or alias for it. Empty with evaluated true means no matching record among this item's candidate rows; it does not say whether the advisory exists, and it does not say the component is safe. Empty when evaluated is false. Every match is listed.",
+            "items": {
+              "$ref": "#/components/schemas/CheckTargetRecord"
+            },
+            "maxItems": 5,
+            "type": "array"
+          }
+        },
+        "required": [
+          "id",
+          "evaluated",
+          "records"
+        ],
+        "type": "object"
+      },
+      "CheckTargetRecord": {
+        "additionalProperties": false,
+        "properties": {
+          "advisory_id": {
+            "description": "Advisory or CVE ID; works with GET /cves/{cve_id}.",
+            "type": "string"
+          },
+          "cve_ids": {
+            "description": "CVE IDs the advisory names, from its ID, as on a listed advisory.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "disposition": {
+            "description": "This one record's outcome for the version. affected: the record reports the version affected. not_affected: this record does not report the version affected; it does not clear the version, which only the item's status not_affected does. cannot_evaluate: the record could not be evaluated for the version; see reason. retracted: the record's CVE is rejected or withdrawn, and it takes no part in the status. Each record is counted once in the item's counts under its disposition.",
+            "enum": [
+              "affected",
+              "not_affected",
+              "cannot_evaluate",
+              "retracted"
+            ],
+            "type": "string"
+          },
+          "fix_ecosystem": {
+            "description": "As on a listed advisory; null when fixed_version is null or comes from an NVD or CNA range.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "fix_major": {
+            "description": "As on a listed advisory; null when fixed_version is null.",
+            "enum": [
+              "same",
+              "different",
+              "unknown",
+              null
+            ],
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "fixed_version": {
+            "description": "As on a listed advisory, also when the record is beyond the advisories listed; null unless disposition is affected and a fix is known.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "priority": {
+            "description": "As on a listed advisory; null unless disposition is affected.",
+            "enum": [
+              "kev_ransomware",
+              "kev",
+              "epss_high",
+              "other",
+              null
+            ],
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "reason": {
+            "description": "Why the record could not be evaluated, as on a listed advisory; null unless disposition is cannot_evaluate.",
+            "enum": [
+              "unknown_version_scheme",
+              "invalid_version",
+              "invalid_range",
+              "commit_ranges_only",
+              "no_version_bounds",
+              "cna_cannot_clear",
+              "cna_indeterminate",
+              "cna_name_uncertain",
+              "cna_product_not_mapped",
+              "data_incomplete",
+              "distro_package_not_found",
+              "too_many_candidates",
+              "too_many_ranges",
+              "evaluation_failed",
+              "sdk_version_not_comparable",
+              "distro_stream_incomplete",
+              null
+            ],
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "advisory_id",
+          "cve_ids",
+          "disposition",
+          "reason",
+          "fixed_version",
+          "fix_major",
+          "fix_ecosystem",
+          "priority"
         ],
         "type": "object"
       },

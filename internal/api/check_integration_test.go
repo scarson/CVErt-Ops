@@ -506,6 +506,107 @@ func TestCheckIntegration_GoldenCorpusNoCursors(t *testing.T) {
 	})
 }
 
+// wantTargetRecords asserts that an item's target block is for target, is
+// evaluated as given, and holds the given records in order, and returns them.
+func wantTargetRecords(t *testing.T, res CheckItemResult, target string, evaluated bool, ids ...string) []CheckTargetRecord {
+	t.Helper()
+	if res.Target == nil {
+		t.Fatalf("item %d: no target block", res.Index)
+	}
+	got := make([]string, 0, len(res.Target.Records))
+	for _, rec := range res.Target.Records {
+		got = append(got, rec.AdvisoryID)
+	}
+	if res.Target.ID != target || res.Target.Evaluated != evaluated || res.Target.Records == nil || !slices.Equal(got, ids) {
+		t.Fatalf("item %d: target %s evaluated %v records %v; want %s, %v, %v", res.Index, res.Target.ID, res.Target.Evaluated, got,
+			target, evaluated, ids)
+	}
+	return res.Target.Records
+}
+
+// wantRecordAsListed asserts that a target record matches the listed advisory
+// with its ID in every member both carry.
+func wantRecordAsListed(t *testing.T, res CheckItemResult, rec CheckTargetRecord) {
+	t.Helper()
+	a := findAdvisory(res, rec.AdvisoryID)
+	if a == nil {
+		t.Fatalf("item %d: target record %s is not listed: %s", res.Index, rec.AdvisoryID, describeAdvisories(res))
+	}
+	listed := CheckTargetRecord{AdvisoryID: a.AdvisoryID, CVEIDs: a.CVEIDs, Disposition: a.Verdict, Reason: a.Reason,
+		FixedVersion: a.FixedVersion, FixMajor: a.FixMajor, FixEcosystem: a.FixEcosystem, Priority: a.Priority}
+	if !reflect.DeepEqual(rec, listed) {
+		t.Errorf("item %d: target record %+v differs from its listed advisory %+v", res.Index, rec, listed)
+	}
+}
+
+// TestCheckIntegration_Target checks the target block through the handler on
+// golden corpus records, with every feed's walk finished. Its subtests share one
+// database and one server, so they run one after another.
+func TestCheckIntegration_Target(t *testing.T) {
+	t.Parallel()
+	f := newSecurityFixtureOn(t, testutil.NewCorpusDB(t))
+	setCheckCursors(t, f, "ghsa", "osv", "nvd")
+	const distroCVE, nodeCVE = "CVE-2026-109618", "CVE-2026-111497"
+
+	t.Run("a CVE reached through its tracker record, no match, and an invalid item", func(t *testing.T) {
+		results := mustCheck(t, f, `{"target_id":"`+distroCVE+`","items":[`+strings.Join([]string{
+			pkgItem("Ubuntu:26.04:LTS", "php8.5", "8.5.4-0ubuntu1.4"),
+			pkgItem("Ubuntu:26.04:LTS", "php8.5", ubuntuPHPFix),
+			cpeItem("nodejs:node.js", "24.22.0"),
+			`{"version":"1.0.0"}`,
+		}, ",")+`]}`)
+		affected, fixed, node, invalid := results.Results[0], results.Results[1], results.Results[2], results.Results[3]
+
+		wantItem(t, affected, check.StatusAffected, "")
+		rec := wantTargetRecords(t, affected, distroCVE, true, ubuntuPHPAdvisory1)[0]
+		if rec.Disposition != check.DispositionAffected || !slices.Equal(rec.CVEIDs, []string{distroCVE}) ||
+			strOrEmpty(rec.FixedVersion) != ubuntuPHPFix || strOrEmpty(rec.FixEcosystem) != "Ubuntu:26.04:LTS" {
+			t.Errorf("affected record = %+v, want affected, naming %s, fixed in %s on Ubuntu:26.04:LTS", rec, distroCVE, ubuntuPHPFix)
+		}
+		wantRecordAsListed(t, affected, rec)
+		block, err := json.Marshal(affected.Target)
+		if err != nil {
+			t.Fatalf("marshal target: %v", err)
+		}
+		t.Logf("target block of one corpus record: %d bytes: %s", len(block), block)
+
+		wantItem(t, fixed, check.StatusNotAffected, "")
+		want := CheckTargetRecord{AdvisoryID: ubuntuPHPAdvisory1, CVEIDs: []string{distroCVE}, Disposition: check.DispositionNotAffected}
+		if rec := wantTargetRecords(t, fixed, distroCVE, true, ubuntuPHPAdvisory1)[0]; !reflect.DeepEqual(rec, want) {
+			t.Errorf("not-affected record = %+v, want %+v", rec, want)
+		}
+
+		if node.Counts.NotAffected+node.Counts.Affected == 0 {
+			t.Fatalf("Node item found no advisory record; the test needs records that do not match: %+v", node.Counts)
+		}
+		wantTargetRecords(t, node, distroCVE, true)
+		wantItem(t, invalid, check.StatusInvalid, "")
+		wantTargetRecords(t, invalid, distroCVE, false)
+	})
+
+	t.Run("a CVE record by its own ID", func(t *testing.T) {
+		results := mustCheck(t, f, `{"target_id":"`+nodeCVE+`","items":[`+
+			cpeItem("nodejs:node.js", "24.22.0")+","+cpeItem("nodejs:node.js", "24.22.1")+`]}`)
+		affected, fixed := results.Results[0], results.Results[1]
+		rec := wantTargetRecords(t, affected, nodeCVE, true, nodeCVE)[0]
+		if rec.Disposition != check.DispositionAffected || strOrEmpty(rec.FixedVersion) != "24.22.1" || strOrEmpty(rec.FixMajor) != "same" {
+			t.Errorf("affected record = %+v, want affected, fixed in 24.22.1 on the same major line", rec)
+		}
+		wantRecordAsListed(t, affected, rec)
+		want := CheckTargetRecord{AdvisoryID: nodeCVE, CVEIDs: []string{nodeCVE}, Disposition: check.DispositionNotAffected}
+		if rec := wantTargetRecords(t, fixed, nodeCVE, true, nodeCVE)[0]; !reflect.DeepEqual(rec, want) {
+			t.Errorf("not-affected record = %+v, want %+v", rec, want)
+		}
+	})
+
+	t.Run("a null target_id requests none", func(t *testing.T) {
+		status, _, body := doCheck(t, f, f.keys["viewer"], f.orgID, `{"target_id":null,"items":[`+cpeItem("nodejs:node.js", "24.22.0")+`]}`)
+		if status != http.StatusOK || bytes.Contains(body, []byte(`"target"`)) {
+			t.Errorf("got %d with body %s; want 200 with no target member", status, body)
+		}
+	})
+}
+
 // Real CNA affected arrays, read from cveawg.mitre.org on 2026-11-10.
 const (
 	// CVE-2024-7347, the NGINX Open Source entry. The record's NGINX Plus entry

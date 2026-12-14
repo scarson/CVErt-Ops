@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -190,6 +191,97 @@ func TestCheckAPI_EPSSThreshold(t *testing.T) {
 		if status, _, respBody := doCheck(t, f, f.keys["viewer"], f.orgID,
 			`{"items":`+item+`,"epss_threshold":`+threshold+`}`); status != http.StatusBadRequest {
 			t.Errorf("threshold %s: got %d, want 400: %s", threshold, status, respBody)
+		}
+	}
+}
+
+// TestCheckAPI_TargetIDRefused checks the refusals of the request's target_id on
+// a server with no store: a refused value never reaches the candidate read,
+// which would fail on the missing store. A string that breaks a rule gets 422 at
+// body.target_id; a value of another JSON type does not decode and gets 400.
+func TestCheckAPI_TargetIDRefused(t *testing.T) {
+	t.Parallel()
+	srv := newDBFreeTestServer(t)
+	orgID := uuid.New()
+	post := func(t *testing.T, targetMember string) (int, []byte) {
+		t.Helper()
+		body := `{"items":[{"ecosystem":"npm","name":"left-pad","version":"1.0.0"}],"target_id":` + targetMember + `}`
+		ctx := context.WithValue(t.Context(), ctxOrgID, orgID)
+		req := httptest.NewRequestWithContext(ctx, http.MethodPost, "/api/v1/orgs/"+orgID.String()+"/check", strings.NewReader(body))
+		rec := httptest.NewRecorder()
+		srv.checkComponentsHandler(rec, req)
+		return rec.Code, rec.Body.Bytes()
+	}
+
+	for name, member := range map[string]string{
+		"empty":                   `""`,
+		"257 characters":          `"` + strings.Repeat("A", maxTargetIDLen+1) + `"`,
+		"257 two-byte characters": `"` + strings.Repeat("é", maxTargetIDLen+1) + `"`,
+		"leading space":           `" CVE-2026-109618"`,
+		"trailing newline":        `"CVE-2026-109618\n"`,
+		"inner tab":               `"CVE-2026\t109618"`,
+		"no-break space":          `"CVE-2026` + " " + `109618"`,
+		"NUL":                     `"CVE-2026-109618\u0000"`,
+		"DEL":                     `"CVE-2026-109618` + "\u007f" + `"`,
+		"C1 control":              `"CVE-2026-109618` + "\u0085" + `"`,
+		"slash":                   `"CVE-2026-109618/x"`,
+	} {
+		t.Run("refused "+name, func(t *testing.T) {
+			status, body := post(t, member)
+			if status != http.StatusUnprocessableEntity {
+				t.Fatalf("got %d, want 422: %s", status, body)
+			}
+			var problem struct {
+				Errors []struct {
+					Message  string `json:"message"`
+					Location string `json:"location"`
+				} `json:"errors"`
+			}
+			if err := json.Unmarshal(body, &problem); err != nil {
+				t.Fatalf("decode problem: %v: %s", err, body)
+			}
+			if len(problem.Errors) != 1 || problem.Errors[0].Location != "body.target_id" {
+				t.Errorf("errors = %+v, want one error at body.target_id: %s", problem.Errors, body)
+			}
+		})
+	}
+
+	for _, member := range []string{`2026`, `true`, `{"id":"CVE-2026-109618"}`, `["CVE-2026-109618"]`} {
+		t.Run("wrong type "+member, func(t *testing.T) {
+			if status, body := post(t, member); status != http.StatusBadRequest {
+				t.Errorf("got %d, want 400: %s", status, body)
+			}
+		})
+	}
+}
+
+// TestValidTargetID checks the target_id rule on its own, accepted values
+// included: an opaque ID of 1 to 256 characters, of any case and form.
+func TestValidTargetID(t *testing.T) {
+	t.Parallel()
+	for id, want := range map[string]bool{
+		"CVE-2026-109618":           true,
+		"cve-2026-109618":           true,
+		"UBUNTU-CVE-2026-109618":    true,
+		"openSUSE-SU-2026:0001-1":   true,
+		"GHSA-xxxx-yyyy-zzzz":       true,
+		"A":                         true,
+		strings.Repeat("A", 256):    true,
+		strings.Repeat("é", 256):    true,
+		"":                          false,
+		strings.Repeat("A", 257):    false,
+		strings.Repeat("é", 257):    false,
+		"CVE 2026":                  false,
+		"CVE 2026":                  false, // em space
+		"CVE​2026":                  true,  // zero-width space is a format character, not white space
+		"CVE-2026\x1b":              false,
+		"CVE-2026/1":                false,
+		"pkg:npm/left-pad@1.0.0":    false,
+		"DSA-5800-1":                true,
+		"ROOT-OS-DEBIAN-12-CVE-1-1": true,
+	} {
+		if got := validTargetID(id); got != want {
+			t.Errorf("validTargetID(%q) = %v, want %v", id, got, want)
 		}
 	}
 }
@@ -608,6 +700,40 @@ func TestOpenAPISpec_CheckEPSSThresholdBoundsMatchHandler(t *testing.T) {
 	}
 }
 
+// TestOpenAPISpec_CheckTargetBounds ties the published bounds of the target to
+// the code: target_id's length to the rule validTargetID applies, and the
+// records' maxItems to the records one target can match, the CVE record and one
+// distro tracker record per prefix (check.TrackerIDsFor). A prefix added to the
+// tracker list without the bound fails here.
+func TestOpenAPISpec_CheckTargetBounds(t *testing.T) {
+	t.Parallel()
+	spec := fetchSpec(t, newOpenAPITestHandler(t), "/api/v1/openapi.json")
+	schemas := spec["components"].(map[string]any)["schemas"].(map[string]any)
+	targetID, ok := schemas["CheckRequest"].(map[string]any)["properties"].(map[string]any)["target_id"].(map[string]any)
+	if !ok {
+		t.Fatal("CheckRequest has no target_id property")
+	}
+	if targetID["minLength"] != float64(1) || targetID["maxLength"] != float64(maxTargetIDLen) {
+		t.Errorf("target_id minLength %v, maxLength %v; want 1, %d", targetID["minLength"], targetID["maxLength"], maxTargetIDLen)
+	}
+	if required, _ := schemas["CheckRequest"].(map[string]any)["required"].([]any); slices.Contains(required, any("target_id")) {
+		t.Errorf("CheckRequest required = %v, want target_id optional", required)
+	}
+	records, ok := schemas["CheckTarget"].(map[string]any)["properties"].(map[string]any)["records"].(map[string]any)
+	if !ok {
+		t.Fatal("CheckTarget has no records property")
+	}
+	matching := len(check.TrackerIDsFor("CVE-2026-109618")) + 1
+	if records["maxItems"] != float64(matching) {
+		t.Errorf("records maxItems = %v; a CVE target matches its own record and %d tracker records, %d in all",
+			records["maxItems"], matching-1, matching)
+	}
+	result := schemas["CheckItemResult"].(map[string]any)
+	if required, _ := result["required"].([]any); slices.Contains(required, any("target")) {
+		t.Errorf("CheckItemResult required = %v, want target optional: it is absent when no target was requested", required)
+	}
+}
+
 // TestCheckResponseTypesMatchResults: the handler writes check.Results, and the
 // spec documents CheckResults. A value written through either must read back
 // through the other as the same JSON, so neither can gain, lose or change the
@@ -624,6 +750,8 @@ func TestCheckResponseTypesMatchResults(t *testing.T) {
 			Component:  &check.Component{},
 			Advisories: []check.Advisory{{MatchedRanges: []check.MatchedRange{{}}}},
 			Error:      &check.ItemError{},
+		}, {
+			Target: &check.Target{Records: []check.TargetRecord{{}}},
 		}},
 	}
 	sparseAPI := CheckResults{
@@ -632,6 +760,8 @@ func TestCheckResponseTypesMatchResults(t *testing.T) {
 			Component:  &CheckComponent{},
 			Advisories: []CheckAdvisory{{MatchedRanges: []CheckMatchedRange{{}}}},
 			Error:      &CheckItemError{},
+		}, {
+			Target: &CheckTarget{Records: []CheckTargetRecord{{}}},
 		}},
 	}
 

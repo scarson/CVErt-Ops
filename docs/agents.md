@@ -135,6 +135,40 @@ Other members that qualify the answer:
 - `advisories_truncated` is true when more advisories applied than are listed. `status`, `priority` and `counts` use all of them. An advisory that is absent from `advisories` can still affect the version.
 - `matched_ranges_total` on an advisory counts every range that contains the version. It can be larger than the number `matched_ranges` lists. The verdict and the fix use every range.
 
+### Asking about one advisory
+
+To ask "is this component version affected by CVE-2026-109618", send the advisory or CVE ID as `target_id`. It applies to every item of the request:
+
+```json
+{"target_id": "CVE-2026-109618",
+ "items": [{"id": "php", "ecosystem": "Ubuntu:26.04:LTS", "name": "php8.5", "version": "8.5.4-0ubuntu1.4"}]}
+```
+
+Every result then has a `target` member, invalid items included. Without `target_id` (or with `target_id` null), no result has the member. The result above, cut to the members this section is about:
+
+```json
+{"index": 0, "id": "php", "status": "affected", "data_complete": true,
+ "counts": {"affected": 3, "cannot_evaluate": 0, "not_affected": 0, "retracted": 0, "cannot_evaluate_by_reason": {}},
+ "target": {"id": "CVE-2026-109618", "evaluated": true, "records": [
+   {"advisory_id": "UBUNTU-CVE-2026-109618", "cve_ids": ["CVE-2026-109618"], "disposition": "affected", "reason": null,
+    "fixed_version": "8.5.4-0ubuntu1.5", "fix_major": "same", "fix_ecosystem": "Ubuntu:26.04:LTS", "priority": "other"}]}}
+```
+
+`target_id` is an opaque, case-sensitive ID of 1 to 256 characters with no whitespace, no control character and no `/`; any other string is refused with 422 at `body.target_id`. The server matches it exactly against the stored advisory IDs of the item's candidate records: a record matches when its `advisory_id` is the target, or when its ID names the target as its CVE (a CVE record, or a per-CVE distribution tracker record such as `UBUNTU-CVE-2026-109618`). It does not resolve a feed's own ID or alias for an advisory that is stored under another ID. An ID the corpus does not hold is answered like any other.
+
+Each record has a `disposition`, the outcome for that one record. Tell these six readings apart:
+
+| What the block holds | What an agent may conclude |
+|---|---|
+| A record with `disposition` `affected` | This record reports the version affected. The item's `status` is then `affected`. The record carries the same fix and `priority` as the record's entry in `advisories`, also when the listing was cut before it. |
+| A record with `disposition` `not_affected` | This record does not report the version affected. That does not clear the version: only the item's `status` `not_affected` does. The item's status still accounts for other records, incomplete feeds and distributions whose feeds list issued fixes only. |
+| A record with `disposition` `cannot_evaluate` | This record could not be evaluated for the version; `reason` says why. Nothing about the version follows from it. |
+| A record with `disposition` `retracted` | The record's CVE is rejected or withdrawn. It takes no part in the item's status. |
+| `evaluated` true, `records` empty | No record that matches the target is among this item's candidate records. That does not say whether the advisory exists, and it does not say the component is safe. |
+| `evaluated` false, `records` empty | The item's candidates were not all read: the item is `invalid`, or it is `cannot_evaluate` with reason `too_many_candidates`. The block says nothing. |
+
+`evaluated` true says the item's candidate records were all read and grouped. It says nothing about feed completeness: an item with `data_complete` false can have `evaluated` true. A target matches at most one record under its own ID and one per-CVE tracker record per distribution prefix, so `records` holds at most 5 entries, and every match is listed. Each record is also counted once in the item's `counts` under its disposition.
+
 ### Check limits
 
 - At most 500 items per request, within the 1 MiB request body limit.
@@ -318,6 +352,8 @@ Two other 429s can reach an agent. Neither has a problem type:
 | Advisories listed per check item | 100 | advisories | `POST /orgs/{org_id}/check` | `check.maxListedAdvisories` |
 | Matched ranges listed per advisory | 20 | ranges | `POST /orgs/{org_id}/check` | `check.maxMatchedRanges` |
 | Package name length in a check item | 512 | characters | `POST /orgs/{org_id}/check` | `check.maxNameLen` |
+| `target_id` length | 256 | characters | `POST /orgs/{org_id}/check` | `maxTargetIDLen` |
+| Target records per check result | 5 | records | `POST /orgs/{org_id}/check` | `check.MaxTargetRecords()` |
 | Check time limit | 30 | seconds | `POST /orgs/{org_id}/check` | `checkTimeout` |
 | Checks running at once on a server | 1 | requests | `POST /orgs/{org_id}/check` | `maxConcurrentChecks` |
 | Dry-runs running at once on a server | 2 | requests | both alert-rule dry-runs | `maxConcurrentDryRuns` |

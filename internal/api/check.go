@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"slices"
 	"time"
+	"unicode"
 
 	"github.com/danielgtaylor/huma/v2"
 	"github.com/google/uuid"
@@ -49,6 +50,24 @@ const problemTypeCheckTimeLimit = "urn:cvert:error:check_time_limit"
 type CheckRequest struct {
 	Items         []CheckItem `json:"items" minItems:"1" maxItems:"500" doc:"The components to check, answered in this order. An item that cannot be read is answered with status invalid; the others are still answered."`
 	EPSSThreshold *float64    `json:"epss_threshold,omitempty" exclusiveMinimum:"0" maximum:"1" doc:"EPSS score at or above which an affected advisory not in CISA KEV is epss_high. Greater than 0 and at most 1; default 0.1."`
+	TargetID      *string     `json:"target_id,omitempty" minLength:"1" maxLength:"256" doc:"An advisory or CVE ID to answer for every item, such as CVE-2026-109618: each result then carries target. It is compared exactly, case included, with stored advisory IDs and with the CVE each ID names. 1 to 256 characters, with no whitespace, control character or /. An ID the corpus does not hold is answered like any other. Null or absent: no result carries target."`
+}
+
+// maxTargetIDLen is the most characters a request's target_id may have.
+const maxTargetIDLen = 256
+
+// validTargetID reports whether id is a target_id the check accepts: an opaque
+// stored identifier of 1 to maxTargetIDLen characters with no whitespace, no
+// control character and no "/".
+func validTargetID(id string) bool {
+	n := 0
+	for _, r := range id {
+		if unicode.IsSpace(r) || unicode.IsControl(r) || r == '/' {
+			return false
+		}
+		n++
+	}
+	return n >= 1 && n <= maxTargetIDLen
 }
 
 // CheckItem is one component: a purl alone, an ecosystem with a name and version,
@@ -101,6 +120,43 @@ type CheckItemResult struct {
 	AdvisoriesTruncated bool            `json:"advisories_truncated" doc:"More advisories applied than are listed. Status and counts use all of them."`
 	Warnings            []string        `json:"warnings" enum:"cna_product_not_mapped" doc:"Warnings about the answer."`
 	Error               *CheckItemError `json:"error" doc:"Why the item could not be read; null unless status is invalid."`
+	Target              *CheckTarget    `json:"target,omitempty" doc:"What this item's candidate rows hold for the request's target_id. Present on every result, invalid items included, when the request has a target_id, and absent otherwise. It never replaces status: status stays the item's verdict, and only status not_affected clears the version."`
+}
+
+// CheckTarget is what one item's candidate rows hold for the request's
+// target_id.
+type CheckTarget struct {
+	ID        string              `json:"id" doc:"The request's target_id, as sent."`
+	Evaluated bool                `json:"evaluated" doc:"True when every candidate row of the item was read and grouped into advisory records. False for an invalid item and for an item whose candidates were not all read (status cannot_evaluate with reason too_many_candidates); records is then empty and says nothing. True says the item's candidate rows were processed, not that the feeds are complete: an item with data_complete false can have evaluated true."`
+	Records   []CheckTargetRecord `json:"records" doc:"Each of the item's advisory records whose advisory_id is the target_id, or whose advisory_id names the target_id as its CVE (a CVE record, or a per-CVE distribution tracker record such as UBUNTU-CVE-2026-109618), in advisory_id order. Matching uses the stored advisory ID only: an advisory stored under another ID is not found by a feed's own ID or alias for it. Empty with evaluated true means no matching record among this item's candidate rows; it does not say whether the advisory exists, and it does not say the component is safe. Empty when evaluated is false. Every match is listed."`
+}
+
+// TransformSchema states the bound on CheckTarget's records, which a struct tag
+// cannot read from check.MaxTargetRecords.
+func (CheckTarget) TransformSchema(_ huma.Registry, s *huma.Schema) *huma.Schema {
+	if records, ok := s.Properties["records"]; ok {
+		n := check.MaxTargetRecords()
+		records.MaxItems = &n
+	}
+	return s
+}
+
+// CheckTargetRecord is one advisory record of the item that matches the target.
+type CheckTargetRecord struct {
+	AdvisoryID   string   `json:"advisory_id" doc:"Advisory or CVE ID; works with GET /cves/{cve_id}."`
+	CVEIDs       []string `json:"cve_ids" doc:"CVE IDs the advisory names, from its ID, as on a listed advisory."`
+	Disposition  string   `json:"disposition" enum:"affected,not_affected,cannot_evaluate,retracted" doc:"This one record's outcome for the version. affected: the record reports the version affected. not_affected: this record does not report the version affected; it does not clear the version, which only the item's status not_affected does. cannot_evaluate: the record could not be evaluated for the version; see reason. retracted: the record's CVE is rejected or withdrawn, and it takes no part in the status. Each record is counted once in the item's counts under its disposition."`
+	Reason       *string  `json:"reason" enum:"unknown_version_scheme,invalid_version,invalid_range,commit_ranges_only,no_version_bounds,cna_cannot_clear,cna_indeterminate,cna_name_uncertain,cna_product_not_mapped,data_incomplete,distro_package_not_found,too_many_candidates,too_many_ranges,evaluation_failed,sdk_version_not_comparable,distro_stream_incomplete" doc:"Why the record could not be evaluated, as on a listed advisory; null unless disposition is cannot_evaluate."`
+	FixedVersion *string  `json:"fixed_version" doc:"As on a listed advisory, also when the record is beyond the advisories listed; null unless disposition is affected and a fix is known."`
+	FixMajor     *string  `json:"fix_major" enum:"same,different,unknown" doc:"As on a listed advisory; null when fixed_version is null."`
+	FixEcosystem *string  `json:"fix_ecosystem" doc:"As on a listed advisory; null when fixed_version is null or comes from an NVD or CNA range."`
+	Priority     *string  `json:"priority" enum:"kev_ransomware,kev,epss_high,other" doc:"As on a listed advisory; null unless disposition is affected."`
+}
+
+// TransformSchema lists null among the enum values of CheckTargetRecord's
+// nullable fields (enumsAllowNull).
+func (CheckTargetRecord) TransformSchema(_ huma.Registry, s *huma.Schema) *huma.Schema {
+	return enumsAllowNull(s)
 }
 
 // CheckComponent is a package (ecosystem and name) or a product (CPE part,
@@ -240,6 +296,16 @@ func (srv *Server) checkComponentsHandler(w http.ResponseWriter, r *http.Request
 			return
 		}
 	}
+	targetID := ""
+	if req.TargetID != nil {
+		targetID = *req.TargetID
+		if !validTargetID(targetID) {
+			writeProblemWithErrors(w, http.StatusUnprocessableEntity, "validation failed",
+				&huma.ErrorDetail{Message: fmt.Sprintf("target_id must be 1 to %d characters with no whitespace, control character or /", maxTargetIDLen),
+					Location: "body.target_id"})
+			return
+		}
+	}
 
 	items := make([]check.Item, len(req.Items))
 	for i, raw := range req.Items {
@@ -249,7 +315,7 @@ func (srv *Server) checkComponentsHandler(w http.ResponseWriter, r *http.Request
 
 	ctx, cancel := context.WithTimeout(r.Context(), checkTimeout)
 	defer cancel()
-	results, err := srv.runCheck(ctx, orgID, items, keys, epssThreshold)
+	results, err := srv.runCheck(ctx, orgID, items, keys, epssThreshold, targetID)
 	if errors.Is(err, errCheckSlotsBusy) {
 		w.Header().Set("Retry-After", "1")
 		writeProblemTyped(w, http.StatusServiceUnavailable, problemTypeCheckBusy, "all version check slots are in use; retry shortly")
@@ -273,12 +339,13 @@ func (srv *Server) checkComponentsHandler(w http.ResponseWriter, r *http.Request
 var errCheckSlotsBusy = errors.New("all version check slots are in use")
 
 // runCheck reads the candidate rows for keys and evaluates items against them,
-// with advisories whose EPSS score is at least epssThreshold epss_high, holding
-// a version check slot for just that work. Feed completeness and the freshness
-// of the KEV and EPSS data come from the same feed rows, judged at one time. It
-// returns errCheckSlotsBusy when no slot is free.
+// with advisories whose EPSS score is at least epssThreshold epss_high and, when
+// targetID is not empty, a target block on every result, holding a version
+// check slot for just that work. Feed completeness and the freshness of the KEV
+// and EPSS data come from the same feed rows, judged at one time. It returns
+// errCheckSlotsBusy when no slot is free.
 func (srv *Server) runCheck(ctx context.Context, orgID uuid.UUID, items []check.Item, keys check.Keys,
-	epssThreshold float64) (check.Results, error) {
+	epssThreshold float64, targetID string) (check.Results, error) {
 	if !srv.acquireCheck() {
 		return check.Results{}, errCheckSlotsBusy
 	}
@@ -291,8 +358,8 @@ func (srv *Server) runCheck(ctx context.Context, orgID uuid.UUID, items []check.
 		return check.Results{}, err
 	}
 	now := time.Now()
-	results, err := check.EvaluateWithLimits(ctx, items, candidates, check.FeedStatuses(feedRows, now),
-		enrichment, srv.checkLimits, epssThreshold)
+	results, err := check.EvaluateWithTarget(ctx, items, candidates, check.FeedStatuses(feedRows, now),
+		enrichment, srv.checkLimits, epssThreshold, targetID)
 	if err != nil {
 		return check.Results{}, err
 	}

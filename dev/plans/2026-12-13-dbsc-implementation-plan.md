@@ -37,7 +37,7 @@
 | 9 | DBSC refresh endpoint | ✅ commit 7 |
 | 10 | Routing, CSRF exemption, config switch, inventories, metrics | ✅ commit 8 (with the group C review fixes) |
 | 11 | Retention for sessions and challenges | ✅ commit 9 |
-| 12 | HTTPS for local development and the DBSC test runbook | ⬜ |
+| 12 | HTTPS for local development and the DBSC test runbook | ✅ commit 10 |
 | 13 | Documentation: PLAN.md, deferred features, pitfalls | ⬜ |
 | 14 | Chrome and Edge verification run | ⬜ |
 
@@ -1075,6 +1075,8 @@ Tests: seed expired and live rows of both tables; after a run only the expired o
 ---
 
 ## Task 12: HTTPS for local development and the DBSC test runbook
+
+Shipped in commit 10 as specified. Every claim in the runbook was checked against the code before the commit.
 
 **Files:**
 - Create: `scripts/dev-tls-cert.sh`, `docs/development/dbsc-local-testing.md`

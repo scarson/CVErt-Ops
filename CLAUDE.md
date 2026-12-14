@@ -288,6 +288,7 @@ cd web && npm install && npm run dev
 
 Frontend: http://localhost:5173 (Vite proxies API calls to Go backend on :8080)
 Mailpit UI: http://localhost:8025
+DBSC (device-bound sessions in Chrome) never runs over http://localhost: to test it, follow `docs/development/dbsc-local-testing.md` (self-signed certificate, Vite over HTTPS, scratch Chrome profile, inspection through the DevTools protocol)
 
 ## Tech Stack
 

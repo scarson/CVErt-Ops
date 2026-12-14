@@ -14,6 +14,8 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+
 	"github.com/scarson/cvert-ops/internal/apiclient"
 )
 
@@ -305,6 +307,79 @@ func TestToolResults(t *testing.T) {
 		if got["kind"] != "deadline_exceeded" {
 			t.Errorf("kind = %v, want deadline_exceeded", got["kind"])
 		}
+	})
+
+	t.Run("a call that ended while its body ran", func(t *testing.T) {
+		t.Parallel()
+		success := func(context.Context, *apiclient.Execution) (*mcp.CallToolResult, outcome) {
+			return renderResult(map[string]int{"answer": 42}), outcomeOK
+		}
+		logOutcome := func(t *testing.T, logs *logBuffer) string {
+			t.Helper()
+			var line map[string]any
+			if err := json.Unmarshal([]byte(strings.TrimSpace(logs.String())), &line); err != nil {
+				t.Fatalf("log is not one JSON line: %v\n%s", err, logs.String())
+			}
+			outcome, _ := line["outcome"].(string)
+			return outcome
+		}
+		call := Call{KeyID: "key-1", RequestID: "req-1"}
+
+		t.Run("a success after the deadline", func(t *testing.T) {
+			t.Parallel()
+			c, logs := newTestCatalog(t)
+			// The clock reads past the call's deadline when the body returns.
+			c.now = func() time.Time { return time.Now().Add(2 * c.callTimeout) }
+			res := c.run(context.Background(), "probe", call, success)
+			if got := decodeObject(t, resultText(t, res)); !res.IsError || got["kind"] != "deadline_exceeded" {
+				t.Errorf("result %v (error %v), want the deadline_exceeded error result", got, res.IsError)
+			}
+			if got := logOutcome(t, logs); got != "deadline_exceeded" {
+				t.Errorf("log outcome %q, want deadline_exceeded", got)
+			}
+		})
+		t.Run("a success after cancellation", func(t *testing.T) {
+			t.Parallel()
+			c, logs := newTestCatalog(t)
+			parent, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			res := c.run(parent, "probe", call, func(ctx context.Context, exec *apiclient.Execution) (*mcp.CallToolResult, outcome) {
+				cancel() // cancels the call's context before this body returns
+				return success(ctx, exec)
+			})
+			if got := decodeObject(t, resultText(t, res)); !res.IsError || got["kind"] != "canceled" {
+				t.Errorf("result %v (error %v), want the canceled error result", got, res.IsError)
+			}
+			if got := logOutcome(t, logs); got != "canceled" {
+				t.Errorf("log outcome %q, want canceled", got)
+			}
+		})
+		t.Run("a partial error result after the deadline is kept", func(t *testing.T) {
+			t.Parallel()
+			c, logs := newTestCatalog(t)
+			c.now = func() time.Time { return time.Now().Add(2 * c.callTimeout) }
+			partial := errorResult(errorBody{Kind: kindDeadlineExceeded, Message: "two of three items answered"})
+			res := c.run(context.Background(), "probe", call, func(context.Context, *apiclient.Execution) (*mcp.CallToolResult, outcome) {
+				return partial, outcome{kind: kindDeadlineExceeded}
+			})
+			if res != partial {
+				t.Errorf("result %s, want the body's partial error result kept", resultText(t, res))
+			}
+			if got := logOutcome(t, logs); got != "deadline_exceeded" {
+				t.Errorf("log outcome %q, want deadline_exceeded", got)
+			}
+		})
+		t.Run("a success within the deadline is kept", func(t *testing.T) {
+			t.Parallel()
+			c, logs := newTestCatalog(t)
+			res := c.run(context.Background(), "probe", call, success)
+			if got := decodeObject(t, resultText(t, res)); res.IsError || got["answer"] != float64(42) {
+				t.Errorf("result %v (error %v), want the success", got, res.IsError)
+			}
+			if got := logOutcome(t, logs); got != "ok" {
+				t.Errorf("log outcome %q, want ok", got)
+			}
+		})
 	})
 
 	t.Run("a disconnected outer request stops the call before it sends", func(t *testing.T) {

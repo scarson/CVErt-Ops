@@ -93,6 +93,8 @@ type Catalog struct {
 	version     string
 	logger      *slog.Logger
 	callTimeout time.Duration
+	// now reads the clock that decides whether a call's deadline has passed.
+	now func() time.Time
 }
 
 // NewCatalog builds the catalog once. Each tool's input schema is built here and the same
@@ -107,6 +109,7 @@ func NewCatalog(d Deployment) (*Catalog, error) {
 		version:     d.Version,
 		logger:      d.Logger,
 		callTimeout: ToolCallTimeout,
+		now:         time.Now,
 	}
 	if c.logger == nil {
 		c.logger = slog.Default()
@@ -192,6 +195,12 @@ func (c *Catalog) Register(s *mcp.Server, call Call) []*mcp.Tool {
 // run executes one tool call: one wrapper Execution under one context bounded by the call's
 // timeout and cancelled when the outer request ends, then one log line. body returns the
 // result and the outcome the log line names.
+//
+// A body reports a success with outcomeOK and a result that is not an error result; anything
+// else it returns is an error result with its outcome, which may carry a partial answer. When
+// the call's context has ended (cancelled, or past its deadline by the clock) by the time body
+// returns, a success is late: it is replaced by the deadline or cancellation error result, and
+// the log line names that outcome. An error result is kept as body returned it.
 func (c *Catalog) run(ctx context.Context, name string, call Call, body func(ctx context.Context, exec *apiclient.Execution) (*mcp.CallToolResult, outcome)) *mcp.CallToolResult {
 	start := time.Now()
 	ctx, cancel := context.WithTimeout(ctx, c.callTimeout)
@@ -209,6 +218,11 @@ func (c *Catalog) run(ctx context.Context, name string, call Call, body func(ctx
 		res, out = errorOutcome(describeError(ctx, ctx.Err()))
 	} else {
 		res, out = body(ctx, apiclient.NewExecution(ctx, apiclient.MCPPolicy()))
+		if out.kind == outcomeOK.kind && !res.IsError {
+			if err := c.ended(ctx); err != nil {
+				res, out = errorOutcome(describeError(ctx, err))
+			}
+		}
 	}
 	attrs := []slog.Attr{
 		slog.String("tool", name),
@@ -225,6 +239,18 @@ func (c *Catalog) run(ctx context.Context, name string, call Call, body func(ctx
 	}
 	c.logger.LogAttrs(context.WithoutCancel(ctx), slog.LevelInfo, "mcp tool call", attrs...)
 	return res
+}
+
+// ended returns why ctx has ended: its error, or context.DeadlineExceeded once the clock has
+// reached its deadline, which can be before its timer publishes the error.
+func (c *Catalog) ended(ctx context.Context) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if d, ok := ctx.Deadline(); ok && !c.now().Before(d) {
+		return context.DeadlineExceeded
+	}
+	return nil
 }
 
 // outcome is what the log line says of a tool call: ok, or an error kind with the API's

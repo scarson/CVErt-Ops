@@ -18,6 +18,8 @@ Items that the orchestrator and Astra could not agree on, proposed test deletion
 
 **What was arranged so that less waits.** That session agreed that the three-test SMTP dial-timeout change in `internal/notify` (about 14 s) lands now, ahead of its later task that rewrites nearby tests. It was asked whether the candidate-cap change you approved (114 s) may land between two of its tasks. Its answer (about 07:55 UTC): yes if the change is on `dev` before its third task starts, expected one to two hours later, because that task adds a function in `internal/alert/evaluator.go` that calls the same query functions; after that point the change would conflict and must wait for the whole PR. The cap change was therefore moved to the front of the alert session's queue, with every acceptance criterion unchanged. The orchestrator merges it only after that session confirms its third task has not started. If the window is missed, the change waits and only a rebase is lost.
 
+**The window was missed (08:16 UTC).** That session's first two tasks went much faster than its estimate: its third task started at about 08:16 UTC, twenty minutes after the answer above, not one to two hours. The alert session had not started the cap change: it reported at about 07:55 UTC that its next unit was the worker tests, the orchestrator's correction was queued behind that session's running turn, and it was read only after the worker PR (#359) was open. No code was written, so nothing is lost but the saving for tonight: the four candidate-cap tests keep their 114 s until the fan-out PR merges. The cap change is then built on top of that PR, with every acceptance criterion unchanged. The alert session writes its plan and has it reviewed in the meantime. The cause on the orchestrator's side is recorded in `docs/design/test-suite-audit-method.md`, section 8: a message to a session in the middle of a turn is not read until the turn ends.
+
 **For you.** When the fan-out PR merges, the held units can be assigned from `FINDINGS.md` section 6. The child sessions keep their context for that; if they are gone, the inventories and this log are enough to restart each unit.
 
 ### Codex turns at once: the orchestrator and Astra disagree on how to count your cap (2026-12-14, open, needs Sam)
@@ -150,6 +152,8 @@ Evidence: `inventory-internal-alert.md` (finding AN-2), `inventory-cmd-cvert-ops
 
 **Reply (Sam, 2026-12-14, about 07:10 UTC).** No preference. The fix goes ahead as planned.
 
+**Placement (decided by the orchestrator at 08:17 UTC, for Sam's review).** The two dialogs need the same few lines: show the messages in `errors[]`, otherwise `detail`. The web session asked whether to write them once in `web/src/lib/api/problems.ts`, with a spec, instead of copying them into both dialogs. Yes, because the project rule is to avoid duplicated code. Conditions: TDD, the helper's spec and one failing spec per dialog first; the only callers in this PR are the two watchlist dialogs; other places that show only `detail` are listed in the PR body and recorded here, not changed. The PR is #363; it is listed here again when it merges.
+
 ### Coverage gap: no test changes a route parameter (2026-12-14, ruled: add the tests)
 
 **What was found.** With the `watch(cveId, …)` in `web/src/views/CveDetailView.vue:164` disabled, all 39 tests of that view pass. `InvitationView.vue:25` has the same kind of watch, untested. `dev/testing-pitfalls.md` section 12 (frontend bug classes) records stale data on a route parameter change as a bug this project has had. Evidence: `inventory-web-vitest.md`, finding WEB-4.
@@ -157,6 +161,8 @@ Evidence: `inventory-internal-alert.md` (finding AN-2), `inventory-cmd-cvert-ops
 **Not done.** Your brief scopes the campaign to cost, redundancy, inconsistency and shared helpers, not to new coverage. Recommended: one real-router test for each view, about two tests. **Needed from Sam:** add them in this campaign, or leave for a coverage pass.
 
 **Ruling (Sam, 2026-12-14, about 07:10 UTC).** Add them. The web session adds one real-router test per view, each shown failing with the view's `watch` disabled.
+
+**Done (PR #361, merged 08:18 UTC).** `CveDetailView.routing.test.ts` and `InvitationView.routing.test.ts` mount `RouterView` over the app's routes, change the parameter, and assert the new data, the exact GET calls and that the same component instance is still mounted. Both failed with the watches disabled. The Vitest suite is 679 cases.
 
 ### Tenant-isolation tests strengthened in PR #356 (2026-12-14, merged, for Sam's review)
 

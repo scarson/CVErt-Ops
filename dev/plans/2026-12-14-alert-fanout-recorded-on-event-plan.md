@@ -113,8 +113,8 @@ notes and commit messages.
 | Phase | Status | Ship SHA(s) | Notes |
 |---|---|---|---|
 | 1 — Migration | ✅ Shipped 2026-12-14 | `8c55d7e2` (log `7207ca2a`) | — |
-| 2 — Snapshot type in the store | 🚧 In progress (claimed 2026-12-14T08:35Z, branch `claude/alert-fanout-impl-7f13e9`) | — | — |
-| 3 — Writers store the payload | ⬜ Not started | — | — |
+| 2 — Snapshot type in the store | ✅ Shipped 2026-12-14 | `e5845f56` (log `76cf60ce`) | — |
+| 3 — Writers store the payload | 🚧 In progress (claimed 2026-12-14T08:45Z, branch `claude/alert-fanout-impl-7f13e9`) | — | — |
 | 4 — Supersession | ⬜ Not started | — | — |
 | 5 — `FanOutAlertEvent` | ⬜ Not started | — | — |
 | 6 — Retention keeps owed events | ⬜ Not started | — | — |
@@ -229,7 +229,7 @@ Commit: `feat(migrations): add alert_events.fanout_payload with its pending inde
 
 ## Phase 2 — Snapshot type in the store
 
-**Execution Status:** 🚧 IN PROGRESS — claimed 2026-12-14T08:35Z, branch `claude/alert-fanout-impl-7f13e9`
+**Execution Status:** ✅ SHIPPED 2026-12-14 — `e5845f56`
 
 ### Task 2: `store.CVESnapshot` and one constructor for the evaluator and the dispatcher
 
@@ -265,7 +265,7 @@ Commit: `refactor(store): move the alert delivery snapshot type to the store`.
 
 ## Phase 3 — Writers store the payload
 
-**Execution Status:** ⬜ NOT STARTED
+**Execution Status:** 🚧 IN PROGRESS — claimed 2026-12-14T08:45Z, branch `claude/alert-fanout-impl-7f13e9`
 
 ### Task 3: `RecordAlertEvent` stores the fire's payload, and the evaluator builds it from the candidate query
 

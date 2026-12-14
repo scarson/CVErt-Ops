@@ -1259,7 +1259,7 @@ func TestNew_RateLimitIsOneRequestPer500ms(t *testing.T) {
 	}
 }
 
-// fetchWithLimiter runs one Fetch against a fixture server that lists one CVE,
+// fetchWithLimiter runs one Fetch against a fixture server that lists two CVEs,
 // with the adapter's limiter replaced by lim, and returns the number of requests
 // the server received and Fetch's error.
 func fetchWithLimiter(t *testing.T, ctx context.Context, lim *rate.Limiter) (int32, error) {
@@ -1270,9 +1270,12 @@ func fetchWithLimiter(t *testing.T, ctx context.Context, lim *rate.Limiter) (int
 		w.Header().Set("Content-Type", "application/json")
 		switch {
 		case strings.HasSuffix(r.URL.Path, "/cve.json"):
-			_, _ = w.Write([]byte(`[{"CVE": "CVE-2025-0001", "severity": "important", "public_date": "2025-01-15T00:00:00Z"}]`))
+			_, _ = w.Write([]byte(`[{"CVE": "CVE-2025-0001", "severity": "important", "public_date": "2025-01-15T00:00:00Z"},
+				{"CVE": "CVE-2025-0002", "severity": "moderate", "public_date": "2025-01-16T00:00:00Z"}]`))
 		case strings.HasSuffix(r.URL.Path, "/cve/CVE-2025-0001.json"):
 			_, _ = w.Write([]byte(`{"name": "CVE-2025-0001", "threat_severity": "Important", "public_date": "2025-01-15T00:00:00Z"}`))
+		case strings.HasSuffix(r.URL.Path, "/cve/CVE-2025-0002.json"):
+			_, _ = w.Write([]byte(`{"name": "CVE-2025-0002", "threat_severity": "Moderate", "public_date": "2025-01-16T00:00:00Z"}`))
 		default:
 			t.Errorf("unexpected request %s", r.URL.Path)
 			http.Error(w, "unexpected request", http.StatusNotFound)
@@ -1301,18 +1304,20 @@ func TestFetch_RateLimitRefusedBeforeListRequest(t *testing.T) {
 }
 
 // TestFetch_RateLimitRefusedBeforeDetailRequest checks Fetch waits on the limiter
-// before each detail request: the limiter grants the list request and refuses the
-// next wait at once, because the context has a deadline and no token will come.
+// before each detail request: the limiter grants the list request and the first
+// detail request, and refuses the next wait at once, because the context has a
+// deadline and no token will come. With one wait for all details, both would be
+// fetched.
 func TestFetch_RateLimitRefusedBeforeDetailRequest(t *testing.T) {
 	t.Parallel()
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	requests, err := fetchWithLimiter(t, ctx, rate.NewLimiter(0, 1))
+	requests, err := fetchWithLimiter(t, ctx, rate.NewLimiter(0, 2))
 	if err == nil || !strings.Contains(err.Error(), "redhat: rate limit") {
 		t.Errorf("Fetch error = %v, want a redhat rate limit error", err)
 	}
-	if requests != 1 {
-		t.Errorf("server received %d requests, want 1 (the list page only)", requests)
+	if requests != 2 {
+		t.Errorf("server received %d requests, want 2 (the list page and the first detail)", requests)
 	}
 }
 

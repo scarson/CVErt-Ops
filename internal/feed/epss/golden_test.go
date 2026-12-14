@@ -176,7 +176,7 @@ func seedNVDForEPSS(t *testing.T, db *testutil.TestDB) []feed.CanonicalPatch {
 
 	var requestCount atomic.Int64
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if len(r.Header.Values("apiKey")) != 0 { //nolint:canonicalheader // the NVD adapter sends this exact lowercase name
+		if len(r.Header.Values("apiKey")) != 0 { //nolint:canonicalheader // written as the NVD adapter writes it; Go canonicalizes header names
 			t.Errorf("fixture request carried an NVD apiKey header")
 			http.Error(w, "apiKey header sent", http.StatusBadRequest)
 			return
@@ -287,7 +287,7 @@ type withoutNVDAPIKey struct {
 
 func (w withoutNVDAPIKey) RoundTrip(req *http.Request) (*http.Response, error) {
 	req = req.Clone(req.Context())
-	req.Header.Del("apiKey") //nolint:canonicalheader // the NVD adapter sends this exact lowercase name
+	req.Header.Del("apiKey") //nolint:canonicalheader // written as the NVD adapter writes it; Go canonicalizes header names
 	return w.inner.RoundTrip(req)
 }
 
@@ -300,7 +300,7 @@ func TestWithoutNVDAPIKey_DropsTheHeader(t *testing.T) {
 	var keys atomic.Int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		received.Add(1)
-		keys.Add(int32(len(r.Header.Values("apiKey")))) //nolint:canonicalheader,gosec // the NVD adapter sends this exact lowercase name; a test header count fits int32
+		keys.Add(int32(len(r.Header.Values("apiKey")))) //nolint:canonicalheader,gosec // written as the NVD adapter writes it; Go canonicalizes header names; a test header count fits int32
 		w.WriteHeader(http.StatusNoContent)
 	}))
 	defer srv.Close()
@@ -309,7 +309,7 @@ func TestWithoutNVDAPIKey_DropsTheHeader(t *testing.T) {
 	if err != nil {
 		t.Fatalf("new request: %v", err)
 	}
-	req.Header.Set("apiKey", "synthetic-key") //nolint:canonicalheader // the NVD adapter sends this exact lowercase name
+	req.Header.Set("apiKey", "synthetic-key") //nolint:canonicalheader // written as the NVD adapter writes it; Go canonicalizes header names
 	resp, err := withoutNVDAPIKey{inner: http.DefaultTransport}.RoundTrip(req)
 	if err != nil {
 		t.Fatalf("RoundTrip: %v", err)
@@ -322,7 +322,7 @@ func TestWithoutNVDAPIKey_DropsTheHeader(t *testing.T) {
 	if n := keys.Load(); n != 0 {
 		t.Errorf("server received %d apiKey header values, want 0", n)
 	}
-	if got := req.Header.Get("apiKey"); got != "synthetic-key" { //nolint:canonicalheader // the NVD adapter sends this exact lowercase name
+	if got := req.Header.Get("apiKey"); got != "synthetic-key" { //nolint:canonicalheader // written as the NVD adapter writes it; Go canonicalizes header names
 		t.Errorf("caller's request apiKey = %q, want it unchanged", got)
 	}
 }

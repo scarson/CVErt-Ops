@@ -158,6 +158,15 @@ Evidence: `inventory-internal-alert.md` (finding AN-2), `inventory-cmd-cvert-ops
 
 **Ruling (Sam, 2026-12-14, about 07:10 UTC).** Add them. The web session adds one real-router test per view, each shown failing with the view's `watch` disabled.
 
+### Tenant-isolation tests strengthened in PR #356 (2026-12-14, merged, for Sam's review)
+
+The brief asks that changes on tenant-isolation paths be listed. No production code changed; two tests that could not fail now can.
+
+- `TestWithBypassTx_SetsSessionVar` (`internal/store/store_test.go`) called a bypass method through the superuser pool, which ignores row-level security, so it passed whatever the bypass set. It now also reads an `org_members` row through the application role with no org context, which only `app.bypass_rls` makes visible. Break: `SET LOCAL app.bypass_rls = 'on'` replaced with `SELECT 1` in `store.go:78`; the test fails with "app role through the bypass read member <nil>, want role admin".
+- `TestOrgTx_FailClosed` (`internal/store/org_tx_test.go`) discarded the error of the insert it depends on and never checked that a row existed, so an empty table passed it. It now checks the setup, asserts that the superuser sees the row, keeps the zero-rows assertion for the application role without `app.org_id`, and adds a positive control with `app.org_id` set. Break: the `org_members` policy in migration 000051 changed to `OR true`; the test fails with "expected 0 rows with no app.org_id, got 1".
+
+The same PR adds direct store tests for nine methods that had none (four site-admin lists, the feed fetch log page, CVE version ranges, three login-lockout methods), called through the application role where the method uses the bypass. One of them, `cursor_needs_both_parts`, records that a cursor with a time and no ID is ignored and the first page is returned; that is the current behaviour, written down, not a judgement that it is the right behaviour.
+
 ## Decisions
 
 ### D1. Coordination with other sessions on the host (2026-12-14)

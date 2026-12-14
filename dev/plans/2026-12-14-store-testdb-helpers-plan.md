@@ -105,7 +105,7 @@ notes and commit messages.
      in the Deviations / Discoveries subsections below it — never above the table. -->
 
 **Plan review:** ✅ COMPLETED 2026-12-14 — 2 rounds, terminating round independent (Astra, gpt-6.3-astra, `codex-collab` session `cvert-testaudit-infra` turn 22: "executable as written"; its count-wording nit applied)
-**Overall:** Not started. Branch `claude/test-audit-store-helpers` cut from `origin/dev`. Review round 1 (Astra turn 20): 2 blocking (two missing break tests; a delivery fixture that debounced) and 7 smaller findings, all applied in this revision; the membership helper now takes an existing user. Waits behind the FILE_COPY unit, which the orchestrator moved ahead of this one.
+**Overall:** Committed; PR #413 to `dev` open, waiting for review and CI. Branch `claude/test-audit-store-helpers` cut from `origin/dev`. Review round 1 (Astra turn 20): 2 blocking (two missing break tests; a delivery fixture that debounced) and 7 smaller findings, all applied in this revision; the membership helper now takes an existing user.
 
 The phase ships in one PR; its banner becomes ✅ SHIPPED, with the merge SHA, when the PR merges.
 

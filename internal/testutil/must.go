@@ -64,7 +64,8 @@ func (tdb *TestDB) MustIngest(t *testing.T, ctx context.Context, patch feed.Cano
 }
 
 // MustCreateOrgMember adds an existing user to an org with the given role or
-// fatals the test.
+// fatals the test. A user who is already a member keeps the existing role:
+// CreateOrgMember inserts with ON CONFLICT DO NOTHING.
 func (tdb *TestDB) MustCreateOrgMember(t *testing.T, ctx context.Context, orgID, userID uuid.UUID, role string) {
 	t.Helper()
 	if err := tdb.CreateOrgMember(ctx, orgID, userID, role); err != nil {

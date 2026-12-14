@@ -11,6 +11,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/scarson/cvert-ops/internal/feed"
 	"github.com/scarson/cvert-ops/internal/store"
 	generated "github.com/scarson/cvert-ops/internal/store/generated"
 	"github.com/scarson/cvert-ops/internal/testutil"
@@ -20,9 +21,16 @@ func TestMustIngest_StoresTheCVE(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	db := testutil.NewTestDB(t)
-	patch := testutil.GoldenPatch(t, "nvd", "CVE-2017-17461")
+	// The advisory ID differs from the CVE ID, so a helper that lost it (the
+	// merge would then store the CVE ID in its place) fails.
+	patch := feed.CanonicalPatch{
+		CVEID: "CVE-2026-20001", SourceID: "GHSA-test-must-ingest",
+		AffectedPackages: []feed.AffectedPackage{
+			{Ecosystem: "npm", PackageName: "left-pad", Introduced: "1.0.0", Fixed: "1.3.0"},
+		},
+	}
 
-	db.MustIngest(t, ctx, patch, "nvd")
+	db.MustIngest(t, ctx, patch, "ghsa")
 
 	if cve := db.MustGetCVE(t, ctx, patch.CVEID); cve == nil {
 		t.Fatalf("CVE %s not stored", patch.CVEID)
@@ -31,8 +39,8 @@ func TestMustIngest_StoresTheCVE(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GetCVESources: %v", err)
 	}
-	if len(sources) != 1 || sources[0].SourceName != "nvd" || sources[0].SourceID != patch.SourceID {
-		t.Errorf("cve_sources for %s = %+v, want one nvd row with source ID %s", patch.CVEID, sources, patch.SourceID)
+	if len(sources) != 1 || sources[0].SourceName != "ghsa" || sources[0].SourceID != patch.SourceID {
+		t.Errorf("cve_sources for %s = %+v, want one ghsa row with source ID %s", patch.CVEID, sources, patch.SourceID)
 	}
 }
 
@@ -49,8 +57,11 @@ func TestMustCreateOrgMember_AddsMembershipWithRole(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GetOrgMemberRole: %v", err)
 	}
-	if role == nil || *role != "admin" {
-		t.Errorf("membership role = %v, want admin", role)
+	if role == nil {
+		t.Fatal("no membership after MustCreateOrgMember, want role admin")
+	}
+	if *role != "admin" {
+		t.Errorf("membership role = %q, want admin", *role)
 	}
 }
 

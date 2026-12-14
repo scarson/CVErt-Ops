@@ -71,12 +71,12 @@ func TestFetchAllPatches_ClosesAdapterAfterLastPage(t *testing.T) {
 
 func TestSeedCorpusCore_FailsOnEmptyFeed(t *testing.T) {
 	t.Parallel()
-	feeds := []corpusFeed{{"empty", func(string) ([]feed.CanonicalPatch, error) { return nil, nil }}}
+	feeds := []corpusFeed{{"feed-without-patches", func(string) ([]feed.CanonicalPatch, error) { return nil, nil }}}
 
 	// The store is nil: the empty feed must fail before anything is ingested.
 	_, err := seedCorpus(context.Background(), nil, feeds, t.Logf)
 
-	if err == nil || !strings.Contains(err.Error(), "empty") {
+	if err == nil || !strings.Contains(err.Error(), "feed-without-patches") {
 		t.Fatalf("seedCorpus error = %v, want one naming the empty feed", err)
 	}
 }

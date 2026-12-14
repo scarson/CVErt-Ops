@@ -111,7 +111,7 @@ func seedCorpus(ctx context.Context, s *store.Store, feeds []corpusFeed, logf fu
 	}
 	stats.FeedsSeeded++
 	stats.FeedNames = append(stats.FeedNames, "epss")
-	logf("SeedCorpus: epss applied %d scores", scored)
+	logf("SeedCorpus: epss applied; %d CVEs have scores", scored)
 
 	stats.TotalCVEs = len(cvesSeen)
 	return stats, nil

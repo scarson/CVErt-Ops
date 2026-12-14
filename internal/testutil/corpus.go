@@ -72,8 +72,11 @@ func (ct *corpusTemplate) prepare(ctx context.Context, c *cluster) error {
 
 // build creates the template from the migrated template, seeds and validates it
 // with every seeding handle closed afterwards, then seals it so it accepts no
-// connections and can only be cloned. On any failure, panic included, the
-// database is dropped.
+// connections and can only be cloned. Once CREATE DATABASE has succeeded, any
+// failure, panic included, drops the database. If CREATE DATABASE itself returns
+// an error, nothing is dropped: the error may mean the name already exists. A
+// database left behind by a connection lost after the server created it goes with
+// the container, and the cached error keeps it from being used.
 func (ct *corpusTemplate) build(ctx context.Context, c *cluster) (err error) {
 	name := pgx.Identifier{ct.name}.Sanitize()
 	if _, err = c.admin.ExecContext(ctx, fmt.Sprintf("CREATE DATABASE %s TEMPLATE %s",

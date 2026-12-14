@@ -51,7 +51,8 @@ func init() {
 	}
 }
 
-// templateDBName is the migrated database every test database is cloned from.
+// templateDBName is the migrated database that NewTestDB clones and that the
+// corpus template is created from.
 const templateDBName = "cvert_ops_template"
 
 // appRoleUser and appRolePassword are the login of the NOBYPASSRLS role that

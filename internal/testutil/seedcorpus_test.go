@@ -13,9 +13,9 @@ import (
 
 // TestSeedCorpus pins what SeedCorpus stores in an empty database: every feed's
 // patches, the CVEs they make, each source's advisories and the EPSS scores. It is
-// the corpus's own completeness check: the helper fails only on a feed that
-// returns no patches or an EPSS apply that scores nothing, so a feed that loses
-// some of its records is caught here by the counts. It runs in parallel, which also shows that SeedCorpus can be called from a parallel
+// the corpus's own completeness check: of incomplete results, the helper rejects
+// only a feed that returns no patches and an EPSS apply that scores nothing, so a
+// feed that loses some of its records is caught here by the counts. It runs in parallel, which also shows that SeedCorpus can be called from a parallel
 // test. The counts change when the golden fixtures do.
 func TestSeedCorpus(t *testing.T) {
 	t.Parallel()

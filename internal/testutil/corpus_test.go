@@ -254,6 +254,9 @@ func TestNewCorpusDB_SiblingClonesAreIdentical(t *testing.T) {
 	b := testutil.NewCorpusDB(t)
 
 	tables := baseTables(t, a.DB())
+	if bTables := baseTables(t, b.DB()); !slices.Equal(tables, bTables) {
+		t.Fatalf("tables differ: clone a %v, clone b %v", tables, bTables)
+	}
 	for _, table := range tables {
 		compareRows(t, table, tableRows(t, a.DB(), table, nil), tableRows(t, b.DB(), table, nil))
 	}

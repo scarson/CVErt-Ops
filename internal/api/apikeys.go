@@ -66,6 +66,23 @@ const (
 	apiKeyScopeWatch = "watch"
 )
 
+// apiKeyRoleScopeError returns why key creation refuses a key with role and scope, at the
+// request body location it names, or nil when key creation accepts the two together: a role
+// of viewer, member or admin, a scope of full or watch, and role member for a watch key. The
+// MCP endpoint applies the same rule to the role and scope a key has stored.
+func apiKeyRoleScopeError(role, scope string) *huma.ErrorDetail {
+	if !validAPIKeyRoles[role] {
+		return &huma.ErrorDetail{Message: "role must be viewer, member, or admin", Location: "body.role"}
+	}
+	if scope != apiKeyScopeFull && scope != apiKeyScopeWatch {
+		return &huma.ErrorDetail{Message: "scope must be full or watch", Location: "body.scope"}
+	}
+	if scope == apiKeyScopeWatch && role != RoleMember.String() {
+		return &huma.ErrorDetail{Message: "watch keys are member keys: role must be member when scope is watch", Location: "body.role"}
+	}
+	return nil
+}
+
 // createAPIKeyHandler handles POST /api/v1/orgs/{org_id}/api-keys.
 // Requires member+. The role in the request body must be ≤ caller's effective role.
 // raw_key is returned exactly once in the response.
@@ -95,26 +112,15 @@ func (srv *Server) createAPIKeyHandler(w http.ResponseWriter, r *http.Request) {
 			&huma.ErrorDetail{Message: "name is required", Location: "body.name"})
 		return
 	}
-	if !validAPIKeyRoles[req.Role] {
-		writeProblemWithErrors(w, http.StatusUnprocessableEntity, "validation failed",
-			&huma.ErrorDetail{Message: "role must be viewer, member, or admin", Location: "body.role"})
-		return
-	}
 	// Only an omitted or null scope defaults to full. An empty string is an unknown scope.
 	scope := apiKeyScopeFull
 	if req.Scope != nil {
 		scope = *req.Scope
 	}
-	if scope != apiKeyScopeFull && scope != apiKeyScopeWatch {
-		writeProblemWithErrors(w, http.StatusUnprocessableEntity, "validation failed",
-			&huma.ErrorDetail{Message: "scope must be full or watch", Location: "body.scope"})
-		return
-	}
 	// Checked before the role cap below, so a watch request with the wrong role
 	// always gets this 422 and never the role-cap 403.
-	if scope == apiKeyScopeWatch && req.Role != RoleMember.String() {
-		writeProblemWithErrors(w, http.StatusUnprocessableEntity, "validation failed",
-			&huma.ErrorDetail{Message: "watch keys are member keys: role must be member when scope is watch", Location: "body.role"})
+	if detail := apiKeyRoleScopeError(req.Role, scope); detail != nil {
+		writeProblemWithErrors(w, http.StatusUnprocessableEntity, "validation failed", detail)
 		return
 	}
 	// Enforce role ≤ caller's effective role (no privilege escalation).

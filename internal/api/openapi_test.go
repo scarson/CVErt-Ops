@@ -93,7 +93,9 @@ func isUndocumentedRoute(path string) bool {
 // entry has no route. Spec-only declarations are written by hand beside chi
 // routes, so nothing else keeps the two together.
 func TestOpenAPISpec_MatchesRoutes(t *testing.T) {
-	handler := newOpenAPITestHandler(t)
+	srv := newDBFreeTestServer(t)
+	srv.cfg.MCPEnabled = true
+	handler := srv.Handler()
 	routes, ok := handler.(chi.Routes)
 	if !ok {
 		t.Fatalf("Handler() returned %T, which does not expose its routes", handler)
@@ -107,6 +109,12 @@ func TestOpenAPISpec_MatchesRoutes(t *testing.T) {
 			return nil
 		}
 		path = strings.TrimSuffix(path, "/")
+		// The MCP endpoint is its own protocol (JSON-RPC dispatch, version negotiation,
+		// several response forms), which an OpenAPI operation would misdescribe. Only that
+		// exact route is left out, not its prefix.
+		if method+" "+path == "POST /mcp" {
+			return nil
+		}
 		if !isUndocumentedRoute(path) {
 			served[method+" "+path] = true
 		}

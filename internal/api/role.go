@@ -28,6 +28,17 @@ func parseRole(s string) Role {
 	}
 }
 
+// parseRoleStrict converts a stored role name to a Role, and reports false for any string
+// that is not one of the four role names, where parseRole would fall back to viewer.
+func parseRoleStrict(s string) (Role, bool) {
+	switch s {
+	case "owner", "admin", "member", "viewer":
+		return parseRole(s), true
+	default:
+		return 0, false
+	}
+}
+
 // String returns the role's name as stored in the database.
 func (r Role) String() string {
 	switch r {

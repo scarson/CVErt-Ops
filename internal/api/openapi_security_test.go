@@ -341,6 +341,12 @@ func TestOpenAPISecurity_APIKeyScopesMatchEnforcement(t *testing.T) {
 		}
 	}
 	for route := range watchScopeRoutes {
+		// The MCP endpoint is on the watch allow-list but deliberately not in the OpenAPI
+		// document: it is its own protocol, not a REST operation. TestMCPHTTP proves its access
+		// rules. Only that exact route is excepted, so every REST route stays covered.
+		if route == "POST "+mcpRoutePattern {
+			continue
+		}
 		if !watchPublished[route] {
 			t.Errorf("watchScopeRoutes has %s, which no operation publishes with the watch scope", route)
 		}

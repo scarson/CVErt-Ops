@@ -10,6 +10,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -469,4 +470,99 @@ func TestWhoamiAmbiguousMemberNamesRefused(t *testing.T) {
 			t.Errorf("%s: err = %v, want a DecodeError", name, err)
 		}
 	}
+}
+
+func TestUnknownEnumsReportedForEveryOperation(t *testing.T) {
+	cases := []struct {
+		name string
+		op   apiclient.Operation
+		body string
+		want []apiclient.UnsupportedValue
+	}{
+		{"fix status", apiclient.OpGetCVEFixStatus,
+			`{"cve_id":"CVE-1","cve_status":null,"published":null,"sources_unavailable":["osv","debian_tracker_x"],"releases":[{"distribution":"Debian","release":"12","ecosystem":"Debian:12","status":"patched_upstream","lists_fixes_only":false,"days_unfixed":null,"packages":[{"name":"p","package_kind":"binary_maybe","source":"osv","status":"fixed","fixed_version":"1","fixed_at":null,"fixed_at_source":"guessed","advisory_ids":[]}]}]}`,
+			[]apiclient.UnsupportedValue{
+				{Path: "releases[0].packages[0].fixed_at_source", Value: "guessed"},
+				{Path: "releases[0].packages[0].package_kind", Value: "binary_maybe"},
+				{Path: "releases[0].status", Value: "patched_upstream"},
+				{Path: "sources_unavailable[1]", Value: "debian_tracker_x"},
+			}},
+		{"alert rules", apiclient.OpListAlertRules,
+			`{"items":[{"id":"2b3c4d5e-6f7a-4b8c-9d0e-1f2a3b4c5d6e","name":"r","logic":"xor","status":"paused","conditions":[],"watchlist_ids":[],"created_at":"2026-12-01T00:00:00Z","updated_at":"2026-12-01T00:00:00Z","has_epss_condition":false,"is_epss_only":false}]}`,
+			[]apiclient.UnsupportedValue{{Path: "items[0].logic", Value: "xor"}, {Path: "items[0].status", Value: "paused"}}},
+		{"watchlist items", apiclient.OpListWatchlistItems,
+			`{"items":[{"id":"9e8d7c6b-5a4f-4e3d-9c2b-1a0f9e8d7c6b","item_type":"repository","created_at":"2026-12-01T00:00:00Z"}]}`,
+			[]apiclient.UnsupportedValue{{Path: "items[0].item_type", Value: "repository"}}},
+		{"alert events", apiclient.OpListAlertEvents,
+			`{"items":[{"id":"9e8d7c6b-5a4f-4e3d-9c2b-1a0f9e8d7c6b","rule_id":"2b3c4d5e-6f7a-4b8c-9d0e-1f2a3b4c5d6e","cve_id":"CVE-1","material_hash":"h","first_fired_at":"2026-12-01T00:00:00Z","last_fired_at":"2026-12-01T00:00:00Z","last_match_state":true,"suppress_delivery":false,"times_fired":1,"rule":{"name":"r","deleted":false,"matched_watchlist_items":[{"item_id":"9e8d7c6b-5a4f-4e3d-9c2b-1a0f9e8d7c6b","watchlist_id":"1a2b3c4d-5e6f-4a1b-8c2d-3e4f5a6b7c8d","item_type":"image"}]}}]}`,
+			[]apiclient.UnsupportedValue{{Path: "items[0].rule.matched_watchlist_items[0].item_type", Value: "image"}}},
+		{"validate rule", apiclient.OpValidateAlertRule,
+			`{"valid":false,"errors":[{"index":0,"field":"x","message":"m","severity":"fatal"}],"warnings":[],"has_epss_condition":false,"is_epss_only":false}`,
+			[]apiclient.UnsupportedValue{{Path: "errors[0].severity", Value: "fatal"}}},
+		{"dry run", apiclient.OpDryRunAlertRule,
+			`{"match_count":0,"candidates_evaluated":0,"partial":false,"sample_cves":[],"lookback":{"basis":"replay","days":7,"partial":false,"since":"2026-12-01T00:00:00Z"}}`,
+			[]apiclient.UnsupportedValue{{Path: "lookback.basis", Value: "replay"}}},
+		{"create item", apiclient.OpCreateWatchlistItem,
+			`{"id":"9e8d7c6b-5a4f-4e3d-9c2b-1a0f9e8d7c6b","item_type":"repository","created_at":"2026-12-01T00:00:00Z"}`,
+			[]apiclient.UnsupportedValue{{Path: "item_type", Value: "repository"}}},
+	}
+	for _, tc := range cases {
+		c, _ := recordingClient(t, 200, tc.body)
+		var got []apiclient.UnsupportedValue
+		var err error
+		e := exec(t)
+		switch tc.op {
+		case apiclient.OpGetCVEFixStatus:
+			var res *apiclient.Result[gen.CVEFixStatus]
+			if res, err = c.GetCVEFixStatus(e, "CVE-1"); err == nil {
+				got = res.Unsupported
+				if string(res.Value.Releases[0].Status) != "patched_upstream" {
+					t.Errorf("fix status: unknown value not kept as received")
+				}
+			}
+		case apiclient.OpListAlertRules:
+			var res *apiclient.Result[gen.SpecListAlertRulesOutputBody]
+			if res, err = c.ListAlertRules(e, orgID, nil); err == nil {
+				got = res.Unsupported
+			}
+		case apiclient.OpListWatchlistItems:
+			var res *apiclient.Result[gen.SpecListWatchlistItemsOutputBody]
+			if res, err = c.ListWatchlistItems(e, orgID, watchlistID, nil); err == nil {
+				got = res.Unsupported
+			}
+		case apiclient.OpListAlertEvents:
+			var res *apiclient.Result[gen.SpecListAlertEventsOutputBody]
+			if res, err = c.ListAlertEvents(e, orgID, nil); err == nil {
+				got = res.Unsupported
+			}
+		case apiclient.OpValidateAlertRule:
+			var res *apiclient.Result[gen.ValidateRuleResponse]
+			if res, err = c.ValidateAlertRule(e, orgID, apiclient.Rule{Logic: "and", Conditions: json.RawMessage(`[]`)}); err == nil {
+				got = res.Unsupported
+			}
+		case apiclient.OpDryRunAlertRule:
+			var res *apiclient.Result[gen.DryRunResponse]
+			if res, err = c.DryRunAlertRule(e, orgID, ruleID, nil); err == nil {
+				got = res.Unsupported
+			}
+		case apiclient.OpCreateWatchlistItem:
+			var res *apiclient.Result[gen.WatchlistItemEntry]
+			if res, err = c.CreateWatchlistItem(e, orgID, watchlistID, gen.CreateWatchlistItemBody{ItemType: "cve"}); err == nil {
+				got = res.Unsupported
+			}
+		}
+		if err != nil {
+			t.Errorf("%s: %v", tc.name, err)
+			continue
+		}
+		if !slices.Equal(sortedUnsupported(got), sortedUnsupported(tc.want)) {
+			t.Errorf("%s: Unsupported = %v, want %v", tc.name, got, tc.want)
+		}
+	}
+}
+
+func sortedUnsupported(u []apiclient.UnsupportedValue) []apiclient.UnsupportedValue {
+	out := slices.Clone(u)
+	slices.SortFunc(out, func(a, b apiclient.UnsupportedValue) int { return strings.Compare(a.Path, b.Path) })
+	return out
 }

@@ -667,8 +667,8 @@ func TestCheckUnknownEnumKeptAndReported(t *testing.T) {
 	if string(run.Results[1].Status) != "probably_fine" {
 		t.Fatalf("status = %q, want it kept as received", run.Results[1].Status)
 	}
-	want := []apiclient.UnsupportedValue{{Path: "results[1].status", Value: "probably_fine"}, {Path: "results[1].priority", Value: "urgent"}}
-	if !slices.Equal(run.Unsupported, want) {
+	want := []apiclient.UnsupportedValue{{Path: "results[1].priority", Value: "urgent"}, {Path: "results[1].status", Value: "probably_fine"}}
+	if !slices.Equal(sortedUnsupported(run.Unsupported), want) {
 		t.Fatalf("Unsupported = %v, want %v", run.Unsupported, want)
 	}
 }
@@ -1015,5 +1015,34 @@ func TestCheckContradictoryFavourableVerdictIsUnanswered(t *testing.T) {
 	})
 	if err != nil || len(run.Results) != 2 {
 		t.Fatalf("a consistent not_affected answer: err %v, %d answered; want both answered", err, len(run.Results))
+	}
+}
+
+func TestCheckNestedUnknownEnumsReported(t *testing.T) {
+	s := &checkServer{respond: func(_ int, req gen.CheckRequest, r *http.Request) (*http.Response, error) {
+		return okResponse(r, req, batchOpts{results: func(rs []map[string]any) {
+			rs[0]["status"], rs[0]["reason"], rs[0]["priority"] = "affected", "moon_phase", "other"
+			rs[0]["warnings"] = []any{"cna_product_not_mapped", "solar_flare"}
+			rs[0]["component"] = map[string]any{"kind": "container", "version": "1"}
+			rs[0]["counts"].(map[string]any)["affected"] = 1
+			rs[0]["advisories"] = []any{map[string]any{"advisory_id": "CVE-1", "cve_ids": []any{}, "verdict": "affected",
+				"reason": nil, "fixed_version": "2", "fix_major": "next_decade", "fix_ecosystem": nil,
+				"matched_ranges": []any{map[string]any{"evidence": "rumour", "introduced": "0"}},
+				"matched_ranges_total": 1, "severity": nil, "cvss_v3_score": nil, "epss_score": nil, "in_cisa_kev": nil, "priority": "other"}}
+		}}), nil
+	}}
+	run, err := runCheck(t, s, apiclient.MCPPolicy(), gen.CheckRequest{Items: purlItems(1)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []apiclient.UnsupportedValue{
+		{Path: "results[0].advisories[0].fix_major", Value: "next_decade"},
+		{Path: "results[0].advisories[0].matched_ranges[0].evidence", Value: "rumour"},
+		{Path: "results[0].component.kind", Value: "container"},
+		{Path: "results[0].reason", Value: "moon_phase"},
+		{Path: "results[0].warnings[1]", Value: "solar_flare"},
+	}
+	if !slices.Equal(sortedUnsupported(run.Unsupported), want) {
+		t.Fatalf("Unsupported = %v, want %v", run.Unsupported, want)
 	}
 }

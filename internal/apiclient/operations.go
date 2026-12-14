@@ -33,8 +33,7 @@ type Rule struct {
 
 // Whoami returns the caller's identity: the key's org, effective role, scope
 // and rate limit, and the server's version. For an API key, the identity,
-// role, scope and rate limit must be present; an unknown role or scope is kept
-// as received and listed in the result's Unsupported.
+// role, scope and rate limit must be present.
 func (c *Client) Whoami(exec *Execution) (*Result[gen.CallerIdentity], error) {
 	return run(c, exec, OpWhoami, func(ctx context.Context, gc *gen.Client, ed ...gen.RequestEditorFn) (*http.Response, error) {
 		return gc.Whoami(ctx, ed...)
@@ -255,24 +254,10 @@ var whoamiRules = map[string]objectRule{
 }
 
 // checkWhoami requires, on the decoded value, the key and the org of an API
-// key principal, and lists unknown enum values.
-func checkWhoami(v *gen.CallerIdentity) ([]UnsupportedValue, error) {
-	var unsupported []UnsupportedValue
-	note := func(path string, value string, valid bool) {
-		if !valid {
-			unsupported = append(unsupported, UnsupportedValue{Path: path, Value: value})
-		}
+// key principal.
+func checkWhoami(v *gen.CallerIdentity) error {
+	if v.Principal == gen.CallerIdentityPrincipalApiKey && (v.ApiKey == nil || v.Org == nil) {
+		return errors.New("api_key and org are required when principal is api_key")
 	}
-	note("principal", string(v.Principal), v.Principal.Valid())
-	if v.Principal != gen.CallerIdentityPrincipalApiKey {
-		return unsupported, nil
-	}
-	if v.ApiKey == nil || v.Org == nil {
-		return nil, errors.New("api_key and org are required when principal is api_key")
-	}
-	note("api_key.role", string(v.ApiKey.Role), v.ApiKey.Role.Valid())
-	note("api_key.scope", string(v.ApiKey.Scope), v.ApiKey.Scope.Valid())
-	note("org.role", string(v.Org.Role), v.Org.Role.Valid())
-	note("org.rate_limit.scope", string(v.Org.RateLimit.Scope), v.Org.RateLimit.Scope.Valid())
-	return unsupported, nil
+	return nil
 }

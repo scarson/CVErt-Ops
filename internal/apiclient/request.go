@@ -148,13 +148,13 @@ type UnsupportedValue struct {
 
 func (u UnsupportedValue) String() string { return fmt.Sprintf("%s=%q", u.Path, u.Value) }
 
-// decodedCheck checks a decoded success body beyond what decoding checks, and
-// lists the enum values it does not know.
-type decodedCheck[T any] func(v *T) ([]UnsupportedValue, error)
+// decodedCheck checks a decoded success body beyond what decoding checks.
+type decodedCheck[T any] func(v *T) error
 
 // run sends one operation's request under exec and decodes a success into T.
 // When rules is not nil the body's shape is checked first, in one streaming
 // pass, before anything is decoded; check then runs on the decoded value.
+// Every enum value the generated types do not know is listed in Unsupported.
 func run[T any](c *Client, exec *Execution, op Operation, call callFunc, rules map[string]objectRule, check decodedCheck[T]) (*Result[T], error) {
 	resp, meta, err := c.do(exec, op, call)
 	if err != nil {
@@ -177,12 +177,11 @@ func run[T any](c *Client, exec *Execution, op Operation, call callFunc, rules m
 		return nil, invalid(err)
 	}
 	if check != nil {
-		unsupported, err := check(&res.Value)
-		if err != nil {
+		if err := check(&res.Value); err != nil {
 			return nil, invalid(err)
 		}
-		res.Unsupported = unsupported
 	}
+	res.Unsupported = unknownEnums(&res.Value, "")
 	return res, nil
 }
 

@@ -314,7 +314,7 @@ func (r *checkRunner) accept(idx []int, resp *response) error {
 		res.Index = int64(orig)
 		r.state[orig] = itemAnswered
 		r.run.Results = append(r.run.Results, res)
-		r.run.Unsupported = append(r.run.Unsupported, checkUnsupported(orig, res)...)
+		r.run.Unsupported = append(r.run.Unsupported, unknownEnums(res, fmt.Sprintf("results[%d]", orig))...)
 	}
 	r.merge.add(batch)
 	return nil
@@ -397,28 +397,6 @@ func contradiction(res gen.CheckItemResult) error {
 		return fmt.Errorf("%s with a priority", res.Status)
 	}
 	return nil
-}
-
-// checkUnsupported lists the unknown enum values of one result.
-func checkUnsupported(orig int, res gen.CheckItemResult) []UnsupportedValue {
-	var out []UnsupportedValue
-	path := fmt.Sprintf("results[%d]", orig)
-	if !res.Status.Valid() {
-		out = append(out, UnsupportedValue{Path: path + ".status", Value: string(res.Status)})
-	}
-	if res.Priority != nil && !res.Priority.Valid() {
-		out = append(out, UnsupportedValue{Path: path + ".priority", Value: string(*res.Priority)})
-	}
-	for j, adv := range res.Advisories {
-		apath := fmt.Sprintf("%s.advisories[%d]", path, j)
-		if !adv.Verdict.Valid() {
-			out = append(out, UnsupportedValue{Path: apath + ".verdict", Value: string(adv.Verdict)})
-		}
-		if adv.Priority != nil && !adv.Priority.Valid() {
-			out = append(out, UnsupportedValue{Path: apath + ".priority", Value: string(*adv.Priority)})
-		}
-	}
-	return out
 }
 
 // checkMerge accumulates the batch-level fields of the answered batches.

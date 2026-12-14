@@ -554,7 +554,7 @@ func contradiction(res gen.CheckItemResult) error {
 	if byReason != c.CannotEvaluate {
 		return fmt.Errorf("counts.cannot_evaluate_by_reason sums to %d, not cannot_evaluate %d", byReason, c.CannotEvaluate)
 	}
-	if err := itemReasonFault(res); err != nil {
+	if err := itemStatusFault(res); err != nil {
 		return err
 	}
 	if err := listedFault(res); err != nil {
@@ -585,6 +585,9 @@ func contradiction(res gen.CheckItemResult) error {
 		return fmt.Errorf("%s with a priority", res.Status)
 	case res.Error != nil:
 		return fmt.Errorf("%s with an item error", res.Status)
+	case res.Reason != nil && res.Reason.Valid():
+		// An unfamiliar reason is kept for Unsupported.
+		return fmt.Errorf("%s with reason %s", res.Status, *res.Reason)
 	}
 	return nil
 }
@@ -648,31 +651,40 @@ func listedDiffers(rec gen.CheckTargetRecord, a gen.CheckAdvisory) string {
 	return ""
 }
 
-// itemReasonFault returns why an item's reason or reason counts contradict its
-// status, or nil, for a status the client knows. It follows setStatus in
-// internal/check/evaluate.go: distro_lists_fixes_only is given only with
-// status unresolved; distro_package_not_found only with status
-// cannot_evaluate and when the item grouped no advisory record, so with every
-// count zero; and an advisory with too_many_ranges makes the item
-// cannot_evaluate unless an affected one makes it affected, before the rule
-// that gives unresolved is reached.
-func itemReasonFault(res gen.CheckItemResult) error {
+// itemStatusFault returns why an item's status, reason or counts contradict
+// one another, or nil. It follows setStatus in internal/check/evaluate.go:
+//   - distro_package_not_found is given only when the item grouped no
+//     advisory record, so with every count zero, whatever status the answer
+//     shows;
+//   - for a status the client knows: distro_lists_fixes_only is given only
+//     with status unresolved, and distro_package_not_found only with status
+//     cannot_evaluate; an affected count (and so a listed affected advisory)
+//     makes the item affected before every other rule; and an advisory with
+//     too_many_ranges makes the item cannot_evaluate unless an affected one
+//     makes it affected, before the rule that gives unresolved is reached.
+func itemStatusFault(res gen.CheckItemResult) error {
+	c := res.Counts
+	reason := func(r gen.CheckItemResultReason) bool { return res.Reason != nil && *res.Reason == r }
+	if reason(gen.CheckItemResultReasonDistroPackageNotFound) &&
+		(c.Affected > 0 || c.CannotEvaluate > 0 || c.NotAffected > 0 || c.Retracted > 0) {
+		return errors.New("item reason distro_package_not_found with an advisory record counted")
+	}
 	if !res.Status.Valid() {
 		return nil
 	}
-	c := res.Counts
-	if res.Reason != nil {
-		switch *res.Reason {
-		case gen.CheckItemResultReasonDistroListsFixesOnly:
-			if res.Status != gen.CheckItemResultStatusUnresolved {
-				return fmt.Errorf("reason distro_lists_fixes_only with status %s", res.Status)
-			}
-		case gen.CheckItemResultReasonDistroPackageNotFound:
-			if res.Status != gen.CheckItemResultStatusCannotEvaluate {
-				return fmt.Errorf("reason distro_package_not_found with status %s", res.Status)
-			}
-			if c.Affected > 0 || c.CannotEvaluate > 0 || c.NotAffected > 0 || c.Retracted > 0 {
-				return errors.New("item reason distro_package_not_found with an advisory record counted")
+	switch {
+	case reason(gen.CheckItemResultReasonDistroListsFixesOnly) && res.Status != gen.CheckItemResultStatusUnresolved:
+		return fmt.Errorf("reason distro_lists_fixes_only with status %s", res.Status)
+	case reason(gen.CheckItemResultReasonDistroPackageNotFound) && res.Status != gen.CheckItemResultStatusCannotEvaluate:
+		return fmt.Errorf("reason distro_package_not_found with status %s", res.Status)
+	}
+	if res.Status != gen.CheckItemResultStatusAffected {
+		if c.Affected > 0 {
+			return fmt.Errorf("status %s with an affected count", res.Status)
+		}
+		for i, a := range res.Advisories {
+			if a.Verdict == gen.CheckAdvisoryVerdictAffected {
+				return fmt.Errorf("status %s with advisories[%d] %s affected", res.Status, i, a.AdvisoryId)
 			}
 		}
 	}
@@ -687,11 +699,16 @@ func itemReasonFault(res gen.CheckItemResult) error {
 //   - an advisory that cannot be evaluated has a non-empty reason
 //     (withFailureReason), no fix (set only in the Affected branch) and no
 //     priority (advisoryPriority gives none);
+//   - evaluateItem counts each advisory that cannot be evaluated under the
+//     reason it carries (CannotEvaluateByReason[out.Reason]), so no reason
+//     has more listed advisories than its count;
 //   - the item's priority is itemPriority over every listed advisory before
-//     the listing is cut, so no listed affected advisory's tier is above it,
-//     and when every affected advisory is listed (the listing is not
-//     truncated and it holds counts.affected of them) it is the highest of
-//     their tiers.
+//     the listing is cut, and sortAdvisories orders by tier first, with every
+//     advisory that has no tier (one that cannot be evaluated) after every
+//     affected one, before the listing keeps its first maxListedAdvisories;
+//     so the highest tier is always listed, and when every listed verdict and
+//     affected tier is known the item's tier is the highest listed one,
+//     truncated or not, and no listed affected tier is above it.
 //
 // A tier or verdict the client does not know, or a null tier, is not judged:
 // the command-line client decides for itself what an affected item with no
@@ -703,13 +720,22 @@ func listedFault(res gen.CheckItemResult) error {
 	}
 	var affected int64
 	highest, allKnown := len(priorityTiers), true
+	// Listed advisories that cannot be evaluated, by the reason received. A
+	// target record is counted against the same counts on its own in
+	// targetFault, never added to these, so an advisory that is listed and a
+	// target record is not counted twice.
+	perReason := map[string]int64{}
 	for i, a := range res.Advisories {
 		at := fmt.Sprintf("advisories[%d] %s", i, a.AdvisoryId)
+		if !a.Verdict.Valid() {
+			allKnown = false
+		}
 		switch a.Verdict {
 		case gen.CheckAdvisoryVerdictCannotEvaluate:
 			if a.Reason == nil || *a.Reason == "" {
 				return fmt.Errorf("%s is cannot_evaluate and has no reason", at)
 			}
+			perReason[string(*a.Reason)]++
 			for _, m := range []struct {
 				name string
 				set  bool
@@ -737,9 +763,14 @@ func listedFault(res gen.CheckItemResult) error {
 			highest = min(highest, tier)
 		}
 	}
-	complete := !res.AdvisoriesTruncated && affected > 0 && affected == res.Counts.Affected && allKnown
-	if complete && item >= 0 && item != highest {
-		return fmt.Errorf("item priority %s is not %s, the highest tier of its affected advisories, all listed", *res.Priority, priorityTiers[highest])
+	if affected > 0 && allKnown && item >= 0 && item != highest {
+		return fmt.Errorf("item priority %s is not %s, the highest tier of its listed affected advisories", *res.Priority, priorityTiers[highest])
+	}
+	for reason, n := range perReason {
+		if count := res.Counts.CannotEvaluateByReason[reason]; n > count {
+			return fmt.Errorf("%d listed cannot_evaluate advisories with reason %s, more than counts.cannot_evaluate_by_reason.%s %d",
+				n, reason, reason, count)
+		}
 	}
 	return nil
 }
@@ -824,7 +855,7 @@ func carried(rec gen.CheckTargetRecord, names ...string) string {
 //   - setStatus gives distro_package_not_found only when the item grouped no
 //     advisory record at all (len(rows.advisories) == 0; a retracted record
 //     counts), so that reason comes with no target record (and with no
-//     count, which itemReasonFault checks in every run);
+//     count, which itemStatusFault checks in every run);
 //   - setStatus's first rule makes an item with an affected record affected;
 //   - every listed advisory passes through Target.add with the same ID and its
 //     own Advisory value, whose members the record copies, so a listed advisory
@@ -869,7 +900,7 @@ func targetFault(res gen.CheckItemResult, target string) error {
 		return fmt.Errorf("target is not evaluated on an item with status %s, whose candidates were read", res.Status)
 	}
 
-	// itemReasonFault refuses the reason beside any count, in every run.
+	// itemStatusFault refuses the reason beside any count, in every run.
 	if res.Reason != nil && *res.Reason == gen.CheckItemResultReasonDistroPackageNotFound && len(tb.Records) > 0 {
 		return errors.New("item reason distro_package_not_found with a record in the target block")
 	}

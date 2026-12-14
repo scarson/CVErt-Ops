@@ -325,8 +325,17 @@ func TestCheckTargetResponse(t *testing.T) {
 			target(r)["records"] = []any{unlistedRecord(targetCVE, "not_affected", targetCVE), trackerRecord()}
 		}, "not_affected records"},
 		"affected record on an item that is not affected": {func(r map[string]any) {
+			// No count and no listed form, so the record, not the all-run rule
+			// on an affected count, is what refuses.
 			r["status"], r["reason"], r["data_complete"] = "cannot_evaluate", "data_incomplete", false
+			r["advisories"], r["advisories_truncated"] = []any{}, true
+			counts(r)["affected"] = 0
 		}, "affected record on an item with status cannot_evaluate"},
+		"distro_package_not_found with a count on a status the client does not know": {func(r map[string]any) {
+			r["status"], r["reason"], r["priority"], r["advisories"] = "future_status", "distro_package_not_found", nil, []any{}
+			counts(r)["affected"], counts(r)["retracted"] = 0, 1
+			r["target"] = targetBlock(true)
+		}, "item reason distro_package_not_found with an advisory record counted"},
 		"tracker advisory listed with empty cve_ids beside an empty target": {func(r map[string]any) {
 			r["advisories"].([]any)[0].(map[string]any)["cve_ids"] = []any{}
 			r["target"] = targetBlock(true)
@@ -391,7 +400,7 @@ func TestCheckTargetResponse(t *testing.T) {
 		}, "advisories[1] UBUNTU-CVE-2026-109618 is listed twice"},
 		"not evaluated on an item the evaluator groups": {func(r map[string]any) {
 			notEvaluable(r)
-			r["status"], r["reason"], r["target"] = "not_affected", "too_many_candidates", targetBlock(false)
+			r["status"], r["reason"], r["target"] = "not_affected", nil, targetBlock(false)
 			counts(r)["not_affected"] = 1
 		}, "target is not evaluated on an item with status not_affected"},
 		"evaluated on an item with an error": {func(r map[string]any) {
@@ -438,6 +447,9 @@ func TestCheckTargetResponse(t *testing.T) {
 			r["status"], r["priority"] = "unresolved", nil
 			counts(r)["affected"], counts(r)["cannot_evaluate"] = 0, 1
 			counts(r)["cannot_evaluate_by_reason"] = map[string]any{"invalid_range": 1}
+			// Cut from the listing, so the record's count, not the listed
+			// advisory's, is what refuses.
+			r["advisories"], r["advisories_truncated"] = []any{}, true
 		}, "1 cannot_evaluate records with reason too_many_ranges"},
 		// An ID of a form the client does not derive CVEs for, so only the
 		// shape pass can see the null.
@@ -542,8 +554,9 @@ func TestCheckTargetResponse(t *testing.T) {
 			"an affected record of a lower tier than the item's": func(r map[string]any) {
 				// Another affected advisory, which does not match the target, sets
 				// the item's tier.
+				// It is listed first, as the server orders by tier.
 				r["priority"] = "kev"
-				r["advisories"] = append(r["advisories"].([]any), listedCVE("CVE-2026-000002", "kev"))
+				r["advisories"] = append([]any{listedCVE("CVE-2026-000002", "kev")}, r["advisories"].([]any)...)
 				counts(r)["affected"] = 2
 			},
 			"an affected record with no fix": func(r map[string]any) {

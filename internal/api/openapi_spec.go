@@ -752,8 +752,9 @@ func registerWatchlistsSpecOps(api huma.API) {
 		Method:      http.MethodGet,
 		Path:        "/orgs/{org_id}/watchlists/{id}/items",
 		Summary:     "List watchlist items",
-		Description: "Lists the watchlist's items, 50 to a page, ordered by item ID ascending. Pass next_cursor as cursor for the next page.",
-		Tags:        []string{"Watchlists"},
+		Description: "Lists the watchlist's items, 50 to a page, ordered by item ID ascending. Pass next_cursor as cursor for the next page. " +
+			"A watchlist that does not exist in the org, or has been deleted, answers 404.",
+		Tags: []string{"Watchlists"},
 	}, noopHandler[specListWatchlistItemsInput, specListWatchlistItemsOutput]())
 
 	huma.Register(api, huma.Operation{

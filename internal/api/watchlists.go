@@ -888,6 +888,20 @@ func (srv *Server) listWatchlistItemsHandler(w http.ResponseWriter, r *http.Requ
 		writeProblem(w, http.StatusInternalServerError, "internal error")
 		return
 	}
+	// The list reads only items of a live watchlist, so an empty page can mean the
+	// watchlist is missing or deleted. That answers 404, as the detail route does.
+	if len(items) == 0 {
+		live, err := srv.store.ValidateWatchlistsOwnership(r.Context(), orgID, []uuid.UUID{watchlistID})
+		if err != nil {
+			slog.ErrorContext(r.Context(), "check watchlist for item list", "error", err)
+			writeProblem(w, http.StatusInternalServerError, "internal error")
+			return
+		}
+		if !live {
+			writeProblem(w, http.StatusNotFound, "not found")
+			return
+		}
+	}
 
 	var nextCursor string
 	if len(items) > limit {

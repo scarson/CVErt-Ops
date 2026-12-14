@@ -424,8 +424,10 @@ func TestReplaceWatchlistItemsAPI_OtherOrgCannotReadOrWrite(t *testing.T) {
 	if status, _ := doReplaceWatchlistItems(t, ctx, ts, bobToken, bobOrg, aliceList, `{"items":[]}`); status != http.StatusNotFound {
 		t.Errorf("foreign watchlist replace: got %d, want 404", status)
 	}
-	if ids := listedCVEIDs(t, ctx, ts, bobToken, bobOrg, aliceList); len(ids) != 0 {
-		t.Errorf("foreign watchlist read returned %v", ids)
+	foreignList := doListWatchlistItems(t, ctx, ts, bobToken, bobOrg, aliceList)
+	defer foreignList.Body.Close() //nolint:errcheck,gosec // G104
+	if foreignList.StatusCode != http.StatusNotFound {
+		t.Errorf("foreign watchlist read: got %d, want 404", foreignList.StatusCode)
 	}
 
 	// A row Bob's org could attach to Alice's watchlist would collide with her unique index.

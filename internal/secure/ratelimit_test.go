@@ -123,7 +123,8 @@ func TestEventRateLimiter_TTLEviction(t *testing.T) {
 		now = now.Add(200 * time.Millisecond)
 		mu.Unlock()
 
-		// Sleep through two eviction ticks, then let the eviction goroutine finish.
+		// Sleep through two eviction ticks, then wait until eviction has settled. The
+		// deferred Stop ends the eviction loop inside the bubble.
 		time.Sleep(100 * time.Millisecond)
 		synctest.Wait()
 

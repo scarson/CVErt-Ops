@@ -3,10 +3,8 @@
 package retention_test
 
 import (
-	"bytes"
 	"context"
 	"database/sql"
-	"log/slog"
 	"slices"
 	"strings"
 	"testing"
@@ -260,15 +258,15 @@ func TestRunner_MaxRuntime(t *testing.T) {
 	}
 
 	cfg := defaultConfig()
-	cfg.MaxRuntimeSeconds = 0 // immediate deadline — should stop after first table
+	cfg.MaxRuntimeSeconds = 0 // the deadline is the start of the run
 	cfg.BatchSize = 5
 
 	runner, logs := newTestRunner(t, db, cfg, "retention max runtime reached, stopping")
 	if err := runner.Run(ctx); err != nil {
 		t.Fatalf("Run: %v", err)
 	}
-	// The deadline has passed by each global table's first check after one batch at
-	// most, so every one of them stops on it.
+	// The first table stops on the expired deadline with rows left, and every later
+	// global table sees the same expired deadline, so each of them stops on it.
 	stopped := loggedTables(t, logs, "WARN", "retention max runtime reached, stopping")
 	for _, table := range globalTables {
 		if !slices.Contains(stopped, table) {
@@ -284,7 +282,7 @@ func TestRunner_MaxRuntime(t *testing.T) {
 	).Scan(&remaining); err != nil {
 		t.Fatalf("count: %v", err)
 	}
-	// With MaxRuntimeSeconds=0, the first check should catch it after at most one batch.
+	// The deadline stops the first table before it deletes every row.
 	if remaining < 1 {
 		t.Errorf("expected some rows remaining with immediate deadline, got %d", remaining)
 	}
@@ -799,13 +797,14 @@ func TestRunner_WatchlistItemsMinimumWindow(t *testing.T) {
 
 	cfg := defaultConfig()
 	cfg.WatchlistItemsDays = 1
-	var logs bytes.Buffer
-	logger := slog.New(slog.NewTextHandler(&logs, nil))
-	if err := retention.NewRunner(db.Store, cfg, logger).Run(ctx); err != nil {
+	const minimumWarning = "watchlist item retention window below minimum, using minimum"
+	runner, logs := newTestRunner(t, db, cfg, minimumWarning)
+	if err := runner.Run(ctx); err != nil {
 		t.Fatalf("Run: %v", err)
 	}
-	if !strings.Contains(logs.String(), "level=WARN msg=\"watchlist item retention window below minimum, using minimum\" configured_days=1 minimum_days=7") {
-		t.Errorf("missing minimum-window warning in logs: %s", logs.String())
+	if records := logs.JSONRecords(t, "msg", minimumWarning); len(records) != 1 || records[0]["level"] != "WARN" ||
+		records[0]["configured_days"] != float64(1) || records[0]["minimum_days"] != float64(7) {
+		t.Errorf("minimum-window warnings = %v, want one WARN with configured_days 1 and minimum_days 7; log:\n%s", records, logs.String())
 	}
 
 	if watchlistItemExists(t, db, tenDaysID) {

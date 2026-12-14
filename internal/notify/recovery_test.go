@@ -4,9 +4,7 @@ package notify_test
 
 import (
 	"context"
-	"database/sql"
 	"encoding/json"
-	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -19,20 +17,11 @@ import (
 	"github.com/scarson/cvert-ops/internal/testutil"
 )
 
-// recoveryWorkerConfig is a delivery worker configuration for recovery passes; the tests
-// run no delivery claims.
-var recoveryWorkerConfig = notify.WorkerConfig{
-	ClaimBatchSize:      10,
-	MaxAttempts:         3,
-	BackoffBaseSeconds:  1,
-	MaxConcurrentPerOrg: 4,
-}
-
 // newRecoveryWorker returns a delivery worker whose recovery passes fan out through a
 // real Dispatcher with debounceSeconds, and the capture of everything the worker logs.
 func newRecoveryWorker(t *testing.T, s *testutil.TestDB, debounceSeconds int) (*notify.Worker, *notify.LogCapture) {
 	t.Helper()
-	w := newTestWorker(s, plainHTTPClient(), recoveryWorkerConfig)
+	w := newTestWorker(s, plainHTTPClient(), resolutionWorkerConfig)
 	w.SetDispatcher(notify.NewDispatcher(s.Store, debounceSeconds))
 	return w, notify.CaptureLog(w)
 }
@@ -43,20 +32,6 @@ func assertNoErrorLogged(t *testing.T, logs *notify.LogCapture) {
 	if out := logs.String(); strings.Contains(out, "level=ERROR") {
 		t.Errorf("worker logged an error:\n%s", out)
 	}
-}
-
-// mustOneDelivery returns the ID of the rule's only delivery, failing the test unless it
-// has exactly one.
-func mustOneDelivery(t *testing.T, s *testutil.TestDB, ctx context.Context, ruleID uuid.UUID) uuid.UUID {
-	t.Helper()
-	if n := ruleDeliveryCount(t, s, ctx, ruleID); n != 1 {
-		t.Fatalf("rule %s has %d deliveries, want one", ruleID, n)
-	}
-	var id uuid.UUID
-	if err := s.DB().QueryRowContext(ctx, `SELECT id FROM notification_deliveries WHERE rule_id = $1`, ruleID).Scan(&id); err != nil {
-		t.Fatalf("read the delivery of rule %s: %v", ruleID, err)
-	}
-	return id
 }
 
 // setDeliveryCreatedAt sets the delivery's created_at to at.
@@ -79,83 +54,6 @@ func snapshotField(t *testing.T, entry json.RawMessage, key string) any {
 		t.Fatalf("decode payload entry %s: %v", entry, err)
 	}
 	return snap[key]
-}
-
-// callResult is what one call started by startHeldCall returned.
-type callResult[T any] struct {
-	val T
-	err error
-}
-
-// startHeldCall runs call in a goroutine with a 30-second deadline, for a test that holds
-// a lock the call will wait on. It returns a channel that receives the result and one
-// that is closed when the call returns. Its cleanup calls release, which must free every
-// lock the test holds, and then waits for the call, so a failing test leaves no statement
-// running; registered after mustBegin, it runs before mustBegin's rollback.
-func startHeldCall[T any](t *testing.T, ctx context.Context, release func(), call func(context.Context) (T, error)) (<-chan callResult[T], <-chan struct{}) {
-	t.Helper()
-	callCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
-	res := make(chan callResult[T], 1)
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		defer cancel()
-		val, err := call(callCtx)
-		res <- callResult[T]{val, err}
-	}()
-	t.Cleanup(func() {
-		release()
-		<-done
-	})
-	return res, done
-}
-
-// mustBegin begins a transaction on db and rolls it back at the end of the test.
-func mustBegin(t *testing.T, db *sql.DB) *sql.Tx {
-	t.Helper()
-	tx, err := db.BeginTx(context.Background(), nil)
-	if err != nil {
-		t.Fatalf("begin: %v", err)
-	}
-	t.Cleanup(func() { _ = tx.Rollback() })
-	return tx
-}
-
-func mustExec(t *testing.T, tx *sql.Tx, query string, args ...any) {
-	t.Helper()
-	if _, err := tx.ExecContext(context.Background(), query, args...); err != nil {
-		t.Fatalf("exec %q: %v", query, err)
-	}
-}
-
-func mustCommit(t *testing.T, tx *sql.Tx) {
-	t.Helper()
-	if err := tx.Commit(); err != nil {
-		t.Fatalf("commit: %v", err)
-	}
-}
-
-// gateLockKey is the advisory lock the gate triggers of these tests wait on. Advisory
-// locks are local to a database, and each test has its own.
-const gateLockKey = 7340052
-
-// installGate creates a statement-level trigger named test_<name> on table, firing at
-// when (for example "AFTER UPDATE"), whose function waits on gateLockKey. While the test
-// holds the lock (holdGate), a statement that fires the trigger stops there with the
-// locks its transaction has taken so far. The trigger is dropped at the end of the test.
-func installGate(t *testing.T, ctx context.Context, s *testutil.TestDB, name, when, table string) {
-	t.Helper()
-	installTrigger(t, ctx, s, name, when, table, "FOR EACH STATEMENT",
-		fmt.Sprintf("PERFORM pg_advisory_xact_lock(%d);\nRETURN NULL;", gateLockKey))
-}
-
-// holdGate takes gateLockKey in a transaction of the test and returns it. Committing or
-// rolling it back releases the gate.
-func holdGate(t *testing.T, s *testutil.TestDB) *sql.Tx {
-	t.Helper()
-	gate := mustBegin(t, s.DB())
-	mustExec(t, gate, "SELECT pg_advisory_xact_lock($1)", gateLockKey)
-	return gate
 }
 
 // TestRecovery_LostFanoutRecoveredOnceWithFiredPayload records a fire whose own fan-out
@@ -204,7 +102,7 @@ func TestRecovery_LostFanoutRecoveredOnceWithFiredPayload(t *testing.T) {
 // created_at, here ten minutes before the event's fire time, which is ten minutes before
 // now: no delivery on the rule was created after the event fired. Two recovery passes
 // leave the batch with exactly one entry for the event's CVE, since its fan-out claimed
-// its payload.
+// its payload. An owed event on another rule (the control) is sent by the first pass.
 func TestRecovery_LateAppendLeavesOneEntry(t *testing.T) {
 	t.Parallel()
 	s := testutil.NewTestDB(t)
@@ -223,12 +121,12 @@ func TestRecovery_LateAppendLeavesOneEntry(t *testing.T) {
 	if err := d.Fanout(ctx, org.ID, openerID); err != nil {
 		t.Fatalf("Fanout (opener): %v", err)
 	}
-	batchID := mustOneDelivery(t, s, ctx, rule.ID)
+	batchID := deliveryForRule(t, s, ctx, rule.ID)
 	eventID, eventPayload := mustRecordFire(t, s, ctx, org.ID, rule.ID, eventCVE)
 	if err := d.Fanout(ctx, org.ID, eventID); err != nil {
 		t.Fatalf("Fanout (event): %v", err)
 	}
-	if id := mustOneDelivery(t, s, ctx, rule.ID); id != batchID {
+	if id := deliveryForRule(t, s, ctx, rule.ID); id != batchID {
 		t.Fatalf("the event's fan-out wrote delivery %s, want an append to batch %s", id, batchID)
 	}
 	assertBatchEntries(t, s, ctx, rule.ID, chanID, openerPayload, eventPayload)
@@ -242,10 +140,19 @@ func TestRecovery_LateAppendLeavesOneEntry(t *testing.T) {
 	setFireTimes(t, s, ctx, fireTime, eventID)
 	setDeliveryCreatedAt(t, s, ctx, batchID, fireTime.Add(-10*time.Minute))
 
+	// The control: an owed event on another active, bound rule, aged past the bound.
+	controlChan, _ := mustCreateNotificationChannel(t, s, ctx, org.ID, "RecoveryLateAppendControlChan")
+	controlRule := mustCreateActiveBoundRule(t, s, ctx, org.ID, "RecoveryLateAppendControlRule", controlChan)
+	const controlCVE = "CVE-2025-0313"
+	ingestCVE(t, s, ctx, controlCVE, "Analyzed", 8.1, false)
+	controlID, controlPayload := mustRecordFire(t, s, ctx, org.ID, controlRule.ID, controlCVE)
+	ageAlertEvents(t, s, ctx, controlID)
+
 	w, logs := newRecoveryWorker(t, s, 300)
 	w.RunRecoveryOnce(ctx)
+	assertBatchEntries(t, s, ctx, controlRule.ID, controlChan, controlPayload)
 	w.RunRecoveryOnce(ctx)
-	if id := mustOneDelivery(t, s, ctx, rule.ID); id != batchID {
+	if id := deliveryForRule(t, s, ctx, rule.ID); id != batchID {
 		t.Errorf("rule's delivery after recovery is %s, want batch %s", id, batchID)
 	}
 	assertBatchEntries(t, s, ctx, rule.ID, chanID, openerPayload, eventPayload)
@@ -454,6 +361,7 @@ func TestRecovery_SupersededWithInvertedTransactionOrder(t *testing.T) {
 
 	// The gate stops a statement that updates alert_events after its update, before its
 	// transaction commits.
+	// At peak the test holds 4 s.DB() connections, pgxpool's floor: the gate, the feed queue, the org-row holder or later the suspension, and the lock-wait poll.
 	installGate(t, ctx, s, "hold_after_event_update", "AFTER UPDATE", "alert_events")
 	gate := holdGate(t, s)
 	orgHolder := mustBegin(t, s.DB())

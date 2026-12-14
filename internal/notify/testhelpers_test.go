@@ -1,12 +1,10 @@
-// ABOUTME: Test helpers for notify integration tests — org, alert rule, channel and fired event setup, event aging, alert batch reads and test triggers.
+// ABOUTME: Test helpers for notify integration tests — org, alert rule, channel and fired event setup, event aging, and alert batch reads.
 // ABOUTME: Mirrors the helpers in internal/store/*_test.go for the notify_test package.
 package notify_test
 
 import (
 	"context"
 	"encoding/json"
-	"fmt"
-	"sync"
 	"testing"
 	"time"
 
@@ -81,8 +79,8 @@ func mustSnapshotPayload(t *testing.T, s *testutil.TestDB, ctx context.Context, 
 	return payload
 }
 
-// mustCurrentHash returns the CVE's material_hash in the form the candidate query reads
-// it, COALESCE(material_hash, ”).
+// mustCurrentHash returns the CVE's material_hash as the candidate query reads it, with a
+// null hash read as the empty string.
 func mustCurrentHash(t *testing.T, s *testutil.TestDB, ctx context.Context, cveID string) string {
 	t.Helper()
 	var hash string
@@ -182,43 +180,6 @@ func ruleDeliveryCount(t *testing.T, s *testutil.TestDB, ctx context.Context, ru
 		t.Fatalf("count deliveries of rule %s: %v", ruleID, err)
 	}
 	return n
-}
-
-// installTrigger creates the PL/pgSQL function test_<name>, whose body is the statements
-// in body, and a trigger of the same name on table that runs it: CREATE TRIGGER
-// test_<name> <when> ON <table> <scope> EXECUTE FUNCTION test_<name>(), where when is for
-// example "BEFORE INSERT" and scope "FOR EACH STATEMENT". It returns a function that drops
-// both; the test's cleanup drops them if the test has not.
-func installTrigger(t *testing.T, ctx context.Context, s *testutil.TestDB, name, when, table, scope, body string) (drop func()) {
-	t.Helper()
-	fn := "test_" + name
-	for _, ddl := range []string{
-		fmt.Sprintf(`CREATE FUNCTION %s() RETURNS trigger LANGUAGE plpgsql AS $$
-		BEGIN
-			%s
-		END
-		$$`, fn, body),
-		fmt.Sprintf(`CREATE TRIGGER %s %s ON %s %s EXECUTE FUNCTION %s()`, fn, when, table, scope, fn),
-	} {
-		if _, err := s.DB().ExecContext(ctx, ddl); err != nil {
-			t.Fatalf("create trigger %s: %v", fn, err)
-		}
-	}
-	var once sync.Once
-	drop = func() {
-		once.Do(func() {
-			for _, ddl := range []string{
-				fmt.Sprintf(`DROP TRIGGER %s ON %s`, fn, table),
-				fmt.Sprintf(`DROP FUNCTION %s()`, fn),
-			} {
-				if _, err := s.DB().ExecContext(context.Background(), ddl); err != nil {
-					t.Errorf("drop trigger %s: %v", fn, err)
-				}
-			}
-		})
-	}
-	t.Cleanup(drop)
-	return drop
 }
 
 // storedFanoutPayload returns the event's fanout_payload, or nil when it is null.

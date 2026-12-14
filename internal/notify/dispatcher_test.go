@@ -385,10 +385,11 @@ func TestRecoverFanout_ResolvedAfterScanWritesNothing(t *testing.T) {
 }
 
 // TestFanout_UpsertFailureReturnsErrorAndKeepsPayload fans out to a rule with two
-// channels while a test trigger refuses the delivery insert for the channel written
-// second. Fanout returns the error, the first channel's delivery is rolled back with it,
-// and the event keeps its payload. With the trigger dropped, the same fan-out writes both
-// channels.
+// channels while a test trigger refuses a delivery insert once the rule already has an
+// alert delivery, so the insert for the channel written second fails after the first
+// channel's row is written. Fanout returns the error, the first channel's delivery is
+// rolled back with it, and the event keeps its payload. With the trigger dropped, the
+// same fan-out writes both channels.
 func TestFanout_UpsertFailureReturnsErrorAndKeepsPayload(t *testing.T) {
 	t.Parallel()
 	s := testutil.NewTestDB(t)
@@ -402,15 +403,14 @@ func TestFanout_UpsertFailureReturnsErrorAndKeepsPayload(t *testing.T) {
 	ingestCVE(t, s, ctx, cveID, "Analyzed", 9.8, false)
 	eventID, payload := mustRecordFire(t, s, ctx, org.ID, rule.ID, cveID)
 
-	// The fan-out writes channels in ID order; the trigger refuses the later one.
-	later := chanB
-	if bytes.Compare(chanA[:], chanB[:]) > 0 {
-		later = chanA
-	}
+	// The trigger refuses an insert only when the rule already has an alert delivery row,
+	// which in the fan-out's transaction is the row it wrote for the other channel.
 	const refusal = "test: delivery insert refused"
-	drop := installTrigger(t, ctx, s, "refuse_delivery", "BEFORE INSERT", "notification_deliveries",
-		fmt.Sprintf("FOR EACH ROW WHEN (NEW.channel_id = '%s'::uuid)", later),
-		fmt.Sprintf("RAISE EXCEPTION '%s';\nRETURN NEW;", refusal))
+	drop := installTrigger(t, ctx, s, "refuse_delivery", "BEFORE INSERT", "notification_deliveries", "FOR EACH ROW",
+		fmt.Sprintf(`IF EXISTS (SELECT 1 FROM notification_deliveries WHERE rule_id = NEW.rule_id AND kind = 'alert') THEN
+			RAISE EXCEPTION '%s';
+		END IF;
+		RETURN NEW;`, refusal))
 
 	d := notify.NewDispatcher(s.Store, 0)
 	err := d.Fanout(ctx, org.ID, eventID)

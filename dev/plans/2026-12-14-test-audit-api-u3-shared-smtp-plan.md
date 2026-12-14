@@ -103,15 +103,15 @@ notes and commit messages.
      in the Deviations / Discoveries subsections below it — never above the table. -->
 
 **Plan review:** ✅ COMPLETED 2026-12-14 — 2 rounds, terminating round independent (Astra, `gpt-6.3-astra`, cross-model, turn 16): "ready to execute after correcting the resend loop and making the address substitutions and receipt-check ordering explicit; no further round needed"; applied
-**Overall:** Phase 1 in progress.
+**Overall:** Phases 1-4 committed (`b2850cbd`, `60d39568`, `222586c6`; Phase 1 runs only); Phase 5: runs done, lint clean, PR next.
 
 | Phase | Status | Ship SHA(s) | Notes |
 |---|---|---|---|
-| 1 — Selection and before-run | 🚧 In progress | — | on branch `claude/test-audit-api-u3-shared-smtp` |
-| 2 — Verification tests on the shared sink | ⬜ Not started | — | — |
-| 3 — Password-reset tests on the shared sink | ⬜ Not started | — | — |
-| 4 — Link assertions from the mail body | ⬜ Not started | — | only once the infra session's body field has merged |
-| 5 — Runs, lint, PR | ⬜ Not started | — | — |
+| 1 — Selection and before-run | ✅ Done | — (runs only) | 27 names; `api-u3-before` PASS |
+| 2 — Verification tests on the shared sink | ✅ Committed | `b2850cbd` | 3 breaks red |
+| 3 — Password-reset tests on the shared sink | ✅ Committed | `60d39568` | 3 breaks red |
+| 4 — Link assertions from the mail body | ✅ Committed | `222586c6` | PR #404 merged at `82cdb048`; 2 breaks red |
+| 5 — Runs, lint, PR | 🚧 In progress | — | timing pair SAME, race ×3, lint 0 |
 
 ### Deviations
 - Plan review: independent cross-model rounds by the session's Astra collaborator, not `plan-review-cycle` (the campaign forbids starting Claude subagents, `CAMPAIGN.md` section 11).
@@ -123,6 +123,8 @@ notes and commit messages.
   - The link check validates the mailed token through the store's hash lookup, because the database holds only the token's hash.
 
 ### Discoveries
+- Step 5 of Phase 2: `TestResendVerification_SMTPFailure` needs no change; its dial to `localhost:19999` is refused at once and the whole test took 0.65 s (`api-u3-before`).
+- The after-run is about 1.8 s slower than the adjacent base run although it starts 1 Inbucket container instead of 3: the reset tests now deliver and wait for real mail where their sends to port 1025 were refused at once (25 refusals a run, each an unchecked warning).
 - `testutil.InboxMessageDetail` (at `ca012670`) carries the subject and headers, not the body. The orchestrator asked the infra session to add the body (text and HTML), and Phase 4 uses it once that merges.
 - Production mail has no `To` header. `internal/notify/email.go:24-41` sends to Bcc recipients only, and go-mail v0.7.3 writes `To` only when it is set. Inbucket files a message by recipient local part only, so mailbox isolation does not check the recipient domain.
 - `TestResetPassword_ValidToken` does not use the token it mails. It creates its own token through the store (`auth_password_reset_test.go:171-188`), despite its comment.
@@ -165,13 +167,13 @@ notes and commit messages.
 
 ## Phase 1 — Selection and before-run
 
-**Execution Status:** 🚧 IN PROGRESS — claimed 2026-12-14T10:06Z (branch `claude/test-audit-api-u3-shared-smtp`, base `origin/dev` `58efbcbc`)
+**Execution Status:** ✅ DONE on 2026-12-14 (runs only; base `58efbcbc`)
 
 BEFORE starting work:
 1. Invoke /superpowers:test-driven-development
 2. Read `dev/testing-pitfalls.md` §1 and §16
 
-- [ ] **Step 1: selection**, frozen for the case-set, timing and race runs (breaks and per-phase runs select subsets). From the worktree root in PowerShell:
+- [x] **Step 1: selection**, frozen for the case-set, timing and race runs (breaks and per-phase runs select subsets). From the worktree root in PowerShell:
 
 ```powershell
 $names = git grep -h -E '^func Test' HEAD -- internal/api/auth_email_verification_test.go internal/api/auth_password_reset_test.go internal/api/disabled_account_test.go internal/api/scim_roles_test.go |
@@ -184,39 +186,39 @@ $names | Set-Content -Encoding utf8 C:/Users/Sam/.local/state/cvert-test-audit/2
 ```
 
   Expected 27 names, 14 of them password-reset tests. The control `TestRoleRecompute_SingleGroup` is database-only.
-- [ ] **Step 2: before-run** on the branch base (label `api-u3-before`): PASS. Record the base SHA for Phase 5. Record whether anything listened on host port 1025 before and after the run (`Test-NetConnection localhost -Port 1025 -InformationLevel Quiet`), because it changes what the before-run's sends cost. Also record `TestResendVerification_SMTPFailure`'s elapsed. This run is the case-set evidence; the timing pair is taken in Phase 5.
+- [x] **Step 2: before-run** on the branch base (label `api-u3-before`): PASS. Record the base SHA for Phase 5. Record whether anything listened on host port 1025 before and after the run (`Test-NetConnection localhost -Port 1025 -InformationLevel Quiet`), because it changes what the before-run's sends cost. Also record `TestResendVerification_SMTPFailure`'s elapsed. This run is the case-set evidence; the timing pair is taken in Phase 5.
 
 ## Phase 2 — Verification tests on the shared sink
 
-**Execution Status:** ⬜ NOT STARTED
+**Execution Status:** ✅ COMMITTED at `b2850cbd` on 2026-12-14; ships with the Phase 5 PR
 
-- [ ] **Step 1:** `newEmailVerificationServerWithSMTP` keeps its signature and takes the sink inside: `smtp := testutil.SharedSMTP(t)`, then `SMTPHost: smtp.Host`, `SMTPPort: smtp.Port`. Update its doc comment.
-- [ ] **Step 2:** `TestResendVerification_Authenticated`:
+- [x] **Step 1:** `newEmailVerificationServerWithSMTP` keeps its signature and takes the sink inside: `smtp := testutil.SharedSMTP(t)`, then `SMTPHost: smtp.Host`, `SMTPPort: smtp.Port`. Update its doc comment.
+- [x] **Step 2:** `TestResendVerification_Authenticated`:
   - Make `mbx := testutil.SharedSMTP(t).NewMailbox(t)` and register and log in with `mbx.Address`.
   - After registration: `WaitForMessages(t, 1)`, then exactly one message with the verification subject and a non-empty ID. Record the ID.
   - After the resend (200, as now): `WaitForMessages(t, 2)`, then exactly two, both with the verification subject, the registration's ID still there and one new, distinct, non-empty ID.
-- [ ] **Step 3:** `TestResendVerification_RateLimit`, with its own mailbox address:
+- [x] **Step 3:** `TestResendVerification_RateLimit`, with its own mailbox address:
   - After registration, exactly one message, with its ID recorded.
   - The loop is zero-based (`for i := range 3`, `:347`), so after accepted resend `i`, `WaitForMessages(t, 2+i)` and exactly `2+i` messages, all with the verification subject, every earlier ID kept and one new, distinct, non-empty ID each time.
   - After the 429 (as now), a snapshot still has exactly 4, with the same IDs.
   - The token-count assertion stays.
-- [ ] **Step 4:** `TestResendVerification_RefusesDisabledAccount` (`disabled_account_test.go:254-281`) takes its own mailbox address for its user. After its refusal (as now), a snapshot of the mailbox is empty. Its other assertions stay.
-- [ ] **Step 5: `TestResendVerification_SMTPFailure`.**
+- [x] **Step 4:** `TestResendVerification_RefusesDisabledAccount` (`disabled_account_test.go:254-281`) takes its own mailbox address for its user. After its refusal (as now), a snapshot of the mailbox is empty. Its other assertions stay.
+- [x] **Step 5: `TestResendVerification_SMTPFailure`.**
   - If its before-run elapsed or the log show a slow dial (name lookup, both address families, or Windows' retries of a refused connect), point it at `127.0.0.1` port 1, the loopback convention of `internal/notify/webhook_test.go:263-288`. The repository expects a prompt refusal there on its test hosts.
   - The test's elapsed also includes database setup, hashing and login (1.11 s in the baseline), so judge the dial from the log and the before/after difference, not a fixed threshold.
   - Its assertions stay. If it is already fast, leave it and say so.
-- [ ] **Step 6: breaks**, each undone with the Edit tool and checked with `git diff`:
+- [x] **Step 6: breaks**, each undone with the Edit tool and checked with `git diff`:
   - `api-u3-break-verify-nosend`: `SMTPHost: ""` in `newEmailVerificationServerWithSMTP`. `_Authenticated` and `_RateLimit` FAIL on their first receipt wait. `_RefusesDisabledAccount` still PASSES.
   - `api-u3-break-resend-noresend`: keep sending, but in `_Authenticated` expect a third message instead of a second. It must FAIL on the resend wait after the registration check has passed. This shows the wait catches a missing delivery, not the ID comparison; the PR must not claim more.
   - `api-u3-break-smtpfail-reachable`: point `TestResendVerification_SMTPFailure` at the sink's host and port, with its own mailbox address used at registration, lookup and login (`:411,421,429`). Resend then succeeds, and the test FAILS at `auth_email_verification_test.go:453`, which rejects a 200 "Verification email sent.".
-- [ ] **Step 7:** Run the verification tests (label `api-u3-p2`): PASS. Commit with a log entry. Subject: "strengthen".
+- [x] **Step 7:** Run the verification tests (label `api-u3-p2`): PASS. Commit with a log entry. Subject: "strengthen".
 
 ## Phase 3 — Password-reset tests on the shared sink
 
-**Execution Status:** ⬜ NOT STARTED
+**Execution Status:** ✅ COMMITTED at `60d39568` on 2026-12-14; ships with the Phase 5 PR
 
-- [ ] **Step 1:** The three builders keep their signatures and take the sink inside: `smtp := testutil.SharedSMTP(t)`, then `SMTPHost: smtp.Host`, `SMTPPort: smtp.Port`. `SMTPFrom` and `ExternalURL` stay as they are.
-- [ ] **Step 2: receipt assertions**, per the expected-contents table.
+- [x] **Step 1:** The three builders keep their signatures and take the sink inside: `smtp := testutil.SharedSMTP(t)`, then `SMTPHost: smtp.Host`, `SMTPPort: smtp.Port`. `SMTPFrom` and `ExternalURL` stay as they are.
+- [x] **Step 2: receipt assertions**, per the expected-contents table.
   - Every user gets its own mailbox (`testutil.SharedSMTP(t).NewMailbox(t)`). Use the same address in every registration, request body, lookup and login for that user, instead of a literal email.
   - Check the registration receipt right after registration, before any forgot-password request: `WaitForMessages(t, 1)`, then exactly one message with the verification subject.
   - Then wait for the reset messages and check them separately. Compare the mailbox as an unordered multiset of subjects: for example, `TestForgotPassword_RateLimit` needs exactly one verification subject and three reset subjects.
@@ -225,15 +227,15 @@ $names | Set-Content -Encoding utf8 C:/Users/Sam/.local/state/cvert-test-audit/2
   - The disabled-account tests use `createDisabledUser` (`disabled_account_test.go:26-39`) with a mailbox address. `TestForgotPassword_DisabledAccountGetsNoToken` must use that address in its request body too (`:293`); otherwise it tests the unknown-user path. A snapshot after each test is empty.
   - `TestResetPassword_InvalidToken` is unchanged.
   - The empty snapshots show nothing arrived by then. They do not prove a misplaced asynchronous send could never arrive; say so in the PR.
-- [ ] **Step 3: breaks**, each undone with the Edit tool and checked with `git diff`:
+- [x] **Step 3: breaks**, each undone with the Edit tool and checked with `git diff`:
   - `api-u3-break-reset-noverify`: `SMTPHost: ""` in `newPasswordResetServer`. Every registering test in it FAILS on its verification receipt; `_NonexistentUser`, `_InvalidToken` and the two disabled-account tests PASS.
   - `api-u3-break-reset-subject`: change the expected reset subject to a wrong string. `TestForgotPassword_ExistingUser`, `_RateLimit` and `TestResetPassword_ValidToken` FAIL on the reset receipt after their registration receipt has passed.
   - `api-u3-break-resetmfa-noverify`: `SMTPHost: ""` in `newPasswordResetMFAServer` and in the inline config. The three MFA tests FAIL on their verification receipt.
-- [ ] **Step 4:** Run the password-reset and disabled-account tests (label `api-u3-p3`): PASS. Commit with a log entry. Subject: "strengthen".
+- [x] **Step 4:** Run the password-reset and disabled-account tests (label `api-u3-p3`): PASS. Commit with a log entry. Subject: "strengthen".
 
 ## Phase 4 — Link assertions from the mail body (when the body field has merged)
 
-**Execution Status:** ⬜ NOT STARTED
+**Execution Status:** ✅ COMMITTED at `222586c6` on 2026-12-14; ships with the Phase 5 PR
 
 The orchestrator wants the link asserted from the mail, because the message is what the user gets. The infra session's PR #404 adds the message body (`InboxMessageDetail.Body.Text` and `.Body.HTML`) to what `Mailbox.Message` returns. Use its merged revision.
 
@@ -244,27 +246,27 @@ If PR #404 has merged when Phases 1-3 are ready, merge `origin/dev` and do this 
 
 The database stores only a hash of each token (`internal/store/queries/password_reset.sql:4-11`, `email_verification.sql:4-11`), so a link cannot be rebuilt from the database.
 
-- [ ] **Step 1:** In `TestForgotPassword_ExistingUser` (reset mail) and `TestResendVerification_Authenticated` (the newly delivered resend message, not the registration one; keep the test's database and registration result, now discarded at `:217,220`):
+- [x] **Step 1:** In `TestForgotPassword_ExistingUser` (reset mail) and `TestResendVerification_Authenticated` (the newly delivered resend message, not the registration one; keep the test's database and registration result, now discarded at `:217,220`):
   - Read the decoded **text** body. The text templates contain the URL once; the HTML templates contain it twice.
   - Find the link. Require exactly `ExternalURL` plus the route the handler renders (read it from `auth_password_reset.go:124-145` and `auth_email_verification.go:145-165`), with one non-empty token parameter.
   - **Follow it** (the orchestrator's preference, because that is what the user does): send the token to the matching endpoint, and assert the reset or verification completes for that user. For a reset, the user can then log in with the new password. For verification, the user's `email_verified` is then true.
   - Use the store's hash lookup (`internal/store/password_reset.go:64-79`, `internal/store/email_verification.go:37-51`) instead only where following the link would change what the test is about; record which was used and why.
   - Never print the link or token.
-- [ ] **Step 2: breaks** (labels `api-u3-break-link-reset`, `api-u3-break-link-verify`): change the token taken from the mail by one character before the check. Each test FAILS on the link check. Undo with the Edit tool.
-- [ ] **Step 3:** Run, commit with a log entry.
+- [x] **Step 2: breaks** (labels `api-u3-break-link-reset`, `api-u3-break-link-verify`): change the token taken from the mail by one character before the check. Each test FAILS on the link check. Undo with the Edit tool.
+- [x] **Step 3:** Run, commit with a log entry.
 
 ## Phase 5 — Runs, lint, PR
 
-**Execution Status:** ⬜ NOT STARTED
+**Execution Status:** 🚧 IN PROGRESS — claimed 2026-12-14T10:22Z (branch `claude/test-audit-api-u3-shared-smtp`); timing pair, race and lint done
 
-- [ ] **Step 1: timing pair**, taken minutes apart with the frozen names.
+- [x] **Step 1: timing pair**, taken minutes apart with the frozen names.
   - Run the final tree (label `api-u3-after`). Then run a fresh before on the branch base in a detached short-path worktree (`git worktree add --detach C:/w/u3-base <base sha>`), copying `web/dist` from this worktree by absolute path and running the runner with `--cwd C:/w/u3-base` (label `api-u3-before-2`). Remove that worktree afterwards.
   - `diff-cases` between `api-u3-before` and `api-u3-after`, and between `api-u3-before-2` and `api-u3-after`: the case set is SAME in both.
   - Report package elapsed and the control's elapsed for both, and whether host port 1025 was listening around the `api-u3-before-2` run, checked again at that time.
   - Run the runner as the campaign README gives it (`dev/test-suite-audits/2026-12-14/README.md`, the Python invocation), since the extensionless runner does not resolve as a bare command in PowerShell.
   - Report the sink's start cost from the container log lines. The first callers' elapsed include it.
-- [ ] **Step 2:** `--count 3 --race` on the frozen names (label `api-u3-race3`): three passes each, no `DATA RACE`.
-- [ ] **Step 3:** `golangci-lint run --allow-parallel-runners ./internal/api/...`: 0 issues.
+- [x] **Step 2:** `--count 3 --race` on the frozen names (label `api-u3-race3`): three passes each, no `DATA RACE`.
+- [x] **Step 3:** `golangci-lint run --allow-parallel-runners ./internal/api/...`: 0 issues.
 - [ ] **Step 4:** Commit the plan banners with their own log entry, push, and open a PR to `dev` titled `test(api): mail tests on the shared SMTP sink, each asserting its message arrived`. The body covers:
   - what each test now asserts, per the expected-contents table;
   - the Bcc point, the local-part limit, and the snapshot limit;

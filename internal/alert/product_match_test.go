@@ -331,7 +331,6 @@ func activationMatches(t *testing.T, ctx context.Context, tdb *testutil.TestDB, 
 func TestProductMatch_SeededCorpus(t *testing.T) {
 	// Not parallel: the NVD golden fixtures set an environment variable.
 	tdb := testutil.NewTestDB(t)
-	testutil.SeedCorpus(t, tdb)
 	ev := newTestEvaluator(t, tdb)
 	ctx := context.Background()
 	orgID := createTestOrg(t, tdb.DB())
@@ -340,7 +339,24 @@ func TestProductMatch_SeededCorpus(t *testing.T) {
 		cveFastify = "CVE-2026-107832" // awaiting analysis: CNA fastify / fastify only
 		cveNode    = "CVE-2026-56847"  // CNA nodejs / node and NVD nodejs:node.js
 		cveBrotli  = "CVE-2026-111497" // CNA Google / Brotli; NVD lists Node
+		cveJSPDF   = "CVE-2026-31938"  // NVD parall:jspdf with node.js as target_sw
+		cveChrome  = "CVE-2026-3909"   // CNA and NVD Google Chrome: Brotli's vendor
 	)
+	// Only the NVD and MITRE adapters write CPE match and CNA rows, which product
+	// rules read, and among their golden records these five are every one that names
+	// these products or comes near them: the three the rules match, jsPDF (a product
+	// rule must not read target_sw) and Chrome (nor match on the vendor alone).
+	for _, src := range []struct{ feed, cveID string }{
+		{"nvd", cveFastify}, {"mitre", cveFastify},
+		{"nvd", cveNode}, {"mitre", cveNode},
+		{"nvd", cveBrotli}, {"mitre", cveBrotli},
+		{"nvd", cveJSPDF},
+		{"nvd", cveChrome}, {"mitre", cveChrome},
+	} {
+		if err := merge.Ingest(ctx, tdb.Store, testutil.GoldenPatch(t, src.feed, src.cveID), src.feed); err != nil {
+			t.Fatalf("merge.Ingest(%s, %s): %v", src.feed, src.cveID, err)
+		}
+	}
 	// The fixture's only severity for the fastify CVE is CVSS 3.1 3.7 LOW, and it
 	// has no NVD CPE row; the rule must match it through the CNA name alone.
 	var severity string

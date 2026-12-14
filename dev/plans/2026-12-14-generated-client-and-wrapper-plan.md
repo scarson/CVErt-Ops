@@ -40,7 +40,7 @@ One pull request, almost no hand-written code.
 ### One request
 
 - The wrapper calls the generated methods that return `*http.Response`, reads the body once through a bounded reader, keeps the bytes, and decodes into the generated model. It does not use the generated `...WithResponse` parsers, which read the whole body unbounded and drop it when decoding fails.
-- Limits, from the design's section 5.1: 64 MiB for a check response, 16 MiB otherwise, 60 seconds per request. Overflow is detected by reading one byte past the limit and is an explicit error, never a decoded prefix.
+- Limits, from the design's section 5.1: 64 MiB for a check response, 16 MiB otherwise, 60 seconds per request. Overflow is detected by reading one byte past the limit and is an explicit error, never a decoded prefix. The two byte limits are exported constants: the in-process transport of the MCP endpoint (`dev/plans/2026-12-14-mcp-http-read-only-plan.md`, "Response bound") caps what a handler may write at one byte more than the larger one and returns the capped body, so that this read is the one place an oversized response is detected.
 - No redirect is followed. No cookie is stored or sent.
 - Every result and every error carries its own status, request ID and raw body. The client holds no "last response" state, because MCP requests run concurrently on one client.
 - Success bodies are validated where a Go zero value would read as a fact: identity and scope on `whoami`, the result array and its indexes on a check, `exploit_data`, completeness flags. An unknown enum value is kept and reported as unsupported, never mapped to a favourable outcome.

@@ -206,9 +206,12 @@ func TestDBLockout_AdminUnlockWorks(t *testing.T) {
 	}
 }
 
-// TestDBLockout_CaseInsensitive records failures under three casings of a stored
-// lowercase address. The users table compares email case-sensitively, so only
-// the manager's normalisation makes them count for the same account.
+// TestDBLockout_CaseInsensitive covers a login typed in a different case from a
+// lowercase stored address: it records failures under three casings of
+// victim@example.com, and the users table compares email case-sensitively, so
+// only the manager's normalisation makes them count for the same account. It
+// does not cover an address stored with capitals, for which the manager's
+// lowercased lookup matches no row.
 func TestDBLockout_CaseInsensitive(t *testing.T) {
 	t.Parallel()
 	db := testutil.NewTestDB(t)

@@ -24,7 +24,7 @@ func TestSavedSearch_Create(t *testing.T) {
 		UserID:    uuid.NullUUID{UUID: user.ID, Valid: true},
 		Name:      "My Search",
 		QueryJSON: json.RawMessage(`{"keywords":"log4j"}`),
-		NlQuery:   strPtr("find log4j vulnerabilities"),
+		NlQuery:   new("find log4j vulnerabilities"),
 		IsShared:  false,
 	})
 	if err != nil {

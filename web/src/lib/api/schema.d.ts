@@ -395,6 +395,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/agents.md": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get the guide for AI agents
+         * @description The guide an AI agent, or the person who configures one, reads before calling this API with an API key: keys and whoami, what each key can call, checking components, searching advisories, polling alert events, keeping a watchlist in step with a scanner, errors and recovery, and limits. Markdown. Public: it needs no credential and ignores any that is sent.
+         */
+        get: operations["get-agent-guide"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/auth/change-password": {
         parameters: {
             query?: never;
@@ -1275,7 +1295,7 @@ export interface paths {
         put?: never;
         /**
          * Check component versions against known advisories
-         * @description For each listed component version, says which advisories affect it, which range matched, and the lowest version the advisory data no longer reports as affected. Takes 1 to 500 items within the 1 MiB request limit, and reads only the global CVE corpus. An item that cannot be read is answered with status invalid, and the others are still answered. Only not_affected clears a version: it means the version is not in any analysed or CNA-named advisory held. unresolved means no advisory was established as affected and the data leaves some unresolved; cannot_evaluate means the check could not be completed for the item; no_advisory_found means no matching advisory was found, not that the component is safe. A request that fails is answered with nothing partial. Three failure conditions carry a machine-readable problem type; other validation and operational failures (such as 400, 413, a 422 for an empty or oversized items list, and 500) have no type. The three are: 422 urn:cvert:error:candidate_limit_exceeded when the request reads more candidate rows, or more bytes of row data, than one request may (split the items over several requests); 503 urn:cvert:error:check_busy when every check slot is in use, with a Retry-After header (retry after that many seconds); and 503 urn:cvert:error:check_time_limit when the check did not finish within its time limit, at most 30 seconds (retry, or split the items over several requests). Item values are not stored or logged.
+         * @description For each listed component version, says which advisories affect it, which range matched, and the lowest version the advisory data no longer reports as affected. Takes 1 to 500 items within the 1 MiB request limit, and reads only the global CVE corpus. An item that cannot be read is answered with status invalid, and the others are still answered. Only not_affected clears a version: it means the version is not in any analysed or CNA-named advisory held. unresolved means no advisory was established as affected and the data leaves some unresolved; cannot_evaluate means the check could not be completed for the item; no_advisory_found means no matching advisory was found, not that the component is safe. Each item has exactly one of three forms: purl alone (with the version in the purl); ecosystem, name and version; or cpe, with version, which may be omitted when the CPE's own version component holds it. A bad item is answered in one of three ways. A body that is not valid JSON, or a member of the wrong JSON type, refuses the whole request with 400. An unknown member, in the body or in an item, refuses the whole request with 422 at its location. An item that decodes but is not a valid component (no form, two forms, a value too long, an unknown ecosystem, a missing version) is answered in the 200 with that item's status invalid and an error code, and the other items are answered. A request that fails is answered with nothing partial. Three failure conditions carry a machine-readable problem type; other validation and operational failures (such as 400, 413, a 422 for an empty or oversized items list, and 500) have no type. The three are: 422 urn:cvert:error:candidate_limit_exceeded when the request reads more candidate rows, or more bytes of row data, than one request may (split the items over several requests); 503 urn:cvert:error:check_busy when every check slot is in use, with a Retry-After header (retry after that many seconds); and 503 urn:cvert:error:check_time_limit when the check did not finish within its time limit, at most 30 seconds (split the items over several requests: the same request sent again can run past the limit again). Item values are not stored or logged.
          */
         post: operations["check-components"];
         delete?: never;
@@ -1901,7 +1921,7 @@ export interface paths {
         get?: never;
         /**
          * Replace the CVE items in a watchlist
-         * @description Makes the watchlist's CVE items exactly the CVE IDs in the request, in one transaction, and returns how many CVE items were added, removed and left unchanged. It replaces every CVE item on the watchlist, including ones added by hand or by another writer. Package and CPE items are not changed. An empty cve_ids array removes every CVE item; a missing or null cve_ids is refused. IDs are validated as for a single cve item and stored in upper case; an ID that appears more than once counts once, and one invalid ID refuses the whole request. Repeating a request converges on the same list, and the counts describe only that request: a second run of the same request reports every item unchanged. Takes at most 10000 IDs within the 1 MiB request limit. Rules bound to the watchlist stay active and are not re-activated: they consider added CVE items at their next evaluation run, under the ordinary event deduplication and delivery rules: a CVE that already has an open event for a rule at the same material hash does not fire again; once its material hash changes, a CVE that still matches gets another event while the first stays open.
+         * @description Makes the watchlist's CVE items exactly the CVE IDs in the request, in one transaction, and returns how many CVE items were added, removed and left unchanged. It replaces every CVE item on the watchlist, including ones added by hand or by another writer. Package and CPE items are not changed. An empty cve_ids array removes every CVE item; a missing or null cve_ids is refused. IDs are validated as for a single cve item and stored in upper case; an ID that appears more than once counts once, and one invalid ID refuses the whole request. Repeating a request converges on the same list, and the counts describe only that request: a second run of the same request reports every item unchanged. Takes at most 10000 IDs within the 1 MiB request limit. Rules bound to the watchlist stay active and are not re-activated: they consider added CVE items at their next evaluation run, under the ordinary event deduplication and delivery rules: a CVE that already has an open event for a rule at the same material hash does not fire again; once its material hash changes, a CVE that still matches gets another event while the first stays open. Adding or removing a package or CPE item starts no scan of the CVEs already in the corpus and resolves no event at once: an existing CVE is evaluated against the changed list only when some other path selects it (the CVE changes, or it falls inside the two-minute window the batch and EPSS scans re-read behind their cursors).
          */
         put: operations["replace-watchlist-cve-items"];
         post?: never;
@@ -1925,12 +1945,12 @@ export interface paths {
         get: operations["list-watchlist-items"];
         /**
          * Replace all items in a watchlist
-         * @description Makes the watchlist hold exactly the items in the request, in one transaction, and returns how many were added, removed and left unchanged. Repeating a request changes nothing. Each item is validated as a single add validates it, and one invalid item refuses the whole request: a field that applies to another item type is refused with 422 at that field of the item, such as body.items[2].package_name on a cve item; JSON null counts as absent, while any string, the empty string included, counts as sent. Takes at most 10000 items within the 1 MiB request limit. Rules bound to the watchlist stay active and are not re-activated: they consider added CVE items at their next evaluation run, under the ordinary event deduplication and delivery rules: a CVE that already has an open event for a rule at the same material hash does not fire again; once its material hash changes, a CVE that still matches gets another event while the first stays open.
+         * @description Makes the watchlist hold exactly the items in the request, in one transaction, and returns how many were added, removed and left unchanged. Repeating a request changes nothing. Each item is validated as a single add validates it, and one invalid item refuses the whole request: a field that applies to another item type is refused with 422 at that field of the item, such as body.items[2].package_name on a cve item; JSON null counts as absent, while any string, the empty string included, counts as sent. Takes at most 10000 items within the 1 MiB request limit. Rules bound to the watchlist stay active and are not re-activated: they consider added CVE items at their next evaluation run, under the ordinary event deduplication and delivery rules: a CVE that already has an open event for a rule at the same material hash does not fire again; once its material hash changes, a CVE that still matches gets another event while the first stays open. Adding or removing a package or CPE item starts no scan of the CVEs already in the corpus and resolves no event at once: an existing CVE is evaluated against the changed list only when some other path selects it (the CVE changes, or it falls inside the two-minute window the batch and EPSS scans re-read behind their cursors).
          */
         put: operations["replace-watchlist-items"];
         /**
          * Add an item to a watchlist
-         * @description Adds one item to the watchlist. Answers 409 with problem type urn:cvert:error:watchlist_item_exists when an identical item is already on the watchlist, so the caller can treat the item as present. A package already listed with a different namespace is a 409 without that type: the stored item is not the one requested. A field that applies to another item type (ecosystem, package_name and namespace to package, cpe_normalized to cpe, cve_id to cve) is refused with 422 at that field, such as body.package_name on a cve item. A field sent as JSON null counts as absent and is accepted; a field sent as any string, the empty string included, counts as sent.
+         * @description Adds one item to the watchlist. Answers 409 with problem type urn:cvert:error:watchlist_item_exists when an identical item is already on the watchlist, so the caller can treat the item as present. A package already listed with a different namespace is a 409 without that type: the stored item is not the one requested. A field that applies to another item type (ecosystem, package_name and namespace to package, cpe_normalized to cpe, cve_id to cve) is refused with 422 at that field, such as body.package_name on a cve item. A field sent as JSON null counts as absent and is accepted; a field sent as any string, the empty string included, counts as sent. Fields by item_type, refused with 422 when missing or invalid: package needs ecosystem (an OSV ecosystem name) and package_name (1 to 255 characters, not blank), and takes namespace (at most 255 characters; empty means none); cpe needs cpe_normalized (starting with cpe:2.3:, at most 512 characters); cve needs cve_id (a CVE identifier such as CVE-2024-3094, at most 32 characters, stored in upper case). No text field may hold a NUL character. A package is unique on a watchlist by ecosystem and package_name, while an item's identity also includes the namespace: that is why the same package with another namespace is the 409 without a type. Rules bound to the watchlist stay active and are not re-activated: they consider added CVE items at their next evaluation run, under the ordinary event deduplication and delivery rules: a CVE that already has an open event for a rule at the same material hash does not fire again; once its material hash changes, a CVE that still matches gets another event while the first stays open. Adding or removing a package or CPE item starts no scan of the CVEs already in the corpus and resolves no event at once: an existing CVE is evaluated against the changed list only when some other path selects it (the CVE changes, or it falls inside the two-minute window the batch and EPSS scans re-read behind their cursors).
          */
         post: operations["create-watchlist-item"];
         delete?: never;
@@ -5254,6 +5274,35 @@ export interface operations {
             };
         };
     };
+    "get-agent-guide": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The guide, as Markdown */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "text/markdown": string;
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
     "change-password": {
         parameters: {
             query?: never;
@@ -6112,6 +6161,42 @@ export interface operations {
                     "application/json": components["schemas"]["ListCVEsBody"];
                 };
             };
+            /** @description Bad request: a query string that does not parse (a semicolon separator, a bad percent escape), or a non-empty query parameter named api_key, apikey, api-key, token, access_token, key, secret or bearer, in any case (credentials are never accepted in a URL). No problem type. Fix the request. A cursor the server cannot decode answers with problem type urn:cvert:error:invalid_cursor: list again from the first page, without cursor. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description No credential, or one the server does not accept: an unknown, revoked or expired API key, or a key or session whose user is disabled. No problem type. Do not retry with the same credential. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description Forbidden. Problem type urn:cvert:error:org_suspended: a site admin has suspended the key's org, and every request with the key is refused; stop and tell the operator. A browser session whose user must change their password first gets problem type password_change_required. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description Validation failed. No problem type; each errors entry names the location and the defect. Fix the request at that location. Answered for a filter value that does not parse or is out of range, package_name without ecosystem, an unknown ecosystem, and a limit outside 1 to 100. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
             /** @description Error */
             default: {
                 headers: {
@@ -6142,6 +6227,42 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["CVEDetail"];
+                };
+            };
+            /** @description Bad request: a query string that does not parse (a semicolon separator, a bad percent escape), or a non-empty query parameter named api_key, apikey, api-key, token, access_token, key, secret or bearer, in any case (credentials are never accepted in a URL). No problem type. Fix the request. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description No credential, or one the server does not accept: an unknown, revoked or expired API key, or a key or session whose user is disabled. No problem type. Do not retry with the same credential. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description Forbidden. Problem type urn:cvert:error:org_suspended: a site admin has suspended the key's org, and every request with the key is refused; stop and tell the operator. A browser session whose user must change their password first gets problem type password_change_required. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description Not found: no CVE with this ID is held. No problem type. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
                 };
             };
             /** @description Error */
@@ -6176,6 +6297,42 @@ export interface operations {
                     "application/json": components["schemas"]["CVEFixStatus"];
                 };
             };
+            /** @description Bad request: a query string that does not parse (a semicolon separator, a bad percent escape), or a non-empty query parameter named api_key, apikey, api-key, token, access_token, key, secret or bearer, in any case (credentials are never accepted in a URL). No problem type. Fix the request. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description No credential, or one the server does not accept: an unknown, revoked or expired API key, or a key or session whose user is disabled. No problem type. Do not retry with the same credential. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description Forbidden. Problem type urn:cvert:error:org_suspended: a site admin has suspended the key's org, and every request with the key is refused; stop and tell the operator. A browser session whose user must change their password first gets problem type password_change_required. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description Not found: no CVE with this ID is held. No problem type. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
             /** @description Error */
             default: {
                 headers: {
@@ -6206,6 +6363,42 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["GetCVESourcesBody"];
+                };
+            };
+            /** @description Bad request: a query string that does not parse (a semicolon separator, a bad percent escape), or a non-empty query parameter named api_key, apikey, api-key, token, access_token, key, secret or bearer, in any case (credentials are never accepted in a URL). No problem type. Fix the request. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description No credential, or one the server does not accept: an unknown, revoked or expired API key, or a key or session whose user is disabled. No problem type. Do not retry with the same credential. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description Forbidden. Problem type urn:cvert:error:org_suspended: a site admin has suspended the key's org, and every request with the key is refused; stop and tell the operator. A browser session whose user must change their password first gets problem type password_change_required. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description Not found: no CVE with this ID is held. No problem type. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
                 };
             };
             /** @description Error */
@@ -6433,6 +6626,44 @@ export interface operations {
                     "application/json": components["schemas"]["SpecListAlertEventsOutputBody"];
                 };
             };
+            /** @description Bad request: a query string that does not parse (a semicolon separator, a bad percent escape), or a non-empty query parameter named api_key, apikey, api-key, token, access_token, key, secret or bearer, in any case (credentials are never accepted in a URL). No problem type. Fix the request. A path ID that is not a UUID is answered the same way. So is an invalid filter, order, expand or limit (at most 1000, and at most 100 with expand=rule), after with the default order, and cursor with order=asc. A cursor or after value the server cannot decode answers with problem type urn:cvert:error:invalid_cursor: a feed poller starts again without after and reconciles what it holds by event id; a list in the default order lists again without cursor. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description No credential, or one the server does not accept: an unknown, revoked or expired API key, or a key or session whose user is disabled. No problem type. Do not retry with the same credential. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description Forbidden. Problem type urn:cvert:error:org_suspended: a site admin has suspended the key's org, and every request with the key is refused; stop and tell the operator. No problem type: the caller's effective role is below the operation's x-min-role, the key belongs to another org, the caller (for a key, its creator) is not an active member of the org, or a browser session's state-changing request lacks X-Requested-By. Do not retry unchanged. A browser session whose user must change their password first gets problem type password_change_required. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description Rate limited: the org's request bucket is empty. Problem type urn:cvert:error:rate_limited. Wait the Retry-After seconds before sending more requests in this org; every key and session acting in the org shares the bucket. Retry-After is 60 when the org's rate is zero or less: that bucket never refills, and waiting does not help. */
+            429: {
+                headers: {
+                    /** @description Seconds to wait before sending the request again. */
+                    "Retry-After"?: number;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
             /** @description Error */
             default: {
                 headers: {
@@ -6470,6 +6701,53 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["SpecListAlertRulesOutputBody"];
+                };
+            };
+            /** @description Bad request: a query string that does not parse (a semicolon separator, a bad percent escape), or a non-empty query parameter named api_key, apikey, api-key, token, access_token, key, secret or bearer, in any case (credentials are never accepted in a URL). No problem type. Fix the request. A path ID that is not a UUID is answered the same way. So is an invalid status filter. A cursor the server cannot decode answers with problem type urn:cvert:error:invalid_cursor: list again from the first page, without cursor. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description No credential, or one the server does not accept: an unknown, revoked or expired API key, or a key or session whose user is disabled. No problem type. Do not retry with the same credential. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description Forbidden. Problem type urn:cvert:error:org_suspended: a site admin has suspended the key's org, and every request with the key is refused; stop and tell the operator. No problem type: the caller's effective role is below the operation's x-min-role, the key belongs to another org, the caller (for a key, its creator) is not an active member of the org, or a browser session's state-changing request lacks X-Requested-By. Do not retry unchanged. A browser session whose user must change their password first gets problem type password_change_required. Problem type urn:cvert:error:key_scope: the key's scope does not allow this operation (a watch-scoped key outside its allow-list); use a full-scope key. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description Validation failed: limit outside its range, not an integer, or repeated (at query.limit). No problem type. Fix the request. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description Rate limited: the org's request bucket is empty. Problem type urn:cvert:error:rate_limited. Wait the Retry-After seconds before sending more requests in this org; every key and session acting in the org shares the bucket. Retry-After is 60 when the org's rate is zero or less: that bucket never refills, and waiting does not help. */
+            429: {
+                headers: {
+                    /** @description Seconds to wait before sending the request again. */
+                    "Retry-After"?: number;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
                 };
             };
             /** @description Error */
@@ -6555,6 +6833,73 @@ export interface operations {
                     "application/json": components["schemas"]["DryRunResponse"];
                 };
             };
+            /** @description Bad request: a query string that does not parse (a semicolon separator, a bad percent escape), or a non-empty query parameter named api_key, apikey, api-key, token, access_token, key, secret or bearer, in any case (credentials are never accepted in a URL). No problem type. Fix the request. A path ID that is not a UUID is answered the same way. A request body that is not valid JSON, or holds a member of the wrong JSON type, is answered the same way. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description No credential, or one the server does not accept: an unknown, revoked or expired API key, or a key or session whose user is disabled. No problem type. Do not retry with the same credential. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description Forbidden. Problem type urn:cvert:error:org_suspended: a site admin has suspended the key's org, and every request with the key is refused; stop and tell the operator. No problem type: the caller's effective role is below the operation's x-min-role, the key belongs to another org, the caller (for a key, its creator) is not an active member of the org, or a browser session's state-changing request lacks X-Requested-By. Do not retry unchanged. A browser session whose user must change their password first gets problem type password_change_required. Problem type urn:cvert:error:key_scope: the key's scope does not allow this operation (a watch-scoped key outside its allow-list); use a full-scope key. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description The request body is larger than the 1 MiB request limit. No problem type. Send a smaller body. */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description Validation failed. No problem type; each errors entry names the location and the defect. Fix the request at that location. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description Rate limited: the org's request bucket is empty. Problem type urn:cvert:error:rate_limited. Wait the Retry-After seconds before sending more requests in this org; every key and session acting in the org shares the bucket. Retry-After is 60 when the org's rate is zero or less: that bucket never refills, and waiting does not help. */
+            429: {
+                headers: {
+                    /** @description Seconds to wait before sending the request again. */
+                    "Retry-After"?: number;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description Service unavailable, three kinds; only the first is worth resending unchanged. Problem type urn:cvert:error:dry_run_busy, with Retry-After: every dry-run slot of the server is in use; wait the Retry-After seconds and send the same request. Problem type urn:cvert:error:dry_run_time_limit, with no Retry-After: a dry-run query ran past its time limit; narrow the rule or the look-back before sending again. No problem type and no Retry-After: this server cannot run dry-runs (alert evaluation is not configured); do not retry. */
+            503: {
+                headers: {
+                    /** @description Seconds to wait before sending the request again. */
+                    "Retry-After"?: number;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
             /** @description Error */
             default: {
                 headers: {
@@ -6589,6 +6934,62 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ValidateRuleResponse"];
+                };
+            };
+            /** @description Bad request: a query string that does not parse (a semicolon separator, a bad percent escape), or a non-empty query parameter named api_key, apikey, api-key, token, access_token, key, secret or bearer, in any case (credentials are never accepted in a URL). No problem type. Fix the request. A path ID that is not a UUID is answered the same way. A request body that is not valid JSON, or holds a member of the wrong JSON type, is answered the same way. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description No credential, or one the server does not accept: an unknown, revoked or expired API key, or a key or session whose user is disabled. No problem type. Do not retry with the same credential. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description Forbidden. Problem type urn:cvert:error:org_suspended: a site admin has suspended the key's org, and every request with the key is refused; stop and tell the operator. No problem type: the caller's effective role is below the operation's x-min-role, the key belongs to another org, the caller (for a key, its creator) is not an active member of the org, or a browser session's state-changing request lacks X-Requested-By. Do not retry unchanged. A browser session whose user must change their password first gets problem type password_change_required. Problem type urn:cvert:error:key_scope: the key's scope does not allow this operation (a watch-scoped key outside its allow-list); use a full-scope key. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description The request body is larger than the 1 MiB request limit. No problem type. Send a smaller body. */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description Validation failed. No problem type; each errors entry names the location and the defect. Fix the request at that location. Answered for an unknown member of the body; a rule that is not valid is answered in the 200 with valid false. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description Rate limited: the org's request bucket is empty. Problem type urn:cvert:error:rate_limited. Wait the Retry-After seconds before sending more requests in this org; every key and session acting in the org shares the bucket. Retry-After is 60 when the org's rate is zero or less: that bucket never refills, and waiting does not help. */
+            429: {
+                headers: {
+                    /** @description Seconds to wait before sending the request again. */
+                    "Retry-After"?: number;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
                 };
             };
             /** @description Error */
@@ -6833,6 +7234,82 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["DryRunResponse"];
+                };
+            };
+            /** @description Bad request: a query string that does not parse (a semicolon separator, a bad percent escape), or a non-empty query parameter named api_key, apikey, api-key, token, access_token, key, secret or bearer, in any case (credentials are never accepted in a URL). No problem type. Fix the request. A path ID that is not a UUID is answered the same way. A request body that is not valid JSON, or holds a member of the wrong JSON type, is answered the same way. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description No credential, or one the server does not accept: an unknown, revoked or expired API key, or a key or session whose user is disabled. No problem type. Do not retry with the same credential. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description Forbidden. Problem type urn:cvert:error:org_suspended: a site admin has suspended the key's org, and every request with the key is refused; stop and tell the operator. No problem type: the caller's effective role is below the operation's x-min-role, the key belongs to another org, the caller (for a key, its creator) is not an active member of the org, or a browser session's state-changing request lacks X-Requested-By. Do not retry unchanged. A browser session whose user must change their password first gets problem type password_change_required. Problem type urn:cvert:error:key_scope: the key's scope does not allow this operation (a watch-scoped key outside its allow-list); use a full-scope key. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description Not found: the resource does not exist in the org, or has been deleted. No problem type. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description The request body is larger than the 1 MiB request limit. No problem type. Send a smaller body. */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description Validation failed. No problem type; each errors entry names the location and the defect. Fix the request at that location. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description Rate limited: the org's request bucket is empty. Problem type urn:cvert:error:rate_limited. Wait the Retry-After seconds before sending more requests in this org; every key and session acting in the org shares the bucket. Retry-After is 60 when the org's rate is zero or less: that bucket never refills, and waiting does not help. */
+            429: {
+                headers: {
+                    /** @description Seconds to wait before sending the request again. */
+                    "Retry-After"?: number;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description Service unavailable, three kinds; only the first is worth resending unchanged. Problem type urn:cvert:error:dry_run_busy, with Retry-After: every dry-run slot of the server is in use; wait the Retry-After seconds and send the same request. Problem type urn:cvert:error:dry_run_time_limit, with no Retry-After: a dry-run query ran past its time limit; narrow the rule or the look-back before sending again. No problem type and no Retry-After: this server cannot run dry-runs (alert evaluation is not configured); do not retry. */
+            503: {
+                headers: {
+                    /** @description Seconds to wait before sending the request again. */
+                    "Retry-After"?: number;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
                 };
             };
             /** @description Error */
@@ -7289,6 +7766,73 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["CheckResults"];
+                };
+            };
+            /** @description Bad request: a query string that does not parse (a semicolon separator, a bad percent escape), or a non-empty query parameter named api_key, apikey, api-key, token, access_token, key, secret or bearer, in any case (credentials are never accepted in a URL). No problem type. Fix the request. A path ID that is not a UUID is answered the same way. A request body that is not valid JSON, or holds a member of the wrong JSON type, is answered the same way. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description No credential, or one the server does not accept: an unknown, revoked or expired API key, or a key or session whose user is disabled. No problem type. Do not retry with the same credential. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description Forbidden. Problem type urn:cvert:error:org_suspended: a site admin has suspended the key's org, and every request with the key is refused; stop and tell the operator. No problem type: the caller's effective role is below the operation's x-min-role, the key belongs to another org, the caller (for a key, its creator) is not an active member of the org, or a browser session's state-changing request lacks X-Requested-By. Do not retry unchanged. A browser session whose user must change their password first gets problem type password_change_required. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description The request body is larger than the 1 MiB request limit. No problem type. Send a smaller body. */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description Validation failed. Problem type urn:cvert:error:candidate_limit_exceeded: the request reads more candidate rows, or more bytes of row data, than one request may; split the items over several requests. No problem type: an empty or oversized items list, an epss_threshold out of range, or an unknown member; each errors entry names the location. An item that is not a valid component is not a 422: it is answered in the 200 with status invalid. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description Rate limited: the org's request bucket is empty. Problem type urn:cvert:error:rate_limited. Wait the Retry-After seconds before sending more requests in this org; every key and session acting in the org shares the bucket. Retry-After is 60 when the org's rate is zero or less: that bucket never refills, and waiting does not help. */
+            429: {
+                headers: {
+                    /** @description Seconds to wait before sending the request again. */
+                    "Retry-After"?: number;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description Service unavailable, two kinds. Problem type urn:cvert:error:check_busy, with Retry-After: every version check slot of the server is in use and nothing was read; wait the Retry-After seconds and send the same request. Problem type urn:cvert:error:check_time_limit, with no Retry-After: the check did not finish within its time limit and nothing was answered; split the items over several requests rather than sending the same request again. */
+            503: {
+                headers: {
+                    /** @description Seconds to wait before sending the request again. */
+                    "Retry-After"?: number;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
                 };
             };
             /** @description Error */
@@ -9115,6 +9659,53 @@ export interface operations {
                     "application/json": components["schemas"]["SpecListWatchlistsOutputBody"];
                 };
             };
+            /** @description Bad request: a query string that does not parse (a semicolon separator, a bad percent escape), or a non-empty query parameter named api_key, apikey, api-key, token, access_token, key, secret or bearer, in any case (credentials are never accepted in a URL). No problem type. Fix the request. A path ID that is not a UUID is answered the same way. A cursor the server cannot decode answers with problem type urn:cvert:error:invalid_cursor: list again from the first page, without cursor. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description No credential, or one the server does not accept: an unknown, revoked or expired API key, or a key or session whose user is disabled. No problem type. Do not retry with the same credential. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description Forbidden. Problem type urn:cvert:error:org_suspended: a site admin has suspended the key's org, and every request with the key is refused; stop and tell the operator. No problem type: the caller's effective role is below the operation's x-min-role, the key belongs to another org, the caller (for a key, its creator) is not an active member of the org, or a browser session's state-changing request lacks X-Requested-By. Do not retry unchanged. A browser session whose user must change their password first gets problem type password_change_required. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description Validation failed: limit outside its range, not an integer, or repeated (at query.limit). No problem type. Fix the request. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description Rate limited: the org's request bucket is empty. Problem type urn:cvert:error:rate_limited. Wait the Retry-After seconds before sending more requests in this org; every key and session acting in the org shares the bucket. Retry-After is 60 when the org's rate is zero or less: that bucket never refills, and waiting does not help. */
+            429: {
+                headers: {
+                    /** @description Seconds to wait before sending the request again. */
+                    "Retry-After"?: number;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
             /** @description Error */
             default: {
                 headers: {
@@ -9184,6 +9775,53 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["WatchlistEntry"];
+                };
+            };
+            /** @description Bad request: a query string that does not parse (a semicolon separator, a bad percent escape), or a non-empty query parameter named api_key, apikey, api-key, token, access_token, key, secret or bearer, in any case (credentials are never accepted in a URL). No problem type. Fix the request. A path ID that is not a UUID is answered the same way. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description No credential, or one the server does not accept: an unknown, revoked or expired API key, or a key or session whose user is disabled. No problem type. Do not retry with the same credential. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description Forbidden. Problem type urn:cvert:error:org_suspended: a site admin has suspended the key's org, and every request with the key is refused; stop and tell the operator. No problem type: the caller's effective role is below the operation's x-min-role, the key belongs to another org, the caller (for a key, its creator) is not an active member of the org, or a browser session's state-changing request lacks X-Requested-By. Do not retry unchanged. A browser session whose user must change their password first gets problem type password_change_required. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description Not found: the resource does not exist in the org, or has been deleted. No problem type. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description Rate limited: the org's request bucket is empty. Problem type urn:cvert:error:rate_limited. Wait the Retry-After seconds before sending more requests in this org; every key and session acting in the org shares the bucket. Retry-After is 60 when the org's rate is zero or less: that bucket never refills, and waiting does not help. */
+            429: {
+                headers: {
+                    /** @description Seconds to wait before sending the request again. */
+                    "Retry-After"?: number;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
                 };
             };
             /** @description Error */
@@ -9294,6 +9932,71 @@ export interface operations {
                     "application/json": components["schemas"]["WatchlistItemsReplaced"];
                 };
             };
+            /** @description Bad request: a query string that does not parse (a semicolon separator, a bad percent escape), or a non-empty query parameter named api_key, apikey, api-key, token, access_token, key, secret or bearer, in any case (credentials are never accepted in a URL). No problem type. Fix the request. A path ID that is not a UUID is answered the same way. A request body that is not valid JSON, or holds a member of the wrong JSON type, is answered the same way. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description No credential, or one the server does not accept: an unknown, revoked or expired API key, or a key or session whose user is disabled. No problem type. Do not retry with the same credential. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description Forbidden. Problem type urn:cvert:error:org_suspended: a site admin has suspended the key's org, and every request with the key is refused; stop and tell the operator. No problem type: the caller's effective role is below the operation's x-min-role, the key belongs to another org, the caller (for a key, its creator) is not an active member of the org, or a browser session's state-changing request lacks X-Requested-By. Do not retry unchanged. A browser session whose user must change their password first gets problem type password_change_required. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description Not found: the resource does not exist in the org, or has been deleted. No problem type. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description The request body is larger than the 1 MiB request limit. No problem type. Send a smaller body. */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description Validation failed. No problem type; each errors entry names the location and the defect. Fix the request at that location. Answered for a missing or null cve_ids, more than 10000 IDs, an ID that is not a CVE identifier, and an unknown member; nothing is changed. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description Rate limited: the org's request bucket is empty. Problem type urn:cvert:error:rate_limited. Wait the Retry-After seconds before sending more requests in this org; every key and session acting in the org shares the bucket. Retry-After is 60 when the org's rate is zero or less: that bucket never refills, and waiting does not help. */
+            429: {
+                headers: {
+                    /** @description Seconds to wait before sending the request again. */
+                    "Retry-After"?: number;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
             /** @description Error */
             default: {
                 headers: {
@@ -9335,6 +10038,62 @@ export interface operations {
                     "application/json": components["schemas"]["SpecListWatchlistItemsOutputBody"];
                 };
             };
+            /** @description Bad request: a query string that does not parse (a semicolon separator, a bad percent escape), or a non-empty query parameter named api_key, apikey, api-key, token, access_token, key, secret or bearer, in any case (credentials are never accepted in a URL). No problem type. Fix the request. A path ID that is not a UUID is answered the same way. So is an empty, repeated or unknown item_type. A cursor the server cannot decode answers with problem type urn:cvert:error:invalid_cursor: list again from the first page, without cursor. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description No credential, or one the server does not accept: an unknown, revoked or expired API key, or a key or session whose user is disabled. No problem type. Do not retry with the same credential. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description Forbidden. Problem type urn:cvert:error:org_suspended: a site admin has suspended the key's org, and every request with the key is refused; stop and tell the operator. No problem type: the caller's effective role is below the operation's x-min-role, the key belongs to another org, the caller (for a key, its creator) is not an active member of the org, or a browser session's state-changing request lacks X-Requested-By. Do not retry unchanged. A browser session whose user must change their password first gets problem type password_change_required. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description Not found: the resource does not exist in the org, or has been deleted. No problem type. An empty item list is never the answer for a deleted watchlist. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description Validation failed: limit outside its range, not an integer, or repeated (at query.limit). No problem type. Fix the request. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description Rate limited: the org's request bucket is empty. Problem type urn:cvert:error:rate_limited. Wait the Retry-After seconds before sending more requests in this org; every key and session acting in the org shares the bucket. Retry-After is 60 when the org's rate is zero or less: that bucket never refills, and waiting does not help. */
+            429: {
+                headers: {
+                    /** @description Seconds to wait before sending the request again. */
+                    "Retry-After"?: number;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
             /** @description Error */
             default: {
                 headers: {
@@ -9371,6 +10130,80 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["WatchlistItemsReplaced"];
+                };
+            };
+            /** @description Bad request: a query string that does not parse (a semicolon separator, a bad percent escape), or a non-empty query parameter named api_key, apikey, api-key, token, access_token, key, secret or bearer, in any case (credentials are never accepted in a URL). No problem type. Fix the request. A path ID that is not a UUID is answered the same way. A request body that is not valid JSON, or holds a member of the wrong JSON type, is answered the same way. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description No credential, or one the server does not accept: an unknown, revoked or expired API key, or a key or session whose user is disabled. No problem type. Do not retry with the same credential. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description Forbidden. Problem type urn:cvert:error:org_suspended: a site admin has suspended the key's org, and every request with the key is refused; stop and tell the operator. No problem type: the caller's effective role is below the operation's x-min-role, the key belongs to another org, the caller (for a key, its creator) is not an active member of the org, or a browser session's state-changing request lacks X-Requested-By. Do not retry unchanged. A browser session whose user must change their password first gets problem type password_change_required. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description Not found: the resource does not exist in the org, or has been deleted. No problem type. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description Conflict: the items name the same package (ecosystem and package_name) more than once with different namespaces. No problem type. Send each package once. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description The request body is larger than the 1 MiB request limit. No problem type. Send a smaller body. */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description Validation failed. No problem type; each errors entry names the location and the defect. Fix the request at that location. Answered for a missing items, more than 10000 items, an invalid item, a field of another item type, and an unknown member; nothing is changed. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description Rate limited: the org's request bucket is empty. Problem type urn:cvert:error:rate_limited. Wait the Retry-After seconds before sending more requests in this org; every key and session acting in the org shares the bucket. Retry-After is 60 when the org's rate is zero or less: that bucket never refills, and waiting does not help. */
+            429: {
+                headers: {
+                    /** @description Seconds to wait before sending the request again. */
+                    "Retry-After"?: number;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
                 };
             };
             /** @description Error */
@@ -9412,6 +10245,80 @@ export interface operations {
                     "application/json": components["schemas"]["WatchlistItemEntry"];
                 };
             };
+            /** @description Bad request: a query string that does not parse (a semicolon separator, a bad percent escape), or a non-empty query parameter named api_key, apikey, api-key, token, access_token, key, secret or bearer, in any case (credentials are never accepted in a URL). No problem type. Fix the request. A path ID that is not a UUID is answered the same way. A request body that is not valid JSON, or holds a member of the wrong JSON type, is answered the same way. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description No credential, or one the server does not accept: an unknown, revoked or expired API key, or a key or session whose user is disabled. No problem type. Do not retry with the same credential. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description Forbidden. Problem type urn:cvert:error:org_suspended: a site admin has suspended the key's org, and every request with the key is refused; stop and tell the operator. No problem type: the caller's effective role is below the operation's x-min-role, the key belongs to another org, the caller (for a key, its creator) is not an active member of the org, or a browser session's state-changing request lacks X-Requested-By. Do not retry unchanged. A browser session whose user must change their password first gets problem type password_change_required. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description Not found: the resource does not exist in the org, or has been deleted. No problem type. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description Conflict. Problem type urn:cvert:error:watchlist_item_exists: an identical item is already on the watchlist; treat the item as present. No problem type: the package is on the watchlist with a different namespace (the stored item is not the one requested), or the conflicting item was removed while the add ran (send the request again). Only the typed 409 means already present. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description The request body is larger than the 1 MiB request limit. No problem type. Send a smaller body. */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description Validation failed. No problem type; each errors entry names the location and the defect. Fix the request at that location. Answered for a missing or invalid field of the item type, a field of another item type, and an unknown member. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description Rate limited: the org's request bucket is empty. Problem type urn:cvert:error:rate_limited. Wait the Retry-After seconds before sending more requests in this org; every key and session acting in the org shares the bucket. Retry-After is 60 when the org's rate is zero or less: that bucket never refills, and waiting does not help. */
+            429: {
+                headers: {
+                    /** @description Seconds to wait before sending the request again. */
+                    "Retry-After"?: number;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
             /** @description Error */
             default: {
                 headers: {
@@ -9446,6 +10353,53 @@ export interface operations {
                 };
                 content?: never;
             };
+            /** @description Bad request: a query string that does not parse (a semicolon separator, a bad percent escape), or a non-empty query parameter named api_key, apikey, api-key, token, access_token, key, secret or bearer, in any case (credentials are never accepted in a URL). No problem type. Fix the request. A path ID that is not a UUID is answered the same way. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description No credential, or one the server does not accept: an unknown, revoked or expired API key, or a key or session whose user is disabled. No problem type. Do not retry with the same credential. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description Forbidden. Problem type urn:cvert:error:org_suspended: a site admin has suspended the key's org, and every request with the key is refused; stop and tell the operator. No problem type: the caller's effective role is below the operation's x-min-role, the key belongs to another org, the caller (for a key, its creator) is not an active member of the org, or a browser session's state-changing request lacks X-Requested-By. Do not retry unchanged. A browser session whose user must change their password first gets problem type password_change_required. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description Not found: the resource does not exist in the org, or has been deleted. No problem type. Answered too for an item that is not on this watchlist. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description Rate limited: the org's request bucket is empty. Problem type urn:cvert:error:rate_limited. Wait the Retry-After seconds before sending more requests in this org; every key and session acting in the org shares the bucket. Retry-After is 60 when the org's rate is zero or less: that bucket never refills, and waiting does not help. */
+            429: {
+                headers: {
+                    /** @description Seconds to wait before sending the request again. */
+                    "Retry-After"?: number;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
             /** @description Error */
             default: {
                 headers: {
@@ -9473,6 +10427,44 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["CallerIdentity"];
+                };
+            };
+            /** @description Bad request: a query string that does not parse (a semicolon separator, a bad percent escape), or a non-empty query parameter named api_key, apikey, api-key, token, access_token, key, secret or bearer, in any case (credentials are never accepted in a URL). No problem type. Fix the request. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description No credential, or one the server does not accept: an unknown, revoked or expired API key, or a key or session whose user is disabled. No problem type. Do not retry with the same credential. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description Forbidden. Problem type urn:cvert:error:org_suspended: a site admin has suspended the key's org, and every request with the key is refused; stop and tell the operator. No problem type: the key's creator is no longer an active member of the key's org. A browser session whose user must change their password first gets problem type password_change_required. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description Rate limited, for an API key: a key's whoami call spends one request from its org's bucket, and the bucket is empty. Problem type urn:cvert:error:rate_limited. Wait the Retry-After seconds (60 when the org's rate is zero or less, whose bucket never refills). */
+            429: {
+                headers: {
+                    /** @description Seconds to wait before sending the request again. */
+                    "Retry-After"?: number;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
                 };
             };
             /** @description Error */

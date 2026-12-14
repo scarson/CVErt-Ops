@@ -75,7 +75,9 @@ func problemWithoutValues(newError func(int, string, ...error) huma.StatusError)
 // differing schemas if the two APIs were configured differently.
 func newHumaConfig() huma.Config {
 	cfg := huma.DefaultConfig("CVErt Ops API", "0.1.0")
-	cfg.Info.Description = "Vulnerability intelligence and alerting API"
+	cfg.Info.Description = "Vulnerability intelligence and alerting API. An AI agent that calls this API with an API key " +
+		"reads the agent guide at /api/v1/agents.md first: it says what each key can call, how to read check verdicts, " +
+		"poll alert events and keep a watchlist in step with a scanner, and how to recover from each error."
 	// Spec paths are relative to where the API router is mounted. Clients and the
 	// documentation page read the prefix from here.
 	cfg.Servers = []*huma.Server{{URL: "/api/v1"}}
@@ -134,6 +136,7 @@ func registerAllSpecOps(api huma.API) {
 	registerCheckSpecOps(api)
 	registerOrgTierSpecOps(api)
 	registerWhoamiSpecOps(api)
+	registerAgentGuideSpecOps(api)
 	registerAdminFeedsSpecOps(api)
 	registerAdminSystemSpecOps(api)
 	registerAdminReloadSpecOps(api)
@@ -693,6 +696,17 @@ type specDeleteWatchlistItemInput struct {
 	ItemID      string `path:"item_id" format:"uuid" doc:"Watchlist Item ID"`
 }
 
+// watchlistCVEItemChangeText says what a change of a watchlist's CVE items does to the rules bound to it.
+const watchlistCVEItemChangeText = "Rules bound to the watchlist stay active and " +
+	"are not re-activated: they consider added CVE items at their next evaluation run, under the ordinary event " +
+	"deduplication and delivery rules: a CVE that already has an open event for a rule at the same material hash " +
+	"does not fire again; once its material hash changes, a CVE that still matches gets another event while the first stays open."
+
+// watchlistPackageItemChangeText says what a change of a watchlist's package or CPE items does to the rules bound to it.
+const watchlistPackageItemChangeText = "Adding or removing a package or CPE item starts no scan of the CVEs already in " +
+	"the corpus and resolves no event at once: an existing CVE is evaluated against the changed list only when some other " +
+	"path selects it (the CVE changes, or it falls inside the two-minute window the batch and EPSS scans re-read behind their cursors)."
+
 func registerWatchlistsSpecOps(api huma.API) {
 	huma.Register(api, huma.Operation{
 		OperationID:   "create-watchlist",
@@ -745,7 +759,14 @@ func registerWatchlistsSpecOps(api huma.API) {
 			"A package already listed with a different namespace is a 409 without that type: the stored item is not the one requested. " +
 			"A field that applies to another item type (ecosystem, package_name and namespace to package, cpe_normalized to cpe, " +
 			"cve_id to cve) is refused with 422 at that field, such as body.package_name on a cve item. " +
-			"A field sent as JSON null counts as absent and is accepted; a field sent as any string, the empty string included, counts as sent.",
+			"A field sent as JSON null counts as absent and is accepted; a field sent as any string, the empty string included, counts as sent. " +
+			"Fields by item_type, refused with 422 when missing or invalid: package needs ecosystem (an OSV ecosystem name) and " +
+			"package_name (1 to 255 characters, not blank), and takes namespace (at most 255 characters; empty means none); " +
+			"cpe needs cpe_normalized (starting with cpe:2.3:, at most 512 characters); cve needs cve_id (a CVE identifier " +
+			"such as CVE-2024-3094, at most 32 characters, stored in upper case). No text field may hold a NUL character. " +
+			"A package is unique on a watchlist by ecosystem and package_name, while an item's identity also includes the " +
+			"namespace: that is why the same package with another namespace is the 409 without a type. " +
+			watchlistCVEItemChangeText + " " + watchlistPackageItemChangeText,
 		Tags:          []string{"Watchlists"},
 		DefaultStatus: http.StatusCreated,
 	}, noopHandler[specCreateWatchlistItemInput, specCreateWatchlistItemOutput]())
@@ -770,10 +791,8 @@ func registerWatchlistsSpecOps(api huma.API) {
 			"Each item is validated as a single add validates it, and one invalid item refuses the whole request: " +
 			"a field that applies to another item type is refused with 422 at that field of the item, such as body.items[2].package_name on a cve item; " +
 			"JSON null counts as absent, while any string, the empty string included, counts as sent. " +
-			"Takes at most 10000 items within the 1 MiB request limit. Rules bound to the watchlist stay active and " +
-			"are not re-activated: they consider added CVE items at their next evaluation run, under the ordinary event " +
-			"deduplication and delivery rules: a CVE that already has an open event for a rule at the same material hash " +
-			"does not fire again; once its material hash changes, a CVE that still matches gets another event while the first stays open.",
+			"Takes at most 10000 items within the 1 MiB request limit. " +
+			watchlistCVEItemChangeText + " " + watchlistPackageItemChangeText,
 		Tags: []string{"Watchlists"},
 	}, noopHandler[specReplaceWatchlistItemsInput, specReplaceWatchlistItemsOutput]())
 
@@ -789,10 +808,8 @@ func registerWatchlistsSpecOps(api huma.API) {
 			"IDs are validated as for a single cve item and stored in upper case; an ID that appears more than once counts once, " +
 			"and one invalid ID refuses the whole request. Repeating a request converges on the same list, and the counts " +
 			"describe only that request: a second run of the same request reports every item unchanged. " +
-			"Takes at most 10000 IDs within the 1 MiB request limit. Rules bound to the watchlist stay active and " +
-			"are not re-activated: they consider added CVE items at their next evaluation run, under the ordinary event " +
-			"deduplication and delivery rules: a CVE that already has an open event for a rule at the same material hash " +
-			"does not fire again; once its material hash changes, a CVE that still matches gets another event while the first stays open.",
+			"Takes at most 10000 IDs within the 1 MiB request limit. " +
+			watchlistCVEItemChangeText + " " + watchlistPackageItemChangeText,
 		Tags: []string{"Watchlists"},
 	}, noopHandler[specReplaceWatchlistCVEItemsInput, specReplaceWatchlistItemsOutput]())
 
@@ -1804,6 +1821,25 @@ func registerIngestSpecOps(api huma.API) {
 
 // ── Version check spec-only declarations ──────────────────────────────────
 
+// checkRequestExamples show the three item forms of a version check request.
+var checkRequestExamples = map[string]*huma.Example{
+	"purl": {
+		Summary: "A purl, with the version in it",
+		Value:   map[string]any{"items": []any{map[string]any{"id": "web-1", "purl": "pkg:npm/lodash@4.17.20"}}},
+	},
+	"ecosystem": {
+		Summary: "An OSV ecosystem, a package name and a version",
+		Value:   map[string]any{"items": []any{map[string]any{"id": "api-1", "ecosystem": "PyPI", "name": "requests", "version": "2.19.0"}}},
+	},
+	"cpe": {
+		Summary: "A CPE with a separate version, and a CPE that holds its own version",
+		Value: map[string]any{"items": []any{
+			map[string]any{"id": "proxy-1", "cpe": "cpe:2.3:a:apache:http_server:*:*:*:*:*:*:*:*", "version": "2.4.49"},
+			map[string]any{"id": "proxy-2", "cpe": "cpe:2.3:a:apache:http_server:2.4.49:*:*:*:*:*:*:*"},
+		}},
+	},
+}
+
 func registerCheckSpecOps(api huma.API) {
 	huma.Register(api, huma.Operation{
 		OperationID:   "check-components",
@@ -1818,6 +1854,13 @@ func registerCheckSpecOps(api huma.API) {
 			"version is not in any analysed or CNA-named advisory held. unresolved means no advisory was established as " +
 			"affected and the data leaves some unresolved; cannot_evaluate means the check could not be completed for " +
 			"the item; no_advisory_found means no matching advisory was found, not that the component is safe. " +
+			"Each item has exactly one of three forms: purl alone (with the version in the purl); ecosystem, name and " +
+			"version; or cpe, with version, which may be omitted when the CPE's own version component holds it. " +
+			"A bad item is answered in one of three ways. A body that is not valid JSON, or a member of the wrong JSON type, " +
+			"refuses the whole request with 400. An unknown member, in the body or in an item, refuses the whole request " +
+			"with 422 at its location. An item that decodes but is not a valid component (no form, two forms, a value too " +
+			"long, an unknown ecosystem, a missing version) is answered in the 200 with that item's status invalid and an " +
+			"error code, and the other items are answered. " +
 			"A request that fails is answered with nothing partial. Three failure conditions carry a machine-readable " +
 			"problem type; other validation and operational failures (such as 400, 413, a 422 for an empty or " +
 			"oversized items list, and 500) have no type. The three are: " +
@@ -1825,8 +1868,14 @@ func registerCheckSpecOps(api huma.API) {
 			"row data, than one request may (split the items over several requests); 503 urn:cvert:error:check_busy " +
 			"when every check slot is in use, with a Retry-After header (retry after that many seconds); and 503 " +
 			"urn:cvert:error:check_time_limit when the check did not finish within its time limit, at most 30 seconds " +
-			"(retry, or split the items over several requests). Item values are not stored or logged.",
+			"(split the items over several requests: the same request sent again can run past the limit again). " +
+			"Item values are not stored or logged.",
 		Tags: []string{"Version Check"},
+		RequestBody: &huma.RequestBody{
+			Content: map[string]*huma.MediaType{
+				"application/json": {Examples: checkRequestExamples},
+			},
+		},
 	}, noopHandler[struct {
 		OrgID string `path:"org_id" format:"uuid"`
 		Body  CheckRequest
@@ -2226,5 +2275,32 @@ func registerWhoamiSpecOps(api huma.API) {
 		Tags: []string{"Auth"},
 	}, noopHandler[struct{}, struct {
 		Body callerIdentity
+	}]())
+}
+
+// ── Agent guide spec-only declarations ────────────────────────────────────
+
+func registerAgentGuideSpecOps(api huma.API) {
+	huma.Register(api, huma.Operation{
+		OperationID:   "get-agent-guide",
+		Method:        http.MethodGet,
+		Path:          "/agents.md",
+		Summary:       "Get the guide for AI agents",
+		DefaultStatus: http.StatusOK,
+		Description: "The guide an AI agent, or the person who configures one, reads before calling this API with an API key: " +
+			"keys and whoami, what each key can call, checking components, searching advisories, polling alert events, " +
+			"keeping a watchlist in step with a scanner, errors and recovery, and limits. Markdown. Public: it needs no " +
+			"credential and ignores any that is sent.",
+		Tags: []string{"Agents"},
+		Responses: map[string]*huma.Response{
+			"200": {
+				Description: "The guide, as Markdown",
+				Content: map[string]*huma.MediaType{
+					"text/markdown": {Schema: &huma.Schema{Type: huma.TypeString}},
+				},
+			},
+		},
+	}, noopHandler[struct{}, struct {
+		Body []byte
 	}]())
 }

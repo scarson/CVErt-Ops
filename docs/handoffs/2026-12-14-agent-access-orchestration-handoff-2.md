@@ -22,6 +22,7 @@ Observed 2026-12-14T07:53Z, with `origin/dev` at `79215625`. Other sessions merg
 - **Open, [scarson/CVErt-Ops#344](https://github.com/scarson/CVErt-Ops/pull/344)** (design revision: the 2026-11-13 design and PLAN.md brought into agreement with the two plans): head was `206d8c3f`, mergeable. Its first review round was running (reviewer turn 11, started 07:50:39Z), as background task `b04gke12q`.
 - **This handoff's branch:** `docs/agent-access-handoff-2`, cut from `origin/dev` at `79215625` in the orchestrator's worktree `C:\Users\Sam\Code\CVErt-Ops\.claude\worktrees\distracted-diffie-6a7ca1`. It holds this file, the contract follow-ups brief, and a status paragraph in the plan's section 5. It was pushed and opened as [scarson/CVErt-Ops#352](https://github.com/scarson/CVErt-Ops/pull/352) at 2026-12-14T07:56Z, not yet reviewed.
 - **Update, read at 2026-12-14T08:02Z.** Pull request 335 merged as `3d28add3` after its third review round (verdict LAND; its two test improvements are item 7c of the follow-ups brief). All four contract pull requests are on `dev`. The contract follow-ups agent was dispatched as `contract-follow-ups` (Opus, own worktree, branch `fix/agent-contract-follow-ups`); no pull request yet. Pull request 344's first review returned sixteen findings, all judged valid and sent to `design-revision`; one was a statement about the private requirements' contents, which is being removed first. Queue items 1 (in its fix round), 2 and 3 (dispatched) have therefore moved.
+- **Update, read at 2026-12-14T08:07Z.** `design-revision` reported all sixteen findings fixed; pull request 344's head was `d0703673`, mergeable, and its second review round was queued (reviewer turn 14, background task `b9o9g8y1g`). This handoff's own review (reviewer turn 13) returned five findings: three corrections to the follow-ups brief, sent to `contract-follow-ups` by `SendMessage` at once and applied to the brief in the repository, a stale continuation prompt (rewritten below), and small corrections to the brief's statements about the code. `contract-follow-ups` was still building in worktree `agent-a3ac60b26ff71039d`, its branch still at `3d28add3` with no commit and no pull request. The Codex collaborator's fourth turn (its positions for the read-only MCP endpoint plan) had been running since 08:04:16Z, as background task `bzvv7siyn`.
 - **Full suite:** not run since `36c52358` (where the session started), by Sam's instruction. The first full run will be whoever takes `dev` to `main`.
 - **Codex scratch:** `codex-collab scratch` for both sessions listed no temp directory created by either. Nothing to clean.
 
@@ -59,13 +60,14 @@ All are in the plan or the client plan; this list is so none is re-argued.
 
 | Name | Pull request | Worktree under `C:\Users\Sam\Code\CVErt-Ops\.claude\worktrees\` | State when observed |
 |---|---|---|---|
-| `contract-watchlist-items` | 335 | `agent-a4f6ddeaa7325325a` | Idle; round-2 fixes pushed; waiting for round 3 |
-| `design-revision` | 344 | `agent-ab67d9a8c133cf9cb` | Idle; follow-up pushed; waiting for round 1 |
+| `contract-follow-ups` | none yet; branch `fix/agent-contract-follow-ups` | `agent-a3ac60b26ff71039d` | Building at 08:07Z; sent the brief corrections |
+| `design-revision` | 344 | `agent-ab67d9a8c133cf9cb` | Idle at 08:07Z; round-1 fixes pushed (`d0703673`); waiting for round 2 |
+| `contract-watchlist-items` | 335, merged | `agent-a4f6ddeaa7325325a` | Finished |
 | `contract-search-check` | 331, merged | `agent-a3babd7f176ce798f` | Finished |
 | `contract-alert-feed` | 332, merged | `agent-a8aefc675dd31e72d` | Finished |
 | `contract-ratelimit-identity` | 333, merged | `agent-ad22d2f9b3235b709` | Finished |
 
-The three finished worktrees and their local branches still exist. Removing them deletes local state, so it was left for Sam to approve.
+The four finished worktrees and their local branches still exist. Removing them deletes local state, so it was left for Sam to approve.
 
 ### Codex sessions
 
@@ -74,13 +76,13 @@ The three finished worktrees and their local branches still exist. Removing them
 
 ### Another orchestrator
 
-Session `local_90f959ae-a6bb-4054-ad4f-7a34a90d6e52` ("Test suite audit and performance plan") was sent one line per merge (331, 333, 332 with 329) and the real test-file list of each open pull request. Every send was reported "queued, not confirmed read". It said it will message this session before any `docker desktop restart`, before its per-wave package runs and before its one full-suite run. Owed to it: one line when 335 merges (its test files: `internal/api/watchlists_item_upkeep_test.go`, `key_scope_inventory_test.go`, `openapi_test.go`, `internal/store/alert_event_expand_test.go`, `internal/store/watchlist_conflict_test.go`, `internal/store/watchlist_replace_test.go`), and the test-file list of the contract follow-ups pull request when it opens.
+Session `local_90f959ae-a6bb-4054-ad4f-7a34a90d6e52` ("Test suite audit and performance plan") was sent one line per merge (331, 333, 332 with 329) and the real test-file list of each open pull request. Every send was reported "queued, not confirmed read". It said it will message this session before any `docker desktop restart`, before its per-wave package runs and before its one full-suite run. The line for 335's merge was sent at about 08:02Z (its test files: `internal/api/watchlists_item_upkeep_test.go`, `key_scope_inventory_test.go`, `openapi_test.go`, `internal/store/alert_event_expand_test.go`, `internal/store/watchlist_conflict_test.go`, `internal/store/watchlist_replace_test.go`), and the test-file list of the contract follow-ups pull request when it opens.
 
 ## Queue, in order
 
-1. **344, round 1 result.** Read the reply; judge each finding; send the valid ones to `design-revision` (docs only: its test budget is zero, and the prompt must still say so). Up to three rounds. Land with `gh pr merge 344 --merge` and a closing comment. If 344 merged already, skip. If it was closed without merging, check whether `dev`'s copy of the design carries the revision before redoing anything: on `dev` without the revision, the design has a "Superseded in part on 2026-12-14" note under its title and its section 13 is a delivery list; with it, that note is replaced and section 13 is a pointer to the plan's section 5.
-2. **335, round 3 result.** The round was asked to separate what must block landing from what can move to the follow-ups. Send blockers to `contract-watchlist-items`; add the rest to the follow-ups brief before dispatching it. Before merging, check GitHub still reports it mergeable; if `dev` moved under `openapi.json`, `schema.d.ts`, `internal/api/openapi_spec.go`, `contract.go`, `watchlists.go` or `internal/store/watchlist.go`, have the agent merge `origin/dev`, regenerate, and run the six guards by name. Merge, comment, send the audit session its line. If 335 merged already, go to step 3. If closed without merging, confirm `PUT .../cve-items` is absent from `internal/api/server.go` on `dev` before anything else, then ask Sam.
-3. **Dispatch the contract follow-ups slice** with the brief in the repository, as an Opus high-effort agent in its own worktree, only after 335 is on `dev` (it edits the same watchlist handler and store file). Its item 5 says the soft-deleted-watchlist delete was done in 335: true once 335 is merged. Send the audit session the pull request's test-file list when it opens. Review, land.
+1. **344, round 2 result.** Round 1's sixteen findings were sent to `design-revision` and reported fixed at head `d0703673`; round 2 was queued at 08:07Z. Read the reply (reviewer turn 14); judge each finding; send the valid ones to `design-revision` (docs only: its test budget is zero, and the prompt must still say so). One more round after that at most. Land with `gh pr merge 344 --merge` and a closing comment. If 344 merged already, skip. If it was closed without merging, check whether `dev`'s copy of the design carries the revision before redoing anything: on `dev` without the revision, the design has a "Superseded in part on 2026-12-14" note under its title and its section 13 is a delivery list; with it, that note is replaced and section 13 is a pointer to the plan's section 5.
+2. **335: done, merged as `3d28add3` (see the 08:02Z update above).** What follows is the procedure as it was written before the merge, kept for the record. The round was asked to separate what must block landing from what can move to the follow-ups. Send blockers to `contract-watchlist-items`; add the rest to the follow-ups brief before dispatching it. Before merging, check GitHub still reports it mergeable; if `dev` moved under `openapi.json`, `schema.d.ts`, `internal/api/openapi_spec.go`, `contract.go`, `watchlists.go` or `internal/store/watchlist.go`, have the agent merge `origin/dev`, regenerate, and run the six guards by name. Merge, comment, send the audit session its line. If 335 merged already, go to step 3. If closed without merging, confirm `PUT .../cve-items` is absent from `internal/api/server.go` on `dev` before anything else, then ask Sam.
+3. **The contract follow-ups slice is already dispatched: do not dispatch it again.** Agent `contract-follow-ups` (Opus, high effort) works in worktree `agent-a3ac60b26ff71039d` on branch `fix/agent-contract-follow-ups`. Before it opens a pull request, GitHub shows nothing of it, so look at that worktree (`git -C <worktree> status`, `git -C <worktree> log origin/dev..HEAD`) and at `origin/fix/agent-contract-follow-ups`. If the agent has stopped without a pull request, resume it with `SendMessage` to its name; if it cannot be resumed, start a new agent in that same worktree's branch from what is committed there, never from scratch on a second branch. The brief it was given is the one in the repository plus the corrections sent at 08:07Z, which the repository copy now carries. Its item 5 says the soft-deleted-watchlist delete was done in 335: true once 335 is merged. Send the audit session the pull request's test-file list when it opens. Review, land.
 4. **After the follow-ups land, two agents in parallel:**
    - *Agent guide slice.* No brief is written yet. Build it from the plan's section 5 row and every section 9 row that names the agent guide. It adds one route (`/api/v1/agents.md`) and otherwise changes only documentation and spec text. It declares per-status error responses, which changes the generated client's accessors.
    - *Generated client slice,* from the client plan's "Slice 1". Whichever of these two lands second regenerates the client; the client's always-running in-step test is what catches a stale one.
@@ -123,10 +125,10 @@ New:
 ## Continuation prompt
 
 ````
-# CVErt-Ops agent access: land 335 and 344, then contract follow-ups and the clients
+# CVErt-Ops agent access: land 344 and the contract follow-ups, then the clients
 
 0. Ground yourself before doing anything else. The state described below was
-   observed at 2026-12-14T07:53Z, except where an entry below says otherwise.
+   observed at 2026-12-14T08:07Z, except where an entry below says otherwise.
    The world may have moved since — finding that it did is the normal case,
    not an anomaly.
 
@@ -162,17 +164,17 @@ New:
 
    What to check, and what it looked like when observed:
    repo   C:\Users\Sam\Code\CVErt-Ops\.claude\worktrees\distracted-diffie-6a7ca1 (clone of scarson/CVErt-Ops on GitHub)  branch docs/agent-access-handoff-2, cut from origin/dev 79215625 — held the second handoff, pushed, working tree clean
-   repo   origin/dev — tip 79215625; other sessions merge into it continuously
-   PR     329, 331, 332, 333 in scarson/CVErt-Ops — merged as 0dcde7bb, 1de302e9, 9f3346d1, e49d155c
-   PR     335 in scarson/CVErt-Ops (watchlist items) — open, head ed5e168c, mergeable; no CI runs on pull requests into dev
-   PR     344 in scarson/CVErt-Ops (design revision) — open, head 206d8c3f, mergeable
-   PR     352 in scarson/CVErt-Ops (the second handoff, docs only) — open, not reviewed
-   job    Codex session cvert-agent-ux-reviewer (codex-collab state dir C:\Users\Sam\.local\state\codex-collab\cvert-agent-ux-reviewer) — 11 turns, turn 11 (344 round 1) running since 07:50:39Z
-   job    background task b04gke12q (344 round 1) and ba7sn7eyf (335 round 3, queued) — running; a compaction or restart may have lost their notifications, so read `codex-collab status --name cvert-agent-ux-reviewer` and the turn reply files rather than waiting
-   job    Codex session cvert-agent-ux-collab — 3 turns, idle
-   agent  contract-watchlist-items (worktree agent-a4f6ddeaa7325325a) and design-revision (worktree agent-ab67d9a8c133cf9cb) — idle, resumable by SendMessage to the name
+   repo   origin/dev — tip b22711d8; other sessions merge into it continuously
+   PR     329, 331, 332, 333, 335 in scarson/CVErt-Ops — merged as 0dcde7bb, 1de302e9, 9f3346d1, e49d155c, 3d28add3
+   PR     344 in scarson/CVErt-Ops (design revision) — open, head d0703673, mergeable; round 1's sixteen findings fixed; no CI runs on pull requests into dev
+   PR     352 in scarson/CVErt-Ops (the second handoff, docs only) — open, one review round done, its findings applied
+   job    Codex session cvert-agent-ux-reviewer (codex-collab state dir C:\Users\Sam\.local\state\codex-collab\cvert-agent-ux-reviewer) — 13 turns finished; turn 14 (344 round 2) queued as background task b9o9g8y1g
+   job    Codex session cvert-agent-ux-collab — turn 4 (positions for the read-only MCP endpoint plan) running since 08:04:16Z as background task bzvv7siyn; reply expected at C:\Users\Sam\.local\state\codex-collab\cvert-agent-ux-collab\turn-004.reply.md
+   job    any background task named here — a compaction or restart may have lost its notification, so read `codex-collab status --name <session>` and the turn reply files rather than waiting
+   agent  contract-follow-ups (worktree agent-a3ac60b26ff71039d, branch fix/agent-contract-follow-ups) — building; branch at 3d28add3 with no commit, no pull request
+   agent  design-revision (worktree agent-ab67d9a8c133cf9cb) — idle, resumable by SendMessage to the name
    other  session local_90f959ae-a6bb-4054-ad4f-7a34a90d6e52 (test suite audit) — sent one line per merge; each send reported queued, not confirmed read
-   worktrees agent-a3babd7f176ce798f, agent-a8aefc675dd31e72d, agent-ad22d2f9b3235b709 — existed, their pull requests merged; not removed
+   worktrees agent-a3babd7f176ce798f, agent-a4f6ddeaa7325325a, agent-a8aefc675dd31e72d, agent-ad22d2f9b3235b709 — existed, their pull requests merged; not removed
 
 1. You are the orchestrator of the CVErt-Ops agent-access work for Sam (address
    him as Sam), with full ownership of planning and execution. Read, in this
@@ -201,22 +203,25 @@ New:
    "Full suite: not run since 36c52358".
 
 3. Work the second handoff's queue in order:
-   a. 344: read round 1's reply, send valid findings to design-revision, land
-      within three rounds. If already merged, skip. If closed unmerged, check
-      whether dev's copy of the 2026-11-13 design already carries the revision
-      before redoing anything.
-   b. 335: read round 3's reply; blockers go to contract-watchlist-items, the
-      rest into docs/handoffs/2026-12-14-agent-access/contract-follow-ups-brief.md;
-      make sure it is merged with current dev and its six guards pass; land;
-      notify the audit session. If already merged, go on. If closed unmerged,
-      confirm the cve-items route is absent from internal/api/server.go on dev
-      and ask Sam.
-   c. Dispatch the contract follow-ups agent with that brief, only once 335 is
-      on dev. Review, land.
-   d. Then the agent guide slice and the generated client slice in parallel,
-      then the client wrapper, then a collaborator-checked plan for the
-      read-only MCP endpoint.
-   e. Land the second handoff's own pull request after one review round.
+   a. 344: read round 2's reply (reviewer turn 14), send valid findings to
+      design-revision, land within one more round. If already merged, skip. If
+      closed unmerged, check whether dev's copy of the 2026-11-13 design
+      already carries the revision before redoing anything.
+   b. Contract follow-ups: the agent contract-follow-ups is ALREADY dispatched.
+      Do not dispatch another. If a pull request from
+      fix/agent-contract-follow-ups is open, send its test-file list to the
+      audit session, review it, land it, notify the audit session. If it is
+      merged, go on. If there is no pull request, inspect the agent's worktree
+      and the remote branch, and resume the agent by SendMessage to its name;
+      start a replacement only if it cannot be resumed, and then from the
+      commits already on that branch. If a pull request was closed unmerged,
+      check whether dev already answers 422 for an invalid date_from on CVE
+      search (internal/api/cves.go) before redoing anything.
+   c. Then the agent guide slice and the generated client slice in parallel,
+      then the client wrapper, then a plan for the read-only MCP endpoint
+      written from the collaborator's turn-4 reply and checked by it.
+   d. Land the second handoff's own pull request (352) if it is still open:
+      its one review round is done.
 ````
 
 ## Review of this handoff
@@ -230,3 +235,4 @@ Run by the author in one sitting, as a structured self-check, not by separate re
 - **Round 5 — loss-averse (2 findings applied).** The open points for the MCP plan (the `getServer` count, the identity-failure problem type, the limits to set) were spread over two agents' reports; they are now queue item 6. The audit session's promise to warn before a Docker restart or a full run was not recorded.
 - **Round 6 — clock and provenance (session-specific: this session wrote estimated times into a merged document, and runs unattended overnight on notifications that a compaction can lose) (2 findings applied).** The first handoff's wrong times are corrected at the top of this file and every time here was read from a tool; the continuation prompt tells the successor not to wait for background-task notifications and to read the Codex status and reply files instead.
 - **Full pass after the fixes:** no further material finding.
+- **Independent review (Codex reviewer, turn 13, on pull request 352; 5 findings applied).** The self-check above missed that the 08:02Z update had made the queue and the continuation prompt stale: both still told a successor to dispatch the follow-ups agent and to send 344's first-round findings, which could have produced a duplicate implementation agent. Queue items 1 to 3 and the prompt were rewritten. The other four findings were corrections to the follow-ups brief (the ingest retry contract, the page lookahead under `limit`, two direct-handler tests that the middleware change breaks, and three statements about the code that were out of date).

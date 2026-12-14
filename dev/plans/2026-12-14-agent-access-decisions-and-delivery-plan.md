@@ -92,6 +92,7 @@ Each row is one pull request into `dev`, reviewed by Codex before it lands.
 | Targeted advisory answer | `target_id` on `POST /check` and the `target` block in each result (section 3); then the same parameter on `check_components` | MCP over HTTP |
 | MCP events and watchlist reads | `list_alert_events`, `list_watchlists`, `list_watchlist_items` | MCP over HTTP |
 | CLI foundation | `cmd/cvert`: configuration, exit codes, `whoami`, `cves`, `check` with purl and JSON input; the image and CI build | Client wrapper |
+| CLI pacing | The pacer of the design's section 5.5 for long org-scoped runs, and the wrapper change it needs: a cancellable wait under the execution's context before the 60-second request timeout starts. The wrapper as built runs its hook before each attempt inside that timeout, so a pacing wait there would eat the request's time. Until this slice lands the CLI sends requests one after another and relies on the bounded waits for a 429 and a busy check | CLI foundation |
 | CLI events and watchlists | `events list`, `watchlists` commands including `--cves` replace through the CVE-only operation; Trivy input | CLI foundation; watchlist items slice |
 | Rule tools and commands | The DSL catalog decision; `list_rules`, `validate_rule`, `dry_run_rule` with look-back and unsaved rules | MCP over HTTP; CLI foundation |
 | MCP write tools | `add_watchlist_item`, `remove_watchlist_item`, named per deployment | MCP events and watchlist reads |

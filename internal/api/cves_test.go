@@ -820,8 +820,6 @@ func TestListCVEs_SeverityFilter(t *testing.T) {
 	}
 }
 
-// TestListCVEs_SeverityFilterMatchesStoredCase verifies the filter accepts either
-// case and matches values as feeds store them: NVD and MITRE uppercase, GHSA lowercase.
 // TestListCVEs_EcosystemFilterValidatesName checks a name outside the canonical vocabulary
 // is rejected with the accepted names, and a canonical name is accepted.
 func TestListCVEs_EcosystemFilterValidatesName(t *testing.T) {
@@ -870,6 +868,8 @@ func TestListCVEs_EcosystemFilterValidatesName(t *testing.T) {
 	})
 }
 
+// TestListCVEs_SeverityFilterMatchesStoredCase verifies the filter accepts either
+// case and matches values as feeds store them: NVD and MITRE uppercase, GHSA lowercase.
 func TestListCVEs_SeverityFilterMatchesStoredCase(t *testing.T) {
 	t.Parallel()
 	db := testutil.NewTestDB(t)

@@ -85,7 +85,7 @@ type AlertEventListRow struct {
 // AlertEventCVE is the CVE context of an alert event, read when the list is.
 type AlertEventCVE struct {
 	Status      *string
-	Severity    *string // as the feed sent it
+	Severity    *string // the severity stored for the CVE
 	CVSSv3Score *float64
 	CVSSv4Score *float64
 	InCISAKEV   bool

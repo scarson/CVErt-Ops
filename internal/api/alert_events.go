@@ -34,7 +34,7 @@ type alertEventEntry struct {
 // AlertEventCVEContext is the CVE context of an alert event, read with the list.
 type AlertEventCVEContext struct {
 	Status      *string  `json:"status" doc:"The CVE's status as the feed sent it."`
-	Severity    *string  `json:"severity" doc:"Severity as the feed sent it; compare case-insensitively."`
+	Severity    *string  `json:"severity" doc:"The severity stored for the CVE; compare case-insensitively."`
 	CVSSv3Score *float64 `json:"cvss_v3_score" doc:"CVSS v3 base score."`
 	CVSSv4Score *float64 `json:"cvss_v4_score" doc:"CVSS v4 base score."`
 	InCISAKEV   bool     `json:"in_cisa_kev" doc:"Whether the CVE is in the CISA Known Exploited Vulnerabilities catalog."`

@@ -100,7 +100,7 @@ notes and commit messages.
 <!-- Plan review and Overall are the only lines above the table. New content goes
      in the Deviations / Discoveries subsections below it — never above the table. -->
 
-**Plan review:** ⬜ NOT RUN
+**Plan review:** ✅ COMPLETED 2026-12-14 — 1 round by the area's Astra collaborator (`codex-collab` `cvert-testaudit-store-data`, turn 14, STATUS OK), plan and diff together; no code findings, three record corrections applied. `plan-review-cycle` was not run: CAMPAIGN.md section 11 forbids starting Claude subagents and section 8 names Astra as the plan reviewer.
 **Overall:** 2/3 phases shipped; phase 3 in progress (PR to `dev`).
 
 | Phase | Status | Ship SHA(s) | Notes |
@@ -113,11 +113,11 @@ notes and commit messages.
 - The unit is small and fully specified by the orchestrator, so the plan was written after the conversion, and the Astra review covers the plan and the diff in one round.
 
 ### Discoveries
-- No saving on the named set: before 18.36 s and 17.80 s, after 18.18 s and 28.38 s (package elapsed; the 28.38 s run was under host load, its control test took 7.43 s against about 4 s in the other runs). With only these three corpus tests in the invocation, the first `NewCorpusDB` call pays one full seed (about 14 s) and the other two wait for it, as the three seeds ran in parallel before. The change removes two of the three seeds' work, which shows only in a whole-package run under contention.
+- No saving on the named set: before 18.36 s and 17.80 s, after 18.18 s and 28.38 s (package elapsed; the 28.38 s run was under host load, its control test took 7.43 s against 3.92 to 4.21 s in the other runs). With only these three corpus tests in the invocation, the first `NewCorpusDB` call pays one full seed (about 14 s) and the other two wait for it, as the three seeds ran in parallel before. The change removes seeding work (two of three seeds in an unsharded package run; one across the two CI shards, which run the check tests and the DSL test in different binaries); a package-level saving is not shown here.
 
 ## Checks made before the change
 
-- Neither check test reads a clock-written column, `feed_sync_state` or `feed_fetch_log`: they select a CVE by `epss_score` or by the KEV flags, read its first package row, and compare the enrichment. `checkOrg` creates its org inside the clone.
+- Neither check test depends on a clock-written column, `feed_sync_state` or `feed_fetch_log` (the check path queries `feed_sync_state`, `check.go:220-221,260`, but the tests discard those rows): they select a CVE by `epss_score` or by the KEV flags, read its first package row, and compare the enrichment. `checkOrg` creates its org inside the clone.
 - `TestExecuteDSLQuery_EmptySeverityLists` compares sets of CVE IDs. `ExecuteDSLQuery` orders its page by `date_modified_canonical`, but the test reads one page of at most 100 and compares it as a set, so the order does not matter.
 
 ## Phase 1 — Before run

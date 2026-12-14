@@ -12,11 +12,13 @@ Nothing in this plan was run. Statements about the SDK come from reading its sou
 
 | Pull request | Holds | Starts when |
 |---|---|---|
-| Groundwork | Two refactors with live callers and no new behaviour: the text cleaning function `Sanitize` moves from `internal/ai` to a package that imports no store code, with its tests, and `internal/ai` calls it there; the identity lookup that `whoami` performs for an API key (org, creator's membership, effective role, rate limit) becomes one function that `whoami` calls and the endpoint will call | The contract follow-ups are on `dev` (they edit `internal/api/whoami.go`) |
+| Groundwork | Two refactors with live callers and no new behaviour: the text cleaning function `Sanitize` moves from `internal/ai` (which defines and tests it) to a package that imports no store code, its tests move with it, and its production caller, `internal/api/ai.go`, calls it there; the identity lookup that `whoami` performs for an API key (org, creator's membership, effective role, rate limit) becomes one function that `whoami` calls and the endpoint will call | The contract follow-ups are on `dev` (they edit `internal/api/whoami.go`) |
 | Endpoint and identity | `internal/api/mcp.go`: route, configuration, guards, authentication, identity, rate accounting, the in-process transport, SDK construction. `internal/mcpserver`: the package foundation, the tool eligibility rule, the result renderer and the error result, and the `whoami` tool. The transport admits `GET /api/v1/whoami` only. The SDK dependency | The client wrapper is on `dev` or its branch is stable; the groundwork is on `dev` |
 | Advisory and component tools | The four data tools, their projections, budgets, continuation, enum and description tests; the transport's list grows to five operations; the acceptance cases against the seeded corpus | The endpoint pull request is on `dev` |
 
 The split puts the authentication and transport boundary in a review of its own. Both later pull requests leave the endpoint disabled by default.
+
+**The groundwork's identity extraction is small.** `describeOrg` (`internal/api/whoami.go`) already reads the membership, the org, the role and the rate limit. What is extracted is the step before it, collecting and validating the authenticated key's context values, and the shared call with outcomes a caller can tell apart (found, membership missing or deactivated, org gone, lookup failed). Three things stay with their callers and do not move into the shared function: the `allowOrgRequest` charge, `whoami`'s second key lookup for the key's name and expiry, and any HTTP response. `whoami` answers exactly as before, including the deactivated-membership case its tests cover. `Sanitize` keeps its behaviour, the cases its tests document as unhandled included, and no forwarding function is left behind. Nothing else moves ahead of the endpoint pull request: the bounded writer, the schemas, the classification and the configuration switch would have no caller.
 
 ## The endpoint (`internal/api/mcp.go`)
 
@@ -45,15 +47,16 @@ The handler sets a 90-second write deadline per request with `http.ResponseContr
 
 ### Order of checks for one request
 
-1. The common middleware every `/api/v1` route has: request ID, client IP, body size, metrics, the malformed-query refusal.
+1. The first common middleware every request passes: request ID, client IP, body size, metrics.
 2. **Origin guard.** Any `Origin` header, an empty one included: 403 with a problem body that says requests with an `Origin` header are not accepted on this endpoint.
 3. **Cookie guard.** An `access_token` cookie, even beside a bearer key: 403 saying the endpoint takes API keys only.
-4. **Authentication, bearer only.** The endpoint has its own entry point that calls `tryAPIKeyAuth` (`internal/api/middleware_auth.go`) and never falls back to the cookie path. A missing, invalid, expired or revoked key: 401 with `WWW-Authenticate: Bearer`, which the ordinary `RequireAuthenticated` 401 does not send. `tryAPIKeyAuth` already refuses a suspended org (403 `urn:cvert:error:org_suspended`) and applies the key scope check (403 `urn:cvert:error:key_scope`); the route is added to the watch allow-list so that check passes for a watch key.
-5. **Identity.** The groundwork's shared lookup, with no inner request and no rate-limit token. The key's context values are validated first: `parseRole` maps an unknown string to viewer and `capToKeyRole` reads an empty key role as a session (`internal/api/role.go`), and neither fallback may establish an MCP identity. The freshly described org's suspension is checked again.
-6. **Rate accounting** (below).
-7. **SDK dispatch.**
+4. The rest of the common middleware, as for every route: `csrfProtect`, then the two query-string refusals, each a 400 before any route is matched: `rejectAPIKeyQueryParams` (`internal/api/middleware_apikey_query.go`, a credential in the query string) and the malformed-query refusal the contract follow-ups add beside it.
+5. **Authentication, bearer only.** The endpoint has its own entry point that calls `tryAPIKeyAuth` (`internal/api/middleware_auth.go`) and never falls back to the cookie path. A missing, invalid, expired or revoked key: 401 with `WWW-Authenticate: Bearer`, which the ordinary `RequireAuthenticated` 401 does not send. `tryAPIKeyAuth` already refuses a suspended org (403 `urn:cvert:error:org_suspended`) and applies the key scope check (403 `urn:cvert:error:key_scope`); the route is added to the watch allow-list so that check passes for a watch key.
+6. **Identity.** The groundwork's shared lookup, with no inner request and no rate-limit token. The key's context values are validated first: `parseRole` maps an unknown string to viewer and `capToKeyRole` reads an empty key role as a session (`internal/api/role.go`), and neither fallback may establish an MCP identity. The freshly described org's suspension is checked again.
+7. **Rate accounting** (below).
+8. **SDK dispatch.**
 
-Guards 2 and 3 sit before `csrfProtect`, or a cookie would get a generic CSRF refusal first. The route is registered beside `/whoami`, outside the org route group.
+Guards 2 and 3 sit before `csrfProtect`, or a cookie would get a generic CSRF refusal first. `csrfProtect` is global middleware, so the two guards are one middleware registered ahead of it that acts only on `POST /api/v1/mcp` and only when the endpoint is enabled; every other request, and every request while the endpoint is disabled, passes through it untouched. The route is registered beside `/whoami`, outside the org route group. Steps 5 to 8 are the route's own handler chain.
 
 | Condition | Answer |
 |---|---|
@@ -62,12 +65,13 @@ Guards 2 and 3 sit before `csrfProtect`, or a cookie would get a generic CSRF re
 | No usable key | 401, `WWW-Authenticate: Bearer` |
 | Org suspended | 403 `urn:cvert:error:org_suspended` (existing) |
 | Scope refusal | 403 `urn:cvert:error:key_scope` (existing) |
-| Creator's membership missing or deactivated, org deleted, or key context incomplete | 403 `urn:cvert:error:mcp_identity_unavailable` |
-| The identity lookup fails for an operational reason | 500 `urn:cvert:error:mcp_identity_unavailable` |
-| Endpoint disabled | The route is not registered: 404 |
-| `GET` or `DELETE` with the endpoint enabled | 405 |
+| Creator's membership missing or deactivated, or org deleted | 403 `urn:cvert:error:mcp_identity_unavailable` |
+| The identity lookup fails for an operational reason, or the authenticated key's context is incomplete (a server invariant, not something a caller can restore) | 500 `urn:cvert:error:mcp_identity_lookup_failed` |
+| A query string the common middleware refuses (a credential parameter, or malformed) | 400, before authentication and before routing, enabled or not |
+| Endpoint disabled, and the common middleware accepted the request | The route is not registered: 404 |
+| `GET` or `DELETE` with the endpoint enabled, and the common middleware accepted the request | 405 |
 
-`mcp_identity_unavailable` is the one new problem type. The status tells a caller whether retrying can help: 403 will not change until someone restores the membership; 500 may. Database errors that `tryAPIKeyAuth` already answers keep their existing responses.
+These are the two new problem types. `mcp_identity_unavailable` will not change until someone restores the membership; `mcp_identity_lookup_failed` may succeed on a retry. They are two types and not one type with two statuses because the shared problem writer takes a problem's title from its status (`internal/api/contract.go`), and RFC 9457 asks for one stable title and one documented status per type. Neither detail carries a database error. Database errors that `tryAPIKeyAuth` already answers keep their existing responses.
 
 ### Rate accounting
 
@@ -81,12 +85,15 @@ After identity is resolved, the handler reads the body through the existing 1 Mi
 | Any other single request or accepted notification (`tools/list`, `initialize`, `ping`, and the rest) | 1 | dispatched |
 | A notification whose method is `tools/call` | 1 | refused |
 | A JSON-RPC batch | 1 | the whole batch refused with 400 |
+| A JSON-RPC response (an object with an ID and no method, which the decoder returns as its own type) | 1 | refused with 400 |
 | A body that is not a JSON-RPC message | 1 | refused |
-| `subscriptions/listen` | 1 | refused with a JSON-RPC "method not found" error by the handler |
-| A refusal at steps 2 to 5, or a body over the size limit | 0 | |
+| `subscriptions/listen` | 1 | refused by the handler as an unsupported method (below) |
+| A refusal at steps 2 to 6, or a body over the size limit | 0 | |
+
+The classification switches on the decoded message's type and treats anything that is not a request as refused: a decode that succeeds is not always a request.
 
 - Batches are refused whatever protocol version the client names: the SDK still accepts them for some old versions, and one HTTP request could otherwise hold several chargeable operations.
-- `subscriptions/listen` is refused because in the SDK it forces a server-sent event stream even in JSON response mode and can wait without end. The endpoint promises no stream. The pull request confirms the method's name and behaviour in the SDK source before writing the refusal.
+- `subscriptions/listen` (`mcp/protocol.go` in the SDK) is refused because the SDK answers it with a server-sent event stream even in JSON response mode (`mcp/streamable.go`), and the endpoint promises no stream. With the capabilities above the SDK would acknowledge an empty subscription and return at once, not wait; the stream alone is the reason. The refusal follows the SDK's own mapping for an unknown method: for a call under protocol revision 2026-07-28 or later, HTTP 404 with `Content-Type: application/json` and a JSON-RPC error `-32601` that echoes the request's ID in its original JSON type; for a call under an older revision, HTTP 400, as the SDK's preflight answers unknown legacy methods; for a notification, an HTTP refusal with no JSON-RPC response object, because a response must not be invented for a message without an ID. The token is spent first, so an empty bucket still answers 429. An SDK client connecting to this endpoint does not send the method, because the endpoint advertises nothing to subscribe to.
 - A `tools/call` naming a tool the caller is not offered spends nothing: the SDK answers it as an unknown tool and no inner request is made. This follows from the decision as written and is documented, not corrected with a second tool registry.
 - Inner requests: `whoami` and `check` spend their ordinary tokens on each attempt; the three `/cves` tools spend none.
 
@@ -108,11 +115,20 @@ An `http.RoundTripper` in `internal/api`, given the root router for route matchi
 | `GET /api/v1/cves/{cve_id}/fix-status` | `get-cve-fix-status` | Tools pull request |
 | `POST /api/v1/orgs/{org_id}/check` | `check-components` | Tools pull request |
 
-**Response bound.** A small response writer records the headers and the first status and buffers the body up to one byte more than the wrapper's largest response limit (`internal/apiclient` exports its limits as constants). When a write would pass that cap, the writer keeps what fits, sets a sticky flag, cancels the inner context and returns an error to the handler. The transport then returns the response it has, status, headers and the capped body. The wrapper's own bounded read sees a body longer than the operation's limit and returns its over-limit error: one detection path, already tested in the wrapper, and never a decoded prefix. Because the transport returns a response and not an error, the wrapper cannot mistake the overflow for a failed connection and send the request again. `httptest.ResponseRecorder` is not used: it has no bound.
+**Response bound.** A small response writer buffers what the handler writes, up to one byte more than the wrapper's limit for the operation being dispatched: the transport knows the operation from its allow-list, and `internal/apiclient` exports its two limits as constants (64 MiB for a check, 16 MiB otherwise). The transport then returns the response it has, and the wrapper's own bounded read sees a body one byte longer than the limit and returns its over-limit error. That is one detection path, the same one a network response takes, and never a decoded prefix. Because the transport returns a response and not an error, the wrapper cannot mistake the overflow for a failed connection and send the request again. The writer's rules:
+
+- The buffer grows with the writes. Nothing is allocated at the cap in advance.
+- The first status and the headers at that moment are committed; a write with no status commits 200; a later `WriteHeader` changes nothing. (After a failed or cancelled write huma tries to set status 499, which must not replace a committed 200.)
+- The byte at limit plus one is kept: without it a truncated body would appear to fit.
+- After the cap is reached the writer discards further bytes and reports them as written, so the handler does not log a write failure for an expected refusal, and it cancels the inner dispatch context only. It does not cancel the wrapper's attempt or the tool call, or the wrapper would report a cancellation in place of the size error. The returned body stays readable after that cancellation.
+- chi's `Recoverer` on the root router turns an ordinary handler panic into a 500, which the rules above carry. It re-panics `http.ErrAbortHandler`, and here the dispatch runs in a goroutine of the SDK, not of the HTTP server, so the transport recovers that one value at the dispatch boundary. If the cap had been reached, the over-limit response stands. Otherwise the transport returns an error that says the handler aborted, which the wrapper never retries (it is not a network failure), and never a partial body that could read as a success.
+- The cap bounds the transport's buffer, not the handler's own memory: both response paths marshal the whole value before the first write (`internal/api/contract.go`, `internal/api/openapi_spec.go`), and a check releases its slot before it writes. The endpoint pull request says so in a comment and does not claim more.
+
+`httptest.ResponseRecorder` is not used: it has no bound.
 
 ## The tool package (`internal/mcpserver`)
 
-Inputs, as the design's section 7.1 says: an `*apiclient.Client`, the caller's identity (org ID, effective role, key scope), the write tools the deployment names (none exist in this slice), the web base URL for links, and a version string. No store, no database pool, no server configuration. No second client abstraction is defined: the package uses the wrapper's type.
+Inputs, as the design's section 7.1 says: an `*apiclient.Client`, the caller's identity (org ID, effective role, key scope), the write tools the deployment names (none exist in this slice), the web base URL for links, and a version string. For its log line it is also given, as plain values, the key ID and the outer request's ID; it does not read API-private values out of a context. No store, no database pool, no server configuration. No second client abstraction is defined: the package uses the wrapper's type.
 
 ### Eligibility
 
@@ -144,10 +160,12 @@ Each tool call creates one wrapper `Execution` under one 50-second context that 
 
 16 × 2,560 = 40,960, which leaves 7,040 of the 48,000 for the shared part: feed completeness, `exploit_data`, the threshold, the envelope, and shared failure information. The figure is a calculation from the source. The tools pull request proves it with a test that builds the worst case through the real renderer; if that test shows a larger worst case, the limit is lowered. The compact answer is never cut to keep a limit.
 
-- **The compact answer** of every admitted item always holds `index`, the caller's `id`, `status`, `reason`, `priority`, `data_complete`, every count, `advisories_truncated`, warnings and the item's error. The root always holds the incomplete feeds and `exploit_data`.
+- **The compact answer** of every answered item always holds `index`, the caller's `id`, `status`, `reason`, `priority`, `data_complete`, every count, `advisories_truncated`, warnings and the item's error. An item the server did not answer has no verdict to keep: it is listed in `unanswered` (next bullets), never given a made-up status.
+- **The root** holds the incomplete feeds, `exploit_data` and `priority_epss_threshold` when at least one batch was answered. When none was (one component over the candidate limit is enough), the wrapper's merged result has no such fields and the tool result omits them too, with `answered: 0`; their absence then means "not known", and the description says so.
+- **Failure information is bounded.** Every error result, and the shared failure of a stopped split, is cut to at most 4,000 characters: `request_id` to 128 characters (the server echoes a caller-supplied `X-Request-Id` unchanged, so it has no bound of its own), `detail` to 1,000, at most ten `errors` entries with `location` and `message` cut to 256 and 512, each cut marked by a `..._truncated` flag or an `errors_omitted` count. This is what makes the 7,040-character shared allowance a bound; the worst-case test covers a full call that stopped with the largest failure.
 - **The component echo is outside the guarantee.** The design lists `component` in the compact answer, but its size has no proof: the ecosystem input has no length limit, and a name and version can grow sixfold when escaped. The full normalised component is included when it fits; otherwise the item carries `component_omitted: true`. A name or version is never shortened.
 - **Evidence** is cut after all compact answers are reserved: at most 20 advisories per item and 5 matched ranges per advisory, spread across items before any one item gets its lower-priority evidence. `advisories_omitted` counts what the tool cut and stays separate from the server's `advisories_truncated`; `matched_ranges_total` is kept when ranges are cut.
-- **A stopped split** keeps the answered items and lists the unanswered ones with index, `id`, whether each was sent, and a reference to one shared copy of the failure, not sixteen copies.
+- **A stopped split** keeps the answered items and lists the unanswered ones with index, `id`, whether each was sent, and a reference into a list of distinct causes. A split can end with several different failures (single items over the candidate limit, then an operational stop), so the causes are a list, identical ones stored once, and each unanswered item points at its own. The list as a whole is cut to the 4,000 characters above, in a fixed order with a count for each cut (error entries past the first two of a cause, then each `detail`, then causes past the fourth, whose items then point at an "omitted" marker); the tools pull request sets the per-field figures and the worst-case test proves the total.
 - The evaluator leaves `not_affected` records out of the advisory list on purpose (`internal/check/evaluate.go`). An advisory absent from the list says nothing, and the description says so.
 
 ### `search_advisories`
@@ -164,7 +182,15 @@ Input: `id`, which may be an advisory ID that is not a CVE ID. The result has no
 
 ### `get_fix_status`
 
-Input: `cve_id`. **Every release is kept:** its ecosystem (which names the release stream), `status`, `lists_fixes_only`, `days_unfixed` and the number of its package entries. Package entries are cut to fit, spread across releases, each release with a `packages_omitted` count, and a retained package always keeps its `package_kind`. If the release summaries alone exceed the budget, the tool returns an error result of kind `result_too_large` with the release count and no partial inventory: a list of some releases would read as the whole answer.
+Input: `cve_id`. The server sets no bound on the number of releases (one per distinct ecosystem among the CVE's source rows, `internal/fixstatus/assemble.go`), so the result needs rules for a large one:
+
+1. **Every release is kept:** its ecosystem (which names the release stream), `status`, `lists_fixes_only`, `days_unfixed` and `package_entry_count`, the number of its package entries (entries, not distinct package names: one package can have a statement from each source). The root keeps `cve_status` and `sources_unavailable`.
+2. Package entries are cut to fit. A release's status is the worst status among its entries, and entries are ordered by name, so an alphabetical prefix could show only fixed packages under a release marked as affected with no fix. The cut therefore keeps first, for each release, at least one entry that explains the release's status, then spreads the remaining room across releases, keeping the entries of one package together where it can: two sources can disagree about one package, and showing one statement alone could read as settled.
+3. A retained entry always keeps its `package_kind` and `source`.
+4. When anything is cut, the root says so (`packages_omitted_total`) as well as each release (`packages_omitted`), and the description says that an omitted package's status cannot be inferred from its release's status and that `GET /api/v1/cves/{id}/fix-status` returns the whole inventory.
+5. If the release summaries alone exceed the budget, the tool returns an error result of kind `result_too_large` with the release count and no partial inventory: a list of some releases would read as the whole answer.
+
+The tool takes no package argument in this slice, as the REST operation takes none.
 
 ### `whoami`
 
@@ -172,7 +198,7 @@ The design's fields, with `write_tools_offered` as an empty list in this slice.
 
 ### Input schemas
 
-Closed objects with explicit bounds, each schema built once (see the cache note above). Check items accept exactly one of `{purl}` (up to 1,024 characters), `{ecosystem, name (up to 512), version (up to 256)}`, or `{cpe (up to 512)}` with an explicit or embedded version, each with an optional `id` of up to 128 characters; `epss_threshold` is greater than 0 and at most 1. Ecosystem recognition, parsing and version comparison stay with the server. No `target_id` in this slice.
+Closed objects with explicit bounds, each schema built once (see the cache note above). Check items accept exactly one of `{purl}` (up to 1,024 characters), `{ecosystem (up to 128), name (up to 512), version (up to 256)}`, or `{cpe (up to 512)}` with an explicit or embedded version, each with an optional `id` of up to 128 characters; `epss_threshold` is greater than 0 and at most 1. The server sets no length limit on `ecosystem`; the tool's schema does, because without one a single schema-valid item could exceed the wrapper's 900 KiB request bound. With every field bounded, sixteen items at six characters per escaped character stay under 100 KiB, far inside that bound and the 1 MiB body limit. Ecosystem recognition, parsing and version comparison stay with the server. No `target_id` in this slice.
 
 ### Vocabulary tests
 
@@ -213,8 +239,9 @@ By name, in few invocations. Database-free unless marked.
 | `TestToolResults` | `internal/mcpserver` | Endpoint (`whoami`, errors), extended by tools | Projections, nulls, cleaning, links, structured and text content equal, typed problems, check verdicts and freshness, worst-case sizes |
 | `TestResultContinuation` | `internal/mcpserver` | Tools | Smaller pages from the same cursor, the cursor of the presented page, one oversized entry, no skipped entry, partial check results |
 | `TestDependencyBoundary` | `internal/mcpserver` | Endpoint | `go list -deps` reaches no store or server package |
-| `TestMCPTransport` | `internal/api` | Endpoint, extended by tools | The allow-list equal to an independent list of operation IDs resolved through `openapi.json`; refused before dispatch: sources, the endpoint itself, both replaces, an admin route, an unmatched route, a wrong method, another org; a clean inner context; peer address and request ID forwarded; the response cap; cancellation from both links |
-| `TestMCPProtocol` | `internal/api` | Endpoint | Enabled and disabled registration; the Origin and cookie guards and their order against the CSRF check; classification and cost of each row of the accounting table; batch and notification handling; the SDK's media-type and protocol-header refusals; the count of `getServer` calls |
+| `TestMCPTransport` | `internal/api` | Endpoint, extended by tools | The allow-list equal to an independent list of operation IDs resolved through `openapi.json`; refused before dispatch: sources, the endpoint itself, both replaces, an admin route, an unmatched route, a wrong method, another org; a clean inner context; peer address and request ID forwarded; cancellation from both links; the response writer with small injected limits: a body of exactly the limit, of the limit plus one, an overflow in the middle of a write, a status change after the first write, a write after cancellation, a panic after the cap, `http.ErrAbortHandler` before and after the cap, an over-limit body with a 429 or 503 status; and what the overflow leaves in the logs and the HTTP metrics |
+| `TestProblemTypesMatchClient` | `internal/api` | Endpoint | Each problem type string the wrapper copied (its recovery predicates) equals the server constant that declares it. The wrapper cannot import server packages, so its own test only finds the strings in `openapi.json`; this test, which imports both, is the one that fails when a server constant is renamed |
+| `TestMCPProtocol` | `internal/api` | Endpoint | Enabled and disabled registration; the Origin and cookie guards and their order against the CSRF check; and, calling the classification and SDK-dispatch helpers directly with an identity already resolved (authentication and the identity lookup need the database and are proved in `TestMCPHTTP`): the class and cost of each row of the accounting table, batch, response-shaped and notification handling, the three answers to `subscriptions/listen`, the SDK's media-type and protocol-header refusals, the count of `getServer` calls |
 | `TestMCPHTTP` | `internal/api`, **database** | Endpoint (identity, accounting, `whoami`), extended by tools | Below |
 
 `TestMCPHTTP` is one test with subtests over one real server, one database and, from the tools pull request on, the seeded corpus. The server is configured before its single `Handler()` call. The success path uses the pinned SDK's own client, because a request under the 2026-07-28 revision must carry protocol headers that match its body; raw HTTP is used only for requests that are malformed on purpose.
@@ -224,13 +251,13 @@ By name, in few invocations. Database-free unless marked.
 3. A seeded affected component with its candidate fix, and the advisory's detail with `last_affected`. Not affected, unresolved, invalid, incomplete feeds, stale exploit data.
 4. An advisory missing from a deliberately shortened list never reads as cleared.
 5. A distribution's fix status keeps the release stream and the package kind.
-6. One discovery request spends one token; identity spends none; an advisory read spends none; `whoami` and a check spend their inner tokens; an outer refusal is an HTTP 429 and an inner one is a tool error carrying `Retry-After`.
+6. Accounting, asserted as a token difference per classified message over the HTTP exchanges actually observed, not per SDK call: connecting an SDK client is itself one or more exchanges (`server/discover` under the current revision; `initialize` and its notification under an older one, selected with `ClientSessionOptions.ProtocolVersion`). Each non-call message spends one token; identity spends none; an advisory read spends none; `whoami` and a check spend their inner tokens; an outer refusal is an HTTP 429 and an inner one is a tool error carrying `Retry-After`.
 7. An inner request held at a gate, the outer client disconnects, the inner request is cancelled: once under the current protocol revision and once under 2025-11-25.
 8. A current-revision exchange and a 2025-11-25 `initialize`, list and call.
 
 Acceptance cases of the delivery plan's section 6 that this slice proves: 1, 2, 3, 5 and 8. **Case 4 is proved only in its negative half** (absence from a list never clears): telling apart its four named-advisory outcomes needs `target_id`, which is the next slice, and the tools pull request says so.
 
-Each pull request also runs once, in the same invocation as its own tests and with `GENERATE_OPENAPI` unset, the five spec and inventory guards (`TestOpenAPISpec`, `TestOpenAPISpec_MatchesRoutes`, `TestOpenAPISecurity_TableCoversEveryOperation`, `TestKeyScopeRouteInventory`, `TestResponseEncoding`). Only `TestMCPHTTP` needs a container.
+Each pull request also runs once, in the same invocation as its own tests and with `GENERATE_OPENAPI` unset, the five spec and inventory guards (`TestOpenAPISpec`, `TestOpenAPISpec_MatchesRoutes`, `TestOpenAPISecurity_TableCoversEveryOperation`, `TestKeyScopeRouteInventory`, `TestResponseEncoding`). Only `TestMCPHTTP` needs a container. The agents' rules file asks a pull request that adds a route to run `TestOpenAPISecurity_MatchesEnforcement` as well; that test walks the operations of the OpenAPI document, this route is not one, and so it is not run for this route: `TestMCPHTTP` is the proof of its access rules. The rules file is reworded to say "a route that is in the OpenAPI document".
 
 ## Changes this plan makes to earlier text
 
@@ -240,11 +267,13 @@ Each pull request also runs once, in the same invocation as its own tests and wi
 - **The design gives `get_fix_status` no rule for a result over the budget.** This plan adds one: every release kept, packages cut with counts, an explicit error when the release summaries alone do not fit.
 - **The design says the endpoint answers every call with one JSON object and opens no stream.** That needs the explicit refusal of `subscriptions/listen` and the explicit capabilities above; the SDK's defaults would not give it.
 - **The design links cancellation through `PropagateRequestCancellation` and qualifies it by protocol revision.** This plan adds the handler's own link from the outer request, which removes the qualification for the inner request: a disconnect cancels it under any revision.
-- **The client plan** gains one line for the wrapper: its response limits are exported constants, which the in-process transport reads.
+- **The client plan** gains, for the wrapper, what this endpoint relies on: its two response limits as exported constants; size judged before status and decoding; a 3xx as its own refusal; a hook that can refuse an attempt and is told when the attempt ends; a stopped check run returned with its partial result; the meaning of "sent"; and `conditions` carried as raw JSON.
+- **The agents' rules file** said no CI runs on pull requests into `dev` and asked every new route for the security enforcement test. CI runs there since pull request 355, and that test applies only to routes in the OpenAPI document.
 
 ## Open, for the pull requests to settle and report
 
-- The name and exact behaviour of `subscriptions/listen` in the SDK at v1.9.1.
+- Whether the July 2026 MCP specification asks anything more of a server that advertises no subscriptions than the refusal above. The SDK's mapping was read; the specification's text on subscriptions was not.
 - Whether the worst-case test confirms 2,560 characters per item.
+- How large real fix-status answers are. No corpus measurement was made; about 240 to 320 release summaries fit the budget.
 - Whether a 2025-11-25 client, served through the SDK's temporary session, meets any difference in the accounting table.
 - The request headers and timeouts of Claude Code and Codex against a running endpoint belong to the real-host checks slice, not to this one.

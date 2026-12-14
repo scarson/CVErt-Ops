@@ -22,7 +22,7 @@ One pull request, almost no hand-written code.
 - **`.gitattributes`** pins LF for `internal/apiclient/gen/client.gen.go`, so the in-step comparison does not depend on the checkout's line-ending setting.
 - **Tests, all database-free, in `internal/apiclient/gen`:**
   - *In step.* One named test runs the pinned generator (`go tool -modfile=<tools/go.mod>`) against the committed `openapi.json` with the committed configuration and compares standard output with `client.gen.go`. It always runs. It is the named guard for any change to `openapi.json`, the configuration, the overlay or the tool version, and the agents' rules file gains a third regeneration step (`go generate ./internal/apiclient/gen/`).
-  - *Operation IDs.* Every configured ID is unique and resolves to exactly one operation in `openapi.json`.
+  - *Operation IDs.* Every configured ID is unique and resolves to exactly one operation in `openapi.json`, and the configured set equals the eighteen listed above, written out a second time in the test, so a configuration that loses one fails.
   - *No union merge.* `client.gen.go` contains no call into the runtime's JSON merge. Sam's acceptance of `go-jsonmerge` rests on it staying unreachable.
   - *Behaviour the wrapper relies on,* as assertions, not logs: nullable fields decode to nil; every nullable enum rejects `"<nil>"`; an absent score bound sends no parameter and an explicit zero sends `0`; `severity` is comma-separated; an explicit `false` is sent; both replace requests go to their own paths with their own bodies; fixtures carry `server.version`, the fix-status release stream and package kind, and `sources_unavailable`; a success body that does not decode and an empty 204 behave as the wrapper expects. These tests do not name the generated accessor for the default problem response.
   - *Import boundary.* A `go list -deps` assertion that `internal/apiclient/...` reaches no server package (`internal/api`, `internal/store`, `internal/merge`, and the rest of the design's section 7.3 list) and not `database/sql` itself. `database/sql/driver` is allowed: `google/uuid` imports it. A `depguard` rule for direct imports is added beside it.
@@ -40,7 +40,7 @@ One pull request, almost no hand-written code.
 ### One request
 
 - The wrapper calls the generated methods that return `*http.Response`, reads the body once through a bounded reader, keeps the bytes, and decodes into the generated model. It does not use the generated `...WithResponse` parsers, which read the whole body unbounded and drop it when decoding fails.
-- Limits, from the design's section 5.1: 64 MiB for a check response, 16 MiB otherwise, 60 seconds per request. Overflow is detected by reading one byte past the limit and is an explicit error, never a decoded prefix. The two byte limits are exported constants: the in-process transport of the MCP endpoint (`dev/plans/2026-12-14-mcp-http-read-only-plan.md`, "Response bound") caps what a handler may write at one byte more than the larger one and returns the capped body, so that this read is the one place an oversized response is detected.
+- Limits, from the design's section 5.1: 64 MiB for a check response, 16 MiB otherwise, 60 seconds per request. Overflow is detected by reading one byte past the limit and is an explicit error, never a decoded prefix. The two byte limits are exported constants: the in-process transport of the MCP endpoint (`dev/plans/2026-12-14-mcp-http-read-only-plan.md`, "Response bound") caps what a handler may write at one byte more than the operation's limit and returns the capped body, so that this read is the one place an oversized response is detected. Size comes first: a body over the limit is the over-limit error whatever its status, a 429 or a 503 included, and is checked before any decoding of a success or a problem and before any retry decision. A 3xx is refused as a redirect, with its own client error: it is neither a success nor a `*Problem`.
 - No redirect is followed. No cookie is stored or sent.
 - Every result and every error carries its own status, request ID and raw body. The client holds no "last response" state, because MCP requests run concurrently on one client.
 - Success bodies are validated where a Go zero value would read as a fact: identity and scope on `whoami`, the result array and its indexes on a check, `exploit_data`, completeness flags. An unknown enum value is kept and reported as unsupported, never mapped to a favourable outcome.
@@ -57,7 +57,8 @@ One pull request, almost no hand-written code.
 
 - `Policy` is immutable: whether to wait on a rate limit, whether to split on the check time limit, the wait budget.
 - The remaining wait budget belongs to an `Execution`, created by the caller for one CLI command or one MCP tool call and passed to every method. A command that calls `whoami`, then pages a list, spends one budget. The overall deadline is the caller's context deadline; the per-request timeout can shorten it and never restarts it.
-- A hook runs immediately before each actual attempt, retries and splits included. The stdio lane and any pacing attach there. This slice ships the hook and no scheduler.
+- A hook runs immediately before each actual attempt, retries and splits included. The stdio lane and any pacing attach there. This slice ships the hook and no scheduler. The hook receives a cancellable context and the attempt's operation (enough to tell an org-charged request from a `/cves` one), may refuse the attempt before anything is sent, and returns a function the wrapper calls when the attempt has finished: a lane that lets one request run at a time needs to know when the request ends, not only when it starts.
+- A caller builds an `Execution` from a policy and a context and passes the same one to several operation calls. The in-process constructor has no network fallback, and a nil transport fails construction.
 - Retry rules: design section 5.5 with these amendments. `rate_limited` waits `Retry-After` when the policy says so and the budget allows; MCP's policy returns it at once. `check_busy` and `dry_run_busy` wait `Retry-After` plus jitter. `check_time_limit` and `dry_run_time_limit` are never resent whole. Attempts are bounded by count as well as by time, so a zero or malformed `Retry-After` cannot spin. A connection failure before any response is retried once, only when the failure is plausibly transient, the context is live and the body can be replayed, and only for GET, PUT, the check POST and the three rule POSTs that change nothing. A write is never replayed because its response failed to decode. A result says whether a retry happened: a replace that was retried reports the counts of the last response, which may all be "unchanged".
 - Waits use an injected clock and jitter source. No test sleeps.
 
@@ -66,7 +67,7 @@ One pull request, almost no hand-written code.
 - One thin method per operation the two clients call, taking generated parameter and body types and an org ID where the route has one, returning the generated success model in a common result envelope. All go through one execution function.
 - Org IDs are always supplied by the caller. The wrapper never discovers identity.
 - **A nil list on either replace method is refused locally.** Only an explicitly supplied empty list clears. A nil `watchlist_ids` on a rule request is sent as `[]`. Empty check input is refused.
-- The rule methods accept the caller's raw DSL bytes and send them unchanged.
+- The rule methods build the request's outer object themselves (`logic`, `watchlist_ids`, `lookback_days`) and carry the caller's `conditions` as raw JSON, byte for byte: decoding them into `any` would turn a large integer into a float. Only `conditions` has that guarantee.
 
 ### Check batching
 
@@ -78,6 +79,7 @@ Design section 6.2, with these additions:
 - Before any split, the caller's context is checked: the time-limit type also covers a cancelled request.
 - Request-level options (`epss_threshold`, later `target_id`) are sent unchanged on every batch.
 - The wrapper never cuts a check answer to fit a presentation budget. That is the MCP layer's job.
+- A run that stops returns the merged result of what was answered together with the stopping error, never the error alone. Each unanswered item carries its own cause. "Sent" means the item appeared in at least one request that was transmitted: an item of a batch that was refused whole was sent, even if no smaller batch holding it followed.
 
 Merged result (a wrapper-owned type holding generated leaf types):
 

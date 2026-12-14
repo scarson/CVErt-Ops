@@ -485,10 +485,13 @@ func TestCompile_ProductStoredRuleFailsClosed(t *testing.T) {
 		{"operator regex", productRule(`{"field":"affected.cpe_product","operator":"regex","value":"node"}`, `{"field":"severity","operator":"eq","value":"high"}`), "operator"},
 	}
 	for _, tt := range tests {
-		_, err := dsl.Compile(mustParse(t, tt.rule), testRuleID, 1, testOrgID, nil)
-		if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
-			t.Errorf("%s: Compile error = %v, want one containing %q", tt.name, err, tt.wantErr)
-		}
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			_, err := dsl.Compile(mustParse(t, tt.rule), testRuleID, 1, testOrgID, nil)
+			if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
+				t.Errorf("%s: Compile error = %v, want one containing %q", tt.name, err, tt.wantErr)
+			}
+		})
 	}
 	// 50 values compile.
 	if _, err := dsl.Compile(mustParse(t, productRule(list(vals[:50]))), testRuleID, 1, testOrgID, nil); err != nil {

@@ -117,7 +117,8 @@ notes and commit messages.
 - Phase 1: the node annotations and the pre-bundling screen start before Phase 0 merges; they do not depend on it.
 
 ### Discoveries
-- _None yet._
+- Phase 1, Task 1.1: the screen passed with 12 other Codex turns on the host. `WALL` off 8.03 / 8.60 s, on cold 8.15 s, on warm 5.74 / 6.10 s; summed import 36.6 / 33.1 s off and 16.4–18.1 s on; unrelated node spec cold 1.32 s on, 1.13 s off. Logs: `runs/web/*web-screen-*`, `*web-unrelated-*`.
+- Phase 1: a cold cache pre-bundles `reka-ui` even for a run that selects only a node spec (the `deps` directory appears after it).
 
 ---
 

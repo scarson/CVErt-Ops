@@ -271,12 +271,13 @@ func (r *checkRunner) accept(idx []int, resp *response) error {
 	invalid := func(err error) error {
 		return &DecodeError{Operation: OpCheckComponents, Status: resp.status, RequestID: resp.requestID, Err: r.c.red().err(err), raw: resp.body}
 	}
-	// The streaming pass bounds the result count before the generated slice
-	// is built, so a body inside the byte limit cannot make the decoder
-	// allocate results for more items than were sent. Decoding runs after the
+	// The streaming pass bounds the result count, and the advisories and
+	// matched ranges of each result, before the generated slices are built,
+	// so a body inside the byte limit cannot make the decoder allocate more
+	// entries than the server ever sends. Decoding runs after the
 	// attempt's context has ended: it is bounded by the body's size limit, and
 	// encoding/json does not observe a context, so a deadline could not stop it.
-	shape := shapeCheck{rules: checkRules, itemArray: "results", itemKey: "index", maxItems: len(idx)}
+	shape := shapeCheck{rules: checkRules, itemArray: "results", itemKey: "index", maxItems: len(idx), arrayLimits: checkArrayLimits}
 	if err := shape.walk(resp.body); err != nil {
 		return invalid(err)
 	}
@@ -356,6 +357,23 @@ func (r *checkRunner) finish(stop error) *CheckRun {
 	}
 	r.merge.apply(&run)
 	return &run
+}
+
+// The server's limits on the lists nested in one check result. They are
+// copied from maxListedAdvisories and maxMatchedRanges in
+// internal/check/evaluate.go, which the client cannot import and which are
+// unexported; TestCheckListLimitsMatchServer reads them from that file and
+// fails when a copy differs.
+const (
+	maxAdvisoriesPerItem        = 100
+	maxMatchedRangesPerAdvisory = 20
+)
+
+// checkArrayLimits bound the nested lists of a check answer in the shape
+// pass, before anything is decoded.
+var checkArrayLimits = map[string]int{
+	"results[].advisories":                  maxAdvisoriesPerItem,
+	"results[].advisories[].matched_ranges": maxMatchedRangesPerAdvisory,
 }
 
 // checkRules are the members a check answer must have, as openapi.json

@@ -1029,7 +1029,7 @@ func TestCheckNestedUnknownEnumsReported(t *testing.T) {
 			rs[0]["counts"].(map[string]any)["affected"] = 1
 			rs[0]["advisories"] = []any{map[string]any{"advisory_id": "CVE-1", "cve_ids": []any{}, "verdict": "affected",
 				"reason": nil, "fixed_version": "2", "fix_major": "next_decade", "fix_ecosystem": nil,
-				"matched_ranges": []any{map[string]any{"evidence": "rumour", "introduced": "0"}},
+				"matched_ranges":       []any{map[string]any{"evidence": "rumour", "introduced": "0"}},
 				"matched_ranges_total": 1, "severity": nil, "cvss_v3_score": nil, "epss_score": nil, "in_cisa_kev": nil, "priority": "other"}}
 		}}), nil
 	}}
@@ -1051,7 +1051,7 @@ func TestCheckNestedUnknownEnumsReported(t *testing.T) {
 
 func TestCheckNullObjectsAreNotAnswers(t *testing.T) {
 	cases := map[string]func(req gen.CheckRequest) string{
-		"null result": func(req gen.CheckRequest) string { return withResults(req, `[null]`) },
+		"null result":             func(req gen.CheckRequest) string { return withResults(req, `[null]`) },
 		"result that is a number": func(req gen.CheckRequest) string { return withResults(req, `[7]`) },
 		"null feed entry": func(req gen.CheckRequest) string {
 			return strings.Replace(okBody(req, batchOpts{}), `"feeds":[`, `"feeds":[null,`, 1)
@@ -1183,5 +1183,57 @@ func TestCheckImpossibleCountsAndFlagsAreUnanswered(t *testing.T) {
 	for name, change := range cases {
 		run, err := checkWithResult(t, change)
 		wantItemOneUnanswered(t, name, run, err)
+	}
+}
+
+const advisoryEntry = `{"advisory_id":"CVE-1","cve_ids":[],"verdict":"affected","reason":null,"fixed_version":null,"fix_major":null,` +
+	`"fix_ecosystem":null,"matched_ranges":[],"matched_ranges_total":0,"severity":null,"cvss_v3_score":null,"epss_score":null,` +
+	`"in_cisa_kev":null,"priority":"other"}`
+
+const affectedHead = `{"index":0,"id":null,"status":"affected","reason":null,"priority":"other","component":null,"data_complete":true,` +
+	`"counts":{"affected":1,"cannot_evaluate":0,"not_affected":0,"retracted":0,"cannot_evaluate_by_reason":{}},` +
+	`"advisories_truncated":false,"warnings":[],"error":null,`
+
+// bodyWithResultTail is a valid one-item answer whose results array holds one
+// result made of affectedHead and tail, with nothing after tail.
+func bodyWithResultTail(req gen.CheckRequest, tail string) string {
+	valid := withResults(req, "[]") // results is the last member
+	return strings.TrimSuffix(valid, "]}") + affectedHead + tail
+}
+
+func repeatJoined(entry string, n int) string {
+	return strings.TrimSuffix(strings.Repeat(entry+",", n), ",")
+}
+
+func TestCheckNestedListsBoundedBeforeDecoding(t *testing.T) {
+	cases := map[string]struct {
+		tail string
+		want string
+	}{
+		"101 advisories": {`"advisories":[` + repeatJoined(advisoryEntry, 101) + `, not JSON`, "more than 100 entries"},
+		"21 matched ranges": {`"advisories":[` + strings.Replace(advisoryEntry, `"matched_ranges":[]`,
+			`"matched_ranges":[`+repeatJoined(`{"evidence":"package","introduced":"0"}`, 21)+`, not JSON`, 1), "more than 20 entries"},
+	}
+	for name, tc := range cases {
+		s := rawCheckServer(func(req gen.CheckRequest) string { return bodyWithResultTail(req, tc.tail) })
+		run, err := runCheck(t, s, apiclient.MCPPolicy(), gen.CheckRequest{Items: purlItems(1)})
+		var de *apiclient.DecodeError
+		if !errors.As(err, &de) || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("%s: err = %v, want a DecodeError saying %q, found before the tail", name, err, tc.want)
+			continue
+		}
+		if len(run.Results) != 0 || len(run.Unanswered) != 1 {
+			t.Errorf("%s: run = %+v, want the item unanswered", name, run)
+		}
+	}
+
+	ranges := repeatJoined(`{"evidence":"package","introduced":"0"}`, 20)
+	full := strings.Replace(advisoryEntry, `"matched_ranges":[],"matched_ranges_total":0`, `"matched_ranges":[`+ranges+`],"matched_ranges_total":20`, 1)
+	s := rawCheckServer(func(req gen.CheckRequest) string {
+		return bodyWithResultTail(req, `"advisories":[`+repeatJoined(full, 100)+`]}]}`)
+	})
+	run, err := runCheck(t, s, apiclient.MCPPolicy(), gen.CheckRequest{Items: purlItems(1)})
+	if err != nil || len(run.Results) != 1 || len(run.Results[0].Advisories) != 100 {
+		t.Fatalf("100 advisories of 20 ranges: err %v, run %+v; want the item answered", err, run)
 	}
 }

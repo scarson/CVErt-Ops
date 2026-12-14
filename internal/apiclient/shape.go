@@ -54,6 +54,11 @@ type shapeCheck struct {
 	items      int
 	itemFaults map[int]error
 
+	// arrayLimits bound other arrays by pattern, such as
+	// "results[].advisories". An array longer than its bound fails the whole
+	// body as soon as the entry past the bound begins, before it is read.
+	arrayLimits map[string]int
+
 	// item is the position of the item array entry being read, or -1.
 	item int
 
@@ -171,10 +176,14 @@ func (s *shapeCheck) object(pattern, path string) error {
 
 func (s *shapeCheck) array(pattern, path string) error {
 	isItems := s.itemArray != "" && pattern == s.itemArray
+	limit, limited := s.arrayLimits[pattern]
+	if isItems {
+		limit, limited = s.maxItems, true
+	}
 	n := 0
 	for s.dec.More() {
-		if isItems && n >= s.maxItems {
-			return fmt.Errorf("%s has more than %d entries", pathText(path), s.maxItems)
+		if limited && n >= limit {
+			return fmt.Errorf("%s has more than %d entries", pathText(path), limit)
 		}
 		if isItems {
 			s.item = n

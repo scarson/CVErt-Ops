@@ -16,6 +16,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -122,6 +123,36 @@ func writeN(w http.ResponseWriter, n, chunk int) (written int, err error) {
 	}
 	return written, nil
 }
+
+// whoamiTransportBody is a whole GET /whoami answer for an API key, as the client decodes it.
+const whoamiTransportBody = `{"principal":"api_key","user_id":"0b7ab0c4-2b0e-4a5d-9b7e-2f6b1f3c4d5e",` +
+	`"api_key":{"id":"4c1d8f8e-0f3a-4f6c-8e0e-6d5b3a2c1f0e","name":"k","role":"member","scope":"full","expires_at":null},` +
+	`"org":{"id":"6f1c2c43-6a4b-4f43-9a55-0d3f2b0c9e11","name":"o","role":"member","tier":"free","suspended":false,` +
+	`"rate_limit":{"scope":"org","requests_per_minute":60,"burst":10}},"server":{"version":"v1"}}`
+
+// expiringContext is a context whose deadline the test reaches by calling expire: it then
+// reports context.DeadlineExceeded, as a context past its deadline does, without a wait.
+type expiringContext struct {
+	context.Context
+	done chan struct{}
+	once sync.Once
+}
+
+func newExpiringContext(parent context.Context) *expiringContext {
+	return &expiringContext{Context: parent, done: make(chan struct{})}
+}
+
+func (c *expiringContext) Deadline() (time.Time, bool) { return time.Now().Add(time.Hour), true }
+func (c *expiringContext) Done() <-chan struct{}       { return c.done }
+func (c *expiringContext) Err() error {
+	select {
+	case <-c.done:
+		return context.DeadlineExceeded
+	default:
+		return nil
+	}
+}
+func (c *expiringContext) expire() { c.once.Do(func() { close(c.done) }) }
 
 func TestMCPTransport(t *testing.T) {
 	t.Run("allow-list equals the operations resolved through openapi.json", func(t *testing.T) {
@@ -279,10 +310,16 @@ func TestMCPTransport(t *testing.T) {
 				defer cancelAttempt()
 				started := make(chan struct{})
 				cancelled := make(chan error, 1)
+				// The handler's wait is bounded on its own, so a missing link fails the test
+				// instead of hanging it.
 				tr := f.transport(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
 					close(started)
-					<-r.Context().Done()
-					cancelled <- r.Context().Err()
+					select {
+					case <-r.Context().Done():
+						cancelled <- r.Context().Err()
+					case <-time.After(10 * time.Second):
+						cancelled <- errors.New("the inner request was not cancelled within 10 seconds")
+					}
 				}))
 				go func() {
 					<-started
@@ -295,14 +332,10 @@ func TestMCPTransport(t *testing.T) {
 				resp, err := tr.RoundTrip(transportRequest(t, attemptCtx, http.MethodGet, "/api/v1/whoami"))
 				if err == nil {
 					readAll(t, resp)
+					t.Errorf("a cancelled attempt returned a response, status %d; want the context's error", resp.StatusCode)
 				}
-				select {
-				case got := <-cancelled:
-					if !errors.Is(got, context.Canceled) {
-						t.Errorf("inner context ended with %v, want context.Canceled", got)
-					}
-				case <-time.After(10 * time.Second):
-					t.Fatal("the inner request was not cancelled")
+				if got := <-cancelled; !errors.Is(got, context.Canceled) {
+					t.Errorf("inner context ended with %v, want context.Canceled", got)
 				}
 			})
 		}
@@ -345,7 +378,10 @@ func TestMCPTransport(t *testing.T) {
 			f := newMCPTransportFixture(t)
 			var o outcome
 			inner := chi.NewRouter()
+			// As the production root router: Recoverer, then the marker of a panic in an
+			// inner dispatch.
 			inner.Use(middleware.Recoverer)
+			inner.Use(markInnerDispatchPanic)
 			inner.Get("/api/v1/whoami", func(w http.ResponseWriter, r *http.Request) {
 				h(w, r, &o)
 				o.innerEnded = r.Context().Err() != nil
@@ -415,7 +451,11 @@ func TestMCPTransport(t *testing.T) {
 		t.Run("a write after cancellation", func(t *testing.T) {
 			o := run(t, func(w http.ResponseWriter, r *http.Request, _ *outcome) {
 				_, _ = writeN(w, limit+1, limit+1)
-				<-r.Context().Done()
+				select {
+				case <-r.Context().Done():
+				case <-time.After(10 * time.Second):
+					t.Error("reaching the cap did not cancel the inner dispatch within 10 seconds")
+				}
 				n, err := w.Write([]byte("more"))
 				if n != 4 || err != nil {
 					t.Errorf("write after cancellation reported %d, %v; want 4, nil", n, err)
@@ -432,6 +472,24 @@ func TestMCPTransport(t *testing.T) {
 			})
 			if o.err != nil || o.status != http.StatusOK || len(o.body) != limit+1 {
 				t.Errorf("err %v, status %d, %d bytes; want the over-limit 200 response", o.err, o.status, len(o.body))
+			}
+		})
+		t.Run("a panic after a committed success below the cap", func(t *testing.T) {
+			o := run(t, func(w http.ResponseWriter, _ *http.Request, _ *outcome) {
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(`{}`)) // a whole, decodable body
+				panic("handler failed after writing")
+			})
+			if !errors.Is(o.err, errMCPHandlerPanicked) {
+				t.Errorf("err %v, status %d, body %q; want errMCPHandlerPanicked and no response", o.err, o.status, o.body)
+			}
+		})
+		t.Run("a panic before any write", func(t *testing.T) {
+			o := run(t, func(_ http.ResponseWriter, _ *http.Request, _ *outcome) {
+				panic("handler failed before writing")
+			})
+			if o.err != nil || o.status != http.StatusInternalServerError {
+				t.Errorf("err %v, status %d; want Recoverer's 500 as the response", o.err, o.status)
 			}
 		})
 		t.Run("ErrAbortHandler before the cap", func(t *testing.T) {
@@ -452,6 +510,101 @@ func TestMCPTransport(t *testing.T) {
 				t.Errorf("err %v, %d bytes; want the over-limit response", o.err, len(o.body))
 			}
 		})
+	})
+
+	t.Run("an attempt that ends during dispatch returns its error, whatever the handler then writes", func(t *testing.T) {
+		writes := map[string]func(w http.ResponseWriter){
+			"a success": func(w http.ResponseWriter) {
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(whoamiTransportBody))
+			},
+			"nothing": func(http.ResponseWriter) {},
+			"a problem": func(w http.ResponseWriter) {
+				writeProblemTyped(w, http.StatusTooManyRequests, problemTypeRateLimited, "rate limit exceeded")
+			},
+		}
+		for name, write := range writes {
+			for _, which := range []string{"attempt deadline", "outer request"} {
+				f := newMCPTransportFixture(t)
+				outerCtx, cancelOuter := context.WithCancel(f.outer.Context())
+				f.outer = f.outer.WithContext(outerCtx)
+				attempt := newExpiringContext(t.Context())
+				entered := make(chan struct{})
+				release := make(chan struct{})
+				t.Cleanup(func() {
+					cancelOuter()
+					attempt.expire()
+				})
+				// The handler is held until the attempt has ended, then writes as a late handler would.
+				tr := f.transport(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+					close(entered)
+					select {
+					case <-release:
+					case <-time.After(10 * time.Second):
+						t.Error("the handler was not released within 10 seconds")
+					}
+					write(w)
+				}))
+				done := make(chan error, 1)
+				go func() {
+					resp, err := tr.RoundTrip(transportRequest(t, attempt, http.MethodGet, "/api/v1/whoami"))
+					if err == nil {
+						_ = resp.Body.Close()
+					}
+					done <- err
+				}()
+				select {
+				case <-entered:
+				case <-time.After(10 * time.Second):
+					t.Fatalf("%s, %s: the request was not dispatched within 10 seconds", name, which)
+				}
+				if which == "attempt deadline" {
+					attempt.expire()
+				} else {
+					cancelOuter()
+				}
+				close(release)
+				var err error
+				select {
+				case err = <-done:
+				case <-time.After(10 * time.Second):
+					t.Fatalf("%s, %s: RoundTrip did not return within 10 seconds", name, which)
+				}
+				want := context.DeadlineExceeded
+				if which == "outer request" {
+					want = context.Canceled
+				}
+				if !errors.Is(err, want) {
+					t.Errorf("handler wrote %s after the %s ended: err = %v, want %v", name, which, err, want)
+				}
+			}
+		}
+
+		// Through the wrapper: the call reports the context's end, never the late answer.
+		f := newMCPTransportFixture(t)
+		attempt := newExpiringContext(t.Context())
+		t.Cleanup(attempt.expire)
+		tr := f.transport(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			attempt.expire()
+			select {
+			case <-r.Context().Done():
+			case <-time.After(10 * time.Second):
+				t.Error("the inner request was not cancelled within 10 seconds")
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(whoamiTransportBody))
+		}))
+		client, err := apiclient.NewInProcess(tr, mcpTestKey, "transport-test")
+		if err != nil {
+			t.Fatalf("NewInProcess: %v", err)
+		}
+		res, err := client.Whoami(apiclient.NewExecution(attempt, apiclient.MCPPolicy()))
+		if !errors.Is(err, context.DeadlineExceeded) {
+			t.Errorf("Whoami after the deadline: result %v, err %v; want an error that is context.DeadlineExceeded", res, err)
+		}
+		if p, ok := errors.AsType[*apiclient.Problem](err); ok {
+			t.Errorf("the late answer came back as a problem %v", p)
+		}
 	})
 
 	t.Run("an over-limit body with a 429 or 503 status reaches the wrapper as too large", func(t *testing.T) {

@@ -243,6 +243,9 @@ func (srv *Server) Handler() http.Handler {
 	// (PLAN.md §18.3 "HTTP request body size limit").
 	r.Use(middleware.RequestSize(1 << 20))
 	r.Use(middleware.Recoverer)
+	// Tells the MCP endpoint's in-process transport of a panic after a committed status,
+	// which Recoverer cannot answer with a 500. It must come right after Recoverer.
+	r.Use(markInnerDispatchPanic)
 
 	// ── Infrastructure endpoints ──────────────────────────────────────────────
 	r.Get("/healthz", healthzHandler())

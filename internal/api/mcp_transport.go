@@ -13,6 +13,7 @@ import (
 	"net/url"
 	"strconv"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/go-chi/chi/v5"
@@ -28,6 +29,12 @@ import (
 var mcpTransportRoutes = map[string]apiclient.Operation{
 	"GET /api/v1/whoami": apiclient.OpWhoami,
 }
+
+// errMCPHandlerPanicked reports that the handler of an inner request panicked after it had
+// committed a status. chi's Recoverer then tries to write a 500, which cannot replace the
+// committed status, so the bytes written before the panic could read as a whole answer; they
+// are never returned, and the client never sends the request again.
+var errMCPHandlerPanicked = errors.New("the API handler failed after it began its response")
 
 // errMCPHandlerAborted reports that the handler of an inner request aborted
 // (http.ErrAbortHandler) before writing a whole response. It is not a network failure, so
@@ -77,7 +84,9 @@ func newMCPTransport(root *chi.Mux, dispatch http.Handler, outer *http.Request, 
 // RoundTrip dispatches req when its method and route are admitted, and returns the
 // handler's response cut one byte past the operation's limit, without an error: the client's
 // own bounded read then sees a body over the limit and refuses it, as it would refuse a
-// network response, and never sends the request again.
+// network response, and never sends the request again. Below the limit it returns an error
+// instead of the response when the handler aborted or panicked after committing a status, or
+// when the attempt or the MCP request ended while the handler ran.
 func (t *mcpTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	if req.Body != nil {
 		defer req.Body.Close() //nolint:errcheck // an in-memory body the client built
@@ -108,15 +117,66 @@ func (t *mcpTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	stopOuter := context.AfterFunc(t.outer, cancel)
 	defer stopOuter()
 
-	inner, err := t.innerRequest(ctx, req)
+	w := newBoundedResponseWriter(t.limit(op)+1, cancel)
+	dispatch := &innerDispatch{w: w}
+	inner, err := t.innerRequest(context.WithValue(ctx, innerDispatchKey{}, dispatch), req)
 	if err != nil {
 		return nil, err
 	}
-	w := newBoundedResponseWriter(t.limit(op)+1, cancel)
-	if aborted := serveRecoveringAbort(t.dispatch, w, inner); aborted && !w.overLimit() {
+	aborted := serveRecoveringAbort(t.dispatch, w, inner)
+	switch {
+	case w.overLimit():
+		// Reaching the cap cancelled the inner dispatch on purpose: the over-limit answer
+		// stands, for the client to refuse by its size.
+		return w.response(req), nil
+	case aborted:
 		return nil, errMCPHandlerAborted
+	case dispatch.panickedAfterCommit.Load():
+		return nil, errMCPHandlerPanicked
+	}
+	// A handler that finished after the attempt ended, or after the MCP request ended, wrote
+	// an answer nobody waits for: report the end, not the late answer.
+	if err := req.Context().Err(); err != nil {
+		return nil, err
+	}
+	if err := t.outer.Err(); err != nil {
+		return nil, fmt.Errorf("the MCP request ended: %w", err)
 	}
 	return w.response(req), nil
+}
+
+// innerDispatchKey is the context key of an inner request's innerDispatch.
+type innerDispatchKey struct{}
+
+// innerDispatch is what the transport learns of one inner request while it is served.
+type innerDispatch struct {
+	w *boundedResponseWriter
+	// panickedAfterCommit is set when the handler panicked after a status was committed.
+	panickedAfterCommit atomic.Bool
+}
+
+// markInnerDispatchPanic records, for an inner request of the MCP transport, a panic that
+// happens after the response's status is committed, then panics again with the same value.
+// It is registered on the root router immediately after chi's Recoverer, so the transport
+// learns of the panic from its own marker, whatever the recovery middleware then writes.
+// Every other request passes through it unchanged.
+func markInnerDispatchPanic(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		dispatch, ok := r.Context().Value(innerDispatchKey{}).(*innerDispatch)
+		if !ok {
+			next.ServeHTTP(w, r)
+			return
+		}
+		defer func() {
+			if v := recover(); v != nil {
+				if dispatch.w.committedStatus() {
+					dispatch.panickedAfterCommit.Store(true)
+				}
+				panic(v)
+			}
+		}()
+		next.ServeHTTP(w, r)
+	})
 }
 
 // admit returns the operation req is, or an error when its method and matched route are not
@@ -290,6 +350,13 @@ func (w *boundedResponseWriter) Write(p []byte) (int, error) {
 		w.onFull()
 	}
 	return len(p), nil
+}
+
+// committedStatus reports whether a status has been committed.
+func (w *boundedResponseWriter) committedStatus() bool {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.committed != nil
 }
 
 // overLimit reports whether the body reached the cap, which is one byte past the limit.

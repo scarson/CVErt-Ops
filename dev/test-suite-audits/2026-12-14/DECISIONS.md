@@ -419,6 +419,17 @@ The `alert-notify` session's plan for the candidate-cap change (approved by you 
 
 Sam can type into any child session, and the orchestrator does not see those messages. Two are known, both as reported by the session concerned: the lint rule above (`infra`), and a production fix in `internal/feed` (`store-data`): "If so, just do it", for making `UserAgentTransport.RoundTrip` clone the request before it sets the User-Agent header, on the condition that it is an unambiguous correctness fix. When a child reports such an instruction, the orchestrator asks for Sam's words and records them here; it does not treat the report as false because it did not see the message.
 
+### D17. The dry-run timeout test measures its wait on the database's clock (2026-12-14, decided by the orchestrator, for Sam's review)
+
+**The problem.** `TestDryRun_StatementTimeoutAnswersTimeLimit` (`internal/api/dry_run_failure_test.go:128`) holds a lock, posts a dry-run, and requires a 503 with the time-limit problem type and an elapsed time of at least 10 s. The 10 s timer is PostgreSQL's `statement_timeout`, counted inside the Docker VM. The elapsed time is `time.Since` in the test process on the host. On 2026-12-14 the VM clock ran fast against the host after a resume from sleep, and the test failed on unchanged `dev` twice (9.59 s at 20:37 UTC, 9.91 s at 22:15 UTC), with the correct response both times. On a healthy host it passes with about 0.2% to spare (10.02 s in wave 4).
+
+**Options considered.**
+- Wait for the clock, or restart the WSL VM. Rejected: the restart kills every session's containers, and a margin of 0.2% means the test can fail again on any host whose two clocks differ slightly.
+- Lower the bound, for example to 9 s. Rejected: it loosens an assertion, which the brief forbids, and the number would be arbitrary.
+- Measure the wait on the timer's own clock. Chosen: the test reads `SELECT clock_timestamp()` from the database before the requests and after each answer and requires that difference to be at least 10 s. The readings bracket the request, so the difference can only be longer than the statement's wait. The bound stays at 10 s and now compares one clock with itself.
+
+**Assigned** to the `api` session at 22:16 UTC, with a break (a shortened statement timeout must turn the test red) and an Astra review that is asked whether any ordering lets the database-clock difference fall short of the statement's wait. If reading the database clock does not work in that test, the session stops and reports options.
+
 ### D7. Up to four campaign Codex turns at once, when the owning session waits idle (2026-12-14, withdrawn the same hour)
 
 **Withdrawn.** Astra disagreed with the reading of Sam's cap that this decision rests on, and found the slot check was not atomic. The limit is two turns again, reserved atomically. The disagreement is at the top of this file for Sam ("Codex turns at once"). The text below is kept as the record of what was decided and why.

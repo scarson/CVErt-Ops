@@ -83,6 +83,17 @@ The removed tests in `internal/store` and `internal/api` are another session's, 
 
 The feed packages, `internal/ingest`, `internal/config`, `reroute` and `defaultlog` were not in wave 4. Each PR that changed them compared its packages' case sets before and after (`diff-cases` SAME, except one `epss` case removed as an exact duplicate, recorded as decision D14 in `DECISIONS.md`).
 
+## Rerun of `internal/api` at 22:14 UTC: still one test failing, by less
+
+A third clock sample at about 22:13 UTC read 30.05 s in the VM against 30.11 s on the host, so `internal/api` was run again, whole package, on `dev` at `ec2e052b`, from 22:14:48 to 22:15:51 UTC (label `wave5b-internal-api`): 2,443 cases, 2,438 pass, 1 skip, 4 fail. The four are the same test and its parents. It answered after 9.909 s and 9.912 s, where the earlier run had 9.585 s and 9.590 s.
+
+Two conclusions:
+
+- The VM clock is closer to the host's than it was, and still about 1% fast. The 30 s sample could not show a 1% difference: its own uncertainty is about 0.1 s in 30.
+- The test has almost no margin even on a healthy host. In wave 4 it passed at 10.02 s and 10.03 s, so a difference of about 0.2% between the two clocks is enough to fail it. Waiting for a better clock is therefore not a reliable way to get a pass.
+
+The orchestrator assigned a change to the `api` session at 22:16 UTC: the test reads the database's own clock (`SELECT clock_timestamp()`) before the requests and after each answer and requires that difference to be at least 10 s, so the timer and the measurement share one clock and the bound is as strict as before. The reasoning is decision D17 in `DECISIONS.md`.
+
 ## Still to run
 
 `internal/api` whole-package, after the VM clock is right. `internal/alert`, `internal/notify` and `internal/merge` had no campaign change in this wave. The full suite runs once at the end of the campaign.

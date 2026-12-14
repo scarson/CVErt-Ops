@@ -110,7 +110,7 @@ notes and commit messages.
 | 1 — Before timings | ✅ Shipped | — (runs only) | logs `store-data-ufeed1-before-<pkg>`, taken during plan review |
 | 2 — Rate limits in `redhat`, `msrc`, `ghsa` | ✅ Shipped | `16bf5d9d` | 2026-12-14 |
 | 3 — EPSS DB tests in parallel | ✅ Shipped | `16bf5d9d`, `ef6b97a1` | `ef6b97a1` strips the `apiKey` header (see Deviations) |
-| 4 — Verification and PR | 🚧 In progress | — | branch `claude/feed-tests-real-rate-limits`; Astra PR review turn 6 clean |
+| 4 — Verification and PR | 🚧 In progress | — | PR #375 (https://github.com/scarson/CVErt-Ops/pull/375), branch `claude/feed-tests-real-rate-limits`; Astra PR review turn 6 clean |
 
 ### Deviations
 - Phase 1: the before timings were taken during plan review, before any change, rather than as a separate step after it.

@@ -116,8 +116,8 @@ notes and commit messages.
 | 2 — Snapshot type in the store | ✅ Shipped 2026-12-14 | `e5845f56` (log `76cf60ce`) | — |
 | 3 — Writers store the payload | ✅ Shipped 2026-12-14 | `89990c1f`, `705820cd`, review fixes `a30f7711` (log `1ce16c04`) | — |
 | 4 — Supersession | ✅ Shipped 2026-12-14 | `0eb7804c`, review fixes `1a2395e3` (log `c81a3030`) | scenario 6(a) deviation, see Deviations |
-| 5 — `FanOutAlertEvent` | 🚧 In progress (claimed 2026-12-14T09:08Z, branch `claude/alert-fanout-impl-7f13e9`) | — | — |
-| 6 — Retention keeps owed events | ⬜ Not started | — | — |
+| 5 — `FanOutAlertEvent` | ✅ Shipped 2026-12-14 | `588f8d99`, review fixes `be89360c` (log `bcc02caf`) | — |
+| 6 — Retention keeps owed events | 🚧 In progress (claimed 2026-12-14T09:29Z, branch `claude/alert-fanout-impl-7f13e9`) | — | — |
 | 7 — Merge rename | ⬜ Not started | — | — |
 | 8 — Fan-out and recovery claim the payload | ⬜ Not started | — | — |
 | 9 — Recovery traversal | ⬜ Not started | — | — |
@@ -439,7 +439,7 @@ Commit: `feat(store): a fire at the current hash retires superseded fan-out payl
 
 ## Phase 5 — `FanOutAlertEvent`
 
-**Execution Status:** 🚧 IN PROGRESS — claimed 2026-12-14T09:08Z, branch `claude/alert-fanout-impl-7f13e9`
+**Execution Status:** ✅ SHIPPED 2026-12-14 — `588f8d99`, `be89360c`
 
 ### Task 5: claim a payload and write every channel's delivery in one transaction
 
@@ -528,7 +528,7 @@ Commit: `feat(store): claim an alert event's fan-out payload with its deliveries
 
 ## Phase 6 — Retention keeps owed events
 
-**Execution Status:** ⬜ NOT STARTED
+**Execution Status:** 🚧 IN PROGRESS — claimed 2026-12-14T09:29Z, branch `claude/alert-fanout-impl-7f13e9`
 
 ### Task 6: `CleanupAlertEvents` keeps open events whose fan-out is owed
 

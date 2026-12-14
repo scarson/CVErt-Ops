@@ -14,6 +14,12 @@
 - `dev/plans/2026-12-13-dbsc-prototype-results.md` (what Chrome 158 and Edge 159 actually do, with the exact wire syntax in Q2 and the status-code rules in Q7 and Q8).
 - `dev/prototypes/dbsc/proof.go` (proof verification that worked against Chrome; Task 6 moves it into production code).
 
+**Code drift since this plan was written.** Line numbers in this plan were read on `dev` at `d61eb363`. PR scarson/CVErt-Ops#314 (request-context log attributes, merged after the plan) shifted them by a few lines and changed three things the tasks touch. Find functions by name, not line number.
+
+- `refreshHandler` and `refreshGrace` call `ctx = logpkg.Enrich(ctx, "user_id", user.ID)` once the session is valid. Task 5 keeps this: after `RefreshBrowserSession` returns `RefreshRotated` or `RefreshGrace`, enrich `ctx` with `res.User.ID` before signing. The DBSC endpoints (Tasks 8 and 9) do the same once a proof is accepted.
+- `meHandler`, `changePasswordHandler` and `acceptInvitationHandler` now call `srv.activeAccessToken(ctx, token)` (`internal/api/auth_mfa.go`), which returns an enriched `ctx`, the claims and `ok`; `pendingSessionUser` also returns a `ctx` now. Task 8's offer uses the `claims` from `activeAccessToken`. Task 7's `endSessionNamedByAccessCookie` only reads `sid`, so it parses the token itself and does not need `activeAccessToken`.
+- `internal/testutil/logcapture.go` adds `testutil.CaptureDefaultLog(t, format, opts)`, which returns a `*CapturedLog` with `JSONRecords(t, key, value)`. It refuses to run in a parallel test. Use it wherever this plan says to capture `slog` output.
+
 ---
 
 ## Status

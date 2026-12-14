@@ -24,6 +24,8 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/scarson/cvert-ops/internal/auth"
+	"github.com/scarson/cvert-ops/internal/feed/epss"
+	"github.com/scarson/cvert-ops/internal/mcpserver"
 	"github.com/scarson/cvert-ops/internal/store"
 	"github.com/scarson/cvert-ops/internal/testutil"
 )
@@ -32,8 +34,9 @@ import (
 // session per request.
 const mcpLegacyProtocol = "2025-11-25"
 
-// mcpHTTPFixture is one server with the endpoint enabled, over one database, with its org
-// rate limiter's clock frozen so no bucket refills while a test runs.
+// mcpHTTPFixture is one server with the endpoint enabled, over one database holding the
+// golden corpus, with its org rate limiter's clock frozen so no bucket refills while a test
+// runs.
 type mcpHTTPFixture struct {
 	db     *testutil.TestDB
 	srv    *Server
@@ -51,7 +54,7 @@ type mcpKey struct {
 
 func newMCPHTTPFixture(t *testing.T) *mcpHTTPFixture {
 	t.Helper()
-	db := testutil.NewTestDB(t)
+	db := testutil.NewCorpusDB(t)
 	srv := newAuthTestServer(t, "mcp-http-test-secret", db)
 	srv.cfg.MCPEnabled = true
 	frozen := time.Now()
@@ -268,6 +271,82 @@ func toolResultObject(t *testing.T, res *mcp.CallToolResult) map[string]any {
 	return m
 }
 
+// mcpDataToolCalls is one valid call of each data tool on the golden corpus.
+var mcpDataToolCalls = map[string]map[string]any{
+	mcpserver.ToolSearchAdvisories: {"limit": 2},
+	mcpserver.ToolGetAdvisory:      {"id": "CVE-2021-44228"},
+	mcpserver.ToolGetFixStatus:     {"cve_id": "CVE-2025-14174"},
+	mcpserver.ToolCheckComponents:  {"items": []any{map[string]any{"purl": "pkg:npm/lodash@4.17.20"}}},
+}
+
+// callMCPTool calls name with args and returns the result and its JSON object.
+func callMCPTool(t *testing.T, session *mcp.ClientSession, name string, args map[string]any) (*mcp.CallToolResult, map[string]any) {
+	t.Helper()
+	res, err := session.CallTool(t.Context(), &mcp.CallToolParams{Name: name, Arguments: args})
+	if err != nil {
+		t.Fatalf("call %s: %v", name, err)
+	}
+	return res, toolResultObject(t, res)
+}
+
+// nodeCPE is a check item for Node.js at version.
+func nodeCPE(id, version string) map[string]any {
+	return map[string]any{"id": id, "cpe": "cpe:2.3:a:nodejs:node.js:*:*:*:*:*:*:*:*", "version": version}
+}
+
+// setFeedState writes a finished walk for each package feed, last succeeding at packageAt, and
+// the CISA KEV and EPSS feeds' last success at exploitAt.
+func (f *mcpHTTPFixture) setFeedState(t *testing.T, packageAt, exploitAt time.Time) {
+	t.Helper()
+	cursor, err := json.Marshal(epss.Cursor{ScoreDate: exploitAt.Format(time.RFC3339), ModelVersion: "v2025.03.14"})
+	if err != nil {
+		t.Fatalf("marshal EPSS cursor: %v", err)
+	}
+	states := []store.FeedSyncState{
+		{FeedName: "kev", CursorJSON: json.RawMessage(`{"catalog_version":"2026.11.09"}`), LastSuccessAt: &exploitAt},
+		{FeedName: epss.SourceName, CursorJSON: cursor, LastSuccessAt: &exploitAt},
+	}
+	for name, c := range checkCursors {
+		states = append(states, store.FeedSyncState{FeedName: name, CursorJSON: json.RawMessage(c), LastSuccessAt: &packageAt})
+	}
+	for _, s := range states {
+		if err := f.db.UpsertFeedSyncState(context.Background(), s); err != nil {
+			t.Fatalf("UpsertFeedSyncState %s: %v", s.FeedName, err)
+		}
+	}
+}
+
+// errorCode returns an answer's error code, or "".
+func errorCode(item map[string]any) string {
+	e, _ := item["error"].(map[string]any)
+	code, _ := e["code"].(string)
+	return code
+}
+
+// checkAnswers returns a check result's answers by the caller's id.
+func checkAnswers(t *testing.T, got map[string]any) map[string]map[string]any {
+	t.Helper()
+	out := map[string]map[string]any{}
+	results, _ := got["results"].([]any)
+	for _, e := range results {
+		item := e.(map[string]any)
+		id, _ := item["id"].(string)
+		out[id] = item
+	}
+	return out
+}
+
+// listedAdvisory returns the advisory id that item lists, or nil.
+func listedAdvisory(item map[string]any, id string) map[string]any {
+	list, _ := item["advisories"].([]any)
+	for _, e := range list {
+		if a := e.(map[string]any); a["advisory_id"] == id {
+			return a
+		}
+	}
+	return nil
+}
+
 func callWhoami(t *testing.T, ctx context.Context, session *mcp.ClientSession) *mcp.CallToolResult {
 	t.Helper()
 	res, err := session.CallTool(ctx, &mcp.CallToolParams{Name: "whoami"})
@@ -282,8 +361,10 @@ func TestMCPHTTP(t *testing.T) {
 	f := newMCPHTTPFixture(t)
 	endpoint := f.ts.URL + "/api/v1/mcp"
 
+	// The subtests that call check_components run first, one after another and before the
+	// parallel ones: the server admits one check at a time, and feed completeness is global to
+	// the database, so concurrent checks would add busy retries and see each other's feed state.
 	t.Run("each key lists its tools and calls them", func(t *testing.T) {
-		t.Parallel()
 		cases := []struct {
 			name                string
 			memberRole, keyRole string
@@ -308,17 +389,247 @@ func TestMCPHTTP(t *testing.T) {
 				for _, tool := range list.Tools {
 					names = append(names, tool.Name)
 				}
-				if !slices.Equal(names, []string{"whoami"}) {
-					t.Errorf("%s (protocol %q): tools = %v, want [whoami]", tc.name, version, names)
+				if !slices.Equal(names, mcpToolNames) {
+					t.Errorf("%s (protocol %q): tools = %v, want %v", tc.name, version, names, mcpToolNames)
 				}
 				res := callWhoami(t, t.Context(), session)
 				got := toolResultObject(t, res)
 				if res.IsError || got["role"] != tc.wantRole || got["key_scope"] != tc.scope || got["org_id"] != key.orgID.String() {
 					t.Errorf("%s (protocol %q): whoami = %v (error %v), want role %s, scope %s, org %s", tc.name, version, got, res.IsError, tc.wantRole, tc.scope, key.orgID)
 				}
-				if res, err := session.CallTool(t.Context(), &mcp.CallToolParams{Name: "search_advisories"}); err == nil && !res.IsError {
-					t.Errorf("%s (protocol %q): a tool this pull request does not offer was called", tc.name, version)
+				for name, args := range mcpDataToolCalls {
+					if res, got := callMCPTool(t, session, name, args); res.IsError {
+						t.Errorf("%s (protocol %q): %s failed: %v", tc.name, version, name, got)
+					}
 				}
+				if res, err := session.CallTool(t.Context(), &mcp.CallToolParams{Name: "no_such_tool"}); err == nil && !res.IsError {
+					t.Errorf("%s (protocol %q): a tool that does not exist was called", tc.name, version)
+				}
+			}
+		}
+	})
+
+	t.Run("check verdicts and advisory detail on the corpus", func(t *testing.T) {
+		key := f.keyInNewOrg(t, "owner", "member", "watch")
+		session, _ := connectWithKey(t, t.Context(), endpoint, key.raw, "")
+		now := time.Now().UTC().Truncate(time.Second)
+		check := func(t *testing.T, items ...any) map[string]map[string]any {
+			t.Helper()
+			res, got := callMCPTool(t, session, mcpserver.ToolCheckComponents, map[string]any{"items": items})
+			if res.IsError {
+				t.Fatalf("check failed: %v", got)
+			}
+			return checkAnswers(t, got)
+		}
+
+		f.setFeedState(t, now, now.Add(-time.Hour))
+		res, got := callMCPTool(t, session, mcpserver.ToolCheckComponents, map[string]any{"items": []any{
+			nodeCPE("affected", "24.22.0"), nodeCPE("fixed", "24.22.1"),
+			map[string]any{"id": "unresolved", "cpe": "cpe:2.3:a:fastify:fastify:*:*:*:*:*:*:*:*", "version": "5.12.6"},
+			map[string]any{"id": "invalid", "purl": "pkg:npm/lodash"},
+		}})
+		if res.IsError || got["data_complete"] != true || got["answered"] != float64(4) {
+			t.Fatalf("check = %v (error %v), want four answers on complete data", got, res.IsError)
+		}
+		if exploit, _ := got["exploit_data"].(map[string]any); exploit["stale"] != false {
+			t.Errorf("exploit_data = %v, want fresh", got["exploit_data"])
+		}
+		answers := checkAnswers(t, got)
+		affected := answers["affected"]
+		fix := listedAdvisory(affected, "CVE-2026-111497")
+		if affected["status"] != "affected" || fix == nil || fix["fixed_version"] != "24.22.1" || fix["fix_major"] != "same" {
+			t.Errorf("affected item = %v, want CVE-2026-111497 with its candidate fix 24.22.1", affected)
+		}
+		if a := answers["fixed"]; a["status"] != "not_affected" || a["data_complete"] != true {
+			t.Errorf("fixed item = %v, want not_affected on complete data", a)
+		}
+		if a := answers["unresolved"]; a["status"] != "unresolved" || listedAdvisory(a, "CVE-2026-107832")["reason"] != "cna_cannot_clear" {
+			t.Errorf("unresolved item = %v, want unresolved with CVE-2026-107832 cna_cannot_clear", a)
+		}
+		if a := answers["invalid"]; a["status"] != "invalid" || a["component"] != nil || errorCode(a) == "" {
+			t.Errorf("invalid item = %v, want invalid with an error code and no component", a)
+		}
+
+		// The advisory's detail carries its ranges, including last_affected.
+		res, detail := callMCPTool(t, session, mcpserver.ToolGetAdvisory, map[string]any{"id": "CVE-2021-44228"})
+		found := false
+		for _, e := range detail["affected_packages"].([]any) {
+			p := e.(map[string]any)
+			if p["package"] == "com.guicedee.services:log4j-core" && p["last_affected"] == "1.2.1.2-jre17" {
+				found = true
+			}
+		}
+		if res.IsError || !found {
+			t.Errorf("get_advisory CVE-2021-44228 = %v, want the range with last_affected 1.2.1.2-jre17", detail["affected_packages"])
+		}
+
+		// An advisory missing from an item's list never reads as cleared: the Ubuntu php8.5
+		// item lists its three records, not the Node advisory the corpus also holds.
+		php := check(t, map[string]any{"id": "php", "ecosystem": "Ubuntu:26.04:LTS", "name": "php8.5", "version": "8.5.4-0ubuntu1.4"})["php"]
+		if php["status"] != "affected" || listedAdvisory(php, "CVE-2026-111497") != nil || len(php["advisories"].([]any)) != 3 {
+			t.Errorf("php item = %v, want affected with its three records and no other", php)
+		}
+		raw, _ := json.Marshal(php)
+		for _, cleared := range []string{`"status":"not_affected"`, `"verdict":"not_affected"`, `"status":"no_advisory_found"`} {
+			if strings.Contains(string(raw), cleared) {
+				t.Errorf("the php item holds %s", cleared)
+			}
+		}
+
+		// Stale exploitation data qualifies priority only.
+		f.setFeedState(t, now, now.Add(-4*24*time.Hour))
+		res, got = callMCPTool(t, session, mcpserver.ToolCheckComponents, map[string]any{"items": []any{nodeCPE("fixed", "24.22.1")}})
+		if exploit, _ := got["exploit_data"].(map[string]any); res.IsError || exploit["stale"] != true || got["data_complete"] != true {
+			t.Errorf("stale exploit data: %v (error %v), want stale with complete data", got, res.IsError)
+		}
+
+		// A package feed that has not succeeded for 8 days is incomplete.
+		f.setFeedState(t, now.Add(-8*24*time.Hour), now)
+		res, got = callMCPTool(t, session, mcpserver.ToolCheckComponents, map[string]any{"items": []any{nodeCPE("fixed", "24.22.1")}})
+		a := checkAnswers(t, got)["fixed"]
+		feeds, _ := got["incomplete_feeds"].([]any)
+		var names []string
+		for _, e := range feeds {
+			names = append(names, e.(map[string]any)["name"].(string))
+		}
+		if res.IsError || got["data_complete"] != false || a["status"] != "cannot_evaluate" || a["reason"] != "data_incomplete" || !slices.Contains(names, "nvd") {
+			t.Errorf("incomplete feeds: %v (error %v), want cannot_evaluate data_incomplete with nvd incomplete", got, res.IsError)
+		}
+		f.setFeedState(t, now, now)
+	})
+
+	t.Run("a distribution's fix status keeps the release stream and package kind", func(t *testing.T) {
+		key := f.keyInNewOrg(t, "owner", "viewer", "full")
+		session, _ := connectWithKey(t, t.Context(), endpoint, key.raw, "")
+		res, got := callMCPTool(t, session, mcpserver.ToolGetFixStatus, map[string]any{"cve_id": "CVE-2025-14174"})
+		if res.IsError {
+			t.Fatalf("get_fix_status = %v, want an answer", got)
+		}
+		req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, f.ts.URL+"/api/v1/cves/CVE-2025-14174/fix-status", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Authorization", "Bearer "+key.raw)
+		resp, err := http.DefaultClient.Do(req) //nolint:gosec // G704 false positive: the URL is an httptest.Server
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close() //nolint:errcheck
+		var rest CVEFixStatus
+		if err := json.NewDecoder(resp.Body).Decode(&rest); err != nil || len(rest.Releases) == 0 {
+			t.Fatalf("REST fix status: %v, %d releases", err, len(rest.Releases))
+		}
+		releases := got["releases"].([]any)
+		// The corpus gives this CVE Debian and Ubuntu tracker records and Red Hat data.
+		streams := map[string]bool{}
+		for _, e := range releases {
+			streams[e.(map[string]any)["ecosystem"].(string)] = true
+		}
+		for _, want := range []string{"Debian:12", "Ubuntu:22.04:LTS", "Red Hat:enterprise_linux:8"} {
+			if !streams[want] {
+				t.Errorf("releases %v lack %s", streams, want)
+			}
+		}
+		if len(releases) != len(rest.Releases) {
+			t.Fatalf("%d releases, REST has %d", len(releases), len(rest.Releases))
+		}
+		for i, e := range releases {
+			rel, want := e.(map[string]any), rest.Releases[i]
+			if rel["ecosystem"] != want.Ecosystem || rel["status"] != want.Status || rel["package_entry_count"] != float64(len(want.Packages)) {
+				t.Errorf("release %d = %v, REST %s %s with %d entries", i, rel, want.Ecosystem, want.Status, len(want.Packages))
+				continue
+			}
+			// Each entry shown is one of the release's REST entries, in their order, with its
+			// package kind and source.
+			next := 0
+			for _, p := range rel["packages"].([]any) {
+				pkg := p.(map[string]any)
+				for next < len(want.Packages) && (pkg["name"] != want.Packages[next].Name || pkg["source"] != want.Packages[next].Source ||
+					pkg["status"] != want.Packages[next].Status || pkg["package_kind"] != want.Packages[next].PackageKind) {
+					next++
+				}
+				if next == len(want.Packages) {
+					t.Errorf("release %s entry %v is not among the REST entries in order", want.Ecosystem, pkg)
+					break
+				}
+				next++
+			}
+			if kept := len(rel["packages"].([]any)); int(rel["packages_omitted"].(float64))+kept != len(want.Packages) {
+				t.Errorf("release %s: %d kept + %v omitted, REST has %d", want.Ecosystem, kept, rel["packages_omitted"], len(want.Packages))
+			}
+		}
+	})
+
+	t.Run("check accounting and an inner rate limit refusal", func(t *testing.T) {
+		key := f.keyInNewOrg(t, "owner", "member", "full")
+		before := f.tokens(key.orgID, 10)
+		session, rec := connectWithKey(t, t.Context(), endpoint, key.raw, "")
+		if res, got := callMCPTool(t, session, mcpserver.ToolCheckComponents, mcpDataToolCalls[mcpserver.ToolCheckComponents]); res.IsError {
+			t.Fatalf("check failed: %v", got)
+		}
+		for _, name := range []string{mcpserver.ToolSearchAdvisories, mcpserver.ToolGetAdvisory, mcpserver.ToolGetFixStatus} {
+			if res, got := callMCPTool(t, session, name, mcpDataToolCalls[name]); res.IsError {
+				t.Fatalf("%s failed: %v", name, got)
+			}
+		}
+		// Each message that is not a tools/call spends one token; the check spends one for its
+		// one attempt; the three advisory reads spend none.
+		exchanges := rec.take()
+		if want, spent := charged(exchanges)+1, before-f.tokens(key.orgID, 10); spent != want {
+			t.Errorf("spent %v tokens over %+v, want %v", spent, exchanges, want)
+		}
+
+		// 12 a minute: a burst of 2, which connecting and one check spend.
+		orgID, userID := f.newOrg(t, "owner", 12)
+		limited := f.newKey(t, orgID, userID, "member", "full")
+		session, _ = connectWithKey(t, t.Context(), endpoint, limited.raw, "")
+		if res, got := callMCPTool(t, session, mcpserver.ToolCheckComponents, mcpDataToolCalls[mcpserver.ToolCheckComponents]); res.IsError {
+			t.Fatalf("first check failed: %v", got)
+		}
+		res, got := callMCPTool(t, session, mcpserver.ToolCheckComponents, mcpDataToolCalls[mcpserver.ToolCheckComponents])
+		causes, _ := got["causes"].([]any)
+		if !res.IsError || got["kind"] != "partial" || got["answered"] != float64(0) || len(causes) != 1 {
+			t.Fatalf("inner 429: %v (error %v), want a partial result with one cause", got, res.IsError)
+		}
+		if c := causes[0].(map[string]any); c["status"] != float64(429) || c["type"] != problemTypeRateLimited || c["retry_after_seconds"] != float64(5) {
+			t.Errorf("cause = %v, want 429 rate_limited with retry_after_seconds 5", c)
+		}
+		if res, got := callMCPTool(t, session, mcpserver.ToolGetAdvisory, mcpDataToolCalls[mcpserver.ToolGetAdvisory]); res.IsError {
+			t.Errorf("an advisory read with the bucket empty failed: %v", got)
+		}
+	})
+
+	t.Run("a disconnect cancels a held check", func(t *testing.T) {
+		for _, version := range []string{"", mcpLegacyProtocol} {
+			entered := make(chan struct{}, 1)
+			cancelled := make(chan error, 1)
+			gated := f.endpointServer(t, f.srv.lookupAPIKeyIdentity, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if !strings.HasSuffix(r.URL.Path, "/check") {
+					f.srv.rootRouter.ServeHTTP(w, r)
+					return
+				}
+				entered <- struct{}{}
+				<-r.Context().Done()
+				cancelled <- r.Context().Err()
+			}))
+			key := f.keyInNewOrg(t, "owner", "member", "full")
+			session, _ := connectWithKey(t, t.Context(), gated.URL+"/api/v1/mcp", key.raw, version)
+			callCtx, cancel := context.WithCancel(t.Context())
+			go func() {
+				<-entered
+				cancel()
+			}()
+			if _, err := session.CallTool(callCtx, &mcp.CallToolParams{Name: mcpserver.ToolCheckComponents,
+				Arguments: mcpDataToolCalls[mcpserver.ToolCheckComponents]}); err == nil {
+				t.Errorf("protocol %q: the call returned no error after its client went away", version)
+			}
+			select {
+			case err := <-cancelled:
+				if !errors.Is(err, context.Canceled) {
+					t.Errorf("protocol %q: inner check ended with %v, want context.Canceled", version, err)
+				}
+			case <-time.After(10 * time.Second):
+				t.Errorf("protocol %q: the inner check was not cancelled after the disconnect", version)
 			}
 		}
 	})

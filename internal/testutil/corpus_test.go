@@ -11,6 +11,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/scarson/cvert-ops/internal/testutil"
@@ -255,5 +256,169 @@ func TestNewCorpusDB_SiblingClonesAreIdentical(t *testing.T) {
 	tables := baseTables(t, a.DB())
 	for _, table := range tables {
 		compareRows(t, table, tableRows(t, a.DB(), table, nil), tableRows(t, b.DB(), table, nil))
+	}
+}
+
+// corpusProbe is three corpus values, one from each of three tables' rows.
+type corpusProbe struct {
+	description sql.NullString
+	epss        sql.NullString // epss_score as text, so it compares exactly
+	url         sql.NullString
+}
+
+// probeKeys names the rows a corpusProbe reads: the smallest CVE, the smallest
+// CVE with an EPSS score, and the smallest reference.
+type probeKeys struct{ cveID, scoredCVEID, referenceID string }
+
+func readProbe(t *testing.T, db *sql.DB, k probeKeys) corpusProbe {
+	t.Helper()
+	var p corpusProbe
+	if err := db.QueryRowContext(context.Background(),
+		`SELECT (SELECT description_primary FROM cves WHERE cve_id = $1),
+		        (SELECT epss_score::text FROM cves WHERE cve_id = $2),
+		        (SELECT url FROM cve_references WHERE id = $3::uuid)`,
+		k.cveID, k.scoredCVEID, k.referenceID,
+	).Scan(&p.description, &p.epss, &p.url); err != nil {
+		t.Fatalf("read probe values: %v", err)
+	}
+	return p
+}
+
+func countRows(t *testing.T, db *sql.DB, table string) int {
+	t.Helper()
+	var n int
+	if err := db.QueryRowContext(context.Background(),
+		fmt.Sprintf("SELECT count(*) FROM %s", pgx.Identifier{table}.Sanitize()),
+	).Scan(&n); err != nil {
+		t.Fatalf("count %s: %v", table, err)
+	}
+	return n
+}
+
+// TestNewCorpusDB_ClonesArePrivate writes to one clone and checks that neither a
+// sibling clone, a clone made afterwards, nor a plain test database sees it.
+func TestNewCorpusDB_ClonesArePrivate(t *testing.T) {
+	t.Parallel()
+	if testing.Short() {
+		t.Skip("requires testcontainer")
+	}
+	ctx := context.Background()
+	a := testutil.NewCorpusDB(t)
+	b := testutil.NewCorpusDB(t)
+
+	var k probeKeys
+	if err := a.DB().QueryRowContext(ctx,
+		`SELECT (SELECT min(cve_id) FROM cves),
+		        (SELECT min(cve_id) FROM cves WHERE epss_score IS NOT NULL),
+		        (SELECT id::text FROM cve_references ORDER BY id LIMIT 1)`,
+	).Scan(&k.cveID, &k.scoredCVEID, &k.referenceID); err != nil {
+		t.Fatalf("choose probe rows: %v", err)
+	}
+	original := readProbe(t, a.DB(), k)
+	if !original.epss.Valid || !original.url.Valid {
+		t.Fatalf("probe rows missing values: %+v", original)
+	}
+	if got := readProbe(t, b.DB(), k); got != original {
+		t.Fatalf("sibling clone starts with %+v, want %+v", got, original)
+	}
+
+	changed := corpusProbe{
+		description: sql.NullString{String: "changed in clone a", Valid: true},
+		epss:        sql.NullString{String: "0.987654", Valid: true},
+		url:         sql.NullString{String: "https://example.invalid/changed-in-clone-a", Valid: true},
+	}
+	if changed.epss == original.epss {
+		t.Fatalf("the probe's EPSS score already is %s; pick another", original.epss.String)
+	}
+	for _, w := range []struct {
+		query string
+		arg   string
+	}{
+		{"UPDATE cves SET description_primary = 'changed in clone a' WHERE cve_id = $1", k.cveID},
+		{"UPDATE cves SET epss_score = 0.987654 WHERE cve_id = $1", k.scoredCVEID},
+		{"UPDATE cve_references SET url = 'https://example.invalid/changed-in-clone-a' WHERE id = $1::uuid", k.referenceID},
+	} {
+		res, err := a.DB().ExecContext(ctx, w.query, w.arg)
+		if err != nil {
+			t.Fatalf("%s: %v", w.query, err)
+		}
+		if n, err := res.RowsAffected(); err != nil || n != 1 {
+			t.Fatalf("%s changed %d rows (err %v), want 1", w.query, n, err)
+		}
+	}
+	if got := readProbe(t, a.DB(), k); got != changed {
+		t.Fatalf("clone a reads %+v after its writes, want %+v", got, changed)
+	}
+	a.MustCreateOrg(t, ctx, "only in clone a")
+	if n := countRows(t, a.DB(), "organizations"); n != 1 {
+		t.Fatalf("clone a has %d organizations after creating one, want 1", n)
+	}
+
+	if got := readProbe(t, b.DB(), k); got != original {
+		t.Errorf("sibling clone reads %+v after a's writes, want the original %+v", got, original)
+	}
+	if n := countRows(t, b.DB(), "organizations"); n != 0 {
+		t.Errorf("sibling clone has %d organizations, want 0", n)
+	}
+
+	// A clone made after the writes shows the template itself stayed clean.
+	c := testutil.NewCorpusDB(t)
+	if got := readProbe(t, c.DB(), k); got != original {
+		t.Errorf("later clone reads %+v, want the original %+v", got, original)
+	}
+	if n := countRows(t, c.DB(), "organizations"); n != 0 {
+		t.Errorf("later clone has %d organizations, want 0", n)
+	}
+
+	if n := countRows(t, testutil.NewTestDB(t).DB(), "cves"); n != 0 {
+		t.Errorf("a plain NewTestDB database holds %d CVEs, want 0", n)
+	}
+}
+
+// TestNewCorpusDB_AppRoleReadsCorpusAndRLSHolds checks the app-role store of a
+// clone: it reaches the same database, reads the global corpus, and sees an
+// org's rows only inside that org's scope.
+func TestNewCorpusDB_AppRoleReadsCorpusAndRLSHolds(t *testing.T) {
+	t.Parallel()
+	if testing.Short() {
+		t.Skip("requires testcontainer")
+	}
+	ctx := context.Background()
+	db := testutil.NewCorpusDB(t)
+
+	var superDB, appDB, appUser string
+	if err := db.DB().QueryRowContext(ctx, "SELECT current_database()").Scan(&superDB); err != nil {
+		t.Fatalf("superuser database: %v", err)
+	}
+	if err := db.AppStore.DB().QueryRowContext(ctx, "SELECT current_database(), current_user").Scan(&appDB, &appUser); err != nil {
+		t.Fatalf("app-role database: %v", err)
+	}
+	if appDB != superDB {
+		t.Fatalf("app store is on %s, superuser store on %s; want one clone", appDB, superDB)
+	}
+	if appUser != "cvert_ops_app" {
+		t.Errorf("app store connects as %s, want cvert_ops_app", appUser)
+	}
+	if n := countRows(t, db.AppStore.DB(), "cves"); n != 71 {
+		t.Errorf("app role reads %d CVEs, want the corpus's 71", n)
+	}
+
+	org := db.MustCreateOrg(t, ctx, "rls in a corpus clone")
+	wl, err := db.CreateWatchlist(ctx, org.ID, uuid.NullUUID{}, "w", sql.NullString{})
+	if err != nil {
+		t.Fatalf("CreateWatchlist: %v", err)
+	}
+	if n := countRows(t, db.DB(), "watchlists"); n != 1 {
+		t.Fatalf("superuser counts %d watchlists, want 1", n)
+	}
+	if n := countRows(t, db.AppStore.DB(), "watchlists"); n != 0 {
+		t.Errorf("app role counts %d watchlists with no org set, want 0 (RLS fails closed)", n)
+	}
+	got, err := db.AppStore.GetWatchlist(ctx, org.ID, wl.ID)
+	if err != nil {
+		t.Fatalf("GetWatchlist in the org's scope: %v", err)
+	}
+	if got == nil || got.ID != wl.ID {
+		t.Errorf("GetWatchlist in the org's scope = %+v, want watchlist %s", got, wl.ID)
 	}
 }

@@ -49,14 +49,18 @@ type handler struct {
 // level, msg, and source with AddSource) are not, nor are the function, file and line
 // keys the JSON handler writes inline for a *slog.Source under an empty key, nor a
 // text handler's dotted key for a group member against a literal key with the same
-// dots. A context attribute named like one of these is written as well.
+// dots. A context attribute named like one of these is written as well. A
+// *slog.Source under an empty key counts as the key "", so a context attribute that
+// writes it and another that writes "" clash, and the one checked later is dropped,
+// although the JSON handler would write them under different keys.
 //
 // After WithGroup, the context's attributes are written inside the group, like the
 // record's own.
 //
 // When the context carries attributes, the record's attributes and those given with
 // With are resolved here and passed on resolved, so a LogValuer is evaluated once and
-// the keys checked are the keys written. Parts slog's handlers would not write are
+// the attribute keys checked are the attribute keys written, with the exceptions
+// above. Parts slog's handlers would not write are
 // left out (see written).
 func NewHandler(next slog.Handler) slog.Handler {
 	return &handler{next: next}

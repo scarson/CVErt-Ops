@@ -39,6 +39,8 @@ func TestHandler_AddsContextAttributes(t *testing.T) {
 
 	logger.InfoContext(ctx, "message", "status", 200)
 
+	assert.Less(t, strings.Index(buf.String(), `"request_id"`), strings.Index(buf.String(), `"user_id"`),
+		"context attributes keep the order Enrich added them: %s", buf.String())
 	record := decodeOne(t, buf)
 	assert.Equal(t, "req-1", record["request_id"])
 	assert.Equal(t, "user-1", record["user_id"])
@@ -189,6 +191,8 @@ func TestHandler_InlineContextGroupRepeatedKeyWrittenOnce(t *testing.T) {
 	logger.InfoContext(ctx, "message")
 
 	assert.Equal(t, 1, strings.Count(buf.String(), `"user_id"`), "record %s", buf.String())
+	assert.Less(t, strings.Index(buf.String(), `"user_id"`), strings.Index(buf.String(), `"org_id"`),
+		"kept members stay in their order: %s", buf.String())
 	record := decodeOne(t, buf)
 	assert.Equal(t, "second", record["user_id"])
 	assert.Equal(t, "org-1", record["org_id"])

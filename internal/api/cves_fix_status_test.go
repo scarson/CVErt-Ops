@@ -3,9 +3,7 @@
 package api
 
 import (
-	"bytes"
 	"encoding/json"
-	"log/slog"
 	"net/http"
 	"reflect"
 	"slices"
@@ -15,7 +13,6 @@ import (
 
 	"github.com/scarson/cvert-ops/internal/feed"
 	"github.com/scarson/cvert-ops/internal/fixstatus"
-	logpkg "github.com/scarson/cvert-ops/internal/log"
 	"github.com/scarson/cvert-ops/internal/merge"
 	"github.com/scarson/cvert-ops/internal/testutil"
 )
@@ -258,14 +255,14 @@ func TestGetCVEFixStatus_UnknownRejectedAndUnauthenticated(t *testing.T) {
 
 // TestLogUnreadableFixStatusSources: an answer with unreadable sources is logged
 // at warn level with the CVE ID, the sources and the unreadable source IDs;
-// an answer without is not logged. The entry goes to the request's logger.
+// an answer without is not logged. It replaces the default logger, so it does not
+// run in parallel.
 func TestLogUnreadableFixStatusSources(t *testing.T) {
-	t.Parallel()
-	var logs bytes.Buffer
-	ctx := logpkg.WithLogger(t.Context(), slog.New(slog.NewJSONHandler(&logs, nil)))
+	logs := testutil.CaptureDefaultLog(t, testutil.JSONLog, nil)
+	ctx := t.Context()
 
 	logUnreadableFixStatusSources(ctx, fixstatus.Response{CVEID: "CVE-2026-1", SourcesUnavailable: []string{}, UnparsedSourceIDs: []string{}})
-	if logs.Len() != 0 {
+	if len(logs.Bytes()) != 0 {
 		t.Fatalf("logged %s for an answer with no unreadable source", logs.String())
 	}
 

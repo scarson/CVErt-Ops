@@ -16,10 +16,11 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/scarson/cvert-ops/internal/alert"
+	"github.com/scarson/cvert-ops/internal/testutil"
 )
 
 func TestWriteDryRunFailure(t *testing.T) {
-	logs := captureDefaultLog(t, jsonLog, nil)
+	logs := testutil.CaptureDefaultLog(t, testutil.JSONLog, nil)
 
 	orgID := uuid.New()
 	tests := []struct {
@@ -102,7 +103,7 @@ func TestWriteDryRunFailure(t *testing.T) {
 // its statement timeout fails instead of hanging. Not parallel: it replaces the
 // default logger to check each time limit is logged as a warning, not as an error.
 func TestDryRun_StatementTimeoutAnswersTimeLimit(t *testing.T) {
-	logs := captureDefaultLog(t, jsonLog, nil)
+	logs := testutil.CaptureDefaultLog(t, testutil.JSONLog, nil)
 
 	f := newDryRunFixture(t)
 	ctx := context.Background()

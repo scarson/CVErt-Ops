@@ -1420,7 +1420,7 @@ func TestRefreshLosesConsumeRace_ReplacementUsed(t *testing.T) {
 // not confirmed is never handed out. Not parallel: it replaces the default logger to
 // check the error the handler logs.
 func TestRefreshConsumeFails_NoCookies(t *testing.T) {
-	logs := captureDefaultLog(t, jsonLog, nil)
+	logs := testutil.CaptureDefaultLog(t, testutil.JSONLog, nil)
 
 	db := testutil.NewTestDB(t)
 	ctx := context.Background()

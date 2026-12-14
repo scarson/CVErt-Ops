@@ -13,6 +13,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/scarson/cvert-ops/internal/auth"
+	logpkg "github.com/scarson/cvert-ops/internal/log"
 	"github.com/scarson/cvert-ops/internal/secure"
 )
 
@@ -83,6 +84,7 @@ func (srv *Server) requireSCIMAuth(next http.Handler) http.Handler {
 
 		// 9. Inject context.
 		ctx := context.WithValue(r.Context(), ctxOrgID, orgID)
+		ctx = logpkg.Enrich(ctx, "org_id", orgID)
 		ctx = context.WithValue(ctx, ctxSCIMConfigID, cfg.ID)
 		next.ServeHTTP(w, r.WithContext(ctx))
 	})

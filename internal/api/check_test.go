@@ -25,6 +25,7 @@ import (
 	"github.com/scarson/cvert-ops/internal/feed"
 	"github.com/scarson/cvert-ops/internal/merge"
 	"github.com/scarson/cvert-ops/internal/store"
+	"github.com/scarson/cvert-ops/internal/testutil"
 )
 
 // doCheck posts body to the check endpoint of orgID with an API key, or with no
@@ -397,7 +398,7 @@ func TestCheckAPI_CancelledContext(t *testing.T) {
 // store tests show ReadCheckCandidates returns ErrCandidateLimit; reaching it
 // through the handler would take 200,000 stored rows.
 func TestWriteCheckFailure(t *testing.T) {
-	logs := captureDefaultLog(t, jsonLog, nil)
+	logs := testutil.CaptureDefaultLog(t, testutil.JSONLog, nil)
 
 	live := t.Context()
 	cancelled, cancel := context.WithCancel(t.Context())
@@ -537,7 +538,7 @@ func TestCheckAPI_ReturnsResults(t *testing.T) {
 // line may hold them, whatever the request's outcome. It replaces the default
 // logger, so it does not run in parallel.
 func TestCheckAPI_DoesNotLogItems(t *testing.T) {
-	logs := captureDefaultLog(t, jsonLog, &slog.HandlerOptions{Level: slog.LevelDebug})
+	logs := testutil.CaptureDefaultLog(t, testutil.JSONLog, &slog.HandlerOptions{Level: slog.LevelDebug})
 	f := newSecurityFixture(t)
 
 	const marker = "zzprivate"

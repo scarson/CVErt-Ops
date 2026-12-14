@@ -1,6 +1,6 @@
 // ABOUTME: Test helper that captures what the process-wide default slog logger writes.
 // ABOUTME: It refuses to run in a parallel test, because every test in the binary shares that logger.
-package api
+package testutil
 
 import (
 	"bytes"
@@ -8,51 +8,55 @@ import (
 	"log/slog"
 	"sync"
 	"testing"
+
+	logpkg "github.com/scarson/cvert-ops/internal/log"
 )
 
-// logFormat selects the handler that captureDefaultLog installs.
-type logFormat int
+// LogFormat selects the handler that CaptureDefaultLog installs.
+type LogFormat int
 
+// The formats CaptureDefaultLog can write: slog's text and JSON handlers.
 const (
-	textLog logFormat = iota
-	jsonLog
+	TextLog LogFormat = iota
+	JSONLog
 )
 
-// capturedLog collects log output. Writes and reads are locked: detached goroutines
+// CapturedLog collects log output. Writes and reads are locked: detached goroutines
 // that an earlier test started may still log while a later test reads.
-type capturedLog struct {
+type CapturedLog struct {
 	mu  sync.Mutex
 	buf bytes.Buffer
 }
 
-func (c *capturedLog) Write(p []byte) (int, error) {
+func (c *CapturedLog) Write(p []byte) (int, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return c.buf.Write(p)
 }
 
 // Bytes returns a copy of everything written so far.
-func (c *capturedLog) Bytes() []byte {
+func (c *CapturedLog) Bytes() []byte {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return bytes.Clone(c.buf.Bytes())
 }
 
-func (c *capturedLog) String() string {
+func (c *CapturedLog) String() string {
 	return string(c.Bytes())
 }
 
 // Reset discards everything written so far.
-func (c *capturedLog) Reset() {
+func (c *CapturedLog) Reset() {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.buf.Reset()
 }
 
-// captureDefaultLog replaces the process-wide default slog logger with one that
+// CaptureDefaultLog replaces the process-wide default slog logger with one that
 // writes to the returned buffer in the given format, and restores it when the test
-// ends. The handlers in this package log through the default logger, so a test that
-// checks what they log has to replace it.
+// ends. Application code logs through the default logger, so a test that checks what
+// it logs has to replace it. Like the server's logger, the replacement writes the
+// attributes a record's context carries (logpkg.NewHandler).
 //
 // The default logger is shared by every test in the binary, so a test that replaces
 // it must not run alongside another test: a parallel test logging at the same time
@@ -64,23 +68,23 @@ func (c *capturedLog) Reset() {
 // slog.SetDefault with a handler other than slog's own default also points the
 // standard log package at that handler and clears its flags, and restoring the slog
 // default does not undo that, so the log package's writer and flags are restored too.
-func captureDefaultLog(t *testing.T, format logFormat, opts *slog.HandlerOptions) *capturedLog {
+func CaptureDefaultLog(t testing.TB, format LogFormat, opts *slog.HandlerOptions) *CapturedLog {
 	t.Helper()
 	t.Setenv("CVERT_OPS_TEST_REPLACES_DEFAULT_LOGGER", "1")
 
-	logs := &capturedLog{}
+	logs := &CapturedLog{}
 	var handler slog.Handler
 	switch format {
-	case textLog:
+	case TextLog:
 		handler = slog.NewTextHandler(logs, opts)
-	case jsonLog:
+	case JSONLog:
 		handler = slog.NewJSONHandler(logs, opts)
 	default:
-		t.Fatalf("captureDefaultLog: unknown log format %d", format)
+		t.Fatalf("CaptureDefaultLog: unknown log format %d", format)
 	}
 
 	origSlog, origLogWriter, origLogFlags := slog.Default(), log.Writer(), log.Flags()
-	slog.SetDefault(slog.New(handler))
+	slog.SetDefault(slog.New(logpkg.NewHandler(handler)))
 	t.Cleanup(func() {
 		slog.SetDefault(origSlog)
 		log.SetOutput(origLogWriter)

@@ -3,12 +3,10 @@
 package merge_test
 
 import (
-	"bytes"
 	"context"
 	"database/sql"
 	"encoding/json"
 	"fmt"
-	"log/slog"
 	"reflect"
 	"strings"
 	"sync"
@@ -17,7 +15,6 @@ import (
 	"unicode/utf8"
 
 	"github.com/scarson/cvert-ops/internal/feed"
-	logpkg "github.com/scarson/cvert-ops/internal/log"
 	"github.com/scarson/cvert-ops/internal/merge"
 	generated "github.com/scarson/cvert-ops/internal/store/generated"
 	"github.com/scarson/cvert-ops/internal/testutil"
@@ -666,12 +663,12 @@ func TestInsertAffectedCPE_LongDuplicateIsIgnored(t *testing.T) {
 
 // A package name over the index limit cannot be a real package, and a watchlist
 // item, matched by its exact folded name of at most 255 characters, cannot match
-// it. The merge leaves such an entry out, logs it, and stores the rest.
+// it. The merge leaves such an entry out, logs it, and stores the rest. The test
+// replaces the default logger, so it does not run in parallel.
 func TestIngest_LongPackageNameIsLeftOut(t *testing.T) {
-	t.Parallel()
+	logs := testutil.CaptureDefaultLog(t, testutil.TextLog, nil)
 	s := testutil.NewTestDB(t)
-	var logs bytes.Buffer
-	ctx := logpkg.WithLogger(context.Background(), slog.New(slog.NewTextHandler(&logs, nil)))
+	ctx := context.Background()
 
 	cveID := "CVE-2024-99958"
 	patch := feed.CanonicalPatch{

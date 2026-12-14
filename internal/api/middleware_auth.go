@@ -13,6 +13,7 @@ import (
 	"github.com/danielgtaylor/huma/v2"
 	"github.com/danielgtaylor/huma/v2/adapters/humachi"
 	"github.com/scarson/cvert-ops/internal/auth"
+	logpkg "github.com/scarson/cvert-ops/internal/log"
 	"github.com/scarson/cvert-ops/internal/secure"
 )
 
@@ -93,6 +94,7 @@ func (srv *Server) RequireAuthenticated() func(http.Handler) http.Handler {
 				}
 			}
 			ctx := context.WithValue(r.Context(), ctxUserID, claims.UserID)
+			ctx = logpkg.Enrich(ctx, "user_id", claims.UserID)
 			next.ServeHTTP(w, r.WithContext(ctx))
 		})
 	}
@@ -161,6 +163,7 @@ func (srv *Server) tryAPIKeyAuth(r *http.Request, rawKey string, w http.Response
 		return true // response sent
 	}
 	ctx := context.WithValue(r.Context(), ctxUserID, key.CreatedByUserID)
+	ctx = logpkg.Enrich(ctx, "user_id", key.CreatedByUserID)
 	ctx = context.WithValue(ctx, ctxAPIKeyRole, key.Role)
 	ctx = context.WithValue(ctx, ctxAPIKeyOrgID, key.OrgID)
 	ctx = context.WithValue(ctx, ctxAPIKeyID, key.ID)

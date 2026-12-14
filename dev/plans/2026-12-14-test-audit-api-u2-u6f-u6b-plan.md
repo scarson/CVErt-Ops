@@ -105,14 +105,14 @@ notes and commit messages.
 <!-- Plan review and Overall are the only lines above the table. New content goes
      in the Deviations / Discoveries subsections below it — never above the table. -->
 
-**Plan review:** Phase 1 ✅ COMPLETED 2026-12-14 — 2 rounds, terminating round independent (Astra, `gpt-6.3-astra`, cross-model). Phases 2-3: round 3 (Astra turn 8) said "revise before execution"; revised, with two tasks the orchestrator added (2.4, 2.5); round 4 (Astra turn 20) said "revise before execution; no further review round needed for these specific corrections"; applied. **Held:** PR #409 edits `middleware_auth_test.go`, `middleware_site_admin_test.go` and `server_test.go`; Phases 2-3 wait for it to merge (reported to the orchestrator).
-**Overall:** 1/3 phases shipped (PR #347 merged at `ac04f2da` on 2026-12-14). PR #409 merged at `b4610e38` (2026-12-14 16:56 UTC). Phase 2 committed (`52eb7ef6`), PR next; Phase 3 after Phase 2's PR merges.
+**Plan review:** Phase 1 ✅ COMPLETED 2026-12-14 — 2 rounds, terminating round independent (Astra, `gpt-6.3-astra`, cross-model). Phases 2-3: round 3 (Astra turn 8) said "revise before execution"; revised, with two tasks the orchestrator added (2.4, 2.5); round 4 (Astra turn 20) said "revise before execution; no further review round needed for these specific corrections"; applied. PR #409, which held `middleware_auth_test.go`, `middleware_site_admin_test.go` and `server_test.go`, merged at `b4610e38`. Phase 2's PR review (Astra turn 27): fix the API-key wait's deadline (done, `11e4d7a7`), then ready.
+**Overall:** 1/3 phases shipped (PR #347 merged at `ac04f2da` on 2026-12-14). PR #409 merged at `b4610e38` (2026-12-14 16:56 UTC). Phase 2 is PR #468 (https://github.com/scarson/CVErt-Ops/pull/468), work `52eb7ef6` and `11e4d7a7`, open. Phase 3 starts after #468 merges.
 
 | Phase | Status | Ship SHA(s) | Notes |
 |---|---|---|---|
 | 1 — API-U2: `TestSmokeHealthz` on `NewTestDB`, feeds non-writers in parallel | ✅ Shipped | `467898e5`, `512be102` | PR #347 https://github.com/scarson/CVErt-Ops/pull/347 merged at `ac04f2da`; Astra PR review turn 5: ready |
-| 2 — API-U6f: middleware assertions | 🚧 In progress | `52eb7ef6` | branch `claude/test-audit-api-u6f`; 111 names; DIFFERENT by the two added subtests only; 5 breaks red |
-| 3 — API-U6b: smoke assertions | ⏸ Deferred | — | pending PR #409 merging, then Phase 2's PR — see banner |
+| 2 — API-U6f: middleware assertions | 🚧 PR open | `52eb7ef6`, `11e4d7a7` | PR #468 https://github.com/scarson/CVErt-Ops/pull/468; 111 names; DIFFERENT by the two added subtests only; 5 breaks red |
+| 3 — API-U6b: smoke assertions | ⏸ Deferred | — | pending PR #468 merging — see banner |
 
 ### Deviations
 - Task 1.1: the reference before-run is a rerun on the fast-forwarded branch base `23e5558c`, not the 07:21 UTC run (see the note in Task 1.1).
@@ -132,7 +132,8 @@ notes and commit messages.
   - Task 2.0 Step 1: the selection came from the toolsmith tool `go-tests-reaching` (`go/ast`) instead of the inline Python walk, which the toolsmith rule forbids writing by hand. 111 names: 99 reaching `newAuthTestServer`, one more than at `7314228e`; 11 `TestSCIMAudit_*`; 1 control.
   - Line numbers on `c11efe56`: the Bearer check is `middleware_auth.go:55`, the async last-used block `:154-157`, the site-admin message `middleware_site_admin.go:30`, and the audit writer is created at `scim_audit_test.go:66`.
   - Task 2.2's break was restored with `git checkout`, as planned. Task 2.5's temporary code was removed with `git checkout` of `writer.go`, and `scim_audit_test.go` was restored from a saved copy with `cp`.
-  - Task 2.6 Step 2: the race run covered the 15 changed tests: the four edited middleware tests and the 11 SCIM audit tests, whose fixture changed.
+  - Task 2.6 Step 2: the race run covered 15 selected tests: four middleware tests (three changed, plus `TestRequireAuthenticated_NoCredentials_401`, the builder break's test) and all 11 SCIM audit tests, 10 of which use the changed fixture (`TestSCIMAudit_TokenCreateSecurityEvent` builds its own server through `newSCIMAdminEnv`).
+  - Task 2.4, after the PR review (Astra turn 27): one 5 s context now bounds the whole post-request wait, every read and every pause, at `11e4d7a7`. Before, each read had its own 5 s timeout and could run past the deadline. The break and race runs were repeated (`api-u6f-break-lastused-2`, `api-u6f-lastused-race3`).
 - Plan review: independent cross-model rounds by the session's Astra collaborator (`codex-collab` session `cvert-testaudit-api`), not `plan-review-cycle`. The campaign rules forbid starting Claude subagents (`CAMPAIGN.md` section 11, "No further Claude agents"), and the orchestrator assigned the review to Astra. Round 1 (turn 3, API-U2 alone): eight findings, applied. Round 2 (turn 4, all three units): Phase 1 ready after one fix; Phases 2-3 revised (transitive test selection, positive-control identity, exact log assertion, a recoverer test through chi's request log entry, the malformed-input contract fixed before running, sequential phases).
 
 ### Discoveries
@@ -215,7 +216,7 @@ Do NOT: change any assertion; make the two writers parallel; add a lock or a reg
 
 ## Phase 2 — API-U6f: middleware assertions
 
-**Execution Status:** 🚧 IN PROGRESS — claimed 2026-12-14T20:27Z (branch `claude/test-audit-api-u6f`, base `origin/dev` `c11efe56`, after PR #409 merged at `b4610e38`). Tasks 2.0-2.5 done and committed at `52eb7ef6`, with race and lint; PR next. #409 had changed none of the five targets; their line numbers moved (see Deviations).
+**Execution Status:** 🚧 IN PROGRESS — claimed 2026-12-14T20:27Z (branch `claude/test-audit-api-u6f`, base `origin/dev` `c11efe56`, after PR #409 merged at `b4610e38`). Tasks 2.0-2.5 committed at `52eb7ef6`. The API-key wait's deadline was fixed after the PR review, at `11e4d7a7`. Race and lint passed. PR #468 (https://github.com/scarson/CVErt-Ops/pull/468) is open. #409 had changed none of the five targets; their line numbers moved (see Deviations).
 
 Earlier banner: ⏸ DEFERRED pending PR #409 (device-bound sessions) merging into `dev`, because it edited `middleware_auth_test.go` and `middleware_site_admin_test.go`.
 
@@ -345,7 +346,7 @@ Added by the orchestrator on 2026-12-14. The fixture (`internal/api/scim_audit_t
 
 ## Phase 3 — API-U6b: smoke assertions
 
-**Execution Status:** ⏸ DEFERRED pending PR #409 (https://github.com/scarson/CVErt-Ops/pull/409, which edits `server_test.go`) merging, and then Phase 2's PR merging. Pickable once both read merged.
+**Execution Status:** ⏸ DEFERRED pending Phase 2's PR #468 (https://github.com/scarson/CVErt-Ops/pull/468) merging. PR #409, which edited `server_test.go`, merged at `b4610e38`. Pickable once #468 reads merged.
 
 Starts after Phase 2's PR has merged. Branch `claude/test-audit-api-u6b`, cut from `origin/dev` then; its first commit records Phase 2's merge. Files: `internal/api/smoke_test.go`, `internal/api/server_test.go`.
 

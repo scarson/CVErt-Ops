@@ -106,7 +106,7 @@ notes and commit messages.
 | Phase | Status | Ship SHA(s) | Notes |
 |---|---|---|---|
 | 1 — Changes | ✅ Shipped | `0fcfad0d` | 2026-12-14 |
-| 2 — Verification and PR | 🚧 In progress | — | branch `claude/store-watchlist-setup-strptr` |
+| 2 — Verification and PR | 🚧 In progress | — | PR #417 (https://github.com/scarson/CVErt-Ops/pull/417), branch `claude/store-watchlist-setup-strptr` |
 
 ### Deviations
 - The unit is small and was specified by the orchestrator, so the plan was written after the change, and the Astra review covers the plan and the diff in one round.

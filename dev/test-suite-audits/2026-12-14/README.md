@@ -8,6 +8,7 @@ An audit of the tests that run by default in CVErt Ops (`go test ./...` and the 
 | `DECISIONS.md` | Decision log for Sam: each decision, the alternatives and the reason; items flagged for him at the top |
 | `baseline-timings.md` | Per-package and per-test wall-clock from one timed run per package, with host conditions |
 | `wave-1-timings.md` | The eight packages changed by the first fix PRs, run once each on `dev` after the merges: all pass. Explains why those package times are not a before-and-after measurement, and lists each PR's own timing pair |
+| `wave-4-timings.md` | The five packages changed by the fourth wave (helper adoptions, lockout tests on the real store, container tests), run once each on `dev`: all pass. Case counts against wave 3, and one subtest whose name changes from run to run |
 | `wave-3-timings.md` | The packages changed by the third wave, run on `dev` after the corpus template was adopted: all pass. `internal/store`, `internal/api` and `internal/alert` across all three waves and the baseline, the other work on the host beside each run, and what now sets each package's time |
 | `wave-2-timings.md` | The fifteen packages changed by the second wave of fix PRs, run on `dev` after the merges: all pass. `internal/alert`, `internal/api`, `internal/store` and `internal/merge` ran twice in a row each, with the other work on the host recorded beside them; lists what now sets each package's time |
 | `inventory-<package-slug>.md` | Per-package inventory and findings, written by the session that owns the area |

@@ -22,8 +22,22 @@ linters:
     - misspell       # Spelling errors in comments and strings
     - revive         # Idiomatic Go style (replaces golint)
     - sloglint       # slog usage patterns (key-value pairs, context propagation)
+    - forbidigo      # Tests replace the default logger only through internal/testutil/defaultlog
 
   settings:
+    # slog.SetDefault with a handler other than slog's own also redirects the
+    # standard log package and clears its flags, and restoring slog's default
+    # does not undo that, so later default-logger output in the test binary is
+    # lost. defaultlog.Replace restores both. Scoped to test files below.
+    forbidigo:
+      analyze-types: true # match by package, so import aliases and function values are caught
+      forbid:
+        - pattern: '^slog\.SetDefault$'
+          pkg: '^log/slog$'
+          msg: "in tests, use internal/testutil/defaultlog.Replace, which also restores the log package"
+        - pattern: '^log\.(SetOutput|SetFlags|SetPrefix)$'
+          pkg: '^log$'
+          msg: "in tests, use internal/testutil/defaultlog, which restores the log package's writer, flags and prefix"
     depguard:
       rules:
         version-comparison:
@@ -187,6 +201,16 @@ linters:
         linters:
           - exhaustruct
           - errcheck
+
+      # forbidigo's rules are for tests only: production code sets the default
+      # logger at startup (cmd/cvert-ops), and defaultlog is the one helper
+      # that replaces it for tests.
+      - path-except: "_test\\.go$"
+        linters:
+          - forbidigo
+      - path: "internal/testutil/defaultlog/"
+        linters:
+          - forbidigo
 
       # Generated code produced by sqlc — do not lint.
       - path: "internal/store/generated/"

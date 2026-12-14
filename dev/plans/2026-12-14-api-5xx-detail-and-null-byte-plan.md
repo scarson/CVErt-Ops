@@ -103,19 +103,19 @@ notes and commit messages.
      in the Deviations / Discoveries subsections below it — never above the table. -->
 
 **Plan review:** ✅ COMPLETED 2026-12-14 — 3 rounds by Astra (Codex gpt-6.3-astra, turns 26-28); round 1 replaced the constructor wrappers with a response transformer, round 2 added the nil-entry case, round 3 found only wording, applied
-**Overall:** 1/3 phases shipped; Phase 2 in progress.
+**Overall:** 2/3 phases shipped; Phase 3 in progress.
 
 | Phase | Status | Ship SHA(s) | Notes |
 |---|---|---|---|
 | 1 — 5xx problems without error text, logged once | ✅ Shipped | `64d751db` | red `api5xx-red`, green `api5xx-green`, break `api5xx-break` |
-| 2 — null bytes refused in path and query | 🚧 In progress | — | on branch `claude/api-5xx-detail-null-byte` |
-| 3 — verification and PR | ⬜ Not started | — | — |
+| 2 — null bytes refused in path and query | ✅ Shipped | `681629a6` | red `apinul-red`, green `apinul-green`, break `apinul-break-query`, guide `apinul-guide` |
+| 3 — verification and PR | 🚧 In progress | — | on branch `claude/api-5xx-detail-null-byte` |
 
 ### Deviations
 - _None yet._
 
 ### Discoveries
-- _None yet._
+- SCIM routes are under the API router, so a SCIM client that sends a null byte gets the RFC 9457 problem, not a SCIM error body, as it already does from `rejectMalformedQuery` (`server.go:308`). Flagged only.
 
 ## What was established before design (read on dev at `73f5d3c7`, rechecked on `c506a1a1`)
 
@@ -223,7 +223,7 @@ Remove the `cfg.Transformers` line from `newHumaConfig`, leaving the function in
 
 ## Phase 2 — null bytes refused in path and query
 
-**Execution Status:** 🚧 IN PROGRESS — claimed 2026-12-14T21:11Z (branch `claude/api-5xx-detail-null-byte`, 0/4 tasks shipped)
+**Execution Status:** ✅ SHIPPED at `681629a6` on 2026-12-14 (PR not yet open)
 
 BEFORE starting work:
 1. Invoke /superpowers:test-driven-development
@@ -266,7 +266,7 @@ Review the batch once, from a perspective the individual tasks did not apply: wh
 
 ## Phase 3 — verification and PR
 
-**Execution Status:** ⬜ NOT STARTED
+**Execution Status:** 🚧 IN PROGRESS — claimed 2026-12-14T21:13Z (branch `claude/api-5xx-detail-null-byte`)
 
 1. Commit Phase 1 and Phase 2 as separate commits (`fix(api): …`), each subject saying what the change does.
 2. `go vet ./internal/api/` and `golangci-lint run --allow-parallel-runners ./internal/api/...`: no issues.

@@ -663,11 +663,15 @@ func TestUserAgentTransport_LeavesCallersRequestUnchanged(t *testing.T) {
 	}
 }
 
-// capturingTransport records the request it is given and answers 200 with no body.
+// capturingTransport records the request it is given, closes its body as a
+// RoundTripper must, and answers 200 with no body.
 type capturingTransport struct{ got *http.Request }
 
 func (c *capturingTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 	c.got = r
+	if r.Body != nil {
+		r.Body.Close() //nolint:errcheck,gosec // G104: test transport
+	}
 	return &http.Response{StatusCode: http.StatusOK, Body: http.NoBody, Request: r}, nil
 }
 
@@ -681,6 +685,7 @@ func TestUserAgentTransport_KeepsCallersTrailerMap(t *testing.T) {
 
 	req, _ := http.NewRequestWithContext(t.Context(), http.MethodPost, "http://feed.invalid/upload", strings.NewReader("payload"))
 	req.Trailer = http.Header{"X-Checksum": nil}
+	req.ContentLength = -1 // a trailer needs a chunked body, whose length is unknown
 	resp, err := ut.RoundTrip(req)
 	if err != nil {
 		t.Fatalf("RoundTrip error: %v", err)

@@ -35,6 +35,19 @@ Each child session owns one area for the audit and for the later fixes. A sessio
 
 Files changed by another session's open PR to `dev` belong to that session until the PR merges. Check with `gh pr list --base dev --state open --json number,title,files` before you start a fix unit.
 
+### Files claimed by work outside the campaign
+
+The session "Make orphan recovery track fan-out per event" is implementing a change that stores the delivery payload on the alert event (branch `claude/alert-fanout-on-event`, no PR yet at 2026-12-14 06:50 UTC). It sent this list and may extend it. No campaign session changes these files until that work has merged to `dev`. Inventory and findings may cover them. A fix unit that needs one of them is held, or sequenced with that session through the orchestrator.
+
+- `migrations`: `alert_events_feed_seq_test.go`, and the new `000071_alert_events_fanout_payload.*` and `alert_events_fanout_payload_test.go`.
+- `internal/store` tests: `alert_rule_test.go`, `alert_event_activation_test.go`, `alert_event_suspension_test.go`, `alert_event_feed_test.go`, `alert_event_expand_test.go`, `notification_delivery_test.go`, `retention_test.go`, and the new `alert_event_fanout_test.go` and `cve_snapshot_test.go`.
+- `internal/alert` tests: `evaluator_test.go`, `activation_page_test.go`, `org_suspension_test.go`, `resolution_notification_test.go`, `reopen_event_test.go`, `match_inputs_recheck_test.go`, `watchlist_cve_test.go`, `late_binding_test.go`, `package_match_test.go`, and the new `fanout_payload_test.go`.
+- `internal/notify` tests: `dispatcher_test.go`, `resolution_test.go`, `worker_test.go`, `testhelpers_test.go`, and the new `export_test.go` and `recovery_test.go`.
+- `internal/api` tests: `alert_events_test.go`, `alert_events_feed_test.go`, `alert_events_expand_test.go`.
+- Documents: `dev/testing-pitfalls.md`, `dev/implementation-pitfalls.md`, `CLAUDE.md`, `AGENTS.md`, `PLAN.md`. A campaign PR that must update a cited test name in one of these keeps its edit to the lines that name the test.
+
+It does not change `internal/testutil`.
+
 ## 4. Test-run discipline. Read this twice.
 
 Docker Desktop is shared by every session on this host and fails under load (the engine answers every request with a 500, or the testcontainers reaper fails to start). Every DB-backed test binary starts a Postgres container.
@@ -49,9 +62,9 @@ Docker Desktop is shared by every session on this host and fails under load (the
 
 ## 5. The runner
 
-`test-targeted` (path and usage in `README.md`, section "Tools"). Use it for every Go and Vitest run in this campaign. Pass `--db yes` for any test that starts a container by another route than `NewTestDB` (`testutil.NewTestSMTP`, `docker/compose_test.go`, `internal/api/smoke_test.go`), so that it takes a slot too.
+`test-targeted` (path and usage in `README.md`, section "Tools"). Use it for every Go and Vitest run in this campaign. It runs exactly the named tests with `go test -json` or Vitest's JSON reporter, saves the log, reports `STATUS: PASS | FAIL | ENV_FAIL | NOT_FOUND | BUILD_FAIL | LOCK_TIMEOUT | TIMEOUT`, and has `cases`, `diff-cases` and `timings` subcommands over saved logs. A DB-backed Go run takes one of two host-wide slots before it starts, which is how the campaign keeps to two Postgres-container runs at once. `--db auto` (the default) finds `NewTestDB`, `NewTestSMTP`, `testcontainers` and `docker compose` in the package's test files. Pass `--db yes` if you know a test starts a container and the tool reports `db: no`.
 
-Codex turns share a budget as well: Sam capped the campaign at eight agents at once, counting Claude sessions and Codex turns in flight. Before you start a Codex turn, run `codex-collab list`. If two `cvert-testaudit-*` sessions are already running a turn, do other work and try again later. It runs exactly the named tests with `go test -json` or Vitest's JSON reporter, saves the log, reports `STATUS: PASS | FAIL | ENV_FAIL | NOT_FOUND | BUILD_FAIL | LOCK_TIMEOUT | TIMEOUT`, and has `cases`, `diff-cases` and `timings` subcommands over saved logs.
+Codex turns share a budget as well: Sam capped the campaign at eight agents at once, counting Claude sessions and Codex turns in flight. Before you start a Codex turn, run `codex-collab list`. If two `cvert-testaudit-*` sessions are already running a turn, do other work and try again later.
 
 ## 6. Shared files outside the repository
 

@@ -170,7 +170,7 @@ func (r *DigestRun) CVEs(ctx context.Context, since time.Time, severities []stri
 	return digestCVEs(ctx, r.q, since, severities, sent)
 }
 
-// Channels returns the non-deleted channels bound to the report; see
+// Channels returns the non-deleted channels of the report's org bound to the report; see
 // Store.ListActiveChannelsForDigest.
 func (r *DigestRun) Channels(ctx context.Context) ([]generated.ListActiveChannelsForDigestRow, error) {
 	return listActiveChannelsForDigest(ctx, r.q, r.Report.OrgID, r.Report.ID)

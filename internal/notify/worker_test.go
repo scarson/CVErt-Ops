@@ -1989,6 +1989,70 @@ func TestWorker_Digest_RunsEveryDueReportInOneTick(t *testing.T) {
 	}
 }
 
+// TestWorker_Digest_SkipsOtherOrgChannel runs the digest of a report bound to a channel of
+// its own org and to a channel of another org. The bind handler refuses a channel of
+// another org, and the schema does not, since the binding's foreign key names the channel
+// by ID alone, so the test writes that binding row with the superuser pool. The digest
+// run reads its channels with row-level security bypassed, so only the query's org
+// condition keeps the other org's channel out: only the report's org's channel gets a
+// digest delivery.
+func TestWorker_Digest_SkipsOtherOrgChannel(t *testing.T) {
+	t.Parallel()
+	s := testutil.NewTestDB(t)
+	ctx := context.Background()
+	db := s.DB()
+
+	org := s.MustCreateOrg(t, ctx, "DigestOtherOrgChanA")
+	other := s.MustCreateOrg(t, ctx, "DigestOtherOrgChanB")
+	own, _ := mustCreateNotificationChannel(t, s, ctx, org.ID, "DigestOtherOrgChanOwn")
+	foreign, _ := mustCreateNotificationChannel(t, s, ctx, other.ID, "DigestOtherOrgChanForeign")
+	report, err := s.CreateScheduledReport(ctx, org.ID, store.CreateScheduledReportParams{
+		Name:          "DigestOtherOrgChanReport",
+		ScheduledTime: "10:00:00",
+		Timezone:      "UTC",
+		NextRunAt:     time.Now().Add(-1 * time.Hour),
+		SendOnEmpty:   true,
+		Status:        "active",
+	})
+	if err != nil {
+		t.Fatalf("CreateScheduledReport: %v", err)
+	}
+	if err := s.BindChannelToReport(ctx, org.ID, report.ID, own); err != nil {
+		t.Fatalf("BindChannelToReport: %v", err)
+	}
+	if _, err := db.ExecContext(ctx,
+		`INSERT INTO report_channels (report_id, channel_id, org_id) VALUES ($1, $2, $3)`,
+		report.ID, foreign, org.ID); err != nil {
+		t.Fatalf("bind report to the other org's channel: %v", err)
+	}
+
+	newTestWorker(s, plainHTTPClient(), notify.WorkerConfig{
+		ClaimBatchSize:      10,
+		MaxAttempts:         3,
+		BackoffBaseSeconds:  1,
+		MaxConcurrentPerOrg: 4,
+	}).RunDigestOnce(ctx)
+
+	for _, c := range []struct {
+		name      string
+		channelID uuid.UUID
+		want      int
+	}{
+		{"the report's org's channel", own, 1},
+		{"the other org's channel", foreign, 0},
+	} {
+		var n int
+		if err := db.QueryRowContext(ctx,
+			`SELECT count(*) FROM notification_deliveries WHERE report_id = $1 AND channel_id = $2`,
+			report.ID, c.channelID).Scan(&n); err != nil {
+			t.Fatalf("count digest deliveries to %s: %v", c.name, err)
+		}
+		if n != c.want {
+			t.Errorf("%s has %d digest deliveries, want %d", c.name, n, c.want)
+		}
+	}
+}
+
 // waitForDeliveryInsertWaiters waits until want sessions in this test's
 // database are waiting for a lock on notification_deliveries, or until done is
 // closed. A nil done is never closed.

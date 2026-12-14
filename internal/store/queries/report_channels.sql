@@ -11,19 +11,22 @@ DELETE FROM report_channels
 WHERE report_id = $1 AND channel_id = $2 AND org_id = $3;
 
 -- name: ListChannelsForReport :many
+-- Returns the report's bound, not-deleted channels, oldest binding first. The binding's
+-- foreign key names the channel by ID alone, so the join also requires the channel to
+-- belong to the binding's org, as the join of ListActiveChannelsForDigest does.
 SELECT nc.id, nc.org_id, nc.name, nc.type, nc.config, nc.created_at, nc.updated_at
 FROM report_channels rc
-JOIN notification_channels nc ON nc.id = rc.channel_id
+JOIN notification_channels nc ON nc.id = rc.channel_id AND nc.org_id = rc.org_id
 WHERE rc.report_id = $1 AND rc.org_id = $2
   AND nc.deleted_at IS NULL
 ORDER BY rc.created_at;
 
 -- name: ListActiveChannelsForDigest :many
--- Used by digest runner: fetches the channels to create delivery rows for.
--- Signing secrets are not selected. The delivery worker reads them when it sends.
+-- Used by digest runner: fetches the channels of the report's org to create delivery
+-- rows for. Signing secrets are not selected. The delivery worker reads them when it sends.
 SELECT nc.id, nc.type, nc.config
 FROM report_channels rc
-JOIN notification_channels nc ON nc.id = rc.channel_id
+JOIN notification_channels nc ON nc.id = rc.channel_id AND nc.org_id = rc.org_id
 WHERE rc.report_id = $1 AND rc.org_id = $2
   AND nc.deleted_at IS NULL;
 

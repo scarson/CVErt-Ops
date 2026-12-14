@@ -41,14 +41,16 @@ Runner `test-targeted`, named tests unless stated. Logs are in `C:\Users\Sam\.lo
 | `api5xx-break` | the transformer line removed | FAIL: the four 5xx tests, the 422 guard passes |
 | `apinul-red` | pass-through stub | FAIL: 8 of 11 cases (the three middleware rows; path 500, query value 500, query key 200); the controls pass |
 | `apinul-green` | `681629a6` | PASS, 11 cases |
-| `apinul-break-query` | the query check removed | FAIL: the four query cases only |
+| `apinul-break-query` | the query check removed | FAIL: the four query leaf cases and their two parents; the path cases pass |
+| `api-break-only500`, `api-break-first-entry` | the transformer limited to status 500; logging only the first entry (after Astra's PR review, commit `d077f192`) | FAIL: only `TestServerErrorProblem_ServiceUnavailableLogsEveryEntry`, each time |
+| `apinul-break-first-value` | only the first value of each query key checked | FAIL: only the repeated-value row of `TestRejectNullBytes` and its parent |
 | `apinul-guide` | the guide edit | PASS, the 4 agent-guide cases |
-| `api-new-race3` | the seven new tests, `--race --count 3` | PASS, 48 pass events (16 cases, three times each), no `DATA RACE` |
+| `api-new-race3`, `api-new-race3b` | the new tests, `--race --count 3`, before and after `d077f192` | PASS, 48 pass events (16 cases) and 54 (18 cases), three times each, no `DATA RACE` |
 | `api-whole-fix` | `--whole-package` at `a93fa692` | 2431 cases: 2426 pass, 1 skip, 4 fail. The 4 failures are `TestDryRun_StatementTimeoutAnswersTimeLimit` (two subtests and their two parents), answering after 9.68 s for a 10 s statement timeout: the known fast Docker VM clock, red on unchanged dev too (it failed in the wave 5 base run). |
 
-- **Case set:** `diff-cases` against the wave 5 whole-package run (`d6b1ea27`, an ancestor of this branch's base `c506a1a1`) shows 0 cases removed, 0 statuses changed and 42 added. 16 of those are this change's tests. The other 26 come from dev merges after `d6b1ea27`.
+- **Case set:** `diff-cases` against the wave 5 whole-package run (`d6b1ea27`, an ancestor of this branch's base `c506a1a1`) shows 0 cases removed, 0 statuses changed and 42 added. 16 of those are this change's tests. The other 26 come from dev merges after `d6b1ea27`. `d077f192` adds two cases after that run (a test and a table row), for 18 in all; they passed in the targeted and race runs.
 - **Lint:** `go vet ./internal/api/` exited 0, and `golangci-lint run --allow-parallel-runners ./internal/api/...` reported 0 issues.
-- **Security review** (the project's `security-review` skill, run inline): 0 failures, 0 warnings. Note: the logged text is the handler's error text, which in `internal/api` is wrapped store or driver errors. pgx's `Error()` carries the message and SQLSTATE, not the row values in `Detail`.
+- **Security review** (the project's `security-review` skill, run inline): 0 failures, 0 warnings. Note: the record holds each entry's message and location and the problem's detail verbatim, and leaves out only the entry's value. These strings are not sanitized further. In `internal/api` they are wrapped store or driver errors, and huma's own text, such as its body-read error (`huma.go:2318`). pgx's `Error()` carries the message and SQLSTATE, not the row values in `Detail`. Neither the review nor Astra found a secret in any of them.
 
 ## Gotchas
 

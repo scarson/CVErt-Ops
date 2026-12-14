@@ -8,6 +8,8 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/google/uuid"
@@ -277,12 +279,20 @@ func TestWorker_ResolutionEmailReachesSMTP(t *testing.T) {
 		t.Fatalf("FanoutResolution: %v", err)
 	}
 
+	port := closedPort(t)
+	portNum, err := strconv.Atoi(port)
+	if err != nil {
+		t.Fatalf("closed port %q: %v", port, err)
+	}
 	w := notify.NewWorker(s.Store, plainHTTPClient(), resolutionWorkerConfig, notify.SmtpConfig{
-		Host: "192.0.2.1", // TEST-NET, unreachable
-		Port: 25,
+		Host: "127.0.0.1", // nothing listens on port
+		Port: portNum,
 		From: "test@example.com",
 	}, "https://cvert.example.com", notify.SecretKeys)
 	runClaimUntilAttempted(t, s, ctx, w)
+	if lastError, _ := scanDeliveryErrors(t, s, ctx, chanRow.ID); !strings.Contains(lastError, "dial tcp 127.0.0.1:"+port) {
+		t.Errorf("last_error = %q, want the refused dial to 127.0.0.1:%s", lastError, port)
+	}
 
 	var status string
 	var attempts int32

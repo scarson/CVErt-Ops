@@ -552,18 +552,26 @@ func TestWorker_EmailChannel_InvalidSMTP(t *testing.T) {
 		t.Fatalf("UpsertDelivery: %v", err)
 	}
 
-	// Use an unreachable SMTP server — delivery should retry (not exhaust).
+	// Use an SMTP port nothing listens on — delivery should retry (not exhaust).
+	port := closedPort(t)
+	portNum, err := strconv.Atoi(port)
+	if err != nil {
+		t.Fatalf("closed port %q: %v", port, err)
+	}
 	w := notify.NewWorker(s.Store, plainHTTPClient(), notify.WorkerConfig{
 		ClaimBatchSize:      10,
 		MaxAttempts:         3,
 		BackoffBaseSeconds:  1,
 		MaxConcurrentPerOrg: 4,
 	}, notify.SmtpConfig{
-		Host: "192.0.2.1", // TEST-NET, unreachable
-		Port: 25,
+		Host: "127.0.0.1",
+		Port: portNum,
 		From: "test@example.com",
 	}, "https://cvert.example.com", notify.SecretKeys)
 	runClaimUntilAttempted(t, s, ctx, w)
+	if lastError, _ := scanDeliveryErrors(t, s, ctx, chanID); !strings.Contains(lastError, "dial tcp 127.0.0.1:"+port) {
+		t.Errorf("last_error = %q, want the refused dial to 127.0.0.1:%s", lastError, port)
+	}
 
 	// Connection failure is transient — should be retried (pending with attempt_count=1).
 	var status string
@@ -1183,18 +1191,26 @@ func TestWorker_EmailDigestBranch(t *testing.T) {
 		t.Fatalf("InsertDigestDelivery: %v", err)
 	}
 
-	// Use unreachable SMTP — delivery should retry (not crash on digest template).
+	// Use an SMTP port nothing listens on — delivery should retry (not crash on digest template).
+	port := closedPort(t)
+	portNum, err := strconv.Atoi(port)
+	if err != nil {
+		t.Fatalf("closed port %q: %v", port, err)
+	}
 	w := notify.NewWorker(s.Store, plainHTTPClient(), notify.WorkerConfig{
 		ClaimBatchSize:      10,
 		MaxAttempts:         3,
 		BackoffBaseSeconds:  1,
 		MaxConcurrentPerOrg: 4,
 	}, notify.SmtpConfig{
-		Host: "192.0.2.1",
-		Port: 25,
+		Host: "127.0.0.1",
+		Port: portNum,
 		From: "test@example.com",
 	}, "https://cvert.example.com", notify.SecretKeys)
 	runClaimUntilAttempted(t, s, ctx, w)
+	if lastError, _ := scanDeliveryErrors(t, s, ctx, chanID); !strings.Contains(lastError, "dial tcp 127.0.0.1:"+port) {
+		t.Errorf("last_error = %q, want the refused dial to 127.0.0.1:%s", lastError, port)
+	}
 
 	// Digest delivery should retry on SMTP failure (pending with attempt_count=1).
 	var status string

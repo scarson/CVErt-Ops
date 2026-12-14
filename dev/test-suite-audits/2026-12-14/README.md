@@ -24,7 +24,14 @@ Audited commit: `origin/dev` at `36c52358` (merge of PR #324, 2026-12-14).
 
 ## Tools
 
-- Runner: `test-targeted` (absolute path and `--help` summary are added here when the toolsmith delivers it). Every Go and Vitest run in the campaign goes through it.
+- Runner: `/c/Users/Sam/.local/share/toolsmith/tools/bin/test-targeted` (from PowerShell: `python C:/Users/Sam/.local/share/toolsmith/tools/bin/test-targeted`). Every Go and Vitest run in the campaign goes through it. Read `--help` and `<subcommand> --help` before the first use.
+  - `test-targeted go --cwd <worktree> --pkg ./internal/store --run TestCreateOrg --run 'TestListChannels/empty_org' --label <area>-<what>` runs exactly those names in one `go test -json` process and saves the log under `~/.local/state/test-targeted/logs/`. A name is anchored for you (`^TestCreateOrg$`), so `TestCreateOrg` does not also run `TestCreateOrgWithOwner`.
+  - `test-targeted vitest --cwd <worktree>/web --file src/stores/__tests__/auth.test.ts -t "refreshes once"` does the same for Vitest. The worktree's `web/` needs `npm ci` first; the tool never installs.
+  - The last four lines are always `STATUS:`, `CASES:`, `WALL:`, `LOG:`. `NOT_FOUND` means a requested name never ran (a mistyped name is not a pass). `ENV_FAIL` means a Docker or environment failure: rerun that call alone once and report both. `LOCK_TIMEOUT` means no database slot came free in 60 minutes and nothing ran.
+  - A DB-backed Go run holds one of two host-wide slots (`test-targeted slots` lists the holders). Do not pass `--db-slots` or `--db no`. Never pass `--tags keptingest`: those tests read the kept full-ingest database and are out of scope (`CAMPAIGN.md` section 2).
+  - `test-targeted cases --log <log>` lists the test cases in a log, subtests included. `test-targeted diff-cases --before <log> --after <log> [--rename-map <tsv>]` compares two case sets by name and status and is the evidence for "every removed or renamed case is accounted for" in a fix PR. `test-targeted timings --log <log> ...` prints per-package and slowest-test tables. `test-targeted output` prints one test's output from a log.
+  - `--whole-package` exists for the orchestrator's per-wave checks. A child session uses it only when the orchestrator asks for that run.
+- Timing tables from a saved log: `/c/Users/Sam/.local/share/toolsmith/tools/bin/test-timing-report <file.jsonl> --out <dir>` reads a `go test -json` stream (it never runs a test) and writes per-test and per-package tables, a timeline, the serial tail and idle gaps. A parent test's time excludes its subtests, and a parallel test is not counted while paused. Use it on the baseline logs. Run it with `--help` first.
 - Codex collaborator sessions: `/c/Users/Sam/.local/share/toolsmith/tools/bin/codex-collab`.
 
 ## Whole-suite counts

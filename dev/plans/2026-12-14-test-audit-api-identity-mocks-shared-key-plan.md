@@ -121,10 +121,13 @@ notes and commit messages.
 - **Added task, the `iss` tests (orchestrator, option (a), after Step 3b found the gap).**
   - `TestOIDCCallback_TokenFromAnotherIssuerIsRefused` (`sso_issuer_test.go`) and `TestGoogleCallback_TokenFromAnotherIssuerIsRefused` (`oauth_google_test.go`). Each has a control that signs in with the right issuer, and a refused case asserting 400, no auth cookie, and the verify record naming the issuer mismatch.
   - Their breaks: `SkipIssuerCheck` in each verifier turns only that test red (`api-idmock-break-iss-oidc-2`, `-google-2`); another issuer's token then signs in with 302 and session cookies.
-  - The orchestrator's condition 1, run on the base `c506a1a1` with independent keys and both checks skipped (`api-idmock-base-break-iss`): all 82 cases pass, so the gap predates the shared key.
+  - The orchestrator's condition 1 (wording per Astra turn 31). At `c506a1a1`, before the remaining independent mocks were converted, the 82 selected cases passed with both issuer checks disabled (`api-idmock-base-break-iss`). The base's 11 `NewMockGoogle` calls already shared a key. The earlier shared-key run on this branch passed with only the OIDC issuer check disabled (`api-idmock-break-iss`). The new tests detect each missing check independently.
   - Supporting helpers: `newOIDCTestServer` takes further mocks whose ports it lists, and `runOIDCCallback` is built on `runOIDCCallbackAnswer`, which returns status and headers.
 - Phase 1 Step 3 and Phase 2 Step 3a: the reruns `-2` are the valid ones. The first Google break tampered both fixtures' identical `setNonce` lines; the first OIDC break did not build, lacking the `io` import.
-- Phase 2 Step 2 and Step 4: the final after-run is `api-idmock-after-3`, on 45 names (the frozen 43 plus the two `iss` tests), with 6 cases added and the rest SAME. The timing pair is an observation 15 minutes apart: package 8.81 s → 7.77 s, control 0.26 s → 0.56 s.
+- Phase 2 Step 2 and Step 4: the final after-run is `api-idmock-after-3`, on 45 names (the frozen 43 plus the two `iss` tests), with 6 cases added and the rest SAME.
+  - **The timing pair** is the matched 82-case pair (Astra turn 31): `api-idmock-before` and `api-idmock-after`, started 5 min 43 s apart, show package 8.81 s → 8.86 s and control 0.26 s → 0.97 s. That is essentially unchanged, and the claim stays structural. `api-idmock-after-3` (88 cases, 7.77 s) is a final-tree observation on a different selection.
+  - **Four more builder callers** reach the changed `newOIDCTestServer` or `runOIDCCallback` through the unchanged nil-mock branch: `TestIdentityLinking_NoSSOConnection`, `TestOIDCLogin_InvalidConnectionID`, `TestOIDCLogin_NonexistentConnectionID` and `TestOIDCStart_UnlistedPrivateIssuerIsNotFetched` (Astra turn 31). They were run on the base (`api-idmock-builder-before`, a detached worktree since removed) and on the branch (`api-idmock-builder-after`): 4 cases each, SAME.
+  - Phase 2 Step 3c: the recorded failure concerns the HTTPS loopback literal (`"https://127.0.0.1": got 201, want 422`), not the mock's HTTP URL, which the scheme check refuses separately.
 
 ### Discoveries
 - **No test covers the ID token's `iss` check** (Phase 2 Step 3b, run `api-idmock-break-iss`, 2026-12-14 21:10 UTC).
@@ -165,7 +168,7 @@ Line numbers are from `origin/dev` at `07292c55`; re-read each before editing.
   - Every call therefore gets `WithSharedKey()`. If execution finds a test that does depend on distinct keys, that test keeps its own key and is named in Deviations.
 - **What sharing gives up:** sharing removes the cryptographic distinction between mock issuers. With one key, a token one mock signs would also verify against another mock's key set. Full acceptance still needs the issuer (`iss`), audience and key-ID checks.
   - No test here exercises that distinction, but it is no longer exercised by accident either.
-  - With a shared key, the ID token's `iss` check is what separates two mocks' tokens. Phase 2 Step 3b breaks it. The PR body says all this.
+  - Within a same-kind pair of mocks (two generic, or two Google), the ID token's `iss` check is the distinguishing validation. Generic and Google mocks also differ in key ID and audience. Phase 2 Step 3b breaks the check. The PR body says all this.
 - **The issuer checks** (the orchestrator's condition for `sso_issuer_test.go`, a security boundary from PR #409):
   - The issuer URL check: `sso.go:120-145` refuses non-https, relative, credential-bearing and private issuer URLs, and `sso_issuer_test.go` tests it at create and patch.
   - The ID token's `iss` check: go-oidc's verifier does it by default; `oauth_oidc.go:242` builds it with `oidc.Config{ClientID: conn.ClientID}`, without `SkipIssuerCheck`.

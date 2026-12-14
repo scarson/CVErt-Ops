@@ -23,12 +23,13 @@ type objectRule struct {
 	optional []string
 }
 
-// declared returns the declared member a name folds to, if any.
+// declared returns the declared member a name matches without regard to
+// case, as encoding/json matches it (strings.EqualFold is the same simple
+// folding bytes.EqualFold applies there), if any.
 func (r objectRule) declared(name string) (string, bool) {
-	key := foldName(name)
 	for _, list := range [][]string{r.required, r.optional} {
 		for _, d := range list {
-			if foldName(d) == key {
+			if strings.EqualFold(d, name) {
 				return d, true
 			}
 		}
@@ -52,6 +53,7 @@ type shapeCheck struct {
 	itemKey    string
 	maxItems   int
 	items      int
+	itemsSeen  bool
 	itemFaults map[int]error
 
 	// arrayLimits bound other arrays by pattern, such as
@@ -124,7 +126,7 @@ func (s *shapeCheck) fault(isItemKey bool, err error) error {
 func (s *shapeCheck) object(pattern, path string) error {
 	rule, ruled := s.rules[pattern]
 	members := map[string]bool{}
-	folded := map[string]string{}
+	var names []string
 	for s.dec.More() {
 		tok, err := s.dec.Token()
 		if err != nil {
@@ -134,17 +136,18 @@ func (s *shapeCheck) object(pattern, path string) error {
 		if !ok {
 			return fmt.Errorf("%s has a member name that is not a string", pathText(path))
 		}
-		key := foldName(name)
-		if prev, dup := folded[key]; dup {
-			return fmt.Errorf("%s has members %q and %q, which a decoder cannot tell apart", pathText(path), prev, name)
+		for _, prev := range names {
+			if strings.EqualFold(prev, name) {
+				return fmt.Errorf("%s has members %q and %q, which a decoder cannot tell apart", pathText(path), prev, name)
+			}
 		}
-		folded[key] = name
+		names = append(names, name)
 		if ruled {
 			if d, ok := rule.declared(name); ok && d != name {
 				return fmt.Errorf("%s has member %q, which differs only in case from %q", pathText(path), name, d)
 			}
 		}
-		isNull, err := s.value(joinPath(pattern, name), joinPath(path, name))
+		isNull, err := s.value(childPattern(pattern, name), joinPath(path, name))
 		if err != nil {
 			return err
 		}
@@ -178,6 +181,12 @@ func (s *shapeCheck) array(pattern, path string) error {
 	isItems := s.itemArray != "" && pattern == s.itemArray
 	limit, limited := s.arrayLimits[pattern]
 	if isItems {
+		// The item count is taken from the declared member once; a second
+		// array at the same position is refused, never counted over.
+		if s.itemsSeen {
+			return fmt.Errorf("%s appears twice", pathText(path))
+		}
+		s.itemsSeen = true
 		limit, limited = s.maxItems, true
 	}
 	n := 0
@@ -189,6 +198,9 @@ func (s *shapeCheck) array(pattern, path string) error {
 			s.item = n
 		}
 		elem, elemPath := pattern+"[]", path+"["+strconv.Itoa(n)+"]"
+		if strings.HasPrefix(pattern, unruled) {
+			elem = unruled
+		}
 		isNull, err := s.value(elem, elemPath)
 		if err != nil {
 			return err
@@ -215,9 +227,22 @@ func (s *shapeCheck) array(pattern, path string) error {
 	return nil
 }
 
-// foldName maps a member name to the form encoding/json compares names in:
-// names equal under Unicode simple case folding map to the same string.
-func foldName(name string) string { return strings.ToLower(strings.ToUpper(name)) }
+// unruled is the pattern of a value below a member whose name could be
+// mistaken for a rule path, and of everything below it. No rule has it, so
+// such a member is walked as an undeclared one.
+const unruled = "\x00"
+
+// childPattern returns the pattern of member name of an object at pattern. A
+// name that is empty, or holds a path separator, would make the child's
+// pattern look like another position's (an empty name gives the parent's own
+// pattern), so its value is walked with no rule; what is below an unruled
+// value stays unruled.
+func childPattern(pattern, name string) string {
+	if strings.HasPrefix(pattern, unruled) || name == "" || strings.ContainsAny(name, ".[]") {
+		return unruled
+	}
+	return joinPath(pattern, name)
+}
 
 func contains(list []string, s string) bool {
 	for _, x := range list {

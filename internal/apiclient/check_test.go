@@ -1237,3 +1237,57 @@ func TestCheckNestedListsBoundedBeforeDecoding(t *testing.T) {
 		t.Fatalf("100 advisories of 20 ranges: err %v, run %+v; want the item answered", err, run)
 	}
 }
+
+// wantEveryItemSettled checks that each of n items is in exactly one of
+// Results and Unanswered.
+func wantEveryItemSettled(t *testing.T, name string, run *apiclient.CheckRun, n int) {
+	t.Helper()
+	seen := make([]int, n)
+	for _, r := range run.Results {
+		seen[r.Index]++
+	}
+	for _, u := range run.Unanswered {
+		seen[u.Index]++
+	}
+	for i, k := range seen {
+		if k != 1 {
+			t.Errorf("%s: item %d is in %d of Results and Unanswered, want exactly 1", name, i, k)
+		}
+	}
+}
+
+func TestCheckResultCountCannotComeFromAnotherMember(t *testing.T) {
+	one := func(req gen.CheckRequest) string {
+		return withResults(req, `[{"index":0,`+resultFields+`}]`)
+	}
+	two := func(req gen.CheckRequest) string { return okBody(req, batchOpts{}) }
+	cases := map[string]func(req gen.CheckRequest) string{
+		"empty-name member after results": func(req gen.CheckRequest) string {
+			return strings.TrimSuffix(one(req), "}") + `,"":` + two(req) + `}`
+		},
+		"empty-name member before results": func(req gen.CheckRequest) string {
+			return `{"":` + two(req) + `,` + strings.TrimPrefix(one(req), "{")
+		},
+		"duplicated results member": func(req gen.CheckRequest) string {
+			return strings.TrimSuffix(one(req), "}") + `,"results":[{"index":0,` + resultFields + `},{"index":1,` + resultFields + `}]}`
+		},
+		"dotted member naming the results path": func(req gen.CheckRequest) string {
+			return strings.TrimSuffix(one(req), "}") + `,"x.results":[{"index":0,` + resultFields + `},{"index":1,` + resultFields + `}]}`
+		},
+	}
+	for name, body := range cases {
+		run, err := runCheck(t, rawCheckServer(body), apiclient.CLIPolicy(time.Minute), gen.CheckRequest{Items: purlItems(2)})
+		var de *apiclient.DecodeError
+		if !errors.As(err, &de) {
+			t.Errorf("%s: err = %v, want a DecodeError", name, err)
+		}
+		if run == nil {
+			t.Errorf("%s: no run", name)
+			continue
+		}
+		if run.DataComplete {
+			t.Errorf("%s: data_complete is true", name)
+		}
+		wantEveryItemSettled(t, name, run, 2)
+	}
+}

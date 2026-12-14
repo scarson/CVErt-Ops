@@ -291,6 +291,12 @@ func (r *checkRunner) accept(idx []int, resp *response) error {
 	if err := json.Unmarshal(resp.body, &batch); err != nil {
 		return invalid(err)
 	}
+	// The decoded results are the ones used below, so their count is checked
+	// again on them: the streaming count is of what the pass read, which the
+	// decoder could in principle read differently.
+	if len(batch.Results) != len(idx) {
+		return invalid(fmt.Errorf("results decoded to %d entries for %d items", len(batch.Results), len(idx)))
+	}
 	// The indexes are checked on the decoded values, the ones used below, and
 	// the whole batch is checked before any item's state changes.
 	seen := make([]bool, len(idx))
@@ -332,6 +338,9 @@ func (r *checkRunner) accept(idx []int, resp *response) error {
 		r.run.Unsupported = append(r.run.Unsupported, unknownEnums(res, fmt.Sprintf("results[%d]", orig))...)
 		accepted++
 	}
+	if err := r.settle(idx, invalid); err != nil {
+		return err
+	}
 	if accepted > 0 {
 		r.merge.add(batch)
 	}
@@ -339,6 +348,25 @@ func (r *checkRunner) accept(idx []int, resp *response) error {
 		return invalid(fmt.Errorf("%d of %d results were refused, the first: %w", len(refused), len(batch.Results), errors.Unwrap(refused[0])))
 	}
 	return nil
+}
+
+// settle is the last check on an answered batch: every item of idx must now
+// be answered or unanswered. An item still pending would be in neither list
+// of the merged result; it is left unanswered with a decode cause, and the
+// run stops.
+func (r *checkRunner) settle(idx []int, invalid func(error) error) error {
+	var pending []int
+	for _, i := range idx {
+		if r.state[i] == itemPending {
+			pending = append(pending, i)
+		}
+	}
+	if len(pending) == 0 {
+		return nil
+	}
+	err := invalid(fmt.Errorf("%d items of the batch were in no result", len(pending)))
+	r.leave(pending, err)
+	return err
 }
 
 // finish marks every item still pending unanswered with the stopping error

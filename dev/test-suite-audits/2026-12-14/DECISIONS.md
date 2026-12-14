@@ -391,7 +391,7 @@ The `alert-notify` session's plan for the candidate-cap change (approved by you 
 
 **Why fix sites this rare.** Each fix is a line or two, and a red CI job in an untouched package costs an investigation every time it happens, under this campaign's own rule.
 
-**Not decided.** A lint rule against `http.DefaultClient` and `http.DefaultTransport` in test files would stop new sites. It is not proposed yet: the `infra` session is first assessing a lint rule for hand-made default-logger swaps, and the two can be judged together.
+**Not decided.** A lint rule against `http.DefaultClient` and `http.DefaultTransport` in test files would stop new sites. It is not proposed yet: the `infra` session is first assessing a lint rule for hand-made default-logger swaps, and the two can be judged together. Counted at 21:13 UTC by the `infra` session: such a rule would have 31 findings today, in 19 files. It is not proposed: most of those sites receive responses with bodies and are not exposed, so the rule would cost 31 edits or suppressions to prevent a failure seen once.
 
 ### D16. A lint rule against hand-made default-logger swaps in test files (2026-12-14, decided by the orchestrator, for Sam's review)
 
@@ -400,6 +400,12 @@ The `alert-notify` session's plan for the candidate-cap change (approved by you 
 **Why.** The logger-swap defect (`FINDINGS.md` section 4) was fixed at all 14 sites, and nothing stopped a fifteenth from being written. The rule costs nothing today because there are no uses, and it points a contributor at the `defaultlog` package.
 
 **Limits.** Production code is not covered: `cmd/cvert-ops` sets the default logger on purpose. A similar rule for `http.DefaultClient` and `http.DefaultTransport` in test files is not part of this; it would have findings today, and the session reports their count so that it can be judged.
+
+**Sam approved it himself, before this entry was written.** The `infra` session reports that Sam typed in its session at about 20:56 UTC: "I approve the forbidigo changes in a separate PR", and later "You own landing the PR too after one codex review". The orchestrator did not know this, wrote this entry as its own decision, and then told the session that its PR's statement "Approved by Sam" was false. That was the orchestrator's error and it was withdrawn. PR #476 is landed by the `infra` session on green CI, as Sam instructed.
+
+### Instructions Sam gave to child sessions directly (2026-12-14, record)
+
+Sam can type into any child session, and the orchestrator does not see those messages. Two are known, both as reported by the session concerned: the lint rule above (`infra`), and a production fix in `internal/feed` (`store-data`): "If so, just do it", for making `UserAgentTransport.RoundTrip` clone the request before it sets the User-Agent header, on the condition that it is an unambiguous correctness fix. When a child reports such an instruction, the orchestrator asks for Sam's words and records them here; it does not treat the report as false because it did not see the message.
 
 ### D7. Up to four campaign Codex turns at once, when the owning session waits idle (2026-12-14, withdrawn the same hour)
 

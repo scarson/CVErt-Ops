@@ -50,9 +50,12 @@ type CheckRun struct {
 	// Unsupported lists enum values in the answers that the client does not
 	// know, at paths that use the whole input's indexes.
 	Unsupported []UnsupportedValue `json:"-"`
-	// Requests counts the check requests that reached the transport.
+	// Requests counts the attempts that reached the transport, each retry and
+	// each request of a split included.
 	Requests int `json:"-"`
-	// Retried is true when a batch was sent again after a connection failure.
+	// Retried is true when a batch was handed to the transport more than once
+	// (after a busy slot, a rate limit or a connection failure). A split is
+	// not a retry.
 	Retried bool `json:"-"`
 }
 
@@ -198,13 +201,13 @@ func (r *checkRunner) send(idx []int, timeSplitLeft bool) error {
 	resp, meta, err := r.c.do(r.exec, OpCheckComponents, func(ctx context.Context, gc *gen.Client, ed ...gen.RequestEditorFn) (*http.Response, error) {
 		return gc.CheckComponentsWithBody(ctx, r.orgID, jsonContentType, bytes.NewReader(body), ed...)
 	})
-	if meta.sent {
-		r.run.Requests++
+	r.run.Requests += meta.sends
+	if meta.sends > 0 {
 		for _, i := range idx {
 			r.sent[i] = true
 		}
 	}
-	if meta.retried {
+	if meta.retried() {
 		r.run.Retried = true
 	}
 	if _, refused := err.(*AttemptRefusedError); refused {

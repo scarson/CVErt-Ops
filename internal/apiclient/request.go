@@ -117,8 +117,12 @@ type Result[T any] struct {
 	RequestID string
 	// Raw is the body exactly as received.
 	Raw []byte
-	// Retried is true when the request was sent again after a connection
-	// failure; Value is then the answer to the last request sent.
+	// Sends counts the attempts that reached the transport: more than one
+	// after a wait on a rate limit or busy slot, or a connection retry.
+	Sends int
+	// Retried is true when Sends is more than one. Value is then the answer to
+	// the last request sent: a replace that was retried reports the last
+	// response's counts, which may all be unchanged.
 	Retried bool
 	// Unsupported lists enum values in the body that this client does not
 	// know. They are kept in Value as received.
@@ -144,7 +148,7 @@ func run[T any](c *Client, exec *Execution, op Operation, call callFunc, validat
 	if err != nil {
 		return nil, err
 	}
-	res := &Result[T]{Status: resp.status, RequestID: resp.requestID, Raw: resp.body, Retried: meta.retried}
+	res := &Result[T]{Status: resp.status, RequestID: resp.requestID, Raw: resp.body, Sends: meta.sends, Retried: meta.retried()}
 	if _, empty := any(res.Value).(NoContent); empty {
 		return res, nil
 	}
@@ -163,12 +167,14 @@ func run[T any](c *Client, exec *Execution, op Operation, call callFunc, validat
 
 // sendMeta describes how a request was sent.
 type sendMeta struct {
-	// retried is true when the request was sent again after a connection
-	// failure.
-	retried bool
-	// sent is true when at least one attempt reached the transport.
-	sent bool
+	// sends counts the attempts that reached the transport, counted where
+	// each is handed over.
+	sends int
 }
+
+// retried reports whether the request was handed to the transport more than
+// once.
+func (m sendMeta) retried() bool { return m.sends > 1 }
 
 // busyDefaultWait is the wait on a busy slot whose Retry-After is absent or
 // not valid. The server sends 1.
@@ -197,7 +203,9 @@ func (c *Client) do(exec *Execution, op Operation, call callFunc) (*response, se
 			return nil, meta, err
 		}
 		resp, sent, err := c.attemptOnce(exec, op, call)
-		meta.sent = meta.sent || sent
+		if sent {
+			meta.sends++
+		}
 		if err == nil {
 			return resp, meta, nil
 		}
@@ -214,7 +222,6 @@ func (c *Client) do(exec *Execution, op Operation, call callFunc) (*response, se
 				return nil, meta, err
 			}
 			connRetried = true
-			meta.retried = true
 			continue
 		}
 		wait, ok := waitFor(exec, op, err)

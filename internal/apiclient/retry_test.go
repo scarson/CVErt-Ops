@@ -512,3 +512,97 @@ func TestHookRefusalIsNeverRecovered(t *testing.T) {
 		}
 	}
 }
+
+func TestResultCountsSends(t *testing.T) {
+	cases := []struct {
+		name  string
+		op    apiclient.Operation
+		first []responder
+		sends int
+	}{
+		{"one send", apiclient.OpWhoami, nil, 1},
+		{"rate limit then answer", apiclient.OpWhoami, []responder{answer(429, apiclient.ProblemTypeRateLimited, "1")}, 2},
+		{"busy then answer", apiclient.OpDryRunAlertRule, []responder{answer(503, apiclient.ProblemTypeDryRunBusy, "1")}, 2},
+		{"connection failure then answer", apiclient.OpWhoami, []responder{refused()}, 2},
+		{"rate limit twice then answer", apiclient.OpWhoami, []responder{answer(429, apiclient.ProblemTypeRateLimited, "1"), answer(429, apiclient.ProblemTypeRateLimited, "1")}, 3},
+	}
+	for _, tc := range cases {
+		rt := thenOK(tc.first...)
+		c := inProcessClient(t, rt)
+		e := apiclient.NewExecution(t.Context(), testPolicy(apiclient.CLIPolicy(time.Minute), newFakeClock()))
+		var sends int
+		var retried bool
+		switch tc.op {
+		case apiclient.OpWhoami:
+			res, err := c.Whoami(e)
+			if err != nil {
+				t.Fatalf("%s: %v", tc.name, err)
+			}
+			sends, retried = res.Sends, res.Retried
+		case apiclient.OpDryRunAlertRule:
+			res, err := c.DryRunAlertRule(e, orgID, ruleID, nil)
+			if err != nil {
+				t.Fatalf("%s: %v", tc.name, err)
+			}
+			sends, retried = res.Sends, res.Retried
+		}
+		if sends != tc.sends || retried != (tc.sends > 1) || rt.count() != tc.sends {
+			t.Errorf("%s: Sends %d Retried %v after %d requests; want Sends %d", tc.name, sends, retried, rt.count(), tc.sends)
+		}
+	}
+}
+
+func TestCheckRunCountsSends(t *testing.T) {
+	cases := []struct {
+		name     string
+		s        *checkServer
+		requests int
+		retried  bool
+	}{
+		{"busy then answer", &checkServer{respond: func(n int, req gen.CheckRequest, r *http.Request) (*http.Response, error) {
+			if n == 0 {
+				return problemResponse(r, 503, apiclient.ProblemTypeCheckBusy, "1"), nil
+			}
+			return okResponse(r, req, batchOpts{}), nil
+		}}, 2, true},
+		{"rate limit then answer", &checkServer{respond: func(n int, req gen.CheckRequest, r *http.Request) (*http.Response, error) {
+			if n == 0 {
+				return problemResponse(r, 429, apiclient.ProblemTypeRateLimited, "1"), nil
+			}
+			return okResponse(r, req, batchOpts{}), nil
+		}}, 2, true},
+		{"split, no retry", candidateLimitAbove(1), 3, false},
+	}
+	for _, tc := range cases {
+		run, err := runCheck(t, tc.s, apiclient.CLIPolicy(time.Minute), gen.CheckRequest{Items: purlItems(2)})
+		if err != nil {
+			t.Fatalf("%s: %v", tc.name, err)
+		}
+		if run.Requests != tc.requests || run.Retried != tc.retried {
+			t.Errorf("%s: Requests %d Retried %v, want %d %v", tc.name, run.Requests, run.Retried, tc.requests, tc.retried)
+		}
+	}
+
+	// A busy answer, then a second attempt the hook refuses: one send.
+	s := &checkServer{respond: func(_ int, _ gen.CheckRequest, r *http.Request) (*http.Response, error) {
+		return problemResponse(r, 503, apiclient.ProblemTypeCheckBusy, "1"), nil
+	}}
+	p := testPolicy(apiclient.CLIPolicy(time.Minute), newFakeClock())
+	attempts := 0
+	p.BeforeAttempt = func(context.Context, apiclient.Operation) (func(), error) {
+		attempts++
+		if attempts > 1 {
+			return nil, errors.New("lane closed")
+		}
+		return nil, nil
+	}
+	c := inProcessClient(t, s)
+	run, err := c.CheckComponents(apiclient.NewExecution(t.Context(), p), orgID, gen.CheckRequest{Items: purlItems(2)})
+	var re *apiclient.AttemptRefusedError
+	if !errors.As(err, &re) || run == nil {
+		t.Fatalf("err = %v, want the refusal with a run", err)
+	}
+	if run.Requests != 1 || run.Retried || len(run.Unanswered) != 2 || !run.Unanswered[0].Sent {
+		t.Fatalf("run = Requests %d Retried %v unanswered %+v; want 1 send, no retry, both items sent", run.Requests, run.Retried, run.Unanswered)
+	}
+}

@@ -53,6 +53,27 @@ This handoff's commit also records:
 
 PR #409 (https://github.com/scarson/CVErt-Ops/pull/409) is not a campaign PR. It changes the signature of `auth.IssueAccessToken` (`internal/auth/jwt.go:80`) and about thirty `internal/api` test files. The orchestrator's list is `CAMPAIGN.md` section 3, "PR #409". Every unit below changes at least one of those files. Each becomes pickable once #409 reads merged. If #409 is closed without merging, ask the orchestrator before starting any of them: the holds may lift, or its work may land another way.
 
+**Which PR holds which file.** Checked against `gh pr view 409 --json files` at 11:34 UTC on 2026-12-14, with #409 at head `b01f2dad`. The other open PRs to `dev` (#433, #434, #108) touch none of these files. All paths are in `internal/api/`.
+
+| Unit | File | Held by |
+|---|---|---|
+| API-U6f | `middleware_auth_test.go` | #409 |
+| API-U6f | `middleware_site_admin_test.go` | #409 |
+| API-U6f | `scim_audit_test.go` (Task 2.5) | free |
+| API-U6b | `smoke_test.go` | free |
+| API-U6b | `server_test.go` | #409 |
+| Google fake removal | `oauth_google_test.go` | free |
+| Google fake removal | `provider_sign_in_test.go` | #409 (and #409 changes `oauth_google.go`, which the tests exercise) |
+| OIDC shared-key candidate | `oauth_oidc_test.go`, `disabled_account_test.go`, `provider_sign_in_test.go` | #409 |
+| SD-14 | `scim_roles_test.go` | free; held by sequencing with the `store-data` session, not by a PR |
+| (all) | `testserver_test.go`, the shared test-server helpers | #409 |
+
+**The orchestrator's instructions for when #409 merges** (message after #430's merge):
+- It sends one line when #409 merges, and one when #419 merges. #419 had already merged at 11:31 UTC.
+- Start from a **fresh branch off `dev`**, because #409 changes `testserver_test.go` and the `IssueAccessToken` signature.
+- Then do API-U6f and API-U6b as one or two PRs, as the plan has them (it has two, Phases 2 and 3), then the Google fake's deletion.
+- SCIM audit Task 2.5 stays inside API-U6f: one fixture change does not earn its own PR and review round.
+
 1. **API-U6f**, plan Phase 2: `middleware_auth_test.go`, `middleware_site_admin_test.go`, `scim_audit_test.go`.
    - The plan is reviewed (Astra rounds 3 and 4, both applied) and is in `dev/plans/2026-12-14-test-audit-api-u2-u6f-u6b-plan.md`.
    - Before claiming it:
@@ -60,7 +81,7 @@ PR #409 (https://github.com/scarson/CVErt-Ops/pull/409) is not a campaign PR. It
      - recount the selection on that base (it was 110 names at `7314228e`);
      - check that #409's edits to the two middleware files did not move or change the tests the plan names;
      - take the before-run there.
-   - Tasks 2.4 (poll `db.GetOrgAPIKey` for `last_used_at` in `TestRequireAuthenticated_APIKey_Valid`) and 2.5 (`t.Cleanup(aw.Flush)` in the SCIM audit fixture) came from the orchestrator. `scim_audit_test.go` is not on #409's list. The orchestrator was offered Task 2.5 alone as a PR now and had not answered when this was written.
+   - Tasks 2.4 (poll `db.GetOrgAPIKey` for `last_used_at` in `TestRequireAuthenticated_APIKey_Valid`) and 2.5 (`t.Cleanup(aw.Flush)` in the SCIM audit fixture) came from the orchestrator. `scim_audit_test.go` is not on #409's list, but the orchestrator decided Task 2.5 stays in API-U6f.
 2. **API-U6b**, plan Phase 3: `smoke_test.go`, `server_test.go`. Pickable after #409 and then API-U6f's PR have merged.
 3. **Google fake removal**, the rest of API-U7 (Discoveries of the U7 plan). No plan exists yet: write a short one and have Astra review it.
    - Delete `googleMockServer`, `newGoogleMockServer` and the `newGoogleTestServer` wrapper in `oauth_google_test.go`.
@@ -122,7 +143,7 @@ PR #409 (https://github.com/scarson/CVErt-Ops/pull/409) is not a campaign PR. It
 
 ## Priority queue
 
-1. Wait for #409 (or for the orchestrator's answer on Task 2.5 alone). Read queued orchestrator messages first: its instructions win.
+1. Wait for the orchestrator's one-line message that #409 has merged. Read queued orchestrator messages first: its instructions win.
 2. API-U6f (plan Phase 2), after #409 merges.
 3. API-U6b (plan Phase 3), after API-U6f merges.
 4. The Google fake removal (write the plan first).
@@ -191,7 +212,7 @@ PR #409 (https://github.com/scarson/CVErt-Ops/pull/409) is not a campaign PR. It
    branches  claude/test-audit-api-groups-adoption, claude/test-audit-api-u7-mock-google  — merged, still present
    worktrees  none under C:/w/
    codex   group cvert-testaudit- in codex-collab  — 0 running, 0 waiting; last brief api-msg-024
-   messages  orchestrator local_90f959ae-a6bb-4054-ad4f-7a34a90d6e52  — UNVERIFIED for anything sent after 11:31 UTC; it had not answered whether SCIM audit Task 2.5 should go alone now
+   messages  orchestrator local_90f959ae-a6bb-4054-ad4f-7a34a90d6e52  — UNVERIFIED for anything sent after 11:34 UTC; it had said it will send one line when #409 merges; open questions to it: the OIDC shared-key candidate, the agent-access claims
 
 1. You are the session that owns the `api` area of the CVErt-Ops test-suite
    audit (Sam's campaign, run by the orchestrator above). Read, in order:
@@ -204,8 +225,10 @@ PR #409 (https://github.com/scarson/CVErt-Ops/pull/409) is not a campaign PR. It
    list. If PR #409 is still open and the orchestrator has given no other
    work, stop and wait. If #409 closed without merging, ask the orchestrator
    before starting anything.
-3. Once #409 has merged: API-U6f (plan Phase 2; recount the selection on the
-   new base, recheck the named tests after #409's edits), then API-U6b (Phase
+3. Once #409 has merged: start from a fresh branch off origin/dev (the
+   handoff's "Which PR holds which file" table lists each unit's files).
+   API-U6f (plan Phase 2, SCIM audit Task 2.5 included; recount the selection
+   on the new base, recheck the named tests after #409's edits), then API-U6b (Phase
    3), then the Google fake removal (write and Astra-review a short plan
    first). One PR at a time; each gets the per-PR checks in the handoff's
    guardrails and a READY line to the orchestrator before the next.

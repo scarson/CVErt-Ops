@@ -1175,6 +1175,16 @@ func TestCheckImpossibleCountsAndFlagsAreUnanswered(t *testing.T) {
 			r["error"] = map[string]any{"code": "invalid_purl", "message": "m"}
 		},
 		"no_advisory_found with truncated advisories": func(r map[string]any) { r["advisories_truncated"] = true },
+		"not_affected with a positive unresolved-reason count": func(r map[string]any) {
+			r["status"] = "not_affected"
+			counts(r)["not_affected"] = 1
+			counts(r)["cannot_evaluate_by_reason"] = map[string]any{"invalid_range": 1}
+		},
+		"unresolved whose reason counts do not sum to cannot_evaluate": func(r map[string]any) {
+			r["status"] = "unresolved"
+			counts(r)["cannot_evaluate"] = 2
+			counts(r)["cannot_evaluate_by_reason"] = map[string]any{"invalid_range": 1}
+		},
 		"not_affected with truncated advisories": func(r map[string]any) {
 			r["status"], r["advisories_truncated"] = "not_affected", true
 			counts(r)["not_affected"] = 1
@@ -1183,6 +1193,15 @@ func TestCheckImpossibleCountsAndFlagsAreUnanswered(t *testing.T) {
 	for name, change := range cases {
 		run, err := checkWithResult(t, change)
 		wantItemOneUnanswered(t, name, run, err)
+	}
+
+	run, err := checkWithResult(t, func(r map[string]any) {
+		r["status"] = "unresolved"
+		counts(r)["cannot_evaluate"] = 3
+		counts(r)["cannot_evaluate_by_reason"] = map[string]any{"invalid_range": 2, "commit_ranges_only": 1}
+	})
+	if err != nil || len(run.Results) != 2 {
+		t.Fatalf("reason counts that sum to cannot_evaluate: err %v, %d answered; want both answered", err, len(run.Results))
 	}
 }
 
@@ -1235,5 +1254,59 @@ func TestCheckNestedListsBoundedBeforeDecoding(t *testing.T) {
 	run, err := runCheck(t, s, apiclient.MCPPolicy(), gen.CheckRequest{Items: purlItems(1)})
 	if err != nil || len(run.Results) != 1 || len(run.Results[0].Advisories) != 100 {
 		t.Fatalf("100 advisories of 20 ranges: err %v, run %+v; want the item answered", err, run)
+	}
+}
+
+// wantEveryItemSettled checks that each of n items is in exactly one of
+// Results and Unanswered.
+func wantEveryItemSettled(t *testing.T, name string, run *apiclient.CheckRun, n int) {
+	t.Helper()
+	seen := make([]int, n)
+	for _, r := range run.Results {
+		seen[r.Index]++
+	}
+	for _, u := range run.Unanswered {
+		seen[u.Index]++
+	}
+	for i, k := range seen {
+		if k != 1 {
+			t.Errorf("%s: item %d is in %d of Results and Unanswered, want exactly 1", name, i, k)
+		}
+	}
+}
+
+func TestCheckResultCountCannotComeFromAnotherMember(t *testing.T) {
+	one := func(req gen.CheckRequest) string {
+		return withResults(req, `[{"index":0,`+resultFields+`}]`)
+	}
+	two := func(req gen.CheckRequest) string { return okBody(req, batchOpts{}) }
+	cases := map[string]func(req gen.CheckRequest) string{
+		"empty-name member after results": func(req gen.CheckRequest) string {
+			return strings.TrimSuffix(one(req), "}") + `,"":` + two(req) + `}`
+		},
+		"empty-name member before results": func(req gen.CheckRequest) string {
+			return `{"":` + two(req) + `,` + strings.TrimPrefix(one(req), "{")
+		},
+		"duplicated results member": func(req gen.CheckRequest) string {
+			return strings.TrimSuffix(one(req), "}") + `,"results":[{"index":0,` + resultFields + `},{"index":1,` + resultFields + `}]}`
+		},
+		"dotted member naming the results path": func(req gen.CheckRequest) string {
+			return strings.TrimSuffix(one(req), "}") + `,"x.results":[{"index":0,` + resultFields + `},{"index":1,` + resultFields + `}]}`
+		},
+	}
+	for name, body := range cases {
+		run, err := runCheck(t, rawCheckServer(body), apiclient.CLIPolicy(time.Minute), gen.CheckRequest{Items: purlItems(2)})
+		var de *apiclient.DecodeError
+		if !errors.As(err, &de) {
+			t.Errorf("%s: err = %v, want a DecodeError", name, err)
+		}
+		if run == nil {
+			t.Errorf("%s: no run", name)
+			continue
+		}
+		if run.DataComplete {
+			t.Errorf("%s: data_complete is true", name)
+		}
+		wantEveryItemSettled(t, name, run, 2)
 	}
 }

@@ -291,6 +291,12 @@ func (r *checkRunner) accept(idx []int, resp *response) error {
 	if err := json.Unmarshal(resp.body, &batch); err != nil {
 		return invalid(err)
 	}
+	// The decoded results are the ones used below, so their count is checked
+	// again on them: the streaming count is of what the pass read, which the
+	// decoder could in principle read differently.
+	if len(batch.Results) != len(idx) {
+		return invalid(fmt.Errorf("results decoded to %d entries for %d items", len(batch.Results), len(idx)))
+	}
 	// The indexes are checked on the decoded values, the ones used below, and
 	// the whole batch is checked before any item's state changes.
 	seen := make([]bool, len(idx))
@@ -332,6 +338,9 @@ func (r *checkRunner) accept(idx []int, resp *response) error {
 		r.run.Unsupported = append(r.run.Unsupported, unknownEnums(res, fmt.Sprintf("results[%d]", orig))...)
 		accepted++
 	}
+	if err := r.settle(idx, invalid); err != nil {
+		return err
+	}
 	if accepted > 0 {
 		r.merge.add(batch)
 	}
@@ -339,6 +348,25 @@ func (r *checkRunner) accept(idx []int, resp *response) error {
 		return invalid(fmt.Errorf("%d of %d results were refused, the first: %w", len(refused), len(batch.Results), errors.Unwrap(refused[0])))
 	}
 	return nil
+}
+
+// settle is the last check on an answered batch: every item of idx must now
+// be answered or unanswered. An item still pending would be in neither list
+// of the merged result; it is left unanswered with a decode cause, and the
+// run stops.
+func (r *checkRunner) settle(idx []int, invalid func(error) error) error {
+	var pending []int
+	for _, i := range idx {
+		if r.state[i] == itemPending {
+			pending = append(pending, i)
+		}
+	}
+	if len(pending) == 0 {
+		return nil
+	}
+	err := invalid(fmt.Errorf("%d items of the batch were in no result", len(pending)))
+	r.leave(pending, err)
+	return err
 }
 
 // finish marks every item still pending unanswered with the stopping error
@@ -408,6 +436,11 @@ var checkRules = map[string]objectRule{
 // or nil. It follows internal/check/evaluate.go:
 //   - evaluateItem's counts start at zero and are only incremented (the loop
 //     over an item's advisories), so no count is negative, for any status;
+//   - cannot_evaluate and the reason's cannot_evaluate_by_reason count are
+//     incremented together and nowhere else (evaluateItem's advisory loop),
+//     so for any status the reason counts sum to cannot_evaluate, as the
+//     API's CheckCounts documents (internal/api/check.go); a favourable
+//     verdict, which has no unresolved record, has no reason count;
 //   - an item that could not be read returns at once with status invalid and
 //     its error (the early return on item.Error), so a favourable verdict has
 //     no error;
@@ -423,10 +456,15 @@ func contradiction(res gen.CheckItemResult) error {
 	if c.Affected < 0 || c.CannotEvaluate < 0 || c.NotAffected < 0 || c.Retracted < 0 {
 		return errors.New("a count is negative")
 	}
+	var byReason int64
 	for reason, n := range c.CannotEvaluateByReason {
 		if n < 0 {
 			return fmt.Errorf("counts.cannot_evaluate_by_reason.%s is negative", reason)
 		}
+		byReason += n
+	}
+	if byReason != c.CannotEvaluate {
+		return fmt.Errorf("counts.cannot_evaluate_by_reason sums to %d, not cannot_evaluate %d", byReason, c.CannotEvaluate)
 	}
 	switch res.Status {
 	case gen.CheckItemResultStatusNotAffected:

@@ -139,7 +139,7 @@ func fetchAll(t *testing.T, a *Adapter, cursor json.RawMessage) ([][]string, jso
 			return pages, cursor
 		}
 	}
-	t.Fatal("run did not reach its last page")
+	require.FailNow(t, "run did not reach its last page")
 	return nil, nil
 }
 

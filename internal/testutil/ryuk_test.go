@@ -12,6 +12,8 @@ import (
 	"time"
 
 	"github.com/moby/moby/client"
+
+	"github.com/scarson/cvert-ops/internal/testutil"
 )
 
 // TestRyuk_ReapsOrphanedContainers verifies that when a test process exits
@@ -69,13 +71,16 @@ func TestRyuk_ReapsOrphanedContainers(t *testing.T) {
 	deadline := start.Add(30 * time.Second)
 	for time.Now().Before(deadline) {
 		info, inspectErr := cli.ContainerInspect(ctx, containerID, client.ContainerInspectOptions{})
-		if inspectErr != nil {
-			// Container not found — Ryuk reaped it successfully.
+		absent, err := testutil.ContainerAbsent(inspectErr)
+		switch {
+		case absent:
 			t.Logf("container %s reaped by Ryuk after %s", containerID, time.Since(start).Round(time.Second))
 			return
-		}
-		// State is a pointer and may be nil in the inspect response.
-		if info.Container.State != nil && !info.Container.State.Running {
+		case err != nil:
+			// Not a not-found error, so it says nothing about removal: keep polling.
+			t.Logf("inspect container %s: %v; polling again", containerID, err)
+		case info.Container.State != nil && !info.Container.State.Running:
+			// State is a pointer and may be nil in the inspect response.
 			t.Logf("container %s stopped, waiting for removal...", containerID)
 		}
 		time.Sleep(1 * time.Second)
@@ -83,9 +88,14 @@ func TestRyuk_ReapsOrphanedContainers(t *testing.T) {
 
 	// Last check — maybe it was removed right at the deadline.
 	_, inspectErr := cli.ContainerInspect(ctx, containerID, client.ContainerInspectOptions{})
-	if inspectErr != nil {
+	absent, err := testutil.ContainerAbsent(inspectErr)
+	if absent {
 		t.Logf("container %s reaped by Ryuk (at deadline)", containerID)
 		return
+	}
+	if err != nil {
+		_, _ = cli.ContainerRemove(ctx, containerID, client.ContainerRemoveOptions{Force: true})
+		t.Fatalf("inspect container %s at the deadline: %v; cannot tell whether Ryuk reaped it", containerID, err)
 	}
 
 	// Clean up the orphan ourselves, then fail.

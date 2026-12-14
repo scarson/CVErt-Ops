@@ -1,5 +1,5 @@
 // ABOUTME: Tests RecordActivationAlertEvents, which writes an activation-scan page of matches in one transaction.
-// ABOUTME: Compares its rows with the per-event insert-then-reopen path, and checks the feed lock and the CVE existence guard.
+// ABOUTME: Compares its rows with the per-event RecordAlertEvent path, and checks the feed lock and the CVE existence guard.
 package store_test
 
 import (
@@ -91,8 +91,8 @@ func feedPositions(t *testing.T, s *testutil.TestDB, ruleID uuid.UUID) map[strin
 
 // TestRecordActivationAlertEvents_MatchesPerEventPath gives two rules the same history
 // and the same page of matches. One rule's page is written event by event, as activation
-// did before pages were written together: skip a CVE that no longer exists, insert, and
-// reopen when the insert found the event. The other's page is written by
+// did before pages were written together: skip a CVE that no longer exists and record
+// each other match with RecordAlertEvent. The other's page is written by
 // RecordActivationAlertEvents. The resulting events must be the same.
 func TestRecordActivationAlertEvents_MatchesPerEventPath(t *testing.T) {
 	t.Parallel()
@@ -123,8 +123,8 @@ func TestRecordActivationAlertEvents_MatchesPerEventPath(t *testing.T) {
 	setUp := func(name string) uuid.UUID {
 		rule := mustCreateAlertRule(t, s, ctx, org.ID, name)
 		for _, e := range []struct{ cve, hash string }{{openCVE, "h"}, {resolvedCVE, "h"}, {rehashedCVE, "h1"}} {
-			if _, err := s.InsertAlertEvent(ctx, org.ID, rule.ID, e.cve, e.hash, false); err != nil {
-				t.Fatalf("setup InsertAlertEvent %s: %v", e.cve, err)
+			if _, err := s.RecordAlertEvent(ctx, org.ID, rule.ID, e.cve, e.hash, false); err != nil {
+				t.Fatalf("setup RecordAlertEvent %s: %v", e.cve, err)
 			}
 		}
 		for _, cve := range []string{resolvedCVE, rehashedCVE} {
@@ -145,14 +145,8 @@ func TestRecordActivationAlertEvents_MatchesPerEventPath(t *testing.T) {
 		if !exists {
 			continue
 		}
-		id, err := s.InsertAlertEvent(ctx, org.ID, perEventRule, m.CVEID, m.MaterialHash, true)
-		if err != nil {
-			t.Fatalf("InsertAlertEvent %s: %v", m.CVEID, err)
-		}
-		if id == uuid.Nil {
-			if _, err := s.ReopenAlertEvent(ctx, org.ID, perEventRule, m.CVEID, m.MaterialHash, true); err != nil {
-				t.Fatalf("ReopenAlertEvent %s: %v", m.CVEID, err)
-			}
+		if _, err := s.RecordAlertEvent(ctx, org.ID, perEventRule, m.CVEID, m.MaterialHash, true); err != nil {
+			t.Fatalf("RecordAlertEvent %s: %v", m.CVEID, err)
 		}
 	}
 	want := readActivationEvents(t, s, perEventRule, perEventBefore)
@@ -270,7 +264,7 @@ func TestRecordActivationAlertEvents_TakesFeedLock(t *testing.T) {
 		n, err := s.RecordActivationAlertEvents(ctx, org.ID, rule.ID, []store.AlertEventMatch{{CVEID: cve, MaterialHash: "h"}})
 		done <- result{n, err}
 	}()
-	waitForFeedLockWaiter(t, s.DB(), org.ID)
+	waitForFeedLockWaiters(t, s.DB(), org.ID, 1)
 	select {
 	case r := <-done:
 		t.Fatalf("RecordActivationAlertEvents returned (%d, %v) while the feed lock was held", r.written, r.err)

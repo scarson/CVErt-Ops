@@ -2220,17 +2220,17 @@ func TestEvaluateBatch_PaginatesMultiplePages(t *testing.T) {
 // Batch evaluator — rule failures must not move the cursor past unevaluated CVEs
 // ──────────────────────────────────────────────────────────────────────────────
 
-// eventInsertFailingStore uses the real store but fails InsertAlertEvent for one rule
+// eventRecordFailingStore uses the real store but fails RecordAlertEvent for one rule
 // while failuresLeft > 0. failuresLeft < 0 fails every call. It simulates a transient
 // database failure (statement timeout, dropped connection) during one rule's evaluation.
-type eventInsertFailingStore struct {
+type eventRecordFailingStore struct {
 	store.AlertRuleStore
 	ruleID       uuid.UUID
 	mu           sync.Mutex
 	failuresLeft int
 }
 
-func (s *eventInsertFailingStore) InsertAlertEvent(ctx context.Context, orgID, ruleID uuid.UUID, cveID, materialHash string, suppressDelivery bool) (uuid.UUID, error) {
+func (s *eventRecordFailingStore) RecordAlertEvent(ctx context.Context, orgID, ruleID uuid.UUID, cveID, materialHash string, suppressDelivery bool) (uuid.UUID, error) {
 	if ruleID == s.ruleID {
 		s.mu.Lock()
 		fail := s.failuresLeft != 0
@@ -2239,10 +2239,10 @@ func (s *eventInsertFailingStore) InsertAlertEvent(ctx context.Context, orgID, r
 		}
 		s.mu.Unlock()
 		if fail {
-			return uuid.Nil, errors.New("simulated insert failure")
+			return uuid.Nil, errors.New("simulated record failure")
 		}
 	}
-	return s.AlertRuleStore.InsertAlertEvent(ctx, orgID, ruleID, cveID, materialHash, suppressDelivery)
+	return s.AlertRuleStore.RecordAlertEvent(ctx, orgID, ruleID, cveID, materialHash, suppressDelivery)
 }
 
 // newLoggedEvaluator returns an evaluator over st whose error log is written to the
@@ -2282,7 +2282,7 @@ func TestEvaluateBatch_RuleErrorDoesNotSkipCVEs(t *testing.T) {
 	rule := mustRule(t, ctx, tdb.Store, orgID, "and", cvssCond, nil)
 	activateRule(t, ctx, tdb.Store, orgID, rule.ID)
 
-	st := &eventInsertFailingStore{AlertRuleStore: tdb.Store, ruleID: rule.ID, failuresLeft: 1}
+	st := &eventRecordFailingStore{AlertRuleStore: tdb.Store, ruleID: rule.ID, failuresLeft: 1}
 	ev, logBuf := newLoggedEvaluator(tdb, st)
 
 	if err := ev.EvaluateBatch(ctx); err != nil {
@@ -2291,7 +2291,7 @@ func TestEvaluateBatch_RuleErrorDoesNotSkipCVEs(t *testing.T) {
 	if s := getLatestRunStatus(t, tdb.DB(), rule.ID); s != "error" {
 		t.Fatalf("first run status = %q, want error", s)
 	}
-	if !strings.Contains(logBuf.String(), "simulated insert failure") {
+	if !strings.Contains(logBuf.String(), "simulated record failure") {
 		t.Fatalf("want the rule failure logged, got log %q", logBuf.String())
 	}
 
@@ -2389,7 +2389,7 @@ func TestEvaluateBatch_PersistentRuleErrorAdvancesCursorAfterCap(t *testing.T) {
 	healthy := mustRule(t, ctx, tdb.Store, orgID, "and", cvssCond, nil)
 	activateRule(t, ctx, tdb.Store, orgID, healthy.ID)
 
-	st := &eventInsertFailingStore{AlertRuleStore: tdb.Store, ruleID: failing.ID, failuresLeft: -1}
+	st := &eventRecordFailingStore{AlertRuleStore: tdb.Store, ruleID: failing.ID, failuresLeft: -1}
 	ev, logBuf := newLoggedEvaluator(tdb, st)
 
 	if err := ev.EvaluateBatch(ctx); err != nil {

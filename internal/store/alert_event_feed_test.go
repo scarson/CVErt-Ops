@@ -96,31 +96,30 @@ func mustCommit(t *testing.T, tx *sql.Tx) {
 	}
 }
 
-// waitForFeedLockWaiter returns once some session in this database is waiting for
-// org's feed lock, or fails after 30 seconds.
-func waitForFeedLockWaiter(t *testing.T, db *sql.DB, org uuid.UUID) {
+// waitForFeedLockWaiters returns once at least n sessions in this database are waiting
+// for org's feed lock, or fails after 30 seconds.
+func waitForFeedLockWaiters(t *testing.T, db *sql.DB, org uuid.UUID, n int) {
 	t.Helper()
 	for deadline := time.Now().Add(30 * time.Second); time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
-		var waiting bool
-		if err := db.QueryRowContext(context.Background(), `SELECT EXISTS (
-			SELECT 1 FROM pg_locks
+		var waiting int
+		if err := db.QueryRowContext(context.Background(), `
+			SELECT count(DISTINCT pid) FROM pg_locks
 			WHERE locktype = 'advisory' AND NOT granted
 			  AND database = (SELECT oid FROM pg_database WHERE datname = current_database())
-			  AND classid = 1178944836 AND objid = hashtext($1::uuid::text)::oid AND objsubid = 2)`,
+			  AND classid = 1178944836 AND objid = hashtext($1::uuid::text)::oid AND objsubid = 2`,
 			org).Scan(&waiting); err != nil {
 			t.Fatalf("read pg_locks: %v", err)
 		}
-		if waiting {
+		if waiting >= n {
 			return
 		}
 	}
-	t.Fatalf("no session waited for the feed lock of org %s", org)
+	t.Fatalf("fewer than %d sessions waited for the feed lock of org %s", n, org)
 }
 
-// TestAlertEventFeed_WritersTakeFeedLock checks that InsertAlertEvent,
-// ReopenAlertEvent and ResolveAlertEvent wait for the org's feed lock. Without it, a
-// position drawn by one transaction could become visible before a smaller one drawn
-// by another.
+// TestAlertEventFeed_WritersTakeFeedLock checks that RecordAlertEvent, inserting and
+// reopening, and ResolveAlertEvent wait for the org's feed lock. Without it, a position
+// drawn by one transaction could become visible before a smaller one drawn by another.
 func TestAlertEventFeed_WritersTakeFeedLock(t *testing.T) {
 	t.Parallel()
 	s := testutil.NewTestDB(t)
@@ -139,14 +138,14 @@ func TestAlertEventFeed_WritersTakeFeedLock(t *testing.T) {
 		write func() (bool, error)
 	}{
 		{"insert", func() (bool, error) {
-			id, err := s.InsertAlertEvent(ctx, org.ID, rule.ID, cve, "h", false)
+			id, err := s.RecordAlertEvent(ctx, org.ID, rule.ID, cve, "h", false)
 			return id != uuid.Nil, err
 		}},
 		{"resolve", func() (bool, error) {
 			return s.ResolveAlertEvent(ctx, rule.ID, org.ID, cve)
 		}},
 		{"reopen", func() (bool, error) {
-			id, err := s.ReopenAlertEvent(ctx, org.ID, rule.ID, cve, "h", false)
+			id, err := s.RecordAlertEvent(ctx, org.ID, rule.ID, cve, "h", false)
 			return id != uuid.Nil, err
 		}},
 	} {
@@ -158,7 +157,7 @@ func TestAlertEventFeed_WritersTakeFeedLock(t *testing.T) {
 			changed, err := tc.write()
 			done <- result{changed, err}
 		}()
-		waitForFeedLockWaiter(t, s.DB(), org.ID)
+		waitForFeedLockWaiters(t, s.DB(), org.ID, 1)
 		select {
 		case r := <-done:
 			t.Fatalf("%s returned (%v, %v) while the feed lock was held", tc.name, r.changed, r.err)
@@ -182,20 +181,21 @@ func TestAlertEventFeed_AppRoleCanDrawPositions(t *testing.T) {
 	org := s.MustCreateOrg(t, ctx, "FeedAppRoleOrg")
 	rule := mustCreateAlertRule(t, s, ctx, org.ID, "FeedAppRoleRule")
 
-	if id, err := s.AppStore.InsertAlertEvent(ctx, org.ID, rule.ID, "CVE-2024-82101", "h", false); err != nil || id == uuid.Nil {
-		t.Fatalf("AppStore.InsertAlertEvent: id %v, err %v", id, err)
+	if id, err := s.AppStore.RecordAlertEvent(ctx, org.ID, rule.ID, "CVE-2024-82101", "h", false); err != nil || id == uuid.Nil {
+		t.Fatalf("AppStore.RecordAlertEvent: id %v, err %v", id, err)
 	}
 	if _, err := s.AppStore.ResolveAlertEvent(ctx, rule.ID, org.ID, "CVE-2024-82101"); err != nil {
 		t.Fatalf("AppStore.ResolveAlertEvent: %v", err)
 	}
-	if id, err := s.AppStore.ReopenAlertEvent(ctx, org.ID, rule.ID, "CVE-2024-82101", "h", false); err != nil || id == uuid.Nil {
-		t.Fatalf("AppStore.ReopenAlertEvent: id %v, err %v", id, err)
+	if id, err := s.AppStore.RecordAlertEvent(ctx, org.ID, rule.ID, "CVE-2024-82101", "h", false); err != nil || id == uuid.Nil {
+		t.Fatalf("AppStore.RecordAlertEvent (reopen): id %v, err %v", id, err)
 	}
 }
 
-// TestAlertEventFeed_ConcurrentWritersDoNotDeadlock races an insert, a reopen and a
-// resolve of the same event many times. Each takes the feed lock before the row, so
-// none can hold the row while waiting for the lock.
+// TestAlertEventFeed_ConcurrentWritersDoNotDeadlock races two records and a resolve of
+// the same event many times, so records find the event open, resolved, or reopened by
+// the other. Each takes the feed lock before the row, so none can hold the row while
+// waiting for the lock.
 func TestAlertEventFeed_ConcurrentWritersDoNotDeadlock(t *testing.T) {
 	t.Parallel()
 	s := testutil.NewTestDB(t)
@@ -203,18 +203,18 @@ func TestAlertEventFeed_ConcurrentWritersDoNotDeadlock(t *testing.T) {
 	org := s.MustCreateOrg(t, ctx, "FeedDeadlockOrg")
 	rule := mustCreateAlertRule(t, s, ctx, org.ID, "FeedDeadlockRule")
 	const cve = "CVE-2024-82201"
-	if _, err := s.InsertAlertEvent(ctx, org.ID, rule.ID, cve, "h", false); err != nil {
-		t.Fatalf("InsertAlertEvent: %v", err)
+	if _, err := s.RecordAlertEvent(ctx, org.ID, rule.ID, cve, "h", false); err != nil {
+		t.Fatalf("RecordAlertEvent: %v", err)
 	}
 
 	for i := range 200 {
 		errs := make(chan error, 3)
 		go func() {
-			_, err := s.InsertAlertEvent(ctx, org.ID, rule.ID, cve, "h", false)
+			_, err := s.RecordAlertEvent(ctx, org.ID, rule.ID, cve, "h", false)
 			errs <- err
 		}()
 		go func() {
-			_, err := s.ReopenAlertEvent(ctx, org.ID, rule.ID, cve, "h", false)
+			_, err := s.RecordAlertEvent(ctx, org.ID, rule.ID, cve, "h", false)
 			errs <- err
 		}()
 		go func() {
@@ -249,10 +249,10 @@ func TestListAlertEvents_AscendingConcurrentWriters(t *testing.T) {
 
 	late := make(chan error, 1)
 	go func() {
-		_, err := s.InsertAlertEvent(ctx, org.ID, rule.ID, "CVE-2024-80002", "h", false)
+		_, err := s.RecordAlertEvent(ctx, org.ID, rule.ID, "CVE-2024-80002", "h", false)
 		late <- err
 	}()
-	waitForFeedLockWaiter(t, s.DB(), org.ID)
+	waitForFeedLockWaiters(t, s.DB(), org.ID, 1)
 
 	p := &feedPoller{t: t, s: s, org: org.ID, limit: 10}
 	if rows := p.poll(); len(rows) != 0 {
@@ -260,7 +260,7 @@ func TestListAlertEvents_AscendingConcurrentWriters(t *testing.T) {
 	}
 	mustCommit(t, early)
 	if err := <-late; err != nil {
-		t.Fatalf("later InsertAlertEvent: %v", err)
+		t.Fatalf("later RecordAlertEvent: %v", err)
 	}
 	p.poll()
 	p.requireSeen("CVE-2024-80001", "CVE-2024-80002")
@@ -281,11 +281,11 @@ func TestListAlertEvents_AscendingPagesInFeedOrder(t *testing.T) {
 	otherRule := mustCreateAlertRule(t, s, ctx, other.ID, "FeedPagesOtherRule")
 
 	for _, cve := range []string{"CVE-2024-81001", "CVE-2024-81002"} {
-		if _, err := s.InsertAlertEvent(ctx, org.ID, rule.ID, cve, "h", false); err != nil {
-			t.Fatalf("InsertAlertEvent: %v", err)
+		if _, err := s.RecordAlertEvent(ctx, org.ID, rule.ID, cve, "h", false); err != nil {
+			t.Fatalf("RecordAlertEvent: %v", err)
 		}
-		if _, err := s.InsertAlertEvent(ctx, other.ID, otherRule.ID, cve, "h", false); err != nil {
-			t.Fatalf("InsertAlertEvent(other): %v", err)
+		if _, err := s.RecordAlertEvent(ctx, other.ID, otherRule.ID, cve, "h", false); err != nil {
+			t.Fatalf("RecordAlertEvent(other): %v", err)
 		}
 	}
 	// One transaction, three events: a page boundary falls inside it.
@@ -323,8 +323,8 @@ func TestListAlertEvents_AscendingChangesReenterFeed(t *testing.T) {
 	if rows := p.poll(); len(rows) != 0 || p.after != nil {
 		t.Fatalf("first poll of an empty feed: %d events, position %v; want none", len(rows), p.after)
 	}
-	if _, err := s.InsertAlertEvent(ctx, org.ID, rule.ID, cve, "h", false); err != nil {
-		t.Fatalf("InsertAlertEvent: %v", err)
+	if _, err := s.RecordAlertEvent(ctx, org.ID, rule.ID, cve, "h", false); err != nil {
+		t.Fatalf("RecordAlertEvent: %v", err)
 	}
 	if rows := p.poll(); len(rows) != 1 || !rows[0].LastMatchState {
 		t.Fatalf("after insert: %+v, want the open event", rows)
@@ -335,8 +335,8 @@ func TestListAlertEvents_AscendingChangesReenterFeed(t *testing.T) {
 	if rows := p.poll(); len(rows) != 1 || rows[0].LastMatchState {
 		t.Fatalf("after resolve: %+v, want the event, closed", rows)
 	}
-	if _, err := s.ReopenAlertEvent(ctx, org.ID, rule.ID, cve, "h", false); err != nil {
-		t.Fatalf("ReopenAlertEvent: %v", err)
+	if _, err := s.RecordAlertEvent(ctx, org.ID, rule.ID, cve, "h", false); err != nil {
+		t.Fatalf("RecordAlertEvent (reopen): %v", err)
 	}
 	rows := p.poll()
 	if len(rows) != 1 || rows[0].TimesFired != 2 || !rows[0].LastMatchState {
@@ -375,8 +375,8 @@ func TestListAlertEvents_AscendingResumesAfterDeletedPosition(t *testing.T) {
 		}
 	}
 	for _, cve := range []string{"CVE-2024-84003", "CVE-2024-84004"} {
-		if _, err := s.InsertAlertEvent(ctx, org.ID, rule.ID, cve, "h", false); err != nil {
-			t.Fatalf("InsertAlertEvent: %v", err)
+		if _, err := s.RecordAlertEvent(ctx, org.ID, rule.ID, cve, "h", false); err != nil {
+			t.Fatalf("RecordAlertEvent: %v", err)
 		}
 	}
 

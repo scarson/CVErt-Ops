@@ -80,33 +80,25 @@ WHERE id = $1;
 -- statement that draws a feed_seq, so positions become visible in position order.
 SELECT pg_advisory_xact_lock(1178944836, hashtext(sqlc.arg(org_id)::uuid::text));
 
--- name: InsertAlertEvent :one
--- Exactly-once insert: fan-out only when a new row is created.
--- Returns the new row id; empty result means the event already existed (DO NOTHING).
--- The caller holds the org's feed lock (LockAlertEventFeed).
+-- name: RecordAlertEvent :one
+-- Records that the rule matched the CVE at material_hash. A new key inserts an open event;
+-- a resolved event at the key reopens, keeping first_fired_at, with last_fired_at set to
+-- this statement's start; an open event is left unchanged and no row is returned. The id
+-- is returned only when this statement inserted or reopened the event, so fan-out stays
+-- exactly-once. DO UPDATE locks the conflicting row: if another transaction deletes it,
+-- the statement waits and then inserts. A position is drawn on every call, and an
+-- inserted or reopened event takes it, so a feed poller sees the fire. A new event keeps
+-- the column defaults for its fire times. The caller holds the org's feed lock
+-- (LockAlertEventFeed), taken before this statement locks the row.
 INSERT INTO alert_events (org_id, rule_id, cve_id, material_hash, last_match_state, suppress_delivery, feed_seq)
 VALUES ($1, $2, $3, $4, true, $5, nextval('alert_event_feed_seq'))
-ON CONFLICT (org_id, rule_id, cve_id, material_hash) DO NOTHING
-RETURNING id;
-
--- name: ReopenAlertEvent :one
--- Reopens a resolved event when its CVE matches the rule again at the same material_hash.
--- Returns the id only when this statement changed the state, so fan-out stays exactly-once.
--- An empty result means the event is already open or does not exist.
--- The reopened event moves to a new feed position, so a feed poller sees the fire.
--- The caller holds the org's feed lock (LockAlertEventFeed), taken before this
--- statement locks the row.
-UPDATE alert_events
+ON CONFLICT (org_id, rule_id, cve_id, material_hash) DO UPDATE
 SET last_match_state  = true,
-    suppress_delivery = $5,
-    last_fired_at     = now(),
-    times_fired       = times_fired + 1,
-    feed_seq          = nextval('alert_event_feed_seq')
-WHERE org_id = $1
-  AND rule_id = $2
-  AND cve_id = $3
-  AND material_hash = $4
-  AND last_match_state = false
+    suppress_delivery = EXCLUDED.suppress_delivery,
+    last_fired_at     = statement_timestamp(),
+    times_fired       = alert_events.times_fired + 1,
+    feed_seq          = EXCLUDED.feed_seq
+WHERE alert_events.last_match_state = false
 RETURNING id;
 
 -- name: InsertActivationAlertEvents :execrows
@@ -128,7 +120,7 @@ ON CONFLICT (org_id, rule_id, cve_id, material_hash) DO NOTHING;
 
 -- name: ReopenActivationAlertEvents :execrows
 -- Reopens the resolved events of an activation-scan page, the set-based form of
--- ReopenAlertEvent with suppress_delivery = true. Pairs are matched by position as in
+-- RecordAlertEvent's reopen with suppress_delivery = true. Pairs are matched by position as in
 -- InsertActivationAlertEvents, with the same skip of CVEs no longer in cves. A pair
 -- repeated in the page updates its event once. The caller holds the org's feed lock
 -- (LockAlertEventFeed), taken before this statement locks the rows.

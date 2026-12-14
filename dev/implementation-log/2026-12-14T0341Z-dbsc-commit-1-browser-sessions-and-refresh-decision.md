@@ -28,7 +28,7 @@ Plan: `dev/plans/2026-12-13-dbsc-implementation-plan.md`, Tasks 1, 2 and 4 (the 
   - An idle-expired session answers `RefreshSessionClosed`.
   - A session deleted while the call waited for its lock answers `RefreshUnknownToken`.
   - The doc comment states the lock order: session row, then token rows, then `users`.
-- **Sign-in reads the clock once.** It signs the refresh JWT with `IssueRefreshTokenUntil`, so the JWT and its row expire at the same instant.
+- **Sign-in reads the clock once.** It signs the refresh JWT with `IssueRefreshTokenUntil`, so the JWT and its row take their expiry from one clock reading. The JWT's `exp` is that instant truncated to whole seconds; the row keeps microseconds.
 
 ## Reviews
 

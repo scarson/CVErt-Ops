@@ -16,7 +16,8 @@
 - **Sentinel errors, not an outcome enum** — the package already declares `errPermissionDenied`, `errCheckSlotsBusy` and similar; a caller switches on `errors.Is` and treats any other non-nil error as a lookup failure.
 - **`describeOrg` returns `*orgMembership`** — the org description, the typed role and the stored membership role from one computation, so `Role` and `Org.Role` cannot disagree. The session path appends `membership.org` and is otherwise unchanged.
 - **No strict role check** — the lookup reports stored role strings unaltered; the endpoint pull request judges them.
-- **The lookup-failure log line** — whoami's `whoami: describe key org` line no longer carries an `org_id` attribute; the wrapped error text names the org and key IDs instead.
+- **The lookup-failure log line** — the lookup returns nil on failure, so whoami reads the org and key IDs from the request context and logs `whoami: describe key org` with `org_id` and `key_id` attributes. The wrapped error (`describe API key org: ...`) does not repeat them. whoami runs outside the org RBAC middleware, so nothing else puts the org on that line.
+- **Stored membership role** — a subtest stores an unknown membership role with a direct SQL update and checks that `MemberRole` comes back as that string, with the effective role viewer.
 
 ## Quality checks
 

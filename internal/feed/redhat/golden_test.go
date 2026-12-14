@@ -59,13 +59,7 @@ func fetchGolden(t *testing.T) *feed.FetchResult {
 	}))
 	t.Cleanup(srv.Close)
 
-	client := &http.Client{
-		Transport: testutil.NewURLRewriteTransport(
-			"https://access.redhat.com",
-			srv.URL,
-			http.DefaultTransport,
-		),
-	}
+	client := testutil.NewFixtureClient("https://access.redhat.com", srv)
 
 	adapter := redhat.NewUnlimited(client)
 

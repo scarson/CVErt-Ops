@@ -242,8 +242,16 @@ func TestListRoutes_LimitPagesAtRequestedSize(t *testing.T) {
 		return ids, page.NextCursor
 	}
 
-	for _, path := range []string{"/watchlists", "/watchlists/" + wlID + "/items", "/alert-rules"} {
-		t.Run(path, func(t *testing.T) {
+	// Each subtest is named by its route, with the generated watchlist ID replaced by
+	// {id}, so its name is the same in every run.
+	routes := []struct{ name, path string }{
+		{"/watchlists", "/watchlists"},
+		{"/watchlists/{id}/items", "/watchlists/" + wlID + "/items"},
+		{"/alert-rules", "/alert-rules"},
+	}
+	for _, route := range routes {
+		path := route.path
+		t.Run(route.name, func(t *testing.T) {
 			first, cursor := list(t, path, "?limit=2")
 			if len(first) != 2 || cursor == "" {
 				t.Fatalf("limit=2: got %d entries and cursor %q, want 2 and a cursor", len(first), cursor)

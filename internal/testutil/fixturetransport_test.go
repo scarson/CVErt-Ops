@@ -28,8 +28,9 @@ func TestFixtureTransport_DropsCredentialHeaders(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	const secret = "secret-from-the-environment"
 	for _, h := range credentialHeaders {
-		req.Header.Set(h, "secret-from-the-environment")
+		req.Header.Set(h, secret)
 	}
 	resp, err := newFixtureTransport(srv).RoundTrip(req)
 	if err != nil {
@@ -42,8 +43,10 @@ func TestFixtureTransport_DropsCredentialHeaders(t *testing.T) {
 		if v := received.Get(h); v != "" {
 			t.Errorf("fixture server received %s %q; want the header removed", h, v)
 		}
-		if req.Header.Get(h) == "" {
-			t.Errorf("RoundTrip removed %s from the caller's request; it must work on a copy", h)
+		// The caller's request keeps exactly the value it set: a transport that
+		// changed the caller's header, not only one that removed it, fails.
+		if vs := req.Header.Values(h); len(vs) != 1 || vs[0] != secret {
+			t.Errorf("caller's request has %s %q after RoundTrip; want exactly [%q]: it must work on a copy", h, vs, secret)
 		}
 	}
 }

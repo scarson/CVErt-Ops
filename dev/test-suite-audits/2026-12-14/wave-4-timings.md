@@ -46,7 +46,7 @@ Other load on the host during the window: the fan-out session announced a whole-
 
 ## A subtest whose name changes from run to run
 
-The comparison of the `internal/api` case sets reported one case removed and one added that are the same subtest: `TestListRoutes_LimitPagesAtRequestedSize` names its subtests by request path (`internal/api/list_contract_test.go:246`), and one path contains the watchlist's generated ID. Two wave 3 runs of identical code differ by exactly this case, and it is the only one in `internal/api`; `internal/alert` has none. The effect is that a whole-package case comparison reports a difference on unchanged code. A stable subtest name is assigned to the `api` session as a small PR; the file is not held by other work.
+The comparison of the `internal/api` case sets reported one case removed and one added that are the same subtest: `TestListRoutes_LimitPagesAtRequestedSize` names its subtests by request path (`internal/api/list_contract_test.go:246`), and one path contains the watchlist's generated ID. Two wave 3 runs of identical code differ by exactly this case, and it is the only one in `internal/api`; `internal/alert` has none. The effect is that a whole-package case comparison reports a difference on unchanged code. PR #437 (merged at 11:49 UTC) names the three subtests by route, with `{id}` in place of the generated ID: two runs before it compare as different and two runs after it as the same, and its review found no other generated subtest name in `internal/api`.
 
 ## Still to run
 

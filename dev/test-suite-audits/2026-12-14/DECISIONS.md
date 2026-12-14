@@ -342,6 +342,16 @@ The `alert-notify` session's plan for the candidate-cap change (approved by you 
 
 **For you.** Nothing to decide unless you want one ingest helper everywhere regardless: then the shared helper's message loses its "setup:" prefix first.
 
+### D14. One test case removed, with the test that covers it instead (2026-12-14, decided by the orchestrator, for Sam's review)
+
+**What.** `TestWithoutNVDAPIKey_DropsTheHeader` in `internal/feed/epss/golden_test.go` is gone since PR #436 (11:48 UTC). It is the only test case the campaign has removed outright; every other change kept, renamed or moved its cases. The campaign itself had added it, in PR #407.
+
+**Why it could go.** It tested a transport local to that golden test, which dropped the NVD API key so that a developer's real key never reaches the fixture server. PR #436 replaces that transport with the shared fixture client from `internal/testutil` (PR #420), so the code the test exercised no longer exists.
+
+**What covers it now.** The removed test asserted three things: the server received one request, the request carried no `apiKey` header, and the caller's own request still held exactly the value it set. `TestFixtureTransport_DropsCredentialHeaders` in `internal/testutil/fixturetransport_test.go` asserts the same three on the shared transport, for `apiKey` and for `Authorization`. The third assertion was weaker there (the caller's header non-empty) until PR #438, which the `store-data` session's reviewer asked for and which merged eighteen seconds before PR #436, in that order on purpose. The EPSS golden test's fixture server still rejects any request that carries the key.
+
+**For you.** The brief asks that a proposed deletion goes to you. This one was decided without waiting, under your instruction not to block: the test's subject was deleted, and an equivalent test exists on its replacement. If you want the removed test back as a second check through the public `NewFixtureClient` in the `epss` package, it is fifteen lines.
+
 ### D7. Up to four campaign Codex turns at once, when the owning session waits idle (2026-12-14, withdrawn the same hour)
 
 **Withdrawn.** Astra disagreed with the reading of Sam's cap that this decision rests on, and found the slot check was not atomic. The limit is two turns again, reserved atomically. The disagreement is at the top of this file for Sam ("Codex turns at once"). The text below is kept as the record of what was decided and why.

@@ -417,9 +417,10 @@ When suppression is necessary, prefer **inline `//nolint:linter // reason`** ove
 
 ```
 cmd/cvert-ops/       # cobra CLI entry points
-internal/ai/         # LLM client (Gemini) + quota + sanitization
+internal/ai/         # LLM client (Gemini) + quota
 internal/alert/      # alert DSL compiler + evaluator
 internal/api/        # huma HTTP handlers + middleware
+internal/apiclient/  # Go API client; gen/ is generated from openapi.json (go generate ./internal/apiclient/gen/)
 internal/audit/      # audit logging
 internal/auth/       # JWT, OAuth, API keys, argon2id
 internal/config/     # caarlos0/env config structs
@@ -439,10 +440,12 @@ internal/search/     # FTS + facets
 internal/secure/     # security event pipeline (async writer + rate limiting)
 internal/store/      # repository layer (sqlc + squirrel)
 internal/testutil/   # shared test helpers
+internal/textclean/  # strips markdown links, HTML tags and control characters from untrusted text
 internal/tier/       # subscription tier logic
 internal/version/    # version checks against affected ranges, by ecosystem
 internal/worker/     # job queue + goroutine pool
 migrations/          # SQL files (embedded)
+tools/               # separate Go module pinning build tools (oapi-codegen); run with go tool -modfile=tools/go.mod
 web/                 # Vue 3 SPA (Vite + TypeScript + Tailwind 4)
 dev/                 # plans, research, bug hunts, test coverage reports
 ```

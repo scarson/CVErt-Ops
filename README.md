@@ -180,7 +180,7 @@ The background worker handles feed ingestion, alert evaluation, notification del
 cmd/cvert-ops/       CLI entry points (cobra subcommands)
 cmd/healthcheck/     Container liveness/readiness probe binary
 internal/
-  ai/                LLM client, quota, sanitization
+  ai/                LLM client, quota
   alert/             Alert DSL compiler and evaluator
   api/               HTTP handlers and middleware (REST + SCIM 2.0)
   audit/             Audit logging
@@ -198,6 +198,7 @@ internal/
   search/            Full-text search and facets
   secure/            Async security event pipeline
   store/             Repository layer (sqlc + squirrel) + SCIM store methods
+  textclean/         Strips markdown links, HTML tags and control characters from untrusted text
   tier/              Subscription tier logic
   worker/            Job queue and worker pool
 migrations/          SQL migration files (embedded)

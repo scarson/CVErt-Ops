@@ -4,39 +4,83 @@ package gen_test
 
 import (
 	"bytes"
+	"context"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
 	"testing"
+	"time"
+
+	"go.yaml.in/yaml/v4"
 )
 
-const regenerateCommand = "go generate ./internal/apiclient/gen/"
+const (
+	regenerateCommand = "go generate ./internal/apiclient/gen/"
+	generatorModule   = "github.com/oapi-codegen/oapi-codegen/v2 v2.9.0 and its dependencies"
+	generatorTimeout  = 4 * time.Minute
+)
+
+// requireNoOutputKey fails the test when oapi-codegen.yaml names an output
+// file. With one, the generator would write into the checkout instead of to
+// standard output, before anything is compared.
+func requireNoOutputKey(t *testing.T) {
+	t.Helper()
+	raw, err := os.ReadFile("oapi-codegen.yaml")
+	if err != nil {
+		t.Fatalf("read oapi-codegen.yaml: %v", err)
+	}
+	var cfg map[string]any
+	if err := yaml.Unmarshal(raw, &cfg); err != nil {
+		t.Fatalf("parse oapi-codegen.yaml: %v", err)
+	}
+	if v, ok := cfg["output"]; ok {
+		t.Fatalf("oapi-codegen.yaml has an output key (%v); remove it: generate.go passes -o, and this test reads the generator's standard output", v)
+	}
+}
 
 // TestClientInStep runs the generator pinned in tools/go.mod with the
 // committed configuration and overlay against the committed openapi.json, and
 // compares its standard output with client.gen.go byte for byte. It runs in
 // the package directory, as go generate does, because the configuration's
 // overlay path resolves against the working directory.
+//
+// The generator is built from the module cache. When its modules are not
+// there, go downloads them, so the first run needs network access to the
+// module proxy; the run is bounded by generatorTimeout so a stalled download
+// fails the test instead of hanging it.
 func TestClientInStep(t *testing.T) {
 	root := repoRoot(t)
 	pkgDir, err := os.Getwd()
 	if err != nil {
 		t.Fatalf("working directory: %v", err)
 	}
+	requireNoOutputKey(t)
 
-	cmd := exec.CommandContext(t.Context(), "go", "tool", //nolint:gosec // G204: the arguments are fixed paths under the repository root, not outside input
+	ctx, cancel := context.WithTimeout(t.Context(), generatorTimeout)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "go", "tool", //nolint:gosec // G204: the arguments are fixed paths under the repository root, not outside input
 		"-modfile="+filepath.Join(root, "tools", "go.mod"),
 		"oapi-codegen",
 		"-config", "oapi-codegen.yaml",
 		filepath.Join(root, "openapi.json"),
 	)
 	cmd.Dir = pkgDir
+	// go tool runs the built generator as a child process; if the deadline
+	// kills go, stop waiting for the child's output after this long.
+	cmd.WaitDelay = 10 * time.Second
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
 	if err := cmd.Run(); err != nil {
-		t.Fatalf("generator failed: %v\nstderr:\n%s", err, stderr.String())
+		if ctx.Err() != nil {
+			err = fmt.Errorf("%w (no result within %s)", ctx.Err(), generatorTimeout)
+		}
+		t.Fatalf("could not run the generator: %v\n"+
+			"go tool builds %s from tools/go.mod using the module cache, and downloads "+
+			"its modules from the module proxy when the cache lacks them.\n"+
+			"go tool output:\n%s", err, generatorModule, stderr.String())
 	}
 
 	committed, err := os.ReadFile(filepath.Join(pkgDir, "client.gen.go"))

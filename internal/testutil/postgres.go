@@ -15,6 +15,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/golang-migrate/migrate/v4"
 	migratepg "github.com/golang-migrate/migrate/v4/database/postgres"
@@ -51,8 +52,27 @@ func init() {
 	}
 }
 
-// templateDBName is the migrated database every test database is cloned from.
+// templateDBName is the migrated database that NewTestDB clones and that the
+// corpus template is created from.
 const templateDBName = "cvert_ops_template"
+
+// appRoleUser and appRolePassword are the login of the NOBYPASSRLS role that
+// migrateTemplate creates and AppStore connects as.
+const (
+	appRoleUser     = "cvert_ops_app"
+	appRolePassword = "apptestpw"
+)
+
+// openPool opens a pool on dbURL with the query mode a deployment runs, so tests
+// encode parameters the way production does.
+func openPool(ctx context.Context, dbURL url.URL) (*pgxpool.Pool, error) {
+	cfg, err := pgxpool.ParseConfig(dbURL.String())
+	if err != nil {
+		return nil, fmt.Errorf("parse pool config: %w", err)
+	}
+	cfg.ConnConfig.DefaultQueryExecMode = store.DefaultQueryExecMode
+	return pgxpool.NewWithConfig(ctx, cfg)
+}
 
 // cluster is the Postgres container shared by all NewTestDB calls in one test
 // binary.
@@ -76,23 +96,39 @@ var (
 )
 
 // Run runs the package's tests and then terminates the shared Postgres
-// container, if any test started one. Every package that calls NewTestDB needs
+// container and the shared SMTP sink, each if a test started it. Every package
+// that calls NewTestDB, NewCorpusDB or SharedSMTP needs
 //
 //	func TestMain(m *testing.M) { os.Exit(testutil.Run(m)) }
 func Run(m *testing.M) int {
 	runActive.Store(true)
 	code := m.Run()
-	if shared != nil {
-		shared.close()
-	}
+	// Every test has finished, so nothing still writes the shared state read here.
+	closeSharedContainers(shared, sharedSMTP.sink)
 	return code
+}
+
+// closeSharedContainers terminates the shared Postgres cluster and the shared
+// SMTP sink, each if it was started and independently of the other, so a binary
+// that used only one of them still removes it.
+func closeSharedContainers(c *cluster, s *smtpSink) {
+	if c != nil {
+		c.close()
+	}
+	if s != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		if err := s.ctr.Terminate(ctx); err != nil {
+			fmt.Fprintf(os.Stderr, "testutil: terminate shared inbucket container: %v\n", err)
+		}
+	}
 }
 
 // checkRunner reports whether the test binary's TestMain called Run.
 func checkRunner() error {
 	if !runActive.Load() {
-		return errors.New("testutil.NewTestDB needs the package's TestMain to call testutil.Run, " +
-			"which terminates the shared Postgres container: " +
+		return errors.New("testutil's shared containers (NewTestDB, NewCorpusDB, SharedSMTP) need the package's " +
+			"TestMain to call testutil.Run, which terminates the shared Postgres and SMTP containers: " +
 			"func TestMain(m *testing.M) { os.Exit(testutil.Run(m)) }")
 	}
 	return nil
@@ -117,66 +153,66 @@ type TestDB struct {
 // via t.Cleanup; the container is terminated by Run.
 func NewTestDB(t *testing.T) *TestDB {
 	t.Helper()
-	ctx := context.Background()
+	return cloneDB(t, sharedCluster(t), templateDBName)
+}
 
+// sharedCluster checks that TestMain called Run, starts the binary's cluster on
+// first use, and returns it.
+func sharedCluster(t *testing.T) *cluster {
+	t.Helper()
 	if err := checkRunner(); err != nil {
 		t.Fatal(err)
 	}
-	clusterOnce.Do(func() { shared, sharedErr = startCluster(ctx) })
+	clusterOnce.Do(func() { shared, sharedErr = startCluster(context.Background()) })
 	if sharedErr != nil {
 		t.Fatalf("start shared postgres: %v", sharedErr)
 	}
+	return shared
+}
+
+// cloneDB creates a database from template on c, opens the superuser and
+// app-role pools on it, and registers its cleanup: pools closed, then the
+// database dropped WITH (FORCE).
+func cloneDB(t *testing.T, c *cluster, template string) *TestDB {
+	t.Helper()
+	ctx := context.Background()
 
 	suffix := make([]byte, 8)
 	if _, err := rand.Read(suffix); err != nil {
 		t.Fatalf("database name: %v", err)
 	}
 	name := "test_" + hex.EncodeToString(suffix)
-	if _, err := shared.admin.ExecContext(ctx, fmt.Sprintf("CREATE DATABASE %s TEMPLATE %s",
-		pgx.Identifier{name}.Sanitize(), pgx.Identifier{templateDBName}.Sanitize())); err != nil {
+	if _, err := c.admin.ExecContext(ctx, fmt.Sprintf("CREATE DATABASE %s TEMPLATE %s",
+		pgx.Identifier{name}.Sanitize(), pgx.Identifier{template}.Sanitize())); err != nil {
 		t.Fatalf("create test database: %v", err)
 	}
 	// Registered before the pools, so it runs after they close (cleanups run
 	// last-in first-out). FORCE ends any connection a test leaked.
 	t.Cleanup(func() {
-		if _, err := shared.admin.ExecContext(ctx, fmt.Sprintf("DROP DATABASE IF EXISTS %s WITH (FORCE)",
+		if _, err := c.admin.ExecContext(ctx, fmt.Sprintf("DROP DATABASE IF EXISTS %s WITH (FORCE)",
 			pgx.Identifier{name}.Sanitize())); err != nil {
 			t.Logf("drop test database %s: %v", name, err)
 		}
 	})
 
-	dbURL := shared.url
+	dbURL := c.url
 	dbURL.Path = "/" + name
 
-	// Superuser pool for data setup (bypasses RLS). Both pools use the query mode
-	// a deployment runs, so tests encode parameters the way production does.
-	poolCfg, err := pgxpool.ParseConfig(dbURL.String())
-	if err != nil {
-		t.Fatalf("parse pool config: %v", err)
-	}
-	poolCfg.ConnConfig.DefaultQueryExecMode = store.DefaultQueryExecMode
-	pool, err := pgxpool.NewWithConfig(ctx, poolCfg)
+	// Superuser pool for data setup (bypasses RLS).
+	pool, err := openPool(ctx, dbURL)
 	if err != nil {
 		t.Fatalf("pgxpool: %v", err)
 	}
 	t.Cleanup(pool.Close)
 
 	// App-role pool connecting as cvert_ops_app (subject to RLS).
-	appPoolCfg, err := pgxpool.ParseConfig(dbURL.String())
-	if err != nil {
-		t.Fatalf("parse app pool config: %v", err)
-	}
-	appPoolCfg.ConnConfig.User = "cvert_ops_app"
-	appPoolCfg.ConnConfig.Password = "apptestpw"
-	appPoolCfg.ConnConfig.DefaultQueryExecMode = store.DefaultQueryExecMode
-	appPool, err := pgxpool.NewWithConfig(ctx, appPoolCfg)
+	appURL := dbURL
+	appURL.User = url.UserPassword(appRoleUser, appRolePassword)
+	appPool, err := openPool(ctx, appURL)
 	if err != nil {
 		t.Fatalf("pgxpool (cvert_ops_app): %v", err)
 	}
 	t.Cleanup(appPool.Close)
-
-	appURL := dbURL
-	appURL.User = url.UserPassword(appPoolCfg.ConnConfig.User, appPoolCfg.ConnConfig.Password)
 
 	return &TestDB{
 		Store:    store.New(pool),

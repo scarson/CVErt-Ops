@@ -103,11 +103,11 @@ notes and commit messages.
      in the Deviations / Discoveries subsections below it — never above the table. -->
 
 **Plan review:** ⏭ SKIPPED 2026-12-14 — the orchestrator ruled that this one-statement change needs no separate plan round: Astra reviews this plan with the PR, in one turn with round 3 of the API-U6f/U6b plan
-**Overall:** Phase 1 shipped on the branch at `29762bc2`; PR #374 open, Astra review done and its corrections applied; CI pending.
+**Overall:** 1/1 phases shipped. PR #374 (https://github.com/scarson/CVErt-Ops/pull/374) merged at `ea6a26b9` on 2026-12-14 after CI passed every job on head `20054da9`.
 
 | Phase | Status | Ship SHA(s) | Notes |
 |---|---|---|---|
-| 1 — Before-run, `t.Parallel`, after-runs, PR | 🚧 Shipped on branch, PR open | `29762bc2` | branch `claude/test-audit-api-corpus-parallel`; PR number in the banner below |
+| 1 — Before-run, `t.Parallel`, after-runs, PR | ✅ Shipped | `29762bc2` | PR #374 merged at `ea6a26b9` |
 
 ### Deviations
 - Phase 1 Step 2: the first comment sentence is at `check_integration_test.go:235-236` and the kept one at `:236-238`, one line earlier than drafted; corrected in the step before execution.
@@ -129,7 +129,7 @@ notes and commit messages.
 
 ## Phase 1 — Before-run, `t.Parallel`, after-runs, PR
 
-**Execution Status:** 🚧 IN PROGRESS — claimed 2026-12-14T08:45Z (branch `claude/test-audit-api-corpus-parallel`, from `origin/dev` `8d0ed8bb`); Steps 1-5 done, change committed at `29762bc2`; PR open, Astra review and CI pending
+**Execution Status:** ✅ SHIPPED at `29762bc2` on 2026-12-14 (PR #374 merged at `ea6a26b9`)
 
 BEFORE starting work:
 1. Invoke /superpowers:test-driven-development
@@ -141,7 +141,7 @@ Branch `claude/test-audit-api-corpus-parallel`, cut from `origin/dev`. Check `gh
 - [x] **Step 2:** Add `t.Parallel()` as the first statement of the three tests. Remove only the comment sentences that are now false: "SeedCorpus sets an environment variable, so the test itself cannot run in parallel." (`check_integration_test.go:235-236`), the same in `:486-487`, and "// Not parallel: SeedCorpus sets an environment variable." (`cves_fix_status_test.go:50`). Keep the sentence on the subtests sharing one server (`:236-238`).
 - [x] **Step 3:** After-run (label `api-corpus-after`); `diff-cases` against the before-run: SAME. Timing table per test: elapsed, serial or parallel.
 - [x] **Step 4:** `--count 3 --race` once on the three tests (label `api-corpus-race3`): PASS; three terminal passes per name in the raw log.
-- [ ] **Step 5:** `golangci-lint run --allow-parallel-runners ./internal/api/...`. Commit with a log entry; plan banner commit with its own entry; PR titled `test(api): corpus-seeded tests run in parallel`. No break test (adding `t.Parallel` only). Astra review; report to the orchestrator.
+- [x] **Step 5:** `golangci-lint run --allow-parallel-runners ./internal/api/...`. Commit with a log entry; plan banner commit with its own entry; PR titled `test(api): corpus-seeded tests run in parallel`. No break test (adding `t.Parallel` only). Astra review; report to the orchestrator.
 
 Do NOT: touch `cves_test.go` (held); change any assertion; change `internal/testutil`.
 

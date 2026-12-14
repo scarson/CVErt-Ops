@@ -9,7 +9,6 @@ import (
 	"time"
 
 	"github.com/scarson/cvert-ops/internal/feed"
-	"github.com/scarson/cvert-ops/internal/merge"
 	"github.com/scarson/cvert-ops/internal/testutil"
 )
 
@@ -51,13 +50,6 @@ func stampKept(st recheckState) bool {
 	return st.dateInputsChanged.Valid && st.dateInputsChanged.Time.Equal(recheckStamp)
 }
 
-func ingestOrFatal(t *testing.T, s *testutil.TestDB, patch feed.CanonicalPatch, source string) {
-	t.Helper()
-	if err := merge.Ingest(context.Background(), s.Store, patch, source); err != nil {
-		t.Fatalf("Ingest %s: %v", source, err)
-	}
-}
-
 func TestIngest_MatchInputsRecheckSignal(t *testing.T) {
 	t.Parallel()
 	s := testutil.NewTestDB(t)
@@ -72,7 +64,7 @@ func TestIngest_MatchInputsRecheckSignal(t *testing.T) {
 	}
 
 	// A new CVE: both dates come from the one clock value the insert binds.
-	ingestOrFatal(t, s, mitre, "mitre")
+	mustIngest(t, s, mitre, "mitre")
 	first := readRecheckState(t, s, cveID)
 	if !first.matchInputsHash.Valid || first.matchInputsHash.String == "" {
 		t.Fatal("match_inputs_hash not set after the first ingest")
@@ -85,7 +77,7 @@ func TestIngest_MatchInputsRecheckSignal(t *testing.T) {
 		setRecheckStamp(t, s, cveID)
 		before := readRecheckState(t, s, cveID)
 		mitre.CNAAffected = []feed.CNAAffected{{Vendor: "nodejs", Product: "Node.js"}}
-		ingestOrFatal(t, s, mitre, "mitre")
+		mustIngest(t, s, mitre, "mitre")
 		after := readRecheckState(t, s, cveID)
 
 		if after.materialHash != before.materialHash {
@@ -105,7 +97,7 @@ func TestIngest_MatchInputsRecheckSignal(t *testing.T) {
 	t.Run("unchanged re-ingest", func(t *testing.T) {
 		setRecheckStamp(t, s, cveID)
 		before := readRecheckState(t, s, cveID)
-		ingestOrFatal(t, s, mitre, "mitre")
+		mustIngest(t, s, mitre, "mitre")
 		after := readRecheckState(t, s, cveID)
 
 		if after.matchInputsHash != before.matchInputsHash {
@@ -124,7 +116,7 @@ func TestIngest_MatchInputsRecheckSignal(t *testing.T) {
 			Status:      "published",
 			CNAAffected: []feed.CNAAffected{{Vendor: "NodeJS", Product: "node.js"}},
 		}
-		ingestOrFatal(t, s, nvd, "nvd")
+		mustIngest(t, s, nvd, "nvd")
 		after := readRecheckState(t, s, cveID)
 
 		if n := countRows(t, s, "cve_cna_affected", cveID); n != 2 {
@@ -145,7 +137,7 @@ func TestIngest_MatchInputsRecheckSignal(t *testing.T) {
 		if _, err := s.DB().ExecContext(ctx, `UPDATE cves SET match_inputs_hash = NULL WHERE cve_id = $1`, cveID); err != nil {
 			t.Fatalf("clear match_inputs_hash: %v", err)
 		}
-		ingestOrFatal(t, s, mitre, "mitre")
+		mustIngest(t, s, mitre, "mitre")
 		after := readRecheckState(t, s, cveID)
 
 		if after.matchInputsHash != before.matchInputsHash {
@@ -160,7 +152,7 @@ func TestIngest_MatchInputsRecheckSignal(t *testing.T) {
 
 		// Once: the next merge of the same inputs leaves the stamp alone.
 		setRecheckStamp(t, s, cveID)
-		ingestOrFatal(t, s, mitre, "mitre")
+		mustIngest(t, s, mitre, "mitre")
 		if again := readRecheckState(t, s, cveID); !stampKept(again) {
 			t.Errorf("second merge after NULL: date_match_inputs_changed = %v, want exactly %v", again.dateInputsChanged, recheckStamp)
 		}

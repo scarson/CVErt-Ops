@@ -101,20 +101,23 @@ notes and commit messages.
      in the Deviations / Discoveries subsections below it — never above the table. -->
 
 **Plan review:** ✅ COMPLETED 2026-12-14 — 1 round by Astra (`codex-collab` session `cvert-testaudit-alert-notify`, turn 5, finished normally) in place of `plan-review-cycle`, whose Claude reviewers the campaign forbids; all findings applied
-**Overall:** Not started.
+**Overall:** All four phases shipped and merged (as of 2026-12-14 09:30 UTC).
 
 | Phase | Status | Ship SHA(s) | Notes |
 |---|---|---|---|
-| 1 — U-cmd-memlimit | ⬜ Not started | — | — |
-| 2 — U-worker | ⬜ Not started | — | — |
-| 3 — U-check | ⬜ Not started | — | — |
-| 4 — U-small | ⬜ Not started | — | — |
+| 1 — U-cmd-memlimit | ✅ Shipped | `083ee03e` | [PR #350](https://github.com/scarson/CVErt-Ops/pull/350) merged at `16a78dca` |
+| 2 — U-worker | ✅ Shipped | `b69d2b07`, `d502bcc1` | [PR #359](https://github.com/scarson/CVErt-Ops/pull/359) merged at `c9bdcb69` |
+| 3 — U-check | ✅ Shipped | `0e4612a8`, `0fc33967`, `6fcc8853` | [PR #362](https://github.com/scarson/CVErt-Ops/pull/362) merged at `9d7be2b1` |
+| 4 — U-small | ✅ Shipped | `be190496`, `3ad55edf`, `f90109b3`, `3bb20cd8` | [PR #379](https://github.com/scarson/CVErt-Ops/pull/379) merged at `6efecd6b` |
 
 ### Deviations
-- _None yet._
+- Phase 1: no separate PR review round; Astra approved the exact edit in the plan review (turn 5), recorded in PR #350.
+- Phase 2: `TestRunStaleRecovery_ErrorContinues` asserts its log as JSON records (Astra turn 6), not by substring count.
+- Phase 3: subtest names are row indices, not row inputs; the aggregate checks run only when every subtest ran (Astra turn 7, `6fcc8853`).
+- Phase 4: before-runs were not taken before the retention and audit edits; the orchestrator's baseline logs (`baseline/internal-retention.jsonl`, `baseline/internal-audit.jsonl`) are the before evidence.
 
 ### Discoveries
-- _None yet._
+- `internal/check` with `-race`: package 83.35 s before, 37.74 s after on 24 logical CPUs (PR #362); the CI gain on 4 vCPUs is expected to be smaller.
 
 ## Constraints that hold for every phase
 
@@ -127,7 +130,7 @@ notes and commit messages.
 
 ## Phase 1 — U-cmd-memlimit (AN-41)
 
-**Execution Status:** ⬜ NOT STARTED
+**Execution Status:** ✅ SHIPPED at `083ee03e` on 2026-12-14 (PR #350 merged at `16a78dca`)
 
 Branch `claude/test-audit-cmd-memlimit` from `origin/dev`.
 
@@ -146,7 +149,7 @@ Branch `claude/test-audit-cmd-memlimit` from `origin/dev`.
 
 ## Phase 2 — U-worker (AN-30, AN-31, AN-32)
 
-**Execution Status:** ⬜ NOT STARTED
+**Execution Status:** ✅ SHIPPED at `b69d2b07` and `d502bcc1` on 2026-12-14 (PR #359 merged at `c9bdcb69`)
 
 Branch from `origin/dev`. File: `internal/worker/pool_test.go` only. `testing/synctest` is already imported there and used by the periodic tests.
 
@@ -181,7 +184,7 @@ Current weakness: with a 2 s poll and a 50 ms handler, handlers would never over
 
 ## Phase 3 — U-check (AN-14, AN-15, AN-16)
 
-**Execution Status:** ⬜ NOT STARTED
+**Execution Status:** ✅ SHIPPED at `0e4612a8`, `0fc33967` and `6fcc8853` on 2026-12-14 (PR #362 merged at `9d7be2b1`)
 
 Branch from `origin/dev`. Files: `internal/check/cpe_below_test.go`, `cpe_test.go`, `fix_test.go`, `input_test.go`, `keys_test.go`, `names_test.go`.
 
@@ -205,7 +208,7 @@ Desired: one parallel subtest per request (`equivalenceRequests()`, 19 requests:
 
 ## Phase 4 — U-small (AN-40, AN-51, AN-53, AN-54)
 
-**Execution Status:** ⬜ NOT STARTED
+**Execution Status:** ✅ SHIPPED at `be190496`, `3ad55edf`, `f90109b3` and `3bb20cd8` on 2026-12-14 (PR #379 merged at `6efecd6b`)
 
 Branch from `origin/dev`. Files: `cmd/cvert-ops/auto_migrate_test.go`, `internal/retention/runner_test.go`, `internal/retention/runner_bugfix_test.go`, `internal/audit/writer_test.go`, `internal/secure/ratelimit_test.go`, `internal/ai/quota_test.go`.
 

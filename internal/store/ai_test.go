@@ -5,6 +5,8 @@ package store_test
 import (
 	"context"
 	"encoding/json"
+	"fmt"
+	"reflect"
 	"testing"
 	"time"
 
@@ -104,26 +106,104 @@ func TestUpdateAIUsageTokens(t *testing.T) {
 	s := testutil.NewTestDB(t)
 	ctx := context.Background()
 
-	org := s.MustCreateOrg(t, ctx, "AIUsageOrg4")
+	orgID := onOneDatabaseDate(t, s, func(attempt int) uuid.UUID {
+		org := s.MustCreateOrg(t, ctx, fmt.Sprintf("AIUsageOrg4-%d", attempt))
 
-	// IncrementAIUsage creates the row (count=1, tokens=0).
-	_, err := s.IncrementAIUsage(ctx, org.ID, "summarize")
+		// IncrementAIUsage creates the row (count=1, tokens=0).
+		_, err := s.IncrementAIUsage(ctx, org.ID, "summarize")
+		if err != nil {
+			t.Fatalf("IncrementAIUsage: %v", err)
+		}
+
+		// Add token counts.
+		if err := s.UpdateAIUsageTokens(ctx, org.ID, "summarize", 100, 50); err != nil {
+			t.Fatalf("UpdateAIUsageTokens: %v", err)
+		}
+
+		// Add more tokens — should accumulate.
+		if err := s.UpdateAIUsageTokens(ctx, org.ID, "summarize", 200, 150); err != nil {
+			t.Fatalf("UpdateAIUsageTokens (second): %v", err)
+		}
+		return org.ID
+	})
+
+	// No store method reads tokens back, so read the counter row directly.
+	if in, out := aiTokenTotals(t, s, orgID, "summarize"); in != 300 || out != 200 {
+		t.Errorf("tokens = %d in, %d out; want 300 and 200", in, out)
+	}
+}
+
+// onOneDatabaseDate runs run, which writes an org's usage counter for the current
+// date and then updates it, and returns the org run used. The counter row is
+// keyed by CURRENT_DATE, read in each transaction, so a run that crosses the
+// database's midnight leaves its updates matching no row. Such a run is
+// repeated once with a new org.
+func onOneDatabaseDate(t *testing.T, s *testutil.TestDB, run func(attempt int) uuid.UUID) uuid.UUID {
+	t.Helper()
+	for attempt := 0; attempt < 2; attempt++ {
+		before := databaseDate(t, s)
+		orgID := run(attempt)
+		if databaseDate(t, s) == before {
+			return orgID
+		}
+	}
+	t.Fatal("the database date changed during both attempts")
+	return uuid.Nil
+}
+
+// databaseDate returns the database's CURRENT_DATE.
+func databaseDate(t *testing.T, s *testutil.TestDB) string {
+	t.Helper()
+	var d string
+	if err := s.DB().QueryRowContext(context.Background(), "SELECT CURRENT_DATE::text").Scan(&d); err != nil {
+		t.Fatalf("read the database date: %v", err)
+	}
+	return d
+}
+
+// aiTokenTotals reads the token totals of an org's usage counter row for a feature
+// through the superuser connection.
+func aiTokenTotals(t *testing.T, s *testutil.TestDB, orgID uuid.UUID, feature string) (input, output int) {
+	t.Helper()
+	if err := s.DB().QueryRowContext(context.Background(),
+		"SELECT input_tokens, output_tokens FROM ai_usage_counters WHERE org_id = $1 AND feature = $2",
+		orgID, feature).Scan(&input, &output); err != nil {
+		t.Fatalf("read token totals: %v", err)
+	}
+	return input, output
+}
+
+// aiRequestLogRow is the stored part of an AI request log entry that the tests check.
+type aiRequestLogRow struct {
+	Feature, InputHash, Status, ErrorType string
+	CacheHit                              bool
+	InputTokens, OutputTokens             int
+}
+
+// aiRequestLogRows reads an org's AI request log rows, ordered by input hash,
+// through the superuser connection.
+func aiRequestLogRows(t *testing.T, s *testutil.TestDB, orgID uuid.UUID) []aiRequestLogRow {
+	t.Helper()
+	rows, err := s.DB().QueryContext(context.Background(), `
+		SELECT feature, input_hash, status, coalesce(error_type, ''), cache_hit,
+		       coalesce(input_tokens, 0), coalesce(output_tokens, 0)
+		FROM ai_request_log WHERE org_id = $1 ORDER BY input_hash`, orgID)
 	if err != nil {
-		t.Fatalf("IncrementAIUsage: %v", err)
+		t.Fatalf("read AI request log: %v", err)
 	}
-
-	// Add token counts.
-	if err := s.UpdateAIUsageTokens(ctx, org.ID, "summarize", 100, 50); err != nil {
-		t.Fatalf("UpdateAIUsageTokens: %v", err)
+	defer rows.Close() //nolint:errcheck // read-only query in a test
+	var out []aiRequestLogRow
+	for rows.Next() {
+		var r aiRequestLogRow
+		if err := rows.Scan(&r.Feature, &r.InputHash, &r.Status, &r.ErrorType, &r.CacheHit, &r.InputTokens, &r.OutputTokens); err != nil {
+			t.Fatalf("scan AI request log: %v", err)
+		}
+		out = append(out, r)
 	}
-
-	// Add more tokens — should accumulate.
-	if err := s.UpdateAIUsageTokens(ctx, org.ID, "summarize", 200, 150); err != nil {
-		t.Fatalf("UpdateAIUsageTokens (second): %v", err)
+	if err := rows.Err(); err != nil {
+		t.Fatalf("read AI request log: %v", err)
 	}
-
-	// No direct way to read tokens from store methods, but if no error, the update succeeded.
-	// The DB constraint validates non-negative values.
+	return out
 }
 
 func TestGetAIQuotaOverride_NotFound(t *testing.T) {
@@ -446,6 +526,15 @@ func TestInsertAIRequestLog(t *testing.T) {
 	if err != nil {
 		t.Fatalf("InsertAIRequestLog (cache hit): %v", err)
 	}
+
+	want := []aiRequestLogRow{
+		{Feature: "nl_search", InputHash: "abc123", Status: "success", InputTokens: 100, OutputTokens: 50},
+		{Feature: "summarize", InputHash: "def456", Status: "error", ErrorType: "rate_limited"},
+		{Feature: "nl_search", InputHash: "ghi789", Status: "success", CacheHit: true},
+	}
+	if got := aiRequestLogRows(t, s, org.ID); !reflect.DeepEqual(got, want) {
+		t.Errorf("request log = %+v, want %+v", got, want)
+	}
 }
 
 func TestAIUsage_OrgIsolation(t *testing.T) {
@@ -568,16 +657,24 @@ func TestUpdateAIUsageTokens_AppStoreRLS(t *testing.T) {
 	s := testutil.NewTestDB(t)
 	ctx := context.Background()
 
-	org := s.MustCreateOrg(t, ctx, "AITokenRLS")
+	orgID := onOneDatabaseDate(t, s, func(attempt int) uuid.UUID {
+		org := s.MustCreateOrg(t, ctx, fmt.Sprintf("AITokenRLS-%d", attempt))
 
-	// Create usage row first.
-	if _, err := s.IncrementAIUsage(ctx, org.ID, "summarize"); err != nil {
-		t.Fatalf("seed IncrementAIUsage: %v", err)
-	}
+		// Create usage row first.
+		if _, err := s.IncrementAIUsage(ctx, org.ID, "summarize"); err != nil {
+			t.Fatalf("seed IncrementAIUsage: %v", err)
+		}
 
-	// Update tokens via AppStore.
-	if err := s.AppStore.UpdateAIUsageTokens(ctx, org.ID, "summarize", 100, 50); err != nil {
-		t.Fatalf("AppStore.UpdateAIUsageTokens: %v", err)
+		// Update tokens via AppStore.
+		if err := s.AppStore.UpdateAIUsageTokens(ctx, org.ID, "summarize", 100, 50); err != nil {
+			t.Fatalf("AppStore.UpdateAIUsageTokens: %v", err)
+		}
+		return org.ID
+	})
+
+	// Under RLS an update that matches no row is not an error, so read the row back.
+	if in, out := aiTokenTotals(t, s, orgID, "summarize"); in != 100 || out != 50 {
+		t.Errorf("tokens = %d in, %d out; want 100 and 50", in, out)
 	}
 }
 
@@ -691,5 +788,10 @@ func TestInsertAIRequestLog_AppStoreRLS(t *testing.T) {
 	})
 	if err != nil {
 		t.Fatalf("AppStore.InsertAIRequestLog: %v", err)
+	}
+
+	want := []aiRequestLogRow{{Feature: "nl_search", InputHash: "rlshash1", Status: "success", InputTokens: 50, OutputTokens: 25}}
+	if got := aiRequestLogRows(t, s, org.ID); !reflect.DeepEqual(got, want) {
+		t.Errorf("request log = %+v, want %+v", got, want)
 	}
 }

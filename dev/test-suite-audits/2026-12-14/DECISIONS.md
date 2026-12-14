@@ -28,6 +28,8 @@ Items that the orchestrator and Astra could not agree on, proposed test deletion
 
 **What is in force.** Astra's reading, because it is the one that cannot exceed what you wrote: two Codex turns at once, reserved atomically (`CAMPAIGN.md` section 5). D7 was in force for about ten minutes, during which four campaign Codex turns ran at once while three Claude sessions were working. To use fewer turns, one plan may cover two or three small fix units.
 
+**Enforcement (from 08:02 UTC).** The manual reservation did not hold either: Astra's third review found four campaign turns running between 07:36 and 07:41 UTC under it. The orchestrator had the `codex-collab` tool changed so that the tool applies the limit: sessions whose name starts with `cvert-testaudit-` form a group of at most two turns, and `start` and `send` wait for a slot before launching Codex. No session reserves anything by hand. The change was tested with a stub in place of Codex (three launchers under a limit of two, a killed holder, a timed-out wait); no real Codex turn had run through it when it was switched on. If you approve four turns, the change is one command: `codex-collab group set --prefix cvert-testaudit- --max-turns 4`.
+
 **Cost.** Each fix unit needs a plan review and up to three PR review rounds, so two slots limit how many PRs can land overnight.
 
 **Needed from Sam.** Whether a session that is only waiting on its own Codex turn counts toward the eight. If it does not, the limit goes to four turns with the same atomic reservation.
@@ -156,6 +158,15 @@ Evidence: `inventory-internal-alert.md` (finding AN-2), `inventory-cmd-cvert-ops
 
 **Ruling (Sam, 2026-12-14, about 07:10 UTC).** Add them. The web session adds one real-router test per view, each shown failing with the view's `watch` disabled.
 
+### Tenant-isolation tests strengthened in PR #356 (2026-12-14, merged, for Sam's review)
+
+The brief asks that changes on tenant-isolation paths be listed. No production code changed; two tests that could not fail now can.
+
+- `TestWithBypassTx_SetsSessionVar` (`internal/store/store_test.go`) called a bypass method through the superuser pool, which ignores row-level security, so it passed whatever the bypass set. It now also reads an `org_members` row through the application role with no org context, which only `app.bypass_rls` makes visible. Break: `SET LOCAL app.bypass_rls = 'on'` replaced with `SELECT 1` in `store.go:78`; the test fails with "app role through the bypass read member <nil>, want role admin".
+- `TestOrgTx_FailClosed` (`internal/store/org_tx_test.go`) discarded the error of the insert it depends on and never checked that a row existed, so an empty table passed it. It now checks the setup, asserts that the superuser sees the row, keeps the zero-rows assertion for the application role without `app.org_id`, and adds a positive control with `app.org_id` set. Break: the `org_members` policy in migration 000051 changed to `OR true`; the test fails with "expected 0 rows with no app.org_id, got 1".
+
+The same PR adds direct store tests for nine methods that had none (four site-admin lists, the feed fetch log page, CVE version ranges, three login-lockout methods), called through the application role where the method uses the bypass. One of them, `cursor_needs_both_parts`, records that a cursor with a time and no ID is ignored and the first page is returned; that is the current behaviour, written down, not a judgement that it is the right behaviour.
+
 ## Decisions
 
 ### D1. Coordination with other sessions on the host (2026-12-14)
@@ -209,6 +220,14 @@ Evidence: `inventory-internal-alert.md` (finding AN-2), `inventory-cmd-cvert-ops
 **Alternatives.** Report the 20 and change nothing: rejected, a stronger assertion cannot weaken the suite and every test name is kept. Fold table-shaped blocks into `it.each`: rejected by the web session, it renames cases to save lines only.
 
 **Made by the orchestrator alone** at about 07:05 UTC, because both Codex slots of the campaign were in use. It goes to Astra with the consolidated findings.
+
+### D8. Order of the shared-helper work in `internal/testutil` (2026-12-14, decided by the orchestrator, for Sam's review)
+
+**Decision.** The order the `infra` session proposed in `inventory-internal-testutil.md` section 8 is accepted: (1) `SeedCorpus` and `GoldenPatch` without `t.Setenv`, with a strict `TestSeedCorpus`; (2) the corpus template `NewCorpusDB`; (3) one shared SMTP sink per test binary with per-test mailboxes; (4) `NewTestDB` closes its `*sql.DB` handles; (5) file-copy clones, only if an experiment shows a gain; (6) a merge-backed bulk CVE builder with EPSS and timestamp helpers; (7) store-level helpers on `TestDB`; (8) `MockOIDC` options; (9) the package's own container tests.
+
+**The SMTP sink is built.** The first inventory did not propose it, because sharing saves only a few seconds. The `internal/api` inventory changed that: 14 password-reset tests send to whatever listens on the host's port 1025, which is the developer's Mailpit when it runs. That is a test that is not hermetic, so the sink is worth building for correctness, and the `infra` session agreed.
+
+**Not done:** golden patches cached per binary (callers modify the patch they receive, and the measured fetch cost is small), and an option to inject the adapters' rate limiters (a production change; the template pays those waits once per binary).
 
 ### D7. Up to four campaign Codex turns at once, when the owning session waits idle (2026-12-14, withdrawn the same hour)
 

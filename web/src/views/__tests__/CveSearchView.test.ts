@@ -6,6 +6,7 @@ import { mount, flushPromises } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 import type { components } from '@/lib/api/schema'
 import CveSearchView from '@/views/CveSearchView.vue'
+import { makeCVEItem as makeCVE } from '@/__tests__/fixtures'
 
 type CVEItem = components['schemas']['CVEItem']
 
@@ -13,7 +14,7 @@ const mockPush = vi.fn<(...args: unknown[]) => unknown>()
 const mockReplace = vi.fn<(...args: unknown[]) => unknown>()
 let mockRouteQuery: Record<string, string | undefined> = {}
 
-vi.mock('vue-router', () => ({
+vi.mock('vue-router', async () => ({
   useRoute: vi.fn<() => { query: Record<string, string | undefined> }>(() => ({
     query: mockRouteQuery,
   })),
@@ -21,11 +22,7 @@ vi.mock('vue-router', () => ({
     push: mockPush,
     replace: mockReplace,
   })),
-  RouterLink: {
-    name: 'RouterLink',
-    props: ['to'],
-    template: '<a :href="to"><slot /></a>',
-  },
+  RouterLink: (await import('@/__tests__/stubs')).RouterLinkAnchor,
 }))
 
 const mockGET = vi.fn<(...args: unknown[]) => unknown>()
@@ -36,25 +33,6 @@ vi.mock('@/lib/api/client', () => ({
     POST: vi.fn<(...args: unknown[]) => unknown>(),
   },
 }))
-
-function makeCVE(overrides: Partial<CVEItem> = {}): CVEItem {
-  return {
-    cve_id: 'CVE-2024-12345',
-    description_primary: 'Test vulnerability description',
-    cvss_v3_score: 9.8,
-    epss_score: 0.975,
-    severity: 'critical',
-    date_modified: '2024-12-15T10:30:00Z',
-    date_published: '2024-12-01T00:00:00Z',
-    date_first_seen: '2024-12-01T00:00:00Z',
-    cwe_ids: ['CWE-502'],
-    exploit_available: false,
-    in_cisa_kev: false,
-    kev_ransomware_use: false,
-    cvss_score_diverges: false,
-    ...overrides,
-  }
-}
 
 function mockSuccessResponse(items: CVEItem[], nextCursor?: string) {
   mockGET.mockResolvedValue({

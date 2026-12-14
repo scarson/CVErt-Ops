@@ -9,6 +9,7 @@ import {
   PROBLEM_INVALID_CODE,
   PROBLEM_PENDING_SESSION_INVALID,
 } from '@/lib/api/problems'
+import { ok, problem } from '@/__tests__/fixtures'
 import MfaEnrollment from '../MfaEnrollment.vue'
 
 vi.mock('@/lib/api/client', () => ({
@@ -25,18 +26,6 @@ const mockPOST = vi.mocked(client.POST)
 const TOTP_SETUP = {
   qr_code_uri: 'otpauth://totp/CVErt%20Ops:me@example.com?secret=JBSWY3DPEHPK3PXP&issuer=CVErt%20Ops',
   secret: 'JBSWY3DPEHPK3PXP',
-}
-
-function ok(data: unknown) {
-  return { data, error: undefined, response: { status: 200 } as Response } as any
-}
-
-function problem(status: number, type: string | undefined, detail: string) {
-  return {
-    data: undefined,
-    error: { type: type ?? 'about:blank', status, detail },
-    response: { status } as Response,
-  } as any
 }
 
 function mountEnrollment(enrolledMethods: string[] = []) {
@@ -108,13 +97,22 @@ describe('MfaEnrollment', () => {
     it('restarts setup with a new QR code when the enrollment expired', async () => {
       const wrapper = mountEnrollment()
       await startTotp(wrapper)
+      const firstImage = wrapper.find('img[data-testid="totp-qr"]').attributes('src')
       mockPOST.mockResolvedValueOnce(problem(401, PROBLEM_ENROLLMENT_EXPIRED, 'invalid or expired enrollment token'))
-      mockPOST.mockResolvedValueOnce(ok({ ...TOTP_SETUP, secret: 'NEWSECRETNEWSECRET' }))
+      mockPOST.mockResolvedValueOnce(
+        ok({
+          qr_code_uri: TOTP_SETUP.qr_code_uri.replace(TOTP_SETUP.secret, 'NEWSECRETNEWSECRET'),
+          secret: 'NEWSECRETNEWSECRET',
+        }),
+      )
 
       await submitCode(wrapper, '123456')
 
       expect(mockPOST).toHaveBeenLastCalledWith('/auth/mfa/totp/setup')
       expect(wrapper.find('[role="alert"]').text()).toContain('previous QR code no longer works')
+      const replacement = wrapper.find('img[data-testid="totp-qr"]').attributes('src')
+      expect(replacement).toMatch(/^data:image\/svg\+xml,/)
+      expect(replacement).not.toBe(firstImage)
     })
   })
 

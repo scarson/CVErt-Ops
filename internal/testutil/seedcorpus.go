@@ -177,11 +177,11 @@ func fetchNVDGolden(t *testing.T, projectRoot string) []feed.CanonicalPatch {
 	}))
 	t.Cleanup(srv.Close)
 
-	client := &http.Client{
-		Transport: NewURLRewriteTransport("https://services.nvd.nist.gov", srv.URL, http.DefaultTransport),
-	}
+	client := newFixtureClient("https://services.nvd.nist.gov", srv)
 
-	t.Setenv("NVD_API_KEY", "golden-test-dummy-key")
+	// The fetch makes one request, so the NVD limiter, faster with an API key,
+	// never waits. A key in the environment is read but never sent: fixtureTransport
+	// removes it.
 	adapter := nvd.New(client)
 
 	initialCursor, _ := json.Marshal(nvd.Cursor{
@@ -207,9 +207,7 @@ func fetchMITREGolden(t *testing.T, projectRoot string) []feed.CanonicalPatch {
 	}))
 	t.Cleanup(srv.Close)
 
-	client := &http.Client{
-		Transport: NewURLRewriteTransport("https://github.com", srv.URL, http.DefaultTransport),
-	}
+	client := newFixtureClient("https://github.com", srv)
 
 	return fetchAllPatches(t, mitre.New(client), nil)
 }
@@ -228,9 +226,7 @@ func fetchGHSAGolden(t *testing.T, projectRoot string) []feed.CanonicalPatch {
 	}))
 	t.Cleanup(srv.Close)
 
-	client := &http.Client{
-		Transport: NewURLRewriteTransport("https://api.github.com", srv.URL, http.DefaultTransport),
-	}
+	client := newFixtureClient("https://api.github.com", srv)
 
 	return fetchAllPatches(t, ghsa.New(client), nil)
 }
@@ -254,9 +250,7 @@ func fetchOSVGolden(t *testing.T, projectRoot string) []feed.CanonicalPatch {
 	}))
 	t.Cleanup(srv.Close)
 
-	client := &http.Client{
-		Transport: NewURLRewriteTransport("https://osv-vulnerabilities.storage.googleapis.com", srv.URL, http.DefaultTransport),
-	}
+	client := newFixtureClient("https://osv-vulnerabilities.storage.googleapis.com", srv)
 
 	return fetchAllPatches(t, osv.New(client), nil)
 }
@@ -275,9 +269,7 @@ func fetchKEVGolden(t *testing.T, projectRoot string) []feed.CanonicalPatch {
 	}))
 	t.Cleanup(srv.Close)
 
-	client := &http.Client{
-		Transport: NewURLRewriteTransport("https://www.cisa.gov", srv.URL, http.DefaultTransport),
-	}
+	client := newFixtureClient("https://www.cisa.gov", srv)
 
 	return fetchAllPatches(t, kev.New(client), nil)
 }
@@ -332,9 +324,7 @@ func fetchMSRCGolden(t *testing.T, projectRoot string) []feed.CanonicalPatch {
 	}))
 	t.Cleanup(srv.Close)
 
-	client := &http.Client{
-		Transport: NewURLRewriteTransport("https://msrc.microsoft.com", srv.URL, http.DefaultTransport),
-	}
+	client := newFixtureClient("https://msrc.microsoft.com", srv)
 
 	return fetchAllPatches(t, msrc.New(client), nil)
 }
@@ -377,9 +367,7 @@ func fetchRedHatGolden(t *testing.T, projectRoot string) []feed.CanonicalPatch {
 	}))
 	t.Cleanup(srv.Close)
 
-	client := &http.Client{
-		Transport: NewURLRewriteTransport("https://access.redhat.com", srv.URL, http.DefaultTransport),
-	}
+	client := newFixtureClient("https://access.redhat.com", srv)
 
 	return fetchAllPatches(t, redhat.New(client), nil)
 }
@@ -399,9 +387,7 @@ func applyEPSSGolden(t *testing.T, db *TestDB, projectRoot string) int {
 	}))
 	t.Cleanup(srv.Close)
 
-	client := &http.Client{
-		Transport: NewURLRewriteTransport("https://epss.empiricalsecurity.com", srv.URL, http.DefaultTransport),
-	}
+	client := newFixtureClient("https://epss.empiricalsecurity.com", srv)
 
 	adapter := epss.New(client)
 	cursor, err := adapter.Apply(context.Background(), db.DB(), nil)

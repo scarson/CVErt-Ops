@@ -4,6 +4,7 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest'
 import { setActivePinia, createPinia } from 'pinia'
 import { useAuthStore } from '../auth'
+import { makeUser, ok, problem } from '@/__tests__/fixtures'
 import {
   PROBLEM_INVALID_CODE,
   PROBLEM_PENDING_SESSION_INVALID,
@@ -20,27 +21,7 @@ import client from '@/lib/api/client'
 
 const mockClient = vi.mocked(client)
 
-const meData = {
-  user_id: 'u1',
-  email: 'mfa@example.com',
-  display_name: 'MFA User',
-  is_site_admin: false,
-  force_password_reset: false,
-  has_password: true,
-  orgs: [],
-}
-
-function ok(data: unknown) {
-  return { data, error: undefined, response: { status: 200, ok: true } as Response } as any
-}
-
-function problem(status: number, type: string | undefined, detail: string) {
-  return {
-    data: undefined,
-    error: { type: type ?? 'about:blank', status, detail },
-    response: { status, ok: false } as Response,
-  } as any
-}
+const meData = makeUser({ email: 'mfa@example.com', display_name: 'MFA User' })
 
 async function signedInToPendingSteps(pending: string[], methods: string[] = []) {
   mockClient.POST.mockResolvedValueOnce(ok({ user_id: 'u1', pending, methods }))

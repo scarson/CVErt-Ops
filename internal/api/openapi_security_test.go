@@ -42,10 +42,17 @@ type securityFixture struct {
 	siteAdmin string            // access token of a site admin who is in no org
 }
 
+// newSecurityFixture builds a securityFixture over a new, empty test database.
 func newSecurityFixture(t *testing.T) *securityFixture {
 	t.Helper()
+	return newSecurityFixtureOn(t, testutil.NewTestDB(t))
+}
+
+// newSecurityFixtureOn builds a securityFixture over db, which a test passes
+// when it needs data in the database first, such as a clone of the corpus.
+func newSecurityFixtureOn(t *testing.T, db *testutil.TestDB) *securityFixture {
+	t.Helper()
 	ctx := context.Background()
-	db := testutil.NewTestDB(t)
 	const secret = "test-jwt-secret-openapi-security"
 
 	org, err := db.CreateOrg(ctx, "Security Conformance")

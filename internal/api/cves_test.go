@@ -820,8 +820,6 @@ func TestListCVEs_SeverityFilter(t *testing.T) {
 	}
 }
 
-// TestListCVEs_SeverityFilterMatchesStoredCase verifies the filter accepts either
-// case and matches values as feeds store them: NVD and MITRE uppercase, GHSA lowercase.
 // TestListCVEs_EcosystemFilterValidatesName checks a name outside the canonical vocabulary
 // is rejected with the accepted names, and a canonical name is accepted.
 func TestListCVEs_EcosystemFilterValidatesName(t *testing.T) {
@@ -870,6 +868,9 @@ func TestListCVEs_EcosystemFilterValidatesName(t *testing.T) {
 	})
 }
 
+// TestListCVEs_SeverityFilterMatchesStoredCase verifies the filter accepts either
+// case and matches a stored severity in either case: the test seeds both upper- and
+// lower-case severities itself.
 func TestListCVEs_SeverityFilterMatchesStoredCase(t *testing.T) {
 	t.Parallel()
 	db := testutil.NewTestDB(t)
@@ -1747,7 +1748,7 @@ func TestCVEs_KEVFieldsOnSeededCorpus(t *testing.T) {
 // TestListCVEs_DateFilters checks what each form of date_from and date_to
 // selects: a YYYY-MM-DD date covers its whole UTC day in either parameter, and an
 // RFC 3339 timestamp is that instant, included. Values that parse as neither are
-// refused with 400.
+// refused with 422 at the parameter.
 func TestListCVEs_DateFilters(t *testing.T) {
 	t.Parallel()
 	db := testutil.NewTestDB(t)
@@ -1791,8 +1792,15 @@ func TestListCVEs_DateFilters(t *testing.T) {
 	for _, value := range []string{"2026-12-1", "20261201", "2026-12-01T12:00Z", "2026-12-01 12:00:00Z", "2026-12-01T12:00:00"} {
 		for _, param := range []string{"date_from", "date_to"} {
 			query := param + "=" + url.QueryEscape(value)
-			if status, raw := getCVEJSON(t, ts, token, "/api/v1/cves?"+query); status != http.StatusBadRequest {
-				t.Errorf("GET /cves?%s: status %d, want 400: %s", query, status, raw)
+			status, raw := getCVEJSON(t, ts, token, "/api/v1/cves?"+query)
+			var problem struct {
+				Errors []struct {
+					Location string `json:"location"`
+				} `json:"errors"`
+			}
+			_ = json.Unmarshal(raw, &problem)
+			if status != http.StatusUnprocessableEntity || len(problem.Errors) != 1 || problem.Errors[0].Location != "query."+param {
+				t.Errorf("GET /cves?%s: status %d, want 422 with one error at query.%s: %s", query, status, param, raw)
 			}
 		}
 	}

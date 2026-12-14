@@ -12,7 +12,6 @@ import (
 
 	"github.com/danielgtaylor/huma/v2"
 	"github.com/google/uuid"
-	"golang.org/x/time/rate"
 
 	"github.com/scarson/cvert-ops/internal/audit"
 	"github.com/scarson/cvert-ops/internal/feed"
@@ -111,19 +110,26 @@ func (srv *Server) ingestHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Rate limit accounting: consume N-1 additional tokens (middleware already consumed 1).
+	// Rate limit accounting: each patch costs one token. The org rate limit middleware
+	// spent the first before the body was read, and refuses with its own one-token
+	// 429 when the bucket is empty, whatever the batch size; the rest are spent here.
+	// A batch the bucket can never hold is refused outright, since no wait would admit
+	// it. Otherwise a refusal's Retry-After is the wait until the bucket holds a token
+	// for every patch, the first included. The wait reserves nothing: it holds only if
+	// the org's rate is unchanged and nothing else spends from the org's bucket in the
+	// meantime, so two callers given the same wait may not both be admitted.
 	if n := len(req.Patches); n > 1 {
-		ratePerMin := 60
+		limit := orgRateLimitFromPerMinute(60)
 		if resolver, ok := r.Context().Value(ctxTierResolver).(*tier.Resolver); ok {
-			ratePerMin = resolver.ResolveInt(tier.LimitAPIRate)
+			limit = orgRateLimitFor(resolver)
 		}
-		ratePerSec := rate.Limit(float64(ratePerMin) / 60.0)
-		burst := ratePerMin / 6
-		if burst < 1 {
-			burst = 1
+		if n > limit.burst {
+			writeProblemWithErrors(w, http.StatusUnprocessableEntity, "validation failed",
+				&huma.ErrorDetail{Message: fmt.Sprintf("too many patches for this org's rate limit: a request may carry at most %d patches", limit.burst), Location: "body.patches"})
+			return
 		}
-		if !srv.orgRL.AllowN(orgID, ratePerSec, burst, n-1) {
-			writeProblem(w, http.StatusTooManyRequests, "rate limit exceeded")
+		if allowed, wait := srv.orgRL.AllowN(orgID, limit.rate(), limit.burst, n-1, n); !allowed {
+			writeRateLimited(w, wait)
 			return
 		}
 	}

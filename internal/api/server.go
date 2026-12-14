@@ -256,6 +256,7 @@ func (srv *Server) Handler() http.Handler {
 	// X-Requested-By: CVErt-Ops. Bearer-token requests and safe methods are exempt.
 	apiRouter.Use(csrfProtect)
 	apiRouter.Use(noCacheMiddleware)
+	apiRouter.Use(rejectMalformedQuery)
 	apiRouter.Use(rejectAPIKeyQueryParams)
 	api := humachi.New(apiRouter, newHumaConfig())
 	srv.humaAPI = api

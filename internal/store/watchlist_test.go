@@ -22,6 +22,22 @@ func mustCreateWatchlist(t *testing.T, s *testutil.TestDB, ctx context.Context, 
 	return w
 }
 
+// mustAddWatchlistItem adds an item to a live watchlist and returns it. CreateWatchlistItem
+// returns (nil, nil) when the watchlist is not live, so the helper fails the test on a nil
+// item as well as on an error: a caller that read the item would otherwise panic, or pass
+// without the item it meant to add.
+func mustAddWatchlistItem(t *testing.T, s *testutil.TestDB, ctx context.Context, orgID, watchlistID uuid.UUID, p store.CreateWatchlistItemParams) *store.WatchlistItemRow {
+	t.Helper()
+	item, err := s.CreateWatchlistItem(ctx, orgID, watchlistID, p)
+	if err != nil {
+		t.Fatalf("CreateWatchlistItem: %v", err)
+	}
+	if item == nil {
+		t.Fatalf("CreateWatchlistItem added no item: watchlist %s is not live in org %s", watchlistID, orgID)
+	}
+	return item
+}
+
 func TestCreateAndGetWatchlist(t *testing.T) {
 	t.Parallel()
 	s := testutil.NewTestDB(t)
@@ -142,14 +158,11 @@ func TestCreateWatchlistItem_Package(t *testing.T) {
 	org := s.MustCreateOrg(t, ctx, "WLOrg5")
 	w := mustCreateWatchlist(t, s, ctx, org.ID, "PkgList")
 
-	item, err := s.CreateWatchlistItem(ctx, org.ID, w.ID, store.CreateWatchlistItemParams{
+	item := mustAddWatchlistItem(t, s, ctx, org.ID, w.ID, store.CreateWatchlistItemParams{
 		ItemType:    "package",
 		Ecosystem:   strPtr("npm"),
 		PackageName: strPtr("express"),
 	})
-	if err != nil {
-		t.Fatalf("CreateWatchlistItem(package): %v", err)
-	}
 	if item.ItemType != "package" {
 		t.Errorf("ItemType = %q, want package", item.ItemType)
 	}
@@ -174,13 +187,10 @@ func TestCreateWatchlistItem_CPE(t *testing.T) {
 	org := s.MustCreateOrg(t, ctx, "WLOrg6")
 	w := mustCreateWatchlist(t, s, ctx, org.ID, "CPEList")
 
-	item, err := s.CreateWatchlistItem(ctx, org.ID, w.ID, store.CreateWatchlistItemParams{
+	item := mustAddWatchlistItem(t, s, ctx, org.ID, w.ID, store.CreateWatchlistItemParams{
 		ItemType:      "cpe",
 		CpeNormalized: strPtr("cpe:2.3:a:vendor:product:1.0:*:*:*:*:*:*:*"),
 	})
-	if err != nil {
-		t.Fatalf("CreateWatchlistItem(cpe): %v", err)
-	}
 	if item.ItemType != "cpe" {
 		t.Errorf("ItemType = %q, want cpe", item.ItemType)
 	}
@@ -216,14 +226,11 @@ func TestDeleteWatchlistItem(t *testing.T) {
 	org := s.MustCreateOrg(t, ctx, "WLOrg8")
 	w := mustCreateWatchlist(t, s, ctx, org.ID, "ItemDel")
 
-	item, err := s.CreateWatchlistItem(ctx, org.ID, w.ID, store.CreateWatchlistItemParams{
+	item := mustAddWatchlistItem(t, s, ctx, org.ID, w.ID, store.CreateWatchlistItemParams{
 		ItemType:    "package",
 		Ecosystem:   strPtr("pypi"),
 		PackageName: strPtr("requests"),
 	})
-	if err != nil {
-		t.Fatalf("setup: CreateWatchlistItem: %v", err)
-	}
 
 	if _, err := s.DeleteWatchlistItem(ctx, org.ID, w.ID, item.ID); err != nil {
 		t.Fatalf("DeleteWatchlistItem: %v", err)
@@ -536,12 +543,9 @@ func TestCountWatchlistItems_AfterDelete(t *testing.T) {
 	org := s.MustCreateOrg(t, ctx, "WLOrg14")
 	w := mustCreateWatchlist(t, s, ctx, org.ID, "CountAfterDel")
 
-	item, err := s.CreateWatchlistItem(ctx, org.ID, w.ID, store.CreateWatchlistItemParams{
+	item := mustAddWatchlistItem(t, s, ctx, org.ID, w.ID, store.CreateWatchlistItemParams{
 		ItemType: "package", Ecosystem: strPtr("npm"), PackageName: strPtr("foo"),
 	})
-	if err != nil {
-		t.Fatalf("setup: CreateWatchlistItem: %v", err)
-	}
 
 	count1, err := s.CountWatchlistItems(ctx, org.ID, w.ID)
 	if err != nil {
@@ -620,15 +624,12 @@ func TestCreateWatchlistItem_Namespace(t *testing.T) {
 	org := s.MustCreateOrg(t, ctx, "WLOrg17")
 	w := mustCreateWatchlist(t, s, ctx, org.ID, "NsList")
 
-	item, err := s.CreateWatchlistItem(ctx, org.ID, w.ID, store.CreateWatchlistItemParams{
+	item := mustAddWatchlistItem(t, s, ctx, org.ID, w.ID, store.CreateWatchlistItemParams{
 		ItemType:    "package",
 		Ecosystem:   strPtr("maven"),
 		PackageName: strPtr("commons-lang"),
 		Namespace:   strPtr("org.apache"),
 	})
-	if err != nil {
-		t.Fatalf("CreateWatchlistItem(namespace): %v", err)
-	}
 	if !item.Namespace.Valid || item.Namespace.String != "org.apache" {
 		t.Errorf("Namespace = %v, want org.apache", item.Namespace)
 	}

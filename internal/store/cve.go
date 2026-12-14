@@ -176,7 +176,8 @@ func (s *Store) SearchCVEs(ctx context.Context, p SearchParams) ([]generated.CVE
 
 	// CVSS score range.
 	if p.CVSSMin != nil {
-		// Prefer v4 score, fall back to v3. COALESCE so NULLs don't silently drop rows.
+		// Prefer v4 score, fall back to v3. A CVE with neither score compares NULL and
+		// is left out, as the parameter's documentation says.
 		sb = sb.Where("COALESCE(cves.cvss_v4_score, cves.cvss_v3_score) >= ?", *p.CVSSMin)
 	}
 	if p.CVSSMax != nil {

@@ -52,16 +52,16 @@ type patchAlertRuleBody struct {
 }
 
 type alertRuleEntry struct {
-	ID               string          `json:"id"`
+	ID               string          `json:"id" format:"uuid"`
 	Name             string          `json:"name"`
-	Logic            string          `json:"logic"`
+	Logic            string          `json:"logic" enum:"and,or"`
 	Conditions       json.RawMessage `json:"conditions"`
-	WatchlistIDs     []string        `json:"watchlist_ids"`
+	WatchlistIDs     []string        `json:"watchlist_ids" format:"uuid"`
 	HasEPSSCondition bool            `json:"has_epss_condition"`
 	IsEPSSOnly       bool            `json:"is_epss_only"`
-	Status           string          `json:"status"`
-	CreatedAt        string          `json:"created_at"`
-	UpdatedAt        string          `json:"updated_at"`
+	Status           string          `json:"status" enum:"draft,activating,active,error,disabled"`
+	CreatedAt        string          `json:"created_at" format:"date-time"`
+	UpdatedAt        string          `json:"updated_at" format:"date-time"`
 }
 
 type alertRuleCursor struct {
@@ -87,7 +87,7 @@ type dslErrorEntry struct {
 	Index    int    `json:"index"`
 	Field    string `json:"field"`
 	Message  string `json:"message"`
-	Severity string `json:"severity"`
+	Severity string `json:"severity" enum:"error,warning"`
 }
 
 // ── Mapping helpers ───────────────────────────────────────────────────────────
@@ -387,6 +387,10 @@ func (srv *Server) getAlertRuleHandler(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, alertRuleToEntry(*row))
 }
 
+// maxAlertRulePage is the alert rule list's page size: the default and the largest
+// limit a request may ask for.
+const maxAlertRulePage = 20
+
 // isAlertRuleStatus reports whether s is a status an alert rule can have
 // (migrations/000015_create_alert_rules.up.sql, the status CHECK constraint).
 func isAlertRuleStatus(s string) bool {
@@ -406,12 +410,14 @@ func (srv *Server) listAlertRulesHandler(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
-	query, ok := parseStrictQuery(w, r)
+	// rejectMalformedQuery has refused a query string that does not parse, so no pair
+	// is dropped here.
+	query := r.URL.Query()
+
+	limit, ok := parsePageLimit(w, query, maxAlertRulePage)
 	if !ok {
 		return
 	}
-
-	const limit = 20
 	var statusFilter *string
 	var afterTime *time.Time
 	var afterID *uuid.UUID
@@ -428,17 +434,17 @@ func (srv *Server) listAlertRulesHandler(w http.ResponseWriter, r *http.Request)
 	if c := query.Get("cursor"); c != "" {
 		var cur alertRuleCursor
 		if err := decodePageCursor(c, &cur); err != nil {
-			writeProblem(w, http.StatusBadRequest, "invalid cursor")
+			writeProblemTyped(w, http.StatusBadRequest, problemTypeInvalidCursor, "invalid cursor")
 			return
 		}
 		t, err := time.Parse(time.RFC3339Nano, cur.T)
 		if err != nil {
-			writeProblem(w, http.StatusBadRequest, "invalid cursor")
+			writeProblemTyped(w, http.StatusBadRequest, problemTypeInvalidCursor, "invalid cursor")
 			return
 		}
 		id, err := uuid.Parse(cur.ID)
 		if err != nil {
-			writeProblem(w, http.StatusBadRequest, "invalid cursor")
+			writeProblemTyped(w, http.StatusBadRequest, problemTypeInvalidCursor, "invalid cursor")
 			return
 		}
 		afterTime = &t

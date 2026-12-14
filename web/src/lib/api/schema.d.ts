@@ -1890,7 +1890,7 @@ export interface paths {
         get?: never;
         /**
          * Replace the CVE items in a watchlist
-         * @description Makes the watchlist's CVE items exactly the CVE IDs in the request, in one transaction, and returns how many CVE items were added, removed and left unchanged. It replaces every CVE item on the watchlist, including ones added by hand or by another writer. Package and CPE items are not changed. An empty cve_ids array removes every CVE item; a missing or null cve_ids is refused. IDs are validated as for a single cve item and stored in upper case; an ID that appears more than once counts once, and one invalid ID refuses the whole request. Repeating a request converges on the same list, and the counts describe only that request: a second run of the same request reports every item unchanged. Takes at most 10000 IDs within the 1 MiB request limit. Rules bound to the watchlist stay active and are not re-activated: their next evaluation run alerts on an added CVE item that already matches them.
+         * @description Makes the watchlist's CVE items exactly the CVE IDs in the request, in one transaction, and returns how many CVE items were added, removed and left unchanged. It replaces every CVE item on the watchlist, including ones added by hand or by another writer. Package and CPE items are not changed. An empty cve_ids array removes every CVE item; a missing or null cve_ids is refused. IDs are validated as for a single cve item and stored in upper case; an ID that appears more than once counts once, and one invalid ID refuses the whole request. Repeating a request converges on the same list, and the counts describe only that request: a second run of the same request reports every item unchanged. Takes at most 10000 IDs within the 1 MiB request limit. Rules bound to the watchlist stay active and are not re-activated: they consider added CVE items at their next evaluation run, under the ordinary event deduplication and delivery rules, so a CVE that already has an open event for a rule does not fire again.
          */
         put: operations["replace-watchlist-cve-items"];
         post?: never;
@@ -1909,12 +1909,12 @@ export interface paths {
         };
         /**
          * List watchlist items
-         * @description Lists the watchlist's items, 50 to a page, oldest item ID first. Pass next_cursor as cursor for the next page.
+         * @description Lists the watchlist's items, 50 to a page, ordered by item ID ascending. Pass next_cursor as cursor for the next page.
          */
         get: operations["list-watchlist-items"];
         /**
          * Replace all items in a watchlist
-         * @description Makes the watchlist hold exactly the items in the request, in one transaction, and returns how many were added, removed and left unchanged. Repeating a request changes nothing. Takes at most 10000 items within the 1 MiB request limit. Rules bound to the watchlist stay active and are not re-activated: their next evaluation run alerts on an added CVE item that already matches them.
+         * @description Makes the watchlist hold exactly the items in the request, in one transaction, and returns how many were added, removed and left unchanged. Repeating a request changes nothing. Takes at most 10000 items within the 1 MiB request limit. Rules bound to the watchlist stay active and are not re-activated: they consider added CVE items at their next evaluation run, under the ordinary event deduplication and delivery rules, so a CVE that already has an open event for a rule does not fire again.
          */
         put: operations["replace-watchlist-items"];
         /**
@@ -9269,7 +9269,7 @@ export interface operations {
     "list-watchlist-items": {
         parameters: {
             query?: {
-                /** @description List only items of this type. Any other value is refused with 400. */
+                /** @description List only items of this type. Give it at most once: an empty, repeated or unknown value is refused with 400. */
                 item_type?: "package" | "cpe" | "cve";
                 /** @description Pagination cursor */
                 cursor?: string;

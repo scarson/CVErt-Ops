@@ -43,7 +43,7 @@ Two things decide whether a key may call an operation:
 1. The key's scope. Each operation in the OpenAPI document has the extension `x-api-key-scopes`. It lists the key scopes that may call the operation. An empty list means the operation accepts no API key: it is public, only a browser session can call it, or it has its own credential.
 2. The key's effective role. The extension `x-min-role` gives the lowest effective role the operation accepts. An operation with no `x-min-role` and with `security` accepts any caller that security accepts.
 
-An operation with `x-own-credential: true` (such as `POST /auth/refresh`) is authenticated by a dedicated cookie that it documents as a parameter (a refresh token, an MFA pending token or an enrollment token). It has no `x-min-role` and no key scope: it needs that credential, and an API key does not stand in for it.
+An operation with `x-own-credential: true` (such as `POST /auth/refresh`) handles its credentials in a way of its own: the cookies it reads are documented as its own cookie parameters, and what it does without one differs by operation (for example, `POST /auth/logout` succeeds without a refresh cookie). Read the operation's cookie parameters and description. It has no `x-min-role` and no key scope, and an API key does not stand in for the cookies it reads.
 
 On a route that authenticates the key, a key outside its scope gets 403 with problem type `urn:cvert:error:key_scope`, and a key whose effective role is too low gets 403 with no problem type. A public route checks neither.
 
@@ -79,7 +79,7 @@ It can also call the AI routes (`POST /orgs/{org_id}/ai/nl-search` and `POST /or
 
 ### Item forms
 
-Each item has exactly one of three forms. The optional `id` is echoed in the result, unless it is empty, longer than 128 characters, or holds a control character or invalid UTF-8: the result's `id` is then null. Correlate results with items by `index`, the item's position in the request; results come in request order.
+Each item has exactly one of three forms. The optional `id` is echoed in the result, unless it is empty, longer than 128 characters, or holds a control character: the result's `id` is then null. (Invalid UTF-8 anywhere in the body refuses the whole request with 400.) Correlate results with items by `index`, the item's position in the request; results come in request order.
 
 A purl, with the version inside the purl. Send no other component field with it:
 
@@ -125,7 +125,7 @@ Each result has a `status`:
 | `no_advisory_found` | No matching advisory was found in the searched data. | Only that no advisory matched. This is not a statement that the component is safe. It is given only when the item's `data_complete` is true. |
 | `invalid` | The item could not be read. | Nothing about the component. Fix the item; `error` says what is wrong. |
 
-The item reason `distro_lists_fixes_only` comes with `unresolved` even when every advisory found was evaluated and none reports the version affected. The item is a package of a distribution whose feed records issued fixes only (Red Hat, AlmaLinux, Rocky Linux, Alpine, SUSE, openSUSE, Azure Linux, Mageia, TuxCare, openEuler, Red Hat Lightwell, and any distribution not known to record unfixed vulnerabilities). A vulnerability that such a distribution has not fixed has no record, so the check never clears an item of it. The answer still shows that no published fix is missing for the version, and a version below a published fix still answers `affected`.
+The item reason `distro_lists_fixes_only` comes with `unresolved` even when every advisory found was evaluated and none reports the version affected. The item is a package of a distribution whose feed records issued fixes only (Red Hat, AlmaLinux, Rocky Linux, Alpine, SUSE, openSUSE, Azure Linux, Mageia, TuxCare, openEuler, Red Hat Lightwell, and any distribution not known to record unfixed vulnerabilities). A vulnerability that such a distribution has not fixed has no record, so the check never clears an item of it. The answer still shows that no published fix is missing for the version, and a version inside an affected range still answers `affected`.
 
 Other members that qualify the answer:
 
@@ -140,7 +140,7 @@ Other members that qualify the answer:
 - At most 500 items per request, within the 1 MiB request body limit.
 - One request reads at most 200,000 candidate rows and 134,217,728 bytes (128 MiB) of row data. A request over either limit is refused with 422 and problem type `urn:cvert:error:candidate_limit_exceeded`. Split the items over several requests.
 - One item reads at most 50,000 candidate rows. An item over that limit is answered with status `cannot_evaluate` and reason `too_many_candidates`.
-- An advisory with more than 1,000 ranges for one item is not evaluated: it is listed with verdict `cannot_evaluate` and reason `too_many_ranges`. The item is still `affected` when another advisory affects the version. Otherwise the item is `cannot_evaluate` with reason `too_many_ranges`, unless a failure about the item's version (such as `invalid_version` or `unknown_version_scheme`) gives its reason first.
+- An advisory with more than 1,000 ranges for one item is not evaluated: it gets verdict `cannot_evaluate` and reason `too_many_ranges`, which `counts` and the item's status include. It is listed only within the listing limit, so 100 higher-ranked advisories can leave it out of `advisories`. The item is still `affected` when another advisory affects the version. Otherwise the item is `cannot_evaluate`: with reason `too_many_ranges`, unless a failure about the item's version comes first. Such a failure gives the item its own reason (such as `invalid_version` or `unknown_version_scheme`), or, when an advisory carries it, leaves the item's `reason` null and sets it on that advisory.
 - At most 100 advisories are listed per item, and at most 20 matched ranges per advisory.
 - A package `name` can have at most 512 characters.
 
@@ -150,7 +150,7 @@ Other members that qualify the answer:
 - 503 with problem type `urn:cvert:error:check_time_limit` and no `Retry-After`: the check did not finish within its time limit (at most 30 seconds), or the request was cancelled, and nothing was answered. Split the items over several requests. Do not send the same request again unchanged: it can run past the limit again.
 - 422 with problem type `urn:cvert:error:candidate_limit_exceeded`: split the items over several requests.
 
-A request of one item that still gets `check_time_limit` or `candidate_limit_exceeded` cannot be answered by this server. Stop sending that item, and report it to the operator with the request ID.
+A request of one item that still gets `check_time_limit` or `candidate_limit_exceeded` leaves that item unanswered in this run. Stop sending that item, and report it to the operator with the request ID. A `check_time_limit` can come from a temporary database delay or a cancelled request, so a later run can answer the item.
 
 A failed check answers nothing partial.
 
@@ -264,7 +264,7 @@ Problem types an agent can meet on the operations of section 2:
 | `urn:cvert:error:watchlist_item_exists` | 409 | An identical item is already on the watchlist. | Treat the item as present. |
 | `urn:cvert:error:candidate_limit_exceeded` | 422 | The check reads more candidate rows or bytes than one request may. | Split the items over several requests. A single item that still fails: stop and report it. |
 | `urn:cvert:error:check_busy` | 503 | Every check slot is in use. The body was read, but no candidate rows were. | Wait the `Retry-After` seconds and send the same request. |
-| `urn:cvert:error:check_time_limit` | 503 | The check did not finish within its time limit, or the request was cancelled. Nothing was answered. | Split the items. Do not send the same request unchanged. A single item that still fails: stop and report it. |
+| `urn:cvert:error:check_time_limit` | 503 | The check did not finish within its time limit, or the request was cancelled. Nothing was answered. | Split the items. Do not send the same request unchanged. A single item that still fails is unanswered in this run: stop and report it. |
 | `urn:cvert:error:dry_run_busy` | 503 | Every dry-run slot of the server is in use. | Wait the `Retry-After` seconds and send the same request. |
 | `urn:cvert:error:dry_run_time_limit` | 503 | A dry-run query ran past its time limit. | Narrow the rule or the look-back before sending again. |
 
@@ -283,7 +283,7 @@ Errors with no problem type:
 
 A 503 is not one thing. Only `check_busy` and `dry_run_busy` are worth sending again unchanged, after `Retry-After`. Do not retry every 503.
 
-The OpenAPI document declares, for the operations of section 2, each error status the application answers for the operation, with the problem types it carries and the `Retry-After` header where it applies. Each of those operations also keeps a `default` response for failures that are not declared, such as 500.
+In the OpenAPI document, the eighteen agent operations of section 2 (all but the public guide and the OpenAPI document) declare their expected error responses, with the problem types each carries and the `Retry-After` header where it applies. Each keeps a `default` response for other failures, such as 500.
 
 ### Rate limiting
 

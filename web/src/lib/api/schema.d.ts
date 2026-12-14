@@ -7842,7 +7842,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["ErrorModel"];
                 };
             };
-            /** @description Service unavailable, two kinds. Problem type urn:cvert:error:check_busy, with Retry-After: every version check slot of the server is in use; the body was read and parsed, but no candidate rows were read; wait the Retry-After seconds and send the same request. Problem type urn:cvert:error:check_time_limit, with no Retry-After: the check did not finish within its time limit, or the request was cancelled, and nothing was answered; split the items over several requests rather than sending the same request again. A request of one item that still runs past the limit cannot be answered by this server: stop sending that item and report it. */
+            /** @description Service unavailable, two kinds. Problem type urn:cvert:error:check_busy, with Retry-After: every version check slot of the server is in use; the body was read and parsed, but no candidate rows were read; wait the Retry-After seconds and send the same request. Problem type urn:cvert:error:check_time_limit, with no Retry-After: the check did not finish within its time limit, or the request was cancelled, and nothing was answered; split the items over several requests rather than sending the same request again. A request of one item that still runs past the limit leaves that item unanswered in this run (a temporary database delay or a cancellation can cause it): stop sending that item and report it. */
             503: {
                 headers: {
                     /** @description Seconds to wait before sending the request again. */

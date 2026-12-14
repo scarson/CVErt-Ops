@@ -110,7 +110,7 @@ var operationErrorResponses = map[string][]errorResponse{
 			"but no candidate rows were read; wait the Retry-After seconds and send the same request. " +
 			"Problem type urn:cvert:error:check_time_limit, with no Retry-After: the check did not finish within its time limit, or the request was " +
 			"cancelled, and nothing was answered; split the items over several requests rather than sending the same request again. A request of " +
-			"one item that still runs past the limit cannot be answered by this server: stop sending that item and report it.", true},
+			"one item that still runs past the limit leaves that item unanswered in this run (a temporary database delay or a cancellation can cause it): stop sending that item and report it.", true},
 	},
 	"list-alert-events": {
 		{http.StatusBadRequest, errMalformedQuery + errPathID + " So is an invalid filter, order, expand or limit (at most 1000, and at most 100 with expand=rule), " +

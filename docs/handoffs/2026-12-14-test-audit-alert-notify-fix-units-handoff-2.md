@@ -10,9 +10,9 @@ The session "Test audit: alert, notify, workers, small packages" (`ta-alert-noti
 
 - **Worktree:** `C:\Users\Sam\Code\CVErt-Ops\.claude\worktrees\test-audit-alert-notify-17051d`, on branch `claude/test-audit-alert-notify-handoff-2`, which carries this file.
 - **Dev:** `origin/dev` tip was `cdf72f17`.
-- **Open PR:** #408 (`claude/test-audit-notify-send-asserts`, findings AN-22 and AN-27) was open. Its CI and an Astra review were running.
+- **Open PR:** #408 (`claude/test-audit-notify-send-asserts`, findings AN-22 and AN-27) was open at head `2c47a7e4`. Astra had approved it in round 2, and CI on that head was running.
 - **Cap plan:** branch `claude/test-audit-alert-cap` was on origin at `6b165405`, plan only.
-- **Codex collaborator:** `codex-collab` session `cvert-testaudit-alert-notify` was at 22 turns, and turn 22 (the #408 review) was running. The next brief is `alert-notify-msg-023.md`.
+- **Codex collaborator:** `codex-collab` session `cvert-testaudit-alert-notify` was at 23 turns, none running. The next brief is `alert-notify-msg-024.md`.
 - **Fan-out session:** it started its eighth task at about 10:09 UTC. That task changes `internal/notify` production code (worker and dispatcher).
 
 ## What shipped (all merged to dev)
@@ -48,7 +48,7 @@ Each PR body holds the runner logs, the case diff, the breaks and the Astra verd
 
   AN-9 needed nothing: #345 had already put both `kev_fields_test.go` loops in subtests.
 
-  What to do: if #408 has merged, nothing remains for it. If it is still open, wait for CI and Astra, record the review in the body, and send the ready line. If it was closed unmerged, read why, and check that dev lacks the change before redoing anything.
+  What to do: if #408 has merged, nothing remains for it. If it is still open, Astra has approved it (turns 22 and 23, recorded in the body), so wait for CI on its head and send the ready line. If it was closed unmerged, read why, and check that dev lacks the change before redoing anything.
 
 ## Queue
 
@@ -129,20 +129,20 @@ Each PR body holds the runner logs, the case diff, the breaks and the Astra verd
    What to check, and what it looked like when observed:
    repo    C:\Users\Sam\Code\CVErt-Ops\.claude\worktrees\test-audit-alert-notify-17051d  (github.com/scarson/CVErt-Ops)  branch claude/test-audit-alert-notify-handoff-2
    branch  origin/dev  tip cdf72f17
-   PR      #408 scarson/CVErt-Ops (AN-22, AN-27; claude/test-audit-notify-send-asserts) — open, CI and Astra review running
+   PR      #408 scarson/CVErt-Ops (AN-22, AN-27; claude/test-audit-notify-send-asserts) — open at 2c47a7e4, Astra approved, CI running
    PRs     #345 to #403 of this session — all merged (table in the handoff)
    branch  origin/claude/test-audit-alert-cap  6b165405 — the reviewed cap plan, no code
-   codex   codex-collab session cvert-testaudit-alert-notify — 22 turns, turn 22 running; next brief msg-023
+   codex   codex-collab session cvert-testaudit-alert-notify — 23 turns, none running; next brief msg-024
    fan-out the fan-out-per-event PR — not merged; its eighth task started about 10:09 UTC
 
 1. Read docs/handoffs/2026-12-14-test-audit-alert-notify-fix-units-handoff-2.md
    (on dev once its PR merges), then the live CAMPAIGN.md and DECISIONS.md in
    C:\Users\Sam\Code\CVErt-Ops\.claude\worktrees\beautiful-cannon-c521e3\dev\test-suite-audits\2026-12-14\.
 
-2. #408: if merged, nothing to do. If open, finish it: Astra's verdict in the
-   body, CI green on its head, a ready line to the orchestrator
-   (SendMessage to local_90f959ae-a6bb-4054-ad4f-7a34a90d6e52). If closed
-   unmerged, read why and confirm the change is absent from dev first.
+2. #408: if merged, nothing to do. If open, Astra has approved it and its body
+   records the review: wait for CI green on its head, then send a ready line
+   to the orchestrator (SendMessage to local_90f959ae-a6bb-4054-ad4f-7a34a90d6e52).
+   If closed unmerged, read why and confirm the change is absent from dev first.
 
 3. The cap change (U-alert-cap): only after the fan-out PR is on dev and the
    orchestrator says so. Execute dev/plans/2026-12-14-test-audit-alert-candidate-cap.md

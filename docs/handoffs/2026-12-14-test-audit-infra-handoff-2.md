@@ -187,7 +187,7 @@ Process as usual: plan, Astra review, PR. The lint-rule assessment for `slog.Set
    What to check, and what it looked like when observed:
    repo   C:\Users\Sam\Code\CVErt-Ops\.claude\worktrees\test-audit-infra-e3d524
           (clone github.com/scarson/CVErt-Ops)  branch claude/test-audit-reroute-flake
-          cut from origin/dev c11efe56; one handoff commit on top, pushed;
+          cut from origin/dev c11efe56; handoff commits only on top, pushed;
           untracked internal/testutil/reroute/zz_repro_test.go
    PRs    none open from this session; #418 #420 #423 #427 #438 #440 #446 #447
           #453 #457 all merged (merge SHAs in the handoff doc)

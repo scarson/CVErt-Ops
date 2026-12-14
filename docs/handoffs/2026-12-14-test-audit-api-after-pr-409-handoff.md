@@ -64,7 +64,7 @@ PR #409 (https://github.com/scarson/CVErt-Ops/pull/409) is not a campaign PR. It
 | API-U6b | `server_test.go` | #409 |
 | Google fake removal | `oauth_google_test.go` | free |
 | Google fake removal | `provider_sign_in_test.go` | #409 (and #409 changes `oauth_google.go`, which the tests exercise) |
-| OIDC shared-key candidate | `oauth_oidc_test.go`, `disabled_account_test.go`, `provider_sign_in_test.go` | #409 |
+| OIDC shared keys (same PR as the Google fake removal) | `oauth_oidc_test.go`, `disabled_account_test.go`, `provider_sign_in_test.go` | #409 |
 | SD-14 | `scim_roles_test.go` | free; held by sequencing with the `store-data` session, not by a PR |
 | (all) | `testserver_test.go`, the shared test-server helpers | #409 |
 
@@ -83,17 +83,21 @@ PR #409 (https://github.com/scarson/CVErt-Ops/pull/409) is not a campaign PR. It
      - take the before-run there.
    - Tasks 2.4 (poll `db.GetOrgAPIKey` for `last_used_at` in `TestRequireAuthenticated_APIKey_Valid`) and 2.5 (`t.Cleanup(aw.Flush)` in the SCIM audit fixture) came from the orchestrator. `scim_audit_test.go` is not on #409's list, but the orchestrator decided Task 2.5 stays in API-U6f.
 2. **API-U6b**, plan Phase 3: `smoke_test.go`, `server_test.go`. Pickable after #409 and then API-U6f's PR have merged.
-3. **Google fake removal**, the rest of API-U7 (Discoveries of the U7 plan). No plan exists yet: write a short one and have Astra review it.
+3. **The identity mocks share a key: one PR**, holding the Google fake removal and the generic OIDC shared keys (item 4). The orchestrator decided after #434 merged that both go in this one PR, because they are the same change in the same held files. No plan exists yet: write a short one and have Astra review it.
+
+   The Google fake removal, the rest of API-U7 (Discoveries of the U7 plan):
    - Delete `googleMockServer`, `newGoogleMockServer` and the `newGoogleTestServer` wrapper in `oauth_google_test.go`.
    - Move `newGoogleSignIn` (`provider_sign_in_test.go`) to `testutil.NewMockGoogle` and `newGoogleTestServerAt`. #409 changes `provider_sign_in_test.go` and `oauth_google.go`, so re-read `newGoogleSignIn` after the merge.
    - The saving is the 6 remaining Google key generations of the provider subtests.
    - Break idea: a tampered nonce, as in U7.
-4. **Candidate, not assigned: shared keys for the generic OIDC mocks.** 14 calls build an independent RSA key each:
+4. **Shared keys for the generic OIDC mocks**, assigned by the orchestrator to the same PR as item 3. 14 calls build an independent RSA key each:
    - `oauth_oidc_test.go`: 12 `testutil.NewMockOIDC(t)` calls;
    - `disabled_account_test.go:367`;
    - `provider_sign_in_test.go:95`.
 
-   `testutil.WithSharedKey` would share one. All three files are on #409's list. Any test that needs distinct keys across issuers must keep its own key. Ask the orchestrator whether to plan it.
+   `testutil.WithSharedKey` would share one. All three files are on #409's list. The orchestrator's two conditions for the plan:
+   - A test that depends on two mocks having different keys keeps independent keys, and the plan names each such test. An example is a token signed by another issuer being refused.
+   - The claim is structural (14 fewer key generations per run). A timing pair is reported but not relied on, as in #430.
 5. **SD-14**, only when the orchestrator sequences it with the `store-data` session: move the seven `TestRoleRecompute_*` tests and `setupSCIMGroupWithMapping` from `scim_roles_test.go` to `internal/store`.
 
 **Seams with #409.**
@@ -104,8 +108,8 @@ PR #409 (https://github.com/scarson/CVErt-Ops/pull/409) is not a campaign PR. It
 
 - **PR #409's list:** `CAMPAIGN.md` section 3.
 - **The fan-out-per-event work** (branch `claude/alert-fanout-on-event`): `alert_events_test.go`, `alert_events_feed_test.go`, `alert_events_expand_test.go`. Still held in `CAMPAIGN.md` at 11:31 UTC.
-- **Released by #419's merge:** `openapi_security_test.go`, `openapi_test.go`, `key_scope_inventory_test.go`. #409 still holds them.
-- **Agent-access claims:** `openapi_spec.go`, `openapi.json`, `internal/ai/sanitize.go`. Ask the orchestrator whether they lapsed with #419.
+- **Released by #419's merge** (`b9583238`): `openapi_security_test.go`, `openapi_test.go`, `key_scope_inventory_test.go`. #409 still holds them.
+- **Agent-access claims, released** (orchestrator, after #434 merged): `internal/ai/sanitize.go` was part of PR #382, and `openapi_spec.go` of the agent-guide PR #386; both merged. `openapi.json` is not claimed, but any API change regenerates it, so ask the orchestrator before a unit touches it. That session's next slice adds four MCP tools under `internal/mcpserver` and extends `mcp_test.go`, `mcp_transport_test.go` and `mcp_http_test.go`. It sends its file list when its PR opens.
 
 ## Operational guardrails from this session
 
@@ -146,8 +150,8 @@ PR #409 (https://github.com/scarson/CVErt-Ops/pull/409) is not a campaign PR. It
 1. Wait for the orchestrator's one-line message that #409 has merged. Read queued orchestrator messages first: its instructions win.
 2. API-U6f (plan Phase 2), after #409 merges.
 3. API-U6b (plan Phase 3), after API-U6f merges.
-4. The Google fake removal (write the plan first).
-5. If the orchestrator assigns them: the generic OIDC shared-key candidate, then SD-14.
+4. One PR, the identity mocks share a key: the Google fake removal and the generic OIDC shared keys (write the plan first).
+5. SD-14, if the orchestrator sequences it.
 
 ## Adversarial review of this handoff
 
@@ -205,14 +209,16 @@ PR #409 (https://github.com/scarson/CVErt-Ops/pull/409) is not a campaign PR. It
    What to check, and what it looked like when observed:
    repo   C:\Users\Sam\Code\CVErt-Ops\.claude\worktrees\test-audit-api-29b61f  (clone https://github.com/scarson/CVErt-Ops)  branch claude/test-audit-api-handoff-2, cut from origin/dev d2e21550; handoff commits on top  — pushed, PR to dev opened by this session
    repo   origin/dev  tip cac4bbbe  — PR #419 had merged
-   PR     #409 in scarson/CVErt-Ops  — open, head b01f2dad, updated 11:02 UTC; holds every remaining unit's files
-   PR     #419 in scarson/CVErt-Ops  — merged
+   PR     #409 in scarson/CVErt-Ops  — open, head b01f2dad, all eleven checks green at 11:35 UTC (orchestrator); holds every remaining unit's files
+   PR     #419 in scarson/CVErt-Ops  — merged as b9583238
+   PR     #434 in scarson/CVErt-Ops  — merged as d5c25cf9 (the first version of this handoff)
+   PR     #437 in scarson/CVErt-Ops  — the stable subtest name in list_contract_test.go plus this handoff update; open, awaiting CI and the orchestrator's merge
    PR     #426, #430 in scarson/CVErt-Ops  — merged as a2b038bb, d2e21550
    PR     #108 in scarson/CVErt-Ops  — open (old docs, not campaign work)
    branches  claude/test-audit-api-groups-adoption, claude/test-audit-api-u7-mock-google  — merged, still present
    worktrees  none under C:/w/
    codex   group cvert-testaudit- in codex-collab  — 0 running, 0 waiting; last brief api-msg-024
-   messages  orchestrator local_90f959ae-a6bb-4054-ad4f-7a34a90d6e52  — UNVERIFIED for anything sent after 11:34 UTC; it had said it will send one line when #409 merges; open questions to it: the OIDC shared-key candidate, the agent-access claims
+   messages  orchestrator local_90f959ae-a6bb-4054-ad4f-7a34a90d6e52  — UNVERIFIED for anything sent after 11:34 UTC; it had said it will send one line when #409 merges; no questions to it were open
 
 1. You are the session that owns the `api` area of the CVErt-Ops test-suite
    audit (Sam's campaign, run by the orchestrator above). Read, in order:
@@ -229,7 +235,9 @@ PR #409 (https://github.com/scarson/CVErt-Ops/pull/409) is not a campaign PR. It
    handoff's "Which PR holds which file" table lists each unit's files).
    API-U6f (plan Phase 2, SCIM audit Task 2.5 included; recount the selection
    on the new base, recheck the named tests after #409's edits), then API-U6b (Phase
-   3), then the Google fake removal (write and Astra-review a short plan
-   first). One PR at a time; each gets the per-PR checks in the handoff's
+   3), then one PR in which the identity mocks share a key: the Google fake
+   removal and the 14 generic OIDC mock calls on a shared key, keeping
+   independent keys for any test that needs them (write and Astra-review a
+   short plan first). One PR at a time; each gets the per-PR checks in the handoff's
    guardrails and a READY line to the orchestrator before the next.
 ```

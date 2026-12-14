@@ -5,14 +5,10 @@ import { describe, it, expect, beforeEach, vi } from 'vitest'
 import { mount } from '@vue/test-utils'
 import NotFoundView from '@/views/NotFoundView.vue'
 
-vi.mock('vue-router', () => ({
+vi.mock('vue-router', async () => ({
   useRoute: vi.fn<() => unknown>(() => ({ path: '/nonexistent' })),
   useRouter: vi.fn<() => unknown>(() => ({ push: vi.fn<(...args: unknown[]) => unknown>() })),
-  RouterLink: {
-    name: 'RouterLink',
-    props: ['to'],
-    template: '<a :href="to"><slot /></a>',
-  },
+  RouterLink: (await import('@/__tests__/stubs')).RouterLinkAnchor,
 }))
 
 async function mountNotFound() {

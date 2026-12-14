@@ -28,6 +28,23 @@ func TestWithBypassTx_SetsSessionVar(t *testing.T) {
 	if err != nil {
 		t.Fatalf("HasPendingOrRunningJob via Store (bypass): %v", err)
 	}
+
+	// The superuser pool ignores RLS, so the call above passes whatever the
+	// bypass sets. The application role sees an org_members row with no org
+	// context only through the bypass: GetOrgMemberRoleAndStatus reads it in
+	// withBypassTx and returns nil when RLS hides the row.
+	org := s.MustCreateOrg(t, ctx, "BypassOrg")
+	user := s.MustCreateUser(t, ctx, "bypass-user@example.com", "Bypass User", "", 0)
+	if err := s.CreateOrgMember(ctx, org.ID, user.ID, "admin"); err != nil {
+		t.Fatalf("setup: CreateOrgMember: %v", err)
+	}
+	member, err := s.AppStore.GetOrgMemberRoleAndStatus(ctx, org.ID, user.ID)
+	if err != nil {
+		t.Fatalf("AppStore.GetOrgMemberRoleAndStatus: %v", err)
+	}
+	if member == nil || member.Role != "admin" {
+		t.Errorf("app role through the bypass read member %+v, want role admin", member)
+	}
 }
 
 // ── withOrgRawTx / withOrgTx ──────────────────────────────────────────────────

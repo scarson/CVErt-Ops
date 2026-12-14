@@ -7,6 +7,15 @@ import RecoveryCodesDisplay from '../RecoveryCodesDisplay.vue'
 
 const CODES = ['abcde-12345', 'fghij-67890']
 
+// The globals these tests replace, as they were before the first test.
+const replaced = (
+  [
+    [navigator, 'clipboard'],
+    [URL, 'createObjectURL'],
+    [URL, 'revokeObjectURL'],
+  ] as [object, string][]
+).map(([target, key]) => [target, key, Object.getOwnPropertyDescriptor(target, key)] as const)
+
 describe('RecoveryCodesDisplay', () => {
   const writeText = vi.fn<(text: string) => Promise<void>>()
 
@@ -17,6 +26,10 @@ describe('RecoveryCodesDisplay', () => {
 
   afterEach(() => {
     vi.restoreAllMocks()
+    for (const [target, key, descriptor] of replaced) {
+      if (descriptor) Object.defineProperty(target, key, descriptor)
+      else Reflect.deleteProperty(target, key)
+    }
   })
 
   it('lists every code', () => {

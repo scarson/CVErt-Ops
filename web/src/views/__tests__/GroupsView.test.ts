@@ -6,17 +6,15 @@ import { mount, flushPromises, VueWrapper } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 import { useAuthStore } from '@/stores/auth'
 import GroupsView from '@/views/GroupsView.vue'
+import { bodyText, cleanupPortals, findTestId } from '@/__tests__/dom'
+import { makeGroup, makeOrg, makeUser } from '@/__tests__/fixtures'
 
 const mockPush = vi.fn<(...args: unknown[]) => unknown>()
 
-vi.mock('vue-router', () => ({
+vi.mock('vue-router', async () => ({
   useRoute: vi.fn<() => { params: Record<string, never> }>(() => ({ params: {} })),
   useRouter: vi.fn<() => { push: typeof mockPush }>(() => ({ push: mockPush })),
-  RouterLink: {
-    name: 'RouterLink',
-    props: ['to'],
-    template: '<a :href="to"><slot /></a>',
-  },
+  RouterLink: (await import('@/__tests__/stubs')).RouterLinkAnchor,
 }))
 
 const mockGET = vi.fn<(...args: unknown[]) => unknown>()
@@ -33,16 +31,6 @@ vi.mock('@/lib/api/client', () => ({
 
 const TEST_ORG_ID = '00000000-0000-0000-0000-000000000001'
 const TEST_USER_ID = '00000000-0000-0000-0000-000000000099'
-
-function makeGroup(overrides: Record<string, unknown> = {}) {
-  return {
-    id: 'grp-001',
-    name: 'Engineering',
-    description: 'Dev team',
-    created_at: '2025-01-01T00:00:00Z',
-    ...overrides,
-  }
-}
 
 function mockGroupsSuccess(groups = [makeGroup()]) {
   mockGET.mockResolvedValueOnce({
@@ -65,24 +53,15 @@ function mockDeleteSuccess() {
   })
 }
 
-// Dialog/AlertDialog content renders via portal to document.body.
-function findTestId(id: string): HTMLElement | null {
-  return document.querySelector(`[data-testid="${id}"]`)
-}
-
-function bodyText(): string {
-  return document.body.textContent ?? ''
-}
-
 function setupAuthStore(role: string) {
   const auth = useAuthStore()
   auth.activeOrgId = TEST_ORG_ID
-  auth.user = {
+  auth.user = makeUser({
     user_id: TEST_USER_ID,
     email: 'me@example.com',
     display_name: 'Current User',
-    orgs: [{ org_id: TEST_ORG_ID, name: 'Test Org', role }],
-  } as any
+    orgs: [makeOrg({ org_id: TEST_ORG_ID, name: 'Test Org', role })],
+  })
   return auth
 }
 
@@ -93,13 +72,6 @@ async function mountView() {
     attachTo: document.body,
   })
   return wrapper
-}
-
-// Clean up portaled DOM elements (reka-ui Select, AlertDialog, Dialog)
-function cleanupPortals() {
-  document
-    .querySelectorAll('[data-reka-portal], [data-radix-popper-content-wrapper]')
-    .forEach((el) => el.remove())
 }
 
 describe('GroupsView', () => {

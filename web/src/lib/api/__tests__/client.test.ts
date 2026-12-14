@@ -3,6 +3,7 @@
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import type { MergedOptions } from 'openapi-fetch'
+import { makeWatchlist } from '@/__tests__/fixtures'
 
 // Helper to build the MiddlewareCallbackParams shape that openapi-fetch expects.
 function middlewareParams(request: Request) {
@@ -333,7 +334,7 @@ describe('retry of a request with a body after a token refresh', () => {
 
   it('resends a POST with the same body', async () => {
     const { default: client } = await import('../client')
-    const created = { id: watchlistID, name: 'Edge', description: null, group_id: null }
+    const created = makeWatchlist({ id: watchlistID, name: 'Edge', description: undefined, item_count: 0 })
     const server = expiredTokenServer(
       () => new Response(JSON.stringify(created), { status: 201, headers: { 'Content-Type': 'application/json' } }),
     )
@@ -362,7 +363,7 @@ describe('retry of a request with a body after a token refresh', () => {
   it('resends a PATCH with the same body', async () => {
     const { default: client } = await import('../client')
     const server = expiredTokenServer(
-      () => new Response(JSON.stringify({ id: watchlistID }), { status: 200, headers: { 'Content-Type': 'application/json' } }),
+      () => new Response(JSON.stringify(makeWatchlist({ id: watchlistID, name: 'Renamed' })), { status: 200, headers: { 'Content-Type': 'application/json' } }),
     )
     const body = { name: 'Renamed' }
 
@@ -778,18 +779,14 @@ describe('org-access middleware', () => {
   })
 
   it('reports nothing for other 403 problems or routes outside an org', async () => {
-    const { orgAccessMiddleware, setOrgAccessHandler } = await import('../client')
+    const { setOrgAccessHandler } = await import('../client')
     const handler = vi.fn<(orgId: string, suspended: boolean) => void>()
     setOrgAccessHandler(handler)
 
-    await orgAccessMiddleware.onResponse!({
-      ...middlewareParams(new Request(`http://localhost/api/v1/orgs/${orgID}/watchlists`)),
-      response: problemResponse(403, 'urn:cvert:error:tier-limit'),
-    })
-    await orgAccessMiddleware.onResponse!({
-      ...middlewareParams(new Request('http://localhost/api/v1/cves')),
-      response: new Response('{}', { status: 200 }),
-    })
+    const finishOrg = await startRequest('tier-403', `http://localhost/api/v1/orgs/${orgID}/watchlists`)
+    await finishOrg(problemResponse(403, 'urn:cvert:error:tier-limit'))
+    const finishOutside = await startRequest('outside-org', 'http://localhost/api/v1/cves')
+    await finishOutside(new Response('{}', { status: 200 }))
 
     expect(handler).not.toHaveBeenCalled()
   })

@@ -5,6 +5,7 @@ package check
 import (
 	"context"
 	"errors"
+	"fmt"
 	"reflect"
 	"testing"
 
@@ -455,9 +456,12 @@ func TestCPEProductKey(t *testing.T) {
 		{"cpe:2.3:a:vendor", ""},
 		{"", ""},
 	}
-	for _, tt := range tests {
-		if got := CPEProductKey(tt.in); got != tt.want {
-			t.Errorf("CPEProductKey(%q) = %q, want %q", tt.in, got, tt.want)
-		}
+	for i, tt := range tests {
+		t.Run(fmt.Sprintf("%02d", i), func(t *testing.T) {
+			t.Parallel()
+			if got := CPEProductKey(tt.in); got != tt.want {
+				t.Errorf("CPEProductKey(%q) = %q, want %q", tt.in, got, tt.want)
+			}
+		})
 	}
 }

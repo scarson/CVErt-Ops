@@ -1,5 +1,5 @@
 // ABOUTME: HTTP handlers for watchlist and watchlist item management.
-// ABOUTME: Supports package (ecosystem+name), CPE and CVE item types, added singly or replaced as a whole list.
+// ABOUTME: Supports package (ecosystem+name), CPE and CVE item types, added singly, replaced as a whole list, or CVE items replaced alone.
 package api
 
 import (
@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"net/http"
 	"strings"
 	"time"
@@ -15,7 +16,6 @@ import (
 	"github.com/danielgtaylor/huma/v2"
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/scarson/cvert-ops/internal/audit"
 	"github.com/scarson/cvert-ops/internal/ecosystem"
@@ -27,6 +27,10 @@ import (
 // about 50 bytes of JSON, so a list at this cap is about 500 KB and fits the 1 MiB request
 // limit. A list of long package or CPE items reaches the request limit first.
 const maxReplaceWatchlistItems = 10000
+
+// problemTypeWatchlistItemExists marks a 409 for adding an item identical to one already live
+// on the watchlist. The caller can treat the item as present; no other 409 carries this type.
+const problemTypeWatchlistItemExists = "urn:cvert:error:watchlist_item_exists"
 
 // Length limits on watchlist item fields, matching the column CHECK constraints.
 const (
@@ -86,6 +90,10 @@ type watchlistItemEntry struct {
 
 type replaceWatchlistItemsBody struct {
 	Items []createWatchlistItemBody `json:"items" maxItems:"10000" doc:"The complete list of items the watchlist should hold. An empty array removes every item."`
+}
+
+type replaceWatchlistCVEItemsBody struct {
+	CveIDs []string `json:"cve_ids" maxItems:"10000" doc:"The complete set of CVE identifiers the watchlist's CVE items should hold, such as CVE-2024-3094. Stored in upper case. An empty array removes every CVE item."`
 }
 
 type watchlistItemsReplaced struct {
@@ -206,9 +214,8 @@ func parseWatchlistItem(req createWatchlistItemBody, loc string) (store.CreateWa
 		if req.CveID == nil {
 			return invalid("cve_id is required for cve items", ".cve_id")
 		}
-		// cves.cve_id is upper case and the watchlist filter compares it exactly.
-		cveID := strings.ToUpper(*req.CveID)
-		if len(cveID) > maxWatchlistCVEIDLen || !isValidCVEID(cveID) {
+		cveID, ok := normalizeWatchlistCVEID(*req.CveID)
+		if !ok {
 			return invalid("cve_id must be a CVE identifier such as CVE-2024-3094", ".cve_id")
 		}
 		return store.CreateWatchlistItemParams{
@@ -220,10 +227,17 @@ func parseWatchlistItem(req createWatchlistItemBody, loc string) (store.CreateWa
 	}
 }
 
+// normalizeWatchlistCVEID returns id in upper case, and whether it is a CVE identifier
+// within the column's length limit. cves.cve_id is upper case and the watchlist filter
+// compares it exactly.
+func normalizeWatchlistCVEID(id string) (string, bool) {
+	cveID := strings.ToUpper(id)
+	return cveID, len(cveID) <= maxWatchlistCVEIDLen && isValidCVEID(cveID)
+}
+
 // isUniqueViolation returns true if err (or any wrapped error) is a Postgres unique constraint violation.
 func isUniqueViolation(err error) bool {
-	var pgErr *pgconn.PgError
-	return errors.As(err, &pgErr) && pgErr.Code == "23505"
+	return store.IsUniqueViolation(err)
 }
 
 // ── Handlers ──────────────────────────────────────────────────────────────────
@@ -607,17 +621,44 @@ func (srv *Server) createWatchlistItemHandler(w http.ResponseWriter, r *http.Req
 
 	item, err := srv.store.CreateWatchlistItem(r.Context(), orgID, watchlistID, p)
 	if err != nil {
-		if isUniqueViolation(err) {
-			writeProblem(w, http.StatusConflict, "item already exists in watchlist")
+		switch {
+		case errors.Is(err, store.ErrWatchlistItemExists):
+			writeProblemTyped(w, http.StatusConflict, problemTypeWatchlistItemExists, "item already exists in watchlist")
+			return
+		case errors.Is(err, store.ErrWatchlistItemNamespaceDiffers):
+			writeProblem(w, http.StatusConflict, "package is already in the watchlist with a different namespace")
+			return
+		case errors.Is(err, store.ErrWatchlistItemConflictGone):
+			writeProblem(w, http.StatusConflict, "item conflicted with an item that has since been removed; retry the request")
 			return
 		}
 		slog.ErrorContext(r.Context(), "create watchlist item", "error", err)
 		writeProblem(w, http.StatusInternalServerError, "internal error")
 		return
 	}
+	if item == nil {
+		// The watchlist was deleted after the ownership check.
+		writeProblem(w, http.StatusNotFound, "not found")
+		return
+	}
 
 	writeLocation(w, r, item.ID.String())
 	writeJSON(w, http.StatusCreated, watchlistItemToEntry(*item))
+	srv.auditLog(r, watchlistItemAuditEntry(orgID, "create", *item))
+}
+
+// watchlistItemAuditEntry is the audit entry for a single item added to or removed from a
+// watchlist. It names the watchlist, the item and its type, and leaves out the item's values,
+// which describe what the org runs.
+func watchlistItemAuditEntry(orgID uuid.UUID, action string, item store.WatchlistItemRow) audit.Entry {
+	return audit.Entry{
+		OrgID:      orgID,
+		Action:     action,
+		EntityType: "watchlist_item",
+		EntityID:   item.ID.String(),
+		Success:    true,
+		Metadata:   map[string]any{"watchlist_id": item.WatchlistID.String(), "item_type": string(item.ItemType)},
+	}
 }
 
 // replaceWatchlistItemsHandler handles PUT /api/v1/orgs/{org_id}/watchlists/{id}/items.
@@ -673,6 +714,68 @@ func (srv *Server) replaceWatchlistItemsHandler(w http.ResponseWriter, r *http.R
 		writeProblem(w, http.StatusInternalServerError, "internal error")
 		return
 	}
+	srv.writeWatchlistItemsReplaced(w, r, orgID, watchlistID, result, nil)
+}
+
+// replaceWatchlistCVEItemsHandler handles PUT /api/v1/orgs/{org_id}/watchlists/{id}/cve-items.
+// Requires member+. Makes the watchlist's CVE items exactly the IDs in the request, in one
+// transaction, and leaves its package and CPE items alone. A route of its own, not a query
+// parameter on PUT .../items, so that a server or a misspelling that ignores the parameter
+// cannot read the request as a whole-list replace and remove the other items. A missing
+// cve_ids key is rejected; an empty array clears the CVE items.
+func (srv *Server) replaceWatchlistCVEItemsHandler(w http.ResponseWriter, r *http.Request) {
+	orgID, ok := r.Context().Value(ctxOrgID).(uuid.UUID)
+	if !ok {
+		writeProblem(w, http.StatusBadRequest, "bad request")
+		return
+	}
+
+	watchlistID, err := uuid.Parse(chi.URLParam(r, "id"))
+	if err != nil {
+		writeProblem(w, http.StatusBadRequest, "invalid watchlist id")
+		return
+	}
+
+	var req replaceWatchlistCVEItemsBody
+	if !decodeJSON(w, r, &req) {
+		return
+	}
+	if req.CveIDs == nil {
+		writeProblemWithErrors(w, http.StatusUnprocessableEntity, "validation failed",
+			&huma.ErrorDetail{Message: "cve_ids is required: send an empty array to remove every CVE item", Location: "body.cve_ids"})
+		return
+	}
+	if len(req.CveIDs) > maxReplaceWatchlistItems {
+		writeProblemWithErrors(w, http.StatusUnprocessableEntity, "validation failed",
+			&huma.ErrorDetail{Message: fmt.Sprintf("cve_ids must hold at most %d IDs", maxReplaceWatchlistItems), Location: "body.cve_ids"})
+		return
+	}
+
+	cveIDs := make([]string, 0, len(req.CveIDs))
+	for i, raw := range req.CveIDs {
+		cveID, ok := normalizeWatchlistCVEID(raw)
+		if !ok {
+			writeProblemWithErrors(w, http.StatusUnprocessableEntity, "validation failed",
+				&huma.ErrorDetail{Message: "must be a CVE identifier such as CVE-2024-3094", Location: fmt.Sprintf("body.cve_ids[%d]", i)})
+			return
+		}
+		cveIDs = append(cveIDs, cveID)
+	}
+
+	result, err := srv.store.ReplaceWatchlistCVEItems(r.Context(), orgID, watchlistID, cveIDs)
+	if err != nil {
+		slog.ErrorContext(r.Context(), "replace watchlist cve items", "error", err)
+		writeProblem(w, http.StatusInternalServerError, "internal error")
+		return
+	}
+	srv.writeWatchlistItemsReplaced(w, r, orgID, watchlistID, result, map[string]any{"item_type": "cve"})
+}
+
+// writeWatchlistItemsReplaced answers a replace of a watchlist's items: 404 when result is
+// nil, which the store returns for a missing or deleted watchlist, and otherwise the counts.
+// A replace that added or removed an item is audited, with metadata added to the counts; one
+// that changed nothing is not, so a scheduled push of an unchanged list does not fill the log.
+func (srv *Server) writeWatchlistItemsReplaced(w http.ResponseWriter, r *http.Request, orgID, watchlistID uuid.UUID, result *store.ReplaceWatchlistItemsResult, metadata map[string]any) {
 	if result == nil {
 		writeProblem(w, http.StatusNotFound, "not found")
 		return
@@ -684,13 +787,15 @@ func (srv *Server) replaceWatchlistItemsHandler(w http.ResponseWriter, r *http.R
 		Unchanged: result.Unchanged,
 	})
 	if result.Added > 0 || result.Removed > 0 {
+		meta := map[string]any{"items_added": result.Added, "items_removed": result.Removed}
+		maps.Copy(meta, metadata)
 		srv.auditLog(r, audit.Entry{
 			OrgID:      orgID,
 			Action:     "update",
 			EntityType: "watchlist",
 			EntityID:   watchlistID.String(),
 			Success:    true,
-			Metadata:   map[string]any{"items_added": result.Added, "items_removed": result.Removed},
+			Metadata:   meta,
 		})
 	}
 }
@@ -714,9 +819,20 @@ func (srv *Server) listWatchlistItemsHandler(w http.ResponseWriter, r *http.Requ
 	var itemTypeFilter *store.WatchlistItemType
 	var afterID *uuid.UUID
 
-	if it := r.URL.Query().Get("item_type"); it != "" {
-		t := store.WatchlistItemType(it)
-		itemTypeFilter = &t
+	// Absent means no filter. Present, it must be one value naming an item type: an empty
+	// value would list everything, and a repeat would leave the filter to the first value.
+	if values, present := r.URL.Query()["item_type"]; present {
+		var t store.WatchlistItemType
+		if len(values) == 1 {
+			t = store.WatchlistItemType(values[0])
+		}
+		switch t {
+		case store.WatchlistItemType("package"), store.WatchlistItemType("cpe"), store.WatchlistItemType("cve"):
+			itemTypeFilter = &t
+		default:
+			writeProblem(w, http.StatusBadRequest, "invalid item_type: give it once, as package, cpe or cve")
+			return
+		}
 	}
 	if a := r.URL.Query().Get("cursor"); a != "" {
 		var cur watchlistItemCursor
@@ -781,9 +897,10 @@ func (srv *Server) deleteWatchlistItemHandler(w http.ResponseWriter, r *http.Req
 		writeProblem(w, http.StatusInternalServerError, "internal error")
 		return
 	}
-	if !deleted {
+	if deleted == nil {
 		writeProblem(w, http.StatusNotFound, "not found")
 		return
 	}
+	srv.auditLog(r, watchlistItemAuditEntry(orgID, "delete", *deleted))
 	w.WriteHeader(http.StatusNoContent)
 }

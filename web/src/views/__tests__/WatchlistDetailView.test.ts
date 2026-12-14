@@ -6,18 +6,19 @@ import { mount, flushPromises, VueWrapper } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 import { useAuthStore } from '@/stores/auth'
 import WatchlistDetailView from '@/views/WatchlistDetailView.vue'
+import { clickTestId, findTestId, setInputValue } from '@/__tests__/dom'
+import {
+  makeWatchlist as buildWatchlist,
+  makeWatchlistItem as makePackageItem,
+} from '@/__tests__/fixtures'
 
 let mockRouteParams: Record<string, string> = { id: 'wl-123' }
 const mockPush = vi.fn<(...args: unknown[]) => unknown>()
 
-vi.mock('vue-router', () => ({
+vi.mock('vue-router', async () => ({
   useRoute: vi.fn<() => { params: Record<string, string> }>(() => ({ params: mockRouteParams })),
   useRouter: vi.fn<() => { push: typeof mockPush }>(() => ({ push: mockPush })),
-  RouterLink: {
-    name: 'RouterLink',
-    props: ['to'],
-    template: '<a :href="to"><slot /></a>',
-  },
+  RouterLink: (await import('@/__tests__/stubs')).RouterLinkAnchor,
 }))
 
 const mockGET = vi.fn<(...args: unknown[]) => unknown>()
@@ -35,42 +36,20 @@ vi.mock('@/lib/api/client', () => ({
 
 const TEST_ORG_ID = '00000000-0000-0000-0000-000000000001'
 
-function makeWatchlist(overrides: Record<string, unknown> = {}) {
-  return {
-    id: 'wl-123',
-    name: 'Production Deps',
-    description: 'Tracks production packages',
-    item_count: 3,
-    created_at: '2025-01-01T00:00:00Z',
-    updated_at: '2025-01-15T10:30:00Z',
-    ...overrides,
-  }
+function makeWatchlist(overrides: Parameters<typeof buildWatchlist>[0] = {}) {
+  return buildWatchlist({ id: 'wl-123', name: 'Production Deps', item_count: 3, ...overrides })
 }
 
-function makePackageItem(overrides: Record<string, unknown> = {}) {
-  return {
-    id: 'item-001',
-    item_type: 'package',
-    ecosystem: 'npm',
-    package_name: 'lodash',
-    namespace: undefined,
-    cpe_normalized: undefined,
-    created_at: '2025-01-10T00:00:00Z',
-    ...overrides,
-  }
-}
-
-function makeCpeItem(overrides: Record<string, unknown> = {}) {
-  return {
+function makeCpeItem(overrides: Parameters<typeof makePackageItem>[0] = {}) {
+  return makePackageItem({
     id: 'item-002',
     item_type: 'cpe',
     ecosystem: undefined,
     package_name: undefined,
-    namespace: undefined,
     cpe_normalized: 'cpe:2.3:a:apache:log4j:*:*:*:*:*:*:*:*',
     created_at: '2025-01-12T00:00:00Z',
     ...overrides,
-  }
+  })
 }
 
 function mockWatchlistSuccess(wl = makeWatchlist()) {
@@ -106,30 +85,6 @@ function mockDeleteItemSuccess() {
     data: undefined,
     error: undefined,
   })
-}
-
-// Dialog content renders inside a portal (teleported to body).
-function findTestId(id: string): HTMLElement | null {
-  return document.querySelector(`[data-testid="${id}"]`)
-}
-
-function getInput(testId: string): HTMLInputElement {
-  return findTestId(testId) as HTMLInputElement
-}
-
-async function setInputValue(testId: string, value: string) {
-  const input = getInput(testId)
-  const nativeInputValueSetter = Object.getOwnPropertyDescriptor(
-    HTMLInputElement.prototype,
-    'value',
-  )?.set
-  nativeInputValueSetter?.call(input, value)
-  input.dispatchEvent(new Event('input', { bubbles: true }))
-}
-
-async function clickTestId(testId: string) {
-  const el = findTestId(testId)
-  el?.click()
 }
 
 let wrapper: VueWrapper

@@ -141,6 +141,21 @@ func TestDryRun_StatementTimeoutAnswersTimeLimit(t *testing.T) {
 		t.Fatalf("lock cves: %v", err)
 	}
 
+	// dbNow reads the database server's clock, the clock the statement timeout runs on,
+	// through a pool connection other than the one holding the lock; clock_timestamp
+	// reads no table, so the lock does not hold it up. The test process's clock runs
+	// on another host and can drift from it, so the wait is measured on this one.
+	dbNow := func(t *testing.T) time.Time {
+		t.Helper()
+		readCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+		defer cancel()
+		var now time.Time
+		if err := f.db.DB().QueryRowContext(readCtx, "SELECT clock_timestamp()").Scan(&now); err != nil {
+			t.Fatalf("read the database clock: %v", err)
+		}
+		return now
+	}
+
 	client := *f.ts.Client()
 	client.Timeout = 30 * time.Second
 	t.Run("routes", func(t *testing.T) {
@@ -150,9 +165,12 @@ func TestDryRun_StatementTimeoutAnswersTimeLimit(t *testing.T) {
 		} {
 			t.Run(name, func(t *testing.T) {
 				t.Parallel()
-				start := time.Now()
+				// The readings bracket the request: the first completes before it is
+				// sent and the second starts after its answer, so their difference can
+				// only be longer than the statement's wait.
+				start := dbNow(t)
 				status, _, raw := f.postWith(t, &client, f.token, f.orgID, call[0], call[1])
-				elapsed := time.Since(start)
+				elapsed := dbNow(t).Sub(start)
 				var problem struct {
 					Type string `json:"type"`
 				}
@@ -163,7 +181,7 @@ func TestDryRun_StatementTimeoutAnswersTimeLimit(t *testing.T) {
 					t.Errorf("got %d %s, want 503 with type %s", status, raw, problemTypeDryRunTimeLimit)
 				}
 				if elapsed < 10*time.Second {
-					t.Errorf("answered after %s, want at least the 10 s statement timeout", elapsed)
+					t.Errorf("answered after %s on the database clock, want at least the 10 s statement timeout", elapsed)
 				}
 			})
 		}

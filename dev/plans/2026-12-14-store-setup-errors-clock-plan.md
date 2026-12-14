@@ -101,19 +101,20 @@ notes and commit messages.
      in the Deviations / Discoveries subsections below it — never above the table. -->
 
 **Plan review:** ✅ COMPLETED 2026-12-14 — 1 round by the area's Astra collaborator (`codex-collab` `cvert-testaudit-store-data`, turn 9, STATUS OK); two corrections applied (a past `runAfter` so the claim check is clock-independent; `SELECT DISTINCT` in the fix-first-seen break test) plus the corrected prediction for the `ClaimJob` break and smaller notes. `plan-review-cycle` was not run: CAMPAIGN.md section 11 forbids starting Claude subagents and section 8 names Astra as the plan reviewer.
-**Overall:** 1/3 phases shipped (the before run).
+**Overall:** 2/3 phases shipped; phase 3 in progress (PR to `dev`).
 
 | Phase | Status | Ship SHA(s) | Notes |
 |---|---|---|---|
 | 1 — Before runs | ✅ Shipped | — (runs only) | `20261214T092859Z-store-u1-before` (8 cases) |
-| 2 — Changes | ⬜ Not started | — | — |
-| 3 — Verification and PR | ⬜ Not started | — | — |
+| 2 — Changes | ✅ Shipped | `fa86e572` | 2026-12-14 |
+| 3 — Verification and PR | 🚧 In progress | — | branch `claude/store-setup-errors-clock`; steps 1-5 done |
 
 ### Deviations
-- _None yet._
+- Task 2.2: the SCIM backdating is one helper, `backdateSCIMConfig` in `scim_config_test.go`, used by both SCIM tests; the `UpdateSCIMConfig` break test covers it.
+- Task 2.2: the unchanged-rows check of `TestInsertCVEFixFirstSeen_RecordsEachFixOnce` now labels each row by its own index (see Discoveries); not in the plan.
 
 ### Discoveries
-- _None yet._
+- The unchanged-rows check of `TestInsertCVEFixFirstSeen_RecordsEachFixOnce` printed the wrong key for its third row (the new `Debian:13` fix instead of `Ubuntu:24.04:LTS`), seen in the third break test's output. Fixed in `fa86e572`.
 
 ## Rules for every task
 
@@ -139,7 +140,7 @@ Run the eight tests by name on the branch before any change, label `store-u1-bef
 
 ## Phase 2 — Changes
 
-**Execution Status:** ⬜ NOT STARTED
+**Execution Status:** ✅ SHIPPED at `fa86e572` on 2026-12-14
 
 ### Task 2.1 — Checked setup errors (SD-4)
 
@@ -167,7 +168,7 @@ Break tests, each restored with `git checkout -- internal/store/generated/<file>
 
 ## Phase 3 — Verification and PR
 
-**Execution Status:** ⬜ NOT STARTED
+**Execution Status:** 🚧 IN PROGRESS — claimed 2026-12-14 09:38Z (branch `claude/store-setup-errors-clock`; steps 1-5 done)
 
 1. After run of the eight tests, label `store-u1-after`; `test-targeted diff-cases`: SAME expected. Loop rows without `t.Run` in `TestInsertCVEFixFirstSeen_RecordsEachFixOnce` (the `first` validity loop and the three unchanged rows): state them before and after in the PR body.
 2. `--race --count 3` once for the eight tests.

@@ -106,7 +106,7 @@ notes and commit messages.
      in the Deviations / Discoveries subsections below it — never above the table. -->
 
 **Plan review:** ✅ COMPLETED 2026-12-14 — 2 rounds, terminating round independent (Astra, gpt-6.3-astra, `codex-collab` session `cvert-testaudit-infra` turns 31 and 32). Round 1: 2 blocking findings (the NVD adopter client, a contradictory handler contract), 5 should-fix and 2 nits, all applied. Round 2: all round-1 findings resolved or partly resolved. Its one blocker, a concurrency test asking for ten distinct valid paths, which no constructor has, was applied with its four smaller points: an extensionless Red Hat ID that has a fixture, exact recorded reasons for empty credential values, recording order rather than arrival order, and the digest described as a 64-bit prefix.
-**Overall:** Not started. Branch `claude/test-audit-golden-servers`, cut from `origin/dev` and merged with `origin/dev` at `5edbe894`. That merge brought in PR #436, after which the four golden tests fetch through `NewFixtureClient`. It changed only test files; `seedcorpus.go`, the adapters and the migrations are untouched.
+**Overall:** Phase 1 committed at `c1f05035`; PR to `dev` next. Branch `claude/test-audit-golden-servers`, cut from `origin/dev` and merged with `origin/dev` at `5edbe894`. That merge brought in PR #436, after which the four golden tests fetch through `NewFixtureClient`. It changed only test files; `seedcorpus.go`, the adapters and the migrations are untouched.
 
 Before-runs were taken 2026-12-14T11:49-11:52Z on code identical in those paths, all passing:
 - `internal/testutil`, the 20 corpus tests in `runs/infra/u10-tests.txt`: 34 cases (`20261214T114921Z-infra-u10-before-testutil.jsonl`).
@@ -117,13 +117,13 @@ Before-runs were taken 2026-12-14T11:49-11:52Z on code identical in those paths,
 
 | Phase | Status | Ship SHA(s) | Notes |
 |---|---|---|---|
-| 1 — Servers, tests, seedcorpus adoption | ⬜ Not started | — | — |
+| 1 — Servers, tests, seedcorpus adoption | ✅ Committed | `c1f05035` | case sets SAME; corpus digest identical, 55 tables; 3 breaks red; race clean |
 
 ### Deviations
-- _None yet._
+- Task 1.1: the record uses `r.URL.EscapedPath()`, not `r.URL.Path`, so a percent-encoded probe is recorded as sent. Routing still decides on the decoded path (`internal/testutil/goldenfeedserver.go`, `refuse`).
 
 ### Discoveries
-- _None yet._
+- Break 1 showed that `TestGoldenFeedServer_RefusesCredentialHeaders` called `Unexpected().Error()` unguarded and panicked when nothing was recorded. It is fixed with a nil check (`internal/testutil/goldenfeedserver_test.go`).
 
 ## What the existing servers do
 
@@ -214,7 +214,7 @@ A seed that made an unexpected request therefore fails instead of passing quietl
 
 ## Phase 1 — Servers, tests, seedcorpus adoption
 
-**Execution Status:** ⬜ NOT STARTED
+**Execution Status:** ✅ SHIPPED at `c1f05035` on 2026-12-14 (PR to `dev` next)
 
 ### Task 1.1: `GoldenFeedServer` and the four constructors, test first
 

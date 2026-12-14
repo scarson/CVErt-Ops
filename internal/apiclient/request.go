@@ -5,9 +5,11 @@ package apiclient
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
+	"time"
 
 	"github.com/scarson/cvert-ops/internal/apiclient/gen"
 )
@@ -155,15 +157,84 @@ func run[T any](c *Client, exec *Execution, op Operation, call callFunc, validat
 
 // sendMeta describes how a request was sent.
 type sendMeta struct {
+	// retried is true when the request was sent again after a connection
+	// failure.
 	retried bool
-	sent    bool
+	// sent is true when at least one attempt reached the transport.
+	sent bool
 }
 
-// do sends one operation's request under exec.
+// busyDefaultWait is the wait on a busy slot whose Retry-After is absent or
+// not valid. The server sends 1.
+const busyDefaultWait = time.Second
+
+// do sends one operation's request under exec, with the policy's retries:
+//   - a 429 rate_limited waits Retry-After when the policy says so;
+//   - a 503 check_busy or dry_run_busy waits Retry-After plus jitter;
+//   - a connection failure before any response is sent once more when the
+//     failure is transient, the context is live and the operation is
+//     replayable (the body is rebuilt from bytes the client holds);
+//   - anything else, time limits included, is returned at once.
+//
+// A wait is taken only when it fits in the execution's budget and before the
+// context's deadline. Attempts are bounded by count as well.
 func (c *Client) do(exec *Execution, op Operation, call callFunc) (*response, sendMeta, error) {
+	var meta sendMeta
 	if exec == nil || exec.ctx == nil {
-		return nil, sendMeta{}, &InputError{Operation: op, Field: "execution", Reason: "is nil: build one with NewExecution"}
+		return nil, meta, &InputError{Operation: op, Field: "execution", Reason: "is nil: build one with NewExecution"}
 	}
-	resp, sent, err := c.attemptOnce(exec, op, call)
-	return resp, sendMeta{sent: sent}, err
+	connRetried := false
+	for attempt := 1; ; attempt++ {
+		if err := exec.ctx.Err(); err != nil {
+			return nil, meta, err
+		}
+		resp, sent, err := c.attemptOnce(exec, op, call)
+		meta.sent = meta.sent || sent
+		if err == nil {
+			return resp, meta, nil
+		}
+		if attempt >= exec.maxAttempts() {
+			return nil, meta, err
+		}
+		var te *TransportError
+		if errors.As(err, &te) {
+			if connRetried || !op.replayable() || !te.transient() || exec.ctx.Err() != nil {
+				return nil, meta, err
+			}
+			connRetried = true
+			meta.retried = true
+			continue
+		}
+		wait, ok := waitFor(exec, err)
+		if !ok || !exec.reserve(wait) {
+			return nil, meta, err
+		}
+		if serr := exec.clock().Sleep(exec.ctx, wait); serr != nil {
+			return nil, meta, serr
+		}
+	}
+}
+
+// waitFor returns how long to wait before resending after err, and whether
+// err is one the policy waits on.
+func waitFor(exec *Execution, err error) (time.Duration, bool) {
+	var p *Problem
+	if !errors.As(err, &p) {
+		return 0, false
+	}
+	switch {
+	case IsRateLimited(p):
+		if !exec.policy.WaitOnRateLimit || !p.HasRetryAfter {
+			return 0, false
+		}
+		return p.RetryAfter, true
+	case IsCheckBusy(p), IsDryRunBusy(p):
+		wait := busyDefaultWait
+		if p.HasRetryAfter {
+			wait = p.RetryAfter
+		}
+		return wait + exec.jitter(BusyJitter), true
+	default:
+		return 0, false
+	}
 }

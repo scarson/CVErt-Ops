@@ -79,6 +79,18 @@ At 15:44Z, `gh run view --job --log` printed only "still in progress". Fetch the
    - **Evidence for the fix:** a before-and-after natural rate on Linux. A deterministic internal test that `To`'s next hop is not `http.DefaultTransport`. A break, restoring the shared default, that the rate or that test catches. The 54 callers' packages unaffected: named adapter tests that use `reroute.To`.
 3. **Delete `zz_repro_test.go`** before committing the fix.
 
+### Update, 20:27Z: the orchestrator approved the fix, with conditions
+
+This replaces "wait for the orchestrator's go-ahead" in step 2 above. The orchestrator accepted the cause as read from the source, to be confirmed by the Linux reproduction. It approved the fix in the package: `reroute.To` forwards through its own clone of the default transport. Its conditions:
+
+1. **Reproduction first, with a rate,** on Linux under `-race`. Run both the package's own `TestTo_` tests and the targeted reproduction, then the same after the fix. If the natural rate is too low to show a difference in a reasonable count, say so and rely on the targeted reproduction, which must go from failing to never failing. The targeted repro got 0 of 3,000 at 20:25Z, so it first needs a design that actually hits the window.
+2. **Connections and goroutines.** State what happens to a clone's connections and goroutines when the test ends, since each `To` call makes a transport that nobody closes. Show that the `httptest` server closing ends them, or that they end at the idle timeout, and that nothing in the repository that checks for leaked goroutines or connections trips. If `To` should return something a caller can close, say so; do not change its signature for the 54 callers without telling the orchestrator first.
+3. **Behaviour unchanged.** `reroute.To`'s documented behaviour stays the same: every request goes to the one server, and path, query, headers and `Host` are kept, on a copy. Case sets SAME for the nine converted packages by name: epss, ghsa, kev, mitre, msrc, nvd, osv, redhat and `internal/ingest`.
+4. **A package comment** says why it does not use `http.DefaultTransport` directly, citing the Go source lines, so nobody "simplifies" it back.
+5. **The wider exposure, recorded where the next author will find it.** Count, by helper, the sites using `NewFixtureClient`, `NewURLRewriteTransport` or `http.DefaultClient` in a test with a parallel sibling that closes an `httptest` server, and a handler that answers without a body. Report the count. Whether they get the same treatment is the orchestrator's decision, not part of this PR.
+
+Process as usual: plan, Astra review, PR. The lint-rule assessment for `slog.SetDefault` comes after this. The orchestrator compacted its context at 20:27Z and committed its own handoff.
+
 ## Queue after the flake
 
 - **The forbidigo assessment**, an assessment for the orchestrator and not yet a task. Can the pinned golangci-lint (`v2.15.0`, `.github/workflows/ci.yml` Lint job) forbid `slog.SetDefault` in `_test.go` files outside `internal/testutil/defaultlog`, and at what cost in configuration and false positives? Check the repository's `.golangci.yml`, whether `forbidigo` is enabled or available in v2.15.0, how to scope it to test files with an exclusion for `defaultlog`, and how many current hits there are (should be 0 after #460 and #461).
@@ -181,8 +193,10 @@ At 15:44Z, `gh run view --job --log` printed only "still in progress". Fetch the
           #453 #457 all merged (merge SHAs in the handoff doc)
    ci     run 49323739890 job 151773770567 — the failure; its log was not yet
           available at 15:44Z
-   orchestrator  local_90f959ae-a6bb-4054-ad4f-7a34a90d6e52 — sent the cause
-          and fix proposal at 20:27Z, answer not yet seen
+   orchestrator  local_90f959ae-a6bb-4054-ad4f-7a34a90d6e52 — at 20:27Z it
+          accepted the cause (pending the Linux reproduction) and approved the
+          fix in the package on five conditions, listed in the handoff doc's
+          "Update, 20:27Z"; it then compacted its own context
 
 1. Read docs/handoffs/2026-12-14-test-audit-infra-handoff-2.md in the worktree.
    It is authoritative: the cause with Go source lines, exposure, what was tried,
@@ -193,11 +207,17 @@ At 15:44Z, `gh run view --job --log` printed only "still in progress". Fetch the
    (fix its PATH line first). Get a natural rate from the package's own TestTo_
    tests under -race at a high count, as a hidden background run, in one
    unbroken stretch, checking date -u before and after.
-3. Send the orchestrator the rate and the cause. Make the fix (reroute.To
-   forwarding through a private clone of http.DefaultTransport) only after it
-   agrees, with a before-and-after rate, a deterministic test, a break, and the
-   callers' tests, through the usual unit process (plan, Astra review, TDD, PR).
-   Delete zz_repro_test.go before committing.
+3. The fix (reroute.To forwarding through its own clone of
+   http.DefaultTransport) is approved on the five conditions in the handoff
+   doc's "Update, 20:27Z": a before-and-after rate on Linux under -race for
+   both the package's tests and a targeted repro that must go from failing to
+   never failing; what happens to each clone's connections and goroutines; the
+   documented behaviour unchanged, with case sets SAME in the nine converted
+   packages; a package comment citing the Go source on why not
+   http.DefaultTransport; and a count, by helper, of the wider exposure. Do not
+   change To's signature without telling the orchestrator first. Usual unit
+   process (plan, Astra review, TDD, PR). Delete zz_repro_test.go before
+   committing.
 4. Then the forbidigo assessment the orchestrator asked for, then the queue in
    the handoff doc.
 ```

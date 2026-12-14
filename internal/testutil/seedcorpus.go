@@ -426,4 +426,3 @@ func fetchAllPatches(t *testing.T, adapter feed.Adapter, initialCursor json.RawM
 	}
 	return all
 }
-

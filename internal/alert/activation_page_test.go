@@ -164,6 +164,13 @@ func TestEvaluateActivation_PageWriteFailureFailsActivation(t *testing.T) {
 	if s := getRuleStatus(t, tdb.DB(), ruleID); s != "error" {
 		t.Errorf("rule status = %q, want error", s)
 	}
+	// The run counts the failed page's candidates and matches.
+	if s := getLatestRunStatus(t, tdb.DB(), ruleID); s != "error" {
+		t.Errorf("run status = %q, want error", s)
+	}
+	if candidates, matches := latestRunCounts(t, tdb.DB(), ruleID); candidates != 1 || matches != 1 {
+		t.Errorf("run candidates_evaluated %d, matches_found %d; want 1 and 1", candidates, matches)
+	}
 }
 
 // failingPageStore fails every activation page write.

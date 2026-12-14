@@ -72,6 +72,7 @@ type Evaluator struct {
 	longStatementTimeoutMS int              // overrides connection-level statement_timeout for activation scans
 	now                    func() time.Time // the clock a dry-run's look-back window ends at
 	dryRunTimeoutMS        int              // statement timeout of the dry-run transaction
+	chunkSize              int              // candidates per evaluateRule call on the batch and EPSS paths
 }
 
 // New creates an Evaluator. db must be the stdlib-wrapped pool from the same store used by rules.
@@ -86,6 +87,7 @@ func New(db *sql.DB, rules store.AlertRuleStore, cache *RuleCache, log *slog.Log
 		longStatementTimeoutMS: longTimeoutMS,
 		now:                    time.Now,
 		dryRunTimeoutMS:        dryRunStatementTimeoutMS,
+		chunkSize:              candidateCap,
 	}
 }
 
@@ -351,11 +353,11 @@ func (e *Evaluator) EvaluateActivation(ctx context.Context, ruleID, orgID uuid.U
 
 		matchCount, _, candidatesEval, evalErr := e.evaluateRule(ctx, compiled, batch, orgID, recordActivation, e.longStatementTimeoutMS)
 		totalCandidates += int32(candidatesEval) //nolint:gosec // G115: bounded by activationBatch
+		totalMatches += int32(matchCount)        //nolint:gosec // G115: bounded by activationBatch
 		if evalErr != nil {
 			runErr = evalErr
 			break
 		}
-		totalMatches += int32(matchCount) //nolint:gosec // G115: bounded by activationBatch
 		lastID = batch[len(batch)-1]
 	}
 
@@ -546,8 +548,8 @@ func recordingFor(orgSuspended bool) eventRecording {
 // alert_events as recording selects, and detects resolutions unless recording is
 // recordActivation. Whether a fire or a resolution is fanned out follows the org's
 // suspension when its event is written, which the store reads in the writing transaction.
-// A failed resolve is returned as an evaluation error, so the batch and EPSS paths hold
-// their cursor and evaluate the CVE again.
+// A failed resolve is returned as an evaluation error (a resolveError) after the other
+// resolves, so the batch and EPSS paths hold their cursor and evaluate the CVE again.
 // statementTimeoutMS overrides the connection-level statement_timeout when > 0.
 // Returns (matchCount, partial, candidatesEval, err); matchCount is the number of matched
 // candidates, whichever events were written.
@@ -595,7 +597,11 @@ func (e *Evaluator) evaluateRule(
 		return len(matched), false, len(candidateIDs), err
 	}
 
-	// Resolve CVEs that were previously matched but no longer match.
+	// Resolve CVEs that were previously matched but no longer match. prevMatched holds each
+	// CVE once, so a CVE is resolved at most once per evaluation: a second resolve could
+	// close an event that another evaluator reopened after the first. A failed resolve does
+	// not stop the others; the failures are returned together once all were attempted.
+	var resolveErrs []error
 	if detectResolutions && len(prevMatched) > 0 {
 		candidateSet := make(map[string]bool, len(candidateIDs))
 		for _, id := range candidateIDs {
@@ -603,11 +609,12 @@ func (e *Evaluator) evaluateRule(
 		}
 		for _, prevID := range prevMatched {
 			if candidateSet[prevID] && !matchedIDs[prevID] {
-				// shouldNotify is false when no delivered event was resolved by this call, or
-				// when the org is suspended at the resolve.
+				// shouldNotify is true only when the org is not suspended at the resolve and
+				// at least one row this call changed has suppress_delivery = false.
 				shouldNotify, err := e.rules.ResolveAlertEvent(ctx, compiled.RuleID, orgID, prevID)
 				if err != nil {
-					return len(matched), false, len(candidateIDs), fmt.Errorf("resolve alert event %s: %w", prevID, err)
+					resolveErrs = append(resolveErrs, fmt.Errorf("resolve alert event %s: %w", prevID, err))
+					continue
 				}
 				if e.dispatcher != nil && shouldNotify {
 					if fErr := e.dispatcher.FanoutResolution(ctx, orgID, compiled.RuleID, prevID); fErr != nil {
@@ -618,9 +625,22 @@ func (e *Evaluator) evaluateRule(
 			}
 		}
 	}
+	if len(resolveErrs) > 0 {
+		return len(matched), false, len(candidateIDs), &resolveError{err: errors.Join(resolveErrs...)}
+	}
 
 	return len(matched), false, len(candidateIDs), nil
 }
+
+// resolveError is an evaluateRule error from resolving events. The chunk's matches were
+// all recorded and every resolve was attempted, so evaluateRuleInChunks goes on to the
+// next chunk and returns the error at the end.
+type resolveError struct {
+	err error
+}
+
+func (e *resolveError) Error() string { return e.err.Error() }
+func (e *resolveError) Unwrap() error { return e.err }
 
 // recordMatches records a rule's matched candidates as recording selects. A page write
 // leaves out CVEs renamed since the candidate query, as cveExists does for the
@@ -694,13 +714,17 @@ func (e *Evaluator) cveExists(ctx context.Context, cveID string) (bool, error) {
 	return exists, err
 }
 
-// evaluateRuleInChunks runs evaluateRule over candidateIDs in chunks of at most candidateCap
-// IDs. The batch and EPSS paths advance their cursor past every candidate once the run ends,
-// so a rule that hit the cap on the whole change set would never evaluate those CVEs. The
-// candidate query returns at most one row per candidate ID (the only join is the 1:1
-// cve_search_index), so no chunk can exceed the cap. Resolution detection stays correct per
-// chunk because chunks are disjoint. Stops at the first error or partial chunk.
-// recording is passed to each chunk's evaluateRule.
+// evaluateRuleInChunks runs evaluateRule over candidateIDs in chunks of at most
+// e.chunkSize IDs, which is candidateCap outside tests. The batch and EPSS paths advance
+// their cursor past every candidate once the run ends, so a rule that hit the cap on the
+// whole change set would never evaluate those CVEs. The candidate query returns at most
+// one row per candidate ID (the only join is the 1:1 cve_search_index), so no chunk can
+// exceed the cap. Resolution detection stays correct per chunk because chunks are
+// disjoint. A chunk whose only failures were resolves (a resolveError) does not stop the
+// later chunks: a later chunk's fire is recorded in this run, since holding the cursor
+// would not bring it back if the CVE stopped matching before the next run. The resolve
+// failures are returned together at the end. Any other error, or a partial chunk, stops
+// the rule. recording is passed to each chunk's evaluateRule.
 // Returns (matchCount, partial, candidatesEval, err) summed over the evaluated chunks.
 func (e *Evaluator) evaluateRuleInChunks(
 	ctx context.Context,
@@ -710,16 +734,22 @@ func (e *Evaluator) evaluateRuleInChunks(
 	recording eventRecording,
 ) (int, bool, int, error) {
 	var totalMatches, totalEvaluated int
-	for start := 0; start < len(candidateIDs); start += candidateCap {
-		end := min(start+candidateCap, len(candidateIDs))
+	var resolveErrs []error
+	for start := 0; start < len(candidateIDs); start += e.chunkSize {
+		end := min(start+e.chunkSize, len(candidateIDs))
 		matchCount, partial, candidatesEval, err := e.evaluateRule(ctx, compiled, candidateIDs[start:end], orgID, recording, 0)
 		totalMatches += matchCount
 		totalEvaluated += candidatesEval
+		var resErr *resolveError
+		if errors.As(err, &resErr) {
+			resolveErrs = append(resolveErrs, err)
+			continue
+		}
 		if err != nil || partial {
-			return totalMatches, partial, totalEvaluated, err
+			return totalMatches, partial, totalEvaluated, errors.Join(append(resolveErrs, err)...)
 		}
 	}
-	return totalMatches, false, totalEvaluated, nil
+	return totalMatches, false, totalEvaluated, errors.Join(resolveErrs...)
 }
 
 // queryCandidates runs the compiled DSL query against CVEs. If candidateIDs is

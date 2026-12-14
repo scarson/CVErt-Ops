@@ -138,7 +138,7 @@ type AlertRuleStore interface {
 // ActiveRuleRow is an active rule listed for evaluation, with whether a site admin had
 // suspended its org when the rules were listed. The evaluator uses OrgSuspended only to
 // choose how to record the rule's matches; the transaction that writes each event reads
-// the org's suspension again and decides whether the event is delivered.
+// the org's suspension again and decides the event's suppress_delivery.
 type ActiveRuleRow struct {
 	AlertRuleRow
 	OrgSuspended bool
@@ -363,8 +363,9 @@ func (s *Store) UpdateAlertRuleRun(ctx context.Context, id uuid.UUID, status str
 // The statement locks a conflicting event before it updates it. If another transaction,
 // such as retention, deletes that event meanwhile, the statement waits for it and then
 // inserts a new event, so the fire is not lost. Of concurrent callers for one key, exactly
-// one gets the ID for each insert or resolved-to-open transition, and only that caller is
-// eligible to fan out; the others get uuid.Nil. Fan-out runs after this transaction
+// one gets the ID for each insert or resolved-to-open transition; the others get uuid.Nil.
+// A fire is eligible for fan-out only when the ID is not uuid.Nil and suppressed is
+// false, so at most that one caller fans it out. Fan-out runs after this transaction
 // commits, so recording the fire does not ensure its delivery: the evaluator logs a
 // fan-out failure and continues.
 // Worker path: uses bypass_rls since this is called from the alert evaluator.
@@ -501,11 +502,11 @@ func (s *Store) GetUnresolvedAlertEventCVEs(ctx context.Context, ruleID, orgID u
 }
 
 // ResolveAlertEvent marks every still-matching alert event for the CVE as no longer
-// matching. It reports whether the rule's channels should be told: true only when this
-// call changed a row, at least one changed row was delivered, and the org is not
-// suspended. Of any number of concurrent callers, only the first changes rows, so a CVE
-// resolves with one notification. Activation-scan events are not delivered, so resolving
-// only those reports false. The suspension is read in this transaction with a share lock
+// matching. It reports whether the rule's channels should be told: true only when the org
+// is not suspended at the resolve and at least one row this call changed has
+// suppress_delivery = false. Of any number of concurrent callers, only the first changes
+// rows, so a CVE resolves with one notification. Activation-scan events are recorded with
+// suppress_delivery = true, so resolving only those reports false. The suspension is read in this transaction with a share lock
 // on the org row, as in RecordAlertEvent, so it cannot change before the resolve commits.
 // Worker path: uses bypass_rls since this is called from the alert evaluator.
 func (s *Store) ResolveAlertEvent(ctx context.Context, ruleID, orgID uuid.UUID, cveID string) (bool, error) {

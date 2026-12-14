@@ -478,17 +478,6 @@ func (f *resolutionFixture) newFallbackStore(t *testing.T) *fallbackStore {
 	}}}
 }
 
-// latestMatchesFound returns matches_found of the rule's most recent run.
-func latestMatchesFound(t *testing.T, db *sql.DB, ruleID uuid.UUID) int {
-	t.Helper()
-	var n int
-	if err := db.QueryRowContext(context.Background(),
-		`SELECT matches_found FROM alert_rule_runs WHERE rule_id = $1 ORDER BY started_at DESC LIMIT 1`, ruleID).Scan(&n); err != nil {
-		t.Fatalf("read matches_found: %v", err)
-	}
-	return n
-}
-
 // TestStaleSuspensionHint_FallbackRecordsEachMatch loads the rules of a suspended org,
 // then unsuspends it before the batch path records their matches. The suspended-org page
 // write finds the org active and writes nothing, and the matches are recorded one by one
@@ -558,7 +547,7 @@ func TestStaleSuspensionHint_FallbackRecordsEachMatch(t *testing.T) {
 	if want := []string{openCVE, resolvedCVE, resolvedCVE, newCVE, droppedCVE}; !slices.Equal(alerts, want) {
 		t.Errorf("alert deliveries %v, want %v", alerts, want)
 	}
-	if n := latestMatchesFound(t, db, rule.ID); n != 3 {
+	if _, n := latestRunCounts(t, db, rule.ID); n != 3 {
 		t.Errorf("matches_found = %d, want 3 (every matched candidate)", n)
 	}
 	if got := promtestutil.ToFloat64(metrics.AlertMatchesTotal.WithLabelValues("batch")) - matchesBefore; got != 3 {

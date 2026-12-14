@@ -87,7 +87,8 @@ SELECT pg_advisory_xact_lock(1178944836, hashtext(sqlc.arg(org_id)::uuid::text))
 -- a resolved event at the key reopens, keeping first_fired_at, with last_fired_at set to
 -- this statement's start; an open event is left unchanged and no row is returned. The id
 -- is returned only when this statement inserted or reopened the event, so of concurrent
--- callers exactly one receives it for each insert or reopen and is eligible to fan out.
+-- callers exactly one receives it for each insert or reopen; that caller fans out if the
+-- fire was recorded with suppress_delivery = false ($5, the org's suspension).
 -- DO UPDATE locks the conflicting row: if another transaction deletes it,
 -- the statement waits and then inserts. A position is drawn on every call, and an
 -- inserted or reopened event takes it, so a feed poller sees the fire. A new event's
@@ -142,7 +143,9 @@ WHERE alert_events.last_match_state = false;
 
 -- name: GetUnresolvedAlertEventCVEs :many
 -- Returns CVE IDs of events that last matched for this rule, used for resolution detection.
-SELECT cve_id FROM alert_events
+-- Each CVE appears once, however many material hashes it has open events at: one
+-- ResolveAlertEvent closes them all, and the evaluator resolves each CVE at most once.
+SELECT DISTINCT cve_id FROM alert_events
 WHERE rule_id = $1 AND org_id = $2 AND last_match_state = true;
 
 -- name: ResolveAlertEvent :many

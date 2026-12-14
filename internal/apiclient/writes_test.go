@@ -1,0 +1,145 @@
+// ABOUTME: Tests of the validation of the four watchlist write responses: the documented status, an added item that is
+// ABOUTME: the one asked for, replace counts that cover every distinct item sent, and no replay of a malformed answer.
+package apiclient_test
+
+import (
+	"errors"
+	"net/http"
+	"testing"
+
+	"github.com/scarson/cvert-ops/internal/apiclient"
+	"github.com/scarson/cvert-ops/internal/apiclient/gen"
+)
+
+// itemAnswer is an add's answer: the stored item with id and created_at.
+func itemAnswer(fields string) string {
+	return `{"id":"9e8d7c6b-5a4f-4e3d-9c2b-1a0f9e8d7c6b","created_at":"2026-12-01T00:00:00Z"` + fields + `}`
+}
+
+func TestWatchlistWriteResponses(t *testing.T) {
+	cve := func(id string) gen.CreateWatchlistItemBody {
+		return gen.CreateWatchlistItemBody{ItemType: "cve", CveId: ptr(id)}
+	}
+	pkg := func(eco, name string, ns *string) gen.CreateWatchlistItemBody {
+		return gen.CreateWatchlistItemBody{ItemType: "package", Ecosystem: ptr(eco), PackageName: ptr(name), Namespace: ns}
+	}
+	cpe := func(s string) gen.CreateWatchlistItemBody {
+		return gen.CreateWatchlistItemBody{ItemType: "cpe", CpeNormalized: ptr(s)}
+	}
+	add := func(item gen.CreateWatchlistItemBody) func(c *apiclient.Client) error {
+		return func(c *apiclient.Client) error {
+			_, err := c.CreateWatchlistItem(exec(t), orgID, watchlistID, item)
+			return err
+		}
+	}
+	replace := func(items ...gen.CreateWatchlistItemBody) func(c *apiclient.Client) error {
+		return func(c *apiclient.Client) error {
+			if items == nil {
+				items = []gen.CreateWatchlistItemBody{}
+			}
+			_, err := c.ReplaceWatchlistItems(exec(t), orgID, watchlistID, items)
+			return err
+		}
+	}
+	replaceCVEs := func(ids ...string) func(c *apiclient.Client) error {
+		return func(c *apiclient.Client) error {
+			if ids == nil {
+				ids = []string{}
+			}
+			_, err := c.ReplaceWatchlistCVEItems(exec(t), orgID, watchlistID, ids)
+			return err
+		}
+	}
+	remove := func(c *apiclient.Client) error {
+		_, err := c.DeleteWatchlistItem(exec(t), orgID, watchlistID, itemID)
+		return err
+	}
+	cases := []struct {
+		name     string
+		call     func(c *apiclient.Client) error
+		status   int
+		body     string
+		accepted bool
+	}{
+		// The documented answers.
+		{"an add answered with the item", add(cve("CVE-2026-1")), 201, itemAnswer(`,"item_type":"cve","cve_id":"CVE-2026-1"`), true},
+		{"a lower-case CVE add answered in upper case", add(cve("cve-2026-1")), 201, itemAnswer(`,"item_type":"cve","cve_id":"CVE-2026-1"`), true},
+		{"a package add with an empty namespace answered without one", add(pkg("npm", "left-pad", ptr(""))), 201,
+			itemAnswer(`,"item_type":"package","ecosystem":"npm","package_name":"left-pad"`), true},
+		{"a package add with a namespace", add(pkg("Maven", "core", ptr("org.acme"))), 201,
+			itemAnswer(`,"item_type":"package","ecosystem":"Maven","package_name":"core","namespace":"org.acme"`), true},
+		{"a CPE add", add(cpe("cpe:2.3:a:acme:widget")), 201, itemAnswer(`,"item_type":"cpe","cpe_normalized":"cpe:2.3:a:acme:widget"`), true},
+		{"a remove", remove, 204, "", true},
+		{"a replace", replace(cve("CVE-2026-1")), 200, `{"added":1,"removed":0,"unchanged":0}`, true},
+		{"a CVE replace", replaceCVEs("CVE-2026-1"), 200, `{"added":0,"removed":2,"unchanged":1}`, true},
+
+		// Missing and null members.
+		{"an add without id", add(cve("CVE-2026-1")), 201, `{"created_at":"2026-12-01T00:00:00Z","item_type":"cve","cve_id":"CVE-2026-1"}`, false},
+		{"an add with a null id", add(cve("CVE-2026-1")), 201, `{"id":null,"created_at":"2026-12-01T00:00:00Z","item_type":"cve","cve_id":"CVE-2026-1"}`, false},
+		{"an add with the nil id", add(cve("CVE-2026-1")), 201,
+			`{"id":"00000000-0000-0000-0000-000000000000","created_at":"2026-12-01T00:00:00Z","item_type":"cve","cve_id":"CVE-2026-1"}`, false},
+		{"an add without created_at", add(cve("CVE-2026-1")), 201, `{"id":"9e8d7c6b-5a4f-4e3d-9c2b-1a0f9e8d7c6b","item_type":"cve","cve_id":"CVE-2026-1"}`, false},
+		{"an add without item_type", add(cve("CVE-2026-1")), 201, itemAnswer(`,"cve_id":"CVE-2026-1"`), false},
+		{"an add answered with an empty object", add(cve("CVE-2026-1")), 201, `{}`, false},
+		{"a replace without added", replace(cve("CVE-2026-1")), 200, `{"removed":0,"unchanged":1}`, false},
+		{"a replace with a null removed", replace(cve("CVE-2026-1")), 200, `{"added":1,"removed":null,"unchanged":0}`, false},
+		{"a CVE replace answered with an empty object", replaceCVEs("CVE-2026-1"), 200, `{}`, false},
+		{"a replace with a negative count", replaceCVEs("CVE-2026-1"), 200, `{"added":2,"removed":-1,"unchanged":-1}`, false},
+
+		// Another success status.
+		{"an add answered 200", add(cve("CVE-2026-1")), 200, itemAnswer(`,"item_type":"cve","cve_id":"CVE-2026-1"`), false},
+		{"a remove answered 200", remove, 200, `{}`, false},
+		{"a replace answered 201", replace(cve("CVE-2026-1")), 201, `{"added":1,"removed":0,"unchanged":0}`, false},
+		{"a CVE replace answered 202", replaceCVEs("CVE-2026-1"), 202, `{"added":1,"removed":0,"unchanged":0}`, false},
+
+		// An add answered with another item.
+		{"another CVE", add(cve("CVE-2026-1")), 201, itemAnswer(`,"item_type":"cve","cve_id":"CVE-2026-2"`), false},
+		{"another type", add(cpe("cpe:2.3:a:acme:widget")), 201, itemAnswer(`,"item_type":"cve","cve_id":"CVE-2026-1"`), false},
+		{"another package name", add(pkg("npm", "left-pad", nil)), 201, itemAnswer(`,"item_type":"package","ecosystem":"npm","package_name":"right-pad"`), false},
+		{"another ecosystem", add(pkg("npm", "left-pad", nil)), 201, itemAnswer(`,"item_type":"package","ecosystem":"PyPI","package_name":"left-pad"`), false},
+		{"a namespace not asked for", add(pkg("npm", "left-pad", nil)), 201,
+			itemAnswer(`,"item_type":"package","ecosystem":"npm","package_name":"left-pad","namespace":"x"`), false},
+		{"another CPE", add(cpe("cpe:2.3:a:acme:widget")), 201, itemAnswer(`,"item_type":"cpe","cpe_normalized":"cpe:2.3:a:acme:gadget"`), false},
+
+		// Counts that cover every distinct item sent.
+		{"mixed-case CVEs counted once", replaceCVEs("cve-2026-1", "CVE-2026-1", "CVE-2026-2"), 200, `{"added":1,"removed":0,"unchanged":1}`, true},
+		{"a CVE undercount", replaceCVEs("CVE-2026-1", "CVE-2026-2"), 200, `{"added":1,"removed":0,"unchanged":0}`, false},
+		{"a CVE overcount", replaceCVEs("CVE-2026-1"), 200, `{"added":1,"removed":0,"unchanged":1}`, false},
+		{"an explicit CVE clear", replaceCVEs(), 200, `{"added":0,"removed":5,"unchanged":0}`, true},
+		{"duplicate items counted once", replace(pkg("npm", "a", ptr("")), pkg("npm", "a", nil), cve("cve-2026-1"), cve("CVE-2026-1")), 200,
+			`{"added":1,"removed":20000,"unchanged":1}`, true},
+		{"an item undercount", replace(pkg("npm", "a", nil), pkg("npm", "b", nil)), 200, `{"added":1,"removed":0,"unchanged":0}`, false},
+		{"an explicit clear", replace(), 200, `{"added":0,"removed":3,"unchanged":0}`, true},
+		{"a clear answered with an addition", replace(), 200, `{"added":1,"removed":0,"unchanged":0}`, false},
+	}
+	for _, tc := range cases {
+		c, rc := recordingClient(t, tc.status, tc.body)
+		err := tc.call(c)
+		var de *apiclient.DecodeError
+		switch {
+		case tc.accepted && err != nil:
+			t.Errorf("%s: err = %v, want the answer accepted", tc.name, err)
+		case !tc.accepted && !errors.As(err, &de):
+			t.Errorf("%s: err = %v, want a DecodeError", tc.name, err)
+		}
+		if n := len(rc.all()); n != 1 {
+			t.Errorf("%s: %d requests, want 1", tc.name, n)
+		}
+	}
+
+	// A malformed success answer is an uncertain outcome: never sent again.
+	for name, call := range map[string]func(c *apiclient.Client) error{
+		"add":         add(cve("CVE-2026-1")),
+		"replace":     replace(cve("CVE-2026-1")),
+		"CVE replace": replaceCVEs("CVE-2026-1"),
+	} {
+		rt := &scripted{respond: func(_ int, r *http.Request) (*http.Response, error) {
+			return jsonResponse(r, http.StatusCreated, `{"unchanged":1}`), nil
+		}}
+		err := call(inProcessClient(t, rt))
+		var de *apiclient.DecodeError
+		if !errors.As(err, &de) || rt.count() != 1 {
+			t.Errorf("%s: err %v after %d requests, want a DecodeError after 1", name, err, rt.count())
+		}
+	}
+}

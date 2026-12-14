@@ -257,17 +257,6 @@ func charged(exchanges []mcpExchange) float64 {
 	return n
 }
 
-// newOwnTransport returns a clone of the default transport for one test, closed when
-// the test ends. Another test's httptest.Server.Close closes the default transport's
-// idle connections, which can break a request whose response has no body; it cannot
-// reach this clone.
-func newOwnTransport(t *testing.T) *http.Transport {
-	t.Helper()
-	transport := http.DefaultTransport.(*http.Transport).Clone()
-	t.Cleanup(transport.CloseIdleConnections)
-	return transport
-}
-
 // connect connects the SDK's client with key at protocolVersion ("" for the current revision)
 // to endpoint, and returns the session and the recorder of its exchanges.
 func connectWithKey(t *testing.T, ctx context.Context, endpoint, key, protocolVersion string) (*mcp.ClientSession, *mcpExchangeRecorder) {

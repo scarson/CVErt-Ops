@@ -1,5 +1,5 @@
 // ABOUTME: Test helpers that start an API server over a test database and send authenticated requests to it.
-// ABOUTME: newTestServer builds the server, firstUser and user create signed-in callers, doAuthed sends their requests.
+// ABOUTME: newTestServer builds the server, firstUser and user create signed-in callers, doAuthed sends their requests; newOwnTransport gives a test its own transport.
 package api
 
 import (
@@ -173,4 +173,15 @@ func sendAuthed(ctx context.Context, ts *httptest.Server, accessToken, method, p
 		return nil, fmt.Errorf("%s %s: %w", method, path, err)
 	}
 	return resp, nil
+}
+
+// newOwnTransport returns a clone of the default transport for one test, closed when
+// the test ends. Another test's httptest.Server.Close closes the default transport's
+// idle connections, which can break a request whose response has no body; it cannot
+// reach this clone.
+func newOwnTransport(t *testing.T) *http.Transport {
+	t.Helper()
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+	t.Cleanup(transport.CloseIdleConnections)
+	return transport
 }

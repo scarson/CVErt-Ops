@@ -91,6 +91,19 @@ This replaces "wait for the orchestrator's go-ahead" in step 2 above. The orches
 
 Process as usual: plan, Astra review, PR. The lint-rule assessment for `slog.SetDefault` comes after this. The orchestrator compacted its context at 20:27Z and committed its own handoff.
 
+### Update, 20:32Z: a reproduction that opens the window on purpose
+
+The orchestrator proposed one, and it was checked against the source at 20:33Z:
+- **The hook sits in the gap.** In Go 1.27.5, `readLoop`'s `tryPutIdleConn` closure (`net/http/transport.go:2469-2481`) calls `trace.PutIdleConn(nil)` right after `pc.t.tryPutIdleConn(pc)` succeeds. In the bodyless branch, that runs before `rc.ch <- responseAndError{res: resp}`, on the read-loop goroutine, inside the gap.
+- **The test.** Attach `httptrace.ClientTrace{PutIdleConn: func(err error) { if err == nil { http.DefaultTransport.(*http.Transport).CloseIdleConnections() } }}` to a request for a bodyless response through `reroute.To`, with `httptrace.WithClientTrace(ctx, trace)`. The close then lands in the gap every time, with no second goroutine.
+- **Expected rate.** `roundTrip` then races between the closed-connection signal and the response, so expect a rate well above 0 and below 1, not a certainty.
+- **After the fix, a regression test.** The hook must still call `CloseIdleConnections` on `http.DefaultTransport`, as `httptest.Server.Close` does, and with the private clone the request must survive every time.
+- **A probe for condition 5.** The same hook, run through `NewFixtureClient` and `NewURLRewriteTransport`, shows whether each is exposed, before counting their bodyless sites.
+- **Keep the natural-rate Linux run under `-race` as well,** but the PR no longer depends on it.
+- **If neither reproduces it:** no fix merges for an unreproduced cause. Write up what was tried, and the orchestrator records the item as open.
+
+The orchestrator's own record of this item is `docs/handoffs/2026-12-14-test-suite-audit-campaign-handoff-6.md` on `dev`.
+
 ## Queue after the flake
 
 - **The forbidigo assessment**, an assessment for the orchestrator and not yet a task. Can the pinned golangci-lint (`v2.15.0`, `.github/workflows/ci.yml` Lint job) forbid `slog.SetDefault` in `_test.go` files outside `internal/testutil/defaultlog`, and at what cost in configuration and false positives? Check the repository's `.golangci.yml`, whether `forbidigo` is enabled or available in v2.15.0, how to scope it to test files with an exclusion for `defaultlog`, and how many current hits there are (should be 0 after #460 and #461).
@@ -201,12 +214,19 @@ Process as usual: plan, Astra review, PR. The lint-rule assessment for `slog.Set
 1. Read docs/handoffs/2026-12-14-test-audit-infra-handoff-2.md in the worktree.
    It is authoritative: the cause with Go source lines, exposure, what was tried,
    guardrails, and the binding campaign rules it points to.
-2. Reproduce on Linux (WSL Ubuntu-24.04) with Go 1.27.5
-   (~/.local/share/mise/installs/go/1.27/bin), using the step script copied to
+2. Reproduce first, deterministically: rewrite the targeted repro to use an
+   httptrace.ClientTrace PutIdleConn hook that calls
+   http.DefaultTransport.(*http.Transport).CloseIdleConnections() when its
+   error is nil, on a request for a bodyless response through reroute.To.
+   Go 1.27.5 calls that hook inside the gap (transport.go:2469-2481; see the
+   handoff doc's "Update, 20:32Z"). Expect a failure rate between 0 and 1. Also
+   take a natural rate on Linux (WSL Ubuntu-24.04, Go 1.27.5 at
+   ~/.local/share/mise/installs/go/1.27/bin, the step script copied to
    C:/Users/Sam/.local/state/cvert-test-audit/2026-12-14/runs/infra/reroute-flake/
-   (fix its PATH line first). Get a natural rate from the package's own TestTo_
-   tests under -race at a high count, as a hidden background run, in one
-   unbroken stretch, checking date -u before and after.
+   with its PATH line fixed) of the package's own TestTo_ tests under -race, as
+   a hidden background run in one unbroken stretch, checking date -u before and
+   after. If neither reproduces it, merge no fix: write up what was tried for
+   the orchestrator.
 3. The fix (reroute.To forwarding through its own clone of
    http.DefaultTransport) is approved on the five conditions in the handoff
    doc's "Update, 20:27Z": a before-and-after rate on Linux under -race for

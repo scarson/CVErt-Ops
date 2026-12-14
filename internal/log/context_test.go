@@ -98,6 +98,64 @@ func TestHandler_EmptyGroupDoesNotHideContextAttribute(t *testing.T) {
 	assert.Equal(t, "caller", decodeOne(t, buf)["user_id"])
 }
 
+// A group whose members slog's handlers all drop is itself dropped, so its key
+// does not displace the context's attribute.
+func TestHandler_GroupOfDroppedMembersDoesNotHideContextAttribute(t *testing.T) {
+	t.Parallel()
+	logger, buf := newCapture()
+	ctx := logpkg.Enrich(context.Background(), "user_id", "caller")
+
+	logger.InfoContext(ctx, "message", slog.Group("user_id", slog.Attr{}))
+
+	assert.Equal(t, "caller", decodeOne(t, buf)["user_id"])
+}
+
+// slog's handlers write a non-empty attribute with an empty key, so that key counts
+// as the record's own.
+func TestHandler_EmptyKeyAttributeWinsOverContext(t *testing.T) {
+	t.Parallel()
+	logger, buf := newCapture()
+	ctx := logpkg.Enrich(context.Background(), "", "from-context")
+
+	logger.InfoContext(ctx, "message", slog.String("", "from-record"))
+
+	assert.Equal(t, 1, strings.Count(buf.String(), `"":`), "record %s", buf.String())
+	assert.Equal(t, "from-record", decodeOne(t, buf)[""])
+}
+
+// flipValuer returns an inline group holding user_id on its first evaluation and
+// an empty group afterwards.
+type flipValuer struct{ calls *int }
+
+func (v flipValuer) LogValue() slog.Value {
+	*v.calls++
+	if *v.calls == 1 {
+		return slog.GroupValue(slog.String("user_id", "target"))
+	}
+	return slog.GroupValue()
+}
+
+// A LogValuer is evaluated once, so the keys checked for clashes are the keys
+// written: the record's user_id is neither lost nor written twice.
+func TestHandler_LogValuerEvaluatedOnce(t *testing.T) {
+	t.Parallel()
+	ctx := logpkg.Enrich(context.Background(), "user_id", "caller")
+
+	recordLogger, recordBuf := newCapture()
+	var recordCalls int
+	recordLogger.InfoContext(ctx, "message", slog.Any("", flipValuer{&recordCalls}))
+	assert.Equal(t, 1, recordCalls)
+	assert.Equal(t, 1, strings.Count(recordBuf.String(), `"user_id"`), "record %s", recordBuf.String())
+	assert.Equal(t, "target", decodeOne(t, recordBuf)["user_id"])
+
+	withLogger, withBuf := newCapture()
+	var withCalls int
+	withLogger.With(slog.Any("", flipValuer{&withCalls})).InfoContext(ctx, "message")
+	assert.Equal(t, 1, withCalls)
+	assert.Equal(t, 1, strings.Count(withBuf.String(), `"user_id"`), "record %s", withBuf.String())
+	assert.Equal(t, "target", decodeOne(t, withBuf)["user_id"])
+}
+
 func TestHandler_NoContextAttributes(t *testing.T) {
 	t.Parallel()
 	logger, buf := newCapture()

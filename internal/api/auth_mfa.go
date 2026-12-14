@@ -100,7 +100,7 @@ func (srv *Server) mfaChallengeHandler(ctx context.Context, input *mfaChallengeI
 	}
 
 	// Refuse a stale pending token or a disabled account.
-	user, err := srv.pendingSessionUser(ctx, claims)
+	ctx, user, err := srv.pendingSessionUser(ctx, claims)
 	if err != nil {
 		return nil, err
 	}
@@ -220,7 +220,7 @@ func (srv *Server) mfaVerifyHandler(ctx context.Context, input *mfaVerifyInput) 
 	}
 
 	// Refuse a stale pending token or a disabled account.
-	user, err := srv.pendingSessionUser(ctx, claims)
+	ctx, user, err := srv.pendingSessionUser(ctx, claims)
 	if err != nil {
 		return nil, err
 	}
@@ -433,20 +433,23 @@ func (srv *Server) validatePendingToken(tokenStr string, expectedStep string) (*
 // disabled account) is the same typed 401 with the same detail, which tells a
 // client in the middle of sign-in to start over and does not say which check
 // failed.
-func (srv *Server) pendingSessionUser(ctx context.Context, claims *auth.PendingClaims) (*generated.User, error) {
+//
+// On success it also returns ctx with the user as the log user_id, so the
+// handler's later records name the caller. Otherwise it returns ctx unchanged.
+func (srv *Server) pendingSessionUser(ctx context.Context, claims *auth.PendingClaims) (context.Context, *generated.User, error) {
 	refused := typedProblem(http.StatusUnauthorized, problemTypePendingSessionInvalid, "session invalidated — please log in again")
 	user, err := srv.store.GetUserByID(ctx, claims.UserID)
 	if err != nil {
 		slog.ErrorContext(ctx, "pending session: get user", "user_id", claims.UserID, "error", err)
-		return nil, refused
+		return ctx, nil, refused
 	}
 	if user == nil {
-		return nil, refused
+		return ctx, nil, refused
 	}
 	if int(user.TokenVersion) != claims.TokenVersion || user.DisabledAt.Valid {
-		return nil, refused
+		return ctx, nil, refused
 	}
-	return user, nil
+	return logpkg.Enrich(ctx, "user_id", user.ID), user, nil
 }
 
 // mfaMethodAvailable reports whether method ("totp" or "email_otp") can
@@ -1361,20 +1364,25 @@ func (srv *Server) resolveEnrollmentUserID(ctx context.Context, accessToken, pen
 	// is disabled or at another token_version counts as no token.
 	if accessToken != "" {
 		if userCtx, claims, ok := srv.activeAccessToken(ctx, accessToken); ok {
-			pending, pendingErr := srv.validateEnrollmentPendingToken(userCtx, pendingToken)
-			if pendingErr != nil || pending.UserID != claims.UserID {
-				pending = nil
+			// The pending token's user is compared with the caller before that
+			// account is read, so a pending cookie of another user is ignored
+			// without any record of this request naming that user.
+			var pending *auth.PendingClaims
+			if pc, err := srv.validatePendingToken(pendingToken, "mfa_enrollment_required"); err == nil && pc.UserID == claims.UserID {
+				if _, _, err := srv.pendingSessionUser(userCtx, pc); err == nil {
+					pending = pc
+				}
 			}
 			return userCtx, claims.UserID, pending, nil
 		}
 	}
 
 	if pendingToken != "" {
-		pending, err := srv.validateEnrollmentPendingToken(ctx, pendingToken)
+		userCtx, pending, err := srv.validateEnrollmentPendingToken(ctx, pendingToken)
 		if err != nil {
 			return ctx, uuid.Nil, nil, err
 		}
-		return logpkg.Enrich(ctx, "user_id", pending.UserID), pending.UserID, pending, nil
+		return userCtx, pending.UserID, pending, nil
 	}
 
 	return ctx, uuid.Nil, nil, huma.Error401Unauthorized("authentication required")
@@ -1410,15 +1418,17 @@ func (srv *Server) activeAccessToken(ctx context.Context, token string) (context
 // "mfa_enrollment_required" and that its token_version matches the DB
 // (prevents stale tokens after admin actions). Failures are typed so a client
 // in the middle of sign-in knows to start over.
-func (srv *Server) validateEnrollmentPendingToken(ctx context.Context, pendingToken string) (*auth.PendingClaims, error) {
+// On success it also returns ctx with the token's user as the log user_id.
+func (srv *Server) validateEnrollmentPendingToken(ctx context.Context, pendingToken string) (context.Context, *auth.PendingClaims, error) {
 	claims, err := srv.validatePendingToken(pendingToken, "mfa_enrollment_required")
 	if err != nil {
-		return nil, typedProblem(http.StatusUnauthorized, problemTypePendingSessionInvalid, "invalid or expired pending token")
+		return ctx, nil, typedProblem(http.StatusUnauthorized, problemTypePendingSessionInvalid, "invalid or expired pending token")
 	}
-	if _, err := srv.pendingSessionUser(ctx, claims); err != nil {
-		return nil, err
+	ctx, _, err = srv.pendingSessionUser(ctx, claims)
+	if err != nil {
+		return ctx, nil, err
 	}
-	return claims, nil
+	return ctx, claims, nil
 }
 
 // resolveAccessTokenUserID extracts the user ID from an access token only.

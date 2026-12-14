@@ -1468,6 +1468,10 @@ func TestRefreshConsumeFails_NoCookies(t *testing.T) {
 		!strings.Contains(fmt.Sprint(refreshRecords[0]["error"]), "refresh_tokens_user_id_fkey") {
 		t.Errorf("refresh log records = %v, want one ERROR \"refresh: consume old token\" naming refresh_tokens_user_id_fkey", refreshRecords)
 	}
+	// The refresh token established who is calling, so the record names them.
+	if len(refreshRecords) == 1 && refreshRecords[0]["user_id"] != userID.String() {
+		t.Errorf("refresh error record user_id = %v, want %s", refreshRecords[0]["user_id"], userID)
+	}
 }
 
 func TestRefreshTheftDetection(t *testing.T) {

@@ -611,6 +611,8 @@ func (srv *Server) refreshHandler(ctx context.Context, input *refreshInput) (*re
 	if int(user.TokenVersion) != int(stored.TokenVersion) {
 		return nil, huma.Error401Unauthorized("session invalidated")
 	}
+	// The session is valid: later records of this request name its user.
+	ctx = logpkg.Enrich(ctx, "user_id", user.ID)
 
 	out, consumed, err := srv.issueRefreshPair(ctx, user, stored.Jti, secret)
 	if err != nil || consumed {
@@ -689,6 +691,8 @@ func (srv *Server) refreshGrace(ctx context.Context, orig *generated.RefreshToke
 	if int(user.TokenVersion) != int(tokenB.TokenVersion) {
 		return nil, huma.Error401Unauthorized("session invalidated")
 	}
+	// The session is valid: later records of this request name its user.
+	ctx = logpkg.Enrich(ctx, "user_id", user.ID)
 	// Re-sign token B without consuming it or storing a row: every tab that presents
 	// orig inside the window gets a cookie for the same live token B, whichever
 	// response its browser keeps in the shared cookie jar.
@@ -918,12 +922,11 @@ func (srv *Server) changePasswordHandler(ctx context.Context, input *changePassw
 				"invalid or expired pending token")
 		}
 		// Refuse a stale pending token or a disabled account.
-		user, err = srv.pendingSessionUser(ctx, claims)
+		ctx, user, err = srv.pendingSessionUser(ctx, claims)
 		if err != nil {
 			return nil, err
 		}
 		userID = claims.UserID
-		ctx = logpkg.Enrich(ctx, "user_id", userID)
 		pendingClaims = claims
 		isRestricted = true
 	}

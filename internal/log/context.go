@@ -38,8 +38,14 @@ type handler struct {
 // NewHandler wraps next so that every record logged with a context (slog.InfoContext
 // and the like) carries the attributes Enrich stored in that context. A key the
 // record already sets, or that the logger was given with With, keeps the record's own
-// value, so the output never holds a key twice. After WithGroup, the context's
-// attributes are written inside the group, like the record's own.
+// value, so for a next handler without ReplaceAttr the output never holds a top-level
+// key twice. After WithGroup, the context's attributes are written inside the group,
+// like the record's own.
+//
+// When the context carries attributes, the record's attributes and those given with
+// With are resolved here and passed on resolved, so a LogValuer is evaluated once and
+// the keys checked are the keys written. Parts slog's handlers would not write are
+// left out (see written).
 func NewHandler(next slog.Handler) slog.Handler {
 	return &handler{next: next}
 }
@@ -53,18 +59,21 @@ func (h *handler) Handle(ctx context.Context, r slog.Record) error {
 	if len(attrs) == 0 {
 		return h.next.Handle(ctx, r)
 	}
+	out := slog.NewRecord(r.Time, r.Level, r.Message, r.PC)
 	present := make(map[string]bool, r.NumAttrs())
 	r.Attrs(func(a slog.Attr) bool {
-		addWrittenKeys(present, a)
+		if a, ok := written(a); ok {
+			addTopLevelKeys(present, a)
+			out.AddAttrs(a)
+		}
 		return true
 	})
-	r = r.Clone()
 	for _, a := range attrs {
 		if !present[a.Key] && !h.keys[a.Key] {
-			r.AddAttrs(a)
+			out.AddAttrs(a)
 		}
 	}
-	return h.next.Handle(ctx, r)
+	return h.next.Handle(ctx, out)
 }
 
 func (h *handler) WithAttrs(attrs []slog.Attr) slog.Handler {
@@ -72,35 +81,48 @@ func (h *handler) WithAttrs(attrs []slog.Attr) slog.Handler {
 	for k := range h.keys {
 		keys[k] = true
 	}
+	kept := make([]slog.Attr, 0, len(attrs))
 	for _, a := range attrs {
-		addWrittenKeys(keys, a)
+		if a, ok := written(a); ok {
+			addTopLevelKeys(keys, a)
+			kept = append(kept, a)
+		}
 	}
-	return &handler{next: h.next.WithAttrs(attrs), keys: keys}
+	return &handler{next: h.next.WithAttrs(kept), keys: keys}
 }
 
-// addWrittenKeys records the top-level keys that slog's handlers write for a,
-// following their rules: an attribute with an empty key is dropped, an empty group
-// is dropped, and a group with an empty key is written inline, so its members'
-// keys are top-level.
-func addWrittenKeys(keys map[string]bool, a slog.Attr) {
-	v := a.Value.Resolve()
-	if v.Kind() != slog.KindGroup {
-		if a.Key != "" {
-			keys[a.Key] = true
+// written resolves a, and every member of a group, as slog's handlers do before
+// writing, and returns it without the parts they would not write, reporting whether
+// they write anything for it. Their rules: an empty attribute (empty key and zero
+// value) is dropped, and a group is written only if at least one of its members is.
+// Leaving the dropped parts out also keeps clear of a fault in Go 1.27's JSON
+// handler, which omits the separator after a group it drops.
+func written(a slog.Attr) (slog.Attr, bool) {
+	a.Value = a.Value.Resolve()
+	if a.Value.Kind() != slog.KindGroup {
+		return a, a.Key != "" || a.Value.Kind() != slog.KindAny || a.Value.Any() != nil
+	}
+	var members []slog.Attr
+	for _, m := range a.Value.Group() {
+		if m, ok := written(m); ok {
+			members = append(members, m)
+		}
+	}
+	a.Value = slog.GroupValue(members...)
+	return a, len(members) > 0
+}
+
+// addTopLevelKeys records the top-level keys slog's handlers write for an attribute
+// returned by written: its own key, or for a group with an empty key, which they
+// write inline, its members' keys.
+func addTopLevelKeys(keys map[string]bool, a slog.Attr) {
+	if a.Value.Kind() == slog.KindGroup && a.Key == "" {
+		for _, m := range a.Value.Group() {
+			addTopLevelKeys(keys, m)
 		}
 		return
 	}
-	group := v.Group()
-	if len(group) == 0 {
-		return
-	}
-	if a.Key != "" {
-		keys[a.Key] = true
-		return
-	}
-	for _, member := range group {
-		addWrittenKeys(keys, member)
-	}
+	keys[a.Key] = true
 }
 
 func (h *handler) WithGroup(name string) slog.Handler {

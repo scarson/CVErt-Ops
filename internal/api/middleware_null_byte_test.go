@@ -44,6 +44,7 @@ func TestRejectNullBytes(t *testing.T) {
 		{"null byte in the path", "/api/v1/cves/CVE-2021-44228%00injected", true},
 		{"null byte in a query value", "/api/v1/cves?q=a%00b", true},
 		{"null byte in a query key", "/api/v1/cves?a%00b=1", true},
+		{"null byte in a repeated value after a clean one", "/api/v1/cves?q=clean&q=a%00b", true},
 		{"clean path", "/api/v1/cves/CVE-2021-44228", false},
 		{"clean query", "/api/v1/cves?q=log4j&a=1", false},
 	} {

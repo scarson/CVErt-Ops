@@ -57,12 +57,12 @@ func serveWithRequestID(t *testing.T, h http.Handler, method, target, id, body s
 	return rec
 }
 
-// assertServerProblemWithoutErrors checks that rec is a 500 problem with the
+// assertServerProblemWithoutErrors checks that rec is a problem with wantStatus, the
 // given detail, no errors member, and none of hidden in its body.
-func assertServerProblemWithoutErrors(t *testing.T, rec *httptest.ResponseRecorder, wantDetail string, hidden ...string) {
+func assertServerProblemWithoutErrors(t *testing.T, rec *httptest.ResponseRecorder, wantStatus int, wantDetail string, hidden ...string) {
 	t.Helper()
-	if rec.Code != http.StatusInternalServerError {
-		t.Fatalf("status = %d, want 500; body: %s", rec.Code, rec.Body.String())
+	if rec.Code != wantStatus {
+		t.Fatalf("status = %d, want %d; body: %s", rec.Code, wantStatus, rec.Body.String())
 	}
 	if ct := rec.Header().Get("Content-Type"); ct != "application/problem+json" {
 		t.Errorf("Content-Type = %q, want application/problem+json", ct)
@@ -75,19 +75,19 @@ func assertServerProblemWithoutErrors(t *testing.T, rec *httptest.ResponseRecord
 		t.Errorf("detail = %v, want %q", problem["detail"], wantDetail)
 	}
 	if errs, ok := problem["errors"]; ok {
-		t.Errorf("the 500 problem has an errors member: %v", errs)
+		t.Errorf("the %d problem has an errors member: %v", wantStatus, errs)
 	}
 	for _, text := range hidden {
 		if strings.Contains(rec.Body.String(), text) {
-			t.Errorf("the 500 body contains %q: %s", text, rec.Body.String())
+			t.Errorf("the %d body contains %q: %s", wantStatus, text, rec.Body.String())
 		}
 	}
 }
 
 // assertOneServerErrorRecord checks that the log has exactly one record for the
-// request id, at level ERROR with status 500 and the error text wantText, and
+// request id, at level ERROR with wantStatus and the error text wantText, and
 // that no other record carries that text.
-func assertOneServerErrorRecord(t *testing.T, logs *testutil.CapturedLog, id, wantText string) {
+func assertOneServerErrorRecord(t *testing.T, logs *testutil.CapturedLog, id string, wantStatus int, wantText string) {
 	t.Helper()
 	records := logs.JSONRecords(t, "request_id", id)
 	if len(records) != 1 {
@@ -97,8 +97,8 @@ func assertOneServerErrorRecord(t *testing.T, logs *testutil.CapturedLog, id, wa
 	if record["level"] != "ERROR" {
 		t.Errorf("level = %v, want ERROR", record["level"])
 	}
-	if record["status"] != float64(http.StatusInternalServerError) {
-		t.Errorf("status = %v, want 500", record["status"])
+	if record["status"] != float64(wantStatus) {
+		t.Errorf("status = %v, want %d", record["status"], wantStatus)
 	}
 	if record["error"] != wantText {
 		t.Errorf("error = %v, want %q", record["error"], wantText)
@@ -118,8 +118,8 @@ func TestServerErrorProblem_PlainHandlerErrorIsLoggedNotSent(t *testing.T) {
 
 	rec := serveWithRequestID(t, h, http.MethodGet, "/api/v1/test-only/plain-error", id, "")
 
-	assertServerProblemWithoutErrors(t, rec, "unexpected error occurred", "probe store call", "probe_table")
-	assertOneServerErrorRecord(t, logs, id, err.Error())
+	assertServerProblemWithoutErrors(t, rec, http.StatusInternalServerError, "unexpected error occurred", "probe store call", "probe_table")
+	assertOneServerErrorRecord(t, logs, id, http.StatusInternalServerError, err.Error())
 }
 
 // TestServerErrorProblem_HandlerBuiltServerErrorIsLoggedNotSent: a handler that
@@ -132,8 +132,8 @@ func TestServerErrorProblem_HandlerBuiltServerErrorIsLoggedNotSent(t *testing.T)
 
 	rec := serveWithRequestID(t, h, http.MethodGet, "/api/v1/test-only/built-error", id, "")
 
-	assertServerProblemWithoutErrors(t, rec, "internal error", text)
-	assertOneServerErrorRecord(t, logs, id, text)
+	assertServerProblemWithoutErrors(t, rec, http.StatusInternalServerError, "internal error", text)
+	assertOneServerErrorRecord(t, logs, id, http.StatusInternalServerError, text)
 }
 
 // TestServerErrorProblem_ReturnedErrorModelLogsMessageAndLocationOnly: a handler
@@ -153,8 +153,8 @@ func TestServerErrorProblem_ReturnedErrorModelLogsMessageAndLocationOnly(t *test
 
 	rec := serveWithRequestID(t, h, http.MethodGet, "/api/v1/test-only/model-error", id, "")
 
-	assertServerProblemWithoutErrors(t, rec, "internal error", "probe model", secret)
-	assertOneServerErrorRecord(t, logs, id, "probe model "+id+" (probe.location)")
+	assertServerProblemWithoutErrors(t, rec, http.StatusInternalServerError, "internal error", "probe model", secret)
+	assertOneServerErrorRecord(t, logs, id, http.StatusInternalServerError, "probe model "+id+" (probe.location)")
 	if strings.Contains(logs.String(), secret) {
 		t.Errorf("the log holds the entry's value %q", secret)
 	}
@@ -173,9 +173,36 @@ func TestServerErrorProblem_NilErrorEntryIsDropped(t *testing.T) {
 
 	rec := serveWithRequestID(t, h, http.MethodGet, "/api/v1/test-only/nil-error", id, "")
 
-	assertServerProblemWithoutErrors(t, rec, "internal error")
+	assertServerProblemWithoutErrors(t, rec, http.StatusInternalServerError, "internal error")
 	if records := logs.JSONRecords(t, "request_id", id); len(records) != 0 {
 		t.Errorf("%d log records for request %s, want 0: %v", len(records), id, records)
+	}
+}
+
+// TestServerErrorProblem_ServiceUnavailableLogsEveryEntry: the rule covers every
+// 5xx status, and one record holds the text of every non-nil entry, in order.
+func TestServerErrorProblem_ServiceUnavailableLogsEveryEntry(t *testing.T) {
+	logs := testutil.CaptureDefaultLog(t, testutil.JSONLog, nil)
+	id := requestID(t)
+	model := &huma.ErrorModel{
+		Status: http.StatusServiceUnavailable,
+		Title:  http.StatusText(http.StatusServiceUnavailable),
+		Detail: "probe unavailable",
+		Errors: []*huma.ErrorDetail{
+			{Message: "probe first " + id},
+			nil,
+			{Message: "probe second " + id, Location: "probe.location"},
+		},
+	}
+	h := probeServer(t, "/test-only/unavailable", model)
+
+	rec := serveWithRequestID(t, h, http.MethodGet, "/api/v1/test-only/unavailable", id, "")
+
+	assertServerProblemWithoutErrors(t, rec, http.StatusServiceUnavailable, "probe unavailable", "probe first", "probe second")
+	assertOneServerErrorRecord(t, logs, id, http.StatusServiceUnavailable,
+		"probe first "+id+"; probe second "+id+" (probe.location)")
+	if len(model.Errors) != 3 || model.Errors[0] == nil || model.Errors[1] != nil || model.Errors[2] == nil {
+		t.Errorf("the returned model's errors were changed: %v", model.Errors)
 	}
 }
 

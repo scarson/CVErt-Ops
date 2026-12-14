@@ -100,12 +100,12 @@ notes and commit messages.
 <!-- Plan review and Overall are the only lines above the table. New content goes
      in the Deviations / Discoveries subsections below it — never above the table. -->
 
-**Plan review:** ⬜ NOT RUN
-**Overall:** Not started.
+**Plan review:** ✅ COMPLETED 2026-12-14 — 1 round by the area's Astra collaborator (`codex-collab` `cvert-testaudit-store-data`, turn 7, STATUS OK); three corrections applied (Task 2.1b for the log checks that could not fail, the rename-map format and expected diff result, the pinned before commit and the loop rows) and two import notes added to Tasks 2.1 and 3.1. `plan-review-cycle` was not run: CAMPAIGN.md section 11 forbids starting Claude subagents and section 8 names Astra as the plan reviewer.
+**Overall:** 1/4 phases shipped (the before runs).
 
 | Phase | Status | Ship SHA(s) | Notes |
 |---|---|---|---|
-| 1 — Before runs | ⬜ Not started | — | — |
+| 1 — Before runs | ✅ Shipped | — (runs only) | `20261214T090155Z-ingest-before` (61 cases), `20261214T090209Z-merge-u1-before` (72 cases) |
 | 2 — `internal/ingest` | ⬜ Not started | — | — |
 | 3 — `internal/merge` | ⬜ Not started | — | — |
 | 4 — Verification and PR | ⬜ Not started | — | — |
@@ -138,7 +138,7 @@ BEFORE marking a task complete: run the task's tests and confirm green.
 
 ## Phase 1 — Before runs
 
-**Execution Status:** ⬜ NOT STARTED
+**Execution Status:** ✅ SHIPPED (runs only, no commit) on 2026-12-14
 
 1. Write `ingest-names-before.txt`: every top-level test in `internal/ingest` (51, from `grep -hoE '^func Test[A-Za-z0-9_]+' internal/ingest/*_test.go`, without `TestMain`). Run it on the branch before any change, label `ingest-before`. This is the package's whole test set, run by name, and is both the timing and the case-set baseline.
 2. Write `merge-names-u1.txt`: every top-level test in `kev_fields_integration_test.go`, `match_inputs_integration_test.go` and `resolve_test.go`. Run it, label `merge-u1-before`.
@@ -153,11 +153,22 @@ BEFORE marking a task complete: run the task's tests and confirm green.
 Files: `handler_test.go`, `handler_deadline_test.go`, `handler_archive_test.go`, `epss_test.go`.
 
 - Replace each of the 13 `captureLogs(t)` calls (`epss_test.go:123,213,240`, `handler_archive_test.go:115`, `handler_deadline_test.go:137,168,345`, `handler_test.go:386,420,786,813,899,919`) with `testutil.CaptureDefaultLog(t, testutil.TextLog, nil)`. Where the result is used, keep the variable name `logBuf`; `*testutil.CapturedLog` has `String()`, so the `strings.Contains(logBuf.String(), ...)` checks do not change.
-- Delete `captureLogs` and its comment (`handler_test.go:372-381`), and the `bytes` import if nothing else uses it.
+- Delete `captureLogs` and its comment (`handler_test.go:372-381`), and the `bytes` and `log/slog` imports if nothing else in the file uses them.
 - Three calls are inside subtests (`handler_deadline_test.go:137,345`, `handler_test.go:899`). Their parents are serial and the subtests do not call `t.Parallel`, so `t.Setenv` inside `CaptureDefaultLog` is allowed. Do NOT add `t.Parallel` to those parents or subtests.
 - The substring checks stay as they are. Section 16's per-record selection is for a capture that a parallel test could write into; here every parallel test is paused while a capturing test runs.
 
 Break test: change the message `"feed sync state write failed on success path"` (`internal/ingest/handler.go:366`) and `"epss sync state write failed on success path"` (`internal/ingest/epss.go:97`). Expected: `TestFeedHandler_SyncStateFailOnSuccess_ReturnsError` and `TestEPSSHandler_SyncStateFailOnSuccess_ReturnsError` fail with "expected log message about sync state failure". This shows the shared capture still sees the handler's records. Restore with `git checkout -- internal/ingest/handler.go internal/ingest/epss.go`.
+
+### Task 2.1b — Error detail on the same log record (plan review)
+
+Three checks look for a message and its error detail as two independent substrings of the whole buffer, and one of them cannot fail: in `TestFeedHandler_RealtimeEval_ErrorDoesNotFailIngest` the evaluator's error text `"evaluation failed"` is part of the message `"realtime alert evaluation failed"` itself, so removing the logged `error` attribute (`internal/ingest/handler.go:224-228`) still passes.
+
+- Add `logLine(t *testing.T, logs *testutil.CapturedLog, msg string) string` to `handler_test.go`: it returns the one captured text line containing `msg` and fails the test (`t.Fatalf`, printing the buffer) when no line or more than one line contains it. ABOUTME is not needed (the file has one).
+- `TestFeedHandler_RealtimeEval_ErrorDoesNotFailIngest`: the evaluator returns `fmt.Errorf("evaluator unavailable")`; assert `logLine(t, logBuf, "realtime alert evaluation failed")` contains `"evaluator unavailable"`.
+- `TestFeedHandler_RealtimeEval_SkippedWhenPreMergeReadFails`: assert the line for `"pre-merge hash read failed"` contains `"connection reset"`.
+- `TestFeedHandler_AdapterCloseError_LoggedNotReturned`: assert the line for `"feed adapter close failed"` contains `"access denied"`.
+
+Break test: delete the `"error", evalErr,` attribute at `handler.go:224-228`. Expected: `TestFeedHandler_RealtimeEval_ErrorDoesNotFailIngest` fails, naming the missing detail. Restore with `git checkout -- internal/ingest/handler.go`.
 
 ### Task 2.2 — Backoff table (SD-42)
 
@@ -198,7 +209,7 @@ After completing Phase 2: review once from the perspective the tasks did not app
 
 ### Task 3.1 — One ingest helper (SD-32, in-package part)
 
-Delete `ingestOrFatal` (`match_inputs_integration_test.go:54-59`) and replace its 11 calls (5 in `kev_fields_integration_test.go`, 6 in `match_inputs_integration_test.go`) with `mustIngest` (`range_data_integration_test.go:15-20`), which has the same parameters. Its failure message also names the CVE. Remove imports that become unused (`context` may still be used).
+Delete `ingestOrFatal` (`match_inputs_integration_test.go:54-59`) and replace its 11 calls (5 in `kev_fields_integration_test.go`, 6 in `match_inputs_integration_test.go`) with `mustIngest` (`range_data_integration_test.go:15-20`), which has the same parameters. Its failure message also names the CVE. Remove imports that become unused: plan review found the `merge` import of `match_inputs_integration_test.go` becomes unused if nothing else there uses it, and `context` stays.
 
 ### Task 3.2 — Pointer helpers (SD-35)
 
@@ -210,8 +221,9 @@ No break test for Phase 3: no new helper or table. The targeted runs and the cas
 
 **Execution Status:** ⬜ NOT STARTED
 
-1. After runs: `ingest-names-after.txt` is the before list with the four `TestBackoffDuration_*` names replaced by `TestBackoffDuration`. Alternate: after, before (from a temporary worktree at `origin/dev`), after. Merge: `merge-names-u1.txt` once after.
-2. `test-targeted diff-cases` with a rename map (`TestBackoffDuration_NegativeInput` → `TestBackoffDuration/negative_input`, `_Zero` → `/zero`, `_One` → `/one`, `_Capped` → `/capped`): nothing removed, no status change; the only addition is the parent `TestBackoffDuration`. Merge: SAME.
+1. After runs: `ingest-names-after.txt` is the before list with the four `TestBackoffDuration_*` names replaced by `TestBackoffDuration`. Alternate: after, before (from a temporary detached worktree at `40732f8b`, the commit this branch was cut from, so a moving `origin/dev` cannot change the comparison), after. Merge: `merge-names-u1.txt` once after. The ingest set names all 51 tests, so it is the whole package run by name; the orchestrator asked for before-and-after timing of performance fixes, which this is.
+2. `test-targeted diff-cases` with a rename map, one tab-separated line per case with the fully qualified package on both sides (`github.com/scarson/cvert-ops/internal/ingest`): `TestBackoffDuration_NegativeInput` → `TestBackoffDuration/negative_input`, `_Zero` → `/zero`, `_One` → `/one`, `_Capped` → `/capped`. Expected: `REMOVED: 0`, `ADDED: 1` (the parent `TestBackoffDuration`), `STATUS_CHANGED: 0`, `STATUS: DIFFERENT` (exit 1, because of the new parent); ingest goes from 61 cases to 62. Merge: SAME.
+2b. Rows of loops without `t.Run` in changed tests (CAMPAIGN.md section 10, item 1): state them before and after in the PR body. In this change: the KEV records loop in `TestIngest_KEVFieldsFromGoldenCatalog` (`kev_fields_integration_test.go:70-80`, rows `CVE-2021-44228` and `CVE-2023-23752`) and the `in_cisa_kev` loop in `TestResolveKEVFieldsClearedWhenNotInKEV` (`resolve_test.go:497-507`, rows `nil` and `false`). Task 3.1 and Task 3.2 edit a call inside each loop but not its rows; the PR body lists the rows before and after.
 3. `--race --count 3` once for the ingest set and the merge set.
 4. Break tests of Tasks 2.1 and 2.2, quoted in the PR body.
 5. `golangci-lint run --allow-parallel-runners ./internal/ingest/... ./internal/merge/...` clean.

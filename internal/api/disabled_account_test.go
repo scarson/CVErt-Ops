@@ -151,19 +151,7 @@ func TestRefresh_RefusesDisabledAccount(t *testing.T) {
 	if stored.UsedAt.Valid {
 		t.Error("the refresh token was consumed for a disabled account")
 	}
-
-	events := flushAndQueryEvents(t, ew, db, secure.EventAuthLoginFailed)
-	var found bool
-	for _, ev := range events {
-		uid, _ := ev["user_id"].(*uuid.UUID)
-		details, _ := ev["details"].(map[string]any)
-		if uid != nil && *uid == user.ID && details["reason"] == "account disabled" {
-			found = true
-		}
-	}
-	if !found {
-		t.Errorf("no %s event with reason \"account disabled\" for the user; got %v", secure.EventAuthLoginFailed, events)
-	}
+	requireDisabledAccountEvent(t, ew, db, user.ID)
 }
 
 // A used token presented inside the grace window re-signs its replacement;
@@ -172,14 +160,41 @@ func TestRefreshGrace_RefusesDisabledAccount(t *testing.T) {
 	t.Parallel()
 	db := testutil.NewTestDB(t)
 	ctx := context.Background()
-	srv, ts := newMFAServer(t, db)
+	srv, ts, ew := newMFAServerWithEvents(t, db)
 
 	user := createDisabledUser(t, ctx, db, "grace-disabled@example.com")
 	refreshA, jtiA := storedRefreshToken(t, ctx, srv, db, user)
-	sessionID := mustGetRefreshToken(t, ctx, db, jtiA).SessionID
-	consumed, err := db.ConsumeRefreshToken(ctx, jtiA, uuid.New(), user.ID, sessionID, int(user.TokenVersion), time.Now().Add(time.Hour), time.Now())
-	if err != nil || !consumed {
-		t.Fatalf("ConsumeRefreshToken: consumed=%v err=%v", consumed, err)
+	// A refresh refuses a disabled account before it uses a token, so token A is
+	// marked used by a replacement B in its session with raw SQL.
+	jtiB := uuid.New()
+	tx, err := db.DB().BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatalf("begin: %v", err)
+	}
+	insertUsedChainLink(t, ctx, tx, user.ID, user.TokenVersion, jtiA, jtiB)
+	if err := tx.Commit(); err != nil {
+		t.Fatalf("commit: %v", err)
+	}
+
+	rowA, rowB := mustGetRefreshToken(t, ctx, db, jtiA), mustGetRefreshToken(t, ctx, db, jtiB)
+	if !rowA.UsedAt.Valid || time.Since(rowA.UsedAt.Time) > gracePeriod || !rowA.ReplacedByJti.Valid || rowA.ReplacedByJti.UUID != jtiB {
+		t.Fatalf("token A used_at=%v replaced_by_jti=%v, want used inside the grace window and replaced by B %s", rowA.UsedAt, rowA.ReplacedByJti, jtiB)
+	}
+	if rowB.UsedAt.Valid || rowB.ReplacedByJti.Valid {
+		t.Fatalf("token B used_at=%v replaced_by_jti=%v, want unused", rowB.UsedAt, rowB.ReplacedByJti)
+	}
+	if rowA.SessionID != rowB.SessionID {
+		t.Fatalf("token A session %s, token B session %s, want one session", rowA.SessionID, rowB.SessionID)
+	}
+	current, err := db.GetUserByID(ctx, user.ID)
+	if err != nil || current == nil {
+		t.Fatalf("GetUserByID: %v", err)
+	}
+	if rowA.TokenVersion != current.TokenVersion || rowB.TokenVersion != current.TokenVersion {
+		t.Fatalf("token_version of A=%d B=%d, want the user's %d", rowA.TokenVersion, rowB.TokenVersion, current.TokenVersion)
+	}
+	if !current.DisabledAt.Valid {
+		t.Fatal("user is not disabled")
 	}
 
 	resp := doRefresh(t, ctx, ts, ts.URL, refreshA)
@@ -188,6 +203,25 @@ func TestRefreshGrace_RefusesDisabledAccount(t *testing.T) {
 		t.Fatalf("status = %d, want 401", resp.StatusCode)
 	}
 	assertNoAuthCookies(t, resp)
+	requireDisabledAccountEvent(t, ew, db, user.ID)
+}
+
+// requireDisabledAccountEvent fails the test unless an auth.login_failed event
+// with reason "account disabled" was stored for userID.
+func requireDisabledAccountEvent(t *testing.T, ew *secure.EventWriter, db *testutil.TestDB, userID uuid.UUID) {
+	t.Helper()
+	events := flushAndQueryEvents(t, ew, db, secure.EventAuthLoginFailed)
+	var found bool
+	for _, ev := range events {
+		uid, _ := ev["user_id"].(*uuid.UUID)
+		details, _ := ev["details"].(map[string]any)
+		if uid != nil && *uid == userID && details["reason"] == "account disabled" {
+			found = true
+		}
+	}
+	if !found {
+		t.Errorf("no %s event with reason \"account disabled\" for the user; got %v", secure.EventAuthLoginFailed, events)
+	}
 }
 
 // /auth/me reads the access token itself: it must refuse the token of a

@@ -30,7 +30,7 @@
 | 2 | Store: session creation and the single-transaction refresh decision | ✅ commit 1 |
 | 3 | Store: DBSC registration, renewal, confirmation, ending, challenges | ✅ commit 2 |
 | 4 | Access token `sid` claim; sign-in creates the session | ✅ commit 1 |
-| 5 | `/auth/refresh` on the session model | ⬜ |
+| 5 | `/auth/refresh` on the session model | ✅ commit 3 |
 | 6 | DBSC proof verification (`internal/auth/dbsc.go`) | ⬜ |
 | 7 | Sign-in ends the earlier session; logout ends the session | ⬜ |
 | 8 | Registration offer on `/auth/me`; registration endpoint | ⬜ |
@@ -713,6 +713,8 @@ Change the signature to `IssueAccessToken(secret []byte, userID uuid.UUID, token
 ---
 
 ## Task 5: `/auth/refresh` on the session model
+
+Shipped in commit 3. The store-error log record names `user_id` from the verified refresh token, as the test it replaced required; `ctx` is enriched only for `RefreshRotated` and `RefreshGrace`.
 
 **Files:**
 - Modify: `internal/api/auth.go` (`refreshHandler`, `refreshUsedToken`, `refreshGrace`, `issueRefreshPair`, lines 573–756)

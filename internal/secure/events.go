@@ -12,6 +12,7 @@ const (
 	EventAuthPasswordResetReq      = "auth.password_reset_requested"
 	EventAuthPasswordChanged       = "auth.password_changed"
 	EventAuthTokenReuseDetected    = "auth.token_reuse_detected"          //nolint:gosec // G101 false positive: event type label, not a credential
+	EventAuthClosedSessionRefresh  = "auth.closed_session_refresh"        // a refresh token of a DBSC-confirmed or ended browser session
 	EventAuthAPIKeyCreated         = "auth.api_key_created"               //nolint:gosec // G101 false positive: event type label, not a credential
 	EventAuthAPIKeyUsedAfterRevoke = "auth.api_key_used_after_revocation" //nolint:gosec // G101 false positive: event type label, not a credential
 	EventAdminUserDisabled         = "admin.user_disabled"
@@ -77,6 +78,7 @@ var eventSeverity = map[string]string{
 	EventAuthPasswordResetReq:             SeverityInfo,
 	EventAuthPasswordChanged:              SeverityInfo,
 	EventAuthTokenReuseDetected:           SeverityCritical,
+	EventAuthClosedSessionRefresh:         SeverityWarning,
 	EventAuthAPIKeyCreated:                SeverityInfo,
 	EventAuthAPIKeyUsedAfterRevoke:        SeverityWarning,
 	EventAdminUserDisabled:                SeverityWarning,

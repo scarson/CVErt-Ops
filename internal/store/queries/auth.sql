@@ -50,8 +50,7 @@ WHERE jti = @jti;
 
 -- name: MarkRefreshTokenUsedIfUnused :one
 -- Marks the token used only if no earlier use committed, and returns its jti.
--- No row means the token was already used or does not exist. Used by ConsumeRefreshToken
--- and RefreshBrowserSession.
+-- No row means the token was already used or does not exist. Used by RefreshBrowserSession.
 UPDATE refresh_tokens
 SET used_at = @used_at::timestamptz, replaced_by_jti = @replaced_by_jti
 WHERE jti = @jti AND used_at IS NULL

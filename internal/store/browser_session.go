@@ -125,8 +125,7 @@ type RefreshParams struct {
 //   - retention's expired-token cleanup (DeleteExpiredRefreshTokens). This is safe:
 //     it deletes only tokens more than 60 s past their expiry, whose signed refresh
 //     JWTs have expired too, so the refresh handler refuses them before this call.
-//   - ConsumeRefreshToken, CreateRefreshToken and the logout's
-//     MarkRefreshTokenUsed.
+//   - CreateRefreshToken and the logout's MarkRefreshTokenUsed.
 //
 // Any error rolls back everything, including the token_version increment of a
 // detected reuse: an error never reports a decision.

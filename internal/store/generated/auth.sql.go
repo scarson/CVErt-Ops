@@ -393,8 +393,7 @@ type MarkRefreshTokenUsedIfUnusedParams struct {
 }
 
 // Marks the token used only if no earlier use committed, and returns its jti.
-// No row means the token was already used or does not exist. Used by ConsumeRefreshToken
-// and RefreshBrowserSession.
+// No row means the token was already used or does not exist. Used by RefreshBrowserSession.
 func (q *Queries) MarkRefreshTokenUsedIfUnused(ctx context.Context, arg MarkRefreshTokenUsedIfUnusedParams) (uuid.UUID, error) {
 	row := q.db.QueryRowContext(ctx, markRefreshTokenUsedIfUnused, arg.UsedAt, arg.ReplacedByJti, arg.Jti)
 	var jti uuid.UUID

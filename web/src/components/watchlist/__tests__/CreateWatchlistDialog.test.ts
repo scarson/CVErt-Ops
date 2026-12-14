@@ -217,6 +217,33 @@ describe('CreateWatchlistDialog', () => {
     expect(findTestId('create-error')?.textContent?.trim()).toBe('name is required')
   })
 
+  it.each([
+    {
+      name: 'a 400 carries a decoder message',
+      error: {
+        status: 400,
+        detail: 'invalid request body',
+        errors: [{ message: 'invalid JSON: jsontext: unexpected EOF', location: 'body' }],
+      },
+    },
+    {
+      name: 'a 422 carries no message',
+      error: { status: 422, detail: 'validation failed', errors: [] },
+    },
+  ])('shows the detail when $name', async ({ error }) => {
+    mockPOST.mockResolvedValueOnce({ data: undefined, error })
+
+    await mountDialog()
+    await flushPromises()
+    await setInputValue('watchlist-name-input', 'Prod')
+    await flushPromises()
+
+    await clickTestId('create-watchlist-btn')
+    await flushPromises()
+
+    expect(findTestId('create-error')?.textContent?.trim()).toBe(error.detail)
+  })
+
   it('emits created event on success', async () => {
     const entry = makeWatchlistEntry()
     mockCreateSuccess(entry)

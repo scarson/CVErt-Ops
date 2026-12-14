@@ -59,16 +59,20 @@ function mockAddConflict() {
 }
 
 // The server names each problem in errors[]; detail only says that validation failed.
-function mockAddValidationError(...messages: string[]) {
+function mockAddValidationError(...errors: { message: string; location: string }[]) {
   mockPOST.mockResolvedValueOnce({
     data: undefined,
-    error: {
-      title: 'Unprocessable Entity',
-      status: 422,
-      detail: 'validation failed',
-      errors: messages.map((message) => ({ message, location: 'body.package_name' })),
-    },
+    error: { title: 'Unprocessable Entity', status: 422, detail: 'validation failed', errors },
   })
+}
+
+const PACKAGE_NAME_ERROR = {
+  message: 'package_name must be 1 to 255 characters',
+  location: 'body.package_name',
+}
+const NAMESPACE_ERROR = {
+  message: 'namespace must be at most 255 characters',
+  location: 'body.namespace',
 }
 
 // reka-ui Select is hard to interact with in JSDOM, so we call the
@@ -289,7 +293,7 @@ describe('AddItemDialog', () => {
   })
 
   it('shows error on 422 validation', async () => {
-    mockAddValidationError('package_name must be 1 to 255 characters')
+    mockAddValidationError(PACKAGE_NAME_ERROR)
 
     await mountDialog()
     await flushPromises()
@@ -307,11 +311,9 @@ describe('AddItemDialog', () => {
     expect(errorEl?.textContent?.trim()).toBe('package_name must be 1 to 255 characters')
   })
 
+  // The handler reports one problem at a time; the problem format allows several.
   it('shows every validation message the server returns', async () => {
-    mockAddValidationError(
-      'package_name must be 1 to 255 characters',
-      'namespace must be at most 255 characters',
-    )
+    mockAddValidationError(PACKAGE_NAME_ERROR, NAMESPACE_ERROR)
 
     await mountDialog()
     await flushPromises()
@@ -325,6 +327,34 @@ describe('AddItemDialog', () => {
     expect(findTestId('add-item-error')?.textContent?.trim()).toBe(
       'package_name must be 1 to 255 characters; namespace must be at most 255 characters',
     )
+  })
+
+  it.each([
+    {
+      name: 'a 400 carries a decoder message',
+      error: {
+        status: 400,
+        detail: 'invalid request body',
+        errors: [{ message: 'invalid JSON: jsontext: unexpected EOF', location: 'body' }],
+      },
+    },
+    {
+      name: 'a 422 carries no message',
+      error: { status: 422, detail: 'validation failed', errors: [] },
+    },
+  ])('shows the detail when $name', async ({ error }) => {
+    mockPOST.mockResolvedValueOnce({ data: undefined, error })
+
+    await mountDialog()
+    await flushPromises()
+    await selectEcosystem('npm')
+    await setInputValue('package-name-input', 'something')
+    await flushPromises()
+
+    await clickTestId('add-item-btn')
+    await flushPromises()
+
+    expect(findTestId('add-item-error')?.textContent?.trim()).toBe(error.detail)
   })
 
   it('emits added event on success', async () => {

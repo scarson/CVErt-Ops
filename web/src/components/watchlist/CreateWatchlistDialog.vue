@@ -77,8 +77,11 @@ async function handleCreate() {
     })
 
     if (fetchError) {
-      // A validation failure names each problem in errors[]; its detail does not.
-      const messages = fetchError.errors?.map((e) => e.message).filter(Boolean).join('; ')
+      // A 422 names each problem in errors[]; its detail does not. Other statuses
+      // can carry decoder diagnostics there, so they show the detail.
+      const messages =
+        fetchError.status === 422 &&
+        fetchError.errors?.map((e) => e.message).filter(Boolean).join('; ')
       error.value = messages || fetchError.detail || 'Failed to create watchlist'
       submitting.value = false
       return

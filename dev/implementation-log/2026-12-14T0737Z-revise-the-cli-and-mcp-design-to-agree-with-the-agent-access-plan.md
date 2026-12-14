@@ -29,6 +29,7 @@
 ## Follow-up after the plan merged
 
 - After merging `dev` (plan merged as `0dcde7bb`; no conflicts), the design follows the client plan (`dev/plans/2026-12-14-generated-client-and-wrapper-plan.md`) and the plan's revised sections 4 and 9: there is no guessed tool list when identity is unknown, a nil replace list is refused, the wait budget and deadline belong to one execution, the wrapper owns its `http.Client` and bounds and decodes bodies itself, the client plan's merged-result rules apply, three list routes gain `limit`, and the in-step test always runs. PLAN.md Appendix B's "exactly once" feed claim is corrected and §16.2 states the identity-failure and replace-list rules. This replaces the fallback-tool-list decision recorded above.
+- Review round 1 fixes: the private-requirement attribution of `get_fix_status` removed; `PropagateRequestCancellation` set; `cve_ids` dropped from `get_advisory`; admin keys and effective roles in the tool list; date formats per parameter; passthrough from the wrapper's raw bytes; the merged feed filter wording; no pacing at a zero rate; exit 6 and 9 rules; the unsaved dry-run body built by the CLI; per-attempt charging; middleware and audit wording; 202 for notifications; four targeted-answer test cases; contract follow-ups before generation; section 12 reduced to questions with pointers to the delivery plan's section 3; batching, merging and wrapper tests pointed at the client plan.
 
 ## Quality checks
 

@@ -14,6 +14,8 @@ No code or test changed. No test was run. Times come from the campaign's baselin
 - **No package-level saving is claimed for replacing register and login.** An uncontended serial probe gives 0.09-0.15 s per case. Under parallel load the saving cannot be read from the log, so the proposed fix pilots the helper on one file and measures before converting the rest.
 - **The Astra collaborator's findings are credited and marked by confirmation.** Three of its "cannot fail" claims were read and confirmed in code. The others are left for the fix units to confirm with break tests. Its review of the draft corrected the timing model, the cost estimates, the CI shard projection and two unsafe fix proposals (a shared org for the state-machine table, and the feeds registry, which is reset).
 
+- **Fix units are marked against files that other open work claims.** The session fixing API contract defects (PRs #331-#333 and two more) and the fan-out work claim 19 test files in this package. Section 8 of the inventory lists which units wait for those merges.
+
 ## Gotchas discovered
 
 - **`SeedCorpus` and `GoldenPatch(t, "nvd", ...)` call `t.Setenv`.** Every caller is therefore serial, and those four tests take 79.2 s of the package's 138.7 s.

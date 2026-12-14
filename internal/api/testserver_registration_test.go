@@ -18,6 +18,13 @@ import (
 // requires at least 16 characters.
 const driftPassword = "test-password-1234"
 
+// driftAlice and driftBob are the first and second user. Their domain is used by
+// no other test, so the log records the guard selects by email are its own.
+const (
+	driftAlice = "alice@drift-guard.test"
+	driftBob   = "bob@drift-guard.test"
+)
+
 // smtpSkippedWarning is the warning registration logs when SMTP is not configured.
 const smtpSkippedWarning = "send-verification: SMTP not configured, skipping email"
 
@@ -95,8 +102,12 @@ func TestCallerHelpersMatchRegistration(t *testing.T) {
 	logs := testutil.CaptureDefaultLog(t, testutil.JSONLog, nil)
 	ctx := context.Background()
 
+	// Registration logs one warning per user; the helpers log none.
 	viaHTTP := setupCallersOverHTTP(t, ctx)
+	checkRegistrationWarnings(t, logs, 1)
+	logs.Reset()
 	viaHelpers := setupCallersWithHelpers(t)
+	checkRegistrationWarnings(t, logs, 0)
 
 	for _, s := range []callerSetup{viaHTTP, viaHelpers} {
 		checkCallerIdentity(t, ctx, s)
@@ -105,11 +116,11 @@ func TestCallerHelpersMatchRegistration(t *testing.T) {
 
 	wantStored := registrationSnapshot{
 		Alice: userSnapshot{
-			Email: "alice@example.com", DisplayName: "alice", IsSiteAdmin: true,
+			Email: driftAlice, DisplayName: "alice", IsSiteAdmin: true,
 			TokenVersion: 1, PasswordPresent: true, MembershipCount: 1,
 		},
 		Bob: userSnapshot{
-			Email: "bob@example.com", DisplayName: "bob",
+			Email: driftBob, DisplayName: "bob",
 			TokenVersion: 1, PasswordPresent: true, MembershipCount: 0,
 		},
 		Org: orgSnapshot{
@@ -124,11 +135,11 @@ func TestCallerHelpersMatchRegistration(t *testing.T) {
 	compareSnapshot(t, "stored org", storedHTTP.Org, storedHelpers.Org, wantStored.Org)
 
 	wantAliceMe := meSnapshot{
-		Email: "alice@example.com", DisplayName: "alice", IsSiteAdmin: true, HasPassword: true,
+		Email: driftAlice, DisplayName: "alice", IsSiteAdmin: true, HasPassword: true,
 		Orgs: []meOrgSnapshot{{Name: "alice's Organization", Role: "owner"}},
 	}
 	wantBobMe := meSnapshot{
-		Email: "bob@example.com", DisplayName: "bob", HasPassword: true,
+		Email: driftBob, DisplayName: "bob", HasPassword: true,
 		Orgs: []meOrgSnapshot{},
 	}
 	compareSnapshot(t, "/auth/me Alice",
@@ -139,12 +150,20 @@ func TestCallerHelpersMatchRegistration(t *testing.T) {
 		fetchMe(t, ctx, viaHTTP, viaHTTP.bobToken, viaHTTP.bobID, ""),
 		fetchMe(t, ctx, viaHelpers, viaHelpers.bobToken, viaHelpers.bobID, ""),
 		wantBobMe)
+}
 
-	// Only the HTTP side registers, so each address has exactly one warning.
-	for _, email := range []string{"alice@example.com", "bob@example.com"} {
+// checkRegistrationWarnings requires each user's address to have exactly want
+// log records, each the WARN that registration logs when SMTP is not configured.
+func checkRegistrationWarnings(t *testing.T, logs *testutil.CapturedLog, want int) {
+	t.Helper()
+	for _, email := range []string{driftAlice, driftBob} {
 		records := logs.JSONRecords(t, "email", email)
-		if len(records) != 1 || records[0]["msg"] != smtpSkippedWarning || records[0]["level"] != "WARN" {
-			t.Errorf("log records for %s = %v, want one WARN %q", email, records, smtpSkippedWarning)
+		ok := len(records) == want
+		for _, r := range records {
+			ok = ok && r["msg"] == smtpSkippedWarning && r["level"] == "WARN"
+		}
+		if !ok {
+			t.Errorf("log records for %s = %v, want %d WARN %q", email, records, want, smtpSkippedWarning)
 		}
 	}
 }
@@ -154,8 +173,8 @@ func TestCallerHelpersMatchRegistration(t *testing.T) {
 func setupCallersOverHTTP(t *testing.T, ctx context.Context) callerSetup {
 	t.Helper()
 	s := newTestServer(t, testutil.NewTestDB(t))
-	alice := doRegister(t, ctx, s.ts, "alice@example.com", driftPassword)
-	bob := doRegister(t, ctx, s.ts, "bob@example.com", driftPassword)
+	alice := doRegister(t, ctx, s.ts, driftAlice, driftPassword)
+	bob := doRegister(t, ctx, s.ts, driftBob, driftPassword)
 	return callerSetup{
 		side:       "HTTP",
 		srv:        s,
@@ -163,8 +182,8 @@ func setupCallersOverHTTP(t *testing.T, ctx context.Context) callerSetup {
 		bobID:      parseCallerID(t, "HTTP Bob", bob.UserID),
 		aliceOrgID: alice.OrgID,
 		bobOrgID:   bob.OrgID,
-		aliceToken: loginWithoutPendingSteps(t, ctx, s, "alice@example.com", alice.UserID),
-		bobToken:   loginWithoutPendingSteps(t, ctx, s, "bob@example.com", bob.UserID),
+		aliceToken: loginWithoutPendingSteps(t, ctx, s, driftAlice, alice.UserID),
+		bobToken:   loginWithoutPendingSteps(t, ctx, s, driftBob, bob.UserID),
 	}
 }
 
@@ -173,11 +192,11 @@ func setupCallersOverHTTP(t *testing.T, ctx context.Context) callerSetup {
 func setupCallersWithHelpers(t *testing.T) callerSetup {
 	t.Helper()
 	s := newTestServer(t, testutil.NewTestDB(t))
-	alice := s.firstUser(t, "alice@example.com")
-	bob := s.user(t, "bob@example.com")
+	alice := s.firstUser(t, driftAlice)
+	bob := s.user(t, driftBob)
 	for _, c := range []struct {
 		got, want string
-	}{{alice.Email, "alice@example.com"}, {bob.Email, "bob@example.com"}} {
+	}{{alice.Email, driftAlice}, {bob.Email, driftBob}} {
 		if c.got != c.want {
 			t.Errorf("helper caller email = %q, want %q", c.got, c.want)
 		}
@@ -243,7 +262,7 @@ func checkCallerIdentity(t *testing.T, ctx context.Context, s callerSetup) {
 	for _, u := range []struct {
 		id    uuid.UUID
 		email string
-	}{{s.aliceID, "alice@example.com"}, {s.bobID, "bob@example.com"}} {
+	}{{s.aliceID, driftAlice}, {s.bobID, driftBob}} {
 		stored := getStoredUser(t, ctx, s, u.id)
 		if stored.Email != u.email {
 			t.Errorf("%s: user %s has email %q, want %q", s.side, u.id, stored.Email, u.email)
@@ -282,7 +301,10 @@ func checkHelperSignInSteps(t *testing.T, ctx context.Context, s callerSetup) {
 // storedSnapshot reads what one side's setup stored.
 func storedSnapshot(t *testing.T, ctx context.Context, s callerSetup) registrationSnapshot {
 	t.Helper()
-	orgID := uuid.MustParse(s.aliceOrgID)
+	orgID, err := uuid.Parse(s.aliceOrgID)
+	if err != nil {
+		t.Fatalf("%s: Alice's returned org ID %q: %v", s.side, s.aliceOrgID, err)
+	}
 	org, err := s.srv.db.GetOrgByID(ctx, orgID)
 	if err != nil {
 		t.Fatalf("%s: get org %s: %v", s.side, orgID, err)

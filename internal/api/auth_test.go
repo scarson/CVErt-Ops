@@ -2272,7 +2272,7 @@ func TestAcceptInvitation_ConcurrentAccept(t *testing.T) {
 	bobToken := cookieValue(bobLoginResp, "access_token")
 
 	// Two concurrent accepts using a barrier. The workers send with sendAuthed and
-	// hand any error back, because only the test goroutine may fail the test.
+	// return request errors, because t.Fatalf must run on the test goroutine.
 	ready := make(chan struct{})
 	var wg sync.WaitGroup
 	results := make([]int, 2)

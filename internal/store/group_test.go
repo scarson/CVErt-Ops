@@ -510,7 +510,9 @@ func TestListOrgGroups_ExcludesDeleted(t *testing.T) {
 	org := s.MustCreateOrg(t, ctx, "GroupOrg12")
 	grp1 := s.MustCreateGroup(t, ctx, org.ID, "Active Team", "")
 	grp2 := s.MustCreateGroup(t, ctx, org.ID, "Deleted Team", "")
-	_ = s.SoftDeleteGroup(ctx, org.ID, grp2.ID)
+	if err := s.SoftDeleteGroup(ctx, org.ID, grp2.ID); err != nil {
+		t.Fatalf("SoftDeleteGroup: %v", err)
+	}
 
 	groups, err := s.ListOrgGroups(ctx, org.ID)
 	if err != nil {

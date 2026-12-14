@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/scarson/cvert-ops/internal/store"
 	"github.com/scarson/cvert-ops/internal/testutil"
 	"github.com/stretchr/testify/require"
 )
@@ -19,6 +20,37 @@ func scimSetup(t *testing.T, db *testutil.TestDB, ctx context.Context, orgName s
 	conn, err := db.CreateSSOConnection(ctx, org.ID, orgName+" IdP", "https://idp.example.com/"+orgName, "client-"+orgName, []byte("enc"), nil, true)
 	require.NoError(t, err)
 	return org.ID, conn.ID
+}
+
+// backdateSCIMConfig moves the org's SCIM config timestamps an hour into the past
+// and returns the row as stored, so a later update's updated_at is after the
+// baseline's whatever the clock does between transactions.
+func backdateSCIMConfig(t *testing.T, db *testutil.TestDB, ctx context.Context, orgID uuid.UUID) *store.SCIMConfigRow {
+	t.Helper()
+	res, err := db.DB().ExecContext(ctx, `UPDATE scim_configs
+		SET created_at = created_at - interval '1 hour', updated_at = updated_at - interval '1 hour'
+		WHERE org_id = $1`, orgID)
+	require.NoError(t, err)
+	n, err := res.RowsAffected()
+	require.NoError(t, err)
+	require.Equal(t, int64(1), n, "backdated SCIM config rows")
+	baseline, err := db.GetSCIMConfig(ctx, orgID)
+	require.NoError(t, err)
+	require.NotNil(t, baseline)
+	return baseline
+}
+
+// requireRecent fails the test unless ts is within ten minutes of the database's
+// clock, before or after. With a backdated baseline, an ordering check alone also
+// passes for a timestamp written from an old or a future value; this check rejects
+// both, and still tolerates the clock steps that make comparisons across
+// transactions unreliable.
+func requireRecent(t *testing.T, db *testutil.TestDB, ctx context.Context, ts time.Time, what string) {
+	t.Helper()
+	var recent bool
+	require.NoError(t, db.DB().QueryRowContext(ctx,
+		"SELECT $1::timestamptz BETWEEN now() - interval '10 minutes' AND now() + interval '10 minutes'", ts).Scan(&recent))
+	require.True(t, recent, "%s = %v, want within ten minutes of the database clock", what, ts)
 }
 
 func TestCreateSCIMConfig(t *testing.T) {
@@ -127,11 +159,9 @@ func TestUpdateSCIMConfig(t *testing.T) {
 
 	orgID, ssoConnID := scimSetup(t, db, ctx, "SCIMUpdate")
 
-	created, err := db.CreateSCIMConfig(ctx, orgID, ssoConnID, false, "hash_upd", "cvrt_", "viewer")
+	_, err := db.CreateSCIMConfig(ctx, orgID, ssoConnID, false, "hash_upd", "cvrt_", "viewer")
 	require.NoError(t, err)
-
-	// Small delay to ensure updated_at advances.
-	time.Sleep(10 * time.Millisecond)
+	baseline := backdateSCIMConfig(t, db, ctx, orgID)
 
 	err = db.UpdateSCIMConfig(ctx, orgID, true, "member")
 	require.NoError(t, err)
@@ -141,7 +171,8 @@ func TestUpdateSCIMConfig(t *testing.T) {
 	require.NotNil(t, cfg)
 	require.True(t, cfg.Enabled)
 	require.Equal(t, "member", cfg.DefaultRole)
-	require.True(t, cfg.UpdatedAt.After(created.CreatedAt))
+	require.True(t, cfg.UpdatedAt.After(baseline.UpdatedAt), "updated_at %v, want after %v", cfg.UpdatedAt, baseline.UpdatedAt)
+	requireRecent(t, db, ctx, cfg.UpdatedAt, "updated_at")
 }
 
 func TestUpdateSCIMConfigToken(t *testing.T) {
@@ -151,10 +182,9 @@ func TestUpdateSCIMConfigToken(t *testing.T) {
 
 	orgID, ssoConnID := scimSetup(t, db, ctx, "SCIMRotate")
 
-	created, err := db.CreateSCIMConfig(ctx, orgID, ssoConnID, true, "old_hash", "old_", "viewer")
+	_, err := db.CreateSCIMConfig(ctx, orgID, ssoConnID, true, "old_hash", "old_", "viewer")
 	require.NoError(t, err)
-
-	time.Sleep(10 * time.Millisecond)
+	baseline := backdateSCIMConfig(t, db, ctx, orgID)
 
 	err = db.RotateSCIMToken(ctx, orgID, "new_hash", "new_")
 	require.NoError(t, err)
@@ -164,7 +194,8 @@ func TestUpdateSCIMConfigToken(t *testing.T) {
 	require.NotNil(t, cfg)
 	require.Equal(t, "new_hash", cfg.TokenHash)
 	require.Equal(t, "new_", cfg.TokenPrefix)
-	require.True(t, cfg.UpdatedAt.After(created.CreatedAt))
+	require.True(t, cfg.UpdatedAt.After(baseline.UpdatedAt), "updated_at %v, want after %v", cfg.UpdatedAt, baseline.UpdatedAt)
+	requireRecent(t, db, ctx, cfg.UpdatedAt, "updated_at")
 }
 
 func TestDeleteSCIMConfig(t *testing.T) {

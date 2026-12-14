@@ -7,7 +7,6 @@ import (
 	"database/sql"
 	"slices"
 	"testing"
-	"time"
 
 	"github.com/scarson/cvert-ops/internal/feed"
 	"github.com/scarson/cvert-ops/internal/merge"
@@ -57,6 +56,12 @@ func TestInsertCVEFixFirstSeen_RecordsEachFixOnce(t *testing.T) {
 	q := generated.New(tdb.AppStore.DB())
 	const cveID = "CVE-2026-6901"
 	ingestBareCVE(t, ctx, tdb, cveID)
+	// The CVE was first seen two hours ago, so a fix date copied from it is not
+	// recent and fails requireRecent below.
+	if _, err := tdb.DB().ExecContext(ctx,
+		"UPDATE cves SET date_first_seen = date_first_seen - interval '2 hours' WHERE cve_id = $1", cveID); err != nil {
+		t.Fatalf("backdate date_first_seen: %v", err)
+	}
 
 	// A fix listed twice in one call is recorded once, and an empty fixed
 	// version is skipped. Fixed versions have no length bound, and one over the
@@ -84,12 +89,23 @@ func TestInsertCVEFixFirstSeen_RecordsEachFixOnce(t *testing.T) {
 		if !ts.Valid {
 			t.Fatalf("after first insert: %+v has no first_seen_at", keys[i])
 		}
+		requireRecent(t, tdb, ctx, ts.Time, "first insert first_seen_at")
 	}
 
-	// Each insert runs in its own transaction, whose now() is later than the
-	// first one's. Recording the same fixes again, one with another spelling of
-	// the package name, changes nothing; a fix not seen before gets a later date.
-	time.Sleep(10 * time.Millisecond)
+	// The recorded dates move an hour into the past, so a fix first seen in the
+	// next insert has a later date whatever the clock does between transactions.
+	res, err := tdb.DB().ExecContext(ctx,
+		"UPDATE cve_fix_first_seen SET first_seen_at = first_seen_at - interval '1 hour' WHERE cve_id = $1", cveID)
+	if err != nil {
+		t.Fatalf("backdate first_seen_at: %v", err)
+	}
+	if n, err := res.RowsAffected(); err != nil || n != 3 {
+		t.Fatalf("backdated %d rows (err %v), want 3", n, err)
+	}
+	_, first = listFixes(t, ctx, q, cveID)
+
+	// Recording the same fixes again, one with another spelling of the package
+	// name, changes nothing; a fix not seen before gets a later date.
 	if err := q.InsertCVEFixFirstSeen(ctx, generated.InsertCVEFixFirstSeenParams{
 		CveID:         cveID,
 		Ecosystems:    []string{"Debian:12", "Ubuntu:24.04:LTS", "Alpine:v3.20", "Debian:13"},
@@ -108,15 +124,16 @@ func TestInsertCVEFixFirstSeen_RecordsEachFixOnce(t *testing.T) {
 	if !slices.Equal(keys, wantKeys) {
 		t.Fatalf("after second insert: fixes %+v, want %+v", keys, wantKeys)
 	}
-	unchanged := []sql.NullTime{second[0], second[1], second[3]}
-	for i, ts := range unchanged {
-		if !ts.Valid || !ts.Time.Equal(first[i].Time) {
-			t.Errorf("after second insert: %+v first_seen_at = %v, want %v", keys[i], ts, first[i])
+	// The three fixes of the first insert are rows 0, 1 and 3 after the second.
+	for i, row := range []int{0, 1, 3} {
+		if ts := second[row]; !ts.Valid || !ts.Time.Equal(first[i].Time) {
+			t.Errorf("after second insert: %+v first_seen_at = %v, want %v", keys[row], ts, first[i])
 		}
 	}
 	if !second[2].Valid || !second[2].Time.After(first[1].Time) {
 		t.Errorf("fix first seen in the second insert has first_seen_at %v, want later than %v", second[2], first[1].Time)
 	}
+	requireRecent(t, tdb, ctx, second[2].Time, "second insert first_seen_at")
 }
 
 func TestCVEFixFirstSeen_DeletedWithCVE(t *testing.T) {

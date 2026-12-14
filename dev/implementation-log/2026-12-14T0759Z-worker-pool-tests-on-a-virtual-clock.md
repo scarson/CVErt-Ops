@@ -9,13 +9,13 @@
 | Test | Change |
 |---|---|
 | `TestRunStaleRecovery_CallsRecoverAndStops` | Runs in a `synctest` bubble past one and two `staleCheckInterval`s and asserts one, then two `RecoverStaleJobs` calls with `staleThreshold`. It never reached the call before (the ticker is one minute, the test cancelled after 50 ms) |
-| `TestRunStaleRecovery_ErrorContinues` | Same, with a failing store: asserts the loop calls again after an error, and the two logged errors. Serial: it captures the default logger |
+| `TestRunStaleRecovery_ErrorContinues` | Same, with a failing store: asserts the loop calls again after an error, and two ERROR records naming the store error. Serial: it captures the default logger |
 | `TestRunQueue_ConcurrentProcessing`, `TestRunQueue_ConcurrencyOneIsSequential` | Count starts per virtual poll tick instead of sleeping 3 s and 5 s. The concurrency-one test now holds the first handler across two ticks, so it fails without the semaphore; before, a 50 ms handler and a 2 s poll could not overlap anyway |
 | `TestStartWithImmediateCancel`, `TestStartMultipleQueuesShutdown`, `TestRunQueue_ContextCancellationStops` | `synctest.Wait()` in place of 50 ms sleeps |
 
 ## Key implementation decisions
 
-- **Every wait is bounded.** A live ticker keeps supplying virtual-time events, so a goroutine that misses a return would not deadlock the bubble. The tests advance known durations, call `synctest.Wait()`, and check `done` without blocking (`assertClosed`).
+- **No receive waits on a goroutine that may never act.** A live ticker keeps supplying virtual-time events, so a handler that never starts or a goroutine that misses its return would not deadlock the bubble. The tests advance known durations, call `synctest.Wait()`, and check `done` and the start counts without blocking (`assertClosed`). A regression that spins without blocking would still hang `synctest.Wait()`; the runner's timeout is the backstop there.
 - **No production change.** The recovery error is asserted through `testutil.CaptureDefaultLog`; a logger on `Pool` (finding AN-33) is left for Sam.
 
 ## Quality checks

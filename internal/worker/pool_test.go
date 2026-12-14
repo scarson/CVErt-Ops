@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -509,13 +508,13 @@ func TestRunStaleRecovery_CallsRecoverAndStops(t *testing.T) {
 func TestRunStaleRecovery_ErrorContinues(t *testing.T) {
 	// Not parallel: each recovery error is logged through the process-wide default
 	// logger, which the test captures to check what it logs.
-	logs := testutil.CaptureDefaultLog(t, testutil.TextLog, nil)
+	logs := testutil.CaptureDefaultLog(t, testutil.JSONLog, nil)
 	synctest.Test(t, func(t *testing.T) {
 		var calls atomic.Int32
 		fs := &fakeJobStore{
 			recoverFn: func(_ context.Context, _ time.Duration) (int, error) {
 				calls.Add(1)
-				return 0, errors.New("db error")
+				return 0, errors.New("stale recovery test: store unavailable")
 			},
 		}
 		p := New(fs)
@@ -541,12 +540,14 @@ func TestRunStaleRecovery_ErrorContinues(t *testing.T) {
 		assertClosed(t, done, "runStaleRecovery did not stop after cancel")
 	})
 
-	logged := logs.String()
-	if n := strings.Count(logged, `msg="stale job recovery error"`); n != 2 {
-		t.Errorf("logged %d stale job recovery errors, want 2; log:\n%s", n, logged)
+	records := logs.JSONRecords(t, "msg", "stale job recovery error")
+	if len(records) != 2 {
+		t.Fatalf("logged %d stale job recovery errors, want 2; log:\n%s", len(records), logs.String())
 	}
-	if !strings.Contains(logged, `error="db error"`) {
-		t.Errorf("recovery error log does not name the error; log:\n%s", logged)
+	for i, r := range records {
+		if r["level"] != "ERROR" || r["error"] != "stale recovery test: store unavailable" {
+			t.Errorf("recovery error record %d = %v, want level ERROR naming the store error", i, r)
+		}
 	}
 }
 
@@ -613,8 +614,8 @@ func TestRegisterDefaultConcurrencyIsOne(t *testing.T) {
 }
 
 // The concurrency tests run in a synctest bubble: runQueue's two-second poll ticker
-// (pollInterval) fires on the bubble's virtual clock, so each tick is counted rather
-// than waited for.
+// (pollInterval) fires on the bubble's virtual clock, so handler starts are counted
+// across virtual poll ticks rather than waited for.
 
 func TestRunQueue_ConcurrentProcessing(t *testing.T) {
 	t.Parallel()

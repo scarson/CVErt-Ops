@@ -25,9 +25,6 @@ vi.mock('@/lib/api/client', () => ({
 import { useAuthStore } from '@/stores/auth'
 import VerifyEmailView from '@/views/VerifyEmailView.vue'
 
-const mockFetch = vi.fn<(...args: unknown[]) => unknown>()
-vi.stubGlobal('fetch', mockFetch)
-
 async function mountVerifyEmail() {
   return mount(VerifyEmailView)
 }

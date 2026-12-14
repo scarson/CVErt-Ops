@@ -1,7 +1,7 @@
 // ABOUTME: Tests for the login page view.
 // ABOUTME: Covers form rendering, validation, auth store integration, OAuth buttons, redirect behavior, and the return from a provider sign-in.
 
-import { describe, it, expect, beforeEach, vi } from 'vitest'
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { mount, flushPromises } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 import { nextTick } from 'vue'
@@ -277,6 +277,14 @@ describe('LoginView', () => {
   })
 
   describe('OAuth buttons', () => {
+    // These tests replace window.location; Vitest installs it as an accessor, so
+    // the descriptor is what has to be put back.
+    const locationDescriptor = Object.getOwnPropertyDescriptor(window, 'location')!
+
+    afterEach(() => {
+      Object.defineProperty(window, 'location', locationDescriptor)
+    })
+
     it('GitHub button redirects to OAuth endpoint', async () => {
       mockProvidersResponse(true, false)
       const originalLocation = window.location.href

@@ -1,11 +1,13 @@
 // ABOUTME: Tests for the forced password change step shown during sign-in.
 // ABOUTME: Covers validation, password-manager hints, submission, completion, and errors.
 
-import { describe, it, expect, beforeEach, vi } from 'vitest'
-import { mount, flushPromises } from '@vue/test-utils'
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
+import { mount, flushPromises, enableAutoUnmount } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 import { useAuthStore } from '@/stores/auth'
 import ForcedPasswordStep from '../ForcedPasswordStep.vue'
+
+enableAutoUnmount(afterEach)
 
 vi.mock('@/lib/api/client', () => ({
   default: {

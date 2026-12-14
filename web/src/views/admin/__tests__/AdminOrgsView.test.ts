@@ -109,6 +109,7 @@ describe('AdminOrgsView suspend toggle', () => {
     localStorage.clear()
     mockGet.mockReset()
     mockPatch.mockReset()
+    mockNoteChanged.mockReset()
   })
 
   it('asks for confirmation before suspending, and suspends on confirm', async () => {

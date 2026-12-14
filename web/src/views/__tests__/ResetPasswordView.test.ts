@@ -1,7 +1,7 @@
 // ABOUTME: Tests for the reset password page view.
 // ABOUTME: Covers form rendering, client-side validation, success/error states, and missing token.
 
-import { describe, it, expect, beforeEach, vi } from 'vitest'
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { mount, flushPromises } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 import { nextTick } from 'vue'
@@ -24,9 +24,6 @@ vi.mock('@/lib/api/client', () => ({
 
 import { useAuthStore } from '@/stores/auth'
 import ResetPasswordView from '@/views/ResetPasswordView.vue'
-
-const mockFetch = vi.fn<(...args: unknown[]) => unknown>()
-vi.stubGlobal('fetch', mockFetch)
 
 async function mountResetPassword() {
   return mount(ResetPasswordView)

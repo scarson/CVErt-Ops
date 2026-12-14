@@ -24,9 +24,6 @@ vi.mock('@/lib/api/client', () => ({
 import { useAuthStore } from '@/stores/auth'
 import ForgotPasswordView from '@/views/ForgotPasswordView.vue'
 
-const mockFetch = vi.fn<(...args: unknown[]) => unknown>()
-vi.stubGlobal('fetch', mockFetch)
-
 async function mountForgotPassword() {
   return mount(ForgotPasswordView)
 }

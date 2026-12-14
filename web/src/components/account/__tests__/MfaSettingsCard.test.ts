@@ -1,14 +1,16 @@
 // ABOUTME: Tests for the account page's two-factor authentication card.
 // ABOUTME: Covers listing methods and requirements, adding, removing, regenerating codes, and OAuth-only accounts.
 
-import { describe, it, expect, beforeEach, vi } from 'vitest'
-import { mount, flushPromises } from '@vue/test-utils'
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
+import { mount, flushPromises, enableAutoUnmount } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 import { useAuthStore } from '@/stores/auth'
 import { PROBLEM_INVALID_PASSWORD } from '@/lib/api/problems'
 import { MfaEnrollmentStub } from '@/__tests__/stubs'
 import { makeUser } from '@/__tests__/fixtures'
 import MfaSettingsCard from '../MfaSettingsCard.vue'
+
+enableAutoUnmount(afterEach)
 
 vi.mock('@/lib/api/client', () => ({
   default: {

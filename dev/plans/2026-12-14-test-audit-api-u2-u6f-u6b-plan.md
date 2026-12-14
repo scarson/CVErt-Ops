@@ -106,13 +106,13 @@ notes and commit messages.
      in the Deviations / Discoveries subsections below it — never above the table. -->
 
 **Plan review:** Phase 1 ✅ COMPLETED 2026-12-14 — 2 rounds, terminating round independent (Astra, `gpt-6.3-astra`, cross-model). Phases 2-3: round 3 (Astra turn 8) said "revise before execution"; revised, with two tasks the orchestrator added (2.4, 2.5); round 4 (Astra turn 20) said "revise before execution; no further review round needed for these specific corrections"; applied. PR #409, which held `middleware_auth_test.go`, `middleware_site_admin_test.go` and `server_test.go`, merged at `b4610e38`. Phase 2's PR review (Astra turn 27): fix the API-key wait's deadline (done, `11e4d7a7`), then ready.
-**Overall:** 2/3 phases shipped: PR #347 merged at `ac04f2da`, and PR #468 at `07292c55`, both on 2026-12-14. PR #409 merged at `b4610e38` (2026-12-14 16:56 UTC). Phase 3 is in progress.
+**Overall:** All phases shipped: PR #347 merged at `ac04f2da`, and PR #468 at `07292c55`, both on 2026-12-14. PR #409 merged at `b4610e38` (2026-12-14 16:56 UTC). Phase 3 shipped too: PR #478 merged at `59b2e36f`. **3/3 phases shipped.** The null-byte half of Task 3.2 was dropped (Deviations); PR #482's `TestNullByteRefusal_CVERoutes` covers it, and whether to remove `TestNullByte_CVEEndpoint` is with Sam.
 
 | Phase | Status | Ship SHA(s) | Notes |
 |---|---|---|---|
 | 1 — API-U2: `TestSmokeHealthz` on `NewTestDB`, feeds non-writers in parallel | ✅ Shipped | `467898e5`, `512be102` | PR #347 https://github.com/scarson/CVErt-Ops/pull/347 merged at `ac04f2da`; Astra PR review turn 5: ready |
 | 2 — API-U6f: middleware assertions | ✅ Shipped | `52eb7ef6`, `11e4d7a7` | PR #468 https://github.com/scarson/CVErt-Ops/pull/468 merged at `07292c55`; CI passed every job on head `197063bd`; Astra turn 28: ready |
-| 3 — API-U6b: smoke assertions | 🚧 PR open | `e7d3f3ea`, `9853b239` | PR #478 https://github.com/scarson/CVErt-Ops/pull/478; the null-byte task was dropped (Deviations); +2 cases after the rename map; 3 breaks red |
+| 3 — API-U6b: smoke assertions | ✅ Shipped | `e7d3f3ea`, `9853b239` | PR #478 merged at `59b2e36f`; https://github.com/scarson/CVErt-Ops/pull/478; the null-byte task was dropped (Deviations); +2 cases after the rename map; 3 breaks red |
 
 ### Deviations
 - Task 1.1: the reference before-run is a rerun on the fast-forwarded branch base `23e5558c`, not the 07:21 UTC run (see the note in Task 1.1).
@@ -359,7 +359,7 @@ Added by the orchestrator on 2026-12-14. The fixture (`internal/api/scim_audit_t
 
 ## Phase 3 — API-U6b: smoke assertions
 
-**Execution Status:** 🚧 IN PROGRESS — claimed 2026-12-14T20:49Z (branch `claude/test-audit-api-u6b`, base `origin/dev` `07292c55`, the merge of Phase 2's PR #468, which contains PR #463). Tasks 3.0, 3.1, 3.2 (traversal only) and 3.3 were committed at `e7d3f3ea`, and the no-redirect fix from the PR review at `9853b239`, with race and lint. PR #478 (https://github.com/scarson/CVErt-Ops/pull/478) is open. The null-byte half of Task 3.2 was dropped (Deviations, Discoveries).
+**Execution Status:** ✅ SHIPPED at `e7d3f3ea` and `9853b239` on 2026-12-14 (PR #478 merged at `59b2e36f`; CI passed every job on head `3d7b2003`). Claimed 2026-12-14T20:49Z (branch `claude/test-audit-api-u6b`, base `origin/dev` `07292c55`, the merge of Phase 2's PR #468, which contains PR #463). Tasks 3.0, 3.1, 3.2 (traversal only) and 3.3 were committed at `e7d3f3ea`, and the no-redirect fix from the PR review at `9853b239`, with race and lint. PR #478 (https://github.com/scarson/CVErt-Ops/pull/478) is open. The null-byte half of Task 3.2 was dropped (Deviations, Discoveries).
 
 Starts after Phase 2's PR has merged. Branch `claude/test-audit-api-u6b`, cut from `origin/dev` then; its first commit records Phase 2's merge. Files: `internal/api/smoke_test.go`, `internal/api/server_test.go`.
 
@@ -449,4 +449,4 @@ How chi's `Recoverer` behaves (v5.5.0, `go.mod`):
   - `diff-cases --rename-map <tsv>` against `api-u6b-before`: expected `STATUS: DIFFERENT`, with only the added cases (the `known_cve` subtests and the new recoverer test), no removed case after the rename map, and no status change.
   - `DIFFERENT` exits 1. Read the added list; do not treat the exit code alone as a failure.
 - [x] **Step 2:** `--count 3 --race` on the changed tests (label `api-u6b-race3`).
-- [ ] **Step 3:** Lint, commits per "Commits per phase", PR titled `test(api): smoke tests reach the code their names claim`, Astra PR review, CI, ready line.
+- [x] **Step 3:** Lint, commits per "Commits per phase", PR titled `test(api): smoke tests reach the code their names claim`, Astra PR review, CI, ready line.

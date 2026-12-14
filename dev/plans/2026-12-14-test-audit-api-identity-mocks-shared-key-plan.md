@@ -109,12 +109,12 @@ notes and commit messages.
      in the Deviations / Discoveries subsections below it — never above the table. -->
 
 **Plan review:** ✅ COMPLETED 2026-12-14 — 1 round, independent (Astra, `gpt-6.3-astra`, cross-model, turn 29): "correct the execution counts and structural saving before execution … the remaining wording and evidence refinements need no further review round". All applied. The orchestrator's conditions, added afterwards (the `iss` and issuer URL breaks), go to the PR review.
-**Overall:** Phases 1-2 committed (`5e46942d`) on branch `claude/test-audit-api-identity-mocks`, base `origin/dev` `c506a1a1`. The `iss` tests were added on the orchestrator's decision (Deviations). PR next.
+**Overall:** 2/2 phases shipped. PR #484 (https://github.com/scarson/CVErt-Ops/pull/484) merged at `5fed0ddb` on 2026-12-14, after CI passed every job on head `ba376067`. Work commit `5e46942d`; the `iss` tests were added on the orchestrator's decision (Deviations).
 
 | Phase | Status | Ship SHA(s) | Notes |
 |---|---|---|---|
-| 1 — The Google fake goes | 🚧 Committed | `5e46942d` | Google nonce break red (only `google`, `nonce mismatch`) |
-| 2 — Generic OIDC mocks on the shared key, runs, PR | 🚧 Committed, PR next | `5e46942d` | 22 calls shared; +2 `iss` tests; 88 cases, +6 added, 0 removed; breaks red; race 264/264; lint 0 |
+| 1 — The Google fake goes | ✅ Shipped | `5e46942d` | Google nonce break red (only `google`, `nonce mismatch`); PR #484 merged at `5fed0ddb` |
+| 2 — Generic OIDC mocks on the shared key, runs, PR | ✅ Shipped | `5e46942d` | 22 calls shared; +2 `iss` tests; 88 cases, +6 added, 0 removed; breaks red; race 264/264; lint 0; PR #484 merged at `5fed0ddb` |
 
 ### Deviations
 - Plan review: independent cross-model rounds by the session's Astra collaborator, not `plan-review-cycle` (the campaign forbids starting Claude subagents, `CAMPAIGN.md` section 11).
@@ -186,7 +186,7 @@ Line numbers are from `origin/dev` at `07292c55`; re-read each before editing.
 
 ## Phase 1 — The Google fake goes
 
-**Execution Status:** 🚧 COMMITTED at `5e46942d` on 2026-12-14 (claimed 2026-12-14T21:02Z, branch `claude/test-audit-api-identity-mocks`); ships with the Phase 2 PR
+**Execution Status:** ✅ SHIPPED at `5e46942d` on 2026-12-14 (PR #484 merged at `5fed0ddb`; claimed 2026-12-14T21:02Z, branch `claude/test-audit-api-identity-mocks`)
 
 BEFORE starting work:
 1. Invoke /superpowers:test-driven-development
@@ -210,7 +210,7 @@ BEFORE starting work:
 
 ## Phase 2 — Generic OIDC mocks on the shared key, runs, PR
 
-**Execution Status:** 🚧 COMMITTED at `5e46942d` on 2026-12-14; PR next
+**Execution Status:** ✅ SHIPPED at `5e46942d` on 2026-12-14 (PR #484 merged at `5fed0ddb`; CI passed every job on head `ba376067`)
 
 - [x] **Step 1:** Each of the 22 `testutil.NewMockOIDC(t)` calls in the table above becomes `testutil.NewMockOIDC(t, testutil.WithSharedKey())`. The orchestrator decided on all 22 (2026-12-14). Nothing else changes.
 - [x] **Step 2: after-run** (label `api-idmock-after`, same names): PASS, 82 cases, `diff-cases` SAME by name.
@@ -230,7 +230,7 @@ BEFORE starting work:
     - database start and cloning add time;
     - the Docker VM's clock runs 1-5% fast since 2026-12-14 20:15 UTC, per the orchestrator.
 - [x] **Step 5:** `--count 3 --race` on the names (label `api-idmock-race3`). Then `golangci-lint run --allow-parallel-runners ./internal/api/...`: 0 issues.
-- [ ] **Step 6:** Commit the work with a log entry, then this plan's banners with their own entry.
+- [x] **Step 6:** Commit the work with a log entry, then this plan's banners with their own entry.
   - Push, and open a PR to `dev` titled `test(api): identity mocks share one signing key`.
   - The body covers:
     - the selection and case set;

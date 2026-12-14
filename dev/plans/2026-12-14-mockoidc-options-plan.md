@@ -104,7 +104,7 @@ notes and commit messages.
 <!-- Plan review and Overall are the only lines above the table. New content goes
      in the Deviations / Discoveries subsections below it — never above the table. -->
 
-**Plan review:** ⬜ NOT RUN
+**Plan review:** ✅ COMPLETED 2026-12-14 — 2 rounds, terminating round independent (Astra, gpt-6.3-astra, `codex-collab` session `cvert-testaudit-infra` turn 25: all round-1 findings resolved; its one blocker, a helper name colliding with `smtp.go`'s `getJSON`, and three nits applied)
 **Overall:** Not started. Branch `claude/test-audit-mockoidc-options` cut from `origin/dev` after PRs #401, #404 and #410 merged. Review round 1 (Astra turn 24): no blocker, six should-fix points and two nits (identity set before the server starts; strict token verification; literal defaults; all seven reserved claims; map ownership; a test that the Google preset shares the key), all applied in this revision; the orchestrator confirmed independent keys by default with `WithSharedKey` opt-in.
 
 The phase ships in one PR; its banner becomes ✅ SHIPPED, with the merge SHA, when the PR merges.
@@ -117,7 +117,7 @@ The phase ships in one PR; its banner becomes ✅ SHIPPED, with the merge SHA, w
 - _None yet._
 
 ### Discoveries
-- The api session answered (2026-12-14, about 10:35Z): no `internal/api` test, now or planned, needs a token from one mock refused by another provider's verifier; no test signs tokens directly or asserts an issuer or audience mismatch between mocks. So `NewMockGoogle` uses the shared key. Its caution: with a shared key a cross-provider token passes the signature check and is refused only by the issuer and audience checks; no test depends on either outcome today. It adopts in its own unit after this merges.
+- The api session answered (2026-12-14, about 10:35Z): no `internal/api` test, now or planned, needs a token from one mock refused by another provider's verifier; no test signs tokens directly or asserts an issuer or audience mismatch between mocks. So `NewMockGoogle` uses the shared key. Its caution: with a shared key a cross-provider token whose key ID also matched would pass the signature check and be refused only by the issuer and audience checks (the Google and generic mocks have different key IDs, and the go-oidc verifier selects keys by ID first); no test depends on either outcome today. It adopts in its own unit after this merges.
 
 ---
 
@@ -200,7 +200,7 @@ func newMockOIDCConfig(opts ...MockOIDCOption) (mockOIDCConfig, error)
 func NewMockGoogle(t *testing.T) *MockOIDC
 ```
 
-- **Identity before the server starts.** The subject, email and client ID are config fields, set by unexported options that `NewMockGoogle` passes (`withIdentity(sub, email, clientID)`, not exported: the exported `Sub`, `Email` and `ClientID` fields stay as they are for existing callers). `NewMockOIDC` copies the checked config into the `MockOIDC` (its exported fields included) before `httptest.NewServer`, so no field is written after the server starts. The existing exported fields are still read by the handler, as today; a caller that changes them after creation keeps today's behaviour (`oauth_oidc_test.go`, unchanged).
+- **Identity before the server starts.** The subject, email and client ID are config fields, set by unexported options that `NewMockGoogle` passes (`withIdentity(sub, email, clientID)`, not exported: the exported `Sub`, `Email` and `ClientID` fields stay as they are for existing callers). `NewMockOIDC` copies the checked config into the `MockOIDC` (its exported fields included) before `httptest.NewServer`, so every input the handler reads, other than the mutex-protected nonce, is set before the server starts (`mock.Server` is assigned after `httptest.NewServer` returns, which is safe: the handler takes its URL from `r.Host`, not from `mock.Server`). The existing exported fields are still read by the handler, as today; a caller that changes them after creation keeps today's behaviour (`oauth_oidc_test.go`, unchanged).
 - **The shared key**: a package-level `sync.Once` with a cached key and error; the error fails each caller with `t.Fatalf`, outside the Once. Only the key is shared.
 - **Reserved claims** are rejected in `newMockOIDCConfig`, which `NewMockOIDC` turns into `t.Fatalf` naming the key.
 - **The `/token` handler** builds the standard claims, then adds the copied extra claims (no overlap, by the check).
@@ -210,7 +210,7 @@ Steps:
 
 1. Baseline: every `internal/testutil` test except `TestRyuk_ReapsOrphanedContainers`, label `infra-u8-before`.
 2. Tests (red: BUILD_FAIL, then green), each `t.Parallel()`, in `mock_oidc_test.go` (`package testutil`).
-   Helpers: `getJSON(t, url, into)` that requires 200; `getStatus(t, url) int` for paths expected to 404; and `verifyIDToken(t, token string, keySetURL string) (jwt.MapClaims, error)`, which fetches the key set, requires exactly one key whose `kid` equals the token header's (non-empty) `kid` with `kty` RSA, `use` sig and `alg` RS256, decodes `n` and `e` into an `*rsa.PublicKey`, and parses with `jwt.WithValidMethods([]string{"RS256"})`. It returns the parse error to the caller and does not check the issuer: the cross-key test needs a signature failure, and two mocks have different issuers by design.
+   Helpers: `mustGetOIDCJSON(t, url, into)`, which calls the package's existing `getJSON` (`smtp.go`: requires 200, 5 s per request) and fails the test on its error; `getStatus(t, url) int` for paths expected to 404; and `verifyIDToken(t *testing.T, token, keySetURL string) (jwt.MapClaims, error)`, which fetches the key set, requires exactly one key whose `kid` equals the token header's (non-empty) `kid` with `kty` RSA, `use` sig and `alg` RS256, decodes `n` and `e` into an `*rsa.PublicKey`, and parses with `jwt.WithValidMethods([]string{"RS256"})`. It returns the parse error to the caller and does not check the issuer: the cross-key test needs a signature failure, and two mocks have different issuers by design.
    - `TestNewMockOIDC_DefaultsUnchanged`: discovery `issuer` equals the server URL, `authorization_endpoint` is `/authorize`, `token_endpoint` `/token`, `jwks_uri` `/keys`; the key set has key ID `sso-test-key`; the `/token` response has `access_token` `mock_access_token`, `token_type` `bearer`, `expires_in` 3600; its ID token verifies, and its claims are exactly the seven standard names, with `iss` the server URL, `sub` `sso-test-sub-001`, `email` `sso-user@example.com`, audience (through `GetAudience()`) exactly `[test-sso-client]`, `exp` after `iat`, and `nonce` the value set with `SetNonce`. The literal values are written in the test, not read from the mock.
    - `TestNewMockOIDC_OptionsChangePathsKeyIDAndClaims`: with `WithAuthorizationPath("/auth")`, `WithKeySetPath("/jwks")`, `WithKeyID("k2")`, `WithClaims({"email_verified": true})`: discovery names `/auth` and `/jwks`; `getStatus` of `/keys` is 404; `/jwks` serves key `k2`; the token header's `kid` is `k2`, the token verifies, and it carries `email_verified: true`.
    - `TestWithClaims_CopiesTheMapAndMerges`: change the caller's map after `NewMockOIDC`; the next token is unchanged. Two `WithClaims` calls merge, the later value winning for a shared key.
@@ -222,7 +222,7 @@ Steps:
 5. Break tests (after the commit; clean tree before and after; restore with `git checkout -- internal/testutil/mock_oidc.go`):
    1. `WithSharedKey` ignored (each mock generates its own key): the shared-key assertions fail.
    2. The default uses the shared key: the independence and cross-rejection assertions fail.
-   3. No copy of the claims map anywhere (remove the effective copy, wherever it is): the copy test fails.
+   3. No copy of the claims map anywhere (remove the effective copy, wherever it is): the copy test fails. The test mutates a key that no later option sets, so merging cannot mask the mutation.
    4. `WithKeySetPath` ignored in the handler (still serving `/keys`): `getStatus` of `/keys` is 200, and the options test fails.
    5. `NewMockGoogle` omits `email_verified`: its test fails.
    6. `newMockOIDCConfig` no longer rejects `nonce`: the reserved-claims table fails on that row.

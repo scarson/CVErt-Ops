@@ -627,6 +627,42 @@ func TestWrapClientWithUA_Idempotent(t *testing.T) {
 	}
 }
 
+// http.RoundTripper's contract forbids modifying the caller's request, so the
+// agent goes on a copy: the server sees it and the caller's headers stay empty.
+func TestUserAgentTransport_LeavesCallersRequestUnchanged(t *testing.T) {
+	t.Parallel()
+
+	var gotUA string
+	srv := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		gotUA = r.Header.Get("User-Agent")
+	}))
+	defer srv.Close()
+
+	client := &http.Client{
+		Transport: &UserAgentTransport{
+			Base:      srv.Client().Transport,
+			UserAgent: "TestAgent/1.0",
+		},
+	}
+
+	req, _ := http.NewRequestWithContext(t.Context(), http.MethodGet, srv.URL, nil) //nolint:gosec // G704: test URL
+	resp, err := client.Do(req)                                                     //nolint:gosec // G704: httptest URL
+	if err != nil {
+		t.Fatalf("request error: %v", err)
+	}
+	resp.Body.Close() //nolint:errcheck,gosec // G104: test cleanup
+
+	if gotUA != "TestAgent/1.0" {
+		t.Errorf("server saw User-Agent = %q, want %q", gotUA, "TestAgent/1.0")
+	}
+	if got := req.Header.Get("User-Agent"); got != "" {
+		t.Errorf("caller's request User-Agent = %q after Do, want it unchanged (empty)", got)
+	}
+	if len(req.Header) != 0 {
+		t.Errorf("caller's request headers = %v after Do, want none", req.Header)
+	}
+}
+
 // ── DrainAndClose ─────────────────────────────────────────────────────────────
 
 func TestDrainAndClose_DrainsAndCloses(t *testing.T) {

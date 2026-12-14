@@ -7,6 +7,7 @@ import (
 	"maps"
 	"net/http"
 	"net/http/httptest"
+	"net/http/httptrace"
 	"net/url"
 	"slices"
 	"sync/atomic"
@@ -113,6 +114,60 @@ func TestTo_KeepsEveryHeaderAndTheOriginalHost(t *testing.T) {
 	}
 	if n := originalHits.Load(); n != 0 {
 		t.Errorf("the original server received %d requests, want 0", n)
+	}
+}
+
+// TestTo_SurvivesCloseIdleConnectionsOnTheDefaultTransport closes
+// http.DefaultTransport's idle connections, as httptest.Server.Close does,
+// from a PutIdleConn trace hook. net/http calls that hook on the read-loop
+// goroutine after pooling the connection of a bodyless response and before
+// handing the response to RoundTrip, so the close lands in that gap on every
+// round trip. Through the shared default transport a few percent of these
+// round trips fail with "http: CloseIdleConnections called".
+//
+// It is not parallel: it closes the default transport's idle connections, and
+// a parallel sibling using that transport could be hit by it.
+func TestTo_SurvivesCloseIdleConnectionsOnTheDefaultTransport(t *testing.T) {
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK) // no body, so the connection is pooled before RoundTrip returns
+	}))
+	t.Cleanup(target.Close)
+	// The original upstream is a second loopback server, so a rerouting
+	// failure reaches no real host.
+	original := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusTeapot)
+	}))
+	t.Cleanup(original.Close)
+	var pooled atomic.Int32
+	trace := &httptrace.ClientTrace{PutIdleConn: func(err error) {
+		if err == nil {
+			pooled.Add(1)
+			http.DefaultTransport.(*http.Transport).CloseIdleConnections()
+		}
+	}}
+	ctx := httptrace.WithClientTrace(t.Context(), trace)
+	rt := reroute.To(target.URL)
+
+	const n = 500
+	for i := range n {
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, original.URL+"/x", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp, err := rt.RoundTrip(req)
+		if err != nil {
+			t.Fatalf("round trip %d of %d: %v", i+1, n, err)
+		}
+		_ = resp.Body.Close()
+		// A response with a body is pooled only after RoundTrip returns, so the
+		// close would no longer land in the gap: the target must stay bodyless.
+		if resp.StatusCode != http.StatusOK || resp.ContentLength != 0 {
+			t.Fatalf("round trip %d of %d: status %d, Content-Length %d; want 200 with no body from the target", i+1, n, resp.StatusCode, resp.ContentLength)
+		}
+	}
+	// The hook must have run, or the test proved nothing about the gap.
+	if got := pooled.Load(); got == 0 {
+		t.Fatalf("PutIdleConn reported no pooled connection in %d round trips; the close never ran in the gap", n)
 	}
 }
 

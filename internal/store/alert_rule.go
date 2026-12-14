@@ -391,9 +391,11 @@ type AlertEventMatch struct {
 }
 
 // RecordActivationAlertEvents records one page of an activation scan's matches in one
-// transaction, with the same results as RecordAlertEvent with suppressDelivery set, for
-// every match whose CVE still exists. New events are inserted with ON CONFLICT DO
-// NOTHING; resolved events at a matched hash reopen; open events are left as they are.
+// transaction, in two statements, for every match whose CVE still exists: each event gets
+// the state RecordAlertEvent with suppressDelivery set would give it, and a reopened
+// event's last_fired_at is the transaction's start. New events are inserted with ON
+// CONFLICT DO NOTHING; resolved events at a matched hash reopen; open events are left as
+// they are.
 // It takes the org's feed lock once, before any position is drawn or row locked, and
 // returns the number of events inserted or reopened.
 // Worker path: uses bypass_rls since this is called from the alert evaluator.

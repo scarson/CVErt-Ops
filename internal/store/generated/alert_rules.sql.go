@@ -391,8 +391,8 @@ type ReopenActivationAlertEventsParams struct {
 	MaterialHashes []string
 }
 
-// Reopens the resolved events of an activation-scan page, the set-based form of
-// RecordAlertEvent's reopen with suppress_delivery = true. Pairs are matched by position as in
+// Reopens the resolved events of an activation-scan page with suppress_delivery = true,
+// setting last_fired_at to the transaction's start. Pairs are matched by position as in
 // InsertActivationAlertEvents, with the same skip of CVEs no longer in cves. A pair
 // repeated in the page updates its event once. The caller holds the org's feed lock
 // (LockAlertEventFeed), taken before this statement locks the rows.

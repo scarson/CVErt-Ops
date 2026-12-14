@@ -1158,7 +1158,7 @@ func TestListActiveRulesForEPSS(t *testing.T) {
 	}
 }
 
-func TestInsertAlertEvent_DifferentMaterialHash(t *testing.T) {
+func TestRecordAlertEvent_DifferentMaterialHash(t *testing.T) {
 	t.Parallel()
 	s := testutil.NewTestDB(t)
 	ctx := context.Background()
@@ -1172,7 +1172,7 @@ func TestInsertAlertEvent_DifferentMaterialHash(t *testing.T) {
 		t.Fatalf("RecordAlertEvent (hashA): %v", err)
 	}
 	if id1 == uuid.Nil {
-		t.Error("first insert should return non-nil UUID")
+		t.Error("first record should return non-nil UUID")
 	}
 
 	id2, err := s.RecordAlertEvent(ctx, org.ID, r.ID, "CVE-2024-0020", "hashB", false)
@@ -1180,7 +1180,7 @@ func TestInsertAlertEvent_DifferentMaterialHash(t *testing.T) {
 		t.Fatalf("RecordAlertEvent (hashB): %v", err)
 	}
 	if id2 == uuid.Nil {
-		t.Error("second insert with different hash should return non-nil UUID")
+		t.Error("second record with different hash should return non-nil UUID")
 	}
 	if id1 == id2 {
 		t.Error("different hashes should produce different event IDs")
@@ -1387,7 +1387,7 @@ func TestSoftDeleteAlertRule_NotVisibleInList(t *testing.T) {
 	}
 }
 
-func TestInsertAlertEvent_SuppressDelivery(t *testing.T) {
+func TestRecordAlertEvent_SuppressDelivery(t *testing.T) {
 	t.Parallel()
 	s := testutil.NewTestDB(t)
 	ctx := context.Background()

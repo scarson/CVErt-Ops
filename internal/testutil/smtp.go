@@ -112,8 +112,10 @@ func (s *smtpShare) get(ctx context.Context) (*smtpSink, error) {
 }
 
 // SharedSMTP returns the test binary's Inbucket SMTP sink, starting it on first
-// use. Every caller gets the same server; give each test its own Mailbox. The
-// container is terminated by Run, so the package's TestMain must call Run.
+// use. Every caller gets the same server and its connection details, which are
+// read-only; tests are kept apart by the separate mailboxes NewMailbox hands
+// out. The container is terminated by Run, so the package's TestMain must call
+// Run.
 func SharedSMTP(t *testing.T) *TestSMTP {
 	t.Helper()
 	info, err := sharedSMTPInfo()
@@ -208,8 +210,8 @@ type InboxMessageDetail struct {
 // every parallel test in the binary, so delivery can lag under load.
 const mailboxWait = 10 * time.Second
 
-// ListMessages returns the mailbox's messages now, without waiting: use it to
-// check that a mailbox stays empty.
+// ListMessages returns a single snapshot of the mailbox's messages, without
+// waiting for any to arrive.
 func (m Mailbox) ListMessages(t *testing.T) []InboxMessage {
 	t.Helper()
 	msgs, err := listMessages(context.Background(), m.webURL, m.Name)
@@ -244,7 +246,8 @@ func (m Mailbox) Message(t *testing.T, id string) InboxMessageDetail {
 
 // waitForMessages lists the mailbox until it holds at least n messages or ctx
 // ends. However ctx ends, during a request or between them, the error names the
-// mailbox and the counts and wraps ctx's error.
+// mailbox and the counts and wraps ctx's error; any other read error also names
+// the mailbox.
 func waitForMessages(ctx context.Context, webURL, name string, n int) ([]InboxMessage, error) {
 	seen := 0
 	for {
@@ -255,7 +258,7 @@ func waitForMessages(ctx context.Context, webURL, name string, n int) ([]InboxMe
 		case err == nil:
 			seen = len(msgs)
 		case ctx.Err() == nil:
-			return nil, err
+			return nil, fmt.Errorf("mailbox %s: %w", name, err)
 		}
 		timer := time.NewTimer(100 * time.Millisecond)
 		select {

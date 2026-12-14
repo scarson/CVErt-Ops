@@ -18,7 +18,7 @@ import (
 	"time"
 )
 
-// sendTestMail sends one message to to through the sink, with the given subject
+// sendTestMail sends one message to the address to through the sink, with the given subject
 // and extra header lines.
 func sendTestMail(t *testing.T, s *TestSMTP, to, subject string, headers ...string) {
 	t.Helper()

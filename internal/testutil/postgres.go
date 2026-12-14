@@ -127,8 +127,8 @@ func closeSharedContainers(c *cluster, s *smtpSink) {
 // checkRunner reports whether the test binary's TestMain called Run.
 func checkRunner() error {
 	if !runActive.Load() {
-		return errors.New("testutil.NewTestDB needs the package's TestMain to call testutil.Run, " +
-			"which terminates the shared Postgres container: " +
+		return errors.New("testutil's shared containers (NewTestDB, NewCorpusDB, SharedSMTP) need the package's " +
+			"TestMain to call testutil.Run, which terminates the shared Postgres and SMTP containers: " +
 			"func TestMain(m *testing.M) { os.Exit(testutil.Run(m)) }")
 	}
 	return nil

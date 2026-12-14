@@ -5,6 +5,7 @@ package testutil
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -103,8 +104,8 @@ func TestSharedSMTPInfo_RequiresRun(t *testing.T) {
 
 	_, err := sharedSMTPInfo()
 
-	if err == nil || !strings.Contains(err.Error(), "testutil.Run") {
-		t.Errorf("sharedSMTPInfo without testutil.Run = %v, want an error telling the reader to call testutil.Run", err)
+	if err == nil || !strings.Contains(err.Error(), "testutil.Run") || !strings.Contains(err.Error(), "SharedSMTP") {
+		t.Errorf("sharedSMTPInfo without testutil.Run = %v, want an error that names SharedSMTP and tells the reader to call testutil.Run", err)
 	}
 }
 
@@ -151,6 +152,25 @@ func (s *recordingStrategy) recorded() (string, map[string]string) {
 	return s.id, s.labels
 }
 
+// capturingLogger keeps a test's testcontainers output, so the expected
+// readiness failure is checked here instead of reaching the shared log.
+type capturingLogger struct {
+	mu    sync.Mutex
+	lines []string
+}
+
+func (l *capturingLogger) Printf(format string, v ...any) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.lines = append(l.lines, fmt.Sprintf(format, v...))
+}
+
+func (l *capturingLogger) text() string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return strings.Join(l.lines, "\n")
+}
+
 // containersWithLabel lists the containers, running or not, carrying label=value.
 func containersWithLabel(t *testing.T, cli *testcontainers.DockerClient, label, value string) []string {
 	t.Helper()
@@ -185,19 +205,33 @@ func TestStartSMTP_RemovesContainerThatFailsToStart(t *testing.T) {
 	marker := uuid.NewString()
 	errNotReady := errors.New("deliberately not ready")
 	strategy := &recordingStrategy{err: errNotReady}
+	logs := &capturingLogger{}
+	wantOwner, err := ownerLabels()
+	if err != nil {
+		t.Fatalf("owner labels: %v", err)
+	}
 
 	sink, err := startSMTP(ctx,
+		testcontainers.WithLogger(logs),
 		testcontainers.WithLabels(map[string]string{"cvert-ops.test.case": marker}),
 		testcontainers.WithWaitStrategy(strategy),
 	)
 	id, labels := strategy.recorded()
-	// Registered before any assertion, so a leaked container never outlives the test.
+	// Registered before any assertion, so a leaked container never outlives the
+	// test. RemoveVolumes also drops the image's anonymous /config and /storage
+	// volumes, which a plain removal keeps.
 	t.Cleanup(func() {
 		if id == "" {
 			return
 		}
-		if _, err := cli.ContainerRemove(context.Background(), id, client.ContainerRemoveOptions{Force: true}); err != nil && !cerrdefs.IsNotFound(err) {
+		if _, err := cli.ContainerRemove(context.Background(), id, client.ContainerRemoveOptions{Force: true, RemoveVolumes: true}); err != nil && !cerrdefs.IsNotFound(err) {
 			t.Errorf("remove leaked container %s: %v", id, err)
+		}
+	})
+	// The captured output is shown only when this test fails.
+	t.Cleanup(func() {
+		if t.Failed() {
+			t.Logf("testcontainers output:\n%s", logs.text())
 		}
 	})
 
@@ -211,10 +245,18 @@ func TestStartSMTP_RemovesContainerThatFailsToStart(t *testing.T) {
 	if id == "" {
 		t.Fatal("the readiness check never saw a container")
 	}
-	for _, label := range []string{"cvert-ops.test.case", ownerPIDLabel, ownerStartLabel} {
-		if labels[label] == "" {
-			t.Errorf("the container lacked label %s: %v", label, labels)
+	want := map[string]string{
+		"cvert-ops.test.case": marker,
+		ownerPIDLabel:         wantOwner[ownerPIDLabel],
+		ownerStartLabel:       wantOwner[ownerStartLabel],
+	}
+	for label, value := range want {
+		if labels[label] != value {
+			t.Errorf("the container's label %s = %q, want %q", label, labels[label], value)
 		}
+	}
+	if out := logs.text(); !strings.Contains(out, errNotReady.Error()) {
+		t.Errorf("testcontainers output does not report the readiness failure %q:\n%s", errNotReady, out)
 	}
 	if _, err := cli.ContainerInspect(ctx, id, client.ContainerInspectOptions{}); !cerrdefs.IsNotFound(err) {
 		t.Errorf("inspect the failed container %s = %v, want not found", id, err)

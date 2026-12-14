@@ -231,16 +231,18 @@ func TestNewMockOIDC_OptionsChangePathsKeyIDAndClaims(t *testing.T) {
 func TestWithClaims_CopiesTheMapAndMerges(t *testing.T) {
 	t.Parallel()
 	extra := map[string]any{"team": "red"}
-	m := NewMockOIDC(t, WithClaims(extra), WithClaims(map[string]any{"tier": "gold"}),
+	opt := WithClaims(extra)
+	extra["team"] = "green" // between building the option and applying it
+	m := NewMockOIDC(t, opt, WithClaims(map[string]any{"tier": "gold"}),
 		WithClaims(map[string]any{"tier": "platinum"}))
-	extra["team"] = "blue" // a key no later option sets, so merging cannot hide the change
+	extra["team"] = "blue" // after the mock started; no later option sets this key, so merging cannot hide the change
 
 	claims, err := verifyIDToken(t, issueToken(t, m).IDToken, m.Server.URL+"/keys")
 	if err != nil {
 		t.Fatalf("verify ID token: %v", err)
 	}
 	if claims["team"] != "red" {
-		t.Errorf("team = %v, want red: the caller's later change reached the mock", claims["team"])
+		t.Errorf("team = %v, want red: a change the caller made after WithClaims reached the mock", claims["team"])
 	}
 	if claims["tier"] != "platinum" {
 		t.Errorf("tier = %v, want platinum, the later WithClaims value", claims["tier"])
@@ -256,6 +258,28 @@ func TestNewMockOIDCConfig_RejectsReservedClaims(t *testing.T) {
 	}
 	if _, err := newMockOIDCConfig(WithClaims(map[string]any{"email_verified": true})); err != nil {
 		t.Errorf("WithClaims(email_verified) error = %v, want nil", err)
+	}
+}
+
+func TestNewMockOIDCConfig_RejectsBadPaths(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		opt  MockOIDCOption
+	}{
+		{"key set on the token endpoint", WithKeySetPath("/token")},
+		{"key set on the discovery document", WithKeySetPath("/.well-known/openid-configuration")},
+		{"empty key-set path", WithKeySetPath("")},
+		{"relative key-set path", WithKeySetPath("jwks")},
+		{"empty authorization path", WithAuthorizationPath("")},
+		{"relative authorization path", WithAuthorizationPath("auth")},
+	} {
+		if _, err := newMockOIDCConfig(tc.opt); err == nil {
+			t.Errorf("%s: newMockOIDCConfig accepted it, want an error", tc.name)
+		}
+	}
+	if _, err := newMockOIDCConfig(WithKeySetPath("/jwks"), WithAuthorizationPath("/auth")); err != nil {
+		t.Errorf("/jwks and /auth: error = %v, want nil", err)
 	}
 }
 
@@ -306,16 +330,20 @@ func TestNewMockGoogle_ServesGoogleValues(t *testing.T) {
 		t.Fatalf("verify ID token: %v", err)
 	}
 	aud, _ := claims.GetAudience()
-	if claims["sub"] != "google-sub-12345" || claims["email"] != "guser@example.com" || claims["email_verified"] != true ||
-		!slices.Equal(aud, []string{"test-google-client-id"}) || claims["nonce"] != "google-nonce" {
-		t.Errorf("claims = %v, want the Google values and google-nonce", claims)
+	if claims["iss"] != base || claims["sub"] != "google-sub-12345" || claims["email"] != "guser@example.com" ||
+		claims["email_verified"] != true || !slices.Equal(aud, []string{"test-google-client-id"}) || claims["nonce"] != "google-nonce" {
+		t.Errorf("claims = %v, want issuer %s, the Google values and google-nonce", claims, base)
 	}
 
 	shared := NewMockOIDC(t, WithSharedKey())
-	if keys[0].N != modulus(t, shared.Server.URL+"/keys") {
+	sharedKeys := keySet(t, shared.Server.URL+"/keys")
+	if len(sharedKeys) != 1 || sharedKeys[0].Kid != "sso-test-key" {
+		t.Fatalf("generic shared-key mock serves %+v, want one key sso-test-key", sharedKeys)
+	}
+	if keys[0].N != sharedKeys[0].N {
 		t.Error("NewMockGoogle does not serve the shared key")
 	}
-	if keys[0].Kid == "sso-test-key" {
-		t.Error("NewMockGoogle shares the generic mock's key ID, want its own")
+	if keys[0].Kid == sharedKeys[0].Kid {
+		t.Errorf("NewMockGoogle and a generic shared-key mock both use key ID %q, want different IDs", keys[0].Kid)
 	}
 }

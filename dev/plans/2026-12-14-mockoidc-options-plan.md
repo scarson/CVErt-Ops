@@ -105,7 +105,7 @@ notes and commit messages.
      in the Deviations / Discoveries subsections below it — never above the table. -->
 
 **Plan review:** ✅ COMPLETED 2026-12-14 — 2 rounds, terminating round independent (Astra, gpt-6.3-astra, `codex-collab` session `cvert-testaudit-infra` turn 25: all round-1 findings resolved; its one blocker, a helper name colliding with `smtp.go`'s `getJSON`, and three nits applied)
-**Overall:** Not started. Branch `claude/test-audit-mockoidc-options` cut from `origin/dev` after PRs #401, #404 and #410 merged. Review round 1 (Astra turn 24): no blocker, six should-fix points and two nits (identity set before the server starts; strict token verification; literal defaults; all seven reserved claims; map ownership; a test that the Google preset shares the key), all applied in this revision; the orchestrator confirmed independent keys by default with `WithSharedKey` opt-in.
+**Overall:** Committed; PR #418 to `dev` open, waiting for review and CI. Branch `claude/test-audit-mockoidc-options` cut from `origin/dev` after PRs #401, #404 and #410 merged. Review round 1 (Astra turn 24): no blocker, six should-fix points and two nits (identity set before the server starts; strict token verification; literal defaults; all seven reserved claims; map ownership; a test that the Google preset shares the key), all applied in this revision; the orchestrator confirmed independent keys by default with `WithSharedKey` opt-in.
 
 The phase ships in one PR; its banner becomes ✅ SHIPPED, with the merge SHA, when the PR merges.
 

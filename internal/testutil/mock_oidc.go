@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"sort"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -129,6 +130,17 @@ func newMockOIDCConfig(opts ...MockOIDCOption) (mockOIDCConfig, error) {
 	if len(reserved) > 0 {
 		sort.Strings(reserved)
 		return mockOIDCConfig{}, fmt.Errorf("WithClaims sets claims the mock sets itself: %v", reserved)
+	}
+	// Discovery appends the paths to the server URL, and the handler routes the
+	// key-set path before falling through, so a path that is relative or names
+	// another endpoint would make the mock misbehave instead of failing.
+	for name, path := range map[string]string{"authorization": cfg.authorizationPath, "key-set": cfg.keySetPath} {
+		if !strings.HasPrefix(path, "/") {
+			return mockOIDCConfig{}, fmt.Errorf("%s path %q must start with /", name, path)
+		}
+	}
+	if cfg.keySetPath == "/token" || cfg.keySetPath == "/.well-known/openid-configuration" {
+		return mockOIDCConfig{}, fmt.Errorf("key-set path %q is another endpoint of the mock", cfg.keySetPath)
 	}
 	return cfg, nil
 }

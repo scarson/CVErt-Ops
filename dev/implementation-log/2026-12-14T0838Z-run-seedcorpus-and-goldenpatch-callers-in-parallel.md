@@ -7,6 +7,8 @@
 - `t.Parallel()` in three `internal/store` tests that call `testutil.SeedCorpus`: `TestReadCheckCandidates_EnrichmentFromCorpus`, `TestReadCheckCandidates_KEVRansomwareUseFromCorpus` (`check_test.go`) and `TestExecuteDSLQuery_EmptySeverityLists` (`dsl_executor_test.go`). Their doc comments said "Not parallel: SeedCorpus sets environment variables", which stopped being true when PR #353 removed `t.Setenv` from `internal/testutil`; those sentences are removed.
 - `t.Parallel()` in fourteen `internal/merge` tests: `TestMaterialHash_GoldenCorpusMatchesPins`, `TestSeedCorpus_StoresOnlyCanonicalEcosystems`, and all twelve tests in `version_ranges_integration_test.go`. Six of the twelve call the NVD `GoldenPatch`. The other six call neither helper and had no blocker; they are in the same file, so they are included.
 
+- `TestIngest_TakesSourceLockBeforeCVELock` (`late_binding_integration_test.go`, already parallel) counted advisory locks in `pg_locks` across the whole server. Every test database of the package shares one server, so a parallel test taking a lock with the same key would change its count. The query now also filters on the current database, as `waitForAdvisoryWaiters` in `reindex_integration_test.go` does. Found in the Astra review (turn 6). The test waits until the merge is a waiter on the source key before it asserts, so a filter that matched nothing would make it time out; it passed three times under `-race` (`20261214T084254Z-merge-sourcelock-scoped`).
+
 No production code changed.
 
 ## Decisions
@@ -36,6 +38,6 @@ The before runs used a temporary worktree at origin/dev, run alternately with th
 ## Gotchas
 
 - A first pair, taken while another session's full suite had about twenty Postgres containers running, showed almost no gain (store 49.99 s before, 48.30 s after; merge 41.96 s, 36.83 s). The log timestamps show that the three seeds did run concurrently, but each seeding phase took about three times as long, so total throughput did not change. The host was CPU-bound, not the tests. Alternate before and after runs; do not compare two runs taken under different load.
-- `test-targeted` DB slots are host-wide, so two runs started together do not run together: the second waits for a slot.
+- `test-targeted` DB slots are host-wide (two by default), so a run started next to another may still wait: in the paired store runs, another session held the second slot and the after run waited 72 s for it.
 
 Full suite: not run since `36c52358` (the campaign runs targeted tests).

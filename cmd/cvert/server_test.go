@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -391,6 +392,15 @@ func TestCommandsAgainstARealServer(t *testing.T) {
 			return ids, cves
 		}
 		wlID := wl.ID.String()
+		// holdsAandB checks the store holds exactly CVEs A and B beside the
+		// seeded package and CPE, which keep their original IDs.
+		holdsAandB := func(t *testing.T, after string) {
+			t.Helper()
+			ids, cves := stored(t)
+			if !slices.Equal(cves, []string{cveB, cveA}) || ids["package:npmleft-pad"] != pkgID || ids["cpe:cpe:2.3:a:acme:widget"] != cpeID || len(ids) != 4 {
+				t.Fatalf("after %s: stored items %v with CVEs %v, want the package and CPE with their IDs, and A and B", after, ids, cves)
+			}
+		}
 		counts := func(t *testing.T, res cliResult) map[string]int {
 			t.Helper()
 			var c map[string]int
@@ -405,12 +415,14 @@ func TestCommandsAgainstARealServer(t *testing.T) {
 		if c := counts(t, res); c["added"] != 1 || c["unchanged"] != 1 || c["removed"] != 0 {
 			t.Errorf("first replace counts %v, want added 1, unchanged 1, removed 0", c)
 		}
+		holdsAandB(t, "the first replace")
 
 		res = f.cli(t, key, cveA+"\n"+cveB+"\n", "--max-wait", "0", "watchlists", "items", "replace", wlID, "--cves", "-")
 		wantExit(t, res, exitOK)
 		if c := counts(t, res); c["added"] != 0 || c["unchanged"] != 2 || c["removed"] != 0 {
 			t.Errorf("second replace counts %v, want added 0, unchanged 2, removed 0", c)
 		}
+		holdsAandB(t, "the second replace")
 
 		res = f.cli(t, key, "", "--max-wait", "0", "watchlists", "items", "add", wlID, "--cve", cveB)
 		wantExit(t, res, exitOK)
@@ -422,6 +434,7 @@ func TestCommandsAgainstARealServer(t *testing.T) {
 			added.AlreadyPresent[0]["cve_id"] != cveB {
 			t.Errorf("add of a present CVE printed %q (%v), want it already present", res.stdout, err)
 		}
+		holdsAandB(t, "the add of a present CVE")
 
 		res = f.cli(t, key, "", "--max-wait", "0", "watchlists", "items", "replace", wlID, "--cves", "-", "--allow-empty")
 		wantExit(t, res, exitOK)
@@ -445,10 +458,11 @@ func TestCommandsAgainstARealServer(t *testing.T) {
 		if err != nil {
 			t.Fatalf("create viewer key: %v", err)
 		}
+		before, _ := stored(t)
 		res = f.cli(t, cliKey{raw: raw, id: viewer.ID, orgID: key.orgID}, "", "--max-wait", "0", "watchlists", "items", "add", wlID, "--cve", cveA)
 		wantExit(t, res, exitPermission)
-		if after, cves := stored(t); len(after) != 2 || len(cves) != 0 {
-			t.Errorf("after the viewer's refused add, stored items %v with CVEs %v, want them unchanged", after, cves)
+		if after, _ := stored(t); !maps.Equal(after, before) {
+			t.Errorf("after the viewer's refused add, stored items %v, want them unchanged: %v", after, before)
 		}
 	})
 }

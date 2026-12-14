@@ -92,17 +92,18 @@ func TestWatchlistReads(t *testing.T) {
 	t.Run("usage errors are refused before whoami", func(t *testing.T) {
 		srv := unusedServer(t)
 		for name, args := range map[string][]string{
-			"lists: --limit with --all":                   {"watchlists", "list", "--limit", "5", "--all"},
-			"lists: --limit 0":                            {"watchlists", "list", "--limit", "0"},
-			"lists: --limit 21":                           {"watchlists", "list", "--limit", "21"},
-			"items: --limit with --all":                   {"watchlists", "items", "list", testWatchlistID, "--limit", "5", "--all"},
-			"items: --limit 51":                           {"watchlists", "items", "list", testWatchlistID, "--limit", "51"},
-			"items: --limit 0":                            {"watchlists", "items", "list", testWatchlistID, "--limit", "0"},
-			"items: an ID that is not a UUID":             {"watchlists", "items", "list", "my-list"},
-			"items: no ID":                                {"watchlists", "items", "list"},
-			"items: an empty --type":                      {"watchlists", "items", "list", testWatchlistID, "--type", ""},
-			"items: an unknown --type":                    {"watchlists", "items", "list", testWatchlistID, "--type", "purl"},
-			"lists: an invalid --limit, then a valid one": {"watchlists", "list", "--limit", "invalid", "--limit", "10"},
+			"lists: --limit with --all":                                   {"watchlists", "list", "--limit", "5", "--all"},
+			"lists: --limit 0":                                            {"watchlists", "list", "--limit", "0"},
+			"lists: --limit 21":                                           {"watchlists", "list", "--limit", "21"},
+			"items: --limit with --all":                                   {"watchlists", "items", "list", testWatchlistID, "--limit", "5", "--all"},
+			"items: --limit 51":                                           {"watchlists", "items", "list", testWatchlistID, "--limit", "51"},
+			"items: --limit 0":                                            {"watchlists", "items", "list", testWatchlistID, "--limit", "0"},
+			"items: an ID that is not a UUID":                             {"watchlists", "items", "list", "my-list"},
+			"items: an ID inside other text":                              {"watchlists", "items", "list", "x" + testWatchlistID + "y"},
+			"items: no ID":                                                {"watchlists", "items", "list"},
+			"items: an empty --type":                                      {"watchlists", "items", "list", testWatchlistID, "--type", ""},
+			"items: an unknown --type":                                    {"watchlists", "items", "list", testWatchlistID, "--type", "purl"},
+			"lists: an invalid --limit, then a valid one":                 {"watchlists", "list", "--limit", "invalid", "--limit", "10"},
 			"items: --limit taking a flag as its value, then a valid one": {"watchlists", "items", "list", testWatchlistID, "--limit", "--all", "--limit", "10"},
 		} {
 			t.Run(name, func(t *testing.T) {

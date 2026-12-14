@@ -8,7 +8,6 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/google/uuid"
 	"github.com/spf13/cobra"
 
 	"github.com/scarson/cvert-ops/internal/apiclient"
@@ -128,7 +127,7 @@ func (f *eventsFlags) params(cmd *cobra.Command) (gen.ListAlertEventsParams, err
 		p.Cursor = &f.cursor
 	}
 	if changed("rule") {
-		id, err := uuid.Parse(f.rule)
+		id, err := parseUUID(f.rule)
 		if err != nil {
 			return gen.ListAlertEventsParams{}, &usageError{msg: fmt.Sprintf("--rule must be a rule ID (a UUID), not %q", f.rule)}
 		}

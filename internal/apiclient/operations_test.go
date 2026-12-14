@@ -137,10 +137,10 @@ func TestEachOperationSendsItsRequest(t *testing.T) {
 			_, err := c.ListWatchlistItems(e, orgID, watchlistID, &gen.ListWatchlistItemsParams{Cursor: ptr("x")})
 			return err
 		}, seen{"GET", wl + "/items", "cursor=x", ""}},
-		{"create-watchlist-item", 201, `{"id":"9e8d7c6b-5a4f-4e3d-9c2b-1a0f9e8d7c6b","item_type":"cve","cve_id":"CVE-2026-1","created_at":"2026-12-01T00:00:00Z"}`, func(c *apiclient.Client, e *apiclient.Execution) error {
-			_, err := c.CreateWatchlistItem(e, orgID, watchlistID, gen.CreateWatchlistItemBody{ItemType: "cve", CveId: ptr("CVE-2026-1")})
+		{"create-watchlist-item", 201, `{"id":"9e8d7c6b-5a4f-4e3d-9c2b-1a0f9e8d7c6b","item_type":"cve","cve_id":"CVE-2026-0001","created_at":"2026-12-01T00:00:00Z"}`, func(c *apiclient.Client, e *apiclient.Execution) error {
+			_, err := c.CreateWatchlistItem(e, orgID, watchlistID, gen.CreateWatchlistItemBody{ItemType: "cve", CveId: ptr("CVE-2026-0001")})
 			return err
-		}, seen{"POST", wl + "/items", "", `{"cve_id":"CVE-2026-1","item_type":"cve"}`}},
+		}, seen{"POST", wl + "/items", "", `{"cve_id":"CVE-2026-0001","item_type":"cve"}`}},
 		{"replace-watchlist-items", 200, `{"added":1,"removed":0,"unchanged":0}`, func(c *apiclient.Client, e *apiclient.Execution) error {
 			_, err := c.ReplaceWatchlistItems(e, orgID, watchlistID, []gen.CreateWatchlistItemBody{{ItemType: "cve", CveId: ptr("CVE-2026-1")}})
 			return err

@@ -56,15 +56,26 @@ func checkAddedItem(req gen.CreateWatchlistItemBody) decodedCheck[gen.WatchlistI
 			}
 			return nil
 		}
+		// The server stores no field of another type than the item's own.
+		foreign := func(fields map[string]*string) error {
+			for name, value := range fields {
+				if value != nil {
+					return fmt.Errorf("the answer has %s, which a %s item does not hold", name, req.ItemType)
+				}
+			}
+			return nil
+		}
 		switch req.ItemType {
 		case gen.CreateWatchlistItemBodyItemTypeCve:
 			want := strings.ToUpper(deref(req.CveId))
-			return differs("cve_id", v.CveId, &want)
+			return errors.Join(differs("cve_id", v.CveId, &want), foreign(map[string]*string{"ecosystem": v.Ecosystem,
+				"package_name": v.PackageName, "namespace": v.Namespace, "cpe_normalized": v.CpeNormalized}))
 		case gen.CreateWatchlistItemBodyItemTypePackage:
 			return errors.Join(differs("ecosystem", v.Ecosystem, req.Ecosystem), differs("package_name", v.PackageName, req.PackageName),
-				differs("namespace", v.Namespace, req.Namespace))
+				differs("namespace", v.Namespace, req.Namespace), foreign(map[string]*string{"cpe_normalized": v.CpeNormalized, "cve_id": v.CveId}))
 		case gen.CreateWatchlistItemBodyItemTypeCpe:
-			return differs("cpe_normalized", v.CpeNormalized, req.CpeNormalized)
+			return errors.Join(differs("cpe_normalized", v.CpeNormalized, req.CpeNormalized), foreign(map[string]*string{"ecosystem": v.Ecosystem,
+				"package_name": v.PackageName, "namespace": v.Namespace, "cve_id": v.CveId}))
 		}
 		return nil
 	}

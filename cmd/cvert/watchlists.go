@@ -88,6 +88,16 @@ func parseLimit(value string, maxPage int64) (int64, error) {
 	return limit, nil
 }
 
+// parseUUID reads a UUID in one of the forms uuid.Validate accepts, the
+// whole value checked: uuid.Parse alone reads the middle 36 bytes of a
+// 38-byte value whatever encloses them.
+func parseUUID(value string) (uuid.UUID, error) {
+	if err := uuid.Validate(value); err != nil {
+		return uuid.UUID{}, err
+	}
+	return uuid.Parse(value)
+}
+
 func strOrNil(s string) *string {
 	if s == "" {
 		return nil
@@ -143,7 +153,7 @@ func (inv *invocation) watchlistItemsListCommand() *cobra.Command {
 	f.register(cmd, maxWatchlistItemPage)
 	cmd.Flags().StringVar(&itemType, "type", "", "only items of this type: package, cpe or cve")
 	cmd.RunE = func(cmd *cobra.Command, args []string) error {
-		watchlistID, err := uuid.Parse(args[0])
+		watchlistID, err := parseUUID(args[0])
 		if err != nil {
 			return inv.fail(&usageError{msg: fmt.Sprintf("the watchlist ID must be a UUID, not %q", args[0])}, false)
 		}

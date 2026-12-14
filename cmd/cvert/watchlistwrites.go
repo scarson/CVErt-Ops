@@ -22,13 +22,16 @@ const snapshotAdvice = "sending the same complete snapshot again is safe while t
 // uncertainOutcome reports whether err leaves a write's outcome unknown: the
 // server may have carried it out though the client cannot confirm it. That
 // is a request that got no complete answer, a success answer the client
-// refused, or a success answer too large to read.
+// refused, a success answer too large to read, or a 5xx answer, which a
+// gateway or a failed response encoding can give after the write committed.
 func uncertainOutcome(err error) bool {
 	switch e := err.(type) {
 	case *apiclient.TransportError, *apiclient.DecodeError:
 		return true
 	case *apiclient.BodyTooLargeError:
 		return e.Status >= http.StatusOK && e.Status < http.StatusMultipleChoices
+	case *apiclient.Problem:
+		return e.Status >= http.StatusInternalServerError
 	}
 	return false
 }
@@ -121,7 +124,7 @@ func splitPackage(v string) (eco, name string, ok bool) {
 
 // parseWatchlistID reads a watchlist ID, which must be a UUID.
 func parseWatchlistID(arg string) (uuid.UUID, error) {
-	id, err := uuid.Parse(arg)
+	id, err := parseUUID(arg)
 	if err != nil {
 		return uuid.UUID{}, &usageError{msg: fmt.Sprintf("the watchlist ID must be a UUID, not %q", arg)}
 	}
@@ -151,7 +154,7 @@ func (inv *invocation) watchlistItemsRemoveCommand() *cobra.Command {
 			}
 			itemIDs := make([]uuid.UUID, len(args)-1)
 			for i, arg := range args[1:] {
-				if itemIDs[i], err = uuid.Parse(arg); err != nil {
+				if itemIDs[i], err = parseUUID(arg); err != nil {
 					return inv.fail(&usageError{msg: fmt.Sprintf("item ID %d must be a UUID, not %q", i+1, arg)}, false)
 				}
 			}

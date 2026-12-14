@@ -40,9 +40,11 @@ func normalizeCVEID(id string) (string, bool) {
 }
 
 // validItemText reports whether s can be stored in a watchlist item field:
-// not blank, at most maxLen characters, and without a NUL.
+// valid UTF-8, not blank, at most maxLen characters, and without a NUL. A
+// string that is not valid UTF-8 would be encoded with each invalid byte
+// replaced, and the server would store another value than the one given.
 func validItemText(s string, maxLen int) bool {
-	return strings.TrimSpace(s) != "" && utf8.RuneCountInString(s) <= maxLen && !strings.ContainsRune(s, 0)
+	return utf8.ValidString(s) && strings.TrimSpace(s) != "" && utf8.RuneCountInString(s) <= maxLen && !strings.ContainsRune(s, 0)
 }
 
 // validateItem checks one item as the server does and returns the item to

@@ -205,6 +205,14 @@ func TestWatchlistWrites(t *testing.T) {
 		}
 	})
 
+	t.Run("add accepts a name holding a real U+FFFD character", func(t *testing.T) {
+		srv := writeServer(t, func(n int, w http.ResponseWriter, _ *http.Request, body string) { createdItem(w, body, n) })
+		res := runCLI(t, srv.URL, "", "watchlists", "items", "add", testWatchlistID, "--package", "npm/a\ufffdb")
+		if got := writes(srv); res.code != exitOK || len(got) != 1 || got[0].body != `{"ecosystem":"npm","item_type":"package","package_name":"a`+"\ufffd"+`b"}` {
+			t.Errorf("exit %d, requests %+v; want the name sent as given", res.code, got)
+		}
+	})
+
 	t.Run("add reports the typed duplicate, and stops at another conflict", func(t *testing.T) {
 		srv := writeServer(t, func(n int, w http.ResponseWriter, _ *http.Request, body string) {
 			switch n {
@@ -244,6 +252,11 @@ func TestWatchlistWrites(t *testing.T) {
 	t.Run("local refusals send nothing", func(t *testing.T) {
 		srv := unusedServer(t)
 		for name, args := range map[string][]string{
+			"add: invalid UTF-8 in a package name after a valid item": {"add", testWatchlistID, "--cve", "CVE-2026-0001", "--package", "npm/a\xffb"},
+			"add: invalid UTF-8 in a CPE":                             {"add", testWatchlistID, "--cpe", "cpe:2.3:a:acme:\xff"},
+			"replace: a watchlist ID inside other text":               {"replace", "x00000000-0000-4000-a000-000000000001y", "--cves", "-"},
+			"replace: a clear with a watchlist ID inside other text":  {"replace", "x00000000-0000-4000-a000-000000000001y", "--cves", "-", "--allow-empty"},
+			"remove: a second item ID inside other text":              {"remove", testWatchlistID, testItemID, "x" + testItemID2 + "y"},
 			"add: no items":                           {"add", testWatchlistID},
 			"add: a watchlist ID that is no UUID":     {"add", "my-list", "--cve", "CVE-2026-0001"},
 			"add: a CVE ID that is not one":           {"add", testWatchlistID, "--cve", "CVE-2026-0001", "--cve", "CVE-26-1"},
@@ -369,7 +382,7 @@ func TestWatchlistWrites(t *testing.T) {
 
 	t.Run("replace --file decodes strictly and sends the items", func(t *testing.T) {
 		srv := writeServer(t, func(_ int, w http.ResponseWriter, _ *http.Request, body string) { replaced(w, body) })
-		file := `{"$schema":{"any":"value"},"items":[{"item_type":"package","ecosystem":"npm","package_name":"a😀b","namespace":"","cve_id":null},` +
+		file := `{"$schema":{"any":"value"},"items":[{"item_type":"package","ecosystem":"npm","package_name":"a\ud83d\ude00b","namespace":"","cve_id":null},` +
 			`{"item_type":"cve","cve_id":"cve-2026-0001"}]}`
 		res := runCLI(t, srv.URL, file, "watchlists", "items", "replace", testWatchlistID, "--file", "-")
 		if res.code != exitOK {
@@ -473,6 +486,12 @@ func TestWatchlistWrites(t *testing.T) {
 					writeJSON(w, 200, `{"added":0,"removed":0,"unchanged":0}`)
 				}, exitFailure, "",
 				"sending the same complete snapshot again is safe"},
+			{"an add answered 502 by a gateway", []string{"add", testWatchlistID, "--cve", "CVE-2026-0001"}, "",
+				func(_ int, w http.ResponseWriter, _ string) { writeProblem(w, 502, "", "Bad Gateway", "") }, exitServerError, `{"added":[],"already_present":[]}`,
+				"the outcome of adding cve CVE-2026-0001 is unknown"},
+			{"a replace answered 502 by a gateway", []string{"replace", testWatchlistID, "--cves", "-"}, "CVE-2026-0001\n",
+				func(_ int, w http.ResponseWriter, _ string) { writeProblem(w, 502, "", "Bad Gateway", "") }, exitServerError, "",
+				"the outcome of this replacement is unknown"},
 			{"a replace whose connection drops twice", []string{"replace", testWatchlistID, "--file", "-"}, `{"items":[{"item_type":"cve","cve_id":"CVE-2026-0001"}]}`,
 				func(_ int, w http.ResponseWriter, _ string) { dropConnection(w) }, exitFailure, "", "the outcome of this replacement is unknown"},
 		} {

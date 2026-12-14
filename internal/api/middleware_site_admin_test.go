@@ -6,7 +6,6 @@ import (
 	"bytes"
 	"context"
 	"database/sql"
-	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -244,15 +243,13 @@ func TestRequireSiteAdmin_NoAuth_401(t *testing.T) {
 	}
 }
 
+// TestRequireSiteAdmin_UnknownUser_500 replaces the default logger, so it does not
+// run in parallel.
 func TestRequireSiteAdmin_UnknownUser_500(t *testing.T) {
-	t.Parallel()
-	db := testutil.NewTestDB(t)
-
 	// Capture expected error log to keep test output pristine.
-	var buf bytes.Buffer
-	origHandler := slog.Default().Handler()
-	slog.SetDefault(slog.New(slog.NewTextHandler(&buf, nil)))
-	t.Cleanup(func() { slog.SetDefault(slog.New(origHandler)) })
+	buf := captureDefaultLog(t, textLog, nil)
+
+	db := testutil.NewTestDB(t)
 
 	fakeUserID := uuid.New()
 

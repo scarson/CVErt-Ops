@@ -5,8 +5,6 @@ package api
 import (
 	"context"
 	"encoding/json"
-	"log"
-	"log/slog"
 	"net/url"
 	"strings"
 	"testing"
@@ -61,18 +59,7 @@ func TestFrontendURL(t *testing.T) {
 // serves the SPA, and logs one error. It replaces the process's default
 // logger, so it does not run in parallel.
 func TestFrontendURL_UnparsableFallsBackToAPIOrigin(t *testing.T) {
-	// slog.SetDefault with a non-default handler also redirects the log
-	// package's output and flags, and restoring the slog default does not put
-	// them back, so the cleanup restores them too.
-	logs := &lockedLog{}
-	origSlog := slog.Default()
-	origLogWriter, origLogFlags := log.Writer(), log.Flags()
-	slog.SetDefault(slog.New(slog.NewJSONHandler(logs, nil)))
-	t.Cleanup(func() {
-		slog.SetDefault(origSlog)
-		log.SetOutput(origLogWriter)
-		log.SetFlags(origLogFlags)
-	})
+	logs := captureDefaultLog(t, jsonLog, nil)
 
 	srv := &Server{cfg: &config.Config{FrontendURL: "https://[::1"}} //nolint:exhaustruct // test: only FrontendURL is read
 	got := srv.frontendURL(context.Background(), "/login", url.Values{"continue": {"1"}})

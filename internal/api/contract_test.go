@@ -10,7 +10,6 @@ import (
 	"encoding/json/jsontext"
 	"errors"
 	"fmt"
-	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -668,10 +667,7 @@ func (failingMarshaler) MarshalJSON() ([]byte, error) {
 }
 
 func TestWriteJSON_MarshalFailureWritesProblem(t *testing.T) {
-	var logs bytes.Buffer
-	orig := slog.Default()
-	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
-	t.Cleanup(func() { slog.SetDefault(orig) })
+	logs := captureDefaultLog(t, textLog, nil)
 
 	rec := httptest.NewRecorder()
 	writeJSON(rec, http.StatusOK, map[string]any{"value": failingMarshaler{}})

@@ -8,7 +8,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -20,10 +19,7 @@ import (
 )
 
 func TestWriteDryRunFailure(t *testing.T) {
-	var logs bytes.Buffer
-	orig := slog.Default()
-	slog.SetDefault(slog.New(slog.NewJSONHandler(&logs, nil)))
-	t.Cleanup(func() { slog.SetDefault(orig) })
+	logs := captureDefaultLog(t, jsonLog, nil)
 
 	orgID := uuid.New()
 	tests := []struct {
@@ -106,10 +102,7 @@ func TestWriteDryRunFailure(t *testing.T) {
 // its statement timeout fails instead of hanging. Not parallel: it replaces the
 // default logger to check each time limit is logged as a warning, not as an error.
 func TestDryRun_StatementTimeoutAnswersTimeLimit(t *testing.T) {
-	var logs bytes.Buffer
-	orig := slog.Default()
-	slog.SetDefault(slog.New(slog.NewJSONHandler(&logs, nil)))
-	t.Cleanup(func() { slog.SetDefault(orig) })
+	logs := captureDefaultLog(t, jsonLog, nil)
 
 	f := newDryRunFixture(t)
 	ctx := context.Background()

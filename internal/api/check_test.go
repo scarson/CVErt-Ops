@@ -397,10 +397,7 @@ func TestCheckAPI_CancelledContext(t *testing.T) {
 // store tests show ReadCheckCandidates returns ErrCandidateLimit; reaching it
 // through the handler would take 200,000 stored rows.
 func TestWriteCheckFailure(t *testing.T) {
-	var logs bytes.Buffer
-	orig := slog.Default()
-	slog.SetDefault(slog.New(slog.NewJSONHandler(&logs, nil)))
-	t.Cleanup(func() { slog.SetDefault(orig) })
+	logs := captureDefaultLog(t, jsonLog, nil)
 
 	live := t.Context()
 	cancelled, cancel := context.WithCancel(t.Context())
@@ -540,10 +537,7 @@ func TestCheckAPI_ReturnsResults(t *testing.T) {
 // line may hold them, whatever the request's outcome. It replaces the default
 // logger, so it does not run in parallel.
 func TestCheckAPI_DoesNotLogItems(t *testing.T) {
-	var logs bytes.Buffer
-	orig := slog.Default()
-	slog.SetDefault(slog.New(slog.NewJSONHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug})))
-	t.Cleanup(func() { slog.SetDefault(orig) })
+	logs := captureDefaultLog(t, jsonLog, &slog.HandlerOptions{Level: slog.LevelDebug})
 	f := newSecurityFixture(t)
 
 	const marker = "zzprivate"

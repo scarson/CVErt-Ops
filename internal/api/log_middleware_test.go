@@ -17,11 +17,11 @@ import (
 )
 
 func TestContextLoggerMiddleware_InjectsRequestID(t *testing.T) {
+	t.Parallel()
+	// The middleware enriches the logger the request context carries, so the test
+	// gives the request its own logger instead of replacing the process-wide default.
 	var buf bytes.Buffer
-	handler := slog.NewJSONHandler(&buf, nil)
-	origDefault := slog.Default()
-	slog.SetDefault(slog.New(handler))
-	t.Cleanup(func() { slog.SetDefault(origDefault) })
+	ctx := logpkg.WithLogger(t.Context(), slog.New(slog.NewJSONHandler(&buf, nil)))
 
 	r := chi.NewRouter()
 	r.Use(middleware.RequestID)
@@ -31,7 +31,7 @@ func TestContextLoggerMiddleware_InjectsRequestID(t *testing.T) {
 		w.WriteHeader(http.StatusOK)
 	})
 
-	req := httptest.NewRequestWithContext(t.Context(), "GET", "/test", nil)
+	req := httptest.NewRequestWithContext(ctx, "GET", "/test", nil)
 	rec := httptest.NewRecorder()
 	r.ServeHTTP(rec, req)
 

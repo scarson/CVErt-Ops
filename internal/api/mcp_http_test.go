@@ -261,7 +261,7 @@ func charged(exchanges []mcpExchange) float64 {
 // to endpoint, and returns the session and the recorder of its exchanges.
 func connectWithKey(t *testing.T, ctx context.Context, endpoint, key, protocolVersion string) (*mcp.ClientSession, *mcpExchangeRecorder) {
 	t.Helper()
-	rec := &mcpExchangeRecorder{key: key, base: http.DefaultTransport}
+	rec := &mcpExchangeRecorder{key: key, base: newOwnTransport(t)}
 	session := connectMCPClient(t, ctx, endpoint, &http.Client{Transport: rec}, protocolVersion)
 	return session, rec
 }
@@ -283,7 +283,7 @@ func rawPost(t *testing.T, endpoint, key, body string, headers ...string) (int, 
 	for i := 0; i+1 < len(headers); i += 2 {
 		req.Header.Set(headers[i], headers[i+1])
 	}
-	resp, err := http.DefaultClient.Do(req) //nolint:gosec // G704 false positive: the endpoint is an httptest.Server
+	resp, err := (&http.Client{Transport: newOwnTransport(t)}).Do(req) //nolint:gosec // G704 false positive: the endpoint is an httptest.Server
 	if err != nil {
 		t.Fatalf("post: %v", err)
 	}
@@ -627,7 +627,7 @@ func TestMCPHTTP(t *testing.T) {
 			t.Fatal(err)
 		}
 		req.Header.Set("Authorization", "Bearer "+key.raw)
-		resp, err := http.DefaultClient.Do(req) //nolint:gosec // G704 false positive: the URL is an httptest.Server
+		resp, err := f.ts.Client().Do(req) //nolint:gosec // G704 false positive: the URL is an httptest.Server
 		if err != nil {
 			t.Fatal(err)
 		}

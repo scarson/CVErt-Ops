@@ -104,15 +104,15 @@ notes and commit messages.
 <!-- Plan review and Overall are the only lines above the table. New content goes
      in the Deviations / Discoveries subsections below it — never above the table. -->
 
-**Plan review:** ⬜ NOT RUN
-**Overall:** Not started. Branch `claude/test-audit-corpus-template` cut from `origin/dev` at `49caa068` (after PR #353, unit 1, merged). Review round 1 (Astra, `codex-collab` session `cvert-testaudit-infra` turn 6, 2026-12-14) returned 11 findings, all applied in `9e95b06b`. Round 2 (turn 7) resolved 7 of them and left 7 small corrections (EPSS count semantics, a negative validator test, panic and closed-pool tests, the catalog check on empty tables, the query for tables with no normalized column, timing wording, the subtest barrier), all applied in this revision; round 3 checks them.
+**Plan review:** ✅ COMPLETED 2026-12-14 — 3 rounds, terminating round independent (Astra, gpt-6.3-astra, `codex-collab` session `cvert-testaudit-infra` turn 8: "executable as written"; its two wording corrections applied)
+**Overall:** Phase 0 done (baseline below). Branch `claude/test-audit-corpus-template` cut from `origin/dev` at `49caa068` (after PR #353, unit 1, merged). Review round 1 (Astra, `codex-collab` session `cvert-testaudit-infra` turn 6, 2026-12-14) returned 11 findings, all applied in `9e95b06b`. Round 2 (turn 7) resolved 7 of them and left 7 small corrections (EPSS count semantics, a negative validator test, panic and closed-pool tests, the catalog check on empty tables, the query for tables with no normalized column, timing wording, the subtest barrier), all applied in `6b66f3c5`; round 3 (turn 8) resolved them.
 
 All phases ship in one PR. A phase's banner records its commit on the feature branch when the phase is committed (🚧 with the SHA); it becomes ✅ SHIPPED, with the merge SHA, when the PR merges. The contract's "reachable on the default branch" check applies from that point.
 
 | Phase | Status | Ship SHA(s) | Notes |
 |---|---|---|---|
-| 0 — Baseline | ⬜ Not started | — | — |
-| 1 — Strict, error-returning seed | ⬜ Not started | — | — |
+| 0 — Baseline | ✅ Done (no commit) | — | 29 cases pass at `49caa068` code; `TestSeedCorpus` 25.37 s; log `20261214T082742Z-infra-u3-before.jsonl` |
+| 1 — Strict, error-returning seed | 🚧 In progress | — | branch `claude/test-audit-corpus-template` |
 | 2 — Clone helper shared by both constructors | ⬜ Not started | — | — |
 | 3 — Corpus template lifecycle | ⬜ Not started | — | — |
 | 4 — Proof against the real corpus | ⬜ Not started | — | — |
@@ -168,7 +168,7 @@ Do NOT, anywhere in this unit:
 
 ## Phase 0 — Baseline
 
-**Execution Status:** ⬜ NOT STARTED
+**Execution Status:** ✅ DONE 2026-12-14T08:27Z (no commit): the 16 tests below ran, 29 cases passed, `TestSeedCorpus` took 25.37 s (log `C:/Users/Sam/.local/state/cvert-test-audit/2026-12-14/runs/infra/20261214T082742Z-infra-u3-before.jsonl`; name list `u3-before-tests.txt` beside it)
 
 ### Task 0.1: Case set and timings before any change
 
@@ -184,7 +184,7 @@ No commit.
 
 ## Phase 1 — Strict, error-returning seed
 
-**Execution Status:** ⬜ NOT STARTED
+**Execution Status:** 🚧 IN PROGRESS — claimed 2026-12-14T08:31Z (branch `claude/test-audit-corpus-template`; tests written, red run BUILD_FAIL `20261214T082908Z-infra-u3-p1-red.jsonl`)
 
 Today `SeedCorpus` calls `t.Fatalf` inside each fetcher, registers each fixture server with `t.Cleanup`, skips a feed that returns no patches with a log line (`seedcorpus.go`, the loop in `SeedCorpus`), skips a missing EPSS fixture and only `t.Error`s on a nil EPSS cursor (`seedcorpus.go:378-381,397-399`). A seed that runs inside a `sync.Once` cannot use `t`. This phase makes one strict core that returns an error; `SeedCorpus` and `GoldenPatch`/`GoldenAdvisory` wrap it.
 
@@ -354,13 +354,13 @@ func (ct *corpusTemplate) prepare(ctx context.Context, c *cluster) error {
 `build(ctx, c) (err error)` (named return, so the deferred cleanup can add to it):
 
 1. `CREATE DATABASE <name> TEMPLATE cvert_ops_template` on `c.admin`. If this fails, return the error (nothing exists to clean).
-2. From here, a deferred cleanup runs unless the template was published: with a fresh `context.Background()` (not `ctx`), `dropTemplate(cleanupCtx, c.admin, name)`, and its error joined to `err` (`err = errors.Join(err, dropErr)`), so every caller sees a failed cleanup. The defer also runs while a panic unwinds.
+2. From here, a deferred cleanup runs unless the template was published: with a fresh `context.Background()` (not `ctx`), `dropTemplate(cleanupCtx, c.admin, name)`, and its error joined to `err` (`err = errors.Join(err, dropErr)`), so every caller of a failed build sees a failed cleanup. The defer also runs while a panic unwinds; then no error is returned, and later callers get `errPrepareInterrupted`.
 3. `seedTemplate(ctx, url) (err error)`, an inner function with a named return, so both handles close before step 4 on every exit, panic included: open a superuser `pgxpool` on the database exactly as `cloneDB` does; `s := store.New(pool)`; immediately `defer` one function that calls `s.DB().Close()` (joining its error to `err`) and then `pool.Close()`; then `if err := ct.seed(ctx, s); err != nil { return err }; return ct.validate(ctx, s)`. `build` returns its error if non-nil.
 4. `ALTER DATABASE <name> WITH ALLOW_CONNECTIONS false IS_TEMPLATE true` on `c.admin`. Mark published only after it returns nil.
 
 `dropTemplate(ctx, admin, name) error` is idempotent: if `pg_database` has the name with `datistemplate`, `ALTER DATABASE <name> WITH IS_TEMPLATE false` first (PostgreSQL refuses to drop a database marked as a template, even with `FORCE`), then `DROP DATABASE IF EXISTS <name> WITH (FORCE)` as a separate statement. The lifecycle tests' cleanups use it too. All identifiers go through `pgx.Identifier{...}.Sanitize()`. No `t` anywhere in `build` or `dropTemplate`.
 
-Tests (each calls `t.Parallel()`; the first five build their own `corpusTemplate` named `"corpus_test_" + <8 random bytes hex>` with a fake seed and `validate` returning nil, and register `t.Cleanup(func() { dropTemplate(context.Background(), shared.admin, name) })` after `sharedCluster(t)`; a fake seed counts its own calls in a closure variable, an `atomic.Int32`):
+Tests (each calls `t.Parallel()`; the first five build their own `corpusTemplate` named `"corpus_test_" + <8 random bytes hex>` with a fake seed and `validate` returning nil, and register a cleanup after `sharedCluster(t)` that calls `dropTemplate(context.Background(), shared.admin, name)` and reports its error with `t.Errorf`; a fake seed counts its own calls in a closure variable, an `atomic.Int32`):
 
 - `TestCorpusTemplate_ConcurrentFirstUseSeedsOnceAndClones`: fake seed `CREATE TABLE corpus_marker (x int); INSERT INTO corpus_marker VALUES (1)` through `s.DB()`. A grouping `t.Run("group", ...)` registers eight parallel subtests, then closes the start channel before its function returns; each subtest calls `t.Parallel()`, waits on the channel, calls `cloneFromTemplate(t, ct)`, checks `current_database()` and one `corpus_marker` row, and writes the name into its own slot of a fixed-length `names [8]string`. Nothing waits for the children to signal readiness: Go runs parallel subtests only after their parent's function returns, and `-parallel` may be below eight (`testing.go:1958-1960,2140-2145` in the Go source). After the group returns, the seed ran once, the eight names are distinct, and a ninth `cloneFromTemplate` still succeeds (the first clones' cleanups ran).
 - `TestCorpusTemplate_FailedSeedFailsEveryCallerAndLeavesNothing`: fake seed inserts the marker row, then returns a sentinel error. Eight concurrent `ct.prepare(ctx, c)` calls all return an error that `errors.Is` the sentinel; a ninth call returns it too and the seed ran once; `pg_database` has no row for the name. A variant with `validate` returning a sentinel (seed succeeded) behaves the same.
@@ -436,7 +436,7 @@ rounds only while the previous round produced material findings.
 
 ### Task 5.1: Cost line in testing-pitfalls
 
-`dev/testing-pitfalls.md`, section 9, the bullet "Speed matters — `SeedCorpus` takes ~10s (Docker startup)" only: `SeedCorpus` took about 14 s on a quiet host and was observed at 17.1 and 48.0 s while other test binaries were running (contention inferred; `dev/test-suite-audits/2026-12-14/inventory-db-lifecycle.md` section 4, `inventory-seedcorpus.md` section 2); a test that only needs the corpus uses `testutil.NewCorpusDB(t)`, a warm serial clone measured at 0.066 s (`inventory-seedcorpus.md` section 6). No other line of that file changes. Commit with its log entry.
+`dev/testing-pitfalls.md`, section 9, the bullet "Speed matters — `SeedCorpus` takes ~10s (Docker startup)" only: `SeedCorpus` took about 14 s on a quiet host and was observed at 17.1 and 48.0 s in one measurement run, with contention suspected (`dev/test-suite-audits/2026-12-14/inventory-db-lifecycle.md` section 4, `inventory-seedcorpus.md` section 2); a test that only needs the corpus uses `testutil.NewCorpusDB(t)`, a warm serial clone measured at 0.066 s (`inventory-db-lifecycle.md` section 4; about 0.019 s more than an empty clone, `inventory-seedcorpus.md` section 6). No other line of that file changes. Commit with its log entry.
 
 ### Task 5.2: After-run, lint, PR
 

@@ -318,9 +318,9 @@ func TestExecuteDSLQuery_ExcludesRejectedWithdrawn(t *testing.T) {
 
 // TestExecuteDSLQuery_EmptySeverityLists checks a null or empty severity list binds
 // as an empty array: not_in matches every CVE that is not rejected or withdrawn,
-// including CVEs with no severity, and in matches none. Not parallel: SeedCorpus
-// sets environment variables.
+// including CVEs with no severity, and in matches none.
 func TestExecuteDSLQuery_EmptySeverityLists(t *testing.T) {
+	t.Parallel()
 	tdb := testutil.NewTestDB(t)
 	testutil.SeedCorpus(t, tdb)
 	ctx := context.Background()

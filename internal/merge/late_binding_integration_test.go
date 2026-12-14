@@ -204,7 +204,8 @@ func TestIngest_TakesSourceLockBeforeCVELock(t *testing.T) {
 		var n int
 		if err := s.DB().QueryRowContext(ctx, `SELECT count(*) FROM pg_locks
 			WHERE locktype = 'advisory' AND objsubid = 1 AND granted = $1
-			  AND classid::bigint = $2 AND objid::bigint = $3`,
+			  AND classid::bigint = $2 AND objid::bigint = $3
+			  AND database = (SELECT oid FROM pg_database WHERE datname = current_database())`,
 			granted, int64(uint64(key)>>32), int64(uint64(key)&0xffffffff)).Scan(&n); err != nil { //nolint:gosec // G115: lock key bits
 			t.Fatalf("read pg_locks: %v", err)
 		}

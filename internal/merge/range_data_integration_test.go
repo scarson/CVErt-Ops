@@ -98,6 +98,7 @@ func TestIngest_OSVAdvisoriesAllSurviveInAnyOrder(t *testing.T) {
 }
 
 func TestSeedCorpus_StoresOnlyCanonicalEcosystems(t *testing.T) {
+	t.Parallel()
 	s := testutil.NewTestDB(t)
 	testutil.SeedCorpus(t, s)
 	ctx := context.Background()

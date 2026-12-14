@@ -1260,9 +1260,7 @@ func TestMFARequirement_CreateAndRetrieve(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateUser: %v", err)
 	}
-	if err := tdb.CreateOrgMember(ctx, org.ID, user.ID, "member"); err != nil {
-		t.Fatalf("CreateOrgMember: %v", err)
-	}
+	tdb.MustCreateOrgMember(t, ctx, org.ID, user.ID, "member")
 	admin, err := tdb.CreateUser(ctx, "mfa-req-admin@example.com", "MFA Req Admin", "$argon2id$stub", 2)
 	if err != nil {
 		t.Fatalf("CreateUser (admin): %v", err)
@@ -1309,9 +1307,7 @@ func TestMFARequirement_IdempotentCreate(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateUser: %v", err)
 	}
-	if err := tdb.CreateOrgMember(ctx, org.ID, user.ID, "member"); err != nil {
-		t.Fatalf("CreateOrgMember: %v", err)
-	}
+	tdb.MustCreateOrgMember(t, ctx, org.ID, user.ID, "member")
 	admin, err := tdb.CreateUser(ctx, "mfa-req-idem-admin@example.com", "MFA Req Idem Admin", "$argon2id$stub", 2)
 	if err != nil {
 		t.Fatalf("CreateUser (admin): %v", err)
@@ -1352,9 +1348,7 @@ func TestMFARequirement_Delete(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateUser: %v", err)
 	}
-	if err := tdb.CreateOrgMember(ctx, org.ID, user.ID, "member"); err != nil {
-		t.Fatalf("CreateOrgMember: %v", err)
-	}
+	tdb.MustCreateOrgMember(t, ctx, org.ID, user.ID, "member")
 	admin, err := tdb.CreateUser(ctx, "mfa-req-del-admin@example.com", "MFA Req Del Admin", "$argon2id$stub", 2)
 	if err != nil {
 		t.Fatalf("CreateUser (admin): %v", err)
@@ -1394,9 +1388,7 @@ func TestMFARequirement_CascadeOnMembershipRemoval(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateUser: %v", err)
 	}
-	if err := tdb.CreateOrgMember(ctx, org.ID, user.ID, "member"); err != nil {
-		t.Fatalf("CreateOrgMember: %v", err)
-	}
+	tdb.MustCreateOrgMember(t, ctx, org.ID, user.ID, "member")
 	admin, err := tdb.CreateUser(ctx, "mfa-req-cascade-admin@example.com", "MFA Req Cascade Admin", "$argon2id$stub", 2)
 	if err != nil {
 		t.Fatalf("CreateUser (admin): %v", err)
@@ -1444,12 +1436,8 @@ func TestMFARequirement_RLSCrossTenantIsolation(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateUser B: %v", err)
 	}
-	if err := tdb.CreateOrgMember(ctx, orgA.ID, userA.ID, "member"); err != nil {
-		t.Fatalf("CreateOrgMember A: %v", err)
-	}
-	if err := tdb.CreateOrgMember(ctx, orgB.ID, userB.ID, "member"); err != nil {
-		t.Fatalf("CreateOrgMember B: %v", err)
-	}
+	tdb.MustCreateOrgMember(t, ctx, orgA.ID, userA.ID, "member")
+	tdb.MustCreateOrgMember(t, ctx, orgB.ID, userB.ID, "member")
 
 	admin, err := tdb.CreateUser(ctx, "mfa-req-rls-admin@example.com", "MFA RLS Admin", "$argon2id$stub", 2)
 	if err != nil {
@@ -1502,9 +1490,7 @@ func TestMFARequirement_UserHasMFARequirementBypass(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateUser: %v", err)
 	}
-	if err := tdb.CreateOrgMember(ctx, org.ID, user.ID, "member"); err != nil {
-		t.Fatalf("CreateOrgMember: %v", err)
-	}
+	tdb.MustCreateOrgMember(t, ctx, org.ID, user.ID, "member")
 	admin, err := tdb.CreateUser(ctx, "mfa-req-bypass-admin@example.com", "MFA Req Bypass Admin", "$argon2id$stub", 2)
 	if err != nil {
 		t.Fatalf("CreateUser (admin): %v", err)
@@ -1548,9 +1534,7 @@ func TestMFARequirement_UserInMFARequiredOrgBypass(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateUser: %v", err)
 	}
-	if err := tdb.CreateOrgMember(ctx, org.ID, user.ID, "member"); err != nil {
-		t.Fatalf("CreateOrgMember: %v", err)
-	}
+	tdb.MustCreateOrgMember(t, ctx, org.ID, user.ID, "member")
 
 	// mfa_required_all defaults to false.
 	inReq, err := tdb.UserInMFARequiredOrg(ctx, user.ID)
@@ -1589,9 +1573,7 @@ func TestMFARequirement_NoRequirementAfterOrgLeave(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateUser: %v", err)
 	}
-	if err := tdb.CreateOrgMember(ctx, org.ID, user.ID, "member"); err != nil {
-		t.Fatalf("CreateOrgMember: %v", err)
-	}
+	tdb.MustCreateOrgMember(t, ctx, org.ID, user.ID, "member")
 	admin, err := tdb.CreateUser(ctx, "mfa-req-leave-admin@example.com", "MFA Req Leave Admin", "$argon2id$stub", 2)
 	if err != nil {
 		t.Fatalf("CreateUser (admin): %v", err)
@@ -1661,9 +1643,7 @@ func TestUserMFARequired_OrgOwnerRequired(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateUser: %v", err)
 	}
-	if err := tdb.CreateOrgMember(ctx, org.ID, user.ID, "owner"); err != nil {
-		t.Fatalf("CreateOrgMember: %v", err)
-	}
+	tdb.MustCreateOrgMember(t, ctx, org.ID, user.ID, "owner")
 
 	cfg := store.MFAConfig{RequiredSiteAdmins: false, RequiredOrgOwners: true}
 	required, err := tdb.UserMFARequired(ctx, user.ID, false, cfg)
@@ -1688,9 +1668,7 @@ func TestUserMFARequired_OrgWideMFARequired(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateUser: %v", err)
 	}
-	if err := tdb.CreateOrgMember(ctx, org.ID, user.ID, "member"); err != nil {
-		t.Fatalf("CreateOrgMember: %v", err)
-	}
+	tdb.MustCreateOrgMember(t, ctx, org.ID, user.ID, "member")
 
 	// Set mfa_required_all=true.
 	_, err = tdb.Pool().Exec(ctx, "UPDATE organizations SET mfa_required_all = true WHERE id = $1", org.ID)
@@ -1721,9 +1699,7 @@ func TestUserMFARequired_PerMemberRequirement(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateUser: %v", err)
 	}
-	if err := tdb.CreateOrgMember(ctx, org.ID, user.ID, "member"); err != nil {
-		t.Fatalf("CreateOrgMember: %v", err)
-	}
+	tdb.MustCreateOrgMember(t, ctx, org.ID, user.ID, "member")
 	admin, err := tdb.CreateUser(ctx, "mfa-mandate-permember-admin@example.com", "MFA Mandate PerMember Admin", "$argon2id$stub", 2)
 	if err != nil {
 		t.Fatalf("CreateUser (admin): %v", err)
@@ -1758,9 +1734,7 @@ func TestUserMFARequired_NoneRequired(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateUser: %v", err)
 	}
-	if err := tdb.CreateOrgMember(ctx, org.ID, user.ID, "member"); err != nil {
-		t.Fatalf("CreateOrgMember: %v", err)
-	}
+	tdb.MustCreateOrgMember(t, ctx, org.ID, user.ID, "member")
 
 	cfg := store.MFAConfig{RequiredSiteAdmins: false, RequiredOrgOwners: false}
 	required, err := tdb.UserMFARequired(ctx, user.ID, false, cfg)
@@ -1785,9 +1759,7 @@ func TestUserMFARequired_SiteAdminFlagFalse(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateUser: %v", err)
 	}
-	if err := tdb.CreateOrgMember(ctx, org.ID, user.ID, "member"); err != nil {
-		t.Fatalf("CreateOrgMember: %v", err)
-	}
+	tdb.MustCreateOrgMember(t, ctx, org.ID, user.ID, "member")
 	admin, err := tdb.CreateUser(ctx, "mfa-mandate-adminfalse-admin@example.com", "MFA Mandate AdminFalse Admin", "$argon2id$stub", 2)
 	if err != nil {
 		t.Fatalf("CreateUser (admin): %v", err)
@@ -1822,9 +1794,7 @@ func TestUserMFARequired_SiteAdminNotRequiredWhenConfigOff(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateUser: %v", err)
 	}
-	if err := tdb.CreateOrgMember(ctx, org.ID, user.ID, "member"); err != nil {
-		t.Fatalf("CreateOrgMember: %v", err)
-	}
+	tdb.MustCreateOrgMember(t, ctx, org.ID, user.ID, "member")
 
 	// isSiteAdmin=true but RequiredSiteAdmins=false, NO other layers active.
 	cfg := store.MFAConfig{RequiredSiteAdmins: false, RequiredOrgOwners: false}
@@ -1854,12 +1824,8 @@ func TestUserMFARequired_MultipleOrgsOneMFARequired(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateUser: %v", err)
 	}
-	if err := tdb.CreateOrgMember(ctx, orgA.ID, user.ID, "member"); err != nil {
-		t.Fatalf("CreateOrgMember A: %v", err)
-	}
-	if err := tdb.CreateOrgMember(ctx, orgB.ID, user.ID, "member"); err != nil {
-		t.Fatalf("CreateOrgMember B: %v", err)
-	}
+	tdb.MustCreateOrgMember(t, ctx, orgA.ID, user.ID, "member")
+	tdb.MustCreateOrgMember(t, ctx, orgB.ID, user.ID, "member")
 
 	// Only orgB requires MFA.
 	_, err = tdb.Pool().Exec(ctx, "UPDATE organizations SET mfa_required_all = true WHERE id = $1", orgB.ID)
@@ -2154,9 +2120,7 @@ func TestStore_UserMFARequiredOrgNames_Direct(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateOrg: %v", err)
 	}
-	if err := tdb.CreateOrgMember(ctx, org.ID, user.ID, "member"); err != nil {
-		t.Fatalf("CreateOrgMember: %v", err)
-	}
+	tdb.MustCreateOrgMember(t, ctx, org.ID, user.ID, "member")
 
 	// Set mfa_required_all=true via UpdateOrgMFASettings.
 	_, err = tdb.UpdateOrgMFASettings(ctx, org.ID, true, true, 30)
@@ -2177,9 +2141,7 @@ func TestStore_UserMFARequiredOrgNames_Direct(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateOrg (2): %v", err)
 	}
-	if err := tdb.CreateOrgMember(ctx, org2.ID, user.ID, "member"); err != nil {
-		t.Fatalf("CreateOrgMember (2): %v", err)
-	}
+	tdb.MustCreateOrgMember(t, ctx, org2.ID, user.ID, "member")
 
 	names, err = tdb.UserMFARequiredOrgNames(ctx, user.ID)
 	if err != nil {
@@ -2207,12 +2169,8 @@ func TestStore_UserMFARequirementOrgNames_Direct(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateOrg: %v", err)
 	}
-	if err := tdb.CreateOrgMember(ctx, org.ID, user.ID, "member"); err != nil {
-		t.Fatalf("CreateOrgMember: %v", err)
-	}
-	if err := tdb.CreateOrgMember(ctx, org.ID, owner.ID, "owner"); err != nil {
-		t.Fatalf("CreateOrgMember (owner): %v", err)
-	}
+	tdb.MustCreateOrgMember(t, ctx, org.ID, user.ID, "member")
+	tdb.MustCreateOrgMember(t, ctx, org.ID, owner.ID, "owner")
 
 	// Create per-member requirement.
 	if err := tdb.CreateMFARequirement(ctx, org.ID, user.ID, owner.ID); err != nil {
@@ -2232,9 +2190,7 @@ func TestStore_UserMFARequirementOrgNames_Direct(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateOrg (2): %v", err)
 	}
-	if err := tdb.CreateOrgMember(ctx, org2.ID, user.ID, "member"); err != nil {
-		t.Fatalf("CreateOrgMember (2): %v", err)
-	}
+	tdb.MustCreateOrgMember(t, ctx, org2.ID, user.ID, "member")
 
 	names, err = tdb.UserMFARequirementOrgNames(ctx, user.ID)
 	if err != nil {
@@ -2258,9 +2214,7 @@ func TestStore_AllUserOrgsAllowRememberDevice_Direct(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateOrg A: %v", err)
 	}
-	if err := tdb.CreateOrgMember(ctx, orgA.ID, user.ID, "member"); err != nil {
-		t.Fatalf("CreateOrgMember A: %v", err)
-	}
+	tdb.MustCreateOrgMember(t, ctx, orgA.ID, user.ID, "member")
 
 	// Default org: remember_device_allowed defaults to true.
 	allowed, err := tdb.AllUserOrgsAllowRememberDevice(ctx, user.ID)
@@ -2276,9 +2230,7 @@ func TestStore_AllUserOrgsAllowRememberDevice_Direct(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateOrg B: %v", err)
 	}
-	if err := tdb.CreateOrgMember(ctx, orgB.ID, user.ID, "member"); err != nil {
-		t.Fatalf("CreateOrgMember B: %v", err)
-	}
+	tdb.MustCreateOrgMember(t, ctx, orgB.ID, user.ID, "member")
 	_, err = tdb.UpdateOrgMFASettings(ctx, orgB.ID, false, false, 30)
 	if err != nil {
 		t.Fatalf("UpdateOrgMFASettings B: %v", err)
@@ -2307,9 +2259,7 @@ func TestStore_MinRememberDeviceDays_Direct(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateOrg A: %v", err)
 	}
-	if err := tdb.CreateOrgMember(ctx, orgA.ID, user.ID, "member"); err != nil {
-		t.Fatalf("CreateOrgMember A: %v", err)
-	}
+	tdb.MustCreateOrgMember(t, ctx, orgA.ID, user.ID, "member")
 	// Set orgA to 30 days.
 	_, err = tdb.UpdateOrgMFASettings(ctx, orgA.ID, false, true, 30)
 	if err != nil {
@@ -2329,9 +2279,7 @@ func TestStore_MinRememberDeviceDays_Direct(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateOrg B: %v", err)
 	}
-	if err := tdb.CreateOrgMember(ctx, orgB.ID, user.ID, "member"); err != nil {
-		t.Fatalf("CreateOrgMember B: %v", err)
-	}
+	tdb.MustCreateOrgMember(t, ctx, orgB.ID, user.ID, "member")
 	_, err = tdb.UpdateOrgMFASettings(ctx, orgB.ID, false, true, 14)
 	if err != nil {
 		t.Fatalf("UpdateOrgMFASettings B: %v", err)
@@ -2363,12 +2311,8 @@ func TestStore_RememberDevice_MultiOrg_MostRestrictive(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateOrg B: %v", err)
 	}
-	if err := tdb.CreateOrgMember(ctx, orgA.ID, user.ID, "member"); err != nil {
-		t.Fatalf("CreateOrgMember A: %v", err)
-	}
-	if err := tdb.CreateOrgMember(ctx, orgB.ID, user.ID, "member"); err != nil {
-		t.Fatalf("CreateOrgMember B: %v", err)
-	}
+	tdb.MustCreateOrgMember(t, ctx, orgA.ID, user.ID, "member")
+	tdb.MustCreateOrgMember(t, ctx, orgB.ID, user.ID, "member")
 
 	// Org A: allowed=true, days=30. Org B: allowed=true, days=14.
 	_, err = tdb.UpdateOrgMFASettings(ctx, orgA.ID, false, true, 30)
@@ -2431,9 +2375,7 @@ func TestStore_UserMFARequired_RequiredOrgOwners_NonOwner(t *testing.T) {
 		t.Fatalf("CreateUser: %v", err)
 	}
 	// Add user as member, NOT owner.
-	if err := tdb.CreateOrgMember(ctx, org.ID, user.ID, "member"); err != nil {
-		t.Fatalf("CreateOrgMember: %v", err)
-	}
+	tdb.MustCreateOrgMember(t, ctx, org.ID, user.ID, "member")
 
 	// RequiredOrgOwners=true but user is not an owner — should return false.
 	cfg := store.MFAConfig{RequiredSiteAdmins: false, RequiredOrgOwners: true}

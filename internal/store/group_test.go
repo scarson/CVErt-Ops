@@ -100,9 +100,7 @@ func TestAddGroupMember_Idempotent(t *testing.T) {
 	org := s.MustCreateOrg(t, ctx, "GroupOrg4")
 	grp := s.MustCreateGroup(t, ctx, org.ID, "Idempotent Team", "")
 	user := s.MustCreateUser(t, ctx, "grpuser4@example.com", "GrpUser4", "", 0)
-	if err := s.CreateOrgMember(ctx, org.ID, user.ID, "member"); err != nil {
-		t.Fatalf("CreateOrgMember: %v", err)
-	}
+	s.MustCreateOrgMember(t, ctx, org.ID, user.ID, "member")
 
 	// Add user twice — second should be a no-op (ON CONFLICT DO NOTHING).
 	mustAddGroupMember(t, s.Store, org.ID, grp.ID, user.ID)
@@ -151,20 +149,14 @@ func TestAddGroupMember_Eligibility(t *testing.T) {
 	grp := s.MustCreateGroup(t, ctx, org.ID, "Elig Team", "")
 
 	member := s.MustCreateUser(t, ctx, "elig-member@example.com", "EligMember", "", 0)
-	if err := s.CreateOrgMember(ctx, org.ID, member.ID, "member"); err != nil {
-		t.Fatalf("CreateOrgMember(member): %v", err)
-	}
+	s.MustCreateOrgMember(t, ctx, org.ID, member.ID, "member")
 	deactivated := s.MustCreateUser(t, ctx, "elig-deactivated@example.com", "EligDeactivated", "", 0)
-	if err := s.CreateOrgMember(ctx, org.ID, deactivated.ID, "member"); err != nil {
-		t.Fatalf("CreateOrgMember(deactivated): %v", err)
-	}
+	s.MustCreateOrgMember(t, ctx, org.ID, deactivated.ID, "member")
 	if err := s.DeactivateOrgMember(ctx, org.ID, deactivated.ID); err != nil {
 		t.Fatalf("DeactivateOrgMember: %v", err)
 	}
 	outsider := s.MustCreateUser(t, ctx, "elig-outsider@example.com", "EligOutsider", "", 0)
-	if err := s.CreateOrgMember(ctx, otherOrg.ID, outsider.ID, "owner"); err != nil {
-		t.Fatalf("CreateOrgMember(outsider): %v", err)
-	}
+	s.MustCreateOrgMember(t, ctx, otherOrg.ID, outsider.ID, "owner")
 
 	cases := []struct {
 		name         string
@@ -229,13 +221,9 @@ func TestAddGroupMemberSCIMManaged_RequiresOrgMembership(t *testing.T) {
 	scimGroup := mustCreateSCIMGroup(t, s, org.ID, "SCIM Elig IdP Team")
 
 	member := s.MustCreateUser(t, ctx, "scim-elig-member@example.com", "SCIMEligMember", "", 0)
-	if err := s.CreateOrgMember(ctx, org.ID, member.ID, "member"); err != nil {
-		t.Fatalf("CreateOrgMember(member): %v", err)
-	}
+	s.MustCreateOrgMember(t, ctx, org.ID, member.ID, "member")
 	outsider := s.MustCreateUser(t, ctx, "scim-elig-outsider@example.com", "SCIMEligOutsider", "", 0)
-	if err := s.CreateOrgMember(ctx, otherOrg.ID, outsider.ID, "owner"); err != nil {
-		t.Fatalf("CreateOrgMember(outsider): %v", err)
-	}
+	s.MustCreateOrgMember(t, ctx, otherOrg.ID, outsider.ID, "owner")
 	mustAddSCIMGroupMember(t, s, org.ID, scimGroup, member.ID)
 	if _, err := s.DB().ExecContext(ctx,
 		`INSERT INTO scim_group_members (scim_group_id, user_id, org_id) VALUES ($1, $2, $3)`,
@@ -277,18 +265,14 @@ func TestAddGroupMemberSCIMManaged_RequiresSCIMGroupMembership(t *testing.T) {
 	notInGroup := s.MustCreateUser(t, ctx, "scim-source-out@example.com", "SCIMSourceOut", "", 0)
 	rejoined := s.MustCreateUser(t, ctx, "scim-source-rejoined@example.com", "SCIMSourceRejoined", "", 0)
 	for _, u := range []uuid.UUID{inGroup.ID, notInGroup.ID, rejoined.ID} {
-		if err := s.CreateOrgMember(ctx, org.ID, u, "member"); err != nil {
-			t.Fatalf("CreateOrgMember(%s): %v", u, err)
-		}
+		s.MustCreateOrgMember(t, ctx, org.ID, u, "member")
 	}
 	mustAddSCIMGroupMember(t, s, org.ID, scimGroup, inGroup.ID)
 	mustAddSCIMGroupMember(t, s, org.ID, scimGroup, rejoined.ID)
 	if err := s.RemoveOrgMember(ctx, org.ID, rejoined.ID); err != nil {
 		t.Fatalf("RemoveOrgMember: %v", err)
 	}
-	if err := s.CreateOrgMember(ctx, org.ID, rejoined.ID, "viewer"); err != nil {
-		t.Fatalf("CreateOrgMember (rejoin): %v", err)
-	}
+	s.MustCreateOrgMember(t, ctx, org.ID, rejoined.ID, "viewer")
 
 	for _, userID := range []uuid.UUID{inGroup.ID, notInGroup.ID, rejoined.ID} {
 		if err := s.AppStore.AddGroupMemberSCIMManaged(ctx, grp.ID, scimGroup, userID, org.ID); err != nil {
@@ -320,9 +304,7 @@ func TestListGroupMembers_OmitsUsersWithoutOrgMembership(t *testing.T) {
 	stays := s.MustCreateUser(t, ctx, "list-stays@example.com", "ListStays", "", 0)
 	leaves := s.MustCreateUser(t, ctx, "list-leaves@example.com", "ListLeaves", "", 0)
 	for _, u := range []uuid.UUID{stays.ID, leaves.ID} {
-		if err := s.CreateOrgMember(ctx, org.ID, u, "member"); err != nil {
-			t.Fatalf("CreateOrgMember(%s): %v", u, err)
-		}
+		s.MustCreateOrgMember(t, ctx, org.ID, u, "member")
 		mustAddGroupMember(t, s.Store, org.ID, grp.ID, u)
 	}
 	if _, err := s.DB().ExecContext(ctx,
@@ -352,12 +334,8 @@ func TestListGroupMembers_OrgScoped(t *testing.T) {
 
 	user1 := s.MustCreateUser(t, ctx, "gmember1@example.com", "GMember1", "", 0)
 	user2 := s.MustCreateUser(t, ctx, "gmember2@example.com", "GMember2", "", 0)
-	if err := s.CreateOrgMember(ctx, org1.ID, user1.ID, "member"); err != nil {
-		t.Fatalf("CreateOrgMember(user1): %v", err)
-	}
-	if err := s.CreateOrgMember(ctx, org2.ID, user2.ID, "member"); err != nil {
-		t.Fatalf("CreateOrgMember(user2): %v", err)
-	}
+	s.MustCreateOrgMember(t, ctx, org1.ID, user1.ID, "member")
+	s.MustCreateOrgMember(t, ctx, org2.ID, user2.ID, "member")
 
 	mustAddGroupMember(t, s.Store, org1.ID, grp1.ID, user1.ID)
 	mustAddGroupMember(t, s.Store, org2.ID, grp2.ID, user2.ID)
@@ -382,9 +360,7 @@ func TestRemoveGroupMember(t *testing.T) {
 	org := s.MustCreateOrg(t, ctx, "GroupOrg6")
 	grp := s.MustCreateGroup(t, ctx, org.ID, "RemoveTeam", "")
 	user := s.MustCreateUser(t, ctx, "grpremove@example.com", "GrpRemove", "", 0)
-	if err := s.CreateOrgMember(ctx, org.ID, user.ID, "member"); err != nil {
-		t.Fatalf("CreateOrgMember: %v", err)
-	}
+	s.MustCreateOrgMember(t, ctx, org.ID, user.ID, "member")
 
 	mustAddGroupMember(t, s.Store, org.ID, grp.ID, user.ID)
 

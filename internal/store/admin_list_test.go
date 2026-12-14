@@ -95,9 +95,7 @@ func TestAdminListOrgs(t *testing.T) {
 	lastLogins := []time.Time{adminListBase.Add(10 * time.Hour), adminListBase.Add(11 * time.Hour)}
 	for i, at := range lastLogins {
 		u := tdb.MustCreateUser(t, ctx, fmt.Sprintf("admin-list-org-member-%d@example.com", i), "Member", "", 0)
-		if err := tdb.CreateOrgMember(ctx, orgA.ID, u.ID, "member"); err != nil {
-			t.Fatalf("setup: CreateOrgMember: %v", err)
-		}
+		tdb.MustCreateOrgMember(t, ctx, orgA.ID, u.ID, "member")
 		setRowTime(t, tdb, "users", "last_login_at", u.ID, at)
 	}
 
@@ -187,9 +185,7 @@ func TestAdminListUsers(t *testing.T) {
 	// u1 belongs to two orgs, u2 to one.
 	for i, user := range []uuid.UUID{u1.ID, u1.ID, u2.ID} {
 		org := tdb.MustCreateOrg(t, ctx, fmt.Sprintf("AdminListUsersOrg%d", i))
-		if err := tdb.CreateOrgMember(ctx, org.ID, user, "member"); err != nil {
-			t.Fatalf("setup: CreateOrgMember: %v", err)
-		}
+		tdb.MustCreateOrgMember(t, ctx, org.ID, user, "member")
 	}
 	lockedAt, disabledAt, lastLoginAt := adminListBase.Add(5*time.Hour), adminListBase.Add(6*time.Hour), adminListBase.Add(7*time.Hour)
 	setRowTime(t, tdb, "users", "locked_at", u1.ID, lockedAt)
@@ -280,9 +276,9 @@ func TestAdminListDeliveries(t *testing.T) {
 
 	org1 := tdb.MustCreateOrg(t, ctx, "AdminListDeliveriesOrg1")
 	org2 := tdb.MustCreateOrg(t, ctx, "AdminListDeliveriesOrg2")
-	rule1 := mustCreateAlertRule(t, tdb, ctx, org1.ID, "AdminListDeliveriesRule1")
-	rule2 := mustCreateAlertRule(t, tdb, ctx, org1.ID, "AdminListDeliveriesRule2")
-	rule3 := mustCreateAlertRule(t, tdb, ctx, org2.ID, "AdminListDeliveriesRule3")
+	rule1 := tdb.MustCreateAlertRule(t, ctx, org1.ID, "AdminListDeliveriesRule1")
+	rule2 := tdb.MustCreateAlertRule(t, ctx, org1.ID, "AdminListDeliveriesRule2")
+	rule3 := tdb.MustCreateAlertRule(t, ctx, org2.ID, "AdminListDeliveriesRule3")
 	chan1, _ := mustCreateNotificationChannel(t, tdb, ctx, org1.ID, "AdminListDeliveriesChan1")
 	chan2, _ := mustCreateNotificationChannel(t, tdb, ctx, org2.ID, "AdminListDeliveriesChan2")
 

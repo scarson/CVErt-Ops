@@ -103,7 +103,7 @@ notes and commit messages.
      in the Deviations / Discoveries subsections below it — never above the table. -->
 
 **Plan review:** ✅ COMPLETED 2026-12-14 — 2 rounds, terminating round independent (Astra, `gpt-6.3-astra`, cross-model, turn 13): "ready to execute after the minor wording clarifications, no further round needed"; applied. Phase 3 was added after the review on the orchestrator's instruction and goes to the PR review
-**Overall:** Phases 1-4 committed (`eabb2ae4`, `ec7091db`, `fff728dd`, `4627be86`); Phase 5: PR #397 (https://github.com/scarson/CVErt-Ops/pull/397) open, Astra PR review (turn 14) done and applied, CI pending.
+**Overall:** 5/5 phases shipped. PR #397 (https://github.com/scarson/CVErt-Ops/pull/397) merged at `58efbcbc` on 2026-12-14 after CI passed every job on head `c34cebb0`.
 
 | Phase | Status | Ship SHA(s) | Notes |
 |---|---|---|---|
@@ -111,7 +111,7 @@ notes and commit messages.
 | 2 — KEV corpus test on `NewCorpusDB` | ✅ Committed | `ec7091db` | SAME; race ×3; break red |
 | 3 — No-cursors test shows the corpus was consulted | ✅ Committed | `fff728dd` | empty-DB break PASS before, FAIL after |
 | 4 — Check-integration golden tests on `NewCorpusDB` | ✅ Committed | `4627be86` | 28 names SAME; race ×3; two breaks red; hunks at lines 45-55 only |
-| 5 — Lint, PR | 🚧 In progress | — | lint 0 issues; PR #397 (https://github.com/scarson/CVErt-Ops/pull/397) |
+| 5 — Lint, PR | ✅ Shipped | `c34cebb0` | PR #397 merged at `58efbcbc` |
 
 ### Deviations
 - Plan review: independent cross-model rounds by the session's Astra collaborator, not `plan-review-cycle` (the campaign forbids starting Claude subagents, `CAMPAIGN.md` section 11).
@@ -134,7 +134,7 @@ notes and commit messages.
 
 ## Phase 1 — `cves_test.go` golden and corpus tests in parallel
 
-**Execution Status:** ✅ COMMITTED at `eabb2ae4` on 2026-12-14; ships with the Phase 5 PR
+**Execution Status:** ✅ SHIPPED at `eabb2ae4` on 2026-12-14 (PR #397 merged at `58efbcbc`)
 
 BEFORE starting work:
 1. Invoke /superpowers:test-driven-development
@@ -149,7 +149,7 @@ Names file `C:/Users/Sam/.local/state/cvert-test-audit/2026-12-14/runs/api/api-u
 
 ## Phase 2 — KEV corpus test on `NewCorpusDB`
 
-**Execution Status:** ✅ COMMITTED at `ec7091db` on 2026-12-14; ships with the Phase 5 PR
+**Execution Status:** ✅ SHIPPED at `ec7091db` on 2026-12-14 (PR #397 merged at `58efbcbc`)
 
 - [x] **Step 0:** Read `TestCVEs_KEVFieldsOnSeededCorpus` in full (`cves_test.go:1562-1746` at the branch base) and list every value it asserts. Confirm none is a clock-written column (see Context) or is compared with the current time (its cursor-pages subtest sorts the collected IDs before comparing; it does not depend on modification dates falling in its run); record the list in the log entry. If one is, stop and report to the orchestrator.
 - [x] **Step 1: before** on the committed Phase 1 tree, before editing (label `api-u1-p2-before`, names file as Phase 1).
@@ -161,7 +161,7 @@ Names file `C:/Users/Sam/.local/state/cvert-test-audit/2026-12-14/runs/api/api-u
 
 ## Phase 3 — The no-cursors test shows the corpus was consulted
 
-**Execution Status:** ✅ COMMITTED at `fff728dd` on 2026-12-14; ships with the Phase 5 PR
+**Execution Status:** ✅ SHIPPED at `fff728dd` on 2026-12-14 (PR #397 merged at `58efbcbc`)
 
 Authorized by the orchestrator (2026-12-14, after PR #383): an assertion change, its own commit. `TestCheckIntegration_GoldenCorpusNoCursors` asserts only incomplete-data flags (`check_integration_test.go:492-501`), so it passes on an empty database. On incomplete data the evaluator still counts the advisories it evaluated before setting `cannot_evaluate`/`data_incomplete` (`internal/check/evaluate.go`, `setStatus`, counts set before the status), and the corpus's Node advisories are not-affected for 24.22.1 (the complete-data subtest asserts `res.Counts.NotAffected != 0`, `check_integration_test.go:263-271`).
 
@@ -173,7 +173,7 @@ Authorized by the orchestrator (2026-12-14, after PR #383): an assertion change,
 
 ## Phase 4 — Check-integration golden tests on `NewCorpusDB`
 
-**Execution Status:** ✅ COMMITTED at `4627be86` on 2026-12-14; ships with the Phase 5 PR
+**Execution Status:** ✅ SHIPPED at `4627be86` on 2026-12-14 (PR #397 merged at `58efbcbc`)
 
 This is the PR's last code commit. In `openapi_security_test.go` change only `newSecurityFixture` (`:45-106` at the branch base) and add `newSecurityFixtureOn` next to it; touch nothing from line 160 down (the agent-access session's limit, relayed by the orchestrator on 2026-12-14; its PR #386 edits this file at hunks starting near lines 166, 185 and 291). Before the commit, `git diff -U0 -- internal/api/openapi_security_test.go` must show hunks only above line 160. If #386 lands first, merge `origin/dev` before the PR.
 
@@ -205,9 +205,9 @@ $hits.Count
 
 ## Phase 5 — Lint, PR
 
-**Execution Status:** 🚧 IN PROGRESS — claimed 2026-12-14T09:45Z (branch `claude/test-audit-api-u1-corpus-template`); lint clean, PR #397 open, Astra PR review (turn 14) applied, CI pending
+**Execution Status:** ✅ SHIPPED at `c34cebb0` on 2026-12-14 (PR #397 merged at `58efbcbc`)
 
 - [x] **Step 1:** `golangci-lint run --allow-parallel-runners ./internal/api/...`: 0 issues.
-- [ ] **Step 2:** Plan banners commit with its own log entry; push; PR to `dev` titled `test(api): corpus tests on the corpus template; cves golden tests in parallel`. Body: per phase what changed and why it is safe; the timing pairs with controls (first-caller comparison, shared-template comparison, combined); the case sets; the race runs with every iteration; each break with its failure lines, including that before Phase 3 the no-cursors test passed on an empty database (log `api-u1-break-nocursors-empty-before`) and fails on one after it; runner status lines and log paths; loop rows outside named subtests in the changed tests; and the seed work: "A single-count API run containing all four corpus tests performs two full corpus seeds, down from four. Three tests use private clones of one shared corpus template. `TestGetCVEFixStatus_SeededCorpus` keeps its direct seed to preserve the relationship between `fixed_at` and its own run" (a `--count 3` run including it repeats its direct seed each iteration; the template is prepared once per binary); Astra review. Wait for CI with `gh pr checks <n> --watch` in the background; ready line to the orchestrator with the head SHA and CI result. 
+- [x] **Step 2:** Plan banners commit with its own log entry; push; PR to `dev` titled `test(api): corpus tests on the corpus template; cves golden tests in parallel`. Body: per phase what changed and why it is safe; the timing pairs with controls (first-caller comparison, shared-template comparison, combined); the case sets; the race runs with every iteration; each break with its failure lines, including that before Phase 3 the no-cursors test passed on an empty database (log `api-u1-break-nocursors-empty-before`) and fails on one after it; runner status lines and log paths; loop rows outside named subtests in the changed tests; and the seed work: "A single-count API run containing all four corpus tests performs two full corpus seeds, down from four. Three tests use private clones of one shared corpus template. `TestGetCVEFixStatus_SeededCorpus` keeps its direct seed to preserve the relationship between `fixed_at` and its own run" (a `--count 3` run including it repeats its direct seed each iteration; the template is prepared once per binary); Astra review. Wait for CI with `gh pr checks <n> --watch` in the background; ready line to the orchestrator with the head SHA and CI result. 
 
 Do NOT: change any assertion other than the Phase 3 addition the orchestrator authorized; change `internal/testutil`; move `TestGetCVEFixStatus_SeededCorpus`; touch the claimed files.

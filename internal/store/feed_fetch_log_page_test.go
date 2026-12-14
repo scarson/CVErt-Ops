@@ -44,7 +44,11 @@ func TestListFeedFetchLogsPaginated(t *testing.T) {
 	}
 	kevAt := adminListBase.Add(5 * time.Hour) // newer than every nvd row
 	kevID := insert("kev", kevAt, "error", 7, 3)
-	startedAt := map[uuid.UUID]time.Time{kevID: kevAt}
+	// An older kev row inside the nvd rows' time span: a continuation that dropped the
+	// feed filter would return it after the cursor.
+	kevOldAt := adminListBase.Add(90 * time.Minute)
+	kevOldID := insert("kev", kevOldAt, "success", 1, 1)
+	startedAt := map[uuid.UUID]time.Time{kevID: kevAt, kevOldID: kevOldAt}
 	for _, r := range nvd {
 		startedAt[r.id] = r.at
 	}
@@ -77,7 +81,7 @@ func TestListFeedFetchLogsPaginated(t *testing.T) {
 		assertIDs(t, "next page", ids(list(t, "nvd", &cursorAt, &cursorID, 10)), want[2:])
 	})
 	t.Run("other_feed", func(t *testing.T) {
-		assertIDs(t, "kev logs", ids(list(t, "kev", nil, nil, 10)), []uuid.UUID{kevID})
+		assertIDs(t, "kev logs", ids(list(t, "kev", nil, nil, 10)), []uuid.UUID{kevID, kevOldID})
 	})
 	t.Run("unknown_feed", func(t *testing.T) {
 		if got := list(t, "osv", nil, nil, 10); len(got) != 0 {
@@ -86,8 +90,8 @@ func TestListFeedFetchLogsPaginated(t *testing.T) {
 	})
 	t.Run("fields", func(t *testing.T) {
 		got := list(t, "kev", nil, nil, 10)
-		if len(got) != 1 {
-			t.Fatalf("got %d kev logs, want 1", len(got))
+		if len(got) != 2 {
+			t.Fatalf("got %d kev logs, want 2", len(got))
 		}
 		l := got[0]
 		wantEnded := kevAt.Add(time.Minute)

@@ -198,6 +198,10 @@ func TestAdminListUsers(t *testing.T) {
 	if _, err := tdb.DB().ExecContext(ctx, "UPDATE users SET force_password_reset = true, is_site_admin = true WHERE id = $1", u1.ID); err != nil {
 		t.Fatalf("setup: force password reset: %v", err)
 	}
+	// u2 has one flag and not the other, so a scan that swaps the two columns shows.
+	if _, err := tdb.DB().ExecContext(ctx, "UPDATE users SET force_password_reset = true WHERE id = $1", u2.ID); err != nil {
+		t.Fatalf("setup: force password reset for user 2: %v", err)
+	}
 
 	want := keysetOrder(
 		keysetRow{times[u1.ID], u1.ID},
@@ -236,7 +240,10 @@ func TestAdminListUsers(t *testing.T) {
 		for _, r := range list(t, nil, nil, 10) {
 			byID[r.ID] = r
 		}
-		one, four := byID[u1.ID], byID[u4.ID]
+		one, two, four := byID[u1.ID], byID[u2.ID], byID[u4.ID]
+		if two.IsSiteAdmin || !two.ForcePasswdReset || two.OrgCount != 1 {
+			t.Errorf("user 2 = site admin %v, force reset %v, %d orgs; want false, true, 1", two.IsSiteAdmin, two.ForcePasswdReset, two.OrgCount)
+		}
 		if one.OrgCount != 2 {
 			t.Errorf("user 1 org count = %d, want 2", one.OrgCount)
 		}
@@ -313,9 +320,10 @@ func TestAdminListDeliveries(t *testing.T) {
 	for id, at := range times {
 		setRowTime(t, tdb, "notification_deliveries", "created_at", id, at)
 	}
-	const lastError = "webhook returned 500"
+	// The admin view reads last_error; last_error_for_org holds what the org sees.
+	const lastError, lastErrorForOrg = "POST https://hooks.example.com/x: 500 Internal Server Error", "webhook returned 500"
 	if _, err := tdb.DB().ExecContext(ctx,
-		"UPDATE notification_deliveries SET status = 'failed', batch_open = false, last_error = $1, last_error_for_org = $1 WHERE id = $2", lastError, d2); err != nil {
+		"UPDATE notification_deliveries SET status = 'failed', batch_open = false, last_error = $1, last_error_for_org = $2, attempt_count = 3 WHERE id = $3", lastError, lastErrorForOrg, d2); err != nil {
 		t.Fatalf("setup: fail delivery: %v", err)
 	}
 
@@ -348,8 +356,8 @@ func TestAdminListDeliveries(t *testing.T) {
 	t.Run("status_filter", func(t *testing.T) {
 		got := list(t, "failed", nil, nil, 10)
 		assertIDs(t, "failed deliveries", ids(got), []uuid.UUID{d2})
-		if len(got) == 1 && (got[0].Status != "failed" || got[0].LastError != lastError) {
-			t.Errorf("failed delivery = status %q, last error %q; want failed, %q", got[0].Status, got[0].LastError, lastError)
+		if len(got) == 1 && (got[0].Status != "failed" || got[0].LastError != lastError || got[0].AttemptCount != 3) {
+			t.Errorf("failed delivery = status %q, last error %q, %d attempts; want failed, %q, 3", got[0].Status, got[0].LastError, got[0].AttemptCount, lastError)
 		}
 	})
 	t.Run("status_filter_no_match", func(t *testing.T) {

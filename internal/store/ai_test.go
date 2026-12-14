@@ -5,6 +5,7 @@ package store_test
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"reflect"
 	"testing"
 	"time"
@@ -105,28 +106,59 @@ func TestUpdateAIUsageTokens(t *testing.T) {
 	s := testutil.NewTestDB(t)
 	ctx := context.Background()
 
-	org := s.MustCreateOrg(t, ctx, "AIUsageOrg4")
+	orgID := onOneDatabaseDate(t, s, func(attempt int) uuid.UUID {
+		org := s.MustCreateOrg(t, ctx, fmt.Sprintf("AIUsageOrg4-%d", attempt))
 
-	// IncrementAIUsage creates the row (count=1, tokens=0).
-	_, err := s.IncrementAIUsage(ctx, org.ID, "summarize")
-	if err != nil {
-		t.Fatalf("IncrementAIUsage: %v", err)
-	}
+		// IncrementAIUsage creates the row (count=1, tokens=0).
+		_, err := s.IncrementAIUsage(ctx, org.ID, "summarize")
+		if err != nil {
+			t.Fatalf("IncrementAIUsage: %v", err)
+		}
 
-	// Add token counts.
-	if err := s.UpdateAIUsageTokens(ctx, org.ID, "summarize", 100, 50); err != nil {
-		t.Fatalf("UpdateAIUsageTokens: %v", err)
-	}
+		// Add token counts.
+		if err := s.UpdateAIUsageTokens(ctx, org.ID, "summarize", 100, 50); err != nil {
+			t.Fatalf("UpdateAIUsageTokens: %v", err)
+		}
 
-	// Add more tokens — should accumulate.
-	if err := s.UpdateAIUsageTokens(ctx, org.ID, "summarize", 200, 150); err != nil {
-		t.Fatalf("UpdateAIUsageTokens (second): %v", err)
-	}
+		// Add more tokens — should accumulate.
+		if err := s.UpdateAIUsageTokens(ctx, org.ID, "summarize", 200, 150); err != nil {
+			t.Fatalf("UpdateAIUsageTokens (second): %v", err)
+		}
+		return org.ID
+	})
 
 	// No store method reads tokens back, so read the counter row directly.
-	if in, out := aiTokenTotals(t, s, org.ID, "summarize"); in != 300 || out != 200 {
+	if in, out := aiTokenTotals(t, s, orgID, "summarize"); in != 300 || out != 200 {
 		t.Errorf("tokens = %d in, %d out; want 300 and 200", in, out)
 	}
+}
+
+// onOneDatabaseDate runs run, which writes an org's usage counter for the current
+// date and then updates it, and returns the org run used. The counter row is
+// keyed by CURRENT_DATE, read in each transaction, so a run that crosses the
+// database's midnight leaves its updates matching no row. Such a run is
+// repeated once with a new org.
+func onOneDatabaseDate(t *testing.T, s *testutil.TestDB, run func(attempt int) uuid.UUID) uuid.UUID {
+	t.Helper()
+	for attempt := 0; attempt < 2; attempt++ {
+		before := databaseDate(t, s)
+		orgID := run(attempt)
+		if databaseDate(t, s) == before {
+			return orgID
+		}
+	}
+	t.Fatal("the database date changed during both attempts")
+	return uuid.Nil
+}
+
+// databaseDate returns the database's CURRENT_DATE.
+func databaseDate(t *testing.T, s *testutil.TestDB) string {
+	t.Helper()
+	var d string
+	if err := s.DB().QueryRowContext(context.Background(), "SELECT CURRENT_DATE::text").Scan(&d); err != nil {
+		t.Fatalf("read the database date: %v", err)
+	}
+	return d
 }
 
 // aiTokenTotals reads the token totals of an org's usage counter row for a feature
@@ -625,20 +657,23 @@ func TestUpdateAIUsageTokens_AppStoreRLS(t *testing.T) {
 	s := testutil.NewTestDB(t)
 	ctx := context.Background()
 
-	org := s.MustCreateOrg(t, ctx, "AITokenRLS")
+	orgID := onOneDatabaseDate(t, s, func(attempt int) uuid.UUID {
+		org := s.MustCreateOrg(t, ctx, fmt.Sprintf("AITokenRLS-%d", attempt))
 
-	// Create usage row first.
-	if _, err := s.IncrementAIUsage(ctx, org.ID, "summarize"); err != nil {
-		t.Fatalf("seed IncrementAIUsage: %v", err)
-	}
+		// Create usage row first.
+		if _, err := s.IncrementAIUsage(ctx, org.ID, "summarize"); err != nil {
+			t.Fatalf("seed IncrementAIUsage: %v", err)
+		}
 
-	// Update tokens via AppStore.
-	if err := s.AppStore.UpdateAIUsageTokens(ctx, org.ID, "summarize", 100, 50); err != nil {
-		t.Fatalf("AppStore.UpdateAIUsageTokens: %v", err)
-	}
+		// Update tokens via AppStore.
+		if err := s.AppStore.UpdateAIUsageTokens(ctx, org.ID, "summarize", 100, 50); err != nil {
+			t.Fatalf("AppStore.UpdateAIUsageTokens: %v", err)
+		}
+		return org.ID
+	})
 
 	// Under RLS an update that matches no row is not an error, so read the row back.
-	if in, out := aiTokenTotals(t, s, org.ID, "summarize"); in != 100 || out != 50 {
+	if in, out := aiTokenTotals(t, s, orgID, "summarize"); in != 100 || out != 50 {
 		t.Errorf("tokens = %d in, %d out; want 100 and 50", in, out)
 	}
 }

@@ -10,6 +10,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/scarson/cvert-ops/internal/store"
@@ -714,20 +715,36 @@ func TestSoftDeleteNotificationChannel_Idempotent(t *testing.T) {
 		t.Fatalf("SoftDelete (first): %v", err)
 	}
 
-	// Second delete must not error.
-	if err := s.SoftDeleteNotificationChannel(ctx, org.ID, chanID); err != nil {
-		t.Fatalf("SoftDelete (second, idempotent): %v", err)
-	}
-
-	// The channel is deleted: two nil returns alone would also pass for a delete
-	// that changes nothing.
+	// The first delete set deleted_at: a nil return alone would also pass for a
+	// delete that changes nothing.
 	var deleted bool
 	if err := s.DB().QueryRowContext(ctx,
 		"SELECT deleted_at IS NOT NULL FROM notification_channels WHERE id = $1", chanID).Scan(&deleted); err != nil {
 		t.Fatalf("read channel: %v", err)
 	}
 	if !deleted {
-		t.Error("channel deleted_at is NULL after two deletes")
+		t.Error("channel deleted_at is NULL after the first delete")
+	}
+	// A fixed deletion time, so the check below does not compare two
+	// transactions' now().
+	deletedAt := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	if _, err := s.DB().ExecContext(ctx, "UPDATE notification_channels SET deleted_at = $1 WHERE id = $2", deletedAt, chanID); err != nil {
+		t.Fatalf("setup: set deleted_at: %v", err)
+	}
+
+	// Second delete must not error.
+	if err := s.SoftDeleteNotificationChannel(ctx, org.ID, chanID); err != nil {
+		t.Fatalf("SoftDelete (second, idempotent): %v", err)
+	}
+
+	// The second delete leaves the first deletion time alone.
+	var got time.Time
+	if err := s.DB().QueryRowContext(ctx,
+		"SELECT deleted_at FROM notification_channels WHERE id = $1", chanID).Scan(&got); err != nil {
+		t.Fatalf("read channel: %v", err)
+	}
+	if !got.Equal(deletedAt) {
+		t.Errorf("deleted_at after the second delete = %v, want %v", got, deletedAt)
 	}
 }
 

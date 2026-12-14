@@ -4,6 +4,8 @@ package store_test
 
 import (
 	"context"
+	"encoding/json"
+	"reflect"
 	"testing"
 
 	"github.com/scarson/cvert-ops/internal/feed"
@@ -27,9 +29,11 @@ func TestGetCVEVersionRanges(t *testing.T) {
 	platform := cpeMatch("o:linux:kernel", "")
 	platform.Vulnerable = false // a "running on" platform CPE
 	ingestPatch(t, tdb, "nvd", feed.CanonicalPatch{CVEID: cveX, CPEMatches: []feed.CPEMatch{beta, alphaLater, platform, alpha}})
+	zetaVersions := []feed.CNAVersion{{Version: "1.0", LessThan: "1.4", Status: "affected", VersionType: "semver"}}
+	acmeVersions := []feed.CNAVersion{{Version: "5.0", Status: "affected"}}
 	ingestPatch(t, tdb, "mitre", feed.CanonicalPatch{CVEID: cveX, CNAAffected: []feed.CNAAffected{
-		{Vendor: "zeta", Product: "tool", DefaultStatus: "unaffected", Versions: []feed.CNAVersion{{Version: "1.0", LessThan: "1.4", Status: "affected", VersionType: "semver"}}},
-		{Vendor: "acme", Product: "widget", DefaultStatus: "unaffected", Versions: []feed.CNAVersion{{Version: "5.0", Status: "affected"}}},
+		{Vendor: "zeta", Product: "tool", DefaultStatus: "unaffected", Versions: zetaVersions},
+		{Vendor: "acme", Product: "widget", DefaultStatus: "unaffected", Versions: acmeVersions},
 	}})
 	other := cpeMatch("a:gamma:daemon", "9.0")
 	ingestPatch(t, tdb, "nvd", feed.CanonicalPatch{CVEID: cveY, CPEMatches: []feed.CPEMatch{other}})
@@ -63,9 +67,17 @@ func TestGetCVEVersionRanges(t *testing.T) {
 			cna[1].Vendor.String != "zeta" || cna[1].Product.String != "tool" {
 			t.Fatalf("CNA affected = %+v, want acme/widget then zeta/tool", cna)
 		}
-		for _, a := range cna {
-			if a.CveID != cveX || a.DefaultStatus.String != "unaffected" || len(a.Versions) == 0 {
-				t.Errorf("entry %+v: want %s, default status unaffected and its versions", a, cveX)
+		for i, wantVersions := range [][]feed.CNAVersion{acmeVersions, zetaVersions} {
+			a := cna[i]
+			if a.CveID != cveX || a.DefaultStatus.String != "unaffected" {
+				t.Errorf("entry %d %+v: want %s and default status unaffected", i, a, cveX)
+			}
+			var got []feed.CNAVersion
+			if err := json.Unmarshal(a.Versions, &got); err != nil {
+				t.Fatalf("entry %d versions %s: %v", i, a.Versions, err)
+			}
+			if !reflect.DeepEqual(got, wantVersions) {
+				t.Errorf("entry %d versions = %+v, want %+v", i, got, wantVersions)
 			}
 		}
 	})

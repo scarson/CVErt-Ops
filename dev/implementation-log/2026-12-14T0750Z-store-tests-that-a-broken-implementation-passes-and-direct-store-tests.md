@@ -24,13 +24,14 @@ No production file changed.
 
 ## Gotchas discovered
 
-- `notification_deliveries` requires `last_error` and `last_error_for_org` to be set together (constraint `notification_deliveries_last_error_pair`).
+- `notification_deliveries` requires `last_error` and `last_error_for_org` to be set together (constraint `notification_deliveries_last_error_pair`), and `users` allows one site admin (`users_single_site_admin`).
 - A generated sqlc query can be broken for a break test by editing its SQL string in `internal/store/generated/*.sql.go`; removing a parameter from the SQL leaves it untyped, so a break test changes an operator instead.
 - A mutation of an RLS policy in a migration file reaches the tests, because the template database is migrated from the embedded `migrations/` on the binary's first `NewTestDB`.
 
 ## Quality checks
 
-- Targeted tests: 53 cases, all pass after one setup fix (logs in `runs/store-data/`: `20261214T074457Z-store-data-u5-direct-first.jsonl`, rerun of the fixed test `20261214T074603Z-store-data-u5-deliveries.jsonl`).
+- Targeted tests: 58 distinct cases (the eight changed tests and 50 new cases), all passing. The first run (`runs/store-data/20261214T074457Z-store-data-u5-direct-first.jsonl`) recorded 53 cases because `TestAdminListDeliveries` stopped at setup before its five subtests; its rerun after the setup fix (`20261214T074603Z-store-data-u5-deliveries.jsonl`) passed the parent and all five. After the PR review the changed tests ran again (`20261214T080214Z-store-data-u5-review-fixes.jsonl`, then `20261214T080238Z-store-data-u5-users-fix.jsonl` for `TestAdminListUsers`, whose first setup hit the one-site-admin constraint).
+- Midnight edge: the two token tests seed and update a counter keyed by `CURRENT_DATE` in separate transactions; `onOneDatabaseDate` repeats the sequence once, with a new org, if the database date changed during it.
 - Break tests: 14 mutations in four runs, every targeted test red, every file restored with `git checkout --` (PR body lists each).
 - Case set of the eight changed tests: identical to the baseline, all pass.
 - `golangci-lint run --allow-parallel-runners ./internal/store/...`: 0 issues.

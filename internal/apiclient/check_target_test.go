@@ -224,6 +224,21 @@ func listedTracker() map[string]any {
 		"matched_ranges_total": 0, "severity": nil, "cvss_v3_score": nil, "epss_score": nil, "in_cisa_kev": nil, "priority": "other"}
 }
 
+// listedCVE is the listed form of an affected CVE record of the given tier.
+func listedCVE(id string, priority any) map[string]any {
+	a := listedTracker()
+	a["advisory_id"], a["cve_ids"], a["priority"] = id, []any{id}, priority
+	return a
+}
+
+// listedCannot is the listed form of a CVE record that cannot be evaluated for
+// reason.
+func listedCannot(id string, reason any) map[string]any {
+	a := listedCVE(id, nil)
+	a["verdict"], a["reason"], a["fixed_version"], a["fix_major"], a["fix_ecosystem"] = "cannot_evaluate", reason, nil, nil, nil
+	return a
+}
+
 // trackerRecord is the target record of the affected tracker record.
 func trackerRecord() map[string]any {
 	return map[string]any{"advisory_id": targetTracker, "cve_ids": []any{targetCVE}, "disposition": "affected", "reason": nil,
@@ -387,16 +402,25 @@ func TestCheckTargetResponse(t *testing.T) {
 			notEvaluable(r)
 			r["status"], r["reason"] = "unresolved", "too_many_candidates"
 		}, "evaluated on an item"},
-		"cannot_evaluate record with a fix and a priority, matching its listed advisory": {func(r map[string]any) {
-			adv, rec := r["advisories"].([]any)[0].(map[string]any), target(r)["records"].([]any)[0].(map[string]any)
-			for _, m := range []map[string]any{adv, rec} {
-				m["reason"], m["fixed_version"], m["priority"] = "too_many_ranges", "2.0.0", "kev"
-			}
-			adv["verdict"], rec["disposition"] = "cannot_evaluate", "cannot_evaluate"
-			r["status"], r["priority"] = "unresolved", nil
-			counts(r)["affected"], counts(r)["cannot_evaluate"] = 0, 1
-			counts(r)["cannot_evaluate_by_reason"] = map[string]any{"too_many_ranges": 1}
+		"cannot_evaluate record cut from the listing with a fix and a priority": {func(r map[string]any) {
+			cannotEvaluate(r, "invalid_range")
+			counts(r)["cannot_evaluate_by_reason"] = map[string]any{"invalid_range": 1}
+			rec := target(r)["records"].([]any)[0].(map[string]any)
+			rec["fixed_version"], rec["fix_major"], rec["priority"] = "2.0.0", "different", "kev"
+			r["advisories"], r["advisories_truncated"] = []any{}, true
 		}, "is cannot_evaluate and carries fixed_version"},
+		"unrelated listed cannot_evaluate advisory with a fix": {func(r map[string]any) {
+			unrelated := listedCannot("CVE-2026-000002", "invalid_range")
+			unrelated["fixed_version"], unrelated["fix_major"] = "2.0", "different"
+			r["advisories"] = append(r["advisories"].([]any), unrelated)
+			counts(r)["cannot_evaluate"] = 1
+			counts(r)["cannot_evaluate_by_reason"] = map[string]any{"invalid_range": 1}
+		}, "advisories[1] CVE-2026-000002 is cannot_evaluate and carries fixed_version"},
+		"not_affected item with reason distro_lists_fixes_only": {func(r map[string]any) {
+			r["status"], r["reason"], r["priority"], r["advisories"] = "not_affected", "distro_lists_fixes_only", nil, []any{}
+			counts(r)["affected"], counts(r)["not_affected"] = 0, 1
+			target(r)["records"] = []any{unlistedRecord(targetTracker, "not_affected", targetCVE)}
+		}, "reason distro_lists_fixes_only with status not_affected"},
 		"affected record with a reason, matching its listed advisory": {func(r map[string]any) {
 			r["advisories"].([]any)[0].(map[string]any)["reason"] = "invalid_range"
 			target(r)["records"].([]any)[0].(map[string]any)["reason"] = "invalid_range"
@@ -427,24 +451,30 @@ func TestCheckTargetResponse(t *testing.T) {
 			adv["advisory_id"], adv["cve_ids"] = "FUTURE-1", []any{targetCVE, ""}
 			rec["advisory_id"], rec["cve_ids"] = "FUTURE-1", []any{targetCVE, nil}
 		}, "results[1].target.records[0].cve_ids[1] is null"},
+		// The record-side cases below are cut from the listing, so the listed
+		// advisory's own rules, which apply to every run, are not what refuses.
 		"cannot_evaluate record with a null reason": {func(r map[string]any) {
 			cannotEvaluate(r, nil)
 			counts(r)["cannot_evaluate_by_reason"] = map[string]any{"invalid_range": 1}
-		}, "is cannot_evaluate and has no reason"},
+			r["advisories"], r["advisories_truncated"] = []any{}, true
+		}, "target.records[0] UBUNTU-CVE-2026-109618 is cannot_evaluate and has no reason"},
 		"cannot_evaluate record with an empty reason": {func(r map[string]any) {
 			cannotEvaluate(r, "")
 			counts(r)["cannot_evaluate_by_reason"] = map[string]any{"": 1}
-		}, "is cannot_evaluate and has no reason"},
+			r["advisories"], r["advisories_truncated"] = []any{}, true
+		}, "target.records[0] UBUNTU-CVE-2026-109618 is cannot_evaluate and has no reason"},
 		"affected record of a higher tier than the item's": {func(r map[string]any) {
-			r["advisories"].([]any)[0].(map[string]any)["priority"] = "kev_ransomware"
 			target(r)["records"].([]any)[0].(map[string]any)["priority"] = "kev_ransomware"
-		}, "priority kev_ransomware is above the item's priority other"},
+			r["advisories"], r["advisories_truncated"] = []any{}, true
+		}, "target.records[0] UBUNTU-CVE-2026-109618 priority kev_ransomware is above the item's priority other"},
 		"affected record on an item with no priority": {func(r map[string]any) {
 			r["priority"] = nil
-		}, "is affected and the item has no priority"},
+			r["advisories"], r["advisories_truncated"] = []any{}, true
+		}, "target.records[0] UBUNTU-CVE-2026-109618 is affected and the item has no priority"},
 		"retracted record beside distro_package_not_found": {func(r map[string]any) {
+			// No count, so the record, not the counts, is what refuses.
 			r["status"], r["reason"], r["priority"], r["advisories"] = "cannot_evaluate", "distro_package_not_found", nil, []any{}
-			counts(r)["affected"], counts(r)["retracted"] = 0, 1
+			counts(r)["affected"] = 0
 			target(r)["records"] = []any{unlistedRecord("DEBIAN-"+targetCVE, "retracted", targetCVE)}
 		}, "distro_package_not_found with a record"},
 		"advisory count beside distro_package_not_found": {func(r map[string]any) {
@@ -510,7 +540,11 @@ func TestCheckTargetResponse(t *testing.T) {
 				counts(r)["affected"] = 0
 			},
 			"an affected record of a lower tier than the item's": func(r map[string]any) {
+				// Another affected advisory, which does not match the target, sets
+				// the item's tier.
 				r["priority"] = "kev"
+				r["advisories"] = append(r["advisories"].([]any), listedCVE("CVE-2026-000002", "kev"))
+				counts(r)["affected"] = 2
 			},
 			"an affected record with no fix": func(r map[string]any) {
 				for _, m := range []map[string]any{r["advisories"].([]any)[0].(map[string]any), target(r)["records"].([]any)[0].(map[string]any)} {

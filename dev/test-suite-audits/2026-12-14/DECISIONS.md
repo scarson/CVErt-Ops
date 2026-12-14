@@ -60,6 +60,14 @@ Items that the orchestrator and Astra could not agree on, proposed test deletion
 
 **What the campaign did.** Nothing changed: `TestNullByte_CVEEndpoint` stays as it is on `dev` (it accepts any status but 200, on a server without a database), and its stronger version waits for the fix. No test asserts the defective behaviour.
 
+### Proposed deletion: `TestNullByte_CVEEndpoint`, superseded by the fix's own test (2026-12-14, open, needs Sam)
+
+**What.** `TestNullByte_CVEEndpoint` (`internal/api/smoke_test.go`) sends `/api/v1/cves/CVE-2024-1234%00injected` to a server without a database and fails only if the answer is 200. The plan was to strengthen it once the fix merged. The `api` session checked first and found that would duplicate a test: PR #482 added `TestNullByteRefusal_CVERoutes` (`internal/api/middleware_null_byte_test.go:78-125`), which runs on a database that stores the CVE, has an authenticated positive control that answers 200, sends the same kind of `%00` request to the same route, requires the exact 400 problem, and also covers a null byte in a query key and a query value.
+
+**Decided by the orchestrator:** the old test is not strengthened, and it is not removed. It stays as it is on `dev`.
+
+**For you.** The old test now adds nothing the new one does not assert more strictly, but the two are not identical, so under the brief its removal is yours to decide. Options: delete it; fold it into the new test's file as one more case; or leave it. The orchestrator recommends deleting it, because a test that accepts every status but 200 reads as coverage and is not.
+
 ### Part of the campaign cannot finish until the fan-out change merges (2026-12-14, for Sam's information)
 
 **What holds what.** The fan-out-per-event implementation (session "Implement alert fan-out recorded on the event", branch `claude/alert-fanout-impl-7f13e9`, plan `dev/plans/2026-12-14-alert-fanout-recorded-on-event-plan.md`) started at about 07:52 UTC. Its session said its PR is "many hours away, not tonight", and that you decide when it merges. Its file list (`CAMPAIGN.md` section 3) covers the large test files of `internal/alert` and `internal/notify`, nine test files in `internal/store`, and `internal/alert/evaluator.go`.

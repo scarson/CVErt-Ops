@@ -116,12 +116,12 @@ notes and commit messages.
      in the Deviations / Discoveries subsections below it — never above the table. -->
 
 **Plan review:** ✅ COMPLETED 2026-12-14 — 1 round, independent (Astra, `gpt-6.3-astra`, cross-model, turn 32): "revise the probe to exercise the actual helper, narrow the selection to the group fixture, and account for the additional default-client sites … no further plan-review round is needed for those corrections". All applied.
-**Overall:** Phase 1 committed (`b63bd75c`) on branch `claude/test-audit-api-scim-transport`, base `origin/dev` `a4b697b0`; PR next. Phase 2 deferred.
+**Overall:** Phase 1 is PR #489 (https://github.com/scarson/CVErt-Ops/pull/489): the SCIM sites at `b63bd75c` and, on the orchestrator's instruction, the delivery worker test client at `c673ce01`. Phase 2 (MCP) is released by PR #485's merge (`be2ab52d`) and comes next as its own PR.
 
 | Phase | Status | Ship SHA(s) | Notes |
 |---|---|---|---|
-| 1 — SCIM group requests off the default transport, probe, PR | 🚧 Committed, PR next | `b63bd75c` | probe 113/500 failed before, 0/500 after; 32 cases SAME; race 96 |
-| 2 — MCP HTTP requests off the default transport | ⏸ Deferred | — | until the orchestrator releases `mcp_http_test.go` — see banner |
+| 1 — SCIM group requests off the default transport, probe, PR | 🚧 PR #489 open | `b63bd75c`, `c673ce01` | probe 113/500 failed before, 0/500 after; 32 cases SAME; race 96 |
+| 2 — MCP HTTP requests off the default transport | ⬜ Released, not started | — | `mcp_http_test.go` released at `be2ab52d`; next PR after #489 |
 
 ### Deviations
 - Plan review: independent cross-model rounds by the session's Astra collaborator, not `plan-review-cycle` (the campaign forbids starting Claude subagents, `CAMPAIGN.md` section 11).
@@ -130,7 +130,10 @@ notes and commit messages.
 ### Discoveries
 - Other uses in `internal/api` tests, found while planning. Neither is changed here; tell the orchestrator.
   - `check_integration_test.go:218` wraps `http.DefaultTransport` in `testutil.NewURLRewriteTransport` for an EPSS feed fetch. That response carries a body, compressed CSV (`:199-219`), so it is not exposed in the same way.
-  - **`TestRotateAndReplay_RecoversChannel` (`deliveries_test.go:902-962`) is exposed** (Astra turn 32).
+  - **`TestRotateAndReplay_RecoversChannel` (`deliveries_test.go:902-962`) is exposed** (Astra turn 32). **Resolved in PR #489 at `c673ce01`**, on the orchestrator's instruction.
+    - The fix: `newDeliveryTestClient(t)` gives the worker a client with its own transport.
+    - The probe, 500 `notify.Send` calls with that client: 61 fail with `CloseIdleConnections called` before, 0 after; the hook runs 500 times each.
+    - Case set SAME (4 cases); race 12; lint 0.
     - It is parallel and builds an `http.Client` with a nil `Transport`, which falls back to `DefaultTransport` (`net/http/client.go:206-211`).
     - The notification worker keeps that client and sends with it (`internal/notify/worker.go:94-96,337-341`, `webhook.go:149`).
     - Its receiver answers 200 with no body (`channel_signing_secret_test.go:296-305`).
@@ -200,7 +203,7 @@ Do NOT: change `internal/testutil` (the reroute package is ta-infra's); change a
 
 ## Phase 2 — MCP HTTP requests off the default transport
 
-**Execution Status:** ⏸ DEFERRED until the orchestrator releases `internal/api/mcp_http_test.go`. At 2026-12-14 21:15 UTC the agent-access session was starting a slice that changes it; it is PR #485 (https://github.com/scarson/CVErt-Ops/pull/485). The orchestrator sends the line. Ask the orchestrator before editing the file.
+**Execution Status:** ⬜ NOT STARTED. Released: PR #485 (https://github.com/scarson/CVErt-Ops/pull/485), which changed `mcp_http_test.go`, merged at `be2ab52d` (2026-12-14 21:40 UTC). The orchestrator assigned this phase as its own PR after #489, on a branch cut from a `dev` that contains `be2ab52d`. Earlier banner: ⏸ deferred while #485 held the file.
 
 When released, on a fresh branch off `dev`, re-read the file first, because that slice changes it. Then:
 - `connectWithKey`'s recorder gets a clone of `http.DefaultTransport` as its base, with `t.Cleanup(clone.CloseIdleConnections)`;

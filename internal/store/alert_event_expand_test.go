@@ -70,11 +70,7 @@ func newExpandFixture(t *testing.T, s *testutil.TestDB, orgName string) expandFi
 	}
 	f.watchlist = wl.ID
 	addItem := func(p store.CreateWatchlistItemParams) uuid.UUID {
-		item, err := s.CreateWatchlistItem(ctx, f.org, wl.ID, p)
-		if err != nil {
-			t.Fatalf("create watchlist item: %v", err)
-		}
-		return item.ID
+		return mustAddWatchlistItem(t, s, ctx, f.org, wl.ID, p).ID
 	}
 	f.cveItem = addItem(store.CreateWatchlistItemParams{ItemType: generated.WatchlistItemTypeCve, CveID: &f.watchedCVEItem})
 	f.pkgItem = addItem(store.CreateWatchlistItemParams{ItemType: generated.WatchlistItemTypePackage, Ecosystem: ptr("npm"), PackageName: ptr("lodash")})

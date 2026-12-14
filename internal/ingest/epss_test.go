@@ -17,6 +17,7 @@ import (
 )
 
 func TestEPSSHandler_Success(t *testing.T) {
+	t.Parallel()
 	db := testutil.NewTestDB(t)
 	ctx := context.Background()
 
@@ -72,6 +73,7 @@ func TestEPSSHandler_Success(t *testing.T) {
 }
 
 func TestEPSSHandler_Error(t *testing.T) {
+	t.Parallel()
 	db := testutil.NewTestDB(t)
 	ctx := context.Background()
 
@@ -120,7 +122,7 @@ func TestEPSSHandler_Error(t *testing.T) {
 // The failure must reach the database even though the job context has expired.
 func TestEPSSHandler_DeadlineDuringApply_RecordsFailure(t *testing.T) {
 	db := testutil.NewTestDB(t)
-	captureLogs(t)
+	testutil.CaptureDefaultLog(t, testutil.TextLog, nil)
 	ctx, expire := newExpiringJobContext(t)
 
 	applyFn := func(ctx context.Context, _ *sql.DB, _ json.RawMessage) (json.RawMessage, error) {
@@ -158,6 +160,7 @@ func TestEPSSHandler_DeadlineDuringApply_RecordsFailure(t *testing.T) {
 }
 
 func TestEPSSHandler_FailurePreservesLastSuccess(t *testing.T) {
+	t.Parallel()
 	db := testutil.NewTestDB(t)
 	ctx := context.Background()
 
@@ -210,7 +213,7 @@ func TestEPSSHandler_FailurePreservesLastSuccess(t *testing.T) {
 func TestEPSSHandler_SyncStateFailOnSuccess_ReturnsError(t *testing.T) {
 	db := testutil.NewTestDB(t)
 	ctx := context.Background()
-	logBuf := captureLogs(t)
+	logBuf := testutil.CaptureDefaultLog(t, testutil.TextLog, nil)
 
 	newCursor := json.RawMessage(`{"score_date":"2026-03-07T12:00:00Z"}`)
 	applyFn := func(_ context.Context, _ *sql.DB, _ json.RawMessage) (json.RawMessage, error) {
@@ -237,7 +240,7 @@ func TestEPSSHandler_SyncStateFailOnSuccess_ReturnsError(t *testing.T) {
 func TestEPSSHandler_SyncStateFailOnError_LogsButReturnsOriginal(t *testing.T) {
 	db := testutil.NewTestDB(t)
 	ctx := context.Background()
-	logBuf := captureLogs(t)
+	logBuf := testutil.CaptureDefaultLog(t, testutil.TextLog, nil)
 
 	applyFn := func(_ context.Context, _ *sql.DB, _ json.RawMessage) (json.RawMessage, error) {
 		return nil, fmt.Errorf("download failed")
@@ -261,6 +264,7 @@ func TestEPSSHandler_SyncStateFailOnError_LogsButReturnsOriginal(t *testing.T) {
 }
 
 func TestEPSSHandler_PassesCursorToApply(t *testing.T) {
+	t.Parallel()
 	db := testutil.NewTestDB(t)
 	ctx := context.Background()
 

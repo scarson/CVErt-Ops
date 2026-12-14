@@ -624,7 +624,8 @@ type specGetWatchlistOutput struct {
 
 type specListWatchlistsInput struct {
 	OrgID  string `path:"org_id" format:"uuid" doc:"Organization ID"`
-	Cursor string `query:"cursor" doc:"Pagination cursor"`
+	Cursor string `query:"cursor" doc:"Pagination cursor: the next_cursor of the previous page. A value the server cannot decode answers 400 with problem type urn:cvert:error:invalid_cursor; list again from the first page."`
+	Limit  int    `query:"limit" minimum:"1" maximum:"20" default:"20" doc:"Watchlists per page, from 1 to 20. Absent, or given once with an empty value (?limit=), it is the largest size. A value outside that range, one that is not an integer, or a repeated limit answers 422 at query.limit. next_cursor is present only when another entry follows the page."`
 }
 type specListWatchlistsOutput struct {
 	Body struct {
@@ -661,7 +662,8 @@ type specListWatchlistItemsInput struct {
 	OrgID       string `path:"org_id" format:"uuid" doc:"Organization ID"`
 	WatchlistID string `path:"id" format:"uuid" doc:"Watchlist ID"`
 	ItemType    string `query:"item_type" enum:"package,cpe,cve" doc:"List only items of this type. Give it at most once: an empty, repeated or unknown value is refused with 400."`
-	Cursor      string `query:"cursor" doc:"Pagination cursor"`
+	Cursor      string `query:"cursor" doc:"Pagination cursor: the next_cursor of the previous page. A value the server cannot decode answers 400 with problem type urn:cvert:error:invalid_cursor; list again from the first page."`
+	Limit       int    `query:"limit" minimum:"1" maximum:"50" default:"50" doc:"Items per page, from 1 to 50. Absent, or given once with an empty value (?limit=), it is the largest size. A value outside that range, one that is not an integer, or a repeated limit answers 422 at query.limit. next_cursor is present only when another entry follows the page."`
 }
 type specListWatchlistItemsOutput struct {
 	Body struct {
@@ -740,7 +742,10 @@ func registerWatchlistsSpecOps(api huma.API) {
 		Summary:     "Add an item to a watchlist",
 		Description: "Adds one item to the watchlist. Answers 409 with problem type urn:cvert:error:watchlist_item_exists " +
 			"when an identical item is already on the watchlist, so the caller can treat the item as present. " +
-			"A package already listed with a different namespace is a 409 without that type: the stored item is not the one requested.",
+			"A package already listed with a different namespace is a 409 without that type: the stored item is not the one requested. " +
+			"A field that applies to another item type (ecosystem, package_name and namespace to package, cpe_normalized to cpe, " +
+			"cve_id to cve) is refused with 422 at that field, such as body.package_name on a cve item. " +
+			"A field sent as JSON null counts as absent and is accepted; a field sent as any string, the empty string included, counts as sent.",
 		Tags:          []string{"Watchlists"},
 		DefaultStatus: http.StatusCreated,
 	}, noopHandler[specCreateWatchlistItemInput, specCreateWatchlistItemOutput]())
@@ -750,8 +755,9 @@ func registerWatchlistsSpecOps(api huma.API) {
 		Method:      http.MethodGet,
 		Path:        "/orgs/{org_id}/watchlists/{id}/items",
 		Summary:     "List watchlist items",
-		Description: "Lists the watchlist's items, 50 to a page, ordered by item ID ascending. Pass next_cursor as cursor for the next page.",
-		Tags:        []string{"Watchlists"},
+		Description: "Lists the watchlist's items, limit to a page (default and at most 50), ordered by item ID ascending. Pass next_cursor as cursor for the next page. " +
+			"A watchlist that does not exist in the org, or has been deleted, answers 404.",
+		Tags: []string{"Watchlists"},
 	}, noopHandler[specListWatchlistItemsInput, specListWatchlistItemsOutput]())
 
 	huma.Register(api, huma.Operation{
@@ -761,6 +767,9 @@ func registerWatchlistsSpecOps(api huma.API) {
 		Summary:     "Replace all items in a watchlist",
 		Description: "Makes the watchlist hold exactly the items in the request, in one transaction, " +
 			"and returns how many were added, removed and left unchanged. Repeating a request changes nothing. " +
+			"Each item is validated as a single add validates it, and one invalid item refuses the whole request: " +
+			"a field that applies to another item type is refused with 422 at that field of the item, such as body.items[2].package_name on a cve item; " +
+			"JSON null counts as absent, while any string, the empty string included, counts as sent. " +
 			"Takes at most 10000 items within the 1 MiB request limit. Rules bound to the watchlist stay active and " +
 			"are not re-activated: they consider added CVE items at their next evaluation run, under the ordinary event " +
 			"deduplication and delivery rules: a CVE that already has an open event for a rule at the same material hash " +
@@ -810,7 +819,8 @@ type specCreateAlertRuleOutput struct {
 type specListAlertRulesInput struct {
 	OrgID  string `path:"org_id" format:"uuid" doc:"Organization ID"`
 	Status string `query:"status" enum:"draft,activating,active,error,disabled" doc:"Only rules with this status. Any other value, an empty one or a repeated parameter answers 400."`
-	Cursor string `query:"cursor" doc:"Pagination cursor"`
+	Cursor string `query:"cursor" doc:"Pagination cursor: the next_cursor of the previous page. A value the server cannot decode answers 400 with problem type urn:cvert:error:invalid_cursor; list again from the first page."`
+	Limit  int    `query:"limit" minimum:"1" maximum:"20" default:"20" doc:"Rules per page, from 1 to 20. Absent, or given once with an empty value (?limit=), it is the largest size. A value outside that range, one that is not an integer, or a repeated limit answers 422 at query.limit. next_cursor is present only when another entry follows the page."`
 }
 type specListAlertRulesOutput struct {
 	Body struct {
@@ -936,7 +946,7 @@ func registerAlertRulesSpecOps(api huma.API) {
 		Method:      http.MethodGet,
 		Path:        "/orgs/{org_id}/alert-rules",
 		Summary:     "List alert rules",
-		Description: "Newest first by creation, 20 rules per page (a fixed size); pass next_cursor as cursor for the next page. " +
+		Description: "Newest first by creation, limit rules per page (default and at most 20); pass next_cursor as cursor for the next page. " +
 			"A query string that does not parse (a semicolon separator, a bad percent escape) answers 400.",
 		Tags: []string{"Alert Rules"},
 	}, noopHandler[specListAlertRulesInput, specListAlertRulesOutput]())
@@ -1030,7 +1040,7 @@ type specListAlertEventsInput struct {
 	RuleID         string `query:"rule_id" doc:"Filter by rule ID"`
 	CveID          string `query:"cve_id" doc:"Filter by CVE ID"`
 	LastMatchState string `query:"last_match_state" enum:"true,false" doc:"true: only open events; false: only resolved ones. Any other value, an empty one or a repeated parameter answers 400. In the feed, a poller that must see resolves does not set it."`
-	Since          string `query:"since" doc:"RFC3339 time: only events whose last fire (last_fired_at) is at or after it. A resolve does not change last_fired_at, so in the feed since can hide a recent resolve of an event that last fired before it."`
+	Since          string `query:"since" format:"date-time" doc:"RFC3339 time: only events whose last fire (last_fired_at) is at or after it. A resolve does not change last_fired_at, so in the feed since can hide a recent resolve of an event that last fired before it."`
 	Cursor         string `query:"cursor" doc:"Pagination cursor for the default, descending order: the next_cursor of the previous page. An empty value is treated as absent. Only a non-empty value the server cannot decode answers 400 with problem type urn:cvert:error:invalid_cursor."`
 	Order          string `query:"order" enum:"desc,asc" default:"desc" doc:"desc (default): newest first by first fire, paged with cursor. asc: feed order, for polling, paged with after."`
 	After          string `query:"after" doc:"With order=asc: the next_cursor of the previous response, kept with the same filters. Omit it, or send it empty, to start from the beginning of the feed. Only a non-empty value the server cannot decode, or one of another cursor format version, answers 400 with problem type urn:cvert:error:invalid_cursor: the stored position is unusable, so start again without after and reconcile by event id."`

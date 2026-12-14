@@ -18,6 +18,8 @@ Items that the orchestrator and Astra could not agree on, proposed test deletion
 
 **What was arranged so that less waits.** That session agreed that the three-test SMTP dial-timeout change in `internal/notify` (about 14 s) lands now, ahead of its later task that rewrites nearby tests. It was asked whether the candidate-cap change you approved (114 s) may land between two of its tasks. Its answer (about 07:55 UTC): yes if the change is on `dev` before its third task starts, expected one to two hours later, because that task adds a function in `internal/alert/evaluator.go` that calls the same query functions; after that point the change would conflict and must wait for the whole PR. The cap change was therefore moved to the front of the alert session's queue, with every acceptance criterion unchanged. The orchestrator merges it only after that session confirms its third task has not started. If the window is missed, the change waits and only a rebase is lost.
 
+**The window was missed (08:16 UTC).** That session's first two tasks went much faster than its estimate: its third task started at about 08:16 UTC, twenty minutes after the answer above, not one to two hours. The alert session had not started the cap change: it reported at about 07:55 UTC that its next unit was the worker tests, the orchestrator's correction was queued behind that session's running turn, and it was read only after the worker PR (#359) was open. No code was written, so nothing is lost but the saving for tonight: the four candidate-cap tests keep their 114 s until the fan-out PR merges. The cap change is then built on top of that PR, with every acceptance criterion unchanged. The alert session writes its plan and has it reviewed in the meantime. The cause on the orchestrator's side is recorded in `docs/design/test-suite-audit-method.md`, section 8: a message to a session in the middle of a turn is not read until the turn ends.
+
 **For you.** When the fan-out PR merges, the held units can be assigned from `FINDINGS.md` section 6. The child sessions keep their context for that; if they are gone, the inventories and this log are enough to restart each unit.
 
 ### Codex turns at once: the orchestrator and Astra disagree on how to count your cap (2026-12-14, open, needs Sam)
@@ -27,6 +29,8 @@ Items that the orchestrator and Astra could not agree on, proposed test deletion
 **The disagreement.** The campaign has six Claude sessions. The orchestrator read "in flight" as applying to both, so a session that only waits for its own Codex turn would not count, and allowed four Codex turns at once (decision D7) because the review queue had become the bottleneck. Astra's reading: an idle Claude session is still a Claude session, six plus four is ten, and only you can authorise the other reading. It also found a mechanical fault: checking `codex-collab list` and then starting a turn is not atomic, so several sessions can take the same free slot.
 
 **What is in force.** Astra's reading, because it is the one that cannot exceed what you wrote: two Codex turns at once, reserved atomically (`CAMPAIGN.md` section 5). D7 was in force for about ten minutes, during which four campaign Codex turns ran at once while three Claude sessions were working. To use fewer turns, one plan may cover two or three small fix units.
+
+**Enforcement (from 08:02 UTC).** The manual reservation did not hold either: Astra's third review found four campaign turns running between 07:36 and 07:41 UTC under it. The orchestrator had the `codex-collab` tool changed so that the tool applies the limit: sessions whose name starts with `cvert-testaudit-` form a group of at most two turns, and `start` and `send` wait for a slot before launching Codex. No session reserves anything by hand. The change was tested with a stub in place of Codex (three launchers under a limit of two, a killed holder, a timed-out wait); no real Codex turn had run through it when it was switched on. If you approve four turns, the change is one command: `codex-collab group set --prefix cvert-testaudit- --max-turns 4`.
 
 **Cost.** Each fix unit needs a plan review and up to three PR review rounds, so two slots limit how many PRs can land overnight.
 
@@ -140,13 +144,19 @@ Evidence: `inventory-internal-alert.md` (finding AN-2), `inventory-cmd-cvert-ops
 
 **Done.** PR #343, merged at 07:40 UTC on 2026-12-14: both components and both specs deleted, the 19 removed test titles listed by name in the PR body, a whole-suite case comparison showing exactly those 19 removed and nothing else changed, `npm run lint`, `type-check` and `build` clean. The one living-document citation, a sentence in `PLAN.md`'s list of frontend features not yet built, saying the view existed without a route, was removed by the orchestrator.
 
-### Product defect: two dialogs show "validation failed" without the field message (2026-12-14, fix planned)
+### Product defect: two dialogs show "validation failed" without the field message (2026-12-14, fixed in PR #363, for Sam's review)
 
 **What was found.** The server's validation problems carry `detail: "validation failed"` and put the field message in `errors[]` (`internal/api/watchlists.go:589-592`). `web/src/components/watchlist/AddItemDialog.vue:130` and `CreateWatchlistDialog.vue:80` display only `detail`. The tests did not catch it because their fake puts the field message in `detail`. Evidence: `inventory-web-vitest.md`, section 4 and "For Sam".
 
 **Plan.** Not a security, tenant-isolation, data-integrity or API-contract path, and the server already sends the message, so this is a display fix: its own PR under TDD after the web test PRs, with the standard Astra review, listed here again when merged. Say so if you would rather decide the wording or placement yourself.
 
 **Reply (Sam, 2026-12-14, about 07:10 UTC).** No preference. The fix goes ahead as planned.
+
+**Placement (decided by the orchestrator at 08:17 UTC, for Sam's review).** The two dialogs need the same few lines: show the messages in `errors[]`, otherwise `detail`. The web session asked whether to write them once in `web/src/lib/api/problems.ts`, with a spec, instead of copying them into both dialogs. Yes, because the project rule is to avoid duplicated code. Conditions: TDD, the helper's spec and one failing spec per dialog first; the only callers in this PR are the two watchlist dialogs; other places that show only `detail` are listed in the PR body and recorded here, not changed. The PR is #363; it is listed here again when it merges.
+
+**Merged (PR #363, 08:37 UTC, `c474e783`), for Sam's review.** `problemMessage` in `web/src/lib/api/problems.ts` returns the messages in `errors[]` joined with "; " for a 422, and the problem's `detail` otherwise; `AddItemDialog.vue` and `CreateWatchlistDialog.vue` call it. Two things the review rounds added: only a 422 reads `errors[]`, because on a 400 that field carries the Go decoder's error text (`internal/api/contract.go`), which should not be shown to a user; and a malformed 422 body (`errors` not a list, or entries without a message) falls back to `detail` instead of throwing. The dialog specs were shown failing first; the `AddItemDialog` fixture now has the shape the server sends, typed against the schema. Three Astra rounds; CI green on all eleven jobs; Vitest 694 cases.
+
+**Not changed, for a later decision.** Other places in `web/src` show only `detail`: `components/settings/GroupDialog.vue` (two call sites), `components/settings/InviteMemberDialog.vue`, `views/CreateOrgView.vue`, `views/admin/AdminUsersView.vue`, `components/account/ChangePasswordCard.vue`, `components/account/MfaSettingsCard.vue` (two call sites), `components/mfa/MfaEnrollment.vue`, and `stores/auth.ts` (login, sign-in steps, password reset, email verification, logout). Whether their endpoints send `errors[]` on a 422 was not checked. If they do, they have the same defect and the same one-line fix.
 
 ### Coverage gap: no test changes a route parameter (2026-12-14, ruled: add the tests)
 
@@ -155,6 +165,17 @@ Evidence: `inventory-internal-alert.md` (finding AN-2), `inventory-cmd-cvert-ops
 **Not done.** Your brief scopes the campaign to cost, redundancy, inconsistency and shared helpers, not to new coverage. Recommended: one real-router test for each view, about two tests. **Needed from Sam:** add them in this campaign, or leave for a coverage pass.
 
 **Ruling (Sam, 2026-12-14, about 07:10 UTC).** Add them. The web session adds one real-router test per view, each shown failing with the view's `watch` disabled.
+
+**Done (PR #361, merged 08:18 UTC).** `CveDetailView.routing.test.ts` and `InvitationView.routing.test.ts` mount `RouterView` over the app's routes, change the parameter, and assert the new data, the exact GET calls and that the same component instance is still mounted. Both failed with the watches disabled. The Vitest suite is 679 cases.
+
+### Tenant-isolation tests strengthened in PR #356 (2026-12-14, merged, for Sam's review)
+
+The brief asks that changes on tenant-isolation paths be listed. No production code changed; two tests that could not fail now can.
+
+- `TestWithBypassTx_SetsSessionVar` (`internal/store/store_test.go`) called a bypass method through the superuser pool, which ignores row-level security, so it passed whatever the bypass set. It now also reads an `org_members` row through the application role with no org context, which only `app.bypass_rls` makes visible. Break: `SET LOCAL app.bypass_rls = 'on'` replaced with `SELECT 1` in `store.go:78`; the test fails with "app role through the bypass read member <nil>, want role admin".
+- `TestOrgTx_FailClosed` (`internal/store/org_tx_test.go`) discarded the error of the insert it depends on and never checked that a row existed, so an empty table passed it. It now checks the setup, asserts that the superuser sees the row, keeps the zero-rows assertion for the application role without `app.org_id`, and adds a positive control with `app.org_id` set. Break: the `org_members` policy in migration 000051 changed to `OR true`; the test fails with "expected 0 rows with no app.org_id, got 1".
+
+The same PR adds direct store tests for nine methods that had none (four site-admin lists, the feed fetch log page, CVE version ranges, three login-lockout methods), called through the application role where the method uses the bypass. One of them, `cursor_needs_both_parts`, records that a cursor with a time and no ID is ignored and the first page is returned; that is the current behaviour, written down, not a judgement that it is the right behaviour.
 
 ## Decisions
 
@@ -209,6 +230,52 @@ Evidence: `inventory-internal-alert.md` (finding AN-2), `inventory-cmd-cvert-ops
 **Alternatives.** Report the 20 and change nothing: rejected, a stronger assertion cannot weaken the suite and every test name is kept. Fold table-shaped blocks into `it.each`: rejected by the web session, it renames cases to save lines only.
 
 **Made by the orchestrator alone** at about 07:05 UTC, because both Codex slots of the campaign were in use. It goes to Astra with the consolidated findings.
+
+### D8. Order of the shared-helper work in `internal/testutil` (2026-12-14, decided by the orchestrator, for Sam's review)
+
+**Decision.** The order the `infra` session proposed in `inventory-internal-testutil.md` section 8 is accepted: (1) `SeedCorpus` and `GoldenPatch` without `t.Setenv`, with a strict `TestSeedCorpus`; (2) the corpus template `NewCorpusDB`; (3) one shared SMTP sink per test binary with per-test mailboxes; (4) `NewTestDB` closes its `*sql.DB` handles; (5) file-copy clones, only if an experiment shows a gain; (6) a merge-backed bulk CVE builder with EPSS and timestamp helpers; (7) store-level helpers on `TestDB`; (8) `MockOIDC` options; (9) the package's own container tests.
+
+**The SMTP sink is built.** The first inventory did not propose it, because sharing saves only a few seconds. The `internal/api` inventory changed that: 14 password-reset tests send to whatever listens on the host's port 1025, which is the developer's Mailpit when it runs. That is a test that is not hermetic, so the sink is worth building for correctness, and the `infra` session agreed.
+
+**Not done:** golden patches cached per binary (callers modify the patch they receive, and the measured fetch cost is small), and an option to inject the adapters' rate limiters (a production change; the template pays those waits once per binary).
+
+### D9. Campaign PRs that change code wait for green CI, now that CI runs for `dev` (2026-12-14, decided by the orchestrator, for Sam's review)
+
+**What changed.** The brief says CI runs only for `main` and the local runs are the gate. PR #355, from another session, merged at 08:21 UTC and made the CI workflow run for every pull request to `dev`.
+
+**Decision.** From 08:30 UTC a campaign PR that changes Go or web code merges only when its CI run has finished with every job passing. The local criteria of D5 all still apply. Documentation-only PRs do not wait.
+
+**Why.** CI is the only evidence on Linux and under `-race` for most packages, and it costs nothing (the repository is public). It also runs on the merge of the PR with `dev`, so a PR that is red on Linux and merged anyway makes every later PR's run red, in this campaign and in the other sessions' work. Waiting about six minutes per PR, more when runs queue, is the smaller cost.
+
+**What it does not change.** Nobody in the campaign opens or pushes to a `dev` to `main` PR. The per-wave package runs on `dev` and the final full run stay, because CI does not run on pushes to `dev` and does not measure time on this host.
+
+**State when decided.** The CI run on PR #355 itself, which included every campaign merge up to #353 and #359, passed at 08:20 UTC. PRs #361, #362 and #364 merged before CI covered them; the next green run on any PR covers them, because it runs on the merge with `dev`.
+
+**For the infra session's CI unit.** Its premise ("CI does not run for `dev`") is gone, and `.github/workflows/ci.yml` now reads the Go version from `go.mod`. The unit is re-scoped from what remains of its inventory (`inventory-ci.md`) after #355.
+
+### D10. After the API helper pilot: the bulk conversion of `internal/api` tests is not assigned (2026-12-14, decided by the orchestrator, for Sam's review)
+
+**What the pilot was for.** `FINDINGS.md` rank 4f: registration and login over HTTP run Argon2id twice per test in several hundred `internal/api` tests. PR #366 (merged 08:41 UTC as `3c6cfc3d`) added a server builder, one request helper and two caller helpers that create a signed-in user through the store, and converted 48 of the 51 tests in `orgs_test.go`. Its numbers were to decide five further conversion units.
+
+**What it showed.** No saving at the default parallelism on this host: ten alternating runs, two base runs of identical code 50 % apart, and every run of the converted state overlapping another session's database run. One usable pair at four slots: 0.24 s to 0.17 s median per converted test. Lines: `orgs_test.go` 170 fewer, the new helper file 162. Case set identical; six break tests each went red. Numbers and method: `dev/plans/2026-12-14-test-audit-api-u4a-plan.md`.
+
+**Decision** (Astra, orchestrator's turn 5, "agree with changes"; reply at `C:/Users/Sam/.local/state/codex-collab/cvert-testaudit-orch/turn-005.reply.md`):
+
+1. **The bulk conversion to the caller helpers is not assigned.** The saving is not established: one pair is an observation, not a bound. The remaining units name 30 files with about 435 test declarations before unsuitable tests are excluded (Astra's count; the inventory's 663 includes authentication tests that must keep the real flow). Each conversion needs a check, per test, that the test does not depend on a side effect of registration or login. That review cost and regression risk are certain; the saving is not. The helpers stay for new tests and for files a unit touches for another reason.
+2. **A drift guard is assigned now** (the `api` session, after its parallel-corpus PR). The 48 converted tests depend on the helpers producing what registration and login produce. One test registers and logs in two users over HTTP in one database, creates them with the helpers in another, and compares the user rows, the bootstrap org, the memberships and an authenticated `/auth/me`. If registration later gains a side effect in that state, the guard fails instead of 48 tests silently testing a state production no longer produces. Astra found no discrepancy today.
+3. **One small PR adopts the request helper where it is purely mechanical,** last in the `api` queue, starting with `groups_test.go`. Server builders are converted only where their configuration equals the shared builder's. The reason is duplicated lines (`FINDINGS.md` section 3: 74 request helpers, 161 literal CSRF headers, 367 dropped `http.NewRequest` errors), with no timing claim. The orchestrator decides on a second such PR from the first one's line reduction.
+4. **A misuse found on the way is fixed separately:** `auth_test.go:2274-2289` calls a request helper from worker goroutines, and the helper can call `t.Fatalf`, which Go allows only on the test goroutine.
+
+**Not done, and what would settle it.** The cheapest measurement of the Argon2 cost where it matters (4 vCPUs, `-race`): the 51 tests at commits `a80f195a` and `7690b4d6`, four slots, alternating twice in each direction on a quiet host, Linux if possible. Astra would leave it optional and so does the orchestrator: this host was not quiet at any time tonight.
+
+**For you.** If you want the conversion done anyway, for the suite's speed in CI or for uniform test setup, say so: the helpers and the per-test check list in PR #366's body are the template, and 19 of the files are held by other open work, so it would run in several passes.
+
+### D11. Candidate-cap plan: two rulings on Astra's plan review (2026-12-14, decided by the orchestrator, for Sam's review)
+
+The `alert-notify` session's plan for the candidate-cap change (approved by you under Astra's conditions, "Production changes: Astra's answer and what was decided" above) went through its own Astra plan review, which left two questions for the orchestrator. No cap code is written until the fan-out PR merges.
+
+1. **The small-cap batch and EPSS tests may drop below one 1,000-row page.** The condition "tests that cross the 1,000-row page keep doing so; three rows no longer do" comes from Astra's sentence "preserve multi-page coverage separately, since three rows no longer cross `candidatePageSize`", which names the existing page tests as the starting point. Those tests satisfy it: `TestEvaluateBatch_PaginatesMultiplePages` runs 1,050 CVEs through the production page size end to end, and the batch and EPSS pagers each have a test with two-row pages (`batch_candidates_test.go`). Batch and EPSS runs reach the pager through one shared call that passes the page size (`evaluator.go:255`). Conditions: the 1,050-CVE test keeps 1,050 rows at the production page size (no page-size setter, also not for `FINDINGS.md` rank 5); the two pager tests are unchanged; the plan cites the shared call, and if the fan-out PR separates the two paths the EPSS test stays above one page; one more break (the paging loop stops after the first page) shows all three tests fail.
+2. **One whole-package run of `internal/alert` is allowed for this PR,** on its final commit before it opens, through the runner, after a line to the orchestrator (who checks that no other announced run of that package is going). The change is to production code that every evaluator test constructs, so named tests cannot be traced to it. No second run without a relevant change. CI's run of the package under `-race` must be green on the PR's head as for every code PR. The `keptingest` tests are compiled with `go vet -tags keptingest ./internal/alert` and never run.
 
 ### D7. Up to four campaign Codex turns at once, when the owning session waits idle (2026-12-14, withdrawn the same hour)
 

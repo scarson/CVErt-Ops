@@ -434,9 +434,9 @@ func TestReadCheckCandidates_StatusEnrichmentAndFeeds(t *testing.T) {
 }
 
 // TestReadCheckCandidates_EnrichmentFromCorpus reads exploit data for a real
-// seeded CVE with an EPSS score, which merge does not write. Not parallel:
-// SeedCorpus sets environment variables.
+// seeded CVE with an EPSS score, which merge does not write.
 func TestReadCheckCandidates_EnrichmentFromCorpus(t *testing.T) {
+	t.Parallel()
 	tdb := testutil.NewTestDB(t)
 	testutil.SeedCorpus(t, tdb)
 
@@ -470,8 +470,9 @@ func TestReadCheckCandidates_EnrichmentFromCorpus(t *testing.T) {
 
 // TestReadCheckCandidates_KEVRansomwareUseFromCorpus reads the CISA KEV
 // ransomware flag of a real seeded CVE that KEV marks as used in ransomware
-// campaigns. Not parallel: SeedCorpus sets environment variables.
+// campaigns.
 func TestReadCheckCandidates_KEVRansomwareUseFromCorpus(t *testing.T) {
+	t.Parallel()
 	tdb := testutil.NewTestDB(t)
 	testutil.SeedCorpus(t, tdb)
 

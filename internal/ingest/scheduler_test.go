@@ -64,6 +64,7 @@ func (m *mockSchedulerStore) Enqueued() []enqueuedJob {
 }
 
 func TestScheduler_EnqueuesNeverSyncedFeeds(t *testing.T) {
+	t.Parallel()
 	ms := newMockSchedulerStore()
 	// No sync states set — all feeds are "never synced"
 	s := NewScheduler(ms)
@@ -98,6 +99,7 @@ func TestScheduler_EnqueuesNeverSyncedFeeds(t *testing.T) {
 }
 
 func TestScheduler_SkipsNotYetDueFeeds(t *testing.T) {
+	t.Parallel()
 	ms := newMockSchedulerStore()
 	recent := time.Now().UTC().Add(-30 * time.Minute) // synced 30 min ago
 	ms.syncStates["nvd"] = &store.FeedSyncState{
@@ -124,6 +126,7 @@ func TestScheduler_SkipsNotYetDueFeeds(t *testing.T) {
 }
 
 func TestScheduler_EnqueuesDueFeeds(t *testing.T) {
+	t.Parallel()
 	ms := newMockSchedulerStore()
 	old := time.Now().UTC().Add(-3 * time.Hour) // synced 3h ago
 	ms.syncStates["nvd"] = &store.FeedSyncState{
@@ -150,6 +153,7 @@ func TestScheduler_EnqueuesDueFeeds(t *testing.T) {
 }
 
 func TestScheduler_SkipsAlreadyPendingFeeds(t *testing.T) {
+	t.Parallel()
 	ms := newMockSchedulerStore()
 	// No sync states — all feeds are "never synced" and due
 	// But mark NVD as already having a pending job.
@@ -224,6 +228,7 @@ func TestScheduler_MetricsSkipped(t *testing.T) {
 }
 
 func TestScheduler_SkipsPausedFeed(t *testing.T) {
+	t.Parallel()
 	ms := newMockSchedulerStore()
 	pausedAt := time.Now().UTC().Add(-1 * time.Hour)
 	old := time.Now().UTC().Add(-3 * time.Hour)
@@ -257,6 +262,7 @@ func TestScheduler_SkipsPausedFeed(t *testing.T) {
 }
 
 func TestScheduler_RunsResumedFeed(t *testing.T) {
+	t.Parallel()
 	ms := newMockSchedulerStore()
 	old := time.Now().UTC().Add(-3 * time.Hour) // synced 3h ago, overdue
 	ms.syncStates["nvd"] = &store.FeedSyncState{
@@ -283,6 +289,7 @@ func TestScheduler_RunsResumedFeed(t *testing.T) {
 }
 
 func TestScheduler_SkipsPausedFeedEvenWithBackoff(t *testing.T) {
+	t.Parallel()
 	ms := newMockSchedulerStore()
 	pausedAt := time.Now().UTC().Add(-1 * time.Hour)
 	old := time.Now().UTC().Add(-3 * time.Hour)
@@ -314,6 +321,7 @@ func TestScheduler_SkipsPausedFeedEvenWithBackoff(t *testing.T) {
 }
 
 func TestScheduler_SkipsFeedsInBackoff(t *testing.T) {
+	t.Parallel()
 	ms := newMockSchedulerStore()
 	backoff := time.Now().UTC().Add(10 * time.Minute) // backoff until 10 min from now
 	old := time.Now().UTC().Add(-3 * time.Hour)

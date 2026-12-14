@@ -233,11 +233,11 @@ const (
 // TestCheckIntegration_GoldenCorpus covers the rows whose data is the golden
 // corpus, with every feed's walk finished. The two CVEs of the distro example
 // also get the KEV and EPSS data the requirement records for them, and the Node
-// CVE an EPSS score for the priority tiers. SeedCorpus
-// sets an environment variable, so the test itself cannot run in parallel. Its
-// subtests share one server, which runs at most maxConcurrentChecks checks at
-// once, so they run one after another.
+// CVE an EPSS score for the priority tiers. Its subtests share one server,
+// which runs at most maxConcurrentChecks checks at once, so they run one after
+// another.
 func TestCheckIntegration_GoldenCorpus(t *testing.T) {
+	t.Parallel()
 	f := newCompleteCheckFixture(t)
 	testutil.SeedCorpus(t, f.db)
 	kev := true
@@ -483,9 +483,9 @@ func sameTime(got *time.Time, want time.Time) bool {
 }
 
 // TestCheckIntegration_GoldenCorpusNoCursors covers the row whose data is the
-// golden corpus with no feed cursors written. SeedCorpus sets an environment
-// variable, so the test cannot run in parallel.
+// golden corpus with no feed cursors written.
 func TestCheckIntegration_GoldenCorpusNoCursors(t *testing.T) {
+	t.Parallel()
 	f := newSecurityFixture(t)
 	testutil.SeedCorpus(t, f.db)
 

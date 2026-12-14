@@ -54,7 +54,19 @@ func TestOrgTx_FailClosed(t *testing.T) {
 	// Insert an org + member using the superuser store (bypasses RLS for setup).
 	org := s.MustCreateOrg(t, ctx, "RLSOrg2")
 	user := s.MustCreateUser(t, ctx, "rlsuser2@example.com", "RLSUser2", "", 0)
-	_ = s.CreateOrgMember(ctx, org.ID, user.ID, "owner")
+	if err := s.CreateOrgMember(ctx, org.ID, user.ID, "owner"); err != nil {
+		t.Fatalf("setup: CreateOrgMember: %v", err)
+	}
+
+	// The row exists: without this check, a failed setup would pass the
+	// fail-closed assertion against an empty table.
+	var stored int
+	if err := s.DB().QueryRowContext(ctx, "SELECT COUNT(*) FROM org_members WHERE org_id = $1", org.ID).Scan(&stored); err != nil {
+		t.Fatalf("superuser count: %v", err)
+	}
+	if stored != 1 {
+		t.Fatalf("setup: superuser sees %d org_members rows for the org, want 1", stored)
+	}
 
 	// Acquire a raw connection from the app-role pool with no SET LOCAL app.org_id.
 	conn, err := s.AppStore.Pool().Acquire(ctx)
@@ -70,6 +82,23 @@ func TestOrgTx_FailClosed(t *testing.T) {
 	}
 	if count != 0 {
 		t.Errorf("fail-closed: expected 0 rows with no app.org_id, got %d — RLS isolation broken", count)
+	}
+
+	// With the org context set, the same connection sees the row, so the zero
+	// above comes from the policy and not from a role that can read nothing.
+	tx, err := conn.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin: %v", err)
+	}
+	defer tx.Rollback(ctx) //nolint:errcheck // read-only transaction
+	if _, err := tx.Exec(ctx, "SELECT set_config('app.org_id', $1, true)", org.ID.String()); err != nil {
+		t.Fatalf("set app.org_id: %v", err)
+	}
+	if err := tx.QueryRow(ctx, "SELECT COUNT(*) FROM org_members").Scan(&count); err != nil {
+		t.Fatalf("org-context query: %v", err)
+	}
+	if count != 1 {
+		t.Errorf("with app.org_id set the app role sees %d rows, want 1", count)
 	}
 }
 

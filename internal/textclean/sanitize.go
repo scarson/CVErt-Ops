@@ -1,6 +1,6 @@
-// ABOUTME: Sanitizes CVE text before sending to the LLM to prevent prompt injection.
-// ABOUTME: Strips markdown links, HTML tags, and control characters.
-package ai
+// ABOUTME: Cleans untrusted text: strips markdown link syntax, HTML tags, and control and
+// ABOUTME: format characters, keeping newlines and tabs.
+package textclean
 
 import (
 	"regexp"

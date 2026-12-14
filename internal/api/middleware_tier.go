@@ -108,13 +108,24 @@ const retryAfterUnbounded = 60
 // empty it writes a 429 whose Retry-After is the seconds until it holds a token,
 // and returns false.
 func (srv *Server) allowOrgRequest(w http.ResponseWriter, orgID uuid.UUID, limit orgRateLimit) bool {
-	allowed, wait := srv.orgRL.Allow(orgID, rate.Limit(float64(limit.perMinute)/60.0), limit.burst)
+	allowed, wait := srv.orgRL.Allow(orgID, limit.rate(), limit.burst)
 	if allowed {
 		return true
 	}
+	writeRateLimited(w, wait)
+	return false
+}
+
+// rate is the bucket's refill rate in tokens a second.
+func (l orgRateLimit) rate() rate.Limit {
+	return rate.Limit(float64(l.perMinute) / 60.0)
+}
+
+// writeRateLimited writes the 429 rate_limited problem with a Retry-After of wait in
+// whole seconds (retryAfterSeconds).
+func writeRateLimited(w http.ResponseWriter, wait time.Duration) {
 	w.Header().Set("Retry-After", strconv.Itoa(retryAfterSeconds(wait)))
 	writeProblemTyped(w, http.StatusTooManyRequests, problemTypeRateLimited, "rate limit exceeded")
-	return false
 }
 
 // retryAfterSeconds rounds wait up to whole seconds, and at least 1, for Retry-After.

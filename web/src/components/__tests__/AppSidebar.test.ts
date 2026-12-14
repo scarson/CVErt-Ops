@@ -5,18 +5,15 @@ import { describe, it, expect, beforeEach, vi } from 'vitest'
 import { mount, flushPromises } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 import { useAuthStore } from '@/stores/auth'
+import { makeOrg, makeUser } from '@/__tests__/fixtures'
 
 const mockPush = vi.fn<(...args: unknown[]) => unknown>()
 
 // Mock vue-router
-vi.mock('vue-router', () => ({
+vi.mock('vue-router', async () => ({
   useRoute: vi.fn<() => unknown>(() => ({ path: '/cves' })),
   useRouter: vi.fn<() => unknown>(() => ({ push: mockPush })),
-  RouterLink: {
-    name: 'RouterLink',
-    props: ['to'],
-    template: '<a :href="to"><slot /></a>',
-  },
+  RouterLink: (await import('@/__tests__/stubs')).RouterLinkAnchor,
 }))
 
 // Mock API client (needed by auth store)
@@ -50,20 +47,21 @@ const dropdownStubs = {
 
 function seedAuthStore() {
   const auth = useAuthStore()
-  auth.user = {
-    user_id: 'u1',
-    email: 'sam@example.com',
-    display_name: 'Sam Carter',
-    is_site_admin: false,
-    force_password_reset: false,
-    has_password: true,
-    orgs: [
-      { org_id: 'org-1', name: 'Acme Corp', role: 'owner', suspended: false },
-      { org_id: 'org-2', name: 'Globex Inc', role: 'member', suspended: false },
-    ],
-  }
+  auth.user = samCarter()
   auth.setActiveOrg('org-1')
   return auth
+}
+
+// A member of two orgs.
+function samCarter() {
+  return makeUser({
+    email: 'sam@example.com',
+    display_name: 'Sam Carter',
+    orgs: [
+      makeOrg({ name: 'Acme Corp', role: 'owner' }),
+      makeOrg({ org_id: 'org-2', name: 'Globex Inc', role: 'member' }),
+    ],
+  })
 }
 
 describe('AppSidebar', () => {
@@ -141,18 +139,7 @@ describe('OrgSwitcher', () => {
 
   it('shows placeholder when no active org', async () => {
     const auth = useAuthStore()
-    auth.user = {
-      user_id: 'u1',
-      email: 'sam@example.com',
-      display_name: 'Sam Carter',
-      is_site_admin: false,
-      force_password_reset: false,
-      has_password: true,
-      orgs: [
-        { org_id: 'org-1', name: 'Acme Corp', role: 'owner', suspended: false },
-        { org_id: 'org-2', name: 'Globex Inc', role: 'member', suspended: false },
-      ],
-    }
+    auth.user = samCarter()
     // No active org set
 
     const wrapper = mount(OrgSwitcher)
@@ -163,8 +150,8 @@ describe('OrgSwitcher', () => {
   it('marks a suspended org in the trigger and the list', async () => {
     const auth = seedAuthStore()
     auth.user!.orgs = [
-      { org_id: 'org-1', name: 'Acme Corp', role: 'owner', suspended: true },
-      { org_id: 'org-2', name: 'Globex Inc', role: 'member', suspended: false },
+      makeOrg({ name: 'Acme Corp', role: 'owner', suspended: true }),
+      makeOrg({ org_id: 'org-2', name: 'Globex Inc', role: 'member' }),
     ]
 
     const wrapper = mount(OrgSwitcher, { global: { stubs: dropdownStubs } })

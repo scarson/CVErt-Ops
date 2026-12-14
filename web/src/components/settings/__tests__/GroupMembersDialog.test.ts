@@ -6,15 +6,16 @@ import { mount, flushPromises, VueWrapper } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 import { useAuthStore } from '@/stores/auth'
 import GroupMembersDialog from '@/components/settings/GroupMembersDialog.vue'
+import { bodyText, cleanupPortals } from '@/__tests__/dom'
+import { makeMember as makeOrgMember } from '@/__tests__/fixtures'
+import type { components } from '@/lib/api/schema'
 
-vi.mock('vue-router', () => ({
+type GroupMemberEntry = components['schemas']['GroupMemberEntry']
+
+vi.mock('vue-router', async () => ({
   useRoute: vi.fn<() => unknown>(() => ({ params: {} })),
   useRouter: vi.fn<() => unknown>(() => ({ push: vi.fn<(...args: unknown[]) => unknown>() })),
-  RouterLink: {
-    name: 'RouterLink',
-    props: ['to'],
-    template: '<a :href="to"><slot /></a>',
-  },
+  RouterLink: (await import('@/__tests__/stubs')).RouterLinkAnchor,
 }))
 
 const mockGET = vi.fn<(...args: unknown[]) => unknown>()
@@ -33,22 +34,11 @@ vi.mock('@/lib/api/client', () => ({
 const TEST_ORG_ID = '00000000-0000-0000-0000-000000000001'
 const TEST_GROUP_ID = 'grp-001'
 
-function makeGroupMember(overrides: Record<string, unknown> = {}) {
+function makeGroupMember(overrides: Partial<GroupMemberEntry> = {}): GroupMemberEntry {
   return {
     user_id: 'user-001',
     email: 'alice@example.com',
     display_name: 'Alice Smith',
-    joined_at: '2025-01-01T00:00:00Z',
-    ...overrides,
-  }
-}
-
-function makeOrgMember(overrides: Record<string, unknown> = {}) {
-  return {
-    user_id: 'user-001',
-    email: 'alice@example.com',
-    display_name: 'Alice Smith',
-    role: 'member',
     joined_at: '2025-01-01T00:00:00Z',
     ...overrides,
   }
@@ -87,10 +77,6 @@ function findAllTestId(id: string): NodeListOf<HTMLElement> {
   return document.querySelectorAll(`[data-testid="${id}"]`)
 }
 
-function bodyText(): string {
-  return document.body.textContent ?? ''
-}
-
 let wrapper: VueWrapper
 
 async function mountDialog(props: { open?: boolean; groupId?: string; groupName?: string } = {}) {
@@ -104,13 +90,6 @@ async function mountDialog(props: { open?: boolean; groupId?: string; groupName?
     attachTo: document.body,
   })
   return wrapper
-}
-
-// Clean up portaled DOM elements
-function cleanupPortals() {
-  document
-    .querySelectorAll('[data-reka-portal], [data-radix-popper-content-wrapper]')
-    .forEach((el) => el.remove())
 }
 
 describe('GroupMembersDialog', () => {

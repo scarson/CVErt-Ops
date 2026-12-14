@@ -29,6 +29,7 @@ func countRows(t *testing.T, s *testutil.TestDB, table, cveID string) int {
 }
 
 func TestIngest_StoresEveryBranchRangeForOneCriteria(t *testing.T) {
+	t.Parallel()
 	s := testutil.NewTestDB(t)
 	ctx := context.Background()
 	patch := testutil.GoldenPatch(t, "nvd", "CVE-2026-56847")
@@ -60,6 +61,7 @@ func TestIngest_StoresEveryBranchRangeForOneCriteria(t *testing.T) {
 
 // Skipping a vulnerable: false CPE applies to the "what is affected" read, not to storage.
 func TestIngest_VulnerableReadSkipsRunningOnPlatform(t *testing.T) {
+	t.Parallel()
 	s := testutil.NewTestDB(t)
 	ctx := context.Background()
 	patch := testutil.GoldenPatch(t, "nvd", "CVE-2017-12542")
@@ -84,6 +86,7 @@ func TestIngest_VulnerableReadSkipsRunningOnPlatform(t *testing.T) {
 }
 
 func TestIngest_RemovesRepeatedEntriesAndStaysStableOnRemerge(t *testing.T) {
+	t.Parallel()
 	s := testutil.NewTestDB(t)
 	ctx := context.Background()
 	entry := feed.CNAAffected{
@@ -116,6 +119,7 @@ func TestIngest_RemovesRepeatedEntriesAndStaysStableOnRemerge(t *testing.T) {
 // A later merge that no longer carries an entry must remove it: child tables are
 // recomputed from cve_sources on every merge.
 func TestIngest_RecomputesRangesFromSources(t *testing.T) {
+	t.Parallel()
 	s := testutil.NewTestDB(t)
 	ctx := context.Background()
 	patch := feed.CanonicalPatch{
@@ -143,6 +147,7 @@ func TestIngest_RecomputesRangesFromSources(t *testing.T) {
 // The CVE is unanalysed by NVD. Its CNA data arrives from either feed alone, and
 // both together store one row, not one per feed.
 func TestIngest_StoresCNAAffectedForCVEWithoutNVDAnalysis(t *testing.T) {
+	t.Parallel()
 	const cveID = "CVE-2026-107832"
 
 	for _, tc := range []struct {
@@ -191,6 +196,7 @@ func TestIngest_StoresCNAAffectedForCVEWithoutNVDAnalysis(t *testing.T) {
 // golden feed names that package. Merge stores its package key, which is not a
 // material_hash input, so adding it does not move the hash or the modified date.
 func TestIngest_StoresCNAPackageKey(t *testing.T) {
+	t.Parallel()
 	const cveID = "CVE-2026-107832"
 	s := testutil.NewTestDB(t)
 	ctx := context.Background()
@@ -252,6 +258,7 @@ func cnaPackageKeys(t *testing.T, s *testutil.TestDB, cveID string) []sql.NullSt
 // bound. The check lookup indexes must accept the longest values the merge stores,
 // or a CVE with such an entry fails to merge.
 func TestIngest_LongCNAValuesFitTheCheckIndexes(t *testing.T) {
+	t.Parallel()
 	s := testutil.NewTestDB(t)
 	ctx := context.Background()
 
@@ -286,6 +293,7 @@ func TestIngest_LongCNAValuesFitTheCheckIndexes(t *testing.T) {
 // NVD's relay is treated as a copy of the MITRE record, which is only safe while
 // the two agree. Real records from both feeds pin that they do.
 func TestGoldenNVDRelayMatchesMITRERecord(t *testing.T) {
+	t.Parallel()
 	for _, cveID := range []string{"CVE-2026-107832", "CVE-2026-56847", "CVE-2026-111497"} {
 		nvd := testutil.GoldenPatch(t, "nvd", cveID)
 		mitre := testutil.GoldenPatch(t, "mitre", cveID)
@@ -300,6 +308,7 @@ func TestGoldenNVDRelayMatchesMITRERecord(t *testing.T) {
 
 // A CNA entry with no versions must store an empty array: API clients read versions as a list.
 func TestIngest_CNAAffectedWithoutVersionsStoresEmptyArray(t *testing.T) {
+	t.Parallel()
 	s := testutil.NewTestDB(t)
 	ctx := context.Background()
 	patch := feed.CanonicalPatch{
@@ -325,6 +334,7 @@ func TestIngest_CNAAffectedWithoutVersionsStoresEmptyArray(t *testing.T) {
 // The golden CVEs cover vulnerable: false platform CPEs and one criteria string
 // repeated across branches, which are the two inputs at risk.
 func TestIngest_AddingRangesLeavesMaterialHashAndModifiedDateAlone(t *testing.T) {
+	t.Parallel()
 	s := testutil.NewTestDB(t)
 	ctx := context.Background()
 
@@ -369,6 +379,7 @@ func TestIngest_AddingRangesLeavesMaterialHashAndModifiedDateAlone(t *testing.T)
 }
 
 func TestIngest_MigrateCVEPK_MovesRangeRows(t *testing.T) {
+	t.Parallel()
 	s := testutil.NewTestDB(t)
 	ctx := context.Background()
 	oldID, newID := "GHSA-rang-move-aaaa", "CVE-2024-99953"
@@ -399,6 +410,7 @@ func TestIngest_MigrateCVEPK_MovesRangeRows(t *testing.T) {
 }
 
 func TestIngest_MigrateCVEPK_TargetExists_RemovesOldRangeRows(t *testing.T) {
+	t.Parallel()
 	s := testutil.NewTestDB(t)
 	ctx := context.Background()
 	oldID, newID := "GHSA-rang-coll-aaaa", "CVE-2024-99954"

@@ -6,17 +6,15 @@ import { mount, flushPromises, VueWrapper } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 import { useAuthStore } from '@/stores/auth'
 import MembersView from '@/views/MembersView.vue'
+import { bodyText, cleanupPortals, findTestId, stubPointerCapture } from '@/__tests__/dom'
+import { makeInvitation, makeMember, makeOrg, makeUser } from '@/__tests__/fixtures'
 
 const mockPush = vi.fn<(...args: unknown[]) => unknown>()
 
-vi.mock('vue-router', () => ({
+vi.mock('vue-router', async () => ({
   useRoute: vi.fn<() => unknown>(() => ({ params: {} })),
   useRouter: vi.fn<() => unknown>(() => ({ push: mockPush })),
-  RouterLink: {
-    name: 'RouterLink',
-    props: ['to'],
-    template: '<a :href="to"><slot /></a>',
-  },
+  RouterLink: (await import('@/__tests__/stubs')).RouterLinkAnchor,
 }))
 
 const mockGET = vi.fn<(...args: unknown[]) => unknown>()
@@ -34,28 +32,6 @@ vi.mock('@/lib/api/client', () => ({
 
 const TEST_ORG_ID = '00000000-0000-0000-0000-000000000001'
 const TEST_USER_ID = '00000000-0000-0000-0000-000000000099'
-
-function makeMember(overrides: Record<string, unknown> = {}) {
-  return {
-    user_id: 'user-001',
-    email: 'alice@example.com',
-    display_name: 'Alice Smith',
-    role: 'member',
-    joined_at: '2025-01-01T00:00:00Z',
-    ...overrides,
-  }
-}
-
-function makeInvitation(overrides: Record<string, unknown> = {}) {
-  return {
-    id: 'inv-001',
-    email: 'pending@example.com',
-    role: 'member',
-    expires_at: '2025-01-08T00:00:00Z',
-    created_at: '2025-01-01T00:00:00Z',
-    ...overrides,
-  }
-}
 
 function mockMembersSuccess(members = [makeMember()]) {
   mockGET.mockResolvedValueOnce({
@@ -87,29 +63,20 @@ function mockDeleteSuccess() {
 
 function mockPatchSuccess(userId: string, role: string) {
   mockPATCH.mockResolvedValueOnce({
-    data: { user_id: userId, role },
+    data: { user_id: userId, role, active: true, scim_exempt: false },
     error: undefined,
   })
-}
-
-// Dialog/AlertDialog content renders via portal to document.body.
-function findTestId(id: string): HTMLElement | null {
-  return document.querySelector(`[data-testid="${id}"]`)
-}
-
-function bodyText(): string {
-  return document.body.textContent ?? ''
 }
 
 function setupAuthStore(role: string) {
   const auth = useAuthStore()
   auth.activeOrgId = TEST_ORG_ID
-  auth.user = {
+  auth.user = makeUser({
     user_id: TEST_USER_ID,
     email: 'me@example.com',
     display_name: 'Current User',
-    orgs: [{ org_id: TEST_ORG_ID, name: 'Test Org', role }],
-  } as any
+    orgs: [makeOrg({ org_id: TEST_ORG_ID, name: 'Test Org', role })],
+  })
   return auth
 }
 
@@ -118,10 +85,7 @@ function setupAuthStore(role: string) {
 async function openRoleSelectAndGetOptions(): Promise<string[]> {
   const trigger = findTestId('role-select-trigger')
   if (!trigger) throw new Error('role-select-trigger not found')
-  if (!trigger.hasPointerCapture) {
-    trigger.hasPointerCapture = () => false
-    trigger.releasePointerCapture = () => {}
-  }
+  if (!trigger.hasPointerCapture) stubPointerCapture(trigger)
   trigger.dispatchEvent(
     new PointerEvent('pointerdown', { bubbles: true, cancelable: true, button: 0, pointerId: 1 }),
   )
@@ -137,13 +101,6 @@ async function mountView() {
     attachTo: document.body,
   })
   return wrapper
-}
-
-// Clean up portaled DOM elements (reka-ui Select, AlertDialog, Dialog)
-function cleanupPortals() {
-  document
-    .querySelectorAll('[data-reka-portal], [data-radix-popper-content-wrapper]')
-    .forEach((el) => el.remove())
 }
 
 describe('MembersView', () => {
@@ -233,7 +190,7 @@ describe('MembersView', () => {
       await flushPromises()
 
       const badges = wrapper.findAll('[data-testid="member-role-badge"]')
-      expect(badges.length).toBe(4)
+      expect(badges.map((b) => b.text())).toEqual(['owner', 'admin', 'member', 'viewer'])
     })
 
     it('formats joined date', async () => {
@@ -607,6 +564,7 @@ describe('MembersView', () => {
 
       // Error should be displayed
       expect(wrapper.text()).toContain('Failed to change role')
+      expect(findTestId('role-select-trigger')?.textContent?.trim()).toContain('Admin')
     })
   })
 

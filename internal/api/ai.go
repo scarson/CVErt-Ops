@@ -24,6 +24,7 @@ import (
 	"github.com/scarson/cvert-ops/internal/metrics"
 	"github.com/scarson/cvert-ops/internal/store"
 	generated "github.com/scarson/cvert-ops/internal/store/generated"
+	"github.com/scarson/cvert-ops/internal/textclean"
 	"github.com/scarson/cvert-ops/internal/tier"
 )
 
@@ -429,7 +430,7 @@ func buildSummaryInput(cve *generated.CVE) ai.CVESummaryInput {
 		input.Severity = cve.Severity.String
 	}
 	if cve.DescriptionPrimary.Valid {
-		input.Description = ai.Sanitize(cve.DescriptionPrimary.String)
+		input.Description = textclean.Sanitize(cve.DescriptionPrimary.String)
 	}
 	if cve.CvssV3Score.Valid {
 		input.CVSSV3Score = &cve.CvssV3Score.Float64

@@ -324,19 +324,6 @@ func decodePageCursor(s string, dst any) error {
 	return nil
 }
 
-// parseStrictQuery parses the request's query string, refusing a malformed one.
-// r.URL.Query() drops a pair it cannot parse (a semicolon separator, a bad percent
-// escape) and keeps the rest, so a filter or cursor can vanish without an error. On a
-// malformed query string parseStrictQuery writes an untyped 400 and returns false.
-func parseStrictQuery(w http.ResponseWriter, r *http.Request) (url.Values, bool) {
-	query, err := url.ParseQuery(r.URL.RawQuery)
-	if err != nil {
-		writeProblem(w, http.StatusBadRequest, "malformed query string")
-		return nil, false
-	}
-	return query, true
-}
-
 // parseLimitParam extracts and validates the limit query parameter.
 // Returns the default if not specified, or writes a problem response and
 // returns 0, false on invalid input.
@@ -353,6 +340,26 @@ func parseLimitParam(w http.ResponseWriter, r *http.Request, defaultLimit, maxLi
 		return 0, false
 	}
 	return limit, true
+}
+
+// parsePageLimit reads the optional limit query parameter of a list whose page size is
+// at most maxLimit, which is also the size when limit is absent or empty. A value that is
+// not an integer from 1 to maxLimit, or a repeated limit, writes a 422 at query.limit and
+// returns false.
+func parsePageLimit(w http.ResponseWriter, query url.Values, maxLimit int) (int, bool) {
+	values := query["limit"]
+	if len(values) == 0 || (len(values) == 1 && values[0] == "") {
+		return maxLimit, true
+	}
+	n, err := strconv.Atoi(values[0])
+	if len(values) != 1 || err != nil || n < 1 || n > maxLimit {
+		writeProblemWithErrors(w, http.StatusUnprocessableEntity, "validation failed", &huma.ErrorDetail{
+			Message:  fmt.Sprintf("limit must be given once, as an integer from 1 to %d", maxLimit),
+			Location: "query.limit",
+		})
+		return 0, false
+	}
+	return n, true
 }
 
 // writeLocation sets the Location header for 201 Created responses.

@@ -17,14 +17,14 @@ import (
 )
 
 type alertEventEntry struct {
-	ID               string `json:"id"`
-	RuleID           string `json:"rule_id"`
+	ID               string `json:"id" format:"uuid"`
+	RuleID           string `json:"rule_id" format:"uuid"`
 	CveID            string `json:"cve_id"`
 	MaterialHash     string `json:"material_hash"`
 	LastMatchState   bool   `json:"last_match_state"`
 	SuppressDelivery bool   `json:"suppress_delivery"`
-	FirstFiredAt     string `json:"first_fired_at"`
-	LastFiredAt      string `json:"last_fired_at"`
+	FirstFiredAt     string `json:"first_fired_at" format:"date-time"`
+	LastFiredAt      string `json:"last_fired_at" format:"date-time"`
 	TimesFired       int32  `json:"times_fired"`
 
 	CVE  *AlertEventCVEContext  `json:"cve,omitempty" doc:"With expand=cve: the CVE's fields as held now. Absent when the CVE is not in the corpus."`
@@ -34,7 +34,7 @@ type alertEventEntry struct {
 // AlertEventCVEContext is the CVE context of an alert event, read with the list.
 type AlertEventCVEContext struct {
 	Status      *string  `json:"status" doc:"The CVE's status as the feed sent it."`
-	Severity    *string  `json:"severity" doc:"Severity as the feed sent it; compare case-insensitively."`
+	Severity    *string  `json:"severity" doc:"The severity stored for the CVE; compare case-insensitively."`
 	CVSSv3Score *float64 `json:"cvss_v3_score" doc:"CVSS v3 base score."`
 	CVSSv4Score *float64 `json:"cvss_v4_score" doc:"CVSS v4 base score."`
 	InCISAKEV   bool     `json:"in_cisa_kev" doc:"Whether the CVE is in the CISA Known Exploited Vulnerabilities catalog."`
@@ -142,6 +142,8 @@ const alertEventFeedCursorVersion = 1
 // problemTypeInvalidCursor marks a 400 for an after or cursor value the server cannot
 // decode, including one of another cursor format version. The stored position is
 // unusable: a poller starts again without after and reconciles what it holds by event id.
+// The watchlist, watchlist item, alert rule and CVE search lists send it too; there the
+// caller lists again from the first page, without cursor.
 const problemTypeInvalidCursor = "urn:cvert:error:invalid_cursor"
 
 const (
@@ -185,10 +187,9 @@ func (srv *Server) listAlertEventsHandler(w http.ResponseWriter, r *http.Request
 		writeProblem(w, http.StatusBadRequest, "bad request")
 		return
 	}
-	query, ok := parseStrictQuery(w, r)
-	if !ok {
-		return
-	}
+	// rejectMalformedQuery has refused a query string that does not parse, so no pair
+	// is dropped here.
+	query := r.URL.Query()
 
 	expandCVE, expandRule, ok := parseAlertEventExpand(query)
 	if !ok {

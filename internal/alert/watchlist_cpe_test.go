@@ -21,6 +21,7 @@ import (
 // match both. Dropping the first kind would silently stop alerts for a device
 // someone is watching, which is worse than the noise from the second kind.
 func TestEvaluatorRealtime_CPEWatchlistMatchesRunningOnPlatforms(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name      string
 		cveID     string
@@ -34,6 +35,7 @@ func TestEvaluatorRealtime_CPEWatchlistMatchesRunningOnPlatforms(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			tdb := testutil.NewTestDB(t)
 			ev := newTestEvaluator(t, tdb)
 			ctx := context.Background()

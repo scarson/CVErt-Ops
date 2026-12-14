@@ -4,6 +4,7 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest'
 import { setActivePinia, createPinia } from 'pinia'
 import { useAuthStore } from '../auth'
+import { makeOrg, makeUser } from '@/__tests__/fixtures'
 
 // Mock the API client
 vi.mock('@/lib/api/client', () => ({
@@ -44,18 +45,15 @@ describe('auth store', () => {
   describe('setOrgSuspended', () => {
     it('updates the suspended flag of the matching membership', () => {
       const auth = useAuthStore()
-      auth.user = {
-        user_id: 'u1',
+      auth.user = makeUser({
         email: 'sam@example.com',
         display_name: 'Sam',
         is_site_admin: true,
-        force_password_reset: false,
-        has_password: true,
         orgs: [
-          { org_id: 'org-1', name: 'Org One', role: 'owner', suspended: false },
-          { org_id: 'org-2', name: 'Org Two', role: 'member', suspended: false },
+          makeOrg({ name: 'Org One', role: 'owner' }),
+          makeOrg({ org_id: 'org-2', name: 'Org Two', role: 'member' }),
         ],
-      }
+      })
       auth.setActiveOrg('org-1')
 
       auth.setOrgSuspended('org-1', true)
@@ -66,15 +64,12 @@ describe('auth store', () => {
 
     it('does nothing for an org the user is not a member of', () => {
       const auth = useAuthStore()
-      auth.user = {
-        user_id: 'u1',
+      auth.user = makeUser({
         email: 'sam@example.com',
         display_name: 'Sam',
         is_site_admin: true,
-        force_password_reset: false,
-        has_password: true,
-        orgs: [{ org_id: 'org-1', name: 'Org One', role: 'owner', suspended: false }],
-      }
+        orgs: [makeOrg({ name: 'Org One', role: 'owner' })],
+      })
 
       auth.setOrgSuspended('org-9', true)
 
@@ -108,30 +103,14 @@ describe('auth store', () => {
     it('returns the matching org from user orgs', () => {
       const auth = useAuthStore()
       const orgId = '550e8400-e29b-41d4-a716-446655440001'
-      auth.user = {
-        user_id: 'u1',
-        email: 'test@example.com',
-        display_name: 'Test',
-        is_site_admin: false,
-        force_password_reset: false,
-        has_password: true,
-        orgs: [{ org_id: orgId, name: 'My Org', role: 'admin', suspended: false }],
-      }
+      auth.user = makeUser({ orgs: [makeOrg({ org_id: orgId })] })
       auth.setActiveOrg(orgId)
       expect(auth.activeOrg).toEqual({ org_id: orgId, name: 'My Org', role: 'admin', suspended: false })
     })
 
     it('returns null when activeOrgId does not match any user org', () => {
       const auth = useAuthStore()
-      auth.user = {
-        user_id: 'u1',
-        email: 'test@example.com',
-        display_name: 'Test',
-        is_site_admin: false,
-        force_password_reset: false,
-        has_password: true,
-        orgs: [{ org_id: 'org-a', name: 'Org A', role: 'member', suspended: false }],
-      }
+      auth.user = makeUser({ orgs: [makeOrg({ org_id: 'org-a', name: 'Org A', role: 'member' })] })
       auth.setActiveOrg('nonexistent-org')
       expect(auth.activeOrg).toBeNull()
     })
@@ -140,15 +119,7 @@ describe('auth store', () => {
   describe('clearAuth', () => {
     it('clears all auth state and localStorage', () => {
       const auth = useAuthStore()
-      auth.user = {
-        user_id: 'u1',
-        email: 'test@example.com',
-        display_name: 'Test',
-        is_site_admin: false,
-        force_password_reset: false,
-        has_password: true,
-        orgs: [],
-      }
+      auth.user = makeUser()
       auth.setActiveOrg('some-org-id')
       auth.clearAuth()
       expect(auth.isAuthenticated).toBe(false)
@@ -160,13 +131,10 @@ describe('auth store', () => {
 
   describe('fetchMe', () => {
     it('sets user from API response', async () => {
-      const meData = {
-        user_id: 'u1',
-        email: 'test@example.com',
+      const meData = makeUser({
         display_name: 'Test User',
-        is_site_admin: false,
-        orgs: [{ org_id: 'org-1', name: 'Org One', role: 'owner', suspended: false }],
-      }
+        orgs: [makeOrg({ name: 'Org One', role: 'owner' })],
+      })
       vi.mocked(client.GET).mockResolvedValue({
         data: meData,
         error: undefined,
@@ -196,13 +164,7 @@ describe('auth store', () => {
     })
 
     it('auto-selects org when user has exactly one', async () => {
-      const meData = {
-        user_id: 'u1',
-        email: 'test@example.com',
-        display_name: 'Test',
-        is_site_admin: false,
-        orgs: [{ org_id: 'only-org', name: 'Only Org', role: 'admin', suspended: false }],
-      }
+      const meData = makeUser({ orgs: [makeOrg({ org_id: 'only-org', name: 'Only Org' })] })
       vi.mocked(client.GET).mockResolvedValue({
         data: meData,
         error: undefined,
@@ -217,16 +179,9 @@ describe('auth store', () => {
     })
 
     it('does not auto-select org when user has multiple orgs', async () => {
-      const meData = {
-        user_id: 'u1',
-        email: 'test@example.com',
-        display_name: 'Test',
-        is_site_admin: false,
-        orgs: [
-          { org_id: 'org-1', name: 'Org One', role: 'admin', suspended: false },
-          { org_id: 'org-2', name: 'Org Two', role: 'member', suspended: false },
-        ],
-      }
+      const meData = makeUser({
+        orgs: [makeOrg({ name: 'Org One' }), makeOrg({ org_id: 'org-2', name: 'Org Two', role: 'member' })],
+      })
       vi.mocked(client.GET).mockResolvedValue({
         data: meData,
         error: undefined,
@@ -241,13 +196,7 @@ describe('auth store', () => {
 
     it('clears persisted org if user is no longer a member', async () => {
       localStorage.setItem('activeOrgId', 'removed-org')
-      const meData = {
-        user_id: 'u1',
-        email: 'test@example.com',
-        display_name: 'Test',
-        is_site_admin: false,
-        orgs: [{ org_id: 'current-org', name: 'Current', role: 'admin', suspended: false }],
-      }
+      const meData = makeUser({ orgs: [makeOrg({ org_id: 'current-org', name: 'Current' })] })
       vi.mocked(client.GET).mockResolvedValue({
         data: meData,
         error: undefined,
@@ -264,16 +213,9 @@ describe('auth store', () => {
 
     it('restores persisted org if user is still a member', async () => {
       localStorage.setItem('activeOrgId', 'org-2')
-      const meData = {
-        user_id: 'u1',
-        email: 'test@example.com',
-        display_name: 'Test',
-        is_site_admin: false,
-        orgs: [
-          { org_id: 'org-1', name: 'Org One', role: 'admin', suspended: false },
-          { org_id: 'org-2', name: 'Org Two', role: 'member', suspended: false },
-        ],
-      }
+      const meData = makeUser({
+        orgs: [makeOrg({ name: 'Org One' }), makeOrg({ org_id: 'org-2', name: 'Org Two', role: 'member' })],
+      })
       vi.mocked(client.GET).mockResolvedValue({
         data: meData,
         error: undefined,
@@ -294,13 +236,7 @@ describe('auth store', () => {
     })
 
     it('is set to true after successful fetchMe', async () => {
-      const meData = {
-        user_id: 'u1',
-        email: 'test@example.com',
-        display_name: 'Test',
-        is_site_admin: false,
-        orgs: [],
-      }
+      const meData = makeUser()
       vi.mocked(client.GET).mockResolvedValue({
         data: meData,
         error: undefined,
@@ -344,15 +280,9 @@ describe('auth store', () => {
 
   describe('login', () => {
     it('returns success and fetches user on successful login', async () => {
-      const meData = {
-        user_id: 'u1',
-        email: 'test@example.com',
-        display_name: 'Test',
-        is_site_admin: false,
-        orgs: [{ org_id: 'org-1', name: 'Org One', role: 'admin', suspended: false }],
-      }
+      const meData = makeUser({ orgs: [makeOrg({ name: 'Org One' })] })
       vi.mocked(client.POST).mockResolvedValue({
-        data: undefined,
+        data: { user_id: 'u1', pending: [] },
         error: undefined,
         response: { status: 200, ok: true } as Response,
       })
@@ -368,6 +298,17 @@ describe('auth store', () => {
       expect(result.success).toBe(true)
       expect(result.error).toBeUndefined()
       expect(auth.isAuthenticated).toBe(true)
+
+      // A successful response with no body also means there are no pending steps.
+      setActivePinia(createPinia())
+      vi.mocked(client.POST).mockResolvedValue({
+        data: undefined,
+        error: undefined,
+        response: { status: 200, ok: true } as Response,
+      })
+      const bodyless = useAuthStore()
+      expect(await bodyless.login('test@example.com', 'password123')).toEqual({ success: true })
+      expect(bodyless.isAuthenticated).toBe(true)
     })
 
     it('returns error on failed login', async () => {
@@ -413,15 +354,7 @@ describe('auth store', () => {
       })
 
       const auth = useAuthStore()
-      auth.user = {
-        user_id: 'u1',
-        email: 'test@example.com',
-        display_name: 'Test',
-        is_site_admin: false,
-        force_password_reset: false,
-        has_password: true,
-        orgs: [],
-      }
+      auth.user = makeUser()
       auth.setActiveOrg('some-org')
 
       const result = await auth.logout()
@@ -446,15 +379,7 @@ describe('auth store', () => {
       })
 
       const auth = useAuthStore()
-      auth.user = {
-        user_id: 'u1',
-        email: 'test@example.com',
-        display_name: 'Test',
-        is_site_admin: false,
-        force_password_reset: false,
-        has_password: true,
-        orgs: [],
-      }
+      auth.user = makeUser()
       auth.setActiveOrg('some-org')
 
       const result = await auth.logout()

@@ -334,6 +334,7 @@ func TestApply_ConcurrentFirstIngestKeepsScore(t *testing.T) {
 	if testing.Short() {
 		t.Skip("requires testcontainer")
 	}
+	t.Parallel()
 	db := testutil.NewTestDB(t)
 	ctx := context.Background()
 
@@ -387,6 +388,7 @@ func TestApply_WaitsForMergeAdvisoryLock(t *testing.T) {
 	if testing.Short() {
 		t.Skip("requires testcontainer")
 	}
+	t.Parallel()
 	db := testutil.NewTestDB(t)
 	ctx := context.Background()
 	seedCVE(t, db, "CVE-2024-1001")
@@ -410,12 +412,21 @@ func TestApply_WaitsForMergeAdvisoryLock(t *testing.T) {
 		_, applyErr = adapter.Apply(ctx, db.DB(), nil)
 	}()
 
-	// Wait until the apply is blocked on an advisory lock.
+	// Wait until the apply is blocked on this CVE's merge lock. pg_locks covers the
+	// whole server, which parallel tests share, so the count is limited to this
+	// test's database and key. A bigint advisory key shows as classid (high 32
+	// bits) and objid (low 32 bits) with objsubid 1.
+	key := merge.CVEAdvisoryKey("CVE-2024-1001")
 	deadline := time.Now().Add(10 * time.Second)
 	for {
 		var waiting int
-		if err := db.DB().QueryRowContext(ctx,
-			"SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND NOT granted").Scan(&waiting); err != nil {
+		if err := db.DB().QueryRowContext(ctx, `
+			SELECT count(*) FROM pg_locks
+			WHERE locktype = 'advisory' AND NOT granted AND objsubid = 1
+			  AND classid::bigint = $1 AND objid::bigint = $2
+			  AND database = (SELECT oid FROM pg_database WHERE datname = current_database())`,
+			int64(uint32(key>>32)), int64(uint32(key)), //nolint:gosec // G115: splitting the key into its two 32-bit halves is intended
+		).Scan(&waiting); err != nil {
 			t.Fatalf("read pg_locks: %v", err)
 		}
 		if waiting > 0 {

@@ -75,7 +75,7 @@ func TestIngest_KEVFieldsFromGoldenCatalog(t *testing.T) {
 		{"CVE-2021-44228", true, "2021-12-10", "2021-12-24"},
 		{"CVE-2023-23752", false, "2024-01-08", "2024-01-29"},
 	} {
-		ingestOrFatal(t, s, testutil.GoldenPatch(t, "kev", c.cveID), merge.SourceKEV)
+		mustIngest(t, s, testutil.GoldenPatch(t, "kev", c.cveID), merge.SourceKEV)
 		wantKEVState(t, c.cveID, readKEVState(t, s, c.cveID), c.ransomware, c.added, c.due)
 	}
 }
@@ -88,10 +88,10 @@ func TestIngest_RejectionClearsKEVFields(t *testing.T) {
 	s := testutil.NewTestDB(t)
 	const cveID = "CVE-2021-44228"
 
-	ingestOrFatal(t, s, testutil.GoldenPatch(t, "kev", cveID), merge.SourceKEV)
+	mustIngest(t, s, testutil.GoldenPatch(t, "kev", cveID), merge.SourceKEV)
 	wantKEVState(t, cveID, readKEVState(t, s, cveID), true, "2021-12-10", "2021-12-24")
 
-	ingestOrFatal(t, s, feed.CanonicalPatch{CVEID: cveID, Status: "REJECTED", IsWithdrawn: true}, merge.SourceMITRE)
+	mustIngest(t, s, feed.CanonicalPatch{CVEID: cveID, Status: "REJECTED", IsWithdrawn: true}, merge.SourceMITRE)
 
 	if st := readKEVState(t, s, cveID); st != (kevState{}) {
 		t.Errorf("KEV values after rejection = %+v, want false and NULL", st)
@@ -106,13 +106,13 @@ func TestIngest_KEVDateCorrectionRechecksWithoutMaterialChange(t *testing.T) {
 	s := testutil.NewTestDB(t)
 	const cveID = "CVE-2021-44228"
 	patch := testutil.GoldenPatch(t, "kev", cveID)
-	ingestOrFatal(t, s, patch, merge.SourceKEV)
+	mustIngest(t, s, patch, merge.SourceKEV)
 
 	setRecheckStamp(t, s, cveID)
 	before := readRecheckState(t, s, cveID)
 	corrected := patch.KEVDueDate.AddDate(0, 0, 14)
 	patch.KEVDueDate = &corrected
-	ingestOrFatal(t, s, patch, merge.SourceKEV)
+	mustIngest(t, s, patch, merge.SourceKEV)
 	after := readRecheckState(t, s, cveID)
 
 	if after.materialHash != before.materialHash {

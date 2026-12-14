@@ -23,6 +23,13 @@ import (
 	"github.com/scarson/cvert-ops/internal/tier"
 )
 
+// Page sizes of the watchlist and watchlist item lists: the default and the largest
+// limit a request may ask for.
+const (
+	maxWatchlistPage     = 20
+	maxWatchlistItemPage = 50
+)
+
 // maxReplaceWatchlistItems is the most items one replace request may name. A CVE item is
 // about 50 bytes of JSON, so a list at this cap is about 500 KB and fits the 1 MiB request
 // limit. A list of long package or CPE items reaches the request limit first.
@@ -57,17 +64,18 @@ type patchWatchlistBody struct {
 }
 
 type watchlistEntry struct {
-	ID          string  `json:"id"`
+	ID          string  `json:"id" format:"uuid"`
 	Name        string  `json:"name"`
 	Description *string `json:"description,omitzero" nullable:"false"`
-	GroupID     *string `json:"group_id,omitzero" nullable:"false"`
+	GroupID     *string `json:"group_id,omitzero" nullable:"false" format:"uuid"`
 	ItemCount   int64   `json:"item_count"`
-	CreatedAt   string  `json:"created_at"`
-	UpdatedAt   string  `json:"updated_at"`
+	CreatedAt   string  `json:"created_at" format:"date-time"`
+	UpdatedAt   string  `json:"updated_at" format:"date-time"`
 }
 
 // createWatchlistItemBody fields beyond item_type apply to one item type each:
 // ecosystem, package_name and namespace to package, cpe_normalized to cpe, cve_id to cve.
+// parseWatchlistItem refuses a field of another type.
 type createWatchlistItemBody struct {
 	ItemType      string  `json:"item_type" enum:"package,cpe,cve"`
 	Ecosystem     *string `json:"ecosystem,omitempty"`
@@ -78,14 +86,14 @@ type createWatchlistItemBody struct {
 }
 
 type watchlistItemEntry struct {
-	ID            string  `json:"id"`
+	ID            string  `json:"id" format:"uuid"`
 	ItemType      string  `json:"item_type" enum:"package,cpe,cve"`
 	Ecosystem     *string `json:"ecosystem,omitzero" nullable:"false"`
 	PackageName   *string `json:"package_name,omitzero" nullable:"false"`
 	Namespace     *string `json:"namespace,omitzero" nullable:"false"`
 	CpeNormalized *string `json:"cpe_normalized,omitzero" nullable:"false"`
 	CveID         *string `json:"cve_id,omitzero" nullable:"false"`
-	CreatedAt     string  `json:"created_at"`
+	CreatedAt     string  `json:"created_at" format:"date-time"`
 }
 
 type replaceWatchlistItemsBody struct {
@@ -165,11 +173,44 @@ func validWatchlistItemText(s string, maxLen int) bool {
 	return strings.TrimSpace(s) != "" && utf8.RuneCountInString(s) <= maxLen && !strings.ContainsRune(s, 0)
 }
 
+// foreignWatchlistItemField returns the name of the first field of req that applies to an
+// item type other than req.ItemType, or "" when there is none or req.ItemType is not an
+// item type. A field sent as null counts as absent.
+func foreignWatchlistItemField(req createWatchlistItemBody) string {
+	fields := []struct {
+		name     string
+		sent     bool
+		itemType string
+	}{
+		{"ecosystem", req.Ecosystem != nil, "package"},
+		{"package_name", req.PackageName != nil, "package"},
+		{"namespace", req.Namespace != nil, "package"},
+		{"cpe_normalized", req.CpeNormalized != nil, "cpe"},
+		{"cve_id", req.CveID != nil, "cve"},
+	}
+	switch req.ItemType {
+	case "package", "cpe", "cve":
+	default:
+		return ""
+	}
+	for _, f := range fields {
+		if f.sent && f.itemType != req.ItemType {
+			return f.name
+		}
+	}
+	return ""
+}
+
 // parseWatchlistItem validates a watchlist item from a request and returns its store
 // parameters, or the validation failure. loc is the item's location in the request body.
+// A field that applies to another item type is refused, so that it is not dropped silently.
 func parseWatchlistItem(req createWatchlistItemBody, loc string) (store.CreateWatchlistItemParams, *huma.ErrorDetail) {
 	invalid := func(message, field string) (store.CreateWatchlistItemParams, *huma.ErrorDetail) {
 		return store.CreateWatchlistItemParams{}, &huma.ErrorDetail{Message: message, Location: loc + field}
+	}
+
+	if field := foreignWatchlistItemField(req); field != "" {
+		return invalid(fmt.Sprintf("%s does not apply to %s items", field, req.ItemType), "."+field)
 	}
 
 	switch req.ItemType {
@@ -366,24 +407,28 @@ func (srv *Server) listWatchlistsHandler(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
-	const limit = 20
+	query := r.URL.Query()
+	limit, ok := parsePageLimit(w, query, maxWatchlistPage)
+	if !ok {
+		return
+	}
 	var afterTime *time.Time
 	var afterID *uuid.UUID
 
-	if c := r.URL.Query().Get("cursor"); c != "" {
+	if c := query.Get("cursor"); c != "" {
 		var cur watchlistCursor
 		if err := decodePageCursor(c, &cur); err != nil {
-			writeProblem(w, http.StatusBadRequest, "invalid cursor")
+			writeProblemTyped(w, http.StatusBadRequest, problemTypeInvalidCursor, "invalid cursor")
 			return
 		}
 		t, err := time.Parse(time.RFC3339Nano, cur.T)
 		if err != nil {
-			writeProblem(w, http.StatusBadRequest, "invalid cursor")
+			writeProblemTyped(w, http.StatusBadRequest, problemTypeInvalidCursor, "invalid cursor")
 			return
 		}
 		id, err := uuid.Parse(cur.ID)
 		if err != nil {
-			writeProblem(w, http.StatusBadRequest, "invalid cursor")
+			writeProblemTyped(w, http.StatusBadRequest, problemTypeInvalidCursor, "invalid cursor")
 			return
 		}
 		afterTime = &t
@@ -815,13 +860,17 @@ func (srv *Server) listWatchlistItemsHandler(w http.ResponseWriter, r *http.Requ
 		return
 	}
 
-	const limit = 50
+	query := r.URL.Query()
+	limit, ok := parsePageLimit(w, query, maxWatchlistItemPage)
+	if !ok {
+		return
+	}
 	var itemTypeFilter *store.WatchlistItemType
 	var afterID *uuid.UUID
 
 	// Absent means no filter. Present, it must be one value naming an item type: an empty
 	// value would list everything, and a repeat would leave the filter to the first value.
-	if values, present := r.URL.Query()["item_type"]; present {
+	if values, present := query["item_type"]; present {
 		var t store.WatchlistItemType
 		if len(values) == 1 {
 			t = store.WatchlistItemType(values[0])
@@ -834,15 +883,15 @@ func (srv *Server) listWatchlistItemsHandler(w http.ResponseWriter, r *http.Requ
 			return
 		}
 	}
-	if a := r.URL.Query().Get("cursor"); a != "" {
+	if a := query.Get("cursor"); a != "" {
 		var cur watchlistItemCursor
 		if err := decodePageCursor(a, &cur); err != nil {
-			writeProblem(w, http.StatusBadRequest, "invalid cursor")
+			writeProblemTyped(w, http.StatusBadRequest, problemTypeInvalidCursor, "invalid cursor")
 			return
 		}
 		id, err := uuid.Parse(cur.ID)
 		if err != nil {
-			writeProblem(w, http.StatusBadRequest, "invalid cursor")
+			writeProblemTyped(w, http.StatusBadRequest, problemTypeInvalidCursor, "invalid cursor")
 			return
 		}
 		afterID = &id
@@ -853,6 +902,20 @@ func (srv *Server) listWatchlistItemsHandler(w http.ResponseWriter, r *http.Requ
 		slog.ErrorContext(r.Context(), "list watchlist items", "error", err)
 		writeProblem(w, http.StatusInternalServerError, "internal error")
 		return
+	}
+	// The list reads only items of a live watchlist, so an empty page can mean the
+	// watchlist is missing or deleted. That answers 404, as the detail route does.
+	if len(items) == 0 {
+		live, err := srv.store.ValidateWatchlistsOwnership(r.Context(), orgID, []uuid.UUID{watchlistID})
+		if err != nil {
+			slog.ErrorContext(r.Context(), "check watchlist for item list", "error", err)
+			writeProblem(w, http.StatusInternalServerError, "internal error")
+			return
+		}
+		if !live {
+			writeProblem(w, http.StatusNotFound, "not found")
+			return
+		}
 	}
 
 	var nextCursor string

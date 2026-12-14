@@ -106,12 +106,12 @@ notes and commit messages.
 | Phase | Status | Ship SHA(s) | Notes |
 |---|---|---|---|
 | 1 — Before runs | ✅ Shipped | — (runs only) | `20261214T092859Z-store-u1-before` (8 cases) |
-| 2 — Changes | ✅ Shipped | `fa86e572`, `1db5ae98` | 2026-12-14; `1db5ae98` adds the recency check (see Deviations) |
+| 2 — Changes | ✅ Shipped | `fa86e572`, `1db5ae98`, `28571660` | 2026-12-14; `1db5ae98` and `28571660` add the recency check (see Deviations) |
 | 3 — Verification and PR | 🚧 In progress | — | branch `claude/store-setup-errors-clock`; steps 1-5 done |
 
 ### Deviations
 - Task 2.2: the SCIM backdating is one helper, `backdateSCIMConfig` in `scim_config_test.go`, used by both SCIM tests; the `UpdateSCIMConfig` break test covers it.
-- Task 2.2: `requireRecent` and the backdated CVE `date_first_seen` (`1db5ae98`), from the Astra PR review: a backdated baseline let an ordering check pass for a timestamp written from an old value. Three more break tests cover it (log entry).
+- Task 2.2: `requireRecent` (two-sided since `28571660`) and the backdated CVE `date_first_seen` (`1db5ae98`), from the Astra PR review: a backdated baseline let an ordering check pass for a timestamp written from an old value. Three more break tests cover it (log entry).
 - Task 2.2: the unchanged-rows check of `TestInsertCVEFixFirstSeen_RecordsEachFixOnce` now labels each row by its own index (see Discoveries); not in the plan.
 
 ### Discoveries
@@ -141,7 +141,7 @@ Run the eight tests by name on the branch before any change, label `store-u1-bef
 
 ## Phase 2 — Changes
 
-**Execution Status:** ✅ SHIPPED at `fa86e572` and `1db5ae98` on 2026-12-14
+**Execution Status:** ✅ SHIPPED at `fa86e572`, `1db5ae98` and `28571660` on 2026-12-14
 
 ### Task 2.1 — Checked setup errors (SD-4)
 
@@ -156,7 +156,7 @@ Break test: in `internal/store/generated/jobs.sql.go`, make the `ClaimJob` query
 
 ### Task 2.2 — Clock-independent timestamps (SD-5)
 
-- `TestUpdateSCIMConfig` and `TestUpdateSCIMConfigToken` (`scim_config_test.go`): delete the `time.Sleep(10 * time.Millisecond)`. After `CreateSCIMConfig`, set `created_at` and `updated_at` of the test's row one hour into the past: `UPDATE scim_configs SET created_at = created_at - interval '1 hour', updated_at = updated_at - interval '1 hour' WHERE org_id = $1` through `db.DB()`, and read the baseline back with `GetSCIMConfig` (require no error and a non-nil result). After the update or rotation, assert `cfg.UpdatedAt.After(baseline.UpdatedAt)`. This is stricter than the current `After(created.CreatedAt)`: it shows the update moved `updated_at`. The `created` variable is then unused (`_, err :=`), and the `time` import too if nothing else uses it.
+- `TestUpdateSCIMConfig` and `TestUpdateSCIMConfigToken` (`scim_config_test.go`): delete the `time.Sleep(10 * time.Millisecond)`. After `CreateSCIMConfig`, set `created_at` and `updated_at` of the test's row one hour into the past: `UPDATE scim_configs SET created_at = created_at - interval '1 hour', updated_at = updated_at - interval '1 hour' WHERE org_id = $1` through `db.DB()`, and read the baseline back with `GetSCIMConfig` (require no error and a non-nil result). After the update or rotation, assert `cfg.UpdatedAt.After(baseline.UpdatedAt)`. It shows the update moved `updated_at`, which the current `After(created.CreatedAt)` does only with the sleep; together with the recency check added after review (Deviations), it is at least as strict as the current check. The `created` variable is then unused (`_, err :=`), and the `time` import too if nothing else uses it.
 - `TestInsertCVEFixFirstSeen_RecordsEachFixOnce` (`cve_fix_first_seen_test.go`): delete the sleep before the second insert. After the first insert and its checks, set `first_seen_at` of the CVE's rows one hour into the past (`UPDATE cve_fix_first_seen SET first_seen_at = first_seen_at - interval '1 hour' WHERE cve_id = $1`, through `tdb.DB()`; require that it affected exactly 3 rows), and read `first` again with `listFixes`. Remove the `time` import if nothing else uses it. The rest of the test stays: the three unchanged rows equal the backdated times, and the new fix's time is after `first[1]`. Update the comment above the second insert so it says why the times are backdated.
 
 Break tests, each restored with `git checkout -- internal/store/generated/<file>`:

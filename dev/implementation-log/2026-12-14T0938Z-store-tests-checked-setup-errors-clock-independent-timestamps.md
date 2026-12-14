@@ -1,13 +1,13 @@
 # Store tests: checked setup errors and clock-independent timestamps
 
-**Campaign:** test-suite audit of 2026-12-14 (`dev/test-suite-audits/2026-12-14/CAMPAIGN.md`), area store-data, unit U-store-1 as the orchestrator scoped it: SD-4 in the files no other work holds, SD-5, SD-7. Plan: `dev/plans/2026-12-14-store-setup-errors-clock-plan.md`. Commits `fa86e572` and `1db5ae98` on branch `claude/store-setup-errors-clock`.
+**Campaign:** test-suite audit of 2026-12-14 (`dev/test-suite-audits/2026-12-14/CAMPAIGN.md`), area store-data, unit U-store-1 as the orchestrator scoped it: SD-4 in the files no other work holds, SD-5, SD-7. Plan: `dev/plans/2026-12-14-store-setup-errors-clock-plan.md`. Commits `fa86e572`, `1db5ae98` and `28571660` on branch `claude/store-setup-errors-clock`.
 
 ## What was built
 
 | Change | Files | Description |
 |---|---|---|
 | Checked setup errors (SD-4) | `group_test.go`, `jobs_test.go`, `org_tier_test.go` | The six discarded setup errors are checked. The two job tests also check that `ClaimJob` returned the enqueued job, and enqueue with a `run_after` an hour in the past so the claim does not depend on the clock. |
-| Clock-independent timestamps (SD-5) | `scim_config_test.go`, `cve_fix_first_seen_test.go` | The 10 ms sleeps are gone. SQL moves the baseline rows' timestamps an hour into the past (checking the rows affected), and the ordering assertions stay. The SCIM tests now assert that the update moved `updated_at` past the baseline's. Because a backdated baseline lets an ordering check pass for a timestamp written from an old value, `requireRecent` (`scim_config_test.go`) also checks that the new value is within ten minutes of the database's clock, and the fix test backdates the CVE's `date_first_seen` by two hours so a fix date copied from it is not recent (`1db5ae98`, from the Astra PR review). |
+| Clock-independent timestamps (SD-5) | `scim_config_test.go`, `cve_fix_first_seen_test.go` | The 10 ms sleeps are gone. SQL moves the baseline rows' timestamps an hour into the past (checking the rows affected), and the ordering assertions stay. The SCIM tests now assert that the update moved `updated_at` past the baseline's. Because a backdated baseline lets an ordering check pass for a timestamp written from an old value, `requireRecent` (`scim_config_test.go`) also checks that the new value is within ten minutes of the database's clock, before or after (`28571660` made the window two-sided, from review round 2), and the fix test backdates the CVE's `date_first_seen` by two hours so a fix date copied from it is not recent (`1db5ae98`, from the Astra PR review). |
 | Row labels | `cve_fix_first_seen_test.go` | The unchanged-rows check labelled its third row with the wrong key (the new `Debian:13` fix instead of `Ubuntu:24.04:LTS`). Each row is now labelled by its own index; the rows and comparisons are the same. |
 | Parallel (SD-7) | `timeout_test.go` | `TestSetStatementTimeout_CancelsSlowQuery` calls `t.Parallel()`. |
 
@@ -27,9 +27,9 @@ Logs in `C:\Users\Sam\.local\state\cvert-test-audit\2026-12-14\runs\store-data\`
   - `UpdateSCIMConfig` writing `updated_at = now() - interval '30 minutes'`: "updated_at = ..., want within the last ten minutes".
   - `InsertCVEFixFirstSeen` writing `first_seen_at = now() - interval '30 minutes'`: "first insert first_seen_at = ..., want within the last ten minutes".
   - `InsertCVEFixFirstSeen` writing the CVE's `date_first_seen`: `cve_fix_first_seen_test.go:92`, "first insert first_seen_at = ..., want within the last ten minutes".
-- `--race --count 3`: PASS (`20261214T093723Z-store-u1-race3`, and after `1db5ae98` `20261214T094423Z-store-u1-race3-2`). Case set after `1db5ae98`: SAME (`20261214T094224Z-store-u1-after-3`).
+- `--race --count 3`: PASS at `fa86e572` (`20261214T093723Z-store-u1-race3`), with the recency check applied but not yet committed (`20261214T094423Z-store-u1-race3-2`, HEAD `15b3542b`), and at `28571660` (`20261214T094653Z-store-u1-race3-final`). Case set at `28571660`: SAME.
 - `golangci-lint run --allow-parallel-runners ./internal/store/...`: 0 issues.
-- Astra PR review (turn 10): the recency gap above, applied in `1db5ae98`.
+- Astra PR review: turn 10 found the recency gap above (applied in `1db5ae98`); turn 11 found the check one-sided (applied in `28571660`) and two record corrections (applied). Three rounds were not needed.
 - Astra plan review (turn 9): two corrections (the past `run_after`; `SELECT DISTINCT` in the third break test) and the corrected prediction for the `ClaimJob` break, applied.
 
 ## Gotchas

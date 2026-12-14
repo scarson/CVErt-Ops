@@ -114,10 +114,20 @@ func TestToolCatalog(t *testing.T) {
 			"requests_per_minute",
 			"burst",
 			"key_scope",
+			// The effective roles an MCP caller can have: key roles are viewer, member or
+			// admin, and the creator's role only lowers them.
+			"viewer, member or admin",
+			// What a watch key may call, component checks included.
+			"component version checks",
+			"alert events",
+			"watchlist",
 		} {
 			if !strings.Contains(whoami.Description, phrase) {
 				t.Errorf("whoami description lacks %q:\n%s", phrase, whoami.Description)
 			}
+		}
+		if strings.Contains(whoami.Description, "owner") {
+			t.Errorf("whoami description names owner, a role an MCP caller cannot have:\n%s", whoami.Description)
 		}
 	})
 

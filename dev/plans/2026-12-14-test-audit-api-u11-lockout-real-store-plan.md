@@ -115,12 +115,14 @@ notes and commit messages.
 - Plan review: independent cross-model rounds by the session's Astra collaborator, not `plan-review-cycle` (the campaign forbids starting Claude subagents, `CAMPAIGN.md` section 11).
 
 ### Discoveries
-- **Product defect, reported to the orchestrator, not fixed here: the database account lockout never engages for a user whose stored email has capitals.**
+- Pre-existing, unchanged here (Astra turn 19): `TestDBLockout_FailOpenOnDBError` (`lockout_test.go`, the fail-open test) writes an `ERROR` record "lockout: get state" that no test captures (`api-u11-before.jsonl:78`, `api-u11-after.jsonl:71`), against the rule that test output is pristine. Reported to the orchestrator for placing.
+- **Product defect, reported to the orchestrator (who confirmed the code reading and records it for Sam), not fixed here: the database account lockout does not engage for a user whose stored email has capitals.** Observed with a throwaway probe and read from the code; not established by the committed tests.
   - Registration stores the email as typed (`registerInput`, `auth.go:102`, `format:"email"`, no lowercasing).
   - Login finds the user by exact match (`GetUserByEmail`, `internal/store/queries/auth.sql:12-13`) and passes the typed email to the lockout manager (`auth.go:296,312,341,367`).
   - The manager lowercases it (`lockout.go:46,96`), and `users.email` is case-sensitive `text`, so `RecordLoginFailure` matches no row (`sql.ErrNoRows`, ignored) and `Check` treats the account as unknown.
   - A throwaway probe, not committed (logs `api-u11-probe-mixedcase`, `api-u11-probe-mixedcase-2`): after six wrong passwords, `lower.case@example.com` had a stored count of 5 and `locked_at` set (429), while `Mixed.Case@Example.com` had a stored count of 0 and no lock. Its later 429 came from the in-memory login rate limiter once enough attempts had been sent; with fewer attempts (the first probe) the right password then answered 200.
-  - Only the in-memory rate limiter protects such accounts: no lock that survives a restart or spans instances.
+  - In the probe, only the in-memory rate limiter answered for such an account; no lock was stored.
+  - `users.email` is unique case-sensitively (plain unique index on `text`, `migrations/000005_create_users.up.sql:18`; registration's existence check is the exact `GetUserByEmail`, `auth.go:143-149`), so two addresses that differ only by case can both register. Read from the code, not run.
   - The rewritten `TestDBLockout_CaseInsensitive` stores a lowercase address, as the manager assumes, so it does not cover this path.
 
 ## Context the executor needs

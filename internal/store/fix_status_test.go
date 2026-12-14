@@ -16,14 +16,6 @@ import (
 	"github.com/scarson/cvert-ops/internal/testutil"
 )
 
-// ingestFixStatusPatch stores patch through the merge pipeline as source.
-func ingestFixStatusPatch(t *testing.T, tdb *testutil.TestDB, patch feed.CanonicalPatch, source string) {
-	t.Helper()
-	if err := merge.Ingest(context.Background(), tdb.Store, patch, source); err != nil {
-		t.Fatalf("merge.Ingest(%s %s/%s): %v", source, patch.CVEID, patch.SourceID, err)
-	}
-}
-
 // redHatFixStatusPatch is a Red Hat patch for cveID whose enrichment lists one fix.
 func redHatFixStatusPatch(cveID string, withdrawn bool) feed.CanonicalPatch {
 	return feed.CanonicalPatch{
@@ -92,22 +84,22 @@ func TestFixStatusInput_ReadsCVEAndTrackerRows(t *testing.T) {
 	tracker := "DEBIAN-" + cveID
 	published := time.Date(2026, 9, 1, 0, 0, 0, 0, time.UTC)
 
-	ingestFixStatusPatch(t, tdb, feed.CanonicalPatch{CVEID: cveID, Status: "Published", DatePublished: &published}, merge.SourceNVD)
-	ingestFixStatusPatch(t, tdb, feed.CanonicalPatch{
+	tdb.MustIngest(t, context.Background(), feed.CanonicalPatch{CVEID: cveID, Status: "Published", DatePublished: &published}, merge.SourceNVD)
+	tdb.MustIngest(t, context.Background(), feed.CanonicalPatch{
 		CVEID: cveID, SourceID: "USN-7001-1",
 		AffectedPackages: []feed.AffectedPackage{{Ecosystem: "Ubuntu:24.04:LTS", PackageName: "openssl", Fixed: "3.0.13-0ubuntu3.5"}},
 	}, merge.SourceOSV)
-	ingestFixStatusPatch(t, tdb, feed.CanonicalPatch{
+	tdb.MustIngest(t, context.Background(), feed.CanonicalPatch{
 		CVEID: tracker, SourceID: tracker,
 		AffectedPackages: []feed.AffectedPackage{{Ecosystem: "Debian:12", PackageName: "openssl", Fixed: "3.0.15-1~deb12u1"}},
 	}, merge.SourceOSV)
 	// A withdrawn row is read too: fixstatus.Assemble leaves it out.
-	ingestFixStatusPatch(t, tdb, feed.CanonicalPatch{
+	tdb.MustIngest(t, context.Background(), feed.CanonicalPatch{
 		CVEID: cveID, SourceID: "USN-7003-1", IsWithdrawn: true,
 		AffectedPackages: []feed.AffectedPackage{{Ecosystem: "Ubuntu:22.04:LTS", PackageName: "openssl", Fixed: "3.0.2-0ubuntu1.18"}},
 	}, merge.SourceOSV)
-	ingestFixStatusPatch(t, tdb, redHatFixStatusPatch(cveID, false), merge.SourceRedHat)
-	ingestFixStatusPatch(t, tdb, feed.CanonicalPatch{
+	tdb.MustIngest(t, context.Background(), redHatFixStatusPatch(cveID, false), merge.SourceRedHat)
+	tdb.MustIngest(t, context.Background(), feed.CanonicalPatch{
 		CVEID: otherID, SourceID: "USN-7002-1",
 		AffectedPackages: []feed.AffectedPackage{{Ecosystem: "Debian:12", PackageName: "curl", Fixed: "7.88.1-10+deb12u8"}},
 	}, merge.SourceOSV)
@@ -167,7 +159,7 @@ func TestFixStatusInput_NoDistributionData(t *testing.T) {
 	t.Parallel()
 	tdb := testutil.NewTestDB(t)
 	const cveID = "CVE-2026-6952"
-	ingestFixStatusPatch(t, tdb, feed.CanonicalPatch{CVEID: cveID, Status: "Published"}, merge.SourceNVD)
+	tdb.MustIngest(t, context.Background(), feed.CanonicalPatch{CVEID: cveID, Status: "Published"}, merge.SourceNVD)
 
 	in, err := tdb.AppStore.FixStatusInput(context.Background(), cveID)
 	if err != nil {
@@ -207,8 +199,8 @@ func TestFixStatusInput_WithdrawnRedHatRowDropsRedHatEntries(t *testing.T) {
 	tdb := testutil.NewTestDB(t)
 	ctx := context.Background()
 	const cveID = "CVE-2026-6953"
-	ingestFixStatusPatch(t, tdb, feed.CanonicalPatch{CVEID: cveID, Status: "Published"}, merge.SourceNVD)
-	ingestFixStatusPatch(t, tdb, redHatFixStatusPatch(cveID, false), merge.SourceRedHat)
+	tdb.MustIngest(t, context.Background(), feed.CanonicalPatch{CVEID: cveID, Status: "Published"}, merge.SourceNVD)
+	tdb.MustIngest(t, context.Background(), redHatFixStatusPatch(cveID, false), merge.SourceRedHat)
 
 	in, err := tdb.AppStore.FixStatusInput(ctx, cveID)
 	if err != nil {
@@ -221,7 +213,7 @@ func TestFixStatusInput_WithdrawnRedHatRowDropsRedHatEntries(t *testing.T) {
 		t.Errorf("live Red Hat row: Red Hat releases = %v, want %v", got, want)
 	}
 
-	ingestFixStatusPatch(t, tdb, redHatFixStatusPatch(cveID, true), merge.SourceRedHat)
+	tdb.MustIngest(t, context.Background(), redHatFixStatusPatch(cveID, true), merge.SourceRedHat)
 	in, err = tdb.AppStore.FixStatusInput(ctx, cveID)
 	if err != nil {
 		t.Fatalf("FixStatusInput: %v", err)

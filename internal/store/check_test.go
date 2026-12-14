@@ -23,7 +23,6 @@ import (
 	"github.com/scarson/cvert-ops/internal/check"
 	"github.com/scarson/cvert-ops/internal/ecosystem"
 	"github.com/scarson/cvert-ops/internal/feed"
-	"github.com/scarson/cvert-ops/internal/merge"
 	"github.com/scarson/cvert-ops/internal/store"
 	"github.com/scarson/cvert-ops/internal/testutil"
 )
@@ -31,9 +30,7 @@ import (
 // ingestPatch merges patch as source through the real merge pipeline.
 func ingestPatch(t *testing.T, tdb *testutil.TestDB, source string, patch feed.CanonicalPatch) {
 	t.Helper()
-	if err := merge.Ingest(context.Background(), tdb.Store, patch, source); err != nil {
-		t.Fatalf("merge.Ingest(%s, %s): %v", source, patch.CVEID, err)
-	}
+	tdb.MustIngest(t, context.Background(), patch, source)
 }
 
 // checkOrg creates the org a version check runs in.

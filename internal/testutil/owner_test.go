@@ -133,7 +133,7 @@ func TestContainerAbsent_OnlyNotFoundMeansGone(t *testing.T) {
 			if absent != tt.wantAbsent {
 				t.Errorf("containerAbsent(%v) absent = %v, want %v", tt.inspectErr, absent, tt.wantAbsent)
 			}
-			if !errors.Is(err, tt.wantErr) || (tt.wantErr == nil && err != nil) {
+			if !errors.Is(err, tt.wantErr) {
 				t.Errorf("containerAbsent(%v) error = %v, want %v", tt.inspectErr, err, tt.wantErr)
 			}
 		})

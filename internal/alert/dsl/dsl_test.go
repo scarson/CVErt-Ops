@@ -621,7 +621,7 @@ func TestCompile(t *testing.T) {
 		sqlContains    []string
 		sqlNotContains []string
 		args           []any // when non-nil, exactly these arguments
-		noArgs         bool  // the query has no arguments; a row sets this or args, not both
+		noArgs         bool  // assert zero arguments; not with a non-nil args, and a row may set neither
 		check          func(t *testing.T, c *dsl.CompiledRule, sql string, args []any)
 	}{
 		{name: "FloatGTE",
@@ -795,6 +795,9 @@ func TestCompile(t *testing.T) {
 			}
 			if tc.noArgs && tc.args != nil {
 				t.Fatal("row sets both args and noArgs")
+			}
+			if len(tc.sqlContains) == 0 && len(tc.sqlNotContains) == 0 && tc.args == nil && !tc.noArgs && tc.check == nil {
+				t.Fatal("row asserts nothing about the compiled query")
 			}
 			if tc.args != nil && !slices.Equal(args, tc.args) {
 				t.Errorf("args = %v, want %v", args, tc.args)

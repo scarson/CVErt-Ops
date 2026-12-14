@@ -255,6 +255,31 @@ func TestComposeCarriesBothEncryptionKeys(t *testing.T) {
 	}
 }
 
+// TestComposeCarriesDBSCEnabled checks that DBSC_ENABLED from .env reaches the
+// app in the development and production stacks, so an operator can turn
+// device-bound sessions off in either.
+func TestComposeCarriesDBSCEnabled(t *testing.T) {
+	t.Parallel()
+	envContent := requiredWithoutAppPassword +
+		"APP_DB_PASSWORD=test-app-password\n" +
+		"DBSC_ENABLED=false\n"
+	for name, files := range map[string][]string{
+		"development": {baseFile},
+		"production":  {baseFile, productionFile},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			rendered, err := renderCompose(t, writeEnvFile(t, envContent), files...)
+			if err != nil {
+				t.Fatalf("render: %v", err)
+			}
+			if got := parseRender(t, rendered).Services["app"].Environment["DBSC_ENABLED"]; got == nil || *got != "false" {
+				t.Errorf("app DBSC_ENABLED = %v, want %q", got, "false")
+			}
+		})
+	}
+}
+
 func TestComposeRefusesToRenderWithoutAppPassword(t *testing.T) {
 	t.Parallel()
 	for name, files := range map[string][]string{

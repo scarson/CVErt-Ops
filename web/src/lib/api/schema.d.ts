@@ -5893,7 +5893,10 @@ export interface operations {
             query?: never;
             header?: never;
             path?: never;
-            cookie?: never;
+            cookie?: {
+                /** @description Access token cookie of an earlier session, which a reset that leaves an MFA step pending ends (optional) */
+                access_token?: string;
+            };
         };
         requestBody: {
             content: {

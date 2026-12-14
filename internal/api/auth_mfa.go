@@ -428,12 +428,13 @@ func (srv *Server) validatePendingToken(tokenStr string, expectedStep string) (*
 
 // pendingSessionUser loads the user a pending token was issued to and checks
 // that the token's token_version matches the user row, so a pending token
-// issued before an admin action (forced reset, MFA reset) stops working. It
-// also refuses a disabled user: disabling an account does not change its
-// token_version. Every refusal (unknown user, store error, version mismatch,
-// disabled account) is the same typed 401 with the same detail, which tells a
-// client in the middle of sign-in to start over and does not say which check
-// failed.
+// issued before an admin action (forced reset, MFA reset, disable) stops
+// working. It also refuses a disabled user explicitly, so a disabled
+// account's pending token is refused whatever its token_version, rather than
+// only because disabling incremented the version. Every refusal (unknown
+// user, store error, version mismatch, disabled account) is the same typed
+// 401 with the same detail, which tells a client in the middle of sign-in to
+// start over and does not say which check failed.
 //
 // On success it also returns ctx with the user as the log user_id, so the
 // handler's later records name the caller. Otherwise it returns ctx unchanged.
@@ -1375,7 +1376,16 @@ func (srv *Server) generateFirstEnrollmentRecoveryCodes(ctx context.Context, use
 // The returned pending claims are non-nil only when the request's pending
 // token passes validateEnrollmentPendingToken and belongs to the resolved
 // user. Only those claims may be reissued or progressed by the enrollment
-// handlers; any other pending cookie sent with an access token is ignored.
+// handlers. A pending token whose next step is not mandated enrollment, or
+// that is expired or unparseable, is ignored when an access token is valid.
+//
+// A valid access token and a mandated-enrollment pending token that name
+// different users are refused with the typed pending-session 401, which
+// tells the client to sign in again: the browser holds one user's pending
+// sign-in and another user's access cookie (one that Chrome renewed for a
+// device-bound session, for example), and the request may not enroll either
+// account. The refusal also expires the pending cookie: that sign-in cannot
+// go on in this browser, and the signed-in user's next attempt then succeeds.
 //
 // On success it also returns ctx with the resolved user as the log user_id.
 func (srv *Server) resolveEnrollmentUserID(ctx context.Context, accessToken, pendingToken string) (context.Context, uuid.UUID, *auth.PendingClaims, error) {
@@ -1384,10 +1394,16 @@ func (srv *Server) resolveEnrollmentUserID(ctx context.Context, accessToken, pen
 	if accessToken != "" {
 		if userCtx, claims, ok := srv.activeAccessToken(ctx, accessToken); ok {
 			// The pending token's user is compared with the caller before that
-			// account is read, so a pending cookie of another user is ignored
-			// without any record of this request naming that user.
+			// account is read, so a refusal leaves no record of this request
+			// naming that user.
 			var pending *auth.PendingClaims
-			if pc, err := srv.validatePendingToken(pendingToken, "mfa_enrollment_required"); err == nil && pc.UserID == claims.UserID {
+			if pc, err := srv.validatePendingToken(pendingToken, "mfa_enrollment_required"); err == nil {
+				if pc.UserID != claims.UserID {
+					refused := typedProblem(http.StatusUnauthorized, problemTypePendingSessionInvalid,
+						"session invalidated — please log in again")
+					return ctx, uuid.Nil, nil, huma.ErrorWithHeaders(refused,
+						http.Header{"Set-Cookie": {clearPendingTokenCookie(srv.cfg.CookieSecure)}})
+				}
 				if _, _, err := srv.pendingSessionUser(userCtx, pc); err == nil {
 					pending = pc
 				}

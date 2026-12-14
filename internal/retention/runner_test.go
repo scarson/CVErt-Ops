@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"database/sql"
+	"encoding/json"
 	"fmt"
 	"log/slog"
 	"slices"
@@ -42,17 +43,20 @@ var globalTables = []string{
 	"watchlist_items",
 }
 
-// captureRunnerLog replaces the default logger for the test, so the test must not be
-// parallel. It returns a logger for the runner that tags each record with the test's
-// name, and a function that returns the test's WARN and ERROR records, in order, as
-// "LEVEL msg table=<table>" lines.
+// captureRunnerLog returns a logger for the runner that writes JSON records to a buffer
+// of the test's own, and a function that returns its WARN and ERROR records, in order,
+// as "LEVEL msg table=<table>" lines.
 func captureRunnerLog(t *testing.T) (*slog.Logger, func() []string) {
 	t.Helper()
-	logs := testutil.CaptureDefaultLog(t, testutil.JSONLog, nil)
-	logger := slog.Default().With("test", t.Name())
+	var logs bytes.Buffer
+	logger := slog.New(slog.NewJSONHandler(&logs, nil))
 	return logger, func() []string {
 		var lines []string
-		for _, rec := range logs.JSONRecords(t, "test", t.Name()) {
+		for line := range bytes.Lines(logs.Bytes()) {
+			var rec map[string]any
+			if err := json.Unmarshal(line, &rec); err != nil {
+				t.Fatalf("decode log record %q: %v", line, err)
+			}
 			if rec["level"] == "WARN" || rec["level"] == "ERROR" {
 				lines = append(lines, fmt.Sprintf("%v %v table=%v", rec["level"], rec["msg"], rec["table"]))
 			}
@@ -331,6 +335,7 @@ func TestRunner_AllTables(t *testing.T) {
 }
 
 func TestRunner_MaxRuntime(t *testing.T) {
+	t.Parallel()
 	db := testutil.NewTestDB(t)
 	logger, warnings := captureRunnerLog(t)
 	ctx := context.Background()
@@ -350,7 +355,7 @@ func TestRunner_MaxRuntime(t *testing.T) {
 	}
 
 	cfg := defaultConfig()
-	cfg.MaxRuntimeSeconds = 0 // immediate deadline — should stop after first table
+	cfg.MaxRuntimeSeconds = 0 // the deadline is the run's start, reached before any table is cleaned
 	cfg.BatchSize = 5
 
 	runner := retention.NewRunner(db.Store, cfg, logger)
@@ -362,17 +367,15 @@ func TestRunner_MaxRuntime(t *testing.T) {
 		t.Errorf("warnings and errors logged = %q, want %q", got, want)
 	}
 
-	// Some rows may have been deleted, but the test is that the runner didn't panic
-	// and respected the deadline. It should have stopped early.
+	// The deadline is reached before the first batch of any table, so nothing is deleted.
 	var remaining int
 	if err := db.DB().QueryRowContext(ctx,
 		"SELECT COUNT(*) FROM cve_raw_payloads WHERE cve_id = 'CVE-2024-RUNTIME'",
 	).Scan(&remaining); err != nil {
 		t.Fatalf("count: %v", err)
 	}
-	// With MaxRuntimeSeconds=0, the first check should catch it after at most one batch.
-	if remaining < 1 {
-		t.Errorf("expected some rows remaining with immediate deadline, got %d", remaining)
+	if remaining != 50 {
+		t.Errorf("rows remaining with the deadline at the run's start = %d, want 50", remaining)
 	}
 }
 
@@ -753,6 +756,7 @@ func TestRunner_BatchLoop(t *testing.T) {
 }
 
 func TestRunner_ErrorIsolation(t *testing.T) {
+	t.Parallel()
 	db := testutil.NewTestDB(t)
 	logger, warnings := captureRunnerLog(t)
 	ctx := context.Background()
@@ -962,7 +966,7 @@ func TestRunner_KeepsUnsentDeliveries(t *testing.T) {
 }
 
 // TestRunner_BrowserSessionsAndChallenges checks that a run deletes challenges that
-// have expired, and browser sessions that ended or went idle more than 24 hours ago
+// expired more than a minute ago, and browser sessions that ended or went idle more than 24 hours ago
 // once none of their refresh tokens is still valid, and keeps the rest.
 func TestRunner_BrowserSessionsAndChallenges(t *testing.T) {
 	t.Parallel()
@@ -998,10 +1002,20 @@ func TestRunner_BrowserSessionsAndChallenges(t *testing.T) {
 	endedRecently := insertSessionWithToken(t, ctx, db, userID, uuid.New(), hourAgo)
 	setSessionTimes(t, ctx, db, endedRecently, &hourAgo, now.Add(5*24*time.Hour))
 
-	// Live, with challenges that expired a minute and 10 seconds ago, and an unexpired one.
+	// Ended 25 and 23 hours ago, on either side of the 24-hour window; their tokens
+	// expired an hour ago.
+	endedJustOutsideWindow := insertSessionWithToken(t, ctx, db, userID, uuid.New(), hourAgo)
+	endedAt25h := now.Add(-25 * time.Hour)
+	setSessionTimes(t, ctx, db, endedJustOutsideWindow, &endedAt25h, now.Add(5*24*time.Hour))
+	endedJustInsideWindow := insertSessionWithToken(t, ctx, db, userID, uuid.New(), hourAgo)
+	endedAt23h := now.Add(-23 * time.Hour)
+	setSessionTimes(t, ctx, db, endedJustInsideWindow, &endedAt23h, now.Add(5*24*time.Hour))
+
+	// Live, with challenges that expired 2 minutes and 30 seconds ago, and an unexpired
+	// one. The run keeps a challenge for a minute past its expiry.
 	live := insertSessionWithToken(t, ctx, db, userID, uuid.New(), now.Add(7*24*time.Hour))
-	expiredChallenge := insertChallenge(t, ctx, db, live, now.Add(-time.Minute))
-	justExpiredChallenge := insertChallenge(t, ctx, db, live, now.Add(-10*time.Second))
+	expiredChallenge := insertChallenge(t, ctx, db, live, now.Add(-2*time.Minute))
+	justExpiredChallenge := insertChallenge(t, ctx, db, live, now.Add(-30*time.Second))
 	unexpiredChallenge := insertChallenge(t, ctx, db, live, now.Add(10*time.Minute))
 
 	if err := retention.NewRunner(db.Store, defaultConfig(), slog.Default()).Run(ctx); err != nil {
@@ -1018,6 +1032,8 @@ func TestRunner_BrowserSessionsAndChallenges(t *testing.T) {
 		{"idle two days ago", idleLongAgo, false},
 		{"ended two days ago with a valid token", endedWithLiveToken, true},
 		{"ended an hour ago", endedRecently, true},
+		{"ended 25 hours ago, token expired an hour ago", endedJustOutsideWindow, false},
+		{"ended 23 hours ago, token expired an hour ago", endedJustInsideWindow, true},
 		{"live", live, true},
 	} {
 		if got := rowExists(t, ctx, db, sessionExists, c.id); got != c.want {
@@ -1032,8 +1048,8 @@ func TestRunner_BrowserSessionsAndChallenges(t *testing.T) {
 		want bool
 	}{
 		{"unexpired challenge of a deleted session", cascadedChallenge, false},
-		{"challenge expired a minute ago", expiredChallenge, false},
-		{"challenge expired 10 seconds ago", justExpiredChallenge, false},
+		{"challenge expired 2 minutes ago", expiredChallenge, false},
+		{"challenge expired 30 seconds ago", justExpiredChallenge, true},
 		{"unexpired challenge", unexpiredChallenge, true},
 	} {
 		if got := rowExists(t, ctx, db, challengeExists, c.hash); got != c.want {

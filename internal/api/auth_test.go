@@ -1061,7 +1061,7 @@ func TestRefreshGraceWindow_Boundary(t *testing.T) {
 }
 
 // TestRefreshGraceWindow_VersionMismatch covers a used token presented inside the
-// grace window after the user's token_version changed (logout-all or a password
+// grace window after the user's token_version changed (for example by a password
 // change): the replacement no longer matches the user's version, so the refresh
 // answers 401 and does not sign an access token at the new version.
 func TestRefreshGraceWindow_VersionMismatch(t *testing.T) {
@@ -1978,8 +1978,8 @@ func TestRefresh_ReuseIncrementFails_500(t *testing.T) {
 
 // TestRefresh_GraceVersionMismatchDetail covers a used token presented inside the
 // grace window after the user's token_version changed: the refresh answers 401
-// "session invalidated", the answer of every refresh after a logout-all or a
-// password change.
+// "session invalidated", the answer of every refresh after a token_version
+// change, such as a password change.
 func TestRefresh_GraceVersionMismatchDetail(t *testing.T) {
 	t.Parallel()
 	db := testutil.NewTestDB(t)
@@ -2318,7 +2318,7 @@ func TestRefreshRevokedTokenVersion(t *testing.T) {
 	loginResp.Body.Close() //nolint:errcheck,gosec // G104
 	refreshToken := cookieValue(loginResp, "refresh_token")
 
-	// Manually increment token_version to simulate password change or admin logout-all.
+	// Manually increment token_version to simulate a password change or an admin's forced password reset.
 	userID := uuid.MustParse(regOut.UserID)
 	if _, err := db.IncrementTokenVersion(ctx, userID); err != nil {
 		t.Fatalf("increment token version: %v", err)

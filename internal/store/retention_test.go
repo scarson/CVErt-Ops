@@ -858,8 +858,22 @@ func TestCleanupBrowserSessions_EndedOrIdleBeforeCutoff(t *testing.T) {
 	endedAtCutoff := insertSessionWithoutToken(t, ctx, db, user.ID, now.Add(-2*24*time.Hour))
 	markSessionEnded(t, ctx, db, endedAtCutoff, cutoff)
 
+	// Ended 1 µs before the cutoff, and ended before the cutoff while its idle expiry is
+	// still ahead: an ended session counts from when it ended.
+	endedJustBeforeCutoff := insertSessionWithoutToken(t, ctx, db, user.ID, now.Add(-2*24*time.Hour))
+	markSessionEnded(t, ctx, db, endedJustBeforeCutoff, cutoff.Add(-time.Microsecond))
+	endedIdleAhead := insertSessionWithoutToken(t, ctx, db, user.ID, now.Add(-2*24*time.Hour))
+	markSessionEnded(t, ctx, db, endedIdleAhead, cutoff.Add(-time.Hour))
+	if row := loadSession(t, ctx, db, endedIdleAhead); !row.IdleExpiresAt.After(now) {
+		t.Fatalf("idle expiry of the ended session = %v, want after %v", row.IdleExpiresAt, now)
+	}
+
 	// Live.
 	live, liveJTI := createSessionWithToken(t, ctx, db, user.ID, now)
+
+	// Confirmed and never ended, with no refresh token and its idle expiry ahead.
+	confirmedNoToken := insertSessionWithoutToken(t, ctx, db, user.ID, now.Add(-time.Hour))
+	markSessionConfirmed(t, ctx, db, confirmedNoToken, now.Add(-time.Hour))
 
 	// Ended nine days ago, but a refresh token of its chain has not expired, or
 	// expires exactly at the cutoff. The first was ended by logout, which retires its
@@ -879,8 +893,8 @@ func TestCleanupBrowserSessions_EndedOrIdleBeforeCutoff(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CleanupBrowserSessions: %v", err)
 	}
-	if n != 2 {
-		t.Errorf("deleted = %d, want 2 (the session ended long ago and the one idle long ago)", n)
+	if n != 4 {
+		t.Errorf("deleted = %d, want 4 (the sessions that ended before the cutoff with no unexpired token, and the one idle long ago)", n)
 	}
 
 	for _, c := range []struct {
@@ -892,7 +906,10 @@ func TestCleanupBrowserSessions_EndedOrIdleBeforeCutoff(t *testing.T) {
 		{"idle long ago", idleLongAgo, 0},
 		{"ended within 24 hours", endedRecently, 1},
 		{"ended at the cutoff", endedAtCutoff, 1},
+		{"ended 1 µs before the cutoff", endedJustBeforeCutoff, 0},
+		{"ended before the cutoff, idle expiry ahead", endedIdleAhead, 0},
 		{"live", live, 1},
+		{"confirmed, never ended, no refresh token, idle expiry ahead", confirmedNoToken, 1},
 		{"ended long ago by logout with an unexpired, retired refresh token", endedWithLiveToken, 1},
 		{"ended long ago with a refresh token expiring at the cutoff", endedWithTokenAtCutoff, 1},
 	} {

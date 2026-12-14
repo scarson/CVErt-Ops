@@ -8847,6 +8847,17 @@
     "/auth/reset-password": {
       "post": {
         "operationId": "reset-password",
+        "parameters": [
+          {
+            "description": "Access token cookie of an earlier session, which a reset that leaves an MFA step pending ends (optional)",
+            "in": "cookie",
+            "name": "access_token",
+            "schema": {
+              "description": "Access token cookie of an earlier session, which a reset that leaves an MFA step pending ends (optional)",
+              "type": "string"
+            }
+          }
+        ],
         "requestBody": {
           "content": {
             "application/json": {

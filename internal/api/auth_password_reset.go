@@ -170,9 +170,11 @@ func (srv *Server) forgotPasswordHandler(ctx context.Context, input *forgotPassw
 
 // ── Reset Password ─────────────────────────────────────────────────────────────
 
-// resetPasswordInput is the request body for POST /auth/reset-password.
+// resetPasswordInput is the request for POST /auth/reset-password: the body and
+// the access cookie of any earlier session in the browser.
 type resetPasswordInput struct {
-	Body struct {
+	AccessToken string `cookie:"access_token" doc:"Access token cookie of an earlier session, which a reset that leaves an MFA step pending ends (optional)"`
+	Body        struct {
 		Token       string `json:"token"        minLength:"1"  doc:"Password reset token (hex-encoded)"`
 		NewPassword string `json:"new_password" minLength:"16" maxLength:"1024" doc:"New password (min 16 characters)"`
 	}
@@ -305,6 +307,16 @@ func (srv *Server) resetPasswordHandler(ctx context.Context, input *resetPasswor
 	out.Body.Methods = methods
 
 	if len(pending) > 0 {
+		// The reset token is verified, so end the browser session the access
+		// cookie names before issuing the pending token, as a pending sign-in
+		// does: that session could otherwise renew its access cookie and send it
+		// with this user's pending steps. The new password is already set, so
+		// after a 500 the user signs in with it.
+		if err := srv.endSessionNamedByAccessCookie(ctx, input.AccessToken, "sign_in"); err != nil {
+			slog.ErrorContext(ctx, "reset-password: end earlier session", "error", err)
+			return nil, huma.Error500InternalServerError("internal error")
+		}
+
 		// Build MFA requirement reasons for the pending token claims.
 		var reasons []auth.MFARequiredReason
 		for _, p := range pending {

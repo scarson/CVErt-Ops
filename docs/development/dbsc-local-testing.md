@@ -14,6 +14,8 @@ Chrome reads DBSC headers only on responses received over TLS with a certificate
 
 The setup below serves the SPA and the proxied API from Vite over HTTPS with a self-signed certificate, and starts Chrome with a scratch profile that accepts that one certificate as valid without changing the system trust store.
 
+Only Chrome on Windows and macOS and Edge on Windows register a DBSC session (PLAN.md §7.1, "Device-bound sessions (DBSC)", Limits). On Linux, Chrome receives the offer and sends nothing ("Troubleshooting" below); test on Windows or macOS.
+
 ## Setup
 
 Start Postgres, load `.env` and run migrations as in CLAUDE.md, "Dev Startup", steps 1 to 4. Then:
@@ -26,7 +28,9 @@ From the repository root, in Git Bash:
 bash scripts/dev-tls-cert.sh
 ```
 
-The script writes a self-signed certificate for `localhost` and `127.0.0.1` (valid 30 days) and its key to `.dev-tls/cert.pem` and `.dev-tls/key.pem` (ignored by git), and prints the certificate's pin: the base64 SHA-256 of its SubjectPublicKeyInfo. Later runs reuse the certificate and print the same pin; a certificate within a day of expiry is replaced, which changes the pin. Only the pin goes to stdout, so `PIN=$(bash scripts/dev-tls-cert.sh)` captures it. To start over, delete `.dev-tls/`.
+The script writes a self-signed certificate for `localhost` and `127.0.0.1` (valid 30 days) and its key to `.dev-tls/cert.pem` and `.dev-tls/key.pem` (ignored by git), and prints the certificate's pin: the base64 SHA-256 of its SubjectPublicKeyInfo. Later runs reuse the certificate and print the same pin; a certificate within a day of expiry is replaced, which changes the pin. Only the pin goes to stdout, so `PIN=$(bash scripts/dev-tls-cert.sh)` captures it. To start over, delete `.dev-tls/`. The script needs `openssl` on `PATH` (Git for Windows includes it) and prints openssl's error if generation fails.
+
+The certificate is a server certificate only (`CA:FALSE`, extended key usage `serverAuth`), and its key is a plain, unencrypted file. Never import `cert.pem` into a system or browser trust store: the scratch profile's pin in step 4 is the only trust it needs.
 
 ### 2. Start the backend
 
@@ -48,32 +52,62 @@ go run ./cmd/cvert-ops serve
 In a second terminal, from `web/`:
 
 ```powershell
-$env:VITE_DEV_HTTPS_CERT = '../.dev-tls/cert.pem'
-$env:VITE_DEV_HTTPS_KEY = '../.dev-tls/key.pem'
-npm run dev
+$env:DEV_HTTPS_CERT = '../.dev-tls/cert.pem'
+$env:DEV_HTTPS_KEY = '../.dev-tls/key.pem'
+npm run dev -- --strictPort
 ```
 
-`web/vite.config.ts` serves HTTPS when both variables name PEM files; relative paths resolve from `web/`. Setting only one of them stops Vite with an error. Without them Vite serves plain HTTP as before. The proxy from `/api` to `http://localhost:8080` is the same in both modes, so the browser sees one origin, `https://localhost:5173`, and the backend keeps serving plain HTTP.
+`web/vite.config.ts` serves HTTPS when both variables name PEM files; relative paths resolve from `web/`. Setting only one of them stops Vite with an error that names the missing one. Without them Vite serves plain HTTP. Only the dev server reads the files: `vite build`, `vite preview` and Vitest ignore both variables. The variables have no `VITE_` prefix, so Vite does not expose them to the SPA's code. The proxy from `/api` to `http://localhost:8080` is the same in both modes, so the browser sees one origin, `https://localhost:5173`, and the backend keeps serving plain HTTP.
 
-Check that Vite reports `https://localhost:5173/`. If port 5173 is busy, Vite picks another port, and `EXTERNAL_URL` no longer matches; stop whatever holds 5173 instead.
+Check that Vite reports `https://localhost:5173/`. `--strictPort` makes Vite stop if port 5173 is busy, instead of picking another port that `EXTERNAL_URL` would not match; stop whatever holds 5173.
 
 ### 4. Start Chrome with a scratch profile
 
-Never use your own Chrome profile for this. Use a new, empty directory as the profile, and delete it afterwards:
+Never use your own Chrome profile for this. Use a new, empty directory as the profile for each run, and delete it afterwards.
+
+> **Warning: a browser started this way is less safe than a normal one.**
+>
+> - Sign in to no real third-party account in the scratch profile. For an OAuth sign-in, use a test account at the provider.
+> - Browse only `https://localhost:5173` in it.
+> - `--ignore-certificate-errors-spki-list` makes Chrome accept the certificate with that key for any host name, not only `localhost`, and the key is a plain file in `.dev-tls/`.
+> - `--remote-debugging-port` lets any local process drive the browser and read everything in the profile, cookies included. Add it only while you inspect the session, and leave it out otherwise.
+> - Close Chrome when you are done, and delete the profile directory.
+> - Do not do this on a shared or multi-user host.
+
+On Windows (PowerShell):
 
 ```powershell
-$profileDir = Join-Path $env:TEMP 'cvert-dbsc-chrome'
+$profileDir = Join-Path $env:TEMP ('cvert-dbsc-chrome-' + (Get-Date -Format 'yyyyMMdd-HHmmss'))
 & 'C:\Program Files\Google\Chrome\Application\chrome.exe' `
   --user-data-dir=$profileDir `
   --ignore-certificate-errors-spki-list=<pin from step 1> `
-  --remote-debugging-port=9222 `
   --no-first-run `
   https://localhost:5173
 ```
 
+After you have closed Chrome:
+
+```powershell
+Remove-Item -Recurse -Force $profileDir
+```
+
+If the removal fails because files are in use, Chrome is still running.
+
+On macOS (Terminal):
+
+```bash
+profileDir="$(mktemp -d -t cvert-dbsc-chrome)"
+'/Applications/Google Chrome.app/Contents/MacOS/Google Chrome' \
+  --user-data-dir="$profileDir" \
+  --ignore-certificate-errors-spki-list=<pin from step 1> \
+  --no-first-run \
+  https://localhost:5173
+rm -rf "$profileDir"   # after Chrome has closed
+```
+
 - `--ignore-certificate-errors-spki-list` makes Chrome treat the certificate with that pin as fully valid, which is what DBSC needs. Chrome honours it only together with `--user-data-dir`. Clicking through a certificate warning is not enough: the response is still not received with a valid certificate, and Chrome ignores its DBSC headers.
-- `--remote-debugging-port` opens the DevTools protocol endpoint used in "Inspecting the session" below. Chrome ignores it for the default profile directory, which is another reason the scratch profile is required.
-- Add `--headless` to run without a window. Headless Chrome 158 registered, refreshed and terminated sessions as a visible window did (results Q1). A headless browser has to be driven through the DevTools protocol; see "Signing in without a window" below.
+- The commands leave out the DevTools protocol endpoint. Add `--remote-debugging-port=9222` only when you inspect the session through the DevTools protocol ("Inspecting the session" below), and start the next run without it (see the warning above). Chrome ignores the flag for the default profile directory, which is another reason the scratch profile is required.
+- Add `--headless` to run without a window. Headless Chrome 158 registered, refreshed and terminated sessions as a visible window did (results Q1). A headless browser has to be driven through the DevTools protocol, so it also needs `--remote-debugging-port`; see "Signing in without a window" below.
 - Edge works the same way with `msedge.exe` (results Q12).
 - A fresh profile also resets Chrome's signing quota ("Timing" below).
 
@@ -102,7 +136,7 @@ Use a development account, never real credentials.
 
 This is the method the prototype used and verified (results Q14). Chrome has no `chrome://` page for DBSC.
 
-1. Read `http://127.0.0.1:9222/json/list` and take a page target's `webSocketDebuggerUrl`.
+1. Start Chrome with `--remote-debugging-port=9222` added to the command of setup step 4. Read `http://127.0.0.1:9222/json/list` and take a page target's `webSocketDebuggerUrl`.
 2. Over that WebSocket, with any DevTools protocol client, send `Network.enable` and then `Network.enableDeviceBoundSessions` with `{"enable": true}`.
 3. Record the events:
    - `Network.deviceBoundSessionsAdded` arrives at once with the profile's existing sessions, and again as sessions are added: each with its key (site and session identifier), refresh URL, inclusion rules, cookie cravings and expiry date.
@@ -115,13 +149,15 @@ Detail objects and result values seen in the prototype's recordings (Chrome 158)
 | Details object | Field | Values seen |
 |---|---|---|
 | `creationEventDetails` | `fetchResult` | `Success` (with `newSession`), `PersistentHttpError`, `TransientHttpError`, `InvalidConfigJson`, `InvalidSessionId`, `MissingScope` |
-| `challengeEventDetails` | `challengeResult` | `Success` (with the challenge) |
+| `challengeEventDetails` | `challengeResult` | `Success` (with the challenge), `NoSessionMatch` |
 | `refreshEventDetails` | `refreshResult` / `fetchResult` | `Refreshed` / `Success`; `FatalError` / `ServerRequestedTermination`; `FatalError` / `InvalidSessionId`; `ServerError` / `TransientHttpError`; `Unreachable` / `NetError`; `SigningQuotaExceeded` / `SigningQuotaExceeded` |
 | `terminationEventDetails` | `deletionReason` | `ServerRequested`, `InvalidSessionParams` |
 
 `refreshEventDetails` also has `wasFullyProactiveRefresh`: `true` for a background refresh that did not hold a request.
 
-For CVErt Ops, expect the new session's `refreshUrl` to be `https://localhost:5173/api/v1/auth/dbsc/refresh`, its inclusion rules to have origin `https://localhost:5173`, `includeSite: false`, and exclusions for `/assets/` and for the refresh URL (Chrome adds that one), and one cookie craving for `access_token` with path `/`, `secure`, `httpOnly` and `sameSite` `Lax`. These values are derived from the instructions below and had not been observed against CVErt Ops when this was written; the verification run (implementation plan, Task 14) records what Chrome reports.
+Against CVErt Ops, every registration also produces a `challengeEventDetails` event with `challengeResult` `NoSessionMatch`, just before the `creationEventDetails` event that creates the session. It reports the advance challenge in the registration response's `Secure-Session-Challenge` header (exchange step 3), which arrives before Chrome has created the session it names. It is harmless: the new session stores that challenge as its `cachedChallenge` and uses it at its first refresh. The verification run saw this at every registration (`dev/plans/2026-12-13-dbsc-prototype-results.md`, "What Chrome stored at registration").
+
+For CVErt Ops, expect the new session's `refreshUrl` to be `https://localhost:5173/api/v1/auth/dbsc/refresh`, its inclusion rules to have origin `https://localhost:5173`, `includeSite: false`, and exclusions for `/assets/` and for the refresh URL (Chrome adds that one; under Vite the scripts are not under `/assets/`, exchange step 3), and one cookie craving for `access_token` with path `/`, `secure`, `httpOnly` and `sameSite` `Lax`. The verification run against CVErt Ops observed these values at every registration, ten in Chrome and one in Edge, with an expiry 400 days ahead and the advance challenge as `cachedChallenge` (`dev/plans/2026-12-13-dbsc-prototype-results.md`, "What Chrome stored at registration").
 
 ### Through DevTools
 
@@ -164,7 +200,7 @@ Secure-Session-Response: <proof JWT>
 The body is empty and there is no `X-Requested-By`; the CSRF middleware exempts both DBSC paths, which check `Sec-Fetch-Site` and verify proofs instead. The refresh cookie comes along because its path, `/api/v1/auth`, covers the DBSC endpoints, and registration requires it:
 
 - The registering session is the one the signed challenge was issued to, never the one a cookie names.
-- The refresh cookie must be a token of that session that `/api/v1/auth/refresh` would still honour: unused, or used at most 30 seconds ago (its grace window) with a replacement that exists in the same session and is unused. A missing or unparseable refresh cookie answers `400` before the proof is checked; another session's token, a token used longer ago, or a token whose replacement is missing or already used answers `400` and leaves the challenge unused. The registration only refuses such a token: it does not treat it as reuse, which `/api/v1/auth/refresh` detects when the token is presented there. Without this rule, anyone holding only the access cookie could read the offered challenge from `/auth/me` and bind the session to their own key.
+- The refresh cookie must be a token of that session that `/api/v1/auth/refresh` would still honour: unused, or used at most 30 seconds ago (its grace window) with a replacement that exists in the same session and is unused. A missing, unparseable or expired refresh cookie answers `400` before the proof is checked; another session's token, a token used longer ago, or a token whose replacement is missing or already used answers `400` and leaves the challenge unused. The registration only refuses such a token: it does not treat it as reuse, which `/api/v1/auth/refresh` detects when the token is presented there. Without this rule, anyone holding only the access cookie could read the offered challenge from `/auth/me` and bind the session to their own key.
 - If the access cookie is unexpired and names another session that is live and was created after the registering one, a sign-in has replaced the registering session in this browser. The registration answers `400`, so its response cannot set the older session's cookie over the newer one.
 
 The proof JWT, decoded:
@@ -208,12 +244,15 @@ Cache-Control: no-store
 - `Secure-Session-Challenge` sends the first refresh challenge in advance, so the first refresh can be signed in one round trip.
 - The refresh cookie is not touched: the session keeps renewing through `/api/v1/auth/refresh` until its first DBSC refresh confirms it.
 - `scope` has no `origin`; Chrome defaults it to the registration request's origin.
+- The scope covers the whole origin except `/assets/` and the refresh URL. `/assets/` is where the production build puts its scripts and styles. The Vite dev server serves them from other paths, `/src/`, `/node_modules/.vite/` and `/@vite/client`, which are inside the scope: under Vite, a missing or expired bound cookie holds those requests for a refresh too, as it holds API requests.
 
-Refused: `400` with an RFC 9457 problem body for a request that is not same-origin, a missing or unusable refresh cookie, an access cookie of a newer live session, a proof that fails verification, a session already registered, a challenge that is unknown, used, expired, or belongs to an ended session, or a user who is disabled or whose token version changed (the server also ends that session, reason `user_state`). Chrome ends the registration attempt. `429` with `Retry-After: 60` (the DBSC per-IP limit, "Rate limits" below), `503` (store error, the 5-second deadline, or an `aud` that does not match `EXTERNAL_URL`) and `500` (a token-signing failure) are temporary, but Chrome does not retry a failed registration (results Q3); the next `/auth/me` after the offer interval offers again.
+Refused: `400` with an RFC 9457 problem body for a request that is not same-origin, a missing or unusable refresh cookie, an access cookie of a newer live session, a proof that fails verification, a session already confirmed or registered less than 20 minutes ago, a challenge that is unknown, used, expired, or belongs to an ended session, or a user who is disabled or whose token version changed (the server also ends that session, reason `user_state`). Chrome ends the registration attempt. `429` with `Retry-After: 60` (the DBSC per-IP limit, "Rate limits" below), `503` (store error, the 5-second deadline, or an `aud` that does not match `EXTERNAL_URL`) and `500` (a token-signing failure) are temporary, but Chrome does not retry a failed registration (results Q3); the next `/auth/me` after the offer interval offers again.
 
 ### 4. Refresh request without a proof (Chrome)
 
-When the bound cookie is missing or expired, Chrome holds the in-scope request and refreshes first; when it has 120 seconds or less to live, Chrome refreshes in the background. If Chrome holds no challenge for the session, the first request carries no proof:
+When the bound cookie is missing or expired, Chrome holds the in-scope request and refreshes first; when it has 120 seconds or less to live, Chrome refreshes in the background. If Chrome holds no challenge for the session, the first request carries no proof. Chrome does not keep its cached challenge across a browser restart, so the first refresh after a restart always carries no proof and takes the `403` round trip of step 5. The verification run observed this after killing and restarting the browser (`dev/plans/2026-12-13-dbsc-prototype-results.md`, "The 403 challenge exchange (Chrome)").
+
+The request without a proof:
 
 ```http
 POST /api/v1/auth/dbsc/refresh
@@ -305,6 +344,8 @@ The DBSC endpoints have their own limiters (`dbscIPRate` and the constants besid
 
 Past either limit the endpoint answers `429` with `Retry-After: 60`, which Chrome treats as temporary: the held request goes on without the bound cookie and the session stays. Through the Vite proxy every request reaches the backend from the loopback address, so in this setup all local browsers share one per-IP budget.
 
+Sign-in and `POST /api/v1/auth/refresh` go through the sign-in limiter instead (`checkAuthRateLimit`, `internal/api/ratelimit.go`; the limiter is built in `NewServer`, `internal/api/server.go`): 10 requests a minute per client address, burst 10, shared with the other sign-in, registration, MFA and password-reset endpoints. Through the Vite proxy all local profiles share that budget too. Opening the SPA, the `/login` page included, calls `GET /api/v1/auth/me`, and without a valid access cookie its `401` makes the SPA call `POST /api/v1/auth/refresh`. Opening the SPA in many scratch profiles at once can therefore use up the budget, and sign-in then answers `429` until it refills.
+
 ## Status codes
 
 What Chrome does with each response decides the browser session's fate. From the prototype (results Q7, Q8), observed in Chrome 158 unless marked:
@@ -312,10 +353,10 @@ What Chrome does with each response decides the browser session's fate. From the
 | Response | Chrome | This implementation sends it for |
 |---|---|---|
 | `200` with `Set-Cookie` | success | an accepted registration or renewal |
-| `200` with termination JSON | deletes the session | the cases in step 8 |
+| `200` with termination JSON | deletes the session | the cases in exchange step 8, the termination response |
 | `200` with an empty body and no cookie | counts as success | never: a refusal must not look like this |
 | `403` with `Secure-Session-Challenge` | signs the challenge and retries | a refresh without a proof, or with a proof for a used or unknown challenge |
-| `400` | ends the session or the registration attempt | a request that is not same-origin, a refresh without `Sec-Secure-Session-Id`, a refused registration (step 3) |
+| `400` | ends the session or the registration attempt | a request that is not same-origin, a refresh without `Sec-Secure-Session-Id`, a refused registration (exchange step 3, the registration response) |
 | `429`, `5xx` | temporary: the held request goes on without the cookie and the session stays | the DBSC rate limits (`429`, `Retry-After: 60`), store errors, the deadline and an `aud` that does not match `EXTERNAL_URL` (`503`), a token-signing failure, an unexpected store result or a response that cannot be encoded (`500`) |
 | other `3xx` and `4xx`, `407` | from Chromium source, not observed: other `3xx` and `4xx` end the session, `407` is temporary | never |
 
@@ -325,17 +366,18 @@ Chrome follows redirects and judges the final response (Chromium source, not obs
 
 - **No `Secure-Session-Registration` header on `/auth/me`.**
   - `COOKIE_SECURE` is not `true`, or `DBSC_ENABLED` is `false`: either one switches the offer off. `GET /api/v1/admin/config` (site admins only) shows both, as `cookie_secure` and `dbsc_enabled`.
-  - The session was offered registration in the last 2 minutes, or is already registered. Sign in again for a new session.
+  - The session was offered registration in the last 2 minutes, or is already confirmed or registered less than 20 minutes ago. Sign in again for a new session.
   - The access token carries no session (`sid` claim). Sign in again.
 - **The header is there but Chrome sends no registration request.**
   - The page is on `http://localhost`. DBSC never works over plain HTTP, `localhost` included.
+  - The browser is Chrome on Linux, or another browser that does not register (only Chrome on Windows and macOS and Edge on Windows do, PLAN.md §7.1, "Device-bound sessions (DBSC)", Limits). It ignores the offer, and the session keeps renewing through refresh-token rotation. Nothing on the server can change this; test on Windows or macOS.
   - Chrome does not accept the certificate: it was started without `--ignore-certificate-errors-spki-list`, without `--user-data-dir`, or with a pin from a certificate that has since been regenerated. Rerun `bash scripts/dev-tls-cert.sh` and compare its pin with the flag. A certificate warning page in the browser means the certificate is not accepted.
   - The signing quota is used up (6 signatures per 9 minutes). Start a fresh scratch profile.
-- **Registration refused (`400`): refresh cookie missing.** Registration requires the session's `refresh_token` cookie (step 2). Chrome sends it because its path, `/api/v1/auth`, covers the register endpoint; if it is missing, check in DevTools that sign-in set it and that nothing deleted it. A token of another session, or one used (rotated by `/api/v1/auth/refresh`) more than 30 seconds earlier, is refused the same way. None of these refusals is logged.
-- **Registration answers `400` for another reason.** The backend log names the reason for a proof that fails verification (an unsupported key included). These are refused without a log line: a request that is not same-origin, a challenge more than 5 minutes old or already used, an ended session, a session already registered, an access cookie of a newer live session (a sign-in after the offer), and a user who is disabled or whose token version changed (the server also ends that session, reason `user_state`).
+- **Registration refused (`400`): refresh cookie missing.** Registration requires the session's `refresh_token` cookie (exchange step 2, the registration request). Chrome sends it because its path, `/api/v1/auth`, covers the register endpoint; if it is missing, check in DevTools that sign-in set it and that nothing deleted it. A token of another session, or one used (rotated by `/api/v1/auth/refresh`) more than 30 seconds earlier, is refused the same way. None of these refusals is logged.
+- **Registration answers `400` for another reason.** The backend log names the reason for a proof that fails verification (an unsupported key included). These are refused without a log line: a request that is not same-origin, a challenge more than 5 minutes old or already used, an ended session, a session already confirmed or registered less than 20 minutes ago, an access cookie of a newer live session (a sign-in after the offer), and a user who is disabled or whose token version changed (the server also ends that session, reason `user_state`).
 - **Every refresh answers `503`, with `proof aud is not EXTERNAL_URL` in the log.** Chrome is sending an `aud` claim and `EXTERNAL_URL` is wrong: it must be the origin in the browser's address bar, `https://localhost:5173` here. Nothing changes on the server, and the session stays in Chrome, but it never renews; fix `EXTERNAL_URL` and restart the backend. Registration fails the same way, with `dbsc register: proof aud is not EXTERNAL_URL`.
 - **Refresh answers termination at once.** The session ended on the server (logout, or a sign-in in the same browser), or the database was reset. A refresh proof that fails verification also terminates Chrome's session, with a `dbsc refresh: proof refused` warning and an `auth.dbsc_proof_invalid` event, but leaves the server session live. Sign in again.
-- **Vite does not start.** Only one of `VITE_DEV_HTTPS_CERT` and `VITE_DEV_HTTPS_KEY` is set, or a path is wrong; relative paths resolve from `web/`.
+- **Vite does not start.** Only one of `DEV_HTTPS_CERT` and `DEV_HTTPS_KEY` is set (the error names the missing one), a path is wrong (relative paths resolve from `web/`), or port 5173 is busy and `--strictPort` stopped Vite.
 
 ## Protocol work without a browser: the Go test helpers
 

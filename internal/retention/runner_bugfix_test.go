@@ -12,6 +12,7 @@ import (
 )
 
 func TestRunnerRun_ReturnsCancelledContextError(t *testing.T) {
+	t.Parallel()
 	db := testutil.NewTestDB(t)
 	logger, warnings := captureRunnerLog(t)
 

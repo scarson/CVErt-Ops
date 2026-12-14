@@ -39,7 +39,7 @@
 | 11 | Retention for sessions and challenges | ✅ commit 9 |
 | 12 | HTTPS for local development and the DBSC test runbook | ✅ commit 10 |
 | 13 | Documentation: PLAN.md, deferred features, pitfalls | ✅ commit 11 |
-| 14 | Chrome and Edge verification run | ⬜ |
+| 14 | Chrome and Edge verification run | ✅ commit 12 (with the group D review fixes) |
 
 Update this table and add a one-line note under a task's heading when it ships or is deferred.
 
@@ -1040,7 +1040,7 @@ Commit 8 also carries these changes from the group C review to Tasks 6, 8 and 9,
 
 ## Task 11: Retention
 
-Shipped in commit 9 as specified. An ended session is kept for at least a day and until its last refresh token expires, because logout retires tokens without shortening their expiry. Three runner tests that printed uncaptured warnings now capture and assert them.
+Shipped in commit 9, with one change from the cutoff below: challenges use `start - 1 minute`, not `start`. A request reads the clock before it consumes its challenge, so a challenge that was unexpired by the request's clock could otherwise be deleted before the request consumes it, and the registration would get 400. An ended session is kept for at least a day and until its last refresh token expires, because logout retires tokens without shortening their expiry. Three runner tests that printed uncaptured warnings now capture and assert them, each through a logger of its own.
 
 **Files:**
 - Modify: `internal/store/queries/retention.sql`, `internal/store/retention.go` (find the `CleanupRefreshTokens` wrapper), `internal/retention/runner.go` (after the `refresh_tokens` cleanup at line 79), `internal/retention/runner_test.go`, `internal/store/retention_test.go`
@@ -1076,7 +1076,11 @@ Tests: seed expired and live rows of both tables; after a run only the expired o
 
 ## Task 12: HTTPS for local development and the DBSC test runbook
 
-Shipped in commit 10 as specified. Every claim in the runbook was checked against the code before the commit.
+Shipped in commit 10 as specified. Every claim in the runbook was checked against the code before the commit. A later review changed some of it:
+- The variables are named `DEV_HTTPS_CERT` and `DEV_HTTPS_KEY`, because a `VITE_` prefix would expose them to client code as `import.meta.env`.
+- Vite reads the files only for the dev server.
+- The certificate is `CA:FALSE` with `serverAuth`.
+- The script reports a missing or failing `openssl`.
 
 **Files:**
 - Create: `scripts/dev-tls-cert.sh`, `docs/development/dbsc-local-testing.md`
@@ -1086,7 +1090,7 @@ Chrome processes DBSC only over TLS with a certificate it accepts (results Q1), 
 
 - `scripts/dev-tls-cert.sh` (bash, `set -euo pipefail`, idempotent like `docker/postgres-tls/generate-cert.sh`): with `openssl`, write a self-signed certificate for `localhost` and `127.0.0.1` (SAN, 30 days) and its key to `.dev-tls/`, and print the base64 SHA-256 of its SubjectPublicKeyInfo:
   `openssl x509 -in .dev-tls/cert.pem -pubkey -noout | openssl pkey -pubin -outform der | openssl dgst -sha256 -binary | base64`.
-- `web/vite.config.ts`: when `VITE_DEV_HTTPS_CERT` and `VITE_DEV_HTTPS_KEY` are set, `server.https = { cert, key }` read from those paths; otherwise unchanged. The proxy to `http://localhost:8080` stays.
+- `web/vite.config.ts` (the variables shipped as `DEV_HTTPS_CERT` and `DEV_HTTPS_KEY`; see the note above): when `VITE_DEV_HTTPS_CERT` and `VITE_DEV_HTTPS_KEY` are set, `server.https = { cert, key }` read from those paths; otherwise unchanged. The proxy to `http://localhost:8080` stays.
 - Runbook: run the script; start the backend with `COOKIE_SECURE=true` and `EXTERNAL_URL=https://localhost:5173`; start Vite with the two variables; start Chrome with a scratch profile (never the user's own profile): `chrome.exe --user-data-dir=<scratch dir> --ignore-certificate-errors-spki-list=<pin> https://localhost:5173` (Chrome honours the SPKI flag only with `--user-data-dir`); sign in; inspect the session through the DevTools protocol, the method the prototype verified: send the command `Network.enableDeviceBoundSessions`, then record the events `Network.deviceBoundSessionsAdded` (each site's sessions with scope rules, cookie cravings and expiry) and `Network.deviceBoundSessionEventOccurred` (every registration, challenge, refresh and termination with its result) (`dev/plans/2026-12-13-dbsc-prototype-results.md`, Q14); the DevTools Application panel is built on the same protocol but was not inspected, so mention it as an alternative to confirm. Show what each step of the exchange looks like on the wire **as this implementation sends it**: the registration header from `registrationHeader` (no `authorization` parameter, path `/api/v1/auth/dbsc/register`), the instructions from `sessionInstructions`, the challenge header, the refresh request and responses, and the termination JSON. Results Q2 is the reference for the general syntax; its examples use the prototype's paths and its `authorization` parameter, which this implementation does not send. End with the Go test helpers (`dbscBrowser`) for protocol work without a browser.
 
 Test: `bash scripts/dev-tls-cert.sh` twice (second run reuses the certificate and prints the same pin); `cd web && npm run type-check && npm run lint`.
@@ -1113,6 +1117,8 @@ Shipped in commit 11. It also adds three AUTH entries (AUTH-33 to AUTH-35) for l
 ---
 
 ## Task 14: Chrome and Edge verification run
+
+Shipped in commit 12, with the group D review fixes. Results are in the section "Implementation verification, 2026-12-14" of `dev/plans/2026-12-13-dbsc-prototype-results.md`. Every item was observed in Chrome 158, except as listed there. Item 5 ran with a local OIDC provider on `127.0.0.1`, because real GitHub and Google credentials were not used, so the GitHub and Google callbacks and a real provider's own pages were not observed. Edge 159 ran registration and a held refresh only. The run found no server bug. The group D review found one, a cross-account MFA enrollment through the password reset's pending-MFA branch, fixed in the same commit.
 
 **Files:** append a section "Implementation verification, <date>" to `dev/plans/2026-12-13-dbsc-prototype-results.md`; keep run logs out of git.
 

@@ -392,3 +392,18 @@ The design spike `dev/plans/2026-12-13-session-device-binding-design.md` compare
 When the SPA's refresh fails, its refresh middleware returns the original 401 without clearing the signed-in state or navigating to sign-in (`web/src/lib/api/client.ts`, `web/src/stores/auth.ts`). A failed `fetchMe()` also leaves the auth store's user in place, and the router's guard (`web/src/router/index.ts`) sends a user to sign in only when the store has no user. So after a session ends, requests fail until the user reloads or signs out. This is independent of DBSC and applies today; under DBSC it also covers a confirmed session whose renewal has stopped for good (design spike, "SPA changes"). Found during the device-binding design spike on 2026-12-13.
 
 *Pickable when:* any time; a small, self-contained SPA change with Vitest coverage.
+
+## 16. Browser End-to-End Tests for Authentication
+
+Chrome decides when to refresh a DBSC-bound session, which requests it holds for a refresh, and which cookies a provider sign-in callback carries. Go tests cannot see any of that. The only check is the manual verification run, Task 14 of `dev/plans/2026-12-13-dbsc-implementation-plan.md`, whose results are in `dev/plans/2026-12-13-dbsc-prototype-results.md`. A standing headless-Chrome suite would rerun the sign-in, renewal, logout and provider-callback cases on every auth change. It needs a test OIDC provider. `dev/research-findings/browser-e2e-oidc-test-provider.md` compares the options and recommends navikt/mock-oauth2-server, after a dependency check. Recorded on 2026-12-14.
+
+*Pickable when:* auth or session code changes often enough that a manual browser run before each such PR costs more than building the suite.
+
+## 17. SSO Issuer URL: Unguarded Outbound Requests
+
+`getOIDCProvider` (`internal/api/oauth_oidc.go`) runs OIDC discovery with Go's default HTTP client, which follows redirects. The SSO connection endpoints (`internal/api/sso.go`) accept any non-empty `issuer_url`. So an org owner on the enterprise tier can make the server fetch any loopback or internal address, and the JWKS and token requests then go wherever the discovery document points. Outbound webhooks already go through `doyensec/safeurl`; SSO requests do not. Found on 2026-12-14 by the DBSC browser verification run (Task 14 of `dev/plans/2026-12-13-dbsc-implementation-plan.md`): its local provider at `http://127.0.0.1` was accepted with no setting. The fix will:
+- validate the issuer URL (`https`, a host, no userinfo);
+- send every SSO request through a safeurl-guarded client with redirects off;
+- allow loopback only in tests.
+
+*Pickable when:* now; it is being fixed on the DBSC branch, after the plan's last commit.

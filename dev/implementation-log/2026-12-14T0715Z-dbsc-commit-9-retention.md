@@ -16,7 +16,7 @@ Plan: `dev/plans/2026-12-13-dbsc-implementation-plan.md`, Task 11 (the execution
 ## Tests
 
 - Store tests (`internal/store/retention_test.go`) cover:
-  - the cutoff boundaries: a challenge or session exactly at the cutoff is kept, and one a microsecond before is deleted;
+  - the cutoff boundaries: a challenge exactly at the cutoff is kept and one a microsecond before is deleted, and a session ended exactly at the cutoff is kept;
   - a used, expired challenge;
   - a session kept by an unexpired token and by a token expiring exactly at the cutoff;
   - a session whose token was retired by logout (`EndBrowserSession`) is still kept;

@@ -185,7 +185,13 @@ func TestLogout_ExpiresPendingAndEnrollmentCookies(t *testing.T) {
 
 // ── Another user's pending token next to an access token ─────────────────────
 
-func TestTOTPSetup_IgnoresAnotherUsersPendingToken(t *testing.T) {
+// TestTOTPSetup_RefusesAnotherUsersPendingToken verifies that TOTP setup with
+// A's access cookie and B's mandated-enrollment pending cookie is refused with
+// the typed pending-session 401, and starts no enrollment for either user. The
+// refusal expires the pending cookie, and the same setup without it succeeds
+// for A. TestEnrollment_RefusesAccessAndPendingTokensOfDifferentUsers covers
+// the confirm steps and email OTP.
+func TestTOTPSetup_RefusesAnotherUsersPendingToken(t *testing.T) {
 	t.Parallel()
 	db := testutil.NewTestDB(t)
 	ctx := context.Background()
@@ -196,27 +202,44 @@ func TestTOTPSetup_IgnoresAnotherUsersPendingToken(t *testing.T) {
 	requireMFAForOrg(t, ctx, db, regB.OrgID)
 	doRegister(t, ctx, ts, "mismatch-a@example.com", "test-password-1234")
 
-	cookies := fullSessionCookies(t, ctx, ts, "mismatch-a@example.com", "test-password-1234")
-	cookies = append(cookies, pendingCookie(t, ctx, ts, "mismatch-b@example.com", "test-password-1234"))
+	sessionA := fullSessionCookies(t, ctx, ts, "mismatch-a@example.com", "test-password-1234")
+	cookies := append(append([]*http.Cookie{}, sessionA...),
+		pendingCookie(t, ctx, ts, "mismatch-b@example.com", "test-password-1234"))
 
 	resp := doSessionRequest(t, ctx, ts, http.MethodPost, "/api/v1/auth/mfa/totp/setup", "", cookies)
 	defer resp.Body.Close() //nolint:errcheck,gosec // G104
 
-	// The signed-in user (A) enrolls; B's sign-in session is neither used nor renewed.
-	if resp.StatusCode != http.StatusOK {
-		t.Fatalf("setup: got %d, want 200", resp.StatusCode)
+	// Neither A nor B enrolls; B's sign-in session is neither used nor renewed.
+	if resp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("setup: got %d, want 401", resp.StatusCode)
+	}
+	if got := problemTypeOf(t, resp); got != problemTypePendingSessionInvalid {
+		t.Errorf("problem type = %q, want %q", got, problemTypePendingSessionInvalid)
+	}
+	if cookieValue(resp, "mfa_pending_token") != "" {
+		t.Error("setup renewed another user's pending token")
+	}
+	if cookieValue(resp, "mfa_enroll_token") != "" {
+		t.Error("refused setup issued an enrollment token")
+	}
+	if !cookieExpired(resp, "mfa_pending_token", "/api/v1/auth") {
+		t.Error("refused setup did not expire the pending cookie at path /api/v1/auth")
+	}
+
+	// The browser has dropped the expired pending cookie: A's setup succeeds.
+	again := doSessionRequest(t, ctx, ts, http.MethodPost, "/api/v1/auth/mfa/totp/setup", "", sessionA)
+	defer again.Body.Close() //nolint:errcheck,gosec // G104
+	if again.StatusCode != http.StatusOK {
+		t.Fatalf("setup without the pending cookie: got %d, want 200", again.StatusCode)
 	}
 	var body struct {
 		QRCodeURI string `json:"qr_code_uri"`
 	}
-	if err := json.NewDecoder(resp.Body).Decode(&body); err != nil {
+	if err := json.NewDecoder(again.Body).Decode(&body); err != nil {
 		t.Fatalf("decode setup: %v", err)
 	}
 	if !strings.Contains(body.QRCodeURI, "mismatch-a") {
 		t.Errorf("QR URI %q is not for the signed-in user", body.QRCodeURI)
-	}
-	if cookieValue(resp, "mfa_pending_token") != "" {
-		t.Error("setup renewed another user's pending token")
 	}
 }
 

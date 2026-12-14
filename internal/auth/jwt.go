@@ -124,7 +124,9 @@ type RefreshClaims struct {
 	// UserID shadows RegisteredClaims.Subject (same json:"sub" tag) so that
 	// "sub" serializes as a UUID. See AccessClaims.UserID for details.
 	UserID uuid.UUID `json:"sub"`
-	// TokenVersion must match users.token_version; mismatch means logout-all was called.
+	// TokenVersion must match users.token_version. A mismatch means the version was
+	// incremented: a password change or reset, an admin disable, an admin's forced
+	// password reset or MFA reset, or detected refresh-token reuse.
 	TokenVersion int `json:"tv"`
 	// JTI is the typed UUID form of the token's unique identifier (jti_id claim).
 	// RegisteredClaims.ID carries the same value as the standard string "jti" claim.

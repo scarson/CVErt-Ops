@@ -612,7 +612,9 @@ func (srv *Server) refreshHandler(ctx context.Context, input *refreshInput) (*re
 	case store.RefreshUserDisabled:
 		return nil, srv.refuseDisabledRefresh(ctx, &res.User)
 	case store.RefreshVersionMismatch:
-		// The token predates a logout-all or a password change.
+		// The token predates a token_version increment: a password change or
+		// reset, an admin's disable, forced password reset or MFA reset, or a
+		// detected refresh token reuse.
 		return nil, huma.Error401Unauthorized("session invalidated")
 	case store.RefreshGraceUnusable:
 		return nil, huma.Error401Unauthorized("refresh token invalid")

@@ -86,7 +86,8 @@ func (s *Store) UpdateLastLogin(ctx context.Context, id uuid.UUID) error {
 }
 
 // IncrementTokenVersion increments token_version and returns the new value.
-// Used by logout-all to immediately invalidate all outstanding refresh tokens.
+// An admin's forced password reset calls it to invalidate all of the user's
+// outstanding access and refresh tokens at once.
 func (s *Store) IncrementTokenVersion(ctx context.Context, id uuid.UUID) (int32, error) {
 	v, err := s.q.IncrementTokenVersion(ctx, id)
 	if err != nil {

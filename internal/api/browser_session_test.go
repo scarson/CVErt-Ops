@@ -406,6 +406,78 @@ func TestLogin_PendingEndSessionFails_500(t *testing.T) {
 	requireOneErrorRecord(t, logRecordsWithPrefix(t, logs, "sign-in"), "sign-in: end earlier session", "test_refuse_end")
 }
 
+// resetToPendingEnrollment registers B, whose organization mandates MFA, and A,
+// signs A in, and returns A's access token and session and a password reset
+// token for B, whose reset ends at the mandated-enrollment pending step.
+func resetToPendingEnrollment(t *testing.T, ctx context.Context, srv *Server, ts *httptest.Server, db *testutil.TestDB, prefix string) (userB uuid.UUID, accessA string, sessionA uuid.UUID, resetToken string) {
+	t.Helper()
+	// B registers first: only the first registration returns an org to mandate MFA on.
+	regB := doRegister(t, ctx, ts, prefix+"-b@example.com", testPassword)
+	userB = uuid.MustParse(regB.UserID)
+	requireMFAForOrg(t, ctx, db, regB.OrgID)
+	userA := uuid.MustParse(doRegister(t, ctx, ts, prefix+"-a@example.com", testPassword).UserID)
+	accessA, _, sessionA = signedInSession(t, ctx, ts, db, srv.jwtSecret(), prefix+"-a@example.com", userA)
+	return userB, accessA, sessionA, createResetToken(t, ctx, db, userB)
+}
+
+// TestResetPassword_PendingStepEndsEarlierSession verifies that a password reset
+// that leaves an MFA step pending ends the session the access cookie names, as a
+// pending password sign-in does: otherwise that session, which Chrome may renew
+// for a device-bound session, would send its access cookie with the pending
+// steps of another user.
+func TestResetPassword_PendingStepEndsEarlierSession(t *testing.T) {
+	t.Parallel()
+	db := testutil.NewTestDB(t)
+	ctx := context.Background()
+	srv, ts := newMFAServer(t, db)
+
+	userB, accessA, sessionA, resetToken := resetToPendingEnrollment(t, ctx, srv, ts, db, "reset-pending-end")
+
+	resp := doSessionRequest(t, ctx, ts, http.MethodPost, "/api/v1/auth/reset-password",
+		fmt.Sprintf(`{"token":%q,"new_password":"brand-new-password-123"}`, resetToken),
+		[]*http.Cookie{requestCookie("access_token", accessA)})
+	resp.Body.Close() //nolint:errcheck,gosec // G104
+	if resp.StatusCode != http.StatusOK || liveCookieValue(resp, "mfa_pending_token") == "" {
+		t.Fatalf("reset of B with A's access cookie: got %d (pending cookie %q), want 200 with a pending token",
+			resp.StatusCode, liveCookieValue(resp, "mfa_pending_token"))
+	}
+
+	requireSessionEnded(t, ctx, db, sessionA, "sign_in")
+	requireAuthCookiesExpired(t, resp)
+	requireBrowserSessionRows(t, db, userB, 0, "after B's pending reset")
+}
+
+// TestResetPassword_PendingEndSessionFails_500 verifies that a password reset
+// that leaves an MFA step pending, and cannot end the session its access cookie
+// names, answers 500 with no auth or pending cookie. The new password is already
+// set, so the user signs in with it. Not parallel: it replaces the default logger
+// to check the record.
+func TestResetPassword_PendingEndSessionFails_500(t *testing.T) {
+	logs := testutil.CaptureDefaultLog(t, testutil.JSONLog, nil)
+
+	db := testutil.NewTestDB(t)
+	ctx := context.Background()
+	srv, ts := newMFAServer(t, db)
+
+	userB, accessA, sessionA, resetToken := resetToPendingEnrollment(t, ctx, srv, ts, db, "reset-pending-fails")
+	refuseSessionEnds(t, ctx, db)
+
+	resp := doSessionRequest(t, ctx, ts, http.MethodPost, "/api/v1/auth/reset-password",
+		fmt.Sprintf(`{"token":%q,"new_password":"brand-new-password-123"}`, resetToken),
+		[]*http.Cookie{requestCookie("access_token", accessA)})
+	resp.Body.Close() //nolint:errcheck,gosec // G104
+	if resp.StatusCode != http.StatusInternalServerError {
+		t.Fatalf("pending reset whose earlier session cannot end: got %d, want 500", resp.StatusCode)
+	}
+	requireNoAuthCookies(t, resp)
+	if v := liveCookieValue(resp, "mfa_pending_token"); v != "" {
+		t.Error("a failed reset must not issue a pending token")
+	}
+	requireSessionLive(t, ctx, db, sessionA)
+	requireBrowserSessionRows(t, db, userB, 0, "after the failed reset")
+	requireOneErrorRecord(t, logRecordsWithPrefix(t, logs, "reset-password"), "reset-password: end earlier session", "test_refuse_end")
+}
+
 // TestMFAVerify_EndsSessionNamedByAccessCookie verifies that completing an MFA
 // challenge ends the session the access cookie of that request names.
 func TestMFAVerify_EndsSessionNamedByAccessCookie(t *testing.T) {

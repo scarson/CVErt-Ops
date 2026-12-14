@@ -26,7 +26,7 @@ This document serves three audiences. Start here, then go directly to the sectio
 |---|---------|---------------------|---------|-----------|
 | 1 | [Feed Adapters & Data Ingestion](#1-feed-adapters--data-ingestion) | Feed adapters, streaming, ZIP, cursors, aliases | FEED-1 – FEED-27 | §1.C |
 | 2 | [Database & Query Patterns](#2-database--query-patterns) | Store methods, migrations, SQL, RLS, transaction helpers | DB-1 – DB-27 | §2.C |
-| 3 | [Authentication & Security](#3-authentication--security) | Auth, OAuth, JWT, API keys, MFA, lockout, secrets, DBSC | AUTH-1 – AUTH-35 | §3.C |
+| 3 | [Authentication & Security](#3-authentication--security) | Auth, OAuth, JWT, API keys, MFA, lockout, secrets, DBSC | AUTH-1 – AUTH-36 | §3.C |
 | 4 | [API Design & HTTP](#4-api-design--http) | HTTP handlers, middleware, pagination, validation | API-1 – API-17 | §4.C |
 | 5 | [Notification & Alert Evaluation](#5-notification--alert-evaluation) | Alerts, delivery, webhooks, fan-out, debounce | NOTIFY-1 – NOTIFY-25 | §5.C |
 | 6 | [Architecture & Operations](#6-architecture--operations) | Startup, config, deployment, scheduling, cross-cutting | ARCH-1 – ARCH-48 | §6.C |
@@ -1462,7 +1462,7 @@ Every path that accepts a code must record its step, including enrollment confir
 
 ---
 
-The entries AUTH-27 to AUTH-35 come from DBSC (Device Bound Session Credentials, Chrome's and Edge's protocol that binds a browser session to a device-held key). PLAN.md §7.1, "Device-bound sessions (DBSC)", describes the implementation. The browser behaviour they rely on is in `dev/plans/2026-12-13-dbsc-prototype-results.md` (what Chrome 158 and Edge 159 did against a prototype, cited as "results Qn").
+The entries AUTH-27 to AUTH-36 come from DBSC (Device Bound Session Credentials, Chrome's and Edge's protocol that binds a browser session to a device-held key). PLAN.md §7.1, "Device-bound sessions (DBSC)", describes the implementation. The browser behaviour they rely on is in `dev/plans/2026-12-13-dbsc-prototype-results.md` (what Chrome 158 and Edge 159 did against a prototype, cited as "results Qn").
 
 ### AUTH-27: A DBSC Refresh Refusal Must Never Be an Empty 200
 
@@ -1506,7 +1506,7 @@ The entries AUTH-27 to AUTH-35 come from DBSC (Device Bound Session Credentials,
 
 **Why It Matters:** In Chrome 158, `Clear-Site-Data: "cookies"` clears the cookies but leaves the DBSC session (results Q7). The next in-scope request is held for a refresh, the refresh succeeds against a server that still considers the session live, and the user is signed in again with a new cookie.
 
-**The Fix:** End the session on the server before responding to logout (`EndBrowserSession`, which also retires its refresh tokens), so that the browser's next refresh is answered with termination instructions. Only termination instructions or a response Chrome treats as fatal end the browser's session.
+**The Fix:** End the session on the server before responding to logout (`EndBrowserSession`, which also retires its refresh tokens), so that the browser's next refresh is answered with termination instructions. Only termination instructions or a response Chrome treats as fatal end the browser's session. This fix does not cover a logout that names no session: when a temporary refresh failure makes Chrome send a confirmed session's logout without its access cookie, the logout ends nothing (PLAN.md §7.1, "Device-bound sessions (DBSC)", Known gaps).
 
 **The Lesson:** A browser-held session outlives its cookies. Ending it is a server-side state change followed by the protocol's own termination message.
 
@@ -1542,7 +1542,7 @@ The entries AUTH-27 to AUTH-35 come from DBSC (Device Bound Session Credentials,
 
 **Why It Matters:** Someone who holds only the access cookie (a cookie-reading extension, a leaked cookie) calls `/auth/me`, reads the challenge, and registers a key of their own before the browser does. The session is then bound to the thief's key: once confirmed, it renews for the thief and retires the real user's refresh token. Device binding becomes a way to take the session over.
 
-**The Fix:** Registration requires the session's refresh cookie as well (`RegisterDBSCKey`, `RefreshJTI`): a token of that session that `/auth/refresh` would still honour, unused or used within the 30-second grace window with an unused replacement in the same session. It is checked under the session lock before the challenge is consumed; a missing or unparseable refresh cookie answers `400` before any store work. The refresh cookie's path, `/api/v1/auth`, covers the DBSC endpoints, so Chrome sends it (results Q10).
+**The Fix:** Registration requires the session's refresh cookie as well (`RegisterDBSCKey`, `RefreshJTI`): a token of that session that `/auth/refresh` would still honour, unused or used within the 30-second grace window with an unused replacement in the same session. It is checked under the session lock before the challenge is consumed; a missing, unparseable or expired refresh cookie answers `400` before any store work. The refresh cookie's path, `/api/v1/auth`, covers the DBSC endpoints, so Chrome sends it (results Q10).
 
 **The Lesson:** A challenge that a credential can read must not be redeemable with that credential alone. Binding a session to a key is a privilege escalation and needs the strongest credential the session has.
 
@@ -1564,11 +1564,23 @@ The entries AUTH-27 to AUTH-35 come from DBSC (Device Bound Session Credentials,
 
 **The Flaw:** A refresh proof whose `aud` is not `EXTERNAL_URL` plus the endpoint path is treated as an invalid proof and answered as a refusal.
 
-**Why It Matters:** The browser signs the URL it sent the request to. When `aud` does not match, `EXTERNAL_URL` is wrong, and every user's proofs fail the same way. A refusal that ends the browser's session (`400`, other `4xx`, or termination) then signs out every confirmed user as their 10-minute cookies expire. A store error or a timeout answered with a `4xx` has the same effect.
+**Why It Matters:** A browser that sends `aud` signs the URL it sent the request to (Chrome 158 sends none, results Q2). When `aud` does not match, `EXTERNAL_URL` is wrong, and every user's proofs fail the same way. A refusal that ends the browser's session (`400`, other `4xx`, or termination) then signs out every confirmed user as their 10-minute cookies expire. A store error or a timeout answered with a `4xx` has the same effect.
 
 **The Fix:** An `aud` mismatch (`auth.ErrDBSCAudience`) answers `503` and changes nothing; it is logged as ERROR on refresh and as WARN on registration (a registration proof is signed with a key its sender chose, so any account holder can send one). Every store error and the 5-second request deadline answer `503`. Chrome treats `503` as temporary and keeps the session. The metric `cvertops_dbsc_requests_total{outcome="temporary"}` shows the fault.
 
 **The Lesson:** Classify each failure by whose fault it is. When a client acts on 4xx by discarding state, a server fault answered with a 4xx destroys every client's state at once.
+
+---
+
+### AUTH-36: A Flow That Hands the Browser to Another Identity Must End the Earlier Session, and MFA Enrollment Must Refuse Credentials Naming Different Users
+
+**The Flaw:** A flow that gives the browser a pending token for user B (a password reset that leaves an MFA step pending, for example) leaves the session of user A that the browser's access cookie names live, on the reasoning that the cookies the flow replaces or clears are enough. A handler that accepts either an access token or a pending token, such as MFA enrollment, uses whichever is valid when both are present.
+
+**Why It Matters:** With DBSC the browser renews a registered session on its own, under its own identifier, after its cookies are cleared or replaced (AUTH-30). User A's session therefore sends a fresh access cookie alongside user B's pending token. A handler that then picks one credential acts for a user the request may not be for: it enrolls MFA on A's account during B's sign-in, or on B's account with A's authority.
+
+**The Fix:** A flow that issues a pending token ends the browser session the access cookie names (reason `sign_in`) before it issues the token, as sign-in does (`endSessionNamedByAccessCookie`, `internal/api/browser_session.go`; the password reset calls it in its pending branch). The MFA enrollment handlers refuse a valid access token and a mandated-enrollment pending token that name different users with 401 `urn:cvert:error:pending-session-invalid`, before reading the pending token's account (`resolveEnrollmentUserID`, `internal/api/auth_mfa.go`). PLAN.md §7.1, "Device-bound sessions (DBSC)", Sign-in, states the first rule, and §7.4, Sign-in flow, the second.
+
+**The Lesson:** When the browser can revive a session by itself, clearing cookies does not end it, so every hand-over to another identity ends the earlier session on the server. A handler that progresses a pending token's step (today, MFA enrollment) refuses a request whose valid access token and valid pending token name different users, rather than choosing one of them.
 
 ---
 
@@ -1594,7 +1606,7 @@ Use this checklist when implementing or reviewing authentication and security co
 - [ ] **DBSC responses:** No refusal on a DBSC endpoint is an empty 200; every status is chosen for what Chrome does with it (AUTH-27, AUTH-29); server faults, the deadline and an `aud` mismatch answer 503 (AUTH-35)
 - [ ] **DBSC challenges:** Single-use, consumed under the session lock; a used or unknown challenge answers 403 with a fresh one (AUTH-28)
 - [ ] **DBSC registration:** Session found from the challenge, never the cookie (AUTH-31); the session's refresh cookie required (AUTH-33)
-- [ ] **DBSC ending:** Logout ends the server session before responding instead of relying on `Clear-Site-Data` (AUTH-30); a refusal an unauthenticated sender can trigger does not end the server session (AUTH-34)
+- [ ] **DBSC ending:** Logout ends the server session before responding instead of relying on `Clear-Site-Data` (AUTH-30); a refusal an unauthenticated sender can trigger does not end the server session (AUTH-34); a flow that issues another user's pending token ends the session the access cookie names, and a handler that progresses a pending token's step (MFA enrollment) refuses a valid access token and a valid pending token that name different users (AUTH-36)
 - [ ] **DBSC activation:** Offers only when `COOKIE_SECURE` and `DBSC_ENABLED` are both true; DBSC tested over HTTPS (AUTH-32)
 
 ---
@@ -3134,7 +3146,7 @@ These findings were predictive. Many proved accurate when implementation began; 
 | 2026-11-15 | Review during the encoding/json/v2 migration (Red Hat CVSS parsing) | Feeds (FEED-25) | Empirical — Red Hat and generic adapters could emit NaN/±Inf scores, which fail `merge.Ingest` and stop the feed run |
 | 2026-12-10 | Vendor CSAF presets design review (`dev/plans/2026-12-10-vendor-csaf-feed-presets-design.md`) | Feeds (FEED-26, FEED-27) | Empirical — a shared CSAF tracking ID as source ID would have moved rows between CVEs; every captured vendor document names note kinds in `category`, which the parser did not read |
 | 2026-12-12 | Cisco CSAF preset | Feeds (FEED-27 updated) | Empirical — captured Cisco documents put no description note on any vulnerability, and the description fallback to the document summary had to enter the content hash |
-| 2026-12-14 | DBSC prototype (`dev/plans/2026-12-13-dbsc-prototype-results.md`) and implementation review (`dev/plans/2026-12-13-dbsc-implementation-plan.md`) | Auth (AUTH-27–35) | Empirical — AUTH-27 to AUTH-32 from Chrome 158 behaviour observed against the prototype; AUTH-33 to AUTH-35 from the code review of the registration and refresh endpoints |
+| 2026-12-14 | DBSC prototype (`dev/plans/2026-12-13-dbsc-prototype-results.md`) and implementation review (`dev/plans/2026-12-13-dbsc-implementation-plan.md`) | Auth (AUTH-27–36) | Empirical — AUTH-27 to AUTH-32 from Chrome 158 behaviour observed against the prototype; AUTH-33 to AUTH-35 from the code review of the registration and refresh endpoints; AUTH-36 from the code review of the password reset and MFA enrollment handlers |
 
 ## A.3 Meta-Observations on the Review Process
 
@@ -3176,12 +3188,12 @@ All pitfalls by domain, with entry count and key themes. For detailed status per
 |---------|---------|------------|
 | §1 Feed Adapters | FEED-1 – FEED-27 | Streaming JSON (Token/More), ZIP temp-file bridging, timestamp parsing, null bytes, alias PK resolution, NVD rate limits/cursors, one-page-per-Fetch, response body drain, range dedupe and withdrawal semantics, upstream JSON kept on v1 `encoding/json`, non-finite scores dropped, one source ID per CVE, CSAF note `category` |
 | §2 Database & Query | DB-1 – DB-27 | EPSS two-statement pattern + advisory locks, FTS isolation, RLS dual-layer (org_id + SET LOCAL), transaction helper selection, IS DISTINCT FROM guards, CREATE INDEX CONCURRENTLY, soft-delete partial indexes, ANY() arrays, nullable zero-value, bounded btree keys over feed text |
-| §3 Auth & Security | AUTH-1 – AUTH-35 | JWT WithValidMethods, argon2 semaphore (non-blocking), refresh JTI + theft detection, OAuth state/nonce, API keys (opaque + sha256), webhook HMAC + redirect SSRF, identity by provider_user_id, atomic token consumption, security code dedup, enumeration-safe error paths, in-memory state eviction/normalization, DBSC status codes and single-use challenges, registration bound by challenge and refresh cookie, no session end from unauthenticated refusals, 503 for server faults |
+| §3 Auth & Security | AUTH-1 – AUTH-36 | JWT WithValidMethods, argon2 semaphore (non-blocking), refresh JTI + theft detection, OAuth state/nonce, API keys (opaque + sha256), webhook HMAC + redirect SSRF, identity by provider_user_id, atomic token consumption, security code dedup, enumeration-safe error paths, in-memory state eviction/normalization, DBSC status codes and single-use challenges, registration bound by challenge and refresh cookie, no session end from unauthenticated refusals, 503 for server faults, earlier session ended on hand-over to another identity |
 | §4 API & HTTP | API-1 – API-17 | WithoutCancel for background goroutines, PATCH pointer types, RequestSize + Slowloris timeouts, keyset pagination composite cursor, pgx SimpleProtocol, unique constraint → 409, PATCH/POST validation parity, API contract consistency, admin dynamic resource discovery, commit-order polling cursor, fresh context for in-process dispatch, one decoder for a value validated and used in different places, validator and decoder agreeing on member names (security: API-15), `UnmarshalJSONFrom` for v2 strictness, `omitzero` + `nullable:"false"` |
 | §5 Notification & Alert | NOTIFY-1 – NOTIFY-25 | Activation scan (silent + async + paginated + zombie sweep), EPSS separate evaluator, dry-run isolation, rejected CVE filter, webhook delivery (3-phase + timeout + MaxConnsPerHost + body drain), fan-out (WaitGroup + per-channel continue), debounce, soft-delete channels, retry jitter, evaluator cursor re-scan window, digest re-scan window with sent-version list, digest total count beyond the row limit, digest claim held for the whole run, alert debounce index over open batches only |
 | §6 Architecture & Ops | ARCH-1 – ARCH-48 | RLS deployment config, timezone/automemlimit/SimpleProtocol imports, migration locks, DST-safe scheduling, connection pool sizing, statement timeout, rate limiter eviction, feature flag enforcement points, infrastructure-consumer connection, silent error suppression, config constant invariants, goroutine lifecycle (WithoutCancel + join + semaphore + timeout), stable bytes for hash inputs (v1 marshal, RFC 8785, v2 map order) |
 
-**Total: 179 pitfall IDs across 6 domains (FEED 27, DB 27, AUTH 35, API 17, NOTIFY 25, ARCH 48); DB-23 and ARCH-27 point to other entries.**
+**Total: 180 pitfall IDs across 6 domains (FEED 27, DB 27, AUTH 36, API 17, NOTIFY 25, ARCH 48); DB-23 and ARCH-27 point to other entries.**
 
 ---
 

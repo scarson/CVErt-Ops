@@ -43,7 +43,7 @@ type callerOrg struct {
 	Role      string          `json:"role" enum:"viewer,member,admin,owner" doc:"The role requests act with in this org."`
 	Tier      string          `json:"tier" doc:"The org's subscription tier."`
 	Suspended bool            `json:"suspended" doc:"True when a site admin has suspended the org. Requests in a suspended org get 403 with problem type urn:cvert:error:org_suspended."`
-	RateLimit callerRateLimit `json:"rate_limit" doc:"The API rate limit that applies to requests in this org. A request over it gets 429 with problem type urn:cvert:error:rate_limited and a Retry-After header: the whole seconds until the bucket holds a request again."`
+	RateLimit callerRateLimit `json:"rate_limit" doc:"The API rate limit that applies to requests in this org. Each request to an org route, and a key's whoami call, spends one request from the bucket; when the bucket is empty that request gets 429 with problem type urn:cvert:error:rate_limited and a Retry-After header: the whole seconds until the bucket holds a request again, or 60 when the org's rate is zero or less, since its bucket never refills."`
 }
 
 // callerRateLimit is a token bucket: it refills at requests_per_minute and holds at most burst.

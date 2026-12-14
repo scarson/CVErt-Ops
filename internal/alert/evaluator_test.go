@@ -304,6 +304,18 @@ func getLatestRunStatus(t *testing.T, db *sql.DB, ruleID uuid.UUID) string {
 	return s
 }
 
+// latestRunCounts returns candidates_evaluated and matches_found of the rule's most
+// recent run.
+func latestRunCounts(t *testing.T, db *sql.DB, ruleID uuid.UUID) (candidates, matches int) {
+	t.Helper()
+	if err := db.QueryRowContext(context.Background(),
+		`SELECT candidates_evaluated, matches_found FROM alert_rule_runs WHERE rule_id = $1 ORDER BY started_at DESC LIMIT 1`,
+		ruleID).Scan(&candidates, &matches); err != nil {
+		t.Fatalf("read run counts: %v", err)
+	}
+	return candidates, matches
+}
+
 // getCursorSince reads the "since" value from the feed_sync_state cursor JSON for the named feed.
 func getCursorSince(t *testing.T, db *sql.DB, feedName string) time.Time {
 	t.Helper()
@@ -949,7 +961,7 @@ func TestEvaluateRealtime_FanoutNotCalledForSuppressedEvent(t *testing.T) {
 		insertCVE(t, tdb.DB(), cveID, "Analyzed", "suppressed fanout test", &score, fmt.Sprintf("hashsupp%d", i))
 	}
 
-	// Create rule in 'activating' state (activation scan uses suppressDelivery=true)
+	// Create rule in 'activating' state (the activation scan records its pages with delivery suppressed)
 	conds := json.RawMessage(cvssCondition)
 	row, err := tdb.CreateAlertRule(ctx, orgID, store.CreateAlertRuleParams{
 		Name:       "fanout-suppress-test-rule",
@@ -1679,7 +1691,7 @@ func (f *failingDispatcher) FanoutResolution(_ context.Context, _, _ uuid.UUID, 
 
 func TestEvaluateRealtime_FanoutErrorContinuesProcessing(t *testing.T) {
 	tdb := testutil.NewTestDB(t)
-	ev := newTestEvaluator(t, tdb)
+	ev, logBuf := newLoggedEvaluator(tdb, tdb.Store)
 	ctx := context.Background()
 	orgID := createTestOrg(t, tdb.DB())
 
@@ -1710,6 +1722,7 @@ func TestEvaluateRealtime_FanoutErrorContinuesProcessing(t *testing.T) {
 	if disp.calls != 1 {
 		t.Errorf("Fanout should have been called once, got %d", disp.calls)
 	}
+	assertOneErrorLine(t, logBuf, "fanout notification", rule.ID, cveID, "simulated fanout failure")
 }
 
 // ──────────────────────────────────────────────────────────────────────────────
@@ -2229,7 +2242,7 @@ type eventRecordFailingStore struct {
 	failuresLeft int
 }
 
-func (s *eventRecordFailingStore) RecordAlertEvent(ctx context.Context, orgID, ruleID uuid.UUID, cveID, materialHash string, suppressDelivery bool) (uuid.UUID, error) {
+func (s *eventRecordFailingStore) RecordAlertEvent(ctx context.Context, orgID, ruleID uuid.UUID, cveID, materialHash string) (uuid.UUID, bool, error) {
 	if ruleID == s.ruleID {
 		s.mu.Lock()
 		fail := s.failuresLeft != 0
@@ -2238,10 +2251,10 @@ func (s *eventRecordFailingStore) RecordAlertEvent(ctx context.Context, orgID, r
 		}
 		s.mu.Unlock()
 		if fail {
-			return uuid.Nil, errors.New("simulated record failure")
+			return uuid.Nil, false, errors.New("simulated record failure")
 		}
 	}
-	return s.AlertRuleStore.RecordAlertEvent(ctx, orgID, ruleID, cveID, materialHash, suppressDelivery)
+	return s.AlertRuleStore.RecordAlertEvent(ctx, orgID, ruleID, cveID, materialHash)
 }
 
 // newLoggedEvaluator returns an evaluator over st whose error log is written to the
@@ -2253,15 +2266,37 @@ func newLoggedEvaluator(tdb *testutil.TestDB, st store.AlertRuleStore) (*alert.E
 	return alert.New(tdb.DB(), st, alert.NewRuleCache(), log, 0), &buf
 }
 
-// backdateModified sets a CVE's date_modified_canonical to age before now, outside the
-// window each batch run re-scans behind its cursor.
+// assertOneErrorLine checks that the evaluator's error log holds exactly one line, and that
+// it has message msg, the rule and CVE IDs, and errText.
+func assertOneErrorLine(t *testing.T, logBuf *bytes.Buffer, msg string, ruleID uuid.UUID, cveID, errText string) {
+	t.Helper()
+	lines := strings.Split(strings.TrimSpace(logBuf.String()), "\n")
+	if len(lines) != 1 || lines[0] == "" {
+		t.Fatalf("error log has %d lines, want exactly 1: %q", len(lines), logBuf.String())
+	}
+	for _, want := range []string{
+		fmt.Sprintf("msg=%q", msg),
+		"rule_id=" + ruleID.String(),
+		"cve_id=" + cveID,
+		errText,
+	} {
+		if !strings.Contains(lines[0], want) {
+			t.Errorf("error log line %q does not contain %q", lines[0], want)
+		}
+	}
+}
+
+// backdateModified sets a CVE's date_modified_canonical and date_match_inputs_changed
+// to age before now, outside the window each batch run re-scans behind its cursor.
 func backdateModified(t *testing.T, db *sql.DB, cveID string, age time.Duration) {
 	t.Helper()
 	if _, err := db.ExecContext(context.Background(),
-		`UPDATE cves SET date_modified_canonical = now() - make_interval(secs => $1) WHERE cve_id = $2`,
+		`UPDATE cves SET date_modified_canonical   = now() - make_interval(secs => $1),
+		                 date_match_inputs_changed = now() - make_interval(secs => $1)
+		 WHERE cve_id = $2`,
 		age.Seconds(), cveID,
 	); err != nil {
-		t.Fatalf("backdate date_modified_canonical for %s: %v", cveID, err)
+		t.Fatalf("backdate change dates for %s: %v", cveID, err)
 	}
 }
 

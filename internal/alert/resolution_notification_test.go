@@ -4,16 +4,24 @@ package alert_test
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"slices"
+	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
+	promtestutil "github.com/prometheus/client_golang/prometheus/testutil"
 
 	"github.com/scarson/cvert-ops/internal/alert"
 	"github.com/scarson/cvert-ops/internal/feed"
 	"github.com/scarson/cvert-ops/internal/merge"
+	"github.com/scarson/cvert-ops/internal/metrics"
 	"github.com/scarson/cvert-ops/internal/notify"
 	"github.com/scarson/cvert-ops/internal/store"
 	"github.com/scarson/cvert-ops/internal/testutil"
@@ -343,19 +351,347 @@ func (d *failingResolutionDispatcher) FanoutResolution(context.Context, uuid.UUI
 	return fmt.Errorf("simulated resolution fan-out failure")
 }
 
+// resolveFailingStore uses the real store but fails ResolveAlertEvent while
+// failuresLeft > 0, as a database failure during the resolve would. When cveID is set,
+// only resolves of that CVE fail. It returns the unresolved CVEs in ascending order, so a
+// test knows which resolves the evaluator attempts before and after the failing one.
+type resolveFailingStore struct {
+	store.AlertRuleStore
+	cveID        string
+	failuresLeft atomic.Int32
+}
+
+func (s *resolveFailingStore) GetUnresolvedAlertEventCVEs(ctx context.Context, ruleID, orgID uuid.UUID) ([]string, error) {
+	cveIDs, err := s.AlertRuleStore.GetUnresolvedAlertEventCVEs(ctx, ruleID, orgID)
+	slices.Sort(cveIDs)
+	return cveIDs, err
+}
+
+func (s *resolveFailingStore) ResolveAlertEvent(ctx context.Context, ruleID, orgID uuid.UUID, cveID string) (bool, error) {
+	if (s.cveID == "" || s.cveID == cveID) && s.failuresLeft.Add(-1) >= 0 {
+		return false, errors.New("simulated resolve failure")
+	}
+	return s.AlertRuleStore.ResolveAlertEvent(ctx, ruleID, orgID, cveID)
+}
+
+// TestResolutionNotification_ResolveErrorDoesNotStopTheRule fails the resolve of one CVE
+// on the batch path, with the rule's candidates split into chunks of two. The rule's other
+// resolution in that chunk and its fire in the next chunk still happen in the same run.
+// The run records the error and holds the cursor, and the next run resolves the CVE. The
+// store double lists the unresolved CVEs in ascending order, so the failing resolve comes
+// before the other one.
+func TestResolutionNotification_ResolveErrorDoesNotStopTheRule(t *testing.T) {
+	f := newResolutionFixture(t)
+	ctx := context.Background()
+	db := f.tdb.DB()
+
+	const (
+		failingCVE = "CVE-2098-8101" // stops matching; its resolve fails once, and is attempted first
+		droppedCVE = "CVE-2098-8102" // stops matching in the same chunk; resolved after the failure
+		newCVE     = "CVE-2098-8103" // starts matching, in the second chunk
+	)
+	f.ingestScore(t, ctx, failingCVE, 9.8)
+	f.ingestScore(t, ctx, droppedCVE, 9.8)
+	rule := f.activeBoundRule(t, ctx, highScoreCondition)
+	f.runBatch(t, ctx)
+	f.ingestScore(t, ctx, failingCVE, 4.3)
+	f.ingestScore(t, ctx, droppedCVE, 4.3)
+	f.ingestScore(t, ctx, newCVE, 9.8)
+	heldSince := getCursorSince(t, db, "alert:batch")
+
+	st := &resolveFailingStore{AlertRuleStore: f.tdb.Store, cveID: failingCVE}
+	st.failuresLeft.Store(1)
+	ev, logBuf := f.evaluatorOver(st)
+	ev.SetChunkSize(2)
+
+	if err := ev.EvaluateBatch(ctx); err != nil {
+		t.Fatalf("EvaluateBatch with the failing resolve: %v", err)
+	}
+	if s := getLatestRunStatus(t, db, rule.ID); s != "error" {
+		t.Errorf("run status after the failed resolve = %q, want error", s)
+	}
+	if !strings.Contains(logBuf.String(), "simulated resolve failure") {
+		t.Errorf("want the resolve failure logged, got log %q", logBuf.String())
+	}
+	if got := getCursorSince(t, db, "alert:batch"); !got.Equal(heldSince) {
+		t.Errorf("cursor since = %v after the failed resolve, want it held at %v", got, heldSince)
+	}
+	if n := getCursorHeldRuns(t, db, "alert:batch"); n != 1 {
+		t.Errorf("held_runs = %d after the failed resolve, want 1", n)
+	}
+	if !getMatchState(t, db, rule.ID, failingCVE) {
+		t.Errorf("%s resolved although its resolve failed", failingCVE)
+	}
+	if getMatchState(t, db, rule.ID, droppedCVE) {
+		t.Errorf("%s still open: a failed resolve of another CVE stopped its resolution", droppedCVE)
+	}
+	if open, suppressed := eventStates(t, db, rule.ID, newCVE); open != 1 || suppressed != 0 {
+		t.Errorf("%s in the next chunk: open=%d suppressed=%d, want 1 and 0", newCVE, open, suppressed)
+	}
+	alerts := queuedCVEs(t, db, rule.ID, "alert")
+	slices.Sort(alerts)
+	if want := []string{failingCVE, droppedCVE, newCVE}; !slices.Equal(alerts, want) {
+		t.Errorf("alert deliveries %v, want %v (the next chunk's fire fanned out in the same run)", alerts, want)
+	}
+	if _, matches := latestRunCounts(t, db, rule.ID); matches != 1 {
+		t.Errorf("matches_found = %d, want 1", matches)
+	}
+	f.assertOneResolution(t, ctx, rule.ID, droppedCVE, noMatchReason)
+
+	if err := ev.EvaluateBatch(ctx); err != nil {
+		t.Fatalf("EvaluateBatch after the failure: %v", err)
+	}
+	if getMatchState(t, db, rule.ID, failingCVE) {
+		t.Errorf("%s still open after the run that followed the failure", failingCVE)
+	}
+	if got := f.resolutionsForRule(t, ctx, rule.ID); len(got) != 2 {
+		t.Errorf("resolutions = %+v, want one each for %s and %s", got, droppedCVE, failingCVE)
+	}
+	if n := getCursorHeldRuns(t, db, "alert:batch"); n != 0 {
+		t.Errorf("held_runs = %d after a successful run, want 0", n)
+	}
+}
+
+// TestResolutionNotification_RecordErrorAfterResolveErrorStopsTheRule runs the batch path
+// with one candidate per chunk: a resolve fails in chunk one and recording a fire fails in
+// chunk two. The resolve failure lets the rule go on, the record failure stops it, so
+// chunk three is not evaluated. The run reports both errors, counts the candidates and
+// matches of the two evaluated chunks, and holds the cursor.
+func TestResolutionNotification_RecordErrorAfterResolveErrorStopsTheRule(t *testing.T) {
+	f := newResolutionFixture(t)
+	ctx := context.Background()
+	db := f.tdb.DB()
+
+	const (
+		resolveFailsCVE = "CVE-2098-8301" // chunk one: stops matching; its resolve fails
+		recordFailsCVE  = "CVE-2098-8302" // chunk two: starts matching; recording it fails
+		unreachedCVE    = "CVE-2098-8303" // chunk three: starts matching; not evaluated
+	)
+	f.ingestScore(t, ctx, resolveFailsCVE, 9.8)
+	rule := f.activeBoundRule(t, ctx, highScoreCondition)
+	f.runBatch(t, ctx)
+	f.ingestScore(t, ctx, resolveFailsCVE, 4.3)
+	f.ingestScore(t, ctx, recordFailsCVE, 9.8)
+	f.ingestScore(t, ctx, unreachedCVE, 9.8)
+	heldSince := getCursorSince(t, db, "alert:batch")
+
+	resolveFailing := &resolveFailingStore{AlertRuleStore: f.tdb.Store, cveID: resolveFailsCVE}
+	resolveFailing.failuresLeft.Store(1)
+	st := &eventRecordFailingStore{AlertRuleStore: resolveFailing, ruleID: rule.ID, failuresLeft: 1}
+	ev, logBuf := f.evaluatorOver(st)
+	ev.SetChunkSize(1)
+	// AlertMatchesTotal is a process-wide counter, so this test must not call t.Parallel().
+	matchesBefore := promtestutil.ToFloat64(metrics.AlertMatchesTotal.WithLabelValues("batch"))
+
+	if err := ev.EvaluateBatch(ctx); err != nil {
+		t.Fatalf("EvaluateBatch: %v", err)
+	}
+
+	var status, errMsg string
+	if err := db.QueryRowContext(ctx,
+		`SELECT status, COALESCE(error_message, '') FROM alert_rule_runs WHERE rule_id = $1 ORDER BY started_at DESC LIMIT 1`,
+		rule.ID).Scan(&status, &errMsg); err != nil {
+		t.Fatalf("read run: %v", err)
+	}
+	if status != "error" {
+		t.Errorf("run status = %q, want error", status)
+	}
+	for _, want := range []string{"simulated resolve failure", "simulated record failure"} {
+		if !strings.Contains(errMsg, want) {
+			t.Errorf("run error_message %q does not contain %q", errMsg, want)
+		}
+		if !strings.Contains(logBuf.String(), want) {
+			t.Errorf("error log %q does not contain %q", logBuf.String(), want)
+		}
+	}
+	if candidates, matches := latestRunCounts(t, db, rule.ID); candidates != 2 || matches != 1 {
+		t.Errorf("run candidates_evaluated %d, matches_found %d; want 2 and 1 (chunks one and two)", candidates, matches)
+	}
+	if got := promtestutil.ToFloat64(metrics.AlertMatchesTotal.WithLabelValues("batch")) - matchesBefore; got != 1 {
+		t.Errorf("AlertMatchesTotal{batch} rose by %v, want 1", got)
+	}
+	if !getMatchState(t, db, rule.ID, resolveFailsCVE) {
+		t.Errorf("%s resolved although its resolve failed", resolveFailsCVE)
+	}
+	for _, cve := range []string{recordFailsCVE, unreachedCVE} {
+		if n := countAlertEvents(t, db, rule.ID, cve); n != 0 {
+			t.Errorf("%s has %d events, want none", cve, n)
+		}
+	}
+	if got := getCursorSince(t, db, "alert:batch"); !got.Equal(heldSince) {
+		t.Errorf("cursor since = %v, want it held at %v", got, heldSince)
+	}
+	if n := getCursorHeldRuns(t, db, "alert:batch"); n != 1 {
+		t.Errorf("held_runs = %d, want 1", n)
+	}
+}
+
+// reopenAfterResolveStore uses the real store and runs reopen once, right after the
+// first ResolveAlertEvent call returns, as another evaluator reopening the CVE would. It
+// counts ResolveAlertEvent calls.
+type reopenAfterResolveStore struct {
+	store.AlertRuleStore
+	reopen   func()
+	once     sync.Once
+	resolves atomic.Int32
+}
+
+func (s *reopenAfterResolveStore) ResolveAlertEvent(ctx context.Context, ruleID, orgID uuid.UUID, cveID string) (bool, error) {
+	notify, err := s.AlertRuleStore.ResolveAlertEvent(ctx, ruleID, orgID, cveID)
+	s.resolves.Add(1)
+	s.once.Do(s.reopen)
+	return notify, err
+}
+
+// TestResolutionNotification_CVEWithTwoOpenEventsResolvesOnce resolves a CVE with open
+// events at two material hashes. One resolve closes both, so the evaluation resolves the
+// CVE once: when another evaluator reopens one of the events right after that resolve,
+// the reopened event stays open and one resolution is sent.
+func TestResolutionNotification_CVEWithTwoOpenEventsResolvesOnce(t *testing.T) {
+	f := newResolutionFixture(t)
+	ctx := context.Background()
+	db := f.tdb.DB()
+
+	const cveID = "CVE-2098-8201"
+	f.ingestScore(t, ctx, cveID, 9.8)
+	rule := f.activeBoundRule(t, ctx, highScoreCondition)
+	f.runRealtime(t, ctx, cveID)
+	f.ingestScore(t, ctx, cveID, 9.9)
+	f.runRealtime(t, ctx, cveID)
+	if n := countAlertEvents(t, db, rule.ID, cveID); n != 2 {
+		t.Fatalf("alert events before the downgrade = %d, want 2", n)
+	}
+	var reopenedHash string
+	if err := db.QueryRowContext(ctx, `SELECT material_hash FROM cves WHERE cve_id = $1`, cveID).Scan(&reopenedHash); err != nil {
+		t.Fatalf("read material_hash: %v", err)
+	}
+
+	f.ingestScore(t, ctx, cveID, 4.3)
+	st := &reopenAfterResolveStore{AlertRuleStore: f.tdb.Store, reopen: func() {
+		if id, _, err := f.tdb.RecordAlertEvent(ctx, f.orgID, rule.ID, cveID, reopenedHash); err != nil || id == uuid.Nil {
+			t.Errorf("reopen: id %v, err %v; want the event reopened", id, err)
+		}
+	}}
+	ev, logBuf := f.evaluatorOver(st)
+	if err := ev.EvaluateRealtime(ctx, cveID); err != nil {
+		t.Fatalf("EvaluateRealtime: %v", err)
+	}
+	assertNoErrorLog(t, logBuf)
+
+	var open bool
+	if err := db.QueryRowContext(ctx,
+		`SELECT last_match_state FROM alert_events WHERE rule_id = $1 AND cve_id = $2 AND material_hash = $3`,
+		rule.ID, cveID, reopenedHash).Scan(&open); err != nil {
+		t.Fatalf("read reopened event: %v", err)
+	}
+	if !open {
+		t.Error("the event reopened after the resolve was closed again by the same evaluation")
+	}
+	if n := st.resolves.Load(); n != 1 {
+		t.Errorf("ResolveAlertEvent calls = %d, want 1 for the CVE", n)
+	}
+	if got := f.resolutionsForRule(t, ctx, rule.ID); len(got) != 1 {
+		t.Errorf("resolutions = %+v, want 1", got)
+	}
+}
+
+// setBatchCursor stores the batch path's cursor at since, with no held runs.
+func setBatchCursor(t *testing.T, ctx context.Context, db *sql.DB, since time.Time) {
+	t.Helper()
+	raw, err := json.Marshal(map[string]time.Time{"since": since})
+	if err != nil {
+		t.Fatalf("marshal cursor: %v", err)
+	}
+	res, err := db.ExecContext(ctx,
+		`UPDATE feed_sync_state SET cursor_json = $1 WHERE feed_name = 'alert:batch'`, raw)
+	if err != nil {
+		t.Fatalf("set batch cursor: %v", err)
+	}
+	if n, err := res.RowsAffected(); err != nil || n != 1 {
+		t.Fatalf("set batch cursor: updated %d rows, err %v; want 1 (the batch cursor row)", n, err)
+	}
+}
+
+// TestResolutionNotification_ResolveErrorHoldsCursor fails a resolve on the batch path.
+// The rule's evaluation fails, so the run holds the cursor and the next run resolves the
+// event. The CVE changed after the cursor but outside the window each run re-scans
+// behind it, so a run that advanced the cursor would never select the CVE again.
+func TestResolutionNotification_ResolveErrorHoldsCursor(t *testing.T) {
+	f := newResolutionFixture(t)
+	ctx := context.Background()
+	db := f.tdb.DB()
+
+	const cveID = "CVE-2098-8001"
+	f.ingestScore(t, ctx, cveID, 9.8)
+	rule := f.activeBoundRule(t, ctx, highScoreCondition)
+	f.runBatch(t, ctx)
+	assertEventOpen(t, db, rule.ID, cveID)
+
+	f.ingestScore(t, ctx, cveID, 4.3)
+	setBatchCursor(t, ctx, db, time.Now().Add(-time.Hour))
+	backdateModified(t, db, cveID, 30*time.Minute)
+	heldSince := getCursorSince(t, db, "alert:batch")
+
+	st := &resolveFailingStore{AlertRuleStore: f.tdb.Store}
+	st.failuresLeft.Store(1)
+	ev, logBuf := newLoggedEvaluator(f.tdb, st)
+	ev.SetDispatcher(notify.NewDispatcher(f.tdb.Store, 300))
+
+	if err := ev.EvaluateBatch(ctx); err != nil {
+		t.Fatalf("EvaluateBatch with the failing resolve: %v", err)
+	}
+	if s := getLatestRunStatus(t, db, rule.ID); s != "error" {
+		t.Errorf("run status after the failed resolve = %q, want error", s)
+	}
+	if !strings.Contains(logBuf.String(), "simulated resolve failure") {
+		t.Errorf("want the resolve failure logged, got log %q", logBuf.String())
+	}
+	if got := getCursorSince(t, db, "alert:batch"); !got.Equal(heldSince) {
+		t.Errorf("cursor since = %v after the failed resolve, want it held at %v", got, heldSince)
+	}
+	if n := getCursorHeldRuns(t, db, "alert:batch"); n != 1 {
+		t.Errorf("held_runs = %d after the failed resolve, want 1", n)
+	}
+	if !getMatchState(t, db, rule.ID, cveID) {
+		t.Error("event resolved although the resolve failed")
+	}
+	if got := f.resolutionsForRule(t, ctx, rule.ID); len(got) != 0 {
+		t.Errorf("resolutions after the failed resolve = %+v, want none", got)
+	}
+
+	if err := ev.EvaluateBatch(ctx); err != nil {
+		t.Fatalf("EvaluateBatch after the failure: %v", err)
+	}
+	if getMatchState(t, db, rule.ID, cveID) {
+		t.Error("event still open after the run that followed the failure")
+	}
+	f.assertOneResolution(t, ctx, rule.ID, cveID, noMatchReason)
+	if n := getCursorHeldRuns(t, db, "alert:batch"); n != 0 {
+		t.Errorf("held_runs = %d after a successful run, want 0", n)
+	}
+	if got := getCursorSince(t, db, "alert:batch"); !got.After(heldSince) {
+		t.Errorf("cursor since = %v after a successful run, want it advanced past %v", got, heldSince)
+	}
+}
+
 func TestResolutionNotification_FanoutErrorLeavesEventResolved(t *testing.T) {
 	f := newResolutionFixture(t)
 	ctx := context.Background()
 	disp := &failingResolutionDispatcher{}
-	f.ev.SetDispatcher(disp)
+	ev, logBuf := newLoggedEvaluator(f.tdb, f.tdb.Store)
+	ev.SetDispatcher(disp)
 
 	const cveID = "CVE-2098-7001"
 	f.ingestScore(t, ctx, cveID, 9.8)
 	rule := f.activeBoundRule(t, ctx, highScoreCondition)
-	f.runRealtime(t, ctx, cveID)
+	if err := ev.EvaluateRealtime(ctx, cveID); err != nil {
+		t.Fatalf("EvaluateRealtime: %v", err)
+	}
 
 	f.ingestScore(t, ctx, cveID, 4.3)
-	f.runRealtime(t, ctx, cveID)
+	if err := ev.EvaluateRealtime(ctx, cveID); err != nil {
+		t.Fatalf("EvaluateRealtime after the downgrade: %v", err)
+	}
 
 	if n := disp.calls.Load(); n != 1 {
 		t.Errorf("FanoutResolution calls = %d, want 1", n)
@@ -363,4 +699,5 @@ func TestResolutionNotification_FanoutErrorLeavesEventResolved(t *testing.T) {
 	if getMatchState(t, f.tdb.DB(), rule.ID, cveID) {
 		t.Error("last_match_state after a failed fan-out = true, want false")
 	}
+	assertOneErrorLine(t, logBuf, "fanout resolution notification", rule.ID, cveID, "simulated resolution fan-out failure")
 }

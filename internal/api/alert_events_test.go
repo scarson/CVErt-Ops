@@ -71,11 +71,11 @@ func TestAlertEvents_List(t *testing.T) {
 	}
 
 	// Insert events directly via store (simulating worker evaluation).
-	_, err = srv.store.RecordAlertEvent(ctx, orgID, ruleID1, "CVE-2024-00001", "hash1", false)
+	_, _, err = srv.store.RecordAlertEvent(ctx, orgID, ruleID1, "CVE-2024-00001", "hash1")
 	if err != nil {
 		t.Fatalf("insert event1: %v", err)
 	}
-	_, err = srv.store.RecordAlertEvent(ctx, orgID, ruleID2, "CVE-2024-00002", "hash2", false)
+	_, _, err = srv.store.RecordAlertEvent(ctx, orgID, ruleID2, "CVE-2024-00002", "hash2")
 	if err != nil {
 		t.Fatalf("insert event2: %v", err)
 	}
@@ -148,11 +148,11 @@ func TestAlertEvents_CveIDFilter(t *testing.T) {
 		t.Fatalf("parse ruleID: %v", err)
 	}
 
-	_, err = srv.store.RecordAlertEvent(ctx, orgID, ruleID, "CVE-2024-00010", "hashA", false)
+	_, _, err = srv.store.RecordAlertEvent(ctx, orgID, ruleID, "CVE-2024-00010", "hashA")
 	if err != nil {
 		t.Fatalf("insert event A: %v", err)
 	}
-	_, err = srv.store.RecordAlertEvent(ctx, orgID, ruleID, "CVE-2024-00020", "hashB", false)
+	_, _, err = srv.store.RecordAlertEvent(ctx, orgID, ruleID, "CVE-2024-00020", "hashB")
 	if err != nil {
 		t.Fatalf("insert event B: %v", err)
 	}
@@ -209,7 +209,7 @@ func TestAlertEvents_CrossOrgIsolation(t *testing.T) {
 	if err != nil {
 		t.Fatalf("parse ruleID: %v", err)
 	}
-	_, err = srv.store.RecordAlertEvent(ctx, orgID, ruleID, "CVE-2024-99999", "hashX", false)
+	_, _, err = srv.store.RecordAlertEvent(ctx, orgID, ruleID, "CVE-2024-99999", "hashX")
 	if err != nil {
 		t.Fatalf("insert event: %v", err)
 	}
@@ -260,11 +260,11 @@ func TestAlertEvents_LastMatchStateFilter(t *testing.T) {
 	}
 
 	// Insert two events — both default to last_match_state=true (initial fire).
-	_, err = srv.store.RecordAlertEvent(ctx, orgID, ruleID, "CVE-2024-00100", "hashM1", false)
+	_, _, err = srv.store.RecordAlertEvent(ctx, orgID, ruleID, "CVE-2024-00100", "hashM1")
 	if err != nil {
 		t.Fatalf("insert event M1: %v", err)
 	}
-	_, err = srv.store.RecordAlertEvent(ctx, orgID, ruleID, "CVE-2024-00200", "hashM2", false)
+	_, _, err = srv.store.RecordAlertEvent(ctx, orgID, ruleID, "CVE-2024-00200", "hashM2")
 	if err != nil {
 		t.Fatalf("insert event M2: %v", err)
 	}
@@ -337,7 +337,7 @@ func TestAlertEvents_Pagination(t *testing.T) {
 	for i := 1; i <= 3; i++ {
 		cveID := "CVE-2024-0100" + string(rune('0'+i))
 		hash := "pagHash" + string(rune('0'+i))
-		_, err := srv.store.RecordAlertEvent(ctx, orgID, ruleID, cveID, hash, false)
+		_, _, err := srv.store.RecordAlertEvent(ctx, orgID, ruleID, cveID, hash)
 		if err != nil {
 			t.Fatalf("insert event %d: %v", i, err)
 		}

@@ -38,9 +38,9 @@ func (s *pageCountingStore) RecordActivationAlertEvents(ctx context.Context, org
 	return s.AlertRuleStore.RecordActivationAlertEvents(ctx, orgID, ruleID, matches)
 }
 
-func (s *pageCountingStore) RecordAlertEvent(ctx context.Context, orgID, ruleID uuid.UUID, cveID, materialHash string, suppressDelivery bool) (uuid.UUID, error) {
+func (s *pageCountingStore) RecordAlertEvent(ctx context.Context, orgID, ruleID uuid.UUID, cveID, materialHash string) (uuid.UUID, bool, error) {
 	s.eventRecords.Add(1)
-	return s.AlertRuleStore.RecordAlertEvent(ctx, orgID, ruleID, cveID, materialHash, suppressDelivery)
+	return s.AlertRuleStore.RecordAlertEvent(ctx, orgID, ruleID, cveID, materialHash)
 }
 
 // newActivatingRule creates a rule in the 'activating' state, as the API does before it
@@ -163,6 +163,13 @@ func TestEvaluateActivation_PageWriteFailureFailsActivation(t *testing.T) {
 	}
 	if s := getRuleStatus(t, tdb.DB(), ruleID); s != "error" {
 		t.Errorf("rule status = %q, want error", s)
+	}
+	// The run counts the failed page's candidates and matches.
+	if s := getLatestRunStatus(t, tdb.DB(), ruleID); s != "error" {
+		t.Errorf("run status = %q, want error", s)
+	}
+	if candidates, matches := latestRunCounts(t, tdb.DB(), ruleID); candidates != 1 || matches != 1 {
+		t.Errorf("run candidates_evaluated %d, matches_found %d; want 1 and 1", candidates, matches)
 	}
 }
 

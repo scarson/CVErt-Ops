@@ -102,7 +102,7 @@ func (q *Queries) GetAlertRule(ctx context.Context, arg GetAlertRuleParams) (Ale
 }
 
 const getUnresolvedAlertEventCVEs = `-- name: GetUnresolvedAlertEventCVEs :many
-SELECT cve_id FROM alert_events
+SELECT DISTINCT cve_id FROM alert_events
 WHERE rule_id = $1 AND org_id = $2 AND last_match_state = true
 `
 
@@ -112,6 +112,8 @@ type GetUnresolvedAlertEventCVEsParams struct {
 }
 
 // Returns CVE IDs of events that last matched for this rule, used for resolution detection.
+// Each CVE appears once, however many material hashes it has open events at: one
+// ResolveAlertEvent closes them all, and the evaluator resolves each CVE at most once.
 func (q *Queries) GetUnresolvedAlertEventCVEs(ctx context.Context, arg GetUnresolvedAlertEventCVEsParams) ([]string, error) {
 	rows, err := q.db.QueryContext(ctx, getUnresolvedAlertEventCVEs, arg.RuleID, arg.OrgID)
 	if err != nil {
@@ -179,8 +181,9 @@ type ListActiveRulesForEPSSRow struct {
 }
 
 // Loads all active rules with EPSS conditions across all orgs for EPSS evaluation.
-// Called from worker (bypass_rls); no org_id filter. org_suspended tells the evaluator to
-// record a suspended org's fires with delivery suppressed.
+// Called from worker (bypass_rls); no org_id filter. org_suspended chooses how the
+// evaluator first tries to record a rule's matches (a suspended org's as one page); the
+// transaction that writes each event reads the suspension again and decides suppression.
 func (q *Queries) ListActiveRulesForEPSS(ctx context.Context) ([]ListActiveRulesForEPSSRow, error) {
 	rows, err := q.db.QueryContext(ctx, listActiveRulesForEPSS)
 	if err != nil {
@@ -233,8 +236,9 @@ type ListActiveRulesForEvaluationRow struct {
 }
 
 // Loads all active non-EPSS-only rules across all orgs for realtime and batch evaluation.
-// Called from worker (bypass_rls); no org_id filter. org_suspended tells the evaluator to
-// record a suspended org's fires with delivery suppressed.
+// Called from worker (bypass_rls); no org_id filter. org_suspended chooses how the
+// evaluator first tries to record a rule's matches (a suspended org's as one page); the
+// transaction that writes each event reads the suspension again and decides suppression.
 func (q *Queries) ListActiveRulesForEvaluation(ctx context.Context) ([]ListActiveRulesForEvaluationRow, error) {
 	rows, err := q.db.QueryContext(ctx, listActiveRulesForEvaluation)
 	if err != nil {
@@ -285,9 +289,10 @@ func (q *Queries) LockAlertEventFeed(ctx context.Context, orgID uuid.UUID) error
 }
 
 const recordActivationAlertEvents = `-- name: RecordActivationAlertEvents :execrows
-INSERT INTO alert_events (org_id, rule_id, cve_id, material_hash, last_match_state, suppress_delivery, feed_seq)
+INSERT INTO alert_events (org_id, rule_id, cve_id, material_hash, last_match_state, suppress_delivery, feed_seq,
+                          first_fired_at, last_fired_at)
 SELECT $1::uuid, $2::uuid, m.cve_id, m.material_hash, true, true,
-       nextval('alert_event_feed_seq')
+       nextval('alert_event_feed_seq'), statement_timestamp(), statement_timestamp()
 FROM (
     SELECT DISTINCT
            unnest($3::text[])         AS cve_id,
@@ -321,8 +326,9 @@ type RecordActivationAlertEventsParams struct {
 // transaction deletes it, the statement waits and then inserts. ORDER BY takes the row
 // locks in a fixed order. A CVE no longer in cves is skipped: a late-binding merge can
 // rename a CVE after the candidate query returned it, and an event under the old ID could
-// never resolve. A new event keeps the column defaults for its fire times. The caller
-// holds the org's feed lock (LockAlertEventFeed), taken before this statement locks rows.
+// never resolve. A new event's first_fired_at and last_fired_at are this statement's
+// start, as in RecordAlertEvent. The caller holds the org's feed lock
+// (LockAlertEventFeed), taken before this statement locks rows.
 func (q *Queries) RecordActivationAlertEvents(ctx context.Context, arg RecordActivationAlertEventsParams) (int64, error) {
 	result, err := q.db.ExecContext(ctx, recordActivationAlertEvents,
 		arg.OrgID,
@@ -337,8 +343,9 @@ func (q *Queries) RecordActivationAlertEvents(ctx context.Context, arg RecordAct
 }
 
 const recordAlertEvent = `-- name: RecordAlertEvent :one
-INSERT INTO alert_events (org_id, rule_id, cve_id, material_hash, last_match_state, suppress_delivery, feed_seq)
-VALUES ($1, $2, $3, $4, true, $5, nextval('alert_event_feed_seq'))
+INSERT INTO alert_events (org_id, rule_id, cve_id, material_hash, last_match_state, suppress_delivery, feed_seq,
+                          first_fired_at, last_fired_at)
+VALUES ($1, $2, $3, $4, true, $5, nextval('alert_event_feed_seq'), statement_timestamp(), statement_timestamp())
 ON CONFLICT (org_id, rule_id, cve_id, material_hash) DO UPDATE
 SET last_match_state  = true,
     suppress_delivery = EXCLUDED.suppress_delivery,
@@ -361,12 +368,15 @@ type RecordAlertEventParams struct {
 // a resolved event at the key reopens, keeping first_fired_at, with last_fired_at set to
 // this statement's start; an open event is left unchanged and no row is returned. The id
 // is returned only when this statement inserted or reopened the event, so of concurrent
-// callers exactly one receives it for each insert or reopen and is eligible to fan out.
+// callers exactly one receives it for each insert or reopen; that caller fans out if the
+// fire was recorded with suppress_delivery = false ($5, the org's suspension).
 // DO UPDATE locks the conflicting row: if another transaction deletes it,
 // the statement waits and then inserts. A position is drawn on every call, and an
-// inserted or reopened event takes it, so a feed poller sees the fire. A new event keeps
-// the column defaults for its fire times. The caller holds the org's feed lock
-// (LockAlertEventFeed), taken before this statement locks the row.
+// inserted or reopened event takes it, so a feed poller sees the fire. A new event's
+// first_fired_at and last_fired_at are this statement's start, as a reopen's
+// last_fired_at is: the statement runs after its transaction holds the feed lock, so
+// lock waits cannot give a fire written after another an earlier time. The caller holds
+// the org's feed lock (LockAlertEventFeed), taken before this statement locks the row.
 func (q *Queries) RecordAlertEvent(ctx context.Context, arg RecordAlertEventParams) (uuid.UUID, error) {
 	row := q.db.QueryRowContext(ctx, recordAlertEvent,
 		arg.OrgID,

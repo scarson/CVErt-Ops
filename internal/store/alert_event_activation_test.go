@@ -1,4 +1,4 @@
-// ABOUTME: Tests RecordActivationAlertEvents, which writes a page of suppressed matches in one statement.
+// ABOUTME: Tests RecordActivationAlertEvents and RecordSuspendedOrgAlertEvents, which write a page of suppressed matches in one statement.
 // ABOUTME: Compares its rows with the per-event RecordAlertEvent path, and checks the feed lock, the CVE guard, the reopen time and a retention delete.
 package store_test
 
@@ -7,6 +7,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"testing"
 	"time"
@@ -124,7 +125,7 @@ func TestRecordActivationAlertEvents_MatchesPerEventPath(t *testing.T) {
 	setUp := func(name string) uuid.UUID {
 		rule := mustCreateAlertRule(t, s, ctx, org.ID, name)
 		for _, e := range []struct{ cve, hash string }{{openCVE, "h"}, {resolvedCVE, "h"}, {rehashedCVE, "h1"}} {
-			if _, err := s.RecordAlertEvent(ctx, org.ID, rule.ID, e.cve, e.hash, false); err != nil {
+			if _, _, err := s.RecordAlertEvent(ctx, org.ID, rule.ID, e.cve, e.hash); err != nil {
 				t.Fatalf("setup RecordAlertEvent %s: %v", e.cve, err)
 			}
 		}
@@ -138,6 +139,8 @@ func TestRecordActivationAlertEvents_MatchesPerEventPath(t *testing.T) {
 
 	perEventRule := setUp("ActivationPagePerEvent")
 	perEventBefore := feedPositions(t, s, perEventRule)
+	// The per-event path records fires with delivery suppressed while the org is suspended.
+	setOrgSuspended(t, s, org.ID, true)
 	for _, m := range page {
 		var exists bool
 		if err := s.DB().QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM cves WHERE cve_id = $1)`, m.CVEID).Scan(&exists); err != nil {
@@ -146,10 +149,11 @@ func TestRecordActivationAlertEvents_MatchesPerEventPath(t *testing.T) {
 		if !exists {
 			continue
 		}
-		if _, err := s.RecordAlertEvent(ctx, org.ID, perEventRule, m.CVEID, m.MaterialHash, true); err != nil {
+		if _, _, err := s.RecordAlertEvent(ctx, org.ID, perEventRule, m.CVEID, m.MaterialHash); err != nil {
 			t.Fatalf("RecordAlertEvent %s: %v", m.CVEID, err)
 		}
 	}
+	setOrgSuspended(t, s, org.ID, false)
 	want := readActivationEvents(t, s, perEventRule, perEventBefore)
 
 	pageRule := setUp("ActivationPageBatched")
@@ -204,6 +208,55 @@ func TestRecordActivationAlertEvents_MatchesPerEventPath(t *testing.T) {
 
 	if n, err := s.RecordActivationAlertEvents(ctx, org.ID, pageRule, nil); err != nil || n != 0 {
 		t.Errorf("empty page: written %d, err %v; want 0, nil", n, err)
+	}
+}
+
+// TestRecordSuspendedOrgAlertEvents writes a page for an org that was suspended when its
+// rules were loaded. While the org is active the method writes nothing and reports it
+// active; while it is suspended it writes the page with delivery suppressed, as an
+// activation page is written.
+func TestRecordSuspendedOrgAlertEvents(t *testing.T) {
+	t.Parallel()
+	s := testutil.NewTestDB(t)
+	ctx := context.Background()
+	org := s.MustCreateOrg(t, ctx, "SuspendedPageOrg")
+	rule := mustCreateAlertRule(t, s, ctx, org.ID, "SuspendedPageRule")
+
+	const newCVE, resolvedCVE = "CVE-2024-87401", "CVE-2024-87402"
+	ingestCVEs(t, s, newCVE, resolvedCVE)
+	resolvedID := mustSeedResolvedEvent(t, ctx, s, org.ID, rule.ID, resolvedCVE, "h", false)
+	page := []store.AlertEventMatch{{CVEID: newCVE, MaterialHash: "h"}, {CVEID: resolvedCVE, MaterialHash: "h"}}
+
+	before := feedPositions(t, s, rule.ID)
+	written, suspended, err := s.RecordSuspendedOrgAlertEvents(ctx, org.ID, rule.ID, page)
+	if err != nil {
+		t.Fatalf("RecordSuspendedOrgAlertEvents (active org): %v", err)
+	}
+	if written != 0 || suspended {
+		t.Errorf("active org: written %d, orgSuspended %v; want 0, false", written, suspended)
+	}
+	if after := feedPositions(t, s, rule.ID); !maps.Equal(after, before) {
+		t.Errorf("active org: events changed from %v to %v, want nothing written", before, after)
+	}
+
+	setOrgSuspended(t, s, org.ID, true)
+	written, suspended, err = s.RecordSuspendedOrgAlertEvents(ctx, org.ID, rule.ID, page)
+	if err != nil {
+		t.Fatalf("RecordSuspendedOrgAlertEvents (suspended org): %v", err)
+	}
+	if written != 2 || !suspended {
+		t.Errorf("suspended org: written %d, orgSuspended %v; want 2, true", written, suspended)
+	}
+	got := readActivationEvents(t, s, rule.ID, before)
+	want := []activationEventRow{
+		{CVEID: newCVE, MaterialHash: "h", LastMatchState: true, SuppressDelivery: true, TimesFired: 1, Moved: true},
+		{CVEID: resolvedCVE, MaterialHash: "h", LastMatchState: true, SuppressDelivery: true, TimesFired: 2, Moved: true},
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("suspended org: events\n got: %+v\nwant: %+v", got, want)
+	}
+	if e := readAlertEventState(t, s, resolvedID); !e.LastMatchState {
+		t.Errorf("resolved event after the suspended page = %+v, want it reopened", e)
 	}
 }
 

@@ -1,18 +1,25 @@
-// ABOUTME: Tests that a suspended org's rules are still evaluated on the realtime, batch and EPSS paths,
-// ABOUTME: with fires and resolutions recorded but no delivery queued, and that the same rule delivers again after unsuspend.
+// ABOUTME: Tests that a suspended org's rules are still evaluated on the realtime, batch and EPSS paths, with fires and
+// ABOUTME: resolutions recorded but not delivered, decided by the suspension when each event is written, and delivered again after unsuspend.
 package alert_test
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"encoding/json"
 	"slices"
+	"sync"
 	"testing"
 
 	"github.com/google/uuid"
+	promtestutil "github.com/prometheus/client_golang/prometheus/testutil"
 
+	"github.com/scarson/cvert-ops/internal/alert"
 	"github.com/scarson/cvert-ops/internal/feed"
 	"github.com/scarson/cvert-ops/internal/merge"
+	"github.com/scarson/cvert-ops/internal/metrics"
+	"github.com/scarson/cvert-ops/internal/notify"
+	"github.com/scarson/cvert-ops/internal/store"
 	generated "github.com/scarson/cvert-ops/internal/store/generated"
 )
 
@@ -199,27 +206,11 @@ func TestSuspendedOrg_EPSSRecordsWithoutDelivery(t *testing.T) {
 	f := newResolutionFixture(t)
 	ctx := context.Background()
 	db := f.tdb.DB()
-	rule := mustEPSSRule(t, ctx, f.tdb.Store, f.orgID, "and", `[{"field":"epss_score","operator":"gte","value":0.9}]`, true)
-	f.bindChannel(t, ctx, rule.ID)
-	activateRule(t, ctx, f.tdb.Store, f.orgID, rule.ID)
-
-	// setEPSS writes the score with the EPSS adapter's per-CVE update statement.
-	setEPSS := func(cveID string, score float64) {
-		t.Helper()
-		if err := merge.Ingest(ctx, f.tdb.Store, feed.CanonicalPatch{CVEID: cveID, Status: "Analyzed"}, "nvd"); err != nil {
-			t.Fatalf("merge.Ingest(%s): %v", cveID, err)
-		}
-		if err := generated.New(db).UpdateCVEEPSS(ctx, generated.UpdateCVEEPSSParams{
-			CveID:     cveID,
-			EpssScore: sql.NullFloat64{Float64: score, Valid: true},
-		}); err != nil {
-			t.Fatalf("UpdateCVEEPSS(%s): %v", cveID, err)
-		}
-	}
+	rule := f.activeBoundEPSSRule(t, ctx)
 
 	setSuspended(t, db, f.orgID, true)
 	const during = "CVE-2026-93001"
-	setEPSS(during, 0.95)
+	f.ingestEPSS(t, ctx, during, 0.95)
 	if err := f.ev.EvaluateEPSS(ctx); err != nil {
 		t.Fatalf("EvaluateEPSS: %v", err)
 	}
@@ -233,11 +224,378 @@ func TestSuspendedOrg_EPSSRecordsWithoutDelivery(t *testing.T) {
 	// After unsuspend, the same rule delivers a new EPSS match.
 	setSuspended(t, db, f.orgID, false)
 	const after = "CVE-2026-93002"
-	setEPSS(after, 0.97)
+	f.ingestEPSS(t, ctx, after, 0.97)
 	if err := f.ev.EvaluateEPSS(ctx); err != nil {
 		t.Fatalf("EvaluateEPSS after unsuspend: %v", err)
 	}
 	if got := queuedCVEs(t, db, rule.ID, "alert"); !slices.Equal(got, []string{after}) {
 		t.Errorf("EPSS after unsuspend: alert deliveries %v, want [%s]", got, after)
+	}
+}
+
+// activeBoundEPSSRule creates an active EPSS-only rule (score at least 0.9) that delivers
+// to the fixture's channel.
+func (f *resolutionFixture) activeBoundEPSSRule(t *testing.T, ctx context.Context) *store.AlertRuleRow {
+	t.Helper()
+	rule := mustEPSSRule(t, ctx, f.tdb.Store, f.orgID, "and", `[{"field":"epss_score","operator":"gte","value":0.9}]`, true)
+	f.bindChannel(t, ctx, rule.ID)
+	activateRule(t, ctx, f.tdb.Store, f.orgID, rule.ID)
+	return rule
+}
+
+// ingestEPSS adds the CVE through the merge pipeline and writes its EPSS score with the
+// EPSS adapter's per-CVE update statement.
+func (f *resolutionFixture) ingestEPSS(t *testing.T, ctx context.Context, cveID string, score float64) {
+	t.Helper()
+	if err := merge.Ingest(ctx, f.tdb.Store, feed.CanonicalPatch{CVEID: cveID, Status: "Analyzed"}, "nvd"); err != nil {
+		t.Fatalf("merge.Ingest(%s): %v", cveID, err)
+	}
+	if err := generated.New(f.tdb.DB()).UpdateCVEEPSS(ctx, generated.UpdateCVEEPSSParams{
+		CveID:     cveID,
+		EpssScore: sql.NullFloat64{Float64: score, Valid: true},
+	}); err != nil {
+		t.Fatalf("UpdateCVEEPSS(%s): %v", cveID, err)
+	}
+}
+
+// staleHintStore uses the real store, and runs afterLoad each time the active rules
+// have been listed, so the org suspension each rule was loaded with can be out of date
+// by the time the rule's events are written.
+type staleHintStore struct {
+	store.AlertRuleStore
+	afterLoad func()
+}
+
+func (s *staleHintStore) ListActiveRulesForEvaluation(ctx context.Context) ([]store.ActiveRuleRow, error) {
+	rules, err := s.AlertRuleStore.ListActiveRulesForEvaluation(ctx)
+	if err == nil {
+		s.afterLoad()
+	}
+	return rules, err
+}
+
+func (s *staleHintStore) ListActiveRulesForEPSS(ctx context.Context) ([]store.ActiveRuleRow, error) {
+	rules, err := s.AlertRuleStore.ListActiveRulesForEPSS(ctx)
+	if err == nil {
+		s.afterLoad()
+	}
+	return rules, err
+}
+
+// evaluatorOver returns an evaluator over st with the real dispatcher, like the fixture's,
+// and the buffer its error log is written to.
+func (f *resolutionFixture) evaluatorOver(st store.AlertRuleStore) (*alert.Evaluator, *bytes.Buffer) {
+	ev, logBuf := newLoggedEvaluator(f.tdb, st)
+	ev.SetDispatcher(notify.NewDispatcher(f.tdb.Store, 300))
+	return ev, logBuf
+}
+
+// staleHintEvaluator returns an evaluator that suspends the fixture's org (or unsuspends
+// it, when suspend is false) right after it lists the active rules, and the buffer its
+// error log is written to.
+func (f *resolutionFixture) staleHintEvaluator(t *testing.T, suspend bool) (*alert.Evaluator, *bytes.Buffer) {
+	t.Helper()
+	return f.evaluatorOver(&staleHintStore{AlertRuleStore: f.tdb.Store, afterLoad: func() {
+		setSuspended(t, f.tdb.DB(), f.orgID, suspend)
+	}})
+}
+
+// assertNoErrorLog fails the test if the evaluator logged an error.
+func assertNoErrorLog(t *testing.T, logBuf *bytes.Buffer) {
+	t.Helper()
+	if logBuf.Len() != 0 {
+		t.Errorf("evaluator logged errors: %s", logBuf.String())
+	}
+}
+
+// TestStaleSuspensionHint_Fire changes the org's suspension after each path has loaded
+// its rules and before it records their matches. A fire follows the org's suspension
+// when it is recorded, not when the rules were loaded.
+func TestStaleSuspensionHint_Fire(t *testing.T) {
+	ctx := context.Background()
+	paths := []struct {
+		name string
+		// fire makes cveID match the path's rule and runs the path with ev.
+		fire func(t *testing.T, f *resolutionFixture, ev *alert.Evaluator, cveID string)
+		// rule creates the path's active rule, bound to the fixture's channel.
+		rule func(t *testing.T, f *resolutionFixture) *store.AlertRuleRow
+	}{
+		{"Realtime", func(t *testing.T, f *resolutionFixture, ev *alert.Evaluator, cveID string) {
+			f.ingestScore(t, ctx, cveID, 9.0)
+			if err := ev.EvaluateRealtime(ctx, cveID); err != nil {
+				t.Fatalf("EvaluateRealtime: %v", err)
+			}
+		}, func(t *testing.T, f *resolutionFixture) *store.AlertRuleRow {
+			return f.activeBoundRule(t, ctx, highScoreCondition)
+		}},
+		{"Batch", func(t *testing.T, f *resolutionFixture, ev *alert.Evaluator, cveID string) {
+			f.ingestScore(t, ctx, cveID, 9.0)
+			if err := ev.EvaluateBatch(ctx); err != nil {
+				t.Fatalf("EvaluateBatch: %v", err)
+			}
+		}, func(t *testing.T, f *resolutionFixture) *store.AlertRuleRow {
+			return f.activeBoundRule(t, ctx, highScoreCondition)
+		}},
+		{"EPSS", func(t *testing.T, f *resolutionFixture, ev *alert.Evaluator, cveID string) {
+			f.ingestEPSS(t, ctx, cveID, 0.95)
+			if err := ev.EvaluateEPSS(ctx); err != nil {
+				t.Fatalf("EvaluateEPSS: %v", err)
+			}
+		}, func(t *testing.T, f *resolutionFixture) *store.AlertRuleRow {
+			return f.activeBoundEPSSRule(t, ctx)
+		}},
+	}
+	for _, p := range paths {
+		t.Run(p.name+"/SuspendedAfterLoad", func(t *testing.T) {
+			f := newResolutionFixture(t)
+			db := f.tdb.DB()
+			rule := p.rule(t, f)
+			const cveID = "CVE-2026-94001"
+
+			ev, logBuf := f.staleHintEvaluator(t, true)
+			p.fire(t, f, ev, cveID)
+			assertNoErrorLog(t, logBuf)
+			if open, suppressed := eventStates(t, db, rule.ID, cveID); open != 1 || suppressed != 1 {
+				t.Errorf("fire after a suspend: open=%d suppressed=%d, want 1 and 1", open, suppressed)
+			}
+			if got := queuedCVEs(t, db, rule.ID, "alert"); len(got) != 0 {
+				t.Errorf("fire after a suspend queued alert deliveries %v, want none", got)
+			}
+		})
+		t.Run(p.name+"/UnsuspendedAfterLoad", func(t *testing.T) {
+			f := newResolutionFixture(t)
+			db := f.tdb.DB()
+			rule := p.rule(t, f)
+			setSuspended(t, db, f.orgID, true)
+			const cveID = "CVE-2026-94002"
+
+			ev, logBuf := f.staleHintEvaluator(t, false)
+			p.fire(t, f, ev, cveID)
+			assertNoErrorLog(t, logBuf)
+			if open, suppressed := eventStates(t, db, rule.ID, cveID); open != 1 || suppressed != 0 {
+				t.Errorf("fire after an unsuspend: open=%d suppressed=%d, want 1 and 0", open, suppressed)
+			}
+			if got := queuedCVEs(t, db, rule.ID, "alert"); !slices.Equal(got, []string{cveID}) {
+				t.Errorf("fire after an unsuspend: alert deliveries %v, want [%s]", got, cveID)
+			}
+		})
+	}
+}
+
+// TestStaleSuspensionHint_Resolution changes the org's suspension after the realtime
+// path has loaded its rules and before it resolves a delivered event. The resolution is
+// sent exactly when the org is not suspended when the event is resolved.
+func TestStaleSuspensionHint_Resolution(t *testing.T) {
+	ctx := context.Background()
+	for _, tc := range []struct {
+		name            string
+		suspendAtLoad   bool
+		suspendAtWrite  bool
+		wantResolutions []string
+	}{
+		{"SuspendedAfterLoad", false, true, nil},
+		{"UnsuspendedAfterLoad", true, false, []string{"CVE-2026-94101"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newResolutionFixture(t)
+			db := f.tdb.DB()
+			rule := f.activeBoundRule(t, ctx, highScoreCondition)
+			const cveID = "CVE-2026-94101"
+
+			f.ingestScore(t, ctx, cveID, 9.0)
+			f.runRealtime(t, ctx, cveID)
+			if open, suppressed := eventStates(t, db, rule.ID, cveID); open != 1 || suppressed != 0 {
+				t.Fatalf("fire while active: open=%d suppressed=%d, want 1 and 0", open, suppressed)
+			}
+
+			setSuspended(t, db, f.orgID, tc.suspendAtLoad)
+			f.ingestScore(t, ctx, cveID, 4.0)
+			ev, logBuf := f.staleHintEvaluator(t, tc.suspendAtWrite)
+			if err := ev.EvaluateRealtime(ctx, cveID); err != nil {
+				t.Fatalf("EvaluateRealtime: %v", err)
+			}
+			assertNoErrorLog(t, logBuf)
+			if open, _ := eventStates(t, db, rule.ID, cveID); open != 0 {
+				t.Fatalf("event after the CVE stopped matching: %d open, want 0", open)
+			}
+			if got := queuedCVEs(t, db, rule.ID, "resolution"); !slices.Equal(got, tc.wantResolutions) {
+				t.Errorf("resolution deliveries %v, want %v", got, tc.wantResolutions)
+			}
+		})
+	}
+}
+
+// pageCall is what one RecordSuspendedOrgAlertEvents call returned.
+type pageCall struct {
+	ruleID       uuid.UUID
+	written      int64
+	orgSuspended bool
+}
+
+// fallbackStore is a staleHintStore that also records each suspended-org page write and
+// each CVE whose RecordAlertEvent returned an event ID, and runs afterFirstFire once,
+// after the first such call.
+type fallbackStore struct {
+	staleHintStore
+	afterFirstFire func()
+
+	mu    sync.Mutex
+	pages []pageCall
+	fired []string
+}
+
+func (s *fallbackStore) RecordSuspendedOrgAlertEvents(ctx context.Context, orgID, ruleID uuid.UUID, matches []store.AlertEventMatch) (int64, bool, error) {
+	written, suspended, err := s.AlertRuleStore.RecordSuspendedOrgAlertEvents(ctx, orgID, ruleID, matches)
+	if err == nil {
+		s.mu.Lock()
+		s.pages = append(s.pages, pageCall{ruleID: ruleID, written: written, orgSuspended: suspended})
+		s.mu.Unlock()
+	}
+	return written, suspended, err
+}
+
+func (s *fallbackStore) RecordAlertEvent(ctx context.Context, orgID, ruleID uuid.UUID, cveID, materialHash string) (uuid.UUID, bool, error) {
+	id, suppressed, err := s.AlertRuleStore.RecordAlertEvent(ctx, orgID, ruleID, cveID, materialHash)
+	if err != nil || id == uuid.Nil {
+		return id, suppressed, err
+	}
+	s.mu.Lock()
+	s.fired = append(s.fired, cveID)
+	first := len(s.fired) == 1
+	s.mu.Unlock()
+	if first && s.afterFirstFire != nil {
+		s.afterFirstFire()
+	}
+	return id, suppressed, err
+}
+
+// newFallbackStore returns a fallbackStore over the fixture's store that unsuspends the
+// fixture's org right after the active rules are listed.
+func (f *resolutionFixture) newFallbackStore(t *testing.T) *fallbackStore {
+	t.Helper()
+	return &fallbackStore{staleHintStore: staleHintStore{AlertRuleStore: f.tdb.Store, afterLoad: func() {
+		setSuspended(t, f.tdb.DB(), f.orgID, false)
+	}}}
+}
+
+// TestStaleSuspensionHint_FallbackRecordsEachMatch loads the rules of a suspended org,
+// then unsuspends it before the batch path records their matches. The suspended-org page
+// write finds the org active and writes nothing, and the matches are recorded one by one
+// as for an org that was never suspended: an already-open event is left as it is, a
+// resolved event and a new key fire once each and are fanned out. The run counts every
+// matched candidate, and resolution detection still runs, also for a rule with no matches.
+func TestStaleSuspensionHint_FallbackRecordsEachMatch(t *testing.T) {
+	f := newResolutionFixture(t)
+	ctx := context.Background()
+	db := f.tdb.DB()
+	rule := f.activeBoundRule(t, ctx, highScoreCondition)
+	lowRule := f.activeBoundRule(t, ctx, `[{"field":"cvss_v3_score","operator":"lte","value":3.0}]`)
+
+	const (
+		openCVE     = "CVE-2026-94201" // open event at the matched hash
+		resolvedCVE = "CVE-2026-94202" // resolved event at the matched hash
+		newCVE      = "CVE-2026-94203" // no event yet
+		droppedCVE  = "CVE-2026-94204" // open event; stops matching rule
+		lowCVE      = "CVE-2026-94205" // open event for lowRule; stops matching it
+	)
+	for _, cve := range []string{openCVE, resolvedCVE, droppedCVE} {
+		f.ingestScore(t, ctx, cve, 9.0)
+	}
+	f.ingestScore(t, ctx, lowCVE, 2.0)
+	f.runBatch(t, ctx)
+	if _, err := f.tdb.ResolveAlertEvent(ctx, rule.ID, f.orgID, resolvedCVE); err != nil {
+		t.Fatalf("ResolveAlertEvent: %v", err)
+	}
+	f.ingestScore(t, ctx, newCVE, 9.0)
+	f.ingestScore(t, ctx, droppedCVE, 4.0)
+	f.ingestScore(t, ctx, lowCVE, 5.0)
+	// The next run scans every CVE.
+	if _, err := db.ExecContext(ctx, `DELETE FROM feed_sync_state WHERE feed_name = 'alert:batch'`); err != nil {
+		t.Fatalf("clear batch cursor: %v", err)
+	}
+	openID, openTimes, openSeq := eventFireState(t, db, rule.ID, openCVE)
+	_, resolvedTimes, _ := eventFireState(t, db, rule.ID, resolvedCVE)
+
+	setSuspended(t, db, f.orgID, true)
+	st := f.newFallbackStore(t)
+	ev, logBuf := f.evaluatorOver(st)
+	// AlertMatchesTotal is a process-wide counter, so this test must not call t.Parallel().
+	matchesBefore := promtestutil.ToFloat64(metrics.AlertMatchesTotal.WithLabelValues("batch"))
+	if err := ev.EvaluateBatch(ctx); err != nil {
+		t.Fatalf("EvaluateBatch: %v", err)
+	}
+	assertNoErrorLog(t, logBuf)
+
+	if want := []pageCall{{ruleID: rule.ID}}; !slices.Equal(st.pages, want) {
+		t.Errorf("suspended-org page writes %+v, want %+v (nothing written, org reported active)", st.pages, want)
+	}
+	if id, times, seq := eventFireState(t, db, rule.ID, openCVE); id != openID || times != openTimes || seq != openSeq {
+		t.Errorf("already-open event: id %v times_fired %d feed_seq %d, want it unchanged (%v, %d, %d)",
+			id, times, seq, openID, openTimes, openSeq)
+	}
+	if _, times, _ := eventFireState(t, db, rule.ID, resolvedCVE); times != resolvedTimes+1 {
+		t.Errorf("resolved event: times_fired %d, want %d", times, resolvedTimes+1)
+	}
+	for _, cve := range []string{resolvedCVE, newCVE} {
+		if open, suppressed := eventStates(t, db, rule.ID, cve); open != 1 || suppressed != 0 {
+			t.Errorf("%s: open=%d suppressed=%d, want 1 and 0", cve, open, suppressed)
+		}
+	}
+	alerts := queuedCVEs(t, db, rule.ID, "alert")
+	slices.Sort(alerts)
+	// The first run fanned out openCVE, resolvedCVE and droppedCVE; this one resolvedCVE and newCVE.
+	if want := []string{openCVE, resolvedCVE, resolvedCVE, newCVE, droppedCVE}; !slices.Equal(alerts, want) {
+		t.Errorf("alert deliveries %v, want %v", alerts, want)
+	}
+	if _, n := latestRunCounts(t, db, rule.ID); n != 3 {
+		t.Errorf("matches_found = %d, want 3 (every matched candidate)", n)
+	}
+	if got := promtestutil.ToFloat64(metrics.AlertMatchesTotal.WithLabelValues("batch")) - matchesBefore; got != 3 {
+		t.Errorf("AlertMatchesTotal{batch} rose by %v, want 3", got)
+	}
+	if got := queuedCVEs(t, db, rule.ID, "resolution"); !slices.Equal(got, []string{droppedCVE}) {
+		t.Errorf("rule's resolution deliveries %v, want [%s]", got, droppedCVE)
+	}
+	if got := queuedCVEs(t, db, lowRule.ID, "resolution"); !slices.Equal(got, []string{lowCVE}) {
+		t.Errorf("resolution deliveries of the rule with no matches %v, want [%s]", got, lowCVE)
+	}
+}
+
+// TestStaleSuspensionHint_SuspendedDuringFallback loads the rules of a suspended org,
+// unsuspends it before the batch path records two new matches, and suspends it again
+// after the first is recorded. Each fire follows the suspension when it is written: the
+// first is fanned out, the second is recorded with delivery suppressed.
+func TestStaleSuspensionHint_SuspendedDuringFallback(t *testing.T) {
+	f := newResolutionFixture(t)
+	ctx := context.Background()
+	db := f.tdb.DB()
+	rule := f.activeBoundRule(t, ctx, highScoreCondition)
+	cves := []string{"CVE-2026-94301", "CVE-2026-94302"}
+	for _, cve := range cves {
+		f.ingestScore(t, ctx, cve, 9.0)
+	}
+
+	setSuspended(t, db, f.orgID, true)
+	st := f.newFallbackStore(t)
+	st.afterFirstFire = func() { setSuspended(t, db, f.orgID, true) }
+	ev, logBuf := f.evaluatorOver(st)
+	if err := ev.EvaluateBatch(ctx); err != nil {
+		t.Fatalf("EvaluateBatch: %v", err)
+	}
+	assertNoErrorLog(t, logBuf)
+
+	// Candidate order is not fixed, so the CVE recorded first is the one observed.
+	if len(st.fired) != 2 {
+		t.Fatalf("fires recorded = %v, want both new CVEs", st.fired)
+	}
+	first, second := st.fired[0], st.fired[1]
+	if open, suppressed := eventStates(t, db, rule.ID, first); open != 1 || suppressed != 0 {
+		t.Errorf("fire before the suspend (%s): open=%d suppressed=%d, want 1 and 0", first, open, suppressed)
+	}
+	if open, suppressed := eventStates(t, db, rule.ID, second); open != 1 || suppressed != 1 {
+		t.Errorf("fire after the suspend (%s): open=%d suppressed=%d, want 1 and 1", second, open, suppressed)
+	}
+	if got := queuedCVEs(t, db, rule.ID, "alert"); !slices.Equal(got, []string{first}) {
+		t.Errorf("alert deliveries %v, want only [%s]", got, first)
 	}
 }

@@ -28,7 +28,7 @@ This document serves three audiences. Start here, then go directly to the sectio
 | 2 | [Database & Query Patterns](#2-database--query-patterns) | Store methods, migrations, SQL, RLS, transaction helpers | DB-1 – DB-28 | §2.C |
 | 3 | [Authentication & Security](#3-authentication--security) | Auth, OAuth, JWT, API keys, MFA, lockout, secrets | AUTH-1 – AUTH-26 | §3.C |
 | 4 | [API Design & HTTP](#4-api-design--http) | HTTP handlers, middleware, pagination, validation | API-1 – API-17 | §4.C |
-| 5 | [Notification & Alert Evaluation](#5-notification--alert-evaluation) | Alerts, delivery, webhooks, fan-out, debounce | NOTIFY-1 – NOTIFY-25 | §5.C |
+| 5 | [Notification & Alert Evaluation](#5-notification--alert-evaluation) | Alerts, delivery, webhooks, fan-out, debounce | NOTIFY-1 – NOTIFY-26 | §5.C |
 | 6 | [Architecture & Operations](#6-architecture--operations) | Startup, config, deployment, scheduling, cross-cutting | ARCH-1 – ARCH-48 | §6.C |
 | A | [Historical Changelog](#appendix-a-historical-changelog) | Provenance, validation dates, review process meta-observations | — | — |
 | B | [Unified Summary Table](#appendix-b-unified-summary-table) | All pitfalls at a glance, with severity and status | — | — |
@@ -1000,6 +1000,7 @@ Use this checklist when reviewing store methods, migrations, or SQL queries.
 - Transaction helper verification in tests: see testing-pitfalls.md Section 7 (Transaction & Store Conventions)
 - RLS dual-connection testing: see testing-pitfalls.md Section 10 (RLS & Tenant Isolation)
 - EPSS staging in feed adapters: see FEED-1 (JSON Wire Format) for streaming patterns
+- State read in the writing transaction under a share lock, and `statement_timestamp()` rather than `now()` for times that order writes: see NOTIFY-26 (per-event state read at batch start)
 # Section 3: Authentication & Security
 
 > **Reader context:** "I'm working on auth, OAuth, JWT, API keys, or MFA"
@@ -2213,6 +2214,20 @@ When a webhook endpoint goes down, all deliveries targeting it fail and are sche
 
 ---
 
+### NOTIFY-26: Per-Event State Decided From a Value Read at Batch Start
+
+**The Flaw:** The evaluator decided whether a suspended org's fires and resolutions were delivered from `org_suspended`, which `ListActiveRulesForEvaluation` and `ListActiveRulesForEPSS` read when the rules were loaded (`internal/alert/evaluator.go`). A batch or EPSS run can take a long time between loading the rules and recording a rule's events, and a site admin's suspend or unsuspend can commit in between. An org suspended during the run had its fires recorded with delivery enabled and fanned out; the deliveries were held and then sent after unsuspend, so a fire from the suspension period was delivered. An org unsuspended during the run had its fires recorded with `suppress_delivery = true`; the event already existed at that `material_hash`, so later evaluations never fired it again. Resolutions followed the stale value the same way.
+
+**Why It Matters:** An alert is lost for good, or one is sent that the suspension should have withheld, with no error. It needs a suspension change inside one run's window, so tests that suspend before the run never see it.
+
+**The Fix:** Each transaction that records or resolves events reads the org's suspension itself, after the org's alert event feed lock (`LockAlertEventFeed`), with a share lock on the org row (`GetOrgSuspendedForShare`, `internal/store/alert_rule.go`). A suspend or unsuspend is an `UPDATE organizations`, so it waits for the share lock, and a writer that meets an uncommitted suspend waits for it and reads the committed value: the state that decides an event cannot change before the event commits. `RecordAlertEvent` reports whether the fire was suppressed, and the evaluator fans out only unsuppressed fires. The value from rule load only chooses whether to try `RecordSuspendedOrgAlertEvents`, which writes a page only while the org is still suspended and otherwise writes nothing, so the evaluator records each match with `RecordAlertEvent`. Lock order is feed lock, org row, event rows; suspend and unsuspend lock only the org row, so no wait cycle is added. Tests: `internal/store/alert_event_suspension_test.go` and the `TestStaleSuspensionHint_*` tests in `internal/alert/org_suspension_test.go`, which force the interleavings with locks and a store double that changes the suspension after rule load.
+
+The same lock waits moved fire times. A new event took `now()` for `first_fired_at` and `last_fired_at`, which is its transaction's start, while a reopen took `statement_timestamp()`. A writer that started first, then waited on the feed lock or the org row, could record a later fire with an earlier time than a fire committed before it, and orphan recovery (`OrphanedAlertEvents`) compares `last_fired_at` to decide which fire is newer. Both upserts set a new event's fire times to `statement_timestamp()`; the recording statement runs after its transaction holds the feed lock, which is held to commit, so fire times follow write order up to the clock's resolution (`TestAlertEvent_FireTimesFollowWriteOrder`).
+
+**The Lesson:** State that decides how each event of a long batch is handled must be read in the transaction that writes the event, under a lock the state change has to wait for. A value read at the start of the batch is a hint for choosing a code path, never the decision. Likewise, a timestamp meant to order writes must be taken after the locks that order them: `now()` is the transaction's start and does not follow write order when the transaction waits on locks before writing.
+
+---
+
 ### Review Checklist
 
 - [ ] Activation scan runs in silent mode (writes `alert_events` but does NOT enqueue notification deliveries)?
@@ -2236,6 +2251,7 @@ When a webhook endpoint goes down, all deliveries targeting it fail and are sche
 - [ ] Digest scans start a re-scan window behind `last_run_at`, take the next cursor before the query, and leave out CVE versions already sent (NOTIFY-21)?
 - [ ] A row-limited digest or report query carries the match count before the limit, and renderers report that count rather than the number of rows (NOTIFY-23)?
 - [ ] A `FOR UPDATE SKIP LOCKED` claim either marks the row as taken before it commits or runs the work inside the claiming transaction (NOTIFY-24)?
+- [ ] State that decides each event of a long run (such as org suspension) is read in the transaction that writes the event, under a lock the state change waits for, not taken from the value read when the run loaded its rules; and a timestamp that orders writes is taken after those locks (`statement_timestamp()`, not `now()`) (NOTIFY-26)?
 
 ### See Also
 - Webhook SSRF and redirect bypass: see AUTH-17
@@ -3041,6 +3057,7 @@ These findings were predictive. Many proved accurate when implementation began; 
 | 2026-12-10 | Vendor CSAF presets design review (`dev/plans/2026-12-10-vendor-csaf-feed-presets-design.md`) | Feeds (FEED-26, FEED-27) | Empirical — a shared CSAF tracking ID as source ID would have moved rows between CVEs; every captured vendor document names note kinds in `category`, which the parser did not read |
 | 2026-12-12 | Cisco CSAF preset | Feeds (FEED-27 updated) | Empirical — captured Cisco documents put no description note on any vulnerability, and the description fallback to the document summary had to enter the content hash |
 | 2026-12-14 | Atomic alert event recording (`dev/plans/2026-12-14-atomic-alert-event-recording.md`) | Database (DB-28), Notification (NOTIFY-14, NOTIFY-20 updated) | Empirical — retention could delete a just-reopened alert event, and a match recorded as an insert then a reopen lost the fire to a delete between them; both reproduced with forced lock interleavings |
+| 2026-12-14 | Suspension decided at the event write (`dev/plans/2026-12-14-suspension-decided-at-event-write.md`) | Notification (NOTIFY-26) | Empirical — a suspend or unsuspend committed during a batch or EPSS run left fires and resolutions decided by the suspension read at rule load; a new event's `now()` fire time could precede an earlier write's after lock waits (reproduced on PostgreSQL 18 in review) |
 
 ## A.3 Meta-Observations on the Review Process
 
@@ -3084,10 +3101,10 @@ All pitfalls by domain, with entry count and key themes. For detailed status per
 | §2 Database & Query | DB-1 – DB-28 | EPSS two-statement pattern + advisory locks, FTS isolation, RLS dual-layer (org_id + SET LOCAL), transaction helper selection, IS DISTINCT FROM guards, CREATE INDEX CONCURRENTLY, soft-delete partial indexes, ANY() arrays, nullable zero-value, bounded btree keys over feed text, cleanup deletes and upserts safe against a concurrent writer |
 | §3 Auth & Security | AUTH-1 – AUTH-26 | JWT WithValidMethods, argon2 semaphore (non-blocking), refresh JTI + theft detection, OAuth state/nonce, API keys (opaque + sha256), webhook HMAC + redirect SSRF, identity by provider_user_id, atomic token consumption, security code dedup, enumeration-safe error paths, in-memory state eviction/normalization |
 | §4 API & HTTP | API-1 – API-17 | WithoutCancel for background goroutines, PATCH pointer types, RequestSize + Slowloris timeouts, keyset pagination composite cursor, pgx SimpleProtocol, unique constraint → 409, PATCH/POST validation parity, API contract consistency, admin dynamic resource discovery, commit-order polling cursor, fresh context for in-process dispatch, one decoder for a value validated and used in different places, validator and decoder agreeing on member names (security: API-15), `UnmarshalJSONFrom` for v2 strictness, `omitzero` + `nullable:"false"` |
-| §5 Notification & Alert | NOTIFY-1 – NOTIFY-25 | Activation scan (silent + async + paginated + zombie sweep), EPSS separate evaluator, dry-run isolation, rejected CVE filter, webhook delivery (3-phase + timeout + MaxConnsPerHost + body drain), fan-out (WaitGroup + per-channel continue), debounce, soft-delete channels, retry jitter, evaluator cursor re-scan window, digest re-scan window with sent-version list, digest total count beyond the row limit, digest claim held for the whole run, alert debounce index over open batches only |
+| §5 Notification & Alert | NOTIFY-1 – NOTIFY-26 | Activation scan (silent + async + paginated + zombie sweep), EPSS separate evaluator, dry-run isolation, rejected CVE filter, webhook delivery (3-phase + timeout + MaxConnsPerHost + body drain), fan-out (WaitGroup + per-channel continue), debounce, soft-delete channels, retry jitter, evaluator cursor re-scan window, digest re-scan window with sent-version list, digest total count beyond the row limit, digest claim held for the whole run, alert debounce index over open batches only, per-event state read in the writing transaction |
 | §6 Architecture & Ops | ARCH-1 – ARCH-48 | RLS deployment config, timezone/automemlimit/SimpleProtocol imports, migration locks, DST-safe scheduling, connection pool sizing, statement timeout, rate limiter eviction, feature flag enforcement points, infrastructure-consumer connection, silent error suppression, config constant invariants, goroutine lifecycle (WithoutCancel + join + semaphore + timeout), stable bytes for hash inputs (v1 marshal, RFC 8785, v2 map order) |
 
-**Total: ~168 pitfall entries across 6 domains.**
+**Total: ~169 pitfall entries across 6 domains.**
 
 ---
 

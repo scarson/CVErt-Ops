@@ -1928,7 +1928,7 @@ export interface paths {
         };
         /**
          * Describe the calling credential
-         * @description For an API key: the key's ID, name, role and expiry, and its org with the role the key acts with, the org's tier and its rate limit. A key's request counts against its org's rate limit. For a browser session: the user and each org where the membership is active, with whether a site admin has suspended it. Answers 403 for a key whose creator is no longer an active member of the key's org, and 403 with problem type urn:cvert:error:org_suspended for a key of a suspended org.
+         * @description For an API key: the key's ID, name, role and expiry, and its org with the role the key acts with, the org's tier and its rate limit. A key's request counts against its org's rate limit, and one over it answers 429 with problem type urn:cvert:error:rate_limited and Retry-After. For a browser session: the user and each org where the membership is active, with whether a site admin has suspended it. For both, the server's build version, for diagnostics. Answers 403 for a key whose creator is no longer an active member of the key's org, and 403 with problem type urn:cvert:error:org_suspended for a key of a suspended org.
          */
         get: operations["whoami"];
         put?: never;
@@ -2501,6 +2501,8 @@ export interface components {
              * @enum {string}
              */
             principal: "api_key" | "session";
+            /** @description The server that answered. Present for both principals. */
+            server: components["schemas"]["CallerServer"];
             /**
              * Format: uuid
              * @description The user the request acts as. For an API key, the user who created it.
@@ -2515,7 +2517,7 @@ export interface components {
             id: string;
             /** @description Organization name. */
             name: string;
-            /** @description The API rate limit that applies to requests in this org. */
+            /** @description The API rate limit that applies to requests in this org. A request over it gets 429 with problem type urn:cvert:error:rate_limited and a Retry-After header: the whole seconds until the bucket holds a request again. */
             rate_limit: components["schemas"]["CallerRateLimit"];
             /**
              * @description The role requests act with in this org.
@@ -2543,6 +2545,10 @@ export interface components {
              * @enum {string}
              */
             scope: "org";
+        };
+        CallerServer: {
+            /** @description The server build's version string; dev for a build that sets none. For diagnostics only: a client must not use it to decide whether an operation is supported. */
+            version: string;
         };
         ChangePasswordInputBody: {
             /**

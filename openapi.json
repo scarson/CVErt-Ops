@@ -8128,6 +8128,15 @@
               "description": "Remember-device token (optional)",
               "type": "string"
             }
+          },
+          {
+            "description": "Access token cookie of an earlier session, which the sign-in ends (optional)",
+            "in": "cookie",
+            "name": "access_token",
+            "schema": {
+              "description": "Access token cookie of an earlier session, which the sign-in ends (optional)",
+              "type": "string"
+            }
           }
         ],
         "requestBody": {
@@ -8180,6 +8189,15 @@
       "post": {
         "operationId": "logout",
         "parameters": [
+          {
+            "description": "Access token cookie",
+            "in": "cookie",
+            "name": "access_token",
+            "schema": {
+              "description": "Access token cookie",
+              "type": "string"
+            }
+          },
           {
             "description": "Refresh token cookie",
             "in": "cookie",
@@ -8243,7 +8261,15 @@
                 }
               }
             },
-            "description": "OK"
+            "description": "OK",
+            "headers": {
+              "Secure-Session-Registration": {
+                "schema": {
+                  "description": "DBSC registration offer for the browser session, when one is made",
+                  "type": "string"
+                }
+              }
+            }
           },
           "default": {
             "content": {
@@ -8755,6 +8781,15 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "description": "Access token cookie of an earlier session, which completing the sign-in ends (optional)",
+            "in": "cookie",
+            "name": "access_token",
+            "schema": {
+              "description": "Access token cookie of an earlier session, which completing the sign-in ends (optional)",
+              "type": "string"
+            }
           }
         ],
         "requestBody": {
@@ -8974,6 +9009,17 @@
     "/auth/reset-password": {
       "post": {
         "operationId": "reset-password",
+        "parameters": [
+          {
+            "description": "Access token cookie of an earlier session, which a reset that leaves an MFA step pending ends (optional)",
+            "in": "cookie",
+            "name": "access_token",
+            "schema": {
+              "description": "Access token cookie of an earlier session, which a reset that leaves an MFA step pending ends (optional)",
+              "type": "string"
+            }
+          }
+        ],
         "requestBody": {
           "content": {
             "application/json": {

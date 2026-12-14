@@ -173,6 +173,8 @@ services:
       # PLAN.md §7.1: COOKIE_SECURE=true because Caddy always serves HTTPS.
       # For go run (without Caddy) set COOKIE_SECURE=false in .env.
       COOKIE_SECURE:             ${COOKIE_SECURE:-true}
+      # Device-bound sessions (DBSC) in Chrome; they need HTTPS, which Caddy serves.
+      DBSC_ENABLED:              ${DBSC_ENABLED:-true}
       REGISTRATION_MODE:         ${REGISTRATION_MODE:-open}
       SHUTDOWN_TIMEOUT_SECONDS:  ${SHUTDOWN_TIMEOUT_SECONDS:-60}
 

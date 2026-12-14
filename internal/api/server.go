@@ -63,6 +63,8 @@ type Server struct {
 	dryRunSem             chan struct{} // server-wide slots for concurrent alert-rule dry-runs, all orgs together
 	checkLimits           check.Limits  // per-item and per-advisory version check limits
 	rateLimiter           *ipRateLimiter
+	dbscIPLimiter         *ipRateLimiter             // per client IP, both DBSC endpoints
+	dbscSessionLimiter    *ipRateLimiter             // per DBSC session identifier and client IP, the refresh endpoint
 	ghOAuth               *oauth2.Config             // nil when GitHub OAuth is not configured
 	ghAPIBaseURL          string                     // GitHub REST API base URL; overridable in tests
 	googleOIDC            *oidc.Provider             // nil when Google OIDC is not configured
@@ -70,7 +72,9 @@ type Server struct {
 	orgRL                 *orgRateLimiter            // per-org API rate limiter
 	scimRL                *scimRateLimiter           // per-org SCIM rate limiter (separate from API)
 	tierCache             *tierCache                 // short-lived cache for org tier + overrides
-	oidcProviders         sync.Map                   // issuer URL → *oidc.Provider; lazy-loaded per SSO connection
+	oidcProviders         oidcProviderCache          // issuer URL → *oidc.Provider; lazy-loaded per SSO connection
+	ssoPrivateDests       notify.PrivateDestinations // SSO identity provider hosts allowed on private networks
+	ssoClient             *http.Client               // SSRF-safe client for every SSO request: discovery, keys, code exchange
 	alertCache            *alert.RuleCache           // nil when alert evaluation is not configured
 	alertEvaluator        *alert.Evaluator           // nil when alert evaluation is not configured
 	llm                   ai.LLMClient               // nil when AI features are not configured
@@ -87,8 +91,14 @@ type Server struct {
 	healthChecks          []func() bool              // extra readiness checks (e.g., delivery worker)
 	humaAPI               huma.API                   // production huma API instance for spec merging
 	rootRouter            *chi.Mux                   // router Handler returns; the API key scope check matches routes against it
+	dbscDeadline          time.Duration              // bounds the work of one DBSC request; dbscRequestDeadline outside tests
 	mcpLogger             *slog.Logger               // the MCP endpoint's logger; nil means slog.Default()
 }
+
+// ssoMaxResponseBytes caps one SSO response body (a discovery document, a key
+// set or a token response). It matches the 1 MiB that golang.org/x/oauth2
+// already reads at most from a token response.
+const ssoMaxResponseBytes = 1 << 20
 
 // NewServer creates a Server. Returns an error if Google OIDC initialization fails.
 // If cfg.GoogleClientID is empty, Google OIDC is skipped.
@@ -97,6 +107,17 @@ func NewServer(s *store.Store, cfg *config.Config, deps ServerDeps) (*Server, er
 	if err != nil {
 		return nil, fmt.Errorf("webhook private destinations: %w", err)
 	}
+	ssoPrivateDests, err := notify.ParseSSOPrivateDestinations(cfg.SSOPrivateHosts, cfg.SSOPrivateCIDRs, cfg.SSOPrivatePorts)
+	if err != nil {
+		return nil, fmt.Errorf("SSO private destinations: %w", err)
+	}
+	ssoClient, err := notify.BuildSafeClient(ssoPrivateDests)
+	if err != nil {
+		return nil, fmt.Errorf("SSO HTTP client: %w", err)
+	}
+	// go-oidc reads discovery documents and key sets whole (io.ReadAll), so the
+	// client caps every SSO response body.
+	ssoClient.Transport = notify.LimitResponseBody(ssoClient.Transport, ssoMaxResponseBytes)
 	trustedProxies, err := parseTrustedProxies(cfg.TrustedProxies)
 	if err != nil {
 		return nil, err
@@ -130,6 +151,8 @@ func NewServer(s *store.Store, cfg *config.Config, deps ServerDeps) (*Server, er
 		dryRunSem:             make(chan struct{}, maxConcurrentDryRuns),
 		checkLimits:           check.DefaultLimits,
 		rateLimiter:           rl,
+		dbscIPLimiter:         newIPRateLimiter(dbscIPRate, dbscIPBurst, evictTTL),
+		dbscSessionLimiter:    newIPRateLimiter(rate.Every(dbscSessionInterval), dbscSessionBurst, evictTTL),
 		orgRL:                 orgRL,
 		tierCache:             tc,
 		ghAPIBaseURL:          "https://api.github.com",
@@ -140,11 +163,14 @@ func NewServer(s *store.Store, cfg *config.Config, deps ServerDeps) (*Server, er
 		llm:                   deps.LLM,
 		auditWriter:           deps.AuditWriter,
 		privateDests:          privateDests,
+		ssoPrivateDests:       ssoPrivateDests,
+		ssoClient:             ssoClient,
 		trustedProxies:        trustedProxies,
 		configHolder:          deps.ConfigHolder,
 		rescanFunc:            deps.RescanFunc,
 		expectedSchemaVersion: deps.ExpectedSchemaVersion,
 		versionInfo:           deps.VersionInfo,
+		dbscDeadline:          dbscRequestDeadline,
 		mcpLogger:             deps.MCPLogger,
 	}
 
@@ -194,6 +220,12 @@ func NewServer(s *store.Store, cfg *config.Config, deps ServerDeps) (*Server, er
 func (srv *Server) Close() {
 	if srv.rateLimiter != nil {
 		srv.rateLimiter.Stop()
+	}
+	if srv.dbscIPLimiter != nil {
+		srv.dbscIPLimiter.Stop()
+	}
+	if srv.dbscSessionLimiter != nil {
+		srv.dbscSessionLimiter.Stop()
 	}
 	if srv.orgRL != nil {
 		srv.orgRL.Stop()
@@ -304,6 +336,13 @@ func (srv *Server) Handler() http.Handler {
 	apiRouter.With(srv.authRateLimit()).Get("/auth/oidc/{connection_id}/login", srv.oidcLoginHandler)
 	apiRouter.With(srv.authRateLimit()).Get("/auth/oidc/callback", srv.oidcCallbackHandler)
 	apiRouter.With(srv.authRateLimit()).Get("/auth/oidc/link-callback", srv.oidcLinkCallbackHandler)
+
+	// ── DBSC (chi, not huma — Chrome acts on the status codes) ───────────────
+	// No authRateLimit wrapper: the handlers rate-limit after their
+	// Sec-Fetch-Site check, with the 429 Chrome treats as temporary. csrfProtect
+	// exempts both paths. Each response is counted in cvertops_dbsc_requests_total.
+	apiRouter.Post("/auth/dbsc/register", countDBSCRequests("register", srv.dbscRegisterHandler))
+	apiRouter.Post("/auth/dbsc/refresh", countDBSCRequests("refresh", srv.dbscRefreshHandler))
 
 	// ── Credential self-description (API key or session) ────────────────────
 	apiRouter.With(srv.RequireAuthenticated()).Get("/whoami", srv.whoamiHandler)

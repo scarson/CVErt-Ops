@@ -41,7 +41,7 @@ func TestAdminListUsers_BasicPagination(t *testing.T) {
 	}
 
 	secret := "test-jwt-secret-admin-users"
-	token, err := auth.IssueAccessToken([]byte(secret), admin.ID, 1, 15*time.Minute)
+	token, err := auth.IssueAccessToken([]byte(secret), admin.ID, 1, uuid.Nil, 15*time.Minute)
 	if err != nil {
 		t.Fatalf("issue token: %v", err)
 	}
@@ -94,7 +94,7 @@ func TestAdminDisableUser_Success(t *testing.T) {
 	}
 
 	secret := "test-jwt-secret-admin-disable"
-	token, err := auth.IssueAccessToken([]byte(secret), admin.ID, 1, 15*time.Minute)
+	token, err := auth.IssueAccessToken([]byte(secret), admin.ID, 1, uuid.Nil, 15*time.Minute)
 	if err != nil {
 		t.Fatalf("issue token: %v", err)
 	}
@@ -140,7 +140,7 @@ func TestAdminDisableUser_SelfDisablePrevented(t *testing.T) {
 	}
 
 	secret := "test-jwt-secret-admin-selfdisable"
-	token, err := auth.IssueAccessToken([]byte(secret), admin.ID, 1, 15*time.Minute)
+	token, err := auth.IssueAccessToken([]byte(secret), admin.ID, 1, uuid.Nil, 15*time.Minute)
 	if err != nil {
 		t.Fatalf("issue token: %v", err)
 	}
@@ -189,7 +189,7 @@ func TestAdminEnableUser_Success(t *testing.T) {
 	}
 
 	secret := "test-jwt-secret-admin-enable"
-	token, err := auth.IssueAccessToken([]byte(secret), admin.ID, 1, 15*time.Minute)
+	token, err := auth.IssueAccessToken([]byte(secret), admin.ID, 1, uuid.Nil, 15*time.Minute)
 	if err != nil {
 		t.Fatalf("issue token: %v", err)
 	}
@@ -240,7 +240,7 @@ func TestAdminResetPassword_Success(t *testing.T) {
 	}
 
 	secret := "test-jwt-secret-admin-reset"
-	token, err := auth.IssueAccessToken([]byte(secret), admin.ID, 1, 15*time.Minute)
+	token, err := auth.IssueAccessToken([]byte(secret), admin.ID, 1, uuid.Nil, 15*time.Minute)
 	if err != nil {
 		t.Fatalf("issue token: %v", err)
 	}
@@ -283,7 +283,7 @@ func TestAdminUsers_RequiresSiteAdmin(t *testing.T) {
 	}
 
 	secret := "test-jwt-secret-admin-users-nonadmin"
-	token, err := auth.IssueAccessToken([]byte(secret), user.ID, 1, 15*time.Minute)
+	token, err := auth.IssueAccessToken([]byte(secret), user.ID, 1, uuid.Nil, 15*time.Minute)
 	if err != nil {
 		t.Fatalf("issue token: %v", err)
 	}
@@ -348,7 +348,7 @@ func newSiteAdminResetTest(t *testing.T, ctx context.Context) siteAdminResetTest
 	if err != nil {
 		t.Fatalf("create target: %v", err)
 	}
-	token, err := auth.IssueAccessToken(srv.jwtSecret(), admin.ID, int(admin.TokenVersion), 15*time.Minute)
+	token, err := auth.IssueAccessToken(srv.jwtSecret(), admin.ID, int(admin.TokenVersion), uuid.Nil, 15*time.Minute)
 	if err != nil {
 		t.Fatalf("issue token: %v", err)
 	}

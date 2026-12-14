@@ -23,7 +23,12 @@ import (
 // is unset, so sign-in redirects go to the API's own origin. Like newMFAServer
 // it can issue pending tokens and verify TOTP codes, and it records security
 // events through a real writer (srv.eventWriter).
-func newOIDCTestServer(t *testing.T, db *testutil.TestDB) (*Server, *httptest.Server) {
+//
+// The mock identity provider serves plain HTTP on 127.0.0.1, so the server lists
+// it as an SSO private destination, as an operator would list an identity
+// provider on a LAN: host 127.0.0.1, network 127.0.0.0/8 and the mock's port.
+// With a nil mock the server lists no SSO private destination.
+func newOIDCTestServer(t *testing.T, db *testutil.TestDB, mock *testutil.MockOIDC) (*Server, *httptest.Server) {
 	t.Helper()
 	cfg := &config.Config{ //nolint:exhaustruct,gosec // test: only relevant fields set
 		JWTSecret:           "oidc-test-secret-32-bytes-aaaaaaa",
@@ -32,6 +37,15 @@ func newOIDCTestServer(t *testing.T, db *testutil.TestDB) (*Server, *httptest.Se
 		RegistrationMode:    "open",
 		MFAPendingTokenTTL:  5 * time.Minute,
 		SSOEncryptionKey:    testSSOEncryptionKey,
+	}
+	if mock != nil {
+		mockURL, err := url.Parse(mock.Server.URL)
+		if err != nil {
+			t.Fatalf("parse mock IdP URL: %v", err)
+		}
+		cfg.SSOPrivateHosts = mockURL.Hostname()
+		cfg.SSOPrivateCIDRs = "127.0.0.0/8"
+		cfg.SSOPrivatePorts = mockURL.Port()
 	}
 	srv, err := NewServer(db.Store, cfg, ServerDeps{EventWriter: secure.NewEventWriter(db.Store)})
 	if err != nil {
@@ -113,7 +127,7 @@ func TestOIDCFlow_Success(t *testing.T) {
 	db := testutil.NewTestDB(t)
 	ctx := context.Background()
 	mock := testutil.NewMockOIDC(t)
-	srv, ts := newOIDCTestServer(t, db)
+	srv, ts := newOIDCTestServer(t, db, mock)
 
 	_, connID := setupOIDCConnection(t, db, srv, ts, mock, "oidc-owner@example.com", []string{"corp.com"}, true)
 
@@ -214,7 +228,7 @@ func TestOIDCFlow_NoIdentity(t *testing.T) {
 	db := testutil.NewTestDB(t)
 	ctx := context.Background()
 	mock := testutil.NewMockOIDC(t)
-	srv, ts := newOIDCTestServer(t, db)
+	srv, ts := newOIDCTestServer(t, db, mock)
 
 	_, connID := setupOIDCConnection(t, db, srv, ts, mock, "oidc-nolink@example.com", []string{"nolink.com"}, true)
 
@@ -276,7 +290,7 @@ func TestOIDCFlow_CSRFMismatch(t *testing.T) {
 	db := testutil.NewTestDB(t)
 	ctx := context.Background()
 	mock := testutil.NewMockOIDC(t)
-	srv, ts := newOIDCTestServer(t, db)
+	srv, ts := newOIDCTestServer(t, db, mock)
 
 	_, connID := setupOIDCConnection(t, db, srv, ts, mock, "oidc-csrf@example.com", nil, true)
 
@@ -304,7 +318,7 @@ func TestOIDCFlow_DisabledConnection(t *testing.T) {
 	db := testutil.NewTestDB(t)
 	ctx := context.Background()
 	mock := testutil.NewMockOIDC(t)
-	srv, ts := newOIDCTestServer(t, db)
+	srv, ts := newOIDCTestServer(t, db, mock)
 
 	// Create disabled connection.
 	_, connID := setupOIDCConnection(t, db, srv, ts, mock, "oidc-disabled@example.com", nil, false)
@@ -330,7 +344,7 @@ func TestOIDCFlow_CrossOrgIsolation(t *testing.T) {
 	db := testutil.NewTestDB(t)
 	ctx := context.Background()
 	mock := testutil.NewMockOIDC(t)
-	srv, ts := newOIDCTestServer(t, db)
+	srv, ts := newOIDCTestServer(t, db, mock)
 
 	// Create two orgs with SSO connections pointing at the same mock IdP.
 	_, connID1 := setupOIDCConnection(t, db, srv, ts, mock, "cross-org1@example.com", nil, true)
@@ -442,7 +456,7 @@ func TestIdentityLinking_Success(t *testing.T) {
 	db := testutil.NewTestDB(t)
 	ctx := context.Background()
 	mock := testutil.NewMockOIDC(t)
-	srv, ts := newOIDCTestServer(t, db)
+	srv, ts := newOIDCTestServer(t, db, mock)
 
 	orgID, connID := setupOIDCConnection(t, db, srv, ts, mock, "link-owner@example.com", nil, true)
 
@@ -522,7 +536,7 @@ func TestIdentityLinking_AlreadyLinked(t *testing.T) {
 	db := testutil.NewTestDB(t)
 	ctx := context.Background()
 	mock := testutil.NewMockOIDC(t)
-	srv, ts := newOIDCTestServer(t, db)
+	srv, ts := newOIDCTestServer(t, db, mock)
 
 	orgID, connID := setupOIDCConnection(t, db, srv, ts, mock, "link-dupe@example.com", nil, true)
 
@@ -603,7 +617,7 @@ func TestIdentityLinking_NoAuthCookie(t *testing.T) {
 	db := testutil.NewTestDB(t)
 	ctx := context.Background()
 	mock := testutil.NewMockOIDC(t)
-	srv, ts := newOIDCTestServer(t, db)
+	srv, ts := newOIDCTestServer(t, db, mock)
 
 	orgID, _ := setupOIDCConnection(t, db, srv, ts, mock, "link-noauth@example.com", nil, true)
 
@@ -641,7 +655,7 @@ func TestIdentityLinking_InvalidJWT(t *testing.T) {
 	db := testutil.NewTestDB(t)
 	ctx := context.Background()
 	mock := testutil.NewMockOIDC(t)
-	srv, ts := newOIDCTestServer(t, db)
+	srv, ts := newOIDCTestServer(t, db, mock)
 
 	orgID, _ := setupOIDCConnection(t, db, srv, ts, mock, "link-badjwt@example.com", nil, true)
 
@@ -678,7 +692,7 @@ func TestIdentityLinking_NoSSOConnection(t *testing.T) {
 	t.Parallel()
 	db := testutil.NewTestDB(t)
 	ctx := context.Background()
-	_, ts := newOIDCTestServer(t, db)
+	_, ts := newOIDCTestServer(t, db, nil)
 
 	// Create user + org but NO SSO connection.
 	reg := doRegister(t, ctx, ts, "link-nosso@example.com", "test-password-1234")
@@ -710,7 +724,7 @@ func TestIdentityLinking_DisabledSSO(t *testing.T) {
 	db := testutil.NewTestDB(t)
 	ctx := context.Background()
 	mock := testutil.NewMockOIDC(t)
-	srv, ts := newOIDCTestServer(t, db)
+	srv, ts := newOIDCTestServer(t, db, mock)
 
 	// Create SSO connection with enabled=false.
 	orgID, _ := setupOIDCConnection(t, db, srv, ts, mock, "link-disabled@example.com", nil, false)
@@ -743,7 +757,7 @@ func TestIdentityLinking_Idempotent(t *testing.T) {
 	db := testutil.NewTestDB(t)
 	ctx := context.Background()
 	mock := testutil.NewMockOIDC(t)
-	srv, ts := newOIDCTestServer(t, db)
+	srv, ts := newOIDCTestServer(t, db, mock)
 
 	orgID, connID := setupOIDCConnection(t, db, srv, ts, mock, "link-idem@example.com", nil, true)
 
@@ -808,9 +822,9 @@ func TestIdentityLinking_Idempotent(t *testing.T) {
 
 // ── Audit integration ───────────────────────────────────────────────────────
 
-func newAuditOIDCTestServer(t *testing.T, db *testutil.TestDB) (*Server, *httptest.Server, *audit.Writer) {
+func newAuditOIDCTestServer(t *testing.T, db *testutil.TestDB, mock *testutil.MockOIDC) (*Server, *httptest.Server, *audit.Writer) {
 	t.Helper()
-	srv, ts := newOIDCTestServer(t, db)
+	srv, ts := newOIDCTestServer(t, db, mock)
 	w := audit.NewWriter(db.Store, slog.Default())
 	srv.auditWriter = w
 	return srv, ts, w
@@ -821,7 +835,7 @@ func TestAudit_IdentityLinking(t *testing.T) {
 	db := testutil.NewTestDB(t)
 	ctx := context.Background()
 	mock := testutil.NewMockOIDC(t)
-	srv, ts, aw := newAuditOIDCTestServer(t, db)
+	srv, ts, aw := newAuditOIDCTestServer(t, db, mock)
 
 	orgID, _ := setupOIDCConnection(t, db, srv, ts, mock, "audit-link@example.com", nil, true)
 	oid := mustParseUUID(t, orgID)
@@ -902,7 +916,7 @@ func TestOIDCLogin_InvalidConnectionID(t *testing.T) {
 	t.Parallel()
 	db := testutil.NewTestDB(t)
 	ctx := context.Background()
-	_, ts := newOIDCTestServer(t, db)
+	_, ts := newOIDCTestServer(t, db, nil)
 
 	client := ts.Client()
 	client.CheckRedirect = noRedirect
@@ -922,7 +936,7 @@ func TestOIDCLogin_NonexistentConnectionID(t *testing.T) {
 	t.Parallel()
 	db := testutil.NewTestDB(t)
 	ctx := context.Background()
-	_, ts := newOIDCTestServer(t, db)
+	_, ts := newOIDCTestServer(t, db, nil)
 
 	client := ts.Client()
 	client.CheckRedirect = noRedirect

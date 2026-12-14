@@ -74,7 +74,7 @@ func chunkDestination(cfg WebhookConfig) string {
 // more may be sent or written. Between a chunk's pacing slot and its send, the claim is
 // renewed (store.RenewDeliveryClaim): a renewal refused means errClaimLost and the
 // chunk is not sent, and a renewal that fails is a *chunkError for a chunk not sent.
-// Each chunk's request has a deadline webhookClientTimeout after its renewal began, so a
+// Each chunk's request has a deadline outboundClientTimeout after its renewal began, so a
 // worker that stalls between the renewal and the send until the deadline has passed
 // sends nothing for that chunk. Every chunk's pacing wait has the attempt's deadline,
 // slackAttemptBudget after it began, read on the pacer's clock: a chunk whose slot is
@@ -141,7 +141,7 @@ func (w *Worker) deliverSlack(ctx context.Context, row store.ClaimedDelivery, cf
 }
 
 // renewAndSendChunk renews the worker's claim on row and then sends one message of a
-// chunked delivery. The request's deadline, webhookClientTimeout, is set before the
+// chunked delivery. The request's deadline, outboundClientTimeout, is set before the
 // renewal, so the request cannot outlive the claim the renewal confirmed, even when the
 // worker's client has no timeout of its own. A worker that stalls after the renewal
 // until the deadline has passed sends nothing: the stuck threshold is longer than the

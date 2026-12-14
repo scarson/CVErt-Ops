@@ -11,6 +11,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/scarson/cvert-ops/internal/auth"
 	"github.com/scarson/cvert-ops/internal/testutil"
 )
@@ -30,7 +32,7 @@ func TestBulkRetryDeliveries_IgnoresBodyLimit(t *testing.T) {
 	}
 
 	secret := "test-jwt-secret-admin-deliveries"
-	token, err := auth.IssueAccessToken([]byte(secret), admin.ID, 1, 15*time.Minute)
+	token, err := auth.IssueAccessToken([]byte(secret), admin.ID, 1, uuid.Nil, 15*time.Minute)
 	if err != nil {
 		t.Fatalf("issue token: %v", err)
 	}
@@ -84,7 +86,7 @@ func TestBulkRetryDeliveries_DefaultLimit(t *testing.T) {
 	}
 
 	secret := "test-jwt-secret-admin-deliveries-default"
-	token, err := auth.IssueAccessToken([]byte(secret), admin.ID, 1, 15*time.Minute)
+	token, err := auth.IssueAccessToken([]byte(secret), admin.ID, 1, uuid.Nil, 15*time.Minute)
 	if err != nil {
 		t.Fatalf("issue token: %v", err)
 	}

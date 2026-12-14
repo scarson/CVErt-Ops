@@ -134,6 +134,19 @@ func kevSourceHasKEVFields(t *testing.T, ctx context.Context, tdb *testutil.Test
 // query protocol, multi-statement files).
 func newMigrator(t *testing.T, tdb *testutil.TestDB) *migrate.Migrate {
 	t.Helper()
+	m := openMigrator(t, tdb)
+	t.Cleanup(func() {
+		if srcErr, dbErr := m.Close(); srcErr != nil || dbErr != nil {
+			t.Errorf("close migrator: source %v, database %v", srcErr, dbErr)
+		}
+	})
+	return m
+}
+
+// openMigrator returns golang-migrate configured as newMigrator configures it,
+// which the caller must close.
+func openMigrator(t *testing.T, tdb *testutil.TestDB) *migrate.Migrate {
+	t.Helper()
 	connCfg, err := pgx.ParseConfig(tdb.URL)
 	if err != nil {
 		t.Fatalf("parse test database URL: %v", err)
@@ -155,11 +168,6 @@ func newMigrator(t *testing.T, tdb *testutil.TestDB) *migrate.Migrate {
 		_ = db.Close()
 		t.Fatalf("migrate init: %v", err)
 	}
-	t.Cleanup(func() {
-		if srcErr, dbErr := m.Close(); srcErr != nil || dbErr != nil {
-			t.Errorf("close migrator: source %v, database %v", srcErr, dbErr)
-		}
-	})
 	return m
 }
 

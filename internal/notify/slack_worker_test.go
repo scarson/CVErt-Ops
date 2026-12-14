@@ -639,8 +639,8 @@ func TestWorker_SlackChunkRequestHasDeadline(t *testing.T) {
 		t.Fatalf("requests = %d, want 3", len(recorder.remaining))
 	}
 	for i, remaining := range recorder.remaining {
-		if remaining < 0 || remaining > notify.WebhookClientTimeout {
-			t.Errorf("chunk %d sent %v before its deadline (-1: none), want a deadline within %v", i+1, remaining, notify.WebhookClientTimeout)
+		if remaining < 0 || remaining > notify.OutboundClientTimeout {
+			t.Errorf("chunk %d sent %v before its deadline (-1: none), want a deadline within %v", i+1, remaining, notify.OutboundClientTimeout)
 		}
 	}
 	if st := readSlackDelivery(t, s, ctx, id); st.status != "succeeded" {

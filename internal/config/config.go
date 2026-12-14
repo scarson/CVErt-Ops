@@ -46,6 +46,10 @@ type Config struct {
 	// ── Auth — Cookies ───────────────────────────────────────────────────────────
 	// Must be false for http://localhost; must be true in production with TLS.
 	CookieSecure bool `env:"COOKIE_SECURE" envDefault:"false"`
+	// DBSC (device-bound sessions in Chrome and Edge) is active when this and
+	// CookieSecure are true. False stops new registrations; sessions already
+	// bound keep renewing through the DBSC refresh endpoint.
+	DBSCEnabled bool `env:"DBSC_ENABLED" envDefault:"true"`
 
 	// ── Auth — Argon2id ──────────────────────────────────────────────────────────
 	// Max simultaneous hash operations; each allocates ~19.5 MB.
@@ -143,6 +147,19 @@ type Config struct {
 	WebhookPrivateCIDRs string `env:"WEBHOOK_PRIVATE_CIDRS"`
 	WebhookPrivatePorts string `env:"WEBHOOK_PRIVATE_PORTS"`
 
+	// SSO identity providers allowed on private networks, for an IdP such as
+	// Keycloak on a LAN. Comma-separated. Empty (the default) keeps the SSRF
+	// policy for every SSO request (discovery, keys, code exchange): private
+	// addresses blocked, ports 80 and 443 only, and issuer URLs must use https.
+	// A listed host may be an issuer over plain http, may resolve only into
+	// SSO_PRIVATE_CIDRS, and may also use SSO_PRIVATE_PORTS. Parsed and
+	// validated by notify.ParseSSOPrivateDestinations. Every org's SSO
+	// connection may name a listed host, so on a multi-tenant deployment list
+	// only hosts every tenant may reach.
+	SSOPrivateHosts string `env:"SSO_PRIVATE_HOSTS"`
+	SSOPrivateCIDRs string `env:"SSO_PRIVATE_CIDRS"`
+	SSOPrivatePorts string `env:"SSO_PRIVATE_PORTS"`
+
 	// ── Rate limiting ────────────────────────────────────────────────────────────
 	// Comma-separated CIDRs of trusted reverse proxies; empty = no proxy.
 	TrustedProxies    string        `env:"TRUSTED_PROXIES"`
@@ -237,6 +254,7 @@ func (c *Config) LogValue() slog.Value {
 		slog.String("external_url", c.ExternalURL),
 		slog.String("frontend_url", c.FrontendURL),
 		slog.Bool("cookie_secure", c.CookieSecure),
+		slog.Bool("dbsc_enabled", c.DBSCEnabled),
 		slog.String("registration_mode", c.RegistrationMode),
 		slog.String("jwt_secret", masked(c.JWTSecret)),
 		slog.String("jwt_secret_previous", masked(c.JWTSecretPrevious)),

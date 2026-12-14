@@ -17,6 +17,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/scarson/cvert-ops/internal/testutil/defaultlog"
+
 	"github.com/scarson/cvert-ops/internal/testutil/reroute"
 
 	"golang.org/x/time/rate"
@@ -354,7 +356,9 @@ func TestCursorCaughtUpJSON(t *testing.T) {
 }
 
 func TestParseNVDResponse(t *testing.T) {
-	t.Parallel()
+	// Not parallel: two subtests replace the default logger to read the
+	// warnings, which defaultlog refuses under a parallel test. The other
+	// subtests still run in parallel with each other.
 
 	t.Run("valid response with metadata and vulnerabilities", func(t *testing.T) {
 		t.Parallel()
@@ -489,9 +493,7 @@ func TestParseNVDResponse(t *testing.T) {
 		// Not parallel: captures global slog.Default.
 
 		var buf bytes.Buffer
-		origHandler := slog.Default().Handler()
-		slog.SetDefault(slog.New(slog.NewTextHandler(&buf, nil)))
-		t.Cleanup(func() { slog.SetDefault(slog.New(origHandler)) })
+		defaultlog.Replace(t, slog.NewTextHandler(&buf, nil))
 
 		body := `{
 			"totalResults": 3,
@@ -571,9 +573,7 @@ func TestParseNVDResponse(t *testing.T) {
 		// Not parallel: captures global slog.Default.
 
 		var buf bytes.Buffer
-		origHandler := slog.Default().Handler()
-		slog.SetDefault(slog.New(slog.NewTextHandler(&buf, nil)))
-		t.Cleanup(func() { slog.SetDefault(slog.New(origHandler)) })
+		defaultlog.Replace(t, slog.NewTextHandler(&buf, nil))
 
 		body := `{
 			"totalResults": 3,

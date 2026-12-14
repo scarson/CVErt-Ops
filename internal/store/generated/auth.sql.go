@@ -35,8 +35,8 @@ func (q *Queries) CountUsers(ctx context.Context) (int64, error) {
 }
 
 const createRefreshToken = `-- name: CreateRefreshToken :exec
-INSERT INTO refresh_tokens (jti, user_id, token_version, expires_at)
-VALUES ($1, $2, $3, $4)
+INSERT INTO refresh_tokens (jti, user_id, token_version, expires_at, session_id, created_at)
+VALUES ($1, $2, $3, $4, $5, $6)
 `
 
 type CreateRefreshTokenParams struct {
@@ -44,6 +44,8 @@ type CreateRefreshTokenParams struct {
 	UserID       uuid.UUID
 	TokenVersion int32
 	ExpiresAt    time.Time
+	SessionID    uuid.UUID
+	CreatedAt    time.Time
 }
 
 func (q *Queries) CreateRefreshToken(ctx context.Context, arg CreateRefreshTokenParams) error {
@@ -52,6 +54,8 @@ func (q *Queries) CreateRefreshToken(ctx context.Context, arg CreateRefreshToken
 		arg.UserID,
 		arg.TokenVersion,
 		arg.ExpiresAt,
+		arg.SessionID,
+		arg.CreatedAt,
 	)
 	return err
 }
@@ -156,7 +160,7 @@ func (q *Queries) GetLoginLockoutState(ctx context.Context, email string) (GetLo
 }
 
 const getRefreshToken = `-- name: GetRefreshToken :one
-SELECT jti, user_id, token_version, expires_at, used_at, replaced_by_jti, created_at FROM refresh_tokens WHERE jti = $1 LIMIT 1
+SELECT jti, user_id, token_version, expires_at, used_at, replaced_by_jti, created_at, session_id FROM refresh_tokens WHERE jti = $1 LIMIT 1
 `
 
 func (q *Queries) GetRefreshToken(ctx context.Context, jti uuid.UUID) (RefreshToken, error) {
@@ -170,6 +174,7 @@ func (q *Queries) GetRefreshToken(ctx context.Context, jti uuid.UUID) (RefreshTo
 		&i.UsedAt,
 		&i.ReplacedByJti,
 		&i.CreatedAt,
+		&i.SessionID,
 	)
 	return i, err
 }
@@ -357,38 +362,23 @@ func (q *Queries) ListIdentitiesByProviderAndUsers(ctx context.Context, arg List
 	return items, nil
 }
 
-const markRefreshTokenUsed = `-- name: MarkRefreshTokenUsed :exec
-UPDATE refresh_tokens
-SET used_at = now(), replaced_by_jti = $2
-WHERE jti = $1
-`
-
-type MarkRefreshTokenUsedParams struct {
-	Jti           uuid.UUID
-	ReplacedByJti uuid.NullUUID
-}
-
-func (q *Queries) MarkRefreshTokenUsed(ctx context.Context, arg MarkRefreshTokenUsedParams) error {
-	_, err := q.db.ExecContext(ctx, markRefreshTokenUsed, arg.Jti, arg.ReplacedByJti)
-	return err
-}
-
 const markRefreshTokenUsedIfUnused = `-- name: MarkRefreshTokenUsedIfUnused :one
 UPDATE refresh_tokens
-SET used_at = now(), replaced_by_jti = $2
-WHERE jti = $1 AND used_at IS NULL
+SET used_at = $1::timestamptz, replaced_by_jti = $2
+WHERE jti = $3 AND used_at IS NULL
 RETURNING jti
 `
 
 type MarkRefreshTokenUsedIfUnusedParams struct {
-	Jti           uuid.UUID
+	UsedAt        time.Time
 	ReplacedByJti uuid.NullUUID
+	Jti           uuid.UUID
 }
 
 // Marks the token used only if no earlier use committed, and returns its jti.
-// No row means the token was already used or does not exist. Used by ConsumeRefreshToken.
+// No row means the token was already used or does not exist. Used by RefreshBrowserSession.
 func (q *Queries) MarkRefreshTokenUsedIfUnused(ctx context.Context, arg MarkRefreshTokenUsedIfUnusedParams) (uuid.UUID, error) {
-	row := q.db.QueryRowContext(ctx, markRefreshTokenUsedIfUnused, arg.Jti, arg.ReplacedByJti)
+	row := q.db.QueryRowContext(ctx, markRefreshTokenUsedIfUnused, arg.UsedAt, arg.ReplacedByJti, arg.Jti)
 	var jti uuid.UUID
 	err := row.Scan(&jti)
 	return jti, err

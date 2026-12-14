@@ -16,6 +16,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/coreos/go-oidc/v3/oidc"
+
 	"github.com/scarson/cvert-ops/internal/audit"
 	"github.com/scarson/cvert-ops/internal/config"
 	"github.com/scarson/cvert-ops/internal/crypto"
@@ -1042,7 +1044,7 @@ func TestPatchSSO_EvictsOIDCProviderCache(t *testing.T) {
 	}
 
 	// Simulate a cached OIDC provider for issuer A.
-	srv.oidcProviders.Store("https://idp-a.example.com", "cached-provider-a")
+	srv.oidcProviders.add("https://idp-a.example.com", &oidc.Provider{})
 
 	// PATCH to change issuer URL to B.
 	patchBody := `{"issuer_url":"https://idp-b.example.com"}`
@@ -1053,7 +1055,7 @@ func TestPatchSSO_EvictsOIDCProviderCache(t *testing.T) {
 	}
 
 	// Old issuer should be evicted from cache.
-	if _, loaded := srv.oidcProviders.Load("https://idp-a.example.com"); loaded {
+	if _, cached := srv.oidcProviders.get("https://idp-a.example.com"); cached {
 		t.Error("old issuer URL still in OIDC provider cache after PATCH — should be evicted")
 	}
 }
@@ -1083,7 +1085,7 @@ func TestDeleteSSO_EvictsOIDCProviderCache(t *testing.T) {
 	}
 
 	// Simulate a cached OIDC provider.
-	srv.oidcProviders.Store("https://idp-del.example.com", "cached-provider")
+	srv.oidcProviders.add("https://idp-del.example.com", &oidc.Provider{})
 
 	// Delete the connection.
 	delResp := doDeleteSSO(t, ctx, ts, token, reg.OrgID)
@@ -1093,7 +1095,7 @@ func TestDeleteSSO_EvictsOIDCProviderCache(t *testing.T) {
 	}
 
 	// Issuer should be evicted from cache.
-	if _, loaded := srv.oidcProviders.Load("https://idp-del.example.com"); loaded {
+	if _, cached := srv.oidcProviders.get("https://idp-del.example.com"); cached {
 		t.Error("issuer URL still in OIDC provider cache after DELETE — should be evicted")
 	}
 }

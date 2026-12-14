@@ -26,26 +26,26 @@
 
 | Task | Subject | Status |
 |---|---|---|
-| 1 | Migrations: `browser_sessions`, `dbsc_challenges`, `refresh_tokens.session_id` | ⬜ not started |
-| 2 | Store: session creation and the single-transaction refresh decision | ⬜ |
-| 3 | Store: DBSC registration, renewal, confirmation, ending, challenges | ⬜ |
-| 4 | Access token `sid` claim; sign-in creates the session | ⬜ |
-| 5 | `/auth/refresh` on the session model | ⬜ |
-| 6 | DBSC proof verification (`internal/auth/dbsc.go`) | ⬜ |
-| 7 | Sign-in ends the earlier session; logout ends the session | ⬜ |
-| 8 | Registration offer on `/auth/me`; registration endpoint | ⬜ |
-| 9 | DBSC refresh endpoint | ⬜ |
-| 10 | Routing, CSRF exemption, config switch, inventories, metrics | ⬜ |
-| 11 | Retention for sessions and challenges | ⬜ |
-| 12 | HTTPS for local development and the DBSC test runbook | ⬜ |
-| 13 | Documentation: PLAN.md, deferred features, pitfalls | ⬜ |
-| 14 | Chrome and Edge verification run | ⬜ |
+| 1 | Migrations: `browser_sessions`, `dbsc_challenges`, `refresh_tokens.session_id` | ✅ commit 1 |
+| 2 | Store: session creation and the single-transaction refresh decision | ✅ commit 1 |
+| 3 | Store: DBSC registration, renewal, confirmation, ending, challenges | ✅ commit 2 |
+| 4 | Access token `sid` claim; sign-in creates the session | ✅ commit 1 |
+| 5 | `/auth/refresh` on the session model | ✅ commit 3 |
+| 6 | DBSC proof verification (`internal/auth/dbsc.go`) | ✅ commit 5 |
+| 7 | Sign-in ends the earlier session; logout ends the session | ✅ commit 4 |
+| 8 | Registration offer on `/auth/me`; registration endpoint | ✅ commit 6 |
+| 9 | DBSC refresh endpoint | ✅ commit 7 |
+| 10 | Routing, CSRF exemption, config switch, inventories, metrics | ✅ commit 8 (with the group C review fixes) |
+| 11 | Retention for sessions and challenges | ✅ commit 9 |
+| 12 | HTTPS for local development and the DBSC test runbook | ✅ commit 10 |
+| 13 | Documentation: PLAN.md, deferred features, pitfalls | ✅ commit 11 |
+| 14 | Chrome and Edge verification run | ✅ commit 12 (with the group D review fixes) |
 
 Update this table and add a one-line note under a task's heading when it ships or is deferred.
 
 ## Decisions this plan assumes
 
-Sam's answers to the design spike's "Decisions for Sam" table were not recorded when this plan was written (2026-12-13). The plan follows the spike's recommendations; each is a constant or a small branch, so a different answer changes the named place only.
+Sam's answers to the design spike's "Decisions for Sam" table were not recorded when this plan was written (2026-12-13). The plan follows the spike's recommendations; each is a constant or a small branch, so a different answer changes the named place only. Sam confirmed every assumed answer below on 2026-12-14 (UTC), before execution started.
 
 | Decision | Assumed answer | Where it lives |
 |---|---|---|
@@ -230,6 +230,8 @@ const (
 
 ## Task 1: Migrations
 
+Shipped in commit 1, with three changes from the schema below. The project's migration runner sends each statement of a file on its own in autocommit (`dev/implementation-pitfalls.md` DB-19), so 000072 brackets its `DELETE` and `ALTER` in `BEGIN`/`COMMIT` after `LOCK TABLE refresh_tokens`, and the concurrent index moved to `000073_refresh_tokens_session_idx` (tested by `TestRefreshTokensSessionMigrationIsAtomic`; the round trip runs 70 → 73 → 70 → 73). `refresh_tokens_session_idx` is a full index, because the `ON DELETE CASCADE` lookup must find used tokens too. 000071 adds `browser_sessions_end_complete CHECK ((ended_at IS NULL) = (end_reason IS NULL))`.
+
 **Files:**
 - Create: `migrations/000071_create_browser_sessions.up.sql`, `.down.sql`
 - Create: `migrations/000072_refresh_tokens_session_id.up.sql`, `.down.sql`
@@ -339,6 +341,8 @@ Production callers in commit 1: `issueRefreshPair` (`internal/api/auth.go:730`) 
 ---
 
 ## Task 2: Store — session creation and the refresh decision
+
+Shipped in commit 1. Additions from review: an idle-expired session answers `RefreshSessionClosed` (`Confirmed=false`); a session deleted while the call waits for its lock answers `RefreshUnknownToken`; the doc comment states the lock order (session row, then token rows, then `users`) and the reliance on READ COMMITTED. `WaitForLockWaiters` and `WaitForLockWait` take `testing.TB` and count only client backends.
 
 **Files:**
 - Create: `internal/store/browser_session.go`, `internal/store/queries/browser_sessions.sql`
@@ -490,6 +494,8 @@ If a test's invariant cannot be expressed against `RefreshBrowserSession`, stop 
 ---
 
 ## Task 3: Store — DBSC operations
+
+Shipped in commit 2. Choices the spec left open: an unknown session answers `DBSCSessionEnded` from `IssueDBSCRefreshChallenge` and `RenewDBSCSession`, `false` from `OfferDBSCRegistration` and `nil` from `EndBrowserSession`; a second concurrent registration with the same challenge answers `DBSCAlreadyRegistered`, because the registered check comes before the challenge is consumed (both are 400 in Task 8).
 
 **Files:**
 - Modify: `internal/store/browser_session.go`, `internal/store/queries/browser_sessions.sql`
@@ -678,6 +684,8 @@ Registered sessions in these tests are created through `OfferDBSCRegistration` a
 
 ## Task 4: Access token `sid`; sign-in creates the session
 
+Shipped in commit 1.
+
 **Files:**
 - Modify: `internal/auth/jwt.go` (`AccessClaims`, `IssueAccessToken`), `internal/auth/jwt_test.go`
 - Modify: `internal/api/auth_mfa.go` (`issueFullAuthTokens`, line 488), `internal/api/auth.go` (`authCookies`, `signRefreshCookies`)
@@ -705,6 +713,8 @@ Change the signature to `IssueAccessToken(secret []byte, userID uuid.UUID, token
 ---
 
 ## Task 5: `/auth/refresh` on the session model
+
+Shipped in commit 3. The store-error log record names `user_id` from the verified refresh token, as the test it replaced required; `ctx` is enriched only for `RefreshRotated` and `RefreshGrace`.
 
 **Files:**
 - Modify: `internal/api/auth.go` (`refreshHandler`, `refreshUsedToken`, `refreshGrace`, `issueRefreshPair`, lines 573–756)
@@ -765,6 +775,8 @@ Add:
 
 ## Task 6: DBSC proof verification
 
+Shipped in commit 5. Beyond the spec: the RSA private member `oth` is refused with the other private members, a non-string `aud` is refused, and the header's `jwk` member is matched by its exact name (Go's JSON struct decoding would match `JWK` too).
+
 **Files:**
 - Create: `internal/auth/dbsc.go`, `internal/auth/dbsc_test.go`
 
@@ -797,6 +809,12 @@ func VerifyDBSCRefresh(token string, storedJWK []byte, storedAlg, audience strin
 ---
 
 ## Task 7: Sign-in ends the earlier session; logout ends the session
+
+Shipped in commit 4, with changes from the group B review:
+- **Cross-site starts.** A provider start whose `Sec-Fetch-Site` is present and is neither `same-origin` nor `none`, and that carries an unexpired access token naming a session (the session row is not read), ends nothing and redirects to the app. `SameSite=Lax` sends the access cookie on cross-site top-level GETs, so without this check any site could sign a user out by linking to a start route. A cross-site start with no usable session cookie (an SSO portal link, for example) proceeds as before.
+- **A start that ends a session** clears the auth cookies in its redirect.
+- **OIDC.** The OIDC start ends the session only after the provider configuration is built.
+- **Logout** ends both sessions when the access cookie and the refresh cookie name different ones.
 
 **Files:**
 - Modify: `internal/api/auth.go` (`loginInput`, `issueSignInTokens`, `logoutInput`, `logoutHandler`, `changePasswordHandler`), `internal/api/auth_mfa.go` (`mfaVerifyInput`, `issueFullAuthTokens`, `clearEnrollmentPending` and the two confirm handlers that call it at lines 873 and 1046), `internal/api/oauth_helpers.go` (`finishProviderSignIn`), the provider sign-in start handlers `githubInitHandler` (`internal/api/oauth_github.go:29`), `googleInitHandler` (`internal/api/oauth_google.go:25`) and `oidcLoginHandler` (`internal/api/oauth_oidc.go:203`)
@@ -843,6 +861,8 @@ A store error is returned; callers answer 500, because a sign-in that cannot end
 ---
 
 ## Task 8: Registration offer and registration endpoint
+
+Shipped in commit 6. The proof-signing helper is copied into package `api` (`dbsc_testhelpers_test.go`) rather than moved to `internal/testutil`: each copy's helper code is about 30 lines. A store refusal (400) is not logged; proof failures (warning) and store errors or the deadline (error) are.
 
 **Files:**
 - Create: `internal/api/dbsc.go` (handlers and wire formats), `internal/api/dbsc_test.go`, `internal/api/dbsc_testhelpers_test.go`
@@ -938,6 +958,8 @@ Cases:
 
 ## Task 9: DBSC refresh endpoint
 
+Shipped in commit 7. `TestDBSCRefresh_DeadlineAnswers503` uses a 1 s deadline and a 3 s client context (the test registers first under the same deadline, and 200 ms risked flaking on shared Docker); it still fails for a handler that ignores the field. The `auth.dbsc_proof_invalid` event names only the session: the user is not known before the proof is accepted.
+
 **Files:**
 - Modify: `internal/api/dbsc.go`, `internal/api/dbsc_test.go`, `internal/secure/events.go`, `internal/secure/events_test.go` (`TestEventSeverityMapIsExhaustive` lists every event and compares the count with the severity map)
 
@@ -983,6 +1005,20 @@ Rules from the results doc that the tests below pin down. Observed in Chrome 158
 
 ## Task 10: Routing, CSRF exemption, configuration switch, inventories, metrics
 
+Ships in commit 8. Task 10's own deviations: the metric is `cvertops_dbsc_requests_total` (the existing prefix); a wrapper (`countDBSCRequests`, `dbscOutcome`) counts each response exactly once from its status and headers instead of an increment in each path; `DBSC_ENABLED` is added to `docker/compose.prod.yml`, which `TestProductionAppReceivesEverySetting` requires.
+
+Commit 8 also carries these changes from the group C review to Tasks 6, 8 and 9, which override the task texts above where they differ:
+
+- Registration must present the session's refresh cookie: `RegisterDBSCKey` takes `RefreshJTI` and `RefreshGrace` (`gracePeriod`) and, under the session lock before the challenge is consumed, refuses (`DBSCRefreshTokenInvalid`, 400) a token that is not the session's, or that `/auth/refresh` would not honour (used longer than the grace window ago, or used inside it without an unused replacement in the session). It is a refusal only, with no reuse detection. A missing or unparseable refresh cookie is 400 before any store work.
+- Registration whose access cookie names another live session created after the registering one is refused (`DBSCNewerSession`, 400). The check is in the store, under the lock, because only the challenge names the registering session.
+- An invalid refresh proof terminates the browser's session and writes `auth.dbsc_proof_invalid`, but no longer ends the server session; `invalid_proof` is removed from `browser_sessions.end_reason`.
+- The refresh endpoint's newer-session rule moves into `RenewDBSCSession` (`CookieSessionID`): under the lock, after the challenge is consumed, it ends the session (`sign_in`) and returns `DBSCNewerSession`, answered with termination. A replayed proof for a used challenge gets a fresh challenge and ends nothing.
+- Every accepted renewal clears the refresh cookie, not only the confirming one.
+- The proof audience is `EXTERNAL_URL` without a trailing `/` plus the path; an `aud` mismatch (`auth.ErrDBSCAudience`) answers 503 and ends nothing, logged as ERROR on refresh and as WARN on registration (registration proofs are self-signed, so any account holder can send one).
+- RSA keys: modulus 2048 to 4096 bits, exponent exactly 65537. The stored key is the canonical JWK (`kty`, `crv`, `x`, `y` or `kty`, `n`, `e`), re-encoded from the parsed key.
+- DBSC has its own limiters instead of the sign-in limiter: per IP for both endpoints (300 a minute, burst 100) and per session identifier and client IP for refresh (one per 10 s, burst 10), both 429 with `Retry-After: 60`.
+- `/api/v1/admin/config` reports `dbsc_enabled`.
+
 **Files:**
 - Modify: `internal/api/server.go` (routes, near the OAuth routes at lines 275–284), `internal/api/middleware_csrf.go`, `internal/config/config.go`, `internal/config/config_test.go`, `internal/api/openapi_test.go` (`undocumentedRoutePrefixes`, line 69), `internal/api/key_scope_inventory_test.go` (around line 87), `internal/metrics/` (counter), `.env.example` and the configuration reference (find it with `grep -rln "COOKIE_SECURE" docs *.md .env.example`)
 
@@ -994,7 +1030,7 @@ Rules from the results doc that the tests below pin down. Observed in Chrome 158
 
 **Inventories:** add `"/auth/dbsc/", // browser protocol endpoints (DBSC), not a JSON API` to `undocumentedRoutePrefixes`; add both routes to `keyScopeRouteInventory` with `scopeDeny`.
 
-**Metrics:** `cvert_dbsc_requests_total{endpoint="register|refresh", outcome="..."}` in `internal/metrics` (follow the existing counter declarations there), outcomes `accepted`, `challenge`, `terminated`, `refused`, `temporary`. A persistent fault in the refresh endpoint signs out every confirmed user as their cookies expire (design spike, "Size and risk"); this counter is how an operator sees it. Test with `prometheus/testutil.ToFloat64` in one accepted and one terminated case.
+**Metrics:** `cvertops_dbsc_requests_total{endpoint="register|refresh", outcome="..."}` in `internal/metrics` (the `cvertops_` prefix every existing metric uses; follow the existing counter declarations there), outcomes `accepted`, `challenge`, `terminated`, `refused`, `temporary`. A persistent fault in the refresh endpoint signs out every confirmed user as their cookies expire (design spike, "Size and risk"); this counter is how an operator sees it. Test with `prometheus/testutil.ToFloat64` in one accepted and one terminated case.
 
 **Commands:** `go test ./internal/api -run 'TestCSRF|TestOpenAPISpec|TestKeyScopeRouteInventory|TestDBSC|TestMe_' -count=1`, `go test ./internal/config ./internal/metrics -count=1`.
 
@@ -1003,6 +1039,8 @@ Rules from the results doc that the tests below pin down. Observed in Chrome 158
 ---
 
 ## Task 11: Retention
+
+Shipped in commit 9, with one change from the cutoff below: challenges use `start - 1 minute`, not `start`. A request reads the clock before it consumes its challenge, so a challenge that was unexpired by the request's clock could otherwise be deleted before the request consumes it, and the registration would get 400. An ended session is kept for at least a day and until its last refresh token expires, because logout retires tokens without shortening their expiry. Three runner tests that printed uncaptured warnings now capture and assert them, each through a logger of its own.
 
 **Files:**
 - Modify: `internal/store/queries/retention.sql`, `internal/store/retention.go` (find the `CleanupRefreshTokens` wrapper), `internal/retention/runner.go` (after the `refresh_tokens` cleanup at line 79), `internal/retention/runner_test.go`, `internal/store/retention_test.go`
@@ -1038,6 +1076,12 @@ Tests: seed expired and live rows of both tables; after a run only the expired o
 
 ## Task 12: HTTPS for local development and the DBSC test runbook
 
+Shipped in commit 10 as specified. Every claim in the runbook was checked against the code before the commit. A later review changed some of it:
+- The variables are named `DEV_HTTPS_CERT` and `DEV_HTTPS_KEY`, because a `VITE_` prefix would expose them to client code as `import.meta.env`.
+- Vite reads the files only for the dev server.
+- The certificate is `CA:FALSE` with `serverAuth`.
+- The script reports a missing or failing `openssl`.
+
 **Files:**
 - Create: `scripts/dev-tls-cert.sh`, `docs/development/dbsc-local-testing.md`
 - Modify: `web/vite.config.ts`, `.gitignore` (ignore `.dev-tls/`), CLAUDE.md "Dev Startup" (one line pointing at the runbook)
@@ -1046,7 +1090,7 @@ Chrome processes DBSC only over TLS with a certificate it accepts (results Q1), 
 
 - `scripts/dev-tls-cert.sh` (bash, `set -euo pipefail`, idempotent like `docker/postgres-tls/generate-cert.sh`): with `openssl`, write a self-signed certificate for `localhost` and `127.0.0.1` (SAN, 30 days) and its key to `.dev-tls/`, and print the base64 SHA-256 of its SubjectPublicKeyInfo:
   `openssl x509 -in .dev-tls/cert.pem -pubkey -noout | openssl pkey -pubin -outform der | openssl dgst -sha256 -binary | base64`.
-- `web/vite.config.ts`: when `VITE_DEV_HTTPS_CERT` and `VITE_DEV_HTTPS_KEY` are set, `server.https = { cert, key }` read from those paths; otherwise unchanged. The proxy to `http://localhost:8080` stays.
+- `web/vite.config.ts` (the variables shipped as `DEV_HTTPS_CERT` and `DEV_HTTPS_KEY`; see the note above): when `VITE_DEV_HTTPS_CERT` and `VITE_DEV_HTTPS_KEY` are set, `server.https = { cert, key }` read from those paths; otherwise unchanged. The proxy to `http://localhost:8080` stays.
 - Runbook: run the script; start the backend with `COOKIE_SECURE=true` and `EXTERNAL_URL=https://localhost:5173`; start Vite with the two variables; start Chrome with a scratch profile (never the user's own profile): `chrome.exe --user-data-dir=<scratch dir> --ignore-certificate-errors-spki-list=<pin> https://localhost:5173` (Chrome honours the SPKI flag only with `--user-data-dir`); sign in; inspect the session through the DevTools protocol, the method the prototype verified: send the command `Network.enableDeviceBoundSessions`, then record the events `Network.deviceBoundSessionsAdded` (each site's sessions with scope rules, cookie cravings and expiry) and `Network.deviceBoundSessionEventOccurred` (every registration, challenge, refresh and termination with its result) (`dev/plans/2026-12-13-dbsc-prototype-results.md`, Q14); the DevTools Application panel is built on the same protocol but was not inspected, so mention it as an alternative to confirm. Show what each step of the exchange looks like on the wire **as this implementation sends it**: the registration header from `registrationHeader` (no `authorization` parameter, path `/api/v1/auth/dbsc/register`), the instructions from `sessionInstructions`, the challenge header, the refresh request and responses, and the termination JSON. Results Q2 is the reference for the general syntax; its examples use the prototype's paths and its `authorization` parameter, which this implementation does not send. End with the Go test helpers (`dbscBrowser`) for protocol work without a browser.
 
 Test: `bash scripts/dev-tls-cert.sh` twice (second run reuses the certificate and prints the same pin); `cd web && npm run type-check && npm run lint`.
@@ -1054,6 +1098,8 @@ Test: `bash scripts/dev-tls-cert.sh` twice (second run reuses the certificate an
 ---
 
 ## Task 13: Documentation
+
+Shipped in commit 11. It also adds three AUTH entries (AUTH-33 to AUTH-35) for lessons from the implementation review, a `dev/testing-pitfalls.md` §11 item, and §21.2 retention rows.
 
 **Files:** `PLAN.md` (§7.1 session strategy, Appendix A schema, Appendix B endpoints), `dev/deferred-features.md` §14, `dev/implementation-pitfalls.md`, `dev/plans/2026-12-13-session-device-binding-design.md` (one line under "Recommendation" pointing at this plan and its status)
 
@@ -1071,6 +1117,8 @@ Test: `bash scripts/dev-tls-cert.sh` twice (second run reuses the certificate an
 ---
 
 ## Task 14: Chrome and Edge verification run
+
+Shipped in commit 12, with the group D review fixes. Results are in the section "Implementation verification, 2026-12-14" of `dev/plans/2026-12-13-dbsc-prototype-results.md`. Every item was observed in Chrome 158, except as listed there. Item 5 ran with a local OIDC provider on `127.0.0.1`, because real GitHub and Google credentials were not used, so the GitHub and Google callbacks and a real provider's own pages were not observed. Edge 159 ran registration and a held refresh only. The run found no server bug. The group D review found one, a cross-account MFA enrollment through the password reset's pending-MFA branch, fixed in the same commit.
 
 **Files:** append a section "Implementation verification, <date>" to `dev/plans/2026-12-13-dbsc-prototype-results.md`; keep run logs out of git.
 
@@ -1101,6 +1149,7 @@ Report every item recorded as not observed to Sam with the PR.
 - **The draft moves.** The W3C draft and Chrome can change field names, status handling or defaults (for example turning on the `aud` claim). Task 6 accepts a correct `aud`; anything else, check the results doc's source references against Chromium `main` before changing behaviour.
 - **A refresh-endpoint fault signs everyone out** as their 10-minute cookies expire. The metrics counter (Task 10) and the 503-on-deadline rule are the protections; never answer a database error with a 4xx.
 - **The refresh restructure** (Task 2, Task 5) touches the most-tested code in the auth package. Its existing tests are the regression net: do not weaken an assertion to make a test pass.
+- **A transient refresh failure at sign-in or logout (found in the group B review, not fixed).** If Chrome's refresh of a confirmed session fails temporarily (5xx, 429, timeout) while it holds a sign-in or logout request, Chrome sends that request without the access cookie, because the cookie has expired and a browser does not send an expired cookie. The request therefore names no session: sign-in ends nothing (the newer-session rule of Task 9 still stops the old session's later refresh from overwriting the new cookie), and logout ends nothing, so the old session renews at its next refresh and the user is still signed in. Fixing it needs a longer-lived cookie that names the session, which this plan does not add. Report it to Sam with the PR.
 - **Late cookies.** `RequireAuthenticated` does not read session rows, so a late response can set an ended session's access cookie, which works until it expires (at most 10 minutes). The design spike accepts this; do not add a session lookup to every request in this plan.
 
 ## Plan review record

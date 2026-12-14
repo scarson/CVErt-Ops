@@ -10,6 +10,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/scarson/cvert-ops/internal/auth"
 	"github.com/scarson/cvert-ops/internal/config"
 	"github.com/scarson/cvert-ops/internal/merge"
@@ -30,7 +32,7 @@ func TestAdminConfigHandler_SecretsRedacted(t *testing.T) {
 	}
 
 	jwtSecret := "test-jwt-secret-for-config-redaction"
-	token, err := auth.IssueAccessToken([]byte(jwtSecret), user.ID, 1, 15*time.Minute)
+	token, err := auth.IssueAccessToken([]byte(jwtSecret), user.ID, 1, uuid.Nil, 15*time.Minute)
 	if err != nil {
 		t.Fatalf("issue token: %v", err)
 	}
@@ -109,7 +111,7 @@ func TestAdminConfigHandler_EmptySecrets_EmptyString(t *testing.T) {
 	}
 
 	jwtSecret := "test-jwt-secret-for-config-empty"
-	token, err := auth.IssueAccessToken([]byte(jwtSecret), user.ID, 1, 15*time.Minute)
+	token, err := auth.IssueAccessToken([]byte(jwtSecret), user.ID, 1, uuid.Nil, 15*time.Minute)
 	if err != nil {
 		t.Fatalf("issue token: %v", err)
 	}
@@ -154,6 +156,59 @@ func TestAdminConfigHandler_EmptySecrets_EmptyString(t *testing.T) {
 	}
 }
 
+// TestAdminConfigHandler_ShowsCookieSecureAndDBSCEnabled verifies that the
+// config endpoint reports COOKIE_SECURE and DBSC_ENABLED as configured, so an
+// operator can see whether DBSC is offered (it needs both).
+func TestAdminConfigHandler_ShowsCookieSecureAndDBSCEnabled(t *testing.T) {
+	t.Parallel()
+	db := testutil.NewTestDB(t)
+	ctx := context.Background()
+
+	user, err := db.CreateUser(ctx, "config-dbsc@example.com", "ConfigDBSC", "fakehash", 1)
+	if err != nil {
+		t.Fatalf("create user: %v", err)
+	}
+	if err := db.SetFirstSiteAdmin(ctx, user.ID); err != nil {
+		t.Fatalf("set site admin: %v", err)
+	}
+	jwtSecret := "test-jwt-secret-for-config-dbsc"
+	token, err := auth.IssueAccessToken([]byte(jwtSecret), user.ID, 1, uuid.Nil, 15*time.Minute)
+	if err != nil {
+		t.Fatalf("issue token: %v", err)
+	}
+
+	for _, tc := range []struct{ cookieSecure, dbscEnabled bool }{{true, false}, {false, true}} {
+		cfg := &config.Config{ //nolint:exhaustruct // test: minimal config
+			JWTSecret:    jwtSecret,
+			CookieSecure: tc.cookieSecure,
+			DBSCEnabled:  tc.dbscEnabled,
+		}
+		srv, err := NewServer(db.Store, cfg, ServerDeps{})
+		if err != nil {
+			t.Fatalf("NewServer: %v", err)
+		}
+		t.Cleanup(srv.Close)
+		ts := httptest.NewServer(srv.Handler())
+		t.Cleanup(ts.Close)
+
+		req, _ := http.NewRequestWithContext(ctx, http.MethodGet, ts.URL+"/api/v1/admin/config", nil)
+		req.AddCookie(requestCookie("access_token", token))
+		resp, err := ts.Client().Do(req) //nolint:gosec // G704 false positive
+		if err != nil {
+			t.Fatalf("request: %v", err)
+		}
+		var body map[string]any
+		decodeErr := json.NewDecoder(resp.Body).Decode(&body)
+		resp.Body.Close() //nolint:errcheck,gosec // G104
+		if resp.StatusCode != http.StatusOK || decodeErr != nil {
+			t.Fatalf("got %d (decode error %v), want 200 with a JSON body", resp.StatusCode, decodeErr)
+		}
+		if body["cookie_secure"] != tc.cookieSecure || body["dbsc_enabled"] != tc.dbscEnabled {
+			t.Errorf("cookie_secure=%v dbsc_enabled=%v, want %v and %v", body["cookie_secure"], body["dbsc_enabled"], tc.cookieSecure, tc.dbscEnabled)
+		}
+	}
+}
+
 func TestAdminConfigHandler_NonAdmin_403(t *testing.T) {
 	t.Parallel()
 	db := testutil.NewTestDB(t)
@@ -165,7 +220,7 @@ func TestAdminConfigHandler_NonAdmin_403(t *testing.T) {
 	}
 
 	jwtSecret := "test-jwt-secret-for-config-nonadmin"
-	token, err := auth.IssueAccessToken([]byte(jwtSecret), user.ID, 1, 15*time.Minute)
+	token, err := auth.IssueAccessToken([]byte(jwtSecret), user.ID, 1, uuid.Nil, 15*time.Minute)
 	if err != nil {
 		t.Fatalf("issue token: %v", err)
 	}
@@ -211,7 +266,7 @@ func TestAdminAuditLog_BasicList(t *testing.T) {
 	}
 
 	secret := "test-jwt-secret-admin-audit"
-	token, err := auth.IssueAccessToken([]byte(secret), admin.ID, 1, 15*time.Minute)
+	token, err := auth.IssueAccessToken([]byte(secret), admin.ID, 1, uuid.Nil, 15*time.Minute)
 	if err != nil {
 		t.Fatalf("issue token: %v", err)
 	}
@@ -259,7 +314,7 @@ func TestAdminAuditLog_FilterByEntityType(t *testing.T) {
 	}
 
 	secret := "test-jwt-secret-admin-audit-filter"
-	token, err := auth.IssueAccessToken([]byte(secret), admin.ID, 1, 15*time.Minute)
+	token, err := auth.IssueAccessToken([]byte(secret), admin.ID, 1, uuid.Nil, 15*time.Minute)
 	if err != nil {
 		t.Fatalf("issue token: %v", err)
 	}
@@ -294,7 +349,7 @@ func TestAdminAuditLog_RequiresSiteAdmin(t *testing.T) {
 	}
 
 	secret := "test-jwt-secret-admin-audit-nonadmin"
-	token, err := auth.IssueAccessToken([]byte(secret), user.ID, 1, 15*time.Minute)
+	token, err := auth.IssueAccessToken([]byte(secret), user.ID, 1, uuid.Nil, 15*time.Minute)
 	if err != nil {
 		t.Fatalf("issue token: %v", err)
 	}
@@ -330,7 +385,7 @@ func TestAdminDeliveries_BasicList(t *testing.T) {
 	}
 
 	secret := "test-jwt-secret-admin-deliveries-list"
-	token, err := auth.IssueAccessToken([]byte(secret), admin.ID, 1, 15*time.Minute)
+	token, err := auth.IssueAccessToken([]byte(secret), admin.ID, 1, uuid.Nil, 15*time.Minute)
 	if err != nil {
 		t.Fatalf("issue token: %v", err)
 	}
@@ -374,7 +429,7 @@ func TestAdminDeliveries_RequiresSiteAdmin(t *testing.T) {
 	}
 
 	secret := "test-jwt-secret-deliveries-nonadmin"
-	token, err := auth.IssueAccessToken([]byte(secret), user.ID, 1, 15*time.Minute)
+	token, err := auth.IssueAccessToken([]byte(secret), user.ID, 1, uuid.Nil, 15*time.Minute)
 	if err != nil {
 		t.Fatalf("issue token: %v", err)
 	}
@@ -410,7 +465,7 @@ func TestAdminReindex_EnqueuesSearchReindexJob(t *testing.T) {
 	}
 
 	secret := "test-jwt-secret-for-admin-reindex"
-	token, err := auth.IssueAccessToken([]byte(secret), user.ID, 1, 15*time.Minute)
+	token, err := auth.IssueAccessToken([]byte(secret), user.ID, 1, uuid.Nil, 15*time.Minute)
 	if err != nil {
 		t.Fatalf("issue token: %v", err)
 	}
@@ -476,7 +531,7 @@ func TestAdminReindex_RequiresSiteAdmin(t *testing.T) {
 	}
 
 	secret := "test-jwt-secret-reindex-nonadmin"
-	token, err := auth.IssueAccessToken([]byte(secret), user.ID, 1, 15*time.Minute)
+	token, err := auth.IssueAccessToken([]byte(secret), user.ID, 1, uuid.Nil, 15*time.Minute)
 	if err != nil {
 		t.Fatalf("issue token: %v", err)
 	}

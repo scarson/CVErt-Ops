@@ -10,6 +10,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/scarson/cvert-ops/internal/auth"
 	"github.com/scarson/cvert-ops/internal/store"
 	"github.com/scarson/cvert-ops/internal/testutil"
@@ -62,7 +64,7 @@ func TestOrgSuspension_NonMemberGetsPlainForbidden(t *testing.T) {
 	if err != nil {
 		t.Fatalf("create outsider: %v", err)
 	}
-	session, err := auth.IssueAccessToken([]byte("test-jwt-secret-openapi-security"), outsider.ID, 1, 15*time.Minute)
+	session, err := auth.IssueAccessToken([]byte("test-jwt-secret-openapi-security"), outsider.ID, 1, uuid.Nil, 15*time.Minute)
 	if err != nil {
 		t.Fatalf("issue token: %v", err)
 	}

@@ -80,6 +80,23 @@ func (r *Runner) Run(ctx context.Context) error {
 		return r.store.CleanupRefreshTokens(ctx, cutoff, batch)
 	}, start.Add(-60*time.Second)) // 60s retention margin past expiry, longer than the refresh grace window
 
+	// A challenge is kept for a minute past its expiry: a request reads the clock before
+	// it consumes its challenge, so a challenge that was unexpired by the request's clock
+	// can have expired by the time the request consumes it.
+	r.cleanupTable(ctx, "dbsc_challenges", deadline, func(ctx context.Context, cutoff time.Time, batch int) (int64, error) {
+		return r.store.CleanupDBSCChallenges(ctx, cutoff, batch)
+	}, start.Add(-time.Minute))
+
+	// Runs after the refresh_tokens cleanup: a session with a refresh token expiring at
+	// or after the cutoff is kept, so the expired tokens must be gone first. An ended
+	// session is kept for at least a day, and until its last refresh token expires
+	// (logout retires tokens without shortening their expiry), so its end reason stays
+	// available for investigation; its browser's refresh is answered with termination
+	// meanwhile.
+	r.cleanupTable(ctx, "browser_sessions", deadline, func(ctx context.Context, cutoff time.Time, batch int) (int64, error) {
+		return r.store.CleanupBrowserSessions(ctx, cutoff, batch)
+	}, start.Add(-24*time.Hour))
+
 	r.cleanupTable(ctx, "ai_request_log", deadline, func(ctx context.Context, cutoff time.Time, batch int) (int64, error) {
 		return r.store.CleanupAIRequestLogBatch(ctx, cutoff, batch)
 	}, start.AddDate(0, 0, -r.cfg.AILogDays))
@@ -190,13 +207,13 @@ func groupByRetentionDays(orgs []store.OrgTierRow, overrideName string, defaultD
 type cleanupFunc func(ctx context.Context, cutoff time.Time, batchSize int) (int64, error)
 
 // cleanupTable runs bounded-batch deletes in a loop until 0 rows deleted or
-// deadline exceeded. The cutoff parameter is passed through to fn.
+// deadline reached. The cutoff parameter is passed through to fn.
 func (r *Runner) cleanupTable(ctx context.Context, table string, deadline time.Time, fn cleanupFunc, cutoff time.Time) {
 	var totalDeleted int64
 	tableStart := r.now()
 
 	for {
-		if r.now().After(deadline) {
+		if !r.now().Before(deadline) {
 			r.log.Warn("retention max runtime reached, stopping", "table", table, "deleted_so_far", totalDeleted)
 			return
 		}

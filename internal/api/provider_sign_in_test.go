@@ -37,6 +37,9 @@ type providerSignIn struct {
 	// setNonce tells the simulated provider which nonce to put in the ID
 	// token; nil for GitHub, which issues no ID token.
 	setNonce func(nonce string)
+	// authorizeURL is the simulated provider's authorization endpoint, where a
+	// start redirects, without its query.
+	authorizeURL string
 
 	// The exact Location of each callback redirect, built from the fixture's FRONTEND_URL.
 	rootLocation, continueLocation, disabledLocation string
@@ -62,6 +65,7 @@ func newGitHubSignIn(t *testing.T) *providerSignIn {
 		callbackPath:     "/api/v1/auth/oauth/github/callback",
 		providerKey:      "github",
 		providerUserID:   "12345",
+		authorizeURL:     srv.ghOAuth.Endpoint.AuthURL,
 		rootLocation:     "http://localhost:5173/",
 		continueLocation: "http://localhost:5173/login?continue=1",
 		disabledLocation: "http://localhost:5173/login?error=account_disabled",
@@ -80,6 +84,7 @@ func newGoogleSignIn(t *testing.T) *providerSignIn {
 		providerKey:      "google",
 		providerUserID:   "google-sub-12345",
 		setNonce:         mock.setNonce,
+		authorizeURL:     mock.server.URL + "/auth",
 		rootLocation:     "http://localhost:5173/",
 		continueLocation: "http://localhost:5173/login?continue=1",
 		disabledLocation: "http://localhost:5173/login?error=account_disabled",
@@ -93,7 +98,7 @@ func newOIDCSignIn(t *testing.T) *providerSignIn {
 	t.Helper()
 	db := testutil.NewTestDB(t)
 	mock := testutil.NewMockOIDC(t)
-	srv, ts := newOIDCTestServer(t, db)
+	srv, ts := newOIDCTestServer(t, db, mock)
 	_, connID := setupOIDCConnection(t, db, srv, ts, mock, "sso-owner@example.com", nil, true)
 	return &providerSignIn{
 		srv: srv, ts: ts, db: db,
@@ -102,6 +107,7 @@ func newOIDCSignIn(t *testing.T) *providerSignIn {
 		providerKey:      "oidc:" + connID,
 		providerUserID:   mock.Sub,
 		setNonce:         mock.SetNonce,
+		authorizeURL:     mock.Server.URL + "/authorize",
 		rootLocation:     "/",
 		continueLocation: "/login?continue=1",
 		disabledLocation: "/login?error=account_disabled",
@@ -154,17 +160,7 @@ func (p *providerSignIn) signIn(t *testing.T, client *http.Client, extra ...*htt
 		t.Fatalf("init: %v", err)
 	}
 	initResp.Body.Close() //nolint:errcheck,gosec // G104
-	if initResp.StatusCode != http.StatusFound {
-		t.Fatalf("init: status = %d, want 302", initResp.StatusCode)
-	}
-	authorizeURL, err := url.Parse(initResp.Header.Get("Location"))
-	if err != nil {
-		t.Fatalf("parse authorize URL: %v", err)
-	}
-	state := authorizeURL.Query().Get("state")
-	if state == "" {
-		t.Fatal("authorize URL has no state")
-	}
+	state := p.requireProviderRedirect(t, initResp)
 	if p.setNonce != nil {
 		nonce := cookieValue(initResp, "oidc_nonce")
 		if nonce == "" {
@@ -190,6 +186,31 @@ func (p *providerSignIn) signIn(t *testing.T, client *http.Client, extra ...*htt
 		t.Fatalf("callback: status = %d, want 302", resp.StatusCode)
 	}
 	return resp
+}
+
+// requireProviderRedirect fails the test unless resp, the response to a start,
+// redirects to the simulated provider's authorization endpoint with a state and
+// sets the oauth_state cookie to that state. It returns the state.
+func (p *providerSignIn) requireProviderRedirect(t *testing.T, resp *http.Response) string {
+	t.Helper()
+	if resp.StatusCode != http.StatusFound {
+		t.Fatalf("start: status = %d, want 302", resp.StatusCode)
+	}
+	authorizeURL, err := url.Parse(resp.Header.Get("Location"))
+	if err != nil {
+		t.Fatalf("parse authorize URL: %v", err)
+	}
+	if got := authorizeURL.Scheme + "://" + authorizeURL.Host + authorizeURL.Path; got != p.authorizeURL {
+		t.Fatalf("start redirects to %q, want the provider's authorization endpoint %q", got, p.authorizeURL)
+	}
+	state := authorizeURL.Query().Get("state")
+	if state == "" {
+		t.Fatal("authorize URL has no state")
+	}
+	if got := liveCookieValue(resp, "oauth_state"); got != state {
+		t.Fatalf("oauth_state cookie = %q, want the authorize URL's state %q", got, state)
+	}
+	return state
 }
 
 // liveCookieValue returns the value of the named cookie if resp sets it with
@@ -342,6 +363,20 @@ func refreshTokenRows(t *testing.T, db *testutil.TestDB, userID uuid.UUID) int {
 	return n
 }
 
+// requireBrowserSessionRows fails the test unless the user has want rows in
+// browser_sessions; when names the step being checked.
+func requireBrowserSessionRows(t *testing.T, db *testutil.TestDB, userID uuid.UUID, want int, when string) {
+	t.Helper()
+	var n int
+	if err := db.Pool().QueryRow(context.Background(),
+		"SELECT count(*) FROM browser_sessions WHERE user_id = $1", userID).Scan(&n); err != nil {
+		t.Fatalf("count browser_sessions: %v", err)
+	}
+	if n != want {
+		t.Errorf("browser_sessions rows %s = %d, want %d", when, n, want)
+	}
+}
+
 func TestProviderSignIn_TOTPUserGetsPendingSession(t *testing.T) {
 	t.Parallel()
 	for _, fx := range providerSignInFixtures {
@@ -375,6 +410,9 @@ func TestProviderSignIn_NoStepsIssuesFullSession(t *testing.T) {
 			if n := refreshTokenRows(t, p.db, user.ID); n != 1 {
 				t.Errorf("refresh_tokens rows = %d, want 1", n)
 			}
+			requireBrowserSessionRows(t, p.db, user.ID, 1, "after the provider sign-in")
+			requireSignInSession(t, context.Background(), p.db, p.srv.jwtSecret(),
+				liveCookieValue(resp, "access_token"), liveCookieValue(resp, "refresh_token"), user.ID)
 			p.requireOneLoginSuccess(t, user, nil)
 		})
 	}

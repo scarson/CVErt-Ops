@@ -17,6 +17,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/scarson/cvert-ops/internal/testutil/defaultlog"
+
 	"github.com/scarson/cvert-ops/internal/testutil/reroute"
 
 	"github.com/scarson/cvert-ops/internal/feed"
@@ -743,9 +745,7 @@ func TestParseKEV_TypeErrorSkipsRecord(t *testing.T) {
 	}`
 
 	var buf bytes.Buffer
-	origHandler := slog.Default().Handler()
-	slog.SetDefault(slog.New(slog.NewTextHandler(&buf, nil)))
-	t.Cleanup(func() { slog.SetDefault(slog.New(origHandler)) })
+	defaultlog.Replace(t, slog.NewTextHandler(&buf, nil))
 
 	patches, next, err := parseKEV(strings.NewReader(body), Cursor{})
 	if err != nil {
@@ -781,9 +781,7 @@ func TestParseKEV_SyntaxErrorStopsStream(t *testing.T) {
 	}`
 
 	var buf bytes.Buffer
-	origHandler := slog.Default().Handler()
-	slog.SetDefault(slog.New(slog.NewTextHandler(&buf, nil)))
-	t.Cleanup(func() { slog.SetDefault(slog.New(origHandler)) })
+	defaultlog.Replace(t, slog.NewTextHandler(&buf, nil))
 
 	patches, _, err := parseKEV(strings.NewReader(body), Cursor{})
 	if err != nil {
@@ -844,9 +842,7 @@ func TestParseKEV_IncompleteParseKeepsStoredCursor(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			var buf bytes.Buffer
-			origHandler := slog.Default().Handler()
-			slog.SetDefault(slog.New(slog.NewTextHandler(&buf, nil)))
-			t.Cleanup(func() { slog.SetDefault(slog.New(origHandler)) })
+			defaultlog.Replace(t, slog.NewTextHandler(&buf, nil))
 
 			patches, next, err := parseKEV(strings.NewReader(tt.body), tt.stored)
 			if err != nil {
@@ -1290,9 +1286,7 @@ func TestFetch_RetryAfterIncompleteCatalogEmitsCatalog(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			var buf bytes.Buffer
-			origHandler := slog.Default().Handler()
-			slog.SetDefault(slog.New(slog.NewTextHandler(&buf, nil)))
-			t.Cleanup(func() { slog.SetDefault(slog.New(origHandler)) })
+			defaultlog.Replace(t, slog.NewTextHandler(&buf, nil))
 
 			var requests atomic.Int32
 			ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {

@@ -264,20 +264,27 @@ func TestSend_NetworkError(t *testing.T) {
 // port 1. Tests bind servers to port 0, and neither Linux (32768-60999 by default) nor
 // Windows (49152 and up) gives port 1 to a port-0 bind, so no parallel test's server
 // can be given it. A port freed by closing a listener can be given to another test's
-// server before the dial, which then succeeds.
+// server before the dial, which then succeeds. The helper assumes that nothing on the
+// test host listens on port 1 on purpose; TestClosedPort_RefusesDials checks that.
 func closedPort(t *testing.T) string {
 	t.Helper()
 	return "1"
 }
 
-// TestClosedPort_RefusesDials checks closedPort's port on the platform the tests run
-// on: nothing listens on it, so a dial fails.
+// TestClosedPort_RefusesDials checks closedPort's port on the host the tests run on:
+// nothing listens on it, so a dial is refused. A dial that times out instead (packets
+// dropped, not refused) fails the test, because the callers rely on a prompt refusal.
 func TestClosedPort_RefusesDials(t *testing.T) {
 	t.Parallel()
 	addr := "127.0.0.1:" + closedPort(t)
-	if conn, err := (&net.Dialer{}).DialContext(context.Background(), "tcp", addr); err == nil {
+	conn, err := (&net.Dialer{Timeout: 5 * time.Second}).DialContext(context.Background(), "tcp", addr)
+	if err == nil {
 		_ = conn.Close()
-		t.Errorf("dial %s succeeded, want it refused", addr)
+		t.Fatalf("dial %s succeeded, want it refused", addr)
+	}
+	var netErr net.Error
+	if errors.As(err, &netErr) && netErr.Timeout() {
+		t.Errorf("dial %s timed out, want it refused: %v", addr, err)
 	}
 }
 

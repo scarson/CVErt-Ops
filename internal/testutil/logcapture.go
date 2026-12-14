@@ -5,12 +5,12 @@ package testutil
 import (
 	"bytes"
 	"encoding/json"
-	"log"
 	"log/slog"
 	"sync"
 	"testing"
 
 	logpkg "github.com/scarson/cvert-ops/internal/log"
+	"github.com/scarson/cvert-ops/internal/testutil/defaultlog"
 )
 
 // LogFormat selects the handler that CaptureDefaultLog installs.
@@ -81,17 +81,11 @@ func (c *CapturedLog) Reset() {
 // The default logger is shared by every test in the binary, so a test that replaces
 // it must not run alongside another test: a parallel test logging at the same time
 // would write into this test's buffer, and a parallel test replacing it too would
-// take this test's records. The t.Setenv call makes the testing package enforce that:
-// t.Setenv panics in a test that called t.Parallel, and t.Parallel panics in a test
-// that called t.Setenv. The variable itself is read by nothing.
-//
-// slog.SetDefault with a handler other than slog's own default also points the
-// standard log package at that handler and clears its flags, and restoring the slog
-// default does not undo that, so the log package's writer and flags are restored too.
+// take this test's records. defaultlog.Replace makes the testing package enforce
+// that, and restores the slog default together with the standard log package's
+// writer, flags and prefix, which slog.SetDefault redirects (see package defaultlog).
 func CaptureDefaultLog(t testing.TB, format LogFormat, opts *slog.HandlerOptions) *CapturedLog {
 	t.Helper()
-	t.Setenv("CVERT_OPS_TEST_REPLACES_DEFAULT_LOGGER", "1")
-
 	logs := &CapturedLog{}
 	var handler slog.Handler
 	switch format {
@@ -103,12 +97,6 @@ func CaptureDefaultLog(t testing.TB, format LogFormat, opts *slog.HandlerOptions
 		t.Fatalf("CaptureDefaultLog: unknown log format %d", format)
 	}
 
-	origSlog, origLogWriter, origLogFlags := slog.Default(), log.Writer(), log.Flags()
-	slog.SetDefault(slog.New(logpkg.NewHandler(handler)))
-	t.Cleanup(func() {
-		slog.SetDefault(origSlog)
-		log.SetOutput(origLogWriter)
-		log.SetFlags(origLogFlags)
-	})
+	defaultlog.Replace(t, logpkg.NewHandler(handler))
 	return logs
 }

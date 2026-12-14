@@ -83,7 +83,7 @@ func TestFetch_GoldenFiles(t *testing.T) {
 		),
 	}
 
-	adapter := msrc.New(client)
+	adapter := msrc.NewUnlimited(client)
 
 	// Fetch with nil cursor to get all entries from changes.csv.
 	var allPatches []feed.CanonicalPatch

@@ -37,6 +37,7 @@ func TestApply_GoldenFiles(t *testing.T) {
 	if testing.Short() {
 		t.Skip("requires testcontainer")
 	}
+	t.Parallel()
 
 	db := testutil.NewTestDB(t)
 	ctx := context.Background()
@@ -196,7 +197,9 @@ func seedNVDForEPSS(t *testing.T, db *testutil.TestDB) []feed.CanonicalPatch {
 			"https://services.nvd.nist.gov", srv.URL, http.DefaultTransport),
 	}
 
-	t.Setenv("NVD_API_KEY", "golden-test-dummy-key")
+	// No NVD_API_KEY: the fixture is one page, and the adapter's limiter lets its
+	// first request through at once whichever interval the key selects. Setting
+	// the key would also forbid t.Parallel.
 	adapter := nvd.New(client)
 
 	initialCursor, _ := json.Marshal(nvd.Cursor{

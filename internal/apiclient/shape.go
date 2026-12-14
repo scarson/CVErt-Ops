@@ -10,6 +10,7 @@ import (
 	"io"
 	"strconv"
 	"strings"
+	"unicode"
 )
 
 // objectRule lists an object's members as its openapi.json schema (named by
@@ -126,7 +127,7 @@ func (s *shapeCheck) fault(isItemKey bool, err error) error {
 func (s *shapeCheck) object(pattern, path string) error {
 	rule, ruled := s.rules[pattern]
 	members := map[string]bool{}
-	var names []string
+	folded := map[string]string{}
 	for s.dec.More() {
 		tok, err := s.dec.Token()
 		if err != nil {
@@ -136,12 +137,11 @@ func (s *shapeCheck) object(pattern, path string) error {
 		if !ok {
 			return fmt.Errorf("%s has a member name that is not a string", pathText(path))
 		}
-		for _, prev := range names {
-			if strings.EqualFold(prev, name) {
-				return fmt.Errorf("%s has members %q and %q, which a decoder cannot tell apart", pathText(path), prev, name)
-			}
+		key := foldKey(name)
+		if prev, dup := folded[key]; dup {
+			return fmt.Errorf("%s has members %q and %q, which a decoder cannot tell apart", pathText(path), prev, name)
 		}
-		names = append(names, name)
+		folded[key] = name
 		if ruled {
 			if d, ok := rule.declared(name); ok && d != name {
 				return fmt.Errorf("%s has member %q, which differs only in case from %q", pathText(path), name, d)
@@ -225,6 +225,29 @@ func (s *shapeCheck) array(pattern, path string) error {
 		s.items = n
 	}
 	return nil
+}
+
+// foldKey returns a key that two names share exactly when strings.EqualFold
+// reports them equal, the folding encoding/json matches member names with:
+// each rune becomes the smallest rune of its unicode.SimpleFold orbit, and an
+// invalid byte is utf8.RuneError, as EqualFold decodes it. A map of these keys
+// finds case variants among an object's members in linear time.
+func foldKey(name string) string {
+	var b strings.Builder
+	b.Grow(len(name))
+	for _, r := range name { // an invalid byte ranges as utf8.RuneError
+		b.WriteRune(smallestFold(r))
+	}
+	return b.String()
+}
+
+// smallestFold returns the smallest rune of r's simple case-folding orbit.
+func smallestFold(r rune) rune {
+	smallest := r
+	for f := unicode.SimpleFold(r); f != r; f = unicode.SimpleFold(f) {
+		smallest = min(smallest, f)
+	}
+	return smallest
 }
 
 // unruled is the pattern of a value below a member whose name could be

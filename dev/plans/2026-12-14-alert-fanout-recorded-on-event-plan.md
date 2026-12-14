@@ -108,11 +108,11 @@ notes and commit messages.
      in the Deviations / Discoveries subsections below it — never above the table. -->
 
 **Plan review:** ⚠️ TERMINATED-FOR-EXECUTION 2026-12-14 — 5 rounds (1 self-review, 4 codex gpt-6.3-astra), 5 verify-first flags annotated in place; the round-4 repairs were not re-reviewed (Sam's 4-round cap; closure per the coordinator's instruction)
-**Overall:** Not started.
+**Overall:** 🚧 In progress since 2026-12-14T08:20Z on branch `claude/alert-fanout-impl-7f13e9` (worktree `.claude/worktrees/alert-fanout-impl-7f13e9`).
 
 | Phase | Status | Ship SHA(s) | Notes |
 |---|---|---|---|
-| 1 — Migration | ⬜ Not started | — | — |
+| 1 — Migration | 🚧 In progress (claimed 2026-12-14T08:20Z, branch `claude/alert-fanout-impl-7f13e9`) | — | — |
 | 2 — Snapshot type in the store | ⬜ Not started | — | — |
 | 3 — Writers store the payload | ⬜ Not started | — | — |
 | 4 — Supersession | ⬜ Not started | — | — |
@@ -190,7 +190,7 @@ the synchronization rather than dropping the mechanism assertion.
 
 ## Phase 1 — Migration
 
-**Execution Status:** ⬜ NOT STARTED
+**Execution Status:** 🚧 IN PROGRESS — claimed 2026-12-14T08:20Z, branch `claude/alert-fanout-impl-7f13e9`
 
 ### Task 1: `fanout_payload` column, constraint and partial index
 

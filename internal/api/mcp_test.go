@@ -1,0 +1,598 @@
+// ABOUTME: Database-free tests of the MCP endpoint: registration, the Origin and cookie guards, the
+// ABOUTME: classification and cost of each message, the SDK facts relied on, and the proxy Host case.
+package api
+
+import (
+	"context"
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/google/jsonschema-go/jsonschema"
+	"github.com/google/uuid"
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+
+	"github.com/scarson/cvert-ops/internal/apiclient"
+)
+
+// TestProblemTypesMatchClient fails when a server constant that the client wrapper copied is
+// renamed or changed: the wrapper cannot import internal/api, so only this test compares them.
+func TestProblemTypesMatchClient(t *testing.T) {
+	t.Parallel()
+	server := map[string]string{
+		apiclient.ProblemTypeRateLimited:         problemTypeRateLimited,
+		apiclient.ProblemTypeCheckBusy:           problemTypeCheckBusy,
+		apiclient.ProblemTypeCheckTimeLimit:      problemTypeCheckTimeLimit,
+		apiclient.ProblemTypeCandidateLimit:      problemTypeCandidateLimit,
+		apiclient.ProblemTypeDryRunBusy:          problemTypeDryRunBusy,
+		apiclient.ProblemTypeDryRunTimeLimit:     problemTypeDryRunTimeLimit,
+		apiclient.ProblemTypeOrgSuspended:        problemTypeOrgSuspended,
+		apiclient.ProblemTypeKeyScope:            problemTypeKeyScope,
+		apiclient.ProblemTypeInvalidCursor:       problemTypeInvalidCursor,
+		apiclient.ProblemTypeWatchlistItemExists: problemTypeWatchlistItemExists,
+	}
+	for copied, declared := range server {
+		if copied != declared {
+			t.Errorf("the client's copy %q differs from the server's constant %q", copied, declared)
+		}
+	}
+	for _, typ := range apiclient.ProblemTypes() {
+		if _, ok := server[typ]; !ok {
+			t.Errorf("the client recovers on %q, which this test does not compare with a server constant", typ)
+		}
+	}
+	if len(apiclient.ProblemTypes()) != len(server) {
+		t.Errorf("the client lists %d problem types, this test compares %d", len(apiclient.ProblemTypes()), len(server))
+	}
+}
+
+// mcpAccept is the Accept header the SDK requires even in JSON response mode.
+const mcpAccept = "application/json, text/event-stream"
+
+// mcpProtocolFixture is a database-free server with the endpoint enabled or not, its handler,
+// an endpoint whose dispatch helpers are called with an identity already resolved, and a
+// frozen org rate limiter clock.
+type mcpProtocolFixture struct {
+	srv     *Server
+	handler http.Handler
+	ep      *mcpEndpoint
+	id      *apiKeyIdentity
+	frozen  time.Time
+}
+
+func newMCPProtocolFixture(t *testing.T, enabled bool) *mcpProtocolFixture {
+	t.Helper()
+	srv := newDBFreeTestServer(t)
+	srv.cfg.MCPEnabled = enabled
+	frozen := time.Now()
+	srv.orgRL.Stop()
+	srv.orgRL = newOrgRateLimiter(func() time.Time { return frozen }, time.Hour)
+	handler := srv.Handler()
+	ep, err := newMCPEndpoint(srv, srv.rootRouter, srv.rootRouter, nil)
+	if err != nil {
+		t.Fatalf("newMCPEndpoint: %v", err)
+	}
+	orgID := uuid.New()
+	id := &apiKeyIdentity{
+		UserID: uuid.New(), KeyID: uuid.New(), OrgID: orgID,
+		KeyRole: "member", KeyScope: "full", MemberRole: "admin", Role: RoleMember,
+		Org: callerOrg{ID: orgID.String(), Name: "Protocol Org", Role: "member", Tier: "free",
+			RateLimit: callerRateLimit{Scope: "org", RequestsPerMinute: 60, Burst: 10}},
+	}
+	return &mcpProtocolFixture{srv: srv, handler: handler, ep: ep, id: id, frozen: frozen}
+}
+
+// tokens returns the tokens left in the identity's org bucket at the frozen time; a bucket
+// not yet used is full.
+func (f *mcpProtocolFixture) tokens() float64 {
+	return orgTokens(f.srv, f.id.OrgID, f.frozen, f.id.Org.RateLimit.Burst)
+}
+
+// orgTokens returns the tokens left in orgID's bucket at now; burst for one not yet used.
+func orgTokens(srv *Server, orgID uuid.UUID, now time.Time, burst int) float64 {
+	srv.orgRL.mu.Lock()
+	defer srv.orgRL.mu.Unlock()
+	e, ok := srv.orgRL.entries[orgID]
+	if !ok {
+		return float64(burst)
+	}
+	return e.limiter.TokensAt(now)
+}
+
+// identified sends body through the endpoint's accounting and dispatch with the fixture's
+// identity, as an authenticated request would reach it, and returns the response.
+func (f *mcpProtocolFixture) identified(t *testing.T, body, protocolVersion string, headers ...string) *httptest.ResponseRecorder {
+	t.Helper()
+	r := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/v1/mcp", strings.NewReader(body))
+	r.Header.Set("Content-Type", "application/json")
+	r.Header.Set("Accept", mcpAccept)
+	r.Header.Set("Authorization", "Bearer "+mcpTestKey)
+	if protocolVersion != "" {
+		r.Header.Set(mcpProtocolVersionHeader, protocolVersion)
+	}
+	for i := 0; i+1 < len(headers); i += 2 {
+		r.Header.Set(headers[i], headers[i+1])
+	}
+	w := httptest.NewRecorder()
+	f.ep.serveIdentified(w, r, f.id, mcpTestKey)
+	return w
+}
+
+// routed sends a request through the server's whole handler.
+func (f *mcpProtocolFixture) routed(t *testing.T, method, target string, edit func(*http.Request)) *httptest.ResponseRecorder {
+	t.Helper()
+	r := httptest.NewRequestWithContext(t.Context(), method, target, strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"ping"}`))
+	r.Header.Set("Content-Type", "application/json")
+	r.Header.Set("Accept", mcpAccept)
+	if edit != nil {
+		edit(r)
+	}
+	w := httptest.NewRecorder()
+	f.handler.ServeHTTP(w, r)
+	return w
+}
+
+func problemDetail(t *testing.T, body []byte) (typ, detail string) {
+	t.Helper()
+	var p struct {
+		Type   string `json:"type"`
+		Detail string `json:"detail"`
+	}
+	if err := json.Unmarshal(body, &p); err != nil {
+		t.Fatalf("not a problem body: %v\n%s", err, body)
+	}
+	return p.Type, p.Detail
+}
+
+const (
+	originRefusal = "requests with an Origin header are not accepted on this endpoint"
+	cookieRefusal = "this endpoint accepts API keys only"
+)
+
+func TestMCPProtocol(t *testing.T) {
+	t.Parallel()
+
+	t.Run("registration", func(t *testing.T) {
+		t.Parallel()
+		off := newMCPProtocolFixture(t, false)
+		if w := off.routed(t, http.MethodPost, "/api/v1/mcp", nil); w.Code != http.StatusNotFound {
+			t.Errorf("disabled: POST status %d, want 404", w.Code)
+		}
+		if w := off.routed(t, http.MethodPost, "/api/v1/mcp", func(r *http.Request) { r.Header.Set("Origin", "https://evil.example") }); w.Code != http.StatusNotFound {
+			t.Errorf("disabled: POST with Origin status %d, want 404 (the guard does not act)", w.Code)
+		}
+		on := newMCPProtocolFixture(t, true)
+		w := on.routed(t, http.MethodPost, "/api/v1/mcp", nil)
+		if w.Code != http.StatusUnauthorized || w.Header().Get("WWW-Authenticate") != "Bearer" {
+			t.Errorf("enabled, no key: status %d, WWW-Authenticate %q; want 401 and Bearer", w.Code, w.Header().Get("WWW-Authenticate"))
+		}
+		cookieOnly := on.routed(t, http.MethodPost, "/api/v1/mcp", func(r *http.Request) {
+			r.Header.Set("Authorization", "Basic dXNlcjpwYXNz")
+		})
+		if cookieOnly.Code != http.StatusUnauthorized || cookieOnly.Header().Get("WWW-Authenticate") != "Bearer" {
+			t.Errorf("enabled, another scheme: status %d, WWW-Authenticate %q; want 401 and Bearer", cookieOnly.Code, cookieOnly.Header().Get("WWW-Authenticate"))
+		}
+		for _, method := range []string{http.MethodGet, http.MethodDelete} {
+			if w := on.routed(t, method, "/api/v1/mcp", nil); w.Code != http.StatusMethodNotAllowed {
+				t.Errorf("enabled: %s status %d, want 405", method, w.Code)
+			}
+		}
+		for _, f := range []*mcpProtocolFixture{off, on} {
+			for _, target := range []string{"/api/v1/mcp?api_key=" + mcpTestKey, "/api/v1/mcp?a=%zz"} {
+				if w := f.routed(t, http.MethodPost, target, nil); w.Code != http.StatusBadRequest {
+					t.Errorf("enabled %v: POST %s status %d, want 400 from the query refusals", f.srv.cfg.MCPEnabled, target, w.Code)
+				}
+			}
+		}
+	})
+
+	t.Run("Origin and cookie guards", func(t *testing.T) {
+		t.Parallel()
+		f := newMCPProtocolFixture(t, true)
+		cases := []struct {
+			name   string
+			edit   func(*http.Request)
+			detail string
+		}{
+			{"an Origin header", func(r *http.Request) { r.Header.Set("Origin", "https://evil.example") }, originRefusal},
+			{"an empty Origin header", func(r *http.Request) { r.Header["Origin"] = []string{""} }, originRefusal},
+			{"an Origin header beside a key", func(r *http.Request) {
+				r.Header.Set("Origin", "null")
+				r.Header.Set("Authorization", "Bearer "+mcpTestKey)
+			}, originRefusal},
+			{"a session cookie beside a key", func(r *http.Request) {
+				r.AddCookie(&http.Cookie{Name: "access_token", Value: "session"})
+				r.Header.Set("Authorization", "Bearer "+mcpTestKey)
+			}, cookieRefusal},
+			// Without X-Requested-By, csrfProtect would refuse this; the guard answers first.
+			{"a session cookie alone", func(r *http.Request) { r.AddCookie(&http.Cookie{Name: "access_token", Value: "session"}) }, cookieRefusal},
+			{"both: the Origin is named", func(r *http.Request) {
+				r.Header.Set("Origin", "https://evil.example")
+				r.AddCookie(&http.Cookie{Name: "access_token", Value: "session"})
+			}, originRefusal},
+		}
+		for _, tc := range cases {
+			w := f.routed(t, http.MethodPost, "/api/v1/mcp", tc.edit)
+			if w.Code != http.StatusForbidden {
+				t.Errorf("%s: status %d, want 403", tc.name, w.Code)
+				continue
+			}
+			if _, detail := problemDetail(t, w.Body.Bytes()); !strings.Contains(detail, tc.detail) {
+				t.Errorf("%s: detail %q, want it to contain %q", tc.name, detail, tc.detail)
+			}
+		}
+	})
+
+	t.Run("other routes pass the guard untouched", func(t *testing.T) {
+		t.Parallel()
+		f := newMCPProtocolFixture(t, true)
+		// A cookie-authenticated POST elsewhere still gets the CSRF check.
+		w := f.routed(t, http.MethodPost, "/api/v1/auth/logout", func(r *http.Request) {
+			r.AddCookie(&http.Cookie{Name: "access_token", Value: "session"})
+		})
+		if _, detail := problemDetail(t, w.Body.Bytes()); w.Code != http.StatusForbidden || !strings.Contains(detail, "CSRF") {
+			t.Errorf("POST /auth/logout with a cookie: status %d detail %q, want the CSRF 403", w.Code, detail)
+		}
+		// An Origin elsewhere is not refused.
+		w = f.routed(t, http.MethodGet, "/api/v1/agents.md", func(r *http.Request) { r.Header.Set("Origin", "https://site.example") })
+		if w.Code != http.StatusOK {
+			t.Errorf("GET /agents.md with an Origin: status %d, want 200", w.Code)
+		}
+	})
+
+	t.Run("classification", func(t *testing.T) {
+		t.Parallel()
+		cases := []struct {
+			body string
+			want mcpMessageClass
+		}{
+			{`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"whoami"}}`, mcpToolCall},
+			{`{"jsonrpc":"2.0","id":"a","method":"tools/list"}`, mcpOtherMessage},
+			{`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}`, mcpOtherMessage},
+			{`{"jsonrpc":"2.0","id":1,"method":"server/discover"}`, mcpOtherMessage},
+			{`{"jsonrpc":"2.0","id":1,"method":"ping"}`, mcpOtherMessage},
+			{`{"jsonrpc":"2.0","method":"notifications/initialized"}`, mcpOtherMessage},
+			{`{"jsonrpc":"2.0","method":"tools/call","params":{"name":"whoami"}}`, mcpToolCallNotification},
+			{`[{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"whoami"}}]`, mcpBatch},
+			{" \n\t[]", mcpBatch},
+			{`{"jsonrpc":"2.0","id":1,"result":{}}`, mcpResponse},
+			{`{"jsonrpc":"2.0","id":1,"error":{"code":-1,"message":"x"}}`, mcpResponse},
+			{`{"jsonrpc":"2.0","id":1,"method":"subscriptions/listen","params":{}}`, mcpSubscriptionsListen},
+			{`{"jsonrpc":"2.0","method":"subscriptions/listen"}`, mcpSubscriptionsListen},
+			{`{"jsonrpc":"1.0","id":1,"method":"ping"}`, mcpNotAMessage},
+			{`{"jsonrpc":"2.0"}`, mcpNotAMessage},
+			{`null`, mcpNotAMessage},
+			{`"tools/call"`, mcpNotAMessage},
+			{`not json`, mcpNotAMessage},
+			{``, mcpNotAMessage},
+		}
+		for _, tc := range cases {
+			if got, _ := classifyMCPMessage([]byte(tc.body)); got != tc.want {
+				t.Errorf("classify %q = %d, want %d", tc.body, got, tc.want)
+			}
+		}
+	})
+
+	t.Run("cost and answer of each message", func(t *testing.T) {
+		t.Parallel()
+		const legacy = "2025-11-25"
+		cases := []struct {
+			name, body string
+			cost       float64
+			status     int
+		}{
+			{"a tools/call request", `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"no_such_tool"}}`, 0, http.StatusOK},
+			{"tools/list", `{"jsonrpc":"2.0","id":2,"method":"tools/list"}`, 1, http.StatusOK},
+			{"initialize", `{"jsonrpc":"2.0","id":3,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"t","version":"0"}}}`, 1, http.StatusOK},
+			{"ping", `{"jsonrpc":"2.0","id":4,"method":"ping"}`, 1, http.StatusOK},
+			{"an accepted notification", `{"jsonrpc":"2.0","method":"notifications/initialized"}`, 1, http.StatusAccepted},
+			{"a tools/call notification", `{"jsonrpc":"2.0","method":"tools/call","params":{"name":"whoami"}}`, 1, http.StatusBadRequest},
+			{"a batch", `[{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"whoami"}},{"jsonrpc":"2.0","id":6,"method":"ping"}]`, 1, http.StatusBadRequest},
+			{"a response", `{"jsonrpc":"2.0","id":7,"result":{}}`, 1, http.StatusBadRequest},
+			{"not a JSON-RPC message", `{"hello":"world"}`, 1, http.StatusBadRequest},
+			{"subscriptions/listen", `{"jsonrpc":"2.0","id":8,"method":"subscriptions/listen","params":{}}`, 1, http.StatusBadRequest},
+			// The SDK's own refusals come after the charge.
+			{"a wrong Content-Type", `{"jsonrpc":"2.0","id":9,"method":"ping"}`, 1, http.StatusUnsupportedMediaType},
+			{"an Accept without text/event-stream", `{"jsonrpc":"2.0","id":10,"method":"ping"}`, 1, http.StatusBadRequest},
+			{"an unsupported protocol version", `{"jsonrpc":"2.0","id":11,"method":"ping"}`, 1, http.StatusBadRequest},
+			{"a current-revision call without its _meta", `{"jsonrpc":"2.0","id":12,"method":"tools/list"}`, 1, http.StatusBadRequest},
+		}
+		for _, tc := range cases {
+			f := newMCPProtocolFixture(t, true)
+			version := legacy
+			var headers []string
+			switch tc.name {
+			case "a wrong Content-Type":
+				headers = []string{"Content-Type", "text/plain"}
+			case "an Accept without text/event-stream":
+				headers = []string{"Accept", "application/json"}
+			case "an unsupported protocol version":
+				version = "2024-01-01"
+			case "a current-revision call without its _meta":
+				version = mcpStatelessProtocol
+			}
+			before := f.tokens()
+			w := f.identified(t, tc.body, version, headers...)
+			if spent := before - f.tokens(); spent != tc.cost {
+				t.Errorf("%s: spent %v tokens, want %v", tc.name, spent, tc.cost)
+			}
+			if w.Code != tc.status {
+				t.Errorf("%s: status %d, want %d (body %s)", tc.name, w.Code, tc.status, w.Body.String())
+			}
+		}
+	})
+
+	t.Run("an empty bucket refuses with 429 before any other answer", func(t *testing.T) {
+		t.Parallel()
+		f := newMCPProtocolFixture(t, true)
+		for range f.id.Org.RateLimit.Burst {
+			f.identified(t, `{"jsonrpc":"2.0","id":1,"method":"ping"}`, "2025-11-25")
+		}
+		for _, body := range []string{
+			`{"jsonrpc":"2.0","id":1,"method":"subscriptions/listen","params":{}}`,
+			`[{"jsonrpc":"2.0","id":1,"method":"ping"}]`,
+			`{"jsonrpc":"2.0","id":1,"method":"tools/list"}`,
+		} {
+			w := f.identified(t, body, mcpStatelessProtocol)
+			if typ, _ := problemDetail(t, w.Body.Bytes()); w.Code != http.StatusTooManyRequests || typ != problemTypeRateLimited || w.Header().Get("Retry-After") == "" {
+				t.Errorf("%s: status %d type %q Retry-After %q; want 429 rate_limited with Retry-After", body, w.Code, typ, w.Header().Get("Retry-After"))
+			}
+		}
+		// A tools/call request spends nothing at this level, so it reaches the SDK.
+		w := f.identified(t, `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"no_such_tool"}}`, "2025-11-25")
+		if w.Code != http.StatusOK {
+			t.Errorf("tools/call with an empty bucket: status %d, want the SDK's 200 answer", w.Code)
+		}
+	})
+
+	t.Run("subscriptions/listen is refused as the SDK refuses an unknown method", func(t *testing.T) {
+		t.Parallel()
+		type answer struct {
+			status      int
+			contentType string
+			code        int
+			id          json.RawMessage
+			hasID       bool
+		}
+		read := func(w *httptest.ResponseRecorder) answer {
+			a := answer{status: w.Code, contentType: strings.Split(w.Header().Get("Content-Type"), ";")[0]}
+			var resp struct {
+				ID    *json.RawMessage `json:"id"`
+				Error *struct {
+					Code int `json:"code"`
+				} `json:"error"`
+			}
+			if json.Unmarshal(w.Body.Bytes(), &resp) == nil {
+				if resp.ID != nil {
+					a.id, a.hasID = *resp.ID, true
+				}
+				if resp.Error != nil {
+					a.code = resp.Error.Code
+				}
+			}
+			return a
+		}
+		cases := []struct {
+			name, version, idJSON string
+			wantStatus            int
+		}{
+			{"a call under the current revision, string ID", mcpStatelessProtocol, `"abc"`, http.StatusNotFound},
+			{"a call under the current revision, number ID", mcpStatelessProtocol, `7`, http.StatusNotFound},
+			{"a call under 2025-11-25", "2025-11-25", `8`, http.StatusBadRequest},
+			{"a notification under the current revision", mcpStatelessProtocol, ``, http.StatusBadRequest},
+			{"a notification under 2025-11-25", "2025-11-25", ``, http.StatusBadRequest},
+		}
+		for _, tc := range cases {
+			f := newMCPProtocolFixture(t, true)
+			msg := func(method string) string {
+				if tc.idJSON == "" {
+					return `{"jsonrpc":"2.0","method":"` + method + `","params":{}}`
+				}
+				return `{"jsonrpc":"2.0","id":` + tc.idJSON + `,"method":"` + method + `","params":{}}`
+			}
+			listen := read(f.identified(t, msg(mcpMethodSubscriptionsListen), tc.version))
+			unknown := read(f.identified(t, msg("no/such_method"), tc.version))
+			if listen.status != tc.wantStatus {
+				t.Errorf("%s: listen status %d, want %d", tc.name, listen.status, tc.wantStatus)
+			}
+			if listen.status != unknown.status || listen.contentType != unknown.contentType || listen.code != unknown.code {
+				t.Errorf("%s: listen answered %+v, the SDK's unknown method %+v", tc.name, listen, unknown)
+			}
+			if tc.wantStatus == http.StatusNotFound {
+				if listen.code != -32601 || !listen.hasID || string(listen.id) != tc.idJSON {
+					t.Errorf("%s: JSON-RPC error %d with id %s (present %v); want -32601 echoing %s", tc.name, listen.code, listen.id, listen.hasID, tc.idJSON)
+				}
+				if string(unknown.id) != string(listen.id) {
+					t.Errorf("%s: the SDK echoes id %s, the refusal %s", tc.name, unknown.id, listen.id)
+				}
+			} else if listen.hasID {
+				t.Errorf("%s: a JSON-RPC response object was sent (id %s)", tc.name, listen.id)
+			}
+		}
+	})
+
+	t.Run("one getServer call per request the SDK serves", func(t *testing.T) {
+		t.Parallel()
+		f := newMCPProtocolFixture(t, true)
+		var calls atomic.Int32
+		f.ep.sdk = mcp.NewStreamableHTTPHandler(func(r *http.Request) *mcp.Server {
+			calls.Add(1)
+			return f.ep.getServer(r)
+		}, mcpHTTPOptions())
+		for i, body := range []string{
+			`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"t","version":"0"}}}`,
+			`{"jsonrpc":"2.0","id":2,"method":"tools/list"}`,
+			`{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"no_such_tool"}}`,
+		} {
+			before := calls.Load()
+			f.identified(t, body, "2025-11-25")
+			if got := calls.Load() - before; got != 1 {
+				t.Errorf("request %d: getServer called %d times, want 1", i, got)
+			}
+		}
+		before := calls.Load()
+		f.identified(t, `[{"jsonrpc":"2.0","id":1,"method":"ping"}]`, "2025-11-25")
+		if got := calls.Load() - before; got != 0 {
+			t.Errorf("a refused batch called getServer %d times, want 0", got)
+		}
+	})
+
+	t.Run("capabilities are tools only, and the tool list is private", func(t *testing.T) {
+		t.Parallel()
+		f := newMCPProtocolFixture(t, true)
+		w := f.identified(t, `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"t","version":"0"}}}`, "")
+		var init struct {
+			Result struct {
+				Capabilities map[string]json.RawMessage `json:"capabilities"`
+			} `json:"result"`
+		}
+		if err := json.Unmarshal(w.Body.Bytes(), &init); err != nil {
+			t.Fatalf("decode initialize answer: %v\n%s", err, w.Body.String())
+		}
+		if got := init.Result.Capabilities; len(got) != 1 || string(got["tools"]) != "{}" {
+			t.Errorf("capabilities = %s, want {\"tools\":{}} alone (no logging, no listChanged)", w.Body.String())
+		}
+
+		// The current revision's client reads the cache scope of tools/list.
+		ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			f.ep.serveIdentified(w, r, f.id, mcpTestKey)
+		}))
+		defer ts.Close()
+		session := connectMCPClient(t, t.Context(), ts.URL, ts.Client(), "")
+		list, err := session.ListTools(t.Context(), nil)
+		if err != nil {
+			t.Fatalf("list tools: %v", err)
+		}
+		if list.CacheScope != "private" {
+			t.Errorf("tools/list cacheScope = %q, want private", list.CacheScope)
+		}
+		names := []string{}
+		for _, tool := range list.Tools {
+			names = append(names, tool.Name)
+		}
+		if len(names) != 1 || names[0] != "whoami" {
+			t.Errorf("tools = %v, want [whoami]", names)
+		}
+	})
+
+	t.Run("PropagateRequestCancellation by protocol revision", func(t *testing.T) {
+		t.Parallel()
+		for _, tc := range []struct {
+			version       string
+			wantCancelled bool
+		}{
+			{"", true}, // the SDK client's default: the current revision
+			{"2025-11-25", false},
+		} {
+			entered := make(chan struct{}, 1)
+			release := make(chan struct{})
+			result := make(chan bool, 1)
+			served := make(chan struct{}, 4)
+			sdk := mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server {
+				s := mcp.NewServer(&mcp.Implementation{Name: "t", Version: "0"}, nil)
+				mcp.AddTool(s, &mcp.Tool{Name: "block", InputSchema: &jsonschema.Schema{Type: "object"}}, func(ctx context.Context, _ *mcp.CallToolRequest, _ struct{}) (*mcp.CallToolResult, any, error) {
+					entered <- struct{}{}
+					select {
+					case <-ctx.Done():
+						result <- true
+					case <-release:
+						result <- ctx.Err() != nil
+					}
+					return &mcp.CallToolResult{}, nil, nil
+				})
+				return s
+			}, mcpHTTPOptions())
+			ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				sdk.ServeHTTP(w, r)
+				served <- struct{}{}
+			}))
+			session := connectMCPClient(t, t.Context(), ts.URL, ts.Client(), tc.version)
+			for len(served) > 0 {
+				<-served
+			}
+			callCtx, cancel := context.WithCancel(t.Context())
+			go func() {
+				<-entered
+				cancel()
+			}()
+			_, _ = session.CallTool(callCtx, &mcp.CallToolParams{Name: "block"})
+			// The HTTP handler has returned: the SDK has done all it does on the disconnect.
+			<-served
+			close(release)
+			if got := <-result; got != tc.wantCancelled {
+				t.Errorf("protocol %q: tool context cancelled by the disconnect = %v, want %v", tc.version, got, tc.wantCancelled)
+			}
+			ts.Close()
+		}
+	})
+
+	t.Run("a loopback listener reached with a public Host is served", func(t *testing.T) {
+		t.Parallel()
+		getServer := func(*http.Request) *mcp.Server {
+			return mcp.NewServer(&mcp.Implementation{Name: "t", Version: "0"}, nil)
+		}
+		initialize := `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"t","version":"0"}}}`
+		post := func(ts *httptest.Server) int {
+			r, err := http.NewRequestWithContext(t.Context(), http.MethodPost, ts.URL, strings.NewReader(initialize))
+			if err != nil {
+				t.Fatalf("build request: %v", err)
+			}
+			r.Host = "cvert.example.com" // as a proxy that keeps the public Host sends it
+			r.Header.Set("Content-Type", "application/json")
+			r.Header.Set("Accept", mcpAccept)
+			resp, err := ts.Client().Do(r) //nolint:gosec // G704 false positive: ts.URL is httptest.Server
+			if err != nil {
+				t.Fatalf("post: %v", err)
+			}
+			_, _ = io.Copy(io.Discard, resp.Body)
+			_ = resp.Body.Close()
+			return resp.StatusCode
+		}
+		// httptest listens on loopback, so the SDK's default check applies and refuses.
+		defaults := httptest.NewServer(mcp.NewStreamableHTTPHandler(getServer, &mcp.StreamableHTTPOptions{Stateless: true, JSONResponse: true}))
+		defer defaults.Close()
+		if got := post(defaults); got != http.StatusForbidden {
+			t.Fatalf("SDK defaults: status %d, want the localhost check's 403 (the test would prove nothing)", got)
+		}
+		ours := httptest.NewServer(mcp.NewStreamableHTTPHandler(getServer, mcpHTTPOptions()))
+		defer ours.Close()
+		if got := post(ours); got != http.StatusOK {
+			t.Errorf("endpoint options: status %d, want 200", got)
+		}
+	})
+
+	t.Run("options", func(t *testing.T) {
+		t.Parallel()
+		got := *mcpHTTPOptions()
+		want := mcp.StreamableHTTPOptions{Stateless: true, JSONResponse: true, PropagateRequestCancellation: true,
+			MaxRequestBodyBytes: 1 << 20, DisableLocalhostProtection: true}
+		if got.Stateless != want.Stateless || got.JSONResponse != want.JSONResponse || got.PropagateRequestCancellation != want.PropagateRequestCancellation ||
+			got.MaxRequestBodyBytes != want.MaxRequestBodyBytes || got.DisableLocalhostProtection != want.DisableLocalhostProtection ||
+			got.EventStore != nil || got.SessionTimeout != 0 || got.StreamKeepAlive != 0 {
+			t.Errorf("options = %+v, want %+v", got, want)
+		}
+	})
+}
+
+// connectMCPClient connects the pinned SDK's client to endpoint through httpClient, at
+// protocolVersion ("" for the client's default, the current revision).
+func connectMCPClient(t *testing.T, ctx context.Context, endpoint string, httpClient *http.Client, protocolVersion string) *mcp.ClientSession {
+	t.Helper()
+	transport := &mcp.StreamableClientTransport{Endpoint: endpoint, HTTPClient: httpClient, DisableStandaloneSSE: true}
+	client := mcp.NewClient(&mcp.Implementation{Name: "cvert-ops-test", Version: "v0"}, nil)
+	var opts *mcp.ClientSessionOptions
+	if protocolVersion != "" {
+		opts = &mcp.ClientSessionOptions{ProtocolVersion: protocolVersion}
+	}
+	session, err := client.Connect(ctx, transport, opts)
+	if err != nil {
+		t.Fatalf("connect (protocol %q): %v", protocolVersion, err)
+	}
+	t.Cleanup(func() { _ = session.Close() })
+	return session
+}

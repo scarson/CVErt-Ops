@@ -252,6 +252,8 @@ func (srv *Server) Handler() http.Handler {
 	apiRouter := chi.NewRouter()
 	// HTTP metrics middleware on the sub-router so RoutePattern() is populated.
 	apiRouter.Use(httpMetricsMiddleware(metrics.HTTPRequestsTotal, metrics.HTTPRequestDuration))
+	// The MCP endpoint's Origin and cookie refusals, ahead of the CSRF check.
+	apiRouter.Use(srv.mcpGuard)
 	// CSRF protection: cookie-authenticated state-changing requests must include
 	// X-Requested-By: CVErt-Ops. Bearer-token requests and safe methods are exempt.
 	apiRouter.Use(csrfProtect)
@@ -290,6 +292,17 @@ func (srv *Server) Handler() http.Handler {
 
 	// ── Credential self-description (API key or session) ────────────────────
 	apiRouter.With(srv.RequireAuthenticated()).Get("/whoami", srv.whoamiHandler)
+
+	// ── MCP endpoint (API keys only; authenticates itself, bearer only) ─────
+	if srv.cfg.MCPEnabled {
+		mcpEndpoint, err := newMCPEndpoint(srv, r, r, srv.lookupAPIKeyIdentity)
+		if err != nil {
+			// The catalog refuses only a write tool name that does not exist, and no
+			// configuration names write tools.
+			panic(fmt.Sprintf("build the MCP endpoint: %v", err))
+		}
+		apiRouter.Post("/mcp", mcpEndpoint.ServeHTTP)
+	}
 
 	// ── Admin routes (authenticated + site admin, not org-scoped) ───────────
 	apiRouter.Route("/admin", func(r chi.Router) {

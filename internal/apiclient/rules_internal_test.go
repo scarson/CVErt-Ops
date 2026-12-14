@@ -52,7 +52,8 @@ func TestObjectRulesMatchOpenAPI(t *testing.T) {
 		return false
 	}
 	for setName, rules := range map[string]map[string]objectRule{"check": checkRules, "whoami": whoamiRules,
-		"alert events": alertEventRules, "watchlists": watchlistRules, "watchlist items": watchlistItemRules} {
+		"alert events": alertEventRules, "watchlists": watchlistRules, "watchlist items": watchlistItemRules,
+		"added watchlist item": watchlistItemRule, "watchlist replace counts": watchlistItemsReplacedRule} {
 		for pattern, rule := range rules {
 			s, ok := schemas[rule.schema]
 			if !ok {

@@ -153,20 +153,24 @@ func (c *Client) ListWatchlistItems(exec *Execution, orgID, watchlistID openapi_
 
 // CreateWatchlistItem adds one item. It is never resent after a connection
 // failure. A 409 with IsWatchlistItemExists means the item is already there.
+// The answer must be a 201 describing the item asked for; any other success
+// is a *DecodeError, after which the item's outcome is unknown.
 func (c *Client) CreateWatchlistItem(exec *Execution, orgID, watchlistID openapi_types.UUID, item gen.CreateWatchlistItemBody) (*Result[gen.WatchlistItemEntry], error) {
 	body, err := json.Marshal(item)
 	if err != nil {
 		return nil, err
 	}
-	return run[gen.WatchlistItemEntry](c, exec, OpCreateWatchlistItem, func(ctx context.Context, gc *gen.Client, ed ...gen.RequestEditorFn) (*http.Response, error) {
+	return runExpecting(c, exec, OpCreateWatchlistItem, statusItemCreated, func(ctx context.Context, gc *gen.Client, ed ...gen.RequestEditorFn) (*http.Response, error) {
 		return gc.CreateWatchlistItemWithBody(ctx, orgID, watchlistID, jsonContentType, bytes.NewReader(body), ed...)
-	}, nil, nil)
+	}, watchlistItemRule, checkAddedItem(item))
 }
 
 // ReplaceWatchlistItems replaces a watchlist's whole item list. A nil items
 // is refused before any request: only an explicitly empty list clears the
 // watchlist. A result whose Retried is true carries the last response's
-// counts, which may all be unchanged.
+// counts, which may all be unchanged. The answer must be a 200 whose added and
+// unchanged counts cover every distinct item sent; any other success is a
+// *DecodeError, after which the replace's outcome is unknown.
 func (c *Client) ReplaceWatchlistItems(exec *Execution, orgID, watchlistID openapi_types.UUID, items []gen.CreateWatchlistItemBody) (*Result[gen.WatchlistItemsReplaced], error) {
 	if items == nil {
 		return nil, &InputError{Operation: OpReplaceWatchlistItems, Field: "items",
@@ -176,14 +180,15 @@ func (c *Client) ReplaceWatchlistItems(exec *Execution, orgID, watchlistID opena
 	if err != nil {
 		return nil, err
 	}
-	return run[gen.WatchlistItemsReplaced](c, exec, OpReplaceWatchlistItems, func(ctx context.Context, gc *gen.Client, ed ...gen.RequestEditorFn) (*http.Response, error) {
+	return runExpecting(c, exec, OpReplaceWatchlistItems, statusItemsReplace, func(ctx context.Context, gc *gen.Client, ed ...gen.RequestEditorFn) (*http.Response, error) {
 		return gc.ReplaceWatchlistItemsWithBody(ctx, orgID, watchlistID, jsonContentType, bytes.NewReader(body), ed...)
-	}, nil, nil)
+	}, watchlistItemsReplacedRule, checkReplaceCounts(distinctItems(items)))
 }
 
 // ReplaceWatchlistCVEItems replaces only a watchlist's CVE items. A nil
 // cveIDs is refused before any request: only an explicitly empty list removes
-// every CVE item.
+// every CVE item. The answer must be a 200 whose added and unchanged counts
+// cover every distinct CVE ID sent, compared in upper case.
 func (c *Client) ReplaceWatchlistCVEItems(exec *Execution, orgID, watchlistID openapi_types.UUID, cveIDs []string) (*Result[gen.WatchlistItemsReplaced], error) {
 	if cveIDs == nil {
 		return nil, &InputError{Operation: OpReplaceWatchlistCVEItems, Field: "cve_ids",
@@ -193,15 +198,16 @@ func (c *Client) ReplaceWatchlistCVEItems(exec *Execution, orgID, watchlistID op
 	if err != nil {
 		return nil, err
 	}
-	return run[gen.WatchlistItemsReplaced](c, exec, OpReplaceWatchlistCVEItems, func(ctx context.Context, gc *gen.Client, ed ...gen.RequestEditorFn) (*http.Response, error) {
+	return runExpecting(c, exec, OpReplaceWatchlistCVEItems, statusItemsReplace, func(ctx context.Context, gc *gen.Client, ed ...gen.RequestEditorFn) (*http.Response, error) {
 		return gc.ReplaceWatchlistCveItemsWithBody(ctx, orgID, watchlistID, jsonContentType, bytes.NewReader(body), ed...)
-	}, nil, nil)
+	}, watchlistItemsReplacedRule, checkReplaceCounts(distinctCVEs(cveIDs)))
 }
 
 // DeleteWatchlistItem removes one item. It is never resent after a connection
-// failure: a repeat of a delete that succeeded answers 404.
+// failure: a repeat of a delete that succeeded answers 404. A success other
+// than 204 is a *DecodeError, after which the item's outcome is unknown.
 func (c *Client) DeleteWatchlistItem(exec *Execution, orgID, watchlistID, itemID openapi_types.UUID) (*Result[NoContent], error) {
-	return run[NoContent](c, exec, OpDeleteWatchlistItem, func(ctx context.Context, gc *gen.Client, ed ...gen.RequestEditorFn) (*http.Response, error) {
+	return runExpecting[NoContent](c, exec, OpDeleteWatchlistItem, statusItemDeleted, func(ctx context.Context, gc *gen.Client, ed ...gen.RequestEditorFn) (*http.Response, error) {
 		return gc.DeleteWatchlistItem(ctx, orgID, watchlistID, itemID, ed...)
 	}, nil, nil)
 }

@@ -8,9 +8,11 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -348,6 +350,119 @@ func TestCommandsAgainstARealServer(t *testing.T) {
 		got, again, _ := poll(t, *c3)
 		if len(got) != 0 || *again != *c3 {
 			t.Fatalf("poll after C3: %+v with cursor %s, want nothing and %s back", got, *again, *c3)
+		}
+	})
+
+	// Five watchlist writes through the CLI, each with its whoami: the free
+	// tier's burst of 10 under the held limiter clock, and --max-wait 0 makes
+	// any extra request fail at once. The stored items are read through the
+	// store, which spends no HTTP token.
+	t.Run("watchlists", func(t *testing.T) {
+		ctx := context.Background()
+		key := f.newKey(t)
+		wl, err := f.db.CreateWatchlist(ctx, key.orgID, uuid.NullUUID{}, "scanner", sql.NullString{})
+		if err != nil {
+			t.Fatalf("create watchlist: %v", err)
+		}
+		const cveA, cveB = "CVE-2024-3094", "CVE-2021-44228"
+		seed := func(p store.CreateWatchlistItemParams) uuid.UUID {
+			item, err := f.db.CreateWatchlistItem(ctx, key.orgID, wl.ID, p)
+			if err != nil || item == nil {
+				t.Fatalf("seed item: %v", err)
+			}
+			return item.ID
+		}
+		pkgID := seed(store.CreateWatchlistItemParams{ItemType: "package", Ecosystem: ptr("npm"), PackageName: ptr("left-pad")})
+		cpeID := seed(store.CreateWatchlistItemParams{ItemType: "cpe", CpeNormalized: ptr("cpe:2.3:a:acme:widget")})
+		seed(store.CreateWatchlistItemParams{ItemType: "cve", CveID: ptr(cveA)})
+		stored := func(t *testing.T) (ids map[string]uuid.UUID, cves []string) {
+			t.Helper()
+			items, err := f.db.ListWatchlistItems(ctx, key.orgID, wl.ID, nil, nil, 100)
+			if err != nil {
+				t.Fatalf("list items: %v", err)
+			}
+			ids = map[string]uuid.UUID{}
+			for _, it := range items {
+				ids[string(it.ItemType)+":"+it.Ecosystem.String+it.PackageName.String+it.CpeNormalized.String+it.CveID.String] = it.ID
+				if it.CveID.Valid {
+					cves = append(cves, it.CveID.String)
+				}
+			}
+			slices.Sort(cves)
+			return ids, cves
+		}
+		wlID := wl.ID.String()
+		// holdsAandB checks the store holds exactly CVEs A and B beside the
+		// seeded package and CPE, which keep their original IDs.
+		holdsAandB := func(t *testing.T, after string) {
+			t.Helper()
+			ids, cves := stored(t)
+			if !slices.Equal(cves, []string{cveB, cveA}) || ids["package:npmleft-pad"] != pkgID || ids["cpe:cpe:2.3:a:acme:widget"] != cpeID || len(ids) != 4 {
+				t.Fatalf("after %s: stored items %v with CVEs %v, want the package and CPE with their IDs, and A and B", after, ids, cves)
+			}
+		}
+		counts := func(t *testing.T, res cliResult) map[string]int {
+			t.Helper()
+			var c map[string]int
+			if err := json.Unmarshal([]byte(res.stdout), &c); err != nil {
+				t.Fatalf("stdout %q: %v", res.stdout, err)
+			}
+			return c
+		}
+
+		res := f.cli(t, key, cveA+"\n"+cveB+"\n", "--max-wait", "0", "watchlists", "items", "replace", wlID, "--cves", "-")
+		wantExit(t, res, exitOK)
+		if c := counts(t, res); c["added"] != 1 || c["unchanged"] != 1 || c["removed"] != 0 {
+			t.Errorf("first replace counts %v, want added 1, unchanged 1, removed 0", c)
+		}
+		holdsAandB(t, "the first replace")
+
+		res = f.cli(t, key, cveA+"\n"+cveB+"\n", "--max-wait", "0", "watchlists", "items", "replace", wlID, "--cves", "-")
+		wantExit(t, res, exitOK)
+		if c := counts(t, res); c["added"] != 0 || c["unchanged"] != 2 || c["removed"] != 0 {
+			t.Errorf("second replace counts %v, want added 0, unchanged 2, removed 0", c)
+		}
+		holdsAandB(t, "the second replace")
+
+		res = f.cli(t, key, "", "--max-wait", "0", "watchlists", "items", "add", wlID, "--cve", cveB)
+		wantExit(t, res, exitOK)
+		var added struct {
+			Added          []json.RawMessage `json:"added"`
+			AlreadyPresent []map[string]any  `json:"already_present"`
+		}
+		if err := json.Unmarshal([]byte(res.stdout), &added); err != nil || len(added.Added) != 0 || len(added.AlreadyPresent) != 1 ||
+			added.AlreadyPresent[0]["cve_id"] != cveB {
+			t.Errorf("add of a present CVE printed %q (%v), want it already present", res.stdout, err)
+		}
+		holdsAandB(t, "the add of a present CVE")
+
+		res = f.cli(t, key, "", "--max-wait", "0", "watchlists", "items", "replace", wlID, "--cves", "-", "--allow-empty")
+		wantExit(t, res, exitOK)
+		if c := counts(t, res); c["removed"] != 2 || c["added"] != 0 || c["unchanged"] != 0 {
+			t.Errorf("clearing the CVEs printed counts %v, want removed 2", c)
+		}
+		ids, cves := stored(t)
+		if len(cves) != 0 || ids["package:npmleft-pad"] != pkgID || ids["cpe:cpe:2.3:a:acme:widget"] != cpeID || len(ids) != 2 {
+			t.Fatalf("stored items %v with CVEs %v, want the package and CPE with their original IDs and no CVE", ids, cves)
+		}
+
+		member, err := f.db.GetOrgAPIKey(ctx, key.orgID, key.id)
+		if err != nil || member == nil {
+			t.Fatalf("read the member key: %v", err)
+		}
+		raw, hash, err := auth.GenerateAPIKey()
+		if err != nil {
+			t.Fatalf("generate key: %v", err)
+		}
+		viewer, err := f.db.CreateAPIKey(ctx, key.orgID, member.CreatedByUserID, hash, "viewer key", "viewer", "full", sql.NullTime{})
+		if err != nil {
+			t.Fatalf("create viewer key: %v", err)
+		}
+		before, _ := stored(t)
+		res = f.cli(t, cliKey{raw: raw, id: viewer.ID, orgID: key.orgID}, "", "--max-wait", "0", "watchlists", "items", "add", wlID, "--cve", cveA)
+		wantExit(t, res, exitPermission)
+		if after, _ := stored(t); !maps.Equal(after, before) {
+			t.Errorf("after the viewer's refused add, stored items %v, want them unchanged: %v", after, before)
 		}
 	})
 }

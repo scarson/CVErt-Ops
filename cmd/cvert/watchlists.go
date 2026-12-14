@@ -24,13 +24,14 @@ const (
 func (inv *invocation) watchlistsCommand() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "watchlists",
-		Short: "Read the org's watchlists and their items",
+		Short: "Read the org's watchlists, and read and change their items",
 	}
 	items := &cobra.Command{
 		Use:   "items",
-		Short: "Read one watchlist's items",
+		Short: "Read and change one watchlist's items",
 	}
-	items.AddCommand(inv.watchlistItemsListCommand())
+	items.AddCommand(inv.watchlistItemsListCommand(), inv.watchlistItemsAddCommand(), inv.watchlistItemsRemoveCommand(),
+		inv.watchlistItemsReplaceCommand())
 	cmd.AddCommand(inv.watchlistsListCommand(), items)
 	return cmd
 }
@@ -62,10 +63,10 @@ func (f *pageFlags) pageParams(cmd *cobra.Command) (*string, *int64, error) {
 	return strOrNil(f.cursor), &f.limit, nil
 }
 
-// limitFlag defines --limit on cmd, read into limit in base 10 by parseLimit at
-// every occurrence: a value pflag would read in another base, or one that is
-// not a number (such as the next flag taken as the value), is refused even
-// when a later occurrence is valid.
+// limitFlag defines --limit on cmd, read into limit. Every occurrence is
+// parsed in base 10, as the server reads it (so 010 is 10), and a value that
+// is not a whole number from 1 to maxPage is refused at once, even when a
+// later occurrence is valid.
 func limitFlag(cmd *cobra.Command, limit *int64, maxPage int64, usage string) {
 	cmd.Flags().Func("limit", usage, func(value string) error {
 		v, err := parseLimit(value, maxPage)
@@ -85,6 +86,16 @@ func parseLimit(value string, maxPage int64) (int64, error) {
 		return 0, &usageError{msg: fmt.Sprintf("--limit must be a whole number from 1 to %d, not %q", maxPage, value)}
 	}
 	return limit, nil
+}
+
+// parseUUID reads a UUID in one of the forms uuid.Validate accepts, the
+// whole value checked: uuid.Parse alone reads the middle 36 bytes of a
+// 38-byte value whatever encloses them.
+func parseUUID(value string) (uuid.UUID, error) {
+	if err := uuid.Validate(value); err != nil {
+		return uuid.UUID{}, err
+	}
+	return uuid.Parse(value)
 }
 
 func strOrNil(s string) *string {
@@ -142,7 +153,7 @@ func (inv *invocation) watchlistItemsListCommand() *cobra.Command {
 	f.register(cmd, maxWatchlistItemPage)
 	cmd.Flags().StringVar(&itemType, "type", "", "only items of this type: package, cpe or cve")
 	cmd.RunE = func(cmd *cobra.Command, args []string) error {
-		watchlistID, err := uuid.Parse(args[0])
+		watchlistID, err := parseUUID(args[0])
 		if err != nil {
 			return inv.fail(&usageError{msg: fmt.Sprintf("the watchlist ID must be a UUID, not %q", args[0])}, false)
 		}

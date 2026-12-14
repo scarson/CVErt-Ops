@@ -165,16 +165,26 @@ type decodedCheck[T any] func(v *T) error
 // pass, before anything is decoded; check then runs on the decoded value.
 // Every enum value the generated types do not know is listed in Unsupported.
 func run[T any](c *Client, exec *Execution, op Operation, call callFunc, rules map[string]objectRule, check decodedCheck[T]) (*Result[T], error) {
+	return runExpecting(c, exec, op, 0, call, rules, check)
+}
+
+// runExpecting is run for an operation that answers with one success status:
+// any other 2xx, the empty answer of a delete included, is a *DecodeError, an
+// answer the client cannot trust. status 0 accepts any 2xx.
+func runExpecting[T any](c *Client, exec *Execution, op Operation, status int, call callFunc, rules map[string]objectRule, check decodedCheck[T]) (*Result[T], error) {
 	resp, meta, err := c.do(exec, op, call)
 	if err != nil {
 		return nil, err
 	}
+	invalid := func(err error) error {
+		return &DecodeError{Operation: op, Status: resp.status, RequestID: resp.requestID, Err: c.red().err(err), raw: resp.body}
+	}
+	if status != 0 && resp.status != status {
+		return nil, invalid(fmt.Errorf("the success status is %d, not the %d this operation answers with", resp.status, status))
+	}
 	res := &Result[T]{Status: resp.status, RequestID: resp.requestID, Raw: resp.body, Sends: meta.sends, Retried: meta.retried()}
 	if _, empty := any(res.Value).(NoContent); empty {
 		return res, nil
-	}
-	invalid := func(err error) error {
-		return &DecodeError{Operation: op, Status: resp.status, RequestID: resp.requestID, Err: c.red().err(err), raw: resp.body}
 	}
 	if rules != nil {
 		shape := shapeCheck{rules: rules}

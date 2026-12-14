@@ -72,3 +72,10 @@ func (p *orgPacer) Sent(now time.Time) {
 	p.sends++
 	p.last = now
 }
+
+// sendCount is the number of sends recorded so far, failed ones included.
+func (p *orgPacer) sendCount() int64 {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.sends
+}

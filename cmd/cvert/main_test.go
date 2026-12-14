@@ -63,6 +63,13 @@ func assertNoKey(t *testing.T, key string, res cliResult) {
 	}
 }
 
+func writeFile(t *testing.T, path, content string) {
+	t.Helper()
+	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // recordedRequest is one request the scripted server received.
 type recordedRequest struct {
 	method    string

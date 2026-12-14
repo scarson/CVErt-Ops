@@ -127,6 +127,6 @@ notes and commit messages.
 
 1. Before (detached worktree at `origin/dev`) and after runs of the 51 tests in the three files, by name; `diff-cases` SAME.
 2. `--race --count 3`.
-3. No break test: no new helper or table (CAMPAIGN.md section 10, item 2).
+3. Break test: a break test for the newly checked error (asked by the orchestrator): `SoftDeleteWatchlist` given a column that does not exist (`internal/store/generated/watchlist.sql.go:302`) makes the test fail at the new check, `watchlist_test.go:608: DeleteWatchlist: delete watchlist: ERROR: column "deleted_at_broken" of relation "watchlists" does not exist`; restored with `git checkout --` (`20261214T105315Z-store-wl-break-delete`).
 4. `golangci-lint run --allow-parallel-runners ./internal/store/...` clean.
 5. Log entry, Astra review, PR, CI with `gh pr checks <n> --watch`, ready line to the orchestrator. CI shards: tests starting with A to I run in `Test: Store (A-I)`, the rest in `Test: Store (J-Z)`; no test is added or renamed.

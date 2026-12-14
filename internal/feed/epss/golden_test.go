@@ -193,13 +193,14 @@ func seedNVDForEPSS(t *testing.T, db *testutil.TestDB) []feed.CanonicalPatch {
 	t.Cleanup(srv.Close)
 
 	client := &http.Client{
-		Transport: testutil.NewURLRewriteTransport(
-			"https://services.nvd.nist.gov", srv.URL, http.DefaultTransport),
+		Transport: withoutNVDAPIKey{inner: testutil.NewURLRewriteTransport(
+			"https://services.nvd.nist.gov", srv.URL, http.DefaultTransport)},
 	}
 
 	// No NVD_API_KEY: the fixture is one page, and the adapter's limiter lets its
 	// first request through at once whichever interval the key selects. Setting
-	// the key would also forbid t.Parallel.
+	// the key would also forbid t.Parallel. A key already in the environment is
+	// still read by nvd.New; withoutNVDAPIKey keeps it off the wire.
 	adapter := nvd.New(client)
 
 	initialCursor, _ := json.Marshal(nvd.Cursor{
@@ -270,4 +271,17 @@ func parseGoldenEPSSScores(t *testing.T, gzData []byte) map[string]float64 {
 		t.Fatal("parsed 0 scores from golden EPSS CSV")
 	}
 	return scores
+}
+
+// withoutNVDAPIKey drops the apiKey header that nvd.New adds when NVD_API_KEY is
+// set in the environment, so a developer's real key never reaches the fixture
+// server.
+type withoutNVDAPIKey struct {
+	inner http.RoundTripper
+}
+
+func (w withoutNVDAPIKey) RoundTrip(req *http.Request) (*http.Response, error) {
+	req = req.Clone(req.Context())
+	req.Header.Del("apiKey") //nolint:canonicalheader // the NVD adapter sends this exact lowercase name
+	return w.inner.RoundTrip(req)
 }

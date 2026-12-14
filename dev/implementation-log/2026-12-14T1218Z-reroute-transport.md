@@ -26,3 +26,12 @@ The package imports only the standard library. `internal/testutil` imports the a
   2. **The caller's request is changed instead of a clone:** the unchanged-request test fails (`20261214T121721Z-infra-u11-break2.jsonl`).
   3. **`Authorization` is dropped:** the headers test fails (`20261214T121723Z-infra-u11-break3.jsonl`).
 - `golangci-lint run ./internal/testutil/reroute/...`: 0 issues.
+
+## PR review round 1
+
+Astra (`codex-collab` session `cvert-testaudit-infra`, turn 36) gave the verdict "Mergeable", with one should-fix point and one nit, both applied:
+- **The headers test missed an `apiKey` regression.** It built `apiKey` under its non-canonical map key, but the NVD adapter uses `Header.Set`, which stores `Apikey`. A transport calling `Header.Del("apiKey")` would have removed the adapter's key while the test's survived. The test now builds its headers with `Set` and `Add`.
+  - **Break 4:** with `clone.Header.Del("apiKey")` added, the test fails, "target received Apikey []" (`20261214T121929Z-infra-u11-break4.jsonl`).
+- **The expected and actual header values shared storage.** `maps.Copy` let the request and the expected values share slices. The request now gets `want.Clone()`.
+
+All 12 cases pass under `-race` (`20261214T121931Z-infra-u11-r1.jsonl`). Lint reports 0 issues.

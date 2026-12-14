@@ -87,13 +87,17 @@ func TestTo_KeepsEveryHeaderAndTheOriginalHost(t *testing.T) {
 	target, got, original, originalHits := servers(t)
 
 	req := newRequest(t, original.URL+"/feed")
-	want := http.Header{
-		"apiKey":        {"nvd-key-from-the-environment"}, //nolint:canonicalheader // the name the NVD adapter sends
-		"Authorization": {"Bearer token-from-the-environment"},
-		"User-Agent":    {"cvert-ops-test"},
-		"X-Custom":      {"one", "two"},
-	}
-	maps.Copy(req.Header, want)
+	// Set and Add canonicalize names as the adapters' own calls do (the NVD
+	// adapter's Header.Set("apiKey", ...) stores "Apikey"), so a transport that
+	// deleted a header by its adapter name would remove it here too.
+	want := http.Header{}
+	want.Set("apiKey", "nvd-key-from-the-environment") //nolint:canonicalheader // the name the NVD adapter sets
+	want.Set("Authorization", "Bearer token-from-the-environment")
+	want.Set("User-Agent", "cvert-ops-test")
+	want.Add("X-Custom", "one")
+	want.Add("X-Custom", "two")
+	// A copy, so a transport that changed a value in place cannot change want too.
+	req.Header = want.Clone()
 	roundTrip(t, reroute.To(target.URL), req)
 
 	r := <-got

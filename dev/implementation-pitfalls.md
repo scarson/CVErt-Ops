@@ -26,7 +26,7 @@ This document serves three audiences. Start here, then go directly to the sectio
 |---|---------|---------------------|---------|-----------|
 | 1 | [Feed Adapters & Data Ingestion](#1-feed-adapters--data-ingestion) | Feed adapters, streaming, ZIP, cursors, aliases | FEED-1 – FEED-27 | §1.C |
 | 2 | [Database & Query Patterns](#2-database--query-patterns) | Store methods, migrations, SQL, RLS, transaction helpers | DB-1 – DB-27 | §2.C |
-| 3 | [Authentication & Security](#3-authentication--security) | Auth, OAuth, JWT, API keys, MFA, lockout, secrets | AUTH-1 – AUTH-26 | §3.C |
+| 3 | [Authentication & Security](#3-authentication--security) | Auth, OAuth, JWT, API keys, MFA, lockout, secrets, DBSC | AUTH-1 – AUTH-35 | §3.C |
 | 4 | [API Design & HTTP](#4-api-design--http) | HTTP handlers, middleware, pagination, validation | API-1 – API-17 | §4.C |
 | 5 | [Notification & Alert Evaluation](#5-notification--alert-evaluation) | Alerts, delivery, webhooks, fan-out, debounce | NOTIFY-1 – NOTIFY-25 | §5.C |
 | 6 | [Architecture & Operations](#6-architecture--operations) | Startup, config, deployment, scheduling, cross-cutting | ARCH-1 – ARCH-48 | §6.C |
@@ -1462,6 +1462,116 @@ Every path that accepts a code must record its step, including enrollment confir
 
 ---
 
+The entries AUTH-27 to AUTH-35 come from DBSC (Device Bound Session Credentials, Chrome's and Edge's protocol that binds a browser session to a device-held key). PLAN.md §7.1, "Device-bound sessions (DBSC)", describes the implementation. The browser behaviour they rely on is in `dev/plans/2026-12-13-dbsc-prototype-results.md` (what Chrome 158 and Edge 159 did against a prototype, cited as "results Qn").
+
+### AUTH-27: A DBSC Refresh Refusal Must Never Be an Empty 200
+
+**The Flaw:** The refresh endpoint refuses a refresh (an ended session, an unknown identifier, an invalid proof) with `200 OK`, an empty body and no `Set-Cookie`, on the reasoning that withholding the cookie is refusal enough.
+
+**Why It Matters:** Chrome 158 counts an empty 200 as a successful refresh even when it sets no cookie (results Q8). It keeps the session and lets the held request go on, so the refused session stays in the browser and the browser keeps sending refreshes for it. The server believes it refused; nothing on the server side shows that the browser disagreed.
+
+**The Fix:** Answer a refusal that should end the browser's session with termination instructions: `200`, `Content-Type: application/json`, body `{"session_identifier": "<Sec-Secure-Session-Id value>", "continue": false}` (`writeDBSCTermination`, `internal/api/dbsc.go`). Every `200` the refresh endpoint sends carries either a `Set-Cookie` (accepted) or this body (terminated).
+
+**The Lesson:** In a browser protocol, the browser's reading of a response decides the outcome, not the server's intent. Check each refusal against what the browser does with it.
+
+---
+
+### AUTH-28: DBSC Challenges Are Single-Use, and Chrome Resends Its Cached Proof
+
+**The Flaw:** The refresh endpoint verifies the proof's signature and accepts it, without checking that the challenge in its `jti` is unused. A prototype build cleared the stored challenge after a success and then skipped the `jti` check, and accepted the same proof four times (results Q5).
+
+**Why It Matters:** Chrome caches the signed proof for the last challenge it holds and sends it again on a later refresh when no new challenge has arrived. A server that accepts a used challenge accepts a replayed proof, from the browser or from anyone who captured it, and renews the session without a fresh signature from the key.
+
+**The Fix:** Store each challenge (hashed) with its session, purpose and expiry, and consume it with `UPDATE ... WHERE used_at IS NULL AND expires_at > now ... RETURNING` under the session lock. A proof for a used or unknown challenge answers `403` with a fresh `Secure-Session-Challenge`: Chrome then signs the new challenge. Never terminate for it, because it happens in normal use. Send the next challenge in advance on every accepted response, so that the cached-proof case is rare.
+
+**The Lesson:** A valid signature over a value proves possession of the key once, when the value was fresh. Freshness is the server's job.
+
+---
+
+### AUTH-29: Status Codes Decide the Browser Session's Fate
+
+**The Flaw:** The DBSC endpoints answer with the status a JSON API would use: `401` for a bad proof, `404` for an unknown session, `500` for a refused one, or a status chosen by a framework's error mapping.
+
+**Why It Matters:** Chrome acts on the status code. Observed in Chrome 158 (results Q7, Q8): `500` and `429` are temporary (the held request goes on without the cookie and the session stays), `400` ends the session, an empty `200` counts as success. From Chromium source (`registration_fetcher.cc`, `main`, not all observed): the final response after redirects counts; `403` asks for a proof; `407`, `429`, `5xx` and network errors are temporary; other `3xx` and `4xx` end it. A `401` meant as "try again" signs the user out; a `500` meant as "refused" keeps a session alive.
+
+**The Fix:** Write the DBSC endpoints as plain handlers that set the status themselves (not huma operations). Choose each status from the table above by the outcome wanted in the browser: `403` with a challenge to ask for a proof, termination instructions to end the session, `429` or `503` for anything temporary, `400` only for a request that should end the attempt.
+
+**The Lesson:** When the client is a browser implementing a protocol, the status code is an instruction, not a description. Map every response to the client behaviour it causes.
+
+---
+
+### AUTH-30: `Clear-Site-Data` Does Not End a DBSC Session
+
+**The Flaw:** Logout sends `Clear-Site-Data: "cookies"` and assumes the browser's DBSC session ends with the cookies.
+
+**Why It Matters:** In Chrome 158, `Clear-Site-Data: "cookies"` clears the cookies but leaves the DBSC session (results Q7). The next in-scope request is held for a refresh, the refresh succeeds against a server that still considers the session live, and the user is signed in again with a new cookie.
+
+**The Fix:** End the session on the server before responding to logout (`EndBrowserSession`, which also retires its refresh tokens), so that the browser's next refresh is answered with termination instructions. Only termination instructions or a response Chrome treats as fatal end the browser's session.
+
+**The Lesson:** A browser-held session outlives its cookies. Ending it is a server-side state change followed by the protocol's own termination message.
+
+---
+
+### AUTH-31: DBSC Registration Finds Its Session From the Challenge, Never the Cookie
+
+**The Flaw:** The registration endpoint looks up the session to bind from the access cookie the request carries.
+
+**Why It Matters:** One Chrome profile keeps every registered session, each refreshing under its own identifier, all naming the same cookie. A late refresh of an earlier session can set its cookie over a new sign-in's cookie just before the new session's registration request leaves (results Q9, the overwrite). The registration then carries the wrong session's cookie: the server binds the key to the wrong session or refuses the right one with `400`, which Chrome treats as final.
+
+**The Fix:** Issue each registration challenge for one session and store it against that session. The registration finds its session from the proof's `jti` alone (`RegisterDBSCKey`, `internal/store/browser_session.go`). The access cookie is read only for the newer-session refusal and never selects the session.
+
+**The Lesson:** When several sessions share one cookie name in one browser, the cookie on a request says which session wrote it last, not which session the request is about. Name the subject in a value the server issued for it.
+
+---
+
+### AUTH-32: DBSC Needs TLS, Even on Localhost
+
+**The Flaw:** DBSC is developed and tested against the usual `http://localhost` Vite setup, or the offer is sent whenever DBSC is enabled.
+
+**Why It Matters:** Chrome reads DBSC headers only on responses received over TLS with a certificate it accepts (results Q1). Over `http://localhost` it ignores the registration header and sends nothing, with no error, so a developer concludes that DBSC is broken or that the code works when it never ran. Clicking through a certificate warning is not enough either.
+
+**The Fix:** Offer registration only when `COOKIE_SECURE` and `DBSC_ENABLED` are both true. For local testing, serve Vite over HTTPS with a self-signed certificate and start Chrome with a scratch profile and `--ignore-certificate-errors-spki-list` (`docs/development/dbsc-local-testing.md`, the setup steps).
+
+**The Lesson:** A browser feature that silently does nothing under the default development setup needs its condition in code and a documented setup that exercises it.
+
+---
+
+### AUTH-33: A DBSC Registration Challenge Readable With the Access Cookie Must Be Redeemed With a Second Credential
+
+**The Flaw:** `/auth/me` offers the registration challenge to any request with a valid access cookie, and the registration endpoint binds the session to whatever key signs that challenge.
+
+**Why It Matters:** Someone who holds only the access cookie (a cookie-reading extension, a leaked cookie) calls `/auth/me`, reads the challenge, and registers a key of their own before the browser does. The session is then bound to the thief's key: once confirmed, it renews for the thief and retires the real user's refresh token. Device binding becomes a way to take the session over.
+
+**The Fix:** Registration requires the session's refresh cookie as well (`RegisterDBSCKey`, `RefreshJTI`): a token of that session that `/auth/refresh` would still honour, unused or used within the 30-second grace window with an unused replacement in the same session. It is checked under the session lock before the challenge is consumed; a missing or unparseable refresh cookie answers `400` before any store work. The refresh cookie's path, `/api/v1/auth`, covers the DBSC endpoints, so Chrome sends it (results Q10).
+
+**The Lesson:** A challenge that a credential can read must not be redeemable with that credential alone. Binding a session to a key is a privilege escalation and needs the strongest credential the session has.
+
+---
+
+### AUTH-34: A Refusal That an Unauthenticated Party Can Trigger Must Not End the Server Session
+
+**The Flaw:** The refresh endpoint ends the server session when a proof fails verification against the stored key, on the reasoning that such a proof can never become valid.
+
+**Why It Matters:** The refresh request names its session in `Sec-Secure-Session-Id`, which is not a credential. Anyone who knows a session identifier can send an invalid proof and sign that user out, repeatedly. The person ending the session is not the one holding it.
+
+**The Fix:** Answer termination instructions, which end only the sending browser's DBSC session, and record `auth.dbsc_proof_invalid`, but leave the server session live (`terminateForInvalidProof`, `internal/api/dbsc.go`). The newer-session rule, which does end the server session, applies only after a proof signed by the session's own key has consumed an unused challenge.
+
+**The Lesson:** Before a refusal changes server state, ask who can trigger it. A refusal reachable without the session's credential may answer the sender but must not act on the session.
+
+---
+
+### AUTH-35: A Server Misconfiguration Must Answer 5xx, Never a 4xx, on the DBSC Endpoints
+
+**The Flaw:** A refresh proof whose `aud` is not `EXTERNAL_URL` plus the endpoint path is treated as an invalid proof and answered as a refusal.
+
+**Why It Matters:** The browser signs the URL it sent the request to. When `aud` does not match, `EXTERNAL_URL` is wrong, and every user's proofs fail the same way. A refusal that ends the browser's session (`400`, other `4xx`, or termination) then signs out every confirmed user as their 10-minute cookies expire. A store error or a timeout answered with a `4xx` has the same effect.
+
+**The Fix:** An `aud` mismatch (`auth.ErrDBSCAudience`) answers `503` and changes nothing; it is logged as ERROR on refresh and as WARN on registration (a registration proof is signed with a key its sender chose, so any account holder can send one). Every store error and the 5-second request deadline answer `503`. Chrome treats `503` as temporary and keeps the session. The metric `cvertops_dbsc_requests_total{outcome="temporary"}` shows the fault.
+
+**The Lesson:** Classify each failure by whose fault it is. When a client acts on 4xx by discarding state, a server fault answered with a 4xx destroys every client's state at once.
+
+---
+
 ### Review Checklist
 
 Use this checklist when implementing or reviewing authentication and security code:
@@ -1481,11 +1591,17 @@ Use this checklist when implementing or reviewing authentication and security co
 - [ ] **Identity matching:** Uses provider's immutable ID (`sub`, numeric `id`), never email
 - [ ] **Transaction helpers:** `bypassTx` / `workerTx` never called from HTTP handler call stacks
 - [ ] **Config defaults:** Code defaults match documentation; dangerous defaults validated at startup
+- [ ] **DBSC responses:** No refusal on a DBSC endpoint is an empty 200; every status is chosen for what Chrome does with it (AUTH-27, AUTH-29); server faults, the deadline and an `aud` mismatch answer 503 (AUTH-35)
+- [ ] **DBSC challenges:** Single-use, consumed under the session lock; a used or unknown challenge answers 403 with a fresh one (AUTH-28)
+- [ ] **DBSC registration:** Session found from the challenge, never the cookie (AUTH-31); the session's refresh cookie required (AUTH-33)
+- [ ] **DBSC ending:** Logout ends the server session before responding instead of relying on `Clear-Site-Data` (AUTH-30); a refusal an unauthenticated sender can trigger does not end the server session (AUTH-34)
+- [ ] **DBSC activation:** Offers only when `COOKIE_SECURE` and `DBSC_ENABLED` are both true; DBSC tested over HTTPS (AUTH-32)
 
 ---
 
 ### See Also
 - Security enforcement test patterns: see testing-pitfalls.md Section 11
+- Testing the DBSC endpoints' responses as Chrome reads them (AUTH-27 to AUTH-35): see testing-pitfalls.md Section 11, "Browser-protocol responses tested as the browser reads them (DBSC)"; concurrent consumption of one DBSC challenge (AUTH-28): see testing-pitfalls.md Section 1, "Token/code consumption"
 - Webhook SSRF in delivery path: see NOTIFY-8 (Webhook Tarpitting)
 - HTTP server timeouts (Slowloris): see API-4
 - Request validator and decoder matching member names differently (a case-variant `Password` decoded as an empty password): see API-15
@@ -3018,6 +3134,7 @@ These findings were predictive. Many proved accurate when implementation began; 
 | 2026-11-15 | Review during the encoding/json/v2 migration (Red Hat CVSS parsing) | Feeds (FEED-25) | Empirical — Red Hat and generic adapters could emit NaN/±Inf scores, which fail `merge.Ingest` and stop the feed run |
 | 2026-12-10 | Vendor CSAF presets design review (`dev/plans/2026-12-10-vendor-csaf-feed-presets-design.md`) | Feeds (FEED-26, FEED-27) | Empirical — a shared CSAF tracking ID as source ID would have moved rows between CVEs; every captured vendor document names note kinds in `category`, which the parser did not read |
 | 2026-12-12 | Cisco CSAF preset | Feeds (FEED-27 updated) | Empirical — captured Cisco documents put no description note on any vulnerability, and the description fallback to the document summary had to enter the content hash |
+| 2026-12-14 | DBSC prototype (`dev/plans/2026-12-13-dbsc-prototype-results.md`) and implementation review (`dev/plans/2026-12-13-dbsc-implementation-plan.md`) | Auth (AUTH-27–35) | Empirical — AUTH-27 to AUTH-32 from Chrome 158 behaviour observed against the prototype; AUTH-33 to AUTH-35 from the code review of the registration and refresh endpoints |
 
 ## A.3 Meta-Observations on the Review Process
 
@@ -3059,12 +3176,12 @@ All pitfalls by domain, with entry count and key themes. For detailed status per
 |---------|---------|------------|
 | §1 Feed Adapters | FEED-1 – FEED-27 | Streaming JSON (Token/More), ZIP temp-file bridging, timestamp parsing, null bytes, alias PK resolution, NVD rate limits/cursors, one-page-per-Fetch, response body drain, range dedupe and withdrawal semantics, upstream JSON kept on v1 `encoding/json`, non-finite scores dropped, one source ID per CVE, CSAF note `category` |
 | §2 Database & Query | DB-1 – DB-27 | EPSS two-statement pattern + advisory locks, FTS isolation, RLS dual-layer (org_id + SET LOCAL), transaction helper selection, IS DISTINCT FROM guards, CREATE INDEX CONCURRENTLY, soft-delete partial indexes, ANY() arrays, nullable zero-value, bounded btree keys over feed text |
-| §3 Auth & Security | AUTH-1 – AUTH-26 | JWT WithValidMethods, argon2 semaphore (non-blocking), refresh JTI + theft detection, OAuth state/nonce, API keys (opaque + sha256), webhook HMAC + redirect SSRF, identity by provider_user_id, atomic token consumption, security code dedup, enumeration-safe error paths, in-memory state eviction/normalization |
+| §3 Auth & Security | AUTH-1 – AUTH-35 | JWT WithValidMethods, argon2 semaphore (non-blocking), refresh JTI + theft detection, OAuth state/nonce, API keys (opaque + sha256), webhook HMAC + redirect SSRF, identity by provider_user_id, atomic token consumption, security code dedup, enumeration-safe error paths, in-memory state eviction/normalization, DBSC status codes and single-use challenges, registration bound by challenge and refresh cookie, no session end from unauthenticated refusals, 503 for server faults |
 | §4 API & HTTP | API-1 – API-17 | WithoutCancel for background goroutines, PATCH pointer types, RequestSize + Slowloris timeouts, keyset pagination composite cursor, pgx SimpleProtocol, unique constraint → 409, PATCH/POST validation parity, API contract consistency, admin dynamic resource discovery, commit-order polling cursor, fresh context for in-process dispatch, one decoder for a value validated and used in different places, validator and decoder agreeing on member names (security: API-15), `UnmarshalJSONFrom` for v2 strictness, `omitzero` + `nullable:"false"` |
 | §5 Notification & Alert | NOTIFY-1 – NOTIFY-25 | Activation scan (silent + async + paginated + zombie sweep), EPSS separate evaluator, dry-run isolation, rejected CVE filter, webhook delivery (3-phase + timeout + MaxConnsPerHost + body drain), fan-out (WaitGroup + per-channel continue), debounce, soft-delete channels, retry jitter, evaluator cursor re-scan window, digest re-scan window with sent-version list, digest total count beyond the row limit, digest claim held for the whole run, alert debounce index over open batches only |
 | §6 Architecture & Ops | ARCH-1 – ARCH-48 | RLS deployment config, timezone/automemlimit/SimpleProtocol imports, migration locks, DST-safe scheduling, connection pool sizing, statement timeout, rate limiter eviction, feature flag enforcement points, infrastructure-consumer connection, silent error suppression, config constant invariants, goroutine lifecycle (WithoutCancel + join + semaphore + timeout), stable bytes for hash inputs (v1 marshal, RFC 8785, v2 map order) |
 
-**Total: ~167 pitfall entries across 6 domains.**
+**Total: 179 pitfall IDs across 6 domains (FEED 27, DB 27, AUTH 35, API 17, NOTIFY 25, ARCH 48); DB-23 and ARCH-27 point to other entries.**
 
 ---
 

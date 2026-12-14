@@ -38,7 +38,7 @@
 | 10 | Routing, CSRF exemption, config switch, inventories, metrics | ✅ commit 8 (with the group C review fixes) |
 | 11 | Retention for sessions and challenges | ✅ commit 9 |
 | 12 | HTTPS for local development and the DBSC test runbook | ✅ commit 10 |
-| 13 | Documentation: PLAN.md, deferred features, pitfalls | ⬜ |
+| 13 | Documentation: PLAN.md, deferred features, pitfalls | ✅ commit 11 |
 | 14 | Chrome and Edge verification run | ⬜ |
 
 Update this table and add a one-line note under a task's heading when it ships or is deferred.
@@ -1094,6 +1094,8 @@ Test: `bash scripts/dev-tls-cert.sh` twice (second run reuses the certificate an
 ---
 
 ## Task 13: Documentation
+
+Shipped in commit 11. It also adds three AUTH entries (AUTH-33 to AUTH-35) for lessons from the implementation review, a `dev/testing-pitfalls.md` §11 item, and §21.2 retention rows.
 
 **Files:** `PLAN.md` (§7.1 session strategy, Appendix A schema, Appendix B endpoints), `dev/deferred-features.md` §14, `dev/implementation-pitfalls.md`, `dev/plans/2026-12-13-session-device-binding-design.md` (one line under "Recommendation" pointing at this plan and its status)
 

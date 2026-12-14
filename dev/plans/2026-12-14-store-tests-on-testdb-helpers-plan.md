@@ -101,12 +101,12 @@ notes and commit messages.
      in the Deviations / Discoveries subsections below it — never above the table. -->
 
 **Plan review:** ✅ COMPLETED 2026-12-14 — 1 round by the area's Astra collaborator (`codex-collab` `cvert-testaudit-store-data`, turn 17, STATUS OK), plan and diff together; no conversion findings; two other findings applied (see Deviations). `plan-review-cycle` was not run: CAMPAIGN.md section 11 forbids starting Claude subagents and section 8 names Astra as the plan reviewer.
-**Overall:** 1/2 phases shipped; phase 2 in progress (PR to `dev`).
+**Overall:** All phases shipped; PR #429 merged at `da9790b6` on 2026-12-14.
 
 | Phase | Status | Ship SHA(s) | Notes |
 |---|---|---|---|
 | 1 — Conversion | ✅ Shipped | `a1102582` | 2026-12-14 |
-| 2 — Verification and PR | 🚧 In progress | — | PR #429 (https://github.com/scarson/CVErt-Ops/pull/429), branch `claude/store-testdb-helpers` |
+| 2 — Verification and PR | ✅ Shipped | merge `da9790b6` | PR #429 (https://github.com/scarson/CVErt-Ops/pull/429) merged 2026-12-14 |
 
 ### Deviations
 - The conversion is mechanical and the orchestrator specified its scope, so the plan was written after it, and the Astra review covers the plan and the diff in one round.
@@ -131,7 +131,7 @@ to `X.MustCreateOrgMember(t, ctx, ...)`. Kept: the two calls of `TestCreateOrgMe
 
 ## Phase 2 — Verification and PR
 
-**Execution Status:** 🚧 IN PROGRESS — claimed 2026-12-14 11:14Z (branch `claude/store-testdb-helpers`)
+**Execution Status:** ✅ SHIPPED — PR #429 merged at `da9790b6` on 2026-12-14
 
 1. The 224 tests of the 13 changed files, by name, before (detached worktree at `origin/dev`) and after; `diff-cases` SAME (254 cases).
 2. Break test on both versions: the `CreateOrgMember` insert names a column that does not exist (`internal/store/generated/org.sql.go:162`), and three tests whose call was discarded run. Before: 2 pass, `TestGetOrgOwnerCount` fails at `org_test.go:407: GetOrgOwnerCount = 0, want 2`. After: all 3 fail at setup, for example `apikey_test.go:249: setup: CreateOrgMember(...): create org member: ERROR: ...`. Restored with `git checkout --`.

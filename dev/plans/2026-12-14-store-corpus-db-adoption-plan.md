@@ -101,13 +101,13 @@ notes and commit messages.
      in the Deviations / Discoveries subsections below it — never above the table. -->
 
 **Plan review:** ✅ COMPLETED 2026-12-14 — 1 round by the area's Astra collaborator (`codex-collab` `cvert-testaudit-store-data`, turn 14, STATUS OK), plan and diff together; no code findings, three record corrections applied. `plan-review-cycle` was not run: CAMPAIGN.md section 11 forbids starting Claude subagents and section 8 names Astra as the plan reviewer.
-**Overall:** 2/3 phases shipped; phase 3 in progress (PR to `dev`).
+**Overall:** All phases shipped; PR #414 merged at `2a6953e4` on 2026-12-14.
 
 | Phase | Status | Ship SHA(s) | Notes |
 |---|---|---|---|
 | 1 — Before run | ✅ Shipped | — (runs only) | `20261214T102511Z-store-u2-before-1` |
 | 2 — Conversion | ✅ Shipped | `664b3e49` | 2026-12-14 |
-| 3 — Verification and PR | 🚧 In progress | — | PR #414 (https://github.com/scarson/CVErt-Ops/pull/414), branch `claude/store-corpus-db-adoption` |
+| 3 — Verification and PR | ✅ Shipped | merge `2a6953e4` | PR #414 (https://github.com/scarson/CVErt-Ops/pull/414) merged 2026-12-14 |
 
 ### Deviations
 - The unit is small and fully specified by the orchestrator, so the plan was written after the conversion, and the Astra review covers the plan and the diff in one round.
@@ -134,7 +134,7 @@ Three call sites, exactly: `check_test.go:440,475`, `dsl_executor_test.go:324`.
 
 ## Phase 3 — Verification and PR
 
-**Execution Status:** 🚧 IN PROGRESS — claimed 2026-12-14 10:28Z (branch `claude/store-corpus-db-adoption`)
+**Execution Status:** ✅ SHIPPED — PR #414 merged at `2a6953e4` on 2026-12-14
 
 1. Timing: after, before (detached worktree at `origin/dev`), after, each with the control test.
 2. `diff-cases`: SAME.

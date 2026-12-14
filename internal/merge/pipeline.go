@@ -557,10 +557,18 @@ func bindAdvisoryToCVE(ctx context.Context, tx *sql.Tx, q *generated.Queries, pa
 }
 
 // moveAlertEvents carries a CVE's alert events to its new ID and reports whether any
-// moved. alert_events is org-scoped, and this worker path acts across orgs. An event
-// that would collide with one already under the new ID is closed instead, so it
-// cannot stay open against a CVE that no longer exists. Moved and closed events take
-// new feed positions, so a feed poller sees them change.
+// moved. alert_events is org-scoped, and this worker path acts across orgs. Each event's
+// outcome depends on what the new ID already holds for the same org and rule:
+//   - an event at the same hash, open or resolved: the event would collide with it, so
+//     it stays on the old ID, closed, so that it cannot stay open against a CVE that no
+//     longer exists. Its fan-out payload is retired, and only an event that changes from
+//     open to resolved takes a new feed position;
+//   - an open event at another hash: the event moves and its payload is retired, because
+//     that CVE's alert is already sent, owed or suppressed;
+//   - only resolved events at other hashes, or none: the event moves and its payload's
+//     cve_id is rewritten to the new ID, so the alert it owes is still delivered.
+//
+// Moved events take new feed positions, so a feed poller sees them change.
 func moveAlertEvents(ctx context.Context, tx *sql.Tx, oldID, newID string) (bool, error) {
 	if _, err := tx.ExecContext(ctx, "SET LOCAL app.bypass_rls = 'on'"); err != nil {
 		return false, fmt.Errorf("enable rls bypass (%s→%s): %w", oldID, newID, err)
@@ -579,8 +587,17 @@ func moveAlertEvents(ctx context.Context, tx *sql.Tx, oldID, newID string) (bool
 			return moved, nil
 		}
 		locked = append(locked, orgs...)
+		// The EXISTS reads the statement's snapshot, so events this statement moves do not
+		// count. jsonb_set of a null payload is null.
 		res, err := tx.ExecContext(ctx, `
-			UPDATE alert_events a SET cve_id = $2, feed_seq = nextval('alert_event_feed_seq')
+			UPDATE alert_events a SET cve_id = $2, feed_seq = nextval('alert_event_feed_seq'),
+			    fanout_payload = CASE
+			        WHEN EXISTS (SELECT 1 FROM alert_events o
+			                     WHERE o.org_id = a.org_id AND o.rule_id = a.rule_id
+			                       AND o.cve_id = $2 AND o.last_match_state)
+			        THEN NULL
+			        ELSE jsonb_set(a.fanout_payload, '{cve_id}', to_jsonb($2::text))
+			    END
 			WHERE a.cve_id = $1 AND a.org_id = ANY($3)
 			  AND NOT EXISTS (
 			      SELECT 1 FROM alert_events t
@@ -590,9 +607,14 @@ func moveAlertEvents(ctx context.Context, tx *sql.Tx, oldID, newID string) (bool
 		if err != nil {
 			return false, fmt.Errorf("move alert events (%s→%s): %w", oldID, newID, err)
 		}
+		// CASE evaluates nextval only in the branch taken, so only an event that changes
+		// from open to resolved draws a new feed position.
 		if _, err := tx.ExecContext(ctx, `
-			UPDATE alert_events SET last_match_state = false, feed_seq = nextval('alert_event_feed_seq')
-			WHERE cve_id = $1 AND org_id = ANY($2) AND last_match_state`, oldID, pq.Array(locked)); err != nil {
+			UPDATE alert_events
+			SET fanout_payload = NULL,
+			    last_match_state = false,
+			    feed_seq = CASE WHEN last_match_state THEN nextval('alert_event_feed_seq') ELSE feed_seq END
+			WHERE cve_id = $1 AND org_id = ANY($2) AND (last_match_state OR fanout_payload IS NOT NULL)`, oldID, pq.Array(locked)); err != nil {
 			return false, fmt.Errorf("close alert events (%s→%s): %w", oldID, newID, err)
 		}
 		count, err := res.RowsAffected()

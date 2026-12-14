@@ -95,7 +95,18 @@ With no answered batch, the exploit and threshold fields are absent, not zero.
 
 ### Tests
 
-All database-free, against scripted `httptest` servers or a scripted `RoundTripper`: the design's section 9.1 client list, plus a budget shared across two methods, cancellation during a wait, a success body that does not decode, an over-limit body, index validation, a replayed request body, differing thresholds, nil against empty replace lists, and concurrent calls on one client receiving different responses. No test in this slice starts a container. The wrapper first meets the production handler in the MCP slice.
+All database-free, against scripted `httptest` servers or a scripted `RoundTripper`. They are unit tests of the client's reaction to statuses the real server cannot be made to return on demand (a candidate-limit overrun needs more candidate rows than the seeded corpus holds; a 30-second time limit would make a test take 30 seconds):
+
+- **Client policy.** A redirect is refused and not followed. No cookie is stored or sent.
+- **Bodies.** An over-limit body (64 MiB for a check, 16 MiB otherwise, detected one byte past the limit) is an explicit error, never a decoded prefix. A success body that does not decode is a client error that keeps the raw bytes.
+- **Problems.** A problem is decoded from the raw body by content type; an HTML, empty or malformed error body still yields a `*Problem` with status and headers. `Retry-After` is read from the response header, with the flag saying whether it was present and valid. A recovery predicate needs the expected status and problem type together: a 503 with no problem type is never read as `check_busy`, and a 500 carrying the candidate-limit type never starts a split.
+- **Retry policy.** A 429 `rate_limited` waits `Retry-After` when the policy says so and the budget allows, and is returned at once under MCP's policy. `check_busy` and `dry_run_busy` wait `Retry-After` plus jitter. `check_time_limit` and `dry_run_time_limit` are never resent whole. A zero or malformed `Retry-After` cannot make the client spin: attempts are bounded by count. A budget is shared across two methods of one execution. Cancellation during a wait ends the wait. A connection failure is retried once only for the allowed methods, with a replayed request body, and a retried replace reports the last response's counts.
+- **Check splits and the stop rule** (the design's section 6.2). A candidate-limit 422 splits a batch in halves, recursively. A time-limit 503 splits once per branch of the split tree, and a candidate-limit split does not restore that split. A proxy-style 503 with no problem body never splits. An item that alone exceeds a limit is unanswered. Any other failure stops the run: no further batch is sent and every remaining item is unanswered, marked as not sent.
+- **Check batching and merging.** 500 and 501 items give one and two batches; the 900 KiB size bound is measured on the encoded request, envelope and options included; indexes are rewritten to the whole input; missing or duplicate result indexes are a client error. Feed merging, including a null `last_success_at` in one batch; the `exploit_data` merge (timestamps null if any batch said null, otherwise the earliest; `stale` true if any batch said so); differing echoed thresholds are a client error; with no answered batch, the exploit and threshold fields are absent.
+- **Operation methods.** A nil list on either replace is refused before any request and an explicitly empty one is sent; a rule request's nil `watchlist_ids` is sent as `[]`.
+- **Concurrency.** Concurrent calls on one client receive their own responses.
+
+No test in this slice starts a container. The wrapper first meets the production handler in the MCP slice.
 
 ### Not in this slice
 

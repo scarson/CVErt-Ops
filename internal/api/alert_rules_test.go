@@ -1919,6 +1919,17 @@ func TestAlertRule_ListWithStatusFilter(t *testing.T) {
 	if len(activatingList.Items) != 1 {
 		t.Errorf("activating list count = %d, want 1", len(activatingList.Items))
 	}
+
+	// The other statuses a rule can have are accepted as filters too. Refused values
+	// are checked without a database (TestListAlertRulesHandler_RefusedStatus); this
+	// test stays under the org's request burst.
+	for _, q := range []string{"?status=active", "?status=error", "?status=disabled"} {
+		resp := doListAlertRulesWithQuery(t, ctx, ts, token, aliceReg.OrgID, q)
+		resp.Body.Close() //nolint:errcheck,gosec // G104
+		if resp.StatusCode != http.StatusOK {
+			t.Errorf("list %s: got %d, want 200", q, resp.StatusCode)
+		}
+	}
 }
 
 // TestAlertRule_ViewerCannotWrite verifies that viewer role cannot create or delete alert rules.

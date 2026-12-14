@@ -1,0 +1,211 @@
+# Test-suite audit, 2026-12-14: decision log
+
+Decisions made during the audit of the default test run (`go test ./...` and the Vitest suite), its fix plans and its fix PRs. The orchestrator session and its Astra collaborator (`codex-collab` session `cvert-testaudit-orch`, `gpt-6.3-astra`, high effort) made them together unless an entry says otherwise. Format precedent: `docs/perf-audits/DECISIONS.md` (the production-code performance audit's decision log). Each entry gives the decision, the alternatives, the reason, and what Sam needs to rule on it.
+
+Campaign rules: `CAMPAIGN.md` in this directory. Findings: `FINDINGS.md`.
+
+## Flagged for Sam
+
+Items that the orchestrator and Astra could not agree on, proposed test deletions, tests that assert only their own fake, and product-defect fixes merged for later review. Newest first.
+
+> **Standing instruction (Sam, 2026-12-14, about 07:20 UTC).** "I'm heading to bed so do not block on asking me things - collaborate with your collaborators and make sensible decisions and record them for later review." From this point the orchestrator decides the open items below with Astra and marks each "decided by the orchestrator, for Sam's review". Items that the brief reserves for Sam whatever happens stay open: a product-defect fix on a security, tenant-isolation, data-integrity or API-contract path that involves a real trade-off, and anything the orchestrator and Astra cannot agree on.
+
+### Codex turns at once: the orchestrator and Astra disagree on how to count your cap (2026-12-14, open, needs Sam)
+
+**Your rule.** "Keep this campaign to at most eight concurrent agents (Claude sessions plus Codex turns in flight)."
+
+**The disagreement.** The campaign has six Claude sessions. The orchestrator read "in flight" as applying to both, so a session that only waits for its own Codex turn would not count, and allowed four Codex turns at once (decision D7) because the review queue had become the bottleneck. Astra's reading: an idle Claude session is still a Claude session, six plus four is ten, and only you can authorise the other reading. It also found a mechanical fault: checking `codex-collab list` and then starting a turn is not atomic, so several sessions can take the same free slot.
+
+**What is in force.** Astra's reading, because it is the one that cannot exceed what you wrote: two Codex turns at once, reserved atomically (`CAMPAIGN.md` section 5). D7 was in force for about ten minutes, during which four campaign Codex turns ran at once while three Claude sessions were working. To use fewer turns, one plan may cover two or three small fix units.
+
+**Cost.** Each fix unit needs a plan review and up to three PR review rounds, so two slots limit how many PRs can land overnight.
+
+**Needed from Sam.** Whether a session that is only waiting on its own Codex turn counts toward the eight. If it does not, the limit goes to four turns with the same atomic reservation.
+
+### Small items from the store and feed inventories (2026-12-14, open, needs Sam)
+
+None is started and nothing waits on them.
+
+- **Three tests that always skip.** `internal/feed/epss/apply_integration_test.go` holds three stubs that call `t.Skip` unconditionally, named for the invalid-gzip and model-version-change branches (`inventory-internal-feed.md`, finding SD-55). Options: write the real tests and remove the stubs, or delete the stubs. A deletion is yours to approve; recommended: real tests.
+- **Five public store methods with no production caller** (`inventory-internal-store.md`, section 6 table, finding SD-8). Delete them or test them; deleting is a production change.
+- **A logger on `worker.Pool`** (row 4 of the production-changes table below).
+
+### Golden feed tests without the real rate-limit wait (2026-12-14, decided by the orchestrator, for Sam's review)
+
+**What was found.** The golden tests of `internal/feed/redhat` and `internal/feed/msrc` spend 5.0 s and 4.0 s waiting on the adapters' production rate limiters (500 ms and 1 s per request), which is nearly all of each package's time (`inventory-internal-feed.md`, findings SD-50 and SD-51). The `store-data` session proposed giving those tests an adapter with an unlimited limiter through a package-internal `export_test.go`, and left it for you because your brief protects the golden tests.
+
+**Decision.** Approved, with a condition. Your rule is that golden tests are never deleted or skipped and their captured fixtures are never hand-edited; this change does neither, and no assertion changes. What it does remove is incidental: today the golden tests also happen to run with the production limiter. So the PR adds, per adapter, a unit test that pins the interval and burst of the limiter that `New` builds, which keeps that check on purpose instead of by accident. No production file changes.
+
+**Alternative.** Leave the waits: 9 s per run, for coverage nobody chose.
+
+### A documented rule and 175 call sites disagree: raw-SQL CVE rows in tests (2026-12-14, open, needs Sam)
+
+**The rule.** `CLAUDE.md`, "Test data seeding": "Do NOT seed CVE test data with raw SQL inserts", because a raw insert skips `material_hash`, the child tables and the search index (`dev/testing-pitfalls.md` section 7).
+
+**What exists.** 175 calls insert CVE rows with raw SQL: 125 calls to `testutil.SeedTestCVE` (`internal/testutil/seed.go:31`), a shared helper that itself does a raw insert, and 50 calls to `internal/alert`'s own `insertCVE` helpers. Evidence: `inventory-internal-testutil.md`, finding INFRA-9; `inventory-internal-alert.md`, finding AN-5.
+
+**The choice.** (a) Amend the rule to allow `SeedTestCVE` where a test needs a minimal row and reads no child table, hash or search row; or (b) keep the rule and migrate the callers to hand-built patches through `merge.Ingest`, which is a large change across many packages and slower per row.
+
+**What the campaign does meanwhile.** It converts the `internal/alert` evaluator tests (finding AN-5), because those tests exercise code that will read child tables and the made-up hashes are a known gap. It does not touch the 125 `SeedTestCVE` callers.
+
+**Needed from Sam.** (a) or (b) for `SeedTestCVE`.
+
+### Production changes: Astra's answer and what was decided (2026-12-14, for Sam's review)
+
+You wrote "If your codex collaborator agrees, I approve those two." Astra's answer (orchestrator's Codex session `cvert-testaudit-orch`, turn 2; reply at `C:/Users/Sam/.local/state/codex-collab/cvert-testaudit-orch/turn-002.reply.md`), after reading the production code:
+
+| # | Change | Astra | Outcome |
+|---|---|---|---|
+| 1 | Candidate cap in `internal/alert` as a private `Evaluator` field with a test-only setter | Agrees, with conditions | **Approved under your condition.** Starts when the fan-out-per-event work has merged. The conditions below are acceptance criteria of the PR |
+| 2 | `automemlimit` import in a Linux-only file | Agrees. The library's non-Linux build always returns "cgroups not supported", and the deployment image is Linux | **Approved under your condition.** Assigned |
+| 3 | Logger on `notify.Dispatcher` | No production change: capture the fallback warning where a test means to trigger it, seed a real CVE where it does not | Decided by the orchestrator: no production change |
+| 4 | Logger on `worker.Pool` | Recommends a private field set from `slog.Default()` in `New`, replaced directly by same-package tests, no exported setter; "subject to Sam's authorization" | **Left for you, not started.** It buys quiet test output only (70 lines) and nothing waits on it |
+| 5 | Logger on `secure.EventWriter` | No production change: capture the default log in the writer tests | Decided by the orchestrator: no production change |
+| 6 | Exported dry-run timeout setter in `internal/alert` | Keep the 10-second API test: it proves both routes enforce the production duration, and a setter would lose that | Decided by the orchestrator: no change, the 10.2 s serial test stays |
+
+**Astra's conditions for the cap change**, all adopted:
+
+- `candidateCap = 5000` stays as the production default constant; `New` sets the field and the chunk size from it. A constructor test asserts both equal the literal 5,000 and that the activation page (1,000) fits under the cap.
+- The effective cap is passed explicitly to the package-level query functions (`candidateQuery`, `candidateSelect`, `runCandidateQuery`), for the ordinary and the look-back queries. The overflow warning also reports the cap (`evaluator.go:831-834`).
+- The `keptingest` measurement tests call `candidateQuery` and name `candidateCap` (`kept_ingest_measure_test.go:391,458,615,814`). They are out of the campaign's scope and are not run, but they must still compile: the PR builds them with the tag (`go vet -tags keptingest ./internal/alert`), which runs nothing.
+- The setter rejects non-positive values and sets cap and chunk size together. Activation discards the partial flag, so a small cap must never reach an activation test.
+- A test asserts the SQL limit the query builder produces, because a hard-coded `LIMIT 5001` would survive every small-fixture overflow test.
+- The small-cap tests keep what the 5,000-row tests prove: exactly at the cap succeeds; over it returns partial with no matches and the count at cap plus one and one metric increment; batch and EPSS runs cover one full chunk plus a remainder with every CVE firing once. The chunking loop and the SQL limit are each broken once to show a test fails.
+- Tests that cross the 1,000-row page keep doing so; three rows no longer do. The 5,000-ID parameter-limit test in `internal/alert/dsl/sets_test.go:506-515` is unchanged.
+- The API schema text that states 5,000 (`internal/api/alert_rules.go:840,851`) is unchanged.
+
+### Three tests that assert only their own fake (2026-12-14, decided by the orchestrator, for Sam's review)
+
+The project `CLAUDE.md` requires that you be warned about tests of mocked behaviour. The `internal/api` inventory found three: `TestDBLockout_CaseInsensitive`, `TestDBLockout_DifferentEmails` and `TestDBLockout_AdminUnlockWorks` (`internal/api/lockout_test.go:158-224`).
+
+**Why they prove nothing.** They run the real lockout manager against `mockLockoutStore` (`lockout_test.go:15-58`), which keeps one counter for every email, where the real queries count per email (`internal/store/queries/auth.sql:89-106`). With email normalisation removed the account still locks. "Different emails" never uses a second email. "Admin unlock" resets the fake's fields by hand and never calls the real unlock. The store methods the fake stands in for (`RecordLoginFailure`, `RecordLoginSuccess`, `GetLoginLockoutState`) have no direct test in `internal/store`; the real path is covered end to end by `TestLogin_AccountLockout` and the MFA lockout tests.
+
+**Not changed.** Options: (a) run the three cases against the real store on a test database, keeping the names; (b) make the fake count per email, which still tests a fake; (c) delete them once direct store tests for the three methods exist. Recommended: (a).
+
+**Needed from Sam.** Which option.
+
+**Reply (Sam, about 07:20 UTC).** "Your call on the three TestDBLockout_* tests - discuss with Astra if appropriate."
+
+**Decision (orchestrator).** Option (a). The `api` session reruns the three cases against the real store on a test database, keeping the three names, as its own PR (`internal/api/lockout_test.go` only). The PR shows each test failing against a break of the behaviour it names: email normalisation removed, the failure count made global, the unlock made a no-op. Other tests in the file that need the fake (injected store errors) keep it. Nothing is deleted.
+
+### New coverage the audit found missing (2026-12-14, decided by the orchestrator, for Sam's review)
+
+Not in the brief's scope; recorded so you can decide.
+
+- **34 public `*Store` methods that API handlers call have no direct test in `internal/store`** (`inventory-internal-api.md` section 6, finding API-19), against `dev/testing-pitfalls.md` section 7 ("Direct tests for every public store method"). Six have SQL filtering or pagination that only the HTTP tests cover: `AdminListAuditEntries`, `AdminListDeliveries`, `AdminListOrgs`, `AdminListUsers`, `ListFeedFetchLogsPaginated`, `GetCVEVersionRanges`. The `store-data` session is checking the list and sizing the work.
+- **23 of the 45 security event types that `internal/api` emits are named in no API test** (`inventory-internal-api.md` section 4, finding API-20), among them `EventAuthAccountLocked`, `EventAuthPasswordChanged`, `EventAdminUserDisabled` and `EventAuthAPIKeyUsedAfterRevoke`.
+
+**Needed from Sam.** Whether either is added in this campaign. My recommendation: the six filtered or paginated store methods and the three lockout methods, yes, because they are small and the brief names store behaviour tested only through HTTP; the event assertions, as a separate coverage pass.
+
+**Decision (orchestrator, under the standing instruction).** As recommended. The `store-data` session adds direct `internal/store` tests for the six filtered or paginated methods and the three lockout methods, once its inventory has confirmed the list, as one PR that adds tests and changes none. The other 25 methods and the 23 event types are not done in this campaign; they are listed in `FINDINGS.md` for a coverage pass.
+
+### Production changes that exist only to make tests cheaper or quieter (2026-12-14, the question; outcome in "Production changes: Astra's answer and what was decided" above)
+
+Your brief limits the campaign to tests and test helpers, apart from defect fixes. The alert, notify and worker inventories found five places where the cheapest fix touches production code without changing what it does. None is started. The first is the second-largest saving in the whole suite, so a ruling on it is worth having early; the work it unblocks cannot start anyway until the fan-out-per-event change is on `dev`.
+
+| # | Change | What it buys | Without it | Recommendation |
+|---|---|---|---|---|
+| 1 | `internal/alert`: the candidate cap (`candidateCap = 5000`, `evaluator.go:29`) becomes an unexported field of `Evaluator`, set to 5,000 in `New`, with a setter in `export_test.go` (compiled only for tests), beside the existing `SetChunkSize` and `SetDryRunTimeoutMS` | Four tests seed 5,000 to 5,100 CVEs each to cross the cap: 114 s of the baseline, and about 39 s more in the two tests that run after them. With a cap of 2 they need 3 or 4 CVEs | Set-based inserts save part of the 114 s but keep raw SQL with made-up `material_hash` values, which `dev/testing-pitfalls.md` section 7 forbids | Approve. The cap is the fail-closed guard for regex rules, so the PR keeps one test that `New` sets 5,000, every read of the constant must move to the field, and it gets the full Astra review |
+| 2 | `cmd/cvert-ops`: move the blank import of `automemlimit` from `main.go` to a file built only on Linux | The test binary prints `ERROR failed to set GOMEMLIMIT ... cgroups is not supported` on every run on Windows and macOS, and so does a local `serve`. The library reads cgroup limits, which exist only on Linux | Setting `AUTOMEMLIMIT=off` in the test runner hides the line in campaign runs only | Approve |
+| 3 | `internal/notify`: give `Dispatcher` a logger, as the worker has | Five warnings ("fanout: cve not found, using minimal snapshot") reach the default logger from parallel tests and cannot be captured per test | `testutil.CaptureDefaultLog`, which forces those tests serial | Undecided; goes to Astra with the consolidated findings |
+| 4 | `internal/worker`: give `Pool` a logger | 70 unasserted log lines in test output | Leave the lines | Undecided, as above |
+| 5 | `internal/secure`: give `EventWriter` a logger | 1,045 unasserted warning lines | `CaptureDefaultLog` in the writer tests, which are serial already; no production change | Take the alternative, no production change |
+| 6 | `internal/alert`: an exported way to set the dry-run statement timeout (today `SetDryRunTimeoutMS` is in `export_test.go`, so only `internal/alert`'s own tests can call it) | The `internal/api` test `TestDryRun_StatementTimeoutAnswersTimeLimit` waits for the production 10 s timeout, serially: 10.2 s of the package's 139 s | Leave the test as it is | Undecided; with Astra |
+
+Evidence: `inventory-internal-alert.md` (finding AN-2), `inventory-cmd-cvert-ops.md` (AN-41), `inventory-internal-notify.md` (AN-24), `inventory-internal-worker.md` (AN-33), `inventory-alert-notify-small.md` (AN-50), `inventory-internal-api.md` (API-2).
+
+**Needed from Sam.** Yes or no on rows 1 and 2. Rows 3, 4 and 6 come back with a recommendation.
+
+**Reply (Sam, 2026-12-14, about 07:17 UTC).** "If your codex collaborator agrees, I approve those two." Rows 1 and 2 were put to Astra in the orchestrator's second turn; the answer is recorded here when it arrives. Row 1 also waits for the fan-out-per-event work to merge.
+
+### Two Vue components that nothing renders, with 19 tests (2026-12-14, ruled: delete)
+
+**What was found.** No source file imports `web/src/views/FeedStatusView.vue` or `web/src/components/ErrorAlert.vue`. The routed feeds page is `AdminFeedsView.vue` (`web/src/router/index.ts:126`), which has no spec. `FeedStatusView.test.ts` (13 tests) and `ErrorAlert.test.ts` (6 tests) therefore verify code no user can reach. Evidence: `inventory-web-vitest.md`, finding WEB-10.
+
+**Proposed, not done.** Delete each component together with its spec, in a change outside this campaign (it removes production code). The alternative is to keep them if one was meant to be wired up. Until you rule, the campaign leaves both components and both specs unchanged, including the two `FeedStatusView` tests whose assertions were found too weak.
+
+**Needed from Sam.** Delete, or keep.
+
+**Ruling (Sam, 2026-12-14, about 07:10 UTC).** Delete both components. The web session removes each component with its spec in one PR of its own, which names the 19 removed tests and shows that nothing else imports either file. The suite's Vitest count goes from 696 to 677 for this reason and no other.
+
+### Product defect: two dialogs show "validation failed" without the field message (2026-12-14, fix planned)
+
+**What was found.** The server's validation problems carry `detail: "validation failed"` and put the field message in `errors[]` (`internal/api/watchlists.go:589-592`). `web/src/components/watchlist/AddItemDialog.vue:130` and `CreateWatchlistDialog.vue:80` display only `detail`. The tests did not catch it because their fake puts the field message in `detail`. Evidence: `inventory-web-vitest.md`, section 4 and "For Sam".
+
+**Plan.** Not a security, tenant-isolation, data-integrity or API-contract path, and the server already sends the message, so this is a display fix: its own PR under TDD after the web test PRs, with the standard Astra review, listed here again when merged. Say so if you would rather decide the wording or placement yourself.
+
+**Reply (Sam, 2026-12-14, about 07:10 UTC).** No preference. The fix goes ahead as planned.
+
+### Coverage gap: no test changes a route parameter (2026-12-14, ruled: add the tests)
+
+**What was found.** With the `watch(cveId, …)` in `web/src/views/CveDetailView.vue:164` disabled, all 39 tests of that view pass. `InvitationView.vue:25` has the same kind of watch, untested. `dev/testing-pitfalls.md` section 12 (frontend bug classes) records stale data on a route parameter change as a bug this project has had. Evidence: `inventory-web-vitest.md`, finding WEB-4.
+
+**Not done.** Your brief scopes the campaign to cost, redundancy, inconsistency and shared helpers, not to new coverage. Recommended: one real-router test for each view, about two tests. **Needed from Sam:** add them in this campaign, or leave for a coverage pass.
+
+**Ruling (Sam, 2026-12-14, about 07:10 UTC).** Add them. The web session adds one real-router test per view, each shown failing with the view's `watch` disabled.
+
+## Decisions
+
+### D1. Coordination with other sessions on the host (2026-12-14)
+
+**Decision.** Before any test run, the orchestrator messaged the two laserfiche-cli-mcp orchestrators ("Integration test coverage audit across .NET and Go MCP", "Unit test suite audit and fixes") and the CVErt-Ops session "Define and enforce org suspension". Agreed rules offered to all three: nobody runs `docker desktop restart` without messaging the others first, and each session announces a full-suite or timing-sensitive run before it starts.
+
+**Alternatives.** Run without coordination and treat every Docker failure as noise. Rejected: a Docker restart kills the other sessions' containers, and timings taken during another session's full run are not usable.
+
+**State of other work on `dev` at the start.** Open PRs to `dev`: three Dependabot bumps (#321 `doyensec/safeurl`, #322 oxlint, #323 `golang-jwt/jwt`), one old docs PR (#108). PR #324 (org suspension decided at the event write), which changed test files in `internal/alert`, `internal/api`, `internal/store` and `migrations`, merged while the audit was being scoped, so the audit baseline is `origin/dev` at `36c52358`.
+
+**Replies (2026-12-14, about 06:47 UTC).** Both laserfiche orchestrators accepted the rules as written. Neither campaign uses Docker. The unit-test orchestrator had CPU-heavy runs in the same half hour as this campaign's Go baseline (a contract suite, a 30 s `go test`, a 6-minute pytest run), which is recorded with the baseline timings. The org-suspension coordinator agreed on Docker restarts and run announcements, and its child session "Make orphan recovery track fan-out per event" sent the list of files its next change will touch: test files in `internal/store`, `internal/alert`, `internal/notify`, `migrations` and three in `internal/api`, plus the pitfalls documents. The list is in `CAMPAIGN.md` section 3. No campaign session changes those files until that work is on `dev`, which will hold back some `store-data` and `alert-notify` fix units.
+
+### D2. Five child sessions, one per file-disjoint area (2026-12-14)
+
+**Decision.** Five persistent child sessions own the audit and the later fixes for one area each: `api` (`internal/api`), `store-data` (store, migrations, merge, ingest, feeds), `alert-notify` (alert, notify, workers and the small leaf packages), `infra` (`internal/testutil`, the Compose test, the CI workflow, shared helpers) and `web` (Vitest). Four run on Opus 5.5 at high effort, `web` on Sonnet 5.5 at high effort. Each has its own Astra session. Only `infra` changes `internal/testutil`. The area table is in `README.md`.
+
+**Alternatives.** Split `internal/api` between two sessions: rejected with Astra, because its tests share HTTP and authentication fixtures (`internal/api/auth_test.go`), so two owners would collide in the same helper files. One session per package: rejected, it exceeds the cap of eight agents. Separate audit sessions and fix sessions: rejected, because the desktop app cannot start a session in a turn that another session's message triggered, so every session had to start in the first turn, and a fix session would have had to learn again what the audit session already knew.
+
+**Why.** File-disjoint areas let PRs land in any order. One owner for `internal/testutil` prevents five sessions from adding five versions of the same helper.
+
+**Budget.** Sam's cap is eight agents at once, counting Claude sessions and Codex turns in flight. Orchestrator plus five children leaves two Codex turns in flight. The rule in `CAMPAIGN.md` section 5 is a convention (`codex-collab list` before each turn), not an enforced lock. The `web` session is closed when its bounded work is done.
+
+### D3. Depth of the Vitest audit (2026-12-14)
+
+**Decision.** Full inventory of all 50 files. Fixes limited to one or two PRs: shared setup helpers, measured environment cost (every file runs in jsdom, including pure-utility files), tests shown to assert only their own mock (reported to Sam, not rewritten), and provably identical duplicates.
+
+**Why.** The whole suite took 17.95 s in the baseline run (696 tests; Vitest's own split, summed over workers: environment 176.95 s, import 158.61 s, transform 37.55 s, tests 22.13 s). It is about 5% of the default run's wall-clock, so a deep rewrite cannot pay for itself. The per-file environment and import cost is larger than the tests, so that is where a saving could be. Astra agreed and added teardown hygiene (global `fetch` replaced and not restored) to the inventory.
+
+**Alternatives.** Skip Vitest: rejected, Sam put it in scope and the mock-only question applies to it. Audit it as deeply as the Go suite: rejected on cost.
+
+### D4. What is measured, and what the measurements can show (2026-12-14)
+
+**Decision.** The baseline is one `go test -json` run per package, one package at a time, without `-race`, on `origin/dev` at `36c52358`. The same method is used after each wave of merges for the affected packages, so before and after are comparable package by package. The single full `go test ./... -p 2` run at the end of the campaign is a correctness gate. Its wall-clock is recorded and is not compared with the per-package baseline.
+
+**Alternative, from Astra.** Take a full `-p 2` baseline before any fix so that the final run has a matching "before". Not adopted: it costs one more full-suite run on a shared host, and the campaign's claims are per package and per test, which the serial runs already support. If Sam wants a whole-suite before-and-after figure, the comparison available is against the 189 to 384 s range recorded on 2026-11-03 (`dev/implementation-log/2026-11-03T0747Z-*`), which was taken under different load.
+
+**CI.** Run history holds only `-race` runs, so the incremental cost of `-race` in CI cannot be measured from it. The audit reports job durations and does not propose removing `-race`. Two recent successful runs (2026-11-18 on `main`, 2026-12-09): API shards about 4 to 4.5 minutes each, Store shards 1.5 to 3 minutes, `Test: Other` 5 to 6 minutes, Web under 2 minutes. `Test: Other` is the critical path.
+
+### D5. Merge gate for PRs to `dev` in this campaign (2026-12-14)
+
+**Decision.** A fix PR merges on targeted runs of the affected tests plus the criteria in `CAMPAIGN.md` section 10. The full suite is not run per PR.
+
+**Conflict noted by Astra.** The project `CLAUDE.md` says to run `go test ./... -count=1 -timeout=600s` on a branch before merging it to `dev`. Sam's instructions for this campaign set a different gate (targeted tests per PR, the affected packages once on `dev` after each wave, one full run at the end), and his global rules on test runs say the same. The campaign follows Sam's instructions for the campaign. The compensating checks are the per-wave package runs on `dev` and the final full run.
+
+### D6. Vitest fixes: two test PRs, and the 20 tests that miss their named behaviour are strengthened (2026-12-14)
+
+**Decision.** The `web` session goes on to its fix plan now, before the Go findings are consolidated, because no file under `web/` belongs to another area. Two test PRs, as proposed in `inventory-web-vitest.md`: (1) run the seven DOM-free spec files in the node environment and measure pre-bundling of `reka-ui`, adopting the second only if the gain exceeds timing noise; (2) shared helpers in `web/src/__tests__/`, typed fixtures, teardown hygiene, and stronger assertions for the tests found to pass while the behaviour in their title is broken.
+
+**The 20 tests.** The inventory found 20 tests that still pass when the behaviour they name is broken (19 shown by breaking the production code, 1 by reading it). None asserts only what its own mock returned, so none falls under the rule that such tests go to Sam before anything is done. Each gets the stronger assertion tabled in the inventory, and the PR shows the new assertion failing against the same break. The two `FeedStatusView` tests among them are not strengthened: Sam ruled that the component and its spec are deleted (see "Flagged for Sam"), so 18 are strengthened.
+
+**Alternatives.** Report the 20 and change nothing: rejected, a stronger assertion cannot weaken the suite and every test name is kept. Fold table-shaped blocks into `it.each`: rejected by the web session, it renames cases to save lines only.
+
+**Made by the orchestrator alone** at about 07:05 UTC, because both Codex slots of the campaign were in use. It goes to Astra with the consolidated findings.
+
+### D7. Up to four campaign Codex turns at once, when the owning session waits idle (2026-12-14, withdrawn the same hour)
+
+**Withdrawn.** Astra disagreed with the reading of Sam's cap that this decision rests on, and found the slot check was not atomic. The limit is two turns again, reserved atomically. The disagreement is at the top of this file for Sam ("Codex turns at once"). The text below is kept as the record of what was decided and why.
+
+**Decision.** The convention of two Codex turns at once (D2, "Budget") becomes: fewer than two running, start and keep working; two or three running, start but do nothing else until the turn returns; four running, wait. The rule is in `CAMPAIGN.md` section 5.
+
+**Why.** Sam's cap is eight agents in flight, counting Claude sessions and Codex turns. With six Claude sessions, two Codex turns was the safe number if every session kept working. In practice a session that sends work to Astra waits for the answer, and at 07:16 UTC three sessions had a plan or an inventory ready and were queueing for a slot while only three Claude sessions were working. Counting a session that only waits as not in flight, six sessions and four Codex turns stay at or under eight as long as the third and fourth turns belong to sessions that wait.
+
+**Alternatives.** Keep two: rejected, the review queue was the campaign's bottleneck. No limit: rejected, five children and the orchestrator each with a turn in flight and still working would be twelve.
+
+**Made by the orchestrator alone** and put to Astra in the same turn as the two production changes.

@@ -19,8 +19,9 @@ func TestToolCatalog(t *testing.T) {
 
 	t.Run("tool set per role and scope", func(t *testing.T) {
 		t.Parallel()
-		// Every route the five tools call accepts any role and both scopes.
-		all := []string{ToolWhoami, ToolSearchAdvisories, ToolGetAdvisory, ToolGetFixStatus, ToolCheckComponents}
+		// Every route the tools call accepts any role and both scopes.
+		all := []string{ToolWhoami, ToolSearchAdvisories, ToolGetAdvisory, ToolGetFixStatus, ToolCheckComponents,
+			ToolListAlertEvents, ToolListWatchlists, ToolListWatchlistItems}
 		cases := []struct {
 			role, scope string
 			want        []string
@@ -216,8 +217,8 @@ func TestToolCatalog(t *testing.T) {
 		}
 		// The SDK lists registered tools sorted by name, which is a fixed order too.
 		want := slices.Sorted(slices.Values(toolNames(c.Offered(Caller{OrgID: testOrgID, Role: "viewer", KeyScope: "watch"}))))
-		if len(want) != 5 || !slices.Equal(got, want) {
-			t.Errorf("listed %q, want the five offered tools by name %q", got, want)
+		if len(want) != 8 || !slices.Equal(got, want) {
+			t.Errorf("listed %q, want the eight offered tools by name %q", got, want)
 		}
 	})
 }

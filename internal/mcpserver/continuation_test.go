@@ -183,6 +183,11 @@ func TestResultContinuation(t *testing.T) {
 		t.Parallel()
 		testCheckPartialRuns(t)
 	})
+
+	t.Run("alert event feed and watchlist item pages", func(t *testing.T) {
+		t.Parallel()
+		testEventContinuation(t)
+	})
 }
 
 func valueOr(v, fallback any) any {

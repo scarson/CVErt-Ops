@@ -5,7 +5,6 @@ package mcpserver
 import (
 	"fmt"
 	"strconv"
-	"strings"
 	"time"
 	"unicode/utf8"
 
@@ -291,8 +290,8 @@ func fitOneSearchEntry(page searchResult) (*mcp.CallToolResult, outcome) {
 // fit the budget. It names get_advisory only for an ID that tool's schema admits.
 func entryTooLarge(id string) (*mcp.CallToolResult, outcome) {
 	advice := "read it with get_advisory"
-	if utf8.RuneCountInString(id) > advisoryMaxID || strings.ContainsAny(id, "/ \t\n\r\v\f") {
-		advice = fmt.Sprintf("its ID is not one get_advisory takes (at most %d characters, with no space or slash), so it cannot be read with get_advisory", advisoryMaxID)
+	if !advisoryIDAdmitted(id) {
+		advice = fmt.Sprintf("its ID is not one get_advisory takes (1 to %d characters, with no space or slash), so it cannot be read with get_advisory", advisoryMaxID)
 	}
 	return errorOutcome(errorBody{Kind: kindResultTooLarge, Operation: string(apiclient.OpListCVEs), Message: fmt.Sprintf(
 		"The search entry %s is larger than this tool's result budget of %d characters even without its summary; %s.",

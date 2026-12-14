@@ -70,15 +70,23 @@ type mcpEndpoint struct {
 	dispatch    http.Handler
 	schemaCache *mcp.SchemaCache
 	sdk         http.Handler
+	// logger receives the identity errors and, through the catalog, the tools' access-log lines.
+	logger *slog.Logger
 }
 
 // newMCPEndpoint builds the endpoint once, while the router is built. root is the router
 // Handler returns, matched for each inner request; dispatch serves the inner requests; lookup
-// establishes the caller's identity (srv.lookupAPIKeyIdentity in production).
+// establishes the caller's identity (srv.lookupAPIKeyIdentity in production). The endpoint logs
+// to srv's MCP logger, or to slog.Default() when none is set.
 func newMCPEndpoint(srv *Server, root *chi.Mux, dispatch http.Handler, lookup func(context.Context) (*apiKeyIdentity, error)) (*mcpEndpoint, error) {
+	logger := srv.mcpLogger
+	if logger == nil {
+		logger = slog.Default()
+	}
 	catalog, err := mcpserver.NewCatalog(mcpserver.Deployment{
 		WebBaseURL: srv.webBaseURL(),
 		Version:    srv.serverVersion(),
+		Logger:     logger,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("mcp tool catalog: %w", err)
@@ -90,6 +98,7 @@ func newMCPEndpoint(srv *Server, root *chi.Mux, dispatch http.Handler, lookup fu
 		catalog:     catalog,
 		dispatch:    dispatch,
 		schemaCache: mcp.NewSchemaCache(),
+		logger:      logger,
 	}
 	ep.sdk = mcp.NewStreamableHTTPHandler(ep.getServer, mcpHTTPOptions())
 	return ep, nil
@@ -211,7 +220,7 @@ func (ep *mcpEndpoint) serveAuthenticated(w http.ResponseWriter, r *http.Request
 			"the API key's creator has no active membership in the key's org, or the org is deleted")
 		return
 	case err != nil:
-		slog.ErrorContext(ctx, "mcp: identity lookup failed", "error", err)
+		ep.logger.ErrorContext(ctx, "mcp: identity lookup failed", "error", err)
 		writeMCPIdentityLookupFailed(w)
 		return
 	}
@@ -224,7 +233,7 @@ func (ep *mcpEndpoint) serveAuthenticated(w http.ResponseWriter, r *http.Request
 		if value != "" {
 			attrs = append(attrs, "stored_role", value)
 		}
-		slog.ErrorContext(ctx, "mcp: stored API key identity is not one the server writes", attrs...)
+		ep.logger.ErrorContext(ctx, "mcp: stored API key identity is not one the server writes", attrs...)
 		writeMCPIdentityLookupFailed(w)
 		return
 	}

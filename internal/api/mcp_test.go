@@ -523,23 +523,37 @@ func TestMCPProtocol(t *testing.T) {
 				})
 				return s
 			}, mcpHTTPOptions())
-			// Only the tools/call exchange signals: when the server sees its client go away, and
-			// when its HTTP handler returns.
+			// Only the tools/call exchange signals. Its SDK request gets a context this test
+			// controls: when the server sees the client go away, the test cancels that context,
+			// and signals only after the cancel call has returned, by which time every context
+			// derived from it is cancelled too.
 			ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				body, _ := io.ReadAll(r.Body)
 				r.Body = io.NopCloser(bytes.NewReader(body))
 				class, _ := classifyMCPMessage(body)
-				if class == mcpToolCall {
-					go func() {
-						<-r.Context().Done()
-						disconnectSeen <- struct{}{}
-					}()
+				if class != mcpToolCall {
+					sdk.ServeHTTP(w, r)
+					return
 				}
-				sdk.ServeHTTP(w, r)
-				if class == mcpToolCall {
-					callServed <- struct{}{}
-				}
+				controlled, cancelControlled := context.WithCancel(context.WithoutCancel(r.Context()))
+				defer cancelControlled()
+				go func() {
+					select {
+					case <-r.Context().Done():
+					case <-controlled.Done():
+						return
+					}
+					cancelControlled()
+					disconnectSeen <- struct{}{}
+				}()
+				sdk.ServeHTTP(w, r.WithContext(controlled))
+				callServed <- struct{}{}
 			}))
+			// However the test ends: the tool is released first, then the server is closed.
+			t.Cleanup(func() {
+				releaseHandler()
+				ts.Close()
+			})
 			session := connectMCPClient(t, t.Context(), ts.URL, ts.Client(), tc.version)
 			callCtx, cancel := context.WithCancel(t.Context())
 			go func() {
@@ -576,7 +590,6 @@ func TestMCPProtocol(t *testing.T) {
 			case <-time.After(10 * time.Second):
 				t.Errorf("protocol %q: the tool call's HTTP handler did not return within 10 seconds", tc.version)
 			}
-			ts.Close()
 		}
 	})
 

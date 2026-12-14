@@ -155,7 +155,7 @@ func (inv *invocation) rootCommand() *cobra.Command {
 	pf.StringVar(&inv.url, "url", "", "server base URL, such as https://cvert.example.internal (default $CVERT_URL)")
 	pf.StringVarP(&inv.output, "output", "o", outputJSON, "output format: json or table")
 	pf.DurationVar(&inv.maxWait, "max-wait", defaultMaxWait, "longest total wait on rate limits and busy checks; 0 waits for none")
-	root.AddCommand(inv.whoamiCommand())
+	root.AddCommand(inv.whoamiCommand(), inv.cvesCommand())
 	return root
 }
 

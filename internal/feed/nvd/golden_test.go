@@ -6,14 +6,8 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"net/http"
-	"net/http/httptest"
-	"os"
-	"path/filepath"
 	"reflect"
 	"slices"
-	"sort"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -168,48 +162,14 @@ func TestFetch_GoldenFiles(t *testing.T) {
 // patch the adapter builds from them, plus the number of requests it made.
 func fetchGolden(t *testing.T) ([]feed.CanonicalPatch, int64) {
 	t.Helper()
-	goldenDir := filepath.Join("testdata", "golden")
-	entries, err := os.ReadDir(goldenDir)
+	srv, err := testutil.NewNVDGoldenServer()
 	if err != nil {
-		t.Fatalf("golden fixtures missing at %s: %v", goldenDir, err)
+		t.Fatalf("NVD golden server: %v", err)
 	}
-
-	// Collect page files, sorted by name.
-	var pages []string
-	for _, e := range entries {
-		if filepath.Ext(e.Name()) == ".json" {
-			pages = append(pages, filepath.Join(goldenDir, e.Name()))
-		}
-	}
-	if len(pages) == 0 {
-		t.Fatalf("no .json fixture files in %s", goldenDir)
-	}
-	sort.Strings(pages)
-
-	// Serve pages sequentially: first fetch → first page, second → second page, etc.
-	var requestCount atomic.Int64
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		idx := int(requestCount.Add(1)) - 1
-		if idx >= len(pages) {
-			http.Error(w, "no more fixture pages", http.StatusNotFound)
-			return
-		}
-		data, err := os.ReadFile(pages[idx])
-		if err != nil {
-			http.Error(w, err.Error(), http.StatusInternalServerError)
-			return
-		}
-		w.Header().Set("Content-Type", "application/json")
-		// The Date header provides effectiveNow for cursor pagination.
-		// Must match the cursor's WindowEnd so computeNextCursor returns
-		// LastPage=true after the first window.
-		w.Header().Set("Date", "Tue, 11 Mar 2026 10:00:00 GMT")
-		_, _ = w.Write(data)
-	}))
-	t.Cleanup(srv.Close)
+	srv.CheckAtCleanup(t)
 
 	// Rewrite NVD API URL to our test server.
-	client := testutil.NewFixtureClient("https://services.nvd.nist.gov", srv)
+	client := testutil.NewFixtureClient("https://services.nvd.nist.gov", srv.Server)
 
 	// No NVD_API_KEY: the fixture is one page, and the adapter's limiter lets its
 	// first request through at once whichever interval the key selects. The
@@ -241,5 +201,5 @@ func fetchGolden(t *testing.T) ([]feed.CanonicalPatch, int64) {
 		cursor = result.NextCursor
 	}
 
-	return allPatches, requestCount.Load()
+	return allPatches, srv.Requests()
 }

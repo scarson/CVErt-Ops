@@ -5,11 +5,6 @@ package redhat_test
 import (
 	"context"
 	"encoding/json"
-	"net/http"
-	"net/http/httptest"
-	"os"
-	"path/filepath"
-	"strings"
 	"testing"
 
 	"github.com/scarson/cvert-ops/internal/feed"
@@ -21,45 +16,13 @@ import (
 // captured list and detail pages in testdata/golden.
 func fetchGolden(t *testing.T) *feed.FetchResult {
 	t.Helper()
-	goldenDir := filepath.Join("testdata", "golden")
-	listData, err := os.ReadFile(filepath.Join(goldenDir, "list.json"))
+	srv, err := testutil.NewRedHatGoldenServer()
 	if err != nil {
-		t.Fatalf("golden list fixture missing: %v", err)
+		t.Fatalf("Red Hat golden server: %v", err)
 	}
+	srv.CheckAtCleanup(t)
 
-	// Route by path: /cve.json → list, /cve/CVE-* → detail lookup.
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-
-		path := r.URL.Path
-		if strings.HasSuffix(path, "/cve.json") || strings.Contains(path, "/cve.json?") {
-			_, _ = w.Write(listData)
-			return
-		}
-
-		// Detail pages: path like /hydra/rest/securitydata/cve/CVE-YYYY-NNNN.json
-		if strings.Contains(path, "/cve/CVE-") {
-			// Extract CVE ID from path.
-			parts := strings.Split(path, "/")
-			if len(parts) > 0 {
-				filename := parts[len(parts)-1] // "CVE-YYYY-NNNN.json"
-				cveID := strings.TrimSuffix(filename, ".json")
-				detailPath := filepath.Join(goldenDir, "detail", cveID+".json")
-				data, err := os.ReadFile(detailPath) //nolint:gosec // G703: test helper reads from known golden fixture directory
-				if err != nil {
-					http.NotFound(w, r)
-					return
-				}
-				_, _ = w.Write(data) //nolint:gosec // G705: test helper serves golden fixture data, not user input
-				return
-			}
-		}
-
-		http.NotFound(w, r)
-	}))
-	t.Cleanup(srv.Close)
-
-	client := testutil.NewFixtureClient("https://access.redhat.com", srv)
+	client := testutil.NewFixtureClient("https://access.redhat.com", srv.Server)
 
 	adapter := redhat.NewUnlimited(client)
 

@@ -103,7 +103,8 @@ func TestEachOperationSendsItsRequest(t *testing.T) {
 			_, err := c.GetCVEFixStatus(e, "CVE-2026-1")
 			return err
 		}, seen{"GET", "/api/v1/cves/CVE-2026-1/fix-status", "", ""}},
-		{"list-alert-events", 200, `{"items":[]}`, func(c *apiclient.Client, e *apiclient.Execution) error {
+		// A resumed poll with nothing new still carries the position to resume from.
+		{"list-alert-events", 200, `{"items":[],"next_cursor":"c1"}`, func(c *apiclient.Client, e *apiclient.Execution) error {
 			order := gen.ListAlertEventsParamsOrder("asc")
 			_, err := c.ListAlertEvents(e, orgID, &gen.ListAlertEventsParams{Order: &order, After: ptr("c1")})
 			return err
@@ -565,6 +566,101 @@ func sortedUnsupported(u []apiclient.UnsupportedValue) []apiclient.UnsupportedVa
 	out := slices.Clone(u)
 	slices.SortFunc(out, func(a, b apiclient.UnsupportedValue) int { return strings.Compare(a.Path, b.Path) })
 	return out
+}
+
+// alertEventJSON is one alert event entry; extra holds more members, such as an expansion.
+func alertEventJSON(extra string) string {
+	return `{"id":"9e8d7c6b-5a4f-4e3d-9c2b-1a0f9e8d7c6b","rule_id":"2b3c4d5e-6f7a-4b8c-9d0e-1f2a3b4c5d6e","cve_id":"CVE-2026-1",` +
+		`"material_hash":"h","first_fired_at":"2026-12-01T00:00:00Z","last_fired_at":"2026-12-01T00:00:00Z",` +
+		`"last_match_state":true,"suppress_delivery":false,"times_fired":1` + extra + `}`
+}
+
+// eventMatchJSON is a rule expansion whose one matched item is match's members.
+func eventMatchJSON(match string) string {
+	return `,"rule":{"name":"r","deleted":false,"matched_watchlist_items":[{"item_id":"9e8d7c6b-5a4f-4e3d-9c2b-1a0f9e8d7c6b",` +
+		`"watchlist_id":"1a2b3c4d-5e6f-4a1b-8c2d-3e4f5a6b7c8d"` + match + `}]}`
+}
+
+// watchlistItemJSON is one watchlist item entry with fields' members.
+func watchlistItemJSON(fields string) string {
+	return `{"id":"9e8d7c6b-5a4f-4e3d-9c2b-1a0f9e8d7c6b","created_at":"2026-12-01T00:00:00Z"` + fields + `}`
+}
+
+func TestListResponsesHeldToTheirShape(t *testing.T) {
+	asc := gen.ListAlertEventsParamsOrderAsc
+	firstPoll := &gen.ListAlertEventsParams{Order: &asc}
+	resumed := &gen.ListAlertEventsParams{Order: &asc, After: ptr("c1")}
+	events := func(params *gen.ListAlertEventsParams) func(c *apiclient.Client) error {
+		return func(c *apiclient.Client) error {
+			_, err := c.ListAlertEvents(exec(t), orgID, params)
+			return err
+		}
+	}
+	watchlists := func(c *apiclient.Client) error {
+		_, err := c.ListWatchlists(exec(t), orgID, nil)
+		return err
+	}
+	items := func(c *apiclient.Client) error {
+		_, err := c.ListWatchlistItems(exec(t), orgID, watchlistID, nil)
+		return err
+	}
+	page := func(entry string) string { return `{"items":[` + entry + `],"next_cursor":"c2"}` }
+	cases := []struct {
+		name     string
+		call     func(c *apiclient.Client) error
+		body     string
+		accepted bool
+	}{
+		{"events without items", events(firstPoll), `{"next_cursor":"c2"}`, false},
+		{"events with null items", events(firstPoll), `{"items":null,"next_cursor":"c2"}`, false},
+		{"watchlists without items", watchlists, `{}`, false},
+		{"watchlist items without items", items, `{}`, false},
+		{"an event without last_match_state", events(firstPoll), page(strings.Replace(alertEventJSON(""), `"last_match_state":true,`, "", 1)), false},
+		{"an event without suppress_delivery", events(firstPoll), page(strings.Replace(alertEventJSON(""), `"suppress_delivery":false,`, "", 1)), false},
+		{"an event with no expansions", events(firstPoll), page(alertEventJSON("")), true},
+		{"an event with null expansions", events(firstPoll), page(alertEventJSON(`,"cve":null,"rule":null`)), true},
+		{"an event whose rule expansion lacks deleted", events(firstPoll),
+			page(alertEventJSON(`,"rule":{"name":"r","matched_watchlist_items":[]}`)), false},
+		{"an event whose rule expansion lacks its matches", events(firstPoll), page(alertEventJSON(`,"rule":{"name":"r","deleted":false}`)), false},
+		{"an event whose CVE expansion lacks in_cisa_kev", events(firstPoll),
+			page(alertEventJSON(`,"cve":{"status":null,"severity":null,"cvss_v3_score":null,"cvss_v4_score":null,"epss_score":null}`)), false},
+		{"an event whose match lacks item_type", events(firstPoll), page(alertEventJSON(eventMatchJSON(`,"cve_id":"CVE-2026-1"`))), false},
+		{"a feed page with entries and no cursor", events(firstPoll), `{"items":[` + alertEventJSON("") + `]}`, false},
+		{"a feed page with entries and a null cursor", events(firstPoll), `{"items":[` + alertEventJSON("") + `],"next_cursor":null}`, false},
+		{"a feed page with entries and an empty cursor", events(firstPoll), `{"items":[` + alertEventJSON("") + `],"next_cursor":""}`, false},
+		{"a resumed poll with nothing new and no cursor", events(resumed), `{"items":[]}`, false},
+		{"a resumed poll with nothing new and its cursor", events(resumed), `{"items":[],"next_cursor":"c1"}`, true},
+		{"a first poll that matches nothing, without a cursor", events(firstPoll), `{"items":[]}`, true},
+		{"a package match without package_name", events(firstPoll),
+			page(alertEventJSON(eventMatchJSON(`,"item_type":"package","ecosystem":"npm"`))), false},
+		{"a package match without ecosystem", events(firstPoll),
+			page(alertEventJSON(eventMatchJSON(`,"item_type":"package","package_name":"lodash"`))), false},
+		{"a cpe match without its CPE", events(firstPoll), page(alertEventJSON(eventMatchJSON(`,"item_type":"cpe"`))), false},
+		{"a cve match without cve_id", events(firstPoll), page(alertEventJSON(eventMatchJSON(`,"item_type":"cve"`))), false},
+		{"a package match with its fields", events(firstPoll),
+			page(alertEventJSON(eventMatchJSON(`,"item_type":"package","ecosystem":"npm","package_name":"lodash"`))), true},
+		{"a match of a type the client does not know", events(firstPoll), page(alertEventJSON(eventMatchJSON(`,"item_type":"image"`))), true},
+		{"a watchlist without item_count", watchlists,
+			`{"items":[{"id":"1a2b3c4d-5e6f-4a1b-8c2d-3e4f5a6b7c8d","name":"w","created_at":"2026-12-01T00:00:00Z","updated_at":"2026-12-01T00:00:00Z"}]}`, false},
+		{"a package item without ecosystem", items, page(watchlistItemJSON(`,"item_type":"package","package_name":"lodash"`)), false},
+		{"a package item without package_name", items, page(watchlistItemJSON(`,"item_type":"package","ecosystem":"npm"`)), false},
+		{"a cpe item without cpe_normalized", items, page(watchlistItemJSON(`,"item_type":"cpe"`)), false},
+		{"a cve item without cve_id", items, page(watchlistItemJSON(`,"item_type":"cve"`)), false},
+		{"an item without created_at", items, page(`{"id":"9e8d7c6b-5a4f-4e3d-9c2b-1a0f9e8d7c6b","item_type":"cve","cve_id":"CVE-2026-1"}`), false},
+		{"a cve item with cve_id", items, page(watchlistItemJSON(`,"item_type":"cve","cve_id":"CVE-2026-1"`)), true},
+		{"an item of a type the client does not know", items, page(watchlistItemJSON(`,"item_type":"repository"`)), true},
+	}
+	for _, tc := range cases {
+		c, _ := recordingClient(t, 200, tc.body)
+		err := tc.call(c)
+		var de *apiclient.DecodeError
+		switch {
+		case tc.accepted && err != nil:
+			t.Errorf("%s: err = %v, want the page", tc.name, err)
+		case !tc.accepted && !errors.As(err, &de):
+			t.Errorf("%s: err = %v, want a DecodeError", tc.name, err)
+		}
+	}
 }
 
 func TestWhoamiNullObjectsRefused(t *testing.T) {

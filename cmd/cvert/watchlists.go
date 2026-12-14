@@ -38,14 +38,14 @@ func (inv *invocation) watchlistsCommand() *cobra.Command {
 // pageFlags are the paging flags of a list route other than the feed.
 type pageFlags struct {
 	cursor string
-	limit  int64
+	limit  string
 	all    bool
 }
 
 func (f *pageFlags) register(cmd *cobra.Command, maxPage int64) {
 	fl := cmd.Flags()
 	fl.StringVar(&f.cursor, "cursor", "", "continue from a next_cursor printed earlier")
-	fl.Int64Var(&f.limit, "limit", 0, fmt.Sprintf("page size, 1 to %d; not with --all, which chooses it", maxPage))
+	fl.StringVar(&f.limit, "limit", "", fmt.Sprintf("page size, 1 to %d; not with --all, which chooses it", maxPage))
 	fl.BoolVar(&f.all, "all", false, "follow next_cursor and print every item in one envelope, within the walk's bounds")
 }
 
@@ -59,10 +59,21 @@ func (f *pageFlags) pageParams(cmd *cobra.Command, maxPage int64) (*string, *int
 	if f.all {
 		return nil, nil, &usageError{msg: "--limit cannot be used with --all, which chooses the page size itself"}
 	}
-	if f.limit < 1 || f.limit > maxPage {
-		return nil, nil, &usageError{msg: fmt.Sprintf("--limit must be from 1 to %d, not %d", maxPage, f.limit)}
+	limit, err := parseLimit(f.limit, maxPage)
+	if err != nil {
+		return nil, nil, err
 	}
-	return strOrNil(f.cursor), &f.limit, nil
+	return strOrNil(f.cursor), &limit, nil
+}
+
+// parseLimit reads a --limit in base 10, as the server does, and refuses a
+// value outside 1 to maxPage.
+func parseLimit(value string, maxPage int64) (int64, error) {
+	limit, err := strconv.ParseInt(value, 10, 64)
+	if err != nil || limit < 1 || limit > maxPage {
+		return 0, &usageError{msg: fmt.Sprintf("--limit must be a whole number from 1 to %d, not %q", maxPage, value)}
+	}
+	return limit, nil
 }
 
 func strOrNil(s string) *string {
@@ -103,7 +114,7 @@ func (inv *invocation) watchlistsListCommand() *cobra.Command {
 				return res.Raw, res.Unsupported, nil
 			},
 			render: inv.watchlistRows,
-			fail:   func(err error, _ int64, _ *string) error { return inv.listFailure(err) },
+			advice: cursorListAdvice,
 		})
 	}
 	return cmd
@@ -155,7 +166,7 @@ func (inv *invocation) watchlistItemsListCommand() *cobra.Command {
 				return res.Raw, res.Unsupported, nil
 			},
 			render: inv.watchlistItemRows,
-			fail:   func(err error, _ int64, _ *string) error { return inv.listFailure(err) },
+			advice: cursorListAdvice,
 		})
 	}
 	return cmd

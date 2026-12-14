@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"strconv"
 	"time"
 
 	"github.com/google/uuid"
@@ -34,7 +35,7 @@ func (inv *invocation) eventsCommand() *cobra.Command {
 type eventsFlags struct {
 	after, cursor, rule, cve, since string
 	open, closed, newest, all       bool
-	limit                           int64
+	limit                           string
 }
 
 func (inv *invocation) eventsListCommand() *cobra.Command {
@@ -56,7 +57,7 @@ func (inv *invocation) eventsListCommand() *cobra.Command {
 	fl.BoolVar(&f.open, "open", false, "only open events (hides resolves)")
 	fl.BoolVar(&f.closed, "closed", false, "only resolved events")
 	fl.StringVar(&f.since, "since", "", "only events whose last fire is at or after this RFC 3339 time; a resolve does not change it")
-	fl.Int64Var(&f.limit, "limit", maxEventPage, "events per page, 1 to 100; not with --all, which chooses it")
+	fl.StringVar(&f.limit, "limit", strconv.Itoa(maxEventPage), "events per page, 1 to 100; not with --all, which chooses it")
 	fl.BoolVar(&f.all, "all", false, "follow next_cursor and print every entry in one envelope, within the walk's bounds")
 	cmd.RunE = func(cmd *cobra.Command, _ []string) error {
 		params, err := f.params(cmd)
@@ -93,9 +94,7 @@ func (inv *invocation) eventsListCommand() *cobra.Command {
 			return res.Raw, res.Unsupported, nil
 		}
 		spec.render = inv.eventRows
-		spec.fail = func(err error, requested int64, resume *string) error {
-			return inv.eventsFailure(err, eventsRequest{limit: requested, all: f.all, newest: f.newest, resume: resume}, org.Id.String())
-		}
+		spec.advice = eventsAdvice(f.all, f.newest, org.Id.String())
 		return inv.runList(spec)
 	}
 	return cmd
@@ -114,13 +113,15 @@ func (f *eventsFlags) params(cmd *cobra.Command) (gen.ListAlertEventsParams, err
 		return gen.ListAlertEventsParams{}, &usageError{msg: "--cursor pages --newest; in feed order, resume with --after"}
 	case f.all && changed("limit"):
 		return gen.ListAlertEventsParams{}, &usageError{msg: "--limit cannot be used with --all, which chooses the page size itself"}
-	case f.limit < 1 || f.limit > maxEventPage:
-		return gen.ListAlertEventsParams{}, &usageError{msg: fmt.Sprintf("--limit must be from 1 to %d, not %d", maxEventPage, f.limit)}
 	case changed("cve") && f.cve == "":
 		return gen.ListAlertEventsParams{}, &usageError{msg: "--cve is empty: give a CVE or advisory ID, or leave the flag out"}
 	}
+	limit, err := parseLimit(f.limit, maxEventPage)
+	if err != nil {
+		return gen.ListAlertEventsParams{}, err
+	}
 	expand := eventsExpand
-	p := gen.ListAlertEventsParams{Expand: &expand, Limit: &f.limit}
+	p := gen.ListAlertEventsParams{Expand: &expand, Limit: &limit}
 	if !f.newest {
 		order := gen.ListAlertEventsParamsOrderAsc
 		p.Order = &order
@@ -201,31 +202,26 @@ type eventsRequest struct {
 // genericResume names the position to resume from without naming a cursor.
 const genericResume = "resume from your last committed cursor, or from the beginning if you have none"
 
-// eventsFailure reports a failed events page and returns the exit. The
-// advice is kept apart from the error, whose own type decides the exit code.
-// Advice that names a cursor read in this command is written only when the
-// output that carries that cursor is delivered; otherwise it names the
-// position generically.
-func (inv *invocation) eventsFailure(err error, req eventsRequest, orgID string) error {
-	inv.reportError(err)
-	if p, ok := err.(*apiclient.Problem); ok && apiclient.IsInvalidCursor(p) {
-		if req.newest {
-			fmt.Fprintln(&inv.stderr, "cvert: the server cannot use this --cursor: list again without --cursor")
-		} else {
-			fmt.Fprintln(&inv.stderr, "cvert: the server cannot use this --after cursor: start again without --after and "+
-				"reconcile your copy by event ID; this client does not restart by itself")
+// eventsAdvice is the advice of events list after a failed page: a refused
+// cursor means starting again (never automatically), and a success response
+// over the size limit gets the way past it by the failed request's own limit.
+func eventsAdvice(all, newest bool, orgID string) adviceFunc {
+	return func(err error, requested int64, resume *string, generic bool) string {
+		advice := ""
+		if p, ok := err.(*apiclient.Problem); ok && apiclient.IsInvalidCursor(p) {
+			if newest {
+				advice = "cvert: the server cannot use this --cursor: list again without --cursor\n"
+			} else {
+				advice = "cvert: the server cannot use this --after cursor: start again without --after and " +
+					"reconcile your copy by event ID; this client does not restart by itself\n"
+			}
 		}
-	}
-	if advice := eventsSizeAdvice(err, req, orgID); advice != "" {
-		if req.resume == nil {
-			fmt.Fprintf(&inv.stderr, "cvert: %s\n", advice)
-		} else {
-			generic := req
-			generic.generic = true
-			inv.noteIfDelivered("cvert: "+advice+"\n", "cvert: "+eventsSizeAdvice(err, generic, orgID)+"\n")
+		req := eventsRequest{limit: requested, all: all, newest: newest, resume: resume, generic: generic}
+		if size := eventsSizeAdvice(err, req, orgID); size != "" {
+			advice += "cvert: " + size + "\n"
 		}
+		return advice
 	}
-	return exitCodeError(exitCodeFor(err, false))
 }
 
 // eventsSizeAdvice is the way past a success response larger than the client

@@ -191,10 +191,11 @@ func TestEventsList(t *testing.T) {
 	})
 
 	t.Run("a first poll that matched nothing prints next_cursor null and keeps every member", func(t *testing.T) {
-		srv := eventsServer(t, func(w http.ResponseWriter, _ url.Values) { writeJSON(w, 200, `{"items":[],"x_extra":{"a":1}}`) })
+		srv := eventsServer(t, func(w http.ResponseWriter, _ url.Values) { writeJSON(w, 200, "{\"items\":[], \"x_extra\":{\"a\":1} }\r\n") })
 		res := runCLI(t, srv.URL, "", "events", "list")
-		if res.code != exitOK || !strings.Contains(res.stdout, `"next_cursor":null`) || !strings.Contains(res.stdout, `"x_extra":{"a":1}`) {
-			t.Errorf("exit %d, stdout %q; want the page with a null next_cursor member", res.code, res.stdout)
+		// Only the member is inserted; the server's spacing and trailing line break are kept.
+		if want := "{\"items\":[], \"x_extra\":{\"a\":1} ,\"next_cursor\":null}\r\n\n"; res.code != exitOK || res.stdout != want {
+			t.Errorf("exit %d, stdout %q; want %q", res.code, res.stdout, want)
 		}
 		var page map[string]json.RawMessage
 		if err := json.Unmarshal([]byte(res.stdout), &page); err != nil || string(page["next_cursor"]) != "null" || string(page["items"]) != "[]" {
@@ -277,6 +278,44 @@ func TestEventsList(t *testing.T) {
 		}
 	})
 
+	t.Run("the byte bound counts the items of every page, and stops at exactly the bound", func(t *testing.T) {
+		first, second := openEvents(0, 100), openEvents(100, 100)
+		bound := 0
+		for _, e := range append(append([]map[string]any{}, first...), second...) {
+			b, _ := json.Marshal(e)
+			bound += len(b)
+		}
+		srv := eventsServer(t, func(w http.ResponseWriter, q url.Values) {
+			switch q.Get("after") {
+			case "":
+				writeJSON(w, 200, eventsPage(ptr("C1"), first...))
+			case "C1":
+				writeJSON(w, 200, eventsPage(ptr("C2"), second...))
+			default:
+				t.Errorf("a third request, after %q: the walk had reached its bound", q.Get("after"))
+				writeJSON(w, 200, eventsPage(ptr("C3")))
+			}
+		})
+		res := runConfigured(t, srv.URL, func(inv *invocation) { inv.walkMaxBytes = bound }, nil, "events", "list", "--all")
+		out := decodeWalk(t, res.stdout)
+		if res.code != exitOK || len(out.Items) != 200 || out.Truncated == nil || !*out.Truncated || out.NextCursor == nil || *out.NextCursor != "C2" {
+			t.Errorf("exit %d, %d items, truncated %v, cursor %v; want both pages, truncated, C2", res.code, len(out.Items), out.Truncated, out.NextCursor)
+		}
+		if n := len(eventRequests(srv)); n != 2 {
+			t.Errorf("%d events requests, want 2", n)
+		}
+	})
+
+	t.Run("a --limit with a leading zero is read in base 10", func(t *testing.T) {
+		srv := eventsServer(t, func(w http.ResponseWriter, _ url.Values) { writeJSON(w, 200, eventsPage(ptr("C1"), openEvents(0, 1)...)) })
+		if res := runCLI(t, srv.URL, "", "events", "list", "--limit", "010"); res.code != exitOK {
+			t.Fatalf("exit %d; stderr:\n%s", res.code, res.stderr)
+		}
+		if q := eventRequests(srv)[0]; q.Get("limit") != "10" {
+			t.Errorf("limit sent %q, want 10", q.Get("limit"))
+		}
+	})
+
 	t.Run("a short page that crosses the byte bound completes the walk", func(t *testing.T) {
 		srv := eventsServer(t, func(w http.ResponseWriter, _ url.Values) {
 			writeJSON(w, 200, eventsPage(ptr("C1"), openEvents(0, 5)...))
@@ -293,7 +332,7 @@ func TestEventsList(t *testing.T) {
 			writeJSON(w, 200, eventsPage(ptr("C1"), openEvents(0, 100)...))
 		})
 		res := runConfigured(t, srv.URL, func(inv *invocation) { inv.walkMaxBytes = 1000 }, nil, "--output", "table", "events", "list", "--all")
-		want := "cvert: note: --all stopped after 100 entries at the 1000-byte output bound with more to read; next_cursor: C1 (resume from it with --after)\n"
+		want := "cvert: note: --all stopped after 100 entries at the 1000-byte output bound; poll again from next_cursor to learn whether more remains; next_cursor: C1 (resume from it with --after)\n"
 		if res.code != exitOK || res.stderr != want || strings.Contains(res.stdout, "C1") {
 			t.Errorf("exit %d, stderr %q; want %q", res.code, res.stderr, want)
 		}
@@ -427,6 +466,66 @@ func TestEventsList(t *testing.T) {
 		res := runConfigured(t, srv.URL, nil, failingWriter{}, "--output", "table", "events", "list")
 		if res.code != exitFailure || strings.Contains(res.stderr, "C1-safe") || !strings.Contains(res.stderr, "writing the output failed") {
 			t.Errorf("exit %d, stderr %q; want 1, the write failure and no cursor", res.code, res.stderr)
+		}
+	})
+
+	t.Run("a later failure that echoes a cursor from this walk is reported without it", func(t *testing.T) {
+		// The second request is redirected to a location that keeps after=C1-safe,
+		// which the redirect error's own message quotes.
+		redirectAfterFirstPage := func(first []map[string]any) func(w http.ResponseWriter, q url.Values) {
+			return func(w http.ResponseWriter, q url.Values) {
+				if q.Get("after") == "" {
+					writeJSON(w, 200, eventsPage(ptr("C1-safe"), first...))
+					return
+				}
+				w.Header().Set("Location", eventsPath+"?order=asc&after=C1-safe")
+				w.WriteHeader(http.StatusFound)
+			}
+		}
+		t.Run("the first page withheld", func(t *testing.T) {
+			secretRule := testKey
+			first := openEvents(0, 100)
+			first[3] = eventEntry(3, true, true, &secretRule)
+			srv := eventsServer(t, redirectAfterFirstPage(first))
+			res := runCLI(t, srv.URL, "", "events", "list", "--all")
+			if res.code != exitFailure || res.stdout != "" || strings.Contains(res.stderr, "C1-safe") ||
+				!strings.Contains(res.stderr, "HTTP 302") || !strings.Contains(res.stderr, withheldMessage) {
+				t.Errorf("exit %d, stdout %q, stderr %q", res.code, res.stdout, res.stderr)
+			}
+		})
+		t.Run("stdout that cannot be written", func(t *testing.T) {
+			srv := eventsServer(t, redirectAfterFirstPage(openEvents(0, 100)))
+			res := runConfigured(t, srv.URL, nil, failingWriter{}, "events", "list", "--all")
+			if res.code != exitFailure || strings.Contains(res.stderr, "C1-safe") || !strings.Contains(res.stderr, "HTTP 302") ||
+				!strings.Contains(res.stderr, "writing the output failed") {
+				t.Errorf("exit %d, stderr %q", res.code, res.stderr)
+			}
+		})
+	})
+
+	t.Run("a size failure's report and advice reach stderr through flush", func(t *testing.T) {
+		report := func(err error, requested int64, resume *string, stdout string) cliResult {
+			inv := newInvocation([]string{"CVERT_API_KEY=" + testKey}, strings.NewReader(""))
+			inv.stdout.WriteString(stdout)
+			code := inv.reportListFailure(err, eventsAdvice(true, false, testOrgID), requested, resume)
+			var out, errOut strings.Builder
+			var exit exitCodeError
+			if !errors.As(code, &exit) {
+				t.Fatalf("reportListFailure returned %v, want an exit code", code)
+			}
+			n := inv.flush(&out, &errOut, int(exit))
+			return cliResult{code: n, stdout: out.String(), stderr: errOut.String()}
+		}
+		walked := `{"items":[],"next_cursor":"C9"}` + "\n"
+		res := report(&apiclient.BodyTooLargeError{Operation: apiclient.OpListAlertEvents, Status: 200, Limit: apiclient.MaxResponseBytes}, 100, ptr("C9"), walked)
+		if res.code != exitFailure || res.stdout != walked || !strings.Contains(res.stderr, "Retry one page without --all") ||
+			!strings.Contains(res.stderr, "from --after C9") {
+			t.Errorf("a delivered partial walk: exit %d, stderr %q; want 1 and advice naming its last good cursor", res.code, res.stderr)
+		}
+		res = report(&apiclient.BodyTooLargeError{Operation: apiclient.OpListAlertEvents, Status: 502, Limit: apiclient.MaxResponseBytes}, 100, nil, "")
+		if res.code != exitFailure || !strings.Contains(res.stderr, "HTTP 502") || strings.Contains(res.stderr, "--limit") ||
+			strings.Contains(res.stderr, "limit=1") {
+			t.Errorf("an oversized 502: exit %d, stderr %q; want 1, the status and no event-size advice", res.code, res.stderr)
 		}
 	})
 

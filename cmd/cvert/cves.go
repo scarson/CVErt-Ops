@@ -86,7 +86,6 @@ func (inv *invocation) cvesSearchCommand() *cobra.Command {
 				return res.Raw, res.Unsupported, nil
 			},
 			render: inv.cveRows,
-			fail:   func(err error, _ int64, _ *string) error { return inv.fail(err, false) },
 		})
 	}
 	return cmd

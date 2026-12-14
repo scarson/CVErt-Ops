@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -111,6 +112,16 @@ func TestWatchlistReads(t *testing.T) {
 		}
 	})
 
+	t.Run("a --limit with a leading zero is read in base 10", func(t *testing.T) {
+		srv := watchlistServer(t, whoamiBody, func(w http.ResponseWriter, _ string, _ url.Values) { writeJSON(w, 200, listBody(nil)) })
+		if res := runCLI(t, srv.URL, "", "watchlists", "items", "list", testWatchlistID, "--limit", "010"); res.code != exitOK {
+			t.Fatalf("exit %d; stderr:\n%s", res.code, res.stderr)
+		}
+		if q := listRequests(srv, itemsPath); len(q) != 1 || q[0].Get("limit") != "10" {
+			t.Errorf("requests = %v, want limit 10", q)
+		}
+	})
+
 	t.Run("--all follows the cursors at the route's largest page", func(t *testing.T) {
 		srv := watchlistServer(t, whoamiBody, func(w http.ResponseWriter, _ string, q url.Values) {
 			if q.Get("cursor") == "" {
@@ -164,9 +175,12 @@ func TestWatchlistReads(t *testing.T) {
 
 	t.Run("pages are paced from whoami's rate", func(t *testing.T) {
 		clock := newTestClock()
+		var mu sync.Mutex
 		var starts []time.Duration
 		srv := watchlistServer(t, whoamiWithRate(6, 1), func(w http.ResponseWriter, _ string, q url.Values) {
+			mu.Lock()
 			starts = append(starts, clock.since())
+			mu.Unlock()
 			switch q.Get("cursor") {
 			case "":
 				writeJSON(w, 200, listBody(ptr("W1"), watchlistEntry(1)))
@@ -180,8 +194,11 @@ func TestWatchlistReads(t *testing.T) {
 		if res.code != exitOK {
 			t.Fatalf("exit %d; stderr:\n%s", res.code, res.stderr)
 		}
-		if fmt.Sprint(starts) != fmt.Sprint(seconds(20, 40, 60)) || fmt.Sprint(clock.recordedWaits()) != fmt.Sprint(seconds(20, 20, 20)) {
-			t.Errorf("page starts %v, waits %v; want pages 20 s apart after whoami at 0", starts, clock.recordedWaits())
+		mu.Lock()
+		got := append([]time.Duration(nil), starts...)
+		mu.Unlock()
+		if fmt.Sprint(got) != fmt.Sprint(seconds(20, 40, 60)) || fmt.Sprint(clock.recordedWaits()) != fmt.Sprint(seconds(20, 20, 20)) {
+			t.Errorf("page starts %v, waits %v; want pages 20 s apart after whoami at 0", got, clock.recordedWaits())
 		}
 	})
 }

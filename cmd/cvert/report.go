@@ -60,8 +60,10 @@ func (inv *invocation) noteUnsupported(values []apiclient.UnsupportedValue) {
 // API error response, its problem's fields. Only the wrapper error's own
 // message and a problem's typed fields are shown, all with control characters
 // replaced.
-func (inv *invocation) reportError(err error) {
-	w := &inv.stderr
+func (inv *invocation) reportError(err error) { writeError(&inv.stderr, err) }
+
+// writeError writes err to w as reportError describes.
+func writeError(w *bytes.Buffer, err error) {
 	p, isProblem := err.(*apiclient.Problem)
 	if !isProblem {
 		fmt.Fprintf(w, "cvert: %s\n", cleanText(strings.TrimPrefix(err.Error(), "apiclient: ")))

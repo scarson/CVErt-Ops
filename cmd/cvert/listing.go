@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"net/http"
 
 	"github.com/scarson/cvert-ops/internal/apiclient"
 )
@@ -27,11 +28,16 @@ type listSpec struct {
 	fetch func(cursor *string, limit *int64) (raw []byte, unsupported []apiclient.UnsupportedValue, err error)
 	// render writes items as a table.
 	render func(items []json.RawMessage) error
-	// fail reports a failed page and returns the command's exit. requested is
-	// the limit the failed request asked for, 0 when it asked for none; resume
-	// is the cursor of the last page read in this command, nil when none was.
-	fail func(err error, requested int64, resume *string) error
+	// advice is the command's advice after a failed page, nil for none.
+	advice adviceFunc
 }
+
+// adviceFunc returns the advice lines, each starting "cvert: " and ending in
+// a newline, after a failed page. requested is the limit the failed request
+// asked for, 0 when it asked for none; resume is the cursor of the last page
+// read in this command, nil when none was; generic asks for advice that names
+// no cursor read in this command.
+type adviceFunc func(err error, requested int64, resume *string, generic bool) string
 
 // runList prints one page, or with --all every page within the walk's bounds.
 func (inv *invocation) runList(s listSpec) error {
@@ -42,7 +48,7 @@ func (inv *invocation) runList(s listSpec) error {
 			if s.limit != nil {
 				requested = *s.limit
 			}
-			return s.fail(err, requested, nil)
+			return inv.reportListFailure(err, s.advice, requested, nil)
 		}
 		inv.noteUnsupported(unsupported)
 		if s.feed {
@@ -73,7 +79,7 @@ func (inv *invocation) runList(s listSpec) error {
 			return pageOf(raw)
 		})
 	if err != nil && walk.pages == 0 {
-		return s.fail(err, int64(walk.requested), nil)
+		return inv.reportListFailure(err, s.advice, int64(walk.requested), nil)
 	}
 	if inv.output != outputTable {
 		if perr := inv.printJSON(walk); perr != nil {
@@ -87,9 +93,53 @@ func (inv *invocation) runList(s listSpec) error {
 			entries: len(walk.Items), maxBytes: inv.maxWalkBytes()})
 	}
 	if err != nil {
-		return s.fail(err, int64(walk.requested), walk.NextCursor)
+		return inv.reportListFailure(err, s.advice, int64(walk.requested), walk.NextCursor)
 	}
 	return nil
+}
+
+// reportListFailure reports a failed page and its advice and returns the exit,
+// which the error's own type decides. After a page read in this command
+// (resume not nil) the error's text and the advice can name a cursor that
+// page gave: a redirect's location or a problem's detail can echo it. The
+// whole report is then written only when the output holding that page is
+// delivered, and otherwise replaced by a summary that keeps the failure's
+// kind and status and advice that names no such cursor.
+func (inv *invocation) reportListFailure(err error, advice adviceFunc, requested int64, resume *string) error {
+	var report bytes.Buffer
+	writeError(&report, err)
+	if advice != nil {
+		report.WriteString(advice(err, requested, resume, false))
+	}
+	if resume == nil {
+		inv.stderr.Write(report.Bytes())
+	} else {
+		fallback := "cvert: " + failureSummary(err) + " (the details are withheld: they can name a cursor from output that was not delivered)\n"
+		if advice != nil {
+			fallback += advice(err, requested, resume, true)
+		}
+		inv.noteIfDelivered(report.String(), fallback)
+	}
+	return exitCodeError(exitCodeFor(err, false))
+}
+
+// failureSummary describes a failed request by its operation, kind and status
+// alone, with no text a server or transport supplied.
+func failureSummary(err error) string {
+	switch e := err.(type) {
+	case *apiclient.Problem:
+		return fmt.Sprintf("%s: the server answered HTTP %d %s", e.Operation, e.Status, http.StatusText(e.Status))
+	case *apiclient.RedirectError:
+		return fmt.Sprintf("%s: the server answered HTTP %d, a redirect, which the client does not follow", e.Operation, e.Status)
+	case *apiclient.BodyTooLargeError:
+		return fmt.Sprintf("%s: the HTTP %d response body is larger than the %d-byte limit", e.Operation, e.Status, e.Limit)
+	case *apiclient.DecodeError:
+		return fmt.Sprintf("%s: the HTTP %d response is not a valid answer", e.Operation, e.Status)
+	case *apiclient.TransportError:
+		return fmt.Sprintf("%s: the request failed before a complete answer", e.Operation)
+	default:
+		return "the request failed"
+	}
 }
 
 // maxWalkBytes is the byte bound of an --all walk: the encoded length of the
@@ -121,12 +171,18 @@ func (inv *invocation) noteContinuation(c continuation) {
 	if c.cursor == nil {
 		return
 	}
+	// In feed order a full page carries a cursor whether or not anything
+	// follows it, so a bound cannot tell that more remains.
+	more := " with more to read; "
+	if c.feed {
+		more = "; poll again from next_cursor to learn whether more remains; "
+	}
 	stopped := ""
 	switch c.stop {
 	case walkStoppedAtItems:
-		stopped = fmt.Sprintf("--all stopped at %d items with more to read; ", maxWalkItems)
+		stopped = fmt.Sprintf("--all stopped at %d items", maxWalkItems) + more
 	case walkStoppedAtBytes:
-		stopped = fmt.Sprintf("--all stopped after %d entries at the %d-byte output bound with more to read; ", c.entries, c.maxBytes)
+		stopped = fmt.Sprintf("--all stopped after %d entries at the %d-byte output bound", c.entries, c.maxBytes) + more
 	}
 	use := "continue with " + c.flag
 	if c.feed {
@@ -136,8 +192,9 @@ func (inv *invocation) noteContinuation(c continuation) {
 }
 
 // withNullCursor gives a feed page without a next_cursor member (a first poll
-// that matched nothing) a next_cursor of null, keeping every other member and
-// the rest of the bytes as the server sent them.
+// that matched nothing) a next_cursor of null, inserted before the object's
+// closing brace; every other byte, trailing whitespace included, is kept as
+// the server sent it.
 func withNullCursor(raw []byte) []byte {
 	var members map[string]json.RawMessage
 	if err := json.Unmarshal(raw, &members); err != nil {
@@ -146,24 +203,24 @@ func withNullCursor(raw []byte) []byte {
 	if _, ok := members["next_cursor"]; ok {
 		return raw
 	}
-	trimmed := bytes.TrimRight(raw, " \t\r\n")
-	if len(trimmed) < 2 || trimmed[len(trimmed)-1] != '}' {
+	end := len(bytes.TrimRight(raw, " \t\r\n")) - 1
+	if end < 1 || raw[end] != '}' {
 		return raw
 	}
-	body := trimmed[:len(trimmed)-1]
-	out := append([]byte{}, body...)
+	out := append([]byte{}, raw[:end]...)
 	if len(members) > 0 {
 		out = append(out, ',')
 	}
-	return append(out, `"next_cursor":null}`...)
+	out = append(out, `"next_cursor":null`...)
+	return append(out, raw[end:]...)
 }
 
-// listFailure reports a failed page of a list other than the feed and returns
-// the exit: a refused cursor gets the advice to list again from the start.
-func (inv *invocation) listFailure(err error) error {
-	inv.reportError(err)
+// cursorListAdvice is the advice of a list paged with --cursor: a refused
+// cursor means listing again from the start.
+func cursorListAdvice(err error, _ int64, _ *string, _ bool) string {
 	if p, ok := err.(*apiclient.Problem); ok && apiclient.IsInvalidCursor(p) {
-		fmt.Fprintln(&inv.stderr, "cvert: the server cannot use this --cursor: list again without --cursor")
+		return "cvert: the server cannot use this --cursor: list again without --cursor\n"
 	}
-	return exitCodeError(exitCodeFor(err, false))
+	return ""
 }
+

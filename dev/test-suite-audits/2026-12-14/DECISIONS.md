@@ -306,6 +306,8 @@ The same PR adds direct store tests for nine methods that had none (four site-ad
 
 **Not done, and what would settle it.** The cheapest measurement of the Argon2 cost where it matters (4 vCPUs, `-race`): the 51 tests at commits `a80f195a` and `7690b4d6`, four slots, alternating twice in each direction on a quiet host, Linux if possible. Astra would leave it optional and so does the orchestrator: this host was not quiet at any time tonight.
 
+**Outcome of item 3 (11:18 UTC): one PR, and no second.** PR #426 (`a2b038bb`) turned the ten request helpers in `groups_test.go` into one shared-helper call each, signatures unchanged, and 23 server constructions into the shared builder. The file went from 1,041 to 968 lines, about 7 %. Case set identical; a CSRF break and a builder break each went red. The `api` session's assessment, with which the orchestrator agrees: the gain is lines and one shared header policy, with no run time saved and no defect found. No further adoption PR is assigned.
+
 **For you.** If you want the conversion done anyway, for the suite's speed in CI or for uniform test setup, say so: the helpers and the per-test check list in PR #366's body are the template, and 19 of the files are held by other open work, so it would run in several passes.
 
 ### D11. Candidate-cap plan: two rulings on Astra's plan review (2026-12-14, decided by the orchestrator, for Sam's review)
@@ -327,6 +329,8 @@ The `alert-notify` session's plan for the candidate-cap change (approved by you 
 **Why it is the campaign's to do.** The brief asks for the default run's cost and consistency, and these are in the audit's findings. The change is to CI configuration, not to product code.
 
 **For you.** The workflow also runs for pull requests to `main`, which only you open; the PR body states exactly what changes for those runs. If you would rather make CI changes yourself, close the PR: nothing else in the campaign depends on it.
+
+**Outcome (11:17 UTC): merged as PR #423 (`9af85aaf`),** three commits, so any one of them can be reverted alone. What the orchestrator checked in the PR's own run (49271527019, all eleven jobs green on the head commit): the `Test: Other` job's `go vet ./...` step ran and passed in 42 s; an API shard job has no vet step and its tests passed; the scan job installed `govulncheck@v1.11.0` and printed "No vulnerabilities found." in the same 3 s as a run with `@latest`, so the pinned binary loads the module. Durations are single runs and establish no saving per job. The saving the PR states is the removed steps: 28, 53, 23 and 33 s in the comparison run, 137 s of runner time, off those four jobs and not off the workflow's wall-clock, because `Test: Other` is still the longest job. The margin for the timeout: the slowest test binaries in the latest run before it were `internal/alert` at 129 s and `internal/check` at 89 s, against 600 s per binary. Astra's review found no path that skips a check and added one qualification, which the PR states: the lower timeout makes a stack dump likelier, not certain.
 
 ### D7. Up to four campaign Codex turns at once, when the owning session waits idle (2026-12-14, withdrawn the same hour)
 

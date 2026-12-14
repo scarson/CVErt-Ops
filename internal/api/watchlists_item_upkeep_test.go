@@ -302,6 +302,34 @@ func TestDeleteWatchlistItem_DeletedWatchlist(t *testing.T) {
 	}
 }
 
+// TestCreateWatchlistItem_MissingWatchlist checks an add to an unknown or deleted watchlist is
+// 404 and stores nothing.
+func TestCreateWatchlistItem_MissingWatchlist(t *testing.T) {
+	t.Parallel()
+	db := testutil.NewTestDB(t)
+	ctx := context.Background()
+	_, ts := newRegisterServer(t, db, "open")
+	token, orgID, wlID := watchlistFixture(t, ctx, ts, "add-missing@example.com")
+	if err := db.DeleteWatchlist(ctx, uuid.MustParse(orgID), uuid.MustParse(wlID)); err != nil {
+		t.Fatalf("DeleteWatchlist: %v", err)
+	}
+
+	for label, id := range map[string]string{"unknown watchlist": uuid.NewString(), "deleted watchlist": wlID} {
+		resp := doCreateWatchlistItem(t, ctx, ts, token, orgID, id, `{"item_type":"cve","cve_id":"CVE-2024-3094"}`)
+		_ = resp.Body.Close() //nolint:errcheck,gosec // G104
+		if resp.StatusCode != http.StatusNotFound {
+			t.Errorf("%s: got %d, want 404", label, resp.StatusCode)
+		}
+	}
+	var stored int
+	if err := db.DB().QueryRowContext(ctx, `SELECT count(*) FROM watchlist_items WHERE org_id = $1`, orgID).Scan(&stored); err != nil {
+		t.Fatalf("count items: %v", err)
+	}
+	if stored != 0 {
+		t.Errorf("refused adds stored %d items, want 0", stored)
+	}
+}
+
 // TestCreateWatchlistItem_DuplicateHasProblemType checks a client can tell "already present"
 // from any other 409 by the problem type: only an add of an item identical to a live one
 // carries it, and a package listed with another namespace does not.

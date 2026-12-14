@@ -221,17 +221,29 @@ var (
 	ErrWatchlistItemConflictGone = errors.New("no live item conflicts with the add any more")
 )
 
-// CreateWatchlistItem inserts a new item into a watchlist. Returns the created item.
+// CreateWatchlistItem inserts a new item into a watchlist. Returns the created item, or
+// (nil, nil) if the watchlist is not found in orgID or has been soft-deleted.
+// It takes the watchlist row lock a replace takes before inserting. An add that inserted
+// first could deadlock with a replace adding the same item: each would wait on the other,
+// the add on the watchlist row for its foreign-key check and the replace on the add's
+// uncommitted index entry. The org-scoped lock query also keeps the insert off another
+// org's watchlist, which the foreign-key check, run without RLS, would accept.
 // The database partial unique indexes enforce item-level deduplication per watchlist. When
 // the insert breaks one of them, the error is ErrWatchlistItemExists,
 // ErrWatchlistItemNamespaceDiffers or ErrWatchlistItemConflictGone, by what the live items
 // of the type hold when read after the insert. If that read fails, the error wraps the read
 // failure and not the unique violation.
 func (s *Store) CreateWatchlistItem(ctx context.Context, orgID, watchlistID uuid.UUID, p CreateWatchlistItemParams) (*generated.WatchlistItem, error) {
-	var row generated.WatchlistItem
+	var created *generated.WatchlistItem
 	err := s.withOrgTx(ctx, orgID, func(q *generated.Queries) error {
-		var err error
-		row, err = q.CreateWatchlistItem(ctx, generated.CreateWatchlistItemParams{
+		_, err := q.LockWatchlist(ctx, generated.LockWatchlistParams{ID: watchlistID, OrgID: orgID})
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return fmt.Errorf("lock watchlist: %w", err)
+		}
+		row, err := q.CreateWatchlistItem(ctx, generated.CreateWatchlistItemParams{
 			WatchlistID:   watchlistID,
 			OrgID:         orgID,
 			ItemType:      p.ItemType,
@@ -241,7 +253,11 @@ func (s *Store) CreateWatchlistItem(ctx context.Context, orgID, watchlistID uuid
 			CpeNormalized: dbutil.NullStringPtr(p.CpeNormalized),
 			CveID:         dbutil.NullStringPtr(p.CveID),
 		})
-		return err
+		if err != nil {
+			return err
+		}
+		created = &row
+		return nil
 	})
 	if err != nil {
 		if IsUniqueViolation(err) {
@@ -263,7 +279,7 @@ func (s *Store) CreateWatchlistItem(ctx context.Context, orgID, watchlistID uuid
 		}
 		return nil, fmt.Errorf("create watchlist item: %w", err)
 	}
-	return &row, nil
+	return created, nil
 }
 
 // watchlistItemConflict names the live item that an add of p conflicted with on a unique
@@ -369,9 +385,8 @@ func (s *Store) ReplaceWatchlistCVEItems(ctx context.Context, orgID, watchlistID
 // items when itemType is nil, with items. Every item must be of itemType when it is set. The
 // watchlist row is locked FOR UPDATE first and held until commit, so the removals and the
 // counts describe the rows this call read: two replaces of one watchlist, and a replace and a
-// single-item delete (DeleteWatchlistItem takes the same lock), run one after the other, and
-// an item insert from another transaction waits on its foreign-key check until this one
-// commits.
+// single-item add or delete (CreateWatchlistItem and DeleteWatchlistItem take the same lock
+// before writing), run one after the other.
 func (s *Store) replaceWatchlistItems(ctx context.Context, orgID, watchlistID uuid.UUID, itemType *WatchlistItemType, items []CreateWatchlistItemParams) (*ReplaceWatchlistItemsResult, error) {
 	wanted := make(map[watchlistItemIdentity]struct{}, len(items))
 	for _, item := range items {

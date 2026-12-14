@@ -636,6 +636,11 @@ func (srv *Server) createWatchlistItemHandler(w http.ResponseWriter, r *http.Req
 		writeProblem(w, http.StatusInternalServerError, "internal error")
 		return
 	}
+	if item == nil {
+		// The watchlist was deleted after the ownership check.
+		writeProblem(w, http.StatusNotFound, "not found")
+		return
+	}
 
 	writeLocation(w, r, item.ID.String())
 	writeJSON(w, http.StatusCreated, watchlistItemToEntry(*item))

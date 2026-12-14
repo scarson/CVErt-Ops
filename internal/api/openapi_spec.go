@@ -763,7 +763,8 @@ func registerWatchlistsSpecOps(api huma.API) {
 			"and returns how many were added, removed and left unchanged. Repeating a request changes nothing. " +
 			"Takes at most 10000 items within the 1 MiB request limit. Rules bound to the watchlist stay active and " +
 			"are not re-activated: they consider added CVE items at their next evaluation run, under the ordinary event " +
-			"deduplication and delivery rules, so a CVE that already has an open event for a rule does not fire again.",
+			"deduplication and delivery rules: a CVE that already has an open event for a rule at the same material hash " +
+			"does not fire again; once its material hash changes, a CVE that still matches gets another event while the first stays open.",
 		Tags: []string{"Watchlists"},
 	}, noopHandler[specReplaceWatchlistItemsInput, specReplaceWatchlistItemsOutput]())
 
@@ -781,7 +782,8 @@ func registerWatchlistsSpecOps(api huma.API) {
 			"describe only that request: a second run of the same request reports every item unchanged. " +
 			"Takes at most 10000 IDs within the 1 MiB request limit. Rules bound to the watchlist stay active and " +
 			"are not re-activated: they consider added CVE items at their next evaluation run, under the ordinary event " +
-			"deduplication and delivery rules, so a CVE that already has an open event for a rule does not fire again.",
+			"deduplication and delivery rules: a CVE that already has an open event for a rule at the same material hash " +
+			"does not fire again; once its material hash changes, a CVE that still matches gets another event while the first stays open.",
 		Tags: []string{"Watchlists"},
 	}, noopHandler[specReplaceWatchlistCVEItemsInput, specReplaceWatchlistItemsOutput]())
 

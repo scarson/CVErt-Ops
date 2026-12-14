@@ -105,7 +105,7 @@ notes and commit messages.
 <!-- Plan review and Overall are the only lines above the table. New content goes
      in the Deviations / Discoveries subsections below it — never above the table. -->
 
-**Plan review:** ⬜ NOT RUN
+**Plan review:** ✅ COMPLETED 2026-12-14 — 2 rounds, terminating round independent (Astra, gpt-6.3-astra, `codex-collab` session `cvert-testaudit-infra` turns 34 and 35). Round 1 raised 2 blocking findings, 3 should-fix and 2 nits, all applied: the body closed on a bad target, no real upstream in any test that could dial, the helper comparison, distinct bad targets, a recorder built through `To`, the 54 construction sites, and a standard-library-only check. Round 2: all resolved, verdict "Ready to execute"; its two nits, the GoDoc wording and the `*transport` assertion, are applied.
 **Overall:** Not started. Branch `claude/test-audit-reroute-transport` cut from `origin/dev`.
 
 | Phase | Status | Ship SHA(s) | Notes |
@@ -166,13 +166,13 @@ package reroute
 // an httptest.Server's URL, whatever host the request names. The path, query
 // and every header are kept, and so is the Host header, which still names the
 // original upstream. It works on a copy: the caller's request is unchanged.
-// If serverURL does not parse as an absolute URL, every round trip returns
+// If serverURL does not parse, or has no scheme or no host, every round trip returns
 // that error and sends nothing.
 func To(serverURL string) http.RoundTripper
 ```
 
 Implementation:
-- **The type:** unexported, `transport{scheme, host string, err error, next http.RoundTripper}`. `To` parses once and sets `next` to `http.DefaultTransport`.
+- **The type:** unexported, `transport{scheme, host string, err error, next http.RoundTripper}`. `To` parses once, sets `next` to `http.DefaultTransport`, and returns a `*transport` as the `http.RoundTripper`. The internal test type-asserts the result to `*transport` and replaces `next` before the first use.
 - **A bad target:** a URL that fails to parse, or has an empty scheme or host, is stored as `err`. Returning an error from `To` would add a check at every one of the 54 construction sites, and a test whose transport is broken fails at its first request anyway.
 - **`RoundTrip`:** if `err` is set, close `req.Body` when it is non-nil, because `http.RoundTripper` must close the body even on error, and return `err` without sending anything. Otherwise `clone := req.Clone(req.Context())`, set `clone.URL.Scheme` and `clone.URL.Host`, and return `t.next.RoundTrip(clone)`, which closes the body itself. `Clone` shares the body, so the clone is not closed separately.
   - `req.Clone` deep-copies the URL and headers, so changing the clone's URL leaves the caller's request alone. `Host` is left as it is.
@@ -181,7 +181,7 @@ Implementation:
 
 ## Phase 1 — Package and tests
 
-**Execution Status:** ⬜ NOT STARTED
+**Execution Status:** 🚧 IN PROGRESS — claimed 2026-12-14T12:20Z (branch `claude/test-audit-reroute-transport`)
 
 ### Task 1.1: Tests first, then the package
 

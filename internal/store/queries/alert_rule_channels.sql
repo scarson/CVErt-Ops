@@ -11,9 +11,12 @@ DELETE FROM alert_rule_channels
 WHERE rule_id = $1 AND channel_id = $2 AND org_id = $3;
 
 -- name: ListChannelsForRule :many
+-- Returns the rule's bound, not-deleted channels, oldest binding first. The binding's
+-- foreign key names the channel by ID alone, so the join also requires the channel to
+-- belong to the binding's org, as the joins of the two queries below do.
 SELECT nc.id, nc.org_id, nc.name, nc.type, nc.config, nc.created_at, nc.updated_at
 FROM alert_rule_channels arc
-JOIN notification_channels nc ON nc.id = arc.channel_id
+JOIN notification_channels nc ON nc.id = arc.channel_id AND nc.org_id = arc.org_id
 WHERE arc.rule_id = $1 AND arc.org_id = $2
   AND nc.deleted_at IS NULL
 ORDER BY arc.created_at;
@@ -25,20 +28,20 @@ ORDER BY arc.created_at;
 -- Signing secrets are not selected. The delivery worker reads them when it sends.
 SELECT nc.id, nc.type, nc.config
 FROM alert_rule_channels arc
-JOIN notification_channels nc ON nc.id = arc.channel_id
+JOIN notification_channels nc ON nc.id = arc.channel_id AND nc.org_id = arc.org_id
 WHERE arc.rule_id = $1 AND arc.org_id = $2
   AND nc.deleted_at IS NULL;
 
 -- name: ListFanoutRecipients :many
 -- Returns the IDs of the channels an alert fan-out writes deliveries to: the rule's bound,
--- not-deleted channels, ordered by channel ID, the order in which the fan-out takes their
--- batch rows. Joined to the rule, it returns nothing for a deleted rule or one whose
--- status is draft or disabled, the statuses the channel-delete pre-flight treats as
--- inactive (ChannelHasActiveBoundRules). One statement reads the rule's state and its
--- bindings from one snapshot, without locks.
+-- not-deleted channels of the rule's org, ordered by channel ID, the order in which the
+-- fan-out takes their batch rows. Joined to the rule, it returns nothing for a deleted
+-- rule or one whose status is draft or disabled, the statuses the channel-delete
+-- pre-flight treats as inactive (ChannelHasActiveBoundRules). One statement reads the
+-- rule's state and its bindings from one snapshot, without locks.
 SELECT nc.id FROM alert_rules r
 JOIN alert_rule_channels arc ON arc.rule_id = r.id AND arc.org_id = r.org_id
-JOIN notification_channels nc ON nc.id = arc.channel_id
+JOIN notification_channels nc ON nc.id = arc.channel_id AND nc.org_id = arc.org_id
 WHERE r.id = sqlc.arg(rule_id) AND r.org_id = sqlc.arg(org_id)
   AND r.deleted_at IS NULL AND r.status NOT IN ('draft', 'disabled')
   AND nc.deleted_at IS NULL

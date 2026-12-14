@@ -56,7 +56,7 @@ func (q *Queries) ChannelRuleBindingExists(ctx context.Context, arg ChannelRuleB
 const listActiveChannelsForFanout = `-- name: ListActiveChannelsForFanout :many
 SELECT nc.id, nc.type, nc.config
 FROM alert_rule_channels arc
-JOIN notification_channels nc ON nc.id = arc.channel_id
+JOIN notification_channels nc ON nc.id = arc.channel_id AND nc.org_id = arc.org_id
 WHERE arc.rule_id = $1 AND arc.org_id = $2
   AND nc.deleted_at IS NULL
 `
@@ -102,7 +102,7 @@ func (q *Queries) ListActiveChannelsForFanout(ctx context.Context, arg ListActiv
 const listChannelsForRule = `-- name: ListChannelsForRule :many
 SELECT nc.id, nc.org_id, nc.name, nc.type, nc.config, nc.created_at, nc.updated_at
 FROM alert_rule_channels arc
-JOIN notification_channels nc ON nc.id = arc.channel_id
+JOIN notification_channels nc ON nc.id = arc.channel_id AND nc.org_id = arc.org_id
 WHERE arc.rule_id = $1 AND arc.org_id = $2
   AND nc.deleted_at IS NULL
 ORDER BY arc.created_at
@@ -123,6 +123,9 @@ type ListChannelsForRuleRow struct {
 	UpdatedAt time.Time
 }
 
+// Returns the rule's bound, not-deleted channels, oldest binding first. The binding's
+// foreign key names the channel by ID alone, so the join also requires the channel to
+// belong to the binding's org, as the joins of the two queries below do.
 func (q *Queries) ListChannelsForRule(ctx context.Context, arg ListChannelsForRuleParams) ([]ListChannelsForRuleRow, error) {
 	rows, err := q.db.QueryContext(ctx, listChannelsForRule, arg.RuleID, arg.OrgID)
 	if err != nil {
@@ -157,7 +160,7 @@ func (q *Queries) ListChannelsForRule(ctx context.Context, arg ListChannelsForRu
 const listFanoutRecipients = `-- name: ListFanoutRecipients :many
 SELECT nc.id FROM alert_rules r
 JOIN alert_rule_channels arc ON arc.rule_id = r.id AND arc.org_id = r.org_id
-JOIN notification_channels nc ON nc.id = arc.channel_id
+JOIN notification_channels nc ON nc.id = arc.channel_id AND nc.org_id = arc.org_id
 WHERE r.id = $1 AND r.org_id = $2
   AND r.deleted_at IS NULL AND r.status NOT IN ('draft', 'disabled')
   AND nc.deleted_at IS NULL
@@ -170,11 +173,11 @@ type ListFanoutRecipientsParams struct {
 }
 
 // Returns the IDs of the channels an alert fan-out writes deliveries to: the rule's bound,
-// not-deleted channels, ordered by channel ID, the order in which the fan-out takes their
-// batch rows. Joined to the rule, it returns nothing for a deleted rule or one whose
-// status is draft or disabled, the statuses the channel-delete pre-flight treats as
-// inactive (ChannelHasActiveBoundRules). One statement reads the rule's state and its
-// bindings from one snapshot, without locks.
+// not-deleted channels of the rule's org, ordered by channel ID, the order in which the
+// fan-out takes their batch rows. Joined to the rule, it returns nothing for a deleted
+// rule or one whose status is draft or disabled, the statuses the channel-delete
+// pre-flight treats as inactive (ChannelHasActiveBoundRules). One statement reads the
+// rule's state and its bindings from one snapshot, without locks.
 func (q *Queries) ListFanoutRecipients(ctx context.Context, arg ListFanoutRecipientsParams) ([]uuid.UUID, error) {
 	rows, err := q.db.QueryContext(ctx, listFanoutRecipients, arg.RuleID, arg.OrgID)
 	if err != nil {

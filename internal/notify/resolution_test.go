@@ -230,6 +230,50 @@ func TestFanoutResolution_EveryBoundChannelGetsOneDelivery(t *testing.T) {
 	}
 }
 
+// TestFanoutResolution_SkipsOtherOrgChannel sends a resolution for a rule bound to a
+// channel of its own org and to a channel of another org. The bind handler refuses a
+// channel of another org, and the schema does not, since the binding's foreign key names
+// the channel by ID alone, so the test writes that binding row with the superuser pool.
+// The channel list is read with row-level security bypassed, so only the query's org
+// condition keeps the other org's channel out: only the rule's org's channel gets a
+// resolution delivery.
+func TestFanoutResolution_SkipsOtherOrgChannel(t *testing.T) {
+	t.Parallel()
+	s := testutil.NewTestDB(t)
+	ctx := context.Background()
+	org := s.MustCreateOrg(t, ctx, "ResolutionOtherOrgChanA")
+	other := s.MustCreateOrg(t, ctx, "ResolutionOtherOrgChanB")
+	rule := mustCreateAlertRule(t, s, ctx, org.ID, "ResolutionOtherOrgChanRule")
+	own, _ := mustCreateNotificationChannel(t, s, ctx, org.ID, "ResolutionOtherOrgChanOwn")
+	foreign, _ := mustCreateNotificationChannel(t, s, ctx, other.ID, "ResolutionOtherOrgChanForeign")
+	if err := s.BindChannelToRule(ctx, rule.ID, own, org.ID); err != nil {
+		t.Fatalf("BindChannelToRule: %v", err)
+	}
+	if _, err := s.DB().ExecContext(ctx,
+		`INSERT INTO alert_rule_channels (rule_id, channel_id, org_id) VALUES ($1, $2, $3)`,
+		rule.ID, foreign, org.ID); err != nil {
+		t.Fatalf("bind rule to the other org's channel: %v", err)
+	}
+	const cveID = "CVE-2025-7013"
+	ingestCVE(t, s, ctx, cveID, "Analyzed", 4.3, false)
+
+	if err := notify.NewDispatcher(s.Store, 300).FanoutResolution(ctx, org.ID, rule.ID, cveID); err != nil {
+		t.Fatalf("FanoutResolution: %v", err)
+	}
+
+	if items := pendingResolutionItems(t, s, ctx, rule.ID, own); len(items) != 1 || items[0].CVEID != cveID {
+		t.Errorf("the rule's org's channel: resolution items %+v, want one for %s", items, cveID)
+	}
+	var n int
+	if err := s.DB().QueryRowContext(ctx,
+		`SELECT count(*) FROM notification_deliveries WHERE channel_id = $1`, foreign).Scan(&n); err != nil {
+		t.Fatalf("count deliveries to the other org's channel: %v", err)
+	}
+	if n != 0 {
+		t.Errorf("the other org's channel has %d deliveries, want none", n)
+	}
+}
+
 // resolutionWorkerConfig delivers once per claim with a short retry backoff.
 var resolutionWorkerConfig = notify.WorkerConfig{
 	ClaimBatchSize:      10,

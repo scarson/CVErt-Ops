@@ -1316,7 +1316,7 @@ Deliveries are rows in `notification_deliveries` with `kind` `alert`, `digest` o
 
 **Alert fan-out recorded on the event (required):** A fire recorded with delivery enabled stores its delivery payload in `alert_events.fanout_payload` (§10.4). Fan-out (`Store.FanOutAlertEvent`) runs in one transaction:
 1. Claim: lock the event row, set `fanout_payload` to null and return the old payload, only if the payload is not null and the org is not suspended. Otherwise write nothing: the fan-out was committed or retired by another call, or the org is suspended and the payload stays for after unsuspend.
-2. List the recipients in one statement: the rule's bound, not-deleted channels, in channel-ID order. A deleted, `draft` or `disabled` rule has none.
+2. List the recipients in one statement: the rule's bound, not-deleted channels of the rule's org, in channel-ID order. A deleted, `draft` or `disabled` rule has none.
 3. Upsert one debounced delivery per recipient with the claimed payload. With no recipient, the claim commits with no delivery and the fire is retired.
 
 If any upsert fails, the transaction rolls back: no channel gets a delivery, and the payload stays on the event for recovery. The evaluator calls the fan-out right after the fire commits (`Dispatcher.Fanout`). A null payload is the record that a fire was fanned out or retired; no delivery row or delivery timestamp is read to decide it (implementation-pitfalls NOTIFY-27, fan-out inferred from delivery timestamps). The claim locks the event row, then the channels' open batch rows in channel-ID order; event writers take the org's feed lock and event rows and never batch rows, and the delivery worker takes batch rows with `SKIP LOCKED` and never event rows, so no wait cycle is possible.

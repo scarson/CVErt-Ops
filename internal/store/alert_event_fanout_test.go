@@ -446,6 +446,31 @@ func TestFanOutAlertEvent_NoBoundChannelRetires(t *testing.T) {
 	})
 }
 
+// TestFanOutAlertEvent_SkipsOtherOrgChannel fans out for a rule bound to a channel of its
+// own org and, with a binding row the API refuses to create, to a channel of another org.
+// The claim runs with row-level security bypassed, so only the recipient query's org
+// condition keeps the other org's channel out: only the rule's org's channel gets a
+// delivery.
+func TestFanOutAlertEvent_SkipsOtherOrgChannel(t *testing.T) {
+	t.Parallel()
+	s := testutil.NewTestDB(t)
+	ctx := context.Background()
+	f := newFanoutFixture(t, ctx, s, "FanOutOtherOrgChan", 1)
+	other := s.MustCreateOrg(t, ctx, "FanOutOtherOrgChanOther")
+	foreign, _ := mustCreateNotificationChannel(t, s, ctx, other.ID, "FanOutOtherOrgChanForeign")
+	mustBindOtherOrgChannel(t, ctx, s, f.orgID, f.ruleID, foreign)
+	const cveID = "CVE-2024-73034"
+	p := fanoutPayloadFor(t, cveID, 0.36)
+	ev := f.fire(t, ctx, s, cveID, "h", p)
+
+	if !f.fanOut(t, ctx, s, ev, false) {
+		t.Fatal("fan-out returned false, want true")
+	}
+	assertAlertBatch(t, s, f.ruleID, f.channels[0], []json.RawMessage{p}, "the rule's org's channel")
+	assertAlertBatch(t, s, f.ruleID, foreign, nil, "the other org's channel")
+	assertOwed(t, s, ev, nil, "event after the fan-out")
+}
+
 // TestFanOutAlertEvent_UpsertFailureRollsBackEveryChannel makes a delivery insert fail
 // when the rule already has an alert delivery, so the claim's second insert fails after
 // its first wrote a row, whatever the order of the channels. The call returns the error,

@@ -86,9 +86,9 @@ func (s *Store) upsertOpenBatch(ctx context.Context, query string, orgID, ruleID
 // suspended and the payload stays for after unsuspend. A suspension committed after the
 // claim does not undo it; the delivery worker holds the deliveries until unsuspend.
 //
-// The recipients are the rule's bound, not-deleted channels, read in one statement with
-// the rule's state. A deleted rule, a draft or disabled rule, or a rule with no such
-// channel has none: the claim commits with no delivery, and the obligation is retired.
+// The recipients are the rule's bound, not-deleted channels of the rule's org, read in
+// one statement with the rule's state. A deleted rule, a draft or disabled rule, or a
+// rule with no such channel has none: the claim commits with no delivery, and the obligation is retired.
 // If any delivery write fails, the transaction rolls back, no channel gets a delivery,
 // and the payload stays on the event for recovery.
 //

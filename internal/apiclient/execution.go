@@ -57,6 +57,17 @@ type Policy struct {
 	Clock Clock
 	// Jitter returns a duration from 0 to max; nil means a uniform random one.
 	Jitter func(max time.Duration) time.Duration
+	// OrgPacer, when set, spaces the sends of operations that are charged to
+	// the org's rate limit bucket (Operation's OrgRateLimited).
+	OrgPacer OrgPacer
+}
+
+// OrgPacer spaces the org-rate-limited sends of one execution.
+type OrgPacer interface {
+	// Delay returns how long to wait, from now, before the next send.
+	Delay(now time.Time) time.Duration
+	// Sent records a send handed to the transport at now.
+	Sent(now time.Time)
 }
 
 // MCPPolicy is the MCP server's policy: a 429 is returned at once with its
@@ -132,6 +143,32 @@ func (e *Execution) clock() Clock {
 		return e.policy.Clock
 	}
 	return realClock{}
+}
+
+// pacer returns the policy's org pacer when op is charged to the org's rate
+// limit bucket, and nil otherwise.
+func (e *Execution) pacer(op Operation) OrgPacer {
+	if e.policy.OrgPacer == nil || !op.OrgRateLimited() {
+		return nil
+	}
+	return e.policy.OrgPacer
+}
+
+// pace waits the delay the org pacer asks for before a send of op. The wait
+// comes before the attempt's timeout starts, spends none of the retry budget,
+// and ends when the context does; the context is checked again after it, so a
+// cancellation that a finished wait did not report stops the attempt.
+func (e *Execution) pace(op Operation) error {
+	pacer := e.pacer(op)
+	if pacer == nil {
+		return nil
+	}
+	if delay := pacer.Delay(e.clock().Now()); delay > 0 {
+		if err := e.clock().Sleep(e.ctx, delay); err != nil {
+			return err
+		}
+	}
+	return e.ctx.Err()
 }
 
 func (e *Execution) jitter(maxJitter time.Duration) time.Duration {

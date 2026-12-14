@@ -603,12 +603,18 @@ func TestCheckRunCountsSends(t *testing.T) {
 		{"split, no retry", candidateLimitAbove(1), 3, false},
 	}
 	for _, tc := range cases {
-		run, err := runCheck(t, tc.s, apiclient.CLIPolicy(time.Minute), gen.CheckRequest{Items: purlItems(2)})
+		pacer := &recordingPacer{}
+		p := apiclient.CLIPolicy(time.Minute)
+		p.OrgPacer = pacer
+		run, err := runCheck(t, tc.s, p, gen.CheckRequest{Items: purlItems(2)})
 		if err != nil {
 			t.Fatalf("%s: %v", tc.name, err)
 		}
 		if run.Requests != tc.requests || run.Retried != tc.retried {
 			t.Errorf("%s: Requests %d Retried %v, want %d %v", tc.name, run.Requests, run.Retried, tc.requests, tc.retried)
+		}
+		if _, sends := pacer.recorded(); len(sends) != len(tc.s.sizes()) {
+			t.Errorf("%s: the pacer recorded %d sends, the transport got %d", tc.name, len(sends), len(tc.s.sizes()))
 		}
 	}
 
@@ -617,6 +623,8 @@ func TestCheckRunCountsSends(t *testing.T) {
 		return problemResponse(r, 503, apiclient.ProblemTypeCheckBusy, "1"), nil
 	}}
 	p := testPolicy(apiclient.CLIPolicy(time.Minute), newFakeClock())
+	pacer := &recordingPacer{}
+	p.OrgPacer = pacer
 	attempts := 0
 	p.BeforeAttempt = func(context.Context, apiclient.Operation) (func(), error) {
 		attempts++
@@ -633,6 +641,9 @@ func TestCheckRunCountsSends(t *testing.T) {
 	}
 	if run.Requests != 1 || run.Retried || len(run.Unanswered) != 2 || !run.Unanswered[0].Sent {
 		t.Fatalf("run = Requests %d Retried %v unanswered %+v; want 1 send, no retry, both items sent", run.Requests, run.Retried, run.Unanswered)
+	}
+	if _, sends := pacer.recorded(); len(sends) != 1 || len(s.sizes()) != 1 {
+		t.Errorf("the pacer recorded %d sends, the transport got %d; want 1 each: the refused attempt is not a send", len(sends), len(s.sizes()))
 	}
 }
 

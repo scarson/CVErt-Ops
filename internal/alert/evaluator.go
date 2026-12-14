@@ -63,10 +63,13 @@ type matchedCVE struct {
 	Payload json.RawMessage
 }
 
-// Dispatcher triggers notification delivery for a newly created alert event and for a
-// CVE that stopped matching a rule. A nil dispatcher disables delivery (tests, startup).
+// Dispatcher triggers notification delivery for a newly fired alert event and for a
+// CVE that stopped matching a rule. Fanout enqueues the payload stored on the event when
+// it fired; FanoutResolution builds its payload from the CVE's current row. A nil
+// dispatcher disables delivery (tests, startup): a fired event then keeps its payload
+// for orphan recovery.
 type Dispatcher interface {
-	Fanout(ctx context.Context, orgID, ruleID uuid.UUID, cveID string) error
+	Fanout(ctx context.Context, orgID, eventID uuid.UUID) error
 	FanoutResolution(ctx context.Context, orgID, ruleID uuid.UUID, cveID string) error
 }
 
@@ -694,9 +697,10 @@ func (e *Evaluator) recordMatches(ctx context.Context, ruleID, orgID uuid.UUID, 
 			return fmt.Errorf("record alert event %s: %w", m.CVEID, err)
 		}
 		if e.dispatcher != nil && eventID != uuid.Nil && !suppressed {
-			if fErr := e.dispatcher.Fanout(ctx, orgID, ruleID, m.CVEID); fErr != nil {
-				e.log.Error("fanout notification", "rule_id", ruleID, "cve_id", m.CVEID, "err", fErr)
-				// Do not return: alert_event is committed; log and continue.
+			if fErr := e.dispatcher.Fanout(ctx, orgID, eventID); fErr != nil {
+				e.log.Error("fanout notification", "rule_id", ruleID, "cve_id", m.CVEID, "event_id", eventID, "err", fErr)
+				// Do not return: alert_event is committed and keeps its payload for
+				// recovery; log and continue.
 			}
 		}
 	}

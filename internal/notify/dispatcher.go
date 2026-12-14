@@ -1,5 +1,5 @@
 // ABOUTME: Dispatcher fans out alert events to notification delivery rows via debounced upsert.
-// ABOUTME: Fanout and FanoutResolution build a CVE snapshot and upsert a delivery for each bound channel.
+// ABOUTME: Alert fan-out sends the event's stored payload; only resolution builds a CVE snapshot.
 package notify
 
 import (
@@ -49,19 +49,32 @@ func NewDispatcher(st *store.Store, debounceSeconds int) *Dispatcher {
 	return &Dispatcher{st: st, debounceSeconds: debounceSeconds}
 }
 
-// Fanout creates or appends to pending delivery rows for all channels bound to ruleID.
-// It fetches a CVE snapshot and calls UpsertDelivery for each active channel.
-// Per-channel upsert errors are logged and do not abort remaining channels — Fanout
-// returns nil even when all upserts fail; the caller's job is to fire and forget.
-// Returns an error only if ListActiveChannelsForFanout fails or JSON marshaling fails.
-func (d *Dispatcher) Fanout(ctx context.Context, orgID, ruleID uuid.UUID, cveID string) error {
-	return d.fanout(ctx, orgID, ruleID, cveID, d.st.UpsertDelivery, func(snap cveSnapshot, _ string) any {
-		return snap
-	})
+// Fanout enqueues the alert event's stored fan-out payload, the snapshot recorded when it
+// fired, to every channel bound to the event's rule. The evaluator calls it right after
+// the fire commits. It claims the payload and writes one debounced delivery per channel
+// in one transaction (store.FanOutAlertEvent). It writes nothing when the payload was
+// already claimed or retired, or the org is suspended, which leaves the payload for
+// after unsuspend. It does not require the event to be open, so a resolve committed
+// between the fire and this call does not stop the fire's alert. If any channel's write
+// fails, no channel gets a delivery, the payload stays on the event for recovery, and
+// Fanout returns the error.
+func (d *Dispatcher) Fanout(ctx context.Context, orgID, eventID uuid.UUID) error {
+	_, err := d.st.FanOutAlertEvent(ctx, orgID, eventID, false, d.debounceSeconds)
+	return err
+}
+
+// RecoverFanout is Fanout for orphan recovery: its claim also requires the event to be
+// open, so an event that resolved after the recovery scan read it is not sent.
+func (d *Dispatcher) RecoverFanout(ctx context.Context, orgID, eventID uuid.UUID) error {
+	_, err := d.st.FanOutAlertEvent(ctx, orgID, eventID, true, d.debounceSeconds)
+	return err
 }
 
 // FanoutResolution creates or appends to pending resolution deliveries for all channels
-// bound to ruleID, each saying why the CVE stopped matching. Error behavior matches Fanout.
+// bound to ruleID, each saying why the CVE stopped matching. Its payload is built from
+// the CVE's current row. Each channel's upsert runs in its own transaction: a failure is
+// logged and does not stop the other channels, and FanoutResolution still returns nil.
+// It returns an error only if listing the channels or marshaling the payload fails.
 func (d *Dispatcher) FanoutResolution(ctx context.Context, orgID, ruleID uuid.UUID, cveID string) error {
 	return d.fanout(ctx, orgID, ruleID, cveID, d.st.UpsertResolutionDelivery, func(snap cveSnapshot, status string) any {
 		return resolutionSnapshot{cveSnapshot: snap, Reason: resolutionReason(status)}

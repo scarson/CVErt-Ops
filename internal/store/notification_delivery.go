@@ -352,21 +352,44 @@ func (s *Store) ResetStuckDeliveries(ctx context.Context, stuckThreshold time.Du
 	return nil
 }
 
-// OrphanedAlertEvents returns alert events that fired but have no corresponding delivery row,
-// up to limit results. Used by the recovery scanner to re-enqueue missing deliveries. A
-// delivery that failed or was cancelled counts as a corresponding row: its event's
-// fan-out ran, and the delivery is re-sent only by replay or admin retry.
-func (s *Store) OrphanedAlertEvents(ctx context.Context, limit int) ([]generated.OrphanedAlertEventsRow, error) {
+// OrphanedAlertEvents returns up to limit orphans for the recovery scanner to fan out:
+// open events whose fan-out payload is still owed, that fired before bound, read in
+// (last_fired_at, id) order after the cursor (cursorTime, cursorID). Suspended orgs'
+// events are left out until the org is unsuspended. Pass the zero time and uuid.Nil to
+// start before every row. Deliveries do not decide orphan status: a fan-out claims the
+// payload in the transaction that writes its deliveries.
+func (s *Store) OrphanedAlertEvents(ctx context.Context, cursorTime time.Time, cursorID uuid.UUID, bound time.Time, limit int) ([]generated.OrphanedAlertEventsRow, error) {
 	var result []generated.OrphanedAlertEventsRow
 	err := s.withBypassTx(ctx, func(q *generated.Queries) error {
 		var err error
-		result, err = q.OrphanedAlertEvents(ctx, int32(limit)) //nolint:gosec // G115: limit validated by caller
+		result, err = q.OrphanedAlertEvents(ctx, generated.OrphanedAlertEventsParams{
+			Bound:      bound,
+			CursorTime: cursorTime,
+			CursorID:   cursorID,
+			RowLimit:   int32(limit), //nolint:gosec // G115: limit validated by caller
+		})
 		return err
 	})
 	if err != nil {
 		return nil, fmt.Errorf("orphaned alert events: %w", err)
 	}
 	return result, nil
+}
+
+// AlertRecoveryBound returns the newest fire time orphan recovery reads: the database's
+// now() minus five minutes. An event that fired more recently may still have its own
+// fan-out running.
+func (s *Store) AlertRecoveryBound(ctx context.Context) (time.Time, error) {
+	var bound time.Time
+	err := s.withBypassTx(ctx, func(q *generated.Queries) error {
+		var err error
+		bound, err = q.AlertRecoveryBound(ctx)
+		return err
+	})
+	if err != nil {
+		return time.Time{}, fmt.Errorf("alert recovery bound: %w", err)
+	}
+	return bound, nil
 }
 
 // ListDeliveries returns delivery rows for an org, optionally filtered by rule, channel,

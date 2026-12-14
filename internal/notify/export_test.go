@@ -1,5 +1,5 @@
 // ABOUTME: Test-only hooks into Worker internals for the notify_test package.
-// ABOUTME: They replace the Slack pacer, take, record or hook its slots, swap the logger, run one claim tick, fail a progress write or claim renewal, hook a renewal and shorten chunk requests.
+// ABOUTME: They replace the Slack pacer, take, record or hook its slots, swap the logger, run one claim tick, fail a progress write or claim renewal, hook a renewal, shorten chunk requests and replace recovery's page size, bound and page source.
 package notify
 
 import (
@@ -12,7 +12,10 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/scarson/cvert-ops/internal/store"
+	generated "github.com/scarson/cvert-ops/internal/store/generated"
 )
 
 // PacerClock is the clock a Slack pacer reads and waits on.
@@ -94,6 +97,23 @@ func AfterClaimRenewal(w *Worker, renewal int, fn func()) {
 // after its claim renewal began, in place of the webhook client timeout.
 func SetChunkRequestTimeout(w *Worker, timeout time.Duration) {
 	w.chunkTimeout = timeout
+}
+
+// SetRecoveryPageSize makes each recovery pass of w read at most size orphaned events.
+func SetRecoveryPageSize(w *Worker, size int) {
+	w.recoveryPageSize = size
+}
+
+// SetRecoveryBound makes w's recovery passes read their bound from bound in place of the
+// store's AlertRecoveryBound.
+func SetRecoveryBound(w *Worker, bound func(ctx context.Context) (time.Time, error)) {
+	w.recoveryBound = bound
+}
+
+// SetOrphanPage makes w's recovery passes read orphaned events from page in place of the
+// store's OrphanedAlertEvents.
+func SetOrphanPage(w *Worker, page func(ctx context.Context, cursorTime time.Time, cursorID uuid.UUID, bound time.Time, limit int) ([]generated.OrphanedAlertEventsRow, error)) {
+	w.orphanPage = page
 }
 
 // WebhookClientTimeout bounds one webhook request.

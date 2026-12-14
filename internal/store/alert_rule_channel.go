@@ -66,9 +66,10 @@ func (s *Store) ListChannelsForRule(ctx context.Context, ruleID, orgID uuid.UUID
 	return result, nil
 }
 
-// ListActiveChannelsForFanout returns channel config and signing secrets for all non-deleted
-// channels bound to a rule. Uses bypass RLS — must only be called from the evaluator worker,
-// never from API handlers.
+// ListActiveChannelsForFanout returns the ID, type and config, without signing secrets, of
+// all non-deleted channels bound to a rule. Resolution fan-out (Dispatcher.FanoutResolution)
+// uses it; alert fan-out lists its recipients inside FanOutAlertEvent. Uses bypass RLS —
+// must only be called from the evaluator worker, never from API handlers.
 func (s *Store) ListActiveChannelsForFanout(ctx context.Context, ruleID, orgID uuid.UUID) ([]generated.ListActiveChannelsForFanoutRow, error) {
 	var result []generated.ListActiveChannelsForFanoutRow
 	err := s.withBypassTx(ctx, func(q *generated.Queries) error {

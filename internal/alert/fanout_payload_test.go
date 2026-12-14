@@ -16,7 +16,6 @@ import (
 	"github.com/scarson/cvert-ops/internal/alert"
 	"github.com/scarson/cvert-ops/internal/feed"
 	"github.com/scarson/cvert-ops/internal/merge"
-	"github.com/scarson/cvert-ops/internal/notify"
 	"github.com/scarson/cvert-ops/internal/store"
 	"github.com/scarson/cvert-ops/internal/testutil"
 )
@@ -132,7 +131,9 @@ func TestEvaluate_EventStoresCandidateSnapshot(t *testing.T) {
 	}}
 	log := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelError}))
 	ev := alert.New(tdb.DB(), rules, alert.NewRuleCache(), log, 0)
-	ev.SetDispatcher(notify.NewDispatcher(tdb.Store, 300))
+	// A recording dispatcher: the real one would claim the payload this test reads.
+	disp := newMockDispatcher(t, tdb)
+	ev.SetDispatcher(disp)
 	if err := ev.EvaluateBatch(ctx); err != nil {
 		t.Fatalf("EvaluateBatch: %v", err)
 	}
@@ -142,6 +143,9 @@ func TestEvaluate_EventStoresCandidateSnapshot(t *testing.T) {
 		t.Fatalf("the CVE's snapshot did not change after the candidate read: %s", changed)
 	}
 	assertStoredPayload(t, ctx, tdb, rule.ID, cveID, matched)
+	if n := disp.fanoutsFor(rule.ID, cveID); n != 1 {
+		t.Errorf("fan-outs of %s = %d, want 1", cveID, n)
+	}
 }
 
 // TestEvaluate_NilDispatcherStillStoresPayload evaluates with no dispatcher: the fire's

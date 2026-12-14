@@ -354,8 +354,9 @@ func (s *Store) UpdateAlertRuleRun(ctx context.Context, id uuid.UUID, status str
 //
 // suppressed is the org's suspension as this call read it. It matters only when the ID
 // is not uuid.Nil: an inserted or reopened event stores it as suppress_delivery,
-// replacing the stored value on a reopen, since delivery recovery reads it and the latest
-// fire decides whether to notify. The caller fans out only an ID returned with suppressed
+// replacing the stored value on a reopen, since the latest fire decides whether to
+// notify; a suppressed fire stores no payload, so delivery recovery, which reads the
+// payload, does not send it. The caller fans out only an ID returned with suppressed
 // false.
 //
 // payload is the fire's delivery payload. An inserted or reopened event with delivery

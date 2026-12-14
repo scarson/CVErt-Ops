@@ -1,13 +1,24 @@
-// ABOUTME: Integration tests for Dispatcher.Fanout — CVE snapshot delivery row creation and debounce.
+// ABOUTME: Integration tests for Dispatcher.Fanout — delivery of an event's stored payload, retirement and debounce.
 // ABOUTME: Uses testutil.NewTestDB; each test runs against a real Postgres testcontainer.
 package notify_test
 
 import (
+	"bytes"
+	"compress/gzip"
 	"context"
 	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
+	"github.com/stretchr/testify/assert"
+
+	"github.com/scarson/cvert-ops/internal/feed"
+	"github.com/scarson/cvert-ops/internal/feed/epss"
+	"github.com/scarson/cvert-ops/internal/merge"
 	"github.com/scarson/cvert-ops/internal/notify"
 	"github.com/scarson/cvert-ops/internal/testutil"
 )
@@ -25,17 +36,52 @@ func countPendingDeliveries(t *testing.T, s *testutil.TestDB, ctx context.Contex
 	return count
 }
 
-func TestFanout_NoChannels_NoOp(t *testing.T) {
+// applyEPSSScore gives the CVE an EPSS score through the EPSS adapter, served a one-row
+// feed by an httptest server.
+func applyEPSSScore(t *testing.T, s *testutil.TestDB, ctx context.Context, cveID string, score float64) {
+	t.Helper()
+	var csv bytes.Buffer
+	gz := gzip.NewWriter(&csv)
+	fmt.Fprintf(gz, "#model_version:v2025.03.14,score_date:%s\ncve,epss,percentile\n%s,%f,0.5\n",
+		time.Now().UTC().Format(time.RFC3339), cveID, score)
+	if err := gz.Close(); err != nil {
+		t.Fatalf("gzip EPSS fixture: %v", err)
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write(csv.Bytes())
+	}))
+	defer srv.Close()
+	client := &http.Client{
+		Transport: testutil.NewURLRewriteTransport("https://epss.empiricalsecurity.com", srv.URL, http.DefaultTransport),
+	}
+	if _, err := epss.New(client).Apply(ctx, s.DB(), nil); err != nil {
+		t.Fatalf("EPSS Apply: %v", err)
+	}
+	row, err := s.GetCVESnapshot(ctx, cveID)
+	if err != nil || row == nil {
+		t.Fatalf("GetCVESnapshot(%s) = %v, %v", cveID, row, err)
+	}
+	if !row.EpssScore.Valid || row.EpssScore.Float64 != score {
+		t.Fatalf("epss_score of %s = %+v, want %v", cveID, row.EpssScore, score)
+	}
+}
+
+// TestFanout_NoChannels_RetiresPayload fans out an event of an active rule with no bound
+// channel: the claim retires the payload and writes no delivery.
+func TestFanout_NoChannels_RetiresPayload(t *testing.T) {
 	t.Parallel()
 	s := testutil.NewTestDB(t)
 	ctx := context.Background()
 
 	org := s.MustCreateOrg(t, ctx, "FanoutNoChOrg")
-	rule := mustCreateAlertRule(t, s, ctx, org.ID, "FanoutNoChRule")
+	rule := mustCreateActiveBoundRule(t, s, ctx, org.ID, "FanoutNoChRule")
+	const cveID = "CVE-2025-0001"
+	ingestCVE(t, s, ctx, cveID, "Analyzed", 9.8, false)
+	eventID, _ := mustRecordFire(t, s, ctx, org.ID, rule.ID, cveID)
 
 	// No channels bound to this rule — Fanout must return nil and create 0 delivery rows.
 	d := notify.NewDispatcher(s.Store, 0)
-	err := d.Fanout(ctx, org.ID, rule.ID, "CVE-2025-0001")
+	err := d.Fanout(ctx, org.ID, eventID)
 	if err != nil {
 		t.Fatalf("Fanout with no channels: got error %v, want nil", err)
 	}
@@ -51,6 +97,9 @@ func TestFanout_NoChannels_NoOp(t *testing.T) {
 	if count != 0 {
 		t.Errorf("delivery rows = %d, want 0 (no channels bound)", count)
 	}
+	if p := storedFanoutPayload(t, s, ctx, eventID); p != nil {
+		t.Errorf("fanout_payload = %s, want null (retired: no recipient)", p)
+	}
 }
 
 func TestFanout_SingleChannel_CreatesDeliveryRow(t *testing.T) {
@@ -59,15 +108,14 @@ func TestFanout_SingleChannel_CreatesDeliveryRow(t *testing.T) {
 	ctx := context.Background()
 
 	org := s.MustCreateOrg(t, ctx, "FanoutSingleOrg")
-	rule := mustCreateAlertRule(t, s, ctx, org.ID, "FanoutSingleRule")
 	chanID, _ := mustCreateNotificationChannel(t, s, ctx, org.ID, "FanoutSingleChan")
-
-	if err := s.BindChannelToRule(ctx, rule.ID, chanID, org.ID); err != nil {
-		t.Fatalf("BindChannelToRule: %v", err)
-	}
+	rule := mustCreateActiveBoundRule(t, s, ctx, org.ID, "FanoutSingleRule", chanID)
+	const cveID = "CVE-2025-0002"
+	ingestCVE(t, s, ctx, cveID, "Analyzed", 9.8, false)
+	eventID, payload := mustRecordFire(t, s, ctx, org.ID, rule.ID, cveID)
 
 	d := notify.NewDispatcher(s.Store, 0)
-	err := d.Fanout(ctx, org.ID, rule.ID, "CVE-2025-0002")
+	err := d.Fanout(ctx, org.ID, eventID)
 	if err != nil {
 		t.Fatalf("Fanout: %v", err)
 	}
@@ -77,28 +125,17 @@ func TestFanout_SingleChannel_CreatesDeliveryRow(t *testing.T) {
 		t.Errorf("pending delivery rows = %d, want 1", count)
 	}
 
-	// Verify the payload contains the cve_id.
-	var raw []byte
-	row := s.DB().QueryRowContext(ctx,
-		`SELECT payload FROM notification_deliveries WHERE rule_id=$1 AND channel_id=$2 AND status='pending'`,
-		rule.ID, chanID)
-	if err := row.Scan(&raw); err != nil {
-		t.Fatalf("scan payload: %v", err)
-	}
-	var items []json.RawMessage
-	if err := json.Unmarshal(raw, &items); err != nil {
-		t.Fatalf("unmarshal payload: %v", err)
-	}
-	if len(items) != 1 {
-		t.Fatalf("payload items = %d, want 1", len(items))
-	}
-
+	// The batch holds exactly the event's payload, which names the CVE.
+	assertBatchEntries(t, s, ctx, rule.ID, chanID, payload)
 	var snap map[string]interface{}
-	if err := json.Unmarshal(items[0], &snap); err != nil {
+	if err := json.Unmarshal(alertBatchEntries(t, s, ctx, rule.ID, chanID)[0], &snap); err != nil {
 		t.Fatalf("unmarshal snapshot: %v", err)
 	}
-	if snap["cve_id"] != "CVE-2025-0002" {
-		t.Errorf("snapshot cve_id = %v, want CVE-2025-0002", snap["cve_id"])
+	if snap["cve_id"] != cveID {
+		t.Errorf("snapshot cve_id = %v, want %s", snap["cve_id"], cveID)
+	}
+	if p := storedFanoutPayload(t, s, ctx, eventID); p != nil {
+		t.Errorf("fanout_payload = %s after the fan-out, want null (claimed)", p)
 	}
 }
 
@@ -108,18 +145,19 @@ func TestFanout_Debounce_AppendsToExistingRow(t *testing.T) {
 	ctx := context.Background()
 
 	org := s.MustCreateOrg(t, ctx, "FanoutDebounceOrg")
-	rule := mustCreateAlertRule(t, s, ctx, org.ID, "FanoutDebounceRule")
 	chanID, _ := mustCreateNotificationChannel(t, s, ctx, org.ID, "FanoutDebounceChan")
-
-	if err := s.BindChannelToRule(ctx, rule.ID, chanID, org.ID); err != nil {
-		t.Fatalf("BindChannelToRule: %v", err)
-	}
+	rule := mustCreateActiveBoundRule(t, s, ctx, org.ID, "FanoutDebounceRule", chanID)
+	const firstCVE, secondCVE = "CVE-2025-0010", "CVE-2025-0011"
+	ingestCVE(t, s, ctx, firstCVE, "Analyzed", 9.8, false)
+	ingestCVE(t, s, ctx, secondCVE, "Analyzed", 7.5, false)
+	firstEvent, firstPayload := mustRecordFire(t, s, ctx, org.ID, rule.ID, firstCVE)
+	secondEvent, secondPayload := mustRecordFire(t, s, ctx, org.ID, rule.ID, secondCVE)
 
 	// Use a non-zero debounce so the row stays pending after both calls.
 	d := notify.NewDispatcher(s.Store, 5)
 
 	// First Fanout: creates a new pending row.
-	if err := d.Fanout(ctx, org.ID, rule.ID, "CVE-2025-0010"); err != nil {
+	if err := d.Fanout(ctx, org.ID, firstEvent); err != nil {
 		t.Fatalf("Fanout (first): %v", err)
 	}
 
@@ -129,7 +167,7 @@ func TestFanout_Debounce_AppendsToExistingRow(t *testing.T) {
 	}
 
 	// Second Fanout for the same rule+channel: must debounce (append to existing row).
-	if err := d.Fanout(ctx, org.ID, rule.ID, "CVE-2025-0011"); err != nil {
+	if err := d.Fanout(ctx, org.ID, secondEvent); err != nil {
 		t.Fatalf("Fanout (second): %v", err)
 	}
 
@@ -139,23 +177,30 @@ func TestFanout_Debounce_AppendsToExistingRow(t *testing.T) {
 		t.Errorf("after second Fanout: pending rows = %d, want 1 (debounce)", count)
 	}
 
-	// Payload must contain two snapshots.
-	var raw []byte
-	row := s.DB().QueryRowContext(ctx,
-		`SELECT payload FROM notification_deliveries WHERE rule_id=$1 AND channel_id=$2 AND status='pending'`,
-		rule.ID, chanID)
-	if err := row.Scan(&raw); err != nil {
-		t.Fatalf("scan payload: %v", err)
+	// The batch holds both events' payloads, one per Fanout call, in call order.
+	assertBatchEntries(t, s, ctx, rule.ID, chanID, firstPayload, secondPayload)
+
+	// The append restarted the debounce window: one upsert statement sets send_after to its
+	// transaction's now() plus the 5s debounce and updated_at to the same now().
+	var deliveryID uuid.UUID
+	var windowIsDebounce bool
+	if err := s.DB().QueryRowContext(ctx,
+		`SELECT id, send_after - updated_at = interval '5 seconds' FROM notification_deliveries
+		 WHERE rule_id=$1 AND channel_id=$2 AND status='pending'`,
+		rule.ID, chanID).Scan(&deliveryID, &windowIsDebounce); err != nil {
+		t.Fatalf("read debounce window: %v", err)
 	}
-	var items []json.RawMessage
-	if err := json.Unmarshal(raw, &items); err != nil {
-		t.Fatalf("unmarshal payload: %v", err)
-	}
-	if len(items) != 2 {
-		t.Errorf("payload items = %d, want 2 (one per Fanout call)", len(items))
+	if !windowIsDebounce {
+		t.Errorf("send_after - updated_at is not the 5s debounce window")
 	}
 
-	// send_after is in the future (5s debounce) — verify the row is NOT yet claimable.
+	// A batch whose window is still open is not claimable. The window is fixed far in the
+	// future, so the check does not depend on how long the test takes.
+	farFuture := time.Date(2100, time.January, 1, 0, 0, 0, 0, time.UTC)
+	if _, err := s.DB().ExecContext(ctx,
+		`UPDATE notification_deliveries SET send_after = $1 WHERE id = $2`, farFuture, deliveryID); err != nil {
+		t.Fatalf("set send_after: %v", err)
+	}
 	claimed, err := s.ClaimPendingDeliveries(ctx, 10)
 	if err != nil {
 		t.Fatalf("ClaimPendingDeliveries: %v", err)
@@ -167,9 +212,8 @@ func TestFanout_Debounce_AppendsToExistingRow(t *testing.T) {
 			claimedForRule++
 		}
 	}
-	// With debounceSeconds=5, send_after = now+5s, so the row must not be claimable yet.
 	if claimedForRule != 0 {
-		t.Errorf("debounced row should not be claimable immediately, claimed %d", claimedForRule)
+		t.Errorf("debounced row with an open window should not be claimable, claimed %d", claimedForRule)
 	}
 }
 
@@ -179,19 +223,15 @@ func TestFanout_MultiChannel(t *testing.T) {
 	ctx := context.Background()
 
 	org := s.MustCreateOrg(t, ctx, "FanoutMultiOrg")
-	rule := mustCreateAlertRule(t, s, ctx, org.ID, "FanoutMultiRule")
 	chan1, _ := mustCreateNotificationChannel(t, s, ctx, org.ID, "FanoutMultiCh1")
 	chan2, _ := mustCreateNotificationChannel(t, s, ctx, org.ID, "FanoutMultiCh2")
-
-	if err := s.BindChannelToRule(ctx, rule.ID, chan1, org.ID); err != nil {
-		t.Fatalf("BindChannelToRule(ch1): %v", err)
-	}
-	if err := s.BindChannelToRule(ctx, rule.ID, chan2, org.ID); err != nil {
-		t.Fatalf("BindChannelToRule(ch2): %v", err)
-	}
+	rule := mustCreateActiveBoundRule(t, s, ctx, org.ID, "FanoutMultiRule", chan1, chan2)
+	const cveID = "CVE-2025-MC01"
+	ingestCVE(t, s, ctx, cveID, "Analyzed", 9.8, false)
+	eventID, payload := mustRecordFire(t, s, ctx, org.ID, rule.ID, cveID)
 
 	d := notify.NewDispatcher(s.Store, 0)
-	if err := d.Fanout(ctx, org.ID, rule.ID, "CVE-2025-MC01"); err != nil {
+	if err := d.Fanout(ctx, org.ID, eventID); err != nil {
 		t.Fatalf("Fanout: %v", err)
 	}
 
@@ -204,83 +244,80 @@ func TestFanout_MultiChannel(t *testing.T) {
 	if c2 != 1 {
 		t.Errorf("channel 2 pending deliveries = %d, want 1", c2)
 	}
+	// Each channel's batch holds exactly the event's payload.
+	assertBatchEntries(t, s, ctx, rule.ID, chan1, payload)
+	assertBatchEntries(t, s, ctx, rule.ID, chan2, payload)
 }
 
-func TestFanout_BuildSnapshot_FullCVEData(t *testing.T) {
+// TestFanout_SendsStoredPayload changes the CVE after the fire is recorded and before
+// its fan-out: the delivery carries the payload stored at the fire, verbatim, not the
+// CVE's current row.
+func TestFanout_SendsStoredPayload(t *testing.T) {
 	t.Parallel()
 	s := testutil.NewTestDB(t)
 	ctx := context.Background()
 
 	org := s.MustCreateOrg(t, ctx, "FanoutSnapOrg")
-	rule := mustCreateAlertRule(t, s, ctx, org.ID, "FanoutSnapRule")
 	chanID, _ := mustCreateNotificationChannel(t, s, ctx, org.ID, "FanoutSnapChan")
+	rule := mustCreateActiveBoundRule(t, s, ctx, org.ID, "FanoutSnapRule", chanID)
 
-	if err := s.BindChannelToRule(ctx, rule.ID, chanID, org.ID); err != nil {
-		t.Fatalf("BindChannelToRule: %v", err)
+	// A CVE with every snapshot field populated: the merge pipeline writes all but the
+	// EPSS score, which the EPSS adapter writes.
+	const cveID = "CVE-2025-90001"
+	severity, description := "critical", "A critical vulnerability in example software"
+	cvssV3, cvssV4, yes := 9.8, 8.5, true
+	if err := merge.Ingest(ctx, s.Store, feed.CanonicalPatch{
+		CVEID:              cveID,
+		Status:             "Analyzed",
+		Severity:           &severity,
+		DescriptionPrimary: &description,
+		CVSSv3Score:        &cvssV3,
+		CVSSv4Score:        &cvssV4,
+		ExploitAvailable:   &yes,
+		InCISAKEV:          &yes,
+	}, "nvd"); err != nil {
+		t.Fatalf("merge.Ingest(%s): %v", cveID, err)
 	}
+	const epssScore = 0.97
+	applyEPSSScore(t, s, ctx, cveID, epssScore)
+	eventID, stored := mustRecordFire(t, s, ctx, org.ID, rule.ID, cveID)
 
-	// Insert a CVE with all nullable fields populated.
-	cveID := "CVE-2025-SNAP01"
-	_, err := s.DB().ExecContext(ctx, `
-		INSERT INTO cves (cve_id, status, severity, description_primary, cvss_v3_score, cvss_v4_score, epss_score, exploit_available, in_cisa_kev, material_hash)
-		VALUES ($1, 'published', 'critical', 'A critical vulnerability in example software', 9.8, 8.5, 0.97, true, true, $2)
-		ON CONFLICT (cve_id) DO UPDATE SET
-			severity = EXCLUDED.severity,
-			description_primary = EXCLUDED.description_primary,
-			cvss_v3_score = EXCLUDED.cvss_v3_score,
-			cvss_v4_score = EXCLUDED.cvss_v4_score,
-			epss_score = EXCLUDED.epss_score,
-			exploit_available = EXCLUDED.exploit_available,
-			in_cisa_kev = EXCLUDED.in_cisa_kev`,
-		cveID, uuid.New().String())
-	if err != nil {
-		t.Fatalf("insert CVE: %v", err)
+	// The CVE changes after the fire: a new status and CVSS v3 score.
+	ingestCVE(t, s, ctx, cveID, "Modified", 4.3, false)
+	if changed, err := s.GetCVESnapshot(ctx, cveID); err != nil || changed == nil || changed.CvssV3Score.Float64 != 4.3 {
+		t.Fatalf("GetCVESnapshot(%s) after the change = %+v, %v; want cvss_v3_score 4.3", cveID, changed, err)
 	}
 
 	d := notify.NewDispatcher(s.Store, 0)
-	if err := d.Fanout(ctx, org.ID, rule.ID, cveID); err != nil {
+	if err := d.Fanout(ctx, org.ID, eventID); err != nil {
 		t.Fatalf("Fanout: %v", err)
 	}
 
-	// Extract and validate the full snapshot payload.
-	var raw []byte
-	row := s.DB().QueryRowContext(ctx,
-		`SELECT payload FROM notification_deliveries WHERE rule_id=$1 AND channel_id=$2 AND status='pending'`,
-		rule.ID, chanID)
-	if err := row.Scan(&raw); err != nil {
-		t.Fatalf("scan payload: %v", err)
-	}
-
-	var items []json.RawMessage
-	if err := json.Unmarshal(raw, &items); err != nil {
-		t.Fatalf("unmarshal payload array: %v", err)
-	}
-	if len(items) != 1 {
-		t.Fatalf("payload items = %d, want 1", len(items))
-	}
-
+	// The delivery is the stored payload, verbatim.
+	assertBatchEntries(t, s, ctx, rule.ID, chanID, stored)
+	entries := alertBatchEntries(t, s, ctx, rule.ID, chanID)
 	var snap map[string]interface{}
-	if err := json.Unmarshal(items[0], &snap); err != nil {
+	if err := json.Unmarshal(entries[0], &snap); err != nil {
 		t.Fatalf("unmarshal snapshot: %v", err)
 	}
-
+	// Each field is the fire-time value.
 	if snap["cve_id"] != cveID {
 		t.Errorf("cve_id = %v, want %s", snap["cve_id"], cveID)
 	}
-	if snap["severity"] != "critical" {
-		t.Errorf("severity = %v, want critical", snap["severity"])
+	if snap["severity"] != severity {
+		t.Errorf("severity = %v, want %s", snap["severity"], severity)
 	}
-	if snap["description_primary"] != "A critical vulnerability in example software" {
+	if snap["description_primary"] != description {
 		t.Errorf("description = %v", snap["description_primary"])
 	}
-	if v, ok := snap["cvss_v3_score"].(float64); !ok || v != 9.8 {
-		t.Errorf("cvss_v3_score = %v, want 9.8", snap["cvss_v3_score"])
+	if v, ok := snap["cvss_v3_score"].(float64); !ok || v != cvssV3 {
+		t.Errorf("cvss_v3_score = %v, want %v (the fire-time score, not the changed 4.3)", snap["cvss_v3_score"], cvssV3)
 	}
-	if v, ok := snap["cvss_v4_score"].(float64); !ok || v != 8.5 {
-		t.Errorf("cvss_v4_score = %v, want 8.5", snap["cvss_v4_score"])
+	if v, ok := snap["cvss_v4_score"].(float64); !ok || v != cvssV4 {
+		t.Errorf("cvss_v4_score = %v, want %v", snap["cvss_v4_score"], cvssV4)
 	}
-	if v, ok := snap["epss_score"].(float64); !ok || v != 0.97 {
-		t.Errorf("epss_score = %v, want 0.97", snap["epss_score"])
+	if v, ok := snap["epss_score"].(float64); !ok || v != epssScore {
+		t.Errorf("epss_score = %v, want %v", snap["epss_score"], epssScore)
 	}
 	if snap["exploit_available"] != true {
 		t.Errorf("exploit_available = %v, want true", snap["exploit_available"])
@@ -288,4 +325,5 @@ func TestFanout_BuildSnapshot_FullCVEData(t *testing.T) {
 	if snap["in_cisa_kev"] != true {
 		t.Errorf("in_cisa_kev = %v, want true", snap["in_cisa_kev"])
 	}
+	assert.Nil(t, storedFanoutPayload(t, s, ctx, eventID), "fanout_payload after the fan-out, want null (claimed)")
 }

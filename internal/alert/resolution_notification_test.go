@@ -342,7 +342,7 @@ type failingResolutionDispatcher struct {
 	calls atomic.Int32
 }
 
-func (d *failingResolutionDispatcher) Fanout(context.Context, uuid.UUID, uuid.UUID, string) error {
+func (d *failingResolutionDispatcher) Fanout(context.Context, uuid.UUID, uuid.UUID) error {
 	return nil
 }
 

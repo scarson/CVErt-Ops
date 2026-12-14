@@ -21,6 +21,7 @@ import (
 
 	"github.com/scarson/cvert-ops/internal/metrics"
 	"github.com/scarson/cvert-ops/internal/store"
+	generated "github.com/scarson/cvert-ops/internal/store/generated"
 )
 
 // kindResolution is the notification_deliveries.kind of a resolution notification, and
@@ -71,7 +72,19 @@ type Worker struct {
 	// chunkTimeout bounds one chunk's request, counted from before its claim renewal;
 	// it is webhookClientTimeout, replaced only by tests.
 	chunkTimeout time.Duration
+	// recoveryPageSize is the most orphaned events one recovery pass reads; it is
+	// defaultRecoveryPageSize, replaced only by tests.
+	recoveryPageSize int
+	// recoveryBound returns the newest fire time a recovery pass reads; it is the
+	// store's AlertRecoveryBound, replaced only by tests.
+	recoveryBound func(ctx context.Context) (time.Time, error)
+	// orphanPage reads one page of orphaned events after a cursor; it is the store's
+	// OrphanedAlertEvents, replaced only by tests.
+	orphanPage func(ctx context.Context, cursorTime time.Time, cursorID uuid.UUID, bound time.Time, limit int) ([]generated.OrphanedAlertEventsRow, error)
 }
+
+// defaultRecoveryPageSize is the most orphaned events one recovery pass reads.
+const defaultRecoveryPageSize = 100
 
 // NewWorker creates a Worker. client should be the production safeurl-wrapped client.
 // keys gives the keys webhook signing secrets are decrypted with; the worker calls it
@@ -92,19 +105,22 @@ func NewWorker(st *store.Store, client *http.Client, cfg WorkerConfig, smtpCfg S
 		panic(fmt.Sprintf("notify.NewWorker: StuckThreshold must be at least %v, got %v", minStuckThreshold, cfg.StuckThreshold))
 	}
 	return &Worker{
-		store:           st,
-		client:          client,
-		cfg:             cfg,
-		smtpCfg:         smtpCfg,
-		externalURL:     externalURL,
-		keys:            keys,
-		log:             slog.Default(),
-		sems:            make(map[uuid.UUID]chan struct{}),
-		semsLastUsed:    make(map[uuid.UUID]time.Time),
-		pacer:           slackPacer,
-		recordChunkSent: st.RecordChunkSent,
-		renewClaim:      st.RenewDeliveryClaim,
-		chunkTimeout:    webhookClientTimeout,
+		store:            st,
+		client:           client,
+		cfg:              cfg,
+		smtpCfg:          smtpCfg,
+		externalURL:      externalURL,
+		keys:             keys,
+		log:              slog.Default(),
+		sems:             make(map[uuid.UUID]chan struct{}),
+		semsLastUsed:     make(map[uuid.UUID]time.Time),
+		pacer:            slackPacer,
+		recordChunkSent:  st.RecordChunkSent,
+		renewClaim:       st.RenewDeliveryClaim,
+		chunkTimeout:     webhookClientTimeout,
+		recoveryPageSize: defaultRecoveryPageSize,
+		recoveryBound:    st.AlertRecoveryBound,
+		orphanPage:       st.OrphanedAlertEvents,
 	}
 }
 
@@ -592,14 +608,19 @@ func (w *Worker) runRecovery(ctx context.Context) {
 	if w.dispatcher == nil {
 		return
 	}
-	rows, err := w.store.OrphanedAlertEvents(ctx, 100)
+	bound, err := w.recoveryBound(ctx)
+	if err != nil {
+		w.log.Error("orphaned event recovery bound", "err", err)
+		return
+	}
+	rows, err := w.orphanPage(ctx, time.Time{}, uuid.Nil, bound, w.recoveryPageSize)
 	if err != nil {
 		w.log.Error("orphaned event scan", "err", err)
 		return
 	}
 	for _, row := range rows {
-		if err := w.dispatcher.Fanout(ctx, row.OrgID, row.RuleID, row.CveID); err != nil {
-			w.log.Error("recovery fanout", "rule_id", row.RuleID, "cve_id", row.CveID, "err", err)
+		if err := w.dispatcher.RecoverFanout(ctx, row.OrgID, row.ID); err != nil {
+			w.log.Error("recovery fanout", "org_id", row.OrgID, "event_id", row.ID, "err", err)
 		}
 	}
 }

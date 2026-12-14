@@ -242,7 +242,12 @@ func TestWorker_AlertWebhookBodyStaysAnArray(t *testing.T) {
 	ingestCVE(t, s, ctx, cveID, "Analyzed", 9.8, false)
 
 	body := webhookBodyAfterDelivery(t, s, ctx, "AlertWebhookShape", func(orgID, ruleID uuid.UUID) {
-		if err := notify.NewDispatcher(s.Store, 0).Fanout(ctx, orgID, ruleID, cveID); err != nil {
+		// An alert fan-out delivers only for an active rule; the helper's channel is bound.
+		if err := s.SetAlertRuleStatus(ctx, orgID, ruleID, "active"); err != nil {
+			t.Fatalf("SetAlertRuleStatus(active): %v", err)
+		}
+		eventID, _ := mustRecordFire(t, s, ctx, orgID, ruleID, cveID)
+		if err := notify.NewDispatcher(s.Store, 0).Fanout(ctx, orgID, eventID); err != nil {
 			t.Fatalf("Fanout: %v", err)
 		}
 	})

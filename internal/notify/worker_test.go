@@ -1060,24 +1060,16 @@ func TestWorker_Recovery_OrphanedEvents(t *testing.T) {
 	ctx := context.Background()
 
 	org := s.MustCreateOrg(t, ctx, "WorkerRecoveryOrg")
-	rule := mustCreateAlertRule(t, s, ctx, org.ID, "WorkerRecoveryRule")
 	chanID, _ := mustCreateNotificationChannel(t, s, ctx, org.ID, "WorkerRecoveryChan")
+	// An active rule bound to the channel, so the recovered fan-out has a recipient.
+	rule := mustCreateActiveBoundRule(t, s, ctx, org.ID, "WorkerRecoveryRule", chanID)
 
-	// Activate the rule so it's eligible.
-	if err := s.SetAlertRuleStatus(ctx, org.ID, rule.ID, "active"); err != nil {
-		t.Fatalf("SetAlertRuleStatus: %v", err)
-	}
-	if err := s.BindChannelToRule(ctx, rule.ID, chanID, org.ID); err != nil {
-		t.Fatalf("BindChannelToRule: %v", err)
-	}
-
-	// Create an orphaned alert event: fired > 1 minute ago, no delivery exists.
-	if _, err := s.DB().ExecContext(ctx, `
-		INSERT INTO alert_events (id, org_id, rule_id, cve_id, material_hash, first_fired_at, last_fired_at, last_match_state, suppress_delivery, feed_seq)
-		VALUES ($1, $2, $3, $4, $5, NOW() - INTERVAL '5 minutes', NOW() - INTERVAL '5 minutes', true, false, nextval('alert_event_feed_seq'))`,
-		uuid.New(), org.ID, rule.ID, "CVE-2025-ORPHAN", uuid.New()); err != nil {
-		t.Fatalf("insert orphaned alert event: %v", err)
-	}
+	// An orphaned alert event: a fire whose own fan-out never ran, so its payload is
+	// still owed, aged past recovery's bound.
+	const cveID = "CVE-2025-ORPHAN"
+	ingestCVE(t, s, ctx, cveID, "Analyzed", 9.8, false)
+	eventID, payload := mustRecordFire(t, s, ctx, org.ID, rule.ID, cveID)
+	ageAlertEvents(t, s, ctx, eventID)
 
 	dispatcher := notify.NewDispatcher(s.Store, 0)
 	w := newTestWorker(s, plainHTTPClient(), notify.WorkerConfig{
@@ -1098,6 +1090,11 @@ func TestWorker_Recovery_OrphanedEvents(t *testing.T) {
 	}
 	if count != 1 {
 		t.Errorf("recovery delivery rows = %d, want 1", count)
+	}
+	// The delivery carries the payload stored at the fire, and recovery claimed it.
+	assertBatchEntries(t, s, ctx, rule.ID, chanID, payload)
+	if p := storedFanoutPayload(t, s, ctx, eventID); p != nil {
+		t.Errorf("fanout_payload = %s after recovery, want null (claimed)", p)
 	}
 }
 

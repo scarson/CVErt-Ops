@@ -660,7 +660,7 @@ type specCreateWatchlistItemOutput struct {
 type specListWatchlistItemsInput struct {
 	OrgID       string `path:"org_id" format:"uuid" doc:"Organization ID"`
 	WatchlistID string `path:"id" format:"uuid" doc:"Watchlist ID"`
-	ItemType    string `query:"item_type" enum:"package,cpe,cve" doc:"List only items of this type. Any other value is refused with 400."`
+	ItemType    string `query:"item_type" enum:"package,cpe,cve" doc:"List only items of this type. Give it at most once: an empty, repeated or unknown value is refused with 400."`
 	Cursor      string `query:"cursor" doc:"Pagination cursor"`
 }
 type specListWatchlistItemsOutput struct {
@@ -750,7 +750,7 @@ func registerWatchlistsSpecOps(api huma.API) {
 		Method:      http.MethodGet,
 		Path:        "/orgs/{org_id}/watchlists/{id}/items",
 		Summary:     "List watchlist items",
-		Description: "Lists the watchlist's items, 50 to a page, oldest item ID first. Pass next_cursor as cursor for the next page.",
+		Description: "Lists the watchlist's items, 50 to a page, ordered by item ID ascending. Pass next_cursor as cursor for the next page.",
 		Tags:        []string{"Watchlists"},
 	}, noopHandler[specListWatchlistItemsInput, specListWatchlistItemsOutput]())
 
@@ -762,7 +762,8 @@ func registerWatchlistsSpecOps(api huma.API) {
 		Description: "Makes the watchlist hold exactly the items in the request, in one transaction, " +
 			"and returns how many were added, removed and left unchanged. Repeating a request changes nothing. " +
 			"Takes at most 10000 items within the 1 MiB request limit. Rules bound to the watchlist stay active and " +
-			"are not re-activated: their next evaluation run alerts on an added CVE item that already matches them.",
+			"are not re-activated: they consider added CVE items at their next evaluation run, under the ordinary event " +
+			"deduplication and delivery rules, so a CVE that already has an open event for a rule does not fire again.",
 		Tags: []string{"Watchlists"},
 	}, noopHandler[specReplaceWatchlistItemsInput, specReplaceWatchlistItemsOutput]())
 
@@ -779,7 +780,8 @@ func registerWatchlistsSpecOps(api huma.API) {
 			"and one invalid ID refuses the whole request. Repeating a request converges on the same list, and the counts " +
 			"describe only that request: a second run of the same request reports every item unchanged. " +
 			"Takes at most 10000 IDs within the 1 MiB request limit. Rules bound to the watchlist stay active and " +
-			"are not re-activated: their next evaluation run alerts on an added CVE item that already matches them.",
+			"are not re-activated: they consider added CVE items at their next evaluation run, under the ordinary event " +
+			"deduplication and delivery rules, so a CVE that already has an open event for a rule does not fire again.",
 		Tags: []string{"Watchlists"},
 	}, noopHandler[specReplaceWatchlistCVEItemsInput, specReplaceWatchlistItemsOutput]())
 

@@ -621,19 +621,15 @@ func (srv *Server) createWatchlistItemHandler(w http.ResponseWriter, r *http.Req
 
 	item, err := srv.store.CreateWatchlistItem(r.Context(), orgID, watchlistID, p)
 	if err != nil {
-		if errors.Is(err, store.ErrWatchlistItemExists) {
+		switch {
+		case errors.Is(err, store.ErrWatchlistItemExists):
 			writeProblemTyped(w, http.StatusConflict, problemTypeWatchlistItemExists, "item already exists in watchlist")
 			return
-		}
-		if isUniqueViolation(err) {
-			// The package unique index leaves out namespace, so a package listed with another
-			// namespace conflicts without being the requested item. For other item types the
-			// conflicting item was removed before the identity check could read it.
-			detail := "item conflicts with an item that changed on the watchlist; retry the request"
-			if p.ItemType == store.WatchlistItemType("package") {
-				detail = "package is already in the watchlist with a different namespace"
-			}
-			writeProblem(w, http.StatusConflict, detail)
+		case errors.Is(err, store.ErrWatchlistItemNamespaceDiffers):
+			writeProblem(w, http.StatusConflict, "package is already in the watchlist with a different namespace")
+			return
+		case errors.Is(err, store.ErrWatchlistItemConflictGone):
+			writeProblem(w, http.StatusConflict, "item conflicted with an item that has since been removed; retry the request")
 			return
 		}
 		slog.ErrorContext(r.Context(), "create watchlist item", "error", err)
@@ -818,12 +814,18 @@ func (srv *Server) listWatchlistItemsHandler(w http.ResponseWriter, r *http.Requ
 	var itemTypeFilter *store.WatchlistItemType
 	var afterID *uuid.UUID
 
-	if it := r.URL.Query().Get("item_type"); it != "" {
-		switch t := store.WatchlistItemType(it); t {
+	// Absent means no filter. Present, it must be one value naming an item type: an empty
+	// value would list everything, and a repeat would leave the filter to the first value.
+	if values, present := r.URL.Query()["item_type"]; present {
+		var t store.WatchlistItemType
+		if len(values) == 1 {
+			t = store.WatchlistItemType(values[0])
+		}
+		switch t {
 		case store.WatchlistItemType("package"), store.WatchlistItemType("cpe"), store.WatchlistItemType("cve"):
 			itemTypeFilter = &t
 		default:
-			writeProblem(w, http.StatusBadRequest, "invalid item_type: must be package, cpe or cve")
+			writeProblem(w, http.StatusBadRequest, "invalid item_type: give it once, as package, cpe or cve")
 			return
 		}
 	}

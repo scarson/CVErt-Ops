@@ -209,16 +209,24 @@ func (s *Store) CountWatchlistItems(ctx context.Context, orgID, watchlistID uuid
 	return count, err
 }
 
-// ErrWatchlistItemExists reports an item add refused because an identical item, by every
-// field that identifies it, is already live on the watchlist.
-var ErrWatchlistItemExists = errors.New("an identical item is already on the watchlist")
+// Errors CreateWatchlistItem returns for an add refused by a watchlist item unique index,
+// naming what the add conflicted with.
+var (
+	// ErrWatchlistItemExists: an identical item, by every field that identifies it, is live.
+	ErrWatchlistItemExists = errors.New("an identical item is already on the watchlist")
+	// ErrWatchlistItemNamespaceDiffers: a package with the same ecosystem and name and a
+	// different namespace is live. The package index leaves out namespace.
+	ErrWatchlistItemNamespaceDiffers = errors.New("the package is already on the watchlist with a different namespace")
+	// ErrWatchlistItemConflictGone: the conflicting item was removed before it could be read.
+	ErrWatchlistItemConflictGone = errors.New("no live item conflicts with the add any more")
+)
 
 // CreateWatchlistItem inserts a new item into a watchlist. Returns the created item.
 // The database partial unique indexes enforce item-level deduplication per watchlist. When
-// the insert breaks one of them and an identical item is live, the error is
-// ErrWatchlistItemExists. Otherwise a unique violation is returned as the database error:
-// the package index covers ecosystem and package_name but not namespace, so a package
-// already listed with another namespace breaks it too.
+// the insert breaks one of them, the error is ErrWatchlistItemExists,
+// ErrWatchlistItemNamespaceDiffers or ErrWatchlistItemConflictGone, by what the live items
+// of the type hold when read after the insert. If that read fails, the error wraps the read
+// failure and not the unique violation.
 func (s *Store) CreateWatchlistItem(ctx context.Context, orgID, watchlistID uuid.UUID, p CreateWatchlistItemParams) (*generated.WatchlistItem, error) {
 	var row generated.WatchlistItem
 	err := s.withOrgTx(ctx, orgID, func(q *generated.Queries) error {
@@ -237,42 +245,45 @@ func (s *Store) CreateWatchlistItem(ctx context.Context, orgID, watchlistID uuid
 	})
 	if err != nil {
 		if IsUniqueViolation(err) {
-			// The failed insert aborted its transaction, so the lookup runs in a new one.
-			identical, lookupErr := s.hasLiveWatchlistItem(ctx, orgID, watchlistID, p)
-			if lookupErr != nil {
-				return nil, fmt.Errorf("create watchlist item: %w", errors.Join(err, lookupErr))
+			// The failed insert aborted its transaction, so the read runs in a new one.
+			var live []generated.WatchlistItem
+			readErr := s.withOrgTx(ctx, orgID, func(q *generated.Queries) error {
+				var err error
+				live, err = q.ListLiveWatchlistItems(ctx, generated.ListLiveWatchlistItemsParams{
+					WatchlistID: watchlistID,
+					OrgID:       orgID,
+					ItemType:    generated.NullWatchlistItemType{WatchlistItemType: p.ItemType, Valid: true},
+				})
+				return err
+			})
+			if readErr != nil {
+				return nil, fmt.Errorf("create watchlist item: read the item the add conflicted with: %w", readErr)
 			}
-			if identical {
-				return nil, ErrWatchlistItemExists
-			}
+			return nil, watchlistItemConflict(p, live)
 		}
 		return nil, fmt.Errorf("create watchlist item: %w", err)
 	}
 	return &row, nil
 }
 
-// hasLiveWatchlistItem reports whether an item identical to p is live on the watchlist.
-func (s *Store) hasLiveWatchlistItem(ctx context.Context, orgID, watchlistID uuid.UUID, p CreateWatchlistItemParams) (bool, error) {
+// watchlistItemConflict names the live item that an add of p conflicted with on a unique
+// index, given the watchlist's live items of p's type: ErrWatchlistItemExists for an
+// identical item, ErrWatchlistItemNamespaceDiffers for a package with the same ecosystem and
+// name, and ErrWatchlistItemConflictGone when neither is live.
+func watchlistItemConflict(p CreateWatchlistItemParams, live []generated.WatchlistItem) error {
 	want := paramsIdentity(p)
-	var found bool
-	err := s.withOrgTx(ctx, orgID, func(q *generated.Queries) error {
-		live, err := q.ListLiveWatchlistItems(ctx, generated.ListLiveWatchlistItemsParams{
-			WatchlistID: watchlistID,
-			OrgID:       orgID,
-			ItemType:    generated.NullWatchlistItemType{WatchlistItemType: p.ItemType, Valid: true},
-		})
-		if err != nil {
-			return fmt.Errorf("list live items: %w", err)
+	conflict := ErrWatchlistItemConflictGone
+	for _, item := range live {
+		got := rowIdentity(item)
+		switch {
+		case got == want:
+			return ErrWatchlistItemExists
+		case want.itemType == string(generated.WatchlistItemTypePackage) &&
+			got.ecosystem == want.ecosystem && got.packageName == want.packageName:
+			conflict = ErrWatchlistItemNamespaceDiffers
 		}
-		for _, item := range live {
-			if rowIdentity(item) == want {
-				found = true
-				return nil
-			}
-		}
-		return nil
-	})
-	return found, err
+	}
+	return conflict
 }
 
 // IsUniqueViolation reports whether err, or any error it wraps, is a Postgres unique
@@ -356,9 +367,11 @@ func (s *Store) ReplaceWatchlistCVEItems(ctx context.Context, orgID, watchlistID
 
 // replaceWatchlistItems reconciles the watchlist's live items of itemType, or all its live
 // items when itemType is nil, with items. Every item must be of itemType when it is set. The
-// watchlist row is locked FOR UPDATE first, so two replaces of one watchlist run one after
-// the other, and an item insert from another transaction waits on its foreign-key check
-// until this one commits.
+// watchlist row is locked FOR UPDATE first and held until commit, so the removals and the
+// counts describe the rows this call read: two replaces of one watchlist, and a replace and a
+// single-item delete (DeleteWatchlistItem takes the same lock), run one after the other, and
+// an item insert from another transaction waits on its foreign-key check until this one
+// commits.
 func (s *Store) replaceWatchlistItems(ctx context.Context, orgID, watchlistID uuid.UUID, itemType *WatchlistItemType, items []CreateWatchlistItemParams) (*ReplaceWatchlistItemsResult, error) {
 	wanted := make(map[watchlistItemIdentity]struct{}, len(items))
 	for _, item := range items {
@@ -481,10 +494,19 @@ func (s *Store) ListWatchlistItems(ctx context.Context, orgID, watchlistID uuid.
 }
 
 // DeleteWatchlistItem soft-deletes an item from a watchlist. Returns the deleted item, or
-// (nil, nil) if no live item with that ID is on the watchlist.
+// (nil, nil) if the watchlist is not found or soft-deleted, or no live item with that ID is
+// on it. It takes the watchlist row lock a replace takes, so it cannot remove an item that a
+// concurrent replace has read and is counting as its own removal.
 func (s *Store) DeleteWatchlistItem(ctx context.Context, orgID, watchlistID, itemID uuid.UUID) (*WatchlistItemRow, error) {
 	var deleted *WatchlistItemRow
 	err := s.withOrgTx(ctx, orgID, func(q *generated.Queries) error {
+		_, err := q.LockWatchlist(ctx, generated.LockWatchlistParams{ID: watchlistID, OrgID: orgID})
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return fmt.Errorf("lock watchlist: %w", err)
+		}
 		row, err := q.SoftDeleteWatchlistItem(ctx, generated.SoftDeleteWatchlistItemParams{
 			ID:          itemID,
 			WatchlistID: watchlistID,

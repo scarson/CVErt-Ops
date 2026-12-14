@@ -9,6 +9,7 @@ import (
 	"slices"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -364,6 +365,105 @@ func TestReplaceWatchlistItems_AppRoleTenantIsolation(t *testing.T) {
 	}
 	if visible != 0 {
 		t.Errorf("RLS exposed %d of another org's rows", visible)
+	}
+}
+
+// TestDeleteWatchlistItem_WaitsForWatchlistLock: a replace holds the watchlist row lock from
+// reading the live items to removing them, and counts the rows it read. A single-item delete
+// that did not take the lock could remove an item the replace has already counted, and both
+// would report the removal. The test holds the lock as a replace does, removes the item in
+// that transaction, and checks that the delete waited and then found nothing to remove.
+func TestDeleteWatchlistItem_WaitsForWatchlistLock(t *testing.T) {
+	t.Parallel()
+	s := testutil.NewTestDB(t)
+	ctx := context.Background()
+	org := s.MustCreateOrg(t, ctx, "WLDeleteLock")
+	w := mustCreateWatchlist(t, s, ctx, org.ID, "CVEs")
+	item, err := s.CreateWatchlistItem(ctx, org.ID, w.ID, cveItem("CVE-2024-0001"))
+	if err != nil {
+		t.Fatalf("CreateWatchlistItem: %v", err)
+	}
+
+	replace, err := s.DB().BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatalf("begin: %v", err)
+	}
+	defer replace.Rollback() //nolint:errcheck // committed below; rollback after commit is a no-op
+	if _, err := replace.ExecContext(ctx, `SELECT id FROM watchlists WHERE id = $1 FOR UPDATE`, w.ID); err != nil {
+		t.Fatalf("lock watchlist: %v", err)
+	}
+
+	type outcome struct {
+		row *store.WatchlistItemRow
+		err error
+	}
+	done := make(chan outcome, 1)
+	go func() {
+		row, err := s.DeleteWatchlistItem(ctx, org.ID, w.ID, item.ID)
+		done <- outcome{row, err}
+	}()
+
+	// The delete must queue on the lock; finishing first means it never asked for it.
+	deadline := time.Now().Add(30 * time.Second)
+	for {
+		select {
+		case got := <-done:
+			t.Fatalf("delete finished while the watchlist was locked: row=%v err=%v", got.row, got.err)
+		default:
+		}
+		var waiting int
+		if err := s.DB().QueryRowContext(ctx, `
+			SELECT count(*) FROM pg_stat_activity
+			WHERE datname = current_database() AND wait_event_type = 'Lock'`).Scan(&waiting); err != nil {
+			t.Fatalf("read pg_stat_activity: %v", err)
+		}
+		if waiting > 0 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("delete did not wait on the watchlist lock")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	if _, err := replace.ExecContext(ctx, `UPDATE watchlist_items SET deleted_at = now() WHERE id = $1`, item.ID); err != nil {
+		t.Fatalf("remove item in the locking transaction: %v", err)
+	}
+	if err := replace.Commit(); err != nil {
+		t.Fatalf("commit: %v", err)
+	}
+
+	got := <-done
+	if got.err != nil {
+		t.Fatalf("DeleteWatchlistItem: %v", got.err)
+	}
+	if got.row != nil {
+		t.Errorf("delete removed item %s, which the locking transaction had already removed", got.row.ID)
+	}
+}
+
+// TestDeleteWatchlistItem_SoftDeletedWatchlistNotFound: an item of a deleted watchlist is not
+// deleted again through the item.
+func TestDeleteWatchlistItem_SoftDeletedWatchlistNotFound(t *testing.T) {
+	t.Parallel()
+	s := testutil.NewTestDB(t)
+	ctx := context.Background()
+	org := s.MustCreateOrg(t, ctx, "WLDeleteGone")
+	w := mustCreateWatchlist(t, s, ctx, org.ID, "Gone")
+	item, err := s.CreateWatchlistItem(ctx, org.ID, w.ID, cveItem("CVE-2024-0001"))
+	if err != nil {
+		t.Fatalf("CreateWatchlistItem: %v", err)
+	}
+	if err := s.DeleteWatchlist(ctx, org.ID, w.ID); err != nil {
+		t.Fatalf("DeleteWatchlist: %v", err)
+	}
+
+	row, err := s.DeleteWatchlistItem(ctx, org.ID, w.ID, item.ID)
+	if err != nil {
+		t.Fatalf("DeleteWatchlistItem: %v", err)
+	}
+	if row != nil {
+		t.Errorf("deleted item %s of a soft-deleted watchlist", row.ID)
 	}
 }
 

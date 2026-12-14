@@ -265,6 +265,43 @@ func TestWatchlistItemWrites_Audited(t *testing.T) {
 	}
 }
 
+// TestDeleteWatchlistItem_DeletedWatchlist checks an item of a deleted watchlist cannot be
+// removed through the item route, and that the refused remove writes no audit entry.
+func TestDeleteWatchlistItem_DeletedWatchlist(t *testing.T) {
+	t.Parallel()
+	db := testutil.NewTestDB(t)
+	ctx := context.Background()
+	_, ts, aw := newAuditServer(t, db)
+	token, orgID, wlID := watchlistFixture(t, ctx, ts, "delete-gone@example.com")
+
+	resp := doCreateWatchlistItem(t, ctx, ts, token, orgID, wlID, `{"item_type":"cve","cve_id":"CVE-2024-3094"}`)
+	defer resp.Body.Close() //nolint:errcheck,gosec // G104
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("create item: got %d, want 201", resp.StatusCode)
+	}
+	itemID := decodeID(t, mustReadAll(t, resp.Body))
+	if err := db.DeleteWatchlist(ctx, uuid.MustParse(orgID), uuid.MustParse(wlID)); err != nil {
+		t.Fatalf("DeleteWatchlist: %v", err)
+	}
+
+	del := doDeleteWatchlistItem(t, ctx, ts, token, orgID, wlID, itemID)
+	defer del.Body.Close() //nolint:errcheck,gosec // G104
+	if del.StatusCode != http.StatusNotFound {
+		t.Errorf("remove item of a deleted watchlist: got %d, want 404", del.StatusCode)
+	}
+
+	aw.Flush()
+	var deletes int
+	if err := db.DB().QueryRowContext(ctx, `
+		SELECT count(*) FROM audit_log WHERE org_id = $1 AND entity_type = 'watchlist_item' AND action = 'delete'`,
+		orgID).Scan(&deletes); err != nil {
+		t.Fatalf("read audit log: %v", err)
+	}
+	if deletes != 0 {
+		t.Errorf("refused remove wrote %d audit entries, want 0", deletes)
+	}
+}
+
 // TestCreateWatchlistItem_DuplicateHasProblemType checks a client can tell "already present"
 // from any other 409 by the problem type: only an add of an item identical to a live one
 // carries it, and a package listed with another namespace does not.
@@ -376,7 +413,7 @@ func TestListWatchlistItems_ItemTypeFilter(t *testing.T) {
 		}
 	}
 
-	for _, bad := range []string{"vendor", "CVE", "cve,package"} {
+	for _, bad := range []string{"vendor", "CVE", "cve,package", "", "cve&item_type=bogus", "cve&item_type=cve"} {
 		status, body := list(bad)
 		if status != http.StatusBadRequest {
 			t.Errorf("item_type=%s: got %d, want 400", bad, status)

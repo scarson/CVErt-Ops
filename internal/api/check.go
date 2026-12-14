@@ -203,7 +203,8 @@ func (srv *Server) checkComponentsHandler(w http.ResponseWriter, r *http.Request
 	}
 
 	// middleware.RequestSize only wraps the body, so the limit shows up here as a
-	// read error, which decodeJSON would report as malformed JSON.
+	// read error. The 413 is the one decodeJSON answers; any other read error is a
+	// plain 400 here, where decodeJSON would report it as invalid JSON.
 	body, err := io.ReadAll(r.Body)
 	if err != nil {
 		var tooLarge *http.MaxBytesError

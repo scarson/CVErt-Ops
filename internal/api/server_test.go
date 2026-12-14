@@ -4,16 +4,83 @@ package api
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/go-chi/chi/v5"
+	"github.com/go-chi/chi/v5/middleware"
 	"github.com/google/uuid"
 
 	"github.com/scarson/cvert-ops/internal/audit"
 	"github.com/scarson/cvert-ops/internal/config"
 )
+
+// ── Panic recovery ────────────────────────────────────────────────────────────
+
+// recordingLogEntry is a chi request log entry that records the Panic calls
+// chi's Recoverer makes on it.
+type recordingLogEntry struct {
+	panics []recordedPanic
+}
+
+type recordedPanic struct {
+	value any
+	stack []byte
+}
+
+func (e *recordingLogEntry) Write(int, int, http.Header, time.Duration, any) {}
+
+func (e *recordingLogEntry) Panic(v any, stack []byte) {
+	e.panics = append(e.panics, recordedPanic{value: v, stack: stack})
+}
+
+// TestHandler_RecoversHandlerPanic verifies that the root router's middleware
+// stack recovers a panicking handler: the response is 500, and the panic is
+// reported to the request's log entry with its value and a stack.
+func TestHandler_RecoversHandlerPanic(t *testing.T) {
+	t.Parallel()
+	srv, err := NewServer(nil, &config.Config{Argon2MaxConcurrent: 5}, ServerDeps{}) //nolint:exhaustruct // test
+	if err != nil {
+		t.Fatalf("NewServer: %v", err)
+	}
+	t.Cleanup(srv.Close)
+	router, ok := srv.Handler().(chi.Router)
+	if !ok {
+		t.Fatalf("Handler() is %T, want a chi.Router", srv.Handler())
+	}
+
+	sentinel := errors.New("handler panic sentinel")
+	handler := chi.Chain(router.Middlewares()...).Handler(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+		panic(sentinel)
+	}))
+
+	entry := &recordingLogEntry{}
+	req := middleware.WithLogEntry(httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/v1/panic", nil), entry)
+	rec := httptest.NewRecorder()
+	func() {
+		// Without a recoverer the panic would end the test binary; this turns it into a failure.
+		defer func() {
+			if v := recover(); v != nil {
+				t.Fatalf("panic escaped the middleware chain: %v", v)
+			}
+		}()
+		handler.ServeHTTP(rec, req)
+	}()
+
+	if rec.Code != http.StatusInternalServerError {
+		t.Errorf("status = %d, want 500", rec.Code)
+	}
+	if len(entry.panics) != 1 {
+		t.Fatalf("log entry Panic calls = %d, want 1", len(entry.panics))
+	}
+	if got := entry.panics[0]; got.value != sentinel || len(got.stack) == 0 {
+		t.Errorf("Panic(%v, %d-byte stack), want the sentinel and a non-empty stack", got.value, len(got.stack))
+	}
+}
 
 // ── Argon2 semaphore ──────────────────────────────────────────────────────────
 

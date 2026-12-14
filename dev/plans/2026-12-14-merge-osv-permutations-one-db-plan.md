@@ -101,12 +101,12 @@ notes and commit messages.
      in the Deviations / Discoveries subsections below it — never above the table. -->
 
 **Plan review:** ✅ COMPLETED 2026-12-14 — 1 round by the area's Astra collaborator (`codex-collab` `cvert-testaudit-store-data`, turn 16, STATUS OK), plan and diff together; no code findings, two record corrections applied; Astra reconstructed the three hashes of the break test from the logs. `plan-review-cycle` was not run: CAMPAIGN.md section 11 forbids starting Claude subagents and section 8 names Astra as the plan reviewer.
-**Overall:** 1/2 phases shipped; phase 2 in progress (PR to `dev`).
+**Overall:** All phases shipped; PR #424 merged at `ecda5011` on 2026-12-14.
 
 | Phase | Status | Ship SHA(s) | Notes |
 |---|---|---|---|
 | 1 — Change | ✅ Shipped | `00b2e24c` | 2026-12-14 |
-| 2 — Verification and PR | 🚧 In progress | — | PR #424 (https://github.com/scarson/CVErt-Ops/pull/424), branch `claude/merge-osv-permutations-one-db` |
+| 2 — Verification and PR | ✅ Shipped | merge `ecda5011` | PR #424 (https://github.com/scarson/CVErt-Ops/pull/424) merged 2026-12-14 |
 
 ### Deviations
 - The unit is small and specified by the inventory, so the plan was written after the change, and the Astra review covers the plan and the diff in one round.
@@ -122,7 +122,7 @@ One `testutil.NewTestDB` for the test; a `t.Run` per order, named by the order (
 
 ## Phase 2 — Verification and PR
 
-**Execution Status:** 🚧 IN PROGRESS — claimed 2026-12-14 10:58Z (branch `claude/merge-osv-permutations-one-db`)
+**Execution Status:** ✅ SHIPPED — PR #424 merged at `ecda5011` on 2026-12-14
 
 1. Before (detached worktree at `origin/dev`) and after, twice each, with `TestIngest_KeepsOneRangePerBranch` as a database-only control in the same invocation.
 2. `diff-cases`: the six orders become named subtests (added 6), nothing removed or changed. The rows of the loop before were the same six orders, without names.

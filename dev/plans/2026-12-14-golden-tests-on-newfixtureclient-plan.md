@@ -101,12 +101,12 @@ notes and commit messages.
      in the Deviations / Discoveries subsections below it — never above the table. -->
 
 **Plan review:** ✅ COMPLETED 2026-12-14 — 1 round by the area's Astra collaborator (`codex-collab` `cvert-testaudit-store-data`, turn 18, STATUS OK), plan and diff together; two findings: a wording fix (applied) and a weaker caller-header check in testutil's own test (`internal/testutil/fixturetransport_test.go:45-47` checks non-empty where the removed test checked exact equality), passed to the infra session, which owns that file. `plan-review-cycle` was not run: CAMPAIGN.md section 11 forbids starting Claude subagents and section 8 names Astra as the plan reviewer.
-**Overall:** 1/2 phases shipped; phase 2 in progress (PR to `dev`).
+**Overall:** All phases shipped; PR #436 merged at `da034e41` on 2026-12-14.
 
 | Phase | Status | Ship SHA(s) | Notes |
 |---|---|---|---|
 | 1 — Conversion | ✅ Shipped | `4a0e142f` | 2026-12-14 |
-| 2 — Verification and PR | 🚧 In progress | — | PR #436 (https://github.com/scarson/CVErt-Ops/pull/436), branch `claude/feed-golden-fixture-client` |
+| 2 — Verification and PR | ✅ Shipped | merge `da034e41` | PR #436 (https://github.com/scarson/CVErt-Ops/pull/436) merged 2026-12-14 |
 
 ### Deviations
 - The conversion is mechanical and the orchestrator specified it, so the plan was written after it, and the Astra review covers the plan and the diff in one round.
@@ -126,7 +126,7 @@ notes and commit messages.
 
 ## Phase 2 — Verification and PR
 
-**Execution Status:** 🚧 IN PROGRESS — claimed 2026-12-14 11:33Z (branch `claude/feed-golden-fixture-client`)
+**Execution Status:** ✅ SHIPPED — PR #436 merged at `da034e41` on 2026-12-14
 
 1. Before and after runs of every test in the five golden files, by name; `diff-cases` SAME for `nvd`, `mitre`, `redhat`, `msrc`; `epss` removes `TestWithoutNVDAPIKey_DropsTheHeader` only.
 2. `TestApply_GoldenFiles` and the NVD golden tests also pass with `--env NVD_API_KEY=would-leak-if-sent`.

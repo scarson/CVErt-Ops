@@ -101,7 +101,7 @@ notes and commit messages.
      in the Deviations / Discoveries subsections below it — never above the table. -->
 
 **Plan review:** ✅ COMPLETED 2026-12-14 — 1 round by the area's Astra collaborator (`codex-collab` `cvert-testaudit-store-data`, turn 12, STATUS OK); corrections applied: a transport unit test for `withoutNVDAPIKey`, committing before the Phase 4 break tests, the second-request fixture conditions, named after runs, and the loop rows. `plan-review-cycle` was not run: CAMPAIGN.md section 11 forbids starting Claude subagents and section 8 names Astra as the plan reviewer.
-**Overall:** 4/5 phases shipped; phase 5 in progress (PR to `dev`).
+**Overall:** All phases shipped; PR #407 merged at `d20275cf` on 2026-12-14.
 
 | Phase | Status | Ship SHA(s) | Notes |
 |---|---|---|---|
@@ -109,7 +109,7 @@ notes and commit messages.
 | 2 — `generic` assertions and parallel parser tests | ✅ Shipped | `04222624` | 2026-12-14 |
 | 3 — Rate-limiter wait tests | ✅ Shipped | `57a0430d`, `a62f6127` | 2026-12-14; `a62f6127` from the PR review |
 | 4 — NVD key on the wire | ✅ Shipped | `7f410688` | 2026-12-14 |
-| 5 — Verification and PR | 🚧 In progress | — | PR #407 (https://github.com/scarson/CVErt-Ops/pull/407), branch `claude/feed-generic-asserts-limiter-wait`; Astra PR review turn 13 applied |
+| 5 — Verification and PR | ✅ Shipped | merge `d20275cf` | PR #407 (https://github.com/scarson/CVErt-Ops/pull/407) merged 2026-12-14 |
 
 ### Deviations
 - Phase 3: the two detail tests use two entries and `rate.NewLimiter(0, 2)` and expect 2 requests, instead of one entry, burst 1 and 1 request, so a single wait for all detail requests also fails them (Astra PR review; `a62f6127`).
@@ -189,7 +189,7 @@ Break tests, each restored with `git checkout -- internal/feed/epss/golden_test.
 
 ## Phase 5 — Verification and PR
 
-**Execution Status:** 🚧 IN PROGRESS — claimed 2026-12-14 10:10Z (branch `claude/feed-generic-asserts-limiter-wait`; steps 1-4 done)
+**Execution Status:** ✅ SHIPPED — PR #407 merged at `d20275cf` on 2026-12-14
 
 1. After runs with the same labels' `after` form, naming every top-level test of each package (`--run-file` built from the before log's case list plus the new tests), not `--whole-package` (see Deviations); `diff-cases` per package. Expected: `generic` SAME; `redhat` +2, `msrc` +2, `ghsa` +1, `epss` +1 (`TestWithoutNVDAPIKey_DropsTheHeader`; the epss runs name `TestApply_GoldenFiles` and it), nothing removed or changed. Loop rows without `t.Run` in changed tests: the CSV, ROLIE and RSS limit loops in `generic/index_test.go:192-207` are unchanged; state them in the PR body.
 2. `--race --count 3` once for `generic`, `redhat`, `msrc` and `ghsa` (whole package, no database) and for `TestApply_GoldenFiles`.

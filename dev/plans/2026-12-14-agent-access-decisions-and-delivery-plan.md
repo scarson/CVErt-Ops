@@ -40,7 +40,7 @@ Item numbers are those of the design's section 12.
 |---|---|---|
 | 1. Requirements coverage | Stays with Sam (section 8) | The requirements are private. The public goal in the README is covered. |
 | 2. Binary | A separate `cvert` binary, also copied into the container image | As recommended. |
-| 3. Client code | Generated with `oapi-codegen`, filtered to the operations used, under a hand-written wrapper; the generator in its own `tools/go.mod` | As recommended. Generation is tried from the OpenAPI 3.1 document first; the 3.0 document is committed only if 3.1 generation fails on nullable enums, optional bodies, raw DSL conditions or absent scores. |
+| 3. Client code | Generated with `oapi-codegen`, filtered to the operations used, under a hand-written wrapper; the generator in its own `tools/go.mod` | As recommended, generated from the OpenAPI 3.1 `openapi.json`; no 3.0 document is committed. A scratch experiment on 2026-12-14 generated the 17 client operations with `oapi-codegen` v2.9.0 with no warnings and passed nine `httptest` tests of nullable fields, arrays, query parameters, raw DSL bodies, dates, problem responses and enums. It needs two settings, listed with the wrapper's obligations under "Facts about the generated client" in section 9. |
 | 4. MCP SDK | `github.com/modelcontextprotocol/go-sdk`, the official SDK | As recommended, at the current release (section 7). |
 | 5. Streamable HTTP | Primary transport | Decided by Sam on 2026-11-13. |
 | 6. Tool set and write switch | Write tools named one by one. The tool list depends on the caller's effective role and key scope. `get_fix_status` is added. | Changed: scope joins role, because a watch key cannot call the rule routes. |
@@ -177,6 +177,13 @@ Findings from the 2026-12-14 assessment, and defects the contract slices' author
 | Retention deletes events, open ones included, with no feed entry, so a poller that kept an open event never sees it close. | Alert feed contract slice (documented: such a poller reconciles). A server-side marker is not planned. |
 | Comments in `internal/store/alert_rule.go` (on `ListAlertEventsParams.Ascending`) and `internal/store/alert_event_feed_test.go` still say a poller sees each fire exactly once. | Alert feed contract slice (reworded in the same pull request) |
 | A CVE rename that collides with an existing event closes the original event instead of moving it. | Agent guide slice (documented in the polling recipe) |
+| A comment in `internal/api/check.go` (near line 196) says `decodeJSON` would report the request size limit as malformed JSON. The watchlist items slice makes that false: the shared decode path now answers 413. | Contract follow-ups slice (false comment) |
+| `SoftDeleteWatchlistItem` does not check that the parent watchlist is live, unlike `GetWatchlistItem`, so an item of a soft-deleted watchlist can still be deleted through the API, and that now writes an audit entry. | Contract follow-ups slice: answer 404, as the item read does |
+| IDs in list responses are untyped strings in the spec (`AlertEventEntry.id`, `rule_id`, `WatchlistEntry.id`, `WatchlistItemEntry.id`, `watchlist_ids`), while path parameters are `uuid`. | Contract follow-ups slice: add `format: uuid` to those fields (spec only) |
+| Many timestamps carry no `date-time` format in the spec (`first_fired_at`, `created_at`, `date_modified`, `date_first_seen`, `date_published`, `ingested_at`, the `since` query parameter), while the check, fix-status and `whoami` schemas do. | Contract follow-ups slice (spec only); until then the client wrapper parses them as RFC 3339 |
+| `alert-rules?status` is a free string in the spec, and `AlertRuleEntry.status`, `AlertRuleEntry.logic` and `DslErrorEntry.severity` are untyped, though each has a fixed value set. | Contract follow-ups slice: publish the enums (spec only) |
+| Four list responses have schema names that come from the spec registration types (`SpecListAlertEventsOutputBody` and the same for rules, watchlists and items), which become generated type names. | Generated client slice: rename the four Go types if it is a rename only; otherwise leave |
+| `list-alert-events` declares `limit` with maximum 1000, while its description says at most 100 with `expand=rule`. | Agent guide slice (spec text says which limit applies when) |
 
 Facts about the MCP SDK (v1.9.1) for the MCP slices, from the 2026-12-14 source read:
 
@@ -185,6 +192,21 @@ Facts about the MCP SDK (v1.9.1) for the MCP slices, from the 2026-12-14 source 
 - The SDK requires `Accept` to list both `application/json` and `text/event-stream`, and `Content-Type: application/json`, even in JSON response mode.
 - v1.9.0 has a regression that rejects integer arguments written as `3.0` after validation; v1.9.1 fixes it. Do not pin v1.9.0.
 - A tool can raise Claude Code's 50,000-character file threshold for its own results with `_meta["anthropic/maxResultSizeChars"]` in `tools/list` (ceiling 500,000). Not planned; the budget stays below the default.
+
+Facts about the generated client, from the 2026-12-14 scratch experiment (`oapi-codegen` v2.9.0 against the 143-operation `openapi.json`, 17 operations kept). The generated client slice starts from these and does not repeat the experiment:
+
+- **Generator settings.** `generate: {models: true, client: true}`, `compatibility: {schema-merging-behavior: v2, always-prefix-enum-values: true}`, and `output-options.include-operation-ids` listing the kept operations. Without `always-prefix-enum-values`, 26 constants are emitted with no type prefix (`Full`, `Watch`, `Asc`), and adding an operation later can rename existing constants.
+- **One overlay action.** For a nullable enum whose `enum` lists `null`, the generator emits a constant with the value `"<nil>"`, which `Valid()` then accepts. Six enums are affected. An overlay with the single action `target: $..[?@.enum && @.type && @.type[1] == 'null'].enum[?@ == null]`, `remove: true` removes it and changes nothing else. The Go fields stay pointers.
+- **Tools module.** `go get -tool github.com/oapi-codegen/oapi-codegen/v2/cmd/oapi-codegen@v2.9.0` in `tools/go.mod`, run as `go tool -modfile=<path to tools/go.mod> oapi-codegen -config oapi-codegen.yaml <path to openapi.json>` from the generated package's directory, because the output and overlay paths resolve against the working directory.
+- **Base URL.** Spec paths are relative to `/api/v1`, so the client's server URL is `https://host/api/v1`.
+- **What links.** The generated file imports only the standard library, `oapi-codegen/runtime` and `runtime/types`. `google/uuid` and `go-jsonmerge` come with the runtime. The client contains no union and no call into `go-jsonmerge`.
+- **The wrapper must send `[]`, never a nil slice,** for `items`, `cve_ids` and `watchlist_ids`: a nil slice is sent as JSON `null`. The server refuses `items: null`, so the failure is safe, but it is a failure.
+- **The wrapper must keep the body of a response that fails to decode.** Every generated response keeps `Body` and `HTTPResponse` for any status, except that a JSON body that does not decode into the typed field returns `nil, err` and loses the bytes. The wrapper captures the body in its own `HttpRequestDoer`.
+- **Problems.** No operation declares a per-status error, so each response has one `ApplicationproblemJSONDefault *ErrorModel`, filled for any non-success status with a JSON content type. `Retry-After` is read from `HTTPResponse.Header`.
+- **Null and absent decode alike** (both to nil). The server never uses both forms for one field among these operations, so nothing is lost. `nullable-type: true` would tell them apart at the cost of another module and is not used.
+- **Raw DSL conditions** are `any`. Decoding into `any` turns large integers into `float64`. To pass a rule through unchanged, use the `...WithBody` request form with the caller's bytes.
+- **The saved-rule dry run's typed method always sends a body** (`{"lookback_days":null}` by default). The `WithBody` form with a nil reader sends none. The server accepts both.
+- **No value lists are generated for enums,** only constants and `Valid()`. The MCP tool schemas' value lists are written by hand and checked against the spec in a test.
 
 ## 10. Corrections to the design
 

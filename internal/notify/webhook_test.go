@@ -260,14 +260,40 @@ func TestSend_NetworkError(t *testing.T) {
 	assert.Contains(t, err.Error(), "webhook POST")
 }
 
-// closedPort returns a loopback port that nothing listens on.
+// closedPort returns a loopback port that nothing listens on and that no other socket
+// can take until the test ends. The port is the local end of a connection the helper
+// holds open: a dial to it is refused, because no listener has it, and a listener
+// asking for port 0, or for this port, cannot be given it while the connection lives.
 func closedPort(t *testing.T) string {
 	t.Helper()
-	l, err := (&net.ListenConfig{}).Listen(context.Background(), "tcp", "127.0.0.1:0")
+	ctx := context.Background()
+	l, err := (&net.ListenConfig{}).Listen(ctx, "tcp", "127.0.0.1:0")
 	require.NoError(t, err)
-	port := strconv.Itoa(l.Addr().(*net.TCPAddr).Port)
-	require.NoError(t, l.Close())
-	return port
+	t.Cleanup(func() { _ = l.Close() })
+	client, err := (&net.Dialer{}).DialContext(ctx, "tcp", l.Addr().String())
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = client.Close() })
+	server, err := l.Accept()
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = server.Close() })
+	return strconv.Itoa(client.LocalAddr().(*net.TCPAddr).Port)
+}
+
+// TestClosedPort_RefusesDialsAndListeners checks closedPort's claim on the platform
+// the tests run on: a dial to the port fails, and a listener cannot bind it.
+func TestClosedPort_RefusesDialsAndListeners(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	addr := "127.0.0.1:" + closedPort(t)
+
+	if conn, err := (&net.Dialer{}).DialContext(ctx, "tcp", addr); err == nil {
+		_ = conn.Close()
+		t.Errorf("dial %s succeeded, want it refused", addr)
+	}
+	if l, err := (&net.ListenConfig{}).Listen(ctx, "tcp", addr); err == nil {
+		_ = l.Close()
+		t.Errorf("listen on %s succeeded, want the port held", addr)
+	}
 }
 
 // TestSend_ErrorHidesURLPath checks that an error from Send names the webhook URL only

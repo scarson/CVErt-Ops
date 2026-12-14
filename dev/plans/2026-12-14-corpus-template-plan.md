@@ -105,10 +105,13 @@ notes and commit messages.
      in the Deviations / Discoveries subsections below it — never above the table. -->
 
 **Plan review:** ⬜ NOT RUN
-**Overall:** Not started. Branch `claude/test-audit-corpus-template` cut from `origin/dev` at `49caa068` (after PR #353, unit 1, merged). The first independent review (Astra, `codex-collab` session `cvert-testaudit-infra` turn 6) was running at 2026-12-14 08:14Z; its reply is `C:/Users/Sam/.local/state/codex-collab/cvert-testaudit-infra/turn-006.reply.md`.
+**Overall:** Not started. Branch `claude/test-audit-corpus-template` cut from `origin/dev` at `49caa068` (after PR #353, unit 1, merged). Review round 1 (Astra, `codex-collab` session `cvert-testaudit-infra` turn 6, 2026-12-14) returned 11 findings, all applied in this revision; round 2 pending.
+
+All phases ship in one PR. A phase's banner records its commit on the feature branch when the phase is committed (🚧 with the SHA); it becomes ✅ SHIPPED, with the merge SHA, when the PR merges. The contract's "reachable on the default branch" check applies from that point.
 
 | Phase | Status | Ship SHA(s) | Notes |
 |---|---|---|---|
+| 0 — Baseline | ⬜ Not started | — | — |
 | 1 — Strict, error-returning seed | ⬜ Not started | — | — |
 | 2 — Clone helper shared by both constructors | ⬜ Not started | — | — |
 | 3 — Corpus template lifecycle | ⬜ Not started | — | — |
@@ -148,9 +151,10 @@ Do not ship a weaker test.
 Campaign rules (`dev/test-suite-audits/2026-12-14/CAMPAIGN.md`, binding):
 
 - Run tests only through the runner, by name: `/c/Users/Sam/.local/share/toolsmith/tools/bin/test-targeted go --cwd <worktree> --pkg <pkg> --run <Name>... --label infra-u3-<what> --log-dir C:/Users/Sam/.local/state/cvert-test-audit/2026-12-14/runs/infra`. Never `go test` directly on a DB-backed package; never `--db no`; never `--whole-package`.
-- Change only `internal/testutil` and this unit's docs. `dev/testing-pitfalls.md` is claimed by another session: only the lines that state `SeedCorpus`'s cost may change (Task 5.1).
-- Every commit has its `dev/implementation-log/` entry (one per PR is enough if the PR is one logical change; follow `dev/implementation-log/README.md`).
+- Change only `internal/testutil` and this unit's docs. `dev/testing-pitfalls.md` is claimed by another session: only the bullet that states `SeedCorpus`'s cost may change (Task 5.1).
+- Every commit has its own `dev/implementation-log/` entry (`dev/implementation-log/README.md`; `CLAUDE.md` "Development Workflow").
 - One plain git command per Bash call; `golangci-lint run --allow-parallel-runners ./internal/testutil/...` before the PR.
+- Tasks that share a file (1.1 in Phase 1; 4.1 and 4.2 in `corpus_test.go`) run one after another, never concurrently.
 
 Do NOT, anywhere in this unit:
 
@@ -162,33 +166,48 @@ Do NOT, anywhere in this unit:
 
 ---
 
+## Phase 0 — Baseline
+
+**Execution Status:** ⬜ NOT STARTED
+
+### Task 0.1: Case set and timings before any change
+
+On the branch at its base, before any code change:
+
+1. Run every top-level test of `internal/testutil` by name except `TestRyuk_ReapsOrphanedContainers` (list them with `go test -list '.*' ./internal/testutil`; that compiles and runs nothing), label `infra-u3-before`. Save the log path.
+2. `test-targeted cases --log <that log> --status` into the PR notes; this is the "before" case set (`CAMPAIGN.md` section 7).
+3. Record `TestSeedCorpus`'s elapsed (a direct seed) from that log.
+
+No commit.
+
+---
+
 ## Phase 1 — Strict, error-returning seed
 
 **Execution Status:** ⬜ NOT STARTED
 
-Today `SeedCorpus` calls `t.Fatalf` inside each fetcher, registers each fixture server with `t.Cleanup`, skips a feed that returns no patches with a log line (`seedcorpus.go:69-74`), skips a missing EPSS fixture (`:390-394`) and only `t.Error`s on a nil EPSS cursor (`:411-413`). A seed that runs inside a `sync.Once` cannot use `t`, and a template must never be published partly seeded. This phase makes one strict core that returns an error; `SeedCorpus` and `GoldenPatch`/`GoldenAdvisory` wrap it.
+Today `SeedCorpus` calls `t.Fatalf` inside each fetcher, registers each fixture server with `t.Cleanup`, skips a feed that returns no patches with a log line (`seedcorpus.go`, the loop in `SeedCorpus`), skips a missing EPSS fixture and only `t.Error`s on a nil EPSS cursor (`seedcorpus.go:378-381,397-399`). A seed that runs inside a `sync.Once` cannot use `t`. This phase makes one strict core that returns an error; `SeedCorpus` and `GoldenPatch`/`GoldenAdvisory` wrap it.
 
-Decision: `SeedCorpus` becomes strict too. One code path is simpler than a lenient and a strict mode, and `TestSeedCorpus` already pins every feed (fix unit 1), so a feed returning nothing already fails a test today; strictness moves that failure to every caller, which is where a broken fixture should show.
+Decision: one strict path for both. No caller relies on leniency (the fixture-first api callers create tenant and feed-state data before seeding, `internal/api/check_integration_test.go:53-57,240-245,488-490`, `internal/api/openapi_security_test.go:48-67`; none needs a missing feed to succeed). Direct callers get the per-feed strictness below; the template additionally validates the pinned counts before it is sealed (Task 3.1), because a partial feed (a Red Hat detail that 404s and is skipped, `internal/feed/redhat/adapter.go:469-474`; EPSS rows the adapter skips, `internal/feed/epss/adapter.go:256-281,322-334`) still yields patches and scores.
 
-### Task 1.1: Error-returning fetchers that close their own servers
-
-**Files:**
-- Modify: `internal/testutil/seedcorpus.go` (every `fetch<Feed>Golden`, `fetchAllPatches`, `goldenFetchers`, `goldenPatchWhere`)
-- Test: `internal/testutil/seedcorpus_internal_test.go` (new, `package testutil`)
-
-Change each fetcher's signature from `func(t *testing.T, projectRoot string) []feed.CanonicalPatch` to `func(projectRoot string) ([]feed.CanonicalPatch, error)`. Inside, every `t.Fatalf(...)` becomes `return nil, fmt.Errorf("<feed>: ...: %w", err)`, and `t.Cleanup(srv.Close)` becomes `defer srv.Close()`: the fetch finishes inside the function, so the server is no longer needed after it returns. `fetchAllPatches(adapter, cursor) ([]feed.CanonicalPatch, error)`. `goldenPatchWhere` calls the fetcher and turns an error into `t.Fatalf("%s: %v", caller, err)`; the "missing from fixtures" failure stays as it is. Keep building every client with `newFixtureClient(originalBase, srv)` (unit 1), so every fetch stays bound to its own fixture server.
-
-**Step 1 (red):** in the new internal test file, `TestFetchAllPatches_ReturnsAdapterError`: a fake `feed.Adapter` whose `Fetch` returns an error; `fetchAllPatches` must return it (wrapped, `errors.Is`). It does not compile until the signature changes.
-**Step 2:** run it through the runner (`--pkg ./internal/testutil --run TestFetchAllPatches_ReturnsAdapterError`), expect BUILD_FAIL.
-**Step 3:** change the signatures as above.
-**Step 4:** run `TestFetchAllPatches_ReturnsAdapterError`, `TestSeedCorpus`, `TestSeedCorpus_ParallelCallers` (all PASS).
-**Step 5:** commit: `test(testutil): golden fetchers return errors and close their servers`.
-
-### Task 1.2: One strict seed core
+### Task 1.1: One strict core, error-returning fetchers, closed adapters
 
 **Files:**
-- Modify: `internal/testutil/seedcorpus.go`
-- Test: `internal/testutil/seedcorpus_internal_test.go`
+- Modify: `internal/testutil/seedcorpus.go` (every `fetch<Feed>Golden`, `fetchAllPatches`, `goldenFetchers`, `goldenPatchWhere`, `SeedCorpus`, `applyEPSSGolden`, the `feedDef` type and loop)
+- Modify: `internal/testutil/seedcorpus_test.go` (the `TestSeedCorpus` comment, lines 14-19, still describes the helper's leniency: rewrite it to say the helper fails on an empty feed and the test pins the counts)
+- Create: `internal/testutil/seedcorpus_internal_test.go` (`package testutil`)
+
+Write the tests first (they do not compile until the change is made), then the change, in one commit.
+
+Tests (red: BUILD_FAIL, then green):
+- `TestFetchAllPatches_ReturnsAdapterErrorAndClosesAdapter`: a fake adapter whose `Fetch` returns an error and which implements `io.Closer` with a close counter; `fetchAllPatches` returns the error (`errors.Is`) and the adapter was closed exactly once.
+- `TestFetchAllPatches_ClosesAdapterAfterLastPage`: a fake adapter returning one page with `LastPage: true`; closed exactly once.
+- `TestSeedCorpusCore_FailsOnEmptyFeed`: `seedCorpus(ctx, nil, []corpusFeed{{"empty", <fetch returning nil, nil>}}, t.Logf)` returns an error naming `empty` (the nil store is never reached).
+- `TestSeedCorpusCore_ReturnsFetchError`: a feed whose fetch errors; the error is returned and names the feed.
+- `TestApplyEPSSGolden_FailsWithoutFixture`: `applyEPSSGolden` pointed at a project root with no `scores.csv.gz` returns an error. (`applyEPSSGolden` takes the project root, so the test passes `t.TempDir()`.)
+- `TestApplyEPSSGolden_FailsWhenNothingIsScored`: on an empty `NewTestDB` (no CVE rows), the golden EPSS apply scores nothing new; the function returns an error. It counts scores it set by comparing the scored count before and after the apply, not all scored rows (today's count includes rows scored earlier, `seedcorpus.go:401-405`).
+
+Change:
 
 ```go
 // corpusFeed is one feed of the corpus, in merge-precedence order (PLAN.md §5.1).
@@ -205,37 +224,28 @@ var corpusFeeds = []corpusFeed{
 }
 
 // seedCorpus ingests feeds through the merge pipeline into s, then applies the
-// golden EPSS scores. It fails on any feed that yields no patches, a missing EPSS
-// fixture, or EPSS scoring no CVE: the corpus is a fixture, and a partial one must
-// never reach a test. logf receives one line per feed.
+// golden EPSS scores. It fails on a feed that yields no patches, a missing EPSS
+// fixture, or an EPSS apply that scores no CVE. logf receives one line per feed.
 func seedCorpus(ctx context.Context, s *store.Store, feeds []corpusFeed, logf func(string, ...any)) (SeedStats, error)
 ```
 
-The body is today's `SeedCorpus` loop with errors returned instead of `t.Fatalf`, the zero-patch branch returning `fmt.Errorf("%s produced no patches", name)`, and `applyEPSSGolden(ctx, s.DB(), projectRoot) (int, error)` returning errors for a missing fixture, a failed `Apply`, a nil cursor, and zero scored CVEs. The source name passed to `merge.Ingest` is the feed name (today they are equal for every feed). `SeedCorpus(t, db)` becomes:
+- Each fetcher becomes `func(projectRoot string) ([]feed.CanonicalPatch, error)`: every `t.Fatalf` becomes `return nil, fmt.Errorf("<feed>: ...: %w", err)`; `t.Cleanup(srv.Close)` becomes `defer srv.Close()`; the client stays `newFixtureClient(originalBase, srv)` (unit 1).
+- `fetchAllPatches(adapter feed.Adapter, cursor json.RawMessage) ([]feed.CanonicalPatch, error)` closes the adapter on every exit when it implements `io.Closer` (MITRE and OSV hold an archive, `internal/feed/mitre/adapter.go:94-109,135-143,172-179`, `internal/feed/osv/adapter.go:137-139`; the loop runs with `context.Background()`, so nothing else releases it).
+- `applyEPSSGolden(ctx, db *sql.DB, projectRoot string) (int, error)` returns errors for a missing fixture, a failed `Apply`, a nil cursor and zero CVEs newly scored.
+- `SeedCorpus(t, db)` is `stats, err := seedCorpus(context.Background(), db.Store, corpusFeeds, t.Logf); if err != nil { t.Fatalf("SeedCorpus: %v", err) }; return stats`.
+- `goldenPatchWhere` calls the fetcher and turns its error into `t.Fatalf("%s: %v", caller, err)`; the "missing from fixtures" failure stays.
 
-```go
-func SeedCorpus(t *testing.T, db *TestDB) SeedStats {
-	t.Helper()
-	stats, err := seedCorpus(context.Background(), db.Store, corpusFeeds, t.Logf)
-	if err != nil {
-		t.Fatalf("SeedCorpus: %v", err)
-	}
-	return stats
-}
-```
+Run: the six new tests, `TestSeedCorpus`, `TestGoldenPatch_NVDInParallelTest`, and in `internal/merge` `TestMaterialHash_GoldenCorpusMatchesPins`, `TestSeedCorpus_StoresOnlyCanonicalEcosystems` and `TestIngest_DistroFixRecordsFirstSeen` (exercises `GoldenAdvisory`, `internal/merge/fix_first_seen_integration_test.go:53-60`). All PASS; the corpus is unchanged.
 
-**Step 1 (red):** `TestSeedCorpusCore_FailsOnEmptyFeed`: `seedCorpus(ctx, nil, []corpusFeed{{"empty", func(string) ([]feed.CanonicalPatch, error) { return nil, nil }}}, t.Logf)` returns an error naming `empty`. (A nil store is never reached: the error comes before any ingest.) `TestSeedCorpusCore_ReturnsFetchError`: a feed whose fetch returns an error; the error is returned and names the feed.
-**Step 2:** run, expect BUILD_FAIL.
-**Step 3:** implement.
-**Step 4:** run the two new tests, `TestSeedCorpus`, `TestSeedCorpus_ParallelCallers`, and `internal/merge`'s `TestMaterialHash_GoldenCorpusMatchesPins` (the corpus must be unchanged).
-**Step 5:** commit: `test(testutil): one strict, error-returning corpus seed`.
+Commit: `test(testutil): one strict, error-returning corpus seed`, with its log entry.
 
 ```
 After completing this group:
 Review the batch once, from a perspective the individual tasks did not
 apply (here: is every former t.Fatalf now an error that reaches the caller,
-and is no fixture server left open after its fetch?). Run further rounds
-only while the previous round produced material findings.
+and is no fixture server or archive left open after its fetch, on success or
+error?). Run further rounds only while the previous round produced material
+findings.
 ```
 
 ---
@@ -244,15 +254,16 @@ only while the previous round produced material findings.
 
 **Execution Status:** ⬜ NOT STARTED
 
-### Task 2.1: Extract `cloneDB`
+### Task 2.1: Extract `sharedCluster` and `cloneDB`
 
 **Files:**
 - Modify: `internal/testutil/postgres.go:118-187`
 
-Pure refactor, no behaviour change. Split `NewTestDB` into the cluster start and a new internal function:
+Pure refactor, no behaviour change:
 
 ```go
-// sharedCluster starts the binary's cluster on first use and returns it.
+// sharedCluster checks that TestMain called Run, starts the binary's cluster on
+// first use, and returns it.
 func sharedCluster(t *testing.T) *cluster
 
 // cloneDB creates a database from template on c, opens the superuser and app-role
@@ -261,11 +272,9 @@ func sharedCluster(t *testing.T) *cluster
 func cloneDB(t *testing.T, c *cluster, template string) *TestDB
 ```
 
-`NewTestDB(t)` becomes `return cloneDB(t, sharedCluster(t), templateDBName)`. Keep every existing comment (they describe the code as it is) next to the code it describes.
+`sharedCluster` keeps `checkRunner` before `clusterOnce`. `cloneDB` uses `c.admin`, a value copy of `c.url`, both pool configurations, and the existing cleanup order. Both call `t.Helper()`. `NewTestDB(t)` becomes `t.Helper(); return cloneDB(t, sharedCluster(t), templateDBName)`. Every existing comment stays next to the code it describes. Closing the stores' `*sql.DB` handles (INFRA-25) is a separate unit; do not add it here.
 
-**Step 1:** no new test: this is a refactor; the existing tests are the guard.
-**Step 2:** run `TestNewTestDB_IsolatedDatabasesShareOneCluster`, `TestNewTestDB_DropsDatabaseAtCleanup`, `TestCheckRunner_RequiresRun` (PASS).
-**Step 3:** commit: `refactor(testutil): clone helper shared by test database constructors`.
+Run `TestNewTestDB_IsolatedDatabasesShareOneCluster`, `TestNewTestDB_DropsDatabaseAtCleanup`, `TestCheckRunner_RequiresRun` (PASS). Commit: `refactor(testutil): clone helper shared by test database constructors`, with its log entry.
 
 ---
 
@@ -273,11 +282,15 @@ func cloneDB(t *testing.T, c *cluster, template string) *TestDB
 
 **Execution Status:** ⬜ NOT STARTED
 
-### Task 3.1: `corpusTemplate` and `NewCorpusDB`
+### Task 3.1: `corpusTemplate`, `NewCorpusDB`, and their lifecycle tests
 
 **Files:**
 - Create: `internal/testutil/corpus.go`
-- Test: `internal/testutil/corpus_internal_test.go` (new, `package testutil`)
+- Create: `internal/testutil/corpus_internal_test.go` (`package testutil`)
+
+Write the tests below first (BUILD_FAIL), then the implementation, in one commit.
+
+Design:
 
 ```go
 // ABOUTME: Test helper that gives each test its own database holding the golden corpus.
@@ -286,79 +299,85 @@ func cloneDB(t *testing.T, c *cluster, template string) *TestDB
 // corpusDBName is the sealed template every NewCorpusDB database is cloned from.
 const corpusDBName = "cvert_ops_corpus"
 
-// corpusTemplate prepares one corpus template database on a cluster, once.
-// Tests build their own with a different name and seed to exercise first use and
-// failure without touching the binary's shared template.
+// corpusTemplate prepares one corpus template database on a cluster, once. Tests
+// build their own, with another name and seed, to exercise first use and failure
+// without touching the binary's shared template. Always used through a pointer
+// (it holds a sync.Once).
 type corpusTemplate struct {
-	name  string
-	seed  func(ctx context.Context, s *store.Store) error
-	once  sync.Once
-	err   error
-	seeds atomic.Int32 // times seed ran; read by tests
+	name     string
+	seed     func(ctx context.Context, s *store.Store) error
+	validate func(ctx context.Context, s *store.Store) error
+	once     sync.Once
+	err      error
 }
 
-var sharedCorpus = &corpusTemplate{name: corpusDBName, seed: seedGoldenCorpus}
-
-// seedGoldenCorpus is the shared template's seed: the strict core, silent.
-func seedGoldenCorpus(ctx context.Context, s *store.Store) error {
-	_, err := seedCorpus(ctx, s, corpusFeeds, func(string, ...any) {})
-	return err
-}
+var sharedCorpus = &corpusTemplate{name: corpusDBName, seed: seedGoldenCorpus, validate: validateGoldenCorpus}
 
 // NewCorpusDB returns a TestDB backed by a new database cloned from the binary's
 // corpus template: the migrated schema plus the corpus SeedCorpus produces, and
 // nothing else. The first call in a binary prepares the template; concurrent first
 // callers wait for it. Clock-written columns (date_modified_canonical, ingested_at,
-// first-seen dates) hold the time the template was seeded, which is earlier than
-// the calling test. The database and pools are cleaned up via t.Cleanup.
+// first-seen dates) hold the time the template was prepared and are never
+// refreshed. The database and pools are cleaned up via t.Cleanup.
 func NewCorpusDB(t *testing.T) *TestDB {
 	t.Helper()
-	c := sharedCluster(t)
-	if err := sharedCorpus.prepare(context.Background(), c); err != nil {
-		t.Fatalf("prepare corpus template: %v", err)
-	}
-	return cloneDB(t, c, sharedCorpus.name)
+	return cloneFromTemplate(t, sharedCorpus)
 }
 
-// prepare creates, seeds and seals the template on c the first time it is called,
-// and returns the same result to every caller. On failure it drops the partial
-// database, so no clone can ever see it.
+// cloneFromTemplate prepares ct on the shared cluster and clones it. NewCorpusDB
+// and the lifecycle tests go through it.
+func cloneFromTemplate(t *testing.T, ct *corpusTemplate) *TestDB {
+	t.Helper()
+	c := sharedCluster(t)
+	if err := ct.prepare(context.Background(), c); err != nil {
+		t.Fatalf("prepare corpus template %s: %v", ct.name, err)
+	}
+	return cloneDB(t, c, ct.name)
+}
+
+// errPrepareInterrupted is the result left behind if build panics: the Once is
+// done either way, and no caller may then see a usable template.
+var errPrepareInterrupted = errors.New("corpus template preparation did not finish")
+
 func (ct *corpusTemplate) prepare(ctx context.Context, c *cluster) error {
-	ct.once.Do(func() { ct.err = ct.build(ctx, c) })
+	ct.once.Do(func() {
+		ct.err = errPrepareInterrupted
+		ct.err = ct.build(ctx, c)
+	})
 	return ct.err
 }
 ```
 
-`build` does, in order, returning the first error (and on any error after step 1, dropping the database with `ALTER DATABASE ... IS_TEMPLATE false` if needed, then `DROP DATABASE IF EXISTS ... WITH (FORCE)`, and joining any drop error with `errors.Join`):
+`seedGoldenCorpus(ctx, s)` calls `seedCorpus(ctx, s, corpusFeeds, func(string, ...any) {})`. `validateGoldenCorpus(ctx, s)` checks the pinned counts that `TestSeedCorpus` checks (`internal/testutil/seedcorpus_test.go:35-68`): 71 rows in `cves`, 21 with `epss_score`, and the advisories per `source_name` in `cve_sources` (NVD 29, MITRE 39, GHSA 12, OSV 68, KEV 10, MSRC 3, Red Hat 5); it returns an error naming the first mismatch. The two places hold the numbers independently on purpose: the test is the corpus's own check, the validation guards publication.
 
-1. `CREATE DATABASE <name> TEMPLATE cvert_ops_template` on `c.admin`.
-2. Open a superuser `pgxpool` on it exactly as `cloneDB` does (same `ParseConfig`, `store.DefaultQueryExecMode`); `s := store.New(pool)`.
-3. `ct.seeds.Add(1)`; `err := ct.seed(ctx, s)`.
-4. Close `s.DB()` (the `*sql.DB` `store.New` opened, `internal/store/store.go:47-55`), then `pool.Close()`. Both always, also when the seed failed.
-5. If the seed failed: drop and return the error, wrapped with the template name.
-6. `ALTER DATABASE <name> WITH ALLOW_CONNECTIONS false IS_TEMPLATE true` on `c.admin`.
+`build(ctx, c)`:
 
-All identifiers through `pgx.Identifier{...}.Sanitize()`, as `postgres.go` does. No `t` anywhere in `build`.
+1. `CREATE DATABASE <name> TEMPLATE cvert_ops_template` on `c.admin`. If this fails, return the error (nothing exists to clean).
+2. From here, a deferred cleanup runs unless the template was published: with a fresh `context.Background()` (not `ctx`), `dropTemplate(cleanupCtx, c.admin, name)`, and its error joined to the returned one (`errors.Join`).
+3. In an inner function, so both close before step 4: open a superuser `pgxpool` on the database exactly as `cloneDB` does; `s := store.New(pool)`; `err := ct.seed(ctx, s)`; if nil, `err = ct.validate(ctx, s)`; then always `s.DB().Close()` and `pool.Close()`, joining a close error to `err`. Return `err` if non-nil.
+4. `ALTER DATABASE <name> WITH ALLOW_CONNECTIONS false IS_TEMPLATE true` on `c.admin`. Mark published only after it returns nil.
 
-**Steps (red first for each test below; each test builds its own `corpusTemplate` with name `"corpus_test_" + <random hex>` and a cheap fake seed, registers a cleanup that runs `ALTER DATABASE ... IS_TEMPLATE false` and `DROP DATABASE IF EXISTS ... WITH (FORCE)` on `shared.admin`, calls `t.Parallel()`, gets the cluster with `c := sharedCluster(t)` and calls `ct.prepare(ctx, c)` on its own `corpusTemplate` value, never on `sharedCorpus`; `corpusTemplate` holds a `sync.Once`, so it is always used through a pointer):**
+`dropTemplate(ctx, admin, name) error` is idempotent: if `pg_database` has the name with `datistemplate`, `ALTER DATABASE <name> WITH IS_TEMPLATE false` first (PostgreSQL refuses to drop a database marked as a template, even with `FORCE`), then `DROP DATABASE IF EXISTS <name> WITH (FORCE)` as a separate statement. The lifecycle tests' cleanups use it too. All identifiers go through `pgx.Identifier{...}.Sanitize()`. No `t` anywhere in `build` or `dropTemplate`.
 
-- `TestCorpusTemplate_PreparesOnceForConcurrentCallers`: fake seed `CREATE TABLE corpus_marker (x int); INSERT INTO corpus_marker VALUES (1)` via `s.DB()`. Eight goroutines call `prepare` at once behind a start barrier (a closed channel); all return nil; `seeds.Load() == 1`; three `cloneDB` calls give three distinct `current_database()` names, each with one `corpus_marker` row; after those three subtests end (their cleanups ran), a fourth `cloneDB` still succeeds.
-- `TestCorpusTemplate_FailedSeedFailsEveryCallerAndLeavesNoDatabase`: fake seed inserts the marker row, then returns `errors.New("seed failed halfway")`. Eight concurrent callers each get an error wrapping that one (`errors.Is` on a sentinel); `seeds.Load() == 1`; a ninth call after them returns the same error without running the seed again (`seeds` still 1); `pg_database` has no row with the template's name.
-- `TestCorpusTemplate_IsSealedAndClosed`: after a successful `prepare`, `SELECT datallowconn, datistemplate FROM pg_database WHERE datname = $1` gives `false, true`; `SELECT count(*) FROM pg_stat_activity WHERE datname = $1` gives 0; connecting with the superuser URL pointed at the template fails with SQLSTATE `55000` ("is not currently accepting connections"), checked through `errors.As` into `*pgconn.PgError` — not any connection error.
-- `TestNewCorpusDB_DropsDatabaseAtCleanup`: the shape of `TestNewTestDB_DropsDatabaseAtCleanup`, with `NewCorpusDB` (uses the real shared template, so it also proves first use of the shared template works).
-- `TestNewCorpusDB_ClonesAdvanceSequencesIndependently`: two `NewCorpusDB` clones; `nextval('alert_event_feed_seq')` twice in clone A; clone B's first `nextval` equals clone A's first.
+Tests (each calls `t.Parallel()`; the first four build their own `corpusTemplate` named `"corpus_test_" + <8 random bytes hex>` with a fake seed and `validate` returning nil, and register `t.Cleanup(func() { dropTemplate(context.Background(), shared.admin, name) })` after `sharedCluster(t)`; a fake seed counts its own calls in a closure variable, an `atomic.Int32`):
 
-Run each through the runner as it is written, see it fail for the stated reason, implement, see it pass.
+- `TestCorpusTemplate_ConcurrentFirstUseSeedsOnceAndClones`: fake seed `CREATE TABLE corpus_marker (x int); INSERT INTO corpus_marker VALUES (1)` through `s.DB()`. Eight parallel subtests, released together by a closed channel, each call `cloneFromTemplate(t, ct)` and check `current_database()` and one `corpus_marker` row, recording the name. After they finish (a `t.Run` group), the seed ran once, the eight names are distinct, and a ninth `cloneFromTemplate` still succeeds (the first clones' cleanups ran).
+- `TestCorpusTemplate_FailedSeedFailsEveryCallerAndLeavesNothing`: fake seed inserts the marker row, then returns a sentinel error. Eight concurrent `ct.prepare(ctx, c)` calls all return an error that `errors.Is` the sentinel; a ninth call returns it too and the seed ran once; `pg_database` has no row for the name. A variant with `validate` returning a sentinel (seed succeeded) behaves the same.
+- `TestCorpusTemplate_ClosesSeedingHandles`: the fake seed keeps `s.DB()` and `s.Pool()` in closure variables. After a successful `prepare`, `Ping` on the `*sql.DB` returns `sql: database is closed`, and `Acquire` on the pool returns an error; the same after a failed seed (a second template).
+- `TestCorpusTemplate_IsSealed`: after a successful `prepare`, `SELECT datallowconn, datistemplate FROM pg_database WHERE datname = $1` gives `false, true`; `SELECT count(*) FROM pg_stat_activity WHERE datname = $1` gives 0; a `pgx.Connect` with the superuser URL pointed at the template fails with a `*pgconn.PgError` whose `Code` is `55000` (checked with `errors.As`), not some other error.
+- `TestNewCorpusDB_DropsDatabaseAtCleanup` (shared template): the shape of `TestNewTestDB_DropsDatabaseAtCleanup`, with `NewCorpusDB`.
+- `TestNewCorpusDB_ClonesAdvanceSequencesIndependently` (shared template): two clones; in A, two `nextval('alert_event_feed_seq')` calls, the second greater than the first; B's first `nextval` equals A's first.
 
-**Commit:** `test(testutil): corpus template database and NewCorpusDB`.
+Commit: `test(testutil): corpus template database and NewCorpusDB`, with its log entry.
 
 ```
 After completing this group:
 Review the batch once, from a perspective the individual tasks did not
-apply (here: can any path publish a template with an open connection or a
-partial seed; can a failed prepare leave a database behind; does Run's
-container termination still clean everything up?). Run further rounds
-only while the previous round produced material findings.
+apply (here: can any path publish a template with an open handle or an
+unvalidated seed; can a failed or interrupted prepare leave a database or a
+usable result behind; does Run's container termination still clean
+everything up?). Run further rounds only while the previous round produced
+material findings.
 ```
 
 ---
@@ -367,35 +386,36 @@ only while the previous round produced material findings.
 
 **Execution Status:** ⬜ NOT STARTED
 
+Both tasks write `internal/testutil/corpus_test.go` (new, `package testutil_test`); run them one after the other.
+
 ### Task 4.1: Equivalence with a direct seed
 
-**Files:**
-- Test: `internal/testutil/corpus_test.go` (new, `package testutil_test`) for the black-box tests; helpers it needs stay in that file.
+`TestNewCorpusDB_MatchesSeedCorpus` (`t.Parallel()`): database A = `NewTestDB` + `SeedCorpus`; database B = `NewCorpusDB`.
 
-`TestNewCorpusDB_MatchesSeedCorpus` (`t.Parallel()`): database A = `NewTestDB` + `SeedCorpus`; database B = `NewCorpusDB`. For every base table in schema `public` except `schema_migrations` (`SELECT table_name FROM information_schema.tables WHERE table_schema = 'public' AND table_type = 'BASE TABLE'`):
+1. The base tables of schema `public` except `schema_migrations` (`information_schema.tables`, `table_type = 'BASE TABLE'`) are the same set in A and B.
+2. **Generated columns, named explicitly** in the test, with the migration each comes from:
+   - `cves.date_modified_canonical`, `cves.date_first_seen` (`migrations/000002_create_cve_core.up.sql:17-18`); `cves.date_match_inputs_changed` (merge's clock, `internal/merge/pipeline.go:212-220`, `migrations/000063_match_inputs_recheck.up.sql:13`); `cves.date_epss_updated` (`internal/store/queries/cves.sql:269-276`);
+   - `cve_sources.ingested_at` (`000002:89`); `cve_raw_payloads.id`, `cve_raw_payloads.ingested_at` (`000002:108,111`); `cve_references.id` (`000002:130`); `cve_affected_packages.id` (`000002:150`); `cve_affected_cpes.id` (`000002:172`); `epss_staging.ingested_at` (`000002:196`);
+   - `cve_vendor_enrichment.id`, `created_at`, `updated_at` (`migrations/000029_vendor_enrichment.up.sql:6,13-14`);
+   - `cve_cpe_matches.id`, `cve_cna_affected.id` (`migrations/000053_create_cve_version_ranges.up.sql:15,39`);
+   - `cve_fix_first_seen.first_seen_at` (`migrations/000069_cve_fix_first_seen.up.sql:31`); its `fix_key` is deterministic and compared exactly.
+   The implementer checks whether `epss_staging.as_of_date` comes from the fixture or the clock (`internal/feed/epss/adapter.go`); if the clock, it joins the list with its source line.
+3. **The list is checked against the catalog:** for every table with rows in A, the columns whose `column_default` contains `now()` or `gen_random_uuid()` (`information_schema.columns`) must be exactly the list's members on that table, minus the two clock-written columns without a default (`date_match_inputs_changed`, `date_epss_updated`); a column with such a default missing from the list, or a listed column that no longer exists, fails the test with the column's name.
+4. **Rows compared in PostgreSQL**, so numbers keep their exact text: per table, `SELECT ((to_jsonb(t) - $1::text[]) || <jsonb_build_object of each generated column name to (column IS NULL)>)::text AS r FROM <table> t ORDER BY r`, built with sanitized identifiers; row counts and the sorted `r` strings must be equal. Check scan errors and `rows.Err()`.
+5. `feed_sync_state` and `feed_fetch_log` have 0 rows in B (asserted by name; `TestCheckIntegration_GoldenCorpusNoCursors` in `internal/api` depends on it).
 
-1. row counts in A and B are equal;
-2. rows are equal after normalization: read `SELECT to_jsonb(t) FROM <table> t` from each, decode each row into `map[string]any`, replace the value of every *generated* column with `value == nil` (a bool), re-encode with `json.Marshal` (sorted keys), sort the strings, compare the slices.
+`TestNewCorpusDB_SiblingClonesAreIdentical`: two `NewCorpusDB` databases, the same table walk with **no** normalization (`SELECT to_jsonb(t)::text ... ORDER BY 1`): they are copies of one template.
 
-Generated columns are (a) every column whose `column_default` contains `now()` or `gen_random_uuid()` (from `information_schema.columns`), plus (b) the columns written by a statement's clock rather than a default: `cves.date_match_inputs_changed` (merge's Go clock, `internal/merge/pipeline.go:212-220`) and `cves.date_epss_updated` (`internal/store/queries/cves.sql:269-281`). The test fails if a column in list (b) no longer exists, so the list cannot rot silently. Every other column, fixture-derived dates included, is compared exactly. If a table's rows reference a generated UUID of another table (none found when this plan was written), the comparison fails and shows it; extend the normalization then, do not drop the table.
+Break test (required; quote the failing line in the PR): temporarily add, in `corpus.go`'s template path after `validate` succeeds and before the handles close, `UPDATE cves SET epss_score = NULL WHERE cve_id = (SELECT min(cve_id) FROM cves WHERE epss_score IS NOT NULL)`; `TestNewCorpusDB_MatchesSeedCorpus` must fail on `cves` with the differing row. Restore with `git checkout -- internal/testutil/corpus.go`.
 
-3. `feed_sync_state` and `feed_fetch_log` have 0 rows in B (asserted by name, because `TestCheckIntegration_GoldenCorpusNoCursors` in `internal/api` depends on it).
-
-Then `TestNewCorpusDB_SiblingClonesAreIdentical`: two `NewCorpusDB` databases compared with the same table walk and **no** normalization: they are copies of one template.
-
-Break test (required, quote the failing line in the PR): temporarily make `seedGoldenCorpus` skip the EPSS step; `TestNewCorpusDB_MatchesSeedCorpus` must fail on `cves` (`epss_score`). Restore with `git checkout -- internal/testutil/seedcorpus.go`.
-
-**Commit:** `test(testutil): corpus clones match a direct seed`.
+Commit: `test(testutil): corpus clones match a direct seed`, with its log entry.
 
 ### Task 4.2: Clone privacy and the app role
 
-**Files:**
-- Test: `internal/testutil/corpus_test.go`
+- `TestNewCorpusDB_ClonesArePrivate`: clones A and B. In A, three writes, each checked to have changed exactly one row and to read back the new value: `cves.description_primary` of the smallest `cve_id`; `epss_score` of the smallest scored `cve_id`; one `cve_references` row's `url` (smallest `id`). Then `MustCreateOrg` in A. B still has the three original values (read from B before A's writes, and again after) and 0 rows in `organizations`. A clone C created after those writes has the same original values and no org: C shows the template stayed clean without a connection to it. A plain `NewTestDB` has 0 rows in `cves`.
+- `TestNewCorpusDB_AppRoleReadsCorpusAndRLSHolds`: in one clone, `tdb.DB()` and `tdb.AppStore.DB()` report the same `current_database()`, and the app store's `current_user` is `cvert_ops_app`. The app store reads `SELECT count(*) FROM cves` = 71 (the corpus is global). Create an org (`MustCreateOrg`) and a watchlist through the superuser store (`CreateWatchlist(ctx, orgID, uuid.NullUUID{}, "w", sql.NullString{})`); the superuser counts 1 watchlist; the app store's raw `SELECT count(*) FROM watchlists` without `app.org_id` counts 0 (fail-closed RLS); `tdb.AppStore.GetWatchlist(ctx, orgID, id)` returns the watchlist (scoped read works; `internal/store/watchlist.go:95-97`).
 
-- `TestNewCorpusDB_ClonesArePrivate`: clones A and B. In A: `UPDATE cves SET description_primary = 'changed in A' WHERE cve_id = (SELECT min(cve_id) FROM cves)` and `MustCreateOrg`. B: that CVE's description is the original and `SELECT count(*) FROM organizations` is 0. Then a clone C created after those writes: same checks. C shows the template stayed clean without opening a connection to the template. A plain `NewTestDB` has 0 CVEs.
-- `TestNewCorpusDB_AppRoleReadsCorpusAndRLSHolds`: in a clone, `tdb.AppStore.DB()` reads `SELECT count(*) FROM cves` = 71 (the corpus is global). Create an org and a watchlist through the superuser store (`MustCreateOrg`, `CreateWatchlist(ctx, orgID, uuid.NullUUID{}, "w", sql.NullString{})`); the superuser sees 1 watchlist; `tdb.AppStore.DB()` without `app.org_id` set sees 0 (fail-closed RLS, `CLAUDE.md` "Tenant isolation").
-
-**Commit:** `test(testutil): corpus clones are private and keep RLS`.
+Commit: `test(testutil): corpus clones are private and keep RLS`, with its log entry.
 
 ```
 After completing this group:
@@ -413,14 +433,11 @@ rounds only while the previous round produced material findings.
 
 ### Task 5.1: Cost line in testing-pitfalls
 
-**Files:**
-- Modify: `dev/testing-pitfalls.md`, section 9, the bullet "Speed matters — `SeedCorpus` takes ~10s (Docker startup)" only.
+`dev/testing-pitfalls.md`, section 9, the bullet "Speed matters — `SeedCorpus` takes ~10s (Docker startup)" only: `SeedCorpus` takes about 14 s on a quiet host and was measured at 17 and 48 s under load (`dev/test-suite-audits/2026-12-14/inventory-db-lifecycle.md` section 4, `inventory-seedcorpus.md` section 2); a test that only needs the corpus uses `testutil.NewCorpusDB(t)`, a warm serial clone measured at 0.066 s. No other line of that file changes. Commit with its log entry.
 
-Replace that bullet's text with the measured cost and the alternative: `SeedCorpus` takes about 14 s on a quiet host, and up to 48 s under load (`dev/test-suite-audits/2026-12-14/inventory-db-lifecycle.md` section 4); a test that only needs the corpus uses `testutil.NewCorpusDB(t)`, a clone in well under a second. No other line of that file changes (another session holds it).
+### Task 5.2: After-run, lint, PR
 
-### Task 5.2: Log entry, lint, PR
-
-- `dev/implementation-log/<UTC>-corpus-template-database.md` per `dev/implementation-log/README.md`.
-- `golangci-lint run --allow-parallel-runners ./internal/testutil/...`: 0 issues.
-- PR to `dev` titled `test(testutil): corpus template database and NewCorpusDB`. Body: targeted runs with STATUS lines and log paths; the case set (`test-targeted cases` before and after; only additions); every break test with its failing line; the corpus-equivalence result; a note that callers outside `internal/testutil` are unchanged and adopt `NewCorpusDB` in their own PRs (default adopters: `internal/alert` 4, `internal/store` 3, `internal/api` 1 now and 2 more after their fixture takes a database; `internal/merge` keeps `SeedCorpus`); the Astra review rounds.
-- Update this plan's Execution Status (separate commit after the work, per the contract).
+1. Run the Phase 0 test list again plus every new test, label `infra-u3-after`; `test-targeted diff-cases --before <Phase 0 log> --after <this log>`: only additions. Record `TestSeedCorpus`'s elapsed (direct seed) and the new tests' elapsed (warm clones), from the same run, separately.
+2. `golangci-lint run --allow-parallel-runners ./internal/testutil/...`: 0 issues.
+3. PR to `dev` titled `test(testutil): corpus template database and NewCorpusDB`. Body: targeted runs with STATUS lines and log paths; the case-set diff; every break test with its failing line; the timings; a note that callers outside `internal/testutil` are unchanged and adopt `NewCorpusDB` in their own PRs (expected adopters: `internal/alert` 5, per `dev/plans/2026-12-14-test-audit-alert-corpus.md` where `TestProductMatch_SeededCorpus` stays on the corpus; `internal/store` 3; `internal/api` 1 now and 2 more after their fixture takes a database; `internal/merge` keeps `SeedCorpus`); the Astra review rounds; "Full suite: not run".
+4. Update this plan's Execution Status (separate commit after the work, per the contract), and send the orchestrator one line.

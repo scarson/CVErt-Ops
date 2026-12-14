@@ -102,8 +102,8 @@ notes and commit messages.
 <!-- Plan review and Overall are the only lines above the table. New content goes
      in the Deviations / Discoveries subsections below it — never above the table. -->
 
-**Plan review:** ⬜ NOT RUN
-**Overall:** Not started.
+**Plan review:** ✅ COMPLETED 2026-12-14 — 2 independent rounds (Astra); round 2's single finding (Phase 3 case count) applied as it stated, not re-reviewed
+**Overall:** 0/4 phases shipped.
 
 | Phase | Status | Ship SHA(s) | Notes |
 |---|---|---|---|
@@ -807,4 +807,4 @@ describe('InvitationView with a router', () => {
 
 **Show each failing.** `CveDetailView.vue`: `watch(cveId, () => {` → `watch(() => 0, () => {`. `InvitationView.vue`: `watch(token, async () => {` → `watch(() => 0, async () => {` (its `immediate: true` is the view's only first load, so the watch must still run once). Run the new spec, quote the failing line, `git checkout -- <view>`.
 
-**Gate:** both specs pass with no `Vue warn`; the case diff shows exactly two added entries (file and title) and 679 in total; the checklist above.
+**Gate:** both specs pass with no `Vue warn`; the checklist above. **Case count, without another full run:** `test-targeted diff-cases --before <last full 677-case report> --after <that same report> --after <the two new specs' report>` (repeated `--after` reports are unioned). Expected: `REMOVED: 0`, `ADDED: 2`, `STATUS_CHANGED: 0`, `STATUS: DIFFERENT` (exit 1). State 679 as the accounted total: 677 run plus 2 added.

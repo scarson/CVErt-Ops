@@ -149,7 +149,7 @@ Run the eight tests by name on the branch before any change, label `store-u1-bef
 
 Use `t.Fatalf` with the method name, matching the surrounding checks in each file.
 
-Break test: in `internal/store/generated/jobs.sql.go`, make the `CompleteJob` query match no row (for example add `AND false` to its `WHERE`). Expected: `TestHasPendingOrRunningJob_Succeeded` fails. Today it would also fail, but at the final assertion ("should return false for succeeded job"), not at the step that broke. If `CompleteJob` returns no error when no row matches, the break shows that instead; record what it shows. Restore with `git checkout --`.
+Break test: in `internal/store/generated/jobs.sql.go`, make the `ClaimJob` query match no row (add `AND false` to its `WHERE`). `ClaimJob` then returns `nil, nil` (`internal/store/jobs.go:39-41`), and `CompleteJob` and `FailJob` are `:exec` queries that return no error when no row matches. Expected: both `TestHasPendingOrRunningJob_Succeeded` and `_Dead` fail at the new claim check, naming the claim. Today they fail too, but only at the final assertion ("should return false for succeeded job"), which does not say which step broke. Restore with `git checkout --`.
 
 ### Task 2.2 — Clock-independent timestamps (SD-5)
 

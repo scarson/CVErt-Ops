@@ -13,6 +13,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"net/url"
 
@@ -467,6 +468,7 @@ func TestFetch_Success(t *testing.T) {
 		Transport: &redirectTransport{targetURL: srv.URL, inner: http.DefaultTransport},
 	}
 	adapter := New(client)
+	adapter.rateLimiter = rate.NewLimiter(rate.Inf, 1) // the test checks the patches, not pacing
 
 	result, err := adapter.Fetch(context.Background(), nil)
 	if err != nil {
@@ -717,6 +719,7 @@ func TestFetch_CSAFHTTPError(t *testing.T) {
 		Transport: &redirectTransport{targetURL: srv.URL, inner: http.DefaultTransport},
 	}
 	adapter := New(client)
+	adapter.rateLimiter = rate.NewLimiter(rate.Inf, 1) // the test checks the error path, not pacing
 
 	_, err := adapter.Fetch(context.Background(), nil)
 	if err == nil {
@@ -850,4 +853,17 @@ func csafToPatchesFromJSON(data []byte) ([]feed.CanonicalPatch, error) {
 		return nil, err
 	}
 	return csafToPatches(doc), nil
+}
+
+// TestNew_RateLimitIsOneRequestPerSecond pins the limiter New configures. The other
+// tests, the golden test included, replace it so they do not wait on it.
+func TestNew_RateLimitIsOneRequestPerSecond(t *testing.T) {
+	t.Parallel()
+	a := New(nil)
+	if got, want := a.rateLimiter.Limit(), rate.Every(time.Second); got != want {
+		t.Errorf("rate limit = %v per second, want %v (one request per second)", got, want)
+	}
+	if got := a.rateLimiter.Burst(); got != 1 {
+		t.Errorf("burst = %d, want 1", got)
+	}
 }

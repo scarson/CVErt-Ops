@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/scarson/cvert-ops/internal/feed"
+	"golang.org/x/time/rate"
 )
 
 func TestParseLinkHeader(t *testing.T) {
@@ -938,6 +939,19 @@ func TestAdapterRateLimiterNonNil(t *testing.T) {
 	}
 }
 
+// TestNew_RateLimitIsOneRequestPerSecond pins the limiter New configures.
+// TestFetch_OnePagePerCall replaces it so it does not wait on it.
+func TestNew_RateLimitIsOneRequestPerSecond(t *testing.T) {
+	t.Parallel()
+	a := New(nil)
+	if got, want := a.rateLimiter.Limit(), rate.Every(1*time.Second); got != want {
+		t.Errorf("rate limit = %v per second, want %v (one request per second)", got, want)
+	}
+	if got := a.rateLimiter.Burst(); got != 1 {
+		t.Errorf("burst = %d, want 1", got)
+	}
+}
+
 // --- Fetch-level integration tests (httptest + redirectTransport) ---
 
 // redirectTransport intercepts outbound requests and rewrites their scheme/host
@@ -1101,6 +1115,7 @@ func TestFetch_OnePagePerCall(t *testing.T) {
 		},
 	}
 	adapter := New(client)
+	adapter.rateLimiter = rate.NewLimiter(rate.Inf, 1) // the test checks one page per call, not pacing
 
 	// First call: should return only page 1 with LastPage=false.
 	result1, err := adapter.Fetch(context.Background(), nil)

@@ -98,12 +98,12 @@ notes and commit messages.
 <!-- Plan review and Overall are the only lines above the table. New content goes
      in the Deviations / Discoveries subsections below it — never above the table. -->
 
-**Plan review:** ⬜ NOT RUN
-**Overall:** Not started.
+**Plan review:** ✅ COMPLETED 2026-12-14 — 1 round (Astra turn 023, plan and diff together, no findings, one wording nit applied)
+**Overall:** 1/1 phases shipped.
 
 | Phase | Status | Ship SHA(s) | Notes |
 |---|---|---|---|
-| 1 — tests forward through the server's transport | ⬜ Not started | — | — |
+| 1 — tests forward through the server's transport | ✅ Shipped | `fcc9e986` | PR to follow |
 
 ### Deviations
 - _None yet._
@@ -114,11 +114,11 @@ notes and commit messages.
 
 ## Cause
 
-Found by ta-infra in PR #470 (`reroute.To` forwards through a private transport). In Go 1.27.5, for a response with no body, `readLoop` puts the connection in the idle pool (`net/http/transport.go:2561`) before it hands the response to `RoundTrip` (`:2568`). `httptest.Server.Close` calls `CloseIdleConnections` on `http.DefaultTransport` (`net/http/httptest/server.go:515`). If any other test's server closes in that gap, it closes this test's in-flight connection and the request fails with "http: CloseIdleConnections called". Both tests are parallel, use `Base: http.DefaultTransport`, and their handlers write no body.
+Found by ta-infra in PR #470 (`reroute.To` forwards through a private transport). In Go 1.27.5, for a response with no body, `readLoop` puts the connection in the idle pool (`net/http/transport.go:2561`) before it hands the response to `RoundTrip` (`:2568`). `httptest.Server.Close` calls `CloseIdleConnections` on `http.DefaultTransport` (`net/http/httptest/server.go:515`). If any other test's server closes in that gap, it closes this test's in-flight connection and the request can fail with "http: CloseIdleConnections called" (when the transport sees the response before the close, it still returns it, so not every close in the gap fails; `net/http/transport.go:3114-3126`). Both tests are parallel, use `Base: http.DefaultTransport`, and their handlers write no body.
 
 ## Phase 1 — tests forward through the server's transport
 
-**Execution Status:** ⬜ NOT STARTED
+**Execution Status:** ✅ SHIPPED at `fcc9e986` on 2026-12-14 (PR to dev to follow; merge SHA recorded after merge)
 
 Files: `internal/feed/util_test.go` only.
 

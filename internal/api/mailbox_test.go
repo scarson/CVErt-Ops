@@ -7,7 +7,6 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"unicode"
 
 	"github.com/scarson/cvert-ops/internal/testutil"
 )
@@ -26,9 +25,9 @@ func newMailbox(t *testing.T) testutil.Mailbox {
 }
 
 // wantMail requires mbx to hold exactly len(subjects) messages, whose subjects
-// are subjects in any order, each with a non-empty ID, and returns them. With
-// subjects it first waits for that many messages; with none it takes one
-// snapshot, which shows that nothing has arrived by then.
+// are subjects in any order, each with a non-empty ID that no other message
+// has, and returns them. With subjects it first waits for that many messages;
+// with none it takes one snapshot, which shows that nothing has arrived by then.
 func wantMail(t *testing.T, mbx testutil.Mailbox, subjects ...string) []testutil.InboxMessage {
 	t.Helper()
 	var msgs []testutil.InboxMessage
@@ -38,10 +37,12 @@ func wantMail(t *testing.T, mbx testutil.Mailbox, subjects ...string) []testutil
 		msgs = mbx.WaitForMessages(t, len(subjects))
 	}
 	got := make([]string, 0, len(msgs))
+	ids := make(map[string]bool, len(msgs))
 	for _, m := range msgs {
-		if m.ID == "" {
-			t.Fatalf("mailbox %s: a message has no ID: %+v", mbx.Name, msgs)
+		if m.ID == "" || ids[m.ID] {
+			t.Fatalf("mailbox %s: a message has no ID or a repeated one: %+v", mbx.Name, msgs)
 		}
+		ids[m.ID] = true
 		got = append(got, m.Subject)
 	}
 	want := slices.Clone(subjects)
@@ -55,20 +56,26 @@ func wantMail(t *testing.T, mbx testutil.Mailbox, subjects ...string) []testutil
 
 // mailedToken reads message id of mbx and returns the token of the one link its
 // text body carries to linkPrefix (for example
-// "http://localhost:8080/reset-password?token="). It requires exactly one such
-// link and a 64-digit hex token (32 bytes, as the handlers make), and never
-// prints the token.
+// "http://localhost:8080/reset-password?token="). The link must be a whole
+// whitespace-separated word that starts with linkPrefix, the only one, and its
+// token 64 hex digits (32 bytes, as the handlers make). It never prints the
+// token.
 func mailedToken(t *testing.T, mbx testutil.Mailbox, id, linkPrefix string) string {
 	t.Helper()
 	text := mbx.Message(t, id).Body.Text
 	if n := strings.Count(text, linkPrefix); n != 1 {
-		t.Fatalf("mailbox %s message %s: %d links to %s in the text body, want 1", mbx.Name, id, n, linkPrefix)
+		t.Fatalf("mailbox %s message %s: %d occurrences of %s in the text body, want 1", mbx.Name, id, n, linkPrefix)
 	}
-	rest := text[strings.Index(text, linkPrefix)+len(linkPrefix):]
-	token := rest
-	if end := strings.IndexFunc(rest, unicode.IsSpace); end >= 0 {
-		token = rest[:end]
+	var links []string
+	for _, word := range strings.Fields(text) {
+		if strings.HasPrefix(word, linkPrefix) {
+			links = append(links, word)
+		}
 	}
+	if len(links) != 1 {
+		t.Fatalf("mailbox %s message %s: %d words start with %s, want 1 (the link must stand on its own)", mbx.Name, id, len(links), linkPrefix)
+	}
+	token := strings.TrimPrefix(links[0], linkPrefix)
 	if decoded, err := hex.DecodeString(token); err != nil || len(decoded) != 32 {
 		t.Fatalf("mailbox %s message %s: the link's token is not 32 hex-encoded bytes (length %d)", mbx.Name, id, len(token))
 	}

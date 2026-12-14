@@ -2156,9 +2156,11 @@ func registerWhoamiSpecOps(api huma.API) {
 		Summary:       "Describe the calling credential",
 		DefaultStatus: http.StatusOK,
 		Description: "For an API key: the key's ID, name, role and expiry, and its org with the role the key acts with, " +
-			"the org's tier and its rate limit. A key's request counts against its org's rate limit. For a browser " +
+			"the org's tier and its rate limit. A key's request counts against its org's rate limit, and one over it " +
+			"answers 429 with problem type urn:cvert:error:rate_limited and Retry-After. For a browser " +
 			"session: the user and each org where the membership is active, with whether a site admin has suspended " +
-			"it. Answers 403 for a key whose creator is no longer an active member of the key's org, and 403 with " +
+			"it. For both, the server's build version, for diagnostics. Answers 403 for a key whose creator is no " +
+			"longer an active member of the key's org, and 403 with " +
 			"problem type urn:cvert:error:org_suspended for a key of a suspended org.",
 		Tags: []string{"Auth"},
 	}, noopHandler[struct{}, struct {

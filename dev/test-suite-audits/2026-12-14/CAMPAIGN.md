@@ -59,6 +59,14 @@ Its reply (2026-12-14, about 07:16 UTC) lists the test files it expects to chang
 - `internal/store`: possibly a new `watchlist_replace_test.go`.
 - `web`: only the generated `web/src/lib/api/schema.d.ts`. No Vitest spec file.
 
+Confirmed lists for its four open pull requests (2026-12-14, about 07:32 UTC), which replace the expected set above for those pull requests:
+
+- PR #331: `internal/api/check_test.go`, `cves_test.go`. **Merged at about 07:33 UTC (`1de302e9`); both files are released**, until the follow-up pull request below opens and takes `cves_test.go` again.
+- PR #332: `internal/api/alert_events_feed_test.go`, `alert_events_test.go`, `alert_list_params_test.go`, `alert_rules_dry_run_unsaved_test.go`, `alert_rules_test.go`, `dry_run_failure_test.go`; `internal/store/alert_event_feed_test.go` (comments only).
+- PR #333: `internal/api/middleware_tier_test.go`, `org_ratelimit_test.go`, `whoami_test.go`.
+- PR #335: `internal/api/watchlists_item_upkeep_test.go` (new), `key_scope_inventory_test.go` and `openapi_test.go` (one line each); `internal/store/alert_event_expand_test.go` (two lines).
+- One more pull request after those land ("contract follow-ups"): `internal/api` watchlist tests, `cves_test.go`, `ingest_test.go`, and `internal/store` watchlist tests. Its list follows when it opens.
+
 It plans no change to `internal/testutil` and will ask the orchestrator first if it needs one. Its pull requests change API behaviour that existing tests may assert (problem types on two version-check 503s and on cursor refusals, a date-only `date_to` that includes the whole day, 422 for `package_name` without `ecosystem`, refusal of unknown `last_match_state` and rule `status` values, 413 instead of 400 for an oversized JSON body). A failure in those areas after one of its merges is reported to the orchestrator, who passes it to that session.
 
 ## 4. Test-run discipline. Read this twice.

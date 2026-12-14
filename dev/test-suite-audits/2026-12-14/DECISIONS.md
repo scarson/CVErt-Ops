@@ -22,6 +22,34 @@ Items that the orchestrator and Astra could not agree on, proposed test deletion
 
 **Needed from Sam.** Whether a session that is only waiting on its own Codex turn counts toward the eight. If it does not, the limit goes to four turns with the same atomic reservation.
 
+### Small items from the store and feed inventories (2026-12-14, open, needs Sam)
+
+None is started and nothing waits on them.
+
+- **Three tests that always skip.** `internal/feed/epss/apply_integration_test.go` holds three stubs that call `t.Skip` unconditionally, named for the invalid-gzip and model-version-change branches (`inventory-internal-feed.md`, finding SD-55). Options: write the real tests and remove the stubs, or delete the stubs. A deletion is yours to approve; recommended: real tests.
+- **Five public store methods with no production caller** (`inventory-internal-store.md`, section 6 table, finding SD-8). Delete them or test them; deleting is a production change.
+- **A logger on `worker.Pool`** (row 4 of the production-changes table below).
+
+### Golden feed tests without the real rate-limit wait (2026-12-14, decided by the orchestrator, for Sam's review)
+
+**What was found.** The golden tests of `internal/feed/redhat` and `internal/feed/msrc` spend 5.0 s and 4.0 s waiting on the adapters' production rate limiters (500 ms and 1 s per request), which is nearly all of each package's time (`inventory-internal-feed.md`, findings SD-50 and SD-51). The `store-data` session proposed giving those tests an adapter with an unlimited limiter through a package-internal `export_test.go`, and left it for you because your brief protects the golden tests.
+
+**Decision.** Approved, with a condition. Your rule is that golden tests are never deleted or skipped and their captured fixtures are never hand-edited; this change does neither, and no assertion changes. What it does remove is incidental: today the golden tests also happen to run with the production limiter. So the PR adds, per adapter, a unit test that pins the interval and burst of the limiter that `New` builds, which keeps that check on purpose instead of by accident. No production file changes.
+
+**Alternative.** Leave the waits: 9 s per run, for coverage nobody chose.
+
+### A documented rule and 175 call sites disagree: raw-SQL CVE rows in tests (2026-12-14, open, needs Sam)
+
+**The rule.** `CLAUDE.md`, "Test data seeding": "Do NOT seed CVE test data with raw SQL inserts", because a raw insert skips `material_hash`, the child tables and the search index (`dev/testing-pitfalls.md` section 7).
+
+**What exists.** 175 calls insert CVE rows with raw SQL: 125 calls to `testutil.SeedTestCVE` (`internal/testutil/seed.go:31`), a shared helper that itself does a raw insert, and 50 calls to `internal/alert`'s own `insertCVE` helpers. Evidence: `inventory-internal-testutil.md`, finding INFRA-9; `inventory-internal-alert.md`, finding AN-5.
+
+**The choice.** (a) Amend the rule to allow `SeedTestCVE` where a test needs a minimal row and reads no child table, hash or search row; or (b) keep the rule and migrate the callers to hand-built patches through `merge.Ingest`, which is a large change across many packages and slower per row.
+
+**What the campaign does meanwhile.** It converts the `internal/alert` evaluator tests (finding AN-5), because those tests exercise code that will read child tables and the made-up hashes are a known gap. It does not touch the 125 `SeedTestCVE` callers.
+
+**Needed from Sam.** (a) or (b) for `SeedTestCVE`.
+
 ### Production changes: Astra's answer and what was decided (2026-12-14, for Sam's review)
 
 You wrote "If your codex collaborator agrees, I approve those two." Astra's answer (orchestrator's Codex session `cvert-testaudit-orch`, turn 2; reply at `C:/Users/Sam/.local/state/codex-collab/cvert-testaudit-orch/turn-002.reply.md`), after reading the production code:

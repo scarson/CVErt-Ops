@@ -16,6 +16,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/scarson/cvert-ops/internal/alert"
+	logpkg "github.com/scarson/cvert-ops/internal/log"
 	"github.com/scarson/cvert-ops/internal/testutil"
 )
 
@@ -41,9 +42,8 @@ func TestWriteDryRunFailure(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			logs.Reset()
 			rec := httptest.NewRecorder()
-			ctx := context.WithValue(t.Context(), ctxOrgID, orgID)
+			ctx := logpkg.Enrich(context.WithValue(t.Context(), ctxOrgID, orgID), "request_id", t.Name())
 			if tc.clientGone {
 				var cancel context.CancelFunc
 				ctx, cancel = context.WithCancel(ctx)
@@ -76,20 +76,16 @@ func TestWriteDryRunFailure(t *testing.T) {
 				t.Error("problem has no detail")
 			}
 
-			var line struct {
-				Level string `json:"level"`
-				Msg   string `json:"msg"`
-				Error string `json:"error"`
-				OrgID string `json:"org_id"`
+			records := logs.JSONRecords(t, "request_id", t.Name())
+			if len(records) != 1 {
+				t.Fatalf("logged %d records for this request, want 1: %v", len(records), records)
 			}
-			if err := json.Unmarshal(logs.Bytes(), &line); err != nil {
-				t.Fatalf("decode log line %q: %v", logs.String(), err)
+			line := records[0]
+			if line["level"] != tc.wantLevel || line["msg"] != tc.wantMsg || line["error"] != tc.err.Error() {
+				t.Errorf("log = %v, want level %s, msg %q, error %q", line, tc.wantLevel, tc.wantMsg, tc.err.Error())
 			}
-			if line.Level != tc.wantLevel || line.Msg != tc.wantMsg || line.Error != tc.err.Error() {
-				t.Errorf("log = %+v, want level %s, msg %q, error %q", line, tc.wantLevel, tc.wantMsg, tc.err.Error())
-			}
-			if line.OrgID != orgID.String() {
-				t.Errorf("log org_id = %q, want %s", line.OrgID, orgID)
+			if line["org_id"] != orgID.String() {
+				t.Errorf("log org_id = %v, want %s", line["org_id"], orgID)
 			}
 		})
 	}
@@ -159,6 +155,11 @@ func TestDryRun_StatementTimeoutAnswersTimeLimit(t *testing.T) {
 		}
 		if err := json.Unmarshal(line, &entry); err != nil {
 			t.Fatalf("log line %q: %v", line, err)
+		}
+		// This test's requests carry its org's ID; a record from another test's
+		// leftover goroutine carries another org's ID or none.
+		if entry.OrgID != f.orgID {
+			continue
 		}
 		switch {
 		case entry.Level == "ERROR":

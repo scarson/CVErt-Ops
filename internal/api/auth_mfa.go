@@ -21,6 +21,7 @@ import (
 
 	"github.com/scarson/cvert-ops/internal/auth"
 	"github.com/scarson/cvert-ops/internal/crypto"
+	logpkg "github.com/scarson/cvert-ops/internal/log"
 	"github.com/scarson/cvert-ops/internal/notify"
 	"github.com/scarson/cvert-ops/internal/secure"
 	"github.com/scarson/cvert-ops/internal/store"
@@ -686,7 +687,7 @@ type mfaTOTPSetupOutput struct {
 // short-lived enrollment cookie. The secret is NOT persisted to the DB
 // until the user confirms with a valid code.
 func (srv *Server) mfaTOTPSetupHandler(ctx context.Context, input *mfaTOTPSetupInput) (*mfaTOTPSetupOutput, error) {
-	userID, pending, err := srv.resolveEnrollmentUserID(ctx, input.AccessToken, input.MFAPendingToken)
+	ctx, userID, pending, err := srv.resolveEnrollmentUserID(ctx, input.AccessToken, input.MFAPendingToken)
 	if err != nil {
 		return nil, err
 	}
@@ -782,7 +783,7 @@ type mfaTOTPConfirmOutput struct {
 // Validates the TOTP code against the provisional secret from the enrollment
 // cookie, then persists the credential and generates recovery codes.
 func (srv *Server) mfaTOTPConfirmHandler(ctx context.Context, input *mfaTOTPConfirmInput) (*mfaTOTPConfirmOutput, error) {
-	userID, pending, err := srv.resolveEnrollmentUserID(ctx, input.AccessToken, input.MFAPendingToken)
+	ctx, userID, pending, err := srv.resolveEnrollmentUserID(ctx, input.AccessToken, input.MFAPendingToken)
 	if err != nil {
 		return nil, err
 	}
@@ -895,7 +896,7 @@ type mfaEmailOTPSetupOutput struct {
 // mfaEmailOTPSetupHandler handles POST /auth/mfa/email-otp/setup.
 // Sends a verification code to the user's email address.
 func (srv *Server) mfaEmailOTPSetupHandler(ctx context.Context, input *mfaEmailOTPSetupInput) (*mfaEmailOTPSetupOutput, error) {
-	userID, pending, err := srv.resolveEnrollmentUserID(ctx, input.AccessToken, input.MFAPendingToken)
+	ctx, userID, pending, err := srv.resolveEnrollmentUserID(ctx, input.AccessToken, input.MFAPendingToken)
 	if err != nil {
 		return nil, err
 	}
@@ -981,7 +982,7 @@ type mfaEmailOTPConfirmOutput struct {
 // mfaEmailOTPConfirmHandler handles POST /auth/mfa/email-otp/confirm.
 // Verifies the email OTP code and creates the email_otp credential.
 func (srv *Server) mfaEmailOTPConfirmHandler(ctx context.Context, input *mfaEmailOTPConfirmInput) (*mfaEmailOTPConfirmOutput, error) {
-	userID, pending, err := srv.resolveEnrollmentUserID(ctx, input.AccessToken, input.MFAPendingToken)
+	ctx, userID, pending, err := srv.resolveEnrollmentUserID(ctx, input.AccessToken, input.MFAPendingToken)
 	if err != nil {
 		return nil, err
 	}
@@ -1077,7 +1078,7 @@ type mfaMethodsOutput struct {
 // mfaMethodsHandler handles GET /auth/mfa/methods.
 // Returns enrolled MFA methods, recovery code count, and enforcement status.
 func (srv *Server) mfaMethodsHandler(ctx context.Context, input *mfaMethodsInput) (*mfaMethodsOutput, error) {
-	userID, err := srv.resolveAccessTokenUserID(ctx, input.AccessToken)
+	ctx, userID, err := srv.resolveAccessTokenUserID(ctx, input.AccessToken)
 	if err != nil {
 		return nil, err
 	}
@@ -1122,7 +1123,7 @@ type mfaRemoveMethodInput struct {
 // Removes an MFA method after password re-authentication. Blocks removal
 // of the last method when MFA is mandated.
 func (srv *Server) mfaRemoveMethodHandler(ctx context.Context, input *mfaRemoveMethodInput) (*struct{}, error) {
-	userID, err := srv.resolveAccessTokenUserID(ctx, input.AccessToken)
+	ctx, userID, err := srv.resolveAccessTokenUserID(ctx, input.AccessToken)
 	if err != nil {
 		return nil, err
 	}
@@ -1230,7 +1231,7 @@ type mfaRegenerateCodesOutput struct {
 // mfaRegenerateCodesHandler handles POST /auth/mfa/recovery-codes/regenerate.
 // Requires active MFA enrollment and password re-authentication.
 func (srv *Server) mfaRegenerateCodesHandler(ctx context.Context, input *mfaRegenerateCodesInput) (*mfaRegenerateCodesOutput, error) {
-	userID, err := srv.resolveAccessTokenUserID(ctx, input.AccessToken)
+	ctx, userID, err := srv.resolveAccessTokenUserID(ctx, input.AccessToken)
 	if err != nil {
 		return nil, err
 	}
@@ -1353,29 +1354,30 @@ func (srv *Server) generateFirstEnrollmentRecoveryCodes(ctx context.Context, use
 // token passes validateEnrollmentPendingToken and belongs to the resolved
 // user. Only those claims may be reissued or progressed by the enrollment
 // handlers; any other pending cookie sent with an access token is ignored.
-func (srv *Server) resolveEnrollmentUserID(ctx context.Context, accessToken, pendingToken string) (uuid.UUID, *auth.PendingClaims, error) {
+//
+// On success it also returns ctx with the resolved user as the log user_id.
+func (srv *Server) resolveEnrollmentUserID(ctx context.Context, accessToken, pendingToken string) (context.Context, uuid.UUID, *auth.PendingClaims, error) {
 	// Try access token first (fully authenticated user). A token whose account
 	// is disabled or at another token_version counts as no token.
 	if accessToken != "" {
-		claims, err := auth.ParseAccessToken(accessToken, srv.jwtSecret(), srv.jwtPreviousSecretBytes())
-		if err == nil && srv.accessTokenAccountActive(ctx, claims) {
-			pending, pendingErr := srv.validateEnrollmentPendingToken(ctx, pendingToken)
+		if userCtx, claims, ok := srv.activeAccessToken(ctx, accessToken); ok {
+			pending, pendingErr := srv.validateEnrollmentPendingToken(userCtx, pendingToken)
 			if pendingErr != nil || pending.UserID != claims.UserID {
 				pending = nil
 			}
-			return claims.UserID, pending, nil
+			return userCtx, claims.UserID, pending, nil
 		}
 	}
 
 	if pendingToken != "" {
 		pending, err := srv.validateEnrollmentPendingToken(ctx, pendingToken)
 		if err != nil {
-			return uuid.Nil, nil, err
+			return ctx, uuid.Nil, nil, err
 		}
-		return pending.UserID, pending, nil
+		return logpkg.Enrich(ctx, "user_id", pending.UserID), pending.UserID, pending, nil
 	}
 
-	return uuid.Nil, nil, huma.Error401Unauthorized("authentication required")
+	return ctx, uuid.Nil, nil, huma.Error401Unauthorized("authentication required")
 }
 
 // accessTokenAccountActive reports whether the account an access token was
@@ -1390,6 +1392,18 @@ func (srv *Server) accessTokenAccountActive(ctx context.Context, claims *auth.Ac
 		return false
 	}
 	return user != nil && !user.DisabledAt.Valid && int(user.TokenVersion) == claims.TokenVersion
+}
+
+// activeAccessToken parses an access token and reports whether it is valid and its
+// account active (accessTokenAccountActive). For such a token it also returns ctx
+// with the token's user as the log user_id, as RequireAuthenticated does, so the
+// handler's later records name the caller. Otherwise it returns ctx unchanged.
+func (srv *Server) activeAccessToken(ctx context.Context, token string) (context.Context, *auth.AccessClaims, bool) {
+	claims, err := auth.ParseAccessToken(token, srv.jwtSecret(), srv.jwtPreviousSecretBytes())
+	if err != nil || !srv.accessTokenAccountActive(ctx, claims) {
+		return ctx, nil, false
+	}
+	return logpkg.Enrich(ctx, "user_id", claims.UserID), claims, true
 }
 
 // validateEnrollmentPendingToken checks that the pending token's next step is
@@ -1410,16 +1424,16 @@ func (srv *Server) validateEnrollmentPendingToken(ctx context.Context, pendingTo
 // resolveAccessTokenUserID extracts the user ID from an access token only.
 // Used by management endpoints that require full authentication. A token
 // whose account is disabled or at another token_version is refused like an
-// invalid token.
-func (srv *Server) resolveAccessTokenUserID(ctx context.Context, accessToken string) (uuid.UUID, error) {
+// invalid token. On success it also returns ctx with the user as the log user_id.
+func (srv *Server) resolveAccessTokenUserID(ctx context.Context, accessToken string) (context.Context, uuid.UUID, error) {
 	if accessToken == "" {
-		return uuid.Nil, huma.Error401Unauthorized("authentication required")
+		return ctx, uuid.Nil, huma.Error401Unauthorized("authentication required")
 	}
-	claims, err := auth.ParseAccessToken(accessToken, srv.jwtSecret(), srv.jwtPreviousSecretBytes())
-	if err != nil || !srv.accessTokenAccountActive(ctx, claims) {
-		return uuid.Nil, huma.Error401Unauthorized("invalid or expired access token")
+	ctx, claims, ok := srv.activeAccessToken(ctx, accessToken)
+	if !ok {
+		return ctx, uuid.Nil, huma.Error401Unauthorized("invalid or expired access token")
 	}
-	return claims.UserID, nil
+	return ctx, claims.UserID, nil
 }
 
 // enrollmentTokenCookies creates the mfa_enroll_token Set-Cookie header.

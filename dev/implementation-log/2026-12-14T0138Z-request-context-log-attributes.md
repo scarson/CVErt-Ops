@@ -25,8 +25,7 @@ a handler that adds `request_id`, `org_id` and `user_id` from the request contex
 - **Sam approved replacing the context-stored logger with context-stored attributes**, so there is one
   mechanism, and every package that logs with a context gets the attributes without changing its call sites.
 - **A key the record already sets keeps the record's value** (Sam asked for a recommendation; this was it).
-  About 21 call sites log `org_id` and 27 log `user_id`. Where the value is a target user rather than the
-  caller, the request is SCIM, which has no user in its context, so nothing is lost today. The JSON output
+  About 21 call sites log `org_id` and 27 log `user_id`. The JSON output
   never holds a key twice, and log queries keep using `org_id` and `user_id`. Keys added with `logger.With`
   win the same way. After `WithGroup`, the context's attributes go inside the group like the record's own; no
   code uses groups.

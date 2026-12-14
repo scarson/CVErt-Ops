@@ -67,6 +67,37 @@ func TestHandler_LoggerAttributeWinsOverContext(t *testing.T) {
 	assert.Equal(t, "from-logger", decodeOne(t, buf)["org_id"])
 }
 
+// An attribute group with an empty key is written inline by slog's handlers, so
+// the keys inside it count as the record's own.
+func TestHandler_InlineGroupKeyWinsOverContext(t *testing.T) {
+	t.Parallel()
+	logger, buf := newCapture()
+	ctx := logpkg.Enrich(context.Background(), "user_id", "caller")
+
+	logger.InfoContext(ctx, "message", slog.Group("", slog.String("user_id", "target")))
+	logger.With(slog.Group("", slog.String("org_id", "from-logger"))).
+		InfoContext(logpkg.Enrich(context.Background(), "org_id", "from-context"), "message")
+
+	lines := strings.Split(strings.TrimSpace(buf.String()), "\n")
+	require.Len(t, lines, 2)
+	assert.Equal(t, 1, strings.Count(lines[0], `"user_id"`), "record %s", lines[0])
+	assert.Contains(t, lines[0], `"user_id":"target"`)
+	assert.Equal(t, 1, strings.Count(lines[1], `"org_id"`), "record %s", lines[1])
+	assert.Contains(t, lines[1], `"org_id":"from-logger"`)
+}
+
+// slog's handlers drop an empty group, so its key does not displace the context's
+// attribute of the same name.
+func TestHandler_EmptyGroupDoesNotHideContextAttribute(t *testing.T) {
+	t.Parallel()
+	logger, buf := newCapture()
+	ctx := logpkg.Enrich(context.Background(), "user_id", "caller")
+
+	logger.With(slog.Group("user_id")).InfoContext(ctx, "message", slog.Group("org_id"))
+
+	assert.Equal(t, "caller", decodeOne(t, buf)["user_id"])
+}
+
 func TestHandler_NoContextAttributes(t *testing.T) {
 	t.Parallel()
 	logger, buf := newCapture()

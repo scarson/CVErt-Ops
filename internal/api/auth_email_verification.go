@@ -13,7 +13,6 @@ import (
 	"github.com/danielgtaylor/huma/v2"
 	"github.com/google/uuid"
 
-	"github.com/scarson/cvert-ops/internal/auth"
 	"github.com/scarson/cvert-ops/internal/notify"
 )
 
@@ -99,8 +98,8 @@ func (srv *Server) resendVerificationHandler(ctx context.Context, input *resendV
 	}
 	// A token whose account is disabled or at another token_version is
 	// refused like an invalid token.
-	claims, err := auth.ParseAccessToken(input.AccessToken, srv.jwtSecret(), srv.jwtPreviousSecretBytes())
-	if err != nil || !srv.accessTokenAccountActive(ctx, claims) {
+	ctx, claims, ok := srv.activeAccessToken(ctx, input.AccessToken)
+	if !ok {
 		return nil, huma.Error401Unauthorized("invalid or expired access token")
 	}
 

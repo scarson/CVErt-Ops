@@ -55,7 +55,7 @@ func (h *handler) Handle(ctx context.Context, r slog.Record) error {
 	}
 	present := make(map[string]bool, r.NumAttrs())
 	r.Attrs(func(a slog.Attr) bool {
-		present[a.Key] = true
+		addWrittenKeys(present, a)
 		return true
 	})
 	r = r.Clone()
@@ -73,9 +73,34 @@ func (h *handler) WithAttrs(attrs []slog.Attr) slog.Handler {
 		keys[k] = true
 	}
 	for _, a := range attrs {
-		keys[a.Key] = true
+		addWrittenKeys(keys, a)
 	}
 	return &handler{next: h.next.WithAttrs(attrs), keys: keys}
+}
+
+// addWrittenKeys records the top-level keys that slog's handlers write for a,
+// following their rules: an attribute with an empty key is dropped, an empty group
+// is dropped, and a group with an empty key is written inline, so its members'
+// keys are top-level.
+func addWrittenKeys(keys map[string]bool, a slog.Attr) {
+	v := a.Value.Resolve()
+	if v.Kind() != slog.KindGroup {
+		if a.Key != "" {
+			keys[a.Key] = true
+		}
+		return
+	}
+	group := v.Group()
+	if len(group) == 0 {
+		return
+	}
+	if a.Key != "" {
+		keys[a.Key] = true
+		return
+	}
+	for _, member := range group {
+		addWrittenKeys(keys, member)
+	}
 }
 
 func (h *handler) WithGroup(name string) slog.Handler {

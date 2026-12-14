@@ -20,6 +20,7 @@ import (
 
 	"github.com/scarson/cvert-ops/internal/audit"
 	"github.com/scarson/cvert-ops/internal/auth"
+	logpkg "github.com/scarson/cvert-ops/internal/log"
 	"github.com/scarson/cvert-ops/internal/secure"
 	"github.com/scarson/cvert-ops/internal/store"
 	generated "github.com/scarson/cvert-ops/internal/store/generated"
@@ -821,8 +822,8 @@ func (srv *Server) meHandler(ctx context.Context, input *meInput) (*meOutput, er
 	}
 	// A token whose account is disabled or at another token_version is
 	// refused like an invalid token.
-	claims, err := auth.ParseAccessToken(input.AccessToken, srv.jwtSecret(), srv.jwtPreviousSecretBytes())
-	if err != nil || !srv.accessTokenAccountActive(ctx, claims) {
+	ctx, claims, ok := srv.activeAccessToken(ctx, input.AccessToken)
+	if !ok {
 		return nil, huma.Error401Unauthorized("invalid or expired access token")
 	}
 
@@ -905,8 +906,8 @@ func (srv *Server) changePasswordHandler(ctx context.Context, input *changePassw
 	if input.AccessToken != "" {
 		// A token whose account is disabled or at another token_version
 		// counts as no token.
-		claims, parseErr := auth.ParseAccessToken(input.AccessToken, srv.jwtSecret(), srv.jwtPreviousSecretBytes())
-		if parseErr == nil && srv.accessTokenAccountActive(ctx, claims) {
+		if userCtx, claims, ok := srv.activeAccessToken(ctx, input.AccessToken); ok {
+			ctx = userCtx
 			userID = claims.UserID
 		}
 	}
@@ -922,6 +923,7 @@ func (srv *Server) changePasswordHandler(ctx context.Context, input *changePassw
 			return nil, err
 		}
 		userID = claims.UserID
+		ctx = logpkg.Enrich(ctx, "user_id", userID)
 		pendingClaims = claims
 		isRestricted = true
 	}
@@ -1121,8 +1123,8 @@ func (srv *Server) acceptInvitationHandler(ctx context.Context, input *acceptInv
 	}
 	// A token whose account is disabled or at another token_version is
 	// refused like an invalid token.
-	claims, err := auth.ParseAccessToken(input.AccessToken, srv.jwtSecret(), srv.jwtPreviousSecretBytes())
-	if err != nil || !srv.accessTokenAccountActive(ctx, claims) {
+	ctx, claims, ok := srv.activeAccessToken(ctx, input.AccessToken)
+	if !ok {
 		return nil, huma.Error401Unauthorized("invalid or expired access token")
 	}
 

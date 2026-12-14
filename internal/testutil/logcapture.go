@@ -4,6 +4,7 @@ package testutil
 
 import (
 	"bytes"
+	"encoding/json"
 	"log"
 	"log/slog"
 	"sync"
@@ -43,6 +44,25 @@ func (c *CapturedLog) Bytes() []byte {
 
 func (c *CapturedLog) String() string {
 	return string(c.Bytes())
+}
+
+// JSONRecords decodes the JSON records written so far whose attribute key has the
+// given value, in order. A test gives its context a unique attribute (for example
+// logpkg.Enrich(ctx, "request_id", t.Name())) and selects its records by it, so
+// records that other tests' leftover goroutines write are ignored.
+func (c *CapturedLog) JSONRecords(t testing.TB, key, value string) []map[string]any {
+	t.Helper()
+	var records []map[string]any
+	for line := range bytes.Lines(c.Bytes()) {
+		var record map[string]any
+		if err := json.Unmarshal(line, &record); err != nil {
+			t.Fatalf("decode log record %q: %v", line, err)
+		}
+		if record[key] == value {
+			records = append(records, record)
+		}
+	}
+	return records
 }
 
 // Reset discards everything written so far.

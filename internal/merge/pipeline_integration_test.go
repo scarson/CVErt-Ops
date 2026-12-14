@@ -15,6 +15,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/scarson/cvert-ops/internal/feed"
+	logpkg "github.com/scarson/cvert-ops/internal/log"
 	"github.com/scarson/cvert-ops/internal/merge"
 	generated "github.com/scarson/cvert-ops/internal/store/generated"
 	"github.com/scarson/cvert-ops/internal/testutil"
@@ -663,12 +664,13 @@ func TestInsertAffectedCPE_LongDuplicateIsIgnored(t *testing.T) {
 
 // A package name over the index limit cannot be a real package, and a watchlist
 // item, matched by its exact folded name of at most 255 characters, cannot match
-// it. The merge leaves such an entry out, logs it, and stores the rest. The test
-// replaces the default logger, so it does not run in parallel.
+// it. The merge leaves such an entry out, logs it with the context's attributes,
+// and stores the rest. The test replaces the default logger, so it does not run in
+// parallel.
 func TestIngest_LongPackageNameIsLeftOut(t *testing.T) {
-	logs := testutil.CaptureDefaultLog(t, testutil.TextLog, nil)
+	logs := testutil.CaptureDefaultLog(t, testutil.JSONLog, nil)
 	s := testutil.NewTestDB(t)
-	ctx := context.Background()
+	ctx := logpkg.Enrich(context.Background(), "request_id", t.Name())
 
 	cveID := "CVE-2024-99958"
 	patch := feed.CanonicalPatch{
@@ -695,10 +697,15 @@ func TestIngest_LongPackageNameIsLeftOut(t *testing.T) {
 	if fixes := fixFirstSeenRows(t, s, cveID); len(fixes) != 0 {
 		t.Errorf("recorded %d fix first-seen rows, want none for a left-out range", len(fixes))
 	}
-	if got := logs.String(); !strings.Contains(got, "level=WARN") ||
-		!strings.Contains(got, "package name too long to index") ||
-		!strings.Contains(got, "cve_id="+cveID) {
-		t.Errorf("log = %q, want a warning naming the CVE", got)
+	var warnings int
+	for _, record := range logs.JSONRecords(t, "request_id", t.Name()) {
+		if record["level"] == "WARN" && record["cve_id"] == cveID &&
+			strings.Contains(record["msg"].(string), "package name too long to index") {
+			warnings++
+		}
+	}
+	if warnings != 2 {
+		t.Errorf("logged %d warnings naming the CVE with this context, want 2 (one per left-out entry):\n%s", warnings, logs.String())
 	}
 }
 

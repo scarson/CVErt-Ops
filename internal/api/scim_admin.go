@@ -496,14 +496,14 @@ func (srv *Server) patchSCIMGroupMappingHandler(w http.ResponseWriter, r *http.R
 			if change.OldGroupID.Valid {
 				if err := srv.syncNotifGroupRemove(r.Context(), orgID, userID, change.OldGroupID.UUID, groupID); err != nil {
 					slog.ErrorContext(r.Context(), "scim group mapping: notification group remove failed",
-						"user_id", userID, "error", err)
+						"target_user_id", userID, "error", err)
 				}
 			}
 			// Add to new notification group if applicable.
 			if change.NewGroupID.Valid {
 				if err := srv.syncNotifGroupAdd(r.Context(), orgID, userID, change.NewGroupID.UUID, groupID); err != nil {
 					slog.ErrorContext(r.Context(), "scim group mapping: notification group add failed",
-						"user_id", userID, "error", err)
+						"target_user_id", userID, "error", err)
 				}
 			}
 		}

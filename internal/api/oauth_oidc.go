@@ -16,7 +16,6 @@ import (
 	"golang.org/x/oauth2"
 
 	"github.com/scarson/cvert-ops/internal/audit"
-	"github.com/scarson/cvert-ops/internal/auth"
 	"github.com/scarson/cvert-ops/internal/crypto"
 	"github.com/scarson/cvert-ops/internal/store"
 )
@@ -304,8 +303,8 @@ func (srv *Server) oidcLinkCallbackHandler(w http.ResponseWriter, r *http.Reques
 	}
 	// A token whose account is disabled or at another token_version is
 	// refused like an invalid token.
-	jwtClaims, err := auth.ParseAccessToken(cookie.Value, srv.jwtSecret(), srv.jwtPreviousSecretBytes())
-	if err != nil || !srv.accessTokenAccountActive(ctx, jwtClaims) {
+	ctx, jwtClaims, ok := srv.activeAccessToken(ctx, cookie.Value)
+	if !ok {
 		http.Error(w, "unauthorized", http.StatusUnauthorized)
 		return
 	}

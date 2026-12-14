@@ -123,13 +123,19 @@ func (c *Catalog) whoami(exec *apiclient.Execution, call Call) (*mcp.CallToolRes
 // cleanName cleans free text written by org members and cuts it at maxNameChars
 // characters, reporting whether it was cut.
 func cleanName(s string) (string, bool) {
+	return cleanText(s, maxNameChars)
+}
+
+// cleanText cleans free text written by feeds or org members and cuts it at limit
+// characters, reporting whether it was cut.
+func cleanText(s string, limit int) (string, bool) {
 	s = textclean.Sanitize(s)
-	if utf8.RuneCountInString(s) <= maxNameChars {
+	if utf8.RuneCountInString(s) <= limit {
 		return s, false
 	}
 	n := 0
 	for i := range s {
-		if n == maxNameChars {
+		if n == limit {
 			return s[:i], true
 		}
 		n++

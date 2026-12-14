@@ -103,13 +103,13 @@ notes and commit messages.
      in the Deviations / Discoveries subsections below it — never above the table. -->
 
 **Plan review:** ✅ COMPLETED 2026-12-14 — 2 rounds, terminating round independent (Astra, `gpt-6.3-astra`, cross-model, turn 10): "ready to execute after minor corrections, no further round needed"; the corrections are applied
-**Overall:** Phases 1-2 committed (`8f4ee259`, `f04ad4c4`, lint fix `0fc7f0ce`, review fix `a514e38d`); Phase 3: PR #383 (https://github.com/scarson/CVErt-Ops/pull/383) open, Astra PR review done and applied, CI pending.
+**Overall:** Phases 1-2 committed (`8f4ee259`, `f04ad4c4`, lint fix `0fc7f0ce`, review fix `a514e38d`); Phase 3 shipped: PR #383 (https://github.com/scarson/CVErt-Ops/pull/383) merged at `657b9d52` on 2026-12-14 after CI passed every job on head `08d11f93`.
 
 | Phase | Status | Ship SHA(s) | Notes |
 |---|---|---|---|
 | 1 — Drift guard | ✅ Committed | `8f4ee259`, `0fc7f0ce`, `a514e38d` | 5/5 breaks fail; race ×3 pass; PR #383 |
 | 2 — Concurrent-accept goroutines return errors | ✅ Committed | `f04ad4c4` | 64 names, 96 cases SAME; break fails on the test goroutine |
-| 3 — Lint, PR | 🚧 In progress | — | lint 0 issues; PR #383 (https://github.com/scarson/CVErt-Ops/pull/383) |
+| 3 — Lint, PR | ✅ Shipped | `08d11f93` | PR #383 merged at `657b9d52` |
 
 ### Deviations
 - Plan review: independent cross-model rounds by the session's Astra collaborator (`codex-collab` session `cvert-testaudit-api`), not `plan-review-cycle`: the campaign forbids starting Claude subagents (`CAMPAIGN.md` section 11), and the orchestrator assigned review to Astra.
@@ -131,7 +131,7 @@ notes and commit messages.
 
 ## Phase 1 — Drift guard
 
-**Execution Status:** ✅ COMMITTED at `8f4ee259` (lint fix `0fc7f0ce`) on 2026-12-14; ships with the Phase 3 PR
+**Execution Status:** ✅ SHIPPED at `8f4ee259` (lint fix `0fc7f0ce`, review fix `a514e38d`) on 2026-12-14 (PR #383 merged at `657b9d52`)
 
 BEFORE starting work:
 1. Invoke /superpowers:test-driven-development
@@ -157,7 +157,7 @@ Do NOT compare: password hash contents, IDs across databases, timestamps, refres
 
 ## Phase 2 — Concurrent-accept goroutines return errors
 
-**Execution Status:** ✅ COMMITTED at `f04ad4c4` on 2026-12-14; ships with the Phase 3 PR
+**Execution Status:** ✅ SHIPPED at `f04ad4c4` on 2026-12-14 (PR #383 merged at `657b9d52`)
 
 Evidence: `TestAcceptInvitation_ConcurrentAccept` (`internal/api/auth_test.go:2243`) calls `doAcceptInvitation` from two goroutines (`:2280-2285`); `doAcceptInvitation` (`orgs_test.go:615-618`) → `doAuthed` (`testserver_test.go:138-160`), which calls `t.Fatalf` on a request-build or transport error. Go allows `t.Fatalf` only on the test goroutine. No other `go func` worker in `internal/api` tests calls a `do*` helper (`rg -n 'go func|\.Go\(' internal/api -g '*_test.go' -A 14`, checked by Astra turn 9).
 
@@ -189,7 +189,7 @@ print(len(names), collections.Counter(f for f, n in hits), file=sys.stderr)
 
 ## Phase 3 — Lint, PR
 
-**Execution Status:** 🚧 IN PROGRESS — claimed 2026-12-14T09:12Z (branch `claude/test-audit-api-drift-guard`); lint clean, PR #383 open, Astra PR review (turn 11) applied at `a514e38d`, CI pending
+**Execution Status:** ✅ SHIPPED at `08d11f93` on 2026-12-14 (PR #383 merged at `657b9d52`)
 
 - [x] **Step 1:** `golangci-lint run --allow-parallel-runners ./internal/api/...`: 0 issues.
-- [ ] **Step 2:** Plan banners commit with its own log entry; push; PR to `dev` titled `test(api): guard the caller helpers against drift from registration`. Body per `CAMPAIGN.md` section 10: the new test as a case-set addition (Phase 2's SAME does not show it), its two users and two construction paths as rows, what it compares and asserts, the serial trade-off, the four Phase 1 breaks and the Phase 2 break with failure lines, every run's label, log path and runner `STATUS`/`CASES` lines, Astra review. Wait for CI with `gh pr checks <n> --watch` in the background; ready line to the orchestrator with the CI result.
+- [x] **Step 2:** Plan banners commit with its own log entry; push; PR to `dev` titled `test(api): guard the caller helpers against drift from registration`. Body per `CAMPAIGN.md` section 10: the new test as a case-set addition (Phase 2's SAME does not show it), its two users and two construction paths as rows, what it compares and asserts, the serial trade-off, the four Phase 1 breaks and the Phase 2 break with failure lines, every run's label, log path and runner `STATUS`/`CASES` lines, Astra review. Wait for CI with `gh pr checks <n> --watch` in the background; ready line to the orchestrator with the CI result.

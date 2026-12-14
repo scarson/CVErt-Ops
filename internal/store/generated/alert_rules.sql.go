@@ -461,16 +461,18 @@ type RecordAlertEventParams struct {
 // reopened event stores fanout_payload, the fire's delivery payload for its fan-out, or
 // null for a suppressed fire. A reopen replaces any earlier payload, including one left
 // over on the resolved event. A fire at the CVE's current material_hash (cves, read in
-// this statement, with the empty string for a CVE missing from cves) supersedes the
-// rule's events for the CVE at other hashes: retired sets their stored payloads, owed or
-// left over on a resolved event, to null, delivered or suppressed fire alike. A stale
-// fire, at a hash no longer current, retires nothing, and no payload at the current hash
-// is retired. Retirement is driven only by the row fired returns, so a record of an open
-// event retires nothing. The inserted row is not visible to retired's scan, and a
-// reopened row, visible in its version before this statement, is excluded by ID, so no
-// row is updated twice. retired locks only rows of the same org that store a payload,
-// after the row fired locked, under the feed lock. The caller holds the org's feed lock
-// (LockAlertEventFeed), taken before this statement locks the row.
+// this statement, with the empty string for a CVE row whose material_hash is null)
+// supersedes the rule's events for the CVE at other hashes: retired sets their stored
+// payloads, owed or left over on a resolved event, to null, delivered or suppressed fire
+// alike. A stale fire, at a hash no longer current, retires nothing, and no payload at
+// the current hash is retired. A fire for a CVE missing from cves retires nothing
+// either: the inner join with cves leaves that CVE's events out. Retirement is driven
+// only by the row fired returns, so a record of an open event retires nothing. The
+// inserted row is not visible to retired's scan, and a reopened row, visible in its
+// version before this statement, is excluded by ID, so no row is updated twice. retired
+// locks only rows of the same org that store a payload, after the row fired locked,
+// under the feed lock. The caller holds the org's feed lock (LockAlertEventFeed), taken
+// before this statement locks the row.
 func (q *Queries) RecordAlertEvent(ctx context.Context, arg RecordAlertEventParams) (uuid.UUID, error) {
 	row := q.db.QueryRowContext(ctx, recordAlertEvent,
 		arg.OrgID,

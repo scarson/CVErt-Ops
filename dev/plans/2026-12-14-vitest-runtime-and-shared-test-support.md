@@ -103,14 +103,14 @@ notes and commit messages.
      in the Deviations / Discoveries subsections below it — never above the table. -->
 
 **Plan review:** ✅ COMPLETED 2026-12-14 — 2 independent rounds (Astra); round 2's single finding (Phase 3 case count) applied as it stated, not re-reviewed
-**Overall:** 1/4 phases shipped.
+**Overall:** 4/4 phases shipped.
 
 | Phase | Status | Ship SHA(s) | Notes |
 |---|---|---|---|
 | 0 — Delete the two unused components | ✅ Shipped | `3e5091fb` | PR #343 merged 2026-12-14 (`9b8a1973`) |
-| 1 — Vitest runtime | 🚧 In progress | `27b19b76`, `271f20a5` | branch `claude/test-audit-web-runtime`, PR opening |
-| 2 — Shared test support, hygiene, assertions | 🚧 In progress | — | branch `claude/test-audit-web-support`, awaiting review |
-| 3 — Route-parameter specs | ⬜ Not started | — | branches after Phase 2 is on `dev` |
+| 1 — Vitest runtime | ✅ Shipped | `27b19b76`, `271f20a5` | PR #354 merged 2026-12-14 (`ecd69159`) |
+| 2 — Shared test support, hygiene, assertions | ✅ Shipped | `d805d4f4`, `ab785bb6`, `fd2737c2`, `0987f931`, `b8ceb9c9` | PR #358 merged 2026-12-14 (`81cd24cb`) |
+| 3 — Route-parameter specs | ✅ Shipped | `71199837` | PR #361 from `claude/test-audit-web-routes` |
 
 ### Deviations
 - Phase 0: the one-sentence `PLAN.md` edit is left out while PR 329 holds the file; asked the orchestrator.
@@ -182,7 +182,7 @@ No source file imports `web/src/views/FeedStatusView.vue` (`/admin/feeds` loads 
 
 ## Phase 1 — Vitest runtime
 
-**Execution Status:** 🚧 IN PROGRESS — claimed 2026-12-14 07:37Z (branch `claude/test-audit-web-runtime`). Tasks 1.2 and 1.1 start before Phase 0 merges; the full-suite runs of 1.3 wait for it.
+**Execution Status:** ✅ SHIPPED at `27b19b76`, `271f20a5` on 2026-12-14 (PR #354 merged at `ecd69159`).
 
 Branch: `claude/test-audit-web-runtime` from `origin/dev` with Phase 0 on it (merge `origin/dev` into the branch that carries this plan).
 
@@ -255,7 +255,7 @@ The node annotations' own saving is Task 1.2's six-spec before-and-after.
 
 ## Phase 2 — Shared test support, hygiene, assertions
 
-**Execution Status:** 🚧 IN PROGRESS — claimed 2026-12-14 07:41Z (branch `claude/test-audit-web-support`).
+**Execution Status:** ✅ SHIPPED at `b8ceb9c9` (last of five commits) on 2026-12-14 (PR #358 merged at `81cd24cb`).
 
 Branch `claude/test-audit-web-support` from `origin/dev` **after Phase 1 is merged**. Phases 1 and 2 share no spec or config file.
 
@@ -662,7 +662,7 @@ Then: run all 39 specs (`web-support-after`); `test-targeted diff-cases --before
 
 ## Phase 3 — Route-parameter specs
 
-**Execution Status:** ⬜ NOT STARTED
+**Execution Status:** ✅ SHIPPED at `71199837` on 2026-12-14 (PR #361 from `claude/test-audit-web-routes`).
 
 Branch `claude/test-audit-web-routes` from `origin/dev` with Phase 2 on it. Two new files, in the style of `web/src/views/__tests__/CveSearchView.routing.test.ts`: a real memory router with the app's routes, rendered through `RouterView` as `App.vue` does, so a parameter change reuses the component. The existing specs mock `useRoute` with a plain object, under which the watches can never fire.
 

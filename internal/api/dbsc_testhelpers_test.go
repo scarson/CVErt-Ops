@@ -12,6 +12,7 @@ import (
 	"crypto/rsa"
 	"encoding/base64"
 	"fmt"
+	"io"
 	"math/big"
 	"net/http"
 	"net/http/cookiejar"
@@ -26,6 +27,7 @@ import (
 
 	"github.com/scarson/cvert-ops/internal/auth"
 	"github.com/scarson/cvert-ops/internal/config"
+	"github.com/scarson/cvert-ops/internal/secure"
 	"github.com/scarson/cvert-ops/internal/testutil"
 )
 
@@ -33,13 +35,16 @@ import (
 type dbscServerOptions struct {
 	insecureCookies bool          // COOKIE_SECURE false, which keeps DBSC inactive
 	deadline        time.Duration // replaces dbscRequestDeadline when not zero
+	events          bool          // record security events with a real writer, srv.eventWriter
 }
 
 // newDBSCServer starts a TLS test server in open registration mode, with
 // COOKIE_SECURE on unless opts says otherwise, so that DBSC is active and Secure
 // cookies flow as in a browser. EXTERNAL_URL is the server's own URL. The
-// registration endpoint is mounted next to srv.Handler(), behind the client IP
-// middleware its rate limit reads.
+// registration and refresh endpoints are mounted next to srv.Handler(), behind
+// the client IP middleware their rate limit reads. With opts.events, security
+// events go to the test database through a real secure.EventWriter; read them
+// with flushAndQueryEvents(t, srv.eventWriter, db, eventType).
 func newDBSCServer(t *testing.T, db *testutil.TestDB, opts dbscServerOptions) (*Server, *httptest.Server) {
 	t.Helper()
 	cfg := &config.Config{ //nolint:exhaustruct // test: only relevant fields set
@@ -50,7 +55,11 @@ func newDBSCServer(t *testing.T, db *testutil.TestDB, opts dbscServerOptions) (*
 		SSOEncryptionKey:    channelEncryptionKeyHex,
 		CookieSecure:        !opts.insecureCookies,
 	}
-	srv, err := NewServer(db.Store, cfg, ServerDeps{})
+	var deps ServerDeps
+	if opts.events {
+		deps.EventWriter = secure.NewEventWriter(db.Store)
+	}
+	srv, err := NewServer(db.Store, cfg, deps)
 	if err != nil {
 		t.Fatalf("NewServer: %v", err)
 	}
@@ -59,6 +68,7 @@ func newDBSCServer(t *testing.T, db *testutil.TestDB, opts dbscServerOptions) (*
 	}
 	mux := http.NewServeMux()
 	mux.Handle("POST "+dbscRegisterPath, clientIPMiddleware(srv.trustedProxies)(http.HandlerFunc(srv.dbscRegisterHandler)))
+	mux.Handle("POST "+dbscRefreshPath, clientIPMiddleware(srv.trustedProxies)(http.HandlerFunc(srv.dbscRefreshHandler)))
 	mux.Handle("/", srv.Handler())
 	ts := httptest.NewUnstartedServer(mux)
 	// The listener exists before the server starts, so the configuration is
@@ -255,9 +265,24 @@ func (b *dbscBrowser) offer(t *testing.T, ctx context.Context) string {
 // cookies. The caller closes the body.
 func (b *dbscBrowser) dbscRequest(t *testing.T, ctx context.Context, path string, headers map[string]string) *http.Response {
 	t.Helper()
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, b.ts.URL+path, http.NoBody)
+	req, err := b.newDBSCRequest(ctx, path, headers)
 	if err != nil {
 		t.Fatalf("build DBSC request: %v", err)
+	}
+	resp, err := b.client.Do(req) //nolint:gosec // G704 false positive: b.ts.URL is httptest.Server
+	if err != nil {
+		t.Fatalf("POST %s: %v", path, err)
+	}
+	b.recordChallenge(resp)
+	return resp
+}
+
+// newDBSCRequest builds the request dbscRequest sends, without sending it, so a
+// goroutine that must not call t.Fatalf can send it.
+func (b *dbscBrowser) newDBSCRequest(ctx context.Context, path string, headers map[string]string) (*http.Request, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, b.ts.URL+path, http.NoBody)
+	if err != nil {
+		return nil, err
 	}
 	req.Header.Set("Origin", b.ts.URL)
 	req.Header.Set("Sec-Fetch-Site", "same-origin")
@@ -270,12 +295,74 @@ func (b *dbscBrowser) dbscRequest(t *testing.T, ctx context.Context, path string
 			req.Header.Set(name, value)
 		}
 	}
-	resp, err := b.client.Do(req) //nolint:gosec // G704 false positive: b.ts.URL is httptest.Server
-	if err != nil {
-		t.Fatalf("POST %s: %v", path, err)
+	return req, nil
+}
+
+// refreshHeaders returns the headers of a DBSC refresh request for the
+// browser's session, carrying proof when it is not "", with headers added or
+// removed as dbscRequest describes.
+func (b *dbscBrowser) refreshHeaders(proof string, headers map[string]string) map[string]string {
+	all := map[string]string{"Sec-Secure-Session-Id": b.sessionID}
+	if proof != "" {
+		all["Secure-Session-Response"] = proof
 	}
-	b.recordChallenge(resp)
-	return resp
+	for name, value := range headers {
+		all[name] = value
+	}
+	return all
+}
+
+// dbscReply is a response of a DBSC endpoint with its body read and closed.
+type dbscReply struct {
+	StatusCode int
+	Header     http.Header
+	Body       []byte
+	cookies    []*http.Cookie
+}
+
+// Cookies returns the cookies the response sets.
+func (r dbscReply) Cookies() []*http.Cookie { return r.cookies }
+
+// readDBSCReply reads resp's body; the caller closes it.
+func readDBSCReply(resp *http.Response) (dbscReply, error) {
+	body, err := io.ReadAll(resp.Body)
+	return dbscReply{StatusCode: resp.StatusCode, Header: resp.Header, Body: body, cookies: resp.Cookies()}, err
+}
+
+// refresh sends a DBSC refresh request for the browser's session, as Chrome
+// does: without proof first, then signed for the challenge it holds.
+func (b *dbscBrowser) refresh(t *testing.T, ctx context.Context, proof string, headers map[string]string) dbscReply {
+	t.Helper()
+	resp := b.dbscRequest(t, ctx, dbscRefreshPath, b.refreshHeaders(proof, headers))
+	defer resp.Body.Close() //nolint:errcheck // read-only body
+	reply, err := readDBSCReply(resp)
+	if err != nil {
+		t.Fatalf("read refresh response: %v", err)
+	}
+	return reply
+}
+
+// signedRefresh sends a DBSC refresh request signed for the challenge the
+// browser holds.
+func (b *dbscBrowser) signedRefresh(t *testing.T, ctx context.Context) dbscReply {
+	t.Helper()
+	return b.refresh(t, ctx, b.proof(t, b.challenge, false), nil)
+}
+
+// refreshToken returns the refresh_token cookie the jar holds for the auth
+// endpoints, or "" when it holds none.
+func (b *dbscBrowser) refreshToken(t *testing.T) string {
+	t.Helper()
+	u, err := url.Parse(b.ts.URL + "/api/v1/auth/refresh")
+	if err != nil {
+		t.Fatalf("parse refresh URL: %v", err)
+	}
+	for _, c := range b.cookies.Cookies(u) {
+		if c.Name == "refresh_token" {
+			return c.Value
+		}
+	}
+	return ""
 }
 
 // sessionChallengePattern matches a Secure-Session-Challenge header and captures

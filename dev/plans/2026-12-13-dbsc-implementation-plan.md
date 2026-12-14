@@ -34,7 +34,7 @@
 | 6 | DBSC proof verification (`internal/auth/dbsc.go`) | ✅ commit 5 |
 | 7 | Sign-in ends the earlier session; logout ends the session | ✅ commit 4 |
 | 8 | Registration offer on `/auth/me`; registration endpoint | ✅ commit 6 |
-| 9 | DBSC refresh endpoint | ⬜ |
+| 9 | DBSC refresh endpoint | ✅ commit 7 |
 | 10 | Routing, CSRF exemption, config switch, inventories, metrics | ⬜ |
 | 11 | Retention for sessions and challenges | ⬜ |
 | 12 | HTTPS for local development and the DBSC test runbook | ⬜ |
@@ -957,6 +957,8 @@ Cases:
 ---
 
 ## Task 9: DBSC refresh endpoint
+
+Shipped in commit 7. `TestDBSCRefresh_DeadlineAnswers503` uses a 1 s deadline and a 3 s client context (the test registers first under the same deadline, and 200 ms risked flaking on shared Docker); it still fails for a handler that ignores the field. The `auth.dbsc_proof_invalid` event names only the session: the user is not known before the proof is accepted.
 
 **Files:**
 - Modify: `internal/api/dbsc.go`, `internal/api/dbsc_test.go`, `internal/secure/events.go`, `internal/secure/events_test.go` (`TestEventSeverityMapIsExhaustive` lists every event and compares the count with the severity map)

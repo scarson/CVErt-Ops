@@ -33,7 +33,7 @@
 3. **testutil's own container tests** (INFRA-26 then INFRA-12; `inventory-internal-testutil.md` section 1): absence only on a classified not-found error; then parallel where the dead-owner container cannot be swept early.
 4. **Store-level helpers on `TestDB`** (INFRA-5, 7, 8): `CountPendingDeliveries`, `MustCreateAlertRule`, `ReadEncryptionSentinel`, `SetOrgSuspended` (through `AdminPatchOrg`), `MustCreateOrgMember`.
 5. **`MockOIDC` options** (INFRA-11 and the api request H3): proposed API in `inventory-internal-testutil.md` section 7; keys independent by default, `WithSharedKey()` opt-in.
-6. **CI PR** (INFRA-18 remove the four per-shard `go vet` steps and keep `test-other`'s; INFRA-20 `-timeout=10m`; INFRA-22 pin `govulncheck`, verifying the current release by web search first): `.github/workflows/ci.yml` only, after the testutil units; run `actionlint` if installed (do not install; say if missing); PR body says CI runs only for `main`.
+6. **CI PR** (waits for PR #355 to settle; see Seams) (INFRA-18 remove the four per-shard `go vet` steps and keep `test-other`'s; INFRA-20 `-timeout=10m`; INFRA-22 pin `govulncheck`, verifying the current release by web search first): `.github/workflows/ci.yml` only, after the testutil units; run `actionlint` if installed (do not install; say if missing); PR body says CI runs only for `main`.
 
 ## Sent to the orchestrator at handoff time (08:16Z)
 
@@ -61,6 +61,8 @@
 - Unit 3 depends on unit 1's `newFixtureClient`; it is on `dev` (#353). The plan's Phase 1 converts the fetchers to error-returning functions that `defer srv.Close()`; they must keep calling `newFixtureClient`.
 - Other sessions (`alert-notify`, `api`, `store-data`) were told to make their `SeedCorpus` and NVD `GoldenPatch` callers parallel after #353; they will adopt `NewCorpusDB` only after unit 3 merges. Unit 3 must not change callers outside `internal/testutil`.
 - The orchestrator's and the inventory's fix-unit numbers differ; this doc names units by what they do.
+- **CI unit waits on PR #355** (from outside the campaign; it changes `.github/workflows/ci.yml` to run CI for pull requests to `dev` and take the Go version from `go.mod`). As of 08:20Z the orchestrator said the CI unit starts from `dev` only after #355 merges or closes, and it will say when that is settled. If #355 merged, the premise "CI runs only for `main`, so nothing on `dev` verifies it" in `inventory-ci.md` no longer holds: re-read the workflow before writing the CI unit, and expect the PR's own checks to verify it. If #355 closed unmerged, confirm its changes are not on `dev` some other way, then proceed as the inventory describes. If still open, do not start the CI unit.
+- Codex: at 08:20Z the orchestrator restored the campaign limit to two concurrent `cvert-testaudit-` turns, enforced by `codex-collab` itself.
 
 ## Adversarial review of this handoff
 

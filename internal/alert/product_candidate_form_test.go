@@ -71,7 +71,7 @@ func ruleMatches(t *testing.T, ctx context.Context, tdb *testutil.TestDB, compil
 // match the CVEs it names and none it excludes, so equality cannot pass on two
 // empty answers.
 func TestProductMatch_CandidateFormEqualsRangeForm(t *testing.T) {
-	// Not parallel: the NVD golden fixtures set an environment variable.
+	t.Parallel()
 	tdb := testutil.NewTestDB(t)
 	testutil.SeedCorpus(t, tdb)
 	ctx := context.Background()

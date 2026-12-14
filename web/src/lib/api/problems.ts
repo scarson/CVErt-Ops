@@ -22,6 +22,25 @@ export function problemType(error: unknown): string | undefined {
   return type
 }
 
+/**
+ * Returns the text to show a user for a failed request. A 422 names each
+ * problem in errors[], because its detail only says that validation failed.
+ * Other statuses can carry decoder diagnostics there, so they give the detail.
+ */
+export function problemMessage(error: unknown, fallback: string): string {
+  if (typeof error === 'object' && error !== null) {
+    const { status, errors } = error as { status?: unknown; errors?: unknown }
+    if (status === 422 && Array.isArray(errors)) {
+      const messages = errors
+        .map((e: unknown) => (typeof e === 'object' && e !== null ? (e as { message?: unknown }).message : undefined))
+        .filter((m): m is string => typeof m === 'string' && m !== '')
+        .join('; ')
+      if (messages) return messages
+    }
+  }
+  return problemDetail(error, fallback)
+}
+
 /** Returns the problem detail, or the fallback when the error carries none. */
 export function problemDetail(error: unknown, fallback: string): string {
   if (typeof error !== 'object' || error === null) return fallback

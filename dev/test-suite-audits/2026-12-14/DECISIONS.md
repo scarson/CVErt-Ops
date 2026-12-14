@@ -235,6 +235,20 @@ The same PR adds direct store tests for nine methods that had none (four site-ad
 
 **Not done:** golden patches cached per binary (callers modify the patch they receive, and the measured fetch cost is small), and an option to inject the adapters' rate limiters (a production change; the template pays those waits once per binary).
 
+### D9. Campaign PRs that change code wait for green CI, now that CI runs for `dev` (2026-12-14, decided by the orchestrator, for Sam's review)
+
+**What changed.** The brief says CI runs only for `main` and the local runs are the gate. PR #355, from another session, merged at 08:21 UTC and made the CI workflow run for every pull request to `dev`.
+
+**Decision.** From 08:30 UTC a campaign PR that changes Go or web code merges only when its CI run has finished with every job passing. The local criteria of D5 all still apply. Documentation-only PRs do not wait.
+
+**Why.** CI is the only evidence on Linux and under `-race` for most packages, and it costs nothing (the repository is public). It also runs on the merge of the PR with `dev`, so a PR that is red on Linux and merged anyway makes every later PR's run red, in this campaign and in the other sessions' work. Waiting about six minutes per PR, more when runs queue, is the smaller cost.
+
+**What it does not change.** Nobody in the campaign opens or pushes to a `dev` to `main` PR. The per-wave package runs on `dev` and the final full run stay, because CI does not run on pushes to `dev` and does not measure time on this host.
+
+**State when decided.** The CI run on PR #355 itself, which included every campaign merge up to #353 and #359, passed at 08:20 UTC. PRs #361, #362 and #364 merged before CI covered them; the next green run on any PR covers them, because it runs on the merge with `dev`.
+
+**For the infra session's CI unit.** Its premise ("CI does not run for `dev`") is gone, and `.github/workflows/ci.yml` now reads the Go version from `go.mod`. The unit is re-scoped from what remains of its inventory (`inventory-ci.md`) after #355.
+
 ### D7. Up to four campaign Codex turns at once, when the owning session waits idle (2026-12-14, withdrawn the same hour)
 
 **Withdrawn.** Astra disagreed with the reading of Sam's cap that this decision rests on, and found the slot check was not atomic. The limit is two turns again, reserved atomically. The disagreement is at the top of this file for Sam ("Codex turns at once"). The text below is kept as the record of what was decided and why.

@@ -203,7 +203,7 @@ func fetchNVDGolden(projectRoot string) ([]feed.CanonicalPatch, error) {
 	}))
 	defer srv.Close()
 
-	client := newFixtureClient("https://services.nvd.nist.gov", srv)
+	client := NewFixtureClient("https://services.nvd.nist.gov", srv)
 
 	// The fetch makes one request, so the NVD limiter, faster with an API key,
 	// never waits. A key in the environment is read but never sent: fixtureTransport
@@ -232,7 +232,7 @@ func fetchMITREGolden(projectRoot string) ([]feed.CanonicalPatch, error) {
 	}))
 	defer srv.Close()
 
-	client := newFixtureClient("https://github.com", srv)
+	client := NewFixtureClient("https://github.com", srv)
 
 	return fetchAllPatches(mitre.New(client), nil)
 }
@@ -250,7 +250,7 @@ func fetchGHSAGolden(projectRoot string) ([]feed.CanonicalPatch, error) {
 	}))
 	defer srv.Close()
 
-	client := newFixtureClient("https://api.github.com", srv)
+	client := NewFixtureClient("https://api.github.com", srv)
 
 	return fetchAllPatches(ghsa.New(client), nil)
 }
@@ -273,7 +273,7 @@ func fetchOSVGolden(projectRoot string) ([]feed.CanonicalPatch, error) {
 	}))
 	defer srv.Close()
 
-	client := newFixtureClient("https://osv-vulnerabilities.storage.googleapis.com", srv)
+	client := NewFixtureClient("https://osv-vulnerabilities.storage.googleapis.com", srv)
 
 	return fetchAllPatches(osv.New(client), nil)
 }
@@ -291,7 +291,7 @@ func fetchKEVGolden(projectRoot string) ([]feed.CanonicalPatch, error) {
 	}))
 	defer srv.Close()
 
-	client := newFixtureClient("https://www.cisa.gov", srv)
+	client := NewFixtureClient("https://www.cisa.gov", srv)
 
 	return fetchAllPatches(kev.New(client), nil)
 }
@@ -345,7 +345,7 @@ func fetchMSRCGolden(projectRoot string) ([]feed.CanonicalPatch, error) {
 	}))
 	defer srv.Close()
 
-	client := newFixtureClient("https://msrc.microsoft.com", srv)
+	client := NewFixtureClient("https://msrc.microsoft.com", srv)
 
 	return fetchAllPatches(msrc.New(client), nil)
 }
@@ -387,7 +387,7 @@ func fetchRedHatGolden(projectRoot string) ([]feed.CanonicalPatch, error) {
 	}))
 	defer srv.Close()
 
-	client := newFixtureClient("https://access.redhat.com", srv)
+	client := NewFixtureClient("https://access.redhat.com", srv)
 
 	return fetchAllPatches(redhat.New(client), nil)
 }
@@ -412,7 +412,7 @@ func applyEPSSGolden(ctx context.Context, db *sql.DB, projectRoot string) (int, 
 	}))
 	defer srv.Close()
 
-	client := newFixtureClient("https://epss.empiricalsecurity.com", srv)
+	client := NewFixtureClient("https://epss.empiricalsecurity.com", srv)
 
 	adapter := epss.New(client)
 	cursor, err := adapter.Apply(ctx, db, nil)

@@ -1,4 +1,4 @@
-// ABOUTME: The HTTP client SeedCorpus and GoldenPatch give feed adapters to fetch golden fixtures.
+// ABOUTME: The HTTP client that feed adapters fetch golden fixtures through, in testutil and in golden tests.
 // ABOUTME: It sends only to its own fixture server and drops the credentials adapters read from the environment.
 package testutil
 
@@ -9,9 +9,14 @@ import (
 	"net/url"
 )
 
-// newFixtureClient returns a client for an adapter whose requests to originalBase
-// are served by srv instead.
-func newFixtureClient(originalBase string, srv *httptest.Server) *http.Client {
+// NewFixtureClient returns a client for an adapter whose requests to originalBase
+// are served by srv, a local fixture server, instead. It refuses every other
+// destination, so a golden test cannot reach a real upstream. It removes two
+// headers, apiKey (the NVD adapter's NVD_API_KEY) and Authorization (the GHSA
+// adapter's GITHUB_GHSA_TOKEN); a credential sent in any other header, such as a
+// generic adapter's configured header, still reaches srv.
+// SeedCorpus, GoldenPatch and golden tests in other packages use it.
+func NewFixtureClient(originalBase string, srv *httptest.Server) *http.Client {
 	return &http.Client{Transport: NewURLRewriteTransport(originalBase, srv.URL, newFixtureTransport(srv))}
 }
 

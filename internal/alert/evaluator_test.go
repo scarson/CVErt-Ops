@@ -416,7 +416,7 @@ func TestEvaluatorRealtime(t *testing.T) {
 			}
 		}
 
-		// ON CONFLICT DO NOTHING ensures only one row
+		// RecordAlertEvent leaves an open event at the same key unchanged, so one row remains
 		if n := countAlertEvents(t, tdb.DB(), rule.ID, cveID); n != 1 {
 			t.Fatalf("want 1 alert_event after dedup, got %d", n)
 		}
@@ -547,12 +547,11 @@ func TestEvaluatorRealtime(t *testing.T) {
 		lowScore := 4.0
 		insertCVE(t, tdb.DB(), cveID, "Analyzed", "patched", &lowScore, "hashresolve2")
 
-		// NOTE: With the same material_hash approach, the ON CONFLICT DO NOTHING means
-		// a new event is not inserted (different hash). Resolution detection looks at
-		// previously matched events that no longer match the DSL for this CVE.
-		// We need to simulate this properly: the first event has hash "hashresolve1",
-		// the CVE now has hash "hashresolve2". The evaluator evaluates cveID against the
-		// rule, finds no match (score too low), and marks existing event as resolved.
+		// NOTE: RecordAlertEvent records only matches, so no event is recorded at the new
+		// hash. Resolution detection looks at previously matched events that no longer
+		// match the DSL for this CVE: the first event has hash "hashresolve1", the CVE now
+		// has hash "hashresolve2". The evaluator evaluates cveID against the rule, finds
+		// no match (score too low), and marks the existing event as resolved.
 		if err := ev.EvaluateRealtime(ctx, cveID); err != nil {
 			t.Fatalf("second evaluation: %v", err)
 		}
@@ -869,7 +868,7 @@ func TestEvaluatorBatch(t *testing.T) {
 	if err := ev.EvaluateBatch(ctx); err != nil {
 		t.Fatalf("second EvaluateBatch: %v", err)
 	}
-	// Still just 1 event (dedup from ON CONFLICT DO NOTHING, and cursor filters most CVEs)
+	// Still just 1 event (RecordAlertEvent leaves the open event unchanged, and the cursor filters most CVEs)
 	if n := countAlertEvents(t, tdb.DB(), rule.ID, cveID); n != 1 {
 		t.Fatalf("want 1 alert_event after second batch, got %d", n)
 	}
@@ -1004,7 +1003,7 @@ func TestEvaluateRealtime_FanoutNotCalledForDuplicateEvent(t *testing.T) {
 	if err := ev.EvaluateRealtime(ctx, cveID); err != nil {
 		t.Fatalf("EvaluateRealtime (first): %v", err)
 	}
-	// Second call: same material_hash → ON CONFLICT DO NOTHING → uuid.Nil → Fanout must not fire.
+	// Second call: same material_hash, event still open → RecordAlertEvent returns uuid.Nil → Fanout must not fire.
 	if err := ev.EvaluateRealtime(ctx, cveID); err != nil {
 		t.Fatalf("EvaluateRealtime (second): %v", err)
 	}

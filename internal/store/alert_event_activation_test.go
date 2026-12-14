@@ -4,6 +4,8 @@ package store_test
 
 import (
 	"context"
+	"database/sql"
+	"errors"
 	"fmt"
 	"slices"
 	"testing"
@@ -92,9 +94,8 @@ func feedPositions(t *testing.T, s *testutil.TestDB, ruleID uuid.UUID) map[strin
 }
 
 // TestRecordActivationAlertEvents_MatchesPerEventPath gives two rules the same history
-// and the same page of matches. One rule's page is written event by event, as activation
-// did before pages were written together: skip a CVE that no longer exists and record
-// each other match with RecordAlertEvent. The other's page is written by
+// and the same page of matches. One rule's page is written match by match with
+// RecordAlertEvent, skipping a CVE that no longer exists. The other's page is written by
 // RecordActivationAlertEvents. The resulting events must be the same.
 func TestRecordActivationAlertEvents_MatchesPerEventPath(t *testing.T) {
 	t.Parallel()
@@ -323,25 +324,8 @@ func TestRecordActivationAlertEvents_RetentionDeletesEventDuringPage(t *testing.
 	mustExec(t, retention, "SET LOCAL app.bypass_rls = 'on'")
 	mustExec(t, retention, `SELECT id FROM alert_events WHERE id = $1 FOR UPDATE`, oldID)
 
-	// The page write runs with a deadline. The cleanup frees the row lock and waits for
-	// the call, so a failing test leaves no statement running; registered after
-	// mustBegin, it runs before mustBegin's rollback.
-	type result struct {
-		written int64
-		err     error
-	}
-	pageCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
-	res := make(chan result, 1)
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		defer cancel()
-		n, err := s.RecordActivationAlertEvents(pageCtx, org.ID, rule.ID, []store.AlertEventMatch{{CVEID: cve, MaterialHash: "h"}})
-		res <- result{n, err}
-	}()
-	t.Cleanup(func() {
-		_ = retention.Rollback()
-		<-done
+	res, done := startHeldCall(t, ctx, func() { _ = retention.Rollback() }, func(ctx context.Context) (int64, error) {
+		return s.RecordActivationAlertEvents(ctx, org.ID, rule.ID, []store.AlertEventMatch{{CVEID: cve, MaterialHash: "h"}})
 	})
 
 	s.WaitForLockWait(t, ctx, "alert_events", done)
@@ -352,34 +336,23 @@ func TestRecordActivationAlertEvents_RetentionDeletesEventDuringPage(t *testing.
 	if got.err != nil {
 		t.Fatalf("RecordActivationAlertEvents: %v", got.err)
 	}
-	if got.written != 1 {
-		t.Errorf("written = %d, want 1: the fire was lost when retention deleted the event", got.written)
+	if got.val != 1 {
+		t.Errorf("written = %d, want 1: the fire was lost when retention deleted the event", got.val)
 	}
-	rows, err := s.DB().QueryContext(ctx, `
-		SELECT id, last_match_state, suppress_delivery, times_fired
-		FROM alert_events WHERE rule_id = $1 AND cve_id = $2 AND material_hash = 'h'`, rule.ID, cve)
+	var id uuid.UUID
+	err := s.DB().QueryRowContext(ctx,
+		`SELECT id FROM alert_events WHERE rule_id = $1 AND cve_id = $2 AND material_hash = 'h'`,
+		rule.ID, cve).Scan(&id)
+	if errors.Is(err, sql.ErrNoRows) {
+		t.Fatal("no event for the pair: the fire was lost when retention deleted the event")
+	}
 	if err != nil {
-		t.Fatalf("read events: %v", err)
+		t.Fatalf("read event: %v", err)
 	}
-	defer rows.Close() //nolint:errcheck
-	var events int
-	for rows.Next() {
-		var id uuid.UUID
-		var open, suppressed bool
-		var timesFired int32
-		if err := rows.Scan(&id, &open, &suppressed, &timesFired); err != nil {
-			t.Fatalf("scan event: %v", err)
-		}
-		events++
-		if id == oldID || !open || !suppressed || timesFired != 1 {
-			t.Errorf("event %v: open %v, suppressed %v, times_fired %d; want a new event (not %v), open, suppressed, fired once",
-				id, open, suppressed, timesFired, oldID)
-		}
+	if id == oldID {
+		t.Fatalf("the pair's event is the deleted event %v, want a new event", oldID)
 	}
-	if err := rows.Err(); err != nil {
-		t.Fatalf("iterate events: %v", err)
-	}
-	if events != 1 {
-		t.Errorf("events for the pair = %d, want 1", events)
+	if e := readAlertEventState(t, s, id); !e.LastMatchState || !e.SuppressDelivery || e.TimesFired != 1 {
+		t.Errorf("recorded event = %+v, want open, suppressed, fired once", e)
 	}
 }

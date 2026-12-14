@@ -199,11 +199,14 @@ type UserAgentTransport struct {
 }
 
 // RoundTrip sets the User-Agent header if not already present, then delegates.
-// The header goes on a clone, because http.RoundTripper must not modify the
-// caller's request.
+// The header goes on a shallow copy with its own header map, because
+// http.RoundTripper must not modify the caller's request. The copy shares
+// everything else, the Trailer map included, which a caller may fill in while
+// the body is read.
 func (t *UserAgentTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	if req.Header.Get("User-Agent") == "" {
-		req = req.Clone(req.Context())
+		req = req.WithContext(req.Context())
+		req.Header = req.Header.Clone()
 		req.Header.Set("User-Agent", t.UserAgent)
 	}
 	return t.Base.RoundTrip(req)

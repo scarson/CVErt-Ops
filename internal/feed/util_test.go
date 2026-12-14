@@ -663,6 +663,45 @@ func TestUserAgentTransport_LeavesCallersRequestUnchanged(t *testing.T) {
 	}
 }
 
+// capturingTransport records the request it is given and answers 200 with no body.
+type capturingTransport struct{ got *http.Request }
+
+func (c *capturingTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	c.got = r
+	return &http.Response{StatusCode: http.StatusOK, Body: http.NoBody, Request: r}, nil
+}
+
+// A caller may fill in declared trailer values while the body is being read,
+// so the request handed on must share the caller's Trailer map, not a copy.
+func TestUserAgentTransport_KeepsCallersTrailerMap(t *testing.T) {
+	t.Parallel()
+
+	base := &capturingTransport{}
+	ut := &UserAgentTransport{Base: base, UserAgent: "TestAgent/1.0"}
+
+	req, _ := http.NewRequestWithContext(t.Context(), http.MethodPost, "http://feed.invalid/upload", strings.NewReader("payload"))
+	req.Trailer = http.Header{"X-Checksum": nil}
+	resp, err := ut.RoundTrip(req)
+	if err != nil {
+		t.Fatalf("RoundTrip error: %v", err)
+	}
+	resp.Body.Close() //nolint:errcheck,gosec // G104: test cleanup
+
+	if base.got == nil {
+		t.Fatal("base transport was not called")
+	}
+	if got := base.got.Header.Get("User-Agent"); got != "TestAgent/1.0" {
+		t.Errorf("forwarded User-Agent = %q, want %q", got, "TestAgent/1.0")
+	}
+	if got := req.Header.Get("User-Agent"); got != "" {
+		t.Errorf("caller's request User-Agent = %q, want it unchanged (empty)", got)
+	}
+	req.Trailer.Set("X-Checksum", "abc")
+	if got := base.got.Trailer.Get("X-Checksum"); got != "abc" {
+		t.Errorf("forwarded trailer X-Checksum = %q after the caller set it, want %q: the forwarded request must share the caller's Trailer map", got, "abc")
+	}
+}
+
 // ── DrainAndClose ─────────────────────────────────────────────────────────────
 
 func TestDrainAndClose_DrainsAndCloses(t *testing.T) {

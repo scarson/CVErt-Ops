@@ -107,13 +107,14 @@ notes and commit messages.
 
 | Phase | Status | Ship SHA(s) | Notes |
 |---|---|---|---|
-| 0 — Delete the two unused components | ⬜ Not started | — | first, so later case counts are stable |
-| 1 — Vitest runtime | ⬜ Not started | — | branches after Phase 0 is on `dev` |
+| 0 — Delete the two unused components | 🚧 In progress | `3e5091fb` | PR #343 open |
+| 1 — Vitest runtime | 🚧 In progress | — | branch `claude/test-audit-web-runtime` |
 | 2 — Shared test support, hygiene, assertions | ⬜ Not started | — | branches after Phase 1 is on `dev` |
 | 3 — Route-parameter specs | ⬜ Not started | — | branches after Phase 2 is on `dev` |
 
 ### Deviations
-- _None yet._
+- Phase 0: the one-sentence `PLAN.md` edit is left out while PR 329 holds the file; asked the orchestrator.
+- Phase 1: the node annotations and the pre-bundling screen start before Phase 0 merges; they do not depend on it.
 
 ### Discoveries
 - _None yet._
@@ -152,7 +153,7 @@ Source findings: `dev/test-suite-audits/2026-12-14/inventory-web-vitest.md` (per
 
 ## Phase 0 — Delete the two unused components
 
-**Execution Status:** ⬜ NOT STARTED
+**Execution Status:** 🚧 IN PROGRESS — claimed 2026-12-14 07:32Z (branch `claude/test-audit-web-unused`, work at `3e5091fb`; PR #343 open, awaiting merge). The `PLAN.md` sentence is not in that PR: open PR 329 holds the file.
 
 Branch `claude/test-audit-web-unused` from `origin/dev`.
 
@@ -177,7 +178,7 @@ No source file imports `web/src/views/FeedStatusView.vue` (`/admin/feeds` loads 
 
 ## Phase 1 — Vitest runtime
 
-**Execution Status:** ⬜ NOT STARTED
+**Execution Status:** 🚧 IN PROGRESS — claimed 2026-12-14 07:37Z (branch `claude/test-audit-web-runtime`). Tasks 1.2 and 1.1 start before Phase 0 merges; the full-suite runs of 1.3 wait for it.
 
 Branch: `claude/test-audit-web-runtime` from `origin/dev` with Phase 0 on it (merge `origin/dev` into the branch that carries this plan).
 

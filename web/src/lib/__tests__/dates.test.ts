@@ -1,5 +1,6 @@
 // ABOUTME: Tests for the calendar-date formatter shared by the CVE pages.
 // ABOUTME: The formatter must show the stored UTC day in every local time zone.
+// @vitest-environment node
 
 import { describe, it, expect, afterEach } from 'vitest'
 import { formatCalendarDate } from '@/lib/dates'

@@ -44,9 +44,10 @@ From the worktree root:
 
 1. `GENERATE_OPENAPI=1 go test -count=1 -run '^TestOpenAPISpec$' ./internal/api/` (rewrites `openapi.json`).
 2. `/c/Users/Sam/Code/CVErt-Ops/web/node_modules/.bin/openapi-typescript openapi.json -o web/src/lib/api/schema.d.ts`
-3. `git diff --ignore-cr-at-eol --stat` and read the diff of both files: it must hold only your changes. If `schema.d.ts` shows unrelated churn (a different generator version), restore it with `git checkout -- web/src/lib/api/schema.d.ts` and report that it needs regenerating.
+3. `go generate ./internal/apiclient/gen/` (rewrites the Go client from `openapi.json`) and commit `internal/apiclient/gen/client.gen.go` with the spec. The guard is `go test -count=1 -run '^TestClientInStep$' ./internal/apiclient/gen/`, which needs no database.
+4. `git diff --ignore-cr-at-eol --stat` and read the diff of all three files: it must hold only your changes. If `schema.d.ts` shows unrelated churn (a different generator version), restore it with `git checkout -- web/src/lib/api/schema.d.ts` and report that it needs regenerating.
 
-Another agent's pull request may land first and conflict in these two generated files. The orchestrator will then ask you to merge `origin/dev` and regenerate; do not pre-empt that.
+Another agent's pull request may land first and conflict in these three generated files. The orchestrator will then ask you to merge `origin/dev` and regenerate; do not pre-empt that.
 
 ## 5. Guards to run once at the end, by name
 

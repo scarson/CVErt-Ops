@@ -41,13 +41,22 @@ func (rl *orgRateLimiter) Stop() {
 }
 
 // Allow reports whether the given org is within its rate limit, spending one token
-// when it is. When it is not, Allow also returns the fewest whole seconds, at least
-// one, until the org's bucket holds one token at rate r (wholeSecondsToOneToken),
-// read without spending or reserving a token for the refused request:
-// rate.InfDuration when r is zero or less, since such a bucket never refills. If the
-// stored limiter's rate or burst differs from the requested values (e.g., after a
-// tier change), a new limiter is created with the updated parameters.
+// when it is. When it is not, Allow also returns the wait until the org's bucket holds
+// one token, as AllowN reports it. If the stored limiter's rate or burst differs from
+// the requested values (e.g., after a tier change), a new limiter is created with the
+// updated parameters.
 func (rl *orgRateLimiter) Allow(orgID uuid.UUID, r rate.Limit, burst int) (bool, time.Duration) {
+	return rl.AllowN(orgID, r, burst, 1, 1)
+}
+
+// AllowN reports whether n events may happen for the given org, spending n tokens when
+// they may. When they may not, AllowN also returns the fewest whole seconds, at least
+// one, until the org's bucket holds need tokens at rate r (wholeSecondsToTokens), read
+// without spending or reserving a token for the refused request: rate.InfDuration when
+// r is zero or less, since such a bucket never refills, or when need is more than the
+// bucket holds. The inbound webhook handler counts each patch as a token and asks for
+// the wait until a retry of the whole batch would be allowed.
+func (rl *orgRateLimiter) AllowN(orgID uuid.UUID, r rate.Limit, burst, n, need int) (bool, time.Duration) {
 	rl.mu.Lock()
 	defer rl.mu.Unlock()
 
@@ -58,45 +67,30 @@ func (rl *orgRateLimiter) Allow(orgID uuid.UUID, r rate.Limit, burst int) (bool,
 	}
 	now := rl.now()
 	e.lastAt = now
-	if e.limiter.AllowN(now, 1) {
+	if e.limiter.AllowN(now, n) {
 		return true, 0
 	}
-	if r <= 0 {
+	if r <= 0 || need > burst {
 		return false, rate.InfDuration
 	}
-	return false, wholeSecondsToOneToken(e.limiter, now)
+	return false, wholeSecondsToTokens(e.limiter, now, float64(need))
 }
 
-// wholeSecondsToOneToken returns the fewest whole seconds, at least one, after now at
-// which lim holds one token. lim's rate must be positive. The estimate from the token
-// count can be a second off either way through float error, so it is checked against
-// lim's own refill arithmetic: never short of the time lim allows a request, and an
-// exact second is not rounded up to the next one.
-func wholeSecondsToOneToken(lim *rate.Limiter, now time.Time) time.Duration {
-	estimate := math.Ceil((1 - lim.TokensAt(now)) / float64(lim.Limit()))
+// wholeSecondsToTokens returns the fewest whole seconds, at least one, after now at
+// which lim holds need tokens. lim's rate must be positive and need at most its burst.
+// The estimate from the token count can be a second off either way through float
+// error, so it is checked against lim's own refill arithmetic: never short of the time
+// lim allows the request, and an exact second is not rounded up to the next one.
+func wholeSecondsToTokens(lim *rate.Limiter, now time.Time, need float64) time.Duration {
+	estimate := math.Ceil((need - lim.TokensAt(now)) / float64(lim.Limit()))
 	wait := time.Duration(max(estimate, 1)) * time.Second
-	if wait > time.Second && lim.TokensAt(now.Add(wait-time.Second)) >= 1 {
+	if wait > time.Second && lim.TokensAt(now.Add(wait-time.Second)) >= need {
 		wait -= time.Second
 	}
-	for lim.TokensAt(now.Add(wait)) < 1 {
+	for lim.TokensAt(now.Add(wait)) < need {
 		wait += time.Second
 	}
 	return wait
-}
-
-// AllowN reports whether n events may happen for the given org. Used by the
-// inbound webhook handler to count each patch as a separate rate limit unit.
-func (rl *orgRateLimiter) AllowN(orgID uuid.UUID, r rate.Limit, burst, n int) bool {
-	rl.mu.Lock()
-	defer rl.mu.Unlock()
-
-	e, ok := rl.entries[orgID]
-	if !ok || e.limiter.Limit() != r || e.limiter.Burst() != burst {
-		e = &orgRateEntry{limiter: rate.NewLimiter(r, burst)}
-		rl.entries[orgID] = e
-	}
-	e.lastAt = rl.now()
-	return e.limiter.AllowN(rl.now(), n)
 }
 
 func (rl *orgRateLimiter) cleanupLoop() {

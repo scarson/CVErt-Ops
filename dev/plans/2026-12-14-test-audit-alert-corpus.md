@@ -101,19 +101,20 @@ notes and commit messages.
      in the Deviations / Discoveries subsections below it — never above the table. -->
 
 **Plan review:** ✅ COMPLETED 2026-12-14 — 1 round by Astra (`codex-collab` session `cvert-testaudit-alert-notify`, turn 3, finished normally; gpt-6.3-astra, high effort) in place of `plan-review-cycle`, whose Claude reviewers the campaign forbids; all findings applied
-**Overall:** Not started.
+**Overall:** Phases 1-2 shipped (`3027630f`, `c37b0ecd`); Phase 3 in progress (PR open).
 
 | Phase | Status | Ship SHA(s) | Notes |
 |---|---|---|---|
-| 1 — Before-runs | ⬜ Not started | — | — |
-| 2 — Targeted fixtures | ⬜ Not started | — | — |
-| 3 — Evidence and PR | ⬜ Not started | — | — |
+| 1 — Before-runs | ✅ Shipped | — (measurement only) | log `runs/alert-notify/20261214T072310Z-alert-corpus-before.jsonl` |
+| 2 — Targeted fixtures | ✅ Shipped | `3027630f`, `c37b0ecd` | branch `claude/test-audit-alert-corpus`; Task 2.4 dropped (see Deviations) |
+| 3 — Evidence and PR | 🚧 In progress | — | breaks done; Astra PR review done (turn 4, no blocking findings, corrections applied); PR open |
 
 ### Deviations
-- _None yet._
+- Task 2.4 dropped after review: `TestProductMatch_SeededCorpus` stays on the seeded corpus. The orchestrator relayed Astra's rule that an exact-set test stays on the corpus unless a smaller set demonstrably rejects the same records, and Astra's PR review found further near misses in the corpus (another Chrome CVE, `indy-node`). The targeted version and its breaks 5, 6 and 6a were reverted before the PR; the test moves to the seeded template with the other corpus tests.
+- Task 3.2: break 5 is written as "the product name appears anywhere in the CPE" (any `:node.js:` segment, `target_sw` included), the simplest SQL that compares `target_sw` independently of vendor; break 8 ran against both KEV tests in one runner call.
 
 ### Discoveries
-- _None yet._
+- With the targeted fixtures, `TestKEVFields_SeededCorpus` is the first serial test, so it now carries the package's container start (28.4 s in the after-run against 13.7 s before); the saving shows in the package elapsed (80.1 s to 30.7 s), not in that test.
 
 ## Constraints that hold for every task
 
@@ -126,7 +127,7 @@ notes and commit messages.
 
 ## Phase 1 — Before-runs
 
-**Execution Status:** ⬜ NOT STARTED
+**Execution Status:** ✅ SHIPPED on 2026-12-14 (measurement only, no commit)
 
 ### Task 1.1: record the case set and timing before the change
 
@@ -140,7 +141,7 @@ Keep the log path. `test-targeted cases --status --log <log>` gives the before c
 
 ## Phase 2 — Targeted fixtures
 
-**Execution Status:** ⬜ NOT STARTED
+**Execution Status:** ✅ SHIPPED at `3027630f` and `c37b0ecd` on 2026-12-14
 
 BEFORE starting work: invoke `superpowers:test-driven-development`; read `dev/testing-pitfalls.md` sections 7, 9, 14 and 16.
 
@@ -225,7 +226,7 @@ BEFORE marking Phase 2 complete:
 
 ## Phase 3 — Evidence and PR
 
-**Execution Status:** ⬜ NOT STARTED
+**Execution Status:** 🚧 IN PROGRESS — claimed 2026-12-14T07:36Z (branch `claude/test-audit-alert-corpus`)
 
 ### Task 3.1: after-runs
 

@@ -383,17 +383,33 @@ var checkRules = map[string]objectRule{
 		optional: []string{"cpe", "ecosystem", "fixed", "last_affected"}},
 }
 
-// contradiction returns why a favourable verdict contradicts its own data, or
-// nil. internal/check/evaluate.go (setStatus) gives not_affected only with
-// complete data, no affected or unresolved record and at least one record
-// that does not report the version affected; it gives no_advisory_found only
-// with complete data and no record of those three kinds. Advisories are
-// listed only when affected or unresolved, and a priority only when affected.
+// contradiction returns why a result states what the server cannot produce,
+// or nil. It follows internal/check/evaluate.go:
+//   - evaluateItem's counts start at zero and are only incremented (the loop
+//     over an item's advisories), so no count is negative, for any status;
+//   - an item that could not be read returns at once with status invalid and
+//     its error (the early return on item.Error), so a favourable verdict has
+//     no error;
+//   - advisories_truncated is set only when more than maxListedAdvisories
+//     advisories are listed, and advisories are listed only when affected or
+//     unresolved, so a favourable verdict lists none and is not truncated;
+//   - setStatus gives not_affected only with complete data, no affected or
+//     unresolved record and at least one record that does not report the
+//     version affected, and no_advisory_found only with complete data and no
+//     record of those three kinds; a priority is set only when affected.
 func contradiction(res gen.CheckItemResult) error {
 	c := res.Counts
+	if c.Affected < 0 || c.CannotEvaluate < 0 || c.NotAffected < 0 || c.Retracted < 0 {
+		return errors.New("a count is negative")
+	}
+	for reason, n := range c.CannotEvaluateByReason {
+		if n < 0 {
+			return fmt.Errorf("counts.cannot_evaluate_by_reason.%s is negative", reason)
+		}
+	}
 	switch res.Status {
 	case gen.CheckItemResultStatusNotAffected:
-		if c.NotAffected == 0 {
+		if c.NotAffected <= 0 {
 			return errors.New("not_affected with no record that does not report the version affected")
 		}
 	case gen.CheckItemResultStatusNoAdvisoryFound:
@@ -410,8 +426,12 @@ func contradiction(res gen.CheckItemResult) error {
 		return fmt.Errorf("%s with an affected or unresolved record", res.Status)
 	case len(res.Advisories) != 0:
 		return fmt.Errorf("%s with advisories listed", res.Status)
+	case res.AdvisoriesTruncated:
+		return fmt.Errorf("%s with advisories_truncated", res.Status)
 	case res.Priority != nil:
 		return fmt.Errorf("%s with a priority", res.Status)
+	case res.Error != nil:
+		return fmt.Errorf("%s with an item error", res.Status)
 	}
 	return nil
 }

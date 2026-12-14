@@ -1150,3 +1150,38 @@ func TestCheckRefusedItemStopsBeforeTheNextBatch(t *testing.T) {
 		t.Errorf("the batch with accepted results did not contribute its metadata")
 	}
 }
+
+func TestCheckImpossibleCountsAndFlagsAreUnanswered(t *testing.T) {
+	counts := func(r map[string]any) map[string]any { return r["counts"].(map[string]any) }
+	cases := map[string]func(r map[string]any){
+		"not_affected with a negative not-affected count": func(r map[string]any) {
+			r["status"] = "not_affected"
+			counts(r)["not_affected"] = -1
+		},
+		"no_advisory_found with a negative retracted count": func(r map[string]any) { counts(r)["retracted"] = -1 },
+		"no_advisory_found with a negative count by reason": func(r map[string]any) {
+			counts(r)["cannot_evaluate_by_reason"] = map[string]any{"invalid_range": -1}
+		},
+		"affected with a negative unresolved count": func(r map[string]any) {
+			r["status"], r["priority"] = "affected", "other"
+			counts(r)["affected"], counts(r)["cannot_evaluate"] = 1, -1
+		},
+		"not_affected with an item error": func(r map[string]any) {
+			r["status"] = "not_affected"
+			counts(r)["not_affected"] = 1
+			r["error"] = map[string]any{"code": "invalid_purl", "message": "m"}
+		},
+		"no_advisory_found with an item error": func(r map[string]any) {
+			r["error"] = map[string]any{"code": "invalid_purl", "message": "m"}
+		},
+		"no_advisory_found with truncated advisories": func(r map[string]any) { r["advisories_truncated"] = true },
+		"not_affected with truncated advisories": func(r map[string]any) {
+			r["status"], r["advisories_truncated"] = "not_affected", true
+			counts(r)["not_affected"] = 1
+		},
+	}
+	for name, change := range cases {
+		run, err := checkWithResult(t, change)
+		wantItemOneUnanswered(t, name, run, err)
+	}
+}

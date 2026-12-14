@@ -108,7 +108,7 @@ Feed adapters process untrusted external data. Every adapter test suite must cov
 - Testing a specific edge case that real data may never contain (CVSS 0.0, null bytes, malformed timestamps)
 - Adapter unit tests that need precise control over individual JSON fields
 - Testing error paths (malformed responses, HTTP failures, cursor regressions)
-- Speed matters — `SeedCorpus` takes ~10s (Docker startup); hand-crafted fixtures are instant
+- Speed matters — `SeedCorpus` took about 14 s on a quiet host and was observed at 17.1 and 48.0 s in one measurement run, with contention suspected (`dev/test-suite-audits/2026-12-14/inventory-db-lifecycle.md` section 4, `inventory-seedcorpus.md` section 2); a test that only needs the corpus uses `testutil.NewCorpusDB(t)`, a warm serial clone measured at 0.066 s (`inventory-db-lifecycle.md` section 4); hand-crafted fixtures are instant
 
 **Never use raw SQL inserts for CVE test data** — they bypass `material_hash` computation, child table population, and FTS index updates. Use `SeedCorpus`, store methods, or the merge pipeline. (See §7 "Test data must flow through production code paths.")
 

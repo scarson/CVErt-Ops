@@ -142,7 +142,7 @@ notes and commit messages.
 - It also fails if the hook never saw a pooled connection, so a change that stops pooling cannot pass it vacuously.
 - It is not parallel: it closes the shared pool, which would hit a parallel sibling that still used it.
 
-**Red:** on Linux under `-race`, 20 of 20 runs failed, each within its first 79 round trips.
+**Red:** on Linux under `-race`, 20 of 20 runs failed. The first version failed within its first 79 round trips, the revised version within 132.
 **Green:** the fix. `To`'s other behaviour (one target, path, query, headers and `Host` kept, on a copy) does not change, and the existing tests cover it.
 
 BEFORE marking this task complete: if any assertion races or flakes, fix the synchronization; never weaken or remove the assertion.
@@ -156,7 +156,7 @@ BEFORE marking this task complete: if any assertion races or flakes, fix the syn
 5. **Case sets SAME** for the nine converted packages, through `test-targeted go` and `diff-cases`, with the old and new `reroute.go`.
 6. **Lint** with `--allow-parallel-runners`.
 
-**Results** (Linux, WSL Ubuntu-24.04, Go 1.27.4, `-race`; logs in `C:/Users/Sam/.local/state/cvert-test-audit/2026-12-14/runs/infra/wsl-reroute/`; the host did not sleep between 20:33 and 20:49Z):
+**Results** (Linux, WSL Ubuntu-24.04, Go 1.27.4, `-race`, unless a row says otherwise. The step script did not record its `go test` arguments in these logs; the counts and flags are from the commands run, and later runs record them. Logs in `C:/Users/Sam/.local/state/cvert-test-audit/2026-12-14/runs/infra/wsl-reroute/`; the host did not sleep between 20:33 and 20:49Z):
 
 | Check | Before | After |
 |---|---|---|
@@ -165,9 +165,9 @@ BEFORE marking this task complete: if any assertion races or flakes, fix the syn
 | Regression test (the revised version) | failed 20 of 20 runs | passed 200 of 200 runs |
 | Natural, the five original `TestTo_` tests | 2 of 5,000 runs, then 2 of 20,000, all with the CI error | 0 of 20,000 runs |
 | Connection goroutines, 20 clones | — | 40 while idle, 0 three ms after the servers closed |
-| Case sets, nine converted packages, 66 cases | — | SAME in each (`runs/infra/reroute-cases-summary.txt`) |
+| Case sets, nine converted packages, 66 cases (Windows, `test-targeted`, without `-race`) | — | SAME in each (`runs/infra/reroute-cases-summary.txt`) |
 | Whole package on Windows under `-race`; 50 runs on Linux | — | pass |
-| Lint | — | 0 issues |
+| Lint (`golangci-lint` 2.15.0, Windows) | — | 0 issues (`runs/infra/reroute-lint-after.txt`) |
 
 The natural rate is too low to prove the fix by itself: 4 in 25,000 before, 0 in 20,000 after. The targeted reproduction and the regression test are the evidence.
 
@@ -177,7 +177,7 @@ The natural rate is too low to prove the fix by itself: 4 in 25,000 before, 0 in
 - `httptest.Server.Close` closes every idle and new server-side connection (`server.go:482-503`, `StateIdle` and `StateNew`). It waits for active requests, with keep-alives disabled, so their connections close when they finish. Each client connection's `readLoop` then reads EOF, and its read and write goroutines exit.
 - Measured on Linux: 20 clones with idle connections held 40 such goroutines. 3 ms after the 20 servers closed, there were 0.
 - If a server is never closed, the clone's idle connections end at `IdleConnTimeout`, 90 s, copied from `http.DefaultTransport` (`transport.go:55`).
-- The `*http.Transport` has no goroutine of its own. A live connection keeps a reference to its transport (`transport.go:2246-2252`), and an unread response body keeps `readLoop` waiting for the caller (`:2618-2649`). So the transport becomes collectible only after the caller closes its response bodies and the server closes the connections. Both happen asynchronously, and the measurement above shows they do.
+- The `*http.Transport` has no goroutine of its own. A live connection keeps a reference to its transport (`transport.go:2246-2252`), and an unread response body keeps `readLoop` waiting for the caller (`:2618-2649`). The transport becomes collectible once the caller and its connections release it. That normally follows response-body cleanup, and then the server closing the connection or the client closing it at the idle timeout (`transport.go:1227-1231`, `:2356`). The measurement above shows the goroutines exit; it does not measure collection.
 - Leak checks in the repository: `internal/secure/writer_test.go:310-324` counts goroutines, and `internal/api/readyz.go` reads the count. Neither package imports `reroute`.
 - `To` does not need to return something closable, so its signature stays.
 
@@ -196,7 +196,7 @@ Both helpers forward to `http.DefaultTransport`: `fixturetransport.go:41`, and e
 |---|---|---|---|
 | `NewFixtureClient` | 16 (7 in tests; 8 in `seedcorpus.go`; 1 in `bulkcves.go`) | 1 | `internal/testutil/fixtureclient_test.go:30`, whose handler answers 204. The other site in that file, `:75`, is refused before forwarding, and its test requires zero hits (`:75-93`) |
 | `newFixtureTransport`, called directly | 1 | 1 | `internal/testutil/fixturetransport_test.go:18-35`, a parallel test that receives a 204 through the shared default transport |
-| `NewURLRewriteTransport` over `http.DefaultTransport` | 11 in tests, plus the one inside `NewFixtureClient` | 0 | every handler writes a body. Golden feed servers write a page or `http.Error` (`goldenfeedserver.go:66-293`) |
+| `NewURLRewriteTransport` over `http.DefaultTransport` | 11 direct constructions in tests (the one inside `NewFixtureClient` passes `newFixtureTransport` and is counted above) | 0 | every handler writes a body. Golden feed servers write a page or `http.Error` (`goldenfeedserver.go:66-293`) |
 | `http.DefaultClient` | 10 in tests | 1 helper, 3 DELETE tests | `internal/api/scim_groups_handler_test.go:108` (`scimRequest`), in the DELETE tests at `:475-551`. The handler answers 204 with no body (`scim_groups_handler.go:510`, `:546`), in a package of parallel tests with their own servers |
 
 Not counted:

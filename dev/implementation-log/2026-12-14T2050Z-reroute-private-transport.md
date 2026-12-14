@@ -20,12 +20,12 @@
 
 **Gotchas.**
 - WSL's mise `go/1.27` links to 1.27.4, not 1.27.5. The functions in the race are identical in the two versions.
-- The natural rate is about 1 in 10,000 package runs under `-race` on Linux, too low to prove a fix alone.
+- The natural rate was 4 failures in 25,000 package runs under `-race` on Linux, too low to prove a fix alone.
 - `testutil.NewFixtureClient`, `NewURLRewriteTransport` over the default transport, and `http.DefaultClient` have the same exposure. The sites are counted in the plan; whether they change is the orchestrator's decision.
 
 **Quality checks.**
 - Targeted reproduction: 128 of 3,000 failed before, 0 after.
 - Regression test: failed 20 of 20 runs before, passed 200 of 200 after.
-- Case sets SAME in the nine converted packages.
+- Case sets SAME in the nine converted packages (Windows, without `-race`).
 - Lint: 0 issues.
-- Astra review, turn 43: mergeable; all findings applied.
+- Astra review, turns 43 and 44: mergeable; all findings applied.

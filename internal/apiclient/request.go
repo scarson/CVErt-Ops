@@ -124,7 +124,8 @@ type Result[T any] struct {
 	Value     T
 	Status    int
 	RequestID string
-	// Raw is the body exactly as received.
+	// Raw is the body exactly as received, not redacted: a caller does not
+	// log it.
 	Raw []byte
 	// Sends counts the attempts that reached the transport: more than one
 	// after a wait on a rate limit or busy slot, or a connection retry.

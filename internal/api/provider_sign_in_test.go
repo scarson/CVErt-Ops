@@ -75,16 +75,16 @@ func newGitHubSignIn(t *testing.T) *providerSignIn {
 func newGoogleSignIn(t *testing.T) *providerSignIn {
 	t.Helper()
 	db := testutil.NewTestDB(t)
-	mock := newGoogleMockServer(t)
-	srv, ts := newGoogleTestServer(t, db, mock)
+	mock := testutil.NewMockGoogle(t)
+	srv, ts := newGoogleTestServerAt(t, db, mock.Server.URL)
 	return &providerSignIn{
 		srv: srv, ts: ts, db: db,
 		initPath:         "/api/v1/auth/oauth/google",
 		callbackPath:     "/api/v1/auth/oauth/google/callback",
 		providerKey:      "google",
 		providerUserID:   "google-sub-12345",
-		setNonce:         mock.setNonce,
-		authorizeURL:     mock.server.URL + "/auth",
+		setNonce:         mock.SetNonce,
+		authorizeURL:     mock.Server.URL + "/auth",
 		rootLocation:     "http://localhost:5173/",
 		continueLocation: "http://localhost:5173/login?continue=1",
 		disabledLocation: "http://localhost:5173/login?error=account_disabled",
@@ -97,7 +97,7 @@ func newGoogleSignIn(t *testing.T) *providerSignIn {
 func newOIDCSignIn(t *testing.T) *providerSignIn {
 	t.Helper()
 	db := testutil.NewTestDB(t)
-	mock := testutil.NewMockOIDC(t)
+	mock := testutil.NewMockOIDC(t, testutil.WithSharedKey())
 	srv, ts := newOIDCTestServer(t, db, mock)
 	_, connID := setupOIDCConnection(t, db, srv, ts, mock, "sso-owner@example.com", nil, true)
 	return &providerSignIn{

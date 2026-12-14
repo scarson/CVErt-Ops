@@ -772,7 +772,7 @@ func TestOIDCStart_DiscoveryFailureKeepsSession(t *testing.T) {
 
 	db := testutil.NewTestDB(t)
 	ctx := context.Background()
-	mock := testutil.NewMockOIDC(t)
+	mock := testutil.NewMockOIDC(t, testutil.WithSharedKey())
 	srv, ts := newOIDCTestServer(t, db, mock)
 	_, connID := setupOIDCConnection(t, db, srv, ts, mock, "discovery-owner@example.com", nil, true)
 	userID := uuid.MustParse(doRegister(t, ctx, ts, "discovery-user@example.com", testPassword).UserID)

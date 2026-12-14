@@ -146,7 +146,7 @@ func TestCreateSSO_RefusesUnsafeIssuer(t *testing.T) {
 	t.Parallel()
 	db := testutil.NewTestDB(t)
 	ctx := context.Background()
-	mock := testutil.NewMockOIDC(t)
+	mock := testutil.NewMockOIDC(t, testutil.WithSharedKey())
 	srv, ts := newOIDCTestServer(t, db, mock)
 	token, orgID := enterpriseOwner(t, ctx, db, srv, ts, "issuer-create@example.com")
 
@@ -170,7 +170,7 @@ func TestCreateSSO_RefusesLoopbackIssuerWhenNotListed(t *testing.T) {
 	t.Parallel()
 	db := testutil.NewTestDB(t)
 	ctx := context.Background()
-	mock := testutil.NewMockOIDC(t)
+	mock := testutil.NewMockOIDC(t, testutil.WithSharedKey())
 	srv, ts := newOIDCTestServer(t, db, nil)
 	token, orgID := enterpriseOwner(t, ctx, db, srv, ts, "issuer-unlisted@example.com")
 
@@ -186,7 +186,7 @@ func TestCreateSSO_AcceptsOperatorListedPrivateIssuer(t *testing.T) {
 	t.Parallel()
 	db := testutil.NewTestDB(t)
 	ctx := context.Background()
-	mock := testutil.NewMockOIDC(t)
+	mock := testutil.NewMockOIDC(t, testutil.WithSharedKey())
 	srv, ts := newOIDCTestServer(t, db, mock)
 	token, orgID := enterpriseOwner(t, ctx, db, srv, ts, "issuer-listed@example.com")
 
@@ -209,7 +209,7 @@ func TestPatchSSO_RefusesUnsafeIssuer(t *testing.T) {
 	t.Parallel()
 	db := testutil.NewTestDB(t)
 	ctx := context.Background()
-	mock := testutil.NewMockOIDC(t)
+	mock := testutil.NewMockOIDC(t, testutil.WithSharedKey())
 	srv, ts := newOIDCTestServer(t, db, mock)
 	token, orgID := enterpriseOwner(t, ctx, db, srv, ts, "issuer-patch@example.com")
 
@@ -303,7 +303,7 @@ func TestOIDCCallback_TokenEndpointOnUnlistedHostIsRefused(t *testing.T) {
 	logs := testutil.CaptureDefaultLog(t, testutil.JSONLog, nil)
 
 	db := testutil.NewTestDB(t)
-	mock := testutil.NewMockOIDC(t)
+	mock := testutil.NewMockOIDC(t, testutil.WithSharedKey())
 	srv, ts := newOIDCTestServer(t, db, mock)
 	_, connID := setupOIDCConnection(t, db, srv, ts, mock, "token-endpoint-owner@example.com", nil, true)
 	listener, hits := countingListener(t)
@@ -331,7 +331,7 @@ func TestOIDCCallback_KeysOnUnlistedPortAreRefused(t *testing.T) {
 	logs := testutil.CaptureDefaultLog(t, testutil.JSONLog, nil)
 
 	db := testutil.NewTestDB(t)
-	mock := testutil.NewMockOIDC(t)
+	mock := testutil.NewMockOIDC(t, testutil.WithSharedKey())
 	srv, ts := newOIDCTestServer(t, db, mock)
 	_, connID := setupOIDCConnection(t, db, srv, ts, mock, "jwks-owner@example.com", nil, true)
 	listener, hits := countingListener(t)
@@ -349,9 +349,81 @@ func TestOIDCCallback_KeysOnUnlistedPortAreRefused(t *testing.T) {
 		fmt.Sprintf("port: %s not found in allowlist", port))
 }
 
+// TestOIDCCallback_TokenFromAnotherIssuerIsRefused verifies that the callback
+// refuses an ID token another provider issued. Every test mock signs with one
+// shared key, so that token's signature verifies against the connection's key
+// set, and only the ID token's iss check refuses it. Each case builds its own
+// server, so no provider discovery is cached between them; both list both
+// mocks' ports.
+// Not parallel: it replaces the default logger to check the record.
+func TestOIDCCallback_TokenFromAnotherIssuerIsRefused(t *testing.T) {
+	logs := testutil.CaptureDefaultLog(t, testutil.JSONLog, nil)
+
+	// newTwoIssuers returns the connection's provider, the other provider, and a
+	// server with an enabled connection to the first that lists both. A user is
+	// linked to the account both providers sign in as, so the two cases differ
+	// only in which provider issues the token.
+	newTwoIssuers := func(t *testing.T, owner string) (issuer, other *testutil.MockOIDC, ts *httptest.Server, connID string) {
+		t.Helper()
+		ctx := context.Background()
+		db := testutil.NewTestDB(t)
+		issuer = testutil.NewMockOIDC(t, testutil.WithSharedKey())
+		other = testutil.NewMockOIDC(t, testutil.WithSharedKey())
+		srv, ts := newOIDCTestServer(t, db, issuer, other)
+		_, connID = setupOIDCConnection(t, db, srv, ts, issuer, owner, nil, true)
+		user := db.MustCreateUser(t, ctx, issuer.Email, "Linked User", "", 0)
+		if err := db.UpsertUserIdentity(ctx, user.ID, "oidc:"+connID, issuer.Sub, issuer.Email); err != nil {
+			t.Fatalf("UpsertUserIdentity: %v", err)
+		}
+		return issuer, other, ts, connID
+	}
+
+	// The control: the same two-provider setup signs in when the connection's own
+	// provider issues the token, so the allowlist and the nonce flow are not what
+	// refuses the other provider's token below.
+	t.Run("own_issuer_signs_in", func(t *testing.T) {
+		logs.Reset()
+		issuer, _, ts, connID := newTwoIssuers(t, "own-issuer-owner@example.com")
+		status, header := runOIDCCallbackAnswer(t, ts, issuer, connID)
+		if status != http.StatusFound {
+			t.Fatalf("callback with the connection's own token: got %d, want 302", status)
+		}
+		if cookieValue(&http.Response{Header: header}, "access_token") == "" {
+			t.Error("callback with the connection's own token set no access_token cookie")
+		}
+		if records := logRecordsWithPrefix(t, logs, "oidc "); len(records) != 0 {
+			t.Errorf("oidc log records = %v, want none", records)
+		}
+	})
+
+	t.Run("token_from_other_issuer_is_refused", func(t *testing.T) {
+		logs.Reset()
+		issuer, other, ts, connID := newTwoIssuers(t, "other-issuer-owner@example.com")
+		// The connection's discovery names the other provider's token endpoint, so the
+		// code exchange returns an ID token whose iss is the other provider.
+		issuer.SetTokenEndpoint(other.Server.URL + "/token")
+		status, header := runOIDCCallbackAnswer(t, ts, other, connID)
+		if status != http.StatusBadRequest {
+			t.Errorf("callback with another issuer's token: got %d, want 400", status)
+		}
+		requireNoAuthCookies(t, &http.Response{Header: header})
+		requireOneErrorRecord(t, logRecordsWithPrefix(t, logs, "oidc "), "oidc callback: verify id token",
+			fmt.Sprintf("id token issued by a different provider, expected %q got %q", issuer.Server.URL, other.Server.URL))
+	})
+}
+
 // runOIDCCallback starts a sign-in through connID, then calls the callback with
 // the start's state and nonce, and returns the callback's status.
 func runOIDCCallback(t *testing.T, ts *httptest.Server, mock *testutil.MockOIDC, connID string) int {
+	t.Helper()
+	status, _ := runOIDCCallbackAnswer(t, ts, mock, connID)
+	return status
+}
+
+// runOIDCCallbackAnswer starts a sign-in through connID, tells mock the start's
+// nonce, then calls the callback with the start's state and nonce, and returns
+// the callback's status and headers.
+func runOIDCCallbackAnswer(t *testing.T, ts *httptest.Server, mock *testutil.MockOIDC, connID string) (int, http.Header) {
 	t.Helper()
 	ctx := context.Background()
 	client := &http.Client{CheckRedirect: noRedirect} // no jar: the callback carries the start's cookies explicitly
@@ -393,7 +465,7 @@ func runOIDCCallback(t *testing.T, ts *httptest.Server, mock *testutil.MockOIDC,
 		t.Fatalf("callback: %v", err)
 	}
 	cbResp.Body.Close() //nolint:errcheck,gosec // G104
-	return cbResp.StatusCode
+	return cbResp.StatusCode, cbResp.Header
 }
 
 // isGuardedClientRefusal reports whether errText is a refusal by the safeurl
@@ -408,7 +480,7 @@ func isGuardedClientRefusal(errText string) bool {
 // discovery with an error naming the limit, and a normal one is accepted.
 func TestOIDCDiscovery_ResponseSizeCapped(t *testing.T) {
 	t.Parallel()
-	mock := testutil.NewMockOIDC(t)
+	mock := testutil.NewMockOIDC(t, testutil.WithSharedKey())
 	var oversized *httptest.Server
 	oversized = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")

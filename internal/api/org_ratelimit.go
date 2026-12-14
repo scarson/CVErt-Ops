@@ -39,10 +39,14 @@ func (rl *orgRateLimiter) Stop() {
 	close(rl.done)
 }
 
-// Allow reports whether the given org is within its rate limit. If the stored
-// limiter's rate or burst differs from the requested values (e.g., after a tier
-// change), a new limiter is created with the updated parameters.
-func (rl *orgRateLimiter) Allow(orgID uuid.UUID, r rate.Limit, burst int) bool {
+// Allow reports whether the given org is within its rate limit, spending one token
+// when it is. When it is not, Allow also returns how long until the org's bucket
+// holds one token at rate r, read without spending or reserving a token for the
+// refused request: rate.InfDuration when r is zero or less, since such a bucket
+// never refills. If the stored limiter's rate or burst differs from the requested
+// values (e.g., after a tier change), a new limiter is created with the updated
+// parameters.
+func (rl *orgRateLimiter) Allow(orgID uuid.UUID, r rate.Limit, burst int) (bool, time.Duration) {
 	rl.mu.Lock()
 	defer rl.mu.Unlock()
 
@@ -51,8 +55,16 @@ func (rl *orgRateLimiter) Allow(orgID uuid.UUID, r rate.Limit, burst int) bool {
 		e = &orgRateEntry{limiter: rate.NewLimiter(r, burst)}
 		rl.entries[orgID] = e
 	}
-	e.lastAt = rl.now()
-	return e.limiter.AllowN(rl.now(), 1)
+	now := rl.now()
+	e.lastAt = now
+	if e.limiter.AllowN(now, 1) {
+		return true, 0
+	}
+	if r <= 0 {
+		return false, rate.InfDuration
+	}
+	missing := 1 - e.limiter.TokensAt(now)
+	return false, time.Duration(missing / float64(r) * float64(time.Second))
 }
 
 // AllowN reports whether n events may happen for the given org. Used by the

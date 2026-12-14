@@ -6,7 +6,9 @@ import (
 	"bytes"
 	"context"
 	"database/sql"
+	"fmt"
 	"log/slog"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -33,9 +35,45 @@ func defaultConfig() retention.Config {
 	}
 }
 
+// globalTables are the tables the runner cleans before the tier-gated ones, in its order.
+var globalTables = []string{
+	"cve_raw_payloads", "feed_fetch_log", "job_queue", "refresh_tokens", "dbsc_challenges",
+	"browser_sessions", "ai_request_log", "ai_cache", "ai_usage_counters", "security_events",
+	"watchlist_items",
+}
+
+// captureRunnerLog replaces the default logger for the test, so the test must not be
+// parallel. It returns a logger for the runner that tags each record with the test's
+// name, and a function that returns the test's WARN and ERROR records, in order, as
+// "LEVEL msg table=<table>" lines.
+func captureRunnerLog(t *testing.T) (*slog.Logger, func() []string) {
+	t.Helper()
+	logs := testutil.CaptureDefaultLog(t, testutil.JSONLog, nil)
+	logger := slog.Default().With("test", t.Name())
+	return logger, func() []string {
+		var lines []string
+		for _, rec := range logs.JSONRecords(t, "test", t.Name()) {
+			if rec["level"] == "WARN" || rec["level"] == "ERROR" {
+				lines = append(lines, fmt.Sprintf("%v %v table=%v", rec["level"], rec["msg"], rec["table"]))
+			}
+		}
+		return lines
+	}
+}
+
+// perTableLines returns one "LEVEL msg table=<table>" line per table, in order.
+func perTableLines(level, msg string, tables []string) []string {
+	lines := make([]string, 0, len(tables))
+	for _, table := range tables {
+		lines = append(lines, fmt.Sprintf("%s %s table=%s", level, msg, table))
+	}
+	return lines
+}
+
 // insertSessionWithToken inserts, with raw SQL, a browser session of userID and its
-// first refresh token jti, expiring at expiresAt.
-func insertSessionWithToken(t *testing.T, ctx context.Context, db *testutil.TestDB, userID, jti uuid.UUID, expiresAt time.Time) {
+// first refresh token jti, expiring at expiresAt. The session is created now and goes
+// idle seven days later. It returns the session ID.
+func insertSessionWithToken(t *testing.T, ctx context.Context, db *testutil.TestDB, userID, jti uuid.UUID, expiresAt time.Time) uuid.UUID {
 	t.Helper()
 	now := time.Now().UTC()
 	sessionID := uuid.New()
@@ -51,6 +89,44 @@ func insertSessionWithToken(t *testing.T, ctx context.Context, db *testutil.Test
 	); err != nil {
 		t.Fatalf("seed refresh token: %v", err)
 	}
+	return sessionID
+}
+
+// setSessionTimes sets, with raw SQL, when the session ended (by logout) and when it
+// goes idle. A nil endedAt leaves the session not ended.
+func setSessionTimes(t *testing.T, ctx context.Context, db *testutil.TestDB, sessionID uuid.UUID, endedAt *time.Time, idleExpiresAt time.Time) {
+	t.Helper()
+	if _, err := db.Pool().Exec(ctx,
+		`UPDATE browser_sessions
+		 SET ended_at = $2, end_reason = CASE WHEN $2::timestamptz IS NULL THEN NULL ELSE 'logout' END, idle_expires_at = $3
+		 WHERE id = $1`, sessionID, endedAt, idleExpiresAt,
+	); err != nil {
+		t.Fatalf("set session times: %v", err)
+	}
+}
+
+// insertChallenge inserts, with raw SQL, a refresh challenge of the session expiring
+// at expiresAt. It returns the challenge hash.
+func insertChallenge(t *testing.T, ctx context.Context, db *testutil.TestDB, sessionID uuid.UUID, expiresAt time.Time) []byte {
+	t.Helper()
+	hash := []byte(uuid.NewString())
+	if _, err := db.Pool().Exec(ctx,
+		`INSERT INTO dbsc_challenges (challenge_hash, session_id, purpose, created_at, expires_at)
+		 VALUES ($1, $2, 'refresh', $3, $4)`, hash, sessionID, expiresAt.Add(-15*time.Minute), expiresAt,
+	); err != nil {
+		t.Fatalf("seed challenge: %v", err)
+	}
+	return hash
+}
+
+// rowExists reports whether the query, a SELECT EXISTS with one argument, finds a row.
+func rowExists(t *testing.T, ctx context.Context, db *testutil.TestDB, query string, arg any) bool {
+	t.Helper()
+	var exists bool
+	if err := db.Pool().QueryRow(ctx, query, arg).Scan(&exists); err != nil {
+		t.Fatalf("check row: %v", err)
+	}
+	return exists
 }
 
 func TestRunner_AllTables(t *testing.T) {
@@ -255,8 +331,8 @@ func TestRunner_AllTables(t *testing.T) {
 }
 
 func TestRunner_MaxRuntime(t *testing.T) {
-	t.Parallel()
 	db := testutil.NewTestDB(t)
+	logger, warnings := captureRunnerLog(t)
 	ctx := context.Background()
 
 	now := time.Now().UTC()
@@ -277,9 +353,13 @@ func TestRunner_MaxRuntime(t *testing.T) {
 	cfg.MaxRuntimeSeconds = 0 // immediate deadline — should stop after first table
 	cfg.BatchSize = 5
 
-	runner := retention.NewRunner(db.Store, cfg, slog.Default())
+	runner := retention.NewRunner(db.Store, cfg, logger)
 	if err := runner.Run(ctx); err != nil {
 		t.Fatalf("Run: %v", err)
+	}
+	want := perTableLines("WARN", "retention max runtime reached, stopping", globalTables)
+	if got := warnings(); !slices.Equal(got, want) {
+		t.Errorf("warnings and errors logged = %q, want %q", got, want)
 	}
 
 	// Some rows may have been deleted, but the test is that the runner didn't panic
@@ -673,8 +753,8 @@ func TestRunner_BatchLoop(t *testing.T) {
 }
 
 func TestRunner_ErrorIsolation(t *testing.T) {
-	t.Parallel()
 	db := testutil.NewTestDB(t)
+	logger, warnings := captureRunnerLog(t)
 	ctx := context.Background()
 
 	now := time.Now().UTC()
@@ -702,9 +782,13 @@ func TestRunner_ErrorIsolation(t *testing.T) {
 	}
 
 	cfg := defaultConfig()
-	runner := retention.NewRunner(db.Store, cfg, slog.Default())
+	runner := retention.NewRunner(db.Store, cfg, logger)
 	if err := runner.Run(ctx); err != nil {
 		t.Fatalf("Run returned error: %v (should be nil even with per-table errors)", err)
+	}
+	want := []string{"ERROR retention cleanup error table=cve_raw_payloads"}
+	if got := warnings(); !slices.Equal(got, want) {
+		t.Errorf("warnings and errors logged = %q, want %q", got, want)
 	}
 
 	// feed_fetch_log should be cleaned despite the cve_raw_payloads error.
@@ -874,5 +958,86 @@ func TestRunner_KeepsUnsentDeliveries(t *testing.T) {
 	}
 	if strings.Join(kept, ",") != "pending,processing" {
 		t.Errorf("deliveries kept = %v, want [pending processing]", kept)
+	}
+}
+
+// TestRunner_BrowserSessionsAndChallenges checks that a run deletes challenges that
+// have expired, and browser sessions that ended or went idle more than 24 hours ago
+// once none of their refresh tokens is still valid, and keeps the rest.
+func TestRunner_BrowserSessionsAndChallenges(t *testing.T) {
+	t.Parallel()
+	db := testutil.NewTestDB(t)
+	ctx := context.Background()
+	now := time.Now().UTC()
+	twoDaysAgo := now.Add(-2 * 24 * time.Hour)
+	hourAgo := now.Add(-time.Hour)
+
+	var userID uuid.UUID
+	if err := db.Pool().QueryRow(ctx,
+		`INSERT INTO users (email, display_name, password_hash)
+		 VALUES ('retsessions@example.com', 'RetSessions', 'hash') RETURNING id`,
+	).Scan(&userID); err != nil {
+		t.Fatalf("create user: %v", err)
+	}
+
+	// Ended two days ago; its token expired an hour ago, so the refresh-token cleanup
+	// deletes it, and the session cleanup, which runs after it, then deletes the session.
+	endedTokenExpiredRecently := insertSessionWithToken(t, ctx, db, userID, uuid.New(), hourAgo)
+	setSessionTimes(t, ctx, db, endedTokenExpiredRecently, &twoDaysAgo, now.Add(5*24*time.Hour))
+	cascadedChallenge := insertChallenge(t, ctx, db, endedTokenExpiredRecently, now.Add(10*time.Minute))
+
+	// Never ended; went idle two days ago, when its token expired.
+	idleLongAgo := insertSessionWithToken(t, ctx, db, userID, uuid.New(), twoDaysAgo)
+	setSessionTimes(t, ctx, db, idleLongAgo, nil, twoDaysAgo)
+
+	// Ended two days ago, but its token is still valid.
+	endedWithLiveToken := insertSessionWithToken(t, ctx, db, userID, uuid.New(), now.Add(time.Hour))
+	setSessionTimes(t, ctx, db, endedWithLiveToken, &twoDaysAgo, now.Add(5*24*time.Hour))
+
+	// Ended an hour ago, inside the 24-hour window.
+	endedRecently := insertSessionWithToken(t, ctx, db, userID, uuid.New(), hourAgo)
+	setSessionTimes(t, ctx, db, endedRecently, &hourAgo, now.Add(5*24*time.Hour))
+
+	// Live, with challenges that expired a minute and 10 seconds ago, and an unexpired one.
+	live := insertSessionWithToken(t, ctx, db, userID, uuid.New(), now.Add(7*24*time.Hour))
+	expiredChallenge := insertChallenge(t, ctx, db, live, now.Add(-time.Minute))
+	justExpiredChallenge := insertChallenge(t, ctx, db, live, now.Add(-10*time.Second))
+	unexpiredChallenge := insertChallenge(t, ctx, db, live, now.Add(10*time.Minute))
+
+	if err := retention.NewRunner(db.Store, defaultConfig(), slog.Default()).Run(ctx); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+
+	const sessionExists = `SELECT EXISTS (SELECT 1 FROM browser_sessions WHERE id = $1)`
+	for _, c := range []struct {
+		name string
+		id   uuid.UUID
+		want bool
+	}{
+		{"ended two days ago, token expired an hour ago", endedTokenExpiredRecently, false},
+		{"idle two days ago", idleLongAgo, false},
+		{"ended two days ago with a valid token", endedWithLiveToken, true},
+		{"ended an hour ago", endedRecently, true},
+		{"live", live, true},
+	} {
+		if got := rowExists(t, ctx, db, sessionExists, c.id); got != c.want {
+			t.Errorf("%s: session exists = %v, want %v", c.name, got, c.want)
+		}
+	}
+
+	const challengeExists = `SELECT EXISTS (SELECT 1 FROM dbsc_challenges WHERE challenge_hash = $1)`
+	for _, c := range []struct {
+		name string
+		hash []byte
+		want bool
+	}{
+		{"unexpired challenge of a deleted session", cascadedChallenge, false},
+		{"challenge expired a minute ago", expiredChallenge, false},
+		{"challenge expired 10 seconds ago", justExpiredChallenge, false},
+		{"unexpired challenge", unexpiredChallenge, true},
+	} {
+		if got := rowExists(t, ctx, db, challengeExists, c.hash); got != c.want {
+			t.Errorf("%s: challenge exists = %v, want %v", c.name, got, c.want)
+		}
 	}
 }

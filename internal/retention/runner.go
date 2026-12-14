@@ -80,6 +80,20 @@ func (r *Runner) Run(ctx context.Context) error {
 		return r.store.CleanupRefreshTokens(ctx, cutoff, batch)
 	}, start.Add(-60*time.Second)) // 60s retention margin past expiry, longer than the refresh grace window
 
+	r.cleanupTable(ctx, "dbsc_challenges", deadline, func(ctx context.Context, cutoff time.Time, batch int) (int64, error) {
+		return r.store.CleanupDBSCChallenges(ctx, cutoff, batch)
+	}, start) // TTL-based — delete anything expired before now
+
+	// Runs after the refresh_tokens cleanup: a session with a refresh token expiring at
+	// or after the cutoff is kept, so the expired tokens must be gone first. An ended
+	// session is kept for at least a day, and until its last refresh token expires
+	// (logout retires tokens without shortening their expiry), so its end reason stays
+	// available for investigation; its browser's refresh is answered with termination
+	// meanwhile.
+	r.cleanupTable(ctx, "browser_sessions", deadline, func(ctx context.Context, cutoff time.Time, batch int) (int64, error) {
+		return r.store.CleanupBrowserSessions(ctx, cutoff, batch)
+	}, start.Add(-24*time.Hour))
+
 	r.cleanupTable(ctx, "ai_request_log", deadline, func(ctx context.Context, cutoff time.Time, batch int) (int64, error) {
 		return r.store.CleanupAIRequestLogBatch(ctx, cutoff, batch)
 	}, start.AddDate(0, 0, -r.cfg.AILogDays))

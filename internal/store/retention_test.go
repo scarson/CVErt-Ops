@@ -769,3 +769,171 @@ func TestCleanupWatchlistItems_RemovedBeforeCutoff(t *testing.T) {
 		t.Errorf("remaining = %v, want only the recently removed item %s and the live item %s", remaining, recentID, liveID)
 	}
 }
+
+// TestCleanupDBSCChallenges_ExpiredBeforeCutoff checks that only challenges that
+// expired before the cutoff are deleted, used or not, and that their session stays.
+func TestCleanupDBSCChallenges_ExpiredBeforeCutoff(t *testing.T) {
+	t.Parallel()
+	db := testutil.NewTestDB(t)
+	ctx := context.Background()
+	now := testNow()
+	user := db.MustCreateUser(t, ctx, "retention-challenges@example.com", "RetChallenges", "", 0)
+	sessionID := insertSessionWithoutToken(t, ctx, db, user.ID, now.Add(-time.Hour))
+
+	expiredLongAgo := insertChallenge(t, ctx, db, sessionID, "refresh", now.Add(-time.Hour), testRefreshChallengeTTL)
+	expiredJustBefore := insertChallenge(t, ctx, db, sessionID, "registration", now.Add(-time.Minute-time.Microsecond), time.Minute)
+	expiresAtCutoff := insertChallenge(t, ctx, db, sessionID, "refresh", now.Add(-testRefreshChallengeTTL), testRefreshChallengeTTL)
+	unexpired := insertChallenge(t, ctx, db, sessionID, "registration", now, time.Minute)
+	usedExpired := insertChallenge(t, ctx, db, sessionID, "refresh", now.Add(-time.Hour), time.Minute)
+	if _, err := db.DB().ExecContext(ctx, `UPDATE dbsc_challenges SET used_at = $2 WHERE challenge_hash = $1`,
+		hashChallenge(usedExpired), now.Add(-time.Hour+time.Second)); err != nil {
+		t.Fatalf("mark challenge used: %v", err)
+	}
+	requireChallengeUsed(t, ctx, db, usedExpired, now.Add(-time.Hour+time.Second))
+
+	n, err := db.CleanupDBSCChallenges(ctx, now, 100)
+	if err != nil {
+		t.Fatalf("CleanupDBSCChallenges: %v", err)
+	}
+	if n != 3 {
+		t.Errorf("deleted = %d, want 3 (the challenges that expired before the cutoff)", n)
+	}
+	requireChallengeAbsent(t, ctx, db, expiredLongAgo)
+	requireChallengeAbsent(t, ctx, db, expiredJustBefore)
+	requireChallengeAbsent(t, ctx, db, usedExpired)
+	requireChallengeStored(t, ctx, db, expiresAtCutoff, sessionID, "refresh", now.Add(-testRefreshChallengeTTL), testRefreshChallengeTTL)
+	requireChallengeStored(t, ctx, db, unexpired, sessionID, "registration", now, time.Minute)
+	if got := countRows(t, ctx, db, `SELECT count(*) FROM browser_sessions WHERE id = $1`, sessionID); got != 1 {
+		t.Errorf("session rows = %d, want 1 (challenge cleanup never deletes a session)", got)
+	}
+}
+
+// TestCleanupDBSCChallenges_BatchSizeLimit checks that one call deletes at most
+// batchSize challenges and that repeated calls delete the rest.
+func TestCleanupDBSCChallenges_BatchSizeLimit(t *testing.T) {
+	t.Parallel()
+	db := testutil.NewTestDB(t)
+	ctx := context.Background()
+	now := testNow()
+	user := db.MustCreateUser(t, ctx, "retention-challenge-batch@example.com", "RetChallengeBatch", "", 0)
+	sessionID := insertSessionWithoutToken(t, ctx, db, user.ID, now.Add(-time.Hour))
+	for i := 0; i < 3; i++ {
+		insertChallenge(t, ctx, db, sessionID, "refresh", now.Add(-time.Hour+time.Duration(i)*time.Second), time.Minute)
+	}
+
+	for i, want := range []int64{2, 1, 0} {
+		n, err := db.CleanupDBSCChallenges(ctx, now, 2)
+		if err != nil {
+			t.Fatalf("batch %d: %v", i+1, err)
+		}
+		if n != want {
+			t.Errorf("batch %d deleted = %d, want %d", i+1, n, want)
+		}
+	}
+}
+
+// TestCleanupBrowserSessions_EndedOrIdleBeforeCutoff checks that a session is deleted,
+// with its challenges and refresh tokens, only when it ended (or, never ended, went
+// idle) before the cutoff and none of its refresh tokens expires at or after the cutoff.
+func TestCleanupBrowserSessions_EndedOrIdleBeforeCutoff(t *testing.T) {
+	t.Parallel()
+	db := testutil.NewTestDB(t)
+	ctx := context.Background()
+	now := testNow()
+	cutoff := now.Add(-24 * time.Hour)
+	tenDaysAgo := now.Add(-10 * 24 * time.Hour)
+	user := db.MustCreateUser(t, ctx, "retention-sessions@example.com", "RetSessions", "", 0)
+
+	// Ended nine days ago; its only token expired eight days ago.
+	endedLongAgo := createSessionWithTokenExpiring(t, ctx, db, user.ID, uuid.New(), now.Add(-8*24*time.Hour), tenDaysAgo)
+	markSessionEnded(t, ctx, db, endedLongAgo, now.Add(-9*24*time.Hour))
+	insertChallenge(t, ctx, db, endedLongAgo, "refresh", tenDaysAgo, testRefreshChallengeTTL)
+
+	// Never ended; went idle three days ago, when its only token expired.
+	idleLongAgo := createSessionWithTokenExpiring(t, ctx, db, user.ID, uuid.New(), tenDaysAgo.Add(testRefreshTTL), tenDaysAgo)
+
+	// Ended within the last 24 hours, and exactly at the cutoff.
+	endedRecently := insertSessionWithoutToken(t, ctx, db, user.ID, now.Add(-2*24*time.Hour))
+	markSessionEnded(t, ctx, db, endedRecently, now.Add(-23*time.Hour))
+	endedAtCutoff := insertSessionWithoutToken(t, ctx, db, user.ID, now.Add(-2*24*time.Hour))
+	markSessionEnded(t, ctx, db, endedAtCutoff, cutoff)
+
+	// Live.
+	live, liveJTI := createSessionWithToken(t, ctx, db, user.ID, now)
+
+	// Ended nine days ago, but a refresh token of its chain has not expired, or
+	// expires exactly at the cutoff. The first was ended by logout, which retires its
+	// token (used, naming itself as its replacement) without shortening its expiry.
+	endedWithLiveTokenJTI := uuid.New()
+	endedWithLiveToken := createSessionWithTokenExpiring(t, ctx, db, user.ID, endedWithLiveTokenJTI, now.Add(time.Hour), tenDaysAgo)
+	if err := db.EndBrowserSession(ctx, endedWithLiveToken, "logout", now.Add(-9*24*time.Hour)); err != nil {
+		t.Fatalf("EndBrowserSession: %v", err)
+	}
+	if got := countRows(t, ctx, db, `SELECT count(*) FROM refresh_tokens WHERE jti = $1 AND used_at IS NOT NULL`, endedWithLiveTokenJTI); got != 1 {
+		t.Fatalf("retired refresh token rows = %d, want 1 (logout retires the token)", got)
+	}
+	endedWithTokenAtCutoff := createSessionWithTokenExpiring(t, ctx, db, user.ID, uuid.New(), cutoff, tenDaysAgo)
+	markSessionEnded(t, ctx, db, endedWithTokenAtCutoff, now.Add(-9*24*time.Hour))
+
+	n, err := db.CleanupBrowserSessions(ctx, cutoff, 100)
+	if err != nil {
+		t.Fatalf("CleanupBrowserSessions: %v", err)
+	}
+	if n != 2 {
+		t.Errorf("deleted = %d, want 2 (the session ended long ago and the one idle long ago)", n)
+	}
+
+	for _, c := range []struct {
+		name string
+		id   uuid.UUID
+		want int
+	}{
+		{"ended long ago", endedLongAgo, 0},
+		{"idle long ago", idleLongAgo, 0},
+		{"ended within 24 hours", endedRecently, 1},
+		{"ended at the cutoff", endedAtCutoff, 1},
+		{"live", live, 1},
+		{"ended long ago by logout with an unexpired, retired refresh token", endedWithLiveToken, 1},
+		{"ended long ago with a refresh token expiring at the cutoff", endedWithTokenAtCutoff, 1},
+	} {
+		if got := countRows(t, ctx, db, `SELECT count(*) FROM browser_sessions WHERE id = $1`, c.id); got != c.want {
+			t.Errorf("%s: session rows = %d, want %d", c.name, got, c.want)
+		}
+	}
+
+	for _, id := range []uuid.UUID{endedLongAgo, idleLongAgo} {
+		if got := countRows(t, ctx, db, `SELECT count(*) FROM refresh_tokens WHERE session_id = $1`, id); got != 0 {
+			t.Errorf("refresh tokens of deleted session %v = %d, want 0", id, got)
+		}
+		if got := countRows(t, ctx, db, `SELECT count(*) FROM dbsc_challenges WHERE session_id = $1`, id); got != 0 {
+			t.Errorf("challenges of deleted session %v = %d, want 0", id, got)
+		}
+	}
+	if got := countRows(t, ctx, db, `SELECT count(*) FROM refresh_tokens WHERE jti = $1`, liveJTI); got != 1 {
+		t.Errorf("refresh token of the live session: rows = %d, want 1", got)
+	}
+}
+
+// TestCleanupBrowserSessions_BatchSizeLimit checks that one call deletes at most
+// batchSize sessions and that repeated calls delete the rest.
+func TestCleanupBrowserSessions_BatchSizeLimit(t *testing.T) {
+	t.Parallel()
+	db := testutil.NewTestDB(t)
+	ctx := context.Background()
+	now := testNow()
+	user := db.MustCreateUser(t, ctx, "retention-session-batch@example.com", "RetSessionBatch", "", 0)
+	for i := 0; i < 3; i++ {
+		sessionID := insertSessionWithoutToken(t, ctx, db, user.ID, now.Add(-10*24*time.Hour))
+		markSessionEnded(t, ctx, db, sessionID, now.Add(-9*24*time.Hour+time.Duration(i)*time.Second))
+	}
+
+	for i, want := range []int64{2, 1, 0} {
+		n, err := db.CleanupBrowserSessions(ctx, now.Add(-24*time.Hour), 2)
+		if err != nil {
+			t.Fatalf("batch %d: %v", i+1, err)
+		}
+		if n != want {
+			t.Errorf("batch %d deleted = %d, want %d", i+1, n, want)
+		}
+	}
+}

@@ -36,7 +36,7 @@
 | 8 | Registration offer on `/auth/me`; registration endpoint | ✅ commit 6 |
 | 9 | DBSC refresh endpoint | ✅ commit 7 |
 | 10 | Routing, CSRF exemption, config switch, inventories, metrics | ✅ commit 8 (with the group C review fixes) |
-| 11 | Retention for sessions and challenges | ⬜ |
+| 11 | Retention for sessions and challenges | ✅ commit 9 |
 | 12 | HTTPS for local development and the DBSC test runbook | ⬜ |
 | 13 | Documentation: PLAN.md, deferred features, pitfalls | ⬜ |
 | 14 | Chrome and Edge verification run | ⬜ |
@@ -1039,6 +1039,8 @@ Commit 8 also carries these changes from the group C review to Tasks 6, 8 and 9,
 ---
 
 ## Task 11: Retention
+
+Shipped in commit 9 as specified. An ended session is kept for at least a day and until its last refresh token expires, because logout retires tokens without shortening their expiry. Three runner tests that printed uncaptured warnings now capture and assert them.
 
 **Files:**
 - Modify: `internal/store/queries/retention.sql`, `internal/store/retention.go` (find the `CleanupRefreshTokens` wrapper), `internal/retention/runner.go` (after the `refresh_tokens` cleanup at line 79), `internal/retention/runner_test.go`, `internal/store/retention_test.go`

@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -52,18 +53,22 @@ func TestEmailSend_EmptyRecipients(t *testing.T) {
 }
 
 func TestEmailSend_InvalidHost(t *testing.T) {
+	port := closedPort(t)
+	portNum, err := strconv.Atoi(port)
+	require.NoError(t, err)
 	cfg := notify.SmtpConfig{
-		Host: "localhost",
-		Port: 19999, // unlikely to be listening
+		Host: "127.0.0.1",
+		Port: portNum, // nothing listens on it
 		From: "test@cvert-ops.local",
 	}
-	err := notify.EmailSend(context.Background(), cfg,
+	err = notify.EmailSend(context.Background(), cfg,
 		[]string{"recipient@example.com"},
 		"Subject",
 		"<p>html</p>",
 		"text",
 	)
 	require.Error(t, err)
+	require.Contains(t, err.Error(), "dial tcp 127.0.0.1:"+port+":", "want the failed dial to the SMTP address")
 }
 
 func TestEmailSend_SubjectHeaderInjection(t *testing.T) {
@@ -73,7 +78,8 @@ func TestEmailSend_SubjectHeaderInjection(t *testing.T) {
 		Port: smtp.Port,
 		From: "test@cvert-ops.local",
 	}
-	// Subject with injected headers — should be stripped, not cause error.
+	// A subject carrying an injected header line: EmailSend strips its CR and LF, so the
+	// injected text stays in the subject instead of becoming a header, and it is no error.
 	err := notify.EmailSend(context.Background(), cfg,
 		[]string{"victim@example.com"},
 		"Normal Subject\r\nBcc: attacker@evil.com",
@@ -88,6 +94,11 @@ func TestEmailSend_SubjectHeaderInjection(t *testing.T) {
 
 	// Fetch the full message and verify no Bcc header was injected.
 	msg := fetchMessage(t, smtp.WebURL, "victim", msgs[0].ID)
+	// The headers must have been decoded, or the Bcc check below passes on an empty map.
+	require.NotEmptyf(t, msg.Headers, "no headers decoded from the message")
+	require.Lenf(t, msg.Headers["Subject"], 1, "Subject header in %v", msg.Headers)
+	// The sanitiser removes CR and LF, so the injected line stays inside the subject.
+	require.Equal(t, "Normal SubjectBcc: attacker@evil.com", msg.Headers["Subject"][0])
 	for headerName := range msg.Headers {
 		require.NotEqualf(t, "bcc", strings.ToLower(headerName),
 			"Bcc header must not appear — header injection should be prevented")
@@ -115,7 +126,7 @@ type inbucketMessage struct {
 type inbucketFullMessage struct {
 	ID      string              `json:"id"`
 	Subject string              `json:"subject"`
-	Headers map[string][]string `json:"headers"`
+	Headers map[string][]string `json:"header"` // Inbucket's v1 API names it "header"
 }
 
 // waitForMessages polls the Inbucket API until at least wantCount messages

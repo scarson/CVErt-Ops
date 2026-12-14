@@ -72,16 +72,19 @@ func TestCompile_KEVFieldsRefuseOtherOperators(t *testing.T) {
 		{"kev_due_date", "contains_any", `["2026"]`},
 	}
 	for _, tt := range tests {
-		r := mustParse(t, ruleJSON("and", severityCritical,
-			`{"field":"`+tt.field+`","operator":"`+tt.op+`","value":`+tt.value+`}`))
-		want := fmt.Sprintf("operator %q is not valid for field %q", tt.op, tt.field)
-		if errs, _, _ := dsl.Validate(r, false); len(findError(errs, want)) != 1 {
-			t.Errorf("%s %s: Validate entries = %+v, want %q", tt.field, tt.op, errs, want)
-		}
-		_, err := dsl.Compile(r, testRuleID, 1, testOrgID, nil)
-		if err == nil || !strings.Contains(err.Error(), want) {
-			t.Errorf("%s %s: Compile error = %v, want %q", tt.field, tt.op, err, want)
-		}
+		t.Run(tt.field+" "+tt.op, func(t *testing.T) {
+			t.Parallel()
+			r := mustParse(t, ruleJSON("and", severityCritical,
+				`{"field":"`+tt.field+`","operator":"`+tt.op+`","value":`+tt.value+`}`))
+			want := fmt.Sprintf("operator %q is not valid for field %q", tt.op, tt.field)
+			if errs, _, _ := dsl.Validate(r, false); len(findError(errs, want)) != 1 {
+				t.Errorf("%s %s: Validate entries = %+v, want %q", tt.field, tt.op, errs, want)
+			}
+			_, err := dsl.Compile(r, testRuleID, 1, testOrgID, nil)
+			if err == nil || !strings.Contains(err.Error(), want) {
+				t.Errorf("%s %s: Compile error = %v, want %q", tt.field, tt.op, err, want)
+			}
+		})
 	}
 }
 
@@ -104,15 +107,18 @@ func TestValidate_KEVFieldValues(t *testing.T) {
 		{`{"field":"kev_due_date","operator":"lt","value":null}`, false},
 	}
 	for _, tt := range tests {
-		r := mustParse(t, ruleJSON("and", tt.cond))
-		errs, _, _ := dsl.Validate(r, false)
-		if hasError(errs) == tt.valid {
-			t.Errorf("%s: Validate entries = %+v, want valid=%v", tt.cond, errs, tt.valid)
-		}
-		_, err := dsl.Compile(r, testRuleID, 1, testOrgID, nil)
-		if (err == nil) != tt.valid {
-			t.Errorf("%s: Compile error = %v, want valid=%v", tt.cond, err, tt.valid)
-		}
+		t.Run(tt.cond, func(t *testing.T) {
+			t.Parallel()
+			r := mustParse(t, ruleJSON("and", tt.cond))
+			errs, _, _ := dsl.Validate(r, false)
+			if hasError(errs) == tt.valid {
+				t.Errorf("%s: Validate entries = %+v, want valid=%v", tt.cond, errs, tt.valid)
+			}
+			_, err := dsl.Compile(r, testRuleID, 1, testOrgID, nil)
+			if (err == nil) != tt.valid {
+				t.Errorf("%s: Compile error = %v, want valid=%v", tt.cond, err, tt.valid)
+			}
+		})
 	}
 }
 
@@ -135,15 +141,18 @@ func TestExportFieldDescriptions_KEVFields(t *testing.T) {
 		{"kev_due_date", "datetime (RFC 3339)", []string{"gt", "gte", "lt", "lte", "eq", "neq"}, true},
 	}
 	for _, tt := range tests {
-		d, ok := byName[tt.name]
-		if !ok {
-			t.Errorf("field %q not found in ExportFieldDescriptions", tt.name)
-			continue
-		}
-		if d.TypeDesc != tt.typeDesc || !slices.Equal(d.ValidOps, tt.ops) || d.Nullable != tt.nullable {
-			t.Errorf("%s: got type %q ops %v nullable %v, want %q %v %v",
-				tt.name, d.TypeDesc, d.ValidOps, d.Nullable, tt.typeDesc, tt.ops, tt.nullable)
-		}
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			d, ok := byName[tt.name]
+			if !ok {
+				t.Errorf("field %q not found in ExportFieldDescriptions", tt.name)
+				return
+			}
+			if d.TypeDesc != tt.typeDesc || !slices.Equal(d.ValidOps, tt.ops) || d.Nullable != tt.nullable {
+				t.Errorf("%s: got type %q ops %v nullable %v, want %q %v %v",
+					tt.name, d.TypeDesc, d.ValidOps, d.Nullable, tt.typeDesc, tt.ops, tt.nullable)
+			}
+		})
 	}
 }
 

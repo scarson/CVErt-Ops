@@ -176,7 +176,8 @@ const busyDefaultWait = time.Second
 
 // do sends one operation's request under exec, with the policy's retries:
 //   - a 429 rate_limited waits Retry-After when the policy says so;
-//   - a 503 check_busy or dry_run_busy waits Retry-After plus jitter;
+//   - a 503 check_busy (for the check) or dry_run_busy (for the two dry runs)
+//     waits Retry-After plus jitter;
 //   - a connection failure before any response is sent once more when the
 //     failure is transient, the context is live and the operation is
 //     replayable (the body is rebuilt from bytes the client holds);
@@ -211,7 +212,7 @@ func (c *Client) do(exec *Execution, op Operation, call callFunc) (*response, se
 			meta.retried = true
 			continue
 		}
-		wait, ok := waitFor(exec, err)
+		wait, ok := waitFor(exec, op, err)
 		if !ok || !exec.reserve(wait) {
 			return nil, meta, err
 		}
@@ -221,9 +222,12 @@ func (c *Client) do(exec *Execution, op Operation, call callFunc) (*response, se
 	}
 }
 
-// waitFor returns how long to wait before resending after err, and whether
-// err is one the policy waits on.
-func waitFor(exec *Execution, err error) (time.Duration, bool) {
+// waitFor returns how long to wait before resending op after err, and whether
+// err is one the policy waits on for op. A busy slot is waited for only by the
+// operation that has one: check_busy by the check, dry_run_busy by the two
+// dry runs. Neither type says that any other operation, a write included, was
+// refused before it took effect, so for those it is returned at once.
+func waitFor(exec *Execution, op Operation, err error) (time.Duration, bool) {
 	var p *Problem
 	if !errors.As(err, &p) {
 		return 0, false
@@ -234,7 +238,8 @@ func waitFor(exec *Execution, err error) (time.Duration, bool) {
 			return 0, false
 		}
 		return p.RetryAfter, true
-	case IsCheckBusy(p), IsDryRunBusy(p):
+	case IsCheckBusy(p) && op == OpCheckComponents,
+		IsDryRunBusy(p) && (op == OpDryRunAlertRule || op == OpDryRunUnsavedAlertRule):
 		wait := busyDefaultWait
 		if p.HasRetryAfter {
 			wait = p.RetryAfter

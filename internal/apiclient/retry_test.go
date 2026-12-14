@@ -4,18 +4,22 @@ package apiclient_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net"
 	"net/http"
 	"os"
+	"slices"
+	"strings"
 	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
 
 	"github.com/scarson/cvert-ops/internal/apiclient"
+	"github.com/scarson/cvert-ops/internal/apiclient/gen"
 )
 
 // responder answers one request in a scripted transport; the client closes
@@ -135,24 +139,130 @@ func TestRateLimitWithoutValidRetryAfterReturnsAtOnce(t *testing.T) {
 	}
 }
 
+// thenOK answers the first len(first) requests with first and every later one
+// with a success for the request's operation.
+func thenOK(first ...responder) *scripted {
+	return &scripted{respond: func(n int, r *http.Request) (*http.Response, error) {
+		if n < len(first) {
+			return first[n](r)
+		}
+		return okFor(r)
+	}}
+}
+
+// okFor answers a request with a valid success for its operation.
+func okFor(r *http.Request) (*http.Response, error) {
+	switch {
+	case strings.HasSuffix(r.URL.Path, "/check"):
+		raw, err := io.ReadAll(r.Body)
+		if err != nil {
+			return nil, err
+		}
+		var req gen.CheckRequest
+		if err := json.Unmarshal(raw, &req); err != nil {
+			return nil, err
+		}
+		return okResponse(r, req, batchOpts{}), nil
+	case strings.HasSuffix(r.URL.Path, "/whoami"):
+		return jsonResponse(r, http.StatusOK, whoamiBody), nil
+	case r.Method == http.MethodDelete:
+		return textResponse(r, http.StatusNoContent, "", ""), nil
+	default:
+		return jsonResponse(r, http.StatusOK, `{}`), nil
+	}
+}
+
+// callOp calls op on c with fixed, valid input and returns its error.
+func callOp(c *apiclient.Client, e *apiclient.Execution, op apiclient.Operation) error {
+	rule := apiclient.Rule{Logic: "and", Conditions: json.RawMessage(`[]`)}
+	var err error
+	switch op {
+	case apiclient.OpWhoami:
+		_, err = c.Whoami(e)
+	case apiclient.OpListCVEs:
+		_, err = c.ListCVEs(e, nil)
+	case apiclient.OpGetCVE:
+		_, err = c.GetCVE(e, "CVE-2026-1")
+	case apiclient.OpGetCVESources:
+		_, err = c.GetCVESources(e, "CVE-2026-1")
+	case apiclient.OpGetCVEFixStatus:
+		_, err = c.GetCVEFixStatus(e, "CVE-2026-1")
+	case apiclient.OpCheckComponents:
+		_, err = c.CheckComponents(e, orgID, gen.CheckRequest{Items: purlItems(1)})
+	case apiclient.OpListAlertEvents:
+		_, err = c.ListAlertEvents(e, orgID, nil)
+	case apiclient.OpListAlertRules:
+		_, err = c.ListAlertRules(e, orgID, nil)
+	case apiclient.OpValidateAlertRule:
+		_, err = c.ValidateAlertRule(e, orgID, rule)
+	case apiclient.OpDryRunUnsavedAlertRule:
+		_, err = c.DryRunUnsavedAlertRule(e, orgID, rule, nil)
+	case apiclient.OpDryRunAlertRule:
+		_, err = c.DryRunAlertRule(e, orgID, ruleID, nil)
+	case apiclient.OpListWatchlists:
+		_, err = c.ListWatchlists(e, orgID, nil)
+	case apiclient.OpGetWatchlist:
+		_, err = c.GetWatchlist(e, orgID, watchlistID)
+	case apiclient.OpListWatchlistItems:
+		_, err = c.ListWatchlistItems(e, orgID, watchlistID, nil)
+	case apiclient.OpCreateWatchlistItem:
+		_, err = c.CreateWatchlistItem(e, orgID, watchlistID, gen.CreateWatchlistItemBody{ItemType: "cve", CveId: ptr("CVE-2026-1")})
+	case apiclient.OpReplaceWatchlistItems:
+		_, err = c.ReplaceWatchlistItems(e, orgID, watchlistID, []gen.CreateWatchlistItemBody{})
+	case apiclient.OpReplaceWatchlistCVEItems:
+		_, err = c.ReplaceWatchlistCVEItems(e, orgID, watchlistID, []string{})
+	case apiclient.OpDeleteWatchlistItem:
+		_, err = c.DeleteWatchlistItem(e, orgID, watchlistID, itemID)
+	default:
+		err = fmt.Errorf("callOp has no case for %s", op)
+	}
+	return err
+}
+
+// busyOperations names the operations each busy problem type is retried for.
+var busyOperations = map[string][]apiclient.Operation{
+	apiclient.ProblemTypeCheckBusy:  {apiclient.OpCheckComponents},
+	apiclient.ProblemTypeDryRunBusy: {apiclient.OpDryRunAlertRule, apiclient.OpDryRunUnsavedAlertRule},
+}
+
 func TestBusyWaitsRetryAfterPlusJitter(t *testing.T) {
-	for _, typ := range []string{apiclient.ProblemTypeCheckBusy, apiclient.ProblemTypeDryRunBusy} {
-		for _, p := range []apiclient.Policy{apiclient.MCPPolicy(), apiclient.CLIPolicy(time.Minute)} {
+	for typ, ops := range busyOperations {
+		for _, op := range ops {
+			for _, p := range []apiclient.Policy{apiclient.MCPPolicy(), apiclient.CLIPolicy(time.Minute)} {
+				clock := newFakeClock()
+				var jitterMax time.Duration
+				p.Clock = clock
+				p.Jitter = func(m time.Duration) time.Duration { jitterMax = m; return m / 2 }
+				rt := thenOK(answer(503, typ, "1"))
+				c := inProcessClient(t, rt)
+				if err := callOp(c, apiclient.NewExecution(t.Context(), p), op); err != nil {
+					t.Fatalf("%s on %s: %v", typ, op, err)
+				}
+				want := time.Second + apiclient.BusyJitter/2
+				if w := clock.waits(); rt.count() != 2 || len(w) != 1 || w[0] != want {
+					t.Errorf("%s on %s: %d requests, waits %v; want 2 and [%v]", typ, op, rt.count(), w, want)
+				}
+				if jitterMax != apiclient.BusyJitter {
+					t.Errorf("%s on %s: jitter asked for up to %v, want %v", typ, op, jitterMax, apiclient.BusyJitter)
+				}
+			}
+		}
+	}
+}
+
+func TestBusyNotRetriedForOtherOperations(t *testing.T) {
+	for typ, ops := range busyOperations {
+		for _, op := range apiclient.Operations() {
+			if slices.Contains(ops, op) {
+				continue
+			}
 			clock := newFakeClock()
-			var jitterMax time.Duration
-			p.Clock = clock
-			p.Jitter = func(m time.Duration) time.Duration { jitterMax = m; return m / 2 }
-			rt := thenWhoami(answer(503, typ, "1"))
+			rt := thenOK(answer(503, typ, "1"))
 			c := inProcessClient(t, rt)
-			if _, err := c.Whoami(apiclient.NewExecution(t.Context(), p)); err != nil {
-				t.Fatalf("%s: %v", typ, err)
-			}
-			want := time.Second + apiclient.BusyJitter/2
-			if w := clock.waits(); rt.count() != 2 || len(w) != 1 || w[0] != want {
-				t.Errorf("%s: %d requests, waits %v; want 2 and [%v]", typ, rt.count(), w, want)
-			}
-			if jitterMax != apiclient.BusyJitter {
-				t.Errorf("%s: jitter asked for up to %v, want %v", typ, jitterMax, apiclient.BusyJitter)
+			err := callOp(c, apiclient.NewExecution(t.Context(), testPolicy(apiclient.CLIPolicy(time.Minute), clock)), op)
+			var p *apiclient.Problem
+			if !errors.As(err, &p) || p.Type != typ || rt.count() != 1 || len(clock.waits()) != 0 {
+				t.Errorf("%s on %s: err %v, %d requests, waits %v; want the problem after one request", typ, op, err, rt.count(), clock.waits())
 			}
 		}
 	}
@@ -160,9 +270,9 @@ func TestBusyWaitsRetryAfterPlusJitter(t *testing.T) {
 
 func TestBusyWithoutValidRetryAfterWaitsOneSecond(t *testing.T) {
 	clock := newFakeClock()
-	rt := thenWhoami(answer(503, apiclient.ProblemTypeCheckBusy, "x"))
+	rt := thenOK(answer(503, apiclient.ProblemTypeCheckBusy, "x"))
 	c := inProcessClient(t, rt)
-	if _, err := c.Whoami(apiclient.NewExecution(t.Context(), testPolicy(apiclient.MCPPolicy(), clock))); err != nil {
+	if err := callOp(c, apiclient.NewExecution(t.Context(), testPolicy(apiclient.MCPPolicy(), clock)), apiclient.OpCheckComponents); err != nil {
 		t.Fatal(err)
 	}
 	if w := clock.waits(); len(w) != 1 || w[0] != time.Second {
@@ -171,7 +281,7 @@ func TestBusyWithoutValidRetryAfterWaitsOneSecond(t *testing.T) {
 }
 
 func TestTimeLimitsAndOtherProblemsAreNotResent(t *testing.T) {
-	cases := map[string]func(*http.Request) (*http.Response, error){
+	cases := map[string]responder{
 		"check time limit":   answer(503, apiclient.ProblemTypeCheckTimeLimit, "1"),
 		"dry-run time limit": answer(503, apiclient.ProblemTypeDryRunTimeLimit, "1"),
 		"proxy 503": func(r *http.Request) (*http.Response, error) {
@@ -183,33 +293,39 @@ func TestTimeLimitsAndOtherProblemsAreNotResent(t *testing.T) {
 		"429 untyped":   answer(429, "", "1"),
 	}
 	for name, first := range cases {
-		clock := newFakeClock()
-		rt := thenWhoami(first)
-		c := inProcessClient(t, rt)
-		_, err := c.Whoami(apiclient.NewExecution(t.Context(), testPolicy(apiclient.CLIPolicy(time.Minute), clock)))
-		if err == nil || rt.count() != 1 || len(clock.waits()) != 0 {
-			t.Errorf("%s: err %v, %d requests, waits %v; want the problem after one request", name, err, rt.count(), clock.waits())
+		for _, op := range []apiclient.Operation{apiclient.OpWhoami, apiclient.OpDryRunAlertRule} {
+			clock := newFakeClock()
+			rt := thenOK(first)
+			c := inProcessClient(t, rt)
+			err := callOp(c, apiclient.NewExecution(t.Context(), testPolicy(apiclient.CLIPolicy(time.Minute), clock)), op)
+			if err == nil || rt.count() != 1 || len(clock.waits()) != 0 {
+				t.Errorf("%s on %s: err %v, %d requests, waits %v; want the problem after one request", name, op, err, rt.count(), clock.waits())
+			}
 		}
 	}
 }
 
 func TestAttemptsBoundedByCount(t *testing.T) {
-	cases := map[string]func(*http.Request) (*http.Response, error){
-		"rate limit zero":   answer(429, apiclient.ProblemTypeRateLimited, "0"),
-		"busy zero":         answer(503, apiclient.ProblemTypeCheckBusy, "0"),
-		"busy malformed":    answer(503, apiclient.ProblemTypeCheckBusy, "-3"),
-		"dry-run busy zero": answer(503, apiclient.ProblemTypeDryRunBusy, "0"),
+	cases := []struct {
+		name    string
+		op      apiclient.Operation
+		respond responder
+	}{
+		{"rate limit zero", apiclient.OpWhoami, answer(429, apiclient.ProblemTypeRateLimited, "0")},
+		{"busy zero", apiclient.OpCheckComponents, answer(503, apiclient.ProblemTypeCheckBusy, "0")},
+		{"busy malformed", apiclient.OpCheckComponents, answer(503, apiclient.ProblemTypeCheckBusy, "-3")},
+		{"dry-run busy zero", apiclient.OpDryRunAlertRule, answer(503, apiclient.ProblemTypeDryRunBusy, "0")},
 	}
-	for name, respond := range cases {
+	for _, tc := range cases {
 		clock := newFakeClock()
-		rt := &scripted{respond: func(_ int, r *http.Request) (*http.Response, error) { return respond(r) }}
+		rt := &scripted{respond: func(_ int, r *http.Request) (*http.Response, error) { return tc.respond(r) }}
 		c := inProcessClient(t, rt)
 		p := testPolicy(apiclient.CLIPolicy(time.Hour), clock)
 		p.MaxAttempts = 4
-		_, err := c.Whoami(apiclient.NewExecution(t.Context(), p))
+		err := callOp(c, apiclient.NewExecution(t.Context(), p), tc.op)
 		var prob *apiclient.Problem
 		if !errors.As(err, &prob) || rt.count() != 4 {
-			t.Errorf("%s: err %v after %d requests, want the problem after 4", name, err, rt.count())
+			t.Errorf("%s: err %v after %d requests, want the problem after 4", tc.name, err, rt.count())
 		}
 	}
 	clock := newFakeClock()

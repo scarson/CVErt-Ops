@@ -142,6 +142,8 @@ const alertEventFeedCursorVersion = 1
 // problemTypeInvalidCursor marks a 400 for an after or cursor value the server cannot
 // decode, including one of another cursor format version. The stored position is
 // unusable: a poller starts again without after and reconciles what it holds by event id.
+// The watchlist, watchlist item, alert rule and CVE search lists send it too; there the
+// caller lists again from the first page, without cursor.
 const problemTypeInvalidCursor = "urn:cvert:error:invalid_cursor"
 
 const (

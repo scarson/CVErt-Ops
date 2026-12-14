@@ -287,7 +287,7 @@ type ListCVEsInput struct {
 	CVSSMax string `query:"cvss_max" doc:"Keep CVEs whose CVSS base score is at most this number, from 0 to 10. The score compared is the CVSS v4 score where the CVE has one and the CVSS v3 score otherwise; a CVE with neither does not match. A hexadecimal value such as 0x1p-2 is refused. Empty = no filter."`
 	EPSSMin string `query:"epss_min" doc:"Keep CVEs whose EPSS score is at least this number, a probability from 0 to 1 (0.05 means 5 percent; a percentage such as 5 is refused). A CVE with no EPSS score does not match. A hexadecimal value such as 0x1p-2 is refused. Empty = no filter."`
 	EPSSMax string `query:"epss_max" doc:"Keep CVEs whose EPSS score is at most this number, a probability from 0 to 1 (0.05 means 5 percent; a percentage such as 5 is refused). A CVE with no EPSS score does not match. A hexadecimal value such as 0x1p-2 is refused. Empty = no filter."`
-	Cursor  string `query:"cursor" doc:"Opaque pagination cursor returned in the previous response"`
+	Cursor  string `query:"cursor" doc:"Opaque pagination cursor returned in the previous response. A value the server cannot decode answers 400 with problem type urn:cvert:error:invalid_cursor; search again from the first page."`
 	Limit   int    `query:"limit" minimum:"1" maximum:"100" default:"25" doc:"Page size (max 100)"`
 
 	// Parsed from CVSSMin / CVSSMax / EPSSMin / EPSSMax by Resolve; nil when the
@@ -445,7 +445,7 @@ func listCVEsHandler(s *store.Store) func(context.Context, *ListCVEsInput) (*Lis
 		// no errors entries: the decode error would echo caller input.
 		cur, err := decodeCursor(input.Cursor)
 		if err != nil {
-			return nil, huma.Error400BadRequest("invalid cursor")
+			return nil, typedProblem(http.StatusBadRequest, problemTypeInvalidCursor, "invalid cursor")
 		}
 
 		if input.Ecosystem != "" && !ecosystem.Valid(input.Ecosystem) {
@@ -481,7 +481,7 @@ func listCVEsHandler(s *store.Store) func(context.Context, *ListCVEsInput) (*Lis
 			if err != nil {
 				cursorDate, err = time.Parse(time.RFC3339, cur.SortDate)
 				if err != nil {
-					return nil, huma.Error400BadRequest("invalid cursor")
+					return nil, typedProblem(http.StatusBadRequest, problemTypeInvalidCursor, "invalid cursor")
 				}
 			}
 			p.CursorDate = &cursorDate

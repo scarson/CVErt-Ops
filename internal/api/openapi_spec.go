@@ -624,7 +624,7 @@ type specGetWatchlistOutput struct {
 
 type specListWatchlistsInput struct {
 	OrgID  string `path:"org_id" format:"uuid" doc:"Organization ID"`
-	Cursor string `query:"cursor" doc:"Pagination cursor"`
+	Cursor string `query:"cursor" doc:"Pagination cursor: the next_cursor of the previous page. A value the server cannot decode answers 400 with problem type urn:cvert:error:invalid_cursor; list again from the first page."`
 }
 type specListWatchlistsOutput struct {
 	Body struct {
@@ -661,7 +661,7 @@ type specListWatchlistItemsInput struct {
 	OrgID       string `path:"org_id" format:"uuid" doc:"Organization ID"`
 	WatchlistID string `path:"id" format:"uuid" doc:"Watchlist ID"`
 	ItemType    string `query:"item_type" enum:"package,cpe,cve" doc:"List only items of this type. Give it at most once: an empty, repeated or unknown value is refused with 400."`
-	Cursor      string `query:"cursor" doc:"Pagination cursor"`
+	Cursor      string `query:"cursor" doc:"Pagination cursor: the next_cursor of the previous page. A value the server cannot decode answers 400 with problem type urn:cvert:error:invalid_cursor; list again from the first page."`
 }
 type specListWatchlistItemsOutput struct {
 	Body struct {
@@ -815,7 +815,7 @@ type specCreateAlertRuleOutput struct {
 type specListAlertRulesInput struct {
 	OrgID  string `path:"org_id" format:"uuid" doc:"Organization ID"`
 	Status string `query:"status" enum:"draft,activating,active,error,disabled" doc:"Only rules with this status. Any other value, an empty one or a repeated parameter answers 400."`
-	Cursor string `query:"cursor" doc:"Pagination cursor"`
+	Cursor string `query:"cursor" doc:"Pagination cursor: the next_cursor of the previous page. A value the server cannot decode answers 400 with problem type urn:cvert:error:invalid_cursor; list again from the first page."`
 }
 type specListAlertRulesOutput struct {
 	Body struct {

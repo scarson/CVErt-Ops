@@ -428,17 +428,17 @@ func (srv *Server) listAlertRulesHandler(w http.ResponseWriter, r *http.Request)
 	if c := query.Get("cursor"); c != "" {
 		var cur alertRuleCursor
 		if err := decodePageCursor(c, &cur); err != nil {
-			writeProblem(w, http.StatusBadRequest, "invalid cursor")
+			writeProblemTyped(w, http.StatusBadRequest, problemTypeInvalidCursor, "invalid cursor")
 			return
 		}
 		t, err := time.Parse(time.RFC3339Nano, cur.T)
 		if err != nil {
-			writeProblem(w, http.StatusBadRequest, "invalid cursor")
+			writeProblemTyped(w, http.StatusBadRequest, problemTypeInvalidCursor, "invalid cursor")
 			return
 		}
 		id, err := uuid.Parse(cur.ID)
 		if err != nil {
-			writeProblem(w, http.StatusBadRequest, "invalid cursor")
+			writeProblemTyped(w, http.StatusBadRequest, problemTypeInvalidCursor, "invalid cursor")
 			return
 		}
 		afterTime = &t

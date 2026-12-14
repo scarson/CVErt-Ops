@@ -40,16 +40,17 @@ func backdateSCIMConfig(t *testing.T, db *testutil.TestDB, ctx context.Context, 
 	return baseline
 }
 
-// requireRecent fails the test unless ts is within the last ten minutes by the
-// database's clock. With a backdated baseline, an ordering check alone also passes
-// for a timestamp written from an old value; this check rejects that, and still
-// tolerates the clock steps that make comparisons across transactions unreliable.
+// requireRecent fails the test unless ts is within ten minutes of the database's
+// clock, before or after. With a backdated baseline, an ordering check alone also
+// passes for a timestamp written from an old or a future value; this check rejects
+// both, and still tolerates the clock steps that make comparisons across
+// transactions unreliable.
 func requireRecent(t *testing.T, db *testutil.TestDB, ctx context.Context, ts time.Time, what string) {
 	t.Helper()
 	var recent bool
 	require.NoError(t, db.DB().QueryRowContext(ctx,
-		"SELECT $1::timestamptz > now() - interval '10 minutes'", ts).Scan(&recent))
-	require.True(t, recent, "%s = %v, want within the last ten minutes", what, ts)
+		"SELECT $1::timestamptz BETWEEN now() - interval '10 minutes' AND now() + interval '10 minutes'", ts).Scan(&recent))
+	require.True(t, recent, "%s = %v, want within ten minutes of the database clock", what, ts)
 }
 
 func TestCreateSCIMConfig(t *testing.T) {

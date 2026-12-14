@@ -989,7 +989,7 @@ export interface paths {
         };
         /**
          * List alert rules
-         * @description Newest first by creation, 20 rules per page (a fixed size); pass next_cursor as cursor for the next page. A query string that does not parse (a semicolon separator, a bad percent escape) answers 400.
+         * @description Newest first by creation, limit rules per page (default and at most 20); pass next_cursor as cursor for the next page. A query string that does not parse (a semicolon separator, a bad percent escape) answers 400.
          */
         get: operations["list-alert-rules"];
         put?: never;
@@ -1920,17 +1920,17 @@ export interface paths {
         };
         /**
          * List watchlist items
-         * @description Lists the watchlist's items, 50 to a page, ordered by item ID ascending. Pass next_cursor as cursor for the next page.
+         * @description Lists the watchlist's items, limit to a page (default and at most 50), ordered by item ID ascending. Pass next_cursor as cursor for the next page. A watchlist that does not exist in the org, or has been deleted, answers 404.
          */
         get: operations["list-watchlist-items"];
         /**
          * Replace all items in a watchlist
-         * @description Makes the watchlist hold exactly the items in the request, in one transaction, and returns how many were added, removed and left unchanged. Repeating a request changes nothing. Takes at most 10000 items within the 1 MiB request limit. Rules bound to the watchlist stay active and are not re-activated: they consider added CVE items at their next evaluation run, under the ordinary event deduplication and delivery rules: a CVE that already has an open event for a rule at the same material hash does not fire again; once its material hash changes, a CVE that still matches gets another event while the first stays open.
+         * @description Makes the watchlist hold exactly the items in the request, in one transaction, and returns how many were added, removed and left unchanged. Repeating a request changes nothing. Each item is validated as a single add validates it, and one invalid item refuses the whole request: a field that applies to another item type is refused with 422 at that field of the item, such as body.items[2].package_name on a cve item. Takes at most 10000 items within the 1 MiB request limit. Rules bound to the watchlist stay active and are not re-activated: they consider added CVE items at their next evaluation run, under the ordinary event deduplication and delivery rules: a CVE that already has an open event for a rule at the same material hash does not fire again; once its material hash changes, a CVE that still matches gets another event while the first stays open.
          */
         put: operations["replace-watchlist-items"];
         /**
          * Add an item to a watchlist
-         * @description Adds one item to the watchlist. Answers 409 with problem type urn:cvert:error:watchlist_item_exists when an identical item is already on the watchlist, so the caller can treat the item as present. A package already listed with a different namespace is a 409 without that type: the stored item is not the one requested.
+         * @description Adds one item to the watchlist. Answers 409 with problem type urn:cvert:error:watchlist_item_exists when an identical item is already on the watchlist, so the caller can treat the item as present. A package already listed with a different namespace is a 409 without that type: the stored item is not the one requested. A field that applies to another item type (ecosystem, package_name and namespace to package, cpe_normalized to cpe, cve_id to cve) is refused with 422 at that field, such as body.package_name on a cve item.
          */
         post: operations["create-watchlist-item"];
         delete?: never;
@@ -2174,7 +2174,7 @@ export interface components {
             epss_score: number | null;
             /** @description Whether the CVE is in the CISA Known Exploited Vulnerabilities catalog. */
             in_cisa_kev: boolean;
-            /** @description Severity as the feed sent it; compare case-insensitively. */
+            /** @description The severity stored for the CVE; compare case-insensitively. */
             severity: string | null;
             /** @description The CVE's status as the feed sent it. */
             status: string | null;
@@ -2183,13 +2183,17 @@ export interface components {
             /** @description With expand=cve: the CVE's fields as held now. Absent when the CVE is not in the corpus. */
             cve?: components["schemas"]["AlertEventCVEContext"];
             cve_id: string;
+            /** Format: date-time */
             first_fired_at: string;
+            /** Format: uuid */
             id: string;
+            /** Format: date-time */
             last_fired_at: string;
             last_match_state: boolean;
             material_hash: string;
             /** @description With expand=rule: the rule's name and the watchlist items that match the CVE. */
             rule?: components["schemas"]["AlertEventRuleContext"];
+            /** Format: uuid */
             rule_id: string;
             suppress_delivery: boolean;
             /** Format: int32 */
@@ -2238,13 +2242,18 @@ export interface components {
              */
             readonly $schema?: string;
             conditions: unknown;
+            /** Format: date-time */
             created_at: string;
             has_epss_condition: boolean;
+            /** Format: uuid */
             id: string;
             is_epss_only: boolean;
-            logic: string;
+            /** @enum {string} */
+            logic: "and" | "or";
             name: string;
-            status: string;
+            /** @enum {string} */
+            status: "draft" | "activating" | "active" | "error" | "disabled";
+            /** Format: date-time */
             updated_at: string;
             watchlist_ids: string[];
         };
@@ -2360,8 +2369,11 @@ export interface components {
             cvss_v4_score?: number;
             cvss_v4_vector?: string;
             cwe_ids: string[];
+            /** Format: date-time */
             date_first_seen: string;
+            /** Format: date-time */
             date_modified: string;
+            /** Format: date-time */
             date_published?: string;
             description_primary?: string;
             /** Format: double */
@@ -2467,8 +2479,11 @@ export interface components {
             /** Format: double */
             cvss_v4_score?: number;
             cwe_ids: string[];
+            /** Format: date-time */
             date_first_seen: string;
+            /** Format: date-time */
             date_modified: string;
+            /** Format: date-time */
             date_published?: string;
             description_primary?: string;
             /** Format: double */
@@ -2491,8 +2506,10 @@ export interface components {
             status?: string;
         };
         CVESourceResponse: {
+            /** Format: date-time */
             ingested_at: string;
             normalized_json: unknown;
+            /** Format: date-time */
             source_date_modified?: string;
             source_id?: string;
             source_name: string;
@@ -2556,7 +2573,7 @@ export interface components {
             id: string;
             /** @description Organization name. */
             name: string;
-            /** @description The API rate limit that applies to requests in this org. A request to a route under the org API rate limit, and a key's whoami call, makes an initial check that spends one request from the bucket; push ingest spends one more for each patch after the first. When the initial check finds the bucket empty, it answers 429 with problem type urn:cvert:error:rate_limited and a Retry-After header: the whole seconds until the bucket holds a request again, or 60 when the org's rate is zero or less, since its bucket never refills. */
+            /** @description The API rate limit that applies to requests in this org. A request to a route under the org API rate limit, and a key's whoami call, makes an initial check that spends one request from the bucket; push ingest spends one more for each patch after the first. When the initial check finds the bucket empty, it answers 429 with problem type urn:cvert:error:rate_limited and a Retry-After header: the whole seconds until the bucket holds a request again, or 60 when the org's rate is zero or less, since its bucket never refills. A push ingest batch with more patches than burst is refused with 422 at body.patches, since the bucket never holds enough for it; when the bucket cannot pay for a smaller batch's other patches, the request answers 429 the same way, with a Retry-After of the whole seconds until the bucket holds a request for every patch of the batch, the first included, so that the batch sent again is admitted. */
             rate_limit: components["schemas"]["CallerRateLimit"];
             /**
              * @description The role requests act with in this org.
@@ -2688,7 +2705,7 @@ export interface components {
              * @enum {string|null}
              */
             reason: "unknown_version_scheme" | "invalid_version" | "invalid_range" | "commit_ranges_only" | "no_version_bounds" | "cna_cannot_clear" | "cna_indeterminate" | "cna_name_uncertain" | "cna_product_not_mapped" | "data_incomplete" | "distro_package_not_found" | "too_many_candidates" | "too_many_ranges" | "evaluation_failed" | "sdk_version_not_comparable" | "distro_stream_incomplete" | null;
-            /** @description The advisory's severity, as the feed sent it. */
+            /** @description The severity stored for the advisory; compare case-insensitively. */
             severity: string | null;
             /**
              * @description This advisory's verdict for the version.
@@ -3232,7 +3249,8 @@ export interface components {
             /** Format: int64 */
             index: number;
             message: string;
-            severity: string;
+            /** @enum {string} */
+            severity: "error" | "warning";
         };
         ErrorDetail: {
             /** @description Where the error occurred, e.g. 'body.items[3].tags' or 'path.thing-id' */
@@ -4436,13 +4454,17 @@ export interface components {
              * @example /api/v1/schemas/WatchlistEntry.json
              */
             readonly $schema?: string;
+            /** Format: date-time */
             created_at: string;
             description?: string;
+            /** Format: uuid */
             group_id?: string;
+            /** Format: uuid */
             id: string;
             /** Format: int64 */
             item_count: number;
             name: string;
+            /** Format: date-time */
             updated_at: string;
         };
         WatchlistItemEntry: {
@@ -4453,9 +4475,11 @@ export interface components {
              */
             readonly $schema?: string;
             cpe_normalized?: string;
+            /** Format: date-time */
             created_at: string;
             cve_id?: string;
             ecosystem?: string;
+            /** Format: uuid */
             id: string;
             /** @enum {string} */
             item_type: "package" | "cpe" | "cve";
@@ -6042,9 +6066,9 @@ export interface operations {
                 q?: string;
                 /** @description Comma-separated severities to match, such as critical,high. Each value is compared, without regard to case, with the severity stored for the CVE. Feeds normally send a CVSS rating: critical, high, medium, low or none. Values are not checked against a list, so a value no CVE holds matches nothing. unknown is matched as a literal value too: it matches only a CVE whose stored severity is the text unknown. A CVE with no severity matches no value, so this filter cannot select CVEs without one. Empty = no filter. */
                 severity?: string[];
-                /** @description Keep CVEs whose date_modified is at or after this point. A date (YYYY-MM-DD) means 00:00:00 UTC on that day, so the whole day is included. An RFC 3339 timestamp with a UTC offset (2026-12-01T12:00:00Z or 2026-12-01T07:00:00-05:00, fractional seconds allowed) means that instant, included. A value that parses as neither a date nor an RFC 3339 timestamp is refused with 400. Empty = no filter. */
+                /** @description Keep CVEs whose date_modified is at or after this point. A date (YYYY-MM-DD) means 00:00:00 UTC on that day, so the whole day is included. An RFC 3339 timestamp with a UTC offset (2026-12-01T12:00:00Z or 2026-12-01T07:00:00-05:00, fractional seconds allowed) means that instant, included. A value that parses as neither a date nor an RFC 3339 timestamp is refused with 422 at query.date_from. Empty = no filter. */
                 date_from?: string;
-                /** @description Keep CVEs whose date_modified is at or before this point. A date (YYYY-MM-DD) covers that whole UTC day: CVEs modified before 00:00:00 UTC on the next day. An RFC 3339 timestamp with a UTC offset (2026-12-01T12:00:00Z or 2026-12-01T07:00:00-05:00, fractional seconds allowed) means that instant, included. A value that parses as neither a date nor an RFC 3339 timestamp is refused with 400. Empty = no filter. */
+                /** @description Keep CVEs whose date_modified is at or before this point. A date (YYYY-MM-DD) covers that whole UTC day: CVEs modified before 00:00:00 UTC on the next day. An RFC 3339 timestamp with a UTC offset (2026-12-01T12:00:00Z or 2026-12-01T07:00:00-05:00, fractional seconds allowed) means that instant, included. A value that parses as neither a date nor an RFC 3339 timestamp is refused with 422 at query.date_to. Empty = no filter. */
                 date_to?: string;
                 /** @description Filter by CWE ID (e.g. CWE-79); empty = no filter */
                 cwe_id?: string;
@@ -6060,15 +6084,15 @@ export interface operations {
                 kev_ransomware_use?: string;
                 /** @description Filter CVEs added to CISA KEV on or after this date (YYYY-MM-DD, read as 00:00 UTC); excludes CVEs not in KEV; empty = no filter */
                 kev_added_since?: string;
-                /** @description Keep CVEs whose CVSS base score is at least this number, from 0 to 10. The score compared is the CVSS v4 score where the CVE has one and the CVSS v3 score otherwise; a CVE with neither does not match. Empty = no filter. */
+                /** @description Keep CVEs whose CVSS base score is at least this number, from 0 to 10. The score compared is the CVSS v4 score where the CVE has one and the CVSS v3 score otherwise; a CVE with neither does not match. A hexadecimal value such as 0x1p-2 is refused. Empty = no filter. */
                 cvss_min?: string;
-                /** @description Keep CVEs whose CVSS base score is at most this number, from 0 to 10. The score compared is the CVSS v4 score where the CVE has one and the CVSS v3 score otherwise; a CVE with neither does not match. Empty = no filter. */
+                /** @description Keep CVEs whose CVSS base score is at most this number, from 0 to 10. The score compared is the CVSS v4 score where the CVE has one and the CVSS v3 score otherwise; a CVE with neither does not match. A hexadecimal value such as 0x1p-2 is refused. Empty = no filter. */
                 cvss_max?: string;
-                /** @description Keep CVEs whose EPSS score is at least this number, a probability from 0 to 1 (0.05 means 5 percent; a percentage such as 5 is refused). A CVE with no EPSS score does not match. Empty = no filter. */
+                /** @description Keep CVEs whose EPSS score is at least this number, a probability from 0 to 1 (0.05 means 5 percent; a percentage such as 5 is refused). A CVE with no EPSS score does not match. A hexadecimal value such as 0x1p-2 is refused. Empty = no filter. */
                 epss_min?: string;
-                /** @description Keep CVEs whose EPSS score is at most this number, a probability from 0 to 1 (0.05 means 5 percent; a percentage such as 5 is refused). A CVE with no EPSS score does not match. Empty = no filter. */
+                /** @description Keep CVEs whose EPSS score is at most this number, a probability from 0 to 1 (0.05 means 5 percent; a percentage such as 5 is refused). A CVE with no EPSS score does not match. A hexadecimal value such as 0x1p-2 is refused. Empty = no filter. */
                 epss_max?: string;
-                /** @description Opaque pagination cursor returned in the previous response */
+                /** @description Opaque pagination cursor returned in the previous response. A value the server cannot decode answers 400 with problem type urn:cvert:error:invalid_cursor; search again from the first page. */
                 cursor?: string;
                 /** @description Page size (max 100) */
                 limit?: number;
@@ -6425,8 +6449,10 @@ export interface operations {
             query?: {
                 /** @description Only rules with this status. Any other value, an empty one or a repeated parameter answers 400. */
                 status?: "draft" | "activating" | "active" | "error" | "disabled";
-                /** @description Pagination cursor */
+                /** @description Pagination cursor: the next_cursor of the previous page. A value the server cannot decode answers 400 with problem type urn:cvert:error:invalid_cursor; list again from the first page. */
                 cursor?: string;
+                /** @description Rules per page, from 1 to 20. A value outside that range, one that is not an integer, or a repeated limit answers 422 at query.limit. next_cursor is present only when another entry follows the page. */
+                limit?: number;
             };
             header?: never;
             path: {
@@ -9066,8 +9092,10 @@ export interface operations {
     "list-watchlists": {
         parameters: {
             query?: {
-                /** @description Pagination cursor */
+                /** @description Pagination cursor: the next_cursor of the previous page. A value the server cannot decode answers 400 with problem type urn:cvert:error:invalid_cursor; list again from the first page. */
                 cursor?: string;
+                /** @description Watchlists per page, from 1 to 20. A value outside that range, one that is not an integer, or a repeated limit answers 422 at query.limit. next_cursor is present only when another entry follows the page. */
+                limit?: number;
             };
             header?: never;
             path: {
@@ -9282,8 +9310,10 @@ export interface operations {
             query?: {
                 /** @description List only items of this type. Give it at most once: an empty, repeated or unknown value is refused with 400. */
                 item_type?: "package" | "cpe" | "cve";
-                /** @description Pagination cursor */
+                /** @description Pagination cursor: the next_cursor of the previous page. A value the server cannot decode answers 400 with problem type urn:cvert:error:invalid_cursor; list again from the first page. */
                 cursor?: string;
+                /** @description Items per page, from 1 to 50. A value outside that range, one that is not an integer, or a repeated limit answers 422 at query.limit. next_cursor is present only when another entry follows the page. */
+                limit?: number;
             };
             header?: never;
             path: {

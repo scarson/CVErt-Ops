@@ -529,7 +529,7 @@
             "type": "boolean"
           },
           "severity": {
-            "description": "Severity as the feed sent it; compare case-insensitively.",
+            "description": "The severity stored for the CVE; compare case-insensitively.",
             "type": [
               "string",
               "null"
@@ -564,12 +564,15 @@
             "type": "string"
           },
           "first_fired_at": {
+            "format": "date-time",
             "type": "string"
           },
           "id": {
+            "format": "uuid",
             "type": "string"
           },
           "last_fired_at": {
+            "format": "date-time",
             "type": "string"
           },
           "last_match_state": {
@@ -583,6 +586,7 @@
             "description": "With expand=rule: the rule's name and the watchlist items that match the CVE."
           },
           "rule_id": {
+            "format": "uuid",
             "type": "string"
           },
           "suppress_delivery": {
@@ -696,31 +700,46 @@
           },
           "conditions": {},
           "created_at": {
+            "format": "date-time",
             "type": "string"
           },
           "has_epss_condition": {
             "type": "boolean"
           },
           "id": {
+            "format": "uuid",
             "type": "string"
           },
           "is_epss_only": {
             "type": "boolean"
           },
           "logic": {
+            "enum": [
+              "and",
+              "or"
+            ],
             "type": "string"
           },
           "name": {
             "type": "string"
           },
           "status": {
+            "enum": [
+              "draft",
+              "activating",
+              "active",
+              "error",
+              "disabled"
+            ],
             "type": "string"
           },
           "updated_at": {
+            "format": "date-time",
             "type": "string"
           },
           "watchlist_ids": {
             "items": {
+              "format": "uuid",
               "type": "string"
             },
             "type": "array"
@@ -1078,12 +1097,15 @@
             "type": "array"
           },
           "date_first_seen": {
+            "format": "date-time",
             "type": "string"
           },
           "date_modified": {
+            "format": "date-time",
             "type": "string"
           },
           "date_published": {
+            "format": "date-time",
             "type": "string"
           },
           "description_primary": {
@@ -1370,12 +1392,15 @@
             "type": "array"
           },
           "date_first_seen": {
+            "format": "date-time",
             "type": "string"
           },
           "date_modified": {
+            "format": "date-time",
             "type": "string"
           },
           "date_published": {
+            "format": "date-time",
             "type": "string"
           },
           "description_primary": {
@@ -1428,10 +1453,12 @@
         "additionalProperties": false,
         "properties": {
           "ingested_at": {
+            "format": "date-time",
             "type": "string"
           },
           "normalized_json": {},
           "source_date_modified": {
+            "format": "date-time",
             "type": "string"
           },
           "source_id": {
@@ -1564,7 +1591,7 @@
           },
           "rate_limit": {
             "$ref": "#/components/schemas/CallerRateLimit",
-            "description": "The API rate limit that applies to requests in this org. A request to a route under the org API rate limit, and a key's whoami call, makes an initial check that spends one request from the bucket; push ingest spends one more for each patch after the first. When the initial check finds the bucket empty, it answers 429 with problem type urn:cvert:error:rate_limited and a Retry-After header: the whole seconds until the bucket holds a request again, or 60 when the org's rate is zero or less, since its bucket never refills."
+            "description": "The API rate limit that applies to requests in this org. A request to a route under the org API rate limit, and a key's whoami call, makes an initial check that spends one request from the bucket; push ingest spends one more for each patch after the first. When the initial check finds the bucket empty, it answers 429 with problem type urn:cvert:error:rate_limited and a Retry-After header: the whole seconds until the bucket holds a request again, or 60 when the org's rate is zero or less, since its bucket never refills. A push ingest batch with more patches than burst is refused with 422 at body.patches, since the bucket never holds enough for it; when the bucket cannot pay for a smaller batch's other patches, the request answers 429 the same way, with a Retry-After of the whole seconds until the bucket holds a request for every patch of the batch, the first included, so that the batch sent again is admitted."
           },
           "role": {
             "description": "The role requests act with in this org.",
@@ -1898,7 +1925,7 @@
             ]
           },
           "severity": {
-            "description": "The advisory's severity, as the feed sent it.",
+            "description": "The severity stored for the advisory; compare case-insensitively.",
             "type": [
               "string",
               "null"
@@ -3274,6 +3301,10 @@
             "type": "string"
           },
           "severity": {
+            "enum": [
+              "error",
+              "warning"
+            ],
             "type": "string"
           }
         },
@@ -6435,15 +6466,18 @@
             "type": "string"
           },
           "created_at": {
+            "format": "date-time",
             "type": "string"
           },
           "description": {
             "type": "string"
           },
           "group_id": {
+            "format": "uuid",
             "type": "string"
           },
           "id": {
+            "format": "uuid",
             "type": "string"
           },
           "item_count": {
@@ -6454,6 +6488,7 @@
             "type": "string"
           },
           "updated_at": {
+            "format": "date-time",
             "type": "string"
           }
         },
@@ -6482,6 +6517,7 @@
             "type": "string"
           },
           "created_at": {
+            "format": "date-time",
             "type": "string"
           },
           "cve_id": {
@@ -6491,6 +6527,7 @@
             "type": "string"
           },
           "id": {
+            "format": "uuid",
             "type": "string"
           },
           "item_type": {
@@ -9018,22 +9055,22 @@
             }
           },
           {
-            "description": "Keep CVEs whose date_modified is at or after this point. A date (YYYY-MM-DD) means 00:00:00 UTC on that day, so the whole day is included. An RFC 3339 timestamp with a UTC offset (2026-12-01T12:00:00Z or 2026-12-01T07:00:00-05:00, fractional seconds allowed) means that instant, included. A value that parses as neither a date nor an RFC 3339 timestamp is refused with 400. Empty = no filter.",
+            "description": "Keep CVEs whose date_modified is at or after this point. A date (YYYY-MM-DD) means 00:00:00 UTC on that day, so the whole day is included. An RFC 3339 timestamp with a UTC offset (2026-12-01T12:00:00Z or 2026-12-01T07:00:00-05:00, fractional seconds allowed) means that instant, included. A value that parses as neither a date nor an RFC 3339 timestamp is refused with 422 at query.date_from. Empty = no filter.",
             "explode": false,
             "in": "query",
             "name": "date_from",
             "schema": {
-              "description": "Keep CVEs whose date_modified is at or after this point. A date (YYYY-MM-DD) means 00:00:00 UTC on that day, so the whole day is included. An RFC 3339 timestamp with a UTC offset (2026-12-01T12:00:00Z or 2026-12-01T07:00:00-05:00, fractional seconds allowed) means that instant, included. A value that parses as neither a date nor an RFC 3339 timestamp is refused with 400. Empty = no filter.",
+              "description": "Keep CVEs whose date_modified is at or after this point. A date (YYYY-MM-DD) means 00:00:00 UTC on that day, so the whole day is included. An RFC 3339 timestamp with a UTC offset (2026-12-01T12:00:00Z or 2026-12-01T07:00:00-05:00, fractional seconds allowed) means that instant, included. A value that parses as neither a date nor an RFC 3339 timestamp is refused with 422 at query.date_from. Empty = no filter.",
               "type": "string"
             }
           },
           {
-            "description": "Keep CVEs whose date_modified is at or before this point. A date (YYYY-MM-DD) covers that whole UTC day: CVEs modified before 00:00:00 UTC on the next day. An RFC 3339 timestamp with a UTC offset (2026-12-01T12:00:00Z or 2026-12-01T07:00:00-05:00, fractional seconds allowed) means that instant, included. A value that parses as neither a date nor an RFC 3339 timestamp is refused with 400. Empty = no filter.",
+            "description": "Keep CVEs whose date_modified is at or before this point. A date (YYYY-MM-DD) covers that whole UTC day: CVEs modified before 00:00:00 UTC on the next day. An RFC 3339 timestamp with a UTC offset (2026-12-01T12:00:00Z or 2026-12-01T07:00:00-05:00, fractional seconds allowed) means that instant, included. A value that parses as neither a date nor an RFC 3339 timestamp is refused with 422 at query.date_to. Empty = no filter.",
             "explode": false,
             "in": "query",
             "name": "date_to",
             "schema": {
-              "description": "Keep CVEs whose date_modified is at or before this point. A date (YYYY-MM-DD) covers that whole UTC day: CVEs modified before 00:00:00 UTC on the next day. An RFC 3339 timestamp with a UTC offset (2026-12-01T12:00:00Z or 2026-12-01T07:00:00-05:00, fractional seconds allowed) means that instant, included. A value that parses as neither a date nor an RFC 3339 timestamp is refused with 400. Empty = no filter.",
+              "description": "Keep CVEs whose date_modified is at or before this point. A date (YYYY-MM-DD) covers that whole UTC day: CVEs modified before 00:00:00 UTC on the next day. An RFC 3339 timestamp with a UTC offset (2026-12-01T12:00:00Z or 2026-12-01T07:00:00-05:00, fractional seconds allowed) means that instant, included. A value that parses as neither a date nor an RFC 3339 timestamp is refused with 422 at query.date_to. Empty = no filter.",
               "type": "string"
             }
           },
@@ -9108,52 +9145,52 @@
             }
           },
           {
-            "description": "Keep CVEs whose CVSS base score is at least this number, from 0 to 10. The score compared is the CVSS v4 score where the CVE has one and the CVSS v3 score otherwise; a CVE with neither does not match. Empty = no filter.",
+            "description": "Keep CVEs whose CVSS base score is at least this number, from 0 to 10. The score compared is the CVSS v4 score where the CVE has one and the CVSS v3 score otherwise; a CVE with neither does not match. A hexadecimal value such as 0x1p-2 is refused. Empty = no filter.",
             "explode": false,
             "in": "query",
             "name": "cvss_min",
             "schema": {
-              "description": "Keep CVEs whose CVSS base score is at least this number, from 0 to 10. The score compared is the CVSS v4 score where the CVE has one and the CVSS v3 score otherwise; a CVE with neither does not match. Empty = no filter.",
+              "description": "Keep CVEs whose CVSS base score is at least this number, from 0 to 10. The score compared is the CVSS v4 score where the CVE has one and the CVSS v3 score otherwise; a CVE with neither does not match. A hexadecimal value such as 0x1p-2 is refused. Empty = no filter.",
               "type": "string"
             }
           },
           {
-            "description": "Keep CVEs whose CVSS base score is at most this number, from 0 to 10. The score compared is the CVSS v4 score where the CVE has one and the CVSS v3 score otherwise; a CVE with neither does not match. Empty = no filter.",
+            "description": "Keep CVEs whose CVSS base score is at most this number, from 0 to 10. The score compared is the CVSS v4 score where the CVE has one and the CVSS v3 score otherwise; a CVE with neither does not match. A hexadecimal value such as 0x1p-2 is refused. Empty = no filter.",
             "explode": false,
             "in": "query",
             "name": "cvss_max",
             "schema": {
-              "description": "Keep CVEs whose CVSS base score is at most this number, from 0 to 10. The score compared is the CVSS v4 score where the CVE has one and the CVSS v3 score otherwise; a CVE with neither does not match. Empty = no filter.",
+              "description": "Keep CVEs whose CVSS base score is at most this number, from 0 to 10. The score compared is the CVSS v4 score where the CVE has one and the CVSS v3 score otherwise; a CVE with neither does not match. A hexadecimal value such as 0x1p-2 is refused. Empty = no filter.",
               "type": "string"
             }
           },
           {
-            "description": "Keep CVEs whose EPSS score is at least this number, a probability from 0 to 1 (0.05 means 5 percent; a percentage such as 5 is refused). A CVE with no EPSS score does not match. Empty = no filter.",
+            "description": "Keep CVEs whose EPSS score is at least this number, a probability from 0 to 1 (0.05 means 5 percent; a percentage such as 5 is refused). A CVE with no EPSS score does not match. A hexadecimal value such as 0x1p-2 is refused. Empty = no filter.",
             "explode": false,
             "in": "query",
             "name": "epss_min",
             "schema": {
-              "description": "Keep CVEs whose EPSS score is at least this number, a probability from 0 to 1 (0.05 means 5 percent; a percentage such as 5 is refused). A CVE with no EPSS score does not match. Empty = no filter.",
+              "description": "Keep CVEs whose EPSS score is at least this number, a probability from 0 to 1 (0.05 means 5 percent; a percentage such as 5 is refused). A CVE with no EPSS score does not match. A hexadecimal value such as 0x1p-2 is refused. Empty = no filter.",
               "type": "string"
             }
           },
           {
-            "description": "Keep CVEs whose EPSS score is at most this number, a probability from 0 to 1 (0.05 means 5 percent; a percentage such as 5 is refused). A CVE with no EPSS score does not match. Empty = no filter.",
+            "description": "Keep CVEs whose EPSS score is at most this number, a probability from 0 to 1 (0.05 means 5 percent; a percentage such as 5 is refused). A CVE with no EPSS score does not match. A hexadecimal value such as 0x1p-2 is refused. Empty = no filter.",
             "explode": false,
             "in": "query",
             "name": "epss_max",
             "schema": {
-              "description": "Keep CVEs whose EPSS score is at most this number, a probability from 0 to 1 (0.05 means 5 percent; a percentage such as 5 is refused). A CVE with no EPSS score does not match. Empty = no filter.",
+              "description": "Keep CVEs whose EPSS score is at most this number, a probability from 0 to 1 (0.05 means 5 percent; a percentage such as 5 is refused). A CVE with no EPSS score does not match. A hexadecimal value such as 0x1p-2 is refused. Empty = no filter.",
               "type": "string"
             }
           },
           {
-            "description": "Opaque pagination cursor returned in the previous response",
+            "description": "Opaque pagination cursor returned in the previous response. A value the server cannot decode answers 400 with problem type urn:cvert:error:invalid_cursor; search again from the first page.",
             "explode": false,
             "in": "query",
             "name": "cursor",
             "schema": {
-              "description": "Opaque pagination cursor returned in the previous response",
+              "description": "Opaque pagination cursor returned in the previous response. A value the server cannot decode answers 400 with problem type urn:cvert:error:invalid_cursor; search again from the first page.",
               "type": "string"
             }
           },
@@ -9732,6 +9769,7 @@
             "name": "since",
             "schema": {
               "description": "RFC3339 time: only events whose last fire (last_fired_at) is at or after it. A resolve does not change last_fired_at, so in the feed since can hide a recent resolve of an event that last fired before it.",
+              "format": "date-time",
               "type": "string"
             }
           },
@@ -9834,7 +9872,7 @@
     },
     "/orgs/{org_id}/alert-rules": {
       "get": {
-        "description": "Newest first by creation, 20 rules per page (a fixed size); pass next_cursor as cursor for the next page. A query string that does not parse (a semicolon separator, a bad percent escape) answers 400.",
+        "description": "Newest first by creation, limit rules per page (default and at most 20); pass next_cursor as cursor for the next page. A query string that does not parse (a semicolon separator, a bad percent escape) answers 400.",
         "operationId": "list-alert-rules",
         "parameters": [
           {
@@ -9866,13 +9904,27 @@
             }
           },
           {
-            "description": "Pagination cursor",
+            "description": "Pagination cursor: the next_cursor of the previous page. A value the server cannot decode answers 400 with problem type urn:cvert:error:invalid_cursor; list again from the first page.",
             "explode": false,
             "in": "query",
             "name": "cursor",
             "schema": {
-              "description": "Pagination cursor",
+              "description": "Pagination cursor: the next_cursor of the previous page. A value the server cannot decode answers 400 with problem type urn:cvert:error:invalid_cursor; list again from the first page.",
               "type": "string"
+            }
+          },
+          {
+            "description": "Rules per page, from 1 to 20. A value outside that range, one that is not an integer, or a repeated limit answers 422 at query.limit. next_cursor is present only when another entry follows the page.",
+            "explode": false,
+            "in": "query",
+            "name": "limit",
+            "schema": {
+              "default": 20,
+              "description": "Rules per page, from 1 to 20. A value outside that range, one that is not an integer, or a repeated limit answers 422 at query.limit. next_cursor is present only when another entry follows the page.",
+              "format": "int64",
+              "maximum": 20,
+              "minimum": 1,
+              "type": "integer"
             }
           }
         ],
@@ -14714,13 +14766,27 @@
             }
           },
           {
-            "description": "Pagination cursor",
+            "description": "Pagination cursor: the next_cursor of the previous page. A value the server cannot decode answers 400 with problem type urn:cvert:error:invalid_cursor; list again from the first page.",
             "explode": false,
             "in": "query",
             "name": "cursor",
             "schema": {
-              "description": "Pagination cursor",
+              "description": "Pagination cursor: the next_cursor of the previous page. A value the server cannot decode answers 400 with problem type urn:cvert:error:invalid_cursor; list again from the first page.",
               "type": "string"
+            }
+          },
+          {
+            "description": "Watchlists per page, from 1 to 20. A value outside that range, one that is not an integer, or a repeated limit answers 422 at query.limit. next_cursor is present only when another entry follows the page.",
+            "explode": false,
+            "in": "query",
+            "name": "limit",
+            "schema": {
+              "default": 20,
+              "description": "Watchlists per page, from 1 to 20. A value outside that range, one that is not an integer, or a repeated limit answers 422 at query.limit. next_cursor is present only when another entry follows the page.",
+              "format": "int64",
+              "maximum": 20,
+              "minimum": 1,
+              "type": "integer"
             }
           }
         ],
@@ -15097,7 +15163,7 @@
     },
     "/orgs/{org_id}/watchlists/{id}/items": {
       "get": {
-        "description": "Lists the watchlist's items, 50 to a page, ordered by item ID ascending. Pass next_cursor as cursor for the next page.",
+        "description": "Lists the watchlist's items, limit to a page (default and at most 50), ordered by item ID ascending. Pass next_cursor as cursor for the next page. A watchlist that does not exist in the org, or has been deleted, answers 404.",
         "operationId": "list-watchlist-items",
         "parameters": [
           {
@@ -15138,13 +15204,27 @@
             }
           },
           {
-            "description": "Pagination cursor",
+            "description": "Pagination cursor: the next_cursor of the previous page. A value the server cannot decode answers 400 with problem type urn:cvert:error:invalid_cursor; list again from the first page.",
             "explode": false,
             "in": "query",
             "name": "cursor",
             "schema": {
-              "description": "Pagination cursor",
+              "description": "Pagination cursor: the next_cursor of the previous page. A value the server cannot decode answers 400 with problem type urn:cvert:error:invalid_cursor; list again from the first page.",
               "type": "string"
+            }
+          },
+          {
+            "description": "Items per page, from 1 to 50. A value outside that range, one that is not an integer, or a repeated limit answers 422 at query.limit. next_cursor is present only when another entry follows the page.",
+            "explode": false,
+            "in": "query",
+            "name": "limit",
+            "schema": {
+              "default": 50,
+              "description": "Items per page, from 1 to 50. A value outside that range, one that is not an integer, or a repeated limit answers 422 at query.limit. next_cursor is present only when another entry follows the page.",
+              "format": "int64",
+              "maximum": 50,
+              "minimum": 1,
+              "type": "integer"
             }
           }
         ],
@@ -15185,7 +15265,7 @@
         "x-min-role": "viewer"
       },
       "post": {
-        "description": "Adds one item to the watchlist. Answers 409 with problem type urn:cvert:error:watchlist_item_exists when an identical item is already on the watchlist, so the caller can treat the item as present. A package already listed with a different namespace is a 409 without that type: the stored item is not the one requested.",
+        "description": "Adds one item to the watchlist. Answers 409 with problem type urn:cvert:error:watchlist_item_exists when an identical item is already on the watchlist, so the caller can treat the item as present. A package already listed with a different namespace is a 409 without that type: the stored item is not the one requested. A field that applies to another item type (ecosystem, package_name and namespace to package, cpe_normalized to cpe, cve_id to cve) is refused with 422 at that field, such as body.package_name on a cve item.",
         "operationId": "create-watchlist-item",
         "parameters": [
           {
@@ -15265,7 +15345,7 @@
         "x-min-role": "member"
       },
       "put": {
-        "description": "Makes the watchlist hold exactly the items in the request, in one transaction, and returns how many were added, removed and left unchanged. Repeating a request changes nothing. Takes at most 10000 items within the 1 MiB request limit. Rules bound to the watchlist stay active and are not re-activated: they consider added CVE items at their next evaluation run, under the ordinary event deduplication and delivery rules: a CVE that already has an open event for a rule at the same material hash does not fire again; once its material hash changes, a CVE that still matches gets another event while the first stays open.",
+        "description": "Makes the watchlist hold exactly the items in the request, in one transaction, and returns how many were added, removed and left unchanged. Repeating a request changes nothing. Each item is validated as a single add validates it, and one invalid item refuses the whole request: a field that applies to another item type is refused with 422 at that field of the item, such as body.items[2].package_name on a cve item. Takes at most 10000 items within the 1 MiB request limit. Rules bound to the watchlist stay active and are not re-activated: they consider added CVE items at their next evaluation run, under the ordinary event deduplication and delivery rules: a CVE that already has an open event for a rule at the same material hash does not fire again; once its material hash changes, a CVE that still matches gets another event while the first stays open.",
         "operationId": "replace-watchlist-items",
         "parameters": [
           {

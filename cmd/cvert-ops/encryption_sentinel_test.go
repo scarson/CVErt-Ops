@@ -7,7 +7,6 @@ import (
 	"context"
 	"encoding/hex"
 	"errors"
-	"log/slog"
 	"strings"
 	"testing"
 	"time"
@@ -19,6 +18,7 @@ import (
 	"github.com/scarson/cvert-ops/internal/crypto"
 	"github.com/scarson/cvert-ops/internal/store"
 	"github.com/scarson/cvert-ops/internal/testutil"
+	"github.com/scarson/cvert-ops/internal/testutil/defaultlog"
 )
 
 // keyConfig returns a configuration holding current and, unless it is the zero
@@ -223,13 +223,11 @@ func TestServeAndWorkerRefuseUndecryptableSentinel(t *testing.T) {
 	before := readSentinel(t, ctx, db)
 
 	// The commands replace the default logger and set the package's log level;
-	// keep their startup logs quiet and restore both afterwards.
-	defaultLogger := slog.Default()
+	// keep their startup logs quiet and restore both afterwards. Preserve also
+	// restores the standard log package, which the commands' logger redirects.
+	defaultlog.Preserve(t)
 	defaultLevel := logLevel.Level()
-	t.Cleanup(func() {
-		slog.SetDefault(defaultLogger)
-		logLevel.Set(defaultLevel)
-	})
+	t.Cleanup(func() { logLevel.Set(defaultLevel) })
 
 	configuredKey := generateTestKey(t)
 	t.Setenv("DATABASE_URL", db.AppURL)

@@ -103,7 +103,7 @@ notes and commit messages.
      in the Deviations / Discoveries subsections below it — never above the table. -->
 
 **Plan review:** ✅ COMPLETED 2026-12-14 — 2 rounds, terminating round independent (Astra, `gpt-6.3-astra`, cross-model, turn 16): "ready to execute after correcting the resend loop and making the address substitutions and receipt-check ordering explicit; no further round needed"; applied
-**Overall:** Phases 1-4 committed (`b2850cbd`, `60d39568`, `222586c6`; Phase 1 runs only); Phase 5: runs done, lint clean, PR next.
+**Overall:** 5/5 phases shipped. PR #411 (https://github.com/scarson/CVErt-Ops/pull/411) merged at `0a389205` on 2026-12-14 after CI passed every job on head `d82a9b6e`.
 
 | Phase | Status | Ship SHA(s) | Notes |
 |---|---|---|---|
@@ -111,7 +111,7 @@ notes and commit messages.
 | 2 — Verification tests on the shared sink | ✅ Committed | `b2850cbd` | 3 breaks red |
 | 3 — Password-reset tests on the shared sink | ✅ Committed | `60d39568` | 3 breaks red |
 | 4 — Link assertions from the mail body | ✅ Committed | `222586c6` | PR #404 merged at `82cdb048`; 2 breaks red |
-| 5 — Runs, lint, PR | 🚧 In progress | — | timing pair SAME, race ×3, lint 0 |
+| 5 — Runs, lint, PR | ✅ Shipped | `d82a9b6e` | PR #411 merged at `0a389205` |
 
 ### Deviations
 - Plan review: independent cross-model rounds by the session's Astra collaborator, not `plan-review-cycle` (the campaign forbids starting Claude subagents, `CAMPAIGN.md` section 11).
@@ -191,7 +191,7 @@ $names | Set-Content -Encoding utf8 C:/Users/Sam/.local/state/cvert-test-audit/2
 
 ## Phase 2 — Verification tests on the shared sink
 
-**Execution Status:** ✅ COMMITTED at `b2850cbd` on 2026-12-14; ships with the Phase 5 PR
+**Execution Status:** ✅ SHIPPED at `b2850cbd` on 2026-12-14 (PR #411 merged at `0a389205`)
 
 - [x] **Step 1:** `newEmailVerificationServerWithSMTP` keeps its signature and takes the sink inside: `smtp := testutil.SharedSMTP(t)`, then `SMTPHost: smtp.Host`, `SMTPPort: smtp.Port`. Update its doc comment.
 - [x] **Step 2:** `TestResendVerification_Authenticated`:
@@ -216,7 +216,7 @@ $names | Set-Content -Encoding utf8 C:/Users/Sam/.local/state/cvert-test-audit/2
 
 ## Phase 3 — Password-reset tests on the shared sink
 
-**Execution Status:** ✅ COMMITTED at `60d39568` on 2026-12-14; ships with the Phase 5 PR
+**Execution Status:** ✅ SHIPPED at `60d39568` on 2026-12-14 (PR #411 merged at `0a389205`)
 
 - [x] **Step 1:** The three builders keep their signatures and take the sink inside: `smtp := testutil.SharedSMTP(t)`, then `SMTPHost: smtp.Host`, `SMTPPort: smtp.Port`. `SMTPFrom` and `ExternalURL` stay as they are.
 - [x] **Step 2: receipt assertions**, per the expected-contents table.
@@ -236,7 +236,7 @@ $names | Set-Content -Encoding utf8 C:/Users/Sam/.local/state/cvert-test-audit/2
 
 ## Phase 4 — Link assertions from the mail body (when the body field has merged)
 
-**Execution Status:** ✅ COMMITTED at `222586c6` on 2026-12-14; ships with the Phase 5 PR
+**Execution Status:** ✅ SHIPPED at `222586c6` on 2026-12-14 (PR #411 merged at `0a389205`)
 
 The orchestrator wants the link asserted from the mail, because the message is what the user gets. The infra session's PR #404 adds the message body (`InboxMessageDetail.Body.Text` and `.Body.HTML`) to what `Mailbox.Message` returns. Use its merged revision.
 
@@ -258,7 +258,7 @@ The database stores only a hash of each token (`internal/store/queries/password_
 
 ## Phase 5 — Runs, lint, PR
 
-**Execution Status:** 🚧 IN PROGRESS — claimed 2026-12-14T10:22Z (branch `claude/test-audit-api-u3-shared-smtp`); timing pair, race and lint done
+**Execution Status:** ✅ SHIPPED at `d82a9b6e` on 2026-12-14 (PR #411 merged at `0a389205`)
 
 - [x] **Step 1: timing pair**, taken minutes apart with the frozen names.
   - Run the final tree (label `api-u3-after`). Then run a fresh before on the branch base in a detached short-path worktree (`git worktree add --detach C:/w/u3-base <base sha>`), copying `web/dist` from this worktree by absolute path and running the runner with `--cwd C:/w/u3-base` (label `api-u3-before-2`). Remove that worktree afterwards.

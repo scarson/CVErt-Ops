@@ -103,12 +103,12 @@ notes and commit messages.
      in the Deviations / Discoveries subsections below it — never above the table. -->
 
 **Plan review:** ✅ COMPLETED 2026-12-14 — 1 round, independent (Astra, `gpt-6.3-astra`, cross-model, turn 18): "ready to execute after correcting the global-count break and moving the persisted unlock assertion before `Check`; no further plan-review round needed"; applied
-**Overall:** Phase 1 committed (`325d98fc`); Phase 2: race and lint done, PR next.
+**Overall:** 2/2 phases shipped. PR #416 (https://github.com/scarson/CVErt-Ops/pull/416) merged at `def343d5` on 2026-12-14 after CI passed every job on head `a785dd5c`.
 
 | Phase | Status | Ship SHA(s) | Notes |
 |---|---|---|---|
 | 1 — Three tests on the real store | ✅ Committed | `325d98fc` | 3 breaks red; SAME |
-| 2 — Runs, lint, PR | 🚧 In progress | — | race ×3, lint 0 |
+| 2 — Runs, lint, PR | ✅ Shipped | `a785dd5c` | PR #416 merged at `def343d5` |
 
 ### Deviations
 - Round 1 (turn 18): the global-count break keeps the email parameter (`WHERE true` dropped `$2`, which pgx refuses, so the test would only have caught failed setup); `_AdminUnlockWorks` and `_DifferentEmails` read the stored state before `Check`, because `Check` clears an expired lock itself; state reads fail on error or nil.
@@ -140,7 +140,7 @@ notes and commit messages.
 
 ## Phase 1 — Three tests on the real store
 
-**Execution Status:** ✅ COMMITTED at `325d98fc` on 2026-12-14; ships with the Phase 2 PR
+**Execution Status:** ✅ SHIPPED at `325d98fc` on 2026-12-14 (PR #416 merged at `def343d5`)
 
 BEFORE starting work:
 1. Invoke /superpowers:test-driven-development
@@ -175,7 +175,7 @@ BEFORE starting work:
 
 ## Phase 2 — Runs, lint, PR
 
-**Execution Status:** 🚧 IN PROGRESS — claimed 2026-12-14T10:41Z; race and lint done
+**Execution Status:** ✅ SHIPPED at `a785dd5c` on 2026-12-14 (PR #416 merged at `def343d5`)
 
 - [x] **Step 1:** `--count 3 --race` on the 10 names (label `api-u11-race3`): three passes each, no `DATA RACE`.
 - [x] **Step 2:** `golangci-lint run --allow-parallel-runners ./internal/api/...`: 0 issues.

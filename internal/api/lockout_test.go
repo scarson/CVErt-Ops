@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	logpkg "github.com/scarson/cvert-ops/internal/log"
 	"github.com/scarson/cvert-ops/internal/store"
 	"github.com/scarson/cvert-ops/internal/testutil"
 )
@@ -275,11 +276,12 @@ func (f *failingLockoutStore) GetLoginLockoutState(_ context.Context, _ string) 
 // Regression: lockout must fail open on DB errors — rate limiter is secondary defense.
 // This verifies the intentional fail-open behavior documented at lockout.go:53-54
 // to prevent an inadvertent change to fail-closed (which would lock out all users
-// during a database outage).
+// during a database outage). It also requires the one ERROR record the failure
+// logs. It captures the default logger, so it does not run in parallel.
 func TestDBLockout_FailOpenOnDBError(t *testing.T) {
-	t.Parallel()
+	logs := testutil.CaptureDefaultLog(t, testutil.JSONLog, nil)
 	m := newLockoutManager(&failingLockoutStore{}, 5, 15*time.Minute)
-	ctx := context.Background()
+	ctx := logpkg.Enrich(context.Background(), "request_id", t.Name())
 
 	allowed, retryAfter := m.Check(ctx, "any@example.com")
 	if !allowed {
@@ -287,5 +289,9 @@ func TestDBLockout_FailOpenOnDBError(t *testing.T) {
 	}
 	if retryAfter != 0 {
 		t.Errorf("retryAfter = %v, want 0 on DB error fail-open", retryAfter)
+	}
+	records := logs.JSONRecords(t, "request_id", t.Name())
+	if len(records) != 1 || records[0]["level"] != "ERROR" || records[0]["msg"] != "lockout: get state" {
+		t.Errorf("log records = %v, want exactly one ERROR \"lockout: get state\"", records)
 	}
 }

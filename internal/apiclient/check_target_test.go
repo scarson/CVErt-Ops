@@ -361,6 +361,50 @@ func TestCheckTargetResponse(t *testing.T) {
 			second["fixed_version"] = "8.5.4-0ubuntu1.6"
 			r["advisories"] = []any{listedTracker(), second}
 		}, "advisories[1] UBUNTU-CVE-2026-109618 is listed twice"},
+		"evaluated on an item over its candidate limit with another status": {func(r map[string]any) {
+			notEvaluable(r)
+			r["status"], r["reason"] = "unresolved", "too_many_candidates"
+		}, "evaluated on an item"},
+		"cannot_evaluate record with a fix and a priority, matching its listed advisory": {func(r map[string]any) {
+			adv, rec := r["advisories"].([]any)[0].(map[string]any), target(r)["records"].([]any)[0].(map[string]any)
+			for _, m := range []map[string]any{adv, rec} {
+				m["reason"], m["fixed_version"], m["priority"] = "too_many_ranges", "2.0.0", "kev"
+			}
+			adv["verdict"], rec["disposition"] = "cannot_evaluate", "cannot_evaluate"
+			r["status"], r["priority"] = "unresolved", nil
+			counts(r)["affected"], counts(r)["cannot_evaluate"] = 0, 1
+			counts(r)["cannot_evaluate_by_reason"] = map[string]any{"too_many_ranges": 1}
+		}, "is cannot_evaluate and carries fixed_version"},
+		"affected record with a reason, matching its listed advisory": {func(r map[string]any) {
+			r["advisories"].([]any)[0].(map[string]any)["reason"] = "invalid_range"
+			target(r)["records"].([]any)[0].(map[string]any)["reason"] = "invalid_range"
+		}, "is affected and carries reason"},
+		"affected record with no priority, cut from the listing": {func(r map[string]any) {
+			r["advisories"], r["advisories_truncated"] = []any{}, true
+			target(r)["records"].([]any)[0].(map[string]any)["priority"] = nil
+		}, "is affected and has no priority"},
+		"cannot_evaluate record whose reason has no count": {func(r map[string]any) {
+			adv, rec := r["advisories"].([]any)[0].(map[string]any), target(r)["records"].([]any)[0].(map[string]any)
+			for _, m := range []map[string]any{adv, rec} {
+				m["reason"], m["fixed_version"], m["fix_major"], m["fix_ecosystem"], m["priority"] = "too_many_ranges", nil, nil, nil, nil
+			}
+			adv["verdict"], rec["disposition"] = "cannot_evaluate", "cannot_evaluate"
+			r["status"], r["priority"] = "unresolved", nil
+			counts(r)["affected"], counts(r)["cannot_evaluate"] = 0, 1
+			counts(r)["cannot_evaluate_by_reason"] = map[string]any{"invalid_range": 1}
+		}, "1 cannot_evaluate records with reason too_many_ranges"},
+		// An ID of a form the client does not derive CVEs for, so only the
+		// shape pass can see the null.
+		"null entry in a listed advisory's cve_ids": {func(r map[string]any) {
+			adv, rec := r["advisories"].([]any)[0].(map[string]any), target(r)["records"].([]any)[0].(map[string]any)
+			adv["advisory_id"], adv["cve_ids"] = "FUTURE-1", []any{targetCVE, nil}
+			rec["advisory_id"], rec["cve_ids"] = "FUTURE-1", []any{targetCVE, ""}
+		}, "results[1].advisories[0].cve_ids[1] is null"},
+		"null entry in a target record's cve_ids": {func(r map[string]any) {
+			adv, rec := r["advisories"].([]any)[0].(map[string]any), target(r)["records"].([]any)[0].(map[string]any)
+			adv["advisory_id"], adv["cve_ids"] = "FUTURE-1", []any{targetCVE, ""}
+			rec["advisory_id"], rec["cve_ids"] = "FUTURE-1", []any{targetCVE, nil}
+		}, "results[1].target.records[0].cve_ids[1] is null"},
 		"retracted record with a reason": {func(r map[string]any) {
 			counts(r)["retracted"] = 1
 			rec := unlistedRecord("DEBIAN-"+targetCVE, "retracted", targetCVE)

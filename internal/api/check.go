@@ -177,7 +177,7 @@ type CheckCounts struct {
 	Affected       int `json:"affected" doc:"Advisory records that report the version affected."`
 	CannotEvaluate int `json:"cannot_evaluate" doc:"Advisory records that could not be evaluated for the version."`
 	NotAffected    int `json:"not_affected" doc:"Advisory records that do not report the version affected."`
-	Retracted      int `json:"retracted" doc:"Advisory records whose CVE is rejected or withdrawn; they take no part in the status."`
+	Retracted      int `json:"retracted" doc:"Advisory records whose stored record is rejected or withdrawn. Each is skipped when the version is evaluated, but its presence can still establish that a distribution package exists."`
 
 	CannotEvaluateByReason map[string]int `json:"cannot_evaluate_by_reason" doc:"The advisory records that could not be evaluated, by reason, counted before the listing limit: each record is counted once, under the reason it shows. The values sum to cannot_evaluate."`
 }

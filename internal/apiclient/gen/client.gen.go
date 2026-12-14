@@ -1498,7 +1498,7 @@ type CheckCounts struct {
 	// NotAffected Advisory records that do not report the version affected.
 	NotAffected int64 `json:"not_affected"`
 
-	// Retracted Advisory records whose CVE is rejected or withdrawn; they take no part in the status.
+	// Retracted Advisory records whose stored record is rejected or withdrawn. Each is skipped when the version is evaluated, but its presence can still establish that a distribution package exists.
 	Retracted int64 `json:"retracted"`
 }
 

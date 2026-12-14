@@ -327,7 +327,8 @@ func (r *checkRunner) accept(idx []int, resp *response) error {
 	// entries than the server ever sends. Decoding runs after the
 	// attempt's context has ended: it is bounded by the body's size limit, and
 	// encoding/json does not observe a context, so a deadline could not stop it.
-	shape := shapeCheck{rules: checkRules, itemArray: "results", itemKey: "index", maxItems: len(idx), arrayLimits: checkArrayLimits}
+	shape := shapeCheck{rules: checkRules, itemArray: "results", itemKey: "index", maxItems: len(idx), arrayLimits: checkArrayLimits,
+		noNullEntries: checkNoNullEntries}
 	if r.req.TargetId == nil {
 		shape.absent = map[string][]string{"results[]": {"target"}}
 	}
@@ -470,6 +471,14 @@ var checkArrayLimits = map[string]int{
 	"results[].advisories":                  maxAdvisoriesPerItem,
 	"results[].advisories[].matched_ranges": maxMatchedRangesPerAdvisory,
 	"results[].target.records":              len(checkTrackerPrefixes) + 1,
+}
+
+// checkNoNullEntries are the string arrays of a check answer that the wrapper
+// compares between a listed advisory and its target record, where a null entry
+// would decode to "" and hide a difference on the wire.
+var checkNoNullEntries = map[string]bool{
+	"results[].advisories[].cve_ids":     true,
+	"results[].target.records[].cve_ids": true,
 }
 
 // checkRules are the members a check answer must have, as openapi.json
@@ -624,6 +633,19 @@ func listedDiffers(rec gen.CheckTargetRecord, a gen.CheckAdvisory) string {
 	return ""
 }
 
+// carried returns the first of names, members of a target record that hold a
+// reason, a fix or a priority, that rec does not leave null, or "".
+func carried(rec gen.CheckTargetRecord, names ...string) string {
+	set := map[string]bool{"reason": rec.Reason != nil, "fixed_version": rec.FixedVersion != nil, "fix_major": rec.FixMajor != nil,
+		"fix_ecosystem": rec.FixEcosystem != nil, "priority": rec.Priority != nil}
+	for _, name := range names {
+		if set[name] {
+			return name
+		}
+	}
+	return ""
+}
+
 // targetFault returns why the target block of a result to a run that asked for
 // target states what the server cannot produce, or nil. Each rule follows
 // internal/check/evaluate.go:
@@ -632,9 +654,9 @@ func listedDiffers(rec gen.CheckTargetRecord, a gen.CheckAdvisory) string {
 //     is present, names the target and holds a list;
 //   - Evaluated is set only after the returns for an invalid item (item.Error)
 //     and for an item over its candidate limit (overItemLimit, the only source
-//     of too_many_candidates), and records are added only in the loop after
-//     it, so an unevaluated block holds no record and those items are never
-//     evaluated;
+//     of too_many_candidates, whatever status the answer shows), and records
+//     are added only in the loop after it, so an unevaluated block holds no
+//     record and those items are never evaluated;
 //   - the loop visits each grouped advisory ID once (rows.advisories is keyed
 //     by it), and Target.add records it only when MatchesTarget holds, so no
 //     record repeats, no advisory is listed twice, and each record names the
@@ -642,8 +664,15 @@ func listedDiffers(rec gen.CheckTargetRecord, a gen.CheckAdvisory) string {
 //   - Target.add uses CVEIDsFor for cve_ids, and evaluateAdvisory uses it for a
 //     listed advisory, so a CVE or tracker ID's cve_ids are the CVE it names;
 //   - each Target.add sits beside the count increment of its outcome
-//     (Retracted, NotAffected, Affected, CannotEvaluate), so no disposition has
-//     more records than its count;
+//     (Retracted, NotAffected, Affected, CannotEvaluate), and a cannot_evaluate
+//     record's beside CannotEvaluateByReason[out.Reason], the reason its
+//     listed form carries, so no disposition, and no reason of a
+//     cannot_evaluate record, has more records than its count;
+//   - evaluateAdvisory sets a fix (PickFix, fixEcosystem) only in its
+//     Affected branch and a reason only outside it, and advisoryPriority
+//     returns a tier for every affected advisory and nil for any other, so
+//     an affected record has no reason and has a priority, and a
+//     cannot_evaluate record has no fix and no priority, listed or cut;
 //   - setStatus's first rule makes an item with an affected record affected;
 //   - every listed advisory passes through Target.add with the same ID and its
 //     own Advisory value, whose members the record copies, so a listed advisory
@@ -677,7 +706,7 @@ func targetFault(res gen.CheckItemResult, target string) error {
 		return errors.New("target is not evaluated but holds records")
 	}
 	tooMany := res.Reason != nil && *res.Reason == gen.CheckItemResultReasonTooManyCandidates
-	if tb.Evaluated && (res.Status == gen.CheckItemResultStatusInvalid || res.Status == gen.CheckItemResultStatusCannotEvaluate && tooMany) {
+	if tb.Evaluated && (res.Status == gen.CheckItemResultStatusInvalid || tooMany) {
 		return fmt.Errorf("target is evaluated on an item with status %s whose candidates are not read", res.Status)
 	}
 
@@ -690,6 +719,7 @@ func targetFault(res gen.CheckItemResult, target string) error {
 	}
 	seen := map[string]bool{}
 	perDisposition := map[gen.CheckTargetRecordDisposition]int64{}
+	perReason := map[string]int64{} // known cannot_evaluate records, by reason
 	for j, rec := range tb.Records {
 		at := fmt.Sprintf("target.records[%d] %s", j, rec.AdvisoryId)
 		if seen[rec.AdvisoryId] {
@@ -720,17 +750,26 @@ func targetFault(res gen.CheckItemResult, target string) error {
 			if isListed {
 				return fmt.Errorf("%s is %s but is listed", at, rec.Disposition)
 			}
-			for _, m := range []struct {
-				name string
-				set  bool
-			}{
-				{"reason", rec.Reason != nil}, {"fixed_version", rec.FixedVersion != nil}, {"fix_major", rec.FixMajor != nil},
-				{"fix_ecosystem", rec.FixEcosystem != nil}, {"priority", rec.Priority != nil},
-			} {
-				if m.set {
-					return fmt.Errorf("%s is %s and carries %s", at, rec.Disposition, m.name)
-				}
+		}
+		// The members each known disposition leaves null, also for a record cut
+		// from the listing.
+		var mustBeNull []string
+		switch rec.Disposition {
+		case gen.CheckTargetRecordDispositionAffected:
+			mustBeNull = []string{"reason"}
+			if rec.Priority == nil {
+				return fmt.Errorf("%s is affected and has no priority", at)
 			}
+		case gen.CheckTargetRecordDispositionCannotEvaluate:
+			mustBeNull = []string{"fixed_version", "fix_major", "fix_ecosystem", "priority"}
+			if rec.Reason != nil {
+				perReason[string(*rec.Reason)]++
+			}
+		case gen.CheckTargetRecordDispositionNotAffected, gen.CheckTargetRecordDispositionRetracted:
+			mustBeNull = []string{"reason", "fixed_version", "fix_major", "fix_ecosystem", "priority"}
+		}
+		if member := carried(rec, mustBeNull...); member != "" {
+			return fmt.Errorf("%s is %s and carries %s", at, rec.Disposition, member)
 		}
 		if rec.Disposition == gen.CheckTargetRecordDispositionAffected && res.Status != gen.CheckItemResultStatusAffected {
 			return fmt.Errorf("%s is an affected record on an item with status %s", at, res.Status)
@@ -744,6 +783,12 @@ func targetFault(res gen.CheckItemResult, target string) error {
 	} {
 		if perDisposition[disposition] > count {
 			return fmt.Errorf("target holds %d %s records, more than counts.%s %d", perDisposition[disposition], disposition, disposition, count)
+		}
+	}
+	for reason, n := range perReason {
+		if count := res.Counts.CannotEvaluateByReason[reason]; n > count {
+			return fmt.Errorf("target holds %d cannot_evaluate records with reason %s, more than counts.cannot_evaluate_by_reason.%s %d",
+				n, reason, reason, count)
 		}
 	}
 	// A listed advisory of a known ID form had its cve_ids checked above, so

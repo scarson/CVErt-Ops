@@ -62,6 +62,11 @@ type shapeCheck struct {
 	// body as soon as the entry past the bound begins, before it is read.
 	arrayLimits map[string]int
 
+	// noNullEntries names, by pattern, arrays of strings whose entries may not
+	// be null: a null entry would decode to "", which reads as a value the
+	// answer did not send. A null entry is the current item's fault.
+	noNullEntries map[string]bool
+
 	// absent names, by pattern, declared members that this answer must not
 	// carry, null included, because of what its request asked: a check that
 	// named no target_id gets no target member. A present one is the current
@@ -223,6 +228,11 @@ func (s *shapeCheck) array(pattern, path string) error {
 		if _, ruled := s.rules[elem]; ruled && isNull {
 			// A null item array entry has no index, so it fails the body.
 			if err := s.fault(isItems, fmt.Errorf("%s is null, not an object", elemPath)); err != nil {
+				return err
+			}
+		}
+		if isNull && s.noNullEntries[pattern] {
+			if err := s.fault(false, fmt.Errorf("%s is null", elemPath)); err != nil {
 				return err
 			}
 		}

@@ -2774,7 +2774,7 @@ export interface components {
             not_affected: number;
             /**
              * Format: int64
-             * @description Advisory records whose CVE is rejected or withdrawn; they take no part in the status.
+             * @description Advisory records whose stored record is rejected or withdrawn. Each is skipped when the version is evaluated, but its presence can still establish that a distribution package exists.
              */
             retracted: number;
         };

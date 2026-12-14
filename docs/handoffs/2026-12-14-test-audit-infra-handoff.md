@@ -1,0 +1,135 @@
+# Test-suite audit, `infra` area — handoff
+
+> **Date:** 2026-12-14. **Author:** the `infra` child session of the test-suite audit (session name "ta-infra", worktree `C:\Users\Sam\Code\CVErt-Ops\.claude\worktrees\test-audit-infra-e3d524`).
+> **Campaign rules (binding):** `dev/test-suite-audits/2026-12-14/CAMPAIGN.md` on `dev`, newer copy in the orchestrator's worktree `C:\Users\Sam\Code\CVErt-Ops\.claude\worktrees\beautiful-cannon-c521e3\dev\test-suite-audits\2026-12-14\CAMPAIGN.md`. Orchestrator session id `local_90f959ae-a6bb-4054-ad4f-7a34a90d6e52` ("Test suite audit and performance plan"); it assigns fix units, merges PRs, and decides while Sam is away overnight.
+
+## Headline state (observed 2026-12-14 08:14Z)
+
+- Worktree branch was `claude/test-audit-corpus-template`, cut from `origin/dev` at `49caa068` (the merge of PR #353). It held two uncommitted-then-committed docs: the unit-3 plan and this handoff.
+- PRs by this session, all merged to `dev`: #339 (inventory, 07:28Z), #346 (measurements and helper-request verdicts, 07:48Z), #353 (fix unit 1, SeedCorpus without `t.Setenv`, 08:13:50Z).
+- Astra (`codex-collab` session `cvert-testaudit-infra`, `gpt-6.3-astra`, high effort) turn 6 was running since 08:13:22Z: the independent review of the unit-3 plan. Reply path: `C:/Users/Sam/.local/state/codex-collab/cvert-testaudit-infra/turn-006.reply.md`. It was launched from a background shell of this session; a successor session will not get its completion notice, so read the reply file (`codex-collab status --name cvert-testaudit-infra` shows whether it ended).
+- No temporary instrumentation remains in `internal/testutil` (removed with `git checkout`, never committed).
+
+## What shipped this session
+
+| Artifact | Where |
+|---|---|
+| Inventory: `internal/testutil` helpers and call sites, duplicates, import cycles, findings INFRA-1 to INFRA-29, helper-request verdicts (section 7), fix-unit order (section 8) | `dev/test-suite-audits/2026-12-14/inventory-internal-testutil.md` |
+| DB lifecycle measurements (5 instrumented runs): container start 4–9 s per binary, migration 1–2 s, FILE_COPY faster under 12 concurrent clones, corpus clone +0.02 s | `dev/test-suite-audits/2026-12-14/inventory-db-lifecycle.md` section 4 |
+| SeedCorpus cost and the corpus-template design with its property/test table | `dev/test-suite-audits/2026-12-14/inventory-seedcorpus.md` sections 2, 6 |
+| CI inventory: durations, critical path, shards, `-race`, timeouts, `go vet` duplication, `-parallel` experiment | `dev/test-suite-audits/2026-12-14/inventory-ci.md` |
+| Compose test inventory (no fix) | `dev/test-suite-audits/2026-12-14/inventory-docker.md` |
+| Fix unit 1: no `t.Setenv` in `fetchNVDGolden`; `newFixtureClient`/`fixtureTransport` (bound to its own fixture server, strips `apiKey` and `Authorization`); strict parallel `TestSeedCorpus` (8 feeds, 71 CVEs, 21 EPSS, 166 advisories) | `internal/testutil/fixturetransport.go`, `seedcorpus.go`, `seedcorpus_test.go`, `fixturetransport_test.go`; plan `dev/plans/2026-12-14-seedcorpus-without-setenv.md`; log `dev/implementation-log/2026-12-14T0753Z-...` |
+| Unit-3 plan (corpus template, `NewCorpusDB`), not yet reviewed | `dev/plans/2026-12-14-corpus-template-plan.md` (committed on `claude/test-audit-corpus-template`) |
+
+## In flight
+
+- **Unit 3 plan review** (Astra turn 6). Next: read the reply, apply valid findings to the plan, flip its **Plan review** line (✅ COMPLETED or ⚠️, with rounds and date), commit. Campaign cap: at most 3 Astra rounds per PR or plan; a round counts only if Codex ended with STATUS OK and gave findings.
+
+## Ready to dispatch (in the orchestrator's order)
+
+1. **Unit 3, corpus template** — execute `dev/plans/2026-12-14-corpus-template-plan.md` on `claude/test-audit-corpus-template` after its review. One PR to `dev`; send the orchestrator one line when it is ready. Constraints the orchestrator set: no adapter rate-limiter change; strict seed; corpus data only; all seeding handles closed before publishing; template inside the existing owner-labelled container; `dev/testing-pitfalls.md` is claimed by another session, so change only its SeedCorpus cost bullet (plan Task 5.1) or leave it out and say so.
+2. **`NewTestDB` closes its two `*sql.DB` handles** (INFRA-25; `inventory-db-lifecycle.md` section 5): register `Close` of both stores' `DB()` after the pool cleanups; test that `Ping` on both returns `sql: database is closed` after the subtest.
+3. **testutil's own container tests** (INFRA-26 then INFRA-12; `inventory-internal-testutil.md` section 1): absence only on a classified not-found error; then parallel where the dead-owner container cannot be swept early.
+4. **Store-level helpers on `TestDB`** (INFRA-5, 7, 8): `CountPendingDeliveries`, `MustCreateAlertRule`, `ReadEncryptionSentinel`, `SetOrgSuspended` (through `AdminPatchOrg`), `MustCreateOrgMember`.
+5. **`MockOIDC` options** (INFRA-11 and the api request H3): proposed API in `inventory-internal-testutil.md` section 7; keys independent by default, `WithSharedKey()` opt-in.
+6. **CI PR** (INFRA-18 remove the four per-shard `go vet` steps and keep `test-other`'s; INFRA-20 `-timeout=10m`; INFRA-22 pin `govulncheck`, verifying the current release by web search first): `.github/workflows/ci.yml` only, after the testutil units; run `actionlint` if installed (do not install; say if missing); PR body says CI runs only for `main`.
+
+## Owed to the orchestrator (not yet sent)
+
+- **Shared SMTP sink decision input.** It asked whether to build it after the store helpers and at what size. Answer to send: yes, after the store helpers. About 200 lines with tests: `SharedSMTP(t)`, per-test `Mailbox` unique by Inbucket local part, `ListMessages`/`WaitForMessages`/`Message` moved from `internal/notify/email_test.go:123-153`, and `Run` terminating the SMTP container also when Postgres never started. The hermeticity defect (14 api password-reset tests sending to host port 1025) is the main reason, not speed. Design detail: `inventory-internal-testutil.md` section 7.
+
+## Not assigned (do not start)
+
+- `FILE_COPY` clone strategy (INFRA-29): needs repeated interleaved whole-package runs with the orchestrator's agreement first.
+- Bulk CVE builder + `ApplyEPSSScores` + `SetModifiedCanonical` (alert/notify request H2, INFRA-27).
+- INFRA-9 (175 raw-SQL CVE inserts against the documented rule): question for Sam via the orchestrator.
+- INFRA-21 (`internal/check` 115 s in CI): the `alert-notify` session's.
+- The `-parallel` experiment for CI (`inventory-ci.md` section 7): after the corpus units, needs whole-package-run agreement.
+
+## Operational guardrails from this session
+
+- Every test run through `/c/Users/Sam/.local/share/toolsmith/tools/bin/test-targeted go --cwd <worktree> --pkg <pkg> --run <Name>... --label infra-<what> --log-dir C:/Users/Sam/.local/state/cvert-test-audit/2026-12-14/runs/infra`. Never `go test` on a DB package, never `--db no` (this session broke that once, for a pure test, and disclosed it), never `--whole-package` without the orchestrator.
+- Codex: `codex-collab send --name cvert-testaudit-infra --message <file>`; since 08:02Z the `cvert-testaudit-` group takes and releases slots itself. Do not use the old `mkdir` slot directories. Write briefs under `C:\Users\Sam\.local\state\cvert-test-audit\2026-12-14\codex\` (turn files `infra-turn-00N.md`). Phrase briefs as correctness review; tell it read-only, no DB tests, no docker.
+- One PR at a time; hand the orchestrator a ready PR with one line; it merges and runs the package checks on `dev`. Cut each branch from current `origin/dev`.
+- PR body evidence the campaign requires: runner STATUS lines and log paths, case set before/after (`test-targeted cases`, `diff-cases`), a break test per new helper (restore with `git checkout -- <file>`, quote the failing line), Astra rounds, `golangci-lint run --allow-parallel-runners ./internal/testutil/...`, an implementation-log entry, "Full suite: not run" line.
+- Git: one plain command per Bash call; commit and PR messages through `-F`/`--body-file` files in the scratchpad. Do not write reusable helper scripts yourself (toolsmith rule); a one-line inline command is fine.
+- Line endings: files written by the tools are LF in a CRLF checkout; `git diff --ignore-cr-at-eol --stat` shows real changes.
+
+## Seams
+
+- Unit 3 depends on unit 1's `newFixtureClient`; it is on `dev` (#353). The plan's Phase 1 converts the fetchers to error-returning functions that `defer srv.Close()`; they must keep calling `newFixtureClient`.
+- Other sessions (`alert-notify`, `api`, `store-data`) were told to make their `SeedCorpus` and NVD `GoldenPatch` callers parallel after #353; they will adopt `NewCorpusDB` only after unit 3 merges. Unit 3 must not change callers outside `internal/testutil`.
+- The orchestrator's and the inventory's fix-unit numbers differ; this doc names units by what they do.
+
+## Adversarial review of this handoff
+
+- **Round 1, naive fresh agent (2 findings applied):** added the orchestrator session id and where the binding rules live; named units by content instead of numbers.
+- **Round 2, recency bias (1):** added the owed SMTP-sink answer, which was asked mid-session and never sent.
+- **Round 3, seams (1):** recorded that Astra turn 6 was launched from this session's background shell, so a successor must read the reply file rather than wait for a notice.
+- **Round 4, operational guardrails (1):** recorded the codex-collab group rule replacing the `mkdir` slots.
+- **Round 5, loss-averse (1):** recorded the `--db no` deviation and that no instrumentation is left in the tree.
+- **Round 6, cross-session coordination (session-specific: five sessions sharing Docker, Codex slots and one orchestrator) (1):** recorded that callers in other areas are owned by other sessions and that unit 3 must not touch them.
+- **Final full pass:** no further findings.
+
+## Continuation prompt
+
+```
+# CVErt-Ops test audit (infra): corpus template unit
+
+0. Ground yourself before doing anything else. The state described below was
+   observed at 2026-12-14 08:14Z, except where an entry below says otherwise.
+   The world may have moved since — finding that it did is the normal case,
+   not an anomaly.
+
+   Answer these before acting on anything below, using whatever commands your
+   environment provides. An error or an empty result is information, not a
+   malfunction: a missing remote branch usually means it merged and was deleted.
+   - Per repository listed: what is checked out, is the working tree clean,
+     what is the tip, is the handed-off commit on a remote, do the named
+     branches and worktrees still exist?
+   - Per PR listed: open, merged, or closed-unmerged; merged as what commit;
+     what do its checks say?
+   - Per other live thing listed: still as described?
+
+   Two things those answers do NOT settle, both failing toward redoing shipped
+   work:
+   - A squash or rebase merge rewrites the commit, so the handed-off tip is not
+     an ancestor of the target branch even when the work shipped. Absence from
+     the target branch is not absence of the work.
+   - A PR's state is authoritative only for whether THAT PR merged. Work whose
+     commits were cherry-picked, applied by hand, or superseded lands while its
+     PR reads closed-unmerged. When PR state and the target branch's contents
+     disagree, the contents win — confirm a change is really absent before
+     re-creating anything.
+
+   Then reconcile: where this document and live state disagree about anything
+   volatile, live state is right and this document is stale. Everything else
+   here — decisions, rationale, seams, deferral conditions — still stands.
+   State having moved usually means work described as pending has already
+   landed; that is not a reason to redo it. If it moved in a way this document
+   does not account for — unfamiliar commits, a force-push, someone else's work
+   in flight — stop and ask rather than improvising a reconciliation.
+
+   What to check, and what it looked like when observed:
+   repo   C:\Users\Sam\Code\CVErt-Ops\.claude\worktrees\test-audit-infra-e3d524 (clone https://github.com/scarson/CVErt-Ops)  branch claude/test-audit-corpus-template  base origin/dev 49caa068  — two docs commits (plan, handoff), pushed
+   PR     339, 346, 353 in scarson/CVErt-Ops  — all merged to dev (353 at 08:13:50Z)
+   PR     none open by this session for unit 3  — none existed
+   job    Astra review, codex-collab session cvert-testaudit-infra turn 6  — running since 08:13:22Z; reply file C:/Users/Sam/.local/state/codex-collab/cvert-testaudit-infra/turn-006.reply.md
+   tree   internal/testutil  — no temporary instrumentation present
+
+1. Read docs/handoffs/2026-12-14-test-audit-infra-handoff.md in the worktree,
+   then the campaign rules (CAMPAIGN.md, path in the handoff) and
+   dev/plans/2026-12-14-corpus-template-plan.md.
+2. If turn 6 ended (codex-collab status --name cvert-testaudit-infra), read its
+   reply, apply valid findings to the plan, flip the plan's Plan review line,
+   and commit. If it is still running, wait; if it died, relaunch the same
+   brief (C:\Users\Sam\.local\state\cvert-test-audit\2026-12-14\codex\infra-turn-006.md).
+3. Execute the plan on claude/test-audit-corpus-template (TDD, runner only),
+   open the PR to dev, get Astra's review (max 3 rounds), and send the
+   orchestrator (session id local_90f959ae-a6bb-4054-ad4f-7a34a90d6e52) one
+   line when it is ready. Also send it the owed SMTP-sink answer from the
+   handoff's "Owed to the orchestrator" section.
+4. Then the next units in the handoff's "Ready to dispatch" list, one PR at a
+   time, each from current origin/dev, as the orchestrator assigns.
+```

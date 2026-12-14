@@ -428,6 +428,8 @@ Sam can type into any child session, and the orchestrator does not see those mes
 - Lower the bound, for example to 9 s. Rejected: it loosens an assertion, which the brief forbids, and the number would be arbitrary.
 - Measure the wait on the timer's own clock. Chosen: the test reads `SELECT clock_timestamp()` from the database before the requests and after each answer and requires that difference to be at least 10 s. The readings bracket the request, so the difference can only be longer than the statement's wait. The bound stays at 10 s and now compares one clock with itself.
 
+**Outcome.** PR #500, merged at 22:31 UTC on 2026-12-14 as `b8f5c952`. Astra's review found no request, transaction or connection-pool ordering that makes the database-clock difference shorter than the statement timeout; the one exception is the database server's own clock stepping backwards, which the test comment states and for which no tolerance was added. `internal/api` passed whole-package on `dev` at 22:32 UTC.
+
 **Assigned** to the `api` session at 22:16 UTC, with a break (a shortened statement timeout must turn the test red) and an Astra review that is asked whether any ordering lets the database-clock difference fall short of the statement's wait. If reading the database clock does not work in that test, the session stops and reports options.
 
 ### D7. Up to four campaign Codex turns at once, when the owning session waits idle (2026-12-14, withdrawn the same hour)

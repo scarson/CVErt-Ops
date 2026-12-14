@@ -102,14 +102,14 @@ notes and commit messages.
      in the Deviations / Discoveries subsections below it — never above the table. -->
 
 **Plan review:** ✅ COMPLETED 2026-12-14 — 1 round, independent (Astra, `gpt-6.3-astra`, cross-model, turn 6), verdict "revise before execution"; every finding applied as Astra proposed it, and the PR review checks the plan as executed.
-**Overall:** Phases 1-3 done; Phase 4 done except the PR review: all five break tests, branch merged with `origin/dev`, setup of two resend tests strengthened (`6d70a198`), lint clean; PR #366 open; Astra PR review (turn 7) done, its corrections applied, waiting for the orchestrator.
+**Overall:** 4/4 phases shipped. PR #366 (https://github.com/scarson/CVErt-Ops/pull/366) merged at `3c6cfc3d` on 2026-12-14 after CI passed on head `a99c7ef6`. API-U4b to U4f await the orchestrator's decision.
 
 | Phase | Status | Ship SHA(s) | Notes |
 |---|---|---|---|
 | 1 — Base timing | ✅ Done | — (runs only) | `api-u4a-base-1`, `api-u4a-base-2` at `9c8596bc` |
 | 2 — Server builder and request helper (commit 1) | ✅ Committed | `a80f195a` | branch `claude/test-audit-api-u4a`; case sets SAME |
 | 3 — Caller helper (commit 2) | ✅ Committed | `7690b4d6` | case sets SAME |
-| 4 — Paired timing, break tests, case set, PR | 🚧 PR open | `6d70a198` | 5/5 breaks; case sets SAME on the merged base; PR number in the banner below |
+| 4 — Paired timing, break tests, case set, PR | ✅ Shipped | `6d70a198`, `8a0c16c2` | PR #366 merged at `3c6cfc3d`; 6/6 breaks; case sets SAME on the merged base |
 
 ### Deviations
 - Plan review: independent cross-model rounds by the session's Astra collaborator, not `plan-review-cycle`: the campaign rules forbid starting Claude subagents (`CAMPAIGN.md` section 11), and the orchestrator assigned plan review to Astra.
@@ -220,7 +220,7 @@ Do NOT: change any assertion; touch another test file; change `newRegisterServer
 
 ## Phase 4 — Paired timing, break tests, case set, PR
 
-**Execution Status:** 🚧 IN PROGRESS — claimed 2026-12-14T08:05Z (branch `claude/test-audit-api-u4a`; Steps 1-3 done, Step 4: lint clean, PR #366 open, Astra PR review done and its corrections applied; waiting for the orchestrator)
+**Execution Status:** ✅ SHIPPED at `8a0c16c2` on 2026-12-14 (PR #366 merged at `3c6cfc3d`)
 
 - [ ] **Step 1 (paired timing).** The incremental saving of commit 2 is measured against commit 1 in adjacent pairs, because two base runs differed by 50 %. Create two short-path worktrees at commit 1 and commit 2 (`git worktree add C:/w/u4a-c1 <sha1>`, `git worktree add C:/w/u4a-c2 <sha2>`; copy `web/dist` into each), and run the 51 names alternately in the order c1, c2, c2, c1, c1, c2 (labels `api-u4a-pair-<n>-<state>`), recording `test-targeted slots` and the host CPU load before each run. Remove both worktrees afterwards (`git worktree remove`). These six runs measure two different code states in a fixed alternation; they are not reruns of unchanged code. If the orchestrator disallows them, report the single c1 and c2 samples and say the result is inconclusive under this noise.
 - [ ] **Step 2 (figures).** Per run: package elapsed (primary), runner `WALL`, the parallel interval (first top-level `cont` to the last top-level terminal event), the sum and median of the 51 top-level elapsed values (`test-targeted timings --log <log> --top 51`). Per state: the median of each figure over its three runs. Saving = `(C1 − C2) / C1` on package elapsed, with the range over the three pairs. Show the 48 converted tests apart from the three unchanged controls (`TestCreateOrg_Success`, `TestCreateOrg_Unauthenticated`, `TestGetInvitation_NotFound`) and from the serial email test. If the pairs disagree in sign or the range spans zero, the result is "inconclusive", stated plainly.

@@ -148,12 +148,14 @@ type UnsupportedValue struct {
 
 func (u UnsupportedValue) String() string { return fmt.Sprintf("%s=%q", u.Path, u.Value) }
 
-// validator checks a decoded success body beyond what decoding checks, and
+// decodedCheck checks a decoded success body beyond what decoding checks, and
 // lists the enum values it does not know.
-type validator[T any] func(raw []byte, v *T) ([]UnsupportedValue, error)
+type decodedCheck[T any] func(v *T) ([]UnsupportedValue, error)
 
 // run sends one operation's request under exec and decodes a success into T.
-func run[T any](c *Client, exec *Execution, op Operation, call callFunc, validate validator[T]) (*Result[T], error) {
+// When rules is not nil the body's shape is checked first, in one streaming
+// pass, before anything is decoded; check then runs on the decoded value.
+func run[T any](c *Client, exec *Execution, op Operation, call callFunc, rules map[string]objectRule, check decodedCheck[T]) (*Result[T], error) {
 	resp, meta, err := c.do(exec, op, call)
 	if err != nil {
 		return nil, err
@@ -162,13 +164,22 @@ func run[T any](c *Client, exec *Execution, op Operation, call callFunc, validat
 	if _, empty := any(res.Value).(NoContent); empty {
 		return res, nil
 	}
-	if err := json.Unmarshal(resp.body, &res.Value); err != nil {
-		return nil, &DecodeError{Operation: op, Status: resp.status, RequestID: resp.requestID, Err: c.red().err(err), raw: resp.body}
+	invalid := func(err error) error {
+		return &DecodeError{Operation: op, Status: resp.status, RequestID: resp.requestID, Err: c.red().err(err), raw: resp.body}
 	}
-	if validate != nil {
-		unsupported, err := validate(resp.body, &res.Value)
+	if rules != nil {
+		shape := shapeCheck{rules: rules}
+		if err := shape.walk(resp.body); err != nil {
+			return nil, invalid(err)
+		}
+	}
+	if err := json.Unmarshal(resp.body, &res.Value); err != nil {
+		return nil, invalid(err)
+	}
+	if check != nil {
+		unsupported, err := check(&res.Value)
 		if err != nil {
-			return nil, &DecodeError{Operation: op, Status: resp.status, RequestID: resp.requestID, Err: c.red().err(err), raw: resp.body}
+			return nil, invalid(err)
 		}
 		res.Unsupported = unsupported
 	}

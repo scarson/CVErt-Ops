@@ -452,3 +452,21 @@ func TestConcurrentCallsGetTheirOwnResponses(t *testing.T) {
 		t.Error(err)
 	}
 }
+
+func TestWhoamiAmbiguousMemberNamesRefused(t *testing.T) {
+	trimmed := strings.TrimSuffix(strings.TrimSpace(whoamiBody), "}")
+	cases := map[string]string{
+		"api_key then null in another case": trimmed + `,"API_KEY":null}`,
+		"org then null in another case":     trimmed + `,"Org":null}`,
+		"scope in two cases":                strings.Replace(whoamiBody, `"scope": "full"`, `"scope": "full", "Scope": "watch"`, 1),
+		"api_key only in another case":      strings.Replace(whoamiBody, `"api_key":`, `"Api_Key":`, 1),
+	}
+	for name, body := range cases {
+		c, _ := recordingClient(t, 200, body)
+		_, err := c.Whoami(exec(t))
+		var de *apiclient.DecodeError
+		if !errors.As(err, &de) {
+			t.Errorf("%s: err = %v, want a DecodeError", name, err)
+		}
+	}
+}

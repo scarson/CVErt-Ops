@@ -851,3 +851,56 @@ func TestCheckNoAnsweredBatchLeavesExploitAndThresholdAbsent(t *testing.T) {
 		t.Fatalf("JSON has the absent fields: %s", raw)
 	}
 }
+
+// rawCheckServer answers every check request with body(req).
+func rawCheckServer(body func(req gen.CheckRequest) string) *checkServer {
+	return &checkServer{respond: func(_ int, req gen.CheckRequest, r *http.Request) (*http.Response, error) {
+		return jsonResponse(r, 200, body(req)), nil
+	}}
+}
+
+// withResults replaces the results array of a valid answer to req.
+func withResults(req gen.CheckRequest, results string) string {
+	var body map[string]json.RawMessage
+	_ = json.Unmarshal([]byte(okBody(req, batchOpts{})), &body)
+	body["results"] = json.RawMessage(results)
+	raw, _ := json.Marshal(body)
+	return string(raw)
+}
+
+const resultFields = `"id":null,"status":"no_advisory_found","reason":null,"priority":null,"component":null,"data_complete":true,` +
+	`"counts":{"affected":0,"cannot_evaluate":0,"not_affected":0,"retracted":0,"cannot_evaluate_by_reason":{}},` +
+	`"advisories":[],"advisories_truncated":false,"warnings":[],"error":null`
+
+func TestCheckAmbiguousMemberNamesRefused(t *testing.T) {
+	cases := map[string]func(req gen.CheckRequest) string{
+		"index in two cases": func(req gen.CheckRequest) string {
+			return withResults(req, `[{"index":0,"INDEX":1,`+resultFields+`},{"index":1,"INDEX":0,`+resultFields+`}]`)
+		},
+		"index only in another case": func(req gen.CheckRequest) string {
+			return withResults(req, `[{"Index":0,`+resultFields+`},{"Index":1,`+resultFields+`}]`)
+		},
+		"repeated index": func(req gen.CheckRequest) string {
+			return withResults(req, `[{"index":0,"index":1,`+resultFields+`},{"index":1,`+resultFields+`}]`)
+		},
+		"results in two cases": func(req gen.CheckRequest) string {
+			body := withResults(req, `[{"index":0,`+resultFields+`},{"index":1,`+resultFields+`}]`)
+			return strings.TrimSuffix(body, "}") + `,"Results":[{"index":1,` + resultFields + `},{"index":0,` + resultFields + `}]}`
+		},
+		"data_complete in two cases": func(req gen.CheckRequest) string {
+			return withResults(req, `[{"index":0,`+resultFields+`,"Data_Complete":false},{"index":1,`+resultFields+`}]`)
+		},
+	}
+	for name, body := range cases {
+		s := rawCheckServer(body)
+		run, err := runCheck(t, s, apiclient.CLIPolicy(time.Minute), gen.CheckRequest{Items: purlItems(2)})
+		var de *apiclient.DecodeError
+		if !errors.As(err, &de) {
+			t.Errorf("%s: err = %v, want a DecodeError", name, err)
+			continue
+		}
+		if run == nil || len(run.Results) != 0 || len(run.Unanswered) != 2 {
+			t.Errorf("%s: run = %+v, want no answer kept and both items unanswered", name, run)
+		}
+	}
+}

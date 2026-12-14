@@ -38,14 +38,14 @@ type Rule struct {
 func (c *Client) Whoami(exec *Execution) (*Result[gen.CallerIdentity], error) {
 	return run(c, exec, OpWhoami, func(ctx context.Context, gc *gen.Client, ed ...gen.RequestEditorFn) (*http.Response, error) {
 		return gc.Whoami(ctx, ed...)
-	}, validateWhoami)
+	}, whoamiRules, checkWhoami)
 }
 
 // ListCVEs searches CVEs.
 func (c *Client) ListCVEs(exec *Execution, params *gen.ListCvesParams) (*Result[gen.ListCVEsBody], error) {
 	return run[gen.ListCVEsBody](c, exec, OpListCVEs, func(ctx context.Context, gc *gen.Client, ed ...gen.RequestEditorFn) (*http.Response, error) {
 		return gc.ListCves(ctx, params, ed...)
-	}, nil)
+	}, nil, nil)
 }
 
 // GetCVE returns one stored record by its ID, which may be an advisory ID
@@ -53,35 +53,35 @@ func (c *Client) ListCVEs(exec *Execution, params *gen.ListCvesParams) (*Result[
 func (c *Client) GetCVE(exec *Execution, id string) (*Result[gen.CVEDetail], error) {
 	return run[gen.CVEDetail](c, exec, OpGetCVE, func(ctx context.Context, gc *gen.Client, ed ...gen.RequestEditorFn) (*http.Response, error) {
 		return gc.GetCve(ctx, id, ed...)
-	}, nil)
+	}, nil, nil)
 }
 
 // GetCVESources returns a CVE's per-source payloads.
 func (c *Client) GetCVESources(exec *Execution, id string) (*Result[gen.GetCVESourcesBody], error) {
 	return run[gen.GetCVESourcesBody](c, exec, OpGetCVESources, func(ctx context.Context, gc *gen.Client, ed ...gen.RequestEditorFn) (*http.Response, error) {
 		return gc.GetCveSources(ctx, id, ed...)
-	}, nil)
+	}, nil, nil)
 }
 
 // GetCVEFixStatus returns a CVE's fix status per distribution release.
 func (c *Client) GetCVEFixStatus(exec *Execution, id string) (*Result[gen.CVEFixStatus], error) {
 	return run[gen.CVEFixStatus](c, exec, OpGetCVEFixStatus, func(ctx context.Context, gc *gen.Client, ed ...gen.RequestEditorFn) (*http.Response, error) {
 		return gc.GetCveFixStatus(ctx, id, ed...)
-	}, nil)
+	}, nil, nil)
 }
 
 // ListAlertEvents lists an org's alert events.
 func (c *Client) ListAlertEvents(exec *Execution, orgID openapi_types.UUID, params *gen.ListAlertEventsParams) (*Result[gen.SpecListAlertEventsOutputBody], error) {
 	return run[gen.SpecListAlertEventsOutputBody](c, exec, OpListAlertEvents, func(ctx context.Context, gc *gen.Client, ed ...gen.RequestEditorFn) (*http.Response, error) {
 		return gc.ListAlertEvents(ctx, orgID, params, ed...)
-	}, nil)
+	}, nil, nil)
 }
 
 // ListAlertRules lists an org's alert rules.
 func (c *Client) ListAlertRules(exec *Execution, orgID openapi_types.UUID, params *gen.ListAlertRulesParams) (*Result[gen.SpecListAlertRulesOutputBody], error) {
 	return run[gen.SpecListAlertRulesOutputBody](c, exec, OpListAlertRules, func(ctx context.Context, gc *gen.Client, ed ...gen.RequestEditorFn) (*http.Response, error) {
 		return gc.ListAlertRules(ctx, orgID, params, ed...)
-	}, nil)
+	}, nil, nil)
 }
 
 // ValidateAlertRule validates a rule's DSL without storing it.
@@ -92,7 +92,7 @@ func (c *Client) ValidateAlertRule(exec *Execution, orgID openapi_types.UUID, ru
 	}
 	return run[gen.ValidateRuleResponse](c, exec, OpValidateAlertRule, func(ctx context.Context, gc *gen.Client, ed ...gen.RequestEditorFn) (*http.Response, error) {
 		return gc.ValidateAlertRuleWithBody(ctx, orgID, jsonContentType, bytes.NewReader(body), ed...)
-	}, nil)
+	}, nil, nil)
 }
 
 // DryRunUnsavedAlertRule evaluates a rule that is not saved. lookbackDays,
@@ -104,7 +104,7 @@ func (c *Client) DryRunUnsavedAlertRule(exec *Execution, orgID openapi_types.UUI
 	}
 	return run[gen.DryRunResponse](c, exec, OpDryRunUnsavedAlertRule, func(ctx context.Context, gc *gen.Client, ed ...gen.RequestEditorFn) (*http.Response, error) {
 		return gc.DryRunUnsavedAlertRuleWithBody(ctx, orgID, jsonContentType, bytes.NewReader(body), ed...)
-	}, nil)
+	}, nil, nil)
 }
 
 // DryRunAlertRule evaluates a saved rule. With a nil lookbackDays no body is
@@ -125,28 +125,28 @@ func (c *Client) DryRunAlertRule(exec *Execution, orgID, ruleID openapi_types.UU
 			r = bytes.NewReader(body)
 		}
 		return gc.DryRunAlertRuleWithBody(ctx, orgID, ruleID, jsonContentType, r, ed...)
-	}, nil)
+	}, nil, nil)
 }
 
 // ListWatchlists lists an org's watchlists.
 func (c *Client) ListWatchlists(exec *Execution, orgID openapi_types.UUID, params *gen.ListWatchlistsParams) (*Result[gen.SpecListWatchlistsOutputBody], error) {
 	return run[gen.SpecListWatchlistsOutputBody](c, exec, OpListWatchlists, func(ctx context.Context, gc *gen.Client, ed ...gen.RequestEditorFn) (*http.Response, error) {
 		return gc.ListWatchlists(ctx, orgID, params, ed...)
-	}, nil)
+	}, nil, nil)
 }
 
 // GetWatchlist returns one watchlist.
 func (c *Client) GetWatchlist(exec *Execution, orgID, watchlistID openapi_types.UUID) (*Result[gen.WatchlistEntry], error) {
 	return run[gen.WatchlistEntry](c, exec, OpGetWatchlist, func(ctx context.Context, gc *gen.Client, ed ...gen.RequestEditorFn) (*http.Response, error) {
 		return gc.GetWatchlist(ctx, orgID, watchlistID, ed...)
-	}, nil)
+	}, nil, nil)
 }
 
 // ListWatchlistItems lists a watchlist's items.
 func (c *Client) ListWatchlistItems(exec *Execution, orgID, watchlistID openapi_types.UUID, params *gen.ListWatchlistItemsParams) (*Result[gen.SpecListWatchlistItemsOutputBody], error) {
 	return run[gen.SpecListWatchlistItemsOutputBody](c, exec, OpListWatchlistItems, func(ctx context.Context, gc *gen.Client, ed ...gen.RequestEditorFn) (*http.Response, error) {
 		return gc.ListWatchlistItems(ctx, orgID, watchlistID, params, ed...)
-	}, nil)
+	}, nil, nil)
 }
 
 // CreateWatchlistItem adds one item. It is never resent after a connection
@@ -158,7 +158,7 @@ func (c *Client) CreateWatchlistItem(exec *Execution, orgID, watchlistID openapi
 	}
 	return run[gen.WatchlistItemEntry](c, exec, OpCreateWatchlistItem, func(ctx context.Context, gc *gen.Client, ed ...gen.RequestEditorFn) (*http.Response, error) {
 		return gc.CreateWatchlistItemWithBody(ctx, orgID, watchlistID, jsonContentType, bytes.NewReader(body), ed...)
-	}, nil)
+	}, nil, nil)
 }
 
 // ReplaceWatchlistItems replaces a watchlist's whole item list. A nil items
@@ -176,7 +176,7 @@ func (c *Client) ReplaceWatchlistItems(exec *Execution, orgID, watchlistID opena
 	}
 	return run[gen.WatchlistItemsReplaced](c, exec, OpReplaceWatchlistItems, func(ctx context.Context, gc *gen.Client, ed ...gen.RequestEditorFn) (*http.Response, error) {
 		return gc.ReplaceWatchlistItemsWithBody(ctx, orgID, watchlistID, jsonContentType, bytes.NewReader(body), ed...)
-	}, nil)
+	}, nil, nil)
 }
 
 // ReplaceWatchlistCVEItems replaces only a watchlist's CVE items. A nil
@@ -193,7 +193,7 @@ func (c *Client) ReplaceWatchlistCVEItems(exec *Execution, orgID, watchlistID op
 	}
 	return run[gen.WatchlistItemsReplaced](c, exec, OpReplaceWatchlistCVEItems, func(ctx context.Context, gc *gen.Client, ed ...gen.RequestEditorFn) (*http.Response, error) {
 		return gc.ReplaceWatchlistCveItemsWithBody(ctx, orgID, watchlistID, jsonContentType, bytes.NewReader(body), ed...)
-	}, nil)
+	}, nil, nil)
 }
 
 // DeleteWatchlistItem removes one item. It is never resent after a connection
@@ -201,7 +201,7 @@ func (c *Client) ReplaceWatchlistCVEItems(exec *Execution, orgID, watchlistID op
 func (c *Client) DeleteWatchlistItem(exec *Execution, orgID, watchlistID, itemID openapi_types.UUID) (*Result[NoContent], error) {
 	return run[NoContent](c, exec, OpDeleteWatchlistItem, func(ctx context.Context, gc *gen.Client, ed ...gen.RequestEditorFn) (*http.Response, error) {
 		return gc.DeleteWatchlistItem(ctx, orgID, watchlistID, itemID, ed...)
-	}, nil)
+	}, nil, nil)
 }
 
 // encodeRule builds a rule request's outer object, carrying the conditions as
@@ -241,24 +241,22 @@ func encodeRule(op Operation, rule Rule, lookbackDays *int64) ([]byte, error) {
 	return b.Bytes(), nil
 }
 
-// validateWhoami requires, for an API key, the fields a zero value would
-// misreport: the principal, user and server; the key's role and scope; the
-// org's ID, role, suspension and rate limit. Unknown enum values are listed.
-func validateWhoami(raw []byte, v *gen.CallerIdentity) ([]UnsupportedValue, error) {
-	root, err := members(raw, "")
-	if err != nil {
-		return nil, err
-	}
-	if err := require(root, "", "principal", "user_id", "server"); err != nil {
-		return nil, err
-	}
-	server, err := members(root["server"], "server")
-	if err != nil {
-		return nil, err
-	}
-	if err := require(server, "server", "version"); err != nil {
-		return nil, err
-	}
+// whoamiRules are the members a whoami answer must have: the identity and
+// server, and for an API key the key's role and scope and the org's ID, role,
+// suspension and rate limit.
+var whoamiRules = map[string]objectRule{
+	"":                  {schema: "CallerIdentity", required: []string{"principal", "user_id", "server"}, optional: []string{"$schema", "api_key", "org", "orgs"}},
+	"server":            {schema: "CallerServer", required: []string{"version"}},
+	"api_key":           {schema: "CallerAPIKey", required: []string{"id", "name", "role", "scope", "expires_at"}, nullable: []string{"expires_at"}},
+	"org":               {schema: "CallerOrg", required: []string{"id", "name", "role", "tier", "suspended", "rate_limit"}},
+	"org.rate_limit":    {schema: "CallerRateLimit", required: []string{"scope", "requests_per_minute", "burst"}},
+	"orgs[]":            {schema: "CallerOrg", required: []string{"id", "name", "role", "tier", "suspended", "rate_limit"}},
+	"orgs[].rate_limit": {schema: "CallerRateLimit", required: []string{"scope", "requests_per_minute", "burst"}},
+}
+
+// checkWhoami requires, on the decoded value, the key and the org of an API
+// key principal, and lists unknown enum values.
+func checkWhoami(v *gen.CallerIdentity) ([]UnsupportedValue, error) {
 	var unsupported []UnsupportedValue
 	note := func(path string, value string, valid bool) {
 		if !valid {
@@ -269,70 +267,12 @@ func validateWhoami(raw []byte, v *gen.CallerIdentity) ([]UnsupportedValue, erro
 	if v.Principal != gen.CallerIdentityPrincipalApiKey {
 		return unsupported, nil
 	}
-	if err := require(root, "", "api_key", "org"); err != nil {
-		return nil, err
-	}
-	key, err := members(root["api_key"], "api_key")
-	if err != nil {
-		return nil, err
-	}
-	if err := require(key, "api_key", "id", "role", "scope"); err != nil {
-		return nil, err
-	}
-	org, err := members(root["org"], "org")
-	if err != nil {
-		return nil, err
-	}
-	if err := require(org, "org", "id", "role", "suspended", "rate_limit"); err != nil {
-		return nil, err
-	}
-	rate, err := members(org["rate_limit"], "org.rate_limit")
-	if err != nil {
-		return nil, err
-	}
-	if err := require(rate, "org.rate_limit", "requests_per_minute", "burst"); err != nil {
-		return nil, err
+	if v.ApiKey == nil || v.Org == nil {
+		return nil, errors.New("api_key and org are required when principal is api_key")
 	}
 	note("api_key.role", string(v.ApiKey.Role), v.ApiKey.Role.Valid())
 	note("api_key.scope", string(v.ApiKey.Scope), v.ApiKey.Scope.Valid())
 	note("org.role", string(v.Org.Role), v.Org.Role.Valid())
-	if _, ok := rate["scope"]; ok {
-		note("org.rate_limit.scope", string(v.Org.RateLimit.Scope), v.Org.RateLimit.Scope.Valid())
-	}
+	note("org.rate_limit.scope", string(v.Org.RateLimit.Scope), v.Org.RateLimit.Scope.Valid())
 	return unsupported, nil
-}
-
-// members decodes a JSON object into its raw members. path names the object
-// in an error.
-func members(raw json.RawMessage, path string) (map[string]json.RawMessage, error) {
-	var m map[string]json.RawMessage
-	if err := json.Unmarshal(raw, &m); err != nil || m == nil {
-		return nil, errors.New(pathText(path) + " is not a JSON object")
-	}
-	return m, nil
-}
-
-// require fails when any named member is absent or null.
-func require(m map[string]json.RawMessage, path string, names ...string) error {
-	for _, name := range names {
-		v, ok := m[name]
-		if !ok || string(bytes.TrimSpace(v)) == "null" {
-			return errors.New(joinPath(path, name) + " is missing or null")
-		}
-	}
-	return nil
-}
-
-func joinPath(path, name string) string {
-	if path == "" {
-		return name
-	}
-	return path + "." + name
-}
-
-func pathText(path string) string {
-	if path == "" {
-		return "the body"
-	}
-	return path
 }

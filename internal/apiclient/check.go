@@ -6,7 +6,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"net/http"
 	"slices"
@@ -267,12 +266,28 @@ func (r *checkRunner) accept(idx []int, resp *response) error {
 	invalid := func(err error) error {
 		return &DecodeError{Operation: OpCheckComponents, Status: resp.status, RequestID: resp.requestID, Err: r.c.red().err(err), raw: resp.body}
 	}
+	shape := shapeCheck{rules: checkRules, itemArray: "results", maxItems: len(idx)}
+	if err := shape.walk(resp.body); err != nil {
+		return invalid(err)
+	}
+	if shape.items != len(idx) {
+		return invalid(fmt.Errorf("results has %d entries for %d items", shape.items, len(idx)))
+	}
 	var batch gen.CheckResults
 	if err := json.Unmarshal(resp.body, &batch); err != nil {
 		return invalid(err)
 	}
-	if err := validateCheck(resp.body, len(idx)); err != nil {
-		return invalid(err)
+	// The indexes are checked on the decoded values, the ones used below, and
+	// the whole batch is checked before any item's state changes.
+	seen := make([]bool, len(idx))
+	for pos, res := range batch.Results {
+		if res.Index < 0 || res.Index >= int64(len(idx)) {
+			return invalid(fmt.Errorf("results[%d].index %d is not an item index", pos, res.Index))
+		}
+		if seen[res.Index] {
+			return invalid(fmt.Errorf("results[%d].index %d is repeated", pos, res.Index))
+		}
+		seen[res.Index] = true
 	}
 	if r.merge.threshold != nil && *r.merge.threshold != batch.PriorityEpssThreshold {
 		return invalid(fmt.Errorf("priority_epss_threshold %v differs from %v in an earlier batch", batch.PriorityEpssThreshold, *r.merge.threshold))
@@ -309,66 +324,16 @@ func (r *checkRunner) finish(stop error) *CheckRun {
 	return &run
 }
 
-// validateCheck requires the fields a zero value would misreport: the
-// completeness flags, exploit_data and its stale flag, the threshold, each
-// feed's name and complete, and a result per item with index, status and
-// data_complete, whose indexes are 0 to n-1, each once.
-func validateCheck(raw []byte, n int) error {
-	root, err := members(raw, "")
-	if err != nil {
-		return err
-	}
-	if err := require(root, "", "data_complete", "feeds", "exploit_data", "priority_epss_threshold", "results"); err != nil {
-		return err
-	}
-	exploit, err := members(root["exploit_data"], "exploit_data")
-	if err != nil {
-		return err
-	}
-	if err := require(exploit, "exploit_data", "stale"); err != nil {
-		return err
-	}
-	var feeds []json.RawMessage
-	if err := json.Unmarshal(root["feeds"], &feeds); err != nil {
-		return errors.New("feeds is not an array")
-	}
-	for i, f := range feeds {
-		path := fmt.Sprintf("feeds[%d]", i)
-		m, err := members(f, path)
-		if err != nil {
-			return err
-		}
-		if err := require(m, path, "name", "complete"); err != nil {
-			return err
-		}
-	}
-	var results []json.RawMessage
-	if err := json.Unmarshal(root["results"], &results); err != nil {
-		return errors.New("results is not an array")
-	}
-	if len(results) != n {
-		return fmt.Errorf("results has %d entries for %d items", len(results), n)
-	}
-	seen := make([]bool, n)
-	for i, res := range results {
-		path := fmt.Sprintf("results[%d]", i)
-		m, err := members(res, path)
-		if err != nil {
-			return err
-		}
-		if err := require(m, path, "index", "status", "data_complete"); err != nil {
-			return err
-		}
-		var index int
-		if err := json.Unmarshal(m["index"], &index); err != nil || index < 0 || index >= n {
-			return fmt.Errorf("%s.index is not an item index", path)
-		}
-		if seen[index] {
-			return fmt.Errorf("%s.index %d is repeated", path, index)
-		}
-		seen[index] = true
-	}
-	return nil
+// checkRules are the members a check answer must have: the fields whose zero
+// value would misreport completeness, the index of each result, and its status.
+var checkRules = map[string]objectRule{
+	"": {schema: "CheckResults", required: []string{"data_complete", "feeds", "priority_epss_threshold", "exploit_data", "results"},
+		optional: []string{"$schema"}},
+	"exploit_data": {schema: "CheckExploitData", required: []string{"stale"},
+		optional: []string{"kev_last_success_at", "epss_last_success_at", "epss_score_date"}},
+	"feeds[]": {schema: "CheckFeedStatus", required: []string{"name", "complete"}, optional: []string{"last_success_at"}},
+	"results[]": {schema: "CheckItemResult", required: []string{"index", "status", "data_complete"},
+		optional: []string{"id", "reason", "priority", "component", "counts", "advisories", "advisories_truncated", "warnings", "error"}},
 }
 
 // checkUnsupported lists the unknown enum values of one result.

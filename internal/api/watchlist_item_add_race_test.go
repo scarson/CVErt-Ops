@@ -5,6 +5,7 @@ package api
 import (
 	"context"
 	"net/http"
+	"strings"
 	"testing"
 	"time"
 
@@ -35,13 +36,33 @@ func TestCreateWatchlistItem_WatchlistDeletedDuringAdd(t *testing.T) {
 		t.Fatalf("soft-delete the watchlist: %v", err)
 	}
 
-	status := make(chan int, 1)
+	// The worker only sends the request and reports what came back: every assertion,
+	// and every fatal call, stays in the test goroutine.
+	type addResult struct {
+		status int
+		err    error
+	}
+	result := make(chan addResult, 1)
 	finished := make(chan struct{})
 	go func() {
 		defer close(finished)
-		resp := doCreateWatchlistItem(t, ctx, ts, token, orgID, wlID, `{"item_type":"cve","cve_id":"CVE-2024-3094"}`)
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost,
+			ts.URL+"/api/v1/orgs/"+orgID+"/watchlists/"+wlID+"/items",
+			strings.NewReader(`{"item_type":"cve","cve_id":"CVE-2024-3094"}`))
+		if err != nil {
+			result <- addResult{err: err}
+			return
+		}
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Cookie", "access_token="+token)
+		req.Header.Set("X-Requested-By", "CVErt-Ops")
+		resp, err := ts.Client().Do(req) //nolint:gosec // G704 false positive: ts.URL is httptest.Server
+		if err != nil {
+			result <- addResult{err: err}
+			return
+		}
 		_ = resp.Body.Close() //nolint:errcheck,gosec // G104
-		status <- resp.StatusCode
+		result <- addResult{status: resp.StatusCode}
 	}()
 	db.WaitForLockWait(t, ctx, "LockWatchlist", finished)
 	if err := deleting.Commit(); err != nil {
@@ -49,12 +70,15 @@ func TestCreateWatchlistItem_WatchlistDeletedDuringAdd(t *testing.T) {
 	}
 
 	select {
-	case <-finished:
+	case got := <-result:
+		if got.err != nil {
+			t.Fatalf("add request: %v", got.err)
+		}
+		if got.status != http.StatusNotFound {
+			t.Errorf("add: got %d, want 404", got.status)
+		}
 	case <-ctx.Done():
 		t.Fatal("the add did not return after the soft-delete committed")
-	}
-	if got := <-status; got != http.StatusNotFound {
-		t.Errorf("add: got %d, want 404", got)
 	}
 
 	var stored int

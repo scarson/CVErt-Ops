@@ -26,10 +26,10 @@
 
 | Task | Subject | Status |
 |---|---|---|
-| 1 | Migrations: `browser_sessions`, `dbsc_challenges`, `refresh_tokens.session_id` | ⬜ not started |
-| 2 | Store: session creation and the single-transaction refresh decision | ⬜ |
+| 1 | Migrations: `browser_sessions`, `dbsc_challenges`, `refresh_tokens.session_id` | ✅ commit 1 |
+| 2 | Store: session creation and the single-transaction refresh decision | ✅ commit 1 |
 | 3 | Store: DBSC registration, renewal, confirmation, ending, challenges | ⬜ |
-| 4 | Access token `sid` claim; sign-in creates the session | ⬜ |
+| 4 | Access token `sid` claim; sign-in creates the session | ✅ commit 1 |
 | 5 | `/auth/refresh` on the session model | ⬜ |
 | 6 | DBSC proof verification (`internal/auth/dbsc.go`) | ⬜ |
 | 7 | Sign-in ends the earlier session; logout ends the session | ⬜ |
@@ -45,7 +45,7 @@ Update this table and add a one-line note under a task's heading when it ships o
 
 ## Decisions this plan assumes
 
-Sam's answers to the design spike's "Decisions for Sam" table were not recorded when this plan was written (2026-12-13). The plan follows the spike's recommendations; each is a constant or a small branch, so a different answer changes the named place only.
+Sam's answers to the design spike's "Decisions for Sam" table were not recorded when this plan was written (2026-12-13). The plan follows the spike's recommendations; each is a constant or a small branch, so a different answer changes the named place only. Sam confirmed every assumed answer below on 2026-12-14 (UTC), before execution started.
 
 | Decision | Assumed answer | Where it lives |
 |---|---|---|
@@ -230,6 +230,8 @@ const (
 
 ## Task 1: Migrations
 
+Shipped in commit 1, with three changes from the schema below. The project's migration runner sends each statement of a file on its own in autocommit (`dev/implementation-pitfalls.md` DB-19), so 000072 brackets its `DELETE` and `ALTER` in `BEGIN`/`COMMIT` after `LOCK TABLE refresh_tokens`, and the concurrent index moved to `000073_refresh_tokens_session_idx` (tested by `TestRefreshTokensSessionMigrationIsAtomic`; the round trip runs 70 → 73 → 70 → 73). `refresh_tokens_session_idx` is a full index, because the `ON DELETE CASCADE` lookup must find used tokens too. 000071 adds `browser_sessions_end_complete CHECK ((ended_at IS NULL) = (end_reason IS NULL))`.
+
 **Files:**
 - Create: `migrations/000071_create_browser_sessions.up.sql`, `.down.sql`
 - Create: `migrations/000072_refresh_tokens_session_id.up.sql`, `.down.sql`
@@ -339,6 +341,8 @@ Production callers in commit 1: `issueRefreshPair` (`internal/api/auth.go:730`) 
 ---
 
 ## Task 2: Store — session creation and the refresh decision
+
+Shipped in commit 1. Additions from review: an idle-expired session answers `RefreshSessionClosed` (`Confirmed=false`); a session deleted while the call waits for its lock answers `RefreshUnknownToken`; the doc comment states the lock order (session row, then token rows, then `users`) and the reliance on READ COMMITTED. `WaitForLockWaiters` and `WaitForLockWait` take `testing.TB` and count only client backends.
 
 **Files:**
 - Create: `internal/store/browser_session.go`, `internal/store/queries/browser_sessions.sql`
@@ -677,6 +681,8 @@ Registered sessions in these tests are created through `OfferDBSCRegistration` a
 ---
 
 ## Task 4: Access token `sid`; sign-in creates the session
+
+Shipped in commit 1.
 
 **Files:**
 - Modify: `internal/auth/jwt.go` (`AccessClaims`, `IssueAccessToken`), `internal/auth/jwt_test.go`

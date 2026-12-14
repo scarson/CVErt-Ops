@@ -73,11 +73,15 @@ type AccessClaims struct {
 	TokenVersion int `json:"tv"`
 	// Typ identifies this as an access token. Checked by ParseAccessToken.
 	TokenType string `json:"token_type"`
+	// SessionID names the browser session the token belongs to, or uuid.Nil for
+	// a token issued outside a browser session. Omitted from the JWT when Nil.
+	SessionID uuid.UUID `json:"sid,omitzero"`
 }
 
-// IssueAccessToken creates a signed HS256 JWT access token.
+// IssueAccessToken creates a signed HS256 JWT access token for the browser
+// session sessionID (uuid.Nil for a token issued outside a browser session).
 // ttl should be ≤15 minutes per PLAN.md §7.1.
-func IssueAccessToken(secret []byte, userID uuid.UUID, tokenVersion int, ttl time.Duration) (string, error) {
+func IssueAccessToken(secret []byte, userID uuid.UUID, tokenVersion int, sessionID uuid.UUID, ttl time.Duration) (string, error) {
 	now := time.Now()
 	claims := AccessClaims{
 		RegisteredClaims: jwt.RegisteredClaims{
@@ -87,6 +91,7 @@ func IssueAccessToken(secret []byte, userID uuid.UUID, tokenVersion int, ttl tim
 		UserID:       userID,
 		TokenVersion: tokenVersion,
 		TokenType:    TokenTypeAccess,
+		SessionID:    sessionID,
 	}
 	token := jwt.NewWithClaims(jwt.SigningMethodHS256, claims)
 	signed, err := token.SignedString(secret)

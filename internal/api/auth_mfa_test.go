@@ -389,6 +389,52 @@ func TestMFAVerifyTOTP(t *testing.T) {
 	}
 }
 
+// TestMFAVerify_CreatesBrowserSession verifies that completing the MFA challenge
+// signs in to a browser session that the access token's sid names and the
+// refresh token belongs to.
+func TestMFAVerify_CreatesBrowserSession(t *testing.T) {
+	t.Parallel()
+	db := testutil.NewTestDB(t)
+	ctx := context.Background()
+	srv, ts := newMFAServer(t, db)
+
+	reg := doRegister(t, ctx, ts, "verify-session@example.com", "test-password-1234")
+	userID := uuid.MustParse(reg.UserID)
+	secret := enrollTOTP(t, ctx, srv, userID)
+
+	loginResp := doLogin(t, ctx, ts, "verify-session@example.com", "test-password-1234")
+	pendingToken := cookieValue(loginResp, "mfa_pending_token")
+	loginResp.Body.Close() //nolint:errcheck,gosec // G104
+	if pendingToken == "" {
+		t.Fatal("login set no mfa_pending_token cookie")
+	}
+	if n := refreshTokenRows(t, db, userID); n != 0 {
+		t.Fatalf("refresh_tokens rows before MFA completion = %d, want 0", n)
+	}
+	requireBrowserSessionRows(t, db, userID, 0, "before MFA completion")
+
+	code, err := totp.GenerateCode(secret, time.Now())
+	if err != nil {
+		t.Fatalf("generate TOTP code: %v", err)
+	}
+	req, _ := http.NewRequestWithContext(ctx, http.MethodPost,
+		ts.URL+"/api/v1/auth/mfa/verify", bytes.NewBufferString(fmt.Sprintf(`{"method":"totp","code":%q}`, code)))
+	req.Header.Set("Content-Type", "application/json")
+	req.AddCookie(requestCookie("mfa_pending_token", pendingToken))
+	resp, err := ts.Client().Do(req) //nolint:gosec // G704 false positive
+	if err != nil {
+		t.Fatalf("verify request: %v", err)
+	}
+	resp.Body.Close() //nolint:errcheck,gosec // G104
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("verify TOTP: got %d, want 200", resp.StatusCode)
+	}
+
+	requireBrowserSessionRows(t, db, userID, 1, "after MFA completion")
+	requireSignInSession(t, ctx, db, srv.jwtSecret(),
+		cookieValue(resp, "access_token"), cookieValue(resp, "refresh_token"), userID)
+}
+
 func TestMFAVerifyEmailOTP(t *testing.T) {
 	t.Parallel()
 	db := testutil.NewTestDB(t)
@@ -3244,7 +3290,7 @@ func TestMFAMethods_ExpiredAccessToken(t *testing.T) {
 	userID, _ := uuid.Parse(reg.UserID)
 
 	secret := []byte("mfa-test-secret-at-least-32-bytes")
-	expiredToken, err := auth.IssueAccessToken(secret, userID, 1, -1*time.Second)
+	expiredToken, err := auth.IssueAccessToken(secret, userID, 1, uuid.Nil, -1*time.Second)
 	if err != nil {
 		t.Fatalf("issue expired token: %v", err)
 	}
@@ -3664,7 +3710,7 @@ func TestEnrollment_RefusesAccessTokenOfDisabledOrStaleAccount(t *testing.T) {
 			if err != nil {
 				t.Fatalf("CreateUser: %v", err)
 			}
-			access, err := auth.IssueAccessToken(srv.jwtSecret(), user.ID, int(user.TokenVersion), 15*time.Minute)
+			access, err := auth.IssueAccessToken(srv.jwtSecret(), user.ID, int(user.TokenVersion), uuid.Nil, 15*time.Minute)
 			if err != nil {
 				t.Fatalf("IssueAccessToken: %v", err)
 			}
@@ -3735,7 +3781,7 @@ func TestMFAManagement_RefusesAccessTokenOfDisabledOrStaleAccount(t *testing.T) 
 			if err != nil {
 				t.Fatalf("GenerateRecoveryCodes: %v", err)
 			}
-			access, err := auth.IssueAccessToken(srv.jwtSecret(), user.ID, int(user.TokenVersion), 15*time.Minute)
+			access, err := auth.IssueAccessToken(srv.jwtSecret(), user.ID, int(user.TokenVersion), uuid.Nil, 15*time.Minute)
 			if err != nil {
 				t.Fatalf("IssueAccessToken: %v", err)
 			}
@@ -3795,7 +3841,7 @@ func TestChangePassword_RefusesAccessTokenOfDisabledUser(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateUser: %v", err)
 	}
-	access, err := auth.IssueAccessToken(srv.jwtSecret(), user.ID, int(user.TokenVersion), 15*time.Minute)
+	access, err := auth.IssueAccessToken(srv.jwtSecret(), user.ID, int(user.TokenVersion), uuid.Nil, 15*time.Minute)
 	if err != nil {
 		t.Fatalf("IssueAccessToken: %v", err)
 	}

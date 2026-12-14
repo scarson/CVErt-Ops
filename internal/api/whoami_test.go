@@ -253,7 +253,7 @@ func TestWhoami_Session(t *testing.T) {
 		`UPDATE org_members SET deactivated_at = now() WHERE org_id = $1 AND user_id = $2`, other.ID, f.ownerID); err != nil {
 		t.Fatalf("deactivate: %v", err)
 	}
-	session, err := auth.IssueAccessToken([]byte(whoamiTestSecret), f.ownerID, 1, 15*time.Minute)
+	session, err := auth.IssueAccessToken([]byte(whoamiTestSecret), f.ownerID, 1, uuid.Nil, 15*time.Minute)
 	if err != nil {
 		t.Fatalf("issue token: %v", err)
 	}

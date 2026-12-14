@@ -487,23 +487,35 @@ func (srv *Server) reissuePendingTokenCookies(claims *auth.PendingClaims) ([]str
 	return pendingTokenCookies(token, srv.cfg.CookieSecure, srv.cfg.MFAPendingTokenTTL), nil
 }
 
-// issueFullAuthTokens creates and returns access + refresh token cookies, plus
-// expirations for the sign-in cookies the completed sign-in no longer needs.
+// issueFullAuthTokens starts a browser session for user and returns its access +
+// refresh token cookies, plus expirations for the sign-in cookies the completed
+// sign-in no longer needs.
 func (srv *Server) issueFullAuthTokens(ctx context.Context, user *generated.User) ([]string, error) {
 	secret := srv.jwtSecret()
+	sessionID := uuid.New()
 	jti := uuid.New()
-	accessToken, err := auth.IssueAccessToken(secret, user.ID, int(user.TokenVersion), accessTokenTTL)
+	accessToken, err := auth.IssueAccessToken(secret, user.ID, int(user.TokenVersion), sessionID, accessTokenTTL)
 	if err != nil {
 		slog.ErrorContext(ctx, "sign-in: issue access token", "error", err)
 		return nil, huma.Error500InternalServerError("internal error")
 	}
-	refreshToken, err := auth.IssueRefreshToken(secret, user.ID, int(user.TokenVersion), jti, refreshTokenTTL)
+	// One clock reading for the refresh JWT and its row, so both expire together.
+	now := time.Now()
+	refreshToken, err := auth.IssueRefreshTokenUntil(secret, user.ID, int(user.TokenVersion), jti, now.Add(refreshTokenTTL))
 	if err != nil {
 		slog.ErrorContext(ctx, "sign-in: issue refresh token", "error", err)
 		return nil, huma.Error500InternalServerError("internal error")
 	}
-	if err := srv.store.CreateRefreshToken(ctx, jti, user.ID, int(user.TokenVersion), time.Now().Add(refreshTokenTTL)); err != nil {
-		slog.ErrorContext(ctx, "sign-in: create refresh token", "error", err)
+	if err := srv.store.CreateBrowserSession(ctx, store.NewBrowserSession{
+		SessionID:        sessionID,
+		UserID:           user.ID,
+		TokenVersion:     int(user.TokenVersion),
+		Now:              now,
+		IdleTTL:          sessionIdleTTL,
+		RefreshJTI:       jti,
+		RefreshExpiresAt: now.Add(refreshTokenTTL),
+	}); err != nil {
+		slog.ErrorContext(ctx, "sign-in: create browser session", "error", err)
 		return nil, huma.Error500InternalServerError("internal error")
 	}
 	return append(

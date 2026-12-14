@@ -10,6 +10,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/scarson/cvert-ops/internal/auth"
 	"github.com/scarson/cvert-ops/internal/config"
 	"github.com/scarson/cvert-ops/internal/merge"
@@ -30,7 +32,7 @@ func TestAdminConfigHandler_SecretsRedacted(t *testing.T) {
 	}
 
 	jwtSecret := "test-jwt-secret-for-config-redaction"
-	token, err := auth.IssueAccessToken([]byte(jwtSecret), user.ID, 1, 15*time.Minute)
+	token, err := auth.IssueAccessToken([]byte(jwtSecret), user.ID, 1, uuid.Nil, 15*time.Minute)
 	if err != nil {
 		t.Fatalf("issue token: %v", err)
 	}
@@ -109,7 +111,7 @@ func TestAdminConfigHandler_EmptySecrets_EmptyString(t *testing.T) {
 	}
 
 	jwtSecret := "test-jwt-secret-for-config-empty"
-	token, err := auth.IssueAccessToken([]byte(jwtSecret), user.ID, 1, 15*time.Minute)
+	token, err := auth.IssueAccessToken([]byte(jwtSecret), user.ID, 1, uuid.Nil, 15*time.Minute)
 	if err != nil {
 		t.Fatalf("issue token: %v", err)
 	}
@@ -165,7 +167,7 @@ func TestAdminConfigHandler_NonAdmin_403(t *testing.T) {
 	}
 
 	jwtSecret := "test-jwt-secret-for-config-nonadmin"
-	token, err := auth.IssueAccessToken([]byte(jwtSecret), user.ID, 1, 15*time.Minute)
+	token, err := auth.IssueAccessToken([]byte(jwtSecret), user.ID, 1, uuid.Nil, 15*time.Minute)
 	if err != nil {
 		t.Fatalf("issue token: %v", err)
 	}
@@ -211,7 +213,7 @@ func TestAdminAuditLog_BasicList(t *testing.T) {
 	}
 
 	secret := "test-jwt-secret-admin-audit"
-	token, err := auth.IssueAccessToken([]byte(secret), admin.ID, 1, 15*time.Minute)
+	token, err := auth.IssueAccessToken([]byte(secret), admin.ID, 1, uuid.Nil, 15*time.Minute)
 	if err != nil {
 		t.Fatalf("issue token: %v", err)
 	}
@@ -259,7 +261,7 @@ func TestAdminAuditLog_FilterByEntityType(t *testing.T) {
 	}
 
 	secret := "test-jwt-secret-admin-audit-filter"
-	token, err := auth.IssueAccessToken([]byte(secret), admin.ID, 1, 15*time.Minute)
+	token, err := auth.IssueAccessToken([]byte(secret), admin.ID, 1, uuid.Nil, 15*time.Minute)
 	if err != nil {
 		t.Fatalf("issue token: %v", err)
 	}
@@ -294,7 +296,7 @@ func TestAdminAuditLog_RequiresSiteAdmin(t *testing.T) {
 	}
 
 	secret := "test-jwt-secret-admin-audit-nonadmin"
-	token, err := auth.IssueAccessToken([]byte(secret), user.ID, 1, 15*time.Minute)
+	token, err := auth.IssueAccessToken([]byte(secret), user.ID, 1, uuid.Nil, 15*time.Minute)
 	if err != nil {
 		t.Fatalf("issue token: %v", err)
 	}
@@ -330,7 +332,7 @@ func TestAdminDeliveries_BasicList(t *testing.T) {
 	}
 
 	secret := "test-jwt-secret-admin-deliveries-list"
-	token, err := auth.IssueAccessToken([]byte(secret), admin.ID, 1, 15*time.Minute)
+	token, err := auth.IssueAccessToken([]byte(secret), admin.ID, 1, uuid.Nil, 15*time.Minute)
 	if err != nil {
 		t.Fatalf("issue token: %v", err)
 	}
@@ -374,7 +376,7 @@ func TestAdminDeliveries_RequiresSiteAdmin(t *testing.T) {
 	}
 
 	secret := "test-jwt-secret-deliveries-nonadmin"
-	token, err := auth.IssueAccessToken([]byte(secret), user.ID, 1, 15*time.Minute)
+	token, err := auth.IssueAccessToken([]byte(secret), user.ID, 1, uuid.Nil, 15*time.Minute)
 	if err != nil {
 		t.Fatalf("issue token: %v", err)
 	}
@@ -410,7 +412,7 @@ func TestAdminReindex_EnqueuesSearchReindexJob(t *testing.T) {
 	}
 
 	secret := "test-jwt-secret-for-admin-reindex"
-	token, err := auth.IssueAccessToken([]byte(secret), user.ID, 1, 15*time.Minute)
+	token, err := auth.IssueAccessToken([]byte(secret), user.ID, 1, uuid.Nil, 15*time.Minute)
 	if err != nil {
 		t.Fatalf("issue token: %v", err)
 	}
@@ -476,7 +478,7 @@ func TestAdminReindex_RequiresSiteAdmin(t *testing.T) {
 	}
 
 	secret := "test-jwt-secret-reindex-nonadmin"
-	token, err := auth.IssueAccessToken([]byte(secret), user.ID, 1, 15*time.Minute)
+	token, err := auth.IssueAccessToken([]byte(secret), user.ID, 1, uuid.Nil, 15*time.Minute)
 	if err != nil {
 		t.Fatalf("issue token: %v", err)
 	}

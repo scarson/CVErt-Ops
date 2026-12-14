@@ -418,20 +418,8 @@ func TestCleanupRefreshTokens_GraceWindow(t *testing.T) {
 	// Insert tokens: expired 30s ago (within grace), expired 90s ago (past grace).
 	jti30s := uuid.New()
 	jti90s := uuid.New()
-	if _, err := db.Pool().Exec(ctx,
-		`INSERT INTO refresh_tokens (jti, user_id, token_version, expires_at)
-		 VALUES ($1, $2, 1, $3)`,
-		jti30s, userID, now.Add(-30*time.Second),
-	); err != nil {
-		t.Fatalf("seed token 30s: %v", err)
-	}
-	if _, err := db.Pool().Exec(ctx,
-		`INSERT INTO refresh_tokens (jti, user_id, token_version, expires_at)
-		 VALUES ($1, $2, 1, $3)`,
-		jti90s, userID, now.Add(-90*time.Second),
-	); err != nil {
-		t.Fatalf("seed token 90s: %v", err)
-	}
+	createSessionWithTokenExpiring(t, ctx, db, userID, jti30s, now.Add(-30*time.Second), now)
+	createSessionWithTokenExpiring(t, ctx, db, userID, jti90s, now.Add(-90*time.Second), now)
 
 	// Grace window = 60s, so cutoff = now - 60s.
 	cutoff := now.Add(-60 * time.Second)

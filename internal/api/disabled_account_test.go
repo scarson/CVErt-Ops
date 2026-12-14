@@ -15,6 +15,7 @@ import (
 
 	"github.com/scarson/cvert-ops/internal/auth"
 	"github.com/scarson/cvert-ops/internal/secure"
+	"github.com/scarson/cvert-ops/internal/store"
 	generated "github.com/scarson/cvert-ops/internal/store/generated"
 	"github.com/scarson/cvert-ops/internal/testutil"
 )
@@ -46,20 +47,29 @@ func createDisabledUser(t *testing.T, ctx context.Context, db *testutil.TestDB, 
 // currentAccessToken issues an access token at the user's current token_version.
 func currentAccessToken(t *testing.T, srv *Server, user *generated.User) string {
 	t.Helper()
-	token, err := auth.IssueAccessToken(srv.jwtSecret(), user.ID, int(user.TokenVersion), 15*time.Minute)
+	token, err := auth.IssueAccessToken(srv.jwtSecret(), user.ID, int(user.TokenVersion), uuid.Nil, 15*time.Minute)
 	if err != nil {
 		t.Fatalf("IssueAccessToken: %v", err)
 	}
 	return token
 }
 
-// storedRefreshToken stores a refresh token row for user at its current
-// token_version and returns the signed token and its JTI.
+// storedRefreshToken stores a browser session for user at its current
+// token_version, with its first refresh token, and returns the signed token and its JTI.
 func storedRefreshToken(t *testing.T, ctx context.Context, srv *Server, db *testutil.TestDB, user *generated.User) (string, uuid.UUID) {
 	t.Helper()
 	jti := uuid.New()
-	if err := db.CreateRefreshToken(ctx, jti, user.ID, int(user.TokenVersion), time.Now().Add(time.Hour)); err != nil {
-		t.Fatalf("CreateRefreshToken: %v", err)
+	now := time.Now()
+	if err := db.CreateBrowserSession(ctx, store.NewBrowserSession{
+		SessionID:        uuid.New(),
+		UserID:           user.ID,
+		TokenVersion:     int(user.TokenVersion),
+		Now:              now,
+		IdleTTL:          sessionIdleTTL,
+		RefreshJTI:       jti,
+		RefreshExpiresAt: now.Add(time.Hour),
+	}); err != nil {
+		t.Fatalf("CreateBrowserSession: %v", err)
 	}
 	token, err := auth.IssueRefreshToken(srv.jwtSecret(), user.ID, int(user.TokenVersion), jti, time.Hour)
 	if err != nil {
@@ -166,7 +176,8 @@ func TestRefreshGrace_RefusesDisabledAccount(t *testing.T) {
 
 	user := createDisabledUser(t, ctx, db, "grace-disabled@example.com")
 	refreshA, jtiA := storedRefreshToken(t, ctx, srv, db, user)
-	consumed, err := db.ConsumeRefreshToken(ctx, jtiA, uuid.New(), user.ID, int(user.TokenVersion), time.Now().Add(time.Hour))
+	sessionID := mustGetRefreshToken(t, ctx, db, jtiA).SessionID
+	consumed, err := db.ConsumeRefreshToken(ctx, jtiA, uuid.New(), user.ID, sessionID, int(user.TokenVersion), time.Now().Add(time.Hour), time.Now())
 	if err != nil || !consumed {
 		t.Fatalf("ConsumeRefreshToken: consumed=%v err=%v", consumed, err)
 	}
@@ -260,7 +271,7 @@ func TestResendVerification_RefusesDisabledAccount(t *testing.T) {
 
 	user := createDisabledUser(t, ctx, db, "resend-disabled@example.com")
 	// The JWT secret of newEmailVerificationServerWithSMTP.
-	access, err := auth.IssueAccessToken([]byte("verifytest-secret-key"), user.ID, int(user.TokenVersion), 15*time.Minute)
+	access, err := auth.IssueAccessToken([]byte("verifytest-secret-key"), user.ID, int(user.TokenVersion), uuid.Nil, 15*time.Minute)
 	if err != nil {
 		t.Fatalf("IssueAccessToken: %v", err)
 	}

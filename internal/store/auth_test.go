@@ -135,12 +135,10 @@ func TestRefreshTokenCRUD(t *testing.T) {
 		t.Fatalf("CreateUser: %v", err)
 	}
 
+	now := testNow()
 	jti := uuid.New()
-	expires := time.Now().Add(7 * 24 * time.Hour)
-	err = s.CreateRefreshToken(ctx, jti, user.ID, 1, expires)
-	if err != nil {
-		t.Fatalf("CreateRefreshToken: %v", err)
-	}
+	expires := now.Add(7 * 24 * time.Hour)
+	sessionID := createSessionWithTokenExpiring(t, ctx, s, user.ID, jti, expires, now)
 
 	rt, err := s.GetRefreshToken(ctx, jti)
 	if err != nil {
@@ -155,14 +153,23 @@ func TestRefreshTokenCRUD(t *testing.T) {
 	if rt.UsedAt.Valid {
 		t.Error("UsedAt should be null initially")
 	}
+	if rt.SessionID != sessionID || !rt.CreatedAt.Equal(now) || !rt.ExpiresAt.Equal(expires) {
+		t.Errorf("session, created_at, expires_at = %v, %v, %v; want %v, %v, %v", rt.SessionID, rt.CreatedAt, rt.ExpiresAt, sessionID, now, expires)
+	}
 
 	// Create the replacement token first — replaced_by_jti is a FK to refresh_tokens(jti).
 	// In the real auth flow: issue new token, then mark old as used pointing at the new one.
 	newJTI := uuid.New()
-	if err = s.CreateRefreshToken(ctx, newJTI, user.ID, 1, expires); err != nil {
+	if err = s.CreateRefreshToken(ctx, newJTI, user.ID, sessionID, 1, expires, now); err != nil {
 		t.Fatalf("CreateRefreshToken (replacement): %v", err)
 	}
-	err = s.MarkRefreshTokenUsed(ctx, jti, newJTI)
+	if rt := loadToken(t, ctx, s, newJTI); rt.UserID != user.ID || rt.SessionID != sessionID || rt.TokenVersion != 1 ||
+		!rt.CreatedAt.Equal(now) || !rt.ExpiresAt.Equal(expires) || rt.UsedAt.Valid || rt.ReplacedByJti.Valid {
+		t.Errorf("replacement = %+v, want unused token of user %v in session %v at token_version 1, created %v, expiring %v",
+			rt, user.ID, sessionID, now, expires)
+	}
+	usedAt := now.Add(time.Minute)
+	err = s.MarkRefreshTokenUsed(ctx, jti, newJTI, usedAt)
 	if err != nil {
 		t.Fatalf("MarkRefreshTokenUsed: %v", err)
 	}
@@ -171,8 +178,8 @@ func TestRefreshTokenCRUD(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GetRefreshToken after mark: %v", err)
 	}
-	if !rt2.UsedAt.Valid {
-		t.Error("UsedAt should be set after MarkRefreshTokenUsed")
+	if !rt2.UsedAt.Valid || !rt2.UsedAt.Time.Equal(usedAt) {
+		t.Errorf("UsedAt = %v, want %v after MarkRefreshTokenUsed", rt2.UsedAt, usedAt)
 	}
 	if rt2.ReplacedByJti.UUID != newJTI {
 		t.Errorf("ReplacedByJti = %v, want %v", rt2.ReplacedByJti.UUID, newJTI)
@@ -202,14 +209,12 @@ func TestConsumeRefreshToken_Sequential(t *testing.T) {
 	ctx := context.Background()
 
 	user := s.MustCreateUser(t, ctx, "consume-seq@example.com", "ConsumeSeq", "", 0)
-	expires := time.Now().Add(7 * 24 * time.Hour)
-	oldJTI := uuid.New()
-	if err := s.CreateRefreshToken(ctx, oldJTI, user.ID, 1, expires); err != nil {
-		t.Fatalf("CreateRefreshToken: %v", err)
-	}
+	now := testNow()
+	expires := now.Add(7 * 24 * time.Hour)
+	sessionID, oldJTI := createSessionWithToken(t, ctx, s, user.ID, now)
 
 	firstJTI := uuid.New()
-	consumed, err := s.ConsumeRefreshToken(ctx, oldJTI, firstJTI, user.ID, 3, expires)
+	consumed, err := s.ConsumeRefreshToken(ctx, oldJTI, firstJTI, user.ID, sessionID, 3, expires, now)
 	if err != nil || !consumed {
 		t.Fatalf("first ConsumeRefreshToken = (%v, %v), want (true, nil)", consumed, err)
 	}
@@ -221,12 +226,13 @@ func TestConsumeRefreshToken_Sequential(t *testing.T) {
 	if replacement == nil {
 		t.Fatal("replacement token was not stored")
 	}
-	if replacement.UserID != user.ID || replacement.TokenVersion != 3 || replacement.UsedAt.Valid || replacement.ReplacedByJti.Valid {
-		t.Errorf("replacement = %+v, want unused token of user %v at token_version 3", replacement, user.ID)
+	if replacement.UserID != user.ID || replacement.TokenVersion != 3 || replacement.UsedAt.Valid || replacement.ReplacedByJti.Valid ||
+		replacement.SessionID != sessionID {
+		t.Errorf("replacement = %+v, want unused token of user %v in session %v at token_version 3", replacement, user.ID, sessionID)
 	}
 
 	secondJTI := uuid.New()
-	consumed, err = s.ConsumeRefreshToken(ctx, oldJTI, secondJTI, user.ID, 3, expires)
+	consumed, err = s.ConsumeRefreshToken(ctx, oldJTI, secondJTI, user.ID, sessionID, 3, expires, now)
 	if err != nil || consumed {
 		t.Fatalf("second ConsumeRefreshToken = (%v, %v), want (false, nil)", consumed, err)
 	}
@@ -242,14 +248,12 @@ func TestConsumeRefreshToken_InsertFails(t *testing.T) {
 	ctx := context.Background()
 
 	user := s.MustCreateUser(t, ctx, "consume-fail@example.com", "ConsumeFail", "", 0)
-	expires := time.Now().Add(7 * 24 * time.Hour)
-	oldJTI := uuid.New()
-	if err := s.CreateRefreshToken(ctx, oldJTI, user.ID, 1, expires); err != nil {
-		t.Fatalf("CreateRefreshToken: %v", err)
-	}
+	now := testNow()
+	expires := now.Add(7 * 24 * time.Hour)
+	sessionID, oldJTI := createSessionWithToken(t, ctx, s, user.ID, now)
 
 	newJTI := uuid.New()
-	consumed, err := s.ConsumeRefreshToken(ctx, oldJTI, newJTI, uuid.New(), 1, expires)
+	consumed, err := s.ConsumeRefreshToken(ctx, oldJTI, newJTI, uuid.New(), sessionID, 1, expires, now)
 	if err == nil || consumed {
 		t.Fatalf("ConsumeRefreshToken with unknown user = (%v, %v), want (false, error)", consumed, err)
 	}
@@ -275,8 +279,10 @@ func TestConsumeRefreshToken_UnknownToken(t *testing.T) {
 	ctx := context.Background()
 
 	user := s.MustCreateUser(t, ctx, "consume-unknown@example.com", "ConsumeUnknown", "", 0)
+	now := testNow()
+	sessionID := insertSessionWithoutToken(t, ctx, s, user.ID, now)
 	newJTI := uuid.New()
-	consumed, err := s.ConsumeRefreshToken(ctx, uuid.New(), newJTI, user.ID, 1, time.Now().Add(7*24*time.Hour))
+	consumed, err := s.ConsumeRefreshToken(ctx, uuid.New(), newJTI, user.ID, sessionID, 1, now.Add(7*24*time.Hour), now)
 	if err != nil || consumed {
 		t.Fatalf("ConsumeRefreshToken of unknown token = (%v, %v), want (false, nil)", consumed, err)
 	}
@@ -292,11 +298,9 @@ func TestConsumeRefreshToken_ConcurrentUse(t *testing.T) {
 	ctx := context.Background()
 
 	user := s.MustCreateUser(t, ctx, "consume-race@example.com", "ConsumeRace", "", 0)
-	expires := time.Now().Add(7 * 24 * time.Hour)
-	oldJTI := uuid.New()
-	if err := s.CreateRefreshToken(ctx, oldJTI, user.ID, 1, expires); err != nil {
-		t.Fatalf("CreateRefreshToken: %v", err)
-	}
+	now := testNow()
+	expires := now.Add(7 * 24 * time.Hour)
+	sessionID, oldJTI := createSessionWithToken(t, ctx, s, user.ID, now)
 
 	tx, err := s.DB().BeginTx(ctx, nil)
 	if err != nil {
@@ -324,15 +328,15 @@ func TestConsumeRefreshToken_ConcurrentUse(t *testing.T) {
 	newJTI := uuid.New()
 	go func() {
 		defer close(finished)
-		consumed, err := s.ConsumeRefreshToken(ctx, oldJTI, newJTI, user.ID, 1, expires)
+		consumed, err := s.ConsumeRefreshToken(ctx, oldJTI, newJTI, user.ID, sessionID, 1, expires, now)
 		done <- consumeResult{consumed, err}
 	}()
 	s.WaitForLockWait(t, ctx, "MarkRefreshTokenUsedIfUnused", finished)
 
 	otherJTI := uuid.New()
 	if _, err := tx.ExecContext(ctx,
-		`INSERT INTO refresh_tokens (jti, user_id, token_version, expires_at) VALUES ($1, $2, 1, $3)`,
-		otherJTI, user.ID, expires); err != nil {
+		`INSERT INTO refresh_tokens (jti, user_id, token_version, expires_at, session_id) VALUES ($1, $2, 1, $3, $4)`,
+		otherJTI, user.ID, expires, sessionID); err != nil {
 		t.Fatalf("insert other replacement: %v", err)
 	}
 	if _, err := tx.ExecContext(ctx,
@@ -544,20 +548,15 @@ func TestDeleteExpiredRefreshTokens(t *testing.T) {
 	ctx := context.Background()
 
 	user := s.MustCreateUser(t, ctx, "expire@example.com", "ExpireUser", "", 0)
+	now := testNow()
 
 	// Create a token that expired over 60 seconds ago.
 	expiredJTI := uuid.New()
-	err := s.CreateRefreshToken(ctx, expiredJTI, user.ID, 1, time.Now().Add(-2*time.Minute))
-	if err != nil {
-		t.Fatalf("CreateRefreshToken (expired): %v", err)
-	}
+	createSessionWithTokenExpiring(t, ctx, s, user.ID, expiredJTI, time.Now().Add(-2*time.Minute), now)
 
 	// Create a token that expires in the future.
 	activeJTI := uuid.New()
-	err = s.CreateRefreshToken(ctx, activeJTI, user.ID, 1, time.Now().Add(7*24*time.Hour))
-	if err != nil {
-		t.Fatalf("CreateRefreshToken (active): %v", err)
-	}
+	createSessionWithTokenExpiring(t, ctx, s, user.ID, activeJTI, time.Now().Add(7*24*time.Hour), now)
 
 	n, err := s.DeleteExpiredRefreshTokens(ctx)
 	if err != nil {

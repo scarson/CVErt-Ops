@@ -140,21 +140,28 @@ func (s *Store) GetUserByProviderID(ctx context.Context, provider, providerUserI
 	return &row, nil
 }
 
-// CreateRefreshToken inserts a new refresh token row.
-func (s *Store) CreateRefreshToken(ctx context.Context, jti, userID uuid.UUID, tokenVersion int, expiresAt time.Time) error {
-	if err := s.q.CreateRefreshToken(ctx, refreshTokenParams(jti, userID, tokenVersion, expiresAt)); err != nil {
+// CreateRefreshToken inserts a new refresh token row of the browser session
+// sessionID, created at now.
+// Uses withBypassTx since refresh_tokens is a global table.
+func (s *Store) CreateRefreshToken(ctx context.Context, jti, userID, sessionID uuid.UUID, tokenVersion int, expiresAt, now time.Time) error {
+	err := s.withBypassTx(ctx, func(q *generated.Queries) error {
+		return q.CreateRefreshToken(ctx, refreshTokenParams(jti, userID, sessionID, tokenVersion, expiresAt, now))
+	})
+	if err != nil {
 		return fmt.Errorf("create refresh token: %w", err)
 	}
 	return nil
 }
 
 // refreshTokenParams builds the CreateRefreshToken query parameters for one token.
-func refreshTokenParams(jti, userID uuid.UUID, tokenVersion int, expiresAt time.Time) generated.CreateRefreshTokenParams {
+func refreshTokenParams(jti, userID, sessionID uuid.UUID, tokenVersion int, expiresAt, now time.Time) generated.CreateRefreshTokenParams {
 	return generated.CreateRefreshTokenParams{
 		Jti:          jti,
 		UserID:       userID,
 		TokenVersion: int32(tokenVersion), //nolint:gosec // tokenVersion is a small counter
 		ExpiresAt:    expiresAt,
+		SessionID:    sessionID,
+		CreatedAt:    now,
 	}
 }
 
@@ -170,12 +177,17 @@ func (s *Store) GetRefreshToken(ctx context.Context, jti uuid.UUID) (*generated.
 	return &row, nil
 }
 
-// MarkRefreshTokenUsed sets used_at and records the JTI of the replacement token.
-func (s *Store) MarkRefreshTokenUsed(ctx context.Context, jti, replacedByJTI uuid.UUID) error {
-	if err := s.q.MarkRefreshTokenUsed(ctx, generated.MarkRefreshTokenUsedParams{
-		Jti:           jti,
-		ReplacedByJti: uuid.NullUUID{UUID: replacedByJTI, Valid: true},
-	}); err != nil {
+// MarkRefreshTokenUsed sets used_at to now and records the JTI of the replacement token.
+// Uses withBypassTx since it runs from the logout flow before org context.
+func (s *Store) MarkRefreshTokenUsed(ctx context.Context, jti, replacedByJTI uuid.UUID, now time.Time) error {
+	err := s.withBypassTx(ctx, func(q *generated.Queries) error {
+		return q.MarkRefreshTokenUsed(ctx, generated.MarkRefreshTokenUsedParams{
+			UsedAt:        now,
+			Jti:           jti,
+			ReplacedByJti: uuid.NullUUID{UUID: replacedByJTI, Valid: true},
+		})
+	})
+	if err != nil {
 		return fmt.Errorf("mark refresh token used: %w", err)
 	}
 	return nil
@@ -185,9 +197,9 @@ func (s *Store) MarkRefreshTokenUsed(ctx context.Context, jti, replacedByJTI uui
 // transaction when the old token was already used or does not exist.
 var errRefreshTokenNotConsumable = errors.New("refresh token already used or does not exist")
 
-// ConsumeRefreshToken inserts the replacement token and marks oldJTI used by it,
-// in one transaction. It reports false, and stores nothing, if oldJTI was already
-// used or does not exist.
+// ConsumeRefreshToken inserts the replacement token, in the browser session
+// sessionID, and marks oldJTI used by it at now, in one transaction. It reports
+// false, and stores nothing, if oldJTI was already used or does not exist.
 //
 // (true, nil) means this call consumed the token and the replacement row exists.
 // (false, nil) means the token was already used or does not exist, and the
@@ -203,12 +215,13 @@ var errRefreshTokenNotConsumable = errors.New("refresh token already used or doe
 // the waiting update fails with a serialization error instead, and the method
 // returns (false, err) with nothing stored.
 // Uses withBypassTx since it runs from the refresh flow before org context.
-func (s *Store) ConsumeRefreshToken(ctx context.Context, oldJTI, newJTI, userID uuid.UUID, tokenVersion int, expiresAt time.Time) (bool, error) {
+func (s *Store) ConsumeRefreshToken(ctx context.Context, oldJTI, newJTI, userID, sessionID uuid.UUID, tokenVersion int, expiresAt, now time.Time) (bool, error) {
 	err := s.withBypassTx(ctx, func(q *generated.Queries) error {
-		if err := q.CreateRefreshToken(ctx, refreshTokenParams(newJTI, userID, tokenVersion, expiresAt)); err != nil {
+		if err := q.CreateRefreshToken(ctx, refreshTokenParams(newJTI, userID, sessionID, tokenVersion, expiresAt, now)); err != nil {
 			return err
 		}
 		_, err := q.MarkRefreshTokenUsedIfUnused(ctx, generated.MarkRefreshTokenUsedIfUnusedParams{
+			UsedAt:        now,
 			Jti:           oldJTI,
 			ReplacedByJti: uuid.NullUUID{UUID: newJTI, Valid: true},
 		})

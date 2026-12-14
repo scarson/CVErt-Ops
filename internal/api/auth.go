@@ -50,25 +50,7 @@ func pgErrCode(err error) string {
 // authCookies returns Set-Cookie header values for the access and refresh tokens.
 // refresh_token is scoped to /api/v1/auth to limit its transmission surface.
 func authCookies(accessToken, refreshToken string, secure bool) []string {
-	access := &http.Cookie{ //nolint:gosec // G124: HttpOnly and SameSite=Lax are set; Secure follows COOKIE_SECURE, which validateConfig requires for HTTPS deployments
-		Name:     "access_token",
-		Value:    accessToken,
-		Path:     "/",
-		HttpOnly: true,
-		Secure:   secure,
-		SameSite: http.SameSiteLaxMode,
-		MaxAge:   int(accessTokenTTL.Seconds()),
-	}
-	refresh := &http.Cookie{ //nolint:gosec // G124: HttpOnly and SameSite=Lax are set; Secure follows COOKIE_SECURE, which validateConfig requires for HTTPS deployments
-		Name:     "refresh_token",
-		Value:    refreshToken,
-		Path:     "/api/v1/auth",
-		HttpOnly: true,
-		Secure:   secure,
-		SameSite: http.SameSiteLaxMode,
-		MaxAge:   int(refreshTokenTTL.Seconds()),
-	}
-	return []string{access.String(), refresh.String()}
+	return []string{accessCookie(accessToken, accessTokenTTL, secure), refreshCookie(refreshToken, secure)}
 }
 
 // clearAuthCookies returns Set-Cookie headers that immediately expire both auth cookies.
@@ -82,16 +64,7 @@ func clearAuthCookies(secure bool) []string {
 		SameSite: http.SameSiteLaxMode,
 		MaxAge:   -1,
 	}
-	refresh := &http.Cookie{ //nolint:gosec // G124: HttpOnly and SameSite=Lax are set; Secure follows COOKIE_SECURE, which validateConfig requires for HTTPS deployments
-		Name:     "refresh_token",
-		Value:    "",
-		Path:     "/api/v1/auth",
-		HttpOnly: true,
-		Secure:   secure,
-		SameSite: http.SameSiteLaxMode,
-		MaxAge:   -1,
-	}
-	return []string{access.String(), refresh.String()}
+	return []string{access.String(), clearRefreshCookie(secure)}
 }
 
 // ── Register ──────────────────────────────────────────────────────────────────
@@ -614,7 +587,7 @@ func (srv *Server) refreshHandler(ctx context.Context, input *refreshInput) (*re
 	// The session is valid: later records of this request name its user.
 	ctx = logpkg.Enrich(ctx, "user_id", user.ID)
 
-	out, consumed, err := srv.issueRefreshPair(ctx, user, stored.Jti, secret)
+	out, consumed, err := srv.issueRefreshPair(ctx, user, stored.Jti, stored.SessionID, secret)
 	if err != nil || consumed {
 		return out, err
 	}
@@ -696,7 +669,7 @@ func (srv *Server) refreshGrace(ctx context.Context, orig *generated.RefreshToke
 	// Re-sign token B without consuming it or storing a row: every tab that presents
 	// orig inside the window gets a cookie for the same live token B, whichever
 	// response its browser keeps in the shared cookie jar.
-	cookies, err := srv.signRefreshCookies(ctx, user, tokenB.Jti, tokenB.ExpiresAt, secret)
+	cookies, err := srv.signRefreshCookies(ctx, user, tokenB.SessionID, tokenB.Jti, tokenB.ExpiresAt, secret)
 	if err != nil {
 		return nil, err
 	}
@@ -721,18 +694,20 @@ func (srv *Server) refuseDisabledRefresh(ctx context.Context, user *generated.Us
 }
 
 // issueRefreshPair signs a new access + refresh JWT pair, then consumes oldJTI: it
-// stores the new refresh token and marks oldJTI used by it, in one transaction.
+// stores the new refresh token in oldJTI's browser session sessionID and marks
+// oldJTI used by it, in one transaction.
 // consumed is false, with no output and no error, when oldJTI was already used or
 // does not exist; nothing was stored and the caller must not issue cookies. Any
 // error answers 500, so a token whose consume was not confirmed is never handed out.
-func (srv *Server) issueRefreshPair(ctx context.Context, user *generated.User, oldJTI uuid.UUID, secret []byte) (out *refreshOutput, consumed bool, err error) {
+func (srv *Server) issueRefreshPair(ctx context.Context, user *generated.User, oldJTI, sessionID uuid.UUID, secret []byte) (out *refreshOutput, consumed bool, err error) {
 	newJTI := uuid.New()
-	expiresAt := time.Now().Add(refreshTokenTTL)
-	cookies, err := srv.signRefreshCookies(ctx, user, newJTI, expiresAt, secret)
+	now := time.Now()
+	expiresAt := now.Add(refreshTokenTTL)
+	cookies, err := srv.signRefreshCookies(ctx, user, sessionID, newJTI, expiresAt, secret)
 	if err != nil {
 		return nil, false, err
 	}
-	consumed, err = srv.store.ConsumeRefreshToken(ctx, oldJTI, newJTI, user.ID, int(user.TokenVersion), expiresAt)
+	consumed, err = srv.store.ConsumeRefreshToken(ctx, oldJTI, newJTI, user.ID, sessionID, int(user.TokenVersion), expiresAt, now)
 	if err != nil {
 		slog.ErrorContext(ctx, "refresh: consume old token", "error", err)
 		return nil, false, huma.Error500InternalServerError("internal error")
@@ -743,11 +718,12 @@ func (srv *Server) issueRefreshPair(ctx context.Context, user *generated.User, o
 	return &refreshOutput{SetCookie: cookies}, true, nil
 }
 
-// signRefreshCookies signs a fresh access token for user and a refresh token for
-// the refresh token row jti, expiring at expiresAt, and returns them as auth
-// cookies. A signing failure is logged and answers 500.
-func (srv *Server) signRefreshCookies(ctx context.Context, user *generated.User, jti uuid.UUID, expiresAt time.Time, secret []byte) ([]string, error) {
-	accessToken, err := auth.IssueAccessToken(secret, user.ID, int(user.TokenVersion), accessTokenTTL)
+// signRefreshCookies signs a fresh access token for user in the browser session
+// sessionID and a refresh token for the refresh token row jti, expiring at
+// expiresAt, and returns them as auth cookies. A signing failure is logged and
+// answers 500.
+func (srv *Server) signRefreshCookies(ctx context.Context, user *generated.User, sessionID, jti uuid.UUID, expiresAt time.Time, secret []byte) ([]string, error) {
+	accessToken, err := auth.IssueAccessToken(secret, user.ID, int(user.TokenVersion), sessionID, accessTokenTTL)
 	if err != nil {
 		slog.ErrorContext(ctx, "refresh: issue access token", "error", err)
 		return nil, huma.Error500InternalServerError("internal error")
@@ -779,7 +755,7 @@ func (srv *Server) logoutHandler(ctx context.Context, input *logoutInput) (*logo
 		claims, err := auth.ParseRefreshToken(input.RefreshToken, srv.jwtSecret(), srv.jwtPreviousSecretBytes())
 		if err == nil {
 			// Mark the token used with itself as the "replacement" to close the chain.
-			if err := srv.store.MarkRefreshTokenUsed(ctx, claims.JTI, claims.JTI); err != nil {
+			if err := srv.store.MarkRefreshTokenUsed(ctx, claims.JTI, claims.JTI, time.Now()); err != nil {
 				slog.WarnContext(ctx, "logout: mark token used", "error", err)
 				// Non-fatal — cookies are cleared regardless.
 			}

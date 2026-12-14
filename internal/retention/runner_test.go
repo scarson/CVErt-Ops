@@ -33,6 +33,26 @@ func defaultConfig() retention.Config {
 	}
 }
 
+// insertSessionWithToken inserts, with raw SQL, a browser session of userID and its
+// first refresh token jti, expiring at expiresAt.
+func insertSessionWithToken(t *testing.T, ctx context.Context, db *testutil.TestDB, userID, jti uuid.UUID, expiresAt time.Time) {
+	t.Helper()
+	now := time.Now().UTC()
+	sessionID := uuid.New()
+	if _, err := db.Pool().Exec(ctx,
+		`INSERT INTO browser_sessions (id, user_id, token_version, created_at, last_renewed_at, idle_expires_at)
+		 VALUES ($1, $2, 1, $3, $3, $4)`, sessionID, userID, now, now.Add(7*24*time.Hour),
+	); err != nil {
+		t.Fatalf("seed browser session: %v", err)
+	}
+	if _, err := db.Pool().Exec(ctx,
+		`INSERT INTO refresh_tokens (jti, user_id, token_version, expires_at, session_id, created_at)
+		 VALUES ($1, $2, 1, $3, $4, $5)`, jti, userID, expiresAt, sessionID, now,
+	); err != nil {
+		t.Fatalf("seed refresh token: %v", err)
+	}
+}
+
 func TestRunner_AllTables(t *testing.T) {
 	t.Parallel()
 	db := testutil.NewTestDB(t)
@@ -78,12 +98,7 @@ func TestRunner_AllTables(t *testing.T) {
 	).Scan(&userID); err != nil {
 		t.Fatalf("create user: %v", err)
 	}
-	if _, err := db.Pool().Exec(ctx,
-		`INSERT INTO refresh_tokens (jti, user_id, token_version, expires_at)
-		 VALUES ($1, $2, 1, $3)`, uuid.New(), userID, old,
-	); err != nil {
-		t.Fatalf("seed refresh token: %v", err)
-	}
+	insertSessionWithToken(t, ctx, db, userID, uuid.New(), old)
 
 	// Seed ai_request_log.
 	if _, err := db.Pool().Exec(ctx,

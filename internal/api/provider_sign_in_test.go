@@ -342,6 +342,20 @@ func refreshTokenRows(t *testing.T, db *testutil.TestDB, userID uuid.UUID) int {
 	return n
 }
 
+// requireBrowserSessionRows fails the test unless the user has want rows in
+// browser_sessions; when names the step being checked.
+func requireBrowserSessionRows(t *testing.T, db *testutil.TestDB, userID uuid.UUID, want int, when string) {
+	t.Helper()
+	var n int
+	if err := db.Pool().QueryRow(context.Background(),
+		"SELECT count(*) FROM browser_sessions WHERE user_id = $1", userID).Scan(&n); err != nil {
+		t.Fatalf("count browser_sessions: %v", err)
+	}
+	if n != want {
+		t.Errorf("browser_sessions rows %s = %d, want %d", when, n, want)
+	}
+}
+
 func TestProviderSignIn_TOTPUserGetsPendingSession(t *testing.T) {
 	t.Parallel()
 	for _, fx := range providerSignInFixtures {
@@ -375,6 +389,9 @@ func TestProviderSignIn_NoStepsIssuesFullSession(t *testing.T) {
 			if n := refreshTokenRows(t, p.db, user.ID); n != 1 {
 				t.Errorf("refresh_tokens rows = %d, want 1", n)
 			}
+			requireBrowserSessionRows(t, p.db, user.ID, 1, "after the provider sign-in")
+			requireSignInSession(t, context.Background(), p.db, p.srv.jwtSecret(),
+				liveCookieValue(resp, "access_token"), liveCookieValue(resp, "refresh_token"), user.ID)
 			p.requireOneLoginSuccess(t, user, nil)
 		})
 	}

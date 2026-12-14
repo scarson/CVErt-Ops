@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/scarson/cvert-ops/internal/apiclient"
+	"github.com/scarson/cvert-ops/internal/apiclient/gen"
 )
 
 func problem(op apiclient.Operation, status int, typ string) *apiclient.Problem {
@@ -57,6 +58,50 @@ func TestExitCodeForError(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			if got := exitCodeFor(tc.err, tc.lookup); got != tc.want {
 				t.Errorf("exitCodeFor(%v, lookup %v) = %d, want %d", tc.err, tc.lookup, got, tc.want)
+			}
+		})
+	}
+}
+
+// TestCheckExitCode covers the rows of the mapping that only a check run
+// reaches: a refused answer, unanswered items, and --fail-on.
+func TestCheckExitCode(t *testing.T) {
+	priority := func(p string) *gen.CheckItemResultPriority { v := gen.CheckItemResultPriority(p); return &v }
+	result := func(index int64, status gen.CheckItemResultStatus, p *gen.CheckItemResultPriority) gen.CheckItemResult {
+		return gen.CheckItemResult{Index: index, Status: status, Priority: p}
+	}
+	affected, clean := gen.CheckItemResultStatusAffected, gen.CheckItemResultStatusNoAdvisoryFound
+	kevRun := &apiclient.CheckRun{Results: []gen.CheckItemResult{result(0, affected, priority("kev"))}}
+	unanswered := &apiclient.CheckRun{
+		Results:    []gen.CheckItemResult{result(1, affected, priority("kev"))},
+		Unanswered: []apiclient.UnansweredItem{{Index: 0, Cause: &apiclient.InputError{Operation: apiclient.OpCheckComponents, Field: "items[0]", Reason: "is too large"}}},
+	}
+	cases := []struct {
+		name   string
+		run    *apiclient.CheckRun
+		stop   error
+		failOn string
+		want   int
+	}{
+		{"a refused answer", kevRun, &apiclient.DecodeError{Operation: apiclient.OpCheckComponents, Status: 200, Err: fmt.Errorf("bad")}, "kev", exitFailure},
+		{"a stopping 401", unanswered, problem(apiclient.OpCheckComponents, 401, ""), "kev", exitAuthentication},
+		{"a stopping rate limit", unanswered, problem(apiclient.OpCheckComponents, 429, apiclient.ProblemTypeRateLimited), "kev", exitRateLimited},
+		{"a stopping busy check", unanswered, problem(apiclient.OpCheckComponents, 503, apiclient.ProblemTypeCheckBusy), "", exitRateLimited},
+		{"a stopping time limit", unanswered, problem(apiclient.OpCheckComponents, 503, apiclient.ProblemTypeCheckTimeLimit), "", exitServerError},
+		{"unanswered items before --fail-on", unanswered, nil, "kev", exitPartial},
+		{"unanswered items alone", unanswered, nil, "", exitPartial},
+		{"a tier reached", kevRun, nil, "kev", exitPriorityTier},
+		{"a tier reached on incomplete data", &apiclient.CheckRun{DataComplete: false,
+			Results: []gen.CheckItemResult{{Index: 0, Status: affected, Priority: priority("kev_ransomware"), DataComplete: false}}}, nil, "epss_high", exitPriorityTier},
+		{"a tier not reached", kevRun, nil, "kev_ransomware", exitOK},
+		{"an unknown priority", &apiclient.CheckRun{Results: []gen.CheckItemResult{result(0, clean, nil), result(1, affected, priority("zzz"))}}, nil, "kev", exitFailure},
+		{"affected with no priority", &apiclient.CheckRun{Results: []gen.CheckItemResult{result(0, affected, nil)}}, nil, "kev", exitFailure},
+		{"no --fail-on", &apiclient.CheckRun{Results: []gen.CheckItemResult{result(0, affected, priority("zzz"))}}, nil, "", exitOK},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got, _ := checkExitCode(tc.run, tc.stop, tc.failOn); got != tc.want {
+				t.Errorf("checkExitCode = %d, want %d", got, tc.want)
 			}
 		})
 	}

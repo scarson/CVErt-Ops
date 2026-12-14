@@ -436,6 +436,11 @@ var checkRules = map[string]objectRule{
 // or nil. It follows internal/check/evaluate.go:
 //   - evaluateItem's counts start at zero and are only incremented (the loop
 //     over an item's advisories), so no count is negative, for any status;
+//   - cannot_evaluate and the reason's cannot_evaluate_by_reason count are
+//     incremented together and nowhere else (evaluateItem's advisory loop),
+//     so for any status the reason counts sum to cannot_evaluate, as the
+//     API's CheckCounts documents (internal/api/check.go); a favourable
+//     verdict, which has no unresolved record, has no reason count;
 //   - an item that could not be read returns at once with status invalid and
 //     its error (the early return on item.Error), so a favourable verdict has
 //     no error;
@@ -451,10 +456,15 @@ func contradiction(res gen.CheckItemResult) error {
 	if c.Affected < 0 || c.CannotEvaluate < 0 || c.NotAffected < 0 || c.Retracted < 0 {
 		return errors.New("a count is negative")
 	}
+	var byReason int64
 	for reason, n := range c.CannotEvaluateByReason {
 		if n < 0 {
 			return fmt.Errorf("counts.cannot_evaluate_by_reason.%s is negative", reason)
 		}
+		byReason += n
+	}
+	if byReason != c.CannotEvaluate {
+		return fmt.Errorf("counts.cannot_evaluate_by_reason sums to %d, not cannot_evaluate %d", byReason, c.CannotEvaluate)
 	}
 	switch res.Status {
 	case gen.CheckItemResultStatusNotAffected:

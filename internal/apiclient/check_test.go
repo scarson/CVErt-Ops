@@ -1175,6 +1175,16 @@ func TestCheckImpossibleCountsAndFlagsAreUnanswered(t *testing.T) {
 			r["error"] = map[string]any{"code": "invalid_purl", "message": "m"}
 		},
 		"no_advisory_found with truncated advisories": func(r map[string]any) { r["advisories_truncated"] = true },
+		"not_affected with a positive unresolved-reason count": func(r map[string]any) {
+			r["status"] = "not_affected"
+			counts(r)["not_affected"] = 1
+			counts(r)["cannot_evaluate_by_reason"] = map[string]any{"invalid_range": 1}
+		},
+		"unresolved whose reason counts do not sum to cannot_evaluate": func(r map[string]any) {
+			r["status"] = "unresolved"
+			counts(r)["cannot_evaluate"] = 2
+			counts(r)["cannot_evaluate_by_reason"] = map[string]any{"invalid_range": 1}
+		},
 		"not_affected with truncated advisories": func(r map[string]any) {
 			r["status"], r["advisories_truncated"] = "not_affected", true
 			counts(r)["not_affected"] = 1
@@ -1183,6 +1193,15 @@ func TestCheckImpossibleCountsAndFlagsAreUnanswered(t *testing.T) {
 	for name, change := range cases {
 		run, err := checkWithResult(t, change)
 		wantItemOneUnanswered(t, name, run, err)
+	}
+
+	run, err := checkWithResult(t, func(r map[string]any) {
+		r["status"] = "unresolved"
+		counts(r)["cannot_evaluate"] = 3
+		counts(r)["cannot_evaluate_by_reason"] = map[string]any{"invalid_range": 2, "commit_ranges_only": 1}
+	})
+	if err != nil || len(run.Results) != 2 {
+		t.Fatalf("reason counts that sum to cannot_evaluate: err %v, %d answered; want both answered", err, len(run.Results))
 	}
 }
 

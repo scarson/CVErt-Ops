@@ -100,7 +100,7 @@ notes and commit messages.
 <!-- Plan review and Overall are the only lines above the table. New content goes
      in the Deviations / Discoveries subsections below it — never above the table. -->
 
-**Plan review:** ⬜ NOT RUN
+**Plan review:** ✅ COMPLETED 2026-12-14 — 1 round by the area's Astra collaborator (`codex-collab` `cvert-testaudit-store-data`, turn 16, STATUS OK), plan and diff together; no code findings, two record corrections applied; Astra reconstructed the three hashes of the break test from the logs. `plan-review-cycle` was not run: CAMPAIGN.md section 11 forbids starting Claude subagents and section 8 names Astra as the plan reviewer.
 **Overall:** 1/2 phases shipped; phase 2 in progress (PR to `dev`).
 
 | Phase | Status | Ship SHA(s) | Notes |
@@ -112,7 +112,7 @@ notes and commit messages.
 - The unit is small and specified by the inventory, so the plan was written after the change, and the Astra review covers the plan and the diff in one round.
 
 ### Discoveries
-- Order independence of `material_hash` is enforced in several layers: `GetAllCVESources` reads `ORDER BY source_name, source_id` (`internal/store/queries/cves.sql:87`), `resolve` iterates its sources by sorted key and `unionPackages` sorts its result (`internal/merge/resolve.go:240-260,342`), and `ComputeMaterialHash` sorts the range keys (`hash.go:68-77`). Disabling the hash sort alone, or with the source read ordered by `ingested_at`, does not make the hash order-dependent; both the original and the new test pass under those mutations. The break test therefore injects a dependence on arrival order directly.
+- Order independence of `material_hash` is enforced in several layers: `GetAllCVESources` reads `ORDER BY source_name, source_id` (`internal/store/queries/cves.sql:87`), `collapseSources` sorts by source name and ID and `unionPackages` sorts the resulting ranges (`internal/merge/sources.go:31-41,174-205`), and `ComputeMaterialHash` sorts the range keys (`hash.go:68-77`). Disabling the hash sort alone, or with the source read ordered by `ingested_at`, does not make the hash order-dependent; both the original and the new test pass under those mutations. The break test therefore injects a dependence on arrival order directly.
 
 ## Phase 1 — Change
 

@@ -8,7 +8,7 @@
 
 ## Evidence
 
-Logs in `C:\Users\Sam\.local\state\cvert-test-audit\2026-12-14\runs\store-data\`, with `TestIngest_KeepsOneRangePerBranch` as a database-only control in each invocation.
+Logs in `C:\Users\Sam\.local\state\cvert-test-audit\2026-12-14\runs\store-data\`, with `TestIngest_KeepsOneRangePerBranch` as a database-only control in each of the four timing runs.
 
 | Run | The test | Control | Test minus control |
 |---|---:|---:|---:|
@@ -22,10 +22,11 @@ Both tests include the binary's container start, which dominates; the five datab
 - Case set: the six orders, which were rows of a loop without names, are now named subtests: `diff-cases` added 6, removed 0, status changed 0.
 - Break test, on both the original (worktree at `origin/dev`) and the new test: `canonicalize` adds the first four characters of the most recently ingested source's ID to the hash's status field (`internal/merge/pipeline.go:187`), so the hash depends on which advisory arrived last. Both fail with "material_hash varied with processing order" and the same hashes (`*sd33-break4-*`). Restored with `git checkout --`.
 - `--race --count 3`: PASS (`20261214T105815Z-sd33-race3`).
+- Astra review (turn 16), plan and diff together: no code findings; two record corrections applied.
 - `golangci-lint run --allow-parallel-runners ./internal/merge/...`: 0 issues.
 
 ## Gotchas
 
-- Removing the range sort in `ComputeMaterialHash`, even with the source read ordered by `ingested_at`, does not make the hash order-dependent: the sorted source read, the sorted source keys in `resolve` and the sorted `unionPackages` result each remove the order too. A break test for order dependence has to inject the order after those layers.
+- Removing the range sort in `ComputeMaterialHash`, even with the source read ordered by `ingested_at`, does not make the hash order-dependent: the sorted source read, `collapseSources`, which sorts by source name and ID, and `unionPackages`, which sorts the resulting ranges (`internal/merge/sources.go:31-41,174-205`), each remove the order too. A break test for order dependence has to inject the order after those layers.
 
 Full suite: not run since `36c52358` (the campaign runs targeted tests).

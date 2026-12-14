@@ -4,8 +4,8 @@
 
 ## What was built
 
-- `TestValidateWatchlistsOwnership_DeletedWatchlist` (`internal/store/watchlist_test.go`) checks the error of the `DeleteWatchlist` call that puts the watchlist in the state under test (SD-4). #369 had already replaced the unchecked `CreateWatchlistItem` calls in these files with a fixture helper; this was the only discarded setup error left. `org_read_only_tx_test.go` had none.
-- `strPtr` is replaced by `new(expr)` in its 35 calls (26 in `watchlist_test.go`, 8 in `watchlist_replace_test.go`, 1 in `saved_search_test.go`) and deleted (SD-6).
+- `TestValidateWatchlistsOwnership_DeletedWatchlist` (`internal/store/watchlist_test.go`) checks the error of the `DeleteWatchlist` call that puts the watchlist in the state under test (SD-4). #369 had moved the `CreateWatchlistItem` calls in these files, which already checked their errors, into a fixture helper; this was the only discarded setup error left (the other ignored errors are cleanup calls). `org_read_only_tx_test.go` had none.
+- `strPtr` is replaced by `new(expr)` in its 35 calls (26 in `watchlist_test.go`, 8 in `watchlist_replace_test.go`, 1 in `saved_search_test.go`) and deleted (SD-6). All 35 arguments are strings (34 literals and one `string` parameter). The commit message says 25; 35 is right.
 
 No production code changed.
 

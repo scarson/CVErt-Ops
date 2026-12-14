@@ -1,6 +1,6 @@
 # Watchlist store tests: checked setup error and new(expr) for string pointers: implementation plan
 
-> **For Claude:** executed in the session that wrote it (the `store-data` session of the 2026-12-14 test-suite audit). One PR to `dev`: what is left of U-store-1 in the files PR #369 released (`watchlist_test.go`, `watchlist_replace_test.go`, `org_read_only_tx_test.go`), the orchestrator's message of about 10:15 UTC. #369 already replaced the unchecked `CreateWatchlistItem` calls with a fixture helper; one SD-4 site and SD-6's `strPtr` remain. `org_read_only_tx_test.go` has neither.
+> **For Claude:** executed in the session that wrote it (the `store-data` session of the 2026-12-14 test-suite audit). One PR to `dev`: what is left of U-store-1 in the files PR #369 released (`watchlist_test.go`, `watchlist_replace_test.go`, `org_read_only_tx_test.go`), the orchestrator's message of about 10:15 UTC. #369 moved the `CreateWatchlistItem` calls, which already checked their errors, into a fixture helper (`mustAddWatchlistItem`); one SD-4 site and SD-6's `strPtr` remain. `org_read_only_tx_test.go` has neither.
 
 **Goal:** Check the `DeleteWatchlist` error at `internal/store/watchlist_test.go:607` (SD-4), and replace `strPtr` (`watchlist_test.go:639`) with `new(expr)` in its 35 calls across `watchlist_test.go`, `watchlist_replace_test.go` and `saved_search_test.go`, then delete it (SD-6). No production code changes.
 
@@ -100,7 +100,7 @@ notes and commit messages.
 <!-- Plan review and Overall are the only lines above the table. New content goes
      in the Deviations / Discoveries subsections below it — never above the table. -->
 
-**Plan review:** ⬜ NOT RUN
+**Plan review:** ✅ COMPLETED 2026-12-14 — 1 round by the area's Astra collaborator (`codex-collab` `cvert-testaudit-store-data`, turn 15, STATUS OK), plan and diff together; no code findings, two record corrections (one applied here; the other is the count in commit `0fcfad0d`'s message, 25 where 35 is right, corrected in the PR body). `plan-review-cycle` was not run: CAMPAIGN.md section 11 forbids starting Claude subagents and section 8 names Astra as the plan reviewer.
 **Overall:** 1/2 phases shipped; phase 2 in progress (PR to `dev`).
 
 | Phase | Status | Ship SHA(s) | Notes |

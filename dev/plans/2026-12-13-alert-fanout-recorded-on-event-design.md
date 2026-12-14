@@ -1,6 +1,6 @@
 # Alert fan-out recorded on the event
 
-Date: 2026-12-13, revised 2026-12-14. Status: proposed, awaiting Sam's approval. Reviewed in three rounds of codex review (gpt-6.3-astra, one session), then revised against the two prerequisite changes (see "Builds on").
+Date: 2026-12-13, revised 2026-12-14. Status: approved by Sam on 2026-12-14 (the editorial-pass output, commit 8996ee50); not yet implemented. Reviewed in six rounds of codex review (gpt-6.3-astra, one session): three on the original design, three on the revision against the two prerequisite changes (see "Builds on"). Two wording corrections the editorial pass reported are pending (see `docs/handoffs/2026-12-14-alert-fanout-implementation-handoff.md`).
 Found during the org-suspension design (`dev/plans/2026-12-13-org-suspension-design.md`, "Out of scope"; merged as scarson/CVErt-Ops#305). Branch `claude/alert-fanout-on-event`.
 
 ## Builds on

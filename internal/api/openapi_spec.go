@@ -8,8 +8,10 @@ import (
 	jsonv2 "encoding/json/v2"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"reflect"
+	"strings"
 
 	"github.com/danielgtaylor/huma/v2"
 	"github.com/danielgtaylor/huma/v2/adapters/humachi"
@@ -70,11 +72,52 @@ func problemWithoutValues(newError func(int, string, ...error) huma.StatusError)
 	}
 }
 
+// serverProblemWithoutErrorText is a huma response transformer. It returns a
+// 5xx problem without its errors[] entries and logs their text, once, with the
+// request's context, which carries its request ID. huma fills errors[] of a 5xx
+// with error text: a handler's plain error becomes an entry whose message is the
+// error's text (huma.go:1347), which can name tables, columns and constraints.
+// Every problem huma writes passes through its transformers with the request's
+// context (writeResponse, huma.go:771), including a StatusError the handler
+// built and returned itself, so this is where each one is seen exactly once.
+//
+// The model is copied, not changed: a handler may return the same StatusError
+// value again. An entry's value can hold request data, so it is not logged
+// (problemWithoutValues). huma keeps a nil slot for each nil error, so the
+// entries are removed even when there is no text to log.
+func serverProblemWithoutErrorText(ctx huma.Context, _ string, v any) (any, error) {
+	model, ok := v.(*huma.ErrorModel)
+	if !ok || model.Status < http.StatusInternalServerError || len(model.Errors) == 0 {
+		return v, nil
+	}
+	var texts []string
+	for _, detail := range model.Errors {
+		if detail == nil {
+			continue
+		}
+		text := detail.Message
+		if detail.Location != "" {
+			text += " (" + detail.Location + ")"
+		}
+		texts = append(texts, text)
+	}
+	if len(texts) > 0 {
+		slog.ErrorContext(ctx.Context(), "server error problem; the error text is left out of the response",
+			"status", model.Status, "detail", model.Detail, "error", strings.Join(texts, "; "))
+	}
+	withoutErrors := *model
+	withoutErrors.Errors = nil
+	return &withoutErrors, nil
+}
+
 // newHumaConfig returns the configuration shared by the production and spec-only
 // Huma APIs. Huma derives schema examples from it, so mergeSpecPaths would see
 // differing schemas if the two APIs were configured differently.
 func newHumaConfig() huma.Config {
 	cfg := huma.DefaultConfig("CVErt Ops API", "0.1.0")
+	// First, so it sees the problem model before the schema-link transformer,
+	// which DefaultConfig's create hook appends when the API is created.
+	cfg.Transformers = append([]huma.Transformer{serverProblemWithoutErrorText}, cfg.Transformers...)
 	cfg.Info.Description = "Vulnerability intelligence and alerting API. An AI agent that calls this API with an API key " +
 		"reads the agent guide at /api/v1/agents.md first: it says what each key can call, how to read check verdicts, " +
 		"poll alert events and keep a watchlist in step with a scanner, and how to recover from each error."

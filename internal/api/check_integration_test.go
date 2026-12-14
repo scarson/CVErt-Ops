@@ -499,6 +499,11 @@ func TestCheckIntegration_GoldenCorpusNoCursors(t *testing.T) {
 		if len(results.Feeds) != 1 || results.Feeds[0].Name != "nvd" || results.Feeds[0].Complete {
 			t.Errorf("feeds = %+v, want nvd incomplete", results.Feeds)
 		}
+		// The corpus was consulted: its Node advisories were evaluated before
+		// the incomplete data made the answer cannot_evaluate.
+		if res.Counts.NotAffected == 0 {
+			t.Errorf("counts %+v, want the corpus's Node advisories counted as not affected", res.Counts)
+		}
 	})
 }
 

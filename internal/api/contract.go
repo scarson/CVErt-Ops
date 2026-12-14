@@ -12,6 +12,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"reflect"
 	"strconv"
 	"strings"
@@ -316,6 +317,19 @@ func decodePageCursor(s string, dst any) error {
 		return fmt.Errorf("invalid cursor format: %w", err)
 	}
 	return nil
+}
+
+// parseStrictQuery parses the request's query string, refusing a malformed one.
+// r.URL.Query() drops a pair it cannot parse (a semicolon separator, a bad percent
+// escape) and keeps the rest, so a filter or cursor can vanish without an error. On a
+// malformed query string parseStrictQuery writes an untyped 400 and returns false.
+func parseStrictQuery(w http.ResponseWriter, r *http.Request) (url.Values, bool) {
+	query, err := url.ParseQuery(r.URL.RawQuery)
+	if err != nil {
+		writeProblem(w, http.StatusBadRequest, "malformed query string")
+		return nil, false
+	}
+	return query, true
 }
 
 // parseLimitParam extracts and validates the limit query parameter.

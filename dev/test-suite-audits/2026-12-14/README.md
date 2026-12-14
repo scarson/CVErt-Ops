@@ -41,7 +41,7 @@ Run from the repository root at the audited commit. `dev/prototypes` is a separa
 | What | Count | Command |
 |---|---|---|
 | Go packages in the default build | 45, of which 40 have tests | `go list ./... \| wc -l` (needs `web/dist`); `go test -list '.*' ./... \| grep -c '^ok '` |
-| Top-level Go tests in the default build | 3,685 tests and 1 fuzz target | `go test -list '.*' ./... > go-test-list.txt`, then `grep -cE '^Test' go-test-list.txt` and `grep -cE '^Fuzz' go-test-list.txt`. This compiles every test binary and runs nothing. |
+| Top-level Go tests in the default build | 3,685 tests and 1 fuzz target | `go test -list '.*' ./... > go-test-list.txt`, then `grep -cE '^Test' go-test-list.txt` and `grep -cE '^Fuzz' go-test-list.txt`. This builds and starts every test binary and lists its top-level tests without running a test body; package initialisation and `TestMain` do run. |
 | `func Test...` declarations in source | 3,710 in 385 files | `grep -rcE '^func Test[A-Z_a-z0-9]*\(' --include='*_test.go' --exclude-dir=node_modules --exclude-dir=.claude --exclude-dir=prototypes . \| awk -F: '$2>0{f++; t+=$2} END{print t, f}'`. Higher than the line above because it counts each package's `TestMain` and the tests behind the `keptingest` build tag in `internal/alert`. |
 | Packages that call `NewTestDB` | 16 | `grep -rlE 'NewTestDB\(' --include='*_test.go' --exclude-dir=node_modules --exclude-dir=.claude . \| xargs -n1 dirname \| sort -u \| wc -l` |
 | `NewTestDB(` call sites | 1,797 | `grep -rcE 'NewTestDB\(' --include='*_test.go' --exclude-dir=node_modules --exclude-dir=.claude --exclude-dir=prototypes . \| awk -F: '{t+=$2} END{print t}'` |

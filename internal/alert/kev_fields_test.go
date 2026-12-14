@@ -56,10 +56,12 @@ func TestKEVFields_DateComparisons(t *testing.T) {
 		{"date_published", "neq", "2020-01-01T00:00:00Z", nil},
 	}
 	for _, tt := range tests {
-		got := activationMatches(t, ctx, tdb, ev, orgID, "and", rule(tt.field, tt.op, tt.value))
-		if !slices.Equal(got, tt.want) {
-			t.Errorf("%s %s %s: matched %v, want %v", tt.field, tt.op, tt.value, got, tt.want)
-		}
+		t.Run(tt.field+" "+tt.op+" "+tt.value, func(t *testing.T) {
+			got := activationMatches(t, ctx, tdb, ev, orgID, "and", rule(tt.field, tt.op, tt.value))
+			if !slices.Equal(got, tt.want) {
+				t.Errorf("%s %s %s: matched %v, want %v", tt.field, tt.op, tt.value, got, tt.want)
+			}
+		})
 	}
 }
 
@@ -162,9 +164,11 @@ func TestKEVFields_SeededCorpus(t *testing.T) {
 		},
 	}
 	for _, tt := range tests {
-		got := activationMatches(t, ctx, tdb, ev, orgID, "and", tt.conditions)
-		if !slices.Equal(got, tt.want) {
-			t.Errorf("%s: matched %v, want %v", tt.name, got, tt.want)
-		}
+		t.Run(tt.name, func(t *testing.T) {
+			got := activationMatches(t, ctx, tdb, ev, orgID, "and", tt.conditions)
+			if !slices.Equal(got, tt.want) {
+				t.Errorf("%s: matched %v, want %v", tt.name, got, tt.want)
+			}
+		})
 	}
 }

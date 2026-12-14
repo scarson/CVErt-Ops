@@ -1,5 +1,5 @@
 <!-- ABOUTME: Site admin feed status page with pause/resume controls and log viewer. -->
-<!-- ABOUTME: Extends the FeedStatusView pattern with admin-specific actions. -->
+<!-- ABOUTME: Lists every feed's status, refreshed every 30 seconds, with a button to trigger a run. -->
 
 <script setup lang="ts">
 import { ref, onMounted, onUnmounted } from 'vue'

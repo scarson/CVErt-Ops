@@ -1,5 +1,5 @@
 // ABOUTME: Test-only hooks into Worker internals for the notify_test package.
-// ABOUTME: They replace the Slack pacer, take, record or hook its slots, swap the logger, run one claim tick, fail a progress write or claim renewal, hook a renewal, shorten chunk requests and replace recovery's page size, bound and page source.
+// ABOUTME: They replace the Slack pacer, take, record or hook its slots, swap the logger, run one claim tick, fail a progress write or claim renewal, hook a renewal, shorten chunk requests, replace recovery's page size, bound and page source, and read recovery's traversal state.
 package notify
 
 import (
@@ -114,6 +114,26 @@ func SetRecoveryBound(w *Worker, bound func(ctx context.Context) (time.Time, err
 // store's OrphanedAlertEvents.
 func SetOrphanPage(w *Worker, page func(ctx context.Context, cursorTime time.Time, cursorID uuid.UUID, bound time.Time, limit int) ([]generated.OrphanedAlertEventsRow, error)) {
 	w.orphanPage = page
+}
+
+// RecoveryTraversalState is the state of a Worker's recovery traversal after a pass:
+// whether a traversal is active, its bound, and its cursor.
+type RecoveryTraversalState struct {
+	Active     bool
+	Bound      time.Time
+	CursorTime time.Time
+	CursorID   uuid.UUID
+}
+
+// RecoveryTraversal returns the state of w's recovery traversal. Call it from the
+// goroutine that runs w's recovery passes.
+func RecoveryTraversal(w *Worker) RecoveryTraversalState {
+	return RecoveryTraversalState{
+		Active:     w.recovery.active,
+		Bound:      w.recovery.bound,
+		CursorTime: w.recovery.cursorTime,
+		CursorID:   w.recovery.cursorID,
+	}
 }
 
 // WebhookClientTimeout bounds one webhook request.

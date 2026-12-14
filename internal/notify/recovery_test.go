@@ -1,10 +1,13 @@
 // ABOUTME: End-to-end tests of orphan recovery with the real Dispatcher and Worker: a lost fan-out is sent once with its stored payload.
-// ABOUTME: Also covers fires recovery must not send (resolved, superseded) and forces writer interleavings with locks and trigger gates.
+// ABOUTME: Also covers fires recovery must not send (resolved, superseded), writer interleavings forced with locks and trigger gates, and the cursor traversal across passes.
 package notify_test
 
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
 	"strings"
 	"testing"
 	"time"
@@ -14,6 +17,7 @@ import (
 	"github.com/scarson/cvert-ops/internal/feed"
 	"github.com/scarson/cvert-ops/internal/merge"
 	"github.com/scarson/cvert-ops/internal/notify"
+	generated "github.com/scarson/cvert-ops/internal/store/generated"
 	"github.com/scarson/cvert-ops/internal/testutil"
 )
 
@@ -469,4 +473,453 @@ func TestRecovery_SupersededWithInvertedTransactionOrder(t *testing.T) {
 	}
 	assertBatchEntries(t, s, ctx, controlRule.ID, controlChan, controlPayload)
 	assertNoErrorLogged(t, logs)
+}
+
+// owedFire is an event recorded for a traversal test whose fan-out is owed, with the rule
+// and channel its delivery goes to.
+type owedFire struct {
+	orgID, id      uuid.UUID
+	ruleID, chanID uuid.UUID
+	payload        json.RawMessage
+	firedAt        time.Time // the event's first_fired_at and last_fired_at
+}
+
+// newBoundRule creates a webhook channel and an active rule bound to it, named after
+// name, and returns their IDs.
+func newBoundRule(t *testing.T, s *testutil.TestDB, ctx context.Context, orgID uuid.UUID, name string) (ruleID, chanID uuid.UUID) {
+	t.Helper()
+	chanID, _ = mustCreateNotificationChannel(t, s, ctx, orgID, name+"Chan")
+	return mustCreateActiveBoundRule(t, s, ctx, orgID, name+"Rule", chanID).ID, chanID
+}
+
+// recordOwedFire ingests cveID, records a fire of the rule for it with its payload, and
+// sets the event's first_fired_at and last_fired_at to firedAt.
+func recordOwedFire(t *testing.T, s *testutil.TestDB, ctx context.Context, orgID, ruleID, chanID uuid.UUID, cveID string, firedAt time.Time) owedFire {
+	t.Helper()
+	ingestCVE(t, s, ctx, cveID, "Analyzed", 9.8, false)
+	id, payload := mustRecordFire(t, s, ctx, orgID, ruleID, cveID)
+	setFireTimes(t, s, ctx, firedAt, id)
+	return owedFire{orgID: orgID, id: id, ruleID: ruleID, chanID: chanID, payload: payload, firedAt: firedAt}
+}
+
+// assertTraversalAt checks that w's recovery traversal is active with its cursor at f.
+func assertTraversalAt(t *testing.T, w *notify.Worker, f owedFire, when string) {
+	t.Helper()
+	got := notify.RecoveryTraversal(w)
+	if !got.Active || !got.CursorTime.Equal(f.firedAt) || got.CursorID != f.id {
+		t.Errorf("%s: traversal %+v, want active with its cursor at event %s fired at %v", when, got, f.id, f.firedAt)
+	}
+}
+
+// assertTraversalInactive checks that w has no recovery traversal active, so its next
+// pass starts one.
+func assertTraversalInactive(t *testing.T, w *notify.Worker, when string) {
+	t.Helper()
+	if got := notify.RecoveryTraversal(w); got.Active {
+		t.Errorf("%s: traversal %+v is active, want inactive", when, got)
+	}
+}
+
+// databaseNow reads the database's now() once. A traversal test sets each event's fire
+// times to a fixed offset from it.
+func databaseNow(t *testing.T, s *testutil.TestDB, ctx context.Context) time.Time {
+	t.Helper()
+	var now time.Time
+	if err := s.DB().QueryRowContext(ctx, `SELECT now()`).Scan(&now); err != nil {
+		t.Fatalf("read the database's now(): %v", err)
+	}
+	return now
+}
+
+// deliveryRefusal is the error a refuseDeliveriesTo trigger raises.
+const deliveryRefusal = "test: delivery to channel refused"
+
+// refuseDeliveriesTo installs a test trigger that raises for every delivery write to
+// chanID, so each fan-out of an event whose rule is bound to it fails and keeps the
+// event's payload. It returns a function that drops the trigger.
+func refuseDeliveriesTo(t *testing.T, ctx context.Context, s *testutil.TestDB, chanID uuid.UUID) (drop func()) {
+	t.Helper()
+	return installTrigger(t, ctx, s, "refuse_channel_delivery", "BEFORE INSERT", "notification_deliveries", "FOR EACH ROW",
+		fmt.Sprintf(`IF NEW.channel_id = '%s'::uuid THEN
+			RAISE EXCEPTION '%s';
+		END IF;
+		RETURN NEW;`, chanID, deliveryRefusal))
+}
+
+// runRecoveryPass runs one recovery pass of w with a fresh log capture, and returns what
+// that pass logged.
+func runRecoveryPass(ctx context.Context, w *notify.Worker) *notify.LogCapture {
+	logs := notify.CaptureLog(w)
+	w.RunRecoveryOnce(ctx)
+	return logs
+}
+
+// fanoutFailureLogged reports whether the pass logged a failed fan-out of f.
+func fanoutFailureLogged(logs *notify.LogCapture, f owedFire) bool {
+	return logs.Logged(slog.LevelError, "recovery fanout", "org_id="+f.orgID.String(), "event_id="+f.id.String())
+}
+
+// assertRecovered checks that f's channel holds exactly f's payload and that f's payload
+// was claimed.
+func assertRecovered(t *testing.T, s *testutil.TestDB, ctx context.Context, f owedFire, when string) {
+	t.Helper()
+	if p := storedFanoutPayload(t, s, ctx, f.id); p != nil {
+		t.Errorf("%s: event %s still owes payload %s, want it claimed", when, f.id, p)
+	}
+	assertBatchEntries(t, s, ctx, f.ruleID, f.chanID, f.payload)
+}
+
+// assertStillOwed checks that f keeps its payload and that f's channel has no alert entry.
+func assertStillOwed(t *testing.T, s *testutil.TestDB, ctx context.Context, f owedFire, when string) {
+	t.Helper()
+	assertPayloadEqual(t, s, ctx, f.id, f.payload, when)
+	if got := alertBatchEntries(t, s, ctx, f.ruleID, f.chanID); len(got) != 0 {
+		t.Errorf("%s: channel %s of event %s holds alert entries %s, want none", when, f.chanID, f.id, got)
+	}
+}
+
+// pageCall is the arguments of one call of a recovery pass to its page source.
+type pageCall struct {
+	cursorTime time.Time
+	cursorID   uuid.UUID
+	bound      time.Time
+	limit      int
+}
+
+// recordPages makes w's recovery passes read their pages from the store's
+// OrphanedAlertEvents through a wrapper that records the arguments of every call. When
+// failCall is positive, that call, counted from 1, returns failErr instead. Only the
+// goroutine running the recovery passes calls the wrapper, so the record needs no lock.
+func recordPages(w *notify.Worker, s *testutil.TestDB, failCall int, failErr error) *[]pageCall {
+	calls := &[]pageCall{}
+	notify.SetOrphanPage(w, func(ctx context.Context, cursorTime time.Time, cursorID uuid.UUID, bound time.Time, limit int) ([]generated.OrphanedAlertEventsRow, error) {
+		*calls = append(*calls, pageCall{cursorTime: cursorTime, cursorID: cursorID, bound: bound, limit: limit})
+		if len(*calls) == failCall {
+			return nil, failErr
+		}
+		return s.OrphanedAlertEvents(ctx, cursorTime, cursorID, bound, limit)
+	})
+	return calls
+}
+
+// TestRecovery_ContinuesPastFailingPage fills the first page with two events whose
+// fan-outs fail. The next pass reads past them and sends the event behind them.
+func TestRecovery_ContinuesPastFailingPage(t *testing.T) {
+	t.Parallel()
+	s := testutil.NewTestDB(t)
+	ctx := context.Background()
+
+	anchor := databaseNow(t, s, ctx)
+	org := s.MustCreateOrg(t, ctx, "TraversalFailingPageOrg")
+	r1, c1 := newBoundRule(t, s, ctx, org.ID, "TraversalFailingPageR1")
+	r2, c2 := newBoundRule(t, s, ctx, org.ID, "TraversalFailingPageR2")
+	f1 := recordOwedFire(t, s, ctx, org.ID, r1, c1, "CVE-2025-0401", anchor.Add(-60*time.Minute))
+	f2 := recordOwedFire(t, s, ctx, org.ID, r1, c1, "CVE-2025-0402", anchor.Add(-59*time.Minute))
+	e3 := recordOwedFire(t, s, ctx, org.ID, r2, c2, "CVE-2025-0403", anchor.Add(-58*time.Minute))
+	refuseDeliveriesTo(t, ctx, s, c1)
+
+	w, _ := newRecoveryWorker(t, s, 0)
+	notify.SetRecoveryPageSize(w, 2)
+
+	logs := runRecoveryPass(ctx, w)
+	for _, f := range []owedFire{f1, f2} {
+		if !fanoutFailureLogged(logs, f) {
+			t.Errorf("pass 1 logged no fan-out failure for event %s:\n%s", f.id, logs)
+		}
+	}
+	for _, f := range []owedFire{f1, f2, e3} {
+		assertStillOwed(t, s, ctx, f, "after pass 1")
+	}
+	assertTraversalAt(t, w, f2, "after pass 1")
+
+	logs = runRecoveryPass(ctx, w)
+	assertNoErrorLogged(t, logs)
+	assertStillOwed(t, s, ctx, f1, "after pass 2")
+	assertStillOwed(t, s, ctx, f2, "after pass 2")
+	assertRecovered(t, s, ctx, e3, "after pass 2")
+	assertTraversalInactive(t, w, "after pass 2")
+}
+
+// TestRecovery_ShortPageRestarts ends a traversal at a short page. The next traversal
+// starts again from the beginning and sends an event whose fan-out failed in the first.
+func TestRecovery_ShortPageRestarts(t *testing.T) {
+	t.Parallel()
+	s := testutil.NewTestDB(t)
+	ctx := context.Background()
+
+	anchor := databaseNow(t, s, ctx)
+	org := s.MustCreateOrg(t, ctx, "TraversalShortPageOrg")
+	r1, c1 := newBoundRule(t, s, ctx, org.ID, "TraversalShortPageR1")
+	r2, c2 := newBoundRule(t, s, ctx, org.ID, "TraversalShortPageR2")
+	r3, c3 := newBoundRule(t, s, ctx, org.ID, "TraversalShortPageR3")
+	e1 := recordOwedFire(t, s, ctx, org.ID, r1, c1, "CVE-2025-0411", anchor.Add(-60*time.Minute))
+	e2 := recordOwedFire(t, s, ctx, org.ID, r2, c2, "CVE-2025-0412", anchor.Add(-59*time.Minute))
+	e3 := recordOwedFire(t, s, ctx, org.ID, r3, c3, "CVE-2025-0413", anchor.Add(-58*time.Minute))
+	drop := refuseDeliveriesTo(t, ctx, s, c1)
+
+	w, _ := newRecoveryWorker(t, s, 0)
+	notify.SetRecoveryPageSize(w, 2)
+
+	logs := runRecoveryPass(ctx, w)
+	if !fanoutFailureLogged(logs, e1) {
+		t.Errorf("pass 1 logged no fan-out failure for event %s:\n%s", e1.id, logs)
+	}
+	assertStillOwed(t, s, ctx, e1, "after pass 1")
+	assertStillOwed(t, s, ctx, e3, "after pass 1")
+	assertRecovered(t, s, ctx, e2, "after pass 1")
+	assertTraversalAt(t, w, e2, "after pass 1")
+
+	logs = runRecoveryPass(ctx, w)
+	assertNoErrorLogged(t, logs)
+	assertStillOwed(t, s, ctx, e1, "after pass 2")
+	assertRecovered(t, s, ctx, e3, "after pass 2")
+	assertTraversalInactive(t, w, "after pass 2")
+
+	drop()
+	logs = runRecoveryPass(ctx, w)
+	assertNoErrorLogged(t, logs)
+	assertRecovered(t, s, ctx, e1, "after pass 3")
+	assertTraversalInactive(t, w, "after pass 3")
+}
+
+// TestRecovery_UnsuspendedOrgBehindCursorRecoveredNextTraversal suspends the org of the
+// oldest event, so the traversal's cursor passes it. After unsuspend the traversal goes
+// on from its cursor, and the next traversal sends the event.
+func TestRecovery_UnsuspendedOrgBehindCursorRecoveredNextTraversal(t *testing.T) {
+	t.Parallel()
+	s := testutil.NewTestDB(t)
+	ctx := context.Background()
+
+	anchor := databaseNow(t, s, ctx)
+	orgX := s.MustCreateOrg(t, ctx, "TraversalSuspendedOrgX")
+	orgY := s.MustCreateOrg(t, ctx, "TraversalSuspendedOrgY")
+	r1, c1 := newBoundRule(t, s, ctx, orgX.ID, "TraversalSuspendedR1")
+	r2, c2 := newBoundRule(t, s, ctx, orgY.ID, "TraversalSuspendedR2")
+	r3, c3 := newBoundRule(t, s, ctx, orgY.ID, "TraversalSuspendedR3")
+	e1 := recordOwedFire(t, s, ctx, orgX.ID, r1, c1, "CVE-2025-0421", anchor.Add(-60*time.Minute))
+	e2 := recordOwedFire(t, s, ctx, orgY.ID, r2, c2, "CVE-2025-0422", anchor.Add(-59*time.Minute))
+	e3 := recordOwedFire(t, s, ctx, orgY.ID, r3, c3, "CVE-2025-0423", anchor.Add(-58*time.Minute))
+	setOrgSuspended(t, s, orgX.ID, true)
+
+	w, _ := newRecoveryWorker(t, s, 0)
+	notify.SetRecoveryPageSize(w, 1)
+
+	logs := runRecoveryPass(ctx, w)
+	assertNoErrorLogged(t, logs)
+	assertStillOwed(t, s, ctx, e1, "after pass 1")
+	assertStillOwed(t, s, ctx, e3, "after pass 1")
+	assertRecovered(t, s, ctx, e2, "after pass 1")
+	assertTraversalAt(t, w, e2, "after pass 1")
+
+	setOrgSuspended(t, s, orgX.ID, false)
+
+	logs = runRecoveryPass(ctx, w)
+	assertNoErrorLogged(t, logs)
+	assertStillOwed(t, s, ctx, e1, "after pass 2")
+	assertRecovered(t, s, ctx, e3, "after pass 2")
+	assertTraversalAt(t, w, e3, "after pass 2")
+
+	logs = runRecoveryPass(ctx, w)
+	assertNoErrorLogged(t, logs)
+	assertStillOwed(t, s, ctx, e1, "after pass 3")
+	assertTraversalInactive(t, w, "after pass 3")
+
+	logs = runRecoveryPass(ctx, w)
+	assertNoErrorLogged(t, logs)
+	assertTraversalAt(t, w, e1, "after pass 4")
+	assertRecovered(t, s, ctx, e1, "after pass 4")
+	assertRecovered(t, s, ctx, e2, "after pass 4")
+	assertRecovered(t, s, ctx, e3, "after pass 4")
+}
+
+// TestRecovery_KeepsBoundForWholeTraversal gives the first traversal a bound an hour
+// before the database's now(), and later traversals the store's bound. Events that fired
+// between the two bounds are left to the next traversal, so a traversal ends even while
+// newer events keep firing.
+func TestRecovery_KeepsBoundForWholeTraversal(t *testing.T) {
+	t.Parallel()
+	s := testutil.NewTestDB(t)
+	ctx := context.Background()
+
+	anchor := databaseNow(t, s, ctx)
+	firstBound := anchor.Add(-time.Hour)
+	org := s.MustCreateOrg(t, ctx, "TraversalBoundOrg")
+	fire := func(name, cveID string, offset time.Duration) owedFire {
+		t.Helper()
+		ruleID, chanID := newBoundRule(t, s, ctx, org.ID, name)
+		return recordOwedFire(t, s, ctx, org.ID, ruleID, chanID, cveID, anchor.Add(offset))
+	}
+	// O1 and O2 fired before the first bound; N1, N2 and N3 between the two bounds.
+	o1 := fire("TraversalBoundO1", "CVE-2025-0431", -121*time.Minute)
+	o2 := fire("TraversalBoundO2", "CVE-2025-0432", -120*time.Minute)
+	n1 := fire("TraversalBoundN1", "CVE-2025-0433", -32*time.Minute)
+	n2 := fire("TraversalBoundN2", "CVE-2025-0434", -31*time.Minute)
+	n3 := fire("TraversalBoundN3", "CVE-2025-0435", -30*time.Minute)
+
+	w, _ := newRecoveryWorker(t, s, 0)
+	notify.SetRecoveryPageSize(w, 1)
+	// The bound source returns firstBound on its first call and the store's bound after,
+	// recording each store bound it returns.
+	var boundCalls int
+	var storeBounds []time.Time
+	notify.SetRecoveryBound(w, func(ctx context.Context) (time.Time, error) {
+		boundCalls++
+		if boundCalls == 1 {
+			return firstBound, nil
+		}
+		b, err := s.AlertRecoveryBound(ctx)
+		if err == nil {
+			storeBounds = append(storeBounds, b)
+		}
+		return b, err
+	})
+	pages := recordPages(w, s, 0, nil)
+
+	logs := runRecoveryPass(ctx, w)
+	assertNoErrorLogged(t, logs)
+	for _, f := range []owedFire{o2, n1, n2, n3} {
+		assertStillOwed(t, s, ctx, f, "after pass 1")
+	}
+	assertRecovered(t, s, ctx, o1, "after pass 1")
+	assertTraversalAt(t, w, o1, "after pass 1")
+	if got := notify.RecoveryTraversal(w).Bound; !got.Equal(firstBound) {
+		t.Errorf("after pass 1: traversal bound %v, want the first bound %v", got, firstBound)
+	}
+
+	logs = runRecoveryPass(ctx, w)
+	assertNoErrorLogged(t, logs)
+	for _, f := range []owedFire{n1, n2, n3} {
+		assertStillOwed(t, s, ctx, f, "after pass 2")
+	}
+	assertRecovered(t, s, ctx, o2, "after pass 2")
+	assertTraversalAt(t, w, o2, "after pass 2")
+	if got := notify.RecoveryTraversal(w).Bound; !got.Equal(firstBound) {
+		t.Errorf("after pass 2: traversal bound %v, want the first bound %v", got, firstBound)
+	}
+
+	logs = runRecoveryPass(ctx, w)
+	assertNoErrorLogged(t, logs)
+	for _, f := range []owedFire{n1, n2, n3} {
+		assertStillOwed(t, s, ctx, f, "after pass 3")
+	}
+	// The stored bound of an inactive traversal is unspecified, so it is not checked.
+	assertTraversalInactive(t, w, "after pass 3")
+
+	logs = runRecoveryPass(ctx, w)
+	assertNoErrorLogged(t, logs)
+	assertStillOwed(t, s, ctx, n2, "after pass 4")
+	assertStillOwed(t, s, ctx, n3, "after pass 4")
+	assertRecovered(t, s, ctx, n1, "after pass 4")
+	assertTraversalAt(t, w, n1, "after pass 4")
+
+	// Every pass read one page. Passes 1 to 3 passed the first bound, and pass 4 the
+	// store's bound, read by the traversal it started.
+	if len(*pages) != 4 {
+		t.Fatalf("the passes read %d pages %+v, want one per pass", len(*pages), *pages)
+	}
+	for i, call := range (*pages)[:3] {
+		if !call.bound.Equal(firstBound) {
+			t.Errorf("pass %d read its page with bound %v, want the first traversal's %v", i+1, call.bound, firstBound)
+		}
+	}
+	if len(storeBounds) != 1 {
+		t.Fatalf("the store's bound was read %d times %v, want once, by pass 4", len(storeBounds), storeBounds)
+	}
+	if got := (*pages)[3].bound; !got.Equal(storeBounds[0]) {
+		t.Errorf("pass 4 read its page with bound %v, want the store's bound %v", got, storeBounds[0])
+	}
+}
+
+// TestRecovery_BoundReadErrorLeavesTraversalInactive fails the first read of the bound.
+// The pass logs it and reads no page; the next pass starts a traversal and sends the
+// event.
+func TestRecovery_BoundReadErrorLeavesTraversalInactive(t *testing.T) {
+	t.Parallel()
+	s := testutil.NewTestDB(t)
+	ctx := context.Background()
+
+	anchor := databaseNow(t, s, ctx)
+	org := s.MustCreateOrg(t, ctx, "TraversalBoundErrorOrg")
+	r1, c1 := newBoundRule(t, s, ctx, org.ID, "TraversalBoundErrorR1")
+	e := recordOwedFire(t, s, ctx, org.ID, r1, c1, "CVE-2025-0441", anchor.Add(-60*time.Minute))
+
+	w, _ := newRecoveryWorker(t, s, 0)
+	const boundRefusal = "test: bound read refused"
+	var boundCalls int
+	notify.SetRecoveryBound(w, func(ctx context.Context) (time.Time, error) {
+		boundCalls++
+		if boundCalls == 1 {
+			return time.Time{}, errors.New(boundRefusal)
+		}
+		return s.AlertRecoveryBound(ctx)
+	})
+	pages := recordPages(w, s, 0, nil)
+
+	logs := runRecoveryPass(ctx, w)
+	if !logs.Logged(slog.LevelError, "orphaned event recovery bound", `err="`+boundRefusal+`"`) {
+		t.Errorf("pass 1 did not log the bound read error:\n%s", logs)
+	}
+	if len(*pages) != 0 {
+		t.Errorf("pass 1 read pages %+v after the bound read failed, want none", *pages)
+	}
+	assertStillOwed(t, s, ctx, e, "after pass 1")
+	assertTraversalInactive(t, w, "after pass 1")
+
+	logs = runRecoveryPass(ctx, w)
+	assertNoErrorLogged(t, logs)
+	assertRecovered(t, s, ctx, e, "after pass 2")
+}
+
+// TestRecovery_PageReadErrorKeepsCursor fails the second page read. The pass logs it, and
+// the next pass reads on from where the traversal was, without retrying the event whose
+// fan-out failed before the error.
+func TestRecovery_PageReadErrorKeepsCursor(t *testing.T) {
+	t.Parallel()
+	s := testutil.NewTestDB(t)
+	ctx := context.Background()
+
+	anchor := databaseNow(t, s, ctx)
+	org := s.MustCreateOrg(t, ctx, "TraversalPageErrorOrg")
+	r1, c1 := newBoundRule(t, s, ctx, org.ID, "TraversalPageErrorR1")
+	r2, c2 := newBoundRule(t, s, ctx, org.ID, "TraversalPageErrorR2")
+	r3, c3 := newBoundRule(t, s, ctx, org.ID, "TraversalPageErrorR3")
+	f1 := recordOwedFire(t, s, ctx, org.ID, r1, c1, "CVE-2025-0451", anchor.Add(-60*time.Minute))
+	e2 := recordOwedFire(t, s, ctx, org.ID, r2, c2, "CVE-2025-0452", anchor.Add(-59*time.Minute))
+	e3 := recordOwedFire(t, s, ctx, org.ID, r3, c3, "CVE-2025-0453", anchor.Add(-58*time.Minute))
+	refuseDeliveriesTo(t, ctx, s, c1)
+
+	w, _ := newRecoveryWorker(t, s, 0)
+	notify.SetRecoveryPageSize(w, 2)
+	const pageRefusal = "test: page read refused"
+	recordPages(w, s, 2, errors.New(pageRefusal))
+
+	logs := runRecoveryPass(ctx, w)
+	if !fanoutFailureLogged(logs, f1) {
+		t.Errorf("pass 1 logged no fan-out failure for event %s:\n%s", f1.id, logs)
+	}
+	assertStillOwed(t, s, ctx, f1, "after pass 1")
+	assertStillOwed(t, s, ctx, e3, "after pass 1")
+	assertRecovered(t, s, ctx, e2, "after pass 1")
+	assertTraversalAt(t, w, e2, "after pass 1")
+	afterPass1 := notify.RecoveryTraversal(w)
+
+	logs = runRecoveryPass(ctx, w)
+	if !logs.Logged(slog.LevelError, "orphaned event scan", `err="`+pageRefusal+`"`) {
+		t.Errorf("pass 2 did not log the page read error:\n%s", logs)
+	}
+	if fanoutFailureLogged(logs, f1) {
+		t.Errorf("pass 2 attempted event %s after its page read failed:\n%s", f1.id, logs)
+	}
+	assertStillOwed(t, s, ctx, f1, "after pass 2")
+	assertStillOwed(t, s, ctx, e3, "after pass 2")
+	if got := notify.RecoveryTraversal(w); got.Active != afterPass1.Active || !got.Bound.Equal(afterPass1.Bound) ||
+		!got.CursorTime.Equal(afterPass1.CursorTime) || got.CursorID != afterPass1.CursorID {
+		t.Errorf("after pass 2: traversal %+v, want the state after pass 1 %+v", got, afterPass1)
+	}
+
+	logs = runRecoveryPass(ctx, w)
+	assertNoErrorLogged(t, logs)
+	assertStillOwed(t, s, ctx, f1, "after pass 3")
+	assertRecovered(t, s, ctx, e3, "after pass 3")
+	assertTraversalInactive(t, w, "after pass 3")
 }

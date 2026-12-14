@@ -128,6 +128,8 @@ Evidence: `inventory-internal-alert.md` (finding AN-2), `inventory-cmd-cvert-ops
 
 **Ruling (Sam, 2026-12-14, about 07:10 UTC).** Delete both components. The web session removes each component with its spec in one PR of its own, which names the 19 removed tests and shows that nothing else imports either file. The suite's Vitest count goes from 696 to 677 for this reason and no other.
 
+**Done.** PR #343, merged at 07:40 UTC on 2026-12-14: both components and both specs deleted, the 19 removed test titles listed by name in the PR body, a whole-suite case comparison showing exactly those 19 removed and nothing else changed, `npm run lint`, `type-check` and `build` clean. The one living-document citation, a sentence in `PLAN.md`'s list of frontend features not yet built, saying the view existed without a route, was removed by the orchestrator.
+
 ### Product defect: two dialogs show "validation failed" without the field message (2026-12-14, fix planned)
 
 **What was found.** The server's validation problems carry `detail: "validation failed"` and put the field message in `errors[]` (`internal/api/watchlists.go:589-592`). `web/src/components/watchlist/AddItemDialog.vue:130` and `CreateWatchlistDialog.vue:80` display only `detail`. The tests did not catch it because their fake puts the field message in `detail`. Evidence: `inventory-web-vitest.md`, section 4 and "For Sam".

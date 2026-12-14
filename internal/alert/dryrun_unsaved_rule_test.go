@@ -5,6 +5,7 @@ package alert_test
 import (
 	"context"
 	"database/sql"
+	"slices"
 	"testing"
 	"time"
 
@@ -26,18 +27,31 @@ func countRows(t *testing.T, db *sql.DB, table string) int {
 }
 
 func TestDryRunRule_UnsavedRuleWritesNoAlertEvents(t *testing.T) {
-	// Not parallel: the NVD golden fixtures set an environment variable.
+	t.Parallel()
 	tdb := testutil.NewTestDB(t)
-	testutil.SeedCorpus(t, tdb)
+	ctx := context.Background()
+	// The look-back window is the 365 days before lookbackNow: from 2025-04-01. One
+	// match falls inside it and one before it, so the whole-corpus count (2) and the
+	// look-back count (1) differ; the low CVE in the window matches neither.
+	const (
+		cveInWindow     = "CVE-2025-90011"
+		cveBeforeWindow = "CVE-2025-90012"
+		cveLow          = "CVE-2025-90013"
+	)
+	ingestTargetedCVE(t, ctx, tdb, cveInWindow, "CRITICAL", time.Date(2025, 10, 1, 0, 0, 0, 0, time.UTC))
+	ingestTargetedCVE(t, ctx, tdb, cveBeforeWindow, "HIGH", time.Date(2025, 3, 1, 0, 0, 0, 0, time.UTC))
+	ingestTargetedCVE(t, ctx, tdb, cveLow, "LOW", time.Date(2025, 12, 1, 0, 0, 0, 0, time.UTC))
 	ev := newTestEvaluator(t, tdb)
 	ev.SetClock(func() time.Time { return lookbackNow })
-	ctx := context.Background()
 	orgID := createTestOrg(t, tdb.DB())
 
 	// A saved rule's activation writes events first, so the counts start above zero.
 	activated := activationMatches(t, ctx, tdb, ev, orgID, "and", criticalOrHigh)
 	if len(activated) == 0 {
 		t.Fatal("activation of the saved rule matched nothing; want critical and high CVEs")
+	}
+	if want := []string{cveInWindow, cveBeforeWindow}; !slices.Equal(activated, want) { // sorted by CVE ID text
+		t.Fatalf("activation of the saved rule matched %v, want %v", activated, want)
 	}
 
 	compiled := compileRule(t, "and", criticalOrHigh, orgID, nil)
@@ -58,6 +72,9 @@ func TestDryRunRule_UnsavedRuleWritesNoAlertEvents(t *testing.T) {
 		}
 		if opts.LookbackDays > 0 && (result.Lookback == nil || result.Lookback.Counts == nil || result.Lookback.Counts.Total == 0) {
 			t.Errorf("DryRunRule(%+v): Lookback = %+v, want matches counted", opts, result.Lookback)
+		} else if opts.LookbackDays > 0 && result.Lookback.Counts.Total != 1 {
+			t.Errorf("DryRunRule(%+v): look-back counted %d matches, want 1 (only %s matches in the window)",
+				opts, result.Lookback.Counts.Total, cveInWindow)
 		}
 
 		if got := countRows(t, tdb.DB(), "alert_events"); got != eventsBefore {

@@ -111,7 +111,7 @@ So the helper's own test lets two feeds stop producing patches. Other tests woul
 
 **(c) Both.** (a) plus the `t.Setenv` part of (b).
 
-## 6. Recommendation: (c), in two fix units (numbered 1 and 3 in `inventory-internal-testutil.md` section 7)
+## 6. Recommendation: (c), in two fix units (numbered 1 and 2 in `inventory-internal-testutil.md` section 8)
 
 **First unit: SeedCorpus without `t.Setenv`** (INFRA-2). Delete `seedcorpus.go:184`. Its test: `TestSeedCorpus` and a `GoldenPatch(t, "nvd", ...)` call run from parallel subtests. Effect on its own: the 19 callers can call `t.Parallel`; the seeds then overlap with other tests instead of pausing the binary. The owning sessions add `t.Parallel` to their callers.
 
@@ -138,11 +138,11 @@ Properties the design must keep, and how each is tested in `internal/testutil`:
 | Pipeline-verification tests keep direct ingestion | `SeedCorpus(t, db)` keeps its behaviour; `internal/merge`'s two tests and `TestSeedCorpus` keep calling it | unchanged tests |
 | A test can still get a corpus in a non-default state | `NewCorpusDB` returns an ordinary `TestDB`; a test changes its own clone, or uses `NewTestDB` plus `SeedCorpus` or `merge.Ingest` for a different ingestion | — |
 
-Which callers adopt `NewCorpusDB` is each package session's decision, with this default: alert 9 and store 3 (seed right after `NewTestDB`; the three alert tests that change the corpus change their own clone); api 1 at once (`TestCVEs_KEVFieldsOnSeededCorpus`), the two check-integration tests once `newSecurityFixture` can take a database (their cursors and tenant data are then written on the clone, as today); `TestGetCVEFixStatus_SeededCorpus` stays on `SeedCorpus` until its owner decides what its clock check means (open question below); merge 0; testutil 0.
+Which callers adopt `NewCorpusDB` is each package session's decision, with this default: alert 4 (its inventory, AN-1, moves the other five to two or three CVEs through `merge.Ingest`; a test that changes the corpus changes its own clone), store 3 (seed right after `NewTestDB`); api 1 at once (`TestCVEs_KEVFieldsOnSeededCorpus`), the two check-integration tests once `newSecurityFixture` can take a database (their cursors and tenant data are then written on the clone, as today); `TestGetCVEFixStatus_SeededCorpus` stays on `SeedCorpus` until its owner decides what its clock check means (open question below); merge 0; testutil 0.
 
-**Expected saving.** Estimates from the baseline's caller durations, which include each test's own work, so they are upper bounds on what seeding costs today. A caller that moves to the template trades an empty clone plus a seed for a corpus clone, so its saving is the seed minus the difference between the two clones' cost, which the measurement runs give (`inventory-db-lifecycle.md` section 4, runs 2 and 5, extended to the corpus template's size, clone and drop).
+**Expected saving.** Estimates from the baseline's caller durations, which include each test's own work, so they are upper bounds on what seeding costs today. A caller that moves to the template trades an empty clone plus a seed for a corpus clone, so its saving is the seed minus the difference between the two clones' cost, which the measurement runs give (`inventory-db-lifecycle.md` section 4, results: a serial corpus clone costs 0.019 s more than an empty one with the default strategy; concurrent corpus clones were not measured).
 
-- alert: nine serial seeds (about 190 s of a 349 s package) become one seed (14 to 37 s) plus nine clones; about 150 to 170 s off.
+- alert: nine serial seeds (about 190 s of a 349 s package) become one seed (14 to 37 s in the baseline, and 48 s in one loaded measurement run, so not a firm bound) plus four clones, with the other five tests moved to targeted merges by the `alert-notify` session (AN-1), which must keep their negative controls (records that must stay excluded, `inventory-internal-alert.md` AN-1); about 150 to 170 s off between the two changes, a hypothesis.
 - api: at first one adopter (`TestCVEs_KEVFieldsOnSeededCorpus`, 33.9 s) and three callers left on parallel `SeedCorpus`; once the check fixtures take a database, three adopters. The seeds that remain still take their own time, but beside the parallel tests rather than pausing them. About 30 to 60 s off 138 s, depending on adoption.
 - store: three serial seeds (48.5 s of 76.3 s) become one seed overlapping the parallel tests; about 30 to 40 s off.
 - merge: no adopter. With the `t.Setenv` gone its two seeds run beside each other and the parallel tests; the package's floor is still the slower seed (about 20 s), so about 13 to 18 s off its 38 s.

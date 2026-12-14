@@ -43,6 +43,7 @@ func doTriggerFeed(t *testing.T, ctx context.Context, ts *httptest.Server, acces
 // ── Tests ─────────────────────────────────────────────────────────────────────
 
 func TestAdminFeeds_ListWithSeededData(t *testing.T) {
+	t.Parallel()
 	db := testutil.NewTestDB(t)
 	_, ts := newRegisterServer(t, db, "open")
 	ctx := context.Background()
@@ -150,6 +151,7 @@ func TestAdminFeeds_ListWithSeededData(t *testing.T) {
 }
 
 func TestAdminFeeds_ListEmptyDB(t *testing.T) {
+	t.Parallel()
 	db := testutil.NewTestDB(t)
 	_, ts := newRegisterServer(t, db, "open")
 	ctx := context.Background()
@@ -192,6 +194,7 @@ func TestAdminFeeds_ListEmptyDB(t *testing.T) {
 }
 
 func TestAdminFeeds_TriggerFeed(t *testing.T) {
+	t.Parallel()
 	db := testutil.NewTestDB(t)
 	_, ts := newRegisterServer(t, db, "open")
 	ctx := context.Background()
@@ -221,6 +224,7 @@ func TestAdminFeeds_TriggerFeed(t *testing.T) {
 }
 
 func TestAdminFeeds_TriggerEPSS(t *testing.T) {
+	t.Parallel()
 	db := testutil.NewTestDB(t)
 	_, ts := newRegisterServer(t, db, "open")
 	ctx := context.Background()
@@ -239,6 +243,7 @@ func TestAdminFeeds_TriggerEPSS(t *testing.T) {
 }
 
 func TestAdminFeeds_TriggerUnknownFeed(t *testing.T) {
+	t.Parallel()
 	db := testutil.NewTestDB(t)
 	_, ts := newRegisterServer(t, db, "open")
 	ctx := context.Background()
@@ -257,6 +262,7 @@ func TestAdminFeeds_TriggerUnknownFeed(t *testing.T) {
 }
 
 func TestAdminFeeds_TriggerAlreadyPending(t *testing.T) {
+	t.Parallel()
 	db := testutil.NewTestDB(t)
 	_, ts := newRegisterServer(t, db, "open")
 	ctx := context.Background()
@@ -281,6 +287,11 @@ func TestAdminFeeds_TriggerAlreadyPending(t *testing.T) {
 	}
 }
 
+// TestAdminFeeds_RegisteredGenericFeedVisible registers a feed in the
+// process-wide feed registry and resets the registry in cleanup, so it does not
+// call t.Parallel: beside another test it could register the feed twice or clear
+// that test's registration, and a parallel test that lists feeds would see the
+// extra feed.
 func TestAdminFeeds_RegisteredGenericFeedVisible(t *testing.T) {
 	ingest.RegisterFeed("acme-scanner")
 	t.Cleanup(func() { ingest.ResetRegistry() })
@@ -328,6 +339,10 @@ func TestAdminFeeds_RegisteredGenericFeedVisible(t *testing.T) {
 	}
 }
 
+// TestAdminFeeds_TriggerRegisteredGenericFeed registers a feed in the
+// process-wide feed registry and resets the registry in cleanup, so it does not
+// call t.Parallel, for the same reasons as
+// TestAdminFeeds_RegisteredGenericFeedVisible.
 func TestAdminFeeds_TriggerRegisteredGenericFeed(t *testing.T) {
 	ingest.RegisterFeed("acme-scanner")
 	t.Cleanup(func() { ingest.ResetRegistry() })
@@ -350,6 +365,7 @@ func TestAdminFeeds_TriggerRegisteredGenericFeed(t *testing.T) {
 }
 
 func TestAdminFeeds_RequiresAuth(t *testing.T) {
+	t.Parallel()
 	db := testutil.NewTestDB(t)
 	_, ts := newRegisterServer(t, db, "open")
 	ctx := context.Background()
@@ -368,6 +384,7 @@ func TestAdminFeeds_RequiresAuth(t *testing.T) {
 }
 
 func TestAdminFeeds_NonSiteAdmin_403(t *testing.T) {
+	t.Parallel()
 	db := testutil.NewTestDB(t)
 	_, ts := newRegisterServer(t, db, "open")
 	ctx := context.Background()

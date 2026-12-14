@@ -2,6 +2,8 @@
 
 Date: 2026-11-13. Author: Claude, for Sam. Status: draft for Sam's review. No implementation code exists. New public surfaces (an MCP endpoint in the server, a client binary, its commands, flags and exit codes, an MCP tool set) and new dependencies need Sam's approval before code. Section 12 lists the decisions, with the strongest case against each recommendation. Sam has decided one (streamable HTTP is the primary MCP transport) and set a burden of proof on another (a hand-written API client must justify itself against a generated one; section 4.2 finds it does not).
 
+**Superseded in part on 2026-12-14.** The open decisions of section 12 are settled, and section 13's delivery is replaced, by `dev/plans/2026-12-14-agent-access-decisions-and-delivery-plan.md` (decision table in its section 3, delivery slices in its section 5, and in its section 10 the statements below that landed work has overtaken). Where the two documents differ, that one is right.
+
 Review ledger: `dev/plans/reviews/2026-11-13-api-client-cli-and-mcp-server-design.ledger.md`.
 
 ## 1. Goal and scope

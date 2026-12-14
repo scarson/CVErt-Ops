@@ -1,5 +1,5 @@
 // ABOUTME: Smoke tests for the HTTP handler: liveness, security headers, request input limits and middleware.
-// ABOUTME: Most use a server with no database; TestSmokeHealthz starts a real Postgres container.
+// ABOUTME: Most use a server with no database; TestSmokeHealthz uses a private database cloned from the shared Postgres template.
 package api_test
 
 import (
@@ -11,61 +11,30 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/jackc/pgx/v5/pgxpool"
-	tcpostgres "github.com/testcontainers/testcontainers-go/modules/postgres"
-
 	"github.com/scarson/cvert-ops/internal/api"
 	"github.com/scarson/cvert-ops/internal/config"
-	"github.com/scarson/cvert-ops/internal/store"
+	"github.com/scarson/cvert-ops/internal/testutil"
 )
 
-// TestSmokeHealthz starts a real Postgres container, builds the HTTP handler,
-// and asserts that /healthz returns 200 {"status":"alive"} and /metrics returns 200.
+// TestSmokeHealthz builds the HTTP handler on a migrated test database, pings
+// that database's pool, and asserts that /healthz returns 200 {"status":"alive"}
+// and that /metrics returns 200.
 //
-// This is a coarse integration test: if it passes, the router wiring, DB pool
-// creation, and Prometheus handler are all operational. It is intentionally
-// minimal — Phase 1 will add more targeted tests per feature.
+// This is a coarse integration test of the router wiring with a real database
+// pool. It is intentionally minimal.
 func TestSmokeHealthz(t *testing.T) {
 	t.Parallel()
 
 	ctx := context.Background()
 
-	// ── Start Postgres container ──────────────────────────────────────────────
-	pgCtr, err := tcpostgres.Run(ctx,
-		"postgres:18-alpine",
-		tcpostgres.WithDatabase("cvert_ops_test"),
-		tcpostgres.WithUsername("cvert_ops_test"),
-		tcpostgres.WithPassword("testpassword"),
-		tcpostgres.BasicWaitStrategies(), // waits for "ready to accept connections" ×2 + port
-	)
-	if err != nil {
-		t.Fatalf("start postgres container: %v", err)
-	}
-	t.Cleanup(func() {
-		if err := pgCtr.Terminate(ctx); err != nil {
-			t.Logf("terminate postgres container: %v", err)
-		}
-	})
-
-	connStr, err := pgCtr.ConnectionString(ctx, "sslmode=disable")
-	if err != nil {
-		t.Fatalf("get connection string: %v", err)
-	}
-
-	// ── Connect pgxpool ───────────────────────────────────────────────────────
-	pool, err := pgxpool.New(ctx, connStr)
-	if err != nil {
-		t.Fatalf("open pgxpool: %v", err)
-	}
-	t.Cleanup(pool.Close)
-
-	if err := pool.Ping(ctx); err != nil {
+	db := testutil.NewTestDB(t)
+	if err := db.Store.Pool().Ping(ctx); err != nil {
 		t.Fatalf("ping db: %v", err)
 	}
 
 	// ── Build handler and test server ────────────────────────────────────────
 	cfg := &config.Config{Argon2MaxConcurrent: 5}
-	apiSrv, err := api.NewServer(store.New(pool), cfg, api.ServerDeps{})
+	apiSrv, err := api.NewServer(db.Store, cfg, api.ServerDeps{})
 	if err != nil {
 		t.Fatalf("NewServer: %v", err)
 	}

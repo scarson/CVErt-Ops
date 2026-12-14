@@ -97,13 +97,19 @@ None of these is a problem for CI. The setting can stay.
 
 The `go test` timeouts are at or above the job's 15-minute limit: 1,800 s in the API and store jobs, 900 s in `test-other` (`ci.yml:74,102,136`), which leaves no room for checkout, setup and the build steps before it. A stuck test binary is therefore ended by the runner cancelling the job, and `go test` never prints the goroutine dump it prints when its own timeout fires. Run 43387539199 (2026-11-13) is an example: `Test: Other` was cancelled at 922 s with `The operation was canceled` and no test output naming a test (`gh run view 43387539199 --log \| grep 'Test: Other' \| tail`); the cancellation alone does not show which test, or whether a test hung at all. `-timeout` applies to each test binary from the start of its tests (Go 1.27 `src/testing/testing.go:2600-2605`), and before the binary starts the job has spent its checkout, setup, frontend build, `go vet` and `-race` compile time, up to about 4 minutes in the step table above. Proposal INFRA-20: `-timeout=10m` as a first value (the figure `CLAUDE.md` uses for the full suite), checked against the latest-starting binaries under `-race` in the next run, so a stuck binary is more likely to fail with a stack dump before the job limit.
 
-## 7. Should `test-other` be split?
+## 7. Requests from the `internal/api` inventory
+
+- **Shard balance.** The api inventory projects 94.8 s of serial time in `^Test[A-I]` against 6.4 s in `^Test[J-Z]`, all of it the four seeding tests and other serial tests that fall in A-I, and recommends reassessing the split from CI logs only after the corpus tests leave the serial phase. That agrees with INFRA-19.
+- **`-parallel` (API-9).** `go test`'s `-parallel` defaults to `GOMAXPROCS`: 24 on this host, 4 on GitHub's public-repository runners (4 vCPUs). If the DB tests spend much of their time waiting on Postgres, 4 leaves the runner idle; whether they do is not known (the api inventory says so). More parallel tests also mean more connections and more Argon2 memory per process under `-race`. Proposed experiment before any `ci.yml` change, with the orchestrator's agreement for whole-package runs: `internal/api` through the runner at `--parallel 4`, `8` and `24` on the same revision and in one session, after the corpus-template units land (the baseline predates them), and the same with `--race`, recording memory as well as time. If the package's wall-clock depends strongly on `-parallel`, a `-parallel 8` in `ci.yml` is worth one `main` run to check; local runs cannot show the runner's memory limit, and the `main` run can.
+- **`automemlimit` (AN-41).** Not a `ci.yml` matter: see `inventory-internal-testutil.md` section 7.
+
+## 8. Should `test-other` be split?
 
 Not yet. Its test step is about compile time plus its longest package (`internal/alert`, 133 s in CI), and splitting the job would run the `-race` compile, checkout, Go setup and frontend build twice. After the corpus template lands, `internal/alert` should drop well below `internal/check` (114.6 s), and the job's test step would be bounded by `internal/check` instead; the saving would come from the packages, not the split.
 
 If a split is still wanted after re-measuring, a rule that does not depend on test names: by whether the package starts a container, read from the code (`grep -rlE 'testutil\.Run\(m\)|os\.Exit\(Run\(m\)\)' --include='*_test.go'` gives the 16 DB-backed packages; `docker` also starts containers). That keeps every Docker user in one job and puts `internal/check`, the longest package without a database, in the other. It changes when a package gains or loses `testutil.Run`, which is the property that matters for Docker load, and never when a test is renamed.
 
-## 8. Findings
+## 9. Findings
 
 | ID | Category | Cost | Evidence | Proposed fix | Files touched | Risk |
 |---|---|---|---|---|---|---|
@@ -114,6 +120,6 @@ If a split is still wanted after re-measuring, a rule that does not depend on te
 | INFRA-22 | inconsistency | the vulnerability scanner version is not pinned, so a scan can change between two runs of the same commit | `ci.yml:162` (`govulncheck@latest`); `golangci-lint` is pinned (`ci.yml:37`) | pin `govulncheck` to a version | `.github/workflows/ci.yml` | low |
 | INFRA-23 | performance | 7 to 86 s per job (measured in the three test jobs that build it), in five job definitions, six executions with the API matrix | frontend build in `lint`, both API shards, `test-other`, `govulncheck`, `build` | leave for now: `web/embed.go` needs `web/dist` to compile; a shared build artefact would add a job dependency and upload/download time. Re-measure after INFRA-18 | — | — |
 
-## 9. Proposed fix unit
+## 10. Proposed fix unit
 
 One PR, `.github/workflows/ci.yml` only: INFRA-18, INFRA-20 and INFRA-22. Its body says that CI runs only for `main`, so the change is checked by reading it and by Sam's next `dev` to `main` PR. It should land after the corpus-template units, so that the next `main` run measures the jobs with both changes and the shard question (INFRA-19) can be answered from one run.

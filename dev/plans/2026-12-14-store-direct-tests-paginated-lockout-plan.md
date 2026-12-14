@@ -103,11 +103,11 @@ notes and commit messages.
      in the Deviations / Discoveries subsections below it — never above the table. -->
 
 **Plan review:** ✅ COMPLETED 2026-12-14 — 1 round by the area's Astra collaborator (`codex-collab` `cvert-testaudit-store-data`, turn 3, STATUS OK). `plan-review-cycle` was not run: CAMPAIGN.md section 11 forbids starting Claude subagents, and section 8 names Astra as the plan reviewer. Phase 0 was added after that round and is reviewed with the PR.
-**Overall:** 5/5 phases shipped on branch `claude/store-direct-tests-paginated-lockout`; PR to `dev` open (see table).
+**Overall:** 5/5 phases shipped; PR #356 merged to `dev` at `06c1b813` on 2026-12-14.
 
 | Phase | Status | Ship SHA(s) | Notes |
 |---|---|---|---|
-| 0 — Tests a broken implementation passes (U-store-5) | ✅ Shipped | `a66c0013`, `51496950` | PR to dev, not yet merged |
+| 0 — Tests a broken implementation passes (U-store-5) | ✅ Shipped | `a66c0013`, `51496950` | PR #356 merged at `06c1b813` |
 | 1 — Admin list methods | ✅ Shipped | `a66c0013`, `51496950` | same PR |
 | 2 — Feed fetch logs and CVE version ranges | ✅ Shipped | `a66c0013`, `51496950` | same PR |
 | 3 — Login lockout methods | ✅ Shipped | `a66c0013` | same PR |
@@ -143,7 +143,7 @@ Shared fixed times: use `base := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)` an
 
 ## Phase 0 — Tests a broken implementation passes (U-store-5)
 
-**Execution Status:** ✅ SHIPPED at `a66c0013` and `51496950` on 2026-12-14 (PR to `dev` open)
+**Execution Status:** ✅ SHIPPED at `a66c0013` and `51496950` on 2026-12-14 (PR #356 merged at `06c1b813`)
 
 Held files left out (CAMPAIGN.md section 3; open PRs of other sessions): `alert_event_expand_test.go` (PR #335) and `alert_rule_test.go` (fan-out work), so `TestListAlertEvents_NoExpandLeavesContextNil`, `TestListAlertEvents_ExpandRuleDeletedRule` and `TestUpdateAlertRuleRun_WithError` wait. `TestExecuteDSLQuery_NegativeLimitClamped` (`dsl_executor_test.go`) belongs to U-store-2. Each change below adds assertions; none removes or loosens one. Each needs a break test.
 
@@ -175,7 +175,7 @@ Record both `VerifyRecoveryCode` errors and assert both are nil (the losing call
 
 ## Phase 1 — Admin list methods
 
-**Execution Status:** ✅ SHIPPED at `a66c0013` and `51496950` on 2026-12-14 (PR to `dev` open)
+**Execution Status:** ✅ SHIPPED at `a66c0013` and `51496950` on 2026-12-14 (PR #356 merged at `06c1b813`)
 
 New file: `internal/store/admin_list_test.go`. ABOUTME: "Direct tests for the site admin list methods: organizations, users, deliveries and audit entries." / "Covers keyset pagination with ties on created_at, filters, and the aggregate columns."
 
@@ -233,7 +233,7 @@ Review the batch once, from a perspective the individual tasks did not apply (fo
 
 ## Phase 2 — Feed fetch logs and CVE version ranges
 
-**Execution Status:** ✅ SHIPPED at `a66c0013` and `51496950` on 2026-12-14 (PR to `dev` open)
+**Execution Status:** ✅ SHIPPED at `a66c0013` and `51496950` on 2026-12-14 (PR #356 merged at `06c1b813`)
 
 ### Task 2.1 — `TestListFeedFetchLogsPaginated`
 
@@ -260,7 +260,7 @@ Review the batch once from a perspective the tasks did not apply. Stop when a ro
 
 ## Phase 3 — Login lockout methods
 
-**Execution Status:** ✅ SHIPPED at `a66c0013` and `51496950` on 2026-12-14 (PR to `dev` open)
+**Execution Status:** ✅ SHIPPED at `a66c0013` and `51496950` on 2026-12-14 (PR #356 merged at `06c1b813`)
 
 New file: `internal/store/auth_lockout_test.go`. ABOUTME: "Direct tests for the login lockout store methods: failure counting, the lock at the threshold, and the reset." / "The lockout manager in internal/api relies on sql.ErrNoRows for unknown emails."
 
@@ -287,7 +287,7 @@ Review the batch once from a perspective the tasks did not apply. Stop when a ro
 
 ## Phase 4 — Verification and PR
 
-**Execution Status:** ✅ SHIPPED at `a66c0013` and `51496950` on 2026-12-14 (PR to `dev` open)
+**Execution Status:** ✅ SHIPPED at `a66c0013` and `51496950` on 2026-12-14 (PR #356 merged at `06c1b813`)
 
 1. Run all new and changed tests in one `test-targeted` call (the Phase 0 tests by name plus `--run TestAdminListOrgs --run TestAdminListUsers --run TestAdminListDeliveries --run TestAdminListAuditEntries --run TestListFeedFetchLogsPaginated --run TestGetCVEVersionRanges --run TestLoginLockout`). `STATUS: PASS`; record `CASES` and the log path.
 2. `test-targeted cases --log <log>` for the PR body's case list (the nine-method tests are new; the Phase 0 tests keep their names, and their before-and-after case sets come from a run on `origin/dev` and a run on the branch, compared with `test-targeted diff-cases`).

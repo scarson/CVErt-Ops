@@ -152,10 +152,9 @@ async function responseProblemType(response: Response): Promise<string | undefin
 }
 
 // Unsent copies of requests in flight, made before the first fetch reads the body,
-// so a request with a body can be sent again after a refresh. Keyed by the request
-// object rather than the middleware id: when a fetch rejects, the network-error
-// middleware answers first and the onError hooks after it never run, so an
-// id-keyed entry would never be removed.
+// so a request with a body can be sent again after a refresh. Keyed weakly by the
+// request object, so a copy goes away with its request even when this middleware's
+// onResponse does not run (a response handler registered after it throws).
 const retryCopies = new WeakMap<Request, Request>()
 
 // Attempts token refresh on 401 responses, then retries the original request.
@@ -297,6 +296,11 @@ const client = createClient<paths>({
   credentials: 'include',
 })
 
+// Error middleware runs in reverse order of registration and stops at the first
+// one that returns a response. The network-error middleware returns one for every
+// request that was not aborted, so it is registered first and runs last, after the
+// org-access middleware has forgotten the failed request.
+client.use(networkErrorMiddleware)
 // Request middleware runs in order of registration. The refresh middleware keeps a
 // copy of the request it sees for the retry, so middleware that changes requests
 // (the CSRF header) is registered before it.
@@ -306,6 +310,5 @@ client.use(csrfMiddleware)
 client.use(orgAccessMiddleware)
 client.use(refreshMiddleware)
 client.use(passwordChangeRequiredMiddleware)
-client.use(networkErrorMiddleware)
 
 export default client

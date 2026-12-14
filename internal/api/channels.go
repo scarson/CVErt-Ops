@@ -50,8 +50,8 @@ type ChannelEntry struct {
 	Name      string          `json:"name"`
 	Type      string          `json:"type"`
 	Config    json.RawMessage `json:"config" doc:"Secrets are masked for every role. custom_headers keeps header names with each value replaced by [REDACTED]; url is reduced to scheme://host/***. A webhook format of json or slack is shown unmasked; a webhook config stored without a format is delivered as json. The value of any field delivery does not read is replaced by [REDACTED]."`
-	CreatedAt string          `json:"created_at"`
-	UpdatedAt string          `json:"updated_at"`
+	CreatedAt string          `json:"created_at" format:"date-time"`
+	UpdatedAt string          `json:"updated_at" format:"date-time"`
 }
 
 // channelCreateEntry extends ChannelEntry with the signing secret, returned only at creation.

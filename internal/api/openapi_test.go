@@ -584,6 +584,19 @@ func TestOpenAPISpec_SSOCreateScopesOptional(t *testing.T) {
 	}
 }
 
+// TestOpenAPISpec_ChannelEntryTimestampsAreDateTimes verifies that a channel's
+// created_at and updated_at, which the handlers write as RFC 3339, are
+// documented as date-time strings.
+func TestOpenAPISpec_ChannelEntryTimestampsAreDateTimes(t *testing.T) {
+	spec := buildOpenAPISpec(t)
+	props := spec["components"].(map[string]any)["schemas"].(map[string]any)["ChannelEntry"].(map[string]any)["properties"].(map[string]any)
+	for _, name := range []string{"created_at", "updated_at"} {
+		if got := props[name].(map[string]any)["format"]; got != "date-time" {
+			t.Errorf("ChannelEntry.%s format = %v, want date-time", name, got)
+		}
+	}
+}
+
 // TestOpenAPISpec_APIKeyScopeOptional verifies that the API key create body documents scope
 // as optional, with full or watch as its only values: the handler treats an omitted scope as full.
 func TestOpenAPISpec_APIKeyScopeOptional(t *testing.T) {

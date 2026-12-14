@@ -2657,6 +2657,7 @@ export interface components {
             readonly $schema?: string;
             /** @description Secrets are masked for every role. custom_headers keeps header names with each value replaced by [REDACTED]; url is reduced to scheme://host/***. A webhook format of json or slack is shown unmasked; a webhook config stored without a format is delivered as json. The value of any field delivery does not read is replaced by [REDACTED]. */
             config: unknown;
+            /** Format: date-time */
             created_at: string;
             id: string;
             name: string;
@@ -2664,6 +2665,7 @@ export interface components {
             /** @description Webhook channels only. Shown once, at creation. */
             signing_secret?: string;
             type: string;
+            /** Format: date-time */
             updated_at: string;
         };
         ChannelEntry: {
@@ -2675,11 +2677,13 @@ export interface components {
             readonly $schema?: string;
             /** @description Secrets are masked for every role. custom_headers keeps header names with each value replaced by [REDACTED]; url is reduced to scheme://host/***. A webhook format of json or slack is shown unmasked; a webhook config stored without a format is delivered as json. The value of any field delivery does not read is replaced by [REDACTED]. */
             config: unknown;
+            /** Format: date-time */
             created_at: string;
             id: string;
             name: string;
             org_id: string;
             type: string;
+            /** Format: date-time */
             updated_at: string;
         };
         CheckAdvisory: {

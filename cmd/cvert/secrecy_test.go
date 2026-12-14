@@ -1,0 +1,57 @@
+// ABOUTME: Tests that the configured key never reaches stdout or stderr, whatever the source of the text:
+// ABOUTME: a success body, a problem detail, a constructor error that quotes the URL or the CA file's path.
+package main
+
+import (
+	"net/http"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+// assertWithheld checks a run whose output held the key: exit 1, nothing of it
+// written, and the fixed message on stderr.
+func assertWithheld(t *testing.T, res cliResult) {
+	t.Helper()
+	if res.code != exitFailure {
+		t.Errorf("exit %d, want %d", res.code, exitFailure)
+	}
+	if res.stdout != "" {
+		t.Errorf("stdout = %q, want nothing", res.stdout)
+	}
+	if res.stderr != withheldMessage+"\n" {
+		t.Errorf("stderr = %q, want only %q", res.stderr, withheldMessage)
+	}
+}
+
+func TestKeyInSuccessBodyIsWithheld(t *testing.T) {
+	srv := newAPIServer(t, func(w http.ResponseWriter, _ *http.Request, _ string) {
+		writeJSON(w, 200, strings.Replace(whoamiBody, `"name": "ci"`, `"name": "`+testKey+`"`, 1))
+	})
+	assertWithheld(t, runCLI(t, srv.URL, "", "whoami"))
+}
+
+func TestKeyInProblemDetailNeverPrinted(t *testing.T) {
+	srv := newAPIServer(t, func(w http.ResponseWriter, _ *http.Request, _ string) {
+		writeProblem(w, 403, "", "Forbidden", "key "+testKey+" may not do this")
+	})
+	res := runCLI(t, srv.URL, "", "whoami")
+	if res.code != exitPermission {
+		t.Errorf("exit %d, want %d", res.code, exitPermission)
+	}
+	if !strings.HasPrefix(res.stderr, "cvert: ") || !strings.Contains(res.stderr, "may not do this") {
+		t.Errorf("stderr = %q, want a cvert: line and the problem's detail without the key", res.stderr)
+	}
+}
+
+func TestKeyInURLIsWithheld(t *testing.T) {
+	env := []string{"CVERT_URL=https://cvert example.internal/" + testKey, "CVERT_API_KEY=" + testKey}
+	assertWithheld(t, runWith(t, testKey, env, "", "whoami"))
+}
+
+func TestKeyInCAFilePathIsWithheld(t *testing.T) {
+	srv := unusedServer(t)
+	caFile := filepath.Join(t.TempDir(), testKey+".pem")
+	env := []string{"CVERT_URL=" + srv.URL, "CVERT_API_KEY=" + testKey, "CVERT_CA_FILE=" + caFile}
+	assertWithheld(t, runWith(t, testKey, env, "", "whoami"))
+}

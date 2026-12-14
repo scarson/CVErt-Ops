@@ -36,6 +36,15 @@ const (
 // than one request may. The caller splits the request.
 const problemTypeCandidateLimit = "urn:cvert:error:candidate_limit_exceeded"
 
+// problemTypeCheckBusy marks a 503 for a version check that found every check
+// slot in use; nothing was read. The caller retries after the Retry-After header.
+const problemTypeCheckBusy = "urn:cvert:error:check_busy"
+
+// problemTypeCheckTimeLimit marks a 503 for a version check that did not finish
+// within its time limit, or whose request was cancelled; nothing was answered.
+// The caller retries, or splits the items over several requests.
+const problemTypeCheckTimeLimit = "urn:cvert:error:check_time_limit"
+
 // CheckRequest is the version check request body.
 type CheckRequest struct {
 	Items         []CheckItem `json:"items" minItems:"1" maxItems:"500" doc:"The components to check, answered in this order. An item that cannot be read is answered with status invalid; the others are still answered."`
@@ -128,7 +137,7 @@ type CheckAdvisory struct {
 	FixEcosystem       *string             `json:"fix_ecosystem" doc:"The ecosystem of the package range that names fixed_version, preferring the item's own when several do. For an Ubuntu item it can be the release's other stream: Ubuntu:Pro:<release> means the fix is published only through Ubuntu Pro. Null when fixed_version is null or comes from an NVD or CNA range."`
 	MatchedRanges      []CheckMatchedRange `json:"matched_ranges" doc:"Ranges that contain the version. At most 20."`
 	MatchedRangesTotal int                 `json:"matched_ranges_total" doc:"How many ranges contain the version. Verdicts and fixes use all of them."`
-	Severity           *string             `json:"severity" doc:"The advisory's severity, as the feed sent it."`
+	Severity           *string             `json:"severity" doc:"The severity stored for the advisory; compare case-insensitively."`
 	CVSSv3Score        *float64            `json:"cvss_v3_score" doc:"The advisory's CVSS v3 base score."`
 	EPSSScore          *float64            `json:"epss_score" doc:"Highest EPSS score of the CVEs in cve_ids; null when none of them has a score, which means not known."`
 	InCISAKEV          *bool               `json:"in_cisa_kev" doc:"Whether any CVE in cve_ids is in CISA KEV; null when the record names no CVE that is held, which means not known, not false."`
@@ -194,7 +203,8 @@ func (srv *Server) checkComponentsHandler(w http.ResponseWriter, r *http.Request
 	}
 
 	// middleware.RequestSize only wraps the body, so the limit shows up here as a
-	// read error, which decodeJSON would report as malformed JSON.
+	// read error. The 413 is the one decodeJSON answers; any other read error is a
+	// plain 400 here, where decodeJSON would report it as invalid JSON.
 	body, err := io.ReadAll(r.Body)
 	if err != nil {
 		var tooLarge *http.MaxBytesError
@@ -242,7 +252,7 @@ func (srv *Server) checkComponentsHandler(w http.ResponseWriter, r *http.Request
 	results, err := srv.runCheck(ctx, orgID, items, keys, epssThreshold)
 	if errors.Is(err, errCheckSlotsBusy) {
 		w.Header().Set("Retry-After", "1")
-		writeProblem(w, http.StatusServiceUnavailable, "all version check slots are in use; retry shortly")
+		writeProblemTyped(w, http.StatusServiceUnavailable, problemTypeCheckBusy, "all version check slots are in use; retry shortly")
 		return
 	}
 	if err != nil {
@@ -300,9 +310,9 @@ func writeCheckFailure(w http.ResponseWriter, r *http.Request, ctx context.Conte
 	switch {
 	case errors.Is(err, store.ErrCandidateLimit):
 		writeProblemTyped(w, http.StatusUnprocessableEntity, problemTypeCandidateLimit,
-			"the request reads more candidate rows than one request may; split the items over several requests")
+			"the request reads more candidate rows, or more bytes of row data, than one request may; split the items over several requests")
 	case ctx.Err() != nil, pgErrCode(err) == store.SQLStateQueryCanceled:
-		writeProblem(w, http.StatusServiceUnavailable,
+		writeProblemTyped(w, http.StatusServiceUnavailable, problemTypeCheckTimeLimit,
 			"the version check took too long or the request was cancelled, so nothing was answered; retry, or split the items over several requests")
 	default:
 		slog.ErrorContext(r.Context(), "version check", "error", err)

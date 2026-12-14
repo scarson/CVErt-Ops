@@ -66,10 +66,7 @@ func TestOrgReadOnlyTx_StatementsShareOneSnapshot(t *testing.T) {
 	err = store.OrgReadOnlyTx(ctx, tdb.DB(), org.ID, 0, func(tx *sql.Tx) error {
 		before = countItems(tx)
 		cveID := "CVE-2024-0001"
-		if _, err := tdb.CreateWatchlistItem(ctx, org.ID, wl.ID,
-			store.CreateWatchlistItemParams{ItemType: "cve", CveID: &cveID}); err != nil {
-			return err
-		}
+		mustAddWatchlistItem(t, tdb, ctx, org.ID, wl.ID, store.CreateWatchlistItemParams{ItemType: "cve", CveID: &cveID})
 		after = countItems(tx)
 		return nil
 	})

@@ -27,6 +27,7 @@ var watchScopeRoutes = map[string]struct{}{
 	"POST /api/v1/orgs/{org_id}/watchlists/{id}/items":             {},
 	"PUT /api/v1/orgs/{org_id}/watchlists/{id}/items":              {},
 	"DELETE /api/v1/orgs/{org_id}/watchlists/{id}/items/{item_id}": {},
+	"PUT /api/v1/orgs/{org_id}/watchlists/{id}/cve-items":          {},
 	"GET /api/v1/orgs/{org_id}/alert-events":                       {},
 	"POST /api/v1/orgs/{org_id}/check":                             {},
 }

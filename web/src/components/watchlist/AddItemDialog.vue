@@ -5,6 +5,7 @@
 import { ref, computed, watch } from 'vue'
 import { useAuthStore } from '@/stores/auth'
 import client from '@/lib/api/client'
+import { problemMessage } from '@/lib/api/problems'
 import {
   Dialog,
   DialogContent,
@@ -127,7 +128,7 @@ async function handleAdd() {
     })
 
     if (fetchError) {
-      error.value = fetchError.detail ?? 'Failed to add item'
+      error.value = problemMessage(fetchError, 'Failed to add item')
       submitting.value = false
       return
     }

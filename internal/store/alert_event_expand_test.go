@@ -70,19 +70,15 @@ func newExpandFixture(t *testing.T, s *testutil.TestDB, orgName string) expandFi
 	}
 	f.watchlist = wl.ID
 	addItem := func(p store.CreateWatchlistItemParams) uuid.UUID {
-		item, err := s.CreateWatchlistItem(ctx, f.org, wl.ID, p)
-		if err != nil {
-			t.Fatalf("create watchlist item: %v", err)
-		}
-		return item.ID
+		return mustAddWatchlistItem(t, s, ctx, f.org, wl.ID, p).ID
 	}
 	f.cveItem = addItem(store.CreateWatchlistItemParams{ItemType: generated.WatchlistItemTypeCve, CveID: &f.watchedCVEItem})
 	f.pkgItem = addItem(store.CreateWatchlistItemParams{ItemType: generated.WatchlistItemTypePackage, Ecosystem: ptr("npm"), PackageName: ptr("lodash")})
 	f.cpeItem = addItem(store.CreateWatchlistItemParams{ItemType: generated.WatchlistItemTypeCpe, CpeNormalized: ptr("cpe:2.3:a:acme:widget")})
 	// A deleted item that would match is left out.
 	deleted := addItem(store.CreateWatchlistItemParams{ItemType: generated.WatchlistItemTypePackage, Ecosystem: ptr("npm"), PackageName: ptr("LODASH")})
-	if ok, err := s.DeleteWatchlistItem(ctx, f.org, wl.ID, deleted); err != nil || !ok {
-		t.Fatalf("delete watchlist item: deleted=%v, err=%v", ok, err)
+	if row, err := s.DeleteWatchlistItem(ctx, f.org, wl.ID, deleted); err != nil || row == nil {
+		t.Fatalf("delete watchlist item: deleted=%v, err=%v", row, err)
 	}
 
 	rule, err := s.CreateAlertRule(ctx, f.org, store.CreateAlertRuleParams{
@@ -97,7 +93,7 @@ func newExpandFixture(t *testing.T, s *testutil.TestDB, orgName string) expandFi
 	}
 	f.rule = rule.ID
 	for _, cve := range []string{f.pkgCVE, f.cpeCVE, f.plainCVE, f.missingCVE} {
-		if _, err := s.InsertAlertEvent(ctx, f.org, rule.ID, cve, "hash-"+cve, false); err != nil {
+		if _, _, err := s.RecordAlertEvent(ctx, f.org, rule.ID, cve, "hash-"+cve); err != nil {
 			t.Fatalf("insert event %s: %v", cve, err)
 		}
 	}

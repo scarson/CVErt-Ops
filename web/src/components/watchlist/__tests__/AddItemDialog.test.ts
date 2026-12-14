@@ -6,15 +6,14 @@ import { mount, flushPromises, VueWrapper } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 import { useAuthStore } from '@/stores/auth'
 import AddItemDialog from '@/components/watchlist/AddItemDialog.vue'
+import { clickTestId, findTestId, setInputValue, stubPointerCapture } from '@/__tests__/dom'
+import { makeWatchlistItem } from '@/__tests__/fixtures'
+import type { components } from '@/lib/api/schema'
 
-vi.mock('vue-router', () => ({
+vi.mock('vue-router', async () => ({
   useRoute: vi.fn<() => unknown>(() => ({ params: {} })),
   useRouter: vi.fn<() => unknown>(() => ({ push: vi.fn<(...args: unknown[]) => unknown>() })),
-  RouterLink: {
-    name: 'RouterLink',
-    props: ['to'],
-    template: '<a :href="to"><slot /></a>',
-  },
+  RouterLink: (await import('@/__tests__/stubs')).RouterLinkAnchor,
 }))
 
 const mockPOST = vi.fn<(...args: unknown[]) => unknown>()
@@ -31,30 +30,19 @@ vi.mock('@/lib/api/client', () => ({
 const TEST_ORG_ID = '00000000-0000-0000-0000-000000000001'
 const TEST_WATCHLIST_ID = 'wl-123'
 
-function makePackageItem(overrides: Record<string, unknown> = {}) {
-  return {
-    id: 'item-001',
-    item_type: 'package',
-    ecosystem: 'npm',
-    package_name: 'lodash',
-    namespace: undefined,
-    cpe_normalized: undefined,
-    created_at: '2025-01-01T00:00:00Z',
-    ...overrides,
-  }
+function makePackageItem(overrides: Parameters<typeof makeWatchlistItem>[0] = {}) {
+  return makeWatchlistItem({ created_at: '2025-01-01T00:00:00Z', ...overrides })
 }
 
-function makeCpeItem(overrides: Record<string, unknown> = {}) {
-  return {
+function makeCpeItem(overrides: Parameters<typeof makeWatchlistItem>[0] = {}) {
+  return makePackageItem({
     id: 'item-002',
     item_type: 'cpe',
     ecosystem: undefined,
     package_name: undefined,
-    namespace: undefined,
     cpe_normalized: 'cpe:2.3:a:vendor:product:*:*:*:*:*:*:*:*',
-    created_at: '2025-01-01T00:00:00Z',
     ...overrides,
-  }
+  })
 }
 
 function mockAddSuccess(item: Record<string, unknown> = makePackageItem()) {
@@ -71,30 +59,28 @@ function mockAddConflict() {
   })
 }
 
-function mockAddValidationError() {
+// The server names each problem in errors[]; detail only says that validation failed.
+function mockAddValidationError(...errors: { message: string; location: string }[]) {
   mockPOST.mockResolvedValueOnce({
     data: undefined,
-    error: { status: 422, detail: 'package_name is required for package items' },
+    error: {
+      // The server omits `type` for an untyped problem, which means about:blank.
+      type: 'about:blank',
+      title: 'Unprocessable Entity',
+      status: 422,
+      detail: 'validation failed',
+      errors,
+    } satisfies components['schemas']['ErrorModel'],
   })
 }
 
-// Dialog content renders inside a portal (teleported to body).
-function findTestId(id: string): HTMLElement | null {
-  return document.querySelector(`[data-testid="${id}"]`)
+const PACKAGE_NAME_ERROR = {
+  message: 'package_name must be 1 to 255 characters',
+  location: 'body.package_name',
 }
-
-function getInput(testId: string): HTMLInputElement {
-  return findTestId(testId) as HTMLInputElement
-}
-
-async function setInputValue(testId: string, value: string) {
-  const input = getInput(testId)
-  const nativeInputValueSetter = Object.getOwnPropertyDescriptor(
-    HTMLInputElement.prototype,
-    'value',
-  )?.set
-  nativeInputValueSetter?.call(input, value)
-  input.dispatchEvent(new Event('input', { bubbles: true }))
+const NAMESPACE_ERROR = {
+  message: 'namespace must be at most 255 characters',
+  location: 'body.namespace',
 }
 
 // reka-ui Select is hard to interact with in JSDOM, so we call the
@@ -111,8 +97,7 @@ async function selectEcosystem(value: string) {
 async function openEcosystemSelect() {
   const trigger = findTestId('ecosystem-select-trigger')
   if (!trigger) throw new Error('ecosystem-select-trigger not found')
-  trigger.hasPointerCapture = () => false
-  trigger.releasePointerCapture = () => {}
+  stubPointerCapture(trigger)
   trigger.dispatchEvent(
     new PointerEvent('pointerdown', { bubbles: true, cancelable: true, button: 0, pointerId: 1 }),
   )
@@ -130,11 +115,6 @@ async function clickOption(testId: string) {
     new PointerEvent('pointerup', { bubbles: true, cancelable: true, button: 0, pointerId: 1 }),
   )
   await flushPromises()
-}
-
-async function clickTestId(testId: string) {
-  const el = findTestId(testId)
-  el?.click()
 }
 
 let wrapper: VueWrapper
@@ -321,7 +301,7 @@ describe('AddItemDialog', () => {
   })
 
   it('shows error on 422 validation', async () => {
-    mockAddValidationError()
+    mockAddValidationError(PACKAGE_NAME_ERROR)
 
     await mountDialog()
     await flushPromises()
@@ -336,8 +316,53 @@ describe('AddItemDialog', () => {
     await flushPromises()
 
     const errorEl = findTestId('add-item-error')
-    expect(errorEl).not.toBeNull()
-    expect(errorEl?.textContent).toContain('package_name is required')
+    expect(errorEl?.textContent?.trim()).toBe('package_name must be 1 to 255 characters')
+  })
+
+  // The handler reports one problem at a time; the problem format allows several.
+  it('shows every validation message the server returns', async () => {
+    mockAddValidationError(PACKAGE_NAME_ERROR, NAMESPACE_ERROR)
+
+    await mountDialog()
+    await flushPromises()
+    await selectEcosystem('npm')
+    await setInputValue('package-name-input', 'something')
+    await flushPromises()
+
+    await clickTestId('add-item-btn')
+    await flushPromises()
+
+    expect(findTestId('add-item-error')?.textContent?.trim()).toBe(
+      'package_name must be 1 to 255 characters; namespace must be at most 255 characters',
+    )
+  })
+
+  it.each([
+    {
+      name: 'a 400 carries a decoder message',
+      error: {
+        status: 400,
+        detail: 'invalid request body',
+        errors: [{ message: 'invalid JSON: jsontext: unexpected EOF', location: 'body' }],
+      },
+    },
+    {
+      name: 'a 422 carries no message',
+      error: { status: 422, detail: 'validation failed', errors: [] },
+    },
+  ])('shows the detail when $name', async ({ error }) => {
+    mockPOST.mockResolvedValueOnce({ data: undefined, error })
+
+    await mountDialog()
+    await flushPromises()
+    await selectEcosystem('npm')
+    await setInputValue('package-name-input', 'something')
+    await flushPromises()
+
+    await clickTestId('add-item-btn')
+    await flushPromises()
+
+    expect(findTestId('add-item-error')?.textContent?.trim()).toBe(error.detail)
   })
 
   it('emits added event on success', async () => {

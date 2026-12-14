@@ -41,7 +41,7 @@ func TestAlertEvents_FeedPollsFromCursor(t *testing.T) {
 	ctx := context.Background()
 	want := []string{expandCVEID, "CVE-2024-72002", "CVE-2024-72003"}
 	for _, cve := range want[1:] {
-		if _, err := f.db.InsertAlertEvent(ctx, f.orgID, f.ruleID, cve, "hash-1", false); err != nil {
+		if _, _, err := f.db.RecordAlertEvent(ctx, f.orgID, f.ruleID, cve, "hash-1"); err != nil {
 			t.Fatalf("insert event: %v", err)
 		}
 	}
@@ -85,7 +85,7 @@ func TestAlertEvents_FeedPollsFromCursor(t *testing.T) {
 func TestAlertEvents_DescendingHonoursLimit(t *testing.T) {
 	t.Parallel()
 	f := newExpandAPIFixture(t)
-	if _, err := f.db.InsertAlertEvent(context.Background(), f.orgID, f.ruleID, "CVE-2024-72009", "hash-1", false); err != nil {
+	if _, _, err := f.db.RecordAlertEvent(context.Background(), f.orgID, f.ruleID, "CVE-2024-72009", "hash-1"); err != nil {
 		t.Fatalf("insert event: %v", err)
 	}
 	first := f.feedPage(t, "?limit=1")
@@ -116,6 +116,8 @@ func TestAlertEvents_FeedParameterValidation(t *testing.T) {
 		"?expand=rule&limit=101", // expand=rule pages are capped at 100
 		"?order=asc&expand=cve,rule&limit=101",
 		"?order=asc&limit=abc",
+		"?order=asc&last_match_state=open", // only true or false
+		"?order=asc&last_match_state=",
 	} {
 		if status, body := f.list(t, q); status != http.StatusBadRequest {
 			t.Errorf("%s: status = %d, want 400 (body %s)", q, status, body)
@@ -126,11 +128,37 @@ func TestAlertEvents_FeedParameterValidation(t *testing.T) {
 		"?order=asc&after=" + encodeAlertEventFeedCursor(-3), // history positions are negative
 		"?expand=rule&limit=100", "?expand=cve&limit=1000",
 		"?order=asc&rule_id=" + f.ruleID.String() + "&cve_id=" + expandCVEID,
-		"?order=asc&last_match_state=true", "?order=asc&since=2026-01-01T00:00:00Z",
+		"?order=asc&last_match_state=true", "?order=asc&last_match_state=false", "?last_match_state=false",
+		"?order=asc&since=2026-01-01T00:00:00Z",
 	} {
 		if status, body := f.list(t, q); status != http.StatusOK {
 			t.Errorf("%s: status = %d, want 200 (body %s)", q, status, body)
 		}
+	}
+
+	// An empty after is a first poll: the fixture's one event and the same cursor.
+	first := f.feedPage(t, "?order=asc")
+	emptyAfter := f.feedPage(t, "?order=asc&after=")
+	if len(emptyAfter.Items) != 1 || emptyAfter.Items[0].CveID != expandCVEID || emptyAfter.NextCursor == "" ||
+		emptyAfter.NextCursor != first.NextCursor {
+		t.Errorf("?order=asc&after= = %+v, want the first poll %+v", emptyAfter, first)
+	}
+
+	// A first page whose filter matches nothing (the fixture's event is open) has an
+	// empty items array and no next_cursor member.
+	status, body := f.list(t, "?order=asc&last_match_state=false")
+	if status != http.StatusOK {
+		t.Fatalf("?order=asc&last_match_state=false: status = %d, want 200 (body %s)", status, body)
+	}
+	var members map[string]json.RawMessage
+	if err := json.Unmarshal(body, &members); err != nil {
+		t.Fatalf("decode %s: %v", body, err)
+	}
+	if string(members["items"]) != "[]" {
+		t.Errorf("items = %s, want []", members["items"])
+	}
+	if raw, present := members["next_cursor"]; present {
+		t.Errorf("next_cursor = %s, want the member absent", raw)
 	}
 }
 
@@ -146,7 +174,7 @@ func TestAlertEvents_FeedWithRuleFilterAndExpand(t *testing.T) {
 	if err != nil {
 		t.Fatalf("create rule: %v", err)
 	}
-	if _, err := f.db.InsertAlertEvent(ctx, f.orgID, other.ID, expandCVEID, "hash-1", false); err != nil {
+	if _, _, err := f.db.RecordAlertEvent(ctx, f.orgID, other.ID, expandCVEID, "hash-1"); err != nil {
 		t.Fatalf("insert event: %v", err)
 	}
 

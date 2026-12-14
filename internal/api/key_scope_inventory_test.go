@@ -159,6 +159,7 @@ var keyScopeRouteInventory = []struct {
 	{"POST", "/api/v1/orgs/{org_id}/watchlists/{id}/items", scopeAllow},
 	{"PUT", "/api/v1/orgs/{org_id}/watchlists/{id}/items", scopeAllow},
 	{"DELETE", "/api/v1/orgs/{org_id}/watchlists/{id}/items/{item_id}", scopeAllow},
+	{"PUT", "/api/v1/orgs/{org_id}/watchlists/{id}/cve-items", scopeAllow},
 
 	// Notification channels.
 	{"GET", "/api/v1/orgs/{org_id}/channels", scopeDeny},

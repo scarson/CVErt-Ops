@@ -13,6 +13,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"golang.org/x/time/rate"
 )
@@ -1243,6 +1244,19 @@ func newTestAdapter(client *http.Client) *Adapter {
 	a := New(client)
 	a.rateLimiter = rate.NewLimiter(rate.Inf, 1)
 	return a
+}
+
+// TestNew_RateLimitIsOneRequestPer500ms pins the limiter New configures. The other
+// tests, the golden tests included, replace it so they do not wait on it.
+func TestNew_RateLimitIsOneRequestPer500ms(t *testing.T) {
+	t.Parallel()
+	a := New(nil)
+	if got, want := a.rateLimiter.Limit(), rate.Every(500*time.Millisecond); got != want {
+		t.Errorf("rate limit = %v per second, want %v (one request per 500 ms)", got, want)
+	}
+	if got := a.rateLimiter.Burst(); got != 1 {
+		t.Errorf("burst = %d, want 1", got)
+	}
 }
 
 func floatPtr(f float64) *float64 { return &f }

@@ -1,7 +1,7 @@
 // ABOUTME: Tests for the login page view.
 // ABOUTME: Covers form rendering, validation, auth store integration, OAuth buttons, redirect behavior, and the return from a provider sign-in.
 
-import { describe, it, expect, beforeEach, vi } from 'vitest'
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { mount, flushPromises } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 import { nextTick } from 'vue'
@@ -12,17 +12,13 @@ const mockReplace = vi.fn<(...args: unknown[]) => unknown>()
 // the replaced query compare exact keys.
 let mockRouteQuery: Record<string, string> = {}
 
-vi.mock('vue-router', () => ({
+vi.mock('vue-router', async () => ({
   useRoute: vi.fn<() => { query: typeof mockRouteQuery }>(() => ({ query: mockRouteQuery })),
   useRouter: vi.fn<() => { push: typeof mockPush; replace: typeof mockReplace }>(() => ({
     push: mockPush,
     replace: mockReplace,
   })),
-  RouterLink: {
-    name: 'RouterLink',
-    props: ['to'],
-    template: '<a :href="to"><slot /></a>',
-  },
+  RouterLink: (await import('@/__tests__/stubs')).RouterLinkAnchor,
 }))
 
 vi.mock('@/lib/api/client', () => ({
@@ -38,6 +34,12 @@ import { useAuthStore } from '@/stores/auth'
 import LoginView from '@/views/LoginView.vue'
 
 const mockClient = vi.mocked(client)
+
+const stepStubs = {
+  MfaChallengeStep: { name: 'MfaChallengeStep', emits: ['complete'], template: '<div data-testid="step-mfa" />' },
+  ForcedPasswordStep: { name: 'ForcedPasswordStep', emits: ['complete'], template: '<div data-testid="step-password" />' },
+  MfaEnrollStep: { name: 'MfaEnrollStep', emits: ['complete'], template: '<div data-testid="step-enroll" />' },
+}
 
 function mockProvidersResponse(github = true, google = true) {
   mockClient.GET.mockResolvedValueOnce({
@@ -55,7 +57,7 @@ describe('LoginView', () => {
     localStorage.clear()
     vi.clearAllMocks()
     mockRouteQuery = {}
-    mockClient.GET.mockResolvedValue({ data: { github: false, google: false } } as any)
+    mockClient.GET.mockResolvedValue({ data: { github: false, google: false, registration_mode: 'open' } } as any)
   })
 
   describe('rendering', () => {
@@ -275,6 +277,14 @@ describe('LoginView', () => {
   })
 
   describe('OAuth buttons', () => {
+    // These tests replace window.location; Vitest installs it as an accessor, so
+    // the descriptor is what has to be put back.
+    const locationDescriptor = Object.getOwnPropertyDescriptor(window, 'location')!
+
+    afterEach(() => {
+      Object.defineProperty(window, 'location', locationDescriptor)
+    })
+
     it('GitHub button redirects to OAuth endpoint', async () => {
       mockProvidersResponse(true, false)
       const originalLocation = window.location.href
@@ -332,12 +342,6 @@ describe('LoginView', () => {
     })
   })
   describe('pending sign-in steps', () => {
-    const stepStubs = {
-      MfaChallengeStep: { name: 'MfaChallengeStep', emits: ['complete'], template: '<div data-testid="step-mfa" />' },
-      ForcedPasswordStep: { name: 'ForcedPasswordStep', emits: ['complete'], template: '<div data-testid="step-password" />' },
-      MfaEnrollStep: { name: 'MfaEnrollStep', emits: ['complete'], template: '<div data-testid="step-enroll" />' },
-    }
-
     async function mountWithSteps() {
       const { default: LoginView } = await import('@/views/LoginView.vue')
       return mount(LoginView, { global: { stubs: stepStubs } })
@@ -410,18 +414,12 @@ describe('LoginView', () => {
   })
 
   describe('return from a provider sign-in', () => {
-    const stepStubs = {
-      MfaChallengeStep: { name: 'MfaChallengeStep', emits: ['complete'], template: '<div data-testid="step-mfa" />' },
-      ForcedPasswordStep: { name: 'ForcedPasswordStep', emits: ['complete'], template: '<div data-testid="step-password" />' },
-      MfaEnrollStep: { name: 'MfaEnrollStep', emits: ['complete'], template: '<div data-testid="step-enroll" />' },
-    }
-
     // Answers the providers request with GitHub enabled and the sign-in state
     // request with the given result.
     function mockSignInState(result: unknown) {
       mockClient.GET.mockImplementation((async (path: string) => {
         if (path === '/auth/sign-in-state') return result
-        return { data: { github: true, google: false } }
+        return { data: { github: true, google: false, registration_mode: 'open' } }
       }) as any)
     }
 
@@ -553,7 +551,7 @@ describe('LoginView', () => {
       // A 200 whose body is not JSON makes the client's request reject.
       mockClient.GET.mockImplementation((async (path: string) => {
         if (path === '/auth/sign-in-state') throw new SyntaxError('Unexpected end of JSON input')
-        return { data: { github: true, google: false } }
+        return { data: { github: true, google: false, registration_mode: 'open' } }
       }) as any)
 
       const wrapper = mount(LoginView, { global: { stubs: stepStubs } })

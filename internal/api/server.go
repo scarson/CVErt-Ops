@@ -288,6 +288,7 @@ func (srv *Server) Handler() http.Handler {
 	// X-Requested-By: CVErt-Ops. Bearer-token requests and safe methods are exempt.
 	apiRouter.Use(csrfProtect)
 	apiRouter.Use(noCacheMiddleware)
+	apiRouter.Use(rejectMalformedQuery)
 	apiRouter.Use(rejectAPIKeyQueryParams)
 	api := humachi.New(apiRouter, newHumaConfig())
 	srv.humaAPI = api
@@ -416,6 +417,7 @@ func (srv *Server) Handler() http.Handler {
 						r.With(srv.RequireOrgRole(RoleMember)).Put("/", srv.replaceWatchlistItemsHandler)
 						r.With(srv.RequireOrgRole(RoleMember)).Delete("/{item_id}", srv.deleteWatchlistItemHandler)
 					})
+					r.With(srv.RequireOrgRole(RoleMember)).Put("/cve-items", srv.replaceWatchlistCVEItemsHandler)
 				})
 			})
 

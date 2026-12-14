@@ -127,6 +127,7 @@ var operationAccess = map[string]accessRule{
 	"POST /orgs/{org_id}/watchlists/{id}/items":             roleOp("member"),
 	"PUT /orgs/{org_id}/watchlists/{id}/items":              roleOp("member"),
 	"DELETE /orgs/{org_id}/watchlists/{id}/items/{item_id}": roleOp("member"),
+	"PUT /orgs/{org_id}/watchlists/{id}/cve-items":          roleOp("member"),
 
 	// Notification channels.
 	"GET /orgs/{org_id}/channels":                       roleOp("viewer"),

@@ -27,8 +27,7 @@ type pageCountingStore struct {
 	beforeFirstPage func()
 	once            sync.Once
 	pageWrites      atomic.Int32
-	eventInserts    atomic.Int32
-	eventReopens    atomic.Int32
+	eventRecords    atomic.Int32
 }
 
 func (s *pageCountingStore) RecordActivationAlertEvents(ctx context.Context, orgID, ruleID uuid.UUID, matches []store.AlertEventMatch) (int64, error) {
@@ -39,14 +38,9 @@ func (s *pageCountingStore) RecordActivationAlertEvents(ctx context.Context, org
 	return s.AlertRuleStore.RecordActivationAlertEvents(ctx, orgID, ruleID, matches)
 }
 
-func (s *pageCountingStore) InsertAlertEvent(ctx context.Context, orgID, ruleID uuid.UUID, cveID, materialHash string, suppressDelivery bool) (uuid.UUID, error) {
-	s.eventInserts.Add(1)
-	return s.AlertRuleStore.InsertAlertEvent(ctx, orgID, ruleID, cveID, materialHash, suppressDelivery)
-}
-
-func (s *pageCountingStore) ReopenAlertEvent(ctx context.Context, orgID, ruleID uuid.UUID, cveID, materialHash string, suppressDelivery bool) (uuid.UUID, error) {
-	s.eventReopens.Add(1)
-	return s.AlertRuleStore.ReopenAlertEvent(ctx, orgID, ruleID, cveID, materialHash, suppressDelivery)
+func (s *pageCountingStore) RecordAlertEvent(ctx context.Context, orgID, ruleID uuid.UUID, cveID, materialHash string) (uuid.UUID, bool, error) {
+	s.eventRecords.Add(1)
+	return s.AlertRuleStore.RecordAlertEvent(ctx, orgID, ruleID, cveID, materialHash)
 }
 
 // newActivatingRule creates a rule in the 'activating' state, as the API does before it
@@ -62,7 +56,7 @@ func newActivatingRule(t *testing.T, ctx context.Context, st store.AlertRuleStor
 
 // TestEvaluateActivation_WritesEachPageOnce runs an activation over more than one page
 // of CVEs and checks that each page with matches is written by one call, with no
-// per-event inserts or reopens.
+// per-event records.
 func TestEvaluateActivation_WritesEachPageOnce(t *testing.T) {
 	tdb := testutil.NewTestDB(t)
 	ctx := context.Background()
@@ -89,8 +83,8 @@ func TestEvaluateActivation_WritesEachPageOnce(t *testing.T) {
 	if n := st.pageWrites.Load(); n != 3 {
 		t.Errorf("page writes = %d, want 3", n)
 	}
-	if n, m := st.eventInserts.Load(), st.eventReopens.Load(); n != 0 || m != 0 {
-		t.Errorf("per-event inserts = %d, reopens = %d, want 0 of each", n, m)
+	if n := st.eventRecords.Load(); n != 0 {
+		t.Errorf("per-event records = %d, want 0", n)
 	}
 	var events, suppressed int
 	if err := tdb.DB().QueryRowContext(ctx,
@@ -169,6 +163,13 @@ func TestEvaluateActivation_PageWriteFailureFailsActivation(t *testing.T) {
 	}
 	if s := getRuleStatus(t, tdb.DB(), ruleID); s != "error" {
 		t.Errorf("rule status = %q, want error", s)
+	}
+	// The run counts the failed page's candidates and matches.
+	if s := getLatestRunStatus(t, tdb.DB(), ruleID); s != "error" {
+		t.Errorf("run status = %q, want error", s)
+	}
+	if candidates, matches := latestRunCounts(t, tdb.DB(), ruleID); candidates != 1 || matches != 1 {
+		t.Errorf("run candidates_evaluated %d, matches_found %d; want 1 and 1", candidates, matches)
 	}
 }
 

@@ -35,7 +35,9 @@ func TestAlertEvents_List(t *testing.T) {
 	if rule1Resp.StatusCode != http.StatusAccepted {
 		t.Fatalf("create rule1: got %d, want 202", rule1Resp.StatusCode)
 	}
-	var rule1 struct{ ID string `json:"id"` }
+	var rule1 struct {
+		ID string `json:"id"`
+	}
 	if err := json.NewDecoder(rule1Resp.Body).Decode(&rule1); err != nil {
 		t.Fatalf("decode rule1: %v", err)
 	}
@@ -51,7 +53,9 @@ func TestAlertEvents_List(t *testing.T) {
 	if rule2Resp.StatusCode != http.StatusAccepted {
 		t.Fatalf("create rule2: got %d, want 202", rule2Resp.StatusCode)
 	}
-	var rule2 struct{ ID string `json:"id"` }
+	var rule2 struct {
+		ID string `json:"id"`
+	}
 	if err := json.NewDecoder(rule2Resp.Body).Decode(&rule2); err != nil {
 		t.Fatalf("decode rule2: %v", err)
 	}
@@ -71,11 +75,11 @@ func TestAlertEvents_List(t *testing.T) {
 	}
 
 	// Insert events directly via store (simulating worker evaluation).
-	_, err = srv.store.InsertAlertEvent(ctx, orgID, ruleID1, "CVE-2024-00001", "hash1", false)
+	_, _, err = srv.store.RecordAlertEvent(ctx, orgID, ruleID1, "CVE-2024-00001", "hash1")
 	if err != nil {
 		t.Fatalf("insert event1: %v", err)
 	}
-	_, err = srv.store.InsertAlertEvent(ctx, orgID, ruleID2, "CVE-2024-00002", "hash2", false)
+	_, _, err = srv.store.RecordAlertEvent(ctx, orgID, ruleID2, "CVE-2024-00002", "hash2")
 	if err != nil {
 		t.Fatalf("insert event2: %v", err)
 	}
@@ -134,7 +138,9 @@ func TestAlertEvents_CveIDFilter(t *testing.T) {
 	if ruleResp.StatusCode != http.StatusAccepted {
 		t.Fatalf("create rule: got %d, want 202", ruleResp.StatusCode)
 	}
-	var rule struct{ ID string `json:"id"` }
+	var rule struct {
+		ID string `json:"id"`
+	}
 	if err := json.NewDecoder(ruleResp.Body).Decode(&rule); err != nil {
 		t.Fatalf("decode rule: %v", err)
 	}
@@ -148,11 +154,11 @@ func TestAlertEvents_CveIDFilter(t *testing.T) {
 		t.Fatalf("parse ruleID: %v", err)
 	}
 
-	_, err = srv.store.InsertAlertEvent(ctx, orgID, ruleID, "CVE-2024-00010", "hashA", false)
+	_, _, err = srv.store.RecordAlertEvent(ctx, orgID, ruleID, "CVE-2024-00010", "hashA")
 	if err != nil {
 		t.Fatalf("insert event A: %v", err)
 	}
-	_, err = srv.store.InsertAlertEvent(ctx, orgID, ruleID, "CVE-2024-00020", "hashB", false)
+	_, _, err = srv.store.RecordAlertEvent(ctx, orgID, ruleID, "CVE-2024-00020", "hashB")
 	if err != nil {
 		t.Fatalf("insert event B: %v", err)
 	}
@@ -196,7 +202,9 @@ func TestAlertEvents_CrossOrgIsolation(t *testing.T) {
 	if ruleResp.StatusCode != http.StatusAccepted {
 		t.Fatalf("create rule: got %d, want 202", ruleResp.StatusCode)
 	}
-	var rule struct{ ID string `json:"id"` }
+	var rule struct {
+		ID string `json:"id"`
+	}
 	if err := json.NewDecoder(ruleResp.Body).Decode(&rule); err != nil {
 		t.Fatalf("decode rule: %v", err)
 	}
@@ -209,7 +217,7 @@ func TestAlertEvents_CrossOrgIsolation(t *testing.T) {
 	if err != nil {
 		t.Fatalf("parse ruleID: %v", err)
 	}
-	_, err = srv.store.InsertAlertEvent(ctx, orgID, ruleID, "CVE-2024-99999", "hashX", false)
+	_, _, err = srv.store.RecordAlertEvent(ctx, orgID, ruleID, "CVE-2024-99999", "hashX")
 	if err != nil {
 		t.Fatalf("insert event: %v", err)
 	}
@@ -245,7 +253,9 @@ func TestAlertEvents_LastMatchStateFilter(t *testing.T) {
 	if ruleResp.StatusCode != http.StatusAccepted {
 		t.Fatalf("create rule: got %d, want 202", ruleResp.StatusCode)
 	}
-	var rule struct{ ID string `json:"id"` }
+	var rule struct {
+		ID string `json:"id"`
+	}
 	if err := json.NewDecoder(ruleResp.Body).Decode(&rule); err != nil {
 		t.Fatalf("decode rule: %v", err)
 	}
@@ -260,11 +270,11 @@ func TestAlertEvents_LastMatchStateFilter(t *testing.T) {
 	}
 
 	// Insert two events — both default to last_match_state=true (initial fire).
-	_, err = srv.store.InsertAlertEvent(ctx, orgID, ruleID, "CVE-2024-00100", "hashM1", false)
+	_, _, err = srv.store.RecordAlertEvent(ctx, orgID, ruleID, "CVE-2024-00100", "hashM1")
 	if err != nil {
 		t.Fatalf("insert event M1: %v", err)
 	}
-	_, err = srv.store.InsertAlertEvent(ctx, orgID, ruleID, "CVE-2024-00200", "hashM2", false)
+	_, _, err = srv.store.RecordAlertEvent(ctx, orgID, ruleID, "CVE-2024-00200", "hashM2")
 	if err != nil {
 		t.Fatalf("insert event M2: %v", err)
 	}
@@ -319,7 +329,9 @@ func TestAlertEvents_Pagination(t *testing.T) {
 	if ruleResp.StatusCode != http.StatusAccepted {
 		t.Fatalf("create rule: got %d, want 202", ruleResp.StatusCode)
 	}
-	var rule struct{ ID string `json:"id"` }
+	var rule struct {
+		ID string `json:"id"`
+	}
 	if err := json.NewDecoder(ruleResp.Body).Decode(&rule); err != nil {
 		t.Fatalf("decode rule: %v", err)
 	}
@@ -337,7 +349,7 @@ func TestAlertEvents_Pagination(t *testing.T) {
 	for i := 1; i <= 3; i++ {
 		cveID := "CVE-2024-0100" + string(rune('0'+i))
 		hash := "pagHash" + string(rune('0'+i))
-		_, err := srv.store.InsertAlertEvent(ctx, orgID, ruleID, cveID, hash, false)
+		_, _, err := srv.store.RecordAlertEvent(ctx, orgID, ruleID, cveID, hash)
 		if err != nil {
 			t.Fatalf("insert event %d: %v", i, err)
 		}
@@ -567,4 +579,29 @@ func TestAlertEvents_EditedCursor(t *testing.T) {
 		defer resp.Body.Close() //nolint:errcheck,gosec // G104
 		assertCursorProblem(t, resp, "invalid after")
 	})
+}
+
+// TestDecodeAlertEventFeedCursor checks which ?after= bodies give a feed position. A
+// cursor without its position, or with a null one, is refused rather than read as
+// position 0; zero and negative positions are valid.
+func TestDecodeAlertEventFeedCursor(t *testing.T) {
+	t.Parallel()
+	for _, seq := range []int64{0, -3, 7, 1<<53 + 1} {
+		if got, ok := decodeAlertEventFeedCursor(encodeAlertEventFeedCursor(seq)); !ok || got != seq {
+			t.Errorf("issued cursor at %d: decoded %d, %v; want %d, true", seq, got, ok, seq)
+		}
+	}
+	for raw, want := range map[string]int64{`{"v":1,"s":0}`: 0, `{"v":1,"s":-3}`: -3, `{"s":5,"v":1}`: 5} {
+		if got, ok := decodeAlertEventFeedCursor(base64.RawURLEncoding.EncodeToString([]byte(raw))); !ok || got != want {
+			t.Errorf("%s: decoded %d, %v; want %d, true", raw, got, ok, want)
+		}
+	}
+	for _, raw := range []string{
+		`{"v":1}`, `{"v":1,"s":null}`, `{"s":5}`, `{"v":null,"s":5}`, `{"v":2,"s":5}`,
+		`{"v":1,"s":"5"}`, `{"v":1,"s":1.5}`, `{"v":1,"s":5,"x":1}`, `{}`, `null`, `[]`,
+	} {
+		if got, ok := decodeAlertEventFeedCursor(base64.RawURLEncoding.EncodeToString([]byte(raw))); ok {
+			t.Errorf("%s: decoded position %d, want refused", raw, got)
+		}
+	}
 }

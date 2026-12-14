@@ -354,7 +354,7 @@ DBSC (device-bound sessions in Chrome) never runs over http://localhost: to test
 - Batch and EPSS scans start 2 minutes behind `last_cursor` (`cursorRescanWindow`): the cursor and the compared timestamps come from different clocks and writers commit after stamping (implementation-pitfalls.md NOTIFY-20)
 - All paths: filter `COALESCE(lower(cves.status), '') NOT IN ('rejected', 'withdrawn')`: feeds send mixed case, and CVEs with no status must still match (implementation-pitfalls.md NOTIFY-10); regex rules fail-closed if candidate cap (5,000) exceeded
 - New rule activation: handler inserts rule with `status='activating'`, enqueues scan job, returns 202 immediately — never runs the scan inline
-- `alert_events` UNIQUE on `(org_id, rule_id, cve_id, material_hash)`; inserts use `ON CONFLICT DO NOTHING RETURNING id` — fan-out only if the row was actually inserted, or a no-op insert was followed by `ReopenAlertEvent` changing a resolved event back to open
+- `alert_events` UNIQUE on `(org_id, rule_id, cve_id, material_hash)`; `RecordAlertEvent` records a match in one statement, `INSERT … ON CONFLICT (…) DO UPDATE … WHERE alert_events.last_match_state = false RETURNING id`, which returns an ID only when it inserted the event or reopened a resolved one (an open event is left unchanged) — fan-out only for those. `RecordActivationAlertEvents` runs the same upsert over an activation page; `RecordSuspendedOrgAlertEvents` runs the same SQL over a suspended org's page only while the org is still suspended at the write, and otherwise writes nothing so the evaluator records each match with `RecordAlertEvent`; both return the count of events inserted or reopened. `RecordAlertEvent` and `ResolveAlertEvent` read the org's suspension after the org's alert event feed lock (`LockAlertEventFeed`, a per-org advisory lock taken before any event row), with a share lock on the org row (`GetOrgSuspendedForShare`), so a suspend or unsuspend waits for the write: that value, not the one read at rule load, decides `suppress_delivery` and whether a resolution is sent, and the evaluator fans out only a fire `RecordAlertEvent` reports unsuppressed (implementation-pitfalls.md NOTIFY-26, per-event state read at batch start). Never split it into an insert and a later update: a concurrent delete between them loses the fire (implementation-pitfalls.md DB-28, cleanup deletes and split upserts)
 
 **Notification delivery**
 - Never hold an open DB transaction during an outbound webhook HTTP call — claim job → commit → call webhook → update status in a new transaction
@@ -418,7 +418,7 @@ When suppression is necessary, prefer **inline `//nolint:linter // reason`** ove
 
 ```
 cmd/cvert-ops/       # cobra CLI entry points
-internal/ai/         # LLM client (Gemini) + quota + sanitization
+internal/ai/         # LLM client (Gemini) + quota
 internal/alert/      # alert DSL compiler + evaluator
 internal/api/        # huma HTTP handlers + middleware
 internal/audit/      # audit logging
@@ -440,6 +440,7 @@ internal/search/     # FTS + facets
 internal/secure/     # security event pipeline (async writer + rate limiting)
 internal/store/      # repository layer (sqlc + squirrel)
 internal/testutil/   # shared test helpers
+internal/textclean/  # strips markdown links, HTML tags and control characters from untrusted text
 internal/tier/       # subscription tier logic
 internal/version/    # version checks against affected ranges, by ecosystem
 internal/worker/     # job queue + goroutine pool

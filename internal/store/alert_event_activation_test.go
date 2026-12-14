@@ -1,28 +1,31 @@
-// ABOUTME: Tests RecordActivationAlertEvents, which writes an activation-scan page of matches in one transaction.
-// ABOUTME: Compares its rows with the per-event insert-then-reopen path, and checks the feed lock and the CVE existence guard.
+// ABOUTME: Tests RecordActivationAlertEvents and RecordSuspendedOrgAlertEvents, which write a page of suppressed matches in one statement.
+// ABOUTME: Compares its rows with the per-event RecordAlertEvent path, and checks the feed lock, the CVE guard, the reopen time and a retention delete.
 package store_test
 
 import (
 	"context"
+	"database/sql"
+	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
-	"github.com/lib/pq"
 
+	"github.com/scarson/cvert-ops/internal/feed"
 	"github.com/scarson/cvert-ops/internal/store"
 	"github.com/scarson/cvert-ops/internal/testutil"
 )
 
-// mustInsertCVERows adds bare cves rows. The activation writer only checks that a CVE
-// still exists, so no other column matters here.
-func mustInsertCVERows(t *testing.T, s *testutil.TestDB, cveIDs ...string) {
+// ingestCVEs adds each CVE through the merge pipeline as an NVD record with no other
+// fields. The activation writer only checks that a CVE still exists, so no other field
+// matters here.
+func ingestCVEs(t *testing.T, s *testutil.TestDB, cveIDs ...string) {
 	t.Helper()
-	if _, err := s.DB().ExecContext(context.Background(),
-		`INSERT INTO cves (cve_id) SELECT unnest($1::text[]) ON CONFLICT (cve_id) DO NOTHING`,
-		pq.Array(cveIDs)); err != nil {
-		t.Fatalf("insert cves rows: %v", err)
+	for _, id := range cveIDs {
+		ingestPatch(t, s, "nvd", feed.CanonicalPatch{CVEID: id})
 	}
 }
 
@@ -90,9 +93,8 @@ func feedPositions(t *testing.T, s *testutil.TestDB, ruleID uuid.UUID) map[strin
 }
 
 // TestRecordActivationAlertEvents_MatchesPerEventPath gives two rules the same history
-// and the same page of matches. One rule's page is written event by event, as activation
-// did before pages were written together: skip a CVE that no longer exists, insert, and
-// reopen when the insert found the event. The other's page is written by
+// and the same page of matches. One rule's page is written match by match with
+// RecordAlertEvent, skipping a CVE that no longer exists. The other's page is written by
 // RecordActivationAlertEvents. The resulting events must be the same.
 func TestRecordActivationAlertEvents_MatchesPerEventPath(t *testing.T) {
 	t.Parallel()
@@ -108,7 +110,7 @@ func TestRecordActivationAlertEvents_MatchesPerEventPath(t *testing.T) {
 		missingCVE  = "CVE-2024-85005" // renamed away: no cves row
 		repeatedCVE = "CVE-2024-85006" // appears twice in the page
 	)
-	mustInsertCVERows(t, s, newCVE, openCVE, resolvedCVE, rehashedCVE, repeatedCVE)
+	ingestCVEs(t, s, newCVE, openCVE, resolvedCVE, rehashedCVE, repeatedCVE)
 
 	page := []store.AlertEventMatch{
 		{CVEID: newCVE, MaterialHash: "h"},
@@ -123,8 +125,8 @@ func TestRecordActivationAlertEvents_MatchesPerEventPath(t *testing.T) {
 	setUp := func(name string) uuid.UUID {
 		rule := mustCreateAlertRule(t, s, ctx, org.ID, name)
 		for _, e := range []struct{ cve, hash string }{{openCVE, "h"}, {resolvedCVE, "h"}, {rehashedCVE, "h1"}} {
-			if _, err := s.InsertAlertEvent(ctx, org.ID, rule.ID, e.cve, e.hash, false); err != nil {
-				t.Fatalf("setup InsertAlertEvent %s: %v", e.cve, err)
+			if _, _, err := s.RecordAlertEvent(ctx, org.ID, rule.ID, e.cve, e.hash); err != nil {
+				t.Fatalf("setup RecordAlertEvent %s: %v", e.cve, err)
 			}
 		}
 		for _, cve := range []string{resolvedCVE, rehashedCVE} {
@@ -137,6 +139,8 @@ func TestRecordActivationAlertEvents_MatchesPerEventPath(t *testing.T) {
 
 	perEventRule := setUp("ActivationPagePerEvent")
 	perEventBefore := feedPositions(t, s, perEventRule)
+	// The per-event path records fires with delivery suppressed while the org is suspended.
+	setOrgSuspended(t, s, org.ID, true)
 	for _, m := range page {
 		var exists bool
 		if err := s.DB().QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM cves WHERE cve_id = $1)`, m.CVEID).Scan(&exists); err != nil {
@@ -145,16 +149,11 @@ func TestRecordActivationAlertEvents_MatchesPerEventPath(t *testing.T) {
 		if !exists {
 			continue
 		}
-		id, err := s.InsertAlertEvent(ctx, org.ID, perEventRule, m.CVEID, m.MaterialHash, true)
-		if err != nil {
-			t.Fatalf("InsertAlertEvent %s: %v", m.CVEID, err)
-		}
-		if id == uuid.Nil {
-			if _, err := s.ReopenAlertEvent(ctx, org.ID, perEventRule, m.CVEID, m.MaterialHash, true); err != nil {
-				t.Fatalf("ReopenAlertEvent %s: %v", m.CVEID, err)
-			}
+		if _, _, err := s.RecordAlertEvent(ctx, org.ID, perEventRule, m.CVEID, m.MaterialHash); err != nil {
+			t.Fatalf("RecordAlertEvent %s: %v", m.CVEID, err)
 		}
 	}
+	setOrgSuspended(t, s, org.ID, false)
 	want := readActivationEvents(t, s, perEventRule, perEventBefore)
 
 	pageRule := setUp("ActivationPageBatched")
@@ -212,6 +211,55 @@ func TestRecordActivationAlertEvents_MatchesPerEventPath(t *testing.T) {
 	}
 }
 
+// TestRecordSuspendedOrgAlertEvents writes a page for an org that was suspended when its
+// rules were loaded. While the org is active the method writes nothing and reports it
+// active; while it is suspended it writes the page with delivery suppressed, as an
+// activation page is written.
+func TestRecordSuspendedOrgAlertEvents(t *testing.T) {
+	t.Parallel()
+	s := testutil.NewTestDB(t)
+	ctx := context.Background()
+	org := s.MustCreateOrg(t, ctx, "SuspendedPageOrg")
+	rule := mustCreateAlertRule(t, s, ctx, org.ID, "SuspendedPageRule")
+
+	const newCVE, resolvedCVE = "CVE-2024-87401", "CVE-2024-87402"
+	ingestCVEs(t, s, newCVE, resolvedCVE)
+	resolvedID := mustSeedResolvedEvent(t, ctx, s, org.ID, rule.ID, resolvedCVE, "h", false)
+	page := []store.AlertEventMatch{{CVEID: newCVE, MaterialHash: "h"}, {CVEID: resolvedCVE, MaterialHash: "h"}}
+
+	before := feedPositions(t, s, rule.ID)
+	written, suspended, err := s.RecordSuspendedOrgAlertEvents(ctx, org.ID, rule.ID, page)
+	if err != nil {
+		t.Fatalf("RecordSuspendedOrgAlertEvents (active org): %v", err)
+	}
+	if written != 0 || suspended {
+		t.Errorf("active org: written %d, orgSuspended %v; want 0, false", written, suspended)
+	}
+	if after := feedPositions(t, s, rule.ID); !maps.Equal(after, before) {
+		t.Errorf("active org: events changed from %v to %v, want nothing written", before, after)
+	}
+
+	setOrgSuspended(t, s, org.ID, true)
+	written, suspended, err = s.RecordSuspendedOrgAlertEvents(ctx, org.ID, rule.ID, page)
+	if err != nil {
+		t.Fatalf("RecordSuspendedOrgAlertEvents (suspended org): %v", err)
+	}
+	if written != 2 || !suspended {
+		t.Errorf("suspended org: written %d, orgSuspended %v; want 2, true", written, suspended)
+	}
+	got := readActivationEvents(t, s, rule.ID, before)
+	want := []activationEventRow{
+		{CVEID: newCVE, MaterialHash: "h", LastMatchState: true, SuppressDelivery: true, TimesFired: 1, Moved: true},
+		{CVEID: resolvedCVE, MaterialHash: "h", LastMatchState: true, SuppressDelivery: true, TimesFired: 2, Moved: true},
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("suspended org: events\n got: %+v\nwant: %+v", got, want)
+	}
+	if e := readAlertEventState(t, s, resolvedID); !e.LastMatchState {
+		t.Errorf("resolved event after the suspended page = %+v, want it reopened", e)
+	}
+}
+
 // TestRecordActivationAlertEvents_FullPage writes a page of 1,000 matches, the size of
 // an activation page, and checks each gets its own feed position.
 func TestRecordActivationAlertEvents_FullPage(t *testing.T) {
@@ -227,7 +275,7 @@ func TestRecordActivationAlertEvents_FullPage(t *testing.T) {
 		ids[i] = fmt.Sprintf("CVE-2024-9%05d", i)
 		page[i] = store.AlertEventMatch{CVEID: ids[i], MaterialHash: "h"}
 	}
-	mustInsertCVERows(t, s, ids...)
+	ingestCVEs(t, s, ids...)
 
 	written, err := s.RecordActivationAlertEvents(ctx, org.ID, rule.ID, page)
 	if err != nil {
@@ -256,7 +304,7 @@ func TestRecordActivationAlertEvents_TakesFeedLock(t *testing.T) {
 	org := s.MustCreateOrg(t, ctx, "ActivationFeedLockOrg")
 	rule := mustCreateAlertRule(t, s, ctx, org.ID, "ActivationFeedLockRule")
 	const cve = "CVE-2024-86001"
-	mustInsertCVERows(t, s, cve)
+	ingestCVEs(t, s, cve)
 
 	holder := mustBegin(t, s.DB())
 	mustExec(t, holder, lockFeedSQL, org.ID)
@@ -270,7 +318,7 @@ func TestRecordActivationAlertEvents_TakesFeedLock(t *testing.T) {
 		n, err := s.RecordActivationAlertEvents(ctx, org.ID, rule.ID, []store.AlertEventMatch{{CVEID: cve, MaterialHash: "h"}})
 		done <- result{n, err}
 	}()
-	waitForFeedLockWaiter(t, s.DB(), org.ID)
+	waitForFeedLockWaiters(t, s, org.ID, 1)
 	select {
 	case r := <-done:
 		t.Fatalf("RecordActivationAlertEvents returned (%d, %v) while the feed lock was held", r.written, r.err)
@@ -292,7 +340,7 @@ func TestRecordActivationAlertEvents_AppRole(t *testing.T) {
 	org := s.MustCreateOrg(t, ctx, "ActivationAppRoleOrg")
 	rule := mustCreateAlertRule(t, s, ctx, org.ID, "ActivationAppRoleRule")
 	const cve = "CVE-2024-86101"
-	mustInsertCVERows(t, s, cve)
+	ingestCVEs(t, s, cve)
 	page := []store.AlertEventMatch{{CVEID: cve, MaterialHash: "h"}}
 
 	if n, err := s.AppStore.RecordActivationAlertEvents(ctx, org.ID, rule.ID, page); err != nil || n != 1 {
@@ -303,5 +351,117 @@ func TestRecordActivationAlertEvents_AppRole(t *testing.T) {
 	}
 	if n, err := s.AppStore.RecordActivationAlertEvents(ctx, org.ID, rule.ID, page); err != nil || n != 1 {
 		t.Fatalf("AppStore.RecordActivationAlertEvents (reopen): written %d, err %v", n, err)
+	}
+}
+
+// TestRecordActivationAlertEvents_RetentionDeletesEventDuringPage has retention delete an
+// expired, resolved event while a page that matches it is being recorded. The retention
+// transaction holds the event's row lock while the page write waits on it, then deletes
+// the row and commits. The fire must not be lost: the page records a new event for it.
+func TestRecordActivationAlertEvents_RetentionDeletesEventDuringPage(t *testing.T) {
+	t.Parallel()
+	s := testutil.NewTestDB(t)
+	ctx := context.Background()
+	org := s.MustCreateOrg(t, ctx, "ActivationRetentionRaceOrg")
+	rule := mustCreateAlertRule(t, s, ctx, org.ID, "ActivationRetentionRaceRule")
+	const cve = "CVE-2024-86201"
+	// The page skips a pair whose CVE has no cves row, before it could wait on the event.
+	ingestPatch(t, s, "nvd", feed.CanonicalPatch{CVEID: cve})
+
+	oldID := mustSeedResolvedEvent(t, ctx, s, org.ID, rule.ID, cve, "h", false)
+	backdateAlertEvent(t, s, oldID, 400*24*time.Hour)
+
+	retention := mustBegin(t, s.DB())
+	mustExec(t, retention, "SET LOCAL app.bypass_rls = 'on'")
+	mustExec(t, retention, `SELECT id FROM alert_events WHERE id = $1 FOR UPDATE`, oldID)
+
+	res, done := startHeldCall(t, ctx, func() { _ = retention.Rollback() }, func(ctx context.Context) (int64, error) {
+		return s.RecordActivationAlertEvents(ctx, org.ID, rule.ID, []store.AlertEventMatch{{CVEID: cve, MaterialHash: "h"}})
+	})
+
+	s.WaitForLockWait(t, ctx, "alert_events", done)
+	mustExec(t, retention, `DELETE FROM alert_events WHERE id = $1`, oldID)
+	mustCommit(t, retention)
+
+	got := <-res
+	if got.err != nil {
+		t.Fatalf("RecordActivationAlertEvents: %v", got.err)
+	}
+	if got.val != 1 {
+		t.Errorf("written = %d, want 1: the fire was lost when retention deleted the event", got.val)
+	}
+	var id uuid.UUID
+	err := s.DB().QueryRowContext(ctx,
+		`SELECT id FROM alert_events WHERE rule_id = $1 AND cve_id = $2 AND material_hash = 'h'`,
+		rule.ID, cve).Scan(&id)
+	if errors.Is(err, sql.ErrNoRows) {
+		t.Fatal("no event for the pair: the fire was lost when retention deleted the event")
+	}
+	if err != nil {
+		t.Fatalf("read event: %v", err)
+	}
+	if id == oldID {
+		t.Fatalf("the pair's event is the deleted event %v, want a new event", oldID)
+	}
+	if e := readAlertEventState(t, s, id); !e.LastMatchState || !e.SuppressDelivery || e.TimesFired != 1 {
+		t.Errorf("recorded event = %+v, want open, suppressed, fired once", e)
+	}
+}
+
+// TestRecordActivationAlertEvents_ReopenTimeIsRecordingStatementStart has a test trigger
+// compare a page reopen's last_fired_at with statement_timestamp() inside the page
+// statement. The page's transaction first waits for the org's feed lock, held by the
+// test, so the transaction's start and the page statement's start differ. The reopened
+// event keeps its ID and first fire, and retention with a cutoff after its old fire
+// keeps it.
+func TestRecordActivationAlertEvents_ReopenTimeIsRecordingStatementStart(t *testing.T) {
+	t.Parallel()
+	s := testutil.NewTestDB(t)
+	ctx := context.Background()
+	org := s.MustCreateOrg(t, ctx, "ActivationReopenTimeOrg")
+	rule := mustCreateAlertRule(t, s, ctx, org.ID, "ActivationReopenTimeRule")
+	const cve = "CVE-2024-86301"
+	ingestPatch(t, s, "nvd", feed.CanonicalPatch{CVEID: cve})
+
+	id := mustSeedResolvedEvent(t, ctx, s, org.ID, rule.ID, cve, "h", false)
+	backdateAlertEvent(t, s, id, 400*24*time.Hour)
+	before := readAlertEventState(t, s, id)
+	readReopenTimes := installReopenTimeProbe(t, ctx, s)
+
+	holder := mustBegin(t, s.DB())
+	mustExec(t, holder, lockFeedSQL, org.ID)
+
+	res, done := startHeldCall(t, ctx, func() { _ = holder.Rollback() }, func(ctx context.Context) (int64, error) {
+		return s.RecordActivationAlertEvents(ctx, org.ID, rule.ID, []store.AlertEventMatch{{CVEID: cve, MaterialHash: "h"}})
+	})
+
+	s.WaitForLockWait(t, ctx, "LockAlertEventFeed", done)
+	mustCommit(t, holder)
+
+	got := <-res
+	if got.err != nil || got.val != 1 {
+		t.Fatalf("RecordActivationAlertEvents: written %d, err %v; want 1, nil", got.val, got.err)
+	}
+	if recorded := readReopenTimes(); len(recorded) != 1 || !recorded[0] {
+		t.Errorf("reopens recorded = %v, want one whose last_fired_at is the page statement's start", recorded)
+	}
+	after := readAlertEventState(t, s, id)
+	if !after.LastMatchState || after.TimesFired != before.TimesFired+1 {
+		t.Errorf("event after the page = %+v, want open with times_fired %d", after, before.TimesFired+1)
+	}
+	if !after.FirstFiredAt.Equal(before.FirstFiredAt) {
+		t.Errorf("first_fired_at = %v, want it kept at %v", after.FirstFiredAt, before.FirstFiredAt)
+	}
+
+	cutoff := time.Now().Add(-365 * 24 * time.Hour)
+	n, err := s.CleanupAlertEvents(ctx, []uuid.UUID{org.ID}, cutoff, 100)
+	if err != nil {
+		t.Fatalf("CleanupAlertEvents: %v", err)
+	}
+	if n != 0 {
+		t.Errorf("deleted = %d, want 0 (the event fired again after the cutoff)", n)
+	}
+	if e := readAlertEventState(t, s, id); !e.LastMatchState {
+		t.Errorf("event after cleanup = %+v, want it kept and open", e)
 	}
 }

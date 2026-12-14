@@ -52,16 +52,16 @@ type patchAlertRuleBody struct {
 }
 
 type alertRuleEntry struct {
-	ID               string          `json:"id"`
+	ID               string          `json:"id" format:"uuid"`
 	Name             string          `json:"name"`
-	Logic            string          `json:"logic"`
+	Logic            string          `json:"logic" enum:"and,or"`
 	Conditions       json.RawMessage `json:"conditions"`
-	WatchlistIDs     []string        `json:"watchlist_ids"`
+	WatchlistIDs     []string        `json:"watchlist_ids" format:"uuid"`
 	HasEPSSCondition bool            `json:"has_epss_condition"`
 	IsEPSSOnly       bool            `json:"is_epss_only"`
-	Status           string          `json:"status"`
-	CreatedAt        string          `json:"created_at"`
-	UpdatedAt        string          `json:"updated_at"`
+	Status           string          `json:"status" enum:"draft,activating,active,error,disabled"`
+	CreatedAt        string          `json:"created_at" format:"date-time"`
+	UpdatedAt        string          `json:"updated_at" format:"date-time"`
 }
 
 type alertRuleCursor struct {
@@ -87,7 +87,7 @@ type dslErrorEntry struct {
 	Index    int    `json:"index"`
 	Field    string `json:"field"`
 	Message  string `json:"message"`
-	Severity string `json:"severity"`
+	Severity string `json:"severity" enum:"error,warning"`
 }
 
 // ── Mapping helpers ───────────────────────────────────────────────────────────
@@ -387,6 +387,20 @@ func (srv *Server) getAlertRuleHandler(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, alertRuleToEntry(*row))
 }
 
+// maxAlertRulePage is the alert rule list's page size: the default and the largest
+// limit a request may ask for.
+const maxAlertRulePage = 20
+
+// isAlertRuleStatus reports whether s is a status an alert rule can have
+// (migrations/000015_create_alert_rules.up.sql, the status CHECK constraint).
+func isAlertRuleStatus(s string) bool {
+	switch s {
+	case "draft", "activating", "active", "error", "disabled":
+		return true
+	}
+	return false
+}
+
 // listAlertRulesHandler handles GET /api/v1/orgs/{org_id}/alert-rules.
 // Optional ?status= filter; cursor-based pagination on (created_at DESC, id DESC).
 func (srv *Server) listAlertRulesHandler(w http.ResponseWriter, r *http.Request) {
@@ -396,28 +410,41 @@ func (srv *Server) listAlertRulesHandler(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
-	const limit = 20
+	// rejectMalformedQuery has refused a query string that does not parse, so no pair
+	// is dropped here.
+	query := r.URL.Query()
+
+	limit, ok := parsePageLimit(w, query, maxAlertRulePage)
+	if !ok {
+		return
+	}
 	var statusFilter *string
 	var afterTime *time.Time
 	var afterID *uuid.UUID
 
-	if s := r.URL.Query().Get("status"); s != "" {
-		statusFilter = &s
+	// status is given once, as one of the statuses the alert_rules CHECK constraint
+	// allows: an empty, repeated or unknown value is refused rather than matching nothing.
+	if vals, present := query["status"]; present {
+		if len(vals) != 1 || !isAlertRuleStatus(vals[0]) {
+			writeProblem(w, http.StatusBadRequest, "invalid status (draft, activating, active, error or disabled)")
+			return
+		}
+		statusFilter = &vals[0]
 	}
-	if c := r.URL.Query().Get("cursor"); c != "" {
+	if c := query.Get("cursor"); c != "" {
 		var cur alertRuleCursor
 		if err := decodePageCursor(c, &cur); err != nil {
-			writeProblem(w, http.StatusBadRequest, "invalid cursor")
+			writeProblemTyped(w, http.StatusBadRequest, problemTypeInvalidCursor, "invalid cursor")
 			return
 		}
 		t, err := time.Parse(time.RFC3339Nano, cur.T)
 		if err != nil {
-			writeProblem(w, http.StatusBadRequest, "invalid cursor")
+			writeProblemTyped(w, http.StatusBadRequest, problemTypeInvalidCursor, "invalid cursor")
 			return
 		}
 		id, err := uuid.Parse(cur.ID)
 		if err != nil {
-			writeProblem(w, http.StatusBadRequest, "invalid cursor")
+			writeProblemTyped(w, http.StatusBadRequest, problemTypeInvalidCursor, "invalid cursor")
 			return
 		}
 		afterTime = &t
@@ -1057,10 +1084,14 @@ func (srv *Server) runDryRun(evaluate func() (*alert.DryRunResult, error)) (*ale
 	return evaluate()
 }
 
+// problemTypeDryRunBusy marks a 503 for a dry-run that found every dry-run slot in use.
+// The caller retries after the Retry-After header; the rule itself is not at fault.
+const problemTypeDryRunBusy = "urn:cvert:error:dry_run_busy"
+
 // writeDryRunSlotsBusy answers a dry-run that found every dry-run slot in use.
 func writeDryRunSlotsBusy(w http.ResponseWriter) {
 	w.Header().Set("Retry-After", "1")
-	writeProblem(w, http.StatusServiceUnavailable, "all dry-run slots are in use; retry shortly")
+	writeProblemTyped(w, http.StatusServiceUnavailable, problemTypeDryRunBusy, "all dry-run slots are in use; retry shortly")
 }
 
 // dryRunOptions returns the dry-run options for a request's lookback_days. A nil

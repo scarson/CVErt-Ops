@@ -451,56 +451,90 @@ func TestEvaluateLeavingOutRowsBelowChangesNoAnswer(t *testing.T) {
 	limits := Limits{ItemRows: 1 << 30, AdvisoryRanges: 6}
 	cves := equivalenceCVEs()
 
+	// Each request runs in its own parallel subtest and records its counts in its
+	// own slot, which the parent sums once the group has finished. The CVEs are
+	// shared and only read.
+	type requestCounts struct {
+		ran                             bool // the subtest ran to its end
+		totals                          Counts
+		leftOut, fixes, tooMany, floors int
+	}
+	requests := equivalenceRequests()
+	results := make([]requestCounts, len(requests))
+	t.Run("requests", func(t *testing.T) {
+		for ri, versions := range requests {
+			t.Run(fmt.Sprintf("%02d", ri), func(t *testing.T) {
+				t.Parallel()
+				var rc requestCounts
+				var raws []RawItem
+				for _, v := range versions {
+					raws = append(raws, RawItem{CPE: widgetCPE, Version: v})
+				}
+				items := parseItems(raws...)
+				for chunk := range slices.Chunk(cves, 90) {
+					r := rowsFor(t, items)
+					for _, c := range chunk {
+						r.cpes("acme", "widget", c.rows...).cnaName("acme", "widget", false, c.cna...)
+						if len(r.keys.CNANear) > 0 {
+							r.near("acme", c.near...)
+						}
+					}
+					want := runWith(t, newWorkMeter(context.Background()), items, r, feedsWith(true), nil, limits)
+
+					filtered, n := leaveOutBelow(r.keys, r.data)
+					rc.leftOut += n
+					got, err := evaluateItems(newWorkMeter(context.Background()), items, filtered, feedsWith(true), nil, limits, DefaultEPSSThreshold)
+					if err != nil {
+						t.Fatalf("evaluateItems on the filtered rows: %v", err)
+					}
+
+					for i, res := range want.Results {
+						if res.AdvisoriesTruncated {
+							t.Fatalf("version %s: advisories truncated, so not all are compared", items[i].Version)
+						}
+						if !reflect.DeepEqual(got.Results[i], res) {
+							t.Errorf("request %v, version %s: result differs once rows below the floor are left out\n got %s\nwant %s",
+								versions, items[i].Version, jsonOf(t, got.Results[i]), jsonOf(t, res))
+						}
+						rc.totals.Affected += res.Counts.Affected
+						rc.totals.CannotEvaluate += res.Counts.CannotEvaluate
+						rc.totals.NotAffected += res.Counts.NotAffected
+						rc.totals.Retracted += res.Counts.Retracted
+						for _, adv := range res.Advisories {
+							if adv.FixedVersion != nil {
+								rc.fixes++
+							}
+							if adv.Reason != nil && *adv.Reason == ReasonTooManyRanges {
+								rc.tooMany++
+							}
+						}
+					}
+				}
+				if KeysFor(items).CPEPrefixes[0].Floor != "" {
+					rc.floors++
+				}
+				rc.ran = true
+				results[ri] = rc
+			})
+		}
+	})
+
+	// The totals hold only when every request ran: a -run filter that selects one
+	// subtest, or a failed one, leaves the other slots empty.
+	if slices.ContainsFunc(results, func(rc requestCounts) bool { return !rc.ran }) {
+		return
+	}
 	var totals Counts
 	leftOut, fixes, tooMany, floors := 0, 0, 0, 0
-	for _, versions := range equivalenceRequests() {
-		var raws []RawItem
-		for _, v := range versions {
-			raws = append(raws, RawItem{CPE: widgetCPE, Version: v})
-		}
-		items := parseItems(raws...)
-		for chunk := range slices.Chunk(cves, 90) {
-			r := rowsFor(t, items)
-			for _, c := range chunk {
-				r.cpes("acme", "widget", c.rows...).cnaName("acme", "widget", false, c.cna...)
-				if len(r.keys.CNANear) > 0 {
-					r.near("acme", c.near...)
-				}
-			}
-			want := runWith(t, newWorkMeter(context.Background()), items, r, feedsWith(true), nil, limits)
-
-			filtered, n := leaveOutBelow(r.keys, r.data)
-			leftOut += n
-			got, err := evaluateItems(newWorkMeter(context.Background()), items, filtered, feedsWith(true), nil, limits, DefaultEPSSThreshold)
-			if err != nil {
-				t.Fatalf("evaluateItems on the filtered rows: %v", err)
-			}
-
-			for i, res := range want.Results {
-				if res.AdvisoriesTruncated {
-					t.Fatalf("version %s: advisories truncated, so not all are compared", items[i].Version)
-				}
-				if !reflect.DeepEqual(got.Results[i], res) {
-					t.Errorf("request %v, version %s: result differs once rows below the floor are left out\n got %s\nwant %s",
-						versions, items[i].Version, jsonOf(t, got.Results[i]), jsonOf(t, res))
-				}
-				totals.Affected += res.Counts.Affected
-				totals.CannotEvaluate += res.Counts.CannotEvaluate
-				totals.NotAffected += res.Counts.NotAffected
-				totals.Retracted += res.Counts.Retracted
-				for _, adv := range res.Advisories {
-					if adv.FixedVersion != nil {
-						fixes++
-					}
-					if adv.Reason != nil && *adv.Reason == ReasonTooManyRanges {
-						tooMany++
-					}
-				}
-			}
-		}
-		if KeysFor(items).CPEPrefixes[0].Floor != "" {
-			floors++
-		}
+	for _, rc := range results {
+		totals.Affected += rc.totals.Affected
+		totals.CannotEvaluate += rc.totals.CannotEvaluate
+		totals.NotAffected += rc.totals.NotAffected
+		totals.Retracted += rc.totals.Retracted
+		leftOut += rc.leftOut
+		fixes += rc.fixes
+		tooMany += rc.tooMany
+		floors += rc.floors
 	}
 
 	// The comparison means nothing unless rows were left out and the answers vary.
@@ -532,26 +566,67 @@ func TestCNAOrdersNeverPlaceADottedNumberBelowNumericOrder(t *testing.T) {
 			}
 		}
 	}
+	versionTypes := []string{"semver", "python", "maven", "rpm", "custom", ""}
+
+	// Every ordered pair is compared once. The rows (the first version of each pair)
+	// are split into parallel subtests; each records its counts in its own slot,
+	// which the parent sums once the group has finished.
+	type chunkCounts struct {
+		ran      bool           // the subtest ran to its end
+		pairs    int            // ordered pairs checked against the reference order
+		compared map[string]int // successful comparisons per version type
+	}
+	const rowsPerChunk = 74
+	chunks := slices.Collect(slices.Chunk(dotted, rowsPerChunk))
+	counts := make([]chunkCounts, len(chunks))
+	t.Run("rows", func(t *testing.T) {
+		for i, rows := range chunks {
+			first := i * rowsPerChunk
+			t.Run(fmt.Sprintf("%03d-%03d", first, first+len(rows)-1), func(t *testing.T) {
+				t.Parallel()
+				result := chunkCounts{compared: map[string]int{}}
+				for _, a := range rows {
+					for _, b := range dotted {
+						numeric, err := version.NumericOrder(a, b)
+						if err != nil {
+							t.Fatalf("NumericOrder(%q, %q): %v", a, b, err)
+						}
+						result.pairs++
+						for _, versionType := range versionTypes {
+							c, err := orderFor(versionType)(a, b)
+							if err != nil {
+								continue
+							}
+							result.compared[versionType]++
+							if c < 0 && numeric > 0 {
+								t.Errorf("%q order places %s below %s, but NumericOrder places it above", versionType, a, b)
+							}
+						}
+					}
+				}
+				result.ran = true
+				counts[i] = result
+			})
+		}
+	})
+
+	// The totals hold only when every chunk ran: a -run filter that selects one
+	// subtest, or a failed one, leaves the other slots empty.
+	if slices.ContainsFunc(counts, func(c chunkCounts) bool { return !c.ran }) {
+		return
+	}
+	pairs := 0
 	compared := map[string]int{}
-	for _, a := range dotted {
-		for _, b := range dotted {
-			numeric, err := version.NumericOrder(a, b)
-			if err != nil {
-				t.Fatalf("NumericOrder(%q, %q): %v", a, b, err)
-			}
-			for _, versionType := range []string{"semver", "python", "maven", "rpm", "custom", ""} {
-				c, err := orderFor(versionType)(a, b)
-				if err != nil {
-					continue
-				}
-				compared[versionType]++
-				if c < 0 && numeric > 0 {
-					t.Errorf("%q order places %s below %s, but NumericOrder places it above", versionType, a, b)
-				}
-			}
+	for _, c := range counts {
+		pairs += c.pairs
+		for versionType, n := range c.compared {
+			compared[versionType] += n
 		}
 	}
-	for _, versionType := range []string{"semver", "python", "maven", "rpm", "custom", ""} {
+	if want := len(dotted) * len(dotted); pairs != want {
+		t.Errorf("compared %d ordered pairs, want %d (every pair of the %d versions)", pairs, want, len(dotted))
+	}
+	for _, versionType := range versionTypes {
 		if compared[versionType] == 0 {
 			t.Errorf("%q order compared no pair", versionType)
 		}

@@ -74,17 +74,27 @@ vi.mock('lucide-vue-next', () => ({
 
 import { createPinia, setActivePinia } from 'pinia'
 import { useAuthStore } from '@/stores/auth'
+import { makeOrg, makeUser } from '@/__tests__/fixtures'
+import type { components } from '@/lib/api/schema'
 import AdminOrgsView from '../AdminOrgsView.vue'
 
-function listResponse(suspendedAt: string | null) {
+type Schemas = components['schemas']
+
+// The org as both the list and the PATCH answer it.
+function acme(suspendedAt: string | null): Schemas['AdminOrgRow'] {
   return {
-    data: {
-      items: [
-        { id: 'org-1', name: 'Acme Corp', tier: 'free', suspended_at: suspendedAt, created_at: '2026-01-01T00:00:00Z' },
-      ],
-    },
-    error: undefined,
+    id: 'org-1',
+    name: 'Acme Corp',
+    tier: 'free',
+    suspended_at: suspendedAt,
+    created_at: '2026-01-01T00:00:00Z',
+    last_activity_at: null,
+    member_count: 1,
   }
+}
+
+function listResponse(suspendedAt: string | null) {
+  return { data: { items: [acme(suspendedAt)] }, error: undefined }
 }
 
 function buttonWithText(wrapper: ReturnType<typeof mount>, text: string) {
@@ -99,11 +109,12 @@ describe('AdminOrgsView suspend toggle', () => {
     localStorage.clear()
     mockGet.mockReset()
     mockPatch.mockReset()
+    mockNoteChanged.mockReset()
   })
 
   it('asks for confirmation before suspending, and suspends on confirm', async () => {
     mockGet.mockResolvedValue(listResponse(null))
-    mockPatch.mockResolvedValue({ data: { suspended_at: '2026-12-13T00:00:00Z' }, error: undefined })
+    mockPatch.mockResolvedValue({ data: acme('2026-12-13T00:00:00Z'), error: undefined })
     const wrapper = mount(AdminOrgsView)
     await flushPromises()
 
@@ -135,7 +146,7 @@ describe('AdminOrgsView suspend toggle', () => {
 
   it('unsuspends without a confirmation', async () => {
     mockGet.mockResolvedValue(listResponse('2026-12-13T00:00:00Z'))
-    mockPatch.mockResolvedValue({ data: { suspended_at: null }, error: undefined })
+    mockPatch.mockResolvedValue({ data: acme(null), error: undefined })
     const wrapper = mount(AdminOrgsView)
     await flushPromises()
 
@@ -148,18 +159,15 @@ describe('AdminOrgsView suspend toggle', () => {
 
   it('updates the membership of an admin who suspends and unsuspends their own org', async () => {
     const auth = useAuthStore()
-    auth.user = {
-      user_id: 'u1',
+    auth.user = makeUser({
       email: 'admin@example.com',
       display_name: 'Admin',
       is_site_admin: true,
-      force_password_reset: false,
-      has_password: true,
-      orgs: [{ org_id: 'org-1', name: 'Acme Corp', role: 'owner', suspended: false }],
-    }
+      orgs: [makeOrg({ name: 'Acme Corp', role: 'owner' })],
+    })
     auth.setActiveOrg('org-1')
     mockGet.mockResolvedValue(listResponse(null))
-    mockPatch.mockResolvedValueOnce({ data: { suspended_at: '2026-12-13T00:00:00Z' }, error: undefined })
+    mockPatch.mockResolvedValueOnce({ data: acme('2026-12-13T00:00:00Z'), error: undefined })
     const wrapper = mount(AdminOrgsView)
     await flushPromises()
 
@@ -170,7 +178,7 @@ describe('AdminOrgsView suspend toggle', () => {
     // Responses to requests already in flight no longer describe the org.
     expect(mockNoteChanged).toHaveBeenCalledWith('org-1')
 
-    mockPatch.mockResolvedValueOnce({ data: { suspended_at: null }, error: undefined })
+    mockPatch.mockResolvedValueOnce({ data: acme(null), error: undefined })
     await buttonWithText(wrapper, 'Unsuspend').trigger('click')
     await flushPromises()
     expect(auth.activeOrg?.suspended).toBe(false)

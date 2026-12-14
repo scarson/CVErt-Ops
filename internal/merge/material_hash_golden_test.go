@@ -47,6 +47,7 @@ func goldenCorpusHashes(t *testing.T) map[string]string {
 }
 
 func TestMaterialHash_GoldenCorpusMatchesPins(t *testing.T) {
+	t.Parallel()
 	raw, err := os.ReadFile(goldenHashPinsPath)
 	if err != nil {
 		t.Fatalf("read pins: %v", err)

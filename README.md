@@ -13,7 +13,7 @@ CVErt Ops is built to be used by AI agents and scripts as easily as by people. E
 - **CLI.** A `cvert` command-line client for scripts: JSON output by default, purl or Trivy JSON input for version checks, and exit codes that distinguish no results, authentication failure, rate limiting, and server errors. Designed, not yet built.
 - **MCP.** An MCP server with narrow tool input schemas and compact results, served over streamable HTTP by `cvert-ops serve` at `/api/v1/mcp` with the caller's API key, and over stdio by `cvert mcp`. Designed, not yet built.
 
-The CLI and MCP design is in `dev/plans/2026-11-13-api-client-cli-and-mcp-server-design.md` (binary layout, commands, exit codes, MCP tool set, and the decisions still open).
+The CLI and MCP design is in `dev/plans/2026-11-13-api-client-cli-and-mcp-server-design.md` (binary layout, commands, exit codes, MCP tool set). Its decisions and the order of delivery are in `dev/plans/2026-12-14-agent-access-decisions-and-delivery-plan.md`.
 
 ## Key Features
 
@@ -180,7 +180,7 @@ The background worker handles feed ingestion, alert evaluation, notification del
 cmd/cvert-ops/       CLI entry points (cobra subcommands)
 cmd/healthcheck/     Container liveness/readiness probe binary
 internal/
-  ai/                LLM client, quota, sanitization
+  ai/                LLM client, quota
   alert/             Alert DSL compiler and evaluator
   api/               HTTP handlers and middleware (REST + SCIM 2.0)
   audit/             Audit logging
@@ -198,6 +198,7 @@ internal/
   search/            Full-text search and facets
   secure/            Async security event pipeline
   store/             Repository layer (sqlc + squirrel) + SCIM store methods
+  textclean/         Strips markdown links, HTML tags and control characters from untrusted text
   tier/              Subscription tier logic
   worker/            Job queue and worker pool
 migrations/          SQL migration files (embedded)

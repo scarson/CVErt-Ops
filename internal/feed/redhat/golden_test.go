@@ -67,7 +67,7 @@ func fetchGolden(t *testing.T) *feed.FetchResult {
 		),
 	}
 
-	adapter := redhat.New(client)
+	adapter := redhat.NewUnlimited(client)
 
 	result, err := adapter.Fetch(context.Background(), nil)
 	if err != nil {

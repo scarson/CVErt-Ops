@@ -1,13 +1,16 @@
 // ABOUTME: Tests for the account page's two-factor authentication card.
 // ABOUTME: Covers listing methods and requirements, adding, removing, regenerating codes, and OAuth-only accounts.
 
-import { describe, it, expect, beforeEach, vi } from 'vitest'
-import { mount, flushPromises } from '@vue/test-utils'
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
+import { mount, flushPromises, enableAutoUnmount } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
-import { defineComponent, h } from 'vue'
 import { useAuthStore } from '@/stores/auth'
 import { PROBLEM_INVALID_PASSWORD } from '@/lib/api/problems'
+import { MfaEnrollmentStub } from '@/__tests__/stubs'
+import { makeUser } from '@/__tests__/fixtures'
 import MfaSettingsCard from '../MfaSettingsCard.vue'
+
+enableAutoUnmount(afterEach)
 
 vi.mock('@/lib/api/client', () => ({
   default: {
@@ -22,15 +25,6 @@ import client from '@/lib/api/client'
 const mockGET = vi.mocked(client.GET)
 const mockPOST = vi.mocked(client.POST)
 const mockDELETE = vi.mocked(client.DELETE)
-
-const MfaEnrollmentStub = defineComponent({
-  name: 'MfaEnrollment',
-  props: { enrolledMethods: { type: Array, required: true } },
-  emits: ['enrolled', 'session-expired'],
-  setup() {
-    return () => h('div', { 'data-testid': 'mfa-enrollment' })
-  },
-})
 
 function methodsResponse(overrides: Record<string, unknown> = {}) {
   return {
@@ -47,15 +41,11 @@ function methodsResponse(overrides: Record<string, unknown> = {}) {
 }
 
 function signIn(hasPassword = true) {
-  useAuthStore().user = {
-    user_id: 'u1',
+  useAuthStore().user = makeUser({
     email: 'me@example.com',
     display_name: 'Me',
-    is_site_admin: false,
-    force_password_reset: false,
     has_password: hasPassword,
-    orgs: [],
-  }
+  })
 }
 
 async function mountCard() {

@@ -3,12 +3,8 @@
 package retention_test
 
 import (
-	"bytes"
 	"context"
 	"database/sql"
-	"encoding/json"
-	"fmt"
-	"log/slog"
 	"slices"
 	"strings"
 	"testing"
@@ -34,44 +30,6 @@ func defaultConfig() retention.Config {
 		AuditLogDays:       365,
 		WatchlistItemsDays: 30,
 	}
-}
-
-// globalTables are the tables the runner cleans before the tier-gated ones, in its order.
-var globalTables = []string{
-	"cve_raw_payloads", "feed_fetch_log", "job_queue", "refresh_tokens", "dbsc_challenges",
-	"browser_sessions", "ai_request_log", "ai_cache", "ai_usage_counters", "security_events",
-	"watchlist_items",
-}
-
-// captureRunnerLog returns a logger for the runner that writes JSON records to a buffer
-// of the test's own, and a function that returns its WARN and ERROR records, in order,
-// as "LEVEL msg table=<table>" lines.
-func captureRunnerLog(t *testing.T) (*slog.Logger, func() []string) {
-	t.Helper()
-	var logs bytes.Buffer
-	logger := slog.New(slog.NewJSONHandler(&logs, nil))
-	return logger, func() []string {
-		var lines []string
-		for line := range bytes.Lines(logs.Bytes()) {
-			var rec map[string]any
-			if err := json.Unmarshal(line, &rec); err != nil {
-				t.Fatalf("decode log record %q: %v", line, err)
-			}
-			if rec["level"] == "WARN" || rec["level"] == "ERROR" {
-				lines = append(lines, fmt.Sprintf("%v %v table=%v", rec["level"], rec["msg"], rec["table"]))
-			}
-		}
-		return lines
-	}
-}
-
-// perTableLines returns one "LEVEL msg table=<table>" line per table, in order.
-func perTableLines(level, msg string, tables []string) []string {
-	lines := make([]string, 0, len(tables))
-	for _, table := range tables {
-		lines = append(lines, fmt.Sprintf("%s %s table=%s", level, msg, table))
-	}
-	return lines
 }
 
 // insertSessionWithToken inserts, with raw SQL, a browser session of userID and its
@@ -257,7 +215,7 @@ func TestRunner_AllTables(t *testing.T) {
 	cfg := defaultConfig()
 	cfg.AlertEventsDays = 90 // match other tables so 100-day-old data gets cleaned
 	cfg.AuditLogDays = 90    // match other tables so 100-day-old data gets cleaned
-	runner := retention.NewRunner(db.Store, cfg, slog.Default())
+	runner, _ := newTestRunner(t, db, cfg)
 	if err := runner.Run(ctx); err != nil {
 		t.Fatalf("Run: %v", err)
 	}
@@ -337,7 +295,6 @@ func TestRunner_AllTables(t *testing.T) {
 func TestRunner_MaxRuntime(t *testing.T) {
 	t.Parallel()
 	db := testutil.NewTestDB(t)
-	logger, warnings := captureRunnerLog(t)
 	ctx := context.Background()
 
 	now := time.Now().UTC()
@@ -358,13 +315,14 @@ func TestRunner_MaxRuntime(t *testing.T) {
 	cfg.MaxRuntimeSeconds = 0 // the deadline is the run's start, reached before any table is cleaned
 	cfg.BatchSize = 5
 
-	runner := retention.NewRunner(db.Store, cfg, logger)
+	runner, logs := newTestRunner(t, db, cfg, "retention max runtime reached, stopping")
 	if err := runner.Run(ctx); err != nil {
 		t.Fatalf("Run: %v", err)
 	}
-	want := perTableLines("WARN", "retention max runtime reached, stopping", globalTables)
-	if got := warnings(); !slices.Equal(got, want) {
-		t.Errorf("warnings and errors logged = %q, want %q", got, want)
+	// Every global table sees the expired deadline before its first batch, so each
+	// stops on it, once, in the runner's order.
+	if stopped := loggedTables(t, logs, "WARN", "retention max runtime reached, stopping"); !slices.Equal(stopped, globalTables) {
+		t.Errorf("max-runtime warnings for tables %v, want %v", stopped, globalTables)
 	}
 
 	// The deadline is reached before the first batch of any table, so nothing is deleted.
@@ -397,7 +355,7 @@ func TestRunner_Disabled(t *testing.T) {
 	cfg := defaultConfig()
 	cfg.Enabled = false
 
-	runner := retention.NewRunner(db.Store, cfg, slog.Default())
+	runner, _ := newTestRunner(t, db, cfg)
 	if err := runner.Run(ctx); err != nil {
 		t.Fatalf("Run: %v", err)
 	}
@@ -472,7 +430,7 @@ func TestRunner_PerOrgGroup(t *testing.T) {
 	// Enterprise: 365 days → boundary (200d old) should be retained.
 	cfg.AlertEventsDays = 90 // free default
 
-	runner := retention.NewRunner(db.Store, cfg, slog.Default())
+	runner, _ := newTestRunner(t, db, cfg)
 	if err := runner.Run(ctx); err != nil {
 		t.Fatalf("Run: %v", err)
 	}
@@ -544,7 +502,7 @@ func TestRunner_AuditLogRetention(t *testing.T) {
 	// Enterprise: 365 days override → boundary (200d old) should be retained.
 	cfg.AuditLogDays = 90
 
-	runner := retention.NewRunner(db.Store, cfg, slog.Default())
+	runner, _ := newTestRunner(t, db, cfg)
 	if err := runner.Run(ctx); err != nil {
 		t.Fatalf("Run: %v", err)
 	}
@@ -596,7 +554,7 @@ func TestRunner_AuditLogBatchSize(t *testing.T) {
 	cfg.AuditLogDays = 90
 	cfg.BatchSize = 5 // should loop: 5 + 5 + 5
 
-	runner := retention.NewRunner(db.Store, cfg, slog.Default())
+	runner, _ := newTestRunner(t, db, cfg)
 	if err := runner.Run(ctx); err != nil {
 		t.Fatalf("Run: %v", err)
 	}
@@ -650,7 +608,7 @@ func TestRunner_UnlimitedRetentionSkipsOrg(t *testing.T) {
 	cfg := defaultConfig()
 	cfg.AlertEventsDays = 90 // default would delete 500-day-old data
 
-	runner := retention.NewRunner(db.Store, cfg, slog.Default())
+	runner, _ := newTestRunner(t, db, cfg)
 	if err := runner.Run(ctx); err != nil {
 		t.Fatalf("Run: %v", err)
 	}
@@ -698,7 +656,7 @@ func TestRunner_AICleanup(t *testing.T) {
 		t.Fatalf("seed ai usage: %v", err)
 	}
 
-	runner := retention.NewRunner(db.Store, defaultConfig(), slog.Default())
+	runner, _ := newTestRunner(t, db, defaultConfig())
 	if err := runner.Run(ctx); err != nil {
 		t.Fatalf("Run: %v", err)
 	}
@@ -738,7 +696,7 @@ func TestRunner_BatchLoop(t *testing.T) {
 	cfg := defaultConfig()
 	cfg.BatchSize = 10 // should loop: 10 + 10 + 5
 
-	runner := retention.NewRunner(db.Store, cfg, slog.Default())
+	runner, _ := newTestRunner(t, db, cfg)
 	if err := runner.Run(ctx); err != nil {
 		t.Fatalf("Run: %v", err)
 	}
@@ -758,7 +716,6 @@ func TestRunner_BatchLoop(t *testing.T) {
 func TestRunner_ErrorIsolation(t *testing.T) {
 	t.Parallel()
 	db := testutil.NewTestDB(t)
-	logger, warnings := captureRunnerLog(t)
 	ctx := context.Background()
 
 	now := time.Now().UTC()
@@ -786,13 +743,12 @@ func TestRunner_ErrorIsolation(t *testing.T) {
 	}
 
 	cfg := defaultConfig()
-	runner := retention.NewRunner(db.Store, cfg, logger)
+	runner, logs := newTestRunner(t, db, cfg, "retention cleanup error")
 	if err := runner.Run(ctx); err != nil {
 		t.Fatalf("Run returned error: %v (should be nil even with per-table errors)", err)
 	}
-	want := []string{"ERROR retention cleanup error table=cve_raw_payloads"}
-	if got := warnings(); !slices.Equal(got, want) {
-		t.Errorf("warnings and errors logged = %q, want %q", got, want)
+	if got := loggedTables(t, logs, "ERROR", "retention cleanup error"); !slices.Equal(got, []string{"cve_raw_payloads"}) {
+		t.Errorf("cleanup errors logged for tables %v, want [cve_raw_payloads]", got)
 	}
 
 	// feed_fetch_log should be cleaned despite the cve_raw_payloads error.
@@ -853,7 +809,8 @@ func TestRunner_WatchlistItems(t *testing.T) {
 
 	cfg := defaultConfig()
 	cfg.WatchlistItemsDays = 30
-	if err := retention.NewRunner(db.Store, cfg, slog.Default()).Run(ctx); err != nil {
+	runner, _ := newTestRunner(t, db, cfg)
+	if err := runner.Run(ctx); err != nil {
 		t.Fatalf("Run: %v", err)
 	}
 
@@ -889,13 +846,14 @@ func TestRunner_WatchlistItemsMinimumWindow(t *testing.T) {
 
 	cfg := defaultConfig()
 	cfg.WatchlistItemsDays = 1
-	var logs bytes.Buffer
-	logger := slog.New(slog.NewTextHandler(&logs, nil))
-	if err := retention.NewRunner(db.Store, cfg, logger).Run(ctx); err != nil {
+	const minimumWarning = "watchlist item retention window below minimum, using minimum"
+	runner, logs := newTestRunner(t, db, cfg, minimumWarning)
+	if err := runner.Run(ctx); err != nil {
 		t.Fatalf("Run: %v", err)
 	}
-	if !strings.Contains(logs.String(), "level=WARN msg=\"watchlist item retention window below minimum, using minimum\" configured_days=1 minimum_days=7") {
-		t.Errorf("missing minimum-window warning in logs: %s", logs.String())
+	if records := logs.JSONRecords(t, "msg", minimumWarning); len(records) != 1 || records[0]["level"] != "WARN" ||
+		records[0]["configured_days"] != float64(1) || records[0]["minimum_days"] != float64(7) {
+		t.Errorf("minimum-window warnings = %v, want one WARN with configured_days 1 and minimum_days 7; log:\n%s", records, logs.String())
 	}
 
 	if watchlistItemExists(t, db, tenDaysID) {
@@ -938,7 +896,7 @@ func TestRunner_KeepsUnsentDeliveries(t *testing.T) {
 		}
 	}
 
-	runner := retention.NewRunner(db.Store, defaultConfig(), slog.Default())
+	runner, _ := newTestRunner(t, db, defaultConfig())
 	if err := runner.Run(ctx); err != nil {
 		t.Fatalf("Run: %v", err)
 	}
@@ -1018,7 +976,8 @@ func TestRunner_BrowserSessionsAndChallenges(t *testing.T) {
 	justExpiredChallenge := insertChallenge(t, ctx, db, live, now.Add(-30*time.Second))
 	unexpiredChallenge := insertChallenge(t, ctx, db, live, now.Add(10*time.Minute))
 
-	if err := retention.NewRunner(db.Store, defaultConfig(), slog.Default()).Run(ctx); err != nil {
+	runner, _ := newTestRunner(t, db, defaultConfig())
+	if err := runner.Run(ctx); err != nil {
 		t.Fatalf("Run: %v", err)
 	}
 

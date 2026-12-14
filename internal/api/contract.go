@@ -12,6 +12,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"reflect"
 	"strconv"
 	"strings"
@@ -132,10 +133,10 @@ func typedProblem(status int, problemType, detail string) error {
 }
 
 // decodeJSON decodes the request body into dst and reports whether it succeeded.
-// On failure it has already written the problem response: 422 for an object
-// member that dst does not define, which the published request schemas forbid
-// with additionalProperties false, and 400 for anything else that does not
-// decode into dst. Member names match case-sensitively, as in the schemas.
+// On failure it has already written the problem response: 413 for a body over
+// the request size limit, 422 for an object member that dst does not define,
+// which the published request schemas forbid with additionalProperties false,
+// and 400 for anything else that does not decode into dst. Member names match case-sensitively, as in the schemas.
 // The caller is responsible for semantic validation after decode.
 func decodeJSON(w http.ResponseWriter, r *http.Request, dst any) bool {
 	body, err := io.ReadAll(r.Body)
@@ -159,9 +160,14 @@ func decodeJSONBytes(w http.ResponseWriter, body []byte, dst any) bool {
 }
 
 // writeBodyDecodeFailure answers a request body that could not be read or
-// decoded: 422 at the member's location for an object member the target does
-// not define, 400 for anything else.
+// decoded: 413 for a body over the request size limit, which
+// middleware.RequestSize reports as a read error, 422 at the member's location
+// for an object member the target does not define, 400 for anything else.
 func writeBodyDecodeFailure(w http.ResponseWriter, err error) {
+	if tooLarge, ok := errors.AsType[*http.MaxBytesError](err); ok {
+		writeProblem(w, http.StatusRequestEntityTooLarge, fmt.Sprintf("request body is larger than %d bytes", tooLarge.Limit))
+		return
+	}
 	if semErr, ok := errors.AsType[*jsonv2.SemanticError](err); ok && errors.Is(semErr.Err, jsonv2.ErrUnknownName) {
 		writeProblemWithErrors(w, http.StatusUnprocessableEntity, "validation failed", &huma.ErrorDetail{
 			Message:  validation.MsgUnexpectedProperty,
@@ -334,6 +340,26 @@ func parseLimitParam(w http.ResponseWriter, r *http.Request, defaultLimit, maxLi
 		return 0, false
 	}
 	return limit, true
+}
+
+// parsePageLimit reads the optional limit query parameter of a list whose page size is
+// at most maxLimit, which is also the size when limit is absent or empty. A value that is
+// not an integer from 1 to maxLimit, or a repeated limit, writes a 422 at query.limit and
+// returns false.
+func parsePageLimit(w http.ResponseWriter, query url.Values, maxLimit int) (int, bool) {
+	values := query["limit"]
+	if len(values) == 0 || (len(values) == 1 && values[0] == "") {
+		return maxLimit, true
+	}
+	n, err := strconv.Atoi(values[0])
+	if len(values) != 1 || err != nil || n < 1 || n > maxLimit {
+		writeProblemWithErrors(w, http.StatusUnprocessableEntity, "validation failed", &huma.ErrorDetail{
+			Message:  fmt.Sprintf("limit must be given once, as an integer from 1 to %d", maxLimit),
+			Location: "query.limit",
+		})
+		return 0, false
+	}
+	return n, true
 }
 
 // writeLocation sets the Location header for 201 Created responses.

@@ -6,6 +6,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -15,10 +16,14 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/scarson/cvert-ops/internal/auth"
+	"github.com/scarson/cvert-ops/internal/store"
 	"github.com/scarson/cvert-ops/internal/testutil"
 )
 
 const whoamiTestSecret = "test-jwt-secret-whoami"
+
+// whoamiTestVersion is the build version the fixture's server is given.
+const whoamiTestVersion = "v0.0.0-whoami-test"
 
 // whoamiFixture is one org with an owner, and a server that issues sessions for that owner.
 type whoamiFixture struct {
@@ -45,6 +50,7 @@ func newWhoamiFixture(t *testing.T) *whoamiFixture {
 		t.Fatalf("add owner: %v", err)
 	}
 	srv := newAuthTestServer(t, whoamiTestSecret, db)
+	srv.versionInfo = VersionInfo{Version: whoamiTestVersion, Commit: "unknown", BuildTime: "unknown"}
 	ts := httptest.NewServer(srv.Handler())
 	t.Cleanup(ts.Close)
 	return &whoamiFixture{server: ts, api: srv, db: db, orgID: org.ID, ownerID: owner.ID}
@@ -82,8 +88,11 @@ type whoamiBody struct {
 		Scope     string  `json:"scope"`
 		ExpiresAt *string `json:"expires_at"`
 	} `json:"api_key"`
-	Org  *whoamiOrgBody  `json:"org"`
-	Orgs []whoamiOrgBody `json:"orgs"`
+	Org    *whoamiOrgBody  `json:"org"`
+	Orgs   []whoamiOrgBody `json:"orgs"`
+	Server *struct {
+		Version string `json:"version"`
+	} `json:"server"`
 }
 
 type whoamiOrgBody struct {
@@ -179,6 +188,9 @@ func TestWhoami_APIKey(t *testing.T) {
 	}
 	if got.Orgs != nil {
 		t.Errorf("orgs = %+v, want absent for a key caller", got.Orgs)
+	}
+	if got.Server == nil || got.Server.Version != whoamiTestVersion {
+		t.Errorf("server = %+v, want version %s (body %s)", got.Server, whoamiTestVersion, body)
 	}
 }
 
@@ -276,6 +288,21 @@ func TestWhoami_Session(t *testing.T) {
 	if o.ID != f.orgID.String() || o.Role != "owner" || o.Tier != "free" || o.RateLimit.RequestsPerMinute != 60 {
 		t.Errorf("orgs[0] = %+v, want the owner's free org at 60/min", o)
 	}
+	if got.Server == nil || got.Server.Version != whoamiTestVersion {
+		t.Errorf("server = %+v, want version %s (body %s)", got.Server, whoamiTestVersion, body)
+	}
+}
+
+// TestServerVersion_DefaultsToDev reports dev for a server given no build version.
+func TestServerVersion_DefaultsToDev(t *testing.T) {
+	t.Parallel()
+	if got := (&Server{}).serverVersion(); got != "dev" { //nolint:exhaustruct // unit test
+		t.Errorf("serverVersion() with no version = %q, want dev", got)
+	}
+	srv := &Server{versionInfo: VersionInfo{Version: "v1.2.3"}} //nolint:exhaustruct // unit test
+	if got := srv.serverVersion(); got != "v1.2.3" {
+		t.Errorf("serverVersion() = %q, want v1.2.3", got)
+	}
 }
 
 // TestWhoami_Unauthenticated refuses a caller with no credential or a bad key.
@@ -320,7 +347,261 @@ func TestWhoami_APIKeyCountsAgainstOrgRateLimit(t *testing.T) {
 	if status, body := f.get(t, raw, ""); status != http.StatusOK {
 		t.Fatalf("call 1: status = %d, want 200 (body %s)", status, body)
 	}
-	if status, _ := f.get(t, raw, ""); status != http.StatusTooManyRequests {
-		t.Errorf("call 2: status = %d, want 429", status)
+	status, body := f.get(t, raw, "")
+	if status != http.StatusTooManyRequests {
+		t.Fatalf("call 2: status = %d, want 429 (body %s)", status, body)
 	}
+	var problem struct {
+		Type string `json:"type"`
+	}
+	if err := json.Unmarshal(body, &problem); err != nil || problem.Type != "urn:cvert:error:rate_limited" {
+		t.Errorf("call 2: problem type = %q (decode error %v), want urn:cvert:error:rate_limited (body %s)", problem.Type, err, body)
+	}
+}
+
+// apiKeyContext returns ctx holding the five values tryAPIKeyAuth sets for an authenticated key.
+func apiKeyContext(ctx context.Context, userID, keyID, orgID uuid.UUID, role, scope string) context.Context {
+	ctx = context.WithValue(ctx, ctxUserID, userID)
+	ctx = context.WithValue(ctx, ctxAPIKeyRole, role)
+	ctx = context.WithValue(ctx, ctxAPIKeyOrgID, orgID)
+	ctx = context.WithValue(ctx, ctxAPIKeyID, keyID)
+	return context.WithValue(ctx, ctxAPIKeyScope, scope)
+}
+
+// TestLookupAPIKeyIdentity_NoKeyContext refuses a context that lacks one of the values API key
+// authentication sets, holds one of another type, or holds a nil ID. The server has no store,
+// so the test also proves the context is checked before any store read.
+func TestLookupAPIKeyIdentity_NoKeyContext(t *testing.T) {
+	t.Parallel()
+	srv := newAuthTestServer(t, whoamiTestSecret, nil)
+	complete := map[contextKey]any{
+		ctxUserID:      uuid.New(),
+		ctxAPIKeyID:    uuid.New(),
+		ctxAPIKeyOrgID: uuid.New(),
+		ctxAPIKeyRole:  "member",
+		ctxAPIKeyScope: "full",
+	}
+	names := map[contextKey]string{
+		ctxUserID:      "user ID",
+		ctxAPIKeyID:    "key ID",
+		ctxAPIKeyOrgID: "org ID",
+		ctxAPIKeyRole:  "role",
+		ctxAPIKeyScope: "scope",
+	}
+	type contextCase struct {
+		name    string
+		key     contextKey
+		value   any
+		present bool
+	}
+	var cases []contextCase
+	for key, name := range names {
+		cases = append(cases, contextCase{name: name + " absent", key: key})
+		var wrongType any = name // a string where a UUID belongs
+		if _, isString := complete[key].(string); isString {
+			wrongType = []byte(name) // bytes where a string belongs
+		}
+		cases = append(cases, contextCase{name: name + " of another type", key: key, value: wrongType, present: true})
+		if _, isUUID := complete[key].(uuid.UUID); isUUID {
+			cases = append(cases, contextCase{name: name + " nil", key: key, value: uuid.Nil, present: true})
+		}
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := context.Background()
+			for key, value := range complete {
+				if key == tc.key {
+					if !tc.present {
+						continue
+					}
+					value = tc.value
+				}
+				ctx = context.WithValue(ctx, key, value)
+			}
+			id, err := srv.lookupAPIKeyIdentity(ctx)
+			if !errors.Is(err, errNoAPIKeyContext) {
+				t.Errorf("error = %v, want errNoAPIKeyContext", err)
+			}
+			if id != nil {
+				t.Errorf("identity = %+v, want nil", id)
+			}
+		})
+	}
+}
+
+// TestLookupAPIKeyIdentity covers each outcome of the API key identity lookup against the
+// database: found (with the role capped either way, stored role strings the handlers would
+// refuse, and a suspended org), identity unavailable, and lookup failed.
+func TestLookupAPIKeyIdentity(t *testing.T) {
+	t.Parallel()
+	f := newWhoamiFixture(t)
+	ctx := context.Background()
+
+	// keyFixture is one org with one member and one key that member created.
+	type keyFixture struct {
+		ctx    context.Context // as tryAPIKeyAuth leaves it for the key
+		orgID  uuid.UUID
+		userID uuid.UUID
+		keyID  uuid.UUID
+	}
+	// newKey creates an org named name whose member has memberRole (none when memberRole is
+	// empty), and a key that member created with keyRole and keyScope.
+	newKey := func(t *testing.T, name, memberRole, keyRole, keyScope string) keyFixture {
+		t.Helper()
+		org, err := f.db.CreateOrg(ctx, name)
+		if err != nil {
+			t.Fatalf("create org: %v", err)
+		}
+		user, err := f.db.CreateUser(ctx, uuid.NewString()+"@example.test", name, "fakehash", 1)
+		if err != nil {
+			t.Fatalf("create user: %v", err)
+		}
+		if memberRole != "" {
+			if err := f.db.CreateOrgMember(ctx, org.ID, user.ID, memberRole); err != nil {
+				t.Fatalf("add member: %v", err)
+			}
+		}
+		_, hash, err := auth.GenerateAPIKey()
+		if err != nil {
+			t.Fatalf("generate key: %v", err)
+		}
+		key, err := f.db.CreateAPIKey(ctx, org.ID, user.ID, hash, name+" key", keyRole, keyScope, sql.NullTime{})
+		if err != nil {
+			t.Fatalf("create key: %v", err)
+		}
+		return keyFixture{
+			ctx:    apiKeyContext(ctx, user.ID, key.ID, org.ID, key.Role, key.Scope),
+			orgID:  org.ID,
+			userID: user.ID,
+			keyID:  key.ID,
+		}
+	}
+	type wantFound struct {
+		name                          string
+		keyRole, keyScope, memberRole string
+		role                          Role
+		suspended                     bool
+	}
+	assertFound := func(t *testing.T, k keyFixture, want wantFound, id *apiKeyIdentity, err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatalf("error = %v, want found", err)
+		}
+		if id == nil {
+			t.Fatal("identity = nil, want found")
+		}
+		if id.UserID != k.userID || id.KeyID != k.keyID || id.OrgID != k.orgID {
+			t.Errorf("user, key, org = %s, %s, %s; want %s, %s, %s", id.UserID, id.KeyID, id.OrgID, k.userID, k.keyID, k.orgID)
+		}
+		if id.KeyRole != want.keyRole || id.KeyScope != want.keyScope || id.MemberRole != want.memberRole {
+			t.Errorf("stored key role, scope, member role = %q, %q, %q; want %q, %q, %q",
+				id.KeyRole, id.KeyScope, id.MemberRole, want.keyRole, want.keyScope, want.memberRole)
+		}
+		if id.Role != want.role {
+			t.Errorf("role = %s, want %s", id.Role, want.role)
+		}
+		if id.Org.Role != id.Role.String() {
+			t.Errorf("org.role = %q, role = %s; want them to agree", id.Org.Role, id.Role)
+		}
+		if id.Org.ID != k.orgID.String() || id.Org.Name != want.name || id.Org.Tier != "free" {
+			t.Errorf("org = %+v, want id %s, name %s, tier free", id.Org, k.orgID, want.name)
+		}
+		if id.Org.Suspended != want.suspended {
+			t.Errorf("org.suspended = %v, want %v", id.Org.Suspended, want.suspended)
+		}
+		if id.Org.RateLimit.Scope != "org" || id.Org.RateLimit.RequestsPerMinute != 60 || id.Org.RateLimit.Burst != 10 {
+			t.Errorf("org.rate_limit = %+v, want scope org, 60/min, burst 10", id.Org.RateLimit)
+		}
+	}
+	assertUnavailable := func(t *testing.T, id *apiKeyIdentity, err error) {
+		t.Helper()
+		if !errors.Is(err, errAPIKeyIdentityUnavailable) {
+			t.Errorf("error = %v, want errAPIKeyIdentityUnavailable", err)
+		}
+		if id != nil {
+			t.Errorf("identity = %+v, want nil", id)
+		}
+	}
+
+	t.Run("found, key role below the creator's role", func(t *testing.T) {
+		k := newKey(t, "Capped By Key", "owner", "member", "full")
+		id, err := f.api.lookupAPIKeyIdentity(k.ctx)
+		assertFound(t, k, wantFound{name: "Capped By Key", keyRole: "member", keyScope: "full", memberRole: "owner", role: RoleMember}, id, err)
+	})
+	t.Run("found, creator's role below the key role", func(t *testing.T) {
+		k := newKey(t, "Capped By Member", "viewer", "admin", "watch")
+		id, err := f.api.lookupAPIKeyIdentity(k.ctx)
+		assertFound(t, k, wantFound{name: "Capped By Member", keyRole: "admin", keyScope: "watch", memberRole: "viewer", role: RoleViewer}, id, err)
+	})
+	t.Run("found, stored key role owner", func(t *testing.T) {
+		k := newKey(t, "Owner Key", "owner", "owner", "full")
+		id, err := f.api.lookupAPIKeyIdentity(k.ctx)
+		assertFound(t, k, wantFound{name: "Owner Key", keyRole: "owner", keyScope: "full", memberRole: "owner", role: RoleOwner}, id, err)
+	})
+	t.Run("found, stored key role unknown", func(t *testing.T) {
+		k := newKey(t, "Unknown Role Key", "admin", "superuser", "full")
+		id, err := f.api.lookupAPIKeyIdentity(k.ctx)
+		assertFound(t, k, wantFound{name: "Unknown Role Key", keyRole: "superuser", keyScope: "full", memberRole: "admin", role: RoleViewer}, id, err)
+	})
+	t.Run("found, stored key role empty", func(t *testing.T) {
+		k := newKey(t, "Empty Role Key", "admin", "", "full")
+		id, err := f.api.lookupAPIKeyIdentity(k.ctx)
+		assertFound(t, k, wantFound{name: "Empty Role Key", keyRole: "", keyScope: "full", memberRole: "admin", role: RoleAdmin}, id, err)
+	})
+	t.Run("found, stored membership role unknown", func(t *testing.T) {
+		k := newKey(t, "Unknown Member Role", "admin", "admin", "full")
+		if _, err := f.db.DB().ExecContext(ctx,
+			`UPDATE org_members SET role = 'superuser' WHERE org_id = $1 AND user_id = $2`, k.orgID, k.userID); err != nil {
+			t.Fatalf("set member role: %v", err)
+		}
+		id, err := f.api.lookupAPIKeyIdentity(k.ctx)
+		assertFound(t, k, wantFound{name: "Unknown Member Role", keyRole: "admin", keyScope: "full", memberRole: "superuser", role: RoleViewer}, id, err)
+	})
+	t.Run("found, org suspended", func(t *testing.T) {
+		k := newKey(t, "Suspended Org", "admin", "member", "full")
+		suspend := true
+		if _, err := f.db.AdminPatchOrg(ctx, k.orgID, store.AdminPatchOrgParams{Suspend: &suspend}); err != nil {
+			t.Fatalf("suspend: %v", err)
+		}
+		id, err := f.api.lookupAPIKeyIdentity(k.ctx)
+		assertFound(t, k, wantFound{name: "Suspended Org", keyRole: "member", keyScope: "full", memberRole: "admin", role: RoleMember, suspended: true}, id, err)
+	})
+	t.Run("unavailable, membership missing", func(t *testing.T) {
+		k := newKey(t, "No Membership", "", "member", "full")
+		id, err := f.api.lookupAPIKeyIdentity(k.ctx)
+		assertUnavailable(t, id, err)
+	})
+	t.Run("unavailable, membership deactivated", func(t *testing.T) {
+		k := newKey(t, "Deactivated Membership", "member", "member", "full")
+		if _, err := f.db.DB().ExecContext(ctx,
+			`UPDATE org_members SET deactivated_at = now() WHERE org_id = $1 AND user_id = $2`, k.orgID, k.userID); err != nil {
+			t.Fatalf("deactivate: %v", err)
+		}
+		id, err := f.api.lookupAPIKeyIdentity(k.ctx)
+		assertUnavailable(t, id, err)
+	})
+	t.Run("unavailable, org deleted", func(t *testing.T) {
+		k := newKey(t, "Deleted Org", "member", "member", "full")
+		if _, err := f.db.DB().ExecContext(ctx, `UPDATE organizations SET deleted_at = now() WHERE id = $1`, k.orgID); err != nil {
+			t.Fatalf("delete org: %v", err)
+		}
+		id, err := f.api.lookupAPIKeyIdentity(k.ctx)
+		assertUnavailable(t, id, err)
+	})
+	t.Run("lookup failed", func(t *testing.T) {
+		k := newKey(t, "Cancelled Lookup", "member", "member", "full")
+		cancelled, cancel := context.WithCancel(k.ctx)
+		cancel()
+		id, err := f.api.lookupAPIKeyIdentity(cancelled)
+		if err == nil || errors.Is(err, errNoAPIKeyContext) || errors.Is(err, errAPIKeyIdentityUnavailable) {
+			t.Errorf("error = %v, want a lookup failure", err)
+		}
+		if !errors.Is(err, context.Canceled) {
+			t.Errorf("error = %v, want it to wrap context.Canceled", err)
+		}
+		if id != nil {
+			t.Errorf("identity = %+v, want nil", id)
+		}
+	})
 }

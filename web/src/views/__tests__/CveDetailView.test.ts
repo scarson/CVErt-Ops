@@ -13,7 +13,7 @@ type CVEFixStatus = components['schemas']['CVEFixStatus']
 
 let mockRouteParams: Record<string, string> = {}
 
-vi.mock('vue-router', () => ({
+vi.mock('vue-router', async () => ({
   useRoute: vi.fn<() => { params: Record<string, string>; query: Record<string, unknown> }>(() => ({
     params: mockRouteParams,
     query: {},
@@ -24,11 +24,7 @@ vi.mock('vue-router', () => ({
     push: vi.fn<(...args: unknown[]) => unknown>(),
     back: vi.fn<(...args: unknown[]) => unknown>(),
   })),
-  RouterLink: {
-    name: 'RouterLink',
-    props: ['to'],
-    template: '<a :href="to"><slot /></a>',
-  },
+  RouterLink: (await import('@/__tests__/stubs')).RouterLinkAnchor,
 }))
 
 const mockGET = vi.fn<(path: string, ...args: unknown[]) => unknown>()
@@ -188,6 +184,15 @@ async function mountView() {
   return mount(CveDetailView)
 }
 
+// The value shown by the score card with the given label.
+function scoreValue(wrapper: Awaited<ReturnType<typeof mountView>>, label: string) {
+  return wrapper
+    .findAll('[data-testid="score-card"]')
+    .find((card) => card.find('span').text() === label)
+    ?.find('[data-testid="score-value"]')
+    .text()
+}
+
 describe('CveDetailView', () => {
   beforeEach(() => {
     setActivePinia(createPinia())
@@ -197,26 +202,35 @@ describe('CveDetailView', () => {
   })
 
   describe('header', () => {
+    const originalTZ = process.env.TZ
+
+    afterEach(() => {
+      if (originalTZ === undefined) delete process.env.TZ
+      else process.env.TZ = originalTZ
+    })
+
     it('displays the CVE ID as page title', async () => {
       const wrapper = await mountView()
       await flushPromises()
 
-      expect(wrapper.text()).toContain('CVE-2024-12345')
+      expect(wrapper.find('h1').text()).toBe('CVE-2024-12345')
     })
 
     it('displays the status badge', async () => {
       const wrapper = await mountView()
       await flushPromises()
 
-      expect(wrapper.text()).toContain('Published')
+      const header = wrapper.find('h1').element.parentElement!
+      expect(header.querySelector('[data-slot="badge"]')?.textContent?.trim()).toBe('Published')
     })
 
     it('displays published and modified dates', async () => {
+      process.env.TZ = 'UTC'
       const wrapper = await mountView()
       await flushPromises()
 
-      // Should contain formatted dates (year check)
-      expect(wrapper.text()).toContain('2024')
+      expect(wrapper.text()).toContain('Published: Dec 1, 2024')
+      expect(wrapper.text()).toContain('Modified: Dec 15, 2024')
     })
   })
 
@@ -225,7 +239,7 @@ describe('CveDetailView', () => {
       const wrapper = await mountView()
       await flushPromises()
 
-      expect(wrapper.text()).toContain('9.8')
+      expect(scoreValue(wrapper, 'CVSS')).toBe('9.8')
     })
 
     it('displays EPSS score as percentage', async () => {
@@ -240,9 +254,7 @@ describe('CveDetailView', () => {
       await flushPromises()
 
       // CVE is in KEV, should show "Yes"
-      const text = wrapper.text()
-      expect(text).toContain('KEV')
-      expect(text).toContain('Yes')
+      expect(scoreValue(wrapper, 'KEV')).toBe('Yes')
     })
 
     it('shows N/A for missing CVSS score', async () => {
@@ -269,7 +281,7 @@ describe('CveDetailView', () => {
       const wrapper = await mountView()
       await flushPromises()
 
-      expect(wrapper.text()).toContain('Exploit')
+      expect(scoreValue(wrapper, 'Exploit')).toBe('Yes')
     })
   })
 

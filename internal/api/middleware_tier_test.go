@@ -233,6 +233,16 @@ func TestOrgRateLimitMiddleware_RetryAfterIsWaitForOneToken(t *testing.T) {
 	now = now.Add(6500 * time.Millisecond)
 	expect("request ten seconds after the burst", call(slow, 6), http.StatusOK, "")
 
+	// Just under nine seconds after the burst, a little over one second is left: two
+	// whole seconds, since one second on the bucket still holds less than a token.
+	// At exactly nine seconds one second is left.
+	edge := uuid.New()
+	expect("first request at 6/min", call(edge, 6), http.StatusOK, "")
+	now = now.Add(9*time.Second - time.Nanosecond)
+	expect("refusal 8.999999999s on", call(edge, 6), http.StatusTooManyRequests, "2")
+	now = now.Add(time.Nanosecond)
+	expect("refusal 9s on", call(edge, 6), http.StatusTooManyRequests, "1")
+
 	// 0 a minute: the burst of 1 is never refilled.
 	stopped := uuid.New()
 	expect("first request at 0/min", call(stopped, 0), http.StatusOK, "")

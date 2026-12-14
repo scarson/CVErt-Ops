@@ -3,6 +3,7 @@
 package api
 
 import (
+	"math"
 	"sync"
 	"time"
 
@@ -40,12 +41,12 @@ func (rl *orgRateLimiter) Stop() {
 }
 
 // Allow reports whether the given org is within its rate limit, spending one token
-// when it is. When it is not, Allow also returns how long until the org's bucket
-// holds one token at rate r, read without spending or reserving a token for the
-// refused request: rate.InfDuration when r is zero or less, since such a bucket
-// never refills. If the stored limiter's rate or burst differs from the requested
-// values (e.g., after a tier change), a new limiter is created with the updated
-// parameters.
+// when it is. When it is not, Allow also returns the fewest whole seconds, at least
+// one, until the org's bucket holds one token at rate r (wholeSecondsToOneToken),
+// read without spending or reserving a token for the refused request:
+// rate.InfDuration when r is zero or less, since such a bucket never refills. If the
+// stored limiter's rate or burst differs from the requested values (e.g., after a
+// tier change), a new limiter is created with the updated parameters.
 func (rl *orgRateLimiter) Allow(orgID uuid.UUID, r rate.Limit, burst int) (bool, time.Duration) {
 	rl.mu.Lock()
 	defer rl.mu.Unlock()
@@ -63,8 +64,24 @@ func (rl *orgRateLimiter) Allow(orgID uuid.UUID, r rate.Limit, burst int) (bool,
 	if r <= 0 {
 		return false, rate.InfDuration
 	}
-	missing := 1 - e.limiter.TokensAt(now)
-	return false, time.Duration(missing / float64(r) * float64(time.Second))
+	return false, wholeSecondsToOneToken(e.limiter, now)
+}
+
+// wholeSecondsToOneToken returns the fewest whole seconds, at least one, after now at
+// which lim holds one token. lim's rate must be positive. The estimate from the token
+// count can be a second off either way through float error, so it is checked against
+// lim's own refill arithmetic: never short of the time lim allows a request, and an
+// exact second is not rounded up to the next one.
+func wholeSecondsToOneToken(lim *rate.Limiter, now time.Time) time.Duration {
+	estimate := math.Ceil((1 - lim.TokensAt(now)) / float64(lim.Limit()))
+	wait := time.Duration(max(estimate, 1)) * time.Second
+	if wait > time.Second && lim.TokensAt(now.Add(wait-time.Second)) >= 1 {
+		wait -= time.Second
+	}
+	for lim.TokensAt(now.Add(wait)) < 1 {
+		wait += time.Second
+	}
+	return wait
 }
 
 // AllowN reports whether n events may happen for the given org. Used by the

@@ -22,14 +22,17 @@ const snapshotAdvice = "sending the same complete snapshot again is safe while t
 // uncertainOutcome reports whether err leaves a write's outcome unknown: the
 // server may have carried it out though the client cannot confirm it. That
 // is a request that got no complete answer, a success answer the client
-// refused, a success answer too large to read, or a 5xx answer, which a
-// gateway or a failed response encoding can give after the write committed.
+// refused, a 5xx answer (a gateway or a failed response encoding can give one
+// after the write committed), or a success or 5xx answer too large to read:
+// the client judges a body's size before its status, so an oversized 5xx
+// arrives as a BodyTooLargeError.
 func uncertainOutcome(err error) bool {
 	switch e := err.(type) {
 	case *apiclient.TransportError, *apiclient.DecodeError:
 		return true
 	case *apiclient.BodyTooLargeError:
-		return e.Status >= http.StatusOK && e.Status < http.StatusMultipleChoices
+		return (e.Status >= http.StatusOK && e.Status < http.StatusMultipleChoices) ||
+			(e.Status >= http.StatusInternalServerError && e.Status < 600)
 	case *apiclient.Problem:
 		return e.Status >= http.StatusInternalServerError
 	}

@@ -253,6 +253,7 @@ func TestWatchlistWrites(t *testing.T) {
 		srv := unusedServer(t)
 		for name, args := range map[string][]string{
 			"add: invalid UTF-8 in a package name after a valid item": {"add", testWatchlistID, "--cve", "CVE-2026-0001", "--package", "npm/a\xffb"},
+			"add: invalid UTF-8 in an ecosystem after a valid item":   {"add", testWatchlistID, "--cve", "CVE-2026-0001", "--package", "Debian:12\xff/openssl"},
 			"add: invalid UTF-8 in a CPE":                             {"add", testWatchlistID, "--cpe", "cpe:2.3:a:acme:\xff"},
 			"replace: a watchlist ID inside other text":               {"replace", "x00000000-0000-4000-a000-000000000001y", "--cves", "-"},
 			"replace: a clear with a watchlist ID inside other text":  {"replace", "x00000000-0000-4000-a000-000000000001y", "--cves", "-", "--allow-empty"},
@@ -469,6 +470,7 @@ func TestWatchlistWrites(t *testing.T) {
 			code    int
 			stdout  string
 			stderr  string
+			writes  int
 		}{
 			{"an add whose connection drops", []string{"add", testWatchlistID, "--cve", "CVE-2026-0001", "--cve", "CVE-2026-0002"}, "",
 				func(n int, w http.ResponseWriter, body string) {
@@ -477,29 +479,32 @@ func TestWatchlistWrites(t *testing.T) {
 						return
 					}
 					dropConnection(w)
-				}, exitFailure, `"cve_id":"CVE-2026-0001"`, "the outcome of adding cve CVE-2026-0002 is unknown"},
+				}, exitFailure, `"cve_id":"CVE-2026-0001"`, "the outcome of adding cve CVE-2026-0002 is unknown", 2},
 			{"a remove answered 200", []string{"remove", testWatchlistID, testItemID}, "",
 				func(_ int, w http.ResponseWriter, _ string) { writeJSON(w, 200, `{}`) }, exitFailure, `{"removed":[]}`,
-				"the outcome of removing " + testItemID + " is unknown"},
+				"the outcome of removing " + testItemID + " is unknown", 1},
 			{"a CVE replace with counts that do not fit", []string{"replace", testWatchlistID, "--cves", "-"}, "CVE-2026-0001\n",
 				func(_ int, w http.ResponseWriter, _ string) {
 					writeJSON(w, 200, `{"added":0,"removed":0,"unchanged":0}`)
 				}, exitFailure, "",
-				"sending the same complete snapshot again is safe"},
+				"sending the same complete snapshot again is safe", 1},
 			{"an add answered 502 by a gateway", []string{"add", testWatchlistID, "--cve", "CVE-2026-0001"}, "",
 				func(_ int, w http.ResponseWriter, _ string) { writeProblem(w, 502, "", "Bad Gateway", "") }, exitServerError, `{"added":[],"already_present":[]}`,
-				"the outcome of adding cve CVE-2026-0001 is unknown"},
+				"the outcome of adding cve CVE-2026-0001 is unknown", 1},
 			{"a replace answered 502 by a gateway", []string{"replace", testWatchlistID, "--cves", "-"}, "CVE-2026-0001\n",
 				func(_ int, w http.ResponseWriter, _ string) { writeProblem(w, 502, "", "Bad Gateway", "") }, exitServerError, "",
-				"the outcome of this replacement is unknown"},
+				"the outcome of this replacement is unknown", 1},
 			{"a replace whose connection drops twice", []string{"replace", testWatchlistID, "--file", "-"}, `{"items":[{"item_type":"cve","cve_id":"CVE-2026-0001"}]}`,
-				func(_ int, w http.ResponseWriter, _ string) { dropConnection(w) }, exitFailure, "", "the outcome of this replacement is unknown"},
+				func(_ int, w http.ResponseWriter, _ string) { dropConnection(w) }, exitFailure, "", "the outcome of this replacement is unknown", 2},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				srv := writeServer(t, func(n int, w http.ResponseWriter, _ *http.Request, body string) { tc.respond(n, w, body) })
 				res := runCLI(t, srv.URL, tc.stdin, append([]string{"watchlists", "items"}, tc.args...)...)
 				if res.code != tc.code || !strings.Contains(res.stdout, tc.stdout) || !strings.Contains(res.stderr, tc.stderr) {
 					t.Errorf("exit %d, stdout %q, stderr %q; want %d, %q, %q", res.code, res.stdout, res.stderr, tc.code, tc.stdout, tc.stderr)
+				}
+				if got := len(writes(srv)); got != tc.writes {
+					t.Errorf("%d writes sent, want %d", got, tc.writes)
 				}
 			})
 		}
@@ -566,4 +571,22 @@ func tooManyItems() string {
 		items[i] = fmt.Sprintf(`{"item_type":"cve","cve_id":"CVE-2026-%d"}`, 10000+i)
 	}
 	return `{"items":[` + strings.Join(items, ",") + `]}`
+}
+
+// The client judges a response's size before its status, so an oversized
+// 5xx from a gateway arrives as a BodyTooLargeError, and a write it answers
+// may have committed. An oversized 4xx is a refusal.
+func TestUncertainOutcomeOfOversizedResponses(t *testing.T) {
+	for _, tc := range []struct {
+		status    int
+		uncertain bool
+	}{{200, true}, {502, true}, {504, true}, {409, false}, {429, false}} {
+		err := &apiclient.BodyTooLargeError{Operation: apiclient.OpCreateWatchlistItem, Status: tc.status, Limit: apiclient.MaxResponseBytes}
+		if got := uncertainOutcome(err); got != tc.uncertain {
+			t.Errorf("an oversized HTTP %d: uncertain %v, want %v", tc.status, got, tc.uncertain)
+		}
+		if got := exitCodeFor(err, false); got != exitFailure {
+			t.Errorf("an oversized HTTP %d: exit %d, want %d", tc.status, got, exitFailure)
+		}
+	}
 }

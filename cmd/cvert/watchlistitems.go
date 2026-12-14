@@ -79,7 +79,7 @@ func validateItem(item gen.CreateWatchlistItemBody, where string) (gen.CreateWat
 		if item.Ecosystem == nil || item.PackageName == nil {
 			return refuse("a package needs an ecosystem and a package_name")
 		}
-		if !ecosystem.Valid(*item.Ecosystem) {
+		if !utf8.ValidString(*item.Ecosystem) || !ecosystem.Valid(*item.Ecosystem) {
 			return refuse("%q is not an ecosystem name; valid names, compared exactly: %s", *item.Ecosystem, strings.Join(ecosystem.Names(), ", "))
 		}
 		if !validItemText(*item.PackageName, maxPackageNameLen) {

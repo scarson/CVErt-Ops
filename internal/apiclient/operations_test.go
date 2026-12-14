@@ -142,13 +142,13 @@ func TestEachOperationSendsItsRequest(t *testing.T) {
 			return err
 		}, seen{"POST", wl + "/items", "", `{"cve_id":"CVE-2026-0001","item_type":"cve"}`}},
 		{"replace-watchlist-items", 200, `{"added":1,"removed":0,"unchanged":0}`, func(c *apiclient.Client, e *apiclient.Execution) error {
-			_, err := c.ReplaceWatchlistItems(e, orgID, watchlistID, []gen.CreateWatchlistItemBody{{ItemType: "cve", CveId: ptr("CVE-2026-1")}})
+			_, err := c.ReplaceWatchlistItems(e, orgID, watchlistID, []gen.CreateWatchlistItemBody{{ItemType: "cve", CveId: ptr("CVE-2026-0001")}})
 			return err
-		}, seen{"PUT", wl + "/items", "", `{"items":[{"cve_id":"CVE-2026-1","item_type":"cve"}]}`}},
+		}, seen{"PUT", wl + "/items", "", `{"items":[{"cve_id":"CVE-2026-0001","item_type":"cve"}]}`}},
 		{"replace-watchlist-cve-items", 200, `{"added":1,"removed":0,"unchanged":0}`, func(c *apiclient.Client, e *apiclient.Execution) error {
-			_, err := c.ReplaceWatchlistCVEItems(e, orgID, watchlistID, []string{"CVE-2026-1"})
+			_, err := c.ReplaceWatchlistCVEItems(e, orgID, watchlistID, []string{"CVE-2026-0001"})
 			return err
-		}, seen{"PUT", wl + "/cve-items", "", `{"cve_ids":["CVE-2026-1"]}`}},
+		}, seen{"PUT", wl + "/cve-items", "", `{"cve_ids":["CVE-2026-0001"]}`}},
 		{"delete-watchlist-item", 204, "", func(c *apiclient.Client, e *apiclient.Execution) error {
 			res, err := c.DeleteWatchlistItem(e, orgID, watchlistID, itemID)
 			if err == nil && res.Status != http.StatusNoContent {

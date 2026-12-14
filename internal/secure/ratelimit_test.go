@@ -5,6 +5,7 @@ package secure
 import (
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -90,38 +91,47 @@ func TestEventRateLimiter_DifferentKeysIndependent(t *testing.T) {
 func TestEventRateLimiter_TTLEviction(t *testing.T) {
 	t.Parallel()
 
-	mu := sync.Mutex{}
-	now := time.Now()
-	clock := func() time.Time {
+	// The limiter is built inside the bubble, so its eviction ticker runs on virtual time.
+	synctest.Test(t, func(t *testing.T) {
+		mu := sync.Mutex{}
+		now := time.Now()
+		clock := func() time.Time {
+			mu.Lock()
+			defer mu.Unlock()
+			return now
+		}
+		bucketCount := func(rl *eventRateLimiter) int {
+			rl.mu.Lock()
+			defer rl.mu.Unlock()
+			return len(rl.buckets)
+		}
+
+		// Short TTL and window for testing. Eviction runs every ttl/2 = 50ms.
+		rl := newEventRateLimiter(1, 100*time.Millisecond, 100*time.Millisecond, clock)
+		defer rl.Stop()
+
+		// Add many keys.
+		for i := 0; i < 1000; i++ {
+			rl.Allow("key" + string(rune(i)))
+		}
+		if n := bucketCount(rl); n != 1000 {
+			t.Fatalf("buckets before eviction = %d, want 1000", n)
+		}
+
+		// Advance the limiter's clock past TTL.
 		mu.Lock()
-		defer mu.Unlock()
-		return now
-	}
+		now = now.Add(200 * time.Millisecond)
+		mu.Unlock()
 
-	// Short TTL and window for testing. Eviction runs every ttl/2 = 50ms.
-	rl := newEventRateLimiter(1, 100*time.Millisecond, 100*time.Millisecond, clock)
-	defer rl.Stop()
+		// Sleep through two eviction ticks, then wait until eviction has settled. The
+		// deferred Stop ends the eviction loop inside the bubble.
+		time.Sleep(100 * time.Millisecond)
+		synctest.Wait()
 
-	// Add many keys.
-	for i := 0; i < 1000; i++ {
-		rl.Allow("key" + string(rune(i)))
-	}
-
-	// Advance time past TTL.
-	mu.Lock()
-	now = now.Add(200 * time.Millisecond)
-	mu.Unlock()
-
-	// Wait for eviction goroutine to run.
-	time.Sleep(200 * time.Millisecond)
-
-	rl.mu.Lock()
-	remaining := len(rl.buckets)
-	rl.mu.Unlock()
-
-	if remaining > 100 {
-		t.Errorf("expected most entries evicted, got %d remaining", remaining)
-	}
+		if remaining := bucketCount(rl); remaining != 0 {
+			t.Errorf("buckets after eviction = %d, want 0 (every key is past its TTL)", remaining)
+		}
+	})
 }
 
 func TestEventRateLimiter_Stop(t *testing.T) {

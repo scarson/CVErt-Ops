@@ -260,14 +260,32 @@ func TestSend_NetworkError(t *testing.T) {
 	assert.Contains(t, err.Error(), "webhook POST")
 }
 
-// closedPort returns a loopback port that nothing listens on.
+// closedPort returns a loopback port that nothing listens on for the whole test run:
+// port 1. Tests bind servers to port 0, and neither Linux (32768-60999 by default) nor
+// Windows (49152 and up) gives port 1 to a port-0 bind, so no parallel test's server
+// can be given it. A port freed by closing a listener can be given to another test's
+// server before the dial, which then succeeds. The helper assumes that nothing on the
+// test host listens on port 1 on purpose; TestClosedPort_RefusesDials checks that.
 func closedPort(t *testing.T) string {
 	t.Helper()
-	l, err := (&net.ListenConfig{}).Listen(context.Background(), "tcp", "127.0.0.1:0")
-	require.NoError(t, err)
-	port := strconv.Itoa(l.Addr().(*net.TCPAddr).Port)
-	require.NoError(t, l.Close())
-	return port
+	return "1"
+}
+
+// TestClosedPort_RefusesDials checks closedPort's port on the host the tests run on:
+// nothing listens on it, so a dial is refused. A dial that times out instead (packets
+// dropped, not refused) fails the test, because the callers rely on a prompt refusal.
+func TestClosedPort_RefusesDials(t *testing.T) {
+	t.Parallel()
+	addr := "127.0.0.1:" + closedPort(t)
+	conn, err := (&net.Dialer{Timeout: 5 * time.Second}).DialContext(context.Background(), "tcp", addr)
+	if err == nil {
+		_ = conn.Close()
+		t.Fatalf("dial %s succeeded, want it refused", addr)
+	}
+	var netErr net.Error
+	if errors.As(err, &netErr) && netErr.Timeout() {
+		t.Errorf("dial %s timed out, want it refused: %v", addr, err)
+	}
 }
 
 // TestSend_ErrorHidesURLPath checks that an error from Send names the webhook URL only

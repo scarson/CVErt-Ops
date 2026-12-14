@@ -4,7 +4,10 @@ package main
 
 import (
 	"context"
+	"net"
 	"os"
+	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -15,12 +18,24 @@ import (
 
 func TestAutoMigrate_InvalidURL_ReturnsError(t *testing.T) {
 	t.Parallel()
-	cfg := &config.Config{
-		DatabaseURL: "postgres://invalid:5432/nonexistent?connect_timeout=1",
+	// A loopback port nothing listens on refuses the connection at once.
+	l, err := (&net.ListenConfig{}).Listen(context.Background(), "tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
 	}
-	err := autoMigrate(context.Background(), cfg)
+	port := strconv.Itoa(l.Addr().(*net.TCPAddr).Port)
+	if err := l.Close(); err != nil {
+		t.Fatalf("close listener: %v", err)
+	}
+	cfg := &config.Config{
+		DatabaseURL: "postgres://cvert:cvert@127.0.0.1:" + port + "/nonexistent?connect_timeout=1",
+	}
+	err = autoMigrate(context.Background(), cfg)
 	if err == nil {
-		t.Fatal("expected error for invalid database URL, got nil")
+		t.Fatal("expected error for unreachable database, got nil")
+	}
+	if !strings.Contains(err.Error(), "ping") {
+		t.Errorf("autoMigrate error = %q, want the failed ping", err)
 	}
 }
 

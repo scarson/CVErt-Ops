@@ -1259,5 +1259,62 @@ func TestNew_RateLimitIsOneRequestPer500ms(t *testing.T) {
 	}
 }
 
+// fetchWithLimiter runs one Fetch against a fixture server that lists one CVE,
+// with the adapter's limiter replaced by lim, and returns the number of requests
+// the server received and Fetch's error.
+func fetchWithLimiter(t *testing.T, ctx context.Context, lim *rate.Limiter) (int32, error) {
+	t.Helper()
+	var requests atomic.Int32
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/cve.json"):
+			_, _ = w.Write([]byte(`[{"CVE": "CVE-2025-0001", "severity": "important", "public_date": "2025-01-15T00:00:00Z"}]`))
+		case strings.HasSuffix(r.URL.Path, "/cve/CVE-2025-0001.json"):
+			_, _ = w.Write([]byte(`{"name": "CVE-2025-0001", "threat_severity": "Important", "public_date": "2025-01-15T00:00:00Z"}`))
+		default:
+			t.Errorf("unexpected request %s", r.URL.Path)
+			http.Error(w, "unexpected request", http.StatusNotFound)
+		}
+	}))
+	defer ts.Close()
+
+	a := New(&http.Client{Transport: &redirectTransport{targetURL: ts.URL, inner: http.DefaultTransport}})
+	a.rateLimiter = lim
+	_, err := a.Fetch(ctx, nil)
+	return requests.Load(), err
+}
+
+// TestFetch_RateLimitRefusedBeforeListRequest checks Fetch waits on the limiter
+// before it requests the list page: a limiter that refuses at once stops it
+// before any request.
+func TestFetch_RateLimitRefusedBeforeListRequest(t *testing.T) {
+	t.Parallel()
+	requests, err := fetchWithLimiter(t, context.Background(), rate.NewLimiter(0, 0))
+	if err == nil || !strings.Contains(err.Error(), "redhat: rate limit") {
+		t.Errorf("Fetch error = %v, want a redhat rate limit error", err)
+	}
+	if requests != 0 {
+		t.Errorf("server received %d requests, want 0", requests)
+	}
+}
+
+// TestFetch_RateLimitRefusedBeforeDetailRequest checks Fetch waits on the limiter
+// before each detail request: the limiter grants the list request and refuses the
+// next wait at once, because the context has a deadline and no token will come.
+func TestFetch_RateLimitRefusedBeforeDetailRequest(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	requests, err := fetchWithLimiter(t, ctx, rate.NewLimiter(0, 1))
+	if err == nil || !strings.Contains(err.Error(), "redhat: rate limit") {
+		t.Errorf("Fetch error = %v, want a redhat rate limit error", err)
+	}
+	if requests != 1 {
+		t.Errorf("server received %d requests, want 1 (the list page only)", requests)
+	}
+}
+
 func floatPtr(f float64) *float64 { return &f }
 func strPtr(s string) *string     { return &s }

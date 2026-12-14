@@ -867,3 +867,61 @@ func TestNew_RateLimitIsOneRequestPerSecond(t *testing.T) {
 		t.Errorf("burst = %d, want 1", got)
 	}
 }
+
+// fetchWithLimiter runs one Fetch against a fixture server whose changes.csv lists
+// one document, with the adapter's limiter replaced by lim, and returns the number
+// of requests the server received and Fetch's error.
+func fetchWithLimiter(t *testing.T, ctx context.Context, lim *rate.Limiter) (int32, error) {
+	t.Helper()
+	var requests atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/changes.csv"):
+			w.Header().Set("Content-Type", "text/csv")
+			_, _ = w.Write([]byte(`"2026/msrc_cve-2026-21001.json","2026-03-12T08:00:00Z"` + "\n"))
+		case strings.HasSuffix(r.URL.Path, ".json"):
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(minimalCSAFDoc))
+		default:
+			t.Errorf("unexpected request %s", r.URL.Path)
+			http.Error(w, "unexpected request", http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	a := New(&http.Client{Transport: &redirectTransport{targetURL: srv.URL, inner: http.DefaultTransport}})
+	a.rateLimiter = lim
+	_, err := a.Fetch(ctx, nil)
+	return requests.Load(), err
+}
+
+// TestFetch_RateLimitRefusedBeforeChangesRequest checks Fetch waits on the limiter
+// before it downloads changes.csv: a limiter that refuses at once stops it before
+// any request.
+func TestFetch_RateLimitRefusedBeforeChangesRequest(t *testing.T) {
+	t.Parallel()
+	requests, err := fetchWithLimiter(t, context.Background(), rate.NewLimiter(0, 0))
+	if err == nil || !strings.Contains(err.Error(), "msrc: rate limit") {
+		t.Errorf("Fetch error = %v, want an msrc rate limit error", err)
+	}
+	if requests != 0 {
+		t.Errorf("server received %d requests, want 0", requests)
+	}
+}
+
+// TestFetch_RateLimitRefusedBeforeDocumentRequest checks Fetch waits on the limiter
+// before each CSAF document: the limiter grants the changes.csv request and refuses
+// the next wait at once, because the context has a deadline and no token will come.
+func TestFetch_RateLimitRefusedBeforeDocumentRequest(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	requests, err := fetchWithLimiter(t, ctx, rate.NewLimiter(0, 1))
+	if err == nil || !strings.Contains(err.Error(), "msrc: rate limit") {
+		t.Errorf("Fetch error = %v, want an msrc rate limit error", err)
+	}
+	if requests != 1 {
+		t.Errorf("server received %d requests, want 1 (changes.csv only)", requests)
+	}
+}

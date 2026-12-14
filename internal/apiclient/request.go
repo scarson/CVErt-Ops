@@ -5,7 +5,6 @@ package apiclient
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -260,8 +259,10 @@ func (c *Client) do(exec *Execution, op Operation, call callFunc) (*response, se
 // dry runs. Neither type says that any other operation, a write included, was
 // refused before it took effect, so for those it is returned at once.
 func waitFor(exec *Execution, op Operation, err error) (time.Duration, bool) {
-	var p *Problem
-	if !errors.As(err, &p) {
+	// Only a problem response that judge returned is waited on, never a
+	// problem found inside another error.
+	p, ok := err.(*Problem)
+	if !ok {
 		return 0, false
 	}
 	switch {

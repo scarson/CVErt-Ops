@@ -219,10 +219,13 @@ func (r *checkRunner) send(idx []int, timeSplitLeft bool) error {
 		// applies, whatever the refusal wraps.
 		return err
 	}
+	// Split rules read only a problem response that judge returned, never a
+	// problem found inside another error, such as a transport failure.
+	problem, _ := err.(*Problem)
 	switch {
 	case err == nil:
 		return r.accept(idx, resp)
-	case IsCandidateLimit(err):
+	case problem != nil && IsCandidateLimit(problem):
 		if len(idx) == 1 {
 			r.leave(idx, err)
 			return nil
@@ -231,7 +234,7 @@ func (r *checkRunner) send(idx []int, timeSplitLeft bool) error {
 			return cerr
 		}
 		return r.halves(idx, timeSplitLeft)
-	case IsCheckTimeLimit(err):
+	case problem != nil && IsCheckTimeLimit(problem):
 		// The time-limit type also covers a cancelled request.
 		if cerr := r.exec.ctx.Err(); cerr != nil {
 			return cerr

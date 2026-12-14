@@ -635,3 +635,28 @@ func TestCheckRunCountsSends(t *testing.T) {
 		t.Fatalf("run = Requests %d Retried %v unanswered %+v; want 1 send, no retry, both items sent", run.Requests, run.Retried, run.Unanswered)
 	}
 }
+
+func TestTransportErrorWrappingAProblemIsNotRecovered(t *testing.T) {
+	wrapped := map[string]*apiclient.Problem{
+		"candidate limit": {Status: 422, Type: apiclient.ProblemTypeCandidateLimit},
+		"time limit":      {Status: 503, Type: apiclient.ProblemTypeCheckTimeLimit},
+		"busy":            {Status: 503, Type: apiclient.ProblemTypeCheckBusy, RetryAfter: time.Second, HasRetryAfter: true},
+		"rate limit":      {Status: 429, Type: apiclient.ProblemTypeRateLimited, RetryAfter: time.Second, HasRetryAfter: true},
+	}
+	for name, p := range wrapped {
+		clock := newFakeClock()
+		rt := &scripted{respond: func(int, *http.Request) (*http.Response, error) {
+			return nil, fmt.Errorf("upstream said: %w", p)
+		}}
+		c := inProcessClient(t, rt)
+		run, err := c.CheckComponents(apiclient.NewExecution(t.Context(), testPolicy(apiclient.CLIPolicy(time.Minute), clock)),
+			orgID, gen.CheckRequest{Items: purlItems(2)})
+		var te *apiclient.TransportError
+		if !errors.As(err, &te) {
+			t.Errorf("%s: err = %v, want the TransportError", name, err)
+		}
+		if rt.count() != 1 || len(clock.waits()) != 0 || run == nil || len(run.Unanswered) != 2 {
+			t.Errorf("%s: %d requests, waits %v, run %+v; want one request, no wait, no split", name, rt.count(), clock.waits(), run)
+		}
+	}
+}

@@ -14,9 +14,9 @@ This is the sixth handoff of one orchestration session on 2026-12-14. It records
 Observed 2026-12-14T15:29Z. `origin/dev` was at `829cbb82`; other sessions merge into it continuously.
 
 - **Merged into `dev` by this work, twenty-three pull requests.** The eighteen of handoff 5, and since then: 433 (handoff 5, `902d66f0`), 439 (CLI foundation brief, `c528172e`), 443 (MCP advisory and component tools, `90bd6af3`), 450 (CLI foundation, `531cefb9`), 454 (the two briefs in use, `829cbb82`). Each has a closing comment that lists its review rounds, and the test-audit session was sent a line for each.
-- **Open from this work at 15:29Z:** only this handoff's own pull request.
+- **Open from this work at 15:29Z:** nothing. This handoff's own pull request, 458, was opened after that, at about 15:31Z.
 - **Being built since 15:28Z, no pull request yet:** agent `check-target` on branch `feat/check-target-id`, and agent `mcp-feed-tools` on branch `feat/mcp-feed-and-watchlist-tools`.
-- **Full suite on the shared machine:** not run since `36c52358`, by Sam's instruction. CI on GitHub ran the whole suite on every pull request.
+- **Full suite on the shared machine:** not run since `36c52358`, by Sam's instruction. CI on GitHub has run the whole suite on every pull request into `dev` since it was introduced for them on 2026-12-14 (the delivery plan's section 6 says which earlier merges had none).
 - The workstation slept from about 12:20Z to 14:45Z, so nothing happened in that interval.
 
 ## What is on `dev` now, beyond handoff 5's table
@@ -32,10 +32,10 @@ Observed 2026-12-14T15:29Z. `origin/dev` was at `829cbb82`; other sessions merge
 - **A check that becomes late while its result is rendered stays a standalone deadline or cancellation error,** with no answered and unanswered lists. The reviewer asked for the lists to be kept; the description states the case instead (no item has a verdict, send every item again), because the replacement of a late success is a reviewed decision of the endpoint slice. The reviewer accepted that in the next round.
 - **The stopping error of a check run is described as the outcome of the whole call,** with the call's context and its disconnect signal, in the result and in the log. Causes recorded before the stop keep their own description.
 - **The CLI compares its output with every supplied credential-like value of 8 bytes or more,** well formed or not: the key variable, the raw value of the key-file variable, the file's content, each also trimmed, by line, and in the form `%q` prints; and it reads stdout as JSON to compare decoded strings. Other encodings (base64) are outside the guarantee, and `docs/client.md` says so.
-- **Under `--fail-on`, anything the client cannot read is undecidable, exit 1:** an unknown priority, an affected item with none, an unknown status with none. An explicitly empty `--fail-on`, `--epss-threshold` or `--url` is a usage error.
+- **`--fail-on`, in order:** an operational failure or an unanswered item decides first; then any known item at the tier or above gives 11, even when another item cannot be read; otherwise an unknown priority, an affected item with no priority, or an unknown status with no priority is undecidable and gives 1. An explicitly empty `--fail-on`, `--epss-threshold` or `--url` is a usage error.
 - **The targeted advisory answer is two pull requests.** The first is the endpoint, the spec, the generated client and the wrapper. The `target_id` input of the `check_components` tool is the second, after the list tools are on `dev`, because both change `internal/mcpserver`. It must remeasure that tool's 16-item budget with a `target` block per item.
 - **The list tools slice adds an optional logger to `ServerDeps`,** used for the MCP endpoint's two error records and passed to the tool package, so that `TestMCPHTTP` captures and asserts the six error records it provokes. The test-audit session asked for a logger a test can supply; making that test serial was the alternative and costs 3 to 18 seconds of package time. **Sam was told and has not answered;** if he overrules the production change, tell the agent and the test-audit session.
-- **After a last review round that says "land" with small findings, the findings are recorded as follow-ups and the pull request lands without a new commit,** when a new commit would restart CI on a head the reviewer has cleared. Done for 443 and 450; the follow-ups are assigned in the delivery plan's section 9 and in the list tools brief.
+- **After a last review round that says "land" with small findings, the findings are recorded as follow-ups and the pull request lands without a new commit,** when a new commit would restart CI on a head the reviewer has cleared. Done for 443 and 450; the follow-ups are assigned in the delivery plan's section 9 and in the list tools brief. **This does not apply to a blocker.** Handoff 5's rule stands: every blocker is resolved before a merge; after round three a blocker counts as resolved only when its fix is the reviewer's own stated correction and the orchestrator has read the fix and its regression test in the diff; otherwise hold the pull request and tell Sam.
 
 ## In flight
 
@@ -56,25 +56,27 @@ The two running agents share no production file. They share one test file, `inte
 
 ### The test-audit session
 
-Session `local_90f959ae-a6bb-4054-ad4f-7a34a90d6e52` was sent a line for every merge through 454 and the test-file lists of 443 and 450. Owed: each new pull request's test-file list when it opens, and one line when it merges. It is replacing hand-made default-logger swaps in tests, including one in `internal/api/mcp_transport_test.go` that came from this work; `mcp-feed-tools` edits the same file and was told to merge `origin/dev` first and to keep that session's version of the subtest on a conflict. It asked to be told if the logger decision is overruled. Open question put to it: the CLI's one database test, `TestCommandsAgainstARealServer`, took about 5 seconds on its earlier runs and 19 seconds on its last, with no change to the test; the cause is not established.
+Session `local_90f959ae-a6bb-4054-ad4f-7a34a90d6e52` was sent a line for every merge through 454 and the test-file lists of 443 and 450. Owed: each new pull request's test-file list when it opens, and one line when it merges. It found a hand-made default-logger swap in `internal/api/mcp_transport_test.go` that came from this work, and fixed it: its pull request 455 merged as `6b6a8c20` at 15:15Z, before both agents branched, so the subtest already uses `testutil.CaptureDefaultLog`; keep that call. That session owns the twelve other swaps in older tests. `mcp-feed-tools` owns the logger a test can supply and the assertions in `TestMCPHTTP`; its dispatch message, written before the fix was known to have landed, tells it to merge `origin/dev` before editing that file, which is harmless. The session asked to be told if the logger decision is overruled. Open question put to it: the CLI's one database test, `TestCommandsAgainstARealServer`, took about 5 seconds on its earlier runs and 19 seconds on its last, with no change to the test; the cause is not established.
 
 ## Queue, in order
 
-0. **This handoff's own pull request.** Finish it as any other: a review in the reviewer session, every check passed for the exact head, merge with `--match-head-commit`, the closing comment, the line to the audit session (documentation only).
-1. **The two slices being built, each when its agent reports.** If an agent stopped without reporting, resume it by name; if its branch or pull request exists, it is that agent's: do not start another. For each: read its diff; send the audit session its test-file list; Codex review in the reviewer session, phrased as a defensive correctness review, up to three rounds; land when every check has passed for the exact head; the closing comment; the audit line.
+0. **This handoff's own pull request, 458.** Its one review round (reviewer turn 42) found seven things, two of them must-fix; all are applied. Finish it as any other: every check passed for the exact head, merge with `--match-head-commit`, the closing comment, the line to the audit session (documentation only). If it reads merged, check the comment and the line separately and do what is missing. If no pull request from `docs/agent-access-handoff-6` exists in any state and the file is not on `dev`, open one.
+1. **The two slices being built.** The steps for each are: the agent's report; the orchestrator's read of the diff; the test-file list sent to the audit session; Codex review in the reviewer session, phrased as a defensive correctness review, up to three rounds, each on a named head; the fixes of each round pushed by the agent; every check passed for the exact head; the merge; the closing comment; the audit line. **Resume each pull request at its first step that is not done; do not wait for a notification that a restart may have lost, and do not start over.** To find where one stands: the agent's last report (ask it by name), the pull request's commits and head, the reviewer's reply files after turn 42 and the head each names, and whether the findings of the latest round are in a later commit. Rounds already spent count toward the three. If an agent stopped without reporting, resume it by name; if its branch or pull request exists, it is that agent's: do not start another. If a pull request reads merged, check the closing comment and the audit line separately.
+   Every blocker is resolved before a merge. After round three, a blocker's fix is accepted only when it is the reviewer's own stated correction and you have read the fix and its regression test; otherwise hold and tell Sam. A last round that says "land" with small findings permits recorded follow-ups.
    - `check-target`: read the wrapper's acceptance of a `target` block first (`internal/apiclient/check.go`). The review's first question: can a block read as "no matching record" or "not affected" when the server did not establish it. Check by name the batch encoder with `target_id` after `items`, the CVE association derived in the wrapper, and agreement between a target record and its listed advisory.
    - `mcp-feed-tools`: read `list_alert_events` first. The review's first question: can a poller be led to believe it has caught up, or lose its position, or see an event as resolved when the server did not say so. Check by name `caught_up` against the limit of the request that produced the page shown, a refused refetch returning no page, and null against false for a missing expansion.
    - Whichever lands second merges `origin/dev`; if that is `check-target` it regenerates the spec artifacts once more.
 2. **The `target_id` input of `check_components`,** after both are on `dev`: a small brief (or a direct dispatch to the agent that built the data tools, by name), with the budget remeasured. `check-target`'s report gives the size of a block.
 3. **CLI pacing,** then **CLI events and watchlists** (delivery plan, section 5). Each needs a brief written, checked by the collaborator, reviewed and landed first. The next CLI slice also takes the two nits left by 450's last round (delivery plan, section 9: the 8-byte threshold on a quoted form; the quoted-form test).
 4. Then: rule tools and commands, MCP write tools, real-host checks and default on, stdio.
-5. **A small contract fix, its own pull request, after `check-target` lands** (it edits the same handler file): the check handler's comment and `check_time_limit` response detail still say "retry, or split" (`internal/api/check.go`); `ChannelEntry.created_at` and `updated_at` lack `format: date-time`. Both are in the delivery plan's section 9.
+
+Outside that order, **a small contract fix, its own pull request, eligible as soon as `check-target` has landed** (it edits the same handler file). It need not wait for the list tools, the CLI slices or stdio; it changes spec text, so coordinate the regeneration of the spec artifacts with any other open pull request that changes the spec: the check handler's comment and `check_time_limit` response detail still say "retry, or split" (`internal/api/check.go`); `ChannelEntry.created_at` and `updated_at` lack `format: date-time`. Both are in the delivery plan's section 9.
 
 ## Guardrails added since handoff 5
 
 - **Review a brief in two steps: the collaborator reads the code before the brief is written, the reviewer reads the brief against the code after.** For 454 the collaborator's reading supplied two requirements no plan had (the batch encoder's positional assumption; a shrunk feed page reading as "caught up"), and the reviewer still found two must-fix gaps in the acceptance rules written from that reading.
 - **Lint every package a slice touches, not only its own.** 450's first CI run failed on gosec in the one test file the slice added outside `cmd/cvert`; the agent had linted `./cmd/cvert/...` only. Fix rounds now name both paths.
-- **A CI failure on a documentation-only pull request is the runner or `dev`, never the pull request.** 433's failure was a Docker Hub pull of a test image on the runner (`gh run view <run> --job <job> --log-failed`; `gh run rerun <run> --failed`).
+- **Read the failed job before attributing a failure on a documentation-only pull request to the runner or to `dev`,** and check whether the changed document is embedded or tested: `docs/agents.md` is embedded into the binary and `internal/api/agent_guide_test.go` checks its problem types and limits, so a Markdown edit can break CI for a real reason. 433's failure was a Docker Hub pull of a test image on the runner (`gh run view <run> --job <job> --log-failed`), so re-running the failed job was right (`gh run rerun <run> --failed`).
 - **A CI watch started before a push exits non-zero when the push supersedes its run.** That is not a failure; read the checks for the new head and start the watch again.
 - **Read the clock before every time written, in a plan too.** A status paragraph of this session carried a time six minutes ahead of the clock until it was corrected.
 - **In tests, never swap the default logger by hand.** `testutil.CaptureDefaultLog`, or a logger passed in.
@@ -128,11 +130,11 @@ Unchanged from handoff 5 and in the delivery plan's section 9: two unconstrained
    repo   C:\Users\Sam\Code\CVErt-Ops\.claude\worktrees\distracted-diffie-6a7ca1 (clone of scarson/CVErt-Ops on GitHub)  branch docs/agent-access-handoff-6 — held this handoff
    repo   origin/dev — tip 829cbb82 at 15:29Z; other sessions merge into it continuously
    PR     the twenty-three merged pull requests of this work, the latest being 433, 439, 443, 450 and 454 in scarson/CVErt-Ops — merged as 902d66f0, c528172e, 90bd6af3, 531cefb9, 829cbb82, each with a closing comment
-   PR     this handoff's own, in scarson/CVErt-Ops (documentation only) — not yet opened at 15:29Z; look for an open pull request from branch docs/agent-access-handoff-6
+   PR     458 in scarson/CVErt-Ops (this handoff; documentation only; branch docs/agent-access-handoff-6) — opened at about 15:31Z; its one review round applied; not merged, no closing comment yet, test-audit session not yet told. Look it up in every state (open, merged, closed), and check whether the file is on origin/dev, before opening another
    PR     the targeted answer's and the list tools' — none at 15:29Z; branches feat/check-target-id and feat/mcp-feed-and-watchlist-tools existed only in their agents' worktrees
    agent  check-target (branch feat/check-target-id) — building since 15:28Z from origin/dev at 829cbb82; check by SendMessage to the name, or by the branch on origin
    agent  mcp-feed-tools (branch feat/mcp-feed-and-watchlist-tools) — building since 15:28Z from origin/dev at 829cbb82; check the same way
-   job    Codex session cvert-agent-ux-reviewer (state dir C:\Users\Sam\.local\state\codex-collab\cvert-agent-ux-reviewer) — 41 turns, idle at 15:29Z
+   job    Codex session cvert-agent-ux-reviewer (state dir C:\Users\Sam\.local\state\codex-collab\cvert-agent-ux-reviewer) — 41 turns, idle at 15:29Z; turn 42 is this handoff's review
    job    Codex session cvert-agent-ux-collab (state dir beside it) — 11 turns, idle at 15:29Z
    job    background tasks — none that matter at 15:29Z; a compaction or restart loses notifications, so read `codex-collab status --name <session>`, the turn reply files and `gh pr view <n> --json headRefOid,statusCheckRollup` rather than waiting
    other  session local_90f959ae-a6bb-4054-ad4f-7a34a90d6e52 (test suite audit) — sent a line for every merge through 454; receipt cannot be checked from here, so resend a one-line list if in doubt
@@ -174,26 +176,34 @@ Unchanged from handoff 5 and in the delivery plan's section 9: two unconstrained
    verified, and end reports with "Full suite: not run since 36c52358".
 
 3. Work the sixth handoff's queue in order:
-   0. This handoff's own pull request: if it is open, have it reviewed, merge
-      it when every check has passed for its exact head, post its closing
-      comment, send the audit session its line. If none exists, open one from
-      branch docs/agent-access-handoff-6. If it reads merged, check the
+   0. Pull request 458 (the sixth handoff itself): if it is open, merge it
+      when every check has passed for its exact head, post its closing
+      comment, send the audit session its line. If it reads merged, check the
       comment and the line separately and do what is missing.
-   a. The two slices being built. When an agent reports: read its diff (the
-      handoff's queue names what to read first and the review's first
-      question for each), send the audit session its test-file list, run the
-      Codex review, land within three rounds on green CI for the exact head.
-      If an agent stopped without reporting, resume it by name; if its branch
-      or pull request exists, it is that agent's; do not start another.
-      Whichever lands second merges origin/dev first.
+   a. The two slices being built. For each pull request, first recover where
+      it stands: the agent's report, the test-file list sent, the reviewer's
+      turns and the head each reviewed, the findings, the fixes pushed, the
+      rounds left of three. Resume at the first step that is not done; do
+      not wait for a notification a restart may have lost, and do not repeat
+      a review round on a head already reviewed. The handoff's queue names
+      what to read first and the review's first question for each. Every
+      blocker is resolved before a merge; after round three a blocker's fix
+      is accepted only when it is the reviewer's own stated correction and
+      you have read the fix and its regression test, otherwise hold and tell
+      Sam; a last round that says "land" with small findings permits
+      recorded follow-ups. Land on green CI for the exact head. If an agent
+      stopped without reporting, resume it by name; if its branch or pull
+      request exists, it is that agent's; do not start another. Whichever
+      lands second merges origin/dev first.
    b. After both are on dev: the target_id input of the check_components
       tool, with its 16-item budget remeasured.
    c. CLI pacing, then CLI events and watchlists, each from a brief that the
       collaborator checked and the reviewer reviewed; the next CLI slice also
       takes the two nits of pull request 450's last round (delivery plan,
       section 9).
-   d. The small contract fix, once check-target has landed.
-   e. Then the delivery plan's section 5, in its order.
+   d. Then the delivery plan's section 5, in its order.
+   Outside that order, eligible as soon as check-target has landed: the
+   small contract fix, its own pull request.
 ````
 
 ## Review of this handoff
@@ -207,4 +217,4 @@ Self-check, by the perspectives the handoff procedure asks for, before the revie
 - **What a loss of context would destroy:** the collaborator not yet told what became of its turn 11; the unanswered logger decision; the unexplained 19-second run of the CLI's database test.
 - **Specific to this session, an orchestration of parallel agents through one reviewer:** the queue says for each running slice what to read first and what the review's first question is, so that a successor does not review either as generic code.
 
-The reviewer's round on this file is recorded in the pull request's closing comment.
+That self-check missed what the reviewer's round (turn 42) then found, seven things, two of them must-fix, all applied: the continuation prompt did not carry the rule for a blocker found in a last round; the queue assumed each agent would report again and did not say how to resume a pull request partway through its review; the file contradicted itself about its own pull request; a guardrail claimed a documentation-only failure is never the pull request's, which is false for an embedded and tested guide; the test-audit session's fix had already merged; the `--fail-on` decision left out that a known tier hit wins; and the two queues placed the contract fix differently.

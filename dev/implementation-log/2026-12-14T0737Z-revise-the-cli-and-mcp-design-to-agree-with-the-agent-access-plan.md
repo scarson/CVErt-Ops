@@ -26,6 +26,10 @@
 - **The §9 reopen sentence was confirmed by reading, not by a test run.** `RecordAlertEvent` reopens with `WHERE alert_events.last_match_state = false RETURNING id`; `recordMatches` in `internal/alert/evaluator.go` fans out only when the returned ID is set and the write was not suppressed, and the activation path uses `RecordActivationAlertEvents`, which always suppresses. `TestResolvedEventReopensWhenCVEMatchesAgain`, `TestActivationScanReopensResolvedEventSilently` and `TestSuspendedOrg_RealtimeRecordsWithoutDelivery` cover the three outcomes. No test re-adds a removed watchlist CVE item specifically; the reopen path is the same one.
 - **PLAN.md Appendix B still says a feed poller "sees each change exactly once"**, which current-state synchronisation contradicts. It is outside this slice's edits and the alert feed contract pull request does not touch PLAN.md; reported for the orchestrator.
 
+## Follow-up after the plan merged
+
+- After merging `dev` (plan merged as `0dcde7bb`; no conflicts), the design follows the client plan (`dev/plans/2026-12-14-generated-client-and-wrapper-plan.md`) and the plan's revised sections 4 and 9: there is no guessed tool list when identity is unknown, a nil replace list is refused, the wait budget and deadline belong to one execution, the wrapper owns its `http.Client` and bounds and decodes bodies itself, the client plan's merged-result rules apply, three list routes gain `limit`, and the in-step test always runs. PLAN.md Appendix B's "exactly once" feed claim is corrected and §16.2 states the identity-failure and replace-list rules. This replaces the fallback-tool-list decision recorded above.
+
 ## Quality checks
 
 - Documentation only; no tests, builds or lint run.

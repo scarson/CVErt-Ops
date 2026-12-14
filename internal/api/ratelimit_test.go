@@ -14,7 +14,9 @@ import (
 
 func TestIPRateLimiter_Allow(t *testing.T) {
 	t.Parallel()
-	rl := newIPRateLimiter(rate.Limit(100), 3, time.Minute)
+	// One token an hour: the fourth call must find the bucket empty however long
+	// a loaded machine takes between the calls.
+	rl := newIPRateLimiter(rate.Every(time.Hour), 3, time.Minute)
 	t.Cleanup(rl.Stop)
 	for i := 1; i <= 3; i++ {
 		if !rl.Allow("127.0.0.1") {
@@ -58,8 +60,10 @@ func TestIPRateLimiter_Stop(t *testing.T) {
 
 func TestAuthRateLimit_Returns429AfterBurst(t *testing.T) {
 	t.Parallel()
+	// One token an hour: the third request must find the bucket empty however long
+	// a loaded machine takes between the requests.
 	srv := &Server{ //nolint:exhaustruct // test: only rateLimiter needed
-		rateLimiter: newIPRateLimiter(rate.Limit(100), 2, time.Minute),
+		rateLimiter: newIPRateLimiter(rate.Every(time.Hour), 2, time.Minute),
 	}
 	t.Cleanup(srv.Close)
 	handler := clientIPMiddleware(nil)(srv.authRateLimit()(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {

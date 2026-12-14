@@ -335,10 +335,13 @@ func TestSplitCPE(t *testing.T) {
 		{"cpe:2.3:a:nodejs:node.js:24.22.0:*:*:*:*:*:*:*",
 			[]string{"cpe", "2.3", "a", "nodejs", "node.js", "24.22.0", "*", "*", "*", "*", "*", "*", "*"}},
 	}
-	for _, tt := range tests {
-		if got := splitCPE(tt.in); !reflect.DeepEqual(got, tt.want) {
-			t.Errorf("splitCPE(%q) = %q, want %q", tt.in, got, tt.want)
-		}
+	for i, tt := range tests {
+		t.Run(fmt.Sprintf("%02d", i), func(t *testing.T) {
+			t.Parallel()
+			if got := splitCPE(tt.in); !reflect.DeepEqual(got, tt.want) {
+				t.Errorf("splitCPE(%q) = %q, want %q", tt.in, got, tt.want)
+			}
+		})
 	}
 }
 
@@ -368,19 +371,22 @@ func TestParseProductValueAccepts(t *testing.T) {
 		{`nodejs:node\*`, ProductRef{Vendor: "nodejs", Product: `node\*`}},
 		{`nodejs:node.js\\`, ProductRef{Vendor: "nodejs", Product: `node.js\\`}},
 	}
-	for _, tt := range tests {
-		got, err := ParseProductValue(tt.raw)
-		if err != nil {
-			t.Errorf("ParseProductValue(%q) error %q, want %+v", tt.raw, err, tt.want)
-			continue
-		}
-		if got != tt.want {
-			t.Errorf("ParseProductValue(%q) = %+v, want %+v", tt.raw, got, tt.want)
-		}
-		// Design section 3.1: every product a rule accepts, the check accepts too.
-		if item := ParseItem(0, productValueAsCPE(tt.raw)); item.Error != nil {
-			t.Errorf("the check refuses accepted value %q: %+v", tt.raw, *item.Error)
-		}
+	for i, tt := range tests {
+		t.Run(fmt.Sprintf("%02d", i), func(t *testing.T) {
+			t.Parallel()
+			got, err := ParseProductValue(tt.raw)
+			if err != nil {
+				t.Errorf("ParseProductValue(%q) error %q, want %+v", tt.raw, err, tt.want)
+				return
+			}
+			if got != tt.want {
+				t.Errorf("ParseProductValue(%q) = %+v, want %+v", tt.raw, got, tt.want)
+			}
+			// Design section 3.1: every product a rule accepts, the check accepts too.
+			if item := ParseItem(0, productValueAsCPE(tt.raw)); item.Error != nil {
+				t.Errorf("the check refuses accepted value %q: %+v", tt.raw, *item.Error)
+			}
+		})
 	}
 }
 
@@ -421,20 +427,23 @@ func TestParseProductValueRefuses(t *testing.T) {
 		{"notepad-plus-plus:notepad++",
 			`character "+" must be escaped with a backslash, as NVD writes CPE names (for example "notepad\+\+")`, false},
 	}
-	for _, tt := range tests {
-		got, err := ParseProductValue(tt.raw)
-		if err == nil {
-			t.Errorf("ParseProductValue(%q) = %+v, want error %q", tt.raw, got, tt.want)
-		} else if err.Error() != tt.want {
-			t.Errorf("ParseProductValue(%q) error %q, want %q", tt.raw, err, tt.want)
-		}
-		item := ParseItem(0, productValueAsCPE(tt.raw))
-		if accepted := item.Error == nil; accepted != tt.checkAccepts {
-			t.Errorf("the check on %q: accepted %v, want %v (%s)", tt.raw, accepted, tt.checkAccepts, describe(item))
-		}
-		if !tt.checkAccepts && item.Error != nil && item.Error.Code != "invalid_cpe" {
-			t.Errorf("the check refuses %q with %q, want invalid_cpe", tt.raw, item.Error.Code)
-		}
+	for i, tt := range tests {
+		t.Run(fmt.Sprintf("%02d", i), func(t *testing.T) {
+			t.Parallel()
+			got, err := ParseProductValue(tt.raw)
+			if err == nil {
+				t.Errorf("ParseProductValue(%q) = %+v, want error %q", tt.raw, got, tt.want)
+			} else if err.Error() != tt.want {
+				t.Errorf("ParseProductValue(%q) error %q, want %q", tt.raw, err, tt.want)
+			}
+			item := ParseItem(0, productValueAsCPE(tt.raw))
+			if accepted := item.Error == nil; accepted != tt.checkAccepts {
+				t.Errorf("the check on %q: accepted %v, want %v (%s)", tt.raw, accepted, tt.checkAccepts, describe(item))
+			}
+			if !tt.checkAccepts && item.Error != nil && item.Error.Code != "invalid_cpe" {
+				t.Errorf("the check refuses %q with %q, want invalid_cpe", tt.raw, item.Error.Code)
+			}
+		})
 	}
 }
 

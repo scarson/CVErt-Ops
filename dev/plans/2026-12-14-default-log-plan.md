@@ -114,14 +114,14 @@ notes and commit messages.
      in the Deviations / Discoveries subsections below it — never above the table. -->
 
 **Plan review:** ✅ COMPLETED 2026-12-14 — 2 rounds, terminating round independent (Astra, gpt-6.3-astra, `codex-collab` session `cvert-testaudit-infra` turns 40 and 41). Round 1: 2 blocking findings (a restore-order break that would not fail as predicted, and a directly deferred recover that does not recover), 4 should-fix and 3 nits, all applied with the orchestrator's three points. Round 2: all 9 resolved. Its one blocker, a prefix break that the exact-restore tests could not catch, was applied by changing the prefix in both, together with the nvd warning assertions kept, the citation range, the `Replace` wording, and one serial parent per refusal case. The api site is now recorded as fixed in PR #455, leaving 13 sites.
-**Overall:** Phase 1 committed at `f8d58214`; PR to `dev` next. Branch `claude/test-audit-default-log` cut from `origin/dev` at `90bd6af3`. The orchestrator approved the design at 15:15 UTC, with three points, all applied here with plan review round 1:
+**Overall:** Shipped: PR #457 merged at `e11086a6` on 2026-12-14T15:30Z with every CI job passing; phase 1's work commit is `f8d58214`. Branch `claude/test-audit-default-log` cut from `origin/dev` at `90bd6af3`. The orchestrator approved the design at 15:15 UTC, with three points, all applied here with plan review round 1:
 - `CaptureDefaultLog` unchanged for its callers;
 - `log.Prefix` snapshotted too, with the Go source cited once;
 - the nvd note for adopters.
 
 | Phase | Status | Ship SHA(s) | Notes |
 |---|---|---|---|
-| 1 — The package, its tests, and CaptureDefaultLog on top | ✅ Committed | `f8d58214` | 18 cases green under race and shuffle; callers SAME in 5 packages; 4 breaks red |
+| 1 — The package, its tests, and CaptureDefaultLog on top | ✅ Shipped | `f8d58214` (merge `e11086a6`) | 18 cases green under race and shuffle; callers SAME in 5 packages; 4 breaks red |
 
 ### Deviations
 - _None yet._
@@ -223,7 +223,7 @@ func Replace(t testing.TB, handler slog.Handler)
 
 ## Phase 1 — The package, its tests, and CaptureDefaultLog on top
 
-**Execution Status:** ✅ COMMITTED at `f8d58214` on 2026-12-14 (PR to `dev` next; SHIPPED with the merge SHA when it merges)
+**Execution Status:** ✅ SHIPPED at `f8d58214` on 2026-12-14 (PR #457 merged at `e11086a6`)
 
 ### Task 1.1: Tests first, then the package
 

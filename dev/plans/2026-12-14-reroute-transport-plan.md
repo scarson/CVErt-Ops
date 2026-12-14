@@ -106,17 +106,17 @@ notes and commit messages.
      in the Deviations / Discoveries subsections below it — never above the table. -->
 
 **Plan review:** ✅ COMPLETED 2026-12-14 — 2 rounds, terminating round independent (Astra, gpt-6.3-astra, `codex-collab` session `cvert-testaudit-infra` turns 34 and 35). Round 1 raised 2 blocking findings, 3 should-fix and 2 nits, all applied: the body closed on a bad target, no real upstream in any test that could dial, the helper comparison, distinct bad targets, a recorder built through `To`, the 54 construction sites, and a standard-library-only check. Round 2: all resolved, verdict "Ready to execute"; its two nits, the GoDoc wording and the `*transport` assertion, are applied.
-**Overall:** Phase 1 committed at `fdfa1e93`; PR to `dev` next. Branch `claude/test-audit-reroute-transport` cut from `origin/dev`.
+**Overall:** Shipped: PR #447 merged at `d51eb130` on 2026-12-14T14:45Z with every CI job passing; phase 1's work commit is `fdfa1e93`. Branch `claude/test-audit-reroute-transport` cut from `origin/dev`.
 
 | Phase | Status | Ship SHA(s) | Notes |
 |---|---|---|---|
-| 1 — Package and tests | ✅ Committed | `fdfa1e93` | 12 cases green under race; stdlib-only deps; 3 breaks red |
+| 1 — Package and tests | ✅ Shipped | `fdfa1e93` (merge `d51eb130`) | 12 cases green under race; stdlib-only deps; 3 breaks red |
 
 ### Deviations
 - _None yet._
 
 ### Discoveries
-- _None yet._
+- After merge, `TestTo_LeavesTheCallersRequestUnchanged` failed once in CI under `-race` (run 49323739890, job 151773770567, 15:42Z), with "transport connection broken: http: CloseIdleConnections called". The cause, read in the Go 1.27.5 source, is that for a bodyless response `readLoop` pools the connection before handing over the response, so a concurrent `httptest.Server.Close`, which calls `CloseIdleConnections` on the shared `http.DefaultTransport`, can close it in flight. The investigation and the proposed fix (`To` forwarding through a private clone of the default transport) are in `docs/handoffs/2026-12-14-test-audit-infra-handoff-2.md`.
 
 ## The nine copies today
 
@@ -181,7 +181,7 @@ Implementation:
 
 ## Phase 1 — Package and tests
 
-**Execution Status:** ✅ COMMITTED at `fdfa1e93` on 2026-12-14 (PR to `dev` next; SHIPPED with the merge SHA when it merges)
+**Execution Status:** ✅ SHIPPED at `fdfa1e93` on 2026-12-14 (PR #447 merged at `d51eb130`)
 
 ### Task 1.1: Tests first, then the package
 

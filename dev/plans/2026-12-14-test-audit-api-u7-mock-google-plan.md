@@ -103,18 +103,18 @@ notes and commit messages.
      in the Deviations / Discoveries subsections below it — never above the table. -->
 
 **Plan review:** ✅ COMPLETED 2026-12-14 — 1 round, independent (Astra, `gpt-6.3-astra`, cross-model, turn 23): "ready to execute after replacing the proposed claim break, correcting the net RSA saving to ten, and explicitly preserving the invite-only fixture; no further plan-review round needed"; applied
-**Overall:** Phase 1 in progress.
+**Overall:** Phase 1 committed (`97c5890d`); Phase 2: timing pair, race and lint done, PR next.
 
 | Phase | Status | Ship SHA(s) | Notes |
 |---|---|---|---|
-| 1 — Google tests on `NewMockGoogle` | 🚧 In progress | — | on branch `claude/test-audit-api-u7-mock-google` |
-| 2 — Runs, lint, PR | ⬜ Not started | — | — |
+| 1 — Google tests on `NewMockGoogle` | ✅ Committed | `97c5890d` | 38 cases SAME; break red |
+| 2 — Runs, lint, PR | 🚧 In progress | — | timing pair, race ×3, lint 0 |
 
 ### Deviations
 - Plan review: independent cross-model rounds by the session's Astra collaborator, not `plan-review-cycle` (the campaign forbids starting Claude subagents, `CAMPAIGN.md` section 11).
 
 ### Discoveries
-- _None yet._
+- Follow-up once PR #409 merges: delete `googleMockServer`, `newGoogleMockServer` and the `newGoogleTestServer` wrapper, and move `newGoogleSignIn` in `provider_sign_in_test.go` to `testutil.NewMockGoogle` and `newGoogleTestServerAt`. That saves the 6 remaining Google key generations of the provider subtests.
 
 ## Context the executor needs
 
@@ -136,19 +136,19 @@ notes and commit messages.
 
 ## Phase 1 — Google tests on `NewMockGoogle`
 
-**Execution Status:** 🚧 IN PROGRESS — claimed 2026-12-14T11:17Z (branch `claude/test-audit-api-u7-mock-google`, base `origin/dev` `9af85aaf`)
+**Execution Status:** ✅ COMMITTED at `97c5890d` on 2026-12-14; ships with the Phase 2 PR
 
 BEFORE starting work:
 1. Invoke /superpowers:test-driven-development
 2. Read `dev/testing-pitfalls.md` §1 and §16
 
-- [ ] **Step 0: selection and before-run.**
+- [x] **Step 0: selection and before-run.**
   - Names file `runs/api/api-u7-names.txt`: the 12 tests of `oauth_google_test.go`, the 7 tests of `provider_sign_in_test.go` (they share the builder and run unchanged; six of them have three provider subtests each), and the control `TestRoleRecompute_SingleGroup`: 20 top-level names, 38 cases.
   - Before-run on the branch base (label `api-u7-before`): PASS.
-- [ ] **Step 1:** In `oauth_google_test.go`, rename the body of `newGoogleTestServer` to `newGoogleTestServerAt(t *testing.T, db *testutil.TestDB, issuerURL string) (*Server, *httptest.Server)`, which passes `issuerURL` to `oidc.NewProvider`.
+- [x] **Step 1:** In `oauth_google_test.go`, rename the body of `newGoogleTestServer` to `newGoogleTestServerAt(t *testing.T, db *testutil.TestDB, issuerURL string) (*Server, *httptest.Server)`, which passes `issuerURL` to `oidc.NewProvider`.
   - `newGoogleTestServer(t, db, googleMock)` becomes `t.Helper(); return newGoogleTestServerAt(t, db, googleMock.server.URL)`.
   - Doc comments on both. The wrapper's comment says it serves the callers that still use the package's own fake.
-- [ ] **Step 2:** In each of the 11 tests:
+- [x] **Step 2:** In each of the 11 tests:
   - `googleMock := newGoogleMockServer(t)` → `googleMock := testutil.NewMockGoogle(t)`;
   - `newGoogleTestServer(t, db, googleMock)` → `newGoogleTestServerAt(t, db, googleMock.Server.URL)`;
   - `googleMock.server.URL` → `googleMock.Server.URL`;
@@ -157,22 +157,22 @@ BEFORE starting work:
   **Exception:** `TestGoogleCallback_InviteOnlyRejectsNewUser` builds its own server with `RegistrationMode: "invite-only"` (`oauth_google_test.go:392-425`). Keep that inline setup; change only its mock construction, `googleMock.server.URL` and `setNonce`.
 
   Nothing else changes. The fake (`googleMockServer`, `newGoogleMockServer`) and `newGoogleTestServer` stay: `newGoogleSignIn` in `provider_sign_in_test.go` uses them. Their doc comment says they serve that caller; the follow-up that deletes them is recorded in this plan, not in the comment.
-- [ ] **Step 3: after-run** (label `api-u7-after`, same names): PASS, `diff-cases` SAME.
-- [ ] **Step 4: break** (label `api-u7-break-claim`): in `TestGoogleCallback_NewUser`, keep `NewMockGoogle` and change only the nonce the mock puts in its ID token, as `TestGoogleCallback_NonceMismatch` does (`oauth_google_test.go:681-683`): `googleMock.SetNonce("tampered-nonce-value")` instead of the cookie's value.
+- [x] **Step 3: after-run** (label `api-u7-after`, same names): PASS, `diff-cases` SAME.
+- [x] **Step 4: break** (label `api-u7-break-claim`): in `TestGoogleCallback_NewUser`, keep `NewMockGoogle` and change only the nonce the mock puts in its ID token, as `TestGoogleCallback_NonceMismatch` does (`oauth_google_test.go:681-683`): `googleMock.SetNonce("tampered-nonce-value")` instead of the cookie's value.
   - The test must FAIL on its success assertion (`oauth_google_test.go:281-282`), because the callback rejects the wrong nonce claim.
   - Restore the correct `SetNonce(nonceCookie.Value)` with the Edit tool.
-- [ ] **Step 5:** Commit with a log entry. Subject: `test(api): Google OAuth tests use testutil.NewMockGoogle`.
+- [x] **Step 5:** Commit with a log entry. Subject: `test(api): Google OAuth tests use testutil.NewMockGoogle`.
 
 ## Phase 2 — Runs, lint, PR
 
-**Execution Status:** ⬜ NOT STARTED
+**Execution Status:** 🚧 IN PROGRESS — claimed 2026-12-14T11:20Z; timing pair (the Phase 1 before and after, a minute apart), race and lint done
 
-- [ ] **Step 1: timing pair**, minutes apart, with the same names: a fresh before on the base and an after on the final tree (labels `api-u7-timing-before` and `api-u7-timing-after`). Report package elapsed, the 11 tests' elapsed and the control's.
+- [x] **Step 1: timing pair**, minutes apart, with the same names: a fresh before on the base and an after on the final tree (labels `api-u7-timing-before` and `api-u7-timing-after`). Report package elapsed, the 11 tests' elapsed and the control's.
   - The structural saving: eleven per-test RSA key generations become one shared generation per binary, saving ten in a run. In the selected tests, 23 generations become 13 (the 6 held Google provider subtests and the 6 generic OIDC provider subtests are unchanged).
   - The pair cannot isolate RSA time: parallel tests overlap, the first users of the shared key wait together for it, and database start and cloning add time. Do not sum parallel tests' elapsed as savings; if the pair is noisy, say inconclusive.
   - Take the base run in Phase 1 Step 0 if it falls within minutes; otherwise use a detached short-path worktree with `web/dist` copied by absolute path.
-- [ ] **Step 2:** `--count 3 --race` on the names (label `api-u7-race3`).
-- [ ] **Step 3:** `golangci-lint run --allow-parallel-runners ./internal/api/...`: 0 issues.
+- [x] **Step 2:** `--count 3 --race` on the names (label `api-u7-race3`).
+- [x] **Step 3:** `golangci-lint run --allow-parallel-runners ./internal/api/...`: 0 issues.
 - [ ] **Step 4:** Commit the plan banners with their own log entry, push, and open a PR to `dev` titled `test(api): Google OAuth tests use the shared Google mock`. The body covers:
   - the case set, the timing pair with the control, and the race run;
   - the structural saving (ten RSA generations), reported apart from the timings;

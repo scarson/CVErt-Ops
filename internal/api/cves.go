@@ -271,8 +271,8 @@ func cveToItem(c generated.CVE) CVEItem {
 type ListCVEsInput struct {
 	Q           string   `query:"q" doc:"Full-text search query (supports quoted phrases and negation)"`
 	Severity    []string `query:"severity" doc:"Comma-separated severities to match, such as critical,high. Each value is compared, without regard to case, with the severity stored for the CVE. Feeds normally send a CVSS rating: critical, high, medium, low or none. Values are not checked against a list, so a value no CVE holds matches nothing. unknown is matched as a literal value too: it matches only a CVE whose stored severity is the text unknown. A CVE with no severity matches no value, so this filter cannot select CVEs without one. Empty = no filter."`
-	DateFrom    string   `query:"date_from" doc:"Keep CVEs whose date_modified is at or after this point. A date (YYYY-MM-DD) means 00:00:00 UTC on that day, so the whole day is included. An RFC 3339 timestamp with a UTC offset (2026-12-01T12:00:00Z or 2026-12-01T07:00:00-05:00, fractional seconds allowed) means that instant, included. A value that parses as neither a date nor an RFC 3339 timestamp is refused with 400. Empty = no filter."`
-	DateTo      string   `query:"date_to" doc:"Keep CVEs whose date_modified is at or before this point. A date (YYYY-MM-DD) covers that whole UTC day: CVEs modified before 00:00:00 UTC on the next day. An RFC 3339 timestamp with a UTC offset (2026-12-01T12:00:00Z or 2026-12-01T07:00:00-05:00, fractional seconds allowed) means that instant, included. A value that parses as neither a date nor an RFC 3339 timestamp is refused with 400. Empty = no filter."`
+	DateFrom    string   `query:"date_from" doc:"Keep CVEs whose date_modified is at or after this point. A date (YYYY-MM-DD) means 00:00:00 UTC on that day, so the whole day is included. An RFC 3339 timestamp with a UTC offset (2026-12-01T12:00:00Z or 2026-12-01T07:00:00-05:00, fractional seconds allowed) means that instant, included. A value that parses as neither a date nor an RFC 3339 timestamp is refused with 422 at query.date_from. Empty = no filter."`
+	DateTo      string   `query:"date_to" doc:"Keep CVEs whose date_modified is at or before this point. A date (YYYY-MM-DD) covers that whole UTC day: CVEs modified before 00:00:00 UTC on the next day. An RFC 3339 timestamp with a UTC offset (2026-12-01T12:00:00Z or 2026-12-01T07:00:00-05:00, fractional seconds allowed) means that instant, included. A value that parses as neither a date nor an RFC 3339 timestamp is refused with 422 at query.date_to. Empty = no filter."`
 	CWEID       string   `query:"cwe_id" doc:"Filter by CWE ID (e.g. CWE-79); empty = no filter"`
 	Ecosystem   string   `query:"ecosystem" doc:"Filter by affected package ecosystem, using OSV's names; a name without a release matches every release; empty = no filter"`
 	PackageName string   `query:"package_name" doc:"Filter by affected package name within ecosystem. ecosystem is required with it: package_name alone is refused with 422. Empty = no filter."`
@@ -283,10 +283,10 @@ type ListCVEsInput struct {
 	KEVRansomwareUse string `query:"kev_ransomware_use" doc:"Filter by known ransomware campaign use recorded in CISA KEV: 'true', 'false' (includes CVEs not in KEV), or empty for no filter"`
 	KEVAddedSince    string `query:"kev_added_since" doc:"Filter CVEs added to CISA KEV on or after this date (YYYY-MM-DD, read as 00:00 UTC); excludes CVEs not in KEV; empty = no filter"`
 	// Score filters, parsed by Resolve.
-	CVSSMin string `query:"cvss_min" doc:"Keep CVEs whose CVSS base score is at least this number, from 0 to 10. The score compared is the CVSS v4 score where the CVE has one and the CVSS v3 score otherwise; a CVE with neither does not match. Empty = no filter."`
-	CVSSMax string `query:"cvss_max" doc:"Keep CVEs whose CVSS base score is at most this number, from 0 to 10. The score compared is the CVSS v4 score where the CVE has one and the CVSS v3 score otherwise; a CVE with neither does not match. Empty = no filter."`
-	EPSSMin string `query:"epss_min" doc:"Keep CVEs whose EPSS score is at least this number, a probability from 0 to 1 (0.05 means 5 percent; a percentage such as 5 is refused). A CVE with no EPSS score does not match. Empty = no filter."`
-	EPSSMax string `query:"epss_max" doc:"Keep CVEs whose EPSS score is at most this number, a probability from 0 to 1 (0.05 means 5 percent; a percentage such as 5 is refused). A CVE with no EPSS score does not match. Empty = no filter."`
+	CVSSMin string `query:"cvss_min" doc:"Keep CVEs whose CVSS base score is at least this number, from 0 to 10. The score compared is the CVSS v4 score where the CVE has one and the CVSS v3 score otherwise; a CVE with neither does not match. A hexadecimal value such as 0x1p-2 is refused. Empty = no filter."`
+	CVSSMax string `query:"cvss_max" doc:"Keep CVEs whose CVSS base score is at most this number, from 0 to 10. The score compared is the CVSS v4 score where the CVE has one and the CVSS v3 score otherwise; a CVE with neither does not match. A hexadecimal value such as 0x1p-2 is refused. Empty = no filter."`
+	EPSSMin string `query:"epss_min" doc:"Keep CVEs whose EPSS score is at least this number, a probability from 0 to 1 (0.05 means 5 percent; a percentage such as 5 is refused). A CVE with no EPSS score does not match. A hexadecimal value such as 0x1p-2 is refused. Empty = no filter."`
+	EPSSMax string `query:"epss_max" doc:"Keep CVEs whose EPSS score is at most this number, a probability from 0 to 1 (0.05 means 5 percent; a percentage such as 5 is refused). A CVE with no EPSS score does not match. A hexadecimal value such as 0x1p-2 is refused. Empty = no filter."`
 	Cursor  string `query:"cursor" doc:"Opaque pagination cursor returned in the previous response"`
 	Limit   int    `query:"limit" minimum:"1" maximum:"100" default:"25" doc:"Page size (max 100)"`
 
@@ -302,6 +302,12 @@ type ListCVEsInput struct {
 	exploitAvailBool     *bool
 	kevRansomwareUseBool *bool
 	kevAddedSinceTime    *time.Time
+
+	// Parsed from DateFrom / DateTo by Resolve. A date_to date sets dateBefore, the next
+	// day's midnight, so that the whole day is kept; a date_to timestamp sets dateTo.
+	dateFrom   *time.Time
+	dateTo     *time.Time
+	dateBefore *time.Time
 }
 
 // Resolve implements huma.Resolver. It delegates to resolveOptionalFilters so
@@ -323,8 +329,9 @@ func (i *ListCVEsInput) resolveOptionalFilters() []error {
 		}
 		v, err := strconv.ParseFloat(s, 64)
 		// ParseFloat accepts NaN, which fails both range comparisons, so it is
-		// refused by name.
-		if err != nil || math.IsNaN(v) || v < lo || v > hi {
+		// refused by name. It also accepts hexadecimal floats such as 0x1p-2, the only
+		// form it reads that holds an x.
+		if err != nil || math.IsNaN(v) || strings.ContainsAny(s, "xX") || v < lo || v > hi {
 			errs = append(errs, &huma.ErrorDetail{
 				Message:  fmt.Sprintf("%s must be a number between %g and %g", name, lo, hi),
 				Location: "query." + name,
@@ -374,6 +381,33 @@ func (i *ListCVEsInput) resolveOptionalFilters() []error {
 			})
 		} else {
 			i.kevAddedSinceTime = &t
+		}
+	}
+
+	parseDate := func(name, s string) *time.Time {
+		t := parseQueryDate(s)
+		if t == nil {
+			errs = append(errs, &huma.ErrorDetail{
+				Message:  name + " must be a date (YYYY-MM-DD) or an RFC 3339 timestamp with a UTC offset (2026-12-01T12:00:00Z)",
+				Location: "query." + name,
+				Value:    s,
+			})
+		}
+		return t
+	}
+	if i.DateFrom != "" {
+		i.dateFrom = parseDate("date_from", i.DateFrom)
+	}
+	if i.DateTo != "" {
+		if t := parseDate("date_to", i.DateTo); t != nil {
+			if isDateOnly(i.DateTo) {
+				// A date covers its whole UTC day: keep CVEs modified before the
+				// next day's midnight.
+				nextDay := t.AddDate(0, 0, 1)
+				i.dateBefore = &nextDay
+			} else {
+				i.dateTo = t
+			}
 		}
 	}
 
@@ -435,29 +469,10 @@ func listCVEsHandler(s *store.Store) func(context.Context, *ListCVEsInput) (*Lis
 
 			KEVRansomwareUse: input.kevRansomwareUseBool,
 			KEVAddedSince:    input.kevAddedSinceTime,
-		}
 
-		// Parse date range params.
-		if input.DateFrom != "" {
-			t := parseQueryDate(input.DateFrom)
-			if t == nil {
-				return nil, huma.Error400BadRequest("invalid date_from; use ISO 8601 format", nil)
-			}
-			p.DateFrom = t
-		}
-		if input.DateTo != "" {
-			t := parseQueryDate(input.DateTo)
-			if t == nil {
-				return nil, huma.Error400BadRequest("invalid date_to; use ISO 8601 format", nil)
-			}
-			if isDateOnly(input.DateTo) {
-				// A date covers its whole UTC day: keep CVEs modified before the
-				// next day's midnight.
-				nextDay := t.AddDate(0, 0, 1)
-				p.DateBefore = &nextDay
-			} else {
-				p.DateTo = t
-			}
+			DateFrom:   input.dateFrom,
+			DateTo:     input.dateTo,
+			DateBefore: input.dateBefore,
 		}
 
 		// Apply cursor position.
@@ -722,8 +737,9 @@ func nilIfEmpty(s string) *string {
 	return &s
 }
 
-// parseQueryDate parses a user-supplied date string using common ISO 8601 layouts.
-// Returns nil on failure so the caller can return a 400 error.
+// parseQueryDate parses a user-supplied date filter value: an RFC 3339 timestamp, with
+// or without fractional seconds, or a YYYY-MM-DD date. Returns nil on failure so the
+// caller can refuse the value.
 func parseQueryDate(s string) *time.Time {
 	for _, layout := range []string{time.RFC3339, time.RFC3339Nano, time.DateOnly} {
 		if t, err := time.Parse(layout, s); err == nil {

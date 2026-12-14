@@ -7,10 +7,25 @@ package store
 
 import (
 	"context"
+	"encoding/json"
 	"time"
 
 	"github.com/google/uuid"
 )
+
+const confirmBrowserSessionDBSC = `-- name: ConfirmBrowserSessionDBSC :exec
+UPDATE browser_sessions SET dbsc_confirmed_at = $1::timestamptz WHERE id = $2 AND dbsc_confirmed_at IS NULL
+`
+
+type ConfirmBrowserSessionDBSCParams struct {
+	Now time.Time
+	ID  uuid.UUID
+}
+
+func (q *Queries) ConfirmBrowserSessionDBSC(ctx context.Context, arg ConfirmBrowserSessionDBSCParams) error {
+	_, err := q.db.ExecContext(ctx, confirmBrowserSessionDBSC, arg.Now, arg.ID)
+	return err
+}
 
 const createBrowserSession = `-- name: CreateBrowserSession :exec
 
@@ -37,6 +52,50 @@ func (q *Queries) CreateBrowserSession(ctx context.Context, arg CreateBrowserSes
 		arg.IdleExpiresAt,
 	)
 	return err
+}
+
+const createDBSCChallenge = `-- name: CreateDBSCChallenge :exec
+INSERT INTO dbsc_challenges (challenge_hash, session_id, purpose, created_at, expires_at)
+VALUES ($1, $2, $3, $4, $5)
+`
+
+type CreateDBSCChallengeParams struct {
+	ChallengeHash []byte
+	SessionID     uuid.UUID
+	Purpose       string
+	Now           time.Time
+	ExpiresAt     time.Time
+}
+
+func (q *Queries) CreateDBSCChallenge(ctx context.Context, arg CreateDBSCChallengeParams) error {
+	_, err := q.db.ExecContext(ctx, createDBSCChallenge,
+		arg.ChallengeHash,
+		arg.SessionID,
+		arg.Purpose,
+		arg.Now,
+		arg.ExpiresAt,
+	)
+	return err
+}
+
+const dBSCChallengeCreatedSince = `-- name: DBSCChallengeCreatedSince :one
+SELECT EXISTS (
+    SELECT 1 FROM dbsc_challenges
+    WHERE session_id = $1 AND purpose = $2 AND created_at > $3
+) AS created
+`
+
+type DBSCChallengeCreatedSinceParams struct {
+	SessionID uuid.UUID
+	Purpose   string
+	Since     time.Time
+}
+
+func (q *Queries) DBSCChallengeCreatedSince(ctx context.Context, arg DBSCChallengeCreatedSinceParams) (bool, error) {
+	row := q.db.QueryRowContext(ctx, dBSCChallengeCreatedSince, arg.SessionID, arg.Purpose, arg.Since)
+	var created bool
+	err := row.Scan(&created)
+	return created, err
 }
 
 const endBrowserSession = `-- name: EndBrowserSession :exec
@@ -77,6 +136,26 @@ func (q *Queries) GetBrowserSession(ctx context.Context, id uuid.UUID) (BrowserS
 		&i.DbscConfirmedAt,
 	)
 	return i, err
+}
+
+const getUsableDBSCChallengeSession = `-- name: GetUsableDBSCChallengeSession :one
+SELECT session_id FROM dbsc_challenges
+WHERE challenge_hash = $1 AND purpose = $2
+  AND used_at IS NULL AND expires_at > $3
+`
+
+type GetUsableDBSCChallengeSessionParams struct {
+	ChallengeHash []byte
+	Purpose       string
+	Now           time.Time
+}
+
+// Names the session an unused, unexpired challenge of the purpose was issued to, without a lock.
+func (q *Queries) GetUsableDBSCChallengeSession(ctx context.Context, arg GetUsableDBSCChallengeSessionParams) (uuid.UUID, error) {
+	row := q.db.QueryRowContext(ctx, getUsableDBSCChallengeSession, arg.ChallengeHash, arg.Purpose, arg.Now)
+	var session_id uuid.UUID
+	err := row.Scan(&session_id)
+	return session_id, err
 }
 
 const lockBrowserSession = `-- name: LockBrowserSession :one
@@ -136,4 +215,69 @@ func (q *Queries) RetireSessionRefreshTokens(ctx context.Context, arg RetireSess
 		return 0, err
 	}
 	return result.RowsAffected()
+}
+
+const setBrowserSessionDBSCKey = `-- name: SetBrowserSessionDBSCKey :exec
+UPDATE browser_sessions
+SET dbsc_public_key = $1::jsonb, dbsc_alg = $2::text, dbsc_registered_at = $3::timestamptz, dbsc_confirmed_at = NULL
+WHERE id = $4
+`
+
+type SetBrowserSessionDBSCKeyParams struct {
+	PublicKey json.RawMessage
+	Alg       string
+	Now       time.Time
+	ID        uuid.UUID
+}
+
+func (q *Queries) SetBrowserSessionDBSCKey(ctx context.Context, arg SetBrowserSessionDBSCKeyParams) error {
+	_, err := q.db.ExecContext(ctx, setBrowserSessionDBSCKey,
+		arg.PublicKey,
+		arg.Alg,
+		arg.Now,
+		arg.ID,
+	)
+	return err
+}
+
+const trimDBSCRefreshChallenges = `-- name: TrimDBSCRefreshChallenges :exec
+DELETE FROM dbsc_challenges AS c
+WHERE c.session_id = $1 AND c.purpose = 'refresh' AND c.used_at IS NULL
+  AND c.challenge_hash NOT IN (
+    SELECT k.challenge_hash FROM dbsc_challenges AS k
+    WHERE k.session_id = $1 AND k.purpose = 'refresh' AND k.used_at IS NULL
+    ORDER BY k.created_at DESC LIMIT 5)
+`
+
+// Keeps the five newest unused refresh challenges of the session and deletes the other unused ones.
+func (q *Queries) TrimDBSCRefreshChallenges(ctx context.Context, sessionID uuid.UUID) error {
+	_, err := q.db.ExecContext(ctx, trimDBSCRefreshChallenges, sessionID)
+	return err
+}
+
+const useDBSCChallengeForSession = `-- name: UseDBSCChallengeForSession :one
+UPDATE dbsc_challenges SET used_at = $1::timestamptz
+WHERE challenge_hash = $2 AND purpose = $3 AND session_id = $4
+  AND used_at IS NULL AND expires_at > $1
+RETURNING session_id
+`
+
+type UseDBSCChallengeForSessionParams struct {
+	Now           time.Time
+	ChallengeHash []byte
+	Purpose       string
+	SessionID     uuid.UUID
+}
+
+// Consumes a challenge only if it is unused, unexpired, of the purpose and issued to the session.
+func (q *Queries) UseDBSCChallengeForSession(ctx context.Context, arg UseDBSCChallengeForSessionParams) (uuid.UUID, error) {
+	row := q.db.QueryRowContext(ctx, useDBSCChallengeForSession,
+		arg.Now,
+		arg.ChallengeHash,
+		arg.Purpose,
+		arg.SessionID,
+	)
+	var session_id uuid.UUID
+	err := row.Scan(&session_id)
+	return session_id, err
 }

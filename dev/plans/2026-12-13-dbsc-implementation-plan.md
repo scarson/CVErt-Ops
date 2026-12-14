@@ -28,7 +28,7 @@
 |---|---|---|
 | 1 | Migrations: `browser_sessions`, `dbsc_challenges`, `refresh_tokens.session_id` | ✅ commit 1 |
 | 2 | Store: session creation and the single-transaction refresh decision | ✅ commit 1 |
-| 3 | Store: DBSC registration, renewal, confirmation, ending, challenges | ⬜ |
+| 3 | Store: DBSC registration, renewal, confirmation, ending, challenges | ✅ commit 2 |
 | 4 | Access token `sid` claim; sign-in creates the session | ✅ commit 1 |
 | 5 | `/auth/refresh` on the session model | ⬜ |
 | 6 | DBSC proof verification (`internal/auth/dbsc.go`) | ⬜ |
@@ -494,6 +494,8 @@ If a test's invariant cannot be expressed against `RefreshBrowserSession`, stop 
 ---
 
 ## Task 3: Store — DBSC operations
+
+Shipped in commit 2. Choices the spec left open: an unknown session answers `DBSCSessionEnded` from `IssueDBSCRefreshChallenge` and `RenewDBSCSession`, `false` from `OfferDBSCRegistration` and `nil` from `EndBrowserSession`; a second concurrent registration with the same challenge answers `DBSCAlreadyRegistered`, because the registered check comes before the challenge is consumed (both are 400 in Task 8).
 
 **Files:**
 - Modify: `internal/store/browser_session.go`, `internal/store/queries/browser_sessions.sql`

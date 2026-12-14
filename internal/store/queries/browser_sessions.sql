@@ -23,3 +23,43 @@ WHERE id = @id AND ended_at IS NULL;
 -- Marks every unused token of the session used, each naming itself as its replacement.
 UPDATE refresh_tokens SET used_at = @now::timestamptz, replaced_by_jti = jti
 WHERE session_id = @session_id AND used_at IS NULL;
+
+-- name: CreateDBSCChallenge :exec
+INSERT INTO dbsc_challenges (challenge_hash, session_id, purpose, created_at, expires_at)
+VALUES (@challenge_hash, @session_id, @purpose, @now, @expires_at);
+
+-- name: GetUsableDBSCChallengeSession :one
+-- Names the session an unused, unexpired challenge of the purpose was issued to, without a lock.
+SELECT session_id FROM dbsc_challenges
+WHERE challenge_hash = @challenge_hash AND purpose = @purpose
+  AND used_at IS NULL AND expires_at > @now;
+
+-- name: UseDBSCChallengeForSession :one
+-- Consumes a challenge only if it is unused, unexpired, of the purpose and issued to the session.
+UPDATE dbsc_challenges SET used_at = @now::timestamptz
+WHERE challenge_hash = @challenge_hash AND purpose = @purpose AND session_id = @session_id
+  AND used_at IS NULL AND expires_at > @now
+RETURNING session_id;
+
+-- name: DBSCChallengeCreatedSince :one
+SELECT EXISTS (
+    SELECT 1 FROM dbsc_challenges
+    WHERE session_id = @session_id AND purpose = @purpose AND created_at > @since
+) AS created;
+
+-- name: TrimDBSCRefreshChallenges :exec
+-- Keeps the five newest unused refresh challenges of the session and deletes the other unused ones.
+DELETE FROM dbsc_challenges AS c
+WHERE c.session_id = @session_id AND c.purpose = 'refresh' AND c.used_at IS NULL
+  AND c.challenge_hash NOT IN (
+    SELECT k.challenge_hash FROM dbsc_challenges AS k
+    WHERE k.session_id = @session_id AND k.purpose = 'refresh' AND k.used_at IS NULL
+    ORDER BY k.created_at DESC LIMIT 5);
+
+-- name: SetBrowserSessionDBSCKey :exec
+UPDATE browser_sessions
+SET dbsc_public_key = @public_key::jsonb, dbsc_alg = @alg::text, dbsc_registered_at = @now::timestamptz, dbsc_confirmed_at = NULL
+WHERE id = @id;
+
+-- name: ConfirmBrowserSessionDBSC :exec
+UPDATE browser_sessions SET dbsc_confirmed_at = @now::timestamptz WHERE id = @id AND dbsc_confirmed_at IS NULL;

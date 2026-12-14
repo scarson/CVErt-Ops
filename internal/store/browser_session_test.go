@@ -1,11 +1,20 @@
-// ABOUTME: Integration tests for browser sessions: the schema's checks and cascades,
-// ABOUTME: session creation, and the single-transaction refresh decision.
+// ABOUTME: Integration tests for browser sessions: the schema's checks and cascades, session
+// ABOUTME: creation, the refresh decision, and DBSC registration, renewal, challenges and ending.
 package store_test
 
 import (
+	"bytes"
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/sha256"
 	"database/sql"
+	"encoding/base64"
+	"encoding/json"
 	"errors"
+	"fmt"
+	"reflect"
 	"testing"
 	"time"
 
@@ -1041,5 +1050,1456 @@ func TestRefreshBrowserSession_IncrementFails(t *testing.T) {
 	}
 	if v := userTokenVersion(t, ctx, s, user.ID); v != 1 {
 		t.Errorf("token_version = %d, want 1", v)
+	}
+}
+
+// Lifetimes the DBSC tests pass, matching the API's registration challenge lifetime,
+// offer interval, registration lapse and refresh challenge lifetime.
+const (
+	testRegistrationTTL     = 5 * time.Minute
+	testOfferInterval       = 2 * time.Minute
+	testRegistrationLapse   = 20 * time.Minute
+	testRefreshChallengeTTL = 15 * time.Minute
+)
+
+// newChallenge returns a random challenge, as the API sends one to the browser.
+func newChallenge() string {
+	b := make([]byte, 32)
+	_, _ = rand.Read(b) // crypto/rand.Read never returns an error
+	return base64.RawURLEncoding.EncodeToString(b)
+}
+
+// hashChallenge returns the stored form of a challenge.
+func hashChallenge(challenge string) []byte {
+	h := sha256.Sum256([]byte(challenge))
+	return h[:]
+}
+
+// testP256JWK returns the public JWK of a new P-256 key, as a registration proof's
+// jwk header carries it.
+func testP256JWK(t *testing.T) []byte {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatalf("generate P-256 key: %v", err)
+	}
+	point, err := key.PublicKey.Bytes() // 0x04 || x || y
+	if err != nil {
+		t.Fatalf("encode P-256 public key: %v", err)
+	}
+	jwk, err := json.Marshal(map[string]string{
+		"kty": "EC",
+		"crv": "P-256",
+		"x":   base64.RawURLEncoding.EncodeToString(point[1:33]),
+		"y":   base64.RawURLEncoding.EncodeToString(point[33:]),
+	})
+	if err != nil {
+		t.Fatalf("marshal JWK: %v", err)
+	}
+	return jwk
+}
+
+// requireJSONEqual fails the test unless got and want encode the same JSON value.
+// jsonb keeps neither key order nor spacing, so bytes are not compared.
+func requireJSONEqual(t *testing.T, what string, got, want []byte) {
+	t.Helper()
+	var g, w any
+	if err := json.Unmarshal(got, &g); err != nil {
+		t.Fatalf("%s: unmarshal %s: %v", what, got, err)
+	}
+	if err := json.Unmarshal(want, &w); err != nil {
+		t.Fatalf("%s: unmarshal %s: %v", what, want, err)
+	}
+	if !reflect.DeepEqual(g, w) {
+		t.Errorf("%s = %s, want %s", what, got, want)
+	}
+}
+
+// offer runs OfferDBSCRegistration with the test lifetimes and fails the test on an error.
+func offer(t *testing.T, ctx context.Context, db *testutil.TestDB, sessionID uuid.UUID, challenge string, now time.Time) bool {
+	t.Helper()
+	offered, err := db.OfferDBSCRegistration(ctx, sessionID, challenge, now, testRegistrationTTL, testOfferInterval, testRegistrationLapse)
+	if err != nil {
+		t.Fatalf("OfferDBSCRegistration: %v", err)
+	}
+	return offered
+}
+
+// mustOffer offers registration to the session at now and returns the challenge,
+// failing the test unless the offer was made.
+func mustOffer(t *testing.T, ctx context.Context, db *testutil.TestDB, sessionID uuid.UUID, now time.Time) string {
+	t.Helper()
+	challenge := newChallenge()
+	if !offer(t, ctx, db, sessionID, challenge, now) {
+		t.Fatalf("OfferDBSCRegistration(%v at %v) = false, want true", sessionID, now)
+	}
+	return challenge
+}
+
+// registerParams builds a registration with challenge of the ES256 key jwk at now,
+// with a fresh advance refresh challenge.
+func registerParams(challenge string, jwk []byte, now time.Time) store.RegisterDBSCKeyParams {
+	return store.RegisterDBSCKeyParams{
+		Challenge:     challenge,
+		PublicKeyJWK:  jwk,
+		Alg:           "ES256",
+		Now:           now,
+		Lapse:         testRegistrationLapse,
+		NextChallenge: newChallenge(),
+		NextTTL:       testRefreshChallengeTTL,
+	}
+}
+
+// mustRegister runs RegisterDBSCKey and fails the test on an error or a result other than want.
+func mustRegister(t *testing.T, ctx context.Context, db *testutil.TestDB, p store.RegisterDBSCKeyParams, want store.DBSCRefusal) *store.DBSCRegistration {
+	t.Helper()
+	res, err := db.RegisterDBSCKey(ctx, p)
+	if err != nil {
+		t.Fatalf("RegisterDBSCKey: %v", err)
+	}
+	if res.Refused != want {
+		t.Fatalf("RegisterDBSCKey refused = %v, want %v", res.Refused, want)
+	}
+	return res
+}
+
+// registerSession registers a new P-256 key on the session at now through
+// OfferDBSCRegistration and RegisterDBSCKey. It returns the key and the refresh
+// challenge sent in advance.
+func registerSession(t *testing.T, ctx context.Context, db *testutil.TestDB, sessionID uuid.UUID, now time.Time) (jwk []byte, refreshChallenge string) {
+	t.Helper()
+	jwk = testP256JWK(t)
+	p := registerParams(mustOffer(t, ctx, db, sessionID, now), jwk, now)
+	mustRegister(t, ctx, db, p, store.DBSCAccepted)
+	return jwk, p.NextChallenge
+}
+
+// insertChallenge inserts, with raw SQL, an unused challenge of the purpose for the
+// session, created at now and expiring ttl later, for fixtures the store methods
+// refuse to produce.
+func insertChallenge(t *testing.T, ctx context.Context, db *testutil.TestDB, sessionID uuid.UUID, purpose string, now time.Time, ttl time.Duration) string {
+	t.Helper()
+	challenge := newChallenge()
+	if _, err := db.DB().ExecContext(ctx, `INSERT INTO dbsc_challenges
+		(challenge_hash, session_id, purpose, created_at, expires_at) VALUES ($1, $2, $3, $4, $5)`,
+		hashChallenge(challenge), sessionID, purpose, now, now.Add(ttl)); err != nil {
+		t.Fatalf("insert %s challenge: %v", purpose, err)
+	}
+	return challenge
+}
+
+// loadChallenge reads the stored row of a challenge, failing the test if it is missing.
+func loadChallenge(t *testing.T, ctx context.Context, db *testutil.TestDB, challenge string) generated.DbscChallenge {
+	t.Helper()
+	var c generated.DbscChallenge
+	if err := db.DB().QueryRowContext(ctx, `SELECT challenge_hash, session_id, purpose, created_at, expires_at, used_at
+		FROM dbsc_challenges WHERE challenge_hash = $1`, hashChallenge(challenge)).Scan(
+		&c.ChallengeHash, &c.SessionID, &c.Purpose, &c.CreatedAt, &c.ExpiresAt, &c.UsedAt); err != nil {
+		t.Fatalf("load challenge: %v", err)
+	}
+	return c
+}
+
+// requireChallengeStored fails the test unless the challenge is stored unused for the
+// session with the purpose, created at now and expiring ttl later.
+func requireChallengeStored(t *testing.T, ctx context.Context, db *testutil.TestDB, challenge string, sessionID uuid.UUID, purpose string, now time.Time, ttl time.Duration) {
+	t.Helper()
+	c := loadChallenge(t, ctx, db, challenge)
+	if c.SessionID != sessionID || c.Purpose != purpose || !c.CreatedAt.Equal(now) || !c.ExpiresAt.Equal(now.Add(ttl)) || c.UsedAt.Valid {
+		t.Errorf("challenge = %+v, want an unused %s challenge of session %v created at %v expiring at %v",
+			c, purpose, sessionID, now, now.Add(ttl))
+	}
+}
+
+// requireChallengeUsed fails the test unless the challenge is stored and was used at usedAt.
+func requireChallengeUsed(t *testing.T, ctx context.Context, db *testutil.TestDB, challenge string, usedAt time.Time) {
+	t.Helper()
+	if c := loadChallenge(t, ctx, db, challenge); !c.UsedAt.Valid || !c.UsedAt.Time.Equal(usedAt) {
+		t.Errorf("challenge used_at = %v, want %v", c.UsedAt, usedAt)
+	}
+}
+
+// requireChallengeAbsent fails the test if the challenge is stored.
+func requireChallengeAbsent(t *testing.T, ctx context.Context, db *testutil.TestDB, challenge string) {
+	t.Helper()
+	if n := countRows(t, ctx, db, `SELECT count(*) FROM dbsc_challenges WHERE challenge_hash = $1`, hashChallenge(challenge)); n != 0 {
+		t.Errorf("challenge rows = %d, want 0", n)
+	}
+}
+
+// sessionChallengeCount returns how many challenges of the purpose the session has,
+// and how many of them are unused.
+func sessionChallengeCount(t *testing.T, ctx context.Context, db *testutil.TestDB, sessionID uuid.UUID, purpose string) (all, unused int) {
+	t.Helper()
+	if err := db.DB().QueryRowContext(ctx, `SELECT count(*), count(*) FILTER (WHERE used_at IS NULL)
+		FROM dbsc_challenges WHERE session_id = $1 AND purpose = $2`, sessionID, purpose).Scan(&all, &unused); err != nil {
+		t.Fatalf("count challenges: %v", err)
+	}
+	return all, unused
+}
+
+// sessionState is everything stored about one session: its row, its challenges and
+// its refresh tokens.
+type sessionState struct {
+	Session    generated.BrowserSession
+	Challenges []generated.DbscChallenge
+	Tokens     []generated.RefreshToken
+}
+
+// snapshotSession reads everything stored about the session.
+func snapshotSession(t *testing.T, ctx context.Context, db *testutil.TestDB, sessionID uuid.UUID) sessionState {
+	t.Helper()
+	st := sessionState{Session: loadSession(t, ctx, db, sessionID)}
+	rows, err := db.DB().QueryContext(ctx, `SELECT challenge_hash, session_id, purpose, created_at, expires_at, used_at
+		FROM dbsc_challenges WHERE session_id = $1 ORDER BY challenge_hash`, sessionID)
+	if err != nil {
+		t.Fatalf("read challenges: %v", err)
+	}
+	for rows.Next() {
+		var c generated.DbscChallenge
+		if err := rows.Scan(&c.ChallengeHash, &c.SessionID, &c.Purpose, &c.CreatedAt, &c.ExpiresAt, &c.UsedAt); err != nil {
+			t.Fatalf("scan challenge: %v", err)
+		}
+		st.Challenges = append(st.Challenges, c)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("read challenges: %v", err)
+	}
+	_ = rows.Close()
+	rows, err = db.DB().QueryContext(ctx, `SELECT jti, user_id, token_version, expires_at, used_at, replaced_by_jti, created_at, session_id
+		FROM refresh_tokens WHERE session_id = $1 ORDER BY jti`, sessionID)
+	if err != nil {
+		t.Fatalf("read refresh tokens: %v", err)
+	}
+	for rows.Next() {
+		var rt generated.RefreshToken
+		if err := rows.Scan(&rt.Jti, &rt.UserID, &rt.TokenVersion, &rt.ExpiresAt, &rt.UsedAt, &rt.ReplacedByJti, &rt.CreatedAt, &rt.SessionID); err != nil {
+			t.Fatalf("scan refresh token: %v", err)
+		}
+		st.Tokens = append(st.Tokens, rt)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("read refresh tokens: %v", err)
+	}
+	_ = rows.Close()
+	return st
+}
+
+// requireSessionUnchanged fails the test unless everything stored about the session
+// is as it was in before.
+func requireSessionUnchanged(t *testing.T, ctx context.Context, db *testutil.TestDB, sessionID uuid.UUID, before sessionState) {
+	t.Helper()
+	if after := snapshotSession(t, ctx, db, sessionID); !reflect.DeepEqual(after, before) {
+		t.Errorf("session state changed:\nbefore %+v\nafter  %+v", before, after)
+	}
+}
+
+// requireEndedForUserState fails the test unless the session was ended at now with
+// end_reason 'user_state', is not registered, and every refresh token of it was
+// retired at now.
+func requireEndedForUserState(t *testing.T, ctx context.Context, db *testutil.TestDB, sessionID uuid.UUID, now time.Time) {
+	t.Helper()
+	st := snapshotSession(t, ctx, db, sessionID)
+	if !st.Session.EndedAt.Valid || !st.Session.EndedAt.Time.Equal(now) || st.Session.EndReason.String != "user_state" {
+		t.Errorf("session ended_at, end_reason = %v, %v; want %v, user_state", st.Session.EndedAt, st.Session.EndReason, now)
+	}
+	if st.Session.DbscConfirmedAt.Valid {
+		t.Errorf("session dbsc_confirmed_at = %v, want unset", st.Session.DbscConfirmedAt)
+	}
+	if len(st.Tokens) == 0 {
+		t.Fatalf("session %v has no refresh tokens; the fixture must create one for retirement to be checked", sessionID)
+	}
+	for _, rt := range st.Tokens {
+		if !rt.UsedAt.Valid || !rt.UsedAt.Time.Equal(now) || rt.ReplacedByJti.UUID != rt.Jti {
+			t.Errorf("token %v used_at, replaced_by_jti = %v, %v; want retired at %v naming itself", rt.Jti, rt.UsedAt, rt.ReplacedByJti, now)
+		}
+	}
+}
+
+// setUserDisabled marks the user disabled without changing its token_version, which
+// AdminDisableUser would also increment.
+func setUserDisabled(t *testing.T, ctx context.Context, db *testutil.TestDB, userID uuid.UUID, at time.Time) {
+	t.Helper()
+	if _, err := db.DB().ExecContext(ctx, `UPDATE users SET disabled_at = $2 WHERE id = $1`, userID, at); err != nil {
+		t.Fatalf("disable user: %v", err)
+	}
+}
+
+// lockedCall is the result of a store call run in a goroutine while a test holds a
+// session lock.
+type lockedCall[T any] struct {
+	res T
+	err error
+}
+
+// startLocked runs call in a goroutine bounded by a deadline, and registers it with
+// the lock so the test's cleanup waits for it. The result arrives on result, and
+// finished is closed once the call has returned.
+func startLocked[T any](ctx context.Context, l *sessionLock, call func(context.Context) (T, error)) (result <-chan lockedCall[T], finished <-chan struct{}) {
+	out := make(chan lockedCall[T], 1)
+	done := make(chan struct{})
+	l.calls = append(l.calls, done)
+	go func() {
+		defer close(done)
+		callCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
+		defer cancel()
+		res, err := call(callCtx)
+		out <- lockedCall[T]{res: res, err: err}
+	}()
+	return out, done
+}
+
+// awaitLocked returns the call's result, failing the test if it does not arrive in
+// time or the call returned an error.
+func awaitLocked[T any](t *testing.T, result <-chan lockedCall[T]) T {
+	t.Helper()
+	select {
+	case r := <-result:
+		if r.err != nil {
+			t.Fatalf("call: %v", r.err)
+		}
+		return r.res
+	case <-time.After(30 * time.Second):
+		t.Fatal("call did not return")
+	}
+	var zero T
+	return zero
+}
+
+func TestOfferDBSCRegistration_StoresHashedChallenge(t *testing.T) {
+	t.Parallel()
+	s := testutil.NewTestDB(t)
+	ctx := context.Background()
+	user := s.MustCreateUser(t, ctx, "dbsc-offer@example.com", "DBSCOffer", "", 0)
+	now := testNow()
+	sessionID, _ := createSessionWithToken(t, ctx, s, user.ID, now.Add(-time.Hour))
+
+	challenge := newChallenge()
+	if !offer(t, ctx, s, sessionID, challenge, now) {
+		t.Fatal("OfferDBSCRegistration = false, want true")
+	}
+
+	st := snapshotSession(t, ctx, s, sessionID)
+	if len(st.Challenges) != 1 || !bytes.Equal(st.Challenges[0].ChallengeHash, hashChallenge(challenge)) {
+		t.Fatalf("challenges = %+v, want one stored as sha256 of the challenge", st.Challenges)
+	}
+	requireChallengeStored(t, ctx, s, challenge, sessionID, "registration", now, testRegistrationTTL)
+	if n := countRows(t, ctx, s, `SELECT count(*) FROM dbsc_challenges
+		WHERE position(convert_to($1, 'UTF8') in challenge_hash) > 0`, challenge); n != 0 {
+		t.Errorf("rows holding the plain challenge = %d, want 0", n)
+	}
+	if st.Session.DbscRegisteredAt.Valid || st.Session.EndedAt.Valid || !st.Session.LastRenewedAt.Equal(now.Add(-time.Hour)) {
+		t.Errorf("session = %+v, want unregistered, not ended and not renewed by an offer", st.Session)
+	}
+}
+
+// TestOfferDBSCRegistration_SessionNotEligible covers sessions that are offered
+// nothing: confirmed, ended, idle-expired and unknown ones.
+func TestOfferDBSCRegistration_SessionNotEligible(t *testing.T) {
+	t.Parallel()
+	s := testutil.NewTestDB(t)
+	ctx := context.Background()
+	user := s.MustCreateUser(t, ctx, "dbsc-offer-none@example.com", "DBSCOfferNone", "", 0)
+	now := testNow()
+
+	cases := []struct {
+		name    string
+		session func() uuid.UUID
+	}{
+		{"confirmed", func() uuid.UUID {
+			id, _ := createSessionWithToken(t, ctx, s, user.ID, now.Add(-time.Hour))
+			markSessionConfirmed(t, ctx, s, id, now.Add(-time.Hour))
+			return id
+		}},
+		{"ended", func() uuid.UUID {
+			id, _ := createSessionWithToken(t, ctx, s, user.ID, now.Add(-time.Hour))
+			markSessionEnded(t, ctx, s, id, now.Add(-time.Minute))
+			return id
+		}},
+		{"idle expiry at now", func() uuid.UUID {
+			id, _ := createSessionWithToken(t, ctx, s, user.ID, now.Add(-testIdleTTL))
+			return id
+		}},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			sessionID := c.session()
+			before := snapshotSession(t, ctx, s, sessionID)
+			if offer(t, ctx, s, sessionID, newChallenge(), now) {
+				t.Error("OfferDBSCRegistration = true, want false")
+			}
+			requireSessionUnchanged(t, ctx, s, sessionID, before)
+		})
+	}
+
+	t.Run("unknown session", func(t *testing.T) {
+		challenge := newChallenge()
+		if offer(t, ctx, s, uuid.New(), challenge, now) {
+			t.Error("OfferDBSCRegistration = true, want false")
+		}
+		requireChallengeAbsent(t, ctx, s, challenge)
+	})
+}
+
+// TestOfferDBSCRegistration_ThrottleBoundary covers the offer interval: a registration
+// challenge created less than the interval ago throttles, one created exactly the
+// interval ago does not. Each case has its own session, offered first at t0.
+func TestOfferDBSCRegistration_ThrottleBoundary(t *testing.T) {
+	t.Parallel()
+	s := testutil.NewTestDB(t)
+	ctx := context.Background()
+	user := s.MustCreateUser(t, ctx, "dbsc-offer-throttle@example.com", "DBSCOfferThrottle", "", 0)
+	t0 := testNow()
+
+	cases := []struct {
+		name  string
+		after time.Duration
+		want  bool
+	}{
+		{"just inside the interval", testOfferInterval - time.Microsecond, false},
+		{"exactly the interval", testOfferInterval, true},
+		{"just past the interval", testOfferInterval + time.Microsecond, true},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			sessionID, _ := createSessionWithToken(t, ctx, s, user.ID, t0.Add(-time.Hour))
+			mustOffer(t, ctx, s, sessionID, t0)
+
+			second := newChallenge()
+			if got := offer(t, ctx, s, sessionID, second, t0.Add(c.after)); got != c.want {
+				t.Errorf("second offer at t0+%v = %v, want %v", c.after, got, c.want)
+			}
+			wantCount := 1
+			if c.want {
+				wantCount = 2
+				requireChallengeStored(t, ctx, s, second, sessionID, "registration", t0.Add(c.after), testRegistrationTTL)
+			} else {
+				requireChallengeAbsent(t, ctx, s, second)
+			}
+			if n, _ := sessionChallengeCount(t, ctx, s, sessionID, "registration"); n != wantCount {
+				t.Errorf("registration challenges = %d, want %d", n, wantCount)
+			}
+		})
+	}
+}
+
+// TestOfferDBSCRegistration_LapseBoundary covers a session registered and never
+// confirmed: it is offered registration again once it was registered at least the
+// lapse ago. Each case has its own session, registered at t0.
+func TestOfferDBSCRegistration_LapseBoundary(t *testing.T) {
+	t.Parallel()
+	s := testutil.NewTestDB(t)
+	ctx := context.Background()
+	user := s.MustCreateUser(t, ctx, "dbsc-offer-lapse@example.com", "DBSCOfferLapse", "", 0)
+	t0 := testNow()
+
+	cases := []struct {
+		name  string
+		after time.Duration
+		want  bool
+	}{
+		{"just before the lapse", testRegistrationLapse - time.Microsecond, false},
+		{"exactly the lapse", testRegistrationLapse, true},
+		{"just past the lapse", testRegistrationLapse + time.Microsecond, true},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			sessionID, _ := createSessionWithToken(t, ctx, s, user.ID, t0.Add(-time.Hour))
+			jwk, _ := registerSession(t, ctx, s, sessionID, t0)
+
+			again := newChallenge()
+			if got := offer(t, ctx, s, sessionID, again, t0.Add(c.after)); got != c.want {
+				t.Errorf("offer at t0+%v = %v, want %v", c.after, got, c.want)
+			}
+			wantCount := 1
+			if c.want {
+				wantCount = 2
+				requireChallengeStored(t, ctx, s, again, sessionID, "registration", t0.Add(c.after), testRegistrationTTL)
+			} else {
+				requireChallengeAbsent(t, ctx, s, again)
+			}
+			if n, _ := sessionChallengeCount(t, ctx, s, sessionID, "registration"); n != wantCount {
+				t.Errorf("registration challenges = %d, want %d", n, wantCount)
+			}
+			sess := loadSession(t, ctx, s, sessionID)
+			requireJSONEqual(t, "stored key", sess.DbscPublicKey.RawMessage, jwk)
+			if !sess.DbscRegisteredAt.Time.Equal(t0) {
+				t.Errorf("dbsc_registered_at = %v, want %v (an offer changes no key)", sess.DbscRegisteredAt, t0)
+			}
+		})
+	}
+}
+
+func TestRegisterDBSCKey_Accepted(t *testing.T) {
+	t.Parallel()
+	s := testutil.NewTestDB(t)
+	ctx := context.Background()
+	user := s.MustCreateUser(t, ctx, "dbsc-register@example.com", "DBSCRegister", "", 0)
+	created := testNow().Add(-time.Hour)
+	sessionID, jti := createSessionWithToken(t, ctx, s, user.ID, created)
+	offered := testNow()
+	challenge := mustOffer(t, ctx, s, sessionID, offered)
+
+	jwk := testP256JWK(t)
+	p := registerParams(challenge, jwk, offered.Add(time.Second))
+	res := mustRegister(t, ctx, s, p, store.DBSCAccepted)
+	if res.SessionID != sessionID || res.User.ID != user.ID {
+		t.Errorf("result = %+v, want session %v of user %v", res, sessionID, user.ID)
+	}
+
+	sess := loadSession(t, ctx, s, sessionID)
+	if !sess.DbscPublicKey.Valid {
+		t.Fatal("dbsc_public_key not stored")
+	}
+	requireJSONEqual(t, "stored key", sess.DbscPublicKey.RawMessage, jwk)
+	if sess.DbscAlg.String != "ES256" || !sess.DbscRegisteredAt.Valid || !sess.DbscRegisteredAt.Time.Equal(p.Now) {
+		t.Errorf("dbsc_alg, dbsc_registered_at = %v, %v; want ES256, %v", sess.DbscAlg, sess.DbscRegisteredAt, p.Now)
+	}
+	if sess.DbscConfirmedAt.Valid || sess.EndedAt.Valid || !sess.LastRenewedAt.Equal(created) {
+		t.Errorf("session = %+v, want unconfirmed, not ended and not renewed by a registration", sess)
+	}
+	requireChallengeUsed(t, ctx, s, challenge, p.Now)
+	requireChallengeStored(t, ctx, s, p.NextChallenge, sessionID, "refresh", p.Now, testRefreshChallengeTTL)
+	requireTokenUnused(t, ctx, s, jti)
+}
+
+// TestRegisterDBSCKey_ChallengeRefused covers registration challenges that cannot be
+// used: one already used, one at or past its expiry, and a refresh challenge. Each
+// is refused before the session is examined and changes nothing.
+func TestRegisterDBSCKey_ChallengeRefused(t *testing.T) {
+	t.Parallel()
+	s := testutil.NewTestDB(t)
+	ctx := context.Background()
+	user := s.MustCreateUser(t, ctx, "dbsc-register-refused@example.com", "DBSCRegisterRefused", "", 0)
+	t0 := testNow()
+
+	t.Run("presented again after success", func(t *testing.T) {
+		sessionID, _ := createSessionWithToken(t, ctx, s, user.ID, t0.Add(-time.Hour))
+		challenge := mustOffer(t, ctx, s, sessionID, t0)
+		mustRegister(t, ctx, s, registerParams(challenge, testP256JWK(t), t0), store.DBSCAccepted)
+		before := snapshotSession(t, ctx, s, sessionID)
+
+		p := registerParams(challenge, testP256JWK(t), t0.Add(time.Second))
+		mustRegister(t, ctx, s, p, store.DBSCChallengeInvalid)
+		requireSessionUnchanged(t, ctx, s, sessionID, before)
+		requireChallengeAbsent(t, ctx, s, p.NextChallenge)
+	})
+
+	t.Run("at expiry", func(t *testing.T) {
+		sessionID, _ := createSessionWithToken(t, ctx, s, user.ID, t0.Add(-time.Hour))
+		challenge := mustOffer(t, ctx, s, sessionID, t0)
+		before := snapshotSession(t, ctx, s, sessionID)
+
+		p := registerParams(challenge, testP256JWK(t), t0.Add(testRegistrationTTL))
+		mustRegister(t, ctx, s, p, store.DBSCChallengeInvalid)
+		requireSessionUnchanged(t, ctx, s, sessionID, before)
+		requireChallengeAbsent(t, ctx, s, p.NextChallenge)
+	})
+
+	t.Run("just before expiry", func(t *testing.T) {
+		sessionID, _ := createSessionWithToken(t, ctx, s, user.ID, t0.Add(-time.Hour))
+		challenge := mustOffer(t, ctx, s, sessionID, t0)
+		mustRegister(t, ctx, s, registerParams(challenge, testP256JWK(t), t0.Add(testRegistrationTTL-time.Microsecond)), store.DBSCAccepted)
+	})
+
+	t.Run("refresh challenge", func(t *testing.T) {
+		sessionID, _ := createSessionWithToken(t, ctx, s, user.ID, t0.Add(-time.Hour))
+		challenge := insertChallenge(t, ctx, s, sessionID, "refresh", t0, testRefreshChallengeTTL)
+		before := snapshotSession(t, ctx, s, sessionID)
+
+		p := registerParams(challenge, testP256JWK(t), t0.Add(time.Second))
+		mustRegister(t, ctx, s, p, store.DBSCChallengeInvalid)
+		requireSessionUnchanged(t, ctx, s, sessionID, before)
+		requireChallengeAbsent(t, ctx, s, p.NextChallenge)
+	})
+
+	t.Run("unknown challenge", func(t *testing.T) {
+		p := registerParams(newChallenge(), testP256JWK(t), t0)
+		mustRegister(t, ctx, s, p, store.DBSCChallengeInvalid)
+		requireChallengeAbsent(t, ctx, s, p.NextChallenge)
+	})
+}
+
+// TestRegisterDBSCKey_SessionNotLive covers a registration for an ended or
+// idle-expired session: it is refused and changes nothing.
+func TestRegisterDBSCKey_SessionNotLive(t *testing.T) {
+	t.Parallel()
+	s := testutil.NewTestDB(t)
+	ctx := context.Background()
+	user := s.MustCreateUser(t, ctx, "dbsc-register-closed@example.com", "DBSCRegisterClosed", "", 0)
+	now := testNow()
+
+	t.Run("ended", func(t *testing.T) {
+		sessionID, _ := createSessionWithToken(t, ctx, s, user.ID, now.Add(-time.Hour))
+		challenge := mustOffer(t, ctx, s, sessionID, now.Add(-time.Minute))
+		markSessionEnded(t, ctx, s, sessionID, now.Add(-time.Second))
+		before := snapshotSession(t, ctx, s, sessionID)
+
+		p := registerParams(challenge, testP256JWK(t), now)
+		mustRegister(t, ctx, s, p, store.DBSCSessionEnded)
+		requireSessionUnchanged(t, ctx, s, sessionID, before)
+		requireChallengeAbsent(t, ctx, s, p.NextChallenge)
+	})
+
+	t.Run("idle expiry at now", func(t *testing.T) {
+		sessionID, _ := createSessionWithToken(t, ctx, s, user.ID, now.Add(-testIdleTTL))
+		challenge := mustOffer(t, ctx, s, sessionID, now.Add(-time.Minute))
+		before := snapshotSession(t, ctx, s, sessionID)
+
+		p := registerParams(challenge, testP256JWK(t), now)
+		mustRegister(t, ctx, s, p, store.DBSCSessionEnded)
+		requireSessionUnchanged(t, ctx, s, sessionID, before)
+		requireChallengeAbsent(t, ctx, s, p.NextChallenge)
+	})
+}
+
+// TestRegisterDBSCKey_AlreadyRegistered covers a usable registration challenge for a
+// session whose registration has not lapsed, or that is confirmed: it is refused and
+// changes nothing.
+func TestRegisterDBSCKey_AlreadyRegistered(t *testing.T) {
+	t.Parallel()
+	s := testutil.NewTestDB(t)
+	ctx := context.Background()
+	user := s.MustCreateUser(t, ctx, "dbsc-register-twice@example.com", "DBSCRegisterTwice", "", 0)
+	t0 := testNow()
+
+	t.Run("registered, not lapsed", func(t *testing.T) {
+		sessionID, _ := createSessionWithToken(t, ctx, s, user.ID, t0.Add(-time.Hour))
+		registerSession(t, ctx, s, sessionID, t0)
+		challenge := insertChallenge(t, ctx, s, sessionID, "registration", t0.Add(time.Minute), testRegistrationTTL)
+		before := snapshotSession(t, ctx, s, sessionID)
+
+		p := registerParams(challenge, testP256JWK(t), t0.Add(2*time.Minute))
+		mustRegister(t, ctx, s, p, store.DBSCAlreadyRegistered)
+		requireSessionUnchanged(t, ctx, s, sessionID, before)
+		requireChallengeAbsent(t, ctx, s, p.NextChallenge)
+	})
+
+	t.Run("confirmed, registered longer ago than the lapse", func(t *testing.T) {
+		sessionID, _ := createSessionWithToken(t, ctx, s, user.ID, t0.Add(-time.Hour))
+		markSessionConfirmed(t, ctx, s, sessionID, t0)
+		later := t0.Add(testRegistrationLapse + time.Minute)
+		challenge := insertChallenge(t, ctx, s, sessionID, "registration", later, testRegistrationTTL)
+		before := snapshotSession(t, ctx, s, sessionID)
+
+		p := registerParams(challenge, testP256JWK(t), later)
+		mustRegister(t, ctx, s, p, store.DBSCAlreadyRegistered)
+		requireSessionUnchanged(t, ctx, s, sessionID, before)
+		requireChallengeAbsent(t, ctx, s, p.NextChallenge)
+	})
+}
+
+// TestRegisterDBSCKey_LapsedReregistration covers a session registered and never
+// confirmed within the lapse: a new registration replaces its key.
+func TestRegisterDBSCKey_LapsedReregistration(t *testing.T) {
+	t.Parallel()
+	s := testutil.NewTestDB(t)
+	ctx := context.Background()
+	user := s.MustCreateUser(t, ctx, "dbsc-register-lapsed@example.com", "DBSCRegisterLapsed", "", 0)
+	t0 := testNow()
+	sessionID, _ := createSessionWithToken(t, ctx, s, user.ID, t0.Add(-time.Hour))
+	registerSession(t, ctx, s, sessionID, t0)
+
+	lapsed := t0.Add(testRegistrationLapse)
+	jwk := testP256JWK(t)
+	p := registerParams(mustOffer(t, ctx, s, sessionID, lapsed), jwk, lapsed)
+	mustRegister(t, ctx, s, p, store.DBSCAccepted)
+
+	sess := loadSession(t, ctx, s, sessionID)
+	requireJSONEqual(t, "stored key", sess.DbscPublicKey.RawMessage, jwk)
+	if !sess.DbscRegisteredAt.Time.Equal(lapsed) || sess.DbscConfirmedAt.Valid {
+		t.Errorf("dbsc_registered_at, dbsc_confirmed_at = %v, %v; want %v, unset", sess.DbscRegisteredAt, sess.DbscConfirmedAt, lapsed)
+	}
+	requireChallengeStored(t, ctx, s, p.NextChallenge, sessionID, "refresh", lapsed, testRefreshChallengeTTL)
+}
+
+// TestRegisterDBSCKey_UserState covers a registration for a disabled user, or for a
+// session at a token_version the user no longer has: the call ends the session with
+// end_reason 'user_state', retires its refresh tokens, and stores no key.
+func TestRegisterDBSCKey_UserState(t *testing.T) {
+	t.Parallel()
+	s := testutil.NewTestDB(t)
+	ctx := context.Background()
+	now := testNow()
+
+	cases := []struct {
+		name   string
+		change func(t *testing.T, userID uuid.UUID)
+	}{
+		{"user disabled", func(t *testing.T, userID uuid.UUID) { setUserDisabled(t, ctx, s, userID, now.Add(-time.Second)) }},
+		{"token_version changed", func(t *testing.T, userID uuid.UUID) {
+			if _, err := s.IncrementTokenVersion(ctx, userID); err != nil {
+				t.Fatalf("IncrementTokenVersion: %v", err)
+			}
+		}},
+	}
+	for i, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			user := s.MustCreateUser(t, ctx, fmt.Sprintf("dbsc-register-user-%d@example.com", i), fmt.Sprintf("DBSCRegisterUser%d", i), "", 0)
+			sessionID, _ := createSessionWithToken(t, ctx, s, user.ID, now.Add(-time.Hour))
+			challenge := mustOffer(t, ctx, s, sessionID, now.Add(-time.Minute))
+			c.change(t, user.ID)
+
+			p := registerParams(challenge, testP256JWK(t), now)
+			res := mustRegister(t, ctx, s, p, store.DBSCSessionEnded)
+			if res.SessionID != sessionID || res.User.ID != user.ID {
+				t.Errorf("result = %+v, want session %v of user %v", res, sessionID, user.ID)
+			}
+			requireEndedForUserState(t, ctx, s, sessionID, now)
+			if sess := loadSession(t, ctx, s, sessionID); sess.DbscPublicKey.Valid || sess.DbscRegisteredAt.Valid {
+				t.Errorf("session = %+v, want no key stored", sess)
+			}
+			if stored := loadChallenge(t, ctx, s, challenge); stored.UsedAt.Valid {
+				t.Errorf("registration challenge used_at = %v, want unused", stored.UsedAt)
+			}
+			requireChallengeAbsent(t, ctx, s, p.NextChallenge)
+		})
+	}
+}
+
+// TestRegisterDBSCKey_ConcurrentSameChallenge covers two registrations with one
+// challenge, both waiting on the session lock: exactly one stores its key, and the
+// other finds the session registered.
+func TestRegisterDBSCKey_ConcurrentSameChallenge(t *testing.T) {
+	t.Parallel()
+	s := testutil.NewTestDB(t)
+	ctx := context.Background()
+	user := s.MustCreateUser(t, ctx, "dbsc-register-race@example.com", "DBSCRegisterRace", "", 0)
+	now := testNow()
+	sessionID, _ := createSessionWithToken(t, ctx, s, user.ID, now.Add(-time.Hour))
+	challenge := mustOffer(t, ctx, s, sessionID, now)
+
+	lock := lockSession(t, ctx, s, sessionID)
+	pA := registerParams(challenge, testP256JWK(t), now.Add(time.Second))
+	pB := registerParams(challenge, testP256JWK(t), now.Add(2*time.Second))
+	register := func(p store.RegisterDBSCKeyParams) func(context.Context) (*store.DBSCRegistration, error) {
+		return func(ctx context.Context) (*store.DBSCRegistration, error) { return s.RegisterDBSCKey(ctx, p) }
+	}
+	callA, finishedA := startLocked(ctx, lock, register(pA))
+	s.WaitForLockWaiters(t, ctx, "LockBrowserSession", 1, finishedA)
+	callB, finishedB := startLocked(ctx, lock, register(pB))
+	s.WaitForLockWaiters(t, ctx, "LockBrowserSession", 2, finishedA, finishedB)
+	if err := lock.Commit(); err != nil {
+		t.Fatalf("commit: %v", err)
+	}
+
+	a, b := awaitLocked(t, callA), awaitLocked(t, callB)
+	winner, loser, won, lost := pA, pB, a, b
+	if b.Refused == store.DBSCAccepted {
+		winner, loser, won, lost = pB, pA, b, a
+	}
+	if won.Refused != store.DBSCAccepted || lost.Refused != store.DBSCAlreadyRegistered {
+		t.Fatalf("results = %v, %v; want one DBSCAccepted and one DBSCAlreadyRegistered", a.Refused, b.Refused)
+	}
+	sess := loadSession(t, ctx, s, sessionID)
+	requireJSONEqual(t, "stored key", sess.DbscPublicKey.RawMessage, winner.PublicKeyJWK)
+	if !sess.DbscRegisteredAt.Time.Equal(winner.Now) {
+		t.Errorf("dbsc_registered_at = %v, want the winner's %v", sess.DbscRegisteredAt, winner.Now)
+	}
+	requireChallengeUsed(t, ctx, s, challenge, winner.Now)
+	requireChallengeStored(t, ctx, s, winner.NextChallenge, sessionID, "refresh", winner.Now, testRefreshChallengeTTL)
+	requireChallengeAbsent(t, ctx, s, loser.NextChallenge)
+}
+
+// TestRegisterDBSCKey_ChallengeUsedWhileWaiting covers a registration that found its
+// challenge usable, then waited on the session lock while another transaction used
+// it: the registration is refused and stores nothing.
+func TestRegisterDBSCKey_ChallengeUsedWhileWaiting(t *testing.T) {
+	t.Parallel()
+	s := testutil.NewTestDB(t)
+	ctx := context.Background()
+	user := s.MustCreateUser(t, ctx, "dbsc-register-wait@example.com", "DBSCRegisterWait", "", 0)
+	now := testNow()
+	sessionID, _ := createSessionWithToken(t, ctx, s, user.ID, now.Add(-time.Hour))
+	challenge := mustOffer(t, ctx, s, sessionID, now)
+
+	lock := lockSession(t, ctx, s, sessionID)
+	p := registerParams(challenge, testP256JWK(t), now.Add(time.Second))
+	call, finished := startLocked(ctx, lock, func(ctx context.Context) (*store.DBSCRegistration, error) {
+		return s.RegisterDBSCKey(ctx, p)
+	})
+	s.WaitForLockWait(t, ctx, "LockBrowserSession", finished)
+	if _, err := lock.ExecContext(ctx, `UPDATE dbsc_challenges SET used_at = $2 WHERE challenge_hash = $1`,
+		hashChallenge(challenge), now); err != nil {
+		t.Fatalf("use challenge: %v", err)
+	}
+	if err := lock.Commit(); err != nil {
+		t.Fatalf("commit: %v", err)
+	}
+
+	if res := awaitLocked(t, call); res.Refused != store.DBSCChallengeInvalid {
+		t.Errorf("refused = %v, want DBSCChallengeInvalid", res.Refused)
+	}
+	sess := loadSession(t, ctx, s, sessionID)
+	if sess.DbscPublicKey.Valid || sess.DbscRegisteredAt.Valid || sess.EndedAt.Valid {
+		t.Errorf("session = %+v, want not registered and not ended", sess)
+	}
+	requireChallengeUsed(t, ctx, s, challenge, now) // as the test transaction left it
+	requireChallengeAbsent(t, ctx, s, p.NextChallenge)
+}
+
+func TestLoadDBSCKey(t *testing.T) {
+	t.Parallel()
+	s := testutil.NewTestDB(t)
+	ctx := context.Background()
+	user := s.MustCreateUser(t, ctx, "dbsc-load@example.com", "DBSCLoad", "", 0)
+	now := testNow()
+	created := now.Add(-time.Hour)
+	registered := now.Add(-time.Minute)
+
+	load := func(t *testing.T, sessionID uuid.UUID) *store.DBSCSessionKey {
+		t.Helper()
+		key, err := s.LoadDBSCKey(ctx, sessionID, now)
+		if err != nil {
+			t.Fatalf("LoadDBSCKey: %v", err)
+		}
+		if key == nil {
+			t.Fatal("LoadDBSCKey = nil, want the session's key state")
+		}
+		if key.SessionID != sessionID {
+			t.Errorf("SessionID = %v, want %v", key.SessionID, sessionID)
+		}
+		return key
+	}
+	requireUnregistered := func(t *testing.T, key *store.DBSCSessionKey) {
+		t.Helper()
+		if key.Registered || key.PublicKeyJWK != nil || key.Alg != "" || !key.RegisteredAt.IsZero() {
+			t.Errorf("key = %+v, want not registered, with no key, alg or registration time", key)
+		}
+	}
+	requireRegistered := func(t *testing.T, key *store.DBSCSessionKey, jwk []byte) {
+		t.Helper()
+		if !key.Registered || key.Alg != "ES256" || !key.RegisteredAt.Equal(registered) {
+			t.Errorf("key Registered, Alg, RegisteredAt = %v, %v, %v; want true, ES256, %v", key.Registered, key.Alg, key.RegisteredAt, registered)
+		}
+		requireJSONEqual(t, "PublicKeyJWK", key.PublicKeyJWK, jwk)
+	}
+
+	t.Run("unknown session", func(t *testing.T) {
+		key, err := s.LoadDBSCKey(ctx, uuid.New(), now)
+		if key != nil || err != nil {
+			t.Errorf("LoadDBSCKey = %+v, %v; want nil, nil", key, err)
+		}
+	})
+
+	t.Run("unregistered", func(t *testing.T) {
+		sessionID, _ := createSessionWithToken(t, ctx, s, user.ID, created)
+		key := load(t, sessionID)
+		if !key.Live || !key.CreatedAt.Equal(created) {
+			t.Errorf("key Live, CreatedAt = %v, %v; want true, %v", key.Live, key.CreatedAt, created)
+		}
+		requireUnregistered(t, key)
+	})
+
+	t.Run("registered", func(t *testing.T) {
+		sessionID, _ := createSessionWithToken(t, ctx, s, user.ID, created)
+		jwk, _ := registerSession(t, ctx, s, sessionID, registered)
+		key := load(t, sessionID)
+		if !key.Live || !key.CreatedAt.Equal(created) {
+			t.Errorf("key Live, CreatedAt = %v, %v; want true, %v", key.Live, key.CreatedAt, created)
+		}
+		requireRegistered(t, key, jwk)
+	})
+
+	t.Run("registered and ended", func(t *testing.T) {
+		sessionID, _ := createSessionWithToken(t, ctx, s, user.ID, created)
+		jwk, _ := registerSession(t, ctx, s, sessionID, registered)
+		markSessionEnded(t, ctx, s, sessionID, now.Add(-time.Second))
+		key := load(t, sessionID)
+		if key.Live {
+			t.Error("Live = true, want false for an ended session")
+		}
+		requireRegistered(t, key, jwk)
+	})
+
+	t.Run("idle expiry at now", func(t *testing.T) {
+		sessionID, _ := createSessionWithToken(t, ctx, s, user.ID, now.Add(-testIdleTTL))
+		key := load(t, sessionID)
+		if key.Live {
+			t.Error("Live = true, want false for an idle-expired session")
+		}
+		requireUnregistered(t, key)
+	})
+}
+
+// issue runs IssueDBSCRefreshChallenge with the test lifetime and fails the test on
+// an error or a result other than want.
+func issue(t *testing.T, ctx context.Context, db *testutil.TestDB, sessionID uuid.UUID, challenge string, now time.Time, want store.DBSCRefusal) {
+	t.Helper()
+	got, err := db.IssueDBSCRefreshChallenge(ctx, sessionID, challenge, now, testRefreshChallengeTTL)
+	if err != nil {
+		t.Fatalf("IssueDBSCRefreshChallenge: %v", err)
+	}
+	if got != want {
+		t.Fatalf("IssueDBSCRefreshChallenge = %v, want %v", got, want)
+	}
+}
+
+func TestIssueDBSCRefreshChallenge_Stores(t *testing.T) {
+	t.Parallel()
+	s := testutil.NewTestDB(t)
+	ctx := context.Background()
+	user := s.MustCreateUser(t, ctx, "dbsc-issue@example.com", "DBSCIssue", "", 0)
+	t0 := testNow()
+	sessionID, _ := createSessionWithToken(t, ctx, s, user.ID, t0.Add(-time.Hour))
+	registerSession(t, ctx, s, sessionID, t0)
+	before := loadSession(t, ctx, s, sessionID)
+
+	challenge := newChallenge()
+	issue(t, ctx, s, sessionID, challenge, t0.Add(time.Minute), store.DBSCAccepted)
+	requireChallengeStored(t, ctx, s, challenge, sessionID, "refresh", t0.Add(time.Minute), testRefreshChallengeTTL)
+	if after := loadSession(t, ctx, s, sessionID); !reflect.DeepEqual(after, before) {
+		t.Errorf("session = %+v, want %+v (issuing a challenge changes no session)", after, before)
+	}
+}
+
+// TestIssueDBSCRefreshChallenge_Refused covers sessions that get no refresh
+// challenge: ended, idle-expired, unknown and unregistered ones.
+func TestIssueDBSCRefreshChallenge_Refused(t *testing.T) {
+	t.Parallel()
+	s := testutil.NewTestDB(t)
+	ctx := context.Background()
+	user := s.MustCreateUser(t, ctx, "dbsc-issue-refused@example.com", "DBSCIssueRefused", "", 0)
+	now := testNow()
+
+	cases := []struct {
+		name    string
+		session func(t *testing.T) uuid.UUID
+		want    store.DBSCRefusal
+	}{
+		{"ended", func(t *testing.T) uuid.UUID {
+			id, _ := createSessionWithToken(t, ctx, s, user.ID, now.Add(-time.Hour))
+			registerSession(t, ctx, s, id, now.Add(-time.Minute))
+			markSessionEnded(t, ctx, s, id, now.Add(-time.Second))
+			return id
+		}, store.DBSCSessionEnded},
+		{"idle expiry at now", func(t *testing.T) uuid.UUID {
+			id, _ := createSessionWithToken(t, ctx, s, user.ID, now.Add(-testIdleTTL))
+			registerSession(t, ctx, s, id, now.Add(-time.Minute))
+			return id
+		}, store.DBSCSessionEnded},
+		{"unregistered", func(t *testing.T) uuid.UUID {
+			id, _ := createSessionWithToken(t, ctx, s, user.ID, now.Add(-time.Hour))
+			return id
+		}, store.DBSCSessionNotRegistered},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			sessionID := c.session(t)
+			before := snapshotSession(t, ctx, s, sessionID)
+			challenge := newChallenge()
+			issue(t, ctx, s, sessionID, challenge, now, c.want)
+			requireSessionUnchanged(t, ctx, s, sessionID, before)
+			requireChallengeAbsent(t, ctx, s, challenge)
+		})
+	}
+
+	t.Run("unknown session", func(t *testing.T) {
+		challenge := newChallenge()
+		issue(t, ctx, s, uuid.New(), challenge, now, store.DBSCSessionEnded)
+		requireChallengeAbsent(t, ctx, s, challenge)
+	})
+}
+
+// TestIssueDBSCRefreshChallenge_KeepsFiveUnused covers the cap on unused refresh
+// challenges: after six more issues only the five newest unused ones remain, and a
+// used challenge is kept.
+func TestIssueDBSCRefreshChallenge_KeepsFiveUnused(t *testing.T) {
+	t.Parallel()
+	s := testutil.NewTestDB(t)
+	ctx := context.Background()
+	user := s.MustCreateUser(t, ctx, "dbsc-issue-cap@example.com", "DBSCIssueCap", "", 0)
+	t0 := testNow()
+	sessionID, _ := createSessionWithToken(t, ctx, s, user.ID, t0.Add(-time.Hour))
+	_, advance := registerSession(t, ctx, s, sessionID, t0)
+	renewal := renewParams(sessionID, advance, t0, t0.Add(time.Second))
+	mustRenew(t, ctx, s, renewal, store.DBSCAccepted)
+
+	issued := make([]string, 6)
+	for i := range issued {
+		issued[i] = newChallenge()
+		issue(t, ctx, s, sessionID, issued[i], t0.Add(time.Duration(i+2)*time.Second), store.DBSCAccepted)
+	}
+
+	if all, unused := sessionChallengeCount(t, ctx, s, sessionID, "refresh"); all != 6 || unused != 5 {
+		t.Errorf("refresh challenges, unused = %d, %d; want 6, 5", all, unused)
+	}
+	requireChallengeUsed(t, ctx, s, advance, renewal.Now)
+	requireChallengeAbsent(t, ctx, s, renewal.NextChallenge)
+	requireChallengeAbsent(t, ctx, s, issued[0])
+	for i, c := range issued[1:] {
+		requireChallengeStored(t, ctx, s, c, sessionID, "refresh", t0.Add(time.Duration(i+3)*time.Second), testRefreshChallengeTTL)
+	}
+}
+
+// renewParams builds a renewal of the session with challenge at now, for a key
+// registered at keyRegisteredAt, with a fresh next challenge.
+func renewParams(sessionID uuid.UUID, challenge string, keyRegisteredAt, now time.Time) store.RenewDBSCParams {
+	return store.RenewDBSCParams{
+		SessionID:       sessionID,
+		Challenge:       challenge,
+		KeyRegisteredAt: keyRegisteredAt,
+		Now:             now,
+		IdleTTL:         testIdleTTL,
+		NextChallenge:   newChallenge(),
+		NextTTL:         testRefreshChallengeTTL,
+	}
+}
+
+// mustRenew runs RenewDBSCSession and fails the test on an error or a result other than want.
+func mustRenew(t *testing.T, ctx context.Context, db *testutil.TestDB, p store.RenewDBSCParams, want store.DBSCRefusal) *store.DBSCRenewal {
+	t.Helper()
+	res, err := db.RenewDBSCSession(ctx, p)
+	if err != nil {
+		t.Fatalf("RenewDBSCSession: %v", err)
+	}
+	if res.Refused != want {
+		t.Fatalf("RenewDBSCSession refused = %v, want %v", res.Refused, want)
+	}
+	return res
+}
+
+// TestRenewDBSCSession_FirstRenewalConfirms covers the first renewal of a registered
+// session, which confirms it and retires its unused refresh tokens, and a second
+// renewal, which only renews.
+func TestRenewDBSCSession_FirstRenewalConfirms(t *testing.T) {
+	t.Parallel()
+	s := testutil.NewTestDB(t)
+	ctx := context.Background()
+	user := s.MustCreateUser(t, ctx, "dbsc-renew@example.com", "DBSCRenew", "", 0)
+	now := testNow()
+	created := now.Add(-2 * time.Hour)
+	rotated := created.Add(time.Minute)
+	sessionID, oldJTI, replacementJTI := rotateOnce(t, ctx, s, user.ID, created, rotated)
+	_, otherJTI := createSessionWithToken(t, ctx, s, user.ID, created)
+	registered := now.Add(-10 * time.Minute)
+	_, advance := registerSession(t, ctx, s, sessionID, registered)
+
+	p := renewParams(sessionID, advance, registered, now)
+	res := mustRenew(t, ctx, s, p, store.DBSCAccepted)
+	if !res.ConfirmedNow || res.User.ID != user.ID {
+		t.Errorf("result = %+v, want ConfirmedNow for user %v", res, user.ID)
+	}
+	sess := loadSession(t, ctx, s, sessionID)
+	if !sess.DbscConfirmedAt.Valid || !sess.DbscConfirmedAt.Time.Equal(now) || sess.EndedAt.Valid {
+		t.Errorf("dbsc_confirmed_at, ended_at = %v, %v; want %v, unset", sess.DbscConfirmedAt, sess.EndedAt, now)
+	}
+	if !sess.LastRenewedAt.Equal(now) || !sess.IdleExpiresAt.Equal(now.Add(testIdleTTL)) {
+		t.Errorf("last_renewed_at, idle_expires_at = %v, %v; want %v, %v", sess.LastRenewedAt, sess.IdleExpiresAt, now, now.Add(testIdleTTL))
+	}
+	requireChallengeUsed(t, ctx, s, advance, now)
+	requireChallengeStored(t, ctx, s, p.NextChallenge, sessionID, "refresh", now, testRefreshChallengeTTL)
+	if rt := loadToken(t, ctx, s, replacementJTI); !rt.UsedAt.Valid || !rt.UsedAt.Time.Equal(now) || rt.ReplacedByJti.UUID != replacementJTI {
+		t.Errorf("unused token after confirmation = %+v, want used at %v naming itself", rt, now)
+	}
+	requireFirstLinkUnchanged(t, ctx, s, oldJTI, rotated, replacementJTI)
+	requireTokenUnused(t, ctx, s, otherJTI)
+
+	second := renewParams(sessionID, p.NextChallenge, registered, now.Add(time.Minute))
+	if res := mustRenew(t, ctx, s, second, store.DBSCAccepted); res.ConfirmedNow {
+		t.Error("second renewal ConfirmedNow = true, want false")
+	}
+	sess = loadSession(t, ctx, s, sessionID)
+	if !sess.DbscConfirmedAt.Time.Equal(now) || !sess.LastRenewedAt.Equal(second.Now) || !sess.IdleExpiresAt.Equal(second.Now.Add(testIdleTTL)) {
+		t.Errorf("dbsc_confirmed_at, last_renewed_at, idle_expires_at = %v, %v, %v; want %v, %v, %v",
+			sess.DbscConfirmedAt, sess.LastRenewedAt, sess.IdleExpiresAt, now, second.Now, second.Now.Add(testIdleTTL))
+	}
+	requireChallengeUsed(t, ctx, s, p.NextChallenge, second.Now)
+	requireChallengeStored(t, ctx, s, second.NextChallenge, sessionID, "refresh", second.Now, testRefreshChallengeTTL)
+	requireTokenUnused(t, ctx, s, otherJTI)
+}
+
+// TestRenewDBSCSession_ChallengeRefused covers refresh challenges a renewal cannot
+// use: one already used, another session's, one at its expiry, a registration
+// challenge and an unknown one. Each changes nothing, for either session.
+func TestRenewDBSCSession_ChallengeRefused(t *testing.T) {
+	t.Parallel()
+	s := testutil.NewTestDB(t)
+	ctx := context.Background()
+	user := s.MustCreateUser(t, ctx, "dbsc-renew-challenge@example.com", "DBSCRenewChallenge", "", 0)
+	t0 := testNow()
+
+	// registered creates a session registered at t0 and returns it with its advance challenge.
+	registered := func(t *testing.T) (uuid.UUID, string) {
+		t.Helper()
+		sessionID, _ := createSessionWithToken(t, ctx, s, user.ID, t0.Add(-time.Hour))
+		_, advance := registerSession(t, ctx, s, sessionID, t0)
+		return sessionID, advance
+	}
+	requireRefused := func(t *testing.T, p store.RenewDBSCParams) {
+		t.Helper()
+		before := snapshotSession(t, ctx, s, p.SessionID)
+		mustRenew(t, ctx, s, p, store.DBSCChallengeInvalid)
+		requireSessionUnchanged(t, ctx, s, p.SessionID, before)
+		requireChallengeAbsent(t, ctx, s, p.NextChallenge)
+	}
+
+	t.Run("used", func(t *testing.T) {
+		sessionID, advance := registered(t)
+		mustRenew(t, ctx, s, renewParams(sessionID, advance, t0, t0.Add(time.Second)), store.DBSCAccepted)
+		requireRefused(t, renewParams(sessionID, advance, t0, t0.Add(2*time.Second)))
+	})
+
+	t.Run("another session's", func(t *testing.T) {
+		sessionID, _ := registered(t)
+		otherID, otherChallenge := registered(t)
+		otherBefore := snapshotSession(t, ctx, s, otherID)
+		requireRefused(t, renewParams(sessionID, otherChallenge, t0, t0.Add(time.Second)))
+		requireSessionUnchanged(t, ctx, s, otherID, otherBefore)
+	})
+
+	t.Run("at expiry", func(t *testing.T) {
+		sessionID, advance := registered(t)
+		requireRefused(t, renewParams(sessionID, advance, t0, t0.Add(testRefreshChallengeTTL)))
+	})
+
+	t.Run("registration challenge", func(t *testing.T) {
+		sessionID, _ := registered(t)
+		challenge := insertChallenge(t, ctx, s, sessionID, "registration", t0, testRegistrationTTL)
+		requireRefused(t, renewParams(sessionID, challenge, t0, t0.Add(time.Second)))
+	})
+
+	t.Run("unknown", func(t *testing.T) {
+		sessionID, _ := registered(t)
+		requireRefused(t, renewParams(sessionID, newChallenge(), t0, t0.Add(time.Second)))
+	})
+}
+
+// TestRenewDBSCSession_KeyChanged covers a renewal for a key the session no longer
+// has: the session re-registered after the caller loaded its key.
+func TestRenewDBSCSession_KeyChanged(t *testing.T) {
+	t.Parallel()
+	s := testutil.NewTestDB(t)
+	ctx := context.Background()
+	user := s.MustCreateUser(t, ctx, "dbsc-renew-key@example.com", "DBSCRenewKey", "", 0)
+	t0 := testNow()
+	sessionID, _ := createSessionWithToken(t, ctx, s, user.ID, t0.Add(-time.Hour))
+	registerSession(t, ctx, s, sessionID, t0)
+	lapsed := t0.Add(testRegistrationLapse)
+	_, advance := registerSession(t, ctx, s, sessionID, lapsed)
+	before := snapshotSession(t, ctx, s, sessionID)
+
+	p := renewParams(sessionID, advance, t0, lapsed.Add(time.Second))
+	mustRenew(t, ctx, s, p, store.DBSCKeyChanged)
+	requireSessionUnchanged(t, ctx, s, sessionID, before)
+	requireChallengeAbsent(t, ctx, s, p.NextChallenge)
+}
+
+// TestRenewDBSCSession_UserState covers a renewal for a disabled user, or for a
+// session at a token_version the user no longer has: the call ends the session with
+// end_reason 'user_state', retires its refresh tokens, and neither confirms the
+// session nor uses the challenge.
+func TestRenewDBSCSession_UserState(t *testing.T) {
+	t.Parallel()
+	s := testutil.NewTestDB(t)
+	ctx := context.Background()
+	now := testNow()
+
+	cases := []struct {
+		name   string
+		change func(t *testing.T, userID uuid.UUID)
+	}{
+		{"user disabled", func(t *testing.T, userID uuid.UUID) { setUserDisabled(t, ctx, s, userID, now.Add(-time.Second)) }},
+		{"token_version changed", func(t *testing.T, userID uuid.UUID) {
+			if _, err := s.IncrementTokenVersion(ctx, userID); err != nil {
+				t.Fatalf("IncrementTokenVersion: %v", err)
+			}
+		}},
+	}
+	for i, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			user := s.MustCreateUser(t, ctx, fmt.Sprintf("dbsc-renew-user-%d@example.com", i), fmt.Sprintf("DBSCRenewUser%d", i), "", 0)
+			sessionID, _ := createSessionWithToken(t, ctx, s, user.ID, now.Add(-time.Hour))
+			registered := now.Add(-time.Minute)
+			_, advance := registerSession(t, ctx, s, sessionID, registered)
+			c.change(t, user.ID)
+
+			p := renewParams(sessionID, advance, registered, now)
+			if res := mustRenew(t, ctx, s, p, store.DBSCSessionEnded); res.ConfirmedNow || res.User.ID != user.ID {
+				t.Errorf("result = %+v, want not confirmed, for user %v", res, user.ID)
+			}
+			requireEndedForUserState(t, ctx, s, sessionID, now)
+			if stored := loadChallenge(t, ctx, s, advance); stored.UsedAt.Valid {
+				t.Errorf("refresh challenge used_at = %v, want unused", stored.UsedAt)
+			}
+			if sess := loadSession(t, ctx, s, sessionID); !sess.LastRenewedAt.Equal(now.Add(-time.Hour)) {
+				t.Errorf("last_renewed_at = %v, want %v", sess.LastRenewedAt, now.Add(-time.Hour))
+			}
+			requireChallengeAbsent(t, ctx, s, p.NextChallenge)
+		})
+	}
+}
+
+// TestRenewDBSCSession_SessionRefused covers renewals of sessions that cannot renew:
+// ended, idle-expired, unknown and unregistered ones. Each changes nothing.
+func TestRenewDBSCSession_SessionRefused(t *testing.T) {
+	t.Parallel()
+	s := testutil.NewTestDB(t)
+	ctx := context.Background()
+	user := s.MustCreateUser(t, ctx, "dbsc-renew-session@example.com", "DBSCRenewSession", "", 0)
+	now := testNow()
+	registered := now.Add(-time.Minute)
+
+	cases := []struct {
+		name    string
+		session func(t *testing.T) (uuid.UUID, string)
+		want    store.DBSCRefusal
+	}{
+		{"ended", func(t *testing.T) (uuid.UUID, string) {
+			id, _ := createSessionWithToken(t, ctx, s, user.ID, now.Add(-time.Hour))
+			_, advance := registerSession(t, ctx, s, id, registered)
+			markSessionEnded(t, ctx, s, id, now.Add(-time.Second))
+			return id, advance
+		}, store.DBSCSessionEnded},
+		{"idle expiry at now", func(t *testing.T) (uuid.UUID, string) {
+			id, _ := createSessionWithToken(t, ctx, s, user.ID, now.Add(-testIdleTTL))
+			_, advance := registerSession(t, ctx, s, id, registered)
+			return id, advance
+		}, store.DBSCSessionEnded},
+		{"unregistered", func(t *testing.T) (uuid.UUID, string) {
+			id, _ := createSessionWithToken(t, ctx, s, user.ID, now.Add(-time.Hour))
+			return id, insertChallenge(t, ctx, s, id, "refresh", registered, testRefreshChallengeTTL)
+		}, store.DBSCSessionNotRegistered},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			sessionID, challenge := c.session(t)
+			before := snapshotSession(t, ctx, s, sessionID)
+			p := renewParams(sessionID, challenge, registered, now)
+			if res := mustRenew(t, ctx, s, p, c.want); res.ConfirmedNow {
+				t.Error("ConfirmedNow = true, want false")
+			}
+			requireSessionUnchanged(t, ctx, s, sessionID, before)
+			requireChallengeAbsent(t, ctx, s, p.NextChallenge)
+		})
+	}
+
+	t.Run("unknown session", func(t *testing.T) {
+		p := renewParams(uuid.New(), newChallenge(), registered, now)
+		mustRenew(t, ctx, s, p, store.DBSCSessionEnded)
+		requireChallengeAbsent(t, ctx, s, p.NextChallenge)
+	})
+}
+
+// TestRenewDBSCSession_KeepsFiveUnused covers the cap on unused refresh challenges
+// after a renewal stores its next challenge: the five newest unused ones remain, and
+// the challenge the renewal used is kept.
+func TestRenewDBSCSession_KeepsFiveUnused(t *testing.T) {
+	t.Parallel()
+	s := testutil.NewTestDB(t)
+	ctx := context.Background()
+	user := s.MustCreateUser(t, ctx, "dbsc-renew-cap@example.com", "DBSCRenewCap", "", 0)
+	t0 := testNow()
+	sessionID, _ := createSessionWithToken(t, ctx, s, user.ID, t0.Add(-time.Hour))
+	_, advance := registerSession(t, ctx, s, sessionID, t0)
+	// Inserted directly: IssueDBSCRefreshChallenge would trim them as it went.
+	inserted := make([]string, 6)
+	for i := range inserted {
+		inserted[i] = insertChallenge(t, ctx, s, sessionID, "refresh", t0.Add(time.Duration(i+1)*time.Second), testRefreshChallengeTTL)
+	}
+
+	p := renewParams(sessionID, advance, t0, t0.Add(time.Minute))
+	mustRenew(t, ctx, s, p, store.DBSCAccepted)
+
+	if all, unused := sessionChallengeCount(t, ctx, s, sessionID, "refresh"); all != 6 || unused != 5 {
+		t.Errorf("refresh challenges, unused = %d, %d; want 6, 5", all, unused)
+	}
+	requireChallengeUsed(t, ctx, s, advance, p.Now)
+	requireChallengeStored(t, ctx, s, p.NextChallenge, sessionID, "refresh", p.Now, testRefreshChallengeTTL)
+	requireChallengeAbsent(t, ctx, s, inserted[0])
+	requireChallengeAbsent(t, ctx, s, inserted[1])
+	for i, c := range inserted[2:] {
+		requireChallengeStored(t, ctx, s, c, sessionID, "refresh", t0.Add(time.Duration(i+3)*time.Second), testRefreshChallengeTTL)
+	}
+}
+
+// TestRenewDBSCSession_WaitsForSessionLock covers a renewal that waits on the session
+// lock while a sign-in ends the session: the renewal decides on the ended session,
+// and neither confirms it nor uses the challenge.
+func TestRenewDBSCSession_WaitsForSessionLock(t *testing.T) {
+	t.Parallel()
+	s := testutil.NewTestDB(t)
+	ctx := context.Background()
+	user := s.MustCreateUser(t, ctx, "dbsc-renew-lock@example.com", "DBSCRenewLock", "", 0)
+	now := testNow()
+	sessionID, jti := createSessionWithToken(t, ctx, s, user.ID, now.Add(-time.Hour))
+	registered := now.Add(-time.Minute)
+	_, advance := registerSession(t, ctx, s, sessionID, registered)
+
+	lock := lockSession(t, ctx, s, sessionID)
+	p := renewParams(sessionID, advance, registered, now)
+	call, finished := startLocked(ctx, lock, func(ctx context.Context) (*store.DBSCRenewal, error) {
+		return s.RenewDBSCSession(ctx, p)
+	})
+	s.WaitForLockWait(t, ctx, "LockBrowserSession", finished)
+	if _, err := lock.ExecContext(ctx, `UPDATE browser_sessions SET ended_at = $2, end_reason = 'sign_in' WHERE id = $1`,
+		sessionID, now); err != nil {
+		t.Fatalf("end session: %v", err)
+	}
+	if err := lock.Commit(); err != nil {
+		t.Fatalf("commit: %v", err)
+	}
+
+	res := awaitLocked(t, call)
+	if res.Refused != store.DBSCSessionEnded || res.ConfirmedNow {
+		t.Errorf("result = %+v, want DBSCSessionEnded, not confirmed", res)
+	}
+	sess := loadSession(t, ctx, s, sessionID)
+	if sess.DbscConfirmedAt.Valid || sess.EndReason.String != "sign_in" || !sess.LastRenewedAt.Equal(now.Add(-time.Hour)) {
+		t.Errorf("session = %+v, want unconfirmed, ended by sign_in, not renewed", sess)
+	}
+	if stored := loadChallenge(t, ctx, s, advance); stored.UsedAt.Valid {
+		t.Errorf("refresh challenge used_at = %v, want unused", stored.UsedAt)
+	}
+	requireChallengeAbsent(t, ctx, s, p.NextChallenge)
+	requireTokenUnused(t, ctx, s, jti)
+}
+
+// TestRenewDBSCSession_ConcurrentSameChallenge covers two renewals with one
+// challenge, both waiting on the session lock: exactly one renews and confirms, the
+// other finds the challenge used.
+func TestRenewDBSCSession_ConcurrentSameChallenge(t *testing.T) {
+	t.Parallel()
+	s := testutil.NewTestDB(t)
+	ctx := context.Background()
+	user := s.MustCreateUser(t, ctx, "dbsc-renew-race@example.com", "DBSCRenewRace", "", 0)
+	now := testNow()
+	sessionID, _ := createSessionWithToken(t, ctx, s, user.ID, now.Add(-time.Hour))
+	registered := now.Add(-time.Minute)
+	_, advance := registerSession(t, ctx, s, sessionID, registered)
+
+	lock := lockSession(t, ctx, s, sessionID)
+	pA := renewParams(sessionID, advance, registered, now)
+	pB := renewParams(sessionID, advance, registered, now.Add(time.Millisecond))
+	renew := func(p store.RenewDBSCParams) func(context.Context) (*store.DBSCRenewal, error) {
+		return func(ctx context.Context) (*store.DBSCRenewal, error) { return s.RenewDBSCSession(ctx, p) }
+	}
+	callA, finishedA := startLocked(ctx, lock, renew(pA))
+	s.WaitForLockWaiters(t, ctx, "LockBrowserSession", 1, finishedA)
+	callB, finishedB := startLocked(ctx, lock, renew(pB))
+	s.WaitForLockWaiters(t, ctx, "LockBrowserSession", 2, finishedA, finishedB)
+	if err := lock.Commit(); err != nil {
+		t.Fatalf("commit: %v", err)
+	}
+
+	a, b := awaitLocked(t, callA), awaitLocked(t, callB)
+	winner, loser, won, lost := pA, pB, a, b
+	if b.Refused == store.DBSCAccepted {
+		winner, loser, won, lost = pB, pA, b, a
+	}
+	if won.Refused != store.DBSCAccepted || !won.ConfirmedNow || lost.Refused != store.DBSCChallengeInvalid || lost.ConfirmedNow {
+		t.Fatalf("results = %+v, %+v; want one confirming DBSCAccepted and one DBSCChallengeInvalid", a, b)
+	}
+	sess := loadSession(t, ctx, s, sessionID)
+	if !sess.DbscConfirmedAt.Time.Equal(winner.Now) || !sess.LastRenewedAt.Equal(winner.Now) {
+		t.Errorf("dbsc_confirmed_at, last_renewed_at = %v, %v; want the winner's %v", sess.DbscConfirmedAt, sess.LastRenewedAt, winner.Now)
+	}
+	requireChallengeUsed(t, ctx, s, advance, winner.Now)
+	requireChallengeStored(t, ctx, s, winner.NextChallenge, sessionID, "refresh", winner.Now, testRefreshChallengeTTL)
+	requireChallengeAbsent(t, ctx, s, loser.NextChallenge)
+}
+
+// TestEndBrowserSession covers ending a session: it records the time and reason and
+// retires the session's unused refresh tokens only. Ending it again changes nothing,
+// and ending an unknown session is not an error.
+func TestEndBrowserSession(t *testing.T) {
+	t.Parallel()
+	s := testutil.NewTestDB(t)
+	ctx := context.Background()
+	user := s.MustCreateUser(t, ctx, "session-end@example.com", "SessionEnd", "", 0)
+	now := testNow()
+	created := now.Add(-time.Hour)
+	rotated := created.Add(time.Minute)
+	sessionID, oldJTI, replacementJTI := rotateOnce(t, ctx, s, user.ID, created, rotated)
+	_, otherJTI := createSessionWithToken(t, ctx, s, user.ID, created)
+
+	if err := s.EndBrowserSession(ctx, sessionID, "logout", now); err != nil {
+		t.Fatalf("EndBrowserSession: %v", err)
+	}
+	sess := loadSession(t, ctx, s, sessionID)
+	if !sess.EndedAt.Valid || !sess.EndedAt.Time.Equal(now) || sess.EndReason.String != "logout" {
+		t.Errorf("ended_at, end_reason = %v, %v; want %v, logout", sess.EndedAt, sess.EndReason, now)
+	}
+	if rt := loadToken(t, ctx, s, replacementJTI); !rt.UsedAt.Valid || !rt.UsedAt.Time.Equal(now) || rt.ReplacedByJti.UUID != replacementJTI {
+		t.Errorf("unused token after the end = %+v, want used at %v naming itself", rt, now)
+	}
+	requireFirstLinkUnchanged(t, ctx, s, oldJTI, rotated, replacementJTI)
+	requireTokenUnused(t, ctx, s, otherJTI)
+
+	before := snapshotSession(t, ctx, s, sessionID)
+	if err := s.EndBrowserSession(ctx, sessionID, "sign_in", now.Add(time.Minute)); err != nil {
+		t.Fatalf("second EndBrowserSession: %v", err)
+	}
+	requireSessionUnchanged(t, ctx, s, sessionID, before)
+
+	if err := s.EndBrowserSession(ctx, uuid.New(), "logout", now); err != nil {
+		t.Errorf("EndBrowserSession of an unknown session: %v", err)
+	}
+}
+
+// TestEndBrowserSession_Fails covers an end the database refuses: the call reports
+// the error and retires no token.
+func TestEndBrowserSession_Fails(t *testing.T) {
+	t.Parallel()
+	s := testutil.NewTestDB(t)
+	ctx := context.Background()
+	user := s.MustCreateUser(t, ctx, "session-end-fail@example.com", "SessionEndFail", "", 0)
+	now := testNow()
+	sessionID, jti := createSessionWithToken(t, ctx, s, user.ID, now.Add(-time.Hour))
+	if _, err := s.DB().ExecContext(ctx, `ALTER TABLE browser_sessions ADD CONSTRAINT test_refuse_end CHECK (ended_at IS NULL) NOT VALID`); err != nil {
+		t.Fatalf("add refusing constraint: %v", err)
+	}
+	before := snapshotSession(t, ctx, s, sessionID)
+
+	err := s.EndBrowserSession(ctx, sessionID, "logout", now)
+	requirePgConstraint(t, err, "23514", "test_refuse_end", "EndBrowserSession with a refused end")
+	requireSessionUnchanged(t, ctx, s, sessionID, before)
+	requireTokenUnused(t, ctx, s, jti)
+}
+
+// TestBrowserSession_DBSCAppRoleGrants runs every DBSC operation as the application
+// role (cvert_ops_app), so a missing GRANT on dbsc_challenges or browser_sessions
+// fails here rather than in production.
+func TestBrowserSession_DBSCAppRoleGrants(t *testing.T) {
+	t.Parallel()
+	s := testutil.NewTestDB(t)
+	ctx := context.Background()
+	user := s.MustCreateUser(t, ctx, "dbsc-grants@example.com", "DBSCGrants", "", 0)
+	app := s.AppStore
+	now := testNow()
+	sessionID := uuid.New()
+	if err := app.CreateBrowserSession(ctx, store.NewBrowserSession{
+		SessionID: sessionID, UserID: user.ID, TokenVersion: 1, Now: now.Add(-time.Hour), IdleTTL: testIdleTTL,
+		RefreshJTI: uuid.New(), RefreshExpiresAt: now.Add(testRefreshTTL),
+	}); err != nil {
+		t.Fatalf("CreateBrowserSession as the app role: %v", err)
+	}
+
+	challenge := newChallenge()
+	offered, err := app.OfferDBSCRegistration(ctx, sessionID, challenge, now, testRegistrationTTL, testOfferInterval, testRegistrationLapse)
+	if err != nil || !offered {
+		t.Fatalf("OfferDBSCRegistration as the app role = %v, %v; want true", offered, err)
+	}
+	p := registerParams(challenge, testP256JWK(t), now)
+	reg, err := app.RegisterDBSCKey(ctx, p)
+	if err != nil || reg.Refused != store.DBSCAccepted {
+		t.Fatalf("RegisterDBSCKey as the app role = %+v, %v; want DBSCAccepted", reg, err)
+	}
+	key, err := app.LoadDBSCKey(ctx, sessionID, now)
+	if err != nil || key == nil || !key.Registered {
+		t.Fatalf("LoadDBSCKey as the app role = %+v, %v; want a registered key", key, err)
+	}
+	if got, err := app.IssueDBSCRefreshChallenge(ctx, sessionID, newChallenge(), now, testRefreshChallengeTTL); err != nil || got != store.DBSCAccepted {
+		t.Fatalf("IssueDBSCRefreshChallenge as the app role = %v, %v; want DBSCAccepted", got, err)
+	}
+	renewal, err := app.RenewDBSCSession(ctx, renewParams(sessionID, p.NextChallenge, key.RegisteredAt, now.Add(time.Second)))
+	if err != nil || renewal.Refused != store.DBSCAccepted || !renewal.ConfirmedNow {
+		t.Fatalf("RenewDBSCSession as the app role = %+v, %v; want a confirming DBSCAccepted", renewal, err)
+	}
+	if err := app.EndBrowserSession(ctx, sessionID, "logout", now.Add(2*time.Second)); err != nil {
+		t.Fatalf("EndBrowserSession as the app role: %v", err)
+	}
+	if sess := loadSession(t, ctx, s, sessionID); !sess.EndedAt.Valid {
+		t.Errorf("session = %+v, want ended", sess)
 	}
 }

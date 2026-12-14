@@ -109,10 +109,10 @@ notes and commit messages.
 |---|---|---|---|
 | 1 — 5xx problems without error text, logged once | ✅ Shipped | `64d751db` | red `api5xx-red`, green `api5xx-green`, break `api5xx-break` |
 | 2 — null bytes refused in path and query | ✅ Shipped | `681629a6` | red `apinul-red`, green `apinul-green`, break `apinul-break-query`, guide `apinul-guide` |
-| 3 — verification and PR | 🚧 In progress | — | on branch `claude/api-5xx-detail-null-byte` |
+| 3 — verification and PR | 🚧 In progress | — | PR #482 (https://github.com/scarson/CVErt-Ops/pull/482), open; whole package `api-whole-fix` |
 
 ### Deviations
-- _None yet._
+- Task 1.1 and Task 2.1: after Astra's PR review (turn 29), commit `d077f192` added `TestServerErrorProblem_ServiceUnavailableLogsEveryEntry` (a 503, two entries around a nil one) and a repeated-query-value row in `TestRejectNullBytes`. Each was shown red under the wrong implementation it targets. Detail in the implementation log.
 
 ### Discoveries
 - SCIM routes are under the API router, so a SCIM client that sends a null byte gets the RFC 9457 problem, not a SCIM error body, as it already does from `rejectMalformedQuery` (`server.go:308`). Flagged only.
@@ -168,7 +168,7 @@ notes and commit messages.
 
 ## Phase 1 — 5xx problems without error text, logged once
 
-**Execution Status:** ✅ SHIPPED at `64d751db` on 2026-12-14 (PR not yet open)
+**Execution Status:** ✅ SHIPPED at `64d751db` on 2026-12-14 (PR #482)
 
 BEFORE starting work:
 1. Invoke /superpowers:test-driven-development
@@ -223,7 +223,7 @@ Remove the `cfg.Transformers` line from `newHumaConfig`, leaving the function in
 
 ## Phase 2 — null bytes refused in path and query
 
-**Execution Status:** ✅ SHIPPED at `681629a6` on 2026-12-14 (PR not yet open)
+**Execution Status:** ✅ SHIPPED at `681629a6` on 2026-12-14 (PR #482)
 
 BEFORE starting work:
 1. Invoke /superpowers:test-driven-development

@@ -68,6 +68,7 @@ type watchlistEntry struct {
 
 // createWatchlistItemBody fields beyond item_type apply to one item type each:
 // ecosystem, package_name and namespace to package, cpe_normalized to cpe, cve_id to cve.
+// parseWatchlistItem refuses a field of another type.
 type createWatchlistItemBody struct {
 	ItemType      string  `json:"item_type" enum:"package,cpe,cve"`
 	Ecosystem     *string `json:"ecosystem,omitempty"`
@@ -165,11 +166,44 @@ func validWatchlistItemText(s string, maxLen int) bool {
 	return strings.TrimSpace(s) != "" && utf8.RuneCountInString(s) <= maxLen && !strings.ContainsRune(s, 0)
 }
 
+// foreignWatchlistItemField returns the name of the first field of req that applies to an
+// item type other than req.ItemType, or "" when there is none or req.ItemType is not an
+// item type. A field sent as null counts as absent.
+func foreignWatchlistItemField(req createWatchlistItemBody) string {
+	fields := []struct {
+		name     string
+		sent     bool
+		itemType string
+	}{
+		{"ecosystem", req.Ecosystem != nil, "package"},
+		{"package_name", req.PackageName != nil, "package"},
+		{"namespace", req.Namespace != nil, "package"},
+		{"cpe_normalized", req.CpeNormalized != nil, "cpe"},
+		{"cve_id", req.CveID != nil, "cve"},
+	}
+	switch req.ItemType {
+	case "package", "cpe", "cve":
+	default:
+		return ""
+	}
+	for _, f := range fields {
+		if f.sent && f.itemType != req.ItemType {
+			return f.name
+		}
+	}
+	return ""
+}
+
 // parseWatchlistItem validates a watchlist item from a request and returns its store
 // parameters, or the validation failure. loc is the item's location in the request body.
+// A field that applies to another item type is refused, so that it is not dropped silently.
 func parseWatchlistItem(req createWatchlistItemBody, loc string) (store.CreateWatchlistItemParams, *huma.ErrorDetail) {
 	invalid := func(message, field string) (store.CreateWatchlistItemParams, *huma.ErrorDetail) {
 		return store.CreateWatchlistItemParams{}, &huma.ErrorDetail{Message: message, Location: loc + field}
+	}
+
+	if field := foreignWatchlistItemField(req); field != "" {
+		return invalid(fmt.Sprintf("%s does not apply to %s items", field, req.ItemType), "."+field)
 	}
 
 	switch req.ItemType {

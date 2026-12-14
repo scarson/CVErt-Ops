@@ -740,7 +740,9 @@ func registerWatchlistsSpecOps(api huma.API) {
 		Summary:     "Add an item to a watchlist",
 		Description: "Adds one item to the watchlist. Answers 409 with problem type urn:cvert:error:watchlist_item_exists " +
 			"when an identical item is already on the watchlist, so the caller can treat the item as present. " +
-			"A package already listed with a different namespace is a 409 without that type: the stored item is not the one requested.",
+			"A package already listed with a different namespace is a 409 without that type: the stored item is not the one requested. " +
+			"A field that applies to another item type (ecosystem, package_name and namespace to package, cpe_normalized to cpe, " +
+			"cve_id to cve) is refused with 422 at that field, such as body.package_name on a cve item.",
 		Tags:          []string{"Watchlists"},
 		DefaultStatus: http.StatusCreated,
 	}, noopHandler[specCreateWatchlistItemInput, specCreateWatchlistItemOutput]())
@@ -761,6 +763,8 @@ func registerWatchlistsSpecOps(api huma.API) {
 		Summary:     "Replace all items in a watchlist",
 		Description: "Makes the watchlist hold exactly the items in the request, in one transaction, " +
 			"and returns how many were added, removed and left unchanged. Repeating a request changes nothing. " +
+			"Each item is validated as a single add validates it, and one invalid item refuses the whole request: " +
+			"a field that applies to another item type is refused with 422 at that field of the item, such as body.items[2].package_name on a cve item. " +
 			"Takes at most 10000 items within the 1 MiB request limit. Rules bound to the watchlist stay active and " +
 			"are not re-activated: they consider added CVE items at their next evaluation run, under the ordinary event " +
 			"deduplication and delivery rules: a CVE that already has an open event for a rule at the same material hash " +

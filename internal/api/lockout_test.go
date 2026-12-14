@@ -1,5 +1,5 @@
-// ABOUTME: Unit tests for the DB-backed account lockout manager.
-// ABOUTME: Uses a mock lockoutStore to test decision logic without a real database.
+// ABOUTME: Tests for the DB-backed account lockout manager.
+// ABOUTME: Decision logic and fail-open use fake stores; casing, per-email counts and admin unlock use the real store.
 package api
 
 import (
@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/scarson/cvert-ops/internal/store"
+	"github.com/scarson/cvert-ops/internal/testutil"
 )
 
 // mockLockoutStore simulates the database lockout operations for unit testing.
@@ -155,28 +156,48 @@ func TestDBLockout_NonexistentUserAllowed(t *testing.T) {
 	m.RecordFailure(ctx, "unknown@example.com")
 }
 
+// requireLockoutState reads email's stored lockout state and requires the given
+// failure count and lock, failing the test at once if the state cannot be read.
+func requireLockoutState(t *testing.T, ctx context.Context, db *testutil.TestDB, email string, wantCount int32, wantLocked bool) {
+	t.Helper()
+	state, err := db.GetLoginLockoutState(ctx, email)
+	if err != nil || state == nil {
+		t.Fatalf("GetLoginLockoutState(%s): state %v, err %v", email, state, err)
+	}
+	if state.FailedCount != wantCount || (state.LockedAt != nil) != wantLocked {
+		t.Errorf("%s: failed_login_count %d, locked %v; want %d, locked %v",
+			email, state.FailedCount, state.LockedAt != nil, wantCount, wantLocked)
+	}
+}
+
+// TestDBLockout_AdminUnlockWorks locks an account through the real store, unlocks
+// it with the store's admin unlock, and requires the stored lockout state to be
+// cleared by that call, before Check runs: Check clears an expired lock itself,
+// so checking only Check's answer would also accept an unlock that merely
+// backdated the lock.
 func TestDBLockout_AdminUnlockWorks(t *testing.T) {
 	t.Parallel()
-	mock := &mockLockoutStore{exists: true}
-	m := newLockoutManager(mock, 5, 15*time.Minute)
+	db := testutil.NewTestDB(t)
 	ctx := context.Background()
+	const email = "admin-unlock@example.com"
+	user := db.MustCreateUser(t, ctx, email, "Test User", "hash", 1)
+	m := newLockoutManager(db.Store, 5, 15*time.Minute)
 
 	// Lock the account.
 	for range 5 {
-		m.RecordFailure(ctx, "admin-unlock@example.com")
+		m.RecordFailure(ctx, email)
 	}
-
-	allowed, _ := m.Check(ctx, "admin-unlock@example.com")
-	if allowed {
+	if allowed, _ := m.Check(ctx, email); allowed {
 		t.Fatal("expected locked after 5 failures")
 	}
+	requireLockoutState(t, ctx, db, email, 5, true)
 
-	// Simulate admin unlock by resetting the mock state directly
-	// (mirrors what AdminUnlockUser does in the database).
-	mock.failedCount = 0
-	mock.lockedAt = nil
+	if _, err := db.AdminUnlockUser(ctx, user.ID); err != nil {
+		t.Fatalf("AdminUnlockUser: %v", err)
+	}
+	requireLockoutState(t, ctx, db, email, 0, false)
 
-	allowed, retryAfter := m.Check(ctx, "admin-unlock@example.com")
+	allowed, retryAfter := m.Check(ctx, email)
 	if !allowed {
 		t.Error("expected allowed after admin unlock")
 	}
@@ -185,41 +206,54 @@ func TestDBLockout_AdminUnlockWorks(t *testing.T) {
 	}
 }
 
+// TestDBLockout_CaseInsensitive covers a login typed in a different case from a
+// lowercase stored address: it records failures under three casings of
+// victim@example.com, and the users table compares email case-sensitively, so
+// only the manager's normalisation makes them count for the same account. It
+// does not cover an address stored with capitals, for which the manager's
+// lowercased lookup matches no row.
 func TestDBLockout_CaseInsensitive(t *testing.T) {
 	t.Parallel()
-	mock := &mockLockoutStore{exists: true}
-	m := newLockoutManager(mock, 3, 15*time.Minute)
+	db := testutil.NewTestDB(t)
 	ctx := context.Background()
+	db.MustCreateUser(t, ctx, "victim@example.com", "Test User", "hash", 1)
+	m := newLockoutManager(db.Store, 3, 15*time.Minute)
 
 	m.RecordFailure(ctx, "Victim@Example.com")
 	m.RecordFailure(ctx, "victim@example.com")
 	m.RecordFailure(ctx, "VICTIM@EXAMPLE.COM")
 
-	// All three should count toward the SAME email — should be locked now.
-	allowed, _ := m.Check(ctx, "victim@example.com")
-	if allowed {
-		t.Fatal("lockout should trigger regardless of email casing")
+	requireLockoutState(t, ctx, db, "victim@example.com", 3, true)
+	for _, email := range []string{"victim@example.com", "VICTIM@example.COM"} {
+		allowed, retryAfter := m.Check(ctx, email)
+		if allowed || retryAfter <= 0 {
+			t.Errorf("Check(%s) = allowed %v, retry after %v; want locked regardless of email casing", email, allowed, retryAfter)
+		}
 	}
 }
 
+// TestDBLockout_DifferentEmails locks one account through the real store and
+// requires another account's stored count and lock, and its login, to be
+// untouched.
 func TestDBLockout_DifferentEmails(t *testing.T) {
 	t.Parallel()
-	// Each email gets its own mock, but within a single mock the lockout
-	// manager normalizes email — so this tests that an unlocked user
-	// with no failures is allowed.
-	mock := &mockLockoutStore{exists: true}
-	m := newLockoutManager(mock, 5, 15*time.Minute)
+	db := testutil.NewTestDB(t)
 	ctx := context.Background()
+	db.MustCreateUser(t, ctx, "locked@example.com", "Test User", "hash", 1)
+	db.MustCreateUser(t, ctx, "other@example.com", "Test User", "hash", 1)
+	m := newLockoutManager(db.Store, 5, 15*time.Minute)
 
 	for range 5 {
 		m.RecordFailure(ctx, "locked@example.com")
 	}
 
-	// The mock is shared, so it reflects the locked state.
-	// This test verifies the lockout logic correctly reads state.
-	allowed, _ := m.Check(ctx, "locked@example.com")
-	if allowed {
-		t.Error("expected original email to be locked")
+	requireLockoutState(t, ctx, db, "locked@example.com", 5, true)
+	requireLockoutState(t, ctx, db, "other@example.com", 0, false)
+	if allowed, retryAfter := m.Check(ctx, "locked@example.com"); allowed || retryAfter <= 0 {
+		t.Errorf("locked@example.com: allowed %v, retry after %v; want locked", allowed, retryAfter)
+	}
+	if allowed, retryAfter := m.Check(ctx, "other@example.com"); !allowed || retryAfter != 0 {
+		t.Errorf("other@example.com: allowed %v, retry after %v; want allowed, 0", allowed, retryAfter)
 	}
 }
 

@@ -54,6 +54,24 @@ func init() {
 // templateDBName is the migrated database every test database is cloned from.
 const templateDBName = "cvert_ops_template"
 
+// appRoleUser and appRolePassword are the login of the NOBYPASSRLS role that
+// migrateTemplate creates and AppStore connects as.
+const (
+	appRoleUser     = "cvert_ops_app"
+	appRolePassword = "apptestpw"
+)
+
+// openPool opens a pool on dbURL with the query mode a deployment runs, so tests
+// encode parameters the way production does.
+func openPool(ctx context.Context, dbURL url.URL) (*pgxpool.Pool, error) {
+	cfg, err := pgxpool.ParseConfig(dbURL.String())
+	if err != nil {
+		return nil, fmt.Errorf("parse pool config: %w", err)
+	}
+	cfg.ConnConfig.DefaultQueryExecMode = store.DefaultQueryExecMode
+	return pgxpool.NewWithConfig(ctx, cfg)
+}
+
 // cluster is the Postgres container shared by all NewTestDB calls in one test
 // binary.
 type cluster struct {
@@ -162,35 +180,21 @@ func cloneDB(t *testing.T, c *cluster, template string) *TestDB {
 	dbURL := c.url
 	dbURL.Path = "/" + name
 
-	// Superuser pool for data setup (bypasses RLS). Both pools use the query mode
-	// a deployment runs, so tests encode parameters the way production does.
-	poolCfg, err := pgxpool.ParseConfig(dbURL.String())
-	if err != nil {
-		t.Fatalf("parse pool config: %v", err)
-	}
-	poolCfg.ConnConfig.DefaultQueryExecMode = store.DefaultQueryExecMode
-	pool, err := pgxpool.NewWithConfig(ctx, poolCfg)
+	// Superuser pool for data setup (bypasses RLS).
+	pool, err := openPool(ctx, dbURL)
 	if err != nil {
 		t.Fatalf("pgxpool: %v", err)
 	}
 	t.Cleanup(pool.Close)
 
 	// App-role pool connecting as cvert_ops_app (subject to RLS).
-	appPoolCfg, err := pgxpool.ParseConfig(dbURL.String())
-	if err != nil {
-		t.Fatalf("parse app pool config: %v", err)
-	}
-	appPoolCfg.ConnConfig.User = "cvert_ops_app"
-	appPoolCfg.ConnConfig.Password = "apptestpw"
-	appPoolCfg.ConnConfig.DefaultQueryExecMode = store.DefaultQueryExecMode
-	appPool, err := pgxpool.NewWithConfig(ctx, appPoolCfg)
+	appURL := dbURL
+	appURL.User = url.UserPassword(appRoleUser, appRolePassword)
+	appPool, err := openPool(ctx, appURL)
 	if err != nil {
 		t.Fatalf("pgxpool (cvert_ops_app): %v", err)
 	}
 	t.Cleanup(appPool.Close)
-
-	appURL := dbURL
-	appURL.User = url.UserPassword(appPoolCfg.ConnConfig.User, appPoolCfg.ConnConfig.Password)
 
 	return &TestDB{
 		Store:    store.New(pool),

@@ -53,7 +53,7 @@ func newServerFixture(t *testing.T) *serverFixture {
 	f.db.MustIngest(t, ctx, testutil.GoldenAdvisory(t, "osv", "DRUPAL-CORE-2018-002"), "osv")
 	f.db.MustIngest(t, ctx, testutil.GoldenPatch(t, "kev", drupalCVE), "kev")
 	frozen := time.Now()
-	srv, err := api.NewServer(f.db.Store, &config.Config{JWTSecret: "cvert-cli-test-secret"}, //nolint:exhaustruct // test: only the JWT secret is needed
+	srv, err := api.NewServer(f.db.Store, &config.Config{JWTSecret: "cvert-cli-test-secret"}, //nolint:exhaustruct,gosec // test: only the JWT secret is needed; G101: a fixed secret of this test server, not a credential
 		api.ServerDeps{OrgRateLimitClock: func() time.Time { return frozen }})
 	if err != nil {
 		t.Fatalf("NewServer: %v", err)

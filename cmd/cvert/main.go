@@ -121,11 +121,11 @@ func (inv *invocation) flush(stdout, stderr io.Writer, code int) int {
 	_, outErr := stdout.Write(inv.stdout.Bytes())
 	_, _ = stderr.Write(inv.stderr.Bytes())
 	if withheld {
-		fmt.Fprintln(stderr, withheldMessage)
+		_, _ = fmt.Fprintln(stderr, withheldMessage)
 		return exitFailure
 	}
 	if outErr != nil {
-		fmt.Fprintf(stderr, "cvert: writing the output failed: %v\n", outErr)
+		_, _ = fmt.Fprintf(stderr, "cvert: writing the output failed: %v\n", outErr)
 		if code == exitOK {
 			return exitFailure
 		}

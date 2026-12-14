@@ -402,7 +402,7 @@ func TestCheckUndecodableAnswerPrintsTheRunAndExitsOne(t *testing.T) {
 
 func TestCheckTableHasARowForEveryItem(t *testing.T) {
 	big := "pkg:npm/" + strings.Repeat("x", apiclient.MaxCheckBatchBytes) + "@1"
-	srv := checkServer(t, answering(func(i int, item gen.CheckItem) map[string]any {
+	srv := checkServer(t, answering(func(_ int, item gen.CheckItem) map[string]any {
 		if deref(item.Purl) == "pkg:npm/two@1" {
 			r := affectedResult("kev", "CVE-2026-0001", "CVE-2026-0002\u001b[2J")
 			return r

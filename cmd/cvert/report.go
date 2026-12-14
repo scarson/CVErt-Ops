@@ -116,7 +116,7 @@ func writeTable(w io.Writer, header []string, rows [][]string) {
 			}
 			out[i] = c
 		}
-		fmt.Fprintln(tw, strings.Join(out, "\t"))
+		_, _ = fmt.Fprintln(tw, strings.Join(out, "\t"))
 	}
 	line(header)
 	for _, r := range rows {

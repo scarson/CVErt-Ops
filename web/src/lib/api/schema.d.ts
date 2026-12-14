@@ -961,7 +961,15 @@ export interface paths {
         };
         /**
          * List alert events
-         * @description With order=asc the list is a feed for pollers: store next_cursor, which is present once a position exists, and pass it as after on the next poll. Each change to an event (its first fire, a reopen, a resolve, or a move to a new CVE ID when an advisory is renamed) gives it a new position, and a poller sees each change exactly once, with no overlap between polls. Each entry shows the event's current state: last_match_state says whether it is open, times_fired counts fires, and changes not yet read collapse into one entry. Filters apply to that state. A page shorter than limit means the poller has caught up. With expand=rule, limit is at most 100.
+         * @description With order=asc the list is a feed that synchronises each event's current state; it is not a history of transitions. Each event has one entry. Each change to it (its first fire, a reopen, a resolve, or a move to a new CVE ID when an advisory is renamed) moves that entry to a new position, so the changes made between two polls arrive as one entry showing the state now: open, resolved and reopened again between polls arrives as one open entry. last_match_state says whether the event is open, times_fired counts its fires.
+         *
+         *     To poll: pass the previous response's next_cursor as after. Upsert each entry by id, and commit the effects of a page before storing its next_cursor, so that a crash replays a page instead of skipping one. A page shorter than limit means the poller has caught up; keep the cursor for the next run. next_cursor is absent only when the request had no after and the page is empty (no events yet, or none that match the filters); poll again without after.
+         *
+         *     Filters apply to each event's current state, and an entry they exclude is not delivered later: a poller filtered on last_match_state=true never sees a resolve, so a poller that must see resolves does not filter on state. The filters are part of a polling subscription: do not change them between polls that use one stored cursor. since compares the last fire, which a resolve does not move, so since with after can hide a recent resolve of an older fire.
+         *
+         *     Retention deletes events, open or resolved, whose last fire is older than the org's alert-event retention period, and a deletion has no feed entry. A poller that was away longer than that period reconciles (reads again without after, matching events by id) instead of trusting its cursor.
+         *
+         *     expand fields describe the rule and the CVE as they are now, not as they were when the event fired. With expand=rule, limit is at most 100.
          */
         get: operations["list-alert-events"];
         put?: never;
@@ -979,7 +987,10 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** List alert rules */
+        /**
+         * List alert rules
+         * @description Newest first by creation, 20 rules per page (a fixed size); pass next_cursor as cursor for the next page.
+         */
         get: operations["list-alert-rules"];
         put?: never;
         /** Create an alert rule */
@@ -1005,7 +1016,7 @@ export interface paths {
          *
          *     With lookback_days, the response adds a lookback block. It counts the CVEs that match the rule on current data and whose date_published is in [since, time of the request], where since is lookback_days times 24 hours before the request, in whole seconds. CVEs with no date_published are not counted, and their number is not reported. Its basis, current_data_published_in_window, marks it as an estimate from current data, not a replay: no history of past field values is kept, so a CVE counts by its current fields, and one that matched in the past but no longer does is not counted. per_week has one entry per ISO week (Monday, UTC) from the week containing since through the current week, weeks with no matches included. When the look-back query reads more than 5,000 candidate CVEs, the block has partial true and no counts.
          *
-         *     Each dry-run query has a 10-second limit; a dry-run that runs past it answers 503 with problem type urn:cvert:error:dry_run_time_limit. At most 2 dry-runs, of saved and unsaved rules together, run at once on a server; a dry-run that finds none free answers 503 with Retry-After: 1.
+         *     Each dry-run query has a 10-second limit; a dry-run that runs past it answers 503 with problem type urn:cvert:error:dry_run_time_limit: narrow the rule or the look-back. At most 2 dry-runs, of saved and unsaved rules together, run at once on a server; a dry-run that finds none free answers 503 with problem type urn:cvert:error:dry_run_busy and Retry-After: 1: retry after that many seconds.
          *
          *     The rule is validated as create validates it, compiled for this org, and evaluated; nothing is stored. The first check that fails answers 422 with errors at: body.lookback_days (outside 1-365); body.watchlist_ids[i] for each watchlist ID that is not a UUID, the first 10 by index at most; body.logic (not "and" or "or"); body.conditions[i], with .<field> appended when the error names a field, or body.conditions, for DSL errors (warnings do not block); body.watchlist_ids when a watchlist is not in this org. An API key with the watch scope is refused (403, urn:cvert:error:key_scope).
          */
@@ -1102,7 +1113,7 @@ export interface paths {
          *
          *     With lookback_days, the response adds a lookback block. It counts the CVEs that match the rule on current data and whose date_published is in [since, time of the request], where since is lookback_days times 24 hours before the request, in whole seconds. CVEs with no date_published are not counted, and their number is not reported. Its basis, current_data_published_in_window, marks it as an estimate from current data, not a replay: no history of past field values is kept, so a CVE counts by its current fields, and one that matched in the past but no longer does is not counted. per_week has one entry per ISO week (Monday, UTC) from the week containing since through the current week, weeks with no matches included. When the look-back query reads more than 5,000 candidate CVEs, the block has partial true and no counts.
          *
-         *     Each dry-run query has a 10-second limit; a dry-run that runs past it answers 503 with problem type urn:cvert:error:dry_run_time_limit. At most 2 dry-runs, of saved and unsaved rules together, run at once on a server; a dry-run that finds none free answers 503 with Retry-After: 1.
+         *     Each dry-run query has a 10-second limit; a dry-run that runs past it answers 503 with problem type urn:cvert:error:dry_run_time_limit: narrow the rule or the look-back. At most 2 dry-runs, of saved and unsaved rules together, run at once on a server; a dry-run that finds none free answers 503 with problem type urn:cvert:error:dry_run_busy and Retry-After: 1: retry after that many seconds.
          *
          *     The request body is optional; with none, the response has no lookback block.
          */
@@ -6313,15 +6324,15 @@ export interface operations {
                 rule_id?: string;
                 /** @description Filter by CVE ID */
                 cve_id?: string;
-                /** @description Filter by last match state */
-                last_match_state?: string;
-                /** @description Filter events since timestamp (RFC3339) */
+                /** @description true: only open events; false: only resolved ones. Any other value, an empty one or a repeated parameter answers 400. In the feed, a poller that must see resolves does not set it. */
+                last_match_state?: "true" | "false";
+                /** @description RFC3339 time: only events whose last fire (last_fired_at) is at or after it. A resolve does not change last_fired_at, so in the feed since can hide a recent resolve of an event that last fired before it. */
                 since?: string;
-                /** @description Pagination cursor for the default, descending order: the next_cursor of the previous page. */
+                /** @description Pagination cursor for the default, descending order: the next_cursor of the previous page. One the server cannot decode answers 400 with problem type urn:cvert:error:invalid_cursor. */
                 cursor?: string;
                 /** @description desc (default): newest first by first fire, paged with cursor. asc: feed order, for polling, paged with after. */
                 order?: "desc" | "asc";
-                /** @description With order=asc: the next_cursor of the previous response. Omit to start from the oldest event. */
+                /** @description With order=asc: the next_cursor of the previous response, kept with the same filters. Omit to start from the beginning of the feed. One the server cannot decode, or of another cursor format version, answers 400 with problem type urn:cvert:error:invalid_cursor: the stored position is unusable, so start again without after and reconcile by event id. */
                 after?: string;
                 /** @description Events per page; at most 100 with expand=rule. */
                 limit?: number;
@@ -6360,8 +6371,8 @@ export interface operations {
     "list-alert-rules": {
         parameters: {
             query?: {
-                /** @description Filter by status */
-                status?: string;
+                /** @description Only rules with this status. Any other value, an empty one or a repeated parameter answers 400. */
+                status?: "draft" | "activating" | "active" | "error" | "disabled";
                 /** @description Pagination cursor */
                 cursor?: string;
             };

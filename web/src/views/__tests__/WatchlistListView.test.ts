@@ -6,17 +6,15 @@ import { mount, flushPromises, VueWrapper } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 import { useAuthStore } from '@/stores/auth'
 import WatchlistListView from '@/views/WatchlistListView.vue'
+import { bodyText, findTestId } from '@/__tests__/dom'
+import { makeWatchlist } from '@/__tests__/fixtures'
 
 const mockPush = vi.fn<(...args: unknown[]) => unknown>()
 
-vi.mock('vue-router', () => ({
+vi.mock('vue-router', async () => ({
   useRoute: vi.fn<() => { params: Record<string, unknown> }>(() => ({ params: {} })),
   useRouter: vi.fn<() => { push: typeof mockPush }>(() => ({ push: mockPush })),
-  RouterLink: {
-    name: 'RouterLink',
-    props: ['to'],
-    template: '<a :href="to"><slot /></a>',
-  },
+  RouterLink: (await import('@/__tests__/stubs')).RouterLinkAnchor,
 }))
 
 const mockGET = vi.fn<(...args: unknown[]) => unknown>()
@@ -32,18 +30,6 @@ vi.mock('@/lib/api/client', () => ({
 }))
 
 const TEST_ORG_ID = '00000000-0000-0000-0000-000000000001'
-
-function makeWatchlist(overrides: Record<string, unknown> = {}) {
-  return {
-    id: 'wl-001',
-    name: 'Production Dependencies',
-    description: 'Tracks production packages',
-    item_count: 12,
-    created_at: '2025-01-01T00:00:00Z',
-    updated_at: '2025-01-15T10:30:00Z',
-    ...overrides,
-  }
-}
 
 function mockListSuccess(items = [makeWatchlist()], nextCursor?: string) {
   mockGET.mockResolvedValueOnce({
@@ -64,15 +50,6 @@ function mockDeleteSuccess() {
     data: undefined,
     error: undefined,
   })
-}
-
-// Dialog/AlertDialog content renders via portal to document.body.
-function findTestId(id: string): HTMLElement | null {
-  return document.querySelector(`[data-testid="${id}"]`)
-}
-
-function bodyText(): string {
-  return document.body.textContent ?? ''
 }
 
 let wrapper: VueWrapper
@@ -157,8 +134,7 @@ describe('WatchlistListView', () => {
 
       const descCell = wrapper.find('[data-testid="watchlist-description"]')
       expect(descCell.exists()).toBe(true)
-      const text = descCell.text()
-      expect(text.length).toBeLessThan(200)
+      expect(descCell.text()).toBe('A'.repeat(100) + '...')
     })
   })
 

@@ -8,14 +8,10 @@ import { nextTick } from 'vue'
 
 const mockPush = vi.fn<(...args: unknown[]) => unknown>()
 
-vi.mock('vue-router', () => ({
+vi.mock('vue-router', async () => ({
   useRoute: vi.fn<() => { query: Record<string, unknown> }>(() => ({ query: {} })),
   useRouter: vi.fn<() => { push: typeof mockPush }>(() => ({ push: mockPush })),
-  RouterLink: {
-    name: 'RouterLink',
-    props: ['to'],
-    template: '<a :href="to"><slot /></a>',
-  },
+  RouterLink: (await import('@/__tests__/stubs')).RouterLinkAnchor,
 }))
 
 vi.mock('@/lib/api/client', () => ({
@@ -46,7 +42,7 @@ describe('RegisterView', () => {
     setActivePinia(createPinia())
     localStorage.clear()
     vi.clearAllMocks()
-    mockClient.GET.mockResolvedValue({ data: { github: false, google: false } } as any)
+    mockClient.GET.mockResolvedValue({ data: { github: false, google: false, registration_mode: 'open' } } as any)
   })
 
   describe('rendering', () => {

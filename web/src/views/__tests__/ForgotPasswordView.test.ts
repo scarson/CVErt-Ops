@@ -6,16 +6,12 @@ import { mount, flushPromises } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 import { nextTick } from 'vue'
 
-vi.mock('vue-router', () => ({
+vi.mock('vue-router', async () => ({
   useRoute: vi.fn<() => { query: Record<string, unknown> }>(() => ({ query: {} })),
   useRouter: vi.fn<() => { push: (...args: unknown[]) => unknown }>(() => ({
     push: vi.fn<(...args: unknown[]) => unknown>(),
   })),
-  RouterLink: {
-    name: 'RouterLink',
-    props: ['to'],
-    template: '<a :href="to"><slot /></a>',
-  },
+  RouterLink: (await import('@/__tests__/stubs')).RouterLinkAnchor,
 }))
 
 vi.mock('@/lib/api/client', () => ({
@@ -27,9 +23,6 @@ vi.mock('@/lib/api/client', () => ({
 
 import { useAuthStore } from '@/stores/auth'
 import ForgotPasswordView from '@/views/ForgotPasswordView.vue'
-
-const mockFetch = vi.fn<(...args: unknown[]) => unknown>()
-vi.stubGlobal('fetch', mockFetch)
 
 async function mountForgotPassword() {
   return mount(ForgotPasswordView)

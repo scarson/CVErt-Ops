@@ -5,6 +5,7 @@ import { describe, it, expect, beforeEach, vi } from 'vitest'
 import { mount } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 import { useAuthStore } from '@/stores/auth'
+import { makeUser } from '@/__tests__/fixtures'
 import AccountView from '../AccountView.vue'
 
 vi.mock('@/lib/api/client', () => ({
@@ -20,15 +21,7 @@ const stubs = {
 }
 
 function signIn() {
-  useAuthStore().user = {
-    user_id: 'u1',
-    email: 'me@example.com',
-    display_name: 'Me',
-    is_site_admin: false,
-    force_password_reset: false,
-    has_password: true,
-    orgs: [],
-  }
+  useAuthStore().user = makeUser({ email: 'me@example.com', display_name: 'Me' })
 }
 
 function mountView() {

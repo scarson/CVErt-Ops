@@ -5,14 +5,10 @@ import { describe, it, expect, vi } from 'vitest'
 import { mount } from '@vue/test-utils'
 import CveSearchFilters from '@/components/cve/CveSearchFilters.vue'
 
-vi.mock('vue-router', () => ({
+vi.mock('vue-router', async () => ({
   useRoute: vi.fn<() => unknown>(() => ({ query: {} })),
   useRouter: vi.fn<() => unknown>(() => ({ push: vi.fn<(...args: unknown[]) => unknown>() })),
-  RouterLink: {
-    name: 'RouterLink',
-    props: ['to'],
-    template: '<a :href="to"><slot /></a>',
-  },
+  RouterLink: (await import('@/__tests__/stubs')).RouterLinkAnchor,
 }))
 
 async function mountFilters(props = {}) {
@@ -55,6 +51,14 @@ describe('CveSearchFilters', () => {
 
       const text = wrapper.text()
       expect(text).toContain('Severity')
+      expect(wrapper.findAll('#severity-filter option').map((o) => o.attributes('value'))).toEqual([
+        '',
+        'critical',
+        'high',
+        'medium',
+        'low',
+        'unknown',
+      ])
     })
   })
 
@@ -89,10 +93,16 @@ describe('CveSearchFilters', () => {
 
       const input = wrapper.find('input[type="search"]')
       await input.setValue('openssl')
+      expect(input.element.closest('form')).toBe(wrapper.find('form').element)
+      const enter = new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })
+      input.element.dispatchEvent(enter)
+      expect(enter.defaultPrevented).toBe(false)
+      // jsdom performs no implicit form submission, so submit the form as a browser would.
       await wrapper.find('form').trigger('submit')
 
-      const events = wrapper.emitted('search')
-      expect(events).toBeDefined()
+      expect(wrapper.emitted('search')).toEqual([
+        [{ query: 'openssl', severity: '', kevOnly: false, ransomwareOnly: false }],
+      ])
     })
 
     it('emits kevOnly and ransomwareOnly when the KEV checkboxes are checked', async () => {

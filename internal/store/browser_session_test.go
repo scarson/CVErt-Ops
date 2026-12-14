@@ -2233,6 +2233,43 @@ func TestIssueDBSCRefreshChallenge_KeepsFiveUnused(t *testing.T) {
 	}
 }
 
+// TestIssueDBSCRefreshChallenge_KeepsIssuedChallenge verifies that the cap on
+// unused refresh challenges never deletes the challenge the call stores and the
+// handler returns, even when that challenge is not among the five newest: the
+// handlers pick the time before they take the session lock, so a challenge can be
+// stored with a creation time equal to or older than the newest stored one.
+func TestIssueDBSCRefreshChallenge_KeepsIssuedChallenge(t *testing.T) {
+	t.Parallel()
+	s := testutil.NewTestDB(t)
+	ctx := context.Background()
+	user := s.MustCreateUser(t, ctx, "dbsc-issue-keep@example.com", "DBSCIssueKeep", "", 0)
+	t0 := testNow()
+	sessionID, _ := createSessionWithToken(t, ctx, s, user.ID, t0.Add(-time.Hour))
+	registerSession(t, ctx, s, sessionID, t0) // stores the first unused refresh challenge
+	for i := 1; i <= 4; i++ {
+		issue(t, ctx, s, sessionID, newChallenge(), t0.Add(time.Duration(i)*time.Second), store.DBSCAccepted)
+	}
+	if _, unused := sessionChallengeCount(t, ctx, s, sessionID, "refresh"); unused != 5 {
+		t.Fatalf("unused refresh challenges before the test = %d, want 5", unused)
+	}
+	newest := t0.Add(4 * time.Second)
+
+	for _, c := range []struct {
+		name string
+		at   time.Time
+	}{
+		{"created at the newest time", newest},
+		{"created before the newest time", t0.Add(500 * time.Millisecond)},
+	} {
+		challenge := newChallenge()
+		issue(t, ctx, s, sessionID, challenge, c.at, store.DBSCAccepted)
+		requireChallengeStored(t, ctx, s, challenge, sessionID, "refresh", c.at, testRefreshChallengeTTL)
+		if _, unused := sessionChallengeCount(t, ctx, s, sessionID, "refresh"); unused != 5 {
+			t.Errorf("%s: unused refresh challenges = %d, want 5", c.name, unused)
+		}
+	}
+}
+
 // renewParams builds a renewal of the session with challenge at now, for a key
 // registered at keyRegisteredAt, with a fresh next challenge.
 func renewParams(sessionID uuid.UUID, challenge string, keyRegisteredAt, now time.Time) store.RenewDBSCParams {

@@ -450,8 +450,10 @@ func TestResetPassword_PendingStepEndsEarlierSession(t *testing.T) {
 // TestResetPassword_PendingEndSessionFails_500 verifies that a password reset
 // that leaves an MFA step pending, and cannot end the session its access cookie
 // names, answers 500 with no auth or pending cookie. The new password is already
-// set, so the user signs in with it. Not parallel: it replaces the default logger
-// to check the record.
+// set and the reset token consumed, while the earlier session, possibly another
+// account's, is still live, so the problem detail tells the user to sign out and
+// then sign in with the new password. Not parallel: it replaces the default
+// logger to check the record.
 func TestResetPassword_PendingEndSessionFails_500(t *testing.T) {
 	logs := testutil.CaptureDefaultLog(t, testutil.JSONLog, nil)
 
@@ -465,9 +467,18 @@ func TestResetPassword_PendingEndSessionFails_500(t *testing.T) {
 	resp := doSessionRequest(t, ctx, ts, http.MethodPost, "/api/v1/auth/reset-password",
 		fmt.Sprintf(`{"token":%q,"new_password":"brand-new-password-123"}`, resetToken),
 		[]*http.Cookie{requestCookie("access_token", accessA)})
-	resp.Body.Close() //nolint:errcheck,gosec // G104
+	defer resp.Body.Close() //nolint:errcheck,gosec // G104
 	if resp.StatusCode != http.StatusInternalServerError {
 		t.Fatalf("pending reset whose earlier session cannot end: got %d, want 500", resp.StatusCode)
+	}
+	var problem struct {
+		Detail string `json:"detail"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&problem); err != nil {
+		t.Fatalf("decode problem: %v", err)
+	}
+	if want := "Your password was changed. Sign out, then sign in with your new password."; problem.Detail != want {
+		t.Errorf("detail = %q, want %q", problem.Detail, want)
 	}
 	requireNoAuthCookies(t, resp)
 	if v := liveCookieValue(resp, "mfa_pending_token"); v != "" {

@@ -1255,6 +1255,32 @@ func TestDBSCRefresh_EndedSession(t *testing.T) {
 	requireChallengeUnused(t, ctx, db, challenge)
 }
 
+// TestDBSCRefresh_AfterLogout verifies that a confirmed DBSC session ended by
+// POST /auth/logout, sent as the SPA sends it with the bound access cookie, gets
+// termination instructions at its next DBSC refresh, so Chrome deletes it.
+func TestDBSCRefresh_AfterLogout(t *testing.T) {
+	t.Parallel()
+	db := testutil.NewTestDB(t)
+	ctx := context.Background()
+	_, ts := newDBSCServer(t, db, dbscServerOptions{})
+	b := newDBSCBrowser(t, ts, "ES256")
+	userID, sessionID := registeredDBSCBrowser(t, ctx, b, "dbsc-refresh-logout@example.com")
+	requireRenewal(t, ctx, db, b.signedRefresh(t, ctx), userID, sessionID)
+	if !readDBSCKeyState(t, ctx, db, sessionID).confirmed {
+		t.Fatal("session is not confirmed after its first renewal")
+	}
+
+	resp := b.spaRequest(t, ctx, http.MethodPost, "/api/v1/auth/logout", "")
+	resp.Body.Close() //nolint:errcheck,gosec // G104
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("logout: got %d, want 200", resp.StatusCode)
+	}
+	requireSessionEnded(t, ctx, db, sessionID, "logout")
+
+	requireTermination(t, b.signedRefresh(t, ctx), sessionID.String())
+	requireSessionEnded(t, ctx, db, sessionID, "logout")
+}
+
 // TestDBSCRefresh_UnregisteredSession verifies that a refresh of a live session
 // with no stored key gets termination instructions without ending the session:
 // its refresh token keeps working.

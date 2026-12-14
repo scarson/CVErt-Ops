@@ -1930,6 +1930,44 @@ func TestRefresh_EndedSession_401WithEvent(t *testing.T) {
 	requireClosedSessionRefreshEvent(t, ew, db, userID, sessionID, false)
 }
 
+// TestRefresh_IdleExpiredSession_401WithEvent covers an unused, unexpired refresh
+// token of a session past its idle expiry: the refresh answers 401 and records the
+// attempt without renewing the session or revoking anything.
+func TestRefresh_IdleExpiredSession_401WithEvent(t *testing.T) {
+	t.Parallel()
+	db := testutil.NewTestDB(t)
+	ctx := context.Background()
+	_, ts, ew := newRegisterServerWithEvents(t, db)
+
+	userID, tokenA, jtiA, version := loginForRefresh(t, ctx, db, ts, "idle-refresh@example.com")
+	sessionID := mustGetRefreshToken(t, ctx, db, jtiA).SessionID
+	if _, err := db.DB().ExecContext(ctx,
+		`UPDATE browser_sessions SET idle_expires_at = now() - interval '1 minute' WHERE id = $1`, sessionID); err != nil {
+		t.Fatalf("expire session: %v", err)
+	}
+	before := userRefreshJTIs(t, ctx, db, userID)
+	sessionBefore := browserSessionRow(t, ctx, db, sessionID)
+
+	res, err := postRefresh(ctx, ts.Client(), ts.URL, tokenA)
+	if err != nil {
+		t.Fatalf("refresh of the idle-expired session: %v", err)
+	}
+	if res.status != http.StatusUnauthorized || res.detail != "session invalidated" || len(res.setCookies) != 0 {
+		t.Errorf("refresh of the idle-expired session: status=%d detail=%q cookies=%q, want 401 \"session invalidated\" with no cookies",
+			res.status, res.detail, res.setCookies)
+	}
+	if after := browserSessionRow(t, ctx, db, sessionID); after != sessionBefore {
+		t.Errorf("session row = %s, want %s (unchanged)", after, sessionBefore)
+	}
+	if after := userRefreshJTIs(t, ctx, db, userID); !maps.Equal(after, before) {
+		t.Errorf("refresh token rows = %v, want %v (nothing stored)", after, before)
+	}
+	if v := userTokenVersion(t, ctx, db, userID); v != version {
+		t.Errorf("token_version = %d, want %d (unchanged)", v, version)
+	}
+	requireClosedSessionRefreshEvent(t, ew, db, userID, sessionID, false)
+}
+
 // TestRefresh_ReuseIncrementFails_500 covers a used token presented after the grace
 // window when the revocation of the user's sessions fails: the refresh answers 500
 // and records no reuse event, because the revocation did not happen. Not parallel:

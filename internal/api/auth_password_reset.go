@@ -310,11 +310,14 @@ func (srv *Server) resetPasswordHandler(ctx context.Context, input *resetPasswor
 		// The reset token is verified, so end the browser session the access
 		// cookie names before issuing the pending token, as a pending sign-in
 		// does: that session could otherwise renew its access cookie and send it
-		// with this user's pending steps. The new password is already set, so
-		// after a 500 the user signs in with it.
+		// with this user's pending steps. The new password is already set and
+		// the reset token consumed, so a retry cannot succeed. The earlier
+		// session, possibly another account's, is still live and the SPA keeps
+		// it loaded, so the 500 tells the user to sign out first and then sign
+		// in with the new password.
 		if err := srv.endSessionNamedByAccessCookie(ctx, input.AccessToken, "sign_in"); err != nil {
 			slog.ErrorContext(ctx, "reset-password: end earlier session", "error", err)
-			return nil, huma.Error500InternalServerError("internal error")
+			return nil, huma.Error500InternalServerError("Your password was changed. Sign out, then sign in with your new password.")
 		}
 
 		// Build MFA requirement reasons for the pending token claims.

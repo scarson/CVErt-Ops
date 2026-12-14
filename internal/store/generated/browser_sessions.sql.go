@@ -243,15 +243,24 @@ func (q *Queries) SetBrowserSessionDBSCKey(ctx context.Context, arg SetBrowserSe
 const trimDBSCRefreshChallenges = `-- name: TrimDBSCRefreshChallenges :exec
 DELETE FROM dbsc_challenges AS c
 WHERE c.session_id = $1 AND c.purpose = 'refresh' AND c.used_at IS NULL
+  AND c.challenge_hash <> $2
   AND c.challenge_hash NOT IN (
     SELECT k.challenge_hash FROM dbsc_challenges AS k
     WHERE k.session_id = $1 AND k.purpose = 'refresh' AND k.used_at IS NULL
-    ORDER BY k.created_at DESC LIMIT 5)
+      AND k.challenge_hash <> $2
+    ORDER BY k.created_at DESC LIMIT 4)
 `
 
-// Keeps the five newest unused refresh challenges of the session and deletes the other unused ones.
-func (q *Queries) TrimDBSCRefreshChallenges(ctx context.Context, sessionID uuid.UUID) error {
-	_, err := q.db.ExecContext(ctx, trimDBSCRefreshChallenges, sessionID)
+type TrimDBSCRefreshChallengesParams struct {
+	SessionID uuid.UUID
+	KeptHash  []byte
+}
+
+// Keeps five unused refresh challenges of the session, the kept one and the four newest others, and
+// deletes the other unused ones. The kept one is the challenge just stored, which the caller returns
+// whatever its creation time.
+func (q *Queries) TrimDBSCRefreshChallenges(ctx context.Context, arg TrimDBSCRefreshChallengesParams) error {
+	_, err := q.db.ExecContext(ctx, trimDBSCRefreshChallenges, arg.SessionID, arg.KeptHash)
 	return err
 }
 

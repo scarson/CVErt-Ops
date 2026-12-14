@@ -48,13 +48,17 @@ SELECT EXISTS (
 ) AS created;
 
 -- name: TrimDBSCRefreshChallenges :exec
--- Keeps the five newest unused refresh challenges of the session and deletes the other unused ones.
+-- Keeps five unused refresh challenges of the session, the kept one and the four newest others, and
+-- deletes the other unused ones. The kept one is the challenge just stored, which the caller returns
+-- whatever its creation time.
 DELETE FROM dbsc_challenges AS c
 WHERE c.session_id = @session_id AND c.purpose = 'refresh' AND c.used_at IS NULL
+  AND c.challenge_hash <> @kept_hash
   AND c.challenge_hash NOT IN (
     SELECT k.challenge_hash FROM dbsc_challenges AS k
     WHERE k.session_id = @session_id AND k.purpose = 'refresh' AND k.used_at IS NULL
-    ORDER BY k.created_at DESC LIMIT 5);
+      AND k.challenge_hash <> @kept_hash
+    ORDER BY k.created_at DESC LIMIT 4);
 
 -- name: SetBrowserSessionDBSCKey :exec
 UPDATE browser_sessions

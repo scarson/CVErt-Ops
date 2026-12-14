@@ -115,8 +115,28 @@ type RefreshParams struct {
 // DBSC-confirmed, or whose idle expiry is not after p.Now is closed: the call
 // reports RefreshSessionClosed and changes nothing.
 //
-// Locks are taken in the order session row, then token rows, then users row; a
-// writer that takes more than one must follow it. The token is re-read after the
+// The locks this code takes explicitly come in the order session row
+// (LockBrowserSession, FOR UPDATE), then token rows (the UPDATEs of
+// refresh_tokens), then users row (IncrementTokenVersion, an UPDATE of a non-key
+// column, so FOR NO KEY UPDATE); a writer that takes more than one must follow it.
+//
+// PostgreSQL also takes FOR KEY SHARE on each row a new or changed foreign key
+// references, outside that order: CreateBrowserSession's session insert and its
+// token insert lock the users row, and the token insert also locks the session
+// row (inserted by the same transaction); a rotation's replacement insert locks
+// the users row and the session row (held FOR UPDATE by the same transaction)
+// before the presented token is updated. FOR KEY SHARE conflicts only with FOR
+// UPDATE, which no writer that also takes the session lock holds on users: FOR
+// NO KEY UPDATE (token_version, disabled_at, password changes) does not conflict
+// with it. FOR UPDATE on users comes only from an UPDATE of email, which
+// users_email_uq makes a key column (UpdateUserEmail, UpdateUserProfile), and
+// from a DELETE, which the app role is not granted. Each of those UPDATEs runs
+// alone in its transaction and waits for no other lock, so it can delay a
+// session-locked writer but cannot close a cycle with it. A transaction
+// re-acquiring a lock it already holds does not wait, so the second FOR KEY
+// SHARE on the same users row never queues behind such an UPDATE.
+//
+// The token is re-read after the
 // session lock, which relies on READ COMMITTED (withBypassTx's default): each
 // statement sees the changes committed before it started, so the re-read sees what
 // a lock holder committed while this call waited, and against every writer that
@@ -667,11 +687,15 @@ func (s *Store) LoadDBSCKey(ctx context.Context, sessionID uuid.UUID, now time.T
 }
 
 // storeRefreshChallenge stores a refresh challenge of the session created at now and
-// expiring ttl later, then deletes all but the five newest unused refresh challenges
-// of the session. The caller holds the session row's lock.
+// expiring ttl later, then keeps five unused refresh challenges of the session: the
+// one just stored and the four newest others. The stored one is always kept because
+// the caller returns it, and its creation time can be equal to or older than another
+// stored one's: the handlers pick now before they take the session lock. The caller
+// holds the session row's lock.
 func storeRefreshChallenge(ctx context.Context, q *generated.Queries, sessionID uuid.UUID, challenge string, now time.Time, ttl time.Duration) error {
+	hash := challengeHash(challenge)
 	if err := q.CreateDBSCChallenge(ctx, generated.CreateDBSCChallengeParams{
-		ChallengeHash: challengeHash(challenge),
+		ChallengeHash: hash,
 		SessionID:     sessionID,
 		Purpose:       dbscPurposeRefresh,
 		Now:           now,
@@ -679,7 +703,7 @@ func storeRefreshChallenge(ctx context.Context, q *generated.Queries, sessionID 
 	}); err != nil {
 		return err
 	}
-	return q.TrimDBSCRefreshChallenges(ctx, sessionID)
+	return q.TrimDBSCRefreshChallenges(ctx, generated.TrimDBSCRefreshChallengesParams{SessionID: sessionID, KeptHash: hash})
 }
 
 // IssueDBSCRefreshChallenge stores a refresh challenge for a live, registered

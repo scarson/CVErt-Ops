@@ -387,17 +387,21 @@ Chrome follows redirects and judges the final response (Chromium source, not obs
 - `newDBSCBrowser(t, ts, "ES256")` (or `"RS256"`) returns a `dbscBrowser` with a fresh software key and a cookie jar. Its DBSC requests carry the headers Chrome sends (results Q10): the test server's `Origin`, `Sec-Fetch-Site: same-origin`, `Sec-Fetch-Mode: no-cors`, `Sec-Fetch-Dest: empty`, an empty body, and no `X-Requested-By`.
 - `signIn`, `me` and `offer` act as the SPA; `offer` returns the challenge of the registration offer. `register` sends a registration signed for a challenge. `refresh` sends a refresh with or without a proof, and `signedRefresh` signs the challenge the browser holds. Each DBSC response's `Secure-Session-Challenge` is recorded, as Chrome records it. `proof` signs a proof directly, `accessClaims` and `refreshToken` read the jar, `setAccessToken` replaces the access cookie (for the newer-session rule), and `setRefreshToken` replaces or removes the refresh cookie (for the registration's refresh-cookie rule). The fields `signAudience` and `audience` add an `aud` claim to proofs, and `jwkExtra` adds members to the registration proof's `jwk` header.
 
-`dbsc_test.go` adds `signedInDBSCBrowser`, which creates a user and signs it in with the browser, and `registeredDBSCBrowser`, which also registers the session. A minimal registration and first refresh, written out:
+`dbsc_test.go` adds helpers built on these:
+
+- `signedInDBSCBrowser(t, ctx, b, email)` creates a user and signs it in with the browser. It returns the user's ID and the session's ID.
+- `registeredDBSCBrowser(t, ctx, b, email)` also registers the session with the browser's key. It fails the test unless the registration answers `200` and leaves the browser holding that session's identifier and an advance refresh challenge.
+- `requireRenewal(t, ctx, db, reply, userID, sessionID)` fails the test unless a refresh response renews the session: `200` with an empty body, `Cache-Control: no-store`, an `access_token` cookie with the bound lifetime signed for the session, the user and the user's current token version, and a next challenge naming the session, stored unused. A termination response is also `200`, but has a JSON body and no cookie, so it fails this check. It returns the `refresh_token` cookie the response sets, which a renewal clears.
+- `requireTermination(t, reply, sessionIdentifier)` is the opposite check: `200` with exactly the termination JSON, no cookie and no challenge.
+
+A minimal registration and first refresh in package `api`, written out. Checking only for `200` would also pass on termination:
 
 ```go
+db := testutil.NewTestDB(t)
 _, ts := newDBSCServer(t, db, dbscServerOptions{})
 b := newDBSCBrowser(t, ts, "ES256")
-signedInDBSCBrowser(t, ctx, b, email) // creates the user, then signs in
-resp := b.register(t, ctx, b.offer(t, ctx), nil) // 200 with instructions and an advance challenge
-resp.Body.Close()
-if reply := b.signedRefresh(t, ctx); reply.StatusCode != http.StatusOK { // new access cookie, refresh cookie cleared
-	t.Fatalf("refresh: got %d, want 200", reply.StatusCode)
-}
+userID, sessionID := registeredDBSCBrowser(t, ctx, b, email) // fails unless registration succeeds
+requireRenewal(t, ctx, db, b.signedRefresh(t, ctx), userID, sessionID) // fails on termination or any other answer
 ```
 
 The tests in `internal/api/dbsc_test.go` cover each case of the exchange above; run them with `go test ./internal/api -run 'TestDBSC|TestMe_' -count=1`. The helpers model the requests, not Chrome's decisions: they do not apply the signing quota, the 120-second proactive refresh, scope rules, or what Chrome does with each status code. Those come only from a real browser.

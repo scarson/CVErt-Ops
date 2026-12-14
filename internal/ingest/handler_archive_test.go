@@ -112,7 +112,7 @@ func readOSVCursor(t *testing.T, db *testutil.TestDB) (osv.Cursor, *time.Time) {
 // advisory modified_id.csv lists as changed, and does not download all.zip.
 func TestFeedHandler_OSVBackfillContinuesAcrossJobsThenRunsIncrementally(t *testing.T) {
 	db := testutil.NewTestDB(t)
-	captureLogs(t)
+	testutil.CaptureDefaultLog(t, testutil.TextLog, nil)
 
 	total := feed.ArchivePageSize + 1
 	newest := time.Date(2026, 11, 7, 12, 0, 0, 0, time.UTC)

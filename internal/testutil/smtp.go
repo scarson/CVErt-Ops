@@ -1,5 +1,5 @@
-// ABOUTME: Test helper that starts an Inbucket SMTP testcontainer for email integration tests.
-// ABOUTME: Use NewTestSMTP(t) to get an SMTP host and port for tests that send email.
+// ABOUTME: Test helpers for email integration tests: an Inbucket SMTP sink, shared per test
+// ABOUTME: binary (SharedSMTP) or per test (NewTestSMTP), with a private mailbox per test and its readers.
 package testutil
 
 import (
@@ -7,15 +7,22 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
+	"os"
 	"strconv"
+	"sync"
 	"testing"
 	"time"
 
+	"github.com/testcontainers/testcontainers-go"
 	"github.com/testcontainers/testcontainers-go/modules/inbucket"
 )
+
+// inbucketImage is the Inbucket image every SMTP sink runs.
+const inbucketImage = "inbucket/inbucket:sha-2d409bb"
 
 // TestSMTP holds connection details for an Inbucket SMTP test server.
 type TestSMTP struct {
@@ -30,7 +37,7 @@ func NewTestSMTP(t *testing.T) *TestSMTP {
 	t.Helper()
 	ctx := context.Background()
 
-	ctr, err := inbucket.Run(ctx, "inbucket/inbucket:sha-2d409bb", ownedContainer(t))
+	ctr, err := inbucket.Run(ctx, inbucketImage, ownedContainer(t))
 	// Run returns a container that was created but never became ready
 	// together with the error, so termination is registered first.
 	if ctr != nil {
@@ -44,26 +51,122 @@ func NewTestSMTP(t *testing.T) *TestSMTP {
 		t.Fatalf("start inbucket container: %v", err)
 	}
 
+	info, err := smtpInfo(ctx, ctr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return info
+}
+
+// smtpInfo reads a running Inbucket container's SMTP address and web URL.
+func smtpInfo(ctx context.Context, ctr *inbucket.InbucketContainer) (*TestSMTP, error) {
 	smtpURL, err := ctr.SmtpConnection(ctx)
 	if err != nil {
-		t.Fatalf("get inbucket SMTP connection: %v", err)
+		return nil, fmt.Errorf("get inbucket SMTP connection: %w", err)
 	}
-
 	host, portStr, err := net.SplitHostPort(smtpURL)
 	if err != nil {
-		t.Fatalf("parse SMTP connection %q: %v", smtpURL, err)
+		return nil, fmt.Errorf("parse SMTP connection %q: %w", smtpURL, err)
 	}
 	port, err := strconv.Atoi(portStr)
 	if err != nil {
-		t.Fatalf("parse SMTP port %q: %v", portStr, err)
+		return nil, fmt.Errorf("parse SMTP port %q: %w", portStr, err)
 	}
-
 	webURL, err := ctr.WebInterface(ctx)
 	if err != nil {
-		t.Fatalf("get inbucket web interface: %v", err)
+		return nil, fmt.Errorf("get inbucket web interface: %w", err)
 	}
+	return &TestSMTP{Host: host, Port: port, WebURL: webURL}, nil
+}
 
-	return &TestSMTP{Host: host, Port: port, WebURL: webURL}
+// smtpSink is an Inbucket container and its connection details.
+type smtpSink struct {
+	ctr  *inbucket.InbucketContainer
+	info *TestSMTP
+}
+
+// smtpShare starts one sink on first use and returns it, or its start error, to
+// every caller. Tests build their own with a fake start; the binary's is
+// sharedSMTP.
+type smtpShare struct {
+	start func(ctx context.Context) (*smtpSink, error)
+	once  sync.Once
+	sink  *smtpSink // nil until a start succeeded; Run terminates it
+	err   error
+}
+
+// sharedSMTP is the test binary's SMTP sink, started by the first SharedSMTP.
+var sharedSMTP = &smtpShare{start: func(ctx context.Context) (*smtpSink, error) { return startSMTP(ctx) }}
+
+// errSMTPStartInterrupted is the result left behind if the start panics: the
+// Once is done either way, and no caller may then see a nil sink as success.
+var errSMTPStartInterrupted = errors.New("shared SMTP sink start did not finish")
+
+// get starts the sink on the first call and returns that start's result to all.
+func (s *smtpShare) get(ctx context.Context) (*smtpSink, error) {
+	s.once.Do(func() {
+		s.err = errSMTPStartInterrupted
+		s.sink, s.err = s.start(ctx)
+	})
+	return s.sink, s.err
+}
+
+// SharedSMTP returns the test binary's Inbucket SMTP sink, starting it on first
+// use. Every caller gets the same server; give each test its own Mailbox. The
+// container is terminated by Run, so the package's TestMain must call Run.
+func SharedSMTP(t *testing.T) *TestSMTP {
+	t.Helper()
+	info, err := sharedSMTPInfo()
+	if err != nil {
+		t.Fatalf("shared SMTP sink: %v", err)
+	}
+	return info
+}
+
+// sharedSMTPInfo checks that TestMain called Run, then returns the binary's sink.
+func sharedSMTPInfo() (*TestSMTP, error) {
+	if err := checkRunner(); err != nil {
+		return nil, err
+	}
+	sink, err := sharedSMTP.get(context.Background())
+	if err != nil {
+		return nil, err
+	}
+	return sink.info, nil
+}
+
+// startSMTP starts an owner-labelled Inbucket container. A container that was
+// created but did not become ready, or whose connection details cannot be read,
+// is terminated before the error is returned.
+func startSMTP(ctx context.Context, opts ...testcontainers.ContainerCustomizer) (*smtpSink, error) {
+	owner, err := OwnerOption()
+	if err != nil {
+		return nil, err
+	}
+	ctr, err := inbucket.Run(ctx, inbucketImage, append([]testcontainers.ContainerCustomizer{owner}, opts...)...)
+	started := false
+	if ctr != nil {
+		defer func() {
+			if started {
+				return
+			}
+			// A fresh context: Terminate passes it to the container removal.
+			termCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+			defer cancel()
+			if termErr := ctr.Terminate(termCtx); termErr != nil {
+				fmt.Fprintf(os.Stderr, "testutil: terminate inbucket container that failed to start: %v\n", termErr)
+			}
+		}()
+	}
+	if err != nil {
+		return nil, fmt.Errorf("start inbucket container: %w", err)
+	}
+	info, err := smtpInfo(ctx, ctr)
+	if err != nil {
+		return nil, err
+	}
+	started = true
+	return &smtpSink{ctr: ctr, info: info}, nil
 }
 
 // Mailbox is one test's private Inbucket mailbox: Address receives mail, and

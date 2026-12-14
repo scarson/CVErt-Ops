@@ -15,6 +15,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/golang-migrate/migrate/v4"
 	migratepg "github.com/golang-migrate/migrate/v4/database/postgres"
@@ -95,16 +96,32 @@ var (
 )
 
 // Run runs the package's tests and then terminates the shared Postgres
-// container, if any test started one. Every package that calls NewTestDB needs
+// container and the shared SMTP sink, each if a test started it. Every package
+// that calls NewTestDB, NewCorpusDB or SharedSMTP needs
 //
 //	func TestMain(m *testing.M) { os.Exit(testutil.Run(m)) }
 func Run(m *testing.M) int {
 	runActive.Store(true)
 	code := m.Run()
-	if shared != nil {
-		shared.close()
-	}
+	// Every test has finished, so nothing still writes the shared state read here.
+	closeSharedContainers(shared, sharedSMTP.sink)
 	return code
+}
+
+// closeSharedContainers terminates the shared Postgres cluster and the shared
+// SMTP sink, each if it was started and independently of the other, so a binary
+// that used only one of them still removes it.
+func closeSharedContainers(c *cluster, s *smtpSink) {
+	if c != nil {
+		c.close()
+	}
+	if s != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		if err := s.ctr.Terminate(ctx); err != nil {
+			fmt.Fprintf(os.Stderr, "testutil: terminate shared inbucket container: %v\n", err)
+		}
+	}
 }
 
 // checkRunner reports whether the test binary's TestMain called Run.

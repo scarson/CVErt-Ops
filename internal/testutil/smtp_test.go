@@ -56,7 +56,7 @@ func TestNewMailbox_UniqueLowerCaseLocalParts(t *testing.T) {
 
 func TestMailbox_ReceivesOnlyItsOwnMail(t *testing.T) {
 	t.Parallel()
-	sink := NewTestSMTP(t)
+	sink := SharedSMTP(t)
 	a, b := sink.NewMailbox(t), sink.NewMailbox(t)
 
 	sendTestMail(t, sink, a.Address, "only for a")
@@ -77,7 +77,7 @@ func TestMailbox_ReceivesOnlyItsOwnMail(t *testing.T) {
 // a mailbox by the address's local part, lower-cased, whatever the domain.
 func TestMailbox_NamedByLocalPart(t *testing.T) {
 	t.Parallel()
-	sink := NewTestSMTP(t)
+	sink := SharedSMTP(t)
 	a := sink.NewMailbox(t)
 
 	sendTestMail(t, sink, strings.ToUpper(a.Name)+"@other.test", "another domain")
@@ -89,7 +89,7 @@ func TestMailbox_NamedByLocalPart(t *testing.T) {
 
 func TestMailbox_MessageHasHeaders(t *testing.T) {
 	t.Parallel()
-	sink := NewTestSMTP(t)
+	sink := SharedSMTP(t)
 	a := sink.NewMailbox(t)
 	want := map[string]string{"first": "one", "second": "two"}
 	sendTestMail(t, sink, a.Address, "first", "X-Cvert-Test: one")

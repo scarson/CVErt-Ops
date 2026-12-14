@@ -16,6 +16,7 @@ import (
 	"sync/atomic"
 	"syscall"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/scarson/cvert-ops/internal/apiclient"
@@ -379,17 +380,45 @@ func TestCancelDuringWaitReturnsPromptly(t *testing.T) {
 	}
 }
 
+// TestRealClockWaitEndsOnCancel runs a call into the real clock's wait inside
+// a synctest bubble, whose clock is fake: synctest.Wait returns once the call
+// is blocked in the wait, the context is then cancelled, and the call must
+// return context.Canceled with no bubble time passed. A wait that ignored
+// cancellation would return only when the bubble's clock reached the
+// one-hour Retry-After.
 func TestRealClockWaitEndsOnCancel(t *testing.T) {
-	ctx, cancel := context.WithCancel(t.Context())
-	cancel()
-	rt := thenWhoami(answer(429, apiclient.ProblemTypeRateLimited, "3600"))
-	c := inProcessClient(t, rt)
-	p := apiclient.CLIPolicy(2 * time.Hour)
-	start := time.Now()
-	_, err := c.Whoami(apiclient.NewExecution(ctx, p))
-	if !errors.Is(err, context.Canceled) || time.Since(start) > 5*time.Second || rt.count() != 0 {
-		t.Fatalf("err %v after %v and %d requests, want context.Canceled at once and none sent", err, time.Since(start), rt.count())
-	}
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		rt := thenWhoami(answer(429, apiclient.ProblemTypeRateLimited, "3600"))
+		c := inProcessClient(t, rt)
+		done := make(chan error, 1)
+		start := time.Now()
+		go func() {
+			_, err := c.Whoami(apiclient.NewExecution(ctx, apiclient.CLIPolicy(2*time.Hour)))
+			done <- err
+		}()
+		synctest.Wait()
+		select {
+		case err := <-done:
+			t.Fatalf("the call returned before the cancel: %v", err)
+		default:
+		}
+		if rt.count() != 1 {
+			t.Fatalf("%d requests before the wait, want 1", rt.count())
+		}
+		cancel()
+		err := <-done
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("err = %v, want context.Canceled", err)
+		}
+		if elapsed := time.Since(start); elapsed != 0 {
+			t.Fatalf("the call returned after %v of bubble time, want at once on cancel", elapsed)
+		}
+		if rt.count() != 1 {
+			t.Fatalf("%d requests, want 1: no attempt after the cancelled wait", rt.count())
+		}
+	})
 }
 
 func TestHookRunsBeforeEveryRetry(t *testing.T) {

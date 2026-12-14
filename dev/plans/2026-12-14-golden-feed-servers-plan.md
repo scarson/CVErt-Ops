@@ -105,7 +105,7 @@ notes and commit messages.
 <!-- Plan review and Overall are the only lines above the table. New content goes
      in the Deviations / Discoveries subsections below it — never above the table. -->
 
-**Plan review:** ⬜ NOT RUN
+**Plan review:** ✅ COMPLETED 2026-12-14 — 2 rounds, terminating round independent (Astra, gpt-6.3-astra, `codex-collab` session `cvert-testaudit-infra` turns 31 and 32). Round 1: 2 blocking findings (the NVD adopter client, a contradictory handler contract), 5 should-fix and 2 nits, all applied. Round 2: all round-1 findings resolved or partly resolved. Its one blocker, a concurrency test asking for ten distinct valid paths, which no constructor has, was applied with its four smaller points: an extensionless Red Hat ID that has a fixture, exact recorded reasons for empty credential values, recording order rather than arrival order, and the digest described as a 64-bit prefix.
 **Overall:** Not started. Branch `claude/test-audit-golden-servers`, cut from `origin/dev` and merged with `origin/dev` at `5edbe894`. That merge brought in PR #436, after which the four golden tests fetch through `NewFixtureClient`. It changed only test files; `seedcorpus.go`, the adapters and the migrations are untouched.
 
 Before-runs were taken 2026-12-14T11:49-11:52Z on code identical in those paths, all passing:
@@ -113,7 +113,7 @@ Before-runs were taken 2026-12-14T11:49-11:52Z on code identical in those paths,
 - `internal/api`, three `TestGetCVE_*` callers that read NVD and MITRE golden patches (`u10-api.txt`): 3 cases (`20261214T114949Z-infra-u10-before-api.jsonl`).
 - `internal/merge`, four such callers (`u10-merge.txt`): 4 cases (`20261214T115003Z-infra-u10-before-merge.jsonl`).
 - `internal/alert`, `TestProductMatch_AcceptanceCNAThenNVD`: 1 case (`20261214T115011Z-infra-u10-before-alert.jsonl`).
-- **Seeded-corpus digest:** each table's row count and a SHA-256 of its rows, with the clock and random columns normalized as `corpus_test.go`'s `generatedColumns` lists them. 55 tables, 11 with rows (`runs/infra/u10-digest-before.txt`, from `20261214T115236Z-infra-u10-digest-before.jsonl`).
+- **Seeded-corpus digest:** each table's row count and the first 8 bytes (64 bits) of a SHA-256 over its rows in a fixed order, with the clock and random columns normalized as `corpus_test.go`'s `generatedColumns` lists them. 55 tables, 11 with rows (`runs/infra/u10-digest-before.txt`, from `20261214T115236Z-infra-u10-digest-before.jsonl`).
 
 | Phase | Status | Ship SHA(s) | Notes |
 |---|---|---|---|
@@ -169,7 +169,7 @@ type GoldenFeedServer struct {
 }
 
 func (s *GoldenFeedServer) Requests() int64       // requests received, refused or not
-func (s *GoldenFeedServer) Unexpected() error     // nil, or one error listing every refused request in arrival order
+func (s *GoldenFeedServer) Unexpected() error     // nil, or one error listing every refused request in the order they were recorded
 func (s *GoldenFeedServer) CheckAtCleanup(t testing.TB) // t.Cleanup: Close the server, then t.Errorf("%v", Unexpected()) if non-nil
 ```
 
@@ -204,7 +204,7 @@ The record is appended under `mu` **before** the response is written. So once th
 **What strict routing changes.** Today the servers serve NVD and MITRE for any path, and MSRC and Red Hat by suffix. The constructors require the adapters' real paths, all of which are listed above. If an adapter's URL changes, its golden fetch fails with the recorded path, instead of passing on a fixture served at a path the adapter no longer uses.
 
 **seedcorpus adoption.** `fetchNVDGolden`, `fetchMITREGolden`, `fetchMSRCGolden` and `fetchRedHatGolden` each:
-1. build the server with the unexported constructor, returning its error;
+1. build the server with the unexported constructor, returning its error, and `defer srv.Close()` so a panic in the fetch still closes it (`Close` is safe to call twice);
 2. fetch through `NewFixtureClient(<upstream>, srv.Server)` as now, with no other change to adapter construction, cursors or `fetchAllPatches`;
 3. close the server, then return `errors.Join(fetchErr, srv.Unexpected())`. The adapter's error comes first, and the recorded paths are kept even when the adapter fails, because the NVD adapter's own error does not name the path.
 
@@ -235,13 +235,13 @@ Requests in these tests go through `srv.Client()`, plain HTTP to the server, nev
   - **NVD:** `/other/rest/json/cves/2.0`, sent **before** the valid request, which must then still get page 1. Also a second valid request past the last page, recorded as `no fixture page left`.
   - **MITRE:** `/CVEProject/cvelistV5/archive/refs/heads/other.zip` and `/main.zip`.
   - **MSRC:** `/other/changes.csv`, and `/csaf/advisories/2025/msrc_cve-2026-32194.json`, a known file name in the wrong directory.
-  - **Red Hat:** `/other/cve.json`, `/hydra/rest/securitydata/cve/CVE-2026-0001` (extensionless), `cve/..%2Fsecret.json`, and `cve/<an existing detail id>.json` under the wrong prefix `/hydra/rest/other/cve/`.
+  - **Red Hat:** `/other/cve.json`, `/hydra/rest/securitydata/cve/CVE-2026-31938`, extensionless for an ID that has a detail fixture (`list.json:3`), so only the extension rule refuses it. Separately, `cve/CVE-2026-0001.json`, a well-formed ID with no detail file, is refused at request time with `no fixture`, `cve/..%2Fsecret.json`, and `cve/<an existing detail id>.json` under the wrong prefix `/hydra/rest/other/cve/`.
 
 **Shared**, on any one constructor:
 - a POST gets 405;
-- `apiKey` and `Authorization` get 400, each with a non-empty and an empty value; the recorded text never contains the value.
+- `apiKey` and `Authorization` get 400, each with a non-empty and an empty value. Each case asserts its exact recorded reason. For the non-empty synthetic values, a separate check asserts that the recorded text does not contain the value.
 
-**Concurrency:** one server receives 20 concurrent requests, 10 valid and 10 refused, with distinct paths. Afterwards `Requests()` is exactly 20, and `Unexpected()` names all 10 refused paths and returns the same text on a second call. It runs under `-race`.
+**Concurrency:** one MSRC server receives 20 concurrent requests: GET `/csaf/advisories/changes.csv` ten times, and ten distinct refused paths. Afterwards there are exactly ten 200 responses and ten 404s; `Requests()` is exactly 20; and `Unexpected()` holds exactly ten refusals, naming each refused path once, and returns the same text on a second call. No order between the concurrent requests is asserted. It runs under `-race`.
 
 **`CheckAtCleanup`:** a fake `testing.TB` embeds `testing.TB` and records `Errorf` and `Cleanup` calls. Running the recorded cleanups calls `Errorf` once after a refused request and never after a clean run. The server is closed afterwards: a request then fails to connect.
 
@@ -258,7 +258,7 @@ Do NOT change `fetchGHSAGolden`, `fetchOSVGolden`, `fetchKEVGolden`, `applyEPSSG
 ### Task 1.3: Evidence
 
 - **After-runs:** the same four sets as the before-runs, each compared with `test-targeted diff-cases`, which must report `STATUS: SAME`. `TestSeedCorpus` and `TestValidateGoldenCorpus_*` exercise all four fetchers. The callers exercise NVD and MITRE through `GoldenPatch`.
-- **Seeded corpus unchanged:** rerun the uncommitted digest test, `internal/testutil/zz_corpus_digest_test.go`. It is a measurement aid, deleted before committing. The digest of all 55 tables must match `u10-digest-before.txt` exactly.
+- **Seeded corpus unchanged:** rerun the uncommitted digest test, `internal/testutil/zz_corpus_digest_test.go`. It is a measurement aid, deleted before committing. All 55 lines, each a row count and a 64-bit digest prefix, must match `u10-digest-before.txt` exactly.
 - **Breaks,** none needing the network, and each must turn the named tests red:
   1. the shared handler serves a refused request silently, writing 404 without recording it: the refused-path tests go red;
   2. the credential check is removed: the credential tests go red;

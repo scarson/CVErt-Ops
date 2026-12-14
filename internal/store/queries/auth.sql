@@ -43,11 +43,6 @@ VALUES (@jti, @user_id, @token_version, @expires_at, @session_id, @created_at);
 -- name: GetRefreshToken :one
 SELECT * FROM refresh_tokens WHERE jti = $1 LIMIT 1;
 
--- name: MarkRefreshTokenUsed :exec
-UPDATE refresh_tokens
-SET used_at = @used_at::timestamptz, replaced_by_jti = @replaced_by_jti
-WHERE jti = @jti;
-
 -- name: MarkRefreshTokenUsedIfUnused :one
 -- Marks the token used only if no earlier use committed, and returns its jti.
 -- No row means the token was already used or does not exist. Used by RefreshBrowserSession.

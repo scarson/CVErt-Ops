@@ -463,16 +463,7 @@ func TestLogin_CreateBrowserSessionFails_NoCookies(t *testing.T) {
 
 	// Only sign-in code logs messages starting with "sign-in"; records from other
 	// tests' goroutines are ignored.
-	var signInRecords []map[string]any
-	for line := range bytes.Lines(logs.Bytes()) {
-		var record map[string]any
-		if err := json.Unmarshal(line, &record); err != nil {
-			t.Fatalf("parse log line %q: %v", line, err)
-		}
-		if msg, _ := record["msg"].(string); strings.HasPrefix(msg, "sign-in") {
-			signInRecords = append(signInRecords, record)
-		}
-	}
+	signInRecords := logRecordsWithPrefix(t, logs, "sign-in")
 	if len(signInRecords) != 1 || signInRecords[0]["level"] != "ERROR" ||
 		signInRecords[0]["msg"] != "sign-in: create browser session" ||
 		!strings.Contains(fmt.Sprint(signInRecords[0]["error"]), "test_refuse_insert") {
@@ -1685,17 +1676,7 @@ func TestRefreshConsumeFails_NoCookies(t *testing.T) {
 // tests' goroutines write are ignored.
 func refreshLogRecords(t *testing.T, logs *testutil.CapturedLog) []map[string]any {
 	t.Helper()
-	var records []map[string]any
-	for line := range bytes.Lines(logs.Bytes()) {
-		var record map[string]any
-		if err := json.Unmarshal(line, &record); err != nil {
-			t.Fatalf("parse log line %q: %v", line, err)
-		}
-		if msg, _ := record["msg"].(string); strings.HasPrefix(msg, "refresh") {
-			records = append(records, record)
-		}
-	}
-	return records
+	return logRecordsWithPrefix(t, logs, "refresh")
 }
 
 func TestRefreshTheftDetection(t *testing.T) {
@@ -1816,6 +1797,18 @@ func confirmSessionThroughStore(t *testing.T, ctx context.Context, db *testutil.
 	}
 }
 
+// browserSessionRow returns the session's browser_sessions row as JSON, to compare
+// before and after a call that must not change it.
+func browserSessionRow(t *testing.T, ctx context.Context, db *testutil.TestDB, sessionID uuid.UUID) string {
+	t.Helper()
+	var row string
+	if err := db.DB().QueryRowContext(ctx,
+		`SELECT row_to_json(s)::text FROM browser_sessions s WHERE s.id = $1`, sessionID).Scan(&row); err != nil {
+		t.Fatalf("read browser session %s: %v", sessionID, err)
+	}
+	return row
+}
+
 // requireClosedSessionRefreshEvent fails the test unless exactly one
 // auth.closed_session_refresh event was stored, a warning for userID naming
 // sessionID, with confirmed as given.
@@ -1862,6 +1855,7 @@ func TestRefresh_ConfirmedSession_401WithEventNoRevocation(t *testing.T) {
 	}
 	confirmSessionThroughStore(t, ctx, db, sessionID)
 	before := userRefreshJTIs(t, ctx, db, userID)
+	sessionBefore := browserSessionRow(t, ctx, db, sessionID)
 
 	res, err := postRefresh(ctx, ts.Client(), ts.URL, tokenA)
 	if err != nil {
@@ -1870,6 +1864,9 @@ func TestRefresh_ConfirmedSession_401WithEventNoRevocation(t *testing.T) {
 	if res.status != http.StatusUnauthorized || res.detail != "session invalidated" || len(res.setCookies) != 0 {
 		t.Errorf("refresh of the confirmed session: status=%d detail=%q cookies=%q, want 401 \"session invalidated\" with no cookies",
 			res.status, res.detail, res.setCookies)
+	}
+	if after := browserSessionRow(t, ctx, db, sessionID); after != sessionBefore {
+		t.Errorf("session row = %s, want %s (unchanged)", after, sessionBefore)
 	}
 	if after := userRefreshJTIs(t, ctx, db, userID); !maps.Equal(after, before) {
 		t.Errorf("refresh token rows = %v, want %v (nothing stored)", after, before)
@@ -1904,6 +1901,7 @@ func TestRefresh_EndedSession_401WithEvent(t *testing.T) {
 		t.Fatalf("EndBrowserSession: %v", err)
 	}
 	before := userRefreshJTIs(t, ctx, db, userID)
+	sessionBefore := browserSessionRow(t, ctx, db, sessionID)
 
 	res, err := postRefresh(ctx, ts.Client(), ts.URL, tokenA)
 	if err != nil {
@@ -1912,6 +1910,9 @@ func TestRefresh_EndedSession_401WithEvent(t *testing.T) {
 	if res.status != http.StatusUnauthorized || res.detail != "session invalidated" || len(res.setCookies) != 0 {
 		t.Errorf("refresh of the ended session: status=%d detail=%q cookies=%q, want 401 \"session invalidated\" with no cookies",
 			res.status, res.detail, res.setCookies)
+	}
+	if after := browserSessionRow(t, ctx, db, sessionID); after != sessionBefore {
+		t.Errorf("session row = %s, want %s (unchanged)", after, sessionBefore)
 	}
 	if after := userRefreshJTIs(t, ctx, db, userID); !maps.Equal(after, before) {
 		t.Errorf("refresh token rows = %v, want %v (nothing stored)", after, before)
@@ -1938,7 +1939,7 @@ func TestRefresh_ReuseIncrementFails_500(t *testing.T) {
 		t.Fatalf("first refresh: status=%d err=%v", first.status, err)
 	}
 	if _, err := db.DB().ExecContext(ctx,
-		"UPDATE refresh_tokens SET used_at = now() - interval '2 minutes' WHERE jti = $1", jtiA); err != nil {
+		"UPDATE refresh_tokens SET used_at = used_at - interval '2 minutes' WHERE jti = $1", jtiA); err != nil {
 		t.Fatalf("backdate used_at: %v", err)
 	}
 	if _, err := db.DB().ExecContext(ctx, fmt.Sprintf(

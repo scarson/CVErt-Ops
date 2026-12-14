@@ -66,7 +66,11 @@ func (srv *Server) oidcBuildOAuthConfig(ctx context.Context, conn *store.SSOConn
 }
 
 // oidcInitRedirect generates state + nonce, sets cookies, and redirects to the IdP.
-func (srv *Server) oidcInitRedirect(w http.ResponseWriter, r *http.Request, conn *store.SSOConnectionRow, redirectURL string) {
+// With endEarlierSession, a sign-in start, it ends the browser session the access
+// cookie names through endSessionBeforeProviderSignIn just before the redirect,
+// once the provider configuration is built: a provider that cannot be discovered
+// answers an error and signs no one out.
+func (srv *Server) oidcInitRedirect(w http.ResponseWriter, r *http.Request, conn *store.SSOConnectionRow, redirectURL string, endEarlierSession bool) {
 	ctx := r.Context()
 
 	oauthCfg, _, err := srv.oidcBuildOAuthConfig(ctx, conn, redirectURL)
@@ -92,6 +96,9 @@ func (srv *Server) oidcInitRedirect(w http.ResponseWriter, r *http.Request, conn
 		return
 	}
 
+	if endEarlierSession && !srv.endSessionBeforeProviderSignIn(w, r) {
+		return
+	}
 	srv.setStateCookie(w, state)
 	srv.setNonceCookie(w, nonce)
 	authURL := oauthCfg.AuthCodeURL(state, oauth2.SetAuthURLParam("nonce", nonce))
@@ -198,7 +205,8 @@ func (srv *Server) oidcVerifyCallback(w http.ResponseWriter, r *http.Request, re
 // ── Login flow ──────────────────────────────────────────────────────────────
 
 // oidcLoginHandler handles GET /api/v1/auth/oidc/{connection_id}/login.
-// Loads the SSO connection from DB, builds an OIDC provider, and redirects to the IdP.
+// Loads the SSO connection from DB, builds an OIDC provider, ends the browser
+// session the access cookie names, and redirects to the IdP.
 func (srv *Server) oidcLoginHandler(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 
@@ -223,7 +231,7 @@ func (srv *Server) oidcLoginHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	srv.oidcInitRedirect(w, r, conn, srv.cfg.ExternalURL+"/api/v1/auth/oidc/callback")
+	srv.oidcInitRedirect(w, r, conn, srv.cfg.ExternalURL+"/api/v1/auth/oidc/callback", true)
 }
 
 // oidcCallbackHandler handles GET /api/v1/auth/oidc/callback.
@@ -280,7 +288,7 @@ func (srv *Server) oidcLinkInitHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	srv.oidcInitRedirect(w, r, conn, srv.cfg.ExternalURL+"/api/v1/auth/oidc/link-callback")
+	srv.oidcInitRedirect(w, r, conn, srv.cfg.ExternalURL+"/api/v1/auth/oidc/link-callback", false)
 }
 
 // oidcLinkCallbackHandler handles GET /api/v1/auth/oidc/link-callback.

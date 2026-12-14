@@ -675,12 +675,14 @@ func TestRefreshBrowserSession_ConfirmedSession(t *testing.T) {
 	now := testNow()
 	sessionID, jti := createSessionWithToken(t, ctx, s, user.ID, now.Add(-time.Hour))
 	markSessionConfirmed(t, ctx, s, sessionID, now.Add(-time.Minute))
+	before := snapshotSession(t, ctx, s, sessionID)
 
 	p := refreshParams(jti, now)
 	res := mustRefresh(t, ctx, s, p, store.RefreshSessionClosed)
 	if !res.Confirmed || res.User.ID != user.ID || res.SessionID != sessionID {
 		t.Errorf("result = %+v, want a confirmed closed session %v of user %v", res, sessionID, user.ID)
 	}
+	requireSessionUnchanged(t, ctx, s, sessionID, before)
 	requireTokenUnused(t, ctx, s, jti)
 	assertRefreshTokenAbsent(t, s, ctx, p.NewJTI)
 	if v := userTokenVersion(t, ctx, s, user.ID); v != 1 {
@@ -698,12 +700,14 @@ func TestRefreshBrowserSession_EndedSession(t *testing.T) {
 		now := testNow()
 		sessionID, jti := createSessionWithToken(t, ctx, s, user.ID, now.Add(-time.Hour))
 		markSessionEnded(t, ctx, s, sessionID, now.Add(-time.Minute))
+		before := snapshotSession(t, ctx, s, sessionID)
 
 		p := refreshParams(jti, now)
 		res := mustRefresh(t, ctx, s, p, store.RefreshSessionClosed)
 		if res.Confirmed || res.User.ID != user.ID || res.SessionID != sessionID {
 			t.Errorf("result = %+v, want an ended, unconfirmed session %v of user %v", res, sessionID, user.ID)
 		}
+		requireSessionUnchanged(t, ctx, s, sessionID, before)
 		requireTokenUnused(t, ctx, s, jti)
 		assertRefreshTokenAbsent(t, s, ctx, p.NewJTI)
 		if v := userTokenVersion(t, ctx, s, user.ID); v != 1 {
@@ -716,8 +720,10 @@ func TestRefreshBrowserSession_EndedSession(t *testing.T) {
 		rotated := testNow().Add(-time.Hour)
 		sessionID, oldJTI, _ := rotateOnce(t, ctx, s, user.ID, rotated.Add(-time.Hour), rotated)
 		markSessionEnded(t, ctx, s, sessionID, rotated.Add(time.Minute))
+		before := snapshotSession(t, ctx, s, sessionID)
 
 		mustRefresh(t, ctx, s, refreshParams(oldJTI, testNow()), store.RefreshSessionClosed)
+		requireSessionUnchanged(t, ctx, s, sessionID, before)
 		if v := userTokenVersion(t, ctx, s, user.ID); v != 1 {
 			t.Errorf("token_version = %d, want 1 (a closed session is not a reuse)", v)
 		}
@@ -1485,7 +1491,9 @@ func TestOfferDBSCRegistration_ThrottleBoundary(t *testing.T) {
 
 // TestOfferDBSCRegistration_LapseBoundary covers a session registered and never
 // confirmed: it is offered registration again once it was registered at least the
-// lapse ago. Each case has its own session, registered at t0.
+// lapse ago. Each case has its own session, offered registration a minute before
+// t0 and registered at t0, so the lapse is measured from dbsc_registered_at and
+// not from the offer.
 func TestOfferDBSCRegistration_LapseBoundary(t *testing.T) {
 	t.Parallel()
 	s := testutil.NewTestDB(t)
@@ -1505,7 +1513,9 @@ func TestOfferDBSCRegistration_LapseBoundary(t *testing.T) {
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			sessionID, _ := createSessionWithToken(t, ctx, s, user.ID, t0.Add(-time.Hour))
-			jwk, _ := registerSession(t, ctx, s, sessionID, t0)
+			jwk := testP256JWK(t)
+			first := mustOffer(t, ctx, s, sessionID, t0.Add(-time.Minute))
+			mustRegister(t, ctx, s, registerParams(first, jwk, t0), store.DBSCAccepted)
 
 			again := newChallenge()
 			if got := offer(t, ctx, s, sessionID, again, t0.Add(c.after)); got != c.want {
@@ -1670,6 +1680,19 @@ func TestRegisterDBSCKey_AlreadyRegistered(t *testing.T) {
 		before := snapshotSession(t, ctx, s, sessionID)
 
 		p := registerParams(challenge, testP256JWK(t), t0.Add(2*time.Minute))
+		mustRegister(t, ctx, s, p, store.DBSCAlreadyRegistered)
+		requireSessionUnchanged(t, ctx, s, sessionID, before)
+		requireChallengeAbsent(t, ctx, s, p.NextChallenge)
+	})
+
+	t.Run("registered, just before the lapse", func(t *testing.T) {
+		sessionID, _ := createSessionWithToken(t, ctx, s, user.ID, t0.Add(-time.Hour))
+		registerSession(t, ctx, s, sessionID, t0)
+		justBefore := t0.Add(testRegistrationLapse - time.Microsecond)
+		challenge := insertChallenge(t, ctx, s, sessionID, "registration", justBefore, testRegistrationTTL)
+		before := snapshotSession(t, ctx, s, sessionID)
+
+		p := registerParams(challenge, testP256JWK(t), justBefore)
 		mustRegister(t, ctx, s, p, store.DBSCAlreadyRegistered)
 		requireSessionUnchanged(t, ctx, s, sessionID, before)
 		requireChallengeAbsent(t, ctx, s, p.NextChallenge)
@@ -2071,7 +2094,8 @@ func TestRenewDBSCSession_FirstRenewalConfirms(t *testing.T) {
 	created := now.Add(-2 * time.Hour)
 	rotated := created.Add(time.Minute)
 	sessionID, oldJTI, replacementJTI := rotateOnce(t, ctx, s, user.ID, created, rotated)
-	_, otherJTI := createSessionWithToken(t, ctx, s, user.ID, created)
+	otherID, otherJTI := createSessionWithToken(t, ctx, s, user.ID, created)
+	otherBefore := snapshotSession(t, ctx, s, otherID)
 	registered := now.Add(-10 * time.Minute)
 	_, advance := registerSession(t, ctx, s, sessionID, registered)
 
@@ -2107,11 +2131,17 @@ func TestRenewDBSCSession_FirstRenewalConfirms(t *testing.T) {
 	requireChallengeUsed(t, ctx, s, p.NextChallenge, second.Now)
 	requireChallengeStored(t, ctx, s, second.NextChallenge, sessionID, "refresh", second.Now, testRefreshChallengeTTL)
 	requireTokenUnused(t, ctx, s, otherJTI)
+	// The user's other session stays unconfirmed: confirmation is per session.
+	if other := loadSession(t, ctx, s, otherID); other.DbscConfirmedAt.Valid {
+		t.Errorf("other session dbsc_confirmed_at = %v, want unset", other.DbscConfirmedAt)
+	}
+	requireSessionUnchanged(t, ctx, s, otherID, otherBefore)
 }
 
 // TestRenewDBSCSession_ChallengeRefused covers refresh challenges a renewal cannot
 // use: one already used, another session's, one at its expiry, a registration
-// challenge and an unknown one. Each changes nothing, for either session.
+// challenge and an unknown one. Each changes nothing, for either session. One
+// presented just before its expiry is accepted, which places the boundary.
 func TestRenewDBSCSession_ChallengeRefused(t *testing.T) {
 	t.Parallel()
 	s := testutil.NewTestDB(t)
@@ -2151,6 +2181,13 @@ func TestRenewDBSCSession_ChallengeRefused(t *testing.T) {
 	t.Run("at expiry", func(t *testing.T) {
 		sessionID, advance := registered(t)
 		requireRefused(t, renewParams(sessionID, advance, t0, t0.Add(testRefreshChallengeTTL)))
+	})
+
+	t.Run("just before expiry is accepted", func(t *testing.T) {
+		sessionID, advance := registered(t)
+		p := renewParams(sessionID, advance, t0, t0.Add(testRefreshChallengeTTL-time.Microsecond))
+		mustRenew(t, ctx, s, p, store.DBSCAccepted)
+		requireChallengeUsed(t, ctx, s, advance, p.Now)
 	})
 
 	t.Run("registration challenge", func(t *testing.T) {
@@ -2411,11 +2448,13 @@ func TestEndBrowserSession(t *testing.T) {
 	created := now.Add(-time.Hour)
 	rotated := created.Add(time.Minute)
 	sessionID, oldJTI, replacementJTI := rotateOnce(t, ctx, s, user.ID, created, rotated)
-	_, otherJTI := createSessionWithToken(t, ctx, s, user.ID, created)
+	otherID, otherJTI := createSessionWithToken(t, ctx, s, user.ID, created)
+	otherBefore := snapshotSession(t, ctx, s, otherID)
 
 	if err := s.EndBrowserSession(ctx, sessionID, "logout", now); err != nil {
 		t.Fatalf("EndBrowserSession: %v", err)
 	}
+	requireSessionUnchanged(t, ctx, s, otherID, otherBefore)
 	sess := loadSession(t, ctx, s, sessionID)
 	if !sess.EndedAt.Valid || !sess.EndedAt.Time.Equal(now) || sess.EndReason.String != "logout" {
 		t.Errorf("ended_at, end_reason = %v, %v; want %v, logout", sess.EndedAt, sess.EndReason, now)

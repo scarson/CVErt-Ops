@@ -7982,6 +7982,15 @@
               "description": "Remember-device token (optional)",
               "type": "string"
             }
+          },
+          {
+            "description": "Access token cookie of an earlier session, which the sign-in ends (optional)",
+            "in": "cookie",
+            "name": "access_token",
+            "schema": {
+              "description": "Access token cookie of an earlier session, which the sign-in ends (optional)",
+              "type": "string"
+            }
           }
         ],
         "requestBody": {
@@ -8033,6 +8042,15 @@
       "post": {
         "operationId": "logout",
         "parameters": [
+          {
+            "description": "Access token cookie",
+            "in": "cookie",
+            "name": "access_token",
+            "schema": {
+              "description": "Access token cookie",
+              "type": "string"
+            }
+          },
           {
             "description": "Refresh token cookie",
             "in": "cookie",
@@ -8596,6 +8614,15 @@
             "in": "cookie",
             "name": "mfa_pending_token",
             "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Access token cookie of an earlier session, which completing the sign-in ends (optional)",
+            "in": "cookie",
+            "name": "access_token",
+            "schema": {
+              "description": "Access token cookie of an earlier session, which completing the sign-in ends (optional)",
               "type": "string"
             }
           }

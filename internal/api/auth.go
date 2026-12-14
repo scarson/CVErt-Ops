@@ -186,6 +186,7 @@ func (srv *Server) registerHandler(ctx context.Context, input *registerInput) (*
 // loginInput is the request body for POST /auth/login.
 type loginInput struct {
 	MFADeviceToken string `cookie:"mfa_device_token" doc:"Remember-device token (optional)"`
+	AccessToken    string `cookie:"access_token"     doc:"Access token cookie of an earlier session, which the sign-in ends (optional)"`
 	Body           struct {
 		Email    string `json:"email"    format:"email" maxLength:"254"  doc:"User email"`
 		Password string `json:"password" minLength:"16" maxLength:"1024" doc:"Password"`
@@ -377,7 +378,7 @@ func (srv *Server) loginHandler(ctx context.Context, input *loginInput) (*loginO
 		srv.lockout.RecordSuccess(ctx, input.Body.Email)
 	}
 
-	cookies, err := srv.issueSignInTokens(ctx, user, input.Body.Email, pending, methods)
+	cookies, err := srv.issueSignInTokens(ctx, user, input.Body.Email, pending, methods, input.AccessToken)
 	if err != nil {
 		return nil, err
 	}
@@ -471,14 +472,18 @@ func (srv *Server) signInSteps(ctx context.Context, user *generated.User, device
 // login-success event, with actorEmail as the event's actor. It returns the
 // Set-Cookie values. Errors are logged here and returned as a 500 problem.
 // The lockout counter is the caller's: only a password sign-in touches it.
-func (srv *Server) issueSignInTokens(ctx context.Context, user *generated.User, actorEmail string, pending, methods []string) ([]string, error) {
+//
+// The credentials are verified, so either way it ends the browser session that
+// priorAccessToken (the request's access cookie, "" when absent) names before
+// issuing any token.
+func (srv *Server) issueSignInTokens(ctx context.Context, user *generated.User, actorEmail string, pending, methods []string, priorAccessToken string) ([]string, error) {
 	// Non-fatal — last_login_at is informational only.
 	if err := srv.store.UpdateLastLogin(ctx, user.ID); err != nil {
 		slog.WarnContext(ctx, "sign-in: update last login", "error", err)
 	}
 
 	if len(pending) == 0 {
-		cookies, err := srv.issueFullAuthTokens(ctx, user)
+		cookies, err := srv.issueFullAuthTokens(ctx, user, priorAccessToken)
 		if err != nil {
 			return nil, err
 		}
@@ -492,6 +497,11 @@ func (srv *Server) issueSignInTokens(ctx context.Context, user *generated.User, 
 			})
 		}
 		return cookies, nil
+	}
+
+	if err := srv.endSessionNamedByAccessCookie(ctx, priorAccessToken, "sign_in"); err != nil {
+		slog.ErrorContext(ctx, "sign-in: end earlier session", "error", err)
+		return nil, huma.Error500InternalServerError("internal error")
 	}
 
 	// Build MFA requirement reasons for the pending token claims.
@@ -666,8 +676,10 @@ func (srv *Server) signRefreshCookies(ctx context.Context, user *generated.User,
 
 // ── Logout ────────────────────────────────────────────────────────────────────
 
-// logoutInput reads the refresh_token cookie for invalidation.
+// logoutInput reads the access_token and refresh_token cookies, which name the
+// browser session to end.
 type logoutInput struct {
+	AccessToken  string `cookie:"access_token"  doc:"Access token cookie"`
 	RefreshToken string `cookie:"refresh_token" doc:"Refresh token cookie"`
 }
 
@@ -677,22 +689,62 @@ type logoutOutput struct {
 }
 
 // logoutHandler handles POST /api/v1/auth/logout.
-// Marks the refresh token as used (no replacement) and clears auth cookies.
+// Ends the browser sessions the cookies name, which retires their refresh tokens,
+// and clears the auth cookies. The sessions are the one the access token's sid
+// names and the one the refresh token's row belongs to: when they differ both
+// end, because a late access cookie can name a session already ended while the
+// refresh cookie names the live one the browser renews. A store error answers 500
+// and clears nothing, so the browser does not show the user signed out while the
+// session can still renew.
+//
+// A refresh whose response arrives after this response can still leave a working
+// access cookie of the ended session in the browser until that token expires:
+// RequireAuthenticated checks access tokens without reading the session row. The
+// DBSC plan accepts this risk ("Late cookies" under "Risks to watch during
+// execution" in dev/plans/2026-12-13-dbsc-implementation-plan.md).
 func (srv *Server) logoutHandler(ctx context.Context, input *logoutInput) (*logoutOutput, error) {
-	if input.RefreshToken != "" {
-		claims, err := auth.ParseRefreshToken(input.RefreshToken, srv.jwtSecret(), srv.jwtPreviousSecretBytes())
-		if err == nil {
-			// Mark the token used with itself as the "replacement" to close the chain.
-			if err := srv.store.MarkRefreshTokenUsed(ctx, claims.JTI, claims.JTI, time.Now()); err != nil {
-				slog.WarnContext(ctx, "logout: mark token used", "error", err)
-				// Non-fatal — cookies are cleared regardless.
-			}
+	sessionIDs, err := srv.logoutSessionIDs(ctx, input)
+	if err != nil {
+		slog.ErrorContext(ctx, "logout: get refresh token", "error", err)
+		return nil, huma.Error500InternalServerError("internal error")
+	}
+	for _, sessionID := range sessionIDs {
+		if err := srv.endBrowserSession(ctx, sessionID, "logout"); err != nil {
+			slog.ErrorContext(ctx, "logout: end browser session", "error", err)
+			return nil, huma.Error500InternalServerError("internal error")
 		}
 	}
 	return &logoutOutput{SetCookie: append(
 		clearAuthCookies(srv.cfg.CookieSecure),
 		clearSignInCookies(srv.cfg.CookieSecure)...,
 	)}, nil
+}
+
+// logoutSessionIDs returns the browser sessions a logout ends: the one the access
+// token's sid names and the one the refresh token's row belongs to, each once,
+// leaving out a cookie that is missing, unusable or names no session. An error is
+// a failed read of the refresh token row.
+func (srv *Server) logoutSessionIDs(ctx context.Context, input *logoutInput) ([]uuid.UUID, error) {
+	var sessionIDs []uuid.UUID
+	accessSession := srv.sessionNamedByAccessToken(input.AccessToken)
+	if accessSession != uuid.Nil {
+		sessionIDs = append(sessionIDs, accessSession)
+	}
+	if input.RefreshToken == "" {
+		return sessionIDs, nil
+	}
+	claims, err := auth.ParseRefreshToken(input.RefreshToken, srv.jwtSecret(), srv.jwtPreviousSecretBytes())
+	if err != nil {
+		return sessionIDs, nil
+	}
+	row, err := srv.store.GetRefreshToken(ctx, claims.JTI)
+	if err != nil {
+		return nil, err
+	}
+	if row != nil && row.SessionID != uuid.Nil && row.SessionID != accessSession {
+		sessionIDs = append(sessionIDs, row.SessionID)
+	}
+	return sessionIDs, nil
 }
 
 // ── Me ────────────────────────────────────────────────────────────────────────
@@ -958,7 +1010,7 @@ func (srv *Server) changePasswordHandler(ctx context.Context, input *changePassw
 			slog.ErrorContext(ctx, "change-password: re-read user", "error", err)
 			return nil, huma.Error500InternalServerError("internal error")
 		}
-		cookies, tokErr := srv.issueFullAuthTokens(ctx, user)
+		cookies, tokErr := srv.issueFullAuthTokens(ctx, user, input.AccessToken)
 		if tokErr != nil {
 			return nil, tokErr
 		}

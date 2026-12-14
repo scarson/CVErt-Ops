@@ -206,21 +206,21 @@ func TestRefreshGrace_RefusesDisabledAccount(t *testing.T) {
 	requireDisabledAccountEvent(t, ew, db, user.ID)
 }
 
-// requireDisabledAccountEvent fails the test unless an auth.login_failed event
-// with reason "account disabled" was stored for userID.
+// requireDisabledAccountEvent fails the test unless exactly one auth.login_failed
+// event with reason "account disabled" was stored for userID.
 func requireDisabledAccountEvent(t *testing.T, ew *secure.EventWriter, db *testutil.TestDB, userID uuid.UUID) {
 	t.Helper()
 	events := flushAndQueryEvents(t, ew, db, secure.EventAuthLoginFailed)
-	var found bool
+	var found int
 	for _, ev := range events {
 		uid, _ := ev["user_id"].(*uuid.UUID)
 		details, _ := ev["details"].(map[string]any)
 		if uid != nil && *uid == userID && details["reason"] == "account disabled" {
-			found = true
+			found++
 		}
 	}
-	if !found {
-		t.Errorf("no %s event with reason \"account disabled\" for the user; got %v", secure.EventAuthLoginFailed, events)
+	if found != 1 {
+		t.Errorf("%d %s events with reason \"account disabled\" for the user, want 1; got %v", found, secure.EventAuthLoginFailed, events)
 	}
 }
 

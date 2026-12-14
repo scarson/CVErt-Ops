@@ -123,7 +123,11 @@ func TestGetUserByProviderID_NotFound(t *testing.T) {
 	}
 }
 
-func TestRefreshTokenCRUD(t *testing.T) {
+// TestGetRefreshToken_ReadsSessionToken verifies that GetRefreshToken returns the
+// first refresh token CreateBrowserSession stores: its user, session, times and
+// token_version, unused. Rotation and retirement are tested with the methods that
+// perform them (RefreshBrowserSession, EndBrowserSession).
+func TestGetRefreshToken_ReadsSessionToken(t *testing.T) {
 	t.Parallel()
 	s := testutil.NewTestDB(t)
 	ctx := context.Background()
@@ -154,33 +158,8 @@ func TestRefreshTokenCRUD(t *testing.T) {
 	if rt.SessionID != sessionID || !rt.CreatedAt.Equal(now) || !rt.ExpiresAt.Equal(expires) {
 		t.Errorf("session, created_at, expires_at = %v, %v, %v; want %v, %v, %v", rt.SessionID, rt.CreatedAt, rt.ExpiresAt, sessionID, now, expires)
 	}
-
-	// Create the replacement token first — replaced_by_jti is a FK to refresh_tokens(jti).
-	// In the real auth flow: issue new token, then mark old as used pointing at the new one.
-	newJTI := uuid.New()
-	if err = s.CreateRefreshToken(ctx, newJTI, user.ID, sessionID, 1, expires, now); err != nil {
-		t.Fatalf("CreateRefreshToken (replacement): %v", err)
-	}
-	if rt := loadToken(t, ctx, s, newJTI); rt.UserID != user.ID || rt.SessionID != sessionID || rt.TokenVersion != 1 ||
-		!rt.CreatedAt.Equal(now) || !rt.ExpiresAt.Equal(expires) || rt.UsedAt.Valid || rt.ReplacedByJti.Valid {
-		t.Errorf("replacement = %+v, want unused token of user %v in session %v at token_version 1, created %v, expiring %v",
-			rt, user.ID, sessionID, now, expires)
-	}
-	usedAt := now.Add(time.Minute)
-	err = s.MarkRefreshTokenUsed(ctx, jti, newJTI, usedAt)
-	if err != nil {
-		t.Fatalf("MarkRefreshTokenUsed: %v", err)
-	}
-
-	rt2, err := s.GetRefreshToken(ctx, jti)
-	if err != nil {
-		t.Fatalf("GetRefreshToken after mark: %v", err)
-	}
-	if !rt2.UsedAt.Valid || !rt2.UsedAt.Time.Equal(usedAt) {
-		t.Errorf("UsedAt = %v, want %v after MarkRefreshTokenUsed", rt2.UsedAt, usedAt)
-	}
-	if rt2.ReplacedByJti.UUID != newJTI {
-		t.Errorf("ReplacedByJti = %v, want %v", rt2.ReplacedByJti.UUID, newJTI)
+	if rt.TokenVersion != user.TokenVersion || rt.ReplacedByJti.Valid {
+		t.Errorf("token_version, replaced_by_jti = %v, %v; want %v and no replacement", rt.TokenVersion, rt.ReplacedByJti, user.TokenVersion)
 	}
 }
 

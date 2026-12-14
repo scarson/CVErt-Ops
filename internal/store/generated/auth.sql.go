@@ -362,23 +362,6 @@ func (q *Queries) ListIdentitiesByProviderAndUsers(ctx context.Context, arg List
 	return items, nil
 }
 
-const markRefreshTokenUsed = `-- name: MarkRefreshTokenUsed :exec
-UPDATE refresh_tokens
-SET used_at = $1::timestamptz, replaced_by_jti = $2
-WHERE jti = $3
-`
-
-type MarkRefreshTokenUsedParams struct {
-	UsedAt        time.Time
-	ReplacedByJti uuid.NullUUID
-	Jti           uuid.UUID
-}
-
-func (q *Queries) MarkRefreshTokenUsed(ctx context.Context, arg MarkRefreshTokenUsedParams) error {
-	_, err := q.db.ExecContext(ctx, markRefreshTokenUsed, arg.UsedAt, arg.ReplacedByJti, arg.Jti)
-	return err
-}
-
 const markRefreshTokenUsedIfUnused = `-- name: MarkRefreshTokenUsedIfUnused :one
 UPDATE refresh_tokens
 SET used_at = $1::timestamptz, replaced_by_jti = $2

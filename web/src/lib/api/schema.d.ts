@@ -5353,6 +5353,8 @@ export interface operations {
             cookie?: {
                 /** @description Remember-device token (optional) */
                 mfa_device_token?: string;
+                /** @description Access token cookie of an earlier session, which the sign-in ends (optional) */
+                access_token?: string;
             };
         };
         requestBody: {
@@ -5388,6 +5390,8 @@ export interface operations {
             header?: never;
             path?: never;
             cookie?: {
+                /** @description Access token cookie */
+                access_token?: string;
                 /** @description Refresh token cookie */
                 refresh_token?: string;
             };
@@ -5727,6 +5731,8 @@ export interface operations {
             path?: never;
             cookie?: {
                 mfa_pending_token?: string;
+                /** @description Access token cookie of an earlier session, which completing the sign-in ends (optional) */
+                access_token?: string;
             };
         };
         requestBody: {

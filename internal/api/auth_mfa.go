@@ -190,6 +190,7 @@ func (srv *Server) mfaChallengeHandler(ctx context.Context, input *mfaChallengeI
 
 type mfaVerifyInput struct {
 	MFAPendingToken string `cookie:"mfa_pending_token"`
+	AccessToken     string `cookie:"access_token" doc:"Access token cookie of an earlier session, which completing the sign-in ends (optional)"`
 	Body            struct {
 		Method         string `json:"method"          enum:"totp,email_otp,recovery" doc:"MFA method"`
 		Code           string `json:"code"            minLength:"1" maxLength:"20"    doc:"Verification code"`
@@ -366,7 +367,7 @@ func (srv *Server) mfaVerifyHandler(ctx context.Context, input *mfaVerifyInput) 
 
 	// All steps complete — issue full auth tokens.
 	out.Body.Pending = []string{}
-	cookies, err := srv.issueFullAuthTokens(ctx, user)
+	cookies, err := srv.issueFullAuthTokens(ctx, user, input.AccessToken)
 	if err != nil {
 		return nil, err
 	}
@@ -489,8 +490,14 @@ func (srv *Server) reissuePendingTokenCookies(claims *auth.PendingClaims) ([]str
 
 // issueFullAuthTokens starts a browser session for user and returns its access +
 // refresh token cookies, plus expirations for the sign-in cookies the completed
-// sign-in no longer needs.
-func (srv *Server) issueFullAuthTokens(ctx context.Context, user *generated.User) ([]string, error) {
+// sign-in no longer needs. It first ends the browser session priorAccessToken
+// (the request's access cookie, "" when absent) names: a sign-in that cannot end
+// it answers 500, because that session could renew and overwrite the new cookies.
+func (srv *Server) issueFullAuthTokens(ctx context.Context, user *generated.User, priorAccessToken string) ([]string, error) {
+	if err := srv.endSessionNamedByAccessCookie(ctx, priorAccessToken, "sign_in"); err != nil {
+		slog.ErrorContext(ctx, "sign-in: end earlier session", "error", err)
+		return nil, huma.Error500InternalServerError("internal error")
+	}
 	secret := srv.jwtSecret()
 	sessionID := uuid.New()
 	jti := uuid.New()
@@ -886,7 +893,7 @@ func (srv *Server) mfaTOTPConfirmHandler(ctx context.Context, input *mfaTOTPConf
 
 	// If this was a restricted enrollment session, clear mfa_enrollment_required.
 	if pending != nil {
-		cookies, clearErr := srv.clearEnrollmentPending(ctx, pending)
+		cookies, clearErr := srv.clearEnrollmentPending(ctx, pending, input.AccessToken)
 		if clearErr != nil {
 			slog.ErrorContext(ctx, "totp-confirm: clear enrollment pending", "error", clearErr)
 			return nil, huma.Error500InternalServerError("internal error")
@@ -1059,7 +1066,7 @@ func (srv *Server) mfaEmailOTPConfirmHandler(ctx context.Context, input *mfaEmai
 
 	// If this was a restricted enrollment session, clear mfa_enrollment_required.
 	if pending != nil {
-		cookies, clearErr := srv.clearEnrollmentPending(ctx, pending)
+		cookies, clearErr := srv.clearEnrollmentPending(ctx, pending, input.AccessToken)
 		if clearErr != nil {
 			slog.ErrorContext(ctx, "email-otp-confirm: clear enrollment pending", "error", clearErr)
 			return nil, huma.Error500InternalServerError("internal error")
@@ -1487,9 +1494,10 @@ func clearEnrollmentCookie(secure bool) string {
 }
 
 // clearEnrollmentPending removes "mfa_enrollment_required" from the pending
-// token and reissues it. If no items remain, issues full auth tokens. The
-// claims must come from resolveEnrollmentUserID.
-func (srv *Server) clearEnrollmentPending(ctx context.Context, claims *auth.PendingClaims) ([]string, error) {
+// token and reissues it. If no items remain, issues full auth tokens, which ends
+// the browser session priorAccessToken names. The claims must come from
+// resolveEnrollmentUserID.
+func (srv *Server) clearEnrollmentPending(ctx context.Context, claims *auth.PendingClaims, priorAccessToken string) ([]string, error) {
 	remaining := removePendingItem(claims.Pending, "mfa_enrollment_required")
 	if len(remaining) > 0 {
 		secret := srv.jwtSecret()
@@ -1508,7 +1516,7 @@ func (srv *Server) clearEnrollmentPending(ctx context.Context, claims *auth.Pend
 		return nil, fmt.Errorf("re-read user: %w", err)
 	}
 	// issueFullAuthTokens also expires the pending and enrollment cookies.
-	return srv.issueFullAuthTokens(ctx, user)
+	return srv.issueFullAuthTokens(ctx, user, priorAccessToken)
 }
 
 // buildMFARequiredReasons returns the list of reasons why MFA is required

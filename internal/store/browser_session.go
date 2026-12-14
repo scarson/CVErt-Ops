@@ -95,7 +95,8 @@ type RefreshResult struct {
 	// For RefreshRotated: the stored replacement. For RefreshGrace: the existing replacement.
 	JTI       uuid.UUID
 	ExpiresAt time.Time
-	// For RefreshSessionClosed: true when the session was confirmed (not ended or idle-expired).
+	// For RefreshSessionClosed: true when the session is confirmed and not ended
+	// (a confirmed session past its idle expiry also reports true).
 	Confirmed bool
 }
 
@@ -122,10 +123,15 @@ type RefreshParams struct {
 // takes the session lock the decision holds until the commit.
 //
 // Writers of refresh_tokens that do not take the session lock:
-//   - retention's expired-token cleanup (DeleteExpiredRefreshTokens). This is safe:
-//     it deletes only tokens more than 60 s past their expiry, whose signed refresh
-//     JWTs have expired too, so the refresh handler refuses them before this call.
-//   - CreateRefreshToken and the logout's MarkRefreshTokenUsed.
+//   - retention's expired-token cleanup (CleanupRefreshTokens, run by
+//     internal/retention/runner.go) and DeleteExpiredRefreshTokens. This is safe for
+//     the decision: both delete only tokens more than 60 s past their expiry, whose
+//     signed refresh JWTs have expired too, so the refresh handler refuses them
+//     before this call. RetireSessionRefreshTokens (EndBrowserSession, and a
+//     sign-in's retirement of the session's other tokens) can deadlock with either
+//     cleanup, because both touch the expired, unused tokens of a live session in
+//     no common order. PostgreSQL then aborts one of the transactions, so a sign-in
+//     or logout answers 500 once and a retry succeeds.
 //
 // Any error rolls back everything, including the token_version increment of a
 // detected reuse: an error never reports a decision.

@@ -140,19 +140,6 @@ func (s *Store) GetUserByProviderID(ctx context.Context, provider, providerUserI
 	return &row, nil
 }
 
-// CreateRefreshToken inserts a new refresh token row of the browser session
-// sessionID, created at now.
-// Uses withBypassTx since refresh_tokens is a global table.
-func (s *Store) CreateRefreshToken(ctx context.Context, jti, userID, sessionID uuid.UUID, tokenVersion int, expiresAt, now time.Time) error {
-	err := s.withBypassTx(ctx, func(q *generated.Queries) error {
-		return q.CreateRefreshToken(ctx, refreshTokenParams(jti, userID, sessionID, tokenVersion, expiresAt, now))
-	})
-	if err != nil {
-		return fmt.Errorf("create refresh token: %w", err)
-	}
-	return nil
-}
-
 // refreshTokenParams builds the CreateRefreshToken query parameters for one token.
 func refreshTokenParams(jti, userID, sessionID uuid.UUID, tokenVersion int, expiresAt, now time.Time) generated.CreateRefreshTokenParams {
 	return generated.CreateRefreshTokenParams{
@@ -175,22 +162,6 @@ func (s *Store) GetRefreshToken(ctx context.Context, jti uuid.UUID) (*generated.
 		return nil, fmt.Errorf("get refresh token: %w", err)
 	}
 	return &row, nil
-}
-
-// MarkRefreshTokenUsed sets used_at to now and records the JTI of the replacement token.
-// Uses withBypassTx since it runs from the logout flow before org context.
-func (s *Store) MarkRefreshTokenUsed(ctx context.Context, jti, replacedByJTI uuid.UUID, now time.Time) error {
-	err := s.withBypassTx(ctx, func(q *generated.Queries) error {
-		return q.MarkRefreshTokenUsed(ctx, generated.MarkRefreshTokenUsedParams{
-			UsedAt:        now,
-			Jti:           jti,
-			ReplacedByJti: uuid.NullUUID{UUID: replacedByJTI, Valid: true},
-		})
-	})
-	if err != nil {
-		return fmt.Errorf("mark refresh token used: %w", err)
-	}
-	return nil
 }
 
 // DeleteExpiredRefreshTokens removes tokens expired more than 60 seconds ago.

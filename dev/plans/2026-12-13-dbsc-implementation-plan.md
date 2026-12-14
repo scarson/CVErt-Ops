@@ -32,7 +32,7 @@
 | 4 | Access token `sid` claim; sign-in creates the session | ✅ commit 1 |
 | 5 | `/auth/refresh` on the session model | ✅ commit 3 |
 | 6 | DBSC proof verification (`internal/auth/dbsc.go`) | ⬜ |
-| 7 | Sign-in ends the earlier session; logout ends the session | ⬜ |
+| 7 | Sign-in ends the earlier session; logout ends the session | ✅ commit 4 |
 | 8 | Registration offer on `/auth/me`; registration endpoint | ⬜ |
 | 9 | DBSC refresh endpoint | ⬜ |
 | 10 | Routing, CSRF exemption, config switch, inventories, metrics | ⬜ |
@@ -808,6 +808,12 @@ func VerifyDBSCRefresh(token string, storedJWK []byte, storedAlg, audience strin
 
 ## Task 7: Sign-in ends the earlier session; logout ends the session
 
+Shipped in commit 4, with changes from the group B review:
+- **Cross-site starts.** A provider start whose `Sec-Fetch-Site` is present and is neither `same-origin` nor `none`, and that carries an unexpired access token naming a session (the session row is not read), ends nothing and redirects to the app. `SameSite=Lax` sends the access cookie on cross-site top-level GETs, so without this check any site could sign a user out by linking to a start route. A cross-site start with no usable session cookie (an SSO portal link, for example) proceeds as before.
+- **A start that ends a session** clears the auth cookies in its redirect.
+- **OIDC.** The OIDC start ends the session only after the provider configuration is built.
+- **Logout** ends both sessions when the access cookie and the refresh cookie name different ones.
+
 **Files:**
 - Modify: `internal/api/auth.go` (`loginInput`, `issueSignInTokens`, `logoutInput`, `logoutHandler`, `changePasswordHandler`), `internal/api/auth_mfa.go` (`mfaVerifyInput`, `issueFullAuthTokens`, `clearEnrollmentPending` and the two confirm handlers that call it at lines 873 and 1046), `internal/api/oauth_helpers.go` (`finishProviderSignIn`), the provider sign-in start handlers `githubInitHandler` (`internal/api/oauth_github.go:29`), `googleInitHandler` (`internal/api/oauth_google.go:25`) and `oidcLoginHandler` (`internal/api/oauth_oidc.go:203`)
 - Modify: `internal/api/browser_session.go` (the helper below)
@@ -1111,6 +1117,7 @@ Report every item recorded as not observed to Sam with the PR.
 - **The draft moves.** The W3C draft and Chrome can change field names, status handling or defaults (for example turning on the `aud` claim). Task 6 accepts a correct `aud`; anything else, check the results doc's source references against Chromium `main` before changing behaviour.
 - **A refresh-endpoint fault signs everyone out** as their 10-minute cookies expire. The metrics counter (Task 10) and the 503-on-deadline rule are the protections; never answer a database error with a 4xx.
 - **The refresh restructure** (Task 2, Task 5) touches the most-tested code in the auth package. Its existing tests are the regression net: do not weaken an assertion to make a test pass.
+- **A transient refresh failure at sign-in or logout (found in the group B review, not fixed).** If Chrome's refresh of a confirmed session fails temporarily (5xx, 429, timeout) while it holds a sign-in or logout request, Chrome sends that request without the access cookie, because the cookie has expired and a browser does not send an expired cookie. The request therefore names no session: sign-in ends nothing (the newer-session rule of Task 9 still stops the old session's later refresh from overwriting the new cookie), and logout ends nothing, so the old session renews at its next refresh and the user is still signed in. Fixing it needs a longer-lived cookie that names the session, which this plan does not add. Report it to Sam with the PR.
 - **Late cookies.** `RequireAuthenticated` does not read session rows, so a late response can set an ended session's access cookie, which works until it expires (at most 10 minutes). The design spike accepts this; do not add a session lookup to every request in this plan.
 
 ## Plan review record

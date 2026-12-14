@@ -17,6 +17,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/scarson/cvert-ops/internal/testutil/defaultlog"
+
 	"github.com/scarson/cvert-ops/internal/testutil/reroute"
 
 	"golang.org/x/time/rate"
@@ -208,9 +210,7 @@ func makeEPSSGzip(t *testing.T, rows []string) []byte {
 func captureWarnings(t *testing.T) *bytes.Buffer {
 	t.Helper()
 	var buf bytes.Buffer
-	origHandler := slog.Default().Handler()
-	slog.SetDefault(slog.New(slog.NewTextHandler(&buf, &slog.HandlerOptions{Level: slog.LevelWarn})))
-	t.Cleanup(func() { slog.SetDefault(slog.New(origHandler)) })
+	defaultlog.Replace(t, slog.NewTextHandler(&buf, &slog.HandlerOptions{Level: slog.LevelWarn}))
 	return &buf
 }
 

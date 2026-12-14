@@ -1060,6 +1060,7 @@ func strRef(s string) *string { return &s }
 
 // A CVE NVD has analysed returns its ranges, one per release branch, from real golden records.
 func TestGetCVE_ReturnsCPEMatchRanges(t *testing.T) {
+	t.Parallel()
 	db := testutil.NewTestDB(t)
 	ts, token := newCVETestServer(t, db)
 	ctx := context.Background()
@@ -1098,6 +1099,7 @@ func TestGetCVE_ReturnsCPEMatchRanges(t *testing.T) {
 // affected_cpe_matches answers what is affected, so it skips a "running on"
 // platform. affected_cpes still names it, which is what CPE watchlist items match.
 func TestGetCVE_CPEMatchesSkipNotVulnerablePlatform(t *testing.T) {
+	t.Parallel()
 	db := testutil.NewTestDB(t)
 	ts, token := newCVETestServer(t, db)
 	ctx := context.Background()
@@ -1123,6 +1125,7 @@ func TestGetCVE_CPEMatchesSkipNotVulnerablePlatform(t *testing.T) {
 
 // A CVE NVD has not analysed has no configurations, so the CNA's data is the answer.
 func TestGetCVE_ReturnsCNAAffectedBeforeNVDAnalysis(t *testing.T) {
+	t.Parallel()
 	db := testutil.NewTestDB(t)
 	ts, token := newCVETestServer(t, db)
 	ctx := context.Background()
@@ -1560,7 +1563,7 @@ func listCVEItems(t *testing.T, ts *httptest.Server, token, query string) map[st
 // known ransomware use, added 2021-12-10 and due 2021-12-24; CVE-2022-46169 is in
 // KEV without it; CVE-2026-111497 is not in KEV.
 func TestCVEs_KEVFieldsOnSeededCorpus(t *testing.T) {
-	// Not parallel: SeedCorpus sets an environment variable.
+	t.Parallel()
 	db := testutil.NewTestDB(t)
 	testutil.SeedCorpus(t, db)
 	ts, token := newCVETestServer(t, db)

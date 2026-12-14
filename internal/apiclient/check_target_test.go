@@ -94,10 +94,44 @@ func TestCheckTargetRequest(t *testing.T) {
 		}
 	})
 
+	t.Run("a run without a target sends no target_id", func(t *testing.T) {
+		// The generated TargetId has no omitempty, as target_id is nullable; a
+		// null option is not sent.
+		s := allAnswered()
+		if _, err := runCheck(t, s, apiclient.MCPPolicy(), gen.CheckRequest{Items: purlItems(1)}); err != nil {
+			t.Fatal(err)
+		}
+		want := `{"items":[{"id":"id-0","purl":"pkg:npm/p0@1.0.0"}]}`
+		if bodies := callBodies(s); len(bodies) != 1 || string(bodies[0]) != want {
+			t.Fatalf("bodies = %q, want one: %s", bodies, want)
+		}
+	})
+
+	t.Run("one batch, a target with a quote and a backslash", func(t *testing.T) {
+		// The handler refuses neither character, so the wrapper must encode both.
+		const quoted = `CVE-"2026"\109618`
+		s := &checkServer{respond: func(_ int, req gen.CheckRequest, r *http.Request) (*http.Response, error) {
+			return okResponse(r, req, withTargets(req)), nil
+		}}
+		req := gen.CheckRequest{Items: purlItems(1), TargetId: ptr(quoted)}
+		if _, err := runCheck(t, s, apiclient.MCPPolicy(), req); err != nil {
+			t.Fatal(err)
+		}
+		want := `{"items":[{"id":"id-0","purl":"pkg:npm/p0@1.0.0"}],"target_id":"CVE-\"2026\"\\109618"}`
+		bodies := callBodies(s)
+		if len(bodies) != 1 || string(bodies[0]) != want {
+			t.Fatalf("bodies = %q, want one: %s", bodies, want)
+		}
+		var got gen.CheckRequest
+		if err := json.Unmarshal(bodies[0], &got); err != nil || got.TargetId == nil || *got.TargetId != quoted {
+			t.Errorf("body decodes to target_id %v (err %v), want %q", got.TargetId, err, quoted)
+		}
+	})
+
 	t.Run("first batches, cut by count and by size with escaped options", func(t *testing.T) {
 		// A target that encodes escaped, and items of about 2 KiB: the size bound
 		// cuts, and each body must be measured with the options as encoded.
-		target := "X-<&>-" + strings.Repeat("é", 50)
+		target := `X-<&>-"\-` + strings.Repeat("é", 50)
 		items := make([]gen.CheckItem, 1001)
 		for i := range items {
 			items[i] = gen.CheckItem{Purl: ptr(fmt.Sprintf("pkg:npm/%s@%d", strings.Repeat("a", 2000+i%7), i)), Id: ptr(fmt.Sprintf("<%d>", i))}
@@ -296,6 +330,37 @@ func TestCheckTargetResponse(t *testing.T) {
 			rec["priority"] = "other"
 			target(r)["records"] = []any{rec, trackerRecord()}
 		}, "carries priority"},
+		"record with an unrelated tracker ID and fabricated cve_ids": {func(r map[string]any) {
+			counts(r)["not_affected"] = 1
+			target(r)["records"] = []any{unlistedRecord("DEBIAN-CVE-2026-000001", "not_affected", targetCVE), trackerRecord()}
+		}, "target.records[0] DEBIAN-CVE-2026-000001 has cve_ids [CVE-2026-109618]; its ID names [CVE-2026-000001]"},
+		"listed advisory of another form naming the target missing from the records": {func(r map[string]any) {
+			future := listedTracker()
+			future["advisory_id"] = "FUTURE-1"
+			r["advisories"], r["target"] = []any{future}, targetBlock(true)
+		}, "listed advisory FUTURE-1 names the target and is not among the target records"},
+		"listed verdict the client does not know against a known disposition": {func(r map[string]any) {
+			adv := r["advisories"].([]any)[0].(map[string]any)
+			adv["verdict"], adv["fixed_version"], adv["fix_major"], adv["fix_ecosystem"], adv["priority"] = "future_verdict", nil, nil, nil, nil
+			r["status"], r["priority"] = "unresolved", nil
+			counts(r)["affected"], counts(r)["not_affected"] = 0, 1
+			target(r)["records"] = []any{unlistedRecord(targetTracker, "not_affected", targetCVE)}
+		}, "disposition not_affected against verdict future_verdict"},
+		"known verdict against a disposition the client does not know": {func(r map[string]any) {
+			target(r)["records"].([]any)[0].(map[string]any)["disposition"] = "future_disposition"
+		}, "disposition future_disposition against verdict affected"},
+		"not-affected record that is also listed": {func(r map[string]any) {
+			adv := r["advisories"].([]any)[0].(map[string]any)
+			adv["verdict"], adv["fixed_version"], adv["fix_major"], adv["fix_ecosystem"], adv["priority"] = "not_affected", nil, nil, nil, nil
+			r["status"], r["priority"] = "unresolved", nil
+			counts(r)["affected"], counts(r)["not_affected"] = 0, 1
+			target(r)["records"] = []any{unlistedRecord(targetTracker, "not_affected", targetCVE)}
+		}, "is not_affected but is listed"},
+		"listing that repeats an advisory ID": {func(r map[string]any) {
+			second := listedTracker()
+			second["fixed_version"] = "8.5.4-0ubuntu1.6"
+			r["advisories"] = []any{listedTracker(), second}
+		}, "advisories[1] UBUNTU-CVE-2026-109618 is listed twice"},
 		"retracted record with a reason": {func(r map[string]any) {
 			counts(r)["retracted"] = 1
 			rec := unlistedRecord("DEBIAN-"+targetCVE, "retracted", targetCVE)
@@ -331,6 +396,23 @@ func TestCheckTargetResponse(t *testing.T) {
 			if err != nil || len(run.Results) != 2 {
 				t.Errorf("%s: err %v, %d answered; want both answered", name, err, len(run.Results))
 			}
+		}
+	})
+
+	t.Run("the same unknown value as verdict and disposition is kept and reported", func(t *testing.T) {
+		run, err := checkTargeted(t, func(r map[string]any) {
+			r["advisories"].([]any)[0].(map[string]any)["verdict"] = "future_value"
+			target(r)["records"].([]any)[0].(map[string]any)["disposition"] = "future_value"
+		})
+		if err != nil || len(run.Results) != 2 {
+			t.Fatalf("err %v, %d answered; want both answered", err, len(run.Results))
+		}
+		want := []apiclient.UnsupportedValue{
+			{Path: "results[1].advisories[0].verdict", Value: "future_value"},
+			{Path: "results[1].target.records[0].disposition", Value: "future_value"},
+		}
+		if got := sortedUnsupported(run.Unsupported); !slices.Equal(got, want) {
+			t.Errorf("Unsupported = %v, want %v", got, want)
 		}
 	})
 

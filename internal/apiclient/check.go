@@ -167,9 +167,10 @@ func newCheckRunner(c *Client, exec *Execution, orgID openapi_types.UUID, req ge
 
 // checkEnvelope returns the request body of req around its items: head opens
 // the items member, which comes first, and tail closes it and holds every
-// other member of req as json.Marshal encodes it, escaping included. A body is
-// head, the encoded items joined by commas, and tail, so its length is known
-// before it is built.
+// other member of req as json.Marshal encodes it, escaping included, except a
+// null one: the generated TargetId has no omitempty, because target_id is
+// nullable, and null means the same as absent. A body is head, the encoded
+// items joined by commas, and tail, so its length is known before it is built.
 func checkEnvelope(req gen.CheckRequest) (head, tail []byte, err error) {
 	req.Items = []gen.CheckItem{}
 	raw, err := json.Marshal(req)
@@ -181,6 +182,11 @@ func checkEnvelope(req gen.CheckRequest) (head, tail []byte, err error) {
 		return nil, nil, err
 	}
 	delete(members, "items")
+	for name, value := range members {
+		if string(value) == "null" {
+			delete(members, name)
+		}
+	}
 	head, tail = []byte(`{"items":[`), []byte(`]}`)
 	if len(members) == 0 {
 		return head, tail, nil
@@ -596,10 +602,11 @@ func sameText[A, B ~string](a *A, b *B) bool {
 
 // listedDiffers returns the first member a target record and the listed
 // advisory with its ID both carry and disagree on, or "". A verdict and a
-// disposition are compared only when the client knows both values.
+// disposition are compared as received, so a value the client does not know
+// agrees only with the same value.
 func listedDiffers(rec gen.CheckTargetRecord, a gen.CheckAdvisory) string {
 	switch {
-	case rec.Disposition.Valid() && a.Verdict.Valid() && string(rec.Disposition) != string(a.Verdict):
+	case string(rec.Disposition) != string(a.Verdict):
 		return "disposition " + string(rec.Disposition) + " against verdict " + string(a.Verdict)
 	case !slices.Equal(rec.CveIds, a.CveIds):
 		return "cve_ids"
@@ -630,7 +637,8 @@ func listedDiffers(rec gen.CheckTargetRecord, a gen.CheckAdvisory) string {
 //     evaluated;
 //   - the loop visits each grouped advisory ID once (rows.advisories is keyed
 //     by it), and Target.add records it only when MatchesTarget holds, so no
-//     record repeats and each names the target as its ID or among its cve_ids;
+//     record repeats, no advisory is listed twice, and each record names the
+//     target as its ID or among its cve_ids;
 //   - Target.add uses CVEIDsFor for cve_ids, and evaluateAdvisory uses it for a
 //     listed advisory, so a CVE or tracker ID's cve_ids are the CVE it names;
 //   - each Target.add sits beside the count increment of its outcome
@@ -639,15 +647,18 @@ func listedDiffers(rec gen.CheckTargetRecord, a gen.CheckAdvisory) string {
 //   - setStatus's first rule makes an item with an affected record affected;
 //   - every listed advisory passes through Target.add with the same ID and its
 //     own Advisory value, whose members the record copies, so a listed advisory
-//     that matches the target is a record and the two agree;
+//     that names the target is a record and the two agree, the verdict and the
+//     disposition included (compared as received, known or not);
 //   - the listing is cut only past maxListedAdvisories, setting
 //     AdvisoriesTruncated, so an affected or cannot_evaluate record is listed
 //     unless the listing was cut;
-//   - a retracted or not_affected record is added with no listed form, so its
-//     reason, fix and priority members are null.
+//   - a retracted or not_affected record is added with no listed form (the
+//     loop skips both before an advisory is listed), so it is not listed and
+//     its reason, fix and priority members are null.
 //
 // A disposition the client does not know is kept, and the rules that read a
-// disposition's meaning skip it.
+// disposition's meaning skip it; it still agrees with a listed verdict only
+// when the two are the same value.
 func targetFault(res gen.CheckItemResult, target string) error {
 	for i, a := range res.Advisories {
 		if err := cveIDsFault(fmt.Sprintf("advisories[%d]", i), a.AdvisoryId, a.CveIds); err != nil {
@@ -671,10 +682,11 @@ func targetFault(res gen.CheckItemResult, target string) error {
 	}
 
 	listed := make(map[string]gen.CheckAdvisory, len(res.Advisories))
-	for _, a := range res.Advisories {
-		if _, dup := listed[a.AdvisoryId]; !dup {
-			listed[a.AdvisoryId] = a
+	for i, a := range res.Advisories {
+		if _, dup := listed[a.AdvisoryId]; dup {
+			return fmt.Errorf("advisories[%d] %s is listed twice", i, a.AdvisoryId)
 		}
+		listed[a.AdvisoryId] = a
 	}
 	seen := map[string]bool{}
 	perDisposition := map[gen.CheckTargetRecordDisposition]int64{}
@@ -705,6 +717,9 @@ func targetFault(res gen.CheckItemResult, target string) error {
 				return fmt.Errorf("%s is %s but is not listed, and the listing is not truncated", at, rec.Disposition)
 			}
 		case gen.CheckTargetRecordDispositionNotAffected, gen.CheckTargetRecordDispositionRetracted:
+			if isListed {
+				return fmt.Errorf("%s is %s but is listed", at, rec.Disposition)
+			}
 			for _, m := range []struct {
 				name string
 				set  bool
@@ -731,10 +746,13 @@ func targetFault(res gen.CheckItemResult, target string) error {
 			return fmt.Errorf("target holds %d %s records, more than counts.%s %d", perDisposition[disposition], disposition, disposition, count)
 		}
 	}
+	// A listed advisory of a known ID form had its cve_ids checked above, so
+	// reading them names the same match its ID does; for any other form they
+	// are what the answer states, and a listed advisory that names the target
+	// must then be a record too.
 	for _, a := range res.Advisories {
-		cve, known := trackerCVE(a.AdvisoryId)
-		if (a.AdvisoryId == target || known && cve == target) && !seen[a.AdvisoryId] {
-			return fmt.Errorf("listed advisory %s matches the target and is not among the target records", a.AdvisoryId)
+		if (a.AdvisoryId == target || slices.Contains(a.CveIds, target)) && !seen[a.AdvisoryId] {
+			return fmt.Errorf("listed advisory %s names the target and is not among the target records", a.AdvisoryId)
 		}
 	}
 	return nil

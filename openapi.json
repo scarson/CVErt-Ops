@@ -2376,7 +2376,10 @@
             "description": "An advisory or CVE ID to answer for every item, such as CVE-2026-109618: each result then carries target. It is compared exactly, case included, with stored advisory IDs and with the CVE each ID names. 1 to 256 characters, with no whitespace, control character or /. An ID the corpus does not hold is answered like any other. Null or absent: no result carries target.",
             "maxLength": 256,
             "minLength": 1,
-            "type": "string"
+            "type": [
+              "string",
+              "null"
+            ]
           }
         },
         "required": [
@@ -2475,7 +2478,7 @@
             "type": "array"
           },
           "disposition": {
-            "description": "This one record's outcome for the version. affected: the record reports the version affected. not_affected: this record does not report the version affected; it does not clear the version, which only the item's status not_affected does. cannot_evaluate: the record could not be evaluated for the version; see reason. retracted: the record's CVE is rejected or withdrawn, and it takes no part in the status. Each record is counted once in the item's counts under its disposition.",
+            "description": "This one record's outcome for the version. affected: the record reports the version affected. not_affected: this record does not report the version affected; it does not clear the version, which only the item's status not_affected does. cannot_evaluate: the record could not be evaluated for the version; see reason. retracted: the stored advisory record is rejected or withdrawn; it is counted as retracted and skipped when the version is evaluated, though its presence can still establish that a distribution package exists. Each record is counted once in the item's counts under its disposition.",
             "enum": [
               "affected",
               "not_affected",

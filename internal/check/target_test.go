@@ -106,6 +106,22 @@ func TestEvaluateTarget(t *testing.T) {
 		}
 	})
 
+	t.Run("a record with more ranges than are read", func(t *testing.T) {
+		t.Parallel()
+		items := parseItems(npmItem)
+		r := rowsFor(t, items).packages("npm", "pkg", affectedPkg(cve), affectedPkg(cve), affectedPkg(cveA))
+		res := runTarget(t, items, r, nil, Limits{ItemRows: 50000, AdvisoryRanges: 1}, cve).Results[0]
+		want := &Target{ID: cve, Evaluated: true, Records: []TargetRecord{{
+			AdvisoryID: cve, CVEIDs: []string{cve}, Disposition: DispositionCannotEvaluate, Reason: ptr(ReasonTooManyRanges),
+		}}}
+		if !reflect.DeepEqual(res.Target, want) {
+			t.Errorf("target =\n%s\nwant\n%s", jsonOf(t, res.Target), jsonOf(t, want))
+		}
+		if !reflect.DeepEqual(res.Target.Records[0], listedRecord(findListed(t, res, cve))) {
+			t.Errorf("record %s differs from its listed advisory", jsonOf(t, res.Target.Records[0]))
+		}
+	})
+
 	t.Run("IDs compare exactly", func(t *testing.T) {
 		t.Parallel()
 		items := parseItems(npmItem)

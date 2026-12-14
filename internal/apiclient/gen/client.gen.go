@@ -1654,7 +1654,7 @@ type CheckRequest struct {
 	Items []CheckItem `json:"items"`
 
 	// TargetId An advisory or CVE ID to answer for every item, such as CVE-2026-109618: each result then carries target. It is compared exactly, case included, with stored advisory IDs and with the CVE each ID names. 1 to 256 characters, with no whitespace, control character or /. An ID the corpus does not hold is answered like any other. Null or absent: no result carries target.
-	TargetId *string `json:"target_id,omitempty"`
+	TargetId *string `json:"target_id"`
 }
 
 // CheckResults defines model for CheckResults.
@@ -1700,7 +1700,7 @@ type CheckTargetRecord struct {
 	// CveIds CVE IDs the advisory names, from its ID, as on a listed advisory.
 	CveIds []string `json:"cve_ids"`
 
-	// Disposition This one record's outcome for the version. affected: the record reports the version affected. not_affected: this record does not report the version affected; it does not clear the version, which only the item's status not_affected does. cannot_evaluate: the record could not be evaluated for the version; see reason. retracted: the record's CVE is rejected or withdrawn, and it takes no part in the status. Each record is counted once in the item's counts under its disposition.
+	// Disposition This one record's outcome for the version. affected: the record reports the version affected. not_affected: this record does not report the version affected; it does not clear the version, which only the item's status not_affected does. cannot_evaluate: the record could not be evaluated for the version; see reason. retracted: the stored advisory record is rejected or withdrawn; it is counted as retracted and skipped when the version is evaluated, though its presence can still establish that a distribution package exists. Each record is counted once in the item's counts under its disposition.
 	Disposition CheckTargetRecordDisposition `json:"disposition"`
 
 	// FixEcosystem As on a listed advisory; null when fixed_version is null or comes from an NVD or CNA range.
@@ -1719,7 +1719,7 @@ type CheckTargetRecord struct {
 	Reason *CheckTargetRecordReason `json:"reason"`
 }
 
-// CheckTargetRecordDisposition This one record's outcome for the version. affected: the record reports the version affected. not_affected: this record does not report the version affected; it does not clear the version, which only the item's status not_affected does. cannot_evaluate: the record could not be evaluated for the version; see reason. retracted: the record's CVE is rejected or withdrawn, and it takes no part in the status. Each record is counted once in the item's counts under its disposition.
+// CheckTargetRecordDisposition This one record's outcome for the version. affected: the record reports the version affected. not_affected: this record does not report the version affected; it does not clear the version, which only the item's status not_affected does. cannot_evaluate: the record could not be evaluated for the version; see reason. retracted: the stored advisory record is rejected or withdrawn; it is counted as retracted and skipped when the version is evaluated, though its presence can still establish that a distribution package exists. Each record is counted once in the item's counts under its disposition.
 type CheckTargetRecordDisposition string
 
 // CheckTargetRecordFixMajor As on a listed advisory; null when fixed_version is null.

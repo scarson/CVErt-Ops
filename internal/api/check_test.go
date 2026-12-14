@@ -719,6 +719,10 @@ func TestOpenAPISpec_CheckTargetBounds(t *testing.T) {
 	if required, _ := schemas["CheckRequest"].(map[string]any)["required"].([]any); slices.Contains(required, any("target_id")) {
 		t.Errorf("CheckRequest required = %v, want target_id optional", required)
 	}
+	// The handler reads a null target_id as none requested, so the schema allows it.
+	if types, _ := targetID["type"].([]any); !slices.Contains(types, any("string")) || !slices.Contains(types, any("null")) {
+		t.Errorf("target_id type = %v, want [string null]", targetID["type"])
+	}
 	records, ok := schemas["CheckTarget"].(map[string]any)["properties"].(map[string]any)["records"].(map[string]any)
 	if !ok {
 		t.Fatal("CheckTarget has no records property")

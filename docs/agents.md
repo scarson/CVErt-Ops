@@ -163,7 +163,7 @@ Each record has a `disposition`, the outcome for that one record. Tell these six
 | A record with `disposition` `affected` | This record reports the version affected. The item's `status` is then `affected`. The record carries the same fix and `priority` as the record's entry in `advisories`, also when the listing was cut before it. |
 | A record with `disposition` `not_affected` | This record does not report the version affected. That does not clear the version: only the item's `status` `not_affected` does. The item's status still accounts for other records, incomplete feeds and distributions whose feeds list issued fixes only. |
 | A record with `disposition` `cannot_evaluate` | This record could not be evaluated for the version; `reason` says why. Nothing about the version follows from it. |
-| A record with `disposition` `retracted` | The record's CVE is rejected or withdrawn. It takes no part in the item's status. |
+| A record with `disposition` `retracted` | The stored advisory record is rejected or withdrawn. It is counted as retracted and skipped when the version is evaluated. Its presence can still establish that a distribution package exists, which decides between `distro_package_not_found` and `no_advisory_found`. |
 | `evaluated` true, `records` empty | No record that matches the target is among this item's candidate records. That does not say whether the advisory exists, and it does not say the component is safe. |
 | `evaluated` false, `records` empty | The item's candidates were not all read: the item is `invalid`, or it is `cannot_evaluate` with reason `too_many_candidates`. The block says nothing. |
 

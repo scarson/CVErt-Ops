@@ -217,6 +217,14 @@ func TestStartSMTP_RemovesContainerThatFailsToStart(t *testing.T) {
 		testcontainers.WithWaitStrategy(strategy),
 	)
 	id, labels := strategy.recorded()
+	// The captured output is shown only when this test fails. Registered first,
+	// so it runs last (cleanups run last-in first-out) and also covers a failed
+	// emergency removal.
+	t.Cleanup(func() {
+		if t.Failed() {
+			t.Logf("testcontainers output:\n%s", logs.text())
+		}
+	})
 	// Registered before any assertion, so a leaked container never outlives the
 	// test. RemoveVolumes also drops the image's anonymous /config and /storage
 	// volumes, which a plain removal keeps.
@@ -226,12 +234,6 @@ func TestStartSMTP_RemovesContainerThatFailsToStart(t *testing.T) {
 		}
 		if _, err := cli.ContainerRemove(context.Background(), id, client.ContainerRemoveOptions{Force: true, RemoveVolumes: true}); err != nil && !cerrdefs.IsNotFound(err) {
 			t.Errorf("remove leaked container %s: %v", id, err)
-		}
-	})
-	// The captured output is shown only when this test fails.
-	t.Cleanup(func() {
-		if t.Failed() {
-			t.Logf("testcontainers output:\n%s", logs.text())
 		}
 	})
 
@@ -251,7 +253,7 @@ func TestStartSMTP_RemovesContainerThatFailsToStart(t *testing.T) {
 		ownerStartLabel:       wantOwner[ownerStartLabel],
 	}
 	for label, value := range want {
-		if labels[label] != value {
+		if value == "" || labels[label] != value {
 			t.Errorf("the container's label %s = %q, want %q", label, labels[label], value)
 		}
 	}

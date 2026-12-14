@@ -112,11 +112,11 @@ notes and commit messages.
      in the Deviations / Discoveries subsections below it — never above the table. -->
 
 **Plan review:** ✅ COMPLETED 2026-12-14 — 1 round, independent (Astra, gpt-6.3-astra, `codex-collab` session `cvert-testaudit-infra` turn 43), verdict mergeable. No blocker. All 3 should-fix findings were applied: the exposure table, the MCP path, and a loopback original URL plus a bodyless check in the regression test. Both nits were applied: idle connections, "can make", and collection after body close.
-**Overall:** Not started.
+**Overall:** 1/1 phases shipped, in PR #470 (open).
 
 | Phase | Status | Ship SHA(s) | Notes |
 |---|---|---|---|
-| 1 — Private transport, regression test, evidence | ⬜ Not started | — | — |
+| 1 — Private transport, regression test, evidence | ✅ Shipped | `f5ca3676` | PR #470 https://github.com/scarson/CVErt-Ops/pull/470 open |
 
 ### Deviations
 - Task 1.1: the regression test and the fix were written and run (red, then green, on Linux) before the plan was written and reviewed. The plan records that work. Astra reviews the plan and the diff together.
@@ -126,7 +126,8 @@ notes and commit messages.
 
 ## Phase 1 — Private transport, regression test, evidence
 
-**Execution Status:** ⬜ NOT STARTED
+**Execution Status:** ✅ SHIPPED at `f5ca3676` on 2026-12-14
+(PR #470 open)
 
 ### Task 1.1: The regression test, then the fix
 

@@ -18,6 +18,10 @@ _None yet._
 
 **Alternatives.** Run without coordination and treat every Docker failure as noise. Rejected: a Docker restart kills the other sessions' containers, and timings taken during another session's full run are not usable.
 
+**State of other work on `dev` at the start.** Open PRs to `dev`: three Dependabot bumps (#321 `doyensec/safeurl`, #322 oxlint, #323 `golang-jwt/jwt`), one old docs PR (#108). PR #324 (org suspension decided at the event write), which changed test files in `internal/alert`, `internal/api`, `internal/store` and `migrations`, merged while the audit was being scoped, so the audit baseline is `origin/dev` at `36c52358`.
+
+**Replies (2026-12-14, about 06:47 UTC).** Both laserfiche orchestrators accepted the rules as written. Neither campaign uses Docker. The unit-test orchestrator had CPU-heavy runs in the same half hour as this campaign's Go baseline (a contract suite, a 30 s `go test`, a 6-minute pytest run), which is recorded with the baseline timings. The org-suspension coordinator agreed on Docker restarts and run announcements, and its child session "Make orphan recovery track fan-out per event" sent the list of files its next change will touch: test files in `internal/store`, `internal/alert`, `internal/notify`, `migrations` and three in `internal/api`, plus the pitfalls documents. The list is in `CAMPAIGN.md` section 3. No campaign session changes those files until that work is on `dev`, which will hold back some `store-data` and `alert-notify` fix units.
+
 ### D2. Five child sessions, one per file-disjoint area (2026-12-14)
 
 **Decision.** Five persistent child sessions own the audit and the later fixes for one area each: `api` (`internal/api`), `store-data` (store, migrations, merge, ingest, feeds), `alert-notify` (alert, notify, workers and the small leaf packages), `infra` (`internal/testutil`, the Compose test, the CI workflow, shared helpers) and `web` (Vitest). Four run on Opus 5.5 at high effort, `web` on Sonnet 5.5 at high effort. Each has its own Astra session. Only `infra` changes `internal/testutil`. The area table is in `README.md`.
@@ -49,5 +53,3 @@ _None yet._
 **Decision.** A fix PR merges on targeted runs of the affected tests plus the criteria in `CAMPAIGN.md` section 10. The full suite is not run per PR.
 
 **Conflict noted by Astra.** The project `CLAUDE.md` says to run `go test ./... -count=1 -timeout=600s` on a branch before merging it to `dev`. Sam's instructions for this campaign set a different gate (targeted tests per PR, the affected packages once on `dev` after each wave, one full run at the end), and his global rules on test runs say the same. The campaign follows Sam's instructions for the campaign. The compensating checks are the per-wave package runs on `dev` and the final full run.
-
-**State of other work on `dev` at the start.** Open PRs to `dev`: three Dependabot bumps (#321 `doyensec/safeurl`, #322 oxlint, #323 `golang-jwt/jwt`), one old docs PR (#108). PR #324 (org suspension decided at the event write), which changed test files in `internal/alert`, `internal/api`, `internal/store` and `migrations`, merged while the audit was being scoped, so the audit baseline is `origin/dev` at `36c52358`.

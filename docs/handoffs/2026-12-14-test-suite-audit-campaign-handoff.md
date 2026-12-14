@@ -27,7 +27,7 @@ The task as Sam gave it is long. Its constraints are carried into `CAMPAIGN.md`.
 
 Observed 2026-12-14 06:42 UTC, at tip `36c52358` of branch `claude/beautiful-cannon-c521e3` in the worktree `C:\Users\Sam\Code\CVErt-Ops\.claude\worktrees\beautiful-cannon-c521e3`:
 
-- The branch equalled `origin/dev` (`36c52358`, merge of PR #324) and had one untracked directory, `dev/test-suite-audits/`. This handoff, that directory and an implementation-log entry were committed right after this reading; `git log` shows the commit.
+- The branch equalled `origin/dev` (`36c52358`, merge of PR #324) and had one untracked directory, `dev/test-suite-audits/`. This handoff, that directory and an implementation-log entry were committed right after this reading (`f4b5b24e`) and merged to `dev` as PR #325 at 06:45 UTC (`origin/dev` then `c66ba704`).
 - Open PRs to `dev` were #321, #322, #323 (Dependabot) and #108 (an old docs PR). None came from this campaign.
 - The orchestrator's desktop session id was `local_90f959ae-a6bb-4054-ad4f-7a34a90d6e52` ("Test suite audit and performance plan").
 - The five child sessions were all working on their first turn:
@@ -133,10 +133,11 @@ Six perspectives were applied in one pass and a second full pass found nothing f
 
    What to check, and what it looked like when observed:
    repo    C:\Users\Sam\Code\CVErt-Ops\.claude\worktrees\beautiful-cannon-c521e3
-           (github.com/scarson/CVErt-Ops) branch claude/beautiful-cannon-c521e3,
-           tip 36c52358 = origin/dev, plus one commit made right after the
-           reading (audit scaffolding and this handoff)
-   PRs     to dev from this campaign: none yet. Other open PRs to dev: #321,
+           (github.com/scarson/CVErt-Ops) branch claude/beautiful-cannon-c521e3.
+           At 06:46 UTC its tip was c66ba704 = origin/dev (the merge of PR
+           #325), with this file edited and not yet committed
+   PRs     to dev from this campaign: #325 (audit scaffolding and this
+           handoff) was merged at 06:45 UTC. Other open PRs to dev: #321,
            #322, #323 (Dependabot), #108 (old docs)
    session ta-api local_10c0e9e4-0883-4331-ab68-faae67129d4b: working, turn 1
    session ta-store-data local_e5a74ceb-412a-47b6-9aed-234d8463f4b0: working, turn 1
@@ -147,7 +148,10 @@ Six perspectives were applied in one pass and a second full pass found nothing f
            -alert-notify, -web: first turn running. -infra: not started
            (check: /c/Users/Sam/.local/share/toolsmith/tools/bin/codex-collab list)
    job     baseline loop, a background shell task of the orchestrator session
-           that wrote this: just started, wall.tsv empty. A new session cannot
+           that wrote this: at 06:45 UTC four of 40 packages were done, all
+           exit 0 (the wall-seconds column of wall.tsv is empty because bc is
+           not installed; take wall time from the start-time column or from
+           the Time fields in each log). A new session cannot
            see that task; judge it by the files in
            C:\Users\Sam\.local\state\cvert-test-audit\2026-12-14\baseline\
            (one .jsonl per package, wall.tsv with one row per finished package,

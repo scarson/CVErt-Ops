@@ -276,26 +276,6 @@ func (q *Queries) GetSCIMGroupByID(ctx context.Context, arg GetSCIMGroupByIDPara
 	return i, err
 }
 
-const isSCIMGroupMember = `-- name: IsSCIMGroupMember :one
-SELECT EXISTS (
-    SELECT 1 FROM scim_group_members
-    WHERE scim_group_id = $1 AND user_id = $2 AND org_id = $3
-)
-`
-
-type IsSCIMGroupMemberParams struct {
-	ScimGroupID uuid.UUID
-	UserID      uuid.UUID
-	OrgID       uuid.UUID
-}
-
-func (q *Queries) IsSCIMGroupMember(ctx context.Context, arg IsSCIMGroupMemberParams) (bool, error) {
-	row := q.db.QueryRowContext(ctx, isSCIMGroupMember, arg.ScimGroupID, arg.UserID, arg.OrgID)
-	var exists bool
-	err := row.Scan(&exists)
-	return exists, err
-}
-
 const listSCIMGroupMembers = `-- name: ListSCIMGroupMembers :many
 SELECT user_id FROM scim_group_members WHERE scim_group_id = $1 AND org_id = $2
 `
@@ -468,21 +448,57 @@ func (q *Queries) ListUserSCIMGroups(ctx context.Context, arg ListUserSCIMGroups
 	return items, nil
 }
 
-const lockSCIMGroupForDelete = `-- name: LockSCIMGroupForDelete :exec
-SELECT 1 FROM scim_groups WHERE id = $1 AND org_id = $2 FOR UPDATE
+const lockSCIMGroupForMemberChange = `-- name: LockSCIMGroupForMemberChange :one
+SELECT mapped_role, mapped_group_id FROM scim_groups
+WHERE id = $1 AND org_id = $2
+FOR SHARE
 `
 
-type LockSCIMGroupForDeleteParams struct {
+type LockSCIMGroupForMemberChangeParams struct {
 	ID    uuid.UUID
 	OrgID uuid.UUID
 }
 
-// Locks the SCIM group row before its members are read and deleted. Adds of a
-// member hold FOR KEY SHARE on this row (their foreign key check), so the lock
-// waits for adds in progress, and the member delete that follows sees their rows.
-func (q *Queries) LockSCIMGroupForDelete(ctx context.Context, arg LockSCIMGroupForDeleteParams) error {
-	_, err := q.db.ExecContext(ctx, lockSCIMGroupForDelete, arg.ID, arg.OrgID)
-	return err
+type LockSCIMGroupForMemberChangeRow struct {
+	MappedRole    sql.NullString
+	MappedGroupID uuid.NullUUID
+}
+
+// Locks the SCIM group row while one member is added or removed, and reads its
+// mapping. FOR SHARE lets adds and removals of the group run side by side, and
+// makes a mapping change or a delete of the group (FOR UPDATE) wait for them.
+func (q *Queries) LockSCIMGroupForMemberChange(ctx context.Context, arg LockSCIMGroupForMemberChangeParams) (LockSCIMGroupForMemberChangeRow, error) {
+	row := q.db.QueryRowContext(ctx, lockSCIMGroupForMemberChange, arg.ID, arg.OrgID)
+	var i LockSCIMGroupForMemberChangeRow
+	err := row.Scan(&i.MappedRole, &i.MappedGroupID)
+	return i, err
+}
+
+const lockSCIMGroupForUpdate = `-- name: LockSCIMGroupForUpdate :one
+SELECT mapped_role, mapped_group_id FROM scim_groups
+WHERE id = $1 AND org_id = $2
+FOR UPDATE
+`
+
+type LockSCIMGroupForUpdateParams struct {
+	ID    uuid.UUID
+	OrgID uuid.UUID
+}
+
+type LockSCIMGroupForUpdateRow struct {
+	MappedRole    sql.NullString
+	MappedGroupID uuid.NullUUID
+}
+
+// Locks the SCIM group row for a mapping change or a delete, and reads its
+// mapping. FOR UPDATE waits for member adds and removals in progress (FOR SHARE),
+// for org member removals of the group's members (FOR KEY SHARE), and for the
+// foreign key checks of inserts into scim_group_members, and makes later ones wait.
+func (q *Queries) LockSCIMGroupForUpdate(ctx context.Context, arg LockSCIMGroupForUpdateParams) (LockSCIMGroupForUpdateRow, error) {
+	row := q.db.QueryRowContext(ctx, lockSCIMGroupForUpdate, arg.ID, arg.OrgID)
+	var i LockSCIMGroupForUpdateRow
+	err := row.Scan(&i.MappedRole, &i.MappedGroupID)
+	return i, err
 }
 
 const lockUserSCIMGroups = `-- name: LockUserSCIMGroups :exec
@@ -511,16 +527,8 @@ func (q *Queries) LockUserSCIMGroups(ctx context.Context, arg LockUserSCIMGroups
 	return err
 }
 
-const removeSCIMGroupMember = `-- name: RemoveSCIMGroupMember :one
-WITH removed AS (
-    DELETE FROM scim_group_members sgm
-    WHERE sgm.scim_group_id = $1
-      AND sgm.user_id = $2 AND sgm.org_id = $3
-    RETURNING sgm.user_id, sgm.org_id
-)
-SELECT om.created_at AS member_since
-FROM removed
-JOIN org_members om ON om.org_id = removed.org_id AND om.user_id = removed.user_id
+const removeSCIMGroupMember = `-- name: RemoveSCIMGroupMember :exec
+DELETE FROM scim_group_members WHERE scim_group_id = $1 AND user_id = $2 AND org_id = $3
 `
 
 type RemoveSCIMGroupMemberParams struct {
@@ -529,14 +537,9 @@ type RemoveSCIMGroupMemberParams struct {
 	OrgID       uuid.UUID
 }
 
-// Removes the user from the SCIM group and returns the created_at of the org
-// membership the removed row belonged to, which identifies that membership. No
-// row is returned if the user was not in the group or is not in the org.
-func (q *Queries) RemoveSCIMGroupMember(ctx context.Context, arg RemoveSCIMGroupMemberParams) (time.Time, error) {
-	row := q.db.QueryRowContext(ctx, removeSCIMGroupMember, arg.ScimGroupID, arg.UserID, arg.OrgID)
-	var member_since time.Time
-	err := row.Scan(&member_since)
-	return member_since, err
+func (q *Queries) RemoveSCIMGroupMember(ctx context.Context, arg RemoveSCIMGroupMemberParams) error {
+	_, err := q.db.ExecContext(ctx, removeSCIMGroupMember, arg.ScimGroupID, arg.UserID, arg.OrgID)
+	return err
 }
 
 const setSCIMGroupMembers_Delete = `-- name: SetSCIMGroupMembers_Delete :exec

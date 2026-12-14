@@ -83,6 +83,8 @@ func newSCIMAuditTestEnv(t *testing.T) *scimAuditTestEnv {
 		sub.Put("/Users/{id}", srv.scimReplaceUser)
 		sub.Patch("/Users/{id}", srv.scimPatchUser)
 		sub.Delete("/Users/{id}", srv.scimDeleteUser)
+		sub.Post("/Groups", srv.scimCreateGroup)
+		sub.Patch("/Groups/{id}", srv.scimPatchGroup)
 	})
 
 	ts := httptest.NewServer(r)
@@ -469,5 +471,197 @@ func TestSCIMAudit_SoleOwnerProtectedSecurityEvent(t *testing.T) {
 	events := flushAndQueryEvents(t, env.ew, env.db, secure.EventSCIMSoleOwnerProtected)
 	if len(events) == 0 {
 		t.Error("expected at least one scim.sole_owner_protected security event, got 0")
+	}
+}
+
+// TestSCIMAudit_GroupPatchFailedMemberChange verifies that a SCIM group PATCH
+// that stops at a failed member add still writes its audit entry, marked as
+// failed. An earlier add of the same request has committed, so the request
+// changed the group and must not leave the audit log silent. The test makes the
+// second add's role write fail with a check constraint on its own database.
+func TestSCIMAudit_GroupPatchFailedMemberChange(t *testing.T) {
+	t.Parallel()
+	env := newSCIMAuditTestEnv(t)
+	ctx := context.Background()
+
+	group, err := env.db.CreateSCIMGroup(ctx, env.orgID, nil, "Audited Admins")
+	if err != nil {
+		t.Fatalf("CreateSCIMGroup: %v", err)
+	}
+	adminRole := "admin"
+	if err := env.db.UpdateSCIMGroupMapping(ctx, env.orgID, group.ID, &adminRole, nil); err != nil {
+		t.Fatalf("UpdateSCIMGroupMapping: %v", err)
+	}
+	// The first user is already an admin, so their add changes no role and
+	// succeeds; the second user's add would make them admin and fails.
+	first := env.db.MustCreateUser(t, ctx, "scim-audit-fail-1@example.com", "First", "", 0)
+	second := env.db.MustCreateUser(t, ctx, "scim-audit-fail-2@example.com", "Second", "", 0)
+	if err := env.db.CreateOrgMember(ctx, env.orgID, first.ID, "admin"); err != nil {
+		t.Fatalf("CreateOrgMember: %v", err)
+	}
+	if err := env.db.CreateOrgMember(ctx, env.orgID, second.ID, "viewer"); err != nil {
+		t.Fatalf("CreateOrgMember: %v", err)
+	}
+	if _, err := env.db.DB().ExecContext(ctx,
+		`ALTER TABLE org_members ADD CONSTRAINT test_no_new_admins CHECK (role <> 'admin') NOT VALID`); err != nil {
+		t.Fatalf("add constraint: %v", err)
+	}
+
+	resp := env.scimAuditRequest(t, "PATCH", "/Groups/"+group.ID.String(), map[string]any{
+		"schemas": []string{"urn:ietf:params:scim:api:messages:2.0:PatchOp"},
+		"Operations": []map[string]any{
+			{"op": "add", "path": "members", "value": []map[string]string{{"value": first.ID.String()}}},
+			{"op": "add", "path": "members", "value": []map[string]string{{"value": second.ID.String()}}},
+		},
+	})
+	defer resp.Body.Close() //nolint:errcheck,gosec // G104
+	if resp.StatusCode != http.StatusInternalServerError {
+		t.Fatalf("PATCH status = %d, want 500", resp.StatusCode)
+	}
+
+	entries := env.queryAuditEntries(t, "scim_group")
+	if len(entries) != 1 || entries[0].Action != "update" || entries[0].Success ||
+		entries[0].EntityID != group.ID.String() {
+		t.Errorf("audit entries = %+v, want one failed update of the group", entries)
+	}
+	members, err := env.db.ListSCIMGroupMembers(ctx, env.orgID, group.ID)
+	if err != nil {
+		t.Fatalf("ListSCIMGroupMembers: %v", err)
+	}
+	if len(members) != 1 || members[0] != first.ID {
+		t.Errorf("SCIM group members = %v, want only the first user (committed before the failure)", members)
+	}
+}
+
+// TestSCIMAudit_GroupDeletedDuringPatch verifies that a SCIM group PATCH whose
+// group is deleted while it runs answers 404 and records a failed update. The
+// PATCH reads the group, then its member add waits for the group row, which a
+// delete holds; the delete then commits. The delete is held open in a superuser
+// transaction that locks the group row, as a SCIM group delete does.
+func TestSCIMAudit_GroupDeletedDuringPatch(t *testing.T) {
+	t.Parallel()
+	env := newSCIMAuditTestEnv(t)
+	ctx := context.Background()
+
+	user := env.db.MustCreateUser(t, ctx, "scim-audit-vanish@example.com", "Vanish", "", 0)
+	if err := env.db.CreateOrgMember(ctx, env.orgID, user.ID, "viewer"); err != nil {
+		t.Fatalf("CreateOrgMember: %v", err)
+	}
+	group, err := env.db.CreateSCIMGroup(ctx, env.orgID, nil, "Vanishing")
+	if err != nil {
+		t.Fatalf("CreateSCIMGroup: %v", err)
+	}
+
+	del, err := env.db.DB().BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatalf("begin: %v", err)
+	}
+	t.Cleanup(func() { _ = del.Rollback() })
+	if _, err := del.ExecContext(ctx, `SELECT 1 FROM scim_groups WHERE id = $1 FOR UPDATE`, group.ID); err != nil {
+		t.Fatalf("lock group: %v", err)
+	}
+
+	body, err := json.Marshal(map[string]any{
+		"schemas": []string{"urn:ietf:params:scim:api:messages:2.0:PatchOp"},
+		"Operations": []map[string]any{
+			{"op": "add", "path": "members", "value": []map[string]string{{"value": user.ID.String()}}},
+		},
+	})
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	finished := make(chan struct{})
+	status := make(chan int, 1)
+	go func() {
+		defer close(finished)
+		rawURL := fmt.Sprintf("%s/api/v1/orgs/%s/scim/v2/Groups/%s", env.ts.URL, env.orgID, group.ID)
+		req, _ := http.NewRequestWithContext(ctx, http.MethodPatch, rawURL, bytes.NewReader(body))
+		req.Header.Set("Authorization", "Bearer "+env.rawToken)
+		req.Header.Set("Content-Type", "application/scim+json")
+		resp, err := env.ts.Client().Do(req) //nolint:gosec // G704 false positive: ts.URL is httptest.Server
+		if err != nil {
+			status <- 0
+			return
+		}
+		_ = resp.Body.Close()
+		status <- resp.StatusCode
+	}()
+	env.db.WaitForLockWait(t, ctx, "LockSCIMGroupForMemberChange", finished)
+	if _, err := del.ExecContext(ctx, `DELETE FROM scim_groups WHERE id = $1`, group.ID); err != nil {
+		t.Fatalf("delete group: %v", err)
+	}
+	if err := del.Commit(); err != nil {
+		t.Fatalf("commit: %v", err)
+	}
+	<-finished
+	if got := <-status; got != http.StatusNotFound {
+		t.Errorf("PATCH status = %d, want 404", got)
+	}
+	entries := env.queryAuditEntries(t, "scim_group")
+	if len(entries) != 1 || entries[0].Action != "update" || entries[0].Success {
+		t.Errorf("audit entries = %+v, want one failed update", entries)
+	}
+}
+
+// TestSCIMAudit_GroupDeletedDuringRename verifies that a SCIM group PATCH that
+// renames a group deleted while it runs answers 404 and records a failed update,
+// not a successful one. The rename waits for the group row, which a delete holds;
+// the delete then commits and the rename changes no row. The delete is held open
+// in a superuser transaction that locks the group row.
+func TestSCIMAudit_GroupDeletedDuringRename(t *testing.T) {
+	t.Parallel()
+	env := newSCIMAuditTestEnv(t)
+	ctx := context.Background()
+	group, err := env.db.CreateSCIMGroup(ctx, env.orgID, nil, "Renamed Away")
+	if err != nil {
+		t.Fatalf("CreateSCIMGroup: %v", err)
+	}
+
+	del, err := env.db.DB().BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatalf("begin: %v", err)
+	}
+	t.Cleanup(func() { _ = del.Rollback() })
+	if _, err := del.ExecContext(ctx, `SELECT 1 FROM scim_groups WHERE id = $1 FOR UPDATE`, group.ID); err != nil {
+		t.Fatalf("lock group: %v", err)
+	}
+
+	body, err := json.Marshal(map[string]any{
+		"schemas":    []string{"urn:ietf:params:scim:api:messages:2.0:PatchOp"},
+		"Operations": []map[string]any{{"op": "replace", "path": "displayName", "value": "New Name"}},
+	})
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	finished := make(chan struct{})
+	status := make(chan int, 1)
+	go func() {
+		defer close(finished)
+		rawURL := fmt.Sprintf("%s/api/v1/orgs/%s/scim/v2/Groups/%s", env.ts.URL, env.orgID, group.ID)
+		req, _ := http.NewRequestWithContext(ctx, http.MethodPatch, rawURL, bytes.NewReader(body))
+		req.Header.Set("Authorization", "Bearer "+env.rawToken)
+		req.Header.Set("Content-Type", "application/scim+json")
+		resp, err := env.ts.Client().Do(req) //nolint:gosec // G704 false positive: ts.URL is httptest.Server
+		if err != nil {
+			status <- 0
+			return
+		}
+		_ = resp.Body.Close()
+		status <- resp.StatusCode
+	}()
+	env.db.WaitForLockWait(t, ctx, "UpdateSCIMGroup", finished)
+	if _, err := del.ExecContext(ctx, `DELETE FROM scim_groups WHERE id = $1`, group.ID); err != nil {
+		t.Fatalf("delete group: %v", err)
+	}
+	if err := del.Commit(); err != nil {
+		t.Fatalf("commit: %v", err)
+	}
+	<-finished
+	if got := <-status; got != http.StatusNotFound {
+		t.Errorf("PATCH status = %d, want 404", got)
+	}
+	entries := env.queryAuditEntries(t, "scim_group")
+	if len(entries) != 1 || entries[0].Action != "update" || entries[0].Success {
+		t.Errorf("audit entries = %+v, want one failed update", entries)
 	}
 }

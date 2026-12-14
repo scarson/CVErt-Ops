@@ -151,11 +151,23 @@ async function responseProblemType(response: Response): Promise<string | undefin
   }
 }
 
+// Unsent copies of requests in flight, made before the first fetch reads the body,
+// so a request with a body can be sent again after a refresh. Keyed weakly by the
+// request object, so a copy goes away with its request even when this middleware's
+// onResponse does not run (a response handler registered after it throws).
+const retryCopies = new WeakMap<Request, Request>()
+
 // Attempts token refresh on 401 responses, then retries the original request.
 // A typed 401 (wrong code, wrong password, expired sign-in step) is an answer
 // about the request, not an expired access token, so it is passed through.
 export const refreshMiddleware: Middleware = {
+  onRequest({ request }) {
+    retryCopies.set(request, request.clone())
+    return undefined
+  },
   async onResponse({ request, response }) {
+    const retryCopy = retryCopies.get(request)
+    retryCopies.delete(request)
     if (response.status !== 401) {
       return response
     }
@@ -170,11 +182,13 @@ export const refreshMiddleware: Middleware = {
       return response
     }
 
-    // Retry the original request with fresh cookies.
-    // Clone the request before retrying — the original body stream was consumed by the first fetch.
+    // Retry the original request with fresh cookies. The first fetch consumed the
+    // request's body, so the retry sends the copy made in onRequest. A request that
+    // did not pass through onRequest (a direct call) has no copy and is cloned here,
+    // which works only for a request without a body.
     // A rejection here bypasses onError middleware, so network failures are converted in place.
     try {
-      return await fetch(request.clone(), { credentials: 'include' })
+      return await fetch(retryCopy ?? request.clone(), { credentials: 'include' })
     } catch (err) {
       if (request.signal.aborted) {
         throw err
@@ -282,12 +296,19 @@ const client = createClient<paths>({
   credentials: 'include',
 })
 
+// Error middleware runs in reverse order of registration and stops at the first
+// one that returns a response. The network-error middleware returns one for every
+// request that was not aborted, so it is registered first and runs last, after the
+// org-access middleware has forgotten the failed request.
+client.use(networkErrorMiddleware)
+// Request middleware runs in order of registration. The refresh middleware keeps a
+// copy of the request it sees for the retry, so middleware that changes requests
+// (the CSRF header) is registered before it.
 client.use(csrfMiddleware)
 // Response middleware runs in reverse order of registration, so the org-access
 // middleware, registered before the refresh middleware, sees the retried response.
 client.use(orgAccessMiddleware)
 client.use(refreshMiddleware)
 client.use(passwordChangeRequiredMiddleware)
-client.use(networkErrorMiddleware)
 
 export default client

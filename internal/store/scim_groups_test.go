@@ -147,7 +147,7 @@ func TestDeleteSCIMGroup_CascadesMembers(t *testing.T) {
 	require.Len(t, members, 1)
 
 	// Delete group.
-	_, err = db.DeleteSCIMGroup(ctx, org.ID, group.ID)
+	_, err = db.DeleteSCIMGroupAndSetRoles(ctx, org.ID, group.ID, "viewer")
 	require.NoError(t, err)
 
 	// Verify group gone.
@@ -199,7 +199,7 @@ func TestRemoveSCIMGroupMember(t *testing.T) {
 	require.NoError(t, db.AddSCIMGroupMember(ctx, group.ID, user.ID, org.ID))
 
 	// Remove.
-	_, err = db.RemoveSCIMGroupMember(ctx, org.ID, group.ID, user.ID)
+	err = db.RemoveSCIMGroupMember(ctx, org.ID, group.ID, user.ID)
 	require.NoError(t, err)
 
 	members, err := db.ListSCIMGroupMembers(ctx, org.ID, group.ID)
@@ -271,7 +271,7 @@ func TestCountOtherSCIMGroupsWithSameMapping(t *testing.T) {
 	require.Equal(t, 1, count)
 
 	// Now remove user from group B.
-	_, err = db.RemoveSCIMGroupMember(ctx, org.ID, groupB.ID, user.ID)
+	err = db.RemoveSCIMGroupMember(ctx, org.ID, groupB.ID, user.ID)
 	require.NoError(t, err)
 
 	// Excluding group A → count should be 0.

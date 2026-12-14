@@ -3,7 +3,6 @@
 package api
 
 import (
-	"database/sql"
 	"log/slog"
 	"net/http"
 	"strings"
@@ -457,32 +456,6 @@ func (srv *Server) patchSCIMGroupMappingHandler(w http.ResponseWriter, r *http.R
 		}
 	}
 
-	// Capture old mapping for comparison.
-	oldMappedRole := scimGroup.MappedRole
-	oldMappedGroupID := scimGroup.MappedGroupID
-
-	// Build the final values: use new value if sent, else keep current.
-	// req.MappedRole == nil after validation means "clear" if roleSent is true.
-	var mappedRolePtr *string
-	if roleSent {
-		mappedRolePtr = req.MappedRole // nil means clear, non-nil means set
-	} else if scimGroup.MappedRole.Valid {
-		mappedRolePtr = &scimGroup.MappedRole.String
-	}
-
-	var mappedGroupIDPtr *uuid.UUID
-	if groupIDSent {
-		mappedGroupIDPtr = req.MappedGroupID.Value // nil means clear, non-nil means set
-	} else if scimGroup.MappedGroupID.Valid {
-		mappedGroupIDPtr = &scimGroup.MappedGroupID.UUID
-	}
-
-	if err := srv.store.UpdateSCIMGroupMapping(r.Context(), orgID, groupID, mappedRolePtr, mappedGroupIDPtr); err != nil {
-		slog.ErrorContext(r.Context(), "scim group mapping patch: update", "error", err)
-		writeProblem(w, http.StatusInternalServerError, "internal error")
-		return
-	}
-
 	// Get SCIM config for default role (needed for role recomputation).
 	scimCfg, err := srv.store.GetSCIMConfig(r.Context(), orgID)
 	if err != nil {
@@ -495,41 +468,40 @@ func (srv *Server) patchSCIMGroupMappingHandler(w http.ResponseWriter, r *http.R
 		defaultRole = scimCfg.DefaultRole
 	}
 
-	// Apply immediate effects to all current members. Each membership is listed
-	// with its MemberSince, so the role recomputation acts only on the membership
-	// listed here, even if the user leaves the SCIM group in the meantime.
-	members, err := srv.store.ListSCIMGroupMemberships(r.Context(), orgID, groupID)
+	// Change the mapping and, if the role mapping changed, recompute every
+	// member's role, in one transaction with the group locked. A field that was
+	// not sent keeps its value as read under the lock, not as read above.
+	// req.MappedRole == nil after validation means "clear" if roleSent is true.
+	change, err := srv.store.UpdateSCIMGroupMappingAndSetRoles(r.Context(), orgID, groupID, store.SCIMMappingUpdate{
+		RoleSet:  roleSent,
+		Role:     req.MappedRole,
+		GroupSet: groupIDSent,
+		GroupID:  req.MappedGroupID.Value,
+	}, defaultRole)
 	if err != nil {
-		slog.ErrorContext(r.Context(), "scim group mapping patch: list members", "error", err)
+		slog.ErrorContext(r.Context(), "scim group mapping patch: update", "error", err)
 		writeProblem(w, http.StatusInternalServerError, "internal error")
 		return
 	}
+	if !change.GroupFound {
+		writeProblem(w, http.StatusNotFound, "SCIM group not found")
+		return
+	}
+	logSCIMRoleChanges(r.Context(), orgID, change.RoleChanges...)
 
-	roleChanged := roleSent && ptrStringDiffers(mappedRolePtr, oldMappedRole)
-	groupIDChanged := groupIDSent && ptrUUIDDiffers(mappedGroupIDPtr, oldMappedGroupID)
-
-	for _, m := range members {
-		userID := m.UserID
-		// Role recomputation (if mapped_role changed).
-		if roleChanged {
-			if err := srv.recomputeSCIMRole(r.Context(), orgID, userID, defaultRole, store.SCIMRoleScope{MemberSince: &m.MemberSince}); err != nil {
-				slog.ErrorContext(r.Context(), "scim group mapping: role recomputation failed",
-					"user_id", userID, "error", err)
-			}
-		}
-
-		// Notification group sync (if mapped_group_id changed).
-		if groupIDChanged {
+	// Notification group sync (if mapped_group_id changed).
+	if change.NewGroupID != change.OldGroupID {
+		for _, userID := range change.Members {
 			// Remove from old notification group if applicable.
-			if oldMappedGroupID.Valid {
-				if err := srv.syncNotifGroupRemove(r.Context(), orgID, userID, oldMappedGroupID.UUID, groupID); err != nil {
+			if change.OldGroupID.Valid {
+				if err := srv.syncNotifGroupRemove(r.Context(), orgID, userID, change.OldGroupID.UUID, groupID); err != nil {
 					slog.ErrorContext(r.Context(), "scim group mapping: notification group remove failed",
 						"user_id", userID, "error", err)
 				}
 			}
 			// Add to new notification group if applicable.
-			if mappedGroupIDPtr != nil {
-				if err := srv.syncNotifGroupAdd(r.Context(), orgID, userID, *mappedGroupIDPtr, groupID); err != nil {
+			if change.NewGroupID.Valid {
+				if err := srv.syncNotifGroupAdd(r.Context(), orgID, userID, change.NewGroupID.UUID, groupID); err != nil {
 					slog.ErrorContext(r.Context(), "scim group mapping: notification group add failed",
 						"user_id", userID, "error", err)
 				}
@@ -572,27 +544,4 @@ func (srv *Server) patchSCIMGroupMappingHandler(w http.ResponseWriter, r *http.R
 	}
 
 	writeJSON(w, http.StatusOK, resp)
-}
-
-// ptrStringDiffers returns true if a *string value differs from a sql.NullString.
-// nil means "no value" (cleared); NullString.Valid==false also means no value.
-func ptrStringDiffers(ptr *string, ns sql.NullString) bool {
-	if ptr == nil {
-		return ns.Valid // was set, now cleared
-	}
-	if !ns.Valid {
-		return true // was null, now set
-	}
-	return *ptr != ns.String
-}
-
-// ptrUUIDDiffers returns true if a *uuid.UUID value differs from a uuid.NullUUID.
-func ptrUUIDDiffers(ptr *uuid.UUID, nu uuid.NullUUID) bool {
-	if ptr == nil {
-		return nu.Valid
-	}
-	if !nu.Valid {
-		return true
-	}
-	return *ptr != nu.UUID
 }

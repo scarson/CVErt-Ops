@@ -285,6 +285,106 @@ describe('refresh middleware', () => {
   })
 })
 
+describe('retry of a request with a body after a token refresh', () => {
+  const orgID = '11111111-2222-3333-4444-555555555555'
+  const watchlistID = '66666666-7777-8888-9999-000000000000'
+  // Node's Request rejects the client's relative base URL, so tests pass an absolute one.
+  const baseUrl = 'http://localhost/api/v1'
+  let originalFetch: typeof globalThis.fetch
+
+  beforeEach(() => {
+    originalFetch = globalThis.fetch
+  })
+
+  afterEach(() => {
+    globalThis.fetch = originalFetch
+    vi.restoreAllMocks()
+  })
+
+  type SentRequest = { url: string; method: string; csrf: string | null; body: string }
+
+  async function record(request: Request): Promise<SentRequest> {
+    return {
+      url: request.url,
+      method: request.method,
+      csrf: request.headers.get('X-Requested-By'),
+      body: await request.text(),
+    }
+  }
+
+  // The first attempt reads the request body, as a real fetch does, and answers
+  // 401. The refresh succeeds, and the retry is answered with retryResponse.
+  function expiredTokenServer(retryResponse: () => Response) {
+    const firstAttempts: SentRequest[] = []
+    const retries: SentRequest[] = []
+    const firstFetch = vi.fn<typeof fetch>(async (input) => {
+      firstAttempts.push(await record(input as Request))
+      return new Response('unauthorized', { status: 401 })
+    })
+    globalThis.fetch = vi.fn<typeof fetch>(async (input) => {
+      if (input === '/api/v1/auth/refresh') {
+        return new Response('', { status: 200 })
+      }
+      retries.push(await record(input as Request))
+      return retryResponse()
+    })
+    return { firstFetch, firstAttempts, retries }
+  }
+
+  it('resends a POST with the same body', async () => {
+    const { default: client } = await import('../client')
+    const created = { id: watchlistID, name: 'Edge', description: null, group_id: null }
+    const server = expiredTokenServer(
+      () => new Response(JSON.stringify(created), { status: 201, headers: { 'Content-Type': 'application/json' } }),
+    )
+    const body = { name: 'Edge', description: null, group_id: null }
+
+    const { data, response } = await client.POST('/orgs/{org_id}/watchlists', {
+      baseUrl,
+      fetch: server.firstFetch,
+      params: { path: { org_id: orgID } },
+      body,
+    })
+
+    expect(response.status).toBe(201)
+    expect(data).toEqual(created)
+    expect(server.firstAttempts).toHaveLength(1)
+    expect(server.retries).toEqual([
+      {
+        url: `${baseUrl}/orgs/${orgID}/watchlists`,
+        method: 'POST',
+        csrf: 'CVErt-Ops',
+        body: JSON.stringify(body),
+      },
+    ])
+  })
+
+  it('resends a PATCH with the same body', async () => {
+    const { default: client } = await import('../client')
+    const server = expiredTokenServer(
+      () => new Response(JSON.stringify({ id: watchlistID }), { status: 200, headers: { 'Content-Type': 'application/json' } }),
+    )
+    const body = { name: 'Renamed' }
+
+    const { response } = await client.PATCH('/orgs/{org_id}/watchlists/{id}', {
+      baseUrl,
+      fetch: server.firstFetch,
+      params: { path: { org_id: orgID, id: watchlistID } },
+      body,
+    })
+
+    expect(response.status).toBe(200)
+    expect(server.retries).toEqual([
+      {
+        url: `${baseUrl}/orgs/${orgID}/watchlists/${watchlistID}`,
+        method: 'PATCH',
+        csrf: 'CVErt-Ops',
+        body: JSON.stringify(body),
+      },
+    ])
+  })
+})
+
 // A LockManager that queues requests per name and grants each one only after
 // the previous holder's callback settles, as browsers do across tabs. A queued
 // request whose signal aborts rejects with AbortError and never runs.
@@ -781,6 +881,22 @@ describe('network error handling', () => {
 
     expect(response.status).toBe(503)
     expect(error).toMatchObject({ status: 503, title: 'Network Error' })
+  })
+
+  it('lets the org-access middleware forget a request that failed to send', async () => {
+    const { default: client, orgAccessMiddleware } = await import('../client')
+    const onError = vi.spyOn(orgAccessMiddleware, 'onError')
+    const orgID = '11111111-2222-3333-4444-555555555555'
+
+    const { response } = await client.GET('/orgs/{org_id}/watchlists', {
+      baseUrl,
+      fetch: failedFetch,
+      params: { path: { org_id: orgID } },
+    })
+
+    expect(response.status).toBe(503)
+    expect(onError).toHaveBeenCalledOnce()
+    onError.mockRestore()
   })
 
   it('still rejects when the request was aborted by the caller', async () => {

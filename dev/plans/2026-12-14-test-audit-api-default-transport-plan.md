@@ -1,6 +1,6 @@
 # Test audit: internal/api requests off the shared default transport — plan
 
-**Goal:** The SCIM group tests (`scim_groups_handler_test.go`) send no request through `http.DefaultClient`. Their parallel DELETE tests get bodyless 204 answers, which another test's server close can break. The MCP HTTP site is the deferred Phase 2. The other sites in the package are under Discoveries.
+**Goal:** The SCIM group tests (`scim_groups_handler_test.go`) send no request through `http.DefaultClient`, and the delivery worker test (`deliveries_test.go`) does not fall back to the default transport. Their parallel DELETE tests get bodyless 204 answers, which another test's server close can break. The MCP HTTP site is the deferred Phase 2. The other sites in the package are under Discoveries.
 - On Go 1.27.5, the transport puts the connection of a bodyless response in the idle pool (`net/http/transport.go:2552-2568`, `PutIdleConn(nil)` at `:2469-2481`) before it hands the response to `RoundTrip`. From the transport's side, the connection is already idle while the caller still waits for the response.
 - A close of the idle connections (`:949-960`, `errCloseIdleConns` at `:1082`) can then reach `roundTrip` before the response does (`:3114-3126`). If the response is already available, `roundTrip` prefers it, so the failure is intermittent.
 - Any `httptest.Server.Close` in another test calls `CloseIdleConnections` on `http.DefaultTransport` (`net/http/httptest/server.go:515`). It can close that in-flight connection, and the request fails with `http: CloseIdleConnections called`.
@@ -9,8 +9,8 @@
 Every test keeps its name, its assertions and its parallelism.
 
 **Architecture:** Test-only.
-- **This PR changes only `internal/api/scim_groups_handler_test.go`.** The orchestrator sequenced it at 2026-12-14 21:15 UTC: the agent-access session is starting a slice that changes `internal/api/mcp_http_test.go`, so that site waits.
-- The MCP site is planned below (Phase 2, ⏸) and is not touched until the orchestrator says so.
+- **Phase 1 (PR #489) changes `internal/api/scim_groups_handler_test.go` and, on the orchestrator's instruction after the plan review, `internal/api/deliveries_test.go`.** As planned, it first changed only the SCIM file: The orchestrator sequenced it at 2026-12-14 21:15 UTC: the agent-access session is starting a slice that changes `internal/api/mcp_http_test.go`, so that site waits.
+- The MCP site is Phase 2. PR #485's merge (`be2ab52d`) released `mcp_http_test.go`, and it is its own PR after #489.
 - Where a helper has the test server, it sends through that server's own client (`ts.Client()`), whose transport only that server closes.
 - Where a helper has only an endpoint URL, it uses a clone of the default transport (`http.DefaultTransport.(*http.Transport).Clone()`), owned by the calling test and closed in `t.Cleanup`.
 
@@ -128,15 +128,15 @@ notes and commit messages.
 - Phase 1 Step 1: `goimports` added the probe's `net/http/httptrace` import to `scim_groups_handler_test.go`, without the `// PROBE` marker. The instrumentation was therefore removed by `git checkout` of the file, and the three-site fix and its doc comment were then applied to the clean file.
 
 ### Discoveries
-- Other uses in `internal/api` tests, found while planning. Neither is changed here; tell the orchestrator.
+- Other uses in `internal/api` tests, found while planning, and reported to the orchestrator. The EPSS site is not changed; the delivery site was added to Phase 1.
   - `check_integration_test.go:218` wraps `http.DefaultTransport` in `testutil.NewURLRewriteTransport` for an EPSS feed fetch. That response carries a body, compressed CSV (`:199-219`), so it is not exposed in the same way.
   - **`TestRotateAndReplay_RecoversChannel` (`deliveries_test.go:902-962`) is exposed** (Astra turn 32). **Resolved in PR #489 at `c673ce01`**, on the orchestrator's instruction.
     - The fix: `newDeliveryTestClient(t)` gives the worker a client with its own transport.
     - The probe, 500 `notify.Send` calls with that client: 61 fail with `CloseIdleConnections called` before, 0 after; the hook runs 500 times each.
     - Case set SAME (4 cases); race 12; lint 0.
-    - It is parallel and builds an `http.Client` with a nil `Transport`, which falls back to `DefaultTransport` (`net/http/client.go:206-211`).
-    - The notification worker keeps that client and sends with it (`internal/notify/worker.go:94-96,337-341`, `webhook.go:149`).
-    - Its receiver answers 200 with no body (`channel_signing_secret_test.go:296-305`).
+    - It is parallel, and it built an `http.Client` with a nil `Transport`, which fell back to `DefaultTransport` (`net/http/client.go:206-211`).
+    - The notification worker kept that client and sent with it (`internal/notify/worker.go:94-96,337-341`, `webhook.go:149`).
+    - Its receiver answers 200 with no body (`channel_signing_secret_test.go:296-305`), so a send could fail before the fix.
     - A grep for `http.DefaultClient` misses it. `git grep -nE 'http\.Client\{|http\.Default(Client|Transport)' -- 'internal/api/*_test.go'` finds it.
 
 ## Context the executor needs

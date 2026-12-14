@@ -84,6 +84,9 @@ var operationAccess = map[string]accessRule{
 	// The calling credential: any authenticated caller.
 	"GET /whoami": anyCredentialOp(),
 
+	// The agent guide: public, like the OpenAPI document that links to it.
+	"GET /agents.md": publicOp(),
+
 	// CVE corpus: any authenticated caller.
 	"GET /cves":                     anyCredentialOp(),
 	"GET /cves/{cve_id}":            anyCredentialOp(),
@@ -246,7 +249,7 @@ func applyOperationSecurity(api huma.API) {
 	spec.Components.SecuritySchemes[bearerAuthScheme] = &huma.SecurityScheme{
 		Type:        "http",
 		Scheme:      "bearer",
-		Description: "An API key (cvo_...) in the Authorization header. Keys are never accepted in a query parameter. A key of an org a site admin has suspended gets 403 with problem type urn:cvert:error:org_suspended on every route, before any scope check. Otherwise a watch-scoped key gets 403 with problem type urn:cvert:error:key_scope on any route outside its allow-list.",
+		Description: "An API key (cvo_...) in the Authorization header. Keys are never accepted in a query parameter. On every route that authenticates the key, a key of an org a site admin has suspended gets 403 with problem type urn:cvert:error:org_suspended, before any scope check. Otherwise, on a route that authenticates the key, a watch-scoped key gets 403 with problem type urn:cvert:error:key_scope when the route is outside its allow-list; x-api-key-scopes on each operation lists the scopes that may call it. A public operation (one with no security requirement, such as GET /agents.md) does not authenticate the key: it answers whatever key is sent, or none.",
 	}
 	spec.Components.SecuritySchemes[cookieAuthScheme] = &huma.SecurityScheme{
 		Type:        "apiKey",
@@ -286,8 +289,24 @@ func applyOperationSecurity(api huma.API) {
 			if access.minRole != "" {
 				setOperationExtension(op, "x-min-role", access.minRole)
 			}
+			setOperationExtension(op, "x-api-key-scopes", operationAPIKeyScopes(method, path, access))
 		}
 	}
+}
+
+// operationAPIKeyScopes returns the API key scopes that may call the operation at method and
+// spec path: none when the operation accepts no API key, full when it does, and watch as well
+// when its route, under the /api/v1 mount and normalised as the scope check normalises it, is
+// in watchScopeRoutes.
+func operationAPIKeyScopes(method, path string, access accessRule) []string {
+	if access.kind != accessAny {
+		return []string{}
+	}
+	scopes := []string{apiKeyScopeFull}
+	if _, ok := watchScopeRoutes[method+" "+normaliseRoutePattern("/api/v1"+path)]; ok {
+		scopes = append(scopes, apiKeyScopeWatch)
+	}
+	return scopes
 }
 
 func setOperationExtension(op *huma.Operation, name string, value any) {

@@ -33,6 +33,41 @@ linters:
           deny:
             - pkg: "github.com/google/osv-scalibr"
               desc: "use internal/version: this library accepts malformed versions and sorts them as real ones, which can report a false 'not affected'"
+        # The API client reaches the server only over HTTP (or an http.RoundTripper
+        # it is given), so its non-test files must not import server code or a
+        # database driver. internal/apiclient/gen's TestAPIClientLinksNoServerPackage
+        # checks the same list over every package linked, not only direct imports.
+        # A trailing $ matches that package alone; a trailing / matches the
+        # packages below it, so internal/api does not also deny internal/apiclient.
+        api-client-boundary:
+          files:
+            - "**/internal/apiclient/**"
+            - "!$test"
+          deny:
+            - pkg: "github.com/scarson/cvert-ops/internal/api$"
+              desc: "the API client calls the server over HTTP; it must not link the server's handlers"
+            - pkg: "github.com/scarson/cvert-ops/internal/api/"
+              desc: "the API client calls the server over HTTP; it must not link the server's handlers"
+            - pkg: "github.com/scarson/cvert-ops/internal/store$"
+              desc: "the API client must not link the server's database layer"
+            - pkg: "github.com/scarson/cvert-ops/internal/store/"
+              desc: "the API client must not link the server's database layer"
+            - pkg: "github.com/scarson/cvert-ops/internal/config$"
+              desc: "the API client must not link the server's configuration"
+            - pkg: "github.com/scarson/cvert-ops/internal/config/"
+              desc: "the API client must not link the server's configuration"
+            - pkg: "github.com/scarson/cvert-ops/internal/merge$"
+              desc: "the API client must not link the server's merge pipeline"
+            - pkg: "github.com/scarson/cvert-ops/internal/merge/"
+              desc: "the API client must not link the server's merge pipeline"
+            - pkg: "github.com/scarson/cvert-ops/web$"
+              desc: "the API client must not link the embedded web UI"
+            - pkg: "github.com/scarson/cvert-ops/web/"
+              desc: "the API client must not link the embedded web UI"
+            - pkg: "github.com/jackc/pgx"
+              desc: "the API client must not link a database driver"
+            - pkg: "database/sql$"
+              desc: "the API client must not open a database; database/sql/driver stays allowed because google/uuid imports it"
 
     exhaustruct:
       # Only enforce completeness for http.Server — catches the Slowloris-critical

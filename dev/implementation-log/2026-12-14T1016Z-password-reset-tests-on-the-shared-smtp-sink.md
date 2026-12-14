@@ -19,7 +19,7 @@ What each test now requires:
 
 - **Subjects compared as a multiset.** The two subjects are constants in `mailbox_test.go`, and mailbox contents are compared regardless of order, so a mailbox needs exactly the expected emails.
 - **Empty snapshots.** An empty-mailbox check shows nothing arrived by then. It cannot prove that a wrongly placed background send would never arrive.
-- **Before this change.** In `api-u3-before`, 25 sends to `localhost:1025` were refused ("actively refused it"), each logged as a warning that no test checked.
+- **Before this change.** In `api-u3-before`, 15 deliveries to `localhost:1025` were refused ("actively refused it"): 10 verification and 5 reset emails, which produced 25 warning records that no test checked. Each refused verification is logged twice, by the sender and by registration.
 
 ## Quality checks
 

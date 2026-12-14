@@ -115,6 +115,7 @@ notes and commit messages.
 
 ### Deviations
 - Plan review: independent cross-model rounds by the session's Astra collaborator, not `plan-review-cycle` (the campaign forbids starting Claude subagents, `CAMPAIGN.md` section 11).
+- PR review (turn 17): `wantMail` rejects repeated message IDs and `mailedToken` requires the link to be a whole word (`c349e0a4`, with a boundary break). The evidence counts and wording were corrected (15 deliveries, 25 warning records; 26 + 1 tests; first before-run at `d316885d`, docs only after `58efbcbc`; sink start 1.15 s).
 - Round 2 (turn 16): the resend loop counts `2+i`; every request uses the user's mailbox address (the disabled forgot-password request body especially); the registration receipt is checked before forgot-password; subjects are compared as a multiset; the link phase follows the link (the orchestrator's preference) and names PR #404.
 - Round 1 (turn 15) changed four things, each reported to the orchestrator on 2026-12-14:
   - The builder signatures stay as they are, because three callers in `disabled_account_test.go` use them.
@@ -124,7 +125,7 @@ notes and commit messages.
 
 ### Discoveries
 - Step 5 of Phase 2: `TestResendVerification_SMTPFailure` needs no change; its dial to `localhost:19999` is refused at once and the whole test took 0.65 s (`api-u3-before`).
-- The after-run is about 1.8 s slower than the adjacent base run although it starts 1 Inbucket container instead of 3: the reset tests now deliver and wait for real mail where their sends to port 1025 were refused at once (25 refusals a run, each an unchecked warning).
+- The after-run is about 1.8 s slower than the adjacent base run although it starts 1 Inbucket container instead of 3. Before, 15 deliveries to port 1025 (10 verification, 5 reset) were refused at once, producing 25 warning records that no test checked; now they are delivered and waited for. The pair cannot isolate how much of the difference that accounts for.
 - `testutil.InboxMessageDetail` (at `ca012670`) carries the subject and headers, not the body. The orchestrator asked the infra session to add the body (text and HTML), and Phase 4 uses it once that merges.
 - Production mail has no `To` header. `internal/notify/email.go:24-41` sends to Bcc recipients only, and go-mail v0.7.3 writes `To` only when it is set. Inbucket files a message by recipient local part only, so mailbox isolation does not check the recipient domain.
 - `TestResetPassword_ValidToken` does not use the token it mails. It creates its own token through the store (`auth_password_reset_test.go:171-188`), despite its comment.

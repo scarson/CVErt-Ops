@@ -47,7 +47,7 @@ func fixStatusPackage(t *testing.T, r CVEFixStatusRelease, name, source, status 
 // Debian and Ubuntu tracker records (DEBIAN-CVE-2025-14174, UBUNTU-CVE-2025-14174)
 // and Red Hat Security Data API enrichment.
 func TestGetCVEFixStatus_SeededCorpus(t *testing.T) {
-	// Not parallel: SeedCorpus sets an environment variable.
+	t.Parallel()
 	db := testutil.NewTestDB(t)
 	testutil.SeedCorpus(t, db)
 	ts, token := newCVETestServer(t, db)

@@ -1,4 +1,4 @@
-# Feed tests: assertions on the test goroutine, rate-limiter waits and the NVD key covered: implementation plan
+# Feed tests: handlers that do not call FailNow, rate-limiter waits and the NVD key covered: implementation plan
 
 > **For Claude:** executed in the session that wrote it (the `store-data` session of the 2026-12-14 test-suite audit). One PR to `dev`, unit U-feed-2: SD-58 and the `generic/index_test.go` part of SD-60 of `dev/test-suite-audits/2026-12-14/inventory-internal-feed.md`, plus two follow-ups the orchestrator asked for in its review of PR #375 (recorded in the shared notes folder as `store-data-ufeed2-followups.md`).
 
@@ -107,11 +107,12 @@ notes and commit messages.
 |---|---|---|---|
 | 1 — Before runs | ✅ Shipped | — (runs only) | `*store-data-ufeed2-before-*` (generic 145 cases with 1 skip already there, redhat 43, msrc 18, ghsa 66, epss 1) |
 | 2 — `generic` assertions and parallel parser tests | ✅ Shipped | `04222624` | 2026-12-14 |
-| 3 — Rate-limiter wait tests | ✅ Shipped | `57a0430d` | 2026-12-14 |
+| 3 — Rate-limiter wait tests | ✅ Shipped | `57a0430d`, `24c0d5a3` | 2026-12-14; `24c0d5a3` from the PR review |
 | 4 — NVD key on the wire | ✅ Shipped | `7f410688` | 2026-12-14 |
 | 5 — Verification and PR | 🚧 In progress | — | branch `claude/feed-generic-asserts-limiter-wait`; steps 1-4 done |
 
 ### Deviations
+- Phase 3: the two detail tests use two entries and `rate.NewLimiter(0, 2)` and expect 2 requests, instead of one entry, burst 1 and 1 request, so a single wait for all detail requests also fails them (Astra PR review; `24c0d5a3`).
 - Phase 1: the before runs of `generic`, `redhat`, `msrc` and `ghsa` used `--whole-package`, which CAMPAIGN.md allows only when the orchestrator asks (plan review). The packages have no database and take about a second each; the after runs name every test instead, and the PR body says so.
 
 ### Discoveries
@@ -154,7 +155,7 @@ Do NOT delete, skip or weaken a test, and do NOT change a fixture under `testdat
 
 ## Phase 3 — Rate-limiter wait tests
 
-**Execution Status:** ✅ SHIPPED at `57a0430d` on 2026-12-14
+**Execution Status:** ✅ SHIPPED at `57a0430d` and `24c0d5a3` on 2026-12-14
 
 The pin tests from PR #375 check the limiter's interval and burst, but no test fails if `Fetch` stops calling `rateLimiter.Wait`. Add one in-package test per call site. Each uses the file's existing fixture-server pattern (for example the server and client set-up of `TestFetch_Success` in the same file), counts the requests the server receives with an `atomic.Int32`, builds the adapter with `New(client)`, and replaces `a.rateLimiter` with a refusing limiter.
 

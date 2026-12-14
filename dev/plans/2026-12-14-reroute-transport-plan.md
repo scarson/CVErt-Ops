@@ -106,11 +106,11 @@ notes and commit messages.
      in the Deviations / Discoveries subsections below it — never above the table. -->
 
 **Plan review:** ✅ COMPLETED 2026-12-14 — 2 rounds, terminating round independent (Astra, gpt-6.3-astra, `codex-collab` session `cvert-testaudit-infra` turns 34 and 35). Round 1 raised 2 blocking findings, 3 should-fix and 2 nits, all applied: the body closed on a bad target, no real upstream in any test that could dial, the helper comparison, distinct bad targets, a recorder built through `To`, the 54 construction sites, and a standard-library-only check. Round 2: all resolved, verdict "Ready to execute"; its two nits, the GoDoc wording and the `*transport` assertion, are applied.
-**Overall:** Not started. Branch `claude/test-audit-reroute-transport` cut from `origin/dev`.
+**Overall:** Phase 1 committed at `fdfa1e93`; PR to `dev` next. Branch `claude/test-audit-reroute-transport` cut from `origin/dev`.
 
 | Phase | Status | Ship SHA(s) | Notes |
 |---|---|---|---|
-| 1 — Package and tests | ⬜ Not started | — | — |
+| 1 — Package and tests | ✅ Committed | `fdfa1e93` | 12 cases green under race; stdlib-only deps; 3 breaks red |
 
 ### Deviations
 - _None yet._
@@ -181,7 +181,7 @@ Implementation:
 
 ## Phase 1 — Package and tests
 
-**Execution Status:** 🚧 IN PROGRESS — claimed 2026-12-14T12:20Z (branch `claude/test-audit-reroute-transport`)
+**Execution Status:** ✅ COMMITTED at `fdfa1e93` on 2026-12-14 (PR to `dev` next; SHIPPED with the merge SHA when it merges)
 
 ### Task 1.1: Tests first, then the package
 

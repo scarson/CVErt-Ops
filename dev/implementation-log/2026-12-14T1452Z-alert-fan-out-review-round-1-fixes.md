@@ -31,3 +31,13 @@
 - Mutations of the characterization tests, each restored and confirmed with `git diff`: no `FOR UPDATE` in `ClaimAlertEventPayload` fails both concurrent-claim cases; a retirement that keeps the payload fails the supersession traversal test; skipping every match in `recordMatches` fails the rename test's control.
 - `go test ./internal/store ./internal/alert ./internal/notify -count=1 -timeout=600s`: all three packages pass.
 - `go vet ./...` and `golangci-lint run --allow-parallel-runners`: clean.
+
+## Report channels of the report's org
+
+> **Commit:** `9d176665`
+
+The gotcha above about `report_channels.sql` is fixed here. `ListChannelsForReport` (report channel list API) and `ListActiveChannelsForDigest` (digest runner, RLS bypassed) join `notification_channels` with `nc.org_id = rc.org_id` as well as the channel ID. A grep of `internal/store/queries` found no other join to `notification_channels` on the channel ID alone: the three in `alert_rule_channels.sql` already have the org condition, and the other queries that name the table read it by its own `org_id` or, in `GetNotificationChannelForDelivery`, by a delivery's channel ID with no binding table.
+
+- Tests, each with a raw-insert binding to another org's channel and a same-org control: `TestListChannelsForReport_LeavesOutOtherOrgChannel` (superuser store, since RLS hides the channel on the API path), `TestListActiveChannelsForDigest_LeavesOutOtherOrgChannel`, and `TestWorker_Digest_SkipsOtherOrgChannel` through `RunDigestOnce`.
+- Red before the fix: both store calls returned the foreign channel next to the own one; the digest run wrote one delivery to the other org's channel.
+- `go test ./internal/store ./internal/notify -count=1 -timeout=600s`: both packages pass (706 and 218 top-level tests). `go vet ./...` and `golangci-lint run --allow-parallel-runners`: clean.

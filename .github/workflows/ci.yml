@@ -121,7 +121,8 @@ jobs:
 
       - name: vet
         # The one standalone vet of every package, api and store included:
-        # their test jobs do not vet.
+        # their test jobs have no standalone vet step (go test runs only its
+        # restricted vet checks there).
         run: go vet ./...
 
       - name: test

@@ -26,23 +26,20 @@
 
 - **Unit 3 plan review** (Astra turn 6). Next: read the reply, apply valid findings to the plan, flip its **Plan review** line (✅ COMPLETED or ⚠️, with rounds and date), commit. Campaign cap: at most 3 Astra rounds per PR or plan; a round counts only if Codex ended with STATUS OK and gave findings.
 
-## Ready to dispatch (in the orchestrator's order)
+## Ready to dispatch (the orchestrator's decision D8 in `dev/test-suite-audits/2026-12-14/DECISIONS.md`, received 08:25Z)
 
-1. **Unit 3, corpus template** — execute `dev/plans/2026-12-14-corpus-template-plan.md` on `claude/test-audit-corpus-template` after its review. One PR to `dev`; send the orchestrator one line when it is ready. Constraints the orchestrator set: no adapter rate-limiter change; strict seed; corpus data only; all seeding handles closed before publishing; template inside the existing owner-labelled container; `dev/testing-pitfalls.md` is claimed by another session, so change only its SeedCorpus cost bullet (plan Task 5.1) or leave it out and say so.
-2. **`NewTestDB` closes its two `*sql.DB` handles** (INFRA-25; `inventory-db-lifecycle.md` section 5): register `Close` of both stores' `DB()` after the pool cleanups; test that `Ping` on both returns `sql: database is closed` after the subtest.
-3. **testutil's own container tests** (INFRA-26 then INFRA-12; `inventory-internal-testutil.md` section 1): absence only on a classified not-found error; then parallel where the dead-owner container cannot be swept early.
-4. **Store-level helpers on `TestDB`** (INFRA-5, 7, 8): `CountPendingDeliveries`, `MustCreateAlertRule`, `ReadEncryptionSentinel`, `SetOrgSuspended` (through `AdminPatchOrg`), `MustCreateOrgMember`.
-5. **`MockOIDC` options** (INFRA-11 and the api request H3): proposed API in `inventory-internal-testutil.md` section 7; keys independent by default, `WithSharedKey()` opt-in.
-6. **CI PR** (waits for PR #355 to settle; see Seams) (INFRA-18 remove the four per-shard `go vet` steps and keep `test-other`'s; INFRA-20 `-timeout=10m`; INFRA-22 pin `govulncheck`, verifying the current release by web search first): `.github/workflows/ci.yml` only, after the testutil units; run `actionlint` if installed (do not install; say if missing); PR body says CI runs only for `main`.
-
-## Sent to the orchestrator at handoff time (08:16Z)
-
-- **Shared SMTP sink decision input** (sent; the orchestrator decides). It asked whether to build it after the store helpers and at what size. The answer sent: yes, after the store helpers. About 200 lines with tests: `SharedSMTP(t)`, per-test `Mailbox` unique by Inbucket local part, `ListMessages`/`WaitForMessages`/`Message` moved from `internal/notify/email_test.go:123-153`, and `Run` terminating the SMTP container also when Postgres never started. The hermeticity defect (14 api password-reset tests sending to host port 1025) is the main reason, not speed. Design detail: `inventory-internal-testutil.md` section 7.
+1. **Corpus template** — execute `dev/plans/2026-12-14-corpus-template-plan.md` on `claude/test-audit-corpus-template` after its review. One PR to `dev`; send the orchestrator one line when it is ready. Constraints the orchestrator set: no adapter rate-limiter change; strict seed; corpus data only; all seeding handles closed before publishing; template inside the existing owner-labelled container; a clone-privacy proof with a third clone; `dev/testing-pitfalls.md` is claimed by another session, so change only its SeedCorpus cost bullet (plan Task 5.1) or leave it out and say so.
+2. **Shared SMTP sink** — decided "build it" (D8): about 200 lines with tests; `SharedSMTP(t)`, per-test `Mailbox` unique by Inbucket local part, `ListMessages`/`WaitForMessages`/`Message` moved from `internal/notify/email_test.go:123-153`, `Run` terminating the SMTP container also when Postgres never started. The reason is hermeticity: 14 api password-reset tests send to host port 1025. Design: `inventory-internal-testutil.md` section 7. Needs its own plan (`writing-plans-enhanced`) and Astra review.
+3. **`NewTestDB` closes its two `*sql.DB` handles** (INFRA-25; `inventory-db-lifecycle.md` section 5): register `Close` of both stores' `DB()` after the pool cleanups; test that `Ping` on both returns `sql: database is closed` after the subtest.
+4. **`FILE_COPY` clones** (INFRA-29) — only if an experiment shows a gain: repeated, interleaved whole-package runs, with the orchestrator's agreement for whole-package runs, measured separately from item 3.
+5. **Bulk CVE builder and timestamp helpers** (the alert/notify request H2, INFRA-27): `IngestCVEs`, `ApplyEPSSScores` (checks every score was stored; the EPSS path drops non-canonical IDs), `SetModifiedCanonical`; design in `inventory-internal-testutil.md` section 7.
+6. **Store-level helpers on `TestDB`** (INFRA-5, 7, 8): `CountPendingDeliveries`, `MustCreateAlertRule`, `ReadEncryptionSentinel`, `SetOrgSuspended` (through `AdminPatchOrg`), `MustCreateOrgMember`.
+7. **`MockOIDC` options** (INFRA-11 and the api request H3): proposed API in `inventory-internal-testutil.md` section 7; keys independent by default, `WithSharedKey()` opt-in.
+8. **testutil's own container tests** (INFRA-26 then INFRA-12; `inventory-internal-testutil.md` section 1): absence only on a classified not-found error; then parallel where the dead-owner container cannot be swept early.
+9. **CI PR** (waits for PR #355 to settle; see Seams) (INFRA-18 remove the four per-shard `go vet` steps and keep `test-other`'s; INFRA-20 `-timeout=10m`; INFRA-22 pin `govulncheck`, verifying the current release by web search first): `.github/workflows/ci.yml` only, after the testutil units; run `actionlint` if installed (do not install; say if missing).
 
 ## Not assigned (do not start)
 
-- `FILE_COPY` clone strategy (INFRA-29): needs repeated interleaved whole-package runs with the orchestrator's agreement first.
-- Bulk CVE builder + `ApplyEPSSScores` + `SetModifiedCanonical` (alert/notify request H2, INFRA-27).
 - INFRA-9 (175 raw-SQL CVE inserts against the documented rule): question for Sam via the orchestrator.
 - INFRA-21 (`internal/check` 115 s in CI): the `alert-notify` session's.
 - The `-parallel` experiment for CI (`inventory-ci.md` section 7): after the corpus units, needs whole-package-run agreement.
@@ -131,8 +128,8 @@
 3. Execute the plan on claude/test-audit-corpus-template (TDD, runner only),
    open the PR to dev, get Astra's review (max 3 rounds), and send the
    orchestrator (session id local_90f959ae-a6bb-4054-ad4f-7a34a90d6e52) one
-   line when it is ready. (The shared SMTP sink answer was already sent at
-   08:16Z; the orchestrator decides whether it is built.)
-4. Then the next units in the handoff's "Ready to dispatch" list, one PR at a
-   time, each from current origin/dev, as the orchestrator assigns.
+   line when it is ready.
+4. Then the next units in the handoff's "Ready to dispatch" list (the
+   orchestrator's decision D8: shared SMTP sink next), one PR at a time, each
+   from current origin/dev.
 ```

@@ -21,6 +21,7 @@ import (
 	"github.com/scarson/cvert-ops/internal/api"
 	"github.com/scarson/cvert-ops/internal/auth"
 	"github.com/scarson/cvert-ops/internal/config"
+	"github.com/scarson/cvert-ops/internal/store"
 	"github.com/scarson/cvert-ops/internal/testutil"
 )
 
@@ -262,6 +263,91 @@ func TestCommandsAgainstARealServer(t *testing.T) {
 		}
 		if !strings.Contains(res.stderr, "check-components: the server answered HTTP 429") || !strings.Contains(res.stderr, "type: urn:cvert:error:rate_limited") {
 			t.Errorf("stderr = %q, want the check's own request refused as rate_limited", res.stderr)
+		}
+	})
+
+	// Five polls of the feed through the CLI, each with its whoami: the
+	// free tier's burst of 10 under the held limiter clock, and --max-wait 0
+	// makes any extra request fail at once.
+	t.Run("events", func(t *testing.T) {
+		ctx := context.Background()
+		key := f.newKey(t)
+		rule, err := f.db.CreateAlertRule(ctx, key.orgID, store.CreateAlertRuleParams{
+			Name:       "Python deps",
+			Logic:      "and",
+			Conditions: json.RawMessage(`[{"field":"cvss_v3_score","operator":"gte","value":0}]`),
+			Status:     "active",
+		})
+		if err != nil {
+			t.Fatalf("create rule: %v", err)
+		}
+		type entry struct {
+			ID         string `json:"id"`
+			Open       bool   `json:"last_match_state"`
+			TimesFired int    `json:"times_fired"`
+		}
+		poll := func(t *testing.T, after string) ([]entry, *string, []json.RawMessage) {
+			t.Helper()
+			args := []string{"--max-wait", "0", "events", "list"}
+			if after != "" {
+				args = append(args, "--after", after)
+			}
+			res := f.cli(t, key, "", args...)
+			wantExit(t, res, exitOK)
+			var page struct {
+				Items      []json.RawMessage `json:"items"`
+				NextCursor *string           `json:"next_cursor"`
+			}
+			if err := json.Unmarshal([]byte(res.stdout), &page); err != nil {
+				t.Fatalf("stdout %q: %v", res.stdout, err)
+			}
+			entries := make([]entry, len(page.Items))
+			for i, raw := range page.Items {
+				if err := json.Unmarshal(raw, &entries[i]); err != nil {
+					t.Fatalf("item %d: %v", i, err)
+				}
+			}
+			if page.NextCursor == nil {
+				t.Fatalf("stdout %q has no next_cursor", res.stdout)
+			}
+			return entries, page.NextCursor, page.Items
+		}
+		record := func() {
+			if _, _, err := f.db.RecordAlertEvent(ctx, key.orgID, rule.ID, drupalCVE, "hash-1"); err != nil {
+				t.Fatalf("record: %v", err)
+			}
+		}
+
+		record()
+		got, c1, raw := poll(t, "")
+		if len(got) != 1 || !got[0].Open {
+			t.Fatalf("first poll %+v, want one open event", got)
+		}
+		t.Logf("one event entry, expanded, is %d bytes", len(raw[0]))
+		eventID := got[0].ID
+
+		if _, err := f.db.ResolveAlertEvent(ctx, rule.ID, key.orgID, drupalCVE); err != nil {
+			t.Fatalf("resolve: %v", err)
+		}
+		got, c2, _ := poll(t, *c1)
+		if len(got) != 1 || got[0].ID != eventID || got[0].Open {
+			t.Fatalf("poll after the resolve %+v, want the same event closed", got)
+		}
+
+		record()
+		got, c3, _ := poll(t, *c2)
+		if len(got) != 1 || got[0].ID != eventID || !got[0].Open || got[0].TimesFired != 2 {
+			t.Fatalf("poll after the reopen %+v, want the same event open, fired twice", got)
+		}
+
+		got, replay, _ := poll(t, *c1)
+		if len(got) != 1 || got[0].ID != eventID || !got[0].Open || *replay != *c3 {
+			t.Fatalf("replay after C1: %+v with cursor %s, want the event once, open, and cursor %s", got, *replay, *c3)
+		}
+
+		got, again, _ := poll(t, *c3)
+		if len(got) != 0 || *again != *c3 {
+			t.Fatalf("poll after C3: %+v with cursor %s, want nothing and %s back", got, *again, *c3)
 		}
 	})
 }

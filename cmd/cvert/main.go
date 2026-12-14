@@ -67,6 +67,46 @@ type invocation struct {
 	pacer *orgPacer
 	// clock is the execution's time source; nil means the real clock.
 	clock apiclient.Clock
+	// walkMaxBytes overrides the byte bound of an --all walk when positive.
+	walkMaxBytes int
+
+	// stdoutWithheld is set when a table cell held a supplied secret before it
+	// was cut, so the final check would not see the whole value.
+	stdoutWithheld bool
+	// deliveryNotes are the parts of stderr that are written only when stdout
+	// is delivered, each with the text written in its place otherwise.
+	deliveryNotes []deliveryNote
+}
+
+// deliveryNote is a part of the stderr buffer, from start to end, that holds a
+// cursor or advice belonging to the output on stdout.
+type deliveryNote struct {
+	start, end int
+	fallback   string
+}
+
+// noteIfDelivered writes text to stderr, to be replaced by fallback when
+// stdout is withheld or cannot be written: a cursor printed without the
+// entries it follows would lead past entries the caller never received.
+func (inv *invocation) noteIfDelivered(text, fallback string) {
+	start := inv.stderr.Len()
+	inv.stderr.WriteString(text)
+	inv.deliveryNotes = append(inv.deliveryNotes, deliveryNote{start: start, end: inv.stderr.Len(), fallback: fallback})
+}
+
+// stderrWithFallbacks is stderr with every delivery note replaced by its
+// fallback.
+func (inv *invocation) stderrWithFallbacks() []byte {
+	text := inv.stderr.Bytes()
+	var out bytes.Buffer
+	pos := 0
+	for _, n := range inv.deliveryNotes {
+		out.Write(text[pos:n.start])
+		out.WriteString(n.fallback)
+		pos = n.end
+	}
+	out.Write(text[pos:])
+	return out.Bytes()
 }
 
 func newInvocation(env []string, stdin io.Reader) *invocation {
@@ -112,20 +152,26 @@ func (inv *invocation) execute(args []string) int {
 
 // flush writes the buffered streams, each only when it holds none of the
 // supplied secrets, and returns the exit code: 1 when anything was withheld.
+// When stdout is withheld or cannot be written, every delivery note on stderr
+// is replaced by its fallback.
 // Stdout is also read as JSON, so a secret written in a string with JSON
 // escapes is withheld too; the bytes written are the ones buffered.
 func (inv *invocation) flush(stdout, stderr io.Writer, code int) int {
-	withheld := false
-	if inv.holdsSecret(inv.stdout.Bytes()) || inv.jsonHoldsSecret(inv.stdout.Bytes()) {
+	outWithheld := inv.stdoutWithheld || inv.holdsSecret(inv.stdout.Bytes()) || inv.jsonHoldsSecret(inv.stdout.Bytes())
+	if outWithheld {
 		inv.stdout.Reset()
-		withheld = true
-	}
-	if inv.holdsSecret(inv.stderr.Bytes()) {
-		inv.stderr.Reset()
-		withheld = true
 	}
 	_, outErr := stdout.Write(inv.stdout.Bytes())
-	_, _ = stderr.Write(inv.stderr.Bytes())
+	errText := inv.stderr.Bytes()
+	if outWithheld || outErr != nil {
+		errText = inv.stderrWithFallbacks()
+	}
+	errWithheld := inv.holdsSecret(errText)
+	if errWithheld {
+		errText = nil
+	}
+	withheld := outWithheld || errWithheld
+	_, _ = stderr.Write(errText)
 	if withheld {
 		_, _ = fmt.Fprintln(stderr, withheldMessage)
 		return exitFailure
@@ -191,7 +237,7 @@ func (inv *invocation) rootCommand() *cobra.Command {
 	pf.StringVar(&inv.url, "url", "", "server base URL, such as https://cvert.example.internal (default $CVERT_URL)")
 	pf.StringVarP(&inv.output, "output", "o", outputJSON, "output format: json or table")
 	pf.DurationVar(&inv.maxWait, "max-wait", defaultMaxWait, "longest total wait on refusals (rate limits, busy checks); 0 allows only zero-second waits; pacing waits are separate")
-	root.AddCommand(inv.whoamiCommand(), inv.cvesCommand(), inv.checkCommand())
+	root.AddCommand(inv.whoamiCommand(), inv.cvesCommand(), inv.checkCommand(), inv.eventsCommand(), inv.watchlistsCommand())
 	return root
 }
 

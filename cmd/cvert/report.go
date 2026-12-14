@@ -6,12 +6,12 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
-	"io"
 	"net/http"
 	"strings"
 	"text/tabwriter"
 	"time"
 	"unicode"
+	"unicode/utf8"
 
 	"github.com/scarson/cvert-ops/internal/apiclient"
 )
@@ -44,7 +44,7 @@ func (inv *invocation) printJSON(v any) error {
 // noteJSONOnly says on stderr that a command prints JSON whatever --output says.
 func (inv *invocation) noteJSONOnly(command string) {
 	if inv.output == outputTable {
-		fmt.Fprintf(&inv.stderr, "cvert: note: %s prints JSON; --output table applies to cves search, cves get and check\n", command)
+		fmt.Fprintf(&inv.stderr, "cvert: note: %s prints JSON; --output table applies to cves search, cves get, check, events list, watchlists list and watchlists items list\n", command)
 	}
 }
 
@@ -104,17 +104,28 @@ func cleanText(s string) string {
 	}, s)
 }
 
-// writeTable writes rows under header in aligned columns. Every cell has its
-// control characters replaced, and an empty cell shows as -.
-func writeTable(w io.Writer, header []string, rows [][]string) {
-	tw := tabwriter.NewWriter(w, 0, 0, 2, ' ', 0)
+// maxCellRunes bounds a table cell, in Unicode code points after control
+// characters are replaced, the truncation marker included. The table aligns
+// its columns, so one wide cell would pad every other row to its width.
+const maxCellRunes = 128
+
+// writeTable writes rows under header in aligned columns to stdout. Every cell
+// has its control characters replaced, is cut to maxCellRunes, and shows as -
+// when empty. Each whole cell is compared with the supplied secrets before it
+// is cut, so a key that a cut would split still withholds the output.
+func (inv *invocation) writeTable(header []string, rows [][]string) {
+	tw := tabwriter.NewWriter(&inv.stdout, 0, 0, 2, ' ', 0)
 	line := func(cells []string) {
 		out := make([]string, len(cells))
 		for i, c := range cells {
-			if c = cleanText(c); c == "" {
-				c = "-"
+			clean := cleanText(c)
+			if inv.holdsSecret([]byte(c)) || inv.holdsSecret([]byte(clean)) {
+				inv.stdoutWithheld = true
 			}
-			out[i] = c
+			if clean == "" {
+				clean = "-"
+			}
+			out[i] = cutCell(clean)
 		}
 		_, _ = fmt.Fprintln(tw, strings.Join(out, "\t"))
 	}
@@ -123,4 +134,14 @@ func writeTable(w io.Writer, header []string, rows [][]string) {
 		line(r)
 	}
 	_ = tw.Flush()
+}
+
+// cutCell cuts a cell to maxCellRunes code points, the last of them the
+// marker, an ellipsis.
+func cutCell(cell string) string {
+	if utf8.RuneCountInString(cell) <= maxCellRunes {
+		return cell
+	}
+	runes := []rune(cell)
+	return string(runes[:maxCellRunes-1]) + "\u2026"
 }

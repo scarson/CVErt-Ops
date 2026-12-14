@@ -179,7 +179,7 @@ func TestWalkAllAsksForWhatIsLeftAndPrintsTheLastCursor(t *testing.T) {
 		}
 		return listPage{Items: items, NextCursor: &next}, nil
 	}
-	out, err := walkAll(nil, 3, 7, fetch)
+	out, err := walkAll(nil, walkBounds{pageLimit: 3, maxItems: 7, maxBytes: 1 << 20}, fetch)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -194,7 +194,7 @@ func TestWalkAllCompleteAtExactlyTheStopIsNotTruncated(t *testing.T) {
 		{Items: []json.RawMessage{json.RawMessage("4"), json.RawMessage("5"), json.RawMessage("6")}},
 	}
 	n := 0
-	out, err := walkAll(nil, 3, 6, func(_ *string, _ int) (listPage, error) { n++; return pages[n-1], nil })
+	out, err := walkAll(nil, walkBounds{pageLimit: 3, maxItems: 6, maxBytes: 1 << 20}, func(_ *string, _ int) (listPage, error) { n++; return pages[n-1], nil })
 	if err != nil || len(out.Items) != 6 || out.Truncated || out.NextCursor != nil {
 		t.Errorf("err %v, %d items, truncated %v, cursor %v; want 6 items, complete, no cursor", err, len(out.Items), out.Truncated, out.NextCursor)
 	}
@@ -241,7 +241,7 @@ func TestCvesSearchAllFailurePartWayPrintsWhatItHas(t *testing.T) {
 
 func TestWalkAllFirstPageFailureReturnsTheError(t *testing.T) {
 	boom := errors.New("boom")
-	out, err := walkAll(ptr("start"), 100, maxWalkItems, func(_ *string, _ int) (listPage, error) { return listPage{}, boom })
+	out, err := walkAll(ptr("start"), walkBounds{pageLimit: 100, maxItems: maxWalkItems, maxBytes: 1 << 20}, func(_ *string, _ int) (listPage, error) { return listPage{}, boom })
 	if !errors.Is(err, boom) || out.pages != 0 || out.NextCursor == nil || *out.NextCursor != "start" {
 		t.Errorf("err %v, pages %d, cursor %v; want the error, no page, the starting cursor", err, out.pages, out.NextCursor)
 	}

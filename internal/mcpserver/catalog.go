@@ -198,8 +198,8 @@ func (c *Catalog) Register(s *mcp.Server, call Call) []*mcp.Tool {
 //
 // A body reports a success with outcomeOK and a result that is not an error result; anything
 // else it returns is an error result with its outcome, which may carry a partial answer. When
-// the call's context has ended (cancelled, or past its deadline by the clock) by the time body
-// returns, a success is late: it is replaced by the deadline or cancellation error result, and
+// the call's context has ended (cancelled, or past its deadline by the clock), or the outer
+// request has ended, by the time body returns, a success is late: it is replaced by the deadline or cancellation error result, and
 // the log line names that outcome. An error result is kept as body returned it.
 func (c *Catalog) run(ctx context.Context, name string, call Call, body func(ctx context.Context, exec *apiclient.Execution) (*mcp.CallToolResult, outcome)) *mcp.CallToolResult {
 	start := time.Now()
@@ -219,7 +219,7 @@ func (c *Catalog) run(ctx context.Context, name string, call Call, body func(ctx
 	} else {
 		res, out = body(ctx, apiclient.NewExecution(ctx, apiclient.MCPPolicy()))
 		if out.kind == outcomeOK.kind && !res.IsError {
-			if err := c.ended(ctx); err != nil {
+			if err := c.callEnded(ctx, call); err != nil {
 				res, out = errorOutcome(describeError(ctx, err))
 			}
 		}
@@ -249,6 +249,19 @@ func (c *Catalog) ended(ctx context.Context) error {
 	}
 	if d, ok := ctx.Deadline(); ok && !c.now().Before(d) {
 		return context.DeadlineExceeded
+	}
+	return nil
+}
+
+// callEnded returns why the call has ended: ended(ctx), or context.Canceled once the outer
+// request has ended. context.AfterFunc carries that end into ctx only asynchronously, so it is
+// read here directly, as run reads it at entry.
+func (c *Catalog) callEnded(ctx context.Context, call Call) error {
+	if err := c.ended(ctx); err != nil {
+		return err
+	}
+	if call.Disconnect != nil && call.Disconnect.Err() != nil {
+		return context.Canceled
 	}
 	return nil
 }

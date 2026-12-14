@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"reflect"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 	"unicode/utf8"
@@ -72,6 +73,28 @@ func decodeObject(t *testing.T, text string) map[string]any {
 		t.Fatalf("result text is not a JSON object: %v\n%s", err, text)
 	}
 	return m
+}
+
+// errOnlyContext is a context whose end shows only in Err: its Done channel never closes, so
+// nothing that waits on it, context.AfterFunc included, learns of the end.
+type errOnlyContext struct {
+	context.Context
+	mu  sync.Mutex
+	err error
+}
+
+func (c *errOnlyContext) Done() <-chan struct{} { return nil }
+
+func (c *errOnlyContext) Err() error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.err
+}
+
+func (c *errOnlyContext) end(err error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.err = err
 }
 
 func TestToolResults(t *testing.T) {
@@ -367,6 +390,36 @@ func TestToolResults(t *testing.T) {
 			}
 			if got := logOutcome(t, logs); got != "deadline_exceeded" {
 				t.Errorf("log outcome %q, want deadline_exceeded", got)
+			}
+		})
+		t.Run("a success after the outer request ended, before the call's context saw it", func(t *testing.T) {
+			t.Parallel()
+			c, logs := newTestCatalog(t)
+			// The disconnect reaches the call's context only asynchronously; this one never
+			// does, so only a synchronous check sees it.
+			gone := &errOnlyContext{Context: context.Background()}
+			disconnected := call
+			disconnected.Disconnect = gone
+			res := c.run(context.Background(), "probe", disconnected, func(ctx context.Context, exec *apiclient.Execution) (*mcp.CallToolResult, outcome) {
+				gone.end(context.Canceled)
+				return success(ctx, exec)
+			})
+			if got := decodeObject(t, resultText(t, res)); !res.IsError || got["kind"] != "canceled" {
+				t.Errorf("result %v (error %v), want the canceled error result", got, res.IsError)
+			}
+			if got := logOutcome(t, logs); got != "canceled" {
+				t.Errorf("log outcome %q, want canceled", got)
+			}
+			// A partial error result is still kept.
+			c2, _ := newTestCatalog(t)
+			gone2 := &errOnlyContext{Context: context.Background()}
+			disconnected.Disconnect = gone2
+			partial := errorResult(errorBody{Kind: kindCanceled, Message: "one item answered"})
+			if res := c2.run(context.Background(), "probe", disconnected, func(context.Context, *apiclient.Execution) (*mcp.CallToolResult, outcome) {
+				gone2.end(context.Canceled)
+				return partial, outcome{kind: kindCanceled}
+			}); res != partial {
+				t.Errorf("result %s, want the partial error result kept", resultText(t, res))
 			}
 		})
 		t.Run("a success within the deadline is kept", func(t *testing.T) {

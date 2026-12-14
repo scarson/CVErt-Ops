@@ -11,12 +11,13 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
-	"net/url"
 	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/scarson/cvert-ops/internal/testutil/reroute"
 
 	"github.com/scarson/cvert-ops/internal/feed"
 )
@@ -1094,22 +1095,7 @@ func TestCanonicalPatch_KEVFieldsJSONNames(t *testing.T) {
 	}
 }
 
-// --- Fetch-level integration tests (httptest + redirectTransport) ---
-
-// redirectTransport intercepts outbound requests and rewrites their scheme/host
-// to point at the httptest server. This lets us test Fetch end-to-end without
-// modifying the hardcoded feedURL const.
-type redirectTransport struct {
-	targetURL string
-	inner     http.RoundTripper
-}
-
-func (rt *redirectTransport) RoundTrip(req *http.Request) (*http.Response, error) {
-	u, _ := url.Parse(rt.targetURL)
-	req.URL.Scheme = u.Scheme
-	req.URL.Host = u.Host
-	return rt.inner.RoundTrip(req)
-}
+// --- Fetch-level integration tests (httptest + reroute) ---
 
 // validKEVCatalog is a minimal KEV JSON catalog for Fetch tests.
 const validKEVCatalog = `{
@@ -1157,10 +1143,7 @@ func TestFetch_Success(t *testing.T) {
 	defer ts.Close()
 
 	client := &http.Client{
-		Transport: &redirectTransport{
-			targetURL: ts.URL,
-			inner:     http.DefaultTransport,
-		},
+		Transport: reroute.To(ts.URL),
 	}
 	adapter := New(client)
 
@@ -1226,10 +1209,7 @@ func TestFetch_ShortCircuit(t *testing.T) {
 	defer ts.Close()
 
 	client := &http.Client{
-		Transport: &redirectTransport{
-			targetURL: ts.URL,
-			inner:     http.DefaultTransport,
-		},
+		Transport: reroute.To(ts.URL),
 	}
 	adapter := New(client)
 
@@ -1265,10 +1245,7 @@ func TestFetch_CursorWithoutPatchVersionEmitsCatalog(t *testing.T) {
 	defer ts.Close()
 
 	client := &http.Client{
-		Transport: &redirectTransport{
-			targetURL: ts.URL,
-			inner:     http.DefaultTransport,
-		},
+		Transport: reroute.To(ts.URL),
 	}
 	adapter := New(client)
 
@@ -1328,7 +1305,7 @@ func TestFetch_RetryAfterIncompleteCatalogEmitsCatalog(t *testing.T) {
 				_, _ = w.Write([]byte(validKEVCatalog))
 			}))
 			defer ts.Close()
-			client := &http.Client{Transport: &redirectTransport{targetURL: ts.URL, inner: http.DefaultTransport}}
+			client := &http.Client{Transport: reroute.To(ts.URL)}
 
 			// The previous run stored an earlier catalogue version.
 			stored := Cursor{CatalogVersion: "2025.01.14", DateReleased: "2025-01-14", PatchVersion: patchVersion}
@@ -1392,10 +1369,7 @@ func TestFetch_HTTPError(t *testing.T) {
 	defer ts.Close()
 
 	client := &http.Client{
-		Transport: &redirectTransport{
-			targetURL: ts.URL,
-			inner:     http.DefaultTransport,
-		},
+		Transport: reroute.To(ts.URL),
 	}
 	adapter := New(client)
 

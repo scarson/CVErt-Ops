@@ -10,11 +10,12 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
-	"net/url"
 	"reflect"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/scarson/cvert-ops/internal/testutil/reroute"
 
 	"github.com/scarson/cvert-ops/internal/feed"
 )
@@ -1085,19 +1086,6 @@ func TestApplyCVSS(t *testing.T) {
 
 // --- Fetch integration tests ---
 
-// redirectTransport rewrites all request URLs to point at the test server,
-// allowing tests to intercept requests to the hardcoded bulkZIPURL constant.
-type redirectTransport struct {
-	target *url.URL
-	inner  http.RoundTripper
-}
-
-func (rt *redirectTransport) RoundTrip(req *http.Request) (*http.Response, error) {
-	req.URL.Scheme = rt.target.Scheme
-	req.URL.Host = rt.target.Host
-	return rt.inner.RoundTrip(req)
-}
-
 // buildMITREZip creates an in-memory ZIP archive containing the given entries.
 // Each entry is a name/content pair. If fh is non-nil it is used as the file header
 // (allowing control over Modified time); otherwise a default header is used.
@@ -1157,12 +1145,8 @@ func minimalCVE5JSON(cveID string) []byte {
 // newTestAdapter creates an Adapter whose HTTP client redirects all requests
 // to the given test server.
 func newTestAdapter(ts *httptest.Server) *Adapter {
-	tsURL, _ := url.Parse(ts.URL)
 	client := &http.Client{
-		Transport: &redirectTransport{
-			target: tsURL,
-			inner:  http.DefaultTransport,
-		},
+		Transport: reroute.To(ts.URL),
 	}
 	return New(client)
 }

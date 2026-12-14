@@ -17,6 +17,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/scarson/cvert-ops/internal/testutil/reroute"
+
 	"golang.org/x/time/rate"
 
 	"github.com/jackc/pgx/v5/pgconn"
@@ -234,7 +236,7 @@ func TestApply_SkipsPoisonRows(t *testing.T) {
 	// Route all requests to the test server (Apply uses a hardcoded feedURL constant).
 	// The batch holding the poison row fails, so its rows are applied one at a time.
 	adapter := &Adapter{
-		client:      feed.WrapClientWithUA(&http.Client{Transport: &redirectTransport{target: srv.URL}}),
+		client:      feed.WrapClientWithUA(&http.Client{Transport: reroute.To(srv.URL)}),
 		rateLimiter: rate.NewLimiter(rate.Inf, 1),
 		batchSize:   3,
 		applyBatchFn: func(_ context.Context, _ *sql.DB, _ []scoreRow, _ time.Time) error {
@@ -295,7 +297,7 @@ func TestApply_ContextEndsDuringRows_ReturnsError(t *testing.T) {
 	defer cancel()
 
 	adapter := &Adapter{
-		client:      feed.WrapClientWithUA(&http.Client{Transport: &redirectTransport{target: srv.URL}}),
+		client:      feed.WrapClientWithUA(&http.Client{Transport: reroute.To(srv.URL)}),
 		rateLimiter: rate.NewLimiter(rate.Inf, 1),
 		batchSize:   1,
 		applyBatchFn: func(ctx context.Context, _ *sql.DB, rows []scoreRow, _ time.Time) error {
@@ -347,7 +349,7 @@ func TestApply_ContextEndsDuringRowFallback_ReturnsError(t *testing.T) {
 	defer cancel()
 
 	adapter := &Adapter{
-		client:      feed.WrapClientWithUA(&http.Client{Transport: &redirectTransport{target: srv.URL}}),
+		client:      feed.WrapClientWithUA(&http.Client{Transport: reroute.To(srv.URL)}),
 		rateLimiter: rate.NewLimiter(rate.Inf, 1),
 		batchSize:   3,
 		applyBatchFn: func(_ context.Context, _ *sql.DB, _ []scoreRow, _ time.Time) error {
@@ -407,7 +409,7 @@ func TestApply_AppliesRowsInBatches(t *testing.T) {
 
 	var batches [][]scoreRow
 	adapter := &Adapter{
-		client:      feed.WrapClientWithUA(&http.Client{Transport: &redirectTransport{target: srv.URL}}),
+		client:      feed.WrapClientWithUA(&http.Client{Transport: reroute.To(srv.URL)}),
 		rateLimiter: rate.NewLimiter(rate.Inf, 1),
 		batchSize:   3,
 		applyBatchFn: func(_ context.Context, _ *sql.DB, rows []scoreRow, _ time.Time) error {
@@ -455,7 +457,7 @@ func TestApply_AppliesFinalShortBatch(t *testing.T) {
 
 	var sizes []int
 	adapter := &Adapter{
-		client:      feed.WrapClientWithUA(&http.Client{Transport: &redirectTransport{target: srv.URL}}),
+		client:      feed.WrapClientWithUA(&http.Client{Transport: reroute.To(srv.URL)}),
 		rateLimiter: rate.NewLimiter(rate.Inf, 1),
 		batchSize:   2,
 		applyBatchFn: func(_ context.Context, _ *sql.DB, rows []scoreRow, _ time.Time) error {
@@ -497,7 +499,7 @@ func TestApply_SlowApplyDoesNotHitClientTimeout(t *testing.T) {
 	slept := false
 	adapter := &Adapter{
 		client: feed.WrapClientWithUA(&http.Client{
-			Transport: &redirectTransport{target: srv.URL},
+			Transport: reroute.To(srv.URL),
 			Timeout:   clientTimeout,
 		}),
 		rateLimiter: rate.NewLimiter(rate.Inf, 1),
@@ -548,18 +550,6 @@ func TestLatestScores_KeepsLastScorePerCVE(t *testing.T) {
 	}
 }
 
-// redirectTransport routes all requests to the given target URL.
-type redirectTransport struct {
-	target string
-}
-
-func (t *redirectTransport) RoundTrip(req *http.Request) (*http.Response, error) {
-	newReq := req.Clone(req.Context())
-	newReq.URL.Scheme = "http"
-	newReq.URL.Host = strings.TrimPrefix(t.target, "http://")
-	return http.DefaultTransport.RoundTrip(newReq) //nolint:gosec // G704: test URL
-}
-
 // elapseLimiterTime moves the limiter's clock forward by d, so a test can observe
 // a call made after d without sleeping. Reserving zero tokens at a future time
 // credits the refill for d and spends nothing.
@@ -606,7 +596,7 @@ func TestApply_FailedRunSucceedsOnLaterAttempt(t *testing.T) {
 
 			interruptNextApply := !tc.failDownload
 			var applied []string
-			adapter := New(&http.Client{Transport: &redirectTransport{target: srv.URL}})
+			adapter := New(&http.Client{Transport: reroute.To(srv.URL)})
 			adapter.applyBatchFn = func(_ context.Context, _ *sql.DB, rows []scoreRow, _ time.Time) error {
 				if interruptNextApply {
 					interruptNextApply = false
@@ -662,7 +652,7 @@ func TestApply_SkipsRowsWithMalformedCVEID(t *testing.T) {
 	defer srv.Close()
 
 	var applied []string
-	adapter := New(&http.Client{Transport: &redirectTransport{target: srv.URL}})
+	adapter := New(&http.Client{Transport: reroute.To(srv.URL)})
 	adapter.applyBatchFn = func(_ context.Context, _ *sql.DB, rows []scoreRow, _ time.Time) error {
 		for _, r := range rows {
 			applied = append(applied, r.cveID)
@@ -709,7 +699,7 @@ func TestApply_SkipsRowsWithScoreOutsideProbabilityRange(t *testing.T) {
 	defer srv.Close()
 
 	var applied []scoreRow
-	adapter := New(&http.Client{Transport: &redirectTransport{target: srv.URL}})
+	adapter := New(&http.Client{Transport: reroute.To(srv.URL)})
 	adapter.applyBatchFn = func(_ context.Context, _ *sql.DB, rows []scoreRow, _ time.Time) error {
 		applied = append(applied, rows...)
 		return nil
@@ -783,7 +773,7 @@ func TestApply_DatabaseOutage_FailsRunAndLaterAttemptSucceeds(t *testing.T) {
 	var attemptedDuringOutage []string
 	var applied []string
 
-	adapter := New(&http.Client{Transport: &redirectTransport{target: srv.URL}})
+	adapter := New(&http.Client{Transport: reroute.To(srv.URL)})
 	adapter.applyBatchFn = func(_ context.Context, _ *sql.DB, rows []scoreRow, _ time.Time) error {
 		if outage {
 			return errConnLost
@@ -839,7 +829,7 @@ func TestApply_RetrySoonerThanDownloadInterval_DoesNotDownload(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	adapter := New(&http.Client{Transport: &redirectTransport{target: srv.URL}})
+	adapter := New(&http.Client{Transport: reroute.To(srv.URL)})
 
 	if _, err := adapter.Apply(context.Background(), nil, nil); err == nil {
 		t.Fatal("first Apply: expected the HTTP 500 to fail the run")

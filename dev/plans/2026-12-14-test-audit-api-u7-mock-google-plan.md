@@ -103,18 +103,20 @@ notes and commit messages.
      in the Deviations / Discoveries subsections below it — never above the table. -->
 
 **Plan review:** ✅ COMPLETED 2026-12-14 — 1 round, independent (Astra, `gpt-6.3-astra`, cross-model, turn 23): "ready to execute after replacing the proposed claim break, correcting the net RSA saving to ten, and explicitly preserving the invite-only fixture; no further plan-review round needed"; applied
-**Overall:** Phase 1 committed (`97c5890d`); Phase 2: timing pair, race and lint done, PR next.
+**Overall:** 2/2 phases shipped. PR #430 (https://github.com/scarson/CVErt-Ops/pull/430) merged at `d2e21550` on 2026-12-14, after CI passed every job on head `b6b6815c`. The unit is not complete: the package's Google fake stays for `provider_sign_in_test.go` until PR #409 merges (Discoveries).
 
 | Phase | Status | Ship SHA(s) | Notes |
 |---|---|---|---|
-| 1 — Google tests on `NewMockGoogle` | ✅ Committed | `97c5890d` | 38 cases SAME; break red |
-| 2 — Runs, lint, PR | 🚧 In progress | — | timing pair, race ×3, lint 0 |
+| 1 — Google tests on `NewMockGoogle` | ✅ Shipped | `97c5890d` | 38 cases SAME; break red; PR #430 merged at `d2e21550` |
+| 2 — Runs, lint, PR | ✅ Shipped | `b6b6815c` | timing pair, race ×3, lint 0; PR #430 merged at `d2e21550` |
 
 ### Deviations
 - Plan review: independent cross-model rounds by the session's Astra collaborator, not `plan-review-cycle` (the campaign forbids starting Claude subagents, `CAMPAIGN.md` section 11).
+- Phase 1 Step 4: the break fails at `oauth_google_test.go:294` (status 400, want 302), not `:281-282`; the builder split in Step 1 moved the file's lines down. It was restored with `sed` on the same line, not the Edit tool.
+- Phase 2 Step 1: the timing pair is the Phase 1 before and after runs (`api-u7-before` 11:18:08Z, `api-u7-after` 11:19:00Z), as Step 1 allows; no `api-u7-timing-*` runs exist.
 
 ### Discoveries
-- Follow-up once PR #409 merges: delete `googleMockServer`, `newGoogleMockServer` and the `newGoogleTestServer` wrapper, and move `newGoogleSignIn` in `provider_sign_in_test.go` to `testutil.NewMockGoogle` and `newGoogleTestServerAt`. That saves the 6 remaining Google key generations of the provider subtests.
+- Follow-up once PR #409 (device-bound sessions, https://github.com/scarson/CVErt-Ops/pull/409, which holds `provider_sign_in_test.go`) merges: delete `googleMockServer`, `newGoogleMockServer` and the `newGoogleTestServer` wrapper, and move `newGoogleSignIn` in `provider_sign_in_test.go` to `testutil.NewMockGoogle` and `newGoogleTestServerAt`. That saves the 6 remaining Google key generations of the provider subtests.
 
 ## Context the executor needs
 
@@ -136,7 +138,7 @@ notes and commit messages.
 
 ## Phase 1 — Google tests on `NewMockGoogle`
 
-**Execution Status:** ✅ COMMITTED at `97c5890d` on 2026-12-14; ships with the Phase 2 PR
+**Execution Status:** ✅ SHIPPED at `97c5890d` on 2026-12-14 (PR #430 merged at `d2e21550`)
 
 BEFORE starting work:
 1. Invoke /superpowers:test-driven-development
@@ -160,12 +162,12 @@ BEFORE starting work:
 - [x] **Step 3: after-run** (label `api-u7-after`, same names): PASS, `diff-cases` SAME.
 - [x] **Step 4: break** (label `api-u7-break-claim`): in `TestGoogleCallback_NewUser`, keep `NewMockGoogle` and change only the nonce the mock puts in its ID token, as `TestGoogleCallback_NonceMismatch` does (`oauth_google_test.go:681-683`): `googleMock.SetNonce("tampered-nonce-value")` instead of the cookie's value.
   - The test must FAIL on its success assertion (`oauth_google_test.go:281-282`), because the callback rejects the wrong nonce claim.
-  - Restore the correct `SetNonce(nonceCookie.Value)` with the Edit tool.
+  - Restore the correct `SetNonce(nonceCookie.Value)` (executed with `sed` on the same line; see Deviations).
 - [x] **Step 5:** Commit with a log entry. Subject: `test(api): Google OAuth tests use testutil.NewMockGoogle`.
 
 ## Phase 2 — Runs, lint, PR
 
-**Execution Status:** 🚧 IN PROGRESS — claimed 2026-12-14T11:20Z; timing pair (the Phase 1 before and after, a minute apart), race and lint done
+**Execution Status:** ✅ SHIPPED at `b6b6815c` on 2026-12-14 (PR #430 merged at `d2e21550`)
 
 - [x] **Step 1: timing pair**, minutes apart, with the same names: a fresh before on the base and an after on the final tree (labels `api-u7-timing-before` and `api-u7-timing-after`). Report package elapsed, the 11 tests' elapsed and the control's.
   - The structural saving: eleven per-test RSA key generations become one shared generation per binary, saving ten in a run. In the selected tests, 23 generations become 13 (the 6 held Google provider subtests and the 6 generic OIDC provider subtests are unchanged).
@@ -173,7 +175,7 @@ BEFORE starting work:
   - Take the base run in Phase 1 Step 0 if it falls within minutes; otherwise use a detached short-path worktree with `web/dist` copied by absolute path.
 - [x] **Step 2:** `--count 3 --race` on the names (label `api-u7-race3`).
 - [x] **Step 3:** `golangci-lint run --allow-parallel-runners ./internal/api/...`: 0 issues.
-- [ ] **Step 4:** Commit the plan banners with their own log entry, push, and open a PR to `dev` titled `test(api): Google OAuth tests use the shared Google mock`. The body covers:
+- [x] **Step 4:** Commit the plan banners with their own log entry, push, and open a PR to `dev` titled `test(api): Google OAuth tests use the shared Google mock`. The body covers:
   - the case set, the timing pair with the control, and the race run;
   - the structural saving (ten RSA generations), reported apart from the timings;
   - that the conversion does not cover distinct signing keys across issuers, a property these tests never exercised;

@@ -266,6 +266,11 @@ func (r *checkRunner) accept(idx []int, resp *response) error {
 	invalid := func(err error) error {
 		return &DecodeError{Operation: OpCheckComponents, Status: resp.status, RequestID: resp.requestID, Err: r.c.red().err(err), raw: resp.body}
 	}
+	// The streaming pass bounds the result count before the generated slice
+	// is built, so a body inside the byte limit cannot make the decoder
+	// allocate results for more items than were sent. Decoding runs after the
+	// attempt's context has ended: it is bounded by the body's size limit, and
+	// encoding/json does not observe a context, so a deadline could not stop it.
 	shape := shapeCheck{rules: checkRules, itemArray: "results", maxItems: len(idx)}
 	if err := shape.walk(resp.body); err != nil {
 		return invalid(err)

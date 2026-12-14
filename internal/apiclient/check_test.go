@@ -904,3 +904,25 @@ func TestCheckAmbiguousMemberNamesRefused(t *testing.T) {
 		}
 	}
 }
+
+// TestCheckResultCountBoundedBeforeDecoding sends a body whose results array
+// holds more entries than items, followed by bytes that are not JSON: the
+// count is refused while the array is read, before any result is decoded and
+// before the broken tail is reached.
+func TestCheckResultCountBoundedBeforeDecoding(t *testing.T) {
+	s := rawCheckServer(func(req gen.CheckRequest) string {
+		// Map keys marshal sorted, so results is the last member.
+		valid := withResults(req, "[]")
+		head := strings.TrimSuffix(valid, "]}")
+		entry := `{"index":0,` + resultFields + `}`
+		return head + entry + "," + entry + "," + entry + ", this is not JSON"
+	})
+	run, err := runCheck(t, s, apiclient.MCPPolicy(), gen.CheckRequest{Items: purlItems(2)})
+	var de *apiclient.DecodeError
+	if !errors.As(err, &de) || !strings.Contains(err.Error(), "more than 2 entries") {
+		t.Fatalf("err = %v, want a DecodeError for the count, found before the tail", err)
+	}
+	if run == nil || len(run.Unanswered) != 2 {
+		t.Fatalf("run = %+v, want both items unanswered", run)
+	}
+}

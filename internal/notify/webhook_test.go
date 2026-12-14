@@ -267,7 +267,8 @@ func TestSend_DeniedHeaderMixedCase(t *testing.T) {
 	}, []byte(`[]`))
 	require.NoError(t, err)
 
-	// Each denied header is stripped regardless of casing.
+	// Mixed-case custom headers must leave the receiver's content type, host, transfer
+	// encoding and computed signatures intact.
 	assert.Equal(t, "application/json", gotContentType)
 	assert.Equal(t, strings.TrimPrefix(srv.URL, "http://"), gotHost, "Host must be the webhook URL's")
 	assert.Empty(t, gotTransferEncoding, "Transfer-Encoding must not be chunked")

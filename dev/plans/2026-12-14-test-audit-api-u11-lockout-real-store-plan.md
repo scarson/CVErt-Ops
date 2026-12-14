@@ -103,19 +103,25 @@ notes and commit messages.
      in the Deviations / Discoveries subsections below it — never above the table. -->
 
 **Plan review:** ✅ COMPLETED 2026-12-14 — 1 round, independent (Astra, `gpt-6.3-astra`, cross-model, turn 18): "ready to execute after correcting the global-count break and moving the persisted unlock assertion before `Check`; no further plan-review round needed"; applied
-**Overall:** Phase 1 in progress.
+**Overall:** Phase 1 committed (`325d98fc`); Phase 2: race and lint done, PR next.
 
 | Phase | Status | Ship SHA(s) | Notes |
 |---|---|---|---|
-| 1 — Three tests on the real store | 🚧 In progress | — | on branch `claude/test-audit-api-u11-lockout` |
-| 2 — Runs, lint, PR | ⬜ Not started | — | — |
+| 1 — Three tests on the real store | ✅ Committed | `325d98fc` | 3 breaks red; SAME |
+| 2 — Runs, lint, PR | 🚧 In progress | — | race ×3, lint 0 |
 
 ### Deviations
 - Round 1 (turn 18): the global-count break keeps the email parameter (`WHERE true` dropped `$2`, which pgx refuses, so the test would only have caught failed setup); `_AdminUnlockWorks` and `_DifferentEmails` read the stored state before `Check`, because `Check` clears an expired lock itself; state reads fail on error or nil.
 - Plan review: independent cross-model rounds by the session's Astra collaborator, not `plan-review-cycle` (the campaign forbids starting Claude subagents, `CAMPAIGN.md` section 11).
 
 ### Discoveries
-- _None yet._
+- **Product defect, reported to the orchestrator, not fixed here: the database account lockout never engages for a user whose stored email has capitals.**
+  - Registration stores the email as typed (`registerInput`, `auth.go:102`, `format:"email"`, no lowercasing).
+  - Login finds the user by exact match (`GetUserByEmail`, `internal/store/queries/auth.sql:12-13`) and passes the typed email to the lockout manager (`auth.go:296,312,341,367`).
+  - The manager lowercases it (`lockout.go:46,96`), and `users.email` is case-sensitive `text`, so `RecordLoginFailure` matches no row (`sql.ErrNoRows`, ignored) and `Check` treats the account as unknown.
+  - A throwaway probe, not committed (logs `api-u11-probe-mixedcase`, `api-u11-probe-mixedcase-2`): after six wrong passwords, `lower.case@example.com` had a stored count of 5 and `locked_at` set (429), while `Mixed.Case@Example.com` had a stored count of 0 and no lock. Its later 429 came from the in-memory login rate limiter once enough attempts had been sent; with fewer attempts (the first probe) the right password then answered 200.
+  - Only the in-memory rate limiter protects such accounts: no lock that survives a restart or spans instances.
+  - The rewritten `TestDBLockout_CaseInsensitive` stores a lowercase address, as the manager assumes, so it does not cover this path.
 
 ## Context the executor needs
 
@@ -132,25 +138,25 @@ notes and commit messages.
 
 ## Phase 1 — Three tests on the real store
 
-**Execution Status:** 🚧 IN PROGRESS — claimed 2026-12-14T10:37Z (branch `claude/test-audit-api-u11-lockout`, base `origin/dev` `7314228e`)
+**Execution Status:** ✅ COMMITTED at `325d98fc` on 2026-12-14; ships with the Phase 2 PR
 
 BEFORE starting work:
 1. Invoke /superpowers:test-driven-development
 2. Read `dev/testing-pitfalls.md` §1 and §16
 
-- [ ] **Step 0: before-run** (label `api-u11-before`) of every `TestDBLockout_*` test (9) plus the database-only control `TestRoleRecompute_SingleGroup`: PASS.
-- [ ] **Step 1: `TestDBLockout_CaseInsensitive`.**
+- [x] **Step 0: before-run** (label `api-u11-before`) of every `TestDBLockout_*` test (9) plus the database-only control `TestRoleRecompute_SingleGroup`: PASS.
+- [x] **Step 1: `TestDBLockout_CaseInsensitive`.**
   - Setup: `t.Parallel()`, `db := testutil.NewTestDB(t)`, a user `victim@example.com` (lowercase) created with `db.MustCreateUser(t, ctx, "victim@example.com", "Test User", "hash", 1)` (no password is checked), and `m := newLockoutManager(db.Store, 3, 15*time.Minute)`.
   - `m.RecordFailure(ctx, …)` with `Victim@Example.com`, `victim@example.com` and `VICTIM@EXAMPLE.COM`.
   - `db.GetLoginLockoutState(ctx, "victim@example.com")`: fail at once on an error or nil state, then require `FailedCount` 3 and a non-nil `LockedAt`.
   - `m.Check(ctx, "victim@example.com")` must be locked, with a positive `retryAfter` (no exact duration: the database and Go clocks differ). `m.Check(ctx, "VICTIM@example.COM")` must also be locked.
   - Use `t.Errorf` for these, not `t.Fatal`, so a break shows both the state and the decisions.
-- [ ] **Step 2: `TestDBLockout_DifferentEmails`.**
+- [x] **Step 2: `TestDBLockout_DifferentEmails`.**
   - Setup: `t.Parallel()`, two users, `locked@example.com` and `other@example.com` (as in Step 1), threshold 5, duration 15 minutes.
   - Five `RecordFailure` calls for `locked@example.com` (the existing loop count).
   - First the stored states, each read failing at once on an error or nil: `locked@example.com` has 5 and a non-nil `LockedAt`; `other@example.com` has 0 and nil `LockedAt`.
   - Then `Check` locks `locked@example.com` (positive `retryAfter`) and allows `other@example.com` with `retryAfter` 0.
-- [ ] **Step 3: `TestDBLockout_AdminUnlockWorks`.**
+- [x] **Step 3: `TestDBLockout_AdminUnlockWorks`.**
   - In this order (`t.Parallel()`, threshold 5, duration 15 minutes, user created as in Step 1):
     1. Five `RecordFailure` calls (the existing loop count); `Check` must be locked (fatal).
     2. The stored state has 5 and a non-nil `LockedAt` (fatal on a read error or nil).
@@ -158,19 +164,19 @@ BEFORE starting work:
     4. Read the stored state at once: 0 and nil `LockedAt`. This comes before `Check`, because `Check` clears an expired lock itself (`lockout.go:59-69`), so an unlock that only backdated `locked_at` would otherwise pass.
     5. `Check` is allowed with `retryAfter` 0.
   - It no longer resets fields by hand.
-- [ ] **Step 4:** Update the file's ABOUTME line 2 to say which tests use the fake and which the real store. Add a doc comment to each of the three tests (they have none) saying what it checks against the real store, and replace their inline comments about the fake. The other tests' comments stay.
-- [ ] **Step 5: breaks.** Each is a temporary edit of production code, undone with the Edit tool and checked with `git diff` (the file is clean afterwards):
+- [x] **Step 4:** Update the file's ABOUTME line 2 to say which tests use the fake and which the real store. Add a doc comment to each of the three tests (they have none) saying what it checks against the real store, and replace their inline comments about the fake. The other tests' comments stay.
+- [x] **Step 5: breaks.** Each is a temporary edit of production code, undone with the Edit tool and checked with `git diff` (the file is clean afterwards):
   - `api-u11-break-normalise`: remove `email = strings.ToLower(email)` from `RecordFailure` (`lockout.go`). `_CaseInsensitive` FAILS: the mixed-case failures match no row.
   - `api-u11-break-global-count`: in the generated query string of `RecordLoginFailure` (`internal/store/generated/auth.sql.go:397-423`, the `recordLoginFailure` constant; `$1` is the threshold and `$2` the email), change `WHERE email = $2` to `WHERE (email = $2 OR $2::text <> '')`, which keeps both parameters, so every user's count rises. The intended account still reaches 5 and locks; `_DifferentEmails` FAILS because the other account has failures and a lock. Do not edit the `.sql` file (sqlc is not regenerated). Do not commit the edit.
   - `api-u11-break-unlock-noop`: make `Store.AdminUnlockUser` return the user without unlocking, for example by reading it with `q.GetUserByID` instead of `q.AdminUnlockUser`. `_AdminUnlockWorks` FAILS.
-- [ ] **Step 6:** After-run (label `api-u11-after`, same 10 names): PASS, `diff-cases` against `api-u11-before`: SAME. Commit with a log entry. Subject: "strengthen".
+- [x] **Step 6:** After-run (label `api-u11-after`, same 10 names): PASS, `diff-cases` against `api-u11-before`: SAME. Commit with a log entry. Subject: "strengthen".
 
 ## Phase 2 — Runs, lint, PR
 
-**Execution Status:** ⬜ NOT STARTED
+**Execution Status:** 🚧 IN PROGRESS — claimed 2026-12-14T10:41Z; race and lint done
 
-- [ ] **Step 1:** `--count 3 --race` on the 10 names (label `api-u11-race3`): three passes each, no `DATA RACE`.
-- [ ] **Step 2:** `golangci-lint run --allow-parallel-runners ./internal/api/...`: 0 issues.
+- [x] **Step 1:** `--count 3 --race` on the 10 names (label `api-u11-race3`): three passes each, no `DATA RACE`.
+- [x] **Step 2:** `golangci-lint run --allow-parallel-runners ./internal/api/...`: 0 issues.
 - [ ] **Step 3:** Commit the plan banners with their own log entry, push, and open a PR to `dev` titled `test(api): three lockout tests on the real store`. The body covers:
   - why the three tests could not fail before;
   - what each one now asserts;

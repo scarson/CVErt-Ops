@@ -1,0 +1,482 @@
+// ABOUTME: check-components with batching: batches bounded by count and encoded size, splits on the candidate limit and
+// ABOUTME: (by policy) the time limit, the stop rule, and one merged result in the endpoint's shape with unanswered items.
+package apiclient
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"slices"
+	"strings"
+	"time"
+
+	openapi_types "github.com/oapi-codegen/runtime/types"
+
+	"github.com/scarson/cvert-ops/internal/apiclient/gen"
+)
+
+// Check batch bounds. The size bound is measured on the encoded request,
+// envelope and request-level options included, and leaves room under the
+// server's 1 MiB body limit.
+const (
+	MaxCheckBatchItems = 500
+	MaxCheckBatchBytes = 900 << 10
+)
+
+// CheckRun is the merged result of a batched check, in the endpoint's
+// response shape, plus the items no batch answered.
+type CheckRun struct {
+	// Results are the server's items in input order; only index is rewritten
+	// to the item's position in the whole input.
+	Results []gen.CheckItemResult `json:"results"`
+	// DataComplete is true only when every answered batch said true and no
+	// item is unanswered.
+	DataComplete bool `json:"data_complete"`
+	// Feeds is the union by name, sorted by name: complete is the AND over the
+	// batches that listed the feed, last_success_at is null if any said null
+	// and otherwise the earliest.
+	Feeds []gen.CheckFeedStatus `json:"feeds"`
+	// ExploitData and PriorityEpssThreshold are nil when no batch was
+	// answered: their absence means not known. stale is true if any batch said
+	// so; each timestamp is null if any batch said null, otherwise the
+	// earliest.
+	ExploitData           *gen.CheckExploitData `json:"exploit_data,omitempty"`
+	PriorityEpssThreshold *float64              `json:"priority_epss_threshold,omitempty"`
+	// Unanswered lists, by index, every item no batch answered.
+	Unanswered []UnansweredItem `json:"unanswered"`
+	// Unsupported lists enum values in the answers that the client does not
+	// know, at paths that use the whole input's indexes.
+	Unsupported []UnsupportedValue `json:"-"`
+	// Requests counts the check requests that reached the transport.
+	Requests int `json:"-"`
+	// Retried is true when a batch was sent again after a connection failure.
+	Retried bool `json:"-"`
+}
+
+// UnansweredItem is an input item that no batch answered.
+type UnansweredItem struct {
+	// Index is the item's position in the whole input.
+	Index int `json:"index"`
+	// ID is the caller's id for the item, when it had one.
+	ID *string `json:"id"`
+	// Sent is true when the item was in at least one request that reached the
+	// transport, including a batch that was refused whole.
+	Sent bool `json:"sent"`
+	// Cause is why the item is unanswered: a *Problem (candidate or time
+	// limit, or the error that stopped the run) or a client error.
+	Cause error `json:"-"`
+}
+
+// CheckComponents checks req's items in batches and merges the answers. A
+// candidate-limit 422 splits a batch in halves, recursively; a check
+// time-limit 503 splits once per branch of the split tree when the policy
+// allows, and otherwise leaves the batch's items unanswered. An item that
+// alone exceeds a limit is unanswered. Any other failure stops the run: no
+// further batch is sent. The merged result is returned whenever the run
+// started, together with the error that stopped it, if any. Request-level
+// options are sent unchanged on every batch. Empty input is refused.
+func (c *Client) CheckComponents(exec *Execution, orgID openapi_types.UUID, req gen.CheckRequest) (*CheckRun, error) {
+	if exec == nil || exec.ctx == nil {
+		return nil, &InputError{Operation: OpCheckComponents, Field: "execution", Reason: "is nil: build one with NewExecution"}
+	}
+	if len(req.Items) == 0 {
+		return nil, &InputError{Operation: OpCheckComponents, Field: "items", Reason: "is empty"}
+	}
+	r, err := newCheckRunner(c, exec, orgID, req)
+	if err != nil {
+		return nil, err
+	}
+	var stop error
+	for _, batch := range r.batches() {
+		if stop = r.send(batch, true); stop != nil {
+			break
+		}
+	}
+	return r.finish(stop), stop
+}
+
+type itemState int
+
+const (
+	itemPending itemState = iota
+	itemAnswered
+	itemUnanswered
+)
+
+// checkRunner holds one batched check's state.
+type checkRunner struct {
+	c        *Client
+	exec     *Execution
+	orgID    openapi_types.UUID
+	req      gen.CheckRequest
+	envelope []byte
+	encoded  [][]byte
+	state    []itemState
+	sent     []bool
+	run      CheckRun
+	merge    checkMerge
+}
+
+func newCheckRunner(c *Client, exec *Execution, orgID openapi_types.UUID, req gen.CheckRequest) (*checkRunner, error) {
+	env := req
+	env.Items = []gen.CheckItem{}
+	envBytes, err := json.Marshal(env)
+	if err != nil {
+		return nil, err
+	}
+	r := &checkRunner{
+		c: c, exec: exec, orgID: orgID, req: req,
+		envelope: envBytes,
+		encoded:  make([][]byte, len(req.Items)),
+		state:    make([]itemState, len(req.Items)),
+		sent:     make([]bool, len(req.Items)),
+		merge:    newCheckMerge(),
+	}
+	for i, item := range req.Items {
+		if r.encoded[i], err = json.Marshal(item); err != nil {
+			return nil, err
+		}
+	}
+	return r, nil
+}
+
+// batches cuts the items, in order, into batches of at most
+// MaxCheckBatchItems items and MaxCheckBatchBytes encoded bytes. An item too
+// large for a request of its own is left unanswered and in no batch.
+func (r *checkRunner) batches() [][]int {
+	var out [][]int
+	var cur []int
+	size := len(r.envelope)
+	for i, enc := range r.encoded {
+		if len(r.envelope)+len(enc) > MaxCheckBatchBytes {
+			r.leave([]int{i}, &InputError{Operation: OpCheckComponents, Field: fmt.Sprintf("items[%d]", i),
+				Reason: fmt.Sprintf("alone is larger than the %d-byte request bound", MaxCheckBatchBytes)})
+			continue
+		}
+		add := len(enc)
+		if len(cur) > 0 {
+			add++ // the comma between items
+		}
+		if len(cur) == MaxCheckBatchItems || size+add > MaxCheckBatchBytes {
+			out = append(out, cur)
+			cur, size, add = nil, len(r.envelope), len(enc)
+		}
+		cur = append(cur, i)
+		size += add
+	}
+	if len(cur) > 0 {
+		out = append(out, cur)
+	}
+	return out
+}
+
+// encode builds the request body for the items at idx: the envelope, whose
+// items member is last and empty, with the encoded items placed between its
+// brackets. Its length is len(envelope) + the items' lengths + the commas.
+func (r *checkRunner) encode(idx []int) []byte {
+	var b bytes.Buffer
+	head, tail := r.envelope[:len(r.envelope)-2], r.envelope[len(r.envelope)-2:]
+	b.Write(head)
+	for k, i := range idx {
+		if k > 0 {
+			b.WriteByte(',')
+		}
+		b.Write(r.encoded[i])
+	}
+	b.Write(tail)
+	return b.Bytes()
+}
+
+// send checks the items at idx and splits by the rules. A non-nil error stops
+// the run. timeSplitLeft says whether this branch may still split on a time
+// limit.
+func (r *checkRunner) send(idx []int, timeSplitLeft bool) error {
+	body := r.encode(idx)
+	resp, meta, err := r.c.do(r.exec, OpCheckComponents, func(ctx context.Context, gc *gen.Client, ed ...gen.RequestEditorFn) (*http.Response, error) {
+		return gc.CheckComponentsWithBody(ctx, r.orgID, jsonContentType, bytes.NewReader(body), ed...)
+	})
+	if meta.sent {
+		r.run.Requests++
+		for _, i := range idx {
+			r.sent[i] = true
+		}
+	}
+	if meta.retried {
+		r.run.Retried = true
+	}
+	switch {
+	case err == nil:
+		return r.accept(idx, resp)
+	case IsCandidateLimit(err):
+		if len(idx) == 1 {
+			r.leave(idx, err)
+			return nil
+		}
+		if cerr := r.exec.ctx.Err(); cerr != nil {
+			return cerr
+		}
+		return r.halves(idx, timeSplitLeft)
+	case IsCheckTimeLimit(err):
+		// The time-limit type also covers a cancelled request.
+		if cerr := r.exec.ctx.Err(); cerr != nil {
+			return cerr
+		}
+		if len(idx) == 1 || !r.exec.policy.SplitOnCheckTimeLimit || !timeSplitLeft {
+			r.leave(idx, err)
+			return nil
+		}
+		return r.halves(idx, false)
+	default:
+		return err
+	}
+}
+
+func (r *checkRunner) halves(idx []int, timeSplitLeft bool) error {
+	mid := len(idx) / 2
+	if err := r.send(idx[:mid], timeSplitLeft); err != nil {
+		return err
+	}
+	return r.send(idx[mid:], timeSplitLeft)
+}
+
+// leave marks the pending items at idx unanswered with cause.
+func (r *checkRunner) leave(idx []int, cause error) {
+	for _, i := range idx {
+		if r.state[i] != itemPending {
+			continue
+		}
+		r.state[i] = itemUnanswered
+		r.run.Unanswered = append(r.run.Unanswered, UnansweredItem{Index: i, ID: r.req.Items[i].Id, Sent: r.sent[i], Cause: cause})
+	}
+}
+
+// accept validates one answered batch and merges it. An invalid answer is a
+// *DecodeError that stops the run.
+func (r *checkRunner) accept(idx []int, resp *response) error {
+	invalid := func(err error) error {
+		return &DecodeError{Operation: OpCheckComponents, Status: resp.status, RequestID: resp.requestID, Err: err, raw: resp.body}
+	}
+	var batch gen.CheckResults
+	if err := json.Unmarshal(resp.body, &batch); err != nil {
+		return invalid(err)
+	}
+	if err := validateCheck(resp.body, len(idx)); err != nil {
+		return invalid(err)
+	}
+	if r.merge.threshold != nil && *r.merge.threshold != batch.PriorityEpssThreshold {
+		return invalid(fmt.Errorf("priority_epss_threshold %v differs from %v in an earlier batch", batch.PriorityEpssThreshold, *r.merge.threshold))
+	}
+	for _, res := range batch.Results {
+		orig := idx[res.Index]
+		res.Index = int64(orig)
+		r.state[orig] = itemAnswered
+		r.run.Results = append(r.run.Results, res)
+		r.run.Unsupported = append(r.run.Unsupported, checkUnsupported(orig, res)...)
+	}
+	r.merge.add(batch)
+	return nil
+}
+
+// finish marks every item still pending unanswered with the stopping error
+// and builds the merged result.
+func (r *checkRunner) finish(stop error) *CheckRun {
+	if stop != nil {
+		for i := range r.state {
+			r.leave([]int{i}, stop)
+		}
+	}
+	run := r.run
+	slices.SortFunc(run.Results, func(a, b gen.CheckItemResult) int { return int(a.Index - b.Index) })
+	slices.SortFunc(run.Unanswered, func(a, b UnansweredItem) int { return a.Index - b.Index })
+	if run.Results == nil {
+		run.Results = []gen.CheckItemResult{}
+	}
+	if run.Unanswered == nil {
+		run.Unanswered = []UnansweredItem{}
+	}
+	r.merge.apply(&run)
+	return &run
+}
+
+// validateCheck requires the fields a zero value would misreport: the
+// completeness flags, exploit_data and its stale flag, the threshold, each
+// feed's name and complete, and a result per item with index, status and
+// data_complete, whose indexes are 0 to n-1, each once.
+func validateCheck(raw []byte, n int) error {
+	root, err := members(raw, "")
+	if err != nil {
+		return err
+	}
+	if err := require(root, "", "data_complete", "feeds", "exploit_data", "priority_epss_threshold", "results"); err != nil {
+		return err
+	}
+	exploit, err := members(root["exploit_data"], "exploit_data")
+	if err != nil {
+		return err
+	}
+	if err := require(exploit, "exploit_data", "stale"); err != nil {
+		return err
+	}
+	var feeds []json.RawMessage
+	if err := json.Unmarshal(root["feeds"], &feeds); err != nil {
+		return errors.New("feeds is not an array")
+	}
+	for i, f := range feeds {
+		path := fmt.Sprintf("feeds[%d]", i)
+		m, err := members(f, path)
+		if err != nil {
+			return err
+		}
+		if err := require(m, path, "name", "complete"); err != nil {
+			return err
+		}
+	}
+	var results []json.RawMessage
+	if err := json.Unmarshal(root["results"], &results); err != nil {
+		return errors.New("results is not an array")
+	}
+	if len(results) != n {
+		return fmt.Errorf("results has %d entries for %d items", len(results), n)
+	}
+	seen := make([]bool, n)
+	for i, res := range results {
+		path := fmt.Sprintf("results[%d]", i)
+		m, err := members(res, path)
+		if err != nil {
+			return err
+		}
+		if err := require(m, path, "index", "status", "data_complete"); err != nil {
+			return err
+		}
+		var index int
+		if err := json.Unmarshal(m["index"], &index); err != nil || index < 0 || index >= n {
+			return fmt.Errorf("%s.index is not an item index", path)
+		}
+		if seen[index] {
+			return fmt.Errorf("%s.index %d is repeated", path, index)
+		}
+		seen[index] = true
+	}
+	return nil
+}
+
+// checkUnsupported lists the unknown enum values of one result.
+func checkUnsupported(orig int, res gen.CheckItemResult) []UnsupportedValue {
+	var out []UnsupportedValue
+	path := fmt.Sprintf("results[%d]", orig)
+	if !res.Status.Valid() {
+		out = append(out, UnsupportedValue{Path: path + ".status", Value: string(res.Status)})
+	}
+	if res.Priority != nil && !res.Priority.Valid() {
+		out = append(out, UnsupportedValue{Path: path + ".priority", Value: string(*res.Priority)})
+	}
+	for j, adv := range res.Advisories {
+		apath := fmt.Sprintf("%s.advisories[%d]", path, j)
+		if !adv.Verdict.Valid() {
+			out = append(out, UnsupportedValue{Path: apath + ".verdict", Value: string(adv.Verdict)})
+		}
+		if adv.Priority != nil && !adv.Priority.Valid() {
+			out = append(out, UnsupportedValue{Path: apath + ".priority", Value: string(*adv.Priority)})
+		}
+	}
+	return out
+}
+
+// checkMerge accumulates the batch-level fields of the answered batches.
+type checkMerge struct {
+	answered    int
+	allComplete bool
+	feeds       map[string]*feedMerge
+	stale       bool
+	kev         earliest[time.Time]
+	epss        earliest[time.Time]
+	scoreDate   earliest[openapi_types.Date]
+	threshold   *float64
+}
+
+type feedMerge struct {
+	complete bool
+	last     earliest[time.Time]
+}
+
+// earliest keeps the earliest of several nullable values; one null makes the
+// result null.
+type earliest[T any] struct {
+	value  *T
+	null   bool
+	before func(a, b T) bool
+}
+
+func (e *earliest[T]) add(v *T) {
+	switch {
+	case e.null:
+	case v == nil:
+		e.null, e.value = true, nil
+	case e.value == nil || e.before(*v, *e.value):
+		x := *v
+		e.value = &x
+	}
+}
+
+func timeBefore(a, b time.Time) bool { return a.Before(b) }
+
+func dateBefore(a, b openapi_types.Date) bool { return a.Time.Before(b.Time) }
+
+func newCheckMerge() checkMerge {
+	return checkMerge{
+		allComplete: true,
+		feeds:       map[string]*feedMerge{},
+		kev:         earliest[time.Time]{before: timeBefore},
+		epss:        earliest[time.Time]{before: timeBefore},
+		scoreDate:   earliest[openapi_types.Date]{before: dateBefore},
+	}
+}
+
+func (m *checkMerge) add(b gen.CheckResults) {
+	m.answered++
+	m.allComplete = m.allComplete && b.DataComplete
+	for _, f := range b.Feeds {
+		fm, ok := m.feeds[f.Name]
+		if !ok {
+			fm = &feedMerge{complete: true, last: earliest[time.Time]{before: timeBefore}}
+			m.feeds[f.Name] = fm
+		}
+		fm.complete = fm.complete && f.Complete
+		fm.last.add(f.LastSuccessAt)
+	}
+	m.stale = m.stale || b.ExploitData.Stale
+	m.kev.add(b.ExploitData.KevLastSuccessAt)
+	m.epss.add(b.ExploitData.EpssLastSuccessAt)
+	m.scoreDate.add(b.ExploitData.EpssScoreDate)
+	if m.threshold == nil {
+		t := b.PriorityEpssThreshold
+		m.threshold = &t
+	}
+}
+
+func (m *checkMerge) apply(run *CheckRun) {
+	run.DataComplete = m.answered > 0 && m.allComplete && len(run.Unanswered) == 0
+	names := make([]string, 0, len(m.feeds))
+	for name := range m.feeds {
+		names = append(names, name)
+	}
+	slices.SortFunc(names, strings.Compare)
+	run.Feeds = make([]gen.CheckFeedStatus, 0, len(names))
+	for _, name := range names {
+		fm := m.feeds[name]
+		run.Feeds = append(run.Feeds, gen.CheckFeedStatus{Name: name, Complete: fm.complete, LastSuccessAt: fm.last.value})
+	}
+	if m.answered == 0 {
+		return
+	}
+	run.ExploitData = &gen.CheckExploitData{
+		Stale:             m.stale,
+		KevLastSuccessAt:  m.kev.value,
+		EpssLastSuccessAt: m.epss.value,
+		EpssScoreDate:     m.scoreDate.value,
+	}
+	run.PriorityEpssThreshold = m.threshold
+}

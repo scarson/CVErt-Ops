@@ -134,7 +134,7 @@ func TestFeedHandler_DeadlineBeforeFirstPageCompletes_RecordsFailure(t *testing.
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			db := testutil.NewTestDB(t)
-			captureLogs(t)
+			testutil.CaptureDefaultLog(t, testutil.TextLog, nil)
 			ctx, expire := newExpiringJobContext(t)
 			adapter, mergeMock := tc.setup(expire)
 			handler := handlerWithStore(db.Store, db.Store, nil, mergeMock.fn, mockFactory(adapter), nil, nil)
@@ -165,7 +165,7 @@ func TestFeedHandler_DeadlineBeforeFirstPageCompletes_RecordsFailure(t *testing.
 // A run that finishes its last page as the deadline expires is a complete run.
 func TestFeedHandler_FinalPageCompletesAtDeadline_RecordsSuccess(t *testing.T) {
 	db := testutil.NewTestDB(t)
-	captureLogs(t)
+	testutil.CaptureDefaultLog(t, testutil.TextLog, nil)
 	ctx, expire := newExpiringJobContext(t)
 
 	adapter := &mockAdapter{
@@ -198,6 +198,7 @@ func TestFeedHandler_FinalPageCompletesAtDeadline_RecordsSuccess(t *testing.T) {
 // continues from the saved cursor, and the scheduler starts it on its next tick
 // instead of waiting for the feed's interval.
 func TestFeedHandler_NearDeadlineWithPagesLeft_StopsAndContinues(t *testing.T) {
+	t.Parallel()
 	db := testutil.NewTestDB(t)
 	bg := context.Background()
 
@@ -342,7 +343,7 @@ func TestFeedHandler_DeadlineAfterCompletedPage_RecordsPartial(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			db := testutil.NewTestDB(t)
-			captureLogs(t)
+			testutil.CaptureDefaultLog(t, testutil.TextLog, nil)
 			ctx, expire := newExpiringJobContext(t)
 			adapter, mergeMock := tc.setup(expire)
 			handler := handlerWithStore(db.Store, db.Store, nil, mergeMock.fn, mockFactory(adapter), nil, nil)
@@ -373,6 +374,7 @@ func TestFeedHandler_DeadlineAfterCompletedPage_RecordsPartial(t *testing.T) {
 // reached its end is complete, including when the empty-page stop ended it: the
 // generic adapter's offset pagination with no page_size relies on that stop.
 func TestFeedHandler_RunEndsNearDeadline_RecordsSuccess(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name string
 		page *feed.FetchResult
@@ -416,6 +418,7 @@ func TestFeedHandler_RunEndsNearDeadline_RecordsSuccess(t *testing.T) {
 
 // An empty page ends a run with no deadline in play as well.
 func TestFeedHandler_EmptyPageWithChangingCursor_EndsRun(t *testing.T) {
+	t.Parallel()
 	db := testutil.NewTestDB(t)
 	page := 1
 	adapter := &mockAdapter{

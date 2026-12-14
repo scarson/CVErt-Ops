@@ -48,6 +48,13 @@ The session "Make orphan recovery track fan-out per event" is implementing a cha
 
 It does not change `internal/testutil`.
 
+The session "CVErt Ops agent accessibility assessment" is fixing API contract defects. At 2026-12-14 07:12 UTC it had two open PRs to `dev`, and the general rule above applies to their files until each merges:
+
+- PR #331 (CVE search filter and version check): `internal/api/check_test.go`, `cves_test.go`, and `web/src/lib/api/schema.d.ts`.
+- PR #332 (alert-event feed and rule list): `internal/api/alert_events_test.go`, `alert_events_feed_test.go`, `alert_list_params_test.go`, `alert_rules_test.go`, `alert_rules_dry_run_unsaved_test.go`, `dry_run_failure_test.go`, and `web/src/lib/api/schema.d.ts`.
+
+It was asked which further test files its follow-up PRs will change. The orchestrator relays the answer to the `api` and `web` sessions.
+
 ## 4. Test-run discipline. Read this twice.
 
 Docker Desktop is shared by every session on this host and fails under load (the engine answers every request with a 500, or the testcontainers reaper fails to start). Every DB-backed test binary starts a Postgres container.

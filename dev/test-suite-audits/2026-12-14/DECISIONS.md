@@ -8,7 +8,47 @@ Campaign rules: `CAMPAIGN.md` in this directory. Findings: `FINDINGS.md`.
 
 Items that the orchestrator and Astra could not agree on, proposed test deletions, tests that assert only their own fake, and product-defect fixes merged for later review. Newest first.
 
-_None yet._
+### Production changes that exist only to make tests cheaper or quieter (2026-12-14, open)
+
+Your brief limits the campaign to tests and test helpers, apart from defect fixes. The alert, notify and worker inventories found five places where the cheapest fix touches production code without changing what it does. None is started. The first is the second-largest saving in the whole suite, so a ruling on it is worth having early; the work it unblocks cannot start anyway until the fan-out-per-event change is on `dev`.
+
+| # | Change | What it buys | Without it | Recommendation |
+|---|---|---|---|---|
+| 1 | `internal/alert`: the candidate cap (`candidateCap = 5000`, `evaluator.go:29`) becomes an unexported field of `Evaluator`, set to 5,000 in `New`, with a setter in `export_test.go` (compiled only for tests), beside the existing `SetChunkSize` and `SetDryRunTimeoutMS` | Four tests seed 5,000 to 5,100 CVEs each to cross the cap: 114 s of the baseline, and about 39 s more in the two tests that run after them. With a cap of 2 they need 3 or 4 CVEs | Set-based inserts save part of the 114 s but keep raw SQL with made-up `material_hash` values, which `dev/testing-pitfalls.md` section 7 forbids | Approve. The cap is the fail-closed guard for regex rules, so the PR keeps one test that `New` sets 5,000, every read of the constant must move to the field, and it gets the full Astra review |
+| 2 | `cmd/cvert-ops`: move the blank import of `automemlimit` from `main.go` to a file built only on Linux | The test binary prints `ERROR failed to set GOMEMLIMIT ... cgroups is not supported` on every run on Windows and macOS, and so does a local `serve`. The library reads cgroup limits, which exist only on Linux | Setting `AUTOMEMLIMIT=off` in the test runner hides the line in campaign runs only | Approve |
+| 3 | `internal/notify`: give `Dispatcher` a logger, as the worker has | Five warnings ("fanout: cve not found, using minimal snapshot") reach the default logger from parallel tests and cannot be captured per test | `testutil.CaptureDefaultLog`, which forces those tests serial | Undecided; goes to Astra with the consolidated findings |
+| 4 | `internal/worker`: give `Pool` a logger | 70 unasserted log lines in test output | Leave the lines | Undecided, as above |
+| 5 | `internal/secure`: give `EventWriter` a logger | 1,045 unasserted warning lines | `CaptureDefaultLog` in the writer tests, which are serial already; no production change | Take the alternative, no production change |
+
+Evidence: `inventory-internal-alert.md` (finding AN-2), `inventory-cmd-cvert-ops.md` (AN-41), `inventory-internal-notify.md` (AN-24), `inventory-internal-worker.md` (AN-33), `inventory-alert-notify-small.md` (AN-50).
+
+**Needed from Sam.** Yes or no on rows 1 and 2. Rows 3 and 4 come back with a recommendation.
+
+### Two Vue components that nothing renders, with 19 tests (2026-12-14, ruled: delete)
+
+**What was found.** No source file imports `web/src/views/FeedStatusView.vue` or `web/src/components/ErrorAlert.vue`. The routed feeds page is `AdminFeedsView.vue` (`web/src/router/index.ts:126`), which has no spec. `FeedStatusView.test.ts` (13 tests) and `ErrorAlert.test.ts` (6 tests) therefore verify code no user can reach. Evidence: `inventory-web-vitest.md`, finding WEB-10.
+
+**Proposed, not done.** Delete each component together with its spec, in a change outside this campaign (it removes production code). The alternative is to keep them if one was meant to be wired up. Until you rule, the campaign leaves both components and both specs unchanged, including the two `FeedStatusView` tests whose assertions were found too weak.
+
+**Needed from Sam.** Delete, or keep.
+
+**Ruling (Sam, 2026-12-14, about 07:10 UTC).** Delete both components. The web session removes each component with its spec in one PR of its own, which names the 19 removed tests and shows that nothing else imports either file. The suite's Vitest count goes from 696 to 677 for this reason and no other.
+
+### Product defect: two dialogs show "validation failed" without the field message (2026-12-14, fix planned)
+
+**What was found.** The server's validation problems carry `detail: "validation failed"` and put the field message in `errors[]` (`internal/api/watchlists.go:589-592`). `web/src/components/watchlist/AddItemDialog.vue:130` and `CreateWatchlistDialog.vue:80` display only `detail`. The tests did not catch it because their fake puts the field message in `detail`. Evidence: `inventory-web-vitest.md`, section 4 and "For Sam".
+
+**Plan.** Not a security, tenant-isolation, data-integrity or API-contract path, and the server already sends the message, so this is a display fix: its own PR under TDD after the web test PRs, with the standard Astra review, listed here again when merged. Say so if you would rather decide the wording or placement yourself.
+
+**Reply (Sam, 2026-12-14, about 07:10 UTC).** No preference. The fix goes ahead as planned.
+
+### Coverage gap: no test changes a route parameter (2026-12-14, ruled: add the tests)
+
+**What was found.** With the `watch(cveId, …)` in `web/src/views/CveDetailView.vue:164` disabled, all 39 tests of that view pass. `InvitationView.vue:25` has the same kind of watch, untested. `dev/testing-pitfalls.md` section 12 (frontend bug classes) records stale data on a route parameter change as a bug this project has had. Evidence: `inventory-web-vitest.md`, finding WEB-4.
+
+**Not done.** Your brief scopes the campaign to cost, redundancy, inconsistency and shared helpers, not to new coverage. Recommended: one real-router test for each view, about two tests. **Needed from Sam:** add them in this campaign, or leave for a coverage pass.
+
+**Ruling (Sam, 2026-12-14, about 07:10 UTC).** Add them. The web session adds one real-router test per view, each shown failing with the view's `watch` disabled.
 
 ## Decisions
 
@@ -53,3 +93,13 @@ _None yet._
 **Decision.** A fix PR merges on targeted runs of the affected tests plus the criteria in `CAMPAIGN.md` section 10. The full suite is not run per PR.
 
 **Conflict noted by Astra.** The project `CLAUDE.md` says to run `go test ./... -count=1 -timeout=600s` on a branch before merging it to `dev`. Sam's instructions for this campaign set a different gate (targeted tests per PR, the affected packages once on `dev` after each wave, one full run at the end), and his global rules on test runs say the same. The campaign follows Sam's instructions for the campaign. The compensating checks are the per-wave package runs on `dev` and the final full run.
+
+### D6. Vitest fixes: two test PRs, and the 20 tests that miss their named behaviour are strengthened (2026-12-14)
+
+**Decision.** The `web` session goes on to its fix plan now, before the Go findings are consolidated, because no file under `web/` belongs to another area. Two test PRs, as proposed in `inventory-web-vitest.md`: (1) run the seven DOM-free spec files in the node environment and measure pre-bundling of `reka-ui`, adopting the second only if the gain exceeds timing noise; (2) shared helpers in `web/src/__tests__/`, typed fixtures, teardown hygiene, and stronger assertions for the tests found to pass while the behaviour in their title is broken.
+
+**The 20 tests.** The inventory found 20 tests that still pass when the behaviour they name is broken (19 shown by breaking the production code, 1 by reading it). None asserts only what its own mock returned, so none falls under the rule that such tests go to Sam before anything is done. Each gets the stronger assertion tabled in the inventory, and the PR shows the new assertion failing against the same break. The two `FeedStatusView` tests among them are not strengthened: Sam ruled that the component and its spec are deleted (see "Flagged for Sam"), so 18 are strengthened.
+
+**Alternatives.** Report the 20 and change nothing: rejected, a stronger assertion cannot weaken the suite and every test name is kept. Fold table-shaped blocks into `it.each`: rejected by the web session, it renames cases to save lines only.
+
+**Made by the orchestrator alone** at about 07:05 UTC, because both Codex slots of the campaign were in use. It goes to Astra with the consolidated findings.

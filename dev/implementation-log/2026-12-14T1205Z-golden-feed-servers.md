@@ -43,3 +43,19 @@ All runs used the campaign runner, named tests only.
   2. **Credential check removed:** the four credential cases and their parent fail (`20261214T120224Z-infra-u10-break2.jsonl`).
   3. **MSRC and Red Hat suffix routing restored:** exactly the two strict-routing tests fail (`20261214T120306Z-infra-u10-break3.jsonl`).
 - `golangci-lint run ./internal/testutil/...`: 0 issues.
+
+## PR review round 1
+
+Astra (`codex-collab` session `cvert-testaudit-infra`, turn 33) raised one blocker, two should-fix points and three nits. All are applied.
+
+- **Blocker: `t.Fatalf` from worker goroutines.** The concurrency test's workers called `goldenGet`, which fails the test with `t.Fatalf`, and Go allows that only from the test goroutine. `goldenDo` now returns errors, the workers send them to a channel, and the test reports them after `wg.Wait()`. `goldenGet` wraps `goldenDo` for synchronous use.
+- **Nothing tested `fetchGoldenChecked`.** Removing its `Unexpected()` check left every other test green. `TestFetchGoldenChecked_FailsAFetchThatMadeARefusedRequest` makes a refused request inside a fetch that returns patches, and requires an error naming the path and no patches. With a sentinel fetch error, it also requires `errors.Is`. `TestFetchGoldenChecked_ReturnsPatchesOfACleanFetch` covers the clean path.
+  - **Break:** with the check removed, all 3 cases fail (`20261214T120844Z-infra-u10-break4.jsonl`).
+- **The Red Hat ID pattern was untested on its own.** A malformed probe had no fixture, so the map lookup refused it anyway. `TestRedHatGoldenServer_RefusesAMalformedIDEvenWithAFixture` uses a temporary root with a detail file named `CVE-2026-1.json`.
+  - **Break:** with the pattern removed, it is served with 200 and the test fails (`20261214T120847Z-infra-u10-break5.jsonl`).
+- **Nits:**
+  - the serving tests send the adapters' real query strings: NVD's four parameters, and Red Hat's `page=1&per_page=100`;
+  - `mustRefuse` matches a whole refusal line exactly;
+  - the phase banner reads COMMITTED until the merge.
+
+All 30 cases of the new tests pass under `-race` (`20261214T120838Z-infra-u10-r1-race.jsonl`). Lint reports 0 issues.

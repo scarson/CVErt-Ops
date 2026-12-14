@@ -4,11 +4,13 @@ package testutil_test
 
 import (
 	"bytes"
+	"context"
 	"fmt"
 	"io"
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -28,27 +30,37 @@ func goldenFixture(t *testing.T, feedName string, parts ...string) []byte {
 	return data
 }
 
-// goldenGet sends one request through the server's own client: plain HTTP, so
-// no header is stripped on the way.
-func goldenGet(t *testing.T, srv *testutil.GoldenFeedServer, method, pathAndQuery string, header http.Header) (int, http.Header, []byte) {
-	t.Helper()
-	req, err := http.NewRequestWithContext(t.Context(), method, srv.URL+pathAndQuery, nil)
+// goldenDo sends one request through the server's own client: plain HTTP, so
+// no header is stripped on the way. It returns errors rather than failing the
+// test, so worker goroutines can call it.
+func goldenDo(ctx context.Context, srv *testutil.GoldenFeedServer, method, pathAndQuery string, header http.Header) (int, http.Header, []byte, error) {
+	req, err := http.NewRequestWithContext(ctx, method, srv.URL+pathAndQuery, nil)
 	if err != nil {
-		t.Fatalf("new request: %v", err)
+		return 0, nil, nil, fmt.Errorf("new request: %w", err)
 	}
 	for name, values := range header {
 		req.Header[name] = values
 	}
 	resp, err := srv.Client().Do(req)
 	if err != nil {
-		t.Fatalf("%s %s: %v", method, pathAndQuery, err)
+		return 0, nil, nil, fmt.Errorf("%s %s: %w", method, pathAndQuery, err)
 	}
 	defer resp.Body.Close() //nolint:errcheck
 	body, err := io.ReadAll(resp.Body)
 	if err != nil {
-		t.Fatalf("read body of %s %s: %v", method, pathAndQuery, err)
+		return 0, nil, nil, fmt.Errorf("read body of %s %s: %w", method, pathAndQuery, err)
 	}
-	return resp.StatusCode, resp.Header, body
+	return resp.StatusCode, resp.Header, body, nil
+}
+
+// goldenGet is goldenDo for the test goroutine: it fails the test on an error.
+func goldenGet(t *testing.T, srv *testutil.GoldenFeedServer, method, pathAndQuery string, header http.Header) (int, http.Header, []byte) {
+	t.Helper()
+	status, h, body, err := goldenDo(t.Context(), srv, method, pathAndQuery, header)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return status, h, body
 }
 
 // mustServe requires a 200 carrying exactly want, with the given content type.
@@ -77,9 +89,17 @@ func mustRefuse(t *testing.T, srv *testutil.GoldenFeedServer, method, pathAndQue
 	}
 	path, _, _ := strings.Cut(pathAndQuery, "?")
 	want := fmt.Sprintf("%s %s: %s", method, path, reason)
-	if err := srv.Unexpected(); err == nil || !strings.Contains(err.Error(), want) {
-		t.Errorf("%s %s: Unexpected() = %v, want it to record %q", method, pathAndQuery, err, want)
+	err := srv.Unexpected()
+	if err == nil || !slices.Contains(refusalLines(err), want) {
+		t.Errorf("%s %s: Unexpected() = %v, want a refusal line exactly %q", method, pathAndQuery, err, want)
 	}
+}
+
+// refusalLines returns the refused requests Unexpected() lists, one per line,
+// without its first line, which counts them.
+func refusalLines(err error) []string {
+	lines := strings.Split(err.Error(), "\n")
+	return lines[1:]
 }
 
 func mustBeClean(t *testing.T, srv *testutil.GoldenFeedServer) {
@@ -105,7 +125,7 @@ func TestNVDGoldenServer_ServesItsPageOnceAtTheAPIPath(t *testing.T) {
 	t.Parallel()
 	srv := newServer(t, testutil.NewNVDGoldenServer)
 
-	header := mustServe(t, srv, nvdPath+"?resultsPerPage=2000&startIndex=0", "application/json", goldenFixture(t, "nvd", "page-001.json"))
+	header := mustServe(t, srv, nvdPath+"?lastModEndDate=2026-03-11T10%3A00%3A00.000Z&lastModStartDate=2025-12-01T00%3A00%3A00.000Z&resultsPerPage=2000&startIndex=0", "application/json", goldenFixture(t, "nvd", "page-001.json"))
 	if got := header.Get("Date"); got != "Tue, 11 Mar 2026 10:00:00 GMT" {
 		t.Errorf("Date %q, want the fixture's capture time", got)
 	}
@@ -168,7 +188,7 @@ func TestRedHatGoldenServer_ServesTheListAndDetailsAtTheirPaths(t *testing.T) {
 	t.Parallel()
 	srv := newServer(t, testutil.NewRedHatGoldenServer)
 
-	mustServe(t, srv, redhatBase+"cve.json?after=2026-01-01&per_page=1000", "application/json", goldenFixture(t, "redhat", "list.json"))
+	mustServe(t, srv, redhatBase+"cve.json?page=1&per_page=100", "application/json", goldenFixture(t, "redhat", "list.json"))
 	for _, id := range []string{"CVE-2025-14174", "CVE-2025-40110", "CVE-2026-27962", "CVE-2026-31938", "CVE-2026-3909"} {
 		mustServe(t, srv, redhatBase+"cve/"+id+".json", "application/json", goldenFixture(t, "redhat", "detail", id+".json"))
 	}
@@ -220,22 +240,33 @@ func TestGoldenFeedServer_RecordsConcurrentRequests(t *testing.T) {
 
 	const each = 10
 	statuses := make(chan int, 2*each)
+	errs := make(chan error, 2*each)
+	send := func(path string) {
+		status, _, _, err := goldenDo(t.Context(), srv, http.MethodGet, path, nil)
+		if err != nil {
+			errs <- err
+			return
+		}
+		statuses <- status
+	}
 	var wg sync.WaitGroup
 	for i := range each {
 		wg.Add(2)
 		go func() {
 			defer wg.Done()
-			status, _, _ := goldenGet(t, srv, http.MethodGet, msrcBase+"changes.csv", nil)
-			statuses <- status
+			send(msrcBase + "changes.csv")
 		}()
 		go func() {
 			defer wg.Done()
-			status, _, _ := goldenGet(t, srv, http.MethodGet, fmt.Sprintf("%srefused-%d.json", msrcBase, i), nil)
-			statuses <- status
+			send(fmt.Sprintf("%srefused-%d.json", msrcBase, i))
 		}()
 	}
 	wg.Wait()
 	close(statuses)
+	close(errs)
+	for err := range errs {
+		t.Errorf("concurrent request: %v", err)
+	}
 
 	counts := map[int]int{}
 	for s := range statuses {

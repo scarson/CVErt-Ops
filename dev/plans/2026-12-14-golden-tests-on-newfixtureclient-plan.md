@@ -2,7 +2,7 @@
 
 > **For Claude:** executed in the session that wrote it (the `store-data` session of the 2026-12-14 test-suite audit). One PR to `dev`: the client part of U-feed-4 (SD-57) and the NVD part of SD-60 of `dev/test-suite-audits/2026-12-14/inventory-internal-feed.md`, plus the replacement of the local `withoutNVDAPIKey` transport in the EPSS golden test, as the orchestrator assigned after PR #420 exported `testutil.NewFixtureClient` (message of about 11:20 UTC).
 
-**Goal:** The `nvd`, `mitre`, `redhat`, `msrc` and `epss` golden tests build their fixture clients with `testutil.NewFixtureClient(originalBase, srv)`, which serves requests to `originalBase` from the test's fixture server, refuses every other destination, and removes the `apiKey` and `Authorization` headers (`internal/testutil/fixturetransport.go:12-21`). Each golden test keeps its own fixture server, adapter, `Fetch` call and assertions; no fixture file changes. The NVD golden tests no longer set `NVD_API_KEY` and run in parallel. No production code changes.
+**Goal:** The `nvd`, `mitre`, `redhat` and `msrc` golden tests, and the NVD seeding of the `epss` golden test, build their fixture clients with `testutil.NewFixtureClient(originalBase, srv)`, which serves requests to `originalBase` from the test's fixture server, refuses every other destination, and removes the `apiKey` and `Authorization` headers (`internal/testutil/fixturetransport.go:12-21`). Each golden test keeps its own fixture server, adapter, `Fetch` call and assertions; no fixture file changes. The NVD golden tests no longer set `NVD_API_KEY` and run in parallel. No production code changes.
 
 **Architecture:** Sharing the fixture *servers* themselves (SD-57's full aim) needs more than the client: the servers are written inline in `internal/testutil/seedcorpus.go` (`fetchNVDGolden`, `fetchMITREGolden`, `fetchMSRCGolden`, `fetchRedHatGolden`) and in each golden test. This unit stops at the client and reports what is missing (exported per-feed fixture-server constructors, helper request H-7), as the orchestrator asked.
 
@@ -100,7 +100,7 @@ notes and commit messages.
 <!-- Plan review and Overall are the only lines above the table. New content goes
      in the Deviations / Discoveries subsections below it — never above the table. -->
 
-**Plan review:** ⬜ NOT RUN
+**Plan review:** ✅ COMPLETED 2026-12-14 — 1 round by the area's Astra collaborator (`codex-collab` `cvert-testaudit-store-data`, turn 18, STATUS OK), plan and diff together; two findings: a wording fix (applied) and a weaker caller-header check in testutil's own test (`internal/testutil/fixturetransport_test.go:45-47` checks non-empty where the removed test checked exact equality), passed to the infra session, which owns that file. `plan-review-cycle` was not run: CAMPAIGN.md section 11 forbids starting Claude subagents and section 8 names Astra as the plan reviewer.
 **Overall:** 1/2 phases shipped; phase 2 in progress (PR to `dev`).
 
 | Phase | Status | Ship SHA(s) | Notes |
@@ -110,7 +110,7 @@ notes and commit messages.
 
 ### Deviations
 - The conversion is mechanical and the orchestrator specified it, so the plan was written after it, and the Astra review covers the plan and the diff in one round.
-- `TestWithoutNVDAPIKey_DropsTheHeader` (`internal/feed/epss/golden_test.go`) is removed with the transport it tested, as the orchestrator instructed; `internal/testutil/fixturetransport_test.go` tests the removal of both credential headers (`credentialHeaders`, `:16`). The case diff shows it as the one removed case.
+- `TestWithoutNVDAPIKey_DropsTheHeader` (`internal/feed/epss/golden_test.go`) is removed with the transport it tested, as the orchestrator instructed; `internal/testutil/fixturetransport_test.go` tests the removal of both credential headers (`credentialHeaders`, `:16`). The case diff shows it as the one removed case. One check is weaker there: the removed test required the caller's header to stay exactly `"synthetic-key"`, while `fixturetransport_test.go:45-47` requires only that it stays non-empty; wire-level removal, empty headers included, is covered by `fixtureclient_test.go:47-55`. The infra session owns that file and has been asked to restore exact equality.
 - The first EPSS break test was restored with `git checkout --` before the conversion was committed, which reverted the EPSS conversion too. It was re-applied with the same script (same diff), its runs repeated, and committed before the remaining break test.
 
 ### Discoveries

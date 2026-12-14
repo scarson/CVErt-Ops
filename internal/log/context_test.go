@@ -110,6 +110,71 @@ func TestHandler_GroupOfDroppedMembersDoesNotHideContextAttribute(t *testing.T) 
 	assert.Equal(t, "caller", decodeOne(t, buf)["user_id"])
 }
 
+// slog's handlers drop a nil or zero *slog.Source, so its key does not displace the
+// context's attribute, and a group holding only such a source is dropped too.
+func TestHandler_EmptySourceDoesNotHideContextAttribute(t *testing.T) {
+	t.Parallel()
+	ctx := logpkg.Enrich(context.Background(), "user_id", "caller")
+	ctx = logpkg.Enrich(ctx, "org_id", "org-1")
+
+	sourceLogger, sourceBuf := newCapture()
+	sourceLogger.InfoContext(ctx, "message",
+		slog.Any("user_id", &slog.Source{}), slog.Any("org_id", (*slog.Source)(nil)))
+	sourceRecord := decodeOne(t, sourceBuf)
+	assert.Equal(t, "caller", sourceRecord["user_id"])
+	assert.Equal(t, "org-1", sourceRecord["org_id"])
+
+	groupLogger, groupBuf := newCapture()
+	groupLogger.InfoContext(ctx, "message",
+		slog.Group("user_id", slog.Any("source", &slog.Source{})), "status", 200)
+	groupRecord := decodeOne(t, groupBuf)
+	assert.Equal(t, "caller", groupRecord["user_id"])
+	assert.EqualValues(t, 200, groupRecord["status"])
+}
+
+// A context attribute that is an inline group (empty key) has its members written as
+// top-level keys, so a member whose key the record or logger already sets is left
+// out and the other members are kept.
+func TestHandler_InlineContextGroupSkipsTakenKeys(t *testing.T) {
+	t.Parallel()
+	ctx := logpkg.Enrich(context.Background(), "",
+		slog.GroupValue(slog.String("user_id", "caller"), slog.String("org_id", "org-1")))
+
+	recordLogger, recordBuf := newCapture()
+	recordLogger.InfoContext(ctx, "message", "user_id", "target")
+	assert.Equal(t, 1, strings.Count(recordBuf.String(), `"user_id"`), "record %s", recordBuf.String())
+	recordRecord := decodeOne(t, recordBuf)
+	assert.Equal(t, "target", recordRecord["user_id"])
+	assert.Equal(t, "org-1", recordRecord["org_id"])
+
+	withLogger, withBuf := newCapture()
+	withLogger.With("user_id", "from-logger").InfoContext(ctx, "message", "org_id", "from-record")
+	assert.Equal(t, 1, strings.Count(withBuf.String(), `"user_id"`), "record %s", withBuf.String())
+	assert.Equal(t, 1, strings.Count(withBuf.String(), `"org_id"`), "record %s", withBuf.String())
+	withRecord := decodeOne(t, withBuf)
+	assert.Equal(t, "from-logger", withRecord["user_id"])
+	assert.Equal(t, "from-record", withRecord["org_id"])
+}
+
+// Two context attributes that write the same top-level key, one inside an inline
+// group, produce that key once, with the value Enrich added last.
+func TestHandler_ContextKeyWrittenOnce(t *testing.T) {
+	t.Parallel()
+	inline := slog.GroupValue(slog.String("user_id", "inline"))
+
+	groupLastLogger, groupLastBuf := newCapture()
+	groupLast := logpkg.Enrich(logpkg.Enrich(context.Background(), "user_id", "plain"), "", inline)
+	groupLastLogger.InfoContext(groupLast, "message")
+	assert.Equal(t, 1, strings.Count(groupLastBuf.String(), `"user_id"`), "record %s", groupLastBuf.String())
+	assert.Equal(t, "inline", decodeOne(t, groupLastBuf)["user_id"])
+
+	plainLastLogger, plainLastBuf := newCapture()
+	plainLast := logpkg.Enrich(logpkg.Enrich(context.Background(), "", inline), "user_id", "plain")
+	plainLastLogger.InfoContext(plainLast, "message")
+	assert.Equal(t, 1, strings.Count(plainLastBuf.String(), `"user_id"`), "record %s", plainLastBuf.String())
+	assert.Equal(t, "plain", decodeOne(t, plainLastBuf)["user_id"])
+}
+
 // slog's handlers write a non-empty attribute with an empty key, so that key counts
 // as the record's own.
 func TestHandler_EmptyKeyAttributeWinsOverContext(t *testing.T) {

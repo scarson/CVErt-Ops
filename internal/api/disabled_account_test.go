@@ -409,7 +409,7 @@ func TestIdentityLinking_RefusesDisabledAccount(t *testing.T) {
 	t.Parallel()
 	db := testutil.NewTestDB(t)
 	ctx := context.Background()
-	mock := testutil.NewMockOIDC(t)
+	mock := testutil.NewMockOIDC(t, testutil.WithSharedKey())
 	srv, ts := newOIDCTestServer(t, db, mock)
 
 	orgID, connID := setupOIDCConnection(t, db, srv, ts, mock, "link-disabled@example.com", nil, true)

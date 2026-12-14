@@ -102,20 +102,55 @@ notes and commit messages.
      in the Deviations / Discoveries subsections below it — never above the table. -->
 
 **Plan review:** ✅ COMPLETED 2026-12-14 — 1 round, independent (Astra, `gpt-6.3-astra`, cross-model, turn 6), verdict "revise before execution"; every finding applied as Astra proposed it, and the PR review checks the plan as executed.
-**Overall:** Phase 1 done (measurements, no commit); Phase 2 in progress.
+**Overall:** Phases 1-3 done; Phase 4 partly done (paired timing and four of five break tests done; wrong-org break, lint, PR, Astra PR review, report to the orchestrator still to do). Handoff: `docs/handoffs/2026-12-14-test-audit-api-u4a-pilot-handoff.md`.
 
 | Phase | Status | Ship SHA(s) | Notes |
 |---|---|---|---|
 | 1 — Base timing | ✅ Done | — (runs only) | `api-u4a-base-1`, `api-u4a-base-2` at `9c8596bc` |
-| 2 — Server builder and request helper (commit 1) | 🚧 In progress | — | branch `claude/test-audit-api-u4a` |
-| 3 — Caller helper (commit 2) | ⬜ Not started | — | — |
-| 4 — Paired timing, break tests, case set, PR | ⬜ Not started | — | — |
+| 2 — Server builder and request helper (commit 1) | ✅ Committed | `a80f195a` | branch `claude/test-audit-api-u4a`; case sets SAME |
+| 3 — Caller helper (commit 2) | ✅ Committed | `7690b4d6` | case sets SAME |
+| 4 — Paired timing, break tests, case set, PR | 🚧 In progress | — | timing and 4/5 breaks done; no PR yet |
 
 ### Deviations
 - Plan review: independent cross-model rounds by the session's Astra collaborator, not `plan-review-cycle`: the campaign rules forbid starting Claude subagents (`CAMPAIGN.md` section 11), and the orchestrator assigned plan review to Astra.
+- Task 3.1 Step 1: `testCaller.UserID` and `OrgID` are strings (as the registration response carries them), not `uuid.UUID`. The tests compare and build paths from those strings throughout, so the `.String()` conversions in Task 3.2 Step 2 were not needed and every assertion line stayed as it was.
+- Task 3.2 Step 2: the conversion was mechanical (one `gawk` command over `orgs_test.go`): the first registration in each test became `s.firstUser`, the others `s.user`, and each login's three lines became the caller's `Token`. The setup statements that ignore errors in `TestResendInvitation_AlreadyAccepted` (`orgs_test.go`, acceptance status) and `TestResendInvitation_RequiresAdmin` (membership insert) were not rewritten, so they were **not** strengthened as Step 2 said. Left for the PR or for unit API-U6d.
+- Phase 4 Step 1: package elapsed is not a usable measure here: the serial `TestCreateInvitation_EmailFailureDoesNotBlock` runs first and carries the shared container start, so it is most of package elapsed. The parallel interval and the converted tests' sum and median are used instead.
+- Phase 4 Step 1: four extra runs at `GOMAXPROCS=4 -parallel 4` (CI's 4-vCPU runners give `-parallel` 4), alternating c1, c2, c2, c1, to see whether the saving shows where CPU is scarce.
 
 ### Discoveries
-- _None yet._
+- Host load during all timing runs: 59-100 % CPU from other work (Windows Defender `msmpeng` at about 3.7 cores, .NET test hosts and compilers, a backup client). Two base runs of identical code differed by 50 % in package elapsed.
+- `auth_test.go:2274-2295` calls `doAcceptInvitation` from worker goroutines; its transport-error path uses `t.Fatalf`, which Go allows only on the test goroutine. Unchanged by this pilot (the helper keeps that one path); a follow-up outside this file.
+
+### Results so far (logs in `C:/Users/Sam/.local/state/cvert-test-audit/2026-12-14/runs/api/`)
+
+Figures per run: parallel interval (first top-level `cont` to last top-level end), sum and median of the 48 converted tests' elapsed. Paired runs at the default `-parallel` (24):
+
+| Run | State | Parallel s | Converted sum s | Converted median s | Other DB holders |
+|---|---|---|---|---|---|
+| pair-1 | c1 | 1.43 | 30.29 | 0.61 | 0 |
+| pair-2 | c2 | 2.01 | 42.71 | 0.82 | 1 |
+| pair-3 | c2 | 3.83 | 77.37 | 1.49 | 1 |
+| pair-4 | c1 | 2.49 | 51.72 | 0.93 | 0 |
+| pair-5 | c1 | 2.16 | 43.45 | 0.81 | 0 |
+| pair-6 | c2 | 2.17 | 47.39 | 0.80 | 2 |
+
+Medians over the three runs: c1 parallel 2.16 s, sum 43.45 s, median 0.81 s; c2 parallel 2.17 s, sum 47.39 s, median 0.82 s. **At 24 slots the saving is within noise** (the c2 runs had concurrent DB runs of other sessions).
+
+At `GOMAXPROCS=4 -parallel 4`:
+
+| Run | State | Parallel s | Converted sum s | Converted median s |
+|---|---|---|---|---|
+| p4-1 | c1 | 3.13 | 11.57 | 0.24 |
+| p4-2 | c2 | 2.29 | 8.11 | 0.17 |
+| p4-3 | c2 | 3.22 | 11.60 | 0.24 |
+| p4-4 | c1 | 8.99 | 34.14 | 0.66 |
+
+The calmer pair (p4-1, p4-2) shows commit 2 0.84 s (27 %) shorter in the parallel interval and 0.07 s lower in the median per converted test. In p4-4 the host CPU was at 100 %, so that pair is unusable. Reading: a small saving where CPU is scarce, none measurable at 24 slots; inconclusive under this host load. Single checks: base-1 10.03 s / base-2 15.35 s package, c1 17.19 s, c2 11.94 s (not comparable, different load).
+
+Break tests (each restored with `git checkout -- <file>`): builder option made a no-op → `orgs_test.go:1322: expected 'invitation email failed' warning in logs, got: `; request helper without the CSRF header → `orgs_test.go:193: update org: got 403, want 200`; viewer membership inserted as admin → `orgs_test.go:232: got 200, want 403`; token signed with `TokenVersion-1` → `orgs_test.go:928: accept invitation: got 401, want 200`. Not yet run: wrong org.
+
+Case sets: `api-u4a-c1` and `api-u4a-c2` against `api-u4a-base-1`: SAME (58 cases); external callers `api-u4a-callers-c1` and `-c2` against `api-u4a-callers-base`: SAME (37 cases).
 
 ## Context the executor needs
 
@@ -140,7 +175,7 @@ The 50 % spread between two runs of identical code is why Phase 4 measures commi
 
 ## Phase 2 — Server builder and request helper (commit 1)
 
-**Execution Status:** 🚧 IN PROGRESS — claimed 2026-12-14T07:57Z (branch `claude/test-audit-api-u4a`)
+**Execution Status:** ✅ COMMITTED at `a80f195a` on 2026-12-14 (branch `claude/test-audit-api-u4a`; no PR yet)
 
 BEFORE starting work:
 1. Invoke /superpowers:test-driven-development
@@ -163,7 +198,7 @@ Do NOT: change any assertion; touch another test file; change `newRegisterServer
 
 ## Phase 3 — Caller helper (commit 2)
 
-**Execution Status:** ⬜ NOT STARTED
+**Execution Status:** ✅ COMMITTED at `7690b4d6` on 2026-12-14 (branch `claude/test-audit-api-u4a`; no PR yet)
 
 ### Task 3.1: Caller helpers
 
@@ -183,7 +218,7 @@ Do NOT: change any assertion; touch another test file; change `newRegisterServer
 
 ## Phase 4 — Paired timing, break tests, case set, PR
 
-**Execution Status:** ⬜ NOT STARTED
+**Execution Status:** 🚧 IN PROGRESS — claimed 2026-12-14T08:05Z (branch `claude/test-audit-api-u4a`; Steps 1-2 done, Step 3 four of five breaks done, Step 4 not started)
 
 - [ ] **Step 1 (paired timing).** The incremental saving of commit 2 is measured against commit 1 in adjacent pairs, because two base runs differed by 50 %. Create two short-path worktrees at commit 1 and commit 2 (`git worktree add C:/w/u4a-c1 <sha1>`, `git worktree add C:/w/u4a-c2 <sha2>`; copy `web/dist` into each), and run the 51 names alternately in the order c1, c2, c2, c1, c1, c2 (labels `api-u4a-pair-<n>-<state>`), recording `test-targeted slots` and the host CPU load before each run. Remove both worktrees afterwards (`git worktree remove`). These six runs measure two different code states in a fixed alternation; they are not reruns of unchanged code. If the orchestrator disallows them, report the single c1 and c2 samples and say the result is inconclusive under this noise.
 - [ ] **Step 2 (figures).** Per run: package elapsed (primary), runner `WALL`, the parallel interval (first top-level `cont` to the last top-level terminal event), the sum and median of the 51 top-level elapsed values (`test-targeted timings --log <log> --top 51`). Per state: the median of each figure over its three runs. Saving = `(C1 − C2) / C1` on package elapsed, with the range over the three pairs. Show the 48 converted tests apart from the three unchanged controls (`TestCreateOrg_Success`, `TestCreateOrg_Unauthenticated`, `TestGetInvitation_NotFound`) and from the serial email test. If the pairs disagree in sign or the range spans zero, the result is "inconclusive", stated plainly.

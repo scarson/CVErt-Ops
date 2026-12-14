@@ -10,9 +10,11 @@ import (
 )
 
 // NewFixtureClient returns a client for an adapter whose requests to originalBase
-// are served by srv instead. It refuses every other destination and removes the
-// apiKey and Authorization headers adapters add from the environment, so a golden
-// test neither reaches a real upstream nor sends a real credential.
+// are served by srv, a local fixture server, instead. It refuses every other
+// destination, so a golden test cannot reach a real upstream. It removes two
+// headers, apiKey (the NVD adapter's NVD_API_KEY) and Authorization (the GHSA
+// adapter's GITHUB_GHSA_TOKEN); a credential sent in any other header, such as a
+// generic adapter's configured header, still reaches srv.
 // SeedCorpus, GoldenPatch and golden tests in other packages use it.
 func NewFixtureClient(originalBase string, srv *httptest.Server) *http.Client {
 	return &http.Client{Transport: NewURLRewriteTransport(originalBase, srv.URL, newFixtureTransport(srv))}

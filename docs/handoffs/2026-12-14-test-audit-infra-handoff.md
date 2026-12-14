@@ -14,7 +14,7 @@
     - #410: FILE_COPY experiment recorded, not adopted (docs).
     - #413: six store-level `TestDB` helpers, merged at `7437522b`.
 
-    Their plans' banners read ✅ SHIPPED. #404 and #410 had no plan.
+    Their plans' banners read ✅ SHIPPED, except #401's: that update is on #418's branch (commit `1dca591c`) and lands when #418 merges. #404 and #410 had no plan.
   - **Open:**
     - **#418, `MockOIDC` options and `NewMockGoogle`.** Head `e12a84a7`, PR review round 1 applied, CI pending; the orchestrator has the ready line. The api session asked to be told when it merges, so it can move its 12 Google-fake callers. The orchestrator passes that on.
     - **The fixture-client PR.** Branch `claude/test-audit-fixture-client`: `newFixtureClient` exported as `NewFixtureClient`, which also carries this handoff update. It was being opened.
@@ -152,7 +152,7 @@
 
    What to check, and what it looked like when observed:
    repo   C:\Users\Sam\Code\CVErt-Ops\.claude\worktrees\test-audit-infra-e3d524 (clone https://github.com/scarson/CVErt-Ops)  branch claude/test-audit-fixture-client  — pushed with this handoff commit
-   PR     339, 346, 353, 377, 389, 401, 404, 410, 413 in scarson/CVErt-Ops  — all merged to dev, CI green (413 at 7437522b, 10:45:40Z)
+   PR     339, 346, 353, 377, 389, 401, 404, 410, 413 in scarson/CVErt-Ops  — all merged to dev (413 at 7437522b, 10:45:40Z); CI green on 377 onwards (339, 346, 353 merged before CI ran for PRs to dev)
    PR     418 in scarson/CVErt-Ops (MockOIDC options)  — open at 10:52Z, head e12a84a7, review round 1 applied, CI pending
    PR     the fixture-client PR (branch claude/test-audit-fixture-client)  — being opened at 10:52Z
    tree   internal/testutil  — no temporary instrumentation present (break tests restored)

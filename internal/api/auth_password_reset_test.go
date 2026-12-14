@@ -86,7 +86,20 @@ func TestForgotPassword_ExistingUser(t *testing.T) {
 		t.Errorf("token count = %d, want 1", count)
 	}
 	// The reset email is sent in the background; wait for it.
-	requireNewID(t, registered, wantMail(t, mbx, verifySubject, resetSubject))
+	resetID := requireNewID(t, registered, wantMail(t, mbx, verifySubject, resetSubject))
+
+	// Follow the emailed link as the user does: the reset page posts its token.
+	token := mailedToken(t, mbx, resetID, "http://localhost:8080/reset-password?token=")
+	resetResp := doResetPassword(t, ctx, ts, token, "mailed-link-password-123")
+	defer resetResp.Body.Close() //nolint:errcheck,gosec // G104
+	if resetResp.StatusCode != http.StatusOK {
+		t.Fatalf("reset with the emailed link's token: got %d, want 200", resetResp.StatusCode)
+	}
+	loginResp := doLogin(t, ctx, ts, mbx.Address, "mailed-link-password-123")
+	defer loginResp.Body.Close() //nolint:errcheck,gosec // G104
+	if loginResp.StatusCode != http.StatusOK {
+		t.Fatalf("login with the password set through the emailed link: got %d, want 200", loginResp.StatusCode)
+	}
 }
 
 func TestForgotPassword_NonexistentUser(t *testing.T) {

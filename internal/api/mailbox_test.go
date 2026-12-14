@@ -1,10 +1,13 @@
 // ABOUTME: Mail assertions for API tests that send to the test binary's shared SMTP sink.
-// ABOUTME: Each test reads its own random mailbox and requires an exact set of subjects.
+// ABOUTME: Each test reads its own random mailbox: exact subjects, message IDs and the links the mail carries.
 package api
 
 import (
+	"encoding/hex"
 	"slices"
+	"strings"
 	"testing"
+	"unicode"
 
 	"github.com/scarson/cvert-ops/internal/testutil"
 )
@@ -48,6 +51,28 @@ func wantMail(t *testing.T, mbx testutil.Mailbox, subjects ...string) []testutil
 		t.Fatalf("mailbox %s subjects = %q, want %q", mbx.Name, got, want)
 	}
 	return msgs
+}
+
+// mailedToken reads message id of mbx and returns the token of the one link its
+// text body carries to linkPrefix (for example
+// "http://localhost:8080/reset-password?token="). It requires exactly one such
+// link and a 64-digit hex token (32 bytes, as the handlers make), and never
+// prints the token.
+func mailedToken(t *testing.T, mbx testutil.Mailbox, id, linkPrefix string) string {
+	t.Helper()
+	text := mbx.Message(t, id).Body.Text
+	if n := strings.Count(text, linkPrefix); n != 1 {
+		t.Fatalf("mailbox %s message %s: %d links to %s in the text body, want 1", mbx.Name, id, n, linkPrefix)
+	}
+	rest := text[strings.Index(text, linkPrefix)+len(linkPrefix):]
+	token := rest
+	if end := strings.IndexFunc(rest, unicode.IsSpace); end >= 0 {
+		token = rest[:end]
+	}
+	if decoded, err := hex.DecodeString(token); err != nil || len(decoded) != 32 {
+		t.Fatalf("mailbox %s message %s: the link's token is not 32 hex-encoded bytes (length %d)", mbx.Name, id, len(token))
+	}
+	return token
 }
 
 // requireSameIDs requires after to hold exactly the messages of before, by ID.

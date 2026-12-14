@@ -216,7 +216,7 @@ func TestVerifyEmail_InvalidToken(t *testing.T) {
 
 func TestResendVerification_Authenticated(t *testing.T) {
 	t.Parallel()
-	_, ts := newEmailVerificationServerWithSMTP(t, 10)
+	db, ts := newEmailVerificationServerWithSMTP(t, 10)
 	ctx := context.Background()
 	mbx := newMailbox(t)
 
@@ -245,7 +245,28 @@ func TestResendVerification_Authenticated(t *testing.T) {
 		t.Fatalf("resend: got %d, want 200", resp.StatusCode)
 	}
 	resent := wantMail(t, mbx, verifySubject, verifySubject)
-	requireNewID(t, registered, resent)
+	resentID := requireNewID(t, registered, resent)
+
+	// Follow the resent email's link as the user does: the page posts its token.
+	token := mailedToken(t, mbx, resentID, "http://localhost:8080/verify-email?token=")
+	verifyReq, _ := http.NewRequestWithContext(ctx, http.MethodPost, ts.URL+"/api/v1/auth/verify-email",
+		bytes.NewBufferString(fmt.Sprintf(`{"token":%q}`, token)))
+	verifyReq.Header.Set("Content-Type", "application/json")
+	verifyResp, err := ts.Client().Do(verifyReq) //nolint:gosec // G704 false positive: ts.URL is httptest.Server
+	if err != nil {
+		t.Fatalf("verify request: %v", err)
+	}
+	defer verifyResp.Body.Close() //nolint:errcheck,gosec // G104
+	if verifyResp.StatusCode != http.StatusOK {
+		t.Fatalf("verify with the emailed link's token: got %d, want 200", verifyResp.StatusCode)
+	}
+	user, err := db.GetUserByEmail(ctx, mbx.Address)
+	if err != nil || user == nil {
+		t.Fatalf("GetUserByEmail: %v", err)
+	}
+	if !user.EmailVerified {
+		t.Error("email_verified = false after following the emailed link, want true")
+	}
 }
 
 // TestResendVerification_LogRecordNamesCaller: the handler authenticates its own

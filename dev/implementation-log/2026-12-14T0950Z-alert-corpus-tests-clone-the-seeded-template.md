@@ -37,7 +37,7 @@ Logs are in `C:\Users\Sam\.local\state\cvert-test-audit\2026-12-14\runs\alert-no
 | Before, `--count 2`, second iteration (`094000Z-tmpl-before-count2`) | 14.9-16.7 s | 0.2 s | 38.5 s for both |
 | After, `--count 2`, second iteration (`094200Z-tmpl-after-count2`) | 0.27-1.53 s | 0.25 s | 23.9 s for both |
 
-- **What the timings show.** A single cold run of these five alone costs about the same on both sides. The five direct seeds run in parallel and overlap, and on the template side every first caller waits for the one template seed; the A/B pair differs mostly with host load (the control went from 4.3 s to 9.0 s). The saving appears once the template exists: each later test costs 0.3 to 1.5 s in place of about 15 s, and a package run does one seed for these five instead of five.
+- **What the timings show.** A single cold run of these five alone costs about the same on both sides. The five direct seeds run in parallel and overlap, and on the template side every first caller waits for the one template seed. The cold timings are inconclusive: the container start varied between runs (the control went from 4.3 s to 9.0 s) and the seeds overlap. The saving appears once the template exists: each later test costs 0.3 to 1.5 s in place of about 15 s, and a package run does one seed for these five instead of five.
 - **diff-cases:** SAME (`tmpl-before-a` against `tmpl-after-a`).
 - **`--race --count 3`:** PASS (`094417Z-tmpl-race3`).
 - **Break tests,** one per file: `NewCorpusDB` swapped back to an empty `NewTestDB`, each restored with `git checkout`. All red:
@@ -45,4 +45,4 @@ Logs are in `C:\Users\Sam\.local\state\cvert-test-audit\2026-12-14\runs\alert-no
   - `TestKEVFields_SeededCorpus`;
   - `TestProductMatch_CandidateFormEqualsRangeForm`;
   - `TestProductMatch_SeededCorpus` and five subtests of `SameAnswerOnEveryPath` (`tmpl-break-*`).
-- **golangci-lint** `--allow-parallel-runners ./internal/alert/`: 0 issues.
+- **golangci-lint** `--allow-parallel-runners ./internal/alert/...`: 0 issues.

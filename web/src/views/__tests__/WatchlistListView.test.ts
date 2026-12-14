@@ -134,8 +134,7 @@ describe('WatchlistListView', () => {
 
       const descCell = wrapper.find('[data-testid="watchlist-description"]')
       expect(descCell.exists()).toBe(true)
-      const text = descCell.text()
-      expect(text.length).toBeLessThan(200)
+      expect(descCell.text()).toBe('A'.repeat(100) + '...')
     })
   })
 

@@ -88,7 +88,7 @@ describe('CveScoreCard', () => {
       })
 
       const valueEl = wrapper.find('[data-testid="score-value"]')
-      expect(valueEl.exists()).toBe(true)
+      expect(valueEl.classes()).toContain('text-foreground')
     })
   })
 

@@ -97,13 +97,20 @@ describe('MfaEnrollment', () => {
     it('restarts setup with a new QR code when the enrollment expired', async () => {
       const wrapper = mountEnrollment()
       await startTotp(wrapper)
+      const firstImage = wrapper.find('img[data-testid="totp-qr"]').attributes('src')
       mockPOST.mockResolvedValueOnce(problem(401, PROBLEM_ENROLLMENT_EXPIRED, 'invalid or expired enrollment token'))
-      mockPOST.mockResolvedValueOnce(ok({ ...TOTP_SETUP, secret: 'NEWSECRETNEWSECRET' }))
+      mockPOST.mockResolvedValueOnce(
+        ok({
+          qr_code_uri: TOTP_SETUP.qr_code_uri.replace(TOTP_SETUP.secret, 'NEWSECRETNEWSECRET'),
+          secret: 'NEWSECRETNEWSECRET',
+        }),
+      )
 
       await submitCode(wrapper, '123456')
 
       expect(mockPOST).toHaveBeenLastCalledWith('/auth/mfa/totp/setup')
       expect(wrapper.find('[role="alert"]').text()).toContain('previous QR code no longer works')
+      expect(wrapper.find('img[data-testid="totp-qr"]').attributes('src')).not.toBe(firstImage)
     })
   })
 

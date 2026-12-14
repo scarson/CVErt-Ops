@@ -38,6 +38,17 @@ function createTestRouter() {
   return router
 }
 
+// Opens a route that has no meta.title, under its own router with only the title guard.
+async function openUntitledRoute(name?: string) {
+  const router = createRouter({
+    history: createMemoryHistory(),
+    routes: [{ path: '/', name, component: { render: () => null } }],
+  })
+  router.afterEach(titleGuard)
+  await router.push('/')
+  await router.isReady()
+}
+
 describe('route guards', () => {
   beforeEach(() => {
     setActivePinia(createPinia())
@@ -416,6 +427,10 @@ describe('route guards', () => {
       await router.isReady()
 
       expect(document.title).toBe('Feed Status | CVErt Ops')
+
+      // Every app route has meta.title, so a route without one builds the title from its name.
+      await openUntitledRoute('two-word-page')
+      expect(document.title).toBe('Two Word Page | CVErt Ops')
     })
 
     it('sets fallback title when route has no name', async () => {
@@ -423,14 +438,14 @@ describe('route guards', () => {
       vi.spyOn(auth, 'fetchMe').mockResolvedValue(false)
 
       const router = createTestRouter()
-      // /login has a name, but let's check the fallback case.
-      // The '/' redirect has no name — but it redirects, so the resolved
-      // route will have a name. We'll just verify the guard handles
-      // the case of an empty name gracefully.
       await router.push('/login')
       await router.isReady()
 
       expect(document.title).toBe('Log In | CVErt Ops')
+
+      // The '/' redirect resolves to a named route, so no app route reaches the fallback.
+      await openUntitledRoute()
+      expect(document.title).toBe('CVErt Ops')
     })
 
     it('focuses the h1 element after route change', async () => {

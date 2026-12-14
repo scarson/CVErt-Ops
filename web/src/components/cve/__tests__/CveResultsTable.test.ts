@@ -1,7 +1,7 @@
 // ABOUTME: Tests for the CVE results table component.
 // ABOUTME: Covers column rendering, score badges, the KEV and ransomware markers, description truncation, and empty/loading states.
 
-import { describe, it, expect, vi } from 'vitest'
+import { describe, it, expect, afterEach, vi } from 'vitest'
 import { mount } from '@vue/test-utils'
 import CveResultsTable from '@/components/cve/CveResultsTable.vue'
 import { makeCVEItem } from '@/__tests__/fixtures'
@@ -65,10 +65,9 @@ describe('CveResultsTable', () => {
       const items = [makeCVE({ description_primary: longDesc })]
       const wrapper = await mountTable({ items })
 
-      // The displayed text should be truncated (not the full 200 chars)
-      const descCell = wrapper.text()
-      // Should not contain the full 200-char string
-      expect(descCell).not.toContain(longDesc)
+      // The description column shows the first 120 characters and an ellipsis.
+      const descCell = wrapper.find('tbody tr').findAll('td')[1]!
+      expect(descCell.text()).toBe('A'.repeat(120) + '...')
     })
 
     it('renders multiple rows', async () => {
@@ -211,12 +210,19 @@ describe('CveResultsTable', () => {
   })
 
   describe('date formatting', () => {
+    const originalTZ = process.env.TZ
+
+    afterEach(() => {
+      if (originalTZ === undefined) delete process.env.TZ
+      else process.env.TZ = originalTZ
+    })
+
     it('formats the modified date', async () => {
+      process.env.TZ = 'UTC'
       const items = [makeCVE({ date_modified: '2024-12-15T10:30:00Z' })]
       const wrapper = await mountTable({ items })
 
-      // Should contain a formatted date string (locale-dependent, check for year)
-      expect(wrapper.text()).toContain('2024')
+      expect(wrapper.find('tbody tr').findAll('td')[4]!.text()).toBe('Dec 15, 2024')
     })
   })
 })

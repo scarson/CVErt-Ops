@@ -779,18 +779,14 @@ describe('org-access middleware', () => {
   })
 
   it('reports nothing for other 403 problems or routes outside an org', async () => {
-    const { orgAccessMiddleware, setOrgAccessHandler } = await import('../client')
+    const { setOrgAccessHandler } = await import('../client')
     const handler = vi.fn<(orgId: string, suspended: boolean) => void>()
     setOrgAccessHandler(handler)
 
-    await orgAccessMiddleware.onResponse!({
-      ...middlewareParams(new Request(`http://localhost/api/v1/orgs/${orgID}/watchlists`)),
-      response: problemResponse(403, 'urn:cvert:error:tier-limit'),
-    })
-    await orgAccessMiddleware.onResponse!({
-      ...middlewareParams(new Request('http://localhost/api/v1/cves')),
-      response: new Response('{}', { status: 200 }),
-    })
+    const finishOrg = await startRequest('tier-403', `http://localhost/api/v1/orgs/${orgID}/watchlists`)
+    await finishOrg(problemResponse(403, 'urn:cvert:error:tier-limit'))
+    const finishOutside = await startRequest('outside-org', 'http://localhost/api/v1/cves')
+    await finishOutside(new Response('{}', { status: 200 }))
 
     expect(handler).not.toHaveBeenCalled()
   })

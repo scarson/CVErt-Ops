@@ -190,7 +190,7 @@ describe('MembersView', () => {
       await flushPromises()
 
       const badges = wrapper.findAll('[data-testid="member-role-badge"]')
-      expect(badges.length).toBe(4)
+      expect(badges.map((b) => b.text())).toEqual(['owner', 'admin', 'member', 'viewer'])
     })
 
     it('formats joined date', async () => {
@@ -564,6 +564,7 @@ describe('MembersView', () => {
 
       // Error should be displayed
       expect(wrapper.text()).toContain('Failed to change role')
+      expect(findTestId('role-select-trigger')?.textContent?.trim()).toContain('Admin')
     })
   })
 

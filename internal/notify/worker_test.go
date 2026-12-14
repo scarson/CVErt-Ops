@@ -570,7 +570,7 @@ func TestWorker_EmailChannel_InvalidSMTP(t *testing.T) {
 	}, "https://cvert.example.com", notify.SecretKeys)
 	runClaimUntilAttempted(t, s, ctx, w)
 	if lastError, _ := scanDeliveryErrors(t, s, ctx, chanID); !strings.Contains(lastError, "dial tcp 127.0.0.1:"+port) {
-		t.Errorf("last_error = %q, want the refused dial to 127.0.0.1:%s", lastError, port)
+		t.Errorf("last_error = %q, want a failed dial to the SMTP address 127.0.0.1:%s", lastError, port)
 	}
 
 	// Connection failure is transient — should be retried (pending with attempt_count=1).
@@ -1209,7 +1209,7 @@ func TestWorker_EmailDigestBranch(t *testing.T) {
 	}, "https://cvert.example.com", notify.SecretKeys)
 	runClaimUntilAttempted(t, s, ctx, w)
 	if lastError, _ := scanDeliveryErrors(t, s, ctx, chanID); !strings.Contains(lastError, "dial tcp 127.0.0.1:"+port) {
-		t.Errorf("last_error = %q, want the refused dial to 127.0.0.1:%s", lastError, port)
+		t.Errorf("last_error = %q, want a failed dial to the SMTP address 127.0.0.1:%s", lastError, port)
 	}
 
 	// Digest delivery should retry on SMTP failure (pending with attempt_count=1).

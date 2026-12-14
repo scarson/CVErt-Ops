@@ -14,12 +14,14 @@
 
 ## Key implementation decisions
 
-- **The refused dial is asserted, not only the retry.** With only the status checks, a delivery that failed transiently for any other reason before reaching SMTP left the same `pending`, attempt 1 state and passed.
+- **A failed dial to the configured SMTP address is asserted, not only the retry.** The match is on Go's `dial tcp 127.0.0.1:<port>` prefix, which does not depend on the operating system's error text; it accepts a timeout as well as a refusal. With only the status checks, a delivery that failed transiently for any other reason before reaching SMTP left the same `pending`, attempt 1 state and passed.
 - **Helpers unchanged.** `closedPort` (`webhook_test.go`) and `scanDeliveryErrors` (`worker_test.go`) are used where they are; nothing moved, and nothing changed in `dispatcher_test.go` or `testhelpers_test.go`.
+- **Port reuse accepted.** `closedPort` closes its listener before returning, so another process could take the port before the dial. The dial assertion makes any connection that succeeds fail the test, so the race cannot produce a false pass.
+- **Astra review** (turn 9): approved. The diagnostic wording ("failed dial", not "refused dial") and the timing wording here follow its corrections.
 
 ## Gotchas discovered
 
-- The first after-run showed 25.7 s per test, close to the 29.2 s before. Every parallel test waits for the shared Postgres container that the first `NewTestDB` starts, and that start took about 20 s on that run. Measured against a control test that does only database work (`TestRunClaimUntilAttempted_DeliveryAheadOfDatabaseClock`), the dial cost was about 14.7 s per test before the change and none after.
+- The first after-run showed 25.7 s per test, close to the 29.2 s before. Every parallel test waits for the shared Postgres container that the first `NewTestDB` starts, and that start took about 20 s on that run. Measured against a control test that does only database work (`TestRunClaimUntilAttempted_DeliveryAheadOfDatabaseClock`), the dial cost was about 14.7 s per test before the change; after it, the control shows no measurable added cost.
 
 ## Quality checks
 

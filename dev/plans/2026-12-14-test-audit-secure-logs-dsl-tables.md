@@ -113,7 +113,7 @@ notes and commit messages.
 
 | Phase | Status | Ship SHA(s) | Notes |
 |---|---|---|---|
-| 1 — U-secure-logs | ⬜ Not started | — | — |
+| 1 — U-secure-logs | 🚧 In progress | — | branch `claude/test-audit-secure-logs` |
 | 2 — U-dsl-tables | ⬜ Not started | — | — |
 
 ### Deviations
@@ -135,7 +135,7 @@ notes and commit messages.
 
 ## Phase 1 — U-secure-logs (AN-50, AN-52)
 
-**Execution Status:** ⬜ NOT STARTED
+**Execution Status:** 🚧 IN PROGRESS — claimed 2026-12-14T09:10Z (branch `claude/test-audit-secure-logs`)
 
 Branch from `origin/dev`: `claude/test-audit-secure-logs`. Files: `internal/secure/writer_test.go`, `internal/secure/syslog_test.go`. `EventWriter` logs through the `slog` package functions (`internal/secure/writer.go:74,87,103,117,129,153,158`):
 - WARN "security event rate limited" (`event_type`, `actor_ip`);

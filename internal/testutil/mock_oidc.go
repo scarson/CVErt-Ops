@@ -26,6 +26,8 @@ type MockOIDC struct {
 	privateKey *rsa.PrivateKey
 	mu         sync.Mutex
 	nextNonce  string
+	tokenURL   string // token_endpoint in the discovery document; empty means the mock's own /token
+	jwksURL    string // jwks_uri in the discovery document; empty means the mock's own /keys
 }
 
 // SetNonce configures the nonce claim for the next ID token issued by the mock.
@@ -39,6 +41,34 @@ func (m *MockOIDC) getNonce() string {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	return m.nextNonce
+}
+
+// SetTokenEndpoint makes the discovery document name rawURL as its token_endpoint.
+func (m *MockOIDC) SetTokenEndpoint(rawURL string) {
+	m.mu.Lock()
+	m.tokenURL = rawURL
+	m.mu.Unlock()
+}
+
+// SetJWKSURI makes the discovery document name rawURL as its jwks_uri.
+func (m *MockOIDC) SetJWKSURI(rawURL string) {
+	m.mu.Lock()
+	m.jwksURL = rawURL
+	m.mu.Unlock()
+}
+
+// endpoints returns the token_endpoint and jwks_uri the discovery document names.
+func (m *MockOIDC) endpoints(baseURL string) (tokenURL, jwksURL string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	tokenURL, jwksURL = baseURL+"/token", baseURL+"/keys"
+	if m.tokenURL != "" {
+		tokenURL = m.tokenURL
+	}
+	if m.jwksURL != "" {
+		jwksURL = m.jwksURL
+	}
+	return tokenURL, jwksURL
 }
 
 // NewMockOIDC creates a mock OIDC server that serves:
@@ -62,11 +92,12 @@ func NewMockOIDC(t *testing.T) *MockOIDC {
 		baseURL := "http://" + r.Host
 		switch r.URL.Path {
 		case "/.well-known/openid-configuration":
+			tokenURL, jwksURL := mock.endpoints(baseURL)
 			_ = json.NewEncoder(w).Encode(map[string]any{ //nolint:gosec // G104: test mock
 				"issuer":                                baseURL,
 				"authorization_endpoint":                baseURL + "/authorize",
-				"token_endpoint":                        baseURL + "/token",
-				"jwks_uri":                              baseURL + "/keys",
+				"token_endpoint":                        tokenURL,
+				"jwks_uri":                              jwksURL,
 				"response_types_supported":              []string{"code"},
 				"subject_types_supported":               []string{"public"},
 				"id_token_signing_alg_values_supported": []string{"RS256"},

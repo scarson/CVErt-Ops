@@ -5,10 +5,12 @@ package api
 import (
 	"context"
 	"crypto/subtle"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
 	"strings"
+	"sync"
 
 	"github.com/coreos/go-oidc/v3/oidc"
 	"github.com/go-chi/chi/v5"
@@ -27,18 +29,85 @@ type oidcClaims struct {
 	Nonce string `json:"nonce"`
 }
 
+// maxCachedOIDCProviders bounds the OIDC provider cache. Besides the eviction
+// that makes room when the cache is full, entries are evicted only when an SSO
+// connection's issuer changes or the connection is deleted, so without a bound
+// the cache could grow for the life of the process.
+const maxCachedOIDCProviders = 1000
+
+// oidcProviderCache holds discovered OIDC providers by issuer URL, up to
+// maxCachedOIDCProviders entries. The zero value is an empty cache.
+type oidcProviderCache struct {
+	mu        sync.Mutex
+	providers map[string]*oidc.Provider
+}
+
+// get returns the cached provider for issuerURL.
+func (c *oidcProviderCache) get(issuerURL string) (*oidc.Provider, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	p, ok := c.providers[issuerURL]
+	return p, ok
+}
+
+// add caches p for issuerURL and returns the provider to use: the one already
+// cached for issuerURL if there is one, otherwise p. When the cache is full, it
+// first evicts one arbitrary entry; an evicted issuer is discovered again on
+// its next sign-in.
+func (c *oidcProviderCache) add(issuerURL string, p *oidc.Provider) *oidc.Provider {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if cached, ok := c.providers[issuerURL]; ok {
+		return cached
+	}
+	if len(c.providers) >= maxCachedOIDCProviders {
+		for evicted := range c.providers {
+			delete(c.providers, evicted)
+			break
+		}
+	}
+	if c.providers == nil {
+		c.providers = make(map[string]*oidc.Provider)
+	}
+	c.providers[issuerURL] = p
+	return p
+}
+
+// remove evicts the provider cached for issuerURL, if any.
+func (c *oidcProviderCache) remove(issuerURL string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	delete(c.providers, issuerURL)
+}
+
+// ssoContext returns ctx carrying srv.ssoClient, the SSRF-safe client, under the
+// key that both go-oidc and golang.org/x/oauth2 read their HTTP client from
+// (oauth2.HTTPClient). Every SSO request goes out with such a context: without
+// one, both libraries fall back to http.DefaultClient.
+func (srv *Server) ssoContext(ctx context.Context) context.Context {
+	return oidc.ClientContext(ctx, srv.ssoClient)
+}
+
 // getOIDCProvider returns a cached OIDC provider for the given issuer URL,
 // creating one via discovery if not yet cached.
+//
+// Discovery runs through srv.ssoClient. The provider keeps that client, not
+// ctx, and its key set fetches keys with it under a context that is never
+// cancelled (go-oidc v3.18 Provider.remoteKeySet), so the key fetches of later
+// requests are guarded too and do not depend on this request's context.
 func (srv *Server) getOIDCProvider(ctx context.Context, issuerURL string) (*oidc.Provider, error) {
-	if cached, ok := srv.oidcProviders.Load(issuerURL); ok {
-		return cached.(*oidc.Provider), nil
+	if srv.ssoClient == nil {
+		// go-oidc treats a nil client as none and uses http.DefaultClient.
+		return nil, errors.New("SSO HTTP client is not configured")
 	}
-	provider, err := oidc.NewProvider(ctx, issuerURL)
+	if cached, ok := srv.oidcProviders.get(issuerURL); ok {
+		return cached, nil
+	}
+	provider, err := oidc.NewProvider(srv.ssoContext(ctx), issuerURL)
 	if err != nil {
 		return nil, err
 	}
-	actual, _ := srv.oidcProviders.LoadOrStore(issuerURL, provider)
-	return actual.(*oidc.Provider), nil
+	return srv.oidcProviders.add(issuerURL, provider), nil
 }
 
 // oidcBuildOAuthConfig builds the OIDC provider and oauth2.Config for an SSO connection.
@@ -152,9 +221,11 @@ func (srv *Server) oidcVerifyCallback(w http.ResponseWriter, r *http.Request, re
 		return uuid.Nil, nil, false
 	}
 
-	// 4. Exchange authorization code for tokens.
+	// 4. Exchange authorization code for tokens, through the SSRF-safe client:
+	// the token endpoint is whatever the provider's discovery document names.
+	ssoCtx := srv.ssoContext(ctx)
 	code := r.URL.Query().Get("code")
-	token, err := oauthCfg.Exchange(ctx, code)
+	token, err := oauthCfg.Exchange(ssoCtx, code)
 	if err != nil {
 		slog.ErrorContext(ctx, "oidc callback: exchange code", "error", err)
 		http.Error(w, "authentication failed", http.StatusBadRequest)
@@ -169,7 +240,7 @@ func (srv *Server) oidcVerifyCallback(w http.ResponseWriter, r *http.Request, re
 		return uuid.Nil, nil, false
 	}
 	verifier := provider.Verifier(&oidc.Config{ClientID: conn.ClientID}) //nolint:exhaustruct // only ClientID needed
-	idToken, err := verifier.Verify(ctx, rawIDToken)
+	idToken, err := verifier.Verify(ssoCtx, rawIDToken)
 	if err != nil {
 		slog.ErrorContext(ctx, "oidc callback: verify id token", "error", err)
 		http.Error(w, "authentication failed", http.StatusBadRequest)

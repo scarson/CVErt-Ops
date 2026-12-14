@@ -403,7 +403,7 @@ func TestIdentityLinking_RefusesDisabledAccount(t *testing.T) {
 	db := testutil.NewTestDB(t)
 	ctx := context.Background()
 	mock := testutil.NewMockOIDC(t)
-	srv, ts := newOIDCTestServer(t, db)
+	srv, ts := newOIDCTestServer(t, db, mock)
 
 	orgID, connID := setupOIDCConnection(t, db, srv, ts, mock, "link-disabled@example.com", nil, true)
 

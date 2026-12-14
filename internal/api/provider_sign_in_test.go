@@ -98,7 +98,7 @@ func newOIDCSignIn(t *testing.T) *providerSignIn {
 	t.Helper()
 	db := testutil.NewTestDB(t)
 	mock := testutil.NewMockOIDC(t)
-	srv, ts := newOIDCTestServer(t, db)
+	srv, ts := newOIDCTestServer(t, db, mock)
 	_, connID := setupOIDCConnection(t, db, srv, ts, mock, "sso-owner@example.com", nil, true)
 	return &providerSignIn{
 		srv: srv, ts: ts, db: db,

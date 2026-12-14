@@ -3,9 +3,11 @@
 package api
 
 import (
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 
@@ -15,6 +17,7 @@ import (
 	"github.com/scarson/cvert-ops/internal/audit"
 	"github.com/scarson/cvert-ops/internal/config"
 	"github.com/scarson/cvert-ops/internal/crypto"
+	"github.com/scarson/cvert-ops/internal/notify"
 	"github.com/scarson/cvert-ops/internal/tier"
 )
 
@@ -112,6 +115,39 @@ func requireEnterpriseTier(w http.ResponseWriter, r *http.Request) bool {
 	return true
 }
 
+// validateIssuerURL checks an SSO connection's issuer URL before it is stored:
+// an absolute https URL with a host, no user information and no fragment, whose
+// host is not internal (isInternalHost). A host the operator listed in
+// SSO_PRIVATE_HOSTS may be internal and may use plain http. These are the static
+// checks; srv.ssoClient checks the resolved address of every SSO request again.
+func validateIssuerURL(rawURL string, private notify.PrivateDestinations) error {
+	u, err := url.Parse(rawURL)
+	if err != nil {
+		return errors.New("issuer_url is not a valid URL")
+	}
+	if !u.IsAbs() {
+		return errors.New("issuer_url must be an absolute URL")
+	}
+	host := u.Hostname()
+	if host == "" {
+		return errors.New("issuer_url must have a host")
+	}
+	if u.User != nil {
+		return errors.New("issuer_url must not contain user information")
+	}
+	if strings.Contains(rawURL, "#") {
+		return errors.New("issuer_url must not contain a fragment")
+	}
+	listed := private.Allows(host)
+	if u.Scheme != "https" && (u.Scheme != "http" || !listed) {
+		return errors.New("issuer_url must use https")
+	}
+	if !listed && isInternalHost(host) {
+		return errors.New("issuer_url must not target private or internal addresses")
+	}
+	return nil
+}
+
 // ── Handlers ────────────────────────────────────────────────────────────────
 
 // createSSOHandler handles POST /api/v1/orgs/{org_id}/sso.
@@ -137,6 +173,11 @@ func (srv *Server) createSSOHandler(w http.ResponseWriter, r *http.Request) {
 	if strings.TrimSpace(req.IssuerURL) == "" {
 		writeProblemWithErrors(w, http.StatusUnprocessableEntity, "validation failed",
 			&huma.ErrorDetail{Message: "issuer_url is required", Location: "body.issuer_url"})
+		return
+	}
+	if err := validateIssuerURL(strings.TrimSpace(req.IssuerURL), srv.ssoPrivateDests); err != nil {
+		writeProblemWithErrors(w, http.StatusUnprocessableEntity, "validation failed",
+			&huma.ErrorDetail{Message: err.Error(), Location: "body.issuer_url"})
 		return
 	}
 	if strings.TrimSpace(req.ClientID) == "" {
@@ -315,6 +356,11 @@ func (srv *Server) patchSSOHandler(w http.ResponseWriter, r *http.Request) {
 				&huma.ErrorDetail{Message: "issuer_url cannot be empty", Location: "body.issuer_url"})
 			return
 		}
+		if err := validateIssuerURL(issuerURL, srv.ssoPrivateDests); err != nil {
+			writeProblemWithErrors(w, http.StatusUnprocessableEntity, "validation failed",
+				&huma.ErrorDetail{Message: err.Error(), Location: "body.issuer_url"})
+			return
+		}
 	}
 	clientID := current.ClientID
 	if req.ClientID != nil {
@@ -360,7 +406,7 @@ func (srv *Server) patchSSOHandler(w http.ResponseWriter, r *http.Request) {
 
 	// Evict stale OIDC provider if issuer URL changed.
 	if req.IssuerURL != nil && issuerURL != current.IssuerUrl {
-		srv.oidcProviders.Delete(current.IssuerUrl)
+		srv.oidcProviders.remove(current.IssuerUrl)
 	}
 
 	// Re-read to get updated timestamps.
@@ -461,7 +507,7 @@ func (srv *Server) deleteSSOHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	srv.oidcProviders.Delete(current.IssuerUrl)
+	srv.oidcProviders.remove(current.IssuerUrl)
 	srv.auditLog(r, audit.Entry{ //nolint:exhaustruct // optional fields
 		OrgID:      orgID,
 		Action:     "delete",

@@ -304,6 +304,7 @@ func TestProductionRenderCarriesOperatorSettings(t *testing.T) {
 	envFile := writeEnvFile(t, requiredWithoutAppPassword+
 		"APP_DB_PASSWORD=test-app-password\n"+
 		"WEBHOOK_PRIVATE_HOSTS=ntfy.example.test\n"+
+		"SSO_PRIVATE_HOSTS=idp.example.test\n"+
 		"TRUSTED_PROXIES=172.16.0.0/12\n"+
 		"SMTP_HOST=smtp.example.test\n"+
 		"SMTP_PORT=587\n"+
@@ -319,6 +320,7 @@ func TestProductionRenderCarriesOperatorSettings(t *testing.T) {
 	app := parseRender(t, rendered).Services["app"]
 	for key, want := range map[string]string{ //nolint:gosec // G101: placeholder values for this render only
 		"WEBHOOK_PRIVATE_HOSTS": "ntfy.example.test",
+		"SSO_PRIVATE_HOSTS":     "idp.example.test",
 		"TRUSTED_PROXIES":       "172.16.0.0/12",
 		"SMTP_HOST":             "smtp.example.test",
 		"SMTP_PORT":             "587",

@@ -66,7 +66,9 @@ type Server struct {
 	orgRL                 *orgRateLimiter            // per-org API rate limiter
 	scimRL                *scimRateLimiter           // per-org SCIM rate limiter (separate from API)
 	tierCache             *tierCache                 // short-lived cache for org tier + overrides
-	oidcProviders         sync.Map                   // issuer URL → *oidc.Provider; lazy-loaded per SSO connection
+	oidcProviders         oidcProviderCache          // issuer URL → *oidc.Provider; lazy-loaded per SSO connection
+	ssoPrivateDests       notify.PrivateDestinations // SSO identity provider hosts allowed on private networks
+	ssoClient             *http.Client               // SSRF-safe client for every SSO request: discovery, keys, code exchange
 	alertCache            *alert.RuleCache           // nil when alert evaluation is not configured
 	alertEvaluator        *alert.Evaluator           // nil when alert evaluation is not configured
 	llm                   ai.LLMClient               // nil when AI features are not configured
@@ -86,6 +88,11 @@ type Server struct {
 	dbscDeadline          time.Duration              // bounds the work of one DBSC request; dbscRequestDeadline outside tests
 }
 
+// ssoMaxResponseBytes caps one SSO response body (a discovery document, a key
+// set or a token response). It matches the 1 MiB that golang.org/x/oauth2
+// already reads at most from a token response.
+const ssoMaxResponseBytes = 1 << 20
+
 // NewServer creates a Server. Returns an error if Google OIDC initialization fails.
 // If cfg.GoogleClientID is empty, Google OIDC is skipped.
 func NewServer(s *store.Store, cfg *config.Config, deps ServerDeps) (*Server, error) {
@@ -93,6 +100,17 @@ func NewServer(s *store.Store, cfg *config.Config, deps ServerDeps) (*Server, er
 	if err != nil {
 		return nil, fmt.Errorf("webhook private destinations: %w", err)
 	}
+	ssoPrivateDests, err := notify.ParseSSOPrivateDestinations(cfg.SSOPrivateHosts, cfg.SSOPrivateCIDRs, cfg.SSOPrivatePorts)
+	if err != nil {
+		return nil, fmt.Errorf("SSO private destinations: %w", err)
+	}
+	ssoClient, err := notify.BuildSafeClient(ssoPrivateDests)
+	if err != nil {
+		return nil, fmt.Errorf("SSO HTTP client: %w", err)
+	}
+	// go-oidc reads discovery documents and key sets whole (io.ReadAll), so the
+	// client caps every SSO response body.
+	ssoClient.Transport = notify.LimitResponseBody(ssoClient.Transport, ssoMaxResponseBytes)
 	trustedProxies, err := parseTrustedProxies(cfg.TrustedProxies)
 	if err != nil {
 		return nil, err
@@ -134,6 +152,8 @@ func NewServer(s *store.Store, cfg *config.Config, deps ServerDeps) (*Server, er
 		llm:                   deps.LLM,
 		auditWriter:           deps.AuditWriter,
 		privateDests:          privateDests,
+		ssoPrivateDests:       ssoPrivateDests,
+		ssoClient:             ssoClient,
 		trustedProxies:        trustedProxies,
 		configHolder:          deps.ConfigHolder,
 		rescanFunc:            deps.RescanFunc,

@@ -26,7 +26,7 @@ This document serves three audiences. Start here, then go directly to the sectio
 |---|---------|---------------------|---------|-----------|
 | 1 | [Feed Adapters & Data Ingestion](#1-feed-adapters--data-ingestion) | Feed adapters, streaming, ZIP, cursors, aliases | FEED-1 – FEED-27 | §1.C |
 | 2 | [Database & Query Patterns](#2-database--query-patterns) | Store methods, migrations, SQL, RLS, transaction helpers | DB-1 – DB-27 | §2.C |
-| 3 | [Authentication & Security](#3-authentication--security) | Auth, OAuth, JWT, API keys, MFA, lockout, secrets, DBSC | AUTH-1 – AUTH-36 | §3.C |
+| 3 | [Authentication & Security](#3-authentication--security) | Auth, OAuth, JWT, API keys, MFA, lockout, secrets, DBSC | AUTH-1 – AUTH-37 | §3.C |
 | 4 | [API Design & HTTP](#4-api-design--http) | HTTP handlers, middleware, pagination, validation | API-1 – API-17 | §4.C |
 | 5 | [Notification & Alert Evaluation](#5-notification--alert-evaluation) | Alerts, delivery, webhooks, fan-out, debounce | NOTIFY-1 – NOTIFY-25 | §5.C |
 | 6 | [Architecture & Operations](#6-architecture--operations) | Startup, config, deployment, scheduling, cross-cutting | ARCH-1 – ARCH-48 | §6.C |
@@ -1584,6 +1584,24 @@ The entries AUTH-27 to AUTH-36 come from DBSC (Device Bound Session Credentials,
 
 ---
 
+### AUTH-37: An Org-Configured Identity Provider URL Is an SSRF Target, and So Is Every URL Its Discovery Document Names
+
+**The Flaw:** An org's SSO connection stores an `issuer_url` that the org owner chooses, checked only for being non-empty. The server runs OIDC discovery on it with `oidc.NewProvider(ctx, issuerURL)`, and `go-oidc` and `golang.org/x/oauth2` use `http.DefaultClient` unless the context carries a client under `oauth2.HTTPClient`: no address check, redirects followed, no timeout. After discovery, the key fetch (`jwks_uri`) and the code exchange (`token_endpoint`) go to whatever URLs the discovery document names.
+
+**Why It Matters:** An org owner on the enterprise tier can make the server send GET requests to loopback, the LAN or a cloud metadata address (`http://169.254.169.254/...`) and, through a discovery document they host, POST the code exchange to an internal service. The error of a failed request, which can quote the response body, is written to the server log. Unlike a webhook, nothing about the feature looks like an outbound integration, so the webhook SSRF rules (AUTH-17, `validateWebhookURL`) were never applied to it.
+
+**The Fix:** Treat every SSO request like a webhook call (PLAN.md §7.2, "SSO outbound requests"):
+- Validate `issuer_url` on create and on update (`validateIssuerURL`, `internal/api/sso.go`): absolute `https` URL with a host, no user information, no fragment, and a host that is not internal (`isInternalHost`, shared with `validateWebhookURL`). 422 on `body.issuer_url`.
+- Build one `notify.BuildSafeClient` client at server construction from `SSO_PRIVATE_HOSTS` / `_CIDRS` / `_PORTS` (`srv.ssoClient`) and pass it in the context of discovery, the exchange and the ID token check (`srv.ssoContext`, `internal/api/oauth_oidc.go`). Operator-listed hosts may be private and may use plain `http`; org owners cannot widen the list.
+- Cap every response body: `go-oidc` reads the discovery document and the key set with `io.ReadAll`, with no limit (only `oauth2` caps the token response, at 1 MiB). `srv.ssoClient`'s transport is wrapped with `notify.LimitResponseBody` at 1 MiB, and a read past the limit fails with `ErrResponseTooLarge` instead of returning a truncated document.
+- The client does not follow redirects, so an issuer whose discovery URL redirects fails discovery; the connection must name the URL the provider serves its discovery document from.
+- `go-oidc` v3.18 keeps the client from the `NewProvider` context, not the context itself, and fetches keys with it under a context that is never cancelled, so the cached provider's later key fetches are guarded and not tied to the request that ran discovery. Confirm this in the library source after a `go-oidc` upgrade.
+- A nil `*http.Client` in the context is unsafe in both libraries: `go-oidc` treats it as none and uses `http.DefaultClient`, and `oauth2`'s `ContextClient` returns the typed nil, whose `Do` panics. So `getOIDCProvider` refuses to run without `srv.ssoClient`, and the exchange is reached only after it.
+
+**The Lesson:** Any URL a tenant can set and the server fetches is an SSRF entry point, whatever the feature calls it: issuer URLs, metadata URLs, avatar URLs, import sources. Grep for libraries that fetch on your behalf (`oidc.NewProvider`, `oauth2.Config.Exchange`, `http.Get`) and check which client each one uses. Guard every request the first URL leads to, not only the first one, and validate the stored URL on both create and update (API-9, PATCH re-validates what POST validates).
+
+---
+
 ### Review Checklist
 
 Use this checklist when implementing or reviewing authentication and security code:
@@ -1599,6 +1617,7 @@ Use this checklist when implementing or reviewing authentication and security co
 - [ ] **In-memory security state:** TTL-based eviction, keys normalized (`strings.ToLower` for emails), lockout state persisted to DB
 - [ ] **Webhook signatures:** HMAC includes timestamp; consumer rejects `abs(now - timestamp) > 300s`
 - [ ] **Webhook client:** Redirect following disabled (`CheckRedirect` returns `http.ErrUseLastResponse`)
+- [ ] **Tenant-configured URLs the server fetches (SSO issuer and the like):** validated on create and update; every request they lead to, including URLs a fetched document names, carries the SSRF-safe client (`srv.ssoContext` for SSO), never `http.DefaultClient` (AUTH-37)
 - [ ] **OAuth redirect URIs:** Built from `EXTERNAL_URL` env var, never from `r.Host` or request headers
 - [ ] **Identity matching:** Uses provider's immutable ID (`sub`, numeric `id`), never email
 - [ ] **Transaction helpers:** `bypassTx` / `workerTx` never called from HTTP handler call stacks
@@ -1615,6 +1634,7 @@ Use this checklist when implementing or reviewing authentication and security co
 - Security enforcement test patterns: see testing-pitfalls.md Section 11
 - Testing the DBSC endpoints' responses as Chrome reads them (AUTH-27 to AUTH-35): see testing-pitfalls.md Section 11, "Browser-protocol responses tested as the browser reads them (DBSC)"; concurrent consumption of one DBSC challenge (AUTH-28): see testing-pitfalls.md Section 1, "Token/code consumption"
 - Webhook SSRF in delivery path: see NOTIFY-8 (Webhook Tarpitting)
+- Testing the SSO SSRF guard (AUTH-37) with private targets and a listener that must receive no request: see testing-pitfalls.md Section 11, "Webhook SSRF protection", and `internal/api/sso_issuer_test.go`
 - HTTP server timeouts (Slowloris): see API-4
 - Request validator and decoder matching member names differently (a case-variant `Password` decoded as an empty password): see API-15
 # Section 4: API Design & HTTP
@@ -3147,6 +3167,7 @@ These findings were predictive. Many proved accurate when implementation began; 
 | 2026-12-10 | Vendor CSAF presets design review (`dev/plans/2026-12-10-vendor-csaf-feed-presets-design.md`) | Feeds (FEED-26, FEED-27) | Empirical — a shared CSAF tracking ID as source ID would have moved rows between CVEs; every captured vendor document names note kinds in `category`, which the parser did not read |
 | 2026-12-12 | Cisco CSAF preset | Feeds (FEED-27 updated) | Empirical — captured Cisco documents put no description note on any vulnerability, and the description fallback to the document summary had to enter the content hash |
 | 2026-12-14 | DBSC prototype (`dev/plans/2026-12-13-dbsc-prototype-results.md`) and implementation review (`dev/plans/2026-12-13-dbsc-implementation-plan.md`) | Auth (AUTH-27–36) | Empirical — AUTH-27 to AUTH-32 from Chrome 158 behaviour observed against the prototype; AUTH-33 to AUTH-35 from the code review of the registration and refresh endpoints; AUTH-36 from the code review of the password reset and MFA enrollment handlers |
+| 2026-12-14 | DBSC browser verification run (Task 14 of `dev/plans/2026-12-13-dbsc-implementation-plan.md`), `dev/deferred-features.md` §17 | Auth (AUTH-37) | Empirical — the run's local identity provider at `http://127.0.0.1` was accepted as an SSO issuer with no setting; discovery, key fetch and code exchange all used `http.DefaultClient` |
 
 ## A.3 Meta-Observations on the Review Process
 
@@ -3188,12 +3209,12 @@ All pitfalls by domain, with entry count and key themes. For detailed status per
 |---------|---------|------------|
 | §1 Feed Adapters | FEED-1 – FEED-27 | Streaming JSON (Token/More), ZIP temp-file bridging, timestamp parsing, null bytes, alias PK resolution, NVD rate limits/cursors, one-page-per-Fetch, response body drain, range dedupe and withdrawal semantics, upstream JSON kept on v1 `encoding/json`, non-finite scores dropped, one source ID per CVE, CSAF note `category` |
 | §2 Database & Query | DB-1 – DB-27 | EPSS two-statement pattern + advisory locks, FTS isolation, RLS dual-layer (org_id + SET LOCAL), transaction helper selection, IS DISTINCT FROM guards, CREATE INDEX CONCURRENTLY, soft-delete partial indexes, ANY() arrays, nullable zero-value, bounded btree keys over feed text |
-| §3 Auth & Security | AUTH-1 – AUTH-36 | JWT WithValidMethods, argon2 semaphore (non-blocking), refresh JTI + theft detection, OAuth state/nonce, API keys (opaque + sha256), webhook HMAC + redirect SSRF, identity by provider_user_id, atomic token consumption, security code dedup, enumeration-safe error paths, in-memory state eviction/normalization, DBSC status codes and single-use challenges, registration bound by challenge and refresh cookie, no session end from unauthenticated refusals, 503 for server faults, earlier session ended on hand-over to another identity |
+| §3 Auth & Security | AUTH-1 – AUTH-37 | JWT WithValidMethods, argon2 semaphore (non-blocking), refresh JTI + theft detection, OAuth state/nonce, API keys (opaque + sha256), webhook HMAC + redirect SSRF, identity by provider_user_id, atomic token consumption, security code dedup, enumeration-safe error paths, in-memory state eviction/normalization, DBSC status codes and single-use challenges, registration bound by challenge and refresh cookie, no session end from unauthenticated refusals, 503 for server faults, earlier session ended on hand-over to another identity, org-configured identity provider URLs fetched only through the SSRF-safe client |
 | §4 API & HTTP | API-1 – API-17 | WithoutCancel for background goroutines, PATCH pointer types, RequestSize + Slowloris timeouts, keyset pagination composite cursor, pgx SimpleProtocol, unique constraint → 409, PATCH/POST validation parity, API contract consistency, admin dynamic resource discovery, commit-order polling cursor, fresh context for in-process dispatch, one decoder for a value validated and used in different places, validator and decoder agreeing on member names (security: API-15), `UnmarshalJSONFrom` for v2 strictness, `omitzero` + `nullable:"false"` |
 | §5 Notification & Alert | NOTIFY-1 – NOTIFY-25 | Activation scan (silent + async + paginated + zombie sweep), EPSS separate evaluator, dry-run isolation, rejected CVE filter, webhook delivery (3-phase + timeout + MaxConnsPerHost + body drain), fan-out (WaitGroup + per-channel continue), debounce, soft-delete channels, retry jitter, evaluator cursor re-scan window, digest re-scan window with sent-version list, digest total count beyond the row limit, digest claim held for the whole run, alert debounce index over open batches only |
 | §6 Architecture & Ops | ARCH-1 – ARCH-48 | RLS deployment config, timezone/automemlimit/SimpleProtocol imports, migration locks, DST-safe scheduling, connection pool sizing, statement timeout, rate limiter eviction, feature flag enforcement points, infrastructure-consumer connection, silent error suppression, config constant invariants, goroutine lifecycle (WithoutCancel + join + semaphore + timeout), stable bytes for hash inputs (v1 marshal, RFC 8785, v2 map order) |
 
-**Total: 180 pitfall IDs across 6 domains (FEED 27, DB 27, AUTH 36, API 17, NOTIFY 25, ARCH 48); DB-23 and ARCH-27 point to other entries.**
+**Total: 181 pitfall IDs across 6 domains (FEED 27, DB 27, AUTH 37, API 17, NOTIFY 25, ARCH 48); DB-23 and ARCH-27 point to other entries.**
 
 ---
 

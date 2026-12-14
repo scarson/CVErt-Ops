@@ -892,6 +892,17 @@ func runWorkerUntilAttempted(t *testing.T, ctx context.Context, db *testutil.Tes
 	}
 }
 
+// newDeliveryTestClient returns the webhook client for a delivery worker in a test.
+// Its transport is its own clone of the default transport, so another test's
+// httptest.Server.Close, which closes the default transport's idle connections,
+// cannot break a send whose response has no body.
+func newDeliveryTestClient(t *testing.T) *http.Client {
+	t.Helper()
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+	t.Cleanup(transport.CloseIdleConnections)
+	return &http.Client{Timeout: 5 * time.Second, Transport: transport}
+}
+
 // TestRotateAndReplay_RecoversChannel follows the recovery of a webhook channel that
 // cannot sign: one the migration left with no secret, and one whose secret was
 // encrypted under a key that is lost. Its delivery fails permanently with the
@@ -957,7 +968,7 @@ func TestRotateAndReplay_RecoversChannel(t *testing.T) {
 			}
 			deliveryID := getDeliveryIDByChannel(t, ctx, db, orgID, chanRow.ID)
 
-			worker := notify.NewWorker(db.Store, &http.Client{Timeout: 5 * time.Second}, notify.WorkerConfig{
+			worker := notify.NewWorker(db.Store, newDeliveryTestClient(t), notify.WorkerConfig{
 				ClaimBatchSize: 10, MaxAttempts: 3, BackoffBaseSeconds: 1, MaxConcurrentPerOrg: 4,
 			}, notify.SmtpConfig{}, "", srv.signingSecretKeys)
 

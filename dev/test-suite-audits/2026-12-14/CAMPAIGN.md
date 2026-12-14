@@ -77,11 +77,22 @@ Docker Desktop is shared by every session on this host and fails under load (the
 
 `test-targeted` (path and usage in `README.md`, section "Tools"). Use it for every Go and Vitest run in this campaign. It runs exactly the named tests with `go test -json` or Vitest's JSON reporter, saves the log, reports `STATUS: PASS | FAIL | ENV_FAIL | NOT_FOUND | BUILD_FAIL | LOCK_TIMEOUT | TIMEOUT`, and has `cases`, `diff-cases` and `timings` subcommands over saved logs. A DB-backed Go run takes one of two host-wide slots before it starts, which is how the campaign keeps to two Postgres-container runs at once. `--db auto` (the default) finds `NewTestDB`, `NewTestSMTP`, `testcontainers` and `docker compose` in the package's test files. Pass `--db yes` if you know a test starts a container and the tool reports `db: no`.
 
-Codex turns share a budget as well: Sam capped the campaign at eight agents at once, counting Claude sessions and Codex turns in flight. Before you start a Codex turn, run `codex-collab list` and count the `cvert-testaudit-*` sessions that are running a turn:
+Codex turns share a budget as well: Sam capped the campaign at eight agents at once, counting Claude sessions and Codex turns in flight. The campaign has six Claude sessions, so at most two Codex turns run at once. A slot is reserved atomically, because `codex-collab list` followed by a start lets two sessions take the same free slot:
 
-- Fewer than two running: start yours, and work on something else meanwhile if you have it.
-- Two or three running: you may start yours, but then end your turn and do nothing else until it returns. A session that only waits for its own Codex turn is not an agent in flight, so the total stays inside the cap.
-- Four running: wait.
+```
+mkdir C:/Users/Sam/.local/state/cvert-test-audit/2026-12-14/codex-slots/slot-1     # exit 0: you hold slot 1
+mkdir C:/Users/Sam/.local/state/cvert-test-audit/2026-12-14/codex-slots/slot-2     # only if the first failed; exit 0: you hold slot 2
+echo cvert-testaudit-<area> > C:/Users/Sam/.local/state/cvert-test-audit/2026-12-14/codex-slots/slot-<n>/holder
+```
+
+`mkdir` without `-p` fails if the directory exists, which is what makes the reservation atomic.
+
+- If both `mkdir` calls fail, both slots are taken: do work that needs no Codex turn and try again later. Do not start the turn.
+- Release the slot as soon as your turn's `STATUS:` line arrives, whatever the status: `rm -r` on your slot directory. A relaunch after a dead round reserves again.
+- A stale slot: its `holder` names a session that `codex-collab list` shows as not running, and the `holder` file is more than two minutes old. Remove it and tell the orchestrator.
+- To use fewer turns, one plan may cover a session's next two or three small fix units, and one review turn may cover a plan and the questions you have saved up.
+
+(An earlier version of this rule allowed four turns when the owning session waited idle. The orchestrator's Astra collaborator disagreed with that reading of Sam's cap, so it was withdrawn; see `DECISIONS.md`, "Codex turns at once".)
 
 ## 6. Shared files outside the repository
 

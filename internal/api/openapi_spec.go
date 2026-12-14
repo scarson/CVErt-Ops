@@ -625,6 +625,7 @@ type specGetWatchlistOutput struct {
 type specListWatchlistsInput struct {
 	OrgID  string `path:"org_id" format:"uuid" doc:"Organization ID"`
 	Cursor string `query:"cursor" doc:"Pagination cursor: the next_cursor of the previous page. A value the server cannot decode answers 400 with problem type urn:cvert:error:invalid_cursor; list again from the first page."`
+	Limit  int    `query:"limit" minimum:"1" maximum:"20" default:"20" doc:"Watchlists per page, from 1 to 20. A value outside that range, one that is not an integer, or a repeated limit answers 422 at query.limit. next_cursor is present only when another entry follows the page."`
 }
 type specListWatchlistsOutput struct {
 	Body struct {
@@ -662,6 +663,7 @@ type specListWatchlistItemsInput struct {
 	WatchlistID string `path:"id" format:"uuid" doc:"Watchlist ID"`
 	ItemType    string `query:"item_type" enum:"package,cpe,cve" doc:"List only items of this type. Give it at most once: an empty, repeated or unknown value is refused with 400."`
 	Cursor      string `query:"cursor" doc:"Pagination cursor: the next_cursor of the previous page. A value the server cannot decode answers 400 with problem type urn:cvert:error:invalid_cursor; list again from the first page."`
+	Limit       int    `query:"limit" minimum:"1" maximum:"50" default:"50" doc:"Items per page, from 1 to 50. A value outside that range, one that is not an integer, or a repeated limit answers 422 at query.limit. next_cursor is present only when another entry follows the page."`
 }
 type specListWatchlistItemsOutput struct {
 	Body struct {
@@ -752,7 +754,7 @@ func registerWatchlistsSpecOps(api huma.API) {
 		Method:      http.MethodGet,
 		Path:        "/orgs/{org_id}/watchlists/{id}/items",
 		Summary:     "List watchlist items",
-		Description: "Lists the watchlist's items, 50 to a page, ordered by item ID ascending. Pass next_cursor as cursor for the next page. " +
+		Description: "Lists the watchlist's items, limit to a page (default and at most 50), ordered by item ID ascending. Pass next_cursor as cursor for the next page. " +
 			"A watchlist that does not exist in the org, or has been deleted, answers 404.",
 		Tags: []string{"Watchlists"},
 	}, noopHandler[specListWatchlistItemsInput, specListWatchlistItemsOutput]())
@@ -816,6 +818,7 @@ type specListAlertRulesInput struct {
 	OrgID  string `path:"org_id" format:"uuid" doc:"Organization ID"`
 	Status string `query:"status" enum:"draft,activating,active,error,disabled" doc:"Only rules with this status. Any other value, an empty one or a repeated parameter answers 400."`
 	Cursor string `query:"cursor" doc:"Pagination cursor: the next_cursor of the previous page. A value the server cannot decode answers 400 with problem type urn:cvert:error:invalid_cursor; list again from the first page."`
+	Limit  int    `query:"limit" minimum:"1" maximum:"20" default:"20" doc:"Rules per page, from 1 to 20. A value outside that range, one that is not an integer, or a repeated limit answers 422 at query.limit. next_cursor is present only when another entry follows the page."`
 }
 type specListAlertRulesOutput struct {
 	Body struct {
@@ -941,7 +944,7 @@ func registerAlertRulesSpecOps(api huma.API) {
 		Method:      http.MethodGet,
 		Path:        "/orgs/{org_id}/alert-rules",
 		Summary:     "List alert rules",
-		Description: "Newest first by creation, 20 rules per page (a fixed size); pass next_cursor as cursor for the next page. " +
+		Description: "Newest first by creation, limit rules per page (default and at most 20); pass next_cursor as cursor for the next page. " +
 			"A query string that does not parse (a semicolon separator, a bad percent escape) answers 400.",
 		Tags: []string{"Alert Rules"},
 	}, noopHandler[specListAlertRulesInput, specListAlertRulesOutput]())

@@ -12,6 +12,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"reflect"
 	"strconv"
 	"strings"
@@ -339,6 +340,26 @@ func parseLimitParam(w http.ResponseWriter, r *http.Request, defaultLimit, maxLi
 		return 0, false
 	}
 	return limit, true
+}
+
+// parsePageLimit reads the optional limit query parameter of a list whose page size is
+// at most maxLimit, which is also the size when limit is absent or empty. A value that is
+// not an integer from 1 to maxLimit, or a repeated limit, writes a 422 at query.limit and
+// returns false.
+func parsePageLimit(w http.ResponseWriter, query url.Values, maxLimit int) (int, bool) {
+	values := query["limit"]
+	if len(values) == 0 || (len(values) == 1 && values[0] == "") {
+		return maxLimit, true
+	}
+	n, err := strconv.Atoi(values[0])
+	if len(values) != 1 || err != nil || n < 1 || n > maxLimit {
+		writeProblemWithErrors(w, http.StatusUnprocessableEntity, "validation failed", &huma.ErrorDetail{
+			Message:  fmt.Sprintf("limit must be given once, as an integer from 1 to %d", maxLimit),
+			Location: "query.limit",
+		})
+		return 0, false
+	}
+	return n, true
 }
 
 // writeLocation sets the Location header for 201 Created responses.

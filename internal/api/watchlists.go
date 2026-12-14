@@ -23,6 +23,13 @@ import (
 	"github.com/scarson/cvert-ops/internal/tier"
 )
 
+// Page sizes of the watchlist and watchlist item lists: the default and the largest
+// limit a request may ask for.
+const (
+	maxWatchlistPage     = 20
+	maxWatchlistItemPage = 50
+)
+
 // maxReplaceWatchlistItems is the most items one replace request may name. A CVE item is
 // about 50 bytes of JSON, so a list at this cap is about 500 KB and fits the 1 MiB request
 // limit. A list of long package or CPE items reaches the request limit first.
@@ -400,11 +407,15 @@ func (srv *Server) listWatchlistsHandler(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
-	const limit = 20
+	query := r.URL.Query()
+	limit, ok := parsePageLimit(w, query, maxWatchlistPage)
+	if !ok {
+		return
+	}
 	var afterTime *time.Time
 	var afterID *uuid.UUID
 
-	if c := r.URL.Query().Get("cursor"); c != "" {
+	if c := query.Get("cursor"); c != "" {
 		var cur watchlistCursor
 		if err := decodePageCursor(c, &cur); err != nil {
 			writeProblemTyped(w, http.StatusBadRequest, problemTypeInvalidCursor, "invalid cursor")
@@ -849,13 +860,17 @@ func (srv *Server) listWatchlistItemsHandler(w http.ResponseWriter, r *http.Requ
 		return
 	}
 
-	const limit = 50
+	query := r.URL.Query()
+	limit, ok := parsePageLimit(w, query, maxWatchlistItemPage)
+	if !ok {
+		return
+	}
 	var itemTypeFilter *store.WatchlistItemType
 	var afterID *uuid.UUID
 
 	// Absent means no filter. Present, it must be one value naming an item type: an empty
 	// value would list everything, and a repeat would leave the filter to the first value.
-	if values, present := r.URL.Query()["item_type"]; present {
+	if values, present := query["item_type"]; present {
 		var t store.WatchlistItemType
 		if len(values) == 1 {
 			t = store.WatchlistItemType(values[0])
@@ -868,7 +883,7 @@ func (srv *Server) listWatchlistItemsHandler(w http.ResponseWriter, r *http.Requ
 			return
 		}
 	}
-	if a := r.URL.Query().Get("cursor"); a != "" {
+	if a := query.Get("cursor"); a != "" {
 		var cur watchlistItemCursor
 		if err := decodePageCursor(a, &cur); err != nil {
 			writeProblemTyped(w, http.StatusBadRequest, problemTypeInvalidCursor, "invalid cursor")

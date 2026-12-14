@@ -387,6 +387,10 @@ func (srv *Server) getAlertRuleHandler(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, alertRuleToEntry(*row))
 }
 
+// maxAlertRulePage is the alert rule list's page size: the default and the largest
+// limit a request may ask for.
+const maxAlertRulePage = 20
+
 // isAlertRuleStatus reports whether s is a status an alert rule can have
 // (migrations/000015_create_alert_rules.up.sql, the status CHECK constraint).
 func isAlertRuleStatus(s string) bool {
@@ -410,7 +414,10 @@ func (srv *Server) listAlertRulesHandler(w http.ResponseWriter, r *http.Request)
 	// is dropped here.
 	query := r.URL.Query()
 
-	const limit = 20
+	limit, ok := parsePageLimit(w, query, maxAlertRulePage)
+	if !ok {
+		return
+	}
 	var statusFilter *string
 	var afterTime *time.Time
 	var afterID *uuid.UUID

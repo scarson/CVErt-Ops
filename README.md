@@ -10,7 +10,7 @@ CVErt Ops is built to be used by AI agents and scripts as easily as by people. E
 
 - **API first.** The web UI is a client of the same HTTP API. The API publishes a code-first OpenAPI 3.1 document, returns errors as RFC 9457 Problem Details, and uses cursor pagination, so a client can be generated from the spec and can tell failures apart by status code without parsing messages.
 - **API keys for machines.** Org-scoped API keys with role caps let an agent act with no interactive login. A viewer-role key is read-only for the operations an agent uses (search, version checks, alert events, watchlist reads); it can still revoke its creator's API keys and create a new org. A watch-scoped key is limited to those reads and watchlist upkeep. The agent guide, `docs/agents.md` (also served at `/api/v1/agents.md`), says what each key can call, how to read check verdicts, how to poll alert events and how to recover from each error.
-- **CLI.** A `cvert` command-line client for scripts: JSON output by default, purl or Trivy JSON input for version checks, and exit codes that distinguish no results, authentication failure, rate limiting, and server errors. Designed, not yet built.
+- **CLI.** A `cvert` command-line client for scripts: JSON output by default, purl or Trivy JSON input for version checks, and exit codes that distinguish no results, authentication failure, rate limiting, and server errors. `whoami`, the `cves` commands and `check` with purl or JSON input are built (`docs/client.md`); Trivy input, alert events, rules and watchlists are still to come.
 - **MCP.** An MCP server with narrow tool input schemas and compact results, served over streamable HTTP by `cvert-ops serve` at `/api/v1/mcp` with the caller's API key, and over stdio by `cvert mcp`. Designed, not yet built.
 
 The CLI and MCP design is in `dev/plans/2026-11-13-api-client-cli-and-mcp-server-design.md` (binary layout, commands, exit codes, MCP tool set). Its decisions and the order of delivery are in `dev/plans/2026-12-14-agent-access-decisions-and-delivery-plan.md`.
@@ -157,6 +157,7 @@ CVErt Ops is a single Go binary (`cvert-ops`) with cobra subcommands covering ev
 | `cvert-ops quota` | Manage per-org AI quota (`set`/`get`/`list`/`delete`) |
 | `cvert-ops rotate-encryption-key` | Rotate the at-rest encryption key with re-encrypt pass |
 | `healthcheck` | Minimal container liveness/readiness probe |
+| `cvert` | Command-line client of the REST API, a separate binary with no server code (`docs/client.md`) |
 
 The background worker handles feed ingestion, alert evaluation, notification delivery, retention cleanup, and report generation — all via an internal job queue in PostgreSQL. No Redis, no RabbitMQ, no external dependencies beyond Postgres.
 

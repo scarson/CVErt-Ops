@@ -417,6 +417,7 @@ When suppression is necessary, prefer **inline `//nolint:linter // reason`** ove
 
 ```
 cmd/cvert-ops/       # cobra CLI entry points
+cmd/cvert/           # cvert, the REST API's command-line client (docs/client.md); links no server package
 internal/ai/         # LLM client (Gemini) + quota
 internal/alert/      # alert DSL compiler + evaluator
 internal/api/        # huma HTTP handlers + middleware

@@ -106,7 +106,7 @@ notes and commit messages.
 | Phase | Status | Ship SHA(s) | Notes |
 |---|---|---|---|
 | 1 — Conversion | ✅ Shipped | `d354b7ff` | 2026-12-14 |
-| 2 — Verification and PR | 🚧 In progress | — | branch `claude/feed-golden-shared-servers` |
+| 2 — Verification and PR | 🚧 In progress | — | PR #448 (https://github.com/scarson/CVErt-Ops/pull/448), branch `claude/feed-golden-shared-servers` |
 
 ### Deviations
 - The conversion is mechanical and the orchestrator specified it, so the plan was written after it, and the Astra review covers the plan and the diff in one round.

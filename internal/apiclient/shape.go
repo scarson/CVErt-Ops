@@ -66,8 +66,12 @@ func (s *shapeCheck) walk(raw []byte) error {
 	s.dec.UseNumber()
 	s.item = -1
 	s.itemFaults = map[int]error{}
-	if _, err := s.value("", ""); err != nil {
+	isNull, err := s.value("", "")
+	if err != nil {
 		return err
+	}
+	if _, ruled := s.rules[""]; ruled && isNull {
+		return errors.New("the body is null, not an object")
 	}
 	if _, err := s.dec.Token(); !errors.Is(err, io.EOF) {
 		return errors.New("the body has data after its JSON value")
@@ -75,22 +79,41 @@ func (s *shapeCheck) walk(raw []byte) error {
 	return nil
 }
 
-// value reads one value and reports whether it was null.
+// value reads one value and reports whether it was null. A value at a
+// pattern with a rule must be an object or null; whether null is allowed is
+// for the caller to judge (the parent object's rule, or array or root).
 func (s *shapeCheck) value(pattern, path string) (bool, error) {
 	tok, err := s.dec.Token()
 	if err != nil {
 		return false, err
 	}
+	_, ruled := s.rules[pattern]
 	switch tok {
 	case nil:
 		return true, nil
 	case json.Delim('{'):
 		return false, s.object(pattern, path)
 	case json.Delim('['):
-		return false, s.array(pattern, path)
-	default:
-		return false, nil
+		if err := s.array(pattern, path); err != nil {
+			return false, err
+		}
 	}
+	if ruled {
+		return false, s.fault(false, fmt.Errorf("%s is not an object", pathText(path)))
+	}
+	return false, nil
+}
+
+// fault records err as the current item's fault, or returns it to fail the
+// whole body when no item is being read or the fault is the item's index.
+func (s *shapeCheck) fault(isItemKey bool, err error) error {
+	if s.item < 0 || isItemKey {
+		return err
+	}
+	if _, seen := s.itemFaults[s.item]; !seen {
+		s.itemFaults[s.item] = err
+	}
+	return nil
 }
 
 func (s *shapeCheck) object(pattern, path string) error {
@@ -139,11 +162,8 @@ func (s *shapeCheck) object(pattern, path string) error {
 		default:
 			continue
 		}
-		if s.item < 0 || (pattern == s.itemArray+"[]" && name == s.itemKey) {
-			return fault
-		}
-		if _, seen := s.itemFaults[s.item]; !seen {
-			s.itemFaults[s.item] = fault
+		if err := s.fault(pattern == s.itemArray+"[]" && name == s.itemKey, fault); err != nil {
+			return err
 		}
 	}
 	return nil
@@ -159,8 +179,18 @@ func (s *shapeCheck) array(pattern, path string) error {
 		if isItems {
 			s.item = n
 		}
-		if _, err := s.value(pattern+"[]", path+"["+strconv.Itoa(n)+"]"); err != nil {
+		elem, elemPath := pattern+"[]", path+"["+strconv.Itoa(n)+"]"
+		isNull, err := s.value(elem, elemPath)
+		if err != nil {
 			return err
+		}
+		// An entry of an array of objects is never null: a null would decode
+		// to a zero value that reads as an answer.
+		if _, ruled := s.rules[elem]; ruled && isNull {
+			// A null item array entry has no index, so it fails the body.
+			if err := s.fault(isItems, fmt.Errorf("%s is null, not an object", elemPath)); err != nil {
+				return err
+			}
 		}
 		if isItems {
 			s.item = -1

@@ -1046,3 +1046,45 @@ func TestCheckNestedUnknownEnumsReported(t *testing.T) {
 		t.Fatalf("Unsupported = %v, want %v", run.Unsupported, want)
 	}
 }
+
+func TestCheckNullObjectsAreNotAnswers(t *testing.T) {
+	cases := map[string]func(req gen.CheckRequest) string{
+		"null result": func(req gen.CheckRequest) string { return withResults(req, `[null]`) },
+		"result that is a number": func(req gen.CheckRequest) string { return withResults(req, `[7]`) },
+		"null feed entry": func(req gen.CheckRequest) string {
+			return strings.Replace(okBody(req, batchOpts{}), `"feeds":[`, `"feeds":[null,`, 1)
+		},
+		"null advisory": func(req gen.CheckRequest) string {
+			return okBody(req, batchOpts{results: func(rs []map[string]any) {
+				rs[0]["status"], rs[0]["priority"], rs[0]["advisories"] = "affected", "other", []any{nil}
+				rs[0]["counts"].(map[string]any)["affected"] = 1
+			}})
+		},
+		"null matched range": func(req gen.CheckRequest) string {
+			return okBody(req, batchOpts{results: func(rs []map[string]any) {
+				rs[0]["status"], rs[0]["priority"] = "affected", "other"
+				rs[0]["counts"].(map[string]any)["affected"] = 1
+				rs[0]["advisories"] = []any{map[string]any{"advisory_id": "CVE-1", "cve_ids": []any{}, "verdict": "affected",
+					"reason": nil, "fixed_version": nil, "fix_major": nil, "fix_ecosystem": nil, "matched_ranges": []any{nil},
+					"matched_ranges_total": 1, "severity": nil, "cvss_v3_score": nil, "epss_score": nil, "in_cisa_kev": nil, "priority": "other"}}
+			}})
+		},
+		"null body": func(gen.CheckRequest) string { return `null` },
+	}
+	for name, body := range cases {
+		run, err := runCheck(t, rawCheckServer(body), apiclient.MCPPolicy(), gen.CheckRequest{Items: purlItems(1)})
+		if run == nil || len(run.Results) != 0 || len(run.Unanswered) != 1 {
+			t.Errorf("%s: run = %+v (err %v), want the item unanswered", name, run, err)
+			continue
+		}
+		var de *apiclient.DecodeError
+		if !errors.As(run.Unanswered[0].Cause, &de) {
+			t.Errorf("%s: cause = %v, want a DecodeError", name, run.Unanswered[0].Cause)
+		}
+	}
+	// A nullable object member may be null.
+	run, err := runCheck(t, allAnswered(), apiclient.MCPPolicy(), gen.CheckRequest{Items: purlItems(1)})
+	if err != nil || len(run.Results) != 1 || run.Results[0].Component != nil || run.Results[0].Error != nil {
+		t.Fatalf("null component and error: err %v, run %+v; want the item answered", err, run)
+	}
+}

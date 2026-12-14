@@ -566,3 +566,20 @@ func sortedUnsupported(u []apiclient.UnsupportedValue) []apiclient.UnsupportedVa
 	slices.SortFunc(out, func(a, b apiclient.UnsupportedValue) int { return strings.Compare(a.Path, b.Path) })
 	return out
 }
+
+func TestWhoamiNullObjectsRefused(t *testing.T) {
+	cases := map[string]string{
+		"null body":     `null`,
+		"array body":    `[]`,
+		"null org":      strings.Replace(whoamiBody, `"org": {`, `"org": null, "x": {`, 1),
+		"string server": strings.Replace(whoamiBody, `"server": {"version": "1.4.2"}`, `"server": "1.4.2"`, 1),
+	}
+	for name, body := range cases {
+		c, _ := recordingClient(t, 200, body)
+		_, err := c.Whoami(exec(t))
+		var de *apiclient.DecodeError
+		if !errors.As(err, &de) {
+			t.Errorf("%s: err = %v, want a DecodeError", name, err)
+		}
+	}
+}

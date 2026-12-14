@@ -105,7 +105,7 @@ notes and commit messages.
      in the Deviations / Discoveries subsections below it — never above the table. -->
 
 **Plan review:** ⬜ NOT RUN
-**Overall:** Not started. Branch `claude/test-audit-smtp-sink` cut from `origin/dev` at `e10ac0eb`; waits for PR #377 to merge (see Campaign context).
+**Overall:** Not started. Branch `claude/test-audit-smtp-sink` cut from `origin/dev` at `e10ac0eb`; waits for PR #377 to merge (see Campaign context). Review round 1 (Astra, `codex-collab` session `cvert-testaudit-infra` turn 11, 2026-12-14): 2 blocking and 8 smaller findings, all applied in this revision; round 2 pending.
 
 All phases ship in one PR. A phase's banner records its commit on the feature branch when the phase is committed (🚧 with the SHA); it becomes ✅ SHIPPED, with the merge SHA, when the PR merges. The contract's "reachable on the default branch" check applies from that point.
 
@@ -157,7 +157,7 @@ Do NOT, anywhere in this unit:
 
 - call `t.Fatal`, `t.Cleanup` or anything else on a `testing.T` inside the SMTP `sync.Once`;
 - terminate the shared container from a test's cleanup (only `Run` does);
-- remove or change `NewTestSMTP` (its callers are other sessions');
+- change `NewTestSMTP`'s signature or behaviour (its callers are other sessions'): it keeps one container per call, owner-labelled through `ownedContainer(t)`, and registers termination before it checks the start error (`smtp.go:27-39`). The only change allowed is Task 2.1's move of its connection parsing into `smtpInfo`;
 - add a dependency (`net/smtp` and `net/http` are the standard library; `modules/inbucket` is already required).
 
 ---
@@ -196,8 +196,9 @@ type Mailbox struct {
 	webURL  string
 }
 
-// NewMailbox returns a mailbox no other call has returned, in this or any
-// earlier run: its local part is "mbx" plus 16 random hex digits.
+// NewMailbox returns a new mailbox: its local part is "mbx" plus 16 random hex
+// digits (64 random bits), so two calls, in this or another run, share a
+// mailbox only with negligible probability.
 func (s *TestSMTP) NewMailbox(t *testing.T) Mailbox
 
 // InboxMessage is a message summary from Inbucket's list API.
@@ -219,17 +220,18 @@ func (m Mailbox) Message(t *testing.T, id string) InboxMessageDetail
 ```
 
 - The local part is lower-case hex, because Inbucket lower-cases mailbox names. `NewMailbox` builds it with `crypto/rand` (as `cloneDB` names databases) and calls `t.Helper()`; it never touches the container.
-- The readers use `http.NewRequestWithContext` with a 5 s per-request timeout, check the status code (200; Inbucket returns 200 and `[]` for an empty mailbox) and `t.Fatalf` with the mailbox name on any error. Their bodies are the error-returning functions `listMessages(ctx, webURL, name) ([]InboxMessage, error)`, `waitForMessages(ctx, webURL, name, n, deadline time.Duration) ([]InboxMessage, error)` and `fetchMessage(ctx, webURL, name, id) (InboxMessageDetail, error)`, so the deadline path is testable without a fake `testing.T`.
-- **Verify the JSON field names before writing the structs.** `internal/notify/email_test.go:115-119` decodes the detail's headers from `"headers"`; Inbucket's v1 API documents `header`. Write the `TestMailbox_MessageHasHeaders` test below first; if the detail decodes no headers under one name, the other is right. Record the result in Discoveries; if notify's field name is wrong, its header-injection check (`email_test.go:91-94`) iterates an empty map and proves nothing: report that to the orchestrator for the alert-notify session, do not fix it here.
-- `waitForMessages` polls every 100 ms until `len >= n` or the deadline, then returns an error naming the mailbox, the wanted and the seen count. 10 s, not notify's 3 s: the container is shared by every parallel test in the binary.
+- The readers check the status code (Inbucket's v1 API returns 200 and `[]` for an empty mailbox, 404 for a missing message: upstream `pkg/rest/apiv1_controller.go:18-90` and its tests at the pinned commit `2d409bb`) and `t.Fatalf` with the mailbox name on any error. Their bodies are the error-returning functions `listMessages(ctx, webURL, name) ([]InboxMessage, error)`, `waitForMessages(ctx, webURL, name, n) ([]InboxMessage, error)` and `fetchMessage(ctx, webURL, name, id) (InboxMessageDetail, error)`, which take the deadline from `ctx`, so the polling and deadline paths are testable against an `httptest` server without a fake `testing.T`. Each HTTP request runs under its own `context.WithTimeout(ctx, 5*time.Second)`.
+- **The headers field is `header`** (singular), per the pinned Inbucket model (`pkg/rest/model/apiv1_model.go:20-32` at `2d409bb`). `internal/notify/email_test.go:115-119` decodes `"headers"`, so its header-injection loop (`email_test.go:89-94`) iterates an empty map and checks nothing. That was reported to the orchestrator for the alert-notify session when this plan was revised; do not fix it here.
+- `waitForMessages` lists, returns when `len >= n`, else waits 100 ms (`select` on `ctx.Done()` and a `time.NewTimer`, not `time.Sleep`) and lists again. When `ctx` ends it returns `fmt.Errorf("mailbox %s: want %d messages, saw %d: %w", name, n, seen, ctx.Err())`. `WaitForMessages` gives it a 10 s overall deadline covering sleeps and requests (`context.WithTimeout`), not notify's 3 s: the container is shared by every parallel test in the binary.
 
 Tests (each `t.Parallel()`, each on `NewTestSMTP(t)` in this task, switched to `SharedSMTP(t)` in Task 2.1; mail sent with `net/smtp.SendMail` to `smtp.Host:smtp.Port`, no auth, a fixed `From`):
 
 - `TestNewMailbox_UniqueLowerCaseLocalParts`: 200 calls give 200 distinct names; each `Address` is `Name + "@cvert-ops.test"`, each `Name` matches `^mbx[0-9a-f]{16}$`. (No container needed; `NewMailbox` on a `&TestSMTP{}`.)
 - `TestMailbox_ReceivesOnlyItsOwnMail`: mailboxes A and B; send one message to A with subject S; `A.WaitForMessages(t, 1)` has one message with subject S; then `B.ListMessages(t)` is empty.
-- `TestMailbox_NamedByLocalPart`: send to `<A.Name>@other.test` (same local part, another domain); A receives it. This pins the naming the uniqueness argument rests on; if it fails, the mailbox naming is not by local part and the domain must also be unique per call: STOP and revise the design.
-- `TestMailbox_MessageHasHeaders`: send a message with an extra header `X-Cvert-Test: 1`; `A.Message(t, id)` has subject S and its `Headers` has `X-Cvert-Test` (case-insensitive key match).
-- `TestWaitForMessages_ReportsTimeout`: `waitForMessages` on an empty mailbox with a 300 ms deadline returns an error naming the mailbox and "0"; it took at least the deadline.
+- `TestMailbox_NamedByLocalPart`: send to `strings.ToUpper(A.Name) + "@other.test"` (the same local part upper-cased, at another domain); A receives it. This pins both properties the isolation rests on: the mailbox is named by the local part, lower-cased (upstream `pkg/config/config.go:60`, `pkg/policy/address.go:354-358` at `2d409bb`). Addresses that differ only in domain therefore share a mailbox, which is why the local part is the random part. If it fails, inspect the container's mailbox-naming configuration before changing the design; STOP and raise it.
+- `TestMailbox_MessageHasHeaders`: send two messages to A, subject S1 with header `X-Cvert-Test: one`, subject S2 with `X-Cvert-Test: two`. `A.WaitForMessages(t, 2)` returns two non-empty, distinct IDs; for each, `A.Message(t, id)` has that `ID`, its own subject, and `Headers` holds its own `X-Cvert-Test` value (key matched case-insensitively, value exactly `one` or `two`). A reader that always returns the newest message, or decodes the wrong field, fails.
+- `TestWaitForMessages_PollsUntilCountReached` (no container): an `httptest` server answers the list path with one message for the first two requests and two messages afterwards, counting requests. `waitForMessages(ctx 10 s, ..., n=2)` returns two messages after at least three requests.
+- `TestWaitForMessages_ReportsTimeout` (no container): an `httptest` server always answers `[]`. `waitForMessages` with a 300 ms context deadline returns an error that `errors.Is` `context.DeadlineExceeded` and contains `want 1 messages, saw 0`; it returned after at least 300 ms and within 2 s, and the server saw more than one request.
 
 Commit: `test(testutil): per-test SMTP mailboxes and Inbucket readers`, with its log entry.
 
@@ -248,22 +250,43 @@ Commit: `test(testutil): per-test SMTP mailboxes and Inbucket readers`, with its
 Design:
 
 ```go
-var (
-	smtpOnce   sync.Once
-	sharedSink *smtpSink // nil until started; Run terminates it
-	smtpErr    error
-)
-
-// smtpSink is the binary's Inbucket container and its connection details.
+// smtpSink is an Inbucket container and its connection details.
 type smtpSink struct {
 	ctr  *inbucket.InbucketContainer
 	info *TestSMTP
 }
 
+// smtpShare starts one sink on first use and returns it, or its start error, to
+// every caller. Tests build their own with a fake start; the binary's is sharedSMTP.
+type smtpShare struct {
+	start func(ctx context.Context) (*smtpSink, error)
+	once  sync.Once
+	sink  *smtpSink // nil until a start succeeded; Run terminates it
+	err   error
+}
+
+var sharedSMTP = &smtpShare{start: func(ctx context.Context) (*smtpSink, error) { return startSMTP(ctx) }}
+
+// errSMTPStartInterrupted is the result left behind if the start panics: the
+// Once is done either way, and no caller may then see a nil sink as success.
+var errSMTPStartInterrupted = errors.New("shared SMTP sink start did not finish")
+
+// get starts the sink on the first call and returns that start's result to all.
+func (s *smtpShare) get(ctx context.Context) (*smtpSink, error) {
+	s.once.Do(func() {
+		s.err = errSMTPStartInterrupted
+		s.sink, s.err = s.start(ctx)
+	})
+	return s.sink, s.err
+}
+
+// sharedSMTPInfo checks that TestMain called Run, then returns the binary's sink.
+func sharedSMTPInfo() (*TestSMTP, error)
+
 // SharedSMTP returns the test binary's Inbucket SMTP sink, starting it on first
 // use. Every caller gets the same server; give each test its own Mailbox. The
 // container is terminated by Run, so the package's TestMain must call Run.
-func SharedSMTP(t *testing.T) *TestSMTP
+func SharedSMTP(t *testing.T) *TestSMTP // t.Fatalf on sharedSMTPInfo's error
 
 // startSMTP starts an owner-labelled Inbucket container. A container that was
 // created but did not become ready, or whose connection details cannot be read,
@@ -275,24 +298,32 @@ func startSMTP(ctx context.Context, opts ...testcontainers.ContainerCustomizer) 
 func closeSharedContainers(c *cluster, s *smtpSink)
 ```
 
-- `SharedSMTP`: `checkRunner()` first (as `sharedCluster`), then `smtpOnce.Do(func() { sharedSink, smtpErr = startSMTP(context.Background()) })`, then `t.Fatalf` on `smtpErr`, else return `sharedSink.info`. No `t` inside the Once. A failed start is cached: every later caller fails with the same error, as the cluster does.
-- `startSMTP` gets the owner label from `OwnerOption()` (`owner.go:52`, the no-`t` form the cluster uses), not `ownedContainer(t)`. It reuses `NewTestSMTP`'s parsing of `SmtpConnection` and `WebInterface`; extract that into `smtpInfo(ctx, ctr) (*TestSMTP, error)` and have `NewTestSMTP` call it too, so the parsing exists once. A termination error during cleanup of a failed start goes to stderr, as in `startCluster` (`postgres.go`, the branch after `tcpostgres.Run` fails).
-- `Run` becomes: `runActive.Store(true); code := m.Run(); closeSharedContainers(shared, sharedSink); return code`. `closeSharedContainers` closes `c` if non-nil and terminates `s.ctr` if non-nil, each independently, reporting a termination error on stderr. This is what makes a binary that only ever used SMTP clean up.
+- `sharedSMTPInfo`: `checkRunner()` first (as `sharedCluster`), then `sharedSMTP.get(context.Background())`, returning `sink.info`. `SharedSMTP` wraps it with `t.Helper()` and `t.Fatalf`. No `t` inside the Once. A failed start is cached: every later caller fails with the same error, as the cluster does. A panicking start leaves `errSMTPStartInterrupted` (the corpus template's pattern, `internal/testutil/corpus.go`, `prepare`).
+- `startSMTP` gets the owner label from `OwnerOption()` (`owner.go:52`, the no-`t` form the cluster uses), not `ownedContainer(t)`, followed by any `opts`. Cleanup on every failure path: as soon as `inbucket.Run` returns a non-nil container (it can return one together with an error, `modules/inbucket@v0.42.0/inbucket.go:50-58`), a deferred function terminates it unless a `started` flag was set just before the successful return. The termination uses a fresh `context.WithTimeout(context.Background(), 30*time.Second)`, because `Terminate` passes its context to the container removal; a termination error goes to stderr, as in `startCluster`. This covers a failed readiness wait and a failed `SmtpConnection` or `WebInterface` read alike.
+- Move `NewTestSMTP`'s parsing of `SmtpConnection` and `WebInterface` into `smtpInfo(ctx, ctr) (*TestSMTP, error)`; `NewTestSMTP` calls it and keeps everything else (its signature, `ownedContainer(t)`, the `t.Cleanup` termination registered before the start error is checked).
+- `Run` becomes: `runActive.Store(true); code := m.Run(); closeSharedContainers(shared, sharedSMTP.sink); return code`. `closeSharedContainers` closes `c` if non-nil and terminates `s.ctr` if `s` is non-nil, each independently, reporting a termination error on stderr. This is what makes a binary that only ever used SMTP clean up. `Run` reads `sharedSMTP.sink` after `m.Run` returns, when no test runs; that read happens after every `get` (all tests have finished), so it does not race.
 - Update `Run`'s doc comment to say it terminates the shared Postgres container and the shared SMTP sink, if started, and the `CLAUDE.md`-referenced requirement that a package calling `NewTestDB` or `SharedSMTP` needs `TestMain` with `Run`.
 
 Tests:
 
 - Switch Task 1.1's four container tests to `SharedSMTP(t)`.
-- `TestSharedSMTP_OneServerPerBinary`: two calls return the same `*TestSMTP` (pointer equality), and the same `Host`, `Port`, `WebURL`.
-- `TestStartSMTP_RemovesContainerThatFailsToStart`: the shape of `TestStartCluster_RemovesContainerThatFailsToStart` (`postgres_test.go`): `startSMTP` with a `cvert-ops.test.case=<uuid>` label and a wait strategy that never succeeds, 5 s timeout; it returns an error, and no container with the label remains.
-- `TestCloseSharedContainers_TerminatesSMTPWithoutCluster`: start a private sink with `startSMTP(ctx, <marker label>)`; `closeSharedContainers(nil, sink)`; no container with the marker label remains (listed as in the test above). This is the "binary that never started Postgres" case.
-- `TestCheckRunner_RequiresRun` already covers the `Run` precondition `SharedSMTP` shares.
+- `TestSmtpShare_ConcurrentFirstUseStartsOnce` (no container): a fresh `&smtpShare{start: fake}` whose fake counts calls (`atomic.Int32`) and returns one `*smtpSink`; eight goroutines (`sync.WaitGroup.Go`) call `get`, each into its own slot; the start ran once and all eight got the same pointer and nil error.
+- `TestSmtpShare_CachesFailedStart` (no container): the fake returns a sentinel error; eight concurrent `get`s and a ninth all return an error that `errors.Is` the sentinel, the start ran once.
+- `TestSmtpShare_InterruptedStartLeavesError` (no container): the fake panics with a sentinel value; the first `get`, called in a function that recovers, panics with it; a second `get` returns `errSMTPStartInterrupted` and a nil sink.
+- `TestSharedSMTPInfo_RequiresRun` (not parallel, the shape of `TestCheckRunner_RequiresRun`): with `runActive` false, `sharedSMTPInfo` returns the `testutil.Run` error without starting anything (`sharedSMTP` is not touched: the check comes first). Restore `runActive` in a cleanup.
+- `TestSharedSMTP_OneServerPerBinary`: two `SharedSMTP` calls return the same `*TestSMTP`, and a mailbox from each receives mail sent through the other's `Host:Port`. (The pointer check alone could see an already initialized global; the share tests above prove start-once.)
+- `TestStartSMTP_RemovesContainerThatFailsToStart`: `startSMTP` with a `cvert-ops.test.case=<uuid>` label and a custom `wait.Strategy` whose `WaitUntilReady(ctx, target)` records the target container's ID and labels (through `target.Inspect`) and returns a sentinel error. The returned error `errors.Is` the sentinel; the recorded labels hold the marker and `cvert-ops.test.owner-pid`; then the recorded container no longer exists (inspect by ID returns not found) and no container has the marker label. A start that failed before creating a container would leave no recorded ID and fails the test.
+- `TestCloseSharedContainers_TerminatesSMTPWithoutCluster`: start a private sink with `startSMTP(ctx, <marker label>)`, register an emergency `t.Cleanup` that terminates it (ignoring a not-found error), check one container has the marker label; `closeSharedContainers(nil, sink)`; then no container with the marker label remains. This is the "binary that never started Postgres" case; that `Run` calls `closeSharedContainers` is checked by reading the code, not by a test.
 
-Break tests (required; quote the failing line in the PR, restore with `git checkout -- <file>`):
-1. In `closeSharedContainers`, skip the SMTP termination: `TestCloseSharedContainers_TerminatesSMTPWithoutCluster` fails.
-2. In `NewMailbox`, use a fixed name: `TestNewMailbox_UniqueLowerCaseLocalParts` and `TestMailbox_ReceivesOnlyItsOwnMail` fail (the latter because B now holds A's message).
+Commit the green implementation, with its log entry, **before** any break test: `test(testutil): one SMTP sink per test binary`.
 
-Commit: `test(testutil): one SMTP sink per test binary`, with its log entry.
+Break tests (required; quote the failing line in the PR). Each starts from a clean tree (`git status --short` empty), changes one file, runs the named tests, and is restored with `git checkout -- <file>` followed by `git status --short` (empty again):
+1. `closeSharedContainers` skips the SMTP termination: `TestCloseSharedContainers_TerminatesSMTPWithoutCluster` fails.
+2. `NewMailbox` uses a fixed name: `TestNewMailbox_UniqueLowerCaseLocalParts` fails, and `TestMailbox_ReceivesOnlyItsOwnMail` fails because B holds A's message.
+3. `InboxMessageDetail.Headers` tagged `json:"headers"` (notify's current tag): `TestMailbox_MessageHasHeaders` fails.
+4. `waitForMessages` returns after the first list: `TestWaitForMessages_PollsUntilCountReached` fails.
+5. `get` calls `s.start` outside the Once: `TestSmtpShare_ConcurrentFirstUseStartsOnce` fails (more than one start).
+6. `startSMTP` drops the deferred termination: `TestStartSMTP_RemovesContainerThatFailsToStart` fails (the recorded container still exists; the test's own cleanup removes it).
 
 ```
 After completing this group:
@@ -312,5 +343,6 @@ only while the previous round produced material findings.
 
 1. Run the Phase 0 list plus every new test, label `infra-smtp-after`; `test-targeted diff-cases --before <Phase 0 log> --after <this log>`: only additions.
 2. `golangci-lint run --allow-parallel-runners ./internal/testutil/...`: 0 issues.
-3. PR to `dev` titled `test(testutil): one SMTP sink per test binary with per-test mailboxes`. Body: runner STATUS lines and log paths, the case-set diff, both break tests with their failing lines, the header field-name finding, the Astra review rounds, the expected adopters (`internal/notify` 2 tests, with the moved readers replacing `email_test.go:108-166`; `internal/api` 3 `NewTestSMTP` callers and the 14 password-reset tests on port 1025, each moving to `SharedSMTP` and its own `Mailbox`; registration and resend send the same subject, so a resend test records the first message ID and requires a new one; forgot-password sends asynchronously, so it waits), "Full suite: not run".
-4. Wait for CI on the final head through the app's PR monitor; every job must pass. Update this plan's Execution Status (separate commit), then send the orchestrator one line with the head SHA and the CI result.
+3. PR to `dev` titled `test(testutil): one SMTP sink per test binary with per-test mailboxes`. Body: runner STATUS lines and log paths, the case-set diff, the six break tests with their failing lines, the header field-name finding, the Astra review rounds, the expected adopters (`internal/notify` 2 tests, with the moved readers replacing `email_test.go:108-166`; `internal/api` 3 `NewTestSMTP` callers and the 14 password-reset tests on port 1025, each moving to `SharedSMTP` and its own `Mailbox`; registration and resend send the same subject, so a resend test records the first message ID and requires a new one; forgot-password sends asynchronously, so it waits), "Full suite: not run".
+4. Before waiting for CI: correct `inventory-internal-testutil.md` section 7's SMTP row, whose clause "two addresses differing only in domain never share one" is wrong (they share a mailbox; the random local part is what isolates tests), and update this plan's Execution Status, each in its own commit with the PR open. Push, so the final head carries everything.
+5. Wait for CI on that final head through the app's PR monitor; every job must pass. A fix pushed after that makes a new head: wait again. Then send the orchestrator one line with the head SHA and the CI result.

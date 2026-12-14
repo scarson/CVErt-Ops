@@ -206,14 +206,14 @@ func TestMCPProtocol(t *testing.T) {
 				r.Header.Set("Authorization", "Bearer "+mcpTestKey)
 			}, originRefusal},
 			{"a session cookie beside a key", func(r *http.Request) {
-				r.AddCookie(&http.Cookie{Name: "access_token", Value: "session"})
+				r.AddCookie(requestCookie("access_token", "session"))
 				r.Header.Set("Authorization", "Bearer "+mcpTestKey)
 			}, cookieRefusal},
 			// Without X-Requested-By, csrfProtect would refuse this; the guard answers first.
-			{"a session cookie alone", func(r *http.Request) { r.AddCookie(&http.Cookie{Name: "access_token", Value: "session"}) }, cookieRefusal},
+			{"a session cookie alone", func(r *http.Request) { r.AddCookie(requestCookie("access_token", "session")) }, cookieRefusal},
 			{"both: the Origin is named", func(r *http.Request) {
 				r.Header.Set("Origin", "https://evil.example")
-				r.AddCookie(&http.Cookie{Name: "access_token", Value: "session"})
+				r.AddCookie(requestCookie("access_token", "session"))
 			}, originRefusal},
 		}
 		for _, tc := range cases {
@@ -233,7 +233,7 @@ func TestMCPProtocol(t *testing.T) {
 		f := newMCPProtocolFixture(t, true)
 		// A cookie-authenticated POST elsewhere still gets the CSRF check.
 		w := f.routed(t, http.MethodPost, "/api/v1/auth/logout", func(r *http.Request) {
-			r.AddCookie(&http.Cookie{Name: "access_token", Value: "session"})
+			r.AddCookie(requestCookie("access_token", "session"))
 		})
 		if _, detail := problemDetail(t, w.Body.Bytes()); w.Code != http.StatusForbidden || !strings.Contains(detail, "CSRF") {
 			t.Errorf("POST /auth/logout with a cookie: status %d detail %q, want the CSRF 403", w.Code, detail)

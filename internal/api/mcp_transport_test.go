@@ -59,7 +59,7 @@ func newMCPTransportFixture(t *testing.T) *mcpTransportFixture {
 	outer.Header.Set("Origin", "https://evil.example")
 	outer.Header.Set("Mcp-Protocol-Version", "2026-07-28")
 	outer.Header.Set("Mcp-Method", "tools/call")
-	outer.AddCookie(&http.Cookie{Name: "access_token", Value: "session"})
+	outer.AddCookie(requestCookie("access_token", "session"))
 	ctx := context.WithValue(outer.Context(), transportCtxKey{}, "outer")
 	ctx = context.WithValue(ctx, middleware.RequestIDKey, "req-outer-1")
 	ctx = context.WithValue(ctx, ctxUserID, uuid.New())
@@ -380,7 +380,7 @@ func TestMCPTransport(t *testing.T) {
 			}
 		})
 		t.Run("an overflow in the middle of a write", func(t *testing.T) {
-			o := run(t, func(w http.ResponseWriter, _ *http.Request, o *outcome) {
+			o := run(t, func(w http.ResponseWriter, _ *http.Request, _ *outcome) {
 				for _, size := range []int{5, 10, 4} {
 					n, err := w.Write(bytes.Repeat([]byte("y"), size))
 					if err != nil || n != size {

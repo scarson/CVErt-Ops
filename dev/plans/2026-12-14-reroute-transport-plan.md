@@ -147,9 +147,9 @@ Seven copies change the caller's request, which `http.RoundTripper`'s contract f
 
 | | `testutil.NewURLRewriteTransport` | `testutil.NewFixtureClient` | `reroute.To` |
 |---|---|---|---|
-| Which requests | only those whose URL starts with one base. Others pass to `inner` unchanged, so they can reach the network | only one upstream's scheme and host; others are refused | every request |
+| Which requests | only those whose URL starts with one base. Others pass to `inner` unchanged, so they can reach the network | a URL starting with one upstream's base is rewritten to the fixture server; then only the fixture server's scheme and host are sent, including a request already addressed to it, and others are refused | every request |
 | Headers | kept | `apiKey` and `Authorization` removed | kept, `Host` included |
-| `Host` | set to the rewrite target | kept | kept |
+| `Host` | set to the rewrite target | set to the fixture server (its inner `NewURLRewriteTransport` sets it) | kept |
 | Package | `internal/testutil`, which imports the adapters | `internal/testutil` | `internal/testutil/reroute`, standard library only |
 
 An adapter's in-package test cannot import `internal/testutil`: `testutil` imports the adapters through `seedcorpus.go`, which would close a cycle. `NewFixtureClient` also strips the credential headers that tests such as GHSA's `TestFetch_TokenAuthHeaderSet` assert on. `NewURLRewriteTransport` passes unmatched hosts to the network, and these tests send every request to one server. So neither existing helper fits.
@@ -173,8 +173,8 @@ func To(serverURL string) http.RoundTripper
 
 Implementation:
 - **The type:** unexported, `transport{scheme, host string, err error, next http.RoundTripper}`. `To` parses once and sets `next` to `http.DefaultTransport`.
-- **A bad target:** a URL that fails to parse, or has an empty scheme or host, is stored as `err`. Returning an error from `To` would add a check at every one of about 40 call sites, and a test whose transport is broken fails at its first request anyway.
-- **`RoundTrip`:** if `err` is set, return it. Otherwise `clone := req.Clone(req.Context())`, set `clone.URL.Scheme` and `clone.URL.Host`, and return `t.next.RoundTrip(clone)`.
+- **A bad target:** a URL that fails to parse, or has an empty scheme or host, is stored as `err`. Returning an error from `To` would add a check at every one of the 54 construction sites, and a test whose transport is broken fails at its first request anyway.
+- **`RoundTrip`:** if `err` is set, close `req.Body` when it is non-nil, because `http.RoundTripper` must close the body even on error, and return `err` without sending anything. Otherwise `clone := req.Clone(req.Context())`, set `clone.URL.Scheme` and `clone.URL.Host`, and return `t.next.RoundTrip(clone)`, which closes the body itself. `Clone` shares the body, so the clone is not closed separately.
   - `req.Clone` deep-copies the URL and headers, so changing the clone's URL leaves the caller's request alone. `Host` is left as it is.
 
 `next` is a field only so that the package's internal test can put a recording transport in its place. That lets the test check, without any network, what host the transport dials.
@@ -195,21 +195,21 @@ BEFORE starting work:
 - Create: `internal/testutil/reroute/reroute_internal_test.go`, in package `reroute`, using a recording `next`; it needs no network
 
 **External tests,** all parallel:
-- **Every request goes to the server.** Requests to `https://services.nvd.nist.gov/rest/json/cves/2.0?startIndex=0`, `http://www.cisa.gov/feed.json` and `https://github.com/CVEProject/cvelistV5/archive/refs/heads/main.zip` arrive at one `httptest.Server`. Each keeps its exact path and raw query, and answers 200.
-- **Headers are kept.** The request carries `apiKey`, `Authorization` (both under the names adapters use), `User-Agent` and a custom header. The server sees each with the same values, and `r.Host` equals the original host, `services.nvd.nist.gov`.
-- **The caller's request is unchanged.** After the round trip, the request's `URL.String()`, `Host` and header values equal copies taken before it.
+- **Every request goes to the server, never to the original.** A second loopback `httptest.Server` stands for the original upstream, and requests name it with a path and query (`/rest/json/cves/2.0?startIndex=0`, and a second path). They arrive at the target server with their exact path and raw query, answer 200, and the original server receives 0 requests. Real upstream hostnames are used only in the internal test, which dials nothing, so a broken rewrite cannot send anything to the network.
+- **Headers are kept.** A request to the original server carries `apiKey`, `Authorization` (both under the names adapters use), `User-Agent` and a custom header. The target server sees each with the same values, and `r.Host` equals the original server's host. The original server receives 0 requests.
+- **The caller's request is unchanged.** It is addressed to the original server. After the round trip, its `URL.String()`, `Host` and header values equal copies taken before it.
 
-**Internal tests**, with `next` replaced by a recorder that saves the request it receives, answers 204, and never dials:
-- **The original host is never dialled.** For each of the three requests above, the recorder receives a request with the server's scheme and host, and the original's path and query. No request reaches the recorder with the original host.
-- **A bad target sends nothing.** For `To("not a url")` and `To("/relative")`, `RoundTrip` returns an error and the recorder is never called.
+**Internal tests**, each building its transport with `To(server URL)`, never as a struct literal, then replacing `next` on that one instance with a recorder. The recorder saves each request it receives, answers 204, and never dials. `http.DefaultTransport` is never replaced.
+- **The original host is never dialled.** The originals are `https://services.nvd.nist.gov/rest/json/cves/2.0?startIndex=0`, `http://www.cisa.gov/feed.json`, `https://github.com/CVEProject/cvelistV5/archive/refs/heads/main.zip`, and a request whose `Host` was set separately (`req.Host = "other.example"`). For each, the recorder receives exactly one request with the target's scheme and host and the original's path and raw query, and the separately set `Host` is kept.
+- **A bad target sends nothing and closes the body.** The targets are `"http://[::1"` (a parse error), `"http:///path"` (no host) and `"//127.0.0.1:1234"` (no scheme). For each, `RoundTrip` returns a non-nil error, the recorder is never called, and a tracking `io.ReadCloser` body has been closed.
 
 Write the tests, run them red (undefined `To`), implement, and run them green.
 
 ### Task 1.2: Evidence
 
-- **Imports:** `go list -deps ./internal/testutil/reroute` lists no `github.com/scarson/cvert-ops` package other than itself.
+- **Imports:** `go list -deps ./internal/testutil/reroute` lists only standard-library packages besides `reroute` itself, which also rules out a third-party import.
 - **Breaks,** each turning the named tests red. None needs the network:
-  1. the clone's URL is left unchanged, so the transport dials the original host: the internal never-dialled test fails, because the recorder sees `services.nvd.nist.gov`;
+  1. the clone's URL is left unchanged, so the transport dials the original host. This break runs only the internal never-dialled test, which dials nothing; it fails because the recorder sees `services.nvd.nist.gov`. The external tests are not run under this break.
   2. the caller's request is changed instead of a clone: the unchanged-request test fails;
   3. `Authorization` is deleted before sending: the headers test fails.
 - **Race:** `-race` on the package's tests.

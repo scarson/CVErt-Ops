@@ -43,7 +43,9 @@ const problemTypeCheckBusy = "urn:cvert:error:check_busy"
 
 // problemTypeCheckTimeLimit marks a 503 for a version check that did not finish
 // within its time limit, or whose request was cancelled; nothing was answered.
-// The caller retries, or splits the items over several requests.
+// The caller splits the items over several requests, not sending the same
+// request again; a request of one item that still gets it leaves that item
+// unanswered in this run.
 const problemTypeCheckTimeLimit = "urn:cvert:error:check_time_limit"
 
 // CheckRequest is the version check request body.
@@ -380,7 +382,8 @@ func writeCheckFailure(w http.ResponseWriter, r *http.Request, ctx context.Conte
 			"the request reads more candidate rows, or more bytes of row data, than one request may; split the items over several requests")
 	case ctx.Err() != nil, pgErrCode(err) == store.SQLStateQueryCanceled:
 		writeProblemTyped(w, http.StatusServiceUnavailable, problemTypeCheckTimeLimit,
-			"the version check took too long or the request was cancelled, so nothing was answered; retry, or split the items over several requests")
+			"the version check took too long or the request was cancelled, so nothing was answered; split the items over several requests, "+
+				"not the same request again; a request of one item that still gets this leaves that item unanswered")
 	default:
 		slog.ErrorContext(r.Context(), "version check", "error", err)
 		writeProblem(w, http.StatusInternalServerError, "internal error")

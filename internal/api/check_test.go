@@ -564,6 +564,19 @@ func TestWriteCheckFailure(t *testing.T) {
 				(!strings.Contains(problem.Detail, "rows") || !strings.Contains(problem.Detail, "bytes")) {
 				t.Errorf("detail %q does not name both the row and the byte limit", problem.Detail)
 			}
+			// As the guide and the declared 503 say: split the items, never send
+			// the same request again, and a single item that still fails stays
+			// unanswered.
+			if tc.wantType == problemTypeCheckTimeLimit {
+				for _, want := range []string{"split the items over several requests", "not the same request again", "a request of one item"} {
+					if !strings.Contains(problem.Detail, want) {
+						t.Errorf("detail %q does not say %q", problem.Detail, want)
+					}
+				}
+				if strings.Contains(problem.Detail, "retry") {
+					t.Errorf("detail %q tells the caller to retry", problem.Detail)
+				}
+			}
 			if logged := strings.Contains(logs.String(), tc.err.Error()); logged != tc.wantLog {
 				t.Errorf("error logged = %v, want %v: %s", logged, tc.wantLog, logs.String())
 			}

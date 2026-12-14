@@ -501,7 +501,9 @@ func TestAdapter_OffsetPagination(t *testing.T) {
 				items = append(items, map[string]any{"cve": fmt.Sprintf("CVE-2026-3%03d", i)})
 			}
 		default:
-			t.Fatalf("unexpected page: %s", page)
+			t.Errorf("unexpected page: %s", page)
+			http.Error(w, "unexpected page", http.StatusInternalServerError)
+			return
 		}
 
 		w.Header().Set("Content-Type", "application/json")
@@ -610,7 +612,9 @@ func TestAdapter_OffsetPagination_FilteredRecordsDontAffectLastPage(t *testing.T
 				{"cve": "CVE-2026-0004"}
 			]}`)
 		default:
-			t.Fatalf("unexpected call %d", callCount)
+			t.Errorf("unexpected call %d", callCount)
+			http.Error(w, "unexpected call", http.StatusInternalServerError)
+			return
 		}
 	}))
 	defer srv.Close()
@@ -657,7 +661,9 @@ func TestAdapter_CursorPagination(t *testing.T) {
 		case "cursor-abc":
 			fmt.Fprint(w, `{"items": [{"cve": "CVE-2026-4002"}], "meta": {"next": ""}}`)
 		default:
-			t.Fatalf("unexpected cursor: %s", after)
+			t.Errorf("unexpected cursor: %s", after)
+			http.Error(w, "unexpected cursor", http.StatusInternalServerError)
+			return
 		}
 	}))
 	defer srv.Close()
@@ -1106,7 +1112,9 @@ func TestAdapter_FetchJSON_StreamingWithCursorPagination(t *testing.T) {
 		case "abc123":
 			fmt.Fprint(w, `{"next_cursor": "", "results": [{"cve": "CVE-2026-8005"}]}`)
 		default:
-			t.Fatalf("unexpected cursor: %s", after)
+			t.Errorf("unexpected cursor: %s", after)
+			http.Error(w, "unexpected cursor", http.StatusInternalServerError)
+			return
 		}
 	}))
 	defer srv.Close()
@@ -1181,7 +1189,9 @@ func TestAdapter_FetchJSON_StreamingCursorBeforeArray(t *testing.T) {
 		case "page2tok":
 			fmt.Fprint(w, `{"next_cursor": "", "results": [{"cve": "CVE-2026-8007"}]}`)
 		default:
-			t.Fatalf("unexpected cursor: %s", after)
+			t.Errorf("unexpected cursor: %s", after)
+			http.Error(w, "unexpected cursor", http.StatusInternalServerError)
+			return
 		}
 	}))
 	defer srv.Close()

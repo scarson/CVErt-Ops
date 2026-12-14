@@ -20,7 +20,7 @@ import (
 )
 
 func cveItem(id string) store.CreateWatchlistItemParams {
-	return store.CreateWatchlistItemParams{ItemType: "cve", CveID: strPtr(id)}
+	return store.CreateWatchlistItemParams{ItemType: "cve", CveID: new(id)}
 }
 
 func cveItems(ids ...string) []store.CreateWatchlistItemParams {
@@ -256,9 +256,9 @@ func TestReplaceWatchlistItems_AllItemTypes(t *testing.T) {
 	org := s.MustCreateOrg(t, ctx, "WLReplace7")
 	w := mustCreateWatchlist(t, s, ctx, org.ID, "Mixed")
 	items := []store.CreateWatchlistItemParams{
-		{ItemType: "package", Ecosystem: strPtr("npm"), PackageName: strPtr("express"), Namespace: strPtr("@acme")},
-		{ItemType: "package", Ecosystem: strPtr("pypi"), PackageName: strPtr("django")},
-		{ItemType: "cpe", CpeNormalized: strPtr("cpe:2.3:a:apache:log4j")},
+		{ItemType: "package", Ecosystem: new("npm"), PackageName: new("express"), Namespace: new("@acme")},
+		{ItemType: "package", Ecosystem: new("pypi"), PackageName: new("django")},
+		{ItemType: "cpe", CpeNormalized: new("cpe:2.3:a:apache:log4j")},
 		cveItem("CVE-2024-0001"),
 	}
 
@@ -287,7 +287,7 @@ func TestReplaceWatchlistItems_AllItemTypes(t *testing.T) {
 	}
 
 	// A package whose namespace changed is a different item, replaced in place.
-	items[0].Namespace = strPtr("@other")
+	items[0].Namespace = new("@other")
 	if got, want := mustReplace(t, s.Store, ctx, org.ID, w.ID, items), (store.ReplaceWatchlistItemsResult{Added: 1, Removed: 1, Unchanged: 3}); got != want {
 		t.Errorf("namespace change = %+v, want %+v", got, want)
 	}

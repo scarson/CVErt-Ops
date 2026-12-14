@@ -437,8 +437,7 @@ func TestReadCheckCandidates_StatusEnrichmentAndFeeds(t *testing.T) {
 // seeded CVE with an EPSS score, which merge does not write.
 func TestReadCheckCandidates_EnrichmentFromCorpus(t *testing.T) {
 	t.Parallel()
-	tdb := testutil.NewTestDB(t)
-	testutil.SeedCorpus(t, tdb)
+	tdb := testutil.NewCorpusDB(t)
 
 	var (
 		cveID, eco, name string
@@ -473,8 +472,7 @@ func TestReadCheckCandidates_EnrichmentFromCorpus(t *testing.T) {
 // campaigns.
 func TestReadCheckCandidates_KEVRansomwareUseFromCorpus(t *testing.T) {
 	t.Parallel()
-	tdb := testutil.NewTestDB(t)
-	testutil.SeedCorpus(t, tdb)
+	tdb := testutil.NewCorpusDB(t)
 
 	var cveID, eco, name string
 	err := tdb.DB().QueryRowContext(context.Background(), `

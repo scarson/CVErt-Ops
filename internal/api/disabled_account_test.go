@@ -7,6 +7,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"fmt"
 	"net/http"
 	"testing"
 	"time"
@@ -302,8 +303,9 @@ func TestResendVerification_RefusesDisabledAccount(t *testing.T) {
 	// check can stop the email.
 	db, ts := newEmailVerificationServerWithSMTP(t, 10)
 	ctx := context.Background()
+	mbx := newMailbox(t)
 
-	user := createDisabledUser(t, ctx, db, "resend-disabled@example.com")
+	user := createDisabledUser(t, ctx, db, mbx.Address)
 	// The JWT secret of newEmailVerificationServerWithSMTP.
 	access, err := auth.IssueAccessToken([]byte("verifytest-secret-key"), user.ID, int(user.TokenVersion), uuid.Nil, 15*time.Minute)
 	if err != nil {
@@ -323,6 +325,7 @@ func TestResendVerification_RefusesDisabledAccount(t *testing.T) {
 	if count != 0 {
 		t.Errorf("verification tokens created for a disabled account = %d, want 0", count)
 	}
+	wantMail(t, mbx) // no verification email
 }
 
 // Forgot-password answers a disabled account exactly as it answers an unknown
@@ -332,10 +335,11 @@ func TestForgotPassword_DisabledAccountGetsNoToken(t *testing.T) {
 	db, ts := newPasswordResetServer(t)
 	ctx := context.Background()
 
-	user := createDisabledUser(t, ctx, db, "forgot-disabled@example.com")
+	mbx := newMailbox(t)
+	user := createDisabledUser(t, ctx, db, mbx.Address)
 
 	req, _ := http.NewRequestWithContext(ctx, http.MethodPost, ts.URL+"/api/v1/auth/forgot-password",
-		bytes.NewBufferString(`{"email":"forgot-disabled@example.com"}`))
+		bytes.NewBufferString(fmt.Sprintf(`{"email":%q}`, mbx.Address)))
 	req.Header.Set("Content-Type", "application/json")
 	resp, err := ts.Client().Do(req) //nolint:gosec // G704 false positive: httptest URL
 	if err != nil {
@@ -352,6 +356,7 @@ func TestForgotPassword_DisabledAccountGetsNoToken(t *testing.T) {
 	if count != 0 {
 		t.Errorf("reset tokens created for a disabled account = %d, want 0", count)
 	}
+	wantMail(t, mbx) // no reset email: the handler returns before sending
 }
 
 // A disabled account's reset token, such as one issued before the disable,
@@ -361,7 +366,8 @@ func TestResetPassword_RefusesDisabledAccount(t *testing.T) {
 	db, ts := newPasswordResetServer(t)
 	ctx := context.Background()
 
-	user := createDisabledUser(t, ctx, db, "reset-token-disabled@example.com")
+	mbx := newMailbox(t)
+	user := createDisabledUser(t, ctx, db, mbx.Address)
 	tokenBytes := make([]byte, 32)
 	for i := range tokenBytes {
 		tokenBytes[i] = byte(i + 1)
@@ -394,6 +400,7 @@ func TestResetPassword_RefusesDisabledAccount(t *testing.T) {
 	if after.PasswordHash.String != user.PasswordHash.String {
 		t.Error("the password changed for a disabled account")
 	}
+	wantMail(t, mbx) // a refused reset sends no email
 }
 
 // The OIDC link callback reads the access token itself: a disabled account

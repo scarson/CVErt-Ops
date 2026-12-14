@@ -105,13 +105,13 @@ notes and commit messages.
      in the Deviations / Discoveries subsections below it — never above the table. -->
 
 **Plan review:** ✅ COMPLETED 2026-12-14 — 1 round, terminating round independent (Astra, gpt-6.3-astra, `codex-collab` session `cvert-testaudit-infra` turn 16: "executable as written"; its nil-handle guard and per-role diagnostics applied)
-**Overall:** Committed; PR to `dev` open, waiting for review and CI. Branch `claude/test-audit-testdb-close-handles` cut from `origin/dev` after PR #389 merged (`ca012670`).
+**Overall:** Shipped: PR #401 merged at `8aac8a16` on 2026-12-14T10:08Z with every CI job passing. Branch `claude/test-audit-testdb-close-handles` cut from `origin/dev` after PR #389 merged (`ca012670`).
 
 The phase ships in one PR; its banner becomes ✅ SHIPPED, with the merge SHA, when the PR merges.
 
 | Phase | Status | Ship SHA(s) | Notes |
 |---|---|---|---|
-| 1 — Close both handles at cleanup | 🚧 Committed, PR open | `c6caf3b5` | red then green; break test red; after-run 76 cases, only additions |
+| 1 — Close both handles at cleanup | ✅ Shipped | `c6caf3b5` (merge `8aac8a16`) | red then green; break test red; after-run 76 cases, only additions |
 
 ### Deviations
 - Task 1.1 step 2: the test returns quietly when a `-run` filter excluded its `owner` subtest (`t.Run` returns true then); the plan's guard would have failed that run. PR review turn 17.
@@ -146,7 +146,7 @@ Do NOT: add a `Close` method to `store.Store` (outside this area; the stores' `D
 
 ## Phase 1 — Close both handles at cleanup
 
-**Execution Status:** 🚧 COMMITTED at `c6caf3b5` on 2026-12-14 (PR open)
+**Execution Status:** ✅ SHIPPED at `c6caf3b5` on 2026-12-14 (PR #401 merged at `8aac8a16`)
 
 ### Task 1.1: Test, then the cleanup
 

@@ -3,6 +3,7 @@
 package notify
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 	"unicode/utf8"
@@ -227,10 +228,12 @@ func TestSanitizeSubject(t *testing.T) {
 		{"\nLeading newline", "Leading newline"},
 	}
 	for _, tc := range cases {
-		got := sanitizeSubject(tc.input)
-		if got != tc.want {
-			t.Errorf("sanitizeSubject(%q) = %q, want %q", tc.input, got, tc.want)
-		}
+		t.Run(fmt.Sprintf("%q", tc.input), func(t *testing.T) {
+			got := sanitizeSubject(tc.input)
+			if got != tc.want {
+				t.Errorf("sanitizeSubject(%q) = %q, want %q", tc.input, got, tc.want)
+			}
+		})
 	}
 }
 

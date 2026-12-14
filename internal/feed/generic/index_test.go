@@ -18,6 +18,7 @@ func mustTime(t *testing.T, s string) time.Time {
 }
 
 func TestParseChangesCSV_QuotedAndUnquotedRows(t *testing.T) {
+	t.Parallel()
 	// Palo Alto quotes both fields; Cisco and HPE Aruba quote neither;
 	// Schneider mixes second, centisecond and millisecond precision.
 	body := `"2026/pan-sa-2026-0005.json","2026-12-10T01:07:40.568Z"
@@ -40,6 +41,7 @@ func TestParseChangesCSV_QuotedAndUnquotedRows(t *testing.T) {
 }
 
 func TestParseChangesCSV_SkipsRowsWithUnreadableTime(t *testing.T) {
+	t.Parallel()
 	body := "2026/a.json,not-a-time\n2026/b.json,2026-12-10T06:05:59Z\n2026/c.json,\n"
 	entries, skipped, err := parseChangesCSV(strings.NewReader(body), maxIndexEntries)
 	if err != nil {
@@ -52,6 +54,7 @@ func TestParseChangesCSV_SkipsRowsWithUnreadableTime(t *testing.T) {
 }
 
 func TestParseChangesCSV_RejectsWrongColumnCount(t *testing.T) {
+	t.Parallel()
 	// An HTML error page served with status 200 must fail the run, not read as
 	// an empty index.
 	_, _, err := parseChangesCSV(strings.NewReader("<HTML><HEAD>\n<TITLE>Access Denied</TITLE>\n"), maxIndexEntries)
@@ -61,6 +64,7 @@ func TestParseChangesCSV_RejectsWrongColumnCount(t *testing.T) {
 }
 
 func TestParseROLIE_ContentSrcAndSelfLink(t *testing.T) {
+	t.Parallel()
 	// CISA gives content.src; Siemens gives only link[rel=self].
 	body := `{"feed": {"id": "x", "entry": [
 	  {"id": "ICSA-26-342-09",
@@ -87,6 +91,7 @@ func TestParseROLIE_ContentSrcAndSelfLink(t *testing.T) {
 }
 
 func TestParseROLIE_SkipsEntriesWithoutDocumentOrTime(t *testing.T) {
+	t.Parallel()
 	body := `{"feed": {"entry": [
 	  {"id": "a", "updated": "2026-12-08T00:00:00Z"},
 	  {"id": "b", "link": [{"rel": "self", "href": "https://example.test/b.json"}]},
@@ -103,12 +108,14 @@ func TestParseROLIE_SkipsEntriesWithoutDocumentOrTime(t *testing.T) {
 }
 
 func TestParseROLIE_RejectsDocumentWithoutFeed(t *testing.T) {
+	t.Parallel()
 	if _, _, err := parseROLIE(strings.NewReader(`{"document": {}}`), maxIndexEntries); err == nil {
 		t.Fatal("parseROLIE accepted JSON with no feed object")
 	}
 }
 
 func TestParseRSS_PlainLink(t *testing.T) {
+	t.Parallel()
 	// Oracle: the document URL is the item's <link>, with trailing space. The
 	// channel's own <link> and atom:link must not be read as items.
 	body := `<?xml version="1.0" encoding="utf-8"?>
@@ -137,6 +144,7 @@ func TestParseRSS_PlainLink(t *testing.T) {
 }
 
 func TestParseRSS_NamespacedLink(t *testing.T) {
+	t.Parallel()
 	// Fortinet: the item's <link> is an HTML page; the CSAF document is in
 	// <csaf:link>.
 	body := `<?xml version='1.0' encoding='UTF-8'?>
@@ -157,6 +165,7 @@ func TestParseRSS_NamespacedLink(t *testing.T) {
 }
 
 func TestParseRSS_SkipsItemsWithoutLinkOrDate(t *testing.T) {
+	t.Parallel()
 	body := `<rss version="2.0"><channel>
 <item><link>https://example.test/a.json</link></item>
 <item><pubDate>Tue, 17 Nov 2026 13:00:00 -0700</pubDate></item>
@@ -173,12 +182,14 @@ func TestParseRSS_SkipsItemsWithoutLinkOrDate(t *testing.T) {
 }
 
 func TestParseRSS_RejectsNonRSS(t *testing.T) {
+	t.Parallel()
 	if _, _, err := parseRSS(strings.NewReader(`<html><body>Access Denied</body></html>`), "link", "", maxIndexEntries); err == nil {
 		t.Fatal("parseRSS accepted an HTML page")
 	}
 }
 
 func TestParsers_EntryLimitCountsUnreadableEntries(t *testing.T) {
+	t.Parallel()
 	// The limit bounds the work a large index causes, so entries that are
 	// skipped count against it too.
 	csvBody := "a.json,2026-12-01T00:00:00Z\nb.json,bad\nc.json,bad\n"
@@ -208,6 +219,7 @@ func TestParsers_EntryLimitCountsUnreadableEntries(t *testing.T) {
 }
 
 func TestParseROLIE_FeedKeyAfterOtherKeys(t *testing.T) {
+	t.Parallel()
 	// The entries are read as a stream, wherever the feed object sits.
 	body := `{"x": [1, {"y": 2}], "feed": {"id": "f", "link": [{"rel": "self", "href": "z"}], "entry": [
 		{"link": [{"rel": "self", "href": "https://example.test/a.json"}], "updated": "2026-12-01T00:00:00Z"}

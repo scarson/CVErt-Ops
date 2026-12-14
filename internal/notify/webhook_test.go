@@ -18,6 +18,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -59,14 +60,7 @@ func TestSend_HMACHeadersCorrect(t *testing.T) {
 	require.NoError(t, err)
 
 	require.NotEmpty(t, gotTS)
-	tsInt, err := strconv.ParseInt(gotTS, 10, 64)
-	require.NoError(t, err)
-	assert.InDelta(t, time.Now().Unix(), tsInt, 5)
-
-	mac := hmac.New(sha256.New, []byte(secret))
-	mac.Write([]byte(gotTS + "." + string(gotBody)))
-	expected := "sha256=" + hex.EncodeToString(mac.Sum(nil))
-	assert.Equal(t, expected, gotSig)
+	assertTimestampAndSignature(t, secret, gotTS, gotBody, gotSig)
 }
 
 func TestSend_Non2xxReturnsError(t *testing.T) {
@@ -144,17 +138,19 @@ func TestSend_RetryAfter(t *testing.T) {
 
 func TestSend_DeniedHeaderStripped(t *testing.T) {
 	var gotContentType, gotTS, gotSig string
+	var gotBody []byte
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		gotContentType = r.Header.Get("Content-Type")
 		gotTS = r.Header.Get("X-CVErt-Timestamp")
 		gotSig = r.Header.Get("X-CVErtOps-Signature")
+		gotBody, _ = io.ReadAll(r.Body)
 		w.WriteHeader(http.StatusOK)
 	}))
 	defer srv.Close()
 
 	secret := "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 	payload := []byte(`[]`)
-	_ = notify.Send(context.Background(), buildTestClient(), notify.WebhookConfig{
+	err := notify.Send(context.Background(), buildTestClient(), notify.WebhookConfig{
 		URL:           srv.URL,
 		SigningSecret: secret,
 		CustomHeaders: map[string]string{
@@ -163,12 +159,24 @@ func TestSend_DeniedHeaderStripped(t *testing.T) {
 			"X-CVErtOps-Signature": "sha256=forged", // denylist: must be real HMAC
 		},
 	}, payload)
+	// The receiver's headers are what this test checks, so the send must have reached it.
+	require.NoError(t, err)
 
 	// Denied headers must not override Send's computed values.
 	assert.Equal(t, "application/json", gotContentType)
-	assert.NotEqual(t, "0", gotTS, "timestamp must not be overridden by custom header")
-	assert.NotEqual(t, "sha256=forged", gotSig, "signature must not be overridden by custom header")
-	assert.True(t, strings.HasPrefix(gotSig, "sha256="), "signature must have sha256= prefix")
+	assertTimestampAndSignature(t, secret, gotTS, gotBody, gotSig)
+}
+
+// assertTimestampAndSignature checks the headers Send computes: ts is the current Unix
+// time, and sig is the HMAC-SHA256 of ts, ".", and body under secret.
+func assertTimestampAndSignature(t *testing.T, secret, ts string, body []byte, sig string) {
+	t.Helper()
+	tsInt, err := strconv.ParseInt(ts, 10, 64)
+	require.NoErrorf(t, err, "timestamp %q", ts)
+	assert.InDelta(t, time.Now().Unix(), tsInt, 5)
+	mac := hmac.New(sha256.New, []byte(secret))
+	mac.Write([]byte(ts + "." + string(body)))
+	assert.Equal(t, "sha256="+hex.EncodeToString(mac.Sum(nil)), sig)
 }
 
 func TestSend_SecondarySignatureEmittedWhenSet(t *testing.T) {
@@ -209,31 +217,44 @@ func TestSend_SecondarySignatureEmittedWhenSet(t *testing.T) {
 }
 
 func TestSend_SecondarySignatureAbsentWhenNotSet(t *testing.T) {
-	var gotSecondary string
+	var gotSecondary []string
+	var gotPrimary string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		gotSecondary = r.Header.Get("X-CVErtOps-Signature-Secondary")
+		// Values, not Get: Get reads a header sent with an empty value as absent.
+		gotSecondary = r.Header.Values("X-CVErtOps-Signature-Secondary")
+		gotPrimary = r.Header.Get("X-CVErtOps-Signature")
 		w.WriteHeader(http.StatusOK)
 	}))
 	defer srv.Close()
 
-	_ = notify.Send(context.Background(), buildTestClient(), notify.WebhookConfig{
+	err := notify.Send(context.Background(), buildTestClient(), notify.WebhookConfig{
 		URL:           srv.URL,
 		SigningSecret: "x",
 	}, []byte(`[]`))
+	// A failed send would also leave the header empty, so the send must have succeeded.
+	require.NoError(t, err)
 
+	assert.True(t, strings.HasPrefix(gotPrimary, "sha256="), "the request must carry its primary signature")
 	assert.Empty(t, gotSecondary, "secondary signature header must be absent when SigningSecretSecondary is empty")
 }
 
 func TestSend_DeniedHeaderMixedCase(t *testing.T) {
-	var gotContentType, gotCustom string
+	var gotContentType, gotCustom, gotHost, gotTS, gotSig string
+	var gotTransferEncoding []string
+	var gotBody []byte
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		gotContentType = r.Header.Get("Content-Type")
 		gotCustom = r.Header.Get("X-Custom")
+		gotHost = r.Host
+		gotTransferEncoding = r.TransferEncoding
+		gotTS = r.Header.Get("X-CVErt-Timestamp")
+		gotSig = r.Header.Get("X-CVErtOps-Signature")
+		gotBody, _ = io.ReadAll(r.Body)
 		w.WriteHeader(http.StatusOK)
 	}))
 	defer srv.Close()
 
-	_ = notify.Send(context.Background(), buildTestClient(), notify.WebhookConfig{
+	err := notify.Send(context.Background(), buildTestClient(), notify.WebhookConfig{
 		URL:           srv.URL,
 		SigningSecret: "x",
 		CustomHeaders: map[string]string{
@@ -244,9 +265,14 @@ func TestSend_DeniedHeaderMixedCase(t *testing.T) {
 			"X-Custom":          "allowed",
 		},
 	}, []byte(`[]`))
+	require.NoError(t, err)
 
-	// Denied headers must be stripped regardless of casing.
+	// Mixed-case custom headers must leave the receiver's content type, host, transfer
+	// encoding and computed signatures intact.
 	assert.Equal(t, "application/json", gotContentType)
+	assert.Equal(t, strings.TrimPrefix(srv.URL, "http://"), gotHost, "Host must be the webhook URL's")
+	assert.Empty(t, gotTransferEncoding, "Transfer-Encoding must not be chunked")
+	assertTimestampAndSignature(t, "x", gotTS, gotBody, gotSig)
 	// Allowed headers must pass through.
 	assert.Equal(t, "allowed", gotCustom)
 }
@@ -397,7 +423,10 @@ func TestRedactURL(t *testing.T) {
 		{"://not-a-url", notify.RedactedValue},
 	}
 	for _, tc := range tests {
-		assert.Equal(t, tc.want, notify.RedactURL(tc.raw), "RedactURL(%q)", tc.raw)
+		t.Run(tc.raw, func(t *testing.T) {
+			t.Parallel()
+			assert.Equal(t, tc.want, notify.RedactURL(tc.raw), "RedactURL(%q)", tc.raw)
+		})
 	}
 }
 
@@ -420,20 +449,22 @@ func TestErrorForOrg(t *testing.T) {
 }
 
 func TestSend_ContextCancellation(t *testing.T) {
+	var requests atomic.Int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		// Slow server — hangs long enough for context to be cancelled.
-		time.Sleep(5 * time.Second)
+		requests.Add(1)
 		w.WriteHeader(http.StatusOK)
 	}))
-	defer srv.Close()
 
 	ctx, cancel := context.WithCancel(context.Background())
-	cancel() // Cancel immediately.
+	cancel() // Cancel before the send: it must fail without reaching the server.
 
 	err := notify.Send(ctx, buildTestClient(), notify.WebhookConfig{
 		URL: srv.URL, SigningSecret: "x",
 	}, []byte(`[]`))
-	require.Error(t, err)
+	// Close waits for any request still in its handler, so the count below is final.
+	srv.Close()
+	require.ErrorIs(t, err, context.Canceled)
+	assert.Zero(t, requests.Load(), "a cancelled send must not reach the server")
 }
 
 func TestSend_EmptySecret_NoSignatureHeaders(t *testing.T) {
@@ -506,11 +537,9 @@ func TestBuildSafeClient_ReturnsValidClient(t *testing.T) {
 	assert.Equal(t, http.ErrUseLastResponse, redirectErr, "redirect policy must return ErrUseLastResponse")
 
 	// MaxConnsPerHost must be capped at 50 to prevent ephemeral port exhaustion.
-	if transport, ok := client.Transport.(*http.Transport); ok {
-		assert.Equal(t, 50, transport.MaxConnsPerHost, "MaxConnsPerHost must be 50")
-	}
-	// Note: safeurl wraps transport; MaxConnsPerHost may be on the inner *http.Transport.
-	// The existing assertion in the production code uses a type assertion for *http.Transport.
+	transport, ok := client.Transport.(*http.Transport)
+	require.Truef(t, ok, "client transport is %T, want *http.Transport", client.Transport)
+	assert.Equal(t, 50, transport.MaxConnsPerHost, "MaxConnsPerHost must be 50")
 }
 
 func TestSend_RedirectRejected(t *testing.T) {

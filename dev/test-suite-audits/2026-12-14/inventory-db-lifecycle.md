@@ -118,6 +118,51 @@ Runs 2 to 5 are 12 cheap store tests started together. In both orders `FILE_COPY
 
 The first seed: 6.7 s of fetching, 5.5 s of it limiter waits (MSRC and Red Hat), and 10.4 s of merging, mostly NVD, MITRE and OSV. The second seed ran right after the first, with nothing else of its binary running, and took 2.8 times as long (fetching 8.3 s, merging 39.6 s). Its MITRE fetch, which reads the fixture, serves it over a local HTTP server and unpacks it through a temporary file (`seedcorpus.go:196-214`, `internal/feed/mitre/adapter.go:199-204`), went from 0.02 to 2.38 s: a broad slowdown consistent with contention on the host, though these measurements cannot name the cause or show that the first seed itself was quiet. The `alert-notify` session saw the same seed take 30 to 36 s right after a 5,002-merge test. A seed's cost is sensitive to load, which is one more reason to seed once per binary.
 
+### Whole-package `STRATEGY FILE_COPY` experiment (INFRA-29, 2026-12-14)
+
+**Result: not adopted.** The orchestrator decided after the two sets below (DECISIONS.md D8). FILE_COPY gained about 14.5% in one package and nothing in the package with the most clones. A change to how every test database is created is not justified by that.
+
+**Method.**
+- The whole-package runs used `test-targeted --whole-package`, one at a time, and the orchestrator approved them as an exception.
+- Each set of four was interleaved: WAL_LOG, FILE_COPY, FILE_COPY, WAL_LOG.
+- An uncommitted switch in `cloneDB` added `STRATEGY FILE_COPY` when the environment variable `CVERT_EXPERIMENT_CLONE_STRATEGY=FILE_COPY` was set, and logged each `CREATE DATABASE`'s duration. It was removed after each set.
+- "Package elapsed" is `go test`'s own package time. Wall time adds the build and the runner's slot wait.
+- The logs are in the infra run directory (`C:/Users/Sam/.local/state/cvert-test-audit/2026-12-14/runs/infra/`), under the names given.
+
+`internal/store`, at `origin/dev` `1f3f275b`: 774 cases each, 663 clones each.
+
+| Run | Log | Strategy | Package elapsed | Clone p50 / p90 / max | Clone time summed |
+|---|---|---|---|---|---|
+| 1 | `20261214T095719Z-infra-u5-1-wal` | WAL_LOG | 30.94 s | 111 / 193 / 577 ms | 82.8 s |
+| 2 | `20261214T095800Z-infra-u5-2-filecopy` | FILE_COPY | 25.65 s | 78 / 95 / 128 ms | 53.3 s |
+| 3 | `20261214T095838Z-infra-u5-3-filecopy` | FILE_COPY | 27.21 s | 111 / 160 / 271 ms | 78.0 s |
+| 4 | `20261214T095907Z-infra-u5-4-wal` | WAL_LOG | 30.91 s | 142 / 237 / 494 ms | 104.7 s |
+
+`internal/api`, at `origin/dev` `833f6ddc`: 2,170 cases pass and 1 skips each, 1,039 clones each.
+
+| Run | Log | Strategy | Package elapsed | Clone p50 / p90 / max | Clone time summed |
+|---|---|---|---|---|---|
+| 1 | `20261214T101204Z-infra-u5-api-1-wal` | WAL_LOG | 56.77 s | 101 / 178 / 353 ms | 121.4 s |
+| 2 | `20261214T101317Z-infra-u5-api-2-filecopy` | FILE_COPY | 56.87 s | 123 / 168 / 354 ms | 134.2 s |
+| 3 | `20261214T101427Z-infra-u5-api-3-filecopy` | FILE_COPY | 57.12 s | 133 / 188 / 454 ms | 146.5 s |
+| 4 | `20261214T101535Z-infra-u5-api-4-wal` | WAL_LOG | 57.22 s | 122 / 215 / 373 ms | 139.9 s |
+
+**What the numbers show.**
+- `internal/store` was faster with FILE_COPY in both pairs, by 3.7 to 5.3 s (mean 30.93 s against 26.43 s). The clone tail was much shorter.
+- In `internal/api` the package times were within 0.5 s of each other. The FILE_COPY clone median was slower.
+- A serial-heavy `internal/alert` set was planned, and stopped after its first run (WAL_LOG, 268 cases, 135.63 s package wall, `20261214T101757Z-infra-u5-alert-1-wal`), once the api set had settled the decision. No alert comparison exists.
+
+**Astra's review** (Codex collaborator, `codex-collab` session `cvert-testaudit-infra` turn 21, read-only, against the PostgreSQL 18 source) found no correctness blocker. Its points:
+- **Settings.** The shared container runs with `fsync`, `synchronous_commit` and `full_page_writes` off (the testcontainers module sets `fsync=off`).
+- **Checkpoints.** FILE_COPY forces an immediate checkpoint before the copy and one after it. Concurrent requests can share a checkpoint, and every `DROP DATABASE` already forces one under either strategy.
+- **Regression risk.** The checkpoints span the whole cluster, so a package whose writes are staggered between clones could get slower.
+- **Templates.** Both templates, including the sealed corpus template, keep their behaviour, and the corpus clone tests should hold unchanged.
+- **Failure paths.** These and the owner sweep are unaffected.
+- **CI.** On 4-vCPU runners with `-race`, it expected a smaller gain or roughly none, and a serial-heavy package could regress.
+- **Storage.** The container's data directory is a Docker volume, not the overlay filesystem, and PostgreSQL 18's FILE_COPY makes real file copies (`file_copy_method = copy`).
+
+The corpus template's one-time creation would have stayed WAL_LOG in any case.
+
 ## 5. Handles `NewTestDB` never closes
 
 Found by the Astra collaborator and checked against the source. `NewTestDB` builds two stores with `store.New(pool)` (`postgres.go:182-183`), and `store.New` opens a `*sql.DB` over the pool with `stdlib.OpenDBFromPool` (`internal/store/store.go:47-55`). `Store` has no `Close` method (`grep -n 'func (s \*Store) Close' internal/store/*.go` prints nothing), and `NewTestDB`'s cleanups close only the two pgx pools (`postgres.go:162,176`). `database/sql` starts a connection-opener goroutine for every `sql.OpenDB` and stops it only in `DB.Close` (Go 1.27 `src/database/sql/sql.go`, `OpenDB` and `Close`). So each `NewTestDB` call leaves two `*sql.DB` values and their goroutines alive until the binary exits, one pair per call at run time (the static site counts, 800 in `internal/api` and 649 in `internal/store`, are not run-time counts). No idle connection is held: `stdlib.OpenDBFromPool` sets `SetMaxIdleConns(0)` (pgx v5.9.2, `stdlib/sql.go:240`; the module pins v5.9.2 in `go.mod`), which is why `pool.Close` does not wait on them.
@@ -130,5 +175,5 @@ Cost in time: probably small (goroutines are cheap, and the pools are closed), n
 |---|---|---|---|---|---|---|
 | INFRA-25 | resource leak | two `*sql.DB` and two goroutines per `NewTestDB` call at run time; time cost not measured | section 5 | close both handles in `NewTestDB`'s cleanup | `internal/testutil/postgres.go`, `postgres_test.go` | low |
 | INFRA-3 | performance | measured: container start 4.1 to 9.3 s plus migration 1.1 to 2.2 s per DB binary, 16 binaries | section 4, results | none: the container start is Docker's, and caching the migration would save 1 to 2 s at the risk of testing a stale schema | — | — |
-| INFRA-29 | performance | clone plus drop 0.16 to 0.49 s cheaper per `NewTestDB` call with `FILE_COPY` when 12 tests start at once (two runs); 1,797 static call sites; wall-clock effect not measured | section 4, results | an experiment before any change: `STRATEGY FILE_COPY` in `NewTestDB` against the default, in repeated, interleaved whole-package runs of a parallel-heavy package (`internal/store` or `internal/api`) and a serial-heavy one, with the orchestrator's agreement for whole-package runs, comparing the package time after startup. Adopt only if the gain holds across the repeats | `internal/testutil/postgres.go` | low in code (one clause); `FILE_COPY` checkpoints before and after each copy, which can slow other databases on the server; worse when clones are serial (0.071 against 0.047 s) |
+| INFRA-29 | performance | clone plus drop 0.16 to 0.49 s cheaper per `NewTestDB` call with `FILE_COPY` when 12 tests start at once (two runs); 1,797 static call sites; wall-clock effect not measured | section 4, results | an experiment before any change: `STRATEGY FILE_COPY` in `NewTestDB` against the default, in repeated, interleaved whole-package runs of a parallel-heavy package (`internal/store` or `internal/api`) and a serial-heavy one, with the orchestrator's agreement for whole-package runs, comparing the package time after startup. Adopt only if the gain holds across the repeats | `internal/testutil/postgres.go` | low in code (one clause); `FILE_COPY` checkpoints before and after each copy, which can slow other databases on the server; worse when clones are serial (0.071 against 0.047 s). **Measured 2026-12-14 and not adopted:** about 14.5% faster in `internal/store`, no change in `internal/api` (section 4, "Whole-package `STRATEGY FILE_COPY` experiment") |
 | INFRA-4 | performance | per test: clone 0.05 to 0.53 s, pools negligible, first connections 0.01 to 0.07 s, drop 0.03 to 0.14 s (section 4, results) | `postgres.go:135-186` | INFRA-29 for the clone; INFRA-25 for the handles; nothing else measured large | `internal/testutil/postgres.go` | low |

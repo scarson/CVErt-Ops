@@ -209,16 +209,7 @@ func TestRecordAlertEvent_Reopen(t *testing.T) {
 		t.Helper()
 		return readAlertEventState(t, s, eventID)
 	}
-	record := func(materialHash string, suppressDelivery bool) uuid.UUID {
-		t.Helper()
-		id, err := s.RecordAlertEvent(ctx, org.ID, r.ID, cveID, materialHash, suppressDelivery)
-		if err != nil {
-			t.Fatalf("RecordAlertEvent: %v", err)
-		}
-		return id
-	}
-
-	if id := record(hash, false); id != uuid.Nil {
+	if id := mustRecordMatch(t, ctx, s, org.ID, r.ID, cveID, hash, false); id != uuid.Nil {
 		t.Errorf("record of an open event returned %v, want uuid.Nil", id)
 	}
 	if e := getEvent(); e.TimesFired != 1 || !e.SuppressDelivery {
@@ -233,14 +224,14 @@ func TestRecordAlertEvent_Reopen(t *testing.T) {
 	backdateAlertEvent(t, s, eventID, time.Hour)
 
 	resolved := getEvent()
-	if id := record("other-hash", false); id == uuid.Nil || id == eventID {
+	if id := mustRecordMatch(t, ctx, s, org.ID, r.ID, cveID, "other-hash", false); id == uuid.Nil || id == eventID {
 		t.Errorf("record at another material_hash returned %v, want a new event ID other than %v", id, eventID)
 	}
 	if e := getEvent(); !e.equal(resolved) {
 		t.Errorf("record at another material_hash changed the event: before %+v, after %+v", resolved, e)
 	}
 
-	if id := record(hash, false); id != eventID {
+	if id := mustRecordMatch(t, ctx, s, org.ID, r.ID, cveID, hash, false); id != eventID {
 		t.Errorf("reopen returned %v, want %v", id, eventID)
 	}
 	e := getEvent()
@@ -257,7 +248,7 @@ func TestRecordAlertEvent_Reopen(t *testing.T) {
 		t.Errorf("last_fired_at = %v, want after first_fired_at %v", e.LastFiredAt, e.FirstFiredAt)
 	}
 
-	if id := record(hash, false); id != uuid.Nil {
+	if id := mustRecordMatch(t, ctx, s, org.ID, r.ID, cveID, hash, false); id != uuid.Nil {
 		t.Errorf("second reopen returned %v, want uuid.Nil", id)
 	}
 	if e := getEvent(); e.TimesFired != 2 {
@@ -280,6 +271,35 @@ func mustRecordMatch(t *testing.T, ctx context.Context, s *testutil.TestDB, orgI
 		t.Fatalf("record match %s/%s: %v", cveID, hash, err)
 	}
 	return id
+}
+
+// recordResult is what one recordMatch call returned.
+type recordResult struct {
+	id  uuid.UUID
+	err error
+}
+
+// startRecordMatch runs recordMatch in a goroutine with a 30-second deadline, for a test
+// that holds a lock the recording will wait on. It returns a channel that receives the
+// result and one that is closed when the call returns. Its cleanup calls release, which
+// must free the held lock, and then waits for the call, so a failing test leaves no
+// statement running; registered after mustBegin, it runs before mustBegin's rollback.
+func startRecordMatch(t *testing.T, ctx context.Context, s *testutil.TestDB, release func(), orgID, ruleID uuid.UUID, cveID, hash string, suppress bool) (<-chan recordResult, <-chan struct{}) {
+	t.Helper()
+	recordCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	res := make(chan recordResult, 1)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		defer cancel()
+		id, err := recordMatch(recordCtx, s, orgID, ruleID, cveID, hash, suppress)
+		res <- recordResult{id, err}
+	}()
+	t.Cleanup(func() {
+		release()
+		<-done
+	})
+	return res, done
 }
 
 // mustSeedResolvedEvent records a match for a new key and resolves it, returning the
@@ -449,8 +469,9 @@ func TestRecordAlertEvent_OtherHashInsertsSecondEvent(t *testing.T) {
 	}
 }
 
-// TestRecordAlertEvent_OneConcurrentCallerGetsID queues eight callers recording the same
-// resolved key behind the org's feed lock. Exactly one reopens the event and gets its ID.
+// TestRecordAlertEvent_OneConcurrentCallerGetsID holds the org's feed lock, starts eight
+// callers recording the same resolved key, and releases the lock once at least two of
+// them wait on it. Exactly one reopens the event and gets its ID.
 func TestRecordAlertEvent_OneConcurrentCallerGetsID(t *testing.T) {
 	t.Parallel()
 	s := testutil.NewTestDB(t)
@@ -465,37 +486,19 @@ func TestRecordAlertEvent_OneConcurrentCallerGetsID(t *testing.T) {
 	holder := mustBegin(t, s.DB())
 	mustExec(t, holder, lockFeedSQL, org.ID)
 
-	type result struct {
-		id  uuid.UUID
-		err error
-	}
 	const callers = 8
-	recordCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
-	defer cancel()
-	results := make(chan result, callers)
-	var wg sync.WaitGroup
-	for range callers {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			got, err := recordMatch(recordCtx, s, org.ID, r.ID, cveID, "h", false)
-			results <- result{got, err}
-		}()
+	release := func() { _ = holder.Rollback() }
+	results := make([]<-chan recordResult, callers)
+	for i := range callers {
+		results[i], _ = startRecordMatch(t, ctx, s, release, org.ID, r.ID, cveID, "h", false)
 	}
-	// Runs before mustBegin's rollback: releases the feed lock so the callers can finish,
-	// then waits for them, so a failing test leaves no statement running.
-	t.Cleanup(func() {
-		_ = holder.Rollback()
-		wg.Wait()
-	})
 
 	waitForFeedLockWaiters(t, s.DB(), org.ID, 2)
 	mustCommit(t, holder)
-	wg.Wait()
-	close(results)
 
 	var winners, losers int
-	for res := range results {
+	for _, ch := range results {
+		res := <-ch
 		switch {
 		case res.err != nil:
 			t.Errorf("recordMatch: %v", res.err)
@@ -568,9 +571,9 @@ func TestRecordAlertEvent_WriterBeatsRetention(t *testing.T) {
 }
 
 // TestRecordAlertEvent_RetentionDeletesEventDuringRecord has retention delete an expired,
-// resolved event while a match for it is being recorded. Transaction R holds the event's
-// row lock while the recording waits on it, then deletes the row and commits. The fire
-// must not be lost: it is recorded as a new event.
+// resolved event while a match for it is being recorded. The retention transaction holds
+// the event's row lock while the recording waits on it, then deletes the row and commits.
+// The fire must not be lost: it is recorded as a new event.
 func TestRecordAlertEvent_RetentionDeletesEventDuringRecord(t *testing.T) {
 	t.Parallel()
 	s := testutil.NewTestDB(t)
@@ -587,25 +590,7 @@ func TestRecordAlertEvent_RetentionDeletesEventDuringRecord(t *testing.T) {
 	mustExec(t, retention, "SET LOCAL app.bypass_rls = 'on'")
 	mustExec(t, retention, `SELECT id FROM alert_events WHERE id = $1 FOR UPDATE`, oldID)
 
-	type result struct {
-		id  uuid.UUID
-		err error
-	}
-	recordCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
-	defer cancel()
-	res := make(chan result, 1)
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		got, err := recordMatch(recordCtx, s, org.ID, r.ID, cveID, "h", false)
-		res <- result{got, err}
-	}()
-	// Runs before mustBegin's rollback: releases the row lock so the recording can
-	// finish, then waits for it, so a failing test leaves no statement running.
-	t.Cleanup(func() {
-		_ = retention.Rollback()
-		<-done
-	})
+	res, done := startRecordMatch(t, ctx, s, func() { _ = retention.Rollback() }, org.ID, r.ID, cveID, "h", false)
 
 	s.WaitForLockWait(t, ctx, "alert_events", done)
 	mustExec(t, retention, `DELETE FROM alert_events WHERE id = $1`, oldID)
@@ -672,25 +657,7 @@ func TestRecordAlertEvent_ReopenTimeIsRecordingStatementStart(t *testing.T) {
 	holder := mustBegin(t, s.DB())
 	mustExec(t, holder, lockFeedSQL, org.ID)
 
-	type result struct {
-		id  uuid.UUID
-		err error
-	}
-	recordCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
-	defer cancel()
-	res := make(chan result, 1)
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		got, err := recordMatch(recordCtx, s, org.ID, r.ID, cveID, "h", false)
-		res <- result{got, err}
-	}()
-	// Runs before mustBegin's rollback: releases the feed lock so the recording can
-	// finish, then waits for it, so a failing test leaves no statement running.
-	t.Cleanup(func() {
-		_ = holder.Rollback()
-		<-done
-	})
+	res, done := startRecordMatch(t, ctx, s, func() { _ = holder.Rollback() }, org.ID, r.ID, cveID, "h", false)
 
 	s.WaitForLockWait(t, ctx, "LockAlertEventFeed", done)
 	mustCommit(t, holder)

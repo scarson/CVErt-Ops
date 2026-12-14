@@ -1,7 +1,7 @@
 # Record an alert match in one statement
 
 > **Date:** 2026-12-14
-> **Commits:** `89114f2d` on `claude/atomic-match-recording`
+> **Commits:** `89114f2d`, `9aa6fb87` on `claude/atomic-match-recording`
 > **Plan:** `dev/plans/2026-12-14-atomic-alert-event-recording.md` (Task 2: one store method records a match)
 
 ## What was built
@@ -23,7 +23,7 @@
 ## Gotchas discovered
 
 - **A `BEFORE UPDATE` row trigger fires for `INSERT ... ON CONFLICT DO UPDATE`** when the update branch runs, with `OLD` the existing row. `TestRecordAlertEvent_ReopenTimeIsRecordingStatementStart` relies on this and confirms it: the probe table holds exactly one row after the reopen.
-- **`ON CONFLICT DO NOTHING` does not wait on a row lock** — it saw the row that transaction R held `FOR UPDATE` and returned at once, which is why the old two-step protocol waited only in the reopen's `UPDATE`, then found the row deleted. The upsert's `DO UPDATE` waits on R, then retries the insert.
+- **`ON CONFLICT DO NOTHING` does not wait on a row lock** — it saw the row that the retention transaction held `FOR UPDATE` and returned at once, which is why the old two-step protocol waited only in the reopen's `UPDATE`, then found the row deleted. The upsert's `DO UPDATE` waits on the retention transaction, then retries the insert.
 - **`WaitForLockWait(..., "alert_events", ...)`** matches both the old `UPDATE alert_events` and the upsert's `INSERT INTO alert_events`; for the feed-lock wait the substring `LockAlertEventFeed` (sqlc's name comment) avoids matching the test holder's own lock statement, which is idle rather than waiting anyway.
 
 ## Quality checks

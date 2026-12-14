@@ -43,8 +43,10 @@ WHERE id = $1 AND org_id = $2 AND deleted_at IS NULL
 FOR UPDATE;
 
 -- name: ListLiveWatchlistItems :many
+-- A null item_type lists every live item, otherwise only the live items of that type.
 SELECT * FROM watchlist_items
-WHERE watchlist_id = $1 AND org_id = $2 AND deleted_at IS NULL;
+WHERE watchlist_id = sqlc.arg(watchlist_id) AND org_id = sqlc.arg(org_id) AND deleted_at IS NULL
+  AND (sqlc.narg(item_type)::watchlist_item_type IS NULL OR item_type = sqlc.narg(item_type)::watchlist_item_type);
 
 -- name: SoftDeleteWatchlistItemsByID :exec
 UPDATE watchlist_items
@@ -74,10 +76,11 @@ JOIN watchlists w ON w.id = wi.watchlist_id AND w.deleted_at IS NULL
 WHERE wi.id = $1 AND wi.watchlist_id = $2 AND wi.org_id = $3 AND wi.deleted_at IS NULL
 LIMIT 1;
 
--- name: SoftDeleteWatchlistItem :execrows
+-- name: SoftDeleteWatchlistItem :one
 UPDATE watchlist_items
 SET deleted_at = now()
-WHERE id = $1 AND watchlist_id = $2 AND org_id = $3 AND deleted_at IS NULL;
+WHERE id = $1 AND watchlist_id = $2 AND org_id = $3 AND deleted_at IS NULL
+RETURNING *;
 
 -- name: CountOwnedWatchlistsByIDs :one
 -- Validates that all given watchlist IDs belong to the org and are not deleted.

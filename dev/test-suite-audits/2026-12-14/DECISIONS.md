@@ -10,6 +10,16 @@ Items that the orchestrator and Astra could not agree on, proposed test deletion
 
 > **Standing instruction (Sam, 2026-12-14, about 07:20 UTC).** "I'm heading to bed so do not block on asking me things - collaborate with your collaborators and make sensible decisions and record them for later review." From this point the orchestrator decides the open items below with Astra and marks each "decided by the orchestrator, for Sam's review". Items that the brief reserves for Sam whatever happens stay open: a product-defect fix on a security, tenant-isolation, data-integrity or API-contract path that involves a real trade-off, and anything the orchestrator and Astra cannot agree on.
 
+### Part of the campaign cannot finish until the fan-out change merges (2026-12-14, for Sam's information)
+
+**What holds what.** The fan-out-per-event implementation (session "Implement alert fan-out recorded on the event", branch `claude/alert-fanout-impl-7f13e9`, plan `dev/plans/2026-12-14-alert-fanout-recorded-on-event-plan.md`) started at about 07:52 UTC. Its session said its PR is "many hours away, not tonight", and that you decide when it merges. Its file list (`CAMPAIGN.md` section 3) covers the large test files of `internal/alert` and `internal/notify`, nine test files in `internal/store`, and `internal/alert/evaluator.go`.
+
+**Campaign work that therefore waits past tonight:** the evaluator test seeding through the merge pipeline and the `t.Parallel` additions in `internal/alert` (up to about 20 s, and 62 raw-SQL fixture sites), the `internal/notify` client, receiver and log-capture units, the long-pole fixture in `internal/store`'s activation test, and the store tests in held files.
+
+**What was arranged so that less waits.** That session agreed that the three-test SMTP dial-timeout change in `internal/notify` (about 14 s) lands now, ahead of its later task that rewrites nearby tests. It was asked whether the candidate-cap change you approved (114 s) may land between two of its tasks. Its answer (about 07:55 UTC): yes if the change is on `dev` before its third task starts, expected one to two hours later, because that task adds a function in `internal/alert/evaluator.go` that calls the same query functions; after that point the change would conflict and must wait for the whole PR. The cap change was therefore moved to the front of the alert session's queue, with every acceptance criterion unchanged. The orchestrator merges it only after that session confirms its third task has not started. If the window is missed, the change waits and only a rebase is lost.
+
+**For you.** When the fan-out PR merges, the held units can be assigned from `FINDINGS.md` section 6. The child sessions keep their context for that; if they are gone, the inventories and this log are enough to restart each unit.
+
 ### Codex turns at once: the orchestrator and Astra disagree on how to count your cap (2026-12-14, open, needs Sam)
 
 **Your rule.** "Keep this campaign to at most eight concurrent agents (Claude sessions plus Codex turns in flight)."

@@ -3,6 +3,7 @@
 package store_test
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -15,6 +16,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/lib/pq"
 	"github.com/scarson/cvert-ops/internal/store"
+	generated "github.com/scarson/cvert-ops/internal/store/generated"
 	"github.com/scarson/cvert-ops/internal/testutil"
 )
 
@@ -437,14 +439,20 @@ var orphanAgedFireTime = time.Date(2026, time.January, 1, 0, 0, 0, 0, time.UTC)
 // orphanAgedFireTime, so a recovery scan treats them as past its bound.
 func agePastRecoveryBound(t *testing.T, s *testutil.TestDB, ctx context.Context, eventIDs ...uuid.UUID) {
 	t.Helper()
+	setFireTimes(t, s, ctx, orphanAgedFireTime, eventIDs...)
+}
+
+// setFireTimes sets first_fired_at and last_fired_at of each event to at.
+func setFireTimes(t *testing.T, s *testutil.TestDB, ctx context.Context, at time.Time, eventIDs ...uuid.UUID) {
+	t.Helper()
 	res, err := s.DB().ExecContext(ctx,
 		`UPDATE alert_events SET first_fired_at = $1, last_fired_at = $1 WHERE id = ANY($2::uuid[])`,
-		orphanAgedFireTime, pq.Array(eventIDs))
+		at, pq.Array(eventIDs))
 	if err != nil {
-		t.Fatalf("age alert events: %v", err)
+		t.Fatalf("set alert event fire times: %v", err)
 	}
 	if n, err := res.RowsAffected(); err != nil || n != int64(len(eventIDs)) {
-		t.Fatalf("aged %d alert events (%v), want %d", n, err, len(eventIDs))
+		t.Fatalf("set fire times of %d alert events (%v), want %d", n, err, len(eventIDs))
 	}
 }
 
@@ -456,15 +464,29 @@ func orphanedEvents(t *testing.T, s *testutil.TestDB, ctx context.Context) map[u
 	if err := s.DB().QueryRowContext(ctx, `SELECT now()`).Scan(&bound); err != nil {
 		t.Fatalf("read now(): %v", err)
 	}
-	rows, err := s.OrphanedAlertEvents(ctx, time.Time{}, uuid.Nil, bound, 100)
-	if err != nil {
-		t.Fatalf("OrphanedAlertEvents: %v", err)
-	}
+	return orphanedBefore(t, s, ctx, bound)
+}
+
+// orphanedBefore runs the recovery scan from the zero cursor with bound, and returns the
+// org ID of each event it returns, by event ID.
+func orphanedBefore(t *testing.T, s *testutil.TestDB, ctx context.Context, bound time.Time) map[uuid.UUID]uuid.UUID {
+	t.Helper()
+	rows := orphanPage(t, s, ctx, time.Time{}, uuid.Nil, bound, 100)
 	got := make(map[uuid.UUID]uuid.UUID, len(rows))
 	for _, row := range rows {
 		got[row.ID] = row.OrgID
 	}
 	return got
+}
+
+// orphanPage runs one page of the recovery scan, failing the test on an error.
+func orphanPage(t *testing.T, s *testutil.TestDB, ctx context.Context, cursorTime time.Time, cursorID uuid.UUID, bound time.Time, limit int) []generated.OrphanedAlertEventsRow {
+	t.Helper()
+	rows, err := s.OrphanedAlertEvents(ctx, cursorTime, cursorID, bound, limit)
+	if err != nil {
+		t.Fatalf("OrphanedAlertEvents: %v", err)
+	}
+	return rows
 }
 
 // mustFanOutNow claims the event's payload with FanOutAlertEvent and no debounce, so its
@@ -2398,5 +2420,348 @@ func TestOrphanedAlertEvents_SkipsSuspendedOrg(t *testing.T) {
 	}
 	if !isOrphaned() {
 		t.Errorf("after unsuspend: event not returned for recovery")
+	}
+}
+
+// orphanScanBound is the bound the recovery scan tests pass: an hour after
+// orphanAgedFireTime, so an event aged to that time fired before it.
+var orphanScanBound = orphanAgedFireTime.Add(time.Hour)
+
+// alertDelivery is one alert delivery of a rule.
+type alertDelivery struct {
+	ID      uuid.UUID
+	Status  string
+	Entries []json.RawMessage
+}
+
+// ruleAlertDeliveries returns the rule's alert deliveries in every status, oldest first.
+func ruleAlertDeliveries(t *testing.T, s *testutil.TestDB, ctx context.Context, ruleID uuid.UUID) []alertDelivery {
+	t.Helper()
+	rows, err := s.DB().QueryContext(ctx, `
+		SELECT id, status, payload FROM notification_deliveries
+		WHERE rule_id = $1 AND kind = 'alert' ORDER BY created_at, id`, ruleID)
+	if err != nil {
+		t.Fatalf("read alert deliveries: %v", err)
+	}
+	defer func() { _ = rows.Close() }()
+	var deliveries []alertDelivery
+	for rows.Next() {
+		var d alertDelivery
+		var raw []byte
+		if err := rows.Scan(&d.ID, &d.Status, &raw); err != nil {
+			t.Fatalf("scan alert delivery: %v", err)
+		}
+		if err := json.Unmarshal(raw, &d.Entries); err != nil {
+			t.Fatalf("decode alert delivery payload %s: %v", raw, err)
+		}
+		deliveries = append(deliveries, d)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("read alert deliveries: %v", err)
+	}
+	return deliveries
+}
+
+// mustOneAlertDelivery returns the rule's one alert delivery, failing the test if the
+// rule has another number of them.
+func mustOneAlertDelivery(t *testing.T, s *testutil.TestDB, ctx context.Context, ruleID uuid.UUID, msg string) alertDelivery {
+	t.Helper()
+	deliveries := ruleAlertDeliveries(t, s, ctx, ruleID)
+	if len(deliveries) != 1 {
+		t.Fatalf("%s: rule %s has alert deliveries %+v, want one", msg, ruleID, deliveries)
+	}
+	return deliveries[0]
+}
+
+// setDeliveryCreatedAt sets the delivery's created_at to at.
+func setDeliveryCreatedAt(t *testing.T, s *testutil.TestDB, ctx context.Context, id uuid.UUID, at time.Time) {
+	t.Helper()
+	res, err := s.DB().ExecContext(ctx, `UPDATE notification_deliveries SET created_at = $1 WHERE id = $2`, at, id)
+	if err != nil {
+		t.Fatalf("set created_at of delivery %s: %v", id, err)
+	}
+	if n, err := res.RowsAffected(); err != nil || n != 1 {
+		t.Fatalf("set created_at of %d deliveries (%v), want 1", n, err)
+	}
+}
+
+// TestAlertRecoveryBound checks the newest fire time orphan recovery reads: the
+// database's now() minus five minutes. now() is fixed for a transaction, so the query
+// and now() are read in one transaction and compared exactly.
+func TestAlertRecoveryBound(t *testing.T) {
+	t.Parallel()
+	s := testutil.NewTestDB(t)
+	ctx := context.Background()
+
+	t.Run("five minutes before now", func(t *testing.T) {
+		tx, err := s.DB().BeginTx(ctx, nil)
+		if err != nil {
+			t.Fatalf("begin: %v", err)
+		}
+		defer func() { _ = tx.Rollback() }()
+		bound, err := generated.New(tx).AlertRecoveryBound(ctx)
+		if err != nil {
+			t.Fatalf("AlertRecoveryBound query: %v", err)
+		}
+		var now time.Time
+		if err := tx.QueryRowContext(ctx, `SELECT now()`).Scan(&now); err != nil {
+			t.Fatalf("read now(): %v", err)
+		}
+		if want := now.Add(-5 * time.Minute); !bound.Equal(want) {
+			t.Errorf("bound = %v, want now() %v minus five minutes, %v", bound, now, want)
+		}
+	})
+
+	t.Run("store method", func(t *testing.T) {
+		bound, err := s.AlertRecoveryBound(ctx)
+		if err != nil {
+			t.Fatalf("Store.AlertRecoveryBound: %v", err)
+		}
+		if bound.IsZero() {
+			t.Error("Store.AlertRecoveryBound returned the zero time")
+		}
+	})
+}
+
+// TestOrphanedAlertEvents_ScanExclusions checks in one database which events the
+// recovery scan returns. It returns an open event whose payload is owed and that fired
+// before the bound (the control), and such an event on a rule that has a delivery created
+// after the event fired: deliveries are not part of the condition (case 4). It leaves out
+// an event that fired at or after the bound, a resolved event with a leftover payload, a
+// suspended org's owed event, and two events whose fan-out claimed their payload: one
+// whose delivery retention then deleted (case 2), and one appended to a batch created ten
+// minutes before it fired (case 1). Each case has its own org and rule, so no case's
+// deliveries are on another case's rule.
+func TestOrphanedAlertEvents_ScanExclusions(t *testing.T) {
+	t.Parallel()
+	s := testutil.NewTestDB(t)
+	ctx := context.Background()
+	fired := orphanAgedFireTime
+
+	// Case 2: the fan-out ran, its delivery succeeded, and retention deleted the delivery.
+	// Its delivery is claimed before any other case writes one.
+	retained := newFanoutFixture(t, ctx, s, "ScanRetained", 1)
+	retainedEvent := retained.fire(t, ctx, s, "CVE-2024-0101", "h", fanoutPayloadFor(t, "CVE-2024-0101", 0.1))
+	mustFanOutNow(t, s, ctx, retained.orgID, retainedEvent)
+	retainedDelivery := mustOneAlertDelivery(t, s, ctx, retained.ruleID, "case 2 fan-out")
+	mustCompleteDelivery(t, s, ctx, s.ClaimDeliveryWhenDue(t, ctx, retainedDelivery.ID))
+	setFireTimes(t, s, ctx, fired, retainedEvent)
+	setDeliveryCreatedAt(t, s, ctx, retainedDelivery.ID, fired.Add(time.Second))
+	if n, err := s.CleanupNotificationDeliveries(ctx, []uuid.UUID{retained.orgID}, orphanScanBound, 100); err != nil || n != 1 {
+		t.Fatalf("CleanupNotificationDeliveries = %d, %v, want 1 deleted", n, err)
+	}
+	assertNoDeliveries(t, s, retained.ruleID, "case 2 after retention")
+
+	// Case 1: an earlier event on another CVE opens a batch, the event's fan-out appends
+	// to it, and the batch was created ten minutes before the event fired.
+	appended := newFanoutFixture(t, ctx, s, "ScanAppended", 1)
+	openerPayload := fanoutPayloadFor(t, "CVE-2024-0102", 0.1)
+	opener := appended.fire(t, ctx, s, "CVE-2024-0102", "h", openerPayload)
+	mustFanOutNow(t, s, ctx, appended.orgID, opener)
+	appendedPayload := fanoutPayloadFor(t, "CVE-2024-0103", 0.2)
+	appendedEvent := appended.fire(t, ctx, s, "CVE-2024-0103", "h", appendedPayload)
+	mustFanOutNow(t, s, ctx, appended.orgID, appendedEvent)
+	batch := mustOneAlertDelivery(t, s, ctx, appended.ruleID, "case 1 fan-outs")
+	if want := canonicalEntries(t, []json.RawMessage{openerPayload, appendedPayload}); !slices.Equal(canonicalEntries(t, batch.Entries), want) {
+		t.Fatalf("case 1 batch entries %s, want %s", canonicalEntries(t, batch.Entries), want)
+	}
+	setFireTimes(t, s, ctx, fired, appendedEvent)
+	setDeliveryCreatedAt(t, s, ctx, batch.ID, fired.Add(-10*time.Minute))
+
+	// Case 4: a lost event, and a delivery on its rule, from another event's fan-out,
+	// created a minute after the lost event fired.
+	busy := newFanoutFixture(t, ctx, s, "ScanBusyRule", 1)
+	lostEvent := busy.fire(t, ctx, s, "CVE-2024-0104", "h", fanoutPayloadFor(t, "CVE-2024-0104", 0.1))
+	other := busy.fire(t, ctx, s, "CVE-2024-0105", "h", fanoutPayloadFor(t, "CVE-2024-0105", 0.1))
+	mustFanOutNow(t, s, ctx, busy.orgID, other)
+	otherDelivery := mustOneAlertDelivery(t, s, ctx, busy.ruleID, "case 4 fan-out")
+	setFireTimes(t, s, ctx, fired, lostEvent)
+	setDeliveryCreatedAt(t, s, ctx, otherDelivery.ID, fired.Add(time.Minute))
+
+	// The control: an owed open event of an active org that fired before the bound.
+	control := newFanoutFixture(t, ctx, s, "ScanControl", 1)
+	controlEvent := control.fire(t, ctx, s, "CVE-2024-0106", "h", fanoutPayloadFor(t, "CVE-2024-0106", 0.1))
+	setFireTimes(t, s, ctx, fired, controlEvent)
+
+	// Owed open events that fired after the bound and at it.
+	young := newFanoutFixture(t, ctx, s, "ScanYoung", 1)
+	youngEvent := young.fire(t, ctx, s, "CVE-2024-0107", "h", fanoutPayloadFor(t, "CVE-2024-0107", 0.1))
+	atBoundEvent := young.fire(t, ctx, s, "CVE-2024-0108", "h", fanoutPayloadFor(t, "CVE-2024-0108", 0.1))
+	setFireTimes(t, s, ctx, orphanScanBound.Add(time.Minute), youngEvent)
+	setFireTimes(t, s, ctx, orphanScanBound, atBoundEvent)
+
+	// A resolved event whose payload is left over.
+	resolved := newFanoutFixture(t, ctx, s, "ScanResolved", 1)
+	resolvedEvent := resolved.fire(t, ctx, s, "CVE-2024-0109", "h", fanoutPayloadFor(t, "CVE-2024-0109", 0.1))
+	resolved.resolve(t, ctx, s, "CVE-2024-0109")
+	if e := readAlertEventState(t, s, resolvedEvent); e.LastMatchState {
+		t.Fatalf("event %s is open after the resolve, want resolved", resolvedEvent)
+	}
+	if readFanoutPayload(t, s, resolvedEvent) == nil {
+		t.Fatalf("resolved event %s has no payload, want its leftover payload", resolvedEvent)
+	}
+	setFireTimes(t, s, ctx, fired, resolvedEvent)
+
+	// A suspended org's owed open event, recorded while the org was active.
+	suspended := newFanoutFixture(t, ctx, s, "ScanSuspended", 1)
+	suspendedEvent := suspended.fire(t, ctx, s, "CVE-2024-0110", "h", fanoutPayloadFor(t, "CVE-2024-0110", 0.1))
+	setFireTimes(t, s, ctx, fired, suspendedEvent)
+	setOrgSuspended(t, s, suspended.orgID, true)
+	if readFanoutPayload(t, s, suspendedEvent) == nil {
+		t.Fatalf("suspended org's event %s has no payload, want it owed", suspendedEvent)
+	}
+
+	got := orphanedBefore(t, s, ctx, orphanScanBound)
+	for _, want := range []struct {
+		name  string
+		id    uuid.UUID
+		orgID uuid.UUID
+	}{
+		{"owed open event (control)", controlEvent, control.orgID},
+		{"lost event on a rule with a later delivery (case 4)", lostEvent, busy.orgID},
+	} {
+		if orgID, ok := got[want.id]; !ok || orgID != want.orgID {
+			t.Errorf("%s %s: returned %v with org %s, want returned with org %s", want.name, want.id, ok, orgID, want.orgID)
+		}
+	}
+	for _, left := range []struct {
+		name string
+		id   uuid.UUID
+	}{
+		{"event that fired after the bound", youngEvent},
+		{"event that fired at the bound", atBoundEvent},
+		{"resolved event with a leftover payload", resolvedEvent},
+		{"suspended org's event", suspendedEvent},
+		{"fanned-out event whose delivery retention deleted (case 2)", retainedEvent},
+		{"fanned-out event appended to a batch created before it fired (case 1)", appendedEvent},
+	} {
+		if _, ok := got[left.id]; ok {
+			t.Errorf("%s %s returned for recovery", left.name, left.id)
+		}
+	}
+}
+
+// TestOrphanedAlertEvents_PagesWithEqualTimestamps pages through three owed events with
+// one last_fired_at. The scan orders them by ID within the time, so a page that ends
+// inside the tie continues from the last row's ID.
+func TestOrphanedAlertEvents_PagesWithEqualTimestamps(t *testing.T) {
+	t.Parallel()
+	s := testutil.NewTestDB(t)
+	ctx := context.Background()
+
+	f := newFanoutFixture(t, ctx, s, "ScanPages", 1)
+	var ids []uuid.UUID
+	for _, cveID := range []string{"CVE-2024-0111", "CVE-2024-0112", "CVE-2024-0113"} {
+		ids = append(ids, f.fire(t, ctx, s, cveID, "h", fanoutPayloadFor(t, cveID, 0.1)))
+	}
+	setFireTimes(t, s, ctx, orphanAgedFireTime, ids...)
+	slices.SortFunc(ids, func(a, b uuid.UUID) int { return bytes.Compare(a[:], b[:]) })
+
+	assertPage := func(rows []generated.OrphanedAlertEventsRow, want []uuid.UUID, page string) {
+		t.Helper()
+		got := make([]uuid.UUID, len(rows))
+		for i, row := range rows {
+			got[i] = row.ID
+			if row.OrgID != f.orgID || !row.LastFiredAt.Equal(orphanAgedFireTime) {
+				t.Errorf("%s row %d = %+v, want org %s and last_fired_at %v", page, i, row, f.orgID, orphanAgedFireTime)
+			}
+		}
+		if !slices.Equal(got, want) {
+			t.Fatalf("%s returned events %v, want %v", page, got, want)
+		}
+	}
+	first := orphanPage(t, s, ctx, time.Time{}, uuid.Nil, orphanScanBound, 2)
+	assertPage(first, ids[:2], "first page")
+	second := orphanPage(t, s, ctx, first[1].LastFiredAt, first[1].ID, orphanScanBound, 2)
+	assertPage(second, ids[2:], "second page")
+}
+
+// TestOrphanedAlertEvents_LateAppendBoundary is the late-append boundary case. An event's
+// transaction starts at T-2s and waits on locks, and its recording statement starts at T,
+// which is the event's fire time. Its fan-out appends it to an open debounce batch created
+// at T-61s, which lies between one minute before the transaction start (T-62s) and one
+// minute before the statement start (T-60s), and the batch then succeeds. A scan that
+// hides an event when a delivery on its rule was created at or after a minute before its
+// fire time sends this event again; the scan leaves it out, because its fan-out claimed
+// its payload. The timeline is set from fixed timestamps, since clock readings from
+// different transactions can tie or step back, and nothing stores the transaction start.
+func TestOrphanedAlertEvents_LateAppendBoundary(t *testing.T) {
+	t.Parallel()
+	s := testutil.NewTestDB(t)
+	ctx := context.Background()
+	f := newFanoutFixture(t, ctx, s, "LateAppend", 1)
+
+	// 1. The fan-out of an earlier event on another CVE of the rule opens a batch on the
+	// rule's channel.
+	openerPayload := fanoutPayloadFor(t, "CVE-2024-0121", 0.1)
+	opener := f.fire(t, ctx, s, "CVE-2024-0121", "h", openerPayload)
+	mustFanOutNow(t, s, ctx, f.orgID, opener)
+	batchID := mustOneAlertDelivery(t, s, ctx, f.ruleID, "opening fan-out").ID
+
+	// 2. The event under test is recorded with its payload, and its fan-out appends it to
+	// that batch.
+	eventPayload := fanoutPayloadFor(t, "CVE-2024-0122", 0.2)
+	eventID := f.fire(t, ctx, s, "CVE-2024-0122", "h", eventPayload)
+	mustFanOutNow(t, s, ctx, f.orgID, eventID)
+	batch := mustOneAlertDelivery(t, s, ctx, f.ruleID, "appending fan-out")
+	if batch.ID != batchID {
+		t.Fatalf("appending fan-out wrote delivery %s, want batch %s", batch.ID, batchID)
+	}
+	if want := canonicalEntries(t, []json.RawMessage{openerPayload, eventPayload}); !slices.Equal(canonicalEntries(t, batch.Entries), want) {
+		t.Fatalf("batch entries %s, want %s", canonicalEntries(t, batch.Entries), want)
+	}
+
+	// 3. The timeline. T is ten minutes before the database's now(), read once, which also
+	// puts the event before the recovery bound.
+	var fireTime time.Time
+	if err := s.DB().QueryRowContext(ctx, `SELECT now() - interval '10 minutes'`).Scan(&fireTime); err != nil {
+		t.Fatalf("read the fire time: %v", err)
+	}
+	txStart := fireTime.Add(-2 * time.Second)
+	setFireTimes(t, s, ctx, fireTime, eventID)
+	setDeliveryCreatedAt(t, s, ctx, batchID, fireTime.Add(-61*time.Second))
+
+	// 4. The stored batch lies on both sides of the boundary: after one minute before the
+	// transaction start, and before one minute before the fire time.
+	var afterTxStartMinute, beforeFireMinute bool
+	if err := s.DB().QueryRowContext(ctx, `
+		SELECT nd.created_at > $3::timestamptz - interval '1 minute',
+		       nd.created_at < ae.last_fired_at - interval '1 minute'
+		FROM notification_deliveries nd, alert_events ae
+		WHERE nd.id = $1 AND ae.id = $2`, batchID, eventID, txStart).Scan(&afterTxStartMinute, &beforeFireMinute); err != nil {
+		t.Fatalf("read the stored timeline: %v", err)
+	}
+	if !afterTxStartMinute || !beforeFireMinute {
+		t.Fatalf("batch created_at after (T-2s)-1min = %v, before last_fired_at-1min = %v, want both", afterTxStartMinute, beforeFireMinute)
+	}
+
+	// 5. The batch succeeds, and it is the rule's only delivery.
+	claim := s.ClaimDeliveryWhenDue(t, ctx, batchID)
+	if claim.ID != batchID {
+		t.Fatalf("claimed delivery %s, want batch %s", claim.ID, batchID)
+	}
+	mustCompleteDelivery(t, s, ctx, claim)
+	if d := mustOneAlertDelivery(t, s, ctx, f.ruleID, "after the batch succeeded"); d.ID != batchID || d.Status != "succeeded" {
+		t.Fatalf("rule's delivery %s is %s, want batch %s succeeded", d.ID, d.Status, batchID)
+	}
+	var deliveries int
+	if err := s.DB().QueryRowContext(ctx, `SELECT count(*) FROM notification_deliveries WHERE rule_id = $1`, f.ruleID).Scan(&deliveries); err != nil {
+		t.Fatalf("count deliveries: %v", err)
+	}
+	if deliveries != 1 {
+		t.Fatalf("rule has %d deliveries, want only the batch", deliveries)
+	}
+
+	// 6. The scan leaves the event out. The control is an owed open event of another org
+	// with the same fire time.
+	control := newFanoutFixture(t, ctx, s, "LateAppendControl", 1)
+	controlEvent := control.fire(t, ctx, s, "CVE-2024-0123", "h", fanoutPayloadFor(t, "CVE-2024-0123", 0.1))
+	setFireTimes(t, s, ctx, fireTime, controlEvent)
+	got := orphanedBefore(t, s, ctx, fireTime.Add(5*time.Minute))
+	if _, ok := got[eventID]; ok {
+		t.Errorf("event %s, appended to a batch that succeeded, returned for recovery", eventID)
+	}
+	if orgID, ok := got[controlEvent]; !ok || orgID != control.orgID {
+		t.Errorf("owed control event %s: returned %v with org %s, want returned with org %s", controlEvent, ok, orgID, control.orgID)
 	}
 }

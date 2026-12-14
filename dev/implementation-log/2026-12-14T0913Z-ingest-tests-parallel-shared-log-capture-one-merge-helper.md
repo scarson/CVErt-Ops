@@ -7,7 +7,7 @@
 | Change | Files | Description |
 |---|---|---|
 | Shared log capture (SD-41) | `internal/ingest/epss_test.go`, `handler_archive_test.go`, `handler_deadline_test.go`, `handler_test.go` | The 13 `captureLogs` calls use `testutil.CaptureDefaultLog(t, testutil.TextLog, nil)`; the local helper is gone. The shared capture makes Go refuse a parallel caller (`t.Setenv`) where the local one only had a comment. |
-| Error detail on the same record | `handler_test.go` | `logLine` returns the one captured record containing a message. Three tests now check the error detail on that record. `TestFeedHandler_RealtimeEval_ErrorDoesNotFailIngest` could not fail before: its evaluator error `"evaluation failed"` is part of the message `"realtime alert evaluation failed"`, so a record without the `error` attribute still matched. The evaluator now returns `"evaluator unavailable"`. Found in the Astra plan review. |
+| Error detail on the same record | `handler_test.go` | `logLine` returns the one captured record containing a message. Three tests now check the error detail on that record. The error-detail check of `TestFeedHandler_RealtimeEval_ErrorDoesNotFailIngest` could not fail before (its other checks could): its evaluator error `"evaluation failed"` is part of the message `"realtime alert evaluation failed"`, so a record without the `error` attribute still matched. The evaluator now returns `"evaluator unavailable"`. Found in the Astra plan review. |
 | Backoff table (SD-42) | `handler_test.go` | `TestBackoffDuration` with subtests `negative_input`, `zero`, `one`, `capped`, same assertions as the four functions it replaces. |
 | Parallel (SD-40) | `epss_test.go`, `handler_deadline_test.go`, `handler_test.go`, `scheduler_test.go` | `t.Parallel()` in 26 tests (plus the backoff table). The 13 capturing tests and the 4 feed-registry tests stay serial; Go finishes them before it resumes any parallel test. |
 | One ingest helper (SD-32, in-package part) | `internal/merge/kev_fields_integration_test.go`, `match_inputs_integration_test.go` | `ingestOrFatal` deleted; its 11 calls use `mustIngest`, which also names the CVE on failure. |
@@ -19,7 +19,7 @@ No production code changed.
 
 All runs through `test-targeted go` with named tests; logs in `C:\Users\Sam\.local\state\cvert-test-audit\2026-12-14\runs\store-data\`.
 
-Ingest, every test of the package by name, before runs from a detached worktree at `40732f8b` alternating with the branch:
+Ingest, every test of the package by name (51 top-level tests before, 48 after the backoff fold). The first before run used this worktree at `7053f25b`, which only adds the plan to `40732f8b`; the other two used a detached worktree at `40732f8b`, alternating with the branch:
 
 | Run | Package elapsed | Log |
 |---|---:|---|

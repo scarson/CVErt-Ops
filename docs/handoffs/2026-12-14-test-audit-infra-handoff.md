@@ -5,6 +5,29 @@
 
 ## Headline state (observed 2026-12-14 08:14Z; later updates stamped in each entry)
 
+- **Update 10:52Z (current; the entries below it are history).**
+  - **Merged to `dev`, with every CI job passing:**
+    - #377: corpus template, `NewCorpusDB`.
+    - #389: shared SMTP sink, `SharedSMTP` and `NewMailbox`.
+    - #401: `NewTestDB` closes its store handles, merged at `8aac8a16`.
+    - #404: `Mailbox.Message` returns the body.
+    - #410: FILE_COPY experiment recorded, not adopted (docs).
+    - #413: six store-level `TestDB` helpers, merged at `7437522b`.
+
+    Their plans' banners read ✅ SHIPPED. #404 and #410 had no plan.
+  - **Open:**
+    - **#418, `MockOIDC` options and `NewMockGoogle`.** Head `e12a84a7`, PR review round 1 applied, CI pending; the orchestrator has the ready line. The api session asked to be told when it merges, so it can move its 12 Google-fake callers. The orchestrator passes that on.
+    - **The fixture-client PR.** Branch `claude/test-audit-fixture-client`: `newFixtureClient` exported as `NewFixtureClient`, which also carries this handoff update. It was being opened.
+  - **Remaining queue,** after the orchestrator's re-order in D8:
+    1. Unit 6, the bulk CVE builder. It is deferred, because its consumers sit in files the fan-out work holds.
+    2. testutil's own container tests (INFRA-26, INFRA-12).
+    3. The CI unit, last. Re-scope it against the merged workflow (#355); the orchestrator wants a few lines first on what is still worth changing.
+    4. The deferred `testing-pitfalls.md` bullet, below.
+  - **Findings handed to other sessions:**
+    - For alert-notify, through the orchestrator: notify's header-injection check decodes the wrong field (fixed in #393).
+    - For the api session: two background writes can outlast cleanup, `internal/api/middleware_auth.go:153-157` and the SCIM audit fixture.
+  - **Measurements:** the FILE_COPY numbers are in `inventory-db-lifecycle.md` section 4. The api logs (`*-infra-u5-api-*`) stay where they are; the orchestrator cites them in its wave 3 record.
+
 - **Update 09:24Z:**
   - **Corpus template.** PR #377 merged at `36bd16ed` (09:11:46Z) with all 11 CI checks passing, and its plan banners read ✅ SHIPPED. The orchestrator, not this session, tells the alert, API and store sessions that `NewCorpusDB` exists.
   - **SMTP sink.** It is implemented on `claude/test-audit-smtp-sink`. PR #389 (https://github.com/scarson/CVErt-Ops/pull/389) was open against `dev` at head `e40ae759`. Its plan, `dev/plans/2026-12-14-shared-smtp-sink-plan.md`, was reviewed in 3 rounds (Astra turns 11–13). The after-run had 74 cases with only additions, and all 7 break tests failed as intended.
@@ -94,7 +117,7 @@
 # CVErt-Ops test audit (infra): corpus template unit
 
 0. Ground yourself before doing anything else. The state described below was
-   observed at 2026-12-14 09:24Z, except where an entry below says otherwise.
+   observed at 2026-12-14 10:52Z, except where an entry below says otherwise.
    The world may have moved since — finding that it did is the normal case,
    not an anomaly.
 
@@ -128,24 +151,22 @@
    in flight — stop and ask rather than improvising a reconciliation.
 
    What to check, and what it looked like when observed:
-   repo   C:\Users\Sam\Code\CVErt-Ops\.claude\worktrees\test-audit-infra-e3d524 (clone https://github.com/scarson/CVErt-Ops)  branch claude/test-audit-smtp-sink  tip after e40ae759 (plus this handoff commit) — pushed
-   PR     339, 346, 353, 377 in scarson/CVErt-Ops  — all merged to dev (377 at 36bd16ed, 09:11:46Z, CI green)
-   PR     389 in scarson/CVErt-Ops (shared SMTP sink)  — open at 09:24Z, CI pending
-   job    Astra PR 389 review round 1, codex-collab session cvert-testaudit-infra turn 14  — running at 09:24Z; reply file C:/Users/Sam/.local/state/codex-collab/cvert-testaudit-infra/turn-014.reply.md
+   repo   C:\Users\Sam\Code\CVErt-Ops\.claude\worktrees\test-audit-infra-e3d524 (clone https://github.com/scarson/CVErt-Ops)  branch claude/test-audit-fixture-client  — pushed with this handoff commit
+   PR     339, 346, 353, 377, 389, 401, 404, 410, 413 in scarson/CVErt-Ops  — all merged to dev, CI green (413 at 7437522b, 10:45:40Z)
+   PR     418 in scarson/CVErt-Ops (MockOIDC options)  — open at 10:52Z, head e12a84a7, review round 1 applied, CI pending
+   PR     the fixture-client PR (branch claude/test-audit-fixture-client)  — being opened at 10:52Z
    tree   internal/testutil  — no temporary instrumentation present (break tests restored)
 
-1. Read docs/handoffs/2026-12-14-test-audit-infra-handoff.md in the worktree,
-   then the campaign rules (CAMPAIGN.md, path in the handoff) and
-   dev/plans/2026-12-14-shared-smtp-sink-plan.md.
-2. If turn 14 ended (codex-collab status --name cvert-testaudit-infra), read its
-   reply and apply valid findings on the branch (runner-only reruns, a log
-   entry per commit); at most two more rounds. If it died, relaunch the same
-   brief (C:\Users\Sam\.local\state\cvert-test-audit\2026-12-14\codex\infra-turn-014.md).
-3. When the review settles and CI on the final head is green, send the
-   orchestrator (session id local_90f959ae-a6bb-4054-ad4f-7a34a90d6e52) one
-   line with the head SHA. If 389 already merged, record its merge SHA in the
-   SMTP plan's banners and start "Ready to dispatch" item 3.
-4. Then the next units in the handoff's "Ready to dispatch" list (the
-   orchestrator's decision D8: shared SMTP sink next), one PR at a time, each
-   from current origin/dev.
+1. Read docs/handoffs/2026-12-14-test-audit-infra-handoff.md in the worktree
+   (the "Update 10:52Z" entry is current), then the campaign rules
+   (CAMPAIGN.md, path in the handoff).
+2. For #418 and the fixture-client PR: if CI is green on the final head and the
+   orchestrator has not merged it, send it (session id
+   local_90f959ae-a6bb-4054-ad4f-7a34a90d6e52) one line with the head SHA. If a
+   PR merged, record its merge SHA in its plan's banners (the fixture-client
+   PR has no plan). If a CI job failed, fix it on that branch.
+3. Then ask the orchestrator which of the remaining queue comes next (unit 6
+   bulk CVE builder, deferred; testutil's container tests; the CI unit,
+   re-scoped against the merged workflow), one PR at a time, each from
+   current origin/dev.
 ```

@@ -103,13 +103,13 @@ notes and commit messages.
      in the Deviations / Discoveries subsections below it — never above the table. -->
 
 **Plan review:** ✅ COMPLETED 2026-12-14 — 1 round, independent (Astra, `gpt-6.3-astra`, cross-model, turn 21): "ready to execute after correcting the builder count, naming the two break witnesses and resolving the temporary-edit hold; no further plan-review round needed"; applied. Phase 1b was added afterwards on the orchestrator's instruction and goes to the PR review
-**Overall:** Phase 1 in progress.
+**Overall:** Phases 1 and 1b committed (`11f2636d`, `864d9ff4`); Phase 2: race and lint done, PR next.
 
 | Phase | Status | Ship SHA(s) | Notes |
 |---|---|---|---|
-| 1 — Helpers and builder on the shared helpers | 🚧 In progress | — | on branch `claude/test-audit-api-groups-adoption` |
-| 1b — Fail-open test captures its log | ⬜ Not started | — | own commit; `lockout_test.go` |
-| 2 — Runs, lint, PR | ⬜ Not started | — | — |
+| 1 — Helpers and builder on the shared helpers | ✅ Committed | `11f2636d` | 1,041 → 968 lines; SAME; 2 breaks red |
+| 1b — Fail-open test captures its log | ✅ Committed | `864d9ff4` | break red; no uncaptured record |
+| 2 — Runs, lint, PR | 🚧 In progress | — | race ×3, lint 0 |
 
 ### Deviations
 - Plan review: independent cross-model rounds by the session's Astra collaborator, not `plan-review-cycle` (the campaign forbids starting Claude subagents, `CAMPAIGN.md` section 11).
@@ -134,45 +134,45 @@ notes and commit messages.
 
 ## Phase 1 — Helpers and builder on the shared helpers
 
-**Execution Status:** 🚧 IN PROGRESS — claimed 2026-12-14T11:01Z (branch `claude/test-audit-api-groups-adoption`, base `origin/dev` `28d35a1f`)
+**Execution Status:** ✅ COMMITTED at `11f2636d` on 2026-12-14; ships with the Phase 2 PR
 
 BEFORE starting work:
 1. Invoke /superpowers:test-driven-development
 2. Read `dev/testing-pitfalls.md` §1 and §16
 
-- [ ] **Step 0: selection and before-run.**
+- [x] **Step 0: selection and before-run.**
   - Names file `runs/api/api-adopt-names.txt`: every top-level test of `groups_test.go` (23), the four outside enclosing tests above, and the control `TestRoleRecompute_SingleGroup`, 28 names in all. Add the nine `TestDBLockout_*` tests for Phase 1b, 37 in all.
   - Before-run on the branch base (label `api-adopt-before`): PASS. Record the line count with `(git show HEAD:internal/api/groups_test.go).Count` (1,041 physical lines at `origin/dev`).
-- [ ] **Step 1:** Each helper body becomes `t.Helper()` followed by one `return doAuthed(t, ctx, ts, accessToken, <method>, <path>, <body>)` call.
+- [x] **Step 1:** Each helper body becomes `t.Helper()` followed by one `return doAuthed(t, ctx, ts, accessToken, <method>, <path>, <body>)` call.
   - The body is the same `fmt.Sprintf` JSON as now, `rawJSON` for the raw helpers, or `""` for no body.
   - Signatures and doc comments stay. Remove `bytes`, which becomes unused. `io` and `strings` stay, because they are used at `groups_test.go:654,658`. Confirm with `go vet`.
-- [ ] **Step 2:** Replace each `_, ts := newRegisterServer(t, db, "open")` with `ts := newTestServer(t, db).ts`. Leave any call with another mode or that uses the `*Server`; there are none at the base, so recheck.
-- [ ] **Step 3: after-run** (label `api-adopt-after`, same names): PASS, and `diff-cases` SAME. Record the reduction from `git diff --numstat <base>...HEAD -- internal/api/groups_test.go`.
-- [ ] **Step 4: breaks**, each undone with the Edit tool and checked with `git diff`:
+- [x] **Step 2:** Replace each `_, ts := newRegisterServer(t, db, "open")` with `ts := newTestServer(t, db).ts`. Leave any call with another mode or that uses the `*Server`; there are none at the base, so recheck.
+- [x] **Step 3: after-run** (label `api-adopt-after`, same names): PASS, and `diff-cases` SAME. Record the reduction from `git diff --numstat <base>...HEAD -- internal/api/groups_test.go`.
+- [x] **Step 4: breaks**, each undone with the Edit tool and checked with `git diff`:
   - `api-adopt-break-csrf`: in `sendAuthed`, temporarily skip the `X-Requested-By` header. Run `TestCreateGroup_Success` and `TestGetGroup_NotFound`. Expected: the first FAILS with `create group: got 403, want 201` (`groups_test.go:155-158`), and the second, a GET, PASSES.
   - `api-adopt-break-builder`: in `newTestServer`, temporarily set the default `RegistrationMode` to `invite-only`. Run `TestCreateGroup_AsViewer`. Expected: Alice's first-user registration still succeeds (invite-only allows the first user), and Bob's FAILS in `doRegister` with `register: got 403, want 201` (`groups_test.go:194`), showing the test now gets its config from `newTestServer`.
   - Run the two breaks separately.
-- [ ] **Step 5:** Commit with a log entry. Subject: `test(api): groups_test.go request helpers and server on the shared test helpers`.
+- [x] **Step 5:** Commit with a log entry. Subject: `test(api): groups_test.go request helpers and server on the shared test helpers`.
 
 ## Phase 1b — The fail-open test captures its log
 
-**Execution Status:** ⬜ NOT STARTED
+**Execution Status:** ✅ COMMITTED at `864d9ff4` on 2026-12-14; ships with the Phase 2 PR
 
 Added by the orchestrator (2026-12-14), as its own commit. `TestDBLockout_FailOpenOnDBError` (`lockout_test.go`) makes the manager's `Check` log `lockout: get state` at `ERROR` (`lockout.go:54`), and nothing captures it, against the rule that test output is pristine (seen in `api-u11-before.jsonl:78`).
 
-- [ ] **Step 1:** At the test's start, call `logs := testutil.CaptureDefaultLog(t, testutil.JSONLog, nil)`. Remove its `t.Parallel()`, because `CaptureDefaultLog` forbids it, and say so in its comment.
+- [x] **Step 1:** At the test's start, call `logs := testutil.CaptureDefaultLog(t, testutil.JSONLog, nil)`. Remove its `t.Parallel()`, because `CaptureDefaultLog` forbids it, and say so in its comment.
   - Give the context a unique attribute: `ctx := logpkg.Enrich(context.Background(), "request_id", t.Name())`.
   - After the existing assertions, `logs.JSONRecords(t, "request_id", t.Name())` must return exactly one record, with `level` `ERROR` and `msg` `lockout: get state`.
   - The whole buffer must hold no other record carrying that `request_id`. That is the same check, exactly one.
-- [ ] **Step 2: break** (label `api-adopt-break-failopen-log`): temporarily remove the `slog.ErrorContext(ctx, "lockout: get state", …)` call (`lockout.go:54`). The test FAILS on the record count. Restore with `git checkout -- internal/api/lockout.go`.
-- [ ] **Step 3:** Run the nine `TestDBLockout_*` tests (label `api-adopt-p1b`): PASS. Commit with a log entry. Subject: `test(api): the lockout fail-open test captures and asserts its error log`.
+- [x] **Step 2: break** (label `api-adopt-break-failopen-log`): temporarily remove the `slog.ErrorContext(ctx, "lockout: get state", …)` call (`lockout.go:54`). The test FAILS on the record count. Restore with `git checkout -- internal/api/lockout.go`.
+- [x] **Step 3:** Run the nine `TestDBLockout_*` tests (label `api-adopt-p1b`): PASS. Commit with a log entry. Subject: `test(api): the lockout fail-open test captures and asserts its error log`.
 
 ## Phase 2 — Runs, lint, PR
 
-**Execution Status:** ⬜ NOT STARTED
+**Execution Status:** 🚧 IN PROGRESS — claimed 2026-12-14T11:07Z; race and lint done
 
-- [ ] **Step 1:** `--count 3 --race` on `groups_test.go`'s tests (label `api-adopt-race3`).
-- [ ] **Step 2:** `golangci-lint run --allow-parallel-runners ./internal/api/...`: 0 issues.
+- [x] **Step 1:** `--count 3 --race` on `groups_test.go`'s tests (label `api-adopt-race3`).
+- [x] **Step 2:** `golangci-lint run --allow-parallel-runners ./internal/api/...`: 0 issues.
 - [ ] **Step 3:** Commit the plan banners with their own log entry, push, and open a PR to `dev` titled `test(api): groups tests use the shared request and server helpers`. The body covers:
   - the line reduction, before and after;
   - runner status lines and log paths;

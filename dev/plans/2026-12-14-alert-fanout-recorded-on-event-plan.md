@@ -112,8 +112,8 @@ notes and commit messages.
 
 | Phase | Status | Ship SHA(s) | Notes |
 |---|---|---|---|
-| 1 — Migration | 🚧 In progress (claimed 2026-12-14T08:20Z, branch `claude/alert-fanout-impl-7f13e9`) | — | — |
-| 2 — Snapshot type in the store | ⬜ Not started | — | — |
+| 1 — Migration | ✅ Shipped 2026-12-14 | `8c55d7e2` (log `7207ca2a`) | — |
+| 2 — Snapshot type in the store | 🚧 In progress (claimed 2026-12-14T08:35Z, branch `claude/alert-fanout-impl-7f13e9`) | — | — |
 | 3 — Writers store the payload | ⬜ Not started | — | — |
 | 4 — Supersession | ⬜ Not started | — | — |
 | 5 — `FanOutAlertEvent` | ⬜ Not started | — | — |
@@ -190,7 +190,7 @@ the synchronization rather than dropping the mechanism assertion.
 
 ## Phase 1 — Migration
 
-**Execution Status:** 🚧 IN PROGRESS — claimed 2026-12-14T08:20Z, branch `claude/alert-fanout-impl-7f13e9`
+**Execution Status:** ✅ SHIPPED 2026-12-14 — `8c55d7e2`
 
 ### Task 1: `fanout_payload` column, constraint and partial index
 
@@ -229,7 +229,7 @@ Commit: `feat(migrations): add alert_events.fanout_payload with its pending inde
 
 ## Phase 2 — Snapshot type in the store
 
-**Execution Status:** ⬜ NOT STARTED
+**Execution Status:** 🚧 IN PROGRESS — claimed 2026-12-14T08:35Z, branch `claude/alert-fanout-impl-7f13e9`
 
 ### Task 2: `store.CVESnapshot` and one constructor for the evaluator and the dispatcher
 

@@ -111,12 +111,15 @@ func (s *Store) GetCVESources(ctx context.Context, cveID string) ([]generated.Cv
 // SearchParams holds the parsed filter and pagination parameters for
 // SearchCVEs. Cursor fields are pre-parsed from the opaque base64 cursor.
 type SearchParams struct {
-	Q            string
-	Severity     []string
-	CVSSMin      *float64
-	CVSSMax      *float64
-	DateFrom     *time.Time
-	DateTo       *time.Time
+	Q        string
+	Severity []string
+	CVSSMin  *float64
+	CVSSMax  *float64
+	DateFrom *time.Time
+	DateTo   *time.Time
+	// DateBefore keeps CVEs whose date_modified_canonical is strictly before this
+	// instant: the exclusive form of DateTo, for a bound that ends a whole day.
+	DateBefore   *time.Time
 	CWEID        *string
 	Ecosystem    *string
 	PackageName  *string
@@ -186,6 +189,9 @@ func (s *Store) SearchCVEs(ctx context.Context, p SearchParams) ([]generated.CVE
 	}
 	if p.DateTo != nil {
 		sb = sb.Where("cves.date_modified_canonical <= ?", *p.DateTo)
+	}
+	if p.DateBefore != nil {
+		sb = sb.Where("cves.date_modified_canonical < ?", *p.DateBefore)
 	}
 
 	// CWE ID — array containment: $1 = ANY(cves.cwe_ids).

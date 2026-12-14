@@ -35,6 +35,32 @@ Each child session owns one area for the audit and for the later fixes. A sessio
 
 Files changed by another session's open PR to `dev` belong to that session until the PR merges. Check with `gh pr list --base dev --state open --json number,title,files` before you start a fix unit.
 
+### Files claimed by work outside the campaign
+
+The session "Make orphan recovery track fan-out per event" is implementing a change that stores the delivery payload on the alert event (branch `claude/alert-fanout-on-event`, no PR yet at 2026-12-14 06:50 UTC). It sent this list and may extend it. No campaign session changes these files until that work has merged to `dev`. Inventory and findings may cover them. A fix unit that needs one of them is held, or sequenced with that session through the orchestrator.
+
+- `migrations`: `alert_events_feed_seq_test.go`, and the new `000071_alert_events_fanout_payload.*` and `alert_events_fanout_payload_test.go`.
+- `internal/store` tests: `alert_rule_test.go`, `alert_event_activation_test.go`, `alert_event_suspension_test.go`, `alert_event_feed_test.go`, `alert_event_expand_test.go`, `notification_delivery_test.go`, `retention_test.go`, and the new `alert_event_fanout_test.go` and `cve_snapshot_test.go`.
+- `internal/alert` tests: `evaluator_test.go`, `activation_page_test.go`, `org_suspension_test.go`, `resolution_notification_test.go`, `reopen_event_test.go`, `match_inputs_recheck_test.go`, `watchlist_cve_test.go`, `late_binding_test.go`, `package_match_test.go`, and the new `fanout_payload_test.go`.
+- `internal/notify` tests: `dispatcher_test.go`, `resolution_test.go`, `worker_test.go`, `testhelpers_test.go`, and the new `export_test.go` and `recovery_test.go`.
+- `internal/api` tests: `alert_events_test.go`, `alert_events_feed_test.go`, `alert_events_expand_test.go`.
+- Documents: `dev/testing-pitfalls.md`, `dev/implementation-pitfalls.md`, `CLAUDE.md`, `AGENTS.md`, `PLAN.md`. A campaign PR that must update a cited test name in one of these keeps its edit to the lines that name the test.
+
+It does not change `internal/testutil`.
+
+The session "CVErt Ops agent accessibility assessment" is fixing API contract defects. At 2026-12-14 07:12 UTC it had two open PRs to `dev`, and the general rule above applies to their files until each merges:
+
+- PR #331 (CVE search filter and version check): `internal/api/check_test.go`, `cves_test.go`, and `web/src/lib/api/schema.d.ts`.
+- PR #332 (alert-event feed and rule list): `internal/api/alert_events_test.go`, `alert_events_feed_test.go`, `alert_list_params_test.go`, `alert_rules_test.go`, `alert_rules_dry_run_unsaved_test.go`, `dry_run_failure_test.go`, and `web/src/lib/api/schema.d.ts`.
+
+Its reply (2026-12-14, about 07:16 UTC) lists the test files it expects to change in pull requests that were not open yet. This is its expected set, not a confirmed diff, and it sends the real list when each opens and one line when each merges. Campaign sessions leave these alone as well until then:
+
+- `internal/api`: `watchlists_test.go`, `watchlists_replace_test.go`, `key_scope_integration_test.go`, `key_scope_inventory_test.go`, `audit_api_key_test.go`, `contract_test.go`, `openapi_security_test.go`, `openapi_test.go` (route data), `org_ratelimit_test.go`, `middleware_tier_test.go`, `whoami_test.go`. It will also add new test files to `internal/api`.
+- `internal/store`: possibly a new `watchlist_replace_test.go`.
+- `web`: only the generated `web/src/lib/api/schema.d.ts`. No Vitest spec file.
+
+It plans no change to `internal/testutil` and will ask the orchestrator first if it needs one. Its pull requests change API behaviour that existing tests may assert (problem types on two version-check 503s and on cursor refusals, a date-only `date_to` that includes the whole day, 422 for `package_name` without `ecosystem`, refusal of unknown `last_match_state` and rule `status` values, 413 instead of 400 for an oversized JSON body). A failure in those areas after one of its merges is reported to the orchestrator, who passes it to that session.
+
 ## 4. Test-run discipline. Read this twice.
 
 Docker Desktop is shared by every session on this host and fails under load (the engine answers every request with a 500, or the testcontainers reaper fails to start). Every DB-backed test binary starts a Postgres container.
@@ -49,9 +75,24 @@ Docker Desktop is shared by every session on this host and fails under load (the
 
 ## 5. The runner
 
-`test-targeted` (path and usage in `README.md`, section "Tools"). Use it for every Go and Vitest run in this campaign. Pass `--db yes` for any test that starts a container by another route than `NewTestDB` (`testutil.NewTestSMTP`, `docker/compose_test.go`, `internal/api/smoke_test.go`), so that it takes a slot too.
+`test-targeted` (path and usage in `README.md`, section "Tools"). Use it for every Go and Vitest run in this campaign. It runs exactly the named tests with `go test -json` or Vitest's JSON reporter, saves the log, reports `STATUS: PASS | FAIL | ENV_FAIL | NOT_FOUND | BUILD_FAIL | LOCK_TIMEOUT | TIMEOUT`, and has `cases`, `diff-cases` and `timings` subcommands over saved logs. A DB-backed Go run takes one of two host-wide slots before it starts, which is how the campaign keeps to two Postgres-container runs at once. `--db auto` (the default) finds `NewTestDB`, `NewTestSMTP`, `testcontainers` and `docker compose` in the package's test files. Pass `--db yes` if you know a test starts a container and the tool reports `db: no`.
 
-Codex turns share a budget as well: Sam capped the campaign at eight agents at once, counting Claude sessions and Codex turns in flight. Before you start a Codex turn, run `codex-collab list`. If two `cvert-testaudit-*` sessions are already running a turn, do other work and try again later. It runs exactly the named tests with `go test -json` or Vitest's JSON reporter, saves the log, reports `STATUS: PASS | FAIL | ENV_FAIL | NOT_FOUND | BUILD_FAIL | LOCK_TIMEOUT | TIMEOUT`, and has `cases`, `diff-cases` and `timings` subcommands over saved logs.
+Codex turns share a budget as well: Sam capped the campaign at eight agents at once, counting Claude sessions and Codex turns in flight. The campaign has six Claude sessions, so at most two Codex turns run at once. A slot is reserved atomically, because `codex-collab list` followed by a start lets two sessions take the same free slot:
+
+```
+mkdir C:/Users/Sam/.local/state/cvert-test-audit/2026-12-14/codex-slots/slot-1     # exit 0: you hold slot 1
+mkdir C:/Users/Sam/.local/state/cvert-test-audit/2026-12-14/codex-slots/slot-2     # only if the first failed; exit 0: you hold slot 2
+echo cvert-testaudit-<area> > C:/Users/Sam/.local/state/cvert-test-audit/2026-12-14/codex-slots/slot-<n>/holder
+```
+
+`mkdir` without `-p` fails if the directory exists, which is what makes the reservation atomic.
+
+- If both `mkdir` calls fail, both slots are taken: do work that needs no Codex turn and try again later. Do not start the turn.
+- Release the slot as soon as your turn's `STATUS:` line arrives, whatever the status: `rm -r` on your slot directory. A relaunch after a dead round reserves again.
+- A stale slot: its `holder` names a session that `codex-collab list` shows as not running, and the `holder` file is more than two minutes old. Remove it and tell the orchestrator.
+- To use fewer turns, one plan may cover a session's next two or three small fix units, and one review turn may cover a plan and the questions you have saved up.
+
+(An earlier version of this rule allowed four turns when the owning session waited idle. The orchestrator's Astra collaborator disagreed with that reading of Sam's cap, so it was withdrawn; see `DECISIONS.md`, "Codex turns at once".)
 
 ## 6. Shared files outside the repository
 

@@ -250,6 +250,15 @@ func TestCheckAPI_AllSlotsInUse(t *testing.T) {
 	if got := header.Get("Retry-After"); got != "1" {
 		t.Errorf("Retry-After = %q, want 1", got)
 	}
+	var problem struct {
+		Type string `json:"type"`
+	}
+	if err := json.Unmarshal(respBody, &problem); err != nil {
+		t.Fatalf("decode problem: %v: %s", err, respBody)
+	}
+	if problem.Type != "urn:cvert:error:check_busy" {
+		t.Errorf("type = %q, want urn:cvert:error:check_busy", problem.Type)
+	}
 	// The body is read and checked before a slot is taken.
 	if status, _, respBody := doCheck(t, f, f.keys["viewer"], f.orgID, `{"items":[`); status != http.StatusBadRequest {
 		t.Errorf("malformed body with all slots held: got %d, want 400: %s", status, respBody)
@@ -418,15 +427,16 @@ func TestWriteCheckFailure(t *testing.T) {
 			http.StatusUnprocessableEntity, problemTypeCandidateLimit, false},
 		{"request limit after the context ended", cancelled, fmt.Errorf("read: %w", store.ErrCandidateLimit),
 			http.StatusUnprocessableEntity, problemTypeCandidateLimit, false},
-		{"cancelled", cancelled, context.Canceled, http.StatusServiceUnavailable, "", false},
+		{"cancelled", cancelled, context.Canceled, http.StatusServiceUnavailable, "urn:cvert:error:check_time_limit", false},
 		{"driver error after cancellation", cancelled, errors.New("pq: canceling statement due to user request"),
-			http.StatusServiceUnavailable, "", false},
-		{"30-second limit", expired, fmt.Errorf("read: %w", context.DeadlineExceeded), http.StatusServiceUnavailable, "", false},
+			http.StatusServiceUnavailable, "urn:cvert:error:check_time_limit", false},
+		{"30-second limit", expired, fmt.Errorf("read: %w", context.DeadlineExceeded), http.StatusServiceUnavailable,
+			"urn:cvert:error:check_time_limit", false},
 		// DB_STATEMENT_TIMEOUT_MS (14 s by default) is shorter than the check's own
 		// limit, so PostgreSQL can cancel a lookup while the context is still live.
 		{"statement timeout", live, fmt.Errorf("read check candidates: cpe: %w",
 			&pgconn.PgError{Code: "57014", Message: "canceling statement due to statement timeout"}),
-			http.StatusServiceUnavailable, "", false},
+			http.StatusServiceUnavailable, "urn:cvert:error:check_time_limit", false},
 		{"other error", live, errors.New("connection refused"), http.StatusInternalServerError, "", true},
 	}
 	for _, tc := range tests {
@@ -456,6 +466,11 @@ func TestWriteCheckFailure(t *testing.T) {
 			// detail names neither.
 			if tc.want == http.StatusServiceUnavailable && strings.ContainsAny(problem.Detail, "0123456789") {
 				t.Errorf("detail %q states a time limit", problem.Detail)
+			}
+			// The limit counts rows and bytes of row data, so the detail names both.
+			if tc.wantType == problemTypeCandidateLimit &&
+				(!strings.Contains(problem.Detail, "rows") || !strings.Contains(problem.Detail, "bytes")) {
+				t.Errorf("detail %q does not name both the row and the byte limit", problem.Detail)
 			}
 			if logged := strings.Contains(logs.String(), tc.err.Error()); logged != tc.wantLog {
 				t.Errorf("error logged = %v, want %v: %s", logged, tc.wantLog, logs.String())

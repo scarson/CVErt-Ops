@@ -5,7 +5,9 @@ package worker
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -14,6 +16,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/scarson/cvert-ops/internal/store"
+	"github.com/scarson/cvert-ops/internal/testutil"
 )
 
 // fakeJobStore implements JobStore for unit tests without a database.
@@ -196,29 +199,38 @@ func TestStartWithCancelledContext(t *testing.T) {
 
 func TestStartWithImmediateCancel(t *testing.T) {
 	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		p := New(nil)
+		p.Register("q", func(_ context.Context, _ json.RawMessage) error {
+			return nil
+		})
 
-	p := New(nil)
-	p.Register("q", func(_ context.Context, _ json.RawMessage) error {
-		return nil
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+
+		done := make(chan struct{})
+		go func() {
+			p.Start(ctx)
+			close(done)
+		}()
+
+		// Cancel once Start's goroutines are all waiting, before the first poll tick (2s).
+		synctest.Wait()
+		cancel()
+		synctest.Wait()
+		assertClosed(t, done, "Start did not return after cancel")
 	})
+}
 
-	ctx, cancel := context.WithCancel(context.Background())
-
-	done := make(chan struct{})
-	go func() {
-		p.Start(ctx)
-		close(done)
-	}()
-
-	// Cancel shortly after Start begins — before the first poll tick (2s).
-	time.Sleep(50 * time.Millisecond)
-	cancel()
-
+// assertClosed fails the test unless done is closed. Called after synctest.Wait, it
+// checks that a goroutine has returned without waiting on the bubble's clock, whose
+// tickers would otherwise keep a missed return from ever ending the wait.
+func assertClosed(t *testing.T, done <-chan struct{}, msg string) {
+	t.Helper()
 	select {
 	case <-done:
-		// Start returned promptly — success.
-	case <-time.After(5 * time.Second):
-		t.Fatal("Start did not return within 5s after cancel")
+	default:
+		t.Fatal(msg)
 	}
 }
 
@@ -248,31 +260,29 @@ func TestStartNoRegisteredQueues(t *testing.T) {
 
 func TestStartMultipleQueuesShutdown(t *testing.T) {
 	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		p := New(nil)
+		for _, q := range []string{"a", "b", "c"} {
+			p.Register(q, func(_ context.Context, _ json.RawMessage) error {
+				return nil
+			})
+		}
 
-	p := New(nil)
-	for _, q := range []string{"a", "b", "c"} {
-		p.Register(q, func(_ context.Context, _ json.RawMessage) error {
-			return nil
-		})
-	}
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
 
-	ctx, cancel := context.WithCancel(context.Background())
+		done := make(chan struct{})
+		go func() {
+			p.Start(ctx)
+			close(done)
+		}()
 
-	done := make(chan struct{})
-	go func() {
-		p.Start(ctx)
-		close(done)
-	}()
-
-	time.Sleep(50 * time.Millisecond)
-	cancel()
-
-	select {
-	case <-done:
+		synctest.Wait()
+		cancel()
+		synctest.Wait()
 		// All goroutines (3 queue + 1 stale recovery) stopped.
-	case <-time.After(5 * time.Second):
-		t.Fatal("Start with 3 queues did not return within 5s after cancel")
-	}
+		assertClosed(t, done, "Start with 3 queues did not return after cancel")
+	})
 }
 
 // ──────────────────────────────────────────────────────────────────────────────
@@ -450,66 +460,93 @@ func TestStaleThreshold_CoversJobDeadlineAndOutcomeWrites(t *testing.T) {
 	}
 }
 
+// The stale-recovery tests run in a synctest bubble so that the one-minute recovery
+// ticker (staleCheckInterval) fires on the bubble's virtual clock.
+
 func TestRunStaleRecovery_CallsRecoverAndStops(t *testing.T) {
 	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		var recoverCalls atomic.Int32
+		var staleAfterSeen atomic.Int64
+		fs := &fakeJobStore{
+			recoverFn: func(_ context.Context, staleAfter time.Duration) (int, error) {
+				recoverCalls.Add(1)
+				staleAfterSeen.Store(int64(staleAfter))
+				return 0, nil
+			},
+		}
+		p := New(fs)
 
-	var recoverCalls int
-	fs := &fakeJobStore{
-		recoverFn: func(_ context.Context, _ time.Duration) (int, error) {
-			recoverCalls++
-			return 0, nil
-		},
-	}
-	p := New(fs)
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
 
-	ctx, cancel := context.WithCancel(context.Background())
+		done := make(chan struct{})
+		go func() {
+			p.runStaleRecovery(ctx)
+			close(done)
+		}()
 
-	done := make(chan struct{})
-	go func() {
-		p.runStaleRecovery(ctx)
-		close(done)
-	}()
+		time.Sleep(staleCheckInterval + time.Second)
+		synctest.Wait()
+		if got := recoverCalls.Load(); got != 1 {
+			t.Fatalf("RecoverStaleJobs called %d times after one check interval, want 1", got)
+		}
+		if got := time.Duration(staleAfterSeen.Load()); got != staleThreshold {
+			t.Errorf("RecoverStaleJobs staleAfter = %v, want %v", got, time.Duration(staleThreshold))
+		}
+		time.Sleep(staleCheckInterval)
+		synctest.Wait()
+		if got := recoverCalls.Load(); got != 2 {
+			t.Fatalf("RecoverStaleJobs called %d times after two check intervals, want 2", got)
+		}
 
-	// Cancel after a brief delay — just enough for the goroutine to start.
-	time.Sleep(50 * time.Millisecond)
-	cancel()
-
-	select {
-	case <-done:
-		// Stopped cleanly.
-	case <-time.After(5 * time.Second):
-		t.Fatal("runStaleRecovery did not stop within 5s after cancel")
-	}
+		cancel()
+		synctest.Wait()
+		assertClosed(t, done, "runStaleRecovery did not stop after cancel")
+	})
 }
 
 func TestRunStaleRecovery_ErrorContinues(t *testing.T) {
-	t.Parallel()
+	// Not parallel: each recovery error is logged through the process-wide default
+	// logger, which the test captures to check what it logs.
+	logs := testutil.CaptureDefaultLog(t, testutil.TextLog, nil)
+	synctest.Test(t, func(t *testing.T) {
+		var calls atomic.Int32
+		fs := &fakeJobStore{
+			recoverFn: func(_ context.Context, _ time.Duration) (int, error) {
+				calls.Add(1)
+				return 0, errors.New("db error")
+			},
+		}
+		p := New(fs)
 
-	var calls int
-	fs := &fakeJobStore{
-		recoverFn: func(_ context.Context, _ time.Duration) (int, error) {
-			calls++
-			return 0, fmt.Errorf("db error")
-		},
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+
+		done := make(chan struct{})
+		go func() {
+			p.runStaleRecovery(ctx)
+			close(done)
+		}()
+
+		// The first check fails; the loop must go on to the second.
+		time.Sleep(2*staleCheckInterval + time.Second)
+		synctest.Wait()
+		if got := calls.Load(); got != 2 {
+			t.Fatalf("RecoverStaleJobs called %d times after two check intervals with failing calls, want 2", got)
+		}
+
+		cancel()
+		synctest.Wait()
+		assertClosed(t, done, "runStaleRecovery did not stop after cancel")
+	})
+
+	logged := logs.String()
+	if n := strings.Count(logged, `msg="stale job recovery error"`); n != 2 {
+		t.Errorf("logged %d stale job recovery errors, want 2; log:\n%s", n, logged)
 	}
-	p := New(fs)
-
-	ctx, cancel := context.WithCancel(context.Background())
-
-	done := make(chan struct{})
-	go func() {
-		p.runStaleRecovery(ctx)
-		close(done)
-	}()
-
-	time.Sleep(50 * time.Millisecond)
-	cancel()
-
-	select {
-	case <-done:
-		// Logs error but does not crash — success.
-	case <-time.After(5 * time.Second):
-		t.Fatal("runStaleRecovery did not stop within 5s after cancel")
+	if !strings.Contains(logged, `error="db error"`) {
+		t.Errorf("recovery error log does not name the error; log:\n%s", logged)
 	}
 }
 
@@ -519,30 +556,27 @@ func TestRunStaleRecovery_ErrorContinues(t *testing.T) {
 
 func TestRunQueue_ContextCancellationStops(t *testing.T) {
 	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		fs := &fakeJobStore{}
+		p := New(fs)
+		p.Register("q", func(_ context.Context, _ json.RawMessage) error {
+			return nil
+		})
 
-	fs := &fakeJobStore{}
-	p := New(fs)
-	p.Register("q", func(_ context.Context, _ json.RawMessage) error {
-		return nil
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+
+		done := make(chan struct{})
+		go func() {
+			p.runQueue(ctx, "q")
+			close(done)
+		}()
+
+		synctest.Wait()
+		cancel()
+		synctest.Wait()
+		assertClosed(t, done, "runQueue did not stop after cancel")
 	})
-
-	ctx, cancel := context.WithCancel(context.Background())
-
-	done := make(chan struct{})
-	go func() {
-		p.runQueue(ctx, "q")
-		close(done)
-	}()
-
-	time.Sleep(50 * time.Millisecond)
-	cancel()
-
-	select {
-	case <-done:
-		// Stopped cleanly.
-	case <-time.After(5 * time.Second):
-		t.Fatal("runQueue did not stop within 5s after cancel")
-	}
 }
 
 // ──────────────────────────────────────────────────────────────────────────────
@@ -578,123 +612,151 @@ func TestRegisterDefaultConcurrencyIsOne(t *testing.T) {
 	}
 }
 
+// The concurrency tests run in a synctest bubble: runQueue's two-second poll ticker
+// (pollInterval) fires on the bubble's virtual clock, so each tick is counted rather
+// than waited for.
+
 func TestRunQueue_ConcurrentProcessing(t *testing.T) {
 	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		const maxConc = 3
+		var running int32
+		var maxRunning int32
 
-	const maxConc = 3
-	var running int32
-	var maxRunning int32
+		started := make(chan struct{}, 10)
+		block := make(chan struct{})
+		release := sync.OnceFunc(func() { close(block) })
+		defer release()
 
-	started := make(chan struct{}, 10)
-	block := make(chan struct{})
-
-	fs := &fakeJobStore{
-		claimFn: func(_ context.Context, _, _ string) (*store.Job, error) {
-			return &store.Job{ID: uuid.New(), Queue: "q", Payload: json.RawMessage(`{}`), Attempts: 1}, nil
-		},
-	}
-	p := New(fs)
-	p.RegisterWithConcurrency("q", func(_ context.Context, _ json.RawMessage) error {
-		n := atomic.AddInt32(&running, 1)
-		for {
-			old := atomic.LoadInt32(&maxRunning)
-			if n <= old || atomic.CompareAndSwapInt32(&maxRunning, old, n) {
-				break
+		fs := &fakeJobStore{
+			claimFn: func(_ context.Context, _, _ string) (*store.Job, error) {
+				return &store.Job{ID: uuid.New(), Queue: "q", Payload: json.RawMessage(`{}`), Attempts: 1}, nil
+			},
+		}
+		p := New(fs)
+		p.RegisterWithConcurrency("q", func(_ context.Context, _ json.RawMessage) error {
+			n := atomic.AddInt32(&running, 1)
+			for {
+				old := atomic.LoadInt32(&maxRunning)
+				if n <= old || atomic.CompareAndSwapInt32(&maxRunning, old, n) {
+					break
+				}
 			}
+			started <- struct{}{}
+			<-block
+			atomic.AddInt32(&running, -1)
+			return nil
+		}, maxConc)
+
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+
+		done := make(chan struct{})
+		go func() {
+			p.runQueue(ctx, "q")
+			close(done)
+		}()
+
+		// One handler starts on each poll tick until every slot is taken.
+		time.Sleep(maxConc*pollInterval + time.Second)
+		synctest.Wait()
+		if n := len(started); n != maxConc {
+			t.Fatalf("%d handlers started after %d poll ticks, want %d", n, maxConc, maxConc)
 		}
-		started <- struct{}{}
-		<-block
-		atomic.AddInt32(&running, -1)
-		return nil
-	}, maxConc)
 
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-
-	done := make(chan struct{})
-	go func() {
-		p.runQueue(ctx, "q")
-		close(done)
-	}()
-
-	// Wait for maxConc handlers to start (may take up to maxConc*pollInterval).
-	for i := 0; i < maxConc; i++ {
-		select {
-		case <-started:
-		case <-time.After(15 * time.Second):
-			t.Fatalf("handler %d did not start within timeout", i+1)
+		// Verify exactly maxConc are running.
+		if got := atomic.LoadInt32(&running); got != int32(maxConc) {
+			t.Errorf("running handlers = %d, want %d", got, maxConc)
 		}
-	}
 
-	// Verify exactly maxConc are running.
-	if got := atomic.LoadInt32(&running); got != int32(maxConc) {
-		t.Errorf("running handlers = %d, want %d", got, maxConc)
-	}
+		// Two more ticks with every slot taken: no further handler starts.
+		time.Sleep(2 * pollInterval)
+		synctest.Wait()
+		if n := len(started); n != maxConc {
+			t.Errorf("%d handlers started with all %d slots taken, want %d", n, maxConc, maxConc)
+		}
+		if got := atomic.LoadInt32(&maxRunning); got > int32(maxConc) {
+			t.Errorf("max concurrent = %d, exceeds limit %d", got, maxConc)
+		}
 
-	// Wait one more tick and verify no more than maxConc started.
-	time.Sleep(3 * time.Second)
-	if got := atomic.LoadInt32(&maxRunning); got > int32(maxConc) {
-		t.Errorf("max concurrent = %d, exceeds limit %d", got, maxConc)
-	}
-
-	close(block)
-	cancel()
-
-	select {
-	case <-done:
-	case <-time.After(10 * time.Second):
-		t.Fatal("runQueue did not stop within timeout")
-	}
+		release()
+		cancel()
+		synctest.Wait()
+		assertClosed(t, done, "runQueue did not stop after cancel")
+	})
 }
 
 func TestRunQueue_ConcurrencyOneIsSequential(t *testing.T) {
 	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		var running int32
+		var maxRunning int32
+		var starts atomic.Int32
 
-	var running int32
-	var maxRunning int32
-	jobCount := 0
+		block := make(chan struct{})
+		release := sync.OnceFunc(func() { close(block) })
+		defer release()
 
-	fs := &fakeJobStore{
-		claimFn: func(_ context.Context, _, _ string) (*store.Job, error) {
-			return &store.Job{ID: uuid.New(), Queue: "q", Payload: json.RawMessage(`{}`), Attempts: 1}, nil
-		},
-	}
-	p := New(fs)
-	p.Register("q", func(_ context.Context, _ json.RawMessage) error {
-		n := atomic.AddInt32(&running, 1)
-		for {
-			old := atomic.LoadInt32(&maxRunning)
-			if n <= old || atomic.CompareAndSwapInt32(&maxRunning, old, n) {
-				break
-			}
+		fs := &fakeJobStore{
+			claimFn: func(_ context.Context, _, _ string) (*store.Job, error) {
+				return &store.Job{ID: uuid.New(), Queue: "q", Payload: json.RawMessage(`{}`), Attempts: 1}, nil
+			},
 		}
-		jobCount++
-		time.Sleep(50 * time.Millisecond)
-		atomic.AddInt32(&running, -1)
-		return nil
+		p := New(fs)
+		p.Register("q", func(_ context.Context, _ json.RawMessage) error {
+			n := atomic.AddInt32(&running, 1)
+			for {
+				old := atomic.LoadInt32(&maxRunning)
+				if n <= old || atomic.CompareAndSwapInt32(&maxRunning, old, n) {
+					break
+				}
+			}
+			starts.Add(1)
+			<-block
+			atomic.AddInt32(&running, -1)
+			return nil
+		})
+
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+
+		done := make(chan struct{})
+		go func() {
+			p.runQueue(ctx, "q")
+			close(done)
+		}()
+
+		// The first tick starts a handler, which holds the only slot.
+		time.Sleep(pollInterval + time.Second)
+		synctest.Wait()
+		if got := starts.Load(); got != 1 {
+			t.Fatalf("%d handlers started after one poll tick, want 1", got)
+		}
+
+		// Two more ticks while it runs: no second handler starts.
+		time.Sleep(2 * pollInterval)
+		synctest.Wait()
+		if got := starts.Load(); got != 1 {
+			t.Errorf("%d handlers started while the first held the only slot, want 1", got)
+		}
+
+		// Once the first returns, the next tick starts the second.
+		release()
+		synctest.Wait()
+		time.Sleep(pollInterval)
+		synctest.Wait()
+		if got := starts.Load(); got != 2 {
+			t.Errorf("%d handlers started one tick after the first returned, want 2", got)
+		}
+
+		cancel()
+		synctest.Wait()
+		assertClosed(t, done, "runQueue did not stop after cancel")
+
+		if got := atomic.LoadInt32(&maxRunning); got > 1 {
+			t.Errorf("max concurrent = %d, want 1 for default concurrency", got)
+		}
 	})
-
-	ctx, cancel := context.WithCancel(context.Background())
-
-	done := make(chan struct{})
-	go func() {
-		p.runQueue(ctx, "q")
-		close(done)
-	}()
-
-	// Let a few ticks execute.
-	time.Sleep(5 * time.Second)
-	cancel()
-
-	select {
-	case <-done:
-	case <-time.After(10 * time.Second):
-		t.Fatal("runQueue did not stop within timeout")
-	}
-
-	if got := atomic.LoadInt32(&maxRunning); got > 1 {
-		t.Errorf("max concurrent = %d, want 1 for default concurrency", got)
-	}
 }
 
 // The periodic tests run in a synctest bubble: its clock advances only when

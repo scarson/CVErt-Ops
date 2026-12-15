@@ -280,6 +280,16 @@ A write whose request was sent, but whose outcome the tool could not confirm, is
 
 A tool error of kind `invalid_input` means the tool refused the input before sending any request, so nothing changed. It covers both a refusal by the tool's input schema, which names no field or reason and repeats no argument, and a refusal by the tool's own checks, which gives `field` and `reason`.
 
+### Rule tools through the MCP endpoint
+
+A deployment that enables the MCP endpoint offers a full-scope key three read-only tools for alert rules; a watch-scoped key is offered none of them, as it cannot call the rule routes.
+
+- `list_rules` lists the org's rules (`GET /orgs/{org_id}/alert-rules`), with each rule's conditions exactly as stored. When a single rule is too large for the tool's result, it leaves out whole arrays, never parts of them: first `conditions` (with `conditions_omitted`), then, if that is not enough, `watchlist_ids` (with `watchlist_ids_omitted`), and sets `definition_complete` to false. A missing `watchlist_ids` is not a rule without a watchlist restriction. Read such a rule through `GET /orgs/{org_id}/alert-rules/{id}`.
+- `validate_rule` validates a rule without saving it. Validation checks the rule's structure and DSL. Supplying watchlist IDs can satisfy the regex narrowing requirement. Validation does not establish that those IDs are valid UUIDs or identify live watchlists in this organization. Use `dry_run_rule` with the unsaved rule to check the watchlists and evaluate the rule without saving it. `valid: false` is an ordinary result, not a tool error.
+- `dry_run_rule` evaluates a saved rule (`rule_id`) or an unsaved one (`rule`), with an optional `lookback_days` from 1 to 365, and writes no event. The candidate cap is 5,000 before regex post-filtering: when the whole-corpus answer is `partial`, its zero matches establish nothing; narrow the rule or restrict it to watchlists. Read both partial flags: a partial whole-corpus answer can come with a complete look-back, and a partial look-back has `days`, `since`, `basis` and `partial` and no counts. The look-back counts current matches published in the window, excluding CVEs with a missing or future publication date; it does not replay past evaluations, predict notifications or count existing events. The server runs two dry-runs at a time across all orgs (`dry_run_busy`, which the tool waits for) and limits each evaluation statement to ten seconds (`dry_run_time_limit`: narrow the rule or the look-back).
+
+Each request these tools send that the org's rate limiter admits spends one token, a smaller page or a busy retry included; a request the limiter refuses spends none.
+
 ## 7. Errors and recovery
 
 Every error the application itself answers is an RFC 9457 problem document (`application/problem+json`). Two kinds of response are not: a path the router does not know, or a method a route does not support, gets the router's plain 404 or 405. Keep the status of any unexpected response, even when its body does not decode as a problem.

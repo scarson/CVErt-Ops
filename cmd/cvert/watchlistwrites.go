@@ -5,7 +5,6 @@ package main
 import (
 	"encoding/json"
 	"fmt"
-	"net/http"
 	"strings"
 
 	"github.com/google/uuid"
@@ -18,26 +17,6 @@ import (
 // snapshotAdvice is what makes sending a replacement again safe.
 const snapshotAdvice = "sending the same complete snapshot again is safe while the snapshot is still authoritative and no change made " +
 	"since within its scope needs keeping: an item added since, by hand or by another writer, would be removed"
-
-// uncertainOutcome reports whether err leaves a write's outcome unknown: the
-// server may have carried it out though the client cannot confirm it. That
-// is a request that got no complete answer, a success answer the client
-// refused, a 5xx answer (a gateway or a failed response encoding can give one
-// after the write committed), or a success or 5xx answer too large to read:
-// the client judges a body's size before its status, so an oversized 5xx
-// arrives as a BodyTooLargeError.
-func uncertainOutcome(err error) bool {
-	switch e := err.(type) {
-	case *apiclient.TransportError, *apiclient.DecodeError:
-		return true
-	case *apiclient.BodyTooLargeError:
-		return (e.Status >= http.StatusOK && e.Status < http.StatusMultipleChoices) ||
-			(e.Status >= http.StatusInternalServerError && e.Status < 600)
-	case *apiclient.Problem:
-		return e.Status >= http.StatusInternalServerError
-	}
-	return false
-}
 
 // addResult is what watchlists items add prints: the server's item for each
 // add that succeeded, and the requested item for each already present.
@@ -107,7 +86,7 @@ func (inv *invocation) watchlistItemsAddCommand() *cobra.Command {
 					return inv.fail(perr, false)
 				}
 				failure := inv.fail(err, false)
-				if uncertainOutcome(err) {
+				if apiclient.WriteOutcomeUnknown(err) {
 					fmt.Fprintf(&inv.stderr, "cvert: the outcome of adding %s is unknown: the server may have added it; "+
 						"list the watchlist's items to see\n", cleanText(itemLabel(item)))
 				}
@@ -179,7 +158,7 @@ func (inv *invocation) watchlistItemsRemoveCommand() *cobra.Command {
 						return inv.fail(perr, false)
 					}
 					failure := inv.fail(err, false)
-					if uncertainOutcome(err) {
+					if apiclient.WriteOutcomeUnknown(err) {
 						fmt.Fprintf(&inv.stderr, "cvert: the outcome of removing %s is unknown: the server may have removed it; "+
 							"list the watchlist's items to see\n", itemID)
 					}
@@ -277,7 +256,7 @@ func (inv *invocation) watchlistItemsReplaceCommand() *cobra.Command {
 		if err != nil {
 			failure := inv.fail(err, false)
 			switch {
-			case uncertainOutcome(err):
+			case apiclient.WriteOutcomeUnknown(err):
 				fmt.Fprintf(&inv.stderr, "cvert: the outcome of this replacement is unknown: the server may have carried it out; %s\n", snapshotAdvice)
 			case inv.pacer.sendCount()-before > 1:
 				// The pacer counts every dispatch, failed ones included: more than

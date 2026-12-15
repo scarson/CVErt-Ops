@@ -215,3 +215,23 @@ func TestFakeKeyIsWellFormed(t *testing.T) {
 		t.Fatalf("fake key has %d characters, want %d", len(testKey), len("cvo_")+64)
 	}
 }
+
+func TestContainsKey(t *testing.T) {
+	c := inProcessClient(t, roundTripFunc(nil))
+	for _, tc := range []struct {
+		s    string
+		want bool
+	}{
+		{testKey, true},
+		{"lodash-" + testKey + "-fork", true},
+		{"pkg/" + testKey, true},
+		{testKeyHex, false},
+		{testKey[:len(testKey)-1], false},
+		{strings.ToUpper(testKey), false},
+		{"", false},
+	} {
+		if got := c.ContainsKey(tc.s); got != tc.want {
+			t.Errorf("ContainsKey(%.20q...) = %v, want %v", tc.s, got, tc.want)
+		}
+	}
+}

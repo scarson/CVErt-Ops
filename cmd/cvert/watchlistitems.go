@@ -10,106 +10,63 @@ import (
 	jsonv2 "encoding/json/v2"
 	"errors"
 	"fmt"
-	"regexp"
 	"strconv"
 	"strings"
-	"unicode/utf8"
 
 	"github.com/scarson/cvert-ops/internal/apiclient/gen"
+	"github.com/scarson/cvert-ops/internal/apiclient/watchlistitem"
 	"github.com/scarson/cvert-ops/internal/ecosystem"
 )
 
-// The server's limits on watchlist items (internal/api/watchlists.go).
+// The server's limits on a whole-list replacement (internal/api/watchlists.go).
 const (
 	maxReplaceItems     = 10000
 	maxReplaceBodyBytes = 1 << 20
-	maxPackageNameLen   = 255
-	maxNamespaceLen     = 255
-	maxCPELen           = 512
-	maxCVEIDLen         = 32
 )
 
-// cveIDPattern is the server's form of a CVE ID, compared in upper case.
-var cveIDPattern = regexp.MustCompile(`^CVE-\d{4}-\d{4,}$`)
-
-// normalizeCVEID returns id in upper case, and whether that is a CVE ID
-// within the server's length limit.
-func normalizeCVEID(id string) (string, bool) {
-	upper := strings.ToUpper(id)
-	return upper, len(upper) <= maxCVEIDLen && cveIDPattern.MatchString(upper)
-}
-
-// validItemText reports whether s can be stored in a watchlist item field:
-// valid UTF-8, not blank, at most maxLen characters, and without a NUL. A
-// string that is not valid UTF-8 would be encoded with each invalid byte
-// replaced, and the server would store another value than the one given.
-func validItemText(s string, maxLen int) bool {
-	return utf8.ValidString(s) && strings.TrimSpace(s) != "" && utf8.RuneCountInString(s) <= maxLen && !strings.ContainsRune(s, 0)
-}
-
-// validateItem checks one item as the server does and returns the item to
-// send: a CVE ID in upper case, an empty namespace as none. A field of
-// another item type is refused, as the server refuses it. where names the
-// item in a message.
+// validateItem checks one item as the server does (watchlistitem.Validate) and
+// returns the item to send: a CVE ID in upper case, an empty namespace as none.
+// where names the item in a message.
 func validateItem(item gen.CreateWatchlistItemBody, where string) (gen.CreateWatchlistItemBody, error) {
-	refuse := func(format string, args ...any) (gen.CreateWatchlistItemBody, error) {
-		return gen.CreateWatchlistItemBody{}, &usageError{msg: where + ": " + fmt.Sprintf(format, args...)}
+	out, refusal := watchlistitem.Validate(item)
+	if refusal != nil {
+		return gen.CreateWatchlistItemBody{}, &usageError{msg: where + ": " + itemRefusalMessage(item, refusal)}
 	}
-	foreign := []struct {
-		name     string
-		sent     bool
-		itemType gen.CreateWatchlistItemBodyItemType
-	}{
-		{"ecosystem", item.Ecosystem != nil, gen.CreateWatchlistItemBodyItemTypePackage},
-		{"package_name", item.PackageName != nil, gen.CreateWatchlistItemBodyItemTypePackage},
-		{"namespace", item.Namespace != nil, gen.CreateWatchlistItemBodyItemTypePackage},
-		{"cpe_normalized", item.CpeNormalized != nil, gen.CreateWatchlistItemBodyItemTypeCpe},
-		{"cve_id", item.CveId != nil, gen.CreateWatchlistItemBodyItemTypeCve},
-	}
-	if !item.ItemType.Valid() {
-		return refuse("item_type must be package, cpe or cve, not %q", item.ItemType)
-	}
-	for _, f := range foreign {
-		if f.sent && f.itemType != item.ItemType {
-			return refuse("%s does not apply to %s items", f.name, item.ItemType)
+	return out, nil
+}
+
+// itemRefusalMessage words a refusal of item for the command line, naming the
+// rejected value where that helps the person who typed it.
+func itemRefusalMessage(item gen.CreateWatchlistItemBody, r *watchlistitem.Refusal) string {
+	switch r.Reason {
+	case watchlistitem.ReasonUnknownType:
+		return fmt.Sprintf("item_type must be package, cpe or cve, not %q", item.ItemType)
+	case watchlistitem.ReasonForeignField:
+		return fmt.Sprintf("%s does not apply to %s items", r.Field, item.ItemType)
+	case watchlistitem.ReasonMissingField:
+		switch item.ItemType {
+		case gen.CreateWatchlistItemBodyItemTypePackage:
+			return "a package needs an ecosystem and a package_name"
+		case gen.CreateWatchlistItemBodyItemTypeCpe:
+			return "a CPE must start with " + watchlistitem.CPEPrefix
+		default:
+			return "a CVE item needs a cve_id"
 		}
-	}
-	switch item.ItemType {
-	case gen.CreateWatchlistItemBodyItemTypePackage:
-		if item.Ecosystem == nil || item.PackageName == nil {
-			return refuse("a package needs an ecosystem and a package_name")
+	case watchlistitem.ReasonInvalidEcosystem:
+		return fmt.Sprintf("%q is not an ecosystem name; valid names, compared exactly: %s", deref(item.Ecosystem), strings.Join(ecosystem.Names(), ", "))
+	case watchlistitem.ReasonCPEPrefix:
+		return "a CPE must start with " + watchlistitem.CPEPrefix
+	case watchlistitem.ReasonInvalidText:
+		switch r.Field {
+		case "package_name":
+			return fmt.Sprintf("package_name must be 1 to %d characters", watchlistitem.MaxPackageNameLen)
+		case "namespace":
+			return fmt.Sprintf("namespace must be at most %d characters", watchlistitem.MaxNamespaceLen)
+		default:
+			return fmt.Sprintf("a CPE must be at most %d characters", watchlistitem.MaxCPELen)
 		}
-		if !utf8.ValidString(*item.Ecosystem) || !ecosystem.Valid(*item.Ecosystem) {
-			return refuse("%q is not an ecosystem name; valid names, compared exactly: %s", *item.Ecosystem, strings.Join(ecosystem.Names(), ", "))
-		}
-		if !validItemText(*item.PackageName, maxPackageNameLen) {
-			return refuse("package_name must be 1 to %d characters", maxPackageNameLen)
-		}
-		out := gen.CreateWatchlistItemBody{ItemType: item.ItemType, Ecosystem: item.Ecosystem, PackageName: item.PackageName}
-		if item.Namespace != nil && *item.Namespace != "" {
-			if !validItemText(*item.Namespace, maxNamespaceLen) {
-				return refuse("namespace must be at most %d characters", maxNamespaceLen)
-			}
-			out.Namespace = item.Namespace
-		}
-		return out, nil
-	case gen.CreateWatchlistItemBodyItemTypeCpe:
-		if item.CpeNormalized == nil || !strings.HasPrefix(*item.CpeNormalized, "cpe:2.3:") {
-			return refuse("a CPE must start with cpe:2.3:")
-		}
-		if !validItemText(*item.CpeNormalized, maxCPELen) {
-			return refuse("a CPE must be at most %d characters", maxCPELen)
-		}
-		return gen.CreateWatchlistItemBody{ItemType: item.ItemType, CpeNormalized: item.CpeNormalized}, nil
 	default:
-		if item.CveId == nil {
-			return refuse("a CVE item needs a cve_id")
-		}
-		id, ok := normalizeCVEID(*item.CveId)
-		if !ok {
-			return refuse("%q is not a CVE ID such as CVE-2024-3094 of at most %d characters", *item.CveId, maxCVEIDLen)
-		}
-		return gen.CreateWatchlistItemBody{ItemType: item.ItemType, CveId: &id}, nil
+		return fmt.Sprintf("%q is not a CVE ID such as CVE-2024-3094 of at most %d characters", deref(item.CveId), watchlistitem.MaxCVEIDLen)
 	}
 }
 
@@ -138,9 +95,9 @@ func parseCVELines(data []byte) ([]string, error) {
 		if line == "" {
 			continue
 		}
-		id, ok := normalizeCVEID(line)
+		id, ok := watchlistitem.NormalizeCVEID(line)
 		if !ok {
-			return nil, &usageError{msg: fmt.Sprintf("--cves input line %d is not a CVE ID such as CVE-2024-3094 of at most %d characters", n, maxCVEIDLen)}
+			return nil, &usageError{msg: fmt.Sprintf("--cves input line %d is not a CVE ID such as CVE-2024-3094 of at most %d characters", n, watchlistitem.MaxCVEIDLen)}
 		}
 		if !seen[id] {
 			seen[id] = true

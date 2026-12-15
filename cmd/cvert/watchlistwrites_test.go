@@ -582,7 +582,7 @@ func TestUncertainOutcomeOfOversizedResponses(t *testing.T) {
 		uncertain bool
 	}{{200, true}, {502, true}, {504, true}, {409, false}, {429, false}} {
 		err := &apiclient.BodyTooLargeError{Operation: apiclient.OpCreateWatchlistItem, Status: tc.status, Limit: apiclient.MaxResponseBytes}
-		if got := uncertainOutcome(err); got != tc.uncertain {
+		if got := apiclient.WriteOutcomeUnknown(err); got != tc.uncertain {
 			t.Errorf("an oversized HTTP %d: uncertain %v, want %v", tc.status, got, tc.uncertain)
 		}
 		if got := exitCodeFor(err, false); got != exitFailure {

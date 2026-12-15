@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"log/slog"
 	"maps"
 	"net/http"
 	"net/http/httptest"
@@ -20,6 +21,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/scarson/cvert-ops/internal/alert"
 	"github.com/scarson/cvert-ops/internal/api"
 	"github.com/scarson/cvert-ops/internal/auth"
 	"github.com/scarson/cvert-ops/internal/config"
@@ -40,6 +42,8 @@ type serverFixture struct {
 	db     *testutil.TestDB
 	ts     *httptest.Server
 	checks atomic.Int32
+	// logs holds what the server's alert evaluator logs.
+	logs *testutil.CapturedLog
 }
 
 // cliKey is an API key with the org and key IDs it belongs to.
@@ -51,13 +55,15 @@ type cliKey struct {
 
 func newServerFixture(t *testing.T) *serverFixture {
 	t.Helper()
-	f := &serverFixture{db: testutil.NewTestDB(t)}
+	f := &serverFixture{db: testutil.NewTestDB(t), logs: &testutil.CapturedLog{}}
 	ctx := context.Background()
 	f.db.MustIngest(t, ctx, testutil.GoldenAdvisory(t, "osv", "DRUPAL-CORE-2018-002"), "osv")
 	f.db.MustIngest(t, ctx, testutil.GoldenPatch(t, "kev", drupalCVE), "kev")
 	frozen := time.Now()
+	// Without an evaluator every dry-run answers 503.
+	evaluator := alert.New(f.db.DB(), f.db.Store, alert.NewRuleCache(), slog.New(slog.NewJSONHandler(f.logs, nil)), 0)
 	srv, err := api.NewServer(f.db.Store, &config.Config{JWTSecret: "cvert-cli-test-secret"}, //nolint:exhaustruct,gosec // test: only the JWT secret is needed; G101: a fixed secret of this test server, not a credential
-		api.ServerDeps{OrgRateLimitClock: func() time.Time { return frozen }})
+		api.ServerDeps{OrgRateLimitClock: func() time.Time { return frozen }, AlertEvaluator: evaluator})
 	if err != nil {
 		t.Fatalf("NewServer: %v", err)
 	}
@@ -463,6 +469,96 @@ func TestCommandsAgainstARealServer(t *testing.T) {
 		wantExit(t, res, exitPermission)
 		if after, _ := stored(t); !maps.Equal(after, before) {
 			t.Errorf("after the viewer's refused add, stored items %v, want them unchanged: %v", after, before)
+		}
+	})
+
+	// Five rule commands through the CLI, each with its whoami: the free
+	// tier's burst of 10 under the held limiter clock, and --max-wait 0 makes
+	// any extra request fail at once. The rule is created through the store,
+	// which spends no HTTP token.
+	t.Run("rules", func(t *testing.T) {
+		ctx := context.Background()
+		key := f.newKey(t)
+		const conditions = `[{"field":"cve_id","operator":"eq","value":"` + drupalCVE + `"}]`
+		rule, err := f.db.CreateAlertRule(ctx, key.orgID, store.CreateAlertRuleParams{
+			Name:       "Drupal",
+			Logic:      "and",
+			Conditions: json.RawMessage(conditions),
+			Status:     "active",
+		})
+		if err != nil {
+			t.Fatalf("create rule: %v", err)
+		}
+		decode := func(t *testing.T, res cliResult, v any) {
+			t.Helper()
+			if err := json.Unmarshal([]byte(res.stdout), v); err != nil {
+				t.Fatalf("stdout %q: %v", res.stdout, err)
+			}
+		}
+
+		res := f.cli(t, key, "", "--max-wait", "0", "rules", "list")
+		wantExit(t, res, exitOK)
+		var page struct {
+			Items []struct {
+				ID     string `json:"id"`
+				Status string `json:"status"`
+			} `json:"items"`
+		}
+		decode(t, res, &page)
+		if len(page.Items) != 1 || page.Items[0].ID != rule.ID.String() || page.Items[0].Status != "active" {
+			t.Errorf("rules list %+v, want the one active rule %s", page.Items, rule.ID)
+		}
+
+		type validation struct {
+			Valid  bool              `json:"valid"`
+			Errors []json.RawMessage `json:"errors"`
+		}
+		unsaved := `{"logic":"and","conditions":` + conditions + `,"watchlist_ids":[]}`
+		res = f.cli(t, key, unsaved, "--max-wait", "0", "rules", "validate")
+		wantExit(t, res, exitOK)
+		var v validation
+		decode(t, res, &v)
+		if !v.Valid || len(v.Errors) != 0 {
+			t.Errorf("validation of a valid rule: %s", res.stdout)
+		}
+
+		type dryRun struct {
+			MatchCount int64 `json:"match_count"`
+			Partial    bool  `json:"partial"`
+			Lookback   *struct {
+				Days    int64  `json:"days"`
+				Total   *int64 `json:"total"`
+				Partial bool   `json:"partial"`
+			} `json:"lookback"`
+		}
+		res = f.cli(t, key, "", "--max-wait", "0", "rules", "dry-run", rule.ID.String(), "--lookback-days", "30")
+		wantExit(t, res, exitOK)
+		var saved dryRun
+		decode(t, res, &saved)
+		if saved.MatchCount != 1 || saved.Partial || saved.Lookback == nil || saved.Lookback.Days != 30 || saved.Lookback.Partial ||
+			saved.Lookback.Total == nil || *saved.Lookback.Total != 0 {
+			t.Errorf("saved rule's dry-run %s, want one match and none of it in a complete 30-day look-back", res.stdout)
+		}
+
+		res = f.cli(t, key, unsaved, "--max-wait", "0", "rules", "dry-run", "--file", "-")
+		wantExit(t, res, exitOK)
+		var fromFile dryRun
+		decode(t, res, &fromFile)
+		if fromFile.MatchCount != 1 || fromFile.Partial || fromFile.Lookback != nil {
+			t.Errorf("unsaved rule's dry-run %s, want one match and no look-back", res.stdout)
+		}
+
+		invalid := `{"logic":"and","conditions":[{"field":"no_such_field","operator":"eq","value":"x"}],"watchlist_ids":[]}`
+		res = f.cli(t, key, invalid, "--max-wait", "0", "rules", "validate")
+		wantExit(t, res, exitRuleInvalid)
+		v = validation{}
+		decode(t, res, &v)
+		if v.Valid || len(v.Errors) == 0 {
+			t.Errorf("validation of an unknown field: %s", res.stdout)
+		}
+
+		if records := f.logs.JSONRecords(t, "level", "ERROR"); len(records) != 0 {
+			t.Errorf("the evaluator logged errors: %v", records)
 		}
 	})
 }

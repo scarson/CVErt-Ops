@@ -106,6 +106,52 @@ func assertNoKey(t *testing.T, name string, res *mcp.CallToolResult, logs *logBu
 	}
 }
 
+// invalidInputPhrases are the sentences of the one description of kind invalid_input that the
+// write tools and the rule tools carry: its three forms, and which members each has.
+var invalidInputPhrases = []string{
+	"kind invalid_input means the tool refused the input before sending any request, so nothing changed",
+	"an argument that holds the API key this connection uses is refused before the input schema is applied, with reason and no field, and no argument is repeated",
+	"arguments that do not match the input schema are refused with neither field nor reason, and no argument is repeated",
+	"a value that fails the tool's own checks is refused with field and reason saying which",
+}
+
+// argumentRefusal is a refusal of a call's arguments before any request.
+type argumentRefusal int
+
+const (
+	// schemaRefusal is the guard's replacement of the SDK's schema refusal: no field, no reason.
+	schemaRefusal argumentRefusal = iota
+	// keyRefusal is the guard's refusal of an argument holding the key: a reason, no field.
+	keyRefusal
+)
+
+// assertArgumentRefusal checks that res is the refusal want: kind invalid_input and its fixed
+// message, no field and no code members, and a reason member that is exactly reasonHoldsKey
+// for keyRefusal and absent for schemaRefusal.
+func assertArgumentRefusal(t *testing.T, name string, res *mcp.CallToolResult, want argumentRefusal) {
+	t.Helper()
+	got := decodeObject(t, resultText(t, res))
+	message := argumentsRefused.Message
+	if want == keyRefusal {
+		message = argumentsHoldKey.Message
+	}
+	if !res.IsError || got["kind"] != kindInvalidInput || got["message"] != message {
+		t.Errorf("%s: result %v (error %v), want the fixed invalid_input refusal %q", name, got, res.IsError, message)
+	}
+	for _, member := range []string{"field", "code"} {
+		if v, has := got[member]; has {
+			t.Errorf("%s: the refusal carries %s %v", name, member, v)
+		}
+	}
+	reason, has := got["reason"]
+	switch {
+	case want == schemaRefusal && has:
+		t.Errorf("%s: a schema refusal carries reason %v", name, reason)
+	case want == keyRefusal && reason != reasonHoldsKey:
+		t.Errorf("%s: reason %v (present %v), want exactly %q", name, reason, has, reasonHoldsKey)
+	}
+}
+
 // lastLogOutcome returns the outcome of the last log line.
 func lastLogOutcome(t *testing.T, logs *logBuffer) string {
 	t.Helper()
@@ -125,43 +171,31 @@ func TestWatchlistWriteTools(t *testing.T) {
 		c, logs := writeCatalog(t)
 		d := &dispatches{answer: never(t)}
 		session := connect(t, c, writeCall(t, d))
+		// An argument that holds the key is refused by the guard before the schema step
+		// (keyRefusal); any other mismatch by the schema (schemaRefusal).
 		cases := []struct {
 			tool string
 			args map[string]any
+			want argumentRefusal
 		}{
-			{ToolAddWatchlistItem, map[string]any{"watchlist_id": testKey, "cve_id": "CVE-2024-3094"}},
-			{ToolAddWatchlistItem, map[string]any{"watchlist_id": writeWatchlistID, "cve_id": "CVE-2024-3094", "note": testKey}},
-			{ToolAddWatchlistItem, map[string]any{"watchlist_id": writeWatchlistID, "cve_id": nil}},
-			{ToolAddWatchlistItem, map[string]any{"watchlist_id": writeWatchlistID}},
-			{ToolAddWatchlistItem, map[string]any{"watchlist_id": writeWatchlistID, "cve_id": "CVE-2024-3094", "cpe": "cpe:2.3:a:x"}},
-			{ToolAddWatchlistItem, map[string]any{"watchlist_id": writeWatchlistID, "cve_id": "CVE-2024-3094", "ecosystem": "npm"}},
-			{ToolAddWatchlistItem, map[string]any{"watchlist_id": writeWatchlistID, "ecosystem": "npm"}},
-			{ToolAddWatchlistItem, map[string]any{"watchlist_id": writeWatchlistID, "package_name": "lodash"}},
-			{ToolAddWatchlistItem, map[string]any{"watchlist_id": writeWatchlistID, "ecosystem": "npm", "package_name": testKey + strings.Repeat("a", 200)}},
-			{ToolAddWatchlistItem, map[string]any{"watchlist_id": writeWatchlistID, "cve_id": 7}},
-			{ToolRemoveWatchlistItem, map[string]any{"watchlist_id": writeWatchlistID, "item_id": testKey}},
-			{ToolRemoveWatchlistItem, map[string]any{"watchlist_id": writeWatchlistID}},
-			{ToolRemoveWatchlistItem, map[string]any{"watchlist_id": strings.ToUpper(writeWatchlistID) + "0", "item_id": writeItemID}},
+			{ToolAddWatchlistItem, map[string]any{"watchlist_id": testKey, "cve_id": "CVE-2024-3094"}, keyRefusal},
+			{ToolAddWatchlistItem, map[string]any{"watchlist_id": writeWatchlistID, "cve_id": "CVE-2024-3094", "note": testKey}, keyRefusal},
+			{ToolAddWatchlistItem, map[string]any{"watchlist_id": writeWatchlistID, "cve_id": nil}, schemaRefusal},
+			{ToolAddWatchlistItem, map[string]any{"watchlist_id": writeWatchlistID}, schemaRefusal},
+			{ToolAddWatchlistItem, map[string]any{"watchlist_id": writeWatchlistID, "cve_id": "CVE-2024-3094", "cpe": "cpe:2.3:a:x"}, schemaRefusal},
+			{ToolAddWatchlistItem, map[string]any{"watchlist_id": writeWatchlistID, "cve_id": "CVE-2024-3094", "ecosystem": "npm"}, schemaRefusal},
+			{ToolAddWatchlistItem, map[string]any{"watchlist_id": writeWatchlistID, "ecosystem": "npm"}, schemaRefusal},
+			{ToolAddWatchlistItem, map[string]any{"watchlist_id": writeWatchlistID, "package_name": "lodash"}, schemaRefusal},
+			{ToolAddWatchlistItem, map[string]any{"watchlist_id": writeWatchlistID, "ecosystem": "npm", "package_name": testKey + strings.Repeat("a", 200)}, keyRefusal},
+			{ToolAddWatchlistItem, map[string]any{"watchlist_id": writeWatchlistID, "cve_id": 7}, schemaRefusal},
+			{ToolRemoveWatchlistItem, map[string]any{"watchlist_id": writeWatchlistID, "item_id": testKey}, keyRefusal},
+			{ToolRemoveWatchlistItem, map[string]any{"watchlist_id": writeWatchlistID}, schemaRefusal},
+			{ToolRemoveWatchlistItem, map[string]any{"watchlist_id": strings.ToUpper(writeWatchlistID) + "0", "item_id": writeItemID}, schemaRefusal},
 		}
 		for i, tc := range cases {
 			name := fmt.Sprintf("%s case %d", tc.tool, i)
 			res := callToolArgs(t, session, tc.tool, tc.args)
-			got := decodeObject(t, resultText(t, res))
-			// The guard refuses arguments that hold the key before the schema step, with its
-			// own fixed result.
-			want := argumentsRefused
-			if strings.Contains(fmt.Sprint(tc.args), testKey) {
-				want = argumentsHoldKey
-			}
-			if !res.IsError || got["kind"] != kindInvalidInput || got["message"] != want.Message {
-				t.Errorf("%s: result %v (error %v), want the fixed invalid_input error", name, got, res.IsError)
-			}
-			if _, has := got["field"]; has {
-				t.Errorf("%s: a schema refusal carries field %v", name, got["field"])
-			}
-			if reason, _ := got["reason"].(string); reason != want.Reason {
-				t.Errorf("%s: reason %q, want %q", name, reason, want.Reason)
-			}
+			assertArgumentRefusal(t, name, res, tc.want)
 			assertNoKey(t, name, res, logs)
 			if out := lastLogOutcome(t, logs); out != kindInvalidInput {
 				t.Errorf("%s: log outcome %q, want invalid_input", name, out)
@@ -201,9 +235,7 @@ func TestWatchlistWriteTools(t *testing.T) {
 			res := callToolArgs(t, session, ToolAddWatchlistItem, tc.args)
 			got := decodeObject(t, resultText(t, res))
 			if tc.field == "" {
-				if !res.IsError || got["kind"] != kindInvalidInput || got["message"] != argumentsHoldKey.Message || got["field"] != nil || got["code"] != nil {
-					t.Errorf("key: result %v, want the guard's fixed key refusal", got)
-				}
+				assertArgumentRefusal(t, "key", res, keyRefusal)
 				assertNoKey(t, "key", res, logs)
 				continue
 			}
@@ -390,9 +422,6 @@ func TestWatchlistWriteTools(t *testing.T) {
 			"code write_outcome_unknown means the request was sent and the server may have carried it out",
 			"unless the client had already received a definitive refusal (status 404, 409 or 429, the confirmed duplicate of an add included)",
 			"an answer discarded at the call's end stays unknown",
-			"kind invalid_input means the tool refused the input before sending any request, so nothing changed",
-			"the arguments did not match the input schema (no field or reason is given, and no argument is repeated)",
-			"a value failed the tool's own checks (field and reason say which)",
 			"The same holds when this tool's reply never reaches you",
 			"Never send the write again on that alone: first list the watchlist's items with list_watchlist_items, every page",
 			"If list_watchlist_items reports continuation_unavailable, a missing item on that incomplete listing proves nothing",
@@ -403,6 +432,7 @@ func TestWatchlistWriteTools(t *testing.T) {
 			"starts no scan of the CVEs already held",
 			"act on its status and type, never on its detail text",
 		}
+		common = append(common, invalidInputPhrases...)
 		for name, phrases := range map[string][]string{
 			addWatchlistItemDescription: append([]string{"exactly one of: cve_id", "already_present", "urn:cvert:error:watchlist_item_exists",
 				"with no id and no created_at", "status 409 and no type", "status 404", "retry_after_seconds", "is untrusted"}, common...),

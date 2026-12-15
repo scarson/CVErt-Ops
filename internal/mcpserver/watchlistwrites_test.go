@@ -147,13 +147,20 @@ func TestWatchlistWriteTools(t *testing.T) {
 			name := fmt.Sprintf("%s case %d", tc.tool, i)
 			res := callToolArgs(t, session, tc.tool, tc.args)
 			got := decodeObject(t, resultText(t, res))
-			if !res.IsError || got["kind"] != kindInvalidInput || got["message"] != argumentsRefused.Message {
+			// The guard refuses arguments that hold the key before the schema step, with its
+			// own fixed result.
+			want := argumentsRefused
+			if strings.Contains(fmt.Sprint(tc.args), testKey) {
+				want = argumentsHoldKey
+			}
+			if !res.IsError || got["kind"] != kindInvalidInput || got["message"] != want.Message {
 				t.Errorf("%s: result %v (error %v), want the fixed invalid_input error", name, got, res.IsError)
 			}
-			for _, member := range []string{"field", "reason"} {
-				if _, has := got[member]; has {
-					t.Errorf("%s: a schema refusal carries %s %v", name, member, got[member])
-				}
+			if _, has := got["field"]; has {
+				t.Errorf("%s: a schema refusal carries field %v", name, got["field"])
+			}
+			if reason, _ := got["reason"].(string); reason != want.Reason {
+				t.Errorf("%s: reason %q, want %q", name, reason, want.Reason)
 			}
 			assertNoKey(t, name, res, logs)
 			if out := lastLogOutcome(t, logs); out != kindInvalidInput {
@@ -184,14 +191,22 @@ func TestWatchlistWriteTools(t *testing.T) {
 			{map[string]any{"ecosystem": "npm", "package_name": "   "}, "package_name"},
 			{map[string]any{"ecosystem": "npm", "package_name": "a\x00b"}, "package_name"},
 			{map[string]any{"cpe": "cpe:/a:vendor:product"}, "cpe"},
-			// The key with text around it, as a package name and as a CPE.
-			{map[string]any{"ecosystem": "npm", "package_name": "lib-" + testKey + "-fork"}, "package_name"},
-			{map[string]any{"ecosystem": "npm", "package_name": testKey}, "package_name"},
-			{map[string]any{"cpe": "cpe:2.3:a:" + testKey + ":x"}, "cpe"},
+			// The key with text around it, as a package name and as a CPE: the guard refuses
+			// it before the schema step, so the result names no field.
+			{map[string]any{"ecosystem": "npm", "package_name": "lib-" + testKey + "-fork"}, ""},
+			{map[string]any{"ecosystem": "npm", "package_name": testKey}, ""},
+			{map[string]any{"cpe": "cpe:2.3:a:" + testKey + ":x"}, ""},
 		} {
 			tc.args["watchlist_id"] = writeWatchlistID
 			res := callToolArgs(t, session, ToolAddWatchlistItem, tc.args)
 			got := decodeObject(t, resultText(t, res))
+			if tc.field == "" {
+				if !res.IsError || got["kind"] != kindInvalidInput || got["message"] != argumentsHoldKey.Message || got["field"] != nil || got["code"] != nil {
+					t.Errorf("key: result %v, want the guard's fixed key refusal", got)
+				}
+				assertNoKey(t, "key", res, logs)
+				continue
+			}
 			reason, isString := got["reason"].(string)
 			if !res.IsError || got["kind"] != kindInvalidInput || got["field"] != tc.field || !isString || reason == "" || got["code"] != nil {
 				t.Errorf("%s: result %v, want invalid_input at %s with a reason and no code", tc.field, got, tc.field)
@@ -200,6 +215,26 @@ func TestWatchlistWriteTools(t *testing.T) {
 		}
 		if n := d.count(); n != 0 {
 			t.Errorf("%d requests sent for refused values, want none", n)
+		}
+	})
+
+	t.Run("the tool's own check refuses the key at its field", func(t *testing.T) {
+		t.Parallel()
+		call := writeCall(t, &dispatches{answer: never(t)})
+		eco, fork, bare, cpe := "npm", "lib-"+testKey+"-fork", testKey, "cpe:2.3:a:"+testKey+":x"
+		for _, tc := range []struct {
+			in    addItemInput
+			field string
+		}{
+			{addItemInput{Ecosystem: &eco, PackageName: &fork}, "package_name"},
+			{addItemInput{Ecosystem: &eco, PackageName: &bare}, "package_name"},
+			{addItemInput{CPE: &cpe}, "cpe"},
+		} {
+			_, refused := addRequest(call, tc.in)
+			if refused == nil || refused.Kind != kindInvalidInput || refused.Field != tc.field || refused.Reason == "" ||
+				strings.Contains(refused.Reason+refused.Message, testKey) {
+				t.Errorf("%s: refusal %+v, want invalid_input at %s with a reason that does not repeat the key", tc.field, refused, tc.field)
+			}
 		}
 	})
 

@@ -91,9 +91,15 @@ func newTestCatalog(t *testing.T) (*Catalog, *logBuffer) {
 // session connected to it over in-memory transports.
 func connect(t *testing.T, c *Catalog, call Call) *mcp.ClientSession {
 	t.Helper()
-	ctx := t.Context()
 	server := mcp.NewServer(c.Implementation(), &mcp.ServerOptions{})
 	c.Register(server, call)
+	return connectServer(t, server)
+}
+
+// connectServer returns an SDK client session connected to server over in-memory transports.
+func connectServer(t *testing.T, server *mcp.Server) *mcp.ClientSession {
+	t.Helper()
+	ctx := t.Context()
 	serverTransport, clientTransport := mcp.NewInMemoryTransports()
 	serverSession, err := server.Connect(ctx, serverTransport, nil)
 	if err != nil {

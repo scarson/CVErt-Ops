@@ -5,6 +5,7 @@ package mcpserver
 import (
 	"context"
 	"errors"
+	"slices"
 	"sync/atomic"
 	"time"
 
@@ -16,6 +17,12 @@ import (
 // codeWriteOutcomeUnknown marks an error result of a write whose request was sent and whose
 // outcome the tool cannot confirm: the caller lists the items before writing again.
 const codeWriteOutcomeUnknown = "write_outcome_unknown"
+
+// Fixed messages of a tool call whose handler panicked. Nothing of the panic is shown or logged.
+const (
+	toolPanicMessage            = "The tool failed with an unexpected internal error."
+	writePanicBeforeSendMessage = "The tool failed with an unexpected internal error before sending any request. Nothing was changed."
+)
 
 // outcomeAlreadyPresent is the log outcome of an add the API refused because the item was
 // already there: a success of the tool that changed nothing.
@@ -55,23 +62,49 @@ func (d *dispatchRecorder) Sent(time.Time) { d.sends.Add(1) }
 // transport. And the result is decided by writeResult, which reads the returned error before
 // the call's end, so a write that may have happened is never reported as a deadline or a
 // cancellation that invites a retry.
-func (c *Catalog) runWrite(ctx context.Context, name string, call Call, body func(exec *apiclient.Execution) writeOutcome) *mcp.CallToolResult {
+//
+// The execution's policy also runs call.BeforeAttempt before every attempt; a lane's grant is
+// not a dispatch, which only the recorder counts. A panic in the call is recovered here, where
+// the recorder is seen: once a request was handed to the transport the result is
+// write_outcome_unknown, and before that a fixed internal error that says nothing was sent.
+// Nothing of the panic is shown or logged, and the call's context and every attempt's
+// resources are released as the panic unwinds.
+func (c *Catalog) runWrite(ctx context.Context, name string, call Call, body func(exec *apiclient.Execution) writeOutcome) (res *mcp.CallToolResult) {
 	start := time.Now()
 	ctx, done := c.callContext(ctx, call)
 	defer done()
-	var res *mcp.CallToolResult
+	dispatch := &dispatchRecorder{}
 	var out outcome
+	defer func() {
+		if recover() != nil {
+			res, out = c.writePanicResult(name, dispatch.sends.Load() > 0)
+			c.logCall(ctx, name, call, out, start)
+		}
+	}()
 	if err := c.callEnded(ctx, call); err != nil {
 		res, out = errorOutcome(describeError(ctx, err))
 	} else {
-		dispatch := &dispatchRecorder{}
 		policy := apiclient.MCPPolicy()
 		policy.OrgPacer = dispatch
+		policy.BeforeAttempt = call.BeforeAttempt
 		w := body(apiclient.NewExecution(ctx, policy))
 		res, out = c.writeResult(ctx, call, w, dispatch.sends.Load() > 0)
 	}
 	c.logCall(ctx, name, call, out, start)
 	return res
+}
+
+// writePanicResult is the result of the write tool name whose call panicked, with a request
+// handed to the transport when dispatched.
+func (c *Catalog) writePanicResult(name string, dispatched bool) (*mcp.CallToolResult, outcome) {
+	if !dispatched {
+		return errorOutcome(errorBody{Kind: kindInternal, Message: writePanicBeforeSendMessage})
+	}
+	var op apiclient.Operation
+	if i := slices.IndexFunc(c.defs, func(def toolDef) bool { return def.write && def.tool.Name == name }); i >= 0 {
+		op = c.defs[i].routes[0].operation
+	}
+	return errorOutcome(errorBody{Kind: kindInternal, Code: codeWriteOutcomeUnknown, Operation: string(op), Message: writeUnknownMessage(op)})
 }
 
 // writeResult presents w, a write whose request was handed to the transport when dispatched:

@@ -44,7 +44,7 @@ func (inv *invocation) printJSON(v any) error {
 // noteJSONOnly says on stderr that a command prints JSON whatever --output says.
 func (inv *invocation) noteJSONOnly(command string) {
 	if inv.output == outputTable {
-		fmt.Fprintf(&inv.stderr, "cvert: note: %s prints JSON; --output table applies to cves search, cves get, check, events list, watchlists list and watchlists items list\n", command)
+		fmt.Fprintf(&inv.stderr, "cvert: note: %s prints JSON; --output table applies to cves search, cves get, check, events list, watchlists list, watchlists items list and rules list\n", command)
 	}
 }
 

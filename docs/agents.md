@@ -272,6 +272,12 @@ The item list (`GET /orgs/{org_id}/watchlists/{id}/items`) answers 404 for a wat
 
 The item list pages with `limit` (1 to 50, default 50) and `next_cursor`, ordered by item ID. `next_cursor` is present only when another page follows.
 
+### Through the MCP endpoint
+
+A deployment that enables the MCP endpoint (`MCP_ENABLED`) can also offer the single add and the single delete as MCP tools: `add_watchlist_item` and `remove_watchlist_item`. Each is offered only when the deployment names it in `MCP_WRITE_TOOLS`, and only to a key whose effective role is `member` or higher (a watch-scoped key included). The two replace operations are never offered as MCP tools: one wrong call could empty a large watchlist. `add_watchlist_item` takes a `watchlist_id` and exactly one of `cve_id`, `ecosystem` with `package_name`, or `cpe`; it reports an item that was already present as a success with `already_present: true`. `remove_watchlist_item` takes a `watchlist_id` and an `item_id` from `list_watchlist_items`.
+
+A write whose request was sent, but whose outcome the tool could not confirm, is a tool error with `code` `write_outcome_unknown`: there was no complete answer, the answer could not be trusted, the server answered 5xx, or the call reached its deadline or was cancelled after sending. The same holds when the tool's reply never reaches the agent. The server may have carried the write out. Before writing again, list the watchlist's items, every page, and compare the exact item (for an add) or the item ID (for a remove). If the listing reports `continuation_unavailable`, a missing item on that incomplete listing proves nothing: read the items through `GET /orgs/{org_id}/watchlists/{id}/items`, or treat the outcome as unresolved. An absent item shows the current state, not who removed it.
+
 ## 7. Errors and recovery
 
 Every error the application itself answers is an RFC 9457 problem document (`application/problem+json`). Two kinds of response are not: a path the router does not know, or a method a route does not support, gets the router's plain 404 or 405. Keep the status of any unexpected response, even when its body does not decode as a problem.

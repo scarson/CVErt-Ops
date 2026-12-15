@@ -25,11 +25,20 @@ import (
 	"github.com/scarson/cvert-ops/internal/mcpserver"
 )
 
-// mcpToolNames is every tool the endpoint offers each identity, as the SDK lists them: by name.
-var mcpToolNames = []string{
+// mcpWatchToolNames is every tool the endpoint offers a watch-scope key, as the SDK lists them:
+// by name.
+var mcpWatchToolNames = []string{
 	mcpserver.ToolCheckComponents, mcpserver.ToolGetAdvisory, mcpserver.ToolGetFixStatus,
 	mcpserver.ToolListAlertEvents, mcpserver.ToolListWatchlistItems, mcpserver.ToolListWatchlists,
 	mcpserver.ToolSearchAdvisories, mcpserver.ToolWhoami,
+}
+
+// mcpFullToolNames is every tool the endpoint offers a full-scope key in the default
+// deployment: the watch-scope tools and the three rule tools, by name.
+var mcpFullToolNames = []string{
+	mcpserver.ToolCheckComponents, mcpserver.ToolDryRunRule, mcpserver.ToolGetAdvisory, mcpserver.ToolGetFixStatus,
+	mcpserver.ToolListAlertEvents, mcpserver.ToolListRules, mcpserver.ToolListWatchlistItems, mcpserver.ToolListWatchlists,
+	mcpserver.ToolSearchAdvisories, mcpserver.ToolValidateRule, mcpserver.ToolWhoami,
 }
 
 // TestProblemTypesMatchClient fails when a server constant that the client wrapper copied is
@@ -491,7 +500,8 @@ func TestMCPProtocol(t *testing.T) {
 		for _, tool := range list.Tools {
 			names = append(names, tool.Name)
 		}
-		if want := mcpToolNames; !slices.Equal(names, want) {
+		// The fixture's identity is a full-scope member key.
+		if want := mcpFullToolNames; !slices.Equal(names, want) {
 			t.Errorf("tools = %v, want %v", names, want)
 		}
 	})

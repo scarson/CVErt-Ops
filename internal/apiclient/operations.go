@@ -79,36 +79,39 @@ func (c *Client) ListAlertEvents(exec *Execution, orgID openapi_types.UUID, para
 
 // ListAlertRules lists an org's alert rules.
 func (c *Client) ListAlertRules(exec *Execution, orgID openapi_types.UUID, params *gen.ListAlertRulesParams) (*Result[gen.SpecListAlertRulesOutputBody], error) {
-	return run[gen.SpecListAlertRulesOutputBody](c, exec, OpListAlertRules, func(ctx context.Context, gc *gen.Client, ed ...gen.RequestEditorFn) (*http.Response, error) {
+	return runChecked(c, exec, OpListAlertRules, 0, func(ctx context.Context, gc *gen.Client, ed ...gen.RequestEditorFn) (*http.Response, error) {
 		return gc.ListAlertRules(ctx, orgID, params, ed...)
-	}, nil, nil)
+	}, alertRuleListAnswer)
 }
 
-// ValidateAlertRule validates a rule's DSL without storing it.
+// ValidateAlertRule validates a rule's DSL without storing it. The answer must say it is
+// valid exactly when it lists no error (validationAnswer); any other is a *DecodeError.
 func (c *Client) ValidateAlertRule(exec *Execution, orgID openapi_types.UUID, rule Rule) (*Result[gen.ValidateRuleResponse], error) {
 	body, err := encodeRule(OpValidateAlertRule, rule, nil)
 	if err != nil {
 		return nil, err
 	}
-	return run[gen.ValidateRuleResponse](c, exec, OpValidateAlertRule, func(ctx context.Context, gc *gen.Client, ed ...gen.RequestEditorFn) (*http.Response, error) {
+	return runChecked(c, exec, OpValidateAlertRule, 0, func(ctx context.Context, gc *gen.Client, ed ...gen.RequestEditorFn) (*http.Response, error) {
 		return gc.ValidateAlertRuleWithBody(ctx, orgID, jsonContentType, bytes.NewReader(body), ed...)
-	}, nil, nil)
+	}, validationAnswer)
 }
 
 // DryRunUnsavedAlertRule evaluates a rule that is not saved. lookbackDays,
-// when not nil, adds the server's look-back block.
+// when not nil, adds the server's look-back block. Counts that contradict each other, or
+// a look-back block other than the one asked for, are a *DecodeError (dryRunAnswer).
 func (c *Client) DryRunUnsavedAlertRule(exec *Execution, orgID openapi_types.UUID, rule Rule, lookbackDays *int64) (*Result[gen.DryRunResponse], error) {
 	body, err := encodeRule(OpDryRunUnsavedAlertRule, rule, lookbackDays)
 	if err != nil {
 		return nil, err
 	}
-	return run[gen.DryRunResponse](c, exec, OpDryRunUnsavedAlertRule, func(ctx context.Context, gc *gen.Client, ed ...gen.RequestEditorFn) (*http.Response, error) {
+	return runChecked(c, exec, OpDryRunUnsavedAlertRule, 0, func(ctx context.Context, gc *gen.Client, ed ...gen.RequestEditorFn) (*http.Response, error) {
 		return gc.DryRunUnsavedAlertRuleWithBody(ctx, orgID, jsonContentType, bytes.NewReader(body), ed...)
-	}, nil, nil)
+	}, dryRunAnswer(lookbackDays, true))
 }
 
 // DryRunAlertRule evaluates a saved rule. With a nil lookbackDays no body is
-// sent; otherwise the body is {"lookback_days": N}.
+// sent; otherwise the body is {"lookback_days": N}. Its answer is held to
+// DryRunUnsavedAlertRule's checks.
 func (c *Client) DryRunAlertRule(exec *Execution, orgID, ruleID openapi_types.UUID, lookbackDays *int64) (*Result[gen.DryRunResponse], error) {
 	var body []byte
 	if lookbackDays != nil {
@@ -119,13 +122,13 @@ func (c *Client) DryRunAlertRule(exec *Execution, orgID, ruleID openapi_types.UU
 			return nil, err
 		}
 	}
-	return run[gen.DryRunResponse](c, exec, OpDryRunAlertRule, func(ctx context.Context, gc *gen.Client, ed ...gen.RequestEditorFn) (*http.Response, error) {
+	return runChecked(c, exec, OpDryRunAlertRule, 0, func(ctx context.Context, gc *gen.Client, ed ...gen.RequestEditorFn) (*http.Response, error) {
 		var r io.Reader
 		if body != nil {
 			r = bytes.NewReader(body)
 		}
 		return gc.DryRunAlertRuleWithBody(ctx, orgID, ruleID, jsonContentType, r, ed...)
-	}, nil, nil)
+	}, dryRunAnswer(lookbackDays, true))
 }
 
 // ListWatchlists lists an org's watchlists. A page that lacks a required member is a

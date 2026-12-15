@@ -172,6 +172,25 @@ func run[T any](c *Client, exec *Execution, op Operation, call callFunc, rules m
 // any other 2xx, the empty answer of a delete included, is a *DecodeError, an
 // answer the client cannot trust. status 0 accepts any 2xx.
 func runExpecting[T any](c *Client, exec *Execution, op Operation, status int, call callFunc, rules map[string]objectRule, check decodedCheck[T]) (*Result[T], error) {
+	answer := answerCheck[T]{shape: shapeCheck{rules: rules}}
+	if check != nil {
+		answer.check = func(v *T, _ []byte) error { return check(v) }
+	}
+	return runChecked(c, exec, op, status, call, answer)
+}
+
+// answerCheck is what an operation's success body is held to: shape, the streaming pass
+// (its rules, and the null array entries and members it refuses), and check, which runs on
+// the decoded value with the body it came from, for a member's presence that the decoded
+// value cannot show.
+type answerCheck[T any] struct {
+	shape shapeCheck
+	check func(v *T, body []byte) error
+}
+
+// runChecked is runExpecting with the whole answerCheck: the shape pass runs when it has
+// rules.
+func runChecked[T any](c *Client, exec *Execution, op Operation, status int, call callFunc, answer answerCheck[T]) (*Result[T], error) {
 	resp, meta, err := c.do(exec, op, call)
 	if err != nil {
 		return nil, err
@@ -186,8 +205,8 @@ func runExpecting[T any](c *Client, exec *Execution, op Operation, status int, c
 	if _, empty := any(res.Value).(NoContent); empty {
 		return res, nil
 	}
-	if rules != nil {
-		shape := shapeCheck{rules: rules}
+	if answer.shape.rules != nil {
+		shape := answer.shape
 		if err := shape.walk(resp.body); err != nil {
 			return nil, invalid(err)
 		}
@@ -195,8 +214,8 @@ func runExpecting[T any](c *Client, exec *Execution, op Operation, status int, c
 	if err := json.Unmarshal(resp.body, &res.Value); err != nil {
 		return nil, invalid(err)
 	}
-	if check != nil {
-		if err := check(&res.Value); err != nil {
+	if answer.check != nil {
+		if err := answer.check(&res.Value, resp.body); err != nil {
 			return nil, invalid(err)
 		}
 	}

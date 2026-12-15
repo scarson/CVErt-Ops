@@ -81,7 +81,10 @@ type toolDef struct {
 	tool   *mcp.Tool
 	routes []apiRoute
 	write  bool
-	add    func(c *Catalog, s *mcp.Server, t *mcp.Tool, call Call)
+	// guardArguments marks a read tool whose refused arguments writeInputGuard replaces, as
+	// it replaces every write tool's: its arguments can hold text a caller pasted by mistake.
+	guardArguments bool
+	add            func(c *Catalog, s *mcp.Server, t *mcp.Tool, call Call)
 }
 
 // Catalog holds every tool, in the fixed order they are listed. It is safe for concurrent
@@ -108,7 +111,8 @@ func NewCatalog(d Deployment) (*Catalog, error) {
 // catalogTools returns every tool, in the order they are listed.
 func catalogTools() []toolDef {
 	return []toolDef{whoamiTool(), searchAdvisoriesTool(), getAdvisoryTool(), getFixStatusTool(), checkComponentsTool(),
-		listAlertEventsTool(), listWatchlistsTool(), listWatchlistItemsTool(), addWatchlistItemTool(), removeWatchlistItemTool()}
+		listAlertEventsTool(), listWatchlistsTool(), listWatchlistItemsTool(), listRulesTool(), validateRuleTool(), dryRunRuleTool(),
+		addWatchlistItemTool(), removeWatchlistItemTool()}
 }
 
 // newCatalog builds a catalog of defs. A route whose minimum role is not a role is refused:
@@ -217,17 +221,24 @@ func (c *Catalog) isWriteTool(name string) bool {
 	return slices.ContainsFunc(c.defs, func(def toolDef) bool { return def.write && def.tool.Name == name })
 }
 
-// writeArgumentsRefused is the result of a write tool call whose arguments the SDK refused
+// guardsArguments reports whether writeInputGuard replaces name's refused arguments: every
+// write tool's, and those of the read tools marked guardArguments.
+func (c *Catalog) guardsArguments(name string) bool {
+	return slices.ContainsFunc(c.defs, func(def toolDef) bool { return (def.write || def.guardArguments) && def.tool.Name == name })
+}
+
+// argumentsRefused is the result of a guarded tool call whose arguments the SDK refused
 // before the tool's handler ran.
-var writeArgumentsRefused = errorBody{Kind: kindInvalidInput, Message: "The tool refused its arguments before sending any request: " +
+var argumentsRefused = errorBody{Kind: kindInvalidInput, Message: "The tool refused its arguments before sending any request: " +
 	"they do not match its input schema. Nothing was changed. The arguments are not repeated here."}
 
-// writeInputGuard replaces, for a write tool, an error result the SDK made itself (its input
-// schema or argument decoding refused the call, before the tool's handler ran) with a fixed
-// result that does not repeat the arguments: the SDK's text holds the rejected value, which
-// could be a credential pasted by mistake, and the client's redaction never sees it. It logs
-// the call's line as run does. A JSON-RPC error, such as the SDK's answer to an unknown tool,
-// and every result of a read tool, pass unchanged.
+// writeInputGuard replaces, for a tool guardsArguments names, an error result the SDK made
+// itself (its input schema or argument decoding refused the call, before the tool's handler
+// ran) with a fixed result that does not repeat the arguments: the SDK's text holds the
+// rejected value, which could be a credential pasted by mistake, and the client's redaction
+// never sees it. It logs the call's line as run does. A JSON-RPC error, such as the SDK's
+// answer to an unknown tool, a result the tool itself returned, and every result of the
+// other read tools pass unchanged.
 func (c *Catalog) writeInputGuard(call Call) mcp.Middleware {
 	return func(next mcp.MethodHandler) mcp.MethodHandler {
 		return func(ctx context.Context, method string, req mcp.Request) (mcp.Result, error) {
@@ -241,10 +252,10 @@ func (c *Catalog) writeInputGuard(call Call) mcp.Middleware {
 				return res, err
 			}
 			params, ok := req.GetParams().(*mcp.CallToolParamsRaw)
-			if !ok || !c.isWriteTool(params.Name) {
+			if !ok || !c.guardsArguments(params.Name) {
 				return res, err
 			}
-			refused, out := errorOutcome(writeArgumentsRefused)
+			refused, out := errorOutcome(argumentsRefused)
 			c.logCall(ctx, params.Name, call, out, start)
 			return refused, nil
 		}

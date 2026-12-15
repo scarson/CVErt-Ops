@@ -37,6 +37,10 @@ var mcpTransportRoutes = map[string]apiclient.Operation{
 	"GET /api/v1/orgs/{org_id}/watchlists/{id}/items":              apiclient.OpListWatchlistItems,
 	"POST /api/v1/orgs/{org_id}/watchlists/{id}/items":             apiclient.OpCreateWatchlistItem,
 	"DELETE /api/v1/orgs/{org_id}/watchlists/{id}/items/{item_id}": apiclient.OpDeleteWatchlistItem,
+	"GET /api/v1/orgs/{org_id}/alert-rules":                        apiclient.OpListAlertRules,
+	"POST /api/v1/orgs/{org_id}/alert-rules/validate":              apiclient.OpValidateAlertRule,
+	"POST /api/v1/orgs/{org_id}/alert-rules/dry-run":               apiclient.OpDryRunUnsavedAlertRule,
+	"POST /api/v1/orgs/{org_id}/alert-rules/{id}/dry-run":          apiclient.OpDryRunAlertRule,
 }
 
 // errMCPHandlerPanicked reports that the handler of an inner request panicked after it had

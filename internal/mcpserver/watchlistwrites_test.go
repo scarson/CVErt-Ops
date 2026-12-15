@@ -147,7 +147,7 @@ func TestWatchlistWriteTools(t *testing.T) {
 			name := fmt.Sprintf("%s case %d", tc.tool, i)
 			res := callToolArgs(t, session, tc.tool, tc.args)
 			got := decodeObject(t, resultText(t, res))
-			if !res.IsError || got["kind"] != kindInvalidInput || got["message"] != writeArgumentsRefused.Message {
+			if !res.IsError || got["kind"] != kindInvalidInput || got["message"] != argumentsRefused.Message {
 				t.Errorf("%s: result %v (error %v), want the fixed invalid_input error", name, got, res.IsError)
 			}
 			for _, member := range []string{"field", "reason"} {

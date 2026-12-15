@@ -12,6 +12,8 @@ import (
 	"math/big"
 	"net/http"
 	"regexp"
+	"strconv"
+	"strings"
 
 	openapi_types "github.com/oapi-codegen/runtime/types"
 
@@ -242,15 +244,16 @@ func (c *Client) DryRunUnsavedAlertRuleBody(exec *Execution, orgID openapi_types
 	}, dryRunAnswer(want, known))
 }
 
-// exponentDigits finds a number's exponent, to bound it before an exact parse.
-var exponentDigits = regexp.MustCompile(`[eE][+-]?([0-9]+)$`)
+// jsonNumber splits a JSON number into its sign, integer digits, fraction digits and
+// exponent.
+var jsonNumber = regexp.MustCompile(`^(-?)([0-9]+)(?:\.([0-9]+))?(?:[eE]([+-]?[0-9]+))?$`)
 
 // requestedLookback reads the look-back an unsaved dry-run body asks for, as the server
-// reads it: an absent or null lookback_days asks for none, and a number of integral value
-// from minLookbackDays to maxLookbackDays in any JSON spelling (30, 30.0, 3e1, 300e-1) asks
-// for that many days. The number is read exactly, never through a float. known is false
-// when the body is not strict JSON (a repeated member included), or lookback_days is any
-// other value; an exponent of more than three digits is not read at all.
+// reads it: an absent or null lookback_days asks for none, and a number that is exactly an
+// integer from minLookbackDays to maxLookbackDays, in any JSON spelling (30, 30.0, 3e1,
+// 300e-1, 3e+000001), asks for that many days. known is false when the body is not strict
+// JSON (a repeated member included), or lookback_days is any other value: zero in any
+// spelling, a fraction, a number out of range, a string or an object.
 func requestedLookback(body []byte) (days *int64, known bool) {
 	if !jsontext.Value(body).IsValid() {
 		return nil, false
@@ -264,18 +267,49 @@ func requestedLookback(body []byte) (days *int64, known bool) {
 	if !present || text == "null" {
 		return nil, true
 	}
-	if m := exponentDigits.FindStringSubmatch(text); m != nil && len(m[1]) > 3 {
-		return nil, false
-	}
-	var r big.Rat
-	if _, ok := r.SetString(text); !ok || len(text) == 0 || text[0] == '"' || !r.IsInt() || !r.Num().IsInt64() {
-		return nil, false
-	}
-	n := r.Num().Int64()
-	if n < minLookbackDays || n > maxLookbackDays {
+	n, ok := integralDays(text)
+	if !ok {
 		return nil, false
 	}
 	return &n, true
+}
+
+// integralDays reads a JSON number literal exactly, as decimal digits and an exponent, never
+// through a float, and returns its value when that is an integer from minLookbackDays to
+// maxLookbackDays. The value is the digits times ten to the exponent less the fraction's
+// length; trailing zeros move into the exponent, so a long exact spelling of 30 is read as
+// 30 and an exponent of any size costs no arithmetic beyond its own digits.
+func integralDays(text string) (int64, bool) {
+	m := jsonNumber.FindStringSubmatch(text)
+	if m == nil {
+		return 0, false
+	}
+	exp := new(big.Int)
+	if m[4] != "" {
+		if _, ok := exp.SetString(m[4], 10); !ok {
+			return 0, false
+		}
+	}
+	exp.Sub(exp, big.NewInt(int64(len(m[3]))))
+	digits := m[2] + m[3]
+	for len(digits) > 0 && digits[len(digits)-1] == '0' {
+		digits = digits[:len(digits)-1]
+		exp.Add(exp, big.NewInt(1))
+	}
+	digits = strings.TrimLeft(digits, "0")
+	// Zero, a negative number and a fraction are not a number of days.
+	if digits == "" || m[1] == "-" || exp.Sign() < 0 {
+		return 0, false
+	}
+	// At most three digits in all: anything longer is over maxLookbackDays.
+	if !exp.IsInt64() || exp.Int64()+int64(len(digits)) > 3 {
+		return 0, false
+	}
+	n, err := strconv.ParseInt(digits+strings.Repeat("0", int(exp.Int64())), 10, 64)
+	if err != nil || n < minLookbackDays || n > maxLookbackDays {
+		return 0, false
+	}
+	return n, true
 }
 
 // ListedConditions returns each rule's conditions from an accepted rule page (a

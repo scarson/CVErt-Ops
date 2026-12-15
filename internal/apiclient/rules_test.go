@@ -213,6 +213,15 @@ func TestRuleResponseShapes(t *testing.T) {
 		{"an object look-back answered", rawDryRun(ruleBody + `,"lookback_days":{"days":30}}`), dryRun(2, 10, false, 2, ""), false},
 		{"a 365-day look-back", rawDryRun(ruleBody + `,"lookback_days":365}`), dryRun(2, 10, false, 2, completeLookback(365, 2, 5)), true},
 		{"a one-day look-back", rawDryRun(ruleBody + `,"lookback_days":1e0}`), dryRun(2, 10, false, 2, completeLookback(1, 2, 5)), true},
+		// The server's own edge cases: exponents with leading zeros and long exact spellings are 30 days;
+		// zero in any spelling, 1e-400 and 1e400 are refused, so a success answer to them is a contradiction.
+		{"an exponent with leading zeros", rawDryRun(ruleBody + `,"lookback_days":3e+000001}`), dryRun(2, 10, false, 2, completeLookback(30, 2, 5)), true},
+		{"a negative exponent with leading zeros", rawDryRun(ruleBody + `,"lookback_days":300e-000001}`), dryRun(2, 10, false, 2, completeLookback(30, 2, 5)), true},
+		{"thirty with many zeros and a matching exponent", rawDryRun(ruleBody + `,"lookback_days":30000000000000000000000000000000000000000000000000000000000000e-60}`), dryRun(2, 10, false, 2, completeLookback(30, 2, 5)), true},
+		{"minus zero answered", rawDryRun(ruleBody + `,"lookback_days":-0}`), dryRun(2, 10, false, 2, ""), false},
+		{"minus zero point zero answered", rawDryRun(ruleBody + `,"lookback_days":-0.0}`), dryRun(2, 10, false, 2, ""), false},
+		{"zero with a huge exponent answered", rawDryRun(ruleBody + `,"lookback_days":0e400}`), dryRun(2, 10, false, 2, ""), false},
+		{"a tiny fraction answered", rawDryRun(ruleBody + `,"lookback_days":1e-400}`), dryRun(2, 10, false, 2, ""), false},
 	}
 	for _, tc := range cases {
 		c, rc := recordingClient(t, 200, tc.body)

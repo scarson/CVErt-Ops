@@ -146,7 +146,8 @@ func TestRuleTools(t *testing.T) {
 		rate := "a request the limiter refuses spends none"
 		for name, phrases := range map[string][]string{
 			ToolListRules: {rate, "definition_complete", "conditions_omitted", "watchlist_ids_omitted",
-				"GET /api/v1/orgs/{org_id}/alert-rules/{id}", "continuation_unavailable", "invalid_cursor", "is untrusted",
+				"GET /api/v1/orgs/{org_id}/alert-rules/{id}", "continuation_unavailable",
+				"A next_cursor that contains the API key this connection uses is withheld the same way, with continuation_unavailable true. In either case a missing next_cursor does not mean the listing is complete.", "invalid_cursor", "is untrusted",
 				"never read a withheld watchlist_ids as a rule with no watchlist restriction"},
 			ToolValidateRule: {rate,
 				"Validation checks the rule's structure and DSL. Supplying watchlist IDs can satisfy the regex narrowing requirement. " +

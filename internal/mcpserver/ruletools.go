@@ -68,6 +68,7 @@ Result:
   - conditions: the rule's conditions exactly as stored (large integers keep every digit); watchlist_ids: the watchlists the rule is restricted to, [] for none.
   - definition_complete: true when conditions and watchlist_ids are both shown whole. When a single rule does not fit this tool's result budget, the tool withholds conditions first, with conditions_omitted (their count), and then, only if that is not enough, watchlist_ids too, with watchlist_ids_omitted; definition_complete is then false. A withheld array is absent, never shortened: never read a withheld watchlist_ids as a rule with no watchlist restriction, and never reuse a definition that is not complete. Read the whole rule through GET /api/v1/orgs/{org_id}/alert-rules/{id}.
 ` + continuationNote + `
+A next_cursor that contains the API key this connection uses is withheld the same way, with continuation_unavailable true. In either case a missing next_cursor does not mean the listing is complete.
 
 ` + ruleInvalidInputNote + " " + memberTextNote + " " + failureNote
 

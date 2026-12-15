@@ -64,12 +64,16 @@ func TestToolCatalog(t *testing.T) {
 		}
 	})
 
-	t.Run("no write tool", func(t *testing.T) {
+	t.Run("the default deployment offers no write tool", func(t *testing.T) {
 		t.Parallel()
+		writes := 0
 		for _, def := range c.defs {
 			if def.write {
-				t.Errorf("%s is a write tool; this catalog has none", def.tool.Name)
+				writes++
 			}
+		}
+		if writes != 2 {
+			t.Errorf("the catalog has %d write tools, want add_watchlist_item and remove_watchlist_item", writes)
 		}
 		for _, tool := range c.Offered(Caller{OrgID: testOrgID, Role: "owner", KeyScope: "full"}) {
 			if tool.Annotations == nil || !tool.Annotations.ReadOnlyHint {
@@ -80,11 +84,88 @@ func TestToolCatalog(t *testing.T) {
 
 	t.Run("a named write tool that does not exist stops construction", func(t *testing.T) {
 		t.Parallel()
-		if _, err := NewCatalog(Deployment{WriteTools: []string{"add_watchlist_item"}}); err == nil {
-			t.Error("NewCatalog accepted a write tool name it does not have")
+		for _, names := range [][]string{{"replace_watchlist_items"}, {ToolWhoami}, {ToolListWatchlistItems}, {""}, {"Add_watchlist_item"},
+			{ToolAddWatchlistItem, "delete_watchlist"}} {
+			if _, err := NewCatalog(Deployment{WriteTools: names}); err == nil {
+				t.Errorf("NewCatalog accepted write tools %q", names)
+			}
 		}
-		if _, err := NewCatalog(Deployment{WriteTools: []string{ToolWhoami}}); err == nil {
-			t.Error("NewCatalog accepted a read tool as a write tool")
+	})
+
+	t.Run("write tools by deployment, effective role and key scope", func(t *testing.T) {
+		t.Parallel()
+		both := []string{ToolAddWatchlistItem, ToolRemoveWatchlistItem}
+		for _, deployment := range [][]string{nil, {ToolAddWatchlistItem}, {ToolRemoveWatchlistItem}, both} {
+			wc, err := NewCatalog(Deployment{WriteTools: deployment})
+			if err != nil {
+				t.Fatalf("NewCatalog(%q): %v", deployment, err)
+			}
+			for _, tc := range []struct {
+				role, scope string
+				offered     bool
+			}{
+				{"viewer", "full", false}, {"member", "full", true}, {"admin", "full", true}, {"owner", "full", true},
+				// A watch key acts as member; one whose creator is now a viewer acts as viewer.
+				{"viewer", "watch", false}, {"member", "watch", true},
+				{"superuser", "full", false}, {"member", "admin", false},
+			} {
+				caller := Caller{OrgID: testOrgID, Role: tc.role, KeyScope: tc.scope}
+				var want []string
+				if tc.offered {
+					want = deployment
+				}
+				var got []string
+				for _, tool := range wc.Offered(caller) {
+					if wc.isWriteTool(tool.Name) {
+						got = append(got, tool.Name)
+					}
+				}
+				if !slices.Equal(got, want) {
+					t.Errorf("deployment %q, role %s scope %s: write tools %q, want %q", deployment, tc.role, tc.scope, got, want)
+				}
+				if offered := wc.writeToolsOffered(caller); !slices.Equal(offered, append([]string{}, want...)) {
+					t.Errorf("deployment %q, role %s scope %s: write_tools_offered %q, want %q", deployment, tc.role, tc.scope, offered, want)
+				}
+				// Registration adds what is offered, and nothing else.
+				server := mcp.NewServer(wc.Implementation(), nil)
+				if registered := toolNames(wc.Register(server, Call{Caller: caller})); !slices.Equal(registered, toolNames(wc.Offered(caller))) {
+					t.Errorf("deployment %q, role %s scope %s: registered %q, offered %q", deployment, tc.role, tc.scope, registered, toolNames(wc.Offered(caller)))
+				}
+			}
+		}
+	})
+
+	t.Run("write tool annotations and schemas", func(t *testing.T) {
+		t.Parallel()
+		wc, err := NewCatalog(Deployment{WriteTools: []string{ToolAddWatchlistItem, ToolRemoveWatchlistItem}})
+		if err != nil {
+			t.Fatalf("NewCatalog: %v", err)
+		}
+		caller := Caller{OrgID: testOrgID, Role: "member", KeyScope: "watch"}
+		tools := wc.Offered(caller)
+		for name, destructive := range map[string]bool{ToolAddWatchlistItem: false, ToolRemoveWatchlistItem: true} {
+			a := findTool(t, tools, name).Annotations
+			if a == nil || a.ReadOnlyHint || !a.IdempotentHint || a.DestructiveHint == nil || *a.DestructiveHint != destructive ||
+				a.OpenWorldHint == nil || *a.OpenWorldHint {
+				t.Errorf("%s: annotations %+v, want not read-only, idempotent, destructive %v, closed world", name, a, destructive)
+			}
+			schema, ok := findTool(t, tools, name).InputSchema.(*jsonschema.Schema)
+			if !ok || schema.Type != "object" || schema.OneOf != nil || schema.AnyOf != nil || schema.AllOf != nil ||
+				schema.AdditionalProperties == nil || schema.AdditionalProperties.Not == nil {
+				t.Errorf("%s: input schema is not one closed object with no top-level combinator", name)
+			}
+			for _, banned := range []string{"org_id", "item_type", "namespace", "user_id", "confirm"} {
+				if _, has := schema.Properties[banned]; has {
+					t.Errorf("%s: input schema takes %s", name, banned)
+				}
+			}
+		}
+		first := wc.Register(mcp.NewServer(wc.Implementation(), nil), Call{Caller: caller})
+		second := wc.Register(mcp.NewServer(wc.Implementation(), nil), Call{Caller: caller})
+		for i := range first {
+			if first[i].InputSchema != second[i].InputSchema {
+				t.Errorf("%s: input schema pointer differs between registrations", first[i].Name)
+			}
 		}
 	})
 

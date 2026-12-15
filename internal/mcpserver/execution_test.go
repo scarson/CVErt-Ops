@@ -25,11 +25,31 @@ import (
 // log line that repeats it is caught by assertNoKey.
 const panicValue = "test panic carrying " + testKey
 
+// eventLog records, in order, events that tests compare across a transport and a hook.
+type eventLog struct {
+	mu     sync.Mutex
+	events []string
+}
+
+func (l *eventLog) add(event string) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.events = append(l.events, event)
+}
+
+func (l *eventLog) all() []string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return slices.Clone(l.events)
+}
+
 // hookRecorder is an attempt hook that keeps each attempt's operation and context, and counts the
-// ends it is told of. refuse makes it refuse every attempt; panics makes it panic.
+// ends it is told of. refuse makes it refuse every attempt; panics makes it panic; events, when
+// set, records each end as "finished".
 type hookRecorder struct {
 	refuse error
 	panics bool
+	events *eventLog
 
 	mu       sync.Mutex
 	ops      []apiclient.Operation
@@ -49,6 +69,9 @@ func (h *hookRecorder) hook(ctx context.Context, op apiclient.Operation) (func()
 		return nil, h.refuse
 	}
 	return func() {
+		if h.events != nil {
+			h.events.add("finished")
+		}
 		h.mu.Lock()
 		defer h.mu.Unlock()
 		h.finished++
@@ -77,6 +100,27 @@ func (h *hookRecorder) allEnded() bool {
 // panicking is a transport that panics on every request it is handed.
 func panicking() roundTripFunc {
 	return func(*http.Request) (*http.Response, error) { panic(panicValue) }
+}
+
+// panickingBody is a response body that panics when it is read and records each close as "closed".
+type panickingBody struct {
+	events *eventLog
+}
+
+func (b panickingBody) Read([]byte) (int, error) { panic(panicValue) }
+
+func (b panickingBody) Close() error {
+	b.events.add("closed")
+	return nil
+}
+
+// panickingBodies is a transport that answers every request with a 201 whose body is a
+// panickingBody recording to events.
+func panickingBodies(events *eventLog) roundTripFunc {
+	return func(r *http.Request) (*http.Response, error) {
+		return &http.Response{StatusCode: http.StatusCreated, Header: http.Header{"Content-Type": {"application/json"}},
+			Body: panickingBody{events: events}, Request: r}, nil
+	}
 }
 
 // refusedOnce is a transport whose first request fails to connect and whose later ones h answers.
@@ -148,11 +192,11 @@ func TestToolRegistrationAndGuard(t *testing.T) {
 		}
 	})
 
-	t.Run("the guard applied per request covers the first call after a late registration", func(t *testing.T) {
-		t.Parallel()
-		c, logs := writeCatalog(t)
-		d := &dispatches{answer: answerWith(jsonResponse(200, whoamiBody("Org", "Key", "")))}
-		call := writeCall(t, d)
+	// lateSession returns a session whose server has no tool when it connects: its first tools/list
+	// or tools/call registers the tools call is offered, and every one of them passes through the
+	// guard in guardKeyInArguments mode.
+	lateSession := func(t *testing.T, c *Catalog, call Call) *mcp.ClientSession {
+		t.Helper()
 		server := mcp.NewServer(c.Implementation(), nil)
 		var once sync.Once
 		server.AddReceivingMiddleware(func(next mcp.MethodHandler) mcp.MethodHandler {
@@ -164,8 +208,31 @@ func TestToolRegistrationAndGuard(t *testing.T) {
 				return c.writeInputGuard(call, guardKeyInArguments)(next)(ctx, method, req)
 			}
 		})
-		// The session starts with no tool registered: the first request registers them.
-		session := connectServer(t, server)
+		return connectServer(t, server)
+	}
+
+	t.Run("the first call after a late registration is checked for the key", func(t *testing.T) {
+		t.Parallel()
+		c, logs := writeCatalog(t)
+		d := &dispatches{answer: never(t)}
+		session := lateSession(t, c, writeCall(t, d))
+		// A schema-valid argument of a read tool: only the key check refuses it.
+		res := callToolArgs(t, session, ToolSearchAdvisories, map[string]any{"query": "lodash " + testKey})
+		if got := decodeObject(t, resultText(t, res)); !res.IsError || got["message"] != argumentsHoldKey.Message {
+			t.Errorf("first call: result %v, want the key refusal", got)
+		}
+		assertNoKey(t, "first call", res, logs)
+		if n := d.count(); n != 0 {
+			t.Errorf("%d requests sent, want none", n)
+		}
+	})
+
+	t.Run("the guard applied per request covers the first call after a late registration", func(t *testing.T) {
+		t.Parallel()
+		c, logs := writeCatalog(t)
+		d := &dispatches{answer: answerWith(jsonResponse(200, whoamiBody("Org", "Key", "")))}
+		call := writeCall(t, d)
+		session := lateSession(t, c, call)
 
 		res := callToolArgs(t, session, ToolAddWatchlistItem, map[string]any{"watchlist_id": writeWatchlistID, "cve_id": 7})
 		if got := decodeObject(t, resultText(t, res)); !res.IsError || got["message"] != argumentsRefused.Message {
@@ -387,7 +454,7 @@ func TestToolPanics(t *testing.T) {
 			})
 		}()
 		if res == nil {
-			return
+			t.Fatal("the tool's runner returned no result")
 		}
 		got := decodeObject(t, resultText(t, res))
 		if !res.IsError || got["kind"] != kindInternal || got["message"] != toolPanicMessage || got["code"] != nil {
@@ -414,7 +481,7 @@ func TestToolPanics(t *testing.T) {
 				return c.runWrite(t.Context(), name, call, body(c, call))
 			}()
 			if res == nil {
-				continue
+				t.Fatalf("%s: the tool's runner returned no result", name)
 			}
 			got := decodeObject(t, resultText(t, res))
 			if !res.IsError || got["kind"] != kindInternal || got["code"] != nil || got["message"] != writePanicBeforeSendMessage {
@@ -445,7 +512,7 @@ func TestToolPanics(t *testing.T) {
 				return c.runWrite(t.Context(), name, call, tc.body(c, call))
 			}()
 			if res == nil {
-				continue
+				t.Fatalf("%s: the tool's runner returned no result", name)
 			}
 			got := decodeObject(t, resultText(t, res))
 			if !res.IsError || got["kind"] != kindInternal || got["code"] != codeWriteOutcomeUnknown ||
@@ -459,6 +526,34 @@ func TestToolPanics(t *testing.T) {
 			if _, finished := h.state(); finished != 1 || !h.allEnded() {
 				t.Errorf("%s: %d attempt ends, attempt contexts ended %v; want the attempt released", name, finished, h.allEnded())
 			}
+		}
+	})
+
+	t.Run("a write whose response body panics while it is read closes the body, then releases the attempt", func(t *testing.T) {
+		t.Parallel()
+		c, logs := writeCatalog(t)
+		events := &eventLog{}
+		h := &hookRecorder{events: events}
+		call := writeCall(t, &dispatches{answer: panickingBodies(events)})
+		call.BeforeAttempt = h.hook
+		res := func() *mcp.CallToolResult {
+			defer escaped(t)
+			return c.runWrite(t.Context(), ToolAddWatchlistItem, call, add(c, call))
+		}()
+		if res == nil {
+			t.Fatal("the tool's runner returned no result")
+		}
+		got := decodeObject(t, resultText(t, res))
+		if !res.IsError || got["kind"] != kindInternal || got["code"] != codeWriteOutcomeUnknown ||
+			got["operation"] != string(apiclient.OpCreateWatchlistItem) {
+			t.Errorf("result %v, want write_outcome_unknown for the add", got)
+		}
+		assertNoKey(t, "body panic", res, logs)
+		if all := events.all(); !slices.Equal(all, []string{"closed", "finished"}) {
+			t.Errorf("events %q, want one body close, then one attempt end", all)
+		}
+		if !h.allEnded() {
+			t.Error("the attempt context has not ended")
 		}
 	})
 }

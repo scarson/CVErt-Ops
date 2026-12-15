@@ -5,6 +5,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -14,6 +15,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/scarson/cvert-ops/internal/audit"
@@ -79,6 +81,27 @@ func (f *mcpHTTPFixture) watchlistItemIDs(t *testing.T, orgID, watchlistID uuid.
 	return out
 }
 
+// onlyItemID returns the ID of the one live item of a watchlist.
+func (f *mcpHTTPFixture) onlyItemID(t *testing.T, orgID, watchlistID uuid.UUID) string {
+	t.Helper()
+	items, err := f.db.ListWatchlistItems(context.Background(), orgID, watchlistID, nil, nil, 10)
+	if err != nil || len(items) != 1 {
+		t.Fatalf("items of watchlist %s: %v, %v; want one", watchlistID, items, err)
+	}
+	return items[0].ID.String()
+}
+
+// assertUnknownTool calls name, which the session is not offered, and requires the SDK's
+// refusal of an unknown tool: a JSON-RPC invalid-parameters error that names it.
+func assertUnknownTool(t *testing.T, label string, session *mcp.ClientSession, name string, args map[string]any) {
+	t.Helper()
+	res, err := session.CallTool(t.Context(), &mcp.CallToolParams{Name: name, Arguments: args})
+	var wire *jsonrpc.Error
+	if !errors.As(err, &wire) || wire.Code != jsonrpc.CodeInvalidParams || !strings.Contains(wire.Message, `unknown tool "`+name+`"`) {
+		t.Errorf("%s: calling %s gave result %v, error %v; want the JSON-RPC invalid-parameters error for an unknown tool", label, name, res, err)
+	}
+}
+
 // writeToolsListed returns the write tools a session lists, in the order listed.
 func writeToolsListed(t *testing.T, session *mcp.ClientSession) []string {
 	t.Helper()
@@ -139,6 +162,7 @@ func testMCPHTTPWriteTools(t *testing.T, f *mcpHTTPFixture, defaultEndpoint stri
 		} {
 			k := key(t, tc.memberRole, tc.keyRole, tc.scope)
 			wl := f.watchlist(t, k.orgID, "eligibility", cveItem("CVE-2021-44228"))
+			itemID := f.onlyItemID(t, k.orgID, wl)
 			for _, ws := range []struct {
 				name   string
 				server *mcpWriteServer
@@ -164,11 +188,9 @@ func testMCPHTTPWriteTools(t *testing.T, f *mcpHTTPFixture, defaultEndpoint stri
 					}
 					args := addArgs(wl, "CVE-2026-0001")
 					if name == remove {
-						args = removeArgs(wl, uuid.NewString())
+						args = removeArgs(wl, itemID)
 					}
-					if res, err := session.CallTool(t.Context(), &mcp.CallToolParams{Name: name, Arguments: args}); err == nil {
-						t.Errorf("%s on %s: %s was called: %v", tc.name, ws.name, name, res)
-					}
+					assertUnknownTool(t, tc.name+" on "+ws.name, session, name, args)
 				}
 				if after := ws.server.tokens(k.orgID); after != before {
 					t.Errorf("%s on %s: refused calls spent %v tokens", tc.name, ws.name, before-after)
@@ -184,14 +206,16 @@ func testMCPHTTPWriteTools(t *testing.T, f *mcpHTTPFixture, defaultEndpoint stri
 		if got := writeToolsListed(t, session); got != nil {
 			t.Errorf("default deployment lists %q", got)
 		}
-		wl := f.watchlist(t, k.orgID, "default")
-		for name, args := range map[string]map[string]any{add: addArgs(wl, "CVE-2026-0001"), remove: removeArgs(wl, uuid.NewString())} {
-			if _, err := session.CallTool(t.Context(), &mcp.CallToolParams{Name: name, Arguments: args}); err == nil {
-				t.Errorf("default deployment: %s was called", name)
-			}
+		wl := f.watchlist(t, k.orgID, "default", cveItem("CVE-2021-44228"))
+		before := f.tokens(k.orgID, 1000)
+		for name, args := range map[string]map[string]any{add: addArgs(wl, "CVE-2026-0001"), remove: removeArgs(wl, f.onlyItemID(t, k.orgID, wl))} {
+			assertUnknownTool(t, "default deployment", session, name, args)
 		}
-		if got := f.watchlistItemIDs(t, k.orgID, wl); got != nil {
-			t.Errorf("default deployment: watchlist holds %q, want nothing", got)
+		if after := f.tokens(k.orgID, 1000); after != before {
+			t.Errorf("default deployment: refused calls spent %v tokens", before-after)
+		}
+		if got := f.watchlistItemIDs(t, k.orgID, wl); !slices.Equal(got, []string{"cve:CVE-2021-44228"}) {
+			t.Errorf("default deployment: watchlist holds %q, want it unchanged", got)
 		}
 	})
 

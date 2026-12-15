@@ -78,8 +78,8 @@ func (c *Catalog) runWrite(ctx context.Context, name string, call Call, body fun
 //   - an input refused before any request is the ordinary error;
 //   - an add whose item was already present is a success, also when the call ended while it
 //     was presented: the API's answer proves the add created nothing;
-//   - a confirmed success is shown, unless the call has ended by then: the caller may never see
-//     it, so it is an unknown outcome;
+//   - a confirmed success is rendered and then shown, unless the call has ended by then: the
+//     caller may never see it, so it is an unknown outcome;
 //   - an error before any request was sent is the ordinary error, deadline and cancellation
 //     included: nothing was sent, so nothing can have changed;
 //   - an error that leaves a sent write's outcome unknown is an error with code
@@ -98,11 +98,14 @@ func (c *Catalog) writeResult(ctx context.Context, call Call, w writeOutcome, di
 		}
 		return res, out
 	case w.err == nil:
+		// Rendered first, then judged: the call can end while the result is encoded, as the read
+		// path judges a success after its body has rendered it.
+		res, out := renderOutcome(w.value)
 		if ended := c.callEnded(ctx, call); ended != nil {
 			return errorOutcome(errorBody{Kind: describeError(ctx, ended).Kind, Code: codeWriteOutcomeUnknown, Operation: string(w.op),
 				Status: w.status, RequestID: w.requestID, Message: writeUnknownMessage(w.op)})
 		}
-		return renderOutcome(w.value)
+		return res, out
 	case !dispatched:
 		return errorOutcome(c.describeCallError(ctx, w.err))
 	case writeOutcomeUnknown(w.err):

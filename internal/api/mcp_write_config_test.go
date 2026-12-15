@@ -16,6 +16,11 @@ func TestMCPWriteToolsConfig(t *testing.T) {
 	t.Setenv("DATABASE_URL", "postgres://cvert:cvert@localhost:5432/cvert")
 	t.Setenv("JWT_SECRET", "mcp-write-tools-config-test")
 
+	// MCP_ENABLED is unset, its value restored afterwards, so its default is what Load reads.
+	t.Setenv("MCP_ENABLED", "")
+	if err := os.Unsetenv("MCP_ENABLED"); err != nil {
+		t.Fatalf("unset MCP_ENABLED: %v", err)
+	}
 	load := func(t *testing.T, value string, set bool) (*config.Config, error) {
 		t.Helper()
 		t.Setenv("MCP_WRITE_TOOLS", value)

@@ -5,7 +5,6 @@ package mcpserver
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -14,6 +13,7 @@ import (
 	"reflect"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -307,7 +307,10 @@ func TestWatchlistWriteTools(t *testing.T) {
 		}{
 			{"a 500", ToolAddWatchlistItem, answerWith(jsonResponse(500, serverBody, "X-Request-Id", "req-inner")), kindProblem, 500},
 			{"a 502 on remove", ToolRemoveWatchlistItem, answerWith(jsonResponse(502, `{"status":502,"title":"Bad Gateway"}`, "X-Request-Id", "req-inner")), kindProblem, 502},
-			{"no answer", ToolAddWatchlistItem, roundTripFunc(func(*http.Request) (*http.Response, error) { return nil, errors.New("connection reset") }), kindTransport, 0},
+			// Failures the wrapper counts as transient: it would send the request again if the
+			// operation were replayable, so exactly one dispatch shows that neither write is.
+			{"a reset connection", ToolAddWatchlistItem, roundTripFunc(func(*http.Request) (*http.Response, error) { return nil, syscall.ECONNRESET }), kindTransport, 0},
+			{"a connection closed before answering", ToolRemoveWatchlistItem, roundTripFunc(func(*http.Request) (*http.Response, error) { return nil, io.ErrUnexpectedEOF }), kindTransport, 0},
 			{"an added item that is not the one asked for", ToolAddWatchlistItem,
 				answerWith(jsonResponse(201, strings.Replace(addedCVEBody, "CVE-2024-3094", "CVE-2024-9999", 1), "X-Request-Id", "req-inner")), kindUndecodable, 201},
 			{"a remove answered 200", ToolRemoveWatchlistItem, answerWith(jsonResponse(200, "{}", "X-Request-Id", "req-inner")), kindUndecodable, 200},
@@ -344,6 +347,11 @@ func TestWatchlistWriteTools(t *testing.T) {
 			"offered only when the deployment enables it, and only to a key whose effective role is member or above",
 			"deliberately not offered here",
 			"code write_outcome_unknown means the request was sent and the server may have carried it out",
+			"unless the client had already received a definitive refusal (status 404, 409 or 429, the confirmed duplicate of an add included)",
+			"an answer discarded at the call's end stays unknown",
+			"kind invalid_input means the tool refused the input before sending any request, so nothing changed",
+			"the arguments did not match the input schema (no field or reason is given, and no argument is repeated)",
+			"a value failed the tool's own checks (field and reason say which)",
 			"The same holds when this tool's reply never reaches you",
 			"Never send the write again on that alone: first list the watchlist's items with list_watchlist_items, every page",
 			"If list_watchlist_items reports continuation_unavailable, a missing item on that incomplete listing proves nothing",
@@ -426,6 +434,25 @@ func testWriteCallEnd(t *testing.T) {
 		}
 		if n := d.count(); n != 1 || lastLogOutcome(t, logs) != kindDeadlineExceeded {
 			t.Errorf("%d requests, log outcome %q; want one and deadline_exceeded", n, lastLogOutcome(t, logs))
+		}
+	})
+
+	t.Run("a success whose rendering passes the deadline", func(t *testing.T) {
+		t.Parallel()
+		c, logs := writeCatalog(t)
+		call := writeCall(t, &dispatches{answer: never(t)})
+		// The answer arrived in time; rendering it reads the clock past the deadline.
+		value := renderHook{during: func() { pastDeadline(c) }}
+		res := c.runWrite(context.Background(), ToolAddWatchlistItem, call, func(*apiclient.Execution) writeOutcome {
+			return writeOutcome{op: apiclient.OpCreateWatchlistItem, status: 201, requestID: "req-render", value: value}
+		})
+		got := decodeObject(t, resultText(t, res))
+		assertUnknownOutcome(t, "rendering past the deadline", res, got, kindDeadlineExceeded, 201)
+		if got["request_id"] != "req-render" || got["operation"] != string(apiclient.OpCreateWatchlistItem) {
+			t.Errorf("rendering past the deadline: %v, want its request ID and operation", got)
+		}
+		if out := lastLogOutcome(t, logs); out != kindDeadlineExceeded {
+			t.Errorf("log outcome %q, want deadline_exceeded", out)
 		}
 	})
 
@@ -564,6 +591,14 @@ func testWriteCallEnd(t *testing.T) {
 			}
 		}
 	})
+}
+
+// renderHook is a result value that calls during while it is encoded.
+type renderHook struct{ during func() }
+
+func (h renderHook) MarshalJSON() ([]byte, error) {
+	h.during()
+	return []byte(`{"rendered":true}`), nil
 }
 
 // never answers no request: a test that sends one fails.

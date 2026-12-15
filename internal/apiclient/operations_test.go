@@ -113,15 +113,15 @@ func TestEachOperationSendsItsRequest(t *testing.T) {
 			_, err := c.ListAlertRules(e, orgID, nil)
 			return err
 		}, seen{"GET", org + "/alert-rules", "", ""}},
-		{"validate-alert-rule", 200, `{"valid":true,"errors":[],"warnings":[]}`, func(c *apiclient.Client, e *apiclient.Execution) error {
+		{"validate-alert-rule", 200, `{"valid":true,"errors":[],"warnings":[],"is_epss_only":false,"has_epss_condition":false}`, func(c *apiclient.Client, e *apiclient.Execution) error {
 			_, err := c.ValidateAlertRule(e, orgID, apiclient.Rule{Logic: "and", Conditions: json.RawMessage(`[]`)})
 			return err
 		}, seen{"POST", org + "/alert-rules/validate", "", `{"logic":"and","conditions":[],"watchlist_ids":[]}`}},
-		{"dry-run-unsaved-alert-rule", 200, `{"match_count":0,"sample_cves":[]}`, func(c *apiclient.Client, e *apiclient.Execution) error {
+		{"dry-run-unsaved-alert-rule", 200, `{"match_count":0,"candidates_evaluated":0,"partial":false,"sample_cves":[],"lookback":{"days":30,"since":"2026-11-01T00:00:00Z","basis":"current_data_published_in_window","partial":false,"total":0,"by_severity":{"critical":0,"high":0,"medium":0,"low":0,"none":0,"unknown":0},"in_cisa_kev":0,"per_week":[{"week_start":"2026-10-26","count":0}],"samples":[]}}`, func(c *apiclient.Client, e *apiclient.Execution) error {
 			_, err := c.DryRunUnsavedAlertRule(e, orgID, apiclient.Rule{Logic: "or", Conditions: json.RawMessage(`[]`), WatchlistIDs: []string{"a"}}, ptr(int64(30)))
 			return err
 		}, seen{"POST", org + "/alert-rules/dry-run", "", `{"logic":"or","conditions":[],"watchlist_ids":["a"],"lookback_days":30}`}},
-		{"dry-run-alert-rule", 200, `{"match_count":0,"sample_cves":[]}`, func(c *apiclient.Client, e *apiclient.Execution) error {
+		{"dry-run-alert-rule", 200, `{"match_count":0,"candidates_evaluated":0,"partial":false,"sample_cves":[],"lookback":{"days":7,"since":"2026-11-01T00:00:00Z","basis":"current_data_published_in_window","partial":false,"total":0,"by_severity":{"critical":0,"high":0,"medium":0,"low":0,"none":0,"unknown":0},"in_cisa_kev":0,"per_week":[{"week_start":"2026-10-26","count":0}],"samples":[]}}`, func(c *apiclient.Client, e *apiclient.Execution) error {
 			_, err := c.DryRunAlertRule(e, orgID, ruleID, ptr(int64(7)))
 			return err
 		}, seen{"POST", org + "/alert-rules/" + ruleID.String() + "/dry-run", "", `{"lookback_days":7}`}},
@@ -206,15 +206,16 @@ func TestReplaceListsNilRefusedEmptySent(t *testing.T) {
 
 func TestRuleConditionsSentByteForByte(t *testing.T) {
 	const conditions = "[ {\"field\": \"epss_score\",\n \"operator\": \"gt\", \"value\": 123456789012345678901234567890} , {\"field\":\"description\",\"operator\":\"regex\",\"value\":\"<a&b>\"}]"
-	c, rc := recordingClient(t, 200, `{"valid":true,"errors":[],"warnings":[]}`)
 	rule := apiclient.Rule{Logic: "and", Conditions: json.RawMessage(conditions)}
-	if _, err := c.ValidateAlertRule(exec(t), orgID, rule); err != nil {
+	validator, validated := recordingClient(t, 200, `{"valid":true,"errors":[],"warnings":[],"is_epss_only":false,"has_epss_condition":false}`)
+	if _, err := validator.ValidateAlertRule(exec(t), orgID, rule); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := c.DryRunUnsavedAlertRule(exec(t), orgID, rule, nil); err != nil {
+	dryRunner, dryRun := recordingClient(t, 200, `{"match_count":0,"candidates_evaluated":0,"partial":false,"sample_cves":[]}`)
+	if _, err := dryRunner.DryRunUnsavedAlertRule(exec(t), orgID, rule, nil); err != nil {
 		t.Fatal(err)
 	}
-	for i, r := range rc.all() {
+	for i, r := range append(validated.all(), dryRun.all()...) {
 		if !strings.Contains(r.body, `"conditions":`+conditions+`,`) {
 			t.Errorf("request %d body %s does not carry the conditions byte for byte", i, r.body)
 		}
@@ -245,7 +246,7 @@ func TestRuleConditionsInvalidRefused(t *testing.T) {
 }
 
 func TestSavedRuleDryRunWithoutLookbackSendsNoBody(t *testing.T) {
-	c, rc := recordingClient(t, 200, `{}`)
+	c, rc := recordingClient(t, 200, `{"match_count":0,"candidates_evaluated":0,"partial":false,"sample_cves":[]}`)
 	if _, err := c.DryRunAlertRule(exec(t), orgID, ruleID, nil); err != nil {
 		t.Fatal(err)
 	}
@@ -273,15 +274,15 @@ func TestConnectionRetryOnlyForReplayableOperations(t *testing.T) {
 			_, err := c.ReplaceWatchlistItems(e, orgID, watchlistID, []gen.CreateWatchlistItemBody{})
 			return err
 		}, 2},
-		{"validate rule", `{"valid":true}`, func(c *apiclient.Client, e *apiclient.Execution) error {
+		{"validate rule", `{"valid":true,"errors":[],"warnings":[],"is_epss_only":false,"has_epss_condition":false}`, func(c *apiclient.Client, e *apiclient.Execution) error {
 			_, err := c.ValidateAlertRule(e, orgID, apiclient.Rule{Logic: "and", Conditions: json.RawMessage(`[]`)})
 			return err
 		}, 2},
-		{"dry-run unsaved", `{}`, func(c *apiclient.Client, e *apiclient.Execution) error {
+		{"dry-run unsaved", `{"match_count":0,"candidates_evaluated":0,"partial":false,"sample_cves":[]}`, func(c *apiclient.Client, e *apiclient.Execution) error {
 			_, err := c.DryRunUnsavedAlertRule(e, orgID, apiclient.Rule{Logic: "and", Conditions: json.RawMessage(`[]`)}, nil)
 			return err
 		}, 2},
-		{"dry-run saved", `{}`, func(c *apiclient.Client, e *apiclient.Execution) error {
+		{"dry-run saved", `{"match_count":0,"candidates_evaluated":0,"partial":false,"sample_cves":[],"lookback":{"days":3,"since":"2026-11-01T00:00:00Z","basis":"current_data_published_in_window","partial":false,"total":0,"by_severity":{"critical":0,"high":0,"medium":0,"low":0,"none":0,"unknown":0},"in_cisa_kev":0,"per_week":[{"week_start":"2026-10-26","count":0}],"samples":[]}}`, func(c *apiclient.Client, e *apiclient.Execution) error {
 			_, err := c.DryRunAlertRule(e, orgID, ruleID, ptr(int64(3)))
 			return err
 		}, 2},
@@ -501,7 +502,7 @@ func TestUnknownEnumsReportedForEveryOperation(t *testing.T) {
 			`{"valid":false,"errors":[{"index":0,"field":"x","message":"m","severity":"fatal"}],"warnings":[],"has_epss_condition":false,"is_epss_only":false}`,
 			[]apiclient.UnsupportedValue{{Path: "errors[0].severity", Value: "fatal"}}},
 		{"dry run", apiclient.OpDryRunAlertRule,
-			`{"match_count":0,"candidates_evaluated":0,"partial":false,"sample_cves":[],"lookback":{"basis":"replay","days":7,"partial":false,"since":"2026-12-01T00:00:00Z"}}`,
+			`{"match_count":0,"candidates_evaluated":0,"partial":false,"sample_cves":[],"lookback":{"days":7,"since":"2026-11-01T00:00:00Z","basis":"replay","partial":false,"total":0,"by_severity":{"critical":0,"high":0,"medium":0,"low":0,"none":0,"unknown":0},"in_cisa_kev":0,"per_week":[{"week_start":"2026-10-26","count":0}],"samples":[]}}`,
 			[]apiclient.UnsupportedValue{{Path: "lookback.basis", Value: "replay"}}},
 		{"create item", apiclient.OpCreateWatchlistItem,
 			`{"id":"9e8d7c6b-5a4f-4e3d-9c2b-1a0f9e8d7c6b","item_type":"repository","created_at":"2026-12-01T00:00:00Z"}`,
@@ -547,7 +548,7 @@ func TestUnknownEnumsReportedForEveryOperation(t *testing.T) {
 			}
 		case apiclient.OpDryRunAlertRule:
 			var res *apiclient.Result[gen.DryRunResponse]
-			if res, err = c.DryRunAlertRule(e, orgID, ruleID, nil); err == nil {
+			if res, err = c.DryRunAlertRule(e, orgID, ruleID, ptr(int64(7))); err == nil {
 				got = res.Unsupported
 			}
 		case apiclient.OpCreateWatchlistItem:

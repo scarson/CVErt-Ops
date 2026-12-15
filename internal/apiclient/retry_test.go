@@ -168,6 +168,13 @@ func okFor(r *http.Request) (*http.Response, error) {
 		return jsonResponse(r, http.StatusOK, whoamiBody), nil
 	case r.Method == http.MethodDelete:
 		return textResponse(r, http.StatusNoContent, "", ""), nil
+	case strings.HasSuffix(r.URL.Path, "/alert-rules/validate"):
+		return jsonResponse(r, http.StatusOK, `{"valid":true,"errors":[],"warnings":[],"is_epss_only":false,"has_epss_condition":false}`), nil
+	case strings.HasSuffix(r.URL.Path, "/dry-run"):
+		// callOp asks for no look-back.
+		return jsonResponse(r, http.StatusOK, `{"match_count":0,"candidates_evaluated":0,"partial":false,"sample_cves":[]}`), nil
+	case strings.HasSuffix(r.URL.Path, "/alert-rules"):
+		return jsonResponse(r, http.StatusOK, `{"items":[]}`), nil
 	default:
 		return jsonResponse(r, http.StatusOK, `{}`), nil
 	}

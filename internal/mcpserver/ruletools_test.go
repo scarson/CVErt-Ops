@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"slices"
 	"strings"
 	"testing"
@@ -18,7 +19,7 @@ import (
 
 // IDs and answers of the rule routes.
 const (
-	listedRuleID       = "2b3c4d5e-6f7a-4b8c-9d0e-1f2a3b4c5d6e"
+	listedRuleID     = "2b3c4d5e-6f7a-4b8c-9d0e-1f2a3b4c5d6e"
 	largeConditions  = `[{"field":"cve_id","operator":"eq","value":9007199254740993}]`
 	okValidationBody = `{"valid":true,"errors":[],"warnings":[],"is_epss_only":false,"has_epss_condition":false}`
 )
@@ -209,9 +210,9 @@ func TestRuleTools(t *testing.T) {
 
 	t.Run("list_rules keeps the status filter on a smaller page", func(t *testing.T) {
 		t.Parallel()
-		var queries []string
+		var queries []url.Values
 		h := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			queries = append(queries, r.URL.RawQuery)
+			queries = append(queries, r.URL.Query())
 			if r.URL.Query().Get("limit") == "1" {
 				jsonResponse(200, rulePage("after-1", ruleEntryJSON("one", longConditions(30_000), "[]"))).ServeHTTP(w, r)
 				return
@@ -219,13 +220,18 @@ func TestRuleTools(t *testing.T) {
 			jsonResponse(200, rulePage("", ruleEntryJSON("one", longConditions(30_000), "[]"), ruleEntryJSON("two", longConditions(30_000), "[]"))).ServeHTTP(w, r)
 		})
 		session, _, _ := ruleSession(t, h)
-		got := decodeObject(t, resultText(t, callToolArgs(t, session, ToolListRules, map[string]any{"status": "draft", "limit": 2})))
+		got := decodeObject(t, resultText(t, callToolArgs(t, session, ToolListRules, map[string]any{"cursor": "from-here", "status": "draft", "limit": 2})))
 		if items, _ := got["items"].([]any); len(items) != 1 || got["next_cursor"] != "after-1" {
 			t.Errorf("result %v, want the one-rule page and its cursor", got)
 		}
-		for _, q := range queries {
-			if !strings.Contains(q, "status=draft") {
-				t.Errorf("request query %q lost the status filter", q)
+		// Two requests from the same position with the same filter: limit 2, then 1.
+		if len(queries) != 2 {
+			t.Fatalf("%d requests %v, want 2", len(queries), queries)
+		}
+		for i, limit := range []string{"2", "1"} {
+			q := queries[i]
+			if q.Get("cursor") != "from-here" || q.Get("status") != "draft" || q.Get("limit") != limit || len(q) != 3 {
+				t.Errorf("request %d query %v, want cursor from-here, status draft and limit %s", i+1, q, limit)
 			}
 		}
 	})
@@ -270,9 +276,11 @@ func TestRuleTools(t *testing.T) {
 			if entry["id"] != listedRuleID || entry["status"] != "active" || got["next_cursor"] != "next-2" {
 				t.Errorf("%s: identity or cursor lost: %v", tc.name, got)
 			}
-			if tc.listsShown && tc.watchlists == "[]" {
-				if ids, ok := entry["watchlist_ids"].([]any); !ok || len(ids) != 0 {
-					t.Errorf("%s: watchlist_ids %v, want []", tc.name, entry["watchlist_ids"])
+			if tc.listsShown {
+				var want []any
+				_ = json.Unmarshal([]byte(tc.watchlists), &want)
+				if ids, ok := entry["watchlist_ids"].([]any); !ok || !slices.Equal(ids, want) {
+					t.Errorf("%s: watchlist_ids %v, want every original ID %v", tc.name, entry["watchlist_ids"], want)
 				}
 			}
 		}
@@ -551,6 +559,47 @@ func TestRuleTools(t *testing.T) {
 			t.Errorf("result %v, want the sample holding the key withheld", got)
 		}
 		assertNoKey(t, "a sample", res, logs3)
+
+		// A next_cursor holding the key is not shown, and the page says it cannot continue.
+		session5, _, logs5 := ruleSession(t, jsonResponse(200, rulePage("c-"+testKey, ruleEntryJSON("r", largeConditions, "[]"))))
+		res = callToolArgs(t, session5, ToolListRules, nil)
+		if got := decodeObject(t, resultText(t, res)); res.IsError || got["next_cursor"] != nil || got["continuation_unavailable"] != true || len(got["items"].([]any)) != 1 {
+			t.Errorf("result %v, want the page with continuation_unavailable and no cursor", got)
+		}
+		assertNoKey(t, "a next_cursor", res, logs5)
+
+		// A rule's status or logic, accepted as an unfamiliar enum value, cannot be left out: the
+		// call fails with a fixed message.
+		for member, entry := range map[string]string{
+			"status": strings.Replace(ruleEntryJSON("r", largeConditions, "[]"), `"status":"active"`, `"status":"`+testKey+`"`, 1),
+			"logic":  strings.Replace(ruleEntryJSON("r", largeConditions, "[]"), `"logic":"and"`, `"logic":"`+testKey+`"`, 1),
+		} {
+			s, _, l := ruleSession(t, jsonResponse(200, rulePage("", entry)))
+			res := callToolArgs(t, s, ToolListRules, nil)
+			got := decodeObject(t, resultText(t, res))
+			if msg, _ := got["message"].(string); !res.IsError || got["kind"] != kindUndecodable || !strings.Contains(msg, "holds the API key") {
+				t.Errorf("a rule %s holding the key: %v, want the fixed refusal", member, got)
+			}
+			assertNoKey(t, "a rule "+member, res, l)
+		}
+
+		// A diagnostic whose unfamiliar severity holds the key is left out and counted.
+		session6, _, logs6 := ruleSession(t, jsonResponse(200, `{"valid":false,"errors":[{"index":0,"field":"f","message":"m","severity":"`+testKey+`"},`+
+			`{"index":1,"field":"g","message":"m","severity":"error"}],"warnings":[],"is_epss_only":false,"has_epss_condition":false}`))
+		res = callToolArgs(t, session6, ToolValidateRule, map[string]any{"logic": "and", "conditions": []any{}})
+		if got := decodeObject(t, resultText(t, res)); res.IsError || got["error_count"] != float64(2) || got["errors_omitted"] != float64(1) || len(got["errors"].([]any)) != 1 {
+			t.Errorf("result %v, want the diagnostic with the key left out and counted", got)
+		}
+		assertNoKey(t, "a diagnostic severity", res, logs6)
+
+		// A look-back basis holding the key cannot be left out: the call fails with a fixed message.
+		window := strings.Replace(completeWindow(30), `"basis":"current_data_published_in_window"`, `"basis":"`+testKey+`"`, 1)
+		session7, _, logs7 := ruleSession(t, jsonResponse(200, dryRunJSON(0, 0, false, nil, window)))
+		res = callToolArgs(t, session7, ToolDryRunRule, map[string]any{"rule_id": listedRuleID, "lookback_days": 30})
+		if got := decodeObject(t, resultText(t, res)); !res.IsError || got["kind"] != kindUndecodable || !strings.Contains(got["message"].(string), "holds the API key") {
+			t.Errorf("result %v, want the fixed refusal", got)
+		}
+		assertNoKey(t, "a look-back basis", res, logs7)
 
 		// A diagnostic holding the key is withheld and counted; the totals stay.
 		session4, _, logs4 := ruleSession(t, jsonResponse(200, `{"valid":false,"errors":[{"index":0,"field":"`+testKey+`","message":"unknown field","severity":"error"}],`+

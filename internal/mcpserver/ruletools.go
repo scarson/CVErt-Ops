@@ -279,17 +279,38 @@ type rulesResult struct {
 	UnsupportedValues       int         `json:"unsupported_values,omitempty"`
 }
 
+// answerHoldsKey is the result of a call whose answer holds the connection's key in member,
+// a member the tool cannot leave out without misreporting the answer. The wrapper accepts
+// an enum value it does not know, so a key can arrive as one. Nothing of the answer is shown.
+func answerHoldsKey(op apiclient.Operation, status int, requestID, member string) errorBody {
+	return errorBody{Kind: kindUndecodable, Operation: string(op), Status: status, RequestID: requestID,
+		Message: "The API's answer holds the API key this connection uses in " + member + ", which this tool cannot leave out, so nothing of the answer is shown."}
+}
+
 // rulesPage projects one page of rules. Conditions come from the accepted raw page, so a
 // large integer keeps every digit. A definition holding the connection's key is withheld,
-// never shown altered, and a name holding it is withheld.
-func (c *Catalog) rulesPage(call Call, res *apiclient.Result[gen.SpecListAlertRulesOutputBody]) (rulesResult, error) {
+// never shown altered, and a name holding it is withheld; a next_cursor holding it is not
+// shown, and the page is marked continuation_unavailable. A status or logic holding it
+// refuses the whole page with answerHoldsKey.
+func (c *Catalog) rulesPage(call Call, res *apiclient.Result[gen.SpecListAlertRulesOutputBody]) (rulesResult, *errorBody) {
+	op := apiclient.OpListAlertRules
 	conditions, err := apiclient.ListedConditions(res.Raw)
 	if err != nil || len(conditions) != len(res.Value.Items) {
-		return rulesResult{}, errors.New("the rule page's conditions could not be read again")
+		return rulesResult{}, &errorBody{Kind: kindUndecodable, Operation: string(op), Status: res.Status, RequestID: res.RequestID,
+			Message: "The API's answer could not be read as the documented response."}
 	}
 	out := rulesResult{Items: make([]ruleEntry, 0, len(res.Value.Items)), UnsupportedValues: len(res.Unsupported)}
 	out.NextCursor, out.ContinuationUnavailable = listContinuation(res.Value.NextCursor)
+	if out.NextCursor != nil && call.Client.ContainsKey(*out.NextCursor) {
+		out.NextCursor, out.ContinuationUnavailable = nil, true
+	}
 	for i, r := range res.Value.Items {
+		for _, m := range []struct{ name, value string }{{"a rule's status", string(r.Status)}, {"a rule's logic", string(r.Logic)}} {
+			if call.Client.ContainsKey(m.value) {
+				refused := answerHoldsKey(op, res.Status, res.RequestID, m.name)
+				return rulesResult{}, &refused
+			}
+		}
 		ids := make([]string, len(r.WatchlistIds))
 		for k, id := range r.WatchlistIds {
 			ids[k] = id.String()
@@ -331,10 +352,9 @@ func (c *Catalog) listRules(exec *apiclient.Execution, call Call, in listRulesIn
 		if err != nil {
 			return errorOutcome(c.describeCallError(exec.Context(), err))
 		}
-		page, err := c.rulesPage(call, res)
-		if err != nil {
-			return errorOutcome(errorBody{Kind: kindUndecodable, Operation: string(op), Status: res.Status, RequestID: res.RequestID,
-				Message: "The API's answer could not be read as the documented response."})
+		page, refused := c.rulesPage(call, res)
+		if refused != nil {
+			return errorOutcome(*refused)
 		}
 		if encodedLen(page) <= ResultBudget {
 			return renderOutcome(page)
@@ -419,7 +439,7 @@ func validationOf(call Call, v gen.ValidateRuleResponse, unsupported int) valida
 	room := ResultBudget - encodedLen(out)
 	full := false
 	add := func(list *[]diagnostic, omitted *int, d gen.DslErrorEntry) {
-		if full || call.Client.ContainsKey(d.Field) || call.Client.ContainsKey(d.Message) {
+		if full || call.Client.ContainsKey(d.Field) || call.Client.ContainsKey(d.Message) || call.Client.ContainsKey(string(d.Severity)) {
 			return
 		}
 		p := diagnostic{Index: d.Index, Severity: string(d.Severity)}
@@ -504,6 +524,13 @@ func (c *Catalog) dryRunRule(exec *apiclient.Execution, call Call, in dryRunInpu
 	}
 	if err != nil {
 		return errorOutcome(c.describeCallError(exec.Context(), err))
+	}
+	if lb := res.Value.Lookback; lb != nil && call.Client.ContainsKey(string(lb.Basis)) {
+		op := unsaved
+		if in.RuleID != nil {
+			op = saved
+		}
+		return errorOutcome(answerHoldsKey(op, res.Status, res.RequestID, "the look-back's basis"))
 	}
 	return renderOutcome(c.dryRunOf(call, res.Value, len(res.Unsupported)))
 }

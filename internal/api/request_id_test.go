@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"slices"
 	"strings"
 	"sync"
@@ -96,8 +97,8 @@ func TestRequestIDCredentialDetection(t *testing.T) {
 		header http.Header
 		id     string
 		want   bool
-		// overLimit marks a case whose Cookie headers Go's cookie parser must refuse whole.
-		overLimit bool
+		// unparsed marks a case whose Cookie headers Go's cookie parser must return no cookie of.
+		unparsed bool
 	}
 	cases := []detectionCase{
 		// Issued credentials, recognised by shape with nothing presented, or presented as the bearer.
@@ -140,15 +141,16 @@ func TestRequestIDCredentialDetection(t *testing.T) {
 		{name: "an invitation token that is not the one in the path", method: http.MethodPost,
 			target: "/api/v1/auth/invitations/" + strings.Repeat("0", 64) + "/accept", id: ridHex64, want: false},
 
-		// Cookie headers Go's parser refuses whole: over its count limit.
+		// Cookie headers of which Go's parser returns no cookie: every value holds a backslash,
+		// which a cookie value may not hold. TestRequestIDCookieLimit covers the count limit.
 		{name: "unparseable cookies holding an authentication cookie name",
-			header: ridHeader("Cookie", strings.Repeat("pad=1; ", 3000)+"access_token=session-value"), id: "req-ordinary-1", want: true, overLimit: true},
+			header: ridHeader("Cookie", `pad=bad\value; access_token=session\value`), id: "req-ordinary-1", want: true, unparsed: true},
 		{name: "unparseable cookies with the authentication cookie in a second line",
-			header: ridHeader("Cookie", strings.Repeat("pad=1; ", 3000)+"pad=1", "Cookie", " refresh_token =session-value"), id: "req-ordinary-1", want: true, overLimit: true},
+			header: ridHeader("Cookie", `pad=bad\value`, "Cookie", ` refresh_token =session\value`), id: "req-ordinary-1", want: true, unparsed: true},
 		{name: "unparseable cookies holding only unrelated cookies",
-			header: ridHeader("Cookie", strings.Repeat("pad=1; ", 3001)), id: "req-ordinary-1", want: false, overLimit: true},
+			header: ridHeader("Cookie", `pad=bad\value; theme=dark\mode`), id: "req-ordinary-1", want: false, unparsed: true},
 		{name: "unparseable cookies naming an authentication cookie only in values",
-			header: ridHeader("Cookie", strings.Repeat("pad=access_token; ", 3001)), id: "req-ordinary-1", want: false, overLimit: true},
+			header: ridHeader("Cookie", `pad=access_token\x; theme=refresh_token\y`), id: "req-ordinary-1", want: false, unparsed: true},
 
 		// The bound on presented values.
 		{name: "17 distinct presented values", header: ridHeader("Cookie", ridCookieLine("access_token", ridDistinctValues(17)...)), id: "req-ordinary-2", want: true},
@@ -212,22 +214,98 @@ func TestRequestIDCredentialDetection(t *testing.T) {
 	}
 
 	for _, tc := range cases {
-		method, target := tc.method, tc.target
-		if method == "" {
-			method = http.MethodGet
-		}
-		if target == "" {
-			target = "/api/v1/whoami"
-		}
-		r := httptest.NewRequestWithContext(t.Context(), method, target, nil)
-		for name, values := range tc.header {
-			r.Header[name] = values
-		}
-		if tc.overLimit && len(r.Cookies()) != 0 {
+		r := ridRequest(t, tc.method, tc.target, tc.header)
+		if tc.unparsed && len(r.Cookies()) != 0 {
 			t.Fatalf("%s: Go parsed %d cookies; the case needs a collection it refuses", tc.name, len(r.Cookies()))
 		}
 		if got := requestIDHoldsCredential(r, tc.id); got != tc.want {
 			t.Errorf("%s: requestIDHoldsCredential = %v, want %v", tc.name, got, tc.want)
+		}
+	}
+}
+
+// ridRequest returns a request with the given method (GET when empty), target
+// (/api/v1/whoami when empty) and header values.
+func ridRequest(t *testing.T, method, target string, header http.Header) *http.Request {
+	t.Helper()
+	if method == "" {
+		method = http.MethodGet
+	}
+	if target == "" {
+		target = "/api/v1/whoami"
+	}
+	r := httptest.NewRequestWithContext(t.Context(), method, target, nil)
+	for name, values := range header {
+		r.Header[name] = values
+	}
+	return r
+}
+
+// TestRequestIDCookieLimit checks the unparseable-cookie rule at Go's cookie-count limit, which
+// the test sets to its default of 3,000 so that a GODEBUG of the process cannot move it: net/http
+// reads httpcookiemaxnum on each call, and the runtime applies a GODEBUG set with os.Setenv at
+// once. It changes the environment, so it does not run in parallel.
+func TestRequestIDCookieLimit(t *testing.T) {
+	godebug := "httpcookiemaxnum=3000"
+	if prior := os.Getenv("GODEBUG"); prior != "" {
+		// The last setting of a name wins.
+		godebug = prior + "," + godebug
+	}
+	t.Setenv("GODEBUG", godebug)
+
+	for _, tc := range []struct {
+		name    string
+		header  http.Header
+		want    bool
+		cookies int // how many cookies Go must parse
+	}{
+		{"3,000 cookies, parsed, the authentication cookie's value not in the ID",
+			ridHeader("Cookie", strings.Repeat("pad=1; ", 2999)+"access_token=session-value"), false, 3000},
+		{"over the limit, holding an authentication cookie name",
+			ridHeader("Cookie", strings.Repeat("pad=1; ", 3000)+"access_token=session-value"), true, 0},
+		{"over the limit, the authentication cookie in a second line",
+			ridHeader("Cookie", strings.Repeat("pad=1; ", 3000)+"pad=1", "Cookie", " refresh_token =session-value"), true, 0},
+		{"over the limit, only unrelated cookies",
+			ridHeader("Cookie", strings.Repeat("pad=1; ", 3001)), false, 0},
+		{"over the limit, an authentication cookie name only in values",
+			ridHeader("Cookie", strings.Repeat("pad=access_token; ", 3001)), false, 0},
+	} {
+		r := ridRequest(t, "", "", tc.header)
+		if n := len(r.Cookies()); n != tc.cookies {
+			t.Fatalf("%s: Go parsed %d cookies, want %d", tc.name, n, tc.cookies)
+		}
+		if got := requestIDHoldsCredential(r, "req-ordinary-1"); got != tc.want {
+			t.Errorf("%s: requestIDHoldsCredential = %v, want %v", tc.name, got, tc.want)
+		}
+	}
+}
+
+// TestHoldsSubstring checks the linear-time substring search the filter compares presented
+// values with.
+func TestHoldsSubstring(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		text, pattern string
+		want          bool
+	}{
+		{"abcdef", "abc", true},
+		{"abcdef", "cde", true},
+		{"abcdef", "def", true},
+		{"abcdef", "abcdef", true},
+		{"aaab", "aab", true},
+		{"abababca", "ababca", true},
+		{"aabaabaaab", "aabaaab", true},
+		{"abcdef", "abd", false},
+		{"aaaa", "aab", false},
+		{"ab", "abc", false},
+		{"", "a", false},
+		{"abc", "", false},
+		{"", "", false},
+		{strings.Repeat("a", 10000), strings.Repeat("a", 5000) + "b", false},
+		{strings.Repeat("a", 10000) + "b", strings.Repeat("a", 5000) + "b", true},
+	} {
+		if got := holdsSubstring(tc.text, tc.pattern); got != tc.want {
+			t.Errorf("holdsSubstring(%.20q, %.20q) = %v, want %v", tc.text, tc.pattern, got, tc.want)
 		}
 	}
 }

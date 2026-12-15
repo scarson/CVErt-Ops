@@ -81,8 +81,8 @@ func discardCredentialRequestID(next http.Handler) http.Handler {
 //
 // The work is linear in the combined size of id and the presented values: one regexp scan of
 // id, one pass that collects the distinct values and stops at the first one over the bound,
-// then at most maxPresentedCredentials substring searches of id, however often a cookie name
-// repeats. A presented value is compared exactly, so an arbitrarily short malformed bearer can
+// then at most maxPresentedCredentials searches of id (holdsSubstring), each linear in the size
+// of id plus that value, however often a cookie name repeats. A presented value is compared exactly, so an arbitrarily short malformed bearer can
 // match an ordinary ID by chance; that ID is then replaced, which is harmless.
 func requestIDHoldsCredential(r *http.Request, id string) bool {
 	if id == "" {
@@ -130,7 +130,7 @@ func requestIDHoldsCredential(r *http.Request, id string) bool {
 	}
 
 	for v := range presented {
-		if strings.Contains(id, v) {
+		if holdsSubstring(id, v) {
 			return true
 		}
 	}
@@ -159,10 +159,43 @@ func invitationToken(path string) string {
 		return ""
 	}
 	token := strings.TrimSuffix(rest, "/accept")
-	if strings.Contains(token, "/") {
+	if strings.IndexByte(token, '/') >= 0 {
 		return ""
 	}
 	return token
+}
+
+// holdsSubstring reports whether text contains pattern, in time linear in len(text) plus
+// len(pattern) whatever both hold, by the Knuth-Morris-Pratt search. Both are caller-controlled
+// here, and strings.Contains can fall back to Rabin-Karp, which compares in full on every hash
+// match. An empty pattern is refused before the search: it holds no credential.
+func holdsSubstring(text, pattern string) bool {
+	if pattern == "" || len(pattern) > len(text) {
+		return false
+	}
+	// border[i] is the length of the longest proper prefix of pattern[:i+1] that is also its suffix.
+	border := make([]int, len(pattern))
+	for i, k := 1, 0; i < len(pattern); i++ {
+		for k > 0 && pattern[i] != pattern[k] {
+			k = border[k-1]
+		}
+		if pattern[i] == pattern[k] {
+			k++
+		}
+		border[i] = k
+	}
+	for i, k := 0, 0; i < len(text); i++ {
+		for k > 0 && text[i] != pattern[k] {
+			k = border[k-1]
+		}
+		if text[i] == pattern[k] {
+			k++
+		}
+		if k == len(pattern) {
+			return true
+		}
+	}
+	return false
 }
 
 // echoRequestID sets the X-Request-Id response header to the request's ID, as chi's RequestID

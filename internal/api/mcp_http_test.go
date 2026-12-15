@@ -1210,4 +1210,9 @@ func TestMCPHTTP(t *testing.T) {
 			t.Errorf("another org's watchlist: %v, want a problem 404", got)
 		}
 	})
+
+	t.Run("write tools through deployments that name them", func(t *testing.T) {
+		t.Parallel()
+		testMCPHTTPWriteTools(t, f, endpoint)
+	})
 }

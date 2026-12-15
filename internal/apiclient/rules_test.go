@@ -183,6 +183,12 @@ func TestRuleResponseShapes(t *testing.T) {
 		{"5,001 matches in the window", unsaved(thirty), dryRun(0, 5001, true, 0, completeLookback(30, 5001, 5)), false},
 		{"a severity breakdown short of the total", unsaved(thirty), dryRun(2, 10, false, 2, strings.Replace(completeLookback(30, 2, 5), `"critical":2`, `"critical":1`, 1)), false},
 		{"weeks short of the total", unsaved(thirty), dryRun(2, 10, false, 2, strings.Replace(completeLookback(30, 2, 5), `"count":2`, `"count":1`, 1)), false},
+		// Counts whose int64 sum wraps around to the total.
+		{"a severity breakdown that wraps to the total", unsaved(thirty), dryRun(0, 10, false, 0, strings.Replace(completeLookback(30, 0, 1),
+			`"critical":0,"high":0,"medium":0`, `"critical":9223372036854775807,"high":9223372036854775807,"medium":2`, 1)), false},
+		{"weeks that wrap to the total", unsaved(thirty), dryRun(0, 10, false, 0, strings.Replace(completeLookback(30, 0, 3),
+			`"count":0},{"week_start":"2026-11-02","count":0},{"week_start":"2026-11-03","count":0}`,
+			`"count":9223372036854775807},{"week_start":"2026-11-02","count":9223372036854775807},{"week_start":"2026-11-03","count":2}`, 1)), false},
 		{"a negative week", unsaved(thirty), dryRun(2, 10, false, 2, strings.Replace(completeLookback(30, 2, 5), `"count":0}`, `"count":-1}`, 1)), false},
 		{"no week", unsaved(thirty), dryRun(0, 10, false, 0, completeLookback(30, 0, 0)), false},
 		{"54 weeks", unsaved(thirty), dryRun(2, 10, false, 2, completeLookback(30, 2, 54)), true},
@@ -206,6 +212,12 @@ func TestRuleResponseShapes(t *testing.T) {
 		{"a look-back of other days than the body's", rawDryRun(ruleBody + `,"lookback_days":3e1}`), dryRun(2, 10, false, 2, completeLookback(31, 2, 5)), false},
 		// A lookback_days the server refuses is sent anyway; a success answer to it is a contradiction.
 		{"a fractional look-back answered", rawDryRun(ruleBody + `,"lookback_days":30.000000000000000000001}`), dryRun(2, 10, false, 2, ""), false},
+		{"a fractional look-back answered with 30 days", rawDryRun(ruleBody + `,"lookback_days":30.000000000000000000001}`),
+			dryRun(2, 10, false, 2, completeLookback(30, 2, 5)), false},
+		{"an exponent beyond int64 answered", rawDryRun(ruleBody + `,"lookback_days":1e9223372036854775807}`), dryRun(2, 10, false, 2, ""), false},
+		{"an exponent beyond int64 answered with 30 days", rawDryRun(ruleBody + `,"lookback_days":3e9223372036854775807}`),
+			dryRun(2, 10, false, 2, completeLookback(30, 2, 5)), false},
+		{"a negative exponent beyond int64 answered", rawDryRun(ruleBody + `,"lookback_days":30e-9223372036854775808}`), dryRun(2, 10, false, 2, ""), false},
 		{"a huge look-back answered", rawDryRun(ruleBody + `,"lookback_days":1e400}`), dryRun(2, 10, false, 2, ""), false},
 		{"a zero look-back answered", rawDryRun(ruleBody + `,"lookback_days":0}`), dryRun(2, 10, false, 2, ""), false},
 		{"a 366-day look-back answered", rawDryRun(ruleBody + `,"lookback_days":366}`), dryRun(2, 10, false, 2, completeLookback(366, 2, 5)), false},
@@ -255,17 +267,30 @@ func TestRuleRawBodiesSentUnchanged(t *testing.T) {
 			t.Errorf("%s sent %+v, want the body unchanged", name, got)
 		}
 	}
-	// A look-back the server refuses reaches it byte for byte, and its problem comes back as received.
-	for _, lookback := range []string{`30.000000000000000000001`, `1e400`} {
-		refused := `{"logic":"and","conditions":[],"watchlist_ids":[],"lookback_days":` + lookback + `}`
-		c3, rc3 := recordingClient(t, 400, `{"title":"Bad Request","status":400,"detail":"lookback_days must be an integer"}`)
+	// A look-back the server refuses reaches it byte for byte, and its problem comes back as
+	// received: 400 at body for a fraction, 422 at body.lookback_days for an integer out of range
+	// (internal/api/alert_rules_dry_run_unsaved_test.go).
+	fraction := `{"title":"Bad Request","status":400,"detail":"cannot decode the body","errors":[{"location":"body","message":"lookback_days is not an integer"}]}`
+	outOfRange := `{"title":"Unprocessable Entity","status":422,"detail":"validation failed","errors":[{"location":"body.lookback_days","message":"lookback_days must be between 1 and 365"}]}`
+	for _, tc := range []struct {
+		lookback, answer string
+		status           int
+		location         string
+	}{
+		{`30.000000000000000000001`, fraction, 400, "body"},
+		{`1e-400`, fraction, 400, "body"},
+		{`1e400`, outOfRange, 422, "body.lookback_days"},
+		{`1e9223372036854775807`, outOfRange, 422, "body.lookback_days"},
+	} {
+		refused := `{"logic":"and","conditions":[],"watchlist_ids":[],"lookback_days":` + tc.lookback + `}`
+		c3, rc3 := recordingClient(t, tc.status, tc.answer)
 		_, err := c3.DryRunUnsavedAlertRuleBody(exec(t), orgID, []byte(refused))
 		var p *apiclient.Problem
-		if !errors.As(err, &p) || p.Status != 400 {
-			t.Errorf("lookback_days %s: err = %v, want the server's 400 problem", lookback, err)
+		if !errors.As(err, &p) || p.Status != tc.status || len(p.Errors) != 1 || p.Errors[0].Location != tc.location {
+			t.Errorf("lookback_days %s: err = %v, want the server's %d problem at %s", tc.lookback, err, tc.status, tc.location)
 		}
 		if got := rc3.all(); len(got) != 1 || got[0].body != refused {
-			t.Errorf("lookback_days %s: sent %+v, want the body unchanged", lookback, got)
+			t.Errorf("lookback_days %s: sent %+v, want the body unchanged", tc.lookback, got)
 		}
 	}
 }

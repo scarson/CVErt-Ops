@@ -9,7 +9,6 @@ import (
 	"encoding/json/jsontext"
 	"errors"
 	"fmt"
-	"math/big"
 	"net/http"
 	"regexp"
 	"strconv"
@@ -181,37 +180,48 @@ func checkLookback(v *gen.DryRunResponse, days int64, body []byte) error {
 		return errors.New("a complete lookback lacks one of total, by_severity, in_cisa_kev, per_week and samples")
 	}
 	total := *lb.Total
-	sev := lb.BySeverity
-	severities := []int64{sev.Critical, sev.High, sev.Medium, sev.Low, sev.None, sev.Unknown}
-	var severitySum, weekSum int64
-	for _, n := range severities {
-		if n < 0 {
-			return errors.New("a lookback.by_severity count is negative")
-		}
-		severitySum += n
+	if total < 0 || total > dryRunCandidateCap {
+		return fmt.Errorf("lookback.total %d is not between 0 and %d", total, dryRunCandidateCap)
 	}
-	for _, w := range *lb.PerWeek {
-		if w.Count < 0 {
-			return errors.New("a lookback.per_week count is negative")
-		}
-		weekSum += w.Count
+	sev := lb.BySeverity
+	if err := checkBreakdown("lookback.by_severity", total, []int64{sev.Critical, sev.High, sev.Medium, sev.Low, sev.None, sev.Unknown}); err != nil {
+		return err
 	}
 	weeks, samples := len(*lb.PerWeek), int64(len(*lb.Samples))
-	switch {
-	case total < 0 || total > dryRunCandidateCap:
-		return fmt.Errorf("lookback.total %d is not between 0 and %d", total, dryRunCandidateCap)
-	case severitySum != total:
-		return fmt.Errorf("lookback.by_severity sums to %d, not total %d", severitySum, total)
-	case weeks < 1 || weeks > lookbackMaxWeeks:
+	if weeks < 1 || weeks > lookbackMaxWeeks {
 		return fmt.Errorf("lookback.per_week has %d weeks, not 1 to %d", weeks, lookbackMaxWeeks)
-	case weekSum != total:
-		return fmt.Errorf("lookback.per_week sums to %d, not total %d", weekSum, total)
+	}
+	weekCounts := make([]int64, weeks)
+	for i, w := range *lb.PerWeek {
+		weekCounts[i] = w.Count
+	}
+	if err := checkBreakdown("lookback.per_week", total, weekCounts); err != nil {
+		return err
+	}
+	switch {
 	case *lb.InCisaKev < 0 || *lb.InCisaKev > total:
 		return fmt.Errorf("lookback.in_cisa_kev %d is not between 0 and total %d", *lb.InCisaKev, total)
 	case samples != min(total, dryRunSampleLimit):
 		return fmt.Errorf("lookback has %d samples for total %d", samples, total)
 	case !v.Partial && v.MatchCount < total:
 		return fmt.Errorf("match_count %d is less than lookback.total %d", v.MatchCount, total)
+	}
+	return nil
+}
+
+// checkBreakdown checks that counts, a breakdown of a look-back's total (already checked to
+// be between 0 and the cap), sum to it. Each count is checked against what remains of the
+// total before it is added, so no sum can overflow.
+func checkBreakdown(name string, total int64, counts []int64) error {
+	remaining := total
+	for _, n := range counts {
+		if n < 0 || n > remaining {
+			return fmt.Errorf("a %s count of %d is negative or more than the %d left of total %d", name, n, remaining, total)
+		}
+		remaining -= n
+	}
+	if remaining != 0 {
+		return fmt.Errorf("%s sums to %d, not total %d", name, total-remaining, total)
 	}
 	return nil
 }
@@ -276,40 +286,58 @@ func requestedLookback(body []byte) (days *int64, known bool) {
 
 // integralDays reads a JSON number literal exactly, as decimal digits and an exponent, never
 // through a float, and returns its value when that is an integer from minLookbackDays to
-// maxLookbackDays. The value is the digits times ten to the exponent less the fraction's
-// length; trailing zeros move into the exponent, so a long exact spelling of 30 is read as
-// 30 and an exponent of any size costs no arithmetic beyond its own digits.
+// maxLookbackDays. The arithmetic is the server's (integralValue in internal/api): the value
+// is the significant digits, trailing zeros removed, times ten to a scale, and the work is
+// linear in the literal's length whatever its exponent.
 func integralDays(text string) (int64, bool) {
 	m := jsonNumber.FindStringSubmatch(text)
 	if m == nil {
 		return 0, false
 	}
-	exp := new(big.Int)
-	if m[4] != "" {
-		if _, ok := exp.SetString(m[4], 10); !ok {
-			return 0, false
-		}
-	}
-	exp.Sub(exp, big.NewInt(int64(len(m[3]))))
-	digits := m[2] + m[3]
-	for len(digits) > 0 && digits[len(digits)-1] == '0' {
-		digits = digits[:len(digits)-1]
-		exp.Add(exp, big.NewInt(1))
-	}
-	digits = strings.TrimLeft(digits, "0")
-	// Zero, a negative number and a fraction are not a number of days.
-	if digits == "" || m[1] == "-" || exp.Sign() < 0 {
+	digits := strings.TrimLeft(m[2]+m[3], "0")
+	significant := strings.TrimRight(digits, "0")
+	// Zero in any spelling and a negative number are not a number of days.
+	if significant == "" || m[1] == "-" {
 		return 0, false
 	}
-	// At most three digits in all: anything longer is over maxLookbackDays.
-	if !exp.IsInt64() || exp.Int64()+int64(len(digits)) > 3 {
+	// significant ends in a nonzero digit, so the value is an integer exactly when scale is not
+	// negative. exponentValue saturates, and the lengths are bounded by the literal's, so
+	// scale cannot overflow.
+	scale := exponentValue(m[4]) - int64(len(m[3])) + int64(len(digits)-len(significant))
+	// A fraction, or more than three digits in all (over maxLookbackDays), is refused before
+	// any zero is written.
+	if scale < 0 || scale > 3-int64(len(significant)) {
 		return 0, false
 	}
-	n, err := strconv.ParseInt(digits+strings.Repeat("0", int(exp.Int64())), 10, 64)
+	n, err := strconv.ParseInt(significant+strings.Repeat("0", int(scale)), 10, 64)
 	if err != nil || n < minLookbackDays || n > maxLookbackDays {
 		return 0, false
 	}
 	return n, true
+}
+
+// maxLookbackExponent bounds the exponents integralDays works with. It is far beyond the
+// length of any literal, so a larger exponent leaves the value out of range, or a fraction,
+// exactly as maxLookbackExponent does.
+const maxLookbackExponent = 1 << 40
+
+// exponentValue reads the exponent of a JSON number, its digits with an optional sign,
+// saturating at plus or minus maxLookbackExponent. An empty exponent is 0.
+func exponentValue(exp string) int64 {
+	neg := strings.HasPrefix(exp, "-")
+	exp = strings.TrimLeft(strings.TrimLeft(exp, "+-"), "0")
+	// An exponent with fewer digits than maxLookbackExponent is smaller than it.
+	var n int64 = maxLookbackExponent
+	if len(exp) < len(strconv.Itoa(maxLookbackExponent)) {
+		n = 0
+		for _, c := range exp {
+			n = n*10 + int64(c-'0')
+		}
+	}
+	if neg {
+		return -n
+	}
+	return n
 }
 
 // ListedConditions returns each rule's conditions from an accepted rule page (a

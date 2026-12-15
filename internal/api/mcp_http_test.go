@@ -181,10 +181,7 @@ func (f *mcpHTTPFixture) tokens(orgID uuid.UUID, burst int) float64 {
 // given identity lookup and dispatch handler, behind the request ID and body size middleware.
 func (f *mcpHTTPFixture) endpointServer(t *testing.T, lookup func(context.Context) (*apiKeyIdentity, error), dispatch http.Handler) *httptest.Server {
 	t.Helper()
-	ep, err := newMCPEndpoint(f.srv, f.srv.rootRouter, dispatch, lookup)
-	if err != nil {
-		t.Fatalf("newMCPEndpoint: %v", err)
-	}
+	ep := newMCPEndpoint(f.srv, f.srv.rootRouter, dispatch, lookup)
 	r := chi.NewRouter()
 	r.Use(middleware.RequestID)
 	r.Use(middleware.RequestSize(1 << 20))

@@ -92,10 +92,7 @@ func newMCPProtocolFixture(t *testing.T, enabled bool) *mcpProtocolFixture {
 	srv.orgRL.Stop()
 	srv.orgRL = newOrgRateLimiter(func() time.Time { return frozen }, time.Hour)
 	handler := srv.Handler()
-	ep, err := newMCPEndpoint(srv, srv.rootRouter, srv.rootRouter, nil)
-	if err != nil {
-		t.Fatalf("newMCPEndpoint: %v", err)
-	}
+	ep := newMCPEndpoint(srv, srv.rootRouter, srv.rootRouter, nil)
 	orgID := uuid.New()
 	id := &apiKeyIdentity{
 		UserID: uuid.New(), KeyID: uuid.New(), OrgID: orgID,

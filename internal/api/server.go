@@ -26,6 +26,7 @@ import (
 	"github.com/scarson/cvert-ops/internal/audit"
 	"github.com/scarson/cvert-ops/internal/check"
 	"github.com/scarson/cvert-ops/internal/config"
+	"github.com/scarson/cvert-ops/internal/mcpserver"
 	"github.com/scarson/cvert-ops/internal/metrics"
 	"github.com/scarson/cvert-ops/internal/notify"
 	"github.com/scarson/cvert-ops/internal/secure"
@@ -93,6 +94,7 @@ type Server struct {
 	rootRouter            *chi.Mux                   // router Handler returns; the API key scope check matches routes against it
 	dbscDeadline          time.Duration              // bounds the work of one DBSC request; dbscRequestDeadline outside tests
 	mcpLogger             *slog.Logger               // the MCP endpoint's logger; nil means slog.Default()
+	mcpCatalog            *mcpserver.Catalog         // the MCP tools, built once with the configured write tools
 }
 
 // ssoMaxResponseBytes caps one SSO response body (a discovery document, a key
@@ -121,6 +123,22 @@ func NewServer(s *store.Store, cfg *config.Config, deps ServerDeps) (*Server, er
 	trustedProxies, err := parseTrustedProxies(cfg.TrustedProxies)
 	if err != nil {
 		return nil, err
+	}
+	// The MCP tool catalog is built, and MCP_WRITE_TOOLS judged, whether or not the endpoint
+	// is enabled, before any goroutine below starts: a name that is not a write tool is a
+	// startup error.
+	mcpLogger := deps.MCPLogger
+	if mcpLogger == nil {
+		mcpLogger = slog.Default()
+	}
+	mcpCatalog, err := mcpserver.NewCatalog(mcpserver.Deployment{
+		WriteTools: cfg.MCPWriteTools,
+		WebBaseURL: mcpWebBaseURL(cfg),
+		Version:    versionOrDev(deps.VersionInfo),
+		Logger:     mcpLogger,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("MCP_WRITE_TOOLS: %w", err)
 	}
 	sem := make(chan struct{}, cfg.Argon2MaxConcurrent)
 	evictTTL := cfg.RateLimitEvictTTL
@@ -172,6 +190,7 @@ func NewServer(s *store.Store, cfg *config.Config, deps ServerDeps) (*Server, er
 		versionInfo:           deps.VersionInfo,
 		dbscDeadline:          dbscRequestDeadline,
 		mcpLogger:             deps.MCPLogger,
+		mcpCatalog:            mcpCatalog,
 	}
 
 	// ── GitHub OAuth (optional) ───────────────────────────────────────────────
@@ -350,13 +369,7 @@ func (srv *Server) Handler() http.Handler {
 
 	// ── MCP endpoint (API keys only; authenticates itself, bearer only) ─────
 	if srv.cfg.MCPEnabled {
-		mcpEndpoint, err := newMCPEndpoint(srv, r, r, srv.lookupAPIKeyIdentity)
-		if err != nil {
-			// The catalog refuses only a write tool name that does not exist, and no
-			// configuration names write tools.
-			panic(fmt.Sprintf("build the MCP endpoint: %v", err))
-		}
-		apiRouter.Post("/mcp", mcpEndpoint.ServeHTTP)
+		apiRouter.Post("/mcp", newMCPEndpoint(srv, r, r, srv.lookupAPIKeyIdentity).ServeHTTP)
 	}
 
 	// ── Admin routes (authenticated + site admin, not org-scoped) ───────────

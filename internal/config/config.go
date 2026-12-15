@@ -5,6 +5,8 @@ package config
 import (
 	"fmt"
 	"log/slog"
+	"slices"
+	"strings"
 	"time"
 
 	"github.com/caarlos0/env/v11"
@@ -37,6 +39,11 @@ type Config struct {
 	// MCPEnabled registers the MCP endpoint, POST /api/v1/mcp. Off by default until the
 	// endpoint has been checked against the agent hosts it serves.
 	MCPEnabled bool `env:"MCP_ENABLED" envDefault:"false"`
+	// MCPWriteTools names the MCP write tools the endpoint offers, comma-separated:
+	// add_watchlist_item, remove_watchlist_item. Empty offers none. Load trims and
+	// deduplicates the names and refuses an empty one; the server refuses at startup a
+	// name that is not a write tool, whether or not MCP_ENABLED is true.
+	MCPWriteTools []string `env:"MCP_WRITE_TOOLS" envSeparator:","`
 
 	// ── Auth — JWT ───────────────────────────────────────────────────────────────
 	JWTSecret         string `env:"JWT_SECRET,required"`
@@ -211,7 +218,32 @@ func Load() (*Config, error) {
 	if cfg.NotifyMaxConcurrentPerOrg < 1 {
 		return nil, fmt.Errorf("NOTIFY_MAX_CONCURRENT_PER_ORG must be at least 1, got %d", cfg.NotifyMaxConcurrentPerOrg)
 	}
+	tools, err := nameList("MCP_WRITE_TOOLS", cfg.MCPWriteTools)
+	if err != nil {
+		return nil, err
+	}
+	cfg.MCPWriteTools = tools
 	return cfg, nil
+}
+
+// nameList returns the names of a comma-separated setting, each trimmed, the first of
+// each repeated name kept, in the order given. A setting that is empty or blank as a whole
+// names none; an empty name inside a list is refused.
+func nameList(setting string, raw []string) ([]string, error) {
+	if len(raw) == 1 && strings.TrimSpace(raw[0]) == "" {
+		return nil, nil
+	}
+	var names []string
+	for _, name := range raw {
+		name = strings.TrimSpace(name)
+		if name == "" {
+			return nil, fmt.Errorf("%s holds an empty name: separate names with single commas", setting)
+		}
+		if !slices.Contains(names, name) {
+			names = append(names, name)
+		}
+	}
+	return names, nil
 }
 
 // Migration holds the settings `cvert-ops migrate` reads. The migrate command

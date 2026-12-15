@@ -124,40 +124,60 @@ func testDeclaredRoutes(t *testing.T, c *Catalog) {
 			}
 		}
 	}
-	want := map[string]apiclient.Operation{
-		ToolWhoami: apiclient.OpWhoami, ToolSearchAdvisories: apiclient.OpListCVEs, ToolGetAdvisory: apiclient.OpGetCVE,
-		ToolGetFixStatus: apiclient.OpGetCVEFixStatus, ToolCheckComponents: apiclient.OpCheckComponents,
-		ToolListAlertEvents: apiclient.OpListAlertEvents, ToolListWatchlists: apiclient.OpListWatchlists,
-		ToolListWatchlistItems: apiclient.OpListWatchlistItems,
-		ToolAddWatchlistItem:   apiclient.OpCreateWatchlistItem, ToolRemoveWatchlistItem: apiclient.OpDeleteWatchlistItem,
+	// The operations each tool calls, as a set: dry_run_rule calls one of two routes.
+	want := map[string][]apiclient.Operation{
+		ToolWhoami: {apiclient.OpWhoami}, ToolSearchAdvisories: {apiclient.OpListCVEs}, ToolGetAdvisory: {apiclient.OpGetCVE},
+		ToolGetFixStatus: {apiclient.OpGetCVEFixStatus}, ToolCheckComponents: {apiclient.OpCheckComponents},
+		ToolListAlertEvents: {apiclient.OpListAlertEvents}, ToolListWatchlists: {apiclient.OpListWatchlists},
+		ToolListWatchlistItems: {apiclient.OpListWatchlistItems},
+		ToolAddWatchlistItem:   {apiclient.OpCreateWatchlistItem}, ToolRemoveWatchlistItem: {apiclient.OpDeleteWatchlistItem},
+		ToolListRules: {apiclient.OpListAlertRules}, ToolValidateRule: {apiclient.OpValidateAlertRule},
+		ToolDryRunRule: {apiclient.OpDryRunUnsavedAlertRule, apiclient.OpDryRunAlertRule},
 	}
 	for _, def := range c.defs {
-		if len(def.routes) != 1 || def.routes[0].operation != want[def.tool.Name] {
-			t.Errorf("%s calls %v, want only %s", def.tool.Name, def.routes, want[def.tool.Name])
+		var declared []string
+		for _, r := range def.routes {
+			declared = append(declared, string(r.operation))
+		}
+		var wanted []string
+		for _, op := range want[def.tool.Name] {
+			wanted = append(wanted, string(op))
+		}
+		if !sameSet(declared, wanted) || len(declared) != len(wanted) {
+			t.Errorf("%s calls %v, want %v", def.tool.Name, declared, wanted)
 			continue
 		}
-		r := def.routes[0]
+		for _, r := range def.routes {
+			checkDeclaredRoute(t, def.tool.Name, r, ops)
+		}
+	}
+}
+
+// checkDeclaredRoute compares one declared route of tool with openapi.json's operation.
+func checkDeclaredRoute(t *testing.T, tool string, r apiRoute, ops map[apiclient.Operation]map[string]any) {
+	t.Helper()
+	{
 		op, ok := ops[r.operation]
 		if !ok {
-			t.Errorf("%s: operation %s is not in openapi.json", def.tool.Name, r.operation)
-			continue
+			t.Errorf("%s: operation %s is not in openapi.json", tool, r.operation)
+			return
 		}
 		var scopes []string
 		for _, s := range op["x-api-key-scopes"].([]any) {
 			scopes = append(scopes, s.(string))
 		}
 		if !slices.Contains(scopes, scopeFull) {
-			t.Errorf("%s: %s does not accept a full-scope key (x-api-key-scopes %v)", def.tool.Name, r.operation, scopes)
+			t.Errorf("%s: %s does not accept a full-scope key (x-api-key-scopes %v)", tool, r.operation, scopes)
 		}
 		minRole, declared := op["x-min-role"].(string)
 		if !declared {
 			minRole = "viewer"
 		}
 		if r.minRole != minRole {
-			t.Errorf("%s: declared minimum role %q, openapi.json says %q", def.tool.Name, r.minRole, minRole)
+			t.Errorf("%s: declared minimum role %q, openapi.json says %q", tool, r.minRole, minRole)
 		}
 		if r.watch != slices.Contains(scopes, scopeWatch) {
-			t.Errorf("%s: declared watch %v, x-api-key-scopes %v", def.tool.Name, r.watch, scopes)
+			t.Errorf("%s: declared watch %v, x-api-key-scopes %v", tool, r.watch, scopes)
 		}
 	}
 }

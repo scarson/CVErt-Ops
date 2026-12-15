@@ -19,17 +19,19 @@ func TestToolCatalog(t *testing.T) {
 
 	t.Run("tool set per role and scope", func(t *testing.T) {
 		t.Parallel()
-		// Every route the tools call accepts any role and both scopes.
+		// The read tools' routes accept any role and both scopes; the rule tools' routes accept
+		// full-scope keys only.
 		all := []string{ToolWhoami, ToolSearchAdvisories, ToolGetAdvisory, ToolGetFixStatus, ToolCheckComponents,
 			ToolListAlertEvents, ToolListWatchlists, ToolListWatchlistItems}
+		full := append(slices.Clone(all), ToolListRules, ToolValidateRule, ToolDryRunRule)
 		cases := []struct {
 			role, scope string
 			want        []string
 		}{
-			{"viewer", "full", all},
-			{"member", "full", all},
-			{"admin", "full", all},
-			{"owner", "full", all},
+			{"viewer", "full", full},
+			{"member", "full", full},
+			{"admin", "full", full},
+			{"owner", "full", full},
 			{"viewer", "watch", all},
 			{"member", "watch", all},
 			{"admin", "watch", all},
@@ -171,7 +173,8 @@ func TestToolCatalog(t *testing.T) {
 
 	t.Run("annotations", func(t *testing.T) {
 		t.Parallel()
-		for _, tool := range c.Offered(Caller{OrgID: testOrgID, Role: "viewer", KeyScope: "watch"}) {
+		for _, tool := range append(c.Offered(Caller{OrgID: testOrgID, Role: "viewer", KeyScope: "watch"}),
+			c.Offered(Caller{OrgID: testOrgID, Role: "viewer", KeyScope: "full"})...) {
 			a := tool.Annotations
 			if a == nil {
 				t.Errorf("%s: no annotations", tool.Name)
@@ -249,6 +252,19 @@ func TestToolCatalog(t *testing.T) {
 			}
 			if a != b {
 				t.Errorf("%s: input schema pointer differs between registrations (%p, %p); the SDK's schema cache would grow per request", first[i].Name, a, b)
+			}
+		}
+	})
+
+	t.Run("the rule tools carry the whole generated rule language", func(t *testing.T) {
+		t.Parallel()
+		if !strings.Contains(ruleLanguageReference, "affected.cpe_product") || !strings.Contains(ruleLanguageReference, "fts_query") {
+			t.Fatalf("the embedded reference lacks the field list:\n%.300s", ruleLanguageReference)
+		}
+		tools := c.Offered(Caller{OrgID: testOrgID, Role: "viewer", KeyScope: "full"})
+		for _, name := range []string{ToolValidateRule, ToolDryRunRule} {
+			if !strings.Contains(findTool(t, tools, name).Description, ruleLanguageReference) {
+				t.Errorf("%s's description does not hold the whole generated rule language reference", name)
 			}
 		}
 	})

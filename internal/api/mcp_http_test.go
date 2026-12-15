@@ -26,6 +26,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
+	"github.com/scarson/cvert-ops/internal/alert"
 	"github.com/scarson/cvert-ops/internal/auth"
 	"github.com/scarson/cvert-ops/internal/config"
 	"github.com/scarson/cvert-ops/internal/feed/epss"
@@ -63,7 +64,10 @@ func newMCPHTTPFixture(t *testing.T) *mcpHTTPFixture {
 	db := testutil.NewCorpusDB(t)
 	logs := &testutil.CapturedLog{}
 	cfg := &config.Config{JWTSecret: "mcp-http-test-secret"} //nolint:exhaustruct,gosec // test: only the JWT secret is needed; G101 false positive, the secret of a test server
-	srv, err := NewServer(db.Store, cfg, ServerDeps{MCPLogger: slog.New(logpkg.NewHandler(slog.NewJSONHandler(logs, nil)))})
+	logger := slog.New(logpkg.NewHandler(slog.NewJSONHandler(logs, nil)))
+	// Without an evaluator every dry-run answers 503.
+	evaluator := alert.New(db.DB(), db.Store, alert.NewRuleCache(), logger, 0)
+	srv, err := NewServer(db.Store, cfg, ServerDeps{MCPLogger: logger, AlertEvaluator: evaluator})
 	if err != nil {
 		t.Fatalf("NewServer: %v", err)
 	}
@@ -325,6 +329,16 @@ var mcpDataToolCalls = map[string]map[string]any{
 	mcpserver.ToolListWatchlists:   {},
 }
 
+// log4shellConditions is a rule matching the one analysed CVE-2021-44228 record of the corpus.
+const log4shellConditions = `[{"field":"cve_id","operator":"eq","value":"CVE-2021-44228"}]`
+
+// mcpRuleToolCalls is one valid call of each rule tool, which a full-scope key alone is offered.
+var mcpRuleToolCalls = map[string]map[string]any{
+	mcpserver.ToolListRules:    {},
+	mcpserver.ToolValidateRule: {"logic": "and", "conditions": json.RawMessage(log4shellConditions)},
+	mcpserver.ToolDryRunRule:   {"rule": map[string]any{"logic": "and", "conditions": json.RawMessage(log4shellConditions)}},
+}
+
 // callMCPTool calls name with args and returns the result and its JSON object.
 func callMCPTool(t *testing.T, session *mcp.ClientSession, name string, args map[string]any) (*mcp.CallToolResult, map[string]any) {
 	t.Helper()
@@ -443,8 +457,14 @@ func TestMCPHTTP(t *testing.T) {
 		}
 		for _, tc := range cases {
 			for _, version := range []string{"", mcpLegacyProtocol} {
-				key := f.keyInNewOrg(t, tc.memberRole, tc.keyRole, tc.scope)
+				// A rate override: every tool is called, and discovery spends tokens too.
+				orgID, userID := f.newOrg(t, tc.memberRole, 600)
+				key := f.newKey(t, orgID, userID, tc.keyRole, tc.scope)
 				session, _ := connectWithKey(t, t.Context(), endpoint, key.raw, version)
+				wantTools := mcpFullToolNames
+				if tc.scope == "watch" {
+					wantTools = mcpWatchToolNames
+				}
 				list, err := session.ListTools(t.Context(), nil)
 				if err != nil {
 					t.Fatalf("%s (protocol %q): list tools: %v", tc.name, version, err)
@@ -453,8 +473,8 @@ func TestMCPHTTP(t *testing.T) {
 				for _, tool := range list.Tools {
 					names = append(names, tool.Name)
 				}
-				if !slices.Equal(names, mcpToolNames) {
-					t.Errorf("%s (protocol %q): tools = %v, want %v", tc.name, version, names, mcpToolNames)
+				if !slices.Equal(names, wantTools) {
+					t.Errorf("%s (protocol %q): tools = %v, want %v", tc.name, version, names, wantTools)
 				}
 				res := callWhoami(t, t.Context(), session)
 				got := toolResultObject(t, res)
@@ -464,7 +484,15 @@ func TestMCPHTTP(t *testing.T) {
 				calls := maps.Clone(mcpDataToolCalls)
 				calls[mcpserver.ToolListWatchlistItems] = map[string]any{
 					"watchlist_id": f.watchlist(t, key.orgID, "each key", cveItem("CVE-2021-44228")).String()}
-				for _, name := range mcpToolNames {
+				if tc.scope == "watch" {
+					// A watch-scope key is not offered the rule tools, and cannot call them.
+					for name, args := range mcpRuleToolCalls {
+						assertUnknownTool(t, tc.name, session, name, args)
+					}
+				} else {
+					maps.Copy(calls, mcpRuleToolCalls)
+				}
+				for _, name := range wantTools {
 					if _, ok := calls[name]; !ok && name != mcpserver.ToolWhoami {
 						t.Fatalf("no call of %s", name)
 					}
@@ -610,6 +638,10 @@ func TestMCPHTTP(t *testing.T) {
 			!reflect.DeepEqual(a["target"], map[string]any{"id": target, "evaluated": false, "records": []any{}}) {
 			t.Errorf("invalid item = %v, want invalid with a target block that is not evaluated", a)
 		}
+	})
+
+	t.Run("rule tools against saved and unsaved rules", func(t *testing.T) {
+		testMCPHTTPRuleTools(t, f, endpoint)
 	})
 
 	t.Run("a distribution's fix status keeps the release stream and package kind", func(t *testing.T) {

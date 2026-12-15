@@ -127,8 +127,8 @@ Use a stdio-specific classifier. `exitCodeFor` maps every non-problem wrapper fa
 | a usable identity | register exactly the eligible tools (section 7.4), then serve |
 | 401 | exit 4, with a fixed stderr diagnostic |
 | 403 | exit 5. Name suspension only when a decoded problem's type is `urn:cvert:error:org_suspended` |
-| a network failure, the startup deadline, a context-caused lane refusal, a 429, a 5xx, or a `TransportError` with `ResponseReceived` and a 2xx status whose body could not be read | serve with no tools registered, and keep the failure for a safe diagnostic |
-| an oversized, or read but undecodable, 2xx; a non-200 2xx; an unusable identity; an unknown role or scope; a redirect; an unexpected local lane refusal; any other unclassified failure | exit 1, with a fixed compatibility diagnostic |
+| a network failure, the startup deadline, a context-caused lane refusal, a 429, a 5xx, or a `TransportError` with `ResponseReceived` and status 200 whose body could not be read | serve with no tools registered, and keep the failure for a safe diagnostic |
+| an oversized, or read but undecodable, 2xx; any 2xx other than 200, whether or not its body could be read; an unusable identity; an unknown role or scope; a redirect; an unexpected local lane refusal; any other unclassified failure | exit 1, with a fixed compatibility diagnostic |
 | any other 4xx | exit 8 |
 | shutdown cancellation | end the process; do not enter recovery |
 
@@ -144,7 +144,10 @@ Classify by the HTTP status even when the wrapper reports a `BodyTooLargeError`,
 | unreadable 200 | keep serving |
 | redirect | exit 1 |
 | other 4xx | exit 8 |
-| shutdown cancellation with a received status | end the process | The wrapper's single transient connection retry may give `whoami` two attempts, and each goes through the lane.
+| unreadable 201 | exit 1 |
+| shutdown cancellation with a received status | end the process |
+
+The wrapper's single transient connection retry may give `whoami` two attempts, and each goes through the lane.
 
 B3. **Recovering an identity.** Use one long-lived `mcp.Server`, with receiving middleware installed before connecting.
 - Initialization, discovery and protocol housekeeping, `subscriptions/listen` included, proceed without identity and without the gate's deadline. `subscriptions/listen` parks until cancelled, so a timeout on it would break modern list-change subscriptions. Only `tools/list` and `tools/call` trigger a lookup.
@@ -222,10 +225,15 @@ B7. **Logging and stdout.**
   - The SDK ignores the returned byte count, so turn a short write with a nil error into `io.ErrShortWrite`.
   - Every failed write, the key detection included, returns a fixed non-EOF error: an underlying `io.EOF` too, which the SDK's `Wait` treats as normal termination.
   - The guarded writer records the first fatal output error itself and cancels the server lifetime, without closing the session synchronously. The SDK records a write failure only while the writing context is live and the error is not `ErrRejected`, so a failed notification write after its context ends would otherwise go unrecorded with stdin still open.
-  - The recorded output failure takes precedence over clean EOF and cancellation when the exit code is decided: exit 1, one fixed diagnostic.
+  - The recorded output failure takes precedence over clean EOF and cancellation when the exit code is decided: exit 1, one fixed diagnostic. The command's terminal error path owns that diagnostic (the writer only records), and the writer records the failure before signalling completion or cancellation, holding no lock across the SDK's shutdown.
   - Never emit a partly scrubbed frame, and never drop one silently.
   - Do not call `ServerSession.Close` synchronously from the writer, or from a handler the close would wait for.
-- **A blocked stdout.** A reader that stays connected but stops reading blocks the underlying `Write`; the SDK checks cancellation only before it, and closing the session waits for that write. Give output an interruptible path for shutdown (for example a writer goroutine fed through a channel, whose pending write is abandoned and whose stream is closed when the lifetime ends), with a defined lifetime and cleanup, so the process ends within a bound after cancellation even then.
+- **A blocked stdout.** A reader that stays connected but stops reading blocks the underlying `Write`; the SDK checks cancellation only before it, and closing the session waits for that write. Give output an interruptible path:
+  - **One output owner.** A single writer goroutine owns stdout. A guarded `Write` copies the frame bytes before handing them over (the `io.Writer` contract forbids keeping the caller's slice), and returns only when the owner acknowledges that the underlying write succeeded, or with the fixed error when it failed, shutdown began, or the output path already failed.
+  - Completion is delivered without blocking: the owner never blocks on an acknowledgement nobody is waiting for. After a failure or shutdown no further frame is accepted. Stream cleanup is idempotent.
+  - **An independent shutdown signal.** The output path stops on the server lifetime and also when input ends or fails, not only when `Server.Run` returns. With a response already blocked on stdout, EOF does not cancel it (the SDK removed it from its in-flight map before writing) and `Server.Run` waits for it, so an implementation that cancels only after `Run` returns would hang. On clean EOF with output completing normally, the exit stays 0; a response abandoned undelivered at shutdown makes the exit 1 with a fixed diagnostic.
+  - **The CLI path.** Once streaming begins, bypass `flush` entirely: it writes to stdout even with an empty buffer, which can meet a closed stream or wait behind the abandoned write.
+  - **Limits.** Closing an inherited blocking descriptor does not interrupt an outstanding write everywhere (Go's Unix poller does not wait on blocking descriptors). The guarantee is that `cvert mcp` decides and exits within a bound; an abandoned write may still complete if the reader resumes before the process ends. State both limits in the docs beside the SIGPIPE one.
 - **Panics:** recover panics in the receiving middleware's goroutine with fixed diagnostics, and without printing the value. Part A4 covers panics inside handlers.
 - **Exit and shutdown:**
   - A clean EOF exits 0. A transport failure returned to Go exits 1, with a fixed diagnostic.
@@ -273,7 +281,7 @@ B9. **Tests.** Write deterministic unit tests where the code lives. Drive the co
     - a queued cancellation with zero sends;
     - an in-flight cancellation;
     - process cancellation while a REST request is blocked and stdin is still open;
-    - an accepted `subscriptions/listen` delayed before its handler starts, the server lifetime cancelled, then the subscription released with stdin still open: the command terminates;
+    - the lifetime link of a subscription, tested directly on the middleware with a live incoming context independent of the server lifetime: an already-cancelled lifetime at entry, and cancellation after the wrapped subscription handler starts waiting. (Delaying a subscription inside middleware would not test the link: the SDK records the subscription's ID before running middleware, so its own close would cancel it.) Keep one end-to-end shutdown case with an open subscription as a separate integration check;
     - release during busy waits, and retries re-entering behind waiting work.
   - `TestMCPStdioFrames`:
     - two consecutive maximum-size objects;
@@ -288,7 +296,8 @@ B9. **Tests.** Write deterministic unit tests where the code lives. Drive the co
     - stdout holds only complete JSON-RPC frames, and stderr is free of the key;
     - distinct correlation IDs;
     - the outbound guard stops the stream, with stdin left open, for: a key in a frame, a writer returning `io.EOF`, a short writer, and a failed write whose context has ended; each gives termination, exit 1 and one fixed diagnostic;
-    - a stdout pipe whose reader stays open without draining: after process cancellation, the command ends within a bound.
+    - a stdout `io.Pipe` whose reader stays open without draining, with a signal that the underlying write has entered: after process cancellation, after stdin closes, and after a malformed next frame (the last two without external cancellation), the command ends within a bound, exit 1, and the writer goroutine is joined. Use a deadline only as the failure bound, never a timing sleep;
+    - the output owner's contract: copied bytes (the caller's slice reused after `Write` returns does not change what is written), no submission after failure, idempotent cleanup.
   - `TestMCPStdioWrites`:
     - a named member write;
     - an unoffered write refused, with no write request;

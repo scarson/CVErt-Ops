@@ -38,11 +38,11 @@ var exitCodes = []struct {
 	{exitNotFound, "not found: a single-resource lookup got 404"},
 	{exitAuthentication, "authentication failed (401): the key is unknown, revoked or expired, or its creator is disabled"},
 	{exitPermission, "permission denied (403), including a suspended organization"},
-	{exitRateLimited, "rate limited or check busy, and the client stopped retrying: --max-wait, the attempt count, or a rate limit with no usable Retry-After"},
+	{exitRateLimited, "rate limited, check busy or dry-run busy, and the client stopped retrying: --max-wait, the attempt count, or a rate limit with no usable Retry-After"},
 	{exitServerError, "server error (another 5xx)"},
 	{exitRejected, "request rejected (another 4xx)"},
 	{exitPartial, "check: some items were left unanswered; the merged output is printed"},
-	{exitRuleInvalid, "rule invalid (rules validate, not yet in this client)"},
+	{exitRuleInvalid, "rules validate: the rule is invalid; the validation listing its errors is printed"},
 	{exitPriorityTier, "check --fail-on: an answered item's priority is that tier or higher"},
 }
 
@@ -95,6 +95,9 @@ func problemExitCode(p *apiclient.Problem, lookup bool) int {
 		return exitRateLimited
 	case p.Status == http.StatusServiceUnavailable && p.Type == apiclient.ProblemTypeCheckBusy &&
 		p.Operation == apiclient.OpCheckComponents:
+		return exitRateLimited
+	case p.Status == http.StatusServiceUnavailable && p.Type == apiclient.ProblemTypeDryRunBusy &&
+		(p.Operation == apiclient.OpDryRunAlertRule || p.Operation == apiclient.OpDryRunUnsavedAlertRule):
 		return exitRateLimited
 	case p.Status >= 500 && p.Status <= 599:
 		return exitServerError

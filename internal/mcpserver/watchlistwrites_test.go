@@ -41,7 +41,7 @@ const (
 // dispatches is a transport that counts the requests handed to it, keeps each one's method,
 // path and body, and answers each with answer.
 type dispatches struct {
-	answer func(r *http.Request) (*http.Response, error)
+	answer http.RoundTripper
 
 	mu       sync.Mutex
 	requests []string
@@ -58,7 +58,7 @@ func (d *dispatches) RoundTrip(r *http.Request) (*http.Response, error) {
 	d.requests = append(d.requests, r.Method+" "+r.URL.Path)
 	d.bodies = append(d.bodies, string(body))
 	d.mu.Unlock()
-	return d.answer(r)
+	return d.answer.RoundTrip(r)
 }
 
 func (d *dispatches) count() int {
@@ -68,7 +68,7 @@ func (d *dispatches) count() int {
 }
 
 // answerWith answers every request with h's response, whatever the request's context says.
-func answerWith(h http.Handler) func(*http.Request) (*http.Response, error) {
+func answerWith(h http.Handler) roundTripFunc {
 	return func(r *http.Request) (*http.Response, error) {
 		rec := httptest.NewRecorder()
 		h.ServeHTTP(rec, r)
@@ -301,13 +301,13 @@ func TestWatchlistWriteTools(t *testing.T) {
 		for _, tc := range []struct {
 			name   string
 			tool   string
-			answer func(*http.Request) (*http.Response, error)
+			answer http.RoundTripper
 			kind   string
 			status float64
 		}{
 			{"a 500", ToolAddWatchlistItem, answerWith(jsonResponse(500, serverBody, "X-Request-Id", "req-inner")), kindProblem, 500},
 			{"a 502 on remove", ToolRemoveWatchlistItem, answerWith(jsonResponse(502, `{"status":502,"title":"Bad Gateway"}`, "X-Request-Id", "req-inner")), kindProblem, 502},
-			{"no answer", ToolAddWatchlistItem, func(*http.Request) (*http.Response, error) { return nil, errors.New("connection reset") }, kindTransport, 0},
+			{"no answer", ToolAddWatchlistItem, roundTripFunc(func(*http.Request) (*http.Response, error) { return nil, errors.New("connection reset") }), kindTransport, 0},
 			{"an added item that is not the one asked for", ToolAddWatchlistItem,
 				answerWith(jsonResponse(201, strings.Replace(addedCVEBody, "CVE-2024-3094", "CVE-2024-9999", 1), "X-Request-Id", "req-inner")), kindUndecodable, 201},
 			{"a remove answered 200", ToolRemoveWatchlistItem, answerWith(jsonResponse(200, "{}", "X-Request-Id", "req-inner")), kindUndecodable, 200},
@@ -413,10 +413,10 @@ func testWriteCallEnd(t *testing.T) {
 		t.Parallel()
 		c, logs := writeCatalog(t)
 		d := &dispatches{}
-		d.answer = func(r *http.Request) (*http.Response, error) {
+		d.answer = roundTripFunc(func(r *http.Request) (*http.Response, error) {
 			pastDeadline(c)
-			return answerWith(jsonResponse(201, addedCVEBody, "X-Request-Id", "req-late"))(r)
-		}
+			return answerWith(jsonResponse(201, addedCVEBody, "X-Request-Id", "req-late")).RoundTrip(r)
+		})
 		call := writeCall(t, d)
 		res := c.runWrite(context.Background(), ToolAddWatchlistItem, call, addBody(c, call))
 		got := decodeObject(t, resultText(t, res))
@@ -433,10 +433,10 @@ func testWriteCallEnd(t *testing.T) {
 		t.Parallel()
 		c, _ := writeCatalog(t)
 		d := &dispatches{}
-		d.answer = func(*http.Request) (*http.Response, error) {
+		d.answer = roundTripFunc(func(*http.Request) (*http.Response, error) {
 			pastDeadline(c)
 			return nil, context.DeadlineExceeded
-		}
+		})
 		call := writeCall(t, d)
 		res := c.runWrite(context.Background(), ToolAddWatchlistItem, call, addBody(c, call))
 		assertUnknownOutcome(t, "transport refusal at the deadline", res, decodeObject(t, resultText(t, res)), kindDeadlineExceeded, 0)
@@ -454,10 +454,10 @@ func testWriteCallEnd(t *testing.T) {
 		parent, cancel := context.WithCancel(context.Background())
 		t.Cleanup(cancel)
 		d := &dispatches{}
-		d.answer = func(r *http.Request) (*http.Response, error) {
+		d.answer = roundTripFunc(func(r *http.Request) (*http.Response, error) {
 			cancel()
-			return answerWith(h)(r)
-		}
+			return answerWith(h).RoundTrip(r)
+		})
 		return c, logs, writeCall(t, d), d, parent
 	}
 
@@ -495,10 +495,10 @@ func testWriteCallEnd(t *testing.T) {
 		// just before it: the status and problem are not known.
 		c, _ := writeCatalog(t)
 		gone := &errOnlyContext{Context: context.Background()}
-		d := &dispatches{answer: func(*http.Request) (*http.Response, error) {
+		d := &dispatches{answer: roundTripFunc(func(*http.Request) (*http.Response, error) {
 			gone.end(context.Canceled)
 			return nil, fmt.Errorf("the MCP request ended: %w", context.Canceled)
-		}}
+		})}
 		call := writeCall(t, d)
 		call.Disconnect = gone
 		res := c.runWrite(context.Background(), ToolAddWatchlistItem, call, addBody(c, call))
@@ -567,7 +567,7 @@ func testWriteCallEnd(t *testing.T) {
 }
 
 // never answers no request: a test that sends one fails.
-func never(t *testing.T) func(*http.Request) (*http.Response, error) {
+func never(t *testing.T) roundTripFunc {
 	return func(r *http.Request) (*http.Response, error) {
 		t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
 		return nil, errUnexpectedRequest

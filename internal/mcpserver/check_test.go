@@ -943,12 +943,13 @@ func testCheckTargets(t *testing.T) {
 
 	t.Run("a wrapper refusal beside a budget-withheld answer: two causes", func(t *testing.T) {
 		t.Parallel()
-		run, ids := targetRun(t, 400, 60_000, 400)
-		run.Results = slices.Delete(run.Results, 0, 1)
+		// Index 0 is the oversized target; index 1 is the result the wrapper refused.
+		run, ids := targetRun(t, 60_000, 400, 400)
+		run.Results = slices.Delete(run.Results, 1, 2)
 		// The wrapper records the refused result's own decode cause for its item, and stops the
 		// run with a second decode error that counts the refused results.
-		run.Unanswered = []apiclient.UnansweredItem{{Index: 0, ID: ids[0], Sent: true,
-			Cause: &apiclient.DecodeError{Operation: apiclient.OpCheckComponents, Status: 200, Err: errors.New("results[0]: target block refused")}}}
+		run.Unanswered = []apiclient.UnansweredItem{{Index: 1, ID: ids[1], Sent: true,
+			Cause: &apiclient.DecodeError{Operation: apiclient.OpCheckComponents, Status: 200, Err: errors.New("results[1]: target block refused")}}}
 		stop := &apiclient.DecodeError{Operation: apiclient.OpCheckComponents, Status: 200, Err: errors.New("1 of 3 results were refused")}
 		got, _, res := presentStopped(t, run, stop, ids)
 		if !res.IsError || got["kind"] != kindPartial || !slices.Equal(indexesOf(got["results"]), []int{2}) {
@@ -962,23 +963,32 @@ func testCheckTargets(t *testing.T) {
 		if first := causes[0].(map[string]any); first["kind"] != kindUndecodable {
 			t.Errorf("first cause %v, want the stopping decode error", first)
 		}
-		if cause := causeOf(t, got, unanswered[0]); cause["kind"] != kindUndecodable {
-			t.Errorf("item 0 cause %v, want undecodable", cause)
+		// The refused item's decode cause has the stop's kind and status, so it is the stop's
+		// entry; the withheld item points at the budget cause after it.
+		if cause := causeOf(t, got, unanswered[0]); cause["kind"] != kindResultTooLarge || cause["code"] != "target_budget_exceeded" {
+			t.Errorf("item 0 cause %v, want result_too_large with code target_budget_exceeded", cause)
 		}
-		if cause := causeOf(t, got, unanswered[1]); cause["kind"] != kindResultTooLarge || cause["code"] != "target_budget_exceeded" {
-			t.Errorf("item 1 cause %v, want result_too_large with code target_budget_exceeded", cause)
+		if cause := causeOf(t, got, unanswered[1]); cause["kind"] != kindUndecodable {
+			t.Errorf("item 1 cause %v, want undecodable", cause)
 		}
-		if at := unanswered[1].(map[string]any)["cause"]; at != float64(1) {
-			t.Errorf("item 1 points at cause %v, want 1, the budget cause after the stop", at)
+		for k, want := range []float64{1, 0} {
+			if at := unanswered[k].(map[string]any)["cause"]; at != want {
+				t.Errorf("item %d points at cause %v, want %v", k, at, want)
+			}
 		}
 	})
 
 	t.Run("an advisory cut from the listing keeps its target record whole", func(t *testing.T) {
 		t.Parallel()
-		// The server lists 100 advisories; the tool shows 20. The target names the 43rd.
+		// The server lists 100 advisories, CVE-2026-00000 to CVE-2026-00099, each stored under
+		// the CVE ID it names, so the evaluator's advisory_id order is the listing's order; the
+		// tool shows 20. The target is the 43rd.
 		const target = "CVE-2026-00042"
 		s := &checkServer{answer: func(id string) gen.CheckItemResult {
 			r := affectedItem(id, 100)
+			for k := range r.Advisories {
+				r.Advisories[k].AdvisoryId = fmt.Sprintf("CVE-2026-%05d", k)
+			}
 			r.Counts.Affected = 140
 			r.AdvisoriesTruncated = true
 			return r
@@ -993,11 +1003,11 @@ func testCheckTargets(t *testing.T) {
 			t.Errorf("listed %d, advisories_omitted %v; want %d and 80", len(listed), item["advisories_omitted"], checkMaxAdvisories)
 		}
 		for _, a := range listed {
-			if a.(map[string]any)["advisory_id"] == "GHSA-a-042" {
-				t.Error("GHSA-a-042 is among the advisories shown; the test needs it cut")
+			if a.(map[string]any)["advisory_id"] == target {
+				t.Error("the target's advisory is among those shown; the test needs it cut")
 			}
 		}
-		want := decodeObject(t, `{"id":"CVE-2026-00042","evaluated":true,"records":[{"advisory_id":"GHSA-a-042","cve_ids":["CVE-2026-00042"],`+
+		want := decodeObject(t, `{"id":"CVE-2026-00042","evaluated":true,"records":[{"advisory_id":"CVE-2026-00042","cve_ids":["CVE-2026-00042"],`+
 			`"disposition":"affected","reason":null,"fixed_version":"1.0.1","fix_major":"same","fix_ecosystem":null,"priority":"other"}]}`)
 		if !reflect.DeepEqual(item["target"], want) {
 			t.Errorf("target = %v, want the whole record of the cut advisory %v", item["target"], want)

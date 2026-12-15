@@ -301,7 +301,7 @@ Keep these members of a problem:
 - `detail`: a sentence for a person. Do not parse it.
 - `errors`: for a validation error, entries each with `location` (such as `body.items[3].cve_id` or `query.limit`) and `message`. It is optional. It can be absent: an unknown `ecosystem` on `GET /cves` is refused with 422 and no `errors`. It can name only the first defect: a whole-list replace stops at its first invalid item. Handle a problem with no `errors`, and expect a corrected request to be refused for another defect.
 - The `Retry-After` response header, when present: whole seconds to wait.
-- The `X-Request-Id` response header: quote it when you report a problem to the operator.
+- The `X-Request-Id` response header: quote it when you report a problem to the operator. Quote the ID the response returns, not one you sent: the server replaces a sent ID that holds a credential. The server can also replace an ordinary ID when more than 16 distinct credential values are presented, or when Cookie headers name an authentication cookie but Go parses no cookies.
 
 Recover by the problem `type`, never by the text of `detail` or `message`.
 

@@ -94,14 +94,21 @@ Each row is a delivery slice, built by one or more pull requests into `dev`, eac
 | CLI foundation | `cmd/cvert`: configuration, exit codes, `whoami`, `cves`, `check` with purl and JSON input; the image and CI build | Client wrapper |
 | CLI pacing | The pacer of the design's section 5.5 for long org-scoped runs, and the wrapper change it needs: a cancellable wait under the execution's context before the 60-second request timeout starts. The wrapper's attempt hook runs inside that timeout, so the pacer is a separate policy member consulted before it. Landed in pull request 496 (`00a8f4c0`) | CLI foundation |
 | CLI events and watchlists | `events list`, `watchlists` commands including `--cves` replace through the CVE-only operation; Trivy input | CLI foundation; watchlist items slice |
-| Rule tools and commands | The DSL catalog decision; `list_rules`, `validate_rule`, `dry_run_rule` with look-back and unsaved rules | MCP over HTTP; CLI foundation |
-| MCP write tools | `add_watchlist_item`, `remove_watchlist_item`, named per deployment | MCP events and watchlist reads |
+| Rule tools and commands | The DSL catalog decision; `list_rules`, `validate_rule`, `dry_run_rule` with look-back and unsaved rules. Landed as two pull requests: the MCP rule tools with the generated rule-language reference and the wrapper's rule checks (512, `44bfaa64`), then the `cvert rules` commands (516, `fa7682cd`) | MCP over HTTP; CLI foundation |
+| MCP write tools | `add_watchlist_item`, `remove_watchlist_item`, named per deployment. Landed in pull request 509 (`c8c8b6d0`) | MCP events and watchlist reads |
 | Real-host checks and default on | Claude Code and Codex against a running server; `MCP_ENABLED` default becomes true | MCP over HTTP |
 | stdio | `cvert mcp` | CLI foundation; MCP over HTTP |
 
 Slices with no dependency between them are built in parallel in separate worktrees. `openapi.json` and `web/src/lib/api/schema.d.ts` are generated, so the second of two spec-changing pull requests to land merges `dev` and regenerates them.
 
-**Status, as observed 2026-12-15T00:16Z with `origin/dev` at `c433cc2e`.** Landed since the paragraph below:
+**Status, as observed 2026-12-15T02:39Z with `origin/dev` at `161aa8de`.** Landed since the paragraph below:
+- the plan status (508, `cec80443`);
+- the MCP write tools (509, `c8c8b6d0`);
+- Rule tools and commands, complete: the MCP rule tools, as brief (510, `0138c4c9`) and slice (512, `44bfaa64`), and the CLI rules commands, as brief (511, `ac5b9ff5`) and slice (516, `fa7682cd`);
+- the request-ID logging fix of section 9, as brief (513, `f37acb2a`) and fix (514, `161aa8de`).
+Each was reviewed in up to three Codex rounds; their closing comments list the rounds and findings. Next: the stdio slice (`cvert mcp`), being designed by the collaborator session. Waiting on Sam: Trivy input (it needs downloading and running Trivy), the decision on the client wrapper's evaluator-mirroring rules (section 9), and the real-host checks and `MCP_ENABLED` default (they need Claude Code and Codex run as MCP clients against a local server). Recorded follow-up: the server's look-back exponent parsing in `internal/api/alert_rules.go` passes a 2^40 constant to `strconv.Itoa`, which does not compile on 32-bit targets (the client's copy was fixed in 512).
+
+**Status as it was at 2026-12-15T00:16Z with `origin/dev` at `c433cc2e`.** Landed since the paragraph below:
 - the plan status (491, `8fdf7d0c`);
 - the check time-limit text and `ChannelEntry` formats (492, `d9fdd066`);
 - CLI pacing, as its brief (493, `d3c9f2e5`) and the slice (496, `00a8f4c0`);

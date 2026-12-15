@@ -18,7 +18,7 @@ import (
 // outcome the tool cannot confirm: the caller lists the items before writing again.
 const codeWriteOutcomeUnknown = "write_outcome_unknown"
 
-// Fixed messages of a tool call whose handler panicked. Nothing of the panic is shown or logged.
+// Fixed messages of a tool call whose handler panicked. They never repeat the panic's value.
 const (
 	toolPanicMessage            = "The tool failed with an unexpected internal error."
 	writePanicBeforeSendMessage = "The tool failed with an unexpected internal error before sending any request. Nothing was changed."
@@ -67,8 +67,8 @@ func (d *dispatchRecorder) Sent(time.Time) { d.sends.Add(1) }
 // not a dispatch, which only the recorder counts. A panic in the call is recovered here, where
 // the recorder is seen: once a request was handed to the transport the result is
 // write_outcome_unknown, and before that a fixed internal error that says nothing was sent.
-// Nothing of the panic is shown or logged, and the call's context and every attempt's
-// resources are released as the panic unwinds.
+// logPanic writes one ERROR record with the panic's type and stack, never its value, and the
+// call's context and every attempt's resources are released as the panic unwinds.
 func (c *Catalog) runWrite(ctx context.Context, name string, call Call, body func(exec *apiclient.Execution) writeOutcome) (res *mcp.CallToolResult) {
 	start := time.Now()
 	ctx, done := c.callContext(ctx, call)
@@ -76,7 +76,8 @@ func (c *Catalog) runWrite(ctx context.Context, name string, call Call, body fun
 	dispatch := &dispatchRecorder{}
 	var out outcome
 	defer func() {
-		if recover() != nil {
+		if v := recover(); v != nil {
+			c.logPanic(ctx, name, call, v)
 			res, out = c.writePanicResult(name, dispatch.sends.Load() > 0)
 			c.logCall(ctx, name, call, out, start)
 		}

@@ -462,6 +462,31 @@ func TestToolPanics(t *testing.T) {
 			t.Error("the panic escaped the tool's runner")
 		}
 	}
+	// assertPanicRecord checks the one ERROR record of a recovered panic: the tool, the request
+	// ID, the correlation ID (absent when correlationID is empty), the panic's type, and a stack
+	// that names panicked, the function that panicked. The panic values hold the key, and the
+	// callers' assertNoKey checks the whole log for it.
+	assertPanicRecord := func(t *testing.T, logs *logBuffer, tool, requestID, correlationID, panicked string) {
+		t.Helper()
+		var records []map[string]any
+		for _, line := range logLines(t, logs) {
+			if line["level"] == "ERROR" {
+				records = append(records, line)
+			}
+		}
+		if len(records) != 1 {
+			t.Fatalf("%s: %d ERROR records, want 1:\n%s", tool, len(records), logs.String())
+		}
+		rec := records[0]
+		stack, _ := rec["stack"].(string)
+		if rec["msg"] != "mcp tool call panicked" || rec["tool"] != tool || rec["request_id"] != requestID ||
+			rec["panic_type"] != "string" || !strings.Contains(stack, panicked) {
+			t.Errorf("%s: ERROR record %v, want the tool, the request ID, panic_type string and a stack naming %s", tool, rec, panicked)
+		}
+		if got, has := rec["correlation_id"]; correlationID == "" && has || correlationID != "" && got != correlationID {
+			t.Errorf("%s: ERROR record's correlation_id %v, want %q", tool, got, correlationID)
+		}
+	}
 
 	t.Run("a read tool's panic is a fixed internal error and releases the attempt", func(t *testing.T) {
 		t.Parallel()
@@ -472,7 +497,7 @@ func TestToolPanics(t *testing.T) {
 		call.BeforeAttempt = h.hook
 		res := func() *mcp.CallToolResult {
 			defer escaped(t)
-			return c.run(t.Context(), ToolWhoami, call, func(_ context.Context, exec *apiclient.Execution) (*mcp.CallToolResult, outcome) {
+			return c.run(withCorrelationID(t.Context(), "corr-panic"), ToolWhoami, call, func(_ context.Context, exec *apiclient.Execution) (*mcp.CallToolResult, outcome) {
 				return c.whoami(exec, call)
 			})
 		}()
@@ -487,6 +512,7 @@ func TestToolPanics(t *testing.T) {
 		if out := lastLogOutcome(t, logs); out != kindInternal {
 			t.Errorf("log outcome %q, want internal", out)
 		}
+		assertPanicRecord(t, logs, ToolWhoami, call.RequestID, "corr-panic", "mcpserver.panicking.")
 		if _, finished := h.state(); finished != 1 || !h.allEnded() {
 			t.Errorf("%d attempt ends, attempt contexts ended %v; want the attempt released", finished, h.allEnded())
 		}
@@ -514,6 +540,7 @@ func TestToolPanics(t *testing.T) {
 			if n := d.count(); n != 0 {
 				t.Errorf("%s: %d requests sent, want none", name, n)
 			}
+			assertPanicRecord(t, logs, name, call.RequestID, "", "(*hookRecorder).hook")
 		}
 	})
 
@@ -549,6 +576,7 @@ func TestToolPanics(t *testing.T) {
 			if _, finished := h.state(); finished != 1 || !h.allEnded() {
 				t.Errorf("%s: %d attempt ends, attempt contexts ended %v; want the attempt released", name, finished, h.allEnded())
 			}
+			assertPanicRecord(t, logs, name, call.RequestID, "", "mcpserver.panicking.")
 		}
 	})
 
@@ -578,5 +606,6 @@ func TestToolPanics(t *testing.T) {
 		if !h.allEnded() {
 			t.Error("the attempt context has not ended")
 		}
+		assertPanicRecord(t, logs, ToolAddWatchlistItem, call.RequestID, "", "mcpserver.panickingBody.Read")
 	})
 }

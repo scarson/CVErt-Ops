@@ -6,6 +6,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"runtime/debug"
 	"slices"
 	"time"
 
@@ -329,15 +330,16 @@ func (c *Catalog) refuseKeyInArguments(ctx context.Context, call Call, req mcp.R
 //
 // The execution's policy runs call.BeforeAttempt before every attempt. A panic in the call is
 // recovered here: the result is a fixed internal error, the log line names that outcome, and
-// nothing of the panic is shown or logged. The call's context and every attempt's resources are
-// released as the panic unwinds.
+// logPanic writes one ERROR record with the panic's type and stack, never its value. The call's
+// context and every attempt's resources are released as the panic unwinds.
 func (c *Catalog) run(ctx context.Context, name string, call Call, body func(ctx context.Context, exec *apiclient.Execution) (*mcp.CallToolResult, outcome)) (res *mcp.CallToolResult) {
 	start := time.Now()
 	ctx, done := c.callContext(ctx, call)
 	defer done()
 	var out outcome
 	defer func() {
-		if recover() != nil {
+		if v := recover(); v != nil {
+			c.logPanic(ctx, name, call, v)
 			res, out = errorOutcome(errorBody{Kind: kindInternal, Message: toolPanicMessage})
 			c.logCall(ctx, name, call, out, start)
 		}
@@ -405,6 +407,27 @@ func (c *Catalog) logCall(ctx context.Context, name string, call Call, out outco
 		attrs = append(attrs, slog.String("problem_type", out.problemType))
 	}
 	c.logger.LogAttrs(context.WithoutCancel(ctx), slog.LevelInfo, "mcp tool call", attrs...)
+}
+
+// logPanic writes the one ERROR record of the panic v, recovered in a call of the tool name: the
+// tool, the request ID, the correlation ID when ctx carries one, the panic's type and the stack,
+// so that the defect behind an internal outcome can be found. It never writes v itself, which
+// can hold text from the call's arguments, such as a key pasted by mistake. The stack is the
+// runtime's traceback, which prints each frame's arguments as hexadecimal words of their
+// in-memory value, at most a few per frame (runtime.printArgs): a string or a slice appears as
+// its pointer and length, never as its contents, and only a fixed-size array passed by value
+// shows its leading elements. The key is only ever held in strings.
+func (c *Catalog) logPanic(ctx context.Context, name string, call Call, v any) {
+	attrs := []slog.Attr{
+		slog.String("tool", name),
+		slog.String("request_id", call.RequestID),
+		slog.String("panic_type", fmt.Sprintf("%T", v)),
+		slog.String("stack", string(debug.Stack())),
+	}
+	if id, ok := ctx.Value(correlationKey{}).(string); ok {
+		attrs = append(attrs, slog.String("correlation_id", id))
+	}
+	c.logger.LogAttrs(context.WithoutCancel(ctx), slog.LevelError, "mcp tool call panicked", attrs...)
 }
 
 // ended returns why ctx has ended: its error, or context.DeadlineExceeded once the clock has

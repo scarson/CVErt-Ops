@@ -152,16 +152,6 @@ func TestRequestIDCredentialDetection(t *testing.T) {
 		{name: "unparseable cookies naming an authentication cookie only in values",
 			header: ridHeader("Cookie", `pad=access_token\x; theme=refresh_token\y`), id: "req-ordinary-1", want: false, unparsed: true},
 
-		// The bound on presented values.
-		{name: "17 distinct presented values", header: ridHeader("Cookie", ridCookieLine("access_token", ridDistinctValues(17)...)), id: "req-ordinary-2", want: true},
-		{name: "exactly 16 distinct presented values", header: ridHeader("Cookie", ridCookieLine("access_token", ridDistinctValues(16)...)), id: "req-ordinary-2", want: false},
-		{name: "the 16th of 16 distinct presented values in the ID",
-			header: ridHeader("Cookie", ridCookieLine("access_token", ridDistinctValues(16)...)), id: "req-" + ridDistinctValues(16)[15], want: true},
-		{name: "20 occurrences of 3 distinct presented values",
-			header: ridHeader("Cookie", ridCookieLine("access_token", slices.Repeat(ridDistinctValues(3), 7)[:20]...)), id: "req-ordinary-2", want: false},
-		{name: "16 distinct cookie values and a distinct bearer",
-			header: ridHeader("Authorization", "Bearer bearer-value-17", "Cookie", ridCookieLine("access_token", ridDistinctValues(16)...)), id: "req-ordinary-2", want: true},
-
 		// Ordinary IDs with no credential presented.
 		{name: "no credentials", id: "req-1", want: false},
 		{name: "a UUID", id: "3f1c2a8e-5b7d-4e9a-8c6f-1d2e3f4a5b6c", want: false},
@@ -241,10 +231,11 @@ func ridRequest(t *testing.T, method, target string, header http.Header) *http.R
 	return r
 }
 
-// TestRequestIDCookieLimit checks the unparseable-cookie rule at Go's cookie-count limit, which
-// the test sets to its default of 3,000 so that a GODEBUG of the process cannot move it: net/http
-// reads httpcookiemaxnum on each call, and the runtime applies a GODEBUG set with os.Setenv at
-// once. It changes the environment, so it does not run in parallel.
+// TestRequestIDCookieLimit checks the cases that depend on how many cookies Go parses: the
+// unparseable-cookie rule at Go's cookie-count limit, and the bound on distinct presented values.
+// It sets the limit to its default of 3,000 so that a GODEBUG of the process cannot move it:
+// net/http reads httpcookiemaxnum on each call, and the runtime applies a GODEBUG set with
+// os.Setenv at once. It changes the environment, so it does not run in parallel.
 func TestRequestIDCookieLimit(t *testing.T) {
 	godebug := "httpcookiemaxnum=3000"
 	if prior := os.Getenv("GODEBUG"); prior != "" {
@@ -253,28 +244,42 @@ func TestRequestIDCookieLimit(t *testing.T) {
 	}
 	t.Setenv("GODEBUG", godebug)
 
+	const ordinaryID = "req-ordinary-1"
 	for _, tc := range []struct {
 		name    string
 		header  http.Header
+		id      string
 		want    bool
 		cookies int // how many cookies Go must parse
 	}{
 		{"3,000 cookies, parsed, the authentication cookie's value not in the ID",
-			ridHeader("Cookie", strings.Repeat("pad=1; ", 2999)+"access_token=session-value"), false, 3000},
+			ridHeader("Cookie", strings.Repeat("pad=1; ", 2999)+"access_token=session-value"), ordinaryID, false, 3000},
 		{"over the limit, holding an authentication cookie name",
-			ridHeader("Cookie", strings.Repeat("pad=1; ", 3000)+"access_token=session-value"), true, 0},
+			ridHeader("Cookie", strings.Repeat("pad=1; ", 3000)+"access_token=session-value"), ordinaryID, true, 0},
 		{"over the limit, the authentication cookie in a second line",
-			ridHeader("Cookie", strings.Repeat("pad=1; ", 3000)+"pad=1", "Cookie", " refresh_token =session-value"), true, 0},
+			ridHeader("Cookie", strings.Repeat("pad=1; ", 3000)+"pad=1", "Cookie", " refresh_token =session-value"), ordinaryID, true, 0},
 		{"over the limit, only unrelated cookies",
-			ridHeader("Cookie", strings.Repeat("pad=1; ", 3001)), false, 0},
+			ridHeader("Cookie", strings.Repeat("pad=1; ", 3001)), ordinaryID, false, 0},
 		{"over the limit, an authentication cookie name only in values",
-			ridHeader("Cookie", strings.Repeat("pad=access_token; ", 3001)), false, 0},
+			ridHeader("Cookie", strings.Repeat("pad=access_token; ", 3001)), ordinaryID, false, 0},
+
+		// The bound on distinct presented values.
+		{"17 distinct presented values",
+			ridHeader("Cookie", ridCookieLine("access_token", ridDistinctValues(17)...)), ordinaryID, true, 17},
+		{"exactly 16 distinct presented values",
+			ridHeader("Cookie", ridCookieLine("access_token", ridDistinctValues(16)...)), ordinaryID, false, 16},
+		{"the 16th of 16 distinct presented values in the ID",
+			ridHeader("Cookie", ridCookieLine("access_token", ridDistinctValues(16)...)), "req-" + ridDistinctValues(16)[15], true, 16},
+		{"20 occurrences of 3 distinct presented values",
+			ridHeader("Cookie", ridCookieLine("access_token", slices.Repeat(ridDistinctValues(3), 7)[:20]...)), ordinaryID, false, 20},
+		{"16 distinct cookie values and a distinct bearer",
+			ridHeader("Authorization", "Bearer bearer-value-17", "Cookie", ridCookieLine("access_token", ridDistinctValues(16)...)), ordinaryID, true, 16},
 	} {
 		r := ridRequest(t, "", "", tc.header)
 		if n := len(r.Cookies()); n != tc.cookies {
 			t.Fatalf("%s: Go parsed %d cookies, want %d", tc.name, n, tc.cookies)
 		}
-		if got := requestIDHoldsCredential(r, "req-ordinary-1"); got != tc.want {
+		if got := requestIDHoldsCredential(r, tc.id); got != tc.want {
 			t.Errorf("%s: requestIDHoldsCredential = %v, want %v", tc.name, got, tc.want)
 		}
 	}

@@ -16,7 +16,7 @@
 
 - **One guard instead of two modes** — the HTTP endpoint needed the pre-schema key check as much as stdio, so the mode parameter was removed rather than kept with one caller.
 - **The write tools' field-level key checks stay** — they are now reached only by direct calls, and are tested that way (`addRequest`).
-- **The stack is safe to log** — the runtime prints frame arguments as hexadecimal words (`runtime.printArgs`): a string shows as pointer and length. Only a fixed-size array passed by value shows leading elements; the key is only held in strings.
+- **The stack holds no argument values** — it is built from `runtime.Callers` and `runtime.CallersFrames`: function, file and line per frame. `debug.Stack()` is not safe here: the runtime traceback prints each frame's argument words (`runtime.printArgs`), aggregate elements and possibly dead slots included, so a fixed-size array passed by value, such as a SHA-256 digest of the key (`internal/auth/apikey.go`), would show its bytes. A test's stack showed leading bytes of an org UUID that way.
 
 ## Gotchas discovered
 

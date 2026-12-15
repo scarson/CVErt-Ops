@@ -6,8 +6,9 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
-	"runtime/debug"
+	"runtime"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -412,22 +413,41 @@ func (c *Catalog) logCall(ctx context.Context, name string, call Call, out outco
 // logPanic writes the one ERROR record of the panic v, recovered in a call of the tool name: the
 // tool, the request ID, the correlation ID when ctx carries one, the panic's type and the stack,
 // so that the defect behind an internal outcome can be found. It never writes v itself, which
-// can hold text from the call's arguments, such as a key pasted by mistake. The stack is the
-// runtime's traceback, which prints each frame's arguments as hexadecimal words of their
-// in-memory value, at most a few per frame (runtime.printArgs): a string or a slice appears as
-// its pointer and length, never as its contents, and only a fixed-size array passed by value
-// shows its leading elements. The key is only ever held in strings.
+// can hold text from the call's arguments, such as a key pasted by mistake. The stack is
+// callStack's, which holds no argument values.
 func (c *Catalog) logPanic(ctx context.Context, name string, call Call, v any) {
 	attrs := []slog.Attr{
 		slog.String("tool", name),
 		slog.String("request_id", call.RequestID),
 		slog.String("panic_type", fmt.Sprintf("%T", v)),
-		slog.String("stack", string(debug.Stack())),
+		slog.String("stack", callStack()),
 	}
 	if id, ok := ctx.Value(correlationKey{}).(string); ok {
 		attrs = append(attrs, slog.String("correlation_id", id))
 	}
 	c.logger.LogAttrs(context.WithoutCancel(ctx), slog.LevelError, "mcp tool call panicked", attrs...)
+}
+
+// maxStackFrames bounds the frames callStack writes.
+const maxStackFrames = 64
+
+// callStack returns its caller's goroutine stack, innermost frame first, as one function name
+// and one file:line per frame, at most maxStackFrames frames. It is built from runtime.Callers,
+// so it holds program counters' symbols only: never an argument's value. The runtime's own
+// traceback (debug.Stack) is not used because it prints each frame's argument words, which can
+// hold the bytes of a fixed-size array such as a digest of the key.
+func callStack() string {
+	pcs := make([]uintptr, maxStackFrames)
+	// Skip runtime.Callers and callStack.
+	frames := runtime.CallersFrames(pcs[:runtime.Callers(2, pcs)])
+	var b strings.Builder
+	for {
+		f, more := frames.Next()
+		fmt.Fprintf(&b, "%s\n\t%s:%d\n", f.Function, f.File, f.Line)
+		if !more {
+			return b.String()
+		}
+	}
 }
 
 // ended returns why ctx has ended: its error, or context.DeadlineExceeded once the clock has

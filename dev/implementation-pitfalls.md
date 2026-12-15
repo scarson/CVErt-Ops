@@ -26,7 +26,7 @@ This document serves three audiences. Start here, then go directly to the sectio
 |---|---------|---------------------|---------|-----------|
 | 1 | [Feed Adapters & Data Ingestion](#1-feed-adapters--data-ingestion) | Feed adapters, streaming, ZIP, cursors, aliases | FEED-1 – FEED-27 | §1.C |
 | 2 | [Database & Query Patterns](#2-database--query-patterns) | Store methods, migrations, SQL, RLS, transaction helpers | DB-1 – DB-28 | §2.C |
-| 3 | [Authentication & Security](#3-authentication--security) | Auth, OAuth, JWT, API keys, MFA, lockout, secrets, DBSC | AUTH-1 – AUTH-37 | §3.C |
+| 3 | [Authentication & Security](#3-authentication--security) | Auth, OAuth, JWT, API keys, MFA, lockout, secrets, DBSC | AUTH-1 – AUTH-38 | §3.C |
 | 4 | [API Design & HTTP](#4-api-design--http) | HTTP handlers, middleware, pagination, validation | API-1 – API-17 | §4.C |
 | 5 | [Notification & Alert Evaluation](#5-notification--alert-evaluation) | Alerts, delivery, webhooks, fan-out, debounce | NOTIFY-1 – NOTIFY-26 | §5.C |
 | 6 | [Architecture & Operations](#6-architecture--operations) | Startup, config, deployment, scheduling, cross-cutting | ARCH-1 – ARCH-48 | §6.C |
@@ -1626,6 +1626,18 @@ The entries AUTH-27 to AUTH-36 come from DBSC (Device Bound Session Credentials,
 
 ---
 
+### AUTH-38: Caller-Supplied Correlation IDs Can Contain Credentials
+
+**The Flaw:** chi's `middleware.RequestID` adopts the caller's first `X-Request-Id` value as given. From there the value reaches the `X-Request-Id` response header, the `request_id` attribute of every contextual log record (`internal/api/log_middleware.go`), the MCP tool access log (`internal/mcpserver/catalog.go`), and the header of each MCP inner request (`internal/api/mcp_transport.go`), which passes through the same middleware again. A caller that pasted its API key, a session token or a sign-in code into that header by mistake has it written to the logs.
+
+**Why It Matters:** Each consumer copies the ID on its own, so redacting one of them leaves the others. AUTH-20 (API keys only in the `Authorization` header) keeps keys out of query strings because those are logged; a correlation header is logged just as surely.
+
+**The Fix:** Filter the supplied value before the correlation context is created, so every consumer gets the same safe value. `discardCredentialRequestID` (`internal/api/request_id.go`), registered immediately before `middleware.RequestID`, deletes the header when its first value holds an issued credential shape (API key, SCIM token, a JWT with the server's encoded header) or any non-empty credential the request presents (its bearer, credential cookies, DBSC proof, sign-in callback `code` and `state`, invitation path token), and chi then generates an ID. It also deletes every later `X-Request-Id` value. It never refuses the request and never logs the value. Matching is linear: at most 16 distinct presented values are compared, and a request presenting more, or whose Cookie headers name a credential cookie that Go's parser refused, gets a generated ID. On MCP inner requests the filter runs again with the same bearer, so an ID accepted outside is accepted inside, and the outer and inner records carry one ID (API-13: the inner request's context starts empty and the ID is passed as a header).
+
+**The Lesson:** Treat every caller-controlled field that the server copies into logs, response headers or downstream requests as possibly holding a credential. Filter it once, at the point where the correlation value is created, and check that every consumer receives that one value rather than its own copy of the raw input.
+
+---
+
 ### Review Checklist
 
 Use this checklist when implementing or reviewing authentication and security code:
@@ -1642,6 +1654,7 @@ Use this checklist when implementing or reviewing authentication and security co
 - [ ] **Webhook signatures:** HMAC includes timestamp; consumer rejects `abs(now - timestamp) > 300s`
 - [ ] **Webhook client:** Redirect following disabled (`CheckRedirect` returns `http.ErrUseLastResponse`)
 - [ ] **Tenant-configured URLs the server fetches (SSO issuer and the like):** validated on create and update; every request they lead to, including URLs a fetched document names, carries the SSRF-safe client (`srv.ssoContext` for SSO), never `http.DefaultClient` (AUTH-37)
+- [ ] **Caller-supplied correlation IDs:** filtered for credentials once, before the correlation context is created (`discardCredentialRequestID` before chi's `RequestID`), and every consumer (response header, contextual logs, MCP access log, inner requests) reads that one value (AUTH-38)
 - [ ] **OAuth redirect URIs:** Built from `EXTERNAL_URL` env var, never from `r.Host` or request headers
 - [ ] **Identity matching:** Uses provider's immutable ID (`sub`, numeric `id`), never email
 - [ ] **Transaction helpers:** `bypassTx` / `workerTx` never called from HTTP handler call stacks
@@ -3210,6 +3223,7 @@ These findings were predictive. Many proved accurate when implementation began; 
 | 2026-12-14 | DBSC browser verification run (Task 14 of `dev/plans/2026-12-13-dbsc-implementation-plan.md`), `dev/deferred-features.md` §17 | Auth (AUTH-37) | Empirical — the run's local identity provider at `http://127.0.0.1` was accepted as an SSO issuer with no setting; discovery, key fetch and code exchange all used `http.DefaultClient` |
 | 2026-12-14 | Atomic alert event recording (`dev/plans/2026-12-14-atomic-alert-event-recording.md`) | Database (DB-28), Notification (NOTIFY-14, NOTIFY-20 updated) | Empirical — retention could delete a just-reopened alert event, and a match recorded as an insert then a reopen lost the fire to a delete between them; both reproduced with forced lock interleavings |
 | 2026-12-14 | Suspension decided at the event write (`dev/plans/2026-12-14-suspension-decided-at-event-write.md`) | Notification (NOTIFY-26) | Empirical — a suspend or unsuspend committed during a batch or EPSS run left fires and resolutions decided by the suspension read at rule load; a new event's `now()` fire time could precede an earlier write's after lock waits (reproduced on PostgreSQL 18 in review) |
+| 2026-12-14 | Last review round of pull request 507 (the MCP write tools brief); fixed under `docs/handoffs/2026-12-14-agent-access/request-id-credential-brief.md` | Auth (AUTH-38) | Empirical — chi adopted a caller's `X-Request-Id` as given, so a credential pasted there reached the response header, the contextual logs, the MCP access log and the MCP inner requests |
 
 ## A.3 Meta-Observations on the Review Process
 
@@ -3251,12 +3265,12 @@ All pitfalls by domain, with entry count and key themes. For detailed status per
 |---------|---------|------------|
 | §1 Feed Adapters | FEED-1 – FEED-27 | Streaming JSON (Token/More), ZIP temp-file bridging, timestamp parsing, null bytes, alias PK resolution, NVD rate limits/cursors, one-page-per-Fetch, response body drain, range dedupe and withdrawal semantics, upstream JSON kept on v1 `encoding/json`, non-finite scores dropped, one source ID per CVE, CSAF note `category` |
 | §2 Database & Query | DB-1 – DB-28 | EPSS two-statement pattern + advisory locks, FTS isolation, RLS dual-layer (org_id + SET LOCAL), transaction helper selection, IS DISTINCT FROM guards, CREATE INDEX CONCURRENTLY, soft-delete partial indexes, ANY() arrays, nullable zero-value, bounded btree keys over feed text, cleanup deletes and upserts safe against a concurrent writer |
-| §3 Auth & Security | AUTH-1 – AUTH-37 | JWT WithValidMethods, argon2 semaphore (non-blocking), refresh JTI + theft detection, OAuth state/nonce, API keys (opaque + sha256), webhook HMAC + redirect SSRF, identity by provider_user_id, atomic token consumption, security code dedup, enumeration-safe error paths, in-memory state eviction/normalization, DBSC status codes and single-use challenges, registration bound by challenge and refresh cookie, no session end from unauthenticated refusals, 503 for server faults, earlier session ended on hand-over to another identity, org-configured identity provider URLs fetched only through the SSRF-safe client |
+| §3 Auth & Security | AUTH-1 – AUTH-38 | JWT WithValidMethods, argon2 semaphore (non-blocking), refresh JTI + theft detection, OAuth state/nonce, API keys (opaque + sha256), webhook HMAC + redirect SSRF, identity by provider_user_id, atomic token consumption, security code dedup, enumeration-safe error paths, in-memory state eviction/normalization, DBSC status codes and single-use challenges, registration bound by challenge and refresh cookie, no session end from unauthenticated refusals, 503 for server faults, earlier session ended on hand-over to another identity, org-configured identity provider URLs fetched only through the SSRF-safe client, credential-bearing request IDs replaced before adoption |
 | §4 API & HTTP | API-1 – API-17 | WithoutCancel for background goroutines, PATCH pointer types, RequestSize + Slowloris timeouts, keyset pagination composite cursor, pgx SimpleProtocol, unique constraint → 409, PATCH/POST validation parity, API contract consistency, admin dynamic resource discovery, commit-order polling cursor, fresh context for in-process dispatch, one decoder for a value validated and used in different places, validator and decoder agreeing on member names (security: API-15), `UnmarshalJSONFrom` for v2 strictness, `omitzero` + `nullable:"false"` |
 | §5 Notification & Alert | NOTIFY-1 – NOTIFY-26 | Activation scan (silent + async + paginated + zombie sweep), EPSS separate evaluator, dry-run isolation, rejected CVE filter, webhook delivery (3-phase + timeout + MaxConnsPerHost + body drain), fan-out (WaitGroup + per-channel continue), debounce, soft-delete channels, retry jitter, evaluator cursor re-scan window, digest re-scan window with sent-version list, digest total count beyond the row limit, digest claim held for the whole run, alert debounce index over open batches only, per-event state read in the writing transaction |
 | §6 Architecture & Ops | ARCH-1 – ARCH-48 | RLS deployment config, timezone/automemlimit/SimpleProtocol imports, migration locks, DST-safe scheduling, connection pool sizing, statement timeout, rate limiter eviction, feature flag enforcement points, infrastructure-consumer connection, silent error suppression, config constant invariants, goroutine lifecycle (WithoutCancel + join + semaphore + timeout), stable bytes for hash inputs (v1 marshal, RFC 8785, v2 map order) |
 
-**Total: 183 pitfall IDs across 6 domains (FEED 27, DB 28, AUTH 37, API 17, NOTIFY 26, ARCH 48); DB-23 and ARCH-27 point to other entries.**
+**Total: 184 pitfall IDs across 6 domains (FEED 27, DB 28, AUTH 38, API 17, NOTIFY 26, ARCH 48); DB-23 and ARCH-27 point to other entries.**
 
 ---
 

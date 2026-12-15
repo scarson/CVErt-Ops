@@ -204,6 +204,15 @@ func TestRuleResponseShapes(t *testing.T) {
 		{"a look-back the null body did not ask for", rawDryRun(ruleBody + `,"lookback_days":null}`), dryRun(2, 10, false, 2, completeLookback(30, 2, 5)), false},
 		{"a look-back the body did not ask for", rawDryRun(ruleBody + `}`), dryRun(2, 10, false, 2, completeLookback(30, 2, 5)), false},
 		{"a look-back of other days than the body's", rawDryRun(ruleBody + `,"lookback_days":3e1}`), dryRun(2, 10, false, 2, completeLookback(31, 2, 5)), false},
+		// A lookback_days the server refuses is sent anyway; a success answer to it is a contradiction.
+		{"a fractional look-back answered", rawDryRun(ruleBody + `,"lookback_days":30.000000000000000000001}`), dryRun(2, 10, false, 2, ""), false},
+		{"a huge look-back answered", rawDryRun(ruleBody + `,"lookback_days":1e400}`), dryRun(2, 10, false, 2, ""), false},
+		{"a zero look-back answered", rawDryRun(ruleBody + `,"lookback_days":0}`), dryRun(2, 10, false, 2, ""), false},
+		{"a 366-day look-back answered", rawDryRun(ruleBody + `,"lookback_days":366}`), dryRun(2, 10, false, 2, completeLookback(366, 2, 5)), false},
+		{"a string look-back answered", rawDryRun(ruleBody + `,"lookback_days":"30"}`), dryRun(2, 10, false, 2, completeLookback(30, 2, 5)), false},
+		{"an object look-back answered", rawDryRun(ruleBody + `,"lookback_days":{"days":30}}`), dryRun(2, 10, false, 2, ""), false},
+		{"a 365-day look-back", rawDryRun(ruleBody + `,"lookback_days":365}`), dryRun(2, 10, false, 2, completeLookback(365, 2, 5)), true},
+		{"a one-day look-back", rawDryRun(ruleBody + `,"lookback_days":1e0}`), dryRun(2, 10, false, 2, completeLookback(1, 2, 5)), true},
 	}
 	for _, tc := range cases {
 		c, rc := recordingClient(t, 200, tc.body)
@@ -235,6 +244,19 @@ func TestRuleRawBodiesSentUnchanged(t *testing.T) {
 	for name, rec := range map[string]*recorder{"validate": rc, "dry-run": rc2} {
 		if got := rec.all(); len(got) != 1 || got[0].body != body {
 			t.Errorf("%s sent %+v, want the body unchanged", name, got)
+		}
+	}
+	// A look-back the server refuses reaches it byte for byte, and its problem comes back as received.
+	for _, lookback := range []string{`30.000000000000000000001`, `1e400`} {
+		refused := `{"logic":"and","conditions":[],"watchlist_ids":[],"lookback_days":` + lookback + `}`
+		c3, rc3 := recordingClient(t, 400, `{"title":"Bad Request","status":400,"detail":"lookback_days must be an integer"}`)
+		_, err := c3.DryRunUnsavedAlertRuleBody(exec(t), orgID, []byte(refused))
+		var p *apiclient.Problem
+		if !errors.As(err, &p) || p.Status != 400 {
+			t.Errorf("lookback_days %s: err = %v, want the server's 400 problem", lookback, err)
+		}
+		if got := rc3.all(); len(got) != 1 || got[0].body != refused {
+			t.Errorf("lookback_days %s: sent %+v, want the body unchanged", lookback, got)
 		}
 	}
 }

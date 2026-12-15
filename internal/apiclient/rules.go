@@ -27,6 +27,9 @@ const (
 	dryRunSampleLimit = 10
 	// lookbackMaxWeeks is the most ISO weeks a 365-day window spans.
 	lookbackMaxWeeks = 54
+	// minLookbackDays and maxLookbackDays bound the look-back the server accepts.
+	minLookbackDays = 1
+	maxLookbackDays = 365
 )
 
 // alertRuleListRules are the members of a rule page, as openapi.json declares them.
@@ -220,11 +223,18 @@ func (c *Client) ValidateAlertRuleBody(exec *Execution, orgID openapi_types.UUID
 	}, validationAnswer)
 }
 
-// DryRunUnsavedAlertRuleBody evaluates the unsaved rule in body, which is sent unchanged.
-// The look-back its answer must carry is read from body itself (requestedLookback), so no
-// separate value can disagree with what was sent. A body whose lookback_days cannot be read
-// is still sent, for the server to judge, but a success answer to it is refused: its
-// look-back block could not be checked.
+// DryRunUnsavedAlertRuleBody evaluates the unsaved rule in body, which is sent unchanged,
+// never rewritten. The look-back its answer must carry is derived from body itself, so no
+// separate value can disagree with what was sent:
+//   - no lookback_days member, or null: no look-back is expected, and an answer with a
+//     look-back block is a *DecodeError;
+//   - a JSON number that is exactly an integer from 1 to 365, in any legal spelling (30,
+//     30.0, 3e1, 300e-1), decided exactly on the literal and never through a float: that
+//     many days are expected;
+//   - anything else (a fraction such as 30.000000000000000000001, a value out of range
+//     such as 1e400 or 0, a string, an object), or a body that is not strict JSON: the body
+//     is sent anyway, for the server to refuse (400 for a non-integer, 422 out of range),
+//     and its problem is returned as received; a 2xx answer to it is a *DecodeError.
 func (c *Client) DryRunUnsavedAlertRuleBody(exec *Execution, orgID openapi_types.UUID, body []byte) (*Result[gen.DryRunResponse], error) {
 	want, known := requestedLookback(body)
 	return runChecked(c, exec, OpDryRunUnsavedAlertRule, 0, func(ctx context.Context, gc *gen.Client, ed ...gen.RequestEditorFn) (*http.Response, error) {
@@ -237,10 +247,10 @@ var exponentDigits = regexp.MustCompile(`[eE][+-]?([0-9]+)$`)
 
 // requestedLookback reads the look-back an unsaved dry-run body asks for, as the server
 // reads it: an absent or null lookback_days asks for none, and a number of integral value
-// in any JSON spelling (30, 30.0, 3e1, 300e-1) asks for that many days. The number is read
-// exactly, never through a float. known is false when the body is not strict JSON (a
-// repeated member included), or lookback_days is not a number of integral value that
-// fits an int64, with an exponent of at most three digits.
+// from minLookbackDays to maxLookbackDays in any JSON spelling (30, 30.0, 3e1, 300e-1) asks
+// for that many days. The number is read exactly, never through a float. known is false
+// when the body is not strict JSON (a repeated member included), or lookback_days is any
+// other value; an exponent of more than three digits is not read at all.
 func requestedLookback(body []byte) (days *int64, known bool) {
 	if !jsontext.Value(body).IsValid() {
 		return nil, false
@@ -262,6 +272,9 @@ func requestedLookback(body []byte) (days *int64, known bool) {
 		return nil, false
 	}
 	n := r.Num().Int64()
+	if n < minLookbackDays || n > maxLookbackDays {
+		return nil, false
+	}
 	return &n, true
 }
 

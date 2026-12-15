@@ -67,7 +67,7 @@ A1. **Registration separated from the guard.**
 - `internal/mcpserver` gains a way to register the eligible tool definitions for a `Caller`, without adding middleware.
 - It also gains a way to apply the argument guard for a known `Call` to one request handler: `c.writeInputGuard(call)(next)`.
 - `Catalog.Register` stays the HTTP path's method, with unchanged observable behaviour. It uses both pieces.
-- The guard's all-argument credential check must run before the SDK's schema execution.
+- The guard gains an explicit opt-in for a check that runs before the SDK's schema execution. It checks every decoded argument of every tool (object names and escaped spellings included) against the configured key. HTTP registration does not opt in, so its behaviour is unchanged. Stdio opts in, including on the first recovered call. Today's guard calls `next` first and replaces schema errors for the write tools and the three rule tools only.
 - When a pre-dispatch refusal is logged, the tool name comes from the known catalog definition, never from the requested name.
 
 A2. **The attempt hook on `Call`.** Add an optional `BeforeAttempt apiclient.AttemptHook` to `mcpserver.Call`. `Catalog.run` and `runWrite` build their per-call policy with it; `runWrite` keeps its `dispatchRecorder` as `OrgPacer`. Nil on the HTTP path.
@@ -86,6 +86,7 @@ A4. **Write-aware panic handling.**
 
 A5. **Tests**, database-free, by exact name in `internal/mcpserver`:
 - the separated registration and guard, including a first call arriving after registration;
+- both guard modes: without the opt-in, the existing HTTP behaviour; with it, a key in any argument refused before schema execution;
 - the hook installed on every attempt of `run` and `runWrite`, and nil on HTTP;
 - the correlation ID in `logCall`;
 - the write panic cases: before dispatch, after dispatch, and in a read tool.
@@ -131,25 +132,38 @@ Use a stdio-specific classifier. `exitCodeFor` maps every non-problem wrapper fa
 | any other 4xx | exit 8 |
 | shutdown cancellation | end the process; do not enter recovery |
 
-Classify by the HTTP status even when the wrapper reports a `BodyTooLargeError`, or a transport error while reading a response: the wrapper checks size before status, so `*Problem` alone is not enough. The wrapper's single transient connection retry may give `whoami` two attempts, and each goes through the lane.
+Classify by the HTTP status even when the wrapper reports a `BodyTooLargeError`, or a transport error while reading a response: the wrapper checks size before status, so `*Problem` alone is not enough. Shutdown cancellation takes precedence over a received status. Test the classifier table-driven and database-free:
+
+| Wrapper outcome | Expected |
+|---|---|
+| oversized 401 | exit 4 |
+| unreadable 403 | exit 5, without claiming suspension |
+| oversized 429 or 503 | keep serving |
+| oversized 200 | exit 1 |
+| fully read, undecodable 200 | exit 1 |
+| unreadable 200 | keep serving |
+| redirect | exit 1 |
+| other 4xx | exit 8 |
+| shutdown cancellation with a received status | end the process | The wrapper's single transient connection retry may give `whoami` two attempts, and each goes through the lane.
 
 B3. **Recovering an identity.** Use one long-lived `mcp.Server`, with receiving middleware installed before connecting.
 - Initialization, discovery and protocol housekeeping, `subscriptions/listen` included, proceed without identity and without the gate's deadline. `subscriptions/listen` parks until cancelled, so a timeout on it would break modern list-change subscriptions. Only `tools/list` and `tools/call` trigger a lookup.
+- Every request's context in the receiving middleware is linked to the server's lifetime context, `subscriptions/listen` included (without the 50-second tool deadline), and checks cancellation on entry. The SDK's `ServerSession.Close` cancels only the subscription IDs it has seen, so a subscription accepted but not yet registered during shutdown would otherwise park for ever.
 - Lookups are serialized with a cancellable wait, linked to the server's lifetime context. After acquiring the right to look up, check cancellation again, then check whether identity is now established. Do not put a permanent `sync.Once` around a lookup that can fail.
 - On failure, publish nothing.
   - `tools/call` gets the ordinary bounded tool error for the lookup failure: status, problem type and retry information.
   - `tools/list` gets a JSON-RPC error with fixed, bounded text. A successful empty list would mean "no tools", which is not what is true, and the SDK's `ListToolsResult` has no error flag.
 - On success:
-  - Register every eligible tool, with the gate closed until the whole registration loop finishes. A failure or recovered panic during registration is fatal (exit 1); a partial catalog is never published.
+  - Register every eligible tool, with the gate closed until the whole registration loop finishes. `AddTool` installs tools one at a time and the SDK has no atomic publication, so a failure or recovered panic during registration sets a permanent failed state while the gate is still held, before any waiter is released; then cancel the server lifetime (exit 1). Every waiting or later `tools/list` and `tools/call` refuses without entering an SDK tool handler and without another registration attempt.
   - Then publish the identity, release the gate, and continue the same request: through `c.writeInputGuard(call)(next)` with the recovered identity, so the first recovered call is guarded too.
   - Never hold the gate through a tool call; that would serialize whole calls and their retry sleeps.
   - Release the lookup right and every lane permit on panic paths.
 - A later lookup that gets 401 or 403 after a startup outage reports that refusal and keeps the process alive. The exit 4 and 5 rule is for startup only.
 - **The identity is a snapshot taken when it was established.** The offered tools do not follow later authorization changes. Write this into the docs:
 
-  > REST rechecks authentication, key suspension and scope on every tool request. Org routes also check current membership and effective role. The global CVE routes have no membership or role check. `whoami` checks membership itself. Restart the process to rebuild the offered tool set after an authorization change.
+  > REST rechecks key authentication, expiry and revocation, org suspension, and scope on every tool request. Org routes also check current membership and effective role. The global CVE routes have no membership or role check. `whoami` checks membership itself. Restart the process to rebuild the offered tool set after an authorization change.
 
-  The `whoami` tool still calls REST each time, so a recovering `whoami` call may spend two tokens. Describe `write_tools_offered` as the process's offered set.
+  The `whoami` tool still calls REST each time, so a recovering `whoami` call may spend two tokens: keep the tool description's one-request statement as the cost of the tool body, and explain the extra recovery lookup in the stdio host documentation. Describe `write_tools_offered` as the process's offered set.
 
 **Tool-list changes.**
 - Set `Capabilities.Tools.ListChanged = true` explicitly, even with no tools.
@@ -173,8 +187,9 @@ B4. **The one-request lane** (section 7.8), in `internal/mcpserver/stdio.go` (or
 
 B5. **Strict input, before the SDK's `mcp.IOTransport`.** `IOTransport` is the same implementation as `StdioTransport`, which hard-codes the process streams. The outer frame reader is authoritative:
 - Read one line. Accept LF or CRLF.
-- Validate the complete original line before exposing any of it to the SDK:
-  - remove only surrounding JSON whitespace;
+- Read incrementally with bounded memory: discard leading JSON whitespace, retain at most the 1 MiB object budget plus bounded parsing state, and check trailing whitespace up to the line end without keeping it. Never read a whole line into memory and trim it afterwards; never refuse a valid object of exactly 1 MiB because of surrounding whitespace.
+- Validate the complete frame before exposing any of it to the SDK:
+  - only surrounding JSON whitespace is removed;
   - `jsontext.Value.IsValid()` on those bytes;
   - exactly one JSON object;
   - at most 1 MiB of object bytes, with framing counted separately;
@@ -205,8 +220,12 @@ B7. **Logging and stdout.**
   - Before forwarding a frame, check its bytes and its decoded JSON strings for the configured key.
   - On detection, return a non-EOF write error without forwarding any byte, and write a fixed stderr diagnostic.
   - The SDK ignores the returned byte count, so turn a short write with a nil error into `io.ErrShortWrite`.
+  - Every failed write, the key detection included, returns a fixed non-EOF error: an underlying `io.EOF` too, which the SDK's `Wait` treats as normal termination.
+  - The guarded writer records the first fatal output error itself and cancels the server lifetime, without closing the session synchronously. The SDK records a write failure only while the writing context is live and the error is not `ErrRejected`, so a failed notification write after its context ends would otherwise go unrecorded with stdin still open.
+  - The recorded output failure takes precedence over clean EOF and cancellation when the exit code is decided: exit 1, one fixed diagnostic.
   - Never emit a partly scrubbed frame, and never drop one silently.
   - Do not call `ServerSession.Close` synchronously from the writer, or from a handler the close would wait for.
+- **A blocked stdout.** A reader that stays connected but stops reading blocks the underlying `Write`; the SDK checks cancellation only before it, and closing the session waits for that write. Give output an interruptible path for shutdown (for example a writer goroutine fed through a channel, whose pending write is abandoned and whose stream is closed when the lifetime ends), with a defined lifetime and cleanup, so the process ends within a bound after cancellation even then.
 - **Panics:** recover panics in the receiving middleware's goroutine with fixed diagnostics, and without printing the value. Part A4 covers panics inside handlers.
 - **Exit and shutdown:**
   - A clean EOF exits 0. A transport failure returned to Go exits 1, with a fixed diagnostic.
@@ -229,7 +248,8 @@ B9. **Tests.** Write deterministic unit tests where the code lives. Drive the co
 
 - **`internal/mcpserver`**, by name:
   - the lane's FIFO entry, cancellation handoff and panic release;
-  - the identity gate's single publication and failed-registration fatality.
+  - the identity gate's single publication;
+  - failed registration after at least one tool was added, with another list and a direct call waiting: no partial list, no tool execution, one registration attempt, exit 1.
 - **`cmd/cvert`**, by name:
   - `TestMCPStartup`:
     - configuration failures and unknown write names send nothing, with fixed diagnostics;
@@ -253,6 +273,7 @@ B9. **Tests.** Write deterministic unit tests where the code lives. Drive the co
     - a queued cancellation with zero sends;
     - an in-flight cancellation;
     - process cancellation while a REST request is blocked and stdin is still open;
+    - an accepted `subscriptions/listen` delayed before its handler starts, the server lifetime cancelled, then the subscription released with stdin still open: the command terminates;
     - release during busy waits, and retries re-entering behind waiting work.
   - `TestMCPStdioFrames`:
     - two consecutive maximum-size objects;
@@ -260,12 +281,14 @@ B9. **Tests.** Write deterministic unit tests where the code lives. Drive the co
     - trailing spaces;
     - split reads;
     - an oversized frame with a valid-looking prefix;
+    - whitespace padding crossing the bound on both sides of a 1 MiB object (accepted) and of a larger one (refused), with memory bounded;
     - a final object without a newline at EOF;
     - malformed input ends the session with exit 1;
     - an escaped key;
     - stdout holds only complete JSON-RPC frames, and stderr is free of the key;
     - distinct correlation IDs;
-    - the outbound guard stops the stream, including on a broken writer.
+    - the outbound guard stops the stream, with stdin left open, for: a key in a frame, a writer returning `io.EOF`, a short writer, and a failed write whose context has ended; each gives termination, exit 1 and one fixed diagnostic;
+    - a stdout pipe whose reader stays open without draining: after process cancellation, the command ends within a bound.
   - `TestMCPStdioWrites`:
     - a named member write;
     - an unoffered write refused, with no write request;
@@ -279,7 +302,7 @@ B9. **Tests.** Write deterministic unit tests where the code lives. Drive the co
     - run it against a scripted loopback API, under a bounded child-process context;
     - drain stderr concurrently, complete one exchange before closing stdin, and wait for exit;
     - assert no cold-build duration.
-  - Existing tests, once each by name: `TestOnlyMainTouchesProcessState`, `TestCLILinksNoServerPackage`, `TestConfigurationErrorsExitTwoAndSendNothing`, `TestKeyFileContentIsTrimmedAndURLFlagIsUsed`, `TestNoFlagNameContainsKey`, `TestMalformedKeyEchoedByAUsageErrorIsWithheld`, `TestKeyInJSONEscapedFormIsWithheld`.
+  - Existing tests, once each by name (this run also satisfies B10's `TestCLILinksNoServerPackage`): `TestOnlyMainTouchesProcessState`, `TestCLILinksNoServerPackage`, `TestConfigurationErrorsExitTwoAndSendNothing`, `TestKeyFileContentIsTrimmedAndURLFlagIsUsed`, `TestNoFlagNameContainsKey`, `TestMalformedKeyEchoedByAUsageErrorIsWithheld`, `TestKeyInJSONEscapedFormIsWithheld`.
 - **`internal/mcpserver`** whole, once, at the end.
 - **Real server:** one subtest, `stdio`, under `TestCommandsAgainstARealServer`.
   - Setup: a fresh org from `f.newKey(t)` (member, full scope), `--enable-write-tool add_watchlist_item`, and a watchlist created through the store.
@@ -298,7 +321,7 @@ B9. **Tests.** Write deterministic unit tests where the code lives. Drive the co
 
 B10. **Guards and lint, once at the end.**
 - `openapi.json` and `go.mod` unchanged; the SDK is already a dependency.
-- `TestCLILinksNoServerPackage` once. `TestDependencyBoundary` is covered by the whole `internal/mcpserver` run.
+- `TestCLILinksNoServerPackage`: covered by its B9 run; do not run it again. `TestDependencyBoundary` is covered by the whole `internal/mcpserver` run.
 - `golangci-lint run --allow-parallel-runners ./cmd/cvert/... ./internal/mcpserver/...`: 0 issues.
 
 ## Report, after each part

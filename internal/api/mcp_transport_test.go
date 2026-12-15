@@ -178,6 +178,7 @@ func TestMCPTransport(t *testing.T) {
 			apiclient.OpGetCVEFixStatus, apiclient.OpCheckComponents,
 			apiclient.OpListAlertEvents, apiclient.OpListWatchlists, apiclient.OpListWatchlistItems,
 			apiclient.OpCreateWatchlistItem, apiclient.OpDeleteWatchlistItem,
+			apiclient.OpListAlertRules, apiclient.OpValidateAlertRule, apiclient.OpDryRunUnsavedAlertRule, apiclient.OpDryRunAlertRule,
 		}
 		raw, err := os.ReadFile(filepath.Join("..", "..", "openapi.json"))
 		if err != nil {
@@ -227,6 +228,12 @@ func TestMCPTransport(t *testing.T) {
 			{"an item add in another org", http.MethodPost, "/api/v1/orgs/" + other.String() + "/watchlists/" + uuid.NewString() + "/items"},
 			{"an item removal in another org", http.MethodDelete, "/api/v1/orgs/" + other.String() + "/watchlists/" + uuid.NewString() + "/items/" + uuid.NewString()},
 			{"a whole watchlist removal", http.MethodDelete, "/api/v1/orgs/" + f.orgID.String() + "/watchlists/" + uuid.NewString()},
+			{"another org's rules", http.MethodGet, "/api/v1/orgs/" + other.String() + "/alert-rules"},
+			{"a rule validation in another org", http.MethodPost, "/api/v1/orgs/" + other.String() + "/alert-rules/validate"},
+			{"an unsaved dry-run in another org", http.MethodPost, "/api/v1/orgs/" + other.String() + "/alert-rules/dry-run"},
+			{"a saved dry-run in another org", http.MethodPost, "/api/v1/orgs/" + other.String() + "/alert-rules/" + uuid.NewString() + "/dry-run"},
+			{"a rule creation", http.MethodPost, "/api/v1/orgs/" + f.orgID.String() + "/alert-rules"},
+			{"a rule read the tools do not make", http.MethodGet, "/api/v1/orgs/" + f.orgID.String() + "/alert-rules/" + uuid.NewString()},
 			{"a watchlist read the tools do not make", http.MethodGet, "/api/v1/orgs/" + f.orgID.String() + "/watchlists/" + uuid.NewString()},
 			{"an org ID that is not a UUID", http.MethodPost, "/api/v1/orgs/not-a-uuid/check"},
 		}
@@ -240,11 +247,15 @@ func TestMCPTransport(t *testing.T) {
 		if n := f.dispatched.Load(); n != 0 {
 			t.Errorf("dispatched %d refused requests", n)
 		}
-		// The key's own org is admitted, the two item writes included.
+		// The key's own org is admitted, the two item writes and the four rule reads included.
 		for i, req := range [][2]string{
 			{http.MethodPost, "/api/v1/orgs/" + f.orgID.String() + "/check"},
 			{http.MethodPost, "/api/v1/orgs/" + f.orgID.String() + "/watchlists/" + uuid.NewString() + "/items"},
 			{http.MethodDelete, "/api/v1/orgs/" + f.orgID.String() + "/watchlists/" + uuid.NewString() + "/items/" + uuid.NewString()},
+			{http.MethodGet, "/api/v1/orgs/" + f.orgID.String() + "/alert-rules"},
+			{http.MethodPost, "/api/v1/orgs/" + f.orgID.String() + "/alert-rules/validate"},
+			{http.MethodPost, "/api/v1/orgs/" + f.orgID.String() + "/alert-rules/dry-run"},
+			{http.MethodPost, "/api/v1/orgs/" + f.orgID.String() + "/alert-rules/" + uuid.NewString() + "/dry-run"},
 		} {
 			resp, err := tr.RoundTrip(transportRequest(t, t.Context(), req[0], req[1]))
 			if err != nil {

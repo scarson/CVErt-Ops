@@ -206,10 +206,10 @@ func (c *Catalog) writeToolsOffered(caller Caller) []string {
 
 // Register adds to s the tools call's caller is offered, in order, and returns them. A tool
 // that is not offered is not registered, so a call of it gets the SDK's unknown-tool answer
-// and makes no API request. It also adds writeInputGuard to s, in guardSchemaErrors mode.
+// and makes no API request. It also adds writeInputGuard to s.
 func (c *Catalog) Register(s *mcp.Server, call Call) []*mcp.Tool {
 	added := c.registerTools(s, call)
-	s.AddReceivingMiddleware(c.writeInputGuard(call, guardSchemaErrors))
+	s.AddReceivingMiddleware(c.writeInputGuard(call))
 	return added
 }
 
@@ -249,37 +249,28 @@ var argumentsRefused = errorBody{Kind: kindInvalidInput, Message: "The tool refu
 var argumentsHoldKey = errorBody{Kind: kindInvalidInput, Reason: reasonHoldsKey, Message: "The tool refused its arguments before sending any request: " +
 	"one of them holds the API key this connection uses. Nothing was changed. The arguments are not repeated here."}
 
-// guardMode says what writeInputGuard checks.
-type guardMode int
-
-const (
-	// guardSchemaErrors replaces the SDK's refusals of the arguments of the tools that
-	// guardsArguments names, after the SDK's schema step.
-	guardSchemaErrors guardMode = iota
-	// guardKeyInArguments does what guardSchemaErrors does and, first, before the SDK's schema
-	// step, refuses a call of an offered tool any of whose arguments holds the connection's key.
-	guardKeyInArguments
-)
-
-// writeInputGuard replaces, for a tool guardsArguments names, an error result the SDK made
-// itself (its input schema or argument decoding refused the call, before the tool's handler
-// ran) with a fixed result that does not repeat the arguments: the SDK's text holds the
-// rejected value, which could be a credential pasted by mistake, and the client's redaction
-// never sees it. It logs the call's line as run does. A JSON-RPC error, such as the SDK's
-// answer to an unknown tool, a result the tool itself returned, and every result of the
-// other read tools pass unchanged.
+// writeInputGuard checks a tools/call twice.
 //
-// In guardKeyInArguments mode it first refuses, before the SDK's schema step and with no API
-// request, a call of an offered tool any of whose decoded arguments (strings and member names,
-// at any depth, escaped spellings included) holds the connection's key, and logs it under the
-// catalog's name of the tool. A call whose tool name holds the key gets a JSON-RPC error that
-// does not repeat it; a call of any other tool that is not offered passes to the SDK, which
-// answers it without running a handler.
-func (c *Catalog) writeInputGuard(call Call, mode guardMode) mcp.Middleware {
+// First, before the SDK's schema step and with no API request, it refuses a call of an offered
+// tool any of whose decoded arguments (strings and member names, at any depth, escaped spellings
+// included) holds the connection's key, and logs it under the catalog's name of the tool: the
+// SDK's schema refusal would quote such a value, and a tool whose schema accepts it would send
+// it. A call whose tool name holds the key gets a JSON-RPC error that does not repeat it; a call
+// of any other tool that is not offered passes to the SDK, which answers it without running a
+// handler.
+//
+// Then, for a tool guardsArguments names, it replaces an error result the SDK made itself (its
+// input schema or argument decoding refused the call, before the tool's handler ran) with a
+// fixed result that does not repeat the arguments: the SDK's text holds the rejected value, which
+// could be text pasted by mistake, and the client's redaction never sees it. It logs the call's
+// line as run does. A JSON-RPC error, such as the SDK's answer to an unknown tool, a result the
+// tool itself returned, and every result of the other read tools pass unchanged, so an ordinary
+// mistake in a read tool's arguments keeps the SDK's diagnostic.
+func (c *Catalog) writeInputGuard(call Call) mcp.Middleware {
 	return func(next mcp.MethodHandler) mcp.MethodHandler {
 		return func(ctx context.Context, method string, req mcp.Request) (mcp.Result, error) {
 			start := time.Now()
-			if mode == guardKeyInArguments && method == "tools/call" {
+			if method == "tools/call" {
 				if refused, res, err := c.refuseKeyInArguments(ctx, call, req, start); refused {
 					return res, err
 				}
@@ -307,7 +298,7 @@ func (c *Catalog) writeInputGuard(call Call, mode guardMode) mcp.Middleware {
 var unknownToolHoldingKey = &jsonrpc.Error{Code: jsonrpc.CodeInvalidParams,
 	Message: "unknown tool: the requested name holds the API key this connection uses, so it is not repeated"}
 
-// refuseKeyInArguments is guardKeyInArguments' check of a tools/call request, which started
+// refuseKeyInArguments is writeInputGuard's key check of a tools/call request, which started
 // at start. refused is true when the request is answered here with res and err.
 func (c *Catalog) refuseKeyInArguments(ctx context.Context, call Call, req mcp.Request, start time.Time) (refused bool, res mcp.Result, err error) {
 	params, ok := req.GetParams().(*mcp.CallToolParamsRaw)

@@ -152,11 +152,11 @@ func logLines(t *testing.T, logs *logBuffer) []map[string]any {
 	return lines
 }
 
-// guardedServer returns a server with the tools call is offered and the argument guard in mode.
-func guardedServer(c *Catalog, call Call, mode guardMode) *mcp.Server {
+// guardedServer returns a server with the tools call is offered and the argument guard.
+func guardedServer(c *Catalog, call Call) *mcp.Server {
 	server := mcp.NewServer(c.Implementation(), nil)
 	c.registerTools(server, call)
-	server.AddReceivingMiddleware(c.writeInputGuard(call, mode))
+	server.AddReceivingMiddleware(c.writeInputGuard(call))
 	return server
 }
 
@@ -194,7 +194,7 @@ func TestToolRegistrationAndGuard(t *testing.T) {
 
 	// lateSession returns a session whose server has no tool when it connects: its first tools/list
 	// or tools/call registers the tools call is offered, and every one of them passes through the
-	// guard in guardKeyInArguments mode.
+	// guard.
 	lateSession := func(t *testing.T, c *Catalog, call Call) *mcp.ClientSession {
 		t.Helper()
 		server := mcp.NewServer(c.Implementation(), nil)
@@ -205,7 +205,7 @@ func TestToolRegistrationAndGuard(t *testing.T) {
 					return next(ctx, method, req)
 				}
 				once.Do(func() { c.registerTools(server, call) })
-				return c.writeInputGuard(call, guardKeyInArguments)(next)(ctx, method, req)
+				return c.writeInputGuard(call)(next)(ctx, method, req)
 			}
 		})
 		return connectServer(t, server)
@@ -255,28 +255,51 @@ func TestToolRegistrationAndGuard(t *testing.T) {
 	})
 }
 
-func TestArgumentGuardModes(t *testing.T) {
+// TestRegisterRefusesKeyInArguments goes through Register, the HTTP endpoint's registration: a
+// call whose arguments hold the caller's key is refused before the schema step, sends nothing and
+// repeats nothing, while an ordinary schema mistake on a read tool keeps the SDK's diagnostic.
+func TestRegisterRefusesKeyInArguments(t *testing.T) {
+	t.Parallel()
+	c, logs := newTestCatalog(t)
+	d := &dispatches{answer: never(t)}
+	call := dataCall(t, http.NotFoundHandler())
+	call.Client = newTestClient(t, d)
+	session := connect(t, c, call)
+	for _, tc := range []struct {
+		name, tool string
+		args       map[string]any
+	}{
+		{"a value the schema accepts", ToolSearchAdvisories, map[string]any{"query": "lodash " + testKey}},
+		{"a value the schema refuses", ToolListWatchlistItems, map[string]any{"watchlist_id": testKey}},
+	} {
+		res := callToolArgs(t, session, tc.tool, tc.args)
+		got := decodeObject(t, resultText(t, res))
+		if !res.IsError || got["kind"] != kindInvalidInput || got["message"] != argumentsHoldKey.Message || got["reason"] != reasonHoldsKey {
+			t.Errorf("%s: result %v, want the fixed key refusal", tc.name, got)
+		}
+		assertNoKey(t, tc.name, res, logs)
+		lines := logLines(t, logs)
+		if last := lines[len(lines)-1]; last["tool"] != tc.tool || last["outcome"] != kindInvalidInput {
+			t.Errorf("%s: log line %v, want tool %s and outcome invalid_input", tc.name, last, tc.tool)
+		}
+	}
+	res := callToolArgs(t, session, ToolListWatchlistItems, map[string]any{"watchlist_id": "not-a-uuid"})
+	if !res.IsError || !strings.Contains(resultText(t, res), `validating "arguments"`) {
+		t.Errorf("an ordinary schema mistake: result %q, want the SDK's own diagnostic", resultText(t, res))
+	}
+	if n := d.count(); n != 0 {
+		t.Errorf("%d requests sent, want none", n)
+	}
+}
+
+func TestArgumentGuardKeyCheck(t *testing.T) {
 	t.Parallel()
 
-	t.Run("without the opt-in a read tool keeps the SDK's own refusal", func(t *testing.T) {
-		t.Parallel()
-		c, _ := writeCatalog(t)
-		d := &dispatches{answer: never(t)}
-		session := connectServer(t, guardedServer(c, writeCall(t, d), guardSchemaErrors))
-		res := callToolArgs(t, session, ToolListWatchlistItems, map[string]any{"watchlist_id": testKey})
-		if !res.IsError || !strings.Contains(resultText(t, res), `validating "arguments"`) {
-			t.Errorf("result %q, want the SDK's own refusal", resultText(t, res))
-		}
-		if n := d.count(); n != 0 {
-			t.Errorf("%d requests sent, want none", n)
-		}
-	})
-
-	t.Run("with the opt-in a key in any argument is refused before the schema step", func(t *testing.T) {
+	t.Run("a key in any argument is refused before the schema step", func(t *testing.T) {
 		t.Parallel()
 		c, logs := writeCatalog(t)
 		d := &dispatches{answer: never(t)}
-		session := connectServer(t, guardedServer(c, writeCall(t, d), guardKeyInArguments))
+		session := connectServer(t, guardedServer(c, writeCall(t, d)))
 		// escapedKey spells the key's first character as a JSON escape.
 		escapedKey := `\` + "u0063" + strings.TrimPrefix(testKey, "c")
 		for _, tc := range []struct {
@@ -388,7 +411,7 @@ func TestCorrelationID(t *testing.T) {
 				if method == "tools/call" {
 					ctx = withCorrelationID(ctx, fmt.Sprintf("corr-%d", n.Add(1)))
 				}
-				return c.writeInputGuard(call, guardKeyInArguments)(next)(ctx, method, req)
+				return c.writeInputGuard(call)(next)(ctx, method, req)
 			}
 		})
 		session := connectServer(t, server)

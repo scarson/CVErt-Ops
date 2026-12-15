@@ -163,8 +163,7 @@ func TestRuleTools(t *testing.T) {
 				"Exactly one of rule_id and rule"},
 		} {
 			d := findTool(t, tools, name).Description
-			for _, p := range append(phrases, "act on its status and type, never on its detail text",
-				"kind invalid_input means the tool refused the input before sending any request") {
+			for _, p := range append(append(phrases, "act on its status and type, never on its detail text"), invalidInputPhrases...) {
 				if !strings.Contains(d, p) {
 					t.Errorf("%s description lacks %q", name, p)
 				}

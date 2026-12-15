@@ -152,11 +152,11 @@ func logLines(t *testing.T, logs *logBuffer) []map[string]any {
 	return lines
 }
 
-// guardedServer returns a server with the tools call is offered and the argument guard in mode.
-func guardedServer(c *Catalog, call Call, mode guardMode) *mcp.Server {
+// guardedServer returns a server with the tools call is offered and the argument guard.
+func guardedServer(c *Catalog, call Call) *mcp.Server {
 	server := mcp.NewServer(c.Implementation(), nil)
 	c.registerTools(server, call)
-	server.AddReceivingMiddleware(c.writeInputGuard(call, mode))
+	server.AddReceivingMiddleware(c.writeInputGuard(call))
 	return server
 }
 
@@ -194,7 +194,7 @@ func TestToolRegistrationAndGuard(t *testing.T) {
 
 	// lateSession returns a session whose server has no tool when it connects: its first tools/list
 	// or tools/call registers the tools call is offered, and every one of them passes through the
-	// guard in guardKeyInArguments mode.
+	// guard.
 	lateSession := func(t *testing.T, c *Catalog, call Call) *mcp.ClientSession {
 		t.Helper()
 		server := mcp.NewServer(c.Implementation(), nil)
@@ -205,7 +205,7 @@ func TestToolRegistrationAndGuard(t *testing.T) {
 					return next(ctx, method, req)
 				}
 				once.Do(func() { c.registerTools(server, call) })
-				return c.writeInputGuard(call, guardKeyInArguments)(next)(ctx, method, req)
+				return c.writeInputGuard(call)(next)(ctx, method, req)
 			}
 		})
 		return connectServer(t, server)
@@ -255,28 +255,51 @@ func TestToolRegistrationAndGuard(t *testing.T) {
 	})
 }
 
-func TestArgumentGuardModes(t *testing.T) {
+// TestRegisterRefusesKeyInArguments goes through Register, the HTTP endpoint's registration: a
+// call whose arguments hold the caller's key is refused before the schema step, sends nothing and
+// repeats nothing, while an ordinary schema mistake on a read tool keeps the SDK's diagnostic.
+func TestRegisterRefusesKeyInArguments(t *testing.T) {
+	t.Parallel()
+	c, logs := newTestCatalog(t)
+	d := &dispatches{answer: never(t)}
+	call := dataCall(t, http.NotFoundHandler())
+	call.Client = newTestClient(t, d)
+	session := connect(t, c, call)
+	for _, tc := range []struct {
+		name, tool string
+		args       map[string]any
+	}{
+		{"a value the schema accepts", ToolSearchAdvisories, map[string]any{"query": "lodash " + testKey}},
+		{"a value the schema refuses", ToolListWatchlistItems, map[string]any{"watchlist_id": testKey}},
+	} {
+		res := callToolArgs(t, session, tc.tool, tc.args)
+		got := decodeObject(t, resultText(t, res))
+		if !res.IsError || got["kind"] != kindInvalidInput || got["message"] != argumentsHoldKey.Message || got["reason"] != reasonHoldsKey {
+			t.Errorf("%s: result %v, want the fixed key refusal", tc.name, got)
+		}
+		assertNoKey(t, tc.name, res, logs)
+		lines := logLines(t, logs)
+		if last := lines[len(lines)-1]; last["tool"] != tc.tool || last["outcome"] != kindInvalidInput {
+			t.Errorf("%s: log line %v, want tool %s and outcome invalid_input", tc.name, last, tc.tool)
+		}
+	}
+	res := callToolArgs(t, session, ToolListWatchlistItems, map[string]any{"watchlist_id": "not-a-uuid"})
+	if !res.IsError || !strings.Contains(resultText(t, res), `validating "arguments"`) {
+		t.Errorf("an ordinary schema mistake: result %q, want the SDK's own diagnostic", resultText(t, res))
+	}
+	if n := d.count(); n != 0 {
+		t.Errorf("%d requests sent, want none", n)
+	}
+}
+
+func TestArgumentGuardKeyCheck(t *testing.T) {
 	t.Parallel()
 
-	t.Run("without the opt-in a read tool keeps the SDK's own refusal", func(t *testing.T) {
-		t.Parallel()
-		c, _ := writeCatalog(t)
-		d := &dispatches{answer: never(t)}
-		session := connectServer(t, guardedServer(c, writeCall(t, d), guardSchemaErrors))
-		res := callToolArgs(t, session, ToolListWatchlistItems, map[string]any{"watchlist_id": testKey})
-		if !res.IsError || !strings.Contains(resultText(t, res), `validating "arguments"`) {
-			t.Errorf("result %q, want the SDK's own refusal", resultText(t, res))
-		}
-		if n := d.count(); n != 0 {
-			t.Errorf("%d requests sent, want none", n)
-		}
-	})
-
-	t.Run("with the opt-in a key in any argument is refused before the schema step", func(t *testing.T) {
+	t.Run("a key in any argument is refused before the schema step", func(t *testing.T) {
 		t.Parallel()
 		c, logs := writeCatalog(t)
 		d := &dispatches{answer: never(t)}
-		session := connectServer(t, guardedServer(c, writeCall(t, d), guardKeyInArguments))
+		session := connectServer(t, guardedServer(c, writeCall(t, d)))
 		// escapedKey spells the key's first character as a JSON escape.
 		escapedKey := `\` + "u0063" + strings.TrimPrefix(testKey, "c")
 		for _, tc := range []struct {
@@ -388,7 +411,7 @@ func TestCorrelationID(t *testing.T) {
 				if method == "tools/call" {
 					ctx = withCorrelationID(ctx, fmt.Sprintf("corr-%d", n.Add(1)))
 				}
-				return c.writeInputGuard(call, guardKeyInArguments)(next)(ctx, method, req)
+				return c.writeInputGuard(call)(next)(ctx, method, req)
 			}
 		})
 		session := connectServer(t, server)
@@ -439,6 +462,35 @@ func TestToolPanics(t *testing.T) {
 			t.Error("the panic escaped the tool's runner")
 		}
 	}
+	// assertPanicRecord checks the one ERROR record of a recovered panic: the tool, the request
+	// ID, the correlation ID (absent when correlationID is empty), the panic's type, and a stack
+	// that names panicked, the function that panicked. The panic values hold the key, and the
+	// callers' assertNoKey checks the whole log for it.
+	assertPanicRecord := func(t *testing.T, logs *logBuffer, tool, requestID, correlationID, panicked string) {
+		t.Helper()
+		var records []map[string]any
+		for _, line := range logLines(t, logs) {
+			if line["level"] == "ERROR" {
+				records = append(records, line)
+			}
+		}
+		if len(records) != 1 {
+			t.Fatalf("%s: %d ERROR records, want 1:\n%s", tool, len(records), logs.String())
+		}
+		rec := records[0]
+		stack, _ := rec["stack"].(string)
+		if rec["msg"] != "mcp tool call panicked" || rec["tool"] != tool || rec["request_id"] != requestID ||
+			rec["panic_type"] != "string" || !strings.Contains(stack, panicked) {
+			t.Errorf("%s: ERROR record %v, want the tool, the request ID, panic_type string and a stack naming %s", tool, rec, panicked)
+		}
+		// The stack names functions, files and lines only: no frame carries argument words.
+		if strings.Contains(stack, "0x") || strings.Contains(stack, "goroutine ") {
+			t.Errorf("%s: the stack carries argument words or the runtime's traceback header:\n%s", tool, stack)
+		}
+		if got, has := rec["correlation_id"]; correlationID == "" && has || correlationID != "" && got != correlationID {
+			t.Errorf("%s: ERROR record's correlation_id %v, want %q", tool, got, correlationID)
+		}
+	}
 
 	t.Run("a read tool's panic is a fixed internal error and releases the attempt", func(t *testing.T) {
 		t.Parallel()
@@ -449,7 +501,7 @@ func TestToolPanics(t *testing.T) {
 		call.BeforeAttempt = h.hook
 		res := func() *mcp.CallToolResult {
 			defer escaped(t)
-			return c.run(t.Context(), ToolWhoami, call, func(_ context.Context, exec *apiclient.Execution) (*mcp.CallToolResult, outcome) {
+			return c.run(withCorrelationID(t.Context(), "corr-panic"), ToolWhoami, call, func(_ context.Context, exec *apiclient.Execution) (*mcp.CallToolResult, outcome) {
 				return c.whoami(exec, call)
 			})
 		}()
@@ -464,6 +516,7 @@ func TestToolPanics(t *testing.T) {
 		if out := lastLogOutcome(t, logs); out != kindInternal {
 			t.Errorf("log outcome %q, want internal", out)
 		}
+		assertPanicRecord(t, logs, ToolWhoami, call.RequestID, "corr-panic", "mcpserver.panicking.")
 		if _, finished := h.state(); finished != 1 || !h.allEnded() {
 			t.Errorf("%d attempt ends, attempt contexts ended %v; want the attempt released", finished, h.allEnded())
 		}
@@ -491,6 +544,7 @@ func TestToolPanics(t *testing.T) {
 			if n := d.count(); n != 0 {
 				t.Errorf("%s: %d requests sent, want none", name, n)
 			}
+			assertPanicRecord(t, logs, name, call.RequestID, "", "(*hookRecorder).hook")
 		}
 	})
 
@@ -526,6 +580,7 @@ func TestToolPanics(t *testing.T) {
 			if _, finished := h.state(); finished != 1 || !h.allEnded() {
 				t.Errorf("%s: %d attempt ends, attempt contexts ended %v; want the attempt released", name, finished, h.allEnded())
 			}
+			assertPanicRecord(t, logs, name, call.RequestID, "", "mcpserver.panicking.")
 		}
 	})
 
@@ -555,5 +610,6 @@ func TestToolPanics(t *testing.T) {
 		if !h.allEnded() {
 			t.Error("the attempt context has not ended")
 		}
+		assertPanicRecord(t, logs, ToolAddWatchlistItem, call.RequestID, "", "mcpserver.panickingBody.Read")
 	})
 }

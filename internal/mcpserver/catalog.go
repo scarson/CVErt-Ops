@@ -6,7 +6,9 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"runtime"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -206,10 +208,10 @@ func (c *Catalog) writeToolsOffered(caller Caller) []string {
 
 // Register adds to s the tools call's caller is offered, in order, and returns them. A tool
 // that is not offered is not registered, so a call of it gets the SDK's unknown-tool answer
-// and makes no API request. It also adds writeInputGuard to s, in guardSchemaErrors mode.
+// and makes no API request. It also adds writeInputGuard to s.
 func (c *Catalog) Register(s *mcp.Server, call Call) []*mcp.Tool {
 	added := c.registerTools(s, call)
-	s.AddReceivingMiddleware(c.writeInputGuard(call, guardSchemaErrors))
+	s.AddReceivingMiddleware(c.writeInputGuard(call))
 	return added
 }
 
@@ -249,37 +251,28 @@ var argumentsRefused = errorBody{Kind: kindInvalidInput, Message: "The tool refu
 var argumentsHoldKey = errorBody{Kind: kindInvalidInput, Reason: reasonHoldsKey, Message: "The tool refused its arguments before sending any request: " +
 	"one of them holds the API key this connection uses. Nothing was changed. The arguments are not repeated here."}
 
-// guardMode says what writeInputGuard checks.
-type guardMode int
-
-const (
-	// guardSchemaErrors replaces the SDK's refusals of the arguments of the tools that
-	// guardsArguments names, after the SDK's schema step.
-	guardSchemaErrors guardMode = iota
-	// guardKeyInArguments does what guardSchemaErrors does and, first, before the SDK's schema
-	// step, refuses a call of an offered tool any of whose arguments holds the connection's key.
-	guardKeyInArguments
-)
-
-// writeInputGuard replaces, for a tool guardsArguments names, an error result the SDK made
-// itself (its input schema or argument decoding refused the call, before the tool's handler
-// ran) with a fixed result that does not repeat the arguments: the SDK's text holds the
-// rejected value, which could be a credential pasted by mistake, and the client's redaction
-// never sees it. It logs the call's line as run does. A JSON-RPC error, such as the SDK's
-// answer to an unknown tool, a result the tool itself returned, and every result of the
-// other read tools pass unchanged.
+// writeInputGuard checks a tools/call twice.
 //
-// In guardKeyInArguments mode it first refuses, before the SDK's schema step and with no API
-// request, a call of an offered tool any of whose decoded arguments (strings and member names,
-// at any depth, escaped spellings included) holds the connection's key, and logs it under the
-// catalog's name of the tool. A call whose tool name holds the key gets a JSON-RPC error that
-// does not repeat it; a call of any other tool that is not offered passes to the SDK, which
-// answers it without running a handler.
-func (c *Catalog) writeInputGuard(call Call, mode guardMode) mcp.Middleware {
+// First, before the SDK's schema step and with no API request, it refuses a call of an offered
+// tool any of whose decoded arguments (strings and member names, at any depth, escaped spellings
+// included) holds the connection's key, and logs it under the catalog's name of the tool: the
+// SDK's schema refusal would quote such a value, and a tool whose schema accepts it would send
+// it. A call whose tool name holds the key gets a JSON-RPC error that does not repeat it; a call
+// of any other tool that is not offered passes to the SDK, which answers it without running a
+// handler.
+//
+// Then, for a tool guardsArguments names, it replaces an error result the SDK made itself (its
+// input schema or argument decoding refused the call, before the tool's handler ran) with a
+// fixed result that does not repeat the arguments: the SDK's text holds the rejected value, which
+// could be text pasted by mistake, and the client's redaction never sees it. It logs the call's
+// line as run does. A JSON-RPC error, such as the SDK's answer to an unknown tool, a result the
+// tool itself returned, and every result of the other read tools pass unchanged, so an ordinary
+// mistake in a read tool's arguments keeps the SDK's diagnostic.
+func (c *Catalog) writeInputGuard(call Call) mcp.Middleware {
 	return func(next mcp.MethodHandler) mcp.MethodHandler {
 		return func(ctx context.Context, method string, req mcp.Request) (mcp.Result, error) {
 			start := time.Now()
-			if mode == guardKeyInArguments && method == "tools/call" {
+			if method == "tools/call" {
 				if refused, res, err := c.refuseKeyInArguments(ctx, call, req, start); refused {
 					return res, err
 				}
@@ -307,7 +300,7 @@ func (c *Catalog) writeInputGuard(call Call, mode guardMode) mcp.Middleware {
 var unknownToolHoldingKey = &jsonrpc.Error{Code: jsonrpc.CodeInvalidParams,
 	Message: "unknown tool: the requested name holds the API key this connection uses, so it is not repeated"}
 
-// refuseKeyInArguments is guardKeyInArguments' check of a tools/call request, which started
+// refuseKeyInArguments is writeInputGuard's key check of a tools/call request, which started
 // at start. refused is true when the request is answered here with res and err.
 func (c *Catalog) refuseKeyInArguments(ctx context.Context, call Call, req mcp.Request, start time.Time) (refused bool, res mcp.Result, err error) {
 	params, ok := req.GetParams().(*mcp.CallToolParamsRaw)
@@ -338,15 +331,16 @@ func (c *Catalog) refuseKeyInArguments(ctx context.Context, call Call, req mcp.R
 //
 // The execution's policy runs call.BeforeAttempt before every attempt. A panic in the call is
 // recovered here: the result is a fixed internal error, the log line names that outcome, and
-// nothing of the panic is shown or logged. The call's context and every attempt's resources are
-// released as the panic unwinds.
+// logPanic writes one ERROR record with the panic's type and stack, never its value. The call's
+// context and every attempt's resources are released as the panic unwinds.
 func (c *Catalog) run(ctx context.Context, name string, call Call, body func(ctx context.Context, exec *apiclient.Execution) (*mcp.CallToolResult, outcome)) (res *mcp.CallToolResult) {
 	start := time.Now()
 	ctx, done := c.callContext(ctx, call)
 	defer done()
 	var out outcome
 	defer func() {
-		if recover() != nil {
+		if v := recover(); v != nil {
+			c.logPanic(ctx, name, call, v)
 			res, out = errorOutcome(errorBody{Kind: kindInternal, Message: toolPanicMessage})
 			c.logCall(ctx, name, call, out, start)
 		}
@@ -414,6 +408,46 @@ func (c *Catalog) logCall(ctx context.Context, name string, call Call, out outco
 		attrs = append(attrs, slog.String("problem_type", out.problemType))
 	}
 	c.logger.LogAttrs(context.WithoutCancel(ctx), slog.LevelInfo, "mcp tool call", attrs...)
+}
+
+// logPanic writes the one ERROR record of the panic v, recovered in a call of the tool name: the
+// tool, the request ID, the correlation ID when ctx carries one, the panic's type and the stack,
+// so that the defect behind an internal outcome can be found. It never writes v itself, which
+// can hold text from the call's arguments, such as a key pasted by mistake. The stack is
+// callStack's, which holds no argument values.
+func (c *Catalog) logPanic(ctx context.Context, name string, call Call, v any) {
+	attrs := []slog.Attr{
+		slog.String("tool", name),
+		slog.String("request_id", call.RequestID),
+		slog.String("panic_type", fmt.Sprintf("%T", v)),
+		slog.String("stack", callStack()),
+	}
+	if id, ok := ctx.Value(correlationKey{}).(string); ok {
+		attrs = append(attrs, slog.String("correlation_id", id))
+	}
+	c.logger.LogAttrs(context.WithoutCancel(ctx), slog.LevelError, "mcp tool call panicked", attrs...)
+}
+
+// maxStackFrames bounds the frames callStack writes.
+const maxStackFrames = 64
+
+// callStack returns its caller's goroutine stack, innermost frame first, as one function name
+// and one file:line per frame, at most maxStackFrames frames. It is built from runtime.Callers,
+// so it holds program counters' symbols only: never an argument's value. The runtime's own
+// traceback (debug.Stack) is not used because it prints each frame's argument words, which can
+// hold the bytes of a fixed-size array such as a digest of the key.
+func callStack() string {
+	pcs := make([]uintptr, maxStackFrames)
+	// Skip runtime.Callers and callStack.
+	frames := runtime.CallersFrames(pcs[:runtime.Callers(2, pcs)])
+	var b strings.Builder
+	for {
+		f, more := frames.Next()
+		fmt.Fprintf(&b, "%s\n\t%s:%d\n", f.Function, f.File, f.Line)
+		if !more {
+			return b.String()
+		}
+	}
 }
 
 // ended returns why ctx has ended: its error, or context.DeadlineExceeded once the clock has

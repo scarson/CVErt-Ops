@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -23,6 +24,22 @@ import (
 	"github.com/scarson/cvert-ops/internal/apiclient"
 	"github.com/scarson/cvert-ops/internal/mcpserver"
 )
+
+// mcpWatchToolNames is every tool the endpoint offers a watch-scope key, as the SDK lists them:
+// by name.
+var mcpWatchToolNames = []string{
+	mcpserver.ToolCheckComponents, mcpserver.ToolGetAdvisory, mcpserver.ToolGetFixStatus,
+	mcpserver.ToolListAlertEvents, mcpserver.ToolListWatchlistItems, mcpserver.ToolListWatchlists,
+	mcpserver.ToolSearchAdvisories, mcpserver.ToolWhoami,
+}
+
+// mcpFullToolNames is every tool the endpoint offers a full-scope key in the default
+// deployment: the watch-scope tools and the three rule tools, by name.
+var mcpFullToolNames = []string{
+	mcpserver.ToolCheckComponents, mcpserver.ToolDryRunRule, mcpserver.ToolGetAdvisory, mcpserver.ToolGetFixStatus,
+	mcpserver.ToolListAlertEvents, mcpserver.ToolListRules, mcpserver.ToolListWatchlistItems, mcpserver.ToolListWatchlists,
+	mcpserver.ToolSearchAdvisories, mcpserver.ToolValidateRule, mcpserver.ToolWhoami,
+}
 
 // TestProblemTypesMatchClient fails when a server constant that the client wrapper copied is
 // renamed or changed: the wrapper cannot import internal/api, so only this test compares them.
@@ -84,10 +101,7 @@ func newMCPProtocolFixture(t *testing.T, enabled bool) *mcpProtocolFixture {
 	srv.orgRL.Stop()
 	srv.orgRL = newOrgRateLimiter(func() time.Time { return frozen }, time.Hour)
 	handler := srv.Handler()
-	ep, err := newMCPEndpoint(srv, srv.rootRouter, srv.rootRouter, nil)
-	if err != nil {
-		t.Fatalf("newMCPEndpoint: %v", err)
-	}
+	ep := newMCPEndpoint(srv, srv.rootRouter, srv.rootRouter, nil)
 	orgID := uuid.New()
 	id := &apiKeyIdentity{
 		UserID: uuid.New(), KeyID: uuid.New(), OrgID: orgID,
@@ -486,8 +500,9 @@ func TestMCPProtocol(t *testing.T) {
 		for _, tool := range list.Tools {
 			names = append(names, tool.Name)
 		}
-		if len(names) != 1 || names[0] != "whoami" {
-			t.Errorf("tools = %v, want [whoami]", names)
+		// The fixture's identity is a full-scope member key.
+		if want := mcpFullToolNames; !slices.Equal(names, want) {
+			t.Errorf("tools = %v, want %v", names, want)
 		}
 	})
 

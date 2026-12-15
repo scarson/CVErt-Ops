@@ -288,6 +288,7 @@ cd web && npm install && npm run dev
 
 Frontend: http://localhost:5173 (Vite proxies API calls to Go backend on :8080)
 Mailpit UI: http://localhost:8025
+DBSC (device-bound sessions in Chrome) never runs over http://localhost: to test it, follow `docs/development/dbsc-local-testing.md` (self-signed certificate, Vite over HTTPS, scratch Chrome profile, inspection through the DevTools protocol)
 
 ## Tech Stack
 
@@ -417,6 +418,7 @@ When suppression is necessary, prefer **inline `//nolint:linter // reason`** ove
 
 ```
 cmd/cvert-ops/       # cobra CLI entry points
+cmd/cvert/           # cvert, the REST API's command-line client (docs/client.md); links no server package
 internal/ai/         # LLM client (Gemini) + quota
 internal/alert/      # alert DSL compiler + evaluator
 internal/api/        # huma HTTP handlers + middleware

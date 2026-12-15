@@ -101,12 +101,12 @@ notes and commit messages.
      in the Deviations / Discoveries subsections below it — never above the table. -->
 
 **Plan review:** ✅ COMPLETED 2026-12-14 — 1 round by the area's Astra collaborator (`codex-collab` `cvert-testaudit-store-data`, turn 19, STATUS OK), plan and diff together; no correctness findings, one wording correction applied. `plan-review-cycle` was not run: CAMPAIGN.md section 11 forbids starting Claude subagents and section 8 names Astra as the plan reviewer.
-**Overall:** 1/2 phases shipped; phase 2 in progress (PR to `dev`).
+**Overall:** All phases shipped; PR #441 merged at `a9520168` on 2026-12-14.
 
 | Phase | Status | Ship SHA(s) | Notes |
 |---|---|---|---|
 | 1 — Conversion | ✅ Shipped | `e719db4f` | 2026-12-14 |
-| 2 — Verification and PR | 🚧 In progress | — | PR #441 (https://github.com/scarson/CVErt-Ops/pull/441), branch `claude/store-ingest-helpers-mustingest` |
+| 2 — Verification and PR | ✅ Shipped | merge `a9520168` | PR #441 (https://github.com/scarson/CVErt-Ops/pull/441) merged 2026-12-14 |
 
 ### Deviations
 - The change is small and the orchestrator specified it, so the plan was written after it, and the Astra review covers the plan and the diff in one round.
@@ -125,7 +125,7 @@ notes and commit messages.
 
 ## Phase 2 — Verification and PR
 
-**Execution Status:** 🚧 IN PROGRESS — claimed 2026-12-14 11:50Z (branch `claude/store-ingest-helpers-mustingest`)
+**Execution Status:** ✅ SHIPPED — PR #441 merged at `a9520168` on 2026-12-14
 
 1. Every test in the seven files that call the three helpers (78 tests, 86 cases), by name, before and after: `diff-cases` SAME.
 2. Break test: the `cve_sources` upsert names a missing column (`internal/store/generated/cves.sql.go:1217`); a caller of each helper fails at setup: `check_test.go:504` (`ingestPatch`), `cve_fix_first_seen_test.go:56` (`ingestBareCVE`), `fix_status_test.go:87` (former `ingestFixStatusPatch`), each "setup: Ingest(...): merge: upsert cve_sources: ERROR: column ...". Restored with `git checkout --`.

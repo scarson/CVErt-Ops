@@ -9,11 +9,12 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
-	"net/url"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/scarson/cvert-ops/internal/testutil/reroute"
 
 	"golang.org/x/time/rate"
 )
@@ -665,20 +666,6 @@ func TestDetailToPatch_CWEChainTakesFirst(t *testing.T) {
 
 // --- Fetch integration tests ---
 
-// redirectTransport intercepts outbound requests and rewrites their scheme/host
-// to point at the httptest server.
-type redirectTransport struct {
-	targetURL string
-	inner     http.RoundTripper
-}
-
-func (rt *redirectTransport) RoundTrip(req *http.Request) (*http.Response, error) {
-	u, _ := url.Parse(rt.targetURL)
-	req.URL.Scheme = u.Scheme
-	req.URL.Host = u.Host
-	return rt.inner.RoundTrip(req)
-}
-
 func TestFetch_Success(t *testing.T) {
 	t.Parallel()
 
@@ -720,10 +707,7 @@ func TestFetch_Success(t *testing.T) {
 	defer ts.Close()
 
 	client := &http.Client{
-		Transport: &redirectTransport{
-			targetURL: ts.URL,
-			inner:     http.DefaultTransport,
-		},
+		Transport: reroute.To(ts.URL),
 	}
 	adapter := newTestAdapter(client)
 
@@ -801,10 +785,7 @@ func TestFetch_DetailNotFound(t *testing.T) {
 	defer ts.Close()
 
 	client := &http.Client{
-		Transport: &redirectTransport{
-			targetURL: ts.URL,
-			inner:     http.DefaultTransport,
-		},
+		Transport: reroute.To(ts.URL),
 	}
 	adapter := newTestAdapter(client)
 
@@ -859,10 +840,7 @@ func TestFetch_NonFiniteCVSSScoreDropped(t *testing.T) {
 	defer ts.Close()
 
 	client := &http.Client{
-		Transport: &redirectTransport{
-			targetURL: ts.URL,
-			inner:     http.DefaultTransport,
-		},
+		Transport: reroute.To(ts.URL),
 	}
 	adapter := newTestAdapter(client)
 
@@ -936,10 +914,7 @@ func TestFetch_Pagination(t *testing.T) {
 	defer ts.Close()
 
 	client := &http.Client{
-		Transport: &redirectTransport{
-			targetURL: ts.URL,
-			inner:     http.DefaultTransport,
-		},
+		Transport: reroute.To(ts.URL),
 	}
 	adapter := newTestAdapter(client)
 
@@ -1045,10 +1020,7 @@ func TestFetch_InvalidCursorDate(t *testing.T) {
 	defer ts.Close()
 
 	client := &http.Client{
-		Transport: &redirectTransport{
-			targetURL: ts.URL,
-			inner:     http.DefaultTransport,
-		},
+		Transport: reroute.To(ts.URL),
 	}
 	adapter := newTestAdapter(client)
 
@@ -1082,10 +1054,7 @@ func TestFetch_DetailHTTPError(t *testing.T) {
 	defer ts.Close()
 
 	client := &http.Client{
-		Transport: &redirectTransport{
-			targetURL: ts.URL,
-			inner:     http.DefaultTransport,
-		},
+		Transport: reroute.To(ts.URL),
 	}
 	adapter := newTestAdapter(client)
 
@@ -1160,10 +1129,7 @@ func TestFetch_ListHTTPError(t *testing.T) {
 	defer ts.Close()
 
 	client := &http.Client{
-		Transport: &redirectTransport{
-			targetURL: ts.URL,
-			inner:     http.DefaultTransport,
-		},
+		Transport: reroute.To(ts.URL),
 	}
 	adapter := newTestAdapter(client)
 
@@ -1210,7 +1176,7 @@ func TestFetch_LastPageAdvancesCursor(t *testing.T) {
 	defer ts.Close()
 
 	client := &http.Client{
-		Transport: &redirectTransport{targetURL: ts.URL, inner: http.DefaultTransport},
+		Transport: reroute.To(ts.URL),
 	}
 	adapter := newTestAdapter(client)
 
@@ -1283,7 +1249,7 @@ func fetchWithLimiter(t *testing.T, ctx context.Context, lim *rate.Limiter) (int
 	}))
 	defer ts.Close()
 
-	a := New(&http.Client{Transport: &redirectTransport{targetURL: ts.URL, inner: http.DefaultTransport}})
+	a := New(&http.Client{Transport: reroute.To(ts.URL)})
 	a.rateLimiter = lim
 	_, err := a.Fetch(ctx, nil)
 	return requests.Load(), err

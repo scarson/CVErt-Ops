@@ -2657,6 +2657,7 @@ export interface components {
             readonly $schema?: string;
             /** @description Secrets are masked for every role. custom_headers keeps header names with each value replaced by [REDACTED]; url is reduced to scheme://host/***. A webhook format of json or slack is shown unmasked; a webhook config stored without a format is delivered as json. The value of any field delivery does not read is replaced by [REDACTED]. */
             config: unknown;
+            /** Format: date-time */
             created_at: string;
             id: string;
             name: string;
@@ -2664,6 +2665,7 @@ export interface components {
             /** @description Webhook channels only. Shown once, at creation. */
             signing_secret?: string;
             type: string;
+            /** Format: date-time */
             updated_at: string;
         };
         ChannelEntry: {
@@ -2675,11 +2677,13 @@ export interface components {
             readonly $schema?: string;
             /** @description Secrets are masked for every role. custom_headers keeps header names with each value replaced by [REDACTED]; url is reduced to scheme://host/***. A webhook format of json or slack is shown unmasked; a webhook config stored without a format is delivered as json. The value of any field delivery does not read is replaced by [REDACTED]. */
             config: unknown;
+            /** Format: date-time */
             created_at: string;
             id: string;
             name: string;
             org_id: string;
             type: string;
+            /** Format: date-time */
             updated_at: string;
         };
         CheckAdvisory: {
@@ -2774,7 +2778,7 @@ export interface components {
             not_affected: number;
             /**
              * Format: int64
-             * @description Advisory records whose CVE is rejected or withdrawn; they take no part in the status.
+             * @description Advisory records whose stored record is rejected or withdrawn. Each is skipped when the version is evaluated, but its presence can still establish that a distribution package exists.
              */
             retracted: number;
         };
@@ -2866,6 +2870,8 @@ export interface components {
              * @enum {string}
              */
             status: "affected" | "not_affected" | "unresolved" | "cannot_evaluate" | "no_advisory_found" | "invalid";
+            /** @description What this item's candidate rows hold for the request's target_id. Present on every result, invalid items included, when the request has a target_id, and absent otherwise. It never replaces status: status stays the item's verdict, and only status not_affected clears the version. */
+            target?: components["schemas"]["CheckTarget"];
             /** @description Warnings about the answer. */
             warnings: "cna_product_not_mapped"[];
         };
@@ -2900,6 +2906,8 @@ export interface components {
             epss_threshold?: number;
             /** @description The components to check, answered in this order. An item that cannot be read is answered with status invalid; the others are still answered. */
             items: components["schemas"]["CheckItem"][];
+            /** @description An advisory or CVE ID to answer for every item, such as CVE-2026-109618: each result then carries target. It is compared exactly, case included, with stored advisory IDs and with the CVE each ID names. 1 to 256 characters, with no whitespace, control character or /. An ID the corpus does not hold is answered like any other. Null or absent: no result carries target. */
+            target_id?: string | null;
         };
         CheckResults: {
             /**
@@ -2921,6 +2929,44 @@ export interface components {
             priority_epss_threshold: number;
             /** @description One result per request item, in request order. */
             results: components["schemas"]["CheckItemResult"][];
+        };
+        CheckTarget: {
+            /** @description True when every candidate row of the item was read and grouped into advisory records. False for an invalid item and for an item whose candidates were not all read (status cannot_evaluate with reason too_many_candidates); records is then empty and says nothing. True says the item's candidate rows were processed, not that the feeds are complete: an item with data_complete false can have evaluated true. */
+            evaluated: boolean;
+            /** @description The request's target_id, as sent. */
+            id: string;
+            /** @description Each of the item's advisory records whose advisory_id is the target_id, or whose advisory_id names the target_id as its CVE (a CVE record, or a per-CVE distribution tracker record such as UBUNTU-CVE-2026-109618), in advisory_id order. Matching uses the stored advisory ID only: an advisory stored under another ID is not found by a feed's own ID or alias for it. Empty with evaluated true means no matching record among this item's candidate rows; it does not say whether the advisory exists, and it does not say the component is safe. Empty when evaluated is false. Every match is listed. */
+            records: components["schemas"]["CheckTargetRecord"][];
+        };
+        CheckTargetRecord: {
+            /** @description Advisory or CVE ID; works with GET /cves/{cve_id}. */
+            advisory_id: string;
+            /** @description CVE IDs the advisory names, from its ID, as on a listed advisory. */
+            cve_ids: string[];
+            /**
+             * @description This one record's outcome for the version. affected: the record reports the version affected. not_affected: this record does not report the version affected; it does not clear the version, which only the item's status not_affected does. cannot_evaluate: the record could not be evaluated for the version; see reason. retracted: the stored advisory record is rejected or withdrawn; it is counted as retracted and skipped when the version is evaluated, though its presence can still establish that a distribution package exists. Each record is counted once in the item's counts under its disposition.
+             * @enum {string}
+             */
+            disposition: "affected" | "not_affected" | "cannot_evaluate" | "retracted";
+            /** @description As on a listed advisory; null when fixed_version is null or comes from an NVD or CNA range. */
+            fix_ecosystem: string | null;
+            /**
+             * @description As on a listed advisory; null when fixed_version is null.
+             * @enum {string|null}
+             */
+            fix_major: "same" | "different" | "unknown" | null;
+            /** @description As on a listed advisory, also when the record is beyond the advisories listed; null unless disposition is affected and a fix is known. */
+            fixed_version: string | null;
+            /**
+             * @description As on a listed advisory; null unless disposition is affected.
+             * @enum {string|null}
+             */
+            priority: "kev_ransomware" | "kev" | "epss_high" | "other" | null;
+            /**
+             * @description Why the record could not be evaluated, as on a listed advisory; null unless disposition is cannot_evaluate.
+             * @enum {string|null}
+             */
+            reason: "unknown_version_scheme" | "invalid_version" | "invalid_range" | "commit_ranges_only" | "no_version_bounds" | "cna_cannot_clear" | "cna_indeterminate" | "cna_name_uncertain" | "cna_product_not_mapped" | "data_incomplete" | "distro_package_not_found" | "too_many_candidates" | "too_many_ranges" | "evaluation_failed" | "sdk_version_not_comparable" | "distro_stream_incomplete" | null;
         };
         CreateAPIKeyBody: {
             /**
@@ -5481,6 +5527,8 @@ export interface operations {
             cookie?: {
                 /** @description Remember-device token (optional) */
                 mfa_device_token?: string;
+                /** @description Access token cookie of an earlier session, which the sign-in ends (optional) */
+                access_token?: string;
             };
         };
         requestBody: {
@@ -5516,6 +5564,8 @@ export interface operations {
             header?: never;
             path?: never;
             cookie?: {
+                /** @description Access token cookie */
+                access_token?: string;
                 /** @description Refresh token cookie */
                 refresh_token?: string;
             };
@@ -5556,6 +5606,7 @@ export interface operations {
             /** @description OK */
             200: {
                 headers: {
+                    "Secure-Session-Registration"?: string;
                     [name: string]: unknown;
                 };
                 content: {
@@ -5855,6 +5906,8 @@ export interface operations {
             path?: never;
             cookie?: {
                 mfa_pending_token?: string;
+                /** @description Access token cookie of an earlier session, which completing the sign-in ends (optional) */
+                access_token?: string;
             };
         };
         requestBody: {
@@ -6014,7 +6067,10 @@ export interface operations {
             query?: never;
             header?: never;
             path?: never;
-            cookie?: never;
+            cookie?: {
+                /** @description Access token cookie of an earlier session, which a reset that leaves an MFA step pending ends (optional) */
+                access_token?: string;
+            };
         };
         requestBody: {
             content: {

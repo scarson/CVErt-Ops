@@ -14,10 +14,8 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
-	"sort"
 	"strconv"
 	"strings"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -149,61 +147,25 @@ func TestApply_GoldenFiles(t *testing.T) {
 // seedNVDForEPSS fetches NVD golden fixtures and ingests them through the merge
 // pipeline so that CVE rows exist for EPSS to update.
 //
-// This intentionally duplicates the NVD fetch logic from testutil.fetchNVDGolden
-// rather than importing it. fetchNVDGolden returns patches without ingesting;
-// this function both fetches and ingests. Extracting a shared helper would require
-// exporting fetchNVDGolden (currently unexported) and adding an ingest callback,
-// which over-complicates the testutil API for a single consumer.
+// The pages come from testutil.NewNVDGoldenServer, the server SeedCorpus uses;
+// this function runs the adapter and the merge itself, because it ingests what
+// it fetches into the test's own database.
 func seedNVDForEPSS(t *testing.T, db *testutil.TestDB) []feed.CanonicalPatch {
 	t.Helper()
 
-	_, thisFile, _, _ := runtime.Caller(0)
-	// Navigate from internal/feed/epss/ up to internal/feed/nvd/testdata/golden/
-	nvdGoldenDir := filepath.Join(filepath.Dir(thisFile), "..", "nvd", "testdata", "golden")
-
-	entries, err := os.ReadDir(nvdGoldenDir)
+	srv, err := testutil.NewNVDGoldenServer()
 	if err != nil {
-		t.Fatalf("NVD golden fixtures missing at %s: %v", nvdGoldenDir, err)
+		t.Fatalf("NVD golden server: %v", err)
 	}
+	srv.CheckAtCleanup(t)
 
-	var pages []string
-	for _, e := range entries {
-		if filepath.Ext(e.Name()) == ".json" {
-			pages = append(pages, filepath.Join(nvdGoldenDir, e.Name()))
-		}
-	}
-	sort.Strings(pages)
-
-	var requestCount atomic.Int64
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if len(r.Header.Values("apiKey")) != 0 { //nolint:canonicalheader // written as the NVD adapter writes it; Go canonicalizes header names
-			t.Errorf("fixture request carried an NVD apiKey header")
-			http.Error(w, "apiKey header sent", http.StatusBadRequest)
-			return
-		}
-		idx := int(requestCount.Add(1)) - 1
-		if idx >= len(pages) {
-			http.Error(w, "no more pages", http.StatusNotFound)
-			return
-		}
-		data, readErr := os.ReadFile(pages[idx])
-		if readErr != nil {
-			http.Error(w, readErr.Error(), http.StatusInternalServerError)
-			return
-		}
-		w.Header().Set("Content-Type", "application/json")
-		w.Header().Set("Date", "Tue, 11 Mar 2026 10:00:00 GMT")
-		_, _ = w.Write(data)
-	}))
-	t.Cleanup(srv.Close)
-
-	client := testutil.NewFixtureClient("https://services.nvd.nist.gov", srv)
+	client := testutil.NewFixtureClient("https://services.nvd.nist.gov", srv.Server)
 
 	// No NVD_API_KEY: the fixture is one page, and the adapter's limiter lets its
 	// first request through at once whichever interval the key selects. Setting
 	// the key would also forbid t.Parallel. A key already in the environment is
 	// still read by nvd.New; the fixture client keeps it off the wire, and the
-	// fixture server above fails the test if one arrives.
+	// golden server refuses a request that carries one, which fails the test.
 	adapter := nvd.New(client)
 
 	initialCursor, _ := json.Marshal(nvd.Cursor{

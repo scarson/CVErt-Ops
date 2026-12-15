@@ -11,12 +11,15 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
-	"net/url"
 	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/scarson/cvert-ops/internal/testutil/defaultlog"
+
+	"github.com/scarson/cvert-ops/internal/testutil/reroute"
 
 	"github.com/scarson/cvert-ops/internal/feed"
 )
@@ -742,9 +745,7 @@ func TestParseKEV_TypeErrorSkipsRecord(t *testing.T) {
 	}`
 
 	var buf bytes.Buffer
-	origHandler := slog.Default().Handler()
-	slog.SetDefault(slog.New(slog.NewTextHandler(&buf, nil)))
-	t.Cleanup(func() { slog.SetDefault(slog.New(origHandler)) })
+	defaultlog.Replace(t, slog.NewTextHandler(&buf, nil))
 
 	patches, next, err := parseKEV(strings.NewReader(body), Cursor{})
 	if err != nil {
@@ -780,9 +781,7 @@ func TestParseKEV_SyntaxErrorStopsStream(t *testing.T) {
 	}`
 
 	var buf bytes.Buffer
-	origHandler := slog.Default().Handler()
-	slog.SetDefault(slog.New(slog.NewTextHandler(&buf, nil)))
-	t.Cleanup(func() { slog.SetDefault(slog.New(origHandler)) })
+	defaultlog.Replace(t, slog.NewTextHandler(&buf, nil))
 
 	patches, _, err := parseKEV(strings.NewReader(body), Cursor{})
 	if err != nil {
@@ -843,9 +842,7 @@ func TestParseKEV_IncompleteParseKeepsStoredCursor(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			var buf bytes.Buffer
-			origHandler := slog.Default().Handler()
-			slog.SetDefault(slog.New(slog.NewTextHandler(&buf, nil)))
-			t.Cleanup(func() { slog.SetDefault(slog.New(origHandler)) })
+			defaultlog.Replace(t, slog.NewTextHandler(&buf, nil))
 
 			patches, next, err := parseKEV(strings.NewReader(tt.body), tt.stored)
 			if err != nil {
@@ -1094,22 +1091,7 @@ func TestCanonicalPatch_KEVFieldsJSONNames(t *testing.T) {
 	}
 }
 
-// --- Fetch-level integration tests (httptest + redirectTransport) ---
-
-// redirectTransport intercepts outbound requests and rewrites their scheme/host
-// to point at the httptest server. This lets us test Fetch end-to-end without
-// modifying the hardcoded feedURL const.
-type redirectTransport struct {
-	targetURL string
-	inner     http.RoundTripper
-}
-
-func (rt *redirectTransport) RoundTrip(req *http.Request) (*http.Response, error) {
-	u, _ := url.Parse(rt.targetURL)
-	req.URL.Scheme = u.Scheme
-	req.URL.Host = u.Host
-	return rt.inner.RoundTrip(req)
-}
+// --- Fetch-level integration tests (httptest + reroute) ---
 
 // validKEVCatalog is a minimal KEV JSON catalog for Fetch tests.
 const validKEVCatalog = `{
@@ -1157,10 +1139,7 @@ func TestFetch_Success(t *testing.T) {
 	defer ts.Close()
 
 	client := &http.Client{
-		Transport: &redirectTransport{
-			targetURL: ts.URL,
-			inner:     http.DefaultTransport,
-		},
+		Transport: reroute.To(ts.URL),
 	}
 	adapter := New(client)
 
@@ -1226,10 +1205,7 @@ func TestFetch_ShortCircuit(t *testing.T) {
 	defer ts.Close()
 
 	client := &http.Client{
-		Transport: &redirectTransport{
-			targetURL: ts.URL,
-			inner:     http.DefaultTransport,
-		},
+		Transport: reroute.To(ts.URL),
 	}
 	adapter := New(client)
 
@@ -1265,10 +1241,7 @@ func TestFetch_CursorWithoutPatchVersionEmitsCatalog(t *testing.T) {
 	defer ts.Close()
 
 	client := &http.Client{
-		Transport: &redirectTransport{
-			targetURL: ts.URL,
-			inner:     http.DefaultTransport,
-		},
+		Transport: reroute.To(ts.URL),
 	}
 	adapter := New(client)
 
@@ -1313,9 +1286,7 @@ func TestFetch_RetryAfterIncompleteCatalogEmitsCatalog(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			var buf bytes.Buffer
-			origHandler := slog.Default().Handler()
-			slog.SetDefault(slog.New(slog.NewTextHandler(&buf, nil)))
-			t.Cleanup(func() { slog.SetDefault(slog.New(origHandler)) })
+			defaultlog.Replace(t, slog.NewTextHandler(&buf, nil))
 
 			var requests atomic.Int32
 			ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -1328,7 +1299,7 @@ func TestFetch_RetryAfterIncompleteCatalogEmitsCatalog(t *testing.T) {
 				_, _ = w.Write([]byte(validKEVCatalog))
 			}))
 			defer ts.Close()
-			client := &http.Client{Transport: &redirectTransport{targetURL: ts.URL, inner: http.DefaultTransport}}
+			client := &http.Client{Transport: reroute.To(ts.URL)}
 
 			// The previous run stored an earlier catalogue version.
 			stored := Cursor{CatalogVersion: "2025.01.14", DateReleased: "2025-01-14", PatchVersion: patchVersion}
@@ -1392,10 +1363,7 @@ func TestFetch_HTTPError(t *testing.T) {
 	defer ts.Close()
 
 	client := &http.Client{
-		Transport: &redirectTransport{
-			targetURL: ts.URL,
-			inner:     http.DefaultTransport,
-		},
+		Transport: reroute.To(ts.URL),
 	}
 	adapter := New(client)
 

@@ -199,6 +199,18 @@ func TestNullableEnumsRejectNilString(t *testing.T) {
 			gen.CheckItemResultReason("<nil>").Valid(),
 			gen.CheckItemResultReasonDistroListsFixesOnly.Valid(),
 			gen.CheckItemResultReason("").Valid()},
+		{"CheckTargetRecordFixMajor",
+			gen.CheckTargetRecordFixMajor("<nil>").Valid(),
+			gen.CheckTargetRecordFixMajorSame.Valid(),
+			gen.CheckTargetRecordFixMajor("").Valid()},
+		{"CheckTargetRecordPriority",
+			gen.CheckTargetRecordPriority("<nil>").Valid(),
+			gen.CheckTargetRecordPriorityKev.Valid(),
+			gen.CheckTargetRecordPriority("").Valid()},
+		{"CheckTargetRecordReason",
+			gen.CheckTargetRecordReason("<nil>").Valid(),
+			gen.CheckTargetRecordReasonInvalidVersion.Valid(),
+			gen.CheckTargetRecordReason("").Valid()},
 	}
 	for _, c := range cases {
 		if c.nilValid {

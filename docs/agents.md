@@ -135,6 +135,40 @@ Other members that qualify the answer:
 - `advisories_truncated` is true when more advisories applied than are listed. `status`, `priority` and `counts` use all of them. An advisory that is absent from `advisories` can still affect the version.
 - `matched_ranges_total` on an advisory counts every range that contains the version. It can be larger than the number `matched_ranges` lists. The verdict and the fix use every range.
 
+### Asking about one advisory
+
+To ask "is this component version affected by CVE-2026-109618", send the advisory or CVE ID as `target_id`. It applies to every item of the request:
+
+```json
+{"target_id": "CVE-2026-109618",
+ "items": [{"id": "php", "ecosystem": "Ubuntu:26.04:LTS", "name": "php8.5", "version": "8.5.4-0ubuntu1.4"}]}
+```
+
+Every result then has a `target` member, invalid items included. Without `target_id` (or with `target_id` null), no result has the member. The result above, cut to the members this section is about:
+
+```json
+{"index": 0, "id": "php", "status": "affected", "data_complete": true,
+ "counts": {"affected": 3, "cannot_evaluate": 0, "not_affected": 0, "retracted": 0, "cannot_evaluate_by_reason": {}},
+ "target": {"id": "CVE-2026-109618", "evaluated": true, "records": [
+   {"advisory_id": "UBUNTU-CVE-2026-109618", "cve_ids": ["CVE-2026-109618"], "disposition": "affected", "reason": null,
+    "fixed_version": "8.5.4-0ubuntu1.5", "fix_major": "same", "fix_ecosystem": "Ubuntu:26.04:LTS", "priority": "other"}]}}
+```
+
+`target_id` is an opaque, case-sensitive ID of 1 to 256 characters with no whitespace, no control character and no `/`; any other string is refused with 422 at `body.target_id`. The server matches it exactly against the stored advisory IDs of the item's candidate records: a record matches when its `advisory_id` is the target, or when its ID names the target as its CVE (a CVE record, or a per-CVE distribution tracker record such as `UBUNTU-CVE-2026-109618`). It does not resolve a feed's own ID or alias for an advisory that is stored under another ID. An ID the corpus does not hold is answered like any other.
+
+Each record has a `disposition`, the outcome for that one record. Tell these six readings apart:
+
+| What the block holds | What an agent may conclude |
+|---|---|
+| A record with `disposition` `affected` | This record reports the version affected. The item's `status` is then `affected`. The record carries the same fix and `priority` as the record's entry in `advisories`, also when the listing was cut before it. |
+| A record with `disposition` `not_affected` | This record does not report the version affected. That does not clear the version: only the item's `status` `not_affected` does. The item's status still accounts for other records, incomplete feeds and distributions whose feeds list issued fixes only. |
+| A record with `disposition` `cannot_evaluate` | This record could not be evaluated for the version; `reason` says why. Nothing about the version follows from it. |
+| A record with `disposition` `retracted` | The stored advisory record is rejected or withdrawn. It is counted as retracted and skipped when the version is evaluated. Its presence can still establish that a distribution package exists, which decides between `distro_package_not_found` and `no_advisory_found`. |
+| `evaluated` true, `records` empty | No record that matches the target is among this item's candidate records. That does not say whether the advisory exists, and it does not say the component is safe. |
+| `evaluated` false, `records` empty | The item's candidates were not all read: the item is `invalid`, or it is `cannot_evaluate` with reason `too_many_candidates`. The block says nothing. |
+
+`evaluated` true says the item's candidate records were all read and grouped. It says nothing about feed completeness: an item with `data_complete` false can have `evaluated` true. A target matches at most one record under its own ID and one per-CVE tracker record per distribution prefix, so `records` holds at most 5 entries, and every match is listed. Each record is also counted once in the item's `counts` under its disposition.
+
 ### Check limits
 
 - At most 500 items per request, within the 1 MiB request body limit.
@@ -238,6 +272,24 @@ The item list (`GET /orgs/{org_id}/watchlists/{id}/items`) answers 404 for a wat
 
 The item list pages with `limit` (1 to 50, default 50) and `next_cursor`, ordered by item ID. `next_cursor` is present only when another page follows.
 
+### Through the MCP endpoint
+
+A deployment that enables the MCP endpoint (`MCP_ENABLED`) can also offer the single add and the single delete as MCP tools: `add_watchlist_item` and `remove_watchlist_item`. Each is offered only when the deployment names it in `MCP_WRITE_TOOLS`, and only to a key whose effective role is `member` or higher (a watch-scoped key included). The two replace operations are never offered as MCP tools: one wrong call could empty a large watchlist. `add_watchlist_item` takes a `watchlist_id` and exactly one of `cve_id`, `ecosystem` with `package_name`, or `cpe`; it reports an item that was already present as a success with `already_present: true`. `remove_watchlist_item` takes a `watchlist_id` and an `item_id` from `list_watchlist_items`.
+
+A write whose request was sent, but whose outcome the tool could not confirm, is a tool error with `code` `write_outcome_unknown`: there was no complete answer, the answer could not be trusted, the server answered 5xx, or the call reached its deadline or was cancelled after sending, unless the client had already received a definitive refusal (404, 409 or 429, the confirmed duplicate of an add included). An answer that was discarded because the call ended stays unknown. The same holds when the tool's reply never reaches the agent. The server may have carried the write out. Before writing again, list the watchlist's items, every page, and compare the exact item (for an add) or the item ID (for a remove). If the listing reports `continuation_unavailable`, a missing item on that incomplete listing proves nothing: read the items through `GET /orgs/{org_id}/watchlists/{id}/items`, or treat the outcome as unresolved. An absent item shows the current state, not who removed it.
+
+A tool error of kind `invalid_input` means the tool refused the input before sending any request, so nothing changed. It covers both a refusal by the tool's input schema, which names no field or reason and repeats no argument, and a refusal by the tool's own checks, which gives `field` and `reason`.
+
+### Rule tools through the MCP endpoint
+
+A deployment that enables the MCP endpoint offers a full-scope key three read-only tools for alert rules; a watch-scoped key is offered none of them, as it cannot call the rule routes.
+
+- `list_rules` lists the org's rules (`GET /orgs/{org_id}/alert-rules`), with each rule's conditions exactly as stored. When a single rule is too large for the tool's result, it leaves out whole arrays, never parts of them: first `conditions` (with `conditions_omitted`), then, if that is not enough, `watchlist_ids` (with `watchlist_ids_omitted`), and sets `definition_complete` to false. A missing `watchlist_ids` is not a rule without a watchlist restriction. Read such a rule through `GET /orgs/{org_id}/alert-rules/{id}`.
+- `validate_rule` validates a rule without saving it. Validation checks the rule's structure and DSL. Supplying watchlist IDs can satisfy the regex narrowing requirement. Validation does not establish that those IDs are valid UUIDs or identify live watchlists in this organization. Use `dry_run_rule` with the unsaved rule to check the watchlists and evaluate the rule without saving it. `valid: false` is an ordinary result, not a tool error.
+- `dry_run_rule` evaluates a saved rule (`rule_id`) or an unsaved one (`rule`), with an optional `lookback_days` from 1 to 365, and writes no event. The candidate cap is 5,000 before regex post-filtering: when the whole-corpus answer is `partial`, its zero matches establish nothing; narrow the rule or restrict it to watchlists. Read both partial flags: a partial whole-corpus answer can come with a complete look-back, and a partial look-back has `days`, `since`, `basis` and `partial` and no counts. The look-back counts current matches published in the window, excluding CVEs with a missing or future publication date; it does not replay past evaluations, predict notifications or count existing events. The server runs two dry-runs at a time across all orgs (`dry_run_busy`, which the tool waits for) and limits each evaluation statement to ten seconds (`dry_run_time_limit`: narrow the rule or the look-back).
+
+Each request these tools send that the org's rate limiter admits spends one token, a smaller page or a busy retry included; a request the limiter refuses spends none.
+
 ## 7. Errors and recovery
 
 Every error the application itself answers is an RFC 9457 problem document (`application/problem+json`). Two kinds of response are not: a path the router does not know, or a method a route does not support, gets the router's plain 404 or 405. Keep the status of any unexpected response, even when its body does not decode as a problem.
@@ -272,7 +324,7 @@ Errors with no problem type:
 
 | Status | Meaning | What to do |
 |---|---|---|
-| 400 | A malformed query string (a semicolon separator, a bad percent escape), a credential in the URL, a path ID that is not a UUID, a body that is not valid JSON, an invalid filter, order, expand or limit value on the alert-event list, an invalid status filter on the alert-rule list, an invalid `item_type` on the item list. | Fix the request. |
+| 400 | A malformed query string (a semicolon separator, a bad percent escape), a null byte in the path or the query, a credential in the URL, a path ID that is not a UUID, a body that is not valid JSON, an invalid filter, order, expand or limit value on the alert-event list, an invalid status filter on the alert-rule list, an invalid `item_type` on the item list. | Fix the request. |
 | 401 | No credential, or one the server does not accept: an unknown, revoked or expired key, or a disabled creator. | Do not retry with the same key. Tell the operator. |
 | 403 | The effective role is below the operation's `x-min-role`, the key belongs to another org, or the creator is not an active member of the org. | Do not retry unchanged. Call `whoami` to read the current role. |
 | 404 | The resource does not exist in the org, or has been deleted. | Do not retry. |
@@ -318,6 +370,8 @@ Two other 429s can reach an agent. Neither has a problem type:
 | Advisories listed per check item | 100 | advisories | `POST /orgs/{org_id}/check` | `check.maxListedAdvisories` |
 | Matched ranges listed per advisory | 20 | ranges | `POST /orgs/{org_id}/check` | `check.maxMatchedRanges` |
 | Package name length in a check item | 512 | characters | `POST /orgs/{org_id}/check` | `check.maxNameLen` |
+| `target_id` length | 256 | characters | `POST /orgs/{org_id}/check` | `maxTargetIDLen` |
+| Target records per check result | 5 | records | `POST /orgs/{org_id}/check` | `check.MaxTargetRecords()` |
 | Check time limit | 30 | seconds | `POST /orgs/{org_id}/check` | `checkTimeout` |
 | Checks running at once on a server | 1 | requests | `POST /orgs/{org_id}/check` | `maxConcurrentChecks` |
 | Dry-runs running at once on a server | 2 | requests | both alert-rule dry-runs | `maxConcurrentDryRuns` |

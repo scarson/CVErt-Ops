@@ -67,6 +67,7 @@ func buildOpenAPISpec(t *testing.T) map[string]any {
 // undocumentedRoutePrefixes lists route families deliberately left out of the
 // spec, under /api/v1.
 var undocumentedRoutePrefixes = []string{
+	"/auth/dbsc/",  // browser protocol endpoints (DBSC), not a JSON API
 	"/auth/oauth/", // browser redirects to and from OAuth providers
 	"/auth/oidc/",  // browser redirects to and from OIDC providers
 	"/docs",        // huma's API documentation page
@@ -579,6 +580,19 @@ func TestOpenAPISpec_SSOCreateScopesOptional(t *testing.T) {
 	for _, r := range required {
 		if r == "scopes" {
 			t.Errorf("required = %v, want scopes optional", required)
+		}
+	}
+}
+
+// TestOpenAPISpec_ChannelEntryTimestampsAreDateTimes verifies that a channel's
+// created_at and updated_at, which the handlers write as RFC 3339, are
+// documented as date-time strings.
+func TestOpenAPISpec_ChannelEntryTimestampsAreDateTimes(t *testing.T) {
+	spec := buildOpenAPISpec(t)
+	props := spec["components"].(map[string]any)["schemas"].(map[string]any)["ChannelEntry"].(map[string]any)["properties"].(map[string]any)
+	for _, name := range []string{"created_at", "updated_at"} {
+		if got := props[name].(map[string]any)["format"]; got != "date-time" {
+			t.Errorf("ChannelEntry.%s format = %v, want date-time", name, got)
 		}
 	}
 }

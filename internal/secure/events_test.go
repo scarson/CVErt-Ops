@@ -14,6 +14,8 @@ func TestEventSeverityMapIsExhaustive(t *testing.T) {
 		EventAuthPasswordResetReq,
 		EventAuthPasswordChanged,
 		EventAuthTokenReuseDetected,
+		EventAuthClosedSessionRefresh,
+		EventAuthDBSCProofInvalid,
 		EventAuthAPIKeyCreated,
 		EventAuthAPIKeyUsedAfterRevoke,
 		EventAdminUserDisabled,

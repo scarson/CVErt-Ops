@@ -391,4 +391,57 @@ describe('auth store', () => {
       expect(localStorage.getItem('activeOrgId')).toBe('some-org')
     })
   })
+
+  describe('resetPassword', () => {
+    // A reset that leaves an MFA step pending clears the session cookies, and
+    // one that does not invalidates the reset user's sessions; either way the
+    // loaded user may be stale, so the store forgets it and the next navigation
+    // asks the server again.
+    it.each([
+      ['an MFA step pending', { pending: ['mfa_challenge'], methods: ['totp'] }],
+      ['no step pending', { pending: [] }],
+    ])('clears the loaded user after a reset with %s', async (_name, body) => {
+      vi.mocked(client.POST).mockResolvedValue({
+        data: body,
+        error: undefined,
+        response: { ok: true, status: 200 } as Response,
+      })
+
+      const auth = useAuthStore()
+      auth.user = makeUser()
+      auth.setActiveOrg('some-org')
+      auth.sessionChecked = true
+
+      const result = await auth.resetPassword('ab'.repeat(32), 'a-new-password-of-16')
+
+      expect(result.success).toBe(true)
+      expect(client.POST).toHaveBeenCalledTimes(1)
+      expect(client.POST).toHaveBeenCalledWith('/auth/reset-password', {
+        body: { token: 'ab'.repeat(32), new_password: 'a-new-password-of-16' },
+      })
+      expect(auth.isAuthenticated).toBe(false)
+      expect(auth.user).toBeNull()
+      expect(auth.activeOrgId).toBeNull()
+      expect(auth.sessionChecked).toBe(false)
+      expect(localStorage.getItem('activeOrgId')).toBeNull()
+    })
+
+    it('keeps the loaded user when the reset fails', async () => {
+      vi.mocked(client.POST).mockResolvedValue({
+        data: undefined,
+        error: { type: 'about:blank', status: 400, detail: 'invalid or expired reset token' },
+        response: { ok: false, status: 400 } as Response,
+      })
+
+      const auth = useAuthStore()
+      auth.user = makeUser()
+      auth.setActiveOrg('some-org')
+
+      const result = await auth.resetPassword('ab'.repeat(32), 'a-new-password-of-16')
+
+      expect(result).toEqual({ success: false, error: 'invalid or expired reset token' })
+      expect(auth.isAuthenticated).toBe(true)
+      expect(auth.activeOrgId).toBe('some-org')
+    })
+  })
 })

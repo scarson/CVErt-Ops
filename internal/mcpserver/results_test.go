@@ -500,14 +500,28 @@ func TestToolResults(t *testing.T) {
 		body := fmt.Sprintf(`{"type":"urn:cvert:error:key_scope","title":"Forbidden","status":403,`+
 			`"detail":"key %s refused","errors":[{"location":"header.Authorization","message":"Bearer %s"}],"marker":"RAW-BODY-MARKER"}`, testKey, testKey)
 		session := connect(t, c, whoamiCall(t, jsonResponse(http.StatusForbidden, body, "X-Secret-Header", "HEADER-MARKER")))
-		text := resultText(t, callTool(t, session, ToolWhoami))
-		for _, secret := range []string{testKey, strings.TrimPrefix(testKey, "cvo_"), "RAW-BODY-MARKER", "HEADER-MARKER"} {
-			if strings.Contains(text, secret) {
-				t.Errorf("tool result holds %q:\n%s", secret, text)
+		for tool, args := range map[string]map[string]any{
+			ToolWhoami: nil, ToolListAlertEvents: nil, ToolListWatchlists: nil,
+			ToolListWatchlistItems: {"watchlist_id": "1a2b3c4d-5e6f-4a1b-8c2d-3e4f5a6b7c8d"},
+		} {
+			res := callToolArgs(t, session, tool, args)
+			text := resultText(t, res)
+			if !res.IsError {
+				t.Errorf("%s: the refusal was not an error result: %s", tool, text)
 			}
+			for _, secret := range []string{testKey, strings.TrimPrefix(testKey, "cvo_"), "RAW-BODY-MARKER", "HEADER-MARKER"} {
+				if strings.Contains(text, secret) {
+					t.Errorf("%s: tool result holds %q:\n%s", tool, secret, text)
+				}
+			}
+		}
+		for _, secret := range []string{testKey, strings.TrimPrefix(testKey, "cvo_"), "RAW-BODY-MARKER", "HEADER-MARKER"} {
 			if strings.Contains(logs.String(), secret) {
 				t.Errorf("log holds %q:\n%s", secret, logs.String())
 			}
+		}
+		if n := strings.Count(logs.String(), `"msg":"mcp tool call"`); n != 4 {
+			t.Errorf("log has %d tool call lines, want 4:\n%s", n, logs.String())
 		}
 	})
 
@@ -597,6 +611,21 @@ func TestToolResults(t *testing.T) {
 		if got["kind"] != "result_too_large" {
 			t.Errorf("kind = %v, want result_too_large", got["kind"])
 		}
+	})
+
+	t.Run("search, advisory and fix-status results", func(t *testing.T) {
+		t.Parallel()
+		testDataResults(t)
+	})
+
+	t.Run("check_components results", func(t *testing.T) {
+		t.Parallel()
+		testCheckResults(t)
+	})
+
+	t.Run("alert event and watchlist results", func(t *testing.T) {
+		t.Parallel()
+		testListResults(t)
 	})
 
 	t.Run("one log line per call", func(t *testing.T) {

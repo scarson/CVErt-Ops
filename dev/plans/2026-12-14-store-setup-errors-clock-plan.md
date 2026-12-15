@@ -101,13 +101,13 @@ notes and commit messages.
      in the Deviations / Discoveries subsections below it — never above the table. -->
 
 **Plan review:** ✅ COMPLETED 2026-12-14 — 1 round by the area's Astra collaborator (`codex-collab` `cvert-testaudit-store-data`, turn 9, STATUS OK); two corrections applied (a past `runAfter` so the claim check is clock-independent; `SELECT DISTINCT` in the fix-first-seen break test) plus the corrected prediction for the `ClaimJob` break and smaller notes. `plan-review-cycle` was not run: CAMPAIGN.md section 11 forbids starting Claude subagents and section 8 names Astra as the plan reviewer.
-**Overall:** 2/3 phases shipped; phase 3 in progress (PR to `dev`).
+**Overall:** All phases shipped; PR #399 merged at `2e8fea11` on 2026-12-14.
 
 | Phase | Status | Ship SHA(s) | Notes |
 |---|---|---|---|
 | 1 — Before runs | ✅ Shipped | — (runs only) | `20261214T092859Z-store-u1-before` (8 cases) |
 | 2 — Changes | ✅ Shipped | `fa86e572`, `1db5ae98`, `28571660` | 2026-12-14; `1db5ae98` and `28571660` add the recency check (see Deviations) |
-| 3 — Verification and PR | 🚧 In progress | — | PR #399 (https://github.com/scarson/CVErt-Ops/pull/399), branch `claude/store-setup-errors-clock`; Astra PR review turns 10 and 11 applied |
+| 3 — Verification and PR | ✅ Shipped | merge `2e8fea11` | PR #399 (https://github.com/scarson/CVErt-Ops/pull/399) merged 2026-12-14 |
 
 ### Deviations
 - Task 2.2: the SCIM backdating is one helper, `backdateSCIMConfig` in `scim_config_test.go`, used by both SCIM tests; the `UpdateSCIMConfig` break test covers it.
@@ -169,7 +169,7 @@ Break tests, each restored with `git checkout -- internal/store/generated/<file>
 
 ## Phase 3 — Verification and PR
 
-**Execution Status:** 🚧 IN PROGRESS — claimed 2026-12-14 09:38Z (branch `claude/store-setup-errors-clock`; steps 1-5 done)
+**Execution Status:** ✅ SHIPPED — PR #399 merged at `2e8fea11` on 2026-12-14
 
 1. After run of the eight tests, label `store-u1-after`; `test-targeted diff-cases`: SAME expected. Loop rows without `t.Run` in `TestInsertCVEFixFirstSeen_RecordsEachFixOnce` (the `first` validity loop and the three unchanged rows): state them before and after in the PR body.
 2. `--race --count 3` once for the eight tests.

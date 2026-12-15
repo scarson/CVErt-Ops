@@ -11,10 +11,11 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
-	"net/url"
 	"reflect"
 	"strings"
 	"testing"
+
+	"github.com/scarson/cvert-ops/internal/testutil/reroute"
 
 	"github.com/scarson/cvert-ops/internal/feed"
 )
@@ -771,19 +772,6 @@ func TestNullByteStripping(t *testing.T) {
 
 // --- Fetch integration tests ---
 
-// redirectTransport rewrites all request URLs to point at the test server,
-// allowing tests to intercept requests to the hardcoded bulkZIPURL constant.
-type redirectTransport struct {
-	target *url.URL
-	inner  http.RoundTripper
-}
-
-func (rt *redirectTransport) RoundTrip(req *http.Request) (*http.Response, error) {
-	req.URL.Scheme = rt.target.Scheme
-	req.URL.Host = rt.target.Host
-	return rt.inner.RoundTrip(req)
-}
-
 // buildOSVZip creates an in-memory ZIP archive from the given entries.
 func buildOSVZip(t *testing.T, entries []zipEntry) []byte {
 	t.Helper()
@@ -833,12 +821,8 @@ func minimalOSVAdvisoryJSON(id string, aliases []string) []byte {
 // newTestAdapter creates an Adapter whose HTTP client redirects all requests
 // to the given test server.
 func newTestAdapter(ts *httptest.Server) *Adapter {
-	tsURL, _ := url.Parse(ts.URL)
 	client := &http.Client{
-		Transport: &redirectTransport{
-			target: tsURL,
-			inner:  http.DefaultTransport,
-		},
+		Transport: reroute.To(ts.URL),
 	}
 	return New(client)
 }

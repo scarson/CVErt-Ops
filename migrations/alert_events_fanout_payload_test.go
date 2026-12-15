@@ -1,4 +1,4 @@
-// ABOUTME: Applies migration 000071 to alert events on real Postgres: down, up, reruns and a partial apply.
+// ABOUTME: Applies migration 000074 to alert events on real Postgres: down, up, reruns and a partial apply.
 // ABOUTME: Checks the fanout_payload column, its not-suppressed constraint and the valid partial pending index.
 package migrations_test
 
@@ -22,8 +22,8 @@ import (
 )
 
 const (
-	fanoutPayloadUp         = "000071_alert_events_fanout_payload.up.sql"
-	fanoutPayloadDown       = "000071_alert_events_fanout_payload.down.sql"
+	fanoutPayloadUp         = "000074_alert_events_fanout_payload.up.sql"
+	fanoutPayloadDown       = "000074_alert_events_fanout_payload.down.sql"
 	fanoutPendingIndex      = "alert_events_fanout_pending_idx"
 	fanoutPayloadConstraint = "alert_events_fanout_payload_not_suppressed"
 )

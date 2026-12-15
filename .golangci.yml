@@ -22,8 +22,26 @@ linters:
     - misspell       # Spelling errors in comments and strings
     - revive         # Idiomatic Go style (replaces golint)
     - sloglint       # slog usage patterns (key-value pairs, context propagation)
+    - forbidigo      # Tests replace the default logger only through internal/testutil/defaultlog
 
   settings:
+    # slog.SetDefault with a handler other than slog's own also redirects the
+    # standard log package and clears its flags. Restoring only slog's built-in
+    # default does not undo that, so later default-logger output in the test
+    # binary is lost until the log package's writer is restored.
+    # defaultlog.Replace restores both. Scoped to test files below. Mutating the
+    # standard logger through its methods (log.Default().SetOutput) is not
+    # caught: forbidding those methods would also forbid configuring private loggers.
+    forbidigo:
+      analyze-types: true # match by package, so import aliases and function values are caught
+      exclude-godoc-examples: false # Example functions in test files are checked too
+      forbid:
+        - pattern: '^slog\.SetDefault$'
+          pkg: '^log/slog$'
+          msg: "in tests, use internal/testutil/defaultlog.Replace, which also restores the log package"
+        - pattern: '^log\.(SetOutput|SetFlags|SetPrefix)$'
+          pkg: '^log$'
+          msg: "in tests, use internal/testutil/defaultlog, which restores the log package's writer, flags and prefix"
     depguard:
       rules:
         version-comparison:
@@ -102,6 +120,41 @@ linters:
               desc: "the MCP tools must not link a database driver"
             - pkg: "database/sql$"
               desc: "the MCP tools must not open a database; database/sql/driver stays allowed because google/uuid imports it"
+        # The cvert command line reaches the API only through internal/apiclient, so its
+        # non-test files must not import server code or a database driver. Its test
+        # against a real server imports the server, which "!$test" leaves allowed.
+        # cmd/cvert's TestCLILinksNoServerPackage checks the same list over every
+        # package linked. Each repository path is listed twice, as above, so that
+        # internal/api does not also deny internal/apiclient.
+        cli-boundary:
+          files:
+            - "**/cmd/cvert/**"
+            - "!$test"
+          deny:
+            - pkg: "github.com/scarson/cvert-ops/internal/api$"
+              desc: "cvert calls the API through internal/apiclient; it must not link the server's handlers"
+            - pkg: "github.com/scarson/cvert-ops/internal/api/"
+              desc: "cvert calls the API through internal/apiclient; it must not link the server's handlers"
+            - pkg: "github.com/scarson/cvert-ops/internal/store$"
+              desc: "cvert must not link the server's database layer"
+            - pkg: "github.com/scarson/cvert-ops/internal/store/"
+              desc: "cvert must not link the server's database layer"
+            - pkg: "github.com/scarson/cvert-ops/internal/config$"
+              desc: "cvert must not link the server's configuration"
+            - pkg: "github.com/scarson/cvert-ops/internal/config/"
+              desc: "cvert must not link the server's configuration"
+            - pkg: "github.com/scarson/cvert-ops/internal/merge$"
+              desc: "cvert must not link the server's merge pipeline"
+            - pkg: "github.com/scarson/cvert-ops/internal/merge/"
+              desc: "cvert must not link the server's merge pipeline"
+            - pkg: "github.com/scarson/cvert-ops/web$"
+              desc: "cvert must not link the embedded web UI, so it builds without web/dist"
+            - pkg: "github.com/scarson/cvert-ops/web/"
+              desc: "cvert must not link the embedded web UI, so it builds without web/dist"
+            - pkg: "github.com/jackc/pgx"
+              desc: "cvert must not link a database driver"
+            - pkg: "database/sql$"
+              desc: "cvert must not open a database; database/sql/driver stays allowed because google/uuid imports it"
 
     exhaustruct:
       # Only enforce completeness for http.Server — catches the Slowloris-critical
@@ -152,6 +205,16 @@ linters:
         linters:
           - exhaustruct
           - errcheck
+
+      # forbidigo's rules are for tests only: production code sets the default
+      # logger at startup (cmd/cvert-ops), and defaultlog is the one helper
+      # that replaces it for tests.
+      - path-except: "_test\\.go$"
+        linters:
+          - forbidigo
+      - path: "internal/testutil/defaultlog/"
+        linters:
+          - forbidigo
 
       # Generated code produced by sqlc — do not lint.
       - path: "internal/store/generated/"

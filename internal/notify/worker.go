@@ -44,7 +44,7 @@ type WorkerConfig struct {
 // shorter threshold, stuck-delivery recovery could hand a delivery still sending to
 // another claim, and both would send a chunk. StuckThreshold has no environment
 // setting, so only a caller's bug can set it lower.
-const minStuckThreshold = slackAttemptBudget + webhookClientTimeout
+const minStuckThreshold = slackAttemptBudget + outboundClientTimeout
 
 // Worker polls notification_deliveries and executes outbound deliveries (webhook or email).
 type Worker struct {
@@ -70,7 +70,7 @@ type Worker struct {
 	// tests.
 	renewClaim func(ctx context.Context, claim store.ClaimedDelivery) (owned bool, err error)
 	// chunkTimeout bounds one chunk's request, counted from before its claim renewal;
-	// it is webhookClientTimeout, replaced only by tests.
+	// it is outboundClientTimeout, replaced only by tests.
 	chunkTimeout time.Duration
 	// recoveryPageSize is the most orphaned events one recovery pass reads; it is
 	// defaultRecoveryPageSize, replaced only by tests.
@@ -132,7 +132,7 @@ func NewWorker(st *store.Store, client *http.Client, cfg WorkerConfig, smtpCfg S
 		pacer:            slackPacer,
 		recordChunkSent:  st.RecordChunkSent,
 		renewClaim:       st.RenewDeliveryClaim,
-		chunkTimeout:     webhookClientTimeout,
+		chunkTimeout:     outboundClientTimeout,
 		recoveryPageSize: defaultRecoveryPageSize,
 		recoveryBound:    st.AlertRecoveryBound,
 		orphanPage:       st.OrphanedAlertEvents,

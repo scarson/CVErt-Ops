@@ -59,20 +59,40 @@ const (
 // content and as the one text block. A value that does not marshal, or whose text is over
 // ResultBudget, gives an error result instead.
 func renderResult(v any) *mcp.CallToolResult {
+	res, _ := renderOutcome(v)
+	return res
+}
+
+// renderOutcome is renderResult with the outcome the log line names: ok, or the error kind
+// of the result that replaced v.
+func renderOutcome(v any) (*mcp.CallToolResult, outcome) {
+	return renderAs(v, false, outcomeOK)
+}
+
+// partialResult returns v, an answer with parts the tool could not give, as an error result
+// that carries it whole: IsError is true, so a caller that reads only the flag does not take
+// the answer as complete. out is the outcome the log line names. A v that does not fit
+// ResultBudget is replaced as renderResult replaces one.
+func partialResult(v any, out outcome) (*mcp.CallToolResult, outcome) {
+	return renderAs(v, true, out)
+}
+
+func renderAs(v any, isError bool, out outcome) (*mcp.CallToolResult, outcome) {
 	text, err := json.Marshal(v)
 	if err != nil {
-		return errorResult(errorBody{Kind: kindInternal, Message: "The tool could not encode its result."})
+		return errorOutcome(errorBody{Kind: kindInternal, Message: "The tool could not encode its result."})
 	}
 	if n := jsonTextLen(text); n > ResultBudget {
-		return errorResult(errorBody{
+		return errorOutcome(errorBody{
 			Kind:    kindResultTooLarge,
 			Message: fmt.Sprintf("The result is %d characters, over this tool's budget of %d.", n, ResultBudget),
 		})
 	}
 	return &mcp.CallToolResult{
+		IsError:           isError,
 		StructuredContent: json.RawMessage(text),
 		Content:           []mcp.Content{&mcp.TextContent{Text: string(text)}},
-	}
+	}, out
 }
 
 // jsonTextLen counts JSON text in UTF-16 code units. json.Marshal writes valid UTF-8.
@@ -123,7 +143,10 @@ func cutEscaped(s string, limit int) (string, bool) {
 // wrapper's typed error fields, which hold the key redacted, or from this package's fixed
 // text: never an unwrapped cause, a raw body or a header.
 type errorBody struct {
-	Kind    string `json:"kind"`
+	Kind string `json:"kind"`
+	// Code tells apart the causes of one kind that need different recoveries, when a kind has
+	// them; it is a stable value of this package, never an API problem type.
+	Code    string `json:"code,omitempty"`
 	Message string `json:"message"`
 	// Operation is the API operation the error came from, when there was one.
 	Operation string `json:"operation,omitempty"`

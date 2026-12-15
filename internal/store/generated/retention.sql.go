@@ -141,6 +141,32 @@ func (q *Queries) CleanupAuditLog(ctx context.Context, arg CleanupAuditLogParams
 	return result.RowsAffected()
 }
 
+const cleanupBrowserSessions = `-- name: CleanupBrowserSessions :execrows
+WITH doomed AS (
+    SELECT id FROM browser_sessions
+    WHERE COALESCE(ended_at, idle_expires_at) < $1::timestamptz
+      AND NOT EXISTS (SELECT 1 FROM refresh_tokens rt WHERE rt.session_id = browser_sessions.id AND rt.expires_at >= $1::timestamptz)
+    ORDER BY COALESCE(ended_at, idle_expires_at) LIMIT $2::int
+)
+DELETE FROM browser_sessions s USING doomed WHERE s.id = doomed.id
+`
+
+type CleanupBrowserSessionsParams struct {
+	Cutoff    time.Time
+	BatchSize int32
+}
+
+// A session counts from when it ended or, never ended, from when it went idle. A session
+// with a refresh token expiring at or after the cutoff is kept. Deleting a session
+// deletes its challenges and refresh tokens (ON DELETE CASCADE).
+func (q *Queries) CleanupBrowserSessions(ctx context.Context, arg CleanupBrowserSessionsParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, cleanupBrowserSessions, arg.Cutoff, arg.BatchSize)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
 const cleanupCveRawPayloads = `-- name: CleanupCveRawPayloads :execrows
 
 WITH doomed AS (
@@ -160,6 +186,28 @@ type CleanupCveRawPayloadsParams struct {
 // ABOUTME: Each query deletes up to batch_size rows older than cutoff per call.
 func (q *Queries) CleanupCveRawPayloads(ctx context.Context, arg CleanupCveRawPayloadsParams) (int64, error) {
 	result, err := q.db.ExecContext(ctx, cleanupCveRawPayloads, arg.Cutoff, arg.BatchSize)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
+const cleanupDBSCChallenges = `-- name: CleanupDBSCChallenges :execrows
+WITH doomed AS (
+    SELECT challenge_hash FROM dbsc_challenges
+    WHERE expires_at < $1::timestamptz
+    ORDER BY expires_at LIMIT $2::int
+)
+DELETE FROM dbsc_challenges c USING doomed WHERE c.challenge_hash = doomed.challenge_hash
+`
+
+type CleanupDBSCChallengesParams struct {
+	Cutoff    time.Time
+	BatchSize int32
+}
+
+func (q *Queries) CleanupDBSCChallenges(ctx context.Context, arg CleanupDBSCChallengesParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, cleanupDBSCChallenges, arg.Cutoff, arg.BatchSize)
 	if err != nil {
 		return 0, err
 	}

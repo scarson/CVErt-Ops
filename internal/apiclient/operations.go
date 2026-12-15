@@ -69,45 +69,49 @@ func (c *Client) GetCVEFixStatus(exec *Execution, id string) (*Result[gen.CVEFix
 	}, nil, nil)
 }
 
-// ListAlertEvents lists an org's alert events.
+// ListAlertEvents lists an org's alert events. A page that lacks a required member, or a
+// feed page without the position it must carry, is a *DecodeError, never a page.
 func (c *Client) ListAlertEvents(exec *Execution, orgID openapi_types.UUID, params *gen.ListAlertEventsParams) (*Result[gen.SpecListAlertEventsOutputBody], error) {
-	return run[gen.SpecListAlertEventsOutputBody](c, exec, OpListAlertEvents, func(ctx context.Context, gc *gen.Client, ed ...gen.RequestEditorFn) (*http.Response, error) {
+	return run(c, exec, OpListAlertEvents, func(ctx context.Context, gc *gen.Client, ed ...gen.RequestEditorFn) (*http.Response, error) {
 		return gc.ListAlertEvents(ctx, orgID, params, ed...)
-	}, nil, nil)
+	}, alertEventRules, checkAlertEvents(params))
 }
 
 // ListAlertRules lists an org's alert rules.
 func (c *Client) ListAlertRules(exec *Execution, orgID openapi_types.UUID, params *gen.ListAlertRulesParams) (*Result[gen.SpecListAlertRulesOutputBody], error) {
-	return run[gen.SpecListAlertRulesOutputBody](c, exec, OpListAlertRules, func(ctx context.Context, gc *gen.Client, ed ...gen.RequestEditorFn) (*http.Response, error) {
+	return runChecked(c, exec, OpListAlertRules, 0, func(ctx context.Context, gc *gen.Client, ed ...gen.RequestEditorFn) (*http.Response, error) {
 		return gc.ListAlertRules(ctx, orgID, params, ed...)
-	}, nil, nil)
+	}, alertRuleListAnswer)
 }
 
-// ValidateAlertRule validates a rule's DSL without storing it.
+// ValidateAlertRule validates a rule's DSL without storing it. The answer must say it is
+// valid exactly when it lists no error (validationAnswer); any other is a *DecodeError.
 func (c *Client) ValidateAlertRule(exec *Execution, orgID openapi_types.UUID, rule Rule) (*Result[gen.ValidateRuleResponse], error) {
 	body, err := encodeRule(OpValidateAlertRule, rule, nil)
 	if err != nil {
 		return nil, err
 	}
-	return run[gen.ValidateRuleResponse](c, exec, OpValidateAlertRule, func(ctx context.Context, gc *gen.Client, ed ...gen.RequestEditorFn) (*http.Response, error) {
+	return runChecked(c, exec, OpValidateAlertRule, 0, func(ctx context.Context, gc *gen.Client, ed ...gen.RequestEditorFn) (*http.Response, error) {
 		return gc.ValidateAlertRuleWithBody(ctx, orgID, jsonContentType, bytes.NewReader(body), ed...)
-	}, nil, nil)
+	}, validationAnswer)
 }
 
 // DryRunUnsavedAlertRule evaluates a rule that is not saved. lookbackDays,
-// when not nil, adds the server's look-back block.
+// when not nil, adds the server's look-back block. Counts that contradict each other, or
+// a look-back block other than the one asked for, are a *DecodeError (dryRunAnswer).
 func (c *Client) DryRunUnsavedAlertRule(exec *Execution, orgID openapi_types.UUID, rule Rule, lookbackDays *int64) (*Result[gen.DryRunResponse], error) {
 	body, err := encodeRule(OpDryRunUnsavedAlertRule, rule, lookbackDays)
 	if err != nil {
 		return nil, err
 	}
-	return run[gen.DryRunResponse](c, exec, OpDryRunUnsavedAlertRule, func(ctx context.Context, gc *gen.Client, ed ...gen.RequestEditorFn) (*http.Response, error) {
+	return runChecked(c, exec, OpDryRunUnsavedAlertRule, 0, func(ctx context.Context, gc *gen.Client, ed ...gen.RequestEditorFn) (*http.Response, error) {
 		return gc.DryRunUnsavedAlertRuleWithBody(ctx, orgID, jsonContentType, bytes.NewReader(body), ed...)
-	}, nil, nil)
+	}, dryRunAnswer(lookbackDays, true))
 }
 
 // DryRunAlertRule evaluates a saved rule. With a nil lookbackDays no body is
-// sent; otherwise the body is {"lookback_days": N}.
+// sent; otherwise the body is {"lookback_days": N}. Its answer is held to
+// DryRunUnsavedAlertRule's checks.
 func (c *Client) DryRunAlertRule(exec *Execution, orgID, ruleID openapi_types.UUID, lookbackDays *int64) (*Result[gen.DryRunResponse], error) {
 	var body []byte
 	if lookbackDays != nil {
@@ -118,20 +122,21 @@ func (c *Client) DryRunAlertRule(exec *Execution, orgID, ruleID openapi_types.UU
 			return nil, err
 		}
 	}
-	return run[gen.DryRunResponse](c, exec, OpDryRunAlertRule, func(ctx context.Context, gc *gen.Client, ed ...gen.RequestEditorFn) (*http.Response, error) {
+	return runChecked(c, exec, OpDryRunAlertRule, 0, func(ctx context.Context, gc *gen.Client, ed ...gen.RequestEditorFn) (*http.Response, error) {
 		var r io.Reader
 		if body != nil {
 			r = bytes.NewReader(body)
 		}
 		return gc.DryRunAlertRuleWithBody(ctx, orgID, ruleID, jsonContentType, r, ed...)
-	}, nil, nil)
+	}, dryRunAnswer(lookbackDays, true))
 }
 
-// ListWatchlists lists an org's watchlists.
+// ListWatchlists lists an org's watchlists. A page that lacks a required member is a
+// *DecodeError.
 func (c *Client) ListWatchlists(exec *Execution, orgID openapi_types.UUID, params *gen.ListWatchlistsParams) (*Result[gen.SpecListWatchlistsOutputBody], error) {
 	return run[gen.SpecListWatchlistsOutputBody](c, exec, OpListWatchlists, func(ctx context.Context, gc *gen.Client, ed ...gen.RequestEditorFn) (*http.Response, error) {
 		return gc.ListWatchlists(ctx, orgID, params, ed...)
-	}, nil, nil)
+	}, watchlistRules, nil)
 }
 
 // GetWatchlist returns one watchlist.
@@ -141,29 +146,34 @@ func (c *Client) GetWatchlist(exec *Execution, orgID, watchlistID openapi_types.
 	}, nil, nil)
 }
 
-// ListWatchlistItems lists a watchlist's items.
+// ListWatchlistItems lists a watchlist's items. A page that lacks a required member, or
+// holds an item of a known type without its type's fields, is a *DecodeError.
 func (c *Client) ListWatchlistItems(exec *Execution, orgID, watchlistID openapi_types.UUID, params *gen.ListWatchlistItemsParams) (*Result[gen.SpecListWatchlistItemsOutputBody], error) {
-	return run[gen.SpecListWatchlistItemsOutputBody](c, exec, OpListWatchlistItems, func(ctx context.Context, gc *gen.Client, ed ...gen.RequestEditorFn) (*http.Response, error) {
+	return run(c, exec, OpListWatchlistItems, func(ctx context.Context, gc *gen.Client, ed ...gen.RequestEditorFn) (*http.Response, error) {
 		return gc.ListWatchlistItems(ctx, orgID, watchlistID, params, ed...)
-	}, nil, nil)
+	}, watchlistItemRules, checkWatchlistItems)
 }
 
 // CreateWatchlistItem adds one item. It is never resent after a connection
 // failure. A 409 with IsWatchlistItemExists means the item is already there.
+// The answer must be a 201 describing the item asked for; any other success
+// is a *DecodeError, after which the item's outcome is unknown.
 func (c *Client) CreateWatchlistItem(exec *Execution, orgID, watchlistID openapi_types.UUID, item gen.CreateWatchlistItemBody) (*Result[gen.WatchlistItemEntry], error) {
 	body, err := json.Marshal(item)
 	if err != nil {
 		return nil, err
 	}
-	return run[gen.WatchlistItemEntry](c, exec, OpCreateWatchlistItem, func(ctx context.Context, gc *gen.Client, ed ...gen.RequestEditorFn) (*http.Response, error) {
+	return runExpecting(c, exec, OpCreateWatchlistItem, statusItemCreated, func(ctx context.Context, gc *gen.Client, ed ...gen.RequestEditorFn) (*http.Response, error) {
 		return gc.CreateWatchlistItemWithBody(ctx, orgID, watchlistID, jsonContentType, bytes.NewReader(body), ed...)
-	}, nil, nil)
+	}, watchlistItemRule, checkAddedItem(item))
 }
 
 // ReplaceWatchlistItems replaces a watchlist's whole item list. A nil items
 // is refused before any request: only an explicitly empty list clears the
 // watchlist. A result whose Retried is true carries the last response's
-// counts, which may all be unchanged.
+// counts, which may all be unchanged. The answer must be a 200 whose added and
+// unchanged counts cover every distinct item sent; any other success is a
+// *DecodeError, after which the replace's outcome is unknown.
 func (c *Client) ReplaceWatchlistItems(exec *Execution, orgID, watchlistID openapi_types.UUID, items []gen.CreateWatchlistItemBody) (*Result[gen.WatchlistItemsReplaced], error) {
 	if items == nil {
 		return nil, &InputError{Operation: OpReplaceWatchlistItems, Field: "items",
@@ -173,14 +183,15 @@ func (c *Client) ReplaceWatchlistItems(exec *Execution, orgID, watchlistID opena
 	if err != nil {
 		return nil, err
 	}
-	return run[gen.WatchlistItemsReplaced](c, exec, OpReplaceWatchlistItems, func(ctx context.Context, gc *gen.Client, ed ...gen.RequestEditorFn) (*http.Response, error) {
+	return runExpecting(c, exec, OpReplaceWatchlistItems, statusItemsReplace, func(ctx context.Context, gc *gen.Client, ed ...gen.RequestEditorFn) (*http.Response, error) {
 		return gc.ReplaceWatchlistItemsWithBody(ctx, orgID, watchlistID, jsonContentType, bytes.NewReader(body), ed...)
-	}, nil, nil)
+	}, watchlistItemsReplacedRule, checkReplaceCounts(distinctItems(items)))
 }
 
 // ReplaceWatchlistCVEItems replaces only a watchlist's CVE items. A nil
 // cveIDs is refused before any request: only an explicitly empty list removes
-// every CVE item.
+// every CVE item. The answer must be a 200 whose added and unchanged counts
+// cover every distinct CVE ID sent, compared in upper case.
 func (c *Client) ReplaceWatchlistCVEItems(exec *Execution, orgID, watchlistID openapi_types.UUID, cveIDs []string) (*Result[gen.WatchlistItemsReplaced], error) {
 	if cveIDs == nil {
 		return nil, &InputError{Operation: OpReplaceWatchlistCVEItems, Field: "cve_ids",
@@ -190,15 +201,16 @@ func (c *Client) ReplaceWatchlistCVEItems(exec *Execution, orgID, watchlistID op
 	if err != nil {
 		return nil, err
 	}
-	return run[gen.WatchlistItemsReplaced](c, exec, OpReplaceWatchlistCVEItems, func(ctx context.Context, gc *gen.Client, ed ...gen.RequestEditorFn) (*http.Response, error) {
+	return runExpecting(c, exec, OpReplaceWatchlistCVEItems, statusItemsReplace, func(ctx context.Context, gc *gen.Client, ed ...gen.RequestEditorFn) (*http.Response, error) {
 		return gc.ReplaceWatchlistCveItemsWithBody(ctx, orgID, watchlistID, jsonContentType, bytes.NewReader(body), ed...)
-	}, nil, nil)
+	}, watchlistItemsReplacedRule, checkReplaceCounts(distinctCVEs(cveIDs)))
 }
 
 // DeleteWatchlistItem removes one item. It is never resent after a connection
-// failure: a repeat of a delete that succeeded answers 404.
+// failure: a repeat of a delete that succeeded answers 404. A success other
+// than 204 is a *DecodeError, after which the item's outcome is unknown.
 func (c *Client) DeleteWatchlistItem(exec *Execution, orgID, watchlistID, itemID openapi_types.UUID) (*Result[NoContent], error) {
-	return run[NoContent](c, exec, OpDeleteWatchlistItem, func(ctx context.Context, gc *gen.Client, ed ...gen.RequestEditorFn) (*http.Response, error) {
+	return runExpecting[NoContent](c, exec, OpDeleteWatchlistItem, statusItemDeleted, func(ctx context.Context, gc *gen.Client, ed ...gen.RequestEditorFn) (*http.Response, error) {
 		return gc.DeleteWatchlistItem(ctx, orgID, watchlistID, itemID, ed...)
 	}, nil, nil)
 }

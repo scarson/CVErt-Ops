@@ -74,6 +74,8 @@ func guideLimitSources() map[string]int {
 		"maxConcurrentChecks":                maxConcurrentChecks,
 		"check.DefaultLimits.ItemRows":       check.DefaultLimits.ItemRows,
 		"check.DefaultLimits.AdvisoryRanges": check.DefaultLimits.AdvisoryRanges,
+		"maxTargetIDLen":                     maxTargetIDLen,
+		"check.MaxTargetRecords()":           check.MaxTargetRecords(),
 		"maxConcurrentDryRuns":               maxConcurrentDryRuns,
 		"ListCVEsInput.Limit default":        tagInt(cveLimit, "default"),
 		"ListCVEsInput.Limit maximum":        tagInt(cveLimit, "maximum"),

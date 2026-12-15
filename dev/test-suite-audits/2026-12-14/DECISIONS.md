@@ -33,6 +33,41 @@ Items that the orchestrator and Astra could not agree on, proposed test deletion
 
 **What the campaign did:** PR #416 (merged 10:58 UTC) runs the three lockout tests against the real store under their old names. The rewritten `TestDBLockout_CaseInsensitive` stores a lowercase address, as the manager assumes, and its comment and the PR say that a stored mixed-case address is not covered. No test was added that asserts the defective behaviour.
 
+### Security defect: a 500 response carries the internal error text, and a null byte in a CVE ID causes one (2026-12-14, fixed in PR #482 on Sam's ruling)
+
+**Fixed in PR #482** (merged at 21:32 UTC on 2026-12-14 as `27ad21d3`). A response transformer removes `errors[]` from every huma problem with status 500 or above and writes one ERROR record with the request ID; it logs each entry's message and location, never its value. A middleware on the API router answers 400 when the decoded path, or any query key or value, holds a null byte. What the session established on the way: a handler's plain error was logged nowhere before (55 such returns in seven files, by text search), so the response had been the only place the text appeared; a second route had the defect (`GET /api/v1/cves?q=log4j%00x` answered 500); no route sends error detail in a 5xx on purpose. Astra's review answered two coverage questions with no findings: a path value is decoded exactly once, so no handler receives a null byte the check does not see, and no current operation writes a 5xx that bypasses the transformer (streaming and raw-byte bodies would, and none is used for an error). The untyped-400 row of `docs/agents.md` lists the new cause. Checked by the orchestrator: the production diff, the red, green and break logs, and green CI on the head commit. Not covered: a null byte inside a JSON body, which was out of scope and was not seen to reach the database.
+
+**Sam's ruling (in chat, between 20:54 and 20:57 UTC on 2026-12-14):** fix it as recommended below: strip `errors[]` from every 5xx response, log the dropped text with the request ID in the same change, and refuse a null byte in any path or query parameter with 400. Assigned to the `alert-notify` session as a separate product PR under TDD, with the project's security review and an Astra review before it opens. A null byte inside a JSON body is not in scope. The `api` session strengthens `TestNullByte_CVEEndpoint` after that PR merges.
+
+**Found by** the `api` session between 20:50 and 20:53 UTC, while strengthening `TestNullByte_CVEEndpoint` (run `api-u6b-cve-green`, base `07292c55`). The orchestrator confirmed the mechanism by reading `dev`; it did not rerun the request.
+
+**What was seen.** `GET /api/v1/cves/CVE-2021-44228%00injected`, authenticated, on a database that holds CVE-2021-44228, answers:
+
+```
+500 {"title":"Internal Server Error","status":500,"detail":"unexpected error occurred",
+     "errors":[{"message":"get cve detail: ERROR: invalid byte sequence for encoding \"UTF8\": 0x00 (SQLSTATE 22021)"}]}
+```
+
+**Two defects.**
+
+1. **Internal error text in 500 bodies, on any route.** A handler that returns a plain Go error (for example `fmt.Errorf("get cve detail: %w", err)` in `getCVEHandler`, `internal/api/cves.go`) gets a 500 from huma whose `errors[]` holds that error's text. The API's wrapper of huma's error constructor, `problemWithoutValues` (`internal/api/openapi_spec.go:59`), removes only `errors[].value`. About 33 handler returns in `internal/api` wrap an error this way, by a search for `return nil, fmt.Errorf(`; bare `return nil, err` returns were not counted. Database error text can name tables, columns and constraints. Only this one route was observed doing it.
+2. **A null byte in the CVE ID reaches PostgreSQL.** The handler passes the path value to the store unchecked, PostgreSQL refuses `\x00` in text, and the refusal becomes the 500. Other routes with a text path or query parameter may do the same; none was checked.
+
+**Why it is not fixed here.** The campaign changes tests. Both fixes are small, but each has a choice that is yours under the brief's rule for defects on a public API path:
+
+- For 1: drop `errors[]` from every 5xx response in the existing wrapper. The choice is where the dropped text goes. The orchestrator did not find where a handler's plain error is logged, so removing it from the response may remove the only place it appears. Recommended: strip it from the response and log it with the request ID in the same change.
+- For 2: the status for a malformed CVE ID (404 as for an unknown ID, or 400/422), and whether the check is a format check on the CVE ID or a general refusal of null bytes in parameters. Recommended: refuse a null byte in any path or query parameter with 400 in one middleware, since it is never valid input.
+
+**What the campaign did.** Nothing changed: `TestNullByte_CVEEndpoint` stays as it is on `dev` (it accepts any status but 200, on a server without a database), and its stronger version waits for the fix. No test asserts the defective behaviour.
+
+### Proposed deletion: `TestNullByte_CVEEndpoint`, superseded by the fix's own test (2026-12-14, open, needs Sam)
+
+**What.** `TestNullByte_CVEEndpoint` (`internal/api/smoke_test.go`) sends `/api/v1/cves/CVE-2024-1234%00injected` to a server without a database and fails only if the answer is 200. The plan was to strengthen it once the fix merged. The `api` session checked first and found that would duplicate a test: PR #482 added `TestNullByteRefusal_CVERoutes` (`internal/api/middleware_null_byte_test.go:78-125`), which runs on a database that stores the CVE, has an authenticated positive control that answers 200, sends the same kind of `%00` request to the same route, requires the exact 400 problem, and also covers a null byte in a query key and a query value.
+
+**Decided by the orchestrator:** the old test is not strengthened, and it is not removed. It stays as it is on `dev`.
+
+**For you.** The old test now adds nothing the new one does not assert more strictly, but the two are not identical, so under the brief its removal is yours to decide. Options: delete it; fold it into the new test's file as one more case; or leave it. The orchestrator recommends deleting it, because a test that accepts every status but 200 reads as coverage and is not.
+
 ### Part of the campaign cannot finish until the fan-out change merges (2026-12-14, for Sam's information)
 
 **What holds what.** The fan-out-per-event implementation (session "Implement alert fan-out recorded on the event", branch `claude/alert-fanout-impl-7f13e9`, plan `dev/plans/2026-12-14-alert-fanout-recorded-on-event-plan.md`) started at about 07:52 UTC. Its session said its PR is "many hours away, not tonight", and that you decide when it merges. Its file list (`CAMPAIGN.md` section 3) covers the large test files of `internal/alert` and `internal/notify`, nine test files in `internal/store`, and `internal/alert/evaluator.go`.
@@ -75,6 +110,7 @@ None is started and nothing waits on them.
 - **Three tests that always skip.** `internal/feed/epss/apply_integration_test.go` holds three stubs that call `t.Skip` unconditionally, named for the invalid-gzip and model-version-change branches (`inventory-internal-feed.md`, finding SD-55). Options: write the real tests and remove the stubs, or delete the stubs. A deletion is yours to approve; recommended: real tests.
 - **Five public store methods with no production caller** (`inventory-internal-store.md`, section 6 table, finding SD-8). Delete them or test them; deleting is a production change.
 - **A logger on `worker.Pool`** (row 4 of the production-changes table below).
+- **A logger on the API `Server`** (added 2026-12-14, about 15:05 UTC). `TestMCPHTTP` provokes six ERROR records on purpose and asserts their status and problem type, not the records. They come from package-level `slog.ErrorContext` calls in `internal/api/mcp.go:214` and `:227`, and the MCP access log goes through `mcpserver.Deployment.Logger`, which `newMCPEndpoint` never sets. Asserting the records while the subtests stay parallel needs a logger the test can supply, for example one on `Server` from `ServerDeps` that defaults to `slog.Default()`. That is a production change, so the campaign did not make it. The test-only route makes the test serial, at 3 to 18 s of package time by the `api` session's estimate, and was declined. The session that owns the MCP work answered at about 15:10 UTC that it takes this into its next MCP slice: an optional logger in `ServerDeps` that defaults to `slog.Default()`, used for the two error records and passed as `mcpserver.Deployment.Logger`, with `TestMCPHTTP` supplying a capturing logger and asserting the six records while its subtests stay parallel. So this item is with that session, as product work under its own review, and it will say if you overrule the change.
 
 ### Golden feed tests without the real rate-limit wait (2026-12-14, decided by the orchestrator, for Sam's review)
 
@@ -351,6 +387,50 @@ The `alert-notify` session's plan for the candidate-cap change (approved by you 
 **What covers it now.** The removed test asserted three things: the server received one request, the request carried no `apiKey` header, and the caller's own request still held exactly the value it set. `TestFixtureTransport_DropsCredentialHeaders` in `internal/testutil/fixturetransport_test.go` asserts the same three on the shared transport, for `apiKey` and for `Authorization`. The third assertion was weaker there (the caller's header non-empty) until PR #438, which the `store-data` session's reviewer asked for and which merged eighteen seconds before PR #436, in that order on purpose. The EPSS golden test's fixture server still rejects any request that carries the key.
 
 **For you.** The brief asks that a proposed deletion goes to you. This one was decided without waiting, under your instruction not to block: the test's subject was deleted, and an equivalent test exists on its replacement. If you want the removed test back as a second check through the public `NewFixtureClient` in the `epss` package, it is fifteen lines.
+
+### D15. Tests that share the default HTTP transport: fix the exposed sites, leave the rest (2026-12-14, decided by the orchestrator, for Sam's review)
+
+**What happened.** One test in `internal/testutil/reroute` failed once in CI with "http: CloseIdleConnections called". The `infra` session found the cause in the Go 1.27.5 source and reproduced it on Linux under the race detector: for a response with no body, Go's HTTP transport returns the connection to its idle pool before it hands the response to the caller, and every `httptest.Server.Close` closes the idle connections of the shared `http.DefaultTransport`. A parallel test's server close can therefore close another test's connection while its request is still in flight. Measured rates: 4 failures in 25,000 runs of that package's tests as they were, and 128 of 3,000 round trips when a trace hook places the close inside the gap on purpose. With `reroute.To` forwarding through its own copy of the transport, both are 0 (PR #470).
+
+**The question.** The same exposure exists wherever a parallel test receives a bodyless response through the shared transport. The `infra` session and its reviewer counted those sites by reading each handler.
+
+**Decided.**
+- The sites that are exposed get the same small fix, each in its owner's area: the fixture transport in `internal/testutil` (two of its own tests receive a 204) goes to `infra`; `scimRequest` and the MCP legacy handshake in `internal/api` go to the `api` session; two User-Agent tests in `internal/feed` go to `store-data`. Each PR shows failures before and none after with a temporary copy of the trace-hook probe, and an unchanged case set.
+- `NewURLRewriteTransport`'s eleven callers are left as they are: every handler behind them writes a body, so none is exposed today.
+- A pitfalls entry (in `dev/testing-pitfalls.md`, when the fan-out work releases that file) states the rule: a parallel test sends through its test server's own client or a private transport, not through `http.DefaultTransport` or `http.DefaultClient`.
+
+**Outcome (22:12 UTC on 2026-12-14).** All assigned sites are fixed: PR #474 (feeds), PR #480 (the fixture transport), PR #489 (SCIM and one delivery test, a site Astra's plan review added) and PR #495 (three MCP sites). Each showed failures under a temporary trace-hook probe before the change and none after, with its case set unchanged.
+
+**Why fix sites this rare.** Each fix is a line or two, and a red CI job in an untouched package costs an investigation every time it happens, under this campaign's own rule.
+
+**Not decided.** A lint rule against `http.DefaultClient` and `http.DefaultTransport` in test files would stop new sites. It is not proposed yet: the `infra` session is first assessing a lint rule for hand-made default-logger swaps, and the two can be judged together. Counted at 21:13 UTC by the `infra` session: such a rule would have 31 findings today, in 19 files. It is not proposed: most of those sites receive responses with bodies and are not exposed, so the rule would cost 31 edits or suppressions to prevent a failure seen once.
+
+### D16. A lint rule against hand-made default-logger swaps in test files (2026-12-14, decided by the orchestrator, for Sam's review)
+
+**What.** The `infra` session is to add a `forbidigo` rule to `.golangci.yml` that refuses `slog.SetDefault`, `log.SetOutput`, `log.SetFlags` and `log.SetPrefix` in test files outside `internal/testutil/defaultlog`. Its assessment with the pinned golangci-lint 2.15.0: three small edits to the configuration, 0 findings on `dev` today, and a trial caught a direct call, an aliased import and a function value.
+
+**Why.** The logger-swap defect (`FINDINGS.md` section 4) was fixed at all 14 sites, and nothing stopped a fifteenth from being written. The rule costs nothing today because there are no uses, and it points a contributor at the `defaultlog` package.
+
+**Limits.** Production code is not covered: `cmd/cvert-ops` sets the default logger on purpose. A similar rule for `http.DefaultClient` and `http.DefaultTransport` in test files is not part of this; it would have findings today, and the session reports their count so that it can be judged.
+
+**Sam approved it himself, before this entry was written.** The `infra` session reports that Sam typed in its session at about 20:56 UTC: "I approve the forbidigo changes in a separate PR", and later "You own landing the PR too after one codex review". The orchestrator did not know this, wrote this entry as its own decision, and then told the session that its PR's statement "Approved by Sam" was false. That was the orchestrator's error and it was withdrawn. PR #476 is landed by the `infra` session on green CI, as Sam instructed.
+
+### Instructions Sam gave to child sessions directly (2026-12-14, record)
+
+Sam can type into any child session, and the orchestrator does not see those messages. Two are known, both as reported by the session concerned: the lint rule above (`infra`), and a production fix in `internal/feed` (`store-data`): "If so, just do it", for making `UserAgentTransport.RoundTrip` clone the request before it sets the User-Agent header, on the condition that it is an unambiguous correctness fix. When a child reports such an instruction, the orchestrator asks for Sam's words and records them here; it does not treat the report as false because it did not see the message.
+
+### D17. The dry-run timeout test measures its wait on the database's clock (2026-12-14, decided by the orchestrator, for Sam's review)
+
+**The problem.** `TestDryRun_StatementTimeoutAnswersTimeLimit` (`internal/api/dry_run_failure_test.go:128`) holds a lock, posts a dry-run, and requires a 503 with the time-limit problem type and an elapsed time of at least 10 s. The 10 s timer is PostgreSQL's `statement_timeout`, counted inside the Docker VM. The elapsed time is `time.Since` in the test process on the host. On 2026-12-14 the VM clock ran fast against the host after a resume from sleep, and the test failed on unchanged `dev` twice (9.59 s at 20:37 UTC, 9.91 s at 22:15 UTC), with the correct response both times. On a healthy host it passes with about 0.2% to spare (10.02 s in wave 4).
+
+**Options considered.**
+- Wait for the clock, or restart the WSL VM. Rejected: the restart kills every session's containers, and a margin of 0.2% means the test can fail again on any host whose two clocks differ slightly.
+- Lower the bound, for example to 9 s. Rejected: it loosens an assertion, which the brief forbids, and the number would be arbitrary.
+- Measure the wait on the timer's own clock. Chosen: the test reads `SELECT clock_timestamp()` from the database before the requests and after each answer and requires that difference to be at least 10 s. The readings bracket the request, so the difference can only be longer than the statement's wait. The bound stays at 10 s and now compares one clock with itself.
+
+**Outcome.** PR #500, merged at 22:31 UTC on 2026-12-14 as `b8f5c952`. Astra's review found no request, transaction or connection-pool ordering that makes the database-clock difference shorter than the statement timeout; the one exception is the database server's own clock stepping backwards, which the test comment states and for which no tolerance was added. `internal/api` passed whole-package on `dev` at 22:32 UTC.
+
+**Assigned** to the `api` session at 22:16 UTC, with a break (a shortened statement timeout must turn the test red) and an Astra review that is asked whether any ordering lets the database-clock difference fall short of the statement's wait. If reading the database clock does not work in that test, the session stops and reports options.
 
 ### D7. Up to four campaign Codex turns at once, when the owning session waits idle (2026-12-14, withdrawn the same hour)
 

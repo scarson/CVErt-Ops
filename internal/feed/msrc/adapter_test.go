@@ -15,27 +15,11 @@ import (
 	"testing"
 	"time"
 
-	"net/url"
+	"github.com/scarson/cvert-ops/internal/testutil/reroute"
 
 	"github.com/scarson/cvert-ops/internal/feed"
 	"golang.org/x/time/rate"
 )
-
-// redirectTransport rewrites outbound request URLs to point at the test server.
-// Used only in internal package tests to avoid importing testutil (which imports
-// msrc, creating an import cycle).
-type redirectTransport struct {
-	targetURL string
-	inner     http.RoundTripper
-}
-
-func (rt *redirectTransport) RoundTrip(req *http.Request) (*http.Response, error) {
-	u, _ := url.Parse(rt.targetURL)
-	req = req.Clone(req.Context())
-	req.URL.Scheme = u.Scheme
-	req.URL.Host = u.Host
-	return rt.inner.RoundTrip(req)
-}
 
 // --- parseChangesCSV tests ---
 
@@ -465,7 +449,7 @@ func TestFetch_Success(t *testing.T) {
 	defer srv.Close()
 
 	client := &http.Client{
-		Transport: &redirectTransport{targetURL: srv.URL, inner: http.DefaultTransport},
+		Transport: reroute.To(srv.URL),
 	}
 	adapter := New(client)
 	adapter.rateLimiter = rate.NewLimiter(rate.Inf, 1) // the test checks the patches, not pacing
@@ -528,7 +512,7 @@ func TestFetch_ShortCircuit(t *testing.T) {
 	defer srv.Close()
 
 	client := &http.Client{
-		Transport: &redirectTransport{targetURL: srv.URL, inner: http.DefaultTransport},
+		Transport: reroute.To(srv.URL),
 	}
 	adapter := New(client)
 
@@ -574,7 +558,7 @@ func csafRecordingServer(t *testing.T, changesCSV string) (*Adapter, func() []st
 	t.Cleanup(srv.Close)
 
 	adapter := New(&http.Client{
-		Transport: &redirectTransport{targetURL: srv.URL, inner: http.DefaultTransport},
+		Transport: reroute.To(srv.URL),
 	})
 	adapter.rateLimiter = rate.NewLimiter(rate.Inf, 1)
 	return adapter, func() []string {
@@ -684,7 +668,7 @@ func TestFetch_HTTPError(t *testing.T) {
 	defer srv.Close()
 
 	client := &http.Client{
-		Transport: &redirectTransport{targetURL: srv.URL, inner: http.DefaultTransport},
+		Transport: reroute.To(srv.URL),
 	}
 	adapter := New(client)
 
@@ -716,7 +700,7 @@ func TestFetch_CSAFHTTPError(t *testing.T) {
 	defer srv.Close()
 
 	client := &http.Client{
-		Transport: &redirectTransport{targetURL: srv.URL, inner: http.DefaultTransport},
+		Transport: reroute.To(srv.URL),
 	}
 	adapter := New(client)
 	adapter.rateLimiter = rate.NewLimiter(rate.Inf, 1) // the test checks the error path, not pacing
@@ -891,7 +875,7 @@ func fetchWithLimiter(t *testing.T, ctx context.Context, lim *rate.Limiter) (int
 	}))
 	defer srv.Close()
 
-	a := New(&http.Client{Transport: &redirectTransport{targetURL: srv.URL, inner: http.DefaultTransport}})
+	a := New(&http.Client{Transport: reroute.To(srv.URL)})
 	a.rateLimiter = lim
 	_, err := a.Fetch(ctx, nil)
 	return requests.Load(), err

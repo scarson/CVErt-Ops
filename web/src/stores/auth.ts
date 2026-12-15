@@ -245,6 +245,10 @@ export const useAuthStore = defineStore('auth', () => {
     return { success: true }
   }
 
+  // Sets a new password with a reset token. A reset that leaves an MFA step
+  // pending clears the session cookies, and every reset invalidates the reset
+  // user's sessions, so the loaded user may be stale: local state is cleared and
+  // the next navigation asks the server who is signed in.
   async function resetPassword(
     token: string,
     newPassword: string,
@@ -255,6 +259,7 @@ export const useAuthStore = defineStore('auth', () => {
     if (error) {
       return { success: false, error: (error as { detail?: string }).detail ?? 'Reset failed' }
     }
+    clearAuth()
     return { success: true }
   }
 

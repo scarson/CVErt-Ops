@@ -37,23 +37,18 @@ WHERE ui.provider = $1 AND ui.provider_user_id = $2
 LIMIT 1;
 
 -- name: CreateRefreshToken :exec
-INSERT INTO refresh_tokens (jti, user_id, token_version, expires_at)
-VALUES ($1, $2, $3, $4);
+INSERT INTO refresh_tokens (jti, user_id, token_version, expires_at, session_id, created_at)
+VALUES (@jti, @user_id, @token_version, @expires_at, @session_id, @created_at);
 
 -- name: GetRefreshToken :one
 SELECT * FROM refresh_tokens WHERE jti = $1 LIMIT 1;
 
--- name: MarkRefreshTokenUsed :exec
-UPDATE refresh_tokens
-SET used_at = now(), replaced_by_jti = $2
-WHERE jti = $1;
-
 -- name: MarkRefreshTokenUsedIfUnused :one
 -- Marks the token used only if no earlier use committed, and returns its jti.
--- No row means the token was already used or does not exist. Used by ConsumeRefreshToken.
+-- No row means the token was already used or does not exist. Used by RefreshBrowserSession.
 UPDATE refresh_tokens
-SET used_at = now(), replaced_by_jti = $2
-WHERE jti = $1 AND used_at IS NULL
+SET used_at = @used_at::timestamptz, replaced_by_jti = @replaced_by_jti
+WHERE jti = @jti AND used_at IS NULL
 RETURNING jti;
 
 -- name: DeleteExpiredRefreshTokens :execrows

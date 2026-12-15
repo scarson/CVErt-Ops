@@ -69,6 +69,26 @@ WITH doomed AS (
 )
 DELETE FROM refresh_tokens rt USING doomed WHERE rt.jti = doomed.jti;
 
+-- name: CleanupDBSCChallenges :execrows
+WITH doomed AS (
+    SELECT challenge_hash FROM dbsc_challenges
+    WHERE expires_at < @cutoff::timestamptz
+    ORDER BY expires_at LIMIT @batch_size::int
+)
+DELETE FROM dbsc_challenges c USING doomed WHERE c.challenge_hash = doomed.challenge_hash;
+
+-- name: CleanupBrowserSessions :execrows
+-- A session counts from when it ended or, never ended, from when it went idle. A session
+-- with a refresh token expiring at or after the cutoff is kept. Deleting a session
+-- deletes its challenges and refresh tokens (ON DELETE CASCADE).
+WITH doomed AS (
+    SELECT id FROM browser_sessions
+    WHERE COALESCE(ended_at, idle_expires_at) < @cutoff::timestamptz
+      AND NOT EXISTS (SELECT 1 FROM refresh_tokens rt WHERE rt.session_id = browser_sessions.id AND rt.expires_at >= @cutoff::timestamptz)
+    ORDER BY COALESCE(ended_at, idle_expires_at) LIMIT @batch_size::int
+)
+DELETE FROM browser_sessions s USING doomed WHERE s.id = doomed.id;
+
 -- name: CleanupAIRequestLog :execrows
 WITH doomed AS (
     SELECT id FROM ai_request_log

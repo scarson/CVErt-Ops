@@ -676,6 +676,135 @@ func (e CheckMatchedRangeEvidence) Valid() bool {
 	}
 }
 
+// Defines values for CheckTargetRecordDisposition.
+const (
+	CheckTargetRecordDispositionAffected       CheckTargetRecordDisposition = "affected"
+	CheckTargetRecordDispositionCannotEvaluate CheckTargetRecordDisposition = "cannot_evaluate"
+	CheckTargetRecordDispositionNotAffected    CheckTargetRecordDisposition = "not_affected"
+	CheckTargetRecordDispositionRetracted      CheckTargetRecordDisposition = "retracted"
+)
+
+// Valid indicates whether the value is a known member of the CheckTargetRecordDisposition enum.
+func (e CheckTargetRecordDisposition) Valid() bool {
+	switch e {
+	case CheckTargetRecordDispositionAffected:
+		return true
+	case CheckTargetRecordDispositionCannotEvaluate:
+		return true
+	case CheckTargetRecordDispositionNotAffected:
+		return true
+	case CheckTargetRecordDispositionRetracted:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for CheckTargetRecordFixMajor.
+const (
+	CheckTargetRecordFixMajorDifferent CheckTargetRecordFixMajor = "different"
+	CheckTargetRecordFixMajorSame      CheckTargetRecordFixMajor = "same"
+	CheckTargetRecordFixMajorUnknown   CheckTargetRecordFixMajor = "unknown"
+)
+
+// Valid indicates whether the value is a known member of the CheckTargetRecordFixMajor enum.
+func (e CheckTargetRecordFixMajor) Valid() bool {
+	switch e {
+	case CheckTargetRecordFixMajorDifferent:
+		return true
+	case CheckTargetRecordFixMajorSame:
+		return true
+	case CheckTargetRecordFixMajorUnknown:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for CheckTargetRecordPriority.
+const (
+	CheckTargetRecordPriorityEpssHigh      CheckTargetRecordPriority = "epss_high"
+	CheckTargetRecordPriorityKev           CheckTargetRecordPriority = "kev"
+	CheckTargetRecordPriorityKevRansomware CheckTargetRecordPriority = "kev_ransomware"
+	CheckTargetRecordPriorityOther         CheckTargetRecordPriority = "other"
+)
+
+// Valid indicates whether the value is a known member of the CheckTargetRecordPriority enum.
+func (e CheckTargetRecordPriority) Valid() bool {
+	switch e {
+	case CheckTargetRecordPriorityEpssHigh:
+		return true
+	case CheckTargetRecordPriorityKev:
+		return true
+	case CheckTargetRecordPriorityKevRansomware:
+		return true
+	case CheckTargetRecordPriorityOther:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for CheckTargetRecordReason.
+const (
+	CheckTargetRecordReasonCnaCannotClear          CheckTargetRecordReason = "cna_cannot_clear"
+	CheckTargetRecordReasonCnaIndeterminate        CheckTargetRecordReason = "cna_indeterminate"
+	CheckTargetRecordReasonCnaNameUncertain        CheckTargetRecordReason = "cna_name_uncertain"
+	CheckTargetRecordReasonCnaProductNotMapped     CheckTargetRecordReason = "cna_product_not_mapped"
+	CheckTargetRecordReasonCommitRangesOnly        CheckTargetRecordReason = "commit_ranges_only"
+	CheckTargetRecordReasonDataIncomplete          CheckTargetRecordReason = "data_incomplete"
+	CheckTargetRecordReasonDistroPackageNotFound   CheckTargetRecordReason = "distro_package_not_found"
+	CheckTargetRecordReasonDistroStreamIncomplete  CheckTargetRecordReason = "distro_stream_incomplete"
+	CheckTargetRecordReasonEvaluationFailed        CheckTargetRecordReason = "evaluation_failed"
+	CheckTargetRecordReasonInvalidRange            CheckTargetRecordReason = "invalid_range"
+	CheckTargetRecordReasonInvalidVersion          CheckTargetRecordReason = "invalid_version"
+	CheckTargetRecordReasonNoVersionBounds         CheckTargetRecordReason = "no_version_bounds"
+	CheckTargetRecordReasonSdkVersionNotComparable CheckTargetRecordReason = "sdk_version_not_comparable"
+	CheckTargetRecordReasonTooManyCandidates       CheckTargetRecordReason = "too_many_candidates"
+	CheckTargetRecordReasonTooManyRanges           CheckTargetRecordReason = "too_many_ranges"
+	CheckTargetRecordReasonUnknownVersionScheme    CheckTargetRecordReason = "unknown_version_scheme"
+)
+
+// Valid indicates whether the value is a known member of the CheckTargetRecordReason enum.
+func (e CheckTargetRecordReason) Valid() bool {
+	switch e {
+	case CheckTargetRecordReasonCnaCannotClear:
+		return true
+	case CheckTargetRecordReasonCnaIndeterminate:
+		return true
+	case CheckTargetRecordReasonCnaNameUncertain:
+		return true
+	case CheckTargetRecordReasonCnaProductNotMapped:
+		return true
+	case CheckTargetRecordReasonCommitRangesOnly:
+		return true
+	case CheckTargetRecordReasonDataIncomplete:
+		return true
+	case CheckTargetRecordReasonDistroPackageNotFound:
+		return true
+	case CheckTargetRecordReasonDistroStreamIncomplete:
+		return true
+	case CheckTargetRecordReasonEvaluationFailed:
+		return true
+	case CheckTargetRecordReasonInvalidRange:
+		return true
+	case CheckTargetRecordReasonInvalidVersion:
+		return true
+	case CheckTargetRecordReasonNoVersionBounds:
+		return true
+	case CheckTargetRecordReasonSdkVersionNotComparable:
+		return true
+	case CheckTargetRecordReasonTooManyCandidates:
+		return true
+	case CheckTargetRecordReasonTooManyRanges:
+		return true
+	case CheckTargetRecordReasonUnknownVersionScheme:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for CreateWatchlistItemBodyItemType.
 const (
 	CreateWatchlistItemBodyItemTypeCpe     CreateWatchlistItemBodyItemType = "cpe"
@@ -1369,7 +1498,7 @@ type CheckCounts struct {
 	// NotAffected Advisory records that do not report the version affected.
 	NotAffected int64 `json:"not_affected"`
 
-	// Retracted Advisory records whose CVE is rejected or withdrawn; they take no part in the status.
+	// Retracted Advisory records whose stored record is rejected or withdrawn. Each is skipped when the version is evaluated, but its presence can still establish that a distribution package exists.
 	Retracted int64 `json:"retracted"`
 }
 
@@ -1468,6 +1597,9 @@ type CheckItemResult struct {
 	// Status Only not_affected clears a version. affected: at least one advisory reports this version affected. not_affected: every advisory found was decided and none reports the version affected; the version is not in any analysed or CNA-named advisory held. unresolved: no advisory was established as affected, and the data leaves one or more advisories unresolved for this version; not a clean result: see each listed advisory's reason and counts.cannot_evaluate_by_reason, or the item's reason when set. cannot_evaluate: the check could not be completed for this item; see reason, or, when reason is null, the listed advisories. no_advisory_found: no matching advisory was found in the searched data, which is not a statement that the component is safe. invalid: the item could not be read; see error.
 	Status CheckItemResultStatus `json:"status"`
 
+	// Target What this item's candidate rows hold for the request's target_id. Present on every result, invalid items included, when the request has a target_id, and absent otherwise. It never replaces status: status stays the item's verdict, and only status not_affected clears the version.
+	Target *CheckTarget `json:"target,omitempty"`
+
 	// Warnings Warnings about the answer.
 	Warnings []CheckItemResultWarnings `json:"warnings"`
 }
@@ -1520,6 +1652,9 @@ type CheckRequest struct {
 
 	// Items The components to check, answered in this order. An item that cannot be read is answered with status invalid; the others are still answered.
 	Items []CheckItem `json:"items"`
+
+	// TargetId An advisory or CVE ID to answer for every item, such as CVE-2026-109618: each result then carries target. It is compared exactly, case included, with stored advisory IDs and with the CVE each ID names. 1 to 256 characters, with no whitespace, control character or /. An ID the corpus does not hold is answered like any other. Null or absent: no result carries target.
+	TargetId *string `json:"target_id"`
 }
 
 // CheckResults defines model for CheckResults.
@@ -1544,6 +1679,57 @@ type CheckResults struct {
 	// Results One result per request item, in request order.
 	Results []CheckItemResult `json:"results"`
 }
+
+// CheckTarget defines model for CheckTarget.
+type CheckTarget struct {
+	// Evaluated True when every candidate row of the item was read and grouped into advisory records. False for an invalid item and for an item whose candidates were not all read (status cannot_evaluate with reason too_many_candidates); records is then empty and says nothing. True says the item's candidate rows were processed, not that the feeds are complete: an item with data_complete false can have evaluated true.
+	Evaluated bool `json:"evaluated"`
+
+	// Id The request's target_id, as sent.
+	Id string `json:"id"`
+
+	// Records Each of the item's advisory records whose advisory_id is the target_id, or whose advisory_id names the target_id as its CVE (a CVE record, or a per-CVE distribution tracker record such as UBUNTU-CVE-2026-109618), in advisory_id order. Matching uses the stored advisory ID only: an advisory stored under another ID is not found by a feed's own ID or alias for it. Empty with evaluated true means no matching record among this item's candidate rows; it does not say whether the advisory exists, and it does not say the component is safe. Empty when evaluated is false. Every match is listed.
+	Records []CheckTargetRecord `json:"records"`
+}
+
+// CheckTargetRecord defines model for CheckTargetRecord.
+type CheckTargetRecord struct {
+	// AdvisoryId Advisory or CVE ID; works with GET /cves/{cve_id}.
+	AdvisoryId string `json:"advisory_id"`
+
+	// CveIds CVE IDs the advisory names, from its ID, as on a listed advisory.
+	CveIds []string `json:"cve_ids"`
+
+	// Disposition This one record's outcome for the version. affected: the record reports the version affected. not_affected: this record does not report the version affected; it does not clear the version, which only the item's status not_affected does. cannot_evaluate: the record could not be evaluated for the version; see reason. retracted: the stored advisory record is rejected or withdrawn; it is counted as retracted and skipped when the version is evaluated, though its presence can still establish that a distribution package exists. Each record is counted once in the item's counts under its disposition.
+	Disposition CheckTargetRecordDisposition `json:"disposition"`
+
+	// FixEcosystem As on a listed advisory; null when fixed_version is null or comes from an NVD or CNA range.
+	FixEcosystem *string `json:"fix_ecosystem"`
+
+	// FixMajor As on a listed advisory; null when fixed_version is null.
+	FixMajor *CheckTargetRecordFixMajor `json:"fix_major"`
+
+	// FixedVersion As on a listed advisory, also when the record is beyond the advisories listed; null unless disposition is affected and a fix is known.
+	FixedVersion *string `json:"fixed_version"`
+
+	// Priority As on a listed advisory; null unless disposition is affected.
+	Priority *CheckTargetRecordPriority `json:"priority"`
+
+	// Reason Why the record could not be evaluated, as on a listed advisory; null unless disposition is cannot_evaluate.
+	Reason *CheckTargetRecordReason `json:"reason"`
+}
+
+// CheckTargetRecordDisposition This one record's outcome for the version. affected: the record reports the version affected. not_affected: this record does not report the version affected; it does not clear the version, which only the item's status not_affected does. cannot_evaluate: the record could not be evaluated for the version; see reason. retracted: the stored advisory record is rejected or withdrawn; it is counted as retracted and skipped when the version is evaluated, though its presence can still establish that a distribution package exists. Each record is counted once in the item's counts under its disposition.
+type CheckTargetRecordDisposition string
+
+// CheckTargetRecordFixMajor As on a listed advisory; null when fixed_version is null.
+type CheckTargetRecordFixMajor string
+
+// CheckTargetRecordPriority As on a listed advisory; null unless disposition is affected.
+type CheckTargetRecordPriority string
+
+// CheckTargetRecordReason Why the record could not be evaluated, as on a listed advisory; null unless disposition is cannot_evaluate.
+type CheckTargetRecordReason string
 
 // CreateWatchlistItemBody defines model for CreateWatchlistItemBody.
 type CreateWatchlistItemBody struct {

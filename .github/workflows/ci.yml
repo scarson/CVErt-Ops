@@ -207,6 +207,10 @@ jobs:
           go-version-file: go.mod
           cache: true
 
+      # Before the frontend is built, so web/dist does not exist: cvert links no web code.
+      - name: build cvert without web/dist
+        run: go build ./cmd/cvert
+
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24"

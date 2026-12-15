@@ -88,7 +88,8 @@ func newSCIMGroupTestEnv(t *testing.T) *scimGroupTestEnv {
 	return env
 }
 
-// scimRequest makes an authenticated SCIM request.
+// scimRequest makes an authenticated SCIM request through the test server's own
+// client: another test's server close cannot reach that client's transport.
 func (env *scimGroupTestEnv) scimRequest(t *testing.T, method, path string, body any) *http.Response {
 	t.Helper()
 	var bodyReader io.Reader
@@ -105,7 +106,7 @@ func (env *scimGroupTestEnv) scimRequest(t *testing.T, method, path string, body
 		req.Header.Set("Content-Type", "application/scim+json")
 	}
 
-	resp, err := http.DefaultClient.Do(req) //nolint:gosec // G704: test httptest URL is not user-controlled
+	resp, err := env.ts.Client().Do(req) //nolint:gosec // G704: test httptest URL is not user-controlled
 	require.NoError(t, err)
 	return resp
 }
@@ -600,7 +601,7 @@ func TestSCIMPatchGroup_DuplicateAttributeRefused(t *testing.T) {
 	// "value" and "VALUE" name one attribute twice.
 	body := `{"schemas":["urn:ietf:params:scim:api:messages:2.0:PatchOp"],` +
 		`"Operations":[{"op":"replace","path":"displayName","value":"DupAttrA","VALUE":"DupAttrB"}]}`
-	patchResp := sendSCIMRawBody(t, http.DefaultClient, http.MethodPatch,
+	patchResp := sendSCIMRawBody(t, env.ts.Client(), http.MethodPatch,
 		env.baseURL+"/Groups/"+created.ID, env.rawToken, body)
 	defer patchResp.Body.Close()
 
@@ -640,7 +641,7 @@ func (env *scimGroupTestEnv) createSCIMGroupWithMembers(t *testing.T, displayNam
 func (env *scimGroupTestEnv) patchSCIMGroupRaw(t *testing.T, groupID uuid.UUID, operation string) *http.Response {
 	t.Helper()
 	body := `{"schemas":["urn:ietf:params:scim:api:messages:2.0:PatchOp"],"Operations":[` + operation + `]}`
-	return sendSCIMRawBody(t, http.DefaultClient, http.MethodPatch,
+	return sendSCIMRawBody(t, env.ts.Client(), http.MethodPatch,
 		env.baseURL+"/Groups/"+groupID.String(), env.rawToken, body)
 }
 

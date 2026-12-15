@@ -190,6 +190,7 @@ func (srv *Server) mfaChallengeHandler(ctx context.Context, input *mfaChallengeI
 
 type mfaVerifyInput struct {
 	MFAPendingToken string `cookie:"mfa_pending_token"`
+	AccessToken     string `cookie:"access_token" doc:"Access token cookie of an earlier session, which completing the sign-in ends (optional)"`
 	Body            struct {
 		Method         string `json:"method"          enum:"totp,email_otp,recovery" doc:"MFA method"`
 		Code           string `json:"code"            minLength:"1" maxLength:"20"    doc:"Verification code"`
@@ -366,7 +367,7 @@ func (srv *Server) mfaVerifyHandler(ctx context.Context, input *mfaVerifyInput) 
 
 	// All steps complete — issue full auth tokens.
 	out.Body.Pending = []string{}
-	cookies, err := srv.issueFullAuthTokens(ctx, user)
+	cookies, err := srv.issueFullAuthTokens(ctx, user, input.AccessToken)
 	if err != nil {
 		return nil, err
 	}
@@ -427,12 +428,13 @@ func (srv *Server) validatePendingToken(tokenStr string, expectedStep string) (*
 
 // pendingSessionUser loads the user a pending token was issued to and checks
 // that the token's token_version matches the user row, so a pending token
-// issued before an admin action (forced reset, MFA reset) stops working. It
-// also refuses a disabled user: disabling an account does not change its
-// token_version. Every refusal (unknown user, store error, version mismatch,
-// disabled account) is the same typed 401 with the same detail, which tells a
-// client in the middle of sign-in to start over and does not say which check
-// failed.
+// issued before an admin action (forced reset, MFA reset, disable) stops
+// working. It also refuses a disabled user explicitly, so a disabled
+// account's pending token is refused whatever its token_version, rather than
+// only because disabling incremented the version. Every refusal (unknown
+// user, store error, version mismatch, disabled account) is the same typed
+// 401 with the same detail, which tells a client in the middle of sign-in to
+// start over and does not say which check failed.
 //
 // On success it also returns ctx with the user as the log user_id, so the
 // handler's later records name the caller. Otherwise it returns ctx unchanged.
@@ -487,23 +489,41 @@ func (srv *Server) reissuePendingTokenCookies(claims *auth.PendingClaims) ([]str
 	return pendingTokenCookies(token, srv.cfg.CookieSecure, srv.cfg.MFAPendingTokenTTL), nil
 }
 
-// issueFullAuthTokens creates and returns access + refresh token cookies, plus
-// expirations for the sign-in cookies the completed sign-in no longer needs.
-func (srv *Server) issueFullAuthTokens(ctx context.Context, user *generated.User) ([]string, error) {
+// issueFullAuthTokens starts a browser session for user and returns its access +
+// refresh token cookies, plus expirations for the sign-in cookies the completed
+// sign-in no longer needs. It first ends the browser session priorAccessToken
+// (the request's access cookie, "" when absent) names: a sign-in that cannot end
+// it answers 500, because that session could renew and overwrite the new cookies.
+func (srv *Server) issueFullAuthTokens(ctx context.Context, user *generated.User, priorAccessToken string) ([]string, error) {
+	if err := srv.endSessionNamedByAccessCookie(ctx, priorAccessToken, "sign_in"); err != nil {
+		slog.ErrorContext(ctx, "sign-in: end earlier session", "error", err)
+		return nil, huma.Error500InternalServerError("internal error")
+	}
 	secret := srv.jwtSecret()
+	sessionID := uuid.New()
 	jti := uuid.New()
-	accessToken, err := auth.IssueAccessToken(secret, user.ID, int(user.TokenVersion), accessTokenTTL)
+	accessToken, err := auth.IssueAccessToken(secret, user.ID, int(user.TokenVersion), sessionID, accessTokenTTL)
 	if err != nil {
 		slog.ErrorContext(ctx, "sign-in: issue access token", "error", err)
 		return nil, huma.Error500InternalServerError("internal error")
 	}
-	refreshToken, err := auth.IssueRefreshToken(secret, user.ID, int(user.TokenVersion), jti, refreshTokenTTL)
+	// One clock reading for the refresh JWT and its row, so both expire together.
+	now := time.Now()
+	refreshToken, err := auth.IssueRefreshTokenUntil(secret, user.ID, int(user.TokenVersion), jti, now.Add(refreshTokenTTL))
 	if err != nil {
 		slog.ErrorContext(ctx, "sign-in: issue refresh token", "error", err)
 		return nil, huma.Error500InternalServerError("internal error")
 	}
-	if err := srv.store.CreateRefreshToken(ctx, jti, user.ID, int(user.TokenVersion), time.Now().Add(refreshTokenTTL)); err != nil {
-		slog.ErrorContext(ctx, "sign-in: create refresh token", "error", err)
+	if err := srv.store.CreateBrowserSession(ctx, store.NewBrowserSession{
+		SessionID:        sessionID,
+		UserID:           user.ID,
+		TokenVersion:     int(user.TokenVersion),
+		Now:              now,
+		IdleTTL:          sessionIdleTTL,
+		RefreshJTI:       jti,
+		RefreshExpiresAt: now.Add(refreshTokenTTL),
+	}); err != nil {
+		slog.ErrorContext(ctx, "sign-in: create browser session", "error", err)
 		return nil, huma.Error500InternalServerError("internal error")
 	}
 	return append(
@@ -874,7 +894,7 @@ func (srv *Server) mfaTOTPConfirmHandler(ctx context.Context, input *mfaTOTPConf
 
 	// If this was a restricted enrollment session, clear mfa_enrollment_required.
 	if pending != nil {
-		cookies, clearErr := srv.clearEnrollmentPending(ctx, pending)
+		cookies, clearErr := srv.clearEnrollmentPending(ctx, pending, input.AccessToken)
 		if clearErr != nil {
 			slog.ErrorContext(ctx, "totp-confirm: clear enrollment pending", "error", clearErr)
 			return nil, huma.Error500InternalServerError("internal error")
@@ -1047,7 +1067,7 @@ func (srv *Server) mfaEmailOTPConfirmHandler(ctx context.Context, input *mfaEmai
 
 	// If this was a restricted enrollment session, clear mfa_enrollment_required.
 	if pending != nil {
-		cookies, clearErr := srv.clearEnrollmentPending(ctx, pending)
+		cookies, clearErr := srv.clearEnrollmentPending(ctx, pending, input.AccessToken)
 		if clearErr != nil {
 			slog.ErrorContext(ctx, "email-otp-confirm: clear enrollment pending", "error", clearErr)
 			return nil, huma.Error500InternalServerError("internal error")
@@ -1356,7 +1376,16 @@ func (srv *Server) generateFirstEnrollmentRecoveryCodes(ctx context.Context, use
 // The returned pending claims are non-nil only when the request's pending
 // token passes validateEnrollmentPendingToken and belongs to the resolved
 // user. Only those claims may be reissued or progressed by the enrollment
-// handlers; any other pending cookie sent with an access token is ignored.
+// handlers. A pending token whose next step is not mandated enrollment, or
+// that is expired or unparseable, is ignored when an access token is valid.
+//
+// A valid access token and a mandated-enrollment pending token that name
+// different users are refused with the typed pending-session 401, which
+// tells the client to sign in again: the browser holds one user's pending
+// sign-in and another user's access cookie (one that Chrome renewed for a
+// device-bound session, for example), and the request may not enroll either
+// account. The refusal also expires the pending cookie: that sign-in cannot
+// go on in this browser, and the signed-in user's next attempt then succeeds.
 //
 // On success it also returns ctx with the resolved user as the log user_id.
 func (srv *Server) resolveEnrollmentUserID(ctx context.Context, accessToken, pendingToken string) (context.Context, uuid.UUID, *auth.PendingClaims, error) {
@@ -1365,10 +1394,16 @@ func (srv *Server) resolveEnrollmentUserID(ctx context.Context, accessToken, pen
 	if accessToken != "" {
 		if userCtx, claims, ok := srv.activeAccessToken(ctx, accessToken); ok {
 			// The pending token's user is compared with the caller before that
-			// account is read, so a pending cookie of another user is ignored
-			// without any record of this request naming that user.
+			// account is read, so a refusal leaves no record of this request
+			// naming that user.
 			var pending *auth.PendingClaims
-			if pc, err := srv.validatePendingToken(pendingToken, "mfa_enrollment_required"); err == nil && pc.UserID == claims.UserID {
+			if pc, err := srv.validatePendingToken(pendingToken, "mfa_enrollment_required"); err == nil {
+				if pc.UserID != claims.UserID {
+					refused := typedProblem(http.StatusUnauthorized, problemTypePendingSessionInvalid,
+						"session invalidated — please log in again")
+					return ctx, uuid.Nil, nil, huma.ErrorWithHeaders(refused,
+						http.Header{"Set-Cookie": {clearPendingTokenCookie(srv.cfg.CookieSecure)}})
+				}
 				if _, _, err := srv.pendingSessionUser(userCtx, pc); err == nil {
 					pending = pc
 				}
@@ -1475,9 +1510,10 @@ func clearEnrollmentCookie(secure bool) string {
 }
 
 // clearEnrollmentPending removes "mfa_enrollment_required" from the pending
-// token and reissues it. If no items remain, issues full auth tokens. The
-// claims must come from resolveEnrollmentUserID.
-func (srv *Server) clearEnrollmentPending(ctx context.Context, claims *auth.PendingClaims) ([]string, error) {
+// token and reissues it. If no items remain, issues full auth tokens, which ends
+// the browser session priorAccessToken names. The claims must come from
+// resolveEnrollmentUserID.
+func (srv *Server) clearEnrollmentPending(ctx context.Context, claims *auth.PendingClaims, priorAccessToken string) ([]string, error) {
 	remaining := removePendingItem(claims.Pending, "mfa_enrollment_required")
 	if len(remaining) > 0 {
 		secret := srv.jwtSecret()
@@ -1496,7 +1532,7 @@ func (srv *Server) clearEnrollmentPending(ctx context.Context, claims *auth.Pend
 		return nil, fmt.Errorf("re-read user: %w", err)
 	}
 	// issueFullAuthTokens also expires the pending and enrollment cookies.
-	return srv.issueFullAuthTokens(ctx, user)
+	return srv.issueFullAuthTokens(ctx, user, priorAccessToken)
 }
 
 // buildMFARequiredReasons returns the list of reasons why MFA is required

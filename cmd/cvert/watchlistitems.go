@@ -1,0 +1,228 @@
+// ABOUTME: Local validation of watchlist items as the server validates them, and the replacement inputs: CVE ID lines,
+// ABOUTME: and the replace endpoint's own body decoded strictly, so that what is sent is exactly what the input holds.
+package main
+
+import (
+	"bufio"
+	"bytes"
+	"encoding/json"
+	"encoding/json/jsontext"
+	jsonv2 "encoding/json/v2"
+	"errors"
+	"fmt"
+	"strconv"
+	"strings"
+
+	"github.com/scarson/cvert-ops/internal/apiclient/gen"
+	"github.com/scarson/cvert-ops/internal/apiclient/watchlistitem"
+	"github.com/scarson/cvert-ops/internal/ecosystem"
+)
+
+// The server's limits on a whole-list replacement (internal/api/watchlists.go).
+const (
+	maxReplaceItems     = 10000
+	maxReplaceBodyBytes = 1 << 20
+)
+
+// validateItem checks one item as the server does (watchlistitem.Validate) and
+// returns the item to send: a CVE ID in upper case, an empty namespace as none.
+// where names the item in a message.
+func validateItem(item gen.CreateWatchlistItemBody, where string) (gen.CreateWatchlistItemBody, error) {
+	out, refusal := watchlistitem.Validate(item)
+	if refusal != nil {
+		return gen.CreateWatchlistItemBody{}, &usageError{msg: where + ": " + itemRefusalMessage(item, refusal)}
+	}
+	return out, nil
+}
+
+// itemRefusalMessage words a refusal of item for the command line, naming the
+// rejected value where that helps the person who typed it.
+func itemRefusalMessage(item gen.CreateWatchlistItemBody, r *watchlistitem.Refusal) string {
+	switch r.Reason {
+	case watchlistitem.ReasonUnknownType:
+		return fmt.Sprintf("item_type must be package, cpe or cve, not %q", item.ItemType)
+	case watchlistitem.ReasonForeignField:
+		return fmt.Sprintf("%s does not apply to %s items", r.Field, item.ItemType)
+	case watchlistitem.ReasonMissingField:
+		switch item.ItemType {
+		case gen.CreateWatchlistItemBodyItemTypePackage:
+			return "a package needs an ecosystem and a package_name"
+		case gen.CreateWatchlistItemBodyItemTypeCpe:
+			return "a CPE must start with " + watchlistitem.CPEPrefix
+		default:
+			return "a CVE item needs a cve_id"
+		}
+	case watchlistitem.ReasonInvalidEcosystem:
+		return fmt.Sprintf("%q is not an ecosystem name; valid names, compared exactly: %s", deref(item.Ecosystem), strings.Join(ecosystem.Names(), ", "))
+	case watchlistitem.ReasonCPEPrefix:
+		return "a CPE must start with " + watchlistitem.CPEPrefix
+	case watchlistitem.ReasonInvalidText:
+		switch r.Field {
+		case "package_name":
+			return fmt.Sprintf("package_name must be 1 to %d characters", watchlistitem.MaxPackageNameLen)
+		case "namespace":
+			return fmt.Sprintf("namespace must be at most %d characters", watchlistitem.MaxNamespaceLen)
+		default:
+			return fmt.Sprintf("a CPE must be at most %d characters", watchlistitem.MaxCPELen)
+		}
+	default:
+		return fmt.Sprintf("%q is not a CVE ID such as CVE-2024-3094 of at most %d characters", deref(item.CveId), watchlistitem.MaxCVEIDLen)
+	}
+}
+
+// itemLabel names an item in a message, by its type and value.
+func itemLabel(item gen.CreateWatchlistItemBody) string {
+	switch item.ItemType {
+	case gen.CreateWatchlistItemBodyItemTypePackage:
+		return "package " + deref(item.Ecosystem) + "/" + deref(item.PackageName)
+	case gen.CreateWatchlistItemBodyItemTypeCpe:
+		return "cpe " + deref(item.CpeNormalized)
+	default:
+		return "cve " + deref(item.CveId)
+	}
+}
+
+// parseCVELines reads one CVE ID per line: each trimmed and upper-cased,
+// blank lines skipped, duplicates kept once in the order first seen. Any
+// other line refuses the whole input.
+func parseCVELines(data []byte) ([]string, error) {
+	ids := []string{}
+	seen := map[string]bool{}
+	sc := bufio.NewScanner(bytes.NewReader(data))
+	sc.Buffer(make([]byte, 0, 64<<10), len(data)+1)
+	for n := 1; sc.Scan(); n++ {
+		line := strings.TrimSpace(sc.Text())
+		if line == "" {
+			continue
+		}
+		id, ok := watchlistitem.NormalizeCVEID(line)
+		if !ok {
+			return nil, &usageError{msg: fmt.Sprintf("--cves input line %d is not a CVE ID such as CVE-2024-3094 of at most %d characters", n, watchlistitem.MaxCVEIDLen)}
+		}
+		if !seen[id] {
+			seen[id] = true
+			ids = append(ids, id)
+		}
+	}
+	if err := sc.Err(); err != nil {
+		return nil, &usageError{msg: "read the --cves input: " + err.Error()}
+	}
+	if len(ids) > maxReplaceItems {
+		return nil, &usageError{msg: fmt.Sprintf("--cves input holds %d distinct CVE IDs; one replacement takes at most %d", len(ids), maxReplaceItems)}
+	}
+	if size := encodedLen(gen.ReplaceWatchlistCVEItemsBody{CveIds: ids}); size > maxReplaceBodyBytes {
+		return nil, &usageError{msg: fmt.Sprintf("--cves input encodes to %d bytes; one replacement takes at most %d", size, maxReplaceBodyBytes)}
+	}
+	return ids, nil
+}
+
+// replaceFile is the whole-list replace endpoint's body. The top-level
+// $schema, which the server ignores whatever its value, is read and dropped.
+type replaceFile struct {
+	Schema jsontext.Value `json:"$schema,omitzero"`
+	Items  *[]*fileItem   `json:"items"`
+}
+
+// fileItem is one item of a --file body, with the request schema's members.
+type fileItem struct {
+	ItemType      string  `json:"item_type"`
+	Ecosystem     *string `json:"ecosystem"`
+	PackageName   *string `json:"package_name"`
+	Namespace     *string `json:"namespace"`
+	CpeNormalized *string `json:"cpe_normalized"`
+	CveID         *string `json:"cve_id"`
+}
+
+// parseItemsFile reads a whole-list replacement with the strict decoding the
+// server uses: one object, member names matched exactly, no repeated or
+// unknown member, no trailing data, valid UTF-8, and no unpaired surrogate
+// escape, which a decoder would turn into a replacement character. Each item
+// is then validated as the server validates it; a null optional field is
+// absent.
+func parseItemsFile(data []byte) ([]gen.CreateWatchlistItemBody, error) {
+	if err := checkUTF8(data); err != nil {
+		return nil, err
+	}
+	if off, ok := unpairedSurrogate(data); ok {
+		return nil, &usageError{msg: fmt.Sprintf("--file input, at byte offset %d: an unpaired surrogate escape, which names no character", off)}
+	}
+	var file replaceFile
+	if err := jsonv2.Unmarshal(data, &file, jsonv2.RejectUnknownMembers(true)); err != nil {
+		return nil, &usageError{msg: "--file input is not the replace body {\"items\": [...]}: " + err.Error()}
+	}
+	if file.Items == nil {
+		return nil, &usageError{msg: "--file input has no items list: give {\"items\": []} with --allow-empty to clear the watchlist"}
+	}
+	items := make([]gen.CreateWatchlistItemBody, 0, len(*file.Items))
+	for i, f := range *file.Items {
+		where := fmt.Sprintf("--file items[%d]", i)
+		if f == nil {
+			return nil, &usageError{msg: where + " is null, not an item"}
+		}
+		item, err := validateItem(gen.CreateWatchlistItemBody{ItemType: gen.CreateWatchlistItemBodyItemType(f.ItemType), Ecosystem: f.Ecosystem,
+			PackageName: f.PackageName, Namespace: f.Namespace, CpeNormalized: f.CpeNormalized, CveId: f.CveID}, where)
+		if err != nil {
+			return nil, err
+		}
+		items = append(items, item)
+	}
+	if len(items) > maxReplaceItems {
+		return nil, &usageError{msg: fmt.Sprintf("--file input holds %d items; one replacement takes at most %d", len(items), maxReplaceItems)}
+	}
+	if size := encodedLen(gen.ReplaceWatchlistItemsBody{Items: items}); size > maxReplaceBodyBytes {
+		return nil, &usageError{msg: fmt.Sprintf("--file input encodes to %d bytes; one replacement takes at most %d", size, maxReplaceBodyBytes)}
+	}
+	return items, nil
+}
+
+// encodedLen is the length of v encoded as the client encodes a request body.
+func encodedLen(v any) int {
+	b, err := json.Marshal(v)
+	if err != nil {
+		return 0
+	}
+	return len(b)
+}
+
+// unpairedSurrogate returns the byte offset of the first \u escape inside a
+// JSON string that is half of a surrogate pair without its other half.
+func unpairedSurrogate(data []byte) (int, bool) {
+	hex4 := func(at int) (uint64, bool) {
+		if at+4 > len(data) {
+			return 0, false
+		}
+		v, err := strconv.ParseUint(string(data[at:at+4]), 16, 16)
+		return v, err == nil
+	}
+	isHigh := func(v uint64) bool { return v >= 0xD800 && v <= 0xDBFF }
+	isLow := func(v uint64) bool { return v >= 0xDC00 && v <= 0xDFFF }
+	inString := false
+	for i := 0; i < len(data); i++ {
+		switch {
+		case !inString:
+			inString = data[i] == '"'
+		case data[i] == '"':
+			inString = false
+		case data[i] == '\\' && i+1 < len(data) && data[i+1] == 'u':
+			v, ok := hex4(i + 2)
+			switch {
+			case ok && isHigh(v):
+				low, lowOK := hex4(i + 8)
+				if i+7 < len(data) && data[i+6] == '\\' && data[i+7] == 'u' && lowOK && isLow(low) {
+					i += 11
+					continue
+				}
+				return i, true
+			case ok && isLow(v):
+				return i, true
+			}
+			i += 5
+		case data[i] == '\\':
+			i++
+		}
+	}
+	return 0, false
+}
+
+// errNoItems is the refusal of an add with nothing to add.
+var errNoItems = errors.New("give at least one --cve, --package or --cpe")

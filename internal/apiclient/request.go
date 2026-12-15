@@ -31,14 +31,20 @@ type response struct {
 
 // sendRecorder is the generated client's Doer for one attempt. It hands the
 // request to the transport itself, so the response reaches judge exactly as
-// the transport returned it, and notes that the request was handed over.
+// the transport returned it, and notes that the request was handed over. When
+// recordSend is set it is called just before the hand-over, so the org pacer
+// counts the send at dispatch, not when its answer arrives.
 type sendRecorder struct {
-	transport http.RoundTripper
-	sent      bool
+	transport  http.RoundTripper
+	recordSend func()
+	sent       bool
 }
 
 func (s *sendRecorder) Do(req *http.Request) (*http.Response, error) {
 	s.sent = true
+	if s.recordSend != nil {
+		s.recordSend()
+	}
 	// The URL is the configured deployment's base (checked by New) or the
 	// in-process origin, joined with a generated operation path.
 	resp, err := s.transport.RoundTrip(req) //nolint:gosec // G704: the destination is the operator-configured API base, not untrusted input
@@ -69,6 +75,9 @@ func (c *Client) attemptOnce(exec *Execution, op Operation, call callFunc) (resp
 		}
 	}
 	doer := &sendRecorder{transport: c.transport}
+	if pacer := exec.pacer(op); pacer != nil {
+		doer.recordSend = func() { pacer.Sent(exec.clock().Now()) }
+	}
 	gc := &gen.Client{Server: c.base, Client: doer}
 	httpResp, err := call(ctx, gc, c.editRequest)
 	if err != nil {
@@ -156,19 +165,48 @@ type decodedCheck[T any] func(v *T) error
 // pass, before anything is decoded; check then runs on the decoded value.
 // Every enum value the generated types do not know is listed in Unsupported.
 func run[T any](c *Client, exec *Execution, op Operation, call callFunc, rules map[string]objectRule, check decodedCheck[T]) (*Result[T], error) {
+	return runExpecting(c, exec, op, 0, call, rules, check)
+}
+
+// runExpecting is run for an operation that answers with one success status:
+// any other 2xx, the empty answer of a delete included, is a *DecodeError, an
+// answer the client cannot trust. status 0 accepts any 2xx.
+func runExpecting[T any](c *Client, exec *Execution, op Operation, status int, call callFunc, rules map[string]objectRule, check decodedCheck[T]) (*Result[T], error) {
+	answer := answerCheck[T]{shape: shapeCheck{rules: rules}}
+	if check != nil {
+		answer.check = func(v *T, _ []byte) error { return check(v) }
+	}
+	return runChecked(c, exec, op, status, call, answer)
+}
+
+// answerCheck is what an operation's success body is held to: shape, the streaming pass
+// (its rules, and the null array entries and members it refuses), and check, which runs on
+// the decoded value with the body it came from, for a member's presence that the decoded
+// value cannot show.
+type answerCheck[T any] struct {
+	shape shapeCheck
+	check func(v *T, body []byte) error
+}
+
+// runChecked is runExpecting with the whole answerCheck: the shape pass runs when it has
+// rules.
+func runChecked[T any](c *Client, exec *Execution, op Operation, status int, call callFunc, answer answerCheck[T]) (*Result[T], error) {
 	resp, meta, err := c.do(exec, op, call)
 	if err != nil {
 		return nil, err
+	}
+	invalid := func(err error) error {
+		return &DecodeError{Operation: op, Status: resp.status, RequestID: resp.requestID, Err: c.red().err(err), raw: resp.body}
+	}
+	if status != 0 && resp.status != status {
+		return nil, invalid(fmt.Errorf("the success status is %d, not the %d this operation answers with", resp.status, status))
 	}
 	res := &Result[T]{Status: resp.status, RequestID: resp.requestID, Raw: resp.body, Sends: meta.sends, Retried: meta.retried()}
 	if _, empty := any(res.Value).(NoContent); empty {
 		return res, nil
 	}
-	invalid := func(err error) error {
-		return &DecodeError{Operation: op, Status: resp.status, RequestID: resp.requestID, Err: c.red().err(err), raw: resp.body}
-	}
-	if rules != nil {
-		shape := shapeCheck{rules: rules}
+	if answer.shape.rules != nil {
+		shape := answer.shape
 		if err := shape.walk(resp.body); err != nil {
 			return nil, invalid(err)
 		}
@@ -176,8 +214,8 @@ func run[T any](c *Client, exec *Execution, op Operation, call callFunc, rules m
 	if err := json.Unmarshal(resp.body, &res.Value); err != nil {
 		return nil, invalid(err)
 	}
-	if check != nil {
-		if err := check(&res.Value); err != nil {
+	if answer.check != nil {
+		if err := answer.check(&res.Value, resp.body); err != nil {
 			return nil, invalid(err)
 		}
 	}
@@ -211,7 +249,9 @@ const busyDefaultWait = time.Second
 //     returned at once.
 //
 // A wait is taken only when it fits in the execution's budget and before the
-// context's deadline. Attempts are bounded by count as well.
+// context's deadline. Attempts are bounded by count as well. Before every
+// attempt of an org-rate-limited operation the policy's OrgPacer, when set,
+// may ask for a wait of its own, which spends none of the budget.
 func (c *Client) do(exec *Execution, op Operation, call callFunc) (*response, sendMeta, error) {
 	var meta sendMeta
 	if exec == nil || exec.ctx == nil {
@@ -220,6 +260,10 @@ func (c *Client) do(exec *Execution, op Operation, call callFunc) (*response, se
 	connRetried := false
 	for attempt := 1; ; attempt++ {
 		if err := exec.ctx.Err(); err != nil {
+			return nil, meta, err
+		}
+		// The org pacer's wait, outside and before the attempt's timeout.
+		if err := exec.pace(op); err != nil {
 			return nil, meta, err
 		}
 		resp, sent, err := c.attemptOnce(exec, op, call)

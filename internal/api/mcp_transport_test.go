@@ -8,7 +8,6 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
-	"log/slog"
 	"maps"
 	"net/http"
 	"net/http/httptest"
@@ -28,6 +27,7 @@ import (
 	promtestutil "github.com/prometheus/client_golang/prometheus/testutil"
 
 	"github.com/scarson/cvert-ops/internal/apiclient"
+	"github.com/scarson/cvert-ops/internal/testutil"
 )
 
 // mcpTestKey is a well-formed key no server issued, recognisable in any text it reaches.
@@ -130,6 +130,22 @@ const whoamiTransportBody = `{"principal":"api_key","user_id":"0b7ab0c4-2b0e-4a5
 	`"org":{"id":"6f1c2c43-6a4b-4f43-9a55-0d3f2b0c9e11","name":"o","role":"member","tier":"free","suspended":false,` +
 	`"rate_limit":{"scope":"org","requests_per_minute":60,"burst":10}},"server":{"version":"v1"}}`
 
+// panicRecorder is a request log entry that records the panics Recoverer reports to it, so
+// that a panic a test causes on purpose is asserted and not printed.
+type panicRecorder struct{ panics *[]any }
+
+func (panicRecorder) Write(int, int, http.Header, time.Duration, any) {}
+
+func (p panicRecorder) Panic(v any, _ []byte) { *p.panics = append(*p.panics, v) }
+
+// wantPanics checks that Recoverer recovered exactly the panic value want.
+func wantPanics(t *testing.T, got []any, want any) {
+	t.Helper()
+	if len(got) != 1 || got[0] != want {
+		t.Errorf("Recoverer recovered %v, want only %v", got, want)
+	}
+}
+
 // expiringContext is a context whose deadline the test reaches by calling expire: it then
 // reports context.DeadlineExceeded, as a context past its deadline does, without a wait.
 type expiringContext struct {
@@ -156,9 +172,14 @@ func (c *expiringContext) expire() { c.once.Do(func() { close(c.done) }) }
 
 func TestMCPTransport(t *testing.T) {
 	t.Run("allow-list equals the operations resolved through openapi.json", func(t *testing.T) {
-		// Written out independently of mcpTransportRoutes: the operations this pull
-		// request's tools call.
-		wantOps := []apiclient.Operation{apiclient.OpWhoami}
+		// Written out independently of mcpTransportRoutes: the operations the tools call.
+		wantOps := []apiclient.Operation{
+			apiclient.OpWhoami, apiclient.OpListCVEs, apiclient.OpGetCVE,
+			apiclient.OpGetCVEFixStatus, apiclient.OpCheckComponents,
+			apiclient.OpListAlertEvents, apiclient.OpListWatchlists, apiclient.OpListWatchlistItems,
+			apiclient.OpCreateWatchlistItem, apiclient.OpDeleteWatchlistItem,
+			apiclient.OpListAlertRules, apiclient.OpValidateAlertRule, apiclient.OpDryRunUnsavedAlertRule, apiclient.OpDryRunAlertRule,
+		}
 		raw, err := os.ReadFile(filepath.Join("..", "..", "openapi.json"))
 		if err != nil {
 			t.Fatalf("read openapi.json: %v", err)
@@ -191,11 +212,8 @@ func TestMCPTransport(t *testing.T) {
 		f := newMCPTransportFixture(t)
 		other := uuid.New()
 		tr := f.transport(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) }))
-		// The check route is admitted here so that the org rule is what refuses it.
-		tr.routes = map[string]apiclient.Operation{
-			"GET /api/v1/whoami":               apiclient.OpWhoami,
-			"POST /api/v1/orgs/{org_id}/check": apiclient.OpCheckComponents,
-		}
+		// The production allow-list admits the check route, so the org rule is what
+		// refuses another org's.
 		cases := []struct{ name, method, path string }{
 			{"CVE sources", http.MethodGet, "/api/v1/cves/CVE-2026-0001/sources"},
 			{"the endpoint itself", http.MethodPost, "/api/v1/mcp"},
@@ -205,6 +223,18 @@ func TestMCPTransport(t *testing.T) {
 			{"an unmatched route", http.MethodGet, "/api/v1/no-such-route"},
 			{"a wrong method", http.MethodPost, "/api/v1/whoami"},
 			{"another org", http.MethodPost, "/api/v1/orgs/" + other.String() + "/check"},
+			{"another org's alert events", http.MethodGet, "/api/v1/orgs/" + other.String() + "/alert-events"},
+			{"another org's watchlist items", http.MethodGet, "/api/v1/orgs/" + other.String() + "/watchlists/" + uuid.NewString() + "/items"},
+			{"an item add in another org", http.MethodPost, "/api/v1/orgs/" + other.String() + "/watchlists/" + uuid.NewString() + "/items"},
+			{"an item removal in another org", http.MethodDelete, "/api/v1/orgs/" + other.String() + "/watchlists/" + uuid.NewString() + "/items/" + uuid.NewString()},
+			{"a whole watchlist removal", http.MethodDelete, "/api/v1/orgs/" + f.orgID.String() + "/watchlists/" + uuid.NewString()},
+			{"another org's rules", http.MethodGet, "/api/v1/orgs/" + other.String() + "/alert-rules"},
+			{"a rule validation in another org", http.MethodPost, "/api/v1/orgs/" + other.String() + "/alert-rules/validate"},
+			{"an unsaved dry-run in another org", http.MethodPost, "/api/v1/orgs/" + other.String() + "/alert-rules/dry-run"},
+			{"a saved dry-run in another org", http.MethodPost, "/api/v1/orgs/" + other.String() + "/alert-rules/" + uuid.NewString() + "/dry-run"},
+			{"a rule creation", http.MethodPost, "/api/v1/orgs/" + f.orgID.String() + "/alert-rules"},
+			{"a rule read the tools do not make", http.MethodGet, "/api/v1/orgs/" + f.orgID.String() + "/alert-rules/" + uuid.NewString()},
+			{"a watchlist read the tools do not make", http.MethodGet, "/api/v1/orgs/" + f.orgID.String() + "/watchlists/" + uuid.NewString()},
 			{"an org ID that is not a UUID", http.MethodPost, "/api/v1/orgs/not-a-uuid/check"},
 		}
 		for _, tc := range cases {
@@ -217,14 +247,24 @@ func TestMCPTransport(t *testing.T) {
 		if n := f.dispatched.Load(); n != 0 {
 			t.Errorf("dispatched %d refused requests", n)
 		}
-		// The key's own org is admitted.
-		resp, err := tr.RoundTrip(transportRequest(t, t.Context(), http.MethodPost, "/api/v1/orgs/"+f.orgID.String()+"/check"))
-		if err != nil {
-			t.Fatalf("own org's check: %v", err)
-		}
-		readAll(t, resp)
-		if f.dispatched.Load() != 1 {
-			t.Errorf("own org's check was not dispatched")
+		// The key's own org is admitted, the two item writes and the four rule reads included.
+		for i, req := range [][2]string{
+			{http.MethodPost, "/api/v1/orgs/" + f.orgID.String() + "/check"},
+			{http.MethodPost, "/api/v1/orgs/" + f.orgID.String() + "/watchlists/" + uuid.NewString() + "/items"},
+			{http.MethodDelete, "/api/v1/orgs/" + f.orgID.String() + "/watchlists/" + uuid.NewString() + "/items/" + uuid.NewString()},
+			{http.MethodGet, "/api/v1/orgs/" + f.orgID.String() + "/alert-rules"},
+			{http.MethodPost, "/api/v1/orgs/" + f.orgID.String() + "/alert-rules/validate"},
+			{http.MethodPost, "/api/v1/orgs/" + f.orgID.String() + "/alert-rules/dry-run"},
+			{http.MethodPost, "/api/v1/orgs/" + f.orgID.String() + "/alert-rules/" + uuid.NewString() + "/dry-run"},
+		} {
+			resp, err := tr.RoundTrip(transportRequest(t, t.Context(), req[0], req[1]))
+			if err != nil {
+				t.Fatalf("own org's %s %s: %v", req[0], req[1], err)
+			}
+			readAll(t, resp)
+			if f.dispatched.Load() != int32(i+1) {
+				t.Errorf("own org's %s %s was not dispatched", req[0], req[1])
+			}
 		}
 	})
 
@@ -385,12 +425,21 @@ func TestMCPTransport(t *testing.T) {
 			err          error
 			innerEnded   bool
 			writeResults []int
+			// panics are the values Recoverer recovered, as its log entry recorded them.
+			panics []any
 		}
 		run := func(t *testing.T, h func(w http.ResponseWriter, r *http.Request, o *outcome)) outcome {
 			t.Helper()
 			f := newMCPTransportFixture(t)
 			var o outcome
 			inner := chi.NewRouter()
+			// Recoverer reports a recovered panic to the request's log entry, and prints its
+			// stack only when there is none; this entry records it for the test instead.
+			inner.Use(func(next http.Handler) http.Handler {
+				return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					next.ServeHTTP(w, middleware.WithLogEntry(r, panicRecorder{panics: &o.panics}))
+				})
+			})
 			// As the production root router: Recoverer, then the marker of a panic in an
 			// inner dispatch.
 			inner.Use(middleware.Recoverer)
@@ -486,6 +535,7 @@ func TestMCPTransport(t *testing.T) {
 			if o.err != nil || o.status != http.StatusOK || len(o.body) != limit+1 {
 				t.Errorf("err %v, status %d, %d bytes; want the over-limit 200 response", o.err, o.status, len(o.body))
 			}
+			wantPanics(t, o.panics, "handler failed")
 		})
 		t.Run("a panic after a committed success below the cap", func(t *testing.T) {
 			o := run(t, func(w http.ResponseWriter, _ *http.Request, _ *outcome) {
@@ -496,6 +546,7 @@ func TestMCPTransport(t *testing.T) {
 			if !errors.Is(o.err, errMCPHandlerPanicked) {
 				t.Errorf("err %v, status %d, body %q; want errMCPHandlerPanicked and no response", o.err, o.status, o.body)
 			}
+			wantPanics(t, o.panics, "handler failed after writing")
 		})
 		t.Run("a panic before any write", func(t *testing.T) {
 			o := run(t, func(_ http.ResponseWriter, _ *http.Request, _ *outcome) {
@@ -504,6 +555,7 @@ func TestMCPTransport(t *testing.T) {
 			if o.err != nil || o.status != http.StatusInternalServerError {
 				t.Errorf("err %v, status %d; want Recoverer's 500 as the response", o.err, o.status)
 			}
+			wantPanics(t, o.panics, "handler failed before writing")
 		})
 		t.Run("ErrAbortHandler before the cap", func(t *testing.T) {
 			o := run(t, func(w http.ResponseWriter, _ *http.Request, _ *outcome) {
@@ -687,10 +739,9 @@ func TestMCPTransport(t *testing.T) {
 	})
 
 	t.Run("what an overflow leaves in the logs and the HTTP metrics", func(t *testing.T) {
-		var logs bytes.Buffer
-		previous := slog.Default()
-		slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
-		defer slog.SetDefault(previous)
+		// CaptureDefaultLog also restores the standard log package's writer and flags, which
+		// slog.SetDefault redirects and restoring the slog default does not put back.
+		logs := testutil.CaptureDefaultLog(t, testutil.TextLog, nil)
 
 		f := newMCPTransportFixture(t)
 		total := prometheus.NewCounterVec(prometheus.CounterOpts{Name: "mcp_transport_test_requests_total"}, []string{"method", "route", "status_code"})

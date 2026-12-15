@@ -50,8 +50,8 @@ type ChannelEntry struct {
 	Name      string          `json:"name"`
 	Type      string          `json:"type"`
 	Config    json.RawMessage `json:"config" doc:"Secrets are masked for every role. custom_headers keeps header names with each value replaced by [REDACTED]; url is reduced to scheme://host/***. A webhook format of json or slack is shown unmasked; a webhook config stored without a format is delivered as json. The value of any field delivery does not read is replaced by [REDACTED]."`
-	CreatedAt string          `json:"created_at"`
-	UpdatedAt string          `json:"updated_at"`
+	CreatedAt string          `json:"created_at" format:"date-time"`
+	UpdatedAt string          `json:"updated_at" format:"date-time"`
 }
 
 // channelCreateEntry extends ChannelEntry with the signing secret, returned only at creation.
@@ -943,16 +943,25 @@ func validateWebhookURL(rawURL string, private notify.PrivateDestinations) error
 	if private.Allows(host) {
 		return nil
 	}
+	if isInternalHost(host) {
+		return errors.New("webhook url must not target private or internal addresses")
+	}
+	return nil
+}
+
+// isInternalHost reports whether host (as url.URL.Hostname returns it) is a
+// known-internal host name (localhost, *.local, *.internal) or a loopback,
+// private, link-local or unspecified IP literal. It is the static check at
+// registration; the safeurl dialer checks the resolved address on every request.
+func isInternalHost(host string) bool {
 	// Reject known-internal hostnames.
 	lh := strings.ToLower(host)
 	if lh == "localhost" || strings.HasSuffix(lh, ".local") || strings.HasSuffix(lh, ".internal") {
-		return errors.New("webhook url must not target private or internal addresses")
+		return true
 	}
 	// Reject private/loopback/link-local IP addresses.
 	if ip := net.ParseIP(host); ip != nil {
-		if ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast() || ip.IsUnspecified() {
-			return errors.New("webhook url must not target private or internal addresses")
-		}
+		return ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast() || ip.IsUnspecified()
 	}
-	return nil
+	return false
 }

@@ -5,6 +5,8 @@ package config
 import (
 	"fmt"
 	"log/slog"
+	"slices"
+	"strings"
 	"time"
 
 	"github.com/caarlos0/env/v11"
@@ -37,6 +39,11 @@ type Config struct {
 	// MCPEnabled registers the MCP endpoint, POST /api/v1/mcp. Off by default until the
 	// endpoint has been checked against the agent hosts it serves.
 	MCPEnabled bool `env:"MCP_ENABLED" envDefault:"false"`
+	// MCPWriteTools names the MCP write tools the endpoint offers, comma-separated:
+	// add_watchlist_item, remove_watchlist_item. Empty offers none. Load trims and
+	// deduplicates the names and refuses an empty one; the server refuses at startup a
+	// name that is not a write tool, whether or not MCP_ENABLED is true.
+	MCPWriteTools []string `env:"MCP_WRITE_TOOLS" envSeparator:","`
 
 	// ── Auth — JWT ───────────────────────────────────────────────────────────────
 	JWTSecret         string `env:"JWT_SECRET,required"`
@@ -46,6 +53,10 @@ type Config struct {
 	// ── Auth — Cookies ───────────────────────────────────────────────────────────
 	// Must be false for http://localhost; must be true in production with TLS.
 	CookieSecure bool `env:"COOKIE_SECURE" envDefault:"false"`
+	// DBSC (device-bound sessions in Chrome and Edge) is active when this and
+	// CookieSecure are true. False stops new registrations; sessions already
+	// bound keep renewing through the DBSC refresh endpoint.
+	DBSCEnabled bool `env:"DBSC_ENABLED" envDefault:"true"`
 
 	// ── Auth — Argon2id ──────────────────────────────────────────────────────────
 	// Max simultaneous hash operations; each allocates ~19.5 MB.
@@ -143,6 +154,19 @@ type Config struct {
 	WebhookPrivateCIDRs string `env:"WEBHOOK_PRIVATE_CIDRS"`
 	WebhookPrivatePorts string `env:"WEBHOOK_PRIVATE_PORTS"`
 
+	// SSO identity providers allowed on private networks, for an IdP such as
+	// Keycloak on a LAN. Comma-separated. Empty (the default) keeps the SSRF
+	// policy for every SSO request (discovery, keys, code exchange): private
+	// addresses blocked, ports 80 and 443 only, and issuer URLs must use https.
+	// A listed host may be an issuer over plain http, may resolve only into
+	// SSO_PRIVATE_CIDRS, and may also use SSO_PRIVATE_PORTS. Parsed and
+	// validated by notify.ParseSSOPrivateDestinations. Every org's SSO
+	// connection may name a listed host, so on a multi-tenant deployment list
+	// only hosts every tenant may reach.
+	SSOPrivateHosts string `env:"SSO_PRIVATE_HOSTS"`
+	SSOPrivateCIDRs string `env:"SSO_PRIVATE_CIDRS"`
+	SSOPrivatePorts string `env:"SSO_PRIVATE_PORTS"`
+
 	// ── Rate limiting ────────────────────────────────────────────────────────────
 	// Comma-separated CIDRs of trusted reverse proxies; empty = no proxy.
 	TrustedProxies    string        `env:"TRUSTED_PROXIES"`
@@ -194,7 +218,32 @@ func Load() (*Config, error) {
 	if cfg.NotifyMaxConcurrentPerOrg < 1 {
 		return nil, fmt.Errorf("NOTIFY_MAX_CONCURRENT_PER_ORG must be at least 1, got %d", cfg.NotifyMaxConcurrentPerOrg)
 	}
+	tools, err := nameList("MCP_WRITE_TOOLS", cfg.MCPWriteTools)
+	if err != nil {
+		return nil, err
+	}
+	cfg.MCPWriteTools = tools
 	return cfg, nil
+}
+
+// nameList returns the names of a comma-separated setting, each trimmed, the first of
+// each repeated name kept, in the order given. A setting that is empty or blank as a whole
+// names none; an empty name inside a list is refused.
+func nameList(setting string, raw []string) ([]string, error) {
+	if len(raw) == 1 && strings.TrimSpace(raw[0]) == "" {
+		return nil, nil
+	}
+	var names []string
+	for _, name := range raw {
+		name = strings.TrimSpace(name)
+		if name == "" {
+			return nil, fmt.Errorf("%s holds an empty name: separate names with single commas", setting)
+		}
+		if !slices.Contains(names, name) {
+			names = append(names, name)
+		}
+	}
+	return names, nil
 }
 
 // Migration holds the settings `cvert-ops migrate` reads. The migrate command
@@ -237,6 +286,7 @@ func (c *Config) LogValue() slog.Value {
 		slog.String("external_url", c.ExternalURL),
 		slog.String("frontend_url", c.FrontendURL),
 		slog.Bool("cookie_secure", c.CookieSecure),
+		slog.Bool("dbsc_enabled", c.DBSCEnabled),
 		slog.String("registration_mode", c.RegistrationMode),
 		slog.String("jwt_secret", masked(c.JWTSecret)),
 		slog.String("jwt_secret_previous", masked(c.JWTSecretPrevious)),

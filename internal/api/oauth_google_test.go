@@ -1,124 +1,22 @@
 // ABOUTME: Integration tests for the Google OIDC login flow.
-// ABOUTME: Uses a mock OIDC server with RSA-signed ID tokens (no go-jose dependency).
+// ABOUTME: Uses testutil.NewMockGoogle, a mock OIDC server whose ID tokens are signed with the shared test key.
 package api
 
 import (
 	"context"
-	"crypto/rand"
-	"crypto/rsa"
-	"encoding/base64"
-	"encoding/json"
-	"math/big"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
-	"sync"
 	"testing"
 	"time"
 
 	"github.com/coreos/go-oidc/v3/oidc"
-	"github.com/golang-jwt/jwt/v5"
 	"golang.org/x/oauth2"
 
 	"github.com/scarson/cvert-ops/internal/config"
 	"github.com/scarson/cvert-ops/internal/secure"
 	"github.com/scarson/cvert-ops/internal/testutil"
 )
-
-// googleMockServer simulates Google's OIDC discovery, JWKS, and token endpoints.
-type googleMockServer struct {
-	server     *httptest.Server
-	privateKey *rsa.PrivateKey
-	mu         sync.Mutex
-	nextNonce  string // set by test before calling callback
-}
-
-func (m *googleMockServer) setNonce(nonce string) {
-	m.mu.Lock()
-	m.nextNonce = nonce
-	m.mu.Unlock()
-}
-
-func (m *googleMockServer) getNonce() string {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	return m.nextNonce
-}
-
-// newGoogleMockServer creates a mock OIDC server using stdlib RSA + golang-jwt for ID token signing.
-// It generates its own key on every call. newGoogleSignIn in
-// provider_sign_in_test.go uses it; the tests in this file use testutil.NewMockGoogle.
-func newGoogleMockServer(t *testing.T) *googleMockServer {
-	t.Helper()
-	privateKey, err := rsa.GenerateKey(rand.Reader, 2048)
-	if err != nil {
-		t.Fatalf("generate RSA key: %v", err)
-	}
-	mock := &googleMockServer{privateKey: privateKey}
-	mock.server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		baseURL := "http://" + r.Host
-		switch r.URL.Path {
-		case "/.well-known/openid-configuration":
-			_ = json.NewEncoder(w).Encode(map[string]any{ //nolint:gosec // G104: test mock server
-				"issuer":                                baseURL,
-				"authorization_endpoint":                baseURL + "/auth",
-				"token_endpoint":                        baseURL + "/token",
-				"jwks_uri":                              baseURL + "/jwks",
-				"response_types_supported":              []string{"code"},
-				"subject_types_supported":               []string{"public"},
-				"id_token_signing_alg_values_supported": []string{"RS256"},
-			})
-		case "/jwks":
-			pub := &mock.privateKey.PublicKey
-			n := base64.RawURLEncoding.EncodeToString(pub.N.Bytes())
-			e := base64.RawURLEncoding.EncodeToString(big.NewInt(int64(pub.E)).Bytes())
-			_ = json.NewEncoder(w).Encode(map[string]any{ //nolint:gosec // G104: test mock server
-				"keys": []map[string]any{
-					{"kty": "RSA", "kid": "test-key-1", "use": "sig", "alg": "RS256", "n": n, "e": e},
-				},
-			})
-		case "/token":
-			nonce := mock.getNonce()
-			baseURLLocal := "http://" + r.Host
-			claims := jwt.MapClaims{
-				"iss":            baseURLLocal,
-				"sub":            "google-sub-12345",
-				"email":          "guser@example.com",
-				"email_verified": true,
-				"aud":            jwt.ClaimStrings{"test-google-client-id"},
-				"exp":            jwt.NewNumericDate(time.Now().Add(time.Hour)),
-				"iat":            jwt.NewNumericDate(time.Now()),
-				"nonce":          nonce,
-			}
-			tok := jwt.NewWithClaims(jwt.SigningMethodRS256, claims)
-			tok.Header["kid"] = "test-key-1"
-			idTokenStr, err := tok.SignedString(mock.privateKey)
-			if err != nil {
-				http.Error(w, "sign id token: "+err.Error(), http.StatusInternalServerError)
-				return
-			}
-			_ = json.NewEncoder(w).Encode(map[string]any{ //nolint:gosec // G104: test mock server
-				"access_token": "goog_test_access_token",
-				"token_type":   "bearer",
-				"id_token":     idTokenStr,
-				"expires_in":   3600,
-			})
-		default:
-			http.NotFound(w, r)
-		}
-	}))
-	t.Cleanup(mock.server.Close)
-	return mock
-}
-
-// newGoogleTestServer creates an API server with Google OIDC configured against
-// googleMock, the package's own Google fake; newGoogleSignIn in
-// provider_sign_in_test.go uses it. Tests in this file use testutil.NewMockGoogle
-// and newGoogleTestServerAt.
-func newGoogleTestServer(t *testing.T, db *testutil.TestDB, googleMock *googleMockServer) (*Server, *httptest.Server) {
-	t.Helper()
-	return newGoogleTestServerAt(t, db, googleMock.server.URL)
-}
 
 // newGoogleTestServerAt creates an API server with Google OIDC configured against
 // the mock issuer at issuerURL. Like newMFAServer it can issue pending tokens and
@@ -888,4 +786,97 @@ func TestGoogleCallback_IdentityLinking(t *testing.T) {
 	if user.ID != existingUser.ID {
 		t.Errorf("user.ID = %v, want %v (should match existing user by provider sub)", user.ID, existingUser.ID)
 	}
+}
+
+// TestGoogleCallback_TokenFromAnotherIssuerIsRefused verifies that the Google
+// callback refuses an ID token another provider issued. Every test mock signs with
+// one shared key, so that token's signature verifies against the configured
+// provider's key set, and only the ID token's iss check refuses it. Each case
+// builds its own server, because the server reads discovery when it is built.
+// Not parallel: it replaces the default logger to check the record.
+func TestGoogleCallback_TokenFromAnotherIssuerIsRefused(t *testing.T) {
+	logs := testutil.CaptureDefaultLog(t, testutil.JSONLog, nil)
+
+	// signIn builds a server configured against issuer, with a user linked to the
+	// account both mocks sign in as, runs a sign-in, tells tokenMock the start's
+	// nonce, and returns the callback's status and headers.
+	signIn := func(t *testing.T, issuer, tokenMock *testutil.MockOIDC) (int, http.Header) {
+		t.Helper()
+		ctx := context.Background()
+		db := testutil.NewTestDB(t)
+		_, ts := newGoogleTestServerAt(t, db, issuer.Server.URL)
+		user := db.MustCreateUser(t, ctx, issuer.Email, "Linked User", "", 0)
+		if err := db.UpsertUserIdentity(ctx, user.ID, "google", issuer.Sub, issuer.Email); err != nil {
+			t.Fatalf("UpsertUserIdentity: %v", err)
+		}
+		client := ts.Client()
+		client.CheckRedirect = noRedirect
+		initReq, err := http.NewRequestWithContext(ctx, http.MethodGet, ts.URL+"/api/v1/auth/oauth/google", nil)
+		if err != nil {
+			t.Fatalf("new init request: %v", err)
+		}
+		initResp, err := client.Do(initReq) //nolint:gosec // G704 false positive: ts.URL is httptest.Server
+		if err != nil {
+			t.Fatalf("init: %v", err)
+		}
+		initResp.Body.Close() //nolint:errcheck,gosec // G104
+		var stateCookie, nonceCookie *http.Cookie
+		for _, c := range initResp.Cookies() {
+			switch c.Name {
+			case "oauth_state":
+				stateCookie = c
+			case "oidc_nonce":
+				nonceCookie = c
+			}
+		}
+		if stateCookie == nil || nonceCookie == nil {
+			t.Fatal("init set no oauth_state or oidc_nonce cookie")
+		}
+		tokenMock.SetNonce(nonceCookie.Value)
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet,
+			ts.URL+"/api/v1/auth/oauth/google/callback?code=fake-code&state="+stateCookie.Value, nil)
+		if err != nil {
+			t.Fatalf("new callback request: %v", err)
+		}
+		req.AddCookie(stateCookie)
+		req.AddCookie(nonceCookie)
+		resp, err := client.Do(req) //nolint:gosec // G704 false positive: ts.URL is httptest.Server
+		if err != nil {
+			t.Fatalf("callback: %v", err)
+		}
+		resp.Body.Close() //nolint:errcheck,gosec // G104
+		return resp.StatusCode, resp.Header
+	}
+
+	// The control: with two Google mocks running, the configured provider's own
+	// token signs in, so the nonce flow is not what refuses the other mock's token.
+	t.Run("own_issuer_signs_in", func(t *testing.T) {
+		logs.Reset()
+		issuer, _ := testutil.NewMockGoogle(t), testutil.NewMockGoogle(t)
+		status, header := signIn(t, issuer, issuer)
+		if status != http.StatusFound {
+			t.Fatalf("callback with the provider's own token: got %d, want 302", status)
+		}
+		if cookieValue(&http.Response{Header: header}, "access_token") == "" {
+			t.Error("callback with the provider's own token set no access_token cookie")
+		}
+		if records := logRecordsWithPrefix(t, logs, "google oidc"); len(records) != 0 {
+			t.Errorf("google oidc log records = %v, want none", records)
+		}
+	})
+
+	t.Run("token_from_other_issuer_is_refused", func(t *testing.T) {
+		logs.Reset()
+		issuer, other := testutil.NewMockGoogle(t), testutil.NewMockGoogle(t)
+		// The configured provider's discovery names the other mock's token endpoint,
+		// so the code exchange returns an ID token whose iss is the other mock.
+		issuer.SetTokenEndpoint(other.Server.URL + "/token")
+		status, header := signIn(t, issuer, other)
+		if status != http.StatusBadRequest {
+			t.Errorf("callback with another issuer's token: got %d, want 400", status)
+		}
+		requireNoAuthCookies(t, &http.Response{Header: header})
+		requireOneErrorRecord(t, logRecordsWithPrefix(t, logs, "google oidc"), "google oidc: verify id token",
+			fmt.Sprintf("id token issued by a different provider, expected %q got %q", issuer.Server.URL, other.Server.URL))
+	})
 }

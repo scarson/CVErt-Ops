@@ -29,11 +29,11 @@ const rules = `
 Values:
 - in, not_in, contains_any and contains_all take a JSON array of strings. Every other operator takes one value of the field's type: a number for a number field, an RFC 3339 string such as "2024-01-01T00:00:00Z" for a datetime field, true or false for a boolean field, a string otherwise.
 - A boolean field takes only eq.
-- A field marked nullable can lack a value on a CVE; a condition's own value is never null: null is refused as a single value for every field.
+- A field marked nullable can lack a value on a CVE. Every operator that takes one value refuses null as that value. Give in, not_in, contains_any and contains_all an array, never null.
 - affected.ecosystem takes the listed base names, compared exactly (case included), and for a base that takes one, a release suffix after a colon, such as Debian:13 or Ubuntu:26.04:LTS.
 - affected.package in and affected.cpe_product in need a non-empty list. (This does not make every empty array or null a refusal elsewhere.)
 - affected.package eq and in are exact matches: every name, each member of an in list included, must not be blank, and names are compared folded for the row's ecosystem (lower case, and for PyPI with runs of "-", "_" and "." treated as one separator).
-- affected.cpe_product takes a literal CPE vendor:product pair as a CPE 2.3 name writes it, such as "nodejs:node.js": at most 255 characters of printable ASCII, special characters escaped with a backslash as NVD writes them (for example "notepad\+\+"), no "*", "-" or pattern with an unescaped "*" or "?", and no trailing unescaped backslash.
+- affected.cpe_product takes a literal CPE vendor:product pair as a CPE 2.3 name writes it, such as "nodejs:node.js": at most 255 characters of printable ASCII with no spaces, special characters escaped with a backslash as NVD writes them (in JSON, each backslash doubled: "notepad-plus-plus:notepad\\+\\+"), no "*", "-" or pattern with an unescaped "*" or "?", and no trailing unescaped backslash.
 - A rule may name at most 50 products in total: each condition's values are counted after normalisation and de-duplication within that condition, and the counts are summed, so the same product in two conditions counts twice.
 - fts_query matches refuses an empty string.
 - regex matches case-insensitively unless the pattern sets its own flags, such as (?-i). A pattern is at most 256 bytes.

@@ -112,11 +112,11 @@ func (inv *invocation) ruleRows(raw []json.RawMessage) error {
 func (inv *invocation) rulesValidateCommand() *cobra.Command {
 	return &cobra.Command{
 		Use:   "validate [FILE|-]",
-		Short: "Validate a rule's structure and DSL without saving it; an invalid rule exits 10",
+		Short: "Validate a rule's structure and DSL without saving it; valid: false exits 10",
 		Long: "validate reads a rule, {\"logic\", \"conditions\", \"watchlist_ids\"}, from FILE, or from stdin when FILE is -\n" +
-			"or absent, and sends it unchanged. The validation is printed as the server sent it; a rule with\n" +
-			"errors exits 10. Validation does not check that watchlist IDs are UUIDs or name the org's watchlists:\n" +
-			"rules dry-run --file does.",
+			"or absent, and sends it unchanged. The validation is printed as the server sent it. A validation\n" +
+			"response with valid: false exits 10. A request body the server rejects exits 8. Validation does not\n" +
+			"check that watchlist IDs are UUIDs or name the org's watchlists: rules dry-run --file does.",
 		Args: cobra.MaximumNArgs(1),
 		RunE: func(_ *cobra.Command, args []string) error {
 			name := "-"

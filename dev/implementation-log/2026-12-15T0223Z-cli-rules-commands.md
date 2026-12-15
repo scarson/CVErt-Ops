@@ -17,7 +17,7 @@
 
 ## Key implementation decisions
 
-- **Notes that point at the output are delivery notes** — the "rule is not valid" line and the two partial notes go through `noteIfDelivered` with an empty fallback, so withheld output leaves only the withholding message, as `assertWithheld` expects.
+- **Notes that point at the output are delivery notes** — the "rule is not valid" line and the two partial notes go through `noteIfDelivered` with an empty fallback, so withheld output drops them. Notes that do not depend on delivery stay on stderr: with `--output table`, the JSON fallback note, and a note on an unfamiliar value. In the default JSON output of a validation that holds the key, only the withholding message is left, as `assertWithheld` expects.
 - **Strictness decided by `IsValid`, the message by a decoder** — `jsonFault` reruns a `jsontext.Decoder` only to describe the fault; the decision stays the brief's `IsValid` under default options.
 - **The look-back flag is parsed once, written as an integer** — `strconv.ParseInt(v, 10, 64)` then `strconv.AppendInt`, so `030` sends `30`; a file's own value is never parsed by the CLI (the wrapper derives the expected look-back from the final body).
 

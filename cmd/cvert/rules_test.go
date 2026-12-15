@@ -271,6 +271,30 @@ func TestRulesCommands(t *testing.T) {
 		})
 	})
 
+	t.Run("the bounds of the flag's look-back are sent as asked", func(t *testing.T) {
+		for _, days := range []string{"1", "365"} {
+			served := strings.Replace(dryRunBody(completeCorpus, completeLookback), `"days":30`, `"days":`+days, 1)
+			for _, tc := range []struct {
+				name, stdin, path, want string
+				args                    []string
+			}{
+				{"a saved rule", "", rulesPath + "/" + testRuleID + "/dry-run", `{"lookback_days":` + days + `}`,
+					[]string{"rules", "dry-run", testRuleID, "--lookback-days", days}},
+				{"an unsaved rule", validRule, rulesPath + "/dry-run", validRule[:len(validRule)-1] + `,"lookback_days":` + days + `}`,
+					[]string{"rules", "dry-run", "--file", "-", "--lookback-days", days}},
+			} {
+				t.Run(tc.name+", "+days+" days", func(t *testing.T) {
+					srv := writeServer(t, answer(200, served))
+					res := runCLI(t, srv.URL, tc.stdin, tc.args...)
+					got := writes(srv)
+					if res.code != exitOK || res.stdout != served+"\n" || len(got) != 1 || got[0].path != tc.path || got[0].body != tc.want {
+						t.Errorf("exit %d, stderr %q, requests %+v; want 0, the answer printed and the body %q", res.code, res.stderr, got, tc.want)
+					}
+				})
+			}
+		}
+	})
+
 	t.Run("a file's own look-back is sent unchanged", func(t *testing.T) {
 		for _, tc := range []struct {
 			name, file string

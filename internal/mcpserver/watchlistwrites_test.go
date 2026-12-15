@@ -150,6 +150,11 @@ func TestWatchlistWriteTools(t *testing.T) {
 			if !res.IsError || got["kind"] != kindInvalidInput || got["message"] != writeArgumentsRefused.Message {
 				t.Errorf("%s: result %v (error %v), want the fixed invalid_input error", name, got, res.IsError)
 			}
+			for _, member := range []string{"field", "reason"} {
+				if _, has := got[member]; has {
+					t.Errorf("%s: a schema refusal carries %s %v", name, member, got[member])
+				}
+			}
 			assertNoKey(t, name, res, logs)
 			if out := lastLogOutcome(t, logs); out != kindInvalidInput {
 				t.Errorf("%s: log outcome %q, want invalid_input", name, out)
@@ -187,7 +192,8 @@ func TestWatchlistWriteTools(t *testing.T) {
 			tc.args["watchlist_id"] = writeWatchlistID
 			res := callToolArgs(t, session, ToolAddWatchlistItem, tc.args)
 			got := decodeObject(t, resultText(t, res))
-			if !res.IsError || got["kind"] != kindInvalidInput || got["field"] != tc.field || got["reason"] == "" || got["code"] != nil {
+			reason, isString := got["reason"].(string)
+			if !res.IsError || got["kind"] != kindInvalidInput || got["field"] != tc.field || !isString || reason == "" || got["code"] != nil {
 				t.Errorf("%s: result %v, want invalid_input at %s with a reason and no code", tc.field, got, tc.field)
 			}
 			assertNoKey(t, tc.field, res, logs)
@@ -440,16 +446,24 @@ func testWriteCallEnd(t *testing.T) {
 	t.Run("a success whose rendering passes the deadline", func(t *testing.T) {
 		t.Parallel()
 		c, logs := writeCatalog(t)
-		call := writeCall(t, &dispatches{answer: never(t)})
-		// The answer arrived in time; rendering it reads the clock past the deadline.
-		value := renderHook{during: func() { pastDeadline(c) }}
-		res := c.runWrite(context.Background(), ToolAddWatchlistItem, call, func(*apiclient.Execution) writeOutcome {
-			return writeOutcome{op: apiclient.OpCreateWatchlistItem, status: 201, requestID: "req-render", value: value}
+		d := &dispatches{answer: answerWith(jsonResponse(201, addedCVEBody, "X-Request-Id", "req-render"))}
+		call := writeCall(t, d)
+		// The add is answered in time; rendering its result reads the clock past the deadline.
+		res := c.runWrite(context.Background(), ToolAddWatchlistItem, call, func(exec *apiclient.Execution) writeOutcome {
+			w := c.addWatchlistItem(exec, call, in)
+			if w.err != nil || w.status != 201 {
+				t.Errorf("the add was not answered 201: %+v", w)
+			}
+			w.value = renderHook{during: func() { pastDeadline(c) }}
+			return w
 		})
 		got := decodeObject(t, resultText(t, res))
 		assertUnknownOutcome(t, "rendering past the deadline", res, got, kindDeadlineExceeded, 201)
 		if got["request_id"] != "req-render" || got["operation"] != string(apiclient.OpCreateWatchlistItem) {
 			t.Errorf("rendering past the deadline: %v, want its request ID and operation", got)
+		}
+		if n := d.count(); n != 1 {
+			t.Errorf("%d requests, want one", n)
 		}
 		if out := lastLogOutcome(t, logs); out != kindDeadlineExceeded {
 			t.Errorf("log outcome %q, want deadline_exceeded", out)

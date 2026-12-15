@@ -101,6 +101,7 @@ services:
       CORS_ALLOWED_ORIGINS:
       CVERTOPS_SECRETS_FILE:
       MCP_ENABLED:
+      MCP_WRITE_TOOLS:
 
       # Auth
       JWT_SECRET_PREVIOUS:

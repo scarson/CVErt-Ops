@@ -568,7 +568,8 @@ func TestWriteCheckFailure(t *testing.T) {
 			// the same request again, and a single item that still fails stays
 			// unanswered.
 			if tc.wantType == problemTypeCheckTimeLimit {
-				for _, want := range []string{"split the items over several requests", "not the same request again", "a request of one item"} {
+				for _, want := range []string{"split the items over several requests", "not the same request again", "a request of one item",
+					"leaves that item unanswered", "nothing was answered"} {
 					if !strings.Contains(problem.Detail, want) {
 						t.Errorf("detail %q does not say %q", problem.Detail, want)
 					}

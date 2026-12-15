@@ -217,10 +217,15 @@ func (srv *Server) whoamiForSession(w http.ResponseWriter, r *http.Request, user
 
 // serverVersion returns the build version the server was given, or dev when it was given none.
 func (srv *Server) serverVersion() string {
-	if srv.versionInfo.Version == "" {
+	return versionOrDev(srv.versionInfo)
+}
+
+// versionOrDev returns v's version, or dev when it has none.
+func versionOrDev(v VersionInfo) string {
+	if v.Version == "" {
 		return "dev"
 	}
-	return srv.versionInfo.Version
+	return v.Version
 }
 
 // orgMembership is an org as a user acts in it.

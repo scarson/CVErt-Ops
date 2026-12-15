@@ -4,6 +4,7 @@ package apiclient_test
 
 import (
 	"errors"
+	"fmt"
 	"net/http"
 	"testing"
 
@@ -148,6 +149,36 @@ func TestWatchlistWriteResponses(t *testing.T) {
 		var de *apiclient.DecodeError
 		if !errors.As(err, &de) || rt.count() != 1 {
 			t.Errorf("%s: err %v after %d requests, want a DecodeError after 1", name, err, rt.count())
+		}
+	}
+}
+
+func TestWriteOutcomeUnknown(t *testing.T) {
+	t.Parallel()
+	op := apiclient.OpCreateWatchlistItem
+	for _, tc := range []struct {
+		name string
+		err  error
+		want bool
+	}{
+		{"a request with no complete answer", &apiclient.TransportError{Operation: op, Err: errors.New("reset")}, true},
+		{"a success answer refused", &apiclient.DecodeError{Operation: op, Status: 201, Err: errors.New("bad")}, true},
+		{"a 500", &apiclient.Problem{Operation: op, Status: 500}, true},
+		{"a 502", &apiclient.Problem{Operation: op, Status: 502}, true},
+		{"an oversized 2xx", &apiclient.BodyTooLargeError{Operation: op, Status: 201}, true},
+		{"an oversized 5xx", &apiclient.BodyTooLargeError{Operation: op, Status: 503}, true},
+		{"an oversized 4xx", &apiclient.BodyTooLargeError{Operation: op, Status: 409}, false},
+		{"a 404", &apiclient.Problem{Operation: op, Status: 404}, false},
+		{"a 409", &apiclient.Problem{Operation: op, Status: 409, Type: apiclient.ProblemTypeWatchlistItemExists}, false},
+		{"a 429", &apiclient.Problem{Operation: op, Status: 429, Type: apiclient.ProblemTypeRateLimited}, false},
+		{"a redirect", &apiclient.RedirectError{Operation: op, Status: 302}, false},
+		{"an input refused before sending", &apiclient.InputError{Operation: op, Field: "items"}, false},
+		{"a refused attempt", &apiclient.AttemptRefusedError{Operation: op, Err: errors.New("no")}, false},
+		{"a transport error wrapped in another", fmt.Errorf("x: %w", &apiclient.TransportError{Operation: op}), false},
+		{"nil", nil, false},
+	} {
+		if got := apiclient.WriteOutcomeUnknown(tc.err); got != tc.want {
+			t.Errorf("%s: WriteOutcomeUnknown = %v, want %v", tc.name, got, tc.want)
 		}
 	}
 }

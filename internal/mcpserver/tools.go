@@ -78,6 +78,21 @@ func addTool[In any](body toolBody[In]) func(c *Catalog, s *mcp.Server, t *mcp.T
 	}
 }
 
+// writeToolBody is a write tool's work for one call: the call's execution and input in, what
+// happened out, for runWrite to present.
+type writeToolBody[In any] func(c *Catalog, exec *apiclient.Execution, call Call, in In) writeOutcome
+
+// addWriteTool is addTool for a write tool: it runs body under runWrite.
+func addWriteTool[In any](body writeToolBody[In]) func(c *Catalog, s *mcp.Server, t *mcp.Tool, call Call) {
+	return func(c *Catalog, s *mcp.Server, t *mcp.Tool, call Call) {
+		mcp.AddTool(s, t, func(ctx context.Context, _ *mcp.CallToolRequest, in In) (*mcp.CallToolResult, any, error) {
+			return c.runWrite(ctx, t.Name, call, func(exec *apiclient.Execution) writeOutcome {
+				return body(c, exec, call, in)
+			}), nil, nil
+		})
+	}
+}
+
 // readOnlyAnnotations marks a tool that changes nothing and reaches only this server.
 func readOnlyAnnotations() *mcp.ToolAnnotations {
 	closedWorld := false

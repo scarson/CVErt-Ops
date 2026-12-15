@@ -5,6 +5,7 @@ package apiclient
 import (
 	"errors"
 	"fmt"
+	"net/http"
 	"strings"
 
 	"github.com/google/uuid"
@@ -32,6 +33,28 @@ var watchlistItemRule = map[string]objectRule{
 // missing or null count would decode to zero, which reads as a fact.
 var watchlistItemsReplacedRule = map[string]objectRule{
 	"": {schema: "WatchlistItemsReplaced", required: []string{"added", "removed", "unchanged"}, optional: []string{"$schema"}},
+}
+
+// WriteOutcomeUnknown reports whether err, returned by a write, leaves its
+// outcome unknown: the server may have carried it out though the client cannot
+// confirm it. That is a request that got no complete answer, a success answer
+// the client refused, a 5xx answer (a gateway or a failed response encoding can
+// give one after the write committed), or a success or 5xx answer too large to
+// read: the client judges a body's size before its status, so an oversized 5xx
+// arrives as a BodyTooLargeError. Only err's own type is read, never an error
+// it wraps. A caller whose request may not have been sent at all decides that
+// separately: an error before any send leaves nothing to be unknown.
+func WriteOutcomeUnknown(err error) bool {
+	switch e := err.(type) {
+	case *TransportError, *DecodeError:
+		return true
+	case *BodyTooLargeError:
+		return (e.Status >= http.StatusOK && e.Status < http.StatusMultipleChoices) ||
+			(e.Status >= http.StatusInternalServerError && e.Status < 600)
+	case *Problem:
+		return e.Status >= http.StatusInternalServerError
+	}
+	return false
 }
 
 // checkAddedItem requires an add's answer to carry a usable ID and creation

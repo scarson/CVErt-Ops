@@ -144,6 +144,14 @@ func newClient(base, key, userAgent string, transport http.RoundTripper) *Client
 	}
 }
 
+// ContainsKey reports whether s contains the key the client sends. It lets a
+// caller refuse an input that would store or show the key, without the client
+// ever handing the key out. An issued key is cvo_ and 64 lower-case hex
+// characters, so no quoted or escaped form of it needs comparing.
+func (c *Client) ContainsKey(s string) bool {
+	return c.key != "" && strings.Contains(s, c.key)
+}
+
 // red returns the redactor for the client's key.
 func (c *Client) red() redactor { return redactor(c.key) }
 

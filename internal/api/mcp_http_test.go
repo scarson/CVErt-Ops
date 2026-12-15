@@ -181,10 +181,7 @@ func (f *mcpHTTPFixture) tokens(orgID uuid.UUID, burst int) float64 {
 // given identity lookup and dispatch handler, behind the request ID and body size middleware.
 func (f *mcpHTTPFixture) endpointServer(t *testing.T, lookup func(context.Context) (*apiKeyIdentity, error), dispatch http.Handler) *httptest.Server {
 	t.Helper()
-	ep, err := newMCPEndpoint(f.srv, f.srv.rootRouter, dispatch, lookup)
-	if err != nil {
-		t.Fatalf("newMCPEndpoint: %v", err)
-	}
+	ep := newMCPEndpoint(f.srv, f.srv.rootRouter, dispatch, lookup)
 	r := chi.NewRouter()
 	r.Use(middleware.RequestID)
 	r.Use(middleware.RequestSize(1 << 20))
@@ -1212,5 +1209,10 @@ func TestMCPHTTP(t *testing.T) {
 		if !res.IsError || got["kind"] != "problem" || got["status"] != float64(http.StatusNotFound) {
 			t.Errorf("another org's watchlist: %v, want a problem 404", got)
 		}
+	})
+
+	t.Run("write tools through deployments that name them", func(t *testing.T) {
+		t.Parallel()
+		testMCPHTTPWriteTools(t, f, endpoint)
 	})
 }

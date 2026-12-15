@@ -108,7 +108,7 @@ func NewCatalog(d Deployment) (*Catalog, error) {
 // catalogTools returns every tool, in the order they are listed.
 func catalogTools() []toolDef {
 	return []toolDef{whoamiTool(), searchAdvisoriesTool(), getAdvisoryTool(), getFixStatusTool(), checkComponentsTool(),
-		listAlertEventsTool(), listWatchlistsTool(), listWatchlistItemsTool()}
+		listAlertEventsTool(), listWatchlistsTool(), listWatchlistItemsTool(), addWatchlistItemTool(), removeWatchlistItemTool()}
 }
 
 // newCatalog builds a catalog of defs. A route whose minimum role is not a role is refused:
@@ -198,7 +198,7 @@ func (c *Catalog) writeToolsOffered(caller Caller) []string {
 
 // Register adds to s the tools call's caller is offered, in order, and returns them. A tool
 // that is not offered is not registered, so a call of it gets the SDK's unknown-tool answer
-// and makes no API request.
+// and makes no API request. It also adds writeInputGuard to s.
 func (c *Catalog) Register(s *mcp.Server, call Call) []*mcp.Tool {
 	var added []*mcp.Tool
 	for _, def := range c.defs {
@@ -208,7 +208,47 @@ func (c *Catalog) Register(s *mcp.Server, call Call) []*mcp.Tool {
 		def.add(c, s, def.tool, call)
 		added = append(added, def.tool)
 	}
+	s.AddReceivingMiddleware(c.writeInputGuard(call))
 	return added
+}
+
+// isWriteTool reports whether name is a write tool of the catalog.
+func (c *Catalog) isWriteTool(name string) bool {
+	return slices.ContainsFunc(c.defs, func(def toolDef) bool { return def.write && def.tool.Name == name })
+}
+
+// writeArgumentsRefused is the result of a write tool call whose arguments the SDK refused
+// before the tool's handler ran.
+var writeArgumentsRefused = errorBody{Kind: kindInvalidInput, Message: "The tool refused its arguments before sending any request: " +
+	"they do not match its input schema. Nothing was changed. The arguments are not repeated here."}
+
+// writeInputGuard replaces, for a write tool, an error result the SDK made itself (its input
+// schema or argument decoding refused the call, before the tool's handler ran) with a fixed
+// result that does not repeat the arguments: the SDK's text holds the rejected value, which
+// could be a credential pasted by mistake, and the client's redaction never sees it. It logs
+// the call's line as run does. A JSON-RPC error, such as the SDK's answer to an unknown tool,
+// and every result of a read tool, pass unchanged.
+func (c *Catalog) writeInputGuard(call Call) mcp.Middleware {
+	return func(next mcp.MethodHandler) mcp.MethodHandler {
+		return func(ctx context.Context, method string, req mcp.Request) (mcp.Result, error) {
+			start := time.Now()
+			res, err := next(ctx, method, req)
+			if err != nil || method != "tools/call" {
+				return res, err
+			}
+			result, ok := res.(*mcp.CallToolResult)
+			if !ok || result == nil || result.GetError() == nil {
+				return res, err
+			}
+			params, ok := req.GetParams().(*mcp.CallToolParamsRaw)
+			if !ok || !c.isWriteTool(params.Name) {
+				return res, err
+			}
+			refused, out := errorOutcome(writeArgumentsRefused)
+			c.logCall(ctx, params.Name, call, out, start)
+			return refused, nil
+		}
+	}
 }
 
 // run executes one tool call: one wrapper Execution under one context bounded by the call's
@@ -222,15 +262,8 @@ func (c *Catalog) Register(s *mcp.Server, call Call) []*mcp.Tool {
 // the log line names that outcome. An error result is kept as body returned it.
 func (c *Catalog) run(ctx context.Context, name string, call Call, body func(ctx context.Context, exec *apiclient.Execution) (*mcp.CallToolResult, outcome)) *mcp.CallToolResult {
 	start := time.Now()
-	ctx, cancel := context.WithTimeout(ctx, c.callTimeout)
-	defer cancel()
-	if call.Disconnect != nil {
-		stop := context.AfterFunc(call.Disconnect, cancel)
-		defer stop()
-		if call.Disconnect.Err() != nil {
-			cancel()
-		}
-	}
+	ctx, done := c.callContext(ctx, call)
+	defer done()
 	var res *mcp.CallToolResult
 	var out outcome
 	if ctx.Err() != nil {
@@ -243,6 +276,29 @@ func (c *Catalog) run(ctx context.Context, name string, call Call, body func(ctx
 			}
 		}
 	}
+	c.logCall(ctx, name, call, out, start)
+	return res
+}
+
+// callContext returns the context of one tool call: bounded by the call's timeout, and
+// cancelled when the outer request ends. done releases it.
+func (c *Catalog) callContext(ctx context.Context, call Call) (context.Context, func()) {
+	ctx, cancel := context.WithTimeout(ctx, c.callTimeout)
+	if call.Disconnect == nil {
+		return ctx, cancel
+	}
+	stop := context.AfterFunc(call.Disconnect, cancel)
+	if call.Disconnect.Err() != nil {
+		cancel()
+	}
+	return ctx, func() {
+		stop()
+		cancel()
+	}
+}
+
+// logCall writes the one access-log line of a tool call that started at start.
+func (c *Catalog) logCall(ctx context.Context, name string, call Call, out outcome, start time.Time) {
 	attrs := []slog.Attr{
 		slog.String("tool", name),
 		slog.String("key_id", call.KeyID),
@@ -257,7 +313,6 @@ func (c *Catalog) run(ctx context.Context, name string, call Call, body func(ctx
 		attrs = append(attrs, slog.String("problem_type", out.problemType))
 	}
 	c.logger.LogAttrs(context.WithoutCancel(ctx), slog.LevelInfo, "mcp tool call", attrs...)
-	return res
 }
 
 // ended returns why ctx has ended: its error, or context.DeadlineExceeded once the clock has

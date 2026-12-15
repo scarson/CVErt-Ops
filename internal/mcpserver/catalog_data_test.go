@@ -129,6 +129,7 @@ func testDeclaredRoutes(t *testing.T, c *Catalog) {
 		ToolGetFixStatus: apiclient.OpGetCVEFixStatus, ToolCheckComponents: apiclient.OpCheckComponents,
 		ToolListAlertEvents: apiclient.OpListAlertEvents, ToolListWatchlists: apiclient.OpListWatchlists,
 		ToolListWatchlistItems: apiclient.OpListWatchlistItems,
+		ToolAddWatchlistItem:   apiclient.OpCreateWatchlistItem, ToolRemoveWatchlistItem: apiclient.OpDeleteWatchlistItem,
 	}
 	for _, def := range c.defs {
 		if len(def.routes) != 1 || def.routes[0].operation != want[def.tool.Name] {

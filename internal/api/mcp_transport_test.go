@@ -177,6 +177,7 @@ func TestMCPTransport(t *testing.T) {
 			apiclient.OpWhoami, apiclient.OpListCVEs, apiclient.OpGetCVE,
 			apiclient.OpGetCVEFixStatus, apiclient.OpCheckComponents,
 			apiclient.OpListAlertEvents, apiclient.OpListWatchlists, apiclient.OpListWatchlistItems,
+			apiclient.OpCreateWatchlistItem, apiclient.OpDeleteWatchlistItem,
 		}
 		raw, err := os.ReadFile(filepath.Join("..", "..", "openapi.json"))
 		if err != nil {
@@ -223,6 +224,9 @@ func TestMCPTransport(t *testing.T) {
 			{"another org", http.MethodPost, "/api/v1/orgs/" + other.String() + "/check"},
 			{"another org's alert events", http.MethodGet, "/api/v1/orgs/" + other.String() + "/alert-events"},
 			{"another org's watchlist items", http.MethodGet, "/api/v1/orgs/" + other.String() + "/watchlists/" + uuid.NewString() + "/items"},
+			{"an item add in another org", http.MethodPost, "/api/v1/orgs/" + other.String() + "/watchlists/" + uuid.NewString() + "/items"},
+			{"an item removal in another org", http.MethodDelete, "/api/v1/orgs/" + other.String() + "/watchlists/" + uuid.NewString() + "/items/" + uuid.NewString()},
+			{"a whole watchlist removal", http.MethodDelete, "/api/v1/orgs/" + f.orgID.String() + "/watchlists/" + uuid.NewString()},
 			{"a watchlist read the tools do not make", http.MethodGet, "/api/v1/orgs/" + f.orgID.String() + "/watchlists/" + uuid.NewString()},
 			{"an org ID that is not a UUID", http.MethodPost, "/api/v1/orgs/not-a-uuid/check"},
 		}
@@ -236,14 +240,20 @@ func TestMCPTransport(t *testing.T) {
 		if n := f.dispatched.Load(); n != 0 {
 			t.Errorf("dispatched %d refused requests", n)
 		}
-		// The key's own org is admitted.
-		resp, err := tr.RoundTrip(transportRequest(t, t.Context(), http.MethodPost, "/api/v1/orgs/"+f.orgID.String()+"/check"))
-		if err != nil {
-			t.Fatalf("own org's check: %v", err)
-		}
-		readAll(t, resp)
-		if f.dispatched.Load() != 1 {
-			t.Errorf("own org's check was not dispatched")
+		// The key's own org is admitted, the two item writes included.
+		for i, req := range [][2]string{
+			{http.MethodPost, "/api/v1/orgs/" + f.orgID.String() + "/check"},
+			{http.MethodPost, "/api/v1/orgs/" + f.orgID.String() + "/watchlists/" + uuid.NewString() + "/items"},
+			{http.MethodDelete, "/api/v1/orgs/" + f.orgID.String() + "/watchlists/" + uuid.NewString() + "/items/" + uuid.NewString()},
+		} {
+			resp, err := tr.RoundTrip(transportRequest(t, t.Context(), req[0], req[1]))
+			if err != nil {
+				t.Fatalf("own org's %s %s: %v", req[0], req[1], err)
+			}
+			readAll(t, resp)
+			if f.dispatched.Load() != int32(i+1) {
+				t.Errorf("own org's %s %s was not dispatched", req[0], req[1])
+			}
 		}
 	})
 

@@ -13,6 +13,7 @@ import (
 
 	"github.com/scarson/cvert-ops/internal/apiclient"
 	"github.com/scarson/cvert-ops/internal/apiclient/gen"
+	"github.com/scarson/cvert-ops/internal/apiclient/watchlistitem"
 )
 
 // The largest pages of the two watchlist list routes.
@@ -88,14 +89,10 @@ func parseLimit(value string, maxPage int64) (int64, error) {
 	return limit, nil
 }
 
-// parseUUID reads a UUID in one of the forms uuid.Validate accepts, the
-// whole value checked: uuid.Parse alone reads the middle 36 bytes of a
-// 38-byte value whatever encloses them.
+// parseUUID reads a UUID as watchlistitem.ParseUUID does: any form
+// uuid.Validate accepts, the whole value checked.
 func parseUUID(value string) (uuid.UUID, error) {
-	if err := uuid.Validate(value); err != nil {
-		return uuid.UUID{}, err
-	}
-	return uuid.Parse(value)
+	return watchlistitem.ParseUUID(value)
 }
 
 func strOrNil(s string) *string {

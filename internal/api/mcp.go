@@ -5,6 +5,7 @@ package api
 import (
 	"bytes"
 	"context"
+	"encoding/json/jsontext"
 	"errors"
 	"fmt"
 	"io"
@@ -20,6 +21,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/scarson/cvert-ops/internal/apiclient"
+	"github.com/scarson/cvert-ops/internal/config"
 	"github.com/scarson/cvert-ops/internal/mcpserver"
 )
 
@@ -74,34 +76,27 @@ type mcpEndpoint struct {
 	logger *slog.Logger
 }
 
-// newMCPEndpoint builds the endpoint once, while the router is built. root is the router
-// Handler returns, matched for each inner request; dispatch serves the inner requests; lookup
-// establishes the caller's identity (srv.lookupAPIKeyIdentity in production). The endpoint logs
-// to srv's MCP logger, or to slog.Default() when none is set.
-func newMCPEndpoint(srv *Server, root *chi.Mux, dispatch http.Handler, lookup func(context.Context) (*apiKeyIdentity, error)) (*mcpEndpoint, error) {
+// newMCPEndpoint builds the endpoint once, while the router is built, with the tool catalog
+// NewServer built. root is the router Handler returns, matched for each inner request;
+// dispatch serves the inner requests; lookup establishes the caller's identity
+// (srv.lookupAPIKeyIdentity in production). The endpoint logs to srv's MCP logger, or to
+// slog.Default() when none is set.
+func newMCPEndpoint(srv *Server, root *chi.Mux, dispatch http.Handler, lookup func(context.Context) (*apiKeyIdentity, error)) *mcpEndpoint {
 	logger := srv.mcpLogger
 	if logger == nil {
 		logger = slog.Default()
-	}
-	catalog, err := mcpserver.NewCatalog(mcpserver.Deployment{
-		WebBaseURL: srv.webBaseURL(),
-		Version:    srv.serverVersion(),
-		Logger:     logger,
-	})
-	if err != nil {
-		return nil, fmt.Errorf("mcp tool catalog: %w", err)
 	}
 	ep := &mcpEndpoint{
 		srv:         srv,
 		root:        root,
 		lookup:      lookup,
-		catalog:     catalog,
+		catalog:     srv.mcpCatalog,
 		dispatch:    dispatch,
 		schemaCache: mcp.NewSchemaCache(),
 		logger:      logger,
 	}
 	ep.sdk = mcp.NewStreamableHTTPHandler(ep.getServer, mcpHTTPOptions())
-	return ep, nil
+	return ep
 }
 
 // mcpHTTPOptions are the SDK handler's options: stateless, one JSON object per answered call,
@@ -143,13 +138,13 @@ func (ep *mcpEndpoint) getServer(r *http.Request) *mcp.Server {
 	return s
 }
 
-// webBaseURL is the base of links into the web UI: FRONTEND_URL when it is an absolute URL,
-// and otherwise EXTERNAL_URL, which serves the SPA.
-func (srv *Server) webBaseURL() string {
-	if u, err := url.Parse(srv.cfg.FrontendURL); err == nil && u.IsAbs() && u.Host != "" {
-		return strings.TrimSuffix(srv.cfg.FrontendURL, "/")
+// mcpWebBaseURL is the base of the MCP tools' links into the web UI: FRONTEND_URL when it is
+// an absolute URL, and otherwise EXTERNAL_URL, which serves the SPA.
+func mcpWebBaseURL(cfg *config.Config) string {
+	if u, err := url.Parse(cfg.FrontendURL); err == nil && u.IsAbs() && u.Host != "" {
+		return strings.TrimSuffix(cfg.FrontendURL, "/")
 	}
-	return strings.TrimSuffix(srv.cfg.ExternalURL, "/")
+	return strings.TrimSuffix(cfg.ExternalURL, "/")
 }
 
 // mcpGuard refuses, on POST /api/v1/mcp while the endpoint is enabled, a request with an
@@ -359,6 +354,16 @@ func (ep *mcpEndpoint) serveIdentified(w http.ResponseWriter, r *http.Request, i
 	case mcpSubscriptionsListen:
 		writeUnsupportedMCPMethod(w, r.Header.Get(mcpProtocolVersionHeader), req)
 		return
+	case mcpToolCall:
+		// The SDK decodes a call into maps and encodes its arguments again, so neither it nor a
+		// tool can see a repeated member name or a string that is not valid: which of two
+		// arguments, or two tool names, a decoder keeps is then the decoder's choice. The whole
+		// message is held to strict JSON here, for every tool. The answer repeats nothing of it.
+		if !jsontext.Value(body).IsValid() {
+			writeProblem(w, http.StatusBadRequest, "a tools/call request must be strict JSON: no repeated member name, "+
+				"valid UTF-8 and valid escapes, an unpaired surrogate included")
+			return
+		}
 	}
 
 	call := &mcpserver.Call{

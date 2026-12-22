@@ -80,6 +80,24 @@ describe('LoginView with a router', () => {
     expect(router.currentRoute.value.fullPath).toBe('/settings/account')
   })
 
+  it('does not return to the password form while the page asked for loads', async () => {
+    const router = await signInUpTo('mfa_challenge')
+    respondTo('POST /auth/mfa/verify', () => json({ pending: [] }))
+    await submitStep({ 'input[autocomplete="one-time-code"]': '123456' })
+    let pageLoaded: () => void = () => {}
+    router.beforeResolve(() => new Promise<void>((resolve) => (pageLoaded = resolve)))
+
+    loadUser()
+    await flushPromises()
+    expect(router.currentRoute.value.name).toBe('login')
+    expect(wrapper.find('#password').exists()).toBe(false)
+    expect(wrapper.get('[data-testid="sign-in-status"]').text()).toBe('Signed in. Opening the page...')
+
+    pageLoaded()
+    await flushPromises()
+    expect(router.currentRoute.value.fullPath).toBe('/settings/account')
+  })
+
   it('opens the page asked for after a forced password change', async () => {
     const router = await signInUpTo('password_reset')
     respondTo('POST /auth/change-password', () => json({}))

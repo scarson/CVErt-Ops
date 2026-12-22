@@ -157,7 +157,9 @@ async function onSubmit() {
       <CardTitle class="text-xl">Log in to your account</CardTitle>
       <!-- Rendered before its text changes, so screen readers announce the change. -->
       <div role="status" data-testid="sign-in-status">
-        <p v-if="resuming" class="text-sm text-muted-foreground" data-testid="resuming-sign-in">
+        <!-- The page asked for can still be loading; the form would look like a failed sign-in. -->
+        <p v-if="auth.isAuthenticated" class="text-sm text-muted-foreground">Signed in. Opening the page...</p>
+        <p v-else-if="resuming" class="text-sm text-muted-foreground" data-testid="resuming-sign-in">
           Continuing sign-in...
         </p>
         <p v-else-if="auth.signInNotice" class="text-sm text-muted-foreground" data-testid="sign-in-notice">
@@ -165,7 +167,7 @@ async function onSubmit() {
         </p>
       </div>
     </CardHeader>
-    <CardContent v-if="!currentStep && !resuming">
+    <CardContent v-if="!currentStep && !resuming && !auth.isAuthenticated">
       <p v-if="redirectError" class="mb-4 text-sm text-destructive" role="alert" data-testid="redirect-error">
         {{ redirectError }}
       </p>

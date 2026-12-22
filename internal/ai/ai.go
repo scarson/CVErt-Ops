@@ -8,7 +8,9 @@ import (
 )
 
 // LLMClient abstracts the LLM vendor for structured query generation and
-// CVE summarization.
+// CVE summarization. An answer that the model did not finish (blocked, or cut off
+// at the token limit) is an error. Its text must not be in the error, and the
+// result beside the error still carries the token counts, which the vendor bills.
 type LLMClient interface {
 	// GenerateStructuredQuery sends a natural language query with a schema
 	// description and returns structured DSL JSON.

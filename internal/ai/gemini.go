@@ -5,6 +5,7 @@ package ai
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"sync"
 	"time"
@@ -82,23 +83,18 @@ func (g *GeminiClient) GenerateStructuredQuery(ctx context.Context, prompt strin
 		return GenerateResult{}, fmt.Errorf("gemini GenerateContent: %w", err)
 	}
 
-	text := result.Text()
+	inputTokens, outputTokens := tokenCounts(result)
+	answer := GenerateResult{InputTokens: inputTokens, OutputTokens: outputTokens}
+	text, err := finishedText(result)
+	if err != nil {
+		return answer, err
+	}
 	var raw json.RawMessage
 	if err := json.Unmarshal([]byte(text), &raw); err != nil {
-		return GenerateResult{}, fmt.Errorf("gemini returned invalid JSON: %w", err)
+		return answer, fmt.Errorf("gemini returned invalid JSON: %w", err)
 	}
-
-	var inputTokens, outputTokens int
-	if result.UsageMetadata != nil {
-		inputTokens = int(result.UsageMetadata.PromptTokenCount)
-		outputTokens = int(result.UsageMetadata.CandidatesTokenCount)
-	}
-
-	return GenerateResult{
-		QueryJSON:    raw,
-		InputTokens:  inputTokens,
-		OutputTokens: outputTokens,
-	}, nil
+	answer.QueryJSON = raw
+	return answer, nil
 }
 
 // Summarize generates a CVE summary with zero tool access.
@@ -135,17 +131,38 @@ func (g *GeminiClient) Summarize(ctx context.Context, input CVESummaryInput) (Su
 		return SummarizeResult{}, fmt.Errorf("gemini summarize: %w", err)
 	}
 
-	var inputTokens, outputTokens int
-	if result.UsageMetadata != nil {
-		inputTokens = int(result.UsageMetadata.PromptTokenCount)
-		outputTokens = int(result.UsageMetadata.CandidatesTokenCount)
-	}
-
+	inputTokens, outputTokens := tokenCounts(result)
+	summary, err := finishedText(result)
 	return SummarizeResult{
-		Summary:      result.Text(),
+		Summary:      summary,
 		InputTokens:  inputTokens,
 		OutputTokens: outputTokens,
-	}, nil
+	}, err
+}
+
+// finishedText returns the text of an answer that the model finished. STOP is the only finish
+// reason of such an answer: the others mean that the text was blocked or cut off, and an
+// absent one that the model has not stopped. The errors carry the API's reason codes, never
+// its messages, which can quote the prompt or the answer.
+func finishedText(r *genai.GenerateContentResponse) (string, error) {
+	if f := r.PromptFeedback; f != nil && f.BlockReason != "" {
+		return "", fmt.Errorf("gemini blocked the prompt: %s", f.BlockReason)
+	}
+	if len(r.Candidates) == 0 {
+		return "", errors.New("gemini returned no candidates")
+	}
+	if reason := r.Candidates[0].FinishReason; reason != genai.FinishReasonStop {
+		return "", fmt.Errorf("gemini did not finish the answer: finish reason %q", reason)
+	}
+	return r.Text(), nil
+}
+
+// tokenCounts returns the prompt and answer tokens that the API counted for a call.
+func tokenCounts(r *genai.GenerateContentResponse) (input, output int) {
+	if r.UsageMetadata == nil {
+		return 0, 0
+	}
+	return int(r.UsageMetadata.PromptTokenCount), int(r.UsageMetadata.CandidatesTokenCount)
 }
 
 const summarizeSystemPrompt = `You are a cybersecurity analyst summarizing CVE vulnerability data.

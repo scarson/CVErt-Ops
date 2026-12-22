@@ -35,7 +35,7 @@ const (
 	searchMaxCursor     = 2_048
 )
 
-const searchDescription = `Search the global CVE corpus (GET /api/v1/cves). It spends no request of the org's rate limit. Every input is optional, and filters combine.
+var searchDescription = `Search the global CVE corpus (GET /api/v1/cves). ` + corpusRateNote + ` Every input is optional, and filters combine.
 
 Inputs:
 - query: full-text search; quoted phrases and negation are supported.

@@ -5,6 +5,7 @@ package redhat_test
 import (
 	"context"
 	"encoding/json"
+	"slices"
 	"testing"
 
 	"github.com/scarson/cvert-ops/internal/feed"
@@ -12,9 +13,9 @@ import (
 	"github.com/scarson/cvert-ops/internal/testutil"
 )
 
-// fetchGolden runs one adapter Fetch against an httptest server that serves the
-// captured list and detail pages in testdata/golden.
-func fetchGolden(t *testing.T) *feed.FetchResult {
+// fetchGolden runs one adapter Fetch from cursor against an httptest server that
+// serves the captured list, detail pages and changes.csv rows in testdata/golden.
+func fetchGolden(t *testing.T, cursor json.RawMessage) *feed.FetchResult {
 	t.Helper()
 	srv, err := testutil.NewRedHatGoldenServer()
 	if err != nil {
@@ -22,11 +23,11 @@ func fetchGolden(t *testing.T) *feed.FetchResult {
 	}
 	srv.CheckAtCleanup(t)
 
-	client := testutil.NewFixtureClient("https://access.redhat.com", srv.Server)
+	client := testutil.NewRedHatFixtureClient(srv.Server)
 
 	adapter := redhat.NewUnlimited(client)
 
-	result, err := adapter.Fetch(context.Background(), nil)
+	result, err := adapter.Fetch(context.Background(), cursor)
 	if err != nil {
 		t.Fatalf("Fetch failed: %v", err)
 	}
@@ -34,7 +35,7 @@ func fetchGolden(t *testing.T) *feed.FetchResult {
 }
 
 func TestFetch_GoldenFiles(t *testing.T) {
-	result := fetchGolden(t)
+	result := fetchGolden(t, nil)
 
 	if len(result.Patches) == 0 {
 		t.Fatal("expected non-zero patches from golden Red Hat data")
@@ -69,7 +70,7 @@ func TestFetch_GoldenFiles(t *testing.T) {
 // TestFetch_GoldenFiles_RedHatReleaseDate checks that affected_release[].release_date
 // from captured Red Hat detail pages reaches the enrichment JSON, as Red Hat sent it.
 func TestFetch_GoldenFiles_RedHatReleaseDate(t *testing.T) {
-	result := fetchGolden(t)
+	result := fetchGolden(t, nil)
 
 	// Expected values are copied from the fixture files' affected_release entries.
 	want := map[string]map[string]string{
@@ -122,5 +123,26 @@ func TestFetch_GoldenFiles_RedHatReleaseDate(t *testing.T) {
 	}
 	for cveID := range want {
 		t.Errorf("%s: no patch returned from golden fixture", cveID)
+	}
+}
+
+// TestFetch_GoldenFiles_Changes checks a pass over rows of the real changes.csv:
+// it fetches the CVEs changed since the position, oldest change first.
+func TestFetch_GoldenFiles_Changes(t *testing.T) {
+	walk := fetchGolden(t, nil)
+	if got, want := string(walk.NextCursor), `{"changed_at":"2026-11-24T14:20:11Z","caught_up":true}`; got != want {
+		t.Errorf("cursor after the walk = %s, want %s: 48 hours before the newest row", got, want)
+	}
+
+	result := fetchGolden(t, json.RawMessage(`{"changed_at":"2026-01-01T00:00:00Z","caught_up":true}`))
+	var got []string
+	for _, p := range result.Patches {
+		got = append(got, p.CVEID)
+	}
+	if want := []string{"CVE-2026-27962", "CVE-2025-14174", "CVE-2026-3909", "CVE-2025-40110", "CVE-2026-31938"}; !slices.Equal(got, want) {
+		t.Errorf("CVEs fetched = %v, want %v", got, want)
+	}
+	if !result.LastPage {
+		t.Error("LastPage = false after the last row")
 	}
 }

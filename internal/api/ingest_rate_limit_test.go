@@ -26,8 +26,20 @@ const (
 )
 
 // ingestRefusal sends an ingest request of n patches to srv's handler for org, on the
-// free tier, and returns the recorded response.
+// free tier, and returns the recorded refusal.
 func ingestRefusal(t *testing.T, srv *Server, org uuid.UUID, n int) *httptest.ResponseRecorder {
+	t.Helper()
+	rec := httptest.NewRecorder()
+	if admitted := ingestAdmitted(t, srv, org, &tier.Resolver{Tier: "free"}, rec, n); admitted {
+		t.Fatalf("%d patches: the handler admitted the batch and reached the merge", n)
+	}
+	return rec
+}
+
+// ingestAdmitted sends an ingest request of n patches to srv's handler for org, with the
+// given tier limits, records any refusal in rec, and reports whether the handler admitted
+// the batch: srv has no store, so the first merge panics.
+func ingestAdmitted(t *testing.T, srv *Server, org uuid.UUID, limits *tier.Resolver, rec *httptest.ResponseRecorder, n int) (admitted bool) {
 	t.Helper()
 	patches := make([]string, n)
 	for i := range patches {
@@ -35,18 +47,11 @@ func ingestRefusal(t *testing.T, srv *Server, org uuid.UUID, n int) *httptest.Re
 	}
 	body := `{"source_name":"scanner","patches":[` + strings.Join(patches, ",") + `]}`
 	ctx := context.WithValue(t.Context(), ctxOrgID, org)
-	ctx = context.WithValue(ctx, ctxTierResolver, &tier.Resolver{Tier: "free"})
+	ctx = context.WithValue(ctx, ctxTierResolver, limits)
 	req := httptest.NewRequestWithContext(ctx, http.MethodPost, "/ingest", strings.NewReader(body))
-	rec := httptest.NewRecorder()
-	func() {
-		defer func() {
-			if p := recover(); p != nil {
-				t.Fatalf("%d patches: the handler admitted the batch and reached the merge (%v)", n, p)
-			}
-		}()
-		srv.ingestHandler(rec, req)
-	}()
-	return rec
+	defer func() { admitted = recover() != nil }()
+	srv.ingestHandler(rec, req)
+	return false
 }
 
 // newFrozenIngestServer returns a Server with no store whose org limiter's clock stands
@@ -136,5 +141,17 @@ func TestIngestHandler_RateLimitedBatchWaitsForWholeBatch(t *testing.T) {
 				t.Errorf("tokens after the refusal = %v, want %v: the refusal spent tokens", got, left)
 			}
 		})
+	}
+}
+
+// TestIngestHandler_UnlimitedRateAdmitsWholeBatch checks that an org whose rate override is
+// -1 may send the largest batch the endpoint takes: no bucket bounds it.
+func TestIngestHandler_UnlimitedRateAdmitsWholeBatch(t *testing.T) {
+	t.Parallel()
+	srv, _ := newFrozenIngestServer(t)
+	unlimited := &tier.Resolver{Tier: "free", Overrides: map[string]any{"api_rate_limit": float64(-1)}}
+	rec := httptest.NewRecorder()
+	if !ingestAdmitted(t, srv, uuid.New(), unlimited, rec, maxIngestPatches) {
+		t.Errorf("%d patches refused with %d: %s", maxIngestPatches, rec.Code, rec.Body)
 	}
 }

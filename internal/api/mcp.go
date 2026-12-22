@@ -38,8 +38,9 @@ const problemTypeMCPIdentityUnavailable = "urn:cvert:error:mcp_identity_unavaila
 // the server writes. The caller may retry later; if it persists, it reports it to the site admin.
 const problemTypeMCPIdentityLookupFailed = "urn:cvert:error:mcp_identity_lookup_failed"
 
-// mcpWriteTimeout bounds writing one response. The server sets no global write timeout, and a
-// tool call may run for mcpserver.ToolCallTimeout.
+// mcpWriteTimeout bounds one request from its start to the end of its response: a tool call,
+// which may run for mcpserver.ToolCallTimeout, and writing its result. It replaces the
+// server's own write deadline.
 const mcpWriteTimeout = 90 * time.Second
 
 // mcpMaxRequestBodyBytes is the SDK's body limit, equal to the global request size limit.

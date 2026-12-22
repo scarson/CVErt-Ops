@@ -1,5 +1,5 @@
-// ABOUTME: Tier resolution middleware and per-org rate limiting middleware.
-// ABOUTME: Must run after RequireOrgRole (which sets ctxOrgID).
+// ABOUTME: Tier resolution middleware and the rate limits of the org routes and the global CVE routes.
+// ABOUTME: The org middleware must run after RequireOrgRole, which sets ctxOrgID.
 package api
 
 import (
@@ -63,6 +63,36 @@ func (srv *Server) orgRateLimitMiddleware(next http.Handler) http.Handler {
 	})
 }
 
+// corpusSessionRequestsPerMinute is each user's rate on the global CVE routes when signed in
+// with a session. A session names no org there, so no tier sets it.
+const corpusSessionRequestsPerMinute = 300
+
+// corpusRateLimitMiddleware limits the global CVE routes, which are outside the org routes and
+// their limiter. An API key spends from a bucket shared by its org's keys, at the org's API
+// rate, and a session from its user's. The buckets are apart from the org's own, so reading
+// the corpus takes nothing from its org-scoped requests. Must run after RequireAuthenticated.
+func (srv *Server) corpusRateLimitMiddleware(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		id, limit := uuid.Nil, orgRateLimitFromPerMinute(corpusSessionRequestsPerMinute)
+		if orgID, ok := r.Context().Value(ctxAPIKeyOrgID).(uuid.UUID); ok {
+			resolver, err := srv.orgTierResolver(r.Context(), orgID)
+			if err != nil {
+				slog.ErrorContext(r.Context(), "corpus rate limit: failed to load org tier",
+					"org_id", orgID, "error", err)
+				writeProblem(w, http.StatusInternalServerError, "internal server error")
+				return
+			}
+			id, limit = orgID, orgRateLimitFor(resolver)
+		} else if userID, ok := r.Context().Value(ctxUserID).(uuid.UUID); ok {
+			id = userID
+		}
+		if !allowRequest(w, srv.corpusRL, id, limit) {
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
 // orgTierResolver returns a resolver for the org's tier and overrides, read from the
 // tier cache when it holds them and from the store otherwise.
 func (srv *Server) orgTierResolver(ctx context.Context, orgID uuid.UUID) (*tier.Resolver, error) {
@@ -79,7 +109,8 @@ func (srv *Server) orgTierResolver(ctx context.Context, orgID uuid.UUID) (*tier.
 }
 
 // orgRateLimit is an org's API rate limit: a token bucket refilled at perMinute
-// requests a minute that holds at most burst tokens.
+// requests a minute that holds at most burst tokens. Both are tier.Unlimited for an org
+// whose requests no bucket limits.
 type orgRateLimit struct {
 	perMinute int
 	burst     int
@@ -87,33 +118,47 @@ type orgRateLimit struct {
 
 // orgRateLimitFor returns the API rate limit of the resolver's tier.
 func orgRateLimitFor(resolver *tier.Resolver) orgRateLimit {
-	return orgRateLimitFromPerMinute(resolver.ResolveInt(tier.LimitAPIRate))
+	return orgRateLimitFromPerMinute(resolver.APIRatePerMinute())
 }
 
 // orgRateLimitFromPerMinute sets the burst to about ten seconds of requests, and at least one.
+// A negative perMinute is an unlimited rate.
 func orgRateLimitFromPerMinute(perMinute int) orgRateLimit {
+	if perMinute < 0 {
+		return orgRateLimit{perMinute: tier.Unlimited, burst: tier.Unlimited}
+	}
 	return orgRateLimit{perMinute: perMinute, burst: max(perMinute/6, 1)}
 }
 
-// problemTypeRateLimited marks a 429 for a request over its org's API rate limit. The
-// budget is shared by every API key and session acting in the org. The caller waits
-// the Retry-After seconds, when the bucket holds a token again, before sending more.
+// problemTypeRateLimited marks a 429 for a request whose bucket is empty: the org's, shared
+// by every API key and session acting in it, or on the global CVE routes the one that
+// corpusRateLimitMiddleware chooses. The caller waits the Retry-After seconds, when the
+// bucket holds a token again, before sending more.
 const problemTypeRateLimited = "urn:cvert:error:rate_limited"
-
-// retryAfterUnbounded is the Retry-After sent when the org's bucket never refills (a
-// tier override set its rate to zero or less), so no wait would make a request allowed.
-const retryAfterUnbounded = 60
 
 // allowOrgRequest spends one request from the org's bucket. When the bucket is
 // empty it writes a 429 whose Retry-After is the seconds until it holds a token,
-// and returns false.
+// and returns false. It spends nothing when the org's rate is unlimited.
 func (srv *Server) allowOrgRequest(w http.ResponseWriter, orgID uuid.UUID, limit orgRateLimit) bool {
-	allowed, wait := srv.orgRL.Allow(orgID, limit.rate(), limit.burst)
+	return allowRequest(w, srv.orgRL, orgID, limit)
+}
+
+// allowRequest is allowOrgRequest for the bucket that id has in buckets.
+func allowRequest(w http.ResponseWriter, buckets *orgRateLimiter, id uuid.UUID, limit orgRateLimit) bool {
+	if limit.unlimited() {
+		return true
+	}
+	allowed, wait := buckets.Allow(id, limit.rate(), limit.burst)
 	if allowed {
 		return true
 	}
 	writeRateLimited(w, wait)
 	return false
+}
+
+// unlimited reports whether no bucket limits the org's requests.
+func (l orgRateLimit) unlimited() bool {
+	return l.perMinute < 0
 }
 
 // rate is the bucket's refill rate in tokens a second.
@@ -129,10 +174,6 @@ func writeRateLimited(w http.ResponseWriter, wait time.Duration) {
 }
 
 // retryAfterSeconds rounds wait up to whole seconds, and at least 1, for Retry-After.
-// rate.InfDuration, a bucket that never refills, gives retryAfterUnbounded.
 func retryAfterSeconds(wait time.Duration) int {
-	if wait == rate.InfDuration {
-		return retryAfterUnbounded
-	}
 	return max(int((wait+time.Second-1)/time.Second), 1)
 }

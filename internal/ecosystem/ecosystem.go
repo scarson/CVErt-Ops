@@ -190,6 +190,13 @@ func IsSubStream(ecosystem string) bool {
 	return strings.HasPrefix(ecosystem, "Ubuntu:") && !ubuntuPlainStream.MatchString(ecosystem)
 }
 
+const packagist = "Packagist"
+
+// DrupalPackages is the ecosystem of Composer packages in Drupal's own repository,
+// which holds Drupal's contributed modules and themes. OSV files their advisories
+// here, with the names ("drupal/webform") that a Composer project installs.
+const DrupalPackages = "Packagist:https://packages.drupal.org/8"
+
 // ReleaseStreams returns the ecosystems whose package rows apply to a package in
 // ecosystem: ecosystem itself first, and for an Ubuntu release's standard or plain
 // Pro stream, the other of the two. Ubuntu publishes most fixes in one stream only:
@@ -197,7 +204,17 @@ func IsSubStream(ecosystem string) bool {
 // fix is not repeated under Pro, so either stream alone misses advisories that
 // apply to a machine in the other. Pro sub-streams (FIPS, Realtime) have their own
 // builds and are returned alone.
+//
+// For Packagist and Drupal's own Composer repository it also returns the other of
+// the two: a Composer project installs packages from both under names that do not say
+// which, and OSV files a Drupal package's advisories under either.
 func ReleaseStreams(ecosystem string) []string {
+	switch ecosystem {
+	case packagist:
+		return []string{ecosystem, DrupalPackages}
+	case DrupalPackages:
+		return []string{ecosystem, packagist}
+	}
 	m := ubuntuPlainStream.FindStringSubmatch(ecosystem)
 	if m == nil {
 		return []string{ecosystem}

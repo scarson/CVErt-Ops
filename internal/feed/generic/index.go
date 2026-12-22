@@ -11,6 +11,8 @@ import (
 	"io"
 	"strings"
 	"time"
+
+	"github.com/scarson/cvert-ops/internal/feed"
 )
 
 // indexEntry is one document listed by a CSAF index. Ref is the document's
@@ -88,7 +90,7 @@ func parseROLIE(r io.Reader, limit int) (entries []indexEntry, skipped int, err 
 			if key != "entry" {
 				return false, nil
 			}
-			if err := expectDelim(dec, '['); err != nil {
+			if err := feed.ExpectDelim(dec, '['); err != nil {
 				return true, err
 			}
 			for count := 0; dec.More(); count++ {
@@ -105,7 +107,7 @@ func parseROLIE(r io.Reader, limit int) (entries []indexEntry, skipped int, err 
 					skipped++
 				}
 			}
-			return true, expectDelim(dec, ']')
+			return true, feed.ExpectDelim(dec, ']')
 		})
 	})
 	if err != nil {
@@ -140,7 +142,7 @@ func (e rolieEntry) document() (string, time.Time, bool) {
 // with the decoder positioned at its value. member returns true when it read
 // the value itself; otherwise the value is skipped.
 func walkJSONObject(dec *json.Decoder, member func(key string) (bool, error)) error {
-	if err := expectDelim(dec, '{'); err != nil {
+	if err := feed.ExpectDelim(dec, '{'); err != nil {
 		return err
 	}
 	for dec.More() {
@@ -162,7 +164,7 @@ func walkJSONObject(dec *json.Decoder, member func(key string) (bool, error)) er
 			}
 		}
 	}
-	return expectDelim(dec, '}')
+	return feed.ExpectDelim(dec, '}')
 }
 
 // skipJSONValue reads past one JSON value token by token, without holding it.
@@ -184,18 +186,6 @@ func skipJSONValue(dec *json.Decoder) error {
 			return nil
 		}
 	}
-}
-
-// expectDelim reads the next token and fails unless it is want.
-func expectDelim(dec *json.Decoder, want json.Delim) error {
-	tok, err := dec.Token()
-	if err != nil {
-		return err
-	}
-	if d, ok := tok.(json.Delim); !ok || d != want {
-		return fmt.Errorf("expected %q, got %v", want, tok)
-	}
-	return nil
 }
 
 // rssDateLayouts are the pubDate forms RSS 2.0 feeds use (RFC 822 dates with

@@ -1085,6 +1085,8 @@ A version, range or ecosystem that cannot be evaluated MUST produce "cannot eval
 
 The rules live in `internal/version`, which holds the three-way result (affected, not affected, cannot evaluate). It wraps `github.com/google/osv-scalibr/semantic` behind an internal interface, and a linter rule stops anything else importing that package. `semantic.Parse` accepts malformed strings and sorts them as real versions, so `internal/version` checks each ecosystem's syntax first. Products with no ecosystem, such as CPE products like nginx, use a numeric-only rule: dotted numeric versions compare numerically and anything else is "cannot evaluate".
 
+A PyPI version's local label, such as `+cu118` in `2.5.1+cu118`, is ignored against a bound that has none, as PEP 440 requires of `==` and `<=`: the label names a build of the same release. So `2.5.1+cu118` is affected where the last affected version is `2.5.1`, and fixed where the fixed version is. A bound that has a label compares labels too, in PEP 440's order. The rule also covers CNA entries of `versionType` `python`.
+
 The version check endpoint also ranks each affected advisory by exploitation priority (CISA KEV with ransomware use, KEV, EPSS at or above a threshold, other) and reports how fresh the KEV and EPSS data is. Tiers order the answer and never change a verdict or an item's status (§16, "Version check priority tiers").
 
 ### 9.3 Watchlist–Alert Rule Binding

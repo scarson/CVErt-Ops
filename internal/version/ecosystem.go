@@ -55,12 +55,27 @@ var (
 // ecosystemRule describes one ecosystem. A release suffix is the part of a
 // distribution's name after the first colon, such as Ubuntu:26.04:LTS. canonical,
 // where set, gives the spelling the library compares. rangeStart, where set, gives
-// the lowest version of a range from its introduced bound.
+// the lowest version of a range from its introduced bound. againstBound, where set,
+// gives the part of a version that is compared with a bound.
 type ecosystemRule struct {
 	syntax             *regexp.Regexp
 	canonical          func(v string) string
 	rangeStart         func(introduced string) string
+	againstBound       func(version, bound string) string
 	takesReleaseSuffix bool
+}
+
+// withoutLocalLabel drops the local label of a PyPI version, such as +cu118, unless
+// the bound has a label of its own. PEP 440: "If the specified version identifier is a
+// public version identifier (no local version label), then the local version label of
+// any candidate versions MUST be ignored when matching versions." The label names a
+// build of the same release, so 2.5.1+cu118 is affected where 2.5.1 is.
+func withoutLocalLabel(version, bound string) string {
+	if strings.Contains(bound, "+") {
+		return version
+	}
+	public, _, _ := strings.Cut(version, "+")
+	return public
 }
 
 var composerRule = ecosystemRule{syntax: composerSyntax, canonical: canonicalComposer, rangeStart: composerRangeStart}
@@ -107,7 +122,7 @@ var ecosystems = map[string]ecosystemRule{
 	"Hex":       {syntax: semverSyntax},
 	"Pub":       {syntax: semverSyntax},
 	"NuGet":     {syntax: nugetSyntax},
-	"PyPI":      {syntax: pep440Syntax},
+	"PyPI":      {syntax: pep440Syntax, againstBound: withoutLocalLabel},
 	"Maven":     {syntax: mavenSyntax},
 	"Packagist": composerRule,
 	"RubyGems":  {syntax: gemSyntax},
@@ -170,6 +185,18 @@ func EcosystemOrder(ecosystem string) Order {
 	}
 }
 
+// BoundOrder returns the Order that Check places a version with: its first argument is
+// the version and its second a bound of a range. It is EcosystemOrder except where the
+// ecosystem compares a version with a bound by its own rule, as PyPI does with local
+// labels. It returns nil when versions in the ecosystem cannot be compared.
+func BoundOrder(ecosystem string) Order {
+	s, err := ecosystemScheme(ecosystem)
+	if err != nil {
+		return nil
+	}
+	return s.boundOrder
+}
+
 // Supported reports whether versions in the named ecosystem can be compared.
 func Supported(ecosystem string) bool {
 	_, _, err := lookupEcosystem(ecosystem)
@@ -202,7 +229,8 @@ func ecosystemScheme(ecosystem string) (scheme, error) {
 			}
 			return compareInEcosystem(name, a, b)
 		},
-		rangeStart: rule.rangeStart,
+		rangeStart:   rule.rangeStart,
+		againstBound: rule.againstBound,
 	}, nil
 }
 

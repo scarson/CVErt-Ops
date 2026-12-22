@@ -1,5 +1,5 @@
 // ABOUTME: Renders alert, resolution and digest deliveries as Microsoft Teams Adaptive Cards of at most 10 CVEs each.
-// ABOUTME: Feed text goes only into text runs, which Teams shows as written, so it cannot add links, mentions or formatting.
+// ABOUTME: Feed text goes only into text runs, which do not read Markdown, with link syntax broken in case a client does.
 package notify
 
 import (
@@ -35,6 +35,18 @@ const teamsBaseURLMaxLen = 200
 // teamsLinkTargetEncoder percent-encodes the characters of a base URL that would end
 // the target of a Markdown link early.
 var teamsLinkTargetEncoder = strings.NewReplacer("(", "%28", ")", "%29", " ", "%20")
+
+// teamsLinkBreaker puts a space inside the "](" of a titled Markdown link.
+var teamsLinkBreaker = strings.NewReplacer("](", "] (")
+
+// teamsPlainText returns untrusted text, on one line already, as a text run shows it:
+// cut to maxLen, and with no titled Markdown link in it. A text run does not read
+// Markdown by its definition, but Teams on iOS and on tablets has rendered it there
+// (https://techcommunity.microsoft.com/discussions/teamsdeveloper/teams-adaptive-card-textrun-is-rendering-markdown/4079224),
+// and a titled link hides where it goes.
+func teamsPlainText(s string, maxLen int) string {
+	return cutText(teamsLinkBreaker.Replace(s), maxLen, teamsRuneLen)
+}
 
 // teamsMessage is the JSON body a Teams workflow reads: a message with one card
 // attached.
@@ -110,7 +122,7 @@ func teamsMessages(kind string, payload []byte, title, baseURL string) ([][]byte
 		cves = cves[:min(len(cves), teamsDigestCVECap)]
 	}
 	linkBase := teamsLinkBase(baseURL)
-	name := cutText(messageTitle(title), teamsHeadingMaxLen-len(content.headingSuffix), teamsRuneLen)
+	name := teamsPlainText(messageTitle(title), teamsHeadingMaxLen-len(content.headingSuffix))
 	heading := teamsText(teamsTextRun{Text: name + content.headingSuffix, Weight: "Bolder", Size: "Large"})
 
 	n := max(1, (len(cves)+teamsCVEsPerMessage-1)/teamsCVEsPerMessage)
@@ -171,11 +183,11 @@ func teamsCVE(item resolutionSnapshot, linkBase string) teamsElement {
 	}
 	items := []teamsElement{teamsCVEID(item.CVEID, linkBase), teamsText(details...)}
 	if item.Reason != "" {
-		reason := cutText(replaceHiddenRunes(item.Reason), teamsReasonMaxLen, teamsRuneLen)
+		reason := teamsPlainText(replaceHiddenRunes(item.Reason), teamsReasonMaxLen)
 		items = append(items, teamsText(teamsTextRun{Text: "Reason: " + reason}))
 	}
 	if desc := flattenText(item.Description); desc != "" {
-		desc = cutText(desc, teamsDescriptionMaxLen, teamsRuneLen)
+		desc = teamsPlainText(desc, teamsDescriptionMaxLen)
 		items = append(items, teamsText(teamsTextRun{Text: "Description: " + desc}))
 	}
 	return teamsElement{Type: "Container", Separator: true, Items: items}
@@ -207,7 +219,7 @@ func teamsCVEID(id, linkBase string) teamsElement {
 	if label == "" {
 		label = "(no ID)"
 	}
-	return teamsText(teamsTextRun{Text: cutText(label, teamsIDMaxLen, teamsRuneLen), Weight: "Bolder"})
+	return teamsText(teamsTextRun{Text: teamsPlainText(label, teamsIDMaxLen), Weight: "Bolder"})
 }
 
 // teamsSeverity returns a severity's label and colour, compared case-insensitively
@@ -231,7 +243,7 @@ func teamsSeverity(sev *string) teamsTextRun {
 	case "low":
 		run.Text, run.Color = "Low", "Good"
 	default:
-		run.Text = cutText(label, teamsSeverityMaxLen, teamsRuneLen)
+		run.Text = teamsPlainText(label, teamsSeverityMaxLen)
 	}
 	return run
 }

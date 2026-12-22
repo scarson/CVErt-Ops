@@ -55,6 +55,6 @@ Open the workflow in the Workflows app or in Power Automate and read its run his
 - At most 10 CVEs per message. An alert with more is sent as several messages, 50 to 55 seconds apart, each marked "Message k of n". An alert of 500 CVEs takes about 45 minutes. All alerts and digests to one URL share this pace, so bind only the rules you need in Teams, and use a second workflow and Teams channel for urgent ones.
 - A digest shows the first 25 CVEs and says how many more there are.
 - Each CVE has its ID, severity, CVSS v3 and EPSS scores, exploit and CISA KEV markers, and the start of its description. The ID links to CVErt Ops when `EXTERNAL_URL` is set.
-- Text from vulnerability feeds is shown as plain text. A link or a mention in a description is not active.
+- Text from vulnerability feeds is sent as plain text, never as a link or a mention. Do not trust a web address in a description because CVErt Ops shows it.
 
 The messages carry the same signature headers as other webhooks. Workflows ignores them.

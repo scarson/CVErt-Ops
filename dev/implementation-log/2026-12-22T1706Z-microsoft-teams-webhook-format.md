@@ -26,6 +26,7 @@
 ## Gotchas discovered
 
 - **Microsoft's page on using connectors also lists limits per channel** (60 requests per 30 seconds, 100 per hour, 150 per 2 hours, 1,800 per day) under "Rate limiting for connectors". It does not say whether they apply to Workflows. The pace keeps to them in any case: a message over a limit would be lost without an error. An alert of 500 CVEs was measured at 44m55s, 50 messages in 50 claims with no attempt counted (simulated clock, real database).
+- **Teams on iOS and tablets has rendered Markdown in `TextRun`** ([forum report](https://techcommunity.microsoft.com/discussions/teamsdeveloper/teams-adaptive-card-textrun-is-rendering-markdown/4079224), reproduced by Microsoft in 2024, "seems to be fixed" in 2025). The renderer therefore puts a space into every `](` of untrusted text. Backslash escapes would be shown on the clients that work.
 - **`adaptivecards` in jsdom shows no `TextRun` text**, because jsdom has no `innerText`. A polyfill in the test script was needed to check a card outside Teams.
 
 ## Quality checks

@@ -164,10 +164,11 @@ func TestTeamsMessages_EmptyDigest(t *testing.T) {
 
 // TestTeamsMessages_UntrustedText checks that feed text and a rule name holding
 // Markdown, mention and workflow expression syntax reach the card only as plain text
-// runs, on one line, with hidden characters replaced by spaces.
+// runs, on one line, with hidden characters replaced by spaces and the syntax of a titled
+// Markdown link broken.
 func TestTeamsMessages_UntrustedText(t *testing.T) {
 	const hostile = "[x](https://evil.example) <at>everyone</at> **b** ${body()} @{triggerBody()}\nHigh\u202ex\u200by\u2028z"
-	const shown = "[x](https://evil.example) <at>everyone</at> **b** ${body()} @{triggerBody()} High x y z"
+	const shown = "[x] (https://evil.example) <at>everyone</at> **b** ${body()} @{triggerBody()} High x y z"
 	bodies := renderTeams(t, kindResolution, []resolutionSnapshot{
 		{cveSnapshot: cveSnapshot{CVEID: "CVE-2026-1234", Severity: strPtr("high"), Description: hostile}, Reason: hostile},
 		{cveSnapshot: cveSnapshot{CVEID: hostile, Severity: strPtr(hostile), Description: hostile}, Reason: hostile},
@@ -342,6 +343,22 @@ func TestTeamsMessages_CutsText(t *testing.T) {
 				}
 			}
 		}
+	}
+}
+
+// TestTeamsMessages_BreaksLinkSyntax checks that no text run holds "](", at any place and
+// however often it is repeated, and that the space put into it counts towards the limit.
+func TestTeamsMessages_BreaksLinkSyntax(t *testing.T) {
+	bodies := renderTeams(t, kindResolution, []resolutionSnapshot{{
+		cveSnapshot: cveSnapshot{CVEID: "](", Severity: strPtr("a]("), Description: strings.Repeat("](", 200)},
+		Reason:      "[a](b)[c]((d)]",
+	}}, "x](", teamsTestBaseURL)
+	want := []string{
+		"x] (: 1 CVE(s) resolved", "] (", "a] (", "Reason: [a] (b)[c] ((d)]",
+		"Description: " + strings.Repeat("] (", 66) + "]…",
+	}
+	if got := readTeamsTexts(t, bodies[0]).runs; !slices.Equal(got, want) {
+		t.Errorf("TextRun texts:\n%q\nwant\n%q", got, want)
 	}
 }
 

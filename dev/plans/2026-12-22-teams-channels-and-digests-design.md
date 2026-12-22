@@ -95,7 +95,7 @@ Each message is one card:
 - For each CVE, a `Container` with a separator line: the CVE ID, a line with severity, CVSS v3, EPSS, exploit and CISA KEV markers, a resolution's reason, and the description on one labelled line. Severity is a text label, coloured with the element's `color`.
 - A last line, "Message k of n", when there are several, and for a digest the number of CVEs not shown.
 
-**Untrusted text.** Feed text, rule names and report names go only into `TextRun` items of a `RichTextBlock`. That element does not read Markdown, so a description cannot add a link, bold text or a list, and no escaping scheme has to be kept correct. Hidden and control characters are replaced with the helper the Slack renderer uses, and text is cut between whole characters.
+**Untrusted text.** Feed text, rule names and report names go only into `TextRun` items of a `RichTextBlock`. That element does not read Markdown, so a description cannot add a link, bold text or a list, and no escaping scheme has to be kept correct. Teams on iOS and tablets did render Markdown there in 2024 ([report](https://techcommunity.microsoft.com/discussions/teamsdeveloper/teams-adaptive-card-textrun-is-rendering-markdown/4079224); Microsoft wrote in 2025 that it "seems to be fixed"), so a space is put into every `](` as well, which breaks a titled link. Hidden and control characters are replaced with the helper the Slack renderer uses, and text is cut between whole characters.
 
 The only `TextBlock` is the linked CVE ID. Its text is `[CVE-2026-1234](<EXTERNAL_URL>/cves/CVE-2026-1234)`, written only when the ID matches the strict pattern Slack uses (`slackLinkableCVEID`) and the base URL is set. `(`, `)` and spaces in the base URL are percent-encoded. Any other ID is a `TextRun`.
 

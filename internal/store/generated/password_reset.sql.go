@@ -83,15 +83,6 @@ func (q *Queries) CreatePasswordResetToken(ctx context.Context, arg CreatePasswo
 	return err
 }
 
-const deleteExpiredPasswordResetTokens = `-- name: DeleteExpiredPasswordResetTokens :exec
-DELETE FROM password_reset_tokens WHERE expires_at < now()
-`
-
-func (q *Queries) DeleteExpiredPasswordResetTokens(ctx context.Context) error {
-	_, err := q.db.ExecContext(ctx, deleteExpiredPasswordResetTokens)
-	return err
-}
-
 const getPasswordResetTokenByHash = `-- name: GetPasswordResetTokenByHash :one
 SELECT id, user_id, expires_at, used_at, created_at
 FROM password_reset_tokens

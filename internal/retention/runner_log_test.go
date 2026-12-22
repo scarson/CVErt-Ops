@@ -17,7 +17,7 @@ import (
 var globalTables = []string{
 	"cve_raw_payloads", "feed_fetch_log", "job_queue", "refresh_tokens", "dbsc_challenges",
 	"browser_sessions", "ai_request_log", "ai_cache", "ai_usage_counters", "security_events",
-	"watchlist_items",
+	"watchlist_items", "password_reset_tokens", "email_verification_tokens", "org_invitations",
 }
 
 // newTestRunner returns a Runner for db that logs as JSON to the returned buffer,

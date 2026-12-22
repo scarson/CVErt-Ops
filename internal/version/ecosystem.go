@@ -15,6 +15,18 @@ import (
 const (
 	semverIdentifiers = `[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*`
 	semverSuffixes    = `(?:-` + semverIdentifiers + `)?(?:\+` + semverIdentifiers + `)?$`
+
+	// gemCPU and gemOS are the processors and operating systems of a gem platform.
+	// The operating systems are those RubyGems knows (Gem::Platform#initialize), with
+	// the version or C library that can follow each, and "ruby", its name for a gem
+	// with no compiled part.
+	gemCPU = `(?:x86(?:_64)?|i[3-6]86|x64|amd64|ia64|arm(?:64|v[5-8][a-z]*)?|aarch64|` +
+		`(?:ppc|powerpc)(?:64)?(?:le)?|s390x?|riscv(?:32|64)|sparc(?:64)?|mips(?:64)?(?:el)?|loongarch64|wasm32|universal)`
+	gemOS = `(?:linux(?:-[0-9a-z]+)?|mingw-?ucrt|` +
+		`(?:ruby|jruby|java|darwin|mingw|mswin|cygwin|freebsd|aix|dalvik|openbsd|solaris|dotnet|macruby|netbsdelf|wasi)` +
+		`(?:-?[0-9]+(?:\.[0-9]+)*)?(?:[-_][0-9]+)?)`
+	gemPreRelease     = `-(?:alpha|beta|preview|pre|rc|dev|[abc])[.-]?[0-9]*(?:\.[0-9A-Za-z]+)*`
+	gemPlatformSuffix = `-(?:` + gemCPU + `-)?` + gemOS
 )
 
 // The patterns below are the only check on syntax. semantic.Parse succeeds for
@@ -26,7 +38,7 @@ var (
 	semverSyntax = regexp.MustCompile(`^v?[0-9]+(?:\.[0-9]+){0,2}` + semverSuffixes)
 	nugetSyntax  = regexp.MustCompile(`^v?[0-9]+(?:\.[0-9]+){0,3}` + semverSuffixes)
 	mavenSyntax  = regexp.MustCompile(`^[0-9][0-9A-Za-z._+-]*$`)
-	gemSyntax    = regexp.MustCompile(`^[0-9]+(?:\.[0-9A-Za-z]+)*(?:-` + semverIdentifiers + `)?$`)
+	gemSyntax    = regexp.MustCompile(`^[0-9]+(?:\.[0-9A-Za-z]+)*(?:-` + semverIdentifiers + `)?(?:` + gemPlatformSuffix + `)?$`)
 	dpkgSyntax   = regexp.MustCompile(`^(?:[0-9]+:)?[0-9](?:[0-9A-Za-z.+~-]*[0-9A-Za-z.+~])?$`)
 	rpmSyntax    = regexp.MustCompile(`^(?:[0-9]+:)?[0-9](?:[0-9A-Za-z._+~^-]*[0-9A-Za-z._+~^])?$`)
 	apkSyntax    = regexp.MustCompile(`^[0-9]+(?:\.[0-9]+)*[a-z]?(?:_(?:alpha|beta|pre|rc|cvs|svn|git|hg|p)[0-9]*)*(?:-r[0-9]+)?$`)
@@ -47,20 +59,64 @@ var (
 		`(?:[.-]?(dev))?` +
 		`(?:\+[0-9A-Za-z._+-]+)?$`)
 
+	gemPlatform = regexp.MustCompile(gemPlatformSuffix + `$`)
+	// gemReadable matches a gem version whose suffix is a pre-release, a platform that
+	// can be dropped, or both. gemPlatformPart matches a suffix that names a processor
+	// or an operating system.
+	gemReadable     = regexp.MustCompile(`^[0-9A-Za-z.]+(?:` + gemPreRelease + `)?(?:` + gemPlatformSuffix + `)?$`)
+	gemPlatformPart = regexp.MustCompile(`-(?:` + gemCPU + `|` + gemOS + `)(?:-|$)`)
+
 	// gitCommit matches the commit hashes in OSV ranges of type GIT, which have
 	// no version order. One can start with a digit and pass the patterns above.
 	gitCommit = regexp.MustCompile(`^[0-9a-f]{40}(?:[0-9a-f]{24})?$`)
 )
 
 // ecosystemRule describes one ecosystem. A release suffix is the part of a
-// distribution's name after the first colon, such as Ubuntu:26.04:LTS. canonical,
+// distribution's name after the first colon, such as Ubuntu:26.04:LTS. ambiguous,
+// where set, reports a version that matches syntax and has no one reading. canonical,
 // where set, gives the spelling the library compares. rangeStart, where set, gives
-// the lowest version of a range from its introduced bound.
+// the lowest version of a range from its introduced bound. againstBound, where set,
+// gives the part of a version that is compared with a bound.
 type ecosystemRule struct {
 	syntax             *regexp.Regexp
+	ambiguous          func(v string) bool
 	canonical          func(v string) string
 	rangeStart         func(introduced string) string
+	againstBound       func(version, bound string) string
 	takesReleaseSuffix bool
+}
+
+// withoutGemPlatform drops the platform that Gemfile.lock and a gem's file name write
+// after the version, as in 1.15.6-x86_64-linux: it names a build of the release. Only
+// a platform RubyGems knows is dropped, because any other suffix, as in 1.0.0-rc1,
+// makes a pre-release.
+func withoutGemPlatform(v string) string {
+	if at := gemPlatform.FindStringIndex(v); at != nil {
+		return v[:at[0]]
+	}
+	return v
+}
+
+// ambiguousGemSuffix reports a suffix that is most likely a platform and that
+// withoutGemPlatform does not read: one of several parts, as in 1.15.6-hppa-linux, or one
+// that names a processor or an operating system, as in 1.15.6-x86. As a pre-release it
+// would sort below the release it is a build of, and 1.0.0-snapshot-java, which has the
+// same form, would sort at the release if the whole suffix were dropped.
+func ambiguousGemSuffix(v string) bool {
+	return !gemReadable.MatchString(v) && (strings.Count(v, "-") > 1 || gemPlatformPart.MatchString(v))
+}
+
+// withoutLocalLabel drops the local label of a PyPI version, such as +cu118, unless
+// the bound has a label of its own. PEP 440: "If the specified version identifier is a
+// public version identifier (no local version label), then the local version label of
+// any candidate versions MUST be ignored when matching versions." The label names a
+// build of the same release, so 2.5.1+cu118 is affected where 2.5.1 is.
+func withoutLocalLabel(version, bound string) string {
+	if strings.Contains(bound, "+") {
+		return version
+	}
+	public, _, _ := strings.Cut(version, "+")
+	return public
 }
 
 var composerRule = ecosystemRule{syntax: composerSyntax, canonical: canonicalComposer, rangeStart: composerRangeStart}
@@ -107,10 +163,10 @@ var ecosystems = map[string]ecosystemRule{
 	"Hex":       {syntax: semverSyntax},
 	"Pub":       {syntax: semverSyntax},
 	"NuGet":     {syntax: nugetSyntax},
-	"PyPI":      {syntax: pep440Syntax},
+	"PyPI":      {syntax: pep440Syntax, againstBound: withoutLocalLabel},
 	"Maven":     {syntax: mavenSyntax},
 	"Packagist": composerRule,
-	"RubyGems":  {syntax: gemSyntax},
+	"RubyGems":  {syntax: gemSyntax, ambiguous: ambiguousGemSuffix, canonical: withoutGemPlatform},
 	"Debian":    {syntax: dpkgSyntax, takesReleaseSuffix: true},
 	"Ubuntu":    {syntax: dpkgSyntax, takesReleaseSuffix: true},
 	"Alpine":    {syntax: apkSyntax, takesReleaseSuffix: true},
@@ -170,6 +226,18 @@ func EcosystemOrder(ecosystem string) Order {
 	}
 }
 
+// BoundOrder returns the Order that Check places a version with: its first argument is
+// the version and its second a bound of a range. It is EcosystemOrder except where the
+// ecosystem compares a version with a bound by its own rule, as PyPI does with local
+// labels. It returns nil when versions in the ecosystem cannot be compared.
+func BoundOrder(ecosystem string) Order {
+	s, err := ecosystemScheme(ecosystem)
+	if err != nil {
+		return nil
+	}
+	return s.boundOrder
+}
+
 // Supported reports whether versions in the named ecosystem can be compared.
 func Supported(ecosystem string) bool {
 	_, _, err := lookupEcosystem(ecosystem)
@@ -194,7 +262,8 @@ func ecosystemScheme(ecosystem string) (scheme, error) {
 	}
 	return scheme{
 		valid: func(v string) bool {
-			return len(v) <= maxVersionLen && !gitCommit.MatchString(v) && rule.syntax.MatchString(v)
+			return len(v) <= maxVersionLen && !gitCommit.MatchString(v) && rule.syntax.MatchString(v) &&
+				(rule.ambiguous == nil || !rule.ambiguous(v))
 		},
 		compare: func(a, b string) (int, error) {
 			if rule.canonical != nil {
@@ -202,7 +271,8 @@ func ecosystemScheme(ecosystem string) (scheme, error) {
 			}
 			return compareInEcosystem(name, a, b)
 		},
-		rangeStart: rule.rangeStart,
+		rangeStart:   rule.rangeStart,
+		againstBound: rule.againstBound,
 	}, nil
 }
 

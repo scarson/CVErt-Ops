@@ -92,10 +92,3 @@ func (s *Store) CountRecentEmailVerificationTokens(ctx context.Context, userID u
 	}
 	return count, nil
 }
-
-// DeleteExpiredEmailVerificationTokens removes all expired verification tokens.
-func (s *Store) DeleteExpiredEmailVerificationTokens(ctx context.Context) error {
-	return s.withBypassTx(ctx, func(q *generated.Queries) error {
-		return q.DeleteExpiredEmailVerificationTokens(ctx)
-	})
-}

@@ -146,7 +146,7 @@ func TestDryRunLookback_SeededCorpus(t *testing.T) {
 	ev := newTestEvaluator(t, tdb)
 	ev.SetClock(func() time.Time { return lookbackNow })
 	ctx := context.Background()
-	orgID := createTestOrg(t, tdb.DB())
+	orgID := tdb.MustCreateOrg(t, ctx, "alert evaluator").ID
 
 	since := lookbackNow.Add(-lookbackDays * 24 * time.Hour)
 	matching := criticalOrHighRows(t, tdb.DB())
@@ -293,7 +293,7 @@ func TestDryRunLookback_CandidateCap(t *testing.T) {
 	ev.SetClock(func() time.Time { return lookbackNow })
 	ev.SetCandidateCap(5)
 	ctx := context.Background()
-	orgID := createTestOrg(t, tdb.DB())
+	orgID := tdb.MustCreateOrg(t, ctx, "alert evaluator").ID
 
 	// A 30-day look-back holds the 2 CVEs published a day before now. A 150-day one
 	// holds those and 3 more: 5, the cap. One CVE published after now raises the CVEs
@@ -411,8 +411,8 @@ func TestDryRunRule_OtherOrgWatchlistMatchesNothing(t *testing.T) {
 	ingestTargetedCVE(t, ctx, tdb, "CVE-2017-5638", "CRITICAL", time.Date(2017, 3, 11, 0, 0, 0, 0, time.UTC))
 	ingestTargetedCVE(t, ctx, tdb, "CVE-2021-44228", "CRITICAL", time.Date(2021, 12, 10, 0, 0, 0, 0, time.UTC))
 	ingestTargetedCVE(t, ctx, tdb, "CVE-2025-90001", "CRITICAL", time.Date(2025, 6, 1, 0, 0, 0, 0, time.UTC))
-	ownerOrg := createTestOrg(t, tdb.DB())
-	callerOrg := createTestOrg(t, tdb.DB())
+	ownerOrg := tdb.MustCreateOrg(t, ctx, "alert evaluator").ID
+	callerOrg := tdb.MustCreateOrg(t, ctx, "alert evaluator").ID
 
 	listed := []string{"CVE-2017-5638", "CVE-2021-44228"}
 	wl, err := tdb.CreateWatchlist(ctx, ownerOrg, uuid.NullUUID{}, "owner list", sql.NullString{})
@@ -474,7 +474,7 @@ func TestDryRunRule_RefusesNegativeLookback(t *testing.T) {
 	t.Parallel()
 	tdb := testutil.NewTestDB(t)
 	ctx := context.Background()
-	orgID := createTestOrg(t, tdb.DB())
+	orgID := tdb.MustCreateOrg(t, ctx, "alert evaluator").ID
 	ev := newAppRoleEvaluator(tdb)
 
 	compiled := compileRule(t, "and", criticalOrHigh, orgID, nil)
@@ -493,7 +493,7 @@ func TestDryRunRule_StatementTimeoutIsTheTimeLimit(t *testing.T) {
 	t.Parallel()
 	tdb := testutil.NewTestDB(t)
 	ctx := context.Background()
-	orgID := createTestOrg(t, tdb.DB())
+	orgID := tdb.MustCreateOrg(t, ctx, "alert evaluator").ID
 	ev := newAppRoleEvaluator(tdb)
 	ev.SetDryRunTimeoutMS(50)
 
@@ -530,7 +530,7 @@ func TestDryRunRule_ReadsClockBeforeQueries(t *testing.T) {
 	t.Parallel()
 	tdb := testutil.NewTestDB(t)
 	ctx := context.Background()
-	orgID := createTestOrg(t, tdb.DB())
+	orgID := tdb.MustCreateOrg(t, ctx, "alert evaluator").ID
 	ev := newAppRoleEvaluator(tdb)
 
 	var calls int

@@ -74,7 +74,7 @@ func TestProductMatch_CandidateFormEqualsRangeForm(t *testing.T) {
 	t.Parallel()
 	tdb := testutil.NewCorpusDB(t)
 	ctx := context.Background()
-	orgID := createTestOrg(t, tdb.DB())
+	orgID := tdb.MustCreateOrg(t, ctx, "alert evaluator").ID
 	ingestProductMatchCorpus(t, ctx, tdb)
 	for _, row := range candidateFormCorpus {
 		ingestCNAAndMatches(t, ctx, tdb, row.cveID, row.cna, row.matches)

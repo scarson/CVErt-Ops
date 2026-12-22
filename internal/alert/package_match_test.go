@@ -97,7 +97,7 @@ func TestPackageMatch_RuleConditions(t *testing.T) {
 	tdb := testutil.NewTestDB(t)
 	ev := newTestEvaluator(t, tdb)
 	ctx := context.Background()
-	orgID := createTestOrg(t, tdb.DB())
+	orgID := tdb.MustCreateOrg(t, ctx, "alert evaluator").ID
 	ingestPackageMatchCorpus(t, ctx, tdb)
 
 	tests := []struct {
@@ -228,7 +228,7 @@ func TestPackageMatch_EventsResolveUnderCorrelation(t *testing.T) {
 	tdb := testutil.NewTestDB(t)
 	ev := newTestEvaluator(t, tdb)
 	ctx := context.Background()
-	orgID := createTestOrg(t, tdb.DB())
+	orgID := tdb.MustCreateOrg(t, ctx, "alert evaluator").ID
 	ingestPackageMatchCorpus(t, ctx, tdb)
 
 	var hash string

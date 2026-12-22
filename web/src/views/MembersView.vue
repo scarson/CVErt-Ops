@@ -45,7 +45,6 @@ interface MemberEntry {
   joined_at: string
 }
 
-
 const members = ref<MemberEntry[]>([])
 const invitations = ref<InvitationEntry[]>([])
 const loading = ref(true)

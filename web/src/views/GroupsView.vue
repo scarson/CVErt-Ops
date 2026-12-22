@@ -30,7 +30,6 @@ import {
 } from '@/components/ui/alert-dialog'
 import { Plus, Trash2, Pencil, Users, Loader2 } from 'lucide-vue-next'
 
-
 const groups = ref<GroupEntry[]>([])
 const loading = ref(true)
 const error = ref('')

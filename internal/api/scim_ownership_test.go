@@ -459,6 +459,69 @@ func TestSCIMUpdateUser_DeactivationAppliedWithRefusedChange(t *testing.T) {
 	}
 }
 
+// TestSCIMUpdateUser_UnstorableValue verifies that a value PostgreSQL cannot store,
+// for a NUL character or for a length its indexes do not take, is refused with 400,
+// and does not stop a request that deactivates the member.
+func TestSCIMUpdateUser_UnstorableValue(t *testing.T) {
+	t.Parallel()
+	env := newSCIMOwnershipTestEnv(t)
+	ctx := context.Background()
+	var long strings.Builder // of random parts: a repetitive value is compressed to a length that fits
+	for long.Len() < 12000 {
+		long.WriteString(uuid.NewString())
+	}
+	for i, tc := range []struct{ name, attr, value string }{
+		{"NUL in userName", "userName", "a\x00b@example.com"},
+		{"NUL in displayName", "displayName", "a\x00b"},
+		{"NUL in externalId", "externalId", "a\x00b"},
+		{"long userName", "userName", long.String()},
+		{"long externalId", "externalId", long.String()},
+	} {
+		for j, write := range scimUserWrites {
+			t.Run(tc.name+"/"+write.name, func(t *testing.T) {
+				externalID := fmt.Sprintf("unstorable-%d-%d", i, j)
+				email := externalID + "@example.com"
+				userID := env.createSCIMUser(t, externalID, email, "Stored")
+				for _, active := range []bool{true, false} {
+					resp := write.send(t, env, userID, email, map[string]any{tc.attr: tc.value, "active": active})
+					if active {
+						requireSCIMError(t, resp, http.StatusBadRequest, "invalidValue", tc.attr)
+					} else {
+						assert.Equal(t, http.StatusOK, resp.StatusCode)
+					}
+					_ = resp.Body.Close()
+					member, err := env.db.GetOrgMemberFull(ctx, env.orgID, userID)
+					require.NoError(t, err)
+					assert.Equal(t, active, !member.DeactivatedAt.Valid)
+					assert.Equal(t, email, member.Email)
+					assert.Equal(t, []string{externalID}, env.externalIDs(t, userID))
+				}
+			})
+		}
+	}
+}
+
+// TestSCIMUpdateUser_DatabaseFailureNotApplied verifies that a failure of the
+// database is answered with 500 and not taken for a refused attribute, though the
+// request deactivates the member.
+func TestSCIMUpdateUser_DatabaseFailureNotApplied(t *testing.T) {
+	t.Parallel()
+	env := newSCIMOwnershipTestEnv(t)
+	ctx := context.Background()
+	userID := env.createSCIMUser(t, "failing", "failing@example.com", "Before")
+	_, err := env.db.DB().ExecContext(ctx, `ALTER TABLE users ADD CONSTRAINT test_no_after CHECK (display_name <> 'After')`)
+	require.NoError(t, err)
+	for _, write := range scimUserWrites {
+		resp := write.send(t, env, userID, "failing@example.com", map[string]any{"displayName": "After", "active": false})
+		requireSCIMError(t, resp, http.StatusInternalServerError, "", "internal error")
+		_ = resp.Body.Close()
+		member, err := env.db.GetOrgMemberFull(ctx, env.orgID, userID)
+		require.NoError(t, err)
+		assert.False(t, member.DeactivatedAt.Valid)
+		assert.Equal(t, "Before", member.DisplayName)
+	}
+}
+
 // TestSCIMUpdateUser_DeactivationLogsWhatItLeftOut verifies that a deactivation
 // applied without part of its request logs that at info level, naming the user by ID
 // and holding none of the values sent or stored.

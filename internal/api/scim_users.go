@@ -223,6 +223,10 @@ func (srv *Server) writeSCIMUserError(w http.ResponseWriter, r *http.Request, or
 		writeSCIMError(w, http.StatusBadRequest, "mutability",
 			"userName and displayName cannot be changed: the account is not wholly managed by this SCIM configuration "+
 				"(it has a password, another sign-in identity, a membership of another organization or site admin rights, or a site admin has disabled it)")
+	case errors.Is(err, store.ErrSCIMProfileNotStorable):
+		writeSCIMError(w, http.StatusBadRequest, "invalidValue", store.ErrSCIMProfileNotStorable.Error())
+	case errors.Is(err, store.ErrSCIMExternalIDNotStorable):
+		writeSCIMError(w, http.StatusBadRequest, "invalidValue", store.ErrSCIMExternalIDNotStorable.Error())
 	case errors.Is(err, store.ErrSCIMSoleOwner):
 		srv.fireSCIMEvent(r.Context(), secure.EventSCIMSoleOwnerProtected, &orgID)
 		writeSCIMError(w, http.StatusBadRequest, "", "cannot deactivate the sole owner")

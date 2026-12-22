@@ -9,6 +9,7 @@ import (
 	"fmt"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	generated "github.com/scarson/cvert-ops/internal/store/generated"
 )
@@ -36,6 +37,12 @@ var (
 	// ErrSCIMUserNameTaken is returned when the userName is another account's
 	// email, or that of a member linked under another externalId.
 	ErrSCIMUserNameTaken = errors.New("userName is taken")
+	// ErrSCIMProfileNotStorable is returned for an email or display name that
+	// PostgreSQL cannot store (notStorable).
+	ErrSCIMProfileNotStorable = errors.New("userName or displayName cannot be stored")
+	// ErrSCIMExternalIDNotStorable is returned for an externalId that PostgreSQL
+	// cannot store.
+	ErrSCIMExternalIDNotStorable = errors.New("externalId cannot be stored")
 	// ErrSCIMSoleOwner is returned for a deactivation of the org's only active owner.
 	ErrSCIMSoleOwner = errors.New("member is the sole active owner")
 )
@@ -181,11 +188,12 @@ func (s *Store) CreateSCIMUser(ctx context.Context, orgID uuid.UUID, provider, e
 // UpdateSCIMUser applies update to a member of the org. It returns (nil, nil) if
 // the user is not a member. A SCIM-exempt member is returned unchanged. It changes
 // nothing when it returns an error: ErrSCIMAccountNotManaged, ErrSCIMUserNameTaken,
-// ErrSCIMExternalIDTaken or ErrSCIMSoleOwner.
+// ErrSCIMProfileNotStorable, ErrSCIMExternalIDTaken, ErrSCIMExternalIDNotStorable or
+// ErrSCIMSoleOwner.
 //
-// The first three do not stop an update that deactivates the member, because the
-// person would keep their access to the org: the email and display name, or the
-// externalId, are then left as they are, and Refused says why. Each attempt is a
+// Only the last stops an update that deactivates the member, because the person
+// would keep their access to the org: after another, the email and display name, or
+// the externalId, are left as they are, and Refused says why. Each attempt is a
 // transaction of its own that applies all or nothing, so an attribute left out of
 // one is not half applied.
 func (s *Store) UpdateSCIMUser(ctx context.Context, orgID uuid.UUID, provider string, userID uuid.UUID, update SCIMUserUpdate) (*SCIMUserResult, error) {
@@ -202,9 +210,10 @@ func (s *Store) UpdateSCIMUser(ctx context.Context, orgID uuid.UUID, provider st
 		// An update without the refused attribute cannot be refused for it again,
 		// so the loop ends.
 		switch {
-		case deactivates && (errors.Is(err, ErrSCIMAccountNotManaged) || errors.Is(err, ErrSCIMUserNameTaken)):
+		case deactivates && (errors.Is(err, ErrSCIMAccountNotManaged) || errors.Is(err, ErrSCIMUserNameTaken) ||
+			errors.Is(err, ErrSCIMProfileNotStorable)):
 			update.UserName, update.DisplayName, update.ResetDisplayName = nil, nil, false
-		case deactivates && errors.Is(err, ErrSCIMExternalIDTaken):
+		case deactivates && (errors.Is(err, ErrSCIMExternalIDTaken) || errors.Is(err, ErrSCIMExternalIDNotStorable)):
 			update.ExternalID = nil
 		default:
 			return nil, err
@@ -229,7 +238,9 @@ func (s *Store) applySCIMUserUpdate(ctx context.Context, orgID uuid.UUID, provid
 		}
 		change := SCIMUserResult{}
 		if !member.ScimExempt {
-			if err := updateSCIMProfile(ctx, q, orgID, provider, userID, update); err != nil {
+			if err := updateSCIMProfile(ctx, q, orgID, provider, userID, update); notStorable(err) {
+				return ErrSCIMProfileNotStorable
+			} else if err != nil {
 				return err
 			}
 			if update.ExternalID != nil {
@@ -257,6 +268,13 @@ func (s *Store) applySCIMUserUpdate(ctx context.Context, orgID uuid.UUID, provid
 		return nil, fmt.Errorf("update scim user: %w", err)
 	}
 	return result, nil
+}
+
+// notStorable reports whether err is PostgreSQL's refusal of a text value: one with
+// a NUL character (22021), or one too long for an index on its column (54000).
+func notStorable(err error) bool {
+	var pgErr *pgconn.PgError
+	return errors.As(err, &pgErr) && (pgErr.Code == "22021" || pgErr.Code == "54000")
 }
 
 // lockSCIMMembership locks and reads the membership a SCIM user request changes. A
@@ -350,6 +368,9 @@ func setSCIMExternalID(ctx context.Context, q *generated.Queries, provider strin
 	})
 	if errors.Is(err, sql.ErrNoRows) {
 		return ErrSCIMExternalIDTaken
+	}
+	if notStorable(err) {
+		return ErrSCIMExternalIDNotStorable
 	}
 	if err != nil {
 		return fmt.Errorf("link externalId: %w", err)

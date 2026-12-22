@@ -48,7 +48,7 @@ export function useFormSave<K extends string>(options: {
         show({}, '', 'Saved.')
         return data as T
       }
-      if (outdated && (response.status === 404 || response.status === 409)) {
+      if (outdated && (response.status === 404 || (response.status === 409 && !conflict))) {
         outdated()
         return null
       }

@@ -108,6 +108,7 @@ describe('AlertRuleListView', () => {
     await openPage()
     expect(wrapper.text()).toContain('Organization suspended')
     expect(wrapper.text()).toContain('organization is suspended')
+    expect(wrapper.find('a[href="/alert-rules/new"]').exists()).toBe(false)
   })
 
   it('shows a refusal', async () => {

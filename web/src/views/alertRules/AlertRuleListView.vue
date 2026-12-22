@@ -87,7 +87,7 @@ function summary(rule: components['schemas']['AlertRuleEntry']): string {
           Get notified when a CVE starts to match the conditions you set
         </p>
       </div>
-      <Button v-if="canCreate" as-child>
+      <Button v-if="canCreate && loadStatus !== 'suspended'" as-child>
         <RouterLink to="/alert-rules/new">
           <Plus class="mr-2 size-4" aria-hidden="true" />
           New rule

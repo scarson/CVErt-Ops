@@ -99,7 +99,8 @@ func (srv *Server) nlSearchHandler(w http.ResponseWriter, r *http.Request) {
 	}
 
 	req := aiRequest{
-		feature: "nl_search",
+		feature:       "nl_search",
+		promptVersion: ai.QueryPromptVersion(),
 		limits: ai.TierLimits{
 			Free:       srv.cfg.AINLSearchLimitFree,
 			Pro:        srv.cfg.AINLSearchLimitPro,
@@ -205,7 +206,8 @@ func (srv *Server) summarizeHandler(w http.ResponseWriter, r *http.Request) {
 	}
 
 	req := aiRequest{
-		feature: "summarize",
+		feature:       "summarize",
+		promptVersion: ai.SummaryPromptVersion(),
 		limits: ai.TierLimits{
 			Free:       srv.cfg.AISummarizeLimitFree,
 			Pro:        srv.cfg.AISummarizeLimitPro,
@@ -253,6 +255,7 @@ func aiBookkeepingContext(ctx context.Context) (context.Context, context.CancelF
 // aiRequest is what the quota, the cache and the request log need to know of one AI request.
 type aiRequest struct {
 	feature       string
+	promptVersion string // of the feature's own prompt
 	limits        ai.TierLimits
 	cacheTTL      time.Duration
 	orgID, userID uuid.UUID
@@ -294,7 +297,7 @@ func (srv *Server) answerAIRequest(w http.ResponseWriter, r *http.Request, req a
 	ctx := r.Context()
 
 	// Cache check (before quota — cache hits don't cost LLM API calls).
-	cached, hit, err := srv.store.GetAICache(ctx, req.orgID, req.feature, ai.PromptVersion(), req.inputHash)
+	cached, hit, err := srv.store.GetAICache(ctx, req.orgID, req.feature, req.promptVersion, req.inputHash)
 	if err != nil {
 		slog.ErrorContext(ctx, "ai: cache get", "error", err)
 		// Non-fatal — proceed without cache.
@@ -394,7 +397,7 @@ func (srv *Server) recordLLMCall(ctx context.Context, req aiRequest, chargedOn *
 	metrics.AITokensTotal.WithLabelValues(req.feature, "output").Add(float64(answer.outputTokens))
 
 	if failure == nil {
-		if err := srv.store.PutAICache(ctx, req.orgID, req.feature, ai.PromptVersion(), req.inputHash, answer.response, req.cacheTTL); err != nil {
+		if err := srv.store.PutAICache(ctx, req.orgID, req.feature, req.promptVersion, req.inputHash, answer.response, req.cacheTTL); err != nil {
 			slog.ErrorContext(ctx, "ai: cache put", "error", err)
 		}
 	}
@@ -474,7 +477,7 @@ func (srv *Server) logAIRequest(ctx context.Context, req aiRequest, answer aiAns
 		UserID:        req.userID,
 		Feature:       req.feature,
 		InputHash:     req.inputHash,
-		PromptVersion: ai.PromptVersion(),
+		PromptVersion: req.promptVersion,
 		Model:         srv.cfg.GeminiModel,
 		CacheHit:      answer.cached,
 		InputTokens:   answer.inputTokens,

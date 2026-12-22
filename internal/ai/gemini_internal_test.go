@@ -67,3 +67,20 @@ func TestSummarizeSystemPrompt_SecurityPhrases(t *testing.T) {
 		}
 	}
 }
+
+// TestPromptVersions checks that each version follows its own prompt: a cached answer is
+// found by the version of the prompt that produced it.
+func TestPromptVersions(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct{ got, prompt string }{
+		"query":   {QueryPromptVersion(), BuildSchemaDescription()},
+		"summary": {SummaryPromptVersion(), summarizeSystemPrompt},
+	} {
+		if want := promptVersion(tc.prompt); tc.got != want {
+			t.Errorf("%s prompt version = %q, want %q, the version of its prompt", name, tc.got, want)
+		}
+		if promptVersion(tc.prompt+".") == tc.got {
+			t.Errorf("%s prompt version stays %q when the prompt changes", name, tc.got)
+		}
+	}
+}

@@ -55,19 +55,21 @@ func (l *scriptedLLM) Summarize(ctx context.Context, _ ai.CVESummaryInput) (ai.S
 // aiFeatureCase is one AI feature as the shared tests drive it. request's n selects the
 // input, so requests with different n never share a cache entry.
 type aiFeatureCase struct {
-	name        string
-	validAnswer string
-	setLimit    func(cfg *config.Config, limit int)
-	request     func(ctx context.Context, orgID uuid.UUID, n int) *http.Request
+	name          string
+	promptVersion string
+	validAnswer   string
+	setLimit      func(cfg *config.Config, limit int)
+	request       func(ctx context.Context, orgID uuid.UUID, n int) *http.Request
 }
 
 var aiFeatureCases = []aiFeatureCase{nlSearchCase, summarizeCase}
 
 var (
 	nlSearchCase = aiFeatureCase{
-		name:        "nl_search",
-		validAnswer: validDSLAnswer,
-		setLimit:    func(cfg *config.Config, limit int) { cfg.AINLSearchLimitFree = limit },
+		name:          "nl_search",
+		promptVersion: ai.QueryPromptVersion(),
+		validAnswer:   validDSLAnswer,
+		setLimit:      func(cfg *config.Config, limit int) { cfg.AINLSearchLimitFree = limit },
 		request: func(ctx context.Context, orgID uuid.UUID, n int) *http.Request {
 			r := httptest.NewRequestWithContext(ctx, http.MethodPost, "/api/v1/orgs/"+orgID.String()+"/ai/nl-search",
 				strings.NewReader(fmt.Sprintf(`{"query":"%s %d"}`, aiPrompt, n)))
@@ -76,9 +78,10 @@ var (
 		},
 	}
 	summarizeCase = aiFeatureCase{
-		name:        "summarize",
-		validAnswer: validSummaryAnswer,
-		setLimit:    func(cfg *config.Config, limit int) { cfg.AISummarizeLimitFree = limit },
+		name:          "summarize",
+		promptVersion: ai.SummaryPromptVersion(),
+		validAnswer:   validSummaryAnswer,
+		setLimit:      func(cfg *config.Config, limit int) { cfg.AISummarizeLimitFree = limit },
 		request: func(ctx context.Context, orgID uuid.UUID, n int) *http.Request {
 			return httptest.NewRequestWithContext(ctx, http.MethodPost,
 				"/api/v1/orgs/"+orgID.String()+"/ai/summarize/"+aiTestCVE(n), nil)
@@ -380,6 +383,30 @@ func TestAIUsage_CachedInvalidQueryIsNotServed(t *testing.T) {
 	e.wantCalls(t, 2)
 	wantStatus(t, e.send(ctx, 0), http.StatusOK)
 	e.wantCalls(t, 2)
+}
+
+// TestAIUsage_AnswersCarryTheirPromptVersion checks the version that a feature caches and logs
+// its answers under, and that an answer of another prompt version is not served.
+func TestAIUsage_AnswersCarryTheirPromptVersion(t *testing.T) {
+	t.Parallel()
+	forEachAIFeature(t, func(t *testing.T, e *aiUsageEnv) {
+		ctx := context.Background()
+		wantStatus(t, e.send(ctx, 0), http.StatusOK)
+		for _, table := range []string{"ai_cache", "ai_request_log"} {
+			var got string
+			if err := e.db.DB().QueryRowContext(ctx, `SELECT prompt_version FROM `+table+` WHERE org_id = $1`, e.orgID).Scan(&got); err != nil {
+				t.Fatalf("read %s: %v", table, err)
+			}
+			if got != e.feature.promptVersion {
+				t.Errorf("%s has prompt version %q, want %q, the version of the feature's prompt", table, got, e.feature.promptVersion)
+			}
+		}
+		if _, err := e.db.DB().ExecContext(ctx, `UPDATE ai_cache SET prompt_version = 'other' WHERE org_id = $1`, e.orgID); err != nil {
+			t.Fatalf("change the cached prompt version: %v", err)
+		}
+		wantStatus(t, e.send(ctx, 0), http.StatusOK)
+		e.wantCalls(t, 2)
+	})
 }
 
 // TestAIUsage_FailedCacheWriteKeepsTheAnswer checks that an answer which cannot be cached is

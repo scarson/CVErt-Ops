@@ -1557,7 +1557,7 @@ Summaries are available on every tier within its daily quota; the planned Pro+ g
 Central service enforces:
 - per-org daily quota: NL search 10 / 100 / 1000 and summaries 5 / 50 / 500 per UTC day for Free / Pro / Enterprise (`AI_NL_SEARCH_LIMIT_*`, `AI_SUMMARIZE_LIMIT_*`), with per-org overrides in `ai_quota_overrides` (set with `cvert-ops quota set|get|list|delete`)
 - request logging without prompt content (`ai_request_log`, with token counts)
-- caching (`ai_cache`) keyed by `(org_id, feature, prompt_version, input_hash)`
+- caching (`ai_cache`) keyed by `(org_id, feature, prompt_version, input_hash)`; `prompt_version` is a hash of the feature's own system prompt, so a change to a prompt invalidates that feature's answers and no others
 - token counters for cost tracking
 
 **`ai_usage_counters` table:** one row per org, feature and UTC day: `(org_id, feature, date, count, input_tokens, output_tokens)`. No row is written while `AI_QUOTA_ENABLED` is false. Used for quota enforcement (section 14). Rows are deleted after `AI_LOG_RETENTION_DAYS` (default 90); there is no monthly rollup for billing yet.

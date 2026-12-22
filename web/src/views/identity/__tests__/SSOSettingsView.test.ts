@@ -327,9 +327,19 @@ describe('SSOSettingsView', () => {
       expect(getInput('sso-client-id').value).toBe('cvert-ops')
       expect(getInput('sso-client-secret').value).toBe('')
       expect(getInput('sso-client-secret').type).toBe('password')
-      expect(getInput('sso-client-secret').autocomplete).toBe('new-password')
       expect(wrapper.text()).toContain('Leave empty to keep the stored secret')
       for (const input of document.querySelectorAll('input')) expect(input.value).not.toContain('***')
+    })
+
+    it('keeps the client secret from password managers', async () => {
+      await mountWith(makeSSO())
+      const secret = getInput('sso-client-secret')
+
+      // Browsers fill a saved password in despite "off", but not into this.
+      expect(secret.autocomplete).toBe('new-password')
+      for (const attribute of ['data-1p-ignore', 'data-bwignore', 'data-lpignore', 'data-form-type']) {
+        expect(secret.hasAttribute(attribute), attribute).toBe(true)
+      }
     })
 
     it('sends only what changed, without an empty secret', async () => {
@@ -619,6 +629,13 @@ describe('SSOSettingsView', () => {
       })
       expect(field().value).toBe('example.com\nexample.org')
       expect(text('sso-domains-outcome')).toBe('Saved.')
+    })
+
+    it('says that the login page does not use them', async () => {
+      await mountWith(makeSSO())
+
+      const hint = document.getElementById(field().getAttribute('aria-describedby')!)
+      expect(hint!.textContent).toContain('The login page does not use them.')
     })
 
     it('leaves unsaved edits of the connection alone', async () => {

@@ -253,7 +253,13 @@ async function submit() {
           />
         </SettingsField>
         <SettingsField v-slot="field" label="Client ID" testid="sso-client-id" :error="errors.client_id">
-          <Input v-bind="field" v-model="draft.client_id" autocomplete="off" spellcheck="false" />
+          <Input
+            v-bind="field"
+            v-model="draft.client_id"
+            autocomplete="off"
+            spellcheck="false"
+            autocapitalize="off"
+          />
         </SettingsField>
         <SettingsField
           v-slot="field"
@@ -262,7 +268,17 @@ async function submit() {
           :hint="secretHint"
           :error="errors.client_secret"
         >
-          <Input v-bind="field" v-model="draft.client_secret" type="password" autocomplete="new-password" />
+          <!-- Not a password of this site: the data attributes tell password managers to leave it. -->
+          <Input
+            v-bind="field"
+            v-model="draft.client_secret"
+            type="password"
+            autocomplete="new-password"
+            data-1p-ignore
+            data-bwignore
+            data-lpignore="true"
+            data-form-type="other"
+          />
         </SettingsField>
         <SettingsField
           v-slot="field"
@@ -271,7 +287,13 @@ async function submit() {
           hint="Separated by spaces. openid is required."
           :error="errors.scopes"
         >
-          <Input v-bind="field" v-model="draft.scopes" autocomplete="off" spellcheck="false" />
+          <Input
+            v-bind="field"
+            v-model="draft.scopes"
+            autocomplete="off"
+            spellcheck="false"
+            autocapitalize="off"
+          />
         </SettingsField>
         <div class="space-y-1">
           <label class="flex items-center gap-2 text-sm font-medium">

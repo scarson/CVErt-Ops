@@ -76,10 +76,17 @@ async function submit() {
           v-slot="field"
           label="Domains"
           testid="sso-domains"
-          hint="One per line, such as example.com."
+          hint="One per line, such as example.com. The login page does not use them."
           :error="errors.domains"
         >
-          <Textarea v-bind="field" v-model="text" rows="4" autocomplete="off" spellcheck="false" />
+          <Textarea
+            v-bind="field"
+            v-model="text"
+            rows="4"
+            autocomplete="off"
+            spellcheck="false"
+            autocapitalize="off"
+          />
         </SettingsField>
         <FormFooter
           testid="sso-domains"

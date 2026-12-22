@@ -353,6 +353,29 @@ describe('SavedSearchDetailView', () => {
       expect(bodyText()).toContain('KEV this quarter')
     })
 
+    it('does not lead to the list when the page was left during the request', async () => {
+      await openPage()
+      await press('delete-search')
+      let answer!: (result: unknown) => void
+      api.DELETE.mockImplementation(() => new Promise((resolve) => (answer = resolve)))
+      await press('confirm-action')
+      await router.push('/saved-searches/search-001/edit')
+      await flushPromises()
+      answer({ data: undefined, error: undefined, response: { ok: true, status: 204 } })
+      await flushPromises()
+      expect(path()).toBe('/saved-searches/search-001/edit')
+    })
+
+    it('is not asked about the search that the browser goes back to', async () => {
+      await openPage()
+      await press('delete-search')
+      setSearch({ id: 'search-002', name: 'Second' })
+      await router.push('/saved-searches/search-002')
+      await flushPromises()
+      expect(wrapper.get('h1').text()).toBe('Second')
+      expect(findTestId('confirm-action')).toBeNull()
+    })
+
     it('that is refused because the search is private again takes it off the page', async () => {
       setSearch({ name: 'Their search', is_shared: true, is_creator: false })
       await openPage('admin')

@@ -2,7 +2,7 @@
 <!-- ABOUTME: Edit and Delete are there for those whom the server lets change the search. -->
 
 <script setup lang="ts">
-import { computed, nextTick, onScopeDispose, ref, useTemplateRef, watch } from 'vue'
+import { computed, nextTick, ref, useTemplateRef, watch } from 'vue'
 import { RouterLink, useRouter } from 'vue-router'
 import { ArrowLeft, Pencil, Trash2 } from 'lucide-vue-next'
 import ConfirmDialog from '@/components/ConfirmDialog.vue'
@@ -78,9 +78,6 @@ const visibility = computed(() => {
     : 'Shared with everyone in the organization.'
 })
 
-let left = false
-onScopeDispose(() => (left = true))
-
 async function deleteSearch(): Promise<string | null> {
   const fallback = 'Could not delete the search. Please try again.'
   try {
@@ -98,7 +95,7 @@ async function deleteSearch(): Promise<string | null> {
 }
 
 function onDeleted() {
-  if (!left) void router.push(LIST)
+  void router.push(LIST)
 }
 </script>
 

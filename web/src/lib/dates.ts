@@ -35,15 +35,22 @@ export function formatRelativeTime(dateStr: string): string {
 }
 
 // Formats a date-time as "Jan 15, 2026, 4:05 AM EST", in the browser's time zone unless
-// one is given.
+// one is given. A zone the browser does not know gives UTC, which the text then names: the
+// API takes every zone its server knows, "Local" among them.
 export function formatDateTime(iso: string, timeZone?: string): string {
-  return new Date(iso).toLocaleString('en-US', {
-    year: 'numeric',
-    month: 'short',
-    day: 'numeric',
-    hour: 'numeric',
-    minute: '2-digit',
-    timeZoneName: 'short',
-    timeZone,
-  })
+  const format = (zone?: string) =>
+    new Date(iso).toLocaleString('en-US', {
+      year: 'numeric',
+      month: 'short',
+      day: 'numeric',
+      hour: 'numeric',
+      minute: '2-digit',
+      timeZoneName: 'short',
+      timeZone: zone,
+    })
+  try {
+    return format(timeZone)
+  } catch {
+    return format('UTC')
+  }
 }

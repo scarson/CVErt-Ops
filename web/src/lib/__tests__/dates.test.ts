@@ -70,6 +70,11 @@ describe('formatDateTime', () => {
     expect(formatDateTime('2026-01-15T09:05:00Z', timeZone).replace(/\s/g, ' ')).toBe(expected)
   })
 
+  // The API takes any zone its server knows, which a browser may not.
+  it.each(['Local', ''])('shows UTC for the zone %j, which browsers do not know', (timeZone) => {
+    expect(formatDateTime('2026-01-15T09:05:00Z', timeZone)).toBe(formatDateTime('2026-01-15T09:05:00Z', 'UTC'))
+  })
+
   it('uses the local zone when none is given', () => {
     const local = Intl.DateTimeFormat().resolvedOptions().timeZone
     expect(formatDateTime('2026-01-15T09:05:00Z')).toBe(formatDateTime('2026-01-15T09:05:00Z', local))

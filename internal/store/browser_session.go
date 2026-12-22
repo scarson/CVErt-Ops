@@ -129,7 +129,10 @@ type RefreshParams struct {
 // UPDATE, which no application query takes on users: an UPDATE takes it only when
 // it changes a column of a unique index on plain columns, which on users is id
 // alone (users_email_lower_uq is on an expression, so an email change takes FOR NO
-// KEY UPDATE like any other), and no query issues a DELETE.
+// KEY UPDATE like any other), and no query issues a DELETE. An email change
+// (UpdateUserEmail, UpdateUserProfile) can wait on that index's uniqueness check
+// while IncrementTokenVersion waits for its users row, but it runs alone in its
+// transaction and takes no session or token lock, so it cannot close a cycle.
 //
 // The token is re-read after the
 // session lock, which relies on READ COMMITTED (withBypassTx's default): each

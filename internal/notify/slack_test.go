@@ -929,7 +929,7 @@ func TestSlackDigest_TotalCount(t *testing.T) {
 		if got := msgs[0].Blocks[0].Text.Text; got != "Daily: 0 CVE(s)" {
 			t.Errorf("header = %q", got)
 		}
-		if got := msgs[0].sections(); !slices.Equal(got, []string{"No CVEs matched."}) {
+		if got := msgs[0].sections(); !slices.Equal(got, []string{"No new or changed CVEs matched this report since its last run."}) {
 			t.Errorf("sections = %q, want the no-match line", got)
 		}
 		if ctx := msgs[0].contextTexts(); len(ctx) != 0 {

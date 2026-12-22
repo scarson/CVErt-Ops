@@ -60,6 +60,8 @@ curl -X POST -H "Authorization: Bearer $TOKEN" \
 
 ### Trigger a Manual Fetch
 
+This also runs a paused feed once, and leaves it paused. A first load that needs more than one 10-minute job continues only when you trigger it again or resume the feed.
+
 ```bash
 curl -X POST -H "Authorization: Bearer $TOKEN" \
   https://your-domain.com/api/v1/admin/feeds/{feed_name}/run

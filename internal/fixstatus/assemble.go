@@ -246,7 +246,7 @@ func Assemble(in Input, now time.Time) Response {
 		SourcesUnavailable: []string{},
 		UnparsedSourceIDs:  []string{},
 	}
-	if in.CVEStatus != nil && isRetired(*in.CVEStatus) {
+	if in.CVEStatus != nil && check.IsRetracted(*in.CVEStatus) {
 		return resp
 	}
 
@@ -303,19 +303,12 @@ func Assemble(in Input, now time.Time) Response {
 	return resp
 }
 
-// isRetired reports whether a cves.status value is rejected or withdrawn. Feeds
-// send mixed case, so the comparison ignores case.
-func isRetired(status string) bool {
-	s := strings.ToLower(status)
-	return s == "rejected" || s == "withdrawn"
-}
-
 // addOSV adds the distribution ranges of the live OSV rows. It returns the
 // source_ids of the rows whose JSON is not a readable object (decodeObject),
 // sorted and without duplicates, never nil; the other rows are still added.
 //
 // A GIT range gives no entry: its bounds are source commits, not shipped package
-// versions. A range with neither a fixed nor a last affected version gives no entry in an
+// versions. A range with only an introduced version gives no entry in an
 // ecosystem whose feed lists only fixes (ecosystem.ListsFixesOnly): such a feed
 // does not state that a package has no fix.
 //
@@ -339,7 +332,7 @@ func addOSV(es entries, rows []SourceRow) []string {
 			if !ecosystem.IsDistro(ap.Ecosystem) || ap.RangeType == "GIT" {
 				continue
 			}
-			status := FromRange(ap.Fixed, ap.LastAffected)
+			status := FromRange(ap.Introduced, ap.Fixed, ap.LastAffected)
 			// A fixes-only feed's range with no fix and no last affected version
 			// does not say a fix is missing, so it states nothing here.
 			if status == StatusAffectedNoFix && ecosystem.ListsFixesOnly(ap.Ecosystem) {

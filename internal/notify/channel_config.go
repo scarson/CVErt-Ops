@@ -22,14 +22,16 @@ const (
 	WebhookFormatJSON = "json"
 	// WebhookFormatSlack sends Slack Block Kit messages.
 	WebhookFormatSlack = "slack"
+	// WebhookFormatTeams sends Adaptive Cards to a Microsoft Teams workflow.
+	WebhookFormatTeams = "teams"
 )
 
 // ErrWebhookNoURL reports webhook settings with a missing or blank url.
 var ErrWebhookNoURL = errors.New("webhook config must include a non-empty url")
 
-// ErrWebhookFormat reports webhook settings whose format is neither
-// WebhookFormatJSON nor WebhookFormatSlack.
-var ErrWebhookFormat = errors.New("webhook format must be 'json' or 'slack'")
+// ErrWebhookFormat reports webhook settings whose format is none of
+// WebhookFormatJSON, WebhookFormatSlack and WebhookFormatTeams.
+var ErrWebhookFormat = errors.New("webhook format must be 'json', 'slack' or 'teams'")
 
 // HeaderError reports a custom header that delivery cannot send. Message is
 // fixed text and never contains the header's value.
@@ -43,8 +45,8 @@ func (e *HeaderError) Error() string {
 }
 
 // CheckWebhookSettings reports settings that delivery cannot send: a blank url
-// (ErrWebhookNoURL), a format other than json or slack (ErrWebhookFormat; an
-// empty format is allowed and read as json), or a custom header (*HeaderError)
+// (ErrWebhookNoURL), a format other than json, slack or teams (ErrWebhookFormat;
+// an empty format is allowed and read as json), or a custom header (*HeaderError)
 // whose name is not an RFC 9110 token, whose value holds a control character,
 // that sets a header Send computes itself, or whose name equals another's apart
 // from letter case. Headers are checked in name order, so the same config
@@ -54,7 +56,7 @@ func CheckWebhookSettings(s WebhookSettings) error {
 		return ErrWebhookNoURL
 	}
 	switch s.Format {
-	case "", WebhookFormatJSON, WebhookFormatSlack:
+	case "", WebhookFormatJSON, WebhookFormatSlack, WebhookFormatTeams:
 	default:
 		return ErrWebhookFormat
 	}
@@ -162,8 +164,8 @@ func CheckEmailRecipients(recipients []string) error {
 type WebhookSettings struct {
 	URL           string            `json:"url"`
 	CustomHeaders map[string]string `json:"custom_headers,omitzero"`
-	// Format is WebhookFormatJSON or WebhookFormatSlack. The API stores it on
-	// every webhook channel it creates or updates. A stored config without it
+	// Format is WebhookFormatJSON, WebhookFormatSlack or WebhookFormatTeams. The API
+	// stores it on every webhook channel it creates or updates. A stored config without it
 	// is delivered as WebhookFormatJSON.
 	Format string `json:"format,omitzero"`
 }

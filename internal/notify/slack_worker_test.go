@@ -34,19 +34,19 @@ const slackTestCVEs = 45
 // pacerStart is the time a test pacer clock starts at.
 var pacerStart = time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
 
-// slackReceiver stands in for a Slack incoming webhook. It records each request and
+// webhookReceiver stands in for a Slack or Teams webhook. It records each request and
 // answers with respond, given the request's number counted from 1; a nil respond, or
 // one that writes nothing, answers 200.
-type slackReceiver struct {
+type webhookReceiver struct {
 	*httptest.Server
 	mu      sync.Mutex
 	bodies  [][]byte
 	headers []http.Header
 }
 
-func newSlackReceiver(t *testing.T, respond func(n int, w http.ResponseWriter)) *slackReceiver {
+func newWebhookReceiver(t *testing.T, respond func(n int, w http.ResponseWriter)) *webhookReceiver {
 	t.Helper()
-	r := &slackReceiver{}
+	r := &webhookReceiver{}
 	r.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		body, err := io.ReadAll(req.Body)
 		if err != nil {
@@ -66,14 +66,14 @@ func newSlackReceiver(t *testing.T, respond func(n int, w http.ResponseWriter)) 
 }
 
 // received returns the request bodies received so far, in order.
-func (r *slackReceiver) received() [][]byte {
+func (r *webhookReceiver) received() [][]byte {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return slices.Clone(r.bodies)
 }
 
 // receivedHeaders returns the request headers received so far, in order.
-func (r *slackReceiver) receivedHeaders() []http.Header {
+func (r *webhookReceiver) receivedHeaders() []http.Header {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return slices.Clone(r.headers)
@@ -181,7 +181,8 @@ func queueSlackAlert(t *testing.T, s *testutil.TestDB, ctx context.Context, name
 }
 
 // newSlackTestWorker returns a worker that paces Slack messages one second apart on a
-// clock that moves only when a message waits for its slot, so no test waits.
+// clock that moves only when a message waits for its slot, so no test waits. Teams
+// messages are paced on a clock of their own.
 func newSlackTestWorker(s *testutil.TestDB, maxAttempts int) *notify.Worker {
 	w := newTestWorker(s, plainHTTPClient(), notify.WorkerConfig{
 		ClaimBatchSize:      10,
@@ -190,6 +191,7 @@ func newSlackTestWorker(s *testutil.TestDB, maxAttempts int) *notify.Worker {
 		MaxConcurrentPerOrg: 4,
 	})
 	notify.UseSlackPacer(w, time.Second, notify.NewSteppingClock(pacerStart, 0))
+	notify.UseTeamsPacer(w, notify.NewSteppingClock(pacerStart, 0))
 	return w
 }
 
@@ -215,8 +217,8 @@ func retryNow(t *testing.T, s *testutil.TestDB, ctx context.Context, w *notify.W
 	w.RunOnce(ctx)
 }
 
-// slackDeliveryState is the part of a delivery row the Slack tests check.
-type slackDeliveryState struct {
+// chunkedDeliveryState is the part of a delivery row the Slack and Teams tests check.
+type chunkedDeliveryState struct {
 	status          string
 	attemptCount    int
 	chunksSent      int
@@ -227,9 +229,9 @@ type slackDeliveryState struct {
 	backoffSeconds  float64 // send_after - updated_at: a retry's backoff
 }
 
-func readSlackDelivery(t *testing.T, s *testutil.TestDB, ctx context.Context, id uuid.UUID) slackDeliveryState {
+func readChunkedDelivery(t *testing.T, s *testutil.TestDB, ctx context.Context, id uuid.UUID) chunkedDeliveryState {
 	t.Helper()
-	var st slackDeliveryState
+	var st chunkedDeliveryState
 	if err := s.DB().QueryRowContext(ctx,
 		`SELECT status, attempt_count, chunks_sent, chunks_destination, last_error, last_error_for_org,
 		        last_attempted_at, EXTRACT(EPOCH FROM send_after - updated_at)::float8
@@ -259,14 +261,14 @@ func assertDeliveryFailedLogged(t *testing.T, logs *notify.LogCapture, id uuid.U
 
 // slackDestination is the chunks_destination recorded for a Slack delivery to url.
 func slackDestination(url string) string {
-	return notify.ChunkDestination(notify.WebhookConfig{URL: url, Format: notify.WebhookFormatSlack})
+	return notify.SlackChunkDestination(url)
 }
 
 func TestWorker_SlackSendsChunksInOrder(t *testing.T) {
 	t.Parallel()
 	s := testutil.NewTestDB(t)
 	ctx := context.Background()
-	recv := newSlackReceiver(t, nil)
+	recv := newWebhookReceiver(t, nil)
 	_, _, id := queueSlackAlert(t, s, ctx, "SlackOrder", recv.URL)
 
 	w := newSlackTestWorker(s, 3)
@@ -283,7 +285,7 @@ func TestWorker_SlackSendsChunksInOrder(t *testing.T) {
 			t.Errorf("message %d has no signature header", i+1)
 		}
 	}
-	st := readSlackDelivery(t, s, ctx, id)
+	st := readChunkedDelivery(t, s, ctx, id)
 	if st.status != "succeeded" || st.chunksSent != 3 {
 		t.Errorf("delivery status = %q, chunks_sent = %d, want succeeded with 3", st.status, st.chunksSent)
 	}
@@ -298,7 +300,7 @@ func TestWorker_SlackChunkFailureResumesAtFailedChunk(t *testing.T) {
 	t.Parallel()
 	s := testutil.NewTestDB(t)
 	ctx := context.Background()
-	recv := newSlackReceiver(t, failRequest(2, http.StatusInternalServerError))
+	recv := newWebhookReceiver(t, failRequest(2, http.StatusInternalServerError))
 	_, _, id := queueSlackAlert(t, s, ctx, "SlackResume", recv.URL)
 
 	w := newSlackTestWorker(s, 3)
@@ -306,7 +308,7 @@ func TestWorker_SlackChunkFailureResumesAtFailedChunk(t *testing.T) {
 	runClaimUntilAttempted(t, s, ctx, w)
 
 	assertChunks(t, recv.received(), 1, 2)
-	st := readSlackDelivery(t, s, ctx, id)
+	st := readChunkedDelivery(t, s, ctx, id)
 	if st.status != "pending" || st.attemptCount != 1 || st.chunksSent != 1 {
 		t.Errorf("after failed chunk: status = %q, attempt_count = %d, chunks_sent = %d, want pending, 1, 1",
 			st.status, st.attemptCount, st.chunksSent)
@@ -326,7 +328,7 @@ func TestWorker_SlackChunkFailureResumesAtFailedChunk(t *testing.T) {
 	if !bytes.Equal(bodies[1], bodies[2]) {
 		t.Errorf("retried message 2 differs from the first attempt's:\n%s\n%s", bodies[1], bodies[2])
 	}
-	st = readSlackDelivery(t, s, ctx, id)
+	st = readChunkedDelivery(t, s, ctx, id)
 	if st.status != "succeeded" || st.chunksSent != 3 {
 		t.Errorf("after retry: status = %q, chunks_sent = %d, want succeeded with 3", st.status, st.chunksSent)
 	}
@@ -338,14 +340,14 @@ func TestWorker_SlackDestinationChangedSendsAllChunks(t *testing.T) {
 	t.Parallel()
 	s := testutil.NewTestDB(t)
 	ctx := context.Background()
-	oldRecv := newSlackReceiver(t, failRequest(2, http.StatusInternalServerError))
-	newRecv := newSlackReceiver(t, nil)
+	oldRecv := newWebhookReceiver(t, failRequest(2, http.StatusInternalServerError))
+	newRecv := newWebhookReceiver(t, nil)
 	orgID, chanID, id := queueSlackAlert(t, s, ctx, "SlackMoved", oldRecv.URL)
 
 	w := newSlackTestWorker(s, 3)
 	logs := notify.CaptureLog(w)
 	runClaimUntilAttempted(t, s, ctx, w)
-	if st := readSlackDelivery(t, s, ctx, id); st.chunksSent != 1 {
+	if st := readChunkedDelivery(t, s, ctx, id); st.chunksSent != 1 {
 		t.Fatalf("chunks_sent after failed chunk = %d, want 1", st.chunksSent)
 	}
 	assertDeliveryFailedLogged(t, logs, id, "chunk 2 of 3: webhook POST: unexpected status 500")
@@ -362,7 +364,7 @@ func TestWorker_SlackDestinationChangedSendsAllChunks(t *testing.T) {
 		t.Errorf("requests to the old URL = %d, want 2 (first attempt only)", n)
 	}
 	assertChunks(t, newRecv.received(), 1, 2, 3)
-	st := readSlackDelivery(t, s, ctx, id)
+	st := readChunkedDelivery(t, s, ctx, id)
 	if st.status != "succeeded" || st.chunksSent != 3 || st.destination.String != slackDestination(newRecv.URL) {
 		t.Errorf("after retry: status = %q, chunks_sent = %d, chunks_destination = %q; want succeeded, 3, %q",
 			st.status, st.chunksSent, st.destination.String, slackDestination(newRecv.URL))
@@ -375,14 +377,14 @@ func TestWorker_SlackReplaySendsAllChunks(t *testing.T) {
 	t.Parallel()
 	s := testutil.NewTestDB(t)
 	ctx := context.Background()
-	recv := newSlackReceiver(t, failRequest(2, http.StatusInternalServerError))
+	recv := newWebhookReceiver(t, failRequest(2, http.StatusInternalServerError))
 	orgID, _, id := queueSlackAlert(t, s, ctx, "SlackReplay", recv.URL)
 
 	// One attempt allowed, so the failed chunk fails the delivery for good.
 	w := newSlackTestWorker(s, 1)
 	logs := notify.CaptureLog(w)
 	runClaimUntilAttempted(t, s, ctx, w)
-	if st := readSlackDelivery(t, s, ctx, id); st.status != "failed" || st.chunksSent != 1 {
+	if st := readChunkedDelivery(t, s, ctx, id); st.status != "failed" || st.chunksSent != 1 {
 		t.Fatalf("after failed chunk: status = %q, chunks_sent = %d, want failed with 1", st.status, st.chunksSent)
 	}
 	assertDeliveryFailedLogged(t, logs, id, "chunk 2 of 3: webhook POST: unexpected status 500")
@@ -393,7 +395,7 @@ func TestWorker_SlackReplaySendsAllChunks(t *testing.T) {
 	retryNow(t, s, ctx, w, id)
 
 	assertChunks(t, recv.received(), 1, 2, 1, 2, 3)
-	if st := readSlackDelivery(t, s, ctx, id); st.status != "succeeded" || st.chunksSent != 3 {
+	if st := readChunkedDelivery(t, s, ctx, id); st.status != "succeeded" || st.chunksSent != 3 {
 		t.Errorf("after replay: status = %q, chunks_sent = %d, want succeeded with 3", st.status, st.chunksSent)
 	}
 }
@@ -411,7 +413,7 @@ func TestWorker_SlackStaleClaimStopsWithoutResult(t *testing.T) {
 	reclaimed := make(chan struct{})
 	var reclaimedOnce sync.Once
 	releaseFirst := func() { reclaimedOnce.Do(func() { close(reclaimed) }) }
-	recv := newSlackReceiver(t, func(n int, _ http.ResponseWriter) {
+	recv := newWebhookReceiver(t, func(n int, _ http.ResponseWriter) {
 		if n == 1 {
 			firstInFlight <- struct{}{}
 			<-reclaimed
@@ -441,7 +443,7 @@ func TestWorker_SlackStaleClaimStopsWithoutResult(t *testing.T) {
 	if n := len(recv.received()); n != 1 {
 		t.Errorf("requests = %d, want 1 (sending stops when the claim is lost)", n)
 	}
-	st := readSlackDelivery(t, s, ctx, id)
+	st := readChunkedDelivery(t, s, ctx, id)
 	if st.status != "processing" || st.attemptCount != 0 || st.chunksSent != 0 || st.lastError.Valid {
 		t.Errorf("delivery = status %q, attempt_count %d, chunks_sent %d, last_error %v; want processing, 0, 0, NULL",
 			st.status, st.attemptCount, st.chunksSent, st.lastError)
@@ -460,7 +462,7 @@ func TestWorker_SlackClaimLostAfterSlotGrantSendsNothing(t *testing.T) {
 	t.Parallel()
 	s := testutil.NewTestDB(t)
 	ctx := context.Background()
-	recv := newSlackReceiver(t, nil)
+	recv := newWebhookReceiver(t, nil)
 	_, _, id := queueSlackAlert(t, s, ctx, "SlackClaimLostAfterGrant", recv.URL)
 	makeDue(t, s, ctx, id)
 
@@ -490,7 +492,7 @@ func TestWorker_SlackClaimLostAfterSlotGrantSendsNothing(t *testing.T) {
 	assertChunks(t, recv.received(), 1)
 	assertLogged(t, logs, slog.LevelWarn, "delivery no longer processing under this claim; result not recorded",
 		"id="+id.String(), `result="sending stopped"`)
-	st := readSlackDelivery(t, s, ctx, id)
+	st := readChunkedDelivery(t, s, ctx, id)
 	if st.status != "processing" || st.attemptCount != 0 || st.chunksSent != 1 || st.lastError.Valid {
 		t.Errorf("delivery = status %q, attempt_count %d, chunks_sent %d, last_error %v; want processing, 0, 1, NULL",
 			st.status, st.attemptCount, st.chunksSent, st.lastError)
@@ -509,7 +511,7 @@ func TestWorker_SlackClaimLostAfterRenewalSendsNothing(t *testing.T) {
 	t.Parallel()
 	s := testutil.NewTestDB(t)
 	ctx := context.Background()
-	recv := newSlackReceiver(t, nil)
+	recv := newWebhookReceiver(t, nil)
 	_, _, id := queueSlackAlert(t, s, ctx, "SlackClaimLostAfterRenewal", recv.URL)
 	makeDue(t, s, ctx, id)
 
@@ -546,7 +548,7 @@ func TestWorker_SlackClaimLostAfterRenewalSendsNothing(t *testing.T) {
 	assertDeliveryFailedLogged(t, logs, id, "chunk 2 of 3: request not sent: context deadline exceeded")
 	assertLogged(t, logs, slog.LevelWarn, "delivery no longer processing under this claim; result not recorded",
 		"id="+id.String(), "result=retry")
-	st := readSlackDelivery(t, s, ctx, id)
+	st := readChunkedDelivery(t, s, ctx, id)
 	if st.status != "processing" || st.attemptCount != 0 || st.chunksSent != 1 || st.lastError.Valid {
 		t.Errorf("delivery = status %q, attempt_count %d, chunks_sent %d, last_error %v; want processing, 0, 1, NULL",
 			st.status, st.attemptCount, st.chunksSent, st.lastError)
@@ -563,7 +565,7 @@ func TestWorker_SlackClaimRenewalFailureRetriesUnsentChunk(t *testing.T) {
 	t.Parallel()
 	s := testutil.NewTestDB(t)
 	ctx := context.Background()
-	recv := newSlackReceiver(t, nil)
+	recv := newWebhookReceiver(t, nil)
 	_, _, id := queueSlackAlert(t, s, ctx, "SlackRenewalFailure", recv.URL)
 
 	w := newSlackTestWorker(s, 3)
@@ -572,7 +574,7 @@ func TestWorker_SlackClaimRenewalFailureRetriesUnsentChunk(t *testing.T) {
 	runClaimUntilAttempted(t, s, ctx, w)
 
 	assertChunks(t, recv.received(), 1)
-	st := readSlackDelivery(t, s, ctx, id)
+	st := readChunkedDelivery(t, s, ctx, id)
 	if st.status != "pending" || st.attemptCount != 1 || st.chunksSent != 1 {
 		t.Errorf("after failed renewal: status = %q, attempt_count = %d, chunks_sent = %d, want pending, 1, 1",
 			st.status, st.attemptCount, st.chunksSent)
@@ -589,7 +591,7 @@ func TestWorker_SlackClaimRenewalFailureRetriesUnsentChunk(t *testing.T) {
 	retryNow(t, s, ctx, w, id)
 
 	assertChunks(t, recv.received(), 1, 2, 3)
-	if st := readSlackDelivery(t, s, ctx, id); st.status != "succeeded" || st.chunksSent != 3 {
+	if st := readChunkedDelivery(t, s, ctx, id); st.status != "succeeded" || st.chunksSent != 3 {
 		t.Errorf("after retry: status = %q, chunks_sent = %d, want succeeded with 3", st.status, st.chunksSent)
 	}
 }
@@ -619,7 +621,7 @@ func TestWorker_SlackChunkRequestHasDeadline(t *testing.T) {
 	t.Parallel()
 	s := testutil.NewTestDB(t)
 	ctx := context.Background()
-	recv := newSlackReceiver(t, nil)
+	recv := newWebhookReceiver(t, nil)
 	_, _, id := queueSlackAlert(t, s, ctx, "SlackChunkDeadline", recv.URL)
 
 	recorder := &deadlineRecorder{}
@@ -643,7 +645,7 @@ func TestWorker_SlackChunkRequestHasDeadline(t *testing.T) {
 			t.Errorf("chunk %d sent %v before its deadline (-1: none), want a deadline within %v", i+1, remaining, notify.OutboundClientTimeout)
 		}
 	}
-	if st := readSlackDelivery(t, s, ctx, id); st.status != "succeeded" {
+	if st := readChunkedDelivery(t, s, ctx, id); st.status != "succeeded" {
 		t.Errorf("status = %q, want succeeded", st.status)
 	}
 }
@@ -654,7 +656,7 @@ func TestWorker_SlackProgressWriteFailureResendsChunk(t *testing.T) {
 	t.Parallel()
 	s := testutil.NewTestDB(t)
 	ctx := context.Background()
-	recv := newSlackReceiver(t, nil)
+	recv := newWebhookReceiver(t, nil)
 	_, _, id := queueSlackAlert(t, s, ctx, "SlackProgressWrite", recv.URL)
 
 	w := newSlackTestWorker(s, 3)
@@ -663,7 +665,7 @@ func TestWorker_SlackProgressWriteFailureResendsChunk(t *testing.T) {
 	runClaimUntilAttempted(t, s, ctx, w)
 
 	assertChunks(t, recv.received(), 1, 2)
-	st := readSlackDelivery(t, s, ctx, id)
+	st := readChunkedDelivery(t, s, ctx, id)
 	if st.status != "pending" || st.chunksSent != 1 {
 		t.Errorf("after failed progress write: status = %q, chunks_sent = %d, want pending with 1", st.status, st.chunksSent)
 	}
@@ -680,7 +682,7 @@ func TestWorker_SlackProgressWriteFailureResendsChunk(t *testing.T) {
 	retryNow(t, s, ctx, w, id)
 
 	assertChunks(t, recv.received(), 1, 2, 2, 3)
-	if st := readSlackDelivery(t, s, ctx, id); st.status != "succeeded" || st.chunksSent != 3 {
+	if st := readChunkedDelivery(t, s, ctx, id); st.status != "succeeded" || st.chunksSent != 3 {
 		t.Errorf("after retry: status = %q, chunks_sent = %d, want succeeded with 3", st.status, st.chunksSent)
 	}
 }
@@ -691,7 +693,7 @@ func TestWorker_SlackRateLimitedChunkRetriesAfter(t *testing.T) {
 	t.Parallel()
 	s := testutil.NewTestDB(t)
 	ctx := context.Background()
-	recv := newSlackReceiver(t, func(n int, w http.ResponseWriter) {
+	recv := newWebhookReceiver(t, func(n int, w http.ResponseWriter) {
 		if n == 2 {
 			w.Header().Set("Retry-After", "300")
 			w.WriteHeader(http.StatusTooManyRequests)
@@ -704,7 +706,7 @@ func TestWorker_SlackRateLimitedChunkRetriesAfter(t *testing.T) {
 	runClaimUntilAttempted(t, s, ctx, w)
 
 	assertChunks(t, recv.received(), 1, 2)
-	st := readSlackDelivery(t, s, ctx, id)
+	st := readChunkedDelivery(t, s, ctx, id)
 	if st.status != "pending" || st.chunksSent != 1 {
 		t.Errorf("status = %q, chunks_sent = %d, want pending with 1", st.status, st.chunksSent)
 	}
@@ -725,7 +727,7 @@ func TestWorker_SlackRetryAfterBeyondLimitFailsDelivery(t *testing.T) {
 	t.Parallel()
 	s := testutil.NewTestDB(t)
 	ctx := context.Background()
-	recv := newSlackReceiver(t, func(n int, w http.ResponseWriter) {
+	recv := newWebhookReceiver(t, func(n int, w http.ResponseWriter) {
 		if n == 2 {
 			w.Header().Set("Retry-After", "7200")
 			w.WriteHeader(http.StatusTooManyRequests)
@@ -738,7 +740,7 @@ func TestWorker_SlackRetryAfterBeyondLimitFailsDelivery(t *testing.T) {
 	runClaimUntilAttempted(t, s, ctx, w)
 
 	assertChunks(t, recv.received(), 1, 2)
-	st := readSlackDelivery(t, s, ctx, id)
+	st := readChunkedDelivery(t, s, ctx, id)
 	if st.status != "failed" || st.attemptCount != 1 || st.chunksSent != 1 {
 		t.Errorf("status = %q, attempt_count = %d, chunks_sent = %d, want failed, 1, 1", st.status, st.attemptCount, st.chunksSent)
 	}
@@ -758,7 +760,7 @@ func TestWorker_SlackAttemptBudgetReleasesDelivery(t *testing.T) {
 	t.Parallel()
 	s := testutil.NewTestDB(t)
 	ctx := context.Background()
-	recv := newSlackReceiver(t, nil)
+	recv := newWebhookReceiver(t, nil)
 	_, _, id := queueSlackAlert(t, s, ctx, "SlackBudget", recv.URL)
 
 	w := newSlackTestWorker(s, 3)
@@ -767,7 +769,7 @@ func TestWorker_SlackAttemptBudgetReleasesDelivery(t *testing.T) {
 	runClaimUntilAttempted(t, s, ctx, w)
 
 	assertChunks(t, recv.received(), 1, 2)
-	st := readSlackDelivery(t, s, ctx, id)
+	st := readChunkedDelivery(t, s, ctx, id)
 	if st.status != "pending" || st.attemptCount != 0 || st.chunksSent != 2 || st.lastError.Valid || st.lastErrorForOrg.Valid {
 		t.Errorf("after the budget: status %q, attempt_count %d, chunks_sent %d, last_error %v, last_error_for_org %v; want pending, 0, 2, NULL, NULL",
 			st.status, st.attemptCount, st.chunksSent, st.lastError, st.lastErrorForOrg)
@@ -782,7 +784,7 @@ func TestWorker_SlackAttemptBudgetReleasesDelivery(t *testing.T) {
 	retryNow(t, s, ctx, w, id)
 
 	assertChunks(t, recv.received(), 1, 2, 3)
-	if st := readSlackDelivery(t, s, ctx, id); st.status != "succeeded" || st.attemptCount != 0 || st.chunksSent != 3 {
+	if st := readChunkedDelivery(t, s, ctx, id); st.status != "succeeded" || st.attemptCount != 0 || st.chunksSent != 3 {
 		t.Errorf("after the next claim: status %q, attempt_count %d, chunks_sent %d; want succeeded, 0, 3",
 			st.status, st.attemptCount, st.chunksSent)
 	}
@@ -797,7 +799,7 @@ func TestWorker_SlackSlotAfterBudgetSendsNothing(t *testing.T) {
 	t.Parallel()
 	s := testutil.NewTestDB(t)
 	ctx := context.Background()
-	recv := newSlackReceiver(t, nil)
+	recv := newWebhookReceiver(t, nil)
 	_, _, id := queueSlackAlert(t, s, ctx, "SlackSlotAfterBudget", recv.URL)
 
 	w := newSlackTestWorker(s, 3)
@@ -815,7 +817,7 @@ func TestWorker_SlackSlotAfterBudgetSendsNothing(t *testing.T) {
 	if wakes := clock.Wakes(); len(wakes) != 0 {
 		t.Errorf("the attempt waited for slots %v, want no wait", wakes)
 	}
-	st := readSlackDelivery(t, s, ctx, id)
+	st := readChunkedDelivery(t, s, ctx, id)
 	if st.status != "pending" || st.attemptCount != 0 || st.chunksSent != 0 || st.lastError.Valid || st.lastErrorForOrg.Valid {
 		t.Errorf("after the attempt: status %q, attempt_count %d, chunks_sent %d, last_error %v, last_error_for_org %v; want pending, 0, 0, NULL, NULL",
 			st.status, st.attemptCount, st.chunksSent, st.lastError, st.lastErrorForOrg)
@@ -832,7 +834,7 @@ func TestWorker_SlackSlotAfterBudgetSendsNothing(t *testing.T) {
 	retryNow(t, s, ctx, w, id)
 
 	assertChunks(t, recv.received(), 1)
-	if st := readSlackDelivery(t, s, ctx, id); st.status != "pending" || st.attemptCount != 0 || st.chunksSent != 1 {
+	if st := readChunkedDelivery(t, s, ctx, id); st.status != "pending" || st.attemptCount != 0 || st.chunksSent != 1 {
 		t.Errorf("after the next claim: status %q, attempt_count %d, chunks_sent %d; want pending, 0, 1",
 			st.status, st.attemptCount, st.chunksSent)
 	}
@@ -847,7 +849,7 @@ func TestWorker_SlackClaimLostWhileWaitingForSlotSendsNothing(t *testing.T) {
 	t.Parallel()
 	s := testutil.NewTestDB(t)
 	ctx := context.Background()
-	recv := newSlackReceiver(t, nil)
+	recv := newWebhookReceiver(t, nil)
 	_, _, id := queueSlackAlert(t, s, ctx, "SlackClaimLostWaiting", recv.URL)
 	makeDue(t, s, ctx, id)
 
@@ -876,7 +878,7 @@ func TestWorker_SlackClaimLostWhileWaitingForSlotSendsNothing(t *testing.T) {
 	}
 	assertLogged(t, logs, slog.LevelWarn, "delivery no longer processing under this claim; result not recorded",
 		"id="+id.String(), "result=released")
-	st := readSlackDelivery(t, s, ctx, id)
+	st := readChunkedDelivery(t, s, ctx, id)
 	if st.status != "processing" || st.attemptCount != 0 || st.chunksSent != 0 || st.lastError.Valid {
 		t.Errorf("delivery = status %q, attempt_count %d, chunks_sent %d, last_error %v; want processing, 0, 0, NULL",
 			st.status, st.attemptCount, st.chunksSent, st.lastError)
@@ -893,9 +895,9 @@ func TestWorker_SlackPacesMessagesPerDestination(t *testing.T) {
 	t.Parallel()
 	s := testutil.NewTestDB(t)
 	ctx := context.Background()
-	shared := newSlackReceiver(t, nil)
+	shared := newWebhookReceiver(t, nil)
 	otherSent := make(chan struct{}, 1)
-	other := newSlackReceiver(t, func(int, http.ResponseWriter) { otherSent <- struct{}{} })
+	other := newWebhookReceiver(t, func(int, http.ResponseWriter) { otherSent <- struct{}{} })
 
 	org := s.MustCreateOrg(t, ctx, "SlackPacingOrg")
 	sharedChan := createSlackChannel(t, s, ctx, org.ID, "SlackPacingShared", shared.URL)
@@ -938,7 +940,7 @@ func TestWorker_SlackPacesMessagesPerDestination(t *testing.T) {
 	}
 
 	for _, id := range []uuid.UUID{first, second, third} {
-		if st := readSlackDelivery(t, s, ctx, id); st.status != "succeeded" {
+		if st := readChunkedDelivery(t, s, ctx, id); st.status != "succeeded" {
 			t.Errorf("delivery %v status = %q, want succeeded", id, st.status)
 		}
 	}
@@ -982,7 +984,7 @@ func TestWorker_SlackAllChunksAlreadySentCompletes(t *testing.T) {
 	t.Parallel()
 	s := testutil.NewTestDB(t)
 	ctx := context.Background()
-	recv := newSlackReceiver(t, nil)
+	recv := newWebhookReceiver(t, nil)
 	_, _, id := queueSlackAlert(t, s, ctx, "SlackAllSent", recv.URL)
 
 	// An earlier claim recorded every chunk as sent and was released before it
@@ -1007,7 +1009,7 @@ func TestWorker_SlackAllChunksAlreadySentCompletes(t *testing.T) {
 	if n := len(recv.received()); n != 0 {
 		t.Errorf("requests = %d, want 0", n)
 	}
-	if st := readSlackDelivery(t, s, ctx, id); st.status != "succeeded" {
+	if st := readChunkedDelivery(t, s, ctx, id); st.status != "succeeded" {
 		t.Errorf("delivery status = %q, want succeeded", st.status)
 	}
 }
@@ -1019,13 +1021,13 @@ func TestWorker_SlackFormatChangedToJSONSendsOneRequest(t *testing.T) {
 	t.Parallel()
 	s := testutil.NewTestDB(t)
 	ctx := context.Background()
-	recv := newSlackReceiver(t, failRequest(2, http.StatusInternalServerError))
+	recv := newWebhookReceiver(t, failRequest(2, http.StatusInternalServerError))
 	orgID, chanID, id := queueSlackAlert(t, s, ctx, "SlackToJSON", recv.URL)
 
 	w := newSlackTestWorker(s, 3)
 	logs := notify.CaptureLog(w)
 	runClaimUntilAttempted(t, s, ctx, w)
-	if st := readSlackDelivery(t, s, ctx, id); st.chunksSent != 1 {
+	if st := readChunkedDelivery(t, s, ctx, id); st.chunksSent != 1 {
 		t.Fatalf("chunks_sent after failed chunk = %d, want 1", st.chunksSent)
 	}
 	assertDeliveryFailedLogged(t, logs, id, "chunk 2 of 3: webhook POST: unexpected status 500")
@@ -1049,7 +1051,7 @@ func TestWorker_SlackFormatChangedToJSONSendsOneRequest(t *testing.T) {
 	if len(cves) != slackTestCVEs {
 		t.Errorf("json request lists %d CVEs, want %d", len(cves), slackTestCVEs)
 	}
-	if st := readSlackDelivery(t, s, ctx, id); st.status != "succeeded" {
+	if st := readChunkedDelivery(t, s, ctx, id); st.status != "succeeded" {
 		t.Errorf("delivery status = %q, want succeeded", st.status)
 	}
 }
@@ -1060,7 +1062,7 @@ func TestWorker_SlackRenderErrorFailsPermanently(t *testing.T) {
 	t.Parallel()
 	s := testutil.NewTestDB(t)
 	ctx := context.Background()
-	recv := newSlackReceiver(t, nil)
+	recv := newWebhookReceiver(t, nil)
 
 	org := s.MustCreateOrg(t, ctx, "SlackRenderErrorOrg")
 	chanID := createSlackChannel(t, s, ctx, org.ID, "SlackRenderErrorChan", recv.URL)
@@ -1091,7 +1093,7 @@ func TestWorker_SlackRenderErrorFailsPermanently(t *testing.T) {
 	if n := len(recv.received()); n != 0 {
 		t.Errorf("requests = %d, want 0", n)
 	}
-	st := readSlackDelivery(t, s, ctx, id)
+	st := readChunkedDelivery(t, s, ctx, id)
 	if st.status != "failed" || st.attemptCount != 1 || st.destination.Valid {
 		t.Errorf("delivery = status %q, attempt_count %d, chunks_destination %v; want failed, 1, NULL",
 			st.status, st.attemptCount, st.destination)
@@ -1109,7 +1111,7 @@ func TestWorker_SlackTitles(t *testing.T) {
 	t.Parallel()
 	s := testutil.NewTestDB(t)
 	ctx := context.Background()
-	recv := newSlackReceiver(t, nil)
+	recv := newWebhookReceiver(t, nil)
 
 	org := s.MustCreateOrg(t, ctx, "SlackTitlesOrg")
 	chanID := createSlackChannel(t, s, ctx, org.ID, "SlackTitlesChan", recv.URL)

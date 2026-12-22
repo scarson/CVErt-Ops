@@ -198,7 +198,7 @@ Filters:
 - `cvss_min` and `cvss_max` (0 to 10) compare the CVE's CVSS v4 score where it has one, and its CVSS v3 score otherwise. A CVE with neither score does not match.
 - The stored severity can come from the CVSS v3 rating even when the CVE has a v4 score: the NVD and MITRE adapters take the v3 rating first. So a severity filter and a score filter can disagree for one CVE.
 - `epss_min` and `epss_max` take a probability from 0 to 1 (0.05 means 5 percent). A CVE with no EPSS score does not match.
-- `date_from` and `date_to` filter on `date_modified`. Each accepts two forms: a date (`2026-12-01`), or an RFC 3339 timestamp with a UTC offset (`2026-12-01T12:00:00Z`). A `date_to` date covers that whole UTC day. An empty value (`date_from=`) means no filter. Any other form is refused with 422 at `query.date_from` or `query.date_to`.
+- `date_from` and `date_to` filter on `date_modified`, which moves on a material change: severity, scores, CWEs, KEV or exploit state, affected products, or a rejection or its reversal. A change to only the description, the source's status wording, the references or the EPSS score does not move it. Each accepts two forms: a date (`2026-12-01`), or an RFC 3339 timestamp with a UTC offset (`2026-12-01T12:00:00Z`). A `date_to` date covers that whole UTC day. An empty value (`date_from=`) means no filter. Any other form is refused with 422 at `query.date_from` or `query.date_to`.
 - `package_name` needs `ecosystem`. `package_name` without `ecosystem` is refused with 422.
 
 A filter value that does not parse is refused with 422 at its location.

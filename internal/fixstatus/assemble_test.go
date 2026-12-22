@@ -207,6 +207,24 @@ func TestAssemble(t *testing.T) {
 				osvUnfixed("openssl", StatusAffectedNoFix, "UBUNTU-CVE-2026-1234"))},
 		},
 		{
+			// The OSV adapter stores a range it could not read as a row with no bounds.
+			name: "range with no bounds gives fixed_version_unknown, in a fixes-only distribution too",
+			input: func(t *testing.T) Input {
+				in := baseInput()
+				unread := func(eco string) feed.AffectedPackage {
+					return feed.AffectedPackage{Ecosystem: eco, PackageName: "openssl", RangeType: "VERSIONS"}
+				}
+				in.OSVSources = []SourceRow{osvRow(t, "UBUNTU-CVE-2026-1234", "2026-10-01T00:00:00Z",
+					unread("Alpine:v3.20"), unread("Debian:12"), unread("Ubuntu:24.04:LTS"))}
+				return in
+			},
+			releases: []Release{
+				release("Alpine:v3.20", StatusFixedVersionUnknown, true, nil, osvUnfixed("openssl", StatusFixedVersionUnknown, "UBUNTU-CVE-2026-1234")),
+				release("Debian:12", StatusFixedVersionUnknown, false, nil, osvUnfixed("openssl", StatusFixedVersionUnknown, "UBUNTU-CVE-2026-1234")),
+				release("Ubuntu:24.04:LTS", StatusFixedVersionUnknown, false, nil, osvUnfixed("openssl", StatusFixedVersionUnknown, "UBUNTU-CVE-2026-1234")),
+			},
+		},
+		{
 			name: "release status is the worst of its packages",
 			input: func(t *testing.T) Input {
 				in := baseInput()

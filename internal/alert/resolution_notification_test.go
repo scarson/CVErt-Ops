@@ -716,5 +716,5 @@ func TestResolutionNotification_FanoutErrorLeavesEventResolved(t *testing.T) {
 	if getMatchState(t, f.tdb.DB(), rule.ID, cveID) {
 		t.Error("last_match_state after a failed fan-out = true, want false")
 	}
-	assertOneErrorLine(t, logBuf, "fanout resolution notification", rule.ID, cveID, "simulated resolution fan-out failure")
+	assertOneErrorLine(t, logBuf, "fanout resolution notification", rule.ID, "cve_id="+cveID, "simulated resolution fan-out failure")
 }

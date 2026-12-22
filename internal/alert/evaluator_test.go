@@ -1720,7 +1720,7 @@ func TestEvaluateRealtime_FanoutErrorContinuesProcessing(t *testing.T) {
 	if disp.calls != 1 {
 		t.Errorf("Fanout should have been called once, got %d", disp.calls)
 	}
-	assertOneErrorLine(t, logBuf, "fanout notification", rule.ID, cveID, "simulated fanout failure")
+	assertOneErrorLine(t, logBuf, "fanout notification", rule.ID, "cve_id="+cveID, "simulated fanout failure")
 }
 
 // ──────────────────────────────────────────────────────────────────────────────
@@ -2023,7 +2023,7 @@ func TestApplyPostFilters_UsesORLogicForORRules(t *testing.T) {
 func TestEvaluator_StoredOrRuleMixingRegexFailsClosed(t *testing.T) {
 	t.Parallel()
 	tdb := testutil.NewTestDB(t)
-	ev := newTestEvaluator(t, tdb)
+	ev, logBuf := newLoggedEvaluator(tdb, tdb.Store)
 	ctx := context.Background()
 	orgID := tdb.MustCreateOrg(t, ctx, "alert evaluator").ID
 
@@ -2044,6 +2044,8 @@ func TestEvaluator_StoredOrRuleMixingRegexFailsClosed(t *testing.T) {
 	if err := ev.EvaluateRealtime(ctx, "CVE-2026-50057"); err != nil {
 		t.Fatalf("EvaluateRealtime: %v", err)
 	}
+	assertOneErrorLine(t, logBuf, "compile rule for realtime", rule.ID,
+		"cannot combine regex conditions with other conditions")
 	for _, id := range []string{"CVE-2026-50056", "CVE-2026-50057"} {
 		if n := countAlertEvents(t, tdb.DB(), rule.ID, id); n != 0 {
 			t.Errorf("%s: want 0 alert_events from a rule that fails to compile, got %d", id, n)
@@ -2329,19 +2331,14 @@ func newLoggedEvaluator(tdb *testutil.TestDB, st store.AlertRuleStore) (*alert.E
 }
 
 // assertOneErrorLine checks that the evaluator's error log holds exactly one line, and that
-// it has message msg, the rule and CVE IDs, and errText.
-func assertOneErrorLine(t *testing.T, logBuf *bytes.Buffer, msg string, ruleID uuid.UUID, cveID, errText string) {
+// it has message msg, the rule ID and each of wants.
+func assertOneErrorLine(t *testing.T, logBuf *bytes.Buffer, msg string, ruleID uuid.UUID, wants ...string) {
 	t.Helper()
 	lines := strings.Split(strings.TrimSpace(logBuf.String()), "\n")
 	if len(lines) != 1 || lines[0] == "" {
 		t.Fatalf("error log has %d lines, want exactly 1: %q", len(lines), logBuf.String())
 	}
-	for _, want := range []string{
-		fmt.Sprintf("msg=%q", msg),
-		"rule_id=" + ruleID.String(),
-		"cve_id=" + cveID,
-		errText,
-	} {
+	for _, want := range append([]string{fmt.Sprintf("msg=%q", msg), "rule_id=" + ruleID.String()}, wants...) {
 		if !strings.Contains(lines[0], want) {
 			t.Errorf("error log line %q does not contain %q", lines[0], want)
 		}

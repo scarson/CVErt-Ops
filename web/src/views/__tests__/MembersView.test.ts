@@ -871,6 +871,30 @@ describe('MembersView', () => {
       expect(wrapper.text()).not.toContain('Failed to')
     })
 
+    it("can remove in the current org while the previous org's request is open", async () => {
+      setupAuthStore('admin')
+      holdOrgRequests(mockDELETE)
+      mockMembersSuccess([makeMember({ user_id: 'user-a' })])
+      mockInvitationsSuccess([])
+      await mountView()
+      await flushPromises()
+      await clickTestId('remove-member-btn')
+      await flushPromises()
+      await clickTestId('confirm-remove-btn')
+
+      mockMembersSuccess([makeMember({ user_id: 'user-b' })])
+      mockInvitationsSuccess([])
+      await switchToOrgB()
+      await clickTestId('remove-member-btn')
+      await flushPromises()
+      await clickTestId('confirm-remove-btn')
+
+      expect(mockDELETE).toHaveBeenLastCalledWith(
+        '/orgs/{org_id}/members/{user_id}',
+        expect.objectContaining({ params: { path: { org_id: ORG_B_ID, user_id: 'user-b' } } }),
+      )
+    })
+
     it('does not list an invitation whose send finished in the previous org', async () => {
       const posts = holdOrgRequests(mockPOST)
       await mountOrgA()

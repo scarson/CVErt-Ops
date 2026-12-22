@@ -682,6 +682,28 @@ describe('GroupsView', () => {
       )
     })
 
+    it("can delete in the current org while the previous org's request is open", async () => {
+      setupAuthStore('admin')
+      holdOrgRequests(mockDELETE)
+      mockGroupsSuccess([makeGroup({ id: 'g-a' })])
+      await mountView()
+      await flushPromises()
+      await clickTestId('delete-group-btn')
+      await flushPromises()
+      await clickTestId('confirm-delete-group-btn')
+
+      mockGroupsSuccess([makeGroup({ id: 'g-b' })])
+      await switchToOrgB()
+      await clickTestId('delete-group-btn')
+      await flushPromises()
+      await clickTestId('confirm-delete-group-btn')
+
+      expect(mockDELETE).toHaveBeenLastCalledWith(
+        '/orgs/{org_id}/groups/{group_id}',
+        expect.objectContaining({ params: { path: { org_id: ORG_B_ID, group_id: 'g-b' } } }),
+      )
+    })
+
     it('does not list a group whose create finished in the previous org', async () => {
       setupAuthStore('admin')
       const posts = holdOrgRequests(mockPOST)

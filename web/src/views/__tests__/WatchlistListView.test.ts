@@ -693,6 +693,10 @@ describe('WatchlistListView', () => {
 
       expect(bodyText()).not.toContain('Failed to delete watchlist')
       expect(findTestId('confirm-delete-btn')!.textContent).toContain('Deleting')
+      expect(mockDELETE).toHaveBeenLastCalledWith(
+        '/orgs/{org_id}/watchlists/{id}',
+        expect.objectContaining({ params: { path: { org_id: ORG_B_ID, id: 'wl-b' } } }),
+      )
     })
 
     it('does not list a watchlist whose create finished in the previous org', async () => {

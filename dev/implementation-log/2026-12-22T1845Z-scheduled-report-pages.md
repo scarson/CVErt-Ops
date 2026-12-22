@@ -35,7 +35,7 @@
 
 ## Quality checks
 
-- **Web:** `npm run lint`, `npm run type-check` and `npm run build` clean; `npx vitest run` after the merge of `dev` at `8aea55e9`: 94 files, 1913 tests passed.
+- **Web:** `npm run lint`, `npm run type-check` and `npm run build` clean; `npx vitest run` after the merge of `dev` at `5f378b83`: 101 files, 2098 tests passed.
 - **Mutations:** 34 deliberate breakages of the pages, form and labels. All but two fail a test; those two change nothing a user can see, because the dialogs leave the page with the report.
 - **Screenshots:** taken at 1280 and 375 px with invented API answers, in the dark theme and with the light colours. Every text measured has a contrast of at least 4.5 : 1.
 - **Against a local server and Postgres:** created a weekly report, added a channel, changed each kind of field, paused, resumed, let one run happen, deleted it. In the review also: answers lost after the server had saved, an expired session, a viewer, a deletion elsewhere, the request limit, and a channel opened on its own page.

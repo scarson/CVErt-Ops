@@ -2,9 +2,11 @@
 <!-- ABOUTME: Admin+ can change roles, invite members, and remove members; RBAC-gated UI elements. -->
 
 <script setup lang="ts">
-import { ref, computed, onMounted, watch } from 'vue'
+import { ref, computed } from 'vue'
 import { useAuthStore } from '@/stores/auth'
 import client from '@/lib/api/client'
+import { useOrgRequests, type OrgRequest } from '@/composables/useOrgRequests'
+import { hasRole, rolesAssignableBy } from '@/lib/roles'
 import InviteMemberDialog from '@/components/settings/InviteMemberDialog.vue'
 import type { InvitationEntry } from '@/components/settings/InviteMemberDialog.vue'
 import { Button } from '@/components/ui/button'
@@ -43,15 +45,6 @@ interface MemberEntry {
   joined_at: string
 }
 
-const ROLE_HIERARCHY: Record<string, number> = {
-  owner: 4,
-  admin: 3,
-  member: 2,
-  viewer: 1,
-}
-
-const ASSIGNABLE_ROLES = ['admin', 'member', 'viewer'] as const
-
 const auth = useAuthStore()
 
 const members = ref<MemberEntry[]>([])
@@ -65,14 +58,10 @@ const removing = ref(false)
 const removeError = ref('')
 const roleChangeError = ref('')
 const cancelError = ref('')
+const cancellingIds = ref<string[]>([])
 
 const userRole = computed(() => auth.activeOrg?.role ?? 'viewer')
-const isAdmin = computed(() => ROLE_HIERARCHY[userRole.value]! >= ROLE_HIERARCHY['admin']!)
-
-function rolesAssignableBy(callerRole: string): string[] {
-  const callerLevel = ROLE_HIERARCHY[callerRole] ?? 0
-  return ASSIGNABLE_ROLES.filter((r) => ROLE_HIERARCHY[r]! <= callerLevel)
-}
+const isAdmin = computed(() => hasRole(userRole.value, 'admin'))
 
 function canChangeRole(member: MemberEntry): boolean {
   return isAdmin.value && member.role !== 'owner'
@@ -89,19 +78,36 @@ const roleBadgeVariant: Record<string, 'default' | 'secondary' | 'outline' | 'de
   viewer: 'outline',
 }
 
+const { shownOrgId, startAction, startLoad } = useOrgRequests({
+  load: fetchMembers,
+  reset: () => {
+    members.value = []
+    invitations.value = []
+    loading.value = true
+    inviteDialogOpen.value = false
+    removeTarget.value = null
+    removeDialogOpen.value = false
+    removing.value = false
+    roleChangeError.value = ''
+    cancelError.value = ''
+  },
+})
+
 async function fetchMembers() {
+  const request = startLoad()
+  const { orgId, isCurrent } = request
   loading.value = true
   error.value = ''
   invitations.value = []
 
   try {
     const { data, error: fetchError } = await client.GET('/orgs/{org_id}/members', {
-      params: { path: { org_id: auth.activeOrgId! } },
+      params: { path: { org_id: orgId } },
     })
+    if (!isCurrent()) return
 
     if (fetchError) {
       error.value = 'Failed to load members. Please try again.'
-      loading.value = false
       return
     }
 
@@ -109,20 +115,22 @@ async function fetchMembers() {
 
     // Fetch invitations in parallel for admin+ users
     if (isAdmin.value) {
-      await fetchInvitations()
+      await fetchInvitations(request)
     }
   } catch {
+    if (!isCurrent()) return
     error.value = 'Failed to load members. Please try again.'
   } finally {
-    loading.value = false
+    if (isCurrent()) loading.value = false
   }
 }
 
-async function fetchInvitations() {
+async function fetchInvitations({ orgId, isCurrent }: OrgRequest) {
   try {
     const { data, error: fetchError } = await client.GET('/orgs/{org_id}/invitations', {
-      params: { path: { org_id: auth.activeOrgId! } },
+      params: { path: { org_id: orgId } },
     })
+    if (!isCurrent()) return
 
     if (!fetchError) {
       invitations.value = data.items as InvitationEntry[]
@@ -133,13 +141,15 @@ async function fetchInvitations() {
 }
 
 async function changeRole(userId: string, newRole: string) {
+  const { orgId, isCurrent } = startAction()
   roleChangeError.value = ''
 
   try {
     const { data, error: fetchError } = await client.PATCH('/orgs/{org_id}/members/{user_id}', {
-      params: { path: { org_id: auth.activeOrgId!, user_id: userId } },
+      params: { path: { org_id: orgId, user_id: userId } },
       body: { role: newRole },
     })
+    if (!isCurrent()) return
 
     if (!fetchError) {
       members.value = members.value.map((m) =>
@@ -151,6 +161,7 @@ async function changeRole(userId: string, newRole: string) {
       members.value = [...members.value]
     }
   } catch {
+    if (!isCurrent()) return
     roleChangeError.value = 'Failed to change role. Please try again.'
     members.value = [...members.value]
   }
@@ -164,6 +175,7 @@ function promptRemove(member: MemberEntry) {
 
 async function confirmRemove() {
   if (!removeTarget.value || removing.value) return
+  const { orgId, isCurrent } = startAction()
   removing.value = true
   removeError.value = ''
 
@@ -171,8 +183,9 @@ async function confirmRemove() {
 
   try {
     const { error: fetchError } = await client.DELETE('/orgs/{org_id}/members/{user_id}', {
-      params: { path: { org_id: auth.activeOrgId!, user_id: userId } },
+      params: { path: { org_id: orgId, user_id: userId } },
     })
+    if (!isCurrent()) return
 
     if (!fetchError) {
       members.value = members.value.filter((m) => m.user_id !== userId)
@@ -182,19 +195,23 @@ async function confirmRemove() {
       removeError.value = 'Failed to remove member. Please try again.'
     }
   } catch {
+    if (!isCurrent()) return
     removeError.value = 'Failed to remove member. Please try again.'
   } finally {
-    removing.value = false
+    if (isCurrent()) removing.value = false
   }
 }
 
 async function cancelInvitation(invitationId: string) {
+  const { orgId, isCurrent } = startAction()
   cancelError.value = ''
+  cancellingIds.value = [...cancellingIds.value, invitationId]
 
   try {
     const { error: fetchError } = await client.DELETE('/orgs/{org_id}/invitations/{id}', {
-      params: { path: { org_id: auth.activeOrgId!, id: invitationId } },
+      params: { path: { org_id: orgId, id: invitationId } },
     })
+    if (!isCurrent()) return
 
     if (!fetchError) {
       invitations.value = invitations.value.filter((i) => i.id !== invitationId)
@@ -202,11 +219,19 @@ async function cancelInvitation(invitationId: string) {
       cancelError.value = 'Failed to cancel invitation. Please try again.'
     }
   } catch {
+    if (!isCurrent()) return
     cancelError.value = 'Failed to cancel invitation. Please try again.'
+  } finally {
+    cancellingIds.value = cancellingIds.value.filter((id) => id !== invitationId)
   }
 }
 
 function onInvited(entry: InvitationEntry) {
+  // The list on its way may or may not hold the entry, and a failed one hides it.
+  if (loading.value || error.value) {
+    fetchMembers()
+    return
+  }
   invitations.value = [...invitations.value, entry]
 }
 
@@ -222,16 +247,6 @@ function formatDate(dateStr: string): string {
 // Expose methods for test access (reka-ui Select is hard to trigger in JSDOM)
 defineExpose({ changeRole, rolesAssignableBy })
 
-onMounted(() => {
-  fetchMembers()
-})
-
-watch(
-  () => auth.activeOrgId,
-  () => {
-    fetchMembers()
-  },
-)
 </script>
 
 <template>
@@ -254,7 +269,7 @@ watch(
       </Button>
     </div>
 
-    <div aria-live="polite">
+    <div aria-live="polite" class="space-y-6">
       <!-- Loading state -->
       <div v-if="loading" class="flex items-center justify-center py-16 text-muted-foreground">
         <Loader2 class="mr-2 size-5 animate-spin" aria-hidden="true" />
@@ -367,6 +382,7 @@ watch(
                   size="sm"
                   aria-label="Cancel invitation"
                   data-testid="cancel-invitation-btn"
+                  :disabled="cancellingIds.includes(inv.id)"
                   @click="cancelInvitation(inv.id)"
                 >
                   <Trash2 class="size-4 text-destructive" />
@@ -379,8 +395,9 @@ watch(
     </template>
     </div>
 
-    <!-- Invite dialog -->
+    <!-- Invite dialog; its key drops an invitation still being sent when the org changes -->
     <InviteMemberDialog
+      :key="shownOrgId ?? ''"
       :open="inviteDialogOpen"
       :current-user-role="userRole"
       @update:open="inviteDialogOpen = $event"
@@ -388,7 +405,7 @@ watch(
     />
 
     <!-- Remove confirmation dialog -->
-    <AlertDialog :open="removeDialogOpen" @update:open="removeDialogOpen = $event">
+    <AlertDialog :open="removeDialogOpen" @update:open="removeDialogOpen = removing || $event">
       <AlertDialogContent>
         <AlertDialogHeader>
           <AlertDialogTitle>Remove member</AlertDialogTitle>

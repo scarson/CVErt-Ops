@@ -2216,6 +2216,8 @@ Context propagation: HTTP middleware stores log attributes in the request contex
 
 **Metrics:** `prometheus/client_golang` on the metrics listener (`METRICS_PORT`, §17), names prefixed `cvertops_`. They cover Go runtime, HTTP requests, feed ingestion, the worker pool and job queue, notification delivery, AI calls, alert evaluation (including the candidate cap), security events, DBSC requests (`cvertops_dbsc_requests_total`, §7.1) and the database pool. Dashboards and alert rules: `deploy/grafana/`.
 
+**Feed staleness.** `cvertops_feed_last_success_timestamp`, `cvertops_feed_consecutive_failures` and `cvertops_feed_interval_seconds` carry one label, `feed`, whose values are the built-in feeds and the configured generic feeds. The feed scheduler sets them from `feed_sync_state` at start and every minute, so they are right after a restart and in every process that runs the scheduler, whichever process ran the feed. A paused feed and a feed with no schedule have no interval series. `FeedStale` fires when the last success is older than two intervals plus one hour, for 15 minutes; `FeedNeverSucceeded` when a scheduled feed has no success after two days. With `FEED_SCHEDULER_ENABLED=false` nothing is scheduled and neither fires.
+
 **Tracing:** not built. Structured logs provide basic correlation.
 
 ## 19.2 Configuration

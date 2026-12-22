@@ -350,7 +350,7 @@ func handlerWithStore(syncSt HandlerStore, mergeSt merge.Store, client *http.Cli
 
 			// Record metrics AFTER DB writes (tp§9.6).
 			metrics.FeedErrorsTotal.WithLabelValues(p.FeedName).Inc()
-			metrics.FeedConsecutiveFailures.WithLabelValues(p.FeedName).Set(float64(failures))
+			metrics.FeedState.ConsecutiveFailures.WithLabelValues(p.FeedName).Set(float64(failures))
 			metrics.FeedFetchDuration.WithLabelValues(p.FeedName).Observe(time.Since(start).Seconds())
 
 			slog.Error("feed ingest failed",
@@ -402,7 +402,7 @@ func handlerWithStore(syncSt HandlerStore, mergeSt merge.Store, client *http.Cli
 		metrics.FeedItemsFetchedTotal.WithLabelValues(p.FeedName).Add(float64(itemsFetched))
 		metrics.FeedItemsMergedTotal.WithLabelValues(p.FeedName).Add(float64(itemsUpserted))
 		metrics.FeedFetchDuration.WithLabelValues(p.FeedName).Observe(time.Since(start).Seconds())
-		metrics.FeedConsecutiveFailures.WithLabelValues(p.FeedName).Set(0)
+		metrics.FeedState.ConsecutiveFailures.WithLabelValues(p.FeedName).Set(0)
 
 		if stoppedAtTimeLimit {
 			slog.Info("feed ingest stopped at job time limit, next job continues",
@@ -414,7 +414,7 @@ func handlerWithStore(syncSt HandlerStore, mergeSt merge.Store, client *http.Cli
 			return nil
 		}
 
-		metrics.FeedLastSuccessTimestamp.WithLabelValues(p.FeedName).SetToCurrentTime()
+		metrics.FeedState.LastSuccess.WithLabelValues(p.FeedName).SetToCurrentTime()
 
 		slog.Info("feed ingest completed",
 			"feed", p.FeedName,

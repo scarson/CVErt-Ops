@@ -11,6 +11,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/promauto"
+	"github.com/scarson/cvert-ops/internal/metrics"
 	"github.com/scarson/cvert-ops/internal/store"
 )
 
@@ -61,6 +62,7 @@ type Scheduler struct {
 	schedule     []FeedScheduleEntry
 	jobsEnqueued *prometheus.CounterVec
 	jobsSkipped  *prometheus.CounterVec
+	feedState    metrics.FeedStateGauges
 }
 
 // NewScheduler creates a scheduler that uses the default feed schedule
@@ -71,6 +73,7 @@ func NewScheduler(st SchedulerStore) *Scheduler {
 		schedule:     defaultSchedule,
 		jobsEnqueued: defaultJobsEnqueued,
 		jobsSkipped:  defaultJobsSkipped,
+		feedState:    metrics.FeedState,
 	}
 }
 
@@ -88,6 +91,7 @@ func NewSchedulerWithRegistry(st SchedulerStore, reg prometheus.Registerer) *Sch
 			Name: "cvert_feed_jobs_skipped_total",
 			Help: "Total feed ingestion jobs skipped by the scheduler.",
 		}, []string{"feed", "reason"}),
+		feedState: metrics.NewFeedStateGauges(reg),
 	}
 }
 
@@ -129,6 +133,7 @@ func (s *Scheduler) maybeEnqueue(ctx context.Context, entry FeedScheduleEntry) {
 		slog.Error("scheduler error", "feed", entry.FeedName, "error", err)
 		return
 	}
+	exportFeedState(s.feedState, entry, state)
 
 	if state != nil {
 		// Skip if in backoff.

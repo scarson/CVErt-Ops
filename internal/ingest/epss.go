@@ -11,6 +11,7 @@ import (
 
 	"database/sql"
 
+	"github.com/scarson/cvert-ops/internal/metrics"
 	"github.com/scarson/cvert-ops/internal/store"
 	"github.com/scarson/cvert-ops/internal/worker"
 )
@@ -91,6 +92,11 @@ func epssHandlerWithStore(syncSt HandlerStore, mergeSt *store.Store, applyFn App
 			}); logErr != nil {
 				slog.Error("epss fetch log write failed", "error", logErr)
 			}
+			// Record metrics AFTER DB writes (tp§9.6).
+			metrics.FeedErrorsTotal.WithLabelValues("epss").Inc()
+			metrics.FeedState.ConsecutiveFailures.WithLabelValues("epss").Set(float64(failures))
+			metrics.FeedFetchDuration.WithLabelValues("epss").Observe(time.Since(start).Seconds())
+
 			slog.Error("epss ingest failed", "error", applyErr, "duration", time.Since(start))
 			return applyErr
 		}
@@ -117,6 +123,12 @@ func epssHandlerWithStore(syncSt HandlerStore, mergeSt *store.Store, applyFn App
 		}); logErr != nil {
 			slog.Error("epss fetch log write failed", "error", logErr)
 		}
+		// Record metrics AFTER DB writes (tp§9.6). The adapter does not report how many
+		// scores it read or changed, so the item counters have no epss series.
+		metrics.FeedFetchDuration.WithLabelValues("epss").Observe(time.Since(start).Seconds())
+		metrics.FeedState.ConsecutiveFailures.WithLabelValues("epss").Set(0)
+		metrics.FeedState.LastSuccess.WithLabelValues("epss").SetToCurrentTime()
+
 		slog.Info("epss ingest completed", "duration", time.Since(start))
 		return nil
 	}

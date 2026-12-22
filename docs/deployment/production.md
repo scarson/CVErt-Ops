@@ -154,6 +154,7 @@ Key metrics to monitor:
 - `http_requests_total` — request count by status code
 - `http_request_duration_seconds` — request latency
 - `feed_fetch_duration_seconds` — feed ingestion timing
+- `cvertops_feed_last_success_timestamp` and `cvertops_feed_interval_seconds` — when each feed last succeeded and how often it runs
 - `notification_deliveries_total` — delivery success/failure counts
 
 ### Alerting Recommendations
@@ -162,6 +163,7 @@ Key metrics to monitor:
 |-----------|-----------|--------|
 | `/readyz` returns non-200 | Any occurrence | Check database and migrations |
 | Feed consecutive failures | > 3 | Check feed adapter logs, see [Feed Failure Runbook](runbooks/feed-failure.md) |
+| Feed last success | Older than two of its intervals plus an hour | Rule `FeedStale` in `deploy/grafana/alerts.yml`, see [Feed Failure Runbook](runbooks/feed-failure.md) |
 | Failed delivery count growing | > 10/hour | Check notification channels, see [Delivery Failure Runbook](runbooks/delivery-failure.md) |
 | Disk usage | > 80% | Run retention cleanup, check `pg_dump` backups |
 | Memory usage | > 85% of limit | Increase container memory limit |

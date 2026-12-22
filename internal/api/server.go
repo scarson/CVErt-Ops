@@ -96,6 +96,7 @@ type Server struct {
 	dbscDeadline          time.Duration              // bounds the work of one DBSC request; dbscRequestDeadline outside tests
 	mcpLogger             *slog.Logger               // the MCP endpoint's logger; nil means slog.Default()
 	mcpCatalog            *mcpserver.Catalog         // the MCP tools, built once with the configured write tools
+	writeTimeout          time.Duration              // how long a client may take to read a response, from its first byte
 	background            backgroundWork             // work that outlives its request; Close waits for it
 }
 
@@ -195,6 +196,7 @@ func NewServer(s *store.Store, cfg *config.Config, deps ServerDeps) (*Server, er
 		dbscDeadline:          dbscRequestDeadline,
 		mcpLogger:             deps.MCPLogger,
 		mcpCatalog:            mcpCatalog,
+		writeTimeout:          responseWriteTimeout,
 		background:            backgroundWork{stopTimeout: backgroundStopTimeout},
 	}
 
@@ -312,6 +314,8 @@ func (srv *Server) Handler() http.Handler {
 	// 1 MB global body limit — protect against OOM from large request bodies
 	// (PLAN.md §18.3 "HTTP request body size limit").
 	r.Use(middleware.RequestSize(1 << 20))
+	// A client that does not read its response is cut off (PLAN.md §18.3).
+	r.Use(writeDeadline(srv.writeTimeout))
 	r.Use(middleware.Recoverer)
 	// Tells the MCP endpoint's in-process transport of a panic after a committed status,
 	// which Recoverer cannot answer with a 500. It must come right after Recoverer.

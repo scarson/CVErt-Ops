@@ -33,7 +33,7 @@ import (
 const mcpWaitBound = 60 * time.Second
 
 const (
-	mcpWatchlistID = "1a2b3c4d-5e6f-4a1b-8c2d-3e4f5a6b7c8d"
+	mcpWatchlistID = "11111111-2222-4333-8444-555555555555"
 	mcpAdvisory    = "CVE-2026-1"
 	mcpAdvisoryAPI = "/api/v1/cves/" + mcpAdvisory
 	mcpItemsAPI    = "/api/v1/orgs/" + testOrgID + "/watchlists/" + mcpWatchlistID + "/items"
@@ -569,7 +569,7 @@ func TestMCPIdentityRecovery(t *testing.T) {
 	t.Run("the first recovered call is checked for the key", func(t *testing.T) {
 		t.Parallel()
 		var lookups atomic.Int32
-		srv := newAPIServer(t, func(w http.ResponseWriter, r *http.Request, _ string) {
+		srv := newAPIServer(t, func(w http.ResponseWriter, _ *http.Request, _ string) {
 			if lookups.Add(1) == 1 {
 				writeProblem(w, 503, "", "Service Unavailable", "")
 				return

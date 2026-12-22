@@ -46,6 +46,9 @@ PostgreSQL 18, synthetic corpus of the design: 1,000,000 CVEs, 1,780,000 package
 - Time follows the number of different ecosystems and CPE lengths, not the number of items. The last two rows ran with a longer timeout. With `DB_LONG_STATEMENT_TIMEOUT_MS` at 120 s both were cancelled over the whole corpus on this machine.
 - An earlier round at a load average of 36 to 50 gave 7.3 s for 8 days with 10,000 items (1.2 s of CPU time) and 82 s for the whole corpus.
 - The plan of the 10,000 items has a hashed SubPlan on both keys. No nested loop has `watchlist_items` as an inner side.
+- `watchlistsCPEStartSQL` before the CPE condition, on 200,000 CVEs and 1,000,000 CPEs with a fifth of them of one vendor, CPU s without / with it: 40 items of 40 lengths 2.5 / 0.4 over 8 days and 13 / 0.6 over the whole corpus; 2,000 items of 20 lengths 1.4 / 0.5 and 6.8 / 1.2. It gains nothing, and costs up to 0.5 s over 8 days, when the list also holds an item as short as `cpe:2.3:a:`. The table above was measured without it.
+- Statistics that end before the digest's period, 5,000 changed CVEs above the severity threshold and a list of 19,000 CVE items: cancelled at 30 s with a bare `IN`, under 0.5 s with the set hashed. In 72 cases (lists of 1 to 40,000 items; statistics fresh, from 500 CVEs, or ending before the period; one period or the whole corpus) the cast had the set hashed each time. The slowest took 16 s.
+- Before the first ANALYZE after a large import, the planner can test every stored package instead of only those of the changed CVEs: 15 to 26 s for 200,000 packages and 60 ecosystems, against 1.2 s. An `OFFSET 0` prevents it. It is not used: the cost is never more than that of a digest over the whole corpus, and ANALYZE ends it.
 - The equality join, over 5,002 CVEs: cancelled at 100 s for the 1,500 CPE items, and 14.9 s elapsed for 200 packages.
 
 ## Gotchas discovered

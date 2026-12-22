@@ -12,6 +12,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
@@ -1062,12 +1063,16 @@ func TestMCPStdioProcess(t *testing.T) {
 	srv := newAPIServer(t, whoamiThen(answerAdvisory))
 
 	call := mcpFrame(`"id":1,"method":"tools/call"`, `"name":"get_advisory","arguments":{"id":"`+mcpAdvisory+`"}`) + "\n"
-	// launch runs cvert mcp against serverURL, leaving its input open.
-	launch := func(t *testing.T, serverURL string) *mcpProcess {
+	// launch runs cvert mcp against serverURL, leaving its input open. Its standard error is
+	// stderr, or p.stderr when that is nil.
+	launch := func(t *testing.T, serverURL string, stderr *os.File) *mcpProcess {
 		t.Helper()
 		p := &mcpProcess{cmd: exec.CommandContext(ctx, binary, "mcp"), stderr: newWatchedBuffer()} //nolint:gosec // G204: the binary built above
 		p.cmd.Env = []string{"CVERT_URL=" + serverURL, "CVERT_API_KEY=" + testKey, "NO_PROXY=*"}
 		p.cmd.Stderr = p.stderr
+		if stderr != nil {
+			p.cmd.Stderr = stderr
+		}
 		var err error
 		if p.stdin, err = p.cmd.StdinPipe(); err != nil {
 			t.Fatal(err)
@@ -1084,15 +1089,8 @@ func TestMCPStdioProcess(t *testing.T) {
 	// start launches cvert mcp and completes one exchange.
 	start := func(t *testing.T) *mcpProcess {
 		t.Helper()
-		p := launch(t, srv.URL)
-		if _, err := io.WriteString(p.stdin, call); err != nil {
-			t.Fatal(err)
-		}
-		var err error
-		p.first, err = p.reader.ReadString('\n')
-		if err != nil || !strings.Contains(p.first, srv.URL+"/cves/"+mcpAdvisory) {
-			t.Fatalf("answer %q, %v; want the advisory with a link to the server; stderr:\n%s", p.first, err, p.stderr)
-		}
+		p := launch(t, srv.URL, nil)
+		p.exchange(t, call, srv.URL+"/cves/"+mcpAdvisory)
 		return p
 	}
 
@@ -1110,7 +1108,7 @@ func TestMCPStdioProcess(t *testing.T) {
 	t.Run("bytes the server sends outside an answer do not reach stderr", func(t *testing.T) {
 		// Go's HTTP transport logs such bytes as received, and then closes the connection.
 		url, connectionClosed := serveWhoamiThenBytes(t, "HTTP/1.1 400 Bad Request\r\nX-Echo: "+testKey+"\r\n\r\n")
-		p := launch(t, url)
+		p := launch(t, url, nil)
 		waitUntil(t, connectionClosed, "the client to close the connection")
 		_ = p.stdin.Close()
 		if err := p.finish(t); err != nil || p.stderr.String() != "" {
@@ -1133,20 +1131,58 @@ func TestMCPStdioProcess(t *testing.T) {
 		}
 	})
 
-	t.Run("a closed stdout ends it, its input left open", func(t *testing.T) {
+	t.Run("a closed stdout ends it with 1, its input left open", func(t *testing.T) {
 		p := start(t)
 		_ = p.stdout.Close()
 		if _, err := io.WriteString(p.stdin, call); err != nil {
 			t.Fatal(err)
 		}
 		err := p.cmd.Wait()
-		// On Unix the write's SIGPIPE ends the process before it can report exit 1.
 		var exit *exec.ExitError
-		if !errors.As(err, &exit) || (exit.ExitCode() != exitFailure && exit.String() != "signal: broken pipe") {
-			t.Errorf("exit: %v, want 1 or the broken pipe signal; stderr:\n%s", err, p.stderr)
+		if !errors.As(err, &exit) || exit.ExitCode() != exitFailure || !strings.Contains(p.stderr.String(), mcpserver.ErrOutputFailed.Error()) {
+			t.Errorf("exit: %v, stderr %q; want 1 and the failed output named", err, p.stderr)
 		}
-		assertMCPStreams(t, testKey, p.first, p.stderr.String())
+		assertMCPStreams(t, testKey, p.answers, p.stderr.String())
 	})
+
+	t.Run("a closed stderr changes nothing", func(t *testing.T) {
+		p := launch(t, srv.URL, closedPipe(t))
+		// Each call writes a log record, and the process ends only once it has tried to write both.
+		for range 2 {
+			p.exchange(t, call, srv.URL+"/cves/"+mcpAdvisory)
+		}
+		_ = p.stdin.Close()
+		if err := p.finish(t); err != nil {
+			t.Errorf("exit: %v, want 0", err)
+		}
+	})
+
+	t.Run("a closed stderr does not hide a failed stdout", func(t *testing.T) {
+		p := launch(t, srv.URL, closedPipe(t))
+		p.exchange(t, call, srv.URL+"/cves/"+mcpAdvisory)
+		_ = p.stdout.Close()
+		if _, err := io.WriteString(p.stdin, call); err != nil {
+			t.Fatal(err)
+		}
+		err := p.cmd.Wait()
+		var exit *exec.ExitError
+		if !errors.As(err, &exit) || exit.ExitCode() != exitFailure {
+			t.Errorf("exit: %v, want 1", err)
+		}
+	})
+}
+
+// closedPipe returns the writing end of a pipe whose reading end is closed, as a host leaves a
+// stream it does not want.
+func closedPipe(t *testing.T) *os.File {
+	t.Helper()
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = w.Close() })
+	_ = r.Close()
+	return w
 }
 
 // serveWhoamiThenBytes serves one connection: it answers the first request with whoamiBody and
@@ -1176,14 +1212,28 @@ func serveWhoamiThenBytes(t *testing.T, extra string) (url string, closed <-chan
 	return "http://" + l.Addr().String(), done
 }
 
-// mcpProcess is a running cvert mcp child process that has answered its first call.
+// mcpProcess is a running cvert mcp child process.
 type mcpProcess struct {
 	cmd    *exec.Cmd
 	stdin  io.WriteCloser
 	stdout io.ReadCloser
 	reader *bufio.Reader
-	first  string
-	stderr *watchedBuffer
+	// answers holds what exchange has read, one answer per line.
+	answers string
+	stderr  *watchedBuffer
+}
+
+// exchange sends call and reads its answer, which must hold want.
+func (p *mcpProcess) exchange(t *testing.T, call, want string) {
+	t.Helper()
+	if _, err := io.WriteString(p.stdin, call); err != nil {
+		t.Fatal(err)
+	}
+	answer, err := p.reader.ReadString('\n')
+	p.answers += answer
+	if err != nil || !strings.Contains(answer, want) {
+		t.Fatalf("answer %q, %v; want %q in it; stderr:\n%s", answer, err, want, p.stderr)
+	}
 }
 
 // finish reads stdout to its end, waits for the process, checks both streams and returns the
@@ -1192,6 +1242,6 @@ func (p *mcpProcess) finish(t *testing.T) error {
 	t.Helper()
 	rest, _ := io.ReadAll(p.reader)
 	err := p.cmd.Wait()
-	assertMCPStreams(t, testKey, p.first+string(rest), p.stderr.String())
+	assertMCPStreams(t, testKey, p.answers+string(rest), p.stderr.String())
 	return err
 }

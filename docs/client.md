@@ -306,7 +306,7 @@ Each line of the input holds one JSON-RPC message in strict JSON, at most 1 MiB.
 
 Stdout carries MCP messages only. A message that would hold the configured key is not written: the session ends with exit 1. A host never needs to send the key, and one that uses it as a method name or a request ID ends the session this way.
 
-Stderr carries one JSON log record per call of an offered tool (the tool, the key's ID, a request ID, the outcome) and the diagnostics, which start with `cvert: mcp:`. A record that would hold a key setting's value is withheld. When nobody reads stderr, up to 256 records wait, later ones are dropped and counted, and calls continue; the number dropped and the reason for the session's end are written last. A host that does not want stderr must leave it open or send it to a file or the null device, not close its end of the pipe (see the limits below).
+Stderr carries one JSON log record per call of an offered tool (the tool, the key's ID, a request ID, the outcome) and the diagnostics, which start with `cvert: mcp:`. A record that would hold a key setting's value is withheld. When nobody reads stderr, up to 256 records wait, later ones are dropped and counted, and calls continue; the number dropped and the reason for the session's end are written last. A host that does not want stderr can close its end of it: the records are lost and the session goes on.
 
 ### The end of the process
 
@@ -323,7 +323,9 @@ At the end of its input the process finishes the calls it has read, for up to 2 
 
 A 401 or 403 after startup is a tool error, and the process keeps running.
 
-Limits of the platform: on Unix, a write to a stdout or stderr whose reading end the host has closed ends the process by SIGPIPE, so the host sees that signal in place of an exit code, and a call running then gets no answer; on Windows, a host that terminates the process ends it at once, with no diagnostic; and a write to a stdout that nobody reads is abandoned when the process ends, so its last line can be incomplete.
+When the host has closed its end of stdout, the next message cannot be written: the process exits 1, and a call running then gets no answer.
+
+Limits of the platform: on Windows, a host that terminates the process ends it at once, with no diagnostic; and a write to a stdout that nobody reads is abandoned when the process ends, so its last line can be incomplete.
 
 ## Exit codes
 

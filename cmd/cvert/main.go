@@ -50,6 +50,11 @@ func run(args, env []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	if inv.session != nil {
 		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 		defer stop()
+		// Go ends a process whose write to standard output or error fails with a broken pipe, unless
+		// the program ignores SIGPIPE. Ignored, the write only fails: serve ends the session on a
+		// failed stdout, and goes on without a failed stderr. It stays ignored until the process
+		// exits, because a diagnostic can still be waiting for a write then.
+		signal.Ignore(syscall.SIGPIPE)
 		return inv.session.serve(ctx, stdin, stdout, stderr)
 	}
 	return inv.flush(stdout, stderr, code)

@@ -204,6 +204,12 @@ func dryRunRuleTool() toolDef {
 // connection's key: an escaped spelling is decoded first, so it is found too. A value that
 // does not decode is treated as holding it.
 func holdsKey(call Call, raw []byte) bool {
+	return jsonHoldsKey(call.Client, raw)
+}
+
+// jsonHoldsKey reports whether a string or member name of the JSON value raw, decoded, holds
+// client's key. A value that does not decode is treated as holding it.
+func jsonHoldsKey(client *apiclient.Client, raw []byte) bool {
 	if len(raw) == 0 {
 		return false
 	}
@@ -217,7 +223,7 @@ func holdsKey(call Call, raw []byte) bool {
 		if err != nil {
 			return true
 		}
-		if s, ok := tok.(string); ok && call.Client.ContainsKey(s) {
+		if s, ok := tok.(string); ok && client.ContainsKey(s) {
 			return true
 		}
 	}

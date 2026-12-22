@@ -20,6 +20,7 @@
 
 - **Stored secrets are never placed in an input.** A kept header value reads "Unchanged" and the URL shows its masked form with "Change URL". When the scheme, host or port changes, the server does not keep the values, so the form asks for each one again.
 - **A lost answer (502 to 504, no connection, a body cut short) is not a failure.** Creating, rotating or clearing may have worked. The page loads the channel or list again and says so. The rotation dialog warns that another rotation stops the secret receivers have.
+- **The form saves through `useFormSave`** and notes in the request it passes whether an answer came back, which the composable does not report. The URL and format fields do not use `SettingsField`: the URL is focused by its ID, and the format's hint is a live region.
 - **Signing secrets are dropped when the active organization changes**, which includes signing out, and not only when the dialog closes.
 - **Receivers that check no signature** (Teams, `hooks.slack.com`) get no signature help, and the secret of a channel just created is not shown. Rotation stays, because a secret that cannot be decrypted stops the channel until it is rotated.
 - **No "Send again" for a deleted channel.** The worker cannot load the channel, so the delivery fails again and counts towards the hourly limit.
@@ -35,6 +36,6 @@
 
 ## Quality checks
 
-- **Web:** `npm run lint`, `npm run type-check` and `npm run build` clean; `npx vitest run`: 85 files, 1664 tests passed.
+- **Web:** `npm run lint`, `npm run type-check` and `npm run build` clean; `npx vitest run`: 89 files, 1793 tests passed.
 - **Go:** the store and API tests of the changed functions passed locally; `golangci-lint` 0 issues on `internal/api` and `internal/store`. CI runs the whole suites.
 - **Real server:** the pages were run in Chromium at 1280 and 375 px against a local server, database and webhook receiver, in every role and with a suspended organization. The receiver checked both signatures. Nothing was sent to Teams, Slack or a mail server.

@@ -49,7 +49,7 @@ func TestReportWatchlists(t *testing.T) {
 	deleted := a.watchlist(t, org, "Deleted")
 	a.deleteWatchlist(t, deleted)
 
-	const notOwned = "one or more watchlist_ids not found in this org"
+	const notOwned = "one or more watchlists do not exist in this organization, or one is listed twice"
 	refused := []struct{ name, ids, message string }{
 		{"another org's list", `["` + foreign + `"]`, notOwned},
 		{"another org's list beside an own one", `["` + first + `","` + foreign + `"]`, notOwned},

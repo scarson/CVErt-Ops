@@ -90,7 +90,7 @@ describe('useQueryValidation', () => {
     query.value = null
     watchlistIds.value = []
     const auth = useAuthStore()
-    auth.user = makeUser({ orgs: [makeOrg()] })
+    auth.user = makeUser({ orgs: [makeOrg(), makeOrg({ org_id: 'org-2' })] })
     auth.setActiveOrg('org-1')
   })
 
@@ -270,6 +270,55 @@ describe('useQueryValidation', () => {
     await pause()
 
     expect(mockPOST).toHaveBeenCalledTimes(2)
+    expect(state.value).toBe('checked')
+  })
+
+  it('checks again in the org that becomes active, and drops the answer of the one before', async () => {
+    const held = holdRequests()
+    query.value = severity('high')
+    const { errors, state } = use()
+    await pause()
+    useAuthStore().setActiveOrg('org-2')
+    await nextTick()
+    expect(held[0]!.signal.aborted).toBe(true)
+    await held[0]!.resolve(verdict([{ index: 0, message: 'of the org before' }]))
+    expect(errors.value).toEqual([])
+    expect(state.value).toBe('checking')
+    await pause()
+
+    expect(mockPOST.mock.calls.map((call) => call[1])).toMatchObject([
+      { params: { path: { org_id: 'org-1' } } },
+      { params: { path: { org_id: 'org-2' } } },
+    ])
+    await held[1]!.resolve(verdict([{ index: 0, message: 'of the active org' }]))
+    expect(errors.value).toEqual([{ index: 0, message: 'of the active org' }])
+  })
+
+  it('sends one request, to the active org, when the org changes before the first', async () => {
+    mockPOST.mockResolvedValue(verdict())
+    query.value = severity('high')
+    use()
+    await pause(400)
+    useAuthStore().setActiveOrg('org-2')
+    await nextTick()
+    await pause(499)
+    expect(mockPOST).not.toHaveBeenCalled()
+    await pause(1)
+    expect(mockPOST.mock.calls.map((call) => call[1])).toMatchObject([{ params: { path: { org_id: 'org-2' } } }])
+  })
+
+  it('waits for an active org', async () => {
+    mockPOST.mockResolvedValue(verdict())
+    const auth = useAuthStore()
+    auth.activeOrgId = null
+    query.value = severity('high')
+    const { state } = use()
+    await pause()
+    expect(state.value).toBe('idle')
+    auth.activeOrgId = 'org-1'
+    await nextTick()
+    await pause()
+    expect(mockPOST).toHaveBeenCalledTimes(1)
     expect(state.value).toBe('checked')
   })
 

@@ -12,7 +12,8 @@ const DEBOUNCE_MS = 500
 
 /**
  * Nothing is sent for null, which an unfinished query is; the messages of the last check then
- * stay. A check that fails has no messages: the query may be valid.
+ * stay. A check that fails has no messages: the query may be valid. The check is made in the
+ * active org, and again when that changes.
  */
 export function useQueryValidation(query: Ref<RuleQuery | null>, watchlistIds: Ref<string[]>) {
   const auth = useAuthStore()
@@ -44,9 +45,7 @@ export function useQueryValidation(query: Ref<RuleQuery | null>, watchlistIds: R
     if (outcome === 'failed') latest = null
   }
 
-  async function send(sent: RuleQuery, ids: string[]) {
-    const orgId = auth.activeOrgId
-    if (!orgId) return
+  async function send(orgId: string, sent: RuleQuery, ids: string[]) {
     const controller = new AbortController()
     request = controller
     let found: { errors: QueryMessage[]; warnings: QueryMessage[] } | null = null
@@ -71,14 +70,14 @@ export function useQueryValidation(query: Ref<RuleQuery | null>, watchlistIds: R
   }
 
   watch(
-    [query, watchlistIds],
-    ([current, ids]) => {
-      if (current === null) {
+    [query, watchlistIds, () => auth.activeOrgId] as const,
+    ([current, ids, orgId]) => {
+      if (current === null || orgId === null) {
         cancel()
         state.value = 'idle'
         return
       }
-      const content = JSON.stringify([current, ids])
+      const content = JSON.stringify([orgId, current, ids])
       if (latest?.content === content) {
         latest.query = current
         if (state.value === 'checked') checkedQuery.value = current
@@ -87,7 +86,7 @@ export function useQueryValidation(query: Ref<RuleQuery | null>, watchlistIds: R
       cancel()
       latest = { content, query: current }
       state.value = 'checking'
-      timer = setTimeout(() => void send(current, ids), DEBOUNCE_MS)
+      timer = setTimeout(() => void send(orgId, current, ids), DEBOUNCE_MS)
     },
     { immediate: true },
   )

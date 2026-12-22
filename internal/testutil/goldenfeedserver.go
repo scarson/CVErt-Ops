@@ -251,11 +251,15 @@ func newMSRCGoldenServer(projectRoot string) (*GoldenFeedServer, error) {
 // redhatBasePath is the path of the Red Hat adapter's baseURL.
 const redhatBasePath = "/hydra/rest/securitydata/"
 
+// redhatChangesPath is the path of the Red Hat adapter's changesURL.
+const redhatChangesPath = "/data/csaf/v2/vex/changes.csv"
+
 // redhatCVEID matches the CVE IDs a Red Hat detail path may carry.
 var redhatCVEID = regexp.MustCompile(`^CVE-\d{4}-\d{4,}$`)
 
-// NewRedHatGoldenServer serves the Red Hat golden list at the list path and
-// each golden detail at its CVE's detail path.
+// NewRedHatGoldenServer serves the Red Hat golden list at the list path, each
+// golden detail at its CVE's detail path, and the golden changes.csv at its own.
+// The adapter reads two hosts, so its client is NewRedHatFixtureClient's.
 func NewRedHatGoldenServer() (*GoldenFeedServer, error) {
 	return newRedHatGoldenServer(goldenProjectRoot())
 }
@@ -270,11 +274,20 @@ func newRedHatGoldenServer(projectRoot string) (*GoldenFeedServer, error) {
 	if err != nil {
 		return nil, fmt.Errorf("redhat golden detail fixtures: %w", err)
 	}
+	changes, err := os.ReadFile(filepath.Join(dir, "changes.csv"))
+	if err != nil {
+		return nil, fmt.Errorf("redhat golden fixtures: %w", err)
+	}
 
 	return newGoldenFeedServer(func(w http.ResponseWriter, r *http.Request) string {
 		if r.URL.Path == redhatBasePath+"cve.json" {
 			w.Header().Set("Content-Type", "application/json")
 			_, _ = w.Write(listData)
+			return ""
+		}
+		if r.URL.Path == redhatChangesPath {
+			w.Header().Set("Content-Type", "text/csv")
+			_, _ = w.Write(changes)
 			return ""
 		}
 		name, ok := strings.CutPrefix(r.URL.Path, redhatBasePath+"cve/")

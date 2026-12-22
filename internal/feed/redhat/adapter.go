@@ -1,5 +1,5 @@
 // ABOUTME: Feed adapter for the Red Hat Security Data API.
-// ABOUTME: Two-phase fetch: list recently modified CVEs, then fetch detail for each.
+// ABOUTME: Walks the full CVE list once, then fetches again the CVEs changes.csv lists as changed.
 package redhat
 
 import (
@@ -12,7 +12,6 @@ import (
 	"math"
 	"net/http"
 	"net/url"
-	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -32,6 +31,11 @@ const (
 	// listPageSize is the number of CVEs per list page.
 	listPageSize = 100
 
+	// changesPageSize is how many changed CVEs one page fetches. At the rate
+	// limit, 100 take about 50 seconds, inside the ingest handler's per-page
+	// time reserve.
+	changesPageSize = 100
+
 	// maxListSize caps the CVE list response body to prevent OOM from malformed responses.
 	maxListSize = 5 << 20 // 5 MB
 
@@ -39,13 +43,24 @@ const (
 	maxDetailSize = 10 << 20 // 10 MB
 )
 
-// dateRe validates ISO date format for cursor AfterDate to prevent injection.
-var dateRe = regexp.MustCompile(`^\d{4}-\d{2}-\d{2}$`)
-
 // Cursor is the JSON-serializable sync state for the Red Hat adapter.
+//
+// The first run walks the API's CVE list page by page. Every later run is a
+// pass over changes.csv from ChangedAt to its end. A cursor with neither a walk
+// nor a position in changes.csv starts a walk, whatever else it holds: nothing
+// then says which stored CVEs are current.
 type Cursor struct {
-	AfterDate string `json:"after_date"`
-	Page      int    `json:"page,omitempty"`
+	// Page is the next list page of the walk.
+	Page int `json:"page,omitempty"`
+	// ChangedAt and ChangedCVE name the last change merged. Changes are merged
+	// in (time, CVE ID) order, and several can share a time. Between passes
+	// ChangedAt is where the next pass starts, and ChangedCVE is empty.
+	ChangedAt  time.Time `json:"changed_at,omitzero"`
+	ChangedCVE string    `json:"changed_cve,omitempty"`
+	// NextPass is where the pass after the current walk or pass starts. It is
+	// set from changes.csv when the walk or pass begins and kept across jobs, so
+	// a change made at any time during it is seen by the next pass.
+	NextPass time.Time `json:"next_pass,omitzero"`
 	// CaughtUp is true once a walk has reached its last list page. A cleared
 	// cursor starts false, so a refill reports Red Hat data as incomplete until
 	// it finishes.
@@ -57,6 +72,11 @@ type Adapter struct {
 	client      *http.Client
 	rateLimiter *rate.Limiter
 	log         *slog.Logger
+	pageSize    int // changed CVEs per page
+
+	// changes is the changes.csv of the current pass, held so that a run of
+	// several pages downloads it once. The ingest handler makes an adapter per run.
+	changes *changeList
 }
 
 // New creates a Red Hat adapter. Pass nil client to use http.DefaultClient.
@@ -68,6 +88,7 @@ func New(client *http.Client) *Adapter {
 		client:      feed.WrapClientWithUA(client),
 		rateLimiter: rate.NewLimiter(rate.Every(500*time.Millisecond), 1),
 		log:         slog.Default(),
+		pageSize:    changesPageSize,
 	}
 }
 
@@ -378,9 +399,8 @@ func worstFixState(states []packageState) string {
 	return worst
 }
 
-// Fetch implements feed.Adapter. Two-phase:
-// 1. Paginate through /cve.json?after={date}&per_page=100&page={N} for CVE IDs
-// 2. Fetch /cve/{CVE-ID}.json for each CVE in the list
+// Fetch implements feed.Adapter. It returns one page of the first walk over
+// the CVE list, or one page of a pass over changes.csv.
 func (a *Adapter) Fetch(ctx context.Context, cursorJSON json.RawMessage) (*feed.FetchResult, error) {
 	var cur Cursor
 	if len(cursorJSON) > 0 {
@@ -388,147 +408,110 @@ func (a *Adapter) Fetch(ctx context.Context, cursorJSON json.RawMessage) (*feed.
 			return nil, fmt.Errorf("redhat: parse cursor: %w", err)
 		}
 	}
+	if cur.ChangedAt.IsZero() {
+		return a.fetchWalkPage(ctx, cur)
+	}
+	return a.fetchChangesPage(ctx, cur)
+}
 
-	fetchedAt := time.Now().UTC()
-
-	var cveIDs []string
-	fullPage := false
-
-	// Phase 1: fetch list page
-	{
-		if err := a.rateLimiter.Wait(ctx); err != nil {
-			return nil, fmt.Errorf("redhat: rate limit: %w", err)
-		}
-
-		page := cur.Page
-		if page == 0 {
-			page = 1
-		}
-
-		listURL := baseURL + "cve.json"
-		req, err := http.NewRequestWithContext(ctx, http.MethodGet, listURL, nil)
-		if err != nil {
-			return nil, fmt.Errorf("redhat: build list request: %w", err)
-		}
-		q := req.URL.Query()
-		q.Set("per_page", strconv.Itoa(listPageSize))
-		q.Set("page", strconv.Itoa(page))
-		if cur.AfterDate != "" {
-			if !dateRe.MatchString(cur.AfterDate) {
-				return nil, fmt.Errorf("redhat: invalid cursor date format: %q", cur.AfterDate)
-			}
-			q.Set("after", cur.AfterDate)
-		}
-		req.URL.RawQuery = q.Encode()
-		req.Header.Set("Accept", "application/json")
-
-		resp, err := a.client.Do(req) //nolint:gosec // URL constructed from constant base
-		if err != nil {
-			return nil, fmt.Errorf("redhat: fetch list: %w", err)
-		}
-		defer resp.Body.Close() //nolint:errcheck
-
-		if resp.StatusCode != http.StatusOK {
-			io.Copy(io.Discard, resp.Body) //nolint:errcheck,gosec // drain for connection reuse
-			return nil, fmt.Errorf("redhat: list HTTP %d", resp.StatusCode)
-		}
-
-		entries, err := parseListResponse(io.LimitReader(resp.Body, maxListSize))
+// fetchWalkPage fetches one page of /cve.json, then the detail of each CVE on it.
+func (a *Adapter) fetchWalkPage(ctx context.Context, cur Cursor) (*feed.FetchResult, error) {
+	if cur.NextPass.IsZero() {
+		list, err := a.fetchChanges(ctx)
 		if err != nil {
 			return nil, err
 		}
-
-		for _, e := range entries {
-			if e.CVE != "" {
-				cveIDs = append(cveIDs, e.CVE)
-			}
-		}
-
-		fullPage = len(entries) >= listPageSize
+		cur = Cursor{Page: 1, NextPass: list.nextPass()}
 	}
 
-	// Phase 2: fetch detail for each CVE
+	fetchedAt := time.Now().UTC()
+	entries, err := a.fetchList(ctx, cur.Page)
+	if err != nil {
+		return nil, err
+	}
+
 	var patches []feed.CanonicalPatch
-	for _, cveID := range cveIDs {
-		if err := a.rateLimiter.Wait(ctx); err != nil {
-			return nil, fmt.Errorf("redhat: rate limit: %w", err)
-		}
-
-		detailURL := baseURL + "cve/" + url.PathEscape(cveID) + ".json"
-		req, err := http.NewRequestWithContext(ctx, http.MethodGet, detailURL, nil)
-		if err != nil {
-			return nil, fmt.Errorf("redhat: build detail request for %s: %w", cveID, err)
-		}
-		req.Header.Set("Accept", "application/json")
-
-		resp, err := a.client.Do(req) //nolint:gosec // URL constructed from constant base + CVE ID
-		if err != nil {
-			return nil, fmt.Errorf("redhat: fetch detail %s: %w", cveID, err)
-		}
-
-		if resp.StatusCode == http.StatusNotFound {
-			io.Copy(io.Discard, resp.Body) //nolint:errcheck,gosec // drain for connection reuse
-			resp.Body.Close()              //nolint:errcheck,gosec
-			a.log.WarnContext(ctx, "redhat: detail 404, skipping CVE",
-				slog.String("cve_id", cveID))
+	for _, e := range entries {
+		if e.CVE == "" {
 			continue
 		}
-
-		if resp.StatusCode != http.StatusOK {
-			io.Copy(io.Discard, resp.Body) //nolint:errcheck,gosec // drain for connection reuse
-			resp.Body.Close()              //nolint:errcheck,gosec
-			return nil, fmt.Errorf("redhat: detail %s HTTP %d", cveID, resp.StatusCode)
-		}
-
-		raw, err := io.ReadAll(io.LimitReader(resp.Body, maxDetailSize))
-		io.Copy(io.Discard, resp.Body) //nolint:errcheck,gosec // drain remainder for connection reuse
-		resp.Body.Close()              //nolint:errcheck,gosec
+		patch, err := a.fetchDetail(ctx, e.CVE)
 		if err != nil {
-			return nil, fmt.Errorf("redhat: read detail %s: %w", cveID, err)
+			return nil, err
 		}
-
-		detail, err := parseDetailResponse(bytes.NewReader(raw))
-		if err != nil {
-			return nil, fmt.Errorf("redhat: parse detail %s: %w", cveID, err)
+		if patch == nil {
+			a.log.WarnContext(ctx, "redhat: detail 404, skipping CVE",
+				slog.String("cve_id", e.CVE))
+			continue
 		}
-
-		patch := detailToPatch(*detail)
-		if detail.CVSS3 != nil && detail.CVSS3.BaseScore != "" && patch.CVSSv3Score == nil {
-			a.log.WarnContext(ctx, "redhat: dropping unusable CVSS v3 score",
-				slog.String("cve_id", cveID),
-				slog.String("score_raw", detail.CVSS3.BaseScore))
-		}
-		patch.RawPayload = raw
-		patches = append(patches, patch)
+		patches = append(patches, *patch)
 	}
 
-	// Determine next cursor for pagination.
-	// When fullPage: advance to the next page with same AfterDate.
-	// When !fullPage (last page): advance AfterDate to today, reset Page, and
-	// mark the walk caught up. A full page keeps the flag it was given.
-	// Always return non-nil NextCursor so the caller persists the new position.
-	var next Cursor
-	if fullPage {
-		page := cur.Page
-		if page == 0 {
-			page = 1
-		}
-		next = Cursor{
-			AfterDate: cur.AfterDate,
-			Page:      page + 1,
-			CaughtUp:  cur.CaughtUp,
-		}
-	} else {
-		next = Cursor{
-			AfterDate: fetchedAt.Format("2006-01-02"),
-			CaughtUp:  true,
-		}
+	lastPage := len(entries) < listPageSize
+	cur.Page++
+	if lastPage {
+		cur = Cursor{ChangedAt: cur.NextPass, CaughtUp: true}
 	}
+	return newResult(patches, fetchedAt, cur, lastPage)
+}
+
+// fetchChangesPage fetches the details of the next CVEs changes.csv lists after
+// the cursor. About one VEX file in eight is for a CVE the API does not hold, and
+// they come in runs longer than a page. The ingest handler ends a run at a page
+// with no patches, so such a page is passed over for the one after it.
+func (a *Adapter) fetchChangesPage(ctx context.Context, cur Cursor) (*feed.FetchResult, error) {
+	if a.changes == nil {
+		list, err := a.fetchChanges(ctx)
+		if err != nil {
+			return nil, err
+		}
+		a.changes = list
+	}
+	if cur.NextPass.IsZero() {
+		cur.NextPass = a.changes.nextPass()
+	}
+
+	fetchedAt := time.Now().UTC()
+	pending := a.changes.after(change{at: cur.ChangedAt, cveID: cur.ChangedCVE})
+	var patches []feed.CanonicalPatch
+	notHeld := 0
+	for len(patches) == 0 && len(pending) > 0 {
+		page := pending[:min(len(pending), a.pageSize)]
+		pending = pending[len(page):]
+		for _, c := range page {
+			patch, err := a.fetchDetail(ctx, c.cveID)
+			if err != nil {
+				return nil, err
+			}
+			if patch == nil {
+				notHeld++
+				continue
+			}
+			patches = append(patches, *patch)
+		}
+		last := page[len(page)-1]
+		cur.ChangedAt, cur.ChangedCVE = last.at, last.cveID
+	}
+	if notHeld > 0 {
+		a.log.InfoContext(ctx, "redhat: changed CVEs not in the Security Data API",
+			slog.Int("count", notHeld))
+	}
+
+	lastPage := len(pending) == 0
+	if lastPage {
+		cur = Cursor{ChangedAt: cur.NextPass, CaughtUp: cur.CaughtUp}
+		a.changes = nil
+	}
+	return newResult(patches, fetchedAt, cur, lastPage)
+}
+
+// newResult builds the result of one page. NextCursor is always set, so the
+// caller persists the position.
+func newResult(patches []feed.CanonicalPatch, fetchedAt time.Time, next Cursor, lastPage bool) (*feed.FetchResult, error) {
 	nextCursor, err := json.Marshal(next)
 	if err != nil {
 		return nil, fmt.Errorf("redhat: marshal cursor: %w", err)
 	}
-
 	return &feed.FetchResult{
 		Patches: patches,
 		SourceMeta: feed.SourceMeta{
@@ -536,6 +519,84 @@ func (a *Adapter) Fetch(ctx context.Context, cursorJSON json.RawMessage) (*feed.
 			FetchedAt:  fetchedAt,
 		},
 		NextCursor: nextCursor,
-		LastPage:   !fullPage,
+		LastPage:   lastPage,
 	}, nil
+}
+
+// fetchList fetches one page of the API's list of every CVE.
+func (a *Adapter) fetchList(ctx context.Context, page int) ([]listEntry, error) {
+	if err := a.rateLimiter.Wait(ctx); err != nil {
+		return nil, fmt.Errorf("redhat: rate limit: %w", err)
+	}
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, baseURL+"cve.json", nil)
+	if err != nil {
+		return nil, fmt.Errorf("redhat: build list request: %w", err)
+	}
+	q := req.URL.Query()
+	q.Set("per_page", strconv.Itoa(listPageSize))
+	q.Set("page", strconv.Itoa(page))
+	req.URL.RawQuery = q.Encode()
+	req.Header.Set("Accept", "application/json")
+
+	resp, err := a.client.Do(req) //nolint:gosec // URL constructed from constant base
+	if err != nil {
+		return nil, fmt.Errorf("redhat: fetch list: %w", err)
+	}
+	defer resp.Body.Close() //nolint:errcheck
+
+	if resp.StatusCode != http.StatusOK {
+		io.Copy(io.Discard, resp.Body) //nolint:errcheck,gosec // drain for connection reuse
+		return nil, fmt.Errorf("redhat: list HTTP %d", resp.StatusCode)
+	}
+	return parseListResponse(io.LimitReader(resp.Body, maxListSize))
+}
+
+// fetchDetail fetches one CVE's detail record and converts it to a patch. It
+// returns nil when the API answers 404.
+func (a *Adapter) fetchDetail(ctx context.Context, cveID string) (*feed.CanonicalPatch, error) {
+	if err := a.rateLimiter.Wait(ctx); err != nil {
+		return nil, fmt.Errorf("redhat: rate limit: %w", err)
+	}
+
+	detailURL := baseURL + "cve/" + url.PathEscape(cveID) + ".json"
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, detailURL, nil)
+	if err != nil {
+		return nil, fmt.Errorf("redhat: build detail request for %s: %w", cveID, err)
+	}
+	req.Header.Set("Accept", "application/json")
+
+	resp, err := a.client.Do(req) //nolint:gosec // URL constructed from constant base + CVE ID
+	if err != nil {
+		return nil, fmt.Errorf("redhat: fetch detail %s: %w", cveID, err)
+	}
+	defer resp.Body.Close() //nolint:errcheck
+
+	if resp.StatusCode != http.StatusOK {
+		io.Copy(io.Discard, resp.Body) //nolint:errcheck,gosec // drain for connection reuse
+		if resp.StatusCode == http.StatusNotFound {
+			return nil, nil
+		}
+		return nil, fmt.Errorf("redhat: detail %s HTTP %d", cveID, resp.StatusCode)
+	}
+
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxDetailSize))
+	io.Copy(io.Discard, resp.Body) //nolint:errcheck,gosec // drain remainder for connection reuse
+	if err != nil {
+		return nil, fmt.Errorf("redhat: read detail %s: %w", cveID, err)
+	}
+
+	detail, err := parseDetailResponse(bytes.NewReader(raw))
+	if err != nil {
+		return nil, fmt.Errorf("redhat: parse detail %s: %w", cveID, err)
+	}
+
+	patch := detailToPatch(*detail)
+	if detail.CVSS3 != nil && detail.CVSS3.BaseScore != "" && patch.CVSSv3Score == nil {
+		a.log.WarnContext(ctx, "redhat: dropping unusable CVSS v3 score",
+			slog.String("cve_id", cveID),
+			slog.String("score_raw", detail.CVSS3.BaseScore))
+	}
+	patch.RawPayload = raw
+	return &patch, nil
 }

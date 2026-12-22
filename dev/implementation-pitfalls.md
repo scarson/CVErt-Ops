@@ -2703,11 +2703,9 @@ status, err := version.Check("Ubuntu:26.04:LTS", "8.5.4-0ubuntu1.4",
 
 ---
 
-### ARCH-15: Digest Scheduling Uses AddDate for DST-Safe Day Advancement
+### ARCH-15: Digest Scheduling Builds Each Run From Its Calendar Date
 
-Digest scheduling must advance by one calendar day using `AddDate(0, 0, 1)` in the user's timezone — never `24 * time.Hour`. Adding 24 hours drifts by +/- 1 hour across DST boundaries: a digest configured for 14:00 EST delivers at 15:00 EDT (or 13:00 EST) once per year. Compute next run time in the user's timezone, then convert back to UTC.
-
-**Verification (2026-03-18):** VALIDATED. `internal/notify/digest.go:57,70` uses `AddDate(0,0,1)` with comment: "Uses AddDate for DST correctness — never adds 24*time.Hour." DST test at `digest_test.go:79-98` covers the spring-forward boundary.
+Never schedule a digest's next run by adding `24 * time.Hour`: a digest configured for 14:00 EST delivers at 15:00 EDT after the clocks change. Adding a calendar day to the previous run, `AddDate(0, 0, 1)`, is wrong too: after a clock change skips the report's time, every later run stays an hour off (NOTIFY-28). Build each run from the stored time of day and a calendar date in the report's timezone, then convert to UTC. `DigestSchedule.NextAfter` (`internal/notify/digest_schedule.go`) does this.
 
 ---
 

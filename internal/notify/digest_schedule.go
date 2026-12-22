@@ -42,7 +42,9 @@ type DigestSchedule struct {
 
 // NextAfter returns the schedule's first run strictly after t, in UTC. A run is on a
 // calendar date of the time zone, at TimeOfDay. On a date whose clock change skips that
-// time, the run is at one of the two readings time.Date can give, an hour or less away.
+// time, the run is at one of the two readings time.Date can give, off by at most the size of
+// the change: an hour nearly everywhere, two in Antarctica/Troll. On a date that a zone left
+// out altogether (Pacific/Apia, 2011-12-30), it is the run of a day beside it.
 // On a date that has the time twice, the run is at one of them only.
 func (s DigestSchedule) NextAfter(t time.Time) (time.Time, error) {
 	loc, err := time.LoadLocation(s.Timezone)

@@ -951,7 +951,8 @@ func (srv *Server) changePasswordHandler(ctx context.Context, input *changePassw
 		return nil, huma.Error500InternalServerError("internal error")
 	}
 
-	// UpdatePasswordHash also increments token_version, invalidating all refresh tokens.
+	// UpdatePasswordHash also increments token_version, invalidating all refresh
+	// tokens, and deletes the user's remember-device tokens.
 	if err := srv.store.UpdatePasswordHash(ctx, user.ID, newHash, 1); err != nil {
 		slog.ErrorContext(ctx, "change-password: update hash", "error", err)
 		return nil, huma.Error500InternalServerError("internal error")
@@ -961,11 +962,6 @@ func (srv *Server) changePasswordHandler(ctx context.Context, input *changePassw
 	if err := srv.store.ClearForcePasswordReset(ctx, user.ID); err != nil {
 		slog.ErrorContext(ctx, "change-password: clear force reset", "error", err)
 		// Non-fatal — password is already changed.
-	}
-
-	// Delete remember-device tokens (password change invalidates them).
-	if err := srv.store.DeleteRememberDeviceTokens(ctx, user.ID); err != nil {
-		slog.WarnContext(ctx, "change-password: delete device tokens", "error", err)
 	}
 
 	if srv.eventWriter != nil {

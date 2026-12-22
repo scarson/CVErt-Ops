@@ -363,6 +363,13 @@ func (s *Store) CountUnusedRecoveryCodes(ctx context.Context, userID uuid.UUID) 
 func (s *Store) ResetUserMFA(ctx context.Context, userID uuid.UUID) (int32, error) {
 	var newVersion int32
 	err := s.withBypassTx(ctx, func(q *generated.Queries) error {
+		// The user's row comes first, as in UpdatePasswordHash: both lock it and the
+		// user's mfa_challenges rows, and opposite orders could deadlock.
+		var err error
+		newVersion, err = q.IncrementTokenVersion(ctx, userID)
+		if err != nil {
+			return err
+		}
 		if _, err := q.DeleteAllMFACredentials(ctx, userID); err != nil {
 			return err
 		}
@@ -370,11 +377,6 @@ func (s *Store) ResetUserMFA(ctx context.Context, userID uuid.UUID) (int32, erro
 			return err
 		}
 		if _, err := q.DeleteAllUserChallenges(ctx, userID); err != nil {
-			return err
-		}
-		var err error
-		newVersion, err = q.IncrementTokenVersion(ctx, userID)
-		if err != nil {
 			return err
 		}
 		return nil

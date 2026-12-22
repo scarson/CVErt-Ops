@@ -674,3 +674,32 @@ func TestResetPassword_NoMFA_NotRequired_ReturnsEmpty(t *testing.T) {
 		t.Error("access_token cookie should not be set from password reset")
 	}
 }
+
+// A password reset forgets the user's remembered devices, as a password change
+// does: the reset's own sign-in and the ones after it need the MFA challenge.
+func TestResetPassword_ForgetsRememberedDevices(t *testing.T) {
+	t.Parallel()
+	db, srv, ts := newPasswordResetMFAServer(t)
+	ctx := context.Background()
+
+	mbx := newMailbox(t)
+	reg := doRegister(t, ctx, ts, mbx.Address, "test-password-1234")
+	wantMail(t, mbx, verifySubject)
+	userID := uuid.MustParse(reg.UserID)
+	enrollTOTP(t, ctx, srv, userID)
+	const deviceToken = "device-token-before-reset" //nolint:gosec // G101: test token
+	if err := db.CreateRememberDeviceToken(ctx, userID, sha256Hex(deviceToken), time.Now().Add(30*24*time.Hour)); err != nil {
+		t.Fatalf("CreateRememberDeviceToken: %v", err)
+	}
+
+	const newPassword = "brand-new-password-123" //nolint:gosec // G101: test credentials
+	resp := doResetPassword(t, ctx, ts, createResetToken(t, ctx, db, userID), newPassword)
+	resp.Body.Close() //nolint:errcheck,gosec // G104
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("reset: got %d, want 200", resp.StatusCode)
+	}
+
+	loginResp := loginWithDeviceToken(t, ctx, ts, mbx.Address, newPassword, deviceToken)
+	defer loginResp.Body.Close() //nolint:errcheck,gosec // G104
+	requireMFAChallengePending(t, loginResp)
+}

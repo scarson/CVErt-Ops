@@ -324,6 +324,83 @@ func TestUpdatePasswordHash(t *testing.T) {
 	}
 }
 
+// A password change forgets the user's remembered devices, and only that user's.
+func TestUpdatePasswordHash_DeletesRememberDeviceTokens(t *testing.T) {
+	t.Parallel()
+	s := testutil.NewTestDB(t)
+	ctx := context.Background()
+	user := s.MustCreateUser(t, ctx, "pwchange-devices@example.com", "PwChange Devices", "$argon2id$old", 1)
+	other := s.MustCreateUser(t, ctx, "pwchange-devices-other@example.com", "PwChange Other", "$argon2id$old", 1)
+	for _, id := range []uuid.UUID{user.ID, other.ID} {
+		if err := s.CreateRememberDeviceToken(ctx, id, hashCode(id.String()), time.Now().Add(24*time.Hour)); err != nil {
+			t.Fatalf("CreateRememberDeviceToken: %v", err)
+		}
+	}
+
+	if err := s.UpdatePasswordHash(ctx, user.ID, "$argon2id$new", 1); err != nil {
+		t.Fatalf("UpdatePasswordHash: %v", err)
+	}
+
+	for _, tc := range []struct {
+		name string
+		id   uuid.UUID
+		want bool
+	}{{"the user", user.ID, false}, {"another user", other.ID, true}} {
+		valid, err := s.ValidateRememberDeviceToken(ctx, tc.id, hashCode(tc.id.String()))
+		if err != nil {
+			t.Fatalf("ValidateRememberDeviceToken: %v", err)
+		}
+		if valid != tc.want {
+			t.Errorf("remembered device of %s valid = %t, want %t", tc.name, valid, tc.want)
+		}
+	}
+}
+
+// A password change and an admin's MFA reset of one user both write the user's row
+// and remembered devices. They must take the row first, in the same order, or two
+// that overlap deadlock.
+func TestUpdatePasswordHash_ConcurrentMFAReset(t *testing.T) {
+	t.Parallel()
+	s := testutil.NewTestDB(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	user := s.MustCreateUser(t, ctx, "pwchange-mfa-reset@example.com", "PwChange MFA Reset", "$argon2id$old", 1)
+	if err := s.CreateRememberDeviceToken(ctx, user.ID, hashCode("device"), time.Now().Add(24*time.Hour)); err != nil {
+		t.Fatalf("CreateRememberDeviceToken: %v", err)
+	}
+
+	// Holding the user's row makes both wait on it, the password change first in line.
+	tx, err := s.DB().BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatalf("begin: %v", err)
+	}
+	defer tx.Rollback() //nolint:errcheck // no-op once committed
+	if _, err := tx.ExecContext(ctx, "SELECT 1 FROM users WHERE id = $1 FOR NO KEY UPDATE", user.ID); err != nil {
+		t.Fatalf("lock user: %v", err)
+	}
+	changed, reset := make(chan error, 1), make(chan error, 1)
+	go func() { changed <- s.UpdatePasswordHash(ctx, user.ID, "$argon2id$new", 1) }()
+	s.WaitForLockWait(t, ctx, "name: UpdatePasswordHash", nil)
+	go func() {
+		_, err := s.ResetUserMFA(ctx, user.ID)
+		reset <- err
+	}()
+	s.WaitForLockWait(t, ctx, "name: IncrementTokenVersion", nil)
+	if err := tx.Commit(); err != nil {
+		t.Fatalf("commit: %v", err)
+	}
+
+	if err := <-changed; err != nil {
+		t.Errorf("UpdatePasswordHash: %v", err)
+	}
+	if err := <-reset; err != nil {
+		t.Errorf("ResetUserMFA: %v", err)
+	}
+	if v := userTokenVersion(t, ctx, s, user.ID); v != 3 {
+		t.Errorf("token_version = %d, want 3 (one increment each)", v)
+	}
+}
+
 func TestUpsertUserIdentity_ConflictDifferentUser(t *testing.T) {
 	t.Parallel()
 	s := testutil.NewTestDB(t)

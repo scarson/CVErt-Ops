@@ -1791,7 +1791,7 @@ func TestChannelConfig_ParseErrors(t *testing.T) {
 		headerNotString  = "custom_headers values must be strings"
 		headersNotObject = "custom_headers must be an object of header names to strings"
 		noRecipients     = "email config must include a recipients array"
-		badFormat        = "webhook format must be 'json' or 'slack'"
+		badFormat        = "webhook format must be 'json', 'slack' or 'teams'"
 	)
 	unexpected := validation.MsgUnexpectedProperty
 	cases := []struct {
@@ -1824,7 +1824,7 @@ func TestChannelConfig_ParseErrors(t *testing.T) {
 		{"webhook headers not an object", "webhook", `{"url":"https://h.example/x","custom_headers":"x"}`, false, "body.config.custom_headers", headersNotObject, 0, false},
 		{"webhook url not a string", "webhook", `{"url":1}`, false, "body.config.url", noURL, 0, false},
 		{"webhook url null", "webhook", `{"url":null}`, false, "body.config.url", noURL, 0, false},
-		{"webhook format unknown", "webhook", `{"url":"https://h.example/x","format":"teams"}`, false, "body.config.format", badFormat, 0, false},
+		{"webhook format unknown", "webhook", `{"url":"https://h.example/x","format":"discord"}`, false, "body.config.format", badFormat, 0, false},
 		{"webhook format in another case", "webhook", `{"url":"https://h.example/x","format":"Slack"}`, false, "body.config.format", badFormat, 0, false},
 		{"webhook format key in another case", "webhook", `{"url":"https://h.example/x","Format":"slack"}`, false, "body.config.Format", unexpected, 0, false},
 		{"webhook format null", "webhook", `{"url":"https://h.example/x","format":null}`, false, "body.config.format", badFormat, 0, false},
@@ -2001,7 +2001,7 @@ func decodeChannelConfig(t *testing.T, label string, resp *http.Response) map[st
 
 // TestValidateWebhookConfig_FormatKey checks that a format key sent with an empty
 // string is refused, while an omitted format is accepted (the API then sets one from
-// the url) and so are json and slack.
+// the url) and so are json, slack and teams.
 func TestValidateWebhookConfig_FormatKey(t *testing.T) {
 	t.Parallel()
 	cases := []struct {
@@ -2013,6 +2013,8 @@ func TestValidateWebhookConfig_FormatKey(t *testing.T) {
 		{`{"url":"https://h.example/x"}`, false},
 		{`{"url":"https://h.example/x","format":"json"}`, false},
 		{`{"url":"https://h.example/x","format":"slack"}`, false},
+		{`{"url":"https://h.example/x","format":"teams"}`, false},
+		{`{"url":"https://h.example/x","format":"Teams"}`, true},
 	}
 	for _, tc := range cases {
 		detail := validateWebhookConfig(json.RawMessage(tc.config), notify.PrivateDestinations{})
@@ -2021,6 +2023,44 @@ func TestValidateWebhookConfig_FormatKey(t *testing.T) {
 			t.Errorf("validateWebhookConfig(%s) = %+v, want %q at body.config.format", tc.config, detail, notify.ErrWebhookFormat)
 		case !tc.refused && detail != nil:
 			t.Errorf("validateWebhookConfig(%s) = %+v, want nil", tc.config, detail)
+		}
+	}
+}
+
+// TestValidateWebhookConfig_PowerAutomateHostNeedsFormat checks that a config for a
+// Power Automate host is refused at body.config.format when it has no format, and
+// accepted with either format such a flow can read. Hosts that only resemble one keep
+// the default.
+func TestValidateWebhookConfig_PowerAutomateHostNeedsFormat(t *testing.T) {
+	t.Parallel()
+	const wantMessage = "format is required for a Power Automate URL: use 'teams' for a Teams workflow, or 'json' for a flow that reads the CVErt Ops JSON body"
+	cases := []struct {
+		url      string
+		required bool
+	}{
+		{"https://prod-01.westus.logic.azure.com:443/workflows/x", true},
+		{"https://abc.01.environment.api.powerplatform.com/powerautomate/x", true},
+		{"https://PROD-01.WestUS.Logic.Azure.COM.:443/workflows/x", true},
+		{"https://ABC.01.environment.API.PowerPlatform.com./powerautomate/x", true},
+		{"https://evil-logic.azure.com/x", false},
+		{"https://logic.azure.com.example.com/x", false},
+		{"https://example.com/x.logic.azure.com", false},
+		{"https://evilapi.powerplatform.com/x", false},
+	}
+	for _, tc := range cases {
+		detail := validateWebhookConfig(json.RawMessage(`{"url":"`+tc.url+`"}`), notify.PrivateDestinations{})
+		switch {
+		case tc.required && (detail == nil || detail.Location != "body.config.format" || detail.Message != wantMessage):
+			t.Errorf("%s without a format: got %+v, want %q at body.config.format", tc.url, detail, wantMessage)
+		case tc.required && detail.Value != nil:
+			t.Errorf("%s: the detail carries a value, %v", tc.url, detail.Value)
+		case !tc.required && detail != nil:
+			t.Errorf("%s without a format: got %+v, want nil", tc.url, detail)
+		}
+		for _, format := range []string{"json", "teams"} {
+			if detail := validateWebhookConfig(json.RawMessage(`{"url":"`+tc.url+`","format":"`+format+`"}`), notify.PrivateDestinations{}); detail != nil {
+				t.Errorf("%s with format %s: got %+v, want nil", tc.url, format, detail)
+			}
 		}
 	}
 }
@@ -2044,7 +2084,10 @@ func TestCreateChannel_WebhookFormat(t *testing.T) {
 		t.Fatalf("set enterprise tier: %v", err)
 	}
 
-	const slackURL = "https://hooks.slack.com/services/T0000/B0000/slack-path-secret"
+	const (
+		slackURL = "https://hooks.slack.com/services/T0000/B0000/slack-path-secret"
+		teamsURL = "https://abc.01.environment.api.powerplatform.com:443/powerautomate/automations/direct/workflows/x/triggers/manual/paths/invoke?api-version=1&sig=teams-signature-secret"
+	)
 	cases := []struct {
 		desc       string
 		config     string
@@ -2060,6 +2103,10 @@ func TestCreateChannel_WebhookFormat(t *testing.T) {
 		{"slack name as a prefix, no format", `{"url":"https://hooks.slack.com.example.net/x"}`, "json", "https://hooks.slack.com.example.net/***", "https://hooks.slack.com.example.net/x"},
 		{"slack host, explicit json", `{"url":"` + slackURL + `","format":"json"}`, "json", "https://hooks.slack.com/***", slackURL},
 		{"other host, explicit slack", `{"url":"https://example.com/hook","format":"slack"}`, "slack", "https://example.com/***", "https://example.com/hook"},
+		{"power automate host, explicit teams", `{"url":"` + teamsURL + `","format":"teams"}`, "teams", "https://abc.01.environment.api.powerplatform.com:443/***", teamsURL},
+		{"power automate host, explicit json", `{"url":"` + teamsURL + `","format":"json"}`, "json", "https://abc.01.environment.api.powerplatform.com:443/***", teamsURL},
+		{"other host, explicit teams", `{"url":"https://example.com/hook","format":"teams"}`, "teams", "https://example.com/***", "https://example.com/hook"},
+		{"power automate name inside another host, no format", `{"url":"https://logic.azure.com.example.com/x"}`, "json", "https://logic.azure.com.example.com/***", "https://logic.azure.com.example.com/x"},
 		{"slack with custom headers", `{"url":"` + slackURL + `","format":"slack","custom_headers":{"X-Team":"secops"}}`, "slack", "https://hooks.slack.com/***", slackURL},
 		{"custom headers, no format", `{"url":"https://example.com/hook","custom_headers":{"X-Team":"secops","X-Mixed":"a<b>&c \"q\" café é"}}`, "json", "https://example.com/***", "https://example.com/hook"},
 	}
@@ -2186,6 +2233,71 @@ func TestChannelWebhookFormat_ReadAndPatch(t *testing.T) {
 				t.Errorf("get after patch = %v, want format %s and url %s", rereadConfig, p.wantFormat, maskedURL)
 			}
 		})
+	}
+}
+
+// TestChannelWebhookFormat_Teams checks that a Teams channel's format is shown in API
+// answers and in the audit record while the URL's signature is in neither, and that a
+// PATCH whose config leaves out the format of a Power Automate URL is refused and
+// changes nothing.
+func TestChannelWebhookFormat_Teams(t *testing.T) {
+	t.Parallel()
+	db := testutil.NewTestDB(t)
+	ctx := context.Background()
+	_, ts, aw := newAuditServer(t, db)
+
+	reg := doRegister(t, ctx, ts, "alice@example.com", "test-password-1234")
+	loginResp := doLogin(t, ctx, ts, "alice@example.com", "test-password-1234")
+	defer loginResp.Body.Close() //nolint:errcheck,gosec // G104
+	token := cookieValue(loginResp, "access_token")
+
+	const (
+		teamsURL  = "https://prod-01.westus.logic.azure.com:443/workflows/x/triggers/manual/paths/invoke?sig=teams-signature-secret"
+		maskedURL = "https://prod-01.westus.logic.azure.com:443/***"
+	)
+	createResp := doCreateChannel(t, ctx, ts, token, reg.OrgID, `{"name":"Teams","type":"webhook","config":{"url":"`+teamsURL+`","format":"teams"}}`)
+	defer createResp.Body.Close() //nolint:errcheck,gosec // G104
+	var created struct {
+		ID string `json:"id"`
+	}
+	decodeCreated(t, createResp, &created)
+
+	aw.Flush()
+	entry := findAuditEntry(t, db, mustParseUUID(t, reg.OrgID), "channel", "create")
+	if entry == nil {
+		t.Fatal("no audit entry for channel create")
+	}
+	var auditState map[string]any
+	if err := json.Unmarshal(entry.NewState, &auditState); err != nil {
+		t.Fatalf("decode audit new_state: %v", err)
+	}
+	if auditState["format"] != "teams" || auditState["url"] != maskedURL {
+		t.Errorf("audit new_state = %s, want format teams and url %s", entry.NewState, maskedURL)
+	}
+
+	getResp := doGetChannel(t, ctx, ts, token, reg.OrgID, created.ID)
+	defer getResp.Body.Close() //nolint:errcheck,gosec // G104
+	got := decodeChannelConfig(t, "get", getResp)
+	if got["format"] != "teams" || got["url"] != maskedURL {
+		t.Errorf("get config = %v, want format teams and url %s", got, maskedURL)
+	}
+
+	for _, sent := range []string{maskedURL, "https://prod-02.westus.logic.azure.com/workflows/y"} {
+		patchResp := doPatchChannel(t, ctx, ts, token, reg.OrgID, created.ID, `{"config":{"url":"`+sent+`"}}`)
+		body, err := io.ReadAll(patchResp.Body)
+		patchResp.Body.Close() //nolint:errcheck,gosec // G104
+		if err != nil {
+			t.Fatalf("read patch response: %v", err)
+		}
+		if patchResp.StatusCode != http.StatusUnprocessableEntity || !strings.Contains(string(body), `"body.config.format"`) {
+			t.Errorf("patch to %s without format: got %d %s, want 422 at body.config.format", sent, patchResp.StatusCode, body)
+		}
+		if strings.Contains(string(body), "teams-signature-secret") {
+			t.Errorf("patch answer exposes the url's signature: %s", body)
+		}
+		if stored := storedWebhookSettings(t, db, created.ID); stored.Format != "teams" || stored.URL != teamsURL {
+			t.Errorf("stored {format %q, url %q}, want the created config", stored.Format, stored.URL)
+		}
 	}
 }
 

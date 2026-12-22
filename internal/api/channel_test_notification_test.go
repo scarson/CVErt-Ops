@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"reflect"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -368,6 +369,59 @@ func TestChannelTest_Webhook_BodyFollowsFormat(t *testing.T) {
 	}
 }
 
+// TestChannelTest_Webhook_TeamsNote checks that a Teams channel is sent an Adaptive
+// Card, and that a successful test comes with a note that the message may still not have
+// appeared. A failed test, and a test of a Slack channel, have no note.
+func TestChannelTest_Webhook_TeamsNote(t *testing.T) {
+	t.Parallel()
+	bodies := make(chan []byte, 1)
+	receiver := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		bodies <- body
+		if r.URL.Path == "/refuse" {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		w.WriteHeader(http.StatusAccepted)
+	}))
+	t.Cleanup(receiver.Close)
+	db := testutil.NewTestDB(t)
+	ctx := context.Background()
+	ts := newPrivateDestServer(t, db, "127.0.0.1", "127.0.0.0/8", receiverPort(t, receiver))
+	orgID, token := signInAdmin(t, ctx, ts)
+
+	const note = "Microsoft accepted the test message. Check that it appeared in Teams: a workflow that fails after accepting a request is not reported to CVErt Ops."
+	for _, tc := range []struct {
+		name, format, path string
+		wantStatus         int
+		want               map[string]any
+	}{
+		{"teams accepted", "teams", "/accept", http.StatusOK, map[string]any{"success": true, "note": note}},
+		{"teams refused", "teams", "/refuse", http.StatusBadGateway, map[string]any{"success": false, "error": "webhook POST: unexpected status 400"}},
+		{"slack accepted", "slack", "/accept", http.StatusOK, map[string]any{"success": true}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			config := `{"url":"` + receiver.URL + tc.path + `","format":"` + tc.format + `"}`
+			ch, _ := mustStoreChannel(t, db, ctx, mustParseUUID(t, orgID), tc.name, "webhook", json.RawMessage(config))
+			resp := doTestChannel(t, ctx, ts, token, orgID, ch.ID.String())
+			defer resp.Body.Close() //nolint:errcheck,gosec // G104
+			var got map[string]any
+			if err := json.NewDecoder(resp.Body).Decode(&got); err != nil {
+				t.Fatalf("decode answer: %v", err)
+			}
+			delete(got, "$schema")
+			if resp.StatusCode != tc.wantStatus || !reflect.DeepEqual(got, tc.want) {
+				t.Errorf("answer = %d %v, want %d %v", resp.StatusCode, got, tc.wantStatus, tc.want)
+			}
+
+			body := <-bodies
+			if isCard := bytes.Contains(body, []byte(`"application/vnd.microsoft.card.adaptive"`)); isCard != (tc.format == "teams") {
+				t.Errorf("request body is an Adaptive Card = %v for format %s: %s", isCard, tc.format, body)
+			}
+		})
+	}
+}
+
 func TestChannelTest_Email(t *testing.T) {
 	t.Parallel()
 	db := testutil.NewTestDB(t)
@@ -529,7 +583,7 @@ func TestTestWebhookChannel_WithholdsDatabaseError(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 
-	err := srv.testWebhookChannel(ctx, uuid.New(), uuid.New())
+	_, err := srv.testWebhookChannel(ctx, uuid.New(), uuid.New())
 	if !errors.Is(err, notify.ErrCauseWithheld) || err.Error() != notify.ErrCauseWithheld.Error() {
 		t.Errorf("testWebhookChannel = %v, want %v", err, notify.ErrCauseWithheld)
 	}

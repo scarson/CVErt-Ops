@@ -1,32 +1,60 @@
-<!-- ABOUTME: Checkboxes for the watchlists that narrow an alert rule. -->
+<!-- ABOUTME: Checkboxes for the watchlists that narrow an alert rule or a report. -->
 <!-- ABOUTME: Only the user changes the selection: a failed load or a deleted watchlist leaves it as it is. -->
 
 <script setup lang="ts">
-import { computed, useId } from 'vue'
+import { computed, ref, useId, watch } from 'vue'
 import PageState from '@/components/PageState.vue'
 import { useOrgResource } from '@/composables/useOrgResource'
 import { deletedWatchlistName, loadWatchlists } from '@/lib/watchlists'
 
-defineProps<{ error?: string }>()
+const props = defineProps<{
+  error?: string
+  /** For a dialog, where the title is not to stand out among the labels of its fields. */
+  compact?: boolean
+}>()
+
+defineSlots<{
+  /** What the selection does, and what it means when it is empty. */
+  hint: () => unknown
+  /** What to do about selected watchlists that were deleted. */
+  deleted: () => unknown
+}>()
 
 const selected = defineModel<string[]>({ required: true })
 
 const hintId = useId()
 const errorId = useId()
 
-const { data, status, message, reload } = useOrgResource(loadWatchlists, {
+const { data, status, message, reload, refresh } = useOrgResource(loadWatchlists, {
   fallback: 'Failed to load the watchlists. Your selection stays as it is.',
   // The selection belongs to the org that was active, and the page leaves with it.
   onOrgChange: () => {},
 })
 
-const initial = [...selected.value]
+// Every watchlist that was selected so far. A deleted one keeps its row when it is unchecked, so
+// that keyboard focus stays there.
+const held = ref([...selected.value])
 
-// A deleted watchlist keeps its row when it is unchecked, so that keyboard focus stays there.
+// The selection can also come from outside, with a watchlist made since the list was loaded.
+watch(selected, (ids) => {
+  const added = ids.filter((id) => !held.value.includes(id))
+  if (added.length === 0) return
+  held.value = [...held.value, ...added]
+  if (added.some((id) => !data.value?.some((listed) => listed.id === id))) void refresh()
+})
+
+// A selection is refused when one of its watchlists was deleted, and the list then shows which.
+watch(
+  () => props.error,
+  (error) => {
+    if (error) void refresh()
+  },
+)
+
 const rows = computed(() => {
   const listed = (data.value ?? []).map(({ id, name }) => ({ id, name }))
   const known = new Set(listed.map(({ id }) => id))
-  const deleted = initial.filter((id) => !known.has(id))
+  const deleted = held.value.filter((id) => !known.has(id))
   return [...listed, ...deleted.map((id) => ({ id, name: deletedWatchlistName(id) }))]
 })
 
@@ -43,11 +71,8 @@ function toggle(id: string, event: Event) {
 
 <template>
   <fieldset :aria-describedby="`${hintId} ${errorId}`" class="min-w-0 space-y-2">
-    <legend class="text-lg font-semibold">Watchlists</legend>
-    <p :id="hintId" class="text-sm text-muted-foreground">
-      With watchlists selected, only CVEs that affect an item of one of them match. This applies in addition to
-      the conditions, even when any one condition is enough. With none selected, the conditions alone decide.
-    </p>
+    <legend :class="compact ? 'text-sm font-medium' : 'text-lg font-semibold'">Watchlists</legend>
+    <p :id="hintId" class="text-muted-foreground" :class="compact ? 'text-xs' : 'text-sm'"><slot name="hint" /></p>
     <PageState :status="status" :message="message" loading-text="Loading watchlists..." @retry="reload">
       <p v-if="rows.length === 0" class="text-sm">This organization has no watchlists.</p>
       <div v-else class="max-h-64 space-y-2 overflow-y-auto rounded-md border p-3">
@@ -57,14 +82,13 @@ function toggle(id: string, event: Event) {
             class="size-4 shrink-0 accent-primary"
             :data-testid="`watchlist-${row.id}`"
             :checked="selected.includes(row.id)"
+            :aria-invalid="error ? 'true' : undefined"
             @change="toggle(row.id, $event)"
           />
           <span class="min-w-0 break-words">{{ row.name }}</span>
         </label>
       </div>
-      <p v-if="deletedSelected" class="text-sm">
-        Clear the deleted watchlists: they match no CVE, and a preview or another selection is refused with them.
-      </p>
+      <p v-if="deletedSelected" class="text-sm"><slot name="deleted" /></p>
     </PageState>
     <p :id="errorId" class="text-sm text-destructive" :role="error ? 'alert' : undefined">{{ error }}</p>
   </fieldset>

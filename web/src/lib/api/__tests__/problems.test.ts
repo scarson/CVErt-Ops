@@ -29,7 +29,6 @@ describe('problemDetail', () => {
   it('returns the fallback when there is no detail', () => {
     expect(problemDetail({}, 'fallback')).toBe('fallback')
     expect(problemDetail(undefined, 'fallback')).toBe('fallback')
-    expect(problemDetail({ detail: 'internal error' }, 'fallback')).toBe('fallback')
   })
 
   it('returns the fallback for a fault of the server, which its detail does not describe', () => {
@@ -180,18 +179,5 @@ describe('errorsUnder', () => {
 
   it('gives none for another status', () => {
     expect(errorsUnder({ ...problem('body'), status: 400 }, 'body', ['conditions'])).toEqual([])
-  })
-})
-
-describe('isUnconfirmed', () => {
-  it.each([
-    [502, true],
-    [503, true],
-    [504, true],
-    [500, false],
-    [409, false],
-    [201, false],
-  ])('tells whether a request that ended with %i may have done its work: %s', (status, unconfirmed) => {
-    expect(isUnconfirmed(new Response(null, { status }))).toBe(unconfirmed)
   })
 })

@@ -402,8 +402,6 @@ func TestMCPStartup(t *testing.T) {
 
 	t.Run("an outage keeps the process serving until its input ends", func(t *testing.T) {
 		t.Parallel()
-		closed := newAPIServer(t, func(http.ResponseWriter, *http.Request, string) {})
-		closed.Close()
 		for name, answer := range map[string]func(http.ResponseWriter){
 			"429": func(w http.ResponseWriter) {
 				writeProblem(w, 429, apiclient.ProblemTypeRateLimited, "Too Many Requests", "")
@@ -415,7 +413,9 @@ func TestMCPStartup(t *testing.T) {
 			},
 			"no connection": nil,
 		} {
-			url := closed.URL
+			// Nothing listens on port 1. A port that a closed server had can belong to a
+			// parallel test's server.
+			url := "http://127.0.0.1:1"
 			if answer != nil {
 				url = newAPIServer(t, func(w http.ResponseWriter, _ *http.Request, _ string) { answer(w) }).URL
 			}

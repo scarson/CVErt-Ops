@@ -37,17 +37,19 @@ type Condition struct {
 // cache shares one CompiledRule across goroutines, so it is never mutated after
 // Compile returns.
 type CompiledRule struct {
-	RuleID       uuid.UUID
-	DSLVersion   int
-	predicates   []predicate    // one per SQL condition, in rule order
-	orProducts   *productArrays // every product condition's values of an "or" rule; nil otherwise
-	watchlist    sq.Sqlizer     // watchlist pre-filter; nil when the rule has no watchlists
-	Joins        []string       // optional JOINs (e.g., FTS cve_search_index)
-	PostFilters  []PostFilter   // Go-side regex filters (description_primary only, MVP)
-	Logic        Logic          // and/or — controls PostFilter combination semantics
-	IsEPSSOnly   bool           // all conditions reference epss_score
-	HasEPSS      bool           // any condition references epss_score
-	HasWatchlist bool           // compiled SQL includes a watchlist subquery, which reads watchlist_items: it needs app.org_id set to the rule's org, or RLS bypass
+	RuleID     uuid.UUID
+	DSLVersion int
+	predicates []predicate    // one per SQL condition, in rule order
+	orProducts *productArrays // every product condition's values of an "or" rule; nil otherwise
+	// watchlist builds the watchlist pre-filter for the candidates Where is given; nil when
+	// the rule has no watchlists.
+	watchlist    func(candidateIDs []string) sq.Sqlizer
+	Joins        []string     // optional JOINs (e.g., FTS cve_search_index)
+	PostFilters  []PostFilter // Go-side regex filters (description_primary only, MVP)
+	Logic        Logic        // and/or — controls PostFilter combination semantics
+	IsEPSSOnly   bool         // all conditions reference epss_score
+	HasEPSS      bool         // any condition references epss_score
+	HasWatchlist bool         // compiled SQL includes a watchlist subquery, which reads watchlist_items: it needs app.org_id set to the rule's org, or RLS bypass
 }
 
 // predicate is one compiled condition: a scalar condition on the cves row, or a
@@ -85,7 +87,10 @@ type predicate struct {
 func (c *CompiledRule) Where(candidateIDs []string) sq.Sqlizer {
 	if len(c.predicates) == 0 {
 		// All conditions are regex PostFilters; Compile requires a watchlist then.
-		return c.watchlist
+		if c.watchlist == nil {
+			return nil
+		}
+		return c.watchlist(candidateIDs)
 	}
 	// Compile refuses any logic other than and/or.
 	if c.Logic == LogicOr {
@@ -115,7 +120,7 @@ func (c *CompiledRule) Where(candidateIDs []string) sq.Sqlizer {
 			parts[setAt] = cveSet(branches)
 		}
 		if c.watchlist != nil {
-			return sq.And{sq.Or(parts), c.watchlist}
+			return sq.And{sq.Or(parts), c.watchlist(candidateIDs)}
 		}
 		return sq.Or(parts)
 	}
@@ -128,7 +133,7 @@ func (c *CompiledRule) Where(candidateIDs []string) sq.Sqlizer {
 		parts[i] = cveSet(p.branches(candidateIDs))
 	}
 	if c.watchlist != nil {
-		return append(sq.And(parts), c.watchlist)
+		return append(sq.And(parts), c.watchlist(candidateIDs))
 	}
 	return sq.And(parts)
 }

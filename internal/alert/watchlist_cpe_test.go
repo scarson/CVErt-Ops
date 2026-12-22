@@ -21,18 +21,24 @@ import (
 // application running on it is affected (CVE-2026-3909). CPE watchlist items
 // match both. Dropping the first kind would silently stop alerts for a device
 // someone is watching, which is worse than the noise from the second kind.
-func TestEvaluatorRealtime_CPEWatchlistMatchesRunningOnPlatforms(t *testing.T) {
+//
+// Red Hat names its products with CPE 2.2 URIs, which an item matches as the
+// formatted strings they are stored as.
+func TestEvaluatorRealtime_CPEWatchlistMatchesGoldenCVEs(t *testing.T) {
 	t.Parallel()
 	tests := []struct {
 		name      string
+		feed      string
 		cveID     string
 		watched   string
 		wantMatch bool
 	}{
-		{"hardware named for its firmware", "CVE-2017-12542", "cpe:2.3:h:hp:integrated_lights-out_4", true},
-		{"firmware itself", "CVE-2017-12542", "cpe:2.3:o:hp:integrated_lights-out_4_firmware", true},
-		{"platform an application runs on", "CVE-2026-3909", "cpe:2.3:o:microsoft:windows", true},
-		{"unrelated product", "CVE-2017-12542", "cpe:2.3:a:nodejs:node.js", false},
+		{"hardware named for its firmware", "nvd", "CVE-2017-12542", "cpe:2.3:h:hp:integrated_lights-out_4", true},
+		{"firmware itself", "nvd", "CVE-2017-12542", "cpe:2.3:o:hp:integrated_lights-out_4_firmware", true},
+		{"platform an application runs on", "nvd", "CVE-2026-3909", "cpe:2.3:o:microsoft:windows", true},
+		{"unrelated product", "nvd", "CVE-2017-12542", "cpe:2.3:a:nodejs:node.js", false},
+		{"Red Hat product release", "redhat", "CVE-2026-27962", "cpe:2.3:a:redhat:quay:3.12:", true},
+		{"another Red Hat product release", "redhat", "CVE-2026-27962", "cpe:2.3:a:redhat:quay:3.13:", false},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -42,7 +48,7 @@ func TestEvaluatorRealtime_CPEWatchlistMatchesRunningOnPlatforms(t *testing.T) {
 			ctx := context.Background()
 			orgID := createTestOrg(t, tdb.DB())
 
-			if err := merge.Ingest(ctx, tdb.Store, testutil.GoldenPatch(t, "nvd", tc.cveID), "nvd"); err != nil {
+			if err := merge.Ingest(ctx, tdb.Store, testutil.GoldenPatch(t, tc.feed, tc.cveID), tc.feed); err != nil {
 				t.Fatalf("Ingest: %v", err)
 			}
 			watchlist, err := tdb.CreateWatchlist(ctx, orgID, uuid.NullUUID{}, "platforms", sql.NullString{})

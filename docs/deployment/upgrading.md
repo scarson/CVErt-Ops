@@ -84,6 +84,18 @@ Migration 75 allows one account per email address, whatever its letter case. If 
 
 If migration 75 was interrupted, or stopped with `could not create unique index "users_email_lower_uq"` because an account with a shared address was created while it ran, follow the same steps. Step 1 then may list no account; go on with step 3.
 
+## CPE Watchlists and Red Hat Products
+
+Red Hat, and some records of the CVE Program, name products in the CPE 2.2 form (`cpe:/o:redhat:enterprise_linux:9`). Versions that stored these names as sent could not match them with any CPE watchlist item. They are stored in the CPE 2.3 form (`cpe:2.3:o:redhat:enterprise_linux:9:*:*:*:*:*:*:*`), so an item you already have, such as `cpe:2.3:o:redhat:enterprise_linux:`, can start to match CVEs from Red Hat, and its rules send more alerts.
+
+A CVE stored by an earlier version keeps the old form, and no item matches it, until Red Hat or the CVE Program next changes its record and the feed reads it again. To convert every stored CVE instead, make the two feeds read all their records again:
+
+1. Stop every `serve` and `worker` process, so that no running feed job writes its position back.
+2. Connect to the database as the user that runs migrations and clear the feeds' positions: `UPDATE feed_sync_state SET cursor_json = NULL WHERE feed_name IN ('redhat', 'mitre');`
+3. Start the upgraded processes.
+
+The Red Hat feed reads two records a second, so a full read takes hours, over several runs. Each converted CVE gets a new material hash: an alert rule that already fired for it can fire once more.
+
 ## Rollback Procedure
 
 If the upgrade fails:

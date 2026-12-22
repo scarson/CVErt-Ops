@@ -399,7 +399,12 @@ func TestRecheck_MSRCProductNamesMatchProductConditions(t *testing.T) {
 		return `[{"field":"affected.cpe_product","operator":"eq","value":"` + name + `"}]`
 	}
 	server2022 := f.activeRule(t, ctx, product("microsoft:windows_server_2022"))
-	server2008 := f.activeRule(t, ctx, product("microsoft:windows_server_2008"))
+	// The CVE affects no product of these exact names: longer names that start with one,
+	// such as "Windows 10 Version 1607", are other products.
+	unnamed := make(map[string]uuid.UUID)
+	for _, name := range []string{"microsoft:windows_server_2008", "microsoft:windows_10", "microsoft:windows_server"} {
+		unnamed[name] = f.activeRule(t, ctx, product(name)).ID
+	}
 
 	for _, source := range []string{"msrc", "mitre"} {
 		f.mergeAndEvaluate(t, ctx, f.tdb.Store, testutil.GoldenPatch(t, source, cveID), source)
@@ -410,8 +415,10 @@ func TestRecheck_MSRCProductNamesMatchProductConditions(t *testing.T) {
 		if n := countAlertEventsAt(t, f.db, server2022.ID, cveID, hashes.Material); n != 1 {
 			t.Errorf("after %s: Windows Server 2022 rule has %d events, want 1", source, n)
 		}
-		if n := countAlertEvents(t, f.db, server2008.ID, cveID); n != 0 {
-			t.Errorf("after %s: Windows Server 2008 rule has %d events, want none", source, n)
+		for name, ruleID := range unnamed {
+			if n := countAlertEvents(t, f.db, ruleID, cveID); n != 0 {
+				t.Errorf("after %s: %s rule has %d events, want none", source, name, n)
+			}
 		}
 	}
 }

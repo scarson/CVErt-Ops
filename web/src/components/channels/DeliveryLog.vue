@@ -169,6 +169,10 @@ const {
 
 const channels = computed(() => channelList.value?.items ?? [])
 const channelNames = computed(() => new Map(channels.value.map((c) => [c.id, c.name])))
+// On a channel's page the names are not loaded, and the channel is there.
+function isDeleted(channelId: string): boolean {
+  return !props.channelId && channelsStatus.value === 'ready' && !channelNames.value.has(channelId)
+}
 const filterIsUnlisted = computed(
   () => channelFilter.value !== '' && !channelNames.value.has(channelFilter.value),
 )
@@ -192,7 +196,7 @@ const sendErrors = reactive(new Map<string, string>())
 const sentVersions = reactive(new Map<string, string>())
 
 function canSendAgain(delivery: DeliveryEntry): boolean {
-  if (!atLeast('admin') || delivery.status !== 'failed') return false
+  if (!atLeast('admin') || delivery.status !== 'failed' || isDeleted(delivery.channel_id)) return false
   return sentVersions.get(delivery.id) !== delivery.updated_at
 }
 
@@ -362,9 +366,7 @@ async function sendAgain(delivery: DeliveryEntry) {
                   {{ delivery.last_error }}
                 </TableCell>
                 <TableCell v-if="!channelId" class="max-w-xs min-w-32 break-words whitespace-normal">
-                  <template v-if="channelsStatus === 'ready' && !channelNames.has(delivery.channel_id)">
-                    Deleted channel
-                  </template>
+                  <template v-if="isDeleted(delivery.channel_id)">Deleted channel</template>
                   <RouterLink
                     v-else
                     :to="`/settings/channels/${delivery.channel_id}`"

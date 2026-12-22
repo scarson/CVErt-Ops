@@ -308,6 +308,15 @@ describe('DeliveryLogView', () => {
       ])
     })
 
+    // The server fails such a delivery again, and it counts towards the hourly limit.
+    it('is not offered when the channel was deleted', async () => {
+      list = () => page([{ ...failed, channel_id: 'gone' }])
+      await open()
+
+      expect(get('delivery-d-1').text()).toContain('Deleted channel')
+      expect(byId('replay-d-1').exists()).toBe(false)
+    })
+
     it('sends one request, however often it is pressed, and loads the list again', async () => {
       let answer!: (result: unknown) => void
       mockPOST.mockReturnValue(new Promise((resolve) => (answer = resolve)))

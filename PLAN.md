@@ -265,7 +265,7 @@ A new instance populates itself from the feeds' normal sync: the first run of ea
 | OSV | Pages the bucket's `all.zip` by entry name across jobs | `modified_id.csv` lists changed advisories; only those are fetched |
 | MITRE CVE | The cvelistV5 `main.zip`, walked in resumable pages | The same archive, selecting records by `cveMetadata.dateUpdated` (every entry in the archive has the same file time) |
 | CISA KEV | The single catalog file | The same file |
-| GHSA | REST paging over every advisory | Advisories updated since the cursor |
+| GHSA | REST paging over every advisory | Advisories updated from 15 minutes before the `Date` of the last response onward (GitHub's clock, not the host's) |
 | MSRC | Paged walk of `changes.csv` | Files stamped from 72 hours before the newest merged file onward. Most stamps carry only a date, so a file can be listed behind the cursor |
 | Red Hat | Paged walk of the vendor's listing | Changes since the cursor |
 | EPSS | The current daily CSV | The next day's CSV |

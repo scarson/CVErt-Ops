@@ -8,6 +8,7 @@ import { useFormSave } from '@/composables/useFormSave'
 import { useUnsavedChanges } from '@/composables/useUnsavedChanges'
 import { useAuthStore } from '@/stores/auth'
 import client from '@/lib/api/client'
+import { isUnconfirmed, MAYBE_SAVED } from '@/lib/api/problems'
 import { hasRole } from '@/lib/roles'
 import type { WatchlistEntry } from '@/components/watchlist/CreateWatchlistDialog.vue'
 import AddItemDialog from '@/components/watchlist/AddItemDialog.vue'
@@ -65,6 +66,7 @@ const editDescription = ref('')
 const { saving, summary: saveError, show, save } = useFormSave({
   locations: {},
   fallback: 'Failed to save. Please try again.',
+  unconfirmed: () => MAYBE_SAVED,
 })
 
 /** The edited fields that differ. The server keeps the current value of an omitted field. */
@@ -108,8 +110,22 @@ async function fetchWatchlist() {
   }
 }
 
+/** Reads the watchlist beside what is on screen, which stays as it is when that fails. */
+async function readWatchlist(): Promise<WatchlistEntry | undefined> {
+  try {
+    const { data } = await client.GET('/orgs/{org_id}/watchlists/{id}', {
+      params: { path: { org_id: orgId, id: watchlistId() } },
+    })
+    return data
+  } catch {
+    return undefined
+  }
+}
+
 // Counts the loads of items. A later one supersedes those before it.
 let itemLoads = 0
+// The items removed here. An answer from before the removal can still list one.
+const removedIds = new Set<string>()
 
 // Loads the first page, or with a cursor appends the page after the rows on screen.
 async function fetchItems(cursor?: string) {
@@ -129,7 +145,7 @@ async function fetchItems(cursor?: string) {
     if (!fetchError) {
       // Items are listed in ID order, so one added here can also be on a later page.
       const listed = new Set(cursor ? items.value.map((i) => i.id) : [])
-      const added = data.items.filter((i) => !listed.has(i.id))
+      const added = data.items.filter((i) => !listed.has(i.id) && !removedIds.has(i.id))
       items.value = cursor ? [...items.value, ...added] : added
       itemsNextCursor.value = data.next_cursor
     } else {
@@ -164,14 +180,19 @@ async function saveName() {
 
   const body = changes()
   if (Object.keys(body).length > 0) {
-    const saved = await save(() =>
-      client.PATCH('/orgs/{org_id}/watchlists/{id}', {
+    const saved = await save(async () => {
+      const result = await client.PATCH('/orgs/{org_id}/watchlists/{id}', {
         params: { path: { org_id: orgId, id: watchlistId() } },
         body,
-      }),
-    )
-    if (!saved) return
-    watchlist.value = saved
+      })
+      if (isUnconfirmed(result.response)) {
+        watchlist.value = (await readWatchlist()) ?? watchlist.value
+      }
+      return result
+    })
+    if (saved) watchlist.value = saved
+    // Without an answer, the watchlist that was read again tells whether the changes are stored.
+    else if (Object.keys(changes()).length > 0) return
   }
   editingName.value = false
   show({})
@@ -182,11 +203,13 @@ async function deleteItem(itemId: string) {
   deletingItemIds.value = [...deletingItemIds.value, itemId]
 
   try {
-    const { error: fetchError } = await client.DELETE('/orgs/{org_id}/watchlists/{id}/items/{item_id}', {
+    const { error: fetchError, response } = await client.DELETE('/orgs/{org_id}/watchlists/{id}/items/{item_id}', {
       params: { path: { org_id: orgId, id: watchlistId(), item_id: itemId } },
     })
 
-    if (!fetchError) {
+    // A 404 means that the item is gone, for example by an earlier try whose answer was lost.
+    if (!fetchError || response.status === 404) {
+      removedIds.add(itemId)
       items.value = items.value.filter((i) => i.id !== itemId)
       changeItemCount(-1)
       if (items.value.length === 0 && itemsNextCursor.value && !loadingMore.value && !reloading.value) {
@@ -208,7 +231,7 @@ function onItemAdded(item: WatchlistItemEntry) {
     void reloadItems()
     return
   }
-  items.value = [...items.value, item]
+  if (!items.value.some((i) => i.id === item.id)) items.value = [...items.value, item]
   changeItemCount(1)
 }
 
@@ -217,16 +240,29 @@ async function reloadItems() {
   reloading.value = true
   const loaded = fetchItems()
   const load = itemLoads
+  void loadItemCount()
   await loaded
-  if (load !== itemLoads) return
-  reloading.value = false
-  if (!itemsError.value) await fetchWatchlist()
+  if (load === itemLoads) reloading.value = false
+}
+
+// Counts the loads of the number of items. A later one supersedes those before it.
+let countLoads = 0
+
+async function loadItemCount() {
+  const load = ++countLoads
+  const stored = await readWatchlist()
+  if (load !== countLoads || !stored) return
+  setItemCount(stored.item_count)
 }
 
 function changeItemCount(by: number) {
-  if (watchlist.value) {
-    watchlist.value = { ...watchlist.value, item_count: watchlist.value.item_count + by }
-  }
+  setItemCount((watchlist.value?.item_count ?? 0) + by)
+  // A number that was loaded beside the change may include it already.
+  if (countLoads > 0) void loadItemCount()
+}
+
+function setItemCount(item_count: number) {
+  if (watchlist.value) watchlist.value = { ...watchlist.value, item_count }
 }
 
 function formatIdentifier(item: WatchlistItemEntry): string {

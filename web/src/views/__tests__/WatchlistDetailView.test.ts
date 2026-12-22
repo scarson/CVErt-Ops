@@ -448,6 +448,41 @@ describe('WatchlistDetailView', () => {
       expect(wrapper.find('[role="alert"]').exists()).toBe(false)
     })
 
+    describe('without an answer', () => {
+      const MAY_BE_SAVED =
+        'No answer came back, so the changes may have been saved all the same. You can save them again.'
+
+      async function saveWithoutAnswer(stored: unknown) {
+        mockWatchlistSuccess()
+        mockItemsSuccess([])
+        await mountView()
+        await flushPromises()
+        await clickTestId('edit-name-btn')
+        await flushPromises()
+        await setInputValue('edit-name-input', 'New Name')
+        mockPATCH.mockResolvedValueOnce(problem(504, undefined, 'Please try again.'))
+        mockGET.mockResolvedValueOnce(stored)
+        await clickTestId('save-name-btn')
+        await flushPromises()
+      }
+
+      it('closes the fields when the changes are stored', async () => {
+        await saveWithoutAnswer(ok(makeWatchlist({ name: 'New Name' })))
+        expect(findTestId('edit-name-input')).toBeNull()
+        expect(findTestId('watchlist-name')!.textContent).toContain('New Name')
+        expect(wrapper.find('[role="alert"]').exists()).toBe(false)
+      })
+
+      it.each([
+        ['they are not stored', ok(makeWatchlist())],
+        ['the watchlist does not load either', problem(503, undefined, 'Could not reach the server.')],
+      ])('keeps the text and says what is known when %s', async (_what, stored) => {
+        await saveWithoutAnswer(stored)
+        expect(getInput('edit-name-input').value).toBe('New Name')
+        expect(wrapper.get('[role="alert"]').text()).toBe(MAY_BE_SAVED)
+      })
+    })
+
     it('shows why a name is refused', async () => {
       mockWatchlistSuccess()
       mockItemsSuccess([])
@@ -532,6 +567,20 @@ describe('WatchlistDetailView', () => {
       expect(wrapper.text()).not.toContain('No items in this watchlist')
     })
 
+    // The answer to an earlier try can be lost after the server removed the item.
+    it('removes an item that the server no longer has', async () => {
+      mockWatchlistSuccess()
+      mockItemsSuccess([makePackageItem()])
+      await mountView()
+      await flushPromises()
+      mockDELETE.mockResolvedValueOnce(problem(404, undefined, 'not found'))
+      await clickTestId('delete-item-btn')
+      await flushPromises()
+
+      expect(wrapper.find('[role="alert"]').exists()).toBe(false)
+      expect(wrapper.text()).toContain('No items in this watchlist')
+    })
+
     it('shows error and keeps item when DELETE fails', async () => {
       mockWatchlistSuccess()
       mockItemsSuccess([makePackageItem({ id: 'item-1', package_name: 'survivor-pkg' })])
@@ -539,10 +588,7 @@ describe('WatchlistDetailView', () => {
       await flushPromises()
 
       mockDELETE.mockReset()
-      mockDELETE.mockResolvedValueOnce({
-        data: undefined,
-        error: { status: 500, detail: 'Server error' },
-      })
+      mockDELETE.mockResolvedValueOnce(problem(500, undefined, 'Server error'))
 
       const deleteBtn = wrapper.find('[data-testid="delete-item-btn"]')
       await deleteBtn.trigger('click')
@@ -704,6 +750,111 @@ describe('WatchlistDetailView', () => {
       expect(wrapper.text()).toContain('npm/added')
       expect(wrapper.text()).not.toContain('npm/two')
       expect((findTestId('load-more-btn') as HTMLButtonElement).disabled).toBe(false)
+    })
+
+    describe('while another request is under way', () => {
+      const WATCHLIST = '/orgs/{org_id}/watchlists/{id}'
+      const ITEMS = `${WATCHLIST}/items`
+      const ITEM = `${ITEMS}/{item_id}`
+      const one = makePackageItem({ id: 'i-1', package_name: 'one' })
+      const two = makePackageItem({ id: 'i-2', package_name: 'two' })
+      const page = (...listed: unknown[]) => ok({ items: listed, next_cursor: 'page-2' })
+      const counted = (item_count: number) => ok(makeWatchlist({ item_count }))
+      const partialNote = () => findTestId('items-partial-note')!.textContent
+      const loadMore = () => findTestId('load-more-btn') as HTMLButtonElement
+
+      let gets: ReturnType<typeof holdOrgRequests>
+      let deletes: ReturnType<typeof holdOrgRequests>
+
+      // Shows two of five items, and holds every later request.
+      beforeEach(async () => {
+        mockWatchlistSuccess(makeWatchlist({ item_count: 5 }))
+        mockItemsSuccess([one, two], 'page-2')
+        await mountView()
+        await flushPromises()
+        gets = holdOrgRequests(mockGET)
+        deletes = holdOrgRequests(mockDELETE)
+      })
+
+      const added = async (item: unknown) => {
+        wrapper.findComponent({ name: 'AddItemDialog' }).vm.$emit('added', item)
+        await flushPromises()
+      }
+
+      it('offers no later page until the items are loaded', async () => {
+        await unconfirmed()
+        expect(loadMore().disabled).toBe(true)
+        await gets.answer(ITEMS, TEST_ORG_ID, page(one, two))
+        expect(loadMore().disabled).toBe(false)
+      })
+
+      it('offers a later page again when the items do not load', async () => {
+        await unconfirmed()
+        await gets.answer(ITEMS, TEST_ORG_ID, problem(503, undefined, 'Could not reach the server.'))
+        expect(loadMore().disabled).toBe(false)
+      })
+
+      it('does not list an item again that was removed before the answer', async () => {
+        await unconfirmed()
+        await clickTestId('delete-item-btn')
+        await deletes.answer(ITEM, TEST_ORG_ID, ok(undefined))
+        await gets.answer(ITEMS, TEST_ORG_ID, page(one, two))
+        await gets.answer(WATCHLIST, TEST_ORG_ID, counted(5))
+        await gets.answer(WATCHLIST, TEST_ORG_ID, counted(4))
+
+        expect(wrapper.text()).not.toContain('npm/one')
+        expect(partialNote()).toContain('1 of 4')
+      })
+
+      it('counts a removal once that ends after the items were loaded', async () => {
+        await clickTestId('delete-item-btn')
+        await unconfirmed()
+        await gets.answer(ITEMS, TEST_ORG_ID, page(two))
+        await gets.answer(WATCHLIST, TEST_ORG_ID, counted(4))
+        await deletes.answer(ITEM, TEST_ORG_ID, ok(undefined))
+        await gets.answer(WATCHLIST, TEST_ORG_ID, counted(4))
+
+        expect(partialNote()).toContain('1 of 4')
+      })
+
+      it('lists and counts an item once that is listed before its answer comes', async () => {
+        const three = makePackageItem({ id: 'i-3', package_name: 'three' })
+        await unconfirmed()
+        await gets.answer(ITEMS, TEST_ORG_ID, page(one, two, three))
+        await gets.answer(WATCHLIST, TEST_ORG_ID, counted(6))
+        await added(three)
+        await gets.answer(WATCHLIST, TEST_ORG_ID, counted(6))
+
+        expect(wrapper.text().split('npm/three')).toHaveLength(2)
+        expect(partialNote()).toContain('3 of 6')
+      })
+
+      it('keeps the name being edited when the number of items does not load', async () => {
+        await clickTestId('edit-name-btn')
+        await flushPromises()
+        await setInputValue('edit-name-input', 'New Name')
+        await unconfirmed()
+        await gets.answer(ITEMS, TEST_ORG_ID, page(one, two))
+        await gets.answer(WATCHLIST, TEST_ORG_ID, problem(503, undefined, 'Could not reach the server.'))
+
+        expect(getInput('edit-name-input').value).toBe('New Name')
+        expect(wrapper.find('[role="alert"]').exists()).toBe(false)
+      })
+
+      it('keeps a name that was saved after the number of items was asked for', async () => {
+        await unconfirmed()
+        await clickTestId('edit-name-btn')
+        await flushPromises()
+        await setInputValue('edit-name-input', 'New Name')
+        mockPatchSuccess(makeWatchlist({ name: 'New Name', item_count: 5 }))
+        await clickTestId('save-name-btn')
+        await flushPromises()
+        await gets.answer(ITEMS, TEST_ORG_ID, page(one, two))
+        await gets.answer(WATCHLIST, TEST_ORG_ID, counted(6))
+
+        expect(findTestId('watchlist-name')!.textContent).toContain('New Name')
+        expect(partialNote()).toContain('2 of 6')
+      })
     })
   })
 

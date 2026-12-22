@@ -9,7 +9,7 @@ import SavedSearchForm from '@/components/savedSearches/SavedSearchForm.vue'
 import { useOrgResource } from '@/composables/useOrgResource'
 import { useOrgRole } from '@/composables/useOrgRole'
 import client from '@/lib/api/client'
-import { canModify } from '@/lib/savedSearches'
+import { NOT_FOUND, canModify } from '@/lib/savedSearches'
 
 /** The search to edit. Without one, the page is for a new search. */
 const props = defineProps<{ id?: string }>()
@@ -45,6 +45,11 @@ watch(() => props.id, reload)
 
 const refused = computed(() => search.value !== null && !canModify(search.value, role.value))
 
+const text = computed(() => {
+  if (refused.value) return 'Only the person who made this search, or an admin, can change it.'
+  return status.value === 'notFound' ? NOT_FOUND : message.value
+})
+
 const toList = { label: 'Back to saved searches', to: LIST }
 const back = computed(() =>
   props.id === undefined || status.value === 'notFound'
@@ -61,7 +66,7 @@ const back = computed(() =>
 
     <PageState
       :status="refused ? 'forbidden' : status"
-      :message="refused ? 'Only the person who made this search, or an admin, can change it.' : message"
+      :message="text"
       :back="back"
       loading-text="Loading the saved search..."
       @retry="reload"

@@ -122,6 +122,12 @@ describe('SavedSearchDetailView', () => {
       expect(runs()).toEqual([])
     })
 
+    it('not found: says that the search may be private to another member', async () => {
+      answers[SEARCH] = problem(404, undefined, 'not found')
+      await openPage()
+      expect(wrapper.text()).toContain('It was deleted, is private to the person who made it, or belongs to another organization.')
+    })
+
     it('shows a failure and loads again on request', async () => {
       api.GET.mockRejectedValueOnce(new Error('Network error'))
       await openPage()
@@ -280,6 +286,7 @@ describe('SavedSearchDetailView', () => {
       api.POST.mockResolvedValue(invalidQuery())
       await openPage('member')
       expect(get('invalid-query').find('a').exists()).toBe(false)
+      expect(get('invalid-query').text()).toContain('The person who made it, or an admin, can correct it.')
     })
   })
 
@@ -307,6 +314,7 @@ describe('SavedSearchDetailView', () => {
   describe('delete', () => {
     it.each([
       [true, true, 'Everyone in the organization loses it. This cannot be undone.'],
+      [true, false, 'Another member made it. Everyone in the organization loses it. This cannot be undone.'],
       [false, true, 'This cannot be undone.'],
     ])('of a search that is shared (%s), by the caller (%s), states what is lost', async (is_shared, is_creator, text) => {
       setSearch({ is_shared, is_creator })

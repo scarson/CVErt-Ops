@@ -13,7 +13,7 @@ import { useOrgResource, type ResourceStatus } from '@/composables/useOrgResourc
 import { useOrgRole } from '@/composables/useOrgRole'
 import client from '@/lib/api/client'
 import { formatDateTime } from '@/lib/dates'
-import { canModify, changeRefusal, queryInWords } from '@/lib/savedSearches'
+import { NOT_FOUND, canModify, changeRefusal, queryInWords } from '@/lib/savedSearches'
 import { useAuthStore } from '@/stores/auth'
 
 const props = defineProps<{ id: string }>()
@@ -130,7 +130,7 @@ function onDeleted() {
 
     <PageState
       :status="status"
-      :message="message"
+      :message="status === 'notFound' ? NOT_FOUND : message"
       :back="{ label: 'Back to saved searches', to: LIST }"
       loading-text="Loading the saved search..."
       @retry="reload"
@@ -168,9 +168,13 @@ function onDeleted() {
       v-model:open="deleting"
       title="Delete this search?"
       :description="
-        search.is_shared
-          ? 'Everyone in the organization loses it. This cannot be undone.'
-          : 'This cannot be undone.'
+        [
+          !search.is_creator && 'Another member made it.',
+          search.is_shared && 'Everyone in the organization loses it.',
+          'This cannot be undone.',
+        ]
+          .filter(Boolean)
+          .join(' ')
       "
       confirm-label="Delete"
       pending-label="Deleting..."

@@ -9,6 +9,9 @@ import { hasRole } from '@/lib/roles'
 
 export type SavedSearch = components['schemas']['SavedSearchEntry']
 
+/** The text for a search the server does not find, which is its answer for a private one of another member too. */
+export const NOT_FOUND = 'It was deleted, is private to the person who made it, or belongs to another organization.'
+
 /** Whether the server lets a caller with this role edit and delete the search. */
 export function canModify(
   search: Pick<SavedSearch, 'is_creator' | 'is_shared'>,

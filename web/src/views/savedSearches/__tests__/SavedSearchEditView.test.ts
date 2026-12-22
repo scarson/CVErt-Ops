@@ -133,6 +133,7 @@ describe('SavedSearchEditView', () => {
       answers[SEARCH] = problem(404, undefined, 'not found')
       await openPage(EDIT)
       expect(wrapper.text()).toContain('Not found')
+      expect(wrapper.text()).toContain('It was deleted, is private to the person who made it, or belongs to another organization.')
       expect(wrapper.get('a[href="/saved-searches"]').text()).toBe('Back to saved searches')
     })
 

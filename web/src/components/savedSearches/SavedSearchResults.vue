@@ -73,6 +73,7 @@ function turn(page: () => void) {
     <RouterLink v-if="canEdit" :to="`/saved-searches/${searchId}/edit`" class="underline underline-offset-4">
       Edit the search
     </RouterLink>
+    <template v-else>The person who made it, or an admin, can correct it.</template>
   </p>
   <div v-else class="space-y-4">
     <PageState

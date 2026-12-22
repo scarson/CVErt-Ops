@@ -18,9 +18,11 @@ func reloadApplier(holder *config.Holder, eventWriter *secure.EventWriter) func(
 		if rc == nil {
 			return
 		}
-		if rc.LogLevel != "" {
-			logLevel.Set(parseLogLevel(rc.LogLevel))
-			slog.Info("log level updated", "level", rc.LogLevel)
+		if level, err := config.ParseLogLevel(rc.LogLevel); err != nil {
+			slog.Error("log level not updated", "error", err)
+		} else {
+			logLevel.Set(level)
+			slog.Info("log level updated", "level", level)
 		}
 		configureSyslog(eventWriter, rc)
 	}

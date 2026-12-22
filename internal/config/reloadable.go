@@ -137,10 +137,14 @@ func LoadFromSecretsFile(path string, baseline *ReloadableConfig) (*ReloadableCo
 		rc.SSOEncryptionKeyPrev = key
 	}
 
-	// String fields — only overwrite when present in the file.
-	if v, ok := kv["LOG_LEVEL"]; ok {
+	if v := kv["LOG_LEVEL"]; v != "" {
+		if _, err := ParseLogLevel(v); err != nil {
+			return nil, err
+		}
 		rc.LogLevel = v
 	}
+
+	// String fields — only overwrite when present in the file.
 	if v, ok := kv["SMTP_HOST"]; ok {
 		rc.SMTPHost = v
 	}

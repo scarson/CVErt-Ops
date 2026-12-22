@@ -843,8 +843,8 @@ func newAPIServer(st *store.Store, cfg *config.Config, deps api.ServerDeps) (*ap
 
 // validateConfig enforces startup invariants of serve and worker that environment
 // parsing cannot express: JWT_SECRET minimum length, a valid SSO_ENCRYPTION_KEY
-// (and SSO_ENCRYPTION_KEY_PREVIOUS when set), and HTTPS for EXTERNAL_URL outside
-// development. Commands that call config.Load but do not need the key to start
+// (and SSO_ENCRYPTION_KEY_PREVIOUS when set), a known LOG_LEVEL, and HTTPS for
+// EXTERNAL_URL outside development. Commands that call config.Load but do not need the key to start
 // (doctor, quota, validate-feeds) start without it; migrate reads only
 // config.LoadMigration.
 func validateConfig(cfg *config.Config) error {
@@ -856,6 +856,9 @@ func validateConfig(cfg *config.Config) error {
 	// corrected to the key in use before the change, not replaced.
 	if _, _, err := cfg.EncryptionKeys(); err != nil {
 		return fmt.Errorf("%w (keys are made with: openssl rand -hex 32)", err)
+	}
+	if _, err := config.ParseLogLevel(cfg.LogLevel); err != nil {
+		return err
 	}
 	if !cfg.IsDevelopment() && !strings.HasPrefix(cfg.ExternalURL, "https://") {
 		return fmt.Errorf("EXTERNAL_URL must use https:// in non-development environments (got %q)", cfg.ExternalURL)
@@ -874,27 +877,15 @@ var logLevel slog.LevelVar
 // The logger writes to out, and every record logged with a context carries the
 // attributes that context holds (request_id, user_id, org_id; logpkg.NewHandler).
 func newLogger(cfg *config.Config, out io.Writer) *slog.Logger {
-	logLevel.Set(parseLogLevel(cfg.LogLevel))
+	// validateConfig has refused a name that is no level.
+	level, _ := config.ParseLogLevel(cfg.LogLevel)
+	logLevel.Set(level)
 
 	opts := &slog.HandlerOptions{Level: &logLevel}
 	if cfg.LogFormat == "text" || cfg.IsDevelopment() {
 		return slog.New(logpkg.NewHandler(slog.NewTextHandler(out, opts)))
 	}
 	return slog.New(logpkg.NewHandler(slog.NewJSONHandler(out, opts)))
-}
-
-// parseLogLevel converts a string level name to an slog.Level.
-func parseLogLevel(s string) slog.Level {
-	switch s {
-	case "debug":
-		return slog.LevelDebug
-	case "warn":
-		return slog.LevelWarn
-	case "error":
-		return slog.LevelError
-	default:
-		return slog.LevelInfo
-	}
 }
 
 // poolStatter adapts *pgxpool.Pool to the metrics.PoolStatter interface.

@@ -9,7 +9,7 @@ import (
 
 func TestChunkedFormats_BudgetWithinStuckThreshold(t *testing.T) {
 	t.Parallel()
-	w := NewWorker(nil, nil, WorkerConfig{MaxConcurrentPerOrg: 1}, SmtpConfig{}, "", SecretKeys)
+	w := NewWorker(nil, nil, WorkerConfig{MaxConcurrentPerOrg: 1}, FixedSMTP(SmtpConfig{}), "", SecretKeys)
 	for _, format := range []string{WebhookFormatSlack, WebhookFormatTeams} {
 		f, ok := w.chunkedFormat(format)
 		if !ok {
@@ -43,7 +43,7 @@ func TestTeamsPace(t *testing.T) {
 func TestNewWorker_SharesTeamsPacer(t *testing.T) {
 	t.Parallel()
 	for range 2 {
-		w := NewWorker(nil, nil, WorkerConfig{MaxConcurrentPerOrg: 1}, SmtpConfig{}, "", SecretKeys)
+		w := NewWorker(nil, nil, WorkerConfig{MaxConcurrentPerOrg: 1}, FixedSMTP(SmtpConfig{}), "", SecretKeys)
 		f, _ := w.chunkedFormat(WebhookFormatTeams)
 		if f.pacer != teamsPacer || f.pacer == slackPacer {
 			t.Errorf("Teams pacer = %p, want teamsPacer (%p), not slackPacer (%p)", f.pacer, teamsPacer, slackPacer)

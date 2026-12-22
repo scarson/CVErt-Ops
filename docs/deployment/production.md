@@ -174,6 +174,23 @@ CVErt Ops outputs structured JSON logs (`LOG_FORMAT=json`). Ship to your log agg
 - **Loki + Promtail**: Lightweight, pairs well with Grafana
 - **ELK/OpenSearch**: Full-text search over logs
 
+### SIEM Forwarding (syslog)
+
+Security events (sign-in failures, lockouts, token reuse, MFA and admin actions) are written to the database, at most 10 a minute for one event type and client address. `serve` also forwards the same events to a syslog collector when `SIEM_SYSLOG_ADDR` is set:
+
+| Setting | Value |
+|---------|-------|
+| `SIEM_SYSLOG_ADDR` | `udp://host:port` or `tcp://host:port`; empty turns forwarding off |
+| `SIEM_SYSLOG_FORMAT` | `json` (default) or `cef` |
+
+- **Header.** Every message, JSON or CEF, starts with an RFC 5424 header: priority (facility 10; severity critical, warning or informational), version 1, a UTC timestamp, the host name, `cvert-ops` and the process ID.
+- **Framing.** Over TCP each message ends with a line feed (`LF`): the non-transparent framing of RFC 6587 §3.4.2, not octet counting. rsyslog, Splunk TCP inputs and line-based collectors read it without extra configuration; syslog-ng's `network()` driver needs `flags(syslog-protocol)` to parse the header. A message never contains a line feed itself: JSON and CEF both escape newlines, and CEF messages have other control characters replaced by spaces. Over UDP each datagram is one message.
+- **Content.** Both formats carry the event type, severity, client address, email, user ID, organization ID and the event's details. CEF puts them in `src`, `suser`, `suid`, `cs1` (label `org_id`) and `cs2` (label `details`, a JSON object). Details longer than 1,000 bytes, such as a very long API key name, are replaced by a note, so that the message still fits a datagram; the database has them in full.
+- **No encryption.** The stream is plain text. Send it to a collector on the same private network, or to a local relay that forwards it over TLS.
+- **When the collector is down.** Up to 1,000 events wait in memory while the server reconnects (after 250 ms at first, then at growing intervals of up to 30 seconds), and are sent in order once the collector is back. Further events are not forwarded. At shutdown the server spends up to 3 seconds sending what is queued. Requests never wait for the collector.
+- **Lost events.** `cvertops_security_events_syslog_dropped_total` counts events that were not forwarded, and the server log records them; alert on any increase. Syslog over UDP or plain TCP has no acknowledgements, so events in flight when a collector dies can be lost without being counted. They are still in the database (`GET /api/v1/admin/security-events`).
+- **Changing it.** Both settings can be reloaded without a restart: set them in the secrets file (`CVERTOPS_SECRETS_FILE`) and reload, as the [secret rotation runbook](runbooks/secret-rotation.md) describes. The previous collector gets up to 3 seconds to take the events already queued for it; what it does not take is counted and logged as lost. Change the environment as well, because a restart reads only that.
+
 ## Security Checklist
 
 - [ ] `COOKIE_SECURE=true` — HTTPS-only cookies

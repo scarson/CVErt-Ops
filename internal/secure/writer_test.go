@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"net"
 	"runtime"
 	"slices"
 	"sync"
@@ -182,7 +183,7 @@ func TestSecurityEventWriter_DifferentKeysNotLimited(t *testing.T) {
 	}
 }
 
-func TestSecurityEventWriter_SetSyslogRaceSafe(t *testing.T) {
+func TestSecurityEventWriter_ConfigureSyslogDuringWrites(t *testing.T) {
 	db := testutil.NewTestDB(t)
 	logs := captureWriterLog(t, rateLimitedMsg, atCapacityMsg)
 	ew := secure.NewEventWriter(db.Store)
@@ -207,19 +208,22 @@ func TestSecurityEventWriter_SetSyslogRaceSafe(t *testing.T) {
 		}()
 	}
 
-	// Concurrently call SetSyslog while writes are in flight.
-	// Use nil to avoid needing a real syslog connection — the point is
-	// to exercise the concurrent access path under the race detector.
+	// Concurrently switch between two UDP collectors while writes are in flight. A
+	// writer closed before the last event was sent to it would log an error, which
+	// checkWriterLog reports.
+	addrs := []string{listenUDP(t), listenUDP(t)}
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
-		for range 100 {
-			ew.SetSyslog(nil)
+		for i := range 100 {
+			if err := ew.ConfigureSyslog(addrs[i%2], "json"); err != nil {
+				t.Errorf("configure syslog: %v", err)
+			}
 		}
 	}()
 
 	wg.Wait()
-	// The race detector checks SetSyslog against the writes. Every write is also
+	// The race detector checks ConfigureSyslog against the writes. Every write is also
 	// accounted for: stored, or dropped by the rate limiter or at capacity. The split
 	// is not fixed, because the limiter's window can roll over during a slow run.
 	ew.Stop()
@@ -361,4 +365,15 @@ func countSecurityEvents(t *testing.T, ctx context.Context, db *testutil.TestDB)
 		t.Fatalf("count security events: %v", err)
 	}
 	return count
+}
+
+// listenUDP opens a UDP socket that takes syslog messages and returns its syslog address.
+func listenUDP(t *testing.T) string {
+	t.Helper()
+	conn, err := (&net.ListenConfig{}).ListenPacket(t.Context(), "udp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	t.Cleanup(func() { _ = conn.Close() })
+	return "udp://" + conn.LocalAddr().String()
 }

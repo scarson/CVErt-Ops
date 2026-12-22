@@ -88,7 +88,7 @@ const canSubmit = computed(() => {
   if (itemType.value === 'package') {
     return ecosystem.value !== '' && packageName.value.trim() !== ''
   }
-  return cpeNormalized.value.trim().startsWith('cpe:2.3:')
+  return cpeNormalized.value.trim().toLowerCase().startsWith('cpe:2.3:')
 })
 
 function resetForm() {

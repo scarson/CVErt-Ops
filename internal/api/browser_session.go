@@ -44,7 +44,8 @@ func (srv *Server) sessionNamedByAccessToken(rawAccessToken string) uuid.UUID {
 	if rawAccessToken == "" {
 		return uuid.Nil
 	}
-	claims, err := auth.ParseAccessToken(rawAccessToken, srv.jwtSecret(), srv.jwtPreviousSecretBytes())
+	active, previous := srv.jwtVerifySecrets()
+	claims, err := auth.ParseAccessToken(rawAccessToken, active, previous)
 	if err != nil {
 		return uuid.Nil
 	}

@@ -60,7 +60,7 @@ func ageAlertEvents(t *testing.T, db *sql.DB, ruleID uuid.UUID, cveIDs ...string
 // runRecoveryPass runs one orphan recovery pass of a notification worker over tdb's store,
 // with the real dispatcher and debounceSeconds.
 func runRecoveryPass(ctx context.Context, tdb *testutil.TestDB, debounceSeconds int) {
-	w := notify.NewWorker(tdb.Store, nil, notify.WorkerConfig{MaxConcurrentPerOrg: 1}, notify.SmtpConfig{}, "", nil)
+	w := notify.NewWorker(tdb.Store, nil, notify.WorkerConfig{MaxConcurrentPerOrg: 1}, notify.FixedSMTP(notify.SmtpConfig{}), "", nil)
 	w.SetDispatcher(notify.NewDispatcher(tdb.Store, debounceSeconds))
 	w.RunRecoveryOnce(ctx)
 }

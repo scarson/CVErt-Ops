@@ -361,6 +361,24 @@ func (q *Queries) SoftDeleteWatchlistItemsByID(ctx context.Context, arg SoftDele
 	return err
 }
 
+const softDeleteWatchlistItemsOfList = `-- name: SoftDeleteWatchlistItemsOfList :exec
+UPDATE watchlist_items
+SET deleted_at = now()
+WHERE watchlist_id = $1 AND org_id = $2 AND deleted_at IS NULL
+`
+
+type SoftDeleteWatchlistItemsOfListParams struct {
+	WatchlistID uuid.UUID
+	OrgID       uuid.UUID
+}
+
+// Soft-deletes the live items of a watchlist that is being deleted, so that rules and
+// reports still bound to it match nothing.
+func (q *Queries) SoftDeleteWatchlistItemsOfList(ctx context.Context, arg SoftDeleteWatchlistItemsOfListParams) error {
+	_, err := q.db.ExecContext(ctx, softDeleteWatchlistItemsOfList, arg.WatchlistID, arg.OrgID)
+	return err
+}
+
 const updateWatchlist = `-- name: UpdateWatchlist :one
 UPDATE watchlists
 SET name        = $3,

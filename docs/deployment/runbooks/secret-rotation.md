@@ -2,9 +2,36 @@
 
 This runbook documents step-by-step procedures for rotating secrets used by CVErt Ops. Each procedure includes prerequisites, detailed steps, verification, and rollback instructions. Follow these procedures during scheduled rotation cycles or in response to a suspected credential compromise.
 
+## The secrets file
+
+`CVERTOPS_SECRETS_FILE` names a file of settings that `serve` can take on without a restart: the JWT secrets, the encryption keys, `SMTP_*`, `SIEM_SYSLOG_*` and `LOG_LEVEL`. It ignores any other name in the file.
+
+- **Only a reload reads it.** At startup every process reads its environment, and the standalone `worker` never reads the file. Make each change in the environment as well (under Docker Compose, in `.env`): otherwise the next restart brings back the environment's older values.
+- **Format.** One `KEY=VALUE` per line, `#` for comments. The value is everything after the first `=`, so do not put quotes around it, even if `.env` has them. A reload refuses the whole file, and changes nothing, if a line is not `KEY=VALUE` or a value is invalid.
+- **Writing it.** Write a new file and move it over the old one, so that a reload never reads half a file.
+- **Under Docker Compose** the file must be in the `app` container: mount its directory (not the file alone, which would keep showing the old file after a move) with a Compose override, and set `CVERTOPS_SECRETS_FILE` to the path inside the container. The container's user (uid 65532) must be able to read it.
+
+**To reload,** do one of these:
+
+```bash
+# Unix: the process ID of serve. SIGHUP would end a standalone worker.
+kill -HUP <pid>
+
+# Docker Compose ($COMPOSE is defined under "Encryption Key Rotation")
+$COMPOSE kill -s HUP app
+
+# All platforms: with the access_token cookie of a signed-in site admin. API keys are refused.
+curl -X POST -b "access_token=$ACCESS_TOKEN" -H "X-Requested-By: CVErt-Ops" \
+  https://<host>/api/v1/admin/reload-config
+```
+
+The API answers `{"message":"config reloaded"}`, or `400` if the file was refused; the server log says why. After SIGHUP, look for "config reloaded successfully" (written at `LOG_LEVEL=info` or `debug`) or "config reload failed" in the log. Reload every `serve` process if you run more than one. `GET /api/v1/admin/config` (or Admin > System) shows the settings in force, secrets as `***`.
+
 ## JWT Key Rotation (dual-key, zero-downtime)
 
-**Prerequisites:** Access to server config (secrets file), ability to trigger SIGHUP or call the admin API reload endpoint.
+**Prerequisites:** A secrets file, and a way to reload it (see above).
+
+If the current secret may have leaked, do not keep it as the previous one: leave out step 2, give `JWT_SECRET_PREVIOUS` an empty value and reload once. That signs every user out.
 
 1. Generate a new JWT secret (>= 32 bytes):
 
@@ -12,19 +39,11 @@ This runbook documents step-by-step procedures for rotating secrets used by CVEr
    openssl rand -base64 48
    ```
 
-2. Set `JWT_SECRET_PREVIOUS` to the current `JWT_SECRET` value in the secrets file.
+2. In the secrets file, set `JWT_SECRET_PREVIOUS` to the `JWT_SECRET` value in use (on the first rotation, the environment's).
 
 3. Set `JWT_SECRET` to the newly generated value in the secrets file.
 
-4. Reload config:
-
-   ```bash
-   # Unix
-   kill -HUP <pid>
-
-   # All platforms
-   curl -X POST https://<host>/api/v1/admin/reload-config
-   ```
+4. Reload config.
 
 5. Wait for all existing tokens to expire:
    - Access tokens: 15 minutes
@@ -32,19 +51,17 @@ This runbook documents step-by-step procedures for rotating secrets used by CVEr
 
    > **Warning:** Removing the previous key before tokens expire will immediately invalidate all sessions signed with the old key.
 
-6. Remove `JWT_SECRET_PREVIOUS` from the secrets file.
+6. Remove `JWT_SECRET_PREVIOUS` from the secrets file, or give it an empty value.
 
-7. Reload config again (SIGHUP or admin API).
+7. Reload config again (SIGHUP or admin API). Tokens signed with the previous secret are refused from then on.
 
-8. **Verify:**
+   A reload ends the previous secret when `JWT_SECRET_PREVIOUS` is empty in the file, and when its line is missing and either the file sets `JWT_SECRET` or the loaded previous secret came from the file. A file that names neither secret leaves a previous secret from the environment in place: to end that one without a restart, put `JWT_SECRET_PREVIOUS=` in the file.
 
-   ```bash
-   cvert-ops doctor
-   ```
+   `SSO_ENCRYPTION_KEY_PREVIOUS` behaves differently on purpose: no reload removes it. A removed JWT secret only signs users out, while a removed encryption key would make the data still encrypted under it unreadable.
 
-   The `jwt_configuration` check should pass.
+8. **Verify:** `GET /api/v1/admin/config` shows `jwt_secret_previous` as an empty string, and the `jwt_configuration` check of `GET /api/v1/admin/doctor` passes. The `cvert-ops doctor` command checks the environment it runs in, not the settings a running server has reloaded.
 
-**Rollback:** Swap `JWT_SECRET` back to the previous value, clear `JWT_SECRET_PREVIOUS`, and reload config.
+**Rollback:** Swap the values of `JWT_SECRET` and `JWT_SECRET_PREVIOUS` and reload config, then finish from step 5. With `JWT_SECRET_PREVIOUS` empty instead, users who signed in or refreshed their session since step 4 are signed out.
 
 ## Encryption Key Rotation (dual-key + re-encryption)
 
@@ -127,7 +144,7 @@ COMPOSE="docker compose -f docker/compose.yml -f docker/compose.prod.yml --profi
    GRANT cvert_app TO cvert_app_v2;
    ```
 
-2. Update `DATABASE_URL` in the secrets file with the new credentials.
+2. Update `DATABASE_URL` with the new credentials in the environment of every `serve` and `worker` process. It is not read from the secrets file. Under Docker Compose, set `APP_DB_PASSWORD` in `.env` instead, as [App database password](app-db-password.md) describes.
 
 3. **Restart the service.** The database connection pool is initialized at startup and is not hot-reloadable.
 
@@ -152,21 +169,20 @@ COMPOSE="docker compose -f docker/compose.yml -f docker/compose.prod.yml --profi
 1. Update the following values in the secrets file:
    - `SMTP_HOST`
    - `SMTP_PORT`
+   - `SMTP_FROM`
    - `SMTP_USERNAME`
    - `SMTP_PASSWORD`
    - `SMTP_TLS`
 
-2. Reload config (SIGHUP or admin API).
+   An empty `SMTP_USERNAME` or `SMTP_PASSWORD` clears the loaded value. A missing line, and an empty `SMTP_PORT` or `SMTP_TLS`, keep it. Make the same change in the environment, so that a restart does not bring back the old values.
 
-3. **Verify:**
+2. Reload config (SIGHUP or admin API). `serve` sends the next email, of every kind, with the new settings; an email already being sent finishes with the old ones.
 
-   ```bash
-   cvert-ops doctor
-   ```
+3. If you run the standalone `worker`, restart it with the changed environment (under Docker Compose, `$COMPOSE up -d`): it sends notifications too, and does not reload.
 
-   The `smtp_connectivity` check should pass.
+4. **Verify:** the `smtp_connectivity` check of `GET /api/v1/admin/doctor` should pass. It connects to the server the reloaded settings name, but does not sign in to it. The `cvert-ops doctor` command checks its own environment instead.
 
-4. Send a test notification to verify end-to-end delivery.
+5. Send a test notification to verify the credentials and end-to-end delivery.
 
 **Rollback:** Revert SMTP credentials in the secrets file and reload config.
 
@@ -178,14 +194,14 @@ COMPOSE="docker compose -f docker/compose.yml -f docker/compose.prod.yml --profi
 
    > **Warning:** Do NOT revoke the old client secret yet. Keep it active until the new secret is verified.
 
-2. Update the corresponding environment variable in the secrets file:
+2. Update the corresponding environment variable of `serve` (under Docker Compose, in `.env`). It is not read from the secrets file:
    - GitHub: `GITHUB_CLIENT_SECRET`
    - Google: `GOOGLE_CLIENT_SECRET`
 
-3. **Restart the service.** OAuth config is not hot-reloadable.
+3. **Restart the service** (under Docker Compose, `$COMPOSE up -d`). OAuth config is not hot-reloadable.
 
 4. **Verify:** Test the OAuth login flow end-to-end by signing in with the affected provider.
 
 5. After confirming the new secret works, revoke the old client secret in the provider's developer console.
 
-**Rollback:** Revert to the old secret in the secrets file and restart. Do NOT revoke the old secret until the new secret is verified working.
+**Rollback:** Put the old secret back in the environment and restart. Do NOT revoke the old secret until the new secret is verified working.

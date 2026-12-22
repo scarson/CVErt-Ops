@@ -78,7 +78,7 @@ func assertSignedWith(t *testing.T, recv *webhookReceiver, secret string) {
 func newKeyedWorker(s *testutil.TestDB, keys notify.EncryptionKeys) *notify.Worker {
 	w := notify.NewWorker(s.Store, plainHTTPClient(), notify.WorkerConfig{
 		ClaimBatchSize: 10, MaxAttempts: 3, BackoffBaseSeconds: 1, MaxConcurrentPerOrg: 4,
-	}, notify.SmtpConfig{}, "", keys)
+	}, notify.FixedSMTP(notify.SmtpConfig{}), "", keys)
 	notify.UseSlackPacer(w, time.Second, notify.NewSteppingClock(pacerStart, 0))
 	notify.UseTeamsPacer(w, notify.NewSteppingClock(pacerStart, 0))
 	return w

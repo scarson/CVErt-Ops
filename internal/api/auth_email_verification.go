@@ -124,7 +124,7 @@ func (srv *Server) resendVerificationHandler(ctx context.Context, input *resendV
 		return nil, huma.Error500InternalServerError("internal error")
 	}
 	if int(count) >= srv.cfg.EmailVerificationMaxPerHour {
-		return nil, huma.Error429TooManyRequests("too many verification requests, please try again later")
+		return nil, hourlyMailLimitError("too many verification requests, please try again later")
 	}
 
 	// Generate and send a verification email.
@@ -155,7 +155,8 @@ func (srv *Server) sendVerificationEmail(ctx context.Context, userID uuid.UUID, 
 		return err
 	}
 
-	if srv.cfg.SMTPHost == "" {
+	smtpCfg := srv.smtpConfig()
+	if smtpCfg.Host == "" {
 		slog.WarnContext(ctx, "send-verification: SMTP not configured, skipping email", "email", email)
 		return nil
 	}
@@ -172,14 +173,6 @@ func (srv *Server) sendVerificationEmail(ctx context.Context, userID uuid.UUID, 
 		return renderErr
 	}
 
-	smtpCfg := notify.SmtpConfig{
-		Host:     srv.cfg.SMTPHost,
-		Port:     srv.cfg.SMTPPort,
-		From:     srv.cfg.SMTPFrom,
-		Username: srv.cfg.SMTPUsername,
-		Password: srv.cfg.SMTPPassword,
-		TLS:      srv.cfg.SMTPTLS,
-	}
 	if emailErr := notify.EmailSend(ctx, smtpCfg, []string{email}, subject, htmlBody, textBody); emailErr != nil {
 		slog.WarnContext(ctx, "send-verification: send email failed", "email", email, "error", emailErr)
 		return emailErr

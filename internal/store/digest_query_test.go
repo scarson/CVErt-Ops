@@ -282,6 +282,9 @@ func TestDigestRun_StatementTimeout(t *testing.T) {
 	}
 
 	claimed, err := s.AppStore.RunDueDigest(ctx, nil, func(run *store.DigestRun) error {
+		if err := run.Claim(ctx); err != nil {
+			return err
+		}
 		if err := run.InsertDelivery(ctx, channel.ID, json.RawMessage(`{}`)); err != nil {
 			return fmt.Errorf("insert delivery: %w", err)
 		}

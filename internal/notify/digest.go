@@ -5,6 +5,7 @@ package notify
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"sort"
 	"strings"
@@ -128,12 +129,13 @@ func (w *Worker) startDigest(ctx context.Context) {
 // runDigest runs up to digestReportsPerTick due reports, each in its own
 // transaction. More than one notify worker can be live (serve and worker both
 // start one); a report another worker is running is skipped. A report whose run
-// fails is rolled back, stays due, and is left for the next tick. So does one that the end
-// of ctx cancels, which is no failure and ends the tick.
+// fails is rolled back, stays due, and is left for the next tick. So are one that changed
+// during its run, which is no failure, and one that the end of ctx cancels, which is none
+// either and ends the tick.
 func (w *Worker) runDigest(ctx context.Context) {
-	var attempted []uuid.UUID
+	var skip []uuid.UUID
 	for range digestReportsPerTick {
-		report, err := w.store.RunDueDigest(ctx, attempted, func(run *store.DigestRun) error {
+		report, err := w.store.RunDueDigest(ctx, skip, func(run *store.DigestRun) error {
 			return w.executeDigestReport(ctx, run)
 		})
 		// ctx decides, not err: a cancelled run can also fail with SQLSTATE 57014, which a
@@ -147,24 +149,42 @@ func (w *Worker) runDigest(ctx context.Context) {
 			}
 			return
 		}
-		attempted = append(attempted, report.ID)
-		if err != nil {
+		skip = append(skip, report.ID)
+		if errors.Is(err, store.ErrDigestReportChanged) {
+			w.log.Info("digest run dropped: its report changed meanwhile", "report_id", report.ID, "org_id", report.OrgID)
+		} else if err != nil {
 			w.log.Error("execute digest report", "report_id", report.ID, "err", err)
 		}
 	}
 }
 
+// digestContent is what a run read for its digest before it claims its report.
+type digestContent struct {
+	scope  string // one of the digestScope constants
+	cves   []store.DigestCVEsRow
+	cursor time.Time             // the report's next last_run_at
+	sent   []store.DigestSentCVE // the versions the next run's scan leaves out
+}
+
 // executeDigestReport processes a single digest report:
-// 1. Compute since-time from COALESCE(last_run_at, created_at)
-// 2. Expand severity threshold
-// 3. Query matching CVEs from digestRescanWindow before since, minus versions already sent;
-// none if the report's watchlists hold no item
-// 4. List active channels for the report
-// 5. Insert delivery row per channel
-// 6. Advance last_run_at, next_run_at, and the sent versions in the re-scan window
+// 1. Read what the digest holds (readDigest), which can take minutes and locks nothing
+// 2. Claim the report, which fails if it changed meanwhile
+// 3. List active channels for the report
+// 4. Insert delivery row per channel
+// 5. Advance last_run_at, next_run_at, and the sent versions in the re-scan window
 // All steps run in run's transaction, so an error leaves no delivery rows and
 // the report unadvanced.
 func (w *Worker) executeDigestReport(ctx context.Context, run *store.DigestRun) error {
+	var content digestContent
+	if !run.OrgSuspended {
+		var err error
+		if content, err = w.readDigest(ctx, run); err != nil {
+			return err
+		}
+	}
+	if err := run.Claim(ctx); err != nil {
+		return fmt.Errorf("claim digest report: %w", err)
+	}
 	report := run.Report
 
 	// A suspended org's report is advanced past this run without sending, so the
@@ -173,6 +193,52 @@ func (w *Worker) executeDigestReport(ctx context.Context, run *store.DigestRun) 
 		w.log.Info("digest skipped: organization suspended", "report_id", report.ID, "org_id", report.OrgID)
 		return w.advanceReport(ctx, run, time.Now().UTC(), nil)
 	}
+
+	// Skip if no CVEs and send_on_empty is false.
+	if len(content.cves) == 0 && !report.SendOnEmpty {
+		// Still advance so we don't re-query the same window.
+		return w.advanceReport(ctx, run, content.cursor, content.sent)
+	}
+
+	// Build the payload from the CVE rows. Every row carries the same total.
+	snaps := make([]cveSnapshot, len(content.cves))
+	for i, row := range content.cves {
+		snaps[i] = store.NewCVESnapshot(row.CveID, row.Severity, row.CvssV3Score, row.CvssV4Score, row.EpssScore,
+			row.DescriptionPrimary.String, row.ExploitAvailable, row.InCisaKev)
+	}
+	digest := digestPayload{Frequency: report.Frequency, Scope: content.scope, CVEs: snaps}
+	if len(content.cves) > 0 {
+		digest.TotalCount = int(content.cves[0].TotalCount)
+	}
+	payload, err := json.Marshal(digest)
+	if err != nil {
+		return fmt.Errorf("marshal digest payload: %w", err)
+	}
+
+	// List active channels for this report (bypass-RLS — worker context).
+	channels, err := run.Channels(ctx)
+	if err != nil {
+		return fmt.Errorf("list channels for digest: %w", err)
+	}
+
+	// Insert a delivery row per channel. A failed insert aborts the transaction,
+	// so the whole run fails and is retried on the next tick.
+	for _, ch := range channels {
+		if err := run.InsertDelivery(ctx, ch.ID, payload); err != nil {
+			return fmt.Errorf("insert digest delivery for channel %s: %w", ch.ID, err)
+		}
+	}
+
+	return w.advanceReport(ctx, run, content.cursor, content.sent)
+}
+
+// readDigest reads what run's digest holds:
+// 1. Compute since-time from COALESCE(last_run_at, created_at)
+// 2. Expand severity threshold
+// 3. Query matching CVEs from digestRescanWindow before since, minus versions already sent;
+// none if the report's watchlists hold no item
+func (w *Worker) readDigest(ctx context.Context, run *store.DigestRun) (digestContent, error) {
+	report := run.Report
 
 	// Determine the "since" cutoff — new CVEs since last run or since creation.
 	since := report.CreatedAt
@@ -199,7 +265,7 @@ func (w *Worker) executeDigestReport(ctx context.Context, run *store.DigestRun) 
 
 	scope, err := w.digestScope(ctx, run)
 	if err != nil {
-		return err
+		return digestContent{}, err
 	}
 
 	// Query matching CVEs.
@@ -211,47 +277,10 @@ func (w *Worker) executeDigestReport(ctx context.Context, run *store.DigestRun) 
 			Sent:       sent,
 		}, w.cfg.DigestStatementTimeoutMS)
 		if err != nil {
-			return fmt.Errorf("query digest CVEs: %w", err)
+			return digestContent{}, fmt.Errorf("query digest CVEs: %w", err)
 		}
 	}
-	sentInWindow := sentInRescanWindow(sent, cves, cursor)
-
-	// Skip if no CVEs and send_on_empty is false.
-	if len(cves) == 0 && !report.SendOnEmpty {
-		// Still advance so we don't re-query the same window.
-		return w.advanceReport(ctx, run, cursor, sentInWindow)
-	}
-
-	// Build the payload from the CVE rows. Every row carries the same total.
-	snaps := make([]cveSnapshot, len(cves))
-	for i, row := range cves {
-		snaps[i] = store.NewCVESnapshot(row.CveID, row.Severity, row.CvssV3Score, row.CvssV4Score, row.EpssScore,
-			row.DescriptionPrimary.String, row.ExploitAvailable, row.InCisaKev)
-	}
-	digest := digestPayload{Frequency: report.Frequency, Scope: scope, CVEs: snaps}
-	if len(cves) > 0 {
-		digest.TotalCount = int(cves[0].TotalCount)
-	}
-	payload, err := json.Marshal(digest)
-	if err != nil {
-		return fmt.Errorf("marshal digest payload: %w", err)
-	}
-
-	// List active channels for this report (bypass-RLS — worker context).
-	channels, err := run.Channels(ctx)
-	if err != nil {
-		return fmt.Errorf("list channels for digest: %w", err)
-	}
-
-	// Insert a delivery row per channel. A failed insert aborts the transaction,
-	// so the whole run fails and is retried on the next tick.
-	for _, ch := range channels {
-		if err := run.InsertDelivery(ctx, ch.ID, payload); err != nil {
-			return fmt.Errorf("insert digest delivery for channel %s: %w", ch.ID, err)
-		}
-	}
-
-	return w.advanceReport(ctx, run, cursor, sentInWindow)
+	return digestContent{scope: scope, cves: cves, cursor: cursor, sent: sentInRescanWindow(sent, cves, cursor)}, nil
 }
 
 // digestScope returns what run's digest covers. A report whose watchlists hold no item, or

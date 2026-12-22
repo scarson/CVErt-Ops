@@ -332,3 +332,64 @@ func TestWorker_Start_ShutdownCancelsDigest(t *testing.T) {
 		t.Errorf("the cancelled run logged an error:\n%s", text)
 	}
 }
+
+// TestWorker_Digest_ScopeChangedDuringRun replaces a report's watchlist while the query of
+// its digest runs. The change does not wait for the query, and no digest with
+// the earlier scope is sent. The next run uses the scope the report has then.
+func TestWorker_Digest_ScopeChangedDuringRun(t *testing.T) {
+	t.Parallel()
+	s := testutil.NewTestDB(t)
+	ctx := context.Background()
+	org := s.MustCreateOrg(t, ctx, "DigestScopeChangeOrg")
+	widgets := packageWatchlist(t, ctx, s, org.ID, "widget")
+	sprockets := packageWatchlist(t, ctx, s, org.ID, "sprocket")
+	report := newBoundReport(t, ctx, s, org.ID, dueReportParams("Changed", true, widgets))
+	ingestPackageCVE(t, ctx, s, "CVE-2026-53001", "widget")
+	ingestPackageCVE(t, ctx, s, "CVE-2026-53002", "sprocket")
+
+	// The digest's query waits for the packages table.
+	holder, err := s.DB().BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatalf("begin: %v", err)
+	}
+	defer func() { _ = holder.Rollback() }()
+	if _, err := holder.ExecContext(ctx, `LOCK TABLE cve_affected_packages IN ACCESS EXCLUSIVE MODE`); err != nil {
+		t.Fatalf("lock table: %v", err)
+	}
+	w := newTestWorker(s, plainHTTPClient(), digestWorkerConfig)
+	log := notify.CaptureLog(w)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		w.RunDigestOnce(ctx)
+	}()
+	s.WaitForLockWait(t, ctx, "WITH changed", done)
+
+	waitCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	if _, _, err := s.UpdateScheduledReport(waitCtx, org.ID, report.ID, func(r *store.ScheduledReportRow) error {
+		r.WatchlistIds = []uuid.UUID{sprockets}
+		return nil
+	}); err != nil {
+		t.Fatalf("change the scope during the query: %v", err)
+	}
+	if err := holder.Rollback(); err != nil {
+		t.Fatalf("release table: %v", err)
+	}
+	select {
+	case <-done:
+	case <-time.After(30 * time.Second):
+		t.Fatal("the digest run did not end")
+	}
+	if n := len(digestPayloads(t, ctx, s.DB(), report.ID)); n != 0 {
+		t.Fatalf("%d digests with the earlier scope were written, want none", n)
+	}
+	if text := log.String(); strings.Contains(text, "level=ERROR") {
+		t.Errorf("the dropped run logged an error:\n%s", text)
+	}
+
+	w.RunDigestOnce(ctx)
+	if got, want := digestCVECounts(t, ctx, s.DB(), report.ID), map[string]int{"CVE-2026-53002": 1}; !maps.Equal(got, want) {
+		t.Errorf("digests per CVE = %v, want %v", got, want)
+	}
+}

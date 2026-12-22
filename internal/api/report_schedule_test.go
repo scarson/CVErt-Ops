@@ -451,6 +451,9 @@ func TestPatchReport_ScheduleDuringDigestRun(t *testing.T) {
 	var slot time.Time
 	var patched <-chan lockedResponse
 	claimed, err := db.RunDueDigest(ctx, nil, func(run *store.DigestRun) error {
+		if err := run.Claim(ctx); err != nil {
+			return err
+		}
 		slot = time.Now().UTC().Truncate(time.Second).Add(3 * time.Second)
 		patched = a.patchUntilLockWait(t, ctx, created.ID, fmt.Sprintf(`{"scheduled_time":%q}`, slot.Format("15:04:05")), 1)
 		time.Sleep(time.Until(slot.Add(time.Millisecond))) // the slot has to pass on the clock the handler reads
@@ -486,6 +489,9 @@ func TestPatchReport_OverlappingDigestRun(t *testing.T) {
 	advanced := time.Now().UTC().Add(7 * 24 * time.Hour).Truncate(time.Second)
 	var patched <-chan lockedResponse
 	claimed, err := db.RunDueDigest(ctx, nil, func(run *store.DigestRun) error {
+		if err := run.Claim(ctx); err != nil {
+			return err
+		}
 		patched = a.patchUntilLockWait(t, ctx, created.ID, `{"name":"Renamed"}`, 1)
 		return run.Advance(ctx, time.Now(), advanced, nil)
 	})

@@ -263,6 +263,15 @@ describe('OrgSwitcher', () => {
       expect(auth.activeOrgId).toBe(org)
     })
 
+    it('opens none when the session has ended before the answer', async () => {
+      const auth = await choose(1)
+      auth.clearAuth()
+      answerUnsavedChanges(true)
+      await flushPromises()
+      expect(auth.activeOrgId).toBeNull()
+      expect(localStorage.getItem('activeOrgId')).toBeNull()
+    })
+
     it('asks nothing when the organization on screen is chosen', async () => {
       await choose(0)
       expect(isAskingAboutChanges.value).toBe(false)

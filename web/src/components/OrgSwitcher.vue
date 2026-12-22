@@ -17,7 +17,9 @@ import {
 const auth = useAuthStore()
 
 async function switchTo(orgId: string) {
-  if (orgId === auth.activeOrgId || (await mayLoseChanges())) auth.setActiveOrg(orgId)
+  if (orgId !== auth.activeOrgId && !(await mayLoseChanges())) return
+  // The session can end while the question is on screen.
+  if (auth.isAuthenticated) auth.setActiveOrg(orgId)
 }
 </script>
 

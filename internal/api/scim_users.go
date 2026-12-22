@@ -34,8 +34,8 @@ type scimUserRequest struct {
 
 // namesAttributeTwice reports whether two keys of a pathless PATCH value name
 // the same attribute: whether their strings.ToLower forms are equal. It must
-// normalise keys exactly as setSCIMUserAttribute does (strings.ToLower), so that
-// no two keys can reach the same case of its switch. The keys go into a set, so
+// normalise keys exactly as setSCIMUserAttribute and setSCIMGroupAttribute do
+// (strings.ToLower), so that no two keys can reach the same case of their switches. The keys go into a set, so
 // the cost is linear in the number of keys.
 func namesAttributeTwice(m map[string]json.RawMessage) bool {
 	seen := make(map[string]struct{}, len(m))

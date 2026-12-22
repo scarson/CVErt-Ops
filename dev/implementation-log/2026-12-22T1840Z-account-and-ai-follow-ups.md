@@ -20,8 +20,8 @@ Nine corrections to account handling, MFA sign-in and the AI endpoints. PLAN.md 
 ## Key implementation decisions
 
 - **The MFA code's row is locked first**, then the session, the tokens and the user, which keeps the
-  order documented in `internal/store/browser_session.go`. No other transaction locks a code after
-  one of those rows.
+  order documented in `internal/store/browser_session.go`. No other transaction waits for a code's row
+  while it holds a session or token row.
 - **Storing a reset link locks the user row.** Without it, a request that read the account as enabled
   could store its link after the disable had cleared the others.
 - **The model is hashed into `ai_cache.input_hash`**, so no migration is needed. The request log keeps

@@ -9,6 +9,7 @@ type ChannelEntry = components['schemas']['ChannelEntry']
 export const CHANNEL_FORMATS = [
   { value: 'json', label: 'JSON', typeLabel: 'Webhook' },
   { value: 'slack', label: 'Slack', typeLabel: 'Slack' },
+  { value: 'teams', label: 'Microsoft Teams', typeLabel: 'Microsoft Teams' },
 ] as const
 
 function configField(entry: ChannelEntry, key: string): unknown {

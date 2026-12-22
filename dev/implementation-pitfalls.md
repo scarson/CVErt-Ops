@@ -28,8 +28,8 @@ This document serves three audiences. Start here, then go directly to the sectio
 | 2 | [Database & Query Patterns](#2-database--query-patterns) | Store methods, migrations, SQL, RLS, transaction helpers | DB-1 – DB-29 | §2.C |
 | 3 | [Authentication & Security](#3-authentication--security) | Auth, OAuth, JWT, API keys, MFA, lockout, secrets, DBSC | AUTH-1 – AUTH-38 | §3.C |
 | 4 | [API Design & HTTP](#4-api-design--http) | HTTP handlers, middleware, pagination, validation | API-1 – API-17 | §4.C |
-| 5 | [Notification & Alert Evaluation](#5-notification--alert-evaluation) | Alerts, delivery, webhooks, fan-out, debounce | NOTIFY-1 – NOTIFY-27 | §5.C |
-| 6 | [Architecture & Operations](#6-architecture--operations) | Startup, config, deployment, scheduling, cross-cutting | ARCH-1 – ARCH-48 | §6.C |
+| 5 | [Notification & Alert Evaluation](#5-notification--alert-evaluation) | Alerts, delivery, webhooks, fan-out, debounce | NOTIFY-1 – NOTIFY-28 | §5.C |
+| 6 | [Architecture & Operations](#6-architecture--operations) | Startup, config, deployment, scheduling, cross-cutting | ARCH-1 – ARCH-49 | §6.C |
 | A | [Historical Changelog](#appendix-a-historical-changelog) | Provenance, validation dates, review process meta-observations | — | — |
 | B | [Unified Summary Table](#appendix-b-unified-summary-table) | All pitfalls at a glance, with severity and status | — | — |
 | C | [Document Maintenance Guide](#appendix-c-document-maintenance-guide) | How to update this document correctly | — | — |
@@ -2323,7 +2323,7 @@ A batch evaluator cycle that matches 200 CVEs against a single rule produces 200
 
 Grouped notifications (see NOTIFY-15) can produce payloads that exceed channel-specific size limits. Slack Block Kit rejects messages over 50 blocks with `400 invalid_blocks`, silently dropping the entire batch. Email providers reject messages over typical size limits.
 
-**Fix:** Truncate notification payloads at channel-appropriate limits. Email: cap at 25 CVEs with a "N more — view in dashboard" footer (implemented). Slack (webhook `format` `slack`): chunk at 20 CVEs per message, delivered one after another, with progress recorded per chunk so a retry resumes after the last accepted chunk (implemented, `internal/notify/slack_delivery.go`; PLAN.md §11.3). Webhook: no truncation needed (consumers control their own parsing).
+**Fix:** Truncate notification payloads at channel-appropriate limits. Email: cap at 25 CVEs with a "N more — view in dashboard" footer (implemented). Slack (webhook `format` `slack`): chunk at 20 CVEs per message, delivered one after another, with progress recorded per chunk so a retry resumes after the last accepted chunk (implemented, `internal/notify/chunked_delivery.go`; PLAN.md §11.3). Teams (`format` `teams`): 10 CVEs per message through the same loop, with text cut so a message stays below 28 KB in UTF-8 and in UTF-16; a card over the limit fails inside the workflow after the request was answered `202`, so no error reports it. Webhook: no truncation needed (consumers control their own parsing).
 
 ---
 
@@ -2453,6 +2453,16 @@ The same lock waits moved fire times. A new event took `now()` for `first_fired_
 
 **The Lesson:** Do not infer that work was done from rows or timestamps that other writers append to, delete or share across items. Record the obligation on the row it belongs to, and clear it in the transaction that does the work, so a reader checks a fact instead of a guess.
 
+### NOTIFY-28: Next Run Computed From the Previous Instant
+
+**The Flaw:** The digest runner computed a report's next run by adding a calendar day to the previous one: `next_run_at.In(loc).AddDate(0, 0, 1)`. It chose `AddDate` over `Add(24 * time.Hour)` for daylight saving, and PLAN.md prescribed the same.
+
+**Why It Matters:** The previous run is not always at the scheduled time. A daily report at 02:30 in New York ran at 01:30 on 2026-03-08, because clocks skip 02:30 that day and `time.Date` picks one of the two readings. `AddDate` then took 01:30 as the time of day, so every later run was an hour early, until someone changed the schedule. Nothing failed and nothing was logged. A test with a clock change passes as long as the scheduled time itself exists on that day.
+
+**The Fix:** `DigestSchedule.NextAfter` (`internal/notify/digest_schedule.go`) builds every run from the stored time of day and a calendar date: `time.Date(year, month, day, h, m, s, 0, loc)`, the first one strictly after the given instant. The weekday of a weekly report is that of the calendar date, not of the resulting instant: in Havana clocks skip midnight to 01:00, so the run of Sunday 2026-03-08 at 00:30 falls on Saturday at 23:30. After a run, the instant is the later of now and the report's `next_run_at`, because the database's clock decides that a report is due and the worker's clock can be behind it.
+
+**The Lesson:** NEVER derive a recurring time from the previous occurrence. Keep the rule (time of day, weekday, time zone) and compute each occurrence from it. Test a recurring schedule with a time that a clock change skips, with one it repeats, and with the run after each.
+
 ---
 
 ### Review Checklist
@@ -2480,6 +2490,7 @@ The same lock waits moved fire times. A new event took `now()` for `first_fired_
 - [ ] A `FOR UPDATE SKIP LOCKED` claim either marks the row as taken before it commits or runs the work inside the claiming transaction (NOTIFY-24)?
 - [ ] State that decides each event of a long run (such as org suspension) is read in the transaction that writes the event, under a lock the state change waits for, not taken from the value read when the run loaded its rules; and a timestamp that orders writes is taken after those locks (`statement_timestamp()`, not `now()`) (NOTIFY-26)?
 - [ ] Whether an alert event's fan-out is still owed is read from the event (`fanout_payload` not null on an open event), and the claim that clears it commits with the deliveries; nothing infers a fan-out from delivery rows or their timestamps (NOTIFY-27)?
+- [ ] Every occurrence of a recurring schedule is built from the stored time of day and a calendar date, never from the previous occurrence, and is tested at a time a clock change skips (NOTIFY-28)?
 
 ### See Also
 - Webhook SSRF and redirect bypass: see AUTH-17
@@ -2694,11 +2705,9 @@ status, err := version.Check("Ubuntu:26.04:LTS", "8.5.4-0ubuntu1.4",
 
 ---
 
-### ARCH-15: Digest Scheduling Uses AddDate for DST-Safe Day Advancement
+### ARCH-15: Digest Scheduling Builds Each Run From Its Calendar Date
 
-Digest scheduling must advance by one calendar day using `AddDate(0, 0, 1)` in the user's timezone — never `24 * time.Hour`. Adding 24 hours drifts by +/- 1 hour across DST boundaries: a digest configured for 14:00 EST delivers at 15:00 EDT (or 13:00 EST) once per year. Compute next run time in the user's timezone, then convert back to UTC.
-
-**Verification (2026-03-18):** VALIDATED. `internal/notify/digest.go:57,70` uses `AddDate(0,0,1)` with comment: "Uses AddDate for DST correctness — never adds 24*time.Hour." DST test at `digest_test.go:79-98` covers the spring-forward boundary.
+Never schedule a digest's next run by adding `24 * time.Hour`: a digest configured for 14:00 EST delivers at 15:00 EDT after the clocks change. Adding a calendar day to the previous run, `AddDate(0, 0, 1)`, is wrong too: after a clock change skips the report's time, every later run stays an hour off (NOTIFY-28). Build each run from the stored time of day and a calendar date in the report's timezone, then convert to UTC. `DigestSchedule.NextAfter` (`internal/notify/digest_schedule.go`) does this.
 
 ---
 
@@ -3201,13 +3210,13 @@ Detached work that stays in the handler's own goroutine has a join point already
 
 ### ARCH-46: `cves.severity` Is Stored in the Case the Feed Sent
 
-**The Flaw:** The NVD and MITRE adapters store severity in uppercase and the GHSA adapter in lowercase, while the rule DSL, digest thresholds and the web UI's filter use lowercase, and all of them compared with `=`.
+**The Flaw:** The NVD, MITRE and GHSA adapters store severity in uppercase and a custom feed as its source sends it, while the rule DSL, digest thresholds and the web UI's filter use lowercase, and all of them compared with `=`.
 
 **Why It Matters:** Measured on 2026-11-06 with live NVD data: a rule on `severity eq critical` matched no NVD-scored CVE, a digest with a severity threshold left out every one, and the web UI's severity filter returned nothing. Each reported success.
 
 **Why Tests Missed It:** Store tests seeded lowercase values and API tests seeded and queried uppercase ones, so each side agreed with itself.
 
-**The Fix:** Compare with `lower(cves.severity)` and lowercase input. Do not normalize the stored value without a plan for `material_hash`, which includes severity: a changed hash fires alerts for every matching rule.
+**The Fix:** Compare with `lower(cves.severity)` and lowercase input. `material_hash` lower-cases severity in its input (ARCH-49), so the case a feed sends does not move it.
 
 **The Lesson:** When values cross a boundary between components, test with what the real source sends. Seeding the value a query expects proves only that the query matches itself.
 
@@ -3231,6 +3240,20 @@ Detached work that stays in the handler's own goroutine has a join point already
 **The Fix:** Hash and dedupe inputs MUST stay on v1 `json.Marshal` (`internal/merge/hash.go`, `match_inputs.go`, `resolve.go`, `internal/check/names.go`), and hashed bytes are canonicalized to RFC 8785 by `canonicalJSON` (`internal/merge/canonical.go`, `jsontext.Value.Canonicalize`). Wherever `jsonv2.Marshal` output is compared or reused as a key, pass `jsonv2.Deterministic(true)`; the API's `responseJSONOptions` include it. `Deterministic(true)` is not enough for a value that is stored and compared later: Go documents its output as stable across instances of one binary, not across builds (source, toolchain version, GOOS/GOARCH, build flags), so a stored hash still needs RFC 8785 canonicalization. Tests that compare JSON bytes use v1 or `Deterministic(true)`.
 
 **The Lesson:** Moving a call site to a new encoder changes every property its callers relied on, including ones nobody wrote down, such as key order. Before moving a marshal call, find what consumes the bytes; if anything hashes, stores or compares them, keep the bytes stable and prove it with a pinned test (`internal/merge/testdata/golden_material_hashes.json`).
+
+---
+
+### ARCH-49: A Hash Input Must Drop Differences That Carry No Change
+
+**The Flaw:** `material_hash` took `cves.status` and `cves.severity` as the sources spell them. NVD's analysis states and MITRE's `PUBLISHED` each gave the CVE a new hash, as did one source's `high` against another's `HIGH`.
+
+**Why It Matters:** `alert_events` is unique per material hash, so a rule that matched the CVE fired again at each step: seven events for one unchanged vulnerability on its normal way from first advisory to analysis.
+
+**Why Tests Missed It:** Hash tests compared single fields, and evaluator tests merged one source once. None took one CVE through the sequence of updates its sources really send.
+
+**The Fix:** Reduce each hash input to what is material about it (`ComputeMaterialHash`): status to retracted or active through `check.IsRetracted`, severity to lower case, a CVSS vector without its Not Defined (`:X`) metrics, which NVD writes and advisories leave out. Keep the source's text in the column. A field that a rule can read but that is not material belongs in `match_inputs_hash`, or a rule that starts to match is not evaluated. So does what a reduced input leaves out and a rule reads, such as the spelling of a package name that `material_hash` takes folded. `TestEveryRuleField_StoredChangeIsEvaluated` changes each rule field and fails for one without a case.
+
+**The Lesson:** For every hash input, ask which of its values mean the same thing, and test the whole life of a record in several arrival orders.
 
 ---
 
@@ -3306,6 +3329,8 @@ These findings were predictive. Many proved accurate when implementation began; 
 | 2026-12-22 | Design of watchlist-scoped digests (`dev/plans/2026-12-22-teams-channels-and-digests-design.md`, section 4) | Database (DB-29) | Empirical — a CPE watchlist item with an escaped character never matched, and one with an underscore matched other products; both checked on PostgreSQL 18 |
 | 2026-12-22 | Feed completeness review | Feeds (FEED-28) | Empirical — against servers whose lists change, the NVD and MSRC adapters missed records and reported success; a GHSA or NVD body cut between two records moved the cursor past the missing ones |
 | 2026-12-22 | Red Hat change discovery | Feeds (FEED-29) | Empirical — Red Hat's `after` filter compares the publication date, so the adapter never saw a change to an older CVE |
+| 2026-12-22 | Material change review | Architecture (ARCH-46 updated, ARCH-49) | Empirical — one unchanged CVE on its way from an advisory through NVD's analysis states to MITRE's publication gave a matching rule seven alert events |
+| 2026-12-22 | Weekly digests (`dev/plans/2026-12-22-teams-channels-and-digests-plan.md`) | Notification (NOTIFY-28) | Empirical — a daily digest at a time that a clock change skipped ran an hour early on every later day |
 
 ## A.3 Meta-Observations on the Review Process
 
@@ -3349,10 +3374,10 @@ All pitfalls by domain, with entry count and key themes. For detailed status per
 | §2 Database & Query | DB-1 – DB-29 | EPSS two-statement pattern + advisory locks, FTS isolation, RLS dual-layer (org_id + SET LOCAL), transaction helper selection, IS DISTINCT FROM guards, CREATE INDEX CONCURRENTLY, soft-delete partial indexes, ANY() arrays, nullable zero-value, bounded btree keys over feed text, cleanup deletes and upserts safe against a concurrent writer, literal prefixes without LIKE |
 | §3 Auth & Security | AUTH-1 – AUTH-38 | JWT WithValidMethods, argon2 semaphore (non-blocking), refresh JTI + theft detection, OAuth state/nonce, API keys (opaque + sha256), webhook HMAC + redirect SSRF, identity by provider_user_id, atomic token consumption, security code dedup, enumeration-safe error paths, in-memory state eviction/normalization, DBSC status codes and single-use challenges, registration bound by challenge and refresh cookie, no session end from unauthenticated refusals, 503 for server faults, earlier session ended on hand-over to another identity, org-configured identity provider URLs fetched only through the SSRF-safe client, credential-bearing request IDs replaced before adoption |
 | §4 API & HTTP | API-1 – API-17 | WithoutCancel for background goroutines, PATCH pointer types, RequestSize + Slowloris timeouts, keyset pagination composite cursor, pgx SimpleProtocol, unique constraint → 409, PATCH/POST validation parity, API contract consistency, admin dynamic resource discovery, commit-order polling cursor, fresh context for in-process dispatch, one decoder for a value validated and used in different places, validator and decoder agreeing on member names (security: API-15), `UnmarshalJSONFrom` for v2 strictness, `omitzero` + `nullable:"false"` |
-| §5 Notification & Alert | NOTIFY-1 – NOTIFY-27 | Activation scan (silent + async + paginated + zombie sweep), EPSS separate evaluator, dry-run isolation, rejected CVE filter, webhook delivery (3-phase + timeout + MaxConnsPerHost + body drain), fan-out (WaitGroup + per-channel continue), debounce, soft-delete channels, retry jitter, evaluator cursor re-scan window, digest re-scan window with sent-version list, digest total count beyond the row limit, digest claim held for the whole run, alert debounce index over open batches only, per-event state read in the writing transaction, fan-out obligation recorded on the event and claimed with its deliveries |
-| §6 Architecture & Ops | ARCH-1 – ARCH-48 | RLS deployment config, timezone/automemlimit/SimpleProtocol imports, migration locks, DST-safe scheduling, connection pool sizing, statement timeout, rate limiter eviction, feature flag enforcement points, infrastructure-consumer connection, silent error suppression, config constant invariants, goroutine lifecycle (WithoutCancel + join + semaphore + timeout), stable bytes for hash inputs (v1 marshal, RFC 8785, v2 map order) |
+| §5 Notification & Alert | NOTIFY-1 – NOTIFY-28 | Activation scan (silent + async + paginated + zombie sweep), EPSS separate evaluator, dry-run isolation, rejected CVE filter, webhook delivery (3-phase + timeout + MaxConnsPerHost + body drain), fan-out (WaitGroup + per-channel continue), debounce, soft-delete channels, retry jitter, evaluator cursor re-scan window, digest re-scan window with sent-version list, digest total count beyond the row limit, digest claim held for the whole run, alert debounce index over open batches only, per-event state read in the writing transaction, fan-out obligation recorded on the event and claimed with its deliveries, recurring runs built from their calendar date |
+| §6 Architecture & Ops | ARCH-1 – ARCH-49 | RLS deployment config, timezone/automemlimit/SimpleProtocol imports, migration locks, DST-safe scheduling, connection pool sizing, statement timeout, rate limiter eviction, feature flag enforcement points, infrastructure-consumer connection, silent error suppression, config constant invariants, goroutine lifecycle (WithoutCancel + join + semaphore + timeout), stable bytes for hash inputs (v1 marshal, RFC 8785, v2 map order), hash inputs reduced to what is material |
 
-**Total: 188 pitfall IDs across 6 domains (FEED 29, DB 29, AUTH 38, API 17, NOTIFY 27, ARCH 48); DB-23 and ARCH-27 point to other entries.**
+**Total: 190 pitfall IDs across 6 domains (FEED 29, DB 29, AUTH 38, API 17, NOTIFY 28, ARCH 49); DB-23 and ARCH-27 point to other entries.**
 
 ---
 

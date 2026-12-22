@@ -628,6 +628,32 @@ func TestReadCNAEntry(t *testing.T) {
 			entry: CNAVersion{Version: "1.0", LessThan: "2.0", Status: "affected", VersionType: "python"}, version: "1.5rc1",
 			want: CNAResult{Reading: AffectedReading, Candidates: []string{"2.0"}, Matched: cnaMatched("1.0", "2.0", "")},
 		},
+		// A local label on the version is ignored against a bound without one (PEP 440).
+		{
+			name:  "versionType python ignores a local label at an inclusive end / 2.5.1+cu118",
+			entry: CNAVersion{Version: "0", LessThanOrEqual: "2.5.1", Status: "affected", VersionType: "python"}, version: "2.5.1+cu118",
+			want: CNAResult{Reading: AffectedReading, Matched: cnaMatched("0", "", "2.5.1")},
+		},
+		{
+			name:  "versionType python ignores a local label for a single version / 2.5.1+cu118",
+			entry: CNAVersion{Version: "2.5.1", Status: "affected", VersionType: "python"}, version: "2.5.1+cu118",
+			want: CNAResult{Reading: AffectedReading, Matched: cnaMatched("2.5.1", "", "2.5.1")},
+		},
+		{
+			name:  "versionType python ignores a local label at an exclusive end / 2.5.1+cu118",
+			entry: CNAVersion{Version: "0", LessThan: "2.5.1", Status: "affected", VersionType: "python"}, version: "2.5.1+cu118",
+			want: CNAResult{Reading: NoStatement},
+		},
+		{
+			name:  "versionType python ignores a local label past an unreadable start / 2.5.1+cu118",
+			entry: CNAVersion{Version: "banana", LessThanOrEqual: "2.5.1", Status: "affected", VersionType: "python"}, version: "2.5.1+cu118",
+			want: CNAResult{Reading: Indeterminate},
+		},
+		{
+			name:  "versionType python compares the labels of a labelled single version / 2.5.1+cu121",
+			entry: CNAVersion{Version: "2.5.1+cu118", Status: "affected", VersionType: "python"}, version: "2.5.1+cu121",
+			want: CNAResult{Reading: NoStatement},
+		},
 		{
 			name:  "design: versionType maven reads Maven / 1.5-SNAPSHOT",
 			entry: CNAVersion{Version: "1.0", LessThan: "2.0", Status: "affected", VersionType: "maven"}, version: "1.5-SNAPSHOT",

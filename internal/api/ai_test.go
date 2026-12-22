@@ -19,6 +19,8 @@ import (
 	promtestutil "github.com/prometheus/client_golang/prometheus/testutil"
 	"github.com/scarson/cvert-ops/internal/ai"
 	"github.com/scarson/cvert-ops/internal/config"
+	"github.com/scarson/cvert-ops/internal/feed"
+	"github.com/scarson/cvert-ops/internal/merge"
 	"github.com/scarson/cvert-ops/internal/metrics"
 	generated "github.com/scarson/cvert-ops/internal/store/generated"
 	"github.com/scarson/cvert-ops/internal/testutil"
@@ -696,6 +698,51 @@ func TestSummarizeHandler_CacheHit(t *testing.T) {
 	json.NewDecoder(resp2.Body).Decode(&result2) //nolint:errcheck,gosec
 	if !result2.Cached {
 		t.Error("second request should be cached")
+	}
+}
+
+// TestSummarizeHandler_DescriptionChangeMakesANewSummary: the summary is written from the
+// description, which is not a material field, so a cached one must not outlive it. Another
+// status word changes nothing a summary reads, and costs no LLM call.
+func TestSummarizeHandler_DescriptionChangeMakesANewSummary(t *testing.T) {
+	t.Parallel()
+	db := testutil.NewTestDB(t)
+	ctx := context.Background()
+	const cveID = "CVE-2024-3002"
+
+	_, ts := newAITestServer(t, db)
+	reg := doRegister(t, ctx, ts, "summdesc@example.com", "test-password-1234")
+	loginResp := doLogin(t, ctx, ts, "summdesc@example.com", "test-password-1234")
+	defer loginResp.Body.Close() //nolint:errcheck,gosec
+	token := cookieValue(loginResp, "access_token")
+
+	for _, step := range []struct {
+		name, status, description string
+		wantCached                bool
+	}{
+		{"first request", "Received", "A flaw in barlib.", false},
+		{"other status word", "Analyzed", "A flaw in barlib.", true},
+		{"other description", "Analyzed", "A flaw in barlib allows remote code execution.", false},
+	} {
+		if err := merge.Ingest(ctx, db.Store, feed.CanonicalPatch{
+			CVEID: cveID, Status: step.status, DescriptionPrimary: &step.description,
+		}, "nvd"); err != nil {
+			t.Fatalf("%s: merge.Ingest: %v", step.name, err)
+		}
+		resp := doSummarize(t, ctx, ts, token, reg.OrgID, cveID)
+		defer resp.Body.Close() //nolint:errcheck,gosec
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("%s: got %d, want 200", step.name, resp.StatusCode)
+		}
+		var result struct {
+			Cached bool `json:"cached"`
+		}
+		if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
+			t.Fatalf("%s: decode: %v", step.name, err)
+		}
+		if result.Cached != step.wantCached {
+			t.Errorf("%s: cached = %v, want %v", step.name, result.Cached, step.wantCached)
+		}
 	}
 }
 

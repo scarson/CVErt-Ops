@@ -63,6 +63,8 @@ docker compose exec app /cvert-ops doctor
 
 All doctor checks should return `pass`.
 
+Some releases change how a CVE's material hash is computed; the release notes say which. Stored CVEs then get a new hash when a feed next updates them, and an alert rule that already fired for such a CVE can fire for it once more.
+
 ## Accounts Whose Emails Differ Only in Case
 
 Migration 75 allows one account per email address, whatever its letter case. If two accounts already share an address, such as `Ann@example.com` and `ann@example.com`, the migration stops with `cannot make account emails unique regardless of letter case`, changes no account, and the server does not start. Only the first attempt logs that message: every later one logs `Dirty database version 75`. To continue, connect to the database as the user that runs migrations:

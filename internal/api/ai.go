@@ -215,13 +215,6 @@ func (srv *Server) summarizeHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Build input hash from CVE ID + material hash for cache key stability. The material
-	// hash covers the affected packages.
-	materialHash := ""
-	if cve.MaterialHash.Valid {
-		materialHash = cve.MaterialHash.String
-	}
-
 	req := aiRequest{
 		feature:       "summarize",
 		promptVersion: ai.SummaryPromptVersion(),
@@ -230,10 +223,12 @@ func (srv *Server) summarizeHandler(w http.ResponseWriter, r *http.Request) {
 			Pro:        srv.cfg.AISummarizeLimitPro,
 			Enterprise: srv.cfg.AISummarizeLimitEnterprise,
 		},
-		cacheTTL:  srv.cfg.AICacheSummarizeTTL,
-		orgID:     orgID,
-		userID:    userID,
-		inputHash: fmt.Sprintf("%x", sha256.Sum256([]byte(cveID+materialHash))),
+		cacheTTL: srv.cfg.AICacheSummarizeTTL,
+		orgID:    orgID,
+		userID:   userID,
+		// Both change hashes: the material hash covers the affected packages and leaves
+		// out the description, which the match inputs hash covers.
+		inputHash: fmt.Sprintf("%x", sha256.Sum256([]byte(cveID+cve.MaterialHash.String+cve.MatchInputsHash.String))),
 		start:     start,
 	}
 	answer, ok := srv.answerAIRequest(w, r, req, checkSummaryAnswer, func(ctx context.Context) (aiAnswer, error) {

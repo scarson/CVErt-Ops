@@ -30,17 +30,17 @@ func TestPatch_SimultaneousEditsBothStored(t *testing.T) {
 	if err := db.UpdateOrgTier(ctx, orgUUID, "enterprise"); err != nil {
 		t.Fatalf("UpdateOrgTier: %v", err)
 	}
-	cookies := []*http.Cookie{{Name: "access_token", Value: token}}
+	cookies := []*http.Cookie{requestCookie("access_token", token)}
 	base := "/api/v1/orgs/" + orgID
 
-	createdID := func(resp *http.Response) uuid.UUID {
+	createdID := func(collection, body string) uuid.UUID {
 		t.Helper()
-		defer resp.Body.Close() //nolint:errcheck,gosec // G104
+		status, answer := sendWithToken(t, ctx, ts, token, http.MethodPost, base+collection, body)
 		var created struct {
 			ID string `json:"id"`
 		}
-		if err := json.NewDecoder(resp.Body).Decode(&created); err != nil || resp.StatusCode != http.StatusCreated {
-			t.Fatalf("create = %d (%v), want 201", resp.StatusCode, err)
+		if err := json.Unmarshal([]byte(answer), &created); err != nil || status != http.StatusCreated {
+			t.Fatalf("create = %d %s (%v), want 201", status, answer, err)
 		}
 		return mustParseUUID(t, created.ID)
 	}
@@ -59,28 +59,28 @@ func TestPatch_SimultaneousEditsBothStored(t *testing.T) {
 	}{
 		{
 			name: "channel", table: "notification_channels", path: "/channels/",
-			id:     createdID(doCreateChannel(t, ctx, ts, token, orgID, `{"name":"before","type":"webhook","config":{"url":"https://example.com/before"}}`)),
+			id:     createdID("/channels", `{"name":"before","type":"webhook","config":{"url":"https://example.com/before"}}`),
 			first:  `{"name":"after"}`,
 			second: `{"config":{"url":"https://example.com/after"}}`,
 			stored: "name = 'after' AND config->>'url' = 'https://example.com/after'",
 		},
 		{
 			name: "saved search", table: "saved_searches", path: "/saved-searches/",
-			id:     createdID(doCreateSavedSearch(t, ctx, ts, token, orgID, `{"name":"before","query_json":`+validDSLJSON+`}`)),
+			id:     createdID("/saved-searches", `{"name":"before","query_json":`+validDSLJSON+`}`),
 			first:  `{"name":"after"}`,
 			second: `{"is_shared":true}`,
 			stored: "name = 'after' AND is_shared",
 		},
 		{
 			name: "watchlist", table: "watchlists", path: "/watchlists/",
-			id:     createdID(doCreateWatchlist(t, ctx, ts, token, orgID, `{"name":"before"}`)),
+			id:     createdID("/watchlists", `{"name":"before"}`),
 			first:  `{"name":"after"}`,
 			second: `{"description":"after"}`,
 			stored: "name = 'after' AND description = 'after'",
 		},
 		{
 			name: "group", table: "groups", path: "/groups/",
-			id:     createdID(doCreateGroup(t, ctx, ts, token, orgID, "before", "before")),
+			id:     createdID("/groups", `{"name":"before","description":"before"}`),
 			first:  `{"name":"after"}`,
 			second: `{"description":"after"}`,
 			stored: "name = 'after' AND description = 'after'",
@@ -144,7 +144,7 @@ func TestPatchSavedSearch_PermissionOfTheEditedRow(t *testing.T) {
 
 	lock := holdLock(t, ctx, db, "SELECT 1 FROM saved_searches WHERE id = $1 FOR UPDATE", created.ID)
 	patched := sendUntilLockWait(t, ctx, db, ts, http.MethodPatch, "/api/v1/orgs/"+orgID+"/saved-searches/"+created.ID,
-		`{"name":"taken over"}`, []*http.Cookie{{Name: "access_token", Value: adminToken}}, sqlcStatement, 1)
+		`{"name":"taken over"}`, []*http.Cookie{requestCookie("access_token", adminToken)}, sqlcStatement, 1)
 	if _, err := lock.ExecContext(ctx, "UPDATE saved_searches SET is_shared = false WHERE id = $1", created.ID); err != nil {
 		t.Fatalf("make search private: %v", err)
 	}

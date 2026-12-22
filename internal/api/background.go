@@ -9,12 +9,8 @@ import (
 	"time"
 )
 
-const (
-	// backgroundWorkTimeout bounds one piece of background work.
-	backgroundWorkTimeout = 10 * time.Second
-	// backgroundStopTimeout bounds Close's wait for the work in flight.
-	backgroundStopTimeout = 10 * time.Second
-)
+// backgroundStopTimeout bounds Close's wait for the work in flight.
+const backgroundStopTimeout = 10 * time.Second
 
 // backgroundWork tracks the goroutines that handlers leave running after they answer.
 type backgroundWork struct {
@@ -25,16 +21,16 @@ type backgroundWork struct {
 }
 
 // run calls work in a goroutine with the values of ctx, without its cancellation, for at
-// most backgroundWorkTimeout. After stop it only logs a warning: the database is closing, and
+// most timeout. After stop it only logs a warning: the database is closing, and
 // a WaitGroup must not grow while stop's Wait returns.
-func (b *backgroundWork) run(ctx context.Context, work func(context.Context)) {
+func (b *backgroundWork) run(ctx context.Context, timeout time.Duration, work func(context.Context)) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if b.stopped {
 		slog.WarnContext(ctx, "background work refused: the server is closing")
 		return
 	}
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), backgroundWorkTimeout)
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), timeout)
 	b.wg.Go(func() {
 		defer cancel()
 		work(ctx)

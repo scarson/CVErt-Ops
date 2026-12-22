@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/danielgtaylor/huma/v2"
 	"github.com/danielgtaylor/huma/v2/adapters/humachi"
@@ -100,6 +101,9 @@ func (srv *Server) RequireAuthenticated() func(http.Handler) http.Handler {
 	}
 }
 
+// lastUsedTimeout bounds the background update of an API key's last_used_at.
+const lastUsedTimeout = 10 * time.Second
+
 // tryAPIKeyAuth validates rawKey against the database and, on success, calls next
 // with the user/role injected into context. Returns false if the key is invalid.
 // A valid key whose scope does not allow the matched route gets a 403 key-scope
@@ -151,7 +155,7 @@ func (srv *Server) tryAPIKeyAuth(r *http.Request, rawKey string, w http.Response
 		return true // response sent
 	}
 	// Record last-used asynchronously — do not block the request path.
-	srv.background.run(r.Context(), func(ctx context.Context) {
+	srv.background.run(r.Context(), lastUsedTimeout, func(ctx context.Context) {
 		if err := srv.store.UpdateAPIKeyLastUsed(ctx, key.ID); err != nil {
 			slog.ErrorContext(ctx, "api key auth: record last used", "key_id", key.ID, "error", err)
 		}

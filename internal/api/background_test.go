@@ -191,7 +191,7 @@ func TestBackgroundWork_RefusedAfterStop(t *testing.T) { // not parallel: it rep
 	logs := testutil.CaptureDefaultLog(t, testutil.JSONLog, nil)
 	var b backgroundWork
 	ran := make(chan struct{}, 1)
-	b.run(t.Context(), func(context.Context) { ran <- struct{}{} })
+	b.run(t.Context(), time.Minute, func(context.Context) { ran <- struct{}{} })
 	if !b.stop(30 * time.Second) {
 		t.Fatal("stop timed out with no work left")
 	}
@@ -199,7 +199,7 @@ func TestBackgroundWork_RefusedAfterStop(t *testing.T) { // not parallel: it rep
 		t.Error("stop returned before the work in flight finished")
 	}
 
-	b.run(t.Context(), func(context.Context) { t.Error("work started after stop") })
+	b.run(t.Context(), time.Minute, func(context.Context) { t.Error("work started after stop") })
 	if !b.stop(30 * time.Second) {
 		t.Error("second stop timed out")
 	}

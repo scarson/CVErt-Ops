@@ -354,6 +354,42 @@ describe('GroupsView', () => {
     expect(wrapper.text()).toContain('New Team')
   })
 
+  describe('while the groups load again', () => {
+    async function mountAndReload(groups = [makeGroup({ name: 'Engineering' })]) {
+      setupAuthStore('admin')
+      mockGroupsSuccess(groups)
+      await mountView()
+      await flushPromises()
+      const gets = holdOrgRequests(mockGET)
+      const edit = findTestId('edit-group-btn')
+      wrapper.findComponent({ name: 'GroupDialog' }).vm.$emit('unconfirmed')
+      await flushPromises()
+      return { gets, edit }
+    }
+
+    // Keyboard focus returns to the button when the dialog closes.
+    it('keeps the rows, with the button that opened the dialog', async () => {
+      const { gets, edit } = await mountAndReload()
+      expect(findTestId('edit-group-btn')).toBe(edit)
+      await gets.answer(GROUPS_PATH, TEST_ORG_ID, ok({ items: [makeGroup({ name: 'Renamed' })] }))
+      expect(findTestId('edit-group-btn')).toBe(edit)
+      expect(wrapper.text()).toContain('Renamed')
+    })
+
+    it('does not list a group again that was deleted before the answer', async () => {
+      const { gets } = await mountAndReload()
+      mockDeleteSuccess()
+      await clickTestId('delete-group-btn')
+      await flushPromises()
+      await clickTestId('confirm-delete-group-btn')
+      await flushPromises()
+      await gets.answer(GROUPS_PATH, TEST_ORG_ID, ok({ items: [makeGroup({ name: 'Engineering' })] }))
+      await gets.answer(GROUPS_PATH, TEST_ORG_ID, ok({ items: [] }))
+      expect(wrapper.text()).not.toContain('Engineering')
+      expect(wrapper.text()).toContain('No groups yet')
+    })
+  })
+
   describe('edit flow', () => {
     it('opens dialog pre-filled when edit is clicked', async () => {
       setupAuthStore('admin')
@@ -460,6 +496,22 @@ describe('GroupsView', () => {
       expect(bodyText()).toContain('Failed to delete group')
     })
 
+    // The answer to an earlier try can be lost after the server deleted the group.
+    it('removes a group that the server no longer has', async () => {
+      setupAuthStore('admin')
+      mockGroupsSuccess([makeGroup({ name: 'Survivor' })])
+      await mountView()
+      await flushPromises()
+      mockDELETE.mockResolvedValueOnce(problem(404, undefined, 'not found'))
+      await clickTestId('delete-group-btn')
+      await flushPromises()
+      await clickTestId('confirm-delete-group-btn')
+      await flushPromises()
+
+      expect(findTestId('confirm-delete-group-btn')).toBeNull()
+      expect(wrapper.text()).not.toContain('Survivor')
+    })
+
     it('keeps group in list and shows error when DELETE fails', async () => {
       setupAuthStore('admin')
       mockGroupsSuccess([makeGroup({ id: 'g1', name: 'Survivor' })])
@@ -467,10 +519,7 @@ describe('GroupsView', () => {
       await flushPromises()
 
       mockDELETE.mockReset()
-      mockDELETE.mockResolvedValueOnce({
-        data: undefined,
-        error: { status: 500, detail: 'Server error' },
-      })
+      mockDELETE.mockResolvedValueOnce(problem(500, undefined, 'Server error'))
 
       await wrapper.find('[data-testid="delete-group-btn"]').trigger('click')
       await flushPromises()

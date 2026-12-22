@@ -642,6 +642,21 @@ describe('MembersView', () => {
       expect(wrapper.text().match(/sent@example\.com/g)).toHaveLength(1)
     })
 
+    // The answer to an earlier try can be lost after the server deleted the invitation.
+    it('removes an invitation that the server no longer has', async () => {
+      setupAuthStore('admin')
+      mockMembersSuccess([makeMember()])
+      mockInvitationsSuccess([makeInvitation({ email: 'gone@example.com' })])
+      await mountView()
+      await flushPromises()
+      mockDELETE.mockResolvedValueOnce(problem(404, undefined, 'invitation not found'))
+      await clickTestId('cancel-invitation-btn')
+      await flushPromises()
+
+      expect(wrapper.text()).not.toContain('gone@example.com')
+      expect(wrapper.find('[role="alert"]').exists()).toBe(false)
+    })
+
     it('shows error when cancelling invitation fails', async () => {
       setupAuthStore('admin')
       mockMembersSuccess([makeMember()])
@@ -650,10 +665,7 @@ describe('MembersView', () => {
       await flushPromises()
 
       mockDELETE.mockReset()
-      mockDELETE.mockResolvedValueOnce({
-        data: undefined,
-        error: { status: 500, detail: 'Server error' },
-      })
+      mockDELETE.mockResolvedValueOnce(problem(500, undefined, 'Server error'))
 
       const cancelBtns = wrapper.findAll('[data-testid="cancel-invitation-btn"]')
       await cancelBtns[0]!.trigger('click')
@@ -712,6 +724,23 @@ describe('MembersView', () => {
       expect(bodyText()).toContain('Failed to remove member')
     })
 
+    // The answer to an earlier try can be lost after the server removed the member.
+    it('removes a member that the server no longer has', async () => {
+      setupAuthStore('admin')
+      mockMembersSuccess([makeMember({ email: 'target@example.com' })])
+      mockInvitationsSuccess([])
+      await mountView()
+      await flushPromises()
+      mockDELETE.mockResolvedValueOnce(problem(404, undefined, 'user not found in org'))
+      await clickTestId('remove-member-btn')
+      await flushPromises()
+      await clickTestId('confirm-remove-btn')
+      await flushPromises()
+
+      expect(findTestId('confirm-remove-btn')).toBeNull()
+      expect(wrapper.text()).not.toContain('target@example.com')
+    })
+
     it('shows error and keeps dialog open when DELETE fails', async () => {
       setupAuthStore('admin')
       mockMembersSuccess([
@@ -725,10 +754,7 @@ describe('MembersView', () => {
       await flushPromises()
 
       mockDELETE.mockReset()
-      mockDELETE.mockResolvedValueOnce({
-        data: undefined,
-        error: { status: 500, detail: 'Server error' },
-      })
+      mockDELETE.mockResolvedValueOnce(problem(500, undefined, 'Server error'))
 
       const confirmBtn = findTestId('confirm-remove-btn')
       confirmBtn!.click()

@@ -61,7 +61,11 @@ const availableMembers = computed(() => {
   return orgMembers.value.filter((m) => !memberIds.has(m.user_id))
 })
 
+// Counts the loads of members. A later one supersedes those before it.
+let loads = 0
+
 async function fetchData() {
+  const load = ++loads
   loading.value = true
   fetchError.value = ''
 
@@ -74,6 +78,7 @@ async function fetchData() {
         params: { path: { org_id: auth.activeOrgId! } },
       }),
     ])
+    if (load !== loads) return
 
     if (groupResult.error || orgResult.error) {
       fetchError.value = 'Failed to load group members. Please try again.'
@@ -82,10 +87,15 @@ async function fetchData() {
       orgMembers.value = orgResult.data.items
     }
   } catch {
-    fetchError.value = 'Failed to load group members. Please try again.'
+    if (load === loads) fetchError.value = 'Failed to load group members. Please try again.'
   } finally {
-    loading.value = false
+    if (load === loads) loading.value = false
   }
+}
+
+// For a change made while the members load: the answer on its way may be from before it.
+async function loadAgainIfLoading() {
+  if (loading.value) await fetchData()
 }
 
 // Loads the members again, since the change may have been made.
@@ -108,7 +118,7 @@ async function addMember(userId: string) {
     if (!fetchErr) {
       // Move the user from available to group members
       const orgMember = orgMembers.value.find((m) => m.user_id === userId)
-      if (orgMember) {
+      if (orgMember && !groupMembers.value.some((m) => m.user_id === userId)) {
         groupMembers.value = [
           ...groupMembers.value,
           {
@@ -120,6 +130,7 @@ async function addMember(userId: string) {
         ]
       }
       selectedUserId.value = ''
+      await loadAgainIfLoading()
     } else if (isUnconfirmed(response)) {
       await reportUnconfirmed('added')
     } else {
@@ -140,6 +151,7 @@ async function removeMember(userId: string) {
 
     if (!fetchErr) {
       groupMembers.value = groupMembers.value.filter((m) => m.user_id !== userId)
+      await loadAgainIfLoading()
     } else if (isUnconfirmed(response)) {
       await reportUnconfirmed('removed')
     } else {

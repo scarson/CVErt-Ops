@@ -7,7 +7,7 @@ import { useFormSave } from '@/composables/useFormSave'
 import { useUnsavedChanges } from '@/composables/useUnsavedChanges'
 import { useAuthStore } from '@/stores/auth'
 import client from '@/lib/api/client'
-import { maybeCreated } from '@/lib/api/problems'
+import { MAYBE_SAVED, maybeCreated } from '@/lib/api/problems'
 import {
   Dialog,
   DialogContent,
@@ -35,7 +35,7 @@ const props = defineProps<{
 const emit = defineEmits<{
   'update:open': [value: boolean]
   saved: [entry: GroupEntry]
-  /** No answer to a creation came back, so the group may be there. */
+  /** No answer came back, so the group may be there, or have the changes. */
   unconfirmed: []
 }>()
 
@@ -49,11 +49,8 @@ const { saving, summary: error, show, save } = useFormSave({
   locations: {},
   fallback: 'Failed to save group',
   unconfirmed: () => {
-    if (isEdit.value) {
-      return 'No answer came back, so the changes may have been saved all the same. You can save them again.'
-    }
     emit('unconfirmed')
-    return maybeCreated('group')
+    return isEdit.value ? MAYBE_SAVED : maybeCreated('group')
   },
 })
 

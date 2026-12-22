@@ -279,7 +279,7 @@ describe('GroupDialog', () => {
     expect(findTestId('group-error')?.textContent?.trim()).toBe(
       'No answer came back, so the changes may have been saved all the same. You can save them again.',
     )
-    expect(wrapper.emitted('unconfirmed')).toBeUndefined()
+    expect(wrapper.emitted('unconfirmed')).toHaveLength(1)
   })
 
   it('closes without a question when stored text only differs in the spaces around it', async () => {

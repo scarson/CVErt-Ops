@@ -7,6 +7,7 @@ import { createPinia, setActivePinia } from 'pinia'
 import { useAuthStore } from '@/stores/auth'
 import GroupMembersDialog from '@/components/settings/GroupMembersDialog.vue'
 import { bodyText, cleanupPortals } from '@/__tests__/dom'
+import { holdOrgRequests } from '@/__tests__/requests'
 import { makeMember as makeOrgMember, ok, problem } from '@/__tests__/fixtures'
 import type { components } from '@/lib/api/schema'
 
@@ -304,6 +305,52 @@ describe('GroupMembersDialog', () => {
         'No answer came back, so the member may have been removed all the same. The list below was loaded again.',
       )
       expect(findAllTestId('remove-group-member-btn')).toHaveLength(0)
+    })
+
+    describe('beside another change', () => {
+      const MEMBERS = '/orgs/{org_id}/groups/{group_id}/members'
+      const ORG_MEMBERS = '/orgs/{org_id}/members'
+      const bob = { user_id: 'u2', email: 'bob@example.com', display_name: 'Bob' }
+      const everyone = ok({ items: [makeOrgMember(alice), makeOrgMember(bob)] })
+      const noAnswer = problem(504, undefined, 'Please try again.')
+      const listed = () => bodyText().match(/(alice|bob)@example\.com/g) ?? []
+
+      it('lists a member once whose answer comes after the list', async () => {
+        const gets = holdOrgRequests(mockGET)
+        const posts = holdOrgRequests(mockPOST)
+        await mountDialog()
+        await gets.answer(MEMBERS, TEST_ORG_ID, ok({ items: [] }))
+        await gets.answer(ORG_MEMBERS, TEST_ORG_ID, everyone)
+        void (wrapper.vm as any).addMember('u1')
+        void (wrapper.vm as any).addMember('u2')
+        await posts.answer(MEMBERS, TEST_ORG_ID, noAnswer)
+        await gets.answer(MEMBERS, TEST_ORG_ID, ok({ items: [makeGroupMember(alice), makeGroupMember(bob)] }))
+        await gets.answer(ORG_MEMBERS, TEST_ORG_ID, everyone)
+        await posts.answer(MEMBERS, TEST_ORG_ID, ok(undefined))
+
+        expect(listed()).toEqual(['alice@example.com', 'bob@example.com'])
+      })
+
+      it('does not list a member again who was removed before the list came', async () => {
+        const gets = holdOrgRequests(mockGET)
+        const deletes = holdOrgRequests(mockDELETE)
+        await mountDialog()
+        const both = ok({ items: [makeGroupMember(alice), makeGroupMember(bob)] })
+        await gets.answer(MEMBERS, TEST_ORG_ID, both)
+        await gets.answer(ORG_MEMBERS, TEST_ORG_ID, everyone)
+        const buttons = findAllTestId('remove-group-member-btn')
+        buttons[0]!.click()
+        buttons[1]!.click()
+        await deletes.answer(`${MEMBERS}/{user_id}`, TEST_ORG_ID, noAnswer)
+        await deletes.answer(`${MEMBERS}/{user_id}`, TEST_ORG_ID, ok(undefined))
+        await gets.answer(MEMBERS, TEST_ORG_ID, ok({ items: [makeGroupMember(bob)] }))
+        await gets.answer(ORG_MEMBERS, TEST_ORG_ID, everyone)
+        await gets.answer(MEMBERS, TEST_ORG_ID, ok({ items: [] }))
+        await gets.answer(ORG_MEMBERS, TEST_ORG_ID, everyone)
+
+        expect(listed()).toEqual([])
+        expect(bodyText()).toContain('No members in this group yet.')
+      })
     })
 
     it('keeps the list after a refusal, and loads nothing', async () => {

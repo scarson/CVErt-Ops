@@ -681,6 +681,29 @@ func TestAIUsage_OrgIsolation(t *testing.T) {
 			t.Errorf("%s count = %d, want 1", name, got)
 		}
 	}
+
+	// A refund and token counts of org1 change neither org2's counter nor org1's other feature.
+	mustCountAIUsage(t, s.Store, org1.ID, "summarize", 1)
+	if err := s.DecrementAIUsage(ctx, org1.ID, "nl_search", day); err != nil {
+		t.Fatalf("DecrementAIUsage: %v", err)
+	}
+	if err := s.UpdateAIUsageTokens(ctx, org1.ID, "nl_search", day, 9, 8); err != nil {
+		t.Fatalf("UpdateAIUsageTokens: %v", err)
+	}
+	for _, want := range []struct {
+		name    string
+		org     uuid.UUID
+		feature string
+		count   int
+		in, out int
+	}{{"org1", org1.ID, "nl_search", 0, 9, 8}, {"org1", org1.ID, "summarize", 1, 0, 0}, {"org2", org2.ID, "nl_search", 1, 0, 0}} {
+		if got := aiUsageCount(t, s, want.org, want.feature, day); got != want.count {
+			t.Errorf("%s %s count after org1's refund = %d, want %d", want.name, want.feature, got, want.count)
+		}
+		if in, out := aiTokenTotals(t, s, want.org, want.feature); in != want.in || out != want.out {
+			t.Errorf("%s %s tokens = %d in, %d out; want %d and %d", want.name, want.feature, in, out, want.in, want.out)
+		}
+	}
 }
 
 func TestAICache_OrgIsolation(t *testing.T) {

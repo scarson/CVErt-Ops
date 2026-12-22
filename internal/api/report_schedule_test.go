@@ -15,6 +15,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/scarson/cvert-ops/internal/store"
 	"github.com/scarson/cvert-ops/internal/testutil"
 )
 
@@ -292,6 +293,42 @@ func TestPatchReport_Schedule(t *testing.T) {
 				t.Errorf("report after a refused PATCH = %s, want it unchanged: %s", after, before)
 			}
 		})
+	}
+}
+
+// TestPatchReport_OverlappingDigestRun renames a report while a digest run holds it. The
+// handler has read the report before the run advances it, and must not write the old
+// next_run_at back: the report would be due again and its digest sent twice.
+func TestPatchReport_OverlappingDigestRun(t *testing.T) {
+	t.Parallel()
+	db := testutil.NewTestDB(t)
+	_, ts := newRegisterServer(t, db, "open")
+	a := newReportAPI(t, db, ts)
+	ctx := context.Background()
+
+	created := a.createWith(t, "Overlapped", `,"frequency":"weekly","weekday":"monday"`)
+	if _, err := db.DB().ExecContext(ctx,
+		`UPDATE scheduled_reports SET next_run_at = now() - interval '1 minute' WHERE id = $1`, created.ID); err != nil {
+		t.Fatalf("make report due: %v", err)
+	}
+
+	advanced := time.Now().UTC().Add(7 * 24 * time.Hour).Truncate(time.Second)
+	var patched <-chan lockedResponse
+	claimed, err := db.RunDueDigest(ctx, nil, func(run *store.DigestRun) error {
+		patched = sendUntilLockWait(t, ctx, db, ts, http.MethodPatch,
+			"/api/v1/orgs/"+a.orgID+"/reports/"+created.ID, `{"name":"Renamed"}`,
+			[]*http.Cookie{{Name: "access_token", Value: a.token}}, "UpdateScheduledReport", 1)
+		return run.Advance(ctx, time.Now(), advanced, nil)
+	})
+	if err != nil || claimed == nil {
+		t.Fatalf("RunDueDigest = %v, %v, want the report claimed", claimed, err)
+	}
+	if resp := receiveResponse(t, patched); resp.StatusCode != http.StatusOK {
+		t.Fatalf("patch: got %d, want 200 (body %s)", resp.StatusCode, resp.body)
+	}
+	got := decodeReport(t, a.get(t, created.ID))
+	if want := advanced.Format(time.RFC3339); got.Name != "Renamed" || got.NextRunAt != want {
+		t.Errorf("report = %q, next run %s; want Renamed, next run %s", got.Name, got.NextRunAt, want)
 	}
 }
 

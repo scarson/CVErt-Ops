@@ -3147,6 +3147,8 @@ Every consumer hit is a call site that needs updating. Infrastructure without co
 - **No concurrency cap:** Each incoming request can spawn a background goroutine. Under load, hundreds of concurrent background goroutines compete for CPU, connections, and memory with no upper bound.
 - **No timeout:** If the background work involves an external call (email SMTP, webhook HTTP) that hangs, the goroutine lives forever.
 
+Detached work that stays in the handler's own goroutine has a join point already, because `http.Server.Shutdown` waits for handlers, but it needs the other two: a client can leave any amount of it behind by sending requests and disconnecting. `llmCallContext` (`internal/api/ai.go`) gives an LLM call a time limit and takes a slot only once the client has gone; without a free slot the call is cancelled, as it would be without the detachment.
+
 **The Fix:** Every `context.WithoutCancel` goroutine MUST be paired with all three controls:
 
 1. **Join point for shutdown coordination:** Use a `sync.WaitGroup` that the shutdown path waits on:

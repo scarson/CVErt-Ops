@@ -136,11 +136,15 @@ func (srv *Server) nlSearchHandler(w http.ResponseWriter, r *http.Request) {
 		writeProblem(w, http.StatusBadRequest, "invalid cursor")
 		return
 	}
+	if execErr != nil && r.Context().Err() != nil {
+		// The client has gone, which stops the query. Its answer is good, and is in the
+		// cache for a retry.
+		srv.recordAISuccess(r.Context(), req, answer)
+		return
+	}
 	if execErr != nil {
 		slog.ErrorContext(r.Context(), "ai: execute dsl query", "error", execErr)
-		if r.Context().Err() == nil { // not merely stopped because the client has gone
-			srv.forgetAIAnswer(r.Context(), req, answer)
-		}
+		srv.forgetAIAnswer(r.Context(), req, answer)
 		srv.recordAIFailure(r.Context(), req, answer, "query_exec")
 		writeProblem(w, http.StatusInternalServerError, "internal error")
 		return
@@ -265,6 +269,40 @@ func aiBookkeepingContext(ctx context.Context) (context.Context, context.CancelF
 	return context.WithTimeout(context.WithoutCancel(ctx), aiBookkeepingTimeout)
 }
 
+// maxAbandonedAICalls is how many LLM calls can go on at once on this server after their
+// client has gone, all orgs together. It bounds the work that clients can leave behind by
+// sending requests and disconnecting.
+const maxAbandonedAICalls = 8
+
+// llmCallContext returns the context of the LLM call for the request that ctx belongs to, and
+// a function that must be called when the call has ended. The call has GEMINI_TIMEOUT to
+// finish. It goes on when the client disconnects, so that the answer is charged and cached
+// and a retry is free. When maxAbandonedAICalls calls already go on like that, it is cancelled
+// with its client.
+//
+// The call runs in the handler's own goroutine, so a graceful shutdown waits for it, for as
+// long as SHUTDOWN_TIMEOUT_SECONDS allows.
+func (srv *Server) llmCallContext(ctx context.Context) (context.Context, context.CancelFunc) {
+	callCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), srv.cfg.GeminiTimeout)
+	clientLeft := make(chan struct{})
+	stopWatching := context.AfterFunc(ctx, func() {
+		defer close(clientLeft)
+		select {
+		case srv.abandonedAICallSem <- struct{}{}:
+			<-callCtx.Done()
+			<-srv.abandonedAICallSem
+		default:
+			cancel()
+		}
+	})
+	return callCtx, func() {
+		cancel()
+		if !stopWatching() {
+			<-clientLeft // the slot is free again
+		}
+	}
+}
+
 // aiRequest is what the quota, the cache and the request log need to know of one AI request.
 type aiRequest struct {
 	feature       string
@@ -312,7 +350,7 @@ func (e *invalidAnswerError) Error() string { return "invalid answer: " + e.erro
 // an *invalidAnswerError for one that breaks the rules, and any other error for a response
 // that holds no answer, which is a failed call. Only an answer that passes is cached, and a
 // cached one that does not pass is not served. When there is no answer to serve it writes the
-// problem response and returns false.
+// problem response, unless the client has gone, and returns false.
 func (srv *Server) answerAIRequest(w http.ResponseWriter, r *http.Request, req aiRequest, check func(json.RawMessage) error, call func(context.Context) (aiAnswer, error)) (aiAnswer, bool) {
 	ctx := r.Context()
 
@@ -327,6 +365,9 @@ func (srv *Server) answerAIRequest(w http.ResponseWriter, r *http.Request, req a
 		return aiAnswer{response: cached, cached: true}, true
 	}
 	metrics.AICacheMissesTotal.WithLabelValues(req.feature).Inc()
+	if ctx.Err() != nil {
+		return aiAnswer{}, false // the client has gone, and nothing is charged yet
+	}
 
 	chargedOn, ok := srv.chargeAIRequest(w, r, req)
 	if !ok {
@@ -378,12 +419,14 @@ func (srv *Server) chargeAIRequest(w http.ResponseWriter, r *http.Request, req a
 	return &day, true
 }
 
-// callLLM makes the call and records it, also when the call panics.
+// callLLM makes the call and records it, also when the call panics or its client disconnects.
 func (srv *Server) callLLM(ctx context.Context, req aiRequest, chargedOn *time.Time, check func(json.RawMessage) error, call func(context.Context) (aiAnswer, error)) (answer aiAnswer, err error) {
 	failure := errCallPanicked
 	defer func() { srv.recordLLMCall(ctx, req, chargedOn, answer, failure) }()
 
-	answer, failure = call(ctx)
+	callCtx, ended := srv.llmCallContext(ctx)
+	defer ended()
+	answer, failure = call(callCtx)
 	if failure == nil {
 		failure = check(answer.response)
 	}
@@ -484,7 +527,7 @@ func (srv *Server) resolveAIQuotaLimit(ctx context.Context, req aiRequest) (int,
 	return ai.ResolveLimit(override, hasOverride, req.limits, orgTier), nil
 }
 
-// recordAISuccess logs and counts an AI request that is about to be answered.
+// recordAISuccess logs and counts an AI request that has its answer.
 func (srv *Server) recordAISuccess(ctx context.Context, req aiRequest, answer aiAnswer) {
 	srv.logAIRequest(ctx, req, answer, "success", "")
 	metrics.AIRequestsTotal.WithLabelValues(req.feature, "ok").Inc()

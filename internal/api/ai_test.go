@@ -41,6 +41,7 @@ func newAITestServer(t *testing.T, db *testutil.TestDB) (*Server, *httptest.Serv
 		AICacheNLSearchTTL:         1 * time.Hour,
 		AICacheSummarizeTTL:        24 * time.Hour,
 		GeminiModel:                "gemini-2.0-flash",
+		GeminiTimeout:              30 * time.Second,
 	}
 	srv, err := NewServer(db.Store, cfg, ServerDeps{LLM: ai.NewMockClient()})
 	if err != nil {
@@ -477,6 +478,7 @@ func newAITestServerWithLLM(t *testing.T, db *testutil.TestDB, llm ai.LLMClient)
 		AICacheNLSearchTTL:         1 * time.Hour,
 		AICacheSummarizeTTL:        24 * time.Hour,
 		GeminiModel:                "gemini-2.0-flash",
+		GeminiTimeout:              30 * time.Second,
 	}
 	srv, err := NewServer(db.Store, cfg, ServerDeps{LLM: llm})
 	if err != nil {
@@ -773,6 +775,7 @@ func TestNLSearchHandler_QuotaDisabled(t *testing.T) {
 		Argon2MaxConcurrent: 5,
 		AIQuotaEnabled:      false,
 		GeminiModel:         "gemini-2.0-flash",
+		GeminiTimeout:       30 * time.Second,
 		AICacheNLSearchTTL:  1 * time.Hour,
 	}
 	srv, err := NewServer(db.Store, cfg, ServerDeps{LLM: ai.NewMockClient()})
@@ -809,6 +812,7 @@ func TestSummarizeHandler_QuotaDisabled(t *testing.T) {
 		Argon2MaxConcurrent:  5,
 		AIQuotaEnabled:       false,
 		GeminiModel:          "gemini-2.0-flash",
+		GeminiTimeout:        30 * time.Second,
 		AICacheSummarizeTTL:  24 * time.Hour,
 	}
 	srv, err := NewServer(db.Store, cfg, ServerDeps{LLM: ai.NewMockClient()})

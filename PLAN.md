@@ -1578,6 +1578,13 @@ Central service enforces:
 
 **Recording (required):** the charge, the refund, the request log row, the token counts and the cache write run on a context detached from the request, for at most 5 seconds per group, before the handler returns. They happen when the client disconnects during the call, when the call times out and when it panics. Every AI handler takes this path (`answerAIRequest`, `internal/api/ai.go`).
 
+**A client that disconnects during the call (required):** the call goes on without it, so that its answer is charged and cached and a retry is free. The request is logged as a success, and a search's query is not run. Three limits apply:
+- Time: a call has `GEMINI_TIMEOUT` (default 30 seconds) in all, whether or not its client is there.
+- Number: at most 8 calls go on without a client per server, all orgs together (`maxAbandonedAICalls`). One more is cancelled when its client goes, and is refunded. A request whose client stays is never refused for this.
+- Shutdown: the call stays in the handler, so `serve` waits for it as for any request in flight, for at most `SHUTDOWN_TIMEOUT_SECONDS`. Keep `GEMINI_TIMEOUT` at least 15 seconds below that, or a call cut off at exit is neither recorded nor refunded.
+
+A retry that arrives while the first call still runs makes a call of its own. A client that has gone before the charge is not charged and no call is made for it.
+
 **AI gateway design:** The gateway is implemented as an internal Go interface (`internal/ai`), with vendor-specific adapters behind it. Each result carries the call's token counts:
 ```go
 type LLMClient interface {

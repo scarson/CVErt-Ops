@@ -2,31 +2,25 @@
 // ABOUTME: The filter lives in the URL, so back and forward in the browser follow it.
 
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
-import { mount, flushPromises, type VueWrapper } from '@vue/test-utils'
-import { createMemoryHistory, createRouter, RouterView, type Router } from 'vue-router'
-import { createPinia, setActivePinia } from 'pinia'
+import { flushPromises, type VueWrapper } from '@vue/test-utils'
+import type { Router } from 'vue-router'
 import { useAuthStore } from '@/stores/auth'
 import { PROBLEM_ORG_SUSPENDED } from '@/lib/api/problems'
-import { makeAlertRule, makeOrg, makeUser, ok, problem } from '@/__tests__/fixtures'
+import { makeAlertRule, ok, problem } from '@/__tests__/fixtures'
+import { mountAt, signIn } from '@/__tests__/page'
 
 const mockGET = vi.fn<(...args: unknown[]) => unknown>()
 vi.mock('@/lib/api/client', () => ({ default: { GET: (...args: unknown[]) => mockGET(...args) } }))
 
 // Imported here so that loading it does not count against the first test's time.
 import '@/views/alertRules/AlertRuleListView.vue'
-import { routes } from '@/router'
 
 let wrapper: VueWrapper
 let router: Router
 
 async function openPage(path = '/alert-rules', role = 'member') {
-  const auth = useAuthStore()
-  auth.user = makeUser({ orgs: [makeOrg({ role }), makeOrg({ org_id: 'org-2', name: 'Other', role })] })
-  auth.setActiveOrg('org-1')
-  router = createRouter({ history: createMemoryHistory(), routes })
-  await router.push(path)
-  wrapper = mount(RouterView, { attachTo: document.body, global: { plugins: [router] } })
-  await flushPromises()
+  signIn(role)
+  ;({ wrapper, router } = await mountAt(path))
 }
 
 const page = (items = [makeAlertRule()], next_cursor?: string) => ok({ items, next_cursor })
@@ -41,8 +35,6 @@ async function press(testid: string) {
 
 describe('AlertRuleListView', () => {
   beforeEach(() => {
-    setActivePinia(createPinia())
-    localStorage.clear()
     mockGET.mockReset()
     mockGET.mockResolvedValue(page())
   })

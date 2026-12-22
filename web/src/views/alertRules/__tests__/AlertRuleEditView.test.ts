@@ -2,13 +2,13 @@
 // ABOUTME: Asserts the exact bodies sent, and that no failure loses anything that was typed.
 
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
-import { mount, flushPromises, type VueWrapper } from '@vue/test-utils'
-import { createMemoryHistory, createRouter, RouterView, type Router } from 'vue-router'
-import { createPinia, setActivePinia } from 'pinia'
+import { flushPromises, type VueWrapper } from '@vue/test-utils'
+import type { Router } from 'vue-router'
 import { useAuthStore } from '@/stores/auth'
 import { PROBLEM_ORG_SUSPENDED, PROBLEM_TIER_LIMIT } from '@/lib/api/problems'
-import { makeAlertRule, makeOrg, makeUser, makeWatchlist, ok, problem } from '@/__tests__/fixtures'
+import { makeAlertRule, makeWatchlist, ok, problem } from '@/__tests__/fixtures'
 import { loseFocus } from '@/__tests__/dom'
+import { mountAt, signIn } from '@/__tests__/page'
 
 const api = vi.hoisted(() => {
   const method = () => vi.fn<(...args: any[]) => any>()
@@ -20,7 +20,6 @@ vi.mock('@/lib/api/client', () => ({ default: api }))
 import '@/views/alertRules/AlertRuleEditView.vue'
 import '@/views/alertRules/AlertRuleDetailView.vue'
 import '@/views/alertRules/AlertRuleListView.vue'
-import { routes } from '@/router'
 
 const RULES = '/orgs/{org_id}/alert-rules'
 const RULE = `${RULES}/{id}`
@@ -35,15 +34,8 @@ let wrapper: VueWrapper
 let router: Router
 
 async function openPage(path: string, role = 'member', suspended = false) {
-  const auth = useAuthStore()
-  auth.user = makeUser({
-    orgs: [makeOrg({ role, suspended }), makeOrg({ org_id: 'org-2', name: 'Other', role })],
-  })
-  auth.setActiveOrg('org-1')
-  router = createRouter({ history: createMemoryHistory(), routes })
-  await router.push(path)
-  wrapper = mount(RouterView, { attachTo: document.body, global: { plugins: [router] } })
-  await flushPromises()
+  signIn(role, { suspended })
+  ;({ wrapper, router } = await mountAt(path))
 }
 const openNew = (role?: string) => openPage('/alert-rules/new', role)
 async function openEdit(rule: Parameters<typeof makeAlertRule>[0] = {}) {
@@ -76,8 +68,6 @@ function created(status: number, rule: Parameters<typeof makeAlertRule>[0]) {
 
 describe('AlertRuleEditView', () => {
   beforeEach(() => {
-    setActivePinia(createPinia())
-    localStorage.clear()
     for (const method of Object.values(api)) method.mockReset()
     answers = {
       [RULES]: ok({ items: [] }),

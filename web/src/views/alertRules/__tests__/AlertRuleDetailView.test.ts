@@ -2,9 +2,8 @@
 // ABOUTME: Asserts the exact bodies sent, because the API reads a condition in one as a changed query.
 
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
-import { mount, flushPromises, type VueWrapper } from '@vue/test-utils'
-import { createMemoryHistory, createRouter, RouterView, type Router } from 'vue-router'
-import { createPinia, setActivePinia } from 'pinia'
+import { flushPromises, type VueWrapper } from '@vue/test-utils'
+import type { Router } from 'vue-router'
 import { useAuthStore } from '@/stores/auth'
 import type { RuleStatus } from '@/lib/alertRules/status'
 import { PROBLEM_ORG_SUSPENDED } from '@/lib/api/problems'
@@ -12,13 +11,12 @@ import {
   makeAlertEvent,
   makeAlertRule,
   makeChannel,
-  makeOrg,
-  makeUser,
   makeWatchlist,
   ok,
   problem,
 } from '@/__tests__/fixtures'
 import { cleanupPortals, clickTestId, findTestId, bodyText, setInputValue } from '@/__tests__/dom'
+import { mountAt, signIn } from '@/__tests__/page'
 
 const api = vi.hoisted(() => {
   const method = () => vi.fn<(...args: any[]) => any>()
@@ -26,9 +24,9 @@ const api = vi.hoisted(() => {
 })
 vi.mock('@/lib/api/client', () => ({ default: api }))
 
-// Imported here so that loading it does not count against the first test's time.
+// Imported here so that loading them does not count against the first test's time.
 import '@/views/alertRules/AlertRuleDetailView.vue'
-import { routes } from '@/router'
+import '@/views/channels/ChannelListView.vue'
 
 const RULE = '/orgs/{org_id}/alert-rules/{id}'
 let answers: Record<string, unknown>
@@ -36,13 +34,8 @@ let wrapper: VueWrapper
 let router: Router
 
 async function openPage({ role = 'member', path = '/alert-rules/rule-001' } = {}) {
-  const auth = useAuthStore()
-  auth.user = makeUser({ orgs: [makeOrg({ role }), makeOrg({ org_id: 'org-2', name: 'Other', role })] })
-  auth.setActiveOrg('org-1')
-  router = createRouter({ history: createMemoryHistory(), routes })
-  await router.push(path)
-  wrapper = mount(RouterView, { attachTo: document.body, global: { plugins: [router] } })
-  await flushPromises()
+  signIn(role)
+  ;({ wrapper, router } = await mountAt(path))
 }
 
 function setRule(overrides: Parameters<typeof makeAlertRule>[0]) {
@@ -62,8 +55,6 @@ const STATUSES: RuleStatus[] = ['draft', 'activating', 'active', 'error', 'disab
 
 describe('AlertRuleDetailView', () => {
   beforeEach(() => {
-    setActivePinia(createPinia())
-    localStorage.clear()
     for (const method of Object.values(api)) method.mockReset()
     answers = {
       [RULE]: ok(makeAlertRule()),

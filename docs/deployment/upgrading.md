@@ -56,7 +56,7 @@ All doctor checks should return `pass`.
 
 ## Accounts Whose Emails Differ Only in Case
 
-Migration 75 allows one account per email address, whatever its letter case. If two accounts already share an address, such as `Ann@example.com` and `ann@example.com`, the migration stops with `cannot make account emails unique regardless of letter case`, changes no account, and the server does not start. To continue:
+Migration 75 allows one account per email address, whatever its letter case. If two accounts already share an address, such as `Ann@example.com` and `ann@example.com`, the migration stops with `cannot make account emails unique regardless of letter case`, changes no account, and the server does not start. Only the first attempt logs that message: every later one logs `Dirty database version 75`. To continue, connect to the database as the user that runs migrations:
 
 1. List the accounts that share an address:
    ```sql
@@ -68,6 +68,8 @@ Migration 75 allows one account per email address, whatever its letter case. If 
 2. Decide which account keeps each address and give every other one a different address: `UPDATE users SET email = '<other address>' WHERE id = '<id>';`. Nothing is merged: each account keeps its own organizations, rules and API keys.
 3. Clear the failed migration's mark: `UPDATE schema_migrations SET version = 74, dirty = false;`
 4. Start the server, or run `cvert-ops migrate`, again.
+
+If migration 75 was interrupted, or stopped with `could not create unique index "users_email_lower_uq"` because an account with a shared address was created while it ran, follow the same steps. Step 1 then may list no account; go on with step 3.
 
 ## Rollback Procedure
 

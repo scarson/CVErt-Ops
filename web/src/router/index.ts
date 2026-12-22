@@ -10,6 +10,7 @@ import {
   type RouteRecordRaw,
   type Router,
 } from 'vue-router'
+import { redirectFrom, takeRememberedRedirect } from '@/lib/signInRedirect'
 import { useAuthStore } from '@/stores/auth'
 
 // Exported for test access.
@@ -146,9 +147,10 @@ export const routes: RouteRecordRaw[] = [
   },
 
   // ── Redirects ──────────────────────────────────────────────────
+  // A completed GitHub or Google sign-in arrives at the root.
   {
     path: '/',
-    redirect: '/cves',
+    redirect: () => takeRememberedRedirect() ?? '/cves',
   },
 
   // ── 404 ────────────────────────────────────────────────────────
@@ -184,13 +186,14 @@ export const authGuard: NavigationGuardWithThis<undefined> = async (to) => {
     return { name: 'login', query: { redirect: to.fullPath } }
   }
 
-  // Redirect authenticated users away from public-only pages.
+  // Redirect authenticated users away from public-only pages, to the page asked
+  // for. The router resolves it as a path of the app, whatever it holds.
   if (
     !requiresAuth &&
     auth.isAuthenticated &&
     (to.name === 'login' || to.name === 'register')
   ) {
-    return { name: 'cve-search' }
+    return redirectFrom(to.query) ?? { name: 'cve-search' }
   }
 
   // Redirect to create-org if user has no orgs.

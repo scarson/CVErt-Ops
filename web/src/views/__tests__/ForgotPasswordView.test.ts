@@ -1,5 +1,5 @@
 // ABOUTME: Tests for the forgot password page view.
-// ABOUTME: Covers form rendering, anti-enumeration (always shows success), and auth store integration.
+// ABOUTME: Covers form rendering, the neutral answer (anti-enumeration), request failures, and auth store integration.
 
 import { describe, it, expect, beforeEach, vi } from 'vitest'
 import { mount, flushPromises } from '@vue/test-utils'
@@ -21,6 +21,7 @@ vi.mock('@/lib/api/client', () => ({
   },
 }))
 
+import client from '@/lib/api/client'
 import { useAuthStore } from '@/stores/auth'
 import ForgotPasswordView from '@/views/ForgotPasswordView.vue'
 
@@ -141,6 +142,65 @@ describe('ForgotPasswordView', () => {
 
       resolveForgot!({ success: true })
       await flushPromises()
+    })
+  })
+
+  describe('answers to the request', () => {
+    const NEUTRAL = 'If an account with that email exists'
+
+    async function submit(answer: () => Promise<unknown>) {
+      vi.mocked(client.POST).mockImplementation(answer as any)
+      const wrapper = await mountForgotPassword()
+      await wrapper.find('input[type="email"]').setValue('user@example.com')
+      await wrapper.find('form').trigger('submit')
+      await flushPromises()
+      return wrapper
+    }
+
+    function answered(status: number, detail?: string) {
+      const error = detail === undefined ? undefined : { type: 'about:blank', status, detail }
+      return () => Promise.resolve({ error, response: { status, ok: status < 400 } as Response })
+    }
+
+    it.each([
+      ['200', answered(200)],
+      ['400', answered(400, 'refused')],
+      ['403', answered(403, 'refused')],
+      ['404', answered(404, 'no such account')],
+      ['409', answered(409, 'the account is disabled')],
+      ['422', answered(422, 'validation failed')],
+    ])('gives the same neutral message on %s', async (_, answer) => {
+      const wrapper = await submit(answer)
+
+      expect(wrapper.text()).toContain(NEUTRAL)
+      expect(wrapper.find('[role="alert"]').exists()).toBe(false)
+      expect(wrapper.find('form').exists()).toBe(false)
+    })
+
+    it.each([
+      ['429', answered(429, 'slow down'), 'Too many requests. Wait a few minutes and try again.'],
+      ['500', answered(500, 'internal error'), 'The request failed. Check your connection and try again.'],
+      ['502 with no body', answered(502), 'The request failed. Check your connection and try again.'],
+      // The client answers 503 for a request that never reached the server.
+      ['a network failure', answered(503, 'Could not reach the server.'), 'The request failed. Check your connection and try again.'],
+      ['an unreadable answer', () => Promise.reject(new SyntaxError('not JSON')), 'The request failed. Check your connection and try again.'],
+    ])('shows an error and keeps the form on %s', async (_, answer, message) => {
+      const wrapper = await submit(answer)
+
+      expect(wrapper.get('[role="alert"]').text()).toBe(message)
+      expect(wrapper.text()).not.toContain(NEUTRAL)
+      expect((wrapper.get('input[type="email"]').element as HTMLInputElement).value).toBe('user@example.com')
+      expect(wrapper.get('button[type="submit"]').attributes('disabled')).toBeUndefined()
+    })
+
+    it('clears the error when a second request succeeds', async () => {
+      const wrapper = await submit(answered(429, 'slow down'))
+      vi.mocked(client.POST).mockImplementation(answered(200) as any)
+      await wrapper.find('form').trigger('submit')
+      await flushPromises()
+
+      expect(wrapper.text()).toContain(NEUTRAL)
+      expect(wrapper.find('[role="alert"]').exists()).toBe(false)
     })
   })
 })

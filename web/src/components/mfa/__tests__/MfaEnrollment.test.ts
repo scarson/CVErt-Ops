@@ -1,7 +1,7 @@
 // ABOUTME: Tests for the MFA enrollment flow shared by sign-in and the account page.
-// ABOUTME: Covers TOTP setup/QR/secret/confirm, email OTP setup/confirm, and every error type.
+// ABOUTME: Covers TOTP setup/QR/secret/copy/confirm, email OTP setup/confirm, and every error type.
 
-import { describe, it, expect, beforeEach, vi } from 'vitest'
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { mount, flushPromises } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 import {
@@ -113,6 +113,80 @@ describe('MfaEnrollment', () => {
       const replacement = wrapper.find('img[data-testid="totp-qr"]').attributes('src')
       expect(replacement).toMatch(/^data:image\/svg\+xml,/)
       expect(replacement).not.toBe(firstImage)
+    })
+  })
+
+  describe('copying the secret key', () => {
+    const descriptor = Object.getOwnPropertyDescriptor(navigator, 'clipboard')
+
+    function setClipboard(value: unknown) {
+      Object.defineProperty(navigator, 'clipboard', { configurable: true, value })
+    }
+
+    afterEach(() => {
+      if (descriptor) Object.defineProperty(navigator, 'clipboard', descriptor)
+      else Reflect.deleteProperty(navigator, 'clipboard')
+    })
+
+    async function copySecret(wrapper: ReturnType<typeof mountEnrollment>) {
+      await wrapper.find('[data-testid="copy-totp-secret"]').trigger('click')
+      await flushPromises()
+    }
+
+    async function mountWithSecretShown() {
+      const wrapper = mountEnrollment()
+      await startTotp(wrapper)
+      await wrapper.find('[data-testid="show-totp-secret"]').trigger('click')
+      return wrapper
+    }
+
+    it('copies the secret and says so', async () => {
+      const writeText = vi.fn<(text: string) => Promise<void>>().mockResolvedValue()
+      setClipboard({ writeText })
+      const wrapper = await mountWithSecretShown()
+
+      await copySecret(wrapper)
+
+      expect(writeText).toHaveBeenCalledWith(TOTP_SETUP.secret)
+      expect(wrapper.find('[data-testid="copy-totp-secret"]').text()).toBe('Copied')
+      expect(wrapper.find('[data-testid="copy-failed"]').exists()).toBe(false)
+    })
+
+    // Browsers define navigator.clipboard only for HTTPS and localhost pages.
+    it.each([
+      ['the page has no clipboard access', undefined],
+      [
+        'the browser refuses the copy',
+        { writeText: () => Promise.reject(new DOMException('denied', 'NotAllowedError')) },
+      ],
+    ])('says the secret was not copied and lets the user finish when %s', async (_, clipboard) => {
+      setClipboard(clipboard)
+      const wrapper = await mountWithSecretShown()
+
+      await copySecret(wrapper)
+
+      expect(wrapper.find('[data-testid="copy-failed"]').attributes('role')).toBe('alert')
+      expect(wrapper.find('[data-testid="copy-failed"]').text()).toContain('could not be copied')
+      expect(wrapper.find('[data-testid="copy-totp-secret"]').text()).toBe('Copy')
+      expect(wrapper.text()).toContain(TOTP_SETUP.secret)
+
+      mockPOST.mockResolvedValueOnce(ok({ recovery_codes: ['abcde-12345'] }))
+      await submitCode(wrapper, '123456')
+      expect(wrapper.emitted('enrolled')).toEqual([[['abcde-12345']]])
+    })
+
+    it('does not say a replacement secret is copied', async () => {
+      setClipboard({ writeText: () => Promise.resolve() })
+      const wrapper = await mountWithSecretShown()
+      await copySecret(wrapper)
+
+      mockPOST.mockResolvedValueOnce(problem(401, PROBLEM_ENROLLMENT_EXPIRED, 'expired'))
+      mockPOST.mockResolvedValueOnce(ok({ ...TOTP_SETUP, secret: 'NEWSECRETNEWSECRET' }))
+      await submitCode(wrapper, '123456')
+      await wrapper.find('[data-testid="show-totp-secret"]').trigger('click')
+
+      expect(wrapper.text()).toContain('NEWSECRETNEWSECRET')
+      expect(wrapper.find('[data-testid="copy-totp-secret"]').text()).toBe('Copy')
     })
   })
 

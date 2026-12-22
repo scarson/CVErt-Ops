@@ -167,6 +167,15 @@ describe('AlertRuleDetailView', () => {
   })
 
   describe('sections', () => {
+    it('link to the channel page of an organization that has none', async () => {
+      answers['/orgs/{org_id}/alert-rules/{id}/channels'] = ok({ items: [] })
+      answers['/orgs/{org_id}/channels'] = ok({ items: [] })
+      await openPage()
+      await wrapper.get('a[href="/settings/channels"]').trigger('click')
+      await vi.waitFor(() => expect(wrapper.get('h1').text()).toBe('Notification Channels'))
+      expect(path()).toBe('/settings/channels')
+    })
+
     it('warn that a rule without channels notifies nobody', async () => {
       answers['/orgs/{org_id}/alert-rules/{id}/channels'] = ok({ items: [] })
       await openPage()

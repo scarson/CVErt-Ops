@@ -130,9 +130,10 @@ func orgRateLimitFromPerMinute(perMinute int) orgRateLimit {
 	return orgRateLimit{perMinute: perMinute, burst: max(perMinute/6, 1)}
 }
 
-// problemTypeRateLimited marks a 429 for a request over its org's API rate limit. The
-// budget is shared by every API key and session acting in the org. The caller waits
-// the Retry-After seconds, when the bucket holds a token again, before sending more.
+// problemTypeRateLimited marks a 429 for a request whose bucket is empty: the org's, shared
+// by every API key and session acting in it, or on the global CVE routes the one that
+// corpusRateLimitMiddleware chooses. The caller waits the Retry-After seconds, when the
+// bucket holds a token again, before sending more.
 const problemTypeRateLimited = "urn:cvert:error:rate_limited"
 
 // allowOrgRequest spends one request from the org's bucket. When the bucket is

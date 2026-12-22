@@ -1565,7 +1565,7 @@ Required mitigations for `LLMClient.Summarize`:
 
 ## 14. Account Tiers & Feature Flags
 
-Tier matrix with hard API enforcement. The defaults are the single source of truth in `internal/tier/limits.go`; a site admin sets an org's tier (`PATCH /api/v1/admin/orgs/{org_id}`), and `GET /api/v1/orgs/{org_id}/tier` reports the resolved values.
+Tier matrix with hard API enforcement. The defaults are the single source of truth in `internal/tier/limits.go`; a site admin sets an org's tier (`PATCH /api/v1/admin/orgs/{org_id}`), which applies to the org's next request, and `GET /api/v1/orgs/{org_id}/tier` reports the resolved values.
 
 | Limit or flag | Free | Pro | Enterprise |
 |---|---|---|---|
@@ -1580,7 +1580,7 @@ Tier matrix with hard API enforcement. The defaults are the single source of tru
 
 A request over a limit gets 403 with problem type `urn:cvert:error:tier-limit`. Retention windows are the same on every tier unless an org override sets them (§21.2). Exports and billing are not built.
 
-**Overrides.** `organizations.tier_overrides` holds per-org values by the names above. No API writes it (**Open**): an operator sets it in the database. A negative number is unlimited for every numeric limit. `0` means none for `max_alert_rules`, `max_watchlists` and `max_members`; for `api_rate_limit` it gives the tier's default, because a rate of zero would refuse every request for ever. An API that writes overrides must refuse an `api_rate_limit` of `0` with 422 (required).
+**Overrides.** `organizations.tier_overrides` holds per-org values by the names above. No API writes it (**Open**): an operator sets it in the database, and it applies within 30 seconds, when the server's cached copy expires. A negative number is unlimited for every numeric limit. `0` means none for `max_alert_rules`, `max_watchlists` and `max_members`; for `api_rate_limit` it gives the tier's default, because a rate of zero would refuse every request for ever. An API that writes overrides must refuse an `api_rate_limit` of `0` with 422 (required).
 
 Feature flag precedence:
 1. org override
@@ -1887,7 +1887,7 @@ The CVErt Ops binary uses cobra for CLI subcommands:
 
 **Graceful shutdown:**
 - On SIGTERM/SIGINT: stop accepting new HTTP requests and new jobs
-- `serve` waits up to `SHUTDOWN_TIMEOUT_SECONDS` (default 60) for in-flight HTTP requests and for the delivery worker to drain; `worker` waits 5 seconds. Jobs still running at exit are reclaimed by stale lock detection (below).
+- `serve` waits up to `SHUTDOWN_TIMEOUT_SECONDS` (default 60) for in-flight HTTP requests and for the delivery worker to drain, then up to 10 seconds for the work that requests left running (an API key's last-used update, a password reset email); `worker` waits 5 seconds. Jobs still running at exit are reclaimed by stale lock detection (below).
 
 The binary runs two logical components:
 - **HTTP server** (goroutines managed by `net/http`)
@@ -2138,7 +2138,7 @@ A client that sends a request and then reads the answer slowly, or not at all, w
 Instead the `writeDeadline` middleware (`internal/api/write_deadline.go`), registered for every route of the main listener and ahead of every middleware that can answer a request (CORS preflights included), sets a write deadline on the connection through `http.ResponseController` when the response starts:
 - The client has 60 seconds to read the whole response, from its first byte. The handler's time before that does not count.
 - The deadline is fixed: it does not move while the client reads, so a client that takes a few bytes at a time is cut off as well.
-- When it passes, the handler's write fails and the server closes the connection. No error body can be sent, because the response has started.
+- When it passes, the handler's write fails and the server closes the connection. No error body can be sent, because the response has started: the client sees a response that ends early.
 - A handler that sets its own deadline through `http.ResponseController` keeps it: the version check and the alert rule dry-run use 30 seconds, the MCP endpoint 90 seconds from the start of the request. No endpoint streams today; one that does must set its own deadline, and extend it as the stream goes on.
 - It runs inside `middleware.RequestSize`, because `http.MaxBytesReader` closes the connection of an oversized request only when it holds the server's own `ResponseWriter`.
 

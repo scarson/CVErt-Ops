@@ -1,0 +1,146 @@
+<!-- ABOUTME: The notification channels bound to an alert rule or a report. -->
+<!-- ABOUTME: Those who may edit get a checkbox per channel; each change is sent at once, with its error at the row. -->
+
+<script setup lang="ts">
+import { computed, nextTick, reactive, watch } from 'vue'
+import { RouterLink } from 'vue-router'
+import PageState from '@/components/PageState.vue'
+import { Badge } from '@/components/ui/badge'
+import { useOrgResource, type ApiResult } from '@/composables/useOrgResource'
+import client from '@/lib/api/client'
+import { problemMessage } from '@/lib/api/problems'
+import type { components } from '@/lib/api/schema'
+import { channelDestination, channelTypeLabel } from '@/lib/channels'
+
+type ChannelEntry = components['schemas']['ChannelEntry']
+
+interface Row {
+  orgId: string
+  recordId: string
+  channel: ChannelEntry
+  bound: boolean
+  busy: boolean
+  error: string
+}
+
+const props = defineProps<{
+  resource: 'alert-rules' | 'reports'
+  id: string
+  canEdit: boolean
+  emptyWarning: string
+}>()
+
+function getBound(orgId: string, id: string, signal: AbortSignal) {
+  const params = { path: { org_id: orgId, id } }
+  return props.resource === 'alert-rules'
+    ? client.GET('/orgs/{org_id}/alert-rules/{id}/channels', { params, signal })
+    : client.GET('/orgs/{org_id}/reports/{id}/channels', { params, signal })
+}
+
+function sendBinding(row: Row, bound: boolean) {
+  const params = { path: { org_id: row.orgId, id: row.recordId, channel_id: row.channel.id } }
+  if (props.resource === 'alert-rules') {
+    const path = '/orgs/{org_id}/alert-rules/{id}/channels/{channel_id}'
+    return bound ? client.PUT(path, { params }) : client.DELETE(path, { params })
+  }
+  const path = '/orgs/{org_id}/reports/{id}/channels/{channel_id}'
+  return bound ? client.PUT(path, { params }) : client.DELETE(path, { params })
+}
+
+async function loadRows(orgId: string, signal: AbortSignal): Promise<ApiResult<Row[]>> {
+  const recordId = props.id
+  const [all, bound] = await Promise.all([
+    client.GET('/orgs/{org_id}/channels', { params: { path: { org_id: orgId } }, signal }),
+    getBound(orgId, recordId, signal),
+  ])
+  if (!all.data) return all
+  if (!bound.data) return bound
+  const boundIds = new Set(bound.data.items.map((c) => c.id))
+  const rows = all.data.items.map((channel) =>
+    reactive({ orgId, recordId, channel, bound: boundIds.has(channel.id), busy: false, error: '' }),
+  )
+  return { data: rows, response: all.response }
+}
+
+const { data, status, message, reload } = useOrgResource(loadRows, {
+  fallback: 'Failed to load channels. Please try again.',
+  // The record belongs to the org that was active, so there is nothing to load for the other.
+  onOrgChange: () => {},
+})
+
+watch(() => props.id, reload)
+
+const rows = computed(() => data.value ?? [])
+const boundRows = computed(() => rows.value.filter((row) => row.bound))
+
+async function toggle(row: Row, event: Event) {
+  if (row.busy) return
+  const checkbox = event.target as HTMLInputElement
+  const bound = checkbox.checked
+  const hadFocus = document.activeElement === checkbox
+  row.bound = bound
+  row.busy = true
+  row.error = ''
+
+  const fallback = `Could not ${bound ? 'add' : 'remove'} the channel. Please try again.`
+  try {
+    const { error, response } = await sendBinding(row, bound)
+    if (!response.ok) row.error = problemMessage(error, fallback)
+  } catch {
+    row.error = fallback
+  }
+  if (row.error) row.bound = !bound
+  row.busy = false
+
+  // A browser takes focus from a control that becomes disabled.
+  await nextTick()
+  if (hadFocus && document.activeElement === document.body) checkbox.focus()
+}
+</script>
+
+<template>
+  <PageState :status="status" :message="message" loading-text="Loading channels..." @retry="reload">
+    <div class="space-y-3">
+      <p v-if="boundRows.length === 0" class="text-sm text-muted-foreground" data-testid="no-channels-bound">
+        {{ emptyWarning }}
+      </p>
+      <p v-if="rows.length === 0" class="text-sm">
+        This organization has no notification channels.
+        <RouterLink to="/settings/channels" class="underline underline-offset-4">Go to channels</RouterLink>
+      </p>
+
+      <ul v-if="canEdit" class="space-y-2">
+        <li v-for="row in rows" :key="row.channel.id">
+          <label class="flex items-center gap-2 text-sm">
+            <input
+              type="checkbox"
+              class="size-4 shrink-0 accent-primary"
+              :data-testid="`bind-channel-${row.channel.id}`"
+              :checked="row.bound"
+              :disabled="row.busy"
+              @change="toggle(row, $event)"
+            />
+            <span class="font-medium break-words">{{ row.channel.name }}</span>
+            <Badge variant="outline">{{ channelTypeLabel(row.channel) }}</Badge>
+            <span class="min-w-0 truncate text-muted-foreground">{{ channelDestination(row.channel) }}</span>
+          </label>
+          <p
+            v-if="row.error"
+            class="ml-6 text-sm text-destructive"
+            role="alert"
+            :data-testid="`bind-error-${row.channel.id}`"
+          >
+            {{ row.error }}
+          </p>
+        </li>
+      </ul>
+      <ul v-else class="space-y-2">
+        <li v-for="row in boundRows" :key="row.channel.id" class="flex items-center gap-2 text-sm">
+          <span class="font-medium break-words">{{ row.channel.name }}</span>
+          <Badge variant="outline">{{ channelTypeLabel(row.channel) }}</Badge>
+          <span class="min-w-0 truncate text-muted-foreground">{{ channelDestination(row.channel) }}</span>
+        </li>
+      </ul>
+    </div>
+  </PageState>
+</template>

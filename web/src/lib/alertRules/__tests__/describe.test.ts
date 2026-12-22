@@ -33,6 +33,10 @@ describe('describeCondition', () => {
     ['a list with a value that is not text', { field: 'severity', operator: 'in', value: ['high', 3] }],
     ['an empty list', { field: 'severity', operator: 'in', value: [] }],
     ['a member that the words would leave out', { field: 'severity', operator: 'eq', value: 'high', note: 'x' }],
+    ['a list item with a comma', { field: 'affected.cpe_product', operator: 'in', value: ['acme:tools\\,_inc', 'a:b'] }],
+    ['a list item with spaces around it', { field: 'cve_id', operator: 'in', value: ['CVE-2024-1 '] }],
+    ['an empty list item', { field: 'cve_id', operator: 'in', value: ['CVE-2024-1', ''] }],
+    ['text with a line break', { field: 'description_primary', operator: 'contains', value: 'a\nb' }],
     ['a condition that is not an object', 'severity'],
     ['null', null],
   ])('shows the JSON of %s', (_name, condition) => {

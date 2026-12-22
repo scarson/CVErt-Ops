@@ -118,7 +118,10 @@ function cvssDisplay(item: CVEItem): string {
             </div>
           </TableCell>
 
-          <TableCell class="max-w-md text-sm text-muted-foreground">
+          <TableCell
+            :title="item.description_primary"
+            class="max-w-md min-w-60 text-sm wrap-anywhere whitespace-normal text-muted-foreground"
+          >
             {{ truncate(item.description_primary, DESCRIPTION_MAX_LENGTH) }}
           </TableCell>
 

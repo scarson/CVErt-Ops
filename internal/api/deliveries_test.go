@@ -6,10 +6,12 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -345,6 +347,9 @@ func TestReplayDelivery_ResetsStatus(t *testing.T) {
 	}
 }
 
+// replayLimitDetail tells the replay limit's 429 from the one of the org's request limit.
+const replayLimitDetail = "rate limit exceeded: max 10 replays per hour per org"
+
 // TestReplayDelivery_RateLimited verifies that > 10 replay calls in the same org return 429.
 func TestReplayDelivery_RateLimited(t *testing.T) {
 	// Note: replayBuckets is a package-level sync.Map so rate limit state persists
@@ -361,6 +366,11 @@ func TestReplayDelivery_RateLimited(t *testing.T) {
 	token := cookieValue(loginResp, "access_token")
 
 	orgID := mustParseUUID(t, aliceReg.OrgID)
+	// The free tier's request burst is smaller than the number of requests below, and its
+	// refusal is a 429 too.
+	if err := db.UpdateOrgTier(ctx, orgID, "enterprise"); err != nil {
+		t.Fatalf("UpdateOrgTier: %v", err)
+	}
 
 	// Create 11 distinct deliveries (one per channel so debounce won't merge them).
 	const total = 11
@@ -390,6 +400,9 @@ func TestReplayDelivery_RateLimited(t *testing.T) {
 	defer resp.Body.Close() //nolint:errcheck,gosec // G104
 	if resp.StatusCode != http.StatusTooManyRequests {
 		t.Fatalf("11th replay: got %d, want 429", resp.StatusCode)
+	}
+	if body, err := io.ReadAll(resp.Body); err != nil || !strings.Contains(string(body), replayLimitDetail) {
+		t.Errorf("11th replay = %s (%v), want the replay limit's detail", body, err)
 	}
 }
 
@@ -822,6 +835,11 @@ func TestReplayDelivery_429_ProblemJSON(t *testing.T) {
 	token := cookieValue(loginResp, "access_token")
 
 	orgID := mustParseUUID(t, aliceReg.OrgID)
+	// The free tier's request burst is smaller than the number of requests below, and its
+	// refusal is a 429 too.
+	if err := db.UpdateOrgTier(ctx, orgID, "enterprise"); err != nil {
+		t.Fatalf("UpdateOrgTier: %v", err)
+	}
 
 	// Create 11 distinct deliveries.
 	const total = 11
@@ -871,6 +889,9 @@ func TestReplayDelivery_429_ProblemJSON(t *testing.T) {
 	}
 	if problem.Status != 429 {
 		t.Errorf("problem.status = %d, want 429", problem.Status)
+	}
+	if problem.Detail != replayLimitDetail {
+		t.Errorf("problem.detail = %q, want %q", problem.Detail, replayLimitDetail)
 	}
 }
 

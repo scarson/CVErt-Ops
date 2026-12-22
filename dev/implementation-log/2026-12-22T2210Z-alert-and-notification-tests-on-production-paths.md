@@ -9,9 +9,10 @@
 | Part | Description |
 |---|---|
 | Candidate cap | The cap of 5,000 candidates and the chunk size are fields of `alert.Evaluator`, set by `New`. Only tests can change them (`SetCandidateCap` in `export_test.go`) |
-| Evaluator tests | CVEs come from the merge pipeline. No test in `internal/alert` writes a CVE row with SQL |
+| Evaluator tests | CVEs come from the merge pipeline. No test in `internal/alert` inserts a CVE row with SQL; a few set a row's dates with it |
 | Notification tests | `receiverClient` is the client production delivers with, allowed to reach only the receivers a test names. Log lines a test provokes are asserted |
 | `RecordAlertEvent` | Returns `ErrFireWithoutPayload` and records nothing for a match with no payload while the org is not suspended |
+| Deleted channels | The delivery worker logs a delivery whose channel was deleted at Info, with the delivery and channel IDs. A failed channel lookup stays an error |
 | API test servers | `newTestServer` and `newRegisterServer` hold the org rate limiter's clock still |
 
 ## Key implementation decisions

@@ -150,7 +150,11 @@ func (w *Worker) executeDigestReport(ctx context.Context, run *store.DigestRun) 
 	cursor := time.Now().UTC()
 
 	// Query matching CVEs.
-	cves, err := run.CVEs(ctx, since.Add(-digestRescanWindow), severities, sent)
+	cves, err := run.CVEs(ctx, store.DigestQuery{
+		Since:      since.Add(-digestRescanWindow),
+		Severities: severities,
+		Sent:       sent,
+	}, w.cfg.DigestStatementTimeoutMS)
 	if err != nil {
 		return fmt.Errorf("query digest CVEs: %w", err)
 	}

@@ -1,5 +1,5 @@
 // ABOUTME: Store methods for scheduled_reports digest configuration CRUD.
-// ABOUTME: The digest runner (RunDueDigest, DigestRun) uses withBypassTx; API ops use withOrgTx.
+// ABOUTME: The digest runner (RunDueDigest, DigestRun) uses withBypassRawTx; API ops use withOrgTx.
 package store
 
 import (
@@ -12,6 +12,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/scarson/cvert-ops/internal/alert/dsl"
 	generated "github.com/scarson/cvert-ops/internal/store/generated"
 )
 
@@ -163,6 +164,7 @@ type DigestRun struct {
 	// OrgSuspended is true when a site admin has suspended the report's org. The org
 	// row is share-locked for the run, so a suspend cannot commit while it runs.
 	OrgSuspended bool
+	tx           *sql.Tx
 	q            *generated.Queries
 }
 
@@ -177,7 +179,8 @@ func (s *Store) RunDueDigest(ctx context.Context, skip []uuid.UUID, fn func(*Dig
 		skip = []uuid.UUID{}
 	}
 	var claimed *ScheduledReportRow
-	err := s.withBypassTx(ctx, func(q *generated.Queries) error {
+	err := s.withBypassRawTx(ctx, func(tx *sql.Tx) error {
+		q := s.q.WithTx(tx)
 		report, err := q.ClaimDueReport(ctx, skip)
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil
@@ -190,14 +193,38 @@ func (s *Store) RunDueDigest(ctx context.Context, skip []uuid.UUID, fn func(*Dig
 		if err != nil {
 			return fmt.Errorf("check org suspended: %w", err)
 		}
-		return fn(&DigestRun{Report: report, OrgSuspended: suspended, q: q})
+		return fn(&DigestRun{Report: report, OrgSuspended: suspended, tx: tx, q: q})
 	})
 	return claimed, err
 }
 
-// CVEs returns the CVEs for this digest; see Store.DigestCVEs.
-func (r *DigestRun) CVEs(ctx context.Context, since time.Time, severities []string, sent []DigestSentCVE) ([]DigestCVEsRow, error) {
-	return digestCVEs(ctx, r.q, since, severities, sent)
+// HasWatchlistItems reports whether the report's watchlists hold a live item in the
+// report's org. When they hold none, because they are empty, deleted or another org's, no
+// CVE can match the report.
+func (r *DigestRun) HasWatchlistItems(ctx context.Context) (bool, error) {
+	has, err := r.q.HasLiveWatchlistItems(ctx, generated.HasLiveWatchlistItemsParams{
+		WatchlistIds: r.Report.WatchlistIds,
+		OrgID:        r.Report.OrgID,
+	})
+	if err != nil {
+		return false, fmt.Errorf("check watchlist items: %w", err)
+	}
+	return has, nil
+}
+
+// CVEs returns the CVEs for this digest; see Store.DigestCVEs. The org and the watchlists
+// are the report's: q's are ignored. The statement runs under dsl.RuleQuerySettings and may
+// take statementTimeoutMS. Both settings last until the run's transaction ends.
+func (r *DigestRun) CVEs(ctx context.Context, q DigestQuery, statementTimeoutMS int) ([]DigestCVEsRow, error) {
+	q.OrgID = r.Report.OrgID
+	q.WatchlistIDs = r.Report.WatchlistIds
+	if err := dsl.PrepareRuleQueryTx(ctx, r.tx); err != nil {
+		return nil, fmt.Errorf("digest cves: %w", err)
+	}
+	if err := SetStatementTimeout(ctx, r.tx, statementTimeoutMS); err != nil {
+		return nil, fmt.Errorf("digest cves: %w", err)
+	}
+	return digestCVEs(ctx, r.tx, q)
 }
 
 // Channels returns the non-deleted channels of the report's org bound to the report; see

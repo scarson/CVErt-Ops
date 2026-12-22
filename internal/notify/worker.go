@@ -36,7 +36,13 @@ type WorkerConfig struct {
 	MaxConcurrentPerOrg int
 	StuckThreshold      time.Duration // default 2 minutes if zero; at least minStuckThreshold
 	RetentionEnabled    bool          // gate for retention job scheduling
+	// DigestStatementTimeoutMS is the statement timeout of a digest's CVE query, which can
+	// cover the whole corpus; defaultDigestStatementTimeoutMS if zero.
+	DigestStatementTimeoutMS int
 }
+
+// defaultDigestStatementTimeoutMS is the default of DB_LONG_STATEMENT_TIMEOUT_MS.
+const defaultDigestStatementTimeoutMS = 120000
 
 // minStuckThreshold is the shortest WorkerConfig.StuckThreshold. A chunked delivery can
 // go this long without refreshing updated_at: its pacing waits end by the attempt's
@@ -120,6 +126,9 @@ func NewWorker(st *store.Store, client *http.Client, cfg WorkerConfig, smtp SMTP
 	}
 	if cfg.StuckThreshold < minStuckThreshold {
 		panic(fmt.Sprintf("notify.NewWorker: StuckThreshold must be at least %v, got %v", minStuckThreshold, cfg.StuckThreshold))
+	}
+	if cfg.DigestStatementTimeoutMS == 0 {
+		cfg.DigestStatementTimeoutMS = defaultDigestStatementTimeoutMS
 	}
 	return &Worker{
 		store:            st,

@@ -4690,6 +4690,27 @@
         ],
         "type": "object"
       },
+      "MfaSetupBody": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "/api/v1/schemas/MfaSetupBody.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "current_password": {
+            "description": "Current password. Required for an account that has one, except to enroll as a step of signing in",
+            "maxLength": 1024,
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
       "MfaTOTPConfirmInputBody": {
         "additionalProperties": false,
         "properties": {
@@ -8722,6 +8743,7 @@
     },
     "/auth/mfa/email-otp/setup": {
       "post": {
+        "description": "Starts adding an MFA method. A signed-in user whose account has a password sends current_password. One whose account has none must have signed in at most 10 minutes ago; otherwise the answer is 403 with problem type urn:cvert:error:recent-sign-in-required: sign out, sign in again and repeat the request. A renewed session is as old as its sign-in. A setup begun in time can be confirmed later. An enrollment that a sign-in requires needs neither.",
         "operationId": "mfa-email-otp-setup",
         "parameters": [
           {
@@ -8739,6 +8761,15 @@
             }
           }
         ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MfaSetupBody"
+              }
+            }
+          }
+        },
         "responses": {
           "200": {
             "description": "OK",
@@ -9018,6 +9049,7 @@
     },
     "/auth/mfa/totp/setup": {
       "post": {
+        "description": "Starts adding an MFA method. A signed-in user whose account has a password sends current_password. One whose account has none must have signed in at most 10 minutes ago; otherwise the answer is 403 with problem type urn:cvert:error:recent-sign-in-required: sign out, sign in again and repeat the request. A renewed session is as old as its sign-in. A setup begun in time can be confirmed later. An enrollment that a sign-in requires needs neither.",
         "operationId": "mfa-totp-setup",
         "parameters": [
           {
@@ -9035,6 +9067,15 @@
             }
           }
         ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MfaSetupBody"
+              }
+            }
+          }
+        },
         "responses": {
           "200": {
             "content": {

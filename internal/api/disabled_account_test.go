@@ -368,6 +368,15 @@ func TestResetPassword_RefusesDisabledAccount(t *testing.T) {
 
 	mbx := newMailbox(t)
 	user := createDisabledUser(t, ctx, db, mbx.Address)
+	// A disabled account gets no reset token, so the account is enabled while it is stored.
+	setDisabled := func(disabled bool) {
+		t.Helper()
+		if _, err := db.DB().ExecContext(ctx,
+			"UPDATE users SET disabled_at = CASE WHEN $2 THEN now() END WHERE id = $1", user.ID, disabled); err != nil {
+			t.Fatalf("set disabled = %t: %v", disabled, err)
+		}
+	}
+	setDisabled(false)
 	tokenBytes := make([]byte, 32)
 	for i := range tokenBytes {
 		tokenBytes[i] = byte(i + 1)
@@ -376,6 +385,7 @@ func TestResetPassword_RefusesDisabledAccount(t *testing.T) {
 	if err := db.CreatePasswordResetToken(ctx, user.ID, tokenHash[:], time.Now().Add(time.Hour)); err != nil {
 		t.Fatalf("CreatePasswordResetToken: %v", err)
 	}
+	setDisabled(true)
 
 	body := `{"token":"` + hex.EncodeToString(tokenBytes) + `","new_password":"a-brand-new-password-1234"}`
 	req, _ := http.NewRequestWithContext(ctx, http.MethodPost, ts.URL+"/api/v1/auth/reset-password", bytes.NewBufferString(body))

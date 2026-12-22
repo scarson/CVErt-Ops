@@ -9,6 +9,8 @@ export const PROBLEM_INVALID_CODE = 'urn:cvert:error:invalid-code'
 export const PROBLEM_INVALID_PASSWORD = 'urn:cvert:error:invalid-password'
 /** The TOTP enrollment step expired; setup must run again. */
 export const PROBLEM_ENROLLMENT_EXPIRED = 'urn:cvert:error:enrollment-expired'
+/** An account without a password signed in too long ago for this change; the user signs in again. */
+export const PROBLEM_RECENT_SIGN_IN_REQUIRED = 'urn:cvert:error:recent-sign-in-required'
 /** A site admin has suspended the organization the request acts in. */
 export const PROBLEM_ORG_SUSPENDED = 'urn:cvert:error:org_suspended'
 /** The organization's tier does not include the feature, or its limit is reached. */

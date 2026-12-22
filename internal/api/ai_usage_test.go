@@ -171,11 +171,12 @@ type aiLogRow struct {
 	inputTokens, outputTokens int
 }
 
-// wantLog checks the org's request log rows for the feature, oldest first.
+// wantLog checks the org's request log rows for the feature, oldest first. A token count that
+// is NULL reads as -1.
 func (e *aiUsageEnv) wantLog(t *testing.T, want ...aiLogRow) {
 	t.Helper()
 	rows, err := e.db.DB().QueryContext(context.Background(),
-		`SELECT status, COALESCE(error_type, ''), COALESCE(input_tokens, 0), COALESCE(output_tokens, 0)
+		`SELECT status, COALESCE(error_type, ''), COALESCE(input_tokens, -1), COALESCE(output_tokens, -1)
 		 FROM ai_request_log WHERE org_id = $1 AND feature = $2 ORDER BY created_at`, e.orgID, e.feature.name)
 	if err != nil {
 		t.Fatalf("read ai_request_log: %v", err)
@@ -414,6 +415,70 @@ func TestAIUsage_AnswersCarryTheirPromptVersion(t *testing.T) {
 	})
 }
 
+// TestAIUsage_AnswerOfAnotherModelIsNotServed checks that a change of model asks the LLM
+// again, and that the answers of both models stay cached. The request log keeps one input
+// hash for one input, whatever the model.
+func TestAIUsage_AnswerOfAnotherModelIsNotServed(t *testing.T) {
+	t.Parallel()
+	forEachAIFeature(t, func(t *testing.T, e *aiUsageEnv) {
+		ctx := context.Background()
+		first := e.srv.cfg.GeminiModel
+		for i, model := range []string{first, "another-model", first, "another-model"} {
+			e.srv.cfg.GeminiModel = model
+			rec := e.send(ctx, 0)
+			wantStatus(t, rec, http.StatusOK)
+			if want := fmt.Sprintf(`"cached":%t`, i >= 2); !strings.Contains(rec.Body.String(), want) {
+				t.Errorf("request %d, model %s: body = %s, want %s", i+1, model, rec.Body, want)
+			}
+		}
+		e.wantCalls(t, 2)
+		e.wantCacheEntries(t, 2)
+		var inputs int
+		if err := e.db.DB().QueryRowContext(ctx, `SELECT count(DISTINCT input_hash) FROM ai_request_log WHERE org_id = $1`, e.orgID).Scan(&inputs); err != nil {
+			t.Fatalf("read ai_request_log: %v", err)
+		}
+		if inputs != 1 {
+			t.Errorf("the request log has %d input hashes for one input, want 1", inputs)
+		}
+	})
+}
+
+// TestAIUsage_FailingQueryIsNotKept covers a valid generated query that the database cannot
+// run, both when the LLM has just written it and when it comes from the cache: the search
+// fails, and the next one asks the LLM again.
+func TestAIUsage_FailingQueryIsNotKept(t *testing.T) {
+	t.Parallel()
+	e := newAIUsageEnv(t, nlSearchCase)
+	ctx := context.Background()
+	rename := func(from, to string) {
+		t.Helper()
+		if _, err := e.db.DB().ExecContext(ctx, fmt.Sprintf(`ALTER TABLE cves RENAME COLUMN %s TO %s`, from, to)); err != nil {
+			t.Fatalf("rename the column: %v", err)
+		}
+	}
+	queryFailed := aiLogRow{"error", "query_exec", scriptedInputTokens, scriptedOutputTokens}
+	answered := aiLogRow{"success", "", scriptedInputTokens, scriptedOutputTokens}
+
+	rename("severity", "renamed")
+	wantStatus(t, e.send(ctx, 0), http.StatusInternalServerError)
+	e.wantCacheEntries(t, 0)
+	e.wantUsage(t, 1, scriptedInputTokens, scriptedOutputTokens)
+	rename("renamed", "severity")
+	wantStatus(t, e.send(ctx, 0), http.StatusOK)
+	wantStatus(t, e.send(ctx, 1), http.StatusOK)
+	e.wantCalls(t, 3)
+	e.wantCacheEntries(t, 2)
+
+	rename("severity", "renamed")
+	wantStatus(t, e.send(ctx, 0), http.StatusInternalServerError)
+	e.wantCalls(t, 3)
+	e.wantCacheEntries(t, 1) // the answer to the other search stays
+	rename("renamed", "severity")
+	wantStatus(t, e.send(ctx, 0), http.StatusOK)
+	e.wantCalls(t, 4)
+	e.wantLog(t, queryFailed, answered, answered, aiLogRow{"error", "query_exec", 0, 0}, answered)
+}
+
 // TestSummarizeHandler_AffectedPackages checks that a summary request names the packages the
 // merge stored, each once, and that a change to them asks for another summary.
 func TestSummarizeHandler_AffectedPackages(t *testing.T) {
@@ -454,22 +519,24 @@ func TestAIUsage_FailedCacheWriteKeepsTheAnswer(t *testing.T) {
 	})
 }
 
-// TestAIUsage_ShutdownWaitsForTheRefund stops the HTTP server during a call whose client has
-// gone. Shutdown must return only after the handler has recorded the call, because the
-// process closes the database next.
-func TestAIUsage_ShutdownWaitsForTheRefund(t *testing.T) {
+// TestAIUsage_ShutdownWaitsForTheCall stops the HTTP server during a call whose client has
+// gone. The call goes on, and Shutdown must return only after the handler has recorded it,
+// because the process closes the database next.
+func TestAIUsage_ShutdownWaitsForTheCall(t *testing.T) {
 	t.Parallel()
 	e := newAIUsageEnv(t, summarizeCase)
-	ts := httptest.NewServer(e.handler)
+	requestContext := make(chan context.Context, 1)
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requestContext <- r.Context()
+		e.handler.ServeHTTP(w, r)
+	}))
 	defer ts.Close()
 
-	called, abandoned, release := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	called, release := make(chan struct{}), make(chan struct{})
 	e.llm.answer = func(ctx context.Context) (string, error) {
 		close(called)
-		<-ctx.Done()
-		close(abandoned)
 		<-release
-		return "", ctx.Err()
+		return validSummaryAnswer, ctx.Err()
 	}
 	ctx, disconnect := context.WithCancel(context.Background())
 	defer disconnect()
@@ -489,7 +556,7 @@ func TestAIUsage_ShutdownWaitsForTheRefund(t *testing.T) {
 	}()
 	<-called
 	disconnect()
-	<-abandoned
+	<-(<-requestContext).Done() // the server has noticed
 	<-requestDone
 
 	shutdown := make(chan error, 1)
@@ -506,48 +573,153 @@ func TestAIUsage_ShutdownWaitsForTheRefund(t *testing.T) {
 	if err := <-shutdown; err != nil {
 		t.Fatalf("Shutdown: %v", err)
 	}
-	e.wantUsage(t, 0, scriptedInputTokens, scriptedOutputTokens)
-	e.wantLog(t, llmFailureRow)
+	e.wantUsage(t, 1, scriptedInputTokens, scriptedOutputTokens)
+	e.wantLog(t, aiLogRow{"success", "", scriptedInputTokens, scriptedOutputTokens})
+	e.wantCacheEntries(t, 1)
 }
 
+// TestAIUsage_ClientDisconnectsDuringTheCall checks that the call goes on without the client:
+// its answer is charged and cached, and the retry is free.
 func TestAIUsage_ClientDisconnectsDuringTheCall(t *testing.T) {
 	t.Parallel()
-	t.Run("call abandoned", func(t *testing.T) {
-		t.Parallel()
-		forEachAIFeature(t, func(t *testing.T, e *aiUsageEnv) {
-			ctx, disconnect := context.WithCancel(context.Background())
-			defer disconnect()
-			e.llm.answer = func(ctx context.Context) (string, error) {
-				disconnect()
-				<-ctx.Done()
-				return "", ctx.Err()
-			}
-			e.send(ctx, 0)
-			e.wantUsage(t, 0, scriptedInputTokens, scriptedOutputTokens)
-			e.wantLog(t, llmFailureRow)
-			e.wantCacheEntries(t, 0)
-		})
+	forEachAIFeature(t, func(t *testing.T, e *aiUsageEnv) {
+		ctx, disconnect := context.WithCancel(context.Background())
+		defer disconnect()
+		e.llm.answer = func(callCtx context.Context) (string, error) {
+			disconnect()
+			<-ctx.Done()
+			return e.feature.validAnswer, callCtx.Err()
+		}
+		e.send(ctx, 0)
+		e.wantUsage(t, 1, scriptedInputTokens, scriptedOutputTokens)
+		e.wantCacheEntries(t, 1)
+		answered := aiLogRow{"success", "", scriptedInputTokens, scriptedOutputTokens}
+		e.wantLog(t, answered)
+
+		rec := e.send(context.Background(), 0)
+		wantStatus(t, rec, http.StatusOK)
+		if !strings.Contains(rec.Body.String(), `"cached":true`) {
+			t.Errorf("body = %s, want the cached answer", rec.Body)
+		}
+		e.wantCalls(t, 1)
+		e.wantUsage(t, 1, scriptedInputTokens, scriptedOutputTokens)
+		e.wantLog(t, answered, aiLogRow{"success", "", 0, 0})
 	})
-	t.Run("call answered", func(t *testing.T) {
-		t.Parallel()
-		forEachAIFeature(t, func(t *testing.T, e *aiUsageEnv) {
-			ctx, disconnect := context.WithCancel(context.Background())
-			defer disconnect()
-			e.llm.answer = func(context.Context) (string, error) {
-				disconnect()
-				return e.feature.validAnswer, nil
+}
+
+// TestAIUsage_AbandonedCallHasATimeLimit checks that a call whose client has gone ends at
+// GEMINI_TIMEOUT, and is then refunded like any call that times out.
+func TestAIUsage_AbandonedCallHasATimeLimit(t *testing.T) {
+	t.Parallel()
+	forEachAIFeature(t, func(t *testing.T, e *aiUsageEnv) {
+		e.srv.cfg.GeminiTimeout = 100 * time.Millisecond
+		ctx, disconnect := context.WithCancel(context.Background())
+		defer disconnect()
+		e.llm.answer = func(callCtx context.Context) (string, error) {
+			disconnect()
+			<-callCtx.Done()
+			if !errors.Is(callCtx.Err(), context.DeadlineExceeded) {
+				t.Errorf("the call ended with %v, want its time limit", callCtx.Err())
 			}
-			e.send(ctx, 0)
-			e.wantUsage(t, 1, scriptedInputTokens, scriptedOutputTokens)
-			e.wantCacheEntries(t, 1)
-			// A search still has its query to run, and that stops with the client.
-			row := aiLogRow{"success", "", scriptedInputTokens, scriptedOutputTokens}
-			if e.feature.name == "nl_search" {
-				row.status, row.errorType = "error", "query_exec"
-			}
-			e.wantLog(t, row)
-		})
+			return "", callCtx.Err()
+		}
+		e.send(ctx, 0)
+		e.wantUsage(t, 0, scriptedInputTokens, scriptedOutputTokens)
+		e.wantLog(t, llmFailureRow)
+		e.wantCacheEntries(t, 0)
 	})
+}
+
+// TestAIUsage_AbandonedCallsAreBounded holds as many calls without a client as the server
+// allows. One more is cancelled and refunded when its client goes, a request whose client
+// stays is answered, and the calls that go on give their places back.
+func TestAIUsage_AbandonedCallsAreBounded(t *testing.T) {
+	t.Parallel()
+	e := newAIUsageEnv(t, summarizeCase)
+	e.feature.setLimit(e.srv.cfg, -1)
+	// The test sends more requests than the API rate limiter's burst for the tier.
+	if _, err := e.db.DB().ExecContext(context.Background(),
+		`UPDATE organizations SET tier_overrides = '{"api_rate_limit": -1}' WHERE id = $1`, e.orgID); err != nil {
+		t.Fatalf("lift the API rate limit: %v", err)
+	}
+	type callKey struct{}
+	release := make(chan struct{})
+	e.llm.answer = func(callCtx context.Context) (string, error) {
+		if disconnect, ok := callCtx.Value(callKey{}).(context.CancelFunc); ok {
+			disconnect()
+			select {
+			case <-release:
+			case <-callCtx.Done():
+			}
+		}
+		return validSummaryAnswer, callCtx.Err()
+	}
+	// abandon sends request n, whose client goes during the call, and checks what the handler
+	// answers although nobody reads it: 503 for a call that was cancelled.
+	abandon := func(n, want int) {
+		ctx, disconnect := context.WithCancel(context.Background())
+		defer disconnect()
+		if rec := e.send(context.WithValue(ctx, callKey{}, disconnect), n); rec.Code != want {
+			t.Errorf("abandoned request %d: status = %d, want %d; body: %s", n, rec.Code, want, rec.Body)
+		}
+	}
+
+	var held sync.WaitGroup
+	for n := range maxAbandonedAICalls {
+		held.Go(func() { abandon(n, http.StatusOK) })
+	}
+	poll := time.NewTicker(time.Millisecond)
+	defer poll.Stop()
+	timeout := time.After(time.Minute)
+	for len(e.srv.abandonedAICallSem) < maxAbandonedAICalls {
+		select {
+		case <-poll.C:
+		case <-timeout:
+			t.Fatalf("%d calls go on without a client, want %d", len(e.srv.abandonedAICallSem), maxAbandonedAICalls)
+		}
+	}
+	abandon(maxAbandonedAICalls, http.StatusServiceUnavailable)
+	e.wantLog(t, llmFailureRow)
+	e.wantCacheEntries(t, 0)
+	wantStatus(t, e.send(context.Background(), maxAbandonedAICalls+1), http.StatusOK)
+	e.wantCacheEntries(t, 1)
+
+	close(release)
+	held.Wait()
+	e.wantCacheEntries(t, maxAbandonedAICalls+1)
+	if n := len(e.srv.abandonedAICallSem); n != 0 {
+		t.Errorf("%d places are taken after the calls ended, want 0", n)
+	}
+	abandon(maxAbandonedAICalls, http.StatusOK)
+	e.wantCacheEntries(t, maxAbandonedAICalls+2)
+}
+
+// TestAIUsage_NoCallForAClientThatHasGone sends a request that is cancelled before its call.
+func TestAIUsage_NoCallForAClientThatHasGone(t *testing.T) {
+	t.Parallel()
+	e := newAIUsageEnv(t, nlSearchCase)
+	// The cancellation comes with the cache lookup, the last step before the charge.
+	ctx, disconnect := context.WithCancel(context.Background())
+	defer disconnect()
+	lock, err := e.db.DB().BeginTx(context.Background(), nil)
+	if err != nil {
+		t.Fatalf("begin: %v", err)
+	}
+	defer lock.Rollback() //nolint:errcheck // releases the lock
+	if _, err := lock.ExecContext(context.Background(), `LOCK TABLE ai_cache IN ACCESS EXCLUSIVE MODE`); err != nil {
+		t.Fatalf("lock the cache: %v", err)
+	}
+	finished := make(chan struct{})
+	go func() {
+		defer close(finished)
+		e.send(ctx, 0)
+	}()
+	e.db.WaitForLockWait(t, context.Background(), "name: GetAICache", finished)
+	disconnect()
+	<-finished
+	e.wantCalls(t, 0)
+	e.wantUsage(t, 0, 0, 0)
+	e.wantLog(t)
 }
 
 func TestAIUsage_CallTimesOut(t *testing.T) {

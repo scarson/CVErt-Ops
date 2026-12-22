@@ -40,7 +40,7 @@ func TestFullTOTPLoginFlow(t *testing.T) {
 	loginResp.Body.Close() //nolint:errcheck,gosec
 
 	// 3. Enroll TOTP: setup.
-	setupReq := authedRequest(t, ctx, http.MethodPost, ts.URL+"/api/v1/auth/mfa/totp/setup", "", cookies)
+	setupReq := authedRequest(t, ctx, http.MethodPost, ts.URL+"/api/v1/auth/mfa/totp/setup", addMethodBody, cookies)
 	setupResp, err := ts.Client().Do(setupReq) //nolint:gosec
 	if err != nil {
 		t.Fatalf("setup: %v", err)
@@ -161,7 +161,7 @@ func TestFullEmailOTPLoginFlow(t *testing.T) {
 
 	// 2. Enroll email OTP: setup.
 	setupReq := authedRequest(t, ctx, http.MethodPost,
-		ts.URL+"/api/v1/auth/mfa/email-otp/setup", "", cookies)
+		ts.URL+"/api/v1/auth/mfa/email-otp/setup", addMethodBody, cookies)
 	setupResp, err := ts.Client().Do(setupReq) //nolint:gosec
 	if err != nil {
 		t.Fatalf("setup: %v", err)

@@ -47,9 +47,9 @@ func narrowsCandidates(c Condition) bool {
 	return true
 }
 
-// maxConditions bounds a rule's conditions, and with them the copies of the
+// MaxConditions bounds a rule's conditions, and with them the copies of the
 // candidate IDs one statement carries (design section 3.2).
-const maxConditions = 100
+const MaxConditions = 100
 
 // maxProducts bounds a rule's affected.cpe_product values, each of which adds
 // its own OR terms and bind parameters (design section 3.2). Values are counted
@@ -101,7 +101,7 @@ const (
 func Validate(r Rule, hasWatchlists bool) (errs []ValidationError, hasEPSS, isEPSSOnly bool) {
 	// A rule over the condition limit gets that error alone: checking each of its
 	// conditions would give a response that grows with the request.
-	if len(r.Conditions) > maxConditions {
+	if len(r.Conditions) > MaxConditions {
 		return []ValidationError{{Index: -1, Field: "", Message: msgTooManyConditions, Severity: "error"}}, false, false
 	}
 

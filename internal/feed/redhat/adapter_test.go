@@ -711,7 +711,7 @@ func TestFetch_Success(t *testing.T) {
 	}
 	adapter := newTestAdapter(client)
 
-	result, err := adapter.Fetch(context.Background(), nil)
+	result, err := adapter.Fetch(context.Background(), walkCursor(1))
 	if err != nil {
 		t.Fatalf("Fetch: %v", err)
 	}
@@ -733,9 +733,9 @@ func TestFetch_Success(t *testing.T) {
 		t.Errorf("requestCount = %d, want 3", requestCount.Load())
 	}
 
-	// NextCursor should advance AfterDate even on partial page
+	// NextCursor should be set even on a partial page
 	if result.NextCursor == nil {
-		t.Fatal("NextCursor should not be nil — AfterDate must advance on last page")
+		t.Fatal("NextCursor should not be nil — the position must be saved on the last page")
 	}
 
 	// 2 entries < listPageSize, so this is the last page.
@@ -793,7 +793,7 @@ func TestFetch_DetailNotFound(t *testing.T) {
 	var logBuf bytes.Buffer
 	adapter.log = slog.New(slog.NewTextHandler(&logBuf, &slog.HandlerOptions{Level: slog.LevelWarn}))
 
-	result, err := adapter.Fetch(context.Background(), nil)
+	result, err := adapter.Fetch(context.Background(), walkCursor(1))
 	if err != nil {
 		t.Fatalf("Fetch should not error on 404 detail, got: %v", err)
 	}
@@ -847,7 +847,7 @@ func TestFetch_NonFiniteCVSSScoreDropped(t *testing.T) {
 	var logBuf bytes.Buffer
 	adapter.log = slog.New(slog.NewTextHandler(&logBuf, &slog.HandlerOptions{Level: slog.LevelWarn}))
 
-	result, err := adapter.Fetch(context.Background(), nil)
+	result, err := adapter.Fetch(context.Background(), walkCursor(1))
 	if err != nil {
 		t.Fatalf("Fetch: %v", err)
 	}
@@ -919,7 +919,7 @@ func TestFetch_Pagination(t *testing.T) {
 	adapter := newTestAdapter(client)
 
 	// First fetch: should get 100 CVEs and return a NextCursor for page 2
-	result, err := adapter.Fetch(context.Background(), nil)
+	result, err := adapter.Fetch(context.Background(), walkCursor(1))
 	if err != nil {
 		t.Fatalf("Fetch page 1: %v", err)
 	}
@@ -944,6 +944,9 @@ func TestFetch_Pagination(t *testing.T) {
 	if cur.CaughtUp {
 		t.Error("cursor.CaughtUp = true after a full first page; the walk has not finished")
 	}
+	if !cur.NextPass.Equal(walkNextPass) {
+		t.Errorf("cursor.NextPass = %v after page 1, want the walk's %v", cur.NextPass, walkNextPass)
+	}
 
 	// Second fetch: use returned cursor for page 2
 	result2, err := adapter.Fetch(context.Background(), result.NextCursor)
@@ -953,9 +956,9 @@ func TestFetch_Pagination(t *testing.T) {
 	if len(result2.Patches) != 1 {
 		t.Fatalf("len(Patches) page 2 = %d, want 1", len(result2.Patches))
 	}
-	// Page 2 has fewer than 100, so NextCursor should advance AfterDate
+	// Page 2 has fewer than 100, so NextCursor should leave the walk
 	if result2.NextCursor == nil {
-		t.Fatal("NextCursor should not be nil — AfterDate must advance on last page")
+		t.Fatal("NextCursor should not be nil — the position must be saved on the last page")
 	}
 	var lastCur Cursor
 	if err := json.Unmarshal(result2.NextCursor, &lastCur); err != nil {
@@ -967,20 +970,8 @@ func TestFetch_Pagination(t *testing.T) {
 	if !lastCur.CaughtUp {
 		t.Error("cursor.CaughtUp = false after the last page; the walk has finished")
 	}
-
-	// A later run that finds a full page of changes keeps the flag: the corpus was
-	// complete before those changes.
-	caughtUp, _ := json.Marshal(Cursor{AfterDate: "2025-01-01", CaughtUp: true})
-	result3, err := adapter.Fetch(context.Background(), caughtUp)
-	if err != nil {
-		t.Fatalf("Fetch after catching up: %v", err)
-	}
-	var keptCur Cursor
-	if err := json.Unmarshal(result3.NextCursor, &keptCur); err != nil {
-		t.Fatalf("unmarshal cursor after catching up: %v", err)
-	}
-	if keptCur.Page != 2 || !keptCur.CaughtUp {
-		t.Errorf("cursor after a full page of changes = %+v, want page 2 with CaughtUp", keptCur)
+	if !lastCur.ChangedAt.Equal(walkNextPass) || !lastCur.NextPass.IsZero() {
+		t.Errorf("cursor after the walk = %+v, want a pass over changes.csv from %v", lastCur, walkNextPass)
 	}
 }
 
@@ -1010,11 +1001,11 @@ func itoa(n int) string {
 	return digits
 }
 
-func TestFetch_InvalidCursorDate(t *testing.T) {
+func TestFetch_InvalidCursorTime(t *testing.T) {
 	t.Parallel()
 
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		t.Error("should not make HTTP request with invalid cursor date")
+		t.Error("should not make HTTP request with invalid cursor time")
 		w.WriteHeader(http.StatusOK)
 	}))
 	defer ts.Close()
@@ -1024,16 +1015,14 @@ func TestFetch_InvalidCursorDate(t *testing.T) {
 	}
 	adapter := newTestAdapter(client)
 
-	cursorJSON, _ := json.Marshal(Cursor{
-		AfterDate: "'; DROP TABLE cves; --",
-	})
+	cursorJSON := json.RawMessage(`{"changed_at":"'; DROP TABLE cves; --","caught_up":true}`)
 
 	_, err := adapter.Fetch(context.Background(), cursorJSON)
 	if err == nil {
-		t.Fatal("expected error for invalid cursor date, got nil")
+		t.Fatal("expected error for invalid cursor time, got nil")
 	}
-	if !strings.Contains(err.Error(), "invalid cursor date format") {
-		t.Errorf("error = %q, want 'invalid cursor date format'", err.Error())
+	if !strings.Contains(err.Error(), "redhat: parse cursor") {
+		t.Errorf("error = %q, want 'redhat: parse cursor'", err.Error())
 	}
 }
 
@@ -1058,7 +1047,7 @@ func TestFetch_DetailHTTPError(t *testing.T) {
 	}
 	adapter := newTestAdapter(client)
 
-	_, err := adapter.Fetch(context.Background(), nil)
+	_, err := adapter.Fetch(context.Background(), walkCursor(1))
 	if err == nil {
 		t.Fatal("expected error for HTTP 500 on detail, got nil")
 	}
@@ -1133,7 +1122,7 @@ func TestFetch_ListHTTPError(t *testing.T) {
 	}
 	adapter := newTestAdapter(client)
 
-	_, err := adapter.Fetch(context.Background(), nil)
+	_, err := adapter.Fetch(context.Background(), walkCursor(1))
 	if err == nil {
 		t.Fatal("expected error for HTTP 500 on list, got nil")
 	}
@@ -1160,8 +1149,8 @@ func TestFetch_LastPageAdvancesCursor(t *testing.T) {
 	t.Parallel()
 
 	// A partial page (< 100 items) signals end of pagination.
-	// The adapter must still return a non-nil NextCursor with today's date
-	// so the next sync starts from where we left off.
+	// The adapter must still return a non-nil NextCursor, holding the position
+	// in changes.csv the walk began with, so the next run sees what changed since.
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		switch {
@@ -1180,23 +1169,22 @@ func TestFetch_LastPageAdvancesCursor(t *testing.T) {
 	}
 	adapter := newTestAdapter(client)
 
-	cursorJSON, _ := json.Marshal(Cursor{AfterDate: "2025-01-01"})
-	result, err := adapter.Fetch(context.Background(), cursorJSON)
+	result, err := adapter.Fetch(context.Background(), walkCursor(7))
 	if err != nil {
 		t.Fatalf("Fetch: %v", err)
 	}
 	if result.NextCursor == nil {
-		t.Fatal("NextCursor must not be nil on last page — AfterDate must advance")
+		t.Fatal("NextCursor must not be nil on last page — the position must be saved")
 	}
 	var cur Cursor
 	if err := json.Unmarshal(result.NextCursor, &cur); err != nil {
 		t.Fatalf("unmarshal cursor: %v", err)
 	}
-	if cur.AfterDate == "2025-01-01" {
-		t.Error("AfterDate was not advanced from the original cursor value")
+	if !cur.ChangedAt.Equal(walkNextPass) {
+		t.Errorf("ChangedAt = %v, want the walk's NextPass %v", cur.ChangedAt, walkNextPass)
 	}
-	if cur.AfterDate == "" {
-		t.Error("AfterDate is empty — should be today's date")
+	if !cur.CaughtUp {
+		t.Error("CaughtUp = false after the last list page")
 	}
 	if cur.Page != 0 {
 		t.Errorf("Page should be 0 (reset) on last page, got %d", cur.Page)
@@ -1204,6 +1192,15 @@ func TestFetch_LastPageAdvancesCursor(t *testing.T) {
 }
 
 // --- test helpers ---
+
+// walkNextPass is the changes.csv position in the cursors walkCursor returns.
+var walkNextPass = time.Date(2026, 12, 20, 14, 0, 0, 0, time.UTC)
+
+// walkCursor returns the cursor of a walk about to fetch the given list page.
+func walkCursor(page int) json.RawMessage {
+	cursor, _ := json.Marshal(Cursor{Page: page, NextPass: walkNextPass})
+	return cursor
+}
 
 // newTestAdapter creates an adapter with an unlimited rate limiter for fast tests.
 func newTestAdapter(client *http.Client) *Adapter {
@@ -1251,7 +1248,7 @@ func fetchWithLimiter(t *testing.T, ctx context.Context, lim *rate.Limiter) (int
 
 	a := New(&http.Client{Transport: reroute.To(ts.URL)})
 	a.rateLimiter = lim
-	_, err := a.Fetch(ctx, nil)
+	_, err := a.Fetch(ctx, walkCursor(1))
 	return requests.Load(), err
 }
 

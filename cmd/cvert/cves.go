@@ -5,6 +5,7 @@ package main
 import (
 	"encoding/json"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -177,7 +178,8 @@ func (inv *invocation) cvesGetCommand() *cobra.Command {
 
 // rangeTable writes one row per affected range of a record: package ranges,
 // then NVD's CPE matches. FIXED is the exclusive upper bound; LAST AFFECTED is
-// the inclusive one, a version that is still affected.
+// the inclusive one, a version that is still affected. A record with entries
+// from its CVE Numbering Authority gets a second table for them.
 func (inv *invocation) rangeTable(d gen.CVEDetail) {
 	var rows [][]string
 	for _, p := range d.AffectedPackages {
@@ -191,6 +193,47 @@ func (inv *invocation) rangeTable(d gen.CVEDetail) {
 		rows = append(rows, []string{m.Cpe, cpeProduct(m.Cpe), introduced, deref(m.VersionEndExcluding), deref(m.VersionEndIncluding)})
 	}
 	inv.writeTable([]string{"ECOSYSTEM/CPE", "PACKAGE/PRODUCT", "INTRODUCED", "FIXED", "LAST AFFECTED"}, rows)
+	if len(d.CnaAffected) > 0 {
+		inv.stdout.WriteByte('\n')
+		inv.cnaTable(d.CnaAffected)
+	}
+}
+
+// cnaTable writes one row per version entry the CNA published, and one for an
+// entry without versions. The columns are the CNA's own fields, because an
+// entry's status can be affected, unaffected or unknown: a bound is the end of
+// an affected range only where STATUS says affected. CHANGES lists the versions
+// inside a range where its status changes. OTHER VERSIONS is the status of
+// every version the entry's list does not mention.
+func (inv *invocation) cnaTable(entries []gen.CNAAffectedResponse) {
+	var rows [][]string
+	for _, a := range entries {
+		product := deref(a.Product)
+		if a.Vendor != nil {
+			product = *a.Vendor + ":" + product
+		}
+		versions := a.Versions
+		if len(versions) == 0 {
+			versions = []gen.CNAVersionResponse{{}}
+		}
+		for _, v := range versions {
+			rows = append(rows, []string{product, deref(a.PackageName), deref(v.Version), deref(v.LessThan),
+				deref(v.LessThanOrEqual), deref(v.Status), cnaChanges(v.Changes), deref(a.DefaultStatus)})
+		}
+	}
+	inv.writeTable([]string{"CNA PRODUCT", "PACKAGE", "VERSION", "LESS THAN", "LESS THAN OR EQUAL", "STATUS", "CHANGES", "OTHER VERSIONS"}, rows)
+}
+
+// cnaChanges writes a range's status changes as "<version> <status>" pairs.
+func cnaChanges(changes *[]gen.CNAVersionChangeResponse) string {
+	if changes == nil {
+		return ""
+	}
+	parts := make([]string, len(*changes))
+	for i, c := range *changes {
+		parts[i] = deref(c.At) + " " + deref(c.Status)
+	}
+	return strings.Join(parts, ", ")
 }
 
 // cpeFields is the number of colon-separated fields of a CPE 2.3 string.

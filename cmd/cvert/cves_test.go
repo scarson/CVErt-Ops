@@ -314,6 +314,36 @@ func TestCvesGetTableSeparatesTheLastAffectedVersion(t *testing.T) {
 	}
 }
 
+func TestCvesGetTableShowsWhatTheCNAPublished(t *testing.T) {
+	long := strings.Repeat("v", maxCellRunes+1)
+	get := `{"cve_id":"CVE-2026-1",` + cveItemFields + `,"affected_cpes":[],"references":[],"affected_packages":[],"affected_cpe_matches":[],"cna_affected":[` +
+		`{"vendor":"acme","product":"wid\u001bget","default_status":"unaffected","versions":[` +
+		`{"version":"1.0","less_than":"1.4","status":"affected","version_type":"semver","changes":[{"at":"1.2.9","status":"unaffected"},{"at":"1.3","status":"affected"}]},` +
+		`{"version":"2.0","less_than_or_equal":"2.6","status":"unaffected"},{"version":"` + long + `","status":"unknown"}]},` +
+		`{"package_name":"gadget","default_status":"affected","versions":[]}]}`
+	srv := newAPIServer(t, func(w http.ResponseWriter, _ *http.Request, _ string) { writeJSON(w, 200, get) })
+	res := runCLI(t, srv.URL, "", "--output", "table", "cves", "get", "CVE-2026-1")
+	if res.code != exitOK || strings.ContainsRune(res.stdout, 0x1b) {
+		t.Fatalf("exit %d, stdout:\n%s", res.code, res.stdout)
+	}
+	var got []string
+	for _, line := range strings.Split(strings.TrimSpace(res.stdout), "\n") {
+		got = append(got, strings.Join(strings.Fields(line), " "))
+	}
+	want := []string{
+		"ECOSYSTEM/CPE PACKAGE/PRODUCT INTRODUCED FIXED LAST AFFECTED",
+		"",
+		"CNA PRODUCT PACKAGE VERSION LESS THAN LESS THAN OR EQUAL STATUS CHANGES OTHER VERSIONS",
+		"acme:wid?get - 1.0 1.4 - affected 1.2.9 unaffected, 1.3 affected unaffected",
+		"acme:wid?get - 2.0 - 2.6 unaffected - unaffected",
+		"acme:wid?get - " + long[:maxCellRunes-1] + "\u2026 - - unknown - unaffected",
+		"- gadget - - - - - affected",
+	}
+	if strings.Join(got, "\n") != strings.Join(want, "\n") {
+		t.Errorf("table:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+}
+
 func TestCPEProductSplitsOnUnescapedColons(t *testing.T) {
 	for cpe, want := range map[string]string{
 		`cpe:2.3:a:foo\:bar:baz_qux:1.0:*:*:*:*:*:*:*`: `foo\:bar:baz_qux`,

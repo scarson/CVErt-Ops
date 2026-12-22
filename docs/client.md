@@ -71,7 +71,7 @@ The client sends the key as `Authorization: Bearer`, keeps no cookies, follows n
 | Command | Columns |
 |---|---|
 | `cves search` | CVE, severity, CVSS v3, EPSS, KEV, modified |
-| `cves get` | One row per affected range: ecosystem or CPE, package or product, introduced, fixed (the exclusive upper bound), last affected (the inclusive upper bound, a version that is still affected) |
+| `cves get` | One row per affected range: ecosystem or CPE, package or product, introduced, fixed (the exclusive upper bound), last affected (the inclusive upper bound, a version that is still affected). When the CVE Numbering Authority (CNA) published products, which can be the only affected data before NVD analyses the CVE, a second table follows, with one row per version entry: `vendor:product`, package, version, less than, less than or equal, status, changes, other versions. An entry can state versions that are not affected, so read a row's bounds with its status. Changes are the versions inside the range where the status changes, and other versions is the status of every version the entry does not mention |
 | `check` | One row per listed advisory: index, component, status, advisory, verdict, priority, fixed version. An answered item that lists no advisory, and an unanswered item, each get a row of their own. |
 | `events list` | Event ID, state (`open` or `closed`, from `last_match_state` alone), CVE, rule name, severity, KEV, first fired. Without the CVE context, severity and KEV show `-` (unknown, not "no"); without the rule context, the rule name shows `-`. |
 | `watchlists list` | Watchlist ID, name, item count, updated |

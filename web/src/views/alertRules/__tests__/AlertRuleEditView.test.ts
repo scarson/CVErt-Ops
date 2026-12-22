@@ -282,7 +282,7 @@ describe('AlertRuleEditView', () => {
         await fill()
         posts[RULES] = problem(409, undefined, 'an alert rule with this name already exists')
         await submit()
-        expect(get('name-error').text()).toBe('an alert rule with this name already exists')
+        expect(get('rule-name-error').text()).toBe('an alert rule with this name already exists')
         expect(has('form-error')).toBe(false)
         expect(document.activeElement).toBe(get('rule-name').element)
         expectDraftKept()
@@ -432,8 +432,8 @@ describe('AlertRuleEditView', () => {
     })
 
     it.each([
-      ['an alert rule with this name already exists', 'name-error', 'form-error'],
-      ['rule is currently activating; wait for scan to complete before changing DSL', 'form-error', 'name-error'],
+      ['an alert rule with this name already exists', 'rule-name-error', 'form-error'],
+      ['rule is currently activating; wait for scan to complete before changing DSL', 'form-error', 'rule-name-error'],
     ])('shows the conflict "%s" at %s', async (detail, shown, absent) => {
       await openEdit()
       await get('rule-name').setValue('Renamed')

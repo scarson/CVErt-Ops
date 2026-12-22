@@ -2,11 +2,12 @@
 <!-- ABOUTME: An edit sends only what changed, because the API scans again for any query or watchlists it is sent. -->
 
 <script setup lang="ts">
-import { computed, nextTick, onScopeDispose, ref, shallowRef, useId, useTemplateRef } from 'vue'
+import { computed, nextTick, onScopeDispose, ref, shallowRef, useTemplateRef } from 'vue'
 import { RouterLink, useRouter } from 'vue-router'
 import DryRunPanel from './DryRunPanel.vue'
 import QueryEditor from './QueryEditor.vue'
 import WatchlistPicker from './WatchlistPicker.vue'
+import SettingsField from '@/components/identity/SettingsField.vue'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import client from '@/lib/api/client'
@@ -27,8 +28,7 @@ const FAILED = 'Could not save the rule. Please try again.'
 const auth = useAuthStore()
 const router = useRouter()
 
-const nameId = useId()
-const nameErrorId = useId()
+const nameInput = useTemplateRef('nameInput')
 const editor = useTemplateRef('editor')
 
 function storedQuery({ logic, conditions }: AlertRule): RuleQuery {
@@ -137,7 +137,7 @@ async function save(enabled: boolean) {
   // An unchanged query is not sent, so its errors do not stop a new name.
   const queryBlocked = queryChanged.value && edited.value.blocked
   if (queryBlocked) await editor.value?.focusFirstError()
-  if (nameError.value) document.getElementById(nameId)?.focus()
+  if (nameError.value) nameInput.value?.$el.focus()
   if (nameError.value || queryBlocked) return
 
   if (stored && name.value === stored.name && !queryChanged.value && !watchlistsChanged.value) {
@@ -163,7 +163,7 @@ async function save(enabled: boolean) {
   }
   saving.value = false
   await nextTick()
-  if (nameError.value) document.getElementById(nameId)?.focus()
+  if (nameError.value) nameInput.value?.$el.focus()
   else if (queryErrors.value.length > 0) await editor.value?.focusFirstError()
   else await returnFocus()
 }
@@ -206,28 +206,16 @@ async function showPreviewErrors(errors: FieldError[]) {
           This rule is being scanned. Only its name can be changed until the scan has finished.
         </p>
 
-        <div class="space-y-2">
-          <label :for="nameId" class="block text-sm font-medium">Name</label>
+        <SettingsField v-slot="attributes" label="Name" testid="rule-name" :error="nameError">
           <Input
-            :id="nameId"
+            v-bind="attributes"
+            ref="nameInput"
             v-model="name"
             maxlength="255"
             autocomplete="off"
-            data-testid="rule-name"
-            :aria-invalid="nameError !== '' || undefined"
-            :aria-describedby="nameError ? nameErrorId : undefined"
             @update:model-value="nameError = ''"
           />
-          <p
-            v-if="nameError"
-            :id="nameErrorId"
-            class="text-sm break-words text-destructive"
-            role="alert"
-            data-testid="name-error"
-          >
-            {{ nameError }}
-          </p>
-        </div>
+        </SettingsField>
 
         <section aria-labelledby="rule-query-heading" class="space-y-3">
           <h2 id="rule-query-heading" class="text-lg font-semibold">Conditions</h2>

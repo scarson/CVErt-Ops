@@ -357,7 +357,7 @@ arg 23: ["PyPI"]
     OR EXISTS (
         SELECT 1 FROM watchlist_items wi
         JOIN cve_affected_cpes cac
-          ON cac.cpe_normalized LIKE (wi.cpe_normalized || '%')
+          ON starts_with(cac.cpe_normalized, wi.cpe_normalized)
         WHERE wi.watchlist_id = ANY(?)
           AND wi.org_id       = ?
           AND wi.item_type    = 'cpe'
@@ -402,7 +402,7 @@ arg 7: uuid.UUID uuid.UUID{0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22,
     OR EXISTS (
         SELECT 1 FROM watchlist_items wi
         JOIN cve_affected_cpes cac
-          ON cac.cpe_normalized LIKE (wi.cpe_normalized || '%')
+          ON starts_with(cac.cpe_normalized, wi.cpe_normalized)
         WHERE wi.watchlist_id = ANY(?)
           AND wi.org_id       = ?
           AND wi.item_type    = 'cpe'
@@ -543,7 +543,7 @@ arg 12: bool true
     OR EXISTS (
         SELECT 1 FROM watchlist_items wi
         JOIN cve_affected_cpes cac
-          ON cac.cpe_normalized LIKE (wi.cpe_normalized || '%')
+          ON starts_with(cac.cpe_normalized, wi.cpe_normalized)
         WHERE wi.watchlist_id = ANY(?)
           AND wi.org_id       = ?
           AND wi.item_type    = 'cpe'
@@ -594,7 +594,7 @@ arg 9: uuid.UUID uuid.UUID{0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22,
     OR EXISTS (
         SELECT 1 FROM watchlist_items wi
         JOIN cve_affected_cpes cac
-          ON cac.cpe_normalized LIKE (wi.cpe_normalized || '%')
+          ON starts_with(cac.cpe_normalized, wi.cpe_normalized)
         WHERE wi.watchlist_id = ANY(?)
           AND wi.org_id       = ?
           AND wi.item_type    = 'cpe'

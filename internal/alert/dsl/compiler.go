@@ -248,9 +248,11 @@ func WatchlistPackageMatchSQL(pkg, item string) string {
 }
 
 // WatchlistCPEMatchSQL is the condition under which the cve_affected_cpes row aliased
-// cpe matches the CPE watchlist item aliased item: the item is a prefix of the stored CPE.
+// cpe matches the CPE watchlist item aliased item: the item is a literal prefix of the
+// stored CPE. CPE names hold backslashes and underscores, which LIKE would read as an escape
+// and a wildcard.
 func WatchlistCPEMatchSQL(cpe, item string) string {
-	return cpe + `.cpe_normalized LIKE (` + item + `.cpe_normalized || '%')`
+	return `starts_with(` + cpe + `.cpe_normalized, ` + item + `.cpe_normalized)`
 }
 
 // conditionToSQL converts a single validated Condition to a squirrel Sqlizer.

@@ -401,9 +401,9 @@ func TestRecoveryCode_VerifyValid(t *testing.T) {
 		t.Fatalf("GenerateRecoveryCodes: %v", err)
 	}
 
-	ok, remaining, err := s.VerifyRecoveryCode(ctx, user.ID, codes[0])
+	ok, remaining, err := useRecoveryCode(ctx, s, user.ID, codes[0])
 	if err != nil {
-		t.Fatalf("VerifyRecoveryCode: %v", err)
+		t.Fatalf("useRecoveryCode: %v", err)
 	}
 	if !ok {
 		t.Error("expected verification to succeed")
@@ -429,18 +429,18 @@ func TestRecoveryCode_VerifyUsedCode(t *testing.T) {
 	}
 
 	// Use the code once.
-	ok, _, err := s.VerifyRecoveryCode(ctx, user.ID, codes[0])
+	ok, _, err := useRecoveryCode(ctx, s, user.ID, codes[0])
 	if err != nil {
-		t.Fatalf("VerifyRecoveryCode (first): %v", err)
+		t.Fatalf("useRecoveryCode (first): %v", err)
 	}
 	if !ok {
 		t.Fatal("first verification should succeed")
 	}
 
 	// Second attempt with the same code should fail.
-	ok, remaining, err := s.VerifyRecoveryCode(ctx, user.ID, codes[0])
+	ok, remaining, err := useRecoveryCode(ctx, s, user.ID, codes[0])
 	if err != nil {
-		t.Fatalf("VerifyRecoveryCode (second): %v", err)
+		t.Fatalf("useRecoveryCode (second): %v", err)
 	}
 	if ok {
 		t.Error("expected used code verification to fail")
@@ -465,9 +465,9 @@ func TestRecoveryCode_VerifyWrongCode(t *testing.T) {
 		t.Fatalf("GenerateRecoveryCodes: %v", err)
 	}
 
-	ok, remaining, err := s.VerifyRecoveryCode(ctx, user.ID, "zzzzz-zzzzz")
+	ok, remaining, err := useRecoveryCode(ctx, s, user.ID, "zzzzz-zzzzz")
 	if err != nil {
-		t.Fatalf("VerifyRecoveryCode: %v", err)
+		t.Fatalf("useRecoveryCode: %v", err)
 	}
 	if ok {
 		t.Error("expected wrong code verification to fail")
@@ -496,9 +496,9 @@ func TestRecoveryCode_VerifyCaseDashVariation(t *testing.T) {
 	code := codes[0]
 	uppercaseNoDash := strings.ToUpper(strings.ReplaceAll(code, "-", ""))
 
-	ok, remaining, err := s.VerifyRecoveryCode(ctx, user.ID, uppercaseNoDash)
+	ok, remaining, err := useRecoveryCode(ctx, s, user.ID, uppercaseNoDash)
 	if err != nil {
-		t.Fatalf("VerifyRecoveryCode: %v", err)
+		t.Fatalf("useRecoveryCode: %v", err)
 	}
 	if !ok {
 		t.Errorf("expected uppercase/no-dash %q to match code %q", uppercaseNoDash, code)
@@ -534,7 +534,7 @@ func TestRecoveryCode_ConcurrentConsumption(t *testing.T) {
 		go func(idx int) {
 			defer wg.Done()
 			<-barrier
-			ok, _, err := s.VerifyRecoveryCode(ctx, user.ID, code)
+			ok, _, err := useRecoveryCode(ctx, s, user.ID, code)
 			results[idx], errs[idx] = ok, err
 		}(i)
 	}
@@ -579,9 +579,9 @@ func TestRecoveryCode_Regenerate(t *testing.T) {
 	}
 
 	// Use one old code.
-	ok, _, err := s.VerifyRecoveryCode(ctx, user.ID, oldCodes[0])
+	ok, _, err := useRecoveryCode(ctx, s, user.ID, oldCodes[0])
 	if err != nil {
-		t.Fatalf("VerifyRecoveryCode: %v", err)
+		t.Fatalf("useRecoveryCode: %v", err)
 	}
 	if !ok {
 		t.Fatal("expected old code to work before regeneration")
@@ -597,18 +597,18 @@ func TestRecoveryCode_Regenerate(t *testing.T) {
 	}
 
 	// Old codes (unused ones) should no longer work.
-	ok, _, err = s.VerifyRecoveryCode(ctx, user.ID, oldCodes[1])
+	ok, _, err = useRecoveryCode(ctx, s, user.ID, oldCodes[1])
 	if err != nil {
-		t.Fatalf("VerifyRecoveryCode (old): %v", err)
+		t.Fatalf("useRecoveryCode (old): %v", err)
 	}
 	if ok {
 		t.Error("expected old code to fail after regeneration")
 	}
 
 	// New codes should work.
-	ok, remaining, err := s.VerifyRecoveryCode(ctx, user.ID, newCodes[0])
+	ok, remaining, err := useRecoveryCode(ctx, s, user.ID, newCodes[0])
 	if err != nil {
-		t.Fatalf("VerifyRecoveryCode (new): %v", err)
+		t.Fatalf("useRecoveryCode (new): %v", err)
 	}
 	if !ok {
 		t.Error("expected new code to work after regeneration")
@@ -2150,7 +2150,7 @@ func TestStore_ResetUserMFA(t *testing.T) {
 
 // ── Direct store method tests (P11 Task 3) ──────────────────────────────────
 
-func TestStore_VerifyAndUpdateTOTPStep_Direct(t *testing.T) {
+func TestStore_AcceptMFACode_TOTPSteps(t *testing.T) {
 	t.Parallel()
 	tdb := testutil.NewTestDB(t)
 	ctx := context.Background()
@@ -2165,36 +2165,36 @@ func TestStore_VerifyAndUpdateTOTPStep_Direct(t *testing.T) {
 	}
 
 	// Fresh step — should succeed.
-	ok, err := tdb.VerifyAndUpdateTOTPStep(ctx, user.ID, 100)
+	ok, err := useTOTPStep(ctx, tdb, user.ID, 100)
 	if err != nil {
-		t.Fatalf("VerifyAndUpdateTOTPStep(100): %v", err)
+		t.Fatalf("useTOTPStep(100): %v", err)
 	}
 	if !ok {
 		t.Fatal("expected fresh step 100 to return true")
 	}
 
 	// Same step — replay, should fail.
-	ok, err = tdb.VerifyAndUpdateTOTPStep(ctx, user.ID, 100)
+	ok, err = useTOTPStep(ctx, tdb, user.ID, 100)
 	if err != nil {
-		t.Fatalf("VerifyAndUpdateTOTPStep(100 replay): %v", err)
+		t.Fatalf("useTOTPStep(100 replay): %v", err)
 	}
 	if ok {
 		t.Fatal("expected replay step 100 to return false")
 	}
 
 	// Lower step — replay, should fail.
-	ok, err = tdb.VerifyAndUpdateTOTPStep(ctx, user.ID, 50)
+	ok, err = useTOTPStep(ctx, tdb, user.ID, 50)
 	if err != nil {
-		t.Fatalf("VerifyAndUpdateTOTPStep(50 lower): %v", err)
+		t.Fatalf("useTOTPStep(50 lower): %v", err)
 	}
 	if ok {
 		t.Fatal("expected lower step 50 to return false")
 	}
 
 	// Higher step — should succeed.
-	ok, err = tdb.VerifyAndUpdateTOTPStep(ctx, user.ID, 101)
+	ok, err = useTOTPStep(ctx, tdb, user.ID, 101)
 	if err != nil {
-		t.Fatalf("VerifyAndUpdateTOTPStep(101): %v", err)
+		t.Fatalf("useTOTPStep(101): %v", err)
 	}
 	if !ok {
 		t.Fatal("expected higher step 101 to return true")
@@ -2225,17 +2225,17 @@ func TestStore_CreateTOTPCredential_SpendsConfirmedStep(t *testing.T) {
 		t.Errorf("LastUsedStep = %v, want 100", cred.LastUsedStep)
 	}
 
-	ok, err := tdb.VerifyAndUpdateTOTPStep(ctx, user.ID, 100)
+	ok, err := useTOTPStep(ctx, tdb, user.ID, 100)
 	if err != nil {
-		t.Fatalf("VerifyAndUpdateTOTPStep(100): %v", err)
+		t.Fatalf("useTOTPStep(100): %v", err)
 	}
 	if ok {
 		t.Error("expected the confirmed step to be rejected as a replay")
 	}
 
-	ok, err = tdb.VerifyAndUpdateTOTPStep(ctx, user.ID, 101)
+	ok, err = useTOTPStep(ctx, tdb, user.ID, 101)
 	if err != nil {
-		t.Fatalf("VerifyAndUpdateTOTPStep(101): %v", err)
+		t.Fatalf("useTOTPStep(101): %v", err)
 	}
 	if !ok {
 		t.Error("expected the step after the confirmed step to be accepted")
@@ -2570,9 +2570,9 @@ func TestStore_RecoveryCode_GenerateAndVerify_RoundTrip(t *testing.T) {
 	}
 
 	// Verify first code.
-	ok, remaining, err := tdb.VerifyRecoveryCode(ctx, user.ID, codes[0])
+	ok, remaining, err := useRecoveryCode(ctx, tdb, user.ID, codes[0])
 	if err != nil {
-		t.Fatalf("VerifyRecoveryCode (first): %v", err)
+		t.Fatalf("useRecoveryCode (first): %v", err)
 	}
 	if !ok {
 		t.Fatal("expected first code verification to succeed")
@@ -2582,9 +2582,9 @@ func TestStore_RecoveryCode_GenerateAndVerify_RoundTrip(t *testing.T) {
 	}
 
 	// Verify second code.
-	ok, remaining, err = tdb.VerifyRecoveryCode(ctx, user.ID, codes[1])
+	ok, remaining, err = useRecoveryCode(ctx, tdb, user.ID, codes[1])
 	if err != nil {
-		t.Fatalf("VerifyRecoveryCode (second): %v", err)
+		t.Fatalf("useRecoveryCode (second): %v", err)
 	}
 	if !ok {
 		t.Fatal("expected second code verification to succeed")
@@ -2594,9 +2594,9 @@ func TestStore_RecoveryCode_GenerateAndVerify_RoundTrip(t *testing.T) {
 	}
 
 	// Verify invalid code.
-	ok, remaining, err = tdb.VerifyRecoveryCode(ctx, user.ID, "xxxxx-xxxxx")
+	ok, remaining, err = useRecoveryCode(ctx, tdb, user.ID, "xxxxx-xxxxx")
 	if err != nil {
-		t.Fatalf("VerifyRecoveryCode (invalid): %v", err)
+		t.Fatalf("useRecoveryCode (invalid): %v", err)
 	}
 	if ok {
 		t.Fatal("expected invalid code verification to fail")

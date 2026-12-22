@@ -31,10 +31,11 @@ const emit = defineEmits<{
 
 const password = ref('')
 
+// The dialog holds the password only while it is open: the component outlives it.
 watch(
   () => props.open,
-  (isOpen) => {
-    if (isOpen) password.value = ''
+  () => {
+    password.value = ''
   },
 )
 

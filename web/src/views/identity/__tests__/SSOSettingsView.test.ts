@@ -337,9 +337,9 @@ describe('SSOSettingsView', () => {
 
       // Browsers fill a saved password in despite "off", but not into this.
       expect(secret.autocomplete).toBe('new-password')
-      for (const attribute of ['data-1p-ignore', 'data-bwignore', 'data-lpignore', 'data-form-type']) {
-        expect(secret.hasAttribute(attribute), attribute).toBe(true)
-      }
+      expect(secret.getAttributeNames()).toEqual(
+        expect.arrayContaining(['data-1p-ignore', 'data-bwignore', 'data-lpignore', 'data-form-type']),
+      )
     })
 
     it('sends only what changed, without an empty secret', async () => {
@@ -502,9 +502,20 @@ describe('SSOSettingsView', () => {
     it.each([
       ['sso-issuer-url', 'https://idp.example.com/tenant', 'have every member who linked their account link it again'],
       ['sso-client-id', 'other-client', 'Members may also have to link their account again'],
-      ['sso-client-secret', SECRET, null],
-      ['sso-scopes', 'openid groups', null],
-    ])('warns before a changed %s of an enabled connection', async (id, value, linking) => {
+    ])('says how a changed %s affects the links of members', async (id, value, linking) => {
+      await mountWith(makeSSO())
+      await setInputValue(id, value)
+      await saveConnection()
+
+      expect(bodyText()).toContain(linking)
+    })
+
+    it.each([
+      ['sso-issuer-url', 'https://idp.example.com/tenant', true],
+      ['sso-client-id', 'other-client', true],
+      ['sso-client-secret', SECRET, false],
+      ['sso-scopes', 'openid groups', false],
+    ])('warns before a changed %s of an enabled connection', async (id, value, affectsLinks) => {
       await mountWith(makeSSO())
       await setInputValue(id, value)
       await saveConnection()
@@ -512,8 +523,7 @@ describe('SSOSettingsView', () => {
       expect(bodyText()).toContain('Change how members sign in?')
       expect(bodyText()).toContain('If a value is wrong, members cannot sign in')
       expect(bodyText()).toContain('without another way to sign in')
-      if (linking) expect(bodyText()).toContain(linking)
-      else expect(bodyText()).not.toContain('their account again')
+      expect(/their account again|link it again/.test(bodyText())).toBe(affectsLinks)
       expect(document.body.innerHTML).not.toContain(SECRET)
       await clickTestId('confirm-cancel')
       await flushPromises()

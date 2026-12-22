@@ -109,6 +109,12 @@ RETURNING failed_login_count, locked_at;
 -- Resets lockout state after a successful login.
 UPDATE users SET failed_login_count = 0, locked_at = NULL WHERE lower(email) = lower(@email);
 
+-- name: ClearLoginLock :exec
+-- Resets lockout state while the lock set at locked_at is the current one. A caller that read
+-- a lock since cleared or replaced changes nothing, so the failures counted since stay.
+UPDATE users SET failed_login_count = 0, locked_at = NULL
+WHERE lower(email) = lower(@email) AND locked_at = @locked_at::timestamptz;
+
 -- name: GetLoginLockoutState :one
 -- Returns lockout state for a user by email.
 SELECT failed_login_count, locked_at FROM users WHERE lower(email) = lower(@email);

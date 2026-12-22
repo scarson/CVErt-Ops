@@ -50,6 +50,14 @@ func (m *mockLockoutStore) RecordLoginSuccess(_ context.Context, _ string) error
 	return nil
 }
 
+func (m *mockLockoutStore) ClearLoginLock(_ context.Context, _ string, lockedAt time.Time) error {
+	if m.lockedAt != nil && m.lockedAt.Equal(lockedAt) {
+		m.failedCount = 0
+		m.lockedAt = nil
+	}
+	return nil
+}
+
 func (m *mockLockoutStore) GetLoginLockoutState(_ context.Context, _ string) (*store.LoginLockoutState, error) {
 	if !m.exists {
 		return nil, sql.ErrNoRows
@@ -264,6 +272,63 @@ func TestDBLockout_DifferentEmails(t *testing.T) {
 	}
 }
 
+// interruptedLockoutStore is the real store, with afterRead run once between the first read
+// of a lockout state and whatever the reader does with it.
+type interruptedLockoutStore struct {
+	*store.Store
+	afterRead func()
+}
+
+func (s *interruptedLockoutStore) GetLoginLockoutState(ctx context.Context, email string) (*store.LoginLockoutState, error) {
+	state, err := s.Store.GetLoginLockoutState(ctx, email)
+	if run := s.afterRead; run != nil {
+		s.afterRead = nil
+		run()
+	}
+	return state, err
+}
+
+// TestDBLockout_ExpiredLockIsClearedOnce interleaves two attempts at a lock that has expired.
+// The first reads the lock and stops. The second clears it and fails some guesses, which must
+// still count when the first goes on.
+func TestDBLockout_ExpiredLockIsClearedOnce(t *testing.T) {
+	t.Parallel()
+	db := testutil.NewTestDB(t)
+	ctx := context.Background()
+	const threshold = 5
+	for _, tc := range []struct {
+		name     string
+		failures int
+		locked   bool
+	}{
+		{"guesses below the threshold", threshold - 1, false},
+		{"guesses that lock the account again", threshold, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			email := fmt.Sprintf("expired-lock-%d@example.com", tc.failures)
+			db.MustCreateUser(t, ctx, email, "Test User", "hash", 1)
+			if _, err := db.DB().ExecContext(ctx,
+				"UPDATE users SET failed_login_count = $2, locked_at = now() - interval '16 minutes' WHERE email = $1", email, threshold); err != nil {
+				t.Fatalf("store an expired lock: %v", err)
+			}
+			second := newLockoutManager(db.Store, threshold, 15*time.Minute)
+			first := newLockoutManager(&interruptedLockoutStore{Store: db.Store, afterRead: func() {
+				if allowed, _ := second.Check(ctx, email); !allowed {
+					t.Error("second attempt refused after the lock expired")
+				}
+				requireLockoutState(t, ctx, db, email, 0, false)
+				for range tc.failures {
+					second.RecordFailure(ctx, email)
+				}
+			}}, threshold, 15*time.Minute)
+
+			first.Check(ctx, email)
+			requireLockoutState(t, ctx, db, email, int32(tc.failures), tc.locked) //nolint:gosec // G115: a handful of guesses
+		})
+	}
+}
+
 // failingLockoutStore always returns an error from GetLoginLockoutState.
 type failingLockoutStore struct{}
 
@@ -272,6 +337,10 @@ func (f *failingLockoutStore) RecordLoginFailure(_ context.Context, _ string, _ 
 }
 
 func (f *failingLockoutStore) RecordLoginSuccess(_ context.Context, _ string) error {
+	return fmt.Errorf("simulated DB failure")
+}
+
+func (f *failingLockoutStore) ClearLoginLock(_ context.Context, _ string, _ time.Time) error {
 	return fmt.Errorf("simulated DB failure")
 }
 

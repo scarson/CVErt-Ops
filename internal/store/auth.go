@@ -334,6 +334,16 @@ func (s *Store) RecordLoginSuccess(ctx context.Context, email string) error {
 	})
 }
 
+// ClearLoginLock resets the lockout state of an account whose current lock was set at
+// lockedAt. It changes nothing when the account has no lock or another one, so of the
+// attempts that find one lock expired, only the first resets the failure count.
+// Uses withBypassTx since it runs from the login flow before org context.
+func (s *Store) ClearLoginLock(ctx context.Context, email string, lockedAt time.Time) error {
+	return s.withBypassTx(ctx, func(q *generated.Queries) error {
+		return q.ClearLoginLock(ctx, generated.ClearLoginLockParams{Email: email, LockedAt: lockedAt})
+	})
+}
+
 // GetLoginLockoutState returns the lockout state for a user by email.
 // Uses withBypassTx since it runs from the login flow before org context.
 func (s *Store) GetLoginLockoutState(ctx context.Context, email string) (*LoginLockoutState, error) {

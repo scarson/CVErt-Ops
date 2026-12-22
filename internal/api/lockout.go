@@ -17,6 +17,7 @@ import (
 type lockoutStore interface {
 	RecordLoginFailure(ctx context.Context, email string, threshold int) (*store.LoginLockoutState, error)
 	RecordLoginSuccess(ctx context.Context, email string) error
+	ClearLoginLock(ctx context.Context, email string, lockedAt time.Time) error
 	GetLoginLockoutState(ctx context.Context, email string) (*store.LoginLockoutState, error)
 }
 
@@ -58,8 +59,9 @@ func (m *lockoutManager) Check(ctx context.Context, email string) (allowed bool,
 
 	remaining := m.duration - time.Since(*state.LockedAt)
 	if remaining <= 0 {
-		// Lockout expired — reset state so the user can try again.
-		if err := m.store.RecordLoginSuccess(ctx, email); err != nil {
+		// Lockout expired — reset state so the user can try again. Only the lock read
+		// above is cleared: another request may have cleared it and counted failures since.
+		if err := m.store.ClearLoginLock(ctx, email, *state.LockedAt); err != nil {
 			slog.ErrorContext(ctx, "lockout: auto-unlock", "error", err)
 		}
 		return true, 0

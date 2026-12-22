@@ -51,6 +51,8 @@ const loading = ref(true)
 const notFound = ref(false)
 const error = ref('')
 const itemsError = ref('')
+const deleteError = ref('')
+const deletingItemIds = ref<string[]>([])
 const addDialogOpen = ref(false)
 
 // Inline edit state
@@ -175,6 +177,9 @@ async function saveName() {
 }
 
 async function deleteItem(itemId: string) {
+  deleteError.value = ''
+  deletingItemIds.value = [...deletingItemIds.value, itemId]
+
   try {
     const { error: fetchError } = await client.DELETE('/orgs/{org_id}/watchlists/{id}/items/{item_id}', {
       params: { path: { org_id: orgId, id: watchlistId(), item_id: itemId } },
@@ -187,10 +192,12 @@ async function deleteItem(itemId: string) {
         fetchItems(itemsNextCursor.value)
       }
     } else {
-      itemsError.value = 'Failed to delete item. Please try again.'
+      deleteError.value = 'Failed to delete item. Please try again.'
     }
   } catch {
-    itemsError.value = 'Failed to delete item. Please try again.'
+    deleteError.value = 'Failed to delete item. Please try again.'
+  } finally {
+    deletingItemIds.value = deletingItemIds.value.filter((id) => id !== itemId)
   }
 }
 
@@ -241,7 +248,7 @@ watch(
 
 <template>
   <div class="space-y-6">
-    <div aria-live="polite">
+    <div aria-live="polite" class="space-y-6">
       <!-- Loading state -->
       <div v-if="loading" class="flex items-center justify-center py-16 text-muted-foreground">
         <Loader2 class="mr-2 size-5 animate-spin" aria-hidden="true" />
@@ -364,6 +371,7 @@ watch(
 
       <!-- Items error -->
       <p v-if="itemsError" class="text-sm text-destructive" role="alert">{{ itemsError }}</p>
+      <p v-if="deleteError" class="text-sm text-destructive" role="alert">{{ deleteError }}</p>
 
       <!-- Empty items state -->
       <Card v-if="!itemsError && items.length === 0 && !itemsNextCursor" class="py-12">
@@ -420,6 +428,7 @@ watch(
                 size="sm"
                 aria-label="Remove item"
                 data-testid="delete-item-btn"
+                :disabled="deletingItemIds.includes(item.id)"
                 @click="deleteItem(item.id)"
               >
                 <Trash2 class="size-4 text-destructive" />

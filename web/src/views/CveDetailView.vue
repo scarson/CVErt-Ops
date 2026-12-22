@@ -180,7 +180,7 @@ defineExpose({ fetchCve })
       Back to search
     </RouterLink>
 
-    <div aria-live="polite">
+    <div aria-live="polite" class="space-y-6">
       <!-- Loading state -->
       <div v-if="loading" class="flex items-center justify-center py-16 text-muted-foreground">
         <Loader2 class="mr-2 size-5 animate-spin" aria-hidden="true" />

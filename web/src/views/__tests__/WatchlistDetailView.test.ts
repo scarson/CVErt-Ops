@@ -12,7 +12,9 @@ import {
   makeUser,
   makeWatchlist as buildWatchlist,
   makeWatchlistItem as makePackageItem,
+  problem,
 } from '@/__tests__/fixtures'
+import { holdOrgRequests } from '@/__tests__/requests'
 
 let mockRouteParams: Record<string, string> = { id: 'wl-123' }
 const mockPush = vi.fn<(...args: unknown[]) => unknown>()
@@ -473,6 +475,45 @@ describe('WatchlistDetailView', () => {
 
       expect(wrapper.text()).toContain('kept-pkg')
       expect(wrapper.text()).not.toContain('deleted-pkg')
+    })
+
+    const ITEM_PATH = '/orgs/{org_id}/watchlists/{id}/items/{item_id}'
+
+    it('sends one delete for a double click, and clears the error of a failed one on retry', async () => {
+      const deletes = holdOrgRequests(mockDELETE)
+      mockWatchlistSuccess()
+      mockItemsSuccess([makePackageItem()])
+      await mountView()
+      await flushPromises()
+
+      await clickTestId('delete-item-btn')
+      await flushPromises()
+      await clickTestId('delete-item-btn')
+      expect(mockDELETE).toHaveBeenCalledOnce()
+
+      await deletes.answer(ITEM_PATH, TEST_ORG_ID, problem(500, undefined, 'boom'))
+      expect(wrapper.find('[role="alert"]').text()).toContain('Failed to delete item')
+
+      await clickTestId('delete-item-btn')
+      await deletes.answer(ITEM_PATH, TEST_ORG_ID, { data: undefined, error: undefined })
+      expect(wrapper.find('[role="alert"]').exists()).toBe(false)
+      expect(wrapper.text()).toContain('No items in this watchlist')
+    })
+
+    it('keeps saying that the items could not be loaded after an added one is deleted', async () => {
+      mockWatchlistSuccess()
+      mockGET.mockResolvedValueOnce(problem(500, undefined, 'boom'))
+      await mountView()
+      await flushPromises()
+      wrapper.findComponent({ name: 'AddItemDialog' }).vm.$emit('added', makePackageItem())
+      await flushPromises()
+      mockDeleteItemSuccess()
+
+      await clickTestId('delete-item-btn')
+      await flushPromises()
+
+      expect(wrapper.text()).toContain('Failed to load items')
+      expect(wrapper.text()).not.toContain('No items in this watchlist')
     })
 
     it('shows error and keeps item when DELETE fails', async () => {

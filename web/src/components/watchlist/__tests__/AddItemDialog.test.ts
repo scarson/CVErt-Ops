@@ -6,8 +6,9 @@ import { mount, flushPromises, VueWrapper } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 import { useAuthStore } from '@/stores/auth'
 import AddItemDialog from '@/components/watchlist/AddItemDialog.vue'
-import { clickTestId, findTestId, setInputValue, stubPointerCapture } from '@/__tests__/dom'
-import { makeWatchlistItem } from '@/__tests__/fixtures'
+import { clickTestId, findTestId, pressEscape, setInputValue, stubPointerCapture } from '@/__tests__/dom'
+import { makeWatchlistItem, problem } from '@/__tests__/fixtures'
+import { holdOrgRequests } from '@/__tests__/requests'
 import type { components } from '@/lib/api/schema'
 
 vi.mock('vue-router', async () => ({
@@ -440,5 +441,21 @@ describe('AddItemDialog', () => {
     const openEvents = wrapper.emitted('update:open')!
     const lastEvent = openEvents[openEvents.length - 1]
     expect(lastEvent).toEqual([false])
+  })
+
+  it('stays open until the request ends, so its result is seen', async () => {
+    const requests = holdOrgRequests(mockPOST)
+    await mountDialog()
+    await selectEcosystem('npm')
+    await setInputValue('package-name-input', 'lodash')
+    await flushPromises()
+    await clickTestId('add-item-btn')
+
+    await pressEscape()
+    expect(wrapper.emitted('update:open')).toBeUndefined()
+
+    await requests.answer('/orgs/{org_id}/watchlists/{id}/items', TEST_ORG_ID, problem(500, undefined, 'boom'))
+    await pressEscape()
+    expect(wrapper.emitted('update:open')).toEqual([[false]])
   })
 })

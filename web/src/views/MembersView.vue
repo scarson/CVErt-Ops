@@ -58,6 +58,7 @@ const removing = ref(false)
 const removeError = ref('')
 const roleChangeError = ref('')
 const cancelError = ref('')
+const cancellingIds = ref<string[]>([])
 
 const userRole = computed(() => auth.activeOrg?.role ?? 'viewer')
 const isAdmin = computed(() => hasRole(userRole.value, 'admin'))
@@ -204,6 +205,7 @@ async function confirmRemove() {
 async function cancelInvitation(invitationId: string) {
   const { orgId, isCurrent } = startAction()
   cancelError.value = ''
+  cancellingIds.value = [...cancellingIds.value, invitationId]
 
   try {
     const { error: fetchError } = await client.DELETE('/orgs/{org_id}/invitations/{id}', {
@@ -219,10 +221,17 @@ async function cancelInvitation(invitationId: string) {
   } catch {
     if (!isCurrent()) return
     cancelError.value = 'Failed to cancel invitation. Please try again.'
+  } finally {
+    cancellingIds.value = cancellingIds.value.filter((id) => id !== invitationId)
   }
 }
 
 function onInvited(entry: InvitationEntry) {
+  // The list on its way may or may not hold the entry, and a failed one hides it.
+  if (loading.value || error.value) {
+    fetchMembers()
+    return
+  }
   invitations.value = [...invitations.value, entry]
 }
 
@@ -260,7 +269,7 @@ defineExpose({ changeRole, rolesAssignableBy })
       </Button>
     </div>
 
-    <div aria-live="polite">
+    <div aria-live="polite" class="space-y-6">
       <!-- Loading state -->
       <div v-if="loading" class="flex items-center justify-center py-16 text-muted-foreground">
         <Loader2 class="mr-2 size-5 animate-spin" aria-hidden="true" />
@@ -373,6 +382,7 @@ defineExpose({ changeRole, rolesAssignableBy })
                   size="sm"
                   aria-label="Cancel invitation"
                   data-testid="cancel-invitation-btn"
+                  :disabled="cancellingIds.includes(inv.id)"
                   @click="cancelInvitation(inv.id)"
                 >
                   <Trash2 class="size-4 text-destructive" />
@@ -395,7 +405,7 @@ defineExpose({ changeRole, rolesAssignableBy })
     />
 
     <!-- Remove confirmation dialog -->
-    <AlertDialog :open="removeDialogOpen" @update:open="removeDialogOpen = $event">
+    <AlertDialog :open="removeDialogOpen" @update:open="removeDialogOpen = removing || $event">
       <AlertDialogContent>
         <AlertDialogHeader>
           <AlertDialogTitle>Remove member</AlertDialogTitle>

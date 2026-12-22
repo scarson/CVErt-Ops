@@ -161,7 +161,7 @@ defineExpose({ selectEcosystem })
   <Dialog
     :open="props.open"
     data-testid="add-item-dialog"
-    @update:open="emit('update:open', $event)"
+    @update:open="submitting || emit('update:open', $event)"
   >
     <DialogContent :show-close-button="true">
       <DialogHeader>

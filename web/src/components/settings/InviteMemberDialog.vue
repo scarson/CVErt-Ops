@@ -101,7 +101,7 @@ async function handleSend() {
 <template>
   <Dialog
     :open="props.open"
-    @update:open="emit('update:open', $event)"
+    @update:open="submitting || emit('update:open', $event)"
   >
     <DialogContent :show-close-button="true">
       <DialogHeader>

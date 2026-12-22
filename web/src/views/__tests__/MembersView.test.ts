@@ -11,6 +11,7 @@ import {
   cleanupPortals,
   clickTestId,
   findTestId,
+  pressEscape,
   setInputValue,
   stubPointerCapture,
 } from '@/__tests__/dom'
@@ -536,6 +537,44 @@ describe('MembersView', () => {
       expect(wrapper.text()).not.toContain('cancel@example.com')
     })
 
+    it('sends one cancel for a double click', async () => {
+      setupAuthStore('admin')
+      const deletes = holdOrgRequests(mockDELETE)
+      mockMembersSuccess()
+      mockInvitationsSuccess()
+      await mountView()
+      await flushPromises()
+
+      await clickTestId('cancel-invitation-btn')
+      await flushPromises()
+      await clickTestId('cancel-invitation-btn')
+      expect(mockDELETE).toHaveBeenCalledOnce()
+
+      await deletes.answer(
+        '/orgs/{org_id}/invitations/{id}',
+        TEST_ORG_ID,
+        problem(500, undefined, 'boom'),
+      )
+      await clickTestId('cancel-invitation-btn')
+      expect(mockDELETE).toHaveBeenCalledTimes(2)
+    })
+
+    it('loads the lists again after an invitation is sent while they load', async () => {
+      setupAuthStore('admin')
+      const gets = holdOrgRequests(mockGET)
+      await mountView()
+      await gets.answer(MEMBERS_PATH, TEST_ORG_ID, ok({ items: [makeMember()] }))
+      const sent = makeInvitation({ email: 'sent@example.com' })
+
+      wrapper.findComponent({ name: 'InviteMemberDialog' }).vm.$emit('invited', sent)
+      await flushPromises()
+      await gets.answer(INVITATIONS_PATH, TEST_ORG_ID, ok({ items: [] }))
+      await gets.answer(MEMBERS_PATH, TEST_ORG_ID, ok({ items: [makeMember()] }))
+      await gets.answer(INVITATIONS_PATH, TEST_ORG_ID, ok({ items: [sent] }))
+
+      expect(wrapper.text().match(/sent@example\.com/g)).toHaveLength(1)
+    })
+
     it('shows error when cancelling invitation fails', async () => {
       setupAuthStore('admin')
       mockMembersSuccess([makeMember()])
@@ -585,6 +624,27 @@ describe('MembersView', () => {
   })
 
   describe('remove member error handling', () => {
+    it('stays open until the removal ends, so a failure is seen', async () => {
+      setupAuthStore('admin')
+      const deletes = holdOrgRequests(mockDELETE)
+      mockMembersSuccess()
+      mockInvitationsSuccess([])
+      await mountView()
+      await flushPromises()
+      await clickTestId('remove-member-btn')
+      await flushPromises()
+      await clickTestId('confirm-remove-btn')
+
+      await pressEscape()
+      await deletes.answer(
+        '/orgs/{org_id}/members/{user_id}',
+        TEST_ORG_ID,
+        problem(500, undefined, 'boom'),
+      )
+
+      expect(bodyText()).toContain('Failed to remove member')
+    })
+
     it('shows error and keeps dialog open when DELETE fails', async () => {
       setupAuthStore('admin')
       mockMembersSuccess([

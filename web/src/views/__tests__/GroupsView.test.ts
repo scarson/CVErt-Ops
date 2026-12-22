@@ -6,7 +6,14 @@ import { mount, flushPromises, VueWrapper } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 import { useAuthStore } from '@/stores/auth'
 import GroupsView from '@/views/GroupsView.vue'
-import { bodyText, cleanupPortals, clickTestId, findTestId, setInputValue } from '@/__tests__/dom'
+import {
+  bodyText,
+  cleanupPortals,
+  clickTestId,
+  findTestId,
+  pressEscape,
+  setInputValue,
+} from '@/__tests__/dom'
 import { makeGroup, makeMember, makeOrg, makeUser, ok, problem } from '@/__tests__/fixtures'
 import { holdOrgRequests } from '@/__tests__/requests'
 
@@ -176,6 +183,18 @@ describe('GroupsView', () => {
     })
   })
 
+  describe('empty state for a role that cannot create groups', () => {
+    it.each(['member', 'viewer'])('does not tell a %s to create a group', async (role) => {
+      setupAuthStore(role)
+      mockGroupsSuccess([])
+      await mountView()
+      await flushPromises()
+
+      expect(wrapper.text()).toContain('No groups yet')
+      expect(wrapper.text()).not.toContain('Create your first group')
+    })
+  })
+
   describe('RBAC: new group button visibility', () => {
     it('shows New Group button for admin users', async () => {
       setupAuthStore('admin')
@@ -299,6 +318,31 @@ describe('GroupsView', () => {
     })
   })
 
+  describe('create before the list is on screen', () => {
+    it.each(['are still loading', 'failed to load'])(
+      'loads the list again when the rows %s',
+      async (state) => {
+        setupAuthStore('admin')
+        const gets = holdOrgRequests(mockGET)
+        await mountView()
+        if (state === 'failed to load') {
+          await gets.answer(GROUPS_PATH, TEST_ORG_ID, problem(500, undefined, 'boom'))
+        }
+        const created = makeGroup({ name: 'New Team' })
+
+        wrapper.findComponent({ name: 'GroupDialog' }).vm.$emit('saved', created)
+        await flushPromises()
+        if (state === 'are still loading') {
+          await gets.answer(GROUPS_PATH, TEST_ORG_ID, ok({ items: [] }))
+        }
+        await gets.answer(GROUPS_PATH, TEST_ORG_ID, ok({ items: [created] }))
+
+        expect(wrapper.findAll('tbody tr')).toHaveLength(1)
+        expect(wrapper.text()).toContain('New Team')
+      },
+    )
+  })
+
   describe('edit flow', () => {
     it('opens dialog pre-filled when edit is clicked', async () => {
       setupAuthStore('admin')
@@ -385,6 +429,26 @@ describe('GroupsView', () => {
   })
 
   describe('delete error handling', () => {
+    it('stays open until the delete ends, so a failure is seen', async () => {
+      setupAuthStore('admin')
+      const deletes = holdOrgRequests(mockDELETE)
+      mockGroupsSuccess()
+      await mountView()
+      await flushPromises()
+      await clickTestId('delete-group-btn')
+      await flushPromises()
+      await clickTestId('confirm-delete-group-btn')
+
+      await pressEscape()
+      await deletes.answer(
+        '/orgs/{org_id}/groups/{group_id}',
+        TEST_ORG_ID,
+        problem(500, undefined, 'boom'),
+      )
+
+      expect(bodyText()).toContain('Failed to delete group')
+    })
+
     it('keeps group in list and shows error when DELETE fails', async () => {
       setupAuthStore('admin')
       mockGroupsSuccess([makeGroup({ id: 'g1', name: 'Survivor' })])
@@ -434,6 +498,35 @@ describe('GroupsView', () => {
       // The GroupMembersDialog should be open — check for its content
       expect(bodyText()).toContain('Engineering')
       expect(bodyText()).toContain('Members')
+    })
+  })
+
+  describe('opening the members of one group twice', () => {
+    it('keeps the later list when the earlier one arrives last', async () => {
+      setupAuthStore('admin')
+      const answers: ((result: unknown) => void)[] = []
+      mockGET.mockImplementation((path) => {
+        if (path === GROUPS_PATH) return Promise.resolve(ok({ items: [makeGroup()] }))
+        if (path !== GROUP_MEMBERS_PATH) return Promise.resolve(ok({ items: [] }))
+        return new Promise((resolve) => answers.push(resolve))
+      })
+      await mountView()
+      await flushPromises()
+
+      await clickTestId('manage-members-btn')
+      await flushPromises()
+      wrapper.findComponent({ name: 'GroupMembersDialog' }).vm.$emit('update:open', false)
+      await flushPromises()
+      await clickTestId('manage-members-btn')
+      await flushPromises()
+
+      answers[1]!(ok({ items: [makeMember({ email: 'later@example.com' })] }))
+      await flushPromises()
+      answers[0]!(problem(500, undefined, 'boom'))
+      await flushPromises()
+
+      expect(bodyText()).toContain('later@example.com')
+      expect(bodyText()).not.toContain('Failed to load group members')
     })
   })
 

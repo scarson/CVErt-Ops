@@ -6,7 +6,7 @@ import { mount, flushPromises, VueWrapper } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 import { useAuthStore } from '@/stores/auth'
 import WatchlistListView from '@/views/WatchlistListView.vue'
-import { bodyText, clickTestId, findTestId, setInputValue } from '@/__tests__/dom'
+import { bodyText, clickTestId, findTestId, pressEscape, setInputValue } from '@/__tests__/dom'
 import { makeOrg, makeUser, makeWatchlist, ok, problem } from '@/__tests__/fixtures'
 import { holdOrgRequests } from '@/__tests__/requests'
 
@@ -276,6 +276,27 @@ describe('WatchlistListView', () => {
 
       expect(listedNames()).toEqual(['Newest', 'Older'])
     })
+
+    it.each(['are still loading', 'failed to load'])(
+      'loads the list again after a create when the rows %s',
+      async (state) => {
+        const gets = holdOrgRequests(mockGET)
+        await mountView()
+        if (state === 'failed to load') {
+          await gets.answer(LIST_PATH, TEST_ORG_ID, problem(500, undefined, 'boom'))
+        }
+        const created = makeWatchlist({ id: 'wl-new', name: 'Newest' })
+
+        wrapper.findComponent({ name: 'CreateWatchlistDialog' }).vm.$emit('created', created)
+        await flushPromises()
+        if (state === 'are still loading') {
+          await gets.answer(LIST_PATH, TEST_ORG_ID, ok({ items: [] }))
+        }
+        await gets.answer(LIST_PATH, TEST_ORG_ID, ok({ items: [created] }))
+
+        expect(listedNames()).toEqual(['Newest'])
+      },
+    )
   })
 
   describe('pages after the first', () => {
@@ -486,6 +507,28 @@ describe('WatchlistListView', () => {
   })
 
   describe('delete error handling', () => {
+    it('stays open until the delete ends, so a failure is seen', async () => {
+      const deletes = holdOrgRequests(mockDELETE)
+      mockListSuccess()
+      await mountView()
+      await flushPromises()
+      await clickTestId('delete-watchlist-btn')
+      await flushPromises()
+      await clickTestId('confirm-delete-btn')
+
+      await pressEscape()
+      await deletes.answer(
+        '/orgs/{org_id}/watchlists/{id}',
+        TEST_ORG_ID,
+        problem(500, undefined, 'boom'),
+      )
+      expect(bodyText()).toContain('Failed to delete watchlist')
+
+      await pressEscape()
+      await flushPromises()
+      expect(findTestId('confirm-delete-btn')).toBeNull()
+    })
+
     it('keeps watchlist in list and shows error when DELETE fails', async () => {
       mockListSuccess([makeWatchlist({ id: 'wl-1', name: 'Survivor' })])
       await mountView()

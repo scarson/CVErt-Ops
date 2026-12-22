@@ -45,6 +45,7 @@ const deleting = ref(false)
 const deleteError = ref('')
 const membersDialogOpen = ref(false)
 const membersTarget = ref<GroupEntry | null>(null)
+const membersDialogKey = ref(0)
 
 const isAdmin = computed(() => hasRole(auth.activeOrg?.role, 'admin'))
 
@@ -99,6 +100,11 @@ function openEditDialog(group: GroupEntry) {
 }
 
 function onGroupSaved(entry: GroupEntry) {
+  // The list on its way may or may not hold the entry, and a failed one hides it.
+  if (loading.value || error.value) {
+    fetchGroups()
+    return
+  }
   if (editTarget.value) {
     groups.value = groups.value.map((g) =>
       g.id === entry.id ? entry : g,
@@ -145,6 +151,7 @@ async function confirmDelete() {
 
 function openMembersDialog(group: GroupEntry) {
   membersTarget.value = group
+  membersDialogKey.value++
   membersDialogOpen.value = true
 }
 
@@ -197,7 +204,11 @@ function formatDate(dateStr: string): string {
           <Users class="mb-4 size-12 text-muted-foreground" aria-hidden="true" />
           <h2 class="text-lg font-semibold">No groups yet</h2>
           <p class="mt-1 text-sm text-muted-foreground">
-            Create your first group to organize members
+            {{
+              isAdmin
+                ? 'Create your first group to organize members'
+                : 'An admin of this organization can create one'
+            }}
           </p>
           <Button
             v-if="isAdmin"
@@ -275,10 +286,10 @@ function formatDate(dateStr: string): string {
       @saved="onGroupSaved"
     />
 
-    <!-- Members dialog; its key drops one group's responses when another group is opened -->
+    <!-- Members dialog; its key drops the responses to an earlier opening -->
     <GroupMembersDialog
       v-if="membersTarget"
-      :key="membersTarget.id"
+      :key="membersDialogKey"
       :open="membersDialogOpen"
       :group-id="membersTarget.id"
       :group-name="membersTarget.name"
@@ -286,7 +297,7 @@ function formatDate(dateStr: string): string {
     />
 
     <!-- Delete confirmation dialog -->
-    <AlertDialog :open="deleteDialogOpen" @update:open="deleteDialogOpen = $event">
+    <AlertDialog :open="deleteDialogOpen" @update:open="deleteDialogOpen = deleting || $event">
       <AlertDialogContent>
         <AlertDialogHeader>
           <AlertDialogTitle>Are you sure?</AlertDialogTitle>

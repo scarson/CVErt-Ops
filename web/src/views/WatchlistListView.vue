@@ -96,6 +96,11 @@ async function fetchWatchlists(cursor?: string) {
 
 // The server lists the most recently created watchlist first.
 function onWatchlistCreated(entry: WatchlistEntry) {
+  // The list on its way may or may not hold the entry, and a failed one hides it.
+  if (loading.value || error.value) {
+    fetchWatchlists()
+    return
+  }
   watchlists.value = [entry, ...watchlists.value]
 }
 
@@ -281,7 +286,7 @@ function truncate(text: string | undefined, max: number): string {
     />
 
     <!-- Delete confirmation dialog -->
-    <AlertDialog :open="deleteDialogOpen" @update:open="deleteDialogOpen = $event">
+    <AlertDialog :open="deleteDialogOpen" @update:open="deleteDialogOpen = deleting || $event">
       <AlertDialogContent>
         <AlertDialogHeader>
           <AlertDialogTitle>Are you sure?</AlertDialogTitle>

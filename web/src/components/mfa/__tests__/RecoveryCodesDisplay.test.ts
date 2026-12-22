@@ -1,8 +1,8 @@
 // ABOUTME: Tests for the one-time recovery code display.
-// ABOUTME: Covers listing, copy, download, the required acknowledgment, and the no-codes warning.
+// ABOUTME: Covers listing, copy and its failure, download, the required acknowledgment, and the no-codes warning.
 
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
-import { mount } from '@vue/test-utils'
+import { mount, flushPromises } from '@vue/test-utils'
 import RecoveryCodesDisplay from '../RecoveryCodesDisplay.vue'
 
 const CODES = ['abcde-12345', 'fghij-67890']
@@ -56,8 +56,55 @@ describe('RecoveryCodesDisplay', () => {
     const wrapper = mount(RecoveryCodesDisplay, { props: { codes: CODES } })
 
     await wrapper.find('[data-testid="copy-recovery-codes"]').trigger('click')
+    await flushPromises()
 
     expect(writeText).toHaveBeenCalledWith('abcde-12345\nfghij-67890')
+    expect(wrapper.find('[data-testid="copy-recovery-codes"]').text()).toBe('Copied')
+    expect(wrapper.find('[data-testid="copy-failed"]').exists()).toBe(false)
+  })
+
+  // Browsers define navigator.clipboard only for HTTPS and localhost pages.
+  it.each([
+    ['the page has no clipboard access', undefined],
+    [
+      'the browser refuses the copy',
+      { writeText: () => Promise.reject(new DOMException('denied', 'NotAllowedError')) },
+    ],
+  ])('says the codes were not copied and lets the user go on when %s', async (_, clipboard) => {
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: clipboard })
+    const wrapper = mount(RecoveryCodesDisplay, { props: { codes: CODES } })
+
+    await wrapper.find('[data-testid="copy-recovery-codes"]').trigger('click')
+    await flushPromises()
+
+    expect(wrapper.find('[data-testid="copy-failed"]').attributes('role')).toBe('alert')
+    expect(wrapper.find('[data-testid="copy-failed"]').text()).toContain('could not be copied')
+    expect(wrapper.find('[data-testid="copy-recovery-codes"]').text()).toBe('Copy all')
+    expect(wrapper.text()).toContain(CODES[0])
+
+    await wrapper.find('input#recovery-codes-saved').setValue(true)
+    await wrapper.find('[data-testid="recovery-codes-done"]').trigger('click')
+    expect(wrapper.emitted('done')).toHaveLength(1)
+  })
+
+  it('does not go on saying the codes are copied when a second copy fails', async () => {
+    const wrapper = mount(RecoveryCodesDisplay, { props: { codes: CODES } })
+    const button = wrapper.find('[data-testid="copy-recovery-codes"]')
+    await button.trigger('click')
+    await flushPromises()
+
+    writeText.mockRejectedValueOnce(new DOMException('denied', 'NotAllowedError'))
+    await button.trigger('click')
+    await flushPromises()
+
+    expect(button.text()).toBe('Copy all')
+    expect(wrapper.find('[data-testid="copy-failed"]').exists()).toBe(true)
+
+    await button.trigger('click')
+    await flushPromises()
+
+    expect(button.text()).toBe('Copied')
+    expect(wrapper.find('[data-testid="copy-failed"]').exists()).toBe(false)
   })
 
   it('downloads the codes as a text file', async () => {

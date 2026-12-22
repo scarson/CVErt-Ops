@@ -10,12 +10,20 @@ const emit = defineEmits<{ done: [] }>()
 
 const saved = ref(false)
 const copied = ref(false)
+const copyFailed = ref(false)
 const hasCodes = computed(() => props.codes.length > 0)
 const codesText = computed(() => props.codes.join('\n'))
 
+// Browsers leave navigator.clipboard undefined on a plain HTTP page, and can
+// refuse a copy on any page; both reach the catch.
 async function copyCodes() {
-  await navigator.clipboard.writeText(codesText.value)
-  copied.value = true
+  try {
+    await navigator.clipboard.writeText(codesText.value)
+    copied.value = true
+  } catch {
+    copied.value = false
+  }
+  copyFailed.value = !copied.value
 }
 
 function downloadCodes() {
@@ -47,6 +55,9 @@ function downloadCodes() {
           Download .txt
         </Button>
       </div>
+      <p v-if="copyFailed" class="text-sm text-destructive" role="alert" data-testid="copy-failed">
+        The codes could not be copied. Select them above and copy them yourself, or download them.
+      </p>
       <label class="flex items-start gap-2 text-sm">
         <input id="recovery-codes-saved" v-model="saved" type="checkbox" class="mt-0.5 size-4 accent-primary" />
         <span>I have saved these recovery codes</span>

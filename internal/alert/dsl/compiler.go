@@ -22,7 +22,7 @@ import (
 // The caller must call Validate before Compile.
 func Compile(r Rule, ruleID uuid.UUID, dslVersion int, orgID uuid.UUID, watchlistIDs []uuid.UUID) (*CompiledRule, error) {
 	// Validate refuses this at save; a stored rule past the limit fails closed here.
-	if len(r.Conditions) > maxConditions {
+	if len(r.Conditions) > MaxConditions {
 		return nil, fmt.Errorf("compile: %s", msgTooManyConditions)
 	}
 	if tooManyAndSets(r) {

@@ -363,13 +363,12 @@ func TestSSOConnection_SecretEncrypted(t *testing.T) {
 	}
 }
 
-// TestPatchSSO_MetadataEditKeepsSecretWrittenAfterItsRead covers a metadata-only
-// PATCH whose read of the connection comes before another writer's change to the
-// secret (key rotation, for example) and whose update comes after it. A test
-// transaction locks the row, the PATCH reads it and blocks on the lock in its
-// update, the transaction replaces client_secret_enc and commits. The stored
-// secret is the replacement, not the ciphertext the PATCH read.
-func TestPatchSSO_MetadataEditKeepsSecretWrittenAfterItsRead(t *testing.T) {
+// TestPatchSSO_MetadataEditKeepsSecretWrittenMeanwhile covers a metadata-only
+// PATCH that arrives while another writer is changing the secret (key rotation, for
+// example). A test transaction locks the row, the PATCH blocks on the lock, the
+// transaction replaces client_secret_enc and commits. The stored secret is the
+// replacement, not the ciphertext the row held when the PATCH arrived.
+func TestPatchSSO_MetadataEditKeepsSecretWrittenMeanwhile(t *testing.T) {
 	t.Parallel()
 	db := testutil.NewTestDB(t)
 	ctx := context.Background()
@@ -440,7 +439,7 @@ func TestPatchSSO_MetadataEditKeepsSecretWrittenAfterItsRead(t *testing.T) {
 		patched <- patchResult{status: resp.StatusCode, body: string(body)}
 	}()
 
-	db.WaitForLockWait(t, ctx, "UpdateSSOConnection", patchFinished)
+	db.WaitForLockWait(t, ctx, "GetSSOConnectionForUpdate", patchFinished)
 	if _, err := tx.ExecContext(ctx, "UPDATE sso_connections SET client_secret_enc = $1 WHERE org_id = $2", replacement, orgID); err != nil {
 		t.Fatalf("replace secret: %v", err)
 	}
@@ -462,7 +461,7 @@ func TestPatchSSO_MetadataEditKeepsSecretWrittenAfterItsRead(t *testing.T) {
 		t.Fatalf("GetSSOConnection = (%v, %v)", got, err)
 	}
 	if !bytes.Equal(got.ClientSecretEnc, replacement) {
-		t.Error("client_secret_enc is not the replacement written after the PATCH read the connection")
+		t.Error("client_secret_enc is not the replacement written while the PATCH waited")
 	}
 	if got.DisplayName != "Renamed" {
 		t.Errorf("display_name = %q, want Renamed", got.DisplayName)
@@ -1047,7 +1046,7 @@ func TestPatchSSO_EvictsOIDCProviderCache(t *testing.T) {
 	srv.oidcProviders.add("https://idp-a.example.com", &oidc.Provider{})
 
 	// PATCH to change issuer URL to B.
-	patchBody := `{"issuer_url":"https://idp-b.example.com"}`
+	patchBody := `{"issuer_url":"https://idp-b.example.com","client_secret":"secret-b"}`
 	patchResp := doPatchSSO(t, ctx, ts, token, reg.OrgID, patchBody)
 	defer patchResp.Body.Close() //nolint:errcheck,gosec
 	if patchResp.StatusCode != http.StatusOK {
@@ -1498,5 +1497,55 @@ func TestSSODelete_NoSCIM_StillWorks(t *testing.T) {
 	if resp2.StatusCode != http.StatusNoContent {
 		body, _ := io.ReadAll(resp2.Body)
 		t.Fatalf("delete SSO without SCIM: got %d, want 204. Body: %s", resp2.StatusCode, body)
+	}
+}
+
+// TestPatchSSO_StoredSecretStaysWithItsIssuer verifies that the stored client secret is
+// sent to no host but the one it was saved for: an issuer at another scheme, host or port
+// needs a client_secret in the same request. A blank client_secret is refused, not stored.
+func TestPatchSSO_StoredSecretStaysWithItsIssuer(t *testing.T) {
+	t.Parallel()
+	o := newOrgAPI(t)
+	ctx := context.Background()
+	orgID := mustParseUUID(t, o.orgID)
+	o.must(t, http.MethodPost, "/sso",
+		`{"display_name":"IdP","issuer_url":"https://idp.example.com/a","client_id":"c","client_secret":"first-secret"}`, http.StatusCreated)
+
+	for _, tc := range []struct {
+		label, body string
+		wantStatus  int
+	}{
+		{"empty secret", `{"client_secret":""}`, http.StatusUnprocessableEntity},
+		{"blank secret", `{"client_secret":"  "}`, http.StatusUnprocessableEntity},
+		{"another host", `{"issuer_url":"https://idp.example.net/a"}`, http.StatusUnprocessableEntity},
+		{"another host with a blank secret", `{"issuer_url":"https://idp.example.net/a","client_secret":" "}`, http.StatusUnprocessableEntity},
+		{"another port", `{"issuer_url":"https://idp.example.com:8443/a"}`, http.StatusUnprocessableEntity},
+		{"the same host in capitals", `{"issuer_url":"https://IDP.example.com/a"}`, http.StatusOK},
+		{"another path", `{"issuer_url":"https://idp.example.com/b"}`, http.StatusOK},
+		{"the default port written out", `{"issuer_url":"https://idp.example.com:443/b"}`, http.StatusOK},
+		{"the port of the other scheme", `{"issuer_url":"https://idp.example.com:80/b"}`, http.StatusUnprocessableEntity},
+		{"the default port left out", `{"issuer_url":"https://idp.example.com/b"}`, http.StatusOK},
+		{"another host with a secret", `{"issuer_url":"https://idp.example.net/a","client_secret":"second-secret"}`, http.StatusOK},
+	} {
+		t.Run(tc.label, func(t *testing.T) {
+			before, err := o.db.GetSSOConnection(ctx, orgID)
+			if err != nil {
+				t.Fatalf("GetSSOConnection: %v", err)
+			}
+			raw := o.must(t, http.MethodPatch, "/sso", tc.body, tc.wantStatus)
+			after, err := o.db.GetSSOConnection(ctx, orgID)
+			if err != nil {
+				t.Fatalf("GetSSOConnection: %v", err)
+			}
+			if tc.wantStatus == http.StatusOK {
+				return
+			}
+			if got := problemLocations(t, raw); !slices.Equal(got, []string{"body.client_secret"}) {
+				t.Errorf("error locations = %v, want [body.client_secret]", got)
+			}
+			if after.IssuerUrl != before.IssuerUrl || !bytes.Equal(after.ClientSecretEnc, before.ClientSecretEnc) {
+				t.Errorf("a refused patch changed the connection: issuer %q to %q", before.IssuerUrl, after.IssuerUrl)
+			}
+		})
 	}
 }

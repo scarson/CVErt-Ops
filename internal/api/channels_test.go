@@ -2255,3 +2255,67 @@ func TestChannelConfigDoc_ListsReservedHeaders(t *testing.T) {
 		}
 	}
 }
+
+// TestChannel_HasSecondarySecret follows a webhook channel through a rotation of its
+// signing secret and the clearing of the previous one, in every response that carries a
+// channel. An email channel has no signing secret.
+func TestChannel_HasSecondarySecret(t *testing.T) {
+	t.Parallel()
+	o := newOrgAPI(t)
+	hasSecondary := func(label string, raw []byte) any {
+		t.Helper()
+		var entry map[string]any
+		if err := json.Unmarshal(raw, &entry); err != nil {
+			t.Fatalf("%s: decode %s: %v", label, raw, err)
+		}
+		return entry["has_secondary_secret"]
+	}
+	channel := namedResources["channel"]
+	created := o.must(t, http.MethodPost, channel.path, channel.createBody("Hook"), http.StatusCreated)
+	if got := hasSecondary("create", created); got != false {
+		t.Errorf("create: has_secondary_secret = %v, want false", got)
+	}
+	id := decodeID(t, created)
+	one := channel.path + "/" + id
+
+	var lists []string
+	for _, label := range []string{"alert rule", "report"} {
+		res := namedResources[label]
+		bound := res.path + "/" + decodeID(t, o.must(t, http.MethodPost, res.path, res.createBody("Bound"), http.StatusCreated)) + "/channels"
+		o.must(t, http.MethodPut, bound+"/"+id, "", http.StatusNoContent)
+		lists = append(lists, bound)
+	}
+	lists = append(lists, channel.path)
+
+	check := func(state string, want bool) {
+		t.Helper()
+		if got := hasSecondary("get", o.must(t, http.MethodGet, one, "", http.StatusOK)); got != want {
+			t.Errorf("%s: get %s: has_secondary_secret = %v, want %v", state, one, got, want)
+		}
+		if got := hasSecondary("patch", o.must(t, http.MethodPatch, one, `{"name":"Hook"}`, http.StatusOK)); got != want {
+			t.Errorf("%s: patch: has_secondary_secret = %v, want %v", state, got, want)
+		}
+		for _, path := range lists {
+			var list struct {
+				Items []json.RawMessage `json:"items"`
+			}
+			raw := o.must(t, http.MethodGet, path, "", http.StatusOK)
+			if err := json.Unmarshal(raw, &list); err != nil || len(list.Items) != 1 {
+				t.Fatalf("list %s: body %s, err %v", path, raw, err)
+			}
+			if got := hasSecondary("list", list.Items[0]); got != want {
+				t.Errorf("%s: list %s: has_secondary_secret = %v, want %v", state, path, got, want)
+			}
+		}
+	}
+	check("before a rotation", false)
+	o.must(t, http.MethodPost, one+"/rotate-secret", "", http.StatusOK)
+	check("after a rotation", true)
+	o.must(t, http.MethodPost, one+"/clear-secondary", "", http.StatusNoContent)
+	check("after clearing", false)
+
+	email := o.must(t, http.MethodPost, channel.path, `{"name":"Mail","type":"email","config":{"recipients":["a@example.com"]}}`, http.StatusCreated)
+	if got := hasSecondary("create email", email); got != false {
+		t.Errorf("email channel: has_secondary_secret = %v, want false", got)
+	}
+}

@@ -34,6 +34,14 @@ export async function pressEscape() {
   document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
 }
 
+// Moves focus to the body, as a browser does when the focused control becomes disabled.
+// jsdom leaves focus on it, and its blur() does nothing to a disabled control.
+export function loseFocus() {
+  const other = document.body.appendChild(document.createElement('button'))
+  other.focus()
+  other.remove()
+}
+
 // Removes what reka-ui portals leave in document.body.
 export function cleanupPortals() {
   document

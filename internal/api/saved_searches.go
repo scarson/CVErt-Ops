@@ -8,7 +8,9 @@ import (
 	"log/slog"
 	"net/http"
 	"strconv"
+	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/danielgtaylor/huma/v2"
 	"github.com/danielgtaylor/huma/v2/validation"
@@ -19,6 +21,10 @@ import (
 	"github.com/scarson/cvert-ops/internal/audit"
 	"github.com/scarson/cvert-ops/internal/store"
 )
+
+// maxNlQueryLength is the most characters, not bytes, a saved search's natural-language
+// query can have: the table's CHECK (char_length(nl_query) <= 1000).
+const maxNlQueryLength = 1000
 
 // ── Request / response types ────────────────────────────────────────────────────
 
@@ -36,7 +42,10 @@ type patchSavedSearchRequest struct {
 	IsShared  *bool            `json:"is_shared,omitempty"`
 }
 
-type savedSearchEntry struct {
+// SavedSearch is a saved search as it is the same for every reader, which is what audit
+// entries record. It is exported so huma documents its fields where savedSearchEntry
+// embeds it.
+type SavedSearch struct {
 	ID        string          `json:"id"`
 	Name      string          `json:"name"`
 	QueryJSON json.RawMessage `json:"query_json"`
@@ -46,9 +55,15 @@ type savedSearchEntry struct {
 	UpdatedAt string          `json:"updated_at"`
 }
 
-// savedSearchToEntry converts a store row to an API response entry.
-func savedSearchToEntry(row *store.SavedSearchRow) savedSearchEntry {
-	entry := savedSearchEntry{
+// savedSearchEntry is a saved search as an API response gives it to one caller.
+type savedSearchEntry struct {
+	SavedSearch
+	IsCreator bool `json:"is_creator" doc:"Whether the caller created the search."`
+}
+
+// savedSearchToEntry converts a store row to the saved search every reader sees.
+func savedSearchToEntry(row *store.SavedSearchRow) SavedSearch {
+	entry := SavedSearch{
 		ID:        row.ID.String(),
 		Name:      row.Name,
 		QueryJSON: row.QueryJSON,
@@ -60,6 +75,11 @@ func savedSearchToEntry(row *store.SavedSearchRow) savedSearchEntry {
 		entry.NlQuery = &row.NlQuery.String
 	}
 	return entry
+}
+
+// savedSearchForCaller converts a store row to the API response entry for callerID.
+func savedSearchForCaller(row *store.SavedSearchRow, callerID uuid.UUID) savedSearchEntry {
+	return savedSearchEntry{SavedSearch: savedSearchToEntry(row), IsCreator: isSavedSearchCreator(row, callerID)}
 }
 
 // validateDSL parses and validates a DSL query JSON blob. It returns the 422
@@ -86,6 +106,10 @@ func validateDSL(queryJSON json.RawMessage) *huma.ErrorDetail {
 	return nil
 }
 
+// savedSearchNameInUse is the detail of the 409 for a name in use. Names are unique per
+// creator, and an admin may rename another member's shared search.
+const savedSearchNameInUse = "another saved search by the same person has this name"
+
 // ── Handlers ────────────────────────────────────────────────────────────────────
 
 // createSavedSearchHandler handles POST /api/v1/orgs/{org_id}/saved-searches.
@@ -102,17 +126,16 @@ func (srv *Server) createSavedSearchHandler(w http.ResponseWriter, r *http.Reque
 		return
 	}
 
-	if req.Name == "" {
+	if strings.TrimSpace(req.Name) == "" {
 		writeProblemWithErrors(w, http.StatusUnprocessableEntity, "validation failed",
 			&huma.ErrorDetail{Message: "name is required", Location: "body.name", Value: ""})
 		return
 	}
-	if len(req.Name) > 255 {
-		writeProblemWithErrors(w, http.StatusUnprocessableEntity, "validation failed",
-			&huma.ErrorDetail{Message: "name must not exceed 255 characters", Location: "body.name", Value: req.Name})
+	if detail := nameTooLong(req.Name); detail != nil {
+		writeProblemWithErrors(w, http.StatusUnprocessableEntity, "validation failed", detail)
 		return
 	}
-	if req.NlQuery != nil && len(*req.NlQuery) > 1000 {
+	if req.NlQuery != nil && utf8.RuneCountInString(*req.NlQuery) > maxNlQueryLength {
 		writeProblemWithErrors(w, http.StatusUnprocessableEntity, "validation failed",
 			&huma.ErrorDetail{Message: "nl_query must not exceed 1000 characters", Location: "body.nl_query", Value: *req.NlQuery})
 		return
@@ -137,14 +160,17 @@ func (srv *Server) createSavedSearchHandler(w http.ResponseWriter, r *http.Reque
 		IsShared:  req.IsShared,
 	})
 	if err != nil {
+		if isUniqueViolation(err) {
+			writeProblem(w, http.StatusConflict, savedSearchNameInUse)
+			return
+		}
 		slog.ErrorContext(r.Context(), "create saved search", "error", err)
 		writeProblem(w, http.StatusInternalServerError, "internal error")
 		return
 	}
 
-	ssEntry := savedSearchToEntry(row)
 	writeLocation(w, r, row.ID.String())
-	writeJSON(w, http.StatusCreated, ssEntry)
+	writeJSON(w, http.StatusCreated, savedSearchForCaller(row, userID))
 	srv.auditLog(r, audit.Entry{
 		OrgID:      orgID,
 		Action:     "create",
@@ -152,7 +178,7 @@ func (srv *Server) createSavedSearchHandler(w http.ResponseWriter, r *http.Reque
 		EntityID:   row.ID.String(),
 		EntityName: row.Name,
 		Success:    true,
-		NewState:   ssEntry,
+		NewState:   savedSearchToEntry(row),
 	})
 }
 
@@ -188,7 +214,7 @@ func (srv *Server) listSavedSearchesHandler(w http.ResponseWriter, r *http.Reque
 
 	entries := make([]savedSearchEntry, 0, len(rows))
 	for i := range rows {
-		entries = append(entries, savedSearchToEntry(&rows[i]))
+		entries = append(entries, savedSearchForCaller(&rows[i], userID))
 	}
 	writeList(w, entries, "")
 }
@@ -226,7 +252,7 @@ func (srv *Server) getSavedSearchHandler(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
-	writeJSON(w, http.StatusOK, savedSearchToEntry(row))
+	writeJSON(w, http.StatusOK, savedSearchForCaller(row, userID))
 }
 
 // patchSavedSearchHandler handles PATCH /api/v1/orgs/{org_id}/saved-searches/{id}.
@@ -283,19 +309,18 @@ func (srv *Server) patchSavedSearchHandler(w http.ResponseWriter, r *http.Reques
 	}
 
 	if req.Name != nil {
-		if *req.Name == "" {
+		if strings.TrimSpace(*req.Name) == "" {
 			writeProblemWithErrors(w, http.StatusUnprocessableEntity, "validation failed",
 				&huma.ErrorDetail{Message: "name must not be empty", Location: "body.name", Value: ""})
 			return
 		}
-		if len(*req.Name) > 255 {
-			writeProblemWithErrors(w, http.StatusUnprocessableEntity, "validation failed",
-				&huma.ErrorDetail{Message: "name must not exceed 255 characters", Location: "body.name", Value: *req.Name})
+		if detail := nameTooLong(*req.Name); detail != nil {
+			writeProblemWithErrors(w, http.StatusUnprocessableEntity, "validation failed", detail)
 			return
 		}
 		params.Name = *req.Name
 	}
-	if req.NlQuery != nil && len(*req.NlQuery) > 1000 {
+	if req.NlQuery != nil && utf8.RuneCountInString(*req.NlQuery) > maxNlQueryLength {
 		writeProblemWithErrors(w, http.StatusUnprocessableEntity, "validation failed",
 			&huma.ErrorDetail{Message: "nl_query must not exceed 1000 characters", Location: "body.nl_query", Value: *req.NlQuery})
 		return
@@ -317,6 +342,10 @@ func (srv *Server) patchSavedSearchHandler(w http.ResponseWriter, r *http.Reques
 
 	updated, err := srv.store.UpdateSavedSearch(r.Context(), orgID, id, params)
 	if err != nil {
+		if isUniqueViolation(err) {
+			writeProblem(w, http.StatusConflict, savedSearchNameInUse)
+			return
+		}
 		slog.ErrorContext(r.Context(), "update saved search", "error", err)
 		writeProblem(w, http.StatusInternalServerError, "internal error")
 		return
@@ -326,8 +355,7 @@ func (srv *Server) patchSavedSearchHandler(w http.ResponseWriter, r *http.Reques
 		return
 	}
 
-	newEntry := savedSearchToEntry(updated)
-	writeJSON(w, http.StatusOK, newEntry)
+	writeJSON(w, http.StatusOK, savedSearchForCaller(updated, userID))
 	srv.auditLog(r, audit.Entry{
 		OrgID:      orgID,
 		Action:     "update",
@@ -336,7 +364,7 @@ func (srv *Server) patchSavedSearchHandler(w http.ResponseWriter, r *http.Reques
 		EntityName: updated.Name,
 		Success:    true,
 		OldState:   oldEntry,
-		NewState:   newEntry,
+		NewState:   savedSearchToEntry(updated),
 	})
 }
 
@@ -481,11 +509,16 @@ func (srv *Server) executeSavedSearchHandler(w http.ResponseWriter, r *http.Requ
 
 // ── Helpers ─────────────────────────────────────────────────────────────────────
 
+// isSavedSearchCreator reports whether callerID created the search. A search whose creator
+// is gone has no user.
+func isSavedSearchCreator(search *store.SavedSearchRow, callerID uuid.UUID) bool {
+	return search.UserID.Valid && search.UserID.UUID == callerID
+}
+
 // canModifySavedSearch checks whether the caller can update or delete a saved search.
 // Private searches: only the creator. Shared searches: creator OR admin+.
 func canModifySavedSearch(search *store.SavedSearchRow, callerID uuid.UUID, callerRole Role) bool {
-	isCreator := search.UserID.Valid && search.UserID.UUID == callerID
-	if isCreator {
+	if isSavedSearchCreator(search, callerID) {
 		return true
 	}
 	if search.IsShared && callerRole >= RoleAdmin {

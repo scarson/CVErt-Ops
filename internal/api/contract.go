@@ -16,6 +16,7 @@ import (
 	"reflect"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/danielgtaylor/huma/v2"
 	"github.com/danielgtaylor/huma/v2/validation"
@@ -79,6 +80,19 @@ func writeProblemWithErrors(w http.ResponseWriter, status int, detail string, er
 		Detail: detail,
 		Errors: details,
 	})
+}
+
+// maxNameLength is the most characters the name of an alert rule, notification channel,
+// report, saved search or watchlist can have: each table's CHECK (char_length(name) <= 255).
+const maxNameLength = 255
+
+// nameTooLong returns the error detail for a body's name longer than maxNameLength
+// characters, or nil. Like char_length, it counts code points, not bytes.
+func nameTooLong(name string) *huma.ErrorDetail {
+	if utf8.RuneCountInString(name) <= maxNameLength {
+		return nil
+	}
+	return &huma.ErrorDetail{Message: fmt.Sprintf("name must not exceed %d characters", maxNameLength), Location: "body.name"}
 }
 
 // writeProblemTyped writes an RFC 9457 response with a custom problem type URI.

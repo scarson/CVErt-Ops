@@ -27,12 +27,12 @@ var (
 	fixFixedAtSources     = []string{"distribution_advisory", "first_seen", "unknown"}
 )
 
-var getFixStatusDescription = `Has each Linux distribution release shipped a fix for a CVE (GET /api/v1/cves/{cve_id}/fix-status)? Data comes from OSV distribution advisories and per-CVE tracker records, and from the Red Hat Security Data API. ` + corpusRateNote + ` A CVE the corpus does not hold is a tool error with status 404.
+var getFixStatusDescription = `Has each Linux distribution release shipped a fix for a CVE (GET /api/v1/cves/{cve_id}/fix-status)? Data comes from OSV distribution advisories and per-CVE tracker records and the Red Hat Security Data API. ` + corpusRateNote + ` A CVE the corpus does not hold is a tool error with status 404.
 
 Result:
 - cve_id; cve_status: as its sources state it, such as PUBLISHED or REJECTED; null when none does. A rejected or withdrawn CVE has no releases.
 - published: when the CVE was published (RFC 3339, UTC); null when no source gives a date.
-- sources_unavailable: sources (` + strings.Join(fixSourcesUnavailable, ", ") + `) whose stored data for this CVE could not all be read, so entries are missing.
+- sources_unavailable: sources (` + strings.Join(fixSourcesUnavailable, ", ") + `) whose stored data for this CVE could not all be read, so entries can be missing.
 - releases: one entry per distribution release with data about the CVE. A release that is not listed may have no data, or its source data may be unreadable (see sources_unavailable): its absence is not a statement that it is unaffected. Each release:
   - ecosystem: the OSV ecosystem name of the release stream, such as Debian:12, Ubuntu:Pro:FIPS-updates:22.04:LTS or Red Hat:enterprise_linux:9. Releases from the Red Hat Security Data API are separate from OSV's Red Hat releases, which name a repository stream.
   - status: the worst of its package entries' statuses, worst first: ` + strings.Join(fixReleaseStatuses, ", ") + `.
@@ -44,11 +44,11 @@ Result:
     - source (` + strings.Join(fixSources, " or ") + `): which of the two the entry comes from.
     - status: one of the release statuses. fixed: a fix has shipped, at fixed_version. fixed_version_unknown: the distribution states which versions are affected and not which version fixes it, or its version range could not be read; this does not say whether a fix has shipped. affected_no_fix: no fix. The others are Red Hat's package states.
     - fixed_version: null unless status is fixed, and null for a Red Hat fix whose package names no version. A Red Hat RPM version includes the epoch, as 1:3.0.7-27.el9; a Red Hat container image fix gives the image digest or tag, with the image repository as name.
-    - fixed_at: when the fix appeared; null unless status is fixed and the date is known. fixed_at_source, null unless status is fixed, says where it comes from: ` + strings.Join(fixFixedAtSources, ", ") + `.
+    - fixed_at: when the fix appeared; null unless status is fixed and the date is known. fixed_at_source, null unless status is fixed, gives its origin: ` + strings.Join(fixFixedAtSources, ", ") + `.
   - packages_omitted: how many entries this tool left out to fit its result budget.
 - packages_omitted_total: the sum over all releases.
 
-When entries must be left out, every release summary stays, and each release keeps first, when it fits, an entry whose status is the release's status; then whole packages (every entry of one name) are kept round-robin across releases. A release can show no entry. An omitted package's status cannot be inferred from its release's status. GET /api/v1/cves/{cve_id}/fix-status returns the whole inventory. When the release summaries alone do not fit, the result is a tool error of kind result_too_large.
+When entries must be left out, every release summary stays, and each release keeps first, when it fits, an entry whose status is the release's status; then whole packages (every entry of one name) are kept round-robin across releases. A release can show none of its entries. An omitted package's status cannot be inferred from its release's status. GET /api/v1/cves/{cve_id}/fix-status returns the whole inventory. When the release summaries alone do not fit, the result is a tool error of kind result_too_large.
 
 Names and versions are as the server gave them. ` + untrustedTextNote + " " + failureNote
 

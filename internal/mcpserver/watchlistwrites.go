@@ -26,24 +26,24 @@ const (
 )
 
 // writeOutcomeNote is the rule both descriptions carry for an outcome that is not known.
-const writeOutcomeNote = `A tool error with code write_outcome_unknown means the request was sent and the server may have carried it out (no complete or trustworthy answer, a server error, or the call's deadline or cancellation after sending, unless the client had already received a definitive refusal (status 404, 409 or 429, the confirmed duplicate of an add included); an answer discarded at the call's end stays unknown). The same holds when this tool's reply never reaches you. Never send the write again on that alone: first list the watchlist's items with list_watchlist_items, every page, and compare the exact item (for an add) or the item ID (for a remove). If list_watchlist_items reports continuation_unavailable, a missing item on that incomplete listing proves nothing: read the REST item list instead, or treat the outcome as unresolved. An item that is absent shows the current state, not who removed it. ` + invalidInputNote + ` The call's deadline or cancellation with no code also means nothing was sent. The tool is idempotent, but it never makes a repeat after an unknown outcome safe.`
+const writeOutcomeNote = `A tool error with code write_outcome_unknown means the request was sent and the server may have carried it out (no complete or trustworthy answer, a server error, or the call's deadline or cancellation after sending, unless the client had already received a definitive refusal (status 404, 409 or 429, the confirmed duplicate of an add included); an answer discarded at the call's end stays unknown). The same holds when this tool's reply never reaches you. Never send the write again on that alone: first list the watchlist's items with list_watchlist_items, every page, and compare the exact item (for an add) or the item ID (for a remove). If list_watchlist_items reports continuation_unavailable, a missing item on that incomplete listing proves nothing: read GET /api/v1/orgs/{org_id}/watchlists/{id}/items instead, or treat the outcome as unresolved. An item that is absent shows the current state, not who removed it. ` + invalidInputNote + ` The call's deadline or cancellation with no code also means nothing was sent. Idempotent means a repeat has no further effect; it never makes a repeat after an unknown outcome safe.`
 
 // alertEffectNote is what an item change does to alerts, as docs/agents.md section 6 says it.
 const alertEffectNote = `For alerts, rules bound to the watchlist consider an added or removed CVE item at their next ordinary evaluation, and a CVE with an open event for a rule at the same material hash does not fire again. Adding or removing a package or CPE item starts no scan of the CVEs already held and resolves no event at once; a held CVE is checked against the changed list only when another evaluation selects it.`
 
-const addWatchlistItemDescription = `Add one item to one of the org's watchlists (POST /api/v1/orgs/{org_id}/watchlists/{id}/items). Rules bound to it alert on CVEs that match its items. The tool is offered only when the deployment enables it, and only to a key whose effective role is member or above. Replacing a whole item list is deliberately not offered here.
+const addWatchlistItemDescription = `Add one item to one of the org's watchlists (POST /api/v1/orgs/{org_id}/watchlists/{id}/items). Rules bound to it alert on CVEs that match its items. It is offered only when the deployment enables it, and only to a key whose effective role is member or above. Replacing a whole item list is deliberately not offered here.
 
 Inputs:
-- exactly one of: cve_id; ecosystem with package_name; or cpe. The input schema gives each one's form.
-- package_name is the full name as the ecosystem writes it, any scope or group included: @types/node on npm, org.apache.logging.log4j:log4j-core on Maven. An item matches by the whole name: node never matches @types/node.
-- An advisory names a source package on Debian, Ubuntu, Alpine and Alpaquita: give openssl, because an item for its binary package libssl3 never matches.
+- exactly one of: cve_id; ecosystem with package_name; or cpe, in the form the input schema gives.
+- package_name is the full name as the ecosystem writes it, any scope or group included: @types/node on npm, org.apache.logging.log4j:log4j-core on Maven, github.com/gin-gonic/gin on Go. An item matches by ecosystem and whole name: node never matches @types/node.
+- An advisory names a source package on Debian, Ubuntu, Alpine and Alpaquita: give openssl; its binary package libssl3 never matches.
 - cpe is a prefix, not a pattern: it matches a CVE that names a CPE starting with it. Letters match in either case, and * is not a wildcard. cpe:2.3:a:apache:http_server: covers every version. A Red Hat release needs two items, cpe:2.3:o:redhat:enterprise_linux:9: and cpe:2.3:a:redhat:enterprise_linux:9:.
 
 Result:
-- already_present: false when the item was added; true when the watchlist already held exactly this item (type urn:cvert:error:watchlist_item_exists), a success that added nothing.
+- already_present: false when the item was added; true when the watchlist held exactly this item (type urn:cvert:error:watchlist_item_exists), a success that added nothing.
 - item: when added, as list_watchlist_items shows it; when already present, as requested (a CPE as cpe_normalized), with no id and no created_at.
 
-Another conflict is a tool error with status 409 and no type: for example the package is on the watchlist with a namespace beside its name (that item matches the same advisories as the one requested, because a namespace is not used for matching), or the item was removed while the add ran. A watchlist the org does not have, or has deleted, is status 404. A refused rate limit is status 429, type urn:cvert:error:rate_limited, with retry_after_seconds: nothing was written.
+Another conflict is a tool error with status 409 and no type: for example the package is held with a namespace beside its name (it matches the same advisories, as a namespace is not used for matching), or the item was removed while the add ran. A watchlist the org does not have, or has deleted, is status 404. A refused rate limit is status 429, type urn:cvert:error:rate_limited, with retry_after_seconds: nothing was written.
 
 ` + writeOutcomeNote + `
 

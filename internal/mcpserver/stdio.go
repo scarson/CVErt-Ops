@@ -376,8 +376,8 @@ func (s *StdioServer) registerOnce(call Call) (err error) {
 // lookupFailed answers a tools/list or tools/call whose identity lookup failed with err: a
 // tools/call gets the bounded tool error of the lookup's failure, logged under the catalog's
 // name of the tool when the request names one; a tools/list gets a fixed JSON-RPC error, since
-// an empty list would say there are no tools, and it names a refused TLS certificate. After a failed registration both get a fixed
-// JSON-RPC error. No tool handler runs.
+// an empty list would say there are no tools, and it names a refused TLS certificate. After a
+// failed registration both get a fixed JSON-RPC error. No tool handler runs.
 func (s *StdioServer) lookupFailed(ctx context.Context, method string, req mcp.Request, err error, start time.Time) (mcp.Result, error) {
 	if errors.Is(err, errNotRegistered) {
 		return nil, &jsonrpc.Error{Code: jsonrpc.CodeInternalError, Message: toolsNotRegistered}

@@ -225,6 +225,17 @@ describe('SCIMSettingsView', () => {
       expectTokenGone()
     })
 
+    it('drops a shown token on sign-out, before the page is left', async () => {
+      await mountPage()
+      mockPOST.mockResolvedValue(ok(makeSCIMConfig({ enabled: false, token: TOKEN })))
+      await click('scim-create')
+      expect(getInput('one-time-secret').value).toBe(TOKEN)
+      useAuthStore().clearAuth()
+      await flushPromises()
+
+      expectTokenGone()
+    })
+
     it('shows no token of an organization that is no longer active', async () => {
       await mountPage()
       let resolve!: (result: unknown) => void

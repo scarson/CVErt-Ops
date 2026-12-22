@@ -2,7 +2,7 @@
 <!-- ABOUTME: The bearer token is held only while its dialog is open, and no later request returns it. -->
 
 <script setup lang="ts">
-import { computed, nextTick, ref, useTemplateRef } from 'vue'
+import { computed, nextTick, ref, useTemplateRef, watch } from 'vue'
 import { RouterLink } from 'vue-router'
 import ConfirmDialog from '@/components/ConfirmDialog.vue'
 import CopyField from '@/components/CopyField.vue'
@@ -44,7 +44,6 @@ const { data, status, message, reload } = useOrgResource(
     minRole: 'admin',
     onOrgChange: () => {
       notice.value = ''
-      token.value = null
       createError.value = ''
       rotating.value = false
       deleting.value = false
@@ -52,6 +51,11 @@ const { data, status, message, reload } = useOrgResource(
     },
   },
 )
+
+// Not in onOrgChange, which does not run on sign-out.
+watch(orgId, () => {
+  token.value = null
+})
 
 async function create() {
   if (creating.value) return

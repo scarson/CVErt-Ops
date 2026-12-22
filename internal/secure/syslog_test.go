@@ -21,6 +21,7 @@ import (
 	"github.com/prometheus/client_golang/prometheus/testutil"
 
 	"github.com/scarson/cvert-ops/internal/metrics"
+	apptestutil "github.com/scarson/cvert-ops/internal/testutil"
 )
 
 func TestSyslogWriter_Disabled(t *testing.T) {
@@ -357,13 +358,19 @@ func TestSyslogWriter_ReconnectsAfterCollectorRestart(t *testing.T) {
 	}
 }
 
-// TestSyslogWriter_CollectorDownAtStart starts the collector after the writer.
+// TestSyslogWriter_CollectorDownAtStart starts the collector after the writer has logged
+// that it could not connect. It is serial: it captures the process-wide default logger.
 func TestSyslogWriter_CollectorDownAtStart(t *testing.T) {
-	t.Parallel()
+	logs := apptestutil.CaptureDefaultLog(t, apptestutil.JSONLog, nil)
 	addr := stoppedCollector(t)
 	sw := newTestSyslogWriter(t, "tcp://"+addr, "json")
 
 	mustSend(t, sw, Event{Type: "early"})
+	for deadline := time.Now().Add(10 * time.Second); len(logs.JSONRecords(t, "address", addr)) == 0; time.Sleep(5 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatalf("the writer logged no failed attempt to reach the collector:\n%s", logs)
+		}
+	}
 	_, r := acceptSyslog(t, listenSyslog(t, addr))
 	if got := syslogEventTypes(t, r, 1); got[0] != "early" {
 		t.Errorf("event = %v, want early", got)

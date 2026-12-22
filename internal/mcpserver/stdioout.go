@@ -50,6 +50,9 @@ type outputOwner struct {
 	stopOnce  sync.Once
 	ownerDone chan struct{}
 
+	// onWritten, when set, runs with each frame that was written whole, before Write returns. It
+	// is set before the first Write.
+	onWritten func(frame []byte)
 	// afterAck, when set, runs after the output goroutine has acknowledged a frame.
 	afterAck func()
 
@@ -121,12 +124,12 @@ func (o *outputOwner) Write(p []byte) (int, error) {
 	}
 	select {
 	case err := <-f.ack:
-		return o.acknowledged(err, len(p))
+		return o.acknowledged(err, p)
 	case <-o.stop:
 		// An acknowledgement already made wins over a shutdown that came after it.
 		select {
 		case err := <-f.ack:
-			return o.acknowledged(err, len(p))
+			return o.acknowledged(err, p)
 		default:
 			o.markUndelivered()
 			return 0, errOutputStopped
@@ -134,10 +137,13 @@ func (o *outputOwner) Write(p []byte) (int, error) {
 	}
 }
 
-// acknowledged is Write's result for a frame the output goroutine answered with err.
-func (o *outputOwner) acknowledged(err error, n int) (int, error) {
+// acknowledged is Write's result for the frame p, which the output goroutine answered with err.
+func (o *outputOwner) acknowledged(err error, p []byte) (int, error) {
 	if err == nil {
-		return n, nil
+		if o.onWritten != nil {
+			o.onWritten(p)
+		}
+		return len(p), nil
 	}
 	if errors.Is(err, errOutputStopped) {
 		o.markUndelivered()

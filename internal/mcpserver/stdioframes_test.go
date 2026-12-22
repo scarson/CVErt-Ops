@@ -30,7 +30,7 @@ func readFrames(in io.Reader) ([]string, error) {
 	r := newFrameReader(in)
 	var frames []string
 	for {
-		frame, err := r.next()
+		frame, _, err := r.next()
 		if err != nil {
 			return frames, err
 		}
@@ -95,7 +95,7 @@ func TestStdioFrameReader(t *testing.T) {
 		maxFrame := sizedFrame(t, maxFrameBytes)
 		in := io.MultiReader(spaces(3*maxFrameBytes), strings.NewReader(maxFrame), spaces(3*maxFrameBytes), strings.NewReader("\n"))
 		r := newFrameReader(in)
-		frame, err := r.next()
+		frame, _, err := r.next()
 		if err != nil || string(frame) != maxFrame {
 			t.Fatalf("frame of %d bytes, error %v; want the whole maximum-size object", len(frame), err)
 		}

@@ -36,24 +36,24 @@ func newFrameReader(in io.Reader) *frameReader {
 }
 
 // next returns the next frame's object, exactly as written, in a buffer that the next call
-// reuses. It returns io.EOF at the end of input between frames, ErrMalformedInput for a line
+// reuses, and the message it decodes to. It returns io.EOF at the end of input between frames, ErrMalformedInput for a line
 // that is not one valid frame (a frame unfinished at the end of input included), and
 // ErrInputFailed when the input cannot be read.
 //
 // A frame is valid when its object is at most maxFrameBytes long, is strict JSON (valid
 // UTF-8 and escapes, no unpaired surrogate, no repeated member name at any depth, as
 // jsontext.Value.IsValid checks), and decodes as a JSON-RPC message with the SDK's own decoder.
-func (r *frameReader) next() ([]byte, error) {
+func (r *frameReader) next() ([]byte, jsonrpc.Message, error) {
 	// Leading whitespace, blank lines included; the end of input here is the clean end.
 	var b byte
 	for {
 		var err error
 		b, err = r.in.ReadByte()
 		if errors.Is(err, io.EOF) {
-			return nil, io.EOF
+			return nil, nil, io.EOF
 		}
 		if err != nil {
-			return nil, ErrInputFailed
+			return nil, nil, ErrInputFailed
 		}
 		if b == ' ' || b == '\t' || b == '\r' || b == '\n' {
 			continue
@@ -61,7 +61,7 @@ func (r *frameReader) next() ([]byte, error) {
 		break
 	}
 	if b != '{' {
-		return nil, ErrMalformedInput
+		return nil, nil, ErrMalformedInput
 	}
 	// The object, up to the brace that closes it: a count of open objects and arrays outside
 	// strings finds it; IsValid below checks everything else.
@@ -70,13 +70,13 @@ func (r *frameReader) next() ([]byte, error) {
 	for depth > 0 {
 		c, err := r.in.ReadByte()
 		if errors.Is(err, io.EOF) {
-			return nil, ErrMalformedInput
+			return nil, nil, ErrMalformedInput
 		}
 		if err != nil {
-			return nil, ErrInputFailed
+			return nil, nil, ErrInputFailed
 		}
 		if c == '\n' || len(r.buf) == maxFrameBytes {
-			return nil, ErrMalformedInput
+			return nil, nil, ErrMalformedInput
 		}
 		r.buf = append(r.buf, c)
 		switch {
@@ -102,19 +102,20 @@ func (r *frameReader) next() ([]byte, error) {
 			break
 		}
 		if err != nil {
-			return nil, ErrInputFailed
+			return nil, nil, ErrInputFailed
 		}
 		if c != ' ' && c != '\t' && c != '\r' {
-			return nil, ErrMalformedInput
+			return nil, nil, ErrMalformedInput
 		}
 	}
 	if !jsontext.Value(r.buf).IsValid() {
-		return nil, ErrMalformedInput
+		return nil, nil, ErrMalformedInput
 	}
-	if _, err := jsonrpc.DecodeMessage(r.buf); err != nil {
-		return nil, ErrMalformedInput
+	msg, err := jsonrpc.DecodeMessage(r.buf)
+	if err != nil {
+		return nil, nil, ErrMalformedInput
 	}
-	return r.buf, nil
+	return r.buf, msg, nil
 }
 
 // retained is the number of bytes the reader holds: its object buffer's capacity and its read

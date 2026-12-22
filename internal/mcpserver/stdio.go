@@ -45,8 +45,9 @@ const (
 	requestFailed = "the request failed with an internal error"
 )
 
-// defaultShutdownGrace is how long a stdio session may take to finish after its input ended
-// cleanly, and how long Serve waits for the SDK and the output goroutine once it is stopping.
+// defaultShutdownGrace is how long a stdio session may take to answer the calls it has read
+// after its input ended cleanly, and how long Serve waits, once it is stopping, for the SDK, the
+// output goroutine and the streams' Close together.
 const defaultShutdownGrace = 2 * time.Second
 
 // StdioConfig is what a stdio server is built from.
@@ -56,7 +57,7 @@ type StdioConfig struct {
 	// lookups included, goes through the server's one-request lane.
 	Client *apiclient.Client
 	// Stdin and Stdout are the session's streams. Stdout receives only MCP messages. Each is
-	// closed, when it is an io.Closer, as the session ends.
+	// closed, when it is an io.Closer, as the session ends; a Close that blocks is abandoned.
 	Stdin  io.Reader
 	Stdout io.Writer
 }
@@ -115,8 +116,9 @@ func NewStdioServer(cfg StdioConfig) *StdioServer {
 }
 
 // Serve runs the session until it ends, and returns nil only for a clean end of input with
-// every outgoing message delivered. startup, when not nil, is the identity the tools are
-// registered with before the session starts; nil serves with no tools until a lookup succeeds.
+// every call answered, except those the host cancelled, and every outgoing message delivered.
+// startup, when not nil, is the identity the tools are registered with before the session
+// starts; nil serves with no tools until a lookup succeeds.
 //
 // It returns, in this order of precedence: the output's failure (ErrOutputHeldKey,
 // ErrOutputFailed), the input's (ErrMalformedInput, ErrInputFailed), ErrRegistrationFailed,
@@ -124,10 +126,11 @@ func NewStdioServer(cfg StdioConfig) *StdioServer {
 //
 // The session stops when ctx ends, when the output fails, when the tools fail to register, at
 // once when the input is malformed or cannot be read, and, after a clean end of input, when
-// the SDK has ended the session or the shutdown grace period has passed, whichever is first: a
-// response blocked on stdout does not hold the session open. Stopping shuts the output down,
-// abandoning a blocked write, closes Stdout and Stdin when they are io.Closers, and waits a
-// bounded time for the SDK and the output goroutine.
+// the calls already read have been answered or the shutdown grace period has passed, whichever
+// is first: a call that keeps running, or a response blocked on stdout, does not hold the session
+// open, and is cancelled or abandoned with ErrOutputUndelivered. Stopping shuts the output down,
+// abandoning a blocked write, closes Stdout and Stdin when they are io.Closers, and waits at most
+// the grace period in all for the SDK, the output goroutine and the two closes.
 func (s *StdioServer) Serve(ctx context.Context, startup *Identity) error {
 	lifetime, cancel := context.WithCancel(ctx)
 	defer cancel()
@@ -150,12 +153,14 @@ func (s *StdioServer) Serve(ctx context.Context, startup *Identity) error {
 		}
 	}
 	s.out = newOutputOwner(s.stdout, s.client, cancel)
-	in := startInput(s.stdin)
+	calls := newUnansweredCalls()
+	s.out.onWritten = calls.written
+	in := startInput(s.stdin, calls)
 	runDone := make(chan error, 1)
 	go func() { runDone <- s.server.Run(lifetime, &mcp.IOTransport{Reader: in, Writer: s.out}) }()
 
 	var runErr error
-	ran := false
+	ran, graceExpired := false, false
 	// After a clean end of input, the session has the grace period to finish.
 	graceTimer := time.NewTimer(s.grace)
 	graceTimer.Stop()
@@ -178,35 +183,52 @@ wait:
 			graceTimer.Reset(s.grace)
 			grace = graceTimer.C
 		case <-grace:
+			graceExpired = true
 			break wait
 		}
 	}
 	s.out.shutdown()
 	cancel()
+	stopping, stopped := context.WithTimeout(context.Background(), s.grace)
+	defer stopped()
 	if !ran {
-		timer := time.NewTimer(s.grace)
 		select {
 		case runErr = <-runDone:
 			ran = true
-		case <-timer.C:
+		case <-stopping.Done():
 		}
-		timer.Stop()
 	}
-	if c, ok := s.stdout.(io.Closer); ok {
-		_ = c.Close()
-	}
-	joined := time.NewTimer(s.grace)
-	select {
-	case <-s.out.done():
-	case <-joined.C:
-	}
-	joined.Stop()
+	stdoutClosed := closeStream(s.stdout)
 	_ = in.Close()
-	return s.result(ctx, in.failure(), ran, runErr)
+	for _, ended := range []<-chan struct{}{s.out.done(), stdoutClosed, in.srcClosed} {
+		select {
+		case <-ended:
+		case <-stopping.Done():
+		}
+	}
+	return s.result(ctx, in.failure(), graceExpired && calls.remaining(), ran, runErr)
 }
 
-// result is Serve's error, by the precedence Serve documents.
-func (s *StdioServer) result(ctx context.Context, inputErr error, ran bool, runErr error) error {
+// closeStream closes stream when it is an io.Closer, without waiting for it: closing a file can
+// wait for a read or write of it that is blocked (on Windows, and wherever the platform cannot
+// interrupt one). The channel it returns is closed when the Close has returned.
+func closeStream(stream any) <-chan struct{} {
+	closed := make(chan struct{})
+	c, ok := stream.(io.Closer)
+	if !ok {
+		close(closed)
+		return closed
+	}
+	go func() {
+		defer close(closed)
+		_ = c.Close()
+	}()
+	return closed
+}
+
+// result is Serve's error, by the precedence Serve documents. unanswered says that the grace
+// period ended with a call unanswered.
+func (s *StdioServer) result(ctx context.Context, inputErr error, unanswered, ran bool, runErr error) error {
 	fatal, undelivered := s.out.failure()
 	switch {
 	case fatal != nil:
@@ -215,7 +237,7 @@ func (s *StdioServer) result(ctx context.Context, inputErr error, ran bool, runE
 		return inputErr
 	case s.registrationFailed.Load():
 		return ErrRegistrationFailed
-	case undelivered:
+	case undelivered || unanswered:
 		return ErrOutputUndelivered
 	case ctx.Err() != nil:
 		return ctx.Err()
@@ -385,50 +407,71 @@ func (c *Catalog) logRequestPanic(ctx context.Context, v any) {
 
 // inputPump feeds the SDK's transport the frames of a stdio session's input, through a pipe:
 // a goroutine reads the input with a frameReader and writes each valid frame, the object's
-// original bytes and one LF. At the clean end of input the pipe ends with io.EOF; on a
-// malformed frame or a read failure it ends with that fixed error, which is not io.EOF, and
-// ended is closed either way, independently of the SDK.
+// original bytes and one LF. On a malformed frame or a read failure the pipe ends with that
+// fixed error, which is not io.EOF. At the clean end of input the pipe ends with io.EOF once the
+// calls already read are answered: the SDK cancels every running call on it, and writes no
+// response after it. ended is closed as the input ends, either way, independently of the SDK and
+// of those calls.
 type inputPump struct {
-	src    io.Reader
-	pr     *io.PipeReader
-	pw     *io.PipeWriter
-	ended  chan struct{}
+	src   io.Reader
+	calls *unansweredCalls
+	pr    *io.PipeReader
+	pw    *io.PipeWriter
+	ended chan struct{}
+
 	closer sync.Once
+	// closing is closed as Close begins, and srcClosed, set by then, when src's Close returned.
+	closing   chan struct{}
+	srcClosed <-chan struct{}
 
 	mu     sync.Mutex
 	err    error
 	closed bool
 }
 
-func startInput(src io.Reader) *inputPump {
+func startInput(src io.Reader, calls *unansweredCalls) *inputPump {
 	pr, pw := io.Pipe()
-	p := &inputPump{src: src, pr: pr, pw: pw, ended: make(chan struct{})}
+	p := &inputPump{src: src, calls: calls, pr: pr, pw: pw, ended: make(chan struct{}), closing: make(chan struct{})}
 	go p.run()
 	return p
 }
 
 func (p *inputPump) run() {
-	defer close(p.ended)
+	if err := p.forward(); err != nil {
+		close(p.ended)
+		_ = p.pw.CloseWithError(err)
+		return
+	}
+	close(p.ended)
+	select {
+	case <-p.calls.wait():
+	case <-p.closing:
+	}
+	_ = p.pw.Close()
+}
+
+// forward passes the input's frames on until it ends or the SDK stops reading, and returns nil
+// for both, or the input's failure, recorded.
+func (p *inputPump) forward() error {
 	fr := newFrameReader(p.src)
 	for {
-		frame, err := fr.next()
+		frame, msg, err := fr.next()
 		if errors.Is(err, io.EOF) {
-			_ = p.pw.Close()
-			return
+			return nil
 		}
 		if err != nil {
 			// A read that fails because the session closed the input is not a failure of it.
 			p.mu.Lock()
+			defer p.mu.Unlock()
 			if !p.closed {
 				p.err = err
 			}
-			p.mu.Unlock()
-			_ = p.pw.CloseWithError(err)
-			return
+			return err
 		}
+		p.calls.read(msg)
 		if _, err := p.pw.Write(append(frame, '\n')); err != nil {
 			// The SDK closed its reader: the session is ending.
-			return
+			return nil
 		}
 	}
 }
@@ -443,16 +486,16 @@ func (p *inputPump) failure() error {
 func (p *inputPump) Read(b []byte) (int, error) { return p.pr.Read(b) }
 
 // Close closes the pipe and, when the input is an io.Closer, the input itself, so that a read
-// blocked on it can end where the platform allows.
+// blocked on it can end where the platform allows. It does not wait for the input's Close: the
+// SDK calls it with its connection's lock held.
 func (p *inputPump) Close() error {
 	p.closer.Do(func() {
 		p.mu.Lock()
 		p.closed = true
 		p.mu.Unlock()
+		close(p.closing)
 		_ = p.pr.Close()
-		if c, ok := p.src.(io.Closer); ok {
-			_ = c.Close()
-		}
+		p.srcClosed = closeStream(p.src)
 	})
 	return nil
 }

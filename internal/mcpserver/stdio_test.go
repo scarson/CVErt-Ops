@@ -153,7 +153,8 @@ func startStdio(t *testing.T, api *stdioAPI, opt stdioOptions) *stdioHarness {
 	stdoutR, stdoutW := io.Pipe()
 	out := &teeStdout{pipe: stdoutW, copy: &lockedBuffer{}, entered: opt.entered}
 	s := NewStdioServer(StdioConfig{Catalog: c, Client: client, Stdin: stdinR, Stdout: out})
-	s.grace = 200 * time.Millisecond
+	// Long enough that no test meets it by being slow; a test of its expiry shortens it.
+	s.grace = failureBound
 	if opt.prepare != nil {
 		opt.prepare(s)
 	}
@@ -247,6 +248,46 @@ func gate(t *testing.T) (ch chan struct{}, open func()) {
 // memberIdentity is the identity of usableFields.
 func memberIdentity() *Identity {
 	return &Identity{Caller: Caller{OrgID: testOrgID, Role: "member", KeyScope: "full"}, KeyID: stdioKeyID}
+}
+
+// shortGracePeriod is the grace period of a test that waits for it to expire.
+const shortGracePeriod = 200 * time.Millisecond
+
+// shortGrace gives a server the grace period of a test that waits for it to expire.
+func shortGrace(s *StdioServer) { s.grace = shortGracePeriod }
+
+// modernMeta is the _meta of a 2026-07-28 request, which needs no initialize before it.
+const modernMeta = `"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28",` +
+	`"io.modelcontextprotocol/clientInfo":{"name":"stdio-test","version":"v0"},"io.modelcontextprotocol/clientCapabilities":{}}`
+
+// listenFrame subscribes to tool list changes; its request parks until the session ends.
+const listenFrame = `{"jsonrpc":"2.0","id":"listen","method":"subscriptions/listen","params":{` + modernMeta +
+	`,"notifications":{"toolsListChanged":true}}}`
+
+// advisoryFrame is a get_advisory call with a JSON-RPC ID.
+func advisoryFrame(id int) string {
+	return fmt.Sprintf(`{"jsonrpc":"2.0","id":%d,"method":"tools/call","params":{%s,"name":%q,"arguments":{"id":"CVE-2024-3094"}}}`,
+		id, modernMeta, ToolGetAdvisory)
+}
+
+// stuckStream blocks Read and Close until released is closed, as a file whose Close waits for
+// an outstanding blocking operation does. reading is closed as Read begins; Write discards.
+type stuckStream struct {
+	reading  chan struct{}
+	released chan struct{}
+}
+
+func (s *stuckStream) Read([]byte) (int, error) {
+	close(s.reading)
+	<-s.released
+	return 0, io.EOF
+}
+
+func (s *stuckStream) Write(p []byte) (int, error) { return len(p), nil }
+
+func (s *stuckStream) Close() error {
+	<-s.released
+	return nil
 }
 
 func TestStdioIdentityGate(t *testing.T) {
@@ -655,25 +696,116 @@ func TestStdioServe(t *testing.T) {
 
 	t.Run("a blocked stdout does not hold the session open", func(t *testing.T) {
 		t.Parallel()
-		for name, end := range map[string]func(h *stdioHarness){
-			"process cancellation":    func(h *stdioHarness) { h.cancel() },
-			"stdin closed":            func(h *stdioHarness) { _ = h.stdinW.Close() },
-			"a malformed next frame":  func(h *stdioHarness) { _, _ = io.WriteString(h.stdinW, "{\"x\"\n") },
-			"a next frame that is {}": func(h *stdioHarness) { _, _ = io.WriteString(h.stdinW, "{}\n") },
+		for name, tc := range map[string]struct {
+			end  func(h *stdioHarness)
+			want error
+		}{
+			"process cancellation":    {func(h *stdioHarness) { h.cancel() }, ErrOutputUndelivered},
+			"stdin closed":            {func(h *stdioHarness) { _ = h.stdinW.Close() }, ErrOutputUndelivered},
+			"a malformed next frame":  {func(h *stdioHarness) { _, _ = io.WriteString(h.stdinW, "{\"x\"\n") }, ErrMalformedInput},
+			"a next frame that is {}": {func(h *stdioHarness) { _, _ = io.WriteString(h.stdinW, "{}\n") }, ErrMalformedInput},
 		} {
 			api := whoamiAPI(t, func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusTeapot) })
 			entered := make(chan struct{})
-			h := startStdio(t, api, stdioOptions{startup: memberIdentity(), entered: entered})
+			h := startStdio(t, api, stdioOptions{startup: memberIdentity(), entered: entered, prepare: shortGrace})
 			// A ping whose answer nobody reads: the write blocks.
 			if _, err := io.WriteString(h.stdinW, pingFrame+"\n"); err != nil {
 				t.Fatalf("%s: write: %v", name, err)
 			}
 			within(t, entered, "the answer's write to start")
-			end(h)
-			if err := h.ended(t); err == nil {
-				t.Errorf("%s: Serve = nil, want a failure for the undelivered answer", name)
+			tc.end(h)
+			if err := h.ended(t); !errors.Is(err, tc.want) {
+				t.Errorf("%s: Serve = %v, want %v", name, err, tc.want)
 			}
 			within(t, h.s.out.done(), "the output goroutine to be joined")
 		}
+	})
+
+	t.Run("a request read just before the end of input is answered", func(t *testing.T) {
+		t.Parallel()
+		release, openRelease := gate(t)
+		entered := make(chan struct{}, 1)
+		api := whoamiAPI(t, func(w http.ResponseWriter, r *http.Request) {
+			entered <- struct{}{}
+			<-release
+			jsonResponse(200, stdioCVEBody).ServeHTTP(w, r)
+		})
+		h := startStdio(t, api, stdioOptions{startup: memberIdentity()})
+		go func() { _, _ = io.Copy(io.Discard, h.stdoutR) }()
+		// The last frame has no newline. The subscription ends only with the session, so it does
+		// not hold the session open.
+		if _, err := io.WriteString(h.stdinW, listenFrame+"\n"+advisoryFrame(2)); err != nil {
+			t.Fatalf("write: %v", err)
+		}
+		_ = h.stdinW.Close()
+		within(t, entered, "the call's request to reach the API")
+		openRelease()
+		if err := h.ended(t); err != nil {
+			t.Errorf("Serve = %v, want nil with every call answered", err)
+		}
+		h.assertFrames(t)
+		if out := h.stdout.copy.String(); !strings.Contains(out, `"id":2,"result"`) {
+			t.Errorf("stdout %q, want the answer to the last request", out)
+		}
+	})
+
+	t.Run("a call the host cancelled does not hold the session open at the end of input", func(t *testing.T) {
+		t.Parallel()
+		entered := make(chan struct{}, 1)
+		api := whoamiAPI(t, func(_ http.ResponseWriter, r *http.Request) {
+			entered <- struct{}{}
+			<-r.Context().Done()
+		})
+		h := startStdio(t, api, stdioOptions{startup: memberIdentity()})
+		go func() { _, _ = io.Copy(io.Discard, h.stdoutR) }()
+		if _, err := io.WriteString(h.stdinW, advisoryFrame(2)+"\n"); err != nil {
+			t.Fatalf("write: %v", err)
+		}
+		within(t, entered, "the call's request to reach the API")
+		if _, err := io.WriteString(h.stdinW, `{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":2}}`+"\n"); err != nil {
+			t.Fatalf("write: %v", err)
+		}
+		_ = h.stdinW.Close()
+		if err := h.ended(t); err != nil {
+			t.Errorf("Serve = %v, want nil", err)
+		}
+	})
+
+	t.Run("a request still running when the grace period ends is cancelled and reported undelivered", func(t *testing.T) {
+		t.Parallel()
+		entered := make(chan struct{}, 1)
+		api := whoamiAPI(t, func(_ http.ResponseWriter, r *http.Request) {
+			entered <- struct{}{}
+			<-r.Context().Done()
+		})
+		h := startStdio(t, api, stdioOptions{startup: memberIdentity(), prepare: shortGrace})
+		go func() { _, _ = io.Copy(io.Discard, h.stdoutR) }()
+		if _, err := io.WriteString(h.stdinW, advisoryFrame(2)+"\n"); err != nil {
+			t.Fatalf("write: %v", err)
+		}
+		within(t, entered, "the call's request to reach the API")
+		_ = h.stdinW.Close()
+		if err := h.ended(t); !errors.Is(err, ErrOutputUndelivered) {
+			t.Errorf("Serve = %v, want ErrOutputUndelivered for the unanswered call", err)
+		}
+	})
+
+	t.Run("a stream whose Close waits for its blocked operation does not hold Serve", func(t *testing.T) {
+		t.Parallel()
+		released, openReleased := gate(t)
+		reading := make(chan struct{})
+		s := stdioTestServer(t, newTestCatalogOnly(t), never(t))
+		s.stdin = &stuckStream{reading: reading, released: released}
+		s.stdout = &stuckStream{released: released}
+		s.grace = shortGracePeriod
+		ctx, cancel := context.WithCancel(t.Context())
+		ended := make(chan error, 1)
+		go func() { ended <- s.Serve(ctx, memberIdentity()) }()
+		within(t, reading, "the input to be read")
+		cancel()
+		if err := within(t, ended, "Serve to return with both streams stuck"); !errors.Is(err, context.Canceled) {
+			t.Errorf("Serve = %v, want the cancellation", err)
+		}
+		openReleased()
 	})
 }

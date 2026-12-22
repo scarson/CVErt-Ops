@@ -434,3 +434,48 @@ func TestDryRun_SlotReleasedOnPanic(t *testing.T) {
 		t.Errorf("%d slots held after the panic, want 0", n)
 	}
 }
+
+// TestConditionValueErrors_SameOnEachRoute checks that a condition value of the wrong type is
+// answered with one text at one place by each route that takes a rule or a saved search.
+func TestConditionValueErrors_SameOnEachRoute(t *testing.T) {
+	t.Parallel()
+	f := newDryRunFixture(t)
+	type problemError struct {
+		Message  string `json:"message"`
+		Location string `json:"location"`
+	}
+	for _, tc := range []struct{ field, rest, message string }{
+		{"cvss_v3_score", `"operator":"gt","value":"high"`, "value must be a number, not a string"},
+		{"severity", `"operator":"in","value":["high",7]`, "value[1] must be a string, not a number"},
+		{"in_cisa_kev", `"operator":"eq"`, "value is missing"},
+		{"date_published", `"operator":"gte","value":"2026-12-01"`,
+			`value "2026-12-01" must be a valid RFC 3339 time, such as 2026-12-01T00:00:00Z`},
+	} {
+		query := `"logic":"and","conditions":[{"field":"cve_id","operator":"eq","value":"CVE-2026-0001"},{"field":"` + tc.field + `",` + tc.rest + `}]`
+		location := ".conditions[1]." + tc.field
+		for _, route := range []struct{ path, body, base string }{
+			{"/alert-rules", `{"name":"Refused","watchlist_ids":[],` + query + `}`, "body"},
+			{"/alert-rules/dry-run", `{` + query + `}`, "body"},
+			{"/saved-searches", `{"name":"Refused","query_json":{` + query + `}}`, "body.query_json"},
+		} {
+			var p struct {
+				Errors []problemError `json:"errors"`
+			}
+			if err := json.Unmarshal(f.mustPost(t, route.path, route.body, http.StatusUnprocessableEntity), &p); err != nil {
+				t.Fatalf("%s: decode: %v", route.path, err)
+			}
+			want := []problemError{{Message: tc.message, Location: route.base + location}}
+			if !slices.Equal(p.Errors, want) {
+				t.Errorf("%s: errors = %+v, want %+v", route.path, p.Errors, want)
+			}
+		}
+
+		var v validateRuleResponse
+		if err := json.Unmarshal(f.mustPost(t, "/alert-rules/validate", `{"watchlist_ids":[],`+query+`}`, http.StatusOK), &v); err != nil {
+			t.Fatalf("validate: decode: %v", err)
+		}
+		if want := []dslErrorEntry{{Index: 1, Field: tc.field, Message: tc.message, Severity: "error"}}; v.Valid || !slices.Equal(v.Errors, want) {
+			t.Errorf("validate: %+v, want the one error %+v", v, want)
+		}
+	}
+}

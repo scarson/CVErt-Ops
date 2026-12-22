@@ -57,8 +57,8 @@ func TestUpdateSCIMUser_OtherOrgMembershipUnderRLS(t *testing.T) {
 }
 
 // TestUpdateSCIMUser_WaitsForOwnershipChange verifies that a join of another org,
-// an identity link, a password change and a grant of site admin rights in progress
-// are waited for and then decide the ownership check. Each is held open in a
+// an identity link, a password change, a grant of site admin rights and a disable in
+// progress are waited for and then decide the ownership check. Each is held open in a
 // superuser transaction.
 func TestUpdateSCIMUser_WaitsForOwnershipChange(t *testing.T) {
 	t.Parallel()
@@ -86,6 +86,10 @@ func TestUpdateSCIMUser_WaitsForOwnershipChange(t *testing.T) {
 		{"site-admin", func(t *testing.T, tx *sql.Tx, userID uuid.UUID) {
 			t.Helper()
 			mustExec(t, tx, `UPDATE users SET is_site_admin = true WHERE id = $1`, userID)
+		}},
+		{"disable", func(t *testing.T, tx *sql.Tx, userID uuid.UUID) {
+			t.Helper()
+			mustExec(t, tx, `UPDATE users SET disabled_at = now() WHERE id = $1`, userID)
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -144,6 +148,10 @@ func TestUpdateSCIMUser_OwnershipChangeWaits(t *testing.T) {
 		}},
 		{"site-admin", "SetFirstSiteAdmin", func(userID uuid.UUID) error {
 			return s.AppStore.SetFirstSiteAdmin(ctx, userID)
+		}},
+		{"disable", "AdminDisableUser", func(userID uuid.UUID) error {
+			_, err := s.AppStore.AdminDisableUser(ctx, userID)
+			return err
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

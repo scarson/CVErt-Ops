@@ -68,6 +68,7 @@ const isAccountManagedBySCIM = `-- name: IsAccountManagedBySCIM :one
 SELECT (
     u.password_hash IS NULL
     AND NOT u.is_site_admin
+    AND u.disabled_at IS NULL
     AND NOT EXISTS (SELECT 1 FROM user_identities i WHERE i.user_id = u.id AND i.provider <> $1)
     AND NOT EXISTS (SELECT 1 FROM org_members m WHERE m.user_id = u.id AND m.org_id <> $2)
 )::boolean AS managed
@@ -82,7 +83,8 @@ type IsAccountManagedBySCIMParams struct {
 
 // Whether the account belongs wholly to one org's SCIM configuration: it has no
 // password, no identity of another provider, no membership of another org (active,
-// deactivated, or of a deleted org) and is not a site admin. Needs RLS bypass:
+// deactivated, or of a deleted org), is not a site admin and has not been disabled
+// by one. Needs RLS bypass:
 // under an org's own context the other memberships are invisible.
 func (q *Queries) IsAccountManagedBySCIM(ctx context.Context, arg IsAccountManagedBySCIMParams) (bool, error) {
 	row := q.db.QueryRowContext(ctx, isAccountManagedBySCIM, arg.Provider, arg.OrgID, arg.ID)
@@ -159,9 +161,9 @@ type LockAccountForSCIMUserRow struct {
 // Locks the account row before its email or display name is changed. FOR UPDATE
 // conflicts with the FOR KEY SHARE that the foreign keys of org_members and
 // user_identities take on it, so no other org can be joined and no identity
-// linked until the transaction ends, and with an UPDATE that sets a password. A
-// join, link or password change in progress is waited for, and the next statement
-// sees it.
+// linked until the transaction ends, and with an UPDATE that sets a password or
+// disables the account. A join, link, password change or disable in progress is
+// waited for, and the next statement sees it.
 func (q *Queries) LockAccountForSCIMUser(ctx context.Context, arg LockAccountForSCIMUserParams) (LockAccountForSCIMUserRow, error) {
 	row := q.db.QueryRowContext(ctx, lockAccountForSCIMUser, arg.UserName, arg.ID)
 	var i LockAccountForSCIMUserRow

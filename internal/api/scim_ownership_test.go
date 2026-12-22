@@ -310,6 +310,11 @@ func TestSCIMUpdateUser_AccountNotManaged(t *testing.T) {
 			t.Helper()
 			env.db.MustCreateOrgMember(t, ctx, otherOrg.ID, userID, "viewer")
 		}},
+		{"disabled by a site admin", func(t *testing.T, userID uuid.UUID) {
+			t.Helper()
+			_, err := env.db.AdminDisableUser(ctx, userID)
+			require.NoError(t, err)
+		}},
 		{"site admin", func(t *testing.T, userID uuid.UUID) {
 			t.Helper()
 			// An instance has one site admin (a unique index), so the role moves.

@@ -34,16 +34,20 @@ const noneListed = computed(
     props.cnaAffected.length === 0,
 )
 
+// A CPE 2.3 string whose version field is *; a backslash escapes a colon inside a field.
+const ANY_VERSION_CPE = /^cpe:2\.3:[^:]*:(?:\\.|[^:\\])*:(?:\\.|[^:\\])*:\*:/
+
 // NVD repeats a CPE with a different range per release branch.
 const rangesByCpe = computed(() => {
   const ranges = new Map<string, string[]>()
   for (const match of props.cpeMatches) {
-    const range = describeRange({
-      startIncluding: match.version_start_including,
-      startExcluding: match.version_start_excluding,
-      endIncluding: match.version_end_including,
-      endExcluding: match.version_end_excluding,
-    })
+    const range =
+      describeRange({
+        startIncluding: match.version_start_including,
+        startExcluding: match.version_start_excluding,
+        endIncluding: match.version_end_including,
+        endExcluding: match.version_end_excluding,
+      }) || (ANY_VERSION_CPE.test(match.cpe) ? 'All versions' : '')
     ranges.set(match.cpe, [...(ranges.get(match.cpe) ?? []), ...(range ? [range] : [])])
   }
   return ranges
@@ -60,8 +64,8 @@ function describeRange(bounds: VersionBounds): string {
   return text.charAt(0).toUpperCase() + text.slice(1)
 }
 
-// A CVE record writes a range without an upper bound as an upper bound of *.
-function upperBound(bound: string | undefined): string | undefined {
+// In a CVE record * stands for every version, and as an upper bound for no bound.
+function bounded(bound: string | undefined): string | undefined {
   return bound === '*' ? undefined : bound
 }
 
@@ -69,15 +73,19 @@ function describeCnaVersion(entry: CNAVersion): string {
   const isRange = !!entry.less_than || !!entry.less_than_or_equal
   const versions = isRange
     ? describeRange({
-        startIncluding: entry.version,
-        endExcluding: upperBound(entry.less_than),
-        endIncluding: upperBound(entry.less_than_or_equal),
-      })
-    : (entry.version ?? '')
+        startIncluding: bounded(entry.version),
+        endExcluding: bounded(entry.less_than),
+        endIncluding: bounded(entry.less_than_or_equal),
+      }) || 'All versions'
+    : describeSingleVersion(entry.version)
   const changes = (entry.changes ?? []).map(
     (change) => `${change.status ?? 'unknown'} from ${change.at ?? 'an unstated version'}`,
   )
   return [versions, ...changes].join('; ')
+}
+
+function describeSingleVersion(version: string | undefined): string {
+  return version === '*' ? 'All versions' : (version ?? 'Version not stated')
 }
 
 function cnaName(entry: CNAAffected): string {
@@ -94,7 +102,11 @@ function statusVariant(status: string | undefined): 'destructive' | 'secondary' 
 <template>
   <div class="space-y-4">
     <div v-if="noneListed" class="text-sm text-muted-foreground italic">
-      No affected products listed
+      {{
+        cpes.length > 0
+          ? 'The sources name products without saying which versions are affected'
+          : 'No affected products listed'
+      }}
     </div>
 
     <div v-if="packages.length > 0" class="space-y-2">
@@ -110,6 +122,9 @@ function statusVariant(status: string | undefined): 'destructive' | 'secondary' 
           <span v-if="pkg.introduced">Introduced: {{ pkg.introduced }}</span>
           <span v-if="pkg.fixed">Fixed: {{ pkg.fixed }}</span>
           <span v-if="pkg.last_affected">Last affected: {{ pkg.last_affected }}</span>
+          <span v-if="!pkg.introduced && !pkg.fixed && !pkg.last_affected"
+            >Affected versions: not stated</span
+          >
           <span v-if="pkg.namespace">Namespace: {{ pkg.namespace }}</span>
         </div>
       </div>
@@ -170,14 +185,14 @@ function statusVariant(status: string | undefined): 'destructive' | 'secondary' 
             <span class="py-0.5 wrap-anywhere">{{ describeCnaVersion(version) }}</span>
           </li>
         </ul>
-        <p v-if="entry.default_status" class="mt-2 text-xs text-muted-foreground">
+        <p class="mt-2 text-xs text-muted-foreground">
           {{ entry.versions.length > 0 ? 'All other versions' : 'All versions' }}:
-          {{ entry.default_status }}
+          {{ entry.default_status ?? 'unknown' }}
         </p>
       </div>
     </div>
 
-    <details v-if="cpes.length > 0" data-testid="named-cpes" class="text-sm">
+    <details v-if="cpes.length > 0" data-testid="named-cpes" :open="noneListed" class="text-sm">
       <summary class="cursor-pointer text-muted-foreground">
         All CPEs the sources name ({{ cpes.length }})
       </summary>

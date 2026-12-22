@@ -47,6 +47,15 @@ describe('CveAffectedProducts', () => {
       expect(card).toContain('Last affected: 1.3.0')
       expect(card).not.toContain('Fixed')
     })
+
+    // The server keeps a package without bounds when it cannot store the versions a source lists.
+    it('says that the versions are not stated for a package without a range', () => {
+      const wrapper = mountSection({ packages: [{ ecosystem: 'npm', package_name: 'left-pad' }] })
+
+      expect(wrapper.find('[data-testid="affected-package"]').text()).toContain(
+        'Affected versions: not stated',
+      )
+    })
   })
 
   describe('NVD CPE matches', () => {
@@ -78,6 +87,21 @@ describe('CveAffectedProducts', () => {
 
       expect(wrapper.find('[data-testid="cpe-match"]').text()).toBe(cpe)
     })
+
+    it.each([LOG4J_CPE, String.raw`cpe:2.3:a:apache\:x:log4j\!:*:*:*:*:*:*:*:*`])(
+      'says that every version of %s is affected when a match has no range',
+      (cpe) => {
+        const match = { cpe, cpe_normalized: cpe }
+        const wrapper = mountSection({
+          cpeMatches: [{ ...match, version_end_excluding: '1.9' }, match],
+        })
+
+        expect(wrapper.findAll('[data-testid="cpe-match"] li').map((line) => line.text())).toEqual([
+          'Up to, but not including, 1.9',
+          'All versions',
+        ])
+      },
+    )
   })
 
   describe('CNA list', () => {
@@ -123,6 +147,30 @@ describe('CveAffectedProducts', () => {
       ])
     })
 
+    it('names the versions of an entry that gives no version number', () => {
+      expect(
+        cnaVersions([
+          { less_than: '*', status: 'affected' },
+          { version: '*', status: 'affected' },
+          { status: 'affected' },
+        ]),
+      ).toEqual(['affected All versions', 'affected All versions', 'affected Version not stated'])
+    })
+
+    // A CVE record's default status is unknown when the CNA leaves it out.
+    it('says that the status of versions the CNA does not mention is unknown', () => {
+      const wrapper = mountSection({
+        cnaAffected: [
+          { product: 'Widget', versions: [{ version: '1.0', status: 'affected' }] },
+          { product: 'Gadget', versions: [] },
+        ],
+      })
+
+      const cards = wrapper.findAll('[data-testid="cna-affected"]')
+      expect(cards[0]!.text()).toContain('All other versions: unknown')
+      expect(cards[1]!.text()).toContain('All versions: unknown')
+    })
+
     it('shows where the status changes inside a range', () => {
       expect(
         cnaVersions([
@@ -161,15 +209,28 @@ describe('CveAffectedProducts', () => {
   describe('CPEs named by the sources', () => {
     it('lists them apart, without calling them affected', () => {
       const cpe = 'cpe:2.3:o:linux:linux_kernel:-:*:*:*:*:*:*:*'
-      const wrapper = mountSection({ cpes: [{ cpe, cpe_normalized: 'cpe:2.3:o:linux:linux_kernel' }] })
+      const wrapper = mountSection({
+        packages: [{ ecosystem: 'npm', package_name: 'left-pad', fixed: '1.3.0' }],
+        cpes: [{ cpe, cpe_normalized: 'cpe:2.3:o:linux:linux_kernel' }],
+      })
 
-      expect(wrapper.text()).toContain('No affected products listed')
       const list = wrapper.find('[data-testid="named-cpes"]')
       expect(list.element.tagName).toBe('DETAILS')
       expect(list.attributes('open')).toBeUndefined()
       expect(list.find('summary').text()).toBe('All CPEs the sources name (1)')
       expect(list.text()).toContain('platforms that are not vulnerable')
       expect(list.text()).toContain(cpe)
+    })
+
+    // Some feeds, such as MSRC, state what is affected only in this list.
+    it('opens the list when nothing else says what is affected', () => {
+      const wrapper = mountSection({
+        cpes: [{ cpe: 'Windows Server 2025', cpe_normalized: 'windows server 2025' }],
+      })
+
+      expect(wrapper.text()).not.toContain('No affected products listed')
+      expect(wrapper.text()).toContain('The sources name products without saying which versions are affected')
+      expect(wrapper.find('[data-testid="named-cpes"]').attributes('open')).toBeDefined()
     })
   })
 })

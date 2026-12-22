@@ -245,6 +245,23 @@ describe('ReportListView', () => {
       }
     })
 
+    it('focuses the time when only that is missing', async () => {
+      await open()
+      await openForm()
+      await setInputValue('report-name', 'Morning')
+      await setInputValue('report-time', '')
+      await submit()
+      expect(document.activeElement).toBe(getInput('report-time'))
+    })
+
+    it('takes a name as long as the API does, and explains what a severity leaves out', async () => {
+      await open()
+      await openForm()
+      expect(getInput('report-name').maxLength).toBe(255)
+      const describedBy = findTestId('report-severity')!.getAttribute('aria-describedby')!
+      expect(document.getElementById(describedBy)!.textContent).toContain('leaves out CVEs that have no severity yet')
+    })
+
     it.each([
       ['body.name', 'report-name'],
       ['body.scheduled_time', 'report-time'],
@@ -279,6 +296,8 @@ describe('ReportListView', () => {
       expect(getInput('report-name').value).toBe('Morning')
       expect(getInput('report-name').getAttribute('aria-invalid')).toBe('true')
       expect(document.body.textContent).toContain('a report with this name already exists')
+      expect(document.activeElement).toBe(getInput('report-name'))
+      expect(findTestId('form-error')).toBeNull()
     })
 
     it.each([
@@ -328,6 +347,7 @@ describe('ReportListView', () => {
 
       expect(mockPOST).toHaveBeenCalledTimes(1)
       expect(save.disabled).toBe(true)
+      expect((findTestId('cancel-report') as HTMLButtonElement).disabled).toBe(true)
       expect(save.textContent!.trim()).toBe('Creating...')
       loseFocus()
       answer(problem(403, undefined, 'member role required'))
@@ -358,6 +378,12 @@ describe('ReportListView', () => {
       answer(ok(makeReport({ id: 'r-9' })))
       await flushPromises()
       expect(router.currentRoute.value.path).toBe('/reports')
+
+      // The request that was running does not keep the form of the other org from closing.
+      await openForm()
+      await pressEscape()
+      await flushPromises()
+      expect(findTestId('report-name')).toBeNull()
     })
   })
 })

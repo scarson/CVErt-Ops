@@ -207,6 +207,50 @@ describe('ReportDetailView', () => {
       expect(findTestId('report-status')!.textContent).toBe('')
       expect((findTestId('toggle-report') as HTMLButtonElement).disabled).toBe(false)
     })
+
+    it.each([
+      ['done', () => ok({ ...weekly, status: 'paused' }), 'report-status'],
+      ['refused', () => problem(403, undefined, 'forbidden'), 'action-error'],
+    ])('shows no outcome of this report at another: %s', async (_what, answer, shownIn) => {
+      mockPATCH.mockResolvedValue(answer())
+      await open()
+      await click('toggle-report')
+      expect(findTestId(shownIn)!.textContent).not.toBe('')
+
+      report = () => ok(makeReport({ id: 'r-2', name: 'Morning' }))
+      await router.push('/reports/r-2')
+      await flushPromises()
+      expect(findTestId('report-status')!.textContent).toBe('')
+      expect(findTestId('action-error')).toBeNull()
+    })
+
+    it.each([
+      ['edit-report', 'report-name'],
+      ['delete-report', 'confirm-action'],
+    ])('closes what %s opened when the address changes', async (opener, content) => {
+      await open()
+      await click(opener)
+      expect(findTestId(content)).not.toBeNull()
+      report = () => ok(makeReport({ id: 'r-2', name: 'Morning' }))
+      await router.push('/reports/r-2')
+      await flushPromises()
+      expect(wrapper.get('h1').text()).toBe('Morning')
+      expect(findTestId(content)).toBeNull()
+    })
+
+    it('does not load another report again when the answer for this one breaks off', async () => {
+      let breakOff!: (reason: Error) => void
+      mockPATCH.mockReturnValue(new Promise((_resolve, reject) => (breakOff = reject)))
+      await open()
+      await click('toggle-report')
+      report = () => ok(makeReport({ id: 'r-2', name: 'Morning' }))
+      await router.push('/reports/r-2')
+      await flushPromises()
+      breakOff(new Error('x'))
+      await flushPromises()
+      expect(callsTo(REPORT)).toHaveLength(2)
+      expect(findTestId('action-error')).toBeNull()
+    })
   })
 
   describe('watchlists that the report lists', () => {
@@ -271,6 +315,8 @@ describe('ReportDetailView', () => {
       mockPATCH.mockResolvedValue(ok(weekly))
       await openForm()
       expect(getInput('report-time').value).toBe('08:00:30')
+      // Without a step of one second, a time input refuses to edit them.
+      expect(getInput('report-time').step).toBe('1')
       await setInputValue('report-name', 'Ops')
       await submit()
       expect(patches()).toEqual([{ name: 'Ops' }])
@@ -419,8 +465,10 @@ describe('ReportDetailView', () => {
       const button = findTestId('toggle-report') as HTMLButtonElement
       expect(button.textContent!.trim()).toBe('Pause')
       button.focus()
-      await click('toggle-report')
-      expect(button.disabled).toBe(true)
+      button.click()
+      button.click()
+      await flushPromises()
+      expect(WRITE_CONTROLS.map((id) => (findTestId(id) as HTMLButtonElement).disabled)).toEqual([true, true, true])
       loseFocus()
       await answer(ok({ ...weekly, status: 'paused' }))
 

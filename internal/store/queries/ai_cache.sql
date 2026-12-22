@@ -13,3 +13,9 @@ ON CONFLICT (org_id, feature, prompt_version, input_hash)
 DO UPDATE SET response = EXCLUDED.response, expires_at = EXCLUDED.expires_at
 WHERE ai_cache.response IS DISTINCT FROM EXCLUDED.response
    OR ai_cache.expires_at IS DISTINCT FROM EXCLUDED.expires_at;
+
+-- name: DeleteAICache :exec
+-- Deletes the cached answer only while it is still the given one, not one stored since.
+DELETE FROM ai_cache
+WHERE org_id = @org_id AND feature = @feature AND prompt_version = @prompt_version AND input_hash = @input_hash
+  AND response = @response;

@@ -12,6 +12,32 @@ import (
 	"github.com/google/uuid"
 )
 
+const deleteAICache = `-- name: DeleteAICache :exec
+DELETE FROM ai_cache
+WHERE org_id = $1 AND feature = $2 AND prompt_version = $3 AND input_hash = $4
+  AND response = $5
+`
+
+type DeleteAICacheParams struct {
+	OrgID         uuid.UUID
+	Feature       string
+	PromptVersion string
+	InputHash     string
+	Response      json.RawMessage
+}
+
+// Deletes the cached answer only while it is still the given one, not one stored since.
+func (q *Queries) DeleteAICache(ctx context.Context, arg DeleteAICacheParams) error {
+	_, err := q.db.ExecContext(ctx, deleteAICache,
+		arg.OrgID,
+		arg.Feature,
+		arg.PromptVersion,
+		arg.InputHash,
+		arg.Response,
+	)
+	return err
+}
+
 const getAICache = `-- name: GetAICache :one
 
 SELECT response FROM ai_cache

@@ -1574,6 +1574,8 @@ Central service enforces:
 
 **A generated query that fails validation (required)** gets 502, with `dsl_parse`, `dsl_validate` or `dsl_compile` as its error type in `ai_request_log`. The LLM answered, so the request stays charged. The server log gives the error type and the query's length, never the query or the validator's message, which can repeat the user's words. The query is not cached, so a retry asks the LLM again. A cached query is checked in the same way, and one that fails is a cache miss.
 
+**A valid generated query that fails when it runs (required)** gets 500, with `query_exec` as its error type, and stays charged. It is removed from the cache, also when it came from there, so a retry asks the LLM again.
+
 **Recording (required):** the charge, the refund, the request log row, the token counts and the cache write run on a context detached from the request, for at most 5 seconds per group, before the handler returns. They happen when the client disconnects during the call, when the call times out and when it panics. Every AI handler takes this path (`answerAIRequest`, `internal/api/ai.go`).
 
 **AI gateway design:** The gateway is implemented as an internal Go interface (`internal/ai`), with vendor-specific adapters behind it. Each result carries the call's token counts:

@@ -138,6 +138,9 @@ func (srv *Server) nlSearchHandler(w http.ResponseWriter, r *http.Request) {
 	}
 	if execErr != nil {
 		slog.ErrorContext(r.Context(), "ai: execute dsl query", "error", execErr)
+		if r.Context().Err() == nil { // not merely stopped because the client has gone
+			srv.forgetAIAnswer(r.Context(), req, answer)
+		}
 		srv.recordAIFailure(r.Context(), req, answer, "query_exec")
 		writeProblem(w, http.StatusInternalServerError, "internal error")
 		return
@@ -417,6 +420,16 @@ func (srv *Server) recordLLMCall(ctx context.Context, req aiRequest, chargedOn *
 		if err := srv.store.PutAICache(ctx, req.orgID, req.feature, req.promptVersion, srv.aiCacheHash(req), answer.response, req.cacheTTL); err != nil {
 			slog.ErrorContext(ctx, "ai: cache put", "error", err)
 		}
+	}
+}
+
+// forgetAIAnswer removes an answer that proved to be of no use from the cache, so that a retry
+// asks the LLM again.
+func (srv *Server) forgetAIAnswer(ctx context.Context, req aiRequest, answer aiAnswer) {
+	ctx, cancel := aiBookkeepingContext(ctx)
+	defer cancel()
+	if err := srv.store.DeleteAICache(ctx, req.orgID, req.feature, req.promptVersion, srv.aiCacheHash(req), answer.response); err != nil {
+		slog.ErrorContext(ctx, "ai: cache delete", "error", err)
 	}
 }
 

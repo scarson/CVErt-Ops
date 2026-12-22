@@ -216,6 +216,19 @@ func (s *Store) PutAICache(ctx context.Context, orgID uuid.UUID, feature, prompt
 	})
 }
 
+// DeleteAICache removes response from the cache. It leaves an answer that has replaced it.
+func (s *Store) DeleteAICache(ctx context.Context, orgID uuid.UUID, feature, promptVersion, inputHash string, response json.RawMessage) error {
+	return s.withOrgTx(ctx, orgID, func(q *generated.Queries) error {
+		return q.DeleteAICache(ctx, generated.DeleteAICacheParams{
+			OrgID:         orgID,
+			Feature:       feature,
+			PromptVersion: promptVersion,
+			InputHash:     inputHash,
+			Response:      response,
+		})
+	})
+}
+
 // InsertAIRequestLog records an AI request for observability. A request that used no tokens,
 // as one answered from the cache, is stored with counts of zero. Uses org TX.
 func (s *Store) InsertAIRequestLog(ctx context.Context, entry AIRequestLogEntry) error {

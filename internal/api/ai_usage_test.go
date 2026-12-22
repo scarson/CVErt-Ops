@@ -442,6 +442,42 @@ func TestAIUsage_AnswerOfAnotherModelIsNotServed(t *testing.T) {
 	})
 }
 
+// TestAIUsage_FailingQueryIsNotKept covers a valid generated query that the database cannot
+// run, both when the LLM has just written it and when it comes from the cache: the search
+// fails, and the next one asks the LLM again.
+func TestAIUsage_FailingQueryIsNotKept(t *testing.T) {
+	t.Parallel()
+	e := newAIUsageEnv(t, nlSearchCase)
+	ctx := context.Background()
+	rename := func(from, to string) {
+		t.Helper()
+		if _, err := e.db.DB().ExecContext(ctx, fmt.Sprintf(`ALTER TABLE cves RENAME COLUMN %s TO %s`, from, to)); err != nil {
+			t.Fatalf("rename the column: %v", err)
+		}
+	}
+	queryFailed := aiLogRow{"error", "query_exec", scriptedInputTokens, scriptedOutputTokens}
+	answered := aiLogRow{"success", "", scriptedInputTokens, scriptedOutputTokens}
+
+	rename("severity", "renamed")
+	wantStatus(t, e.send(ctx, 0), http.StatusInternalServerError)
+	e.wantCacheEntries(t, 0)
+	e.wantUsage(t, 1, scriptedInputTokens, scriptedOutputTokens)
+	rename("renamed", "severity")
+	wantStatus(t, e.send(ctx, 0), http.StatusOK)
+	wantStatus(t, e.send(ctx, 1), http.StatusOK)
+	e.wantCalls(t, 3)
+	e.wantCacheEntries(t, 2)
+
+	rename("severity", "renamed")
+	wantStatus(t, e.send(ctx, 0), http.StatusInternalServerError)
+	e.wantCalls(t, 3)
+	e.wantCacheEntries(t, 1) // the answer to the other search stays
+	rename("renamed", "severity")
+	wantStatus(t, e.send(ctx, 0), http.StatusOK)
+	e.wantCalls(t, 4)
+	e.wantLog(t, queryFailed, answered, answered, aiLogRow{"error", "query_exec", 0, 0}, answered)
+}
+
 // TestSummarizeHandler_AffectedPackages checks that a summary request names the packages the
 // merge stored, each once, and that a change to them asks for another summary.
 func TestSummarizeHandler_AffectedPackages(t *testing.T) {

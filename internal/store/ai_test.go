@@ -570,6 +570,37 @@ func TestPutAICache_Upsert(t *testing.T) {
 	}
 }
 
+// DeleteAICache removes the answer it is given, whatever its formatting, and no other: not
+// one that has replaced it, nor another org's.
+func TestDeleteAICache_RemovesOnlyTheGivenAnswer(t *testing.T) {
+	t.Parallel()
+	s := testutil.NewTestDB(t)
+	ctx := context.Background()
+	org, other := s.MustCreateOrg(t, ctx, "AICacheDelete"), s.MustCreateOrg(t, ctx, "AICacheDeleteOther")
+	for _, id := range []uuid.UUID{org.ID, other.ID} {
+		if err := s.PutAICache(ctx, id, "nl_search", "v1", "hash", json.RawMessage(`{"a":1,"b":2}`), time.Hour); err != nil {
+			t.Fatalf("PutAICache: %v", err)
+		}
+	}
+	for _, step := range []struct {
+		response string
+		cached   bool // whether the org's answer is there afterwards
+	}{
+		{`{"a":1,"b":3}`, true},
+		{`{ "b": 2, "a": 1 }`, false},
+	} {
+		if err := s.AppStore.DeleteAICache(ctx, org.ID, "nl_search", "v1", "hash", json.RawMessage(step.response)); err != nil {
+			t.Fatalf("DeleteAICache: %v", err)
+		}
+		if _, found, err := s.GetAICache(ctx, org.ID, "nl_search", "v1", "hash"); err != nil || found != step.cached {
+			t.Errorf("after deleting %s: found = %t, err = %v, want found %t", step.response, found, err, step.cached)
+		}
+	}
+	if _, found, err := s.GetAICache(ctx, other.ID, "nl_search", "v1", "hash"); err != nil || !found {
+		t.Errorf("the other org's answer: found = %t, err = %v, want it kept", found, err)
+	}
+}
+
 func TestGetAICache_DifferentPromptVersion(t *testing.T) {
 	t.Parallel()
 	s := testutil.NewTestDB(t)

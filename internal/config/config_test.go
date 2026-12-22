@@ -218,6 +218,10 @@ func TestLoad_RetentionWindows(t *testing.T) {
 	}
 	check("RETENTION_CLEANUP_BATCH_SIZE", func(c *Config) int { return c.RetentionCleanupBatchSize },
 		map[string]int{"1": 1}, []string{"0", "-1"})
+	// A run with no time deletes nothing, and one with more than a job may take is cut off
+	// before it can be recorded as completed.
+	check("RETENTION_MAX_RUNTIME_SECONDS", func(c *Config) int { return c.RetentionMaxRuntimeSeconds },
+		map[string]int{"1": 1, "540": 540}, []string{"0", "-1", "541"})
 }
 
 func TestLoad_Defaults(t *testing.T) {

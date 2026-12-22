@@ -2424,7 +2424,7 @@ The API is designed with frontend consumption in mind:
 ## 21. Data Retention & Cleanup Policy
 
 ### 21.1 Principle
-Retention defaults should be generous enough to be useful out-of-the-box but bounded enough to prevent unbounded storage growth, especially for high-volume tables. Every window is a global setting (`RETENTION_*` env vars, `internal/config/config.go`). A window of -1, or one longer than 100 years, keeps that data forever; 0 and any other negative value, and a batch size below 1, stop the process at startup. Three org-scoped tables can also take a per-org window from the org's tier overrides, set by a site admin.
+Retention defaults should be generous enough to be useful out-of-the-box but bounded enough to prevent unbounded storage growth, especially for high-volume tables. Every window is a global setting (`RETENTION_*` env vars, `internal/config/config.go`). A window of -1, or one longer than 100 years, keeps that data forever; 0 and any other negative value, and a batch size below 1 stop the process at startup. Three org-scoped tables can also take a per-org window from the org's tier overrides, set by a site admin.
 
 ### 21.2 Retention Defaults
 
@@ -2463,8 +2463,8 @@ A negative per-org override, or one longer than 100 years, keeps that table's ro
 
 **Implementation (required pattern):**
 - A scheduled **retention cleanup job** runs on the `retention_cleanup` queue (section 18.1) with `lock_key='cleanup:retention'` to prevent concurrent runs and `max_attempts` 1. Every process with a delivery worker checks at start and then hourly, and enqueues the job when no run has completed in the last 24 hours, so runs are 24 to 25 hours apart, restarts do not put them off, and a run that failed is tried again at the next check. The time of day cannot be set.
-- A completed run is a `system_jobs_log` row (`job_type='retention_cleanup'`, `status='success'`, `ended_at`), because the cleanup deletes finished rows from `job_queue`. A run that logged an error for one table, or reached its max runtime, still counts as completed. Processes serialize the check and the enqueue on an advisory lock, so several replicas enqueue one job.
-- The job processes one table at a time, deleting in bounded batches (`RETENTION_CLEANUP_BATCH_SIZE`, default **10,000** rows), and stops after `RETENTION_MAX_RUNTIME_SECONDS` (default 300).
+- A completed run is a `system_jobs_log` row (`job_type='retention_cleanup'`, `status='success'`, `ended_at`), because the cleanup deletes finished rows from `job_queue`. A row with a later `ended_at` than the current time, written while the database server's clock was ahead, is ignored. A run that logged an error for one table, or reached its max runtime, still counts as completed. Processes serialize the check and the enqueue on an advisory lock, so several replicas enqueue one job.
+- The job processes one table at a time, deleting in bounded batches (`RETENTION_CLEANUP_BATCH_SIZE`, default **10,000** rows), and stops after `RETENTION_MAX_RUNTIME_SECONDS` (default 300; 1 to 540, because a job may run for 10 minutes).
 
 Example (repeat until 0 rows deleted):
 ```sql

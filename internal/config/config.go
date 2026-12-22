@@ -230,10 +230,15 @@ func Load() (*Config, error) {
 	return cfg, nil
 }
 
+// maxRetentionRuntimeSeconds is a minute below the 10 minutes that the worker pool gives
+// a job, which leaves time for the last batch.
+const maxRetentionRuntimeSeconds = 540
+
 // validateRetention refuses retention settings that would delete data nobody meant to
 // delete. A window of 0 expires every row at once, and a negative window other than the
 // documented -1 is more likely a typing error than a wish to keep the data for ever. A
-// batch size below 1 deletes nothing.
+// batch size or a run time below 1 deletes nothing, and a run that could outlast its job
+// would be cut off before it is recorded as completed, so it would start again every hour.
 func (c *Config) validateRetention() error {
 	for _, window := range []struct {
 		setting string
@@ -255,6 +260,9 @@ func (c *Config) validateRetention() error {
 	}
 	if c.RetentionCleanupBatchSize < 1 {
 		return fmt.Errorf("RETENTION_CLEANUP_BATCH_SIZE must be at least 1, got %d", c.RetentionCleanupBatchSize)
+	}
+	if c.RetentionMaxRuntimeSeconds < 1 || c.RetentionMaxRuntimeSeconds > maxRetentionRuntimeSeconds {
+		return fmt.Errorf("RETENTION_MAX_RUNTIME_SECONDS must be from 1 to %d, got %d", maxRetentionRuntimeSeconds, c.RetentionMaxRuntimeSeconds)
 	}
 	return nil
 }

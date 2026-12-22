@@ -11,6 +11,7 @@ import {
   type Router,
 } from 'vue-router'
 import { redirectFrom, takeRememberedRedirect } from '@/lib/signInRedirect'
+import { orgAreas } from '@/router/areas'
 import { useAuthStore } from '@/stores/auth'
 
 // Exported for test access.
@@ -96,6 +97,7 @@ export const routes: RouteRecordRaw[] = [
     component: () => import('@/views/GroupsView.vue'),
     meta: { layout: 'authenticated', requiresAuth: true, requiresOrg: true, title: 'Groups' },
   },
+  ...orgAreas.flatMap((area) => area.routes),
   {
     path: '/settings/account',
     name: 'account',
@@ -231,13 +233,16 @@ export async function handlePasswordChangeRequired(target: Router) {
 }
 
 // Exported for test access.
-export const titleGuard: NavigationHookAfter = (to) => {
+export const titleGuard: NavigationHookAfter = (to, from) => {
   const title = typeof to.meta.title === 'string'
     ? to.meta.title
     : typeof to.name === 'string'
       ? to.name.split('-').map((w) => w.charAt(0).toUpperCase() + w.slice(1)).join(' ')
       : ''
   document.title = title ? `${title} | CVErt Ops` : 'CVErt Ops'
+
+  // A filter kept in the URL query changes the route but not the page, and keeps its focus.
+  if (to.path === from.path) return
 
   // Focus the page heading for screen reader announcement
   nextTick(() => {

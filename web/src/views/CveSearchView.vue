@@ -6,11 +6,10 @@ import { ref, onMounted, watch } from 'vue'
 import { useRoute, useRouter, type LocationQuery } from 'vue-router'
 import client from '@/lib/api/client'
 import type { components } from '@/lib/api/schema'
+import PagerButtons from '@/components/PagerButtons.vue'
 import CveSearchFilters from '@/components/cve/CveSearchFilters.vue'
 import CveResultsTable from '@/components/cve/CveResultsTable.vue'
-import { Button } from '@/components/ui/button'
 import { usePagination } from '@/composables/usePagination'
-import { ChevronLeft, ChevronRight } from 'lucide-vue-next'
 
 type CVEItem = components['schemas']['CVEItem']
 
@@ -196,27 +195,6 @@ onMounted(() => {
     <!-- After a failed search the table would say that no CVE matched -->
     <CveResultsTable v-if="!error" :items="items" :loading="loading" />
 
-    <div class="flex items-center justify-end gap-2">
-      <Button
-        data-testid="prev-page"
-        variant="outline"
-        size="sm"
-        :disabled="!hasPrev"
-        @click="onPrevPage"
-      >
-        <ChevronLeft class="mr-1 size-4" aria-hidden="true" />
-        Previous
-      </Button>
-      <Button
-        data-testid="next-page"
-        variant="outline"
-        size="sm"
-        :disabled="!hasNext"
-        @click="onNextPage"
-      >
-        Next
-        <ChevronRight class="ml-1 size-4" aria-hidden="true" />
-      </Button>
-    </div>
+    <PagerButtons :has-prev="hasPrev" :has-next="hasNext" @prev="onPrevPage" @next="onNextPage" />
   </div>
 </template>

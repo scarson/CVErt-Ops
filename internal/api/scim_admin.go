@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/danielgtaylor/huma/v2"
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
 
@@ -23,7 +24,7 @@ type scimConfigResponse struct {
 	ID          string `json:"id"`
 	OrgID       string `json:"org_id"`
 	Enabled     bool   `json:"enabled"`
-	DefaultRole string `json:"default_role"`
+	DefaultRole string `json:"default_role" enum:"viewer,member"`
 	TokenPrefix string `json:"token_prefix"`
 	Token       string `json:"token,omitempty"` // only set on create and rotate
 	CreatedAt   string `json:"created_at"`
@@ -45,10 +46,16 @@ type scimGroupItem struct {
 	ID            string  `json:"id"`
 	ExternalID    *string `json:"external_id"`
 	DisplayName   string  `json:"display_name"`
-	MappedRole    *string `json:"mapped_role"`
+	MappedRole    *string `json:"mapped_role" enum:"viewer,member,admin"`
 	MappedGroupID *string `json:"mapped_group_id"`
 	MemberCount   int     `json:"member_count"`
 	CreatedAt     string  `json:"created_at"`
+}
+
+// TransformSchema lists null among the enum values of scimGroupItem's nullable
+// fields (enumsAllowNull).
+func (scimGroupItem) TransformSchema(_ huma.Registry, s *huma.Schema) *huma.Schema {
+	return enumsAllowNull(s)
 }
 
 type listSCIMGroupsResponse struct {
@@ -67,10 +74,16 @@ type scimGroupResponse struct {
 	ID            string  `json:"id"`
 	ExternalID    *string `json:"external_id"`
 	DisplayName   string  `json:"display_name"`
-	MappedRole    *string `json:"mapped_role"`
+	MappedRole    *string `json:"mapped_role" enum:"viewer,member,admin"`
 	MappedGroupID *string `json:"mapped_group_id"`
 	CreatedAt     string  `json:"created_at"`
 	UpdatedAt     string  `json:"updated_at"`
+}
+
+// TransformSchema lists null among the enum values of scimGroupResponse's nullable
+// fields (enumsAllowNull).
+func (scimGroupResponse) TransformSchema(_ huma.Registry, s *huma.Schema) *huma.Schema {
+	return enumsAllowNull(s)
 }
 
 // ── Handlers ────────────────────────────────────────────────────────────────

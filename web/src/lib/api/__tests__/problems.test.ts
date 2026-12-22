@@ -3,7 +3,7 @@
 // @vitest-environment node
 
 import { describe, it, expect } from 'vitest'
-import { problemDetail, problemMessage, problemType, PROBLEM_INVALID_CODE } from '../problems'
+import { errorsUnder, problemDetail, problemMessage, problemType, splitFieldErrors, PROBLEM_INVALID_CODE } from '../problems'
 import type { components } from '../schema'
 
 type ErrorModel = components['schemas']['ErrorModel']
@@ -78,5 +78,89 @@ describe('problemMessage', () => {
     expect(problemMessage({ status: 422, errors: [] }, 'fallback')).toBe('fallback')
     expect(problemMessage({ status: 500, detail: '' }, 'fallback')).toBe('fallback')
     expect(problemMessage(undefined, 'fallback')).toBe('fallback')
+  })
+})
+
+describe('splitFieldErrors', () => {
+  const locations = { 'body.name': 'name', 'body.config': 'config', 'body.config.url': 'url' }
+  const invalid = (errors: ErrorModel['errors']): ErrorModel => ({
+    type: 'about:blank',
+    status: 422,
+    detail: 'validation failed',
+    errors,
+  })
+  const split = (error: unknown) => splitFieldErrors(error, locations, 'fallback')
+
+  it('puts each message at the field of its location', () => {
+    expect(
+      split(
+        invalid([
+          { location: 'body.name', message: 'name is required' },
+          { location: 'body.config.recipients[2]', message: 'not an address' },
+          { location: 'body.config[0]', message: 'not an object' },
+        ]),
+      ),
+    ).toEqual({ fields: { name: 'name is required', config: 'not an address; not an object' }, rest: [] })
+  })
+
+  it('prefers the longest matching location', () => {
+    expect(split(invalid([{ location: 'body.config.url', message: 'must be https' }])).fields).toEqual({
+      url: 'must be https',
+    })
+  })
+
+  it('matches whole path segments only', () => {
+    expect(split(invalid([{ location: 'body.configuration', message: 'unknown' }]))).toEqual({
+      fields: {},
+      rest: ['unknown'],
+    })
+  })
+
+  it('keeps every message that matches no field', () => {
+    expect(split(invalid([{ message: 'a' }, { location: 'body', message: 'b' }]))).toEqual({
+      fields: {},
+      rest: ['a', 'b'],
+    })
+  })
+
+  it.each([
+    ['no errors[]', invalid(undefined)],
+    ['errors[] without a message', invalid([{ location: 'body.name' }])],
+    ['another status', { status: 400, detail: 'validation failed', errors: [{ location: 'body.name', message: 'EOF' }] }],
+  ])('gives the detail of a problem with %s', (_name, error) => {
+    expect(split(error)).toEqual({ fields: {}, rest: ['validation failed'] })
+  })
+
+  it('gives the fallback when there is no detail either', () => {
+    expect(split(undefined)).toEqual({ fields: {}, rest: ['fallback'] })
+  })
+})
+
+describe('errorsUnder', () => {
+  const problem = (base: string): ErrorModel => ({
+    type: 'about:blank',
+    status: 422,
+    detail: 'validation failed',
+    errors: [
+      { location: `${base}.name`, message: 'name is required' },
+      { location: `${base}.conditions`, message: 'at least one condition is required' },
+      { location: `${base}.conditions[2].value`, message: 'must be a number' },
+      { location: `${base}.conditions_note`, message: 'unknown' },
+      { location: `${base}.logic`, message: 'must be and or or' },
+      { location: base, message: 'query is invalid' },
+      { message: 'no location' },
+    ],
+  })
+
+  it.each(['body', 'body.query_json'])('gives the messages of the named members, located from %s', (base) => {
+    expect(errorsUnder(problem(base), base, ['logic', 'conditions'])).toEqual([
+      { location: 'conditions', message: 'at least one condition is required' },
+      { location: 'conditions[2].value', message: 'must be a number' },
+      { location: 'logic', message: 'must be and or or' },
+    ])
+  })
+
+  it('gives none for another status', () => {
+    expect(errorsUnder({ ...problem('body'), status: 400 }, 'body', ['conditions'])).toEqual([])
   })
 })

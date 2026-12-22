@@ -1733,6 +1733,10 @@
             "format": "date-time",
             "type": "string"
           },
+          "has_secondary_secret": {
+            "description": "True while a webhook channel's previous signing secret is still in use beside the current one: from a rotation of the secret until the previous one is cleared.",
+            "type": "boolean"
+          },
           "id": {
             "type": "string"
           },
@@ -1747,6 +1751,10 @@
             "type": "string"
           },
           "type": {
+            "enum": [
+              "webhook",
+              "email"
+            ],
             "type": "string"
           },
           "updated_at": {
@@ -1760,6 +1768,7 @@
           "name",
           "type",
           "config",
+          "has_secondary_secret",
           "created_at",
           "updated_at"
         ],
@@ -1784,6 +1793,10 @@
             "format": "date-time",
             "type": "string"
           },
+          "has_secondary_secret": {
+            "description": "True while a webhook channel's previous signing secret is still in use beside the current one: from a rotation of the secret until the previous one is cleared.",
+            "type": "boolean"
+          },
           "id": {
             "type": "string"
           },
@@ -1794,6 +1807,10 @@
             "type": "string"
           },
           "type": {
+            "enum": [
+              "webhook",
+              "email"
+            ],
             "type": "string"
           },
           "updated_at": {
@@ -1807,6 +1824,7 @@
           "name",
           "type",
           "config",
+          "has_secondary_secret",
           "created_at",
           "updated_at"
         ],
@@ -3082,6 +3100,11 @@
             "type": "string"
           },
           "kind": {
+            "enum": [
+              "alert",
+              "digest",
+              "resolution"
+            ],
             "type": "string"
           },
           "last_attempted_at": {
@@ -3095,15 +3118,24 @@
           },
           "payload": {},
           "report_id": {
+            "description": "The report of a digest delivery. Absent on other deliveries.",
             "type": "string"
           },
           "rule_id": {
+            "description": "The alert rule of an alert or resolution delivery. Absent on a digest delivery.",
             "type": "string"
           },
           "send_after": {
             "type": "string"
           },
           "status": {
+            "enum": [
+              "pending",
+              "processing",
+              "succeeded",
+              "failed",
+              "cancelled"
+            ],
             "type": "string"
           },
           "updated_at": {
@@ -3114,7 +3146,6 @@
           "payload",
           "id",
           "org_id",
-          "rule_id",
           "channel_id",
           "kind",
           "status",
@@ -3145,6 +3176,11 @@
             "type": "string"
           },
           "kind": {
+            "enum": [
+              "alert",
+              "digest",
+              "resolution"
+            ],
             "type": "string"
           },
           "last_attempted_at": {
@@ -3157,15 +3193,24 @@
             "type": "string"
           },
           "report_id": {
+            "description": "The report of a digest delivery. Absent on other deliveries.",
             "type": "string"
           },
           "rule_id": {
+            "description": "The alert rule of an alert or resolution delivery. Absent on a digest delivery.",
             "type": "string"
           },
           "send_after": {
             "type": "string"
           },
           "status": {
+            "enum": [
+              "pending",
+              "processing",
+              "succeeded",
+              "failed",
+              "cancelled"
+            ],
             "type": "string"
           },
           "updated_at": {
@@ -3175,7 +3220,6 @@
         "required": [
           "id",
           "org_id",
-          "rule_id",
           "channel_id",
           "kind",
           "status",
@@ -5411,9 +5455,19 @@
             "type": "boolean"
           },
           "severity_threshold": {
+            "enum": [
+              "critical",
+              "high",
+              "medium",
+              "low"
+            ],
             "type": "string"
           },
           "status": {
+            "enum": [
+              "active",
+              "paused"
+            ],
             "type": "string"
           },
           "timezone": {
@@ -5606,6 +5660,10 @@
           "id": {
             "type": "string"
           },
+          "is_creator": {
+            "description": "Whether the caller created the search.",
+            "type": "boolean"
+          },
           "is_shared": {
             "type": "boolean"
           },
@@ -5621,6 +5679,7 @@
           }
         },
         "required": [
+          "is_creator",
           "id",
           "name",
           "query_json",
@@ -5646,6 +5705,10 @@
             "type": "string"
           },
           "default_role": {
+            "enum": [
+              "viewer",
+              "member"
+            ],
             "type": "string"
           },
           "enabled": {
@@ -5702,6 +5765,12 @@
             ]
           },
           "mapped_role": {
+            "enum": [
+              "viewer",
+              "member",
+              "admin",
+              null
+            ],
             "type": [
               "string",
               "null"
@@ -5757,6 +5826,12 @@
             ]
           },
           "mapped_role": {
+            "enum": [
+              "viewer",
+              "member",
+              "admin",
+              null
+            ],
             "type": [
               "string",
               "null"
@@ -12471,6 +12546,16 @@
             },
             "description": "OK"
           },
+          "502": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TestChannelResult"
+                }
+              }
+            },
+            "description": "The test notification was not delivered; error says why"
+          },
           "default": {
             "content": {
               "application/problem+json": {
@@ -12736,6 +12821,13 @@
             "name": "status",
             "schema": {
               "description": "Filter by status",
+              "enum": [
+                "pending",
+                "processing",
+                "succeeded",
+                "failed",
+                "cancelled"
+              ],
               "type": "string"
             }
           },

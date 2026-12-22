@@ -8,10 +8,11 @@ import { useAuthStore } from '@/stores/auth'
 import { makeOrg, makeUser } from '@/__tests__/fixtures'
 
 const mockPush = vi.fn<(...args: unknown[]) => unknown>()
+let currentPath = '/cves'
 
 // Mock vue-router
 vi.mock('vue-router', async () => ({
-  useRoute: vi.fn<() => unknown>(() => ({ path: '/cves' })),
+  useRoute: vi.fn<() => unknown>(() => ({ path: currentPath })),
   useRouter: vi.fn<() => unknown>(() => ({ push: mockPush })),
   RouterLink: (await import('@/__tests__/stubs')).RouterLinkAnchor,
 }))
@@ -23,6 +24,24 @@ vi.mock('@/lib/api/client', () => ({
     POST: vi.fn<(...args: unknown[]) => unknown>(),
   },
 }))
+
+// Areas with one entry for everyone and entries for some roles.
+vi.mock('@/router/areas', () => {
+  const icon = { template: '<svg />' }
+  return {
+    orgAreas: [
+      { routes: [], main: [{ label: 'Alert Rules', to: '/alert-rules', icon }], settings: [] },
+      {
+        routes: [],
+        main: [],
+        settings: [
+          { label: 'Single Sign-On', to: '/settings/sso', icon, minRole: 'owner' },
+          { label: 'SCIM Provisioning', to: '/settings/scim', icon, minRole: 'admin' },
+        ],
+      },
+    ],
+  }
+})
 
 const mockToastError = vi.fn<(message: string) => unknown>()
 
@@ -68,6 +87,7 @@ describe('AppSidebar', () => {
   beforeEach(() => {
     setActivePinia(createPinia())
     localStorage.clear()
+    currentPath = '/cves'
   })
 
   describe('navigation links', () => {
@@ -120,6 +140,59 @@ describe('AppSidebar', () => {
       expect(hrefs).toContain('/settings/members')
       expect(hrefs).toContain('/settings/groups')
       expect(hrefs).toContain('/admin/feeds')
+    })
+  })
+
+  describe('area entries', () => {
+    function hrefsAs(role: string) {
+      const auth = useAuthStore()
+      auth.user = makeUser({ orgs: [makeOrg({ role })] })
+      auth.setActiveOrg('org-1')
+      return mount(AppSidebar)
+        .findAll('a')
+        .map((a) => a.attributes('href'))
+    }
+
+    it('follow the entries of their section', () => {
+      expect(hrefsAs('owner')).toEqual([
+        '/cves',
+        '/watchlists',
+        '/alert-rules',
+        '/settings/members',
+        '/settings/groups',
+        '/settings/sso',
+        '/settings/scim',
+      ])
+    })
+
+    it.each([
+      ['admin', false, true],
+      ['member', false, false],
+      ['viewer', false, false],
+    ])('are shown to %s only when the role reaches them', (role, sso, scim) => {
+      const hrefs = hrefsAs(role)
+
+      expect(hrefs).toContain('/alert-rules')
+      expect(hrefs.includes('/settings/sso')).toBe(sso)
+      expect(hrefs.includes('/settings/scim')).toBe(scim)
+    })
+  })
+
+  describe('active entry', () => {
+    it.each([
+      ['/watchlists', ['/watchlists']],
+      ['/watchlists/w1', ['/watchlists']],
+      ['/settings/sso', ['/settings/sso']],
+      ['/settings/sso-other', []],
+      ['/admin/users', ['/admin/users']],
+    ])('at %s is %o', (path, expected) => {
+      currentPath = path
+      const auth = seedAuthStore()
+      auth.user!.is_site_admin = true
+      const wrapper = mount(AppSidebar)
+
+      const current = wrapper.findAll('a[aria-current="page"]').map((a) => a.attributes('href'))
+      expect(current).toEqual(expected)
     })
   })
 })

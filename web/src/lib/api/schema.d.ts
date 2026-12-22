@@ -2659,12 +2659,15 @@ export interface components {
             config: unknown;
             /** Format: date-time */
             created_at: string;
+            /** @description True while a webhook channel's previous signing secret is still in use beside the current one: from a rotation of the secret until the previous one is cleared. */
+            has_secondary_secret: boolean;
             id: string;
             name: string;
             org_id: string;
             /** @description Webhook channels only. Shown once, at creation. */
             signing_secret?: string;
-            type: string;
+            /** @enum {string} */
+            type: "webhook" | "email";
             /** Format: date-time */
             updated_at: string;
         };
@@ -2679,10 +2682,13 @@ export interface components {
             config: unknown;
             /** Format: date-time */
             created_at: string;
+            /** @description True while a webhook channel's previous signing secret is still in use beside the current one: from a rotation of the secret until the previous one is cleared. */
+            has_secondary_secret: boolean;
             id: string;
             name: string;
             org_id: string;
-            type: string;
+            /** @enum {string} */
+            type: "webhook" | "email";
             /** Format: date-time */
             updated_at: string;
         };
@@ -3161,15 +3167,19 @@ export interface components {
             created_at: string;
             delivered_at?: string;
             id: string;
-            kind: string;
+            /** @enum {string} */
+            kind: "alert" | "digest" | "resolution";
             last_attempted_at?: string;
             last_error?: string;
             org_id: string;
             payload: unknown;
+            /** @description The report of a digest delivery. Absent on other deliveries. */
             report_id?: string;
-            rule_id: string;
+            /** @description The alert rule of an alert or resolution delivery. Absent on a digest delivery. */
+            rule_id?: string;
             send_after: string;
-            status: string;
+            /** @enum {string} */
+            status: "pending" | "processing" | "succeeded" | "failed" | "cancelled";
             updated_at: string;
         };
         DeliveryEntry: {
@@ -3179,14 +3189,18 @@ export interface components {
             created_at: string;
             delivered_at?: string;
             id: string;
-            kind: string;
+            /** @enum {string} */
+            kind: "alert" | "digest" | "resolution";
             last_attempted_at?: string;
             last_error?: string;
             org_id: string;
+            /** @description The report of a digest delivery. Absent on other deliveries. */
             report_id?: string;
-            rule_id: string;
+            /** @description The alert rule of an alert or resolution delivery. Absent on a digest delivery. */
+            rule_id?: string;
             send_after: string;
-            status: string;
+            /** @enum {string} */
+            status: "pending" | "processing" | "succeeded" | "failed" | "cancelled";
             updated_at: string;
         };
         DiscoverBody: {
@@ -4089,8 +4103,10 @@ export interface components {
             org_id: string;
             scheduled_time: string;
             send_on_empty: boolean;
-            severity_threshold?: string;
-            status: string;
+            /** @enum {string} */
+            severity_threshold?: "critical" | "high" | "medium" | "low";
+            /** @enum {string} */
+            status: "active" | "paused";
             timezone: string;
             updated_at: string;
             watchlist_ids: string[];
@@ -4161,6 +4177,8 @@ export interface components {
             readonly $schema?: string;
             created_at: string;
             id: string;
+            /** @description Whether the caller created the search. */
+            is_creator: boolean;
             is_shared: boolean;
             name: string;
             nl_query?: string;
@@ -4175,7 +4193,8 @@ export interface components {
              */
             readonly $schema?: string;
             created_at: string;
-            default_role: string;
+            /** @enum {string} */
+            default_role: "viewer" | "member";
             enabled: boolean;
             id: string;
             org_id: string;
@@ -4189,7 +4208,8 @@ export interface components {
             external_id: string | null;
             id: string;
             mapped_group_id: string | null;
-            mapped_role: string | null;
+            /** @enum {string|null} */
+            mapped_role: "viewer" | "member" | "admin" | null;
             /** Format: int64 */
             member_count: number;
         };
@@ -4205,7 +4225,8 @@ export interface components {
             external_id: string | null;
             id: string;
             mapped_group_id: string | null;
-            mapped_role: string | null;
+            /** @enum {string|null} */
+            mapped_role: "viewer" | "member" | "admin" | null;
             updated_at: string;
         };
         SecurityEventRow: {
@@ -7882,6 +7903,15 @@ export interface operations {
                     "application/json": components["schemas"]["TestChannelResult"];
                 };
             };
+            /** @description The test notification was not delivered; error says why */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TestChannelResult"];
+                };
+            };
             /** @description Error */
             default: {
                 headers: {
@@ -8003,7 +8033,7 @@ export interface operations {
                 /** @description Filter by channel ID */
                 channel_id?: string;
                 /** @description Filter by status */
-                status?: string;
+                status?: "pending" | "processing" | "succeeded" | "failed" | "cancelled";
                 /** @description Pagination cursor */
                 cursor?: string;
                 /** @description Max items per page (1-200, default 50) */

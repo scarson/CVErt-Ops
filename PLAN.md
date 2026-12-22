@@ -222,7 +222,7 @@ If several CVE IDs appear in the `aliases` array (rare but possible), the lowest
 
 **Late-binding alias migration (required, in the merge pipeline):** The alias resolution rule (use CVE ID as `cve_id` PK when present in `aliases`) handles the case where an alias is known at ingest time. However, GHSA/OSV frequently publish advisories (`GHSA-1234`) days or weeks before MITRE mints the official CVE ID. On Day 1, the advisory is stored under `GHSA-1234`. On Day 10, the advisory is updated to include `CVE-2026-9999` in its `aliases`. The merge pipeline (`bindAdvisoryToCVE` in `internal/merge/pipeline.go`) looks up the advisory by `(source_name, source_id)` and, when it is stored under its native ID, moves it to the CVE ID before the normal merge:
 - If the advisory is the native-ID record's only source, the record is renamed to the CVE ID, or merged into the CVE's existing record, with every child table and the CVE's alert events moved with it. A watchlist item that names the old ID keeps it: an item is the CVE that its user chose, and it matches again if that CVE is ingested.
-- An EPSS score belongs to one CVE ID, so a renamed record drops the score it had and takes the one staged for its own ID, if any.
+- An EPSS score belongs to one CVE ID, so a renamed record drops the score it had and takes the one staged for its own ID, if any. When alert events move with a record, `date_epss_updated` is stamped too, so the next EPSS run resolves an EPSS-only rule's event that the new ID's score, or its lack of one, no longer supports.
 - If other sources remain on the native-ID record, only this advisory's source row moves.
 
 Without this migration, the database ends up with two separate rows (`GHSA-1234` and `CVE-2026-9999`) that the merge pipeline never reconciles, fragmenting alert history and tracking. A moved CVE is re-checked by the alert evaluators (§10.3).
@@ -441,7 +441,7 @@ Fields (illustrative):
 - `kev_ransomware_use` (bool) — CISA KEV records known ransomware campaign use; false for a CVE not in KEV
 - `kev_date_added`, `kev_due_date` (timestamptz, nullable) — CISA KEV's date added and remediation due date, calendar dates stored at 00:00 UTC; NULL for a CVE not in KEV
 - `epss_score` (float, nullable) — current score from FIRST.org; updated by the EPSS adapter only when the score actually changes (see section 5.3 for required `IS DISTINCT FROM` guard)
-- `date_epss_updated` (timestamptz, nullable) — timestamp of the most recent `epss_score` write; used as cursor by the dedicated EPSS rule evaluator (see section 5.3 and 10.3); set to `now()` only when the score actually changes (not on no-op writes suppressed by `IS DISTINCT FROM`)
+- `date_epss_updated` (timestamptz, nullable) — timestamp of the most recent `epss_score` write; used as cursor by the dedicated EPSS rule evaluator (see section 5.3 and 10.3); set to `now()` only when the score actually changes (not on no-op writes suppressed by `IS DISTINCT FROM`), or when a rename moves alert events to the CVE
 - `material_hash` (hash of "material fields" used for alert dedupe; does NOT include `epss_score` — see section 5.3)
 
 Note: `fts_document` is **not** on `cves`. It lives in `cve_search_index` (see section 4.2). This separates high-frequency `cves` writes (timestamps, epss_score) from GIN index writes.
@@ -535,7 +535,7 @@ Including `epss_score` in `material_hash` requires a dedup gate (±threshold com
 
 **Design (required):**
 - The EPSS adapter updates `cves` using a conditional SQL write: `UPDATE cves SET epss_score = $1, date_epss_updated = now() WHERE cve_id = $2 AND epss_score IS DISTINCT FROM $1`. This ensures `date_epss_updated` is bumped **only when the score actually changes**. Without this guard, every daily EPSS run (~250,000 rows) would write 250k dead tuples to Postgres via MVCC and cause the EPSS evaluator to needlessly re-evaluate every CVE against all active alert rules. `IS DISTINCT FROM` handles NULL-safe comparison (`NULL IS DISTINCT FROM 0.5` → true; `NULL IS DISTINCT FROM NULL` → false). No dedup gate. No baseline column.
-- `date_epss_updated` is set to `now()` only when the score actually changes (when the `IS DISTINCT FROM` guard allows the write through).
+- By the EPSS feed, `date_epss_updated` is set to `now()` only when the score actually changes (when the `IS DISTINCT FROM` guard allows the write through). The one other writer is a CVE rename that moves alert events (section 3.2).
 - The write leaves out rejected and withdrawn CVEs. The EPSS file still lists some of them, and their scores stay cleared (§10.3, "Tombstone handling"). A CVE that becomes active again gets its score from the next EPSS file.
 
 **Critical implementation detail — `RowsAffected` is ambiguous after `IS DISTINCT FROM` (required):**

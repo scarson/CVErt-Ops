@@ -738,9 +738,11 @@ func migrateCVEPK(ctx context.Context, tx *sql.Tx, oldID, newID string) error {
 
 	// A moved alert may not match its new CVE, and must resolve when it does not.
 	// The re-check stamp above brings the CVE to the batch evaluator, which selects
-	// on either date; a CVE whose alerts moved is also marked modified here.
+	// on either date; a CVE whose alerts moved is also marked modified here. The EPSS
+	// evaluator, which alone runs EPSS-only rules, selects on the date of the score, so
+	// that date is stamped too, even when newID has no score.
 	if _, err := tx.ExecContext(ctx,
-		"UPDATE cves SET date_modified_canonical = now() WHERE cve_id = $1", newID); err != nil {
+		"UPDATE cves SET date_modified_canonical = now(), date_epss_updated = now() WHERE cve_id = $1", newID); err != nil {
 		return fmt.Errorf("mark moved alert target (%s→%s): %w", oldID, newID, err)
 	}
 	return nil

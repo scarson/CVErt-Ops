@@ -23,6 +23,7 @@
 - **A saved form is released before its page or dialog closes.** Until then a failed save still counts as unsaved.
 - **The two forms differed in small ways, and each kept the safer one**: a lost answer to a create says that the record may be there; nothing is sent after the page was left; conditions changed elsewhere are told even if an earlier save read them.
 - **One time limit of 60 seconds, body included, as in the Go client** (`internal/apiclient`). The server's own limits are 14 seconds for a statement, 10 for a dry run and 30 for an AI call or a version check. A request over it becomes a 504, which `isUnconfirmed` already reads as "no answer came back".
+- **A token refresh gets 15 seconds in every browser**, as it had under the cross-tab lock. The server takes a used refresh token for stolen after 30 seconds and then ends every session, so a refresh whose answer was lost must be given up early enough to be repeated (PLAN.md section 7.1).
 - **Refused GETs take turns, `Retry-After` apart, for the whole tab**, since that is how fast the server has room again. A turn more than 5 seconds away is not taken, so twelve requests refused at once send five more over five seconds. No request is repeated twice, and no write at all.
 - **Every page turned in a saved search loads the search again, after the results.** Its answer to a run names no version. This costs one request for each page.
 
@@ -32,10 +33,13 @@
 - **Dialogs with the same z-index stack in the order they are rendered.** The question is rendered only while it is asked, or it lies under the dialog it is about.
 - **An open dialog keeps keyboard focus**, so the answer is given only after the question has left the screen. Otherwise the heading of the next page does not get focus.
 - **`truncate` needs a width to cut at**: in a column with `items-start`, a text is as wide as it wants to be.
+- **A dialog of reka-ui always refers to a description.** One that has none needs `:aria-describedby="undefined"`, as the mobile navigation has.
+- **In jsdom a dialog is gone at once when it closes.** In a browser its form stays for a moment, so a test that a saved form holds nothing up has to mount the form alone.
+- **Pressing Back three times or more, quickly, while the question is on screen asks it a second time** after "Keep editing". Every address and the changes are kept.
 - **lucide icons are hidden from screen readers by default** (`aria-hidden`), unless they get a label, a role or a title.
 
 ## Quality checks
 
-- **Frontend:** the whole Vitest suite (2362 tests), lint, type-check and build passed after `dev` was merged
+- **Frontend:** the whole Vitest suite (2388 tests), lint, type-check and build passed after `dev` was merged. `src/__tests__/App.test.ts` mounts the app with its own router, so the guard and the question cannot get lost there
 - **Chromium with an invented API:** the changed pages at 1280 and 375 px, dark and light; Back, reload, org switch, sign-out, dialogs over dialogs, a repeated and an abandoned request, and a request that hangs
 - **Not run against a server**

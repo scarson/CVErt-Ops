@@ -3075,12 +3075,22 @@ export interface components {
              */
             readonly $schema?: string;
             ai_summary: boolean | null;
+            /**
+             * @description How often the report runs. Omitted means daily. A weekly report needs weekday.
+             * @enum {string}
+             */
+            frequency?: "daily" | "weekly";
             name: string;
             scheduled_time: string;
             send_on_empty: boolean | null;
             severity_threshold: string | null;
             timezone: string;
             watchlist_ids: string[];
+            /**
+             * @description The day a weekly report runs, in the report's timezone. A daily report has no weekday.
+             * @enum {string}
+             */
+            weekday?: "monday" | "tuesday" | "wednesday" | "thursday" | "friday" | "saturday" | "sunday";
         };
         CreateSSOBody: {
             /**
@@ -3926,6 +3936,11 @@ export interface components {
              */
             readonly $schema?: string;
             ai_summary?: boolean;
+            /**
+             * @description How often the report runs. Changing it to weekly needs weekday. Changing it to daily clears the weekday.
+             * @enum {string}
+             */
+            frequency?: "daily" | "weekly";
             name?: string;
             scheduled_time?: string;
             send_on_empty?: boolean;
@@ -3933,6 +3948,11 @@ export interface components {
             status?: string;
             timezone?: string;
             watchlist_ids?: string[];
+            /**
+             * @description The day a weekly report runs, in the report's timezone. Refused when the report is or becomes daily.
+             * @enum {string}
+             */
+            weekday?: "monday" | "tuesday" | "wednesday" | "thursday" | "friday" | "saturday" | "sunday";
         };
         PatchSCIMConfigBody: {
             /**
@@ -4060,6 +4080,8 @@ export interface components {
             readonly $schema?: string;
             ai_summary: boolean;
             created_at: string;
+            /** @enum {string} */
+            frequency: "daily" | "weekly";
             id: string;
             last_run_at?: string;
             name: string;
@@ -4072,6 +4094,11 @@ export interface components {
             timezone: string;
             updated_at: string;
             watchlist_ids: string[];
+            /**
+             * @description The day a weekly report runs, in the report's timezone. Absent from a daily report.
+             * @enum {string}
+             */
+            weekday?: "monday" | "tuesday" | "wednesday" | "thursday" | "friday" | "saturday" | "sunday";
         };
         ResendVerificationOutputBody: {
             /**

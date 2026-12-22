@@ -28,12 +28,16 @@ type createReportBody struct {
 	WatchlistIDs      []string `json:"watchlist_ids"`      // nil = all watchlists
 	SendOnEmpty       *bool    `json:"send_on_empty"`
 	AISummary         *bool    `json:"ai_summary"`
+	Frequency         *string  `json:"frequency,omitempty" enum:"daily,weekly" doc:"How often the report runs. Omitted means daily. A weekly report needs weekday."`
+	Weekday           *string  `json:"weekday,omitempty" enum:"monday,tuesday,wednesday,thursday,friday,saturday,sunday" doc:"The day a weekly report runs, in the report's timezone. A daily report has no weekday."`
 }
 
 type patchReportBody struct {
 	Name              *string   `json:"name,omitempty"`
 	ScheduledTime     *string   `json:"scheduled_time,omitempty"`
 	Timezone          *string   `json:"timezone,omitempty"`
+	Frequency         *string   `json:"frequency,omitempty" enum:"daily,weekly" doc:"How often the report runs. Changing it to weekly needs weekday. Changing it to daily clears the weekday."`
+	Weekday           *string   `json:"weekday,omitempty" enum:"monday,tuesday,wednesday,thursday,friday,saturday,sunday" doc:"The day a weekly report runs, in the report's timezone. Refused when the report is or becomes daily."`
 	SeverityThreshold *string   `json:"severity_threshold,omitempty"`
 	WatchlistIDs      *[]string `json:"watchlist_ids,omitempty"`
 	SendOnEmpty       *bool     `json:"send_on_empty,omitempty"`
@@ -47,6 +51,8 @@ type reportEntry struct {
 	Name              string   `json:"name"`
 	ScheduledTime     string   `json:"scheduled_time"`
 	Timezone          string   `json:"timezone"`
+	Frequency         string   `json:"frequency" enum:"daily,weekly"`
+	Weekday           *string  `json:"weekday,omitzero" nullable:"false" enum:"monday,tuesday,wednesday,thursday,friday,saturday,sunday" doc:"The day a weekly report runs, in the report's timezone. Absent from a daily report."`
 	NextRunAt         string   `json:"next_run_at"`
 	LastRunAt         *string  `json:"last_run_at,omitzero" nullable:"false"`
 	SeverityThreshold *string  `json:"severity_threshold,omitzero" nullable:"false"`
@@ -71,6 +77,7 @@ func reportToEntry(r store.ScheduledReportRow) reportEntry {
 		Name:          r.Name,
 		ScheduledTime: r.ScheduledTime,
 		Timezone:      r.Timezone,
+		Frequency:     r.Frequency,
 		NextRunAt:     r.NextRunAt.Format(time.RFC3339),
 		WatchlistIDs:  ids,
 		SendOnEmpty:   r.SendOnEmpty,
@@ -78,6 +85,9 @@ func reportToEntry(r store.ScheduledReportRow) reportEntry {
 		Status:        r.Status,
 		CreatedAt:     r.CreatedAt.Format(time.RFC3339),
 		UpdatedAt:     r.UpdatedAt.Format(time.RFC3339),
+	}
+	if r.Weekday.Valid {
+		entry.Weekday = &r.Weekday.String
 	}
 	if r.LastRunAt.Valid {
 		s := r.LastRunAt.Time.Format(time.RFC3339)
@@ -95,6 +105,37 @@ var validSeverityThresholds = map[string]bool{
 	"high":     true,
 	"medium":   true,
 	"low":      true,
+}
+
+// reportScheduleProblem returns the error of a report's frequency and weekday, or nil when
+// they are valid together. weekday is nil when the report has none.
+func reportScheduleProblem(frequency string, weekday *string) *huma.ErrorDetail {
+	switch {
+	case frequency != notify.DigestDaily && frequency != notify.DigestWeekly:
+		return &huma.ErrorDetail{Message: "frequency must be daily or weekly", Location: "body.frequency", Value: frequency}
+	case weekday != nil && !notify.ValidDigestWeekday(*weekday):
+		return &huma.ErrorDetail{Message: "weekday must be monday, tuesday, wednesday, thursday, friday, saturday, or sunday", Location: "body.weekday", Value: *weekday}
+	case frequency == notify.DigestWeekly && weekday == nil:
+		return &huma.ErrorDetail{Message: "weekday is required for a weekly report", Location: "body.weekday"}
+	case frequency == notify.DigestDaily && weekday != nil:
+		return &huma.ErrorDetail{Message: "weekday applies only to a weekly report", Location: "body.weekday", Value: *weekday}
+	}
+	return nil
+}
+
+// reportScheduleAudit returns the members of a report's audit state that describe when
+// it runs. A daily report has no weekday.
+func reportScheduleAudit(r *store.ScheduledReportRow) map[string]any {
+	state := map[string]any{
+		"name":           r.Name,
+		"scheduled_time": r.ScheduledTime,
+		"timezone":       r.Timezone,
+		"frequency":      r.Frequency,
+	}
+	if r.Weekday.Valid {
+		state["weekday"] = r.Weekday.String
+	}
+	return state
 }
 
 // ── Handlers ──────────────────────────────────────────────────────────────────
@@ -131,8 +172,22 @@ func (srv *Server) createReportHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	frequency := notify.DigestDaily
+	if req.Frequency != nil {
+		frequency = *req.Frequency
+	}
+	if detail := reportScheduleProblem(frequency, req.Weekday); detail != nil {
+		writeProblemWithErrors(w, http.StatusUnprocessableEntity, "validation failed", detail)
+		return
+	}
+	var weekday sql.NullString
+	if req.Weekday != nil {
+		weekday = sql.NullString{String: *req.Weekday, Valid: true}
+	}
+
 	schedule := notify.DigestSchedule{
-		Frequency: notify.DigestDaily,
+		Frequency: frequency,
+		Weekday:   weekday.String,
 		TimeOfDay: req.ScheduledTime,
 		Timezone:  req.Timezone,
 	}
@@ -157,6 +212,8 @@ func (srv *Server) createReportHandler(w http.ResponseWriter, r *http.Request) {
 		Name:          req.Name,
 		ScheduledTime: req.ScheduledTime,
 		Timezone:      req.Timezone,
+		Frequency:     sql.NullString{String: frequency, Valid: true},
+		Weekday:       weekday,
 		NextRunAt:     nextRun,
 		WatchlistIds:  watchlistIDs,
 		SendOnEmpty:   req.SendOnEmpty == nil || *req.SendOnEmpty,
@@ -186,7 +243,7 @@ func (srv *Server) createReportHandler(w http.ResponseWriter, r *http.Request) {
 		EntityID:   row.ID.String(),
 		EntityName: row.Name,
 		Success:    true,
-		NewState:   map[string]any{"name": row.Name, "scheduled_time": row.ScheduledTime, "timezone": row.Timezone},
+		NewState:   reportScheduleAudit(row),
 	})
 }
 
@@ -280,7 +337,7 @@ func (srv *Server) patchReportHandler(w http.ResponseWriter, r *http.Request) {
 	recalcNextRun := false
 
 	if req.Name != nil {
-		if *req.Name == "" {
+		if strings.TrimSpace(*req.Name) == "" {
 			writeProblemWithErrors(w, http.StatusUnprocessableEntity, "validation failed",
 				&huma.ErrorDetail{Message: "name must not be empty", Location: "body.name", Value: ""})
 			return
@@ -297,6 +354,25 @@ func (srv *Server) patchReportHandler(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		params.Timezone = *req.Timezone
+		recalcNextRun = true
+	}
+	if req.Frequency != nil || req.Weekday != nil {
+		if req.Frequency != nil {
+			params.Frequency = *req.Frequency
+		}
+		// A weekly report keeps its weekday unless another is sent. A daily one has none.
+		weekday := req.Weekday
+		if weekday == nil && params.Frequency == notify.DigestWeekly && current.Weekday.Valid {
+			weekday = &current.Weekday.String
+		}
+		if detail := reportScheduleProblem(params.Frequency, weekday); detail != nil {
+			writeProblemWithErrors(w, http.StatusUnprocessableEntity, "validation failed", detail)
+			return
+		}
+		params.Weekday = sql.NullString{}
+		if weekday != nil {
+			params.Weekday = sql.NullString{String: *weekday, Valid: true}
+		}
 		recalcNextRun = true
 	}
 	if req.SeverityThreshold != nil {
@@ -344,7 +420,8 @@ func (srv *Server) patchReportHandler(w http.ResponseWriter, r *http.Request) {
 
 	if recalcNextRun {
 		schedule := notify.DigestSchedule{
-			Frequency: notify.DigestDaily,
+			Frequency: params.Frequency,
+			Weekday:   params.Weekday.String,
 			TimeOfDay: params.ScheduledTime,
 			Timezone:  params.Timezone,
 		}
@@ -358,6 +435,10 @@ func (srv *Server) patchReportHandler(w http.ResponseWriter, r *http.Request) {
 
 	updated, err := srv.store.UpdateScheduledReport(r.Context(), orgID, id, params)
 	if err != nil {
+		if isUniqueViolation(err) {
+			writeProblem(w, http.StatusConflict, "a report with this name already exists")
+			return
+		}
 		slog.ErrorContext(r.Context(), "update scheduled report", "error", err)
 		writeProblem(w, http.StatusInternalServerError, "internal error")
 		return
@@ -367,6 +448,8 @@ func (srv *Server) patchReportHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, reportToEntry(*updated))
+	oldState, newState := reportScheduleAudit(current), reportScheduleAudit(updated)
+	oldState["status"], newState["status"] = current.Status, updated.Status
 	srv.auditLog(r, audit.Entry{
 		OrgID:      orgID,
 		Action:     "update",
@@ -374,8 +457,8 @@ func (srv *Server) patchReportHandler(w http.ResponseWriter, r *http.Request) {
 		EntityID:   id.String(),
 		EntityName: updated.Name,
 		Success:    true,
-		OldState:   map[string]any{"name": current.Name, "scheduled_time": current.ScheduledTime, "status": current.Status},
-		NewState:   map[string]any{"name": updated.Name, "scheduled_time": updated.ScheduledTime, "status": updated.Status},
+		OldState:   oldState,
+		NewState:   newState,
 	})
 }
 

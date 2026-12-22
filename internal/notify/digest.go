@@ -252,7 +252,8 @@ func nextRunAfter(report store.ScheduledReportRow, now time.Time) (time.Time, er
 		after = report.NextRunAt
 	}
 	return DigestSchedule{
-		Frequency: DigestDaily,
+		Frequency: report.Frequency,
+		Weekday:   report.Weekday.String,
 		TimeOfDay: report.ScheduledTime,
 		Timezone:  report.Timezone,
 	}.NextAfter(after)

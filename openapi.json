@@ -2837,6 +2837,14 @@
               "null"
             ]
           },
+          "frequency": {
+            "description": "How often the report runs. Omitted means daily. A weekly report needs weekday.",
+            "enum": [
+              "daily",
+              "weekly"
+            ],
+            "type": "string"
+          },
           "name": {
             "type": "string"
           },
@@ -2863,6 +2871,19 @@
               "type": "string"
             },
             "type": "array"
+          },
+          "weekday": {
+            "description": "The day a weekly report runs, in the report's timezone. A daily report has no weekday.",
+            "enum": [
+              "monday",
+              "tuesday",
+              "wednesday",
+              "thursday",
+              "friday",
+              "saturday",
+              "sunday"
+            ],
+            "type": "string"
           }
         },
         "required": [
@@ -5008,6 +5029,14 @@
           "ai_summary": {
             "type": "boolean"
           },
+          "frequency": {
+            "description": "How often the report runs. Changing it to weekly needs weekday. Changing it to daily clears the weekday.",
+            "enum": [
+              "daily",
+              "weekly"
+            ],
+            "type": "string"
+          },
           "name": {
             "type": "string"
           },
@@ -5031,6 +5060,19 @@
               "type": "string"
             },
             "type": "array"
+          },
+          "weekday": {
+            "description": "The day a weekly report runs, in the report's timezone. Refused when the report is or becomes daily.",
+            "enum": [
+              "monday",
+              "tuesday",
+              "wednesday",
+              "thursday",
+              "friday",
+              "saturday",
+              "sunday"
+            ],
+            "type": "string"
           }
         },
         "type": "object"
@@ -5340,6 +5382,13 @@
           "created_at": {
             "type": "string"
           },
+          "frequency": {
+            "enum": [
+              "daily",
+              "weekly"
+            ],
+            "type": "string"
+          },
           "id": {
             "type": "string"
           },
@@ -5378,6 +5427,19 @@
               "type": "string"
             },
             "type": "array"
+          },
+          "weekday": {
+            "description": "The day a weekly report runs, in the report's timezone. Absent from a daily report.",
+            "enum": [
+              "monday",
+              "tuesday",
+              "wednesday",
+              "thursday",
+              "friday",
+              "saturday",
+              "sunday"
+            ],
+            "type": "string"
           }
         },
         "required": [
@@ -5386,6 +5448,7 @@
           "name",
           "scheduled_time",
           "timezone",
+          "frequency",
           "next_run_at",
           "watchlist_ids",
           "send_on_empty",

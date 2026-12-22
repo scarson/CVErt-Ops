@@ -3,6 +3,7 @@
 package notify
 
 import (
+	"database/sql"
 	"strings"
 	"testing"
 	"time"
@@ -188,25 +189,34 @@ func TestDigestSchedule_NextAfter_OneRunPerPeriod(t *testing.T) {
 
 func TestNextRunAfter(t *testing.T) {
 	t.Parallel()
-	report := store.ScheduledReportRow{
+	daily := store.ScheduledReportRow{
+		Frequency:     DigestDaily,
 		ScheduledTime: "09:00:00",
 		Timezone:      "UTC",
-		NextRunAt:     mustParseUTC(t, "2026-12-22T09:00:00Z"),
+		NextRunAt:     mustParseUTC(t, "2026-12-22T09:00:00Z"), // a Tuesday
 	}
+	weekly := daily
+	weekly.Frequency = DigestWeekly
+	weekly.Weekday = sql.NullString{String: "tuesday", Valid: true}
 	cases := []struct {
-		name string
-		now  string
-		want string
+		name   string
+		report store.ScheduledReportRow
+		now    string
+		want   string
 	}{
 		// Reports are claimed by the database's clock, which can be ahead of the worker's.
-		{"worker clock behind the slot it runs", "2026-12-22T08:59:58Z", "2026-12-23T09:00:00Z"},
-		{"on time", "2026-12-22T09:00:40Z", "2026-12-23T09:00:00Z"},
-		{"three days late", "2026-12-25T09:00:40Z", "2026-12-26T09:00:00Z"},
+		{"daily, worker clock behind the slot it runs", daily, "2026-12-22T08:59:58Z", "2026-12-23T09:00:00Z"},
+		{"daily, on time", daily, "2026-12-22T09:00:40Z", "2026-12-23T09:00:00Z"},
+		{"daily, three days late", daily, "2026-12-25T09:00:40Z", "2026-12-26T09:00:00Z"},
+		{"weekly, worker clock behind the slot it runs", weekly, "2026-12-22T08:59:58Z", "2026-12-29T09:00:00Z"},
+		{"weekly, on time", weekly, "2026-12-22T09:00:40Z", "2026-12-29T09:00:00Z"},
+		{"weekly, three days late", weekly, "2026-12-25T09:00:40Z", "2026-12-29T09:00:00Z"},
+		{"weekly, three weeks late", weekly, "2027-01-12T09:00:40Z", "2027-01-19T09:00:00Z"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			got, err := nextRunAfter(report, mustParseUTC(t, tc.now))
+			got, err := nextRunAfter(tc.report, mustParseUTC(t, tc.now))
 			if err != nil {
 				t.Fatalf("nextRunAfter: %v", err)
 			}

@@ -11,7 +11,7 @@
 | Schedule | `internal/notify/digest_schedule.go` | `DigestSchedule.NextAfter`: the first run strictly after an instant, daily or on one weekday, built from the calendar date |
 | Storage | migration 000076, `scheduled_reports.sql`, `internal/store/scheduled_report.go` | `frequency` and `weekday` with constraints. `UpdateScheduledReport` takes an edit callback and holds the report's row lock from the read to the write |
 | API | `internal/api/reports.go` | `frequency` and `weekday` on create, PATCH and responses. 409 for a taken name and 422 for a blank one on PATCH. Only IANA time zones, and no fraction of a second in the time |
-| Messages | `internal/notify/digest.go`, digest email templates, `slack.go` | `frequency` in the payload, "Weekly Digest" or "Daily Digest" in the email, one text for an empty digest |
+| Messages | `internal/notify/digest.go`, digest email templates, `message_content.go` | `frequency` in the payload, "Weekly Digest" or "Daily Digest" in the email, one text for an empty digest |
 
 ## Key implementation decisions
 
@@ -19,7 +19,7 @@
 - **Fields that do not depend on the stored report are checked before the transaction.** A PATCH with an invalid field therefore answers 422 even when the report does not exist.
 - **`ValidDigestTimezone` decides which time zones a report can have.** `time.LoadLocation` also takes `Local`, `localtime`, `posixrules`, `Factory`, `./UTC` and, on some hosts, `posix/` and `right/` copies. A blank zone means UTC on create, and the API description makes the field optional. PATCH refuses blank.
 - **`CreateScheduledReportParams.Frequency` is nullable, and null is daily**, the column's default. The API always passes a value.
-- **`DigestTemplateData` carries the empty text**, so the email and Slack take it from one constant, `digestEmptyText`.
+- **`DigestTemplateData` carries the empty text**, and the Slack and Teams renderers read it through `parseMessageContent`, so all three take it from one constant, `digestEmptyText`.
 
 ## Gotchas discovered
 

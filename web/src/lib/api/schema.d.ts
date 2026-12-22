@@ -2655,7 +2655,7 @@ export interface components {
              * @example /api/v1/schemas/ChannelCreateEntry.json
              */
             readonly $schema?: string;
-            /** @description Secrets are masked for every role. custom_headers keeps header names with each value replaced by [REDACTED]; url is reduced to scheme://host/***. A webhook format of json or slack is shown unmasked; a webhook config stored without a format is delivered as json. The value of any field delivery does not read is replaced by [REDACTED]. */
+            /** @description Secrets are masked for every role. custom_headers keeps header names with each value replaced by [REDACTED]; url is reduced to scheme://host/***. A webhook format of json, slack or teams is shown unmasked; teams posts to a Microsoft Teams workflow, which must accept requests from Anyone (no Microsoft sign-in) and fails when a custom Authorization header is sent, and format is required for a Power Automate host; a webhook config stored without a format is delivered as json. The value of any field delivery does not read is replaced by [REDACTED]. */
             config: unknown;
             /** Format: date-time */
             created_at: string;
@@ -2678,7 +2678,7 @@ export interface components {
              * @example /api/v1/schemas/ChannelEntry.json
              */
             readonly $schema?: string;
-            /** @description Secrets are masked for every role. custom_headers keeps header names with each value replaced by [REDACTED]; url is reduced to scheme://host/***. A webhook format of json or slack is shown unmasked; a webhook config stored without a format is delivered as json. The value of any field delivery does not read is replaced by [REDACTED]. */
+            /** @description Secrets are masked for every role. custom_headers keeps header names with each value replaced by [REDACTED]; url is reduced to scheme://host/***. A webhook format of json, slack or teams is shown unmasked; teams posts to a Microsoft Teams workflow, which must accept requests from Anyone (no Microsoft sign-in) and fails when a custom Authorization header is sent, and format is required for a Power Automate host; a webhook config stored without a format is delivered as json. The value of any field delivery does not read is replaced by [REDACTED]. */
             config: unknown;
             /** Format: date-time */
             created_at: string;
@@ -3029,7 +3029,7 @@ export interface components {
              * @example /api/v1/schemas/CreateChannelBody.json
              */
             readonly $schema?: string;
-            /** @description A JSON object. Webhook channels take url (required, not blank), custom_headers (an object of header names to string values) and format (json for the CVErt Ops JSON body, slack for Slack Block Kit messages; when omitted, the stored config is given slack if the url's host is hooks.slack.com and json otherwise); email channels take recipients (an array of 1 to 50 RFC 5322 addresses, no address twice). Key names are case-sensitive, and any other key is refused. A custom header name must be an HTTP token and differ from the other names by more than letter case; a value must not contain a control character other than tab. These names are reserved and refused: Host, Content-Type, Content-Length, Transfer-Encoding, Connection, Upgrade, Keep-Alive, Proxy-Connection, TE, Trailer, X-CVErt-Timestamp, X-CVErtOps-Signature, X-CVErtOps-Signature-Secondary. */
+            /** @description A JSON object. Webhook channels take url (required, not blank), custom_headers (an object of header names to string values) and format (json for the CVErt Ops JSON body, slack for Slack Block Kit messages, teams for Adaptive Cards posted by a Microsoft Teams workflow; required when the url's host is a Power Automate host, one that ends in .logic.azure.com or .api.powerplatform.com; when omitted for any other host, the stored config is given slack if the host is hooks.slack.com and json otherwise). A Teams workflow must accept requests from Anyone, that is without a Microsoft sign-in, and a custom Authorization header makes such a workflow fail; email channels take recipients (an array of 1 to 50 RFC 5322 addresses, no address twice). Key names are case-sensitive, and any other key is refused. A custom header name must be an HTTP token and differ from the other names by more than letter case; a value must not contain a control character other than tab. These names are reserved and refused: Host, Content-Type, Content-Length, Transfer-Encoding, Connection, Upgrade, Keep-Alive, Proxy-Connection, TE, Trailer, X-CVErt-Timestamp, X-CVErtOps-Signature, X-CVErtOps-Signature-Secondary. */
             config: unknown;
             name: string;
             type: string;
@@ -3916,7 +3916,7 @@ export interface components {
              * @example /api/v1/schemas/PatchChannelBody.json
              */
             readonly $schema?: string;
-            /** @description Replaces the whole config, with the keys the channel's type takes: url (not blank), custom_headers and format (json or slack) for webhook, recipients (1 to 50 RFC 5322 addresses, no address twice) for email. Key names are case-sensitive, and any other key is refused. A custom header name must be an HTTP token and differ from the other names by more than letter case; a value must not contain a control character other than tab. These names are reserved and refused: Host, Content-Type, Content-Length, Transfer-Encoding, Connection, Upgrade, Keep-Alive, Proxy-Connection, TE, Trailer, X-CVErt-Timestamp, X-CVErtOps-Signature, X-CVErtOps-Signature-Secondary. Masked values read from this API may be sent back to keep the stored secret while the webhook scheme and host are unchanged. A changed scheme or host needs each secret sent again. A webhook config sent without format is given one as on create: slack if the url's host is hooks.slack.com, json otherwise. */
+            /** @description Replaces the whole config, with the keys the channel's type takes: url (not blank), custom_headers and format (json, slack or teams) for webhook, recipients (1 to 50 RFC 5322 addresses, no address twice) for email. Key names are case-sensitive, and any other key is refused. A custom header name must be an HTTP token and differ from the other names by more than letter case; a value must not contain a control character other than tab. These names are reserved and refused: Host, Content-Type, Content-Length, Transfer-Encoding, Connection, Upgrade, Keep-Alive, Proxy-Connection, TE, Trailer, X-CVErt-Timestamp, X-CVErtOps-Signature, X-CVErtOps-Signature-Secondary. Masked values read from this API may be sent back to keep the stored secret while the webhook scheme and host are unchanged. A changed scheme or host needs each secret sent again. A webhook config sent without format is given one as on create: slack if the url's host is hooks.slack.com, json otherwise. For a Power Automate host, one that ends in .logic.azure.com or .api.powerplatform.com, format is required. A Teams workflow must accept requests from Anyone, that is without a Microsoft sign-in, and a custom Authorization header makes such a workflow fail. */
             config?: unknown;
             name?: string;
         };
@@ -4479,6 +4479,8 @@ export interface components {
              */
             readonly $schema?: string;
             error?: string;
+            /** @description What a successful test does not prove. Set for a webhook channel with format teams: Microsoft accepts a request before the workflow posts the message, so check that the message appeared. */
+            note?: string;
             success: boolean;
         };
         TierResponse: {

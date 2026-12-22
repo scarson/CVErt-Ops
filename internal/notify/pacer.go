@@ -14,6 +14,16 @@ import (
 // several deliveries to one URL can be sent at once by different goroutines or Workers.
 var slackPacer = newDestinationPacer(time.Second, systemClock{})
 
+// teamsPacer paces Teams messages for every Worker in the process. Its interval keeps a
+// URL within every limit Microsoft publishes for posts to a Teams channel: 25 per 300
+// seconds per connection for the workflow step that posts a card, and 100 per hour, 150
+// per 2 hours and 1,800 per day for a webhook on a channel. The last two allow one per 48
+// seconds; the rest is room for channel tests, which are not paced. Microsoft does not say
+// whether the webhook limits apply to workflows, and a message over a limit is accepted
+// from CVErt Ops and then fails inside the workflow, where CVErt Ops cannot see it
+// (PLAN.md §11.2, Teams pacing).
+var teamsPacer = newDestinationPacer(50*time.Second, systemClock{})
+
 // pacerClock is the time source a destinationPacer reads and waits on.
 type pacerClock interface {
 	Now() time.Time

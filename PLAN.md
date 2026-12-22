@@ -697,7 +697,7 @@ The `users` table includes `token_version INT NOT NULL DEFAULT 1`. This value is
 
 **Revocation actions that increment `token_version`:**
 - User changes or resets their password (the same transaction clears a forced reset, invalidates the user's outstanding password reset tokens and forgets the user's remembered devices, §7.4). Change-password stores the new password only while the user is still at the `token_version` its access or pending token was accepted at; otherwise it changes nothing and answers 401, so it cannot overwrite a password set in between.
-- An org admin or a site admin forces a password reset, or an org admin resets the member's MFA
+- An org admin or a site admin forces a password reset (the same transaction sets the flag, forgets the user's remembered devices and invalidates the user's outstanding password reset tokens), or an org admin resets the member's MFA
 - Refresh-token theft detection (below)
 - A site admin disables the user. Enabling the account again does not restore the old version, so the user signs in again.
 

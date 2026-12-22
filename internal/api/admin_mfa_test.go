@@ -841,6 +841,9 @@ func TestAdminForcePasswordReset_AllSideEffects(t *testing.T) {
 		t.Fatalf("CreateRememberDeviceToken: %v", err)
 	}
 
+	// Create an outstanding password reset link for member.
+	link := createResetToken(t, ctx, db, actors.memberID)
+
 	// Record token_version.
 	userBefore, err := srv.store.GetUserByID(ctx, actors.memberID)
 	if err != nil {
@@ -884,6 +887,13 @@ func TestAdminForcePasswordReset_AllSideEffects(t *testing.T) {
 	}
 	if valid {
 		t.Error("expected remember-device token to be deleted after force password reset")
+	}
+
+	// Assert: the reset link mailed before no longer works.
+	linkResp := doResetPassword(t, ctx, ts, link, "password-from-the-old-link")
+	linkResp.Body.Close() //nolint:errcheck,gosec // G104
+	if linkResp.StatusCode != http.StatusBadRequest {
+		t.Errorf("reset with a link from before the forced reset: got %d, want 400", linkResp.StatusCode)
 	}
 
 	// Assert: EventAuthPasswordResetForced event.

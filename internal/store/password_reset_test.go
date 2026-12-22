@@ -411,3 +411,51 @@ func TestResetPassword_ConcurrentDifferentTokens(t *testing.T) {
 		t.Errorf("password hash %q at token_version %d, want the first reset's hash at %d", hash, version, user.TokenVersion+1)
 	}
 }
+
+// A forced password reset ends the user's sessions, remembered devices and reset
+// links together with setting the flag, or changes nothing.
+func TestForcePasswordReset(t *testing.T) {
+	t.Parallel()
+	s := testutil.NewTestDB(t)
+	ctx := context.Background()
+	user := s.MustCreateUser(t, ctx, "force-reset@example.com", "Force Reset", "$argon2id$old", 1)
+	if err := s.CreateRememberDeviceToken(ctx, user.ID, user.TokenVersion, hashCode("device"), time.Now().Add(time.Hour)); err != nil {
+		t.Fatalf("CreateRememberDeviceToken: %v", err)
+	}
+	if err := s.CreatePasswordResetToken(ctx, user.ID, resetTokenHash("link"), time.Now().Add(time.Hour)); err != nil {
+		t.Fatalf("CreatePasswordResetToken: %v", err)
+	}
+	requireState := func(when string, forced bool, version int32) {
+		t.Helper()
+		got, err := s.GetUserByID(ctx, user.ID)
+		if err != nil || got == nil {
+			t.Fatalf("GetUserByID: user=%v err=%v", got, err)
+		}
+		device, err := s.ValidateRememberDeviceToken(ctx, user.ID, hashCode("device"))
+		if err != nil {
+			t.Fatalf("ValidateRememberDeviceToken: %v", err)
+		}
+		link := resetTokenUsable(t, ctx, s, "link")
+		if got.ForcePasswordReset != forced || got.TokenVersion != version || device == forced || link == forced {
+			t.Errorf("%s: forced=%t token_version=%d device=%t link=%t, want forced=%t token_version=%d and the device and link valid only if not forced",
+				when, got.ForcePasswordReset, got.TokenVersion, device, link, forced, version)
+		}
+	}
+
+	if _, err := s.DB().ExecContext(ctx,
+		"ALTER TABLE password_reset_tokens ADD CONSTRAINT test_refuse_use CHECK (used_at IS NULL) NOT VALID"); err != nil {
+		t.Fatalf("add refusing constraint: %v", err)
+	}
+	requirePgConstraint(t, s.ForcePasswordReset(ctx, user.ID), "23514", "test_refuse_use", "ForcePasswordReset")
+	requireState("failed", false, user.TokenVersion)
+	if _, err := s.DB().ExecContext(ctx, "ALTER TABLE password_reset_tokens DROP CONSTRAINT test_refuse_use"); err != nil {
+		t.Fatalf("drop refusing constraint: %v", err)
+	}
+
+	for i := range int32(2) {
+		if err := s.ForcePasswordReset(ctx, user.ID); err != nil {
+			t.Fatalf("ForcePasswordReset: %v", err)
+		}
+		requireState("forced", true, user.TokenVersion+1+i)
+	}
+}

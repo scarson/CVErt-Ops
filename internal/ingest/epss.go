@@ -27,7 +27,14 @@ func EPSSHandler(st *store.Store, applyFn ApplyFunc) worker.Handler {
 // epssHandlerWithStore is the internal implementation that accepts a separate HandlerStore
 // for sync state operations. This enables testing error paths without mocking the full store.
 func epssHandlerWithStore(syncSt HandlerStore, mergeSt *store.Store, applyFn ApplyFunc) worker.Handler {
-	return func(ctx context.Context, _ json.RawMessage) error {
+	return func(ctx context.Context, payload json.RawMessage) error {
+		var p Payload
+		if len(payload) > 0 {
+			if err := json.Unmarshal(payload, &p); err != nil {
+				return fmt.Errorf("unmarshal epss ingest payload: %w", err)
+			}
+		}
+
 		start := time.Now()
 		slog.Info("epss ingest started")
 
@@ -35,6 +42,9 @@ func epssHandlerWithStore(syncSt HandlerStore, mergeSt *store.Store, applyFn App
 		state, err := syncSt.GetFeedSyncState(ctx, "epss")
 		if err != nil {
 			return fmt.Errorf("get feed sync state: %w", err)
+		}
+		if p.skipPaused(state) {
+			return nil
 		}
 
 		var cursor json.RawMessage

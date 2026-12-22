@@ -167,3 +167,17 @@ func (s *Store) HasPendingOrRunningJob(ctx context.Context, lockKey string) (boo
 	}
 	return has, nil
 }
+
+// SetPendingJobPayload replaces the payload of the pending job with lockKey and returns
+// the job's ID, or uuid.Nil when there is no such job, it is running, or it has this
+// payload already.
+func (s *Store) SetPendingJobPayload(ctx context.Context, lockKey string, payload json.RawMessage) (uuid.UUID, error) {
+	id, err := s.q.SetPendingJobPayload(ctx, generated.SetPendingJobPayloadParams{LockKey: lockKey, Payload: payload})
+	if errors.Is(err, sql.ErrNoRows) {
+		return uuid.Nil, nil
+	}
+	if err != nil {
+		return uuid.Nil, fmt.Errorf("set pending job payload: %w", err)
+	}
+	return id, nil
+}

@@ -100,3 +100,10 @@ SELECT EXISTS(
     SELECT 1 FROM job_queue
     WHERE lock_key = @lock_key::text AND status IN ('pending', 'running')
 ) AS has_job;
+
+-- name: SetPendingJobPayload :one
+-- Replaces the payload of the pending job with the lock key. No row when there is no
+-- such job, it is running, or it has this payload already.
+UPDATE job_queue SET payload = @payload
+WHERE lock_key = @lock_key::text AND status = 'pending' AND payload IS DISTINCT FROM @payload
+RETURNING id;

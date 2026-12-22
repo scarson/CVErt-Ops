@@ -241,3 +241,23 @@ func (q *Queries) RecoverStaleJobs(ctx context.Context, dollar_1 interface{}) ([
 	}
 	return items, nil
 }
+
+const setPendingJobPayload = `-- name: SetPendingJobPayload :one
+UPDATE job_queue SET payload = $1
+WHERE lock_key = $2::text AND status = 'pending' AND payload IS DISTINCT FROM $1
+RETURNING id
+`
+
+type SetPendingJobPayloadParams struct {
+	Payload json.RawMessage
+	LockKey string
+}
+
+// Replaces the payload of the pending job with the lock key. No row when there is no
+// such job, it is running, or it has this payload already.
+func (q *Queries) SetPendingJobPayload(ctx context.Context, arg SetPendingJobPayloadParams) (uuid.UUID, error) {
+	row := q.db.QueryRowContext(ctx, setPendingJobPayload, arg.Payload, arg.LockKey)
+	var id uuid.UUID
+	err := row.Scan(&id)
+	return id, err
+}

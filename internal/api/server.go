@@ -291,15 +291,10 @@ func (srv *Server) Handler() http.Handler {
 	}
 
 	// ── Standard chi middleware ───────────────────────────────────────────────
+	// A supplied request ID that holds a credential is discarded before chi adopts it.
+	r.Use(discardCredentialRequestID)
 	r.Use(middleware.RequestID)
-	r.Use(func(next http.Handler) http.Handler {
-		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if reqID := middleware.GetReqID(r.Context()); reqID != "" {
-				w.Header().Set(middleware.RequestIDHeader, reqID)
-			}
-			next.ServeHTTP(w, r)
-		})
-	})
+	r.Use(echoRequestID)
 	r.Use(clientIPMiddleware(srv.trustedProxies))
 	r.Use(contextLoggerMiddleware)
 	// 1 MB global body limit — protect against OOM from large request bodies

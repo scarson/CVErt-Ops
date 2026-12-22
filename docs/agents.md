@@ -278,7 +278,11 @@ A deployment that enables the MCP endpoint (`MCP_ENABLED`) can also offer the si
 
 A write whose request was sent, but whose outcome the tool could not confirm, is a tool error with `code` `write_outcome_unknown`: there was no complete answer, the answer could not be trusted, the server answered 5xx, or the call reached its deadline or was cancelled after sending, unless the client had already received a definitive refusal (404, 409 or 429, the confirmed duplicate of an add included). An answer that was discarded because the call ended stays unknown. The same holds when the tool's reply never reaches the agent. The server may have carried the write out. Before writing again, list the watchlist's items, every page, and compare the exact item (for an add) or the item ID (for a remove). If the listing reports `continuation_unavailable`, a missing item on that incomplete listing proves nothing: read the items through `GET /orgs/{org_id}/watchlists/{id}/items`, or treat the outcome as unresolved. An absent item shows the current state, not who removed it.
 
-A tool error of kind `invalid_input` means the tool refused the input before sending any request, so nothing changed. It covers both a refusal by the tool's input schema, which names no field or reason and repeats no argument, and a refusal by the tool's own checks, which gives `field` and `reason`.
+A tool error of kind `invalid_input` means the tool refused the input before sending any request, so nothing changed. It has one of three forms:
+
+- A call whose arguments hold the key the call is made with is refused before the input schema is applied, on every tool. The error has a `reason` that says so, has no `field`, and repeats no argument.
+- Arguments that do not match the tool's input schema are refused with neither `field` nor `reason`, and no argument is repeated.
+- A value that fails the tool's own checks is refused with `field` and `reason` saying which.
 
 ### Rule tools through the MCP endpoint
 
@@ -301,7 +305,7 @@ Keep these members of a problem:
 - `detail`: a sentence for a person. Do not parse it.
 - `errors`: for a validation error, entries each with `location` (such as `body.items[3].cve_id` or `query.limit`) and `message`. It is optional. It can be absent: an unknown `ecosystem` on `GET /cves` is refused with 422 and no `errors`. It can name only the first defect: a whole-list replace stops at its first invalid item. Handle a problem with no `errors`, and expect a corrected request to be refused for another defect.
 - The `Retry-After` response header, when present: whole seconds to wait.
-- The `X-Request-Id` response header: quote it when you report a problem to the operator.
+- The `X-Request-Id` response header: quote it when you report a problem to the operator. Quote the ID the response returns, not one you sent: the server replaces a sent ID that holds a credential. The server can also replace an ordinary ID when more than 16 distinct credential values are presented, or when Cookie headers name an authentication cookie but Go parses no cookies.
 
 Recover by the problem `type`, never by the text of `detail` or `message`.
 

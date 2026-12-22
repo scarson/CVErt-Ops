@@ -47,8 +47,6 @@ const reasonHoldsKey = "holds the API key this connection uses; it is never sent
 const (
 	// ruleRateNote is the rate rule of the tools that send one request, or a busy retry.
 	ruleRateNote = "Each request this tool sends that the org's rate limiter admits spends one request of the org's rate limit, a busy retry included; a request the limiter refuses spends none. A refused request is a tool error with status 429, type urn:cvert:error:rate_limited and retry_after_seconds: wait that long before you call again."
-	// ruleInvalidInputNote says what kind invalid_input means for a rule tool.
-	ruleInvalidInputNote = "A tool error of kind invalid_input means the tool refused the input before sending any request: either the arguments did not match the input schema (no field or reason is given, and no argument is repeated), or a value failed the tool's own checks (field and reason say which); an argument that holds the API key this connection uses is refused this way."
 	// ruleInputNote describes a rule as validate_rule and dry_run_rule take it.
 	ruleInputNote = `A rule is {logic, conditions, watchlist_ids}: logic is "and" or "or"; conditions is an array of objects {field, operator, value}, where value is a single JSON value or an array as the operator takes; watchlist_ids is an optional array of watchlist IDs (UUIDs), default []. The server judges fields, operators, values and how conditions combine: an unknown field or operator comes back as a validation error.`
 )
@@ -70,7 +68,7 @@ Result:
 ` + continuationNote + `
 A next_cursor that contains the API key this connection uses is withheld the same way, with continuation_unavailable true. In either case a missing next_cursor does not mean the listing is complete.
 
-` + ruleInvalidInputNote + " " + memberTextNote + " " + failureNote
+` + invalidInputNote + " " + memberTextNote + " " + failureNote
 
 var validateRuleDescription = `Validate an alert rule without saving it (POST /api/v1/orgs/{org_id}/alert-rules/validate). A full-scope key is needed. ` + ruleRateNote + `
 
@@ -81,7 +79,7 @@ Input: logic, conditions and watchlist_ids, as below. ` + ruleInputNote + `
 Result: valid (true exactly when there is no error), is_epss_only, has_epss_condition, error_count, warning_count, and errors then warnings, each {index (the condition's position, -1 for a rule-level diagnostic), field, message, severity}. valid false is an ordinary result, not a tool error; a request the server refuses is a tool error. Within this tool's result budget errors come before warnings: each field is cut at 256 characters and each message at 1,000, marked field_truncated or message_truncated, and errors_omitted and warnings_omitted count the diagnostics left out. A diagnostic's field and message can repeat what you sent.
 
 ` + ruleLanguageReference + `
-` + ruleInvalidInputNote + " " + failureNote
+` + invalidInputNote + " " + failureNote
 
 var dryRunRuleDescription = `Evaluate an alert rule against the CVE corpus without saving it or writing any alert event: a saved rule by rule_id (POST /api/v1/orgs/{org_id}/alert-rules/{id}/dry-run) or an unsaved one by rule (POST /api/v1/orgs/{org_id}/alert-rules/dry-run). A full-scope key is needed. ` + ruleRateNote + ` The server runs two dry-runs at a time across all orgs: a busy answer (status 503, type urn:cvert:error:dry_run_busy) is waited for within this call. Each evaluation statement has a ten seconds limit: status 503 with type urn:cvert:error:dry_run_time_limit means narrow the rule or the look-back, not call again unchanged; status 503 with no type means evaluation is unavailable.
 
@@ -96,7 +94,7 @@ Result:
 Every count and week is kept; when room runs short, whole sample entries are left out and counted in sample_cves_omitted and lookback.samples_omitted.
 
 ` + ruleLanguageReference + `
-` + ruleInvalidInputNote + " " + failureNote
+` + invalidInputNote + " " + failureNote
 
 // listRulesInput is list_rules' input.
 type listRulesInput struct {

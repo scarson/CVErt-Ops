@@ -236,8 +236,9 @@ func (inv *invocation) rootCommand() *cobra.Command {
 	pf := root.PersistentFlags()
 	pf.StringVar(&inv.url, "url", "", "server base URL, such as https://cvert.example.internal (default $CVERT_URL)")
 	pf.StringVarP(&inv.output, "output", "o", outputJSON, "output format: json or table")
-	pf.DurationVar(&inv.maxWait, "max-wait", defaultMaxWait, "longest total wait on refusals (rate limits, busy checks); 0 allows only zero-second waits; pacing waits are separate")
-	root.AddCommand(inv.whoamiCommand(), inv.cvesCommand(), inv.checkCommand(), inv.eventsCommand(), inv.watchlistsCommand())
+	pf.DurationVar(&inv.maxWait, "max-wait", defaultMaxWait, "longest total wait on refusals (rate limits, busy checks, busy dry-runs); 0 allows only zero-second waits; pacing waits are separate")
+	root.AddCommand(inv.whoamiCommand(), inv.cvesCommand(), inv.checkCommand(), inv.eventsCommand(), inv.watchlistsCommand(),
+		inv.rulesCommand())
 	return root
 }
 

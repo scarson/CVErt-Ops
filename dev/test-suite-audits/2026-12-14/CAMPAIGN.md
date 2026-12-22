@@ -39,7 +39,7 @@ Files changed by another session's open PR to `dev` belong to that session until
 
 The session "Make orphan recovery track fan-out per event" is implementing a change that stores the delivery payload on the alert event (branch `claude/alert-fanout-on-event`, no PR yet at 2026-12-14 06:50 UTC). It sent this list and may extend it. No campaign session changes these files until that work has merged to `dev`. Inventory and findings may cover them. A fix unit that needs one of them is held, or sequenced with that session through the orchestrator.
 
-- `migrations`: `alert_events_feed_seq_test.go`, and the new `000071_alert_events_fanout_payload.*` and `alert_events_fanout_payload_test.go`.
+- `migrations`: `alert_events_feed_seq_test.go`, and the new `000074_alert_events_fanout_payload.*` (renumbered from 000071 by the fan-out session after dev's browser-session migrations took 000071 to 000073) and `alert_events_fanout_payload_test.go`.
 - `internal/store` tests: `alert_rule_test.go`, `alert_event_activation_test.go`, `alert_event_suspension_test.go`, `alert_event_feed_test.go`, `alert_event_expand_test.go`, `notification_delivery_test.go`, `retention_test.go`, and the new `alert_event_fanout_test.go` and `cve_snapshot_test.go`.
 - `internal/alert` tests: `evaluator_test.go`, `activation_page_test.go`, `org_suspension_test.go`, `resolution_notification_test.go`, `reopen_event_test.go`, `match_inputs_recheck_test.go`, `watchlist_cve_test.go`, `late_binding_test.go`, `package_match_test.go`, and the new `fanout_payload_test.go`.
 - `internal/notify` tests: `dispatcher_test.go`, `resolution_test.go`, `worker_test.go`, `testhelpers_test.go`, and the new `export_test.go` and `recovery_test.go`.

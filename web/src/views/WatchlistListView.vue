@@ -31,6 +31,9 @@ import { Plus, Trash2, FileText, Loader2 } from 'lucide-vue-next'
 
 const watchlists = ref<WatchlistEntry[]>([])
 const loading = ref(true)
+const loadingMore = ref(false)
+const loadMoreError = ref('')
+const nextCursor = ref<string | undefined>()
 const error = ref('')
 const createDialogOpen = ref(false)
 const deleteTarget = ref<WatchlistEntry | null>(null)
@@ -39,9 +42,10 @@ const deleting = ref(false)
 const deleteError = ref('')
 
 const { shownOrgId, startAction, startLoad } = useOrgRequests({
-  load: fetchWatchlists,
+  load: () => fetchWatchlists(),
   reset: () => {
     watchlists.value = []
+    nextCursor.value = undefined
     loading.value = true
     createDialogOpen.value = false
     deleteTarget.value = null
@@ -50,33 +54,43 @@ const { shownOrgId, startAction, startLoad } = useOrgRequests({
   },
 })
 
-async function fetchWatchlists() {
+// Loads the first page, or with a cursor appends the page after the rows on screen.
+async function fetchWatchlists(cursor?: string) {
   const { orgId, isCurrent } = startLoad()
-  loading.value = true
+  const failure = cursor ? loadMoreError : error
+  const failureText = `Failed to load ${cursor ? 'more ' : ''}watchlists. Please try again.`
+  loading.value = !cursor
+  loadingMore.value = !!cursor
   error.value = ''
+  loadMoreError.value = ''
 
   try {
     const { data, error: fetchError } = await client.GET('/orgs/{org_id}/watchlists', {
-      params: { path: { org_id: orgId } },
+      params: { path: { org_id: orgId }, query: { cursor } },
     })
     if (!isCurrent()) return
 
     if (fetchError) {
-      error.value = 'Failed to load watchlists. Please try again.'
+      failure.value = failureText
       return
     }
 
-    watchlists.value = data.items
+    watchlists.value = cursor ? [...watchlists.value, ...data.items] : data.items
+    nextCursor.value = data.next_cursor
   } catch {
     if (!isCurrent()) return
-    error.value = 'Failed to load watchlists. Please try again.'
+    failure.value = failureText
   } finally {
-    if (isCurrent()) loading.value = false
+    if (isCurrent()) {
+      loading.value = false
+      loadingMore.value = false
+    }
   }
 }
 
+// The server lists the most recently created watchlist first.
 function onWatchlistCreated(entry: WatchlistEntry) {
-  watchlists.value = [...watchlists.value, entry]
+  watchlists.value = [entry, ...watchlists.value]
 }
 
 function promptDelete(wl: WatchlistEntry) {
@@ -103,6 +117,9 @@ async function confirmDelete() {
       watchlists.value = watchlists.value.filter((w) => w.id !== id)
       deleteDialogOpen.value = false
       deleteTarget.value = null
+      if (watchlists.value.length === 0 && nextCursor.value && !loadingMore.value) {
+        fetchWatchlists(nextCursor.value)
+      }
     } else {
       deleteError.value = 'Failed to delete watchlist. Please try again.'
     }
@@ -174,7 +191,7 @@ function truncate(text: string | undefined, max: number): string {
       </div>
 
       <!-- Empty state -->
-      <Card v-else-if="watchlists.length === 0" class="py-16">
+      <Card v-else-if="watchlists.length === 0 && !nextCursor" class="py-16">
         <CardContent class="flex flex-col items-center text-center">
           <FileText class="mb-4 size-12 text-muted-foreground" aria-hidden="true" />
           <h2 class="text-lg font-semibold">No watchlists yet</h2>
@@ -228,6 +245,19 @@ function truncate(text: string | undefined, max: number): string {
         </TableRow>
       </TableBody>
     </Table>
+
+      <div v-if="nextCursor && !loading" class="flex flex-col items-center gap-2 pt-4">
+        <p v-if="loadMoreError" class="text-sm text-destructive" role="alert">{{ loadMoreError }}</p>
+        <Button
+          variant="outline"
+          data-testid="load-more-btn"
+          :disabled="loadingMore"
+          @click="fetchWatchlists(nextCursor)"
+        >
+          <Loader2 v-if="loadingMore" class="mr-2 size-4 animate-spin" aria-hidden="true" />
+          Load More
+        </Button>
+      </div>
     </div>
 
     <!-- Create dialog; its key drops a create still in flight when the org changes -->

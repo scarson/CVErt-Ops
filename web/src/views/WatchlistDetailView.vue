@@ -42,7 +42,9 @@ const orgId = auth.activeOrgId!
 
 const watchlist = ref<WatchlistEntry | null>(null)
 const items = ref<WatchlistItemEntry[]>([])
-const itemsHasMore = ref(false)
+const itemsNextCursor = ref<string | undefined>()
+const loadingMore = ref(false)
+const loadMoreError = ref('')
 const loading = ref(true)
 const notFound = ref(false)
 const error = ref('')
@@ -85,24 +87,33 @@ async function fetchWatchlist() {
   }
 }
 
-async function fetchItems() {
+// Loads the first page, or with a cursor appends the page after the rows on screen.
+async function fetchItems(cursor?: string) {
+  const failure = cursor ? loadMoreError : itemsError
+  const failureText = `Failed to load ${cursor ? 'more ' : ''}items. Please try again.`
+  loadingMore.value = !!cursor
   itemsError.value = ''
+  loadMoreError.value = ''
 
   try {
     const { data, error: fetchError } = await client.GET('/orgs/{org_id}/watchlists/{id}/items', {
-      params: { path: { org_id: orgId, id: watchlistId() } },
+      params: { path: { org_id: orgId, id: watchlistId() }, query: { cursor } },
     })
 
     if (!fetchError) {
-      items.value = data.items as WatchlistItemEntry[]
-      itemsHasMore.value = !!data.next_cursor
+      // Items are listed in ID order, so one added here can also be on a later page.
+      const listed = new Set(cursor ? items.value.map((i) => i.id) : [])
+      const added = data.items.filter((i) => !listed.has(i.id))
+      items.value = cursor ? [...items.value, ...added] : added
+      itemsNextCursor.value = data.next_cursor
     } else {
-      itemsError.value = 'Failed to load items. Please try again.'
+      failure.value = failureText
     }
   } catch {
-    itemsError.value = 'Failed to load items. Please try again.'
+    failure.value = failureText
   } finally {
     loading.value = false
+    loadingMore.value = false
   }
 }
 
@@ -169,6 +180,10 @@ async function deleteItem(itemId: string) {
 
     if (!fetchError) {
       items.value = items.value.filter((i) => i.id !== itemId)
+      changeItemCount(-1)
+      if (items.value.length === 0 && itemsNextCursor.value && !loadingMore.value) {
+        fetchItems(itemsNextCursor.value)
+      }
     } else {
       itemsError.value = 'Failed to delete item. Please try again.'
     }
@@ -179,6 +194,13 @@ async function deleteItem(itemId: string) {
 
 function onItemAdded(item: WatchlistItemEntry) {
   items.value = [...items.value, item]
+  changeItemCount(1)
+}
+
+function changeItemCount(by: number) {
+  if (watchlist.value) {
+    watchlist.value = { ...watchlist.value, item_count: watchlist.value.item_count + by }
+  }
 }
 
 function formatIdentifier(item: WatchlistItemEntry): string {
@@ -340,7 +362,7 @@ watch(
       <p v-if="itemsError" class="text-sm text-destructive" role="alert">{{ itemsError }}</p>
 
       <!-- Empty items state -->
-      <Card v-if="!itemsError && items.length === 0" class="py-12">
+      <Card v-if="!itemsError && items.length === 0 && !itemsNextCursor" class="py-12">
         <CardContent class="flex flex-col items-center text-center">
           <Package class="text-muted-foreground mb-4 size-10" aria-hidden="true" />
           <p class="font-medium">No items in this watchlist</p>
@@ -396,14 +418,21 @@ watch(
         </TableBody>
       </Table>
 
-      <!-- This page shows the first page of items only -->
-      <p
-        v-if="itemsHasMore"
-        class="text-muted-foreground text-sm"
-        data-testid="items-partial-note"
-      >
-        Showing the first {{ items.length }} of {{ watchlist.item_count }} items.
-      </p>
+      <div v-if="itemsNextCursor" class="flex flex-col items-center gap-2 pt-4">
+        <p class="text-muted-foreground text-sm" data-testid="items-partial-note">
+          Showing {{ items.length }} of {{ watchlist.item_count }} items.
+        </p>
+        <p v-if="loadMoreError" class="text-sm text-destructive" role="alert">{{ loadMoreError }}</p>
+        <Button
+          variant="outline"
+          data-testid="load-more-btn"
+          :disabled="loadingMore"
+          @click="fetchItems(itemsNextCursor)"
+        >
+          <Loader2 v-if="loadingMore" class="mr-2 size-4 animate-spin" aria-hidden="true" />
+          Load More
+        </Button>
+      </div>
     </template>
     </div>
 

@@ -65,6 +65,10 @@ async function mountView() {
   return wrapper
 }
 
+function listedNames() {
+  return wrapper.findAll('tbody tr a').map((link) => link.text())
+}
+
 describe('WatchlistListView', () => {
   beforeEach(() => {
     const pinia = createPinia()
@@ -216,6 +220,127 @@ describe('WatchlistListView', () => {
 
       expect(wrapper.text()).toContain('Brand New')
     })
+
+    it('puts a created watchlist first, where the server lists it', async () => {
+      mockListSuccess([makeWatchlist({ id: 'wl-1', name: 'Older' })], 'page-2')
+      await mountView()
+      await flushPromises()
+
+      wrapper
+        .findComponent({ name: 'CreateWatchlistDialog' })
+        .vm.$emit('created', makeWatchlist({ id: 'wl-new', name: 'Newest' }))
+      await flushPromises()
+
+      expect(listedNames()).toEqual(['Newest', 'Older'])
+    })
+  })
+
+  describe('pages after the first', () => {
+    function loadMoreButton() {
+      return wrapper.find<HTMLButtonElement>('[data-testid="load-more-btn"]')
+    }
+
+    it('shows no Load More when the list is complete', async () => {
+      mockListSuccess()
+      await mountView()
+      await flushPromises()
+
+      expect(loadMoreButton().exists()).toBe(false)
+    })
+
+    it('appends the next page and stops after the last one', async () => {
+      mockListSuccess([makeWatchlist({ id: 'wl-1', name: 'First' })], 'page-2')
+      await mountView()
+      await flushPromises()
+      mockListSuccess([makeWatchlist({ id: 'wl-2', name: 'Second' })])
+
+      await loadMoreButton().trigger('click')
+      await flushPromises()
+
+      expect(mockGET).toHaveBeenLastCalledWith(LIST_PATH, {
+        params: { path: { org_id: TEST_ORG_ID }, query: { cursor: 'page-2' } },
+      })
+      expect(listedNames()).toEqual(['First', 'Second'])
+      expect(loadMoreButton().exists()).toBe(false)
+    })
+
+    it('keeps the rows on screen and the button disabled while the next page loads', async () => {
+      mockListSuccess([makeWatchlist({ id: 'wl-1', name: 'First' })], 'page-2')
+      await mountView()
+      await flushPromises()
+      mockGET.mockImplementation(() => new Promise(() => {}))
+
+      await loadMoreButton().trigger('click')
+
+      expect(listedNames()).toEqual(['First'])
+      expect(loadMoreButton().element.disabled).toBe(true)
+    })
+
+    it.each(['an error response', 'a thrown request'])(
+      'keeps the rows and offers a retry when the next page ends in %s',
+      async (outcome) => {
+        mockListSuccess([makeWatchlist({ id: 'wl-1', name: 'First' })], 'page-2')
+        await mountView()
+        await flushPromises()
+        if (outcome === 'a thrown request') mockGET.mockRejectedValueOnce(new Error('Network error'))
+        else mockListError()
+
+        await loadMoreButton().trigger('click')
+        await flushPromises()
+
+        expect(listedNames()).toEqual(['First'])
+        expect(wrapper.find('[role="alert"]').text()).toContain('Failed to load more watchlists')
+
+        mockListSuccess([makeWatchlist({ id: 'wl-2', name: 'Second' })])
+        await loadMoreButton().trigger('click')
+        await flushPromises()
+
+        expect(listedNames()).toEqual(['First', 'Second'])
+        expect(wrapper.find('[role="alert"]').exists()).toBe(false)
+      },
+    )
+
+    it('loads the next page when every listed watchlist was deleted', async () => {
+      mockListSuccess([makeWatchlist({ id: 'wl-1', name: 'First' })], 'page-2')
+      await mountView()
+      await flushPromises()
+      mockDeleteSuccess()
+      mockListSuccess([makeWatchlist({ id: 'wl-2', name: 'Second' })])
+
+      await clickTestId('delete-watchlist-btn')
+      await flushPromises()
+      await clickTestId('confirm-delete-btn')
+      await flushPromises()
+
+      expect(listedNames()).toEqual(['Second'])
+      expect(wrapper.text()).not.toContain('No watchlists yet')
+    })
+
+    it("does not append the previous org's next page after an org switch", async () => {
+      const gets = holdOrgRequests(mockGET)
+      await mountView()
+      await gets.answer(
+        LIST_PATH,
+        TEST_ORG_ID,
+        ok({ items: [makeWatchlist({ name: 'Org A List' })], next_cursor: 'page-2' }),
+      )
+      await loadMoreButton().trigger('click')
+      useAuthStore().activeOrgId = ORG_B_ID
+      await flushPromises()
+      await gets.answer(
+        LIST_PATH,
+        ORG_B_ID,
+        ok({ items: [makeWatchlist({ name: 'Org B List' })], next_cursor: 'page-2' }),
+      )
+      await gets.answer(
+        LIST_PATH,
+        TEST_ORG_ID,
+        ok({ items: [makeWatchlist({ name: 'Org A Second' })] }),
+      )
+
+      expect(listedNames()).toEqual(['Org B List'])
+      expect(loadMoreButton().element.disabled).toBe(false)
+    })
   })
 
   describe('accessibility', () => {
@@ -360,7 +485,7 @@ describe('WatchlistListView', () => {
       expect(mockGET).toHaveBeenCalledWith(
         '/orgs/{org_id}/watchlists',
         expect.objectContaining({
-          params: { path: { org_id: ORG_B_ID } },
+          params: { path: { org_id: ORG_B_ID }, query: { cursor: undefined } },
         }),
       )
     })
@@ -513,7 +638,7 @@ describe('WatchlistListView', () => {
       expect(mockGET).toHaveBeenCalledWith(
         '/orgs/{org_id}/watchlists',
         expect.objectContaining({
-          params: { path: { org_id: TEST_ORG_ID } },
+          params: { path: { org_id: TEST_ORG_ID }, query: { cursor: undefined } },
         }),
       )
     })

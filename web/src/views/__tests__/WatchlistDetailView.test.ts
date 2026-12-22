@@ -101,6 +101,8 @@ describe('WatchlistDetailView', () => {
     const pinia = createPinia()
     setActivePinia(pinia)
     vi.clearAllMocks()
+    mockGET.mockReset()
+    mockDELETE.mockReset()
     mockRouteParams = { id: 'wl-123' }
 
     const auth = useAuthStore()
@@ -425,6 +427,89 @@ describe('WatchlistDetailView', () => {
     })
   })
 
+  describe('item pages after the first', () => {
+    const ITEMS_PATH = '/orgs/{org_id}/watchlists/{id}/items'
+
+    function loadMoreButton() {
+      return wrapper.find<HTMLButtonElement>('[data-testid="load-more-btn"]')
+    }
+
+    function listedItems() {
+      return wrapper.findAll('[data-testid="item-identifier"]').map((cell) => cell.text())
+    }
+
+    // Shows a watchlist of three items with one per page.
+    async function mountFirstPage() {
+      mockWatchlistSuccess(makeWatchlist({ item_count: 3 }))
+      mockItemsSuccess([makePackageItem({ id: 'i-1', package_name: 'one' })], 'page-2')
+      await mountView()
+      await flushPromises()
+    }
+
+    it('appends the next page and stops after the last one', async () => {
+      await mountFirstPage()
+      mockItemsSuccess([
+        makePackageItem({ id: 'i-2', package_name: 'two' }),
+        makePackageItem({ id: 'i-3', package_name: 'three' }),
+      ])
+
+      await loadMoreButton().trigger('click')
+      await flushPromises()
+
+      expect(mockGET).toHaveBeenLastCalledWith(ITEMS_PATH, {
+        params: { path: { org_id: TEST_ORG_ID, id: 'wl-123' }, query: { cursor: 'page-2' } },
+      })
+      expect(listedItems()).toEqual(['npm/one', 'npm/two', 'npm/three'])
+      expect(loadMoreButton().exists()).toBe(false)
+      expect(findTestId('items-partial-note')).toBeNull()
+    })
+
+    it.each(['an error response', 'a thrown request'])(
+      'keeps the rows and offers a retry when the next page ends in %s',
+      async (outcome) => {
+        await mountFirstPage()
+        if (outcome === 'a thrown request') mockGET.mockRejectedValueOnce(new Error('Network error'))
+        else mockGET.mockResolvedValueOnce({ data: undefined, error: { status: 500 } })
+
+        await loadMoreButton().trigger('click')
+        await flushPromises()
+
+        expect(listedItems()).toEqual(['npm/one'])
+        expect(wrapper.find('[role="alert"]').text()).toContain('Failed to load more items')
+        expect(loadMoreButton().element.disabled).toBe(false)
+      },
+    )
+
+    // Items are listed in ID order, so an item added here can also be on a later page.
+    it('lists an added item once when a later page also holds it', async () => {
+      await mountFirstPage()
+      const added = makePackageItem({ id: 'i-9', package_name: 'added' })
+      wrapper.findComponent({ name: 'AddItemDialog' }).vm.$emit('added', added)
+      await flushPromises()
+      expect(findTestId('items-partial-note')!.textContent).toContain('2 of 4')
+      mockItemsSuccess([makePackageItem({ id: 'i-2', package_name: 'two' }), added])
+
+      await loadMoreButton().trigger('click')
+      await flushPromises()
+
+      expect(listedItems()).toEqual(['npm/one', 'npm/added', 'npm/two'])
+    })
+
+    it('loads the next page when every listed item was removed', async () => {
+      await mountFirstPage()
+      mockDELETE.mockReset()
+      mockDeleteItemSuccess()
+      mockItemsSuccess([makePackageItem({ id: 'i-2', package_name: 'two' })], 'page-3')
+
+      await clickTestId('delete-item-btn')
+      await flushPromises()
+
+      expect(listedItems()).toEqual(['npm/two'])
+      expect(findTestId('items-partial-note')!.textContent).toContain('1 of 2')
+      expect(wrapper.text()).not.toContain('No items in this watchlist')
+    })
+  })
+
   describe('add item flow', () => {
     it('clicking Add Item opens dialog', async () => {
       mockWatchlistSuccess()
@@ -533,7 +618,10 @@ describe('WatchlistDetailView', () => {
       expect(mockGET).toHaveBeenCalledWith(
         '/orgs/{org_id}/watchlists/{id}/items',
         expect.objectContaining({
-          params: { path: { org_id: TEST_ORG_ID, id: 'wl-123' } },
+          params: {
+            path: { org_id: TEST_ORG_ID, id: 'wl-123' },
+            query: { cursor: undefined },
+          },
         }),
       )
     })

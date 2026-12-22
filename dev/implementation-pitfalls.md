@@ -438,7 +438,7 @@ CSAF 2.0 names a note's kind in `notes[].category` (`description`, `summary`, `d
 ### FEED-28: A Cursor Must Not Report Records Read That Were Not
 
 **The Flaw:** Three ways a feed run succeeds and moves its cursor past records it never read:
-- **An offset into a list that shrinks.** NVD orders a window by `lastModified`. A record modified while the window is paged leaves it, every later record moves forward one place, and the record that crossed the page boundary is never served.
+- **An offset into a list that shrinks.** NVD selects a window by `lastModified` and serves it in order of publication. A record modified while the window is paged leaves it, every later record moves forward one place, and the record that crossed the page boundary is never served.
 - **A position in a list that is filled in out of order.** MSRC's `changes.csv` has date-only stamps and puts up to 1,300 files on one of them. A cursor of (time, path) passes a file added later with the same or an earlier time.
 - **A body that ends between two records.** `encoding/json` reports a body cut inside a record as `io.ErrUnexpectedEOF`, but one cut after a record or its comma as a `*json.SyntaxError`, the same type as malformed text. Code that skips malformed text then accepts the short page as complete. A 200 answer without the records array reads as an empty page. `Decoder.More` returns false on a read error, so a loop over an object's members ends at a cut as it does at the closing brace. `gjson` reads what it can of a cut body and reports nothing.
 

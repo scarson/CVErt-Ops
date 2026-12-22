@@ -22,7 +22,7 @@ Fixes for records that feeds serve and the application lost, or stored wrongly, 
 
 ## Key implementation decisions
 
-- **MSRC re-reads a period instead of remembering merged paths.** A second revision on one day keeps the file's timestamp, so a path already merged can have different content. The cost is up to about 1,300 downloads (about 22 minutes, in several jobs) on each daily run in the three days after a Patch Tuesday.
+- **MSRC re-reads a period instead of remembering merged paths.** A second revision on one day keeps the file's timestamp, so a path already merged can have different content. The cost is up to about 1,300 downloads (about 22 minutes, in several jobs) on each daily run after a Patch Tuesday, until a file stamped more than three days later is merged.
 - **Both sides of the Drupal pair read each other**, as Ubuntu's two streams do. `composer.lock` does not say which repository a package came from, and 32 names in OSV's archive have rows under both.
 - **The Composer ordering changes apply to all of Packagist**, because an item's own ecosystem decides the ordering for every row it reads. `2.5.0` sorted above a last affected version of `2.5`, which reported an affected version as not affected.
 - **A truncated body is told from malformed text by the error's message.** Go gives both the type `*json.SyntaxError`. `internal/feed/truncated_body_test.go` pins it, so a Go release that changes the text fails a test.
@@ -33,3 +33,4 @@ Fixes for records that feeds serve and the application lost, or stored wrongly, 
 - **Composer refuses suffixes that the comparison library sorts.** `1.5.7c`, `6.0.0-GM` and `1.0.0-preview1` have no order in Composer, and the library puts the first two below their release and the last above it. They answer `invalid_version`. Seven of the 22,127 Packagist bounds in OSV's archive that day are refused this way.
 - **A stored GHSA 0.0 stays until the advisory is ingested again.** The merge recomputes from `cve_sources.normalized_json`. `UPDATE feed_sync_state SET cursor_json = NULL WHERE feed_name = 'ghsa'` makes the next run read every advisory.
 - **References are not a `material_hash` input**, so the URL fix moves no hash. The score fix moves ten of the pinned hashes in `internal/merge/testdata/golden_material_hashes.json`.
+- **NVD serves a date window in order of publication**, not of `lastModified` (one response read on 2026-12-22). A record that leaves the window can come from any position, and one modified inside the window keeps its place. The walk relies on neither: it compares counts, and records that enter the window hide as many departures between the same two requests.

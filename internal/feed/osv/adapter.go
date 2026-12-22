@@ -409,11 +409,12 @@ func extractPackageRanges(ecosystem, pkgName string, rng osvRange) []feed.Affect
 	return result
 }
 
-// hasEventKind reports whether event has a kind the OSV schema defines. A limit is
-// one, although no row stores it: without it a row covers more versions, not fewer.
+// hasEventKind reports whether event states a version for a kind the OSV schema
+// defines. A limit is one, although no row stores it: without it a row covers more
+// versions, not fewer.
 func hasEventKind(event map[string]string) bool {
 	for _, kind := range []string{"introduced", "fixed", "last_affected", "limit"} {
-		if _, ok := event[kind]; ok {
+		if event[kind] != "" {
 			return true
 		}
 	}

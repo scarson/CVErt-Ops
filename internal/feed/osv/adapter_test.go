@@ -759,6 +759,8 @@ func TestParseAdvisory_UnreadableRangeIsStoredWithoutBounds(t *testing.T) {
 		{"event is a string", `{"type":"ECOSYSTEM","events":["2.0.0"]}`, "VERSIONS"},
 		{"event version is a number", `{"type":"SEMVER","events":[{"introduced":2}]}`, "VERSIONS"},
 		{"event kind is unknown", `{"type":"SEMVER","events":[{"starts":"2.0.0"}]}`, "VERSIONS"},
+		{"event version is null", `{"type":"SEMVER","events":[{"introduced":null}]}`, "VERSIONS"},
+		{"event version is empty", `{"type":"SEMVER","events":[{"introduced":""}]}`, "VERSIONS"},
 		// Commit ranges are never compared, so one cannot hide a version either way.
 		{"commit range", `{"type":"GIT","events":{"introduced":"0"}}`, "GIT"},
 	}

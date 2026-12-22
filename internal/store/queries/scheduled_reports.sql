@@ -2,11 +2,17 @@
 -- ABOUTME: Runner ops (claim, advance) use bypass-RLS. API ops use org-scoped tx.
 
 -- name: CreateScheduledReport :one
+-- A null frequency is daily, the column's default.
 INSERT INTO scheduled_reports (
     org_id, name, scheduled_time, timezone, next_run_at,
-    severity_threshold, watchlist_ids, send_on_empty, ai_summary, status
+    severity_threshold, watchlist_ids, send_on_empty, ai_summary, status,
+    frequency, weekday
 )
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+VALUES (
+    @org_id, @name, @scheduled_time, @timezone, @next_run_at,
+    @severity_threshold, @watchlist_ids, @send_on_empty, @ai_summary, @status,
+    COALESCE(sqlc.narg('frequency')::text, 'daily'), @weekday
+)
 RETURNING *;
 
 -- name: GetScheduledReport :one
@@ -20,18 +26,28 @@ WHERE org_id = $1 AND deleted_at IS NULL
 ORDER BY created_at DESC, id DESC;
 
 -- name: UpdateScheduledReport :one
+-- A null next_run_at keeps the stored one, which a digest run may have advanced since
+-- the caller read the report. It keeps the stored schedule too (scheduled_time,
+-- timezone, frequency, weekday), which another update may have changed since then, so
+-- that next_run_at always belongs to the schedule beside it.
 UPDATE scheduled_reports
-SET name               = $3,
-    scheduled_time     = $4,
-    timezone           = $5,
-    next_run_at        = $6,
-    severity_threshold = $7,
-    watchlist_ids      = $8,
-    send_on_empty      = $9,
-    ai_summary         = $10,
-    status             = $11,
+SET name               = @name,
+    scheduled_time     = CASE WHEN sqlc.narg('next_run_at')::timestamptz IS NULL
+                              THEN scheduled_time ELSE @scheduled_time END,
+    timezone           = CASE WHEN sqlc.narg('next_run_at')::timestamptz IS NULL
+                              THEN timezone ELSE @timezone END,
+    frequency          = CASE WHEN sqlc.narg('next_run_at')::timestamptz IS NULL
+                              THEN frequency ELSE @frequency END,
+    weekday            = CASE WHEN sqlc.narg('next_run_at')::timestamptz IS NULL
+                              THEN weekday ELSE sqlc.narg('weekday')::text END,
+    next_run_at        = COALESCE(sqlc.narg('next_run_at')::timestamptz, next_run_at),
+    severity_threshold = @severity_threshold,
+    watchlist_ids      = @watchlist_ids,
+    send_on_empty      = @send_on_empty,
+    ai_summary         = @ai_summary,
+    status             = @status,
     updated_at         = now()
-WHERE id = $1 AND org_id = $2 AND deleted_at IS NULL
+WHERE id = @id AND org_id = @org_id AND deleted_at IS NULL
 RETURNING *;
 
 -- name: SoftDeleteScheduledReport :exec

@@ -268,7 +268,8 @@ func (srv *Server) patchReportHandler(w http.ResponseWriter, r *http.Request) {
 		Name:              current.Name,
 		ScheduledTime:     current.ScheduledTime,
 		Timezone:          current.Timezone,
-		NextRunAt:         current.NextRunAt,
+		Frequency:         current.Frequency,
+		Weekday:           current.Weekday,
 		SeverityThreshold: current.SeverityThreshold,
 		WatchlistIds:      current.WatchlistIds,
 		SendOnEmpty:       current.SendOnEmpty,
@@ -352,7 +353,7 @@ func (srv *Server) patchReportHandler(w http.ResponseWriter, r *http.Request) {
 			writeProblemWithErrors(w, http.StatusUnprocessableEntity, "validation failed", &huma.ErrorDetail{Message: err.Error(), Location: "body.scheduled_time", Value: params.ScheduledTime})
 			return
 		}
-		params.NextRunAt = nextRun
+		params.NextRunAt = sql.NullTime{Time: nextRun, Valid: true}
 	}
 
 	updated, err := srv.store.UpdateScheduledReport(r.Context(), orgID, id, params)

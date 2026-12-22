@@ -44,7 +44,7 @@ func (q *Queries) AdvanceReport(ctx context.Context, arg AdvanceReportParams) er
 }
 
 const claimDueReport = `-- name: ClaimDueReport :one
-SELECT id, org_id, name, scheduled_time, timezone, next_run_at, last_run_at, severity_threshold, watchlist_ids, send_on_empty, ai_summary, status, deleted_at, created_at, updated_at, rescan_sent_cves FROM scheduled_reports
+SELECT id, org_id, name, scheduled_time, timezone, next_run_at, last_run_at, severity_threshold, watchlist_ids, send_on_empty, ai_summary, status, deleted_at, created_at, updated_at, rescan_sent_cves, frequency, weekday FROM scheduled_reports
 WHERE status = 'active'
   AND next_run_at <= now()
   AND deleted_at IS NULL
@@ -76,6 +76,8 @@ func (q *Queries) ClaimDueReport(ctx context.Context, skipIds []uuid.UUID) (Sche
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.RescanSentCves,
+		&i.Frequency,
+		&i.Weekday,
 	)
 	return i, err
 }
@@ -84,10 +86,15 @@ const createScheduledReport = `-- name: CreateScheduledReport :one
 
 INSERT INTO scheduled_reports (
     org_id, name, scheduled_time, timezone, next_run_at,
-    severity_threshold, watchlist_ids, send_on_empty, ai_summary, status
+    severity_threshold, watchlist_ids, send_on_empty, ai_summary, status,
+    frequency, weekday
 )
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
-RETURNING id, org_id, name, scheduled_time, timezone, next_run_at, last_run_at, severity_threshold, watchlist_ids, send_on_empty, ai_summary, status, deleted_at, created_at, updated_at, rescan_sent_cves
+VALUES (
+    $1, $2, $3, $4, $5,
+    $6, $7, $8, $9, $10,
+    COALESCE($11::text, 'daily'), $12
+)
+RETURNING id, org_id, name, scheduled_time, timezone, next_run_at, last_run_at, severity_threshold, watchlist_ids, send_on_empty, ai_summary, status, deleted_at, created_at, updated_at, rescan_sent_cves, frequency, weekday
 `
 
 type CreateScheduledReportParams struct {
@@ -101,10 +108,13 @@ type CreateScheduledReportParams struct {
 	SendOnEmpty       bool
 	AiSummary         bool
 	Status            string
+	Frequency         sql.NullString
+	Weekday           sql.NullString
 }
 
 // ABOUTME: sqlc queries for scheduled_reports digest configuration CRUD.
 // ABOUTME: Runner ops (claim, advance) use bypass-RLS. API ops use org-scoped tx.
+// A null frequency is daily, the column's default.
 func (q *Queries) CreateScheduledReport(ctx context.Context, arg CreateScheduledReportParams) (ScheduledReport, error) {
 	row := q.db.QueryRowContext(ctx, createScheduledReport,
 		arg.OrgID,
@@ -117,6 +127,8 @@ func (q *Queries) CreateScheduledReport(ctx context.Context, arg CreateScheduled
 		arg.SendOnEmpty,
 		arg.AiSummary,
 		arg.Status,
+		arg.Frequency,
+		arg.Weekday,
 	)
 	var i ScheduledReport
 	err := row.Scan(
@@ -136,6 +148,8 @@ func (q *Queries) CreateScheduledReport(ctx context.Context, arg CreateScheduled
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.RescanSentCves,
+		&i.Frequency,
+		&i.Weekday,
 	)
 	return i, err
 }
@@ -153,7 +167,7 @@ func (q *Queries) GetAlertRuleName(ctx context.Context, id uuid.UUID) (string, e
 }
 
 const getScheduledReport = `-- name: GetScheduledReport :one
-SELECT id, org_id, name, scheduled_time, timezone, next_run_at, last_run_at, severity_threshold, watchlist_ids, send_on_empty, ai_summary, status, deleted_at, created_at, updated_at, rescan_sent_cves FROM scheduled_reports
+SELECT id, org_id, name, scheduled_time, timezone, next_run_at, last_run_at, severity_threshold, watchlist_ids, send_on_empty, ai_summary, status, deleted_at, created_at, updated_at, rescan_sent_cves, frequency, weekday FROM scheduled_reports
 WHERE id = $1 AND org_id = $2 AND deleted_at IS NULL
 LIMIT 1
 `
@@ -183,6 +197,8 @@ func (q *Queries) GetScheduledReport(ctx context.Context, arg GetScheduledReport
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.RescanSentCves,
+		&i.Frequency,
+		&i.Weekday,
 	)
 	return i, err
 }
@@ -200,7 +216,7 @@ func (q *Queries) GetScheduledReportName(ctx context.Context, id uuid.UUID) (str
 }
 
 const listScheduledReports = `-- name: ListScheduledReports :many
-SELECT id, org_id, name, scheduled_time, timezone, next_run_at, last_run_at, severity_threshold, watchlist_ids, send_on_empty, ai_summary, status, deleted_at, created_at, updated_at, rescan_sent_cves FROM scheduled_reports
+SELECT id, org_id, name, scheduled_time, timezone, next_run_at, last_run_at, severity_threshold, watchlist_ids, send_on_empty, ai_summary, status, deleted_at, created_at, updated_at, rescan_sent_cves, frequency, weekday FROM scheduled_reports
 WHERE org_id = $1 AND deleted_at IS NULL
 ORDER BY created_at DESC, id DESC
 `
@@ -231,6 +247,8 @@ func (q *Queries) ListScheduledReports(ctx context.Context, orgID uuid.UUID) ([]
 			&i.CreatedAt,
 			&i.UpdatedAt,
 			&i.RescanSentCves,
+			&i.Frequency,
+			&i.Weekday,
 		); err != nil {
 			return nil, err
 		}
@@ -263,47 +281,61 @@ func (q *Queries) SoftDeleteScheduledReport(ctx context.Context, arg SoftDeleteS
 
 const updateScheduledReport = `-- name: UpdateScheduledReport :one
 UPDATE scheduled_reports
-SET name               = $3,
-    scheduled_time     = $4,
-    timezone           = $5,
-    next_run_at        = $6,
+SET name               = $1,
+    scheduled_time     = CASE WHEN $2::timestamptz IS NULL
+                              THEN scheduled_time ELSE $3 END,
+    timezone           = CASE WHEN $2::timestamptz IS NULL
+                              THEN timezone ELSE $4 END,
+    frequency          = CASE WHEN $2::timestamptz IS NULL
+                              THEN frequency ELSE $5 END,
+    weekday            = CASE WHEN $2::timestamptz IS NULL
+                              THEN weekday ELSE $6::text END,
+    next_run_at        = COALESCE($2::timestamptz, next_run_at),
     severity_threshold = $7,
     watchlist_ids      = $8,
     send_on_empty      = $9,
     ai_summary         = $10,
     status             = $11,
     updated_at         = now()
-WHERE id = $1 AND org_id = $2 AND deleted_at IS NULL
-RETURNING id, org_id, name, scheduled_time, timezone, next_run_at, last_run_at, severity_threshold, watchlist_ids, send_on_empty, ai_summary, status, deleted_at, created_at, updated_at, rescan_sent_cves
+WHERE id = $12 AND org_id = $13 AND deleted_at IS NULL
+RETURNING id, org_id, name, scheduled_time, timezone, next_run_at, last_run_at, severity_threshold, watchlist_ids, send_on_empty, ai_summary, status, deleted_at, created_at, updated_at, rescan_sent_cves, frequency, weekday
 `
 
 type UpdateScheduledReportParams struct {
-	ID                uuid.UUID
-	OrgID             uuid.UUID
 	Name              string
+	NextRunAt         sql.NullTime
 	ScheduledTime     string
 	Timezone          string
-	NextRunAt         time.Time
+	Frequency         string
+	Weekday           sql.NullString
 	SeverityThreshold sql.NullString
 	WatchlistIds      []uuid.UUID
 	SendOnEmpty       bool
 	AiSummary         bool
 	Status            string
+	ID                uuid.UUID
+	OrgID             uuid.UUID
 }
 
+// A null next_run_at keeps the stored one, which a digest run may have advanced since
+// the caller read the report. It keeps the stored schedule too (scheduled_time,
+// timezone, frequency, weekday), which another update may have changed since then, so
+// that next_run_at always belongs to the schedule beside it.
 func (q *Queries) UpdateScheduledReport(ctx context.Context, arg UpdateScheduledReportParams) (ScheduledReport, error) {
 	row := q.db.QueryRowContext(ctx, updateScheduledReport,
-		arg.ID,
-		arg.OrgID,
 		arg.Name,
+		arg.NextRunAt,
 		arg.ScheduledTime,
 		arg.Timezone,
-		arg.NextRunAt,
+		arg.Frequency,
+		arg.Weekday,
 		arg.SeverityThreshold,
 		pq.Array(arg.WatchlistIds),
 		arg.SendOnEmpty,
 		arg.AiSummary,
 		arg.Status,
+		arg.ID,
+		arg.OrgID,
 	)
 	var i ScheduledReport
 	err := row.Scan(
@@ -323,6 +355,8 @@ func (q *Queries) UpdateScheduledReport(ctx context.Context, arg UpdateScheduled
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.RescanSentCves,
+		&i.Frequency,
+		&i.Weekday,
 	)
 	return i, err
 }

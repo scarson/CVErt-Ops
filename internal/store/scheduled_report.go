@@ -29,6 +29,8 @@ type CreateScheduledReportParams struct {
 	SendOnEmpty       bool
 	AiSummary         bool
 	Status            string
+	Frequency         sql.NullString // "daily" or "weekly"; null means daily
+	Weekday           sql.NullString // lower-case English name, set only when weekly
 }
 
 // CreateScheduledReport creates a new scheduled report within orgID.
@@ -46,6 +48,8 @@ func (s *Store) CreateScheduledReport(ctx context.Context, orgID uuid.UUID, p Cr
 			SendOnEmpty:       p.SendOnEmpty,
 			AiSummary:         p.AiSummary,
 			Status:            p.Status,
+			Frequency:         p.Frequency,
+			Weekday:           p.Weekday,
 		})
 		if err != nil {
 			return fmt.Errorf("create scheduled report: %w", err)
@@ -93,9 +97,12 @@ func (s *Store) ListScheduledReports(ctx context.Context, orgID uuid.UUID) ([]Sc
 
 // UpdateScheduledReportParams holds the mutable fields for updating a scheduled report.
 // The handler reads the existing record and applies PATCH fields before calling this.
+// The schedule (ScheduledTime, Timezone, Frequency, Weekday) and NextRunAt are written
+// together: when NextRunAt is null, all of them keep their stored values.
 type UpdateScheduledReportParams = generated.UpdateScheduledReportParams
 
-// UpdateScheduledReport performs a full replacement of mutable fields on a scheduled report.
+// UpdateScheduledReport replaces the mutable fields of a scheduled report. A null
+// p.NextRunAt keeps the stored schedule and next_run_at.
 func (s *Store) UpdateScheduledReport(ctx context.Context, orgID, id uuid.UUID, p UpdateScheduledReportParams) (*ScheduledReportRow, error) {
 	var result *ScheduledReportRow
 	err := s.withOrgTx(ctx, orgID, func(q *generated.Queries) error {

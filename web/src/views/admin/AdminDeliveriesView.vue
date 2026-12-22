@@ -4,6 +4,7 @@
 <script setup lang="ts">
 import { ref, onMounted } from 'vue'
 import client from '@/lib/api/client'
+import type { operations } from '@/lib/api/schema'
 import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
 import {
@@ -24,6 +25,10 @@ import {
 import { Loader2, RotateCcw } from 'lucide-vue-next'
 import { toast } from 'vue-sonner'
 
+type DeliveryStatus = NonNullable<
+  NonNullable<operations['admin-list-deliveries']['parameters']['query']>['status']
+>
+
 interface DeliveryEntry {
   id: string
   org_id: string
@@ -39,24 +44,21 @@ const loading = ref(true)
 const loadingMore = ref(false)
 const error = ref('')
 const nextCursor = ref<string | undefined>()
-const statusFilter = ref('failed')
+const statusFilter = ref<DeliveryStatus | 'all'>('failed')
 const retrying = ref<string | null>(null)
 const bulkRetrying = ref(false)
 
-const STATUS_OPTIONS = ['failed', 'pending', 'delivered', 'claimed', 'all'] as const
-const STATUS_LABELS: Record<string, string> = {
+const STATUS_LABELS: Record<DeliveryStatus, string> = {
   failed: 'Failed',
   pending: 'Pending',
-  delivered: 'Delivered',
-  claimed: 'Claimed',
-  all: 'All',
+  processing: 'Processing',
+  succeeded: 'Succeeded',
+  cancelled: 'Cancelled',
 }
 
 const statusBadgeVariant: Record<string, 'default' | 'destructive' | 'secondary'> = {
-  delivered: 'default',
+  succeeded: 'default',
   failed: 'destructive',
-  pending: 'secondary',
-  claimed: 'secondary',
 }
 
 async function fetchDeliveries(cursor?: string) {
@@ -68,7 +70,7 @@ async function fetchDeliveries(cursor?: string) {
   error.value = ''
 
   try {
-    const status = statusFilter.value && statusFilter.value !== 'all' ? statusFilter.value : undefined
+    const status = statusFilter.value === 'all' ? undefined : statusFilter.value
     const { data, error: fetchError } = await client.GET('/admin/deliveries', {
       params: { query: { limit: 50, status, cursor } },
     })
@@ -143,7 +145,7 @@ function formatDate(dateStr: string): string {
   })
 }
 
-function onStatusChange(val: string) {
+function onStatusChange(val: DeliveryStatus | 'all') {
   statusFilter.value = val
   fetchDeliveries()
 }
@@ -159,14 +161,15 @@ onMounted(fetchDeliveries)
         <p class="text-muted-foreground">Monitor and retry notification deliveries</p>
       </div>
       <div class="flex items-center gap-2">
-        <Select :model-value="statusFilter" @update:model-value="(val) => onStatusChange(String(val ?? ''))">
+        <Select :model-value="statusFilter" @update:model-value="(val) => onStatusChange(val as DeliveryStatus | 'all')">
           <SelectTrigger class="w-32">
             <SelectValue />
           </SelectTrigger>
           <SelectContent>
-            <SelectItem v-for="s in STATUS_OPTIONS" :key="s" :value="s">
-              {{ STATUS_LABELS[s] }}
+            <SelectItem v-for="(label, status) in STATUS_LABELS" :key="status" :value="status">
+              {{ label }}
             </SelectItem>
+            <SelectItem value="all">All</SelectItem>
           </SelectContent>
         </Select>
         <Button

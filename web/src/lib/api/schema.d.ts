@@ -4656,7 +4656,8 @@ export interface operations {
             query?: {
                 cursor?: string;
                 limit?: number;
-                status?: string;
+                /** @description Filter by delivery status */
+                status?: "pending" | "processing" | "succeeded" | "failed" | "cancelled";
             };
             header?: never;
             path?: never;

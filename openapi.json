@@ -6907,10 +6907,19 @@
             }
           },
           {
+            "description": "Filter by delivery status",
             "explode": false,
             "in": "query",
             "name": "status",
             "schema": {
+              "description": "Filter by delivery status",
+              "enum": [
+                "pending",
+                "processing",
+                "succeeded",
+                "failed",
+                "cancelled"
+              ],
               "type": "string"
             }
           }

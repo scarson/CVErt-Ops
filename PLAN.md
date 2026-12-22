@@ -2644,7 +2644,7 @@ The order the migrations were written in, which is also the dependency order:
 - `GET /api/v1/admin/feeds/{feed}/logs` — recent fetch log
 - `GET /api/v1/admin/orgs` — all orgs; `PATCH /api/v1/admin/orgs/{org_id}` — tier and overrides; `GET /api/v1/admin/orgs/{org_id}/usage`
 - `GET /api/v1/admin/users` — all users; `POST /api/v1/admin/users/{user_id}/disable`, `/enable`, `/unlock`, `/reset-password`
-- `GET /api/v1/admin/deliveries` — deliveries across orgs; `POST /api/v1/admin/deliveries/{id}/retry`; `POST /api/v1/admin/deliveries/retry-failed`
+- `GET /api/v1/admin/deliveries` — deliveries across orgs, with an optional `status` filter (pending, processing, succeeded, failed, cancelled); `POST /api/v1/admin/deliveries/{id}/retry`; `POST /api/v1/admin/deliveries/retry-failed`
 - `POST /api/v1/admin/reindex` — rebuild the search index (202 Accepted)
 - `POST /api/v1/admin/reload-config` — reload rotatable secrets; `GET /api/v1/admin/config` — configuration, secrets masked
 - `GET /api/v1/admin/version`, `GET /api/v1/admin/doctor`

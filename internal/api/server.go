@@ -26,6 +26,7 @@ import (
 	"github.com/scarson/cvert-ops/internal/audit"
 	"github.com/scarson/cvert-ops/internal/check"
 	"github.com/scarson/cvert-ops/internal/config"
+	"github.com/scarson/cvert-ops/internal/ingest"
 	"github.com/scarson/cvert-ops/internal/mcpserver"
 	"github.com/scarson/cvert-ops/internal/metrics"
 	"github.com/scarson/cvert-ops/internal/notify"
@@ -44,7 +45,8 @@ type ServerDeps struct {
 	AuditWriter           *audit.Writer
 	EventWriter           *secure.EventWriter
 	ConfigHolder          *config.Holder
-	RescanFunc            func() // called after successful config reload
+	ApplyReload           func()                     // passes reloaded settings on after a successful config reload
+	ConfiguredFeeds       []ingest.FeedScheduleEntry // schedule of the generic feeds and presets, for the doctor
 	ExpectedSchemaVersion int
 	VersionInfo           VersionInfo
 	// OrgRateLimitClock is the time source of the API rate limiters of the org routes and the global CVE routes;
@@ -86,8 +88,9 @@ type Server struct {
 	eventWriter           *secure.EventWriter        // async security event recording
 	lockout               *lockoutManager            // brute-force login protection
 	configHolder          *config.Holder             // hot-reloadable config for admin reload endpoint
-	rescanFunc            func()                     // feed config rescan on hot-reload
+	applyReload           func()                     // passes reloaded settings on after a successful config reload
 	bootstrapMu           sync.Mutex                 // serializes first-user bootstrap in invite-only mode
+	configuredFeeds       []ingest.FeedScheduleEntry // schedule of the generic feeds and presets, for the doctor
 	expectedSchemaVersion int                        // migration version for /readyz check
 	versionInfo           VersionInfo                // build metadata for /admin/version
 	healthChecks          []func() bool              // extra readiness checks (e.g., delivery worker)
@@ -190,7 +193,8 @@ func NewServer(s *store.Store, cfg *config.Config, deps ServerDeps) (*Server, er
 		ssoClient:             ssoClient,
 		trustedProxies:        trustedProxies,
 		configHolder:          deps.ConfigHolder,
-		rescanFunc:            deps.RescanFunc,
+		applyReload:           deps.ApplyReload,
+		configuredFeeds:       deps.ConfiguredFeeds,
 		expectedSchemaVersion: deps.ExpectedSchemaVersion,
 		versionInfo:           deps.VersionInfo,
 		dbscDeadline:          dbscRequestDeadline,

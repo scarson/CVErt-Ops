@@ -185,3 +185,22 @@ func TestValidateConfig_EncryptionKeys(t *testing.T) {
 		}
 	})
 }
+
+func TestValidateConfig_LogLevel(t *testing.T) {
+	t.Parallel()
+	for level, valid := range map[string]bool{"debug": true, "WARN": true, "": true, "verbose": false, "warning": false} {
+		cfg := &config.Config{ //nolint:exhaustruct // test: only relevant fields
+			JWTSecret:        strings.Repeat("a", 32),
+			SSOEncryptionKey: testEncryptionKey,
+			AppEnv:           "development",
+			LogLevel:         level,
+		}
+		err := validateConfig(cfg)
+		if valid && err != nil {
+			t.Errorf("LOG_LEVEL=%q: %v", level, err)
+		}
+		if !valid && (err == nil || !strings.Contains(err.Error(), "LOG_LEVEL")) {
+			t.Errorf("LOG_LEVEL=%q: error = %v, want one naming LOG_LEVEL", level, err)
+		}
+	}
+}

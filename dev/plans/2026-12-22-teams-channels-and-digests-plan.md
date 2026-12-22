@@ -17,7 +17,7 @@ This plan is a living document. The agent that works on a PR updates its row in 
 | PR | Content | Depends on | Migration | Status |
 |---|---|---|---|---|
 | 1 | Email `To` header | nothing | none | built, in review (`claude/email-to-header`) |
-| 2 | Watchlist matching defects | nothing | none | not started |
+| 2 | Watchlist matching defects | nothing | none | built, in review (`claude/watchlist-matching-defects`) |
 | 3 | Teams webhook format | fan-out branch on `dev` | none | not started |
 | 4 | Weekly digests | fan-out branch on `dev` | 000076 | built, in review (`claude/weekly-digests`) |
 | 5 | Watchlist-scoped digests | PRs 2 and 4 on `dev` | none | not started |
@@ -129,7 +129,9 @@ Files: `internal/alert/dsl/compiler.go`, `internal/alert/watchlist_cpe_test.go`,
 
 **Today:** `WatchlistCPEMatchSQL(cpe, item)` returns `cpe.cpe_normalized LIKE (item.cpe_normalized || '%')`. It is used by `watchlistExpr` and by the alert event listing in `internal/store/alert_rule.go`; both must keep using it.
 
-**Change:** return `starts_with(<cpe>.cpe_normalized, <item>.cpe_normalized)`. Do not escape the item instead, and do not change how CPEs are normalised or stored.
+**Change:** return `starts_with(<cpe>.cpe_normalized, <item>.cpe_normalized)`. Do not escape the item instead.
+
+**Item case (added in review).** Feeds' CPEs are stored in lower case, and an item with an upper-case letter was accepted and never matched. The API and the client store an item's CPE in lower case, and `WatchlistCPEPrefixSQL(item)` folds one stored otherwise. `WatchlistCPEMatchSQL(cpe, prefix)` takes that prefix expression.
 
 **Tests:** `TestWatchlistCPEMatch_LiteralPrefix` (`internal/alert`), table-driven, in the manner of `TestEvaluatorRealtime_CPEWatchlistMatchesRunningOnPlatforms` in the same file, but with a hand-built `CanonicalPatch` that carries the one CPE, ingested with `merge.Ingest`. Before evaluating, read the CVE's `cve_affected_cpes` row and check that it holds the CPE as written, so that a normalisation step cannot make a row pass for the wrong reason:
 
@@ -416,7 +418,7 @@ func WatchlistCVESetSQL(source string, watchlistIDs []uuid.UUID, orgID uuid.UUID
 The SQL is the design's section 7.3, with `?` placeholders as the rest of the package has:
 - CVE items: `SELECT wi.cve_id FROM watchlist_items wi WHERE <live> AND wi.item_type = 'cve'`.
 - Package items: join key `ecosystem.FoldedValueSQL("PyPI", "cap.package_name") = ecosystem.FoldedValueSQL("PyPI", "wi.package_name")`, and `WatchlistPackageMatchSQL("cap", "wi")`.
-- CPE items: cross join with the distinct `length(wi.cpe_normalized)` of the live CPE items, join key `wi.cpe_normalized = left(cac.cpe_normalized, l.len)`, and `WatchlistCPEMatchSQL("cac", "wi")`.
+- CPE items: cross join with the distinct `length(wi.cpe_normalized)` of the live CPE items, join key `WatchlistCPEPrefixSQL("wi") = left(cac.cpe_normalized, l.len)`, and `WatchlistCPEMatchSQL("cac", WatchlistCPEPrefixSQL("wi"))`.
 - `<live>` is `wi.watchlist_id = ANY(?) AND wi.org_id = ? AND wi.deleted_at IS NULL`, in every read of `watchlist_items`, the one that collects lengths included.
 
 `source` is a constant chosen by the caller, never user input; the comment says so. Do not change `watchlistExpr` or the evaluator: rule evaluation keeps its form (its own cost is reported separately).

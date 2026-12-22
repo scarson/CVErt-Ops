@@ -98,13 +98,9 @@ If any verification step fails:
 1. Stop the application:
    ```bash
    docker compose -f docker/compose.yml -f docker/compose.prod.yml \
-     --profile app stop app
+     --profile app --env-file .env stop app
    ```
-2. Roll back migrations (one at a time):
-   ```bash
-   docker compose run --rm migrate \
-     -path /migrations -database "$DATABASE_URL" down 1
-   ```
+2. Roll back migrations one at a time with the golang-migrate image, before you check out the previous version: the commands are under "Roll Back Database Migrations" in [Upgrading](../upgrading.md).
    If this rolls back migration 55 on a Docker Compose install, restore the table privileges it revoked: see the command under "Roll Back Database Migrations" in [Upgrading](../upgrading.md).
 3. Restore the previous image version
 4. If migration rollback fails, restore from backup:

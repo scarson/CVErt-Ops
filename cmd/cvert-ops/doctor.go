@@ -10,6 +10,8 @@ import (
 
 	"github.com/scarson/cvert-ops/internal/config"
 	"github.com/scarson/cvert-ops/internal/doctor"
+	"github.com/scarson/cvert-ops/internal/feed/generic"
+	"github.com/scarson/cvert-ops/internal/notify"
 	"github.com/scarson/cvert-ops/migrations"
 )
 
@@ -40,6 +42,11 @@ func runDoctor(_ *cobra.Command, _ []string) error {
 		return fmt.Errorf("embedded migrations: %w", err)
 	}
 
+	privateDests, err := notify.ParsePrivateDestinations(cfg.WebhookPrivateHosts, cfg.WebhookPrivateCIDRs, cfg.WebhookPrivatePorts)
+	if err != nil {
+		return fmt.Errorf("webhook private destinations: %w", err)
+	}
+
 	checks := doctor.StandardChecks(doctor.StandardChecksConfig{
 		DB:                       db,
 		ExpectedSchemaVersion:    expectedSchemaVersion,
@@ -52,6 +59,9 @@ func runDoctor(_ *cobra.Command, _ []string) error {
 		SMTPUsername:             cfg.SMTPUsername,
 		CORSAllowedOrigins:       cfg.CORSAllowedOrigins,
 		CookieAuth:               true, // always cookie-based auth with web SPA
+		ConfiguredFeeds:          generic.ScheduleEntries(loadGenericFeeds(cfg)),
+		FeedSchedulerOff:         !cfg.FeedSchedulerEnabled,
+		PrivateDestinations:      privateDests,
 	})
 	results := doctor.Run(ctx, checks)
 

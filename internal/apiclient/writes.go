@@ -59,8 +59,8 @@ func WriteOutcomeUnknown(err error) bool {
 
 // checkAddedItem requires an add's answer to carry a usable ID and creation
 // time, and to be the item asked for. The server stores the request with
-// three transformations, applied here too: a CVE ID in upper case, an empty
-// namespace as none, and everything else exactly. A requested type the client
+// three transformations, applied here too: a CVE ID in upper case, a CPE in
+// lower case and an empty namespace as none. Everything else is stored exactly. A requested type the client
 // does not know must be answered with the same type.
 func checkAddedItem(req gen.CreateWatchlistItemBody) decodedCheck[gen.WatchlistItemEntry] {
 	return func(v *gen.WatchlistItemEntry) error {
@@ -97,7 +97,8 @@ func checkAddedItem(req gen.CreateWatchlistItemBody) decodedCheck[gen.WatchlistI
 			return errors.Join(differs("ecosystem", v.Ecosystem, req.Ecosystem), differs("package_name", v.PackageName, req.PackageName),
 				differs("namespace", v.Namespace, req.Namespace), foreign(map[string]*string{"cpe_normalized": v.CpeNormalized, "cve_id": v.CveId}))
 		case gen.CreateWatchlistItemBodyItemTypeCpe:
-			return errors.Join(differs("cpe_normalized", v.CpeNormalized, req.CpeNormalized), foreign(map[string]*string{"ecosystem": v.Ecosystem,
+			want := strings.ToLower(deref(req.CpeNormalized))
+			return errors.Join(differs("cpe_normalized", v.CpeNormalized, &want), foreign(map[string]*string{"ecosystem": v.Ecosystem,
 				"package_name": v.PackageName, "namespace": v.Namespace, "cve_id": v.CveId}))
 		}
 		return nil
@@ -121,8 +122,8 @@ func checkReplaceCounts(distinct int) decodedCheck[gen.WatchlistItemsReplaced] {
 }
 
 // itemIdentity is an item as the store tells items apart: its type, its exact
-// package fields with an empty namespace as none, its exact CPE, and its CVE
-// ID in upper case.
+// package fields with an empty namespace as none, its CPE in lower case, and
+// its CVE ID in upper case.
 type itemIdentity struct {
 	itemType, ecosystem, packageName, namespace, cpe, cveID string
 }
@@ -133,7 +134,7 @@ func distinctItems(items []gen.CreateWatchlistItemBody) int {
 	for _, item := range items {
 		seen[itemIdentity{
 			itemType: string(item.ItemType), ecosystem: deref(item.Ecosystem), packageName: deref(item.PackageName),
-			namespace: deref(item.Namespace), cpe: deref(item.CpeNormalized), cveID: strings.ToUpper(deref(item.CveId)),
+			namespace: deref(item.Namespace), cpe: strings.ToLower(deref(item.CpeNormalized)), cveID: strings.ToUpper(deref(item.CveId)),
 		}] = struct{}{}
 	}
 	return len(seen)

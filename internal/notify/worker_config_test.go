@@ -19,10 +19,10 @@ func TestNewWorker_RefusesMaxConcurrentPerOrgBelowOne(t *testing.T) {
 					t.Errorf("NewWorker with MaxConcurrentPerOrg %d: recovered %v, want a panic naming MaxConcurrentPerOrg", limit, r)
 				}
 			}()
-			NewWorker(nil, nil, WorkerConfig{MaxConcurrentPerOrg: limit}, SmtpConfig{}, "", SecretKeys)
+			NewWorker(nil, nil, WorkerConfig{MaxConcurrentPerOrg: limit}, FixedSMTP(SmtpConfig{}), "", SecretKeys)
 		}()
 	}
-	if w := NewWorker(nil, nil, WorkerConfig{MaxConcurrentPerOrg: 1}, SmtpConfig{}, "", SecretKeys); w == nil {
+	if w := NewWorker(nil, nil, WorkerConfig{MaxConcurrentPerOrg: 1}, FixedSMTP(SmtpConfig{}), "", SecretKeys); w == nil {
 		t.Error("NewWorker with MaxConcurrentPerOrg 1 returned nil")
 	}
 }
@@ -41,14 +41,14 @@ func TestNewWorker_RefusesStuckThresholdBelowSlackAttempt(t *testing.T) {
 					t.Errorf("NewWorker with StuckThreshold %v: recovered %v, want a panic naming StuckThreshold", threshold, r)
 				}
 			}()
-			NewWorker(nil, nil, WorkerConfig{MaxConcurrentPerOrg: 1, StuckThreshold: threshold}, SmtpConfig{}, "", SecretKeys)
+			NewWorker(nil, nil, WorkerConfig{MaxConcurrentPerOrg: 1, StuckThreshold: threshold}, FixedSMTP(SmtpConfig{}), "", SecretKeys)
 		}()
 	}
 	if minStuckThreshold != 40*time.Second {
 		t.Errorf("minStuckThreshold = %v, want 40s (30s attempt budget plus 10s client timeout)", minStuckThreshold)
 	}
 	for _, threshold := range []time.Duration{0, minStuckThreshold, 2 * time.Minute} {
-		if w := NewWorker(nil, nil, WorkerConfig{MaxConcurrentPerOrg: 1, StuckThreshold: threshold}, SmtpConfig{}, "", SecretKeys); w == nil {
+		if w := NewWorker(nil, nil, WorkerConfig{MaxConcurrentPerOrg: 1, StuckThreshold: threshold}, FixedSMTP(SmtpConfig{}), "", SecretKeys); w == nil {
 			t.Errorf("NewWorker with StuckThreshold %v returned nil", threshold)
 		}
 	}

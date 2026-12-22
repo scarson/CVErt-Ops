@@ -3169,7 +3169,7 @@ Every consumer hit is a call site that needs updating. Infrastructure without co
 
 ### ARCH-46: `cves.severity` Is Stored in the Case the Feed Sent
 
-**The Flaw:** The NVD and MITRE adapters store severity in uppercase and the GHSA adapter in lowercase, while the rule DSL, digest thresholds and the web UI's filter use lowercase, and all of them compared with `=`.
+**The Flaw:** The NVD, MITRE and GHSA adapters store severity in uppercase and a custom feed as its source sends it, while the rule DSL, digest thresholds and the web UI's filter use lowercase, and all of them compared with `=`.
 
 **Why It Matters:** Measured on 2026-11-06 with live NVD data: a rule on `severity eq critical` matched no NVD-scored CVE, a digest with a severity threshold left out every one, and the web UI's severity filter returned nothing. Each reported success.
 

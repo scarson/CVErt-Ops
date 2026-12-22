@@ -5,6 +5,7 @@ package dsl
 import (
 	"bytes"
 	"encoding/json"
+	jsonv2 "encoding/json/v2"
 	"errors"
 	"fmt"
 	"regexp"
@@ -359,9 +360,41 @@ func validateValue(idx int, c Condition, spec fieldSpec) []ValidationError {
 	return errs
 }
 
+// TrimExactValues returns r without the white space around its exactly compared values, and
+// whether there was any. It is for a rule whose author cannot be told to correct it; Validate
+// refuses such values.
+func TrimExactValues(r Rule) (Rule, bool) {
+	trimmed := Rule{Logic: r.Logic, Conditions: slices.Clone(r.Conditions)}
+	changed := false
+	for i, c := range r.Conditions {
+		spec, known := fields[c.Field]
+		if _, found := valueWithSurroundingSpace(c, spec); !known || !found {
+			continue
+		}
+		var value any
+		var one string
+		var many []string
+		if json.Unmarshal(c.Value, &one) == nil {
+			value = strings.TrimSpace(one)
+		} else if json.Unmarshal(c.Value, &many) == nil {
+			for j := range many {
+				many[j] = strings.TrimSpace(many[j])
+			}
+			value = many
+		}
+		raw, err := jsonv2.Marshal(value)
+		if err != nil {
+			continue // a string that is not valid UTF-8; Validate refuses the condition
+		}
+		trimmed.Conditions[i].Value = raw
+		changed = true
+	}
+	return trimmed, changed
+}
+
 // valueWithSurroundingSpace returns the first value of c that is compared exactly and
-// starts or ends with white space, which no stored value does: the condition would match
-// nothing (or, negated, everything) with no hint why. A pattern (contains, starts_with,
+// starts or ends with white space, which the values feeds send do not: the condition would
+// match nothing (or, negated, everything) with no hint why. A pattern (contains, starts_with,
 // ends_with, regex) or a search text can mean its spaces, a time or product value is
 // refused by its own parser, and a blank package name by a message of its own.
 func valueWithSurroundingSpace(c Condition, spec fieldSpec) (string, bool) {

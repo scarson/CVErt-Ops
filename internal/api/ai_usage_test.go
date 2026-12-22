@@ -318,7 +318,6 @@ var invalidQueryAnswers = []struct{ name, answer, errorType string }{
 	{"unknown field", `{"logic":"and","conditions":[{"field":"` + aiPromptEcho + `","operator":"eq","value":"high"}]}`, "dsl_validate"},
 	{"unknown operator", `{"logic":"and","conditions":[{"field":"severity","operator":"` + aiPromptEcho + `","value":"high"}]}`, "dsl_validate"},
 	{"unknown value", `{"logic":"and","conditions":[{"field":"severity","operator":"eq","value":"` + aiPromptEcho + `"}]}`, "dsl_validate"},
-	{"space after a value", `{"logic":"and","conditions":[{"field":"cve_id","operator":"eq","value":"` + aiPromptEcho + ` "}]}`, "dsl_validate"},
 }
 
 // aiPromptEcho is a word of the user's that a generated query repeats.
@@ -370,6 +369,37 @@ func TestAIUsage_LogsDoNotQuoteTheQuery(t *testing.T) {
 		}
 		if got := records[0]; got["error_type"] != tc.errorType || got["response_bytes"] != float64(len(tc.answer)) {
 			t.Errorf("%s: logged %v, want error_type %s and response_bytes %d", tc.name, got, tc.errorType, len(tc.answer))
+		}
+	}
+}
+
+// TestAIUsage_SpaceAroundAGeneratedValue requires a generated query with a space beside a
+// value to run without it. The user cannot correct the model's answer, so a refusal would
+// leave nothing to do but reword the question.
+func TestAIUsage_SpaceAroundAGeneratedValue(t *testing.T) {
+	t.Parallel()
+	e := newAIUsageEnv(t, nlSearchCase)
+	e.llm.answer = func(context.Context) (string, error) {
+		return `{"logic":"and","conditions":[{"field":"cve_id","operator":"in","value":["` + aiTestCVE(3) + ` "]}]}`, nil
+	}
+	for _, cached := range []bool{false, true} {
+		rec := e.send(context.Background(), 0)
+		wantStatus(t, rec, http.StatusOK)
+		var body struct {
+			InterpretedQuery json.RawMessage `json:"interpreted_query"`
+			Results          []struct {
+				CVEID string `json:"cve_id"`
+			} `json:"results"`
+			Cached bool `json:"cached"`
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+			t.Fatalf("decode: %v", err)
+		}
+		if len(body.Results) != 1 || body.Results[0].CVEID != aiTestCVE(3) || body.Cached != cached {
+			t.Errorf("got %+v, want %s and cached %v", body, aiTestCVE(3), cached)
+		}
+		if query := string(body.InterpretedQuery); !strings.Contains(query, `"`+aiTestCVE(3)+`"`) {
+			t.Errorf("interpreted_query = %s, want the value that was searched for", query)
 		}
 	}
 }

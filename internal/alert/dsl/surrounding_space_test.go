@@ -4,6 +4,8 @@ package dsl_test
 
 import (
 	"encoding/json"
+	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -72,5 +74,42 @@ func TestValidate_SpaceAroundManyValues(t *testing.T) {
 	r := dsl.Rule{Logic: dsl.LogicAnd, Conditions: []dsl.Condition{{Field: "cve_id", Op: "in", Value: value}}}
 	if errs, _, _ := dsl.Validate(r, false); len(errs) != 1 {
 		t.Errorf("got %d errors, want 1", len(errs))
+	}
+}
+
+func TestTrimExactValues(t *testing.T) {
+	t.Parallel()
+	condition := func(field, op, value string) dsl.Condition {
+		return dsl.Condition{Field: field, Op: op, Value: json.RawMessage(value)}
+	}
+	in := dsl.Rule{Logic: dsl.LogicOr, Conditions: []dsl.Condition{
+		condition("cve_id", "eq", `" CVE-2024-3094\n"`),
+		condition("cwe_ids", "contains_any", `["CWE-79 ","CWE-89"]`),
+		condition("affected.package", "not_in", `["a<b ", "\u00a0left-pad"]`),
+		condition("affected.package", "eq", `" "`),
+		condition("affected.package", "contains", `"apache "`),
+		condition("fts_query", "matches", `" remote code "`),
+		condition("severity", "in", `[ "high" ]`),
+		condition("severity", "eq", `7`),
+		condition("no_such_field", "eq", `"x "`),
+	}}
+	want := []string{
+		`"CVE-2024-3094"`, `["CWE-79","CWE-89"]`, `["a<b","left-pad"]`, `" "`, `"apache "`, `" remote code "`, `[ "high" ]`, `7`, `"x "`,
+	}
+	original := slices.Clone(in.Conditions)
+	got, changed := dsl.TrimExactValues(in)
+	if !changed || got.Logic != in.Logic || len(got.Conditions) != len(want) {
+		t.Fatalf("got %+v, changed %v", got, changed)
+	}
+	for i, c := range got.Conditions {
+		if string(c.Value) != want[i] || c.Field != original[i].Field || c.Op != original[i].Op {
+			t.Errorf("condition %d = %s %s %s, want %s %s %s", i, c.Field, c.Op, c.Value, original[i].Field, original[i].Op, want[i])
+		}
+	}
+	if !reflect.DeepEqual(in.Conditions, original) {
+		t.Error("the rule passed in was changed")
+	}
+	if _, changed := dsl.TrimExactValues(got); changed {
+		t.Error("a trimmed rule is reported as changed again")
 	}
 }

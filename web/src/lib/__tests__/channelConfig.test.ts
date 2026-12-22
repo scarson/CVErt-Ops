@@ -4,7 +4,7 @@
 import { describe, it, expect } from 'vitest'
 import {
   addressChanges,
-  channelErrors,
+  CHANNEL_LOCATIONS,
   emailConfig,
   emailDraft,
   emailErrors,
@@ -15,6 +15,7 @@ import {
   webhookDraft,
   webhookErrors,
 } from '@/lib/channelConfig'
+import { splitFieldErrors } from '@/lib/api/problems'
 import { problem } from '@/__tests__/fixtures'
 
 const MASKED = {
@@ -220,9 +221,13 @@ describe('email config', () => {
   })
 })
 
-describe('channelErrors', () => {
-  const invalid = (location: string, message = 'wrong') =>
-    problem(422, undefined, 'validation failed', { errors: [{ location, message }] })
+describe('CHANNEL_LOCATIONS', () => {
+  const sorted = (location: string) =>
+    splitFieldErrors(
+      problem(422, undefined, 'validation failed', { errors: [{ location, message: 'wrong' }] }).error,
+      CHANNEL_LOCATIONS,
+      'Failed.',
+    )
 
   it.each([
     ['body.name', 'name'],
@@ -234,24 +239,10 @@ describe('channelErrors', () => {
     ['body.config.custom_headers["a.b"]', 'headers'],
     ['body.config.recipients', 'recipients'],
   ])('puts a message at %s with the field %s', (location, field) => {
-    expect(channelErrors(invalid(location), 'Failed.')).toEqual({ fields: { [field]: 'wrong' }, rest: [] })
+    expect(sorted(location)).toEqual({ fields: { [field]: 'wrong' }, rest: [] })
   })
 
   it('keeps a message about the config as a whole', () => {
-    expect(channelErrors(invalid('body.config'), 'Failed.')).toEqual({ fields: {}, rest: ['wrong'] })
-  })
-
-  it('puts a name conflict with the name', () => {
-    const conflict = problem(409, undefined, 'a channel with this name already exists')
-
-    expect(channelErrors(conflict, 'Failed.')).toEqual({
-      fields: { name: 'a channel with this name already exists' },
-      rest: [],
-    })
-  })
-
-  it('shows the detail of any other problem, or the fallback', () => {
-    expect(channelErrors(problem(403, undefined, 'not allowed'), 'Failed.').rest).toEqual(['not allowed'])
-    expect(channelErrors(problem(500, undefined, ''), 'Failed.').rest).toEqual(['Failed.'])
+    expect(sorted('body.config')).toEqual({ fields: {}, rest: ['wrong'] })
   })
 })

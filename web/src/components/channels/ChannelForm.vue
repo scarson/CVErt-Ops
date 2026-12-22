@@ -2,25 +2,27 @@
 <!-- ABOUTME: A change sends the name only if it changed, and the whole config if anything in it did. -->
 
 <script setup lang="ts">
-import { computed, nextTick, onMounted, ref, useId, useTemplateRef, watch } from 'vue'
+import { computed, onMounted, ref, useId, useTemplateRef, watch } from 'vue'
+import SettingsField from '@/components/identity/SettingsField.vue'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import EmailConfigFields from './EmailConfigFields.vue'
 import WebhookConfigFields from './WebhookConfigFields.vue'
+import { useFormSave } from '@/composables/useFormSave'
 import client from '@/lib/api/client'
 import { isUnconfirmed } from '@/lib/api/problems'
 import type { components } from '@/lib/api/schema'
 import {
-  channelErrors,
+  CHANNEL_LOCATIONS,
   emailConfig,
   emailDraft,
   emailErrors,
   webhookConfig,
   webhookDraft,
   webhookErrors,
+  type ChannelField,
   type ChannelFieldErrors,
 } from '@/lib/channelConfig'
-import { rememberFocus } from '@/lib/focus'
 
 type ChannelEntry = components['schemas']['ChannelEntry']
 type ChannelType = ChannelEntry['type']
@@ -45,29 +47,35 @@ const emit = defineEmits<{
 }>()
 
 /** True while a request is running, when what holds the form must not close it. */
-const saving = defineModel<boolean>('saving', { default: false })
+const savingModel = defineModel<boolean>('saving', { default: false })
 
 const id = useId()
-const form = useTemplateRef('form')
+const form = useTemplateRef<HTMLFormElement>('form')
+const { saving, errors, summary, show, save, focusError } = useFormSave<ChannelField>({
+  form,
+  locations: CHANNEL_LOCATIONS,
+  fallback: `Could not ${props.channel ? 'save' : 'create'} the channel. Please try again.`,
+  // The one conflict of both requests is a name in use.
+  conflict: 'name',
+})
+// At once, since the form can be gone before a later flush.
+watch(saving, (value) => (savingModel.value = value), { flush: 'sync' })
 
 const name = ref(props.channel?.name ?? '')
 const type = ref<ChannelType>(props.channel?.type ?? 'webhook')
 const webhook = ref(webhookDraft(props.channel?.config))
 const email = ref(emailDraft(props.channel?.config))
 
-// A dialog focuses its first field itself.
+// The first field is the name. A dialog focuses it itself.
 onMounted(() => {
-  if (props.channel) document.getElementById(`${id}-name`)?.focus()
+  if (props.channel) form.value?.querySelector('input')?.focus()
 })
-
-const fields = ref<ChannelFieldErrors>({})
-const summary = ref('')
 
 // "Choose a format" would contradict the format just chosen.
 watch(
   () => webhook.value.format,
   () => {
-    delete fields.value.format
+    errors.value = { ...errors.value, format: undefined }
   },
 )
 
@@ -103,26 +111,21 @@ function send(body: ReturnType<typeof changes>) {
   })
 }
 
-async function focusFirstInvalid(): Promise<boolean> {
-  await nextTick()
-  const control = form.value?.querySelector<HTMLElement>('[aria-invalid="true"]')
-  control?.focus()
-  return !!control
-}
-
 // Creating again would find the name in use, or make a second channel under another one.
 function reportUnconfirmed() {
-  summary.value =
-    'No answer came back, so the channel may have been created all the same. Look for it in the list before you try again.'
+  show(
+    {},
+    'No answer came back, so the channel may have been created all the same. Look for it in the list before you try again.',
+  )
   emit('unconfirmed')
 }
 
-async function save() {
+async function submit() {
   if (saving.value) return
-  summary.value = ''
-  fields.value = missingFields()
-  if (Object.keys(fields.value).length > 0) {
-    await focusFirstInvalid()
+  const missing = missingFields()
+  if (Object.keys(missing).length > 0) {
+    show(missing)
+    await focusError()
     return
   }
   const body = changes()
@@ -131,51 +134,26 @@ async function save() {
     return
   }
 
-  const fallback = `Could not ${props.channel ? 'save' : 'create'} the channel. Please try again.`
-  const returnFocus = rememberFocus()
-  saving.value = true
-  try {
+  let answered = false
+  const saved = await save(async () => {
     const result = await send(body)
-    if (result.data) {
-      emit('saved', result.data)
-      return
-    }
-    if (!props.channel && isUnconfirmed(result.response)) {
-      reportUnconfirmed()
-    } else {
-      const errors = channelErrors(result, fallback)
-      fields.value = errors.fields
-      summary.value = errors.rest.join('; ')
-    }
-  } catch {
-    if (props.channel) summary.value = fallback
-    else reportUnconfirmed()
-  } finally {
-    saving.value = false
+    answered = !isUnconfirmed(result.response)
+    return result
+  })
+  if (saved) {
+    emit('saved', saved)
+    return
   }
-  if (!(await focusFirstInvalid())) await returnFocus()
+  if (!props.channel && !answered) reportUnconfirmed()
+  await focusError()
 }
 </script>
 
 <template>
-  <form ref="form" class="space-y-4" novalidate @submit.prevent="save">
-    <div class="space-y-1.5">
-      <label :for="`${id}-name`" class="block text-sm font-medium">Name</label>
-      <Input
-        :id="`${id}-name`"
-        v-model="name"
-        maxlength="255"
-        autocomplete="off"
-        required
-        data-testid="channel-name"
-        :disabled="saving"
-        :aria-invalid="!!fields.name || undefined"
-        :aria-describedby="fields.name ? `${id}-name-error` : undefined"
-      />
-      <p v-if="fields.name" :id="`${id}-name-error`" class="text-sm text-destructive" role="alert">
-        {{ fields.name }}
-      </p>
-    </div>
+  <form ref="form" class="space-y-4" novalidate @submit.prevent="submit">
+    <SettingsField v-slot="field" label="Name" testid="channel-name" :error="errors.name">
+      <Input v-bind="field" v-model="name" maxlength="255" autocomplete="off" required :disabled="saving" />
+    </SettingsField>
 
     <fieldset v-if="!channel" class="space-y-1.5" :disabled="saving">
       <legend class="mb-1.5 text-sm font-medium">Type</legend>
@@ -188,19 +166,19 @@ async function save() {
             :name="`${id}-type`"
             :value="option.value"
             :data-testid="`type-${option.value}`"
-            :aria-invalid="!!fields.type || undefined"
-            :aria-describedby="fields.type ? `${id}-type-error` : undefined"
+            :aria-invalid="!!errors.type || undefined"
+            :aria-describedby="errors.type ? `${id}-type-error` : undefined"
           />
           {{ option.label }}
         </label>
       </div>
-      <p v-if="fields.type" :id="`${id}-type-error`" class="text-sm text-destructive" role="alert">
-        {{ fields.type }}
+      <p v-if="errors.type" :id="`${id}-type-error`" class="text-sm text-destructive" role="alert">
+        {{ errors.type }}
       </p>
     </fieldset>
 
-    <EmailConfigFields v-if="type === 'email'" v-model="email" :errors="fields" :disabled="saving" />
-    <WebhookConfigFields v-else v-model="webhook" :errors="fields" :disabled="saving" />
+    <EmailConfigFields v-if="type === 'email'" v-model="email" :errors="errors" :disabled="saving" />
+    <WebhookConfigFields v-else v-model="webhook" :errors="errors" :disabled="saving" />
 
     <p v-if="summary" class="text-sm text-destructive" role="alert" data-testid="form-error">{{ summary }}</p>
 

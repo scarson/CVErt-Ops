@@ -1,8 +1,6 @@
 // ABOUTME: Turns a notification channel's config into the fields of its form, and back into a request.
 // ABOUTME: Follows the server's rules for masked values: they stand for the stored ones while the scheme and host stay the same.
 
-import { problemDetail, splitFieldErrors } from '@/lib/api/problems'
-
 export interface HeaderDraft {
   /** Tells rows apart in a list, where names can repeat or be empty. */
   key: number
@@ -179,21 +177,12 @@ export function emailErrors(draft: EmailDraft): ChannelFieldErrors {
   return {}
 }
 
-const LOCATIONS: Record<string, ChannelField> = {
+/** Which form field each member of a create or change request is typed in. */
+export const CHANNEL_LOCATIONS: Record<string, ChannelField> = {
   'body.name': 'name',
   'body.type': 'type',
   'body.config.url': 'url',
   'body.config.format': 'format',
   'body.config.custom_headers': 'headers',
   'body.config.recipients': 'recipients',
-}
-
-/** Sorts the messages of a failed create or change by form field; `rest` has those about none. */
-export function channelErrors(
-  { error, response }: { error?: unknown; response: Response },
-  fallback: string,
-): { fields: ChannelFieldErrors; rest: string[] } {
-  // The one conflict of both requests is a name in use.
-  if (response.status === 409) return { fields: { name: problemDetail(error, fallback) }, rest: [] }
-  return splitFieldErrors(error, LOCATIONS, fallback)
 }

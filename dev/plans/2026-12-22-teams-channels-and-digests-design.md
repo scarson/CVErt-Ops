@@ -123,7 +123,7 @@ Teams gets its own pacer at one message per 12 seconds per URL, which is the 25 
 
 An org has five delivery slots by default (PLAN.md §11.2). A Teams delivery that slept 12 seconds between messages would hold one for minutes. The Teams attempt budget is therefore 5 seconds, shorter than the interval: an attempt sends one message, finds that the next slot is past its budget and returns to `pending`, due when the slot is free. The loop does this already and counts no attempt for it. An alert of 45 CVEs is 5 messages and takes about a minute.
 
-As for Slack, the pacer is per process, so two processes together can send twice the rate.
+As for Slack, the pacer is per process, so two processes together can send twice the rate. Microsoft counts per connection, so workflows that use the same connection share the 25, which CVErt Ops cannot see.
 
 ### 5.7 Success, failure and retries
 
@@ -188,7 +188,7 @@ This also fixes a defect. `advanceNextRunAt` adds a day to the previous instant,
 
 ### 6.3 API
 
-- `frequency` (`daily`, `weekly`) and `weekday` on create, PATCH and every report response. `weekday` is absent from the response of a daily report.
+- `frequency` (`daily`, `weekly`) and `weekday` on create, PATCH and every report response. Both are optional in a request. `weekday` is absent from the response of a daily report.
 - Create without `frequency` makes a daily report. Weekly needs `weekday`; daily refuses it. Both errors are 422 at `body.weekday`.
 - PATCH applies the same rule to the result. Changing to daily clears the weekday unless the request also sends one, which is refused. A change of frequency or weekday recalculates `next_run_at`.
 - PATCH writes `next_run_at` only when it recalculated it. Today it writes back the value it read, so a rename that overlaps a digest run restores the old `next_run_at`, and the digest is sent again.
@@ -284,7 +284,7 @@ The function lives in `internal/alert/dsl` beside `watchlistExpr`, and a test co
 - Digest ticks leave the worker's select loop for a goroutine, one at a time, because the loop also claims deliveries every 5 seconds and `/readyz` reports it unhealthy after 10. A tick that finds the previous one still running does nothing. Shutdown cancels the run, which rolls back and leaves the report due.
 - No index is added. The statement reads the corpus through `cves_date_modified_canonical_cve_id_idx` and otherwise hashes.
 
-**Known limit.** The run holds a row lock on the report and a share lock on the org for its duration. A PATCH of the report, or a suspend of the org, that arrives during a run of more than 14 seconds fails with a statement timeout and must be repeated. Runs that long need a window of several hundred thousand CVEs.
+**Known limit.** The run holds a row lock on the report and a share lock on the org for its duration. A PATCH or DELETE of the report, or any change of the org row (suspend, rename, tier), waits for the run to end. If it waits more than 14 seconds, it fails with a statement timeout and must be repeated. Runs that long need a window of several hundred thousand CVEs.
 
 ## 8. Not built, on purpose
 

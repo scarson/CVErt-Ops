@@ -112,7 +112,7 @@ UPDATE watchlist_items
 SET deleted_at = now()
 WHERE watchlist_id = $1 AND org_id = $2 AND deleted_at IS NULL;
 ```
-and call it in `DeleteWatchlist`, in the same transaction, after `SoftDeleteWatchlist`. The order matters: the update of the list row waits for an item writer that holds `LockWatchlist`, and the item update, a later statement under READ COMMITTED, then sees what that writer committed. Item writers that come later find no live list. Do not add a join on `watchlists` to any matcher, and no backfill migration.
+and call it in `DeleteWatchlist`, in the same transaction, after `SoftDeleteWatchlist`. The order matters: the update of the list row waits for an item writer that holds `LockWatchlist`, and the item update, a later statement under READ COMMITTED, then sees what that writer committed. Item writers that come later find no live list. The comment of `DeleteWatchlist` says that the items are deleted too, and the file's `ABOUTME` line no longer says that soft-delete preserves items: retention removes them later. Do not add a join on `watchlists` to any matcher, and no backfill migration.
 
 **Tests:**
 - `TestDeleteWatchlist_DeletesItems` (store, through `AppStore`): two lists in one org and one in another; delete the first. Its items all have `deleted_at` set; the items of the other two lists are live.
@@ -254,7 +254,7 @@ func (w *Worker) chunkedFormat(format string) (chunkedFormat, bool)
 - In a new `teams_worker_test.go`, with the helpers of `slack_worker_test.go` (`newSlackReceiver`, `queueAlertCVEs`, `makeDue`, `readSlackDelivery`) and a `UseTeamsPacer` hook in `export_test.go` like `UseSlackPacer`. If a helper's name says Slack but it works for both, rename it.
 - `TestWorker_TeamsSendsOneMessagePerAttempt`: model it on `TestWorker_SlackAttemptBudgetReleasesDelivery`. The receiver answers 202; the alert has 25 CVEs. After the first attempt one request was made, the delivery is `pending` with `attempt_count` 0 and one chunk recorded, and it is due 12 seconds later, checked as that test checks its delay. After two more attempts, each with the pacer's clock moved on 12 seconds and the row made due with `makeDue`, it is `succeeded` with three requests in order and no CVE repeated.
 - `TestWorker_TeamsRetriesNon2xx`: 429 with `Retry-After: 30` on the second message. The attempt counts, the wait is at least 30 seconds, and the retry resumes at message 2.
-- `TestWorker_TeamsPacesPerDestination`: two deliveries to one URL are granted slots 12 seconds apart; a Slack delivery is not held up by them.
+- `TestWorker_TeamsPacesPerDestination`: two deliveries of one message each to one URL. One is sent, in either order. The other makes no request and is returned to `pending` with `attempt_count` 0, due 12 seconds later, because that slot is past its budget; it is sent once the pacer's clock has moved on 12 seconds and `makeDue` has run. A Slack delivery is not held up by them.
 
 ### Task 3.4: the channel test endpoint
 
@@ -267,8 +267,8 @@ Files: `internal/api/channels.go`, `internal/notify/teams.go`, tests, generated 
 ### Task 3.5: documents
 
 - PLAN.md: §11.1 (Teams is a webhook format), §11.2 (pacing, attempt budget, and what a 2xx means), §11.3 (chunking table and signing), §11.4 (rendering row), §18 Open work (remove Teams).
-- `docs/microsoft-teams.md`, a new page beside `docs/client.md`, linked from README.md's notification section: how to create the workflow (the "Send webhook alerts to a channel" template, "Anyone"), create the channel and test it; that the workflow belongs to a user and stops when that account goes; that the run history is where a missing message is found; that a flow without a trigger for 90 days can be turned off and a digest heartbeat avoids it; that government clouds are not supported by the Flow bot. Cite the Microsoft pages from the design.
-- SPA, if `web/src/lib/channels.ts` is on `dev`: one `CHANNEL_FORMATS` entry, value `teams`, labels "Microsoft Teams".
+- `docs/microsoft-teams.md`, a new page beside `docs/client.md`, linked from README.md's notification section: how to create the workflow (the "Send webhook alerts to a channel" template, "Anyone"), create the channel and test it; that the workflow belongs to a user and stops when that account goes; that the run history is where a missing message is found; that a flow without a trigger for 90 days can be turned off and a digest heartbeat avoids it; that workflows using the same Teams connection share Microsoft's limit of 25 posts per 300 seconds; that government clouds are not supported by the Flow bot. Cite the Microsoft pages from the design.
+- SPA, if `web/src/lib/channels.ts` is on `dev`: one `CHANNEL_FORMATS` entry, value `teams`, labels "Microsoft Teams". If `ChannelDetailView.vue` is on `dev` too, its test result shows `note` when the answer has one, since that is where a user learns that a 2xx is not proof.
 - **Manual check in a real tenant**, by someone who has one, recorded in the implementation log: one alert, one resolution and one digest of over 10 CVEs; the hostile text of Task 3.2, checked on desktop and mobile; the status code of the answer; a deleted workflow's answer. The PR can merge without it, but says so under "Not verified", and PLAN.md §18 then keeps "Teams messages not yet checked in a real tenant".
 
 **Accept when:** the tests pass, the API types are regenerated, and `grep -rn "json or slack\|'json' or 'slack'" internal` finds nothing.
@@ -348,15 +348,15 @@ Queries: `CreateScheduledReport` and `UpdateScheduledReport` set both columns. I
 
 **Tests** (store):
 - A round trip of a weekly report; the constraint refuses weekly without weekday, daily with weekday, `Monday` and `monthly` (check the constraint names).
-- `TestUpdateScheduledReport_KeepsAdvancedNextRun`: read a due report, advance it with `RunDueDigest`, then update its name with a null `NextRunAt`. `next_run_at` is the advanced one. **Red** with today's full replacement.
+- `TestUpdateScheduledReport_KeepsAdvancedNextRun`: read a due report, advance it with `RunDueDigest`, then update its name with a null `NextRunAt`. `next_run_at` is the advanced one. **Red:** before the change `NextRunAt` cannot be null, so pass the value read before the run, as the handler does; the old value comes back.
 - Migration up, down and up again on a database with a weekly and a daily report.
 
 ### Task 4.3: the API
 
 Files: `internal/api/reports.go`, `internal/api/openapi_spec.go` if the operations need text, `reports_test.go`, generated files.
 
-- Create: `Frequency *string` (`json:"frequency"`, `enum:"daily,weekly"`, default daily) and `Weekday *string` (`enum:"monday,…,sunday"`). PATCH: the same as `omitempty` pointers. Response: `frequency` always; `weekday` as `omitzero` with `nullable:"false"`.
-- One function validates the pair for both handlers: `reportScheduleProblem(frequency string, weekday *string) *huma.ErrorDetail`.
+- Create and PATCH: `Frequency *string` (`json:"frequency,omitempty"`, `enum:"daily,weekly"`) and `Weekday *string` (`json:"weekday,omitempty"`, `enum:"monday,…,sunday"`), like `scope` in `createAPIKeyBody`. Create without `frequency` is daily. Keep `omitempty` on create, although the fields beside it have none: without it the schema makes the field required and nullable, clients have to send it, and `TestOpenAPISpec_NullableEnumsListNull` fails. Response: `frequency` always; `weekday` as `omitzero` with `nullable:"false"`; both with the same `enum`.
+- One function validates the pair for both handlers: `reportScheduleProblem(frequency string, weekday *string) *huma.ErrorDetail`. It also checks that both values are in their lists: the `enum` tags only document, because `decodeJSON` does not validate them.
 
 | Request on | Body | Result |
 |---|---|---|
@@ -455,13 +455,13 @@ type DigestQuery struct {
 
 ### Task 5.3: the runner
 
-Files: `internal/notify/digest.go`, `worker.go`, `cmd/cvert-ops/main.go` (the `serve` and `worker` constructions), tests.
+Files: `internal/notify/digest.go`, `worker.go`, `cmd/cvert-ops/main.go` (the `serve` and `worker` constructions), tests. Update the `ABOUTME` line of `digest.go`, which says that the digest runs in the worker's select loop.
 
 - `executeDigestReport` passes the report's watchlists. With a non-empty `watchlist_ids` and `HasWatchlistItems` false, it does not query CVEs and goes on as a run with no match: heartbeat or skip, then advance.
 - `digestPayload` gains `Scope string` with tag `json:"scope"`: `all`, `watchlists` or `watchlists_empty`.
 - `digestEmptyText` becomes a function of the scope. Its text for `watchlists_empty`, in every renderer on `dev` (email, Slack, and Teams if PR 3 is merged): "This report's watchlists have no items, so no CVE can match." The email's second line reads "Your watchlists are being monitored." for `watchlists`, is left out for `watchlists_empty`, and stays as it is for `all`.
 - `WorkerConfig.DigestStatementTimeoutMS`, set from `cfg.DBLongStatementTimeoutMS` in both constructions; `NewWorker` uses 120000 when it is zero. Wherever `DB_LONG_STATEMENT_TIMEOUT_MS` is described (`internal/config/config.go`, `.env.example`, `docker/compose.prod.yml`, PLAN.md), add digests to what it covers.
-- In `Start`, the digest ticker starts `runDigest` in a goroutine tracked by `w.wg`, guarded by an `atomic.Bool` so that at most one runs per worker; a tick that finds one running logs at debug level and does nothing. The goroutine gets the worker's `ctx`, not a detached one: shutdown cancels the statement and the report stays due. `RunDigestOnce` stays synchronous. `runDigest` stops its loop when `ctx` is done and does not log a cancelled run as an error.
+- In `Start`, the digest ticker starts `runDigest` in a goroutine tracked by `w.wg`, guarded by an `atomic.Bool` so that at most one runs per worker; a tick that finds one running logs at debug level and does nothing. The goroutine gets the worker's `ctx`, not a detached one: shutdown cancels the statement and the report stays due. `RunDigestOnce` stays synchronous. `runDigest` stops its loop when `ctx` is done and does not log a cancelled run as an error. Decide that by `ctx.Err()`, not by the returned error, which can also be SQLSTATE 57014 or `sql.ErrTxDone` after a cancel.
 
 **Tests:**
 - `TestWorker_Digest_WatchlistScope`: end to end with a scoped report and two CVEs, one of which matches.
@@ -491,7 +491,7 @@ On the kept full ingest, in the manner of `internal/alert/kept_ingest_measure_te
 
 ### Task 5.6: documents
 
-PLAN.md §9.3 (digests apply `watchlist_ids`), §12 (remove "Not built: watchlist scope"; meaning, empty scope, payload `scope`), §12.1 (timeout, goroutine), §18 (remove "digest watchlist scope ignored"). CLAUDE.md and AGENTS.md only if they say otherwise. SPA, if the report pages are on `dev`: a watchlist picker in `ReportFormDialog.vue`, the watchlists on the detail page, and no more of the note there that digests cover all CVEs, which this PR makes false.
+PLAN.md §9.3 (digests apply `watchlist_ids`), §12 (remove "Not built: watchlist scope"; meaning, empty scope, payload `scope`), §12.1 (timeout, goroutine), §18 (remove "digest watchlist scope ignored"). CLAUDE.md and AGENTS.md only if they say otherwise. SPA, if the report pages are on `dev`: a watchlist picker in `ReportFormDialog.vue` (reuse `WatchlistPicker.vue` of the alert rule pages if it is on `dev`), the watchlists on the detail page, and no more of the note there that digests cover all CVEs, which this PR makes false.
 
 ---
 

@@ -701,12 +701,17 @@ func (srv *Server) applySCIMUserUpdate(w http.ResponseWriter, r *http.Request, o
 	if result.Deactivated {
 		srv.fireSCIMEvent(r.Context(), secure.EventSCIMUserDeprovisioned, &orgID)
 	}
+	var newState any // absent from the entry unless the membership changed
+	if result.Deactivated || result.Reactivated {
+		newState = map[string]any{"active": result.Reactivated}
+	}
 	srv.scimAuditLog(r, orgID, scimConfigID, audit.Entry{
 		OrgID:      orgID,
 		Action:     "update",
 		EntityType: "member",
 		EntityID:   userID.String(),
 		Success:    true,
+		NewState:   newState,
 		Metadata:   scimAuditMeta(scimConfigID),
 	})
 	writeSCIMJSON(w, http.StatusOK, buildSCIMUserFromResult(r, orgID, result))

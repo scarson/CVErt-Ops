@@ -12,6 +12,8 @@ import (
 	"testing"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/scarson/cvert-ops/internal/secure"
 	"github.com/scarson/cvert-ops/internal/testutil"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -766,6 +768,44 @@ func TestSCIMAudit_InactiveCreate(t *testing.T) {
 		assert.Equal(t, want.action, action)
 		assert.JSONEq(t, want.state, state)
 	}
+}
+
+// TestSCIMAudit_ActiveChangeByUpdate verifies what a PUT and a PATCH record of the
+// membership: a deactivation, applied without a refused attribute, once in the audit
+// log and once as a security event, an activation in the audit log, and no change of
+// state for a request that finds the member in the state it asks for.
+func TestSCIMAudit_ActiveChangeByUpdate(t *testing.T) {
+	t.Parallel()
+	env := newSCIMAuditTestEnv(t)
+	ctx := context.Background()
+	for _, method := range []string{http.MethodPut, http.MethodPatch} {
+		email := strings.ToLower(method) + "@example.com"
+		user := env.db.MustCreateUser(t, ctx, email, "Stored", "hash", 1) // has a password: not managed
+		env.db.MustCreateOrgMember(t, ctx, env.orgID, user.ID, "member")
+		send := func(active bool, displayName string) {
+			body := map[string]any{"userName": email, "displayName": displayName, "active": active}
+			if method == http.MethodPatch {
+				body = map[string]any{"Operations": []map[string]any{{"op": "replace", "value": body}}}
+			}
+			resp := env.scimAuditRequest(t, method, "/Users/"+user.ID.String(), body)
+			defer resp.Body.Close() //nolint:errcheck
+			require.Equal(t, http.StatusOK, resp.StatusCode)
+			env.aw.Flush()
+		}
+		send(false, "Refused")
+		send(false, "Refused")
+		send(true, "Stored")
+		send(true, "Stored")
+
+		rows, err := env.db.Pool().Query(ctx,
+			`SELECT coalesce(new_state::text, '') FROM audit_log WHERE org_id = $1 AND entity_id = $2 AND action = 'update' AND success ORDER BY created_at`,
+			env.orgID, user.ID.String())
+		require.NoError(t, err)
+		states, err := pgx.CollectRows(rows, pgx.RowTo[string])
+		require.NoError(t, err)
+		assert.Equal(t, []string{`{"active": false}`, "", `{"active": true}`, ""}, states, method)
+	}
+	assert.Len(t, flushAndQueryEvents(t, env.ew, env.db, secure.EventSCIMUserDeprovisioned), 2, "one for each member")
 }
 
 // TestSCIMAudit_RefusedJoin verifies that a create refused because the account is

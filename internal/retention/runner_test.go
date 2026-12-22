@@ -625,6 +625,63 @@ func TestRunner_UnlimitedRetentionSkipsOrg(t *testing.T) {
 	}
 }
 
+// TestRunner_RecordsCompletedRun requires a completed run to delay the next one by a day,
+// even though the run may delete its own finished row from job_queue, and a run that did
+// not complete not to.
+func TestRunner_RecordsCompletedRun(t *testing.T) {
+	t.Parallel()
+	db := testutil.NewTestDB(t)
+	ctx := context.Background()
+	due := func() bool {
+		t.Helper()
+		enqueued, err := db.EnqueueJobIfDue(ctx, retention.JobQueue, retention.JobLockKey, retention.JobInterval)
+		if err != nil {
+			t.Fatalf("EnqueueJobIfDue: %v", err)
+		}
+		// Clear the queue, as a finished job's row is cleared in the end.
+		if _, err := db.Pool().Exec(ctx, "DELETE FROM job_queue"); err != nil {
+			t.Fatalf("clear job_queue: %v", err)
+		}
+		return enqueued
+	}
+
+	disabled := defaultConfig()
+	disabled.Enabled = false
+	runner, _ := newTestRunner(t, db, disabled)
+	if err := runner.Run(ctx); err != nil {
+		t.Fatalf("Run disabled: %v", err)
+	}
+	cancelled, cancel := context.WithCancel(ctx)
+	cancel()
+	runner, _ = newTestRunner(t, db, defaultConfig(), "retention context cancelled")
+	if err := runner.Run(cancelled); err == nil {
+		t.Fatal("Run with a cancelled context returned nil")
+	}
+	if !due() {
+		t.Error("no cleanup is due after a disabled and a cancelled run")
+	}
+
+	runner, _ = newTestRunner(t, db, defaultConfig())
+	if err := runner.Run(ctx); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if due() {
+		t.Error("a cleanup is due right after a completed run")
+	}
+	// Records of completed runs outlive every cleanup.
+	if _, err := db.Pool().Exec(ctx,
+		"UPDATE system_jobs_log SET started_at = now() - interval '10 years', ended_at = now() - interval '10 years'"); err != nil {
+		t.Fatalf("age run record: %v", err)
+	}
+	runner, _ = newTestRunner(t, db, defaultConfig())
+	if err := runner.Run(ctx); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if !rowExists(t, ctx, db, "SELECT count(*) = 2 FROM system_jobs_log WHERE job_type = $1", retention.JobQueue) {
+		t.Error("the cleanup deleted a run record")
+	}
+}
+
 // seedAgedRow inserts one row, last changed at old, into a table with a configured
 // retention window. org has the alert rule, channel and watchlist the rows need.
 type seedAgedRow func(t *testing.T, db *testutil.TestDB, orgID uuid.UUID, old time.Time)

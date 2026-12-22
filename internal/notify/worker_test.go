@@ -19,6 +19,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/scarson/cvert-ops/internal/notify"
+	"github.com/scarson/cvert-ops/internal/retention"
 	"github.com/scarson/cvert-ops/internal/store"
 	"github.com/scarson/cvert-ops/internal/testutil"
 )
@@ -871,6 +872,45 @@ func TestWorker_RetentionSchedule(t *testing.T) {
 	}
 	if count != 1 {
 		t.Errorf("second schedule: job count = %d, want 1 (no duplicate)", count)
+	}
+}
+
+// TestWorker_StartChecksRetention covers a process that restarts more often than the
+// cleanup runs: Start must check for a due cleanup without waiting for a tick.
+func TestWorker_StartChecksRetention(t *testing.T) {
+	t.Parallel()
+	s := testutil.NewTestDB(t)
+	w := newTestWorker(s, plainHTTPClient(), notify.WorkerConfig{
+		ClaimBatchSize:      10,
+		MaxAttempts:         3,
+		BackoffBaseSeconds:  1,
+		MaxConcurrentPerOrg: 4,
+		RetentionEnabled:    true,
+	})
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		w.Start(ctx)
+	}()
+	defer func() {
+		cancel()
+		<-done
+	}()
+
+	deadline := time.Now().Add(30 * time.Second)
+	for {
+		has, err := s.HasPendingOrRunningJob(context.Background(), retention.JobLockKey)
+		if err != nil {
+			t.Fatalf("HasPendingOrRunningJob: %v", err)
+		}
+		if has {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("no retention job enqueued after Start")
+		}
+		time.Sleep(20 * time.Millisecond)
 	}
 }
 

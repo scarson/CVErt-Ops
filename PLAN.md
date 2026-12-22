@@ -2437,7 +2437,8 @@ A negative per-org override keeps that table's rows forever; an override of 0 is
 - **SaaS vs self-host:** SaaS needs predictable runtime; self-host may disable cleanup entirely.
 
 **Implementation (required pattern):**
-- A scheduled **retention cleanup job** runs once every 24 hours, counted from process start (the time of day cannot be set), on the `retention_cleanup` queue (section 18.1) with `lock_key='cleanup:retention'` to prevent concurrent runs and `max_attempts` 1.
+- A scheduled **retention cleanup job** runs on the `retention_cleanup` queue (section 18.1) with `lock_key='cleanup:retention'` to prevent concurrent runs and `max_attempts` 1. Every process with a delivery worker checks at start and then hourly, and enqueues the job when no run has completed in the last 24 hours, so runs are 24 to 25 hours apart, restarts do not put them off, and a run that failed is tried again at the next check. The time of day cannot be set.
+- A completed run is a `system_jobs_log` row (`job_type='retention_cleanup'`, `status='success'`, `ended_at`), because the cleanup deletes finished rows from `job_queue`. A run that logged an error for one table, or reached its max runtime, still counts as completed. Processes serialize the check and the enqueue on an advisory lock, so several replicas enqueue one job.
 - The job processes one table at a time, deleting in bounded batches (`RETENTION_CLEANUP_BATCH_SIZE`, default **10,000** rows), and stops after `RETENTION_MAX_RUNTIME_SECONDS` (default 300).
 
 Example (repeat until 0 rows deleted):
@@ -2462,7 +2463,7 @@ WHERE p.id = doomed.id;
 - one per other cleaned table, on the timestamp that drives its window
 
 **Logging:**
-- Rows deleted per table per run are logged with slog. The design preferred a row in `system_jobs_log`; that table exists, but nothing writes to it.
+- Rows deleted per table per run are logged with slog. The run's `system_jobs_log` row holds no counts.
 
 **Config flags:**
 - Self-hosted deployments can disable cleanup: `RETENTION_CLEANUP_ENABLED=false`
@@ -2561,8 +2562,8 @@ See section 3.3. `feed_sync_state` also holds the alert evaluator cursors (`aler
 ### `system_settings`, `security_events`
 `system_settings` holds instance-wide settings, including the encryption key sentinel that `cvert-ops doctor` checks. `security_events` is the security event log (§15), global and read by site admins.
 
-### `system_jobs_log` (exists, unused)
-Append-only log of internal system jobs (retention cleanup, index rebuilds, etc.), intended for when `feed_fetch_log` semantics feel too feed-specific. Nothing writes to it yet (§21.3).
+### `system_jobs_log`
+Append-only log of completed runs of internal system jobs. The retention cleanup writes one row per completed run, about one a day, and reads the latest to decide when the next is due (§21.3). The cleanup never deletes from it.
 
 - **PK:** `id uuid`
 - Columns: `job_type text not null`, `started_at timestamptz not null`, `ended_at timestamptz null`, `status text not null`, `details jsonb null`, `error_summary text null`

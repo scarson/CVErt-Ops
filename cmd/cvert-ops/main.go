@@ -574,7 +574,7 @@ func alertZombieSweepHandler(eval *alert.Evaluator) worker.Handler {
 // registerMaintenanceJobs registers the system maintenance queues (retention
 // cleanup and search index rebuild) on p. Both serve and worker call it.
 func registerMaintenanceJobs(p *worker.Pool, st *store.Store, cfg *config.Config) {
-	p.Register("retention_cleanup", retentionHandler(st, cfg))
+	p.Register(retention.JobQueue, retentionHandler(st, cfg))
 	p.Register(merge.SearchReindexQueue, searchReindexHandler(st))
 }
 

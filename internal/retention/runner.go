@@ -13,6 +13,14 @@ import (
 	"github.com/scarson/cvert-ops/internal/tier"
 )
 
+// The retention cleanup job: its queue, the lock key that keeps it to one job at a time,
+// and the time from a completed run to the next.
+const (
+	JobQueue    = "retention_cleanup"
+	JobLockKey  = "cleanup:retention"
+	JobInterval = 24 * time.Hour
+)
+
 // Config holds retention runner parameters.
 type Config struct {
 	Enabled           bool
@@ -53,7 +61,10 @@ func NewRunner(s *store.Store, cfg Config, log *slog.Logger) *Runner {
 }
 
 // Run executes retention cleanup across all tables. Errors per table are logged
-// but don't stop the run. Returns nil unless the context is cancelled.
+// but don't stop the run. A run that gets to the end, errors and an exceeded max runtime
+// included, is recorded as completed, which puts the next one JobInterval later. Returns
+// an error, with no run recorded, when the context is cancelled, the orgs cannot be
+// listed or the run cannot be recorded.
 func (r *Runner) Run(ctx context.Context) error {
 	if !r.cfg.Enabled {
 		r.log.Info("retention cleanup disabled, skipping")
@@ -132,7 +143,10 @@ func (r *Runner) Run(ctx context.Context) error {
 
 	elapsed := r.now().Sub(start)
 	r.log.Info("retention cleanup finished", "elapsed", elapsed)
-	return ctx.Err()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	return r.store.RecordSystemJobRun(ctx, JobQueue, start)
 }
 
 // minWatchlistItemsDays is the shortest time a soft-deleted watchlist item is kept.

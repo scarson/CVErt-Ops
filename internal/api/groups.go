@@ -15,6 +15,9 @@ import (
 	generated "github.com/scarson/cvert-ops/internal/store/generated"
 )
 
+// groupNameInUse is the 409 detail when another group of the org has the name.
+const groupNameInUse = "a group with this name already exists"
+
 // groupEntry is the JSON representation of a group in responses.
 type groupEntry struct {
 	ID          string `json:"id"`
@@ -69,6 +72,10 @@ func (srv *Server) createGroupHandler(w http.ResponseWriter, r *http.Request) {
 	}
 
 	group, err := srv.store.CreateGroup(r.Context(), orgID, strings.TrimSpace(req.Name), req.Description)
+	if isUniqueViolation(err) {
+		writeProblem(w, http.StatusConflict, groupNameInUse)
+		return
+	}
 	if err != nil {
 		slog.ErrorContext(r.Context(), "create group", "error", err)
 		writeProblem(w, http.StatusInternalServerError, "internal error")
@@ -192,8 +199,7 @@ func (srv *Server) updateGroupHandler(w http.ResponseWriter, r *http.Request) {
 		return nil
 	})
 	if err != nil {
-		slog.ErrorContext(r.Context(), "update group", "error", err)
-		writeProblem(w, http.StatusInternalServerError, "internal error")
+		writeEditError(w, r, err, "update group", groupNameInUse)
 		return
 	}
 	if group == nil {

@@ -323,6 +323,34 @@ describe('ChannelDetailView', () => {
       expect(bodyText()).toContain('stops now')
     })
 
+    it.each([
+      ['another org is opened', (auth: ReturnType<typeof signIn>) => auth.setActiveOrg('org-2')],
+      ['the user is signed out', (auth: ReturnType<typeof signIn>) => auth.clearAuth()],
+    ])('drops the secret as soon as %s, before the page is left', async (_case, leave) => {
+      mockPOST.mockResolvedValue(ok({ signing_secret: SECRET }))
+      const auth = await open()
+      vi.spyOn(router, 'push').mockResolvedValue(undefined)
+      await click('rotate-secret')
+      await click('confirm-action')
+      expect(getInput('one-time-secret').value).toBe(SECRET)
+
+      leave(auth)
+      await vi.waitFor(() => expect(findTestId('one-time-secret')).toBeNull())
+    })
+
+    it('shows no secret that arrives after another org was opened', async () => {
+      const answer = hold(mockPOST)
+      const auth = await open()
+      vi.spyOn(router, 'push').mockResolvedValue(undefined)
+      await click('rotate-secret')
+      await click('confirm-action')
+      auth.setActiveOrg('org-2')
+      await flushPromises()
+      await answer(ok({ signing_secret: SECRET }))
+
+      expect(findTestId('one-time-secret')).toBeNull()
+    })
+
     it('clears the previous secret and moves focus to Rotate', async () => {
       channel = () => ok({ ...webhook, has_secondary_secret: true })
       mockPOST.mockResolvedValue(ok(undefined))

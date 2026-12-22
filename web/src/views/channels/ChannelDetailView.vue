@@ -22,9 +22,11 @@ import type { components } from '@/lib/api/schema'
 import { webhookDraft } from '@/lib/channelConfig'
 import { CHANNEL_FORMATS, channelDestination, unsignedReceiver } from '@/lib/channels'
 import { formatDateTime } from '@/lib/dates'
+import { useAuthStore } from '@/stores/auth'
 
 const LIST = '/settings/channels'
 
+const auth = useAuthStore()
 const route = useRoute()
 const router = useRouter()
 const { atLeast } = useOrgRole()
@@ -67,6 +69,15 @@ watch(
     void reload()
   },
   { flush: 'post' },
+)
+
+// Leaving the page can take a moment, on an org change and on sign-out, which clears the org.
+watch(
+  () => auth.activeOrgId,
+  () => {
+    deleteOpen.value = false
+    secret.value = null
+  },
 )
 
 // ── Settings ─────────────────────────────────────────────────────

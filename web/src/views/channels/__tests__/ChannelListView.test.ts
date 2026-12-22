@@ -178,6 +178,34 @@ describe('ChannelListView', () => {
     expect(document.documentElement.outerHTML + inputs.join() + JSON.stringify({ ...localStorage })).not.toContain(SECRET)
   })
 
+  it.each([
+    ['another org is opened', (auth: ReturnType<typeof signIn>) => auth.setActiveOrg('org-2')],
+    ['the user is signed out', (auth: ReturnType<typeof signIn>) => auth.clearAuth()],
+  ])('drops the secret as soon as %s', async (_case, leave) => {
+    mockPOST.mockResolvedValue(ok({ ...makeChannel({ id: 'ch-9' }), signing_secret: SECRET }))
+    const auth = await open()
+    await createWebhook()
+    expect(getInput('one-time-secret').value).toBe(SECRET)
+
+    leave(auth)
+    await vi.waitFor(() => expect(findTestId('one-time-secret')).toBeNull())
+    expect(router.currentRoute.value.path).toBe('/settings/channels')
+  })
+
+  it('shows no secret that arrives after another org was opened', async () => {
+    let answer!: (result: unknown) => void
+    mockPOST.mockReturnValue(new Promise((resolve) => (answer = resolve)))
+    const auth = await open()
+    await createWebhook()
+    auth.setActiveOrg('org-2')
+    await flushPromises()
+    answer(ok({ ...makeChannel({ id: 'ch-9' }), signing_secret: SECRET }))
+    await flushPromises()
+
+    expect(findTestId('one-time-secret')).toBeNull()
+    expect(router.currentRoute.value.path).toBe('/settings/channels')
+  })
+
   // Teams checks no signature, so there is nobody to give the secret to.
   it('opens a new Teams channel at once', async () => {
     const config = { url: 'https://a.logic.azure.com/***', format: 'teams' }

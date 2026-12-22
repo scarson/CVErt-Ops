@@ -2,7 +2,7 @@
 <!-- ABOUTME: A new webhook channel's signing secret is shown once, if its receiver can check it, before the channel's page opens. -->
 
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { RouterLink, useRouter } from 'vue-router'
 import { Plus } from 'lucide-vue-next'
 import EmptyState from '@/components/EmptyState.vue'
@@ -41,9 +41,16 @@ const { data, status, message, reload } = useOrgResource(
     fallback: 'Failed to load channels. Please try again.',
     onOrgChange: () => {
       createOpen.value = false
-      created.value = null
       void reload()
     },
+  },
+)
+
+// Sign-out clears the active org too, before the page is left.
+watch(
+  () => auth.activeOrgId,
+  () => {
+    created.value = null
   },
 )
 

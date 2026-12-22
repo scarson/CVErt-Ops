@@ -27,7 +27,7 @@ import (
 // real Dispatcher with debounceSeconds, and the capture of everything the worker logs.
 func newRecoveryWorker(t *testing.T, s *testutil.TestDB, debounceSeconds int) (*notify.Worker, *notify.LogCapture) {
 	t.Helper()
-	w := newTestWorker(s, plainHTTPClient(), resolutionWorkerConfig)
+	w := newTestWorker(s, plainHTTPClient(t), resolutionWorkerConfig)
 	w.SetDispatcher(notify.NewDispatcher(s.Store, debounceSeconds))
 	return w, notify.CaptureLog(w)
 }

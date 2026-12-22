@@ -1403,6 +1403,8 @@ _, err = tx.Exec("UPDATE password_reset_tokens SET used_at = now() WHERE token_h
 
 **Expensive work first:** Check the token, then acquire a limited resource such as a password hashing slot, then consume the token with the action. Consuming it first turns a 503 "please retry" into a dead link.
 
+**Changes without a token of their own:** A request that checks the account and writes to it later (change-password, storing a remembered device, revoking sessions on token reuse) has the same gap. Make the write conditional on the `token_version` the request was accepted at: every password change, forced reset, MFA reset and disable increments it, so a write at another version matches no row (`UpdatePasswordHash`, `RevokeTokenVersion`) or is refused under the lock on the `users` row (`CreateRememberDeviceToken`). Issue tokens at that version too, or at the one the write returned, never at one read again afterwards: a later read can pick up another request's change and outlive it.
+
 ---
 
 ### AUTH-24: Security-Critical Code Must Not Be Copy-Pasted

@@ -14,7 +14,17 @@ makes one path do what its siblings do. The rules are in PLAN.md §7.1 and §7.4
   policy that cannot be read means MFA is required.
 - `UpdatePasswordHash` and `ResetPassword` share `replacePassword`, which in one
   transaction sets the hash, increments `token_version`, deletes the user's
-  remember-device tokens and invalidates the user's password reset tokens.
+  remember-device tokens, clears `force_password_reset` and invalidates the user's
+  password reset tokens. `ForcePasswordReset` does the same for an admin's forced
+  reset, except that it sets the flag and keeps the hash.
+- Writes that follow a check are conditional on the `token_version` the request was
+  accepted at: the password of change-password (`ErrTokenVersionChanged`, answered
+  as an ended session), the increment of a detected token reuse
+  (`RevokeTokenVersion`) and a remembered device. Sessions and pending tokens are
+  issued at that version or at the one the write returned.
+- `RemoveMFAMethod` checks the mandate, deletes the method and, with the last one,
+  the recovery codes and remembered devices, in one transaction under the lock on
+  the user's row.
 - `verifyCurrentPassword` is the one check of a signed-in user's password
   (change-password, MFA method removal, recovery code regeneration). It uses the
   sign-in lockout counter and security events; the callers apply the auth rate

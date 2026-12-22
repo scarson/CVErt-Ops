@@ -231,10 +231,9 @@ func (srv *Server) resetPasswordHandler(ctx context.Context, input *resetPasswor
 	// Consume the token and update the password in one transaction, which also
 	// increments token_version, invalidating all sessions, clears a forced password
 	// reset, deletes the user's remember-device tokens and invalidates the user's
-	// other reset tokens. A
-	// token another request used meanwhile is refused, and so is a disabled
-	// account's, like an invalid one: no password is set and no pending sign-in
-	// is issued.
+	// other reset tokens. A token another request used meanwhile is refused, and so
+	// is a disabled account's, like an invalid one: no password is set and no
+	// pending sign-in is issued.
 	tok, tokenVersion, err := srv.store.ResetPassword(ctx, tokenHash[:], newHash, 1)
 	if err != nil {
 		slog.ErrorContext(ctx, "reset-password: set password", "error", err)

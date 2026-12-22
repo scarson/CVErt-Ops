@@ -214,12 +214,18 @@ func parseWatchlistUUIDsAt(ids []string) (result []uuid.UUID, malformed []int) {
 // .<field> appended when the error names a field, for an error in condition i, and
 // body.conditions for an error about the conditions as a whole. Warnings are left out.
 func dslErrorDetails(errs []dsl.ValidationError) []*huma.ErrorDetail {
+	return dslErrorDetailsUnder("body", errs)
+}
+
+// dslErrorDetailsUnder is dslErrorDetails for conditions held by the member of the request
+// that base locates, such as body.query_json.
+func dslErrorDetailsUnder(base string, errs []dsl.ValidationError) []*huma.ErrorDetail {
 	var details []*huma.ErrorDetail
 	for _, e := range errs {
 		if e.Severity != "error" {
 			continue
 		}
-		loc := "body.conditions"
+		loc := base + ".conditions"
 		if e.Index >= 0 {
 			loc += "[" + strconv.Itoa(e.Index) + "]"
 			if e.Field != "" {

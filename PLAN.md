@@ -2344,6 +2344,7 @@ Reusable filter presets independent of alert rules. Users save search queries an
 - Endpoints: `GET/POST /api/v1/orgs/{org_id}/saved-searches`, `GET/PATCH/DELETE /api/v1/orgs/{org_id}/saved-searches/{id}`, `POST .../{id}/execute`
 - `is_shared` controls org-wide visibility. The creator edits or deletes a private search; a shared one can also be changed by an admin+
 - Executed under the alert evaluator's query settings (§10.3)
+- `query_json` is validated as an alert rule without watchlists (`dsl.ValidateSearch`). A 422 has one error per problem, located as an alert rule's are but under `body.query_json`: `body.query_json.conditions[i].<field>`, or `body.query_json.conditions` for the conditions as a whole
 
 ### Watchlist Bootstrap Templates (not built)
 Pre-built watchlist templates that users can import during onboarding to reduce friction (inspired by OpenCVE's vendor/product auto-discovery).

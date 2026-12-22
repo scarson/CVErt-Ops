@@ -416,7 +416,7 @@ func compileQueryAnswer(response json.RawMessage) (*dsl.CompiledRule, error) {
 	if err != nil {
 		return nil, &invalidAnswerError{errorType: "dsl_parse", detail: "AI returned invalid query structure"}
 	}
-	if valErrs, _, _ := dsl.Validate(rule, false); hasBlockingErrors(valErrs) {
+	if hasBlockingErrors(dsl.ValidateSearch(rule)) {
 		return nil, &invalidAnswerError{errorType: "dsl_validate", detail: "AI returned invalid query"}
 	}
 	compiled, err := dsl.Compile(rule, uuid.Nil, 0, uuid.Nil, nil)

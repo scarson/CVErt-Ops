@@ -84,8 +84,12 @@ const (
 	msgInvalidValue        = "value %s is not valid for %q; valid: %v"         // the value quoted by echoValue
 	msgSurroundingSpace    = "value %s must not start or end with white space" // the value quoted by echoValue
 	msgInvalidOperator     = "operator %s is not valid for field %q"           // the operator quoted by echoValue
-	msgRegexNeedsNarrowing = `a regex rule needs a condition that narrows the CVEs it is checked on (severity eq or in; in_cisa_kev eq true; date_published or date_modified_source_max gt, gte or eq; affected.ecosystem or affected.cpe_product eq or in; any affected.package condition; fts_query), or watchlist IDs`
+	narrowingConditions    = `(severity eq or in; in_cisa_kev eq true; date_published or date_modified_source_max gt, gte or eq; affected.ecosystem or affected.cpe_product eq or in; any affected.package condition; fts_query)`
+	msgRegexNeedsNarrowing = `a regex rule needs a condition that narrows the CVEs it is checked on ` + narrowingConditions + `, or watchlist IDs`
 	msgOrRegexMixed        = `an "or" rule cannot combine regex conditions with other conditions, because a regex is checked only on CVEs the other conditions match; put the regex conditions in a rule of their own`
+	// The two refusals of a search, which has no watchlists.
+	msgSearchRegexNeedsNarrowing = `a regex search needs a condition that narrows the CVEs it is checked on ` + narrowingConditions
+	msgSearchOrRegex             = `an "or" search cannot hold a regex condition, because a regex is checked only on CVEs the other conditions match; combine the conditions with "and"`
 	// The value and names are printable ASCII (check.ParseProductValue), so they
 	// are quoted as written rather than with %q, which would double a backslash.
 	// The vendor and product are each one or more quoted spellings (spellings).
@@ -187,6 +191,21 @@ func Validate(r Rule, hasWatchlists bool) (errs []ValidationError, hasEPSS, isEP
 	isEPSSOnly = hasEPSSCond && allEPSS && len(r.Conditions) > 0
 	hasEPSS = hasEPSSCond
 	return errs, hasEPSS, isEPSSOnly
+}
+
+// ValidateSearch validates a query that runs without a rule, such as a saved search's. It
+// has no watchlists, so an error does not suggest any, nor a rule of its own.
+func ValidateSearch(r Rule) []ValidationError {
+	errs, _, _ := Validate(r, false)
+	for i := range errs {
+		switch errs[i].Message {
+		case msgRegexNeedsNarrowing:
+			errs[i].Message = msgSearchRegexNeedsNarrowing
+		case msgOrRegexMixed:
+			errs[i].Message = msgSearchOrRegex
+		}
+	}
+	return errs
 }
 
 // validateValue checks that c.Value is parseable and, for enums, is in the valid set.

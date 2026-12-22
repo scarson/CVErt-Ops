@@ -6253,6 +6253,17 @@ export interface operations {
                     "application/problem+json": components["schemas"]["ErrorModel"];
                 };
             };
+            /** @description Rate limited: the caller's bucket for the /cves routes is empty. Problem type urn:cvert:error:rate_limited. Wait the Retry-After seconds. An API key spends from a bucket shared by its org's keys, the size of the org's rate limit (whoami's org.rate_limit) and separate from it; a browser session spends from its user's. */
+            429: {
+                headers: {
+                    /** @description Seconds to wait before sending the request again. */
+                    "Retry-After"?: number;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
             /** @description Error */
             default: {
                 headers: {
@@ -6315,6 +6326,17 @@ export interface operations {
             /** @description Not found: no CVE with this ID is held. No problem type. */
             404: {
                 headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description Rate limited: the caller's bucket for the /cves routes is empty. Problem type urn:cvert:error:rate_limited. Wait the Retry-After seconds. An API key spends from a bucket shared by its org's keys, the size of the org's rate limit (whoami's org.rate_limit) and separate from it; a browser session spends from its user's. */
+            429: {
+                headers: {
+                    /** @description Seconds to wait before sending the request again. */
+                    "Retry-After"?: number;
                     [name: string]: unknown;
                 };
                 content: {
@@ -6398,6 +6420,17 @@ export interface operations {
                     "application/problem+json": components["schemas"]["ErrorModel"];
                 };
             };
+            /** @description Rate limited: the caller's bucket for the /cves routes is empty. Problem type urn:cvert:error:rate_limited. Wait the Retry-After seconds. An API key spends from a bucket shared by its org's keys, the size of the org's rate limit (whoami's org.rate_limit) and separate from it; a browser session spends from its user's. */
+            429: {
+                headers: {
+                    /** @description Seconds to wait before sending the request again. */
+                    "Retry-After"?: number;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
             /** @description Error */
             default: {
                 headers: {
@@ -6469,6 +6502,17 @@ export interface operations {
             /** @description Validation failed: the CVE ID path segment is empty (such as /cves//sources), at path.cve_id. No problem type. Send a CVE ID. */
             422: {
                 headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description Rate limited: the caller's bucket for the /cves routes is empty. Problem type urn:cvert:error:rate_limited. Wait the Retry-After seconds. An API key spends from a bucket shared by its org's keys, the size of the org's rate limit (whoami's org.rate_limit) and separate from it; a browser session spends from its user's. */
+            429: {
+                headers: {
+                    /** @description Seconds to wait before sending the request again. */
+                    "Retry-After"?: number;
                     [name: string]: unknown;
                 };
                 content: {

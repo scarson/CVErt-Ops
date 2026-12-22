@@ -176,21 +176,22 @@ func (srv *Server) tryAPIKeyAuth(r *http.Request, rawKey string, w http.Response
 // requireAuthHuma adapts the chi-style RequireAuthenticated middleware into
 // a huma.Middlewares-compatible function for use in huma.Operation.Middlewares.
 // This allows CVE endpoints (registered via huma) to require authentication
-// without restructuring the router.
-func (srv *Server) requireAuthHuma() func(huma.Context, func(huma.Context)) {
+// without restructuring the router. The chi-style middleware after runs next, on
+// requests that passed authentication.
+func (srv *Server) requireAuthHuma(after func(http.Handler) http.Handler) func(huma.Context, func(huma.Context)) {
 	chiMW := srv.RequireAuthenticated()
 	return func(ctx huma.Context, next func(huma.Context)) {
 		r, w := humachi.Unwrap(ctx)
 		// Run the chi-style auth middleware. If it calls next.ServeHTTP,
 		// auth succeeded and we call the huma next. If it writes a response
-		// (401/403) and returns without calling next, we stop.
+		// (401/403, or a refusal by after) and returns without calling next, we stop.
 		var called bool
-		chiMW(http.HandlerFunc(func(_ http.ResponseWriter, authedR *http.Request) {
+		chiMW(after(http.HandlerFunc(func(_ http.ResponseWriter, authedR *http.Request) {
 			called = true
 			// Propagate context values set by RequireAuthenticated (ctxUserID etc.)
 			next(huma.WithContext(ctx, authedR.Context()))
-		})).ServeHTTP(w, r)
+		}))).ServeHTTP(w, r)
 
-		_ = called // if !called, auth middleware already wrote the error response
+		_ = called // if !called, a middleware already wrote the error response
 	}
 }

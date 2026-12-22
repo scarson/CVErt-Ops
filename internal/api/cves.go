@@ -30,7 +30,7 @@ import (
 //	GET /cves/{cve_id}/sources — per-source normalized payloads
 //	GET /cves/{cve_id}/fix-status — fix status per distribution release
 func registerCVERoutes(api huma.API, srv *Server) {
-	authMW := huma.Middlewares{srv.requireAuthHuma()}
+	authMW := huma.Middlewares{srv.requireAuthHuma(srv.corpusRateLimitMiddleware)}
 
 	huma.Register(api, huma.Operation{
 		OperationID: "list-cves",

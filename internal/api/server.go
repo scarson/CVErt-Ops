@@ -47,7 +47,7 @@ type ServerDeps struct {
 	RescanFunc            func() // called after successful config reload
 	ExpectedSchemaVersion int
 	VersionInfo           VersionInfo
-	// OrgRateLimitClock is the time source of the per-org API rate limiter;
+	// OrgRateLimitClock is the time source of the API rate limiters of the org routes and the global CVE routes;
 	// nil means the real clock. A test holds it still so no bucket refills.
 	OrgRateLimitClock func() time.Time
 	// MCPLogger receives the MCP endpoint's identity errors and its tools' access-log lines;
@@ -71,6 +71,7 @@ type Server struct {
 	googleOIDC            *oidc.Provider             // nil when Google OIDC is not configured
 	googleOAuth           *oauth2.Config             // nil when Google OIDC is not configured
 	orgRL                 *orgRateLimiter            // per-org API rate limiter
+	corpusRL              *orgRateLimiter            // rate limiter of the global CVE routes, by org for keys and by user for sessions
 	scimRL                *scimRateLimiter           // per-org SCIM rate limiter (separate from API)
 	tierCache             *tierCache                 // short-lived cache for org tier + overrides
 	oidcProviders         oidcProviderCache          // issuer URL → *oidc.Provider; lazy-loaded per SSO connection
@@ -153,6 +154,7 @@ func NewServer(s *store.Store, cfg *config.Config, deps ServerDeps) (*Server, er
 		orgClock = deps.OrgRateLimitClock
 	}
 	orgRL := newOrgRateLimiter(orgClock, evictTTL)
+	corpusRL := newOrgRateLimiter(orgClock, evictTTL)
 	tc := newTierCache(time.Now, 30*time.Second, 5*time.Minute)
 	lockoutThreshold := cfg.LockoutThreshold
 	if lockoutThreshold == 0 {
@@ -173,6 +175,7 @@ func NewServer(s *store.Store, cfg *config.Config, deps ServerDeps) (*Server, er
 		dbscIPLimiter:         newIPRateLimiter(dbscIPRate, dbscIPBurst, evictTTL),
 		dbscSessionLimiter:    newIPRateLimiter(rate.Every(dbscSessionInterval), dbscSessionBurst, evictTTL),
 		orgRL:                 orgRL,
+		corpusRL:              corpusRL,
 		tierCache:             tc,
 		ghAPIBaseURL:          "https://api.github.com",
 		eventWriter:           deps.EventWriter,
@@ -251,6 +254,9 @@ func (srv *Server) Close() {
 	}
 	if srv.orgRL != nil {
 		srv.orgRL.Stop()
+	}
+	if srv.corpusRL != nil {
+		srv.corpusRL.Stop()
 	}
 	if srv.scimRL != nil {
 		srv.scimRL.Stop()

@@ -238,6 +238,11 @@ describe('SavedSearchEditView', () => {
         ['by a suspended organization', () => problem(403, PROBLEM_ORG_SUSPENDED, 'organization is suspended'), 'organization is suspended'],
         ['by the role', () => problem(403, undefined, 'member role required'), 'member role required'],
         ['by the server’s “forbidden”', () => problem(403, undefined, 'forbidden'), 'You cannot create searches in this organization. Your role may have changed.'],
+        [
+          'by a lost connection, after which the search may be there',
+          () => problem(503, undefined, 'Could not reach the server. Check your connection and try again.'),
+          'No answer came back, so the search may have been created all the same. Look for it in the list before you try again.',
+        ],
         ['by a server error', () => problem(500, undefined, 'internal error'), 'Could not save the search. Please try again.'],
         ['by the request limit', () => problem(429, PROBLEM_RATE_LIMITED, 'rate limit exceeded'), 'rate limit exceeded'],
         [
@@ -441,13 +446,12 @@ describe('SavedSearchEditView', () => {
     })
 
     it.each([
-      [{ is_shared: false, is_creator: true }, 'member', null],
-      [{ is_shared: true, is_creator: true }, 'member', 'This search is shared: everyone in the organization sees what you change.'],
-      [{ is_shared: true, is_creator: false }, 'admin', 'Another member made this search. It is shared: everyone in the organization sees what you change.'],
+      [{ is_shared: false, is_creator: true }, 'member', []],
+      [{ is_shared: true, is_creator: true }, 'member', ['This search is shared: everyone in the organization sees what you change.']],
+      [{ is_shared: true, is_creator: false }, 'admin', ['Another member made this search. It is shared: everyone in the organization sees what you change.']],
     ])('says at the top who a change concerns: %o', async (search, role, text) => {
       await openEdit(search, role)
-      expect(has('shared-notice')).toBe(text !== null)
-      if (text !== null) expect(get('shared-notice').text()).toBe(text)
+      expect(wrapper.findAll('[data-testid="shared-notice"]').map((notice) => notice.text())).toEqual(text)
     })
 
     describe('of conditions that were changed elsewhere meanwhile', () => {

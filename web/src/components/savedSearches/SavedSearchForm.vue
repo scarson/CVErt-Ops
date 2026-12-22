@@ -10,7 +10,7 @@ import { Input } from '@/components/ui/input'
 import { useFormSave } from '@/composables/useFormSave'
 import type { ApiResult } from '@/composables/useOrgResource'
 import client from '@/lib/api/client'
-import { errorsUnder, problemDetail, type FieldError } from '@/lib/api/problems'
+import { errorsUnder, isUnconfirmed, problemDetail, type FieldError } from '@/lib/api/problems'
 import { sameQuery, type RuleQuery } from '@/lib/alertRules/draft'
 import { changeRefusal, storedQuery, type SavedSearch } from '@/lib/savedSearches'
 import { useAuthStore } from '@/stores/auth'
@@ -21,6 +21,8 @@ const props = defineProps<{ search: SavedSearch | null }>()
 const LIST = '/saved-searches'
 const FAILED = 'Could not save the search. Please try again.'
 const CANNOT_CREATE = 'You cannot create searches in this organization. Your role may have changed.'
+const MAYBE_CREATED =
+  'No answer came back, so the search may have been created all the same. Look for it in the list before you try again.'
 const CHANGED_ELSEWHERE =
   'The conditions of this search were changed elsewhere while you were editing. Nothing was saved. Open the search in another tab to see that change, or save again to replace it with yours.'
 
@@ -95,6 +97,7 @@ async function create(org_id: string): Promise<ApiResult<SavedSearch>> {
     body: { name: name.value, query_json: edited.value.query, is_shared: isShared.value },
   })
   const { error, response } = result
+  if (isUnconfirmed(response)) return refusedWith(response.status, MAYBE_CREATED)
   return response.status === 403 && problemDetail(error, '') === 'forbidden' ? refusedWith(403, CANNOT_CREATE) : result
 }
 

@@ -23,7 +23,8 @@
 - **After an admin stops sharing another member's search, the page goes to the list**: the server then hides the search from the admin. The form says so before the save.
 - **Changed conditions are sent only after reading the search again**: the API replaces a query without a version to compare, so a change made elsewhere since the form was opened is told once, and a second save replaces it. The alert rule form does the same. A name or the sharing alone is sent at once. A change in the moment between the two requests is still replaced.
 - **When the server refuses a search that is on screen, the whole page says so**: its owner may have stopped sharing it, and its name and conditions are then not for the reader. This holds for a turned page (404, 403) and for a refused delete, after which the search is read again.
-- **The server's "forbidden", "not found" and "internal error" are put in words** (`changeRefusal`); every other detail is shown as it is.
+- **The server's "forbidden" and "not found" are put in words** (`changeRefusal`); every other detail is shown as it is.
+- **A create without an answer says that the search may be there**: trying again would only report its name as taken.
 - **A refused query (422) offers Edit and not "Try again"**: running it again gives the same answer.
 - **The list says when it holds 200 searches**: the API gives no more and does not say whether there are others.
 

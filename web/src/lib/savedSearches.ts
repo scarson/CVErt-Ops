@@ -21,15 +21,15 @@ export function canModify(
 }
 
 /**
- * The text for a refused change of a search. Several details of the server are only "forbidden",
- * "not found" or "internal error", which do not tell the user what happened.
+ * The text for a refused change of a search. Some details of the server are only "forbidden" or
+ * "not found", which do not tell the user what happened.
  */
 export function changeRefusal(error: unknown, status: number, fallback: string): string {
   if (status === 404) return 'This search cannot be saved any more. It was deleted, or it is no longer shared.'
   if (status === 403 && problemDetail(error, '') === 'forbidden') {
     return 'You can no longer change or delete this search. It may not be shared any more, or your role may have changed.'
   }
-  return status === 500 ? fallback : problemMessage(error, fallback)
+  return problemMessage(error, fallback)
 }
 
 /**

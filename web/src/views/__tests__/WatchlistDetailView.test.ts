@@ -8,9 +8,13 @@ import { useAuthStore } from '@/stores/auth'
 import WatchlistDetailView from '@/views/WatchlistDetailView.vue'
 import { clickTestId, findTestId, setInputValue } from '@/__tests__/dom'
 import {
+  makeOrg,
+  makeUser,
   makeWatchlist as buildWatchlist,
   makeWatchlistItem as makePackageItem,
+  problem,
 } from '@/__tests__/fixtures'
+import { holdOrgRequests } from '@/__tests__/requests'
 
 let mockRouteParams: Record<string, string> = { id: 'wl-123' }
 const mockPush = vi.fn<(...args: unknown[]) => unknown>()
@@ -35,6 +39,7 @@ vi.mock('@/lib/api/client', () => ({
 }))
 
 const TEST_ORG_ID = '00000000-0000-0000-0000-000000000001'
+const ORG_B_ID = '00000000-0000-0000-0000-000000000002'
 
 function makeWatchlist(overrides: Parameters<typeof buildWatchlist>[0] = {}) {
   return buildWatchlist({ id: 'wl-123', name: 'Production Deps', item_count: 3, ...overrides })
@@ -87,6 +92,13 @@ function mockDeleteItemSuccess() {
   })
 }
 
+// Gives the user the role in both orgs.
+function setRole(role: string) {
+  useAuthStore().user = makeUser({
+    orgs: [makeOrg({ org_id: TEST_ORG_ID, role }), makeOrg({ org_id: ORG_B_ID, role })],
+  })
+}
+
 let wrapper: VueWrapper
 
 async function mountView() {
@@ -101,10 +113,13 @@ describe('WatchlistDetailView', () => {
     const pinia = createPinia()
     setActivePinia(pinia)
     vi.clearAllMocks()
+    mockGET.mockReset()
+    mockDELETE.mockReset()
     mockRouteParams = { id: 'wl-123' }
 
     const auth = useAuthStore()
     auth.activeOrgId = TEST_ORG_ID
+    setRole('member')
   })
 
   afterEach(() => {
@@ -191,6 +206,25 @@ describe('WatchlistDetailView', () => {
       expect(wrapper.text()).toContain('cpe:2.3:a:apache:log4j')
     })
 
+    it('shows a stored namespace and says that matching does not use it', async () => {
+      mockWatchlistSuccess()
+      mockItemsSuccess([
+        makePackageItem({ id: 'p1', package_name: 'node', namespace: '@types' }),
+        makePackageItem({ id: 'p2', package_name: '@types/node' }),
+      ])
+      await mountView()
+      await flushPromises()
+
+      const row = wrapper.find('[data-testid="item-row-p1"]')
+      expect(row.find('[data-testid="item-identifier"]').text()).toBe('npm/node')
+      expect(row.find('[data-testid="item-namespace-note"]').text()).toBe(
+        'Namespace @types is not used for matching.',
+      )
+      expect(
+        wrapper.find('[data-testid="item-row-p2"] [data-testid="item-namespace-note"]').exists(),
+      ).toBe(false)
+    })
+
     it('renders a CVE item by its ID', async () => {
       mockWatchlistSuccess()
       mockItemsSuccess([
@@ -240,6 +274,45 @@ describe('WatchlistDetailView', () => {
 
       const backLink = wrapper.find('a[href="/watchlists"]')
       expect(backLink.exists()).toBe(true)
+    })
+  })
+
+  // The server requires the member role to change a watchlist or its items.
+  describe('role', () => {
+    const CHANGE_CONTROLS = ['edit-name-btn', 'add-item-btn-trigger', 'delete-item-btn']
+
+    it.each(['member', 'admin', 'owner'])('offers every change to a role of %s', async (role) => {
+      setRole(role)
+      mockWatchlistSuccess()
+      mockItemsSuccess([makePackageItem()])
+      await mountView()
+      await flushPromises()
+
+      expect(CHANGE_CONTROLS.filter((id) => findTestId(id) === null)).toEqual([])
+    })
+
+    it('shows a viewer the watchlist and its items without the changes', async () => {
+      setRole('viewer')
+      mockWatchlistSuccess()
+      mockItemsSuccess([makePackageItem()])
+      await mountView()
+      await flushPromises()
+
+      expect(wrapper.text()).toContain('Production Deps')
+      expect(wrapper.text()).toContain('npm/lodash')
+      expect(CHANGE_CONTROLS.filter((id) => findTestId(id) !== null)).toEqual([])
+      expect(wrapper.find('table').text()).not.toContain('Actions')
+    })
+
+    it('does not tell a viewer to add items', async () => {
+      setRole('viewer')
+      mockWatchlistSuccess()
+      mockItemsSuccess([])
+      await mountView()
+      await flushPromises()
+
+      expect(wrapper.text()).toContain('No items in this watchlist')
+      expect(wrapper.text()).not.toContain('Add packages')
     })
   })
 
@@ -404,6 +477,45 @@ describe('WatchlistDetailView', () => {
       expect(wrapper.text()).not.toContain('deleted-pkg')
     })
 
+    const ITEM_PATH = '/orgs/{org_id}/watchlists/{id}/items/{item_id}'
+
+    it('sends one delete for a double click, and clears the error of a failed one on retry', async () => {
+      const deletes = holdOrgRequests(mockDELETE)
+      mockWatchlistSuccess()
+      mockItemsSuccess([makePackageItem()])
+      await mountView()
+      await flushPromises()
+
+      await clickTestId('delete-item-btn')
+      await flushPromises()
+      await clickTestId('delete-item-btn')
+      expect(mockDELETE).toHaveBeenCalledOnce()
+
+      await deletes.answer(ITEM_PATH, TEST_ORG_ID, problem(500, undefined, 'boom'))
+      expect(wrapper.find('[role="alert"]').text()).toContain('Failed to delete item')
+
+      await clickTestId('delete-item-btn')
+      await deletes.answer(ITEM_PATH, TEST_ORG_ID, { data: undefined, error: undefined })
+      expect(wrapper.find('[role="alert"]').exists()).toBe(false)
+      expect(wrapper.text()).toContain('No items in this watchlist')
+    })
+
+    it('keeps saying that the items could not be loaded after an added one is deleted', async () => {
+      mockWatchlistSuccess()
+      mockGET.mockResolvedValueOnce(problem(500, undefined, 'boom'))
+      await mountView()
+      await flushPromises()
+      wrapper.findComponent({ name: 'AddItemDialog' }).vm.$emit('added', makePackageItem())
+      await flushPromises()
+      mockDeleteItemSuccess()
+
+      await clickTestId('delete-item-btn')
+      await flushPromises()
+
+      expect(wrapper.text()).toContain('Failed to load items')
+      expect(wrapper.text()).not.toContain('No items in this watchlist')
+    })
+
     it('shows error and keeps item when DELETE fails', async () => {
       mockWatchlistSuccess()
       mockItemsSuccess([makePackageItem({ id: 'item-1', package_name: 'survivor-pkg' })])
@@ -422,6 +534,89 @@ describe('WatchlistDetailView', () => {
 
       expect(wrapper.text()).toContain('Failed to delete item')
       expect(wrapper.text()).toContain('survivor-pkg')
+    })
+  })
+
+  describe('item pages after the first', () => {
+    const ITEMS_PATH = '/orgs/{org_id}/watchlists/{id}/items'
+
+    function loadMoreButton() {
+      return wrapper.find<HTMLButtonElement>('[data-testid="load-more-btn"]')
+    }
+
+    function listedItems() {
+      return wrapper.findAll('[data-testid="item-identifier"]').map((cell) => cell.text())
+    }
+
+    // Shows a watchlist of three items with one per page.
+    async function mountFirstPage() {
+      mockWatchlistSuccess(makeWatchlist({ item_count: 3 }))
+      mockItemsSuccess([makePackageItem({ id: 'i-1', package_name: 'one' })], 'page-2')
+      await mountView()
+      await flushPromises()
+    }
+
+    it('appends the next page and stops after the last one', async () => {
+      await mountFirstPage()
+      mockItemsSuccess([
+        makePackageItem({ id: 'i-2', package_name: 'two' }),
+        makePackageItem({ id: 'i-3', package_name: 'three' }),
+      ])
+
+      await loadMoreButton().trigger('click')
+      await flushPromises()
+
+      expect(mockGET).toHaveBeenLastCalledWith(ITEMS_PATH, {
+        params: { path: { org_id: TEST_ORG_ID, id: 'wl-123' }, query: { cursor: 'page-2' } },
+      })
+      expect(listedItems()).toEqual(['npm/one', 'npm/two', 'npm/three'])
+      expect(loadMoreButton().exists()).toBe(false)
+      expect(findTestId('items-partial-note')).toBeNull()
+    })
+
+    it.each(['an error response', 'a thrown request'])(
+      'keeps the rows and offers a retry when the next page ends in %s',
+      async (outcome) => {
+        await mountFirstPage()
+        if (outcome === 'a thrown request') mockGET.mockRejectedValueOnce(new Error('Network error'))
+        else mockGET.mockResolvedValueOnce({ data: undefined, error: { status: 500 } })
+
+        await loadMoreButton().trigger('click')
+        await flushPromises()
+
+        expect(listedItems()).toEqual(['npm/one'])
+        expect(wrapper.find('[role="alert"]').text()).toContain('Failed to load more items')
+        expect(loadMoreButton().element.disabled).toBe(false)
+      },
+    )
+
+    // Items are listed in ID order, so an item added here can also be on a later page.
+    it('lists an added item once when a later page also holds it', async () => {
+      await mountFirstPage()
+      const added = makePackageItem({ id: 'i-9', package_name: 'added' })
+      wrapper.findComponent({ name: 'AddItemDialog' }).vm.$emit('added', added)
+      await flushPromises()
+      expect(findTestId('items-partial-note')!.textContent).toContain('2 of 4')
+      mockItemsSuccess([makePackageItem({ id: 'i-2', package_name: 'two' }), added])
+
+      await loadMoreButton().trigger('click')
+      await flushPromises()
+
+      expect(listedItems()).toEqual(['npm/one', 'npm/added', 'npm/two'])
+    })
+
+    it('loads the next page when every listed item was removed', async () => {
+      await mountFirstPage()
+      mockDELETE.mockReset()
+      mockDeleteItemSuccess()
+      mockItemsSuccess([makePackageItem({ id: 'i-2', package_name: 'two' })], 'page-3')
+
+      await clickTestId('delete-item-btn')
+      await flushPromises()
+
+      expect(listedItems()).toEqual(['npm/two'])
+      expect(findTestId('items-partial-note')!.textContent).toContain('1 of 2')
+      expect(wrapper.text()).not.toContain('No items in this watchlist')
     })
   })
 
@@ -471,10 +666,46 @@ describe('WatchlistDetailView', () => {
       await flushPromises()
 
       mockPush.mockClear()
-      auth.activeOrgId = '00000000-0000-0000-0000-000000000002'
+      auth.activeOrgId = ORG_B_ID
       await flushPromises()
 
       expect(mockPush).toHaveBeenCalledWith('/watchlists')
+    })
+
+    it("acts in the watchlist's own org until the page is left", async () => {
+      mockWatchlistSuccess()
+      mockItemsSuccess([makePackageItem({ id: 'item-a' })])
+      await mountView()
+      await flushPromises()
+      mockDELETE.mockReset()
+      mockDeleteItemSuccess()
+
+      useAuthStore().activeOrgId = ORG_B_ID
+      await flushPromises()
+      await clickTestId('delete-item-btn')
+      await flushPromises()
+
+      expect(mockDELETE).toHaveBeenCalledExactlyOnceWith(
+        '/orgs/{org_id}/watchlists/{id}/items/{item_id}',
+        expect.objectContaining({
+          params: { path: { org_id: TEST_ORG_ID, id: 'wl-123', item_id: 'item-a' } },
+        }),
+      )
+    })
+
+    it('closes the Add Item dialog, so it cannot post to the other org', async () => {
+      mockWatchlistSuccess()
+      mockItemsSuccess([])
+      await mountView()
+      await flushPromises()
+      await clickTestId('add-item-btn-trigger')
+      await flushPromises()
+      expect(findTestId('add-item-btn')).not.toBeNull()
+
+      useAuthStore().activeOrgId = ORG_B_ID
+      await flushPromises()
+
+      expect(findTestId('add-item-btn')).toBeNull()
     })
   })
 
@@ -497,7 +728,10 @@ describe('WatchlistDetailView', () => {
       expect(mockGET).toHaveBeenCalledWith(
         '/orgs/{org_id}/watchlists/{id}/items',
         expect.objectContaining({
-          params: { path: { org_id: TEST_ORG_ID, id: 'wl-123' } },
+          params: {
+            path: { org_id: TEST_ORG_ID, id: 'wl-123' },
+            query: { cursor: undefined },
+          },
         }),
       )
     })

@@ -155,7 +155,7 @@ The tier limit (403 `tier-limit`) is shown in the form with the server's detail.
 - Email: recipients, one per line, 1 to 50. No secret.
 - A type the tier does not allow answers 403 `tier-limit`, shown in the form.
 
-The format choices and their labels live in one list, `CHANNEL_FORMATS`, so that a Teams format is one entry and no other change.
+The format choices and their labels live in one list, `CHANNEL_FORMATS`, so that a Teams format needs one entry there and no other change to the form.
 
 **Detail** (`get-channel`):
 

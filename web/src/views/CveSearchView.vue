@@ -63,26 +63,36 @@ async function fetchCves() {
   if (ransomwareOnly.value) params.kev_ransomware_use = 'true'
   if (cursor.value) params.cursor = cursor.value
 
-  const { data, error: apiError } = await client.GET('/cves', {
-    params: {
-      query: params as Record<string, never>,
-    },
-  })
+  // A thrown request shows the error, not endless loading.
+  try {
+    const { data, error: apiError } = await client.GET('/cves', {
+      params: {
+        query: params as Record<string, never>,
+      },
+    })
 
-  // Discard stale response if a newer fetch was started.
-  if (currentFetchId !== fetchId) return
+    // Discard stale response if a newer fetch was started.
+    if (currentFetchId !== fetchId) return
 
-  loading.value = false
+    if (apiError || !data) {
+      showSearchFailure()
+      return
+    }
 
-  if (apiError || !data) {
-    error.value = 'Failed to load CVEs. Please try again.'
-    items.value = []
-    setNextCursor(undefined)
-    return
+    items.value = data.items
+    setNextCursor(data.next_cursor)
+  } catch {
+    if (currentFetchId !== fetchId) return
+    showSearchFailure()
+  } finally {
+    if (currentFetchId === fetchId) loading.value = false
   }
+}
 
-  items.value = data.items
-  setNextCursor(data.next_cursor)
+function showSearchFailure() {
+  error.value = 'Failed to load CVEs. Please try again.'
+  items.value = []
+  setNextCursor(undefined)
 }
 
 function applyFilters(filters: SearchFilters) {
@@ -183,7 +193,8 @@ onMounted(() => {
 
     <p v-if="error" class="text-sm text-destructive" role="alert">{{ error }}</p>
 
-    <CveResultsTable :items="items" :loading="loading" />
+    <!-- After a failed search the table would say that no CVE matched -->
+    <CveResultsTable v-if="!error" :items="items" :loading="loading" />
 
     <div class="flex items-center justify-end gap-2">
       <Button

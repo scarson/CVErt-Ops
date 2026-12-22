@@ -447,10 +447,12 @@ type specResendInvitationOutput struct {
 
 func registerOrgsSpecOps(api huma.API) {
 	huma.Register(api, huma.Operation{
-		OperationID:   "create-org",
-		Method:        http.MethodPost,
-		Path:          "/orgs",
-		Summary:       "Create an organization",
+		OperationID: "create-org",
+		Method:      http.MethodPost,
+		Path:        "/orgs",
+		Summary:     "Create an organization",
+		Description: "The caller becomes the org's owner. Each user may create five orgs at once and then one every three " +
+			"minutes; a request over the limit answers 429 with problem type urn:cvert:error:rate_limited and Retry-After.",
 		Tags:          []string{"Organizations"},
 		DefaultStatus: http.StatusCreated,
 	}, noopHandler[specCreateOrgInput, specCreateOrgOutput]())
@@ -1343,7 +1345,9 @@ func registerDeliveriesSpecOps(api huma.API) {
 		Method:      http.MethodPost,
 		Path:        "/orgs/{org_id}/deliveries/{id}/replay",
 		Summary:     "Replay a delivery",
-		Tags:        []string{"Deliveries"},
+		Description: "Queues a failed or cancelled delivery again, from its first chunk; a delivery in another state is left as " +
+			"it is. An org may replay 10 deliveries an hour; a request over the limit answers 429 with Retry-After.",
+		Tags: []string{"Deliveries"},
 	}, noopHandler[specReplayDeliveryInput, struct{}]())
 }
 
@@ -2330,7 +2334,7 @@ func registerWhoamiSpecOps(api huma.API) {
 			"the org's tier and its rate limit. A key's request counts against its org's rate limit, and one over it " +
 			"answers 429 with problem type urn:cvert:error:rate_limited and Retry-After. For a browser " +
 			"session: the user and each org where the membership is active, with whether a site admin has suspended " +
-			"it. For both, the server's build version, for diagnostics. Answers 403 for a key whose creator is no " +
+			"it; the request counts against the user's limit for the /cves routes. For both, the server's build version, for diagnostics. Answers 403 for a key whose creator is no " +
 			"longer an active member of the key's org, and 403 with " +
 			"problem type urn:cvert:error:org_suspended for a key of a suspended org.",
 		Tags: []string{"Auth"},

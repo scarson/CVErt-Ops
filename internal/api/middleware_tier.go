@@ -63,8 +63,8 @@ func (srv *Server) orgRateLimitMiddleware(next http.Handler) http.Handler {
 	})
 }
 
-// corpusSessionRequestsPerMinute is each user's rate on the global CVE routes when signed in
-// with a session. A session names no org there, so no tier sets it.
+// corpusSessionRequestsPerMinute is each user's rate on the global CVE routes and whoami
+// together when signed in with a session. A session names no org there, so no tier sets it.
 const corpusSessionRequestsPerMinute = 300
 
 // corpusRateLimitMiddleware limits the global CVE routes, which are outside the org routes and
@@ -91,6 +91,24 @@ func (srv *Server) corpusRateLimitMiddleware(next http.Handler) http.Handler {
 		}
 		next.ServeHTTP(w, r)
 	})
+}
+
+// Each user may create createOrgBurst orgs at once and then one every createOrgInterval. An
+// idle bucket is full again within the default RATE_LIMIT_EVICT_TTL, so its eviction gives
+// nothing extra.
+const (
+	createOrgBurst    = 5
+	createOrgInterval = 3 * time.Minute
+)
+
+// allowOrgCreation spends one org creation from the user's bucket. When the bucket is empty
+// it writes a 429 with Retry-After and returns false.
+func (srv *Server) allowOrgCreation(w http.ResponseWriter, userID uuid.UUID) bool {
+	allowed, wait := srv.createOrgRL.Allow(userID, rate.Every(createOrgInterval), createOrgBurst)
+	if !allowed {
+		writeRateLimited(w, wait)
+	}
+	return allowed
 }
 
 // orgTierResolver returns a resolver for the org's tier and overrides, read from the
@@ -128,8 +146,8 @@ func orgRateLimitFromPerMinute(perMinute int) orgRateLimit {
 }
 
 // problemTypeRateLimited marks a 429 for a request whose bucket is empty: the org's, shared
-// by every API key and session acting in it, or on the global CVE routes the one that
-// corpusRateLimitMiddleware chooses. The caller waits the Retry-After seconds, when the
+// by every API key and session acting in it, or outside the org routes the caller's own (see
+// corpusRateLimitMiddleware, whoamiHandler and allowOrgCreation). The caller waits the Retry-After seconds, when the
 // bucket holds a token again, before sending more.
 const problemTypeRateLimited = "urn:cvert:error:rate_limited"
 

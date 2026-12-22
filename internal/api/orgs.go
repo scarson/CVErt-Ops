@@ -65,6 +65,10 @@ func (srv *Server) createOrgHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if !srv.allowOrgCreation(w, userID) {
+		return
+	}
+
 	org, err := srv.store.CreateOrgWithOwner(r.Context(), req.Name, userID)
 	if err != nil {
 		slog.ErrorContext(r.Context(), "create org", "error", err)

@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strconv"
 	"testing"
 	"time"
 
@@ -855,6 +856,10 @@ func TestReplayDelivery_429_ProblemJSON(t *testing.T) {
 	ct := resp.Header.Get("Content-Type")
 	if ct != "application/problem+json" {
 		t.Errorf("Content-Type = %q, want application/problem+json", ct)
+	}
+	// The window of an hour started with the first replay.
+	if wait, err := strconv.Atoi(resp.Header.Get("Retry-After")); err != nil || wait < 3000 || wait > 3600 {
+		t.Errorf("Retry-After = %q, want the seconds left of the hour", resp.Header.Get("Retry-After"))
 	}
 
 	var problem struct {

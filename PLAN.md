@@ -1751,9 +1751,11 @@ Rate limiting is enforced at the API middleware layer to protect against abuse a
 | Auth routes (sign-in, registration, password reset, discovery) | 10 per minute per client IP, burst 10 |
 | SCIM v2 | `SCIM_RATE_LIMIT` = 50 requests per second per org |
 | AI | Daily quotas, not rates (§13.4) |
+| `POST /api/v1/orgs` | Per user: 5 at once, then one every 3 minutes. A request whose body is refused spends nothing. |
+| `GET /api/v1/whoami` | A key spends from its org's bucket, a session from its user's bucket for the global CVE routes. |
 | Delivery replay | 10 per org per hour (§11.2) |
 
-The org and CVE limits answer 429 with problem type `urn:cvert:error:rate_limited` and a `Retry-After` computed from the bucket. `POST /api/v1/orgs` and a session's `GET /api/v1/whoami` have no limit.
+Every 429 has a `Retry-After` (required). The org, CVE, org creation and `whoami` limits answer it with problem type `urn:cvert:error:rate_limited` and the wait computed from the bucket; the replay limit's wait is the rest of its hour.
 
 ### Decision D6 — Rate limiting storage (MVP)
 

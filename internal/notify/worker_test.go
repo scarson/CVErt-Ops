@@ -427,16 +427,49 @@ func TestWorker_ExhaustsIfChannelDeleted(t *testing.T) {
 	})
 	logs := notify.CaptureLog(w)
 	runClaimUntilAttempted(t, s, ctx, w)
-	assertLogged(t, logs, slog.LevelError, "get channel for delivery", "channel_id="+chanID.String())
 
+	var id uuid.UUID
 	var status string
 	if err := s.DB().QueryRowContext(ctx,
-		"SELECT status FROM notification_deliveries WHERE channel_id=$1",
-		chanID).Scan(&status); err != nil {
+		"SELECT id, status FROM notification_deliveries WHERE channel_id=$1",
+		chanID).Scan(&id, &status); err != nil {
 		t.Fatalf("scan delivery row: %v", err)
 	}
 	if status != "failed" {
 		t.Errorf("deleted-channel delivery status = %q, want %q", status, "failed")
+	}
+	// Deleting a channel that has deliveries queued is no fault of the worker's.
+	assertLogged(t, logs, slog.LevelInfo, "delivery failed: its channel was deleted",
+		"id="+id.String(), "channel_id="+chanID.String())
+	if strings.Contains(logs.String(), " level="+slog.LevelError.String()+" ") {
+		t.Errorf("worker logged an error for a deleted channel:\n%s", logs)
+	}
+}
+
+// TestWorker_ChannelLookupErrorIsLogged makes the channel lookup itself fail, by renaming
+// a column it selects, and checks that the worker logs the error with its cause.
+func TestWorker_ChannelLookupErrorIsLogged(t *testing.T) {
+	t.Parallel()
+	s := testutil.NewTestDB(t)
+	ctx := context.Background()
+	chanID := queueDeliveryForStoredConfig(t, s, ctx, "WorkerLookupError", "webhook", `{"url":"https://example.com/hook"}`)
+	if _, err := s.DB().ExecContext(ctx,
+		"ALTER TABLE notification_channels RENAME COLUMN signing_secret_enc TO signing_secret_renamed"); err != nil {
+		t.Fatalf("rename channel column: %v", err)
+	}
+
+	w := newTestWorker(s, receiverClient(t), notify.WorkerConfig{
+		ClaimBatchSize:      10,
+		MaxAttempts:         4,
+		BackoffBaseSeconds:  1,
+		MaxConcurrentPerOrg: 5,
+	})
+	logs := notify.CaptureLog(w)
+	runClaimUntilAttempted(t, s, ctx, w)
+
+	assertLogged(t, logs, slog.LevelError, "get channel for delivery", "channel_id="+chanID.String())
+	if !strings.Contains(logs.String(), "signing_secret_enc") {
+		t.Errorf("log does not give the lookup's cause:\n%s", logs)
 	}
 }
 

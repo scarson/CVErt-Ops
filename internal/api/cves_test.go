@@ -1155,6 +1155,36 @@ func TestGetCVE_ReturnsCNAAffectedBeforeNVDAnalysis(t *testing.T) {
 	}
 }
 
+// MSRC names the products it reports and sends no CPE for them. The record of this
+// CVE is Chrome's and does not name Microsoft Edge.
+func TestGetCVE_ShowsMSRCProductNames(t *testing.T) {
+	t.Parallel()
+	db := testutil.NewTestDB(t)
+	ts, token := newCVETestServer(t, db)
+	ctx := context.Background()
+
+	const cveID = "CVE-2025-14174"
+	for _, source := range []string{"mitre", "msrc"} {
+		if err := merge.Ingest(ctx, db.Store, testutil.GoldenPatch(t, source, cveID), source); err != nil {
+			t.Fatalf("Ingest %s: %v", source, err)
+		}
+	}
+
+	detail := getCVEVersionData(t, ts, token, cveID)
+
+	if len(detail.AffectedCPEs) != 0 {
+		t.Errorf("affected_cpes = %+v, want []", detail.AffectedCPEs)
+	}
+	want := CNAAffectedResponse{
+		Vendor:   strRef("Microsoft"),
+		Product:  strRef("Microsoft Edge (Chromium-based)"),
+		Versions: []CNAVersionResponse{{LessThan: "143.0.3650.80", Status: "affected"}},
+	}
+	if !slices.ContainsFunc(detail.CNAAffected, func(got CNAAffectedResponse) bool { return reflect.DeepEqual(got, want) }) {
+		t.Errorf("cna_affected = %+v, want one of them %+v", detail.CNAAffected, want)
+	}
+}
+
 // Every stored field reaches the response under the right name. The response type
 // decodes versions from the feed type's JSON, so a tag mismatch would drop a value
 // silently.

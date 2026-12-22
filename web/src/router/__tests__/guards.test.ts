@@ -116,6 +116,25 @@ describe('route guards', () => {
       expect(router.currentRoute.value.name).toBe('cve-search')
     })
 
+    it.each([
+      ['/login', '/watchlists?sort=name', '/watchlists?sort=name'],
+      ['/register', '/invitations/token-1', '/invitations/token-1'],
+      // A target that is the login page itself leads on to the page it asks for, or to the usual one.
+      ['/login', '/login', '/cves'],
+      ['/login', '/login?redirect=/login?redirect=/settings/account', '/settings/account'],
+      // An empty target counts as none, and a page the user may not open leads to the usual one.
+      ['/login', '', '/cves'],
+      ['/login', '/admin/users', '/cves'],
+    ])('sends authenticated users from %s to the page asked for: %s', async (page, redirect, opened) => {
+      const auth = useAuthStore()
+      auth.user = makeUser({ orgs: [makeOrg()] })
+
+      const router = createTestRouter()
+      await router.push({ path: page, query: { redirect } })
+
+      expect(router.currentRoute.value.fullPath).toBe(opened)
+    })
+
     it('redirects to /create-org when user has no orgs', async () => {
       const auth = useAuthStore()
       auth.user = makeUser()

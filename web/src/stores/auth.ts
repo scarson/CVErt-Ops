@@ -1,7 +1,7 @@
 // ABOUTME: Auth store -- manages user session, org context, login/logout, and pending sign-in steps.
 // ABOUTME: Active org persisted in localStorage for page-refresh survival.
 
-import { defineStore } from 'pinia'
+import { defineStore, type Pinia } from 'pinia'
 import { ref, computed } from 'vue'
 import client from '@/lib/api/client'
 import type { components } from '@/lib/api/schema'
@@ -26,7 +26,10 @@ export interface StepResult {
 }
 
 const ACTIVE_ORG_KEY = 'activeOrgId'
+// Tells the browser's other tabs who is signed in.
+const SIGNED_IN_USER_KEY = 'signedInUserId'
 const SIGN_IN_EXPIRED_NOTICE = 'Your sign-in session expired. Sign in again.'
+const USER_NOT_LOADED_NOTICE = 'Sign-in could not be completed. Sign in again.'
 const PASSWORD_RESET_REQUIRED_NOTICE = 'An administrator requires a new password. Sign in to set one.'
 
 export const useAuthStore = defineStore('auth', () => {
@@ -80,6 +83,7 @@ export const useAuthStore = defineStore('auth', () => {
       return false
     }
     user.value = data
+    localStorage.setItem(SIGNED_IN_USER_KEY, data.user_id)
     loadPersistedOrg()
 
     // Validate persisted org is still in user's org list.
@@ -147,12 +151,16 @@ export const useAuthStore = defineStore('auth', () => {
     return finishSignIn()
   }
 
-  // Ends the step flow once the server has issued full session cookies.
+  // Ends the step flow once the server has issued full session cookies. The last
+  // step stays on screen while the user loads. If that fails, the password form
+  // replaces the step, so the store's notice says why.
   async function finishSignIn(): Promise<StepResult> {
+    // The request rejects on a body that is not JSON, for example.
+    const fetched = await fetchMe().catch(() => false)
     resetSignIn()
-    const fetched = await fetchMe()
     if (!fetched) {
-      return { ok: false, error: 'Sign-in could not be completed. Sign in again.' }
+      signInNotice.value = USER_NOT_LOADED_NOTICE
+      return { ok: false, error: USER_NOT_LOADED_NOTICE }
     }
     return { ok: true, complete: true }
   }
@@ -235,12 +243,16 @@ export const useAuthStore = defineStore('auth', () => {
     signInNotice.value = ''
   }
 
-  async function forgotPassword(email: string): Promise<{ success: boolean; error?: string }> {
-    const { error } = await client.POST('/auth/forgot-password', {
+  // `status` is the HTTP status of a refusal. A request that never reached the
+  // server has the client's status for it, 503.
+  async function forgotPassword(
+    email: string,
+  ): Promise<{ success: boolean; error?: string; status?: number }> {
+    const { error, response } = await client.POST('/auth/forgot-password', {
       body: { email },
     })
-    if (error) {
-      return { success: false, error: (error as { detail?: string }).detail ?? 'Request failed' }
+    if (!response.ok) {
+      return { success: false, error: problemDetail(error, 'Request failed'), status: response.status }
     }
     return { success: true }
   }
@@ -302,6 +314,7 @@ export const useAuthStore = defineStore('auth', () => {
     activeOrgId.value = null
     sessionChecked.value = false
     localStorage.removeItem(ACTIVE_ORG_KEY)
+    localStorage.removeItem(SIGNED_IN_USER_KEY)
   }
 
   return {
@@ -335,3 +348,19 @@ export const useAuthStore = defineStore('auth', () => {
     clearAuth,
   }
 })
+
+/**
+ * Calls the handler when another tab signs this tab's user out or signs someone
+ * else in. The tabs share one session cookie, so from then on this tab's
+ * requests act as the other user while it still shows its own user's name, orgs
+ * and data. Returns a function that stops listening.
+ */
+export function onSignedInUserChangedElsewhere(handler: () => void, pinia?: Pinia): () => void {
+  // The browser sends storage events only to the other tabs.
+  const listener = (event: StorageEvent) => {
+    const user = useAuthStore(pinia).user
+    if (event.key === SIGNED_IN_USER_KEY && user && event.newValue !== user.user_id) handler()
+  }
+  window.addEventListener('storage', listener)
+  return () => window.removeEventListener('storage', listener)
+}

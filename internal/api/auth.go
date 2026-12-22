@@ -944,7 +944,8 @@ func (srv *Server) changePasswordHandler(ctx context.Context, input *changePassw
 	}
 
 	// UpdatePasswordHash also increments token_version, invalidating all refresh
-	// tokens, and deletes the user's remember-device tokens.
+	// tokens, deletes the user's remember-device tokens and invalidates the user's
+	// outstanding password reset tokens.
 	if err := srv.store.UpdatePasswordHash(ctx, user.ID, newHash, 1); err != nil {
 		slog.ErrorContext(ctx, "change-password: update hash", "error", err)
 		return nil, huma.Error500InternalServerError("internal error")

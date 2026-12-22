@@ -241,7 +241,8 @@ func (srv *Server) resetPasswordHandler(ctx context.Context, input *resetPasswor
 	}
 
 	// Update the password (also increments token_version, invalidating all
-	// sessions, and deletes the user's remember-device tokens).
+	// sessions, deletes the user's remember-device tokens and invalidates the
+	// user's other reset tokens).
 	if err := srv.store.UpdatePasswordHash(ctx, tok.UserID, newHash, 1); err != nil {
 		slog.ErrorContext(ctx, "reset-password: update password", "error", err)
 		return nil, huma.Error500InternalServerError("internal error")

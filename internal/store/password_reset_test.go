@@ -11,6 +11,22 @@ import (
 	"github.com/scarson/cvert-ops/internal/testutil"
 )
 
+// resetTokenHash is the stored form of a test reset token.
+func resetTokenHash(token string) []byte {
+	h := sha256.Sum256([]byte(token))
+	return h[:]
+}
+
+// resetTokenUsable reports whether the reset token is stored, unused and unexpired.
+func resetTokenUsable(t *testing.T, ctx context.Context, db *testutil.TestDB, token string) bool {
+	t.Helper()
+	tok, err := db.GetPasswordResetTokenByHash(ctx, resetTokenHash(token))
+	if err != nil {
+		t.Fatalf("GetPasswordResetTokenByHash: %v", err)
+	}
+	return tok != nil
+}
+
 func TestCreateAndGetPasswordResetToken(t *testing.T) {
 	t.Parallel()
 	s := testutil.NewTestDB(t)

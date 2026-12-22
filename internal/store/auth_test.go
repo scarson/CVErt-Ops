@@ -356,6 +356,56 @@ func TestUpdatePasswordHash_DeletesRememberDeviceTokens(t *testing.T) {
 	}
 }
 
+// A password change invalidates the user's outstanding reset links, and only that
+// user's, so a link mailed before the change cannot undo it.
+func TestUpdatePasswordHash_InvalidatesPasswordResetTokens(t *testing.T) {
+	t.Parallel()
+	s := testutil.NewTestDB(t)
+	ctx := context.Background()
+	user := s.MustCreateUser(t, ctx, "pwchange-links@example.com", "PwChange Links", "$argon2id$old", 1)
+	other := s.MustCreateUser(t, ctx, "pwchange-links-other@example.com", "PwChange Links Other", "$argon2id$old", 1)
+	for token, id := range map[string]uuid.UUID{"first": user.ID, "second": user.ID, "other": other.ID} {
+		if err := s.CreatePasswordResetToken(ctx, id, resetTokenHash(token), time.Now().Add(time.Hour)); err != nil {
+			t.Fatalf("CreatePasswordResetToken: %v", err)
+		}
+	}
+
+	if err := s.UpdatePasswordHash(ctx, user.ID, "$argon2id$new", 1); err != nil {
+		t.Fatalf("UpdatePasswordHash: %v", err)
+	}
+
+	for token, want := range map[string]bool{"first": false, "second": false, "other": true} {
+		if got := resetTokenUsable(t, ctx, s, token); got != want {
+			t.Errorf("reset token %q usable = %t, want %t", token, got, want)
+		}
+	}
+}
+
+// A password change whose reset links cannot be invalidated does not happen.
+func TestUpdatePasswordHash_ResetTokenInvalidationFails(t *testing.T) {
+	t.Parallel()
+	s := testutil.NewTestDB(t)
+	ctx := context.Background()
+	user := s.MustCreateUser(t, ctx, "pwchange-links-fail@example.com", "PwChange Links Fail", "$argon2id$old", 1)
+	if err := s.CreatePasswordResetToken(ctx, user.ID, resetTokenHash("link"), time.Now().Add(time.Hour)); err != nil {
+		t.Fatalf("CreatePasswordResetToken: %v", err)
+	}
+	if _, err := s.DB().ExecContext(ctx,
+		"ALTER TABLE password_reset_tokens ADD CONSTRAINT test_refuse_use CHECK (used_at IS NULL) NOT VALID"); err != nil {
+		t.Fatalf("add refusing constraint: %v", err)
+	}
+
+	err := s.UpdatePasswordHash(ctx, user.ID, "$argon2id$new", 1)
+	requirePgConstraint(t, err, "23514", "test_refuse_use", "UpdatePasswordHash")
+	got, err := s.GetUserByID(ctx, user.ID)
+	if err != nil {
+		t.Fatalf("GetUserByID: %v", err)
+	}
+	if got.PasswordHash.String != "$argon2id$old" || got.TokenVersion != user.TokenVersion {
+		t.Errorf("password hash %q at token_version %d, want both unchanged", got.PasswordHash.String, got.TokenVersion)
+	}
+}
+
 // A password change and an admin's MFA reset of one user both write the user's row
 // and remembered devices. They must take the row first, in the same order, or two
 // that overlap deadlock.

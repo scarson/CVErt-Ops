@@ -703,3 +703,55 @@ func TestResetPassword_ForgetsRememberedDevices(t *testing.T) {
 	defer loginResp.Body.Close() //nolint:errcheck,gosec // G104
 	requireMFAChallengePending(t, loginResp)
 }
+
+// Setting a new password invalidates every other outstanding reset link of the user,
+// whether the password was set through a link or by change-password.
+func TestPasswordChange_InvalidatesOtherResetLinks(t *testing.T) {
+	t.Parallel()
+	const password, newPassword = "test-password-1234", "brand-new-password-123"
+	for _, tc := range []struct {
+		name string
+		set  func(t *testing.T, ctx context.Context, db *testutil.TestDB, ts *httptest.Server, email string, userID uuid.UUID) int
+	}{
+		{"reset-password", func(t *testing.T, ctx context.Context, db *testutil.TestDB, ts *httptest.Server, _ string, userID uuid.UUID) int {
+			resp := doResetPassword(t, ctx, ts, createResetToken(t, ctx, db, userID), newPassword)
+			defer resp.Body.Close() //nolint:errcheck,gosec // G104
+			return resp.StatusCode
+		}},
+		{"change-password", func(t *testing.T, ctx context.Context, _ *testutil.TestDB, ts *httptest.Server, email string, _ uuid.UUID) int {
+			loginResp := doLogin(t, ctx, ts, email, password)
+			loginResp.Body.Close() //nolint:errcheck,gosec // G104
+			status, _ := sendWithCookies(t, ctx, ts, http.MethodPost, "/api/v1/auth/change-password",
+				fmt.Sprintf(`{"current_password":%q,"new_password":%q}`, password, newPassword), authedCookies(t, loginResp))
+			return status
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			db, ts := newPasswordResetServer(t)
+			ctx := context.Background()
+			mbx := newMailbox(t)
+			userID := uuid.MustParse(doRegister(t, ctx, ts, mbx.Address, password).UserID)
+			wantMail(t, mbx, verifySubject)
+			linkToken := []byte("link-mailed-before-the-change-32")
+			link, linkHash := hex.EncodeToString(linkToken), sha256.Sum256(linkToken)
+			if err := db.CreatePasswordResetToken(ctx, userID, linkHash[:], time.Now().Add(time.Hour)); err != nil {
+				t.Fatalf("CreatePasswordResetToken: %v", err)
+			}
+
+			if status := tc.set(t, ctx, db, ts, mbx.Address, userID); status != http.StatusOK {
+				t.Fatalf("set password: got %d, want 200", status)
+			}
+			resp := doResetPassword(t, ctx, ts, link, "password-from-the-old-link")
+			resp.Body.Close() //nolint:errcheck,gosec // G104
+			if resp.StatusCode != http.StatusBadRequest {
+				t.Errorf("reset with the other link: got %d, want 400", resp.StatusCode)
+			}
+			loginResp := doLogin(t, ctx, ts, mbx.Address, newPassword)
+			loginResp.Body.Close() //nolint:errcheck,gosec // G104
+			if loginResp.StatusCode != http.StatusOK {
+				t.Errorf("login with the new password: got %d, want 200", loginResp.StatusCode)
+			}
+		})
+	}
+}

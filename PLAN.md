@@ -696,7 +696,7 @@ The `users` table includes `token_version INT NOT NULL DEFAULT 1`. This value is
 - If claim version < DB version → revoked; return 401 and force re-login
 
 **Revocation actions that increment `token_version`:**
-- User changes or resets their password
+- User changes or resets their password (the same transaction invalidates the user's outstanding password reset tokens and forgets the user's remembered devices, §7.4)
 - An org admin or a site admin forces a password reset, or an org admin resets the member's MFA
 - Refresh-token theft detection (below)
 - A site admin disables the user. Enabling the account again does not restore the old version, so the user signs in again.

@@ -99,7 +99,8 @@ func (s *Store) IncrementTokenVersion(ctx context.Context, id uuid.UUID) (int32,
 // UpdatePasswordHash replaces the password hash and bumps token_version to
 // invalidate all active sessions (forces re-login after password change). In the
 // same transaction it deletes the user's remember-device tokens, so a sign-in with
-// the new password needs the MFA challenge.
+// the new password needs the MFA challenge, and invalidates the user's outstanding
+// password reset tokens, so a link mailed earlier cannot replace the new password.
 // Uses withBypassTx — runs from password reset/change flows before org context.
 func (s *Store) UpdatePasswordHash(ctx context.Context, id uuid.UUID, passwordHash string, hashVersion int) error {
 	return s.withBypassTx(ctx, func(q *generated.Queries) error {
@@ -114,6 +115,9 @@ func (s *Store) UpdatePasswordHash(ctx context.Context, id uuid.UUID, passwordHa
 		}
 		if _, err := q.DeleteRememberDeviceTokens(ctx, id); err != nil {
 			return fmt.Errorf("delete remember device tokens: %w", err)
+		}
+		if err := q.InvalidatePasswordResetTokens(ctx, id); err != nil {
+			return fmt.Errorf("invalidate password reset tokens: %w", err)
 		}
 		return nil
 	})

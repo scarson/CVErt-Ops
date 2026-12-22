@@ -61,6 +61,11 @@ async function chooseStatus(view: VueWrapper, label: string) {
   await flushPromises()
 }
 
+async function loadMore(view: VueWrapper) {
+  await view.findAll('button').find((b) => b.text() === 'Load More')!.trigger('click')
+  await flushPromises()
+}
+
 describe('AdminDeliveriesView', () => {
   beforeEach(() => {
     resetApiServer()
@@ -148,12 +153,63 @@ describe('AdminDeliveriesView', () => {
         : json({ items: [makeDelivery({ last_error: 'first page' })], next_cursor: 'c1' }),
     )
     const view = await mountView()
-    await view.findAll('button').find((b) => b.text() === 'Load More')!.trigger('click')
-    await flushPromises()
+    await loadMore(view)
 
     expect(requestsTo(LIST).at(-1)?.searchParams.get('status')).toBe('failed')
     expect(view.text()).toContain('first page')
     expect(view.text()).toContain('second page')
+    expect(view.text()).not.toContain('Load More')
+  })
+
+  it('keeps the answer for the status chosen last when an earlier one arrives after it', async () => {
+    const answers: Record<string, (response: Response) => void> = {}
+    respondTo(LIST, ({ url }) => {
+      const status = url.searchParams.get('status')!
+      return new Promise((resolve) => (answers[status] = resolve))
+    })
+    const view = await mountView()
+    await chooseStatus(view, 'Pending')
+
+    answers.pending!(json({ items: [makeDelivery({ status: 'pending', last_error: 'pending row' })] }))
+    await flushPromises()
+    answers.failed!(json({ items: [makeDelivery({ last_error: 'failed row' })], next_cursor: 'c1' }))
+    await flushPromises()
+
+    expect(view.text()).toContain('pending row')
+    expect(view.text()).not.toContain('failed row')
+    expect(view.text()).not.toContain('Load More')
+  })
+
+  it('drops a next page that arrives after another status was chosen', async () => {
+    let answerPage: (response: Response) => void = () => {}
+    respondTo(LIST, ({ url }) => {
+      if (url.searchParams.get('cursor')) return new Promise((resolve) => (answerPage = resolve))
+      return url.searchParams.get('status') === 'pending'
+        ? json({ items: [makeDelivery({ id: 'd-3', status: 'pending', last_error: 'pending row' })], next_cursor: 'c2' })
+        : json({ items: [makeDelivery({ last_error: 'failed row' })], next_cursor: 'c1' })
+    })
+    const view = await mountView()
+    await loadMore(view)
+    await chooseStatus(view, 'Pending')
+    answerPage(json({ items: [makeDelivery({ id: 'd-2', last_error: 'stale row' })] }))
+    await flushPromises()
+
+    expect(view.text()).toContain('pending row')
+    expect(view.text()).not.toContain('stale row')
+    await loadMore(view)
+    expect(requestsTo(LIST).at(-1)?.searchParams.get('cursor')).toBe('c2')
+  })
+
+  it('offers no further page of the earlier status when loading another fails', async () => {
+    respondTo(LIST, ({ url }) =>
+      url.searchParams.get('status') === 'failed'
+        ? json({ items: [makeDelivery()], next_cursor: 'c1' })
+        : problemResponse(500),
+    )
+    const view = await mountView()
+    await chooseStatus(view, 'Pending')
+
+    expect(view.get('[role="alert"]').text()).toBe('Failed to load deliveries.')
     expect(view.text()).not.toContain('Load More')
   })
 

@@ -47,6 +47,9 @@ const nextCursor = ref<string | undefined>()
 const statusFilter = ref<DeliveryStatus | 'all'>('failed')
 const retrying = ref<string | null>(null)
 const bulkRetrying = ref(false)
+// Identifies the latest request, so an answer that another request has
+// superseded is dropped.
+let fetchId = 0
 
 const STATUS_LABELS: Record<DeliveryStatus, string> = {
   failed: 'Failed',
@@ -62,11 +65,10 @@ const statusBadgeVariant: Record<string, 'default' | 'destructive' | 'secondary'
 }
 
 async function fetchDeliveries(cursor?: string) {
-  if (cursor) {
-    loadingMore.value = true
-  } else {
-    loading.value = true
-  }
+  const id = ++fetchId
+  loading.value = !cursor
+  loadingMore.value = !!cursor
+  if (!cursor) nextCursor.value = undefined
   error.value = ''
 
   try {
@@ -74,6 +76,7 @@ async function fetchDeliveries(cursor?: string) {
     const { data, error: fetchError } = await client.GET('/admin/deliveries', {
       params: { query: { limit: 50, status, cursor } },
     })
+    if (id !== fetchId) return
     if (fetchError) {
       error.value = 'Failed to load deliveries.'
       return
@@ -86,10 +89,12 @@ async function fetchDeliveries(cursor?: string) {
     }
     nextCursor.value = data.next_cursor
   } catch {
-    error.value = 'Failed to load deliveries.'
+    if (id === fetchId) error.value = 'Failed to load deliveries.'
   } finally {
-    loading.value = false
-    loadingMore.value = false
+    if (id === fetchId) {
+      loading.value = false
+      loadingMore.value = false
+    }
   }
 }
 

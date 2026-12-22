@@ -14,6 +14,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -657,5 +658,71 @@ func TestAppRoleScriptFailsInitializationWithoutPassword(t *testing.T) {
 	}
 	if !bytes.Contains(output, []byte("APP_DB_PASSWORD must be set")) {
 		t.Errorf("initialization did not stop on the script's check; container logs:\n%s", output)
+	}
+}
+
+var (
+	docsComposeCommand = regexp.MustCompile(`(docker compose|\$COMPOSE)( .*)`)
+	docsComposeExecApp = regexp.MustCompile(` exec( -T)? app (\S+)`)
+)
+
+// docsComposeCommands returns the Compose commands in the code blocks of docs/deployment,
+// each on one line, by the file and command.
+func docsComposeCommands(t *testing.T) map[string]string {
+	t.Helper()
+	docs := os.DirFS("../docs/deployment")
+	commands := map[string]string{}
+	err := fs.WalkDir(docs, ".", func(path string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() || !strings.HasSuffix(path, ".md") {
+			return err
+		}
+		text, err := fs.ReadFile(docs, path)
+		if err != nil {
+			return err
+		}
+		inCode := false
+		for line := range strings.Lines(strings.ReplaceAll(string(text), "\\\n", " ")) {
+			line = strings.TrimSpace(line)
+			if strings.HasPrefix(line, "```") {
+				inCode = !inCode
+				continue
+			}
+			if m := docsComposeCommand.FindString(line); inCode && m != "" && !strings.HasPrefix(line, "#") {
+				commands[path+": "+m] = m
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("read docs/deployment: %v", err)
+	}
+	return commands
+}
+
+// TestDocsComposeCommands holds the documented Compose commands to what this stack needs.
+// The Compose files are not in the repository root and refuse to load without the settings
+// in .env. A build or pull leaves out the app unless its profile is named. The app's image
+// has no shell and no tools, only the two binaries.
+func TestDocsComposeCommands(t *testing.T) {
+	t.Parallel()
+	commands := docsComposeCommands(t)
+	if len(commands) < 20 {
+		t.Fatalf("found %d Compose commands in docs/deployment, want at least 20", len(commands))
+	}
+	for name, command := range commands {
+		if strings.HasPrefix(command, "docker compose") {
+			for _, option := range []string{"-f docker/compose.yml", "--env-file .env"} {
+				if !strings.Contains(command, " "+option+" ") && !strings.Contains(command, " "+option+`"`) {
+					t.Errorf("%s: %s is missing", name, option)
+				}
+			}
+			words := strings.Fields(command)
+			if (slices.Contains(words, "build") || slices.Contains(words, "pull")) && !strings.Contains(command, " --profile app ") {
+				t.Errorf("%s: without --profile app this leaves out the app", name)
+			}
+		}
+		if m := docsComposeExecApp.FindStringSubmatch(command); m != nil && m[2] != "/cvert-ops" && m[2] != "/cvert" {
+			t.Errorf("%s: the app's image has no %s", name, m[2])
+		}
 	}
 }

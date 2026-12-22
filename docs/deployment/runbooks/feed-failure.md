@@ -30,7 +30,8 @@ Expand the failing feed in the admin UI to see recent fetch logs with error deta
 **Via container logs:**
 
 ```bash
-docker compose logs app --since 1h | grep -i "feed"
+docker compose -f docker/compose.yml -f docker/compose.prod.yml \
+  --profile app --env-file .env logs app --since 1h | grep -i "feed"
 ```
 
 ### 3. Common Causes
@@ -87,7 +88,7 @@ If feeds are stuck (not making progress despite no errors):
 
 ```bash
 docker compose -f docker/compose.yml -f docker/compose.prod.yml \
-  --profile app restart app
+  --profile app --env-file .env restart app
 ```
 
 ## Prevention

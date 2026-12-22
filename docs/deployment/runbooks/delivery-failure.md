@@ -39,9 +39,11 @@ Each failed delivery includes a `last_error` field. Common errors:
 For email notification failures:
 
 ```bash
-# Verify SMTP connectivity
-docker compose exec app sh -c 'nc -zv $SMTP_HOST $SMTP_PORT'
+docker compose -f docker/compose.yml -f docker/compose.prod.yml \
+  --profile app --env-file .env exec app /cvert-ops doctor
 ```
+
+The line `smtp_connectivity` says whether the app's container can open a connection to `SMTP_HOST` and `SMTP_PORT`, and the reason if it cannot. It does not sign in or send a message. "SMTP not configured — skipped" means that `SMTP_HOST` is unset, or is `localhost` with no `SMTP_USERNAME`; email then fails in a container.
 
 Verify `.env` settings:
 - `SMTP_HOST`, `SMTP_PORT` — correct server and port

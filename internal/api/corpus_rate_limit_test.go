@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -198,6 +199,39 @@ func TestCorpusRateLimit(t *testing.T) {
 		f.expectRefused(t, first, "1")
 		f.expectRefused(t, second, "1")
 		f.spend(t, sessionCaller(f.newSession(t, otherUser)), 1)
+	})
+
+	t.Run("a tier change by a site admin applies to the next request", func(t *testing.T) {
+		t.Parallel()
+		f := newCorpusLimitFixture(t)
+		orgID, userID := f.newOrg(t, 0)
+		key := keyCaller(f.newKey(t, orgID, userID))
+		f.spend(t, key, 10)
+		f.expectRefused(t, key, "1")
+
+		if err := f.db.SetFirstSiteAdmin(t.Context(), userID); err != nil {
+			t.Fatalf("set site admin: %v", err)
+		}
+		req, err := http.NewRequestWithContext(t.Context(), http.MethodPatch,
+			f.ts.URL+"/api/v1/admin/orgs/"+orgID.String(), strings.NewReader(`{"tier":"pro"}`))
+		if err != nil {
+			t.Fatalf("build request: %v", err)
+		}
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("X-Requested-By", "CVErt-Ops")
+		sessionCaller(f.newSession(t, userID))(req)
+		resp, err := f.ts.Client().Do(req) //nolint:gosec // G704 false positive: the test server's URL
+		if err != nil {
+			t.Fatalf("change tier: %v", err)
+		}
+		resp.Body.Close() //nolint:errcheck,gosec // test
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("change tier: status %d, want 200", resp.StatusCode)
+		}
+
+		// The pro tier: 300 a minute with a burst of 50.
+		f.spend(t, key, 50)
+		f.expectRefused(t, key, "1")
 	})
 
 	t.Run("an override sets the key bucket, and -1 removes it", func(t *testing.T) {

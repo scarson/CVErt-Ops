@@ -13,6 +13,7 @@ import {
 } from '@/components/ui/alert-dialog'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
+import { rememberFocus } from '@/lib/focus'
 
 const props = defineProps<{
   open: boolean
@@ -26,6 +27,9 @@ const props = defineProps<{
 }>()
 
 const emit = defineEmits<{ 'update:open': [open: boolean]; done: [] }>()
+
+// The error slot shows an error that needs more than text, such as a link to what blocks the action.
+defineSlots<{ error?: (props: { message: string }) => unknown }>()
 
 const cancelId = useId()
 const phraseId = useId()
@@ -61,6 +65,7 @@ function focusFirst() {
 async function confirm() {
   if (!canConfirm.value) return
   const startedIn = opening
+  const returnFocus = rememberFocus()
   pending.value = true
   error.value = ''
 
@@ -75,6 +80,7 @@ async function confirm() {
   pending.value = false
   if (failure !== null) {
     error.value = failure
+    await returnFocus()
     return
   }
   emit('done')
@@ -103,7 +109,9 @@ async function confirm() {
           @keydown.enter.prevent="confirm"
         />
       </div>
-      <p v-if="error" class="text-sm text-destructive" role="alert" data-testid="confirm-error">{{ error }}</p>
+      <p v-if="error" class="text-sm text-destructive" role="alert" data-testid="confirm-error">
+        <slot name="error" :message="error">{{ error }}</slot>
+      </p>
       <AlertDialogFooter>
         <Button
           :id="cancelId"

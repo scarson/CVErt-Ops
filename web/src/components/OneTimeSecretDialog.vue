@@ -3,6 +3,7 @@
 
 <script setup lang="ts">
 import { ref, watch } from 'vue'
+import { useEventListener } from '@vueuse/core'
 import CopyField from '@/components/CopyField.vue'
 import { Button } from '@/components/ui/button'
 import {
@@ -32,11 +33,32 @@ watch(
     saved.value = false
   },
 )
+
+// Most secrets come from an action confirmed or filled in in another dialog, whose controls are
+// gone when this one closes. Focus then goes back to the last control used outside a dialog.
+let opener: HTMLElement | null = null
+useEventListener(document, 'focusin', (event) => {
+  const target = event.target
+  if (target instanceof HTMLElement && !target.closest('[role="dialog"], [role="alertdialog"], [role="menu"]')) {
+    opener = target
+  }
+})
+
+function focusOpener(event: Event) {
+  if (!opener?.isConnected) return
+  event.preventDefault()
+  opener.focus()
+}
 </script>
 
 <template>
   <Dialog :open="secret !== null">
-    <DialogContent :show-close-button="false" @escape-key-down.prevent @interact-outside.prevent>
+    <DialogContent
+      :show-close-button="false"
+      @escape-key-down.prevent
+      @interact-outside.prevent
+      @close-auto-focus="focusOpener"
+    >
       <DialogHeader>
         <DialogTitle>{{ title }}</DialogTitle>
         <DialogDescription>{{ description }}</DialogDescription>

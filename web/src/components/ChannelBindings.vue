@@ -2,7 +2,7 @@
 <!-- ABOUTME: Those who may edit get a checkbox per channel; each change is sent at once, with its error at the row. -->
 
 <script setup lang="ts">
-import { computed, nextTick, reactive, watch } from 'vue'
+import { computed, reactive, watch } from 'vue'
 import { RouterLink } from 'vue-router'
 import PageState from '@/components/PageState.vue'
 import { Badge } from '@/components/ui/badge'
@@ -11,6 +11,7 @@ import client from '@/lib/api/client'
 import { problemMessage } from '@/lib/api/problems'
 import type { components } from '@/lib/api/schema'
 import { channelDestination, channelTypeLabel } from '@/lib/channels'
+import { rememberFocus } from '@/lib/focus'
 
 type ChannelEntry = components['schemas']['ChannelEntry']
 
@@ -75,9 +76,8 @@ const boundRows = computed(() => rows.value.filter((row) => row.bound))
 
 async function toggle(row: Row, event: Event) {
   if (row.busy) return
-  const checkbox = event.target as HTMLInputElement
-  const bound = checkbox.checked
-  const hadFocus = document.activeElement === checkbox
+  const bound = (event.target as HTMLInputElement).checked
+  const returnFocus = rememberFocus()
   row.bound = bound
   row.busy = true
   row.error = ''
@@ -85,16 +85,15 @@ async function toggle(row: Row, event: Event) {
   const fallback = `Could not ${bound ? 'add' : 'remove'} the channel. Please try again.`
   try {
     const { error, response } = await sendBinding(row, bound)
-    if (!response.ok) row.error = problemMessage(error, fallback)
+    // The DELETE for a rule answers 404 when the binding is already gone.
+    const removed = !bound && response.status === 404
+    if (!response.ok && !removed) row.error = problemMessage(error, fallback)
   } catch {
     row.error = fallback
   }
   if (row.error) row.bound = !bound
   row.busy = false
-
-  // A browser takes focus from a control that becomes disabled.
-  await nextTick()
-  if (hadFocus && document.activeElement === document.body) checkbox.focus()
+  await returnFocus()
 }
 </script>
 

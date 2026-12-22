@@ -5,6 +5,7 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { mount, flushPromises, type VueWrapper } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 import { useAuthStore } from '@/stores/auth'
+import { loseFocus } from '@/__tests__/dom'
 import { makeChannel, makeEmailChannel, makeOrg, makeUser, ok, problem } from '@/__tests__/fixtures'
 
 const mockGET = vi.fn<(...args: unknown[]) => unknown>()
@@ -142,8 +143,7 @@ describe('ChannelBindings', () => {
 
     expect(box('ch-2').element.disabled).toBe(true)
     expect(box('ch-1').element.disabled).toBe(false)
-    // Browsers move focus off a control that becomes disabled; jsdom does not.
-    box('ch-2').element.blur()
+    loseFocus()
 
     await respond(ok(undefined))
     expect(box('ch-2').element.disabled).toBe(false)
@@ -178,6 +178,28 @@ describe('ChannelBindings', () => {
     await flushPromises()
     expect(box('ch-1').element.checked).toBe(true)
     expect(wrapper.get('[data-testid="bind-error-ch-1"]').text()).toBe('Could not remove the channel. Please try again.')
+  })
+
+  it('counts a channel as removed when its binding is already gone', async () => {
+    answer()
+    mockDELETE.mockResolvedValue(problem(404, undefined, 'not found'))
+    await mountBindings()
+    await box('ch-1').setValue(false)
+    await flushPromises()
+
+    expect(box('ch-1').element.checked).toBe(false)
+    expect(wrapper.find('[role="alert"]').exists()).toBe(false)
+  })
+
+  it('reports a channel that is gone when it is added', async () => {
+    answer()
+    mockPUT.mockResolvedValue(problem(404, undefined, 'channel not found'))
+    await mountBindings()
+    await box('ch-2').setValue(true)
+    await flushPromises()
+
+    expect(box('ch-2').element.checked).toBe(false)
+    expect(wrapper.get('[data-testid="bind-error-ch-2"]').text()).toBe('channel not found')
   })
 
   it('clears a row’s message when it is changed again', async () => {

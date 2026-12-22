@@ -1,7 +1,7 @@
 // ABOUTME: Tests for the dialog that shows a secret once.
-// ABOUTME: Covers how it can be closed and that the secret leaves the page with it.
+// ABOUTME: Covers how it can be closed, that the secret leaves the page with it, and where keyboard focus goes.
 
-import { describe, it, expect, afterEach } from 'vitest'
+import { describe, it, expect, afterEach, vi } from 'vitest'
 import { mount, flushPromises, type VueWrapper } from '@vue/test-utils'
 import OneTimeSecretDialog from '@/components/OneTimeSecretDialog.vue'
 import { bodyText, cleanupPortals, clickTestId, findTestId, getInput } from '@/__tests__/dom'
@@ -91,5 +91,23 @@ describe('OneTimeSecretDialog', () => {
     expect(getInput('one-time-secret').value).toBe('whsec_def')
     expect(getInput('secret-saved').checked).toBe(false)
     expect(doneButton().disabled).toBe(true)
+  })
+
+  it('gives keyboard focus back to the control that opened the dialog before it', async () => {
+    const opener = document.body.appendChild(document.createElement('button'))
+    const confirmation = document.body.appendChild(document.createElement('div'))
+    confirmation.setAttribute('role', 'alertdialog')
+    const confirmButton = confirmation.appendChild(document.createElement('button'))
+    await open(null)
+
+    opener.focus()
+    confirmButton.focus()
+    await wrapper.setProps({ secret: 'whsec_abc' })
+    await flushPromises()
+    confirmation.remove()
+    await wrapper.setProps({ secret: null })
+
+    await vi.waitFor(() => expect(document.activeElement).toBe(opener))
+    opener.remove()
   })
 })

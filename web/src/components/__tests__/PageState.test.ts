@@ -16,8 +16,9 @@ const slots = {
   empty: '<p data-testid="empty">Nothing yet</p>',
 }
 
-function mountState(props: Partial<Props>, extraSlots: Record<string, string> = {}) {
+function mountState(props: Partial<Props>, extraSlots: Record<string, string> = {}, attachTo?: HTMLElement) {
   return mount(PageState, {
+    attachTo,
     props: { status: 'ready', message: '', loadingText: 'Loading rules...', ...props },
     slots: { ...slots, ...extraSlots },
   })
@@ -63,6 +64,19 @@ describe('PageState', () => {
     await wrapper.get('[data-testid="retry"]').trigger('click')
 
     expect(wrapper.emitted('retry')).toHaveLength(1)
+  })
+
+  it('keeps keyboard focus in the page when a retry removes its button', async () => {
+    const wrapper = mountState({ status: 'error', message: 'Failed to load.' }, {}, document.body)
+    const retry = wrapper.get<HTMLButtonElement>('[data-testid="retry"]')
+    retry.element.focus()
+    await retry.trigger('click')
+    await wrapper.setProps({ status: 'loading' })
+    expect(document.activeElement).toBe(wrapper.get('[aria-live="polite"]').element)
+
+    await wrapper.setProps({ status: 'ready' })
+    expect(document.activeElement).toBe(wrapper.get('[aria-live="polite"]').element)
+    wrapper.unmount()
   })
 
   it.each(['notFound', 'forbidden'] as const)('links back from %s', (status) => {

@@ -2,7 +2,7 @@
 <!-- ABOUTME: Announces every state politely; the content itself stays outside the live region. -->
 
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, useTemplateRef } from 'vue'
 import { RouterLink } from 'vue-router'
 import { Loader2 } from 'lucide-vue-next'
 import EmptyState from '@/components/EmptyState.vue'
@@ -22,6 +22,14 @@ const props = defineProps<{
 }>()
 
 const emit = defineEmits<{ retry: [] }>()
+
+const region = useTemplateRef('region')
+
+// The button goes away while the page loads, so focus moves to what stays.
+function retry() {
+  region.value?.focus()
+  emit('retry')
+}
 
 // The slots other than the default one are inside the live region: a form belongs beside this
 // component, where typing in it is not announced.
@@ -46,7 +54,7 @@ const showsBack = computed(
 
 <template>
   <div>
-    <div aria-live="polite">
+    <div ref="region" aria-live="polite" tabindex="-1" class="outline-none">
       <div
         v-if="status === 'loading'"
         class="flex items-center justify-center py-16 text-muted-foreground"
@@ -57,7 +65,7 @@ const showsBack = computed(
 
       <div v-else-if="status === 'error'" class="flex flex-col items-center gap-4 py-16 text-center">
         <p class="text-sm text-destructive" role="alert">{{ message }}</p>
-        <Button type="button" variant="outline" data-testid="retry" @click="emit('retry')">
+        <Button type="button" variant="outline" data-testid="retry" @click="retry">
           Try again
         </Button>
       </div>

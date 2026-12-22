@@ -2,9 +2,10 @@
 // ABOUTME: Covers success, errors, the pending state, the typed phrase and initial focus.
 
 import { describe, it, expect, afterEach, vi } from 'vitest'
+import { h } from 'vue'
 import { mount, flushPromises, type VueWrapper } from '@vue/test-utils'
 import ConfirmDialog from '@/components/ConfirmDialog.vue'
-import { bodyText, cleanupPortals, clickTestId, findTestId, getInput, setInputValue } from '@/__tests__/dom'
+import { bodyText, cleanupPortals, clickTestId, findTestId, getInput, loseFocus, setInputValue } from '@/__tests__/dom'
 
 type Action = () => Promise<string | null>
 
@@ -75,6 +76,40 @@ describe('ConfirmDialog', () => {
     expect(wrapper.emitted('done')).toBeUndefined()
     expect(wrapper.emitted('update:open')).toBeUndefined()
     expect(confirmButton().disabled).toBe(false)
+  })
+
+  it('gives keyboard focus back to the button after a failure', async () => {
+    const { action, settle } = heldAction()
+    await open(action)
+    confirmButton().focus()
+    await clickTestId('confirm-action')
+    loseFocus()
+    settle[0]!('channel is in use')
+    await flushPromises()
+
+    expect(document.activeElement).toBe(confirmButton())
+  })
+
+  it('shows the error slot in place of the text, for an error that needs a link', async () => {
+    wrapper = mount(ConfirmDialog, {
+      attachTo: document.body,
+      props: {
+        open: true,
+        title: 'Delete the connection?',
+        description: 'Sign-in with it stops.',
+        confirmLabel: 'Delete',
+        pendingLabel: 'Deleting...',
+        action: async () => 'SCIM is configured',
+      },
+      slots: { error: ({ message }: { message: string }) => [`${message}. `, h('a', { href: '/settings/scim' }, 'SCIM')] },
+    })
+    await flushPromises()
+    await clickTestId('confirm-action')
+    await flushPromises()
+
+    const shown = findTestId('confirm-error')!
+    expect(shown.textContent).toBe('SCIM is configured. SCIM')
+    expect(shown.querySelector('a')!.getAttribute('href')).toBe('/settings/scim')
   })
 
   it('shows a general error when the action rejects', async () => {
@@ -191,6 +226,19 @@ describe('ConfirmDialog', () => {
       pressEnter()
       await flushPromises()
       expect(action).toHaveBeenCalledTimes(1)
+    })
+
+    it('gives keyboard focus back to the phrase after a failure of an action run with Enter', async () => {
+      const { action, settle } = heldAction()
+      await open(action, { phrase: 'Critical CVEs' })
+      await setInputValue('confirm-phrase', 'Critical CVEs')
+      getInput('confirm-phrase').dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
+      await flushPromises()
+      loseFocus()
+      settle[0]!('channel is in use')
+      await flushPromises()
+
+      expect(document.activeElement).toBe(getInput('confirm-phrase'))
     })
 
     it('is empty again when the dialog opens again', async () => {

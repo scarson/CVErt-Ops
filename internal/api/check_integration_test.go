@@ -1179,6 +1179,38 @@ func TestCheckIntegration_TargetedPatches(t *testing.T) {
 		wantItem(t, results.Results[2], check.StatusCannotEvaluate, "distro_stream_incomplete")
 	})
 
+	t.Run("Drupal packages outside Packagist", func(t *testing.T) {
+		t.Parallel()
+		f := newCompleteCheckFixture(t)
+		const drupal = "Packagist:https://packages.drupal.org/8"
+		const contrib = "CVE-2026-90139"
+		ingestCheckPatch(t, f, "osv", feed.CanonicalPatch{CVEID: contrib, SourceID: "DRUPAL-CONTRIB-2026-001", AffectedPackages: []feed.AffectedPackage{
+			{Ecosystem: drupal, PackageName: "drupal/webform", RangeType: "ECOSYSTEM", Introduced: "0", Fixed: "6.2.9"}}})
+		ingestCheckPatch(t, f, "osv", feed.CanonicalPatch{CVEID: "CVE-2026-90140", SourceID: "GHSA-aaaa-bbbb-cccc", AffectedPackages: []feed.AffectedPackage{
+			{Ecosystem: "Packagist", PackageName: "drupal/core", RangeType: "ECOSYSTEM", Introduced: "0", Fixed: "10.3.0"}}})
+
+		const repository = "?repository_url=https:%2F%2Fpackages.drupal.org%2F8"
+		results := checkItems(t, f,
+			pkgItem("Packagist", "drupal/webform", "6.2.0"),
+			`{"purl":"pkg:composer/drupal/webform@6.2.0"}`,
+			`{"purl":"pkg:composer/drupal/webform@6.2.0`+repository+`"}`,
+			pkgItem("Packagist", "drupal/webform", "6.2.9"),
+			pkgItem("Packagist", "drupal/webform", "8.x-6.2"),
+			`{"purl":"pkg:composer/drupal/core@10.2.0`+repository+`"}`,
+		).Results
+		for _, res := range results[:3] {
+			wantItem(t, res, check.StatusAffected, "")
+			a := wantAdvisory(t, res, contrib, check.VerdictAffected, "", "6.2.9")
+			if a != nil && (a.FixEcosystem == nil || *a.FixEcosystem != drupal) {
+				t.Errorf("fix_ecosystem = %v, want %s", a.FixEcosystem, drupal)
+			}
+		}
+		wantItem(t, results[3], check.StatusNotAffected, "")
+		// Drupal's own numbering puts the core release first, so it is not compared.
+		wantItem(t, results[4], check.StatusCannotEvaluate, "invalid_version")
+		wantItem(t, results[5], check.StatusAffected, "")
+	})
+
 	t.Run("Distros whose feeds list fixes only", func(t *testing.T) {
 		t.Parallel()
 		f := newCompleteCheckFixture(t)

@@ -22,6 +22,8 @@ const (
 	cveLightw   = "CVE-2026-20005"
 	cvePyPI     = "CVE-2026-20006"
 	cveNpm      = "CVE-2026-20007"
+	cveDrupal   = "CVE-2026-20008"
+	cveComposer = "CVE-2026-20009"
 )
 
 var ecosystemMatchCorpus = []struct{ cveID, ecosystem, packageName string }{
@@ -32,6 +34,8 @@ var ecosystemMatchCorpus = []struct{ cveID, ecosystem, packageName string }{
 	{cveLightw, "Red Hat Lightwell:1", "openssl"},
 	{cvePyPI, "PyPI", "foo_bar"},
 	{cveNpm, "npm", "foo_bar"},
+	{cveDrupal, "Packagist:https://packages.drupal.org/8", "drupal/webform"},
+	{cveComposer, "Packagist", "drupal/core"},
 }
 
 func ingestEcosystemMatchCorpus(t *testing.T, ctx context.Context, tdb *testutil.TestDB) {
@@ -90,6 +94,8 @@ func TestEcosystemMatch_WatchlistPackageItems(t *testing.T) {
 		{"release matches only itself", "Debian:13", "openssl", []string{cveDebian13}},
 		{"base name stops at the colon", "Red Hat", "openssl", []string{cveRedHat}},
 		{"PyPI names compare with separators folded", "PyPI", "foo-bar", []string{cvePyPI}},
+		{"Packagist covers Drupal's repository", "Packagist", "drupal/webform", []string{cveDrupal}},
+		{"Drupal's repository matches only itself", "Packagist:https://packages.drupal.org/8", "drupal/core", nil},
 		{"other ecosystems keep separators distinct", "npm", "foo-bar", nil},
 	}
 	for _, tt := range tests {
@@ -115,8 +121,10 @@ func TestEcosystemMatch_RuleConditions(t *testing.T) {
 		{"eq base name", "eq", `"Debian"`, []string{cveDebian13, cveDebian12}},
 		{"eq release", "eq", `"Debian:13"`, []string{cveDebian13}},
 		{"in release and base name", "in", `["Debian:13","Ubuntu"]`, []string{cveDebian13, cveUbuntu}},
-		{"neq base name", "neq", `"Debian"`, []string{cveUbuntu, cveRedHat, cveLightw}},
-		{"not_in base names", "not_in", `["Debian","Red Hat"]`, []string{cveUbuntu, cveLightw}},
+		{"neq base name", "neq", `"Debian"`, []string{cveUbuntu, cveRedHat, cveLightw, cveDrupal, cveComposer}},
+		{"not_in base names", "not_in", `["Debian","Red Hat"]`, []string{cveUbuntu, cveLightw, cveDrupal, cveComposer}},
+		{"eq Packagist covers Drupal's repository", "eq", `"Packagist"`, []string{cveDrupal, cveComposer}},
+		{"eq Drupal's repository", "eq", `"Packagist:https://packages.drupal.org/8"`, []string{cveDrupal}},
 		{"eq stops at the colon", "eq", `"Red Hat"`, []string{cveRedHat}},
 	}
 	for _, tt := range tests {
@@ -126,7 +134,8 @@ func TestEcosystemMatch_RuleConditions(t *testing.T) {
 			f := newCVEListFixture(t, ctx, tdb, conditions)
 			f.setPackageItems(t, ctx,
 				[2]string{"Debian", "openssl"}, [2]string{"Ubuntu", "openssl"},
-				[2]string{"Red Hat", "openssl"}, [2]string{"Red Hat Lightwell", "openssl"})
+				[2]string{"Red Hat", "openssl"}, [2]string{"Red Hat Lightwell", "openssl"},
+				[2]string{"Packagist", "drupal/webform"}, [2]string{"Packagist", "drupal/core"})
 			f.evaluateBatch(t, ctx)
 			f.assertEventsOnly(t, tt.want...)
 		})

@@ -358,6 +358,7 @@ func TestSearchCVEs_EcosystemMatchesReleasesAndFoldsPackageName(t *testing.T) {
 		npmExpress = "CVE-2026-8104"
 		pypiFooBar = "CVE-2026-8105"
 		npmFooBar  = "CVE-2026-8106"
+		webform    = "CVE-2026-8107"
 	)
 	seeds := []struct{ cveID, ecosystem, packageName string }{
 		{debian13, "Debian:13", "openssl"},
@@ -366,6 +367,7 @@ func TestSearchCVEs_EcosystemMatchesReleasesAndFoldsPackageName(t *testing.T) {
 		{npmExpress, "npm", "express"},
 		{pypiFooBar, "PyPI", "foo_bar"},
 		{npmFooBar, "npm", "foo-bar"},
+		{webform, "Packagist:https://packages.drupal.org/8", "drupal/webform"},
 	}
 	for _, s := range seeds {
 		patch := feed.CanonicalPatch{ //nolint:exhaustruct // test: only the fields the filter reads
@@ -393,6 +395,7 @@ func TestSearchCVEs_EcosystemMatchesReleasesAndFoldsPackageName(t *testing.T) {
 		{name: "package name differing in case", ecosystem: "npm", packageName: ptrString("Express"), want: []string{npmExpress}},
 		{name: "PyPI package name differing in separator", ecosystem: "PyPI", packageName: ptrString("foo-bar"), want: []string{pypiFooBar}},
 		{name: "separators are significant outside PyPI", ecosystem: "npm", packageName: ptrString("foo_bar"), want: []string{}},
+		{name: "Packagist covers Drupal's repository", ecosystem: "Packagist", packageName: ptrString("drupal/webform"), want: []string{webform}},
 		{name: "package name across releases", ecosystem: "Debian", packageName: ptrString("OpenSSL"), want: []string{debian13, debian12}},
 	}
 	for _, tt := range tests {

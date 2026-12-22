@@ -5,6 +5,7 @@ package ingest
 import (
 	"context"
 	"encoding/json"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -27,6 +28,21 @@ type enqueuedJob struct {
 	Queue    string
 	LockKey  string
 	Payload  json.RawMessage
+}
+
+// TestBuiltInFeedSchedule_CoversEveryKnownFeed fails if a feed is added without a schedule.
+func TestBuiltInFeedSchedule_CoversEveryKnownFeed(t *testing.T) {
+	t.Parallel()
+	var scheduled []string
+	for _, entry := range BuiltInFeedSchedule() {
+		scheduled = append(scheduled, entry.FeedName)
+	}
+	want := slices.Clone(KnownFeeds)
+	slices.Sort(scheduled)
+	slices.Sort(want)
+	if !slices.Equal(scheduled, want) {
+		t.Errorf("scheduled feeds = %v, want %v", scheduled, want)
+	}
 }
 
 func newMockSchedulerStore() *mockSchedulerStore {

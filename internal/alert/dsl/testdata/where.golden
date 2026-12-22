@@ -355,14 +355,17 @@ arg 23: ["PyPI"]
           AND cap.cve_id      = cves.cve_id
     )
     OR EXISTS (
-        SELECT 1 FROM watchlist_items wi
+        SELECT 1 FROM (
+            SELECT lower(wi.cpe_normalized COLLATE "C") AS prefix FROM watchlist_items wi
+            WHERE wi.watchlist_id = ANY(?)
+              AND wi.org_id       = ?
+              AND wi.item_type    = 'cpe'
+              AND wi.deleted_at IS NULL
+            OFFSET 0
+        ) item
         JOIN cve_affected_cpes cac
-          ON cac.cpe_normalized LIKE (wi.cpe_normalized || '%')
-        WHERE wi.watchlist_id = ANY(?)
-          AND wi.org_id       = ?
-          AND wi.item_type    = 'cpe'
-          AND wi.deleted_at IS NULL
-          AND cac.cve_id      = cves.cve_id
+          ON starts_with(cac.cpe_normalized, item.prefix)
+        WHERE cac.cve_id = cves.cve_id
     )
 ))
 arg 0: string "log%"
@@ -400,14 +403,17 @@ arg 7: uuid.UUID uuid.UUID{0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22,
           AND cap.cve_id      = cves.cve_id
     )
     OR EXISTS (
-        SELECT 1 FROM watchlist_items wi
+        SELECT 1 FROM (
+            SELECT lower(wi.cpe_normalized COLLATE "C") AS prefix FROM watchlist_items wi
+            WHERE wi.watchlist_id = ANY(?)
+              AND wi.org_id       = ?
+              AND wi.item_type    = 'cpe'
+              AND wi.deleted_at IS NULL
+            OFFSET 0
+        ) item
         JOIN cve_affected_cpes cac
-          ON cac.cpe_normalized LIKE (wi.cpe_normalized || '%')
-        WHERE wi.watchlist_id = ANY(?)
-          AND wi.org_id       = ?
-          AND wi.item_type    = 'cpe'
-          AND wi.deleted_at IS NULL
-          AND cac.cve_id      = cves.cve_id
+          ON starts_with(cac.cpe_normalized, item.prefix)
+        WHERE cac.cve_id = cves.cve_id
     )
 ))
 arg 0: ["CVE-1" "CVE-2"]
@@ -541,14 +547,17 @@ arg 12: bool true
           AND cap.cve_id      = cves.cve_id
     )
     OR EXISTS (
-        SELECT 1 FROM watchlist_items wi
+        SELECT 1 FROM (
+            SELECT lower(wi.cpe_normalized COLLATE "C") AS prefix FROM watchlist_items wi
+            WHERE wi.watchlist_id = ANY(?)
+              AND wi.org_id       = ?
+              AND wi.item_type    = 'cpe'
+              AND wi.deleted_at IS NULL
+            OFFSET 0
+        ) item
         JOIN cve_affected_cpes cac
-          ON cac.cpe_normalized LIKE (wi.cpe_normalized || '%')
-        WHERE wi.watchlist_id = ANY(?)
-          AND wi.org_id       = ?
-          AND wi.item_type    = 'cpe'
-          AND wi.deleted_at IS NULL
-          AND cac.cve_id      = cves.cve_id
+          ON starts_with(cac.cpe_normalized, item.prefix)
+        WHERE cac.cve_id = cves.cve_id
     )
 ))
 arg 0: ["npm"]
@@ -592,14 +601,17 @@ arg 9: uuid.UUID uuid.UUID{0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22,
           AND cap.cve_id      = cves.cve_id
     )
     OR EXISTS (
-        SELECT 1 FROM watchlist_items wi
+        SELECT 1 FROM (
+            SELECT lower(wi.cpe_normalized COLLATE "C") AS prefix FROM watchlist_items wi
+            WHERE wi.watchlist_id = ANY(?)
+              AND wi.org_id       = ?
+              AND wi.item_type    = 'cpe'
+              AND wi.deleted_at IS NULL
+            OFFSET 0
+        ) item
         JOIN cve_affected_cpes cac
-          ON cac.cpe_normalized LIKE (wi.cpe_normalized || '%')
-        WHERE wi.watchlist_id = ANY(?)
-          AND wi.org_id       = ?
-          AND wi.item_type    = 'cpe'
-          AND wi.deleted_at IS NULL
-          AND cac.cve_id      = cves.cve_id
+          ON starts_with(cac.cpe_normalized, item.prefix)
+        WHERE cac.cve_id = cves.cve_id
     )
 ))
 arg 0: ["npm"]

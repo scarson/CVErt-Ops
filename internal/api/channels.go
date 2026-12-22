@@ -629,7 +629,8 @@ func (srv *Server) testWebhookChannel(ctx context.Context, orgID, channelID uuid
 }
 
 func (srv *Server) testEmailChannel(ctx context.Context, config json.RawMessage) error {
-	if srv.cfg.SMTPHost == "" {
+	smtpCfg := srv.smtpConfig()
+	if smtpCfg.Host == "" {
 		return fmt.Errorf("SMTP not configured — set SMTP_HOST to enable email delivery")
 	}
 
@@ -641,15 +642,6 @@ func (srv *Server) testEmailChannel(ctx context.Context, config json.RawMessage)
 			reason = recipientErr.Problem
 		}
 		return errors.New("stored email config is invalid: " + reason)
-	}
-
-	smtpCfg := notify.SmtpConfig{
-		Host:     srv.cfg.SMTPHost,
-		Port:     srv.cfg.SMTPPort,
-		From:     srv.cfg.SMTPFrom,
-		Username: srv.cfg.SMTPUsername,
-		Password: srv.cfg.SMTPPassword,
-		TLS:      srv.cfg.SMTPTLS,
 	}
 
 	subject := "CVErt Ops — Test Notification"

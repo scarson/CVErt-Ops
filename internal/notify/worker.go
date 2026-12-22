@@ -51,7 +51,7 @@ type Worker struct {
 	store        *store.Store
 	client       *http.Client
 	cfg          WorkerConfig
-	smtpCfg      SmtpConfig
+	smtp         SMTPSource // read at each email
 	externalURL  string
 	keys         EncryptionKeys // decrypts webhook signing secrets, read at each delivery
 	log          *slog.Logger
@@ -103,13 +103,13 @@ const defaultRecoveryPageSize = 100
 
 // NewWorker creates a Worker. client should be the production safeurl-wrapped client.
 // keys gives the keys webhook signing secrets are decrypted with; the worker calls it
-// at each webhook delivery.
+// at each webhook delivery. smtp gives the mail server; the worker calls it at each email.
 // It panics when cfg.MaxConcurrentPerOrg is below 1: with no delivery slot per org the
 // claim loop would return every claimed delivery to pending for ever while the worker
 // reports itself healthy, and a negative limit cannot size the slots. config.Load
 // refuses such a NOTIFY_MAX_CONCURRENT_PER_ORG, so reaching the panic is a caller's bug.
 // It also panics when cfg.StuckThreshold is set below minStuckThreshold.
-func NewWorker(st *store.Store, client *http.Client, cfg WorkerConfig, smtpCfg SmtpConfig, externalURL string, keys EncryptionKeys) *Worker {
+func NewWorker(st *store.Store, client *http.Client, cfg WorkerConfig, smtp SMTPSource, externalURL string, keys EncryptionKeys) *Worker {
 	if cfg.MaxConcurrentPerOrg < 1 {
 		panic(fmt.Sprintf("notify.NewWorker: MaxConcurrentPerOrg must be at least 1, got %d", cfg.MaxConcurrentPerOrg))
 	}
@@ -123,7 +123,7 @@ func NewWorker(st *store.Store, client *http.Client, cfg WorkerConfig, smtpCfg S
 		store:            st,
 		client:           client,
 		cfg:              cfg,
-		smtpCfg:          smtpCfg,
+		smtp:             smtp,
 		externalURL:      externalURL,
 		keys:             keys,
 		log:              slog.Default(),
@@ -469,7 +469,7 @@ func (w *Worker) deliverEmail(ctx context.Context, row store.ClaimedDelivery, ch
 		return fmt.Errorf("render email template: %w", renderErr)
 	}
 
-	return EmailSend(ctx, w.smtpCfg, emailCfg.Recipients, subject, htmlBody, textBody)
+	return EmailSend(ctx, w.smtp(), emailCfg.Recipients, subject, htmlBody, textBody)
 }
 
 // permanentDeliveryError wraps errors that should never be retried (config

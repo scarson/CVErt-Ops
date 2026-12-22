@@ -5,6 +5,7 @@ package store_test
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -645,5 +646,41 @@ func TestCreateUser_DuplicateEmail(t *testing.T) {
 	_, err = s.CreateUser(ctx, "dupemail@example.com", "User2", "", 0)
 	if err == nil {
 		t.Error("expected error on duplicate email, got nil")
+	}
+}
+
+// TestUserEmail_UniqueIgnoringCase requires the database to hold one account per
+// address whatever its case, on every statement that writes users.email, and
+// lookups to find it by any casing while the stored case is kept.
+func TestUserEmail_UniqueIgnoringCase(t *testing.T) {
+	t.Parallel()
+	s := testutil.NewTestDB(t)
+	ctx := context.Background()
+	user := s.MustCreateUser(t, ctx, "Carol.Case@Example.com", "Carol", "", 0)
+	other := s.MustCreateUser(t, ctx, "dave@example.com", "Dave", "", 0)
+
+	for _, typed := range []string{"Carol.Case@Example.com", "carol.case@example.com", "CAROL.CASE@EXAMPLE.COM"} {
+		got, err := s.GetUserByEmail(ctx, typed)
+		if err != nil {
+			t.Fatalf("GetUserByEmail(%s): %v", typed, err)
+		}
+		if got == nil || got.ID != user.ID || got.Email != "Carol.Case@Example.com" {
+			t.Errorf("GetUserByEmail(%s) = %v, want Carol's account with its email as stored", typed, got)
+		}
+	}
+
+	_, createErr := s.CreateUser(ctx, "carol.case@example.com", "Impostor", "", 0)
+	for name, err := range map[string]error{
+		"CreateUser":        createErr,
+		"UpdateUserEmail":   s.UpdateUserEmail(ctx, other.ID, "CAROL.case@example.com"),
+		"UpdateUserProfile": s.UpdateUserProfile(ctx, other.ID, "carol.CASE@example.com", "Dave"),
+	} {
+		if !store.IsUniqueViolation(err) || !strings.Contains(err.Error(), "users_email_lower_uq") {
+			t.Errorf("%s with a case variant of another account's email: error = %v, want a unique violation of users_email_lower_uq", name, err)
+		}
+	}
+
+	if err := s.UpdateUserEmail(ctx, user.ID, "carol.case@example.com"); err != nil {
+		t.Errorf("UpdateUserEmail to another casing of the account's own email: %v", err)
 	}
 }

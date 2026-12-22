@@ -245,8 +245,10 @@ YOU MUST follow this debugging framework for ANY technical issue:
 ```bash
 golangci-lint run                    # lint (NOT go vet alone)
 sqlc generate                        # regenerate type-safe query code after changing .sql files
-migrate -path migrations -database "$DATABASE_URL" up      # run migrations
-migrate -path migrations -database "$DATABASE_URL" down 1  # rollback one migration
+# x-multi-statement=true is required: without it a file with a CONCURRENTLY index fails and leaves the schema dirty.
+# The & assumes DATABASE_URL already has a query (?sslmode=...), as in .env.example.
+migrate -path migrations -database "$DATABASE_URL&x-multi-statement=true" up      # run migrations
+migrate -path migrations -database "$DATABASE_URL&x-multi-statement=true" down 1  # rollback one migration
 docker compose -f docker/compose.yml --env-file .env up -d   # start dev Postgres + Mailpit
 go run ./cmd/cvert-ops serve         # run server (HTTP + worker)
 go run ./cmd/cvert-ops worker        # run standalone worker
@@ -384,6 +386,7 @@ DBSC (device-bound sessions in Chrome) never runs over http://localhost: to test
 - API base path: `/api/v1`, org context in URL path: `/api/v1/orgs/{org_id}/...`
 - Error format: RFC 9457 Problem Details (huma auto-generates)
 - Cursor-based pagination ordered by `date_modified_canonical` desc, `cve_id` tiebreak
+- Account emails keep the case they were typed in and are unique ignoring case (`users_email_lower_uq` on `lower(email)`): look one up in SQL with `lower(email) = lower(@email)`, never by folding case in Go
 - UUIDv4 PKs for org-scoped tables; `cve_id` text PK for CVE tables
 - Migrations: one up/down SQL pair per change via `golang-migrate`; embedded via `embed.FS`
 - Static queries: sqlc in `.sql` files. Dynamic DSL queries: squirrel (parameterized, never string concat)

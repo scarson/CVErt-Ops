@@ -2,19 +2,18 @@
 <!-- ABOUTME: Edit and Delete are there for those whom the server lets change the search. -->
 
 <script setup lang="ts">
-import { computed, onScopeDispose, ref, watch } from 'vue'
+import { computed, nextTick, onScopeDispose, ref, useTemplateRef, watch } from 'vue'
 import { RouterLink, useRouter } from 'vue-router'
 import { ArrowLeft, Pencil, Trash2 } from 'lucide-vue-next'
 import ConfirmDialog from '@/components/ConfirmDialog.vue'
 import PageState from '@/components/PageState.vue'
 import SavedSearchResults from '@/components/savedSearches/SavedSearchResults.vue'
 import { Button } from '@/components/ui/button'
-import { useOrgResource } from '@/composables/useOrgResource'
+import { useOrgResource, type ResourceStatus } from '@/composables/useOrgResource'
 import { useOrgRole } from '@/composables/useOrgRole'
 import client from '@/lib/api/client'
-import { problemMessage } from '@/lib/api/problems'
 import { formatDateTime } from '@/lib/dates'
-import { canModify, queryInWords } from '@/lib/savedSearches'
+import { canModify, changeRefusal, queryInWords } from '@/lib/savedSearches'
 import { useAuthStore } from '@/stores/auth'
 
 const props = defineProps<{ id: string }>()
@@ -30,6 +29,7 @@ const {
   status,
   message,
   reload,
+  refresh,
 } = useOrgResource(
   (orgId, signal) =>
     client.GET('/orgs/{org_id}/saved-searches/{id}', {
@@ -45,6 +45,20 @@ const {
 )
 
 const deleting = ref(false)
+
+function onRefused(reason: ResourceStatus, text: string) {
+  search.value = null
+  status.value = reason
+  message.value = text
+}
+
+// When the search leaves the page, the control in use goes with it.
+const heading = useTemplateRef('heading')
+watch(search, async (now) => {
+  if (now) return
+  await nextTick()
+  if (status.value !== 'loading' && document.activeElement === document.body) heading.value?.focus()
+})
 
 watch(
   () => props.id,
@@ -74,7 +88,10 @@ async function deleteSearch(): Promise<string | null> {
       params: { path: { org_id: auth.activeOrgId!, id: props.id } },
     })
     // A search that is gone already is what was asked for.
-    return response.ok || response.status === 404 ? null : problemMessage(error, fallback)
+    if (response.ok || response.status === 404) return null
+    // The search may be private again, and is then not for the caller to see.
+    if (response.status === 403) void refresh()
+    return changeRefusal(error, response.status, fallback)
   } catch {
     return fallback
   }
@@ -96,7 +113,7 @@ function onDeleted() {
     </RouterLink>
 
     <div class="flex flex-wrap items-start justify-between gap-4">
-      <h1 class="min-w-0 text-2xl font-semibold tracking-tight wrap-anywhere">{{ search?.name ?? 'Saved Search' }}</h1>
+      <h1 ref="heading" tabindex="-1" class="min-w-0 text-2xl font-semibold tracking-tight wrap-anywhere">{{ search?.name ?? 'Saved Search' }}</h1>
       <div v-if="search && canEdit" class="flex flex-wrap items-center gap-2">
         <Button as-child variant="outline">
           <RouterLink :to="`${LIST}/${search.id}/edit`" data-testid="edit-search">
@@ -141,7 +158,7 @@ function onDeleted() {
 
         <section aria-labelledby="search-results-heading" class="space-y-3">
           <h2 id="search-results-heading" class="text-lg font-semibold">Results</h2>
-          <SavedSearchResults :key="search.id" :search-id="search.id" :can-edit="canEdit" />
+          <SavedSearchResults :key="search.id" :search-id="search.id" :can-edit="canEdit" @refused="onRefused" />
         </section>
       </div>
     </PageState>

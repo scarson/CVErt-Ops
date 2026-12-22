@@ -2,16 +2,19 @@
 <!-- ABOUTME: Mounted once the search is loaded, so that nothing is run for one the caller cannot see. -->
 
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, nextTick, ref, useTemplateRef, watch } from 'vue'
 import { RouterLink } from 'vue-router'
 import PagerButtons from '@/components/PagerButtons.vue'
 import PageState from '@/components/PageState.vue'
 import CveResultsTable from '@/components/cve/CveResultsTable.vue'
-import { useOrgResource } from '@/composables/useOrgResource'
+import { useOrgResource, type ResourceStatus } from '@/composables/useOrgResource'
 import { usePagination } from '@/composables/usePagination'
 import client from '@/lib/api/client'
 
 const props = defineProps<{ searchId: string; canEdit: boolean }>()
+
+// The caller may not see the search any more, or not now, so the page must not show it either.
+const emit = defineEmits<{ refused: [status: ResourceStatus, message: string] }>()
 
 const { cursor, hasPrev, hasNext, setNextCursor, goNext, goPrev } = usePagination()
 
@@ -39,6 +42,17 @@ const { data, status, message, reload } = useOrgResource(
 
 watch(data, (page) => setNextCursor(page?.next_cursor))
 
+watch(status, (now) => {
+  if (now === 'notFound' || now === 'forbidden' || now === 'suspended') emit('refused', now, message.value)
+})
+
+// The pager goes away with the results, and keyboard focus with it.
+const notice = useTemplateRef('notice')
+watch(invalidQuery, async () => {
+  await nextTick()
+  if (document.activeElement === document.body) notice.value?.focus()
+})
+
 const isEmpty = computed(() => data.value?.items.length === 0)
 // The server applies a regular expression to a page after reading it, so a page can be empty
 // while a later one is not.
@@ -54,7 +68,7 @@ function turn(page: () => void) {
 </script>
 
 <template>
-  <p v-if="invalidQuery" class="text-sm" role="alert" data-testid="invalid-query">
+  <p v-if="invalidQuery" ref="notice" tabindex="-1" class="text-sm" role="alert" data-testid="invalid-query">
     This search cannot be run, because its query is not valid.
     <RouterLink v-if="canEdit" :to="`/saved-searches/${searchId}/edit`" class="underline underline-offset-4">
       Edit the search

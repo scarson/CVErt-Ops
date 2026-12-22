@@ -237,6 +237,33 @@ describe('SavedSearchDetailView', () => {
       expect(wrapper.text()).toContain('CVE-2024-0001')
     })
 
+    // Its owner can stop sharing a search, or delete it, while another member has it open.
+    it.each([
+      ['is gone or private now', () => problem(404, undefined, 'not found'), 'Not found'],
+      ['is closed to the caller', () => problem(403, undefined, 'forbidden'), 'You do not have access to this page'],
+      ['is of a suspended organization', () => problem(403, PROBLEM_ORG_SUSPENDED, 'organization is suspended'), 'Organization suspended'],
+    ])('of a search that %s take the search off the page', async (_what, answer, title) => {
+      setSearch({ name: 'Their search', is_shared: true, is_creator: false })
+      api.POST.mockResolvedValueOnce(results(['CVE-2024-0001'], 'c1')).mockResolvedValueOnce(answer())
+      await openPage('admin')
+      get('next-page').element.focus()
+      await press('next-page')
+      expect(wrapper.findAll('h2').map((h) => h.text())).toEqual([title])
+      expect(wrapper.text()).not.toContain('Their search')
+      expect(wrapper.text()).not.toContain('In CISA KEV')
+      expect(has('edit-search') || has('delete-search') || has('next-page')).toBe(false)
+      expect(document.activeElement).toBe(wrapper.get('h1').element)
+      expect(runs()).toHaveLength(2)
+    })
+
+    it('that cannot be run any more on the next page leave focus at the reason', async () => {
+      api.POST.mockResolvedValueOnce(results(['CVE-2024-0001'], 'c1')).mockResolvedValueOnce(invalidQuery())
+      await openPage()
+      get('next-page').element.focus()
+      await press('next-page')
+      expect(document.activeElement).toBe(get('invalid-query').element)
+    })
+
     it('of a query that is not valid are not offered again, and Edit is', async () => {
       api.POST.mockResolvedValue(invalidQuery())
       await openPage()
@@ -279,11 +306,11 @@ describe('SavedSearchDetailView', () => {
 
   describe('delete', () => {
     it.each([
-      [true, 'Everyone in the organization loses it. This cannot be undone.'],
-      [false, 'This cannot be undone.'],
-    ])('of a search that is shared (%s) states what is lost', async (is_shared, text) => {
-      setSearch({ is_shared })
-      await openPage()
+      [true, true, 'Everyone in the organization loses it. This cannot be undone.'],
+      [false, true, 'This cannot be undone.'],
+    ])('of a search that is shared (%s), by the caller (%s), states what is lost', async (is_shared, is_creator, text) => {
+      setSearch({ is_shared, is_creator })
+      await openPage('admin')
       await press('delete-search')
       expect(document.querySelector('[role="alertdialog"] p')!.textContent).toBe(text)
       expect(findTestId('confirm-phrase')).toBeNull()
@@ -305,7 +332,8 @@ describe('SavedSearchDetailView', () => {
     })
 
     it.each([
-      ['a refusal', () => Promise.resolve(problem(403, undefined, 'forbidden')), 'forbidden'],
+      ['a refusal', () => Promise.resolve(problem(403, undefined, 'forbidden')), 'You can no longer change or delete this search. It may not be shared any more, or your role may have changed.'],
+      ['a server error', () => Promise.resolve(problem(500, undefined, 'internal error')), 'Could not delete the search. Please try again.'],
       ['a network failure', () => Promise.reject(new Error('Network error')), 'Could not delete the search. Please try again.'],
     ])('keeps the dialog open after %s', async (_what, answer, text) => {
       api.DELETE.mockImplementation(answer)
@@ -315,6 +343,20 @@ describe('SavedSearchDetailView', () => {
       expect(findTestId('confirm-error')!.textContent).toContain(text)
       expect(path()).toBe('/saved-searches/search-001')
       expect(bodyText()).toContain('KEV this quarter')
+    })
+
+    it('that is refused because the search is private again takes it off the page', async () => {
+      setSearch({ name: 'Their search', is_shared: true, is_creator: false })
+      await openPage('admin')
+      await press('delete-search')
+      api.DELETE.mockResolvedValue(problem(403, undefined, 'forbidden'))
+      answers[SEARCH] = problem(404, undefined, 'not found')
+      await press('confirm-action')
+      expect(findTestId('confirm-action')).toBeNull()
+      expect(bodyText()).toContain('Not found')
+      expect(bodyText()).not.toContain('Their search')
+      expect(path()).toBe('/saved-searches/search-001')
+      expect(document.activeElement).toBe(wrapper.get('h1').element)
     })
   })
 })

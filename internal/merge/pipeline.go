@@ -573,20 +573,23 @@ func moveAlertEvents(ctx context.Context, tx *sql.Tx, oldID, newID string) (bool
 	if _, err := tx.ExecContext(ctx, "SET LOCAL app.bypass_rls = 'on'"); err != nil {
 		return false, fmt.Errorf("enable rls bypass (%s→%s): %w", oldID, newID, err)
 	}
-	// Positions may be drawn only under each org's feed lock, taken before the rows.
-	// Events of an org that was not locked yet (one inserted since the last look)
-	// are left for the next round, so the loop ends when no event remains to move.
-	locked := []uuid.UUID{} // not nil: pq.Array sends a nil slice as NULL, and <> ALL(NULL) matches nothing
-	moved := false
+	// Positions may be drawn only under each org's feed lock, taken before the rows. The
+	// first event of another org can commit under oldID while this transaction waits for
+	// the locks or moves the rows. Locking that org's feed as well would break the lock-key
+	// order of lockAlertEventFeedsFor and could deadlock with another rename. Rolling back
+	// to the savepoint releases the locks and undoes the moves, so each attempt locks
+	// every org's feed in order. The loop ends when no other org has an event under oldID.
+	if _, err := tx.ExecContext(ctx, "SAVEPOINT move_alert_events"); err != nil {
+		return false, fmt.Errorf("set savepoint (%s→%s): %w", oldID, newID, err)
+	}
 	for {
-		orgs, err := lockAlertEventFeedsFor(ctx, tx, oldID, locked)
+		locked, err := lockAlertEventFeedsFor(ctx, tx, oldID)
 		if err != nil {
 			return false, fmt.Errorf("lock alert event feeds (%s→%s): %w", oldID, newID, err)
 		}
-		if len(orgs) == 0 {
-			return moved, nil
+		if len(locked) == 0 {
+			return false, nil
 		}
-		locked = append(locked, orgs...)
 		// The EXISTS reads the statement's snapshot, so events this statement moves do not
 		// count. jsonb_set of a null payload is null.
 		res, err := tx.ExecContext(ctx, `
@@ -621,20 +624,31 @@ func moveAlertEvents(ctx context.Context, tx *sql.Tx, oldID, newID string) (bool
 		if err != nil {
 			return false, fmt.Errorf("count moved alert events (%s→%s): %w", oldID, newID, err)
 		}
-		moved = moved || count > 0
+		var otherOrgs bool
+		if err := tx.QueryRowContext(ctx,
+			"SELECT EXISTS(SELECT 1 FROM alert_events WHERE cve_id = $1 AND org_id <> ALL($2))",
+			oldID, pq.Array(locked)).Scan(&otherOrgs); err != nil {
+			return false, fmt.Errorf("check for events left to move (%s→%s): %w", oldID, newID, err)
+		}
+		if !otherOrgs {
+			return count > 0, nil
+		}
+		if _, err := tx.ExecContext(ctx, "ROLLBACK TO SAVEPOINT move_alert_events"); err != nil {
+			return false, fmt.Errorf("roll back to savepoint (%s→%s): %w", oldID, newID, err)
+		}
 	}
 }
 
 // lockAlertEventFeedsFor takes the feed lock (LockAlertEventFeed) of each org that has
-// an event under cveID and is not in held, and returns those orgs.
+// an event under cveID, and returns those orgs. The caller holds no other feed lock.
 // Locks are taken in lock-key order, so two transactions locking overlapping sets of
 // orgs cannot each wait for a lock the other holds.
-func lockAlertEventFeedsFor(ctx context.Context, tx *sql.Tx, cveID string, held []uuid.UUID) ([]uuid.UUID, error) {
+func lockAlertEventFeedsFor(ctx context.Context, tx *sql.Tx, cveID string) ([]uuid.UUID, error) {
 	rows, err := tx.QueryContext(ctx, `
 		SELECT DISTINCT org_id, hashtext(org_id::text) AS lock_key
 		FROM alert_events
-		WHERE cve_id = $1 AND org_id <> ALL($2)
-		ORDER BY lock_key, org_id`, cveID, pq.Array(held))
+		WHERE cve_id = $1
+		ORDER BY lock_key, org_id`, cveID)
 	if err != nil {
 		return nil, err
 	}

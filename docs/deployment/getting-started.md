@@ -127,7 +127,7 @@ The doctor checks:
 - Security header configuration
 - Encryption key sentinel: `serve` and `worker` write it at startup under `SSO_ENCRYPTION_KEY`; the check fails if it decrypts with neither configured key
 
-All checks should show `pass`, except that `feed_schedule` warns on a new installation until every feed has completed its first run (the first NVD and MITRE runs take the longest). Any `warn` or `fail` status includes a message explaining the issue.
+All checks should show `pass`, except that `feed_schedule` warns on a new installation until every feed has completed its first run (the first NVD and MITRE runs take the longest). The command exits with an error status on a warning as well as on a failure; the API answers `503` only on a failure. Any `warn` or `fail` status includes a message explaining the issue.
 
 ## 7. Access the Application
 

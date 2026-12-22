@@ -24,7 +24,7 @@ This document serves three audiences. Start here, then go directly to the sectio
 
 | § | Section | You're working on... | Entries | Checklist |
 |---|---------|---------------------|---------|-----------|
-| 1 | [Feed Adapters & Data Ingestion](#1-feed-adapters--data-ingestion) | Feed adapters, streaming, ZIP, cursors, aliases | FEED-1 – FEED-28 | §1.C |
+| 1 | [Feed Adapters & Data Ingestion](#1-feed-adapters--data-ingestion) | Feed adapters, streaming, ZIP, cursors, aliases | FEED-1 – FEED-29 | §1.C |
 | 2 | [Database & Query Patterns](#2-database--query-patterns) | Store methods, migrations, SQL, RLS, transaction helpers | DB-1 – DB-28 | §2.C |
 | 3 | [Authentication & Security](#3-authentication--security) | Auth, OAuth, JWT, API keys, MFA, lockout, secrets, DBSC | AUTH-1 – AUTH-38 | §3.C |
 | 4 | [API Design & HTTP](#4-api-design--http) | HTTP handlers, middleware, pagination, validation | API-1 – API-17 | §4.C |
@@ -448,6 +448,14 @@ CSAF 2.0 names a note's kind in `notes[].category` (`description`, `summary`, `d
 
 **Tests:** use a server whose list changes between requests, and assert both that every record still listed is read and that the number of requests is bounded (`internal/feed/nvd/window_walk_test.go`, `internal/feed/msrc/late_files_test.go`).
 
+### FEED-29: A Date Filter May Not Filter on the Date You Need
+
+**The Flaw:** An incremental run needs the records that changed since the last one, and an API parameter named `after` looks like it returns them. Red Hat's does not: `after` on `/cve.json` compares with `public_date`. CVE-2026-92728, public on 2026-12-04, gained RHSA-2026:120575 on 2026-12-21, and `after=2026-12-20` does not return it.
+
+**Why It Matters:** The feed keeps succeeding and keeps finding records, because recently published CVEs do appear. Every later change to an older CVE is missed: its new fixes, a changed package state, and a CVE added late with an old publication date.
+
+**The Fix:** Before an adapter relies on a date filter, find out which date it compares. Read the vendor's documentation, then check it against the live service with a record that changed long after it was published. If no parameter filters on the time of change, find another list that states it: the Red Hat adapter reads `vex/changes.csv` and fetches the CVEs it names (`internal/feed/redhat`). Record what was checked, and when, in `dev/research-findings/<feed>.md`.
+
 ---
 
 ### Review Checklist
@@ -478,6 +486,7 @@ When building or reviewing a feed adapter, verify each of the following:
 - [ ] **Source ID unique per CVE** — no `SourceID` is shared by two CVEs; an advisory naming several CVEs combines its ID with the CVE ID (FEED-26)
 - [ ] **CSAF notes read by `category`** — note kinds come from `notes[].category`, falling back to `type`; every input of a patch, including a document-level note used as a description, is in the content hash; and the parser is tested on captured vendor documents (FEED-27)
 - [ ] **Cursor passes only records read** — a list that changes while it is paged is re-read in part and within a bound; a truncated body or a missing records array fails the page (FEED-28)
+- [ ] **Date filter checked** — the date an incremental filter compares is the time of change, not of publication, as seen on a live record changed long after it was published (FEED-29)
 
 ### See Also
 - Feed adapter data seeded in tests: see testing-pitfalls.md §9 (Feed Data Quality)
@@ -3239,6 +3248,7 @@ These findings were predictive. Many proved accurate when implementation began; 
 | 2026-12-14 | Suspension decided at the event write (`dev/plans/2026-12-14-suspension-decided-at-event-write.md`) | Notification (NOTIFY-26) | Empirical — a suspend or unsuspend committed during a batch or EPSS run left fires and resolutions decided by the suspension read at rule load; a new event's `now()` fire time could precede an earlier write's after lock waits (reproduced on PostgreSQL 18 in review) |
 | 2026-12-14 | Last review round of pull request 507 (the MCP write tools brief); fixed under `docs/handoffs/2026-12-14-agent-access/request-id-credential-brief.md` | Auth (AUTH-38) | Empirical — chi adopted a caller's `X-Request-Id` as given, so a credential pasted there reached the response header, the contextual logs, the MCP access log and the MCP inner requests |
 | 2026-12-22 | Feed completeness review | Feeds (FEED-28) | Empirical — against servers whose lists change, the NVD and MSRC adapters missed records and reported success; a GHSA or NVD body cut between two records moved the cursor past the missing ones |
+| 2026-12-22 | Red Hat change discovery | Feeds (FEED-29) | Empirical — Red Hat's `after` filter compares the publication date, so the adapter never saw a change to an older CVE |
 
 ## A.3 Meta-Observations on the Review Process
 
@@ -3278,7 +3288,7 @@ All pitfalls by domain, with entry count and key themes. For detailed status per
 
 | Section | Entries | Key Themes |
 |---------|---------|------------|
-| §1 Feed Adapters | FEED-1 – FEED-28 | Streaming JSON (Token/More), ZIP temp-file bridging, timestamp parsing, null bytes, alias PK resolution, NVD rate limits/cursors, one-page-per-Fetch, response body drain, range dedupe and withdrawal semantics, upstream JSON kept on v1 `encoding/json`, non-finite scores dropped, one source ID per CVE, CSAF note `category`, cursors that never pass unread records |
+| §1 Feed Adapters | FEED-1 – FEED-29 | Streaming JSON (Token/More), ZIP temp-file bridging, timestamp parsing, null bytes, alias PK resolution, NVD rate limits/cursors, one-page-per-Fetch, response body drain, range dedupe and withdrawal semantics, upstream JSON kept on v1 `encoding/json`, non-finite scores dropped, one source ID per CVE, CSAF note `category`, cursors that never pass unread records, date filters that compare the publication date |
 | §2 Database & Query | DB-1 – DB-28 | EPSS two-statement pattern + advisory locks, FTS isolation, RLS dual-layer (org_id + SET LOCAL), transaction helper selection, IS DISTINCT FROM guards, CREATE INDEX CONCURRENTLY, soft-delete partial indexes, ANY() arrays, nullable zero-value, bounded btree keys over feed text, cleanup deletes and upserts safe against a concurrent writer |
 | §3 Auth & Security | AUTH-1 – AUTH-38 | JWT WithValidMethods, argon2 semaphore (non-blocking), refresh JTI + theft detection, OAuth state/nonce, API keys (opaque + sha256), webhook HMAC + redirect SSRF, identity by provider_user_id, atomic token consumption, security code dedup, enumeration-safe error paths, in-memory state eviction/normalization, DBSC status codes and single-use challenges, registration bound by challenge and refresh cookie, no session end from unauthenticated refusals, 503 for server faults, earlier session ended on hand-over to another identity, org-configured identity provider URLs fetched only through the SSRF-safe client, credential-bearing request IDs replaced before adoption |
 | §4 API & HTTP | API-1 – API-17 | WithoutCancel for background goroutines, PATCH pointer types, RequestSize + Slowloris timeouts, keyset pagination composite cursor, pgx SimpleProtocol, unique constraint → 409, PATCH/POST validation parity, API contract consistency, admin dynamic resource discovery, commit-order polling cursor, fresh context for in-process dispatch, one decoder for a value validated and used in different places, validator and decoder agreeing on member names (security: API-15), `UnmarshalJSONFrom` for v2 strictness, `omitzero` + `nullable:"false"` |

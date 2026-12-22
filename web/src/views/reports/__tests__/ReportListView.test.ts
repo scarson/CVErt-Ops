@@ -14,8 +14,10 @@ import {
   setInputValue,
 } from '@/__tests__/dom'
 import { makeReport, ok, problem } from '@/__tests__/fixtures'
+import { mountAt, signIn } from '@/__tests__/page'
 import { PROBLEM_ORG_SUSPENDED } from '@/lib/api/problems'
-import { mountAt, signIn } from './page'
+import '@/views/reports/ReportDetailView.vue'
+import '@/views/reports/ReportListView.vue'
 
 const mockGET = vi.fn<(...args: unknown[]) => unknown>()
 const mockPOST = vi.fn<(...args: unknown[]) => unknown>()

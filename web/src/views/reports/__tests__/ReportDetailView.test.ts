@@ -14,8 +14,10 @@ import {
   setInputValue,
 } from '@/__tests__/dom'
 import { makeChannel, makeReport, ok, problem } from '@/__tests__/fixtures'
+import { mountAt, signIn } from '@/__tests__/page'
 import { PROBLEM_ORG_SUSPENDED } from '@/lib/api/problems'
-import { mountAt, signIn } from './page'
+import '@/views/reports/ReportDetailView.vue'
+import '@/views/reports/ReportListView.vue'
 
 const mockGET = vi.fn<(...args: unknown[]) => unknown>()
 const mockPUT = vi.fn<(...args: unknown[]) => unknown>()
@@ -601,6 +603,8 @@ describe('ReportDetailView', () => {
       expect(findTestId('no-channels-bound')!.textContent!.trim()).toBe(
         'This report has no channels, so it is sent to nobody.',
       )
+      expect(mockGET.mock.calls.map(([path]) => path)).toEqual([REPORT, BOUND])
+      expect(wrapper.find('a[href="/settings/channels"]').exists()).toBe(false)
     })
 
     it('are loaded once: neither an edit nor a pause loads them again', async () => {

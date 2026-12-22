@@ -7,6 +7,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"slices"
 	"testing"
 	"time"
 
@@ -44,7 +45,7 @@ func TestSearchReindexJob_RunsAndRebuildsIndex(t *testing.T) {
 
 	// Enqueue exactly as POST /api/v1/admin/reindex does.
 	lockKey := "system:reindex"
-	jobID, err := tdb.EnqueueJob(ctx, merge.SearchReindexQueue, 0, json.RawMessage(`{}`), &lockKey, 1, nil)
+	jobID, err := tdb.EnqueueJob(ctx, merge.SearchReindexQueue, 0, json.RawMessage(`{}`), &lockKey, merge.SearchReindexMaxAttempts, nil)
 	if err != nil {
 		t.Fatalf("EnqueueJob: %v", err)
 	}
@@ -98,5 +99,52 @@ func TestSearchReindexJob_RunsAndRebuildsIndex(t *testing.T) {
 	}
 	if got != want {
 		t.Errorf("rebuilt fts_document:\n got  %s\n want %s", got, want)
+	}
+}
+
+// TestSearchReindexHandler_SavesProgress runs the handler with a slice that ends after one
+// batch: it must ask for another run from its progress, and finish from there.
+func TestSearchReindexHandler_SavesProgress(t *testing.T) {
+	t.Parallel()
+	tdb := testutil.NewTestDB(t)
+	ctx := t.Context()
+	desc := "Race in session cache"
+	if err := merge.Ingest(ctx, tdb.Store, feed.CanonicalPatch{
+		CVEID: "CVE-2024-99961", Status: "published", DescriptionPrimary: &desc,
+	}, "nvd"); err != nil {
+		t.Fatalf("Ingest: %v", err)
+	}
+	jobID, err := tdb.EnqueueJob(ctx, merge.SearchReindexQueue, 0, json.RawMessage(`{}`), nil, 1, nil)
+	if err != nil {
+		t.Fatalf("EnqueueJob: %v", err)
+	}
+	poolCtx, stopPool := context.WithCancel(ctx)
+	defer stopPool()
+	handler := searchReindexHandler(tdb.Store, 0)
+	payloads := make(chan string, 2)
+	pool := worker.New(tdb.Store)
+	pool.Register(merge.SearchReindexQueue, func(ctx context.Context, payload json.RawMessage) error {
+		payloads <- string(payload)
+		err := handler(ctx, payload)
+		if err == nil {
+			stopPool()
+		}
+		return err
+	})
+	pool.Start(poolCtx) // returns once the finished rebuild has stopped it
+	close(payloads)
+	var got []string
+	for p := range payloads {
+		got = append(got, p)
+	}
+	if want := []string{`{}`, `{"after": "CVE-2024-99961", "rebuilt": 1}`}; !slices.Equal(got, want) {
+		t.Errorf("runs started from %q, want %q", got, want)
+	}
+	var status string
+	if err := tdb.DB().QueryRowContext(ctx, "SELECT status FROM job_queue WHERE id = $1", jobID).Scan(&status); err != nil {
+		t.Fatalf("read job: %v", err)
+	}
+	if status != "succeeded" {
+		t.Errorf("job status = %q, want succeeded", status)
 	}
 }

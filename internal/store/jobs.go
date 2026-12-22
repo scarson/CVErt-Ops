@@ -20,15 +20,16 @@ import (
 	generated "github.com/scarson/cvert-ops/internal/store/generated"
 )
 
-// Job is a claimed job ready for execution by the worker pool. LockedBy and Attempts
-// identify the claim: CompleteJob and FailJob record an outcome only while it holds
-// the job.
+// Job is a claimed job ready for execution by the worker pool. LockedBy, LockedAt and
+// Attempts identify the claim: CompleteJob, FailJob and ContinueJob record an outcome
+// only while it holds the job.
 type Job struct {
 	ID       uuid.UUID
 	Queue    string
 	Payload  json.RawMessage
 	Attempts int32
 	LockedBy string
+	LockedAt time.Time
 }
 
 // ErrJobNotOwned is returned when a claim no longer holds the job whose outcome it
@@ -56,6 +57,7 @@ func (s *Store) ClaimJob(ctx context.Context, queue, workerID string) (*Job, err
 		Payload:  row.Payload,
 		Attempts: row.Attempts,
 		LockedBy: workerID,
+		LockedAt: row.LockedAt.Time,
 	}, nil
 }
 
@@ -66,6 +68,7 @@ func (s *Store) CompleteJob(ctx context.Context, job *Job) error {
 		ID:       job.ID,
 		LockedBy: dbutil.NullString(job.LockedBy),
 		Attempts: job.Attempts,
+		LockedAt: sql.NullTime{Time: job.LockedAt, Valid: true},
 	})
 	return jobOutcomeError("complete", job, n, err)
 }
@@ -78,9 +81,24 @@ func (s *Store) FailJob(ctx context.Context, job *Job, errMsg string) error {
 		ID:        job.ID,
 		LockedBy:  dbutil.NullString(job.LockedBy),
 		Attempts:  job.Attempts,
+		LockedAt:  sql.NullTime{Time: job.LockedAt, Valid: true},
 		LastError: dbutil.NullString(errMsg),
 	})
 	return jobOutcomeError("fail", job, n, err)
+}
+
+// ContinueJob returns a claimed job to 'pending', to run again from payload with all its
+// attempts. The job keeps its ID and its lock key. It returns ErrJobNotOwned, and writes
+// nothing, when the claim no longer holds the job.
+func (s *Store) ContinueJob(ctx context.Context, job *Job, payload json.RawMessage) error {
+	n, err := s.q.ContinueJob(ctx, generated.ContinueJobParams{
+		ID:       job.ID,
+		LockedBy: dbutil.NullString(job.LockedBy),
+		Attempts: job.Attempts,
+		LockedAt: sql.NullTime{Time: job.LockedAt, Valid: true},
+		Payload:  payload,
+	})
+	return jobOutcomeError("continue", job, n, err)
 }
 
 // jobOutcomeError returns the error of an outcome write that changed n rows.

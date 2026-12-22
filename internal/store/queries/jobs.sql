@@ -21,7 +21,8 @@ RETURNING *;
 
 -- name: CompleteJob :execrows
 -- Affects no row unless the caller's claim still holds the job: stale recovery may have
--- released it, and another claim (which raises attempts) may have taken it since.
+-- released it, and another claim may have taken it since. locked_at tells two claims of
+-- one worker apart when ContinueJob has set attempts back between them.
 UPDATE job_queue
 SET
     status      = 'succeeded',
@@ -31,7 +32,8 @@ SET
 WHERE id = @id
   AND status = 'running'
   AND locked_by = @locked_by
-  AND attempts = @attempts;
+  AND attempts = @attempts
+  AND locked_at = @locked_at;
 
 -- name: FailJob :execrows
 -- Moves job to 'pending' with exponential backoff, or 'dead' if attempts exhausted.
@@ -57,7 +59,28 @@ SET
 WHERE id = @id
   AND status = 'running'
   AND locked_by = @locked_by
-  AND attempts = @attempts;
+  AND attempts = @attempts
+  AND locked_at = @locked_at;
+
+-- name: ContinueJob :execrows
+-- Returns the job to 'pending' with the payload its next run starts from and with all its
+-- attempts. The row keeps its lock key throughout, so no second job can be enqueued
+-- between two runs.
+-- Affects no row unless the caller's claim still holds the job (see CompleteJob).
+UPDATE job_queue
+SET
+    status     = 'pending',
+    payload    = @payload,
+    attempts   = 0,
+    last_error = NULL,
+    run_after  = now(),
+    locked_by  = NULL,
+    locked_at  = NULL
+WHERE id = @id
+  AND status = 'running'
+  AND locked_by = @locked_by
+  AND attempts = @attempts
+  AND locked_at = @locked_at;
 
 -- name: RecoverStaleJobs :many
 -- Releases the lock of jobs stuck in 'running' state longer than the given number

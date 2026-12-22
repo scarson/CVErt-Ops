@@ -246,6 +246,9 @@ func TestJobOutcome_LostOwnership(t *testing.T) {
 		"fail": func(ctx context.Context, db *testutil.TestDB, job *store.Job) error {
 			return db.FailJob(ctx, job, "late failure")
 		},
+		"continue": func(ctx context.Context, db *testutil.TestDB, job *store.Job) error {
+			return db.ContinueJob(ctx, job, json.RawMessage(`{"late":true}`))
+		},
 	}
 	// Each case moves a claimed job on from the first claim, made by worker-1.
 	cases := map[string]func(t *testing.T, db *testutil.TestDB){
@@ -258,6 +261,20 @@ func TestJobOutcome_LostOwnership(t *testing.T) {
 		"claimed again by the same worker": func(t *testing.T, db *testutil.TestDB) {
 			if job, err := db.ClaimJob(t.Context(), "owned", "worker-1"); err != nil || job == nil {
 				t.Fatalf("second claim = %+v, %v; want a job", job, err)
+			}
+		},
+		// ContinueJob sets attempts back, so this claim has the worker and the attempt
+		// number of the first one.
+		"continued and claimed again by the same worker": func(t *testing.T, db *testutil.TestDB) {
+			job, err := db.ClaimJob(t.Context(), "owned", "worker-1")
+			if err != nil || job == nil {
+				t.Fatalf("second claim = %+v, %v; want a job", job, err)
+			}
+			if err := db.ContinueJob(t.Context(), job, json.RawMessage(`{}`)); err != nil {
+				t.Fatalf("ContinueJob by the owner: %v", err)
+			}
+			if job, err = db.ClaimJob(t.Context(), "owned", "worker-1"); err != nil || job == nil {
+				t.Fatalf("third claim = %+v, %v; want a job", job, err)
 			}
 		},
 		"finished by another worker": func(t *testing.T, db *testutil.TestDB) {
@@ -302,6 +319,43 @@ func TestJobOutcome_LostOwnership(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// TestContinueJob covers a job that runs again: it takes its next payload and all its
+// attempts, and its lock key keeps a second job out between the runs.
+func TestContinueJob(t *testing.T) {
+	t.Parallel()
+	db := testutil.NewTestDB(t)
+	ctx := t.Context()
+	lockKey := "continued"
+	id, err := db.EnqueueJob(ctx, "continued", 0, json.RawMessage(`{}`), &lockKey, 2, nil)
+	if err != nil {
+		t.Fatalf("EnqueueJob: %v", err)
+	}
+	job, err := db.ClaimJob(ctx, "continued", "worker-1")
+	if err != nil || job == nil {
+		t.Fatalf("ClaimJob = %+v, %v; want a job", job, err)
+	}
+	if err := db.ContinueJob(ctx, job, json.RawMessage(`{"after":"x"}`)); err != nil {
+		t.Fatalf("ContinueJob: %v", err)
+	}
+	second, err := db.EnqueueJob(ctx, "continued", 0, json.RawMessage(`{}`), &lockKey, 2, nil)
+	if err != nil || second != uuid.Nil {
+		t.Errorf("enqueue between runs = %s, %v; want no job", second, err)
+	}
+	next, err := db.ClaimJob(ctx, "continued", "worker-2")
+	if err != nil || next == nil {
+		t.Fatalf("claim of the continued job = %+v, %v; want it at once", next, err)
+	}
+	if next.ID != id || next.Attempts != 1 {
+		t.Errorf("continued job = %s on attempt %d, want %s on attempt 1", next.ID, next.Attempts, id)
+	}
+	var payload struct {
+		After string `json:"after"`
+	}
+	if err := json.Unmarshal(next.Payload, &payload); err != nil || payload.After != "x" {
+		t.Errorf("payload = %s (%v), want the continuation's", next.Payload, err)
 	}
 }
 

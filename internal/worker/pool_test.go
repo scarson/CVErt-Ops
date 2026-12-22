@@ -55,6 +55,10 @@ func (f *fakeJobStore) FailJob(ctx context.Context, job *store.Job, errMsg strin
 	return nil
 }
 
+func (f *fakeJobStore) ContinueJob(context.Context, *store.Job, json.RawMessage) error {
+	return nil
+}
+
 func (f *fakeJobStore) RecoverStaleJobs(ctx context.Context, staleAfter time.Duration) (int, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()

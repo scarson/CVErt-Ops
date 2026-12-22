@@ -1830,7 +1830,7 @@ Built in Phase 8 (operational maturity). Designs: `dev/plans/2026-03-10-phase8-o
   - orgs: list, set tier and overrides, suspend and unsuspend, usage. A suspended org's members, API keys and SCIM token get 403 `urn:cvert:error:org_suspended` (non-members a plain 403; a suspended org's API key on every route), invitations to it cannot be accepted, its rules are still evaluated but every fire is recorded with delivery suppressed and no resolution is sent (the suspension that decides a fire or a resolution is read when its event is written, under a share lock on the org row, so a suspend or unsuspend waits for that write to commit; §10.3–10.4), its pending deliveries are held until unsuspend and its digests are skipped; sign-in and site-admin routes are unaffected, and unsuspending sends nothing for the suspension period. Full semantics: `dev/plans/2026-12-13-org-suspension-design.md`; reading the suspension when each event is written: `dev/plans/2026-12-14-suspension-decided-at-event-write.md`
   - users: list, disable, enable, unlock, force a password reset
   - deliveries: list across orgs, retry one, retry all failed
-  - `POST /admin/reindex` rebuilds the search index (`system_reindex` job)
+  - `POST /admin/reindex` rebuilds the search index: one `system_reindex` job that works for 30 seconds at a time and saves the last CVE ID it reached in its payload, so it is not bound by the job time limit and continues after a restart (§18.1, continuation). While it is unfinished another request gets 409. A CVE merged during the rebuild gets its row from the merge. The end of the rebuild is in the job's `status` and `last_error`, the log, and `cvertops_worker_jobs_completed_total{job_type="system_reindex"}`; a rebuild that ended as `dead` starts from the first CVE when requested again
   - `POST /admin/reload-config` (also SIGHUP) reloads rotatable secrets; `GET /admin/config` shows the configuration with secrets masked
   - `GET /admin/version`, `GET /admin/audit-log`, `GET /admin/security-events`
 - **Org audit log:** `GET /api/v1/orgs/{org_id}/audit-log` (admin+, Enterprise).
@@ -1931,6 +1931,8 @@ The worker pool processes jobs from a **Postgres-backed job queue** using `SELEC
 - priority support (jobs have a `priority` column; workers poll highest priority first)
 - concurrency control via optional `lock_key` + partial unique index (e.g., `lock_key='feed:nvd'`) to enforce max-1-concurrent jobs per key
 
+**Continuation:** a handler whose work takes longer than one job may run returns `worker.ContinueWith(payload)`. The same row goes back to `pending` with that payload and all its attempts, so it keeps its ID and its `lock_key`; a run that fails or is cut off is repeated from the payload it was given. `system_reindex` uses it.
+
 **Queues as built:** `feed_ingest`, `epss_ingest`, `alert_activation`, `alert_batch`, `alert_epss`, `alert_zombie_sweep`, `retention_cleanup`, `system_reindex`. Notification and digest delivery do not use `job_queue`; they poll `notification_deliveries` (§11.1).
 
 **Job table:**
@@ -2006,7 +2008,7 @@ ALTER TABLE job_queue SET (
 
 **Worker goroutines:**
 - One goroutine per queue type (configurable concurrency per queue).
-- Each goroutine claims a job with one `UPDATE ... FOR UPDATE SKIP LOCKED` statement, runs the handler outside any transaction, then marks it succeeded or failed in a separate statement. That statement changes the job only while the claim still holds it (`status = 'running'`, the same `locked_by` and the same `attempts`); a worker that lost its job to stale lock detection logs a warning and writes nothing. A failed job is retried after `2^attempts` seconds.
+- Each goroutine claims a job with one `UPDATE ... FOR UPDATE SKIP LOCKED` statement, runs the handler outside any transaction, then marks it succeeded or failed in a separate statement. That statement changes the job only while the claim still holds it (`status = 'running'`, the same `locked_by`, `locked_at` and `attempts`); a worker that lost its job to stale lock detection logs a warning and writes nothing. A failed job is retried after `2^attempts` seconds.
 - Stale lock detection: a periodic goroutine reclaims jobs where `locked_at` is older than the maximum job duration (10 minutes) plus 2 minutes, to handle worker crashes. There is no heartbeat column. A reclaimed job with attempts left returns to `pending`; one that has used `max_attempts` becomes `dead`, so a job that keeps killing its worker is not retried forever.
 
 **Why not an external queue for MVP:**

@@ -15,10 +15,12 @@ import (
 )
 
 // adminReindexHandler handles POST /api/v1/admin/reindex.
-// Enqueues an async search index rebuild job, returns 202 Accepted.
+// Enqueues an async search index rebuild job, returns 202 Accepted with the job's ID. The
+// rebuild keeps that job from its first run to its last, so a request made while one is
+// in progress gets 409.
 func (srv *Server) adminReindexHandler(w http.ResponseWriter, r *http.Request) {
 	lockKey := "system:reindex"
-	jobID, err := srv.store.EnqueueJob(r.Context(), merge.SearchReindexQueue, 0, json.RawMessage(`{}`), &lockKey, 1, nil)
+	jobID, err := srv.store.EnqueueJob(r.Context(), merge.SearchReindexQueue, 0, json.RawMessage(`{}`), &lockKey, merge.SearchReindexMaxAttempts, nil)
 	if err != nil {
 		slog.ErrorContext(r.Context(), "admin reindex: enqueue", "error", err)
 		writeProblem(w, http.StatusInternalServerError, "internal error")

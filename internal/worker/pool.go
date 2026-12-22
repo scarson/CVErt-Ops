@@ -4,6 +4,7 @@ package worker
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -20,10 +21,11 @@ import (
 // complete, fail, and recover jobs.
 type JobStore interface {
 	ClaimJob(ctx context.Context, queue, workerID string) (*store.Job, error)
-	// CompleteJob and FailJob return store.ErrJobNotOwned, and write nothing, when the
+	// CompleteJob, FailJob and ContinueJob return store.ErrJobNotOwned, and write nothing, when the
 	// claim that returned job no longer holds it.
 	CompleteJob(ctx context.Context, job *store.Job) error
 	FailJob(ctx context.Context, job *store.Job, errMsg string) error
+	ContinueJob(ctx context.Context, job *store.Job, payload json.RawMessage) error
 	RecoverStaleJobs(ctx context.Context, staleAfter time.Duration) (int, error)
 	CountPendingJobs(ctx context.Context) (int64, error)
 }
@@ -232,6 +234,23 @@ func (p *Pool) processOne(ctx context.Context, queue string) {
 	// write fails and the job stays 'running' until stale recovery requeues it.
 	recordCtx, cancelRecord := OutcomeContext(ctx)
 	defer cancelRecord()
+
+	var next *continuation
+	if errors.As(err, &next) {
+		err = p.store.ContinueJob(recordCtx, job, next.payload)
+		if errors.Is(err, store.ErrJobNotOwned) {
+			warnJobLost(job, "continued")
+			return
+		}
+		if err != nil {
+			slog.Error("continue job error", "job_id", job.ID, "error", err)
+			return
+		}
+		metrics.WorkerJobsCompletedTotal.WithLabelValues(queue, "continued").Inc()
+		metrics.WorkerJobDuration.WithLabelValues(queue).Observe(time.Since(start).Seconds())
+		slog.Info("job continues in another run", "queue", queue, "job_id", job.ID)
+		return
+	}
 
 	if err != nil {
 		slog.Error("job handler failed",

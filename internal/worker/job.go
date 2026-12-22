@@ -13,5 +13,22 @@ import (
 
 // Handler is the function executed for each claimed job.
 // A non-nil return value triggers retry logic (exponential backoff up to
-// max_attempts, then dead status). A nil return marks the job succeeded.
+// max_attempts, then dead status). A nil return marks the job succeeded, and the
+// value of ContinueWith has the job run again.
 type Handler func(ctx context.Context, payload json.RawMessage) error
+
+// continuation is the error value a handler returns to have its job run again.
+type continuation struct {
+	payload json.RawMessage
+}
+
+func (*continuation) Error() string { return "job continues in another run" }
+
+// ContinueWith is what a handler returns when it has done part of its work: the job goes
+// back to its queue and runs again from payload, with all its attempts. It suits work
+// that takes longer than one job may run. A run that fails or is cut off starts again from
+// the payload it was given, so work saved by a continuation is not repeated. The job keeps
+// its ID and lock key, so no second job with that key is enqueued until the work ends.
+func ContinueWith(payload json.RawMessage) error {
+	return &continuation{payload: payload}
+}

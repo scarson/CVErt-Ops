@@ -211,6 +211,24 @@ ON CONFLICT (cve_id) DO UPDATE
     SET fts_document = EXCLUDED.fts_document
     WHERE cve_search_index.fts_document IS DISTINCT FROM EXCLUDED.fts_document;
 
+-- name: UpsertCVESearchIndexBatch :exec
+-- UpsertCVESearchIndex for many CVEs: element i of each array belongs to CVE i.
+INSERT INTO cve_search_index (cve_id, fts_document)
+SELECT i.cve_id,
+       setweight(to_tsvector('english', i.description), 'A') ||
+       setweight(to_tsvector('english', i.cwe_names), 'B') ||
+       setweight(to_tsvector('english', i.package_names), 'C') ||
+       setweight(to_tsvector(i.cve_id), 'D')
+FROM (
+    SELECT unnest(sqlc.arg(cve_ids)::text[])       AS cve_id,
+           unnest(sqlc.arg(descriptions)::text[])  AS description,
+           unnest(sqlc.arg(cwe_names)::text[])     AS cwe_names,
+           unnest(sqlc.arg(package_names)::text[]) AS package_names
+) AS i
+ON CONFLICT (cve_id) DO UPDATE
+    SET fts_document = EXCLUDED.fts_document
+    WHERE cve_search_index.fts_document IS DISTINCT FROM EXCLUDED.fts_document;
+
 -- name: ListCVEIDsAfter :many
 -- Keyset page of CVE IDs for full-corpus walks (search index rebuild).
 SELECT cve_id FROM cves

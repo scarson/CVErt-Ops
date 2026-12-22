@@ -73,18 +73,69 @@ WHERE id = $1
   AND status = 'running'
   AND locked_by = $2
   AND attempts = $3
+  AND locked_at = $4
 `
 
 type CompleteJobParams struct {
 	ID       uuid.UUID
 	LockedBy sql.NullString
 	Attempts int32
+	LockedAt sql.NullTime
 }
 
 // Affects no row unless the caller's claim still holds the job: stale recovery may have
-// released it, and another claim (which raises attempts) may have taken it since.
+// released it, and another claim may have taken it since. locked_at tells two claims of
+// one worker apart when ContinueJob has set attempts back between them.
 func (q *Queries) CompleteJob(ctx context.Context, arg CompleteJobParams) (int64, error) {
-	result, err := q.db.ExecContext(ctx, completeJob, arg.ID, arg.LockedBy, arg.Attempts)
+	result, err := q.db.ExecContext(ctx, completeJob,
+		arg.ID,
+		arg.LockedBy,
+		arg.Attempts,
+		arg.LockedAt,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
+const continueJob = `-- name: ContinueJob :execrows
+UPDATE job_queue
+SET
+    status     = 'pending',
+    payload    = $1,
+    attempts   = 0,
+    last_error = NULL,
+    run_after  = now(),
+    locked_by  = NULL,
+    locked_at  = NULL
+WHERE id = $2
+  AND status = 'running'
+  AND locked_by = $3
+  AND attempts = $4
+  AND locked_at = $5
+`
+
+type ContinueJobParams struct {
+	Payload  json.RawMessage
+	ID       uuid.UUID
+	LockedBy sql.NullString
+	Attempts int32
+	LockedAt sql.NullTime
+}
+
+// Returns the job to 'pending' with the payload its next run starts from and with all its
+// attempts. The row keeps its lock key throughout, so no second job can be enqueued
+// between two runs.
+// Affects no row unless the caller's claim still holds the job (see CompleteJob).
+func (q *Queries) ContinueJob(ctx context.Context, arg ContinueJobParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, continueJob,
+		arg.Payload,
+		arg.ID,
+		arg.LockedBy,
+		arg.Attempts,
+		arg.LockedAt,
+	)
 	if err != nil {
 		return 0, err
 	}
@@ -143,6 +194,7 @@ WHERE id = $2
   AND status = 'running'
   AND locked_by = $3
   AND attempts = $4
+  AND locked_at = $5
 `
 
 type FailJobParams struct {
@@ -150,6 +202,7 @@ type FailJobParams struct {
 	ID        uuid.UUID
 	LockedBy  sql.NullString
 	Attempts  int32
+	LockedAt  sql.NullTime
 }
 
 // Moves job to 'pending' with exponential backoff, or 'dead' if attempts exhausted.
@@ -161,6 +214,7 @@ func (q *Queries) FailJob(ctx context.Context, arg FailJobParams) (int64, error)
 		arg.ID,
 		arg.LockedBy,
 		arg.Attempts,
+		arg.LockedAt,
 	)
 	if err != nil {
 		return 0, err

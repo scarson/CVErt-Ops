@@ -605,7 +605,7 @@ func alertZombieSweepHandler(eval *alert.Evaluator) worker.Handler {
 // cleanup and search index rebuild) on p. Both serve and worker call it.
 func registerMaintenanceJobs(p *worker.Pool, st *store.Store, cfg *config.Config) {
 	p.Register(retention.JobQueue, retentionHandler(st, cfg))
-	p.Register(merge.SearchReindexQueue, searchReindexHandler(st))
+	p.Register(merge.SearchReindexQueue, searchReindexHandler(st, searchReindexSlice))
 }
 
 // searchReindexBatchSize is how many CVEs each search index rebuild transaction
@@ -613,16 +613,33 @@ func registerMaintenanceJobs(p *worker.Pool, st *store.Store, cfg *config.Config
 // so this stays well below the shared lock table size.
 const searchReindexBatchSize = 200
 
+// searchReindexSlice is how long one run of a search index rebuild works before it saves
+// its progress and lets the job continue in another run. It is well below the shutdown
+// timeout, so a process that stops loses no work, and one that is killed loses this much.
+const searchReindexSlice = 30 * time.Second
+
 // searchReindexHandler returns a worker.Handler that rebuilds cve_search_index
-// for the whole corpus. The job payload carries no parameters.
-func searchReindexHandler(st *store.Store) worker.Handler {
-	return func(ctx context.Context, _ json.RawMessage) error {
-		n, err := merge.RebuildSearchIndex(ctx, st, searchReindexBatchSize)
+// for the whole corpus, one slice per run. The job payload holds the progress.
+func searchReindexHandler(st *store.Store, slice time.Duration) worker.Handler {
+	return func(ctx context.Context, payload json.RawMessage) error {
+		var progress merge.RebuildProgress
+		if err := json.Unmarshal(payload, &progress); err != nil {
+			return fmt.Errorf("unmarshal search reindex payload: %w", err)
+		}
+		next, done, err := merge.RebuildSearchIndex(ctx, st, searchReindexBatchSize, progress, slice)
 		if err != nil {
 			return err
 		}
-		slog.InfoContext(ctx, "search index rebuilt", "cves", n)
-		return nil
+		if done {
+			slog.InfoContext(ctx, "search index rebuilt", "cves", next.Rebuilt)
+			return nil
+		}
+		slog.InfoContext(ctx, "search index rebuild in progress", "cves", next.Rebuilt, "after", next.After)
+		nextPayload, err := json.Marshal(next)
+		if err != nil {
+			return fmt.Errorf("marshal search reindex progress: %w", err)
+		}
+		return worker.ContinueWith(nextPayload)
 	}
 }
 

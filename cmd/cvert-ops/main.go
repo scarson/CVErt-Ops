@@ -117,7 +117,7 @@ func runServe(cmd *cobra.Command, _ []string) error {
 	if err != nil {
 		return fmt.Errorf("database: %w", err)
 	}
-	defer db.Close()
+	defer closePool(db)
 
 	// Auto-migrate: run pending migrations before starting the server.
 	// Skippable for operators who run migrations via a separate init container.
@@ -350,12 +350,7 @@ func runServe(cmd *cobra.Command, _ []string) error {
 	}
 
 	// Wait for delivery worker to drain in-flight deliveries before DB close.
-	select {
-	case <-deliveryDone:
-		slog.Info("delivery worker stopped")
-	case <-shutdownCtx.Done():
-		slog.Warn("delivery worker did not stop within shutdown timeout")
-	}
+	waitStopped(shutdownCtx, "delivery worker", deliveryDone)
 
 	slog.Info("server stopped")
 	return nil
@@ -393,7 +388,7 @@ func runWorker(cmd *cobra.Command, _ []string) error {
 	if err != nil {
 		return fmt.Errorf("database: %w", err)
 	}
-	defer db.Close()
+	defer closePool(db)
 
 	st := store.New(db)
 	if err := ensureStartupEncryptionSentinel(cmd.Context(), st, cfg); err != nil {
@@ -507,23 +502,58 @@ func runWorker(cmd *cobra.Command, _ []string) error {
 	}()
 
 	slog.Info("worker started")
-	workerPool.Start(ctx) // blocks until ctx cancelled, then drains in-flight jobs
+	poolDone := make(chan struct{})
+	go func() {
+		workerPool.Start(ctx) //nolint:contextcheck // ctx is the process-lifetime context
+		close(poolDone)
+	}()
 
-	shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	<-ctx.Done()
+	stop() // release signal notification, so that a second signal ends the process at once
+	slog.Info("shutting down", "timeout_seconds", cfg.ShutdownTimeoutSeconds)
+	shutdownCtx, cancel := context.WithTimeout(
+		context.Background(),
+		time.Duration(cfg.ShutdownTimeoutSeconds)*time.Second,
+	)
 	defer cancel()
 
-	// Wait for delivery worker to drain in-flight deliveries before DB close.
-	select {
-	case <-deliveryDone:
-		slog.Info("delivery worker stopped")
-	case <-shutdownCtx.Done():
-		slog.Warn("delivery worker did not stop within shutdown timeout")
-	}
+	// Jobs and deliveries in progress may finish before the database closes.
+	waitStopped(shutdownCtx, "worker pool", poolDone)
+	waitStopped(shutdownCtx, "delivery worker", deliveryDone)
 
 	if err := metricsSrv.Shutdown(shutdownCtx); err != nil {
 		slog.Error("metrics server shutdown error", "error", err)
 	}
 	return nil
+}
+
+// waitStopped waits until the named component closes done or ctx ends, and logs which.
+func waitStopped(ctx context.Context, component string, done <-chan struct{}) {
+	select {
+	case <-done:
+		slog.Info(component + " stopped")
+	case <-ctx.Done():
+		slog.Warn(component + " did not stop within shutdown timeout")
+	}
+}
+
+// closePoolTimeout bounds the wait for database connections at exit.
+const closePoolTimeout = 3 * time.Second
+
+// closePool closes the pool at exit. pgxpool's Close waits until every connection is
+// returned, and a job that outlasted the shutdown timeout may hold one for up to its
+// 10 minute limit; the process exits without it, and stale lock detection releases its job.
+func closePool(db *pgxpool.Pool) {
+	closed := make(chan struct{})
+	go func() {
+		db.Close()
+		close(closed)
+	}()
+	select {
+	case <-closed:
+	case <-time.After(closePoolTimeout):
+		slog.Warn("database connections still in use at exit")
+	}
 }
 
 // activationHandler returns a worker.Handler that runs the activation scan for

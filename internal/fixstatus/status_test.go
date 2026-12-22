@@ -41,20 +41,23 @@ func TestFromRange(t *testing.T) {
 	t.Parallel()
 	tests := []struct {
 		name         string
+		introduced   string
 		fixed        string
 		lastAffected string
 		want         Status
 	}{
-		{"fixed version", "3.0.15-1~deb12u1", "", StatusFixed},
-		{"last affected without fixed", "", "3.0.14-1", StatusFixedVersionUnknown},
-		{"neither fixed nor last affected", "", "", StatusAffectedNoFix},
-		{"fixed wins over last affected", "3.0.15-1", "3.0.14-1", StatusFixed},
+		{"fixed version", "0", "3.0.15-1~deb12u1", "", StatusFixed},
+		{"last affected without fixed", "0", "", "3.0.14-1", StatusFixedVersionUnknown},
+		{"neither fixed nor last affected", "0", "", "", StatusAffectedNoFix},
+		{"fixed wins over last affected", "0", "3.0.15-1", "3.0.14-1", StatusFixed},
+		{"fixed without introduced", "", "3.0.15-1", "", StatusFixed},
+		{"no bound at all", "", "", "", StatusFixedVersionUnknown},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
-			if got := FromRange(tt.fixed, tt.lastAffected); got != tt.want {
-				t.Errorf("FromRange(%q, %q) = %q, want %q", tt.fixed, tt.lastAffected, got, tt.want)
+			if got := FromRange(tt.introduced, tt.fixed, tt.lastAffected); got != tt.want {
+				t.Errorf("FromRange(%q, %q, %q) = %q, want %q", tt.introduced, tt.fixed, tt.lastAffected, got, tt.want)
 			}
 		})
 	}

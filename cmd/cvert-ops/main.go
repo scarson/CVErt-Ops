@@ -117,7 +117,7 @@ func runServe(cmd *cobra.Command, _ []string) error {
 	if err != nil {
 		return fmt.Errorf("database: %w", err)
 	}
-	defer db.Close()
+	defer closePool(db)
 
 	// Auto-migrate: run pending migrations before starting the server.
 	// Skippable for operators who run migrations via a separate init container.
@@ -273,7 +273,11 @@ func runServe(cmd *cobra.Command, _ []string) error {
 		}
 		go feedScheduler.Start(ctx) //nolint:contextcheck // ctx is the process-lifetime context
 	}
-	go workerPool.Start(ctx) //nolint:contextcheck // ctx is the process-lifetime context
+	poolDone := make(chan struct{})
+	go func() {
+		workerPool.Start(ctx) //nolint:contextcheck // ctx is the process-lifetime context
+		close(poolDone)
+	}()
 
 	handler := apiSrv.Handler()
 
@@ -334,13 +338,9 @@ func runServe(cmd *cobra.Command, _ []string) error {
 		return fmt.Errorf("graceful shutdown: %w", err)
 	}
 
-	// Wait for delivery worker to drain in-flight deliveries before DB close.
-	select {
-	case <-deliveryDone:
-		slog.Info("delivery worker stopped")
-	case <-shutdownCtx.Done():
-		slog.Warn("delivery worker did not stop within shutdown timeout")
-	}
+	// Deliveries and jobs in progress may finish before the database closes.
+	waitStopped(shutdownCtx, "delivery worker", deliveryDone)
+	waitStopped(shutdownCtx, "worker pool", poolDone)
 
 	slog.Info("server stopped")
 	return nil
@@ -378,7 +378,7 @@ func runWorker(cmd *cobra.Command, _ []string) error {
 	if err != nil {
 		return fmt.Errorf("database: %w", err)
 	}
-	defer db.Close()
+	defer closePool(db)
 
 	st := store.New(db)
 	if err := ensureStartupEncryptionSentinel(cmd.Context(), st, cfg); err != nil {
@@ -486,23 +486,63 @@ func runWorker(cmd *cobra.Command, _ []string) error {
 	}()
 
 	slog.Info("worker started")
-	workerPool.Start(ctx) // blocks until ctx cancelled, then drains in-flight jobs
+	poolDone := make(chan struct{})
+	go func() {
+		workerPool.Start(ctx) //nolint:contextcheck // ctx is the process-lifetime context
+		close(poolDone)
+	}()
 
-	shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	<-ctx.Done()
+	stop() // release signal notification, so that a second signal ends the process at once
+	slog.Info("shutting down", "timeout_seconds", cfg.ShutdownTimeoutSeconds)
+	shutdownCtx, cancel := context.WithTimeout(
+		context.Background(),
+		time.Duration(cfg.ShutdownTimeoutSeconds)*time.Second,
+	)
 	defer cancel()
 
-	// Wait for delivery worker to drain in-flight deliveries before DB close.
-	select {
-	case <-deliveryDone:
-		slog.Info("delivery worker stopped")
-	case <-shutdownCtx.Done():
-		slog.Warn("delivery worker did not stop within shutdown timeout")
-	}
+	// Jobs and deliveries in progress may finish before the database closes.
+	waitStopped(shutdownCtx, "worker pool", poolDone)
+	waitStopped(shutdownCtx, "delivery worker", deliveryDone)
 
 	if err := metricsSrv.Shutdown(shutdownCtx); err != nil {
 		slog.Error("metrics server shutdown error", "error", err)
 	}
 	return nil
+}
+
+// waitStopped waits until the named component closes done or ctx ends, and logs which.
+func waitStopped(ctx context.Context, component string, done <-chan struct{}) {
+	select {
+	case <-done:
+	case <-ctx.Done():
+		select {
+		case <-done: // stopped too, while ctx was used up on another component
+		default:
+			slog.Warn(component + " did not stop within shutdown timeout")
+			return
+		}
+	}
+	slog.Info(component + " stopped")
+}
+
+// closePoolTimeout bounds the wait for database connections at exit.
+const closePoolTimeout = 3 * time.Second
+
+// closePool closes the pool at exit. pgxpool's Close waits until every connection is
+// returned, and a job that outlasted the shutdown timeout may hold one for up to its
+// 10 minute limit; the process exits without it, and stale lock detection releases its job.
+func closePool(db *pgxpool.Pool) {
+	closed := make(chan struct{})
+	go func() {
+		db.Close()
+		close(closed)
+	}()
+	select {
+	case <-closed:
+	case <-time.After(closePoolTimeout):
+		slog.Warn("database connections still in use at exit")
+	}
 }
 
 // activationHandler returns a worker.Handler that runs the activation scan for
@@ -553,8 +593,8 @@ func alertZombieSweepHandler(eval *alert.Evaluator) worker.Handler {
 // registerMaintenanceJobs registers the system maintenance queues (retention
 // cleanup and search index rebuild) on p. Both serve and worker call it.
 func registerMaintenanceJobs(p *worker.Pool, st *store.Store, cfg *config.Config) {
-	p.Register("retention_cleanup", retentionHandler(st, cfg))
-	p.Register(merge.SearchReindexQueue, searchReindexHandler(st))
+	p.Register(retention.JobQueue, retentionHandler(st, cfg))
+	p.Register(merge.SearchReindexQueue, searchReindexHandler(st, searchReindexSlice))
 }
 
 // searchReindexBatchSize is how many CVEs each search index rebuild transaction
@@ -562,16 +602,33 @@ func registerMaintenanceJobs(p *worker.Pool, st *store.Store, cfg *config.Config
 // so this stays well below the shared lock table size.
 const searchReindexBatchSize = 200
 
+// searchReindexSlice is how long one run of a search index rebuild works before it saves
+// its progress and lets the job continue in another run. It is well below the shutdown
+// timeout, so a process that stops loses no work, and one that is killed loses this much.
+const searchReindexSlice = 30 * time.Second
+
 // searchReindexHandler returns a worker.Handler that rebuilds cve_search_index
-// for the whole corpus. The job payload carries no parameters.
-func searchReindexHandler(st *store.Store) worker.Handler {
-	return func(ctx context.Context, _ json.RawMessage) error {
-		n, err := merge.RebuildSearchIndex(ctx, st, searchReindexBatchSize)
+// for the whole corpus, one slice per run. The job payload holds the progress.
+func searchReindexHandler(st *store.Store, slice time.Duration) worker.Handler {
+	return func(ctx context.Context, payload json.RawMessage) error {
+		var progress merge.RebuildProgress
+		if err := json.Unmarshal(payload, &progress); err != nil {
+			return fmt.Errorf("unmarshal search reindex payload: %w", err)
+		}
+		next, done, err := merge.RebuildSearchIndex(ctx, st, searchReindexBatchSize, progress, slice)
 		if err != nil {
 			return err
 		}
-		slog.InfoContext(ctx, "search index rebuilt", "cves", n)
-		return nil
+		if done {
+			slog.InfoContext(ctx, "search index rebuilt", "cves", next.Rebuilt)
+			return nil
+		}
+		slog.InfoContext(ctx, "search index rebuild in progress", "cves", next.Rebuilt, "after", next.After)
+		nextPayload, err := json.Marshal(next)
+		if err != nil {
+			return fmt.Errorf("marshal search reindex progress: %w", err)
+		}
+		return worker.ContinueWith(nextPayload)
 	}
 }
 

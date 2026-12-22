@@ -26,6 +26,8 @@ docker compose -f docker/compose.yml -f docker/compose.prod.yml build
 
 ### 3. Restart Services
 
+**Check the retention settings.** The server does not start when a retention window (`RETENTION_*_DAYS`, `RETENTION_JOB_QUEUE_HOURS`, `AI_LOG_RETENTION_DAYS`) is 0 or below -1. Set -1 to keep that data for ever, or how long to keep it. It also does not start when `RETENTION_MAX_RUNTIME_SECONDS` is outside 1 to 540. The first cleanup runs within seconds of the start and deletes everything past its window, so set the windows before you start the new version.
+
 **If the upgrade includes migration 74** (the database is at version 73 or lower), first stop every `serve` and `worker` process that uses the database, on every host. Migration 74 stores each alert's delivery payload on its alert event. A process of the earlier version that runs after the migration writes events without a payload, and an alert whose delivery was not queued is then never recovered. An alert that was already waiting for recovery before the upgrade is not recovered either. For the Compose install, stop the app and let it finish its work:
 
 ```bash
@@ -62,6 +64,8 @@ docker compose exec app /cvert-ops doctor
 ```
 
 All doctor checks should return `pass`.
+
+Some releases change how a CVE's material hash is computed; the release notes say which. Stored CVEs then get a new hash when a feed next updates them, and an alert rule that already fired for such a CVE can fire for it once more.
 
 ## Accounts Whose Emails Differ Only in Case
 

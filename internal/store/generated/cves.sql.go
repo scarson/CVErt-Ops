@@ -1165,6 +1165,42 @@ func (q *Queries) UpsertCVESearchIndex(ctx context.Context, arg UpsertCVESearchI
 	return err
 }
 
+const upsertCVESearchIndexBatch = `-- name: UpsertCVESearchIndexBatch :exec
+INSERT INTO cve_search_index (cve_id, fts_document)
+SELECT i.cve_id,
+       setweight(to_tsvector('english', i.description), 'A') ||
+       setweight(to_tsvector('english', i.cwe_names), 'B') ||
+       setweight(to_tsvector('english', i.package_names), 'C') ||
+       setweight(to_tsvector(i.cve_id), 'D')
+FROM (
+    SELECT unnest($1::text[])       AS cve_id,
+           unnest($2::text[])  AS description,
+           unnest($3::text[])     AS cwe_names,
+           unnest($4::text[]) AS package_names
+) AS i
+ON CONFLICT (cve_id) DO UPDATE
+    SET fts_document = EXCLUDED.fts_document
+    WHERE cve_search_index.fts_document IS DISTINCT FROM EXCLUDED.fts_document
+`
+
+type UpsertCVESearchIndexBatchParams struct {
+	CveIds       []string
+	Descriptions []string
+	CweNames     []string
+	PackageNames []string
+}
+
+// UpsertCVESearchIndex for many CVEs: element i of each array belongs to CVE i.
+func (q *Queries) UpsertCVESearchIndexBatch(ctx context.Context, arg UpsertCVESearchIndexBatchParams) error {
+	_, err := q.db.ExecContext(ctx, upsertCVESearchIndexBatch,
+		pq.Array(arg.CveIds),
+		pq.Array(arg.Descriptions),
+		pq.Array(arg.CweNames),
+		pq.Array(arg.PackageNames),
+	)
+	return err
+}
+
 const upsertCVESource = `-- name: UpsertCVESource :exec
 INSERT INTO cve_sources (cve_id, source_name, source_id, normalized_json, source_date_modified, source_url)
 VALUES ($1, $2, $3, $4, $5, $6)

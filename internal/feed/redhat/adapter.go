@@ -279,22 +279,19 @@ func detailToPatch(d detailRecord) feed.CanonicalPatch {
 		}
 	}
 
-	// Affected CPEs from affected_release[].cpe (dedup on normalized key)
+	// Affected CPEs from affected_release[].cpe (dedup on normalized key). Red Hat
+	// sends CPE 2.2 URIs; a value that is no CPE name is left out, and Fetch logs it.
 	seen := make(map[string]struct{})
 	for _, ar := range d.AffectedRelease {
-		if ar.CPE == "" {
+		cpe, ok := feed.NewAffectedCPE(ar.CPE)
+		if !ok {
 			continue
 		}
-		normalized := strings.ToLower(ar.CPE)
-		if _, dup := seen[normalized]; dup {
+		if _, dup := seen[cpe.CPENormalized]; dup {
 			continue
 		}
-		seen[normalized] = struct{}{}
-		cleanCPE := strings.Clone(feed.StripNullBytes(ar.CPE))
-		p.AffectedCPEs = append(p.AffectedCPEs, feed.AffectedCPE{
-			CPE:           cleanCPE,
-			CPENormalized: strings.Clone(feed.StripNullBytes(normalized)),
-		})
+		seen[cpe.CPENormalized] = struct{}{}
+		p.AffectedCPEs = append(p.AffectedCPEs, cpe)
 	}
 
 	// Vendor enrichment
@@ -658,6 +655,13 @@ func (a *Adapter) fetchDetail(ctx context.Context, cveID string) (*feed.Canonica
 		a.log.WarnContext(ctx, "redhat: dropping unusable CVSS v3 score",
 			slog.String("cve_id", cveID),
 			slog.String("score_raw", detail.CVSS3.BaseScore))
+	}
+	for _, ar := range detail.AffectedRelease {
+		if _, ok := feed.NewAffectedCPE(ar.CPE); !ok && ar.CPE != "" {
+			a.log.WarnContext(ctx, "redhat: dropping unusable CPE",
+				slog.String("cve_id", cveID),
+				slog.String("cpe_raw", ar.CPE))
+		}
 	}
 	patch.RawPayload = raw
 	return &patch, nil

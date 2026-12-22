@@ -30,8 +30,11 @@ groups:
           summary: "Feed {{ $labels.feed }} has never completed a run"
           description: "The feed {{ $labels.feed }} is scheduled every {{ $value | humanizeDuration }} and has not completed a run in two days. Its fetch logs show whether runs fail or its first load is still in progress."
 
+      # Only a site admin pauses a feed, so a paused one alerts nobody. A feed that waits
+      # longer and longer after failures is not paused, and this rule keeps firing for it.
+      # The match leaves out the instance: a pause holds for every process of an installation.
       - alert: FeedConsecutiveFailures
-        expr: cvertops_feed_consecutive_failures > 5
+        expr: cvertops_feed_consecutive_failures > 5 unless on (job, feed) cvertops_feed_paused == 1
         for: 5m
         labels:
           severity: critical

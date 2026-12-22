@@ -93,7 +93,7 @@
     {
       "title": "Consecutive Failures",
       "type": "stat",
-      "gridPos": { "h": 8, "w": 24, "x": 0, "y": 16 },
+      "gridPos": { "h": 8, "w": 16, "x": 0, "y": 16 },
       "datasource": { "type": "prometheus", "uid": "${DS_PROMETHEUS}" },
       "targets": [
         {
@@ -113,6 +113,27 @@
               { "color": "red", "value": 5 }
             ]
           }
+        },
+        "overrides": []
+      }
+    },
+    {
+      "title": "Paused Feeds",
+      "type": "stat",
+      "gridPos": { "h": 8, "w": 8, "x": 16, "y": 16 },
+      "datasource": { "type": "prometheus", "uid": "${DS_PROMETHEUS}" },
+      "targets": [
+        {
+          "expr": "max by (feed) (cvertops_feed_paused{job=\"$job\"}) == 1",
+          "legendFormat": "{{ feed }}",
+          "refId": "A"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "noValue": "None",
+          "mappings": [{ "type": "value", "options": { "1": { "text": "Paused" } } }],
+          "color": { "mode": "fixed", "fixedColor": "yellow" }
         },
         "overrides": []
       }

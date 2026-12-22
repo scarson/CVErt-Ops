@@ -744,8 +744,11 @@ func TestFeedCheck_JudgesEachFeedByItsSchedule(t *testing.T) {
 				t.Fatalf("pause: %v", err)
 			}
 		}, StatusPass, "ghsa"},
-		"recent but failing": {func(t *testing.T, db *testutil.TestDB) {
-			setFeedState(t, db, "msrc", time.Hour, 10)
+		"five failures in a row": {func(t *testing.T, db *testutil.TestDB) {
+			setFeedState(t, db, "msrc", time.Hour, 5)
+		}, StatusPass, ""},
+		"six failures in a row": {func(t *testing.T, db *testutil.TestDB) {
+			setFeedState(t, db, "msrc", time.Hour, 6)
 		}, StatusWarn, "msrc"},
 		"alert evaluation cursor is not a feed": {func(t *testing.T, db *testutil.TestDB) {
 			setFeedState(t, db, "alert:batch", 30*24*time.Hour, 0)
@@ -770,6 +773,28 @@ func TestFeedCheck_JudgesEachFeedByItsSchedule(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// TestFeedCheck_PausedFailingFeed covers a feed someone paused because it kept failing: it
+// is no problem to report, and the message still tells how often it had failed.
+func TestFeedCheck_PausedFailingFeed(t *testing.T) {
+	t.Parallel()
+	db := testutil.NewTestDB(t)
+	for _, f := range ingest.KnownFeeds {
+		setFeedState(t, db, f, time.Hour, 0)
+	}
+	setFeedState(t, db, "ghsa", time.Hour, 12)
+	if err := db.PauseFeed(t.Context(), "ghsa"); err != nil {
+		t.Fatalf("pause: %v", err)
+	}
+	for _, schedulerOff := range []bool{false, true} {
+		cfg := StandardChecksConfig{DB: db.AppStore.Pool(), FeedSchedulerOff: schedulerOff}
+		status, msg := runStandardCheck(t, cfg, "feed_schedule")
+		if status != StatusPass || !strings.HasSuffix(msg, "; paused: ghsa (12 consecutive failures)") {
+			t.Errorf("scheduler off %v: status = %q, message = %q, want a pass that names the paused feed and its failures",
+				schedulerOff, status, msg)
+		}
 	}
 }
 

@@ -49,6 +49,7 @@ type FeedStateGauges struct {
 	LastSuccess         *prometheus.GaugeVec
 	ConsecutiveFailures *prometheus.GaugeVec
 	Interval            *prometheus.GaugeVec
+	Paused              *prometheus.GaugeVec
 }
 
 // NewFeedStateGauges creates the gauges and registers them with reg.
@@ -63,6 +64,8 @@ func NewFeedStateGauges(reg prometheus.Registerer) FeedStateGauges {
 			"Current count of consecutive fetch failures per feed."),
 		Interval: gauge("cvertops_feed_interval_seconds",
 			"Seconds between scheduled runs of a feed. Absent while the feed is paused or has no schedule."),
+		Paused: gauge("cvertops_feed_paused",
+			"1 while a site admin has paused a scheduled feed, 0 otherwise. A feed waiting after failures is not paused."),
 	}
 }
 

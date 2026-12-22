@@ -334,19 +334,23 @@ func (c *DiskCheck) Run(_ context.Context) (string, string, error) {
 // not reported while one ordinary run is waiting or in progress.
 const feedStaleGrace = time.Hour
 
+// feedFailureThreshold is the number of consecutive failures from which a feed is reported.
+// It is the count at which the alert rule FeedConsecutiveFailures fires
+// (deploy/grafana/alerts.yml).
+const feedFailureThreshold = 6
+
 // FeedCheck verifies that scheduled feeds are up to date and that no feed is persistently
 // failing.
 type FeedCheck struct {
 	DB *pgxpool.Pool
 	// Schedule lists the feeds that are meant to run, with their intervals. A feed is
 	// stale once its last success is older than two intervals plus feedStaleGrace: one
-	// whole run has been missed. A paused feed is reported but not judged.
+	// whole run has been missed. A paused feed is named, with its failures, but not judged:
+	// only a site admin pauses a feed.
 	Schedule []ingest.FeedScheduleEntry
 	// SchedulerOff means that nothing starts the scheduled feeds, so none is judged by its
 	// schedule. Persistent failures are still reported.
 	SchedulerOff bool
-	// FailureThreshold is the number of consecutive failures that triggers a warning.
-	FailureThreshold int
 }
 
 // Name implements Check.
@@ -366,11 +370,6 @@ func (c *FeedCheck) Run(ctx context.Context) (string, string, error) {
 		return StatusFail, "database pool is nil", nil
 	}
 
-	threshold := c.FailureThreshold
-	if threshold <= 0 {
-		threshold = 10
-	}
-
 	rows, err := c.DB.Query(ctx,
 		"SELECT feed_name, last_success_at, paused_at, consecutive_failures, last_error FROM feed_sync_state ORDER BY feed_name",
 	)
@@ -378,12 +377,18 @@ func (c *FeedCheck) Run(ctx context.Context) (string, string, error) {
 		return StatusFail, fmt.Sprintf("query feed_sync_state: %v", err), nil
 	}
 	states := make(map[string]feedState)
-	var failing []string
+	var failing, paused []string
 	var row feedState
 	_, err = pgx.ForEachRow(rows, []any{&row.name, &row.lastSuccess, &row.paused, &row.failures, &row.lastError}, func() error {
 		states[row.name] = row
-		if row.failures >= threshold {
-			detail := fmt.Sprintf("%s (%d consecutive failures)", row.name, row.failures)
+		detail := row.name
+		if row.failures > 0 {
+			detail = fmt.Sprintf("%s (%d consecutive failures)", row.name, row.failures)
+		}
+		switch {
+		case row.paused != nil:
+			paused = append(paused, detail)
+		case row.failures >= feedFailureThreshold:
 			if row.lastError != nil && *row.lastError != "" {
 				detail += ": " + *row.lastError
 			}
@@ -395,7 +400,7 @@ func (c *FeedCheck) Run(ctx context.Context) (string, string, error) {
 		return StatusFail, fmt.Sprintf("read feed_sync_state: %v", err), nil
 	}
 
-	var neverSucceeded, stale, paused []string
+	var neverSucceeded, stale []string
 	now := time.Now()
 	schedule := c.Schedule
 	if c.SchedulerOff {
@@ -405,7 +410,7 @@ func (c *FeedCheck) Run(ctx context.Context) (string, string, error) {
 		state := states[entry.FeedName]
 		switch {
 		case state.paused != nil:
-			paused = append(paused, entry.FeedName)
+			// Named in the message whether or not it is scheduled.
 		case state.lastSuccess == nil:
 			neverSucceeded = append(neverSucceeded, entry.FeedName)
 		case now.Sub(*state.lastSuccess) > 2*entry.Interval+feedStaleGrace:
@@ -435,7 +440,7 @@ func (c *FeedCheck) Run(ctx context.Context) (string, string, error) {
 		return StatusWarn, strings.Join(problems, "; ") + pausedNote, nil
 	}
 	if c.SchedulerOff {
-		return StatusPass, "feed scheduler is off (FEED_SCHEDULER_ENABLED=false), so feed age is not checked", nil
+		return StatusPass, "feed scheduler is off (FEED_SCHEDULER_ENABLED=false), so feed age is not checked" + pausedNote, nil
 	}
 	return StatusPass, "scheduled feeds are up to date" + pausedNote, nil
 }

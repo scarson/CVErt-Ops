@@ -4,8 +4,11 @@
 
 - Admin dashboard shows feeds with `consecutive_failures > 0`
 - Feed status page shows "Failing" badge
-- CVE data not updating (stale `last_success_at`)
-- `feed_fetch_duration_seconds` metric shows errors
+- The alert `FeedConsecutiveFailures` fires, or `cvert-ops doctor` reports "feeds with persistent failures": the feed failed more than 5 times in a row
+- CVE data not updating (stale `last_success_at`, alert `FeedStale` or `FeedNeverSucceeded`)
+- The `cvertops_feed_errors_total` metric grows
+
+After each failure the server waits longer before the next run, up to 8.5 hours. That is not a pause: the feed stays "Failing" and the alert keeps firing until a run succeeds.
 
 ## Diagnosis
 
@@ -49,9 +52,18 @@ docker compose logs app --since 1h | grep -i "feed"
 
 ## Recovery
 
+### Pause a Feed That Cannot Work for Now
+
+Only a site admin pauses a feed; the server never does. A paused feed does not run, and neither the alert rules nor the doctor report it as a problem. It stays visible, with its failures, as "Paused" on the feed status page, on the Feed Health dashboard (`cvertops_feed_paused`) and in the doctor's message.
+
+```bash
+curl -X POST -H "Authorization: Bearer $TOKEN" \
+  https://your-domain.com/api/v1/admin/feeds/{feed_name}/pause
+```
+
 ### Resume a Paused Feed
 
-If a feed was manually paused:
+A resumed feed that had failed more than 5 times in a row alerts again until a run succeeds.
 
 ```bash
 curl -X POST -H "Authorization: Bearer $TOKEN" \
@@ -79,5 +91,5 @@ docker compose -f docker/compose.yml -f docker/compose.prod.yml \
 ## Prevention
 
 - Set `NVD_API_KEY` for higher NVD rate limits
-- Monitor `consecutive_failures` metric — alert at > 3
+- Load `deploy/grafana/alerts.yml` into Prometheus: `FeedConsecutiveFailures` fires at more than 5 failures in a row (`cvertops_feed_consecutive_failures`)
 - Check feed status after each application upgrade

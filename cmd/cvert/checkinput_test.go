@@ -23,6 +23,32 @@ func TestParsePurlsSkipsBlankAndCommentLines(t *testing.T) {
 	}
 }
 
+func TestParsePurlsSkipsOneLeadingByteOrderMark(t *testing.T) {
+	const bom = "\ufeff"
+	for name, tc := range map[string]struct{ input, want string }{
+		"before a purl":         {bom + "pkg:npm/a@1\npkg:npm/b@2\n", "pkg:npm/a@1 pkg:npm/b@2"},
+		"before a comment":      {bom + "# scanner output\npkg:npm/a@1\n", "pkg:npm/a@1"},
+		"only the first of two": {bom + bom + "pkg:npm/a@1\n", bom + "pkg:npm/a@1"},
+		"not on a later line":   {"pkg:npm/a@1\n" + bom + "pkg:npm/b@2\n", "pkg:npm/a@1 " + bom + "pkg:npm/b@2"},
+	} {
+		items, err := parsePurls([]byte(tc.input))
+		if err != nil {
+			t.Errorf("%s: %v", name, err)
+			continue
+		}
+		var got []string
+		for _, it := range items {
+			got = append(got, deref(it.Purl))
+		}
+		if strings.Join(got, " ") != tc.want {
+			t.Errorf("%s: purls %q, want %q", name, got, tc.want)
+		}
+	}
+	if _, err := parsePurls([]byte(bom)); err == nil || !strings.Contains(err.Error(), "no purl") {
+		t.Errorf("only a byte order mark: err = %v, want no purl", err)
+	}
+}
+
 func TestParseJSONItemsAcceptsBothShapes(t *testing.T) {
 	for name, input := range map[string]string{
 		"bare array": `[{"purl":"pkg:npm/a@1"}, {"ecosystem":"npm","name":"b","version":"2","id":"x"}, {"cpe":"cpe:2.3:a:v:p:1:*:*:*:*:*:*:*","version":null}]`,

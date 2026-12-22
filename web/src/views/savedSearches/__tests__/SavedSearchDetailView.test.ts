@@ -8,7 +8,7 @@ import { createPinia, setActivePinia } from 'pinia'
 import { useAuthStore } from '@/stores/auth'
 import { PROBLEM_ORG_SUSPENDED, PROBLEM_RATE_LIMITED } from '@/lib/api/problems'
 import { makeCVEItem, makeOrg, makeSavedSearch, makeUser, ok, problem } from '@/__tests__/fixtures'
-import { bodyText, cleanupPortals, clickTestId, findTestId } from '@/__tests__/dom'
+import { bodyText, cleanupPortals, clickTestId, findTestId, loseFocus } from '@/__tests__/dom'
 
 const api = vi.hoisted(() => {
   const method = () => vi.fn<(...args: any[]) => any>()
@@ -197,6 +197,26 @@ describe('SavedSearchDetailView', () => {
       expect(lastQuery()).toEqual({ cursor: undefined, limit: 25 })
       // Turning a page asks only for the page.
       expect(api.GET).toHaveBeenCalledTimes(1)
+    })
+
+    it('are asked for once however often a button is pressed, and focus stays on it', async () => {
+      let answer!: (result: unknown) => void
+      api.POST.mockResolvedValueOnce(results(['CVE-2024-0001'], 'c1'))
+        .mockResolvedValueOnce(results(['CVE-2024-0002'], 'c2'))
+        .mockImplementationOnce(() => new Promise((resolve) => (answer = resolve)))
+      await openPage()
+      await press('next-page')
+      get('next-page').element.focus()
+      await press('next-page')
+      expect(get('prev-page').element.disabled).toBe(true)
+      expect(get('next-page').element.disabled).toBe(true)
+      loseFocus()
+      await press('prev-page')
+      expect(runs()).toHaveLength(3)
+      answer(results(['CVE-2024-0003'], 'c3'))
+      await flushPromises()
+      expect(wrapper.text()).toContain('CVE-2024-0003')
+      expect(document.activeElement).toBe(get('next-page').element)
     })
 
     it('that are none say so, without pages', async () => {

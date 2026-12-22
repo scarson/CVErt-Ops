@@ -4,6 +4,7 @@ package ai
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -19,8 +20,15 @@ const contentMarker = "zz-content-of-the-prompt"
 // geminiAnswering returns a GeminiClient whose API answers every request with body.
 func geminiAnswering(t *testing.T, body string) *GeminiClient {
 	t.Helper()
+	return geminiAnsweringStatus(t, http.StatusOK, body)
+}
+
+// geminiAnsweringStatus is geminiAnswering with an HTTP status other than 200.
+func geminiAnsweringStatus(t *testing.T, status int, body string) *GeminiClient {
+	t.Helper()
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(status)
 		_, _ = w.Write([]byte(body))
 	}))
 	t.Cleanup(ts.Close)
@@ -126,6 +134,63 @@ func TestGemini_InvalidQueryJSONKeepsTokenCounts(t *testing.T) {
 			}
 			if r.InputTokens != 11 || r.OutputTokens != 5 {
 				t.Errorf("tokens = %d in, %d out; want 11 and 5", r.InputTokens, r.OutputTokens)
+			}
+		})
+	}
+}
+
+// TestGemini_ErrorsDoNotQuoteContent covers calls that fail before there is an answer. The
+// API's message and a body that cannot be read can both repeat the prompt.
+func TestGemini_ErrorsDoNotQuoteContent(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name       string
+		status     int
+		body       string
+		wantReason string
+	}{
+		{
+			"API error", http.StatusBadRequest,
+			`{"error":{"code":400,"message":"invalid argument: ` + contentMarker + `","status":"INVALID_ARGUMENT","details":[{"field":"` + contentMarker + `"}]}}`,
+			"400 INVALID_ARGUMENT",
+		},
+		{"error of a proxy", http.StatusForbidden, `<html>` + contentMarker + `</html>`, "403"},
+		{"unreadable answer", http.StatusOK, `{"candidates":[{"content":"` + contentMarker, "cannot be read"},
+		{"answer is no JSON", http.StatusOK, `{"candidates":[{"content":{"parts":[{"text":"` + contentMarker + `"}]},"finishReason":"STOP"}]}`, "invalid JSON"},
+	}
+	for _, tc := range cases {
+		for method, call := range geminiMethods {
+			if method == "Summarize" && tc.wantReason == "invalid JSON" {
+				continue // a summary is plain text
+			}
+			t.Run(tc.name+"/"+method, func(t *testing.T) {
+				t.Parallel()
+				_, _, _, err := call(geminiAnsweringStatus(t, tc.status, tc.body))
+				if err == nil {
+					t.Fatal("the call succeeded, want an error")
+				}
+				if !strings.Contains(err.Error(), tc.wantReason) {
+					t.Errorf("error %q does not give the reason %q", err, tc.wantReason)
+				}
+				if strings.Contains(err.Error(), contentMarker) {
+					t.Errorf("error %q quotes content", err)
+				}
+			})
+		}
+	}
+}
+
+// TestGemini_FailedCallKeepsItsCause checks that a caller can tell a timeout and an
+// unreachable API from an API error.
+func TestGemini_FailedCallKeepsItsCause(t *testing.T) {
+	t.Parallel()
+	for method, call := range geminiMethods {
+		t.Run(method, func(t *testing.T) {
+			t.Parallel()
+			slow := geminiAnswering(t, `{}`)
+			slow.timeout = time.Nanosecond
+			if _, _, _, err := call(slow); !errors.Is(err, context.DeadlineExceeded) {
+				t.Errorf("error of a call that timed out = %v, want context.DeadlineExceeded", err)
 			}
 		})
 	}

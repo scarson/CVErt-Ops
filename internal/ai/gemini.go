@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/url"
 	"sync"
 	"time"
 
@@ -80,7 +81,7 @@ func (g *GeminiClient) GenerateStructuredQuery(ctx context.Context, prompt strin
 
 	result, err := client.Models.GenerateContent(ctx, g.model, genai.Text(prompt), config)
 	if err != nil {
-		return GenerateResult{}, fmt.Errorf("gemini GenerateContent: %w", err)
+		return GenerateResult{}, fmt.Errorf("gemini GenerateContent: %w", callFailure(err))
 	}
 
 	inputTokens, outputTokens := tokenCounts(result)
@@ -90,8 +91,9 @@ func (g *GeminiClient) GenerateStructuredQuery(ctx context.Context, prompt strin
 		return answer, err
 	}
 	var raw json.RawMessage
-	if err := json.Unmarshal([]byte(text), &raw); err != nil {
-		return answer, fmt.Errorf("gemini returned invalid JSON: %w", err)
+	if json.Unmarshal([]byte(text), &raw) != nil {
+		// The parser's error is left out: it can quote the answer.
+		return answer, fmt.Errorf("gemini returned invalid JSON (%d bytes)", len(text))
 	}
 	answer.QueryJSON = raw
 	return answer, nil
@@ -128,7 +130,7 @@ func (g *GeminiClient) Summarize(ctx context.Context, input CVESummaryInput) (Su
 
 	result, err := client.Models.GenerateContent(ctx, g.model, genai.Text(string(inputJSON)), config)
 	if err != nil {
-		return SummarizeResult{}, fmt.Errorf("gemini summarize: %w", err)
+		return SummarizeResult{}, fmt.Errorf("gemini summarize: %w", callFailure(err))
 	}
 
 	inputTokens, outputTokens := tokenCounts(result)
@@ -138,6 +140,25 @@ func (g *GeminiClient) Summarize(ctx context.Context, input CVESummaryInput) (Su
 		InputTokens:  inputTokens,
 		OutputTokens: outputTokens,
 	}, err
+}
+
+// callFailure returns why a call to the API failed, without what the SDK's error may quote:
+// an API error holds the API's message, and an unreadable response its whole body.
+func callFailure(err error) error {
+	if apiErr, ok := errors.AsType[genai.APIError](err); ok {
+		return fmt.Errorf("the API answered %d %s", apiErr.Code, apiErr.Status)
+	}
+	for _, cause := range []error{context.Canceled, context.DeadlineExceeded} {
+		if errors.Is(err, cause) {
+			return cause
+		}
+	}
+	// The request did not reach the API. The error names its URL, which holds the model
+	// but neither the prompt nor the key.
+	if urlErr, ok := errors.AsType[*url.Error](err); ok {
+		return urlErr
+	}
+	return errors.New("the response cannot be read")
 }
 
 // finishedText returns the text of an answer that the model finished. STOP is the only finish

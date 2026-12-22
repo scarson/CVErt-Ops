@@ -399,6 +399,36 @@ describe('CveSearchView', () => {
       await flushPromises()
 
       expect(wrapper.text()).toContain('Failed to load CVEs')
+      expect(wrapper.text()).not.toContain('No CVEs found')
+    })
+
+    it('stops loading and shows the error when the request throws', async () => {
+      mockGET.mockRejectedValue(new Error('response body is not JSON'))
+      const wrapper = await mountView()
+      await flushPromises()
+
+      expect(wrapper.text()).toContain('Failed to load CVEs')
+      expect(wrapper.text()).not.toContain('Loading')
+      expect(wrapper.text()).not.toContain('No CVEs found')
+    })
+
+    it('ignores a superseded search that throws after the current one succeeded', async () => {
+      let rejectFirst!: (reason: Error) => void
+      mockGET.mockReturnValueOnce(
+        new Promise((_, reject) => {
+          rejectFirst = reject
+        }),
+      )
+      const wrapper = await mountView()
+      mockSuccessResponse([makeCVE({ cve_id: 'CVE-2024-0007' })])
+      await wrapper.find('form').trigger('submit')
+      await flushPromises()
+
+      rejectFirst(new Error('response body is not JSON'))
+      await flushPromises()
+
+      expect(wrapper.text()).toContain('CVE-2024-0007')
+      expect(wrapper.text()).not.toContain('Failed to load CVEs')
     })
 
     it('displays error message on network failure', async () => {

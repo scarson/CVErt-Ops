@@ -6,8 +6,9 @@ import { mount, flushPromises, VueWrapper } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 import { useAuthStore } from '@/stores/auth'
 import CreateWatchlistDialog from '@/components/watchlist/CreateWatchlistDialog.vue'
-import { clickTestId, findTestId, getInput, setInputValue } from '@/__tests__/dom'
-import { makeWatchlist } from '@/__tests__/fixtures'
+import { clickTestId, findTestId, getInput, pressEscape, setInputValue } from '@/__tests__/dom'
+import { makeWatchlist, problem } from '@/__tests__/fixtures'
+import { holdOrgRequests } from '@/__tests__/requests'
 
 vi.mock('vue-router', async () => ({
   useRoute: vi.fn<() => unknown>(() => ({ params: {} })),
@@ -303,5 +304,20 @@ describe('CreateWatchlistDialog', () => {
 
     const nameInput = getInput('watchlist-name-input')
     expect(nameInput.value).toBe('')
+  })
+
+  it('stays open until the request ends, so its result is seen', async () => {
+    const requests = holdOrgRequests(mockPOST)
+    await mountDialog()
+    await setInputValue('watchlist-name-input', 'My Watchlist')
+    await flushPromises()
+    await clickTestId('create-watchlist-btn')
+
+    await pressEscape()
+    expect(wrapper.emitted('update:open')).toBeUndefined()
+
+    await requests.answer('/orgs/{org_id}/watchlists', TEST_ORG_ID, problem(500, undefined, 'boom'))
+    await pressEscape()
+    expect(wrapper.emitted('update:open')).toEqual([[false]])
   })
 })

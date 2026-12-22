@@ -9,6 +9,7 @@ import client from '@/lib/api/client'
 import type { components } from '@/lib/api/schema'
 import { safeHref } from '@/lib/utils'
 import { formatCalendarDate } from '@/lib/dates'
+import CveAffectedProducts from '@/components/cve/CveAffectedProducts.vue'
 import CveScoreCard from '@/components/cve/CveScoreCard.vue'
 import CveSourceComparison from '@/components/cve/CveSourceComparison.vue'
 import CveFixStatus from '@/components/cve/CveFixStatus.vue'
@@ -28,6 +29,7 @@ const sources = ref<CVESourceResponse[]>([])
 const fixStatus = ref<CVEFixStatusResponse | null>(null)
 const loading = ref(true)
 const sourcesLoading = ref(true)
+const sourcesFailed = ref(false)
 const fixStatusLoading = ref(true)
 const fixStatusFailed = ref(false)
 const notFound = ref(false)
@@ -73,13 +75,6 @@ function cvssVector(detail: CVEDetail): string | undefined {
   return detail.cvss_v3_vector ?? detail.cvss_v4_vector
 }
 
-const hasAffectedProducts = computed(() => {
-  if (!cve.value) return false
-  const pkgs = cve.value.affected_packages
-  const cpes = cve.value.affected_cpes
-  return (pkgs && pkgs.length > 0) || (cpes && cpes.length > 0)
-})
-
 const hasReferences = computed(() => {
   if (!cve.value) return false
   return cve.value.references && cve.value.references.length > 0
@@ -117,17 +112,20 @@ async function fetchCve() {
 async function fetchSources() {
   const currentFetchId = fetchId
   sourcesLoading.value = true
+  sourcesFailed.value = false
 
-  // A thrown request (such as a body that is not JSON) shows the empty state, not endless loading.
+  // A thrown request (such as a body that is not JSON) shows the section's quiet error, not endless loading.
   try {
     const { data } = await client.GET('/cves/{cve_id}/sources', {
       params: { path: { cve_id: cveId.value } },
     })
     if (currentFetchId !== fetchId) return
     sources.value = data?.sources ?? []
+    sourcesFailed.value = !data
   } catch {
     if (currentFetchId !== fetchId) return
     sources.value = []
+    sourcesFailed.value = true
   } finally {
     if (currentFetchId === fetchId) sourcesLoading.value = false
   }
@@ -182,7 +180,7 @@ defineExpose({ fetchCve })
       Back to search
     </RouterLink>
 
-    <div aria-live="polite">
+    <div aria-live="polite" class="space-y-6">
       <!-- Loading state -->
       <div v-if="loading" class="flex items-center justify-center py-16 text-muted-foreground">
         <Loader2 class="mr-2 size-5 animate-spin" aria-hidden="true" />
@@ -295,39 +293,12 @@ defineExpose({ fetchCve })
       <!-- Affected products -->
       <section class="space-y-2">
         <h2 class="text-lg font-semibold">Affected Products</h2>
-
-        <div v-if="!hasAffectedProducts" class="text-sm text-muted-foreground italic">
-          No affected products listed
-        </div>
-
-        <!-- Packages -->
-        <div v-if="cve.affected_packages && cve.affected_packages.length > 0" class="space-y-2">
-          <div
-            v-for="(pkg, idx) in cve.affected_packages"
-            :key="idx"
-            class="rounded-md border px-4 py-3 text-sm"
-          >
-            <div class="font-mono font-medium">{{ pkg.package_name }}</div>
-            <div class="mt-1 flex flex-wrap gap-x-4 gap-y-1 text-xs text-muted-foreground">
-              <span>Ecosystem: {{ pkg.ecosystem }}</span>
-              <span v-if="pkg.introduced">Introduced: {{ pkg.introduced }}</span>
-              <span v-if="pkg.fixed">Fixed: {{ pkg.fixed }}</span>
-              <span v-if="pkg.namespace">Namespace: {{ pkg.namespace }}</span>
-            </div>
-          </div>
-        </div>
-
-        <!-- CPEs -->
-        <div v-if="cve.affected_cpes && cve.affected_cpes.length > 0" class="space-y-2">
-          <div
-            v-for="(cpeEntry, idx) in cve.affected_cpes"
-            :key="idx"
-            class="rounded-md border px-4 py-3 text-sm"
-          >
-            <div class="font-medium">{{ cpeEntry.cpe_normalized }}</div>
-            <div class="mt-1 font-mono text-xs text-muted-foreground">{{ cpeEntry.cpe }}</div>
-          </div>
-        </div>
+        <CveAffectedProducts
+          :packages="cve.affected_packages"
+          :cpe-matches="cve.affected_cpe_matches"
+          :cna-affected="cve.cna_affected"
+          :cpes="cve.affected_cpes"
+        />
       </section>
 
       <!-- Fix status per distribution release -->
@@ -382,7 +353,7 @@ defineExpose({ fetchCve })
       <!-- Source comparison -->
       <section class="space-y-2">
         <h2 class="text-lg font-semibold">Sources</h2>
-        <CveSourceComparison :sources="sources" :loading="sourcesLoading" />
+        <CveSourceComparison :sources="sources" :loading="sourcesLoading" :failed="sourcesFailed" />
       </section>
     </template>
     </div>

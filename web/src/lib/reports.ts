@@ -2,6 +2,7 @@
 // ABOUTME: Turns those values into the body of a create request, or of a change that holds only what changed.
 
 import type { components } from '@/lib/api/schema'
+import { formatDateTime } from '@/lib/dates'
 import { browserTimeZone } from '@/lib/timeZones'
 
 export type Report = components['schemas']['ReportEntry']
@@ -56,6 +57,11 @@ export function scheduleText(report: Report): string {
   const day = report.weekday ? ` on ${WEEKDAY_LABELS[report.weekday]}` : ''
   const time = shortTime(report.scheduled_time)
   return `${FREQUENCY_LABELS[report.frequency]}${day} at ${time}, ${report.timezone}`
+}
+
+/** The next run in the report's time zone. A paused report keeps the time of one that will not happen. */
+export function nextRunText(report: Report): string {
+  return report.status === 'paused' ? 'None while paused' : formatDateTime(report.next_run_at, report.timezone)
 }
 
 /** What the form edits. */

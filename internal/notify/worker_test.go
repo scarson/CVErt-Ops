@@ -24,11 +24,13 @@ import (
 	"github.com/scarson/cvert-ops/internal/testutil"
 )
 
-// plainHTTPClient returns a plain http.Client suitable for tests.
-// safeurl blocks 127.0.0.1 used by httptest servers.
-func plainHTTPClient() *http.Client {
+// plainHTTPClient returns a plain http.Client suitable for tests, on a transport of the
+// test's own. safeurl blocks 127.0.0.1 used by httptest servers.
+func plainHTTPClient(t *testing.T) *http.Client {
+	t.Helper()
 	return &http.Client{
-		Timeout: 5 * time.Second,
+		Timeout:   5 * time.Second,
+		Transport: testutil.NewOwnTransport(t),
 		CheckRedirect: func(*http.Request, []*http.Request) error {
 			return http.ErrUseLastResponse
 		},
@@ -80,7 +82,7 @@ func TestRunClaimUntilAttempted_DeliveryAheadOfDatabaseClock(t *testing.T) {
 		t.Fatalf("move send_after ahead of the database clock: %v", err)
 	}
 
-	w := newTestWorker(s, plainHTTPClient(), notify.WorkerConfig{
+	w := newTestWorker(s, plainHTTPClient(t), notify.WorkerConfig{
 		ClaimBatchSize:      10,
 		MaxAttempts:         3,
 		BackoffBaseSeconds:  1,
@@ -131,7 +133,7 @@ func TestWorker_ClaimsAndDeliversPendingRow(t *testing.T) {
 		t.Fatalf("UpsertDelivery: %v", err)
 	}
 
-	w := newTestWorker(s, plainHTTPClient(), notify.WorkerConfig{
+	w := newTestWorker(s, plainHTTPClient(t), notify.WorkerConfig{
 		ClaimBatchSize:      10,
 		MaxAttempts:         3,
 		BackoffBaseSeconds:  1,
@@ -186,7 +188,7 @@ func TestWorker_RetryOnNon2xx(t *testing.T) {
 		t.Fatalf("UpsertDelivery: %v", err)
 	}
 
-	w := newTestWorker(s, plainHTTPClient(), notify.WorkerConfig{
+	w := newTestWorker(s, plainHTTPClient(t), notify.WorkerConfig{
 		ClaimBatchSize:      10,
 		MaxAttempts:         3,
 		BackoffBaseSeconds:  1,
@@ -290,7 +292,7 @@ func TestWorker_FailedDeliveryErrorHidesURLPath(t *testing.T) {
 	chanID := queueDeliveryForStoredConfig(t, s, ctx, "WorkerHiddenPath", "webhook",
 		`{"url":"http://127.0.0.1:`+port+`/services/T0000/B0000/`+secret+`"}`)
 
-	w := newTestWorker(s, plainHTTPClient(), notify.WorkerConfig{
+	w := newTestWorker(s, plainHTTPClient(t), notify.WorkerConfig{
 		ClaimBatchSize:      10,
 		MaxAttempts:         3,
 		BackoffBaseSeconds:  1,
@@ -331,7 +333,7 @@ func TestWorker_MalformedRedirectLocationHidesURLPath(t *testing.T) {
 			`{"url":"`+srv.URL+`/services/T0/B0/secret"}`)
 	}
 
-	w := newTestWorker(s, plainHTTPClient(), notify.WorkerConfig{
+	w := newTestWorker(s, plainHTTPClient(t), notify.WorkerConfig{
 		ClaimBatchSize:      10,
 		MaxAttempts:         3,
 		BackoffBaseSeconds:  1,
@@ -397,7 +399,7 @@ func TestWorker_ExhaustsAfterMaxAttempts(t *testing.T) {
 		t.Fatalf("pre-seed attempt_count: %v", err)
 	}
 
-	w := newTestWorker(s, plainHTTPClient(), notify.WorkerConfig{
+	w := newTestWorker(s, plainHTTPClient(t), notify.WorkerConfig{
 		ClaimBatchSize:      10,
 		MaxAttempts:         4,
 		BackoffBaseSeconds:  1,
@@ -438,7 +440,7 @@ func TestWorker_ExhaustsIfChannelDeleted(t *testing.T) {
 		t.Fatalf("SoftDeleteNotificationChannel: %v", err)
 	}
 
-	w := newTestWorker(s, plainHTTPClient(), notify.WorkerConfig{
+	w := newTestWorker(s, plainHTTPClient(t), notify.WorkerConfig{
 		ClaimBatchSize:      10,
 		MaxAttempts:         4,
 		BackoffBaseSeconds:  1,
@@ -490,7 +492,7 @@ func TestWorker_ExhaustsUnknownChannelType(t *testing.T) {
 		t.Fatalf("UpsertDelivery: %v", err)
 	}
 
-	w := newTestWorker(s, plainHTTPClient(), notify.WorkerConfig{
+	w := newTestWorker(s, plainHTTPClient(t), notify.WorkerConfig{
 		ClaimBatchSize:      10,
 		MaxAttempts:         4,
 		BackoffBaseSeconds:  1,
@@ -559,7 +561,7 @@ func TestWorker_EmailChannel_InvalidSMTP(t *testing.T) {
 	if err != nil {
 		t.Fatalf("closed port %q: %v", port, err)
 	}
-	w := notify.NewWorker(s.Store, plainHTTPClient(), notify.WorkerConfig{
+	w := notify.NewWorker(s.Store, plainHTTPClient(t), notify.WorkerConfig{
 		ClaimBatchSize:      10,
 		MaxAttempts:         3,
 		BackoffBaseSeconds:  1,
@@ -605,7 +607,7 @@ func TestWorker_EmailUsesCurrentSMTP(t *testing.T) {
 	}
 	var current atomic.Pointer[notify.SmtpConfig]
 	current.Store(&notify.SmtpConfig{Host: "startup-smtp.invalid", Port: 25, From: "test@example.com"})
-	w := notify.NewWorker(s.Store, plainHTTPClient(), notify.WorkerConfig{
+	w := notify.NewWorker(s.Store, plainHTTPClient(t), notify.WorkerConfig{
 		ClaimBatchSize:      10,
 		MaxAttempts:         3,
 		BackoffBaseSeconds:  1,
@@ -691,7 +693,7 @@ func TestWorker_EmailConfigCaseVariantFailsPermanently(t *testing.T) {
 	chanID := queueDeliveryForStoredConfig(t, s, ctx, "WorkerEmailCaseVariant", "email",
 		`{"Recipients":["a@example.com"]}`)
 
-	w := notify.NewWorker(s.Store, plainHTTPClient(), notify.WorkerConfig{
+	w := notify.NewWorker(s.Store, plainHTTPClient(t), notify.WorkerConfig{
 		ClaimBatchSize:      10,
 		MaxAttempts:         3,
 		BackoffBaseSeconds:  1,
@@ -727,7 +729,7 @@ func TestWorker_WebhookHeaderNotStringFailsPermanently(t *testing.T) {
 	chanID := queueDeliveryForStoredConfig(t, s, ctx, "WorkerWebhookHeaderType", "webhook",
 		`{"url":"`+srv.URL+`","custom_headers":{"X-A":1}}`)
 
-	w := newTestWorker(s, plainHTTPClient(), notify.WorkerConfig{
+	w := newTestWorker(s, plainHTTPClient(t), notify.WorkerConfig{
 		ClaimBatchSize:      10,
 		MaxAttempts:         3,
 		BackoffBaseSeconds:  1,
@@ -750,7 +752,7 @@ func TestWorker_WebhookBlankURLFailsPermanently(t *testing.T) {
 
 	chanID := queueDeliveryForStoredConfig(t, s, ctx, "WorkerWebhookBlankURL", "webhook", `{"url":"  "}`)
 
-	w := newTestWorker(s, plainHTTPClient(), notify.WorkerConfig{
+	w := newTestWorker(s, plainHTTPClient(t), notify.WorkerConfig{
 		ClaimBatchSize:      10,
 		MaxAttempts:         3,
 		BackoffBaseSeconds:  1,
@@ -778,7 +780,7 @@ func TestWorker_WebhookReservedHeaderFailsPermanently(t *testing.T) {
 	chanID := queueDeliveryForStoredConfig(t, s, ctx, "WorkerWebhookReservedHeader", "webhook",
 		`{"url":"`+srv.URL+`","custom_headers":{"X-CVErt-Timestamp":"0"}}`)
 
-	w := newTestWorker(s, plainHTTPClient(), notify.WorkerConfig{
+	w := newTestWorker(s, plainHTTPClient(t), notify.WorkerConfig{
 		ClaimBatchSize:      10,
 		MaxAttempts:         3,
 		BackoffBaseSeconds:  1,
@@ -819,7 +821,7 @@ func TestWorker_EmailRecipientInvalidFailsPermanently(t *testing.T) {
 	chanID := queueDeliveryForStoredConfig(t, s, ctx, "WorkerEmailRecipientInvalid", "email",
 		`{"recipients":["not-an-email"]}`)
 
-	w := notify.NewWorker(s.Store, plainHTTPClient(), notify.WorkerConfig{
+	w := notify.NewWorker(s.Store, plainHTTPClient(t), notify.WorkerConfig{
 		ClaimBatchSize:      10,
 		MaxAttempts:         3,
 		BackoffBaseSeconds:  1,
@@ -853,7 +855,7 @@ func TestWorker_RetentionSchedule(t *testing.T) {
 	ctx := context.Background()
 
 	// With RetentionEnabled=false, no job should be enqueued.
-	wDisabled := newTestWorker(s, plainHTTPClient(), notify.WorkerConfig{
+	wDisabled := newTestWorker(s, plainHTTPClient(t), notify.WorkerConfig{
 		ClaimBatchSize:      10,
 		MaxAttempts:         3,
 		BackoffBaseSeconds:  1,
@@ -873,7 +875,7 @@ func TestWorker_RetentionSchedule(t *testing.T) {
 	}
 
 	// With RetentionEnabled=true, a job should be enqueued.
-	wEnabled := newTestWorker(s, plainHTTPClient(), notify.WorkerConfig{
+	wEnabled := newTestWorker(s, plainHTTPClient(t), notify.WorkerConfig{
 		ClaimBatchSize:      10,
 		MaxAttempts:         3,
 		BackoffBaseSeconds:  1,
@@ -933,7 +935,7 @@ func TestWorker_BackoffSeconds_ReflectedInSendAfter(t *testing.T) {
 		t.Fatalf("UpsertDelivery: %v", err)
 	}
 
-	w := newTestWorker(s, plainHTTPClient(), notify.WorkerConfig{
+	w := newTestWorker(s, plainHTTPClient(t), notify.WorkerConfig{
 		ClaimBatchSize:      10,
 		MaxAttempts:         5,
 		BackoffBaseSeconds:  10,
@@ -969,7 +971,7 @@ func deliverRateLimited(t *testing.T, s *testutil.TestDB, ctx context.Context, n
 	chanID := queueDeliveryForStoredConfig(t, s, ctx, name, "webhook", `{"url":"`+srv.URL+`"}`)
 
 	// Backoff for the first retry is 1s * [0.5, 1.5), far below any wait asked for.
-	w := newTestWorker(s, plainHTTPClient(), notify.WorkerConfig{
+	w := newTestWorker(s, plainHTTPClient(t), notify.WorkerConfig{
 		ClaimBatchSize:      10,
 		MaxAttempts:         5,
 		BackoffBaseSeconds:  1,
@@ -1063,7 +1065,7 @@ func TestWorker_StuckReset(t *testing.T) {
 		t.Fatalf("set stuck state: %v", err)
 	}
 
-	w := newTestWorker(s, plainHTTPClient(), notify.WorkerConfig{
+	w := newTestWorker(s, plainHTTPClient(t), notify.WorkerConfig{
 		ClaimBatchSize:      10,
 		MaxAttempts:         3,
 		BackoffBaseSeconds:  1,
@@ -1102,7 +1104,7 @@ func TestWorker_Recovery_OrphanedEvents(t *testing.T) {
 	ageAlertEvents(t, s, ctx, eventID)
 
 	dispatcher := notify.NewDispatcher(s.Store, 0)
-	w := newTestWorker(s, plainHTTPClient(), notify.WorkerConfig{
+	w := newTestWorker(s, plainHTTPClient(t), notify.WorkerConfig{
 		ClaimBatchSize:      10,
 		MaxAttempts:         3,
 		BackoffBaseSeconds:  1,
@@ -1134,7 +1136,7 @@ func TestWorker_Recovery_NilDispatcher_NoOp(t *testing.T) {
 	ctx := context.Background()
 
 	// With nil dispatcher, runRecovery should return immediately (no panic).
-	w := newTestWorker(s, plainHTTPClient(), notify.WorkerConfig{
+	w := newTestWorker(s, plainHTTPClient(t), notify.WorkerConfig{
 		ClaimBatchSize:      10,
 		MaxAttempts:         3,
 		BackoffBaseSeconds:  1,
@@ -1148,7 +1150,7 @@ func TestWorker_GracefulShutdown(t *testing.T) {
 	t.Parallel()
 	s := testutil.NewTestDB(t)
 
-	w := newTestWorker(s, plainHTTPClient(), notify.WorkerConfig{
+	w := newTestWorker(s, plainHTTPClient(t), notify.WorkerConfig{
 		ClaimBatchSize:      10,
 		MaxAttempts:         3,
 		BackoffBaseSeconds:  1,
@@ -1224,7 +1226,7 @@ func TestWorker_EmailDigestBranch(t *testing.T) {
 	if err != nil {
 		t.Fatalf("closed port %q: %v", port, err)
 	}
-	w := notify.NewWorker(s.Store, plainHTTPClient(), notify.WorkerConfig{
+	w := notify.NewWorker(s.Store, plainHTTPClient(t), notify.WorkerConfig{
 		ClaimBatchSize:      10,
 		MaxAttempts:         3,
 		BackoffBaseSeconds:  1,
@@ -1319,7 +1321,7 @@ func TestWorker_DigestPipeline_EndToEnd(t *testing.T) {
 	originalNextRunAt := report.NextRunAt
 
 	// Run the digest tick.
-	w := newTestWorker(s, plainHTTPClient(), notify.WorkerConfig{
+	w := newTestWorker(s, plainHTTPClient(t), notify.WorkerConfig{
 		ClaimBatchSize:      10,
 		MaxAttempts:         3,
 		BackoffBaseSeconds:  1,
@@ -1426,7 +1428,7 @@ func TestWorker_Digest_Weekly(t *testing.T) {
 		Name: "DigestWeekly", SendOnEmpty: true,
 	}, slot))
 
-	w := newTestWorker(s, plainHTTPClient(), digestWorkerConfig)
+	w := newTestWorker(s, plainHTTPClient(t), digestWorkerConfig)
 	w.RunDigestOnce(ctx)
 	w.RunDigestOnce(ctx) // the report is no longer due
 
@@ -1476,7 +1478,7 @@ func TestWorker_Digest_WeeklyCatchUp(t *testing.T) {
 		s.SeedTestCVE(t, id, "high", &testutil.SeedCVEOpts{DateModifiedCanonical: &modified})
 	}
 
-	w := newTestWorker(s, plainHTTPClient(), digestWorkerConfig)
+	w := newTestWorker(s, plainHTTPClient(t), digestWorkerConfig)
 	w.RunDigestOnce(ctx)
 	w.RunDigestOnce(ctx)
 
@@ -1510,7 +1512,7 @@ func TestWorker_Digest_FrequencyChange(t *testing.T) {
 		Name: "DigestFrequency", ScheduledTime: "10:00:00", Timezone: "UTC", NextRunAt: due,
 	})
 	weekday := sql.NullString{String: strings.ToLower(due.UTC().Weekday().String()), Valid: true}
-	w := newTestWorker(s, plainHTTPClient(), digestWorkerConfig)
+	w := newTestWorker(s, plainHTTPClient(t), digestWorkerConfig)
 
 	want := map[string]int{}
 	for i, step := range []struct {
@@ -1588,7 +1590,7 @@ func TestWorker_Digest_IncludesCVECommittedAfterQuery(t *testing.T) {
 		t.Fatalf("backdate created_at: %v", err)
 	}
 
-	w := newTestWorker(s, plainHTTPClient(), notify.WorkerConfig{
+	w := newTestWorker(s, plainHTTPClient(t), notify.WorkerConfig{
 		ClaimBatchSize:      10,
 		MaxAttempts:         3,
 		BackoffBaseSeconds:  1,
@@ -1666,7 +1668,7 @@ func TestWorker_Digest_RescanWindowSkipsSentVersions(t *testing.T) {
 	s.SeedTestCVE(t, "CVE-2025-RESCAN-SAME", "high", &testutil.SeedCVEOpts{DateModifiedCanonical: &stamp})
 	s.SeedTestCVE(t, "CVE-2025-RESCAN-CHANGED", "high", &testutil.SeedCVEOpts{DateModifiedCanonical: &stamp})
 
-	w := newTestWorker(s, plainHTTPClient(), notify.WorkerConfig{
+	w := newTestWorker(s, plainHTTPClient(t), notify.WorkerConfig{
 		ClaimBatchSize:      10,
 		MaxAttempts:         3,
 		BackoffBaseSeconds:  1,
@@ -1738,7 +1740,7 @@ func TestWorker_Digest_MoreCVEsThanQueryLimit(t *testing.T) {
 	}
 	s.SeedTestCVE(t, "CVE-2025-OVERFLOW-LOW", "low", &testutil.SeedCVEOpts{DateModifiedCanonical: &stamp})
 
-	w := newTestWorker(s, plainHTTPClient(), notify.WorkerConfig{
+	w := newTestWorker(s, plainHTTPClient(t), notify.WorkerConfig{
 		ClaimBatchSize:      10,
 		MaxAttempts:         3,
 		BackoffBaseSeconds:  1,
@@ -1835,7 +1837,7 @@ func TestWorker_Digest_PreviousDeliveryPending(t *testing.T) {
 	stamp := report.CreatedAt.Add(time.Millisecond)
 	s.SeedTestCVE(t, "CVE-2025-PENDING-FIRST", "high", &testutil.SeedCVEOpts{DateModifiedCanonical: &stamp})
 
-	w := newTestWorker(s, plainHTTPClient(), notify.WorkerConfig{
+	w := newTestWorker(s, plainHTTPClient(t), notify.WorkerConfig{
 		ClaimBatchSize:      10,
 		MaxAttempts:         3,
 		BackoffBaseSeconds:  1,
@@ -1920,7 +1922,7 @@ func TestWorker_DigestPipeline_SendOnEmptyFalse_NoCVEs(t *testing.T) {
 	// No CVEs inserted — digest window is empty.
 	originalNextRunAt := report.NextRunAt
 
-	w := newTestWorker(s, plainHTTPClient(), notify.WorkerConfig{
+	w := newTestWorker(s, plainHTTPClient(t), notify.WorkerConfig{
 		ClaimBatchSize:      10,
 		MaxAttempts:         3,
 		BackoffBaseSeconds:  1,
@@ -2002,7 +2004,7 @@ func TestWorker_DigestPipeline_SeverityThresholdFiltering(t *testing.T) {
 		t.Fatalf("insert low CVE: %v", err)
 	}
 
-	w := newTestWorker(s, plainHTTPClient(), notify.WorkerConfig{
+	w := newTestWorker(s, plainHTTPClient(t), notify.WorkerConfig{
 		ClaimBatchSize:      10,
 		MaxAttempts:         3,
 		BackoffBaseSeconds:  1,
@@ -2095,7 +2097,7 @@ func TestWorker_Digest_OverlappingRunsSendOneDigest(t *testing.T) {
 	firstDone := make(chan struct{})
 	go func() {
 		defer close(firstDone)
-		newTestWorker(s, plainHTTPClient(), cfg).RunDigestOnce(ctx)
+		newTestWorker(s, plainHTTPClient(t), cfg).RunDigestOnce(ctx)
 	}()
 	waitForDeliveryInsertWaiters(t, ctx, db, 1, nil)
 
@@ -2104,7 +2106,7 @@ func TestWorker_Digest_OverlappingRunsSendOneDigest(t *testing.T) {
 	secondDone := make(chan struct{})
 	go func() {
 		defer close(secondDone)
-		newTestWorker(s, plainHTTPClient(), cfg).RunDigestOnce(ctx)
+		newTestWorker(s, plainHTTPClient(t), cfg).RunDigestOnce(ctx)
 	}()
 	waitForDeliveryInsertWaiters(t, ctx, db, 2, secondDone)
 
@@ -2161,7 +2163,7 @@ func TestWorker_Digest_RunsEveryDueReportInOneTick(t *testing.T) {
 		reportIDs = append(reportIDs, report.ID)
 	}
 
-	w := newTestWorker(s, plainHTTPClient(), notify.WorkerConfig{
+	w := newTestWorker(s, plainHTTPClient(t), notify.WorkerConfig{
 		ClaimBatchSize:      10,
 		MaxAttempts:         3,
 		BackoffBaseSeconds:  1,
@@ -2224,7 +2226,7 @@ func TestWorker_Digest_SkipsOtherOrgChannel(t *testing.T) {
 		t.Fatalf("bind report to the other org's channel: %v", err)
 	}
 
-	newTestWorker(s, plainHTTPClient(), notify.WorkerConfig{
+	newTestWorker(s, plainHTTPClient(t), notify.WorkerConfig{
 		ClaimBatchSize:      10,
 		MaxAttempts:         3,
 		BackoffBaseSeconds:  1,

@@ -75,8 +75,9 @@ func assertSignedWith(t *testing.T, recv *webhookReceiver, secret string) {
 
 // newKeyedWorker returns a worker that decrypts signing secrets with keys and paces
 // Slack and Teams messages as newSlackTestWorker does.
-func newKeyedWorker(s *testutil.TestDB, keys notify.EncryptionKeys) *notify.Worker {
-	w := notify.NewWorker(s.Store, plainHTTPClient(), notify.WorkerConfig{
+func newKeyedWorker(t *testing.T, s *testutil.TestDB, keys notify.EncryptionKeys) *notify.Worker {
+	t.Helper()
+	w := notify.NewWorker(s.Store, plainHTTPClient(t), notify.WorkerConfig{
 		ClaimBatchSize: 10, MaxAttempts: 3, BackoffBaseSeconds: 1, MaxConcurrentPerOrg: 4,
 	}, notify.FixedSMTP(notify.SmtpConfig{}), "", keys)
 	notify.UseSlackPacer(w, time.Second, notify.NewSteppingClock(pacerStart, 0))
@@ -108,7 +109,7 @@ func TestWorker_SignatureVerifiesWithSecretFromCreation(t *testing.T) {
 			}
 			id := queueAlertCVEs(t, s, ctx, org.ID, row.ID, "SignedRule", 1)
 
-			runClaimUntilAttempted(t, s, ctx, newSlackTestWorker(s, 3))
+			runClaimUntilAttempted(t, s, ctx, newSlackTestWorker(t, s, 3))
 
 			assertDelivered(t, s, ctx, id)
 			assertSignedWith(t, recv, secret)
@@ -127,7 +128,7 @@ func TestWorker_SecretUnderPreviousKeyDelivers(t *testing.T) {
 			previous := [32]byte{0x70, 0x72, 0x65, 0x76}
 			secret, id := storeChannelUnderKey(t, s, ctx, "PrevKey", config(recv.URL), previous)
 
-			w := newKeyedWorker(s, func() (current, prev [32]byte) { return notify.SecretKey, previous })
+			w := newKeyedWorker(t, s, func() (current, prev [32]byte) { return notify.SecretKey, previous })
 			runClaimUntilAttempted(t, s, ctx, w)
 
 			assertDelivered(t, s, ctx, id)
@@ -170,7 +171,7 @@ func TestWorker_UnusableSecretFailsPermanently(t *testing.T) {
 				id := uuid.New()
 				_, deliveryID := storeChannelWithSecret(t, s, ctx, "Unusable", config(recv.URL), id, tc.secretEnc(t, id))
 
-				runClaimUntilAttempted(t, s, ctx, newSlackTestWorker(s, 3))
+				runClaimUntilAttempted(t, s, ctx, newSlackTestWorker(t, s, 3))
 
 				if n := len(recv.received()); n != 0 {
 					t.Errorf("receiver got %d requests, want 0", n)
@@ -221,7 +222,7 @@ func TestWorker_ReadsKeysAtEachDelivery(t *testing.T) {
 	second := [32]byte{0x5e}
 	keys := &switchableKeys{current: first}
 
-	w := newKeyedWorker(s, keys.keys)
+	w := newKeyedWorker(t, s, keys.keys)
 
 	firstSecret, firstID := storeChannelUnderKey(t, s, ctx, "KeyFirst", signedFormats[notify.WebhookFormatJSON](recv.URL), first)
 	runClaimUntilAttempted(t, s, ctx, w)

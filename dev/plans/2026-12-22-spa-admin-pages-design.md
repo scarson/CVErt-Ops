@@ -169,7 +169,7 @@ The format choices and their labels live in one list, `CHANNEL_FORMATS`, so that
 
 ### 7.3 Scheduled reports
 
-**List** (`list-reports`, not paged): name (link), schedule ("Daily at 08:00, Europe/Berlin"), next run, status (Active, Paused, and "Run failed" beside it while `last_failure` is set). "New report" for member and above.
+**List** (`list-reports`, not paged): name (link), schedule ("Daily at 08:00, Europe/Berlin"), next run, status (Active, Paused). While `last_failure` is set, "Run failed" stands with the name, which stays in view when a narrow window scrolls the table. "New report" for member and above.
 
 **Create and edit** (dialog): name; frequency, daily or weekly, with the weekday; time (`<input type="time">`, minutes); time zone, a select over `Intl.supportedValuesOf('timeZone')` plus `UTC` and the stored value if the browser lacks it, starting at the browser's zone; minimum severity, "All severities" being null on create and `""` on edit; watchlists; "Send even when there is nothing to report". Edit sends only changed fields.
 

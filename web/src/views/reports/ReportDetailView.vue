@@ -10,6 +10,7 @@ import ConfirmDialog from '@/components/ConfirmDialog.vue'
 import PageState from '@/components/PageState.vue'
 import ReportFormDialog from '@/components/reports/ReportFormDialog.vue'
 import ReportStatusBadge from '@/components/reports/ReportStatusBadge.vue'
+import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import WatchlistLinks from '@/components/watchlist/WatchlistLinks.vue'
 import { useOrgResource } from '@/composables/useOrgResource'
@@ -216,7 +217,7 @@ async function deleteReport(): Promise<string | null> {
           <h2 id="report-settings-heading" class="text-lg font-semibold">Settings</h2>
           <dl class="grid gap-x-6 gap-y-1 text-sm sm:grid-cols-[10rem_1fr] sm:gap-y-3 [&>dd]:mb-2 sm:[&>dd]:mb-0">
             <dt class="text-muted-foreground">Status</dt>
-            <dd><ReportStatusBadge :report="report" /></dd>
+            <dd><ReportStatusBadge :status="report.status" /></dd>
             <dt class="text-muted-foreground">Schedule</dt>
             <dd class="min-w-0 break-words">{{ scheduleText(report) }}</dd>
             <dt class="text-muted-foreground">Next run</dt>
@@ -226,7 +227,10 @@ async function deleteReport(): Promise<string | null> {
             <template v-if="report.last_failure">
               <dt class="text-muted-foreground">Last failure</dt>
               <dd class="min-w-0 space-y-1" data-testid="report-failure">
-                <p>{{ formatDateTime(report.last_failure.at, report.timezone) }}</p>
+                <p class="flex flex-wrap items-center gap-2">
+                  {{ formatDateTime(report.last_failure.at, report.timezone) }}
+                  <Badge variant="destructive">Run failed</Badge>
+                </p>
                 <p>{{ FAILURE_LABELS[report.last_failure.cause] }} {{ failureText(report) }}</p>
               </dd>
             </template>

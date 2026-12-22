@@ -88,7 +88,7 @@ function toggle(id: string, event: Event) {
           <span class="min-w-0 break-words">{{ row.name }}</span>
         </label>
       </div>
-      <p v-if="deletedSelected" class="text-sm"><slot name="deleted" /></p>
+      <p v-if="deletedSelected" class="mt-2 text-sm"><slot name="deleted" /></p>
     </PageState>
     <p :id="errorId" class="text-sm text-destructive" :role="error ? 'alert' : undefined">{{ error }}</p>
   </fieldset>

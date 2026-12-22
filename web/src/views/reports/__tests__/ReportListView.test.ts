@@ -121,7 +121,8 @@ describe('ReportListView', () => {
       expect(wrapper.get('tbody a').attributes('href')).toBe('/reports/r-1')
     })
 
-    it('marks a report whose last run failed, in words', async () => {
+    // In a narrow window the table scrolls, and only the names are in view.
+    it('marks a report whose last run failed, in words beside its name', async () => {
       mockGET.mockResolvedValue(
         ok({
           items: [
@@ -131,9 +132,8 @@ describe('ReportListView', () => {
         }),
       )
       await open('viewer')
-      const statuses = wrapper.findAll('tbody tr').map((row) => row.findAll('td').at(-1)!.text())
-      expect(statuses.map((text) => text.includes('Run failed'))).toEqual([true, false])
-      expect(statuses.every((text) => text.includes('Active'))).toBe(true)
+      const names = wrapper.findAll('tbody tr').map((row) => row.get('td').text())
+      expect(names.map((text) => text.includes('Run failed'))).toEqual([true, false])
     })
 
     it.each([

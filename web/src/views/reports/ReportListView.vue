@@ -9,6 +9,7 @@ import EmptyState from '@/components/EmptyState.vue'
 import PageState from '@/components/PageState.vue'
 import ReportFormDialog from '@/components/reports/ReportFormDialog.vue'
 import ReportStatusBadge from '@/components/reports/ReportStatusBadge.vue'
+import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import { useOrgResource } from '@/composables/useOrgResource'
@@ -94,10 +95,11 @@ function onCreated(report: Report) {
               >
                 {{ report.name }}
               </RouterLink>
+              <Badge v-if="report.last_failure" variant="destructive" class="mt-1 flex">Run failed</Badge>
             </TableCell>
             <TableCell>{{ scheduleText(report) }}</TableCell>
             <TableCell class="text-muted-foreground">{{ nextRunText(report) }}</TableCell>
-            <TableCell><ReportStatusBadge :report="report" /></TableCell>
+            <TableCell><ReportStatusBadge :status="report.status" /></TableCell>
           </TableRow>
         </TableBody>
       </Table>

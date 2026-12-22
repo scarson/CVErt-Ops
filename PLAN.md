@@ -2424,7 +2424,7 @@ The API is designed with frontend consumption in mind:
 ## 21. Data Retention & Cleanup Policy
 
 ### 21.1 Principle
-Retention defaults should be generous enough to be useful out-of-the-box but bounded enough to prevent unbounded storage growth, especially for high-volume tables. Every window is a global setting (`RETENTION_*` env vars, `internal/config/config.go`). A window of -1 keeps that data forever; 0 and any other negative value, and a batch size below 1, stop the process at startup. Three org-scoped tables can also take a per-org window from the org's tier overrides, set by a site admin.
+Retention defaults should be generous enough to be useful out-of-the-box but bounded enough to prevent unbounded storage growth, especially for high-volume tables. Every window is a global setting (`RETENTION_*` env vars, `internal/config/config.go`). A window of -1, or one longer than 100 years, keeps that data forever; 0 and any other negative value, and a batch size below 1, stop the process at startup. Three org-scoped tables can also take a per-org window from the org's tier overrides, set by a site admin.
 
 ### 21.2 Retention Defaults
 
@@ -2447,7 +2447,7 @@ Retention defaults should be generous enough to be useful out-of-the-box but bou
 | `system_jobs_log` | Indefinite | — | One row per completed retention run (§21.3). |
 | `watchlist_items` (removed items) | 30 days after removal (`RETENTION_WATCHLIST_ITEMS_DAYS`), minimum 7 | — | Removing an item, replacing a watchlist's items, or deleting the watchlist soft-deletes rows; the cleanup job hard-deletes rows whose `deleted_at` is older than the window. Live items are never purged. The batch and EPSS alert evaluators read CVE items removed since their cursor to resolve those CVEs' events, and the EPSS evaluator can hold its cursor for three daily runs (§10.3, cursor advancement), so a configured window of 1 to 6 days is raised to 7. |
 
-A negative per-org override keeps that table's rows forever; an override of 0 is ignored with a warning, and the instance's window applies. The planned per-tier ranges (for example "Enterprise: 30–365 days") are not enforced, and every tier has the same defaults.
+A negative per-org override, or one longer than 100 years, keeps that table's rows forever; an override of 0 is ignored with a warning, and the instance's window applies. The planned per-tier ranges (for example "Enterprise: 30–365 days") are not enforced, and every tier has the same defaults.
 
 ### 21.3 Cleanup Implementation
 

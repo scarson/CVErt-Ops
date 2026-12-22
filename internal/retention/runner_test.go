@@ -5,7 +5,9 @@ package retention_test
 import (
 	"context"
 	"database/sql"
+	"math"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -890,6 +892,53 @@ func TestRunner_KeepForeverWindow(t *testing.T) {
 		if got := count(w.table); got != 0 {
 			t.Errorf("%s with the default window: %d rows left, want 0", w.table, got)
 		}
+	}
+}
+
+// TestRunner_VeryLongWindowKeepsRows covers windows meant as "for ever": counted back from
+// the run's start they leave the range of a timestamp or a time.Duration, and the cutoff
+// must not come out in the future.
+func TestRunner_VeryLongWindowKeepsRows(t *testing.T) {
+	t.Parallel()
+	for _, window := range []int{9_999_999, 99_999_999, 999_999_999, math.MaxInt32, math.MaxInt64} {
+		t.Run(strconv.Itoa(window), func(t *testing.T) {
+			t.Parallel()
+			db := testutil.NewTestDB(t)
+			ctx := context.Background()
+			org := db.MustCreateOrg(t, ctx, "LongWindowOrg")
+			cfg := defaultConfig()
+			for _, w := range configuredWindows {
+				w.seed(t, db, org.ID, time.Now().Add(-time.Hour))
+				w.set(&cfg, window)
+			}
+			// This org's own window for one table is as long as the instance's.
+			overridden := db.MustCreateOrg(t, ctx, "LongOverrideOrg")
+			if _, err := db.Pool().Exec(ctx,
+				`UPDATE organizations SET tier_overrides = jsonb_build_object('retention_audit_log_days', $2::bigint) WHERE id = $1`,
+				overridden.ID, window); err != nil {
+				t.Fatalf("set override: %v", err)
+			}
+			execSeed(`INSERT INTO audit_log (org_id, action, entity_type, entity_id, created_at) SELECT org_id, 'create', 'channel', gen_random_uuid(), old FROM arg`)(
+				t, db, overridden.ID, time.Now().Add(-time.Hour))
+
+			runner, _ := newTestRunner(t, db, cfg)
+			if err := runner.Run(ctx); err != nil {
+				t.Fatalf("Run: %v", err)
+			}
+			for _, w := range configuredWindows {
+				want := 1
+				if w.table == "audit_log" {
+					want = 2
+				}
+				var got int
+				if err := db.Pool().QueryRow(ctx, "SELECT count(*) FROM "+w.table).Scan(&got); err != nil {
+					t.Fatalf("count %s: %v", w.table, err)
+				}
+				if got != want {
+					t.Errorf("%s: %d rows left, want %d", w.table, got, want)
+				}
+			}
+		})
 	}
 }
 

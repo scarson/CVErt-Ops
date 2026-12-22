@@ -5463,6 +5463,10 @@
           "id": {
             "type": "string"
           },
+          "last_failure": {
+            "$ref": "#/components/schemas/ReportFailure",
+            "description": "The last failed run. Absent when no run has failed since the last one that succeeded. A report whose run failed stays due, and its run is tried again."
+          },
           "last_run_at": {
             "type": "string"
           },
@@ -5504,6 +5508,7 @@
             "type": "string"
           },
           "watchlist_ids": {
+            "description": "The watchlists that limit the report's digests. Empty: every CVE. A deleted watchlist stays listed until a PATCH leaves it out, and matches no CVE. When every one is deleted, no CVE matches the report.",
             "items": {
               "type": "string"
             },
@@ -5537,6 +5542,28 @@
           "status",
           "created_at",
           "updated_at"
+        ],
+        "type": "object"
+      },
+      "ReportFailure": {
+        "additionalProperties": false,
+        "properties": {
+          "at": {
+            "type": "string"
+          },
+          "cause": {
+            "description": "timeout: the run ran into a time limit. schedule: no next run can be computed from the report's time, timezone and weekday. internal: any other error, which the server's log holds.",
+            "enum": [
+              "timeout",
+              "schedule",
+              "internal"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "at",
+          "cause"
         ],
         "type": "object"
       },

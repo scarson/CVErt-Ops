@@ -57,12 +57,21 @@ type reportEntry struct {
 	NextRunAt         string   `json:"next_run_at"`
 	LastRunAt         *string  `json:"last_run_at,omitzero" nullable:"false"`
 	SeverityThreshold *string  `json:"severity_threshold,omitzero" nullable:"false" enum:"critical,high,medium,low"`
-	WatchlistIDs      []string `json:"watchlist_ids"`
+	WatchlistIDs      []string `json:"watchlist_ids" doc:"The watchlists that limit the report's digests. Empty: every CVE. A deleted watchlist stays listed until a PATCH leaves it out, and matches no CVE. When every one is deleted, no CVE matches the report."`
 	SendOnEmpty       bool     `json:"send_on_empty"`
 	AISummary         bool     `json:"ai_summary"`
 	Status            string   `json:"status" enum:"active,paused"`
 	CreatedAt         string   `json:"created_at"`
 	UpdatedAt         string   `json:"updated_at"`
+
+	LastFailure *reportFailure `json:"last_failure,omitzero" doc:"The last failed run. Absent when no run has failed since the last one that succeeded. A report whose run failed stays due, and its run is tried again."`
+}
+
+// reportFailure is a failed digest run as its org sees it. The error itself is only in the
+// server's log.
+type reportFailure struct {
+	At    string `json:"at"`
+	Cause string `json:"cause" enum:"timeout,schedule,internal" doc:"timeout: the run ran into a time limit. schedule: no next run can be computed from the report's time, timezone and weekday. internal: any other error, which the server's log holds."`
 }
 
 // ── Mapping helpers ───────────────────────────────────────────────────────────
@@ -96,6 +105,12 @@ func reportToEntry(r store.ScheduledReportRow) reportEntry {
 	}
 	if r.SeverityThreshold.Valid {
 		entry.SeverityThreshold = &r.SeverityThreshold.String
+	}
+	if r.LastFailureAt.Valid {
+		entry.LastFailure = &reportFailure{
+			At:    r.LastFailureAt.Time.Format(time.RFC3339),
+			Cause: r.LastFailureCause.String,
+		}
 	}
 	return entry
 }

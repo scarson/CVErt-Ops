@@ -4129,6 +4129,8 @@ export interface components {
             /** @enum {string} */
             frequency: "daily" | "weekly";
             id: string;
+            /** @description The last failed run. Absent when no run has failed since the last one that succeeded. A report whose run failed stays due, and its run is tried again. */
+            last_failure?: components["schemas"]["ReportFailure"];
             last_run_at?: string;
             name: string;
             next_run_at: string;
@@ -4141,12 +4143,21 @@ export interface components {
             status: "active" | "paused";
             timezone: string;
             updated_at: string;
+            /** @description The watchlists that limit the report's digests. Empty: every CVE. A deleted watchlist stays listed until a PATCH leaves it out, and matches no CVE. When every one is deleted, no CVE matches the report. */
             watchlist_ids: string[];
             /**
              * @description The day a weekly report runs, in the report's timezone. Absent from a daily report.
              * @enum {string}
              */
             weekday?: "monday" | "tuesday" | "wednesday" | "thursday" | "friday" | "saturday" | "sunday";
+        };
+        ReportFailure: {
+            at: string;
+            /**
+             * @description timeout: the run ran into a time limit. schedule: no next run can be computed from the report's time, timezone and weekday. internal: any other error, which the server's log holds.
+             * @enum {string}
+             */
+            cause: "timeout" | "schedule" | "internal";
         };
         ResendVerificationOutputBody: {
             /**

@@ -6,9 +6,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
-	"net/http"
-	"net/http/httptest"
-	"sync/atomic"
+	"log/slog"
 	"testing"
 	"time"
 
@@ -36,16 +34,6 @@ func TestWorker_HoldsSuspendedOrgDeliveries(t *testing.T) {
 	s := testutil.NewTestDB(t)
 	ctx := context.Background()
 
-	// newReceiver returns a webhook receiver and a count of the requests it got.
-	newReceiver := func() (*httptest.Server, *atomic.Int32) {
-		var hits atomic.Int32
-		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-			hits.Add(1)
-			w.WriteHeader(http.StatusOK)
-		}))
-		t.Cleanup(srv.Close)
-		return srv, &hits
-	}
 	// queue creates a rule bound to a webhook channel of orgID and a due delivery for it.
 	queue := func(orgID uuid.UUID, url, name string) uuid.UUID {
 		t.Helper()
@@ -78,18 +66,17 @@ func TestWorker_HoldsSuspendedOrgDeliveries(t *testing.T) {
 		return status, attempts, lastError
 	}
 
-	suspendedSrv, suspendedHits := newReceiver()
-	otherSrv, otherHits := newReceiver()
+	suspendedRecv, otherRecv := newWebhookReceiver(t, nil), newWebhookReceiver(t, nil)
 	suspendedOrg := s.MustCreateOrg(t, ctx, "HeldDeliveryOrg")
 	otherOrg := s.MustCreateOrg(t, ctx, "UnsuspendedDeliveryOrg")
 	held := []uuid.UUID{
-		queue(suspendedOrg.ID, suspendedSrv.URL, "HeldFirst"),
-		queue(suspendedOrg.ID, suspendedSrv.URL, "HeldSecond"),
+		queue(suspendedOrg.ID, suspendedRecv.URL, "HeldFirst"),
+		queue(suspendedOrg.ID, suspendedRecv.URL, "HeldSecond"),
 	}
-	other := queue(otherOrg.ID, otherSrv.URL, "NotHeld")
+	other := queue(otherOrg.ID, otherRecv.URL, "NotHeld")
 
 	setOrgSuspended(t, s, suspendedOrg.ID, true)
-	w := newTestWorker(s, plainHTTPClient(t), notify.WorkerConfig{
+	w := newTestWorker(s, receiverClient(t, suspendedRecv.URL, otherRecv.URL), notify.WorkerConfig{
 		ClaimBatchSize:      10,
 		MaxAttempts:         3,
 		BackoffBaseSeconds:  1,
@@ -97,7 +84,7 @@ func TestWorker_HoldsSuspendedOrgDeliveries(t *testing.T) {
 	})
 	w.RunOnce(ctx)
 
-	if n := suspendedHits.Load(); n != 0 {
+	if n := len(suspendedRecv.received()); n != 0 {
 		t.Fatalf("suspended org's receiver got %d requests, want 0", n)
 	}
 	for _, id := range held {
@@ -108,8 +95,8 @@ func TestWorker_HoldsSuspendedOrgDeliveries(t *testing.T) {
 		}
 	}
 	// The other org's delivery in the same claim is sent.
-	if status, _, _ := readDelivery(other); status != "succeeded" || otherHits.Load() != 1 {
-		t.Errorf("other org's delivery: status=%q hits=%d, want succeeded and 1", status, otherHits.Load())
+	if status, _, _ := readDelivery(other); status != "succeeded" || len(otherRecv.received()) != 1 {
+		t.Errorf("other org's delivery: status=%q hits=%d, want succeeded and 1", status, len(otherRecv.received()))
 	}
 
 	// After unsuspend, the held deliveries are sent.
@@ -120,7 +107,7 @@ func TestWorker_HoldsSuspendedOrgDeliveries(t *testing.T) {
 			t.Errorf("held delivery %v after unsuspend: status=%q, want succeeded", id, status)
 		}
 	}
-	if n := suspendedHits.Load(); n != 2 {
+	if n := len(suspendedRecv.received()); n != 2 {
 		t.Errorf("suspended org's receiver after unsuspend: %d requests, want 2", n)
 	}
 }
@@ -163,13 +150,16 @@ func TestDigest_SuspendedOrgReportAdvancesWithoutDelivery(t *testing.T) {
 	}
 
 	setOrgSuspended(t, s, org.ID, true)
-	w := newTestWorker(s, plainHTTPClient(t), notify.WorkerConfig{
+	w := newTestWorker(s, receiverClient(t), notify.WorkerConfig{
 		ClaimBatchSize:      10,
 		MaxAttempts:         3,
 		BackoffBaseSeconds:  1,
 		MaxConcurrentPerOrg: 4,
 	})
+	logs := notify.CaptureLog(w)
 	w.RunDigestOnce(ctx)
+	assertLogged(t, logs, slog.LevelInfo, "digest skipped: organization suspended",
+		"report_id="+report.ID.String(), "org_id="+org.ID.String())
 
 	countDeliveries := func() int {
 		t.Helper()

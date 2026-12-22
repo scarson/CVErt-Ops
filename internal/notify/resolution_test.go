@@ -5,9 +5,7 @@ package notify_test
 import (
 	"context"
 	"encoding/json"
-	"io"
-	"net/http"
-	"net/http/httptest"
+	"log/slog"
 	"reflect"
 	"strconv"
 	"strings"
@@ -286,20 +284,11 @@ var resolutionWorkerConfig = notify.WorkerConfig{
 // delivers it, and returns the request body the receiver got.
 func webhookBodyAfterDelivery(t *testing.T, s *testutil.TestDB, ctx context.Context, name string, enqueue func(orgID, ruleID uuid.UUID)) []byte {
 	t.Helper()
-	bodies := make(chan []byte, 1)
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		body, err := io.ReadAll(r.Body)
-		if err != nil {
-			t.Errorf("read webhook body: %v", err)
-		}
-		bodies <- body
-		w.WriteHeader(http.StatusOK)
-	}))
-	defer srv.Close()
+	recv := newWebhookReceiver(t, nil)
 
 	org := s.MustCreateOrg(t, ctx, name)
 	rule := mustCreateAlertRule(t, s, ctx, org.ID, name)
-	cfg, _ := json.Marshal(map[string]string{"url": srv.URL})
+	cfg, _ := json.Marshal(map[string]string{"url": recv.URL})
 	chanRow, _, err := notify.CreateChannel(s, ctx, org.ID, name, "webhook", json.RawMessage(cfg))
 	if err != nil {
 		t.Fatalf("CreateNotificationChannel: %v", err)
@@ -309,15 +298,13 @@ func webhookBodyAfterDelivery(t *testing.T, s *testutil.TestDB, ctx context.Cont
 	}
 	enqueue(org.ID, rule.ID)
 
-	runClaimUntilAttempted(t, s, ctx, newTestWorker(s, plainHTTPClient(t), resolutionWorkerConfig))
+	runClaimUntilAttempted(t, s, ctx, newTestWorker(s, receiverClient(t, recv.URL), resolutionWorkerConfig))
 
-	select {
-	case body := <-bodies:
-		return body
-	default:
-		t.Fatal("webhook receiver got no request")
-		return nil
+	bodies := recv.received()
+	if len(bodies) != 1 {
+		t.Fatalf("webhook receiver got %d requests, want 1", len(bodies))
 	}
+	return bodies[0]
 }
 
 func TestWorker_ResolutionWebhookBodyNamesEventType(t *testing.T) {
@@ -403,13 +390,16 @@ func TestWorker_ResolutionEmailReachesSMTP(t *testing.T) {
 	if err != nil {
 		t.Fatalf("closed port %q: %v", port, err)
 	}
-	w := notify.NewWorker(s.Store, plainHTTPClient(t), resolutionWorkerConfig, notify.FixedSMTP(notify.SmtpConfig{
+	w := notify.NewWorker(s.Store, receiverClient(t), resolutionWorkerConfig, notify.FixedSMTP(notify.SmtpConfig{
 		Host: "127.0.0.1", // nothing listens on port
 		Port: portNum,
 		From: "test@example.com",
 	}), "https://cvert.example.com", notify.SecretKeys)
+	logs := notify.CaptureLog(w)
 	runClaimUntilAttempted(t, s, ctx, w)
-	if lastError, _ := scanDeliveryErrors(t, s, ctx, chanRow.ID); !strings.Contains(lastError, "dial tcp 127.0.0.1:"+port) {
+	lastError, _ := scanDeliveryErrors(t, s, ctx, chanRow.ID)
+	assertLogged(t, logs, slog.LevelWarn, "delivery failed", "type=email", "err="+strconv.Quote(lastError), "attempt=1")
+	if !strings.Contains(lastError, "dial tcp 127.0.0.1:"+port) {
 		t.Errorf("last_error = %q, want a failed dial to the SMTP address 127.0.0.1:%s", lastError, port)
 	}
 

@@ -11,7 +11,6 @@ import (
 	"maps"
 	"net"
 	"net/http"
-	"net/http/httptest"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -25,8 +24,9 @@ import (
 	"github.com/scarson/cvert-ops/internal/testutil"
 )
 
-// plainHTTPClient returns a plain http.Client suitable for tests, on a transport of the
-// test's own. safeurl blocks 127.0.0.1 used by httptest servers.
+// plainHTTPClient returns a plain http.Client on a transport of the test's own, for a
+// worker that sends nothing over HTTP. A test that delivers to a receiver uses
+// receiverClient, the client production delivers with.
 func plainHTTPClient(t *testing.T) *http.Client {
 	t.Helper()
 	return &http.Client{
@@ -58,14 +58,11 @@ func TestRunClaimUntilAttempted_DeliveryAheadOfDatabaseClock(t *testing.T) {
 	s := testutil.NewTestDB(t)
 	ctx := context.Background()
 
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.WriteHeader(http.StatusOK)
-	}))
-	defer srv.Close()
+	recv := newWebhookReceiver(t, nil)
 
 	org := s.MustCreateOrg(t, ctx, "WorkerClockAheadOrg")
 	rule := mustCreateAlertRule(t, s, ctx, org.ID, "WorkerClockAheadRule")
-	cfg, _ := json.Marshal(map[string]string{"url": srv.URL})
+	cfg, _ := json.Marshal(map[string]string{"url": recv.URL})
 	chanRow, _, err := notify.CreateChannel(s, ctx, org.ID, "WorkerClockAheadChan", "webhook", json.RawMessage(cfg))
 	if err != nil {
 		t.Fatalf("CreateNotificationChannel: %v", err)
@@ -83,7 +80,7 @@ func TestRunClaimUntilAttempted_DeliveryAheadOfDatabaseClock(t *testing.T) {
 		t.Fatalf("move send_after ahead of the database clock: %v", err)
 	}
 
-	w := newTestWorker(s, plainHTTPClient(t), notify.WorkerConfig{
+	w := newTestWorker(s, receiverClient(t, recv.URL), notify.WorkerConfig{
 		ClaimBatchSize:      10,
 		MaxAttempts:         3,
 		BackoffBaseSeconds:  1,
@@ -106,19 +103,13 @@ func TestWorker_ClaimsAndDeliversPendingRow(t *testing.T) {
 	s := testutil.NewTestDB(t)
 	ctx := context.Background()
 
-	// Set up a test HTTP server that records calls and returns 200.
-	var called atomic.Int32
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		called.Add(1)
-		w.WriteHeader(http.StatusOK)
-	}))
-	defer srv.Close()
+	recv := newWebhookReceiver(t, nil)
 
 	org := s.MustCreateOrg(t, ctx, "WorkerDeliverOrg")
 	rule := mustCreateAlertRule(t, s, ctx, org.ID, "WorkerDeliverRule")
 
 	// Create a channel pointing at the test server.
-	cfg, _ := json.Marshal(map[string]string{"url": srv.URL})
+	cfg, _ := json.Marshal(map[string]string{"url": recv.URL})
 	chanRow, _, err := notify.CreateChannel(s, ctx, org.ID, "WorkerDeliverChan", "webhook", json.RawMessage(cfg))
 	if err != nil {
 		t.Fatalf("CreateNotificationChannel: %v", err)
@@ -134,7 +125,7 @@ func TestWorker_ClaimsAndDeliversPendingRow(t *testing.T) {
 		t.Fatalf("UpsertDelivery: %v", err)
 	}
 
-	w := newTestWorker(s, plainHTTPClient(t), notify.WorkerConfig{
+	w := newTestWorker(s, receiverClient(t, recv.URL), notify.WorkerConfig{
 		ClaimBatchSize:      10,
 		MaxAttempts:         3,
 		BackoffBaseSeconds:  1,
@@ -143,7 +134,7 @@ func TestWorker_ClaimsAndDeliversPendingRow(t *testing.T) {
 	runClaimUntilAttempted(t, s, ctx, w)
 
 	// The test server must have received exactly one call.
-	if n := called.Load(); n != 1 {
+	if n := len(recv.received()); n != 1 {
 		t.Errorf("webhook calls = %d, want 1", n)
 	}
 
@@ -166,15 +157,12 @@ func TestWorker_RetryOnNon2xx(t *testing.T) {
 	ctx := context.Background()
 
 	// Server always returns 500.
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.WriteHeader(http.StatusInternalServerError)
-	}))
-	defer srv.Close()
+	recv := newWebhookReceiver(t, answerEvery(http.StatusInternalServerError))
 
 	org := s.MustCreateOrg(t, ctx, "WorkerRetryOrg")
 	rule := mustCreateAlertRule(t, s, ctx, org.ID, "WorkerRetryRule")
 
-	cfg, _ := json.Marshal(map[string]string{"url": srv.URL})
+	cfg, _ := json.Marshal(map[string]string{"url": recv.URL})
 	chanRow, _, err := notify.CreateChannel(s, ctx, org.ID, "WorkerRetryChan", "webhook", json.RawMessage(cfg))
 	if err != nil {
 		t.Fatalf("CreateNotificationChannel: %v", err)
@@ -189,13 +177,16 @@ func TestWorker_RetryOnNon2xx(t *testing.T) {
 		t.Fatalf("UpsertDelivery: %v", err)
 	}
 
-	w := newTestWorker(s, plainHTTPClient(t), notify.WorkerConfig{
+	w := newTestWorker(s, receiverClient(t, recv.URL), notify.WorkerConfig{
 		ClaimBatchSize:      10,
 		MaxAttempts:         3,
 		BackoffBaseSeconds:  1,
 		MaxConcurrentPerOrg: 4,
 	})
+	logs := notify.CaptureLog(w)
 	runClaimUntilAttempted(t, s, ctx, w)
+	assertLogged(t, logs, slog.LevelWarn, "delivery failed",
+		"err="+strconv.Quote("webhook POST: unexpected status 500"), "attempt=1")
 
 	// After one failed attempt the row should be requeued (pending) with attempt_count=1.
 	var status string
@@ -238,14 +229,11 @@ func TestWorker_RefusedDestinationWithheldFromOrg(t *testing.T) {
 	s := testutil.NewTestDB(t)
 	ctx := context.Background()
 
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.WriteHeader(http.StatusOK)
-	}))
-	defer srv.Close()
+	recv := newWebhookReceiver(t, nil)
 
 	org := s.MustCreateOrg(t, ctx, "WorkerRefusedOrg")
 	rule := mustCreateAlertRule(t, s, ctx, org.ID, "WorkerRefusedRule")
-	cfg, _ := json.Marshal(map[string]string{"url": srv.URL})
+	cfg, _ := json.Marshal(map[string]string{"url": recv.URL})
 	chanRow, _, err := notify.CreateChannel(s, ctx, org.ID, "WorkerRefusedChan", "webhook", json.RawMessage(cfg))
 	if err != nil {
 		t.Fatalf("CreateNotificationChannel: %v", err)
@@ -269,12 +257,14 @@ func TestWorker_RefusedDestinationWithheldFromOrg(t *testing.T) {
 		BackoffBaseSeconds:  1,
 		MaxConcurrentPerOrg: 4,
 	})
+	logs := notify.CaptureLog(w)
 	runClaimUntilAttempted(t, s, ctx, w)
 
 	lastError, lastErrorForOrg := scanDeliveryErrors(t, s, ctx, chanRow.ID)
 	if !strings.Contains(lastError, "127.0.0.1") {
 		t.Errorf("last_error = %q, want the refused address for site admins", lastError)
 	}
+	assertLogged(t, logs, slog.LevelWarn, "delivery failed", "err="+strconv.Quote(lastError), "attempt=1")
 	if lastErrorForOrg != notify.ErrCauseWithheld.Error() {
 		t.Errorf("last_error_for_org = %q, want %q", lastErrorForOrg, notify.ErrCauseWithheld.Error())
 	}
@@ -293,7 +283,7 @@ func TestWorker_FailedDeliveryErrorHidesURLPath(t *testing.T) {
 	chanID := queueDeliveryForStoredConfig(t, s, ctx, "WorkerHiddenPath", "webhook",
 		`{"url":"http://127.0.0.1:`+port+`/services/T0000/B0000/`+secret+`"}`)
 
-	w := newTestWorker(s, plainHTTPClient(t), notify.WorkerConfig{
+	w := newTestWorker(s, receiverClient(t, "http://127.0.0.1:"+port), notify.WorkerConfig{
 		ClaimBatchSize:      10,
 		MaxAttempts:         3,
 		BackoffBaseSeconds:  1,
@@ -328,13 +318,15 @@ func TestWorker_MalformedRedirectLocationHidesURLPath(t *testing.T) {
 
 	// One delivery per Location shape, all attempted by one claim.
 	chanIDs := map[string]uuid.UUID{}
+	var receiverURLs []string
 	for name, location := range malformedLocations {
 		srv := redirectEchoingPath(t, location)
+		receiverURLs = append(receiverURLs, srv.URL)
 		chanIDs[name] = queueDeliveryForStoredConfig(t, s, ctx, "WorkerRedirectEcho"+name, "webhook",
 			`{"url":"`+srv.URL+`/services/T0/B0/secret"}`)
 	}
 
-	w := newTestWorker(s, plainHTTPClient(t), notify.WorkerConfig{
+	w := newTestWorker(s, receiverClient(t, receiverURLs...), notify.WorkerConfig{
 		ClaimBatchSize:      10,
 		MaxAttempts:         3,
 		BackoffBaseSeconds:  1,
@@ -370,15 +362,12 @@ func TestWorker_ExhaustsAfterMaxAttempts(t *testing.T) {
 	ctx := context.Background()
 
 	// Server always returns 502.
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.WriteHeader(http.StatusBadGateway)
-	}))
-	defer srv.Close()
+	recv := newWebhookReceiver(t, answerEvery(http.StatusBadGateway))
 
 	org := s.MustCreateOrg(t, ctx, "WorkerExhaustOrg")
 	rule := mustCreateAlertRule(t, s, ctx, org.ID, "WorkerExhaustRule")
 
-	cfg, _ := json.Marshal(map[string]string{"url": srv.URL})
+	cfg, _ := json.Marshal(map[string]string{"url": recv.URL})
 	chanRow, _, err := notify.CreateChannel(s, ctx, org.ID, "WorkerExhaustChan", "webhook", json.RawMessage(cfg))
 	if err != nil {
 		t.Fatalf("CreateNotificationChannel: %v", err)
@@ -400,13 +389,16 @@ func TestWorker_ExhaustsAfterMaxAttempts(t *testing.T) {
 		t.Fatalf("pre-seed attempt_count: %v", err)
 	}
 
-	w := newTestWorker(s, plainHTTPClient(t), notify.WorkerConfig{
+	w := newTestWorker(s, receiverClient(t, recv.URL), notify.WorkerConfig{
 		ClaimBatchSize:      10,
 		MaxAttempts:         4,
 		BackoffBaseSeconds:  1,
 		MaxConcurrentPerOrg: 4,
 	})
+	logs := notify.CaptureLog(w)
 	runClaimUntilAttempted(t, s, ctx, w)
+	assertLogged(t, logs, slog.LevelWarn, "delivery failed",
+		"err="+strconv.Quote("webhook POST: unexpected status 502"), "attempt=4")
 
 	// With attempt_count starting at 3, nextAttempt=4 >= MaxAttempts=4, so must be exhausted.
 	var status string
@@ -441,13 +433,15 @@ func TestWorker_ExhaustsIfChannelDeleted(t *testing.T) {
 		t.Fatalf("SoftDeleteNotificationChannel: %v", err)
 	}
 
-	w := newTestWorker(s, plainHTTPClient(t), notify.WorkerConfig{
+	w := newTestWorker(s, receiverClient(t), notify.WorkerConfig{
 		ClaimBatchSize:      10,
 		MaxAttempts:         4,
 		BackoffBaseSeconds:  1,
 		MaxConcurrentPerOrg: 5,
 	})
+	logs := notify.CaptureLog(w)
 	runClaimUntilAttempted(t, s, ctx, w)
+	assertLogged(t, logs, slog.LevelError, "get channel for delivery", "channel_id="+chanID.String())
 
 	var status string
 	if err := s.DB().QueryRowContext(ctx,
@@ -493,7 +487,7 @@ func TestWorker_ExhaustsUnknownChannelType(t *testing.T) {
 		t.Fatalf("UpsertDelivery: %v", err)
 	}
 
-	w := newTestWorker(s, plainHTTPClient(t), notify.WorkerConfig{
+	w := newTestWorker(s, receiverClient(t), notify.WorkerConfig{
 		ClaimBatchSize:      10,
 		MaxAttempts:         4,
 		BackoffBaseSeconds:  1,
@@ -562,7 +556,7 @@ func TestWorker_EmailChannel_InvalidSMTP(t *testing.T) {
 	if err != nil {
 		t.Fatalf("closed port %q: %v", port, err)
 	}
-	w := notify.NewWorker(s.Store, plainHTTPClient(t), notify.WorkerConfig{
+	w := notify.NewWorker(s.Store, receiverClient(t), notify.WorkerConfig{
 		ClaimBatchSize:      10,
 		MaxAttempts:         3,
 		BackoffBaseSeconds:  1,
@@ -572,8 +566,11 @@ func TestWorker_EmailChannel_InvalidSMTP(t *testing.T) {
 		Port: portNum,
 		From: "test@example.com",
 	}), "https://cvert.example.com", notify.SecretKeys)
+	logs := notify.CaptureLog(w)
 	runClaimUntilAttempted(t, s, ctx, w)
-	if lastError, _ := scanDeliveryErrors(t, s, ctx, chanID); !strings.Contains(lastError, "dial tcp 127.0.0.1:"+port) {
+	lastError, _ := scanDeliveryErrors(t, s, ctx, chanID)
+	assertLogged(t, logs, slog.LevelWarn, "delivery failed", "type=email", "err="+strconv.Quote(lastError), "attempt=1")
+	if !strings.Contains(lastError, "dial tcp 127.0.0.1:"+port) {
 		t.Errorf("last_error = %q, want a failed dial to the SMTP address 127.0.0.1:%s", lastError, port)
 	}
 
@@ -608,7 +605,7 @@ func TestWorker_EmailUsesCurrentSMTP(t *testing.T) {
 	}
 	var current atomic.Pointer[notify.SmtpConfig]
 	current.Store(&notify.SmtpConfig{Host: "startup-smtp.invalid", Port: 25, From: "test@example.com"})
-	w := notify.NewWorker(s.Store, plainHTTPClient(t), notify.WorkerConfig{
+	w := notify.NewWorker(s.Store, receiverClient(t), notify.WorkerConfig{
 		ClaimBatchSize:      10,
 		MaxAttempts:         3,
 		BackoffBaseSeconds:  1,
@@ -616,8 +613,11 @@ func TestWorker_EmailUsesCurrentSMTP(t *testing.T) {
 	}, func() notify.SmtpConfig { return *current.Load() }, "https://cvert.example.com", notify.SecretKeys)
 	current.Store(&notify.SmtpConfig{Host: "127.0.0.1", Port: portNum, From: "test@example.com"})
 
+	logs := notify.CaptureLog(w)
 	runClaimUntilAttempted(t, s, ctx, w)
-	if lastError, _ := scanDeliveryErrors(t, s, ctx, chanID); !strings.Contains(lastError, "dial tcp 127.0.0.1:"+port) {
+	lastError, _ := scanDeliveryErrors(t, s, ctx, chanID)
+	assertLogged(t, logs, slog.LevelWarn, "delivery failed", "type=email", "err="+strconv.Quote(lastError), "attempt=1")
+	if !strings.Contains(lastError, "dial tcp 127.0.0.1:"+port) {
 		t.Errorf("last_error = %q, want a failed dial to the current SMTP address 127.0.0.1:%s", lastError, port)
 	}
 }
@@ -644,8 +644,9 @@ func queueDeliveryForStoredConfig(t *testing.T, s *testutil.TestDB, ctx context.
 }
 
 // assertConfigFailure checks that the channel's delivery failed permanently on its
-// first attempt with a reason containing wantReason, shown to org members as well.
-func assertConfigFailure(t *testing.T, s *testutil.TestDB, ctx context.Context, chanID uuid.UUID, wantReason string) {
+// first attempt with a reason containing wantReason, shown to org members as well, and
+// that the worker logged the reason.
+func assertConfigFailure(t *testing.T, s *testutil.TestDB, ctx context.Context, logs *notify.LogCapture, chanID uuid.UUID, wantReason string) {
 	t.Helper()
 	var status string
 	if err := s.DB().QueryRowContext(ctx,
@@ -664,6 +665,7 @@ func assertConfigFailure(t *testing.T, s *testutil.TestDB, ctx context.Context, 
 	if lastErrorForOrg != lastError {
 		t.Errorf("last_error_for_org = %q, want %q", lastErrorForOrg, lastError)
 	}
+	assertLogged(t, logs, slog.LevelWarn, "permanent delivery failure", "err="+strconv.Quote(lastError))
 }
 
 // TestWorker_EmailConfigCaseVariantFailsPermanently covers a stored email config whose
@@ -694,7 +696,7 @@ func TestWorker_EmailConfigCaseVariantFailsPermanently(t *testing.T) {
 	chanID := queueDeliveryForStoredConfig(t, s, ctx, "WorkerEmailCaseVariant", "email",
 		`{"Recipients":["a@example.com"]}`)
 
-	w := notify.NewWorker(s.Store, plainHTTPClient(t), notify.WorkerConfig{
+	w := notify.NewWorker(s.Store, receiverClient(t), notify.WorkerConfig{
 		ClaimBatchSize:      10,
 		MaxAttempts:         3,
 		BackoffBaseSeconds:  1,
@@ -704,12 +706,13 @@ func TestWorker_EmailConfigCaseVariantFailsPermanently(t *testing.T) {
 		Port: ln.Addr().(*net.TCPAddr).Port,
 		From: "test@example.com",
 	}), "https://cvert.example.com", notify.SecretKeys)
+	logs := notify.CaptureLog(w)
 	runClaimUntilAttempted(t, s, ctx, w)
 
 	if n := smtpConns.Load(); n != 0 {
 		t.Errorf("SMTP connections = %d, want 0", n)
 	}
-	assertConfigFailure(t, s, ctx, chanID, "parse email config")
+	assertConfigFailure(t, s, ctx, logs, chanID, "parse email config")
 }
 
 // TestWorker_WebhookHeaderNotStringFailsPermanently covers a stored webhook config with a
@@ -720,28 +723,24 @@ func TestWorker_WebhookHeaderNotStringFailsPermanently(t *testing.T) {
 	s := testutil.NewTestDB(t)
 	ctx := context.Background()
 
-	var called atomic.Int32
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		called.Add(1)
-		w.WriteHeader(http.StatusOK)
-	}))
-	defer srv.Close()
+	recv := newWebhookReceiver(t, nil)
 
 	chanID := queueDeliveryForStoredConfig(t, s, ctx, "WorkerWebhookHeaderType", "webhook",
-		`{"url":"`+srv.URL+`","custom_headers":{"X-A":1}}`)
+		`{"url":"`+recv.URL+`","custom_headers":{"X-A":1}}`)
 
-	w := newTestWorker(s, plainHTTPClient(t), notify.WorkerConfig{
+	w := newTestWorker(s, receiverClient(t, recv.URL), notify.WorkerConfig{
 		ClaimBatchSize:      10,
 		MaxAttempts:         3,
 		BackoffBaseSeconds:  1,
 		MaxConcurrentPerOrg: 4,
 	})
+	logs := notify.CaptureLog(w)
 	runClaimUntilAttempted(t, s, ctx, w)
 
-	if n := called.Load(); n != 0 {
+	if n := len(recv.received()); n != 0 {
 		t.Errorf("webhook calls = %d, want 0", n)
 	}
-	assertConfigFailure(t, s, ctx, chanID, "parse webhook config")
+	assertConfigFailure(t, s, ctx, logs, chanID, "parse webhook config")
 }
 
 // TestWorker_WebhookBlankURLFailsPermanently covers a stored webhook config whose url is
@@ -753,15 +752,16 @@ func TestWorker_WebhookBlankURLFailsPermanently(t *testing.T) {
 
 	chanID := queueDeliveryForStoredConfig(t, s, ctx, "WorkerWebhookBlankURL", "webhook", `{"url":"  "}`)
 
-	w := newTestWorker(s, plainHTTPClient(t), notify.WorkerConfig{
+	w := newTestWorker(s, receiverClient(t), notify.WorkerConfig{
 		ClaimBatchSize:      10,
 		MaxAttempts:         3,
 		BackoffBaseSeconds:  1,
 		MaxConcurrentPerOrg: 4,
 	})
+	logs := notify.CaptureLog(w)
 	runClaimUntilAttempted(t, s, ctx, w)
 
-	assertConfigFailure(t, s, ctx, chanID, "webhook config must include a non-empty url")
+	assertConfigFailure(t, s, ctx, logs, chanID, "webhook config must include a non-empty url")
 }
 
 // TestWorker_WebhookReservedHeaderFailsPermanently covers a stored webhook config that
@@ -771,28 +771,24 @@ func TestWorker_WebhookReservedHeaderFailsPermanently(t *testing.T) {
 	s := testutil.NewTestDB(t)
 	ctx := context.Background()
 
-	var called atomic.Int32
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		called.Add(1)
-		w.WriteHeader(http.StatusOK)
-	}))
-	defer srv.Close()
+	recv := newWebhookReceiver(t, nil)
 
 	chanID := queueDeliveryForStoredConfig(t, s, ctx, "WorkerWebhookReservedHeader", "webhook",
-		`{"url":"`+srv.URL+`","custom_headers":{"X-CVErt-Timestamp":"0"}}`)
+		`{"url":"`+recv.URL+`","custom_headers":{"X-CVErt-Timestamp":"0"}}`)
 
-	w := newTestWorker(s, plainHTTPClient(t), notify.WorkerConfig{
+	w := newTestWorker(s, receiverClient(t, recv.URL), notify.WorkerConfig{
 		ClaimBatchSize:      10,
 		MaxAttempts:         3,
 		BackoffBaseSeconds:  1,
 		MaxConcurrentPerOrg: 4,
 	})
+	logs := notify.CaptureLog(w)
 	runClaimUntilAttempted(t, s, ctx, w)
 
-	if n := called.Load(); n != 0 {
+	if n := len(recv.received()); n != 0 {
 		t.Errorf("webhook calls = %d, want 0", n)
 	}
-	assertConfigFailure(t, s, ctx, chanID, "custom_headers cannot set X-Cvert-Timestamp")
+	assertConfigFailure(t, s, ctx, logs, chanID, "custom_headers cannot set X-Cvert-Timestamp")
 }
 
 // TestWorker_EmailRecipientInvalidFailsPermanently covers a stored email config whose
@@ -822,7 +818,7 @@ func TestWorker_EmailRecipientInvalidFailsPermanently(t *testing.T) {
 	chanID := queueDeliveryForStoredConfig(t, s, ctx, "WorkerEmailRecipientInvalid", "email",
 		`{"recipients":["not-an-email"]}`)
 
-	w := notify.NewWorker(s.Store, plainHTTPClient(t), notify.WorkerConfig{
+	w := notify.NewWorker(s.Store, receiverClient(t), notify.WorkerConfig{
 		ClaimBatchSize:      10,
 		MaxAttempts:         3,
 		BackoffBaseSeconds:  1,
@@ -832,12 +828,13 @@ func TestWorker_EmailRecipientInvalidFailsPermanently(t *testing.T) {
 		Port: ln.Addr().(*net.TCPAddr).Port,
 		From: "test@example.com",
 	}), "https://cvert.example.com", notify.SecretKeys)
+	logs := notify.CaptureLog(w)
 	runClaimUntilAttempted(t, s, ctx, w)
 
 	if n := smtpConns.Load(); n != 0 {
 		t.Errorf("SMTP connections = %d, want 0", n)
 	}
-	assertConfigFailure(t, s, ctx, chanID, "invalid email recipient")
+	assertConfigFailure(t, s, ctx, logs, chanID, "invalid email recipient")
 	// Org viewers read last_error_for_org, and audit masking hides a recipient
 	// without '@', so neither error may name the stored recipient.
 	lastError, lastErrorForOrg := scanDeliveryErrors(t, s, ctx, chanID)
@@ -856,13 +853,14 @@ func TestWorker_RetentionSchedule(t *testing.T) {
 	ctx := context.Background()
 
 	// With RetentionEnabled=false, no job should be enqueued.
-	wDisabled := newTestWorker(s, plainHTTPClient(t), notify.WorkerConfig{
+	wDisabled := newTestWorker(s, receiverClient(t), notify.WorkerConfig{
 		ClaimBatchSize:      10,
 		MaxAttempts:         3,
 		BackoffBaseSeconds:  1,
 		MaxConcurrentPerOrg: 4,
 		RetentionEnabled:    false,
 	})
+	disabledLogs := notify.CaptureLog(wDisabled)
 	wDisabled.RunRetentionScheduleOnce(ctx)
 
 	var count int
@@ -874,15 +872,19 @@ func TestWorker_RetentionSchedule(t *testing.T) {
 	if count != 0 {
 		t.Errorf("RetentionEnabled=false: job count = %d, want 0", count)
 	}
+	if out := disabledLogs.String(); out != "" {
+		t.Errorf("RetentionEnabled=false: worker logged:\n%s", out)
+	}
 
 	// With RetentionEnabled=true, a job should be enqueued.
-	wEnabled := newTestWorker(s, plainHTTPClient(t), notify.WorkerConfig{
+	wEnabled := newTestWorker(s, receiverClient(t), notify.WorkerConfig{
 		ClaimBatchSize:      10,
 		MaxAttempts:         3,
 		BackoffBaseSeconds:  1,
 		MaxConcurrentPerOrg: 4,
 		RetentionEnabled:    true,
 	})
+	enabledLogs := notify.CaptureLog(wEnabled)
 	wEnabled.RunRetentionScheduleOnce(ctx)
 
 	if err := s.DB().QueryRowContext(ctx,
@@ -905,6 +907,9 @@ func TestWorker_RetentionSchedule(t *testing.T) {
 	if count != 1 {
 		t.Errorf("second schedule: job count = %d, want 1 (no duplicate)", count)
 	}
+	if n := strings.Count(enabledLogs.String(), "enqueued retention cleanup job"); n != 1 {
+		t.Errorf("worker logged %d enqueued jobs, want 1; log:\n%s", n, enabledLogs)
+	}
 }
 
 // TestWorker_StartChecksRetention covers a process that restarts more often than the
@@ -912,13 +917,14 @@ func TestWorker_RetentionSchedule(t *testing.T) {
 func TestWorker_StartChecksRetention(t *testing.T) {
 	t.Parallel()
 	s := testutil.NewTestDB(t)
-	w := newTestWorker(s, plainHTTPClient(t), notify.WorkerConfig{
+	w := newTestWorker(s, receiverClient(t), notify.WorkerConfig{
 		ClaimBatchSize:      10,
 		MaxAttempts:         3,
 		BackoffBaseSeconds:  1,
 		MaxConcurrentPerOrg: 4,
 		RetentionEnabled:    true,
 	})
+	logs := notify.CaptureLog(w)
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	go func() {
@@ -937,6 +943,9 @@ func TestWorker_StartChecksRetention(t *testing.T) {
 			t.Fatalf("HasPendingOrRunningJob: %v", err)
 		}
 		if has {
+			cancel()
+			<-done
+			assertLogged(t, logs, slog.LevelInfo, "enqueued retention cleanup job")
 			return
 		}
 		if time.Now().After(deadline) {
@@ -952,15 +961,12 @@ func TestWorker_BackoffSeconds_ReflectedInSendAfter(t *testing.T) {
 	ctx := context.Background()
 
 	// Server always returns 500 → triggers retry with backoff.
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.WriteHeader(http.StatusInternalServerError)
-	}))
-	defer srv.Close()
+	recv := newWebhookReceiver(t, answerEvery(http.StatusInternalServerError))
 
 	org := s.MustCreateOrg(t, ctx, "WorkerBackoffOrg")
 	rule := mustCreateAlertRule(t, s, ctx, org.ID, "WorkerBackoffRule")
 
-	cfg, _ := json.Marshal(map[string]string{"url": srv.URL})
+	cfg, _ := json.Marshal(map[string]string{"url": recv.URL})
 	chanRow, _, err := notify.CreateChannel(s, ctx, org.ID, "WorkerBackoffChan", "webhook", json.RawMessage(cfg))
 	if err != nil {
 		t.Fatalf("CreateNotificationChannel: %v", err)
@@ -975,13 +981,16 @@ func TestWorker_BackoffSeconds_ReflectedInSendAfter(t *testing.T) {
 		t.Fatalf("UpsertDelivery: %v", err)
 	}
 
-	w := newTestWorker(s, plainHTTPClient(t), notify.WorkerConfig{
+	w := newTestWorker(s, receiverClient(t, recv.URL), notify.WorkerConfig{
 		ClaimBatchSize:      10,
 		MaxAttempts:         5,
 		BackoffBaseSeconds:  10,
 		MaxConcurrentPerOrg: 4,
 	})
+	logs := notify.CaptureLog(w)
 	runClaimUntilAttempted(t, s, ctx, w)
+	assertLogged(t, logs, slog.LevelWarn, "delivery failed",
+		"err="+strconv.Quote("webhook POST: unexpected status 500"), "attempt=1")
 
 	// After first failure (attempt=1), backoff = 10 * 2^0 * [0.5,1.5) = [5,15) seconds.
 	// The retry sets send_after and updated_at from one now(), so their difference is the backoff.
@@ -1002,16 +1011,15 @@ func TestWorker_BackoffSeconds_ReflectedInSendAfter(t *testing.T) {
 // channel ID and what the worker logged.
 func deliverRateLimited(t *testing.T, s *testutil.TestDB, ctx context.Context, name, retryAfter string) (uuid.UUID, *notify.LogCapture) {
 	t.Helper()
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	recv := newWebhookReceiver(t, func(_ int, w http.ResponseWriter) {
 		w.Header().Set("Retry-After", retryAfter)
 		w.WriteHeader(http.StatusTooManyRequests)
-	}))
-	t.Cleanup(srv.Close)
+	})
 
-	chanID := queueDeliveryForStoredConfig(t, s, ctx, name, "webhook", `{"url":"`+srv.URL+`"}`)
+	chanID := queueDeliveryForStoredConfig(t, s, ctx, name, "webhook", `{"url":"`+recv.URL+`"}`)
 
 	// Backoff for the first retry is 1s * [0.5, 1.5), far below any wait asked for.
-	w := newTestWorker(s, plainHTTPClient(t), notify.WorkerConfig{
+	w := newTestWorker(s, receiverClient(t, recv.URL), notify.WorkerConfig{
 		ClaimBatchSize:      10,
 		MaxAttempts:         5,
 		BackoffBaseSeconds:  1,
@@ -1105,7 +1113,7 @@ func TestWorker_StuckReset(t *testing.T) {
 		t.Fatalf("set stuck state: %v", err)
 	}
 
-	w := newTestWorker(s, plainHTTPClient(t), notify.WorkerConfig{
+	w := newTestWorker(s, receiverClient(t), notify.WorkerConfig{
 		ClaimBatchSize:      10,
 		MaxAttempts:         3,
 		BackoffBaseSeconds:  1,
@@ -1144,7 +1152,7 @@ func TestWorker_Recovery_OrphanedEvents(t *testing.T) {
 	ageAlertEvents(t, s, ctx, eventID)
 
 	dispatcher := notify.NewDispatcher(s.Store, 0)
-	w := newTestWorker(s, plainHTTPClient(t), notify.WorkerConfig{
+	w := newTestWorker(s, receiverClient(t), notify.WorkerConfig{
 		ClaimBatchSize:      10,
 		MaxAttempts:         3,
 		BackoffBaseSeconds:  1,
@@ -1176,7 +1184,7 @@ func TestWorker_Recovery_NilDispatcher_NoOp(t *testing.T) {
 	ctx := context.Background()
 
 	// With nil dispatcher, runRecovery should return immediately (no panic).
-	w := newTestWorker(s, plainHTTPClient(t), notify.WorkerConfig{
+	w := newTestWorker(s, receiverClient(t), notify.WorkerConfig{
 		ClaimBatchSize:      10,
 		MaxAttempts:         3,
 		BackoffBaseSeconds:  1,
@@ -1190,7 +1198,7 @@ func TestWorker_GracefulShutdown(t *testing.T) {
 	t.Parallel()
 	s := testutil.NewTestDB(t)
 
-	w := newTestWorker(s, plainHTTPClient(t), notify.WorkerConfig{
+	w := newTestWorker(s, receiverClient(t), notify.WorkerConfig{
 		ClaimBatchSize:      10,
 		MaxAttempts:         3,
 		BackoffBaseSeconds:  1,

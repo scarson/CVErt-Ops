@@ -1533,7 +1533,10 @@ export interface paths {
         delete: operations["remove-member"];
         options?: never;
         head?: never;
-        /** Update a member's role */
+        /**
+         * Update a member's role
+         * @description Changes the member's role, active state and SCIM exemption; a field left out stays as it is. Needs the admin role, and the owner role when the member is an owner. An owner's role cannot be changed, and the owner role cannot be assigned.
+         */
         patch: operations["update-member-role"];
         trace?: never;
     };

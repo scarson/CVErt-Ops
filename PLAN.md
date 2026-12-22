@@ -979,7 +979,7 @@ Groups do **not** define roles. Every user's permissions come from their org-lev
 |---|---|---|---|---|
 | SSO connection, SCIM configuration, org MFA policy | Y | — | — | — |
 | Org settings (name and others) | Y | Y | — | — |
-| Invite / remove members, assign roles (up to admin) | Y | Y | — | — |
+| Invite / remove members, assign roles (up to admin), deactivate and reactivate members | Y | Y (not an owner) | — | — |
 | Reset a member's MFA, force a password reset, require MFA for a member | Y | Y | — | — |
 | Manage groups | Y | Y | — | — |
 | CRUD notification channels, rotate secrets, test, replay deliveries | Y | Y | — | — |
@@ -994,7 +994,7 @@ Groups do **not** define roles. Every user's permissions come from their org-lev
 
 A `watch`-scoped API key (§7.1, "Route scope") acts as a member on the watch allow-list only: watchlist and watchlist item reads, item add, replace and remove, alert event reads, version checks, CVE reads and `whoami`. Every other row above answers it 403 `urn:cvert:error:key_scope`, whatever its role.
 
-Watchlists, watchlist items, alert rules and scheduled reports are shared org resources (decided 2026-12-12; reasoning in `dev/plans/2026-12-12-security-gaps-design.md` §4): every role with write access (`member`, `admin`, `owner`) may change or delete any of them, and `viewer` is read-only. No per-user ownership is recorded or enforced, so a member cannot keep resources that teammates cannot change. The original design's "own" (member+) and "any" (admin+) split was dropped. Only saved searches check the owner. Edits are traced only as far as the audit log goes: the org audit log is Enterprise-only, its writes are best-effort, and watchlist item changes and rule channel bindings may not be audited.
+Watchlists, watchlist items, alert rules and scheduled reports are shared org resources (decided 2026-12-12; reasoning in `dev/plans/2026-12-12-security-gaps-design.md` §4): every role with write access (`member`, `admin`, `owner`) may change or delete any of them, and `viewer` is read-only. No per-user ownership is recorded or enforced, so a member cannot keep resources that teammates cannot change. The original design's "own" (member+) and "any" (admin+) split was dropped. Only saved searches check the owner. Edits are traced only as far as the audit log goes: the org audit log is Enterprise-only, and its writes are best-effort.
 
 **Enforcement:**
 - Every org-scoped endpoint checks `(org_id, user_id) → role` before processing, through the `RequireOrgRole` chi middleware, which reads `org_members` on each request.
@@ -2705,7 +2705,7 @@ The order the migrations were written in, which is also the dependency order:
 - `PATCH /api/v1/orgs/{org_id}` — update org settings (admin+)
 - `GET /api/v1/orgs/{org_id}/tier` — org tier + resolved limits (viewer+)
 - `GET /api/v1/orgs/{org_id}/members` — list members (viewer+)
-- `PATCH /api/v1/orgs/{org_id}/members/{user_id}` — update member role (admin+)
+- `PATCH /api/v1/orgs/{org_id}/members/{user_id}` — update a member's role, active state and SCIM exemption (admin+; owner when the member is an owner)
 - `DELETE /api/v1/orgs/{org_id}/members/{user_id}` — remove member (admin+)
 - `POST /api/v1/orgs/{org_id}/invitations` — create invitation (admin+)
 - `GET /api/v1/orgs/{org_id}/invitations` — list pending invitations (admin+)

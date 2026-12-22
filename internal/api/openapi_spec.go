@@ -486,7 +486,10 @@ func registerOrgsSpecOps(api huma.API) {
 		Method:      http.MethodPatch,
 		Path:        "/orgs/{org_id}/members/{user_id}",
 		Summary:     "Update a member's role",
-		Tags:        []string{"Members"},
+		Description: "Changes the member's role, active state and SCIM exemption; a field left out stays as it is. Needs the " +
+			"admin role, and the owner role when the member is an owner. An owner's role cannot be changed, and the " +
+			"owner role cannot be assigned.",
+		Tags: []string{"Members"},
 	}, noopHandler[specUpdateMemberRoleInput, specUpdateMemberRoleOutput]())
 
 	huma.Register(api, huma.Operation{

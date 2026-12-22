@@ -272,6 +272,11 @@ func (srv *Server) updateMemberRoleHandler(w http.ResponseWriter, r *http.Reques
 		return
 	}
 
+	if current.Role == "owner" && callerRole < RoleOwner {
+		writeProblem(w, http.StatusForbidden, "only owners can change another owner's membership")
+		return
+	}
+
 	oldState := map[string]any{"role": current.Role}
 	newState := map[string]any{}
 

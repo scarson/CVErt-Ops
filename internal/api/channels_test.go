@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -18,6 +19,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/scarson/cvert-ops/internal/config"
 	"github.com/scarson/cvert-ops/internal/notify"
+	"github.com/scarson/cvert-ops/internal/store"
 	"github.com/scarson/cvert-ops/internal/testutil"
 )
 
@@ -263,6 +265,18 @@ func TestPatchChannel_PartialUpdate(t *testing.T) {
 	}
 }
 
+// wantInUseDetail fails the test unless resp's problem detail is want.
+func wantInUseDetail(t *testing.T, resp *http.Response, want string) {
+	t.Helper()
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		t.Fatalf("read problem: %v", err)
+	}
+	if _, detail := problemDetail(t, body); detail != want {
+		t.Errorf("detail = %q, want %q", detail, want)
+	}
+}
+
 // TestDeleteChannel_409IfActiveRuleBound verifies that deleting a channel with an active
 // bound rule returns 409.
 func TestDeleteChannel_409IfActiveRuleBound(t *testing.T) {
@@ -296,7 +310,8 @@ func TestDeleteChannel_409IfActiveRuleBound(t *testing.T) {
 		t.Fatalf("create alert rule: got %d, want 202", createRuleResp.StatusCode)
 	}
 	var createdRule struct {
-		ID string `json:"id"`
+		ID   string `json:"id"`
+		Name string `json:"name"`
 	}
 	if err := json.NewDecoder(createRuleResp.Body).Decode(&createdRule); err != nil {
 		t.Fatalf("decode create rule: %v", err)
@@ -317,6 +332,7 @@ func TestDeleteChannel_409IfActiveRuleBound(t *testing.T) {
 	if delResp.StatusCode != http.StatusConflict {
 		t.Fatalf("delete with active bound rule: got %d, want 409", delResp.StatusCode)
 	}
+	wantInUseDetail(t, delResp, `channel is used by alert rule "`+createdRule.Name+`"`)
 }
 
 // TestDeleteChannel_SoftDeleteSucceeds verifies that a channel with no active bound rules
@@ -857,7 +873,8 @@ func TestDeleteChannel_409IfReportBound(t *testing.T) {
 		t.Fatalf("create report: got %d, want 201", createReportResp.StatusCode)
 	}
 	var createdReport struct {
-		ID string `json:"id"`
+		ID   string `json:"id"`
+		Name string `json:"name"`
 	}
 	if err := json.NewDecoder(createReportResp.Body).Decode(&createdReport); err != nil {
 		t.Fatalf("decode create report: %v", err)
@@ -873,6 +890,111 @@ func TestDeleteChannel_409IfReportBound(t *testing.T) {
 	defer delResp.Body.Close() //nolint:errcheck,gosec // G104
 	if delResp.StatusCode != http.StatusConflict {
 		t.Fatalf("delete with bound report: got %d, want 409", delResp.StatusCode)
+	}
+	wantInUseDetail(t, delResp, `channel is used by report "`+createdReport.Name+`"`)
+}
+
+// TestChannelInUseDetail checks the text for a channel that cannot be deleted: at most
+// five names, rules before reports, and how many more there are.
+func TestChannelInUseDetail(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name           string
+		rules, reports []string
+		want           string
+	}{
+		{"one rule", []string{"A"}, nil, `channel is used by alert rule "A"`},
+		{"two rules", []string{"A", "B"}, nil, `channel is used by alert rules "A", "B"`},
+		{"one report", nil, []string{"C"}, `channel is used by report "C"`},
+		{"rules and a report", []string{"A", "B"}, []string{"C"}, `channel is used by alert rules "A", "B" and report "C"`},
+		{"five", []string{"A", "B", "C"}, []string{"D", "E"}, `channel is used by alert rules "A", "B", "C" and reports "D", "E"`},
+		{"seven rules", []string{"A", "B", "C", "D", "E", "F", "G"}, nil, `channel is used by alert rules "A", "B", "C", "D", "E" and 2 more`},
+		{"cut within the reports", []string{"A", "B", "C", "D"}, []string{"E", "F", "G", "H"}, `channel is used by alert rules "A", "B", "C", "D" and report "E" and 3 more`},
+		{"reports past the limit", []string{"A", "B", "C", "D", "E"}, []string{"F"}, `channel is used by alert rules "A", "B", "C", "D", "E" and 1 more`},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			got := channelInUseDetail(store.ActiveChannelBindings{RuleNames: tc.rules, ReportNames: tc.reports})
+			if got != tc.want {
+				t.Errorf("channelInUseDetail = %s, want %s", got, tc.want)
+			}
+		})
+	}
+}
+
+// TestDeleteChannel_NamesOnlyOwnOrgBindings deletes a channel of one org while another
+// org has rules of its own bound to its own channel: the refusal names only the rules of
+// the channel's org, and a draft rule does not block the delete.
+func TestDeleteChannel_NamesOnlyOwnOrgBindings(t *testing.T) {
+	t.Parallel()
+	db := testutil.NewTestDB(t)
+	ctx := context.Background()
+	_, ts := newRegisterServer(t, db, "open")
+
+	doRegister(t, ctx, ts, "alice@example.com", "test-password-1234")
+	loginResp := doLogin(t, ctx, ts, "alice@example.com", "test-password-1234")
+	defer loginResp.Body.Close() //nolint:errcheck,gosec // G104
+	token := cookieValue(loginResp, "access_token")
+
+	// Creates an org with a channel, and a rule of the given status bound to it.
+	setup := func(name, status string) (orgID, channelID string, ruleID uuid.UUID) {
+		orgResp := doCreateOrg(t, ctx, ts, token, name)
+		defer orgResp.Body.Close() //nolint:errcheck,gosec // G104
+		var org struct {
+			OrgID string `json:"org_id"`
+		}
+		if err := json.NewDecoder(orgResp.Body).Decode(&org); err != nil {
+			t.Fatalf("decode create org: %v", err)
+		}
+		createResp := doCreateChannel(t, ctx, ts, token, org.OrgID, validChannelBody)
+		defer createResp.Body.Close() //nolint:errcheck,gosec // G104
+		var channel struct {
+			ID string `json:"id"`
+		}
+		if err := json.NewDecoder(createResp.Body).Decode(&channel); err != nil {
+			t.Fatalf("decode create channel: %v", err)
+		}
+		orgUUID := mustParseUUID(t, org.OrgID)
+		rule := db.MustCreateAlertRule(t, ctx, orgUUID, "Rule of "+name)
+		if err := db.SetAlertRuleStatus(ctx, orgUUID, rule.ID, status); err != nil {
+			t.Fatalf("SetAlertRuleStatus: %v", err)
+		}
+		if err := db.BindChannelToRule(ctx, rule.ID, mustParseUUID(t, channel.ID), orgUUID); err != nil {
+			t.Fatalf("BindChannelToRule: %v", err)
+		}
+		return org.OrgID, channel.ID, rule.ID
+	}
+	acmeOrg, acmeChannel, acmeRule := setup("Acme", "active")
+	globexOrg, globexChannel, _ := setup("Globex", "draft")
+
+	refused := doDeleteChannel(t, ctx, ts, token, acmeOrg, acmeChannel)
+	defer refused.Body.Close() //nolint:errcheck,gosec // G104
+	if refused.StatusCode != http.StatusConflict {
+		t.Fatalf("delete with an active rule: got %d, want 409", refused.StatusCode)
+	}
+	wantInUseDetail(t, refused, `channel is used by alert rule "Rule of Acme"`)
+
+	// A channel of another org is not found, whatever uses it.
+	foreign := doDeleteChannel(t, ctx, ts, token, globexOrg, acmeChannel)
+	defer foreign.Body.Close() //nolint:errcheck,gosec // G104
+	if foreign.StatusCode != http.StatusNotFound {
+		t.Errorf("delete of another org's channel: got %d, want 404", foreign.StatusCode)
+	}
+
+	// Neither a draft rule nor a disabled one blocks the delete.
+	draft := doDeleteChannel(t, ctx, ts, token, globexOrg, globexChannel)
+	defer draft.Body.Close() //nolint:errcheck,gosec // G104
+	if draft.StatusCode != http.StatusNoContent {
+		t.Errorf("delete with a draft rule: got %d, want 204", draft.StatusCode)
+	}
+	if err := db.SetAlertRuleStatus(ctx, mustParseUUID(t, acmeOrg), acmeRule, "disabled"); err != nil {
+		t.Fatalf("SetAlertRuleStatus(disabled): %v", err)
+	}
+	disabled := doDeleteChannel(t, ctx, ts, token, acmeOrg, acmeChannel)
+	defer disabled.Body.Close() //nolint:errcheck,gosec // G104
+	if disabled.StatusCode != http.StatusNoContent {
+		t.Errorf("delete with a disabled rule: got %d, want 204", disabled.StatusCode)
 	}
 }
 

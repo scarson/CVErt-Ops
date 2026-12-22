@@ -340,7 +340,7 @@ func (srv *Server) patchChannelHandler(w http.ResponseWriter, r *http.Request) {
 }
 
 // deleteChannelHandler handles DELETE /api/v1/orgs/{org_id}/channels/{id}.
-// Returns 409 if the channel has active bound rules; 204 on success.
+// Returns 409, naming them, if active rules or reports are bound to the channel; 204 on success.
 func (srv *Server) deleteChannelHandler(w http.ResponseWriter, r *http.Request) {
 	orgID, ok := r.Context().Value(ctxOrgID).(uuid.UUID)
 	if !ok {
@@ -365,14 +365,14 @@ func (srv *Server) deleteChannelHandler(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
-	hasBindings, err := srv.store.ChannelHasActiveBindings(r.Context(), orgID, id)
+	bindings, err := srv.store.GetActiveChannelBindings(r.Context(), orgID, id)
 	if err != nil {
 		slog.ErrorContext(r.Context(), "check channel active bindings", "error", err)
 		writeProblem(w, http.StatusInternalServerError, "internal error")
 		return
 	}
-	if hasBindings {
-		writeProblem(w, http.StatusConflict, "channel has active bound rules or reports")
+	if len(bindings.RuleNames)+len(bindings.ReportNames) > 0 {
+		writeProblem(w, http.StatusConflict, channelInUseDetail(bindings))
 		return
 	}
 
@@ -391,6 +391,36 @@ func (srv *Server) deleteChannelHandler(w http.ResponseWriter, r *http.Request) 
 		OldState:   channelAuditState(current.Name, current.Type, current.Config),
 	})
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// channelInUseNames is how many rules and reports the refusal to delete a channel names.
+const channelInUseNames = 5
+
+// channelInUseDetail says which rules and reports keep a channel from being deleted:
+// `channel is used by alert rules "A", "B" and report "C"`. It names channelInUseNames
+// of them, rules first, and then says how many more there are.
+func channelInUseDetail(bindings store.ActiveChannelBindings) string {
+	rules := bindings.RuleNames[:min(len(bindings.RuleNames), channelInUseNames)]
+	reports := bindings.ReportNames[:min(len(bindings.ReportNames), channelInUseNames-len(rules))]
+
+	var parts []string
+	for _, group := range []struct {
+		noun  string
+		names []string
+	}{{"alert rule", rules}, {"report", reports}} {
+		if len(group.names) == 0 {
+			continue
+		}
+		noun := group.noun
+		if len(group.names) > 1 {
+			noun += "s"
+		}
+		parts = append(parts, noun+` "`+strings.Join(group.names, `", "`)+`"`)
+	}
+	if more := len(bindings.RuleNames) + len(bindings.ReportNames) - len(rules) - len(reports); more > 0 {
+		parts = append(parts, fmt.Sprintf("%d more", more))
+	}
+	return "channel is used by " + strings.Join(parts, " and ")
 }
 
 // rotateSecretHandler handles POST /api/v1/orgs/{org_id}/channels/{id}/rotate-secret.

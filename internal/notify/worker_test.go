@@ -1335,10 +1335,10 @@ func TestWorker_DigestPipeline_EndToEnd(t *testing.T) {
 	}
 
 	// Bind both channels to the report.
-	if err := s.BindChannelToReport(ctx, org.ID, report.ID, chanRow.ID); err != nil {
+	if _, err := s.BindChannelToReport(ctx, org.ID, report.ID, chanRow.ID); err != nil {
 		t.Fatalf("BindChannelToReport: %v", err)
 	}
-	if err := s.BindChannelToReport(ctx, org.ID, report.ID, chanRow2.ID); err != nil {
+	if _, err := s.BindChannelToReport(ctx, org.ID, report.ID, chanRow2.ID); err != nil {
 		t.Fatalf("BindChannelToReport (2): %v", err)
 	}
 
@@ -1429,7 +1429,7 @@ func newBoundReport(t *testing.T, ctx context.Context, s *testutil.TestDB, orgID
 		t.Fatalf("CreateScheduledReport: %v", err)
 	}
 	chanID, _ := mustCreateNotificationChannel(t, s, ctx, orgID, p.Name+"Chan")
-	if err := s.BindChannelToReport(ctx, orgID, report.ID, chanID); err != nil {
+	if _, err := s.BindChannelToReport(ctx, orgID, report.ID, chanID); err != nil {
 		t.Fatalf("BindChannelToReport: %v", err)
 	}
 	return report
@@ -1617,7 +1617,7 @@ func TestWorker_Digest_IncludesCVECommittedAfterQuery(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateScheduledReport: %v", err)
 	}
-	if err := s.BindChannelToReport(ctx, org.ID, report.ID, chanRow.ID); err != nil {
+	if _, err := s.BindChannelToReport(ctx, org.ID, report.ID, chanRow.ID); err != nil {
 		t.Fatalf("BindChannelToReport: %v", err)
 	}
 	// Backdate created_at so the first run's window certainly contains the
@@ -1696,7 +1696,7 @@ func TestWorker_Digest_RescanWindowSkipsSentVersions(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateScheduledReport: %v", err)
 	}
-	if err := s.BindChannelToReport(ctx, org.ID, report.ID, chanRow.ID); err != nil {
+	if _, err := s.BindChannelToReport(ctx, org.ID, report.ID, chanRow.ID); err != nil {
 		t.Fatalf("BindChannelToReport: %v", err)
 	}
 
@@ -1768,7 +1768,7 @@ func TestWorker_Digest_MoreCVEsThanQueryLimit(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateScheduledReport: %v", err)
 	}
-	if err := s.BindChannelToReport(ctx, org.ID, report.ID, chanRow.ID); err != nil {
+	if _, err := s.BindChannelToReport(ctx, org.ID, report.ID, chanRow.ID); err != nil {
 		t.Fatalf("BindChannelToReport: %v", err)
 	}
 
@@ -1868,7 +1868,7 @@ func TestWorker_Digest_PreviousDeliveryPending(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateScheduledReport: %v", err)
 	}
-	if err := s.BindChannelToReport(ctx, org.ID, report.ID, chanRow.ID); err != nil {
+	if _, err := s.BindChannelToReport(ctx, org.ID, report.ID, chanRow.ID); err != nil {
 		t.Fatalf("BindChannelToReport: %v", err)
 	}
 
@@ -1953,7 +1953,7 @@ func TestWorker_DigestPipeline_SendOnEmptyFalse_NoCVEs(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateScheduledReport: %v", err)
 	}
-	if err := s.BindChannelToReport(ctx, org.ID, report.ID, chanRow.ID); err != nil {
+	if _, err := s.BindChannelToReport(ctx, org.ID, report.ID, chanRow.ID); err != nil {
 		t.Fatalf("BindChannelToReport: %v", err)
 	}
 
@@ -2020,7 +2020,7 @@ func TestWorker_DigestPipeline_SeverityThresholdFiltering(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateScheduledReport: %v", err)
 	}
-	if err := s.BindChannelToReport(ctx, org.ID, report.ID, chanRow.ID); err != nil {
+	if _, err := s.BindChannelToReport(ctx, org.ID, report.ID, chanRow.ID); err != nil {
 		t.Fatalf("BindChannelToReport: %v", err)
 	}
 
@@ -2106,7 +2106,7 @@ func TestWorker_Digest_OverlappingRunsSendOneDigest(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateScheduledReport: %v", err)
 	}
-	if err := s.BindChannelToReport(ctx, org.ID, report.ID, chanID); err != nil {
+	if _, err := s.BindChannelToReport(ctx, org.ID, report.ID, chanID); err != nil {
 		t.Fatalf("BindChannelToReport: %v", err)
 	}
 
@@ -2195,7 +2195,7 @@ func TestWorker_Digest_RunsEveryDueReportInOneTick(t *testing.T) {
 		if err != nil {
 			t.Fatalf("CreateScheduledReport(%q): %v", name, err)
 		}
-		if err := s.BindChannelToReport(ctx, org.ID, report.ID, chanID); err != nil {
+		if _, err := s.BindChannelToReport(ctx, org.ID, report.ID, chanID); err != nil {
 			t.Fatalf("BindChannelToReport(%q): %v", name, err)
 		}
 		reportIDs = append(reportIDs, report.ID)
@@ -2255,7 +2255,7 @@ func TestWorker_Digest_SkipsOtherOrgChannel(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateScheduledReport: %v", err)
 	}
-	if err := s.BindChannelToReport(ctx, org.ID, report.ID, own); err != nil {
+	if _, err := s.BindChannelToReport(ctx, org.ID, report.ID, own); err != nil {
 		t.Fatalf("BindChannelToReport: %v", err)
 	}
 	if _, err := db.ExecContext(ctx,

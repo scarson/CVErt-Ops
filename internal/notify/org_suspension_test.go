@@ -143,7 +143,7 @@ func TestDigest_SuspendedOrgReportAdvancesWithoutDelivery(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateScheduledReport: %v", err)
 	}
-	if err := s.BindChannelToReport(ctx, org.ID, report.ID, chanID); err != nil {
+	if _, err := s.BindChannelToReport(ctx, org.ID, report.ID, chanID); err != nil {
 		t.Fatalf("BindChannelToReport: %v", err)
 	}
 	// The report has existed for a day, and sent a version in its last run. A CVE changed

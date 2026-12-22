@@ -226,6 +226,22 @@ func TestAudit_RuleChannelBinding(t *testing.T) {
 	})
 }
 
+func TestAudit_ReportChannelBinding(t *testing.T) {
+	t.Parallel()
+	f := newAuditFixture(t)
+	ctx := context.Background()
+	report := mustStoreReport(t, ctx, f.db, f.orgID)
+	channel, _ := mustStoreChannel(t, f.db, ctx, f.orgID, "bound channel", "webhook", json.RawMessage(`{"url":"https://example.com/hook"}`))
+	path := f.base + "/reports/" + report.ID.String() + "/channels/" + channel.ID.String()
+	binding := `{"report_id":"` + report.ID.String() + `","channel_id":"` + channel.ID.String() + `"}`
+	requireAuditSteps(t, f, "report_channel_binding", report.ID.String(), []auditStep{
+		{name: "bind", method: http.MethodPut, path: path, status: http.StatusNoContent, action: "bind", new: binding},
+		{name: "bind again", method: http.MethodPut, path: path, status: http.StatusNoContent},
+		{name: "unbind", method: http.MethodDelete, path: path, status: http.StatusNoContent, action: "unbind", old: binding},
+		{name: "unbind again", method: http.MethodDelete, path: path, status: http.StatusNotFound},
+	})
+}
+
 func TestAudit_GroupMemberRemoval(t *testing.T) {
 	t.Parallel()
 	f := newAuditFixture(t)

@@ -1,5 +1,5 @@
 // ABOUTME: Tests that the sub-resources of a deleted resource, or of another org's, answer 404.
-// ABOUTME: Covers group members, rule channels and watchlist items.
+// ABOUTME: Covers group members, rule channels, report channels and watchlist items.
 package api
 
 import (
@@ -8,9 +8,30 @@ import (
 	"encoding/json"
 	"net/http"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
+
+	"github.com/scarson/cvert-ops/internal/store"
+	"github.com/scarson/cvert-ops/internal/testutil"
 )
+
+// mustStoreReport creates an active daily report of the org.
+func mustStoreReport(t *testing.T, ctx context.Context, db *testutil.TestDB, orgID uuid.UUID) *store.ScheduledReportRow {
+	t.Helper()
+	report, err := db.CreateScheduledReport(ctx, orgID, store.CreateScheduledReportParams{ //nolint:exhaustruct // the optional fields have no value
+		Name:          "report",
+		ScheduledTime: "09:00:00",
+		Timezone:      "UTC",
+		NextRunAt:     time.Now().Add(24 * time.Hour),
+		SendOnEmpty:   true,
+		Status:        "active",
+	})
+	if err != nil {
+		t.Fatalf("CreateScheduledReport: %v", err)
+	}
+	return report
+}
 
 func TestSubResources_DeletedOrForeignParent(t *testing.T) {
 	t.Parallel()
@@ -39,6 +60,15 @@ func TestSubResources_DeletedOrForeignParent(t *testing.T) {
 		}
 		return r.ID
 	}
+	report := func(orgID uuid.UUID) uuid.UUID {
+		r := mustStoreReport(t, ctx, f.db, orgID)
+		if orgID == f.orgID {
+			if _, err := f.db.BindChannelToReport(ctx, orgID, r.ID, channel.ID); err != nil {
+				t.Fatalf("BindChannelToReport: %v", err)
+			}
+		}
+		return r.ID
+	}
 	watchlist := func(orgID uuid.UUID) uuid.UUID {
 		w, err := f.db.CreateWatchlist(ctx, orgID, uuid.NullUUID{}, "watchlist", sql.NullString{})
 		if err != nil {
@@ -58,6 +88,11 @@ func TestSubResources_DeletedOrForeignParent(t *testing.T) {
 			{http.MethodDelete, "/members/" + member.ID.String(), ""},
 		}},
 		{"alert-rules", rule, []struct{ method, path, body string }{
+			{http.MethodGet, "/channels", ""},
+			{http.MethodPut, "/channels/" + channel.ID.String(), ""},
+			{http.MethodDelete, "/channels/" + channel.ID.String(), ""},
+		}},
+		{"reports", report, []struct{ method, path, body string }{
 			{http.MethodGet, "/channels", ""},
 			{http.MethodPut, "/channels/" + channel.ID.String(), ""},
 			{http.MethodDelete, "/channels/" + channel.ID.String(), ""},

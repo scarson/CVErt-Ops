@@ -733,7 +733,7 @@ func TestGetActiveChannelBindings_NamesRulesAndReports(t *testing.T) {
 
 	// A report alone.
 	report := mustCreateScheduledReport(t, s, ctx, org.ID, "Daily")
-	if err := s.BindChannelToReport(ctx, org.ID, report.ID, chanID); err != nil {
+	if _, err := s.BindChannelToReport(ctx, org.ID, report.ID, chanID); err != nil {
 		t.Fatalf("BindChannelToReport: %v", err)
 	}
 	checkActiveBindings(t, s, ctx, org.ID, chanID, nil, []string{"Daily"})
@@ -773,7 +773,7 @@ func TestGetActiveChannelBindings_LeavesOutInactive(t *testing.T) {
 	}
 	deletedReport := mustCreateScheduledReport(t, s, ctx, org.ID, "Deleted report")
 	for _, id := range []uuid.UUID{paused.ID, deletedReport.ID} {
-		if err := s.BindChannelToReport(ctx, org.ID, id, chanID); err != nil {
+		if _, err := s.BindChannelToReport(ctx, org.ID, id, chanID); err != nil {
 			t.Fatalf("BindChannelToReport: %v", err)
 		}
 	}
@@ -799,7 +799,7 @@ func TestGetActiveChannelBindings_CrossOrgIsolation(t *testing.T) {
 	chanID, _ := mustCreateNotificationChannel(t, s, ctx, org1.ID, "Bound")
 	mustBindRule(t, s, ctx, org1.ID, chanID, "Rule A", "active")
 	report := mustCreateScheduledReport(t, s, ctx, org1.ID, "Report A")
-	if err := s.BindChannelToReport(ctx, org1.ID, report.ID, chanID); err != nil {
+	if _, err := s.BindChannelToReport(ctx, org1.ID, report.ID, chanID); err != nil {
 		t.Fatalf("BindChannelToReport: %v", err)
 	}
 

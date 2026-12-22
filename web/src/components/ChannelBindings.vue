@@ -85,7 +85,7 @@ async function toggle(row: Row, event: Event) {
   const fallback = `Could not ${bound ? 'add' : 'remove'} the channel. Please try again.`
   try {
     const { error, response } = await sendBinding(row, bound)
-    // The DELETE for a rule answers 404 when the binding is already gone.
+    // The DELETE answers 404 when the binding is already gone.
     const removed = !bound && response.status === 404
     if (!response.ok && !removed) row.error = problemMessage(error, fallback)
   } catch {

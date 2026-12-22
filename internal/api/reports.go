@@ -497,6 +497,22 @@ func (srv *Server) deleteReportHandler(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
+// requireReport returns the org's scheduled report, or answers the request and returns
+// false: 404 if the report is missing, deleted or another org's.
+func (srv *Server) requireReport(w http.ResponseWriter, r *http.Request, orgID, reportID uuid.UUID) (*store.ScheduledReportRow, bool) {
+	report, err := srv.store.GetScheduledReport(r.Context(), orgID, reportID)
+	if err != nil {
+		slog.ErrorContext(r.Context(), "get report", "error", err)
+		writeProblem(w, http.StatusInternalServerError, "internal error")
+		return nil, false
+	}
+	if report == nil {
+		writeProblem(w, http.StatusNotFound, "not found")
+		return nil, false
+	}
+	return report, true
+}
+
 // bindChannelToReportHandler handles PUT /api/v1/orgs/{org_id}/reports/{id}/channels/{channel_id}.
 func (srv *Server) bindChannelToReportHandler(w http.ResponseWriter, r *http.Request) {
 	orgID, ok := r.Context().Value(ctxOrgID).(uuid.UUID)
@@ -515,15 +531,8 @@ func (srv *Server) bindChannelToReportHandler(w http.ResponseWriter, r *http.Req
 		return
 	}
 
-	// Verify report exists within this org.
-	report, err := srv.store.GetScheduledReport(r.Context(), orgID, reportID)
-	if err != nil {
-		slog.ErrorContext(r.Context(), "get report for bind", "error", err)
-		writeProblem(w, http.StatusInternalServerError, "internal error")
-		return
-	}
-	if report == nil {
-		writeProblem(w, http.StatusNotFound, "not found")
+	report, ok := srv.requireReport(w, r, orgID, reportID)
+	if !ok {
 		return
 	}
 
@@ -539,24 +548,28 @@ func (srv *Server) bindChannelToReportHandler(w http.ResponseWriter, r *http.Req
 		return
 	}
 
-	if err := srv.store.BindChannelToReport(r.Context(), orgID, reportID, channelID); err != nil {
+	bound, err := srv.store.BindChannelToReport(r.Context(), orgID, reportID, channelID)
+	if err != nil {
 		slog.ErrorContext(r.Context(), "bind channel to report", "error", err)
 		writeProblem(w, http.StatusInternalServerError, "internal error")
 		return
 	}
-	srv.auditLog(r, audit.Entry{
-		OrgID:      orgID,
-		Action:     "bind",
-		EntityType: "report_channel_binding",
-		EntityID:   reportID.String(),
-		EntityName: report.Name,
-		Success:    true,
-		NewState:   map[string]any{"report_id": reportID.String(), "channel_id": channelID.String()},
-	})
+	if bound {
+		srv.auditLog(r, audit.Entry{
+			OrgID:      orgID,
+			Action:     "bind",
+			EntityType: "report_channel_binding",
+			EntityID:   reportID.String(),
+			EntityName: report.Name,
+			Success:    true,
+			NewState:   map[string]any{"report_id": reportID.String(), "channel_id": channelID.String()},
+		})
+	}
 	w.WriteHeader(http.StatusNoContent)
 }
 
 // unbindChannelFromReportHandler handles DELETE /api/v1/orgs/{org_id}/reports/{id}/channels/{channel_id}.
+// Returns 404 if the binding does not exist; 204 on success.
 func (srv *Server) unbindChannelFromReportHandler(w http.ResponseWriter, r *http.Request) {
 	orgID, ok := r.Context().Value(ctxOrgID).(uuid.UUID)
 	if !ok {
@@ -573,9 +586,20 @@ func (srv *Server) unbindChannelFromReportHandler(w http.ResponseWriter, r *http
 		writeProblem(w, http.StatusBadRequest, "invalid channel_id")
 		return
 	}
-	if err := srv.store.UnbindChannelFromReport(r.Context(), orgID, reportID, channelID); err != nil {
+
+	report, ok := srv.requireReport(w, r, orgID, reportID)
+	if !ok {
+		return
+	}
+
+	unbound, err := srv.store.UnbindChannelFromReport(r.Context(), orgID, reportID, channelID)
+	if err != nil {
 		slog.ErrorContext(r.Context(), "unbind channel from report", "error", err)
 		writeProblem(w, http.StatusInternalServerError, "internal error")
+		return
+	}
+	if !unbound {
+		writeProblem(w, http.StatusNotFound, "not found")
 		return
 	}
 	srv.auditLog(r, audit.Entry{
@@ -583,6 +607,7 @@ func (srv *Server) unbindChannelFromReportHandler(w http.ResponseWriter, r *http
 		Action:     "unbind",
 		EntityType: "report_channel_binding",
 		EntityID:   reportID.String(),
+		EntityName: report.Name,
 		Success:    true,
 		OldState:   map[string]any{"report_id": reportID.String(), "channel_id": channelID.String()},
 	})
@@ -599,6 +624,9 @@ func (srv *Server) listReportChannelsHandler(w http.ResponseWriter, r *http.Requ
 	reportID, err := uuid.Parse(chi.URLParam(r, "id"))
 	if err != nil {
 		writeProblem(w, http.StatusBadRequest, "invalid id")
+		return
+	}
+	if _, ok := srv.requireReport(w, r, orgID, reportID); !ok {
 		return
 	}
 	rows, err := srv.store.ListChannelsForReport(r.Context(), orgID, reportID)

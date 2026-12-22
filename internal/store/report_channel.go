@@ -11,32 +11,42 @@ import (
 	generated "github.com/scarson/cvert-ops/internal/store/generated"
 )
 
-// BindChannelToReport adds a channel to a scheduled report. Idempotent: a duplicate bind is silently ignored.
-func (s *Store) BindChannelToReport(ctx context.Context, orgID, reportID, channelID uuid.UUID) error {
-	return s.withOrgTx(ctx, orgID, func(q *generated.Queries) error {
-		if err := q.BindChannelToReport(ctx, generated.BindChannelToReportParams{
+// BindChannelToReport adds a channel to a scheduled report. Idempotent: it reports false, and
+// changes nothing, if the channel is already bound.
+func (s *Store) BindChannelToReport(ctx context.Context, orgID, reportID, channelID uuid.UUID) (bool, error) {
+	var changed int64
+	err := s.withOrgTx(ctx, orgID, func(q *generated.Queries) error {
+		var err error
+		changed, err = q.BindChannelToReport(ctx, generated.BindChannelToReportParams{
 			ReportID:  reportID,
 			ChannelID: channelID,
 			OrgID:     orgID,
-		}); err != nil {
-			return fmt.Errorf("bind channel to report: %w", err)
-		}
-		return nil
+		})
+		return err
 	})
+	if err != nil {
+		return false, fmt.Errorf("bind channel to report: %w", err)
+	}
+	return changed > 0, nil
 }
 
-// UnbindChannelFromReport removes a channel from a scheduled report. No-op if the binding does not exist.
-func (s *Store) UnbindChannelFromReport(ctx context.Context, orgID, reportID, channelID uuid.UUID) error {
-	return s.withOrgTx(ctx, orgID, func(q *generated.Queries) error {
-		if err := q.UnbindChannelFromReport(ctx, generated.UnbindChannelFromReportParams{
+// UnbindChannelFromReport removes a channel from a scheduled report. It reports false if the
+// binding does not exist.
+func (s *Store) UnbindChannelFromReport(ctx context.Context, orgID, reportID, channelID uuid.UUID) (bool, error) {
+	var changed int64
+	err := s.withOrgTx(ctx, orgID, func(q *generated.Queries) error {
+		var err error
+		changed, err = q.UnbindChannelFromReport(ctx, generated.UnbindChannelFromReportParams{
 			ReportID:  reportID,
 			ChannelID: channelID,
 			OrgID:     orgID,
-		}); err != nil {
-			return fmt.Errorf("unbind channel from report: %w", err)
-		}
-		return nil
+		})
+		return err
 	})
+	if err != nil {
+		return false, fmt.Errorf("unbind channel from report: %w", err)
+	}
+	return changed > 0, nil
 }
 
 // ListChannelsForReport returns all non-deleted notification channels of the report's org

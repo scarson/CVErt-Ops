@@ -2809,7 +2809,7 @@ The order the migrations were written in, which is also the dependency order:
 - `DELETE /api/v1/orgs/{org_id}/reports/{id}` — delete (member+)
 - `GET /api/v1/orgs/{org_id}/reports/{id}/channels` — list bound channels (viewer+)
 - `PUT /api/v1/orgs/{org_id}/reports/{id}/channels/{channel_id}` — bind channel (member+)
-- `DELETE /api/v1/orgs/{org_id}/reports/{id}/channels/{channel_id}` — unbind channel (member+)
+- `DELETE /api/v1/orgs/{org_id}/reports/{id}/channels/{channel_id}` — unbind channel (member+; 404 if it is not bound)
 
 **Saved searches (chi-registered):**
 - `GET /api/v1/orgs/{org_id}/saved-searches` — list (viewer+)

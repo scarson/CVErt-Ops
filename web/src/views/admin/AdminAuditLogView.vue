@@ -36,21 +36,25 @@ const error = ref('')
 const nextCursor = ref<string | undefined>()
 const entityTypeFilter = ref('')
 const actionFilter = ref('')
+// The filters of the entries on screen. A cursor is only valid with them, and
+// the inputs can hold text that has not been applied.
+const appliedFilters = ref<{ entity_type?: string; action?: string }>({})
+// Identifies the latest request, so an answer that another request has
+// superseded is dropped.
+let fetchId = 0
 
 async function fetchAuditLog(cursor?: string) {
-  if (cursor) {
-    loadingMore.value = true
-  } else {
-    loading.value = true
-  }
+  const id = ++fetchId
+  loading.value = !cursor
+  loadingMore.value = !!cursor
+  if (!cursor) nextCursor.value = undefined
   error.value = ''
 
   try {
-    const entity_type = entityTypeFilter.value || undefined
-    const action = actionFilter.value || undefined
     const { data, error: fetchError } = await client.GET('/admin/audit-log', {
-      params: { query: { limit: 50, entity_type, action, cursor } },
+      params: { query: { limit: 50, ...appliedFilters.value, cursor } },
     })
+    if (id !== fetchId) return
     if (fetchError) {
       error.value = 'Failed to load audit log.'
       return
@@ -63,14 +67,20 @@ async function fetchAuditLog(cursor?: string) {
     }
     nextCursor.value = data.next_cursor
   } catch {
-    error.value = 'Failed to load audit log.'
+    if (id === fetchId) error.value = 'Failed to load audit log.'
   } finally {
-    loading.value = false
-    loadingMore.value = false
+    if (id === fetchId) {
+      loading.value = false
+      loadingMore.value = false
+    }
   }
 }
 
 function applyFilters() {
+  appliedFilters.value = {
+    entity_type: entityTypeFilter.value || undefined,
+    action: actionFilter.value || undefined,
+  }
   fetchAuditLog()
 }
 

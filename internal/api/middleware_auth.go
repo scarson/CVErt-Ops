@@ -151,10 +151,11 @@ func (srv *Server) tryAPIKeyAuth(r *http.Request, rawKey string, w http.Response
 		return true // response sent
 	}
 	// Record last-used asynchronously — do not block the request path.
-	go func() {
-		bgCtx := context.WithoutCancel(r.Context())
-		_ = srv.store.UpdateAPIKeyLastUsed(bgCtx, key.ID)
-	}()
+	srv.background.run(r.Context(), func(ctx context.Context) {
+		if err := srv.store.UpdateAPIKeyLastUsed(ctx, key.ID); err != nil {
+			slog.ErrorContext(ctx, "api key auth: record last used", "key_id", key.ID, "error", err)
+		}
+	})
 	// The key's scope limits which routes it may call, before RBAC and the handler run.
 	// Every API-key request, chi or huma, passes through here.
 	if !keyScopeAllows(srv.rootRouter, key.Scope, r) {

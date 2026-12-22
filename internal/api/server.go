@@ -95,6 +95,7 @@ type Server struct {
 	dbscDeadline          time.Duration              // bounds the work of one DBSC request; dbscRequestDeadline outside tests
 	mcpLogger             *slog.Logger               // the MCP endpoint's logger; nil means slog.Default()
 	mcpCatalog            *mcpserver.Catalog         // the MCP tools, built once with the configured write tools
+	background            backgroundWork             // work that outlives its request; Close waits for it
 }
 
 // ssoMaxResponseBytes caps one SSO response body (a discovery document, a key
@@ -191,6 +192,7 @@ func NewServer(s *store.Store, cfg *config.Config, deps ServerDeps) (*Server, er
 		dbscDeadline:          dbscRequestDeadline,
 		mcpLogger:             deps.MCPLogger,
 		mcpCatalog:            mcpCatalog,
+		background:            backgroundWork{stopTimeout: backgroundStopTimeout},
 	}
 
 	// ── GitHub OAuth (optional) ───────────────────────────────────────────────
@@ -236,6 +238,7 @@ func NewServer(s *store.Store, cfg *config.Config, deps ServerDeps) (*Server, er
 }
 
 // Close releases resources held by the server (e.g., the rate limiter cleanup goroutine).
+// It waits for background work in flight, up to a bound, so close the database after it.
 func (srv *Server) Close() {
 	if srv.rateLimiter != nil {
 		srv.rateLimiter.Stop()
@@ -254,6 +257,9 @@ func (srv *Server) Close() {
 	}
 	if srv.tierCache != nil {
 		srv.tierCache.Stop()
+	}
+	if !srv.background.wait(srv.background.stopTimeout) {
+		slog.Warn("server close: timed out waiting for background work")
 	}
 	if srv.eventWriter != nil {
 		srv.eventWriter.Stop()

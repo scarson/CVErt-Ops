@@ -475,6 +475,7 @@ Define precedence **per field**, not globally. The orders are in `internal/merge
 | `kev_ransomware_use` | True if any source asserts it (only CISA KEV supplies it); false whenever `in_cisa_kev` resolves false, and cleared with `in_cisa_kev` by a tombstone |
 | `kev_date_added`, `kev_due_date` | Earliest supplied date added; latest supplied due date (only CISA KEV supplies them); NULL whenever `in_cisa_kev` resolves false, and cleared with `in_cisa_kev` by a tombstone |
 | Package ecosystems + version ranges | Union of distinct ranges from every source (§5.2); the order OSV → GHSA → NVD → MITRE → Red Hat → MSRC only picks which copy of an identical range is kept |
+| CNA affected products (`cve_cna_affected`) | Union of distinct entries from every source; MSRC's only when no other source's entry has the vendor Microsoft |
 | CWE IDs | Sorted union |
 | `date_published` | Earliest across sources |
 | References | Union (dedupe by URL canonicalization); a reference keeps the sorted, distinct tags of all its sources |

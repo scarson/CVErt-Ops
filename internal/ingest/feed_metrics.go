@@ -1,0 +1,28 @@
+// ABOUTME: Keeps the per-feed gauges in step with feed_sync_state.
+// ABOUTME: The scheduler exports every scheduled feed at start and each minute, whichever process ran it last.
+package ingest
+
+import (
+	"github.com/scarson/cvert-ops/internal/metrics"
+	"github.com/scarson/cvert-ops/internal/store"
+)
+
+// exportFeedState sets the gauges of a scheduled feed from its sync state, which is nil
+// when the feed has not run. The schedule's alert evaluation entries are not feeds and
+// have no gauges. A paused feed has no interval: it is not expected to succeed.
+func exportFeedState(gauges metrics.FeedStateGauges, entry FeedScheduleEntry, state *store.FeedSyncState) {
+	if !IsKnownFeed(entry.FeedName) {
+		return
+	}
+	if state != nil {
+		gauges.ConsecutiveFailures.WithLabelValues(entry.FeedName).Set(float64(state.ConsecutiveFailures))
+		if state.LastSuccessAt != nil {
+			gauges.LastSuccess.WithLabelValues(entry.FeedName).Set(float64(state.LastSuccessAt.Unix()))
+		}
+	}
+	if state != nil && state.PausedAt != nil {
+		gauges.Interval.DeleteLabelValues(entry.FeedName)
+		return
+	}
+	gauges.Interval.WithLabelValues(entry.FeedName).Set(entry.Interval.Seconds())
+}

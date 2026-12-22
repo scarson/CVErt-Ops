@@ -19,21 +19,29 @@ WHERE id = (
 )
 RETURNING *;
 
--- name: CompleteJob :exec
+-- name: CompleteJob :execrows
+-- Affects no row unless the caller's claim still holds the job: stale recovery may have
+-- released it, and another claim may have taken it since. locked_at tells two claims of
+-- one worker apart when ContinueJob has set attempts back between them.
 UPDATE job_queue
 SET
     status      = 'succeeded',
     finished_at = now(),
     locked_by   = NULL,
     locked_at   = NULL
-WHERE id = $1;
+WHERE id = @id
+  AND status = 'running'
+  AND locked_by = @locked_by
+  AND attempts = @attempts
+  AND locked_at = @locked_at;
 
--- name: FailJob :exec
+-- name: FailJob :execrows
 -- Moves job to 'pending' with exponential backoff, or 'dead' if attempts exhausted.
 -- Note: attempts was already incremented by ClaimJob.
+-- Affects no row unless the caller's claim still holds the job (see CompleteJob).
 UPDATE job_queue
 SET
-    last_error  = $2,
+    last_error  = @last_error,
     locked_by   = NULL,
     locked_at   = NULL,
     status      = CASE
@@ -48,7 +56,31 @@ SET
                       WHEN attempts >= max_attempts THEN now()
                       ELSE NULL
                   END
-WHERE id = $1;
+WHERE id = @id
+  AND status = 'running'
+  AND locked_by = @locked_by
+  AND attempts = @attempts
+  AND locked_at = @locked_at;
+
+-- name: ContinueJob :execrows
+-- Returns the job to 'pending' with the payload its next run starts from and with all its
+-- attempts. The row keeps its lock key throughout, so no second job can be enqueued
+-- between two runs.
+-- Affects no row unless the caller's claim still holds the job (see CompleteJob).
+UPDATE job_queue
+SET
+    status     = 'pending',
+    payload    = @payload,
+    attempts   = 0,
+    last_error = NULL,
+    run_after  = now(),
+    locked_by  = NULL,
+    locked_at  = NULL
+WHERE id = @id
+  AND status = 'running'
+  AND locked_by = @locked_by
+  AND attempts = @attempts
+  AND locked_at = @locked_at;
 
 -- name: RecoverStaleJobs :many
 -- Releases the lock of jobs stuck in 'running' state longer than the given number
@@ -91,3 +123,10 @@ SELECT EXISTS(
     SELECT 1 FROM job_queue
     WHERE lock_key = @lock_key::text AND status IN ('pending', 'running')
 ) AS has_job;
+
+-- name: SetPendingJobPayload :one
+-- Replaces the payload of the pending job with the lock key. No row when there is no
+-- such job, it is running, or it has this payload already.
+UPDATE job_queue SET payload = @payload
+WHERE lock_key = @lock_key::text AND status = 'pending' AND payload IS DISTINCT FROM @payload
+RETURNING id;

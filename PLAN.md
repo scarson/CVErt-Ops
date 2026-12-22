@@ -221,7 +221,8 @@ If several CVE IDs appear in the `aliases` array (rare but possible), the lowest
 **OSV/GHSA adapter: withdrawn vulnerability tombstoning (required):** OSV and GHSA use a different retraction mechanism than NVD. Instead of `vulnStatus == "Rejected"`, they mark invalidated advisories with a `withdrawn` (OSV) or `withdrawn_at` (GHSA) timestamp. If a feed adapter only checks NVD-style status flags, it will ingest retracted GHSA vulnerabilities as live threats. When an OSV or GHSA record has a non-null `withdrawn` / `withdrawn_at` field, the adapter marks the patch withdrawn (`IsWithdrawn`, `status = 'withdrawn'`); the term `'withdrawn'` (not `'rejected'`) distinguishes the source. The merge pipeline, not the adapter, applies the tombstone: a withdrawn advisory row contributes nothing to the canonical record, and the CVE itself is tombstoned (CVSS and CPE data nulled, `status = 'withdrawn'`) only when the highest-precedence status source says so or every source row is withdrawn (§5.2). So a withdrawn GHSA advisory does not tombstone a CVE that NVD still holds. Both `'rejected'` and `'withdrawn'` statuses are excluded from all alert evaluation passes.
 
 **Late-binding alias migration (required, in the merge pipeline):** The alias resolution rule (use CVE ID as `cve_id` PK when present in `aliases`) handles the case where an alias is known at ingest time. However, GHSA/OSV frequently publish advisories (`GHSA-1234`) days or weeks before MITRE mints the official CVE ID. On Day 1, the advisory is stored under `GHSA-1234`. On Day 10, the advisory is updated to include `CVE-2026-9999` in its `aliases`. The merge pipeline (`bindAdvisoryToCVE` in `internal/merge/pipeline.go`) looks up the advisory by `(source_name, source_id)` and, when it is stored under its native ID, moves it to the CVE ID before the normal merge:
-- If the advisory is the native-ID record's only source, the record is renamed to the CVE ID, or merged into the CVE's existing record, with every child table and org-scoped reference (alert events, watchlist items) moved with it.
+- If the advisory is the native-ID record's only source, the record is renamed to the CVE ID, or merged into the CVE's existing record, with every child table and the CVE's alert events moved with it. A watchlist item that names the old ID keeps it: an item is the CVE that its user chose, and it matches again if that CVE is ingested.
+- An EPSS score belongs to one CVE ID, so a renamed record drops the score it had and takes the one staged for its own ID, if any. When alert events move with a record, `date_epss_updated` is stamped too, so the next EPSS run resolves an EPSS-only rule's event that the new ID's score, or its lack of one, no longer supports.
 - If other sources remain on the native-ID record, only this advisory's source row moves.
 
 Without this migration, the database ends up with two separate rows (`GHSA-1234` and `CVE-2026-9999`) that the merge pipeline never reconciles, fragmenting alert history and tracking. A moved CVE is re-checked by the alert evaluators (§10.3).
@@ -288,8 +289,8 @@ A bulk-file loader (`cvert-ops import-bulk`) was planned for airgapped installs 
       ```go
       f, err := os.CreateTemp("", "cvert-bulk-*.zip")
       if err != nil { return err }
-      defer os.Remove(f.Name())
-      defer f.Close()
+      os.Remove(f.Name()) // no name left behind if the process is killed; the open file stays readable
+      defer f.Close()     // on Windows an open file cannot be removed, so remove it here
       if _, err := io.Copy(f, resp.Body); err != nil { return err }
       info, err := f.Stat()
       if err != nil { return err }
@@ -440,7 +441,7 @@ Fields (illustrative):
 - `kev_ransomware_use` (bool) — CISA KEV records known ransomware campaign use; false for a CVE not in KEV
 - `kev_date_added`, `kev_due_date` (timestamptz, nullable) — CISA KEV's date added and remediation due date, calendar dates stored at 00:00 UTC; NULL for a CVE not in KEV
 - `epss_score` (float, nullable) — current score from FIRST.org; updated by the EPSS adapter only when the score actually changes (see section 5.3 for required `IS DISTINCT FROM` guard)
-- `date_epss_updated` (timestamptz, nullable) — timestamp of the most recent `epss_score` write; used as cursor by the dedicated EPSS rule evaluator (see section 5.3 and 10.3); set to `now()` only when the score actually changes (not on no-op writes suppressed by `IS DISTINCT FROM`)
+- `date_epss_updated` (timestamptz, nullable) — timestamp of the most recent `epss_score` write; used as cursor by the dedicated EPSS rule evaluator (see section 5.3 and 10.3); set to `now()` only when the score actually changes (not on no-op writes suppressed by `IS DISTINCT FROM`), or when a rename moves alert events to the CVE
 - `material_hash` (hash of "material fields" used for alert dedupe; does NOT include `epss_score` — see section 5.3)
 
 Note: `fts_document` is **not** on `cves`. It lives in `cve_search_index` (see section 4.2). This separates high-frequency `cves` writes (timestamps, epss_score) from GIN index writes.
@@ -476,7 +477,7 @@ Define precedence **per field**, not globally. The orders are in `internal/merge
 | Package ecosystems + version ranges | Union of distinct ranges from every source (§5.2); the order OSV → GHSA → NVD → MITRE → Red Hat → MSRC only picks which copy of an identical range is kept |
 | CWE IDs | Sorted union |
 | `date_published` | Earliest across sources |
-| References | Union (dedupe by URL canonicalization), keep tags per-source |
+| References | Union (dedupe by URL canonicalization); a reference keeps the sorted, distinct tags of all its sources |
 | `epss_score` | EPSS (sole source; not merged) |
 
 **NVD enrichment backlog (known limitation):** NVD has a documented history of enrichment backlogs where recently-published CVEs sit without CVSS scores or CWE assignments for weeks to months. The GHSA/OSV fallback in the precedence table handles the common case (NVD has no score → use GHSA/OSV). However, when NVD *has* scored a CVE with a stale or generic assessment and GHSA/OSV has a more accurate ecosystem-specific score, NVD still wins. For package-ecosystem CVEs (npm, Go, PyPI, RubyGems, Maven, etc.), GHSA and OSV maintainers often have deeper context than NVD's generalist analysts.
@@ -491,7 +492,7 @@ Define precedence **per field**, not globally. The orders are in `internal/merge
 - For list-like fields (CWEs, references, affected products): **union + normalize + dedupe**.
 - A source can hold several rows for one CVE, one per advisory. They are collapsed in `source_id` order before per-field precedence applies.
 - Affected package ranges union on the whole range: ecosystem, folded package name, `introduced`, `fixed`, `last_affected` and range class. Source precedence (§5.1) chooses only which duplicate's `range_type` and `events` are stored. The stored name stays as the kept row spelled it.
-- A withdrawn advisory contributes nothing. A CVE is tombstoned only when the highest-precedence status source says so or every source row is withdrawn.
+- A withdrawn advisory contributes nothing. A CVE is tombstoned only when its resolved status is rejected or withdrawn; when every source row is withdrawn, the resolved status says so.
 - Ecosystem names are OSV's (`internal/ecosystem`); GHSA's spellings are mapped at parse time.
 - Preserve all per-source normalized documents in `cve_sources`.
 - On each adapter write, the merge function re-reads all `cve_sources` rows for the given `cve_id` and recomputes the canonical record from scratch. This ensures consistency regardless of ingestion order and makes the merge purely a function of current source state. The write amplification (~5 source rows read per CVE upsert) is acceptable at MVP scale; an incremental merge approach would be more complex and prone to drift.
@@ -499,7 +500,7 @@ Define precedence **per field**, not globally. The orders are in `internal/merge
 
 ### 5.3 Material Change Definition (for Alert Dedup)
 A "material change" is any change to one of these, after normalization:
-- `severity`
+- `severity`, without its letter case
 - `cvss_v3_score`, `cvss_v3_vector`
 - `cvss_v4_score`, `cvss_v4_vector`
 - `exploit_available`
@@ -507,20 +508,23 @@ A "material change" is any change to one of these, after normalization:
 - `kev_ransomware_use` (left out of the hash input when false, so it changes only the hashes of CVEs with known ransomware use)
 - affected packages (ecosystem/package/version range set, including `last_affected` and whether a range is a commit-hash or SemVer range)
 - affected CPE set
-- `status` transition to `rejected` or from `rejected` to active
-- description changes are **non-material by default** (stored but do not re-fire alerts)
+- `cwe_ids`
+- `status` transition to `rejected` or `withdrawn`, or from either back to active
+- description changes are **non-material by default** (stored but do not re-fire alerts); the description and `date_published` are match inputs (below)
 - `kev_date_added` and `kev_due_date` are non-material; they are match inputs (below)
 
 **`epss_score` is NOT in `material_hash`** (see below).
 
 Implementation: `material_hash = sha256(json_canonical(material_fields))`. If hash changes, alerts may re-fire depending on rule settings. JSON canonicalization uses deterministic key ordering and encoding (RFC 8785, via the standard library's `jsontext.Value.Canonicalize`).
 
-**CVSS vector normalization (required before hashing):** Different sources may represent the same CVSS vector with components in different order (e.g., `AV:N/AC:L` vs `AC:L/AV:N`) or with minor formatting differences. Including a raw CVSS vector string in `material_hash` would cause cosmetic source differences to trigger false material changes and spurious alerts. Before computing `material_hash`, CVSS vector strings must be normalized: split the vector into its metric components after the version prefix (`CVSS:3.1`) and sort them lexicographically. This ensures the hash is stable regardless of which source provided the vector or in which order it listed the metrics. Any fixed order would do; the sort is not the spec's metric order, and changing the order would change every stored `material_hash` once. The normalized form is hash input only: the stored vector keeps the source's order.
+**Status and severity normalization (required before hashing):** `status` enters the hash as one of two values: `retracted` when it is `rejected` or `withdrawn` in any letter case (`check.IsRetracted`), and `active` for every other status, including none. A CVE normally passes through NVD's `Received`, `Awaiting Analysis`, `Undergoing Analysis`, `Analyzed` and `Modified` and MITRE's `PUBLISHED` with nothing about the vulnerability changing, and hashing the word itself would fire every matching rule at each step. `severity` enters the hash in lower case, because feeds send mixed case and every reader compares it without case. Both are hash input only: `cves.status` and `cves.severity` keep the source's text. The merge's tombstone reads the same rule from the resolved status.
+
+**CVSS vector normalization (required before hashing):** Different sources may represent the same CVSS vector with components in different order (e.g., `AV:N/AC:L` vs `AC:L/AV:N`) or with minor formatting differences. Including a raw CVSS vector string in `material_hash` would cause cosmetic source differences to trigger false material changes and spurious alerts. Before computing `material_hash`, CVSS vector strings must be normalized: split the vector into its metric components after the version prefix (`CVSS:3.1`) and sort them lexicographically. This ensures the hash is stable regardless of which source provided the vector or in which order it listed the metrics. Any fixed order would do; the sort is not the spec's metric order, and changing the order would change every stored `material_hash` once. A metric given as `X` (Not Defined) is dropped, because CVSS v3 and v4 define it as the same as leaving the metric out: NVD spells out every optional metric of a v4 vector and advisories none. The normalized form is hash input only: the stored vector keeps the source's text.
 
 **Array fields must be sorted before hashing (required):** JSON canonicalization libraries sort object keys deterministically but leave JSON arrays in their original order by specification. Feed sources routinely reorder reference URLs, CWE tags, and CPE strings between updates with no semantic change to the vulnerability. If these arrays are included in `material_hash` without sorting, a cosmetic reordering (e.g., NVD swaps `[Link B, Link A]` to `[Link A, Link B]`) changes the hash, bypasses the dedup engine, and fires a "Vulnerability Updated" alert for a CVE where nothing of substance changed. Before marshaling material fields for hashing, all string-typed arrays MUST be sorted lexicographically: reference URLs sorted by canonical URL, CWE IDs sorted alphabetically, CPE strings sorted by normalized CPE string. This applies to both array fields in `material_hash` and any array used in the `cve_search_index` FTS document to ensure stability.
 
-**Match inputs outside `material_hash` (required, MATCH-2):** alert rules also match on inputs that are deliberately not material: the vendor and product names of CNA `affected[]` entries (`cve_cna_affected`), and NVD's `vulnerable` flag on CPE match rows (`cve_cpe_matches`), which `affected.cpe_product` reads (§10.1); and CISA KEV's date added and due date (`kev_date_added`, `kev_due_date`, §10.1). Putting them in `material_hash` would re-fire every rule that matches the CVE, including rules that do not read them, on each such change, and MITRE and NVD each carry a copy of a CNA record. So a change to them re-checks the CVE without moving `material_hash`:
-- The merge computes `match_inputs_hash = sha256(json_canonical(match_inputs))`, in the same transaction and under the same per-CVE lock as `material_hash`. The inputs are two sorted, distinct lists: the CNA vendor and product pairs, lower-cased in ASCII only (PostgreSQL's `lower()` folds ASCII case alike under every database character type, and non-ASCII letters differently between them), with a missing value as `""`; and the `part:vendor:product` keys of the CVE's `vulnerable = true` CPE match rows. The KEV dates follow as UTC `YYYY-MM-DD` strings, each left out when absent, so they leave the hash of a CVE not in KEV unchanged. Versions are not inputs.
+**Match inputs outside `material_hash` (required, MATCH-2):** alert rules also match on inputs that are deliberately not material: the vendor and product names of CNA `affected[]` entries (`cve_cna_affected`), and NVD's `vulnerable` flag on CPE match rows (`cve_cpe_matches`), which `affected.cpe_product` reads (§10.1); CISA KEV's date added and due date (`kev_date_added`, `kev_due_date`, §10.1); the description, which `description_primary` and `fts_query` read; `date_published`; and the stored spelling of affected package names, which the substring operators of `affected.package` and `fts_query` read while `material_hash` takes the folded name. Putting them in `material_hash` would re-fire every rule that matches the CVE, including rules that do not read them, on each such change, and MITRE and NVD each carry a copy of a CNA record. So a change to them re-checks the CVE without moving `material_hash`:
+- The merge computes `match_inputs_hash = sha256(json_canonical(match_inputs))`, in the same transaction and under the same per-CVE lock as `material_hash`. The inputs are two sorted, distinct lists: the CNA vendor and product pairs, lower-cased in ASCII only (PostgreSQL's `lower()` folds ASCII case alike under every database character type, and non-ASCII letters differently between them), with a missing value as `""`; and the `part:vendor:product` keys of the CVE's `vulnerable = true` CPE match rows. The KEV dates follow as UTC `YYYY-MM-DD` strings, each left out when absent, so they leave the hash of a CVE not in KEV unchanged. The description, the published date (RFC 3339 in UTC) and the sorted, distinct package names, lower-cased in ASCII only, are left out when absent too. Versions are not inputs. `date_modified_source_max` is not an input either, although a rule can read it: it moves on almost every update a source sends, so each of them would run every rule.
 - When the hash differs from the stored value, the merge stores it and sets `date_match_inputs_changed` to the clock value it uses for `date_modified_canonical`. `material_hash` and `date_modified_canonical` do not move, so API polling and digests still see only material changes. A stored NULL counts as a change, so each CVE is re-checked once on its first merge after the columns were added.
 - §10.3 uses the signal as a realtime trigger and a second batch cursor condition. `alert_events` dedup is unchanged: a rule whose match did not change sees no new event and does not fire again.
 - Neither column is exposed by the API. Design: `dev/plans/2026-11-13-product-match-rules-design.md` section 7 (changes that do not move the material hash).
@@ -531,7 +535,7 @@ Including `epss_score` in `material_hash` requires a dedup gate (±threshold com
 
 **Design (required):**
 - The EPSS adapter updates `cves` using a conditional SQL write: `UPDATE cves SET epss_score = $1, date_epss_updated = now() WHERE cve_id = $2 AND epss_score IS DISTINCT FROM $1`. This ensures `date_epss_updated` is bumped **only when the score actually changes**. Without this guard, every daily EPSS run (~250,000 rows) would write 250k dead tuples to Postgres via MVCC and cause the EPSS evaluator to needlessly re-evaluate every CVE against all active alert rules. `IS DISTINCT FROM` handles NULL-safe comparison (`NULL IS DISTINCT FROM 0.5` → true; `NULL IS DISTINCT FROM NULL` → false). No dedup gate. No baseline column.
-- `date_epss_updated` is set to `now()` only when the score actually changes (when the `IS DISTINCT FROM` guard allows the write through).
+- By the EPSS feed, `date_epss_updated` is set to `now()` only when the score actually changes (when the `IS DISTINCT FROM` guard allows the write through). The one other writer is a CVE rename that moves alert events (section 3.2).
 - The write leaves out rejected and withdrawn CVEs. The EPSS file still lists some of them, and their scores stay cleared (§10.3, "Tombstone handling"). A CVE that becomes active again gets its score from the next EPSS file.
 
 **Critical implementation detail — `RowsAffected` is ambiguous after `IS DISTINCT FROM` (required):**
@@ -1082,6 +1086,10 @@ A version, range or ecosystem that cannot be evaluated MUST produce "cannot eval
 
 The rules live in `internal/version`, which holds the three-way result (affected, not affected, cannot evaluate). It wraps `github.com/google/osv-scalibr/semantic` behind an internal interface, and a linter rule stops anything else importing that package. `semantic.Parse` accepts malformed strings and sorts them as real versions, so `internal/version` checks each ecosystem's syntax first. Products with no ecosystem, such as CPE products like nginx, use a numeric-only rule: dotted numeric versions compare numerically and anything else is "cannot evaluate".
 
+A PyPI version's local label, such as `+cu118` in `2.5.1+cu118`, is ignored against a bound that has none, as PEP 440 requires of `==` and `<=`: the label names a build of the same release. So `2.5.1+cu118` is affected where the last affected version is `2.5.1`, and fixed where the fixed version is. A bound that has a label compares labels too, in PEP 440's order. The rule also covers CNA entries of `versionType` `python`.
+
+A RubyGems version's platform, such as `-java`, `-arm64-darwin-23` or `-x86_64-linux-musl` as `Gemfile.lock` writes it, is dropped before comparing: it names a build of the release, and RubyGems would otherwise read it as a pre-release. Only the operating systems that RubyGems knows, with a processor from a fixed list or none, are dropped. Any other suffix that has several parts or names a processor or an operating system, such as `-hppa-linux` or `-x86`, makes the version "cannot evaluate": it is most likely a build, and as a pre-release it would sort below its own release. A one-word suffix such as `-rc1` stays a pre-release.
+
 The version check endpoint also ranks each affected advisory by exploitation priority (CISA KEV with ransomware use, KEV, EPSS at or above a threshold, other) and reports how fresh the KEV and EPSS data is. Tiers order the answer and never change a verdict or an item's status (§16, "Version check priority tiers").
 
 ### 9.3 Watchlist–Alert Rule Binding
@@ -1102,7 +1110,7 @@ This design means:
 
 `GET /api/v1/cves/{cve_id}/fix-status` (any authenticated caller, watch-scoped API keys included; not org-scoped) answers "has my distribution shipped a fix for this CVE yet" for every distribution release that has data on the CVE, such as Debian 12, Ubuntu 24.04 LTS, Alpine v3.20 or RHEL 9. Each release (one distribution ecosystem, such as `Debian:12` or `Ubuntu:Pro:FIPS-updates:22.04:LTS`; sub-streams keep their own entries) lists package entries, and the CVE detail page shows the same data in its "Fix status by distribution" section. It only displays fix data: it does not change version check verdicts (section 9.2). Design and response example: `dev/plans/2026-12-10-distribution-fix-status-plan.md` (fix status per Linux distribution release); the OpenAPI spec is the authority for the response shape.
 
-- **Statuses.** A package entry is `fixed` (a fix shipped), `fixed_version_unknown` (an OSV range with a last affected version and no fixed version: the distribution states which versions are affected, not which version fixes it, so this does not say whether a fix shipped; the UI labels it "Fix version unknown"), `affected_no_fix`, `not_affected`, `fix_deferred`, `will_not_fix`, `out_of_support` or `under_investigation`. An OSV range with neither a fixed nor a last affected version is `affected_no_fix` in a distribution whose feed lists unfixed issues; in a fixes-only distribution (`ecosystem.ListsFixesOnly`) it gives no entry, since such a feed does not state that no fix exists. Red Hat `package_state` fix states map to `affected_no_fix` (Red Hat's "Affected", or a state it is not known to send) and to the last five. A release's status is the worst of its packages', in the order `affected_no_fix`, `under_investigation`, `fix_deferred`, `will_not_fix`, `out_of_support`, `fixed_version_unknown`, `fixed`, `not_affected` (`internal/fixstatus`).
+- **Statuses.** A package entry is `fixed` (a fix shipped), `fixed_version_unknown` (an OSV range with a last affected version and no fixed version, where the distribution states which versions are affected and not which version fixes it, or a range the feed adapter could not read and stored without bounds, which states neither; this does not say whether a fix shipped; the UI labels it "Fix version unknown"), `affected_no_fix`, `not_affected`, `fix_deferred`, `will_not_fix`, `out_of_support` or `under_investigation`. An OSV range with an introduced version and neither a fixed nor a last affected version is `affected_no_fix` in a distribution whose feed lists unfixed issues; in a fixes-only distribution (`ecosystem.ListsFixesOnly`) it gives no entry, since such a feed does not state that no fix exists. Red Hat `package_state` fix states map to `affected_no_fix` (Red Hat's "Affected", or a state it is not known to send) and to the last five. A release's status is the worst of its packages', in the order `affected_no_fix`, `under_investigation`, `fix_deferred`, `will_not_fix`, `out_of_support`, `fixed_version_unknown`, `fixed`, `not_affected` (`internal/fixstatus`).
 - **Package entries per source.** OSV distribution ranges give `source: osv` entries; GIT ranges give none, since their bounds are source commits, not shipped package versions. Their `package_kind` is `source` for Debian, Ubuntu, Alpine and Alpaquita, whose OSV records name source packages (every such entry in the OSV golden archive has a purl with `arch=source`; `ecosystem.NamesSourcePackages`), and `unknown` for other distributions, whose OSV data the archive does not cover. The Red Hat Security Data API's `affected_release` and `package_state` (stored in the CVE's Red Hat `cve_vendor_enrichment` row) give `source: redhat` entries, under the ecosystem its product CPE names (`cpe:/o:redhat:enterprise_linux:9` gives `Red Hat:enterprise_linux:9`); an entry without a Red Hat CPE takes the release of the one Red Hat CPE that other entries of the same record give its product name, so one product stays one release; with no such CPE, or more than one, it goes under `Red Hat:` plus its product name as Red Hat sends it (`Red Hat:Red Hat Quay 3.12`). An entry with neither a Red Hat CPE nor a product name is skipped. Every `affected_release` entry is `fixed`: a `name-epoch:version-release` package without a `/` gives the name and `epoch:version-release`; a package with a `/` is a container image, since an RPM name never holds one, even when its tag looks like `epoch:version-release` (`quay/image-0:9.4-minimal`). A container image gives the repository as the name and the digest or tag as the fixed version (`quay/quay-rhel8:sha256:<digest>` gives `quay/quay-rhel8` and `sha256:<digest>`, split at `@` if present, else at the first `:` after the last `/`); any other string is the name, with a null `fixed_version`. A Red Hat entry's `package_kind` is `source` for an RPM (an `affected_release` package that is `name-epoch:version-release`, or a `package_state` name without a `/`) and `unknown` for a container image (an `affected_release` package read as an image, or a `package_state` name with a `/`, such as `rhoai/odh-mlflow-rhel9`) or any other string. One package name from both sources gives two entries. Red Hat API CPEs usually lack OSV's repository stream, so they usually form releases separate from OSV's Red Hat releases (`Red Hat:enterprise_linux:8` beside `Red Hat:enterprise_linux:8::appstream`).
 - **Fix date (`fixed_at`, `fixed_at_source`)**, for `fixed` entries, in this order: `distribution_advisory`, the earliest `published` date of a distribution fix advisory carrying the fix (an ID starting `DSA-`, `DLA-`, `USN-`, `RHSA-`, `ALSA-`, `RLSA-`, `SUSE-SU-` or `openSUSE-SU-`, `check.IsFixAdvisory`) or Red Hat's `affected_release` `release_date`; else `first_seen`, the earliest `cve_fix_first_seen.first_seen_at` of the fix (Appendix A.2); else `unknown` with a null date. A fix with a NULL `first_seen_at` row was present before tracking began, so its date is `unknown` even if another row has a time. A per-CVE tracker record's `published` date is never a fix date: it is the CVE's date, not the fix's.
 - **`days_unfixed`**: for a release whose status is `affected_no_fix`, `under_investigation` or `fix_deferred`, whole days from the CVE's `date_published` to now; null otherwise.
@@ -1562,7 +1570,7 @@ AI augments UX; canonical data remains sourced from feeds.
 ### 13.3 Summaries
 `POST /api/v1/orgs/{org_id}/ai/summarize/{cve_id}` (viewer+). A summary may include CVE content (description, scores, affected products) but must:
 - cite source fields, not invent
-- be cached per org, keyed by `(org_id, feature, prompt_version, input_hash)` with `input_hash = sha256(cve_id + material_hash)`, so a material change produces a new summary
+- be cached per org, keyed by `(org_id, feature, prompt_version, input_hash)` with `input_hash = sha256(cve_id + material_hash + match_inputs_hash)`, so a material change or another description produces a new summary
 - name affected packages from the stored ones: at most 20, each at most 200 bytes with its ecosystem, cleaned like the description. When packages are left out, the prompt gives their number (`affected_packages_omitted`) and tells the model that the list is not complete. The material hash covers the packages, so a change to them produces a new summary
 
 Summaries are available on every tier within its daily quota; the planned Pro+ gate is not built.
@@ -1856,11 +1864,11 @@ Built in Phase 8 (operational maturity). Designs: `dev/plans/2026-03-10-phase8-o
 - **Metrics:** Prometheus on its own listener, `METRICS_PORT` (default 9090), not on the API port. Grafana dashboards, alert rules and Prometheus/Alloy config are in `deploy/grafana/`.
 - **Doctor:** `cvert-ops doctor` and `GET /api/v1/admin/doctor` run the checks in `internal/doctor`: database connectivity, migration currency, database role permissions, RLS enforcement, the encryption key sentinel, JWT configuration, SMTP connectivity, temp disk space, feed schedule, security headers, SSRF protection and CORS configuration. The RLS check finds the org-scoped tables in the database catalog (an `org_id` column, or a foreign key to `organizations` or to another org-scoped table) and the views that read them, and fails unless row-level security is enabled and forced on each table and each view has `security_invoker`; the only exception is `security_events`, an instance-wide log read only by site admins. The feed check warns about a scheduled feed that has not completed a run, or whose last success is older than two of its own intervals plus an hour, and about persistent failures; paused feeds are named but not judged, and with `FEED_SCHEDULER_ENABLED=false` only failures are reported. The SSRF check has the webhook client request private addresses and fails unless its guard refuses each one. The sentinel check fails when the stored sentinel decrypts with neither configured encryption key, and warns when no `serve` or `worker` has started yet to write it.
 - **Site admin API** (`/api/v1/admin`, site admin only; Appendix B) and SPA pages (§20):
-  - feeds: status, run now (a normal run; there is no window parameter), pause, resume, fetch logs
+  - feeds: status, run now (a normal run; there is no window parameter), pause, resume, fetch logs. A paused feed gets no scheduled run, and a run or retry already queued ends without a fetch; a run in progress is not stopped. Run now works on a paused feed and leaves it paused; if that run reaches the job time limit, nothing continues it until run now is used again or the feed is resumed
   - orgs: list, set tier and overrides, suspend and unsuspend, usage. A suspended org's members, API keys and SCIM token get 403 `urn:cvert:error:org_suspended` (non-members a plain 403; a suspended org's API key on every route), invitations to it cannot be accepted, its rules are still evaluated but every fire is recorded with delivery suppressed and no resolution is sent (the suspension that decides a fire or a resolution is read when its event is written, under a share lock on the org row, so a suspend or unsuspend waits for that write to commit; §10.3–10.4), its pending deliveries are held until unsuspend and its digests are skipped; sign-in and site-admin routes are unaffected, and unsuspending sends nothing for the suspension period. Full semantics: `dev/plans/2026-12-13-org-suspension-design.md`; reading the suspension when each event is written: `dev/plans/2026-12-14-suspension-decided-at-event-write.md`
   - users: list, disable, enable, unlock, force a password reset
   - deliveries: list across orgs, retry one, retry all failed
-  - `POST /admin/reindex` rebuilds the search index (`system_reindex` job)
+  - `POST /admin/reindex` rebuilds the search index: one `system_reindex` job that works for 30 seconds at a time and saves the last CVE ID it reached in its payload, so it is not bound by the job time limit and continues after a restart (§18.1, continuation). While it is unfinished another request gets 409. A CVE merged during the rebuild gets its row from the merge. The end of the rebuild is in the job's `status` and `last_error`, the log, and `cvertops_worker_jobs_completed_total{job_type="system_reindex"}`; a rebuild that ended as `dead` starts from the first CVE when requested again
   - `POST /admin/reload-config` (also SIGHUP) reloads the rotatable secrets and the SMTP, SIEM and log level settings; `GET /admin/config` shows the configuration in force, reloaded settings included, secrets masked
   - `GET /admin/version`, `GET /admin/audit-log`, `GET /admin/security-events`
 - **Org audit log:** `GET /api/v1/orgs/{org_id}/audit-log` (admin+, Enterprise).
@@ -1948,7 +1956,8 @@ The CVErt Ops binary uses cobra for CLI subcommands:
 
 **Graceful shutdown:**
 - On SIGTERM/SIGINT: stop accepting new HTTP requests and new jobs
-- `serve` waits up to `SHUTDOWN_TIMEOUT_SECONDS` (default 60) for in-flight HTTP requests and for the delivery worker to drain, then up to 10 seconds for the work that requests left running (an API key's last-used update, a password reset email); `worker` waits 5 seconds. Jobs still running at exit are reclaimed by stale lock detection (below).
+- `serve` waits up to `SHUTDOWN_TIMEOUT_SECONDS` (default 60) for in-flight HTTP requests and for running deliveries and jobs, then up to 10 seconds for the work that requests left running (an API key's last-used update, a password reset email). `worker` waits up to the same `SHUTDOWN_TIMEOUT_SECONDS` for running jobs and deliveries. Both then wait up to 3 seconds for database connections to be returned. Jobs still running at exit are reclaimed by stale lock detection (below).
+- A second SIGTERM/SIGINT during the shutdown ends the process at once. The Compose `app` service has `stop_grace_period: 75s`, because Docker kills a container after 10 seconds by default
 
 The binary runs two logical components:
 - **HTTP server** (goroutines managed by `net/http`)
@@ -1960,6 +1969,8 @@ The worker pool processes jobs from a **Postgres-backed job queue** using `SELEC
 - dead-letter visibility (jobs exceeding max retries stay in the table with `status = 'dead'`)
 - priority support (jobs have a `priority` column; workers poll highest priority first)
 - concurrency control via optional `lock_key` + partial unique index (e.g., `lock_key='feed:nvd'`) to enforce max-1-concurrent jobs per key
+
+**Continuation:** a handler whose work takes longer than one job may run returns `worker.ContinueWith(payload)`. The same row goes back to `pending` with that payload and all its attempts, so it keeps its ID and its `lock_key`; a run that fails or is cut off is repeated from the payload it was given. `system_reindex` uses it.
 
 **Queues as built:** `feed_ingest`, `epss_ingest`, `alert_activation`, `alert_batch`, `alert_epss`, `alert_zombie_sweep`, `retention_cleanup`, `system_reindex`. Notification and digest delivery do not use `job_queue`; they poll `notification_deliveries` (§11.1).
 
@@ -2036,7 +2047,7 @@ ALTER TABLE job_queue SET (
 
 **Worker goroutines:**
 - One goroutine per queue type (configurable concurrency per queue).
-- Each goroutine claims a job with one `UPDATE ... FOR UPDATE SKIP LOCKED` statement, runs the handler outside any transaction, then marks it succeeded or failed in a separate statement. A failed job is retried after `2^attempts` seconds.
+- Each goroutine claims a job with one `UPDATE ... FOR UPDATE SKIP LOCKED` statement, runs the handler outside any transaction, then marks it succeeded or failed in a separate statement. That statement changes the job only while the claim still holds it (`status = 'running'`, the same `locked_by`, `locked_at` and `attempts`); a worker that lost its job to stale lock detection logs a warning and writes nothing. A failed job is retried after `2^attempts` seconds.
 - Stale lock detection: a periodic goroutine reclaims jobs where `locked_at` is older than the maximum job duration (10 minutes) plus 2 minutes, to handle worker crashes. There is no heartbeat column. A reclaimed job with attempts left returns to `pending`; one that has used `max_attempts` becomes `dead`, so a job that keeps killing its worker is not retried forever.
 
 **Why not an external queue for MVP:**
@@ -2246,6 +2257,8 @@ Context propagation: HTTP middleware stores log attributes in the request contex
 
 **Metrics:** `prometheus/client_golang` on the metrics listener (`METRICS_PORT`, §17), names prefixed `cvertops_`. They cover Go runtime, HTTP requests, feed ingestion, the worker pool and job queue, notification delivery, AI calls, alert evaluation (including the candidate cap), security events, DBSC requests (`cvertops_dbsc_requests_total`, §7.1) and the database pool. Dashboards and alert rules: `deploy/grafana/`.
 
+**Feed staleness.** `cvertops_feed_last_success_timestamp`, `cvertops_feed_consecutive_failures` and `cvertops_feed_interval_seconds` carry one label, `feed`, whose values are the built-in feeds and the configured generic feeds. The feed scheduler sets them from `feed_sync_state` at start and every minute, so they are right after a restart and in every process that runs the scheduler, whichever process ran the feed. A paused feed and a feed with no schedule have no interval series. `FeedStale` fires when the last success is older than two intervals plus one hour, for 15 minutes; `FeedNeverSucceeded` when a scheduled feed has no success after two days. With `FEED_SCHEDULER_ENABLED=false` nothing is scheduled and neither fires.
+
 **Tracing:** not built. Structured logs provide basic correlation.
 
 ## 19.2 Configuration
@@ -2433,7 +2446,7 @@ The API is designed with frontend consumption in mind:
 ## 21. Data Retention & Cleanup Policy
 
 ### 21.1 Principle
-Retention defaults should be generous enough to be useful out-of-the-box but bounded enough to prevent unbounded storage growth, especially for high-volume tables. Every window is a global setting (`RETENTION_*` env vars, `internal/config/config.go`). Three org-scoped tables can also take a per-org window from the org's tier overrides, set by a site admin.
+Retention defaults should be generous enough to be useful out-of-the-box but bounded enough to prevent unbounded storage growth, especially for high-volume tables. Every window is a global setting (`RETENTION_*` env vars, `internal/config/config.go`). A window of -1, or one longer than 100 years, keeps that data forever; 0 and any other negative value, and a batch size below 1 stop the process at startup. Three org-scoped tables can also take a per-org window from the org's tier overrides, set by a site admin.
 
 ### 21.2 Retention Defaults
 
@@ -2451,9 +2464,12 @@ Retention defaults should be generous enough to be useful out-of-the-box but bou
 | `alert_events` | 365 days (`RETENTION_ALERT_EVENTS_DAYS`) | `retention_alert_events_days` | An event's age counts from its most recent fire (`last_fired_at`). An open event whose fan-out is still owed (§11.2) is kept until it is fanned out; a resolved event is deleted by age whatever its stored payload. |
 | `notification_deliveries` | 90 days (`RETENTION_NOTIFICATION_DELIVERIES_DAYS`) | `retention_notification_deliveries_days` | Delivery log; useful for debugging. |
 | `audit_log` | 365 days (`RETENTION_AUDIT_LOG_DAYS`) | `retention_audit_log_days` | |
-| `watchlist_items` (removed items) | 30 days after removal (`RETENTION_WATCHLIST_ITEMS_DAYS`), minimum 7 | — | Removing an item, replacing a watchlist's items, or deleting the watchlist soft-deletes rows; the cleanup job hard-deletes rows whose `deleted_at` is older than the window. Live items are never purged. The batch and EPSS alert evaluators read CVE items removed since their cursor to resolve those CVEs' events, and the EPSS evaluator can hold its cursor for three daily runs (§10.3, cursor advancement), so a configured window below 7 days is raised to 7. |
+| `password_reset_tokens`, `email_verification_tokens` | 24 hours after expiry | — | Used and unused alike. The margin keeps the rows that the hourly limit on token requests counts. |
+| `org_invitations` | 30 days after acceptance or, never accepted, after expiry | — | Across all orgs. |
+| `system_jobs_log` | Indefinite | — | One row per completed retention run (§21.3). |
+| `watchlist_items` (removed items) | 30 days after removal (`RETENTION_WATCHLIST_ITEMS_DAYS`), minimum 7 | — | Removing an item, replacing a watchlist's items, or deleting the watchlist soft-deletes rows; the cleanup job hard-deletes rows whose `deleted_at` is older than the window. Live items are never purged. The batch and EPSS alert evaluators read CVE items removed since their cursor to resolve those CVEs' events, and the EPSS evaluator can hold its cursor for three daily runs (§10.3, cursor advancement), so a configured window of 1 to 6 days is raised to 7. |
 
-A per-org override of -1 keeps that table's rows forever. The planned per-tier ranges (for example "Enterprise: 30–365 days") are not enforced, and every tier has the same defaults.
+A negative per-org override, or one longer than 100 years, keeps that table's rows forever; an override of 0 is ignored with a warning, and the instance's window applies. The planned per-tier ranges (for example "Enterprise: 30–365 days") are not enforced, and every tier has the same defaults.
 
 ### 21.3 Cleanup Implementation
 
@@ -2468,8 +2484,10 @@ A per-org override of -1 keeps that table's rows forever. The planned per-tier r
 - **SaaS vs self-host:** SaaS needs predictable runtime; self-host may disable cleanup entirely.
 
 **Implementation (required pattern):**
-- A scheduled **retention cleanup job** runs once every 24 hours, counted from process start (the time of day cannot be set), on the `retention_cleanup` queue (section 18.1) with `lock_key='cleanup:retention'` to prevent concurrent runs and `max_attempts` 1.
-- The job processes one table at a time, deleting in bounded batches (`RETENTION_CLEANUP_BATCH_SIZE`, default **10,000** rows), and stops after `RETENTION_MAX_RUNTIME_SECONDS` (default 300).
+- A scheduled **retention cleanup job** runs on the `retention_cleanup` queue (section 18.1) with `lock_key='cleanup:retention'` to prevent concurrent runs and `max_attempts` 1. Every process with a delivery worker checks at start and then hourly, and enqueues the job when no run has completed in the last 24 hours, so runs are 24 to 25 hours apart, restarts do not put them off, and a run that failed is tried again at the next check. The time of day cannot be set.
+- A completed run is a `system_jobs_log` row (`job_type='retention_cleanup'`, `status='success'`, `ended_at`), because the cleanup deletes finished rows from `job_queue`. A row with a later `ended_at` than the current time, written while the database server's clock was ahead, is ignored. A run that logged an error for one table, or reached its max runtime, still counts as completed. Processes serialize the check and the enqueue on an advisory lock, so several replicas enqueue one job.
+- Windows are counted back from the database server's clock, so a host with a wrong clock deletes nothing too young.
+- The job processes one table at a time, deleting in bounded batches (`RETENTION_CLEANUP_BATCH_SIZE`, default **10,000** rows), and stops after `RETENTION_MAX_RUNTIME_SECONDS` (default 300; 1 to 540, because a job may run for 10 minutes).
 
 Example (repeat until 0 rows deleted):
 ```sql
@@ -2490,10 +2508,10 @@ WHERE p.id = doomed.id;
 - `notification_deliveries(created_at)` (or whichever timestamp drives retention)
 - `feed_fetch_log(started_at)`
 - `watchlist_items(deleted_at) WHERE deleted_at IS NOT NULL` (partial: holds only removed items)
-- one per other cleaned table, on the timestamp that drives its window
+- one per other cleaned table, on the timestamp that drives its window. `password_reset_tokens`, `email_verification_tokens` and `org_invitations` have none: the cleanup keeps them small enough to scan
 
 **Logging:**
-- Rows deleted per table per run are logged with slog. The design preferred a row in `system_jobs_log`; that table exists, but nothing writes to it.
+- Rows deleted per table per run are logged with slog. The run's `system_jobs_log` row holds no counts.
 
 **Config flags:**
 - Self-hosted deployments can disable cleanup: `RETENTION_CLEANUP_ENABLED=false`
@@ -2592,8 +2610,8 @@ See section 3.3. `feed_sync_state` also holds the alert evaluator cursors (`aler
 ### `system_settings`, `security_events`
 `system_settings` holds instance-wide settings, including the encryption key sentinel that `cvert-ops doctor` checks. `security_events` is the security event log (§15), global and read by site admins.
 
-### `system_jobs_log` (exists, unused)
-Append-only log of internal system jobs (retention cleanup, index rebuilds, etc.), intended for when `feed_fetch_log` semantics feel too feed-specific. Nothing writes to it yet (§21.3).
+### `system_jobs_log`
+Append-only log of completed runs of internal system jobs. The retention cleanup writes one row per completed run, about one a day, and reads the latest to decide when the next is due (§21.3). The cleanup never deletes from it.
 
 - **PK:** `id uuid`
 - Columns: `job_type text not null`, `started_at timestamptz not null`, `ended_at timestamptz null`, `status text not null`, `details jsonb null`, `error_summary text null`

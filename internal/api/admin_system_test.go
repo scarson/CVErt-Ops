@@ -569,9 +569,10 @@ func TestAdminReindex_EnqueuesSearchReindexJob(t *testing.T) {
 
 	// The job must land on the queue the worker consumes.
 	var queue, status string
+	var maxAttempts int
 	if err := db.DB().QueryRowContext(ctx,
-		"SELECT queue, status FROM job_queue WHERE id = $1", body.JobID,
-	).Scan(&queue, &status); err != nil {
+		"SELECT queue, status, max_attempts FROM job_queue WHERE id = $1", body.JobID,
+	).Scan(&queue, &status, &maxAttempts); err != nil {
 		t.Fatalf("read job %q: %v", body.JobID, err)
 	}
 	if queue != merge.SearchReindexQueue {
@@ -579,6 +580,10 @@ func TestAdminReindex_EnqueuesSearchReindexJob(t *testing.T) {
 	}
 	if status != "pending" {
 		t.Errorf("job status = %q, want pending", status)
+	}
+	// With one attempt, a rebuild would end the first time a process running it stopped.
+	if maxAttempts < 2 {
+		t.Errorf("job max_attempts = %d, want at least 2", maxAttempts)
 	}
 
 	// A second request while the first job is pending is rejected.

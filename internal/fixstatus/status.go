@@ -16,10 +16,11 @@ const (
 	// fix whose package string names no version.
 	StatusFixed Status = "fixed"
 	// StatusFixedVersionUnknown: an OSV range has a last affected version but no
-	// fixed version. The distribution says which versions are affected, not which
-	// version fixes it, so this does not say whether a fix has shipped.
+	// fixed version, or no version at all because it could not be read. The first
+	// says which versions are affected, not which version fixes it, and the second
+	// says neither, so this does not say whether a fix has shipped.
 	StatusFixedVersionUnknown Status = "fixed_version_unknown"
-	// StatusAffectedNoFix: affected, with no fixed and no last affected version
+	// StatusAffectedNoFix: affected from some version on, with no fixed and no last affected version
 	// (an OSV range from a distribution that lists unfixed issues, or Red Hat's
 	// "Affected").
 	StatusAffectedNoFix Status = "affected_no_fix"
@@ -60,15 +61,17 @@ var redHatFixStates = map[string]Status{
 	"Under investigation":  StatusUnderInvestigation,
 }
 
-// FromRange returns the status of one OSV affected range from its fixed and
-// last affected versions (empty when absent). A fixed version gives fixed, a
-// last affected version alone gives fixed_version_unknown, and neither gives
-// affected_no_fix.
-func FromRange(fixed, lastAffected string) Status {
+// FromRange returns the status of one OSV affected range from its introduced, fixed
+// and last affected versions (empty when absent). A fixed version gives fixed, a
+// last affected version without one gives fixed_version_unknown, and an introduced
+// version alone gives affected_no_fix. The feed adapter stores a range it could not
+// read with none of the three; that states nothing about a fix, so it gives
+// fixed_version_unknown, as the version check cannot evaluate it.
+func FromRange(introduced, fixed, lastAffected string) Status {
 	switch {
 	case fixed != "":
 		return StatusFixed
-	case lastAffected != "":
+	case lastAffected != "", introduced == "":
 		return StatusFixedVersionUnknown
 	default:
 		return StatusAffectedNoFix

@@ -41,7 +41,7 @@ function toggle(id: string, event: Event) {
     <legend class="text-lg font-semibold">Watchlists</legend>
     <p :id="hintId" class="text-sm text-muted-foreground">
       With watchlists selected, only CVEs that affect an item of one of them match. This applies in addition to
-      the conditions, also when the rule matches any of these.
+      the conditions, even when any one condition is enough.
     </p>
     <PageState :status="status" :message="message" loading-text="Loading watchlists..." @retry="reload">
       <p v-if="rows.length === 0" class="text-sm">This organization has no watchlists.</p>

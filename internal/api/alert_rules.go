@@ -839,7 +839,7 @@ func exponentValue(exp string) int64 {
 	exp = strings.TrimLeft(strings.TrimLeft(exp, "+-"), "0")
 	// An exponent with fewer digits than maxExponent is smaller than it.
 	var n int64 = maxExponent
-	if len(exp) < len(strconv.Itoa(maxExponent)) {
+	if len(exp) < len(strconv.FormatInt(maxExponent, 10)) {
 		n = 0
 		for _, c := range exp {
 			n = n*10 + int64(c-'0')
@@ -1161,9 +1161,9 @@ func dryRunLookbackFrom(lb *alert.LookbackResult) *dryRunLookback {
 	return out
 }
 
-// writeDryRunResult answers a dry-run's result. The server sets no write timeout, so
-// without one set here a client that stops reading would keep the handler, and the
-// result it holds, indefinitely.
+// writeDryRunResult answers a dry-run's result. Its write deadline is tighter than the
+// server's own, because a client that stops reading keeps the handler, and the result
+// it holds, until it passes.
 func writeDryRunResult(w http.ResponseWriter, r *http.Request, result *alert.DryRunResult) {
 	if err := http.NewResponseController(w).SetWriteDeadline(time.Now().Add(dryRunWriteTimeout)); err != nil &&
 		!errors.Is(err, http.ErrNotSupported) {

@@ -20,6 +20,14 @@ func NewFixtureClient(originalBase string, srv *httptest.Server) *http.Client {
 	return &http.Client{Transport: NewURLRewriteTransport(originalBase, srv.URL, newFixtureTransport(srv))}
 }
 
+// NewRedHatFixtureClient is NewFixtureClient for the Red Hat adapter, which
+// reads two hosts: the Security Data API's, and the one that serves changes.csv.
+func NewRedHatFixtureClient(srv *httptest.Server) *http.Client {
+	client := NewFixtureClient("https://access.redhat.com", srv)
+	client.Transport = NewURLRewriteTransport("https://security.access.redhat.com", srv.URL, client.Transport)
+	return client
+}
+
 // fixtureTransport sends requests to one fixture server and refuses every other
 // destination: URLRewriteTransport passes a URL it does not match through unchanged,
 // and such a request must fail rather than reach a real upstream. Adapters read

@@ -296,6 +296,18 @@ A deployment that enables the MCP endpoint offers a full-scope key three read-on
 
 Each request these tools send that the org's rate limiter admits spends one token, a smaller page or a busy retry included; a request the limiter refuses spends none.
 
+### The same tools over stdio
+
+`cvert mcp`, the command-line client's MCP server for an agent host on your own machine, offers the same tools without the endpoint, with these differences:
+
+- `MCP_ENABLED` and `MCP_WRITE_TOOLS` have no effect on it. A write tool is offered when the person who configures the host names it with `--enable-write-tool`.
+- The offered tools are fixed when the process first establishes the key's identity. The list does not follow a later change of the key's rights: a call the server no longer allows is refused, and a tool the key has gained is missing until the process restarts.
+- A process that could not reach the server at startup has no tools until a later request for the tool list, or a tool call, succeeds in asking `whoami`. That extra `whoami` spends one token.
+- Its calls send one request at a time.
+- A write whose call the host cancels, or that is running when the process ends, can take effect without an answer. List the items before writing again, as above.
+
+`docs/client.md` in the repository describes its setup, exit codes and limits.
+
 ## 7. Errors and recovery
 
 Every error the application itself answers is an RFC 9457 problem document (`application/problem+json`). Two kinds of response are not: a path the router does not know, or a method a route does not support, gets the router's plain 404 or 405. Keep the status of any unexpected response, even when its body does not decode as a problem.
@@ -317,7 +329,7 @@ Problem types an agent can meet on the operations of section 2:
 |---|---|---|---|
 | `urn:cvert:error:org_suspended` | 403 | A site admin has suspended the key's org. Every request with the key to a route that authenticates it is refused. | Stop. Tell the operator. Do not retry automatically. |
 | `urn:cvert:error:key_scope` | 403 | The key's scope does not allow the operation. | Do not retry. Use a full-scope key, or stay within the operations whose `x-api-key-scopes` lists `watch`. |
-| `urn:cvert:error:rate_limited` | 429 | The org's request bucket is empty. | Wait the `Retry-After` seconds, then continue. |
+| `urn:cvert:error:rate_limited` | 429 | The request bucket is empty: the org's, or on the `/cves` routes the one for CVE reads (section 7). | Wait the `Retry-After` seconds, then continue. |
 | `urn:cvert:error:invalid_cursor` | 400 | The server cannot decode the cursor or `after` value. | List again from the first page. A feed poller starts again without `after` and reconciles by event `id`. |
 | `urn:cvert:error:watchlist_item_exists` | 409 | An identical item is already on the watchlist. | Treat the item as present. |
 | `urn:cvert:error:candidate_limit_exceeded` | 422 | The check reads more candidate rows or bytes than one request may. | Split the items over several requests. A single item that still fails: stop and report it. |
@@ -345,7 +357,7 @@ In the OpenAPI document, the eighteen agent operations of section 2 (all but the
 
 ### Rate limiting
 
-Each org has one request bucket. Every key and every browser session acting in the org spends from it. `whoami` gives its size: the bucket refills at `requests_per_minute` and holds at most `burst` requests.
+Each org has one request bucket. Every key and every browser session acting in the org spends from it. `whoami` gives its size: the bucket refills at `requests_per_minute` and holds at most `burst` requests. Both are -1 for an org whose rate is unlimited: it has no bucket, and none of its requests is refused for its rate.
 
 Among the operations of section 2, these requests spend one request from the bucket:
 
@@ -354,9 +366,11 @@ Among the operations of section 2, these requests spend one request from the buc
 
 These requests spend nothing from the bucket: the `/cves` routes, `GET /whoami` with a browser session, `POST /orgs`, and the public routes.
 
+The `/cves` routes have buckets of their own, and each request spends one request. All API keys of an org share one, with the `requests_per_minute` and `burst` that `whoami` reports; with an unlimited rate there is none. So on a rate of 60 a minute, a key can read 10 pages of `GET /cves` at once and then one page a second, and org-scoped requests are not slowed by it. A browser session spends from a bucket of its user's instead: 300 requests a minute, 50 at once, on every tier.
+
 Push ingest (`POST /orgs/{org_id}/ingest`), which is not one of the operations of section 2, is charged differently: one request for each patch, with its own refusals and waits. The description of `org.rate_limit` in the `whoami` response schema of the OpenAPI document states its rules.
 
-On 429 with problem type `urn:cvert:error:rate_limited` from an operation of section 2, `Retry-After` is the whole seconds until the bucket holds a request again. It is 60 when the org's rate is zero or less; such a bucket never refills, so waiting does not help. The wait reserves nothing: another caller in the org can spend the request first.
+On 429 with problem type `urn:cvert:error:rate_limited` from an operation of section 2, `Retry-After` is the whole seconds until the bucket that refused holds a request again. The wait reserves nothing: another caller of that bucket can spend the request first.
 
 Two other 429s can reach an agent. Neither has a problem type:
 
@@ -394,7 +408,7 @@ Two other 429s can reach an agent. Neither has a problem type:
 | Watchlist `namespace` length | 255 | characters | watchlist item add and replace | `maxWatchlistNamespaceLen` |
 | Watchlist `cpe_normalized` length | 512 | characters | watchlist item add and replace | `maxWatchlistCPELen` |
 | Watchlist `cve_id` length | 32 | characters | watchlist item add and both replaces | `maxWatchlistCVEIDLen` |
-| `Retry-After` when the org's rate is zero or less | 60 | seconds | every rate-limited request | `retryAfterUnbounded` |
+| `/cves` requests of one user's browser sessions | 300 | requests a minute | `/cves` routes | `corpusSessionRequestsPerMinute` |
 | Delivery replays per org per hour | 10 | replays | `POST /orgs/{org_id}/deliveries/{id}/replay` | `replayMaxPerHour` |
 
 The org's request rate and burst are not fixed numbers: read them from `whoami` (section 7).

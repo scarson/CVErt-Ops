@@ -96,20 +96,61 @@ func (s *Store) IncrementTokenVersion(ctx context.Context, id uuid.UUID) (int32,
 	return v, nil
 }
 
-// UpdatePasswordHash replaces the password hash and bumps token_version to
-// invalidate all active sessions (forces re-login after password change).
-// Uses withBypassTx — runs from password reset/change flows before org context.
-func (s *Store) UpdatePasswordHash(ctx context.Context, id uuid.UUID, passwordHash string, hashVersion int) error {
-	return s.withBypassTx(ctx, func(q *generated.Queries) error {
-		if err := q.UpdatePasswordHash(ctx, generated.UpdatePasswordHashParams{
-			ID:                  id,
-			PasswordHash:        dbutil.NullString(passwordHash),
-			PasswordHashVersion: int32(hashVersion), //nolint:gosec // hashVersion is a small constant (1-255)
-		}); err != nil {
-			return fmt.Errorf("update password hash: %w", err)
-		}
-		return nil
+// ErrTokenVersionChanged reports that a user is no longer at the token_version a
+// request was verified at: the user's credentials changed or the user's sessions were
+// ended in between, so the request must not take effect.
+var ErrTokenVersionChanged = errors.New("user is at another token_version")
+
+// UpdatePasswordHash sets the password of a user (see replacePassword) and returns
+// the user's new token_version. tokenVersion is the version of the session or pending
+// sign-in that asks for the change. When the user is at another one, it changes
+// nothing and returns ErrTokenVersionChanged. Every password change increments the
+// version, so a password the caller verified at tokenVersion is also still the
+// current one.
+// Uses withBypassTx — runs from the change-password flow before org context.
+func (s *Store) UpdatePasswordHash(ctx context.Context, id uuid.UUID, tokenVersion int32, passwordHash string, hashVersion int) (int32, error) {
+	var newVersion int32
+	err := s.withBypassTx(ctx, func(q *generated.Queries) error {
+		var err error
+		newVersion, err = replacePassword(ctx, q, id, tokenVersion, passwordHash, hashVersion)
+		return err
 	})
+	if err != nil {
+		return 0, err
+	}
+	return newVersion, nil
+}
+
+// replacePassword replaces the password hash of a user at tokenVersion, or returns
+// ErrTokenVersionChanged, and returns the user's new token_version. It increments
+// token_version to invalidate all active sessions (forces re-login after password
+// change) and clears force_password_reset. It also deletes the user's remember-device
+// tokens, so a sign-in with the new password needs the MFA challenge, and invalidates
+// the user's outstanding password reset tokens, so a link mailed earlier cannot
+// replace the new password.
+func replacePassword(ctx context.Context, q *generated.Queries, id uuid.UUID, tokenVersion int32, passwordHash string, hashVersion int) (int32, error) {
+	// The user's row comes first, as in ResetUserMFA and ResetPassword: each locks it
+	// and the user's mfa_challenges or password_reset_tokens rows, and opposite
+	// orders could deadlock.
+	newVersion, err := q.UpdatePasswordHash(ctx, generated.UpdatePasswordHashParams{
+		ID:                  id,
+		TokenVersion:        tokenVersion,
+		PasswordHash:        dbutil.NullString(passwordHash),
+		PasswordHashVersion: int32(hashVersion), //nolint:gosec // hashVersion is a small constant (1-255)
+	})
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, ErrTokenVersionChanged
+	}
+	if err != nil {
+		return 0, fmt.Errorf("update password hash: %w", err)
+	}
+	if _, err := q.DeleteRememberDeviceTokens(ctx, id); err != nil {
+		return 0, fmt.Errorf("delete remember device tokens: %w", err)
+	}
+	if err := q.InvalidatePasswordResetTokens(ctx, id); err != nil {
+		return 0, fmt.Errorf("invalidate password reset tokens: %w", err)
+	}
+	return newVersion, nil
 }
 
 // UpsertUserIdentity creates or updates a user_identities row for the given provider.
@@ -237,14 +278,6 @@ func (s *Store) GetUserAuthStatus(ctx context.Context, userID uuid.UUID) (*UserA
 		return nil, fmt.Errorf("get user auth status: %w", err)
 	}
 	return &status, nil
-}
-
-// ClearForcePasswordReset clears the force_password_reset flag for a user.
-// Uses withBypassTx since it runs from change-password flow before org context.
-func (s *Store) ClearForcePasswordReset(ctx context.Context, userID uuid.UUID) error {
-	return s.withBypassTx(ctx, func(q *generated.Queries) error {
-		return q.ClearForcePasswordReset(ctx, userID)
-	})
 }
 
 // LoginLockoutState holds the lockout-relevant fields for a user.

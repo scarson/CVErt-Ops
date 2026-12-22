@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -1691,6 +1692,93 @@ func TestRememberDeviceOrgDisallowed(t *testing.T) {
 	}
 }
 
+// loginWithDeviceToken signs in with a password and a remember-device cookie.
+// Caller must close resp.Body.
+func loginWithDeviceToken(t *testing.T, ctx context.Context, ts *httptest.Server, email, password, deviceToken string) *http.Response {
+	t.Helper()
+	body := fmt.Sprintf(`{"email":%q,"password":%q}`, email, password)
+	req := authedRequest(t, ctx, http.MethodPost, ts.URL+"/api/v1/auth/login", body,
+		[]*http.Cookie{requestCookie("mfa_device_token", deviceToken)})
+	resp, err := ts.Client().Do(req) //nolint:gosec // G704 false positive: ts.URL is httptest.Server
+	if err != nil {
+		t.Fatalf("login with device token: %v", err)
+	}
+	return resp
+}
+
+// requireMFAChallengePending fails the test unless the sign-in waits for an MFA code.
+func requireMFAChallengePending(t *testing.T, resp *http.Response) {
+	t.Helper()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("login: got %d, want 200", resp.StatusCode)
+	}
+	if cookieValue(resp, "access_token") != "" {
+		t.Error("login set an access_token cookie, want the MFA challenge first")
+	}
+	if cookieValue(resp, "mfa_pending_token") == "" {
+		t.Error("login set no mfa_pending_token cookie, want the MFA challenge pending")
+	}
+}
+
+// An org that stops allowing remembered devices ends the ones already remembered.
+func TestRememberDevice_OrgDisallowsAfterIssue(t *testing.T) {
+	t.Parallel()
+	db := testutil.NewTestDB(t)
+	ctx := context.Background()
+	srv, ts, ew := newMFAServerWithEvents(t, db)
+
+	const email, password = "remember-then-disallow@example.com", "test-password-1234"
+	reg := doRegister(t, ctx, ts, email, password)
+	userID, orgID := uuid.MustParse(reg.UserID), uuid.MustParse(reg.OrgID)
+	enrollTOTP(t, ctx, srv, userID)
+	const deviceToken = "device-token-issued-while-allowed" //nolint:gosec // G101: test token
+	if err := db.CreateRememberDeviceToken(ctx, userID, 1, sha256Hex(deviceToken), time.Now().Add(30*24*time.Hour)); err != nil {
+		t.Fatalf("CreateRememberDeviceToken: %v", err)
+	}
+	if _, err := db.UpdateOrgMFASettings(ctx, orgID, false, false, 30); err != nil {
+		t.Fatalf("UpdateOrgMFASettings: %v", err)
+	}
+
+	resp := loginWithDeviceToken(t, ctx, ts, email, password, deviceToken)
+	defer resp.Body.Close() //nolint:errcheck,gosec // G104
+	requireMFAChallengePending(t, resp)
+	if events := flushAndQueryEvents(t, ew, db, secure.EventMFARememberDeviceUsed); len(events) != 0 {
+		t.Errorf("%s events = %v, want none", secure.EventMFARememberDeviceUsed, events)
+	}
+}
+
+// A remember-device policy that cannot be read requires the MFA challenge. Not
+// parallel: it replaces the default logger to check the warning the handler logs.
+func TestRememberDevice_UnreadablePolicyRequiresMFA(t *testing.T) {
+	logs := testutil.CaptureDefaultLog(t, testutil.JSONLog, nil)
+	db := testutil.NewTestDB(t)
+	ctx := context.Background()
+	srv, ts := newMFAServer(t, db)
+
+	const email, password = "remember-unreadable@example.com", "test-password-1234"
+	reg := doRegister(t, ctx, ts, email, password)
+	userID := uuid.MustParse(reg.UserID)
+	enrollTOTP(t, ctx, srv, userID)
+	const deviceToken = "device-token-unreadable-policy" //nolint:gosec // G101: test token
+	if err := db.CreateRememberDeviceToken(ctx, userID, 1, sha256Hex(deviceToken), time.Now().Add(30*24*time.Hour)); err != nil {
+		t.Fatalf("CreateRememberDeviceToken: %v", err)
+	}
+	if _, err := db.DB().ExecContext(ctx,
+		"ALTER TABLE organizations RENAME COLUMN mfa_remember_device_days TO test_hidden_days"); err != nil {
+		t.Fatalf("hide policy column: %v", err)
+	}
+
+	resp := loginWithDeviceToken(t, ctx, ts, email, password, deviceToken)
+	defer resp.Body.Close() //nolint:errcheck,gosec // G104
+	requireMFAChallengePending(t, resp)
+
+	records := logRecordsWithPrefix(t, logs, "sign-in: check device token")
+	if len(records) != 1 || records[0]["level"] != "WARN" ||
+		!strings.Contains(fmt.Sprint(records[0]["error"]), "mfa_remember_device_days") {
+		t.Errorf("log records = %v, want one warning naming the unreadable policy", records)
+	}
+}
+
 func TestRememberDeviceInvalidatedOnPasswordChange(t *testing.T) {
 	t.Parallel()
 	db := testutil.NewTestDB(t)
@@ -1703,7 +1791,7 @@ func TestRememberDeviceInvalidatedOnPasswordChange(t *testing.T) {
 
 	// Create a device token directly in the DB.
 	tokenHash := sha256Hex("fake-device-token-123")
-	if err := srv.store.CreateRememberDeviceToken(ctx, userID, tokenHash, time.Now().Add(30*24*time.Hour)); err != nil {
+	if err := srv.store.CreateRememberDeviceToken(ctx, userID, 1, tokenHash, time.Now().Add(30*24*time.Hour)); err != nil {
 		t.Fatalf("create device token: %v", err)
 	}
 
@@ -1753,9 +1841,12 @@ func TestRememberDeviceCookie_Path(t *testing.T) {
 	srv, ts := newMFAServer(t, db)
 
 	reg := doRegister(t, ctx, ts, "remember-path@example.com", "test-password-1234")
-	userID := uuid.MustParse(reg.UserID)
+	user, err := db.GetUserByID(ctx, uuid.MustParse(reg.UserID))
+	if err != nil || user == nil {
+		t.Fatalf("GetUserByID: user=%v err=%v", user, err)
+	}
 
-	setCookie, err := srv.issueRememberDeviceToken(ctx, userID)
+	setCookie, err := srv.issueRememberDeviceToken(ctx, user)
 	if err != nil {
 		t.Fatalf("issueRememberDeviceToken: %v", err)
 	}

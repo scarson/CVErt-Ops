@@ -151,7 +151,8 @@ func TestAdminDeliveries_StatusFilter(t *testing.T) {
 	ts := httptest.NewServer(newAuthTestServer(t, secret, db).Handler())
 	t.Cleanup(ts.Close)
 
-	list := func(t *testing.T, status string) *http.Response {
+	// list filters by status, decodes the answer into body and returns its HTTP status.
+	list := func(t *testing.T, status string, body any) int {
 		t.Helper()
 		req, _ := http.NewRequestWithContext(ctx, http.MethodGet,
 			ts.URL+"/api/v1/admin/deliveries?"+url.Values{"status": {status}}.Encode(), nil)
@@ -160,8 +161,11 @@ func TestAdminDeliveries_StatusFilter(t *testing.T) {
 		if err != nil {
 			t.Fatalf("request: %v", err)
 		}
-		t.Cleanup(func() { _ = resp.Body.Close() })
-		return resp
+		defer resp.Body.Close() //nolint:errcheck
+		if err := json.NewDecoder(resp.Body).Decode(body); err != nil {
+			t.Fatalf("decode: %v", err)
+		}
+		return resp.StatusCode
 	}
 
 	stored := storedDeliveryStatuses(t, ctx, db)
@@ -175,18 +179,14 @@ func TestAdminDeliveries_StatusFilter(t *testing.T) {
 
 	for _, status := range stored {
 		t.Run(status, func(t *testing.T) {
-			resp := list(t, status)
-			if resp.StatusCode != http.StatusOK {
-				t.Fatalf("got %d, want 200", resp.StatusCode)
-			}
 			var body struct {
 				Items []struct {
 					ID     uuid.UUID `json:"id"`
 					Status string    `json:"status"`
 				} `json:"items"`
 			}
-			if err := json.NewDecoder(resp.Body).Decode(&body); err != nil {
-				t.Fatalf("decode: %v", err)
+			if code := list(t, status, &body); code != http.StatusOK {
+				t.Fatalf("got %d, want 200", code)
 			}
 			if len(body.Items) != 1 || body.Items[0].ID != deliveryOf[status] || body.Items[0].Status != status {
 				t.Errorf("items = %+v, want only delivery %s with status %s", body.Items, deliveryOf[status], status)
@@ -196,15 +196,11 @@ func TestAdminDeliveries_StatusFilter(t *testing.T) {
 
 	for _, status := range []string{"claimed", "delivered", "Failed"} {
 		t.Run("refuses "+status, func(t *testing.T) {
-			resp := list(t, status)
-			if resp.StatusCode != http.StatusBadRequest {
-				t.Fatalf("got %d, want 400", resp.StatusCode)
-			}
 			var problem struct {
 				Detail string `json:"detail"`
 			}
-			if err := json.NewDecoder(resp.Body).Decode(&problem); err != nil {
-				t.Fatalf("decode: %v", err)
+			if code := list(t, status, &problem); code != http.StatusBadRequest {
+				t.Fatalf("got %d, want 400", code)
 			}
 			if want := "invalid status filter (pending, processing, succeeded, failed, cancelled)"; problem.Detail != want {
 				t.Errorf("detail = %q, want %q", problem.Detail, want)

@@ -2895,6 +2895,7 @@ if check(result) == nil {
 ```
 
 The cache key must hold the version of the prompt that produced the answer, one version per feature: a version shared between features keeps answers of a changed prompt alive.
+It must hold the model too (`aiCacheHash` in `internal/api/ai.go`): without it, a change of the configured model serves the other model's answers under its own name.
 
 **What to log of a failed call:** not the SDK's error as it is. `genai.APIError` prints the API's message, which can quote the prompt, and the SDK's error for a response it cannot parse holds the whole body. The DSL's validation errors quote the generated query in the same way. Log the status, the failure's type and the length (`callFailure` in `internal/ai/gemini.go`, `invalidAnswerError` in `internal/api/ai.go`).
 

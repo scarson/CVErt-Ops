@@ -53,11 +53,9 @@ func TestMFAVerify_FailedSessionKeepsTheCode(t *testing.T) {
 			pending := pendingCookie(t, ctx, ts, email, password)
 			verify := func() *http.Response {
 				t.Helper()
-				resp := doSessionRequest(t, ctx, ts, http.MethodPost, "/api/v1/auth/mfa/verify",
+				return doSessionRequest(t, ctx, ts, http.MethodPost, "/api/v1/auth/mfa/verify",
 					fmt.Sprintf(`{"method":%q,"code":%q}`, method, code),
 					[]*http.Cookie{pending, requestCookie("access_token", accessA)})
-				resp.Body.Close() //nolint:errcheck,gosec // G104
-				return resp
 			}
 
 			if _, err := db.DB().ExecContext(ctx,
@@ -65,6 +63,7 @@ func TestMFAVerify_FailedSessionKeepsTheCode(t *testing.T) {
 				t.Fatalf("add refusing constraint: %v", err)
 			}
 			resp := verify()
+			defer resp.Body.Close() //nolint:errcheck // nothing is read from it
 			if resp.StatusCode != http.StatusInternalServerError {
 				t.Fatalf("verify whose session cannot be stored: got %d, want 500", resp.StatusCode)
 			}
@@ -79,8 +78,10 @@ func TestMFAVerify_FailedSessionKeepsTheCode(t *testing.T) {
 			if _, err := db.DB().ExecContext(ctx, `ALTER TABLE refresh_tokens DROP CONSTRAINT test_refuse_insert`); err != nil {
 				t.Fatalf("drop refusing constraint: %v", err)
 			}
-			if resp := verify(); resp.StatusCode != http.StatusOK || cookieValue(resp, "access_token") == "" {
-				t.Errorf("same code again: got %d, want 200 with an access cookie", resp.StatusCode)
+			again := verify()
+			defer again.Body.Close() //nolint:errcheck // nothing is read from it
+			if again.StatusCode != http.StatusOK || cookieValue(again, "access_token") == "" {
+				t.Errorf("same code again: got %d, want 200 with an access cookie", again.StatusCode)
 			}
 			requireSessionEnded(t, ctx, db, sessionA, "sign_in")
 			requireBrowserSessionRows(t, db, userB, 1, "after the second verify")

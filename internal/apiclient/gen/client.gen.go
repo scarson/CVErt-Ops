@@ -1145,7 +1145,7 @@ type CVEDetail struct {
 	AffectedCpes     []AffectedCPEResponse     `json:"affected_cpes"`
 	AffectedPackages []AffectedPackageResponse `json:"affected_packages"`
 
-	// CnaAffected Products and versions as the CVE Numbering Authority published them, which can be present before NVD analyses the CVE. Holds the distinct entries of both the CVE record and NVD's copy of it, so a product can appear twice when one copy lags the other. When neither names Microsoft, it also holds the products Microsoft's own advisory (MSRC) names as affected, with the version each is affected below. Empty until CVErt Ops ingests a record carrying this data, so an empty list does not mean the CNA published none.
+	// CnaAffected Products and versions as the CVE Numbering Authority published them, which can be present before NVD analyses the CVE. Holds the distinct entries of both the CVE record and NVD's copy of it, so a product can appear twice when one copy lags the other. When neither names Microsoft, it also holds the products Microsoft's own advisory (MSRC) names as affected, with the upper bound of the affected versions where it gives one. Empty until CVErt Ops ingests a record carrying this data, so an empty list does not mean the CNA published none.
 	CnaAffected        []CNAAffectedResponse `json:"cna_affected"`
 	CveId              string                `json:"cve_id"`
 	CvssScoreDiverges  bool                  `json:"cvss_score_diverges"`

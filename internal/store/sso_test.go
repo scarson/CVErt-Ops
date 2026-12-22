@@ -4,8 +4,10 @@ package store_test
 
 import (
 	"context"
+	"errors"
 	"testing"
 
+	"github.com/scarson/cvert-ops/internal/store"
 	"github.com/scarson/cvert-ops/internal/testutil"
 )
 
@@ -82,9 +84,16 @@ func TestSSOConnection_Update(t *testing.T) {
 		t.Fatalf("create: %v", err)
 	}
 
-	err = db.UpdateSSOConnection(ctx, org.ID, "Updated", "https://new-idp.example.com", "new-client", []byte("enc2"), []string{"openid"}, true)
+	before, after, err := db.UpdateSSOConnection(ctx, org.ID, func(conn *store.SSOConnectionRow) error {
+		conn.DisplayName, conn.IssuerUrl, conn.ClientID = "Updated", "https://new-idp.example.com", "new-client"
+		conn.ClientSecretEnc, conn.Scopes, conn.Enabled = []byte("enc2"), []string{"openid"}, true
+		return nil
+	})
 	if err != nil {
 		t.Fatalf("UpdateSSOConnection: %v", err)
+	}
+	if before.DisplayName != "Original" || after.DisplayName != "Updated" {
+		t.Errorf("returned names = (%q, %q), want (Original, Updated)", before.DisplayName, after.DisplayName)
 	}
 
 	got, err := db.GetSSOConnection(ctx, org.ID)
@@ -108,10 +117,52 @@ func TestSSOConnection_Update(t *testing.T) {
 	}
 }
 
-// TestSSOConnection_UpdateWithNilSecretKeepsStoredSecret covers a metadata-only
-// update: a nil secret leaves client_secret_enc as the database holds it when the
-// update runs, so a ciphertext written after the caller read the row is kept.
-func TestSSOConnection_UpdateWithNilSecretKeepsStoredSecret(t *testing.T) {
+// TestSSOConnection_UpdateRefusedByEditStoresNothing covers an edit that changes a field
+// and then fails: its error reaches the caller and the stored connection is unchanged.
+func TestSSOConnection_UpdateRefusedByEditStoresNothing(t *testing.T) {
+	t.Parallel()
+	db := testutil.NewTestDB(t)
+	ctx := context.Background()
+	org := db.MustCreateOrg(t, ctx, "SSORefusedEditOrg")
+	if _, err := db.CreateSSOConnection(ctx, org.ID, "Original", "https://idp.example.com", "client1", []byte("enc1"), nil, false); err != nil {
+		t.Fatalf("create: %v", err)
+	}
+
+	refused := errors.New("refused")
+	before, after, err := db.UpdateSSOConnection(ctx, org.ID, func(conn *store.SSOConnectionRow) error {
+		conn.DisplayName = "Changed"
+		return refused
+	})
+	if !errors.Is(err, refused) || before != nil || after != nil {
+		t.Errorf("UpdateSSOConnection = (%v, %v, %v), want (nil, nil, refused)", before, after, err)
+	}
+	got, err := db.GetSSOConnection(ctx, org.ID)
+	if err != nil || got == nil || got.DisplayName != "Original" {
+		t.Errorf("stored connection = (%v, %v), want the name Original", got, err)
+	}
+}
+
+// TestSSOConnection_UpdateWithoutConnection covers an org with no connection: edit is not
+// called, and there is neither a result nor an error.
+func TestSSOConnection_UpdateWithoutConnection(t *testing.T) {
+	t.Parallel()
+	db := testutil.NewTestDB(t)
+	ctx := context.Background()
+	org := db.MustCreateOrg(t, ctx, "SSONoConnectionOrg")
+
+	before, after, err := db.UpdateSSOConnection(ctx, org.ID, func(*store.SSOConnectionRow) error {
+		t.Error("edit was called")
+		return nil
+	})
+	if before != nil || after != nil || err != nil {
+		t.Errorf("UpdateSSOConnection = (%v, %v, %v), want no result", before, after, err)
+	}
+}
+
+// TestSSOConnection_MetadataUpdateKeepsStoredSecret covers an edit that leaves the secret
+// alone: client_secret_enc stays as the database holds it when the edit runs, whichever
+// writer stored it.
+func TestSSOConnection_MetadataUpdateKeepsStoredSecret(t *testing.T) {
 	t.Parallel()
 	db := testutil.NewTestDB(t)
 	ctx := context.Background()
@@ -122,13 +173,16 @@ func TestSSOConnection_UpdateWithNilSecretKeepsStoredSecret(t *testing.T) {
 		t.Fatalf("create: %v", err)
 	}
 	// A writer that is not the update (key rotation, for example) replaces the
-	// ciphertext after the caller read the row.
+	// ciphertext.
 	if _, err := db.Pool().Exec(ctx,
 		"UPDATE sso_connections SET client_secret_enc = 'enc-rotated' WHERE org_id = $1", org.ID); err != nil {
 		t.Fatalf("replace ciphertext: %v", err)
 	}
 
-	if err := db.UpdateSSOConnection(ctx, org.ID, "Renamed", "https://idp.example.com", "client1", nil, []string{"openid"}, true); err != nil {
+	if _, _, err := db.UpdateSSOConnection(ctx, org.ID, func(conn *store.SSOConnectionRow) error {
+		conn.DisplayName, conn.Enabled = "Renamed", true
+		return nil
+	}); err != nil {
 		t.Fatalf("UpdateSSOConnection: %v", err)
 	}
 

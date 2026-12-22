@@ -363,13 +363,12 @@ func TestSSOConnection_SecretEncrypted(t *testing.T) {
 	}
 }
 
-// TestPatchSSO_MetadataEditKeepsSecretWrittenAfterItsRead covers a metadata-only
-// PATCH whose read of the connection comes before another writer's change to the
-// secret (key rotation, for example) and whose update comes after it. A test
-// transaction locks the row, the PATCH reads it and blocks on the lock in its
-// update, the transaction replaces client_secret_enc and commits. The stored
-// secret is the replacement, not the ciphertext the PATCH read.
-func TestPatchSSO_MetadataEditKeepsSecretWrittenAfterItsRead(t *testing.T) {
+// TestPatchSSO_MetadataEditKeepsSecretWrittenMeanwhile covers a metadata-only
+// PATCH that arrives while another writer is changing the secret (key rotation, for
+// example). A test transaction locks the row, the PATCH blocks on the lock, the
+// transaction replaces client_secret_enc and commits. The stored secret is the
+// replacement, not the ciphertext the row held when the PATCH arrived.
+func TestPatchSSO_MetadataEditKeepsSecretWrittenMeanwhile(t *testing.T) {
 	t.Parallel()
 	db := testutil.NewTestDB(t)
 	ctx := context.Background()
@@ -440,7 +439,7 @@ func TestPatchSSO_MetadataEditKeepsSecretWrittenAfterItsRead(t *testing.T) {
 		patched <- patchResult{status: resp.StatusCode, body: string(body)}
 	}()
 
-	db.WaitForLockWait(t, ctx, "UpdateSSOConnection", patchFinished)
+	db.WaitForLockWait(t, ctx, "GetSSOConnectionForUpdate", patchFinished)
 	if _, err := tx.ExecContext(ctx, "UPDATE sso_connections SET client_secret_enc = $1 WHERE org_id = $2", replacement, orgID); err != nil {
 		t.Fatalf("replace secret: %v", err)
 	}
@@ -462,7 +461,7 @@ func TestPatchSSO_MetadataEditKeepsSecretWrittenAfterItsRead(t *testing.T) {
 		t.Fatalf("GetSSOConnection = (%v, %v)", got, err)
 	}
 	if !bytes.Equal(got.ClientSecretEnc, replacement) {
-		t.Error("client_secret_enc is not the replacement written after the PATCH read the connection")
+		t.Error("client_secret_enc is not the replacement written while the PATCH waited")
 	}
 	if got.DisplayName != "Renamed" {
 		t.Errorf("display_name = %q, want Renamed", got.DisplayName)

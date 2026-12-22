@@ -24,7 +24,7 @@ This document serves three audiences. Start here, then go directly to the sectio
 
 | § | Section | You're working on... | Entries | Checklist |
 |---|---------|---------------------|---------|-----------|
-| 1 | [Feed Adapters & Data Ingestion](#1-feed-adapters--data-ingestion) | Feed adapters, streaming, ZIP, cursors, aliases | FEED-1 – FEED-27 | §1.C |
+| 1 | [Feed Adapters & Data Ingestion](#1-feed-adapters--data-ingestion) | Feed adapters, streaming, ZIP, cursors, aliases | FEED-1 – FEED-28 | §1.C |
 | 2 | [Database & Query Patterns](#2-database--query-patterns) | Store methods, migrations, SQL, RLS, transaction helpers | DB-1 – DB-28 | §2.C |
 | 3 | [Authentication & Security](#3-authentication--security) | Auth, OAuth, JWT, API keys, MFA, lockout, secrets, DBSC | AUTH-1 – AUTH-38 | §3.C |
 | 4 | [API Design & HTTP](#4-api-design--http) | HTTP handlers, middleware, pagination, validation | API-1 – API-17 | §4.C |
@@ -435,6 +435,19 @@ Feed adapters MUST keep decoding upstream JSON with v1 `encoding/json`, not `enc
 
 CSAF 2.0 names a note's kind in `notes[].category` (`description`, `summary`, `details`, `faq`, `general`, ...). Reading only a `type` key, as hand-written fixtures did, finds no description in any real vendor document. Read `category` and fall back to `type` (`csaf.Note.Kind`). Vendors also differ in which kind holds the text: HPE Aruba writes only `details`, so the generic adapter takes `description`, then `summary`, then `details`. Cisco writes no such note on its vulnerabilities (only an `other` note); its text is the document's `summary` note in `document.notes`, which the adapter uses when none of a CVE's entries has one and every vulnerability entry of the document is that CVE's. A bulletin's summary describes all its flaws, CVE or vendor-tracked, so as one CVE's description it would let a text alert rule about another CVE match; a CVE in a several-CVE document takes its own vulnerability `title` instead. Skip notes that are blank after NUL removal: the merge takes the first non-nil description, so an empty string would hide another feed's text. Whatever text the patches take must also go into the document's content hash (`csafDocument.hash`): the walk returns no patches for a document whose hash is unchanged, so a revision to text outside the hash would never reach the merge. Test CSAF code against captured vendor documents (`internal/feed/generic/testdata/golden/`), not only fixtures written from the schema.
 
+### FEED-28: A Cursor Must Not Report Records Read That Were Not
+
+**The Flaw:** Three ways a feed run succeeds and moves its cursor past records it never read:
+- **An offset into a list that shrinks.** NVD orders a window by `lastModified`. A record modified while the window is paged leaves it, every later record moves forward one place, and the record that crossed the page boundary is never served.
+- **A position in a list that is filled in out of order.** MSRC's `changes.csv` has date-only stamps and puts up to 1,300 files on one of them. A cursor of (time, path) passes a file added later with the same or an earlier time.
+- **A body that ends between two records.** `encoding/json` reports a body cut inside a record as `io.ErrUnexpectedEOF`, but one cut after a record or its comma as a `*json.SyntaxError`, the same type as malformed text. Code that skips malformed text then accepts the short page as complete. A 200 answer without the records array reads as an empty page.
+
+**Why It Matters:** Nothing fails. The CVE is absent, or stale, until its source next changes it.
+
+**The Fix:** Read some records again rather than track them exactly; a merge is idempotent. The NVD adapter starts each page 100 records before the end of the one before it, and goes back further when `totalResults` falls by more. The MSRC adapter reads the last 72 hours of the list again on each run. Bound every re-read so that each run still advances. Check `feed.IsTruncatedJSON` before treating an error as malformed text, require the array and its closing bracket (`feed.ExpectDelim`), and return an error otherwise, which keeps the stored cursor. Make the cursor after the last page one that starts the next run over (empty for an offset-paged feed), never the page after it.
+
+**Tests:** use a server whose list changes between requests, and assert both that every record still listed is read and that the number of requests is bounded (`internal/feed/nvd/window_walk_test.go`, `internal/feed/msrc/late_files_test.go`).
+
 ---
 
 ### Review Checklist
@@ -464,6 +477,7 @@ When building or reviewing a feed adapter, verify each of the following:
 - [ ] **Text-parsed scores are finite** — every score from `strconv.ParseFloat` or gjson `Float()` is dropped with a warning when NaN or ±Inf (FEED-25)
 - [ ] **Source ID unique per CVE** — no `SourceID` is shared by two CVEs; an advisory naming several CVEs combines its ID with the CVE ID (FEED-26)
 - [ ] **CSAF notes read by `category`** — note kinds come from `notes[].category`, falling back to `type`; every input of a patch, including a document-level note used as a description, is in the content hash; and the parser is tested on captured vendor documents (FEED-27)
+- [ ] **Cursor passes only records read** — a list that changes while it is paged is re-read in part and within a bound; a truncated body or a missing records array fails the page (FEED-28)
 
 ### See Also
 - Feed adapter data seeded in tests: see testing-pitfalls.md §9 (Feed Data Quality)
@@ -3224,6 +3238,7 @@ These findings were predictive. Many proved accurate when implementation began; 
 | 2026-12-14 | Atomic alert event recording (`dev/plans/2026-12-14-atomic-alert-event-recording.md`) | Database (DB-28), Notification (NOTIFY-14, NOTIFY-20 updated) | Empirical — retention could delete a just-reopened alert event, and a match recorded as an insert then a reopen lost the fire to a delete between them; both reproduced with forced lock interleavings |
 | 2026-12-14 | Suspension decided at the event write (`dev/plans/2026-12-14-suspension-decided-at-event-write.md`) | Notification (NOTIFY-26) | Empirical — a suspend or unsuspend committed during a batch or EPSS run left fires and resolutions decided by the suspension read at rule load; a new event's `now()` fire time could precede an earlier write's after lock waits (reproduced on PostgreSQL 18 in review) |
 | 2026-12-14 | Last review round of pull request 507 (the MCP write tools brief); fixed under `docs/handoffs/2026-12-14-agent-access/request-id-credential-brief.md` | Auth (AUTH-38) | Empirical — chi adopted a caller's `X-Request-Id` as given, so a credential pasted there reached the response header, the contextual logs, the MCP access log and the MCP inner requests |
+| 2026-12-22 | Feed completeness review | Feeds (FEED-28) | Empirical — against servers whose lists change, the NVD and MSRC adapters missed records and reported success; a GHSA or NVD body cut between two records moved the cursor past the missing ones |
 
 ## A.3 Meta-Observations on the Review Process
 
@@ -3263,7 +3278,7 @@ All pitfalls by domain, with entry count and key themes. For detailed status per
 
 | Section | Entries | Key Themes |
 |---------|---------|------------|
-| §1 Feed Adapters | FEED-1 – FEED-27 | Streaming JSON (Token/More), ZIP temp-file bridging, timestamp parsing, null bytes, alias PK resolution, NVD rate limits/cursors, one-page-per-Fetch, response body drain, range dedupe and withdrawal semantics, upstream JSON kept on v1 `encoding/json`, non-finite scores dropped, one source ID per CVE, CSAF note `category` |
+| §1 Feed Adapters | FEED-1 – FEED-28 | Streaming JSON (Token/More), ZIP temp-file bridging, timestamp parsing, null bytes, alias PK resolution, NVD rate limits/cursors, one-page-per-Fetch, response body drain, range dedupe and withdrawal semantics, upstream JSON kept on v1 `encoding/json`, non-finite scores dropped, one source ID per CVE, CSAF note `category`, cursors that never pass unread records |
 | §2 Database & Query | DB-1 – DB-28 | EPSS two-statement pattern + advisory locks, FTS isolation, RLS dual-layer (org_id + SET LOCAL), transaction helper selection, IS DISTINCT FROM guards, CREATE INDEX CONCURRENTLY, soft-delete partial indexes, ANY() arrays, nullable zero-value, bounded btree keys over feed text, cleanup deletes and upserts safe against a concurrent writer |
 | §3 Auth & Security | AUTH-1 – AUTH-38 | JWT WithValidMethods, argon2 semaphore (non-blocking), refresh JTI + theft detection, OAuth state/nonce, API keys (opaque + sha256), webhook HMAC + redirect SSRF, identity by provider_user_id, atomic token consumption, security code dedup, enumeration-safe error paths, in-memory state eviction/normalization, DBSC status codes and single-use challenges, registration bound by challenge and refresh cookie, no session end from unauthenticated refusals, 503 for server faults, earlier session ended on hand-over to another identity, org-configured identity provider URLs fetched only through the SSRF-safe client, credential-bearing request IDs replaced before adoption |
 | §4 API & HTTP | API-1 – API-17 | WithoutCancel for background goroutines, PATCH pointer types, RequestSize + Slowloris timeouts, keyset pagination composite cursor, pgx SimpleProtocol, unique constraint → 409, PATCH/POST validation parity, API contract consistency, admin dynamic resource discovery, commit-order polling cursor, fresh context for in-process dispatch, one decoder for a value validated and used in different places, validator and decoder agreeing on member names (security: API-15), `UnmarshalJSONFrom` for v2 strictness, `omitzero` + `nullable:"false"` |

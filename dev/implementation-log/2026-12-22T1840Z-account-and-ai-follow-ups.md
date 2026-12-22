@@ -1,6 +1,6 @@
 # Account and AI follow-ups
 
-Nine corrections to account handling, MFA sign-in and the AI endpoints. PLAN.md §7.1, §7.4 and
+Corrections to account handling, MFA sign-in and the AI endpoints. PLAN.md §7.1, §7.4 and
 §13 state the resulting rules.
 
 ## What was built
@@ -9,9 +9,12 @@ Nine corrections to account handling, MFA sign-in and the AI endpoints. PLAN.md 
 |------|-------|-------|
 | Disabling an account | `internal/store/admin_user.go`, `internal/store/auth.go` (`revokeDevicesAndResetLinks`), `internal/store/password_reset.go` | Clears remembered devices and unexpired reset links in the same transaction. A reset link is not stored for a disabled account. |
 | Lockout expiry | `internal/store/queries/auth.sql` (`ClearLoginLock`), `internal/api/lockout.go` | The counter is reset only while `locked_at` is the lock that the request read. |
+| Lockout and the connection | `internal/api/lockout.go` (`lockoutContext`) | The store calls keep the request's values, not its cancellation, and have 5 seconds. |
+| Enrolment step | `internal/api/auth_mfa.go` (`enrollingSessionUser`) | Ends with the user's first MFA method. |
 | MFA sign-in | `internal/store/mfa_sign_in.go` (`AcceptMFACode`), `internal/api/auth_mfa.go` | The code, the session and its refresh token are one transaction. Tokens are signed before it. |
 | Adding an MFA method | `internal/api/auth_mfa.go` (`reauthenticateToAddMethod`), `MfaEnrollment.vue`, `MfaSettingsCard.vue` | Asks for the current password under the rules of removal. An enrolment that a sign-in requires does not. |
 | Adding an MFA method without a password | `internal/store/browser_session.go` (`GetSignInState`), `internal/api/auth_mfa.go`, the same two components | An account without a password must have signed in at most 10 minutes ago. The app offers to sign out and in again. |
+| Account page | `MfaSettingsCard.vue`, `MfaEnrollment.vue`, `RecoveryCodesDisplay.vue`, `PasswordConfirmDialog.vue` | Focus follows the steps. The dialog clears the password when it closes. |
 | Search text limit | `internal/api/ai.go` | 1,000 characters, as for a saved search. |
 | Token counts | `internal/store/ai.go` (`tokenCount`) | Zero is stored as zero. |
 | Cache key | `internal/api/ai.go` (`aiCacheHash`) | Covers the model's name. |
@@ -33,6 +36,8 @@ Nine corrections to account handling, MFA sign-in and the AI endpoints. PLAN.md 
   password increments `token_version`, which ends a set-up in progress.
 - **The confirm step does not check the age.** It needs the enrollment token or the emailed code, which
   only a set-up gives and which expire within minutes.
+- **The enrolment check asks whether the user has a method**, not which sign-in enrolled it. If storing the
+  session fails after a confirm, the retry gets 401 and the user signs in with the method just enrolled.
 - **The model is hashed into `ai_cache.input_hash`**, so no migration is needed. The request log keeps
   the hash of the input alone, because it has a column for the model.
 - **The cache delete names the answer.** A concurrent request can have replaced it with a good one.
@@ -52,9 +57,14 @@ Nine corrections to account handling, MFA sign-in and the AI endpoints. PLAN.md 
 - `jsonb` equality ignores key order and spacing, so `DeleteAICache` can compare the LLM's own text with
   the stored value.
 
+- A focused control that a step removes leaves focus on `<body>`. The step that replaces it takes focus.
+
 ## Quality checks
 
 - `go build ./...`, `go vet` and `golangci-lint` on the changed packages: clean.
 - The MFA, lockout, password reset, session and AI tests of `internal/api` and `internal/store`: pass.
-- Web app: lint, type check and unit tests pass.
+- Web app: lint, type check and unit tests pass. The account page and the enrolment step were used in
+  Chromium against a local server.
+- The code was broken in forty-one places, one at a time. A test failed for each, except the branch that only
+  skips an error log line when a user is disabled during a reset request.
 - The whole `internal/api` and `internal/store` packages run in CI.

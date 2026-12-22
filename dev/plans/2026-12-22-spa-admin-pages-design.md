@@ -86,7 +86,7 @@ Every page and every independently loaded section uses one composable and one co
 
 A **background refresh** (polling, or reloading after a mutation) keeps the content on screen and does not go back to `loading`. If it fails, the content stays and a line above it says that it may be out of date.
 
-**Org switch.** List and settings pages reload. Detail, new and edit pages go to their list, as `WatchlistDetailView` does, because the record and the watchlists in a draft belong to the other org.
+**Org switch.** List and settings pages reload, and drop what belongs to the other org: the page cursor and a filter that holds an ID. Detail, new and edit pages go to their list, as `WatchlistDetailView` does, because the record and the watchlists in a draft belong to the other org.
 
 **Empty states** say what the thing is for and offer the create button to those who may create. A filtered list that is empty says so and offers to clear the filter instead.
 
@@ -137,11 +137,11 @@ Status is always written as text: Draft, Activating, Active, Error, Disabled.
 - The rule in words: logic, one line per condition using the vocabulary's labels, and the watchlists by name. A condition with a field or operator this build does not know is shown as its JSON.
 - Activation. Creating or changing an enabled rule returns `activating` while a scan of the corpus records what already matches, without notifying. The page polls `get-alert-rule` every 5 seconds for the first minute, then every 15 (the org's request allowance, 60 a minute on the free tier, is shared by all its sessions and keys), while the tab is visible and the status is `activating`; it stops on any other status and on leaving. The text says "Scanning existing CVEs. Matches found by this scan are recorded and send no notification." The server moves a stuck activation to `error`.
 - For `error`: "The activation scan failed. Activate the rule again to retry", with the Activate button. The API gives no reason (section 11, G13).
-- Actions (member and above): Edit, Activate or Disable, Delete. While `activating`, Edit is replaced by a note, because the API answers 409 to a change of conditions; Disable stays available.
+- Actions (member and above): Edit; Disable for `active` and `activating`, Activate for the other three (the API ignores `enabled: false` on a draft or failed rule); Delete. While `activating`, Edit is replaced by a note, because the API answers 409 to a change of conditions; Disable stays available.
 - **Channels**, through `ChannelBindings` (section 9). With none bound it warns: "This rule notifies nobody until you add a channel."
 - **Matches** (`list-alert-events` with `rule_id`, 25 per page): CVE (link), Open or Resolved, first and last fired, times fired, and "Not sent" for `suppress_delivery`. A filter for open or resolved.
 
-**New and edit** use the rule editor (section 8). New offers "Save as draft" (`enabled: false`, 201) and "Save and activate" (`enabled: true`, 202). Both go to the detail page, where channels are added: a binding needs the rule's ID, and one screen that creates and then binds would have to explain a half-finished save. Edit sends only what changed: the API treats the presence of `logic`, `conditions` or `watchlist_ids` as a change and rescans, so a rename must not carry them. Saving a change to an active rule says beforehand that it will be scanned again.
+**New and edit** use the rule editor (section 8). New offers "Save as draft" (`enabled: false`, 201) and "Save and activate" (`enabled: true`, 202). Both go to the detail page, where channels are added: a binding needs the rule's ID, and one screen that creates and then binds would have to explain a half-finished save. Edit sends only what changed: the API treats the presence of `logic`, `conditions` or `watchlist_ids` as a change and rescans, so a rename must not carry them. Edit has one button, "Save", and does not send `enabled`. Saving a changed query or watchlist selection of an active rule says beforehand that it will be scanned again; a rule in any other status is saved without a scan and keeps its status.
 
 The tier limit (403 `tier-limit`) is shown in the form with the server's detail.
 
@@ -159,8 +159,8 @@ The format choices and their labels live in one list, `CHANNEL_FORMATS`, so that
 
 **Detail** (`get-channel`):
 
-- Settings, and for admin and above an edit form. The type cannot change. `update-channel` replaces the whole `config`, so the form always sends all of it. Masked values are sent back as read, which the API accepts while the scheme and host are the same. As soon as the scheme or host of the URL differs from the stored one, the form empties the header values, marks them required and says why. A masked header value is shown as "Unchanged", with a Replace button.
-- **Signing** (webhook): how a receiver verifies a delivery, which PLAN.md §11.3 requires this page to document. The headers `X-CVErt-Timestamp` and `X-CVErtOps-Signature: sha256=<hex>`, the signature being HMAC-SHA-256 over `timestamp + "." + body`; `X-CVErtOps-Signature-Secondary` during a rotation; and rejecting a timestamp more than 5 minutes old. "Rotate secret" and, only while `has_secondary_secret` is true, "Clear previous secret".
+- Settings, and for admin and above an edit form. The type cannot change. `update-channel` replaces the whole `config`, so the form always sends all of it. Masked values are sent back as read, which the API accepts while the scheme and host are the same. The stored URL is shown as text, with a "Change URL" button that opens an empty input for the whole address: an edited copy of the masked URL would be stored as a real one. As soon as the scheme or host of the URL differs from the stored one, the form empties the header values, marks them required and says why. A masked header value is shown as "Unchanged", with a Replace button.
+- **Signing** (webhook): how a receiver verifies a delivery, which PLAN.md §11.3 requires this page to document. The headers `X-CVErt-Timestamp` and `X-CVErtOps-Signature: sha256=<hex>`, the signature being HMAC-SHA-256 over `timestamp + "." + body`; `X-CVErtOps-Signature-Secondary` during a rotation; and rejecting a timestamp more than 5 minutes from the receiver's clock, in either direction. "Rotate secret" and, only while `has_secondary_secret` is true, "Clear previous secret".
 - **Test** (`test-channel`): the result inline, with `role="status"`. Three outcomes: 200 `success`; 502 with `success: false` and `error`, a failed delivery whose body is a result and not a problem; and 409 when the signing secret is missing or cannot be decrypted, which says to rotate it.
 - **Delete**. 409 means that active rules or reports use the channel. The channels slice makes the 409 detail name them (section 11, G8), and the dialog shows it.
 - **Deliveries** of this channel, through `DeliveryLog`.
@@ -191,12 +191,12 @@ A saved search holds a DSL query, not the filters of the CVE Search page. So it 
 
 All owner only. The page loads `get-sso`; 404 is "not configured".
 
-**Set-up.** First the two redirect URIs to register at the identity provider, with Copy buttons: `<origin>/api/v1/auth/oidc/callback` and `<origin>/api/v1/auth/oidc/link-callback`. The SPA derives `<origin>` from `window.location.origin` and says that it must match the server's `EXTERNAL_URL`, which the server uses and the SPA cannot read. Then: display name, issuer URL (`https`), client ID, client secret, scopes (default `openid profile email`), enabled.
+**Set-up.** First the two redirect URIs to register at the identity provider, with Copy buttons: `<origin>/api/v1/auth/oidc/callback` and `<origin>/api/v1/auth/oidc/link-callback`. The SPA derives `<origin>` from `window.location.origin` and says that it must match the server's `EXTERNAL_URL`, which the server uses and the SPA cannot read. Then: display name, issuer URL (`https`), client ID, client secret, scopes (separated by spaces, default `openid profile email`; the form refuses a list without `openid`, which the API stores and sign-in then fails), enabled.
 
 **Configured.** The same form. The client secret field is empty with the hint "Leave empty to keep the stored secret", and an empty one is not sent. If the scheme or host of the issuer changes, the secret is required again (section 11, G10). Then:
 
 - **Email domains**, one per line, replaced as a whole by `put-sso-domains`. The SPA trims, lower-cases and de-duplicates them: a repeated domain in one request breaks the primary key and gets the API's misleading 409 "claimed by another organization".
-- **Check the connection.** The API has no test operation. What there is, is linking: `GET /orgs/{org_id}/sso/link` sends the browser to the identity provider and records the caller's identity. The page offers "Link my account" in a new tab and says that success ends on a page showing `{"status":"linked"}` and that any other text is the reason it failed. It is offered only while the connection is saved and enabled.
+- **Check the connection.** The API has no test operation. What there is, is linking: `GET /orgs/{org_id}/sso/link` sends the browser to the identity provider and records the caller's identity. The page offers "Link my account" in a new tab and says that success ends on a page showing `{"status":"linked"}` and that any other text is the reason it failed. Only the app renews an expired session, so a 401 there means: reload the app, then open the link again. The link is offered only while the connection is saved and enabled.
 - **Links for members**, with Copy buttons: the link address above, which each member must open once while signed in, because the first SSO sign-in does not create or match an account; and the sign-in address `<origin>/api/v1/auth/oidc/<connection id>/login`. The login page has no SSO button (section 12, question 1), so without these an owner could configure SSO and nobody could use it.
 - **Delete**; 409 while SCIM is configured, with a link to the SCIM page.
 
@@ -239,7 +239,8 @@ So drift is a failed build in both directions. A vocabulary endpoint was rejecte
 | `ecosystem` | `affected.ecosystem` | eq, neq; in, not_in | select plus an optional release for names that take one; the same with Add and a removable list |
 | `string` | `cve_id` | eq, neq, regex; in, not_in | text; one per line |
 | `stringList` | `cwe_ids` | contains_any, contains_all | one per line |
-| `text` | `affected.package`, `description_primary` | contains, starts_with, ends_with, eq, regex; in | text; one per line |
+| `text` | `affected.package` | contains, starts_with, ends_with, eq; in | text; one per line |
+| `text` | `description_primary` | contains, starts_with, ends_with, regex | text |
 | `product` | `affected.cpe_product` | eq; in | text; one per line, with the hint `vendor:product` |
 | `search` | `fts_query` | matches | text |
 
@@ -261,14 +262,14 @@ An unchanged rule is never rewritten in any case, since saving sends only what d
 The two views are a tab pair, "Builder" and "JSON", over one state.
 
 - **Builder.** "Match *all* or *any* of these conditions" (`and`, `or`), then a list of rows: field, operator, value, Remove. "Add condition" until the generated limit of 100. Changing the field resets the operator to the field's first one and empties the value; changing the operator keeps the value when the editor kind stays the same. The DSL is a flat list with one connective, so there is no nesting to offer.
-- **JSON.** A text area with `{ "logic": …, "conditions": […] }`. Text that is not JSON shows the parser's message and disables saving. Going back to Builder runs `draftFromQuery`; on failure the editor stays in JSON and says which condition the builder cannot show. JSON is a full editor, not a preview: whatever the API accepts can be saved from it.
+- **JSON.** A text area with `{ "logic": …, "conditions": […] }`. Text that is not JSON shows the parser's message and blocks saving. So does an object that is not exactly `logic` (`"and"` or `"or"`) and `conditions` (an array): another key, such as a pasted `watchlist_ids`, is named in the message and not dropped. Going back to Builder runs `draftFromQuery`; on failure the editor stays in JSON and says which condition the builder cannot show. JSON is a full editor, not a preview: whatever the API accepts can be saved from it.
 - **Watchlists** are outside both views: checkboxes over the org's watchlists, all pages loaded (the API returns 20 at a time). "Only CVEs that match an item of these watchlists. Applies in addition to the conditions, also with *any*." An ID on the rule that is no longer in the list is shown as "Deleted watchlist" and stays checked until removed; the API refuses to save a changed selection that contains it.
 
 ### 8.5 Validation
 
 - Locally the editor checks only completeness: each condition has a value of the right shape. An incomplete draft is not sent and shows no error before the first save attempt.
 - 500 ms after the last change, a complete draft goes to `validate-alert-rule`. A newer request aborts an older one, and a late answer is dropped. Messages with `index >= 0` show under that condition; `index` −1 shows above the list. Rules such as "a regex needs a condition that narrows it" therefore live only on the server.
-- Errors block Save and warnings do not. A warning starts with the word "Warning".
+- Errors block Save and warnings do not. A blocked Save button stays enabled: pressing it sends nothing, shows the messages, those of incomplete conditions included, and moves focus to the first. A warning starts with the word "Warning".
 - If validation itself fails (network, 429), the editor says that the rule could not be checked and leaves Save enabled: the save is validated too.
 - Saving maps the 422 locations `body.conditions[i]…` to the same places.
 - Moving or removing a row moves or removes its messages, because they are keyed by the draft's client-side key and not by index.
@@ -282,8 +283,8 @@ A "Preview" panel beside the editor, below it on narrow screens. Look-back of 7,
 What it shows, following §1.4's wording rules:
 
 - "**N** CVEs published in the last D days match this rule." Never "would have sent N alerts".
-- Counts by severity, how many are in CISA KEV, a table of counts per week, and up to 10 sample CVEs as links. A table, not a chart: at most 53 numbers, and no chart library.
-- `lookback.partial`: "This rule is too broad to estimate", never a zero. `partial` alone: "At least" before the count.
+- Counts by severity, how many are in CISA KEV, a table of counts per week, and up to 10 sample CVEs as links. A table, not a chart: at most 54 numbers, and no chart library.
+- `lookback.partial`: "This rule is too broad to estimate", never a zero. The top-level `partial`, `match_count` and `sample_cves` describe a separate query over the whole corpus and are not shown: with `partial` true and `lookback.partial` false the look-back count is exact.
 - 503 `dry_run_busy`: retried once after `Retry-After`, then "Estimate unavailable, try again". 503 `dry_run_time_limit` and 429: "Estimate unavailable" with the reason. None of them is shown as an error in the rule.
 - 422: messages at their conditions.
 
@@ -352,12 +353,13 @@ Found while mapping the pages to the operations. "Foundation" and "channels" say
 | G15 | The SPA cannot read `EXTERNAL_URL` | — | Redirect URIs and the SCIM base URL come from the browser's origin | Not fixed: they are the same origin in every supported deployment, and the page says what must match |
 | G16 | Reports store `watchlist_ids` (without checking that the org owns them) and `ai_summary`, and the digest uses neither | `reports.go`, `internal/notify/digest.go` | Section 7.3 leaves them out | Belongs to the digest work |
 | G17 | The link callback ends on raw JSON, and its errors on plain text | `oauth_oidc.go`, `oidcLinkCallbackHandler` | Opened in a new tab, with an explanation | Not fixed. Belongs with question 1 |
+| G18 | A name of more than 255 characters for an alert rule, channel or report breaks a check constraint and answers 500. Saved searches check it | the create and patch handlers | As G3 | Not fixed. The name inputs stop at 255 |
 
 Seen on the way, outside these pages and not changed by the plan:
 
 - The site-admin deliveries page and API filter on `claimed` and `delivered`, which the table's check constraint does not allow (`internal/api/admin_deliveries.go:52`, `web/src/views/admin/AdminDeliveriesView.vue:46`; the values are `processing` and `succeeded`). Those filters always return nothing.
 - `WatchlistListView.vue` shows Create and Delete to viewers, whom the API refuses, and loads only the first 20 watchlists.
-- `RecoveryCodesDisplay.vue` calls `navigator.clipboard` unguarded, which throws over plain HTTP.
+- `RecoveryCodesDisplay.vue` and `MfaEnrollment.vue` call `navigator.clipboard` unguarded, which throws over plain HTTP.
 - `web/src/stores/counter.ts` is scaffold code that nothing uses.
 
 ## 12. Decisions for Sam to review

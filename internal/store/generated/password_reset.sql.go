@@ -119,6 +119,16 @@ func (q *Queries) GetPasswordResetTokenByHash(ctx context.Context, tokenHash []b
 	return i, err
 }
 
+const invalidatePasswordResetTokens = `-- name: InvalidatePasswordResetTokens :exec
+UPDATE password_reset_tokens SET used_at = now() WHERE user_id = $1 AND used_at IS NULL
+`
+
+// Marks every unused reset token of the user used, so no outstanding reset link works.
+func (q *Queries) InvalidatePasswordResetTokens(ctx context.Context, userID uuid.UUID) error {
+	_, err := q.db.ExecContext(ctx, invalidatePasswordResetTokens, userID)
+	return err
+}
+
 const markPasswordResetTokenUsed = `-- name: MarkPasswordResetTokenUsed :exec
 UPDATE password_reset_tokens SET used_at = now() WHERE id = $1
 `

@@ -55,10 +55,21 @@ func (c cveSummary) PostFilterField(field string) string {
 	return c.Description
 }
 
-// Dispatcher triggers notification delivery for a newly created alert event and for a
-// CVE that stopped matching a rule. A nil dispatcher disables delivery (tests, startup).
+// matchedCVE is a candidate of the evaluation path: a cveSummary and the delivery payload
+// of the CVE version the candidate query read, which RecordAlertEvent stores for the
+// fire's fan-out.
+type matchedCVE struct {
+	cveSummary
+	Payload json.RawMessage
+}
+
+// Dispatcher triggers notification delivery for a newly fired alert event and for a
+// CVE that stopped matching a rule. Fanout enqueues the payload stored on the event when
+// it fired; FanoutResolution builds its payload from the CVE's current row. A nil
+// dispatcher disables delivery (tests, startup): a fired event then keeps its payload
+// for orphan recovery.
 type Dispatcher interface {
-	Fanout(ctx context.Context, orgID, ruleID uuid.UUID, cveID string) error
+	Fanout(ctx context.Context, orgID, eventID uuid.UUID) error
 	FanoutResolution(ctx context.Context, orgID, ruleID uuid.UUID, cveID string) error
 }
 
@@ -561,11 +572,11 @@ func (e *Evaluator) evaluateRule(
 	recording eventRecording,
 	statementTimeoutMS int,
 ) (int, bool, int, error) {
-	var candidates []cveSummary
+	var candidates []matchedCVE
 	var partial bool
 	if err := e.bypassTx(ctx, statementTimeoutMS, func(tx *sql.Tx) error {
 		var err error
-		candidates, partial, err = e.queryCandidates(ctx, tx, compiled, candidateIDs, orgID, candidatePathEvaluate)
+		candidates, partial, err = e.queryEvaluationCandidates(ctx, tx, compiled, candidateIDs, orgID)
 		return err
 	}); err != nil {
 		return 0, false, len(candidateIDs), fmt.Errorf("query candidates: %w", err)
@@ -644,8 +655,9 @@ func (e *resolveError) Unwrap() error { return e.err }
 
 // recordMatches records a rule's matched candidates as recording selects. A page write
 // leaves out CVEs renamed since the candidate query, as cveExists does for the
-// per-match path.
-func (e *Evaluator) recordMatches(ctx context.Context, ruleID, orgID uuid.UUID, matched []cveSummary, recording eventRecording) error {
+// per-match path. A per-match fire passes its candidate's payload to RecordAlertEvent,
+// which stores it unless the fire is suppressed; a page fire stores none.
+func (e *Evaluator) recordMatches(ctx context.Context, ruleID, orgID uuid.UUID, matched []matchedCVE, recording eventRecording) error {
 	switch recording {
 	case recordActivation:
 		// The activation baseline is never fanned out, so the page is written in one statement.
@@ -680,14 +692,15 @@ func (e *Evaluator) recordMatches(ctx context.Context, ruleID, orgID uuid.UUID, 
 		// Inserts a new event or reopens a resolved one; uuid.Nil means the event is
 		// already open, so the rule does not fire again. suppressed means the org was
 		// suspended when the fire was recorded, so it is not delivered.
-		eventID, suppressed, err := e.rules.RecordAlertEvent(ctx, orgID, ruleID, m.CVEID, m.MaterialHash)
+		eventID, suppressed, err := e.rules.RecordAlertEvent(ctx, orgID, ruleID, m.CVEID, m.MaterialHash, m.Payload)
 		if err != nil {
 			return fmt.Errorf("record alert event %s: %w", m.CVEID, err)
 		}
 		if e.dispatcher != nil && eventID != uuid.Nil && !suppressed {
-			if fErr := e.dispatcher.Fanout(ctx, orgID, ruleID, m.CVEID); fErr != nil {
-				e.log.Error("fanout notification", "rule_id", ruleID, "cve_id", m.CVEID, "err", fErr)
-				// Do not return: alert_event is committed; log and continue.
+			if fErr := e.dispatcher.Fanout(ctx, orgID, eventID); fErr != nil {
+				e.log.Error("fanout notification", "rule_id", ruleID, "cve_id", m.CVEID, "event_id", eventID, "err", fErr)
+				// Do not return: alert_event is committed and keeps its payload for
+				// recovery; log and continue.
 			}
 		}
 	}
@@ -695,7 +708,7 @@ func (e *Evaluator) recordMatches(ctx context.Context, ruleID, orgID uuid.UUID, 
 }
 
 // alertEventMatches returns the matched candidates as a page for the store's page writers.
-func alertEventMatches(matched []cveSummary) []store.AlertEventMatch {
+func alertEventMatches(matched []matchedCVE) []store.AlertEventMatch {
 	page := make([]store.AlertEventMatch, len(matched))
 	for i, m := range matched {
 		page[i] = store.AlertEventMatch{CVEID: m.CVEID, MaterialHash: m.MaterialHash}
@@ -778,6 +791,41 @@ func (e *Evaluator) queryCandidates(
 	})
 }
 
+// queryEvaluationCandidates runs the compiled DSL query against CVEs for an evaluation,
+// as queryCandidates does, selecting evaluationColumns. Each candidate carries the
+// delivery payload of the CVE version this statement read, so a fire is delivered with
+// the content it matched, whatever changes after the read.
+func (e *Evaluator) queryEvaluationCandidates(
+	ctx context.Context,
+	tx *sql.Tx,
+	compiled *dsl.CompiledRule,
+	candidateIDs []string,
+	orgID uuid.UUID,
+) ([]matchedCVE, bool, error) {
+	query, args, err := candidateSelect(compiled, candidateIDs, evaluationColumns)
+	if err != nil {
+		return nil, false, err
+	}
+	source := candidateQuerySource{ruleID: compiled.RuleID, orgID: orgID, path: candidatePathEvaluate}
+	return runCandidateQuery(ctx, tx, e.log, source, query, args, func(rows *sql.Rows) (matchedCVE, error) {
+		var m matchedCVE
+		var severity sql.NullString
+		var cvssV3, cvssV4, epss sql.NullFloat64
+		var exploitAvailable, inCISAKEV bool
+		if err := rows.Scan(&m.CVEID, &m.MaterialHash, &m.Description,
+			&severity, &cvssV3, &cvssV4, &epss, &exploitAvailable, &inCISAKEV); err != nil {
+			return m, err
+		}
+		payload, err := json.Marshal(store.NewCVESnapshot(m.CVEID, severity, cvssV3, cvssV4, epss,
+			m.Description, exploitAvailable, inCISAKEV))
+		if err != nil {
+			return m, fmt.Errorf("marshal payload of %s: %w", m.CVEID, err)
+		}
+		m.Payload = payload
+		return m, nil
+	})
+}
+
 // Paths of the candidate queries, as a candidate-cap warning names them.
 const (
 	candidatePathEvaluate       = "evaluate"         // realtime, batch, EPSS and activation evaluation
@@ -844,6 +892,19 @@ var candidateColumns = []string{
 	"COALESCE(cves.material_hash, '')",
 	"COALESCE(cves.description_primary, '')",
 }
+
+// evaluationColumns are the columns of an evaluation candidate row, in the order
+// queryEvaluationCandidates scans them: candidateColumns, then the delivery payload's
+// other fields, the columns GetCVESnapshot reads apart from cve_id, description_primary
+// and status.
+var evaluationColumns = slices.Concat(candidateColumns, []string{
+	"cves.severity",
+	"cves.cvss_v3_score",
+	"cves.cvss_v4_score",
+	"cves.epss_score",
+	"cves.exploit_available",
+	"cves.in_cisa_kev",
+})
 
 // candidateQuery builds the statement queryCandidates runs: candidateSelect of
 // candidateColumns for candidateIDs.
@@ -1095,7 +1156,7 @@ func (e *Evaluator) changedCVEs(ctx context.Context, since, until time.Time, pag
 // or the database clock, so cursorRescanWindow covers both. Each date is its own scan
 // (see changeScan). A zero since returns every CVE, in cve_id order. Rejected and
 // withdrawn CVEs are included: evaluateRule resolves open events only for CVEs in its
-// candidate list, and queryCandidates keeps them from matching.
+// candidate list, and the evaluation query (candidateSelect) keeps them from matching.
 func (e *Evaluator) getCVEsModifiedSince(ctx context.Context, since, until time.Time, pageSize int) ([]string, error) {
 	if since.IsZero() {
 		return collectChanges(ctx, pageSize, e.idPage("", pageSize))

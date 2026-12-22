@@ -119,7 +119,7 @@ func (a *Adapter) Fetch(ctx context.Context, cursorJSON json.RawMessage) (*feed.
 		return nil, fmt.Errorf("ghsa: rate limit: %w", err)
 	}
 
-	page, nextAfter, err := a.fetchPage(ctx, sinceStr, cur.After)
+	page, nextAfter, servedAt, err := a.fetchPage(ctx, sinceStr, cur.After)
 	if err != nil {
 		return nil, err
 	}
@@ -133,8 +133,12 @@ func (a *Adapter) Fetch(ctx context.Context, cursorJSON json.RawMessage) (*feed.
 		nextCursor = Cursor{Since: cur.Since, After: nextAfter}
 		lastPage = false
 	} else {
-		// Final page — advance since to fetchedAt, clear after.
-		nextCursor = Cursor{Since: fetchedAt.Format(time.RFC3339)}
+		// Final page — advance since to the time GitHub served it, clear after.
+		// This host's clock can run ahead of GitHub's by more than the overlap.
+		if servedAt.IsZero() {
+			servedAt = fetchedAt
+		}
+		nextCursor = Cursor{Since: servedAt.Format(time.RFC3339)}
 		lastPage = true
 	}
 
@@ -154,9 +158,10 @@ func (a *Adapter) Fetch(ctx context.Context, cursorJSON json.RawMessage) (*feed.
 	}, nil
 }
 
-// fetchPage fetches one page of advisories and returns the parsed patches and
-// the next page cursor (empty string if no more pages exist).
-func (a *Adapter) fetchPage(ctx context.Context, since, after string) ([]feed.CanonicalPatch, string, error) {
+// fetchPage fetches one page of advisories and returns the parsed patches, the
+// next page cursor (empty string if no more pages exist) and the response's Date
+// (zero without one).
+func (a *Adapter) fetchPage(ctx context.Context, since, after string) (patches []feed.CanonicalPatch, nextAfter string, servedAt time.Time, err error) {
 	q := url.Values{}
 	q.Set("per_page", "100")
 	q.Set("sort", "updated")
@@ -173,7 +178,7 @@ func (a *Adapter) fetchPage(ctx context.Context, since, after string) ([]feed.Ca
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, advisoriesURL+"?"+q.Encode(), nil)
 	if err != nil {
-		return nil, "", fmt.Errorf("ghsa: build request: %w", err)
+		return nil, "", time.Time{}, fmt.Errorf("ghsa: build request: %w", err)
 	}
 
 	if a.token != "" {
@@ -184,46 +189,45 @@ func (a *Adapter) fetchPage(ctx context.Context, since, after string) ([]feed.Ca
 
 	resp, err := a.client.Do(req) //nolint:gosec // G107: URL is a constant
 	if err != nil {
-		return nil, "", fmt.Errorf("ghsa: do request: %w", err)
+		return nil, "", time.Time{}, fmt.Errorf("ghsa: do request: %w", err)
 	}
 	defer resp.Body.Close() //nolint:errcheck
 
 	if resp.StatusCode != http.StatusOK {
 		io.Copy(io.Discard, resp.Body) //nolint:errcheck,gosec // drain for connection reuse
-		return nil, "", fmt.Errorf("ghsa: HTTP %d from %s", resp.StatusCode, advisoriesURL)
+		return nil, "", time.Time{}, fmt.Errorf("ghsa: HTTP %d from %s", resp.StatusCode, advisoriesURL)
 	}
 
 	// Extract the next-page cursor from the Link header before reading the body.
-	nextAfter := parseLinkHeader(resp.Header.Get("Link"))
+	nextAfter = parseLinkHeader(resp.Header.Get("Link"))
+	servedAt = feed.ParseTime(resp.Header.Get("Date"))
 
 	// Stream the top-level JSON array. The GHSA REST response is a raw array
 	// (unlike NVD which wraps in an object). Open '[' directly, then More() loop.
 	const maxGHSAPageSize = 20 << 20 // 20 MB
 	dec := json.NewDecoder(io.LimitReader(resp.Body, maxGHSAPageSize))
-	t, err := dec.Token()
-	if err != nil {
-		return nil, "", fmt.Errorf("ghsa: read array open: %w", err)
-	}
-	if d, ok := t.(json.Delim); !ok || d != '[' {
-		return nil, "", fmt.Errorf("ghsa: expected '[', got %v", t)
+	if err := feed.ExpectDelim(dec, '['); err != nil {
+		return nil, "", time.Time{}, fmt.Errorf("ghsa: read array open: %w", err)
 	}
 
-	var patches []feed.CanonicalPatch
 	for dec.More() {
 		var rec ghsaAdvisory
 		if err := dec.Decode(&rec); err != nil {
+			if feed.IsTruncatedJSON(err) {
+				return nil, "", time.Time{}, fmt.Errorf("ghsa: page ends early: %w", err)
+			}
 			var syntaxErr *json.SyntaxError
 			if errors.As(err, &syntaxErr) {
 				slog.Warn("JSON syntax error in feed stream, stopping parse",
 					"feed", SourceName, "error", err)
-				return patches, nextAfter, nil
+				return patches, nextAfter, servedAt, nil
 			}
 			// Only a type error leaves the decoder past the record. Any other
-			// error, such as a body cut short, is sticky: every later Decode
-			// returns it again, so the page fails and is fetched again.
+			// error is sticky: every later Decode returns it again, so the page
+			// fails and is fetched again.
 			var typeErr *json.UnmarshalTypeError
 			if !errors.As(err, &typeErr) {
-				return nil, "", fmt.Errorf("ghsa: decode advisory: %w", err)
+				return nil, "", time.Time{}, fmt.Errorf("ghsa: decode advisory: %w", err)
 			}
 			slog.Warn("skipping malformed record in feed stream",
 				"feed", SourceName, "error", err)
@@ -237,8 +241,12 @@ func (a *Adapter) fetchPage(ctx context.Context, since, after string) ([]feed.Ca
 			patches = append(patches, *patch)
 		}
 	}
+	// A page that ends before the closing bracket may lack advisories.
+	if err := feed.ExpectDelim(dec, ']'); err != nil {
+		return nil, "", time.Time{}, fmt.Errorf("ghsa: read array close: %w", err)
+	}
 
-	return patches, nextAfter, nil
+	return patches, nextAfter, servedAt, nil
 }
 
 // parseLinkHeader extracts the `after` cursor value from the GitHub Link header.
@@ -294,8 +302,25 @@ type ghsaAdvisory struct {
 
 // ghsaCVSSEntry holds a CVSS score and vector string.
 type ghsaCVSSEntry struct {
-	Score        float64 `json:"score"`
-	VectorString string  `json:"vector_string"`
+	Score        *float64 `json:"score"`
+	VectorString string   `json:"vector_string"`
+}
+
+// scoreAndVector returns the entry's score and vector string. For a CVSS version
+// an advisory has no score in, GitHub sends a null vector with a score of 0.0, so
+// an entry without a vector has neither. A 0.0 with a vector is a real score.
+func (e *ghsaCVSSEntry) scoreAndVector() (score *float64, vector *string) {
+	if e == nil {
+		return nil, nil
+	}
+	vec := strings.Clone(feed.StripNullBytes(e.VectorString))
+	if vec == "" {
+		return nil, nil
+	}
+	if e.Score != nil && *e.Score >= 0 {
+		score = e.Score
+	}
+	return score, &vec
 }
 
 // ghsaCVSSSeverities holds per-version CVSS entries.
@@ -386,27 +411,13 @@ func parseAdvisory(rec ghsaAdvisory) *feed.CanonicalPatch {
 
 	// CVSS: prefer cvss_severities (explicit V3/V4 split) over top-level cvss.
 	if cs := rec.CVSSSeverities; cs != nil {
-		if v4 := cs.CVSSv4; v4 != nil && v4.Score >= 0 {
-			score := v4.Score
-			patch.CVSSv4Score = &score
-			if vec := strings.Clone(feed.StripNullBytes(v4.VectorString)); vec != "" {
-				patch.CVSSv4Vector = &vec
-			}
-		}
-		if v3 := cs.CVSSv3; v3 != nil && v3.Score >= 0 {
-			score := v3.Score
-			patch.CVSSv3Score = &score
-			if vec := strings.Clone(feed.StripNullBytes(v3.VectorString)); vec != "" {
-				patch.CVSSv3Vector = &vec
-			}
-		}
+		patch.CVSSv4Score, patch.CVSSv4Vector = cs.CVSSv4.scoreAndVector()
+		patch.CVSSv3Score, patch.CVSSv3Vector = cs.CVSSv3.scoreAndVector()
 	}
-	// Fallback: top-level cvss (no version distinction — treat as V3).
-	if patch.CVSSv3Score == nil && rec.CVSS != nil && rec.CVSS.Score >= 0 {
-		score := rec.CVSS.Score
-		patch.CVSSv3Score = &score
-		if vec := strings.Clone(feed.StripNullBytes(rec.CVSS.VectorString)); vec != "" {
-			patch.CVSSv3Vector = &vec
+	// Fallback: top-level cvss, which names its version only in the vector.
+	if patch.CVSSv3Vector == nil {
+		if score, vec := rec.CVSS.scoreAndVector(); vec != nil && strings.HasPrefix(*vec, "CVSS:3") {
+			patch.CVSSv3Score, patch.CVSSv3Vector = score, vec
 		}
 	}
 

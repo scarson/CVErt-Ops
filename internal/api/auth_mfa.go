@@ -315,16 +315,7 @@ func (srv *Server) mfaVerifyHandler(ctx context.Context, input *mfaVerifyInput) 
 				Details:  map[string]any{"method": input.Body.Method},
 			})
 		}
-		// Check if this failure triggered account lockout.
-		if allowed, _ := srv.lockout.Check(ctx, user.Email); !allowed && srv.eventWriter != nil {
-			srv.eventWriter.Write(ctx, secure.Event{
-				Type:       secure.EventAuthAccountLocked,
-				Severity:   secure.SeverityCritical,
-				ActorIP:    clientIP(ctx),
-				ActorEmail: user.Email,
-				UserID:     &claims.UserID,
-			})
-		}
+		srv.reportAccountLocked(ctx, user)
 		return nil, typedProblem(http.StatusUnauthorized, problemTypeInvalidCode, "invalid verification code")
 	}
 
@@ -375,7 +366,7 @@ func (srv *Server) mfaVerifyHandler(ctx context.Context, input *mfaVerifyInput) 
 
 	// Handle remember-device if requested.
 	if input.Body.RememberDevice != nil && *input.Body.RememberDevice {
-		deviceCookie, rdErr := srv.issueRememberDeviceToken(ctx, claims.UserID)
+		deviceCookie, rdErr := srv.issueRememberDeviceToken(ctx, user)
 		if rdErr != nil {
 			slog.WarnContext(ctx, "mfa-verify: issue device token", "error", rdErr)
 		} else if deviceCookie != "" {
@@ -426,6 +417,16 @@ func (srv *Server) validatePendingToken(tokenStr string, expectedStep string) (*
 	return claims, nil
 }
 
+// sessionInvalidatedDetail tells the user that the session or the sign-in in
+// progress has ended because the account's credentials or status changed.
+const sessionInvalidatedDetail = "session invalidated — please log in again"
+
+// errPendingSessionInvalidated is the refusal of a pending sign-in whose user has
+// changed since it began. Its type tells a client in the middle of sign-in to start over.
+func errPendingSessionInvalidated() error {
+	return typedProblem(http.StatusUnauthorized, problemTypePendingSessionInvalid, sessionInvalidatedDetail)
+}
+
 // pendingSessionUser loads the user a pending token was issued to and checks
 // that the token's token_version matches the user row, so a pending token
 // issued before an admin action (forced reset, MFA reset, disable) stops
@@ -439,7 +440,7 @@ func (srv *Server) validatePendingToken(tokenStr string, expectedStep string) (*
 // On success it also returns ctx with the user as the log user_id, so the
 // handler's later records name the caller. Otherwise it returns ctx unchanged.
 func (srv *Server) pendingSessionUser(ctx context.Context, claims *auth.PendingClaims) (context.Context, *generated.User, error) {
-	refused := typedProblem(http.StatusUnauthorized, problemTypePendingSessionInvalid, "session invalidated — please log in again")
+	refused := errPendingSessionInvalidated()
 	user, err := srv.store.GetUserByID(ctx, claims.UserID)
 	if err != nil {
 		slog.ErrorContext(ctx, "pending session: get user", "user_id", claims.UserID, "error", err)
@@ -650,10 +651,11 @@ func removePendingItem(pending []string, item string) []string {
 	return result
 }
 
-// issueRememberDeviceToken creates a device token if the user's orgs allow it.
-// Returns the Set-Cookie value, or "" if not allowed.
-func (srv *Server) issueRememberDeviceToken(ctx context.Context, userID uuid.UUID) (string, error) {
-	allowed, err := srv.store.AllUserOrgsAllowRememberDevice(ctx, userID)
+// issueRememberDeviceToken creates a device token if the user's orgs allow it. user
+// is the row the sign-in was accepted with: a password change or MFA reset since then
+// makes it an error. Returns the Set-Cookie value, or "" if not allowed.
+func (srv *Server) issueRememberDeviceToken(ctx context.Context, user *generated.User) (string, error) {
+	allowed, err := srv.store.AllUserOrgsAllowRememberDevice(ctx, user.ID)
 	if err != nil {
 		return "", fmt.Errorf("check remember-device: %w", err)
 	}
@@ -661,7 +663,7 @@ func (srv *Server) issueRememberDeviceToken(ctx context.Context, userID uuid.UUI
 		return "", nil
 	}
 
-	days, err := srv.store.MinRememberDeviceDays(ctx, userID)
+	days, err := srv.store.MinRememberDeviceDays(ctx, user.ID)
 	if err != nil {
 		return "", fmt.Errorf("get remember-device days: %w", err)
 	}
@@ -672,7 +674,7 @@ func (srv *Server) issueRememberDeviceToken(ctx context.Context, userID uuid.UUI
 	}
 	tokenHash := sha256Hex(token)
 	expiresAt := time.Now().AddDate(0, 0, int(days))
-	if err := srv.store.CreateRememberDeviceToken(ctx, userID, tokenHash, expiresAt); err != nil {
+	if err := srv.store.CreateRememberDeviceToken(ctx, user.ID, user.TokenVersion, tokenHash, expiresAt); err != nil {
 		return "", fmt.Errorf("store device token: %w", err)
 	}
 
@@ -1156,49 +1158,40 @@ func (srv *Server) mfaRemoveMethodHandler(ctx context.Context, input *mfaRemoveM
 		return nil, err
 	}
 
-	// Check if this is the last method and MFA is mandated.
-	credCount, err := srv.store.CountMFACredentialsByUser(ctx, userID)
+	// The last method cannot be removed when MFA is mandated.
+	isSiteAdmin, err := srv.store.IsSiteAdmin(ctx, userID)
 	if err != nil {
-		slog.ErrorContext(ctx, "mfa-remove: count credentials", "error", err)
+		slog.ErrorContext(ctx, "mfa-remove: check site admin", "error", err)
 		return nil, huma.Error500InternalServerError("internal error")
 	}
-	if credCount <= 1 {
-		isSiteAdmin, saErr := srv.store.IsSiteAdmin(ctx, userID)
-		if saErr != nil {
-			slog.ErrorContext(ctx, "mfa-remove: check site admin", "error", saErr)
-			return nil, huma.Error500InternalServerError("internal error")
-		}
-		mfaCfg := store.MFAConfig{
-			RequiredSiteAdmins: srv.cfg.MFARequiredSiteAdmins,
-			RequiredOrgOwners:  srv.cfg.MFARequiredOrgOwners,
-		}
-		required, reqErr := srv.store.UserMFARequired(ctx, userID, isSiteAdmin, mfaCfg)
-		if reqErr != nil {
-			slog.ErrorContext(ctx, "mfa-remove: check mandate", "error", reqErr)
-			return nil, huma.Error500InternalServerError("internal error")
-		}
-		if required {
-			if srv.eventWriter != nil {
-				srv.eventWriter.Write(ctx, secure.Event{
-					Type:     secure.EventMFADisableBlocked,
-					Severity: secure.SeverityWarning,
-					ActorIP:  clientIP(ctx),
-					UserID:   &userID,
-					Details:  map[string]any{"method": input.Method},
-				})
-			}
-			return nil, huma.Error403Forbidden("MFA is required and cannot be disabled")
-		}
+	mfaCfg := store.MFAConfig{
+		RequiredSiteAdmins: srv.cfg.MFARequiredSiteAdmins,
+		RequiredOrgOwners:  srv.cfg.MFARequiredOrgOwners,
+	}
+	required, err := srv.store.UserMFARequired(ctx, userID, isSiteAdmin, mfaCfg)
+	if err != nil {
+		slog.ErrorContext(ctx, "mfa-remove: check mandate", "error", err)
+		return nil, huma.Error500InternalServerError("internal error")
 	}
 
-	// Delete the method.
-	deleted, err := srv.store.DeleteMFACredential(ctx, userID, input.Method)
-	if err != nil {
-		slog.ErrorContext(ctx, "mfa-remove: delete credential", "error", err)
-		return nil, huma.Error500InternalServerError("internal error")
-	}
-	if deleted == 0 {
+	lastRemoved, err := srv.store.RemoveMFAMethod(ctx, userID, input.Method, required)
+	switch {
+	case errors.Is(err, store.ErrMFAMethodNotEnrolled):
 		return nil, huma.Error404NotFound("method not enrolled")
+	case errors.Is(err, store.ErrMFARequired):
+		if srv.eventWriter != nil {
+			srv.eventWriter.Write(ctx, secure.Event{
+				Type:     secure.EventMFADisableBlocked,
+				Severity: secure.SeverityWarning,
+				ActorIP:  clientIP(ctx),
+				UserID:   &userID,
+				Details:  map[string]any{"method": input.Method},
+			})
+		}
+		return nil, huma.Error403Forbidden("MFA is required and cannot be disabled")
+	case err != nil:
+		slog.ErrorContext(ctx, "mfa-remove: remove method", "error", err)
+		return nil, huma.Error500InternalServerError("internal error")
 	}
 
 	if srv.eventWriter != nil {
@@ -1209,21 +1202,7 @@ func (srv *Server) mfaRemoveMethodHandler(ctx context.Context, input *mfaRemoveM
 			UserID:   &userID,
 			Details:  map[string]any{"method": input.Method},
 		})
-	}
-
-	// If no remaining credentials, delete recovery codes too.
-	remaining, err := srv.store.CountMFACredentialsByUser(ctx, userID)
-	if err != nil {
-		slog.WarnContext(ctx, "mfa-remove: count remaining", "error", err)
-	} else if remaining == 0 {
-		if err := srv.store.DeleteAllRecoveryCodes(ctx, userID); err != nil {
-			slog.WarnContext(ctx, "mfa-remove: delete recovery codes", "error", err)
-		}
-		// Also delete remember-device tokens.
-		if err := srv.store.DeleteRememberDeviceTokens(ctx, userID); err != nil {
-			slog.WarnContext(ctx, "mfa-remove: delete device tokens", "error", err)
-		}
-		if srv.eventWriter != nil {
+		if lastRemoved {
 			srv.eventWriter.Write(ctx, secure.Event{
 				Type:     secure.EventMFAAllMethodsRemoved,
 				Severity: secure.SeverityWarning,
@@ -1297,9 +1276,13 @@ func (srv *Server) mfaRegenerateCodesHandler(ctx context.Context, input *mfaRege
 
 // ── Password Re-Auth ─────────────────────────────────────────────────────────
 
-// reauthenticatePassword verifies the user's current password using the
-// argon2 semaphore. Returns the user on success, or an appropriate huma error.
+// reauthenticatePassword verifies the current password of the signed-in user
+// userID, under the auth rate limit and the account lockout. Returns the user on
+// success, or an appropriate huma error.
 func (srv *Server) reauthenticatePassword(ctx context.Context, userID uuid.UUID, password, logPrefix string) (*generated.User, error) {
+	if err := srv.checkAuthRateLimit(ctx); err != nil {
+		return nil, err
+	}
 	user, err := srv.store.GetUserByID(ctx, userID)
 	if err != nil || user == nil {
 		slog.ErrorContext(ctx, logPrefix+": get user", "error", err)
@@ -1308,22 +1291,89 @@ func (srv *Server) reauthenticatePassword(ctx context.Context, userID uuid.UUID,
 	if !user.PasswordHash.Valid {
 		return nil, huma.Error400BadRequest("account uses OAuth — password re-auth not available")
 	}
-	if !srv.acquireArgon2() {
-		return nil, huma.Error503ServiceUnavailable("server busy, please retry")
+	if err := srv.verifyCurrentPassword(ctx, user, password, logPrefix); err != nil {
+		return nil, err
 	}
-	var pwOK bool
+	return user, nil
+}
+
+// verifyCurrentPassword checks the current password of a signed-in user, whose
+// account must have one, using the argon2 semaphore. Returns nil when it matches,
+// or an appropriate huma error. logPrefix names the caller in log records and in
+// the "method" detail of failure events.
+//
+// It counts failures in the counter password sign-in and MFA verification use, and
+// refuses a locked account before checking the password: a stolen session would
+// otherwise allow unlimited guesses here. A correct password clears the counter only
+// for an account without MFA, as password sign-in does; clearing it on the password
+// alone would also clear failed guesses at the MFA code. The caller applies the auth
+// rate limit.
+func (srv *Server) verifyCurrentPassword(ctx context.Context, user *generated.User, password, logPrefix string) error {
+	if allowed, retryAfter := srv.lockout.Check(ctx, user.Email); !allowed {
+		srv.reportCurrentPasswordFailure(ctx, user, logPrefix, "account locked")
+		return accountLockedError(retryAfter)
+	}
+	if !srv.acquireArgon2() {
+		return huma.Error503ServiceUnavailable("server busy, please retry")
+	}
+	var ok bool
+	var err error
 	func() {
 		defer srv.releaseArgon2()
-		pwOK, err = auth.VerifyPassword(password, user.PasswordHash.String)
+		ok, err = auth.VerifyPassword(password, user.PasswordHash.String)
 	}()
 	if err != nil {
 		slog.ErrorContext(ctx, logPrefix+": verify password", "error", err)
-		return nil, huma.Error500InternalServerError("internal error")
+		return huma.Error500InternalServerError("internal error")
 	}
-	if !pwOK {
-		return nil, typedProblem(http.StatusUnauthorized, problemTypeInvalidPassword, "current password incorrect")
+	if !ok {
+		srv.lockout.RecordFailure(ctx, user.Email)
+		srv.reportCurrentPasswordFailure(ctx, user, logPrefix, "invalid credentials")
+		srv.reportAccountLocked(ctx, user)
+		return typedProblem(http.StatusUnauthorized, problemTypeInvalidPassword, "current password incorrect")
 	}
-	return user, nil
+
+	hasMFA, err := srv.store.UserHasMFACredentials(ctx, user.ID)
+	if err != nil {
+		// The password is correct; the counter keeps its value.
+		slog.ErrorContext(ctx, logPrefix+": check MFA credentials", "error", err)
+		return nil
+	}
+	if !hasMFA {
+		srv.lockout.RecordSuccess(ctx, user.Email)
+	}
+	return nil
+}
+
+// reportCurrentPasswordFailure records a refused current password as a failed
+// sign-in, as loginHandler does for a refused sign-in password.
+func (srv *Server) reportCurrentPasswordFailure(ctx context.Context, user *generated.User, method, reason string) {
+	if srv.eventWriter == nil {
+		return
+	}
+	srv.eventWriter.Write(ctx, secure.Event{
+		Type:       secure.EventAuthLoginFailed,
+		Severity:   secure.SeverityWarning,
+		ActorIP:    clientIP(ctx),
+		ActorEmail: user.Email,
+		UserID:     &user.ID,
+		Details:    map[string]any{"reason": reason, "method": method},
+	})
+}
+
+// reportAccountLocked writes the account-locked event when the account is locked.
+// Called after recording a failure, which may have reached the threshold.
+func (srv *Server) reportAccountLocked(ctx context.Context, user *generated.User) {
+	if allowed, _ := srv.lockout.Check(ctx, user.Email); allowed || srv.eventWriter == nil {
+		return
+	}
+	srv.eventWriter.Write(ctx, secure.Event{
+		Type:       secure.EventAuthAccountLocked,
+		Severity:   secure.SeverityCritical,
+		ActorIP:    clientIP(ctx),
+		ActorEmail: user.Email,
+		UserID:     &user.ID,
+	})
 }
 
 // checkNotAlreadyEnrolled returns an error if the user already has a credential
@@ -1399,9 +1449,7 @@ func (srv *Server) resolveEnrollmentUserID(ctx context.Context, accessToken, pen
 			var pending *auth.PendingClaims
 			if pc, err := srv.validatePendingToken(pendingToken, "mfa_enrollment_required"); err == nil {
 				if pc.UserID != claims.UserID {
-					refused := typedProblem(http.StatusUnauthorized, problemTypePendingSessionInvalid,
-						"session invalidated — please log in again")
-					return ctx, uuid.Nil, nil, huma.ErrorWithHeaders(refused,
+					return ctx, uuid.Nil, nil, huma.ErrorWithHeaders(errPendingSessionInvalidated(),
 						http.Header{"Set-Cookie": {clearPendingTokenCookie(srv.cfg.CookieSecure)}})
 				}
 				if _, _, err := srv.pendingSessionUser(userCtx, pc); err == nil {
@@ -1531,6 +1579,9 @@ func (srv *Server) clearEnrollmentPending(ctx context.Context, claims *auth.Pend
 		slog.ErrorContext(ctx, "mfa: enrollment complete, re-read user", "error", err)
 		return nil, fmt.Errorf("re-read user: %w", err)
 	}
+	// The session carries the version the pending token was accepted at, so it is
+	// stale if the user's sessions have been ended since.
+	user.TokenVersion = int32(claims.TokenVersion) //nolint:gosec // G115: token_version is an int4 column
 	// issueFullAuthTokens also expires the pending and enrollment cookies.
 	return srv.issueFullAuthTokens(ctx, user, priorAccessToken)
 }

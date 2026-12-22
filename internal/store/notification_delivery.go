@@ -75,6 +75,80 @@ func (s *Store) upsertOpenBatch(ctx context.Context, query string, orgID, ruleID
 	})
 }
 
+// FanOutAlertEvent fans out the alert event's stored payload in one transaction: it
+// claims the payload, lists the rule's recipients and writes one debounced delivery per
+// recipient with the claimed payload, as UpsertDelivery does. It returns claimed true
+// when this call claimed the payload.
+//
+// The claim takes the payload only if it is not null, the org is not suspended, and,
+// with onlyIfOpen (recovery), the event is open. Otherwise the call writes nothing and
+// returns false: the fan-out was committed or retired by another call, or the org is
+// suspended and the payload stays for after unsuspend.
+//
+// The suspension is read with a share lock on the org row, as in RecordAlertEvent, so it
+// cannot change before this transaction ends: a suspend waits for the call, however long
+// the claim waits for the event row, and the call waits for an uncommitted suspend and
+// reads its result. A suspension committed after the call does not undo it; the delivery
+// worker holds the deliveries until unsuspend.
+//
+// The recipients are the rule's bound, not-deleted channels of the rule's org, read in
+// one statement with the rule's state. A deleted rule, a draft or disabled rule, or a
+// rule with no such channel has none: the claim commits with no delivery, and the
+// obligation is retired.
+// If any delivery write fails, the transaction rolls back, no channel gets a delivery,
+// and the payload stays on the event for recovery.
+//
+// Locks: the org row (shared), then the event row, then the channels' open batch rows in
+// channel-ID order, so two fan-outs on one rule take them in the same order. Event
+// writers take the org's feed lock, the org row (shared) and then event rows, and never
+// take batch rows. A suspend or unsuspend takes only the org row. The delivery worker
+// takes batch rows with SKIP LOCKED and never takes event rows. Every path that takes two
+// of these locks takes them in the order feed lock, org row, event row, batch rows, so no
+// wait cycle is possible.
+// Worker path: uses bypass_rls since this is called from the dispatcher.
+func (s *Store) FanOutAlertEvent(ctx context.Context, orgID, eventID uuid.UUID, onlyIfOpen bool, debounceSeconds int) (claimed bool, err error) {
+	err = s.withBypassRawTx(ctx, func(tx *sql.Tx) error {
+		q := generated.New(tx)
+		suspended, err := q.GetOrgSuspendedForShare(ctx, orgID)
+		if err != nil {
+			return fmt.Errorf("check org suspended: %w", err)
+		}
+		if suspended {
+			return nil
+		}
+		row, err := q.ClaimAlertEventPayload(ctx, generated.ClaimAlertEventPayloadParams{
+			ID:         eventID,
+			OrgID:      orgID,
+			OnlyIfOpen: onlyIfOpen,
+		})
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return fmt.Errorf("claim alert event payload: %w", err)
+		}
+		channels, err := q.ListFanoutRecipients(ctx, generated.ListFanoutRecipientsParams{
+			RuleID: row.RuleID,
+			OrgID:  orgID,
+		})
+		if err != nil {
+			return fmt.Errorf("list fan-out recipients: %w", err)
+		}
+		for _, channelID := range channels {
+			if _, err := tx.ExecContext(ctx, upsertDeliverySQL, orgID, row.RuleID, channelID,
+				[]byte(row.FanoutPayload.RawMessage), debounceSeconds); err != nil {
+				return fmt.Errorf("upsert delivery for channel %s: %w", channelID, err)
+			}
+		}
+		claimed = true
+		return nil
+	})
+	if err != nil {
+		return false, fmt.Errorf("fan out alert event: %w", err)
+	}
+	return claimed, nil
+}
+
 // ClaimPendingDeliveries atomically claims up to limit pending delivery rows
 // that are ready to send (send_after <= now()) and transitions them to
 // "processing". Both SELECT FOR UPDATE SKIP LOCKED and the status UPDATE
@@ -293,21 +367,44 @@ func (s *Store) ResetStuckDeliveries(ctx context.Context, stuckThreshold time.Du
 	return nil
 }
 
-// OrphanedAlertEvents returns alert events that fired but have no corresponding delivery row,
-// up to limit results. Used by the recovery scanner to re-enqueue missing deliveries. A
-// delivery that failed or was cancelled counts as a corresponding row: its event's
-// fan-out ran, and the delivery is re-sent only by replay or admin retry.
-func (s *Store) OrphanedAlertEvents(ctx context.Context, limit int) ([]generated.OrphanedAlertEventsRow, error) {
+// OrphanedAlertEvents returns up to limit orphans for the recovery scanner to fan out:
+// open events whose fan-out payload is still owed, that fired before bound, read in
+// (last_fired_at, id) order after the cursor (cursorTime, cursorID). Suspended orgs'
+// events are left out until the org is unsuspended. Pass the zero time and uuid.Nil to
+// start before every row. Deliveries do not decide orphan status: a fan-out claims the
+// payload in the transaction that writes its deliveries.
+func (s *Store) OrphanedAlertEvents(ctx context.Context, cursorTime time.Time, cursorID uuid.UUID, bound time.Time, limit int) ([]generated.OrphanedAlertEventsRow, error) {
 	var result []generated.OrphanedAlertEventsRow
 	err := s.withBypassTx(ctx, func(q *generated.Queries) error {
 		var err error
-		result, err = q.OrphanedAlertEvents(ctx, int32(limit)) //nolint:gosec // G115: limit validated by caller
+		result, err = q.OrphanedAlertEvents(ctx, generated.OrphanedAlertEventsParams{
+			Bound:      bound,
+			CursorTime: cursorTime,
+			CursorID:   cursorID,
+			RowLimit:   int32(limit), //nolint:gosec // G115: limit validated by caller
+		})
 		return err
 	})
 	if err != nil {
 		return nil, fmt.Errorf("orphaned alert events: %w", err)
 	}
 	return result, nil
+}
+
+// AlertRecoveryBound returns the newest fire time orphan recovery reads: the database's
+// now() minus five minutes. An event that fired more recently may still have its own
+// fan-out running.
+func (s *Store) AlertRecoveryBound(ctx context.Context) (time.Time, error) {
+	var bound time.Time
+	err := s.withBypassTx(ctx, func(q *generated.Queries) error {
+		var err error
+		bound, err = q.AlertRecoveryBound(ctx)
+		return err
+	})
+	if err != nil {
+		return time.Time{}, fmt.Errorf("alert recovery bound: %w", err)
+	}
+	return bound, nil
 }
 
 // ListDeliveries returns delivery rows for an org, optionally filtered by rule, channel,

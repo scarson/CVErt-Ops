@@ -13,6 +13,22 @@ Written 2026-12-14 at the end of the design session. Audience: the agent (or the
 - **Page writers:** `RecordActivationAlertEvents` (activation scans) and `RecordSuspendedOrgAlertEvents` (a suspended org's matches), one upsert statement over a page of matches.
 - **Coordinator:** the session that started this one, "Define and enforce org suspension" (`local_8ebba107-944d-4e12-920a-8206da546f6b`). It merges PRs to `dev` and requires a full-suite pass on the merged head.
 
+## Final state (2026-12-14, end of implementation)
+
+| Item | Where | State |
+|---|---|---|
+| PR 1, atomic alert event recording | scarson/CVErt-Ops#320 | Merged to `dev` (`63959482`). |
+| PR 2, suspension decided at the event write | scarson/CVErt-Ops#324 | Merged to `dev` (`36c52358`). |
+| PR 3, alert fan-out recorded on the event | branch `claude/alert-fanout-impl-7f13e9`, worktree `C:\Users\Sam\Code\CVErt-Ops\.claude\worktrees\alert-fanout-impl-7f13e9` | Implemented by `dev/plans/2026-12-14-alert-fanout-recorded-on-event-plan.md`: Tasks 1–9 (migration, snapshot type, writers, supersession, `FanOutAlertEvent`, retention, merge rename, fan-out and recovery claiming the payload, recovery traversal) are done, and Task 10 (docs) is committed with this update. The PR is not yet open: the plan's "Before the PR" steps (merge `origin/dev`, codex code review, full suite, PR to `dev`) remain. |
+
+Priority queue steps 1–6 below are done; step 7 is the plan's "Before the PR" section. The branch `claude/alert-fanout-on-event` holds the design only; PR 3's code is on `claude/alert-fanout-impl-7f13e9`.
+
+Follow-ups the design lists as out of scope, each needing its own design (fan-out design, "Out of scope"):
+- **Resolution for an alert that was never sent:** a channel can receive a resolution for an alert whose fan-out was lost or retired, or that fired before the channel was bound. A fix needs each fire's recipients and delivery outcome recorded.
+- **Stale resolution:** evaluation resolves open events whose CVE did not match without serializing that decision against other evaluators' recording, so a fire recorded in between can be resolved on a stale observation. A fix needs the non-match re-validated under the feed lock.
+
+The headline state, priority queue and seams below are the record from the end of the design session.
+
 ## Headline state (2026-12-14)
 
 | Item | Where | State |

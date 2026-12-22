@@ -62,7 +62,8 @@ func TestParseCursor(t *testing.T) {
 		raw := json.RawMessage(`{
 			"window_start": "2024-01-15T00:00:00Z",
 			"window_end":   "2024-05-14T00:00:00Z",
-			"start_index":  4000
+			"start_index":  4000,
+			"total_results": 5000
 		}`)
 		cur, err := parseCursor(raw)
 		if err != nil {
@@ -430,21 +431,14 @@ func TestParseNVDResponse(t *testing.T) {
 		}
 	})
 
-	t.Run("response with only metadata no vulnerabilities key", func(t *testing.T) {
+	t.Run("response with only metadata no vulnerabilities key returns an error", func(t *testing.T) {
 		t.Parallel()
 		body := `{
 			"totalResults": 42,
 			"timestamp": "2024-06-01T12:00:00.000"
 		}`
-		patches, total, _, err := parseNVDResponse(strings.NewReader(body))
-		if err != nil {
-			t.Fatalf("unexpected error: %v", err)
-		}
-		if total != 42 {
-			t.Fatalf("totalResults = %d, want 42", total)
-		}
-		if len(patches) != 0 {
-			t.Fatalf("len(patches) = %d, want 0", len(patches))
+		if patches, _, _, err := parseNVDResponse(strings.NewReader(body)); err == nil {
+			t.Fatalf("parsed %d patches from a page without a vulnerabilities array, want an error", len(patches))
 		}
 	})
 
@@ -1381,6 +1375,8 @@ func TestFetch_WithCursor(t *testing.T) {
 		WindowStart: windowStart,
 		WindowEnd:   windowEnd,
 		StartIndex:  2000,
+		// The response's count, so no record has left the window.
+		TotalResults: 2,
 	})
 
 	result, err := adapter.Fetch(context.Background(), cursorJSON)
@@ -1398,9 +1394,9 @@ func TestFetch_WithCursor(t *testing.T) {
 		t.Fatal("expected lastModEndDate query param")
 	}
 
-	// Verify startIndex from the cursor was forwarded.
-	if capturedQuery.Get("startIndex") != "2000" {
-		t.Errorf("startIndex = %q, want %q", capturedQuery.Get("startIndex"), "2000")
+	// The request repeats the last pageOverlap records before the cursor's position.
+	if capturedQuery.Get("startIndex") != "1900" {
+		t.Errorf("startIndex = %q, want %q", capturedQuery.Get("startIndex"), "1900")
 	}
 
 	// We should still get patches from the response.

@@ -147,6 +147,27 @@ func TestSearchCVEs_CVSSMinFilter(t *testing.T) {
 	}
 }
 
+// The golden corpus holds CVEs with a CVSS v3 score and no v4 score, for which
+// GitHub sends a v4 entry with a zero score and no vector.
+func TestSearchCVEs_CVSSMinFindsV3ScoresInCorpus(t *testing.T) {
+	t.Parallel()
+	db := testutil.NewCorpusDB(t)
+
+	results, err := db.SearchCVEs(context.Background(), store.SearchParams{CVSSMin: new(7.0), Limit: 100}) //nolint:exhaustruct // test
+	if err != nil {
+		t.Fatalf("SearchCVEs: %v", err)
+	}
+	found := make(map[string]bool, len(results))
+	for _, cve := range results {
+		found[cve.CveID] = true
+	}
+	for _, id := range []string{"CVE-2021-44228", "CVE-2018-7600", "CVE-2017-5638"} {
+		if !found[id] {
+			t.Errorf("%s is missing from a search for CVSS 7.0 and above", id)
+		}
+	}
+}
+
 func TestSearchCVEs_CVSSMaxFilter(t *testing.T) {
 	t.Parallel()
 	db := testutil.NewTestDB(t)
@@ -337,6 +358,7 @@ func TestSearchCVEs_EcosystemMatchesReleasesAndFoldsPackageName(t *testing.T) {
 		npmExpress = "CVE-2026-8104"
 		pypiFooBar = "CVE-2026-8105"
 		npmFooBar  = "CVE-2026-8106"
+		webform    = "CVE-2026-8107"
 	)
 	seeds := []struct{ cveID, ecosystem, packageName string }{
 		{debian13, "Debian:13", "openssl"},
@@ -345,6 +367,7 @@ func TestSearchCVEs_EcosystemMatchesReleasesAndFoldsPackageName(t *testing.T) {
 		{npmExpress, "npm", "express"},
 		{pypiFooBar, "PyPI", "foo_bar"},
 		{npmFooBar, "npm", "foo-bar"},
+		{webform, "Packagist:https://packages.drupal.org/8", "drupal/webform"},
 	}
 	for _, s := range seeds {
 		patch := feed.CanonicalPatch{ //nolint:exhaustruct // test: only the fields the filter reads
@@ -372,6 +395,7 @@ func TestSearchCVEs_EcosystemMatchesReleasesAndFoldsPackageName(t *testing.T) {
 		{name: "package name differing in case", ecosystem: "npm", packageName: ptrString("Express"), want: []string{npmExpress}},
 		{name: "PyPI package name differing in separator", ecosystem: "PyPI", packageName: ptrString("foo-bar"), want: []string{pypiFooBar}},
 		{name: "separators are significant outside PyPI", ecosystem: "npm", packageName: ptrString("foo_bar"), want: []string{}},
+		{name: "Packagist covers Drupal's repository", ecosystem: "Packagist", packageName: ptrString("drupal/webform"), want: []string{webform}},
 		{name: "package name across releases", ecosystem: "Debian", packageName: ptrString("OpenSSL"), want: []string{debian13, debian12}},
 	}
 	for _, tt := range tests {

@@ -1037,7 +1037,7 @@ Ingest MITRE CWE list into `cwe_dictionary(cwe_id TEXT PK, name TEXT, descriptio
 
 ### 9.1 Concept
 A watchlist is an org-defined set of things the org cares about:
-- Packages: `(ecosystem, name, optional namespace)`
+- Packages: `(ecosystem, name, optional namespace)`. `name` is the full name as the ecosystem writes it, any scope or group included; `namespace` is stored and not used for matching
 - CPE patterns / exact CPEs
 - CVE IDs (`cve_id`), for CVEs the org already knows it has, such as the findings of a host scanner that keeps its own per-host inventory
 - Vendors/products: not built as an item type. Alert rules match products with `affected.cpe_product` (§10.1); a shared product-list item is deferred (`dev/deferred-features.md` §12, MATCH-2 deferred items)

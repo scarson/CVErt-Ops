@@ -405,7 +405,7 @@ func testDataToolDescriptions(t *testing.T, c *Catalog) {
 		ToolListWatchlists: {"spends one request of the org's rate limit", "absent on the last page", "these smaller pages skip no entry",
 			"continuation_unavailable", "invalid_cursor", "The watchlist's description is not returned", "is untrusted", "RFC 3339, UTC",
 			"a request the limiter refuses spends none", "wait retry_after_seconds before you call again", "If the call is refused again, send a smaller limit, down to 1"},
-		ToolListWatchlistItems: {"status 404", "never read it as a CVE item", "unsupported_values", "It does not carry a package's namespace",
+		ToolListWatchlistItems: {"status 404", "never read it as a CVE item", "unsupported_values", "It does not carry a package's namespace", "A namespace is not used for matching",
 			"a request the limiter refuses spends none", "wait retry_after_seconds before you call again", "If the call is refused again, send a smaller limit, down to 1",
 			"keeps its item_type as received, has a null value, holds only the fields this tool knows",
 			"list_alert_events names a matched item's ID item_id and its CPE cpe", "absent on the last page", "continuation_unavailable",

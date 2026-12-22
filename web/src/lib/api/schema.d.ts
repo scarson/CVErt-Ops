@@ -4107,6 +4107,7 @@ export interface components {
             /** @enum {string} */
             frequency: "daily" | "weekly";
             id: string;
+            /** @description When the report last ran. A digest lists the CVEs changed since then, or since the report was created. A run with no active channel counts as well: the changes before it are not sent to a channel added later. */
             last_run_at?: string;
             name: string;
             next_run_at: string;

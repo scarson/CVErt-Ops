@@ -5440,6 +5440,7 @@
             "type": "string"
           },
           "last_run_at": {
+            "description": "When the report last ran. A digest lists the CVEs changed since then, or since the report was created. A run with no active channel counts as well: the changes before it are not sent to a channel added later.",
             "type": "string"
           },
           "name": {

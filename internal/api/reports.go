@@ -55,7 +55,7 @@ type reportEntry struct {
 	Frequency         string   `json:"frequency" enum:"daily,weekly"`
 	Weekday           *string  `json:"weekday,omitzero" nullable:"false" enum:"monday,tuesday,wednesday,thursday,friday,saturday,sunday" doc:"The day a weekly report runs, in the report's timezone. Absent from a daily report."`
 	NextRunAt         string   `json:"next_run_at"`
-	LastRunAt         *string  `json:"last_run_at,omitzero" nullable:"false"`
+	LastRunAt         *string  `json:"last_run_at,omitzero" nullable:"false" doc:"When the report last ran. A digest lists the CVEs changed since then, or since the report was created. A run with no active channel counts as well: the changes before it are not sent to a channel added later."`
 	SeverityThreshold *string  `json:"severity_threshold,omitzero" nullable:"false" enum:"critical,high,medium,low"`
 	WatchlistIDs      []string `json:"watchlist_ids"`
 	SendOnEmpty       bool     `json:"send_on_empty"`

@@ -1,5 +1,5 @@
 // ABOUTME: Computes match_inputs_hash: the rule match inputs that are not material_hash inputs.
-// ABOUTME: CNA vendor and product names, the part:vendor:product of NVD vulnerable CPE matches (design section 7), KEV dates, description and published date.
+// ABOUTME: CNA vendor and product names, the part:vendor:product of NVD vulnerable CPE matches (design section 7), KEV dates, description, published date and package name spellings.
 package merge
 
 import (
@@ -24,12 +24,13 @@ type MatchInputFields struct {
 	KEVDueDate    *time.Time
 	Description   *string
 	DatePublished *time.Time
+	PackageNames  []string
 }
 
 // matchInputs is the JSON document match_inputs_hash covers. CNA holds
 // [vendor, product] pairs and CPE holds part:vendor:product keys, each list
 // sorted and distinct. The KEV dates are YYYY-MM-DD and DatePublished is RFC 3339
-// in UTC. Every field but the two lists is left out when absent, so it adds
+// in UTC. PackageNames is sorted and distinct. Every field but CNA and CPE is left out when absent, so it adds
 // nothing to the hash of a CVE without it.
 type matchInputs struct {
 	CNA           [][2]string `json:"cna"`
@@ -38,6 +39,7 @@ type matchInputs struct {
 	KEVDueDate    string      `json:"kev_due_date,omitempty"`
 	Description   string      `json:"description,omitempty"`
 	DatePublished string      `json:"date_published,omitempty"`
+	PackageNames  []string    `json:"package_names,omitempty"`
 }
 
 // ComputeMatchInputsHash returns the hex-encoded SHA-256 of the JCS (RFC 8785)
@@ -47,7 +49,10 @@ type matchInputs struct {
 //   - the CISA KEV date added and due date, as UTC calendar dates. KEV dates
 //     are calendar dates stored as 00:00 UTC, so the date is the whole value;
 //   - the description, which description and full-text conditions read, and the
-//     published date.
+//     published date;
+//   - the affected package names as stored, ASCII lower-cased. material_hash takes
+//     them folded, so zope.interface and zope-interface are one PyPI package there,
+//     while substring and full-text conditions tell them apart.
 //
 // A change to it re-checks the CVE against alert rules without moving
 // material_hash, so rules whose match did not change do not fire again
@@ -85,6 +90,12 @@ func ComputeMatchInputsHash(f MatchInputFields) string {
 	if f.DatePublished != nil {
 		in.DatePublished = f.DatePublished.UTC().Format(time.RFC3339Nano)
 	}
+
+	for _, name := range f.PackageNames {
+		in.PackageNames = append(in.PackageNames, lowerASCII(name))
+	}
+	slices.Sort(in.PackageNames)
+	in.PackageNames = slices.Compact(in.PackageNames)
 
 	raw, err := json.Marshal(in)
 	if err != nil {

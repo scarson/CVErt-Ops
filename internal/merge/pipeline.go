@@ -208,6 +208,7 @@ func canonicalize(ctx context.Context, q *generated.Queries, cveID string) error
 		KEVDueDate:    resolved.KEVDueDate,
 		Description:   resolved.DescriptionPrimary,
 		DatePublished: resolved.DatePublished,
+		PackageNames:  collectPackageNames(resolved.AffectedPackages),
 	})
 
 	// Ensure slices are non-nil so pq.Array sends "[]" not "null".

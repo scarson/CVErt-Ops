@@ -242,3 +242,18 @@ func TestComputeMatchInputsHash_DescriptionAndDatePublished(t *testing.T) {
 		t.Errorf("a published date in another zone hashed %s, want %s", got, base)
 	}
 }
+
+func TestComputeMatchInputsHash_PackageNames(t *testing.T) {
+	t.Parallel()
+	hash := func(names ...string) string { return ComputeMatchInputsHash(MatchInputFields{PackageNames: names}) }
+	base := hash("requests", "zope.interface")
+	if got := hash("Zope.Interface", "requests", "zope.interface"); got != base {
+		t.Error("order, a repeated name or ASCII letter case moved the hash")
+	}
+	if hash("requests", "zope-interface") == base {
+		t.Error("another spelling of a name left the hash as it was; substring conditions tell them apart")
+	}
+	if hash() != ComputeMatchInputsHash(MatchInputFields{}) || hash() == base {
+		t.Error("a CVE without packages must hash as one with no package names given")
+	}
+}

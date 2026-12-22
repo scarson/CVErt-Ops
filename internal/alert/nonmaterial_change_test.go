@@ -60,6 +60,46 @@ func TestNonMaterialChange_DescriptionAndPublishedDateReachRules(t *testing.T) {
 	}
 }
 
+// TestNonMaterialChange_PackageSpellingReachesRules: material_hash takes a PyPI name in
+// its folded form, while substring and full-text conditions read the stored spelling. A
+// second source that spells the name differently re-checks the CVE.
+func TestNonMaterialChange_PackageSpellingReachesRules(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	f := newRecheckFixture(t)
+	const cveID = "CVE-2026-33003"
+	dotted := f.activeRule(t, ctx, `[{"field":"affected.package","operator":"starts_with","value":"zope.inter"}]`)
+	hyphened := f.activeRule(t, ctx, `[{"field":"affected.package","operator":"starts_with","value":"zope-inter"}]`)
+	exact := f.activeRule(t, ctx, `[{"field":"affected.package","operator":"eq","value":"zope.interface"}]`)
+
+	patch := func(name string) feed.CanonicalPatch {
+		return feed.CanonicalPatch{CVEID: cveID, AffectedPackages: []feed.AffectedPackage{
+			{Ecosystem: "PyPI", PackageName: name, RangeType: "ECOSYSTEM", Introduced: "0", Fixed: "5.0"},
+		}}
+	}
+	f.mergeAndEvaluate(t, ctx, f.tdb.Store, patch("zope.interface"), "ghsa")
+	for name, rule := range map[string]struct {
+		id   uuid.UUID
+		want int
+	}{"dotted": {dotted.ID, 1}, "hyphened": {hyphened.ID, 0}, "exact": {exact.ID, 1}} {
+		if n := countAlertEvents(t, f.db, rule.id, cveID); n != rule.want {
+			t.Fatalf("%s rule after the first source: %d events, want %d", name, n, rule.want)
+		}
+	}
+
+	before, after := f.mergeAndEvaluate(t, ctx, f.tdb.Store, patch("zope-interface"), "osv")
+	requireMatchInputsOnlyChange(t, before, after)
+	if n, sent := countAlertEvents(t, f.db, hyphened.ID, cveID), f.fanouts(hyphened.ID, cveID); n != 1 || sent != 1 {
+		t.Errorf("hyphened rule: %d events, %d notifications, want 1 and 1", n, sent)
+	}
+	if getMatchState(t, f.db, dotted.ID, cveID) {
+		t.Error("dotted rule: event still open although no stored name matches")
+	}
+	if n, sent := countAlertEvents(t, f.db, exact.ID, cveID), f.fanouts(exact.ID, cveID); n != 1 || sent != 1 {
+		t.Errorf("exact rule: %d events, %d notifications, want 1 and 1: it matches both spellings", n, sent)
+	}
+}
+
 // TestNonMaterialChange_StatusWordsFireOnce takes a matching CVE through NVD's analysis
 // states and MITRE's publication, evaluating on the realtime and batch paths after each
 // merge as production does. The rule has exactly one event and one notification.

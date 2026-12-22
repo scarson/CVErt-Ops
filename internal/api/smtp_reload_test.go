@@ -36,6 +36,7 @@ func reloadedSMTPServer(t *testing.T, db *testutil.TestDB, deps ServerDeps) *Ser
 		PasswordResetTokenTTL:     time.Hour,
 		PasswordResetMaxPerHour:   3,
 		EmailVerificationTokenTTL: time.Hour,
+		FeedSchedulerEnabled:      true,
 	}
 	deps.ConfigHolder = config.NewHolder(config.LoadFromConfig(cfg))
 	srv, err := NewServer(db.Store, cfg, deps)

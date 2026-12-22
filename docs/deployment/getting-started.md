@@ -122,7 +122,7 @@ GET /api/v1/admin/doctor
 The doctor checks:
 - Database connectivity and migration status
 - Row-level security: enabled and forced on every org-scoped table
-- Feeds: each scheduled feed has completed a run recently enough for its own schedule
+- Feeds: each scheduled feed has completed a run recently enough for its own schedule (with `FEED_SCHEDULER_ENABLED=false`, only that no feed keeps failing)
 - SSRF protection: the webhook client refuses private addresses
 - Security header configuration
 - Encryption key sentinel: `serve` and `worker` write it at startup under `SSO_ENCRYPTION_KEY`; the check fails if it decrypts with neither configured key

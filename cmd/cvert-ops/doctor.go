@@ -60,6 +60,7 @@ func runDoctor(_ *cobra.Command, _ []string) error {
 		CORSAllowedOrigins:       cfg.CORSAllowedOrigins,
 		CookieAuth:               true, // always cookie-based auth with web SPA
 		ConfiguredFeeds:          generic.ScheduleEntries(loadGenericFeeds(cfg)),
+		FeedSchedulerOff:         !cfg.FeedSchedulerEnabled,
 		PrivateDestinations:      privateDests,
 	})
 	results := doctor.Run(ctx, checks)

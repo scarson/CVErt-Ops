@@ -39,6 +39,7 @@ func (srv *Server) doctorHandler(w http.ResponseWriter, r *http.Request) {
 		CookieAuth:               true,
 		ServerAddr:               "http://" + srv.cfg.ListenAddr,
 		ConfiguredFeeds:          srv.configuredFeeds,
+		FeedSchedulerOff:         !srv.cfg.FeedSchedulerEnabled,
 		PrivateDestinations:      srv.privateDests,
 	})
 

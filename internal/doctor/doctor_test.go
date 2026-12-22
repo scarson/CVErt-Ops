@@ -598,6 +598,11 @@ func TestRLSCheck_FindsTablesByShape(t *testing.T) {
 		"organization reference":     {"CREATE TABLE widgets (tenant uuid REFERENCES organizations (id))", StatusFail},
 		"child without org_id":       {"CREATE TABLE widgets (watchlist_id uuid REFERENCES watchlists (id))", StatusFail},
 		"unrelated to organizations": {"CREATE TABLE widgets (id uuid PRIMARY KEY)", StatusPass},
+		"view":                       {"CREATE VIEW widgets AS SELECT name FROM watchlists", StatusFail},
+		"view of a view":             {"CREATE VIEW inner_view WITH (security_invoker = on) AS SELECT name FROM watchlists; CREATE VIEW widgets AS SELECT name FROM inner_view", StatusFail},
+		"view that obeys policies":   {"CREATE VIEW widgets WITH (security_invoker = on) AS SELECT name FROM watchlists", StatusPass},
+		"materialized view":          {"CREATE MATERIALIZED VIEW widgets AS SELECT name FROM watchlists", StatusFail},
+		"view of global data":        {"CREATE VIEW widgets AS SELECT cve_id FROM cves", StatusPass},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -684,6 +689,22 @@ func TestFeedCheck_NoFeedHasRun_Warn(t *testing.T) {
 		if !strings.Contains(msg, name) {
 			t.Errorf("message %q does not name %s", msg, name)
 		}
+	}
+}
+
+// TestFeedCheck_SchedulerOff covers FEED_SCHEDULER_ENABLED=false, for example on an
+// installation that only bulk-imports: no feed is late, but a failing one is reported.
+func TestFeedCheck_SchedulerOff(t *testing.T) {
+	t.Parallel()
+	db := testutil.NewTestDB(t)
+	cfg := StandardChecksConfig{DB: db.AppStore.Pool(), FeedSchedulerOff: true}
+	status, msg := runStandardCheck(t, cfg, "feed_schedule")
+	if status != StatusPass || !strings.Contains(msg, "FEED_SCHEDULER_ENABLED") {
+		t.Errorf("status = %q, message = %q, want a pass that names FEED_SCHEDULER_ENABLED", status, msg)
+	}
+	setFeedState(t, db, "msrc", time.Hour, 10)
+	if status, msg = runStandardCheck(t, cfg, "feed_schedule"); status != StatusWarn || !strings.Contains(msg, "msrc") {
+		t.Errorf("with a failing feed: status = %q, message = %q, want a warning naming it", status, msg)
 	}
 }
 

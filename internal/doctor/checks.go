@@ -124,20 +124,37 @@ var rlsExceptions = map[string]string{
 	"security_events": "instance-wide log read only by site admins",
 }
 
-// orgScopedTablesQuery lists the tables that hold one org's data and whether row-level
-// security is enabled and forced on each. A table is org-scoped if it has an org_id
-// column, or refers by foreign key to organizations or to another org-scoped table: such
-// a table needs its own org_id and policy, because a parent's policy does not protect it.
+// orgScopedTablesQuery lists the tables and views that hold one org's data and whether
+// row-level security is enabled and forced on each. A table is org-scoped if it has an
+// org_id column, or refers by foreign key to organizations or to another org-scoped table:
+// such a table needs its own org_id and policy, because a parent's policy does not protect
+// it. A view is org-scoped if it reads an org-scoped relation. It counts as protected only
+// with security_invoker, without which it reads with its owner's rights, whom policies may
+// not bind; a materialized view cannot be protected.
 const orgScopedTablesQuery = `
-WITH RECURSIVE tables AS (
-	SELECT c.oid, c.relname, c.relrowsecurity, c.relforcerowsecurity
+WITH RECURSIVE relations AS (
+	SELECT c.oid, c.relname,
+		CASE c.relkind WHEN 'v' THEN i.invoker WHEN 'm' THEN false ELSE c.relrowsecurity END AS enabled,
+		CASE c.relkind WHEN 'v' THEN i.invoker WHEN 'm' THEN false ELSE c.relforcerowsecurity END AS forced
 	FROM pg_class c
 	JOIN pg_namespace n ON n.oid = c.relnamespace
-	WHERE n.nspname = 'public' AND c.relkind IN ('r', 'p')
+	CROSS JOIN LATERAL (
+		SELECT coalesce(bool_or(option_value::boolean), false) AS invoker
+		FROM pg_options_to_table(c.reloptions) WHERE option_name = 'security_invoker'
+	) i
+	WHERE n.nspname = 'public' AND c.relkind IN ('r', 'p', 'v', 'm')
+),
+sources AS (
+	SELECT conrelid AS oid, confrelid AS source FROM pg_constraint WHERE contype = 'f'
+	UNION
+	SELECT r.ev_class, d.refobjid
+	FROM pg_rewrite r
+	JOIN pg_depend d ON d.classid = 'pg_rewrite'::regclass AND d.objid = r.oid
+	WHERE d.refclassid = 'pg_class'::regclass AND d.refobjid <> r.ev_class
 ),
 scoped AS (
 	SELECT t.oid
-	FROM tables t
+	FROM relations t
 	WHERE EXISTS (
 		SELECT 1 FROM pg_attribute a
 		WHERE a.attrelid = t.oid AND a.attname = 'org_id' AND NOT a.attisdropped
@@ -146,18 +163,17 @@ scoped AS (
 		WHERE f.conrelid = t.oid AND f.contype = 'f' AND f.confrelid = to_regclass('public.organizations')
 	)
 	UNION
-	SELECT f.conrelid
-	FROM pg_constraint f
-	JOIN scoped s ON f.confrelid = s.oid
-	WHERE f.contype = 'f'
+	SELECT f.oid
+	FROM sources f
+	JOIN scoped s ON f.source = s.oid
 )
-SELECT t.relname, t.relrowsecurity, t.relforcerowsecurity
-FROM tables t
+SELECT t.relname, t.enabled, t.forced
+FROM relations t
 JOIN scoped s ON s.oid = t.oid
 ORDER BY t.relname`
 
 // RLSCheck verifies that every org-scoped table has row-level security enabled and
-// forced. It finds the tables in the database catalog, so a table needs no registration
+// forced, and that no view goes round it. It finds the tables in the database catalog, so a table needs no registration
 // here to be checked. FORCE matters when the app connects as the tables' owner, whom
 // policies do not bind otherwise.
 type RLSCheck struct {
@@ -204,7 +220,7 @@ func (c *RLSCheck) Run(ctx context.Context) (string, string, error) {
 	if len(unprotected) > 0 {
 		return StatusFail, fmt.Sprintf("row-level security missing on: %s", strings.Join(unprotected, ", ")), nil
 	}
-	return StatusPass, fmt.Sprintf("all %d org-scoped tables have RLS enabled and forced", checked), nil
+	return StatusPass, fmt.Sprintf("all %d org-scoped tables and views have RLS enabled and forced", checked), nil
 }
 
 // ── Encryption sentinel ─────────────────────────────────────────────────────
@@ -326,6 +342,9 @@ type FeedCheck struct {
 	// stale once its last success is older than two intervals plus feedStaleGrace: one
 	// whole run has been missed. A paused feed is reported but not judged.
 	Schedule []ingest.FeedScheduleEntry
+	// SchedulerOff means that nothing starts the scheduled feeds, so none is judged by its
+	// schedule. Persistent failures are still reported.
+	SchedulerOff bool
 	// FailureThreshold is the number of consecutive failures that triggers a warning.
 	FailureThreshold int
 }
@@ -378,7 +397,11 @@ func (c *FeedCheck) Run(ctx context.Context) (string, string, error) {
 
 	var neverSucceeded, stale, paused []string
 	now := time.Now()
-	for _, entry := range c.Schedule {
+	schedule := c.Schedule
+	if c.SchedulerOff {
+		schedule = nil
+	}
+	for _, entry := range schedule {
 		state := states[entry.FeedName]
 		switch {
 		case state.paused != nil:
@@ -410,6 +433,9 @@ func (c *FeedCheck) Run(ctx context.Context) (string, string, error) {
 	}
 	if len(problems) > 0 {
 		return StatusWarn, strings.Join(problems, "; ") + pausedNote, nil
+	}
+	if c.SchedulerOff {
+		return StatusPass, "feed scheduler is off (FEED_SCHEDULER_ENABLED=false), so feed age is not checked", nil
 	}
 	return StatusPass, "scheduled feeds are up to date" + pausedNote, nil
 }
@@ -558,6 +584,8 @@ type StandardChecksConfig struct {
 	// ConfiguredFeeds schedules the operator's generic feeds and presets. The built-in
 	// feeds are always checked.
 	ConfiguredFeeds []ingest.FeedScheduleEntry
+	// FeedSchedulerOff reports that FEED_SCHEDULER_ENABLED is false, so no feed is due.
+	FeedSchedulerOff bool
 	// PrivateDestinations are the webhook destinations allowed on private networks.
 	PrivateDestinations notify.PrivateDestinations
 }
@@ -592,7 +620,7 @@ func StandardChecks(c StandardChecksConfig) []Check {
 		&JWTCheck{Secret: c.JWTSecret, PreviousSecret: c.JWTSecretPrevious},
 		&SMTPCheck{Host: smtpHost, Port: c.SMTPPort},
 		&DiskCheck{},
-		&FeedCheck{DB: c.DB, Schedule: append(ingest.BuiltInFeedSchedule(), c.ConfiguredFeeds...)},
+		&FeedCheck{DB: c.DB, Schedule: append(ingest.BuiltInFeedSchedule(), c.ConfiguredFeeds...), SchedulerOff: c.FeedSchedulerOff},
 		&SecurityHeadersCheck{ServerAddr: c.ServerAddr},
 		&SSRFProtectionCheck{Private: c.PrivateDestinations},
 		&CORSCheck{AllowedOrigins: c.CORSAllowedOrigins, CookieAuth: c.CookieAuth},

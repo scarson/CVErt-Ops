@@ -32,10 +32,10 @@ export function problemType(error: unknown): string | undefined {
   return type
 }
 
-/** The whole seconds a refusal asks to wait, or undefined when it names none. */
+/** The whole seconds a refusal asks to wait, or undefined when it names none that makes sense. */
 export function retryAfterSeconds(response: Response): number | undefined {
   const value = response.headers.get('Retry-After')
-  return value !== null && /^\d+$/.test(value) ? Number(value) : undefined
+  return value !== null && /^\d{1,9}$/.test(value) ? Number(value) : undefined
 }
 
 /** A message of a 422 and the member of the request body it is about. */

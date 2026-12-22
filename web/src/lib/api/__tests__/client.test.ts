@@ -648,7 +648,7 @@ describe('refresh across tabs', () => {
     expect(backend.calls).toEqual(['/api/v1/auth/refresh', '/api/v1/auth/me', '/api/v1/cves'])
   })
 
-  it('gives up a stalled refresh after a minute when the browser has no Web Locks API', async () => {
+  it('gives up a stalled refresh after 15 seconds when the browser has no Web Locks API', async () => {
     vi.useFakeTimers()
     const backend = sharedBackend({ stalledCalls: 1 })
     globalThis.fetch = backend.fetchMock
@@ -659,7 +659,7 @@ describe('refresh across tabs', () => {
       settled = true
     })
 
-    await vi.advanceTimersByTimeAsync(59_999)
+    await vi.advanceTimersByTimeAsync(14_999)
     expect(settled).toBe(false)
     await vi.advanceTimersByTimeAsync(1)
     expect((await result).status).toBe(401)

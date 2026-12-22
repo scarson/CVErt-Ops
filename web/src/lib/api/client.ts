@@ -20,39 +20,39 @@ export const csrfMiddleware: Middleware = {
   },
 }
 
-// Bounds each request made while holding the cross-tab refresh lock, so a stalled
-// request in one tab does not keep the other tabs from refreshing.
-const LOCKED_REQUEST_TIMEOUT_MS = 15_000
+// Bounds the refresh and the check of the session. A stalled request in the tab that
+// holds the cross-tab refresh lock does not keep the other tabs from refreshing for long.
+// A refresh whose answer is lost can still be repeated: the server takes a refresh token
+// for stolen when it comes again more than 30 seconds after its use (PLAN.md §7.1).
+const REFRESH_REQUEST_TIMEOUT_MS = 15_000
 
 // Bounds the total wait for the cross-tab refresh lock, across every holder queued
 // ahead of this tab. It exceeds the longest time one working holder keeps the lock
-// (two requests of LOCKED_REQUEST_TIMEOUT_MS), so it ends a wait behind a holder
+// (two requests of REFRESH_REQUEST_TIMEOUT_MS), so it ends a wait behind a holder
 // whose timers are not running, such as a suspended tab, and can also end a wait
 // behind several slow holders.
 const LOCK_WAIT_TIMEOUT_MS = 45_000
 
 // Sends a request and reports whether it succeeded. It bypasses the client, so a 401
-// here does not re-enter the refresh middleware. With timeoutMs, it gives up after
-// that many milliseconds instead of the limit of every request.
-async function requestSucceeds(url: string, init: RequestInit, timeoutMs?: number): Promise<boolean> {
+// here does not re-enter the refresh middleware.
+async function requestSucceeds(url: string, init: RequestInit): Promise<boolean> {
   try {
-    return (await send(url, { ...init, credentials: 'include' }, timeoutMs)).ok
+    return (await send(url, { ...init, credentials: 'include' }, REFRESH_REQUEST_TIMEOUT_MS)).ok
   } catch {
     return false
   }
 }
 
-function refreshTokens(timeoutMs?: number): Promise<boolean> {
-  return requestSucceeds(
-    '/api/v1/auth/refresh',
-    { method: 'POST', headers: { 'X-Requested-By': 'CVErt-Ops' } },
-    timeoutMs,
-  )
+function refreshTokens(): Promise<boolean> {
+  return requestSucceeds('/api/v1/auth/refresh', {
+    method: 'POST',
+    headers: { 'X-Requested-By': 'CVErt-Ops' },
+  })
 }
 
 // Reports whether the server accepts the current access cookie.
-function sessionIsValid(timeoutMs: number): Promise<boolean> {
-  return requestSucceeds('/api/v1/auth/me', {}, timeoutMs)
+function sessionIsValid(): Promise<boolean> {
+  return requestSucceeds('/api/v1/auth/me', {})
 }
 
 const REFRESH_LOCK = 'cvert-ops-refresh'
@@ -78,13 +78,10 @@ async function refreshAcrossTabs(): Promise<boolean> {
   try {
     return await navigator.locks.request(REFRESH_LOCK, { signal: wait.signal }, async () => {
       clearTimeout(timer)
-      return (
-        (await sessionIsValid(LOCKED_REQUEST_TIMEOUT_MS)) ||
-        refreshTokens(LOCKED_REQUEST_TIMEOUT_MS)
-      )
+      return (await sessionIsValid()) || refreshTokens()
     })
   } catch {
-    return wait.signal.aborted ? sessionIsValid(LOCKED_REQUEST_TIMEOUT_MS) : refreshTokens()
+    return wait.signal.aborted ? sessionIsValid() : refreshTokens()
   } finally {
     clearTimeout(timer)
   }

@@ -121,6 +121,32 @@ describe('time limit', () => {
     expect(vi.getTimerCount()).toBe(0)
   })
 
+  it('sends a token refresh as a POST with the header against forged requests', async () => {
+    fetchMock.mockResolvedValueOnce(new Response('', { status: 401 }))
+    fetchMock.mockImplementation(async () => page())
+    await (await openClient()).get()
+    expect(fetchMock.mock.calls[1]).toEqual([
+      '/api/v1/auth/refresh',
+      expect.objectContaining({ method: 'POST', headers: { 'X-Requested-By': 'CVErt-Ops' }, credentials: 'include' }),
+    ])
+  })
+
+  it.each([
+    ['is refreshed', 1],
+    ['was refreshed and the request is sent again', 2],
+  ])('lets the caller abort while the session %s', async (_when, answered) => {
+    const caller = new AbortController()
+    fetchMock.mockImplementation((request, init) => {
+      if (fetchMock.mock.calls.length === 1) return Promise.resolve(new Response('', { status: 401 }))
+      if (fetchMock.mock.calls.length === answered + 1) caller.abort()
+      if (init?.signal?.aborted) return Promise.reject(new DOMException('aborted', 'AbortError'))
+      return Promise.resolve(page())
+    })
+    const failure = (await openClient()).get(caller.signal).catch((err: unknown) => err)
+    expect(await failure).toMatchObject({ name: 'AbortError' })
+    expect(fetchMock.mock.calls.at(-1)![1]!.signal!.aborted).toBe(true)
+  })
+
   it('passes on the caller’s abort, which still rejects', async () => {
     fetchMock.mockImplementation(silent)
     const caller = new AbortController()
@@ -168,7 +194,7 @@ describe('the wait a refusal names', () => {
     expect(detailOf((await (await openClient()).post()).error)).toBe('Too many requests. Try again in 30 seconds.')
   })
 
-  it.each([undefined, 'Wed, 21 Oct 2026 07:28:00 GMT', '-1', '1.5'])(
+  it.each([undefined, 'Wed, 21 Oct 2026 07:28:00 GMT', '-1', '1.5', '99999999999'])(
     'leaves the text of the server when Retry-After is %s',
     async (retryAfter) => {
       fetchMock.mockImplementation(async () => refused(retryAfter))
@@ -188,6 +214,17 @@ describe('a refused GET', () => {
     await vi.advanceTimersByTimeAsync(1)
     expect((await request).data).toEqual({ items: [] })
     expect(fetchMock.mock.calls[1]![0].url).toBe(`${baseUrl}/orgs/${ORG}/watchlists`)
+  })
+
+  it('waits also when it is refused only after a token refresh', async () => {
+    fetchMock.mockResolvedValueOnce(new Response('', { status: 401 }))
+    fetchMock.mockResolvedValueOnce(new Response(null, { status: 204 }))
+    fetchMock.mockImplementationOnce(async () => refused('1'))
+    fetchMock.mockImplementation(async () => page())
+    const request = (await openClient()).get()
+    await vi.advanceTimersByTimeAsync(1_000)
+    expect((await request).data).toEqual({ items: [] })
+    expect(fetchMock).toHaveBeenCalledTimes(4)
   })
 
   it('is not sent a third time', async () => {

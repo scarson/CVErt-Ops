@@ -108,26 +108,34 @@ notes and commit messages.
      in the Deviations / Discoveries subsections below it — never above the table. -->
 
 **Plan review:** ⚠️ TERMINATED-FOR-EXECUTION 2026-12-14 — 5 rounds (1 self-review, 4 codex gpt-6.3-astra), 5 verify-first flags annotated in place; the round-4 repairs were not re-reviewed (Sam's 4-round cap; closure per the coordinator's instruction)
-**Overall:** Not started.
+**Overall:** 🚧 All ten phases implemented on branch `claude/alert-fanout-impl-7f13e9`, claimed 2026-12-14T07:49Z. The review findings left open on 2026-12-14 are settled (see Deviations, 2026-12-22). A draft PR to `dev` is open (scarson/CVErt-Ops#540). Remaining: independent review, the full suite in CI, and the merge.
 
 | Phase | Status | Ship SHA(s) | Notes |
 |---|---|---|---|
-| 1 — Migration | ⬜ Not started | — | — |
-| 2 — Snapshot type in the store | ⬜ Not started | — | — |
-| 3 — Writers store the payload | ⬜ Not started | — | — |
-| 4 — Supersession | ⬜ Not started | — | — |
-| 5 — `FanOutAlertEvent` | ⬜ Not started | — | — |
-| 6 — Retention keeps owed events | ⬜ Not started | — | — |
-| 7 — Merge rename | ⬜ Not started | — | — |
-| 8 — Fan-out and recovery claim the payload | ⬜ Not started | — | — |
-| 9 — Recovery traversal | ⬜ Not started | — | — |
-| 10 — Docs | ⬜ Not started | — | — |
+| 1 — Migration | ✅ Shipped 2026-12-14 | `8c55d7e2` (log `7207ca2a`) | — |
+| 2 — Snapshot type in the store | ✅ Shipped 2026-12-14 | `e5845f56` (log `76cf60ce`) | — |
+| 3 — Writers store the payload | ✅ Shipped 2026-12-14 | `89990c1f`, `705820cd`, review fixes `a30f7711` (log `1ce16c04`) | — |
+| 4 — Supersession | ✅ Shipped 2026-12-14 | `0eb7804c`, review fixes `1a2395e3` (log `c81a3030`) | scenario 6(a) deviation, see Deviations |
+| 5 — `FanOutAlertEvent` | ✅ Shipped 2026-12-14 | `588f8d99`, review fixes `be89360c` (log `bcc02caf`) | — |
+| 6 — Retention keeps owed events | ✅ Shipped 2026-12-14 | `36c9c1c8` (log `e2d274f4`) | — |
+| 7 — Merge rename | ✅ Shipped 2026-12-14 | `3f096434`, review fixes `5d9f25f9` (log `dfb23402`) | added tests, see Deviations |
+| 8 — Fan-out and recovery claim the payload | ✅ Shipped 2026-12-14 | `f49521a8`, `b91199ac`, `a18a444f`, `4fe93de2`, `7df6558f`, `6642dc7c`, `955102a1`, `3a0be84b` (logs `36b70c13`, `3fc37d97`, `70c9ba55`) | split in three parts, see Deviations |
+| 9 — Recovery traversal | ✅ Shipped 2026-12-14 | `56a51842`, review fixes `cd10078c` (log `1279f312`) | — |
+| 10 — Docs | ✅ Shipped 2026-12-14 | `c20fb0e4` (log `2f74ae78`) | — |
 
 ### Deviations
-- _None yet._
+- Task 4, scenario 6(a): its second mutation also fails the P_A assertion, so "fails only the P_M assertion" was dropped (coordinator's decision, 2026-12-14). Detail at the flag in Task 4, scenario 6(a).
+- Task 7: tests added beyond the plan, on the coordinator's instruction, to cover every rename case the design names: a moved event whose payload is already null, a resolved source with a leftover payload moving onto no canonical event (rewritten) and onto an open other-hash event (retired), and the same-hash collision under an EPSS-only rule (`TestLateBinding_ResolvedSourceLeftoverMoves`, `TestLateBinding_SameHashCollisionEPSSOnlyRuleLeavesNothingOwed`, `internal/alert/late_binding_test.go`).
+- Task 8: executed in three reviewed parts: production change and adapted tests (`f49521a8`), new store and alert tests (`a18a444f`, `4fe93de2`), new notify tests (`6642dc7c`, `955102a1`). `TestEvaluate_EventStoresCandidateSnapshot`, not in the adaptation list, now uses the recording dispatcher, because the real `Fanout` claims the payload it reads. `TestRecovery_SupersededWithInvertedTransactionOrder` adds an ordering lock: a test transaction queued on the feed lock between writers A and B, committed after the suspension returns, so the suspension commits before B reads the org (test code only). `TestFanout_BuildSnapshot_FullCVEData` became `TestFanout_SendsStoredPayload`, and `TestFanoutResolution_FullCVESnapshot` restores full-field coverage of `buildSnapshot`.
+- Task 1: the migration is `000074`, not `000071`. `dev` took 000071 to 000073 for browser sessions (PR #409) before this branch merged it, so the files were renumbered at that merge (2026-12-15). Task 1's text below names the number that was free when the plan was written.
+- 2026-12-22, "Before the PR" steps 2, 3 and 5: the orchestrating session arranges the independent review, the full suite and the merge, so the Codex rounds and the messages to the 2026-12-14 sessions were not done.
+- 2026-12-22, Task 5: `FanOutAlertEvent` reads the org's suspension with `GetOrgSuspendedForShare` before the claim, and `ClaimAlertEventPayload` no longer reads `organizations` (`5a702234`). Decision 1 in the design's "Decisions made after approval".
+- 2026-12-22, Task 5: a delayed fan-out of an earlier fire claims the event's latest payload. Documented and pinned by `TestFanOutAlertEvent_DelayedFanoutAfterReopen`, with no mechanism added (`5a702234`). Decision 2 in the same section.
+- 2026-12-22, Task 7: `moveAlertEvents` runs each attempt from a savepoint, which fixes a deadlock between two renames that `dev` already had (`5d4f21ea`). Decision 3 in the same section.
 
 ### Discoveries
-- _None yet._
+- Test helpers are duplicated across external test packages because PR 3 may not change `internal/testutil`: fire-time aging (`agedFireTime`/`ageAlertEvents` in `internal/alert` and `internal/notify`, `orphanAgedFireTime`/`agePastRecoveryBound` in `internal/store`), `applyEPSSScore` (alert, notify), delivery-batch assertions (alert, store), and the interleaving helpers in `internal/notify/interleave_test.go` (copies of `internal/store` test helpers). Candidates to move into `internal/testutil` after PR 3.
+- `migrations/000058_resolution_delivery_kind.up.sql` still says `OrphanedAlertEvents` treats an alert delivery as proof the alert was sent. It is an applied migration and is not edited.
 
 ## Rules for every task
 
@@ -190,7 +198,7 @@ the synchronization rather than dropping the mechanism assertion.
 
 ## Phase 1 — Migration
 
-**Execution Status:** ⬜ NOT STARTED
+**Execution Status:** ✅ SHIPPED 2026-12-14 — `8c55d7e2`
 
 ### Task 1: `fanout_payload` column, constraint and partial index
 
@@ -229,7 +237,7 @@ Commit: `feat(migrations): add alert_events.fanout_payload with its pending inde
 
 ## Phase 2 — Snapshot type in the store
 
-**Execution Status:** ⬜ NOT STARTED
+**Execution Status:** ✅ SHIPPED 2026-12-14 — `e5845f56`
 
 ### Task 2: `store.CVESnapshot` and one constructor for the evaluator and the dispatcher
 
@@ -265,7 +273,7 @@ Commit: `refactor(store): move the alert delivery snapshot type to the store`.
 
 ## Phase 3 — Writers store the payload
 
-**Execution Status:** ⬜ NOT STARTED
+**Execution Status:** ✅ SHIPPED 2026-12-14 — `89990c1f`, `705820cd`, `a30f7711`
 
 ### Task 3: `RecordAlertEvent` stores the fire's payload, and the evaluator builds it from the candidate query
 
@@ -317,7 +325,7 @@ Commits: `feat(store): record alert events with their fan-out payload`, and `fea
 
 ## Phase 4 — Supersession
 
-**Execution Status:** ⬜ NOT STARTED
+**Execution Status:** ✅ SHIPPED 2026-12-14 — `0eb7804c`, `1a2395e3`
 
 ### Task 4: a fire at the CVE's current hash retires older owed payloads
 
@@ -411,6 +419,7 @@ Each scenario asserts its precondition right before the operation under test. Sc
        - In the page query's `retired`, replace the fired-row `EXISTS` with `ae.org_id = sqlc.arg(org_id) AND ae.rule_id = sqlc.arg(rule_id) AND ae.cve_id = ANY(sqlc.arg(cve_ids)::text[])`. Codex verified it generates with the `int64` result, still counts 0, and clears P_A. The P_A assertion must fail.
        - Make the same replacement, and also replace the join on `cves c` with the scalar comparison `ae.material_hash <> COALESCE((SELECT material_hash FROM cves WHERE cve_id = ae.cve_id), '')`. A page CVE missing from `cves` then has its owed payloads retired. The P_M assertion must fail.
      - **Verify first** (round 4 repair, not re-reviewed): confirm that `RecordAlertEvent` records M's event with no `cves` row, and that the second mutation generates and fails only the P_M assertion.
+     - **Deviation (2026-12-14, coordinator's decision):** the first part held. The second did not: the second mutation fails both the P_A and the P_M assertion (`internal/store/alert_event_activation_test.go:324-325`), because it keeps the first mutation's replacement, which retires P_A by itself. "Only" is dropped. The pair still shows what the check is for: P_M passes under the first mutation and fails under the second, so the P_M assertion alone detects retirement of a payload whose CVE has no `cves` row. No further mutation or fixture variant was added.
    - (b) Red first: an unseen pair repeated at the current hash.
      - Setup: versions A, then B for CVE Y; record A while active, then ingest B.
      - Precondition: P_A is owed, and Y is at B with no event.
@@ -438,7 +447,7 @@ Commit: `feat(store): a fire at the current hash retires superseded fan-out payl
 
 ## Phase 5 — `FanOutAlertEvent`
 
-**Execution Status:** ⬜ NOT STARTED
+**Execution Status:** ✅ SHIPPED 2026-12-14 — `588f8d99`, `be89360c`
 
 ### Task 5: claim a payload and write every channel's delivery in one transaction
 
@@ -527,7 +536,7 @@ Commit: `feat(store): claim an alert event's fan-out payload with its deliveries
 
 ## Phase 6 — Retention keeps owed events
 
-**Execution Status:** ⬜ NOT STARTED
+**Execution Status:** ✅ SHIPPED 2026-12-14 — `36c9c1c8`
 
 ### Task 6: `CleanupAlertEvents` keeps open events whose fan-out is owed
 
@@ -555,7 +564,7 @@ Commit: `feat(store): retention keeps open alert events whose fan-out is owed`.
 
 ## Phase 7 — Merge rename
 
-**Execution Status:** ⬜ NOT STARTED
+**Execution Status:** ✅ SHIPPED 2026-12-14 — `3f096434`, `5d9f25f9`
 
 ### Task 7: the rename retires or rewrites payloads
 
@@ -636,7 +645,7 @@ Commit: `feat(merge): a CVE rename retires or rewrites alert fan-out payloads`.
 
 ## Phase 8 — Fan-out and recovery claim the payload
 
-**Execution Status:** ⬜ NOT STARTED
+**Execution Status:** ✅ SHIPPED 2026-12-14 — production `f49521a8`, tests `a18a444f`, `4fe93de2`, `6642dc7c`, `955102a1`, review fixes `b91199ac`, `7df6558f`, `3a0be84b`
 
 ### Task 8: `Fanout` and `RecoverFanout` call `FanOutAlertEvent`, and recovery scans owed payloads
 
@@ -808,7 +817,7 @@ Commits: one green commit holds the production change, the interface change, the
 
 ## Phase 9 — Recovery traversal
 
-**Execution Status:** ⬜ NOT STARTED
+**Execution Status:** ✅ SHIPPED 2026-12-14 — `56a51842`, `cd10078c`
 
 ### Task 9: cursor traversal
 
@@ -891,7 +900,7 @@ After Phases 5–9, review the batch once from a perspective no single task appl
 
 ## Phase 10 — Docs
 
-**Execution Status:** ⬜ NOT STARTED
+**Execution Status:** ✅ SHIPPED 2026-12-14 — `c20fb0e4`
 
 ### Task 10: docs
 
@@ -933,7 +942,7 @@ Commit: `docs: alert fan-out recorded on the event`.
 
 The test-suite audit session has claimed these files for this PR. Its claim is recorded in its `dev/test-suite-audits/2026-12-14/CAMPAIGN.md`, so its sessions leave these files alone until the PR is on `dev`. If a task adds a file not listed here, the controller adds it below and messages that session. PR 3 does **not** change `internal/testutil`.
 
-- Migrations: `migrations/000071_alert_events_fanout_payload.{up,down}.sql`, `migrations/alert_events_fanout_payload_test.go`, `migrations/alert_events_feed_seq_test.go` (call signature only).
+- Migrations: `migrations/000074_alert_events_fanout_payload.{up,down}.sql`, `migrations/alert_events_fanout_payload_test.go`, `migrations/alert_events_feed_seq_test.go` (call signature only).
 - Store:
   - `internal/store/queries/{alert_rules,alert_rule_channels,notification_deliveries,retention}.sql` and their generated files, plus `internal/store/generated/models.go`;
   - `internal/store/{alert_rule,notification_delivery,cve_snapshot}.go`;

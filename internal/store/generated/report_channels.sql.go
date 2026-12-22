@@ -61,7 +61,7 @@ func (q *Queries) ChannelHasActiveBoundReports(ctx context.Context, arg ChannelH
 const listActiveChannelsForDigest = `-- name: ListActiveChannelsForDigest :many
 SELECT nc.id, nc.type, nc.config
 FROM report_channels rc
-JOIN notification_channels nc ON nc.id = rc.channel_id
+JOIN notification_channels nc ON nc.id = rc.channel_id AND nc.org_id = rc.org_id
 WHERE rc.report_id = $1 AND rc.org_id = $2
   AND nc.deleted_at IS NULL
 `
@@ -77,8 +77,8 @@ type ListActiveChannelsForDigestRow struct {
 	Config json.RawMessage
 }
 
-// Used by digest runner: fetches the channels to create delivery rows for.
-// Signing secrets are not selected. The delivery worker reads them when it sends.
+// Used by digest runner: fetches the channels of the report's org to create delivery
+// rows for. Signing secrets are not selected. The delivery worker reads them when it sends.
 func (q *Queries) ListActiveChannelsForDigest(ctx context.Context, arg ListActiveChannelsForDigestParams) ([]ListActiveChannelsForDigestRow, error) {
 	rows, err := q.db.QueryContext(ctx, listActiveChannelsForDigest, arg.ReportID, arg.OrgID)
 	if err != nil {
@@ -105,7 +105,7 @@ func (q *Queries) ListActiveChannelsForDigest(ctx context.Context, arg ListActiv
 const listChannelsForReport = `-- name: ListChannelsForReport :many
 SELECT nc.id, nc.org_id, nc.name, nc.type, nc.config, nc.created_at, nc.updated_at
 FROM report_channels rc
-JOIN notification_channels nc ON nc.id = rc.channel_id
+JOIN notification_channels nc ON nc.id = rc.channel_id AND nc.org_id = rc.org_id
 WHERE rc.report_id = $1 AND rc.org_id = $2
   AND nc.deleted_at IS NULL
 ORDER BY rc.created_at
@@ -126,6 +126,9 @@ type ListChannelsForReportRow struct {
 	UpdatedAt time.Time
 }
 
+// Returns the report's bound, not-deleted channels, oldest binding first. The binding's
+// foreign key names the channel by ID alone, so the join also requires the channel to
+// belong to the binding's org, as the join of ListActiveChannelsForDigest does.
 func (q *Queries) ListChannelsForReport(ctx context.Context, arg ListChannelsForReportParams) ([]ListChannelsForReportRow, error) {
 	rows, err := q.db.QueryContext(ctx, listChannelsForReport, arg.ReportID, arg.OrgID)
 	if err != nil {

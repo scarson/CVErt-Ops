@@ -33,9 +33,13 @@ func waitOrFail(t *testing.T, ch <-chan struct{}, what string) {
 	}
 }
 
-// deliveryForRule returns the ID of the one delivery queued for rule.
+// deliveryForRule returns the ID of the one delivery queued for rule, failing the test
+// unless the rule has exactly one delivery.
 func deliveryForRule(t *testing.T, s *testutil.TestDB, ctx context.Context, ruleID uuid.UUID) uuid.UUID {
 	t.Helper()
+	if n := ruleDeliveryCount(t, s, ctx, ruleID); n != 1 {
+		t.Fatalf("rule %v has %d deliveries, want one", ruleID, n)
+	}
 	var id uuid.UUID
 	if err := s.DB().QueryRowContext(ctx,
 		"SELECT id FROM notification_deliveries WHERE rule_id = $1", ruleID).Scan(&id); err != nil {

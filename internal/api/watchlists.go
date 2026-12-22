@@ -582,7 +582,7 @@ func (srv *Server) updateWatchlistHandler(w http.ResponseWriter, r *http.Request
 }
 
 // deleteWatchlistHandler handles DELETE /api/v1/orgs/{org_id}/watchlists/{id}.
-// Requires member+. Soft-deletes the watchlist.
+// Requires member+. Soft-deletes the watchlist and its items.
 func (srv *Server) deleteWatchlistHandler(w http.ResponseWriter, r *http.Request) {
 	orgID, ok := r.Context().Value(ctxOrgID).(uuid.UUID)
 	if !ok {

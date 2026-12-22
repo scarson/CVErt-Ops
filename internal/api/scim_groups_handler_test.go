@@ -775,6 +775,64 @@ func TestSCIMPatchGroup_MemberValueAccepted(t *testing.T) {
 	})
 }
 
+// TestSCIMPatchGroup_RemoveAllMembers verifies RFC 7644 section 3.5.2.2: a remove
+// of path members without a value removes every member, and each member's role is
+// recomputed.
+func TestSCIMPatchGroup_RemoveAllMembers(t *testing.T) {
+	t.Parallel()
+	env := newSCIMGroupTestEnv(t)
+	ctx := context.Background()
+	userA := env.createTestUser(t, ctx, "admin")
+	userB := env.createTestUser(t, ctx, "admin")
+	groupID := env.createSCIMGroupWithMembers(t, "RemoveAll", userA, userB)
+	adminRole := "admin"
+	require.NoError(t, env.db.UpdateSCIMGroupMapping(ctx, env.orgID, groupID, &adminRole, nil))
+
+	resp := env.patchSCIMGroupRaw(t, groupID, `{"op":"Remove","path":"Members"}`)
+	defer resp.Body.Close()
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+	var patched SCIMGroup
+	require.NoError(t, json.NewDecoder(resp.Body).Decode(&patched))
+	assert.Empty(t, patched.Members)
+	env.assertSCIMGroupMembers(t, groupID)
+	for _, userID := range []uuid.UUID{userA, userB} {
+		role, err := env.db.GetOrgMemberRole(ctx, env.orgID, userID)
+		require.NoError(t, err)
+		assert.Equal(t, "viewer", *role, "the default role applies once no group maps one")
+	}
+}
+
+// TestSCIMPatchGroup_UnrecognisedShapeRefused verifies that an add or remove the
+// server does not act on is refused, and that nothing of the request is applied:
+// each request adds a member in an earlier operation.
+func TestSCIMPatchGroup_UnrecognisedShapeRefused(t *testing.T) {
+	t.Parallel()
+	env := newSCIMGroupTestEnv(t)
+	ctx := context.Background()
+	member := env.createTestUser(t, ctx, "viewer")
+	other := env.createTestUser(t, ctx, "viewer")
+
+	for i, tc := range []struct{ name, operation, scimType string }{
+		{"add without a path", fmt.Sprintf(`{"op":"add","value":{"members":[{"value":%q}]}}`, other), "invalidPath"},
+		{"add to an unknown path", `{"op":"add","path":"nickName","value":"x"}`, "invalidPath"},
+		{"add to displayName", `{"op":"add","path":"displayName","value":"x"}`, "invalidPath"},
+		{"remove without a path", `{"op":"remove"}`, "noTarget"},
+		{"remove without a path, members in the value", fmt.Sprintf(`{"op":"remove","value":{"members":[{"value":%q}]}}`, member), "noTarget"},
+		{"remove of displayName", `{"op":"remove","path":"displayName"}`, "invalidPath"},
+		{"remove by another member attribute", `{"op":"remove","path":"members[display eq \"x\"]"}`, "invalidPath"},
+		{"remove by a value that is no user ID", `{"op":"remove","path":"members[value eq \"jsmith\"]"}`, "invalidPath"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			groupID := env.createSCIMGroupWithMembers(t, fmt.Sprintf("Unrecognised %d", i), member)
+			resp := env.patchSCIMGroupRaw(t, groupID, fmt.Sprintf(
+				`{"op":"add","path":"members","value":[{"value":%q}]},%s`, other, tc.operation))
+			defer resp.Body.Close()
+			requireSCIMError(t, resp, http.StatusBadRequest, tc.scimType, "")
+			env.assertSCIMGroupMembers(t, groupID, member)
+		})
+	}
+}
+
 func TestSCIMReplaceGroup_NotFound(t *testing.T) {
 	t.Parallel()
 	env := newSCIMGroupTestEnv(t)

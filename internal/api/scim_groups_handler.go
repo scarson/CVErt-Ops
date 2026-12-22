@@ -3,6 +3,7 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"encoding/json/jsontext"
 	jsonv2 "encoding/json/v2"
@@ -378,91 +379,72 @@ func (srv *Server) scimPatchGroup(w http.ResponseWriter, r *http.Request) {
 		defaultRole = cfg.DefaultRole
 	}
 
+	// Read every operation before applying any, so that a refused operation
+	// leaves the group unchanged.
+	changes := make([]scimGroupChange, 0, len(patch.Operations))
 	for _, op := range patch.Operations {
-		opLower := strings.ToLower(op.Op)
-		pathLower := strings.ToLower(op.Path)
-
-		switch opLower {
-		case "add":
-			if pathLower == "members" {
-				userIDs, err := extractMemberValues(op.Value)
-				if err != nil {
-					// The error names JSON pointers, member names and Go types, never member values.
-					slog.DebugContext(ctx, "scim: patch add members value refused", "error", err)
-					writeSCIMError(w, http.StatusBadRequest, "invalidValue", "invalid members value")
-					return
-				}
-				for _, userID := range userIDs {
-					change, addErr := srv.store.AddSCIMGroupMemberAndSetRole(ctx, orgID, group.ID, userID, defaultRole)
-					if addErr != nil {
-						slog.ErrorContext(ctx, "scim: patch add member", "target_user_id", userID, "error", addErr)
-						// The change rolled back as a whole; report it rather than a
-						// member list that does not hold.
-						srv.failSCIMGroupRequest(w, r, scimGroupAuditEntry(ctx, orgID, "update", groupID, group.DisplayName), http.StatusInternalServerError, "internal error")
-						return
-					}
-					if !change.GroupFound {
-						// The group was deleted while this request ran.
-						srv.failSCIMGroupRequest(w, r, scimGroupAuditEntry(ctx, orgID, "update", groupID, group.DisplayName), http.StatusNotFound, "group not found")
-						return
-					}
-					srv.finishSCIMMemberChange(ctx, orgID, userID, group.ID, change, true)
-				}
-			}
-
-		case "remove":
-			userIDs, err := srv.extractRemoveTargets(op)
-			if err != nil {
-				// The error names JSON pointers, member names and Go types, never member values.
-				slog.DebugContext(ctx, "scim: patch remove members value refused", "error", err)
-				writeSCIMError(w, http.StatusBadRequest, "invalidValue", "invalid members value")
-				return
-			}
-			for _, userID := range userIDs {
-				change, rmErr := srv.store.RemoveSCIMGroupMemberAndSetRole(ctx, orgID, group.ID, userID, defaultRole)
-				if rmErr != nil {
-					slog.ErrorContext(ctx, "scim: patch remove member", "target_user_id", userID, "error", rmErr)
-					// The change rolled back as a whole; report it rather than a
-					// member list that does not hold.
-					srv.failSCIMGroupRequest(w, r, scimGroupAuditEntry(ctx, orgID, "update", groupID, group.DisplayName), http.StatusInternalServerError, "internal error")
-					return
-				}
-				if !change.GroupFound {
-					// The group was deleted while this request ran.
-					srv.failSCIMGroupRequest(w, r, scimGroupAuditEntry(ctx, orgID, "update", groupID, group.DisplayName), http.StatusNotFound, "group not found")
-					return
-				}
-				srv.finishSCIMMemberChange(ctx, orgID, userID, group.ID, change, false)
-			}
-
-		case "replace":
-			if pathLower == "displayname" {
-				var newName string
-				if err := json.Unmarshal(op.Value, &newName); err != nil {
-					writeSCIMError(w, http.StatusBadRequest, "invalidValue", "displayName value must be a string")
-					return
-				}
-				if strings.TrimSpace(newName) == "" {
-					writeSCIMError(w, http.StatusBadRequest, "invalidValue", "displayName cannot be empty")
-					return
-				}
-				if updateErr := srv.store.UpdateSCIMGroup(ctx, orgID, group.ID, newName, nil); updateErr != nil {
-					if strings.Contains(updateErr.Error(), "duplicate key") || strings.Contains(updateErr.Error(), "unique constraint") {
-						writeSCIMError(w, http.StatusConflict, "uniqueness", "group displayName already exists in this organization")
-						return
-					}
-					slog.ErrorContext(ctx, "scim: patch replace displayName", "error", updateErr)
-					writeSCIMError(w, http.StatusInternalServerError, "", "internal error")
-					return
-				}
-			} else {
-				writeSCIMError(w, http.StatusBadRequest, "invalidPath", fmt.Sprintf("unrecognized attribute path: %q", op.Path))
-				return
-			}
-
-		default:
-			writeSCIMError(w, http.StatusBadRequest, "invalidValue", fmt.Sprintf("unsupported operation: %q", op.Op))
+		change, refusal := parseSCIMGroupOperation(ctx, op)
+		if refusal != nil {
+			writeSCIMError(w, http.StatusBadRequest, refusal.scimType, refusal.detail)
 			return
+		}
+		changes = append(changes, change)
+	}
+
+	for _, change := range changes {
+		for _, userID := range change.add {
+			memberChange, addErr := srv.store.AddSCIMGroupMemberAndSetRole(ctx, orgID, group.ID, userID, defaultRole)
+			if addErr != nil {
+				slog.ErrorContext(ctx, "scim: patch add member", "target_user_id", userID, "error", addErr)
+				// The change rolled back as a whole; report it rather than a
+				// member list that does not hold.
+				srv.failSCIMGroupRequest(w, r, scimGroupAuditEntry(ctx, orgID, "update", groupID, group.DisplayName), http.StatusInternalServerError, "internal error")
+				return
+			}
+			if !memberChange.GroupFound {
+				// The group was deleted while this request ran.
+				srv.failSCIMGroupRequest(w, r, scimGroupAuditEntry(ctx, orgID, "update", groupID, group.DisplayName), http.StatusNotFound, "group not found")
+				return
+			}
+			srv.finishSCIMMemberChange(ctx, orgID, userID, group.ID, memberChange, true)
+		}
+
+		remove := change.remove
+		if change.removeAll {
+			remove, err = srv.store.ListSCIMGroupMembers(ctx, orgID, group.ID)
+			if err != nil {
+				slog.ErrorContext(ctx, "scim: list members for patch remove", "error", err)
+				srv.failSCIMGroupRequest(w, r, scimGroupAuditEntry(ctx, orgID, "update", groupID, group.DisplayName), http.StatusInternalServerError, "internal error")
+				return
+			}
+		}
+		for _, userID := range remove {
+			memberChange, rmErr := srv.store.RemoveSCIMGroupMemberAndSetRole(ctx, orgID, group.ID, userID, defaultRole)
+			if rmErr != nil {
+				slog.ErrorContext(ctx, "scim: patch remove member", "target_user_id", userID, "error", rmErr)
+				// The change rolled back as a whole; report it rather than a
+				// member list that does not hold.
+				srv.failSCIMGroupRequest(w, r, scimGroupAuditEntry(ctx, orgID, "update", groupID, group.DisplayName), http.StatusInternalServerError, "internal error")
+				return
+			}
+			if !memberChange.GroupFound {
+				// The group was deleted while this request ran.
+				srv.failSCIMGroupRequest(w, r, scimGroupAuditEntry(ctx, orgID, "update", groupID, group.DisplayName), http.StatusNotFound, "group not found")
+				return
+			}
+			srv.finishSCIMMemberChange(ctx, orgID, userID, group.ID, memberChange, false)
+		}
+
+		if change.displayName != "" {
+			if updateErr := srv.store.UpdateSCIMGroup(ctx, orgID, group.ID, change.displayName, nil); updateErr != nil {
+				if strings.Contains(updateErr.Error(), "duplicate key") || strings.Contains(updateErr.Error(), "unique constraint") {
+					writeSCIMError(w, http.StatusConflict, "uniqueness", "group displayName already exists in this organization")
+					return
+				}
+				slog.ErrorContext(ctx, "scim: patch replace displayName", "error", updateErr)
+				writeSCIMError(w, http.StatusInternalServerError, "", "internal error")
+				return
+			}
 		}
 	}
 
@@ -585,27 +567,88 @@ func extractMemberValues(raw json.RawMessage) ([]uuid.UUID, error) {
 	return result, nil
 }
 
-// extractRemoveTargets extracts user UUIDs from a remove operation.
-// Supports two formats:
-//  1. Standard: path = members[value eq "user-uuid"]
-//  2. Entra ID: path = "members", value = [{value: "user-uuid"}, ...]
+// scimGroupChange is what one operation of a group PATCH does.
+type scimGroupChange struct {
+	add         []uuid.UUID
+	remove      []uuid.UUID
+	removeAll   bool
+	displayName string // empty unless the operation sets it
+}
+
+// scimRefusal is the scimType and detail of a 400 response.
+type scimRefusal struct{ scimType, detail string }
+
+// parseSCIMGroupOperation reads one operation of a group PATCH. It accepts:
+//   - add, path "members": the members in the value (extractMemberValues);
+//   - remove, path "members" without a value: every member (RFC 7644 section 3.5.2.2);
+//   - remove, path "members" with a value: the members in it (Entra ID);
+//   - remove, path members[value eq "user-uuid"]: that member;
+//   - replace, path "displayName".
 //
-// It returns extractMemberValues' error for a format 2 value it refuses.
-func (srv *Server) extractRemoveTargets(op SCIMPatchOperation) ([]uuid.UUID, error) {
-	// Format 1: path filter expression.
-	if matches := memberFilterRE.FindStringSubmatch(op.Path); len(matches) == 2 {
-		uid, err := uuid.Parse(matches[1])
-		if err == nil {
-			return []uuid.UUID{uid}, nil
+// Anything else is refused.
+func parseSCIMGroupOperation(ctx context.Context, op SCIMPatchOperation) (scimGroupChange, *scimRefusal) {
+	members := func() ([]uuid.UUID, *scimRefusal) {
+		userIDs, err := extractMemberValues(op.Value)
+		if err != nil {
+			// The error names JSON pointers, member names and Go types, never member values.
+			slog.DebugContext(ctx, "scim: patch members value refused", "op", op.Op, "error", err)
+			return nil, &scimRefusal{"invalidValue", "invalid members value"}
 		}
+		return userIDs, nil
 	}
+	var change scimGroupChange
+	var refusal *scimRefusal
 
-	// Format 2: Entra ID value array (path is "members", values in body).
-	if strings.EqualFold(op.Path, "members") && len(op.Value) > 0 {
-		return extractMemberValues(op.Value)
+	switch strings.ToLower(op.Op) {
+	case "add":
+		if !strings.EqualFold(op.Path, "members") {
+			return change, unrecognizedSCIMPath(op.Path)
+		}
+		change.add, refusal = members()
+		return change, refusal
+
+	case "remove":
+		if op.Path == "" {
+			return change, &scimRefusal{"noTarget", "a remove operation needs a path"}
+		}
+		if matches := memberFilterRE.FindStringSubmatch(op.Path); len(matches) == 2 {
+			userID, err := uuid.Parse(matches[1])
+			if err != nil {
+				return change, unrecognizedSCIMPath(op.Path)
+			}
+			change.remove = []uuid.UUID{userID}
+			return change, nil
+		}
+		if !strings.EqualFold(op.Path, "members") {
+			return change, unrecognizedSCIMPath(op.Path)
+		}
+		if len(op.Value) == 0 {
+			change.removeAll = true
+			return change, nil
+		}
+		change.remove, refusal = members()
+		return change, refusal
+
+	case "replace":
+		if !strings.EqualFold(op.Path, "displayName") {
+			return change, unrecognizedSCIMPath(op.Path)
+		}
+		if err := json.Unmarshal(op.Value, &change.displayName); err != nil {
+			return change, &scimRefusal{"invalidValue", "displayName value must be a string"}
+		}
+		if strings.TrimSpace(change.displayName) == "" {
+			return change, &scimRefusal{"invalidValue", "displayName cannot be empty"}
+		}
+		return change, nil
+
+	default:
+		return change, &scimRefusal{"invalidValue", fmt.Sprintf("unsupported operation: %q", op.Op)}
 	}
+}
 
-	return nil, nil
+// unrecognizedSCIMPath is the refusal of an operation on a path the server does not support.
+func unrecognizedSCIMPath(path string) *scimRefusal {
+	return &scimRefusal{"invalidPath", fmt.Sprintf("unrecognized attribute path: %q", path)}
 }
 
 // matchesSCIMGroupFilter checks if a group matches the given SCIM filter expressions.

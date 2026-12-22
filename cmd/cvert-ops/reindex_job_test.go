@@ -124,7 +124,12 @@ func TestSearchReindexHandler_SavesProgress(t *testing.T) {
 	payloads := make(chan string, 2)
 	pool := worker.New(tdb.Store)
 	pool.Register(merge.SearchReindexQueue, func(ctx context.Context, payload json.RawMessage) error {
-		payloads <- string(payload)
+		select {
+		case payloads <- string(payload):
+		default: // a third run: progress was lost
+			stopPool()
+			return nil
+		}
 		err := handler(ctx, payload)
 		if err == nil {
 			stopPool()

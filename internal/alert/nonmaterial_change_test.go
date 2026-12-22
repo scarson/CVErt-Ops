@@ -138,6 +138,52 @@ func TestNonMaterialChange_StatusWordsFireOnce(t *testing.T) {
 	}
 }
 
+// TestRetraction_OutweighsALiveAdvisoryUntilReversed rejects a CVE whose GitHub advisory
+// stays live, restores it, and then rewords the description a second rule matched. The
+// event resolves on the rejection, an advisory update does not reopen it, the restoration
+// notifies once more, and the reworded description resolves its rule's event.
+func TestRetraction_OutweighsALiveAdvisoryUntilReversed(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	f := newRecheckFixture(t)
+	const cveID = "CVE-2026-33004"
+	severity := f.activeRule(t, ctx, highSeverityCond)
+	wording := f.activeRule(t, ctx, `[{"field":"description_primary","operator":"contains","value":"gateway"}]`)
+
+	high, text, edited, reworded := "HIGH", "A flaw in Example Gateway.", "A flaw in Example Gateway, explained.", "A flaw in Example Proxy."
+	for _, step := range []struct {
+		name, source, status       string
+		description                *string
+		withdrawn                  bool
+		severityOpen, wordingOpen  bool
+		severityFires, wordingFire int
+	}{
+		{"advisory", "ghsa", "", &text, false, true, true, 1, 1},
+		{"published", "nvd", "Analyzed", &text, false, true, true, 1, 1},
+		{"rejected", "nvd", "Rejected", &text, true, false, false, 1, 1},
+		{"advisory edited", "ghsa", "", &edited, false, false, false, 1, 1},
+		{"restored", "nvd", "Modified", &text, false, true, true, 2, 2},
+		{"reworded", "nvd", "Modified", &reworded, false, true, false, 2, 2},
+	} {
+		f.mergeAndEvaluate(t, ctx, f.tdb.Store, feed.CanonicalPatch{
+			CVEID: cveID, Status: step.status, Severity: &high, DescriptionPrimary: step.description, IsWithdrawn: step.withdrawn,
+		}, step.source)
+		if err := f.evaluator.EvaluateBatch(ctx); err != nil {
+			t.Fatalf("EvaluateBatch after %s: %v", step.name, err)
+		}
+		for name, r := range map[string]struct {
+			id    uuid.UUID
+			open  bool
+			fires int
+		}{"severity": {severity.ID, step.severityOpen, step.severityFires}, "description": {wording.ID, step.wordingOpen, step.wordingFire}} {
+			open, fires := getMatchState(t, f.db, r.id, cveID), f.fanouts(r.id, cveID)
+			if open != r.open || fires != r.fires {
+				t.Errorf("after %s, %s rule: open %v with %d notifications, want %v with %d", step.name, name, open, fires, r.open, r.fires)
+			}
+		}
+	}
+}
+
 // TestRetractedStatusHasOneMeaning: the realtime and batch evaluators leave out exactly
 // the statuses that check.IsRetracted names, however a source spells them.
 func TestRetractedStatusHasOneMeaning(t *testing.T) {

@@ -2,10 +2,10 @@
 <!-- ABOUTME: Fetches via typed API client; supports empty, loading, and error states. -->
 
 <script setup lang="ts">
-import { ref, onMounted, watch } from 'vue'
+import { ref } from 'vue'
 import { RouterLink } from 'vue-router'
-import { useAuthStore } from '@/stores/auth'
 import client from '@/lib/api/client'
+import { useOrgRequests } from '@/composables/useOrgRequests'
 import CreateWatchlistDialog from '@/components/watchlist/CreateWatchlistDialog.vue'
 import type { WatchlistEntry } from '@/components/watchlist/CreateWatchlistDialog.vue'
 import { Button } from '@/components/ui/button'
@@ -29,8 +29,6 @@ import {
 } from '@/components/ui/alert-dialog'
 import { Plus, Trash2, FileText, Loader2 } from 'lucide-vue-next'
 
-const auth = useAuthStore()
-
 const watchlists = ref<WatchlistEntry[]>([])
 const loading = ref(true)
 const error = ref('')
@@ -40,26 +38,40 @@ const deleteDialogOpen = ref(false)
 const deleting = ref(false)
 const deleteError = ref('')
 
+const { shownOrgId, startAction, startLoad } = useOrgRequests({
+  load: fetchWatchlists,
+  reset: () => {
+    watchlists.value = []
+    loading.value = true
+    createDialogOpen.value = false
+    deleteTarget.value = null
+    deleteDialogOpen.value = false
+    deleting.value = false
+  },
+})
+
 async function fetchWatchlists() {
+  const { orgId, isCurrent } = startLoad()
   loading.value = true
   error.value = ''
 
   try {
     const { data, error: fetchError } = await client.GET('/orgs/{org_id}/watchlists', {
-      params: { path: { org_id: auth.activeOrgId! } },
+      params: { path: { org_id: orgId } },
     })
+    if (!isCurrent()) return
 
     if (fetchError) {
       error.value = 'Failed to load watchlists. Please try again.'
-      loading.value = false
       return
     }
 
     watchlists.value = data.items
   } catch {
+    if (!isCurrent()) return
     error.value = 'Failed to load watchlists. Please try again.'
   } finally {
-    loading.value = false
+    if (isCurrent()) loading.value = false
   }
 }
 
@@ -76,14 +88,16 @@ function promptDelete(wl: WatchlistEntry) {
 async function confirmDelete() {
   if (!deleteTarget.value || deleting.value) return
 
+  const { orgId, isCurrent } = startAction()
   deleting.value = true
   deleteError.value = ''
   const id = deleteTarget.value.id
 
   try {
     const { error: fetchError } = await client.DELETE('/orgs/{org_id}/watchlists/{id}', {
-      params: { path: { org_id: auth.activeOrgId!, id } },
+      params: { path: { org_id: orgId, id } },
     })
+    if (!isCurrent()) return
 
     if (!fetchError) {
       watchlists.value = watchlists.value.filter((w) => w.id !== id)
@@ -93,9 +107,10 @@ async function confirmDelete() {
       deleteError.value = 'Failed to delete watchlist. Please try again.'
     }
   } catch {
+    if (!isCurrent()) return
     deleteError.value = 'Failed to delete watchlist. Please try again.'
   } finally {
-    deleting.value = false
+    if (isCurrent()) deleting.value = false
   }
 }
 
@@ -125,16 +140,6 @@ function truncate(text: string | undefined, max: number): string {
   return text.slice(0, max) + '...'
 }
 
-onMounted(() => {
-  fetchWatchlists()
-})
-
-watch(
-  () => auth.activeOrgId,
-  () => {
-    fetchWatchlists()
-  },
-)
 </script>
 
 <template>
@@ -225,8 +230,9 @@ watch(
     </Table>
     </div>
 
-    <!-- Create dialog -->
+    <!-- Create dialog; its key drops a create still in flight when the org changes -->
     <CreateWatchlistDialog
+      :key="shownOrgId ?? ''"
       :open="createDialogOpen"
       data-testid="create-watchlist-dialog"
       @update:open="createDialogOpen = $event"

@@ -476,6 +476,42 @@ describe('WatchlistDetailView', () => {
 
       expect(mockPush).toHaveBeenCalledWith('/watchlists')
     })
+
+    it("acts in the watchlist's own org until the page is left", async () => {
+      mockWatchlistSuccess()
+      mockItemsSuccess([makePackageItem({ id: 'item-a' })])
+      await mountView()
+      await flushPromises()
+      mockDELETE.mockReset()
+      mockDeleteItemSuccess()
+
+      useAuthStore().activeOrgId = '00000000-0000-0000-0000-000000000002'
+      await flushPromises()
+      await clickTestId('delete-item-btn')
+      await flushPromises()
+
+      expect(mockDELETE).toHaveBeenCalledExactlyOnceWith(
+        '/orgs/{org_id}/watchlists/{id}/items/{item_id}',
+        expect.objectContaining({
+          params: { path: { org_id: TEST_ORG_ID, id: 'wl-123', item_id: 'item-a' } },
+        }),
+      )
+    })
+
+    it('closes the Add Item dialog, so it cannot post to the other org', async () => {
+      mockWatchlistSuccess()
+      mockItemsSuccess([])
+      await mountView()
+      await flushPromises()
+      await clickTestId('add-item-btn-trigger')
+      await flushPromises()
+      expect(findTestId('add-item-btn')).not.toBeNull()
+
+      useAuthStore().activeOrgId = '00000000-0000-0000-0000-000000000002'
+      await flushPromises()
+
+      expect(findTestId('add-item-btn')).toBeNull()
+    })
   })
 
   describe('API integration', () => {

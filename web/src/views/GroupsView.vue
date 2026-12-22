@@ -2,9 +2,10 @@
 <!-- ABOUTME: Admin+ can create/edit/delete groups and manage membership. -->
 
 <script setup lang="ts">
-import { ref, computed, onMounted, watch } from 'vue'
+import { ref, computed } from 'vue'
 import { useAuthStore } from '@/stores/auth'
 import client from '@/lib/api/client'
+import { useOrgRequests } from '@/composables/useOrgRequests'
 import GroupDialog from '@/components/settings/GroupDialog.vue'
 import type { GroupEntry } from '@/components/settings/GroupDialog.vue'
 import GroupMembersDialog from '@/components/settings/GroupMembersDialog.vue'
@@ -54,26 +55,43 @@ const membersTarget = ref<GroupEntry | null>(null)
 const userRole = computed(() => auth.activeOrg?.role ?? 'viewer')
 const isAdmin = computed(() => ROLE_HIERARCHY[userRole.value]! >= ROLE_HIERARCHY['admin']!)
 
+const { shownOrgId, startAction, startLoad } = useOrgRequests({
+  load: fetchGroups,
+  reset: () => {
+    groups.value = []
+    loading.value = true
+    groupDialogOpen.value = false
+    editTarget.value = null
+    deleteTarget.value = null
+    deleteDialogOpen.value = false
+    deleting.value = false
+    membersDialogOpen.value = false
+    membersTarget.value = null
+  },
+})
+
 async function fetchGroups() {
+  const { orgId, isCurrent } = startLoad()
   loading.value = true
   error.value = ''
 
   try {
     const { data, error: fetchError } = await client.GET('/orgs/{org_id}/groups', {
-      params: { path: { org_id: auth.activeOrgId! } },
+      params: { path: { org_id: orgId } },
     })
+    if (!isCurrent()) return
 
     if (fetchError) {
       error.value = 'Failed to load groups. Please try again.'
-      loading.value = false
       return
     }
 
     groups.value = data.items as GroupEntry[]
   } catch {
+    if (!isCurrent()) return
     error.value = 'Failed to load groups. Please try again.'
   } finally {
-    loading.value = false
+    if (isCurrent()) loading.value = false
   }
 }
 
@@ -105,6 +123,7 @@ function promptDelete(group: GroupEntry) {
 
 async function confirmDelete() {
   if (!deleteTarget.value || deleting.value) return
+  const { orgId, isCurrent } = startAction()
   deleting.value = true
   deleteError.value = ''
 
@@ -112,8 +131,9 @@ async function confirmDelete() {
 
   try {
     const { error: fetchError } = await client.DELETE('/orgs/{org_id}/groups/{group_id}', {
-      params: { path: { org_id: auth.activeOrgId!, group_id: id } },
+      params: { path: { org_id: orgId, group_id: id } },
     })
+    if (!isCurrent()) return
 
     if (!fetchError) {
       groups.value = groups.value.filter((g) => g.id !== id)
@@ -123,9 +143,10 @@ async function confirmDelete() {
       deleteError.value = 'Failed to delete group. Please try again.'
     }
   } catch {
+    if (!isCurrent()) return
     deleteError.value = 'Failed to delete group. Please try again.'
   } finally {
-    deleting.value = false
+    if (isCurrent()) deleting.value = false
   }
 }
 
@@ -143,16 +164,6 @@ function formatDate(dateStr: string): string {
   })
 }
 
-onMounted(() => {
-  fetchGroups()
-})
-
-watch(
-  () => auth.activeOrgId,
-  () => {
-    fetchGroups()
-  },
-)
 </script>
 
 <template>
@@ -262,17 +273,19 @@ watch(
     </Table>
     </div>
 
-    <!-- Create/Edit group dialog -->
+    <!-- Create/Edit group dialog; its key drops a save still in flight when the org changes -->
     <GroupDialog
+      :key="shownOrgId ?? ''"
       :open="groupDialogOpen"
       :group="editTarget"
       @update:open="groupDialogOpen = $event"
       @saved="onGroupSaved"
     />
 
-    <!-- Members dialog -->
+    <!-- Members dialog; its key drops one group's responses when another group is opened -->
     <GroupMembersDialog
       v-if="membersTarget"
+      :key="membersTarget.id"
       :open="membersDialogOpen"
       :group-id="membersTarget.id"
       :group-name="membersTarget.name"

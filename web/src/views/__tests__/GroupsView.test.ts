@@ -6,8 +6,9 @@ import { mount, flushPromises, VueWrapper } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 import { useAuthStore } from '@/stores/auth'
 import GroupsView from '@/views/GroupsView.vue'
-import { bodyText, cleanupPortals, findTestId } from '@/__tests__/dom'
-import { makeGroup, makeOrg, makeUser } from '@/__tests__/fixtures'
+import { bodyText, cleanupPortals, clickTestId, findTestId, setInputValue } from '@/__tests__/dom'
+import { makeGroup, makeMember, makeOrg, makeUser, ok, problem } from '@/__tests__/fixtures'
+import { holdOrgRequests } from '@/__tests__/requests'
 
 const mockPush = vi.fn<(...args: unknown[]) => unknown>()
 
@@ -18,18 +19,22 @@ vi.mock('vue-router', async () => ({
 }))
 
 const mockGET = vi.fn<(...args: unknown[]) => unknown>()
+const mockPOST = vi.fn<(...args: unknown[]) => unknown>()
 const mockDELETE = vi.fn<(...args: unknown[]) => unknown>()
 
 vi.mock('@/lib/api/client', () => ({
   default: {
     GET: (...args: unknown[]) => mockGET(...args),
-    POST: vi.fn<(...args: unknown[]) => unknown>(),
+    POST: (...args: unknown[]) => mockPOST(...args),
     PATCH: vi.fn<(...args: unknown[]) => unknown>(),
     DELETE: (...args: unknown[]) => mockDELETE(...args),
   },
 }))
 
 const TEST_ORG_ID = '00000000-0000-0000-0000-000000000001'
+const ORG_B_ID = '00000000-0000-0000-0000-000000000002'
+const GROUPS_PATH = '/orgs/{org_id}/groups'
+const GROUP_MEMBERS_PATH = '/orgs/{org_id}/groups/{group_id}/members'
 const TEST_USER_ID = '00000000-0000-0000-0000-000000000099'
 
 function mockGroupsSuccess(groups = [makeGroup()]) {
@@ -60,7 +65,10 @@ function setupAuthStore(role: string) {
     user_id: TEST_USER_ID,
     email: 'me@example.com',
     display_name: 'Current User',
-    orgs: [makeOrg({ org_id: TEST_ORG_ID, name: 'Test Org', role })],
+    orgs: [
+      makeOrg({ org_id: TEST_ORG_ID, name: 'Test Org', role }),
+      makeOrg({ org_id: ORG_B_ID, name: 'Org B', role }),
+    ],
   })
   return auth
 }
@@ -80,6 +88,7 @@ describe('GroupsView', () => {
     setActivePinia(pinia)
     vi.clearAllMocks()
     mockGET.mockReset()
+    mockPOST.mockReset()
     mockDELETE.mockReset()
   })
 
@@ -428,6 +437,179 @@ describe('GroupsView', () => {
     })
   })
 
+  describe('opening the members of two groups in turn', () => {
+    it("keeps the second group's members when the first group's arrive last", async () => {
+      setupAuthStore('admin')
+      const answers = new Map<string, (result: unknown) => void>()
+      mockGET.mockImplementation((...args) => {
+        const [path, options] = args as [string, { params: { path: { group_id: string } } }]
+        if (path === GROUPS_PATH) {
+          return Promise.resolve(ok({ items: [makeGroup({ id: 'g-1' }), makeGroup({ id: 'g-2' })] }))
+        }
+        if (path !== GROUP_MEMBERS_PATH) return Promise.resolve(ok({ items: [] }))
+        return new Promise((resolve) => {
+          answers.set(options.params.path.group_id, resolve)
+        })
+      })
+      await mountView()
+      await flushPromises()
+
+      const manageButtons = wrapper.findAll('[data-testid="manage-members-btn"]')
+      await manageButtons[0]!.trigger('click')
+      await flushPromises()
+      wrapper.findComponent({ name: 'GroupMembersDialog' }).vm.$emit('update:open', false)
+      await flushPromises()
+      await manageButtons[1]!.trigger('click')
+      await flushPromises()
+
+      answers.get('g-2')!(ok({ items: [makeMember({ email: 'second@example.com' })] }))
+      await flushPromises()
+      answers.get('g-1')!(ok({ items: [makeMember({ email: 'first@example.com' })] }))
+      await flushPromises()
+
+      expect(bodyText()).toContain('second@example.com')
+      expect(bodyText()).not.toContain('first@example.com')
+    })
+  })
+
+  describe('org switch while requests are open', () => {
+    async function switchToOrgB() {
+      useAuthStore().activeOrgId = ORG_B_ID
+      await flushPromises()
+    }
+
+    it("keeps the current org's groups when the previous org's list arrives last", async () => {
+      setupAuthStore('admin')
+      const gets = holdOrgRequests(mockGET)
+      await mountView()
+      await switchToOrgB()
+
+      await gets.answer(GROUPS_PATH, ORG_B_ID, ok({ items: [makeGroup({ name: 'Org B Group' })] }))
+      await gets.answer(
+        GROUPS_PATH,
+        TEST_ORG_ID,
+        ok({ items: [makeGroup({ name: 'Org A Group' })] }),
+      )
+
+      expect(wrapper.text()).toContain('Org B Group')
+      expect(wrapper.text()).not.toContain('Org A Group')
+    })
+
+    it.each(['an error response', 'a thrown request'])(
+      "keeps the current org's groups when the previous org's list ends in %s",
+      async (outcome) => {
+        setupAuthStore('admin')
+        const gets = holdOrgRequests(mockGET)
+        await mountView()
+        await switchToOrgB()
+
+        await gets.answer(
+          GROUPS_PATH,
+          ORG_B_ID,
+          ok({ items: [makeGroup({ name: 'Org B Group' })] }),
+        )
+        if (outcome === 'a thrown request') {
+          await gets.fail(GROUPS_PATH, TEST_ORG_ID)
+        } else {
+          await gets.answer(GROUPS_PATH, TEST_ORG_ID, problem(500, undefined, 'boom'))
+        }
+
+        expect(wrapper.text()).toContain('Org B Group')
+        expect(wrapper.text()).not.toContain('Failed to load groups')
+      },
+    )
+
+    it("keeps loading until the current org's list arrives", async () => {
+      setupAuthStore('admin')
+      const gets = holdOrgRequests(mockGET)
+      await mountView()
+      await switchToOrgB()
+
+      await gets.answer(
+        GROUPS_PATH,
+        TEST_ORG_ID,
+        ok({ items: [makeGroup({ name: 'Org A Group' })] }),
+      )
+
+      expect(wrapper.text()).toContain('Loading groups')
+      expect(wrapper.text()).not.toContain('Org A Group')
+    })
+
+    it.each([
+      ['delete-group-btn', 'confirm-delete-group-btn'],
+      ['edit-group-btn', 'group-submit-btn'],
+    ])('closes the dialog %s opened, so it cannot act in the other org', async (open, confirm) => {
+      setupAuthStore('admin')
+      mockGroupsSuccess()
+      await mountView()
+      await flushPromises()
+      await clickTestId(open)
+      await flushPromises()
+      expect(findTestId(confirm)).not.toBeNull()
+
+      mockGroupsSuccess([])
+      await switchToOrgB()
+
+      expect(findTestId(confirm)).toBeNull()
+    })
+
+    it("closes the members dialog, so it cannot change the other org's groups", async () => {
+      setupAuthStore('admin')
+      mockGET.mockImplementation((...args) =>
+        Promise.resolve(ok({ items: args[0] === GROUPS_PATH ? [makeGroup()] : [makeMember()] })),
+      )
+      await mountView()
+      await flushPromises()
+      await clickTestId('manage-members-btn')
+      await flushPromises()
+      expect(findTestId('remove-group-member-btn')).not.toBeNull()
+
+      await switchToOrgB()
+
+      expect(findTestId('remove-group-member-btn')).toBeNull()
+    })
+
+    it("deletes in the row's own org when the switch has not reached the view", async () => {
+      setupAuthStore('admin')
+      mockGroupsSuccess([makeGroup({ id: 'g-a' })])
+      await mountView()
+      await flushPromises()
+      await clickTestId('delete-group-btn')
+      await flushPromises()
+      mockDeleteSuccess()
+      mockGroupsSuccess([])
+
+      useAuthStore().activeOrgId = ORG_B_ID
+      findTestId('confirm-delete-group-btn')!.click()
+      await flushPromises()
+
+      expect(mockDELETE).toHaveBeenCalledExactlyOnceWith(
+        '/orgs/{org_id}/groups/{group_id}',
+        expect.objectContaining({ params: { path: { org_id: TEST_ORG_ID, group_id: 'g-a' } } }),
+      )
+    })
+
+    it('does not list a group whose create finished in the previous org', async () => {
+      setupAuthStore('admin')
+      const posts = holdOrgRequests(mockPOST)
+      mockGroupsSuccess([])
+      await mountView()
+      await flushPromises()
+      await clickTestId('new-group-btn')
+      await flushPromises()
+      await setInputValue('group-name-input', 'Org A Group')
+      await flushPromises()
+      await clickTestId('group-submit-btn')
+
+      mockGroupsSuccess([makeGroup({ name: 'Org B Group' })])
+      await switchToOrgB()
+      await posts.answer(GROUPS_PATH, TEST_ORG_ID, ok(makeGroup({ name: 'Org A Group' })))
+
+      expect(wrapper.text()).toContain('Org B Group')
+      expect(wrapper.text()).not.toContain('Org A Group')
+    })
+  })
+
   describe('org switch re-fetch', () => {
     it('re-fetches groups when activeOrgId changes', async () => {
       const auth = setupAuthStore('admin')
@@ -436,7 +618,6 @@ describe('GroupsView', () => {
       await flushPromises()
 
       mockGET.mockClear()
-      const ORG_B_ID = '00000000-0000-0000-0000-000000000002'
       mockGroupsSuccess([makeGroup({ name: 'Org B Group' })])
 
       auth.activeOrgId = ORG_B_ID

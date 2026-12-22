@@ -6,8 +6,9 @@ import { mount, flushPromises, VueWrapper } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 import { useAuthStore } from '@/stores/auth'
 import WatchlistListView from '@/views/WatchlistListView.vue'
-import { bodyText, findTestId } from '@/__tests__/dom'
-import { makeWatchlist } from '@/__tests__/fixtures'
+import { bodyText, clickTestId, findTestId, setInputValue } from '@/__tests__/dom'
+import { makeWatchlist, ok, problem } from '@/__tests__/fixtures'
+import { holdOrgRequests } from '@/__tests__/requests'
 
 const mockPush = vi.fn<(...args: unknown[]) => unknown>()
 
@@ -18,18 +19,21 @@ vi.mock('vue-router', async () => ({
 }))
 
 const mockGET = vi.fn<(...args: unknown[]) => unknown>()
+const mockPOST = vi.fn<(...args: unknown[]) => unknown>()
 const mockDELETE = vi.fn<(...args: unknown[]) => unknown>()
 
 vi.mock('@/lib/api/client', () => ({
   default: {
     GET: (...args: unknown[]) => mockGET(...args),
-    POST: vi.fn<(...args: unknown[]) => unknown>(),
+    POST: (...args: unknown[]) => mockPOST(...args),
     PATCH: vi.fn<(...args: unknown[]) => unknown>(),
     DELETE: (...args: unknown[]) => mockDELETE(...args),
   },
 }))
 
 const TEST_ORG_ID = '00000000-0000-0000-0000-000000000001'
+const ORG_B_ID = '00000000-0000-0000-0000-000000000002'
+const LIST_PATH = '/orgs/{org_id}/watchlists'
 
 function mockListSuccess(items = [makeWatchlist()], nextCursor?: string) {
   mockGET.mockResolvedValueOnce({
@@ -67,6 +71,7 @@ describe('WatchlistListView', () => {
     setActivePinia(pinia)
     vi.clearAllMocks()
     mockGET.mockReset()
+    mockPOST.mockReset()
     mockDELETE.mockReset()
 
     const auth = useAuthStore()
@@ -347,7 +352,6 @@ describe('WatchlistListView', () => {
       await flushPromises()
 
       mockGET.mockClear()
-      const ORG_B_ID = '00000000-0000-0000-0000-000000000002'
       mockListSuccess([makeWatchlist({ name: 'Org B List' })])
 
       auth.activeOrgId = ORG_B_ID
@@ -359,6 +363,144 @@ describe('WatchlistListView', () => {
           params: { path: { org_id: ORG_B_ID } },
         }),
       )
+    })
+  })
+
+  describe('org switch while requests are open', () => {
+    async function switchToOrgB() {
+      useAuthStore().activeOrgId = ORG_B_ID
+      await flushPromises()
+    }
+
+    it("keeps the current org's watchlists when the previous org's list arrives last", async () => {
+      const gets = holdOrgRequests(mockGET)
+      await mountView()
+      await switchToOrgB()
+
+      await gets.answer(LIST_PATH, ORG_B_ID, ok({ items: [makeWatchlist({ name: 'Org B List' })] }))
+      await gets.answer(
+        LIST_PATH,
+        TEST_ORG_ID,
+        ok({ items: [makeWatchlist({ name: 'Org A List' })] }),
+      )
+
+      expect(wrapper.text()).toContain('Org B List')
+      expect(wrapper.text()).not.toContain('Org A List')
+    })
+
+    it.each(['an error response', 'a thrown request'])(
+      "keeps the current org's watchlists when the previous org's list ends in %s",
+      async (outcome) => {
+        const gets = holdOrgRequests(mockGET)
+        await mountView()
+        await switchToOrgB()
+
+        await gets.answer(
+          LIST_PATH,
+          ORG_B_ID,
+          ok({ items: [makeWatchlist({ name: 'Org B List' })] }),
+        )
+        if (outcome === 'a thrown request') {
+          await gets.fail(LIST_PATH, TEST_ORG_ID)
+        } else {
+          await gets.answer(LIST_PATH, TEST_ORG_ID, problem(500, undefined, 'boom'))
+        }
+
+        expect(wrapper.text()).toContain('Org B List')
+        expect(wrapper.text()).not.toContain('Failed to load watchlists')
+      },
+    )
+
+    it("keeps loading until the current org's list arrives", async () => {
+      const gets = holdOrgRequests(mockGET)
+      await mountView()
+      await switchToOrgB()
+
+      await gets.answer(
+        LIST_PATH,
+        TEST_ORG_ID,
+        ok({ items: [makeWatchlist({ name: 'Org A List' })] }),
+      )
+
+      expect(wrapper.text()).toContain('Loading watchlists')
+      expect(wrapper.text()).not.toContain('Org A List')
+    })
+
+    it('closes the delete confirmation, so it cannot delete in the other org', async () => {
+      mockListSuccess([makeWatchlist({ id: 'wl-a' })])
+      await mountView()
+      await flushPromises()
+      await clickTestId('delete-watchlist-btn')
+      await flushPromises()
+      expect(findTestId('confirm-delete-btn')).not.toBeNull()
+
+      mockListSuccess([])
+      await switchToOrgB()
+
+      expect(findTestId('confirm-delete-btn')).toBeNull()
+    })
+
+    it("deletes in the row's own org when the switch has not reached the view", async () => {
+      mockListSuccess([makeWatchlist({ id: 'wl-a' })])
+      await mountView()
+      await flushPromises()
+      await clickTestId('delete-watchlist-btn')
+      await flushPromises()
+      mockDeleteSuccess()
+      mockListSuccess([])
+
+      useAuthStore().activeOrgId = ORG_B_ID
+      findTestId('confirm-delete-btn')!.click()
+      await flushPromises()
+
+      expect(mockDELETE).toHaveBeenCalledExactlyOnceWith(
+        '/orgs/{org_id}/watchlists/{id}',
+        expect.objectContaining({ params: { path: { org_id: TEST_ORG_ID, id: 'wl-a' } } }),
+      )
+    })
+
+    it("leaves a delete in the current org alone when the previous org's delete fails", async () => {
+      const deletes = holdOrgRequests(mockDELETE)
+      mockListSuccess([makeWatchlist({ id: 'wl-a' })])
+      await mountView()
+      await flushPromises()
+      await clickTestId('delete-watchlist-btn')
+      await flushPromises()
+      await clickTestId('confirm-delete-btn')
+
+      mockListSuccess([makeWatchlist({ id: 'wl-b' })])
+      await switchToOrgB()
+      await clickTestId('delete-watchlist-btn')
+      await flushPromises()
+      await clickTestId('confirm-delete-btn')
+      await flushPromises()
+      await deletes.answer(
+        '/orgs/{org_id}/watchlists/{id}',
+        TEST_ORG_ID,
+        problem(500, undefined, 'boom'),
+      )
+
+      expect(bodyText()).not.toContain('Failed to delete watchlist')
+      expect(findTestId('confirm-delete-btn')!.textContent).toContain('Deleting')
+    })
+
+    it('does not list a watchlist whose create finished in the previous org', async () => {
+      const posts = holdOrgRequests(mockPOST)
+      mockListSuccess([])
+      await mountView()
+      await flushPromises()
+      await clickTestId('new-watchlist-btn')
+      await flushPromises()
+      await setInputValue('watchlist-name-input', 'Org A List')
+      await flushPromises()
+      await clickTestId('create-watchlist-btn')
+
+      mockListSuccess([makeWatchlist({ name: 'Org B List' })])
+      await switchToOrgB()
+      await posts.answer(LIST_PATH, TEST_ORG_ID, ok(makeWatchlist({ name: 'Org A List' })))
+
+      expect(wrapper.text()).toContain('Org B List')
+      expect(wrapper.text()).not.toContain('Org A List')
     })
   })
 

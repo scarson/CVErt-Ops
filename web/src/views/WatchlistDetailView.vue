@@ -37,6 +37,8 @@ import {
 const route = useRoute()
 const router = useRouter()
 const auth = useAuthStore()
+// A switch to another org leaves this page, so every request is for the org it opened in.
+const orgId = auth.activeOrgId!
 
 const watchlist = ref<WatchlistEntry | null>(null)
 const items = ref<WatchlistItemEntry[]>([])
@@ -63,7 +65,7 @@ async function fetchWatchlist() {
 
   try {
     const { data, error: fetchError } = await client.GET('/orgs/{org_id}/watchlists/{id}', {
-      params: { path: { org_id: auth.activeOrgId!, id: watchlistId() } },
+      params: { path: { org_id: orgId, id: watchlistId() } },
     })
 
     if (fetchError) {
@@ -88,7 +90,7 @@ async function fetchItems() {
 
   try {
     const { data, error: fetchError } = await client.GET('/orgs/{org_id}/watchlists/{id}/items', {
-      params: { path: { org_id: auth.activeOrgId!, id: watchlistId() } },
+      params: { path: { org_id: orgId, id: watchlistId() } },
     })
 
     if (!fetchError) {
@@ -140,7 +142,7 @@ async function saveName() {
 
   try {
     const { data, error: fetchError } = await client.PATCH('/orgs/{org_id}/watchlists/{id}', {
-      params: { path: { org_id: auth.activeOrgId!, id: watchlistId() } },
+      params: { path: { org_id: orgId, id: watchlistId() } },
       body,
     })
 
@@ -162,7 +164,7 @@ async function saveName() {
 async function deleteItem(itemId: string) {
   try {
     const { error: fetchError } = await client.DELETE('/orgs/{org_id}/watchlists/{id}/items/{item_id}', {
-      params: { path: { org_id: auth.activeOrgId!, id: watchlistId(), item_id: itemId } },
+      params: { path: { org_id: orgId, id: watchlistId(), item_id: itemId } },
     })
 
     if (!fetchError) {
@@ -207,6 +209,7 @@ onMounted(async () => {
 watch(
   () => auth.activeOrgId,
   () => {
+    addDialogOpen.value = false
     router.push('/watchlists')
   },
 )

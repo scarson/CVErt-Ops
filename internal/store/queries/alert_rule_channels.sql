@@ -39,7 +39,7 @@ WHERE arc.rule_id = $1 AND arc.org_id = $2
 -- not-deleted channels of the rule's org, ordered by channel ID, the order in which the
 -- fan-out takes their batch rows. Joined to the rule, it returns nothing for a deleted
 -- rule or one whose status is draft or disabled, the statuses the channel-delete
--- pre-flight treats as inactive (ChannelHasActiveBoundRules). One statement reads the
+-- pre-flight treats as inactive (ListActiveChannelBindings). One statement reads the
 -- rule's state and its bindings from one snapshot, without locks.
 SELECT nc.id FROM alert_rules r
 JOIN alert_rule_channels arc ON arc.rule_id = r.id AND arc.org_id = r.org_id

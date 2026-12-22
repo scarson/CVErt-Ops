@@ -214,6 +214,29 @@ func (q *Queries) CleanupDBSCChallenges(ctx context.Context, arg CleanupDBSCChal
 	return result.RowsAffected()
 }
 
+const cleanupEmailVerificationTokens = `-- name: CleanupEmailVerificationTokens :execrows
+WITH doomed AS (
+    SELECT id FROM email_verification_tokens
+    WHERE expires_at < $1::timestamptz
+    ORDER BY expires_at LIMIT $2::int
+    FOR UPDATE SKIP LOCKED
+)
+DELETE FROM email_verification_tokens t USING doomed WHERE t.id = doomed.id
+`
+
+type CleanupEmailVerificationTokensParams struct {
+	Cutoff    time.Time
+	BatchSize int32
+}
+
+func (q *Queries) CleanupEmailVerificationTokens(ctx context.Context, arg CleanupEmailVerificationTokensParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, cleanupEmailVerificationTokens, arg.Cutoff, arg.BatchSize)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
 const cleanupFeedFetchLog = `-- name: CleanupFeedFetchLog :execrows
 WITH doomed AS (
     SELECT id FROM feed_fetch_log
@@ -281,6 +304,57 @@ type CleanupNotificationDeliveriesParams struct {
 // lock is released, and kept.
 func (q *Queries) CleanupNotificationDeliveries(ctx context.Context, arg CleanupNotificationDeliveriesParams) (int64, error) {
 	result, err := q.db.ExecContext(ctx, cleanupNotificationDeliveries, pq.Array(arg.OrgIds), arg.Cutoff, arg.BatchSize)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
+const cleanupOrgInvitations = `-- name: CleanupOrgInvitations :execrows
+WITH doomed AS (
+    SELECT id FROM org_invitations
+    WHERE COALESCE(accepted_at, expires_at) < $1::timestamptz
+    ORDER BY COALESCE(accepted_at, expires_at) LIMIT $2::int
+    FOR UPDATE SKIP LOCKED
+)
+DELETE FROM org_invitations i USING doomed WHERE i.id = doomed.id
+`
+
+type CleanupOrgInvitationsParams struct {
+	Cutoff    time.Time
+	BatchSize int32
+}
+
+// An invitation's age counts from its acceptance or, never accepted, from its expiry. The
+// lock keeps an acceptance from changing the age between the read and the delete.
+func (q *Queries) CleanupOrgInvitations(ctx context.Context, arg CleanupOrgInvitationsParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, cleanupOrgInvitations, arg.Cutoff, arg.BatchSize)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
+const cleanupPasswordResetTokens = `-- name: CleanupPasswordResetTokens :execrows
+WITH doomed AS (
+    SELECT id FROM password_reset_tokens
+    WHERE expires_at < $1::timestamptz
+    ORDER BY expires_at LIMIT $2::int
+    FOR UPDATE SKIP LOCKED
+)
+DELETE FROM password_reset_tokens t USING doomed WHERE t.id = doomed.id
+`
+
+type CleanupPasswordResetTokensParams struct {
+	Cutoff    time.Time
+	BatchSize int32
+}
+
+// Rows another transaction has locked are left for a later batch: a password change marks
+// all of a user's unused tokens used, and two statements that each lock several rows can
+// deadlock.
+func (q *Queries) CleanupPasswordResetTokens(ctx context.Context, arg CleanupPasswordResetTokensParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, cleanupPasswordResetTokens, arg.Cutoff, arg.BatchSize)
 	if err != nil {
 		return 0, err
 	}

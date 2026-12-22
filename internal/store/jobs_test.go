@@ -4,11 +4,14 @@ package store_test
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
+	"errors"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/scarson/cvert-ops/internal/store"
 	"github.com/scarson/cvert-ops/internal/testutil"
 )
 
@@ -178,19 +181,18 @@ func TestCompleteJob_HappyPath(t *testing.T) {
 	ctx := context.Background()
 
 	payload := json.RawMessage(`{"task":"complete-me"}`)
-	id, err := db.EnqueueJob(ctx, "completable", 0, payload, nil, 3, nil)
-	if err != nil {
+	if _, err := db.EnqueueJob(ctx, "completable", 0, payload, nil, 3, nil); err != nil {
 		t.Fatalf("EnqueueJob: %v", err)
 	}
 
 	// Claim first.
-	_, err = db.ClaimJob(ctx, "completable", "worker-1")
-	if err != nil {
-		t.Fatalf("ClaimJob: %v", err)
+	claimed, err := db.ClaimJob(ctx, "completable", "worker-1")
+	if err != nil || claimed == nil {
+		t.Fatalf("ClaimJob = %+v, %v; want a job", claimed, err)
 	}
 
 	// Complete.
-	if err := db.CompleteJob(ctx, id); err != nil {
+	if err := db.CompleteJob(ctx, claimed); err != nil {
 		t.Fatalf("CompleteJob: %v", err)
 	}
 
@@ -209,9 +211,151 @@ func TestCompleteJob_NonexistentID(t *testing.T) {
 	db := testutil.NewTestDB(t)
 	ctx := context.Background()
 
-	// Completing a non-existent job should not error (UPDATE ... WHERE id = $1 affects 0 rows).
-	if err := db.CompleteJob(ctx, uuid.New()); err != nil {
-		t.Fatalf("CompleteJob(nonexistent): %v", err)
+	job := &store.Job{ID: uuid.New(), Queue: "gone", Attempts: 1, LockedBy: "worker-1"} //nolint:exhaustruct // test: a job with no row
+	if err := db.CompleteJob(ctx, job); !errors.Is(err, store.ErrJobNotOwned) {
+		t.Fatalf("CompleteJob(nonexistent) = %v, want ErrJobNotOwned", err)
+	}
+}
+
+// jobRow is the part of a job_queue row an outcome write changes.
+type jobRow struct {
+	Status     string
+	LockedBy   sql.NullString
+	Attempts   int32
+	LastError  sql.NullString
+	FinishedAt sql.NullTime
+}
+
+func readJobRow(t *testing.T, db *testutil.TestDB, id uuid.UUID) jobRow {
+	t.Helper()
+	var r jobRow
+	if err := db.DB().QueryRowContext(context.Background(),
+		"SELECT status, locked_by, attempts, last_error, finished_at FROM job_queue WHERE id = $1", id,
+	).Scan(&r.Status, &r.LockedBy, &r.Attempts, &r.LastError, &r.FinishedAt); err != nil {
+		t.Fatalf("read job: %v", err)
+	}
+	return r
+}
+
+// TestJobOutcome_LostOwnership covers a worker that finishes a job after stale recovery
+// took it away: its outcome must not change the row, whoever holds the job by then.
+func TestJobOutcome_LostOwnership(t *testing.T) {
+	t.Parallel()
+	outcomes := map[string]func(ctx context.Context, db *testutil.TestDB, job *store.Job) error{
+		"complete": func(ctx context.Context, db *testutil.TestDB, job *store.Job) error { return db.CompleteJob(ctx, job) },
+		"fail": func(ctx context.Context, db *testutil.TestDB, job *store.Job) error {
+			return db.FailJob(ctx, job, "late failure")
+		},
+		"continue": func(ctx context.Context, db *testutil.TestDB, job *store.Job) error {
+			return db.ContinueJob(ctx, job, json.RawMessage(`{"late":true}`))
+		},
+	}
+	// Each case moves a claimed job on from the first claim, made by worker-1.
+	cases := map[string]func(t *testing.T, db *testutil.TestDB){
+		"returned to pending": func(*testing.T, *testutil.TestDB) {},
+		"claimed by another worker": func(t *testing.T, db *testutil.TestDB) {
+			if job, err := db.ClaimJob(t.Context(), "owned", "worker-2"); err != nil || job == nil {
+				t.Fatalf("second claim = %+v, %v; want a job", job, err)
+			}
+		},
+		"claimed again by the same worker": func(t *testing.T, db *testutil.TestDB) {
+			if job, err := db.ClaimJob(t.Context(), "owned", "worker-1"); err != nil || job == nil {
+				t.Fatalf("second claim = %+v, %v; want a job", job, err)
+			}
+		},
+		// ContinueJob sets attempts back, so this claim has the worker and the attempt
+		// number of the first one.
+		"continued and claimed again by the same worker": func(t *testing.T, db *testutil.TestDB) {
+			job, err := db.ClaimJob(t.Context(), "owned", "worker-1")
+			if err != nil || job == nil {
+				t.Fatalf("second claim = %+v, %v; want a job", job, err)
+			}
+			if err := db.ContinueJob(t.Context(), job, json.RawMessage(`{}`)); err != nil {
+				t.Fatalf("ContinueJob by the owner: %v", err)
+			}
+			if job, err = db.ClaimJob(t.Context(), "owned", "worker-1"); err != nil || job == nil {
+				t.Fatalf("third claim = %+v, %v; want a job", job, err)
+			}
+		},
+		"finished by another worker": func(t *testing.T, db *testutil.TestDB) {
+			job, err := db.ClaimJob(t.Context(), "owned", "worker-2")
+			if err != nil || job == nil {
+				t.Fatalf("second claim = %+v, %v; want a job", job, err)
+			}
+			if err := db.CompleteJob(t.Context(), job); err != nil {
+				t.Fatalf("CompleteJob by the owner: %v", err)
+			}
+		},
+	}
+	for outcomeName, record := range outcomes {
+		for caseName, moveOn := range cases {
+			t.Run(outcomeName+"/"+caseName, func(t *testing.T) {
+				t.Parallel()
+				db := testutil.NewTestDB(t)
+				due := time.Now().Add(-time.Hour)
+				id, err := db.EnqueueJob(t.Context(), "owned", 0, json.RawMessage(`{}`), nil, 5, &due)
+				if err != nil {
+					t.Fatalf("EnqueueJob: %v", err)
+				}
+				lost, err := db.ClaimJob(t.Context(), "owned", "worker-1")
+				if err != nil || lost == nil {
+					t.Fatalf("ClaimJob = %+v, %v; want a job", lost, err)
+				}
+				if _, err := db.DB().ExecContext(t.Context(),
+					"UPDATE job_queue SET locked_at = now() - interval '1 hour' WHERE id = $1", id); err != nil {
+					t.Fatalf("backdate locked_at: %v", err)
+				}
+				if n, err := db.RecoverStaleJobs(t.Context(), time.Minute); err != nil || n != 1 {
+					t.Fatalf("RecoverStaleJobs = %d, %v; want 1", n, err)
+				}
+				moveOn(t, db)
+				before := readJobRow(t, db, id)
+
+				if err := record(t.Context(), db, lost); !errors.Is(err, store.ErrJobNotOwned) {
+					t.Errorf("outcome of a lost job = %v, want ErrJobNotOwned", err)
+				}
+				if after := readJobRow(t, db, id); after != before {
+					t.Errorf("job row changed by a worker that lost it:\n before %+v\n after  %+v", before, after)
+				}
+			})
+		}
+	}
+}
+
+// TestContinueJob covers a job that runs again: it takes its next payload and all its
+// attempts, and its lock key keeps a second job out between the runs.
+func TestContinueJob(t *testing.T) {
+	t.Parallel()
+	db := testutil.NewTestDB(t)
+	ctx := t.Context()
+	lockKey := "continued"
+	id, err := db.EnqueueJob(ctx, "continued", 0, json.RawMessage(`{}`), &lockKey, 2, nil)
+	if err != nil {
+		t.Fatalf("EnqueueJob: %v", err)
+	}
+	job, err := db.ClaimJob(ctx, "continued", "worker-1")
+	if err != nil || job == nil {
+		t.Fatalf("ClaimJob = %+v, %v; want a job", job, err)
+	}
+	if err := db.ContinueJob(ctx, job, json.RawMessage(`{"after":"x"}`)); err != nil {
+		t.Fatalf("ContinueJob: %v", err)
+	}
+	second, err := db.EnqueueJob(ctx, "continued", 0, json.RawMessage(`{}`), &lockKey, 2, nil)
+	if err != nil || second != uuid.Nil {
+		t.Errorf("enqueue between runs = %s, %v; want no job", second, err)
+	}
+	next, err := db.ClaimJob(ctx, "continued", "worker-2")
+	if err != nil || next == nil {
+		t.Fatalf("claim of the continued job = %+v, %v; want it at once", next, err)
+	}
+	if next.ID != id || next.Attempts != 1 {
+		t.Errorf("continued job = %s on attempt %d, want %s on attempt 1", next.ID, next.Attempts, id)
+	}
+	var payload struct {
+		After string `json:"after"`
+	}
+	if err := json.Unmarshal(next.Payload, &payload); err != nil || payload.After != "x" {
+		t.Errorf("payload = %s (%v), want the continuation's", next.Payload, err)
 	}
 }
 
@@ -223,18 +367,17 @@ func TestFailJob_BackoffRetry(t *testing.T) {
 	ctx := context.Background()
 
 	payload := json.RawMessage(`{"task":"fail-retry"}`)
-	id, err := db.EnqueueJob(ctx, "failable", 0, payload, nil, 3, nil)
-	if err != nil {
+	if _, err := db.EnqueueJob(ctx, "failable", 0, payload, nil, 3, nil); err != nil {
 		t.Fatalf("EnqueueJob: %v", err)
 	}
 
 	// Claim and fail.
-	_, err = db.ClaimJob(ctx, "failable", "worker-1")
-	if err != nil {
-		t.Fatalf("ClaimJob: %v", err)
+	claimed, err := db.ClaimJob(ctx, "failable", "worker-1")
+	if err != nil || claimed == nil {
+		t.Fatalf("ClaimJob = %+v, %v; want a job", claimed, err)
 	}
 
-	if err := db.FailJob(ctx, id, "temporary error"); err != nil {
+	if err := db.FailJob(ctx, claimed, "temporary error"); err != nil {
 		t.Fatalf("FailJob: %v", err)
 	}
 
@@ -261,12 +404,12 @@ func TestFailJob_MaxAttemptsExhausted(t *testing.T) {
 	}
 
 	// Claim increments attempts to 1 (= max_attempts).
-	_, err = db.ClaimJob(ctx, "mortal", "worker-1")
-	if err != nil {
-		t.Fatalf("ClaimJob: %v", err)
+	claimed, err := db.ClaimJob(ctx, "mortal", "worker-1")
+	if err != nil || claimed == nil {
+		t.Fatalf("ClaimJob = %+v, %v; want a job", claimed, err)
 	}
 
-	if err := db.FailJob(ctx, id, "fatal error"); err != nil {
+	if err := db.FailJob(ctx, claimed, "fatal error"); err != nil {
 		t.Fatalf("FailJob: %v", err)
 	}
 
@@ -547,7 +690,7 @@ func TestHasPendingOrRunningJob_Succeeded(t *testing.T) {
 	if job == nil || job.ID != id {
 		t.Fatalf("ClaimJob = %+v, want the enqueued job %s", job, id)
 	}
-	if err := db.CompleteJob(ctx, id); err != nil {
+	if err := db.CompleteJob(ctx, job); err != nil {
 		t.Fatalf("CompleteJob: %v", err)
 	}
 
@@ -580,7 +723,7 @@ func TestHasPendingOrRunningJob_Dead(t *testing.T) {
 	if job == nil || job.ID != id {
 		t.Fatalf("ClaimJob = %+v, want the enqueued job %s", job, id)
 	}
-	if err := db.FailJob(ctx, id, "fatal"); err != nil {
+	if err := db.FailJob(ctx, job, "fatal"); err != nil {
 		t.Fatalf("FailJob: %v", err)
 	}
 

@@ -201,7 +201,15 @@ func canonicalize(ctx context.Context, q *generated.Queries, cveID string) error
 	// Step 5.5: compute match_inputs_hash over the alert rule match inputs that
 	// material_hash leaves out, so a change to them re-checks the CVE without
 	// firing rules whose match did not change.
-	matchInputsHash := ComputeMatchInputsHash(resolved.CNAAffected, resolved.CPEMatches, resolved.KEVDateAdded, resolved.KEVDueDate)
+	matchInputsHash := ComputeMatchInputsHash(MatchInputFields{
+		CNAAffected:   resolved.CNAAffected,
+		CPEMatches:    resolved.CPEMatches,
+		KEVDateAdded:  resolved.KEVDateAdded,
+		KEVDueDate:    resolved.KEVDueDate,
+		Description:   resolved.DescriptionPrimary,
+		DatePublished: resolved.DatePublished,
+		PackageNames:  collectPackageNames(resolved.AffectedPackages),
+	})
 
 	// Ensure slices are non-nil so pq.Array sends "[]" not "null".
 	cweIDs := resolved.CWEIDs
@@ -731,9 +739,11 @@ func migrateCVEPK(ctx context.Context, tx *sql.Tx, oldID, newID string) error {
 
 	// A moved alert may not match its new CVE, and must resolve when it does not.
 	// The re-check stamp above brings the CVE to the batch evaluator, which selects
-	// on either date; a CVE whose alerts moved is also marked modified here.
+	// on either date; a CVE whose alerts moved is also marked modified here. The EPSS
+	// evaluator, which alone runs EPSS-only rules, selects on the date of the score, so
+	// that date is stamped too, even when newID has no score.
 	if _, err := tx.ExecContext(ctx,
-		"UPDATE cves SET date_modified_canonical = now() WHERE cve_id = $1", newID); err != nil {
+		"UPDATE cves SET date_modified_canonical = now(), date_epss_updated = now() WHERE cve_id = $1", newID); err != nil {
 		return fmt.Errorf("mark moved alert target (%s→%s): %w", oldID, newID, err)
 	}
 	return nil
@@ -764,7 +774,9 @@ func moveFixFirstSeen(ctx context.Context, tx *sql.Tx, oldID, newID string) erro
 }
 
 // migrateCVEPKRename handles the simple case: newID doesn't exist yet, so all
-// rows are renamed from oldID to newID.
+// rows are renamed from oldID to newID. An EPSS score belongs to its CVE ID, so the
+// record drops oldID's, and a score staged for either ID stays under that ID: Ingest
+// step 9 applies newID's.
 func migrateCVEPKRename(ctx context.Context, tx *sql.Tx, oldID, newID string) error {
 	// Delete search index first — FK to cves without ON UPDATE CASCADE.
 	if _, err := tx.ExecContext(ctx,
@@ -784,8 +796,7 @@ func migrateCVEPKRename(ctx context.Context, tx *sql.Tx, oldID, newID string) er
 		{"update CNA affected", "UPDATE cve_cna_affected SET cve_id = $2 WHERE cve_id = $1"},
 		{"update vendor enrichment", "UPDATE cve_vendor_enrichment SET cve_id = $2 WHERE cve_id = $1"},
 		{"update raw payloads", "UPDATE cve_raw_payloads SET cve_id = $2 WHERE cve_id = $1"},
-		{"update EPSS staging", "UPDATE epss_staging SET cve_id = $2 WHERE cve_id = $1"},
-		{"update cves PK", "UPDATE cves SET cve_id = $2 WHERE cve_id = $1"},
+		{"update cves PK", "UPDATE cves SET cve_id = $2, epss_score = NULL, date_epss_updated = NULL WHERE cve_id = $1"},
 	}
 	for _, step := range updates {
 		if _, err := tx.ExecContext(ctx, step.q, oldID, newID); err != nil {

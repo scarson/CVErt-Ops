@@ -188,7 +188,8 @@ type Config struct {
 	// ── Data retention ───────────────────────────────────────────────────────────
 	RetentionCleanupEnabled   bool `env:"RETENTION_CLEANUP_ENABLED"    envDefault:"true"`
 	RetentionCleanupBatchSize int  `env:"RETENTION_CLEANUP_BATCH_SIZE" envDefault:"10000"`
-	// Per-table retention windows.
+	// Per-table retention windows, checked by validateRetention: -1 keeps the data for
+	// ever, any other value below 1 is refused. AI_LOG_RETENTION_DAYS above is one too.
 	RetentionRawPayloadDays      int `env:"RETENTION_RAW_PAYLOAD_DAYS"              envDefault:"90"`
 	RetentionFeedFetchLogDays    int `env:"RETENTION_FEED_FETCH_LOG_DAYS"           envDefault:"90"`
 	RetentionAlertEventsDays     int `env:"RETENTION_ALERT_EVENTS_DAYS"             envDefault:"365"`
@@ -196,7 +197,7 @@ type Config struct {
 	RetentionAuditLogDays        int `env:"RETENTION_AUDIT_LOG_DAYS"                envDefault:"365"`
 	RetentionJobQueueHours       int `env:"RETENTION_JOB_QUEUE_HOURS"               envDefault:"24"`
 	RetentionSecurityEventsDays  int `env:"RETENTION_SECURITY_EVENTS_DAYS"          envDefault:"90"`
-	// Days a soft-deleted watchlist item is kept before it is purged; values below 7
+	// Days a soft-deleted watchlist item is kept before it is purged; values of 1 to 6
 	// are raised to 7 so the alert evaluators can still resolve removed CVEs.
 	RetentionWatchlistItemsDays int `env:"RETENTION_WATCHLIST_ITEMS_DAYS"          envDefault:"30"`
 	RetentionMaxRuntimeSeconds  int `env:"RETENTION_MAX_RUNTIME_SECONDS"           envDefault:"300"`
@@ -218,12 +219,52 @@ func Load() (*Config, error) {
 	if cfg.NotifyMaxConcurrentPerOrg < 1 {
 		return nil, fmt.Errorf("NOTIFY_MAX_CONCURRENT_PER_ORG must be at least 1, got %d", cfg.NotifyMaxConcurrentPerOrg)
 	}
+	if err := cfg.validateRetention(); err != nil {
+		return nil, err
+	}
 	tools, err := nameList("MCP_WRITE_TOOLS", cfg.MCPWriteTools)
 	if err != nil {
 		return nil, err
 	}
 	cfg.MCPWriteTools = tools
 	return cfg, nil
+}
+
+// maxRetentionRuntimeSeconds is a minute below the 10 minutes that the worker pool gives
+// a job, which leaves time for the last batch.
+const maxRetentionRuntimeSeconds = 540
+
+// validateRetention refuses retention settings that would delete data nobody meant to
+// delete. A window of 0 expires every row at once, and a negative window other than the
+// documented -1 is more likely a typing error than a wish to keep the data for ever. A
+// batch size or a run time below 1 deletes nothing, and a run that could outlast its job
+// would be cut off before it is recorded as completed, so it would start again every hour.
+func (c *Config) validateRetention() error {
+	for _, window := range []struct {
+		setting string
+		value   int
+	}{
+		{"RETENTION_RAW_PAYLOAD_DAYS", c.RetentionRawPayloadDays},
+		{"RETENTION_FEED_FETCH_LOG_DAYS", c.RetentionFeedFetchLogDays},
+		{"RETENTION_ALERT_EVENTS_DAYS", c.RetentionAlertEventsDays},
+		{"RETENTION_NOTIFICATION_DELIVERIES_DAYS", c.RetentionNotifDeliveriesDays},
+		{"RETENTION_AUDIT_LOG_DAYS", c.RetentionAuditLogDays},
+		{"RETENTION_JOB_QUEUE_HOURS", c.RetentionJobQueueHours},
+		{"RETENTION_SECURITY_EVENTS_DAYS", c.RetentionSecurityEventsDays},
+		{"RETENTION_WATCHLIST_ITEMS_DAYS", c.RetentionWatchlistItemsDays},
+		{"AI_LOG_RETENTION_DAYS", c.AILogRetentionDays},
+	} {
+		if window.value < 1 && window.value != -1 {
+			return fmt.Errorf("%s must be at least 1, or -1 to keep the data for ever, got %d", window.setting, window.value)
+		}
+	}
+	if c.RetentionCleanupBatchSize < 1 {
+		return fmt.Errorf("RETENTION_CLEANUP_BATCH_SIZE must be at least 1, got %d", c.RetentionCleanupBatchSize)
+	}
+	if c.RetentionMaxRuntimeSeconds < 1 || c.RetentionMaxRuntimeSeconds > maxRetentionRuntimeSeconds {
+		return fmt.Errorf("RETENTION_MAX_RUNTIME_SECONDS must be from 1 to %d, got %d", maxRetentionRuntimeSeconds, c.RetentionMaxRuntimeSeconds)
+	}
+	return nil
 }
 
 // nameList returns the names of a comma-separated setting, each trimmed, the first of

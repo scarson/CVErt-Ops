@@ -31,6 +31,23 @@ describe('problemDetail', () => {
     expect(problemDetail(undefined, 'fallback')).toBe('fallback')
     expect(problemDetail({ detail: 'internal error' }, 'fallback')).toBe('fallback')
   })
+
+  it('returns the fallback for a fault of the server, which its detail does not describe', () => {
+    expect(problemDetail({ status: 500, detail: 'internal error' }, 'fallback')).toBe('fallback')
+  })
+})
+
+describe('isUnconfirmed', () => {
+  it.each([
+    [502, true],
+    [503, true],
+    [504, true],
+    [500, false],
+    [429, false],
+    [403, false],
+  ])('for status %i: %s', (status, expected) => {
+    expect(isUnconfirmed(new Response(null, { status }))).toBe(expected)
+  })
 })
 
 describe('problemMessage', () => {

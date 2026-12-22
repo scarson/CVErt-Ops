@@ -34,31 +34,6 @@ func (q *Queries) BindChannelToReport(ctx context.Context, arg BindChannelToRepo
 	return err
 }
 
-const channelHasActiveBoundReports = `-- name: ChannelHasActiveBoundReports :one
-SELECT EXISTS(
-    SELECT 1
-    FROM report_channels rc
-    JOIN scheduled_reports sr ON sr.id = rc.report_id
-    WHERE rc.channel_id = $1
-      AND sr.org_id = $2
-      AND sr.status = 'active'
-      AND sr.deleted_at IS NULL
-) AS has_active_reports
-`
-
-type ChannelHasActiveBoundReportsParams struct {
-	ChannelID uuid.UUID
-	OrgID     uuid.UUID
-}
-
-// Pre-flight check before channel soft-delete.
-func (q *Queries) ChannelHasActiveBoundReports(ctx context.Context, arg ChannelHasActiveBoundReportsParams) (bool, error) {
-	row := q.db.QueryRowContext(ctx, channelHasActiveBoundReports, arg.ChannelID, arg.OrgID)
-	var has_active_reports bool
-	err := row.Scan(&has_active_reports)
-	return has_active_reports, err
-}
-
 const listActiveChannelsForDigest = `-- name: ListActiveChannelsForDigest :many
 SELECT nc.id, nc.type, nc.config
 FROM report_channels rc

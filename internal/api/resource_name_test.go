@@ -1,5 +1,5 @@
 // ABOUTME: Integration tests for the names of alert rules, channels, reports, saved searches and watchlists.
-// ABOUTME: Covers names already in use (409) and names longer than the database allows (422), on create and patch.
+// ABOUTME: Covers names already in use (409), and blank names and names longer than the database allows (422), on create and patch.
 package api
 
 import (
@@ -136,6 +136,31 @@ func TestResourceName_Length(t *testing.T) {
 			}
 			patched := strings.Repeat("ü", 255)
 			o.must(t, http.MethodPatch, res.path+"/"+id, `{"name":`+jsonString(patched)+`}`, http.StatusOK)
+		})
+	}
+}
+
+// TestResourceName_Blank covers a name with no visible character, which would leave
+// nothing to read or select in a list.
+func TestResourceName_Blank(t *testing.T) {
+	t.Parallel()
+	o := newOrgAPI(t)
+	for label, res := range namedResources {
+		t.Run(label, func(t *testing.T) {
+			id := decodeID(t, o.must(t, http.MethodPost, res.path, res.createBody("Kept"), http.StatusCreated))
+			for _, blank := range []string{"", "  \t"} {
+				for _, raw := range [][]byte{
+					o.must(t, http.MethodPost, res.path, res.createBody(blank), http.StatusUnprocessableEntity),
+					o.must(t, http.MethodPatch, res.path+"/"+id, `{"name":`+jsonString(blank)+`}`, http.StatusUnprocessableEntity),
+				} {
+					if got := problemLocations(t, raw); !slices.Equal(got, []string{"body.name"}) {
+						t.Errorf("name %q: error locations = %v, want [body.name]", blank, got)
+					}
+				}
+			}
+			if got := decodeName(t, o.must(t, http.MethodGet, res.path+"/"+id, "", http.StatusOK)); got != "Kept" {
+				t.Errorf("name after refused renames = %q, want Kept", got)
+			}
 		})
 	}
 }

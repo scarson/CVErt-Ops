@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"net/http"
 	"strconv"
+	"strings"
 	"time"
 	"unicode/utf8"
 
@@ -125,7 +126,7 @@ func (srv *Server) createSavedSearchHandler(w http.ResponseWriter, r *http.Reque
 		return
 	}
 
-	if req.Name == "" {
+	if strings.TrimSpace(req.Name) == "" {
 		writeProblemWithErrors(w, http.StatusUnprocessableEntity, "validation failed",
 			&huma.ErrorDetail{Message: "name is required", Location: "body.name", Value: ""})
 		return
@@ -308,7 +309,7 @@ func (srv *Server) patchSavedSearchHandler(w http.ResponseWriter, r *http.Reques
 	}
 
 	if req.Name != nil {
-		if *req.Name == "" {
+		if strings.TrimSpace(*req.Name) == "" {
 			writeProblemWithErrors(w, http.StatusUnprocessableEntity, "validation failed",
 				&huma.ErrorDetail{Message: "name must not be empty", Location: "body.name", Value: ""})
 			return

@@ -61,7 +61,8 @@ type affectedPkgKey struct {
 //   - Status becomes "active" or "retracted", so moving between two statuses that
 //     both leave the CVE in force does not move the hash
 //   - Severity is lower-cased, as every reader of cves.severity compares it
-//   - CVSS vector metrics are sorted, so metric order does not move the hash
+//   - CVSS vector metrics are sorted and those given as Not Defined dropped, so
+//     neither metric order nor a spelled-out default moves the hash
 //   - All string slice fields are sorted lexicographically
 //   - affectedPkgs is sorted by every field, so ranges that tie on some fields
 //     still have one order
@@ -69,7 +70,7 @@ func ComputeMaterialHash(f MaterialFields) string {
 	f.Status = materialStatus(f.Status)
 	f.Severity = lowerASCII(f.Severity)
 
-	// Sort CVSS vector metrics so metric order does not move the hash.
+	// One spelling per CVSS vector, so a source's way of writing it does not move the hash.
 	f.CVSSv3Vector = normalizeCVSSVector(f.CVSSv3Vector)
 	f.CVSSv4Vector = normalizeCVSSVector(f.CVSSv4Vector)
 
@@ -126,14 +127,16 @@ func materialStatus(status string) string {
 
 // normalizeCVSSVector sorts CVSS vector metrics lexicographically after the
 // version prefix, so that semantically identical vectors with different metric
-// orderings produce the same hash. The result is hash input only; it is not the
-// spec's metric order and is never stored.
+// orderings produce the same hash. It drops each metric given as X (Not Defined):
+// CVSS v3 and v4 define that as the same as leaving the metric out, and NVD writes
+// all of them where an advisory writes none. The result is hash input only; it is
+// not the spec's metric order and is never stored.
 //
 // CVSS v3.x vectors: "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H"
 // CVSS v4.0 vectors: "CVSS:4.0/AV:N/AC:L/..."
 //
-// We split on '/', sort the metric segments (after the version prefix), then
-// rejoin. This is spec-order-independent but stable.
+// We split on '/', drop the Not Defined segments and sort the rest (after the
+// version prefix), then rejoin. This is spec-order-independent but stable.
 func normalizeCVSSVector(v string) string {
 	if v == "" {
 		return ""
@@ -143,7 +146,7 @@ func normalizeCVSSVector(v string) string {
 		return v
 	}
 	// parts[0] is the version prefix (e.g., "CVSS:3.1"). Sort the rest.
-	metrics := parts[1:]
+	metrics := slices.DeleteFunc(parts[1:], func(m string) bool { return strings.HasSuffix(m, ":X") })
 	sort.Strings(metrics)
 	return parts[0] + "/" + strings.Join(metrics, "/")
 }

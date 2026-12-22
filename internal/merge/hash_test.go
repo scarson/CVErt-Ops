@@ -358,3 +358,19 @@ func TestComputeMaterialHashSeverityLetterCase(t *testing.T) {
 		t.Error("the letter case of a severity moved the hash")
 	}
 }
+
+// TestComputeMaterialHashNotDefinedMetrics: in CVSS v3 and v4 a metric given as X (Not
+// Defined) means the same as leaving it out. NVD lists every optional metric of a v4
+// vector, and advisories list none.
+func TestComputeMaterialHashNotDefinedMetrics(t *testing.T) {
+	t.Parallel()
+	const v3, v4 = "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H", "CVSS:4.0/AV:N/AC:L/AT:N/PR:N/UI:N/VC:H/VI:H/VA:H/SC:N/SI:N/SA:N"
+	base := ComputeMaterialHash(MaterialFields{CVSSv3Vector: v3, CVSSv4Vector: v4})
+	spelledOut := MaterialFields{CVSSv3Vector: v3 + "/E:X/RL:X/RC:X", CVSSv4Vector: v4 + "/E:X/CR:X/IR:X/AR:X/MAV:X/S:X/AU:X/R:X/V:X/RE:X/U:X"}
+	if ComputeMaterialHash(spelledOut) != base {
+		t.Error("metrics that are Not Defined moved the hash")
+	}
+	if ComputeMaterialHash(MaterialFields{CVSSv3Vector: v3, CVSSv4Vector: v4 + "/E:A"}) == base {
+		t.Error("a defined exploit maturity did not move the hash")
+	}
+}

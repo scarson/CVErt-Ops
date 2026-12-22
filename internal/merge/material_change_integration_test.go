@@ -202,3 +202,27 @@ func TestIngest_RetractedStatusHasOneMeaning(t *testing.T) {
 		}
 	}
 }
+
+// TestIngest_NotDefinedCVSSMetricsAreNotMaterial: NVD's copy of an advisory's CVSS v4
+// vector adds every optional metric as X (Not Defined), which states nothing.
+func TestIngest_NotDefinedCVSSMetricsAreNotMaterial(t *testing.T) {
+	t.Parallel()
+	s := testutil.NewTestDB(t)
+	const cveID, base = "CVE-2026-41030", "CVSS:4.0/AV:N/AC:L/AT:N/PR:N/UI:N/VC:H/VI:H/VA:H/SC:N/SI:N/SA:N"
+	patch := func(vector string) feed.CanonicalPatch {
+		score := 9.3
+		return feed.CanonicalPatch{CVEID: cveID, CVSSv4Score: &score, CVSSv4Vector: &vector}
+	}
+	mustIngest(t, s, patch(base), "ghsa")
+	first := readRecheckState(t, s, cveID)
+	full := base + "/E:X/CR:X/IR:X/AR:X/MAV:X/MAC:X/MAT:X/MPR:X/MUI:X/MVC:X/MVI:X/MVA:X/MSC:X/MSI:X/MSA:X/S:X/AU:X/R:X/V:X/RE:X/U:X"
+	mustIngest(t, s, patch(full), "nvd")
+
+	if got := readRecheckState(t, s, cveID); got.materialHash != first.materialHash || !got.dateModified.Equal(first.dateModified) {
+		t.Errorf("NVD's copy moved material_hash %s -> %s, date_modified_canonical %v -> %v",
+			first.materialHash, got.materialHash, first.dateModified, got.dateModified)
+	}
+	if stored := s.MustGetCVE(t, context.Background(), cveID).CvssV4Vector.String; stored != full {
+		t.Errorf("stored vector = %q, want the source's own %q", stored, full)
+	}
+}

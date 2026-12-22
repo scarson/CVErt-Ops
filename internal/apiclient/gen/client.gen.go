@@ -1141,11 +1141,11 @@ type CVEDetail struct {
 	// AffectedCpeMatches NVD's affected CPEs with their version ranges, one entry per range: NVD repeats a CPE with a different range per release branch. Empty until CVErt Ops ingests an NVD record with configurations for the CVE. A CPE that carries its version in the string has no range fields.
 	AffectedCpeMatches []CPEMatchResponse `json:"affected_cpe_matches"`
 
-	// AffectedCpes Every CPE the sources name for this CVE, once each. Includes platforms NVD marks not vulnerable, such as the operating system an affected application runs on. For what is affected, read affected_cpe_matches.
+	// AffectedCpes Every CPE the sources name for this CVE, once each. Includes platforms NVD marks not vulnerable, such as the operating system an affected application runs on. For what is affected, read affected_cpe_matches. From Red Hat it holds the releases with a fix and those Red Hat gives as affected without one, and none it gives as not affected or under investigation.
 	AffectedCpes     []AffectedCPEResponse     `json:"affected_cpes"`
 	AffectedPackages []AffectedPackageResponse `json:"affected_packages"`
 
-	// CnaAffected Products and versions as the CVE Numbering Authority published them, which can be present before NVD analyses the CVE. Holds the distinct entries of both the CVE record and NVD's copy of it, so a product can appear twice when one copy lags the other. Empty until CVErt Ops ingests a record carrying this data, so an empty list does not mean the CNA published none.
+	// CnaAffected Products and versions as the CVE Numbering Authority published them, which can be present before NVD analyses the CVE. Holds the distinct entries of both the CVE record and NVD's copy of it, so a product can appear twice when one copy lags the other. When neither names Microsoft, it also holds the products Microsoft's own advisory (MSRC) names as affected, with the version each is affected below. Empty until CVErt Ops ingests a record carrying this data, so an empty list does not mean the CNA published none.
 	CnaAffected        []CNAAffectedResponse `json:"cna_affected"`
 	CveId              string                `json:"cve_id"`
 	CvssScoreDiverges  bool                  `json:"cvss_score_diverges"`

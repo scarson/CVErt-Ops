@@ -232,7 +232,8 @@ func (inv *invocation) rangeTable(d gen.CVEDetail) {
 	}
 }
 
-// cnaTable writes one row per version entry the CNA published, and one for an
+// cnaTable writes one row per version entry the CNA (or Microsoft, for its
+// products in another CNA's CVE) published, and one for an
 // entry without versions. The columns are the CNA's own fields, because an
 // entry's status can be affected, unaffected or unknown: a bound is the end of
 // an affected range only where STATUS says affected. CHANGES lists the versions

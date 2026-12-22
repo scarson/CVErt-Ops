@@ -25,9 +25,9 @@ type mockSchedulerStore struct {
 }
 
 type enqueuedJob struct {
-	Queue    string
-	LockKey  string
-	Payload  json.RawMessage
+	Queue   string
+	LockKey string
+	Payload json.RawMessage
 }
 
 // TestBuiltInFeedSchedule_CoversEveryKnownFeed fails if a feed is added without a schedule.

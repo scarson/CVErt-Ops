@@ -87,4 +87,3 @@ func cronToInterval(expr string) time.Duration {
 
 	return 24 * time.Hour
 }
-

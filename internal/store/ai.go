@@ -236,7 +236,6 @@ func (s *Store) InsertAIRequestLog(ctx context.Context, entry AIRequestLogEntry)
 	})
 }
 
-
 // toNullInt32 converts an int to sql.NullInt32; zero maps to NULL.
 func toNullInt32(v int) sql.NullInt32 {
 	if v == 0 {
@@ -244,4 +243,3 @@ func toNullInt32(v int) sql.NullInt32 {
 	}
 	return sql.NullInt32{Int32: int32(v), Valid: true} //nolint:gosec // G115: token counts fit int32
 }
-

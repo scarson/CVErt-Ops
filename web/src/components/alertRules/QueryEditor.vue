@@ -175,7 +175,11 @@ const jsonError = settled(parseError)
 
 // ── What the page is told ────────────────────────────────────────────────────
 
-const blocked = computed(() => query.value === null || checkErrors.value.length > 0)
+// While a changed query waits for its check, the errors of the last one do not block it: saving
+// checks it too.
+const blocked = computed(
+  () => query.value === null || (state.value === 'checked' && checkErrors.value.length > 0),
+)
 
 function emitState() {
   emit('change', { query: query.value, blocked: blocked.value })

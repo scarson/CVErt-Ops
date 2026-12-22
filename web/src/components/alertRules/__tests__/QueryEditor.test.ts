@@ -234,6 +234,27 @@ describe('QueryEditor', () => {
       expect(state().blocked).toBe(false)
     })
 
+    it('stop blocking when the query is changed, before the next check has ended', async () => {
+      mockPOST.mockResolvedValue(verdict([{ index: 0, message: 'bad' }]))
+      await mountEditor(all(severity('high')))
+      await settle()
+      expect(state().blocked).toBe(true)
+      await inRow(1, 'condition-value').setValue('low')
+      expect(state()).toEqual({ query: all(severity('low')), blocked: false })
+      await settle()
+      expect(state()).toEqual({ query: all(severity('low')), blocked: true })
+    })
+
+    it('keep blocking when only the view changes', async () => {
+      mockPOST.mockResolvedValue(verdict([{ index: 0, message: 'bad' }]))
+      await mountEditor(all(severity('high')))
+      await settle()
+      await open('json')
+      expect(state().blocked).toBe(true)
+      await open('builder')
+      expect(state().blocked).toBe(true)
+    })
+
     it('leave saving possible when the check itself fails, and say so', async () => {
       mockPOST.mockResolvedValue(problem(429, PROBLEM_RATE_LIMITED, 'rate limit exceeded'))
       await mountEditor(all(severity('high')))

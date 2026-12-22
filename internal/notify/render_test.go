@@ -4,6 +4,7 @@ package notify
 
 import (
 	"fmt"
+	"html"
 	"strings"
 	"testing"
 	"unicode/utf8"
@@ -203,28 +204,43 @@ func TestRenderDigest_Title(t *testing.T) {
 	}
 }
 
-// TestRenderDigest_Heartbeat checks what an empty digest says. A run after an outage
-// covers more than one period, so the text names none.
+// TestRenderDigest_Heartbeat checks what an empty digest says for each scope. A run after
+// an outage covers more than one period, so the text names none.
 func TestRenderDigest_Heartbeat(t *testing.T) {
-	data := digestTemplateData(digestPayload{Frequency: DigestWeekly}, "Exposure", "Acme Corp", "")
-	_, html, text, err := RenderDigest(data)
-	if err != nil {
-		t.Fatalf("RenderDigest (heartbeat): %v", err)
-	}
-	for part, body := range map[string]string{"HTML": html, "text": text} {
-		for _, want := range []string{
-			"No new or changed CVEs matched this report since its last run.",
-			"CVErt Ops is running and will report changes when they appear.",
-		} {
-			if !strings.Contains(body, want) {
-				t.Errorf("%s missing %q", part, want)
+	const (
+		noMatch    = "No new or changed CVEs matched this report since its last run."
+		running    = "CVErt Ops is running and will report changes when they appear."
+		monitored  = "Your watchlists are being monitored."
+		emptyLists = "This report's watchlists have no items, so no CVE can match."
+	)
+	for _, tc := range []struct {
+		scope    string
+		want     []string
+		unwanted []string
+	}{
+		{digestScopeAll, []string{noMatch, running}, []string{"today", "watchlist"}},
+		{digestScopeWatchlists, []string{noMatch, monitored}, []string{"today", running, emptyLists}},
+		{digestScopeWatchlistsEmpty, []string{emptyLists}, []string{"today", noMatch, running, monitored}},
+	} {
+		t.Run(tc.scope, func(t *testing.T) {
+			data := digestTemplateData(digestPayload{Frequency: DigestWeekly, Scope: tc.scope}, "Exposure", "Acme Corp", "")
+			_, htmlBody, text, err := RenderDigest(data)
+			if err != nil {
+				t.Fatalf("RenderDigest (heartbeat): %v", err)
 			}
-		}
-		for _, unwanted := range []string{"today", "watchlist"} {
-			if strings.Contains(body, unwanted) {
-				t.Errorf("%s contains %q", part, unwanted)
+			for part, body := range map[string]string{"HTML": html.UnescapeString(htmlBody), "text": text} {
+				for _, want := range tc.want {
+					if !strings.Contains(body, want) {
+						t.Errorf("%s missing %q", part, want)
+					}
+				}
+				for _, unwanted := range tc.unwanted {
+					if strings.Contains(body, unwanted) {
+						t.Errorf("%s contains %q", part, unwanted)
+					}
+				}
 			}
-		}
+		})
 	}
 }
 

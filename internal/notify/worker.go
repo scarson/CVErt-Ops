@@ -80,6 +80,11 @@ type Worker struct {
 	// chunkTimeout bounds one chunk's request, counted from before its claim renewal;
 	// it is outboundClientTimeout, replaced only by tests.
 	chunkTimeout time.Duration
+	// claimInterval and digestInterval are the times between Start's claims and between its
+	// digest runs; defaultClaimInterval and defaultDigestInterval, replaced only by tests.
+	claimInterval  time.Duration
+	digestInterval time.Duration
+	digestRunning  atomic.Bool // a digest run started by startDigest is in progress
 	// recoveryPageSize is the most orphaned events one recovery pass reads; it is
 	// defaultRecoveryPageSize, replaced only by tests.
 	recoveryPageSize int
@@ -105,6 +110,11 @@ type recoveryTraversal struct {
 	cursorTime time.Time
 	cursorID   uuid.UUID
 }
+
+const (
+	defaultClaimInterval  = 5 * time.Second
+	defaultDigestInterval = 60 * time.Second
+)
 
 // defaultRecoveryPageSize is the most orphaned events one recovery pass reads.
 const defaultRecoveryPageSize = 100
@@ -145,6 +155,8 @@ func NewWorker(st *store.Store, client *http.Client, cfg WorkerConfig, smtp SMTP
 		recordChunkSent:  st.RecordChunkSent,
 		renewClaim:       st.RenewDeliveryClaim,
 		chunkTimeout:     outboundClientTimeout,
+		claimInterval:    defaultClaimInterval,
+		digestInterval:   defaultDigestInterval,
 		recoveryPageSize: defaultRecoveryPageSize,
 		recoveryBound:    st.AlertRecoveryBound,
 		orphanPage:       st.OrphanedAlertEvents,
@@ -159,10 +171,10 @@ func (w *Worker) SetDispatcher(d *Dispatcher) {
 // Start runs the worker until ctx is cancelled.
 func (w *Worker) Start(ctx context.Context) {
 	w.lastClaimAt.Store(time.Now()) // mark alive for /readyz before first tick
-	claimTicker := time.NewTicker(5 * time.Second)
+	claimTicker := time.NewTicker(w.claimInterval)
 	stuckTicker := time.NewTicker(60 * time.Second)
 	recoveryTicker := time.NewTicker(5 * time.Minute)
-	digestTicker := time.NewTicker(60 * time.Second)
+	digestTicker := time.NewTicker(w.digestInterval)
 	retentionTicker := time.NewTicker(24 * time.Hour)
 	evictTicker := time.NewTicker(semaphoreEvictionAge)
 	defer claimTicker.Stop()
@@ -189,7 +201,7 @@ func (w *Worker) Start(ctx context.Context) {
 		case <-recoveryTicker.C:
 			w.runRecovery(ctx)
 		case <-digestTicker.C:
-			w.runDigest(ctx)
+			w.startDigest(ctx)
 		case <-retentionTicker.C:
 			w.scheduleRetention(ctx)
 		case <-evictTicker.C:
@@ -206,7 +218,7 @@ func (w *Worker) Healthy() bool {
 		return false
 	}
 	lastTick := v.(time.Time)
-	return time.Since(lastTick) < 2*5*time.Second // 2x claim interval (5s)
+	return time.Since(lastTick) < 2*defaultClaimInterval
 }
 
 // RunOnce executes one claim tick and waits for all goroutines to finish. Used in tests only.

@@ -1,5 +1,5 @@
 // ABOUTME: Digest runner: claims due reports, queries matching CVEs, fans out to channels.
-// ABOUTME: Runs as a synchronous ticker in the worker select loop — all DB, no outbound HTTP.
+// ABOUTME: Runs in a goroutine beside the worker select loop, at most one per worker. All DB, no outbound HTTP.
 package notify
 
 import (
@@ -25,16 +25,42 @@ const digestRescanWindow = 2 * time.Minute
 // digestEmailCVECap is the most CVEs one digest email lists (PLAN.md §12.1).
 const digestEmailCVECap = 25
 
-// digestEmptyText is what a digest says when no CVE matched the report. It names no
+// What a digest covers, the scope of its payload. A payload without one covers every CVE.
+const (
+	digestScopeAll             = "all"              // the report has no watchlists
+	digestScopeWatchlists      = "watchlists"       // CVEs that match the report's watchlists
+	digestScopeWatchlistsEmpty = "watchlists_empty" // the report's watchlists hold no item, so no CVE can match
+)
+
+// digestEmptyText is what a digest of scope says when it lists no CVE. It names no
 // period, because a run after an outage covers more than one.
-const digestEmptyText = "No new or changed CVEs matched this report since its last run."
+func digestEmptyText(scope string) string {
+	if scope == digestScopeWatchlistsEmpty {
+		return "This report's watchlists have no items, so no CVE can match."
+	}
+	return "No new or changed CVEs matched this report since its last run."
+}
+
+// digestEmptyNote is the line an email shows below digestEmptyText to say that the report
+// is at work. It is empty when no CVE can match, since nothing is then being watched.
+func digestEmptyNote(scope string) string {
+	switch scope {
+	case digestScopeWatchlistsEmpty:
+		return ""
+	case digestScopeWatchlists:
+		return "Your watchlists are being monitored."
+	default:
+		return "CVErt Ops is running and will report changes when they appear."
+	}
+}
 
 // digestPayload is the payload of a digest delivery. Frequency is the report's, daily or
-// weekly. CVEs holds at most the
+// weekly. Scope is one of the digestScope constants. CVEs holds at most the
 // digest query's row limit, highest severity first. TotalCount is the number of
 // CVEs that matched, so a consumer can tell when CVEs holds only part of them.
 type digestPayload struct {
 	Frequency  string        `json:"frequency"`
+	Scope      string        `json:"scope"`
 	TotalCount int           `json:"total_count"`
 	CVEs       []cveSnapshot `json:"cves"`
 }
@@ -84,16 +110,37 @@ func parseTimeOfDay(s string) (int, int, int, error) {
 // digestReportsPerTick is the most reports one digest tick runs.
 const digestReportsPerTick = 10
 
+// startDigest runs runDigest in a goroutine that Start waits for, unless the worker's
+// previous one is still running. A digest over a long period can take minutes, and the
+// worker's loop must go on claiming deliveries meanwhile. The run gets ctx itself, so a
+// shutdown cancels it.
+func (w *Worker) startDigest(ctx context.Context) {
+	if !w.digestRunning.CompareAndSwap(false, true) {
+		w.log.Debug("digest run in progress; tick skipped")
+		return
+	}
+	w.wg.Go(func() {
+		defer w.digestRunning.Store(false)
+		w.runDigest(ctx)
+	})
+}
+
 // runDigest runs up to digestReportsPerTick due reports, each in its own
 // transaction. More than one notify worker can be live (serve and worker both
 // start one); a report another worker is running is skipped. A report whose run
-// fails is rolled back, stays due, and is left for the next tick.
+// fails is rolled back, stays due, and is left for the next tick. So does one that the end
+// of ctx cancels, which is no failure and ends the tick.
 func (w *Worker) runDigest(ctx context.Context) {
 	var attempted []uuid.UUID
 	for range digestReportsPerTick {
 		report, err := w.store.RunDueDigest(ctx, attempted, func(run *store.DigestRun) error {
 			return w.executeDigestReport(ctx, run)
 		})
+		// ctx decides, not err: a cancelled run can also fail with SQLSTATE 57014, which a
+		// statement timeout has too, or with sql.ErrTxDone.
+		if ctx.Err() != nil {
+			return
+		}
 		if report == nil {
 			if err != nil {
 				w.log.Error("claim due report", "err", err)
@@ -110,7 +157,8 @@ func (w *Worker) runDigest(ctx context.Context) {
 // executeDigestReport processes a single digest report:
 // 1. Compute since-time from COALESCE(last_run_at, created_at)
 // 2. Expand severity threshold
-// 3. Query matching CVEs from digestRescanWindow before since, minus versions already sent
+// 3. Query matching CVEs from digestRescanWindow before since, minus versions already sent;
+// none if the report's watchlists hold no item
 // 4. List active channels for the report
 // 5. Insert delivery row per channel
 // 6. Advance last_run_at, next_run_at, and the sent versions in the re-scan window
@@ -149,14 +197,22 @@ func (w *Worker) executeDigestReport(ctx context.Context, run *store.DigestRun) 
 	// run is in progress falls after it.
 	cursor := time.Now().UTC()
 
-	// Query matching CVEs.
-	cves, err := run.CVEs(ctx, store.DigestQuery{
-		Since:      since.Add(-digestRescanWindow),
-		Severities: severities,
-		Sent:       sent,
-	}, w.cfg.DigestStatementTimeoutMS)
+	scope, err := w.digestScope(ctx, run)
 	if err != nil {
-		return fmt.Errorf("query digest CVEs: %w", err)
+		return err
+	}
+
+	// Query matching CVEs.
+	var cves []store.DigestCVEsRow
+	if scope != digestScopeWatchlistsEmpty {
+		cves, err = run.CVEs(ctx, store.DigestQuery{
+			Since:      since.Add(-digestRescanWindow),
+			Severities: severities,
+			Sent:       sent,
+		}, w.cfg.DigestStatementTimeoutMS)
+		if err != nil {
+			return fmt.Errorf("query digest CVEs: %w", err)
+		}
 	}
 	sentInWindow := sentInRescanWindow(sent, cves, cursor)
 
@@ -172,7 +228,7 @@ func (w *Worker) executeDigestReport(ctx context.Context, run *store.DigestRun) 
 		snaps[i] = store.NewCVESnapshot(row.CveID, row.Severity, row.CvssV3Score, row.CvssV4Score, row.EpssScore,
 			row.DescriptionPrimary.String, row.ExploitAvailable, row.InCisaKev)
 	}
-	digest := digestPayload{Frequency: report.Frequency, CVEs: snaps}
+	digest := digestPayload{Frequency: report.Frequency, Scope: scope, CVEs: snaps}
 	if len(cves) > 0 {
 		digest.TotalCount = int(cves[0].TotalCount)
 	}
@@ -198,6 +254,26 @@ func (w *Worker) executeDigestReport(ctx context.Context, run *store.DigestRun) 
 	return w.advanceReport(ctx, run, cursor, sentInWindow)
 }
 
+// digestScope returns what run's digest covers. A report whose watchlists hold no item, or
+// were all deleted, matches nothing: covering every CVE instead would tell the org about
+// CVEs it did not ask for. A report set not to send empty digests then goes silent, so the
+// log says why.
+func (w *Worker) digestScope(ctx context.Context, run *store.DigestRun) (string, error) {
+	report := run.Report
+	if len(report.WatchlistIds) == 0 {
+		return digestScopeAll, nil
+	}
+	hasItems, err := run.HasWatchlistItems(ctx)
+	if err != nil {
+		return "", err
+	}
+	if !hasItems {
+		w.log.Warn("digest report's watchlists have no items, so no CVE can match", "report_id", report.ID, "org_id", report.OrgID)
+		return digestScopeWatchlistsEmpty, nil
+	}
+	return digestScopeWatchlists, nil
+}
+
 // digestTemplateData builds the digest email's template data from a digest
 // payload: the first digestEmailCVECap CVEs and the payload's total, marked
 // truncated when the total exceeds the CVEs listed.
@@ -218,7 +294,8 @@ func digestTemplateData(p digestPayload, reportName, orgName, externalURL string
 		CVEs:        summaries,
 		TotalCount:  p.TotalCount,
 		Truncated:   p.TotalCount > len(summaries),
-		EmptyText:   digestEmptyText,
+		EmptyText:   digestEmptyText(p.Scope),
+		EmptyNote:   digestEmptyNote(p.Scope),
 		ViewAllURL:  externalURL,
 		CVErtOpsURL: externalURL,
 	}

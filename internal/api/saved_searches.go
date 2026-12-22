@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"strconv"
 	"time"
+	"unicode/utf8"
 
 	"github.com/danielgtaylor/huma/v2"
 	"github.com/danielgtaylor/huma/v2/validation"
@@ -19,6 +20,10 @@ import (
 	"github.com/scarson/cvert-ops/internal/audit"
 	"github.com/scarson/cvert-ops/internal/store"
 )
+
+// maxNlQueryLength is the most characters, not bytes, a saved search's natural-language
+// query can have: the table's CHECK (char_length(nl_query) <= 1000).
+const maxNlQueryLength = 1000
 
 // ── Request / response types ────────────────────────────────────────────────────
 
@@ -129,7 +134,7 @@ func (srv *Server) createSavedSearchHandler(w http.ResponseWriter, r *http.Reque
 		writeProblemWithErrors(w, http.StatusUnprocessableEntity, "validation failed", detail)
 		return
 	}
-	if req.NlQuery != nil && len(*req.NlQuery) > 1000 {
+	if req.NlQuery != nil && utf8.RuneCountInString(*req.NlQuery) > maxNlQueryLength {
 		writeProblemWithErrors(w, http.StatusUnprocessableEntity, "validation failed",
 			&huma.ErrorDetail{Message: "nl_query must not exceed 1000 characters", Location: "body.nl_query", Value: *req.NlQuery})
 		return
@@ -314,7 +319,7 @@ func (srv *Server) patchSavedSearchHandler(w http.ResponseWriter, r *http.Reques
 		}
 		params.Name = *req.Name
 	}
-	if req.NlQuery != nil && len(*req.NlQuery) > 1000 {
+	if req.NlQuery != nil && utf8.RuneCountInString(*req.NlQuery) > maxNlQueryLength {
 		writeProblemWithErrors(w, http.StatusUnprocessableEntity, "validation failed",
 			&huma.ErrorDetail{Message: "nl_query must not exceed 1000 characters", Location: "body.nl_query", Value: *req.NlQuery})
 		return

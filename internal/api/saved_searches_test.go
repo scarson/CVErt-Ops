@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -365,6 +366,28 @@ func TestSavedSearch_CreateValidation_NlQueryLength(t *testing.T) {
 	defer resp2.Body.Close() //nolint:errcheck,gosec
 	if resp2.StatusCode != http.StatusUnprocessableEntity {
 		t.Errorf("nl_query 1001 chars: got %d, want 422", resp2.StatusCode)
+	}
+}
+
+// TestSavedSearch_NlQueryLengthCountsCharacters sends text of two-byte characters: a
+// limit on bytes refuses the longest query the database accepts.
+func TestSavedSearch_NlQueryLengthCountsCharacters(t *testing.T) {
+	t.Parallel()
+	o := newOrgAPI(t)
+	longest, tooLong := jsonString(strings.Repeat("é", 1000)), jsonString(strings.Repeat("é", 1001))
+	createBody := func(name, nlQuery string) string {
+		return `{"name":"` + name + `","query_json":` + validDSLJSON + `,"nl_query":` + nlQuery + `}`
+	}
+
+	id := decodeID(t, o.must(t, http.MethodPost, "/saved-searches", createBody("Longest", longest), http.StatusCreated))
+	o.must(t, http.MethodPatch, "/saved-searches/"+id, `{"nl_query":`+longest+`}`, http.StatusOK)
+	for _, raw := range [][]byte{
+		o.must(t, http.MethodPost, "/saved-searches", createBody("Too long", tooLong), http.StatusUnprocessableEntity),
+		o.must(t, http.MethodPatch, "/saved-searches/"+id, `{"nl_query":`+tooLong+`}`, http.StatusUnprocessableEntity),
+	} {
+		if got := problemLocations(t, raw); !slices.Equal(got, []string{"body.nl_query"}) {
+			t.Errorf("error locations = %v, want [body.nl_query]", got)
+		}
 	}
 }
 

@@ -24,6 +24,7 @@
 ## Gotchas discovered
 
 - A package item with `package_name` `node` and `namespace` `@types` matches the unrelated package `node`. `TestEcosystemMatch_WatchlistItemNamespaceIsNotCompared` records it.
+- The undecided note counts items by status. `no_advisory_found` items and the undecided advisories of an `affected` item also pass the gate without being cleared; `docs/client.md` says so, and the note does not count them.
 
 ## Quality checks
 

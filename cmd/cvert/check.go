@@ -210,9 +210,10 @@ func checkExitCode(run *apiclient.CheckRun, stop error, failOn string) (int, str
 	return exitOK, ""
 }
 
-// undecidedStatuses are the statuses that leave open whether an answered
-// item's version is affected. Such an item has no priority, so --fail-on
-// passes over it.
+// undecidedStatuses are the statuses of an answered item the check could not
+// read or could not decide. Such an item has no priority, so --fail-on passes
+// over it. no_advisory_found is not among them: nothing was left to decide,
+// although it does not clear the version either.
 var undecidedStatuses = []gen.CheckItemResultStatus{
 	gen.CheckItemResultStatusInvalid,
 	gen.CheckItemResultStatusCannotEvaluate,

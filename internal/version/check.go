@@ -74,11 +74,13 @@ type Range struct {
 
 // scheme is one way of validating and ordering version strings. rangeStart, where
 // set, gives the lowest version of a range from its introduced bound; without it
-// that is the bound itself.
+// that is the bound itself. againstBound, where set, gives the part of a version
+// that is compared with a bound; without it that is the whole version.
 type scheme struct {
-	valid      func(string) bool
-	compare    func(a, b string) (int, error)
-	rangeStart func(introduced string) string
+	valid        func(string) bool
+	compare      func(a, b string) (int, error)
+	rangeStart   func(introduced string) string
+	againstBound func(version, bound string) string
 }
 
 func (s scheme) check(version string, r Range) (Status, error) {
@@ -94,7 +96,7 @@ func (s scheme) check(version string, r Range) (Status, error) {
 		if s.rangeStart != nil {
 			start = s.rangeStart(start)
 		}
-		c, err := s.compare(version, start)
+		c, err := s.compareToBound(version, start)
 		if err != nil {
 			return CannotEvaluate, fmt.Errorf("%w: %w", ErrInvalidVersion, err)
 		}
@@ -107,7 +109,7 @@ func (s scheme) check(version string, r Range) (Status, error) {
 	if !bounded {
 		return Affected, nil
 	}
-	c, err := s.compare(version, upper)
+	c, err := s.compareToBound(version, upper)
 	if err != nil {
 		return CannotEvaluate, fmt.Errorf("%w: %w", ErrInvalidVersion, err)
 	}
@@ -117,16 +119,39 @@ func (s scheme) check(version string, r Range) (Status, error) {
 	return NotAffected, nil
 }
 
+// compareToBound compares a version with one bound of a range.
+func (s scheme) compareToBound(version, bound string) (int, error) {
+	if s.againstBound != nil {
+		version = s.againstBound(version, bound)
+	}
+	return s.compare(version, bound)
+}
+
 // order compares two versions: negative when a sorts below b, positive when
 // above. It returns ErrInvalidVersion when either is not a valid version of the
 // scheme, because the comparison would then be a guess.
 func (s scheme) order(a, b string) (int, error) {
-	for _, v := range []string{a, b} {
-		if !s.valid(v) {
-			return 0, fmt.Errorf("%w: %q", ErrInvalidVersion, v)
-		}
+	if err := s.requireValid(a, b); err != nil {
+		return 0, err
 	}
 	return s.compare(a, b)
+}
+
+// boundOrder is order for a version and a bound of a range.
+func (s scheme) boundOrder(version, bound string) (int, error) {
+	if err := s.requireValid(version, bound); err != nil {
+		return 0, err
+	}
+	return s.compareToBound(version, bound)
+}
+
+func (s scheme) requireValid(versions ...string) error {
+	for _, v := range versions {
+		if !s.valid(v) {
+			return fmt.Errorf("%w: %q", ErrInvalidVersion, v)
+		}
+	}
+	return nil
 }
 
 // upperBound returns the range's single upper bound, whether it is inclusive, and

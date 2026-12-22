@@ -286,8 +286,8 @@ A bulk-file loader (`cvert-ops import-bulk`) was planned for airgapped installs 
       ```go
       f, err := os.CreateTemp("", "cvert-bulk-*.zip")
       if err != nil { return err }
-      defer os.Remove(f.Name())
-      defer f.Close()
+      os.Remove(f.Name()) // no name left behind if the process is killed; the open file stays readable
+      defer f.Close()     // on Windows an open file cannot be removed, so remove it here
       if _, err := io.Copy(f, resp.Body); err != nil { return err }
       info, err := f.Stat()
       if err != nil { return err }

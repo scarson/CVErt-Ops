@@ -4,6 +4,7 @@
 <script setup lang="ts">
 import { ref, onMounted, onUnmounted } from 'vue'
 import client from '@/lib/api/client'
+import { feedHealth, type FeedHealth } from '@/lib/feedHealth'
 import { feedLogBadgeVariant } from '@/lib/feedLogStatus'
 import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
@@ -40,30 +41,25 @@ interface FeedEntry {
   recent_logs: FeedLogEntry[]
 }
 
-const feeds = ref<FeedEntry[]>([])
+const feeds = ref<FeedEntry[] | null>(null)
 const loading = ref(true)
 const error = ref('')
 const actionInProgress = ref<string | null>(null)
 const expandedFeed = ref<string | null>(null)
 
+// The first call loads the page. Later calls (the poll, and after an action)
+// replace the rows without unmounting the table, which would lose focus and scroll.
 async function fetchFeeds() {
-  loading.value = true
-  error.value = ''
-
-  try {
-    const { data, error: fetchError } = await client.GET('/admin/feeds')
-    if (fetchError) {
-      error.value = 'Failed to load feed status.'
-      loading.value = false
-      return
-    }
-
+  const { data } = await client.GET('/admin/feeds').catch(() => ({ data: undefined }))
+  if (data) {
     feeds.value = data.items
-  } catch {
-    error.value = 'Failed to load feed status.'
-  } finally {
-    loading.value = false
+    error.value = ''
+  } else {
+    error.value = feeds.value
+      ? 'Failed to refresh feed status. Showing the last answer received.'
+      : 'Failed to load feed status.'
   }
+  loading.value = false
 }
 
 async function triggerFeed(feedName: string) {
@@ -131,11 +127,11 @@ async function resumeFeed(feedName: string) {
   }
 }
 
-function statusBadge(feed: FeedEntry): { label: string; variant: 'default' | 'destructive' | 'secondary' } {
-  if (feed.paused_at) return { label: 'Paused', variant: 'secondary' }
-  if (feed.consecutive_failures > 0) return { label: 'Failing', variant: 'destructive' }
-  if (feed.last_success_at) return { label: 'Healthy', variant: 'default' }
-  return { label: 'Never Synced', variant: 'secondary' }
+const healthBadgeVariant: Record<FeedHealth, 'default' | 'destructive' | 'secondary'> = {
+  Healthy: 'default',
+  Failing: 'destructive',
+  'Never Synced': 'secondary',
+  Paused: 'secondary',
 }
 
 function formatTime(dateStr?: string): string {
@@ -187,11 +183,11 @@ onUnmounted(() => {
         Loading feed status...
       </div>
 
-      <div v-else-if="error" class="py-16 text-center">
+      <div v-else-if="error" :class="feeds ? 'pb-4' : 'py-16 text-center'">
         <p class="text-sm text-destructive" role="alert">{{ error }}</p>
       </div>
 
-      <Card v-else-if="feeds.length === 0" class="py-16">
+      <Card v-if="feeds?.length === 0" class="py-16">
         <CardContent class="flex flex-col items-center text-center">
           <h2 class="text-lg font-semibold">No feed data yet</h2>
           <p class="mt-1 text-sm text-muted-foreground">
@@ -200,7 +196,7 @@ onUnmounted(() => {
         </CardContent>
       </Card>
 
-      <Table v-else>
+      <Table v-else-if="feeds">
         <TableHeader>
           <TableRow>
             <TableHead class="w-8"></TableHead>
@@ -230,8 +226,8 @@ onUnmounted(() => {
               </TableCell>
               <TableCell class="font-medium">{{ feed.feed_name }}</TableCell>
               <TableCell>
-                <Badge :variant="statusBadge(feed).variant">
-                  {{ statusBadge(feed).label }}
+                <Badge :variant="healthBadgeVariant[feedHealth(feed)]">
+                  {{ feedHealth(feed) }}
                 </Badge>
               </TableCell>
               <TableCell class="text-muted-foreground">

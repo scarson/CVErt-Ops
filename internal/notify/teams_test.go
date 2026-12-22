@@ -242,6 +242,7 @@ func TestTeamsMessages_Severity(t *testing.T) {
 		{nil, "Unknown", ""},
 		{strPtr(" "), "Unknown", ""},
 		{strPtr("Moderate"), "Moderate", ""},
+		{strPtr("Moderate\nCISA KEV\u202e"), "Moderate CISA KEV", ""},
 	}
 	for _, tc := range tests {
 		run := teamsSeverity(tc.severity)
@@ -253,13 +254,14 @@ func TestTeamsMessages_Severity(t *testing.T) {
 
 // TestTeamsMessages_Size checks that the largest messages stay at 25,000 bytes or less
 // both in UTF-8 and in UTF-16, below the 28 KB Teams accepts, for text of the
-// characters that take the most room in either.
+// characters that take the most room in either, and of one that Go's JSON encoder escapes
+// at six times its length unless told not to.
 func TestTeamsMessages_Size(t *testing.T) {
 	const maxBytes = 25_000
 	// Enough CVEs for a four-digit count in the heading.
 	const count = 1000
 	baseURL := "https://" + strings.Repeat("a", teamsBaseURLMaxLen-len("https://"))
-	for _, char := range []string{"😀", "漢", "a", `"`, `\`} {
+	for _, char := range []string{"😀", "漢", "a", `"`, `\`, "<"} {
 		for _, linked := range []bool{true, false} {
 			long := strings.Repeat(char, 300)
 			snap := cveSnapshot{

@@ -1,0 +1,35 @@
+# Microsoft Teams webhook format
+
+> **Date:** 2026-12-22
+> **Commits:** from `ef1c5b42` on, on `claude/teams-channels`
+> **Plan:** `dev/plans/2026-12-22-teams-channels-and-digests-plan.md`, PR 3
+
+## What was built
+
+| Feature | Files | Description |
+|---|---|---|
+| The format | `internal/notify/channel_config.go`, `internal/api/channels.go`, `internal/audit/redact.go` | `format` `teams` on webhook channels; a config for a Power Automate host without a `format` is refused |
+| Shared message content | `internal/notify/message_content.go`, `slack.go` | payload parsing, wording, text cleaning and cutting, used by both renderers; Slack's output is unchanged |
+| Rendering | `internal/notify/teams.go` | Adaptive Card 1.2 messages of at most 10 CVEs, 25 for a digest; feed text only in `RichTextBlock` runs |
+| Delivery | `internal/notify/chunked_delivery.go`, `pacer.go`, `worker.go` | one chunk loop for both formats; Teams paced to one message per 12 seconds per URL, one message per attempt |
+| Channel test | `internal/api/channels.go` | a test card, and a `note` that a 2xx is not proof that the message appeared |
+| Guide | `docs/microsoft-teams.md` | creating the workflow and the channel, and where to look when a message is missing |
+
+## Key implementation decisions
+
+- **The shared pieces are in a file of their own**, not left in `slack.go` as the plan had it. The alternative was a second payload parser or a Teams renderer that calls functions named for Slack.
+- **The Slack `chunks_destination` value is pinned in a test**, so the shared loop cannot restart Slack deliveries that are half sent.
+- **HTML escaping is off in the JSON encoder.** Go writes `<` as six characters otherwise, which the size limits do not count.
+
+## Gotchas discovered
+
+- **Microsoft's page on using connectors also lists limits per channel** (60 requests per 30 seconds, 100 per hour, 150 per 2 hours, 1,800 per day) under "Rate limiting for connectors". It does not say whether they apply to Workflows. If they do, the pace of 300 per hour is too fast for a long backlog.
+- **`adaptivecards` in jsdom shows no `TextRun` text**, because jsdom has no `innerText`. A polyfill in the test script was needed to check a card outside Teams.
+
+## Quality checks
+
+- **go build ./..., go vet ./...:** clean, after merging `dev`
+- **golangci-lint** on `internal/notify`, `internal/api`, `internal/audit`: 0 issues
+- **Tests:** narrow runs of the changed tests pass. Of 18 deliberate defects in the renderer, the delivery and the API, 15 were caught at once; tests were added for the other three (hidden characters in a severity, HTML escaping, the CVE count in the progress identity).
+- **Outside Teams:** a card with hostile text was rendered with `adaptivecards` 3.0.6 and markdown-it, in a scratch directory: no parse or validation event, and the only link was the CVE ID's.
+- **Not done:** the check in a real tenant (Task 3.5). No message was sent to a Microsoft endpoint. Teams' own rendering, on desktop and mobile, and the status codes of a real workflow are not verified.

@@ -530,9 +530,9 @@ const teamsTestNote = "Microsoft accepted the test message. Check that it appear
 // testChannelHandler handles POST /api/v1/orgs/{org_id}/channels/{id}/test.
 // Sends a test notification through the channel and reports the outcome in a
 // testChannelResult body: 200 with success true, and for a Teams channel a note, when
-// the send succeeded, 502 with success false and the error when it failed. A webhook channel whose signing
-// secret is missing or cannot be decrypted is not tested: the answer is a 409
-// problem whose detail is the reason, and nothing is sent.
+// the send succeeded, 502 with success false and the error when it failed. A webhook
+// channel whose signing secret is missing or cannot be decrypted is not tested: the
+// answer is a 409 problem whose detail is the reason, and nothing is sent.
 func (srv *Server) testChannelHandler(w http.ResponseWriter, r *http.Request) {
 	orgID, ok := r.Context().Value(ctxOrgID).(uuid.UUID)
 	if !ok {

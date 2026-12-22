@@ -3,6 +3,7 @@
 package notify
 
 import (
+	"encoding/json"
 	"testing"
 	"time"
 )
@@ -23,6 +24,30 @@ func TestChunkedFormats_BudgetWithinStuckThreshold(t *testing.T) {
 	}
 	if _, ok := w.chunkedFormat(WebhookFormatJSON); ok {
 		t.Error("format json is sent in chunks, want one body")
+	}
+}
+
+// TestChunkedFormats_CVEsPerMessage checks that cvesPerMessage, which is part of the
+// destination that progress is recorded for, is the number of CVEs at which each format's
+// renderer splits.
+func TestChunkedFormats_CVEsPerMessage(t *testing.T) {
+	t.Parallel()
+	w := NewWorker(nil, nil, WorkerConfig{MaxConcurrentPerOrg: 1}, FixedSMTP(SmtpConfig{}), "", SecretKeys)
+	for _, format := range []string{WebhookFormatSlack, WebhookFormatTeams} {
+		f, _ := w.chunkedFormat(format)
+		for extra, want := range []int{1, 2} {
+			payload, err := json.Marshal(make([]cveSnapshot, f.cvesPerMessage+extra))
+			if err != nil {
+				t.Fatalf("encode payload: %v", err)
+			}
+			messages, err := f.render("alert", payload, "Rule", "")
+			if err != nil {
+				t.Fatalf("format %q: %v", format, err)
+			}
+			if len(messages) != want {
+				t.Errorf("format %q: %d CVEs make %d messages, want %d", format, f.cvesPerMessage+extra, len(messages), want)
+			}
+		}
 	}
 }
 

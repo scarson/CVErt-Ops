@@ -252,7 +252,8 @@ Without this migration, the database ends up with two separate rows (`GHSA-1234`
 - Where the next pass starts is fixed when a walk or pass begins: 48 hours before the newest time in the file. So a change made at any time during the first walk, or during a long pass, is in the pass that follows. The overlap is that long because a VEX file can change hours before the API shows the change, and it covers rows added late with an earlier time.
 - A cursor with no position in the file starts the full walk again.
 - `changes.csv` is parsed row by row, with bounds on file size and row length. A row that is not a CVE's VEX file and a time fails the run and leaves the cursor in place.
-- About one CVE in eight in the file is not in the API, which answers 404. Those are passed over.
+- About one CVE in eight in the file is not in the API, which answers 404. Those are passed over. One run passes over at most 500 in a row and then leaves the rest of the pass to the next run, so a run of them too long for one 10-minute job cannot hold the feed at one position.
+- A 404 for everything is a failure, not an absence: a pass that asked for at least 100 CVEs and got no record fails and keeps its cursor. When a pass that already has records meets 100 or more 404s in a row, it asks for CVEs on the API's own list page 1 and fails if none is held. The walk fails at a full list page with no record. An empty list page 1 fails the walk.
 
 **Idempotency**
 - All writes are **upserts** keyed by `cve_id`.

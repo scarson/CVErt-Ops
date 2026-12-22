@@ -27,8 +27,9 @@ What the REST operations answer, and what each key may call, is in the agent gui
 | `cvert rules validate [FILE\|-]` | `GET /whoami`, then `POST /orgs/{org}/alert-rules/validate` |
 | `cvert rules dry-run <rule-id> [--lookback-days N]` | `GET /whoami`, then `POST /orgs/{org}/alert-rules/{id}/dry-run` |
 | `cvert rules dry-run --file FILE [--lookback-days N]` | `GET /whoami`, then `POST /orgs/{org}/alert-rules/dry-run` |
+| `cvert mcp [--enable-write-tool NAME]...` | `GET /whoami`, then the requests of the tools an agent host calls |
 
-Still to come, and not present in this build: `check --input trivy`, and `cvert mcp`, the stdio MCP server. The design that lists them is `dev/plans/2026-11-13-api-client-cli-and-mcp-server-design.md` (section 5: commands, output, exit codes, retries); its decisions and the order of delivery are in `dev/plans/2026-12-14-agent-access-decisions-and-delivery-plan.md`.
+Still to come, and not present in this build: `check --input trivy`. The design that lists it is `dev/plans/2026-11-13-api-client-cli-and-mcp-server-design.md` (section 5: commands, output, exit codes, retries); its decisions and the order of delivery are in `dev/plans/2026-12-14-agent-access-decisions-and-delivery-plan.md`.
 
 ## Installation
 
@@ -57,6 +58,7 @@ docker run --rm --entrypoint /cvert \
 | Server URL | `CVERT_URL`, or `--url` (the flag wins) | The base URL, such as `https://cvert.example.internal`. A path prefix is kept and `/api/v1` is appended once. A URL with userinfo, a query string or a fragment is refused. Plain `http://` is allowed only to a literal loopback IP address, such as `http://127.0.0.1:8080` or `http://[::1]:8080`; `http://localhost` is refused, because that name can resolve to another address and the key would then cross the network in clear text. Remote use needs a TLS-terminating proxy, such as the production compose stack's Caddy. |
 | API key | `CVERT_API_KEY`, or `CVERT_API_KEY_FILE` naming a file that holds it | Exactly one of the two. A file's content is trimmed of surrounding whitespace. The key must be `cvo_` and 64 lower-case hex characters. No flag takes the key, so it never appears in a command line or shell history. A diagnostic about either setting, a malformed key included, names the variable the key came from and never its value, the file's path or the file's content. |
 | Private CA | `CVERT_CA_FILE` | Optional. A PEM file whose certificates are trusted in addition to the system roots, for a server behind a proxy with a certificate from a private CA. |
+| Web UI base | `CVERT_WEB_URL` | Optional, read by `cvert mcp` only, for the links in tool results. Defaults to the server URL without a trailing `/api/v1`. An absolute `http` or `https` URL; userinfo, a query string or a fragment is refused, and so is a base that holds the key. |
 
 Every configuration error exits 2 and sends nothing. The `cves` commands need no org. `check`, `events list`, the `watchlists` commands and the `rules` commands ask `whoami` once for the key's org, and need a key that belongs to one; every flag and ID is checked before that request.
 
@@ -199,7 +201,133 @@ echo '{"items":[{"id":"web","ecosystem":"npm","name":"express","version":"4.17.0
 cvert check inventory.txt | jq -c '.unanswered[] | {index, cause}'
 ```
 
+## `mcp`: tools for an agent host
+
+`cvert mcp` is an MCP server for one agent host, such as Claude Code or Codex. The host starts it as a child process and speaks MCP over its standard input and output. The tools and their results are those of the MCP endpoint of `cvert-ops serve`, and each tool calls the REST API with the configured key. The server needs no MCP setting for it: `MCP_ENABLED` and `MCP_WRITE_TOOLS` belong to that endpoint, and `cvert mcp` ignores both.
+
+### Setting up a host
+
+Keep the key in a file that only you can read, and give the host the file's name, so the host's own configuration holds no key. Use absolute paths: a host may start the process in any directory and with few environment variables. Name every setting the process needs in the host's configuration, `HTTPS_PROXY` included when the server is reached through a proxy. The key is read once, at the start: after you replace it, reconnect the server in the host.
+
+Claude Code:
+
+```sh
+claude mcp add cvert \
+  -e CVERT_URL=https://cvert.example.internal \
+  -e CVERT_API_KEY_FILE=/home/me/.config/cvert/key \
+  -- /usr/local/bin/cvert mcp
+```
+
+Codex, in `~/.codex/config.toml`:
+
+```toml
+[mcp_servers.cvert]
+command = "/usr/local/bin/cvert"
+args = ["mcp"]
+startup_timeout_sec = 15
+
+[mcp_servers.cvert.env]
+CVERT_URL = "https://cvert.example.internal"
+CVERT_API_KEY_FILE = "/home/me/.config/cvert/key"
+```
+
+On Windows, write the key file in PowerShell with an encoding that adds no byte order mark. This asks for the key, so the key does not enter the command history:
+
+```powershell
+New-Item -ItemType Directory -Force "$env:USERPROFILE\.config\cvert" | Out-Null
+Read-Host 'API key' | Set-Content -Encoding ascii "$env:USERPROFILE\.config\cvert\key"
+```
+
+A file that Windows PowerShell 5.1 writes with `>` (UTF-16) or with `-Encoding utf8` (UTF-8 with a byte order mark) is refused as a malformed key, exit 2. `icacls` followed by the file's path shows who can read it.
+
+To try the configuration in a PowerShell window, set the variables for that window and run `whoami`:
+
+```powershell
+$env:CVERT_URL = 'https://cvert.example.internal'
+$env:CVERT_API_KEY_FILE = "$env:USERPROFILE\.config\cvert\key"
+C:\Tools\cvert.exe whoami
+```
+
+In the host's configuration, give the full Windows paths, written out: `cvert` expands no variable in them. JSON needs each backslash doubled; TOML takes them as they are between single quotes:
+
+```json
+{
+  "mcpServers": {
+    "cvert": {
+      "command": "C:\\Tools\\cvert.exe",
+      "args": ["mcp"],
+      "env": {
+        "CVERT_URL": "https://cvert.example.internal",
+        "CVERT_API_KEY_FILE": "C:\\Users\\me\\.config\\cvert\\key"
+      }
+    }
+  }
+}
+```
+
+```toml
+[mcp_servers.cvert]
+command = 'C:\Tools\cvert.exe'
+args = ["mcp"]
+startup_timeout_sec = 15
+
+[mcp_servers.cvert.env]
+CVERT_URL = "https://cvert.example.internal"
+CVERT_API_KEY_FILE = 'C:\Users\me\.config\cvert\key'
+```
+
+The JSON form is that of Claude Code's `.mcp.json`. `cvert mcp` has not been tested on Windows.
+
+The process answers the host only after its startup `whoami`, which can take up to 5 seconds, so a host's startup timeout must be longer than that.
+
+`--enable-write-tool NAME` offers a write tool, `add_watchlist_item` or `remove_watchlist_item`; repeat the flag for both. None is offered without it. In the examples above, the flag goes after `mcp`. `--output` and `--max-wait` do not apply and are refused.
+
+### Which tools are offered
+
+The process asks `whoami` once at startup, and offers the tools that the key's role and scope allow: a viewer key gets no write tool even when one is enabled, and a watch-scoped key gets no rule tool. In the `whoami` tool's result, `write_tools_offered` lists the write tools this process offers.
+
+The offered tools are a snapshot from the moment the identity was established. REST rechecks key authentication, expiry and revocation, org suspension, and scope on every tool request. Org routes also check current membership and effective role. The global CVE routes have no membership or role check. `whoami` checks membership itself. Restart the process to rebuild the offered tool set after an authorization change.
+
+When the server cannot be reached at startup (no connection, no answer in 5 seconds, a 429, a 5xx, or an answer cut off), the process says so on stderr and keeps running with no tools. Each request for the tool list and each tool call then asks `whoami` again. Until one succeeds, a tool call returns a tool error with the cause and a request for the tool list returns a JSON-RPC error. The first success makes every offered tool available and continues the same request. Nothing asks in the background: if a host shows no tools and does not ask again, reconnect the server in the host.
+
+The process tells the host that the list changed with `notifications/tools/list_changed`. A client of an MCP revision before 2026-07-28 receives it directly; a client of 2026-07-28 receives it only through a `subscriptions/listen` request that asks for tool list changes.
+
+### Requests and rate limit
+
+The process sends one API request at a time, however many calls the host makes at once, in the order the requests become ready, which is not always the order of the calls. A call that waits to retry lets the others go on. Each request to an org route, and each `whoami`, spends one token of the org's rate limit, as the same REST request would. A `whoami` tool call that recovers the identity after an outage spends two: one for the identity and one for the tool.
+
+### Writes without an answer
+
+A write can take effect although the host never sees its answer: when a request's outcome is unknown (`write_outcome_unknown`), when the host cancels the call, and when the process ends with the call running. MCP lets a server leave a cancelled call without a response, so a host that cancels a write may be told nothing. List the watchlist's items before writing again; `docs/agents.md` (section 6) says how to compare them.
+
+### Input and output
+
+Each line of the input holds one JSON-RPC message in strict JSON, at most 1 MiB. A line that is not one valid MCP message (invalid JSON, a repeated member name, a batch, a cancellation that carries an ID, an oversized line) ends the session with exit 1, and nothing is sent for it. Arguments that a tool refuses do not end the session. A call that reuses the ID of a call still running gets no answer, and the process then exits 1 at the end of its input.
+
+Stdout carries MCP messages only. A message that would hold the configured key is not written: the session ends with exit 1. A host never needs to send the key, and one that uses it as a method name or a request ID ends the session this way.
+
+Stderr carries one JSON log record per call of an offered tool (the tool, the key's ID, a request ID, the outcome) and the diagnostics, which start with `cvert: mcp:`. A record that would hold a key setting's value is withheld. When nobody reads stderr, up to 256 records wait, later ones are dropped and counted, and calls continue; the number dropped and the reason for the session's end are written last. A host that does not want stderr must leave it open or send it to a file or the null device, not close its end of the pipe (see the limits below).
+
+### The end of the process
+
+At the end of its input the process finishes the calls it has read, for up to 2 seconds, and exits 0 when each was answered. After that it cancels what still runs and exits 1; stopping can take up to 2 seconds more, and a stderr that nobody reads one more. A write that was queued or running can still take effect in that time. On SIGINT or SIGTERM it stops without the first wait and exits 1.
+
+| Code | `cvert mcp` |
+|---:|---|
+| 0 | The input ended and every call the host had not cancelled was answered. |
+| 1 | The session ended in another way (a signal, a line that is not a valid message, a stream that failed, a call without an answer), or the server's first answer is one this client cannot use. |
+| 2 | Usage or configuration error. Nothing was sent. |
+| 4 | The key was refused at startup (401). |
+| 5 | Permission denied at startup (403); an organization's suspension is named. |
+| 8 | The server rejected the startup `whoami` with another 4xx: check the server URL. |
+
+A 401 or 403 after startup is a tool error, and the process keeps running.
+
+Limits of the platform: on Unix, a write to a stdout or stderr whose reading end the host has closed ends the process by SIGPIPE, so the host sees that signal in place of an exit code, and a call running then gets no answer; on Windows, a host that terminates the process ends it at once, with no diagnostic; and a write to a stdout that nobody reads is abandoned when the process ends, so its last line can be incomplete.
+
 ## Exit codes
+
+`cvert mcp` uses some of these codes in its own way: see its table above.
 
 | Code | Meaning |
 |---:|---|

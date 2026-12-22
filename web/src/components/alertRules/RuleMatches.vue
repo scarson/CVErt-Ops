@@ -54,7 +54,7 @@ watch(
   },
 )
 
-const EMPTY = { '': 'No matches yet.', true: 'No open matches.', false: 'No resolved matches.' }
+const NO_MATCHES = { '': 'No matches yet.', true: 'No open matches.', false: 'No resolved matches.' }
 
 function turn(page: () => void) {
   page()
@@ -82,8 +82,12 @@ function turn(page: () => void) {
       @retry="reload"
     >
       <template #empty>
-        <p class="text-sm text-muted-foreground">{{ EMPTY[matching] }}</p>
+        <p class="text-sm text-muted-foreground">{{ hasPrev ? 'No more matches.' : NO_MATCHES[matching] }}</p>
       </template>
+      <p class="mb-3 text-sm text-muted-foreground">
+        A CVE that changes and still matches gets another row. &ldquo;Not sent&rdquo; marks a match without a
+        notification: found by a scan of the existing CVEs, or while the organization was suspended.
+      </p>
       <Table>
         <TableHeader>
           <TableRow>

@@ -66,6 +66,22 @@ describe('RuleMatches', () => {
     expect(second!.text()).toContain('Not sent')
   })
 
+  it('says what a row and "Not sent" mean', async () => {
+    await mountMatches()
+    expect(wrapper.text()).toContain('A CVE that changes and still matches gets another row.')
+    expect(wrapper.text()).toContain('found by a scan of the existing CVEs, or while the organization was suspended')
+  })
+
+  it('does not say that nothing matched on a later page that is empty by now', async () => {
+    mockGET.mockResolvedValueOnce(ok({ items: [makeAlertEvent()], next_cursor: 'c1' })).mockResolvedValue(ok({ items: [] }))
+    await mountMatches()
+    await press('next-page')
+    expect(wrapper.text()).toContain('No more matches.')
+    expect(wrapper.text()).not.toContain('No matches yet.')
+    await press('prev-page')
+    expect(lastQuery()).toEqual({ rule_id: 'rule-001', limit: 25 })
+  })
+
   it('filters, and starts again at the first page', async () => {
     mockGET.mockResolvedValue(ok({ items: [makeAlertEvent()], next_cursor: 'c1' }))
     await mountMatches()

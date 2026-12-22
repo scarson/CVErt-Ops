@@ -2323,7 +2323,7 @@ A batch evaluator cycle that matches 200 CVEs against a single rule produces 200
 
 Grouped notifications (see NOTIFY-15) can produce payloads that exceed channel-specific size limits. Slack Block Kit rejects messages over 50 blocks with `400 invalid_blocks`, silently dropping the entire batch. Email providers reject messages over typical size limits.
 
-**Fix:** Truncate notification payloads at channel-appropriate limits. Email: cap at 25 CVEs with a "N more — view in dashboard" footer (implemented). Slack (webhook `format` `slack`): chunk at 20 CVEs per message, delivered one after another, with progress recorded per chunk so a retry resumes after the last accepted chunk (implemented, `internal/notify/slack_delivery.go`; PLAN.md §11.3). Webhook: no truncation needed (consumers control their own parsing).
+**Fix:** Truncate notification payloads at channel-appropriate limits. Email: cap at 25 CVEs with a "N more — view in dashboard" footer (implemented). Slack (webhook `format` `slack`): chunk at 20 CVEs per message, delivered one after another, with progress recorded per chunk so a retry resumes after the last accepted chunk (implemented, `internal/notify/chunked_delivery.go`; PLAN.md §11.3). Teams (`format` `teams`): 10 CVEs per message through the same loop, with text cut so a message stays below 28 KB in UTF-8 and in UTF-16; a card over the limit fails inside the workflow after the request was answered `202`, so no error reports it. Webhook: no truncation needed (consumers control their own parsing).
 
 ---
 

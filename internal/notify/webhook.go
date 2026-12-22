@@ -30,7 +30,7 @@ type WebhookConfig struct {
 	SigningSecret          string
 	SigningSecretSecondary string            // non-empty during rotation grace period
 	CustomHeaders          map[string]string // applied after denylist filtering
-	Format                 string            // WebhookFormatJSON or WebhookFormatSlack; ChannelWebhookConfig never leaves it empty
+	Format                 string            // one of the WebhookFormat constants; ChannelWebhookConfig never leaves it empty
 }
 
 // ChannelWebhookConfig builds the WebhookConfig for a webhook channel from its stored
@@ -39,7 +39,7 @@ type WebhookConfig struct {
 // and the channel test endpoint both use it so a test sends exactly what a delivery
 // would. Config the parser or CheckWebhookSettings refuses is returned as an error
 // that starts "parse webhook config: ". A config with no format is given
-// WebhookFormatJSON. Every webhook channel, in either format, is signed: a channel
+// WebhookFormatJSON. A webhook channel in any format is signed: a channel
 // with no primary secret gives ErrSigningSecretMissing, and a primary neither key
 // decrypts gives ErrSigningSecretUndecryptable, both unwrapped so callers can show
 // the text as it is. A secondary neither key decrypts is dropped and the channel

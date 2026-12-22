@@ -615,7 +615,7 @@ func TestChannelWebhookConfig_RefusesWhatDeliveryCannotSend(t *testing.T) {
 	require.True(t, ok, "error %v must be a *notify.HeaderError", err)
 	assert.Equal(t, "Host", headerErr.Name)
 
-	_, err = notify.ChannelWebhookConfig(channel(`{"url":"https://h.example/x","format":"teams"}`), notify.SecretKeys, discardLog)
+	_, err = notify.ChannelWebhookConfig(channel(`{"url":"https://h.example/x","format":"discord"}`), notify.SecretKeys, discardLog)
 	assert.ErrorIs(t, err, notify.ErrWebhookFormat)
 }
 

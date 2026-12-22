@@ -266,7 +266,8 @@ A new instance populates itself from the feeds' normal sync: the first run of ea
 | MITRE CVE | The cvelistV5 `main.zip`, walked in resumable pages | The same archive, selecting records by `cveMetadata.dateUpdated` (every entry in the archive has the same file time) |
 | CISA KEV | The single catalog file | The same file |
 | GHSA | REST paging over every advisory | Advisories updated since the cursor |
-| MSRC, Red Hat | Paged walk of the vendor's listing | Changes since the cursor |
+| MSRC | Paged walk of `changes.csv` | Files stamped from 72 hours before the newest merged file onward. Most stamps carry only a date, so a file can be listed behind the cursor |
+| Red Hat | Paged walk of the vendor's listing | Changes since the cursor |
 | EPSS | The current daily CSV | The next day's CSV |
 
 A bulk-file loader (`cvert-ops import-bulk`) was planned for airgapped installs and development seeding. It is a stub that logs "not yet implemented" (§17.1). Development and test databases are seeded with `testutil.SeedCorpus`, which runs 65 real CVEs from eight feeds' golden fixtures through the real merge pipeline.

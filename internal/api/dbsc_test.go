@@ -909,7 +909,6 @@ func TestDBSCRegister_AudienceMismatch503(t *testing.T) {
 // trailing slash still matches the aud Chrome signs, the endpoint's URL without
 // a doubled slash, for both registration and refresh.
 func TestDBSC_TrailingSlashExternalURL(t *testing.T) {
-	t.Parallel()
 	db := testutil.NewTestDB(t)
 	ctx := context.Background()
 	_, ts := newDBSCServer(t, db, dbscServerOptions{externalURLSuffix: "/"})

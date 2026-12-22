@@ -5,9 +5,7 @@ package main
 import (
 	"bytes"
 	"context"
-	"net"
 	"os"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -19,19 +17,12 @@ import (
 
 func TestAutoMigrate_InvalidURL_ReturnsError(t *testing.T) {
 	t.Parallel()
-	// A loopback port nothing listens on refuses the connection at once.
-	l, err := (&net.ListenConfig{}).Listen(context.Background(), "tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatalf("listen: %v", err)
-	}
-	port := strconv.Itoa(l.Addr().(*net.TCPAddr).Port)
-	if err := l.Close(); err != nil {
-		t.Fatalf("close listener: %v", err)
-	}
+	// Nothing listens on port 1, so the connection is refused at once. A port that a closed
+	// listener had can belong to a parallel test's server.
 	cfg := &config.Config{
-		DatabaseURL: "postgres://cvert:cvert@127.0.0.1:" + port + "/nonexistent?connect_timeout=1",
+		DatabaseURL: "postgres://127.0.0.1:1/nonexistent?connect_timeout=1",
 	}
-	err = autoMigrate(context.Background(), cfg)
+	err := autoMigrate(context.Background(), cfg)
 	if err == nil {
 		t.Fatal("expected error for unreachable database, got nil")
 	}

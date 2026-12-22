@@ -4,27 +4,15 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
 import { Button } from '@/components/ui/button'
+import { useCopyText } from '@/composables/useCopyText'
 
 const props = defineProps<{ codes: string[] }>()
 const emit = defineEmits<{ done: [] }>()
 
 const saved = ref(false)
-const copied = ref(false)
-const copyFailed = ref(false)
+const { copyState, copyText } = useCopyText()
 const hasCodes = computed(() => props.codes.length > 0)
 const codesText = computed(() => props.codes.join('\n'))
-
-// Browsers leave navigator.clipboard undefined on a plain HTTP page, and can
-// refuse a copy on any page; both reach the catch.
-async function copyCodes() {
-  try {
-    await navigator.clipboard.writeText(codesText.value)
-    copied.value = true
-  } catch {
-    copied.value = false
-  }
-  copyFailed.value = !copied.value
-}
 
 function downloadCodes() {
   const text = `CVErt Ops recovery codes\nEach code can be used once.\n\n${codesText.value}\n`
@@ -48,14 +36,14 @@ function downloadCodes() {
         <li v-for="code in props.codes" :key="code">{{ code }}</li>
       </ul>
       <div class="flex gap-2">
-        <Button type="button" variant="outline" data-testid="copy-recovery-codes" @click="copyCodes">
-          {{ copied ? 'Copied' : 'Copy all' }}
+        <Button type="button" variant="outline" data-testid="copy-recovery-codes" @click="copyText(codesText)">
+          {{ copyState === 'copied' ? 'Copied' : 'Copy all' }}
         </Button>
         <Button type="button" variant="outline" data-testid="download-recovery-codes" @click="downloadCodes">
           Download .txt
         </Button>
       </div>
-      <p v-if="copyFailed" class="text-sm text-destructive" role="alert" data-testid="copy-failed">
+      <p v-if="copyState === 'failed'" class="text-sm text-destructive" role="alert" data-testid="copy-failed">
         The codes could not be copied. Select them above and copy them yourself, or download them.
       </p>
       <label class="flex items-start gap-2 text-sm">

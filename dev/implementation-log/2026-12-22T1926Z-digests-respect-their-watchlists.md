@@ -11,6 +11,8 @@
 | Set of CVEs that watchlists match | `internal/alert/dsl/watchlist_set.go`, `compiler.go` | `WatchlistCVESetSQL`, for statements over thousands of changed CVEs |
 | Digest query | `internal/store/digest_query.go` | One statement built in Go, with and without watchlists; it replaces the sqlc query |
 | Digest runner | `internal/notify/digest.go`, `worker.go` | Payload `scope`, texts for empty scopes, long statement timeout, a goroutine beside the worker's loop |
+| Digest run | `internal/store/scheduled_report.go` | The CVEs are read before any row is locked; `DigestRun.Claim` locks the report and checks that it has not changed |
+| Retries | `internal/notify/digest_retry.go` | A report whose run fails waits 1 minute, doubling up to an hour |
 | Report API | `internal/api/reports.go` | Ownership check of `watchlist_ids`, `next_run_at` kept when the schedule does not change, fuller audit states |
 
 ## Key implementation decisions
@@ -20,6 +22,11 @@
 - **An empty scope never widens.** Whether the lists hold a live item is read before the CVE query. If not, the digest says so, or a warning is logged when the report sends no empty digests.
 - **The run supplies the org and the lists.** `DigestRun.CVEs` overwrites both with its report's, because the transaction bypasses RLS and only the statement's own `org_id` conditions keep another org's lists out.
 - **The ownership check runs before the PATCH's transaction.** A list deleted between the two is stored as if it had been deleted right after the PATCH. It matches nothing either way.
+- **Read, then claim, in one transaction.** A run first takes an advisory lock for the report, which only digest runs use, and reads the CVEs. `Claim` then locks the report and org rows and compares `last_run_at`, `severity_threshold`, `watchlist_ids` and `rescan_sent_cves` with what the run started from. If one differs, or the report is no longer due, the run is dropped. Deliveries and the advance still commit together, so a digest is neither sent twice nor lost. A run whose report is edited meanwhile has wasted its query.
+- **Failing reports wait.** The longest-due reports run first, 10 per tick, so 10 reports that always fail kept a worker from running any other. The waits are in memory. A column would survive restarts and be shared by workers, but needs a migration, and a restart costs one attempt per report.
+- **A panic in a digest run is an error of that report.** It ended the process, and again after each restart, because the report stayed due.
+- **`next_run_at` follows changed values, not sent fields.** The plan (PR 4) says to recalculate when a PATCH sends a schedule field. A client that sends the whole report back while a run was due then skipped that run.
+- **The matching set is hashed,** with the cast of DB-30. A digest covers the newest CVEs, which the statistics often do not reach. PostgreSQL then expected one or two and compared each with every matching ID.
 - **A shutdown cancels a digest,** unlike a delivery: a cancelled run is rolled back and its report stays due.
 - **`cve_id` is the last sort key,** so which 500 CVEs a digest lists is defined.
 
@@ -43,12 +50,14 @@ PostgreSQL 18, synthetic corpus of the design: 1,000,000 CVEs, 1,780,000 package
 
 ## Gotchas discovered
 
-- **A digest run locks its report's row,** so a test that inserts a delivery of that report waits for the run. The test that claims go on during a digest uses a second report.
+- **A delivery's foreign key takes a lock on its report's row,** so an insert waits for a digest run of that report from its claim on.
 - **The generated digest query had a caller outside the store,** a merge test. `go build` does not show it; `go vet ./...` does.
 
 ## Not addressed
 
 - **Rules keep the slow package condition.** `watchlistExpr` can use `watchlistsPackageMatchSQL`; that needs its own measurements for one and two candidates.
 - **The query was not measured on a kept full ingest** (PLAN.md §18).
-- **A digest holds locks for as long as its query runs:** the report's row, and a share lock on the org's row. A PATCH of the report, or an update of the org, waits for it.
-- **A report whose query always times out is tried again on every tick.** An error is logged each time.
+- **Nobody tells the org that its report always fails.** It is tried again every hour, with an error in the log each time, and its period grows.
+- **A report that a PATCH repairs can wait up to an hour for its next try,** since the PATCH does not reach the worker's memory.
+- **A digest does not say that one of its lists was deleted** when another still has items.
+- **A long digest keeps a transaction open,** and with it one connection and a snapshot that holds back vacuum.

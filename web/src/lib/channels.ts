@@ -1,4 +1,4 @@
-// ABOUTME: Labels for a notification channel's type and destination.
+// ABOUTME: Labels for a notification channel's type and destination, and what its receiver does with a signature.
 // ABOUTME: Reads the channel's config, whose shape depends on its type, without assuming it is valid.
 
 import type { components } from '@/lib/api/schema'
@@ -31,4 +31,13 @@ export function channelDestination(entry: ChannelEntry): string {
   }
   const url = configField(entry, 'url')
   return typeof url === 'string' ? url : ''
+}
+
+/** The service behind a webhook channel that checks no signature, or null for a receiver that can. */
+export function unsignedReceiver(entry: ChannelEntry): 'Microsoft Teams' | 'Slack' | null {
+  const format = configField(entry, 'format')
+  if (format === 'teams') return 'Microsoft Teams'
+  // Other services take Slack's messages too, and can check who sent them.
+  const isSlack = /^https?:\/\/hooks\.slack\.com[:/]/i.test(channelDestination(entry))
+  return format === 'slack' && isSlack ? 'Slack' : null
 }

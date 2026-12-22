@@ -37,15 +37,3 @@ SELECT EXISTS(
     SELECT 1 FROM report_channels
     WHERE report_id = $1 AND channel_id = $2 AND org_id = $3
 ) AS binding_exists;
-
--- name: ChannelHasActiveBoundReports :one
--- Pre-flight check before channel soft-delete.
-SELECT EXISTS(
-    SELECT 1
-    FROM report_channels rc
-    JOIN scheduled_reports sr ON sr.id = rc.report_id
-    WHERE rc.channel_id = $1
-      AND sr.org_id = $2
-      AND sr.status = 'active'
-      AND sr.deleted_at IS NULL
-) AS has_active_reports;

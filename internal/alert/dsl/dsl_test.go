@@ -408,7 +408,7 @@ func TestValidate(t *testing.T) {
 			rule: `{"logic":"and","conditions":[{"field":"does_not_exist","operator":"eq","value":"x"}]}`},
 		{name: "InvalidOp", want: wantError, field: "cvss_v3_score", message: `operator "regex" is not valid for field "cvss_v3_score"`,
 			rule: `{"logic":"and","conditions":[{"field":"cvss_v3_score","operator":"regex","value":7.0}]}`},
-		{name: "InvalidFloatValue", want: wantError, field: "cvss_v3_score", message: "value must be a number",
+		{name: "InvalidFloatValue", want: wantError, field: "cvss_v3_score", message: "value must be a number, not a string",
 			rule: `{"logic":"and","conditions":[{"field":"cvss_v3_score","operator":"gte","value":"notanumber"}]}`},
 		{name: "InvalidEnumValue", want: wantError, field: "severity", message: `value "extreme" is not valid for "severity"`,
 			rule: `{"logic":"and","conditions":[{"field":"severity","operator":"eq","value":"extreme"}]}`},
@@ -425,7 +425,7 @@ func TestValidate(t *testing.T) {
 			rule: `{"logic":"and","conditions":[{"field":"severity","operator":"eq","value":"critical"},{"field":"description_primary","operator":"regex","value":".*rce.*"}]}`},
 		{name: "BoolValue", want: noError,
 			rule: `{"logic":"and","conditions":[{"field":"in_cisa_kev","operator":"eq","value":true}]}`},
-		{name: "InvalidBoolValue", want: wantError, field: "in_cisa_kev", message: "value must be a JSON boolean",
+		{name: "InvalidBoolValue", want: wantError, field: "in_cisa_kev", message: "value must be true or false, not a string",
 			rule: `{"logic":"and","conditions":[{"field":"in_cisa_kev","operator":"eq","value":"yes"}]}`},
 		{name: "TimeValue", want: noError,
 			rule: `{"logic":"and","conditions":[{"field":"date_published","operator":"gte","value":"2024-01-01T00:00:00Z"}]}`},
@@ -438,10 +438,10 @@ func TestValidate(t *testing.T) {
 		{name: "InvalidEcosystem", want: wantError, field: "affected.ecosystem", message: `value "cobol" is not valid for "affected.ecosystem"`,
 			rule: `{"logic":"and","conditions":[{"field":"affected.ecosystem","operator":"eq","value":"cobol"}]}`},
 		// A time field with a number instead of a string.
-		{name: "TimeNonStringValue", want: wantError, field: "date_published", message: "value must be a JSON string",
+		{name: "TimeNonStringValue", want: wantError, field: "date_published", message: "value must be a string, not a number",
 			rule: `{"logic":"and","conditions":[{"field":"date_published","operator":"gte","value":12345}]}`},
 		// A strArray field with a string instead of an array.
-		{name: "StrArrayInvalidValue", want: wantError, field: "cwe_ids", message: "value must be a JSON array of strings",
+		{name: "StrArrayInvalidValue", want: wantError, field: "cwe_ids", message: "value must be an array of strings, not a string",
 			rule: `{"logic":"and","conditions":[{"field":"cwe_ids","operator":"contains_any","value":"CWE-79"}]}`},
 		{name: "AffectedEcosystemIn", want: noError,
 			rule: `{"logic":"and","conditions":[{"field":"affected.ecosystem","operator":"in","value":["npm","PyPI"]}]}`},
@@ -453,9 +453,9 @@ func TestValidate(t *testing.T) {
 			rule: `{"logic":"and","conditions":[{"field":"affected.ecosystem","operator":"neq","value":"npm"}]}`},
 		{name: "AffectedEcosystemNeqInvalid", want: wantError, field: "affected.ecosystem", message: `value "cobol" is not valid for "affected.ecosystem"`,
 			rule: `{"logic":"and","conditions":[{"field":"affected.ecosystem","operator":"neq","value":"cobol"}]}`},
-		{name: "AffectedEcosystemInNonArrayValue", want: wantError, field: "affected.ecosystem", message: "value must be a JSON array of strings",
+		{name: "AffectedEcosystemInNonArrayValue", want: wantError, field: "affected.ecosystem", message: "value must be an array of strings, not a string",
 			rule: `{"logic":"and","conditions":[{"field":"affected.ecosystem","operator":"in","value":"npm"}]}`},
-		{name: "AffectedEcosystemEqNonStringValue", want: wantError, field: "affected.ecosystem", message: "value must be a JSON string",
+		{name: "AffectedEcosystemEqNonStringValue", want: wantError, field: "affected.ecosystem", message: "value must be a string, not a number",
 			rule: `{"logic":"and","conditions":[{"field":"affected.ecosystem","operator":"eq","value":123}]}`},
 		{name: "AffectedPackageContains", want: noError,
 			rule: `{"logic":"and","conditions":[{"field":"affected.package","operator":"contains","value":"express"}]}`},
@@ -465,9 +465,9 @@ func TestValidate(t *testing.T) {
 			rule: `{"logic":"and","conditions":[{"field":"affected.package","operator":"ends_with","value":"-core"}]}`},
 		{name: "StringInArray", want: noError,
 			rule: `{"logic":"and","conditions":[{"field":"cve_id","operator":"in","value":["CVE-2024-0001","CVE-2024-0002"]}]}`},
-		{name: "StringInNonArrayValue", want: wantError, field: "cve_id", message: "value must be a JSON array of strings",
+		{name: "StringInNonArrayValue", want: wantError, field: "cve_id", message: "value must be an array of strings, not a string",
 			rule: `{"logic":"and","conditions":[{"field":"cve_id","operator":"in","value":"CVE-2024-0001"}]}`},
-		{name: "StringEqNonStringValue", want: wantError, field: "cve_id", message: "value must be a JSON string",
+		{name: "StringEqNonStringValue", want: wantError, field: "cve_id", message: "value must be a string, not a number",
 			rule: `{"logic":"and","conditions":[{"field":"cve_id","operator":"eq","value":123}]}`},
 		{name: "EnumNeq", want: noError,
 			rule: `{"logic":"and","conditions":[{"field":"severity","operator":"neq","value":"low"}]}`},
@@ -475,7 +475,7 @@ func TestValidate(t *testing.T) {
 			rule: `{"logic":"and","conditions":[{"field":"severity","operator":"not_in","value":["low","none"]}]}`},
 		{name: "EnumNotInInvalid", want: wantError, field: "severity", message: `value "extreme" is not valid for "severity"`,
 			rule: `{"logic":"and","conditions":[{"field":"severity","operator":"not_in","value":["low","extreme"]}]}`},
-		{name: "TextNonStringValue", want: wantError, field: "description_primary", message: "value must be a JSON string",
+		{name: "TextNonStringValue", want: wantError, field: "description_primary", message: "value must be a string, not a number",
 			rule: `{"logic":"and","conditions":[{"field":"description_primary","operator":"contains","value":123}]}`},
 		// A product condition lets a regex rule pass without a watchlist.
 		{name: "RegexRuleWithProductIsSelective", want: noEntries,
@@ -2289,20 +2289,16 @@ func TestValidate_ProductValueErrors(t *testing.T) {
 		{"in holding a bad value", "in", `["nodejs:node.js","nodejs"]`, msgProductNotPair},
 		{"in with no values", "in", `[]`, msgEmptyList},
 		{"in null", "in", `null`, msgEmptyList},
-		{"eq with a number", "eq", `7`, "value must be a JSON string: "},
-		{"in with a string", "in", `"nodejs:node.js"`, "value must be a JSON array of strings: "},
+		{"eq with a number", "eq", `7`, "value must be a string, not a number"},
+		{"in with a string", "in", `"nodejs:node.js"`, "value must be an array of strings, not a string"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 			errs, _, _ := dsl.Validate(mustParse(t, ruleJSON("and", productCond(tt.op, tt.value))), false)
-			if len(errs) != 1 || !strings.HasPrefix(errs[0].Message, tt.msg) || errs[0].Index != 0 ||
+			if len(errs) != 1 || errs[0].Message != tt.msg || errs[0].Index != 0 ||
 				errs[0].Field != "affected.cpe_product" || errs[0].Severity != "error" {
 				t.Errorf("%s: errors = %+v, want one error %q at index 0", tt.name, errs, tt.msg)
-			}
-			// The prefix match is for the JSON decoder's text only.
-			if !strings.HasSuffix(tt.msg, ": ") && len(errs) == 1 && errs[0].Message != tt.msg {
-				t.Errorf("%s: message = %q, want %q", tt.name, errs[0].Message, tt.msg)
 			}
 		})
 	}

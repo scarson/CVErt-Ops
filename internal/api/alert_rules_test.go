@@ -470,7 +470,7 @@ func TestAlertRule_ValidationErrorsSameOnCreateAndPatch(t *testing.T) {
 			logic:      "and",
 			conditions: `[{"field": "cvss_v3_score", "operator": "gt", "value": null}]`,
 			want: []problemError{{
-				Message:  "value must be a number: null is not allowed",
+				Message:  "value must be a number, not null",
 				Location: "body.conditions[0].cvss_v3_score",
 			}},
 		},

@@ -8,6 +8,7 @@ import (
 	jsonv2 "encoding/json/v2"
 	"errors"
 	"fmt"
+	"reflect"
 	"regexp"
 	"slices"
 	"strconv"
@@ -17,6 +18,7 @@ import (
 
 	"github.com/scarson/cvert-ops/internal/check"
 	"github.com/scarson/cvert-ops/internal/ecosystem"
+	"github.com/scarson/cvert-ops/internal/jsontype"
 )
 
 // narrowingOps lists, per field, the operators whose condition narrows the SQL
@@ -234,13 +236,13 @@ func validateValue(idx int, c Condition, spec fieldSpec) []ValidationError {
 	case kindFloat:
 		var v float64
 		if err := decodeScalar(c.Value, &v); err != nil {
-			add(fmt.Sprintf("value must be a number: %v", err))
+			add(err.Error())
 		}
 
 	case kindTime:
 		var s string
 		if err := decodeScalar(c.Value, &s); err != nil {
-			add(fmt.Sprintf("value must be a JSON string: %v", err))
+			add(err.Error())
 		} else if _, err := time.Parse(time.RFC3339, s); err != nil {
 			add(timeValueMessage(s, err))
 		}
@@ -248,14 +250,14 @@ func validateValue(idx int, c Condition, spec fieldSpec) []ValidationError {
 	case kindBool:
 		var v bool
 		if err := decodeScalar(c.Value, &v); err != nil {
-			add(fmt.Sprintf("value must be a JSON boolean: %v", err))
+			add(err.Error())
 		}
 
 	case kindString, kindEnum:
 		if c.Op == "in" || c.Op == "not_in" {
 			var vals []string
-			if err := json.Unmarshal(c.Value, &vals); err != nil {
-				add(fmt.Sprintf("value must be a JSON array of strings: %v", err))
+			if err := decodeStrings(c.Value, &vals); err != nil {
+				add(err.Error())
 				return errs
 			}
 			if spec.kind == kindEnum {
@@ -268,7 +270,7 @@ func validateValue(idx int, c Condition, spec fieldSpec) []ValidationError {
 		} else {
 			var v string
 			if err := decodeScalar(c.Value, &v); err != nil {
-				add(fmt.Sprintf("value must be a JSON string: %v", err))
+				add(err.Error())
 				return errs
 			}
 			if spec.kind == kindEnum && !containsStr(spec.enumValues, v) {
@@ -278,20 +280,20 @@ func validateValue(idx int, c Condition, spec fieldSpec) []ValidationError {
 
 	case kindStrArray:
 		var vals []string
-		if err := json.Unmarshal(c.Value, &vals); err != nil {
-			add(fmt.Sprintf("value must be a JSON array of strings: %v", err))
+		if err := decodeStrings(c.Value, &vals); err != nil {
+			add(err.Error())
 		}
 
 	case kindText:
 		var v string
 		if err := decodeScalar(c.Value, &v); err != nil {
-			add(fmt.Sprintf("value must be a JSON string: %v", err))
+			add(err.Error())
 		}
 
 	case kindFTS:
 		var s string
 		if err := decodeScalar(c.Value, &s); err != nil {
-			errs = append(errs, ValidationError{Index: idx, Field: c.Field, Message: "value must be a string", Severity: "error"})
+			add(err.Error())
 			return errs
 		}
 		if s == "" {
@@ -301,8 +303,8 @@ func validateValue(idx int, c Condition, spec fieldSpec) []ValidationError {
 	case kindAffected:
 		if c.Op == "in" || c.Op == "not_in" {
 			var vals []string
-			if err := json.Unmarshal(c.Value, &vals); err != nil {
-				add(fmt.Sprintf("value must be a JSON array of strings: %v", err))
+			if err := decodeStrings(c.Value, &vals); err != nil {
+				add(err.Error())
 				return errs
 			}
 			if spec.enumValues != nil {
@@ -323,7 +325,7 @@ func validateValue(idx int, c Condition, spec fieldSpec) []ValidationError {
 		} else {
 			var v string
 			if err := decodeScalar(c.Value, &v); err != nil {
-				add(fmt.Sprintf("value must be a JSON string: %v", err))
+				add(err.Error())
 				return errs
 			}
 			if spec.enumValues != nil && !affectedValueValid(c.Field, spec, v) {
@@ -337,8 +339,8 @@ func validateValue(idx int, c Condition, spec fieldSpec) []ValidationError {
 	case kindProduct:
 		if c.Op == "in" {
 			var vals []string
-			if err := json.Unmarshal(c.Value, &vals); err != nil {
-				add(fmt.Sprintf("value must be a JSON array of strings: %v", err))
+			if err := decodeStrings(c.Value, &vals); err != nil {
+				add(err.Error())
 				return errs
 			}
 			if len(vals) == 0 {
@@ -348,7 +350,7 @@ func validateValue(idx int, c Condition, spec fieldSpec) []ValidationError {
 		} else {
 			var v string
 			if err := decodeScalar(c.Value, &v); err != nil {
-				add(fmt.Sprintf("value must be a JSON string: %v", err))
+				add(err.Error())
 				return errs
 			}
 		}
@@ -714,15 +716,46 @@ func affectedValueValid(field string, spec fieldSpec, v string) bool {
 }
 
 // decodeScalar unmarshals a condition's single value into v. It refuses JSON
-// null, which json.Unmarshal accepts by leaving v at its zero value: without
+// null, which the decoder accepts by leaving v at its zero value: without
 // this, "cvss_v3_score gt null" would read as "gt 0" and "description_primary
 // contains null" would match every CVE. Validate and Compile both decode
 // single values through it, so a stored rule with a null value fails closed.
+// Its error says what the value must be, in the words of JSON.
 func decodeScalar(raw json.RawMessage, v any) error {
 	if bytes.Equal(bytes.TrimSpace(raw), []byte("null")) {
-		return errors.New("null is not allowed")
+		return valueError(raw, &jsonv2.SemanticError{JSONKind: 'n', GoType: reflect.TypeOf(v)})
 	}
-	return json.Unmarshal(raw, v)
+	return valueError(raw, jsonv2.Unmarshal(raw, v))
+}
+
+// decodeStrings unmarshals a condition's list of strings into vals. JSON null
+// is an empty list. Its error is worded as decodeScalar's, and names the
+// position of an item that is not a string.
+func decodeStrings(raw json.RawMessage, vals *[]string) error {
+	err := jsonv2.Unmarshal(raw, vals)
+	if semErr, ok := errors.AsType[*jsonv2.SemanticError](err); ok && semErr.JSONPointer == "" {
+		return errors.New("value must be an array of strings, not " + jsontype.KindName(byte(semErr.JSONKind)))
+	}
+	return valueError(raw, err)
+}
+
+// valueError words err, from decoding the condition value raw, for the author of the rule.
+func valueError(raw json.RawMessage, err error) error {
+	if err == nil {
+		return nil
+	}
+	if len(raw) == 0 {
+		return errors.New("value is missing")
+	}
+	semErr, ok := errors.AsType[*jsonv2.SemanticError](err)
+	if !ok {
+		return errors.New("value is not valid JSON")
+	}
+	item := ""
+	if at := semErr.JSONPointer.LastToken(); at != "" {
+		item = "[" + at + "]"
+	}
+	return fmt.Errorf("value%s %s", item, jsontype.Mismatch(semErr))
 }
 
 // maxRegexLength bounds a regex pattern as the rule writes it (PLAN.md §10.2).
@@ -737,7 +770,7 @@ const maxRegexLength = 256
 func compileRegex(raw json.RawMessage) (*regexp.Regexp, error) {
 	var pattern string
 	if err := decodeScalar(raw, &pattern); err != nil {
-		return nil, fmt.Errorf("regex value must be a JSON string: %w", err)
+		return nil, fmt.Errorf("regex %w", err)
 	}
 	if len(pattern) > maxRegexLength {
 		return nil, errors.New("regex pattern must not exceed 256 characters")

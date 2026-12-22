@@ -183,7 +183,7 @@ A saved search holds a DSL query, not the filters of the CVE Search page. So it 
 
 **List** (`list-saved-searches`, up to 200, not paged): name (link), Private or Shared, "Yours" for the caller's own, last updated. A filter All, Private or Shared (`visibility`), in the URL.
 
-**Detail** (`get-saved-search`, `execute-saved-search`): the query in words, and its results at once, in the existing `CveResultsTable` with Previous and Next, 25 per page. A 422 "saved search has invalid query" says so and offers Edit to those who may. Edit and Delete show when the caller is a member or above and `is_creator` is true, or the search is shared and the caller is an admin or above.
+**Detail** (`get-saved-search`, `execute-saved-search`): the query in words, and its results at once, in the existing `CveResultsTable` with Previous and Next, 25 per page. After each later page the search is loaded again, because another user may have changed its conditions. A 422 "saved search has invalid query" says so and offers Edit to those who may. Edit and Delete show when the caller is a member or above and `is_creator` is true, or the search is shared and the caller is an admin or above.
 
 **New and edit**: name (at most 255 characters), "Share with everyone in the organization", and the query. The API reports an invalid `query_json` as one message without a condition, so the page checks through `validate-alert-rule` with no watchlists, as the rule editor does, and shows messages at their conditions. A stored `nl_query` is shown read-only and never sent; writing one belongs to natural-language search.
 

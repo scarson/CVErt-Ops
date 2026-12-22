@@ -147,10 +147,11 @@ export const useAuthStore = defineStore('auth', () => {
     return finishSignIn()
   }
 
-  // Ends the step flow once the server has issued full session cookies.
+  // Ends the step flow once the server has issued full session cookies. The last
+  // step stays on screen while the user loads.
   async function finishSignIn(): Promise<StepResult> {
-    resetSignIn()
     const fetched = await fetchMe()
+    resetSignIn()
     if (!fetched) {
       return { ok: false, error: 'Sign-in could not be completed. Sign in again.' }
     }

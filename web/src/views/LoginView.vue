@@ -2,7 +2,7 @@
 <!-- ABOUTME: Renders the step the server still requires (MFA, forced password change, MFA enrollment) after a password or provider sign-in, then redirects. -->
 
 <script setup lang="ts">
-import { computed, ref, onMounted } from 'vue'
+import { computed, ref, onMounted, watch } from 'vue'
 import { useRoute, useRouter, RouterLink } from 'vue-router'
 import { useAuthStore } from '@/stores/auth'
 import client from '@/lib/api/client'
@@ -44,6 +44,16 @@ function goToRedirect() {
   const redirect = (route.query.redirect as string) || '/cves'
   router.push(redirect)
 }
+
+// Clearing the last step unmounts its component, and Vue drops what an unmounted
+// component emits, so the loaded user is what tells that a step ended the sign-in.
+// A password that signs in alone is handled by onSubmit.
+watch(
+  () => auth.isAuthenticated,
+  (signedIn) => {
+    if (signedIn && !submitting.value) goToRedirect()
+  },
+)
 
 async function loadProviders() {
   const { data } = await client.GET('/auth/providers')

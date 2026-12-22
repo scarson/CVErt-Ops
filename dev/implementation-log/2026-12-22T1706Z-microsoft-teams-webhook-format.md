@@ -13,6 +13,7 @@
 | Rendering | `internal/notify/teams.go` | Adaptive Card 1.2 messages of at most 10 CVEs, 25 for a digest; feed text only in `RichTextBlock` runs |
 | Delivery | `internal/notify/chunked_delivery.go`, `pacer.go`, `worker.go` | one chunk loop for both formats; Teams paced to one message per 12 seconds per URL, one message per attempt |
 | Channel test | `internal/api/channels.go` | a test card, and a `note` that a 2xx is not proof that the message appeared |
+| Web app | `web/src/lib/channels.ts` | the format's name; the page that runs the channel test is not built yet, and shows `note` when it is |
 | Guide | `docs/microsoft-teams.md` | creating the workflow and the channel, and where to look when a message is missing |
 
 ## Key implementation decisions

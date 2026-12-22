@@ -3087,10 +3087,12 @@ export interface components {
              */
             frequency?: "daily" | "weekly";
             name: string;
+            /** @description Time of day in the report's timezone, HH:MM or HH:MM:SS, without a fraction of a second. */
             scheduled_time: string;
             send_on_empty: boolean | null;
             severity_threshold: string | null;
-            timezone: string;
+            /** @description IANA time zone name, such as America/New_York. Omitted or blank means UTC. Local is refused. */
+            timezone?: string;
             watchlist_ids: string[];
             /**
              * @description The day a weekly report runs, in the report's timezone. A daily report has no weekday.
@@ -3956,10 +3958,12 @@ export interface components {
              */
             frequency?: "daily" | "weekly";
             name?: string;
+            /** @description Time of day in the report's timezone, HH:MM or HH:MM:SS, without a fraction of a second. */
             scheduled_time?: string;
             send_on_empty?: boolean;
             severity_threshold?: string;
             status?: string;
+            /** @description IANA time zone name, such as America/New_York. Blank and Local are refused. */
             timezone?: string;
             watchlist_ids?: string[];
             /**

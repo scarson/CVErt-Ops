@@ -4,6 +4,8 @@ package notify
 
 import (
 	"fmt"
+	"path"
+	"strings"
 	"time"
 )
 
@@ -29,6 +31,23 @@ var digestWeekdays = map[string]time.Weekday{
 func ValidDigestWeekday(name string) bool {
 	_, ok := digestWeekdays[name]
 	return ok
+}
+
+// ValidDigestTimezone reports whether name is an IANA time zone a report can run in.
+// time.LoadLocation accepts more: "" as UTC, "Local" and "localtime" as the server's own
+// zone, "posixrules", the placeholder "Factory", other spellings of a file's path such as
+// "./UTC", and, on hosts that have them, copies of every zone under posix/ and right/, of
+// which the second counts leap seconds.
+func ValidDigestTimezone(name string) bool {
+	switch first, _, _ := strings.Cut(name, "/"); first {
+	case "", "Local", "localtime", "posixrules", "Factory", "posix", "right":
+		return false
+	}
+	if path.Clean(name) != name {
+		return false
+	}
+	_, err := time.LoadLocation(name)
+	return err == nil
 }
 
 // DigestSchedule is when a report runs: a time of day in a time zone, every day or on

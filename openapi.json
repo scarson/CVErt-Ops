@@ -2867,6 +2867,7 @@
             "type": "string"
           },
           "scheduled_time": {
+            "description": "Time of day in the report's timezone, HH:MM or HH:MM:SS, without a fraction of a second.",
             "type": "string"
           },
           "send_on_empty": {
@@ -2882,6 +2883,7 @@
             ]
           },
           "timezone": {
+            "description": "IANA time zone name, such as America/New_York. Omitted or blank means UTC. Local is refused.",
             "type": "string"
           },
           "watchlist_ids": {
@@ -2907,7 +2909,6 @@
         "required": [
           "name",
           "scheduled_time",
-          "timezone",
           "severity_threshold",
           "watchlist_ids",
           "send_on_empty",
@@ -5085,6 +5086,7 @@
             "type": "string"
           },
           "scheduled_time": {
+            "description": "Time of day in the report's timezone, HH:MM or HH:MM:SS, without a fraction of a second.",
             "type": "string"
           },
           "send_on_empty": {
@@ -5097,6 +5099,7 @@
             "type": "string"
           },
           "timezone": {
+            "description": "IANA time zone name, such as America/New_York. Blank and Local are refused.",
             "type": "string"
           },
           "watchlist_ids": {

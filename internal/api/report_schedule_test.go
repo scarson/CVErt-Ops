@@ -195,6 +195,64 @@ func TestCreateReport_Schedule(t *testing.T) {
 	}
 }
 
+// refusedTimezones are names time.LoadLocation accepts that are not IANA time zones. Local
+// and localtime are the server's own zone.
+var refusedTimezones = []string{"Local", "localtime", "posixrules", "Factory", "./UTC", "America//New_York"}
+
+func TestCreateReport_Timezone(t *testing.T) {
+	t.Parallel()
+	db := testutil.NewTestDB(t)
+	_, ts := newRegisterServer(t, db, "open")
+	a := newReportAPI(t, db, ts)
+
+	accepted := []struct{ name, member, want string }{
+		{"omitted", "", "UTC"},
+		{"empty", `,"timezone":""`, "UTC"},
+		{"white space", `,"timezone":" \t"`, "UTC"},
+		{"alias", `,"timezone":"Asia/Calcutta"`, "Asia/Calcutta"},
+	}
+	for _, tc := range accepted {
+		t.Run(tc.name, func(t *testing.T) {
+			body := fmt.Sprintf(`{"name":%q,"scheduled_time":"09:00"%s}`, tc.name, tc.member)
+			created := decodeReport(t, a.create(t, body, http.StatusCreated))
+			if created.Timezone != tc.want {
+				t.Errorf("timezone = %q, want %q", created.Timezone, tc.want)
+			}
+			requireSchedule(t, a.get(t, created.ID), "daily", "")
+		})
+	}
+	for _, zone := range refusedTimezones {
+		t.Run("refused "+zone, func(t *testing.T) {
+			body := fmt.Sprintf(`{"name":%q,"scheduled_time":"09:00","timezone":%q}`, "refused "+zone, zone)
+			requireOneProblem(t, a.create(t, body, http.StatusUnprocessableEntity), "body.timezone", "invalid timezone")
+		})
+	}
+}
+
+// TestPatchReport_Timezone checks that a PATCH refuses a blank time zone, which has no
+// default there, and the names create refuses.
+func TestPatchReport_Timezone(t *testing.T) {
+	t.Parallel()
+	db := testutil.NewTestDB(t)
+	_, ts := newRegisterServer(t, db, "open")
+	a := newReportAPI(t, db, ts)
+	created := a.createWith(t, "Zoned", "")
+	before := a.get(t, created.ID)
+
+	for _, zone := range append([]string{"", " "}, refusedTimezones...) {
+		t.Run(fmt.Sprintf("refused %q", zone), func(t *testing.T) {
+			body := fmt.Sprintf(`{"timezone":%q}`, zone)
+			requireOneProblem(t, a.patch(t, created.ID, body, http.StatusUnprocessableEntity), "body.timezone", "invalid timezone")
+			if after := a.get(t, created.ID); string(after) != string(before) {
+				t.Errorf("report after a refused PATCH = %s, want it unchanged: %s", after, before)
+			}
+		})
+	}
+	if got := decodeReport(t, a.patch(t, created.ID, `{"timezone":"US/Pacific"}`, http.StatusOK)); got.Timezone != "US/Pacific" {
+		t.Errorf("timezone = %q, want US/Pacific", got.Timezone)
+	}
+}
+
 // requireOneProblem checks that a problem body has one error, at location with message.
 func requireOneProblem(t *testing.T, body []byte, location, message string) {
 	t.Helper()

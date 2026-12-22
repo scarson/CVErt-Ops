@@ -1509,7 +1509,7 @@ Not built:
 
 **`scheduled_reports` table columns (required):**
 - `scheduled_time TIME NOT NULL` — wall-clock time of day for delivery (e.g., `09:00:00`)
-- `timezone TEXT NOT NULL DEFAULT 'UTC'` — IANA timezone name (e.g., `America/New_York`). Stored as text; loaded via `time.LoadLocation` (requires `_ "time/tzdata"` import — see §18.3). Validated at save time using `time.LoadLocation`.
+- `timezone TEXT NOT NULL DEFAULT 'UTC'` — IANA timezone name (e.g., `America/New_York`). Stored as text; loaded via `time.LoadLocation` (requires `_ "time/tzdata"` import — see §18.3). On create, omitted or blank means `UTC`; a PATCH refuses blank. Both check the name with `ValidDigestTimezone`, because `time.LoadLocation` alone also accepts names that are not IANA zones, among them `Local`, the server's own zone.
 - `frequency TEXT NOT NULL DEFAULT 'daily'` — `daily` or `weekly`.
 - `weekday TEXT NULL` — `monday` to `sunday`, the day a weekly report runs in its timezone. A constraint requires it for a weekly report and refuses it for a daily one.
 - `next_run_at TIMESTAMPTZ NOT NULL` — the precomputed absolute UTC timestamp of the next scheduled run. This is what the scheduler polls.

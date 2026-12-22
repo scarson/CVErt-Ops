@@ -22,8 +22,8 @@ import (
 
 type createReportBody struct {
 	Name              string   `json:"name"`
-	ScheduledTime     string   `json:"scheduled_time"`     // "HH:MM" or "HH:MM:SS"
-	Timezone          string   `json:"timezone"`           // IANA timezone
+	ScheduledTime     string   `json:"scheduled_time" doc:"Time of day in the report's timezone, HH:MM or HH:MM:SS, without a fraction of a second."`
+	Timezone          string   `json:"timezone,omitempty" doc:"IANA time zone name, such as America/New_York. Omitted or blank means UTC. Local is refused."`
 	SeverityThreshold *string  `json:"severity_threshold"` // nil = all severities
 	WatchlistIDs      []string `json:"watchlist_ids"`      // nil = all watchlists
 	SendOnEmpty       *bool    `json:"send_on_empty"`
@@ -34,8 +34,8 @@ type createReportBody struct {
 
 type patchReportBody struct {
 	Name              *string   `json:"name,omitempty"`
-	ScheduledTime     *string   `json:"scheduled_time,omitempty"`
-	Timezone          *string   `json:"timezone,omitempty"`
+	ScheduledTime     *string   `json:"scheduled_time,omitempty" doc:"Time of day in the report's timezone, HH:MM or HH:MM:SS, without a fraction of a second."`
+	Timezone          *string   `json:"timezone,omitempty" doc:"IANA time zone name, such as America/New_York. Blank and Local are refused."`
 	Frequency         *string   `json:"frequency,omitempty" enum:"daily,weekly" doc:"How often the report runs. Changing it to weekly needs weekday. Changing it to daily clears the weekday."`
 	Weekday           *string   `json:"weekday,omitempty" enum:"monday,tuesday,wednesday,thursday,friday,saturday,sunday" doc:"The day a weekly report runs, in the report's timezone. Refused when the report is or becomes daily."`
 	SeverityThreshold *string   `json:"severity_threshold,omitempty"`
@@ -167,7 +167,7 @@ func (srv *Server) createReportHandler(w http.ResponseWriter, r *http.Request) {
 	if strings.TrimSpace(req.Timezone) == "" {
 		req.Timezone = "UTC"
 	}
-	if _, err := time.LoadLocation(req.Timezone); err != nil {
+	if !notify.ValidDigestTimezone(req.Timezone) {
 		writeProblemWithErrors(w, http.StatusUnprocessableEntity, "validation failed", &huma.ErrorDetail{Message: "invalid timezone", Location: "body.timezone", Value: req.Timezone})
 		return
 	}
@@ -357,7 +357,7 @@ func (srv *Server) patchReportHandler(w http.ResponseWriter, r *http.Request) {
 		recalcNextRun = true
 	}
 	if req.Timezone != nil {
-		if _, err := time.LoadLocation(*req.Timezone); err != nil {
+		if !notify.ValidDigestTimezone(*req.Timezone) {
 			writeProblemWithErrors(w, http.StatusUnprocessableEntity, "validation failed", &huma.ErrorDetail{Message: "invalid timezone", Location: "body.timezone", Value: *req.Timezone})
 			return
 		}

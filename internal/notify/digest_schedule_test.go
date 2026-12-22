@@ -81,6 +81,42 @@ func TestDigestSchedule_NextAfter(t *testing.T) {
 	}
 }
 
+func TestValidDigestTimezone(t *testing.T) {
+	t.Parallel()
+	for name, want := range map[string]bool{
+		"UTC":                            true,
+		"America/New_York":               true,
+		"America/Argentina/Buenos_Aires": true,
+		"Asia/Calcutta":                  true, // an alias of Asia/Kolkata
+		"US/Eastern":                     true,
+		"Etc/GMT+5":                      true,
+		"EST5EDT":                        true,
+		"":                               false,
+		" ":                              false,
+		" UTC":                           false,
+		"utc":                            false,
+		"Local":                          false,
+		"localtime":                      false,
+		"posixrules":                     false,
+		"Factory":                        false,
+		"posix/UTC":                      false,
+		"right/America/New_York":         false,
+		"./UTC":                          false,
+		"/UTC":                           false,
+		"America//New_York":              false,
+		"America/./New_York":             false,
+		"America/New_York/":              false,
+		"America/../UTC":                 false,
+		"America":                        false,
+		"Etc/Unknown":                    false,
+		"+05:30":                         false,
+	} {
+		if got := ValidDigestTimezone(name); got != want {
+			t.Errorf("ValidDigestTimezone(%q) = %v, want %v", name, got, want)
+		}
+	}
+}
+
 func TestDigestSchedule_NextAfter_Invalid(t *testing.T) {
 	t.Parallel()
 	cases := []struct {

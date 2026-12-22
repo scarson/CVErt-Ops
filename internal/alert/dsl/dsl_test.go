@@ -429,7 +429,7 @@ func TestValidate(t *testing.T) {
 			rule: `{"logic":"and","conditions":[{"field":"in_cisa_kev","operator":"eq","value":"yes"}]}`},
 		{name: "TimeValue", want: noError,
 			rule: `{"logic":"and","conditions":[{"field":"date_published","operator":"gte","value":"2024-01-01T00:00:00Z"}]}`},
-		{name: "InvalidTimeValue", want: wantError, field: "date_published", message: "value must be RFC 3339 time",
+		{name: "InvalidTimeValue", want: wantError, field: "date_published", message: "must be a valid RFC 3339 time, such as 2026-12-01T00:00:00Z",
 			rule: `{"logic":"and","conditions":[{"field":"date_published","operator":"gte","value":"01/01/2024"}]}`},
 		{name: "StrArrayValue", want: noError,
 			rule: `{"logic":"and","conditions":[{"field":"cwe_ids","operator":"contains_any","value":["CWE-79","CWE-89"]}]}`},

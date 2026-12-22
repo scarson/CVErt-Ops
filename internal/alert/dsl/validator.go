@@ -14,7 +14,6 @@ import (
 	"strconv"
 	"strings"
 	"time"
-	"unicode/utf8"
 
 	"github.com/scarson/cvert-ops/internal/check"
 	"github.com/scarson/cvert-ops/internal/ecosystem"
@@ -84,9 +83,10 @@ const (
 	msgNeverMatches        = `every ecosystem condition must hold on the same package row, and no ecosystem satisfies all of them, so this rule can never match; use one "in" condition if any of them is enough`
 	msgNoEcosystemFirst    = `without an ecosystem condition in an "and" rule, this match cannot narrow by ecosystem first and may be slow on PostgreSQL versions before 18`
 	msgEmptyList           = "value must list at least one item"
-	msgInvalidValue        = "value %s is not valid for %q; valid: %v"         // the value quoted by echoValue
-	msgSurroundingSpace    = "value %s must not start or end with white space" // the value quoted by echoValue
-	msgInvalidOperator     = "operator %s is not valid for field %q"           // the operator quoted by echoValue
+	msgInvalidValue        = "value %s is not valid for %q; valid: %v"                              // the value quoted by echoValue
+	msgSurroundingSpace    = "value %s must not start or end with white space"                      // the value quoted by echoValue
+	msgInvalidTime         = "value %s must be a valid RFC 3339 time, such as 2026-12-01T00:00:00Z" // the value quoted by echoValue
+	msgInvalidOperator     = "operator %s is not valid for field %q"                                // the operator quoted by echoValue
 	narrowingConditions    = `(severity eq or in; in_cisa_kev eq true; date_published or date_modified_source_max gt, gte or eq; affected.ecosystem or affected.cpe_product eq or in; any affected.package condition; fts_query)`
 	msgRegexNeedsNarrowing = `a regex rule needs a condition that narrows the CVEs it is checked on ` + narrowingConditions + `, or watchlist IDs`
 	msgOrRegexMixed        = `an "or" rule cannot combine regex conditions with other conditions, because a regex is checked only on CVEs the other conditions match; put the regex conditions in a rule of their own`
@@ -159,7 +159,7 @@ func Validate(r Rule, hasWatchlists bool) (errs []ValidationError, hasEPSS, isEP
 
 		if c.Op == "contains" {
 			var pattern string
-			if err := json.Unmarshal(c.Value, &pattern); err == nil && len(pattern) < 3 {
+			if err := decodeScalar(c.Value, &pattern); err == nil && len(pattern) < 3 {
 				errs = append(errs, ValidationError{
 					Index:    i,
 					Field:    c.Field,
@@ -244,7 +244,7 @@ func validateValue(idx int, c Condition, spec fieldSpec) []ValidationError {
 		if err := decodeScalar(c.Value, &s); err != nil {
 			add(err.Error())
 		} else if _, err := time.Parse(time.RFC3339, s); err != nil {
-			add(timeValueMessage(s, err))
+			add(fmt.Sprintf(msgInvalidTime, echoValue(s)))
 		}
 
 	case kindBool:
@@ -457,16 +457,6 @@ func echoValue(v string) string {
 		n++
 	}
 	return strconv.Quote(v)
-}
-
-// timeValueMessage is the message for a time value that time.Parse refuses with err.
-// The parser's error quotes the whole value, so a value longer than
-// maxEchoedValueLen is quoted by echoValue instead.
-func timeValueMessage(v string, err error) string {
-	if utf8.RuneCountInString(v) > maxEchoedValueLen {
-		return fmt.Sprintf("value %s must be RFC 3339 time", echoValue(v))
-	}
-	return fmt.Sprintf("value must be RFC 3339 time: %v", err)
 }
 
 // productValues reads an affected.cpe_product condition's value, eq's string or

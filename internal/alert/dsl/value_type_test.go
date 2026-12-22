@@ -1,9 +1,10 @@
-// ABOUTME: Tests of the messages for a condition value of the wrong JSON type, for every kind of field.
-// ABOUTME: Each says in the words of JSON what the value must be and what it is, and names no Go type.
+// ABOUTME: Tests of the messages for a condition value of the wrong JSON type, for every kind of field, or of no valid time.
+// ABOUTME: Each says in plain words what the value must be, and names no Go type or layout.
 package dsl_test
 
 import (
 	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/scarson/cvert-ops/internal/alert/dsl"
@@ -54,6 +55,15 @@ func TestValidate_ValueOfTheWrongType(t *testing.T) {
 		})
 	}
 
+	// A value the decoder refuses is not also a short pattern.
+	t.Run("one message for a null pattern", func(t *testing.T) {
+		t.Parallel()
+		errs, _, _ := dsl.Validate(mustParse(t, ruleJSON("and", `{"field":"description_primary","operator":"contains","value":null}`)), false)
+		if len(errs) != 1 || errs[0].Message != "value must be a string, not null" {
+			t.Errorf("errors = %+v, want one: value must be a string, not null", errs)
+		}
+	})
+
 	t.Run("no value", func(t *testing.T) {
 		t.Parallel()
 		for _, tt := range []struct{ field, op, want string }{
@@ -67,4 +77,30 @@ func TestValidate_ValueOfTheWrongType(t *testing.T) {
 			}
 		}
 	})
+}
+
+// TestValidate_InvalidTime checks the message for a string that is not a time: it quotes the value,
+// cut when it is long, and shows the form a time has.
+func TestValidate_InvalidTime(t *testing.T) {
+	t.Parallel()
+	for _, tt := range []struct{ name, value, quoted string }{
+		{"a word", "soon", `"soon"`},
+		{"empty", "", `""`},
+		{"a date alone", "2026-12-01", `"2026-12-01"`},
+		{"no offset", "2026-12-01T00:00:00", `"2026-12-01T00:00:00"`},
+		{"a day the month does not have", "2026-02-30T00:00:00Z", `"2026-02-30T00:00:00Z"`},
+		{"64 characters", strings.Repeat("9", 64), `"` + strings.Repeat("9", 64) + `"`},
+		{"65 characters", strings.Repeat("9", 65), `"` + strings.Repeat("9", 64) + `"...`},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			errs, _, _ := dsl.Validate(mustParse(t, ruleJSON("and",
+				fmt.Sprintf(`{"field":"date_published","operator":"gte","value":%q}`, tt.value))), false)
+			want := dsl.ValidationError{Index: 0, Field: "date_published", Severity: "error",
+				Message: "value " + tt.quoted + " must be a valid RFC 3339 time, such as 2026-12-01T00:00:00Z"}
+			if len(errs) != 1 || errs[0] != want {
+				t.Errorf("errors = %+v, want one: %+v", errs, want)
+			}
+		})
+	}
 }

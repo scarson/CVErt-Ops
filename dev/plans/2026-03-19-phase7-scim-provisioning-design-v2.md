@@ -20,6 +20,15 @@
 | 9 | **Added SCIM rate limiter config** | Configurable via `SCIM_RATE_LIMIT` env var (default 50 req/sec). |
 | 10 | **SCIM endpoints use chi handlers** (not huma) | SCIM wire protocol (RFC 7644 error format, `application/scim+json`, SCIM PATCH ops, ListResponse envelope) is incompatible with huma's conventions. Same pattern as SSO callback handlers. |
 
+## Account ownership (2026-12-22)
+
+Accounts (`users`, `user_identities`) are global; an org owns only its memberships. An org's identity provider therefore acts on accounts the org does not own. §3.2–3.4 and §4.1 apply these rules:
+
+1. **No join without consent.** A create that matches an existing account, by `externalId` or by email, which is not a member of the org gets 409 `uniqueness` and a failed audit entry (`reason: account_not_a_member`, with the `userName` and `externalId` of the request and not the account's ID). It creates no membership and no identity link. The account's holder joins through an invitation; a later create then links the member.
+2. **Email and display name belong to the account.** SCIM changes them only while the account is *wholly managed* by the configuration: no password, no identity of another provider, no membership of another org (deactivated ones and those of deleted orgs count), not a site admin. Otherwise a request that changes one of them gets 400 `mutability` and changes nothing at all, and a request that repeats the current values succeeds. The check and the write are one transaction that holds the account row `FOR UPDATE`, which makes a concurrent join, identity link or password change wait, or waits for it.
+3. **One `externalId` per user and configuration.** A change replaces the link. An ID linked to another user gets 409. A create whose `externalId` is linked to an account with another email gets 409: the ID has been given to another person.
+4. **Emails compare without regard to letter case.** The stored case is kept as received (§4.5).
+
 ---
 
 ## Scope Decisions
@@ -27,7 +36,7 @@
 | Item | Decision |
 |------|----------|
 | Implementation approach | Direct chi handlers implementing RFC 7643/7644. No third-party SCIM library. SCIM is a REST API with specific JSON schemas — we already have chi for routing and our own store layer for business logic. |
-| SCIM + invitations | SCIM bypasses invitation system. SCIM-provisioned users are auto-created and added to org directly. Invitations remain for non-SCIM orgs. |
+| SCIM + invitations | SCIM creates accounts that do not exist yet and adds them to the org directly. An account that exists and is not a member joins through an invitation (Account ownership, rule 1). |
 | Deprovisioning | Soft-deactivate: `org_members.deactivated_at` timestamp. User can't access org but data associations preserved. Re-provisioning reactivates. |
 | User deactivation scope | General feature, not SCIM-exclusive. Admins can manually deactivate/reactivate via member PATCH. SCIM automates it. |
 | Group mapping | Separate `scim_groups` table with optional role mapping (`mapped_role`) and notification group mapping (`mapped_group_id`). IdP group structure preserved independently. |
@@ -36,7 +45,7 @@
 | Owner protection | SCIM cannot set role to `owner`. Cannot deactivate sole active owner (returns SCIM 400 error). |
 | SCIM exemption | `org_members.scim_exempt` flag. Exempt users' state is not modified by SCIM. Operations return success silently (prevents IdP retry storms). For break-glass accounts. |
 | Notification group sync | Included. `group_members.scim_managed` flag tracks source. SCIM removal only affects SCIM-managed memberships. |
-| User identity matching | `externalId` is the durable key (via `user_identities`). Email is a one-time initial matching heuristic only. |
+| User identity matching | `externalId` is the durable key (via `user_identities`). Email is a one-time initial matching heuristic only, for members of the org. |
 | Tier gating | Enterprise-only (same gate as SSO). |
 | MFA interaction | Not applicable. SCIM-provisioned users authenticate via federated SSO; MFA enforcement is delegated to the IdP. CVErt Ops MFA infrastructure (TOTP, email OTP) only applies to locally-authenticated users. |
 
@@ -268,7 +277,7 @@ Two distinct concerns:
 
 **Initial matching (first SCIM sync for a user who may already have a CVErt Ops account):** Email is a one-time heuristic. See POST /Users flow below — email lookup only happens when no SCIM identity link exists yet.
 
-**Email change:** Arrives as PATCH to `userName`. User found by `externalId` (via `user_identities`), not by email. `users.email` updated. Identity link unaffected.
+**Email change:** Arrives as PATCH or PUT to `userName`, addressed by user ID. `users.email` updated if the account is wholly managed (Account ownership, rule 2). Identity link unaffected.
 
 **Email recycling (employee leaves, new hire gets same email):** Old user deactivated via SCIM DELETE. New user POST has different `externalId` → no identity match → falls through to email lookup → email conflict with deactivated user → 409. Admin resolves by updating old user's email or removing them.
 
@@ -280,6 +289,8 @@ Two distinct concerns:
 Input: externalId, userName (email), displayName, active
 
 1. Check user_identities for provider='scim:{config_id}', provider_user_id=externalId
+   → If found AND the account's email is not userName (ignoring case) → 409
+   → If found AND NOT a member of this org → 409, audit entry
    → If found AND org member is active:
        return existing user (200). Idempotent — initial sync hits this.
    → If found AND org member is deactivated:
@@ -287,25 +298,24 @@ Input: externalId, userName (email), displayName, active
        reactivate membership (clear deactivated_at), return user (200)
    → If not found, continue to step 2.
 
-2. Lookup users by email:
+2. Lookup users by email (ignoring case):
+   → If found but NOT a member of this org → 409, audit entry
+   → If found AND linked under another externalId of this config → 409 (email recycling)
    → If found AND already active member of this org:
-       link SCIM identity (withBypassTx: create user_identities record), return user (200)
+       link SCIM identity, return user (200)
    → If found AND deactivated member:
+       link SCIM identity
        if scim_exempt → return existing (200), log suppression
-       withBypassTx: link SCIM identity; withOrgTx: reactivate membership (clear deactivated_at), return user (200)
-   → If found but NOT a member of this org:
-       check tier member limit (count active members only)
-       withBypassTx: link SCIM identity; withOrgTx: create org_members (role = default_role), return user (201)
+       reactivate membership (clear deactivated_at), return user (200)
    → If not found, continue to step 3.
 
 3. Create new user:
    check tier member limit (count active members only)
-   Tx 1 (withBypassTx): create users record + user_identities record
-   Tx 2 (withOrgTx): create org_members (role = default_role)
+   create users record + user_identities record + org_members (role = default_role)
    Return user (201)
 ```
 
-Transaction note: steps 2 and 3 split writes across two transactions because `users` and `user_identities` are global tables (no RLS) while `org_members` is org-scoped. If the org-scoped transaction fails after the bypass transaction, we have an orphaned user/identity record — harmless (no org access), consistent with existing registration flow.
+Transaction note: steps 1 and 2 are one org-scoped transaction, which locks the membership row before it links or reactivates. Step 3 is one org-scoped transaction too (`users` and `user_identities` have no RLS): an account left behind without its membership could not be provisioned again, because step 1 would refuse it.
 
 **`GET /Users/{id}` — Read**
 
@@ -344,11 +354,15 @@ PUT is a full resource replacement per SCIM spec. Omitted mutable attributes are
 4. Update users:
    - email: use provided userName (409 if uniqueness conflict)
    - display_name: use provided displayName, or fall back to userName (email) if omitted
-5. Update user_identities: externalId if changed (uniqueness check → 409 if already linked to different user)
+   - account not wholly managed: 400 mutability if either would change; an omitted
+     displayName is no change
+5. Update user_identities: a changed externalId replaces the link (409 if linked to a different user)
 6. Update org_members: deactivated_at based on active flag
    → If deactivating: check sole-owner protection → 400 if sole active owner
 7. Return updated SCIM User (200)
 ```
+
+Steps 4–6 are one transaction, shared with PATCH: a refused request changes nothing.
 
 **Omitted attribute defaults:** `displayName` falls back to `userName` (email) if not provided — a human-readable default that avoids blank display names in the UI. `externalId` is preserved if omitted (not nulled — it's our identity link). `active` defaults to `true` if omitted.
 
@@ -365,9 +379,10 @@ PUT is a full resource replacement per SCIM spec. Omitted mutable attributes are
    Attribute mapping:
      "active"      → org_members.deactivated_at
                      if deactivating: sole-owner check → 400
-     "userName"    → users.email (uniqueness check → 409)
-     "displayName" → users.display_name
-     "externalId"  → user_identities.provider_user_id (uniqueness check → 409 if already linked to different user)
+     "userName"    → users.email (uniqueness check → 409; account not wholly managed → 400 mutability)
+     "displayName" → users.display_name (account not wholly managed → 400 mutability)
+     "externalId"  → user_identities.provider_user_id (replaces the link; 409 if linked to a different user; empty → 400)
+   An operation without a path sets the same attributes from its value object. Unknown attributes are ignored.
 
 5. Return updated SCIM User (200)
 ```
@@ -434,6 +449,12 @@ Index-based pagination.
        (Entra ID sends value array instead of path filter — see §4.2)
      → DELETE FROM scim_group_members
      → For non-exempt users: recompute role (§3.6), unsync notification group (§3.7)
+
+   op: "remove", path: "members", no value
+     → removes every member, as above (RFC 7644 §3.5.2.2)
+
+   op: "add" or "remove" in any other shape → 400 (invalidPath, or noTarget for a remove
+   without a path), before any operation of the request is applied
 
    op: "replace", path: "displayName", value: "new name"
      → UPDATE scim_groups.display_name
@@ -561,6 +582,9 @@ All SCIM endpoints return errors using RFC 7644 §3.12 format, NOT RFC 9457 Prob
 |-----------|------------|----------|--------|
 | Email uniqueness violation | 409 | `uniqueness` | userName already exists |
 | externalId collision | 409 | `uniqueness` | externalId already linked to different user |
+| Account exists and is not a member of the org | 409 | `uniqueness` | the account must first join through an invitation |
+| Change of userName or displayName of an account the configuration does not wholly manage | 400 | `mutability` | the account is not wholly managed by this SCIM configuration |
+| Remove without a path | 400 | `noTarget` | a remove operation needs a path |
 | Unsupported filter operator | 400 | `invalidFilter` | Unsupported operator: {op} |
 | Missing required attribute | 400 | `invalidValue` | {attribute} is required |
 | Sole-owner protection | 400 | `invalidValue` | Cannot deactivate the sole owner of this organization |

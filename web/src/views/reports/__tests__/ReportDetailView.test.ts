@@ -280,6 +280,12 @@ describe('ReportDetailView', () => {
       expect(section()).not.toContain('No watchlist is left')
     })
 
+    it('says which changes a report that never ran covers', async () => {
+      report = () => ok({ ...weekly, last_run_at: undefined, watchlist_ids: ['wl-2'] })
+      await open('viewer')
+      expect(section()).toContain('CVEs that did not change since the report was created.')
+    })
+
     it.each([
       [true, 'its digests only say so'],
       [false, 'it sends nothing'],
@@ -572,6 +578,25 @@ describe('ReportDetailView', () => {
         await submit()
         expect(findTestId('form-error')).toBeNull()
         expect(patches()).toEqual([{ watchlist_ids: ['wl-1', 'wl-2'] }, { watchlist_ids: ['wl-2'] }])
+      })
+
+      it('are not replaced when the report cannot be read again', async () => {
+        await openForm()
+        await click('watchlist-deadbeef-0000')
+        report = () => problem(500, undefined, 'internal error')
+        await submit()
+        expect(mockPATCH).not.toHaveBeenCalled()
+        expect(findTestId('form-error')!.textContent).toBe('Could not save the report. Please try again.')
+        expect([checked('wl-1'), checked('deadbeef-0000')]).toEqual([true, false])
+      })
+
+      it('cannot be changed while they are saved', async () => {
+        const answer = hold(mockPATCH)
+        await openForm()
+        await click('watchlist-deadbeef-0000')
+        await submit()
+        expect(getInput('watchlist-wl-1').matches(':disabled')).toBe(true)
+        await answer(ok({ ...limited, watchlist_ids: ['wl-1'] }))
       })
 
       it('are not replaced after the form was left while it read the report again', async () => {

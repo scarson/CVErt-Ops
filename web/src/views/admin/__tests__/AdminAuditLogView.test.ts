@@ -1,10 +1,11 @@
 // ABOUTME: Tests for the site admin audit log view against the real API client.
-// ABOUTME: Covers the actor, the filters, paging under the applied filters, and the empty and error states.
+// ABOUTME: Covers each action's outcome, the filters, paging under the applied filters, and the empty and error states.
 
 import { describe, it, expect, beforeEach } from 'vitest'
 import { mount, flushPromises, type VueWrapper } from '@vue/test-utils'
 import { json, problemResponse, requestsTo, resetApiServer, respondTo } from '@/__tests__/apiServer'
 import type { components } from '@/lib/api/schema'
+import { Badge } from '@/components/ui/badge'
 import AdminAuditLogView from '../AdminAuditLogView.vue'
 
 type Entry = components['schemas']['AuditRow']
@@ -47,6 +48,25 @@ function lastQuery() {
 
 describe('AdminAuditLogView', () => {
   beforeEach(resetApiServer)
+
+  it('shows whether each action succeeded', async () => {
+    respondTo(LIST, () =>
+      json({
+        items: [makeEntry({ id: 'a-1', success: true }), makeEntry({ id: 'a-2', success: false })],
+      }),
+    )
+    const wrapper = await mountView()
+
+    expect(wrapper.findAll('th').map((th) => th.text())).toContain('Result')
+    const results = wrapper
+      .findAll('tbody tr')
+      .map((row) => row.findAllComponents(Badge).at(-1)!)
+      .map((badge) => [badge.text(), badge.props('variant')])
+    expect(results).toEqual([
+      ['Succeeded', 'outline'],
+      ['Failed', 'destructive'],
+    ])
+  })
 
   it('names the actor by email, then by ID, then as the system', async () => {
     respondTo(LIST, () =>

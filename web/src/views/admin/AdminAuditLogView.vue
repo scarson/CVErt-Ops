@@ -151,6 +151,7 @@ onMounted(fetchAuditLog)
             <TableHead>Actor</TableHead>
             <TableHead class="w-28">Entity Type</TableHead>
             <TableHead class="w-28">Action</TableHead>
+            <TableHead class="w-28">Result</TableHead>
             <TableHead>Entity ID</TableHead>
           </TableRow>
         </TableHeader>
@@ -168,6 +169,11 @@ onMounted(fetchAuditLog)
             <TableCell>
               <Badge :variant="actionBadgeVariant(entry.action)">
                 {{ entry.action }}
+              </Badge>
+            </TableCell>
+            <TableCell>
+              <Badge :variant="entry.success ? 'outline' : 'destructive'">
+                {{ entry.success ? 'Succeeded' : 'Failed' }}
               </Badge>
             </TableCell>
             <TableCell class="max-w-xs truncate text-sm text-muted-foreground">

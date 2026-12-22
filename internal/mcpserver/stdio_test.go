@@ -17,6 +17,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
@@ -268,6 +269,23 @@ const listenFrame = `{"jsonrpc":"2.0","id":"listen","method":"subscriptions/list
 func advisoryFrame(id int) string {
 	return fmt.Sprintf(`{"jsonrpc":"2.0","id":%d,"method":"tools/call","params":{%s,"name":%q,"arguments":{"id":"CVE-2024-3094"}}}`,
 		id, modernMeta, ToolGetAdvisory)
+}
+
+// writerFunc is an io.Writer of a function.
+type writerFunc func([]byte) (int, error)
+
+func (f writerFunc) Write(p []byte) (int, error) { return f(p) }
+
+// slowAnswer answers every request with stdioCVEBody after delay, unless the request ends first.
+func slowAnswer(delay time.Duration) roundTripFunc {
+	return func(r *http.Request) (*http.Response, error) {
+		select {
+		case <-time.After(delay):
+			return answerWith(jsonResponse(200, stdioCVEBody))(r)
+		case <-r.Context().Done():
+			return nil, r.Context().Err()
+		}
+	}
 }
 
 // stuckStream blocks Read and Close until released is closed, as a file whose Close waits for
@@ -697,17 +715,19 @@ func TestStdioServe(t *testing.T) {
 	t.Run("a blocked stdout does not hold the session open", func(t *testing.T) {
 		t.Parallel()
 		for name, tc := range map[string]struct {
-			end  func(h *stdioHarness)
-			want error
+			end     func(h *stdioHarness)
+			prepare func(s *StdioServer)
+			want    error
 		}{
-			"process cancellation":    {func(h *stdioHarness) { h.cancel() }, ErrOutputUndelivered},
-			"stdin closed":            {func(h *stdioHarness) { _ = h.stdinW.Close() }, ErrOutputUndelivered},
-			"a malformed next frame":  {func(h *stdioHarness) { _, _ = io.WriteString(h.stdinW, "{\"x\"\n") }, ErrMalformedInput},
-			"a next frame that is {}": {func(h *stdioHarness) { _, _ = io.WriteString(h.stdinW, "{}\n") }, ErrMalformedInput},
+			"process cancellation": {func(h *stdioHarness) { h.cancel() }, nil, ErrOutputUndelivered},
+			// The blocked answer holds the session for the whole grace period.
+			"stdin closed":            {func(h *stdioHarness) { _ = h.stdinW.Close() }, shortGrace, ErrOutputUndelivered},
+			"a malformed next frame":  {func(h *stdioHarness) { _, _ = io.WriteString(h.stdinW, "{\"x\"\n") }, nil, ErrMalformedInput},
+			"a next frame that is {}": {func(h *stdioHarness) { _, _ = io.WriteString(h.stdinW, "{}\n") }, nil, ErrMalformedInput},
 		} {
 			api := whoamiAPI(t, func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusTeapot) })
 			entered := make(chan struct{})
-			h := startStdio(t, api, stdioOptions{startup: memberIdentity(), entered: entered, prepare: shortGrace})
+			h := startStdio(t, api, stdioOptions{startup: memberIdentity(), entered: entered, prepare: tc.prepare})
 			// A ping whose answer nobody reads: the write blocks.
 			if _, err := io.WriteString(h.stdinW, pingFrame+"\n"); err != nil {
 				t.Fatalf("%s: write: %v", name, err)
@@ -747,6 +767,54 @@ func TestStdioServe(t *testing.T) {
 		if out := h.stdout.copy.String(); !strings.Contains(out, `"id":2,"result"`) {
 			t.Errorf("stdout %q, want the answer to the last request", out)
 		}
+	})
+
+	t.Run("a call that reuses an answered call's ID is answered at the end of input", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			stdinR, stdinW := io.Pipe()
+			out := &lockedBuffer{}
+			s := stdioTestServer(t, newTestCatalogOnly(t), slowAnswer(time.Second))
+			s.stdin = stdinR
+			// The host sends the second call as soon as it has the first answer, which is before
+			// the write of that answer has returned.
+			s.stdout = writerFunc(func(p []byte) (int, error) {
+				n, err := out.Write(p)
+				if strings.Count(out.String(), "\n") == 1 {
+					_, _ = io.WriteString(stdinW, advisoryFrame(2)+"\n")
+					_ = stdinW.Close()
+					synctest.Wait()
+				}
+				return n, err
+			})
+			ended := make(chan error, 1)
+			go func() { ended <- s.Serve(t.Context(), memberIdentity()) }()
+			_, _ = io.WriteString(stdinW, advisoryFrame(2)+"\n")
+			if err := <-ended; err != nil {
+				t.Errorf("Serve = %v, want nil with every call answered", err)
+			}
+			if n := strings.Count(out.String(), `"id":2,"result"`); n != 2 {
+				t.Errorf("%d answers, want one for each call", n)
+			}
+		})
+	})
+
+	t.Run("a call with the ID of a running call gets no response, and the session reports it", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			out := &lockedBuffer{}
+			s := stdioTestServer(t, newTestCatalogOnly(t), slowAnswer(time.Second))
+			s.stdin = strings.NewReader(advisoryFrame(2) + "\n" + advisoryFrame(2) + "\n")
+			s.stdout = out
+			start := time.Now()
+			if err := s.Serve(t.Context(), memberIdentity()); !errors.Is(err, ErrOutputUndelivered) {
+				t.Errorf("Serve = %v, want ErrOutputUndelivered for the unanswered call", err)
+			}
+			if n := strings.Count(out.String(), "\n"); n != 1 {
+				t.Errorf("%d answers, want the first call's alone", n)
+			}
+			if elapsed := time.Since(start); elapsed != defaultShutdownGrace {
+				t.Errorf("Serve took %v, want one grace period", elapsed)
+			}
+		})
 	})
 
 	t.Run("a call the host cancelled does not hold the session open at the end of input", func(t *testing.T) {

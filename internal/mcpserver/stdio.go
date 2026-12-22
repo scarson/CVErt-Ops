@@ -25,7 +25,8 @@ import (
 var (
 	// ErrRegistrationFailed: the tools could not be registered once the identity was known.
 	ErrRegistrationFailed = errors.New("registering the tools failed")
-	// ErrOutputUndelivered: the session stopped with an outgoing message not delivered.
+	// ErrOutputUndelivered: the session stopped with an outgoing message not delivered, or with a
+	// call it had read not answered.
 	ErrOutputUndelivered = errors.New("the session ended with an outgoing message not delivered")
 	// ErrSessionFailed: the SDK ended the session with an error of its own, or did not end it
 	// within the shutdown grace period.
@@ -46,8 +47,8 @@ const (
 )
 
 // defaultShutdownGrace is how long a stdio session may take to answer the calls it has read
-// after its input ended cleanly, and how long Serve waits, once it is stopping, for the SDK, the
-// output goroutine and the streams' Close together.
+// after its input ended cleanly, and how long Serve then waits, once it is stopping, for the SDK,
+// the output goroutine and the streams' Close together: at most two of these periods in all.
 const defaultShutdownGrace = 2 * time.Second
 
 // StdioConfig is what a stdio server is built from.
@@ -116,7 +117,9 @@ func NewStdioServer(cfg StdioConfig) *StdioServer {
 }
 
 // Serve runs the session until it ends, and returns nil only for a clean end of input with
-// every call answered, except those the host cancelled, and every outgoing message delivered.
+// every call answered, except subscriptions and the calls the host cancelled, and every outgoing
+// message delivered. A call sent with the ID of one still running is never answered: the SDK
+// drops it without a response.
 // startup, when not nil, is the identity the tools are registered with before the session
 // starts; nil serves with no tools until a lookup succeeds.
 //
@@ -410,8 +413,10 @@ func (c *Catalog) logRequestPanic(ctx context.Context, v any) {
 // original bytes and one LF. On a malformed frame or a read failure the pipe ends with that
 // fixed error, which is not io.EOF. At the clean end of input the pipe ends with io.EOF once the
 // calls already read are answered: the SDK cancels every running call on it, and writes no
-// response after it. ended is closed as the input ends, either way, independently of the SDK and
-// of those calls.
+// response after it. ended is closed as the input ends, either way, without waiting for those
+// calls. The SDK takes a frame without waiting for the output, except after a
+// notifications/cancelled that has an ID and that it cannot decode, whose error it writes before
+// it reads on.
 type inputPump struct {
 	src   io.Reader
 	calls *unansweredCalls

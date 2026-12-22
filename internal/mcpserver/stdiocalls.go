@@ -5,23 +5,29 @@ package mcpserver
 import (
 	"bytes"
 	"encoding/json"
+	"encoding/json/jsontext"
+	jsonv2 "encoding/json/v2"
 	"sync"
 
 	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
 )
 
-// unansweredCalls holds the IDs of the calls read from the input whose response has not been
+// unansweredCalls counts, by ID, the calls read from the input whose response has not been
 // written. A subscriptions/listen call is not held: it is answered only as the session ends.
 // Nor is a call the host cancelled, which the SDK may leave without a response.
+//
+// It counts because a host may send an answered call's ID again before the write of that
+// answer has returned here. A call with the ID of one still running gets no response from the
+// SDK, and stays unanswered.
 type unansweredCalls struct {
 	mu  sync.Mutex
-	ids map[jsonrpc.ID]struct{}
+	ids map[jsonrpc.ID]int
 	// drained is set by wait while a call is left, and closed with the last one.
 	drained chan struct{}
 }
 
 func newUnansweredCalls() *unansweredCalls {
-	return &unansweredCalls{ids: map[jsonrpc.ID]struct{}{}}
+	return &unansweredCalls{ids: map[jsonrpc.ID]int{}}
 }
 
 // read records msg, read from the input, before the SDK sees it.
@@ -30,39 +36,60 @@ func (u *unansweredCalls) read(msg jsonrpc.Message) {
 	if !ok {
 		return
 	}
-	switch {
-	case req.IsCall() && req.Method != "subscriptions/listen":
+	if req.IsCall() && req.Method != "subscriptions/listen" {
 		u.mu.Lock()
-		defer u.mu.Unlock()
-		u.ids[req.ID] = struct{}{}
-	case req.Method == "notifications/cancelled":
-		var params struct {
-			RequestID any `json:"requestId"`
-		}
-		// A number is kept as written, as the SDK decodes the ID it cancels.
-		dec := json.NewDecoder(bytes.NewReader(req.Params))
-		dec.UseNumber()
-		if err := dec.Decode(&params); err != nil {
-			return
-		}
-		if id, err := jsonrpc.MakeID(params.RequestID); err == nil {
+		u.ids[req.ID]++
+		u.mu.Unlock()
+	}
+	// The SDK takes a cancellation from a call of this method too.
+	if req.Method == "notifications/cancelled" {
+		if id, ok := cancelledID(req.Params); ok {
+			u.mu.Lock()
+			defer u.mu.Unlock()
 			u.remove(id)
 		}
 	}
+}
+
+// cancelledID returns the ID that params, those of a notifications/cancelled, cancel, and
+// whether the SDK acts on them: it matches member names exactly, cancels nothing when a member
+// has another type than mcp.CancelledParams gives it, and keeps a number as written.
+func cancelledID(params []byte) (jsonrpc.ID, bool) {
+	var p struct {
+		Meta      map[string]any `json:"_meta"`
+		Reason    string         `json:"reason"`
+		RequestID jsontext.Value `json:"requestId"`
+	}
+	if err := jsonv2.Unmarshal(params, &p); err != nil {
+		return jsonrpc.ID{}, false
+	}
+	var value any
+	dec := json.NewDecoder(bytes.NewReader(p.RequestID))
+	dec.UseNumber()
+	if err := dec.Decode(&value); err != nil {
+		return jsonrpc.ID{}, false
+	}
+	id, err := jsonrpc.MakeID(value)
+	return id, err == nil
 }
 
 // written records frame, a message written to the output.
 func (u *unansweredCalls) written(frame []byte) {
 	if msg, err := jsonrpc.DecodeMessage(frame); err == nil {
 		if res, ok := msg.(*jsonrpc.Response); ok {
+			u.mu.Lock()
+			defer u.mu.Unlock()
+			if u.ids[res.ID] > 1 {
+				u.ids[res.ID]--
+				return
+			}
 			u.remove(res.ID)
 		}
 	}
 }
 
+// remove stops holding every call with the ID. u.mu is held.
 func (u *unansweredCalls) remove(id jsonrpc.ID) {
-	u.mu.Lock()
-	defer u.mu.Unlock()
 	delete(u.ids, id)
 	if len(u.ids) == 0 && u.drained != nil {
 		close(u.drained)

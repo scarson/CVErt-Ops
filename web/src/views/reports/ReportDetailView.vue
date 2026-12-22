@@ -222,7 +222,11 @@ async function deleteReport(): Promise<string | null> {
             :id="report.id"
             resource="reports"
             :can-edit="canEdit"
-            empty-warning="This report is sent to nobody until you add a channel."
+            :empty-warning="
+              canEdit
+                ? 'This report is sent to nobody until you add a channel.'
+                : 'This report has no channels, so it is sent to nobody.'
+            "
           />
         </section>
       </div>

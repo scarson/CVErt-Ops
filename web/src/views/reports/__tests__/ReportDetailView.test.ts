@@ -506,6 +506,13 @@ describe('ReportDetailView', () => {
       expect(findTestId('no-channels-bound')).toBeNull()
     })
 
+    it('tells a viewer, who cannot add one, that the report has none', async () => {
+      await open('viewer')
+      expect(findTestId('no-channels-bound')!.textContent!.trim()).toBe(
+        'This report has no channels, so it is sent to nobody.',
+      )
+    })
+
     it('are loaded once: neither an edit nor a pause loads them again', async () => {
       mockPATCH.mockResolvedValue(ok({ ...weekly, status: 'paused' }))
       await open()
